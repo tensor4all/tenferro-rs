@@ -136,8 +136,13 @@ define-by-run frontend whose graph changes between steps.
   - It is compiled and prepared **with fusion**, so the SVD chain stays fused, and cached in a bounded runtime
     cache.
 - **Single-kernel fragments.** A fragment that compiles to **at most one kernel** (`Add` pass-through, `Neg`, one
-  `dot_general`) has nothing to fuse. It runs directly on the session through the `_read` dispatch:
+  `dot_general`) has nothing to fuse. It runs directly on the caller’s session:
   - structural ops as views (D1);
+  - a fixed-layout CPU `dot_general` through the prepared binary contraction from
+    [#2705](https://github.com/tensor4all/tenferro-rs/issues/2705). The fragment retains the provider plan and
+    checked input and output layouts. Each replay binds the current borrowed buffers, checks their spans before
+    writing, and executes into the supplied destination on the caller’s engine and thread budget. Matching
+    layouts can reuse the plan across different buffers. Other core kernels use the existing `_read` dispatch;
   - extension ops through their **registered session executor**, never through the one-op compile fallback
     (`execute_extension_op_via_runtime`).
 
@@ -145,6 +150,13 @@ define-by-run frontend whose graph changes between steps.
 - **Promotion.** The second sighting of a root structural hash builds the whole-backward program (the existing
   replay → transform → compile → prepare route) and stores it in tier 1. Later backwards of that structure hit
   tier 1, with fusion across ops.
+
+**CPU contraction replay and AD replay.** #2785 reuses a whole derivative program and #2796 reduces the
+cost of entering that program. #2705 removes repeated view construction, layout validation and plan lookup
+inside a CPU contraction. For example, an SDP solver can prepare one square column-major plan and use it
+twice in the same engine session: first `G × X → gx`, then `gx × G → gxg`, writing into its own buffers.
+#2705 proceeds independently of the tidu extraction (#2798). Only the fixed-layout CPU dot integration in
+#2797 needs the replay facility. If a call has a different layout, use the ordinary dot dispatch.
 
 **One rule set.** Rules emit through `AdEmitter` (#2784) instead of `&mut SemanticProgramBuilder`.
 - The trait covers `add_op`, `value_metadata`, resolved extents and shape-payload translation.
