@@ -846,6 +846,20 @@ println!(
         Ok(())
     }
 
+    snippet_cpu_execution_plan_cache_release()?;
+
+    // snippet source: docs/guides/cpu-execution.md
+    fn snippet_cpu_execution_plan_cache_release() -> Result<(), Box<dyn std::error::Error>> {
+        // snippet-start:cpu_execution_plan_cache_release
+let mut engine = tenferro_cpu::CpuEngine::serial();
+// ... run one phase of work ...
+engine.plan_cache().clear(); // plan tables only
+engine.reset_buffer_pool(); // buffers only; plans are untouched
+assert_eq!(engine.plan_cache().stats().entries, 0);
+        // snippet-end:cpu_execution_plan_cache_release
+        Ok(())
+    }
+
     snippet_devices_and_gpu_31()?;
 
     // snippet source: docs/guides/devices-and-gpu.md:181
