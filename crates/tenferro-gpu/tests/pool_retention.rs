@@ -15,11 +15,12 @@ fn an_opened_runtime_keeps_a_device_scaled_pool_budget() {
 
     let total = runtime.device_info().total_memory_bytes();
     let configured = runtime.pool_release_threshold_bytes();
-    let share = usize::try_from(total / 8).unwrap_or(usize::MAX);
+    // 90 % of the device, floored at 256 MiB, with no upper clamp (#2777).
+    let share = usize::try_from(u128::from(total) * 9 / 10).unwrap_or(usize::MAX);
     assert_eq!(
         configured,
-        share.clamp(256 << 20, 4 << 30),
-        "the budget must be the device's share, clamped, for a {total} byte device"
+        share.max(256 << 20),
+        "the budget must be 90 % of a {total} byte device, floored"
     );
     // The default budget covers the working set of one large eager operation, which the driver's
     // own 256 MiB default did not: 6 live 72 MiB buffers were enough to force a re-map per call.
