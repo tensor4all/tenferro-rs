@@ -1,0 +1,272 @@
+# Eager AD Overhead: Two-Tier Eager Derivatives, Copy and Cache-Key Rules
+
+## Status
+
+Accepted by the maintainer on 2026-11-29 and revised the same day after review. **Not implemented yet.** The
+code at `cca34f7c` still does what the "Current behaviour" paragraphs say.
+
+- Tracking issue: [#2793](https://github.com/tensor4all/tenferro-rs/issues/2793). Each work item is a separate
+  issue, listed in [Delivery](#delivery).
+- When an item lands, its PR updates this document and moves the item into an "Implemented mapping" section.
+  This document must not describe as current something the code does not do yet.
+
+Source: an audit of five reports from a Tenferro.jl developer:
+[#2771](https://github.com/tensor4all/tenferro-rs/issues/2771),
+[#2772](https://github.com/tensor4all/tenferro-rs/issues/2772),
+[#2773](https://github.com/tensor4all/tenferro-rs/issues/2773),
+[#2774](https://github.com/tensor4all/tenferro-rs/issues/2774) and
+[#2775](https://github.com/tensor4all/tenferro-rs/issues/2775).
+Each report was checked against `cca34f7c`, and every reproducer was rerun on an Apple M2. The absolute times
+there are 2–4× lower than the reporter's i9-9900K. The ratios reproduce.
+
+## Root causes
+
+| # | Root cause | Reports |
+|---|---|---|
+| R1 | Values that are already owned, compact and immutable are copied **by contract**. `to_contiguous_read` always copies. Eager structural ops, including `broadcast_in_dim`, duplicate their source before taking a view. `AdValueRecord` and `RetainedValue` each own an `AllocationGroup`, so they cannot share storage. | #2771, #2774, #2775 |
+| R2 | Cache keys are computed **after** the work they cache. `prepare` lowers and resolves before its lookup. Eager backward replays the whole journal before its prepared-derivative lookup. | #2772, #2774 |
+| R3 | Eager backward and eager JVP pay a fixed per-call cost on top of their kernels (details below). | #2774, #2775 |
+| R4 | strided-basic's one- and three-operand inner loops have **no stride-0 fast path**. | #2773 |
+
+**Current behaviour behind R3.** The VJP driver `semantic_eager_vjp_many` replays the journal into a semantic
+program and keys its prepared-derivative cache on that program's fingerprint.
+
+- **On a hit**, it skips both the AD transform and `compile`/`prepare`. It still pays for:
+  - the replay;
+  - the leaf, residual and seed copies;
+  - building result handles;
+  - the prepared run.
+- **On a miss**, it transforms, compiles and prepares.
+- The ~4.6 µs/op in #2774 is the slope of the whole backward per recorded op. It is not the cost of the replay
+  alone.
+- The prepared run plans fusion of elementwise regions at `prepare` time (`plan_elementwise_regions` in
+  `runtime/preparation.rs`). On CPU a chain like `add → mul → exp → tanh` over 16,384 elements executes as one
+  fused command; `runtime_public_api.rs`, `prepared_elementwise_region_executes_as_one_fused_command`, asserts
+  `elementwise_region_execution_counts() == (1, 0)`.
+
+So the compiled backward can gain from fusion on large elementwise chains. The replacement in D3 must be measured
+against it.
+
+## Decisions
+
+### D1. Copy only to meet a layout requirement
+
+- A value is copied only when a consumer needs a layout the value does not have. Belonging to a particular API
+  layer is never a reason to copy.
+- Sharing happens at the retention level. [#1938 D2](tensor-session-redesign-1938.md) already forbids copying
+  elements to promote an owner into retention, and says an ordinary host tensor carries no `Arc`. The fix
+  enforces that decision; it does not change it:
+  - one retention container, shared by `Arc` among the eager value, the AD record and residuals;
+  - an eager value is that container plus a layout;
+  - `transpose`, compatible `reshape`, `slice` and `broadcast_in_dim` create layouts, not copies.
+- A boundary that needs a compact owner copies once and explicitly: `into_value` on a shared value returns
+  `NotUnique`, and FFI hand-off copies.
+- **`backward()` is accumulate-only.** It accumulates into leaf gradients and moves the first gradient of a leaf
+  into its slot instead of copying it. Returning a gradient bundle as well needs storage shared with the leaf
+  slot (D1 sharing); it is never a second copy.
+- **Checked engine fact.** CPU `dot_general` already consumes transposed, permuted and conjugated views without a
+  copy:
+  - fused permutations go to faer with swapped strides;
+  - non-fusable ones go to tcontract's packed driver;
+  - conjugation goes through the conj flags.
+
+  On aarch64 the strided routes are slower than compact operands. That is measured per route upstream in
+  tensor4all/tcontract-rs#228.
+
+### D2. A cache key must be computable without doing the cached work
+
+- Key program caches on inputs known before the cached work runs:
+  - semantic fingerprint;
+  - options;
+  - runtime identity and epoch;
+  - targets;
+  - input signature.
+- Confirm a fingerprint match with the existing exact structural equality.
+- **`Runtime::prepare`.** First measure how much of #2772 a single lookup before lowering removes. The shared
+  value is the execution plan (`PreparedProgram`). A re-traced call that hits gets a `Prepared` assembled with its
+  own bindings. Lowering is memoized and the root digest computed once only if the measurement shows they still
+  matter.
+- **Signature comparison** in `Runtime::run` without rebuilding the signature compares every field the
+  signature's equality compares: dtype, shape, placement, layout class, strides, alignment, backend family and
+  allocation domain.
+- **Deferred:** hash-consed identity at node construction. It is the general form of this rule but is not needed
+  by any current item.
+
+### D3. Eager derivatives use two tiers: a structural-hash whole program, and fused per-op fragments
+
+**Target.** Eager backward and eager JVP stop replaying the whole journal into a semantic program on every call.
+The traced/jit path (`AdContext::vjp` / `vjp_many` / `jvp`, `GraphCompiler`, `Runtime::prepare`) is unchanged.
+
+**What must be kept.** `prepare`'s elementwise fusion.
+- Rules for decompositions derive their VJP by **linearize-then-transpose**. For example, `LinalgOp::Svd` goes
+  through `SemanticLinearFragmentBuilder` in `tenferro-linalg/src/ad/semantic.rs`. Such a rule emits long chains
+  of small elementwise ops: coefficient matrices such as `1/(s_j² − s_i²)`, masks, scalings, conjugations.
+- Executing those ops one by one would lose fusion. **That is not acceptable.**
+
+**What must be minimized.** Per-call overhead. On an Apple M2 (serial, release, `cca34f7c`):
+
+| Cost | Measured |
+|---|---|
+| `HashMap` lookup, SipHash | 42 ns (83 ns behind a `Mutex`) |
+| `Runtime::run` of a prepared program, fixed part | about 1.5 µs |
+| `Runtime::run`, per instruction above the direct kernel calls | about 0.25 µs |
+
+Lookups are therefore cheap, and **the number of `run` calls is what counts**. Running a fragment per recorded op
+on every backward would pay the fixed `run` cost once per op. Hence two tiers.
+
+**Tier 1: whole-backward program, keyed by a record-time structural hash (#2785).** This is the common case: a
+training loop that records the same structure every step.
+- **Record time.** Each journal node stores `h = mix(op identity and attributes, output metadata, h(parents…))`.
+  That is O(1) per recorded op.
+- **Key:** the root hash, the requested-input activity mask, the seed metadata, the runtime epoch and the target.
+- **Cached value:** the prepared whole-backward program (fused across ops, exactly as today), its flat structure
+  (op signature id and parent indices in traversal order), and the binding order.
+- **Hit path:**
+  - walk the journal once, comparing each node with the flat structure. This is the exact-equality check, so a
+    hash collision becomes a miss;
+  - collect **borrowed** reads of the leaves, residuals and seed;
+  - run once through a lean entry (#2796) that skips the per-call checks the key already proves.
+  - Nothing is replayed, fingerprinted, copied or compiled.
+
+**Tier 2: per-op fused fragments, on a tier-1 miss (#2797).** This serves new or changing structures, e.g. a
+define-by-run frontend whose graph changes between steps.
+- **Fragment.** A fragment is one journal node's derivative program, built by its rule through `GraphEmitter`.
+  - Its key is computed from the node's own data: op identity and attributes, input, output and residual
+    metadata, the activity mask, the epoch and the target.
+  - It is compiled and prepared **with fusion**, so the SVD chain stays fused, and cached in a bounded runtime
+    cache.
+- **Single-kernel fragments.** A fragment that compiles to **at most one kernel** (`Add` pass-through, `Neg`, one
+  `dot_general`) has nothing to fuse. It runs directly on the session through the `_read` dispatch:
+  - structural ops as views (D1);
+  - extension ops through their **registered session executor**, never through the one-op compile fallback
+    (`execute_extension_op_via_runtime`).
+
+  This is a cached property of the fragment, not a cost model.
+- **Promotion.** The second sighting of a root structural hash builds the whole-backward program (the existing
+  replay → transform → compile → prepare route) and stores it in tier 1. Later backwards of that structure hit
+  tier 1, with fusion across ops.
+
+**One rule set.** Rules emit through `AdEmitter` (#2784) instead of `&mut SemanticProgramBuilder`.
+- The trait covers `add_op`, `value_metadata`, resolved extents and shape-payload translation.
+- It also has an **extension-op entry** (`add_extension`). For example, the LU solve rules emit
+  `LinalgOp::LuSolvePrepared`.
+- The public extension rule traits change. That is a breaking change, which is accepted.
+
+**Traversal** (D6): reverse walk for VJP and forward walk for JVP, restricted to the nodes that matter.
+- Fan-in cotangents are merged, and each is freed after its last consumer.
+- **Seeds:** the seed is the caller's cotangent, of the output's shape (`vjp`, `backward_with`). Only the implicit
+  unit seed of a scalar output is rank-0.
+
+**Prerequisites (#2782, #2783).**
+- **Complete residual masks**, for VJP and JVP, core and extension rules alike.
+  - `Rem` declares no residuals.
+  - `exp` and `tanh` JVP must use the saved output: `y·dx` and `(1 − y²)·dx`.
+- **Concrete output metadata** on journal nodes.
+- **Inactive inputs.** Rules emit nothing for inputs that do not need a gradient.
+
+**Higher-order AD.**
+- Composable derivatives are the functional `grad` / `vjp` / `jvp`. While grad mode is enabled they return
+  tracked results: each tier-1 run or fragment run is recorded as one journal node, whose derivative is that
+  program's derivative.
+- `backward()` never records (D1).
+- There is no `create_graph` option.
+
+**Gate for retiring the replay path.** Measure against the **current warm VJP**: same inputs, 1 thread and the pool
+size. The cases:
+1. `sum(x + c)` on `[2,2]`;
+2. the #2774 MLP shape;
+3. `sum(tanh(exp(x*x + c)))` on `[1<<20]` f32;
+4. the VJP of `svd` on `[64,64]` and `[512,512]` f64.
+
+Record `elementwise_region_execution_counts()` for cases 3 and 4.
+- Tier 1 must be faster on case 1 and no slower on cases 2–4.
+- Tier 2 must fuse at least what the current path fuses inside each rule (case 4).
+- For tier 2, also report a backward whose structure changes on every call.
+
+**Supersedes, once the gate passes.** [traced-over-trace-context.md](traced-over-trace-context.md) D2 / §3.8 for
+derivative execution: there is no whole-journal replay per backward. The journal and its `Send + Sync` property
+stay. It also supersedes the eager-VJP route in
+[execution-engine-provider-architecture.md](execution-engine-provider-architecture.md).
+
+**GPU.** Measure the same cases on a CUDA host when one is available. Fused tier-1 programs and fragments amortize
+launches the way prepared programs do today.
+
+### D4. Stride-0 operands are fixed in strided-basic
+
+- In `inner_loop_map1` / `inner_loop_map3`, a stride-0 operand's **load** moves out of the loop, as
+  `inner_loop_map2` already does. The element function is still called once per element: `map_into` takes an
+  `Fn + Sync`, which is not a purity guarantee.
+- A `fill` is used only on a path known to be a plain copy.
+- tenferro-rs then bumps the strided family.
+- The `select` VJP keeps its broadcast constant zero.
+  - Rejected: `cotangent * convert(condition)`. It would leak NaN/Inf from the branch that was not selected.
+  - Rejected: a compact zero. It would add a full-size allocation and fill to every call.
+- **Deferred:** tile-based execution in strided-basic (#2752, tensor4all/strided-rs#526).
+
+### D5. Acceptance counts the removed work at its source
+
+- Each item is accepted against a counter placed where the removed work happens. A global allocator is not used:
+  it also counts outputs the operation needs, and it misses copies into pooled buffers. Examples:
+  - input-materialization calls and bytes;
+  - LU factorizations;
+  - derivative-program compiles and `prepare` calls;
+  - lowering calls on a prepare hit;
+  - kernel calls for the side of a cotangent that is discarded.
+- Timings are reported in the PR as before/after numbers on representative cases. Tests do not assert them.
+
+### D6. The AD traversal becomes a separable module, then moves to tidu-rs
+
+The part worth separating is the one that decides **in which order the graph is differentiated and which
+gradients are computed and added**. It is not the rules or the runtime.
+
+| Owner | Responsibilities |
+|---|---|
+| AD traversal: first a tenferro-ad module, later tidu | JVP forward walk and VJP reverse walk; activity from the requested inputs; the difference between an absent gradient and a numeric zero; merging fan-in cotangents. The addition itself is a callback supplied by the caller. |
+| tenferro-ad and the op families | The derivative formulas (`mul`, `solve`, FFT, …); which primal values are saved; shape, dtype and complex-conjugation semantics; extension registration; recording the eager journal. |
+| tenferro runtime and backends | Retained storage and views, buffer lifetimes, execution on a session, fusion, `prepare` and its caches. |
+
+**Steps.**
+1. Build the boundary as a module inside tenferro-ad, as part of the `AdEmitter` work.
+2. Have eager and traced both call the same traversal directly. Each passes its own value IDs. No common graph is
+   built at each conversion.
+3. Only after both use it, move the module to tidu-rs.
+
+**Independence test.** A scalar example with no tenferro dependency shows:
+- the two contributions of `x * x` are added;
+- an input that is not connected gets an absent gradient;
+- an arbitrary seed is preserved.
+
+**Not built:** a compatibility layer for the old tidu API, a separate rule registry, or a new cache.
+
+**History.** #1695 proposed the same extraction. It was folded into #974 and deferred, and the old tidu-rs is
+archived (tensor4all/tidu-rs#48). The reason to revisit it now is concrete: eager and traced will execute the same
+rules in two ways, which tests the traversal boundary in practice. Reactivating tidu-rs is a maintainer decision.
+
+## Delivery
+
+The plan table, with phases and dependencies, is kept up to date in the tracking issue
+[#2793](https://github.com/tensor4all/tenferro-rs/issues/2793). The items are:
+
+| Item | Issue |
+|---|---|
+| Tracked op reads its inputs in place | #2778 |
+| Shared retained storage (leaves, `transpose`/`reshape`/`slice`/`broadcast_in_dim`, untracked inputs) | #2779 |
+| Cheaper tracked-result recording; journal-reachable leaf lookup | #2780 |
+| `backward()` accumulate-only, first gradient moved | #2781 |
+| Complete residual masks (VJP and JVP) and journal metadata | #2782 |
+| No cotangent work for inactive inputs | #2783 |
+| `AdEmitter` (core and extension ops) and the traversal module | #2784 |
+| Tier 1: structural hash and whole-backward cache | #2785 |
+| Eager JVP, both tiers | #2786 |
+| Tier 2: per-op fused fragments and promotion | #2797 |
+| Lean run entry for cached prepared programs | #2796 |
+| Prepared-plan lookup before lowering | #2788 |
+| `vjp_many` placeholder seed keeps its key | #2789 |
+| Reshape at last use moves the buffer | #2790 |
+| `Runtime::run` signature check without rebuilding | #2791 |
+| strided-basic stride-0 load hoisting | tensor4all/strided-rs#533 |
+| Bump strided, close #2773 | #2792 |
+| tcontract strided routes on aarch64, per route | tensor4all/tcontract-rs#228 |
+| Move the traversal module to tidu-rs (maintainer decision) | #2798 |
+
+#2787 (exact equality for the fingerprint-keyed derivative cache) was closed: #2785 removes that cache.
