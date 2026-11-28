@@ -541,6 +541,11 @@ The current recorded eager VJP maps to this pipeline as
 The eager recorder remains a frontend; derivative execution does not preserve
 a separate legacy graph-runtime path.
 
+Accepted change (2026-11-29, not yet implemented): eager backward and JVP will
+execute the semantic AD rules op by op through an `AdEmitter` instead of this
+pipeline; traced/jit derivatives keep it. See
+[eager-ad-op-by-op.md](eager-ad-op-by-op.md) D3 and #2785.
+
 ### Runtime plan compilation
 
 `Runtime::prepare_for` is the second compiler stage. Given a

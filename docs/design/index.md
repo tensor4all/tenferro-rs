@@ -34,6 +34,7 @@ migration notes live under [Plans](../plans/), not this active design index.
 | [eager-concatenate-shape-recording.md](./eager-concatenate-shape-recording.md) | Exact-shape semantic recording for eager concatenate and mixed-activity stack AD (#1692) |
 | [eager-semantic-promotion-recording.md](./eager-semantic-promotion-recording.md) | Shared eager execution/semantic input-promotion planning for AD-safe mixed dtypes (#1698) |
 | [eager-semantic-metadata-scope-retention.md](./eager-semantic-metadata-scope-retention.md) | Metadata-scope lifetime transfer across eager semantic helper nodes (#1700) |
+| [eager-ad-op-by-op.md](./eager-ad-op-by-op.md) | Accepted (not yet implemented) design from the #2771–#2775 audit: copy only for layout, cache keys computable before the cached work, eager backward/JVP executed op by op through an `AdEmitter`, stride-0 fixes upstream; tracking #2793 |
 | [gpu-backend-design.md](./gpu-backend-design.md) | GPU backend architecture |
 | [cuda-surface.md](./cuda-surface.md) | Which `tenferro_gpu::cuda` items are public surface, which stay hidden and workspace-internal, and which lose `pub` (#2298); the generated per-item table is [the CUDA surface inventory](../internals/cuda-surface-inventory.md) |
 | [1945-release-capability-matrix.md](./1945-release-capability-matrix.md) | What #1945 has released, deferred or left unmeasured at the pinned revisions, the guidance naming each capability, and the downstream adoption gates |
