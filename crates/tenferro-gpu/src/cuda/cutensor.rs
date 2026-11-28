@@ -414,9 +414,10 @@ const MAX_CACHED_PLANS: usize = 128;
 /// The bound on a device smaller than [`LARGE_DEVICE_BYTES`]: what a card that cannot hold the
 /// working set of a large workload keeps (the bound before #2777).
 const SMALL_DEVICE_CACHED_PLANS: usize = 32;
-/// The device memory from which [`MAX_CACHED_PLANS`] applies: a card that cannot hold the
-/// 51-65 GiB a large workload retains keeps the small bound.
-const LARGE_DEVICE_BYTES: u64 = 48 << 30;
+/// The device memory from which [`MAX_CACHED_PLANS`] applies: the 80 GiB class. A large workload
+/// retains 51-65 GiB, so a card below 64 GiB (the 48 GiB A6000/A40/L40S tier included) keeps the
+/// small bound.
+const LARGE_DEVICE_BYTES: u64 = 64 << 30;
 
 /// The plan-cache bound for a device of `total_memory_bytes` (0 when unknown, which takes the
 /// small bound).
@@ -706,15 +707,7 @@ impl Cutensor {
             check(status, "contract", "cutensorCreate")?;
             raw
         };
-        let total_memory = crate::cuda::cuda_devices()
-            .ok()
-            .and_then(|devices| {
-                devices
-                    .into_iter()
-                    .find(|info| info.id() == runtime.device_id())
-            })
-            .map(|info| info.total_memory_bytes())
-            .unwrap_or(0);
+        let total_memory = runtime.device_info().total_memory_bytes();
         Ok(Cutensor {
             handle,
             max_cached_plans: plan_cache_bound(total_memory),
@@ -729,6 +722,12 @@ impl Cutensor {
             library,
             vtable,
         })
+    }
+
+    /// The number of plans this handle caches before it evicts, from the device's memory.
+    #[doc(hidden)]
+    pub fn max_cached_plans(&self) -> usize {
+        self.max_cached_plans
     }
 
     /// Plans built so far (the cold count).

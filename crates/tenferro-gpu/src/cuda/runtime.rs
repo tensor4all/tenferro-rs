@@ -236,7 +236,9 @@ const POOL_RELEASE_SHARE_DEN: u128 = 10;
 /// **Memory cost (#2777).** The default is 90 % of the device's total memory. Measured on an A100
 /// 80 GB, the lower default budget idled 1.26 s of a 5.04 s run (25 %); a 90 % ceiling leaves
 /// 0.04 s. The price is resident memory: a process can hold 51–65 GiB of an 80 GiB card between
-/// runs. A caller that shares the device sets `TENFERRO_CUDA_POOL_RELEASE_MIB` lower.
+/// runs. The budget is a retention ceiling with no trim-and-retry on allocation failure, so a caller
+/// that shares the device sets `TENFERRO_CUDA_POOL_RELEASE_MIB` lower, or calls
+/// [`CudaRuntime::trim_pool`] before a large allocation.
 fn pool_release_threshold_bytes(total_memory_bytes: u64) -> usize {
     let override_mib = std::env::var("TENFERRO_CUDA_POOL_RELEASE_MIB")
         .ok()

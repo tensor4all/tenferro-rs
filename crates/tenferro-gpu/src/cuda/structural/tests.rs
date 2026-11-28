@@ -2424,7 +2424,8 @@ fn a_refused_vendor_plan_keeps_the_reused_destination_copy() {
 
 /// Evicting a cuTENSOR plan does not drain the stream (#2706).
 ///
-/// Forty shapes cycle through a cache of 32 plans, so on the second pass every call misses and
+/// Eight more shapes than the device's cache bound (40 against 32 on a small device, 136 against
+/// 128 on a large one, #2777) cycle through the cache, so on the second pass every call misses and
 /// evicts. The evicted plan waits for an event recorded after its last launch instead of a
 /// `cuStreamSynchronize`, which also let the allocation pool hand back idle memory. The second
 /// pass therefore adds no stream wait, every result is right, the queue of waiting plans stays
@@ -2444,7 +2445,9 @@ fn evicting_a_cutensor_plan_does_not_drain_the_stream() {
             .collect()
     };
     let (n, k) = (3usize, 2usize);
-    let shapes: Vec<usize> = (2..42).collect();
+    let mut cutensor = Cutensor::new(&runtime).expect("cuTENSOR");
+    let bound = cutensor.max_cached_plans();
+    let shapes: Vec<usize> = (2..2 + bound + 8).collect();
     let b = runtime
         .upload_bytes(&bytes(&vec![2.0f64; k * n]))
         .expect("b");
@@ -2458,7 +2461,6 @@ fn evicting_a_cutensor_plan_does_not_drain_the_stream() {
             .expect("d");
         operands.push((m, a, d));
     }
-    let mut cutensor = Cutensor::new(&runtime).expect("cuTENSOR");
     let contract = |cutensor: &mut Cutensor, m: usize, a, d| {
         let m = m as i64;
         cutensor
@@ -2489,7 +2491,7 @@ fn evicting_a_cutensor_plan_does_not_drain_the_stream() {
                 conj_b: false,
             })
             .expect("contract");
-        assert!(cutensor.cached_plans() <= 32, "the cache stays bounded");
+        assert!(cutensor.cached_plans() <= bound, "the cache stays bounded");
         assert!(
             cutensor.retiring_plans() <= 32,
             "the plans waiting for their event stay bounded"

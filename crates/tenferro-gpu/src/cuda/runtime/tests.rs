@@ -147,8 +147,11 @@ fn the_default_budget_is_ninety_percent_of_the_device_without_a_clamp() {
     );
     // An unknown device size still yields the floor rather than zero.
     assert_eq!(pool_release_threshold_from(None, 0), MIN_POOL_RELEASE_BYTES);
-    // The share does not overflow on an absurd device size.
-    assert!(pool_release_threshold_from(None, u64::MAX) > (80 * GIB) as usize);
+    // The share does not overflow on an absurd device size, and saturates where `usize` is narrow.
+    assert_eq!(
+        pool_release_threshold_from(None, u64::MAX),
+        usize::try_from(u128::from(u64::MAX) * 9 / 10).unwrap_or(usize::MAX)
+    );
 }
 
 #[test]
