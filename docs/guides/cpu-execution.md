@@ -237,3 +237,58 @@ registration binds to, and `runtime_engine_registration_with_id` lets one
 process register two CPU engines under distinct IDs. The engine carries no
 placement or domain identity: two engines differ by the pool they own and by
 the ID the caller registered them under.
+
+### Releasing the plan cache
+
+`CpuEngine::plan_cache()` is more than a log source: it is the handle that
+releases the memory a long-running process accumulates.
+
+**What the cache holds.** Plan tables: compiled contraction plans and their
+scatter maps (one `i64` per index of each role group of the packed strategy).
+It does not hold operand buffers, and it is not the buffer pool.
+`CpuEngine::reset_buffer_pool()` therefore does **not** touch plans. This is
+also why the CPU has no counterpart of the GPU release threshold (#2706): the
+GPU side tunes a workspace *pool*, the CPU side retains plan *tables*, and the
+two are different memory with different knobs.
+
+**How to release it, in two levels.**
+
+- `engine.plan_cache().clear()` drops plans only. Call it between independent
+  phases of a long-running process. It takes `&self`, and it drops the plans
+  of every engine that shares the cache (`CpuPlanCache` clones share).
+- `engine.clear_runtime_caches()` drops plans, the buffer pool and the
+  extension caches together. It is `#[doc(hidden)]`, an internal convenience
+  rather than a supported entry point, so do not build on it. Its public
+  pieces are `plan_cache().clear()` and `reset_buffer_pool()`; the extension
+  caches have no public handle on the engine, so only `clear_runtime_caches()`
+  releases them.
+
+<!-- snippet-source: docs/tutorial-code/src/bin/core_tensor_snippets.rs#cpu_execution_plan_cache_release -->
+```rust
+let mut engine = tenferro_cpu::CpuEngine::serial();
+// ... run one phase of work ...
+engine.plan_cache().clear(); // plan tables only
+engine.reset_buffer_pool(); // buffers only; plans are untouched
+assert_eq!(engine.plan_cache().stats().entries, 0);
+```
+<!-- end-snippet-source -->
+
+**Why the bound is bytes, not a count.** Plans differ by five orders of
+magnitude: a few KiB for an ordinary plan, 0.4 to 7 GiB for a plan with large
+free groups. A count cannot bound memory under that spread. Measured on n30m14,
+128 entries with no byte limit held 15.1 GiB and 32 entries 4.5 GiB.
+
+**What the 1 GiB default means.** `CpuPlanCache::contraction_limit_bytes()`
+defaults to 1 GiB (`set_contraction_limit_bytes` changes it). It is a byte
+bound that fires long before the 1024-slot cap: on n30m14, 35 entries were held
+against 1024 slots, with 70 byte evictions and 0.81 GiB reported.
+
+**A caveat before you raise it.** Once tcontract-rs#222 is in use, 1 GiB and
+24 GiB are the same run, because the fix removes the per-element scatter
+tables and the bound no longer fires. #222 is not in `main` at the time of
+writing; until it is, a bound below the whole working set does not buy back a
+warm loop either. Raising the bound tunes something that stops mattering once
+the fix lands.
+
+The measurements are in
+[`docs/worklogs/2026-11-28-cpu-plan-cache-bound-2742`](../worklogs/2026-11-28-cpu-plan-cache-bound-2742/README.md).
