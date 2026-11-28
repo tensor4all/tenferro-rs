@@ -25,6 +25,20 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   moves to `v2`. Fingerprints are process-local cache keys and nothing persists
   them.
 
+### Changed
+
+- **CUDA defaults: pool release threshold at 90 % of the device, plan cache bound
+  128** (#2777, from #2706). The allocation pool's default idle-memory budget is
+  now 90 % of the device's total memory (it was one eighth, clamped to 4 GiB);
+  `MAX_POOL_RELEASE_BYTES` (4 GiB) is gone from the default path, and an explicit
+  `TENFERRO_CUDA_POOL_RELEASE_MIB` is unchanged (256 MiB floor, the device's
+  memory as ceiling). `MAX_CACHED_PLANS` goes 32 → 128 on devices of 48 GiB or
+  more; smaller devices keep 32. **Memory cost:** a large workload now holds
+  51–53 GiB (cuTENSOR 2.6.0) or 64.7 GiB (2.8.1) of an 80 GiB card between runs,
+  instead of about 4 GiB, in exchange for 1.2 s per run (1.26 s of 5.04 s idle
+  before, 0.04 s after) and zero plan evictions on a 107-plan workload (123 at
+  bound 32). Set `TENFERRO_CUDA_POOL_RELEASE_MIB` lower on a shared device.
+
 ### Added
 
 - **Sampled einsum: `SampledEinsumPlan` and `einsum_at` (#2675).** A
