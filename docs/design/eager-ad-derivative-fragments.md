@@ -178,7 +178,8 @@ size. The cases:
 3. `sum(tanh(exp(x*x + c)))` on `[1<<20]` f32;
 4. the VJP of `svd` on `[64,64]` and `[512,512]` f64.
 
-Record `elementwise_region_execution_counts()` for cases 3 and 4.
+Use the D6 baseline harness for both backward alone and tracked forward plus backward. The latter includes the
+cost of hashing each recorded node. Record `elementwise_region_execution_counts()` for cases 3 and 4.
 - Tier 1 must be faster on case 1 and no slower on cases 2–4.
 - Tier 2 must fuse at least what the current path fuses inside each rule (case 4).
 - For tier 2, also report a backward whose structure changes on every call.
@@ -214,22 +215,34 @@ launches the way prepared programs do today.
   - kernel calls for the side of a cotangent that is discarded.
 - Timings are reported in the PR as before/after numbers on representative cases. Tests do not assert them.
 
-### D6. The AD traversal becomes a separable module, then moves to tidu-rs
+### D6. Benchmark and extract the AD traversal before introducing the eager caches
 
 The part worth separating is the one that decides **in which order the graph is differentiated and which
 gradients are computed and added**. It is not the rules or the runtime.
 
 | Owner | Responsibilities |
 |---|---|
-| AD traversal: first a tenferro-ad module, later tidu | JVP forward walk and VJP reverse walk; activity from the requested inputs; the difference between an absent gradient and a numeric zero; merging fan-in cotangents. The addition itself is a callback supplied by the caller. |
+| tidu | JVP forward walk and VJP reverse walk; activity from the requested inputs; the difference between an absent gradient and a numeric zero; merging fan-in cotangents. The addition itself is a callback supplied by the caller. |
 | tenferro-ad and the op families | The derivative formulas (`mul`, `solve`, FFT, …); which primal values are saved; shape, dtype and complex-conjugation semantics; extension registration; recording the eager journal. |
 | tenferro runtime and backends | Retained storage and views, buffer lifetimes, execution on a session, fusion, `prepare` and its caches. |
 
-**Steps.**
-1. Build the boundary as a module inside tenferro-ad, as part of the `AdEmitter` work.
-2. Have eager and traced both call the same traversal directly. Each passes its own value IDs. No common graph is
-   built at each conversion.
-3. Only after both use it, move the module to tidu-rs.
+**Measurement and delivery order.** #2798 owns the first two steps. Its benchmark can be added in tenferro
+while the maintainer considers reactivating tidu-rs and adding the dependency.
+
+1. **Baseline.** Pin the current implementation at `6e8f333e` and the benchmark harness revision. Time uncached
+   semantic JVP and VJP on a prebuilt short chain, a longer chain of the same ops, and a graph whose branches
+   rejoin. Build the graphs outside the timed region and check the resulting derivatives. Report time per
+   transform and the slope per additional node. A warm eager VJP skips the transform and cannot measure this
+   cost. Also record backward alone and tracked forward plus backward for the four D3 workloads.
+2. **Extraction.** Move the existing walks to tidu. The current semantic JVP/VJP drivers pass their native
+   `ProgramValue` IDs and callbacks to the traversal. The comparison uses the same rules, replay path, caches
+   and runtime on both revisions. Run the baseline harness on the extraction-only change with the same inputs,
+   release settings, backend and thread counts. Report the paired delta, including adapter work. A scalar
+   example in tidu checks the contract below.
+3. **Eager caches.** Use the extracted implementation as the reference for tier 1 (#2785), then compare tier 2
+   (#2797) with tier 1 on changing structures. Reuse the four D3 workloads and timing boundaries, and report
+   the original warm baseline alongside the staged measurements. The fragment VJP and eager JVP (#2786)
+   pass journal value IDs directly to tidu. Each caller keeps its existing graph representation.
 
 **Independence test.** A scalar example with no tenferro dependency shows:
 - the two contributions of `x * x` are added;
@@ -255,7 +268,8 @@ The plan table, with phases and dependencies, is kept up to date in the tracking
 | `backward()` accumulate-only, first gradient moved | #2781 |
 | Complete residual masks (VJP and JVP) and journal metadata | #2782 |
 | No cotangent work for inactive inputs | #2783 |
-| `AdEmitter` (core and extension ops) and the traversal module | #2784 |
+| Benchmark the current transforms and extract traversal to tidu before the eager caches | #2798 |
+| `AdEmitter` for core and extension ops | #2784 |
 | Tier 1: structural hash and whole-backward cache | #2785 |
 | Eager JVP, both tiers | #2786 |
 | Tier 2: per-op fused fragments and promotion | #2797 |
@@ -267,6 +281,5 @@ The plan table, with phases and dependencies, is kept up to date in the tracking
 | strided-basic stride-0 load hoisting | tensor4all/strided-rs#533 |
 | Bump strided, close #2773 | #2792 |
 | tcontract strided routes on aarch64, per route | tensor4all/tcontract-rs#228 |
-| Move the traversal module to tidu-rs (maintainer decision) | #2798 |
 
 #2787 (exact equality for the fingerprint-keyed derivative cache) was closed: #2785 removes that cache.
