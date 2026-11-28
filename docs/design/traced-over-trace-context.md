@@ -642,9 +642,10 @@ All five were approved in the maintainer review of #2418 at `38877fabe`.
   tenferro-ad, with `Send + Sync` assertions on both `EagerTensor` and the
   journal type.
   *To be superseded for derivative execution (accepted 2026-11-29, not yet
-  implemented, gated on measurement):* eager backward and JVP will run cached,
-  fused per-op derivative fragments instead of replaying the whole journal
-  into the canonical builder per call; the journal and its `Send + Sync`
+  implemented, gated on measurement):* eager backward and JVP will look up a
+  whole-backward program by a record-time structural hash, or run fused
+  per-op derivative fragments on a miss, instead of replaying the whole
+  journal into the canonical builder per call; the journal and its `Send + Sync`
   property stay. See
   [eager-ad-derivative-fragments.md](eager-ad-derivative-fragments.md) D3 and
   #2785 / #2786.
