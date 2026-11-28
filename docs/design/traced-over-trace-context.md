@@ -641,11 +641,13 @@ All five were approved in the maintainer review of #2418 at `38877fabe`.
   compile, only replayed into the canonical builder (§3.8). It stays private to
   tenferro-ad, with `Send + Sync` assertions on both `EagerTensor` and the
   journal type.
-  *Superseded for derivative execution (accepted 2026-11-29, not yet
-  implemented):* eager backward and JVP will execute the AD rules op by op
-  instead of replaying the journal into the canonical builder; the journal and
-  its `Send + Sync` property stay. See
-  [eager-ad-op-by-op.md](eager-ad-op-by-op.md) D3 and #2785 / #2786.
+  *To be superseded for derivative execution (accepted 2026-11-29, not yet
+  implemented, gated on measurement):* eager backward and JVP will run cached,
+  fused per-op derivative fragments instead of replaying the whole journal
+  into the canonical builder per call; the journal and its `Send + Sync`
+  property stay. See
+  [eager-ad-derivative-fragments.md](eager-ad-derivative-fragments.md) D3 and
+  #2785 / #2786.
 * **D3 approved — import contract.** `ProgramImport` gains an input remap and
   optional bindings; the semantic AD transform imports structure only (§3.6).
 * **D4 approved, option (b) — extension trait count.** Two traits per family, the
