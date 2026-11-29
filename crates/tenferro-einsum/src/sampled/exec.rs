@@ -20,7 +20,7 @@ use tenferro_tensor::{
 };
 
 use super::plan::{Instr, PairStep, Program};
-use crate::chunked::{run_chunks, ChunkSource};
+use crate::chunked::{run_chunks, run_chunks_staged, ChunkSource};
 use crate::{ConcreteEinsumPlan, Error, Result};
 
 /// What one run measured.
@@ -305,8 +305,22 @@ pub(crate) fn execute_concrete(
             }
             Instr::Pairs(step) => {
                 let dtype = slot(operands, &temps, step.left)?.dtype();
-                let mut result =
-                    exec.fill_scalar(&step.out_shape, ContractionScalar::zero(dtype)?)?;
+                // A device engine takes a destination view of at most 8 modes
+                // (CUDA dot copy ABI), and a step result has one axis per
+                // label (rank 22 on the 30-qubit circuit). It is held as
+                // `[prefix, rows, suffix]` and relabeled at the end, and each
+                // chunk is contracted into an owned tensor and copied in.
+                let staged = matches!(
+                    slot(operands, &temps, step.left)?.placement().memory_kind,
+                    MemoryKind::Device
+                );
+                let [prefix, rows, suffix] = around(&step.out_shape, step.out_axis);
+                let held_shape = if staged {
+                    vec![prefix, rows, suffix]
+                } else {
+                    step.out_shape.clone()
+                };
+                let mut result = exec.fill_scalar(&held_shape, ContractionScalar::zero(dtype)?)?;
                 live += numel(result.shape());
                 stats.peak_elements = stats.peak_elements.max(live);
                 let held = {
@@ -317,19 +331,33 @@ pub(crate) fn execute_concrete(
                         right: slot(operands, &temps, step.right)?,
                         gathered: &gathered,
                     };
-                    let overwrite = DotGeneralAccumulation::overwrite(dtype)?;
                     let mut out = TensorWrite::from_view(view_mut(&mut result)?);
-                    run_chunks(
-                        &source,
-                        0..step.chunks(),
-                        exec,
-                        &mut out,
-                        overwrite,
-                        overwrite,
-                    )?
+                    if staged {
+                        run_chunks_staged(
+                            &source,
+                            0..step.chunks(),
+                            exec,
+                            &mut out,
+                            &step.out_shape,
+                        )?
+                    } else {
+                        let overwrite = DotGeneralAccumulation::overwrite(dtype)?;
+                        run_chunks(
+                            &source,
+                            0..step.chunks(),
+                            exec,
+                            &mut out,
+                            overwrite,
+                            overwrite,
+                        )?
+                    }
                 };
                 stats.peak_elements = stats.peak_elements.max(live + held);
                 stats.chunks += step.chunks();
+                if staged {
+                    result =
+                        exec.reshape_read(TensorRead::from_tensor(&result), &step.out_shape)?;
+                }
                 temps[step.out] = Some(result);
                 continue;
             }

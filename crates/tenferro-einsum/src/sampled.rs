@@ -323,7 +323,8 @@ pub struct SampledStepReport {
 /// being contracted. They exclude the caller's operands, the returned
 /// result's storage outside the program, backend scratch (packing buffers,
 /// a CPU contraction that cannot write into the window computes the chunk
-/// and then copies it), and, on the eager layer, what the tape keeps for the
+/// and then copies it; on a device engine every chunk's own result before
+/// its copy into the window), and, on the eager layer, what the tape keeps for the
 /// backward pass. The executors measure the same quantity on the tensors
 /// they actually hold ([`SampledEinsumPlan::execute_with_stats`]).
 ///

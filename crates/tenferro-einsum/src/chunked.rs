@@ -78,6 +78,51 @@ pub(crate) fn run_chunks<S: ChunkSource>(
     Ok(held_peak)
 }
 
+/// [`run_chunks`] for a windowed destination that must not receive the
+/// contraction itself, as on a device engine: the CUDA dot accepts a
+/// destination *view* of at most 8 modes, while an owned output has no such
+/// ceiling.
+///
+/// Each chunk is contracted into a tensor the plan allocates (`full_shape`
+/// with the chunk's window extent on the window axis), then copied into its window of
+/// `out`, which is `full_shape` merged to `[prefix, extent, suffix]` around
+/// the window axis (rank 3, whatever the rank of `full_shape`). Both sides of
+/// the copy are rank-3 relabelings of compact tensors. The chunk's tensor is
+/// backend scratch for the peak accounting, like a CPU contraction that
+/// cannot write into the window. Chunks overwrite their window.
+pub(crate) fn run_chunks_staged<S: ChunkSource>(
+    source: &S,
+    ids: Range<usize>,
+    exec: &mut dyn Engine,
+    out: &mut TensorWrite<'_>,
+    full_shape: &[usize],
+) -> crate::Result<usize> {
+    let mut held_peak = 0;
+    for id in ids {
+        let held = source.hold(id, exec)?;
+        held_peak = held_peak.max(S::held_elements(&held));
+        let reads = source.reads(&held)?;
+        let (axis, range) = source.window(id).ok_or_else(|| {
+            tenferro_tensor::Error::runtime_state(
+                "chunked einsum",
+                "a staged chunk needs a destination window",
+            )
+        })?;
+        // The allocating run, as the dense steps use: the contraction is not
+        // always a plain dot, and its non-dot route accumulates on the host.
+        let chunk = source.plan(id).run_reads(&reads[..], exec)?;
+        let merged = [
+            full_shape[..axis].iter().product(),
+            range.len(),
+            full_shape[axis + 1..].iter().product(),
+        ];
+        let staged = exec.reshape_read(TensorRead::from_tensor(&chunk), &merged)?;
+        let target = window(out, 1, range)?;
+        exec.copy_read_into(TensorRead::from_tensor(&staged), target)?;
+    }
+    Ok(held_peak)
+}
+
 /// A shorter-lived write target to the same destination.
 fn reborrow<'b>(out: &'b mut TensorWrite<'_>) -> Res<TensorWrite<'b>> {
     Ok(match out {

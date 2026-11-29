@@ -413,7 +413,18 @@ K. Chen, P. Zhang, PRL 129, 090502). It is a port of Feng Pan's prototype
   elements of live executor temporaries (the prototype's definition) and both
   are measured equal in the tests. Excluded: operands, backend scratch (a CPU
   contraction that cannot write into a strided window computes the chunk and
-  copies it), and what the tape retains for the backward pass.
+  copies it; a device chunk's own result, below), and what the tape retains for the backward pass.
+- **Device engines write windows by copy (#2808).** The CUDA dot takes a
+  destination *view* of at most 8 modes (`t4a_cuda_kernels::MAX_RANK`), and a
+  step result has one axis per label, so a view window of it is refused above
+  rank 8 (rank 22 on the 30-qubit circuit). When the operands are on a device,
+  the step result is held as `[prefix, rows, suffix]` around the configuration
+  axis and relabeled to the step shape at the end; each chunk is contracted by
+  the allocating run (the route of the dense steps, which also covers a
+  contraction that is not a plain dot) and `copy_read_into` writes it into its
+  rank-3 window. This costs one chunk-sized temporary and one copy per chunk;
+  the CPU route is unchanged. Raising the ABI limit instead would change the
+  kernel's fixed-rank launch parameters, which this fix does not.
 - **Not in v0:** the traced spelling (`|P_v|` depends on the sample values, so
   it needs execution-time planning; it is to follow the #2552 one-call grammar
   and lower through the #2707 sub-program machinery), the gather-free v1

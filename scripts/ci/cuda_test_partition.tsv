@@ -590,6 +590,8 @@ host	tenferro-ad::integration	signed_axes::negative_axes_equal_rank_minus_one_on
 host	tenferro-ad::prelude	prelude_calls_traced_ad_operation
 gpu	tenferro-einsum::integration	cuda_eager_tensor::cuda_eager_three_operand_einsum_stays_resident
 gpu	tenferro-einsum::integration	cuda_eager_tensor::cuda_einsum_ownership_copies_stay_resident
+gpu	tenferro-einsum::integration	cuda_sampled_einsum::cuda_pairs_step_with_a_rank_eleven_result_matches_the_host_c64
+gpu	tenferro-einsum::integration	cuda_sampled_einsum::cuda_pairs_step_with_a_rank_eleven_result_matches_the_host_f64
 host	tenferro-einsum	api::tests::registry::options_exist_exactly_for_the_operations_that_declare_them
 host	tenferro-einsum	broadcast::tests::broadcast_decision_only_counts_labels_shared_between_operands
 host	tenferro-einsum	broadcast::tests::classification_covers_every_known_and_symbolic_pairing

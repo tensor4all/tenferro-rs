@@ -2,6 +2,8 @@
 mod broadcast_vjp;
 #[path = "integration/cuda_eager_tensor.rs"]
 mod cuda_eager_tensor;
+#[path = "integration/cuda_sampled_einsum.rs"]
+mod cuda_sampled_einsum;
 #[path = "integration/deterministic_path.rs"]
 mod deterministic_path;
 #[path = "integration/eager_tensor.rs"]
