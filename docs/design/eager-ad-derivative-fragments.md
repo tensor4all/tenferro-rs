@@ -94,7 +94,13 @@ against it.
   1. lower and optimize once per (semantic program, compiler options) and keep the result on the
      `CompiledGraph` / `FrozenProgram`;
   2. look up the prepared-plan cache before lowering, keyed on the inputs listed above;
-  3. compute the root digest once, when the root identity is built, and drop the discarded schedule.
+  3. compute the root digest once, when the root identity is built, and drop the discarded schedule;
+  4. make a hit on the **same** `CompiledGraph` O(1): the graph keeps the `Prepared` roots it produced in a
+     small slot keyed by runtime identity, epoch, targets and input signature. Pointer identity of the frozen
+     program replaces the fingerprint lookup and `exact_eq`, and the signature is compared in place without
+     building an `InputSignature` (#2791). A structurally identical re-traced graph still takes the
+     fingerprint lookup and one `exact_eq`;
+  5. on a hit, reuse the specialization the first prepare settled on, so the redirect loop does not rerun.
 
   The shared value is the execution plan (`PreparedProgram`). A re-traced call that hits gets a `Prepared`
   assembled with its own bindings.
