@@ -13,3 +13,4 @@ chain slope us/node JVP 7.276 -> 7.289  VJP 6.905 -> 6.923
 branch_join slope us/node JVP 5.769 -> 5.716  VJP 6.593 -> 6.556
 
 [exited with code 0]
+# NOTE (added in the #2805 rebase): these files are from the pre-rebase i9-13900HX run. The "False" in the first line compared checksums across graphs; chain and branch_join legitimately differ in the last digit. Per graph/size they are identical. Current evidence: 2798-rebased-before-after-ryzen-ai-max-395.txt and raw2805/.

@@ -134,7 +134,7 @@ sha2 = "0.10"
 omeco = "0.2.4"
 computegraph = "0.1.0"
 # AD traversal (activity, absent vs zero, fan-in merge): tenferro-rs#2798, design D6.
-tidu = { version = "0.1.0", git = "https://github.com/tensor4all/tidu-rs.git", rev = "e24461d722c2d3c7ba64f1c7c0dae5c3860a112f" }
+tidu = { version = "=0.1.0", git = "https://github.com/tensor4all/tidu-rs.git", rev = "e24461d722c2d3c7ba64f1c7c0dae5c3860a112f" }
 
 [profile.dev]
 opt-level = 0

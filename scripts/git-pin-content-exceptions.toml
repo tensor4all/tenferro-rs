@@ -11,3 +11,8 @@
 # published release whose sources match, so the workspace depends on the
 # registry directly. This file stays in place as the place to record a reviewed
 # deviation if a pin is ever reintroduced.
+
+[[exception]]
+package = "tidu"
+reason = "tidu::walk exists only on tensor4all/tidu-rs#54 (unmerged, unpublished); registry 0.1.0 predates it. Remove this entry and return to the registry dependency once tidu-rs#54 is merged and a release containing src/walk.rs is published. Do not merge this PR before that."
+issue = "https://github.com/tensor4all/tenferro-rs/issues/2798"
