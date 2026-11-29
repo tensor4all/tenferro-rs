@@ -20,6 +20,15 @@ const OP: &str = "PreparedDot";
 
 /// A strided layout over a host buffer: lengths, element strides and the offset
 /// of element `[0, ..., 0]`.
+///
+/// # Examples
+///
+/// ```
+/// use tenferro_cpu::DotLayout;
+///
+/// // A 2x3 column-major matrix, built two equivalent ways.
+/// assert_eq!(DotLayout::col_major(&[2, 3]), DotLayout::new(&[2, 3], &[1, 2], 0));
+/// ```
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct DotLayout {
     dims: Vec<usize>,
