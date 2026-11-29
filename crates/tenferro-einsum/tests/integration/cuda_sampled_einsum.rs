@@ -47,8 +47,8 @@ fn wide_pairs(contracted: bool) -> (Network, Samples) {
         output,
         sizes: sizes(&extents),
     };
-    // Five of the twelve (i, k) pairs, one duplicated: neither the full product
-    // nor an outer select, so the step gathers pairs.
+    // Six distinct (i, k) pairs of the twelve: neither the full product nor an
+    // outer select, so the step gathers pairs.
     let samples = Samples::new([0, 1], 6, vec![0, 3, 1, 2, 2, 3, 2, 0, 1, 1, 0, 2]);
     (net, samples)
 }
@@ -59,7 +59,9 @@ fn run(dtype: DType, contracted: bool) {
     let mut rng = Lcg(2808);
     let host = operands(&mut rng, &net, dtype);
     let refs: Vec<&Tensor> = host.iter().collect();
-    // Two pairs per chunk: several chunks, so every window position is written.
+    // A cap of 2048 elements: two pairs per chunk without the contracted label
+    // (1024 elements per operand row), one pair per chunk with it (3072); either
+    // way several chunks, so every window position is written.
     let options = SampleOptions::default()
         .max_chunk_elements(2 * 1024)
         .outer_select_ratio(0.0);

@@ -88,9 +88,8 @@ pub(crate) fn run_chunks<S: ChunkSource>(
 /// window of `out`, which the caller passes as a rank-3 view
 /// `[prefix, extent, suffix]` of the step result around the window axis
 /// (whatever the rank of `full_shape`). The chunk is seen the same way through
-/// a metadata-only view when its layout is compact, which the plan's result
-/// is; a layout that cannot be relabeled is copied once instead. Its tensor is
-/// backend scratch for the peak accounting, like a CPU contraction that cannot
+/// a metadata-only view (the plan's result is compact; a layout that cannot be
+/// relabeled is an error, not a copy). Its tensor is backend scratch for the peak accounting, like a CPU contraction that cannot
 /// write into the window. Chunks overwrite their window.
 pub(crate) fn run_chunks_staged<S: ChunkSource>(
     source: &S,
@@ -118,15 +117,9 @@ pub(crate) fn run_chunks_staged<S: ChunkSource>(
             range.len(),
             full_shape[axis + 1..].iter().product(),
         ];
-        let read = TensorRead::from_tensor(&chunk);
+        let read = reshaped_read(&TensorRead::from_tensor(&chunk), &merged)?;
         let target = window(out, 1, range)?;
-        match reshaped_read(&read, &merged) {
-            Ok(view) => exec.copy_read_into(view, target)?,
-            Err(_) => {
-                let copied = exec.reshape_read(read, &merged)?;
-                exec.copy_read_into(TensorRead::from_tensor(&copied), target)?;
-            }
-        }
+        exec.copy_read_into(read, target)?;
     }
     Ok(held_peak)
 }

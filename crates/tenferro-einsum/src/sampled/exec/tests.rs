@@ -5,47 +5,74 @@ use std::cell::Cell;
 use tenferro_cpu::CpuEngine;
 use tenferro_tensor::Tensor;
 
+use super::around;
+use crate::sampled::plan::Instr;
 use crate::{SampleOptions, SampledEinsumPlan, SampledStepKind, Samples};
 
 thread_local! {
     pub(super) static FORCE_STAGED: Cell<bool> = const { Cell::new(false) };
 }
 
-/// The device route (contract each chunk, copy it into a rank-3 window)
-/// on the host engine: same result as the view-window route, in several
-/// chunks, with a configuration axis that is neither first nor last.
+/// The device route (contract each chunk, copy it into a rank-3 window) on the
+/// host engine: same result as the view-window route, with the configuration
+/// axis in the middle of the step result (prefix and suffix both larger than
+/// one), for one-row chunks, a shorter last chunk, and a single chunk.
 #[test]
 fn staged_windows_equal_view_windows() {
+    // a[a, x, i, y] and b[x, y, k, c]: the pairs result is [a, c, x, p, y]
+    // (left-free, right-free, then the batch labels x, p, y in the left order).
     let a = Tensor::from_vec_col_major(
-        vec![2, 4, 3],
-        (0..24)
+        vec![2, 2, 4, 3],
+        (0..48)
             .map(|v| f64::from(v) * 0.25 - 2.0)
             .collect::<Vec<_>>(),
     )
     .unwrap();
     let b = Tensor::from_vec_col_major(
-        vec![3, 2, 3],
-        (0..18)
+        vec![2, 3, 2, 3],
+        (0..36)
             .map(|v| 1.5 - f64::from(v) * 0.125)
             .collect::<Vec<_>>(),
     )
     .unwrap();
-    // Sampled i (extent 4) on a and k (extent 2) on b; a, b, c stay dense.
-    let spec = "aib,bkc->aikc";
+    let spec = "axiy,xykc->axiykc";
     let (i, k) = (u32::from(b'i'), u32::from(b'k'));
+    // Five distinct (i, k) pairs of the eight.
     let samples = Samples::new([i, k], 5, vec![0, 3, 1, 2, 2, 0, 1, 1, 0, 1]);
-    let mut multi_chunk = false;
-    // Caps that give one-row chunks, a shorter last chunk, and a single chunk.
-    for cap in [8, 20, 1000] {
+
+    let mut chunk_counts = Vec::new();
+    // The cap counts 36 elements per pair (the output block): caps for one pair
+    // per chunk, two (a tail of one), and all five.
+    for cap in [8, 80, 1000] {
         let options = SampleOptions::default()
             .max_chunk_elements(cap)
             .outer_select_ratio(0.0);
         let plan = SampledEinsumPlan::prepare(&[&a, &b], spec, &samples, &options).unwrap();
-        multi_chunk |= plan
-            .report()
-            .steps
+        let step = plan
+            .program
+            .instrs
             .iter()
-            .any(|s| matches!(s.kind, SampledStepKind::Pairs { chunks } if chunks > 1));
+            .find_map(|instr| match instr {
+                Instr::Pairs(step) => Some(step),
+                _ => None,
+            })
+            .expect("a pairs step");
+        let [prefix, _, suffix] = around(&step.out_shape, step.out_axis);
+        assert!(
+            0 < step.out_axis
+                && step.out_axis + 1 < step.out_shape.len()
+                && prefix > 1
+                && suffix > 1,
+            "the window axis must be interior: {:?} axis {}",
+            step.out_shape,
+            step.out_axis
+        );
+        let kind = &plan.report().steps[0].kind;
+        let SampledStepKind::Pairs { chunks } = kind else {
+            panic!("expected a pairs step, got {kind:?}");
+        };
+        chunk_counts.push(*chunks);
+
         let mut engine = CpuEngine::serial();
         let want = plan.execute_with_stats(&[&a, &b], &mut engine).unwrap();
         FORCE_STAGED.with(|f| f.set(true));
@@ -61,5 +88,5 @@ fn staged_windows_equal_view_windows() {
         assert_eq!(got.1.chunks, want.1.chunks, "cap {cap}");
         assert_eq!(got.1.gathered_rows, want.1.gathered_rows, "cap {cap}");
     }
-    assert!(multi_chunk, "a cap must split the pairs step into chunks");
+    assert_eq!(chunk_counts, vec![5, 3, 1], "one-row, shorter tail, single");
 }
