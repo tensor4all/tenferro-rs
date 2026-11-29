@@ -156,16 +156,40 @@ fn slope(points: &[(f64, f64)]) -> f64 {
     (n * sxy - sx * sy) / (n * sxx - sx * sx)
 }
 
+/// One graph family: name, builder, sizes, and nodes per size unit.
+struct Suite {
+    name: &'static str,
+    build: fn(usize) -> FrozenProgram,
+    sizes: &'static [usize],
+    nodes_per: usize,
+}
+
 fn main() {
     let rules = SemanticExtensionRuleSet::new();
     println!("{} cpu_at_start={}", allowed(), cpu_now());
     let mut cpus = vec![cpu_now()];
-    let suites: [(&str, fn(usize) -> FrozenProgram, &[usize], usize); 2] = [
-        ("chain", chain, &[8, 32, 128, 512, 2048], 1),
-        ("branch_join", branch_join, &[2, 8, 32, 128, 410], 5),
+    let suites = [
+        Suite {
+            name: "chain",
+            build: chain,
+            sizes: &[8, 32, 128, 512, 2048],
+            nodes_per: 1,
+        },
+        Suite {
+            name: "branch_join",
+            build: branch_join,
+            sizes: &[2, 8, 32, 128, 410],
+            nodes_per: 5,
+        },
     ];
     println!("graph,n_param,nodes,jvp_us,vjp_us,checksum,dot_identity");
-    for (name, build, sizes, nodes_per) in suites {
+    for Suite {
+        name,
+        build,
+        sizes,
+        nodes_per,
+    } in suites
+    {
         let (mut jp, mut vp) = (vec![], vec![]);
         for &n in sizes {
             let p = build(n);
