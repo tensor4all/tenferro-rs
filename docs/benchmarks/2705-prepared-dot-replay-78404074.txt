@@ -1,0 +1,7 @@
+Cpus_allowed_list:	2 cpu_at_start=2
+side,prepare_us,ordinary_pair_us,prepared_pair_us,ratio,bitwise_equal
+5,58.8,2.981,0.671,0.225,true
+33,9.1,24.148,21.319,0.883,true
+49,17.2,68.102,64.795,0.951,true
+53,11.0,81.106,78.227,0.965,true
+# cpus_observed=["2"] Cpus_allowed_list:	2

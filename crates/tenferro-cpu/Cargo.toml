@@ -105,3 +105,11 @@ path = "tests/direct_faer_on_engine_pool.rs"
 name = "route_faerlimit"
 path = "examples/route_faerlimit.rs"
 required-features = ["route-report"]
+
+[[test]]
+name = "prepared_dot"
+path = "tests/prepared_dot.rs"
+
+[[bench]]
+name = "prepared_dot_replay"
+harness = false
