@@ -17,9 +17,12 @@ use tenferro_runtime::program::{
 use tenferro_runtime::{
     CompiledGraph, DType, ExecutionEngine, GraphCompiler, Runtime, Tensor, TensorRead,
 };
-use tenferro_tensor::{DotGeneralConfig, TensorDot as _};
+use tenferro_tensor::DotGeneralConfig;
 
 const N: usize = 8;
+
+/// A source program and the shapes of its inputs.
+type Case = (FrozenProgram, Vec<Vec<usize>>);
 
 fn input(
     b: &mut SemanticProgramBuilder,
@@ -43,7 +46,7 @@ fn matvec() -> CoreSemanticOp {
     }
 }
 
-fn chain64() -> (FrozenProgram, Vec<Vec<usize>>) {
+fn chain64() -> Case {
     let mut b = SemanticProgramBuilder::new();
     let mut v = input(&mut b, &[N]);
     let x = v;
@@ -63,7 +66,7 @@ fn chain64() -> (FrozenProgram, Vec<Vec<usize>>) {
     (b.finish(&[s]).unwrap(), vec![vec![N]])
 }
 
-fn tanh_exp_square() -> (FrozenProgram, Vec<Vec<usize>>) {
+fn tanh_exp_square() -> Case {
     let mut b = SemanticProgramBuilder::new();
     let x = input(&mut b, &[N]);
     let sq = b.add_op(CoreSemanticOp::Mul, &[x, x]).unwrap()[0];
@@ -75,7 +78,7 @@ fn tanh_exp_square() -> (FrozenProgram, Vec<Vec<usize>>) {
     (b.finish(&[s]).unwrap(), vec![vec![N]])
 }
 
-fn mlp() -> (FrozenProgram, Vec<Vec<usize>>) {
+fn mlp() -> Case {
     let mut b = SemanticProgramBuilder::new();
     let x = input(&mut b, &[N]);
     let (w1, w2, w3) = (
@@ -146,7 +149,7 @@ fn median(mut v: Vec<f64>) -> f64 {
 fn main() {
     println!("cpu_at_start={}", cpu_now());
     println!("graph,prepared_commands_hint,cold_us,same_graph_hit_us,rebuilt_graph_hit_us");
-    let cases: [(&str, fn() -> (FrozenProgram, Vec<Vec<usize>>)); 3] = [
+    let cases: [(&str, fn() -> Case); 3] = [
         ("chain64_vjp", chain64),
         ("tanh_exp_square_vjp", tanh_exp_square),
         ("mlp3_vjp", mlp),
