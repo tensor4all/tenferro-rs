@@ -642,13 +642,13 @@ All five were approved in the maintainer review of #2418 at `38877fabe`.
   tenferro-ad, with `Send + Sync` assertions on both `EagerTensor` and the
   journal type.
   *To be superseded for derivative execution (accepted 2026-11-29, not yet
-  implemented, gated on measurement):* eager backward and JVP will look up a
-  whole-backward program by a record-time structural hash, or run fused
-  per-op derivative fragments on a miss, instead of replaying the whole
-  journal into the canonical builder per call; the journal and its `Send + Sync`
-  property stay. See
+  implemented, gated on measurement):* eager backward and JVP will execute
+  each recorded node's derivative graph (hand-written where the rule provides
+  one, derived otherwise) directly on the session, with elementwise runs fused
+  inside a rule, instead of replaying the whole journal into the canonical
+  builder per call; the journal and its `Send + Sync` property stay. See
   [eager-ad-derivative-fragments.md](eager-ad-derivative-fragments.md) D3 and
-  #2785 / #2786.
+  #2797 / #2786.
 * **D3 approved — import contract.** `ProgramImport` gains an input remap and
   optional bindings; the semantic AD transform imports structure only (§3.6).
 * **D4 approved, option (b) — extension trait count.** Two traits per family, the
