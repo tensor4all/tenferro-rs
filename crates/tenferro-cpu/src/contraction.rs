@@ -1,8 +1,10 @@
 //! Tensor-boundary adapters; numerical plans and scheduling belong to cpueinsum.
 
+mod prepared;
 #[cfg(test)]
 mod tests;
 mod workspaces;
+pub use prepared::{DotLayout, PreparedDot};
 pub use workspaces::ContractionWorkspaces;
 
 use crate::buffer_pool::{BufferPool, PoolScalar};

@@ -73,6 +73,7 @@ mod plan_cache;
 pub use contraction::take_last_plan_route;
 #[doc(hidden)]
 pub use contraction::ContractionWorkspaces;
+pub use contraction::{DotLayout, PreparedDot};
 mod gemm;
 mod indexed_plan_cache;
 mod indexing;
