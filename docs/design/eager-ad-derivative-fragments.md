@@ -1,10 +1,10 @@
-# Eager AD Overhead: Hand-Written Derivative Graphs, Copy and Cache-Key Rules
+# Eager AD Overhead: Per-Rule Derivative Graphs, Copy and Cache-Key Rules
 
 ## Status
 
 Accepted by the maintainer on 2026-11-29 and revised the same day after review. D3 was replaced the same day:
-the two-tier design (a structural-hash whole-backward cache and fused per-op fragments) gave way to hand-written
-derivative graphs executed per node, after the measurements in D3. **Not implemented yet.** The
+the two-tier design (a structural-hash whole-backward cache and fused per-op fragments) gave way to per-node
+execution of derivative graphs that are derived and optimized once per rule variant, after the measurements in D3. **Not implemented yet.** The
 code at `cca34f7c` still does what the "Current behaviour" paragraphs say.
 
 - Tracking issue: [#2793](https://github.com/tensor4all/tenferro-rs/issues/2793). Each work item is a separate
@@ -110,62 +110,80 @@ against it.
 - **Deferred:** hash-consed identity at node construction. It is the general form of this rule but is not needed
   by any current item.
 
-### D3. Eager derivatives execute hand-written derivative graphs per node
+### D3. Eager derivatives execute per-node derivative graphs, derived and optimized once per rule variant
 
 **Target.** Eager backward and eager JVP stop replaying the whole journal into a semantic program, transforming
-it and preparing it. They also keep no derivative cache keyed by graph structure or shape. The traced/jit path
-(`AdContext::vjp` / `vjp_many` / `jvp`, `GraphCompiler`, `Runtime::prepare`) is unchanged.
+it and preparing it on every call. They keep no derivative cache keyed by graph structure or by shape. The
+traced/jit path (`AdContext::vjp` / `vjp_many` / `jvp`, `GraphCompiler`, `Runtime::prepare`) is unchanged.
 
-**Why not cache derivative programs.** Measured on an Apple M2 (serial, release, `78404074`; harness in the PR
-that introduced this section):
+**Why not cache whole derivative programs.** Measured on an Apple M2 (serial, release, `78404074`; harness in
+PR #2802):
 
 | | SVD(u,s,vh) VJP | `sum(tanh(exp(x*x)))` VJP |
 |---|---|---|
 | AD transform (linearize → transpose), symbolic shapes | 390 µs | 36 µs |
 | `prepare`, new shape or cache hit (see D2) | 340–380 µs | about 52 µs |
 | `run` | 60 µs at 8×8, 640 µs at 64×64 | 10 µs at 8×8 |
-| Instructions | 58 | 13 |
+| Semantic ops before lowering / prepared commands | 69 / 58 (includes the forward `svd` and sums) | 13 / 13 |
 | A `Prepared` made at 8×8, run at another shape | rejected (`prepared specialization projection mismatch`) | runs, bit-identical to a fresh prepare |
 
 - The CPU provider specializes elementwise, reduction and layout kernels on dtype and rank only, but
   `dot_general` and indexing ops on every extent (`minimum_specialization_requirements` in
-  `tenferro-cpu/src/runtime_adapter.rs`). A derivative program that contains a contraction therefore needs a
-  `Prepared` per shape.
-- Mechanically derived rules are long: the SVD VJP is 58 instructions. Most of the per-call cost would go into
-  transforming, preparing and dispatching that program, not into arithmetic.
+  `tenferro-cpu/src/runtime_adapter.rs`). A derivative program that contains a contraction needs a `Prepared`
+  per shape.
+- Lowering and optimization (`stage_semantic_program`) work on symbolic shapes, so an optimized derivative graph
+  does not depend on extents, only on rank.
 
-A cache that hides these costs needs structural hashing, exact verification, promotion and per-shape entries.
-Hand-written graphs remove the costs instead.
+**Rule variants.** The unit of reuse is one rule applied to one kind of node, the **variant**:
+op identity and attributes (including the extension op identity), dtype, rank, and which inputs and outputs are
+active. Everything in the variant key is known from the node itself when it is recorded. Shapes and the
+surrounding graph are not part of it.
 
-**Hand-written derivative graphs.** A rule may define two graphs, both through `AdEmitter` (#2784):
-- `linear`: the JVP, the linear map from input tangents to output tangents, given primals and residuals;
-- `transpose`: the VJP, the transpose of that map, from output cotangents to input cotangents.
+**Derived once, kept per variant.** On the first use of a variant in a process:
+1. build the single-node program with symbolic extents of that rank;
+2. derive its JVP (`linearize`) or VJP (linearize, then transpose) with the existing rules;
+3. lower and optimize it with the existing `stage_semantic_program`;
+4. keep both the derived semantic graph (for higher-order AD) and the optimized program (for execution) in the
+   rule's table.
 
-A rule that does not define them keeps today's derivation (linearize, then transpose). That stays the default and
-is the reference in tests. Hand-written graphs are added where the derived one is slow, starting with `svd`
-(#2797); `eig`, `eigh`, `qr`, `lu`, `solve` and `cholesky` follow after the SVD measurement. They are written in
-the same ops as the rest of the graph, so they are differentiable for higher-order AD.
+Later uses read the table. The table is bounded by the number of variants a program uses, never grows with shapes
+or graph size, is cleared by the existing cache-clear calls and counted in `cache_stats`. Reads must be lock-free.
+Measured lookup costs (M2, release, 1,200 entries):
 
-**Tests for every hand-written graph** (fixed seeds, small shapes):
+| Structure | 1 thread | 8 threads, same entry |
+|---|---|---|
+| `HashMap` with SipHash | 23 ns | — |
+| `HashMap` with an Fx-style hash | 3.4 ns | — |
+| Fx `HashMap` behind `RwLock`, `Arc` clone | 12.8 ns | **1,664 ns** |
+| Fx `HashMap` behind `Mutex`, `Arc` clone | 9.7 ns | 280 ns |
+| Per-rule slots indexed directly (`OnceLock`), `Arc` clone | 3.9 ns (1.0 ns without the clone) | 3.0 ns |
+
+A lock on the read path collapses under contention, so the table is a per-rule slot array (or another lock-free
+read structure); only the first use of a variant takes a lock. The cheapest single-node execution it precedes is a
+direct kernel call of about 0.6 µs, so the lookup is below 1% of the node's cost.
+
+**Hand-written graphs are an override.** A rule may supply its own `linear` (JVP) and `transpose` (VJP) graphs
+through `AdEmitter` (#2784) for a variant where the derived, optimized graph is measurably slower. `svd` is the
+first candidate (#2797): compare its derived graph (58 prepared commands including the forward) with a
+hand-written one before adding it. Every hand-written graph is tested, with fixed seeds and small shapes:
 - its JVP and VJP equal the derived ones, within a documented ULP bound;
 - transpose consistency: `⟨J v, w⟩ = ⟨v, Jᵀ w⟩` for random `v`, `w`;
 - traced gradients are unchanged.
 
 **Eager execution, per recorded node.** Backward walks the journal in reverse (traversal, D6) and, for each node
-that reaches a requested input, executes the rule's `transpose` graph directly on the caller's session. JVP does
-the same with `linear`, forward.
+that reaches a requested input, executes its variant's optimized VJP program directly on the caller's session.
+JVP does the same with the JVP program, forward.
 - `dot_general`, decompositions and other non-elementwise ops are called directly on the session. Structural ops
   produce views (D1). Extension ops go through their **registered session executor**, never through the one-op
   compile fallback (`execute_extension_op_via_runtime`). A fixed-layout CPU `dot_general` may use the prepared
   binary contraction of [#2705](https://github.com/tensor4all/tenferro-rs/issues/2705).
-- A maximal run of elementwise ops in the graph executes as **one fused block**. Its `Prepared` is built once per
-  rule emission site, dtype and rank, and kept with the rule. It is keyed by neither shape nor graph structure:
-  elementwise kernels are specialized on dtype and rank only, as measured above. It runs through the lean entry
-  (#2796).
+- A maximal run of elementwise ops in the program executes as **one fused block**. Its `Prepared` is built on the
+  variant's first use and kept with the variant. It is keyed by neither shape nor graph structure: elementwise
+  kernels are specialized on dtype and rank only, as measured above. It runs through the lean entry (#2796).
 - Inputs are borrowed reads of retained values. Fan-in cotangents are merged, and each is freed after its last
   consumer. The seed is the caller's cotangent, of the output's shape; only the implicit unit seed of a scalar
   output is rank-0.
-- Nothing is replayed, transformed, compiled or prepared per call.
+- After a variant's first use, nothing is replayed, transformed, lowered or prepared per call.
 
 **Fusion.** Fusion happens inside a rule, not across recorded ops. Eager forward is not fused across ops either,
 and PyTorch's eager mode fuses nothing. Fusion across ops is what the traced/jit path is for. The large
@@ -186,8 +204,8 @@ elementwise chain below is therefore expected to be slower than the current warm
 
 **Higher-order AD.**
 - Composable derivatives are the functional `grad` / `vjp` / `jvp`. While grad mode is enabled they return
-  tracked results: each op of the derivative graph is executed and recorded on its own, fused blocks included,
-  so the recorded result is differentiable with the ordinary rules.
+  tracked results: they execute the variant's derived **semantic** graph op by op and record each op, so the
+  result is differentiable with the ordinary rules. The optimized program is used only when nothing records.
 - `backward()` never records (D1).
 - There is no `create_graph` option.
 
@@ -198,9 +216,9 @@ size. The cases:
 3. `sum(tanh(exp(x*x + c)))` on `[1<<20]` f32;
 4. the VJP of `svd` on `[64,64]` and `[512,512]` f64.
 
-Use the D6 baseline harness for both backward alone and tracked forward plus backward. Also report a backward
-whose structure changes on every call, and the instruction count of the hand-written SVD graph against the
-derived one.
+Use the D6 baseline harness for both backward alone and tracked forward plus backward, measured after warm-up
+(every variant already derived). Also report a backward whose structure changes on every call, and the
+first-use cost per variant.
 - Must be faster on case 1 and on the changing-structure backward.
 - Must be no slower on cases 2 and 4.
 - Case 3 may be slower (no fusion across ops). Report the ratio.
@@ -209,6 +227,10 @@ derived one.
 derivative execution: there is no whole-journal replay per backward. The journal and its `Send + Sync` property
 stay. It also supersedes the eager-VJP route in
 [execution-engine-provider-architecture.md](execution-engine-provider-architecture.md).
+
+**Rejected: generating the optimized graphs ahead of time into the source.** It removes the first-use cost, but
+the number of variants (dtype × rank × attributes × activity) is large, generated code must be kept in step with
+the rules, and the lookup it saves costs nanoseconds.
 
 **Rejected: two tiers.** A whole-backward prepared program keyed by a record-time structural hash, plus fused
 per-op fragments compiled from the derived rules on a miss. It kept fusion across ops, but needed structural
@@ -296,7 +318,7 @@ The plan table, with phases and dependencies, is kept up to date in the tracking
 | No cotangent work for inactive inputs | #2783 |
 | Benchmark the current transforms and extract traversal to tidu before the eager caches | #2798 |
 | `AdEmitter` for core and extension ops | #2784 |
-| Hand-written SVD derivative graphs; eager backward executes derivative graphs per node | #2797 |
+| Per-variant derived and optimized derivative programs; eager backward executes them per node; SVD override if faster | #2797 |
 | Eager JVP, per node | #2786 |
 | Lean run entry for prepared programs (fused blocks) | #2796 |
 | `prepare`: lower and optimize once per program, look up before lowering (required) | #2788 |

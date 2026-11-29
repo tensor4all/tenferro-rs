@@ -643,8 +643,8 @@ All five were approved in the maintainer review of #2418 at `38877fabe`.
   journal type.
   *To be superseded for derivative execution (accepted 2026-11-29, not yet
   implemented, gated on measurement):* eager backward and JVP will execute
-  each recorded node's derivative graph (hand-written where the rule provides
-  one, derived otherwise) directly on the session, with elementwise runs fused
+  each recorded node's derivative program (derived and optimized once per rule
+  variant, or hand-written where a rule overrides it) directly on the session, with elementwise runs fused
   inside a rule, instead of replaying the whole journal into the canonical
   builder per call; the journal and its `Send + Sync` property stay. See
   [eager-ad-derivative-fragments.md](eager-ad-derivative-fragments.md) D3 and

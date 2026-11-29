@@ -542,8 +542,8 @@ The eager recorder remains a frontend; derivative execution does not preserve
 a separate legacy graph-runtime path.
 
 Accepted change (2026-11-29, not yet implemented, gated on measurement): eager
-backward and JVP will execute each recorded node's derivative graph
-(hand-written where the rule provides one) directly on the session, with
+backward and JVP will execute each recorded node's derivative program
+(derived and optimized once per rule variant) directly on the session, with
 elementwise runs fused inside a rule and no per-call replay, transform or
 `prepare`; traced/jit derivatives keep this pipeline. See
 [eager-ad-derivative-fragments.md](eager-ad-derivative-fragments.md) D3 and
