@@ -16,13 +16,11 @@ fn backward_shares_one_vjp_across_leaves_and_separates_active_masks() {
             s.reduce_sum(&product, Some(&[0]))
         })
         .unwrap();
-    let first = loss
-        .runtime()
+    loss.runtime()
         .with_eager_session(&mut tenferro_cpu::CpuEngine::serial(), |s| {
             s.backward(&loss)
         })
         .unwrap();
-    assert_eq!(first.len(), 2);
     assert_eq!(
         x.grad().unwrap().unwrap().as_slice::<f64>().unwrap(),
         &[5.0, 7.0]
@@ -45,13 +43,11 @@ fn backward_shares_one_vjp_across_leaves_and_separates_active_masks() {
     assert_eq!(gx.value().unwrap().as_slice::<f64>().unwrap(), &[5.0, 7.0]);
     assert_eq!(ctx.cache_stats().unwrap().prepared_derivatives.entries, 2);
     let before = ctx.cache_stats().unwrap().prepared_derivatives;
-    let second = loss
-        .runtime()
+    loss.runtime()
         .with_eager_session(&mut tenferro_cpu::CpuEngine::serial(), |s| {
             s.backward(&loss)
         })
         .unwrap();
-    assert_eq!(second.len(), 2);
     let after = ctx.cache_stats().unwrap().prepared_derivatives;
     assert_eq!(after.hits, before.hits + 1);
     assert_eq!(after.misses, before.misses);

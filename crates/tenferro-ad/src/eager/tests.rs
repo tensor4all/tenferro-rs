@@ -4,7 +4,6 @@ mod multi_input;
 mod residuals;
 
 use std::any::Any;
-use std::collections::HashMap;
 use std::hash::Hasher;
 use std::num::NonZeroUsize;
 use std::sync::{
@@ -15,7 +14,7 @@ use std::time::Duration;
 
 use crate::context::AdContext;
 use computegraph::graph::{Graph, GraphBuilder};
-use computegraph::{OperationRole, ValueKey, ValueRef};
+use computegraph::{OperationRole, ValueRef};
 use tenferro_ops::ext_op::ExtensionOp;
 use tenferro_ops::input_key::TensorInputKey;
 use tenferro_ops::std_tensor_op::StdTensorOp;
@@ -27,7 +26,7 @@ use tenferro_runtime::{
     PreparedOperationExecutor, Runtime, TraceContext,
 };
 use tenferro_tensor::TypedTensorView;
-use tenferro_tensor::{AllocationGroup, DescriptorSlot, GroupError, Tensor};
+use tenferro_tensor::{AllocationGroup, Tensor};
 use tenferro_tensor::{DType, DotGeneralConfig, Engine, TensorElementwise};
 use tenferro_tensor::{ErrorKind, ValidationKind};
 use tenferro_tensor::{TensorRead, TensorStructural, TensorView, TensorWrite};
@@ -41,30 +40,6 @@ use super::{
     profile_eager_op_section, record_eager_op_profile, zero_like_tensor, EagerOpProfileEntry,
     EagerRuntime, EagerTensor,
 };
-
-#[test]
-fn gradients_take_grad_preserves_group_error_source() {
-    let (group, bindings) = AllocationGroup::from_tensors(Vec::new()).unwrap();
-    assert!(bindings.is_empty());
-    let missing = DescriptorSlot::from_index(0).unwrap();
-    let key = ValueKey::Input(TensorInputKey::User { id: 991 });
-    let mut gradients = super::Gradients {
-        group,
-        slots: HashMap::from([(key.clone(), missing)]),
-    };
-
-    let error = gradients.take_grad(&key).unwrap_err();
-    let mut current: &(dyn std::error::Error + 'static) = &error;
-    let mut found = false;
-    while let Some(source) = current.source() {
-        if source.downcast_ref::<GroupError>().is_some() {
-            found = true;
-            break;
-        }
-        current = source;
-    }
-    assert!(found, "group error was not retained as an error source");
-}
 
 fn build_add_mul_reduce_graph(keys: &[TensorInputKey]) -> Arc<Graph<StdTensorOp>> {
     let mut builder = GraphBuilder::<StdTensorOp>::new();
@@ -1278,33 +1253,6 @@ fn untracked_nary_ops_consume_lazy_views_without_materializing_inputs() {
         dot.value().unwrap().as_slice::<f64>().unwrap(),
         &[5.0, 11.0, 17.0, 11.0, 25.0, 39.0, 17.0, 39.0, 61.0]
     );
-}
-
-#[test]
-fn eager_gradients_bundle_borrows_and_extracts_one_owner() {
-    let ctx = EagerRuntime::new().unwrap();
-    let x = ctx
-        .variable_from(Tensor::from_vec_col_major(vec![2], vec![2.0_f64, 3.0]).unwrap())
-        .unwrap();
-    let loss = x
-        .runtime()
-        .with_eager_session(&mut tenferro_cpu::CpuEngine::serial(), |s| {
-            let squared = s.mul(&x, &x)?;
-            s.reduce_sum(&squared, Some(&[0]))
-        })
-        .unwrap();
-    let mut gradients = loss
-        .runtime()
-        .with_eager_session(&mut tenferro_cpu::CpuEngine::serial(), |s| {
-            s.backward(&loss)
-        })
-        .unwrap();
-
-    let view = gradients.grad(&x.key).unwrap();
-    assert_eq!(view.as_slice::<f64>().unwrap(), &[4.0, 6.0]);
-    let extracted = gradients.take_grad(&x.key).unwrap().unwrap();
-    assert_eq!(extracted.as_slice::<f64>().unwrap(), &[4.0, 6.0]);
-    assert!(gradients.grad(&x.key).is_none());
 }
 
 #[test]

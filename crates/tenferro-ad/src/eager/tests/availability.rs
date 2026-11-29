@@ -23,26 +23,25 @@ fn semantic_ad_returns_gradients_without_an_enable_switch() {
         .unwrap();
     assert_eq!(vjp.value().unwrap().as_slice::<f64>().unwrap(), &[12.0]);
     assert_eq!(jvp.value().unwrap().as_slice::<f64>().unwrap(), &[12.0]);
-    let gradients = output
+    output
         .runtime()
         .with_eager_session(&mut engine, |s| s.backward(&output))
         .unwrap();
-    assert_eq!(gradients.len(), 1);
     assert_eq!(
-        gradients.grad(&x.key).unwrap().as_slice::<f64>().unwrap(),
+        x.grad().unwrap().unwrap().as_slice::<f64>().unwrap(),
         &[6.0]
     );
+    x.clear_grad().unwrap();
 
     let zero = ctx
         .constant_from(Tensor::from_vec_col_major([], vec![0.0_f64]).unwrap())
         .unwrap();
-    let gradients = output
+    output
         .runtime()
         .with_eager_session(&mut engine, |s| s.backward_with(&output, &zero))
         .unwrap();
-    assert_eq!(gradients.len(), 1);
     assert_eq!(
-        gradients.grad(&x.key).unwrap().as_slice::<f64>().unwrap(),
+        x.grad().unwrap().unwrap().as_slice::<f64>().unwrap(),
         &[0.0]
     );
 }
@@ -88,10 +87,6 @@ fn backward_rejects_empty_gradients_but_storage_allows_empty_groups() {
         output
             .runtime()
             .with_eager_session(&mut engine, |s| s.backward_with(&output, &output)),
-        Err(Error::RuntimeState { .. })
-    ));
-    assert!(matches!(
-        super::super::Gradients::from_tensors(HashMap::new()),
         Err(Error::RuntimeState { .. })
     ));
     let (_, bindings) = AllocationGroup::from_tensors(Vec::new()).unwrap();

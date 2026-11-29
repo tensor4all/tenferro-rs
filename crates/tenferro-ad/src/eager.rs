@@ -549,88 +549,6 @@ impl GradientValue {
     }
 }
 
-/// Move-only accumulated gradient bundle backed by one allocation group.
-///
-/// # Examples
-///
-/// ```
-/// use tenferro_ad::{EagerRuntime, EagerTensor, Tensor};
-///
-/// let ctx = EagerRuntime::new()?;
-/// let x = ctx.variable_from(Tensor::from_vec_col_major(vec![2], vec![2.0_f64, 3.0])?)?;
-/// let loss = x.runtime().with_eager_session(&mut tenferro_cpu::CpuEngine::serial(), |s| {
-///     let squared = s.mul(&x, &x)?;
-///     s.reduce_sum(&squared, Some(&[0]))
-/// })?;
-/// let gradients = loss.runtime().with_eager_session(&mut tenferro_cpu::CpuEngine::serial(), |s| s.backward(&loss))?;
-/// assert!(!gradients.is_empty());
-/// # Ok::<(), tenferro_ad::Error>(())
-/// ```
-#[derive(Debug)]
-pub struct Gradients {
-    group: AllocationGroup,
-    slots: HashMap<ValueKey<StdTensorOp>, DescriptorSlot>,
-}
-
-impl Gradients {
-    fn from_tensors(tensors: HashMap<ValueKey<StdTensorOp>, Tensor>) -> Result<Self> {
-        if tensors.is_empty() {
-            return Err(Error::runtime_state(
-                "backward",
-                ErrorPhase::Execution,
-                "no gradients were produced for reachable tracked leaves; use EagerSession::grad_optional or EagerSession::vjp_optional to observe inactive differentiation",
-            ));
-        }
-        let (keys, values): (Vec<_>, Vec<_>) = tensors.into_iter().unzip();
-        let (group, bindings) = AllocationGroup::from_tensors(values).map_err(|error| {
-            Error::runtime_state_source("Gradients::from_tensors", ErrorPhase::Execution, error)
-        })?;
-        let slots = keys.into_iter().zip(bindings).collect();
-        Ok(Self { group, slots })
-    }
-
-    /// Return the number of retained gradient descriptors.
-    pub fn len(&self) -> usize {
-        self.slots.len()
-    }
-
-    /// Return whether no gradient was produced.
-    pub fn is_empty(&self) -> bool {
-        self.slots.is_empty()
-    }
-
-    /// Borrow one gradient view by its local value key.
-    pub fn grad(&self, key: &ValueKey<StdTensorOp>) -> Option<TensorView<'_>> {
-        let slot = self.slots.get(key).copied()?;
-        let mut reads = self.group.read_views(std::slice::from_ref(&slot)).ok()?;
-        match reads.pop()? {
-            TensorRead::View(view) => Some(view),
-            TensorRead::Tensor(_) => None,
-        }
-    }
-
-    /// Consume one gradient owner while leaving the bundle unchanged on failure.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`tenferro_tensor::Error::RuntimeState`] when the descriptor is
-    /// invalid or its allocation is aliased. A missing key is reported as
-    /// `Ok(None)`.
-    pub fn take_grad(
-        &mut self,
-        key: &ValueKey<StdTensorOp>,
-    ) -> tenferro_tensor::Result<Option<Tensor>> {
-        let Some(&slot) = self.slots.get(key) else {
-            return Ok(None);
-        };
-        let tensor = self.group.take_tensor(slot).map_err(|error| {
-            tenferro_tensor::Error::runtime_state_source("Gradients::take_grad", error)
-        })?;
-        self.slots.remove(key);
-        Ok(Some(tensor))
-    }
-}
-
 /// Error returned when a value cannot be consumed without changing its owner.
 ///
 /// # Examples
@@ -2505,7 +2423,7 @@ impl EagerSession<'_> {
     /// [`Error::UnsupportedAdRule`] when a graph operation lacks a reverse
     /// rule, or a typed validation/backend/runtime-state error during the
     /// reverse pass.
-    pub fn backward(&mut self, output: &EagerTensor) -> Result<Gradients> {
+    pub fn backward(&mut self, output: &EagerTensor) -> Result<()> {
         self.ensure_runtime(output)?;
         let seed = self.unit_seed(output)?;
         output.backward_from_seed(&mut *self.engine, seed)
@@ -2546,11 +2464,7 @@ impl EagerSession<'_> {
     /// cotangent, [`Error::RuntimeState`] when no tracked leaf produces a
     /// gradient, [`Error::UnsupportedAdRule`] for an unavailable reverse rule,
     /// or a typed backend/runtime-state error during execution.
-    pub fn backward_with(
-        &mut self,
-        output: &EagerTensor,
-        cotangent: &EagerTensor,
-    ) -> Result<Gradients> {
+    pub fn backward_with(&mut self, output: &EagerTensor, cotangent: &EagerTensor) -> Result<()> {
         self.ensure_runtime(output)?;
         self.ensure_runtime(cotangent)?;
         validate_seed_tensor("backward", output, cotangent)?;
@@ -4393,7 +4307,7 @@ impl EagerRuntime {
 
     fn store_grads(
         &self,
-        cotangents: &HashMap<ValueKey<StdTensorOp>, Tensor>,
+        mut cotangents: HashMap<ValueKey<StdTensorOp>, Tensor>,
         session: &mut dyn Engine,
     ) -> Result<()> {
         let mut updates = Vec::new();
@@ -4405,7 +4319,8 @@ impl EagerRuntime {
                     return false;
                 };
 
-                if let Some(incoming) = cotangents.get(key) {
+                // Each key owns at most one slot, so the gradient moves out once.
+                if let Some(incoming) = cotangents.remove(key) {
                     updates.push((slot, incoming));
                 }
 
@@ -4424,17 +4339,23 @@ impl EagerRuntime {
             let next = match current.as_ref() {
                 Some(existing) => {
                     let existing_read = existing.tensor_read("EagerRuntime::store_grads")?;
-                    let incoming_read = TensorRead::from_tensor(incoming);
+                    let incoming_read = TensorRead::from_tensor(&incoming);
                     let tensor = session
                         .add_read(existing_read, incoming_read)
                         .map_err(Error::from)?;
                     AdValueRecord::from_tensor(tensor, "EagerRuntime::store_grads")?
                 }
+                // First gradient of this leaf: move the owned tensor into the
+                // slot. Copy only when it is not a compact column-major tensor.
+                None if incoming.is_col_major_contiguous().map_err(Error::from)? => {
+                    AdValueRecord::from_tensor(incoming, "EagerRuntime::store_grads")?
+                }
                 None => {
-                    let duplicate = session
-                        .to_contiguous_read(TensorRead::from_tensor(incoming))
+                    let compact = session
+                        .to_contiguous_read(TensorRead::from_tensor(&incoming))
                         .map_err(Error::from)?;
-                    AdValueRecord::from_tensor(duplicate, "EagerRuntime::store_grads")?
+                    count_gradient_store_copy(&compact);
+                    AdValueRecord::from_tensor(compact, "EagerRuntime::store_grads")?
                 }
             };
             *current = Some(next);
@@ -5848,11 +5769,7 @@ impl EagerTensor {
             .collect()
     }
 
-    fn backward_from_seed(
-        &self,
-        engine: &mut dyn ExecutionEngine,
-        seed: Tensor,
-    ) -> Result<Gradients> {
+    fn backward_from_seed(&self, engine: &mut dyn ExecutionEngine, seed: Tensor) -> Result<()> {
         let cotangent =
             EagerTensor::new_result(Arc::clone(&self.ctx), eager_val_key(), seed, false, None)?;
         let reachable_leaves = self
@@ -5897,9 +5814,16 @@ impl EagerTensor {
             }
             targets.push((key, EagerTensor::from_record(record)));
         }
+        if targets.is_empty() {
+            return Err(Error::runtime_state(
+                "backward",
+                ErrorPhase::Execution,
+                "no gradients were produced for reachable tracked leaves; use EagerSession::grad_optional or EagerSession::vjp_optional to observe inactive differentiation",
+            ));
+        }
         let wrts = targets.iter().map(|(_, wrt)| wrt).collect::<Vec<_>>();
         let gradients = semantic_eager_vjp_many(&self.ctx, engine, self, &wrts, &cotangent)?;
-        let cotangents = (|| {
+        (|| {
             let session: &mut dyn Engine = &mut *engine;
             let mut cotangents = HashMap::new();
             for ((key, _), grad) in targets.into_iter().zip(gradients) {
@@ -5927,10 +5851,10 @@ impl EagerTensor {
                 };
                 cotangents.insert(key, tensor);
             }
-            self.ctx.store_grads(&cotangents, session)?;
-            Ok::<_, Error>(cotangents)
-        })()?;
-        Gradients::from_tensors(cotangents)
+            // `backward` only accumulates: ownership of each gradient passes to
+            // the leaf slot, and no bundle is returned (tenferro-rs#2781).
+            self.ctx.store_grads(cotangents, session)
+        })()
     }
 }
 
@@ -6304,4 +6228,33 @@ fn count_value_materialization(tensor: &Tensor) {
 #[must_use]
 pub fn eager_value_materialization_counts() -> (u64, u64) {
     VALUE_MATERIALIZATIONS.with(std::cell::Cell::get)
+}
+
+thread_local! {
+    static GRADIENT_STORE_COPIES: std::cell::Cell<(u64, u64)> = const { std::cell::Cell::new((0, 0)) };
+}
+
+fn count_gradient_store_copy(tensor: &Tensor) {
+    let element_bytes = match tensor.dtype() {
+        DType::F32 | DType::I32 => 4,
+        DType::F64 | DType::I64 | DType::C32 => 8,
+        DType::C64 => 16,
+        DType::Bool => 1,
+        _ => 0,
+    };
+    let bytes = tensor.shape().iter().product::<usize>() * element_bytes;
+    GRADIENT_STORE_COPIES.with(|cell| {
+        let (calls, total) = cell.get();
+        cell.set((calls + 1, total + bytes as u64));
+    });
+}
+
+/// Calls and bytes of gradient copies made by `backward` when it stores a
+/// leaf's first gradient, on the current thread (tenferro-rs#2781).
+///
+/// Test and benchmark instrumentation, counted at the copy; not stable API.
+#[doc(hidden)]
+#[must_use]
+pub fn eager_gradient_store_copy_counts() -> (u64, u64) {
+    GRADIENT_STORE_COPIES.with(std::cell::Cell::get)
 }

@@ -104,8 +104,7 @@ fn eager_maximum_and_minimum_gradients_match_finite_diff() {
             session.add(&max_loss, &min_loss)
         })
         .unwrap();
-    let _ = loss
-        .runtime()
+    loss.runtime()
         .with_eager_session(&mut tenferro_cpu::CpuEngine::serial(), |s| {
             s.backward(&loss)
         })
@@ -193,8 +192,7 @@ fn eager_select_gradients_match_finite_diff() {
             session.reduce_sum(&weighted, Some(&[0]))
         })
         .unwrap();
-    let _ = loss
-        .runtime()
+    loss.runtime()
         .with_eager_session(&mut tenferro_cpu::CpuEngine::serial(), |s| {
             s.backward(&loss)
         })
@@ -273,8 +271,7 @@ fn eager_clamp_gradients_match_finite_diff() {
             session.reduce_sum(&weighted, Some(&[0]))
         })
         .unwrap();
-    let _ = loss
-        .runtime()
+    loss.runtime()
         .with_eager_session(&mut tenferro_cpu::CpuEngine::serial(), |s| {
             s.backward(&loss)
         })
@@ -355,8 +352,7 @@ fn eager_extract_diag_rectangular_gradient_matches_finite_diff() {
             s.reduce_sum(&weighted, Some(&[0]))
         })
         .unwrap();
-    let _ = loss
-        .runtime()
+    loss.runtime()
         .with_eager_session(&mut tenferro_cpu::CpuEngine::serial(), |s| {
             s.backward(&loss)
         })
@@ -404,8 +400,7 @@ fn eager_embed_diag_shifted_axis_gradient_matches_finite_diff() {
             s.reduce_sum(&weighted, Some(&[0, 1, 2]))
         })
         .unwrap();
-    let _ = loss
-        .runtime()
+    loss.runtime()
         .with_eager_session(&mut tenferro_cpu::CpuEngine::serial(), |s| {
             s.backward(&loss)
         })
@@ -466,8 +461,7 @@ fn eager_concatenate_gradients_match_finite_diff() {
             s.reduce_sum(&weighted, Some(&[0]))
         })
         .unwrap();
-    let _ = loss
-        .runtime()
+    loss.runtime()
         .with_eager_session(&mut tenferro_cpu::CpuEngine::serial(), |s| {
             s.backward(&loss)
         })

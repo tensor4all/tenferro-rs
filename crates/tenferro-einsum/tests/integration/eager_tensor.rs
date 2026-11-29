@@ -337,8 +337,7 @@ fn eager_tensor_einsum_ellipsis_backward_matches_expected_values() {
             s.reduce_sum(&c, Some(&[0, 1, 2]))
         })
         .unwrap();
-    let _ = loss
-        .runtime()
+    loss.runtime()
         .with_eager_session(&mut CpuEngine::serial(), |s| s.backward(&loss))
         .unwrap();
 
@@ -384,8 +383,7 @@ fn eager_tensor_einsum_backward_populates_input_grads() {
             s.reduce_sum(&c, Some(&[0, 1]))
         })
         .unwrap();
-    let _cotangents = loss
-        .runtime()
+    loss.runtime()
         .with_eager_session(&mut CpuEngine::serial(), |s| s.backward(&loss))
         .unwrap();
 
@@ -424,8 +422,7 @@ fn eager_tensor_einsum_repeated_backward_accumulates_across_calls() {
             s.reduce_sum(&c, Some(&[0, 1]))
         })
         .unwrap();
-    let _ = loss
-        .runtime()
+    loss.runtime()
         .with_eager_session(&mut CpuEngine::serial(), |s| s.backward(&loss))
         .unwrap();
     assert_eq!(
@@ -455,8 +452,7 @@ fn eager_tensor_einsum_repeated_backward_accumulates_across_calls() {
             s.reduce_sum(&c, Some(&[0, 1]))
         })
         .unwrap();
-    let _ = loss
-        .runtime()
+    loss.runtime()
         .with_eager_session(&mut CpuEngine::serial(), |s| s.backward(&loss))
         .unwrap();
     assert_eq!(
@@ -501,8 +497,7 @@ fn eager_tensor_einsum_context_clear_grads_resets_all_live_leaves() {
             s.reduce_sum(&c, Some(&[0, 1]))
         })
         .unwrap();
-    let _ = loss
-        .runtime()
+    loss.runtime()
         .with_eager_session(&mut CpuEngine::serial(), |s| s.backward(&loss))
         .unwrap();
 
@@ -517,8 +512,7 @@ fn eager_tensor_einsum_context_clear_grads_resets_all_live_leaves() {
             s.reduce_sum(&c, Some(&[0, 1]))
         })
         .unwrap();
-    let _ = loss
-        .runtime()
+    loss.runtime()
         .with_eager_session(&mut CpuEngine::serial(), |s| s.backward(&loss))
         .unwrap();
 
@@ -585,8 +579,7 @@ fn eager_einsum_paths_follow_the_calling_threads_no_grad() {
             s.reduce_sum(&nary, Some(&[0, 1]))
         })
         .unwrap();
-    let _ = loss
-        .runtime()
+    loss.runtime()
         .with_eager_session(&mut CpuEngine::serial(), |s| s.backward(&loss))
         .unwrap();
     // d(sum(a b c))/da[i, j] = sum_{k, l} b[j, k] c[k, l] = 8 for all-ones inputs.
@@ -648,8 +641,7 @@ fn eager_tensor_einsum_backward_sums_cotangent_over_a_singleton_broadcast_axis()
             s.reduce_sum(&c, Some(&[0, 1, 2]))
         })
         .unwrap();
-    let _ = loss
-        .runtime()
+    loss.runtime()
         .with_eager_session(&mut CpuEngine::serial(), |s| s.backward(&loss))
         .unwrap();
 

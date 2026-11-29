@@ -223,13 +223,11 @@ fn solve_handles_single_and_multiple_tracked_inputs_and_no_grad() {
                 })
                 .unwrap();
             drop(solution);
-            let gradients = loss
-                .runtime()
+            loss.runtime()
                 .with_eager_session(&mut tenferro_cpu::CpuEngine::serial(), |s| {
                     s.backward(&loss)
                 })
                 .unwrap();
-            assert_eq!(gradients.len(), usize::from(track_a) + usize::from(track_b));
             if track_a {
                 assert_eq!(
                     a.grad().unwrap().unwrap().as_slice::<f64>().unwrap(),

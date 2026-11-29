@@ -866,19 +866,19 @@ fn gradient_slots_accumulate_on_borrowed_cpu_session() -> Result<(), Error> {
     let ctx = EagerRuntime::new()?;
     let left = ctx.variable_from(Tensor::from_vec_col_major(vec![1], vec![1.0_f64])?)?;
     let right = ctx.variable_from(Tensor::from_vec_col_major(vec![1], vec![2.0_f64])?)?;
-    let cotangents = HashMap::from([
-        (
-            left.key.clone(),
-            Tensor::from_vec_col_major(vec![1], vec![3.0_f64])?,
-        ),
-        (
-            right.key.clone(),
-            Tensor::from_vec_col_major(vec![1], vec![4.0_f64])?,
-        ),
-    ]);
-
     for expected in [[3.0, 4.0], [6.0, 8.0]] {
-        ctx.store_grads(&cotangents, &mut tenferro_cpu::CpuEngine::serial())?;
+        let cotangents = HashMap::from([
+            (
+                left.key.clone(),
+                Tensor::from_vec_col_major(vec![1], vec![3.0_f64])?,
+            ),
+            (
+                right.key.clone(),
+                Tensor::from_vec_col_major(vec![1], vec![4.0_f64])?,
+            ),
+        ]);
+
+        ctx.store_grads(cotangents, &mut tenferro_cpu::CpuEngine::serial())?;
         assert_eq!(
             left.grad()?
                 .unwrap()
