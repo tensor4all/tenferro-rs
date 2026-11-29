@@ -19,6 +19,7 @@ mod options;
 pub(crate) mod semantic_staging;
 
 pub use options::{CompilerOptions, OptimizerConfig};
+pub(crate) use semantic_staging::StagedMemo;
 
 struct PendingShapeConstraints {
     origin_output_slots: Vec<usize>,

@@ -20,6 +20,9 @@ pub struct SemanticProgram {
     pub(crate) operations: Box<[SemanticOperation]>,
     pub(crate) shape_guards: Box<[ShapeGuard]>,
     pub(crate) identity: SemanticIdentity,
+    /// Execution staging of this program, memoized per compiler options so
+    /// `prepare` lowers and optimizes a program at most once (tenferro-rs#2788).
+    pub(crate) staged: crate::compiler::StagedMemo,
 }
 
 impl SemanticProgram {

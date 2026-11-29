@@ -457,6 +457,8 @@ host	tenferro-ad::integration	numpy_api::traced_unary_methods_forward_to_distinc
 host	tenferro-ad::integration	numpy_api::typed_tensor_add_uses_numpy_broadcasting_with_explicit_backend
 host	tenferro-ad::integration	numpy_api::typed_tensor_compare_returns_bool_and_where_select_accepts_bool_condition
 host	tenferro-ad::integration	numpy_api::typed_tensor_extension_trait_exposes_initial_elementwise_methods
+host	tenferro-ad::integration	prepare_lowering_counts::a_second_prepare_of_the_same_graph_does_not_lower_again
+host	tenferro-ad::integration	prepare_lowering_counts::clearing_the_prepared_cache_does_not_force_a_relowering_of_the_same_program
 host	tenferro-ad::integration	primitive_ops::test_add
 host	tenferro-ad::integration	primitive_ops::test_add_broadcast_scalar_plus_vector
 host	tenferro-ad::integration	primitive_ops::test_broadcast_reduce

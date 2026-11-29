@@ -85,6 +85,8 @@ mod multi_input_traced;
 mod nn_composites;
 #[path = "integration/numpy_api.rs"]
 mod numpy_api;
+#[path = "integration/prepare_lowering_counts.rs"]
+mod prepare_lowering_counts;
 #[path = "integration/primitive_ops.rs"]
 mod primitive_ops;
 #[path = "integration/read_entry_parity.rs"]
