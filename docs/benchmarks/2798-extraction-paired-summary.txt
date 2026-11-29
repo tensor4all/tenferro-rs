@@ -1,0 +1,15 @@
+checksums identical across all runs/revisions: False | cpus: {'["2"]'}
+branch_join  nodes=   10  JVP      65.5->     65.5 us (1.001x)   VJP      74.4->     74.8 us (1.006x)
+branch_join  nodes=   40  JVP     255.9->    257.3 us (1.005x)   VJP     293.9->    294.2 us (1.001x)
+branch_join  nodes=  160  JVP     935.4->    933.7 us (0.998x)   VJP    1068.3->   1073.0 us (1.004x)
+branch_join  nodes=  640  JVP    3594.2->   3569.6 us (0.993x)   VJP    4136.1->   4112.6 us (0.994x)
+branch_join  nodes= 2050  JVP   11846.6->  11741.2 us (0.991x)   VJP   13536.5->  13464.3 us (0.995x)
+chain        nodes=    8  JVP      77.9->     78.2 us (1.003x)   VJP      72.8->     72.8 us (1.000x)
+chain        nodes=   32  JVP     277.4->    278.2 us (1.003x)   VJP     262.3->    264.4 us (1.008x)
+chain        nodes=  128  JVP     969.5->    964.4 us (0.995x)   VJP     922.8->    921.2 us (0.998x)
+chain        nodes=  512  JVP    3675.9->   3679.0 us (1.001x)   VJP    3493.6->   3498.8 us (1.001x)
+chain        nodes= 2048  JVP   14933.7->  14956.2 us (1.002x)   VJP   14171.4->  14207.5 us (1.003x)
+chain slope us/node JVP 7.276 -> 7.289  VJP 6.905 -> 6.923
+branch_join slope us/node JVP 5.769 -> 5.716  VJP 6.593 -> 6.556
+
+[exited with code 0]
