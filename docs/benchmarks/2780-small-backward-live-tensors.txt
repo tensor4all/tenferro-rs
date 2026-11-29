@@ -1,0 +1,36 @@
+== before 1
+cpu_at_start=2
+small_backward_live_0_us=32.91
+small_backward_live_1000_us=233.08
+small_backward_live_10000_us=2702.91
+cpu_at_end=2
+== after 1
+cpu_at_start=2
+small_backward_live_0_us=32.56
+small_backward_live_1000_us=33.99
+small_backward_live_10000_us=33.77
+cpu_at_end=2
+== before 2
+cpu_at_start=2
+small_backward_live_0_us=32.46
+small_backward_live_1000_us=231.72
+small_backward_live_10000_us=2699.82
+cpu_at_end=2
+== after 2
+cpu_at_start=2
+small_backward_live_0_us=32.55
+small_backward_live_1000_us=33.62
+small_backward_live_10000_us=33.51
+cpu_at_end=2
+== before 3
+cpu_at_start=2
+small_backward_live_0_us=32.73
+small_backward_live_1000_us=231.11
+small_backward_live_10000_us=2695.40
+cpu_at_end=2
+== after 3
+cpu_at_start=2
+small_backward_live_0_us=32.36
+small_backward_live_1000_us=33.67
+small_backward_live_10000_us=33.56
+cpu_at_end=2

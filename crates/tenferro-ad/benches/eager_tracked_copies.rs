@@ -120,7 +120,10 @@ fn main() {
             .unwrap();
         let us = median_us(
             || {
-                ctx.clear_grads().unwrap();
+                // Clear only the two leaves: `clear_grads()` itself sweeps every live slot and
+                // would hide what `backward` costs.
+                x.clear_grad().unwrap();
+                w.clear_grad().unwrap();
                 ctx.with_eager_session(&mut engine, |s| s.backward(&loss))
                     .unwrap();
             },

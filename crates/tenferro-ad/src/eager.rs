@@ -4310,22 +4310,17 @@ impl EagerRuntime {
         mut cotangents: HashMap<ValueKey<StdTensorOp>, Tensor>,
         session: &mut dyn Engine,
     ) -> Result<()> {
-        let mut updates = Vec::new();
-
+        // Look up only the slots of the keys being stored; sweeping every live
+        // slot would make the cost grow with unrelated tensors (#2780). Dead
+        // entries are pruned when the registry grows (`insert_pruning_dead`).
+        let mut updates = Vec::with_capacity(cotangents.len());
         {
-            let mut slots = self.lock_grad_slots()?;
-            slots.retain(|key, slot| {
-                let Some(slot) = slot.upgrade() else {
-                    return false;
-                };
-
-                // Each key owns at most one slot, so the gradient moves out once.
-                if let Some(incoming) = cotangents.remove(key) {
+            let slots = self.lock_grad_slots()?;
+            for (key, incoming) in cotangents.drain() {
+                if let Some(slot) = slots.get(&key).and_then(Weak::upgrade) {
                     updates.push((slot, incoming));
                 }
-
-                true
-            });
+            }
         }
 
         for (slot, incoming) in updates {
