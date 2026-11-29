@@ -120,30 +120,38 @@ fn a_directory_that_cannot_be_created_falls_back_to_memory() {
 }
 
 // The allocation pool's retention budget (#2381).
-use super::{pool_release_threshold_from, MAX_POOL_RELEASE_BYTES, MIN_POOL_RELEASE_BYTES};
+use super::{pool_release_threshold_from, MIN_POOL_RELEASE_BYTES, OVERRIDE_MIN_CEILING_BYTES};
 
 const GIB: u64 = 1 << 30;
 const MIB: u64 = 1 << 20;
 
 #[test]
-fn the_budget_grows_with_the_device_and_stays_bounded() {
-    // An 80 GiB A100 keeps a working set of several hundred MiB mapped instead of re-mapping it.
+fn the_default_budget_is_ninety_percent_of_the_device_without_a_clamp() {
+    // #2777: 90 % of the device, no 4 GiB clamp.
+    for gib in [8_u64, 16, 24, 40, 80, 141] {
+        assert_eq!(
+            pool_release_threshold_from(None, gib * GIB),
+            (gib * GIB * 9 / 10) as usize,
+            "{gib} GiB"
+        );
+    }
+    // A device smaller than the old 4 GiB clamp gets its 90 % share too.
     assert_eq!(
-        pool_release_threshold_from(None, 80 * GIB),
-        MAX_POOL_RELEASE_BYTES
+        pool_release_threshold_from(None, 2 * GIB),
+        (2 * GIB * 9 / 10) as usize
     );
-    // A 16 GiB card gets a quarter of it, not the whole device.
+    // The floor keeps tiny devices from releasing on every call.
     assert_eq!(
-        pool_release_threshold_from(None, 16 * GIB),
-        (2 * GIB) as usize
-    );
-    // The floor keeps small devices from releasing on every call.
-    assert_eq!(
-        pool_release_threshold_from(None, GIB),
+        pool_release_threshold_from(None, GIB / 4),
         MIN_POOL_RELEASE_BYTES
     );
     // An unknown device size still yields the floor rather than zero.
     assert_eq!(pool_release_threshold_from(None, 0), MIN_POOL_RELEASE_BYTES);
+    // The share does not overflow on an absurd device size, and saturates where `usize` is narrow.
+    assert_eq!(
+        pool_release_threshold_from(None, u64::MAX),
+        usize::try_from(u128::from(u64::MAX) * 9 / 10).unwrap_or(usize::MAX)
+    );
 }
 
 #[test]
@@ -171,11 +179,11 @@ fn the_environment_overrides_the_budget_in_mib() {
     // A device smaller than the default ceiling, or of unknown size, keeps that ceiling.
     assert_eq!(
         pool_release_threshold_from(Some(1_000_000), GIB),
-        MAX_POOL_RELEASE_BYTES
+        OVERRIDE_MIN_CEILING_BYTES
     );
     assert_eq!(
         pool_release_threshold_from(Some(1_000_000), 0),
-        MAX_POOL_RELEASE_BYTES
+        OVERRIDE_MIN_CEILING_BYTES
     );
 }
 

@@ -1172,8 +1172,10 @@ gpu	tenferro-gpu	cuda::structural::tests::a_refused_vendor_plan_keeps_the_reused
 gpu	tenferro-gpu	cuda::structural::tests::evicting_a_cutensor_plan_does_not_drain_the_stream
 host	tenferro-gpu	cuda::structural::tests::vendor_permutation_routing_takes_only_a_wide_supported_view
 host	tenferro-gpu	cuda::device::tests::discovery_reports_an_unloadable_driver_as_a_typed_error
-host	tenferro-gpu	cuda::runtime::tests::the_budget_grows_with_the_device_and_stays_bounded
+host	tenferro-gpu	cuda::runtime::tests::the_default_budget_is_ninety_percent_of_the_device_without_a_clamp
 host	tenferro-gpu	cuda::runtime::tests::the_environment_overrides_the_budget_in_mib
+host	tenferro-gpu	cuda::cutensor::tests::a_large_device_caches_128_plans_and_a_small_one_32
+gpu	tenferro-gpu	cuda::cutensor::tests::a_handle_takes_the_bound_of_its_device
 host	tenferro-gpu	cuda::runtime::tests::the_environment_names_the_persistent_artifact_directory
 host	tenferro-gpu	cuda::runtime::tests::a_directory_that_cannot_be_created_falls_back_to_memory
 host	tenferro-gpu	cuda::runtime::tests::a_non_utf8_override_names_a_directory_rather_than_the_default

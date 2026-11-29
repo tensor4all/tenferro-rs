@@ -407,15 +407,36 @@ impl Coefficient {
     }
 }
 
-/// How many plans (and the device workspaces contractions planned with them) one handle retains.
-const MAX_CACHED_PLANS: usize = 32;
+/// How many plans (and the device workspaces contractions planned with them) one handle retains
+/// on a device of at least [`LARGE_DEVICE_BYTES`]. Measured on a 107-plan workload: 123 / 109 / 0 /
+/// 0 evictions at bounds 32 / 64 / 128 / 256, so 128 removes them (#2706, #2777).
+const MAX_CACHED_PLANS: usize = 128;
+/// The bound on a device smaller than [`LARGE_DEVICE_BYTES`]: what a card that cannot hold the
+/// working set of a large workload keeps (the bound before #2777).
+const SMALL_DEVICE_CACHED_PLANS: usize = 32;
+/// The device memory from which [`MAX_CACHED_PLANS`] applies: 64 GiB or more, the 80 GiB class.
+/// The allocation pool's 90 % default budget lets such a workload keep 51-65 GiB resident between
+/// runs (#2706); that is the pool's idle retention, not plan memory. A plan adds only host
+/// handles plus one shared device workspace, so the plan bound costs no device memory of its own.
+/// Smaller cards, the 48 GiB A6000/A40/L40S tier included, keep the small bound.
+const LARGE_DEVICE_BYTES: u64 = 64 << 30;
+
+/// The plan-cache bound for a device of `total_memory_bytes` (0 when unknown, which takes the
+/// small bound).
+fn plan_cache_bound(total_memory_bytes: u64) -> usize {
+    if total_memory_bytes >= LARGE_DEVICE_BYTES {
+        MAX_CACHED_PLANS
+    } else {
+        SMALL_DEVICE_CACHED_PLANS
+    }
+}
 /// How many evicted plans may wait at once for the stream to pass their last use.
 ///
 /// An evicted plan holds only host-side cuTENSOR handles (the workspace is shared and stays), so
 /// this bounds host memory, not device memory. It is reached only when the host runs this many
 /// evictions ahead of the device; the oldest is then waited for on its own event, which leaves
 /// the work queued after it running (tenferro-rs #2706).
-const MAX_RETIRING_PLANS: usize = MAX_CACHED_PLANS;
+const MAX_RETIRING_PLANS: usize = SMALL_DEVICE_CACHED_PLANS;
 /// Largest descriptor rank a contraction operand may have. cuTENSOR takes the rank as a
 /// `u32` and the mode labels as `i32`, so `i32::MAX` is the tighter of the two; the bound
 /// also keeps the `i32` label counter in `dot_modes` from overflowing.
@@ -652,6 +673,8 @@ pub struct Cutensor {
     /// A workspace per plan would keep a device allocation alive for each shape.
     workspace: Option<DeviceBuffer>,
     workspace_bytes: u64,
+    /// How many plans this handle caches, from [`plan_cache_bound`].
+    max_cached_plans: usize,
     cold_plans: u64,
     warm_hits: u64,
     library: &'static libloading::Library,
@@ -686,8 +709,10 @@ impl Cutensor {
             check(status, "contract", "cutensorCreate")?;
             raw
         };
+        let total_memory = runtime.device_info().total_memory_bytes();
         Ok(Cutensor {
             handle,
+            max_cached_plans: plan_cache_bound(total_memory),
             runtime: runtime.clone(),
             plans: HashMap::new(),
             order: std::collections::VecDeque::new(),
@@ -699,6 +724,12 @@ impl Cutensor {
             library,
             vtable,
         })
+    }
+
+    /// The number of plans this handle caches before it evicts, from the device's memory.
+    #[doc(hidden)]
+    pub fn max_cached_plans(&self) -> usize {
+        self.max_cached_plans
     }
 
     /// Plans built so far (the cold count).
@@ -934,7 +965,7 @@ impl Cutensor {
         self.reap_retired();
         // A varying shape would otherwise retain one plan (and, for a contraction, one device
         // workspace) per shape for the lifetime of the engine; the oldest retires instead.
-        if self.order.len() >= MAX_CACHED_PLANS {
+        if self.order.len() >= self.max_cached_plans {
             if let Some(oldest) = self.order.pop_front() {
                 if let Some(evicted) = self.plans.remove(&oldest) {
                     // The plan's handles are native resources: an evicted plan has to be
@@ -1552,3 +1583,6 @@ fn load_library() -> Result<&'static libloading::Library, GpuError> {
         detail: detail.clone(),
     })
 }
+
+#[cfg(test)]
+mod tests;

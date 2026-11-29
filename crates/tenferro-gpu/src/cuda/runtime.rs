@@ -209,11 +209,14 @@ fn default_config(total_memory_bytes: u64) -> t4a_cuda_runtime::Config {
 
 /// The least idle device memory the pool keeps mapped, whatever the device size.
 const MIN_POOL_RELEASE_BYTES: usize = 256 << 20;
-/// The most idle device memory the default budget keeps mapped, whatever the device size. An
-/// explicit `TENFERRO_CUDA_POOL_RELEASE_MIB` may go above it, up to the device's memory.
-const MAX_POOL_RELEASE_BYTES: usize = 4 << 30;
-/// The share of the device's memory the pool may keep mapped.
-const POOL_RELEASE_SHARE: u64 = 8;
+/// The ceiling an explicit `TENFERRO_CUDA_POOL_RELEASE_MIB` keeps on a device smaller than it, or
+/// of unknown size. A larger device bounds the override by its own memory instead. (This was the
+/// default budget's clamp before #2777; the default is no longer clamped.)
+const OVERRIDE_MIN_CEILING_BYTES: usize = 4 << 30;
+/// The default budget is `POOL_RELEASE_SHARE_NUM / POOL_RELEASE_SHARE_DEN` of the device's total
+/// memory: 90 %, with no absolute clamp (#2706, #2777).
+const POOL_RELEASE_SHARE_NUM: u128 = 9;
+const POOL_RELEASE_SHARE_DEN: u128 = 10;
 
 /// Idle device memory the allocation pool keeps mapped instead of returning to the driver.
 ///
@@ -224,11 +227,18 @@ const POOL_RELEASE_SHARE: u64 = 8;
 /// once six buffers are live (#2381). A budget scaled to the device keeps those pages.
 ///
 /// `TENFERRO_CUDA_POOL_RELEASE_MIB` overrides the result, in MiB. An explicit value keeps the
-/// 256 MiB floor, and its ceiling is the device's memory rather than the default's 4 GiB (still
-/// 4 GiB on a smaller device or one of unknown size). A working set of multi-GiB buffers needs
+/// 256 MiB floor, and its ceiling is the device's memory (4 GiB on a smaller device or one of
+/// unknown size). A working set of multi-GiB buffers needs
 /// that: with a smaller budget, each synchronisation hands the idle buffers back and the next large
 /// allocation maps them again (#2706). The budget is a ceiling on retained *idle* memory, not a
 /// reservation: nothing is allocated before it is needed.
+///
+/// **Memory cost (#2777).** The default is 90 % of the device's total memory. Measured on an A100
+/// 80 GB, the lower default budget idled 1.26 s of a 5.04 s run (25 %); a 90 % ceiling leaves
+/// 0.04 s. The price is resident memory: a process can hold 51–65 GiB of an 80 GiB card between
+/// runs. The budget is a retention ceiling with no trim-and-retry on allocation failure, so a caller
+/// that shares the device sets `TENFERRO_CUDA_POOL_RELEASE_MIB` lower, or calls
+/// [`CudaRuntime::trim_pool`] before a large allocation.
 fn pool_release_threshold_bytes(total_memory_bytes: u64) -> usize {
     let override_mib = std::env::var("TENFERRO_CUDA_POOL_RELEASE_MIB")
         .ok()
@@ -243,13 +253,15 @@ fn pool_release_threshold_from(override_mib: Option<u64>, total_memory_bytes: u6
         // device smaller than the default ceiling, or of unknown size, keeps that ceiling.
         let ceiling = usize::try_from(total_memory_bytes)
             .unwrap_or(usize::MAX)
-            .max(MAX_POOL_RELEASE_BYTES);
+            .max(OVERRIDE_MIN_CEILING_BYTES);
         return usize::try_from(mib.saturating_mul(1 << 20))
             .unwrap_or(usize::MAX)
             .clamp(MIN_POOL_RELEASE_BYTES, ceiling);
     }
-    let share = usize::try_from(total_memory_bytes / POOL_RELEASE_SHARE).unwrap_or(usize::MAX);
-    share.clamp(MIN_POOL_RELEASE_BYTES, MAX_POOL_RELEASE_BYTES)
+    let share = u128::from(total_memory_bytes) * POOL_RELEASE_SHARE_NUM / POOL_RELEASE_SHARE_DEN;
+    usize::try_from(share)
+        .unwrap_or(usize::MAX)
+        .max(MIN_POOL_RELEASE_BYTES)
 }
 
 /// The bound on the persistent artifact directory, in bytes.

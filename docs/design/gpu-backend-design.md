@@ -270,7 +270,8 @@ complete bundle is handed to the cache. The cache itself destroys the plan it is
 asked to insert when it cannot retire the oldest entry, because such a plan was
 never stored and nothing has run against it.
 
-The cache holds 32 plans and evicts the oldest. An evicted plan may still be read
+The cache holds 128 plans on a device of 64 GiB or more and 32 on a smaller one
+(`plan_cache_bound`, #2777), and evicts the oldest. An evicted plan may still be read
 by a launch queued on the stream, so it is not destroyed at once. Instead
 `cutensor.rs` records a CUDA event on the runtime's stream and queues the plan
 behind it. Every launch of a plan goes on that one stream, so the event completes

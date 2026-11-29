@@ -513,8 +513,10 @@ fn evicting_a_plan_destroys_its_native_resources() {
     let Some(runtime) = runtime() else { return };
     let mut cutensor = Cutensor::new(&runtime).expect("cuTENSOR");
     // More distinct shapes than the cache holds, so eviction runs and each evicted plan is
-    // destroyed instead of leaking its descriptors and workspace.
-    for m in 2..40usize {
+    // destroyed instead of leaking its descriptors and workspace. The bound depends on the
+    // device (#2777), so the shape count follows it.
+    let bound = cutensor.max_cached_plans();
+    for m in 2..2 + bound + 8 {
         let (n, k) = (3usize, 2usize);
         let a = runtime
             .upload_bytes(&bytes(&vec![1.0f64; m * k]))
@@ -553,6 +555,11 @@ fn evicting_a_plan_destroys_its_native_resources() {
                 conj_b: false,
             })
             .expect("contract");
-        assert!(cutensor.cached_plans() <= 32, "the cache stays bounded");
+        assert!(cutensor.cached_plans() <= bound, "the cache stays bounded");
     }
+    assert_eq!(
+        cutensor.cached_plans(),
+        bound,
+        "eviction ran and kept a full cache"
+    );
 }
