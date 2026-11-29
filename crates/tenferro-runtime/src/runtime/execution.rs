@@ -447,8 +447,9 @@ pub(super) fn run<'a>(
 /// Falls back to [`run`], and so to every full check and its typed error, unless
 /// `prepared` belongs to this runtime and epoch, has exactly one target, and
 /// `inputs` covers every program input. A debug build also checks the input
-/// signature and the engine target and falls back on a mismatch; a release
-/// build trusts the caller on those two and on the engine's output residency.
+/// signature and falls back on a mismatch; a release build trusts the caller on
+/// the signature and on the engine's output residency. The engine target is
+/// checked in every build.
 pub(super) fn run_cached<'a>(
     runtime: &Runtime,
     engine: &mut dyn ExecutionEngine,
@@ -460,10 +461,11 @@ pub(super) fn run_cached<'a>(
         && prepared.targets.len() == 1
         && inputs.len() == prepared.program.program().inputs().len()
         && !inputs.is_empty();
-    let verified = !cfg!(debug_assertions)
-        || (in_scope
-            && prepared.signature.matches_reads(inputs)
-            && engine.target() == prepared.targets[0]);
+    // The target is one comparison, so it is checked in every build; only the
+    // input signature is trusted in release.
+    let verified = in_scope
+        && engine.target() == prepared.targets[0]
+        && (!cfg!(debug_assertions) || prepared.signature.matches_reads(inputs));
     if !(in_scope && verified) {
         return run(runtime, &mut [engine], prepared, inputs);
     }

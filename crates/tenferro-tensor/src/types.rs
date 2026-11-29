@@ -2438,9 +2438,12 @@ impl<T> TypedTensor<T, DynRank, Dynamic> {
     /// same element count is metadata-only. Returns `false`, leaving the tensor
     /// unchanged, for backend-resident storage, an overflowing shape or a
     /// mismatched element count; a copying reshape then reports the error.
+    /// Group-backed storage (an allocation descriptor owns its layout) is refused too.
     pub fn try_reshape_in_place(&mut self, shape: &[usize]) -> bool {
         const OP: &str = "TypedTensor::try_reshape_in_place";
-        if !self.is_host_memory() {
+        // Only plain host storage: a group-backed tensor's allocation descriptor
+        // owns its shape, strides and offset, and this relabels only the cached copy.
+        if !matches!(self.storage, DynamicStorage::Host(_)) {
             return false;
         }
         let (Ok(from), Ok(to)) = (

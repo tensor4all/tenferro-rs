@@ -1,5 +1,5 @@
-# after: run uses matches_reads; run_cached added (release trusts signature/target/output residency); cpu check: processor=2
+# after (d63177a3 + review fixes: group-backed storage refused, target checked in release); cpu check: processor=2
 ops,run_ns,run_cached_ns,direct_ns,run_minus_direct_ns,cached_minus_direct_ns
-1,2274,1668,846,1428,822
-4,6158,5700,3409,2749,2291
-16,20111,20122,13572,6539,6549
+1,2284,1714,857,1427,858
+4,6323,5840,3581,2742,2259
+16,20675,20243,14252,6423,5991

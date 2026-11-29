@@ -1034,9 +1034,9 @@ impl Runtime {
     /// signature rebuild that [`Self::run`] performs on every call.
     ///
     /// The contract is the caller's: `inputs` must be one read per program input
-    /// with the signature `prepared` was specialized to, and `engine` must report
-    /// the prepared target. A debug build checks both and a release build does
-    /// not; a stale epoch, another runtime, several targets or a wrong input count
+    /// with the signature `prepared` was specialized to. A debug build checks it and
+    /// a release build does not (nor the engine's output residency); a different
+    /// engine target, a stale epoch, another runtime, several targets or a wrong input count
     /// fall back to [`Self::run`] and return its error in every build.
     ///
     /// # Errors
