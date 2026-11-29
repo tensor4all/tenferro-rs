@@ -16,9 +16,7 @@ use crate::eager::{
     record_eager_outputs_in_session, record_eager_value_outputs_in_session, EagerSession,
     EagerTensor,
 };
-use crate::eager_exec::{
-    exec_standard_op_on_tensor_reads_with_session, exec_standard_op_on_tensors_with_session,
-};
+use crate::eager_exec::exec_standard_op_on_tensor_reads_with_session;
 use crate::error::{Error, Result};
 
 /// Whether an untracked fast path may skip AD recording for `tensors`.
@@ -364,19 +362,19 @@ impl EagerTensor {
             return result;
         }
 
-        let input_arcs = profile_eager_op_section("nary_op.materialize_inputs", || {
+        // Tracked ops read their inputs in place, like the untracked path: eager
+        // values are immutable, residuals retain `Arc<AdValueRecord>` and never
+        // these borrows, so a copy would guard nothing (tenferro-rs#2778).
+        let input_reads = profile_eager_op_section("nary_op.collect_input_reads", || {
             tensors
                 .iter()
-                .map(|tensor| tensor.duplicate_value_in_session(session).map(Arc::new))
-                .collect::<Result<Vec<_>>>()
-        })?;
-        let inputs: Vec<&Tensor> = profile_eager_op_section("nary_op.collect_inputs", || {
-            input_arcs.iter().map(|tensor| tensor.as_ref()).collect()
+                .map(|tensor| tensor.tensor_read())
+                .collect::<Vec<_>>()
         });
         let output = profile_eager_op_section("nary_op.exec_single_output", || {
             single_session_output(
                 &op,
-                exec_standard_op_on_tensors_with_session(&op, &inputs, session)?,
+                exec_standard_op_on_tensor_reads_with_session(&op, &input_reads, session)?,
             )
         })?;
 

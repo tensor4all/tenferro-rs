@@ -1,0 +1,72 @@
+//! tenferro-rs#2778: a tracked eager op reads its inputs in place.
+//!
+//! Copies are counted at their source (`duplicate_value_in_session`), not
+//! through a global allocator.
+
+use tenferro_ad::{eager_value_materialization_counts as counts, EagerRuntime, Tensor};
+use tenferro_cpu::CpuEngine;
+use tenferro_tensor::DotGeneralConfig;
+
+fn var(ctx: &std::sync::Arc<EagerRuntime>, shape: &[usize], salt: f32) -> tenferro_ad::EagerTensor {
+    let n: usize = shape.iter().product();
+    let data = (0..n).map(|i| ((i % 17) as f32) * 0.05 + salt).collect();
+    ctx.variable_from(Tensor::from_vec_col_major(shape.to_vec(), data).unwrap())
+        .unwrap()
+}
+
+#[test]
+fn a_tracked_add_materializes_no_inputs() {
+    let ctx = EagerRuntime::new().unwrap();
+    let (a, b) = (var(&ctx, &[64, 64], 0.1), var(&ctx, &[64, 64], 0.2));
+    let before = counts();
+    let sum = ctx
+        .with_eager_session(&mut CpuEngine::serial(), |s| s.add(&a, &b))
+        .unwrap();
+    let after = counts();
+    assert_eq!((after.0 - before.0, after.1 - before.1), (0, 0));
+    assert_eq!(sum.shape(), &[64, 64]);
+}
+
+#[test]
+fn a_tracked_dot_general_materializes_no_inputs() {
+    let ctx = EagerRuntime::new().unwrap();
+    let (a, b) = (var(&ctx, &[64, 32], 0.1), var(&ctx, &[32, 16], 0.3));
+    let config = DotGeneralConfig {
+        lhs_contracting_dims: [1usize].as_slice().into(),
+        rhs_contracting_dims: [0usize].as_slice().into(),
+        lhs_batch_dims: Default::default(),
+        rhs_batch_dims: Default::default(),
+    };
+    let before = counts();
+    let product = ctx
+        .with_eager_session(&mut CpuEngine::serial(), |s| s.dot_general(&a, &b, config))
+        .unwrap();
+    let after = counts();
+    assert_eq!((after.0 - before.0, after.1 - before.1), (0, 0));
+    assert_eq!(product.shape(), &[64, 16]);
+}
+
+#[test]
+fn gradients_of_tracked_ops_are_unchanged() {
+    let ctx = EagerRuntime::new().unwrap();
+    let (a, b) = (var(&ctx, &[8, 8], 0.1), var(&ctx, &[8, 8], 0.2));
+    let loss = ctx
+        .with_eager_session(&mut CpuEngine::serial(), |s| {
+            let p = s.mul(&a, &b)?;
+            let q = s.add(&p, &a)?;
+            s.reduce_sum(&q, Some(&[0, 1]))
+        })
+        .unwrap();
+    ctx.with_eager_session(&mut CpuEngine::serial(), |s| s.backward(&loss))
+        .unwrap();
+    // d/da sum(a*b + a) = b + 1, d/db = a
+    let (ga, gb) = (a.grad().unwrap().unwrap(), b.grad().unwrap().unwrap());
+    let (av, bv) = (
+        a.value().unwrap().as_slice::<f32>().unwrap().to_vec(),
+        b.value().unwrap().as_slice::<f32>().unwrap().to_vec(),
+    );
+    for i in 0..64 {
+        assert_eq!(ga.as_slice::<f32>().unwrap()[i], bv[i] + 1.0);
+        assert_eq!(gb.as_slice::<f32>().unwrap()[i], av[i]);
+    }
+}

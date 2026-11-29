@@ -5440,14 +5440,17 @@ impl EagerTensor {
     }
 
     pub(crate) fn duplicate_value_in_session(&self, session: &mut dyn Engine) -> Result<Tensor> {
-        if let Some(tensor) = self.duplicate_host_value() {
-            return Ok(tensor);
-        }
-        let read = self
-            ._record
-            .value
-            .tensor_read("EagerTensor::duplicate_value")?;
-        session.to_contiguous_read(read).map_err(Error::from)
+        let tensor = if let Some(tensor) = self.duplicate_host_value() {
+            tensor
+        } else {
+            let read = self
+                ._record
+                .value
+                .tensor_read("EagerTensor::duplicate_value")?;
+            session.to_contiguous_read(read).map_err(Error::from)?
+        };
+        count_value_materialization(&tensor);
+        Ok(tensor)
     }
 
     // INVARIANT: the error variants return the unchanged eager handle so a
@@ -6272,3 +6275,33 @@ pub(crate) fn one_like_tensor(input: &Tensor, session: &mut dyn Engine) -> Resul
 
 #[cfg(test)]
 mod tests;
+
+thread_local! {
+    static VALUE_MATERIALIZATIONS: std::cell::Cell<(u64, u64)> = const { std::cell::Cell::new((0, 0)) };
+}
+
+fn count_value_materialization(tensor: &Tensor) {
+    let element_bytes = match tensor.dtype() {
+        DType::F32 | DType::I32 => 4,
+        DType::F64 | DType::I64 | DType::C32 => 8,
+        DType::C64 => 16,
+        DType::Bool => 1,
+        _ => 0,
+    };
+    let bytes = tensor.shape().iter().product::<usize>() * element_bytes;
+    VALUE_MATERIALIZATIONS.with(|cell| {
+        let (calls, total) = cell.get();
+        cell.set((calls + 1, total + bytes as u64));
+    });
+}
+
+/// Calls and bytes of eager value materializations (full copies of a retained
+/// value) made on the current thread, counted at their source.
+///
+/// Test and benchmark instrumentation (tenferro-rs#2778): take the difference
+/// around the operation under test. It is not part of the stable API.
+#[doc(hidden)]
+#[must_use]
+pub fn eager_value_materialization_counts() -> (u64, u64) {
+    VALUE_MATERIALIZATIONS.with(std::cell::Cell::get)
+}

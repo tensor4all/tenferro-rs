@@ -35,6 +35,8 @@ mod dynamic_truncate;
 mod eager_backend_capability_contract;
 #[path = "integration/eager_composite_constants.rs"]
 mod eager_composite_constants;
+#[path = "integration/eager_copy_counts.rs"]
+mod eager_copy_counts;
 #[path = "integration/eager_device_placement_contract.rs"]
 mod eager_device_placement_contract;
 #[path = "integration/eager_elementwise_into.rs"]

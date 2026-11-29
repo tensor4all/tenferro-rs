@@ -83,6 +83,8 @@ pub mod traced;
 mod transform_cache;
 
 pub use context::{AdContext, AdContextBuilder, AdContextCacheStats};
+#[doc(hidden)]
+pub use eager::eager_value_materialization_counts;
 pub use eager::{
     EagerNoGradGuard, EagerRuntime, EagerRuntimeCacheStats, EagerSession, EagerTensor,
     EagerTraceCaptureGuard, GradientValue, Gradients, IntoValueError, ValueGuard,
