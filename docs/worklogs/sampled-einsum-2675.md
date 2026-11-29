@@ -41,9 +41,13 @@ allocation of `slice label count` words per slice, next to a contraction).
 
 ## Open
 
-- CUDA: the executor is engine-generic and uploads gather indices for a
-  device engine as the prototype does (which Feng Pan ran on an A100), but this
-  PR did not run on a GPU.
+- CUDA: not run in this PR. Running it later (#2808) found the gathered-pairs step
+  unable to run on a device (a rank-22 destination view, above the CUDA dot's
+  8-mode view limit; and a host-side accumulate for a chunk that is not a plain
+  dot). Device engines now contract each chunk into an allocated tensor and copy
+  it into its window (`docs/design/einsum.md`, "Device engines write windows by
+  copy"). `cuda_sampled_einsum` pins it on rank 11; the 30-qubit circuit
+  reproduces the CPU fidelity on an A100.
 - The prototype's tests draw from `rand::StdRng`; tenferro has no `rand`
   dev-dependency, so the same generator draws from the LCG of the sliced
   tests: same distribution, different individual networks.

@@ -18,8 +18,8 @@
 use std::ops::Range;
 
 use tenferro_tensor::{
-    DotGeneralAccumulation, Engine, Placement, StridedSliceSpec, TensorRead, TensorViewMut,
-    TensorWrite, TypedTensorViewMut,
+    DotGeneralAccumulation, Engine, Placement, StridedSliceSpec, TensorRead, TensorView,
+    TensorViewMut, TensorWrite, TypedTensorViewMut,
 };
 
 use crate::ConcreteEinsumPlan;
@@ -76,6 +76,89 @@ pub(crate) fn run_chunks<S: ChunkSource>(
             .run_reads_into_accum(&reads[..], exec, accumulation, target)?;
     }
     Ok(held_peak)
+}
+
+/// [`run_chunks`] for a windowed destination that must not receive the
+/// contraction itself, as on a device engine: the CUDA dot accepts a
+/// destination *view* of at most 8 modes, while an owned output has no such
+/// ceiling.
+///
+/// Each chunk is contracted into a tensor the plan allocates (`full_shape`
+/// with the chunk's window extent on the window axis), then copied into its
+/// window of `out`, which the caller passes as a rank-3 view
+/// `[prefix, extent, suffix]` of the step result around the window axis
+/// (whatever the rank of `full_shape`). The chunk is seen the same way through
+/// a metadata-only view (the plan's result is compact; a layout that cannot be
+/// relabeled is an error, not a copy). Its tensor is backend scratch for the peak accounting, like a CPU contraction that cannot
+/// write into the window. Chunks overwrite their window.
+pub(crate) fn run_chunks_staged<S: ChunkSource>(
+    source: &S,
+    ids: Range<usize>,
+    exec: &mut dyn Engine,
+    out: &mut TensorWrite<'_>,
+    full_shape: &[usize],
+) -> crate::Result<usize> {
+    let mut held_peak = 0;
+    for id in ids {
+        let held = source.hold(id, exec)?;
+        held_peak = held_peak.max(S::held_elements(&held));
+        let reads = source.reads(&held)?;
+        let (axis, range) = source.window(id).ok_or_else(|| {
+            tenferro_tensor::Error::runtime_state(
+                "chunked einsum",
+                "a staged chunk needs a destination window",
+            )
+        })?;
+        // The allocating run, as the dense steps use: the contraction is not
+        // always a plain dot, and its non-dot route accumulates on the host.
+        let chunk = source.plan(id).run_reads(&reads[..], exec)?;
+        let merged = [
+            full_shape[..axis].iter().product(),
+            range.len(),
+            full_shape[axis + 1..].iter().product(),
+        ];
+        let read = reshaped_read(&TensorRead::from_tensor(&chunk), &merged)?;
+        let target = window(out, 1, range)?;
+        exec.copy_read_into(read, target)?;
+    }
+    Ok(held_peak)
+}
+
+/// `read` with `shape`, a metadata-only relabeling of a compact tensor.
+pub(crate) fn reshaped_read<'a>(read: &TensorRead<'a>, shape: &[usize]) -> Res<TensorRead<'a>> {
+    let dtype = read.dtype();
+    let view = read.clone().tensor_view().ok_or_else(|| {
+        tenferro_tensor::Error::unsupported_dtype(
+            "chunked einsum",
+            dtype,
+            "a read without a borrowed view cannot be relabeled",
+        )
+    })?;
+    Ok(TensorRead::from_view(match view {
+        TensorView::F32(v) => TensorView::F32(v.reshape_view(shape)?),
+        TensorView::F64(v) => TensorView::F64(v.reshape_view(shape)?),
+        TensorView::I32(v) => TensorView::I32(v.reshape_view(shape)?),
+        TensorView::I64(v) => TensorView::I64(v.reshape_view(shape)?),
+        TensorView::Bool(v) => TensorView::Bool(v.reshape_view(shape)?),
+        TensorView::C32(v) => TensorView::C32(v.reshape_view(shape)?),
+        TensorView::C64(v) => TensorView::C64(v.reshape_view(shape)?),
+    }))
+}
+
+/// `view` with `shape`, a metadata-only relabeling of a compact destination.
+pub(crate) fn reshaped_view_mut<'v>(
+    view: &'v mut TensorViewMut<'_>,
+    shape: &[usize],
+) -> Res<TensorViewMut<'v>> {
+    Ok(match view {
+        TensorViewMut::F32(v) => TensorViewMut::F32(v.reshape_view(shape)?),
+        TensorViewMut::F64(v) => TensorViewMut::F64(v.reshape_view(shape)?),
+        TensorViewMut::I32(v) => TensorViewMut::I32(v.reshape_view(shape)?),
+        TensorViewMut::I64(v) => TensorViewMut::I64(v.reshape_view(shape)?),
+        TensorViewMut::Bool(v) => TensorViewMut::Bool(v.reshape_view(shape)?),
+        TensorViewMut::C32(v) => TensorViewMut::C32(v.reshape_view(shape)?),
+        TensorViewMut::C64(v) => TensorViewMut::C64(v.reshape_view(shape)?),
+    })
 }
 
 /// A shorter-lived write target to the same destination.

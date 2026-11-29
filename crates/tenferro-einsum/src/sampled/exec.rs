@@ -16,11 +16,13 @@ use std::cell::Cell;
 
 use tenferro_tensor::{
     ContractionScalar, DotGeneralAccumulation, Engine, GatherConfig, MemoryKind, Tensor,
-    TensorRead, TensorView, TensorViewMut, TensorWrite,
+    TensorRead, TensorViewMut, TensorWrite,
 };
 
 use super::plan::{Instr, PairStep, Program};
-use crate::chunked::{run_chunks, ChunkSource};
+use crate::chunked::{
+    reshaped_read, reshaped_view_mut, run_chunks, run_chunks_staged, ChunkSource,
+};
 use crate::{ConcreteEinsumPlan, Error, Result};
 
 /// What one run measured.
@@ -49,25 +51,7 @@ fn around(shape: &[usize], axis: usize) -> [usize; 3] {
 /// `read` seen as `[prefix, extent, suffix]` around `axis`: a relabeling of a
 /// compact column-major tensor, not a copy.
 fn merged_read<'a>(read: &TensorRead<'a>, axis: usize) -> Result<TensorRead<'a>> {
-    let shape = around(read.shape(), axis);
-    let dtype = read.dtype();
-    let view = read.clone().tensor_view().ok_or_else(|| {
-        Error::Tensor(tenferro_tensor::Error::unsupported_dtype(
-            super::OP,
-            dtype,
-            "an operand without a borrowed view cannot be gathered",
-        ))
-    })?;
-    let view = match view {
-        TensorView::F32(v) => TensorView::F32(v.reshape_view(&shape)?),
-        TensorView::F64(v) => TensorView::F64(v.reshape_view(&shape)?),
-        TensorView::I32(v) => TensorView::I32(v.reshape_view(&shape)?),
-        TensorView::I64(v) => TensorView::I64(v.reshape_view(&shape)?),
-        TensorView::Bool(v) => TensorView::Bool(v.reshape_view(&shape)?),
-        TensorView::C32(v) => TensorView::C32(v.reshape_view(&shape)?),
-        TensorView::C64(v) => TensorView::C64(v.reshape_view(&shape)?),
-    };
-    Ok(TensorRead::from_view(view))
+    Ok(reshaped_read(read, &around(read.shape(), axis))?)
 }
 
 /// `index_select` of `positions` along `axis` (positions may repeat).
@@ -181,6 +165,20 @@ impl ChunkSource for PairChunks<'_, '_> {
 
     fn held_elements(held: &(Tensor, Tensor)) -> usize {
         numel(held.0.shape()) + numel(held.1.shape())
+    }
+}
+
+/// Whether a pairs step writes its windows by copy: when the operands are on a
+/// device (see the comment at the call). Unit tests can force it on the host.
+fn stage_windows(left: &TensorRead<'_>) -> bool {
+    let device = matches!(left.placement().memory_kind, MemoryKind::Device);
+    #[cfg(test)]
+    {
+        device || tests::FORCE_STAGED.with(Cell::get)
+    }
+    #[cfg(not(test))]
+    {
+        device
     }
 }
 
@@ -305,6 +303,12 @@ pub(crate) fn execute_concrete(
             }
             Instr::Pairs(step) => {
                 let dtype = slot(operands, &temps, step.left)?.dtype();
+                // A device engine takes a destination view of at most 8 modes
+                // (CUDA dot copy ABI), and a step result has one axis per
+                // label (rank 22 on the 30-qubit circuit). Its windows are
+                // taken on a rank-3 view `[prefix, rows, suffix]` of it, and
+                // each chunk is contracted into an owned tensor and copied in.
+                let staged = stage_windows(&slot(operands, &temps, step.left)?);
                 let mut result =
                     exec.fill_scalar(&step.out_shape, ContractionScalar::zero(dtype)?)?;
                 live += numel(result.shape());
@@ -317,16 +321,29 @@ pub(crate) fn execute_concrete(
                         right: slot(operands, &temps, step.right)?,
                         gathered: &gathered,
                     };
-                    let overwrite = DotGeneralAccumulation::overwrite(dtype)?;
-                    let mut out = TensorWrite::from_view(view_mut(&mut result)?);
-                    run_chunks(
-                        &source,
-                        0..step.chunks(),
-                        exec,
-                        &mut out,
-                        overwrite,
-                        overwrite,
-                    )?
+                    let mut full = view_mut(&mut result)?;
+                    if staged {
+                        let rank3 = around(&step.out_shape, step.out_axis);
+                        let mut out = TensorWrite::from_view(reshaped_view_mut(&mut full, &rank3)?);
+                        run_chunks_staged(
+                            &source,
+                            0..step.chunks(),
+                            exec,
+                            &mut out,
+                            &step.out_shape,
+                        )?
+                    } else {
+                        let overwrite = DotGeneralAccumulation::overwrite(dtype)?;
+                        let mut out = TensorWrite::from_view(full);
+                        run_chunks(
+                            &source,
+                            0..step.chunks(),
+                            exec,
+                            &mut out,
+                            overwrite,
+                            overwrite,
+                        )?
+                    }
                 };
                 stats.peak_elements = stats.peak_elements.max(live + held);
                 stats.chunks += step.chunks();
@@ -471,3 +488,6 @@ pub(crate) fn execute_eager(
     }
     Ok((result, stats))
 }
+
+#[cfg(test)]
+mod tests;

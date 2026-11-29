@@ -121,6 +121,17 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   that is not compact column-major is staged once into compact storage, as the
   `_into` forms do.
 
+### Fixed
+
+- **A sampled einsum's gathered-pairs step runs on a device engine (#2808,
+  Refs #2675).** On CUDA the step failed once its result had more than 8 modes
+  (`destination view rank 22 is not served`: the dot's scratch-to-view copy ABI
+  takes a destination view of at most 8 modes), and failed on the host-side
+  accumulate whenever a chunk's contraction was not a plain batched dot. On a
+  device engine each chunk is now contracted by the allocating run and copied
+  into its window on a rank-3 view `[prefix, rows, suffix]` of the step result,
+  so no destination view above rank 3 reaches the dot. CPU engines are unchanged.
+
 ### Changed
 
 - **CUDA `vdot_read` is one cuBLAS conjugate dot** (#2624). The operation no
