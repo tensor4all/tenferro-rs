@@ -95,5 +95,39 @@ fn main() {
         15,
     );
     println!("backward_784x128_f32_us={bw_us:.2}");
+
+    // #2780 item 0: a small backward while many unrelated tensors are alive.
+    for live in [0usize, 1_000, 10_000] {
+        let ctx = EagerRuntime::new().unwrap();
+        let _unrelated: Vec<_> = (0..live)
+            .map(|i| {
+                ctx.variable_from(Tensor::from_vec_col_major(vec![2], vec![i as f32, 1.0]).unwrap())
+                    .unwrap()
+            })
+            .collect();
+        let x = ctx
+            .variable_from(Tensor::from_vec_col_major(vec![4], vec![0.1f32; 4]).unwrap())
+            .unwrap();
+        let w = ctx
+            .variable_from(Tensor::from_vec_col_major(vec![4], vec![0.2f32; 4]).unwrap())
+            .unwrap();
+        let mut engine = CpuEngine::serial();
+        let loss = ctx
+            .with_eager_session(&mut engine, |s| {
+                let p = s.mul(&x, &w)?;
+                s.reduce_sum(&p, Some(&[0]))
+            })
+            .unwrap();
+        let us = median_us(
+            || {
+                ctx.clear_grads().unwrap();
+                ctx.with_eager_session(&mut engine, |s| s.backward(&loss))
+                    .unwrap();
+            },
+            50,
+            15,
+        );
+        println!("small_backward_live_{live}_us={us:.2}");
+    }
     println!("cpu_at_end={}", cpu_now());
 }
