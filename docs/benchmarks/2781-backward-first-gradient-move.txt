@@ -1,0 +1,30 @@
+== after 1
+cpu_at_start=2
+first_backward_materializations calls=2 bytes=8
+backward_784x128_f32_us=1255.44
+cpu_at_end=2
+== 2781 1
+cpu_at_start=2
+first_backward_materializations calls=2 bytes=8
+backward_784x128_f32_us=865.89
+cpu_at_end=2
+== after 2
+cpu_at_start=2
+first_backward_materializations calls=2 bytes=8
+backward_784x128_f32_us=1257.31
+cpu_at_end=2
+== 2781 2
+cpu_at_start=2
+first_backward_materializations calls=2 bytes=8
+backward_784x128_f32_us=866.04
+cpu_at_end=2
+== after 3
+cpu_at_start=2
+first_backward_materializations calls=2 bytes=8
+backward_784x128_f32_us=1283.78
+cpu_at_end=2
+== 2781 3
+cpu_at_start=2
+first_backward_materializations calls=2 bytes=8
+backward_784x128_f32_us=857.24
+cpu_at_end=2
