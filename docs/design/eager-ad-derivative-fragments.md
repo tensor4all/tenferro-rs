@@ -174,7 +174,7 @@ Every row that slows down under contention writes to one shared cache line on ea
 core's cache. So the table is a per-rule slot array (or another structure with load-only reads), lookups return a
 borrow, and only the first use of a variant takes a lock. Entries are immutable; clearing retires the table
 generation and frees it when the runtime drops or when no session holds the old generation. The lookup happens
-once per recorded node, at record time (below); the cheapest single-node execution is a direct kernel call of
+once per recorded node, at record time (above); the cheapest single-node execution is a direct kernel call of
 about 0.6 µs.
 
 **Hand-written graphs are an optimization hook.** The mechanism is built with the per-variant table (#2797): a rule
