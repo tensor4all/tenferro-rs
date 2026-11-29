@@ -109,3 +109,30 @@ fn the_first_backward_stores_gradients_without_copying_and_the_second_accumulate
         assert_eq!(*g, *x + *x); // accumulated, not replaced
     }
 }
+
+/// tenferro-rs#2780: `backward` selects its targets from the journal walk, so
+/// the number of slot lookups is the number of reachable leaves, not the number
+/// of live tensors.
+#[test]
+fn backward_looks_up_only_the_reachable_leaves() {
+    use tenferro_ad::eager_backward_slot_lookup_count as lookups;
+    let ctx = EagerRuntime::new().unwrap();
+    let unrelated: Vec<_> = (0..500).map(|i| var(&ctx, &[2], i as f32)).collect();
+    let (x, w) = (var(&ctx, &[4], 0.1), var(&ctx, &[4], 0.2));
+    let loss = ctx
+        .with_eager_session(&mut CpuEngine::serial(), |s| {
+            let p = s.mul(&x, &w)?;
+            s.reduce_sum(&p, Some(&[0]))
+        })
+        .unwrap();
+    let before = lookups();
+    ctx.with_eager_session(&mut CpuEngine::serial(), |s| s.backward(&loss))
+        .unwrap();
+    assert_eq!(
+        lookups() - before,
+        2,
+        "two reachable leaves, 500 unrelated tensors alive"
+    );
+    assert!(unrelated.iter().all(|u| u.grad().unwrap().is_none()));
+    assert!(x.grad().unwrap().is_some() && w.grad().unwrap().is_some());
+}

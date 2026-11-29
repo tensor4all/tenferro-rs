@@ -13,6 +13,7 @@
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
+use computegraph::ValueKey;
 use tenferro_ops::dim_expr::DimExpr;
 use tenferro_ops::input_key::TensorInputKey;
 use tenferro_ops::shape_extent::ShapeExtent;
@@ -35,6 +36,10 @@ pub(crate) enum SemanticNode {
         dtype: DType,
         rank: usize,
         data: Arc<RetainedValue>,
+        /// The eager value that owns this leaf, when it is a user leaf with a
+        /// gradient slot. Lets `backward` look up reachable leaves directly
+        /// instead of sweeping every live slot (tenferro-rs#2780).
+        owner: Option<ValueKey<StdTensorOp>>,
     },
     /// One applied semantic operation.
     Op {
@@ -92,6 +97,28 @@ impl SemanticValue {
                 dtype,
                 rank,
                 data,
+                owner: None,
+            }),
+            output: 0,
+            concrete: false,
+        }
+    }
+
+    /// Record a leaf owned by the eager value `owner`.
+    pub(crate) fn leaf_for_value(
+        key: TensorInputKey,
+        dtype: DType,
+        rank: usize,
+        data: Arc<RetainedValue>,
+        owner: ValueKey<StdTensorOp>,
+    ) -> Self {
+        Self {
+            node: Arc::new(SemanticNode::Leaf {
+                key,
+                dtype,
+                rank,
+                data,
+                owner: Some(owner),
             }),
             output: 0,
             concrete: false,
@@ -278,6 +305,7 @@ impl ReplayBuilder {
                 dtype,
                 rank,
                 data,
+                ..
             } => {
                 let index = self.leaves.len();
                 let shape = (0..*rank).map(|axis| DimExpr::InputDim {
@@ -429,7 +457,35 @@ fn build_error(source: tenferro_runtime::program::ProgramBuildError) -> Error {
     Error::runtime_state_source("eager semantic replay", ErrorPhase::GraphBuild, source)
 }
 
+/// The eager values that own the leaves reachable from `root`, in discovery
+/// order and without repeats. Leaves without an owner (constants, detached
+/// values, derivative seeds) are skipped.
+pub(crate) fn reachable_leaf_owners(root: &SemanticValue) -> Vec<ValueKey<StdTensorOp>> {
+    let mut owners = Vec::new();
+    let mut seen = HashSet::new();
+    let mut visited = HashSet::new();
+    let mut pending = vec![root.clone()];
+    while let Some(value) = pending.pop() {
+        if !visited.insert(value.identity()) {
+            continue;
+        }
+        match value.node.as_ref() {
+            SemanticNode::Leaf {
+                owner: Some(owner), ..
+            } => {
+                if seen.insert(owner.clone()) {
+                    owners.push(owner.clone());
+                }
+            }
+            SemanticNode::Leaf { .. } => {}
+            _ => pending.extend(value.children().iter().cloned()),
+        }
+    }
+    owners
+}
+
 /// Collect the leaf-node identities reachable from `root`.
+#[cfg(test)]
 pub(crate) fn reachable_leaf_nodes(root: &SemanticValue) -> HashSet<usize> {
     let mut reachable = HashSet::new();
     let mut visited = HashSet::new();

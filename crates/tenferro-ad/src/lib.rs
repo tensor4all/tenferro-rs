@@ -84,7 +84,10 @@ mod transform_cache;
 
 pub use context::{AdContext, AdContextBuilder, AdContextCacheStats};
 #[doc(hidden)]
-pub use eager::{eager_gradient_store_copy_counts, eager_value_materialization_counts};
+pub use eager::{
+    eager_backward_slot_lookup_count, eager_gradient_store_copy_counts,
+    eager_value_materialization_counts,
+};
 pub use eager::{
     EagerNoGradGuard, EagerRuntime, EagerRuntimeCacheStats, EagerSession, EagerTensor,
     EagerTraceCaptureGuard, GradientValue, IntoValueError, ValueGuard,

@@ -5128,11 +5128,12 @@ impl EagerTensor {
                 },
             };
         let semantic_value = Arc::new(RetainedValue::from_tensor(semantic_tensor));
-        let semantic = SemanticValue::leaf(
+        let semantic = SemanticValue::leaf_for_value(
             next_input_key(),
             semantic_value.dtype(),
             semantic_value.shape().len(),
             semantic_value,
+            key.clone(),
         );
         let value = AdValueRecord::from_tensor(tensor, "EagerTensor::new_leaf")?;
         Self::from_parts(EagerTensorParts {
@@ -5772,44 +5773,28 @@ impl EagerTensor {
     fn backward_from_seed(&self, engine: &mut dyn ExecutionEngine, seed: Tensor) -> Result<()> {
         let cotangent =
             EagerTensor::new_result(Arc::clone(&self.ctx), eager_val_key(), seed, false, None)?;
-        let reachable_leaves = self
+        // Take the leaves reachable from the journal walk and look up only their
+        // slots; the cost no longer grows with every unrelated live tensor.
+        let owners = self
             .semantic
             .as_ref()
-            .map(crate::eager::semantic::reachable_leaf_nodes)
+            .map(crate::eager::semantic::reachable_leaf_owners)
             .unwrap_or_default();
-        let candidate_keys = {
-            let mut slots = self.ctx.lock_grad_slots()?;
-            let mut keys = Vec::new();
-            slots.retain(|key, slot| {
-                if slot.upgrade().is_some() {
-                    keys.push(key.clone());
-                    true
-                } else {
-                    false
-                }
-            });
-            keys
-        };
-
         let mut targets = Vec::new();
-        for key in candidate_keys {
+        for key in owners {
+            count_backward_slot_lookup();
+            let has_slot = self
+                .ctx
+                .lock_grad_slots()?
+                .get(&key)
+                .is_some_and(|slot| slot.upgrade().is_some());
+            if !has_slot {
+                continue;
+            }
             let Some(record) = self.ctx.value_record(&key)? else {
                 continue;
             };
             if !record.requires_grad {
-                continue;
-            }
-            // Intermediate and unrelated values also have slots; only request
-            // reachable leaves.
-            let Some(leaf_id) = record
-                .semantic
-                .as_ref()
-                .filter(|semantic| semantic.is_leaf())
-                .map(SemanticValue::node_id)
-            else {
-                continue;
-            };
-            if !reachable_leaves.contains(&leaf_id) {
                 continue;
             }
             targets.push((key, EagerTensor::from_record(record)));
@@ -6257,4 +6242,23 @@ fn count_gradient_store_copy(tensor: &Tensor) {
 #[must_use]
 pub fn eager_gradient_store_copy_counts() -> (u64, u64) {
     GRADIENT_STORE_COPIES.with(std::cell::Cell::get)
+}
+
+thread_local! {
+    static BACKWARD_SLOT_LOOKUPS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
+fn count_backward_slot_lookup() {
+    BACKWARD_SLOT_LOOKUPS.with(|cell| cell.set(cell.get() + 1));
+}
+
+/// Gradient-slot lookups made by `backward` while selecting its target leaves,
+/// on the current thread (tenferro-rs#2780): one per reachable owned leaf,
+/// independent of how many unrelated tensors are alive.
+///
+/// Test and benchmark instrumentation, counted at the lookup; not stable API.
+#[doc(hidden)]
+#[must_use]
+pub fn eager_backward_slot_lookup_count() -> u64 {
+    BACKWARD_SLOT_LOOKUPS.with(std::cell::Cell::get)
 }
