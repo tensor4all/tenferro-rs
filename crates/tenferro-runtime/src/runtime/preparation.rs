@@ -13,7 +13,7 @@ use tenferro_tensor::{
     DType, DotGeneralConfig, GatherConfig, PadConfig, ScatterConfig, SliceConfig,
 };
 
-use crate::compiler::{semantic_staging::stage_semantic_program, CompilerOptions};
+use crate::compiler::{semantic_staging::staged_semantic_program, CompilerOptions};
 use crate::error::{Error, ErrorPhase};
 use crate::exec::{ExecInstruction, ExecOp, ExecProgram};
 use crate::graph::CompiledGraph;
@@ -801,13 +801,13 @@ fn resolve_preparation_context(
         return Err(Arc::new(PrepareError::NoEligibleEngine { constraint }));
     }
     let candidates = executable_candidates;
-    let staging = Arc::new(
-        stage_semantic_program(&frozen.program, compiler_options).map_err(|source| {
-            Arc::new(PrepareError::Engine {
-                source: Arc::new(source),
-            })
-        })?,
-    );
+    // Lowered and optimized once per (program, options); a repeated prepare of
+    // the same program reuses it (tenferro-rs#2788).
+    let staging = staged_semantic_program(&frozen.program, compiler_options).map_err(|source| {
+        Arc::new(PrepareError::Engine {
+            source: Arc::new(source),
+        })
+    })?;
 
     let mut missing_extension_family = None;
     let mut last_route_error = None;

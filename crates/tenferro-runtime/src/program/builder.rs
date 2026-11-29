@@ -679,6 +679,7 @@ impl SemanticProgramBuilder {
             operations,
             shape_guards,
             identity,
+            staged: Default::default(),
         };
         Ok(FrozenProgram {
             program: Arc::new(program),

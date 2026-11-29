@@ -98,6 +98,15 @@ mod typed_tensor;
 
 pub use api::{CoreOps, CoreRepr, SelectCondition, SelectOperand};
 pub use compiler::{CompilerOptions, OptimizerConfig};
+
+/// Semantic-to-execution lowerings run on the current thread, counted at the
+/// lowering itself. Test and benchmark instrumentation (tenferro-rs#2788); not
+/// stable API.
+#[doc(hidden)]
+#[must_use]
+pub fn prepare_lowering_count() -> u64 {
+    compiler::semantic_staging::lowering_count()
+}
 pub use error::{
     ContextId, Error, ErrorPhase, Result, RuntimeFailureReasonRef, ShapeConstraintEvalError,
 };

@@ -86,3 +86,7 @@ harness = false
 [[bench]]
 name = "eager_tracked_copies"
 harness = false
+
+[[bench]]
+name = "prepare_hit"
+harness = false

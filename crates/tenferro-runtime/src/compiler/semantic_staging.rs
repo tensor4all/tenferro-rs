@@ -1,4 +1,5 @@
 use std::collections::HashMap;
+use std::sync::Arc;
 
 use computegraph::compile::{CompiledProgram, Instruction};
 use tenferro_ops::dim_expr::DimExpr;
@@ -18,7 +19,47 @@ pub(crate) fn stage_semantic_program(
     program: &SemanticProgram,
     options: CompilerOptions,
 ) -> Result<ExecProgram> {
+    LOWERINGS.with(|count| count.set(count.get() + 1));
     build_exec_staging(program, options)
+}
+
+thread_local! {
+    static LOWERINGS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
+/// Semantic-to-execution lowerings (staging, optimization and dot passes) run on
+/// the current thread, counted at the lowering itself (tenferro-rs#2788).
+pub(crate) fn lowering_count() -> u64 {
+    LOWERINGS.with(std::cell::Cell::get)
+}
+
+/// Staged execution programs of one semantic program, one per compiler options.
+///
+/// The staged program depends only on the program and the options, so it is
+/// computed once and shared (tenferro-rs#2788, item 1).
+#[derive(Default)]
+pub(crate) struct StagedMemo(std::sync::Mutex<Vec<(CompilerOptions, Arc<ExecProgram>)>>);
+
+/// The staged program for `options`, lowering and optimizing it only the first
+/// time. Concurrent callers for the same program wait for the first lowering
+/// instead of repeating it.
+pub(crate) fn staged_semantic_program(
+    program: &SemanticProgram,
+    options: CompilerOptions,
+) -> Result<Arc<ExecProgram>> {
+    let mut staged = program.staged.0.lock().map_err(|_| {
+        Error::runtime_state(
+            "staged_semantic_program",
+            ErrorPhase::Compile,
+            "staging memo lock poisoned",
+        )
+    })?;
+    if let Some((_, hit)) = staged.iter().find(|(known, _)| *known == options) {
+        return Ok(Arc::clone(hit));
+    }
+    let lowered = Arc::new(stage_semantic_program(program, options)?);
+    staged.push((options, Arc::clone(&lowered)));
+    Ok(lowered)
 }
 
 /// Lower one frozen semantic artifact into the temporary execution staging IR.
