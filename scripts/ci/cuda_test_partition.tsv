@@ -394,6 +394,8 @@ host	tenferro-ad::integration	graph_compile::graph_compiler_compiles_without_bac
 host	tenferro-ad::integration	graph_compile::graph_compiler_default_inputs_use_concrete_extent_identity
 host	tenferro-ad::integration	graph_compile::graph_compiler_validates_placeholder_specs
 host	tenferro-ad::integration	graph_compile::graph_program_input_accessors_report_compiled_contract
+host	tenferro-ad::integration	graph_compile::vjp_many_with_a_placeholder_seed_compiles_once_and_reruns_with_new_seeds
+host	tenferro-ad::integration	graph_compile::vjp_many_rejects_a_cotangent_that_is_neither_data_nor_a_placeholder
 host	tenferro-ad::integration	hvp::hvp_for_quadratic_form
 host	tenferro-ad::integration	hvp::hvp_for_scalar_cubic
 host	tenferro-ad::integration	hvp::hvp_for_scalar_exp_sin

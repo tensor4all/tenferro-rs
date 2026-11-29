@@ -1,0 +1,5 @@
+# before: cc661c96 (run unchanged); cpu check: processor=2
+ops,run_ns,run_cached_ns,direct_ns,run_minus_direct_ns,cached_minus_direct_ns
+1,2460,2449,841,1619,1608
+4,6327,6306,3441,2887,2866
+16,20338,20334,13719,6619,6615

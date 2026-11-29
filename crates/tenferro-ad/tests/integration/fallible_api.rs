@@ -191,18 +191,20 @@ fn traced_jvp_vjp_return_errors_for_symbolic_seed_tensors() {
     let trace = TraceContext::new();
     let x = trace.from_vec_col_major(vec![], vec![3.0_f64]).unwrap();
     let loss = (&x * &x).unwrap();
-    let tangent = trace.input_symbolic_shape(DType::F64, 0).unwrap();
-    let cotangent = trace.input_symbolic_shape(DType::F64, 0).unwrap();
+    // Rank 1: an extent the trace cannot know. (A rank-0 placeholder is fully
+    // specified and is accepted as its own seed, #2789.)
+    let tangent = trace.input_symbolic_shape(DType::F64, 1).unwrap();
+    let cotangent = trace.input_symbolic_shape(DType::F64, 1).unwrap();
 
     let jvp = catch_unwind(AssertUnwindSafe(|| loss.jvp(&x, &tangent)));
     assert!(jvp.is_ok(), "jvp should return Err, not panic");
     let err = jvp.unwrap().unwrap_err().to_string();
-    assert!(err.contains("jvp tangent"), "{err}");
+    assert!(err.contains("jvp") && err.contains("seed"), "{err}");
 
     let vjp = catch_unwind(AssertUnwindSafe(|| loss.vjp(&x, &cotangent)));
     assert!(vjp.is_ok(), "vjp should return Err, not panic");
     let err = vjp.unwrap().unwrap_err().to_string();
-    assert!(err.contains("vjp cotangent"), "{err}");
+    assert!(err.contains("vjp") && err.contains("seed"), "{err}");
 }
 
 #[test]

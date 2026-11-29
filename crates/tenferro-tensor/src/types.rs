@@ -2431,6 +2431,39 @@ impl<T, R: TensorRank, D: Representation> std::fmt::Debug for TypedTensor<T, R, 
     }
 }
 
+impl<T> TypedTensor<T, DynRank, Dynamic> {
+    /// Relabel this host tensor's shape in place, without touching its elements.
+    ///
+    /// An owned tensor is always compact column-major, so a reshape with the
+    /// same element count is metadata-only. Returns `false`, leaving the tensor
+    /// unchanged, for backend-resident storage, an overflowing shape or a
+    /// mismatched element count; a copying reshape then reports the error.
+    /// Group-backed storage (an allocation descriptor owns its layout) is refused too.
+    pub fn try_reshape_in_place(&mut self, shape: &[usize]) -> bool {
+        const OP: &str = "TypedTensor::try_reshape_in_place";
+        // Only plain host storage: a group-backed tensor's allocation descriptor
+        // owns its shape, strides and offset, and this relabels only the cached copy.
+        if !matches!(self.storage, DynamicStorage::Host(_)) {
+            return false;
+        }
+        let (Ok(from), Ok(to)) = (
+            checked_view_element_count(self.shape.as_ref(), OP),
+            checked_view_element_count(shape, OP),
+        ) else {
+            return false;
+        };
+        if from != to {
+            return false;
+        }
+        let Ok(layout) = col_major_strides(shape) else {
+            return false;
+        };
+        self.shape = shape_vec(shape);
+        self.layout = layout;
+        true
+    }
+}
+
 impl<T, R: TensorRank, D: Representation> TypedTensor<T, R, D> {
     /// Number of elements in the tensor.
     ///
@@ -6562,6 +6595,43 @@ impl Tensor {
         match &mut self.payload {
             TensorPayload::External(payload, _) => Some(payload),
             TensorPayload::Native(_) => None,
+        }
+    }
+
+    /// Relabel this owned host tensor's shape in place, without copying.
+    ///
+    /// An owned tensor is compact column-major, so a reshape with an equal
+    /// element count only changes metadata. Returns `false`, leaving the tensor
+    /// unchanged, for a backend-resident tensor, an externally defined payload
+    /// or a mismatched element count, so the caller can fall back to a copying
+    /// reshape.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use tenferro_tensor::Tensor;
+    ///
+    /// let mut tensor =
+    ///     Tensor::from_vec_col_major(vec![2, 3], vec![1.0_f64, 2.0, 3.0, 4.0, 5.0, 6.0])?;
+    /// assert!(tensor.try_reshape_in_place(&[6]));
+    /// assert_eq!(tensor.shape(), &[6]);
+    /// assert_eq!(tensor.as_slice::<f64>()?, &[1.0, 2.0, 3.0, 4.0, 5.0, 6.0]);
+    /// assert!(!tensor.try_reshape_in_place(&[7]));
+    /// assert_eq!(tensor.shape(), &[6]);
+    /// # Ok::<(), tenferro_tensor::Error>(())
+    /// ```
+    pub fn try_reshape_in_place(&mut self, shape: &[usize]) -> bool {
+        match &mut self.payload {
+            TensorPayload::Native(preset) => match preset {
+                PresetTensor::F32(t) => t.try_reshape_in_place(shape),
+                PresetTensor::F64(t) => t.try_reshape_in_place(shape),
+                PresetTensor::I32(t) => t.try_reshape_in_place(shape),
+                PresetTensor::I64(t) => t.try_reshape_in_place(shape),
+                PresetTensor::Bool(t) => t.try_reshape_in_place(shape),
+                PresetTensor::C32(t) => t.try_reshape_in_place(shape),
+                PresetTensor::C64(t) => t.try_reshape_in_place(shape),
+            },
+            TensorPayload::External(..) => false,
         }
     }
 

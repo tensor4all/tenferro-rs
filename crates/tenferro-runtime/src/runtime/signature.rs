@@ -121,6 +121,49 @@ impl InputSignatureEntry {
         }
     }
 
+    fn matches_read(&self, read: &TensorRead<'_>) -> bool {
+        if self.dtype != read.dtype()
+            || self.shape.as_slice() != read.shape()
+            || self.backend_family != read.backend_family()
+            || self.allocation_domain != read.allocation_domain()
+            || self.alignment_log2 != read_alignment_log2(read)
+            || self.placement != *read_placement_ref(read)
+        {
+            return false;
+        }
+        let Ok(compact) = read.is_col_major_contiguous() else {
+            return false;
+        };
+        let class = if compact {
+            COMPACT_COL_MAJOR_LAYOUT
+        } else {
+            STRIDED_LAYOUT
+        };
+        if self.layout_class.as_str() != class {
+            return false;
+        }
+        match read {
+            TensorRead::Tensor(tensor) => {
+                // An owned tensor's strides are the column-major strides of its shape.
+                let mut stride = 1isize;
+                for (&extent, &have) in tensor.shape().iter().zip(self.strides.iter()) {
+                    if have != stride {
+                        return false;
+                    }
+                    let Some(next) = isize::try_from(extent)
+                        .ok()
+                        .and_then(|extent| stride.checked_mul(extent))
+                    else {
+                        return false;
+                    };
+                    stride = next;
+                }
+                self.strides.len() == tensor.shape().len()
+            }
+            TensorRead::View(view) => self.strides.as_slice() == view.strides(),
+        }
+    }
+
     /// Return the dtype component.
     ///
     /// # Examples
@@ -367,6 +410,37 @@ impl InputSignature {
         Ok(Self { entries })
     }
 
+    /// Whether `reads` has exactly this signature, without building one.
+    ///
+    /// Equivalent to `InputSignature::from_reads(reads).is_ok_and(|s| s == *self)`
+    /// but compares dtype, shape, placement, layout class, strides, alignment,
+    /// backend family and allocation domain entry by entry and allocates
+    /// nothing. Metadata that cannot be read counts as a mismatch, so the
+    /// caller's slow path reports the typed error.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// # fn main() -> Result<(), Box<dyn std::error::Error>> {
+    /// use tenferro_runtime::{InputSignature, Tensor, TensorRead};
+    ///
+    /// let a = Tensor::from_vec_col_major(vec![2], vec![1.0_f64, 2.0])?;
+    /// let b = Tensor::from_vec_col_major(vec![3], vec![1.0_f64, 2.0, 3.0])?;
+    /// let signature = InputSignature::from_reads(&[TensorRead::from_tensor(&a)])?;
+    /// assert!(signature.matches_reads(&[TensorRead::from_tensor(&a)]));
+    /// assert!(!signature.matches_reads(&[TensorRead::from_tensor(&b)]));
+    /// # Ok(())
+    /// # }
+    /// ```
+    pub fn matches_reads(&self, reads: &[TensorRead<'_>]) -> bool {
+        self.entries.len() == reads.len()
+            && self
+                .entries
+                .iter()
+                .zip(reads)
+                .all(|(entry, read)| entry.matches_read(read))
+    }
+
     /// Return the per-input entries.
     ///
     /// # Examples
@@ -437,6 +511,21 @@ pub(super) fn read_placement(read: &TensorRead<'_>) -> Placement {
     match read {
         TensorRead::Tensor(tensor) => tensor.placement().clone(),
         TensorRead::View(view) => view_placement(view),
+    }
+}
+
+fn read_placement_ref<'r>(read: &'r TensorRead<'_>) -> &'r Placement {
+    match read {
+        TensorRead::Tensor(tensor) => tensor.placement(),
+        TensorRead::View(view) => match view {
+            TensorView::F32(view) => view.placement(),
+            TensorView::F64(view) => view.placement(),
+            TensorView::I32(view) => view.placement(),
+            TensorView::I64(view) => view.placement(),
+            TensorView::Bool(view) => view.placement(),
+            TensorView::C32(view) => view.placement(),
+            TensorView::C64(view) => view.placement(),
+        },
     }
 }
 

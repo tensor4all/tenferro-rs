@@ -477,6 +477,126 @@ mod signature {
         assert_eq!(actual.alignment_log2(), Some(expected_alignment));
     }
 
+    /// `matches_reads` must agree with building a signature and comparing (#2791).
+    fn assert_agrees(signature: &InputSignature, reads: &[TensorRead<'_>], expected: bool) {
+        let by_building = InputSignature::from_reads(reads).unwrap() == *signature;
+        assert_eq!(by_building, expected, "the reference comparison");
+        assert_eq!(signature.matches_reads(reads), expected);
+    }
+
+    fn rebuilt(
+        base: &InputSignatureEntry,
+        change: impl FnOnce(
+            &mut (
+                DType,
+                ShapeVec,
+                Placement,
+                LayoutClass,
+                StrideVec,
+                Option<u8>,
+            ),
+        ),
+    ) -> InputSignature {
+        let mut parts = (
+            base.dtype(),
+            base.shape().iter().copied().collect::<ShapeVec>(),
+            base.placement().clone(),
+            base.layout_class().clone(),
+            base.strides().iter().copied().collect::<StrideVec>(),
+            base.alignment_log2(),
+        );
+        change(&mut parts);
+        InputSignature::new(vec![InputSignatureEntry::new(
+            parts.0, parts.1, parts.2, parts.3, parts.4, parts.5,
+        )
+        .unwrap()])
+    }
+
+    #[test]
+    fn matches_reads_agrees_with_from_reads_on_every_field() {
+        let data = [0.0_f64; 12];
+        let strided = |strides: [isize; 2]| {
+            let view = TypedTensorView::from_slice([2, 2], strides, 0, &data).unwrap();
+            TensorRead::from_view(f64::tensor_view(view))
+        };
+        let read = strided([1, 3]);
+        let base = InputSignature::from_reads(std::slice::from_ref(&read)).unwrap();
+        let base_entry = &base.entries()[0];
+        let reads = [read];
+        assert_agrees(&base, &reads, true);
+
+        // Equal inputs rebuilt field by field still match.
+        assert_agrees(&rebuilt(base_entry, |_| {}), &reads, true);
+        // Each field differing, one at a time.
+        assert_agrees(&rebuilt(base_entry, |p| p.0 = DType::F32), &reads, false);
+        assert_agrees(&rebuilt(base_entry, |p| p.1[1] = 3), &reads, false);
+        assert_agrees(
+            &rebuilt(base_entry, |p| {
+                p.2 = Placement {
+                    memory_kind: MemoryKind::Device,
+                    device: None,
+                    cpu_affinity: None,
+                }
+            }),
+            &reads,
+            false,
+        );
+        assert_agrees(
+            &rebuilt(base_entry, |p| {
+                p.3 = layout("tenferro.layout.compact-col-major.v1")
+            }),
+            &reads,
+            false,
+        );
+        assert_agrees(&rebuilt(base_entry, |p| p.4[1] = 4), &reads, false);
+        assert_agrees(
+            &rebuilt(base_entry, |p| {
+                p.5 = p.5.map(|a| a.wrapping_add(1)).or(Some(0))
+            }),
+            &reads,
+            false,
+        );
+        // Same layout class (strided), different strides.
+        let other_strides = [strided([2, 1])];
+        assert_eq!(base_entry.layout_class(), {
+            let other = InputSignature::from_reads(&other_strides).unwrap();
+            assert_eq!(other.entries()[0].layout_class(), base_entry.layout_class());
+            base_entry.layout_class()
+        });
+        assert_agrees(&base, &other_strides, false);
+        // A different input count.
+        assert!(!base.matches_reads(&[]));
+    }
+
+    #[test]
+    fn matches_reads_agrees_for_owned_tensors_and_backend_identity() {
+        let tensor = Tensor::from_vec_col_major(vec![2, 3], vec![1.0_f32; 6]).unwrap();
+        let reads = [TensorRead::from_tensor(&tensor)];
+        let signature = InputSignature::from_reads(&reads).unwrap();
+        assert_agrees(&signature, &reads, true);
+        let wider = Tensor::from_vec_col_major(vec![3, 3], vec![1.0_f32; 9]).unwrap();
+        assert_agrees(&signature, &[TensorRead::from_tensor(&wider)], false);
+
+        // A backend read carries a backend family that a value-free entry built by
+        // hand does not, so the two differ and `matches_reads` must say so.
+        let backend = TypedTensor::from_buffer_col_major(
+            vec![2],
+            StorageBuffer::Backend(Box::new(BackendStorageHandle::<f64>::new_with_len(7, 2))),
+            Placement {
+                memory_kind: MemoryKind::Device,
+                device: None,
+                cpu_affinity: None,
+            },
+        )
+        .unwrap();
+        let backend_reads = [f64::tensor_read(&backend)];
+        let backend_signature = InputSignature::from_reads(&backend_reads).unwrap();
+        assert_agrees(&backend_signature, &backend_reads, true);
+        let entry = &backend_signature.entries()[0];
+        let by_hand = rebuilt(entry, |_| {});
+        assert_agrees(&by_hand, &backend_reads, false);
+    }
+
     #[test]
     fn signature_nonzero_host_offset_uses_the_actual_logical_pointer_alignment() {
         let data = [0.0_f64; 4];

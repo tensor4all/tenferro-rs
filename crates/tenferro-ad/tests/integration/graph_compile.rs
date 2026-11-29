@@ -167,3 +167,60 @@ fn compile_with_inputs_puts_loss_and_gradients_in_one_program_with_parameters_fi
         .collect();
     assert_eq!(got, [vec![62.5], vec![15.0, 60.0], vec![5.0, 15.0]]);
 }
+
+/// #2789: a data-less placeholder cotangent is the seed itself and keeps its key,
+/// so the compiled program has exactly the placeholders and no hidden seed slot.
+#[test]
+fn vjp_many_with_a_placeholder_seed_compiles_once_and_reruns_with_new_seeds() {
+    use tenferro_runtime::Tensor;
+
+    let ad = tenferro_ad::AdContext::builder().build().unwrap();
+    let trace = TraceContext::new();
+    let x = trace.input_concrete_shape(DType::F64, &[3]).unwrap();
+    let w = trace.input_concrete_shape(DType::F64, &[3]).unwrap();
+    let seed = trace.input_concrete_shape(DType::F64, &[]).unwrap();
+    let out = (&x * &w).unwrap().reduce_sum(None).unwrap();
+    let grads = ad.vjp_many(&out, &[&x, &w], &seed).unwrap();
+    let (gx, gw) = (grads[0].clone().unwrap(), grads[1].clone().unwrap());
+
+    let program = GraphCompiler::new()
+        .compile_with_inputs(&[&gx, &gw], &[&x, &w, &seed])
+        .unwrap();
+    assert_eq!(
+        program.input_count(),
+        3,
+        "inputs are the placeholders, no hidden seed"
+    );
+
+    let xs = Tensor::from_vec_col_major(vec![3], vec![1.0_f64, 2.0, 3.0]).unwrap();
+    let ws = Tensor::from_vec_col_major(vec![3], vec![4.0_f64, 5.0, 6.0]).unwrap();
+    let runtime = crate::support::cpu_runtime();
+    for scale in [1.0_f64, 2.5] {
+        let seed_value = Tensor::from_vec_col_major(Vec::<usize>::new(), vec![scale]).unwrap();
+        let outputs =
+            crate::support::run_on_cpu(&runtime, &program, &[&xs, &ws, &seed_value]).unwrap();
+        // d(sum(x w))/dx = seed * w, d/dw = seed * x.
+        assert_eq!(
+            outputs[0].as_slice::<f64>().unwrap(),
+            [4.0 * scale, 5.0 * scale, 6.0 * scale]
+        );
+        assert_eq!(
+            outputs[1].as_slice::<f64>().unwrap(),
+            [scale, 2.0 * scale, 3.0 * scale]
+        );
+    }
+}
+
+#[test]
+fn vjp_many_rejects_a_cotangent_that_is_neither_data_nor_a_placeholder() {
+    let ad = tenferro_ad::AdContext::builder().build().unwrap();
+    let trace = TraceContext::new();
+    let x = trace.input_concrete_shape(DType::F64, &[3]).unwrap();
+    let out = (&x * &x).unwrap().reduce_sum(None).unwrap();
+    // A derived value is not an input: it has no key to keep.
+    let derived = x.neg().unwrap().reduce_sum(None).unwrap();
+    assert!(ad.vjp_many(&out, &[&x], &derived).is_err());
+    // A placeholder of the wrong shape is rejected.
+    let wrong = trace.input_concrete_shape(DType::F64, &[2]).unwrap();
+    assert!(ad.vjp_many(&out, &[&x], &wrong).is_err());
+}
