@@ -1,8 +1,10 @@
-# Eager AD Overhead: Two-Tier Eager Derivatives, Copy and Cache-Key Rules
+# Eager AD Overhead: Per-Rule Derivative Graphs, Copy and Cache-Key Rules
 
 ## Status
 
-Accepted by the maintainer on 2026-11-29 and revised the same day after review. **Not implemented yet.** The
+Accepted by the maintainer on 2026-11-29 and revised the same day after review. D3 was replaced the same day:
+the two-tier design (a structural-hash whole-backward cache and fused per-op fragments) gave way to per-node
+execution of derivative graphs that are derived and optimized once per rule variant, after the measurements in D3. **Not implemented yet.** The
 code at `cca34f7c` still does what the "Current behaviour" paragraphs say.
 
 - Tracking issue: [#2793](https://github.com/tensor4all/tenferro-rs/issues/2793). Each work item is a separate
@@ -82,92 +84,132 @@ against it.
   - targets;
   - input signature.
 - Confirm a fingerprint match with the existing exact structural equality.
-- **`Runtime::prepare`.** First measure how much of #2772 a single lookup before lowering removes. The shared
-  value is the execution plan (`PreparedProgram`). A re-traced call that hits gets a `Prepared` assembled with its
-  own bindings. Lowering is memoized and the root digest computed once only if the measurement shows they still
-  matter.
+- **`Runtime::prepare` (required, not gated on measurement; #2788).** `CompiledGraph` holds only the frozen
+  semantic program (`compile_frozen_program` freezes it and checks shape guards). Lowering and optimization
+  happen only inside `prepare`, and `prepare_for_with_compiler_options` runs them **before** its cache lookup,
+  because the key is derived from the lowered context. Profile of a cache hit for the SVD(u,s,vh) VJP (58
+  instructions, Apple M2, `78404074`): about 340 µs per hit, of which `stage_semantic_program` (lowering,
+  `optimize_exec_program`, `run_dot_passes`) is about 64%, dispatch resolution about 8%, and
+  `compact_digest_half` plus `SemanticIdentity::exact_eq` about 16%. The fix:
+  1. lower and optimize once per (semantic program, compiler options) and keep the result on the
+     `CompiledGraph` / `FrozenProgram`;
+  2. look up the prepared-plan cache before lowering, keyed on the inputs listed above;
+  3. compute the root digest once, when the root identity is built, and drop the discarded schedule;
+  4. make a hit on the **same** `CompiledGraph` O(1): the graph keeps the `Prepared` roots it produced in a
+     small slot keyed by runtime identity, epoch, targets and input signature. Pointer identity of the frozen
+     program replaces the fingerprint lookup and `exact_eq`, and the signature is compared in place without
+     building an `InputSignature` (#2791). A structurally identical re-traced graph still takes the
+     fingerprint lookup and one `exact_eq`;
+  5. on a hit, reuse the specialization the first prepare settled on, so the redirect loop does not rerun.
+
+  The shared value is the execution plan (`PreparedProgram`). A re-traced call that hits gets a `Prepared`
+  assembled with its own bindings.
 - **Signature comparison** in `Runtime::run` without rebuilding the signature compares every field the
   signature's equality compares: dtype, shape, placement, layout class, strides, alignment, backend family and
   allocation domain.
 - **Deferred:** hash-consed identity at node construction. It is the general form of this rule but is not needed
   by any current item.
 
-### D3. Eager derivatives use two tiers: a structural-hash whole program, and fused per-op fragments
+### D3. Eager derivatives execute per-node derivative graphs, derived and optimized once per rule variant
 
-**Target.** Eager backward and eager JVP stop replaying the whole journal into a semantic program on every call.
-The traced/jit path (`AdContext::vjp` / `vjp_many` / `jvp`, `GraphCompiler`, `Runtime::prepare`) is unchanged.
+**Target.** Eager backward and eager JVP stop replaying the whole journal into a semantic program, transforming
+it and preparing it on every call. They keep no derivative cache keyed by graph structure or by shape. The
+traced/jit path (`AdContext::vjp` / `vjp_many` / `jvp`, `GraphCompiler`, `Runtime::prepare`) is unchanged.
 
-**What must be kept.** `prepare`'s elementwise fusion.
-- Rules for decompositions derive their VJP by **linearize-then-transpose**. For example, `LinalgOp::Svd` goes
-  through `SemanticLinearFragmentBuilder` in `tenferro-linalg/src/ad/semantic.rs`. Such a rule emits long chains
-  of small elementwise ops: coefficient matrices such as `1/(s_j² − s_i²)`, masks, scalings, conjugations.
-- Executing those ops one by one would lose fusion. **That is not acceptable.**
+**Why not cache whole derivative programs.** Measured on an Apple M2 (serial, release, `78404074`; harness in
+PR #2802):
 
-**What must be minimized.** Per-call overhead. On an Apple M2 (serial, release, `cca34f7c`):
+| | SVD(u,s,vh) VJP | `sum(tanh(exp(x*x)))` VJP |
+|---|---|---|
+| AD transform (linearize → transpose), symbolic shapes | 390 µs | 36 µs |
+| `prepare`, new shape or cache hit (see D2) | 340–380 µs | about 52 µs |
+| `run` | 60 µs at 8×8, 640 µs at 64×64 | 10 µs at 8×8 |
+| Semantic ops before lowering / prepared commands | 69 / 58 (includes the forward `svd` and sums) | 13 / 13 |
+| A `Prepared` made at 8×8, run at another shape | rejected (`prepared specialization projection mismatch`) | runs, bit-identical to a fresh prepare |
 
-| Cost | Measured |
-|---|---|
-| `HashMap` lookup, SipHash | 42 ns (83 ns behind a `Mutex`) |
-| `Runtime::run` of a prepared program, fixed part | about 1.5 µs |
-| `Runtime::run`, per instruction above the direct kernel calls | about 0.25 µs |
+- The CPU provider specializes elementwise, reduction and layout kernels on dtype and rank only, but
+  `dot_general` and indexing ops on every extent (`minimum_specialization_requirements` in
+  `tenferro-cpu/src/runtime_adapter.rs`). A derivative program that contains a contraction needs a `Prepared`
+  per shape.
+- Lowering and optimization (`stage_semantic_program`) work on symbolic shapes, so an optimized derivative graph
+  does not depend on extents, only on rank.
 
-Lookups are therefore cheap, and **the number of `run` calls is what counts**. Running a fragment per recorded op
-on every backward would pay the fixed `run` cost once per op. Hence two tiers.
+**Rule variants.** The unit of reuse is one rule applied to one kind of node, the **variant**:
+op identity and attributes (including the extension op identity), dtype, rank, and which inputs and outputs are
+active. Everything in the variant key is known from the node itself when it is recorded. Shapes and the
+surrounding graph are not part of it.
 
-**Tier 1: whole-backward program, keyed by a record-time structural hash (#2785).** This is the common case: a
-training loop that records the same structure every step.
-- **Record time.** Each journal node stores `h = mix(op identity and attributes, output metadata, h(parents…))`.
-  That is O(1) per recorded op.
-- **Key:** the root hash, the requested-input activity mask, the seed metadata, the runtime epoch and the target.
-- **Cached value:** the prepared whole-backward program (fused across ops, exactly as today), its flat structure
-  (op signature id and parent indices in traversal order), and the binding order.
-- **Hit path:**
-  - walk the journal once, comparing each node with the flat structure. This is the exact-equality check, so a
-    hash collision becomes a miss;
-  - collect **borrowed** reads of the leaves, residuals and seed;
-  - run once through a lean entry (#2796) that skips the per-call checks the key already proves.
-  - Nothing is replayed, fingerprinted, copied or compiled.
+**Derived once, kept per variant.** On the first use of a variant in a process:
+1. build the single-node program with symbolic extents of that rank;
+2. derive its JVP (`linearize`) or VJP (linearize, then transpose) with the existing rules;
+3. lower and optimize it with the existing `stage_semantic_program`;
+4. keep both the derived semantic graph (for higher-order AD) and the optimized program (for execution) in the
+   rule's table.
 
-**Tier 2: per-op fused fragments, on a tier-1 miss (#2797).** This serves new or changing structures, e.g. a
-define-by-run frontend whose graph changes between steps.
-- **Fragment.** A fragment is one journal node's derivative program, built by its rule through `GraphEmitter`.
-  - Its key is computed from the node's own data: op identity and attributes, input, output and residual
-    metadata, the activity mask, the epoch and the target.
-  - It is compiled and prepared **with fusion**, so the SVD chain stays fused, and cached in a bounded runtime
-    cache.
-- **Single-kernel fragments.** A fragment that compiles to **at most one kernel** (`Add` pass-through, `Neg`, one
-  `dot_general`) has nothing to fuse. It runs directly on the caller’s session:
-  - structural ops as views (D1);
-  - a fixed-layout CPU `dot_general` through the prepared binary contraction from
-    [#2705](https://github.com/tensor4all/tenferro-rs/issues/2705). The fragment retains the provider plan and
-    checked input and output layouts. Each replay binds the current borrowed buffers, checks their spans before
-    writing, and executes into the supplied destination on the caller’s engine and thread budget. Matching
-    layouts can reuse the plan across different buffers. Other core kernels use the existing `_read` dispatch;
-  - extension ops through their **registered session executor**, never through the one-op compile fallback
-    (`execute_extension_op_via_runtime`).
+**Each op carries its own table; nodes hold a reference.** The table belongs to the op's rule: one slot per
+variant, holding the optimized `linear` (JVP) and `linear` + transpose (VJP) programs. Recording a node computes
+its variant from data it already has and stores a reference to that slot in the node; the slot is filled on the
+first use of the variant. Backward and JVP follow the reference and perform **no lookup**. Ops whose attributes
+are not a small finite set (einsum subscripts, axis lists) index a small per-op map at record time instead of a
+slot array; that map also has load-only reads. Structural ops (`transpose`, `reshape`, `slice`,
+`broadcast_in_dim`) need no table: their derivatives are views.
 
-  This is a cached property of the fragment, not a cost model.
-- **Promotion.** The second sighting of a root structural hash builds the whole-backward program (the existing
-  replay → transform → compile → prepare route) and stores it in tier 1. Later backwards of that structure hit
-  tier 1, with fusion across ops.
+The table is bounded by the number of variants a program uses, never grows with shapes
+or graph size, is cleared by the existing cache-clear calls and counted in `cache_stats`. **The read path writes
+no shared memory**: no lock and no reference-count increment. Measured lookup costs (M2, release, 1,200
+entries):
 
-**CPU contraction replay and AD replay.** #2785 reuses a whole derivative program and #2796 reduces the
-cost of entering that program. #2705 removes repeated view construction, layout validation and plan lookup
-inside a CPU contraction. For example, an SDP solver can prepare one square column-major plan and use it
-twice in the same engine session: first `G × X → gx`, then `gx × G → gxg`, writing into its own buffers.
-#2705 proceeds independently of the tidu extraction (#2798). Only the fixed-layout CPU dot integration in
-#2797 needs the replay facility. If a call has a different layout, use the ordinary dot dispatch.
+| Structure | 1 thread | 8 threads, same entry |
+|---|---|---|
+| `HashMap` with SipHash | 23 ns | — |
+| `HashMap` with an Fx-style hash | 3.4 ns | — |
+| Fx `HashMap` behind `RwLock`, `Arc` clone | 12.8 ns | **1,664 ns** |
+| Fx `HashMap` behind `Mutex`, `Arc` clone | 9.7 ns | 280 ns |
+| Per-rule slots indexed directly (`OnceLock`), `Arc` clone | 3.9 ns | 334 ns |
+| Per-rule slots indexed directly (`OnceLock`), borrowed | 1.0 ns | 3.1 ns |
+
+Every row that slows down under contention writes to one shared cache line on each lookup: the lock word, or the
+`Arc` reference count. Eight cores writing the same line move it between cores on every access, and the
+`RwLock`'s compare-and-swap loop retries on top of that. A read that only loads keeps the line shared in every
+core's cache. So the table is a per-rule slot array (or another structure with load-only reads), lookups return a
+borrow, and only the first use of a variant takes a lock. Entries are immutable; clearing retires the table
+generation and frees it when the runtime drops or when no session holds the old generation. The lookup happens
+once per recorded node, at record time (above); the cheapest single-node execution is a direct kernel call of
+about 0.6 µs.
+
+**Hand-written graphs are an optimization hook.** The mechanism is built with the per-variant table (#2797): a rule
+may supply its own `linear` (JVP) and `transpose` (VJP) graphs
+through `AdEmitter` (#2784) for a variant where the derived, optimized graph is measurably slower. `svd` is the
+first candidate (#2797): compare its derived graph (58 prepared commands including the forward) with a
+hand-written one before adding it. Every hand-written graph is tested, with fixed seeds and small shapes:
+- its JVP and VJP equal the derived ones, within a documented ULP bound;
+- transpose consistency: `⟨J v, w⟩ = ⟨v, Jᵀ w⟩` for random `v`, `w`;
+- traced gradients are unchanged.
+
+**Eager execution, per recorded node.** Backward walks the journal in reverse (traversal, D6) and, for each node
+that reaches a requested input, executes its variant's optimized VJP program directly on the caller's session.
+JVP does the same with the JVP program, forward.
+- `dot_general`, decompositions and other non-elementwise ops are called directly on the session. Structural ops
+  produce views (D1). Extension ops go through their **registered session executor**, never through the one-op
+  compile fallback (`execute_extension_op_via_runtime`). A fixed-layout CPU `dot_general` may use the prepared
+  binary contraction of [#2705](https://github.com/tensor4all/tenferro-rs/issues/2705).
+- A maximal run of elementwise ops in the program executes as **one fused block**. Its `Prepared` is built on the
+  variant's first use and kept with the variant. It is keyed by neither shape nor graph structure: elementwise
+  kernels are specialized on dtype and rank only, as measured above. It runs through the lean entry (#2796).
+- Inputs are borrowed reads of retained values. Fan-in cotangents are merged, and each is freed after its last
+  consumer. The seed is the caller's cotangent, of the output's shape; only the implicit unit seed of a scalar
+  output is rank-0.
+- After a variant's first use, nothing is replayed, transformed, lowered or prepared per call.
+
+**Fusion.** Fusion happens inside a rule, not across recorded ops. Eager forward is not fused across ops either,
+and PyTorch's eager mode fuses nothing. Fusion across ops is what the traced/jit path is for. The large
+elementwise chain below is therefore expected to be slower than the current warm path, and that is accepted.
 
 **One rule set.** Rules emit through `AdEmitter` (#2784) instead of `&mut SemanticProgramBuilder`.
 - The trait covers `add_op`, `value_metadata`, resolved extents and shape-payload translation.
 - It also has an **extension-op entry** (`add_extension`). For example, the LU solve rules emit
   `LinalgOp::LuSolvePrepared`.
 - The public extension rule traits change. That is a breaking change, which is accepted.
-
-**Traversal** (D6): reverse walk for VJP and forward walk for JVP, restricted to the nodes that matter.
-- Fan-in cotangents are merged, and each is freed after its last consumer.
-- **Seeds:** the seed is the caller's cotangent, of the output's shape (`vjp`, `backward_with`). Only the implicit
-  unit seed of a scalar output is rank-0.
 
 **Prerequisites (#2782, #2783).**
 - **Complete residual masks**, for VJP and JVP, core and extension rules alike.
@@ -178,8 +220,8 @@ twice in the same engine session: first `G × X → gx`, then `gx × G → gxg`,
 
 **Higher-order AD.**
 - Composable derivatives are the functional `grad` / `vjp` / `jvp`. While grad mode is enabled they return
-  tracked results: each tier-1 run or fragment run is recorded as one journal node, whose derivative is that
-  program's derivative.
+  tracked results: they execute the variant's derived **semantic** graph op by op and record each op, so the
+  result is differentiable with the ordinary rules. The optimized program is used only when nothing records.
 - `backward()` never records (D1).
 - There is no `create_graph` option.
 
@@ -190,19 +232,29 @@ size. The cases:
 3. `sum(tanh(exp(x*x + c)))` on `[1<<20]` f32;
 4. the VJP of `svd` on `[64,64]` and `[512,512]` f64.
 
-Use the D6 baseline harness for both backward alone and tracked forward plus backward. The latter includes the
-cost of hashing each recorded node. Record `elementwise_region_execution_counts()` for cases 3 and 4.
-- Tier 1 must be faster on case 1 and no slower on cases 2–4.
-- Tier 2 must fuse at least what the current path fuses inside each rule (case 4).
-- For tier 2, also report a backward whose structure changes on every call.
+Use the D6 baseline harness for both backward alone and tracked forward plus backward, measured after warm-up
+(every variant already derived). Also report a backward whose structure changes on every call, and the
+first-use cost per variant.
+- Must be faster on case 1 and on the changing-structure backward.
+- Must be no slower on cases 2 and 4.
+- Case 3 may be slower (no fusion across ops). Report the ratio.
 
 **Supersedes, once the gate passes.** [traced-over-trace-context.md](traced-over-trace-context.md) D2 / §3.8 for
 derivative execution: there is no whole-journal replay per backward. The journal and its `Send + Sync` property
 stay. It also supersedes the eager-VJP route in
 [execution-engine-provider-architecture.md](execution-engine-provider-architecture.md).
 
-**GPU.** Measure the same cases on a CUDA host when one is available. Fused tier-1 programs and fragments amortize
-launches the way prepared programs do today.
+**Rejected: generating the optimized graphs ahead of time into the source.** It removes the first-use cost, but
+the number of variants (dtype × rank × attributes × activity) is large, generated code must be kept in step with
+the rules, and the lookup it saves costs nanoseconds.
+
+**Rejected: two tiers.** A whole-backward prepared program keyed by a record-time structural hash, plus fused
+per-op fragments compiled from the derived rules on a miss. It kept fusion across ops, but needed structural
+hashing, exact verification, promotion and per-shape `prepare` entries for contractions, and each fragment paid
+the derived rule's transform and preparation costs above.
+
+**GPU.** Measure the same cases on a CUDA host when one is available. On GPU, the fixed launch cost per kernel
+makes the fused blocks inside a rule more valuable, and cases 1–2 should be compared against the traced path.
 
 ### D4. Stride-0 operands are fixed in strided-basic
 
@@ -227,7 +279,7 @@ launches the way prepared programs do today.
   - kernel calls for the side of a cotangent that is discarded.
 - Timings are reported in the PR as before/after numbers on representative cases. Tests do not assert them.
 
-### D6. Benchmark and extract the AD traversal before introducing the eager caches
+### D6. Benchmark and extract the AD traversal before the eager execution change
 
 The part worth separating is the one that decides **in which order the graph is differentiated and which
 gradients are computed and added**. It is not the rules or the runtime.
@@ -251,10 +303,10 @@ while the maintainer considers reactivating tidu-rs and adding the dependency.
    and runtime on both revisions. Run the baseline harness on the extraction-only change with the same inputs,
    release settings, backend and thread counts. Report the paired delta, including adapter work. A scalar
    example in tidu checks the contract below.
-3. **Eager caches.** Use the extracted implementation as the reference for tier 1 (#2785), then compare tier 2
-   (#2797) with tier 1 on changing structures. Reuse the four D3 workloads and timing boundaries, and report
-   the original warm baseline alongside the staged measurements. The fragment VJP and eager JVP (#2786)
-   pass journal value IDs directly to tidu. Each caller keeps its existing graph representation.
+3. **Eager execution.** Use the extracted implementation for the per-node eager VJP (#2797) and eager JVP
+   (#2786). Reuse the four D3 workloads and timing boundaries, and report the original warm baseline alongside
+   the staged measurements. Eager passes journal value IDs directly to tidu. Each caller keeps its existing graph
+   representation.
 
 **Independence test.** A scalar example with no tenferro dependency shows:
 - the two contributions of `x * x` are added;
@@ -282,11 +334,10 @@ The plan table, with phases and dependencies, is kept up to date in the tracking
 | No cotangent work for inactive inputs | #2783 |
 | Benchmark the current transforms and extract traversal to tidu before the eager caches | #2798 |
 | `AdEmitter` for core and extension ops | #2784 |
-| Tier 1: structural hash and whole-backward cache | #2785 |
-| Eager JVP, both tiers | #2786 |
-| Tier 2: per-op fused fragments and promotion | #2797 |
-| Lean run entry for cached prepared programs | #2796 |
-| Prepared-plan lookup before lowering | #2788 |
+| Per-variant derived and optimized derivative programs; eager backward executes them per node; SVD override if faster | #2797 |
+| Eager JVP, per node | #2786 |
+| Lean run entry for prepared programs (fused blocks) | #2796 |
+| `prepare`: lower and optimize once per program, look up before lowering (required) | #2788 |
 | `vjp_many` placeholder seed keeps its key | #2789 |
 | Reshape at last use moves the buffer | #2790 |
 | `Runtime::run` signature check without rebuilding | #2791 |
@@ -294,4 +345,5 @@ The plan table, with phases and dependencies, is kept up to date in the tracking
 | Bump strided, close #2773 | #2792 |
 | tcontract strided routes on aarch64, per route | tensor4all/tcontract-rs#228 |
 
-#2787 (exact equality for the fingerprint-keyed derivative cache) was closed: #2785 removes that cache.
+#2787 (exact equality for the fingerprint-keyed derivative cache) and #2785 (the structural-hash whole-backward
+cache) were closed: eager derivatives keep no structure-keyed cache.
