@@ -146,7 +146,15 @@ surrounding graph are not part of it.
 4. keep both the derived semantic graph (for higher-order AD) and the optimized program (for execution) in the
    rule's table.
 
-Later uses read the table. The table is bounded by the number of variants a program uses, never grows with shapes
+**Each op carries its own table; nodes hold a reference.** The table belongs to the op's rule: one slot per
+variant, holding the optimized `linear` (JVP) and `linear` + transpose (VJP) programs. Recording a node computes
+its variant from data it already has and stores a reference to that slot in the node; the slot is filled on the
+first use of the variant. Backward and JVP follow the reference and perform **no lookup**. Ops whose attributes
+are not a small finite set (einsum subscripts, axis lists) index a small per-op map at record time instead of a
+slot array; that map also has load-only reads. Structural ops (`transpose`, `reshape`, `slice`,
+`broadcast_in_dim`) need no table: their derivatives are views.
+
+The table is bounded by the number of variants a program uses, never grows with shapes
 or graph size, is cleared by the existing cache-clear calls and counted in `cache_stats`. **The read path writes
 no shared memory**: no lock and no reference-count increment. Measured lookup costs (M2, release, 1,200
 entries):
@@ -165,8 +173,8 @@ Every row that slows down under contention writes to one shared cache line on ea
 `RwLock`'s compare-and-swap loop retries on top of that. A read that only loads keeps the line shared in every
 core's cache. So the table is a per-rule slot array (or another structure with load-only reads), lookups return a
 borrow, and only the first use of a variant takes a lock. Entries are immutable; clearing retires the table
-generation and frees it when the runtime drops or when no session holds the old generation. The cheapest single-node execution it precedes is a
-direct kernel call of about 0.6 µs, so the lookup is below 1% of the node's cost.
+generation and frees it when the runtime drops or when no session holds the old generation. This cost is paid once per recorded node, at record time;
+the cheapest single-node execution is a direct kernel call of about 0.6 µs.
 
 **Hand-written graphs are an optimization hook.** The mechanism is built with the per-variant table (#2797): a rule
 may supply its own `linear` (JVP) and `transpose` (VJP) graphs
