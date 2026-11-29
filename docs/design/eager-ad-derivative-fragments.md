@@ -173,8 +173,9 @@ Every row that slows down under contention writes to one shared cache line on ea
 `RwLock`'s compare-and-swap loop retries on top of that. A read that only loads keeps the line shared in every
 core's cache. So the table is a per-rule slot array (or another structure with load-only reads), lookups return a
 borrow, and only the first use of a variant takes a lock. Entries are immutable; clearing retires the table
-generation and frees it when the runtime drops or when no session holds the old generation. This cost is paid once per recorded node, at record time;
-the cheapest single-node execution is a direct kernel call of about 0.6 µs.
+generation and frees it when the runtime drops or when no session holds the old generation. The lookup happens
+once per recorded node, at record time (below); the cheapest single-node execution is a direct kernel call of
+about 0.6 µs.
 
 **Hand-written graphs are an optimization hook.** The mechanism is built with the per-variant table (#2797): a rule
 may supply its own `linear` (JVP) and `transpose` (VJP) graphs
