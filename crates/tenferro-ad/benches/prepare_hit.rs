@@ -23,6 +23,8 @@ const N: usize = 8;
 
 /// A source program and the shapes of its inputs.
 type Case = (FrozenProgram, Vec<Vec<usize>>);
+/// Builds one source program.
+type Maker = fn() -> Case;
 
 fn input(
     b: &mut SemanticProgramBuilder,
@@ -149,7 +151,7 @@ fn median(mut v: Vec<f64>) -> f64 {
 fn main() {
     println!("cpu_at_start={}", cpu_now());
     println!("graph,prepared_commands_hint,cold_us,same_graph_hit_us,rebuilt_graph_hit_us");
-    let cases: [(&str, fn() -> Case); 3] = [
+    let cases: [(&str, Maker); 3] = [
         ("chain64_vjp", chain64),
         ("tanh_exp_square_vjp", tanh_exp_square),
         ("mlp3_vjp", mlp),
@@ -157,7 +159,7 @@ fn main() {
     for (name, make) in cases {
         let (source, shapes) = make();
         let data = tensors(&shapes);
-        let reads: Vec<TensorRead<'_>> = data.iter().map(|t| TensorRead::from_tensor(t)).collect();
+        let reads: Vec<TensorRead<'_>> = data.iter().map(TensorRead::from_tensor).collect();
         let target = tenferro_cpu::CpuEngine::serial().target();
         // (a) cold: fresh runtime and graph each time.
         let cold: Vec<f64> = (0..15)
