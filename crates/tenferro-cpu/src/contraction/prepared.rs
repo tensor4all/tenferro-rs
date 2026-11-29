@@ -185,8 +185,11 @@ impl<T: cpueinsum::Scalar> PreparedDot<T> {
     ///
     /// # Errors
     ///
-    /// Returns a runtime-state error for a buffer that does not cover its layout
-    /// or a different thread budget, and typed provider errors otherwise.
+    /// Returns [`tenferro_tensor::Error::RuntimeState`] when a buffer does not
+    /// cover its prepared layout or `exec` has a different thread budget than the
+    /// plan was prepared for. Any other provider failure is
+    /// [`tenferro_tensor::Error::BackendSource`] carrying the `cpueinsum` source,
+    /// or [`tenferro_tensor::Error::Unsupported`] when the provider declines.
     pub fn execute_in(
         &self,
         exec: &mut Exec<'_>,
@@ -227,7 +230,9 @@ impl<T: cpueinsum::Scalar> PreparedDot<T> {
     ///
     /// # Errors
     ///
-    /// As [`PreparedDot::execute_in`], plus the engine entry refusals.
+    /// Returns the [`tenferro_tensor::Error::RuntimeState`] failures of
+    /// [`PreparedDot::execute_in`], and the engine's entry refusal when the
+    /// engine is broken or already entered (see [`crate::CpuEngine::with_exec`]).
     pub fn execute(
         &self,
         engine: &mut crate::CpuEngine,
