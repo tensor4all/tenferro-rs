@@ -456,6 +456,30 @@ fn execute_reshape(
         return Err(dispatch_mismatch(PrimitiveOpKind::Reshape, &inst.op));
     };
     let shape = resolve_tensor_shape_exprs(slots, inst, shape)?;
+    // #2790: an owned tensor is compact, so when this instruction is the slot's
+    // last use (and nothing views or re-reads it) the reshape is a relabel of the
+    // buffer that moves out of the slot instead of a copy.
+    if let Some(&source) = inst.input_slots.first()
+        && inst.last_use.first() == Some(&true)
+        && inst.input_views.iter().all(|(input, _)| *input != 0)
+        && inst
+            .input_slots
+            .iter()
+            .filter(|&&slot| slot == source)
+            .count()
+            == 1
+        && let Some(cell) = slots.get_mut(source)
+        && matches!(cell, Some(ExecSlot::Owned(_)))
+        && let Some(ExecSlot::Owned(tensor)) = cell
+    {
+        // Backend storage or a count mismatch leaves the tensor in place and
+        // falls through to the copy, which reports the error it always reported.
+        if tensor.try_reshape_in_place(&shape)
+            && let Some(ExecSlot::Owned(reshaped)) = cell.take()
+        {
+            return Ok(reshaped);
+        }
+    }
     Ok(exec.reshape_read(get_read(slots, inst, 0)?, &shape)?)
 }
 

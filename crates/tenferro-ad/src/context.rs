@@ -583,8 +583,19 @@ impl AdContext {
     ///
     /// Results align with `wrts`; unreachable leaves produce `None`. Duplicate
     /// leaves are allowed and repeat the same traced derivative without
-    /// accumulating the cotangent twice. An empty request validates that the
-    /// cotangent has concrete data, then returns an empty vector.
+    /// accumulating the cotangent twice.
+    ///
+    /// The cotangent takes one of two forms:
+    ///
+    /// - **Data-carrying** (for example `from_vec_col_major`): its data is bound
+    ///   into the derivative graph as a fresh input under a new key, so the seed
+    ///   has no slot a caller can name.
+    /// - **A data-less placeholder** (`input_concrete_shape`, a concrete shape) of the
+    ///   output's own context, with the output's dtype and shape: it is the seed
+    ///   itself and keeps its key, so `compile_with_inputs(&outs, &[.., &seed])`
+    ///   places it and the program can be rerun with new seed values.
+    ///
+    /// Any other cotangent is rejected. An empty request returns an empty vector.
     ///
     /// # Examples
     ///

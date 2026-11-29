@@ -1026,6 +1026,31 @@ impl Runtime {
         super::execution::run(self, engines, prepared, inputs)
     }
 
+    /// Run `prepared` on one engine without re-deriving what a cache already proved.
+    ///
+    /// For a caller that keeps a [`Prepared`] next to the key that produced it
+    /// (runtime, epoch, target and input signature) and replays it many times.
+    /// It skips the engine search, the retained-input resolution and the
+    /// signature rebuild that [`Self::run`] performs on every call.
+    ///
+    /// The contract is the caller's: `inputs` must be one read per program input
+    /// with the signature `prepared` was specialized to, and `engine` must report
+    /// the prepared target. A debug build checks both and a release build does
+    /// not; a stale epoch, another runtime, several targets or a wrong input count
+    /// fall back to [`Self::run`] and return its error in every build.
+    ///
+    /// # Errors
+    ///
+    /// The errors of [`Self::run`].
+    pub fn run_cached<'a>(
+        &self,
+        engine: &mut dyn super::ExecutionEngine,
+        prepared: &'a super::Prepared,
+        inputs: &[TensorRead<'a>],
+    ) -> crate::Result<Vec<super::Output<'a>>> {
+        super::execution::run_cached(self, engine, prepared, inputs)
+    }
+
     /// Pay `prepared`'s first execution now: run it once and wait for it.
     ///
     /// A prepared program is specialized to its input signature, so one

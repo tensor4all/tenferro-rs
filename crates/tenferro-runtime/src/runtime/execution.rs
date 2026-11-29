@@ -421,18 +421,67 @@ pub(super) fn run<'a>(
     validate_prepared_runtime(runtime, prepared, CALLER)?;
     let mut engines = EngineSet::bind(engines, &prepared.targets, CALLER)?;
     let inputs = resolve_input_reads(&prepared.program, inputs, prepared.bound_input_check())?;
-    let signature = input_signature_reads(&inputs)?;
-    if *prepared.signature != signature {
-        super::preparation::validate_execution_signature(
-            prepared.prepared.as_ref(),
-            prepared.program.frozen(),
-            &signature,
-        )
-        .map_err(prepare_error)?;
+    // The allocation-free comparison settles the common case; the full signature
+    // is built only on a mismatch, for the slow path's typed error (#2791).
+    if !prepared.signature.matches_reads(&inputs) {
+        let signature = input_signature_reads(&inputs)?;
+        if *prepared.signature != signature {
+            super::preparation::validate_execution_signature(
+                prepared.prepared.as_ref(),
+                prepared.program.frozen(),
+                &signature,
+            )
+            .map_err(prepare_error)?;
+        }
     }
     let root = prepared.prepared.root();
     engines.take_caches(root.needs_extension_caches());
     let result = execute_scheduled(root, prepared.prepared.operations(), inputs, &mut engines);
+    engines.restore_caches();
+    result
+}
+
+/// Run `prepared` on one engine for a caller whose cache already proved the
+/// runtime, epoch, target and input signature (#2796).
+///
+/// Falls back to [`run`], and so to every full check and its typed error, unless
+/// `prepared` belongs to this runtime and epoch, has exactly one target, and
+/// `inputs` covers every program input. A debug build also checks the input
+/// signature and the engine target and falls back on a mismatch; a release
+/// build trusts the caller on those two and on the engine's output residency.
+pub(super) fn run_cached<'a>(
+    runtime: &Runtime,
+    engine: &mut dyn ExecutionEngine,
+    prepared: &'a Prepared,
+    inputs: &[TensorRead<'a>],
+) -> Result<Vec<Output<'a>>> {
+    let in_scope = runtime.id() == prepared.runtime_id
+        && matches!(runtime.epoch(), Ok(epoch) if epoch == prepared.epoch)
+        && prepared.targets.len() == 1
+        && inputs.len() == prepared.program.program().inputs().len()
+        && !inputs.is_empty();
+    let verified = !cfg!(debug_assertions)
+        || (in_scope
+            && prepared.signature.matches_reads(inputs)
+            && engine.target() == prepared.targets[0]);
+    if !(in_scope && verified) {
+        return run(runtime, &mut [engine], prepared, inputs);
+    }
+    let mut engines = [engine];
+    let mut engines = EngineSet {
+        engines: &mut engines,
+        targets: &prepared.targets,
+        caches: Vec::new(),
+        trust_outputs: !cfg!(debug_assertions),
+    };
+    let root = prepared.prepared.root();
+    engines.take_caches(root.needs_extension_caches());
+    let result = execute_scheduled(
+        root,
+        prepared.prepared.operations(),
+        inputs.to_vec(),
+        &mut engines,
+    );
     engines.restore_caches();
     result
 }
@@ -483,6 +532,8 @@ struct EngineSet<'e, 'r> {
     engines: &'e mut [&'r mut dyn ExecutionEngine],
     targets: &'e [EngineTarget],
     caches: Vec<ExtensionCacheStore>,
+    /// Skip the per-instruction output residency check ([`run_cached`] in release).
+    trust_outputs: bool,
 }
 
 impl<'e, 'r> EngineSet<'e, 'r> {
@@ -520,6 +571,7 @@ impl<'e, 'r> EngineSet<'e, 'r> {
             engines,
             targets,
             caches: Vec::new(),
+            trust_outputs: false,
         })
     }
 
@@ -1135,12 +1187,14 @@ fn execute_scheduled_slots_into<'input>(
                                 operations,
                                 slots.execution(),
                             )?;
-                            validate_instruction_outputs(
-                                instruction_index,
-                                instruction,
-                                location,
-                                slots.execution_ref(),
-                            )?;
+                            if !engines.trust_outputs {
+                                validate_instruction_outputs(
+                                    instruction_index,
+                                    instruction,
+                                    location,
+                                    slots.execution_ref(),
+                                )?;
+                            }
                             slots.publish_command(instruction, location)
                         };
                         domains.enqueue(node_index, node, &mut launch)?;

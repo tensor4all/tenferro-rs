@@ -340,15 +340,30 @@ fn vjp_many_impl(
     if !active_inputs.iter().any(|active| *active) {
         return Ok(vec![None; wrts.len()]);
     }
-    let cotangent_data = cotangent.attached_value().cloned().ok_or_else(|| {
-        Error::invalid_argument(
-            transform,
-            ErrorPhase::GraphBuild,
-            "cotangent",
-            format!("{transform} cotangent must have concrete tensor data"),
-        )
-    })?;
-    let seed = seed_leaf(output, output.trace_value(), &cotangent_data, transform)?;
+    // A cotangent is either data-carrying (bound as a fresh input) or a data-less
+    // placeholder input of the output's own context, which is the seed itself and
+    // keeps its key (#2789), so a caller can place it in `compile_with_inputs`.
+    let (seed, cotangent_data) = match cotangent.attached_value().cloned() {
+        Some(data) => (
+            seed_leaf(output, output.trace_value(), &data, transform)?,
+            Some(data),
+        ),
+        None => {
+            if cotangent.input_key().is_none()
+                || !cotangent.context().same_context(output.context())
+            {
+                return Err(Error::invalid_argument(
+                    transform,
+                    ErrorPhase::GraphBuild,
+                    "cotangent",
+                    format!(
+                        "{transform} cotangent must have concrete tensor data or be a concrete-shape input placeholder of the output's context"
+                    ),
+                ));
+            }
+            (cotangent.trace_value(), None)
+        }
+    };
     let active_outputs = vec![true; source.frozen.program.outputs().len()];
     let derivative = ad_context(rules, cache)
         .vjp_program(&source.frozen, &active_inputs, &active_outputs)
@@ -361,13 +376,13 @@ fn vjp_many_impl(
     else {
         return Ok(vec![None; wrts.len()]);
     };
-    validate_seed_against_program(
-        transform,
-        &source,
-        &cotangent_data,
-        cotangent_meta_of(output, &source, transform)?,
-        seed_input_index,
-    )?;
+    let expected = cotangent_meta_of(output, &source, transform)?;
+    match &cotangent_data {
+        Some(data) => {
+            validate_seed_against_program(transform, &source, data, expected, seed_input_index)?
+        }
+        None => validate_seed_placeholder(transform, seed_input_index, cotangent, &expected)?,
+    }
     let mut requested = Vec::with_capacity(wrts.len());
     let mut roots = Vec::new();
     for (index, slot) in slots.iter().enumerate() {
@@ -431,17 +446,24 @@ fn jvp_many_impl(
                 "wrt_tangents contains duplicate wrt leaves",
             ));
         }
-        let tangent_data = tangent.attached_value().cloned().ok_or_else(|| {
-            Error::invalid_argument(
+        // A data-less placeholder input of the output's context is its own seed
+        // and keeps its key (#2789); anything else must carry data.
+        let tangent_data = tangent.attached_value().cloned();
+        if tangent_data.is_none()
+            && (tangent.input_key().is_none() || !tangent.context().same_context(output.context()))
+        {
+            return Err(Error::invalid_argument(
                 transform,
                 ErrorPhase::GraphBuild,
                 "tangent",
-                format!("{transform} tangent must have concrete tensor data"),
-            )
-        })?;
-        tangents.push((wrt, tangent_data));
+                format!(
+                    "{transform} tangent must have concrete tensor data or be a concrete-shape input placeholder of the output's context"
+                ),
+            ));
+        }
+        tangents.push((wrt, *tangent, tangent_data));
     }
-    for (index, (wrt, _)) in tangents.iter().enumerate() {
+    for (index, (wrt, _, _)) in tangents.iter().enumerate() {
         let Some(slot) = source.slot_of(wrt)? else {
             continue;
         };
@@ -463,7 +485,7 @@ fn jvp_many_impl(
         return Ok(None);
     };
     let mut seeds = Vec::with_capacity(tangents.len());
-    for (wrt, data) in tangents {
+    for (wrt, tangent, data) in tangents {
         let Some(slot) = source.slot_of(wrt)? else {
             continue;
         };
@@ -475,14 +497,27 @@ fn jvp_many_impl(
         else {
             continue;
         };
-        validate_seed_against_program(
-            transform,
-            &source,
-            &data,
-            seed_meta_of(wrt)?,
-            seed_input_index,
-        )?;
-        let seed = seed_leaf(output, wrt.trace_value(), &data, transform)?;
+        let seed = match &data {
+            Some(data) => {
+                validate_seed_against_program(
+                    transform,
+                    &source,
+                    data,
+                    seed_meta_of(wrt)?,
+                    seed_input_index,
+                )?;
+                seed_leaf(output, wrt.trace_value(), data, transform)?
+            }
+            None => {
+                validate_seed_placeholder(
+                    transform,
+                    seed_input_index,
+                    tangent,
+                    &seed_meta_of(wrt)?,
+                )?;
+                tangent.trace_value()
+            }
+        };
         seeds.push((seed_input_index, seed));
     }
     if seeds.is_empty() {
@@ -1198,6 +1233,56 @@ fn semantic_transform_validation_error(
         "semantic_ad_rule",
         format!("{op}: {message}"),
     ))
+}
+
+/// A placeholder seed's dtype, rank and concrete extents must match the output's.
+fn validate_seed_placeholder(
+    transform: &'static str,
+    input_index: usize,
+    placeholder: &TracedTensor,
+    expected: &TensorMeta,
+) -> Result<()> {
+    let mismatch = |what: &str, want: String, got: String| {
+        Error::invalid_argument(
+            transform,
+            ErrorPhase::GraphBuild,
+            "seed",
+            format!("seed input {input_index} {what} mismatch: expected {want}, got {got}"),
+        )
+    };
+    if placeholder.dtype() != expected.dtype {
+        return Err(mismatch(
+            "dtype",
+            format!("{:?}", expected.dtype),
+            format!("{:?}", placeholder.dtype()),
+        ));
+    }
+    if placeholder.rank() != expected.rank() {
+        return Err(mismatch(
+            "rank",
+            expected.rank().to_string(),
+            placeholder.rank().to_string(),
+        ));
+    }
+    if let (Some(actual), Some(expected_shape)) = (
+        placeholder.try_concrete_shape(),
+        expected
+            .exact_shape()
+            .filter(|shape| shape.iter().all(|dim| dim.constant_value().is_some())),
+    ) {
+        let expected_shape: Vec<usize> = expected_shape
+            .into_iter()
+            .map(|dim| dim.constant_value().expect("filtered constant shape"))
+            .collect();
+        if expected_shape != actual {
+            return Err(mismatch(
+                "shape",
+                format!("{expected_shape:?}"),
+                format!("{actual:?}"),
+            ));
+        }
+    }
+    Ok(())
 }
 
 fn validate_seed_tensor(
