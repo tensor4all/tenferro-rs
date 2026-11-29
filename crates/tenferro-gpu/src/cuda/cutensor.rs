@@ -414,9 +414,11 @@ const MAX_CACHED_PLANS: usize = 128;
 /// The bound on a device smaller than [`LARGE_DEVICE_BYTES`]: what a card that cannot hold the
 /// working set of a large workload keeps (the bound before #2777).
 const SMALL_DEVICE_CACHED_PLANS: usize = 32;
-/// The device memory from which [`MAX_CACHED_PLANS`] applies: the 80 GiB class. A large workload
-/// retains 51-65 GiB, so a card below 64 GiB (the 48 GiB A6000/A40/L40S tier included) keeps the
-/// small bound.
+/// The device memory from which [`MAX_CACHED_PLANS`] applies: 64 GiB or more, the 80 GiB class.
+/// The allocation pool's 90 % default budget lets such a workload keep 51-65 GiB resident between
+/// runs (#2706); that is the pool's idle retention, not plan memory. A plan adds only host
+/// handles plus one shared device workspace, so the plan bound costs no device memory of its own.
+/// Smaller cards, the 48 GiB A6000/A40/L40S tier included, keep the small bound.
 const LARGE_DEVICE_BYTES: u64 = 64 << 30;
 
 /// The plan-cache bound for a device of `total_memory_bytes` (0 when unknown, which takes the

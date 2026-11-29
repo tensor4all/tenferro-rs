@@ -33,11 +33,13 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   `MAX_POOL_RELEASE_BYTES` (4 GiB) is gone from the default path, and an explicit
   `TENFERRO_CUDA_POOL_RELEASE_MIB` is unchanged (256 MiB floor, the device's
   memory as ceiling). `MAX_CACHED_PLANS` goes 32 → 128 on devices of 64 GiB or
-  more; smaller devices keep 32. **Memory cost:** a large workload now holds
-  51–53 GiB (cuTENSOR 2.6.0) or 64.7 GiB (2.8.1) of an 80 GiB card between runs,
-  instead of about 4 GiB (the budget permits up to 72 GiB there), in exchange for 1.2 s per run (1.26 s of 5.04 s idle
-  before, 0.04 s after) and zero plan evictions on a 107-plan workload (123 at
-  bound 32). Set `TENFERRO_CUDA_POOL_RELEASE_MIB` lower on a shared device.
+  more; smaller devices keep 32. **Memory cost:** the pool's idle retention on a
+  large workload is now 51–53 GiB (cuTENSOR 2.6.0) or 64.7 GiB (2.8.1) of an
+  80 GiB card between runs (the budget permits up to 72 GiB), instead of at most
+  4 GiB; plans add only host handles and one shared workspace. It buys 1.2 s per
+  run (1.26 s of 5.04 s idle before, 0.04 s after) and zero plan evictions on a
+  107-plan workload (123 at bound 32). Set `TENFERRO_CUDA_POOL_RELEASE_MIB` lower
+  on a shared device.
 
 ### Added
 

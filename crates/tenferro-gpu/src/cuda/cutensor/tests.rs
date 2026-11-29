@@ -18,3 +18,19 @@ fn a_large_device_caches_128_plans_and_a_small_one_32() {
     // An unknown size takes the small bound.
     assert_eq!(plan_cache_bound(0), 32);
 }
+
+/// The handle takes the bound of the device it was opened on (#2777).
+#[test]
+#[ignore = "requires CUDA"]
+fn a_handle_takes_the_bound_of_its_device() {
+    use crate::cuda::{gpu_available, CudaDeviceId, CudaEngine};
+
+    assert!(gpu_available(), "CUDA test requires an available device");
+    let engine = CudaEngine::open(CudaDeviceId::from_ordinal(0)).expect("open CUDA engine");
+    let runtime = engine.runtime().clone();
+    let cutensor = super::Cutensor::new(&runtime).expect("cuTENSOR");
+    assert_eq!(
+        cutensor.max_cached_plans(),
+        plan_cache_bound(runtime.device_info().total_memory_bytes())
+    );
+}
