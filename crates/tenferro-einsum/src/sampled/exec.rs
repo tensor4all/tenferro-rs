@@ -16,11 +16,13 @@ use std::cell::Cell;
 
 use tenferro_tensor::{
     ContractionScalar, DotGeneralAccumulation, Engine, GatherConfig, MemoryKind, Tensor,
-    TensorRead, TensorView, TensorViewMut, TensorWrite,
+    TensorRead, TensorViewMut, TensorWrite,
 };
 
 use super::plan::{Instr, PairStep, Program};
-use crate::chunked::{run_chunks, run_chunks_staged, ChunkSource};
+use crate::chunked::{
+    reshaped_read, reshaped_view_mut, run_chunks, run_chunks_staged, ChunkSource,
+};
 use crate::{ConcreteEinsumPlan, Error, Result};
 
 /// What one run measured.
@@ -49,25 +51,7 @@ fn around(shape: &[usize], axis: usize) -> [usize; 3] {
 /// `read` seen as `[prefix, extent, suffix]` around `axis`: a relabeling of a
 /// compact column-major tensor, not a copy.
 fn merged_read<'a>(read: &TensorRead<'a>, axis: usize) -> Result<TensorRead<'a>> {
-    let shape = around(read.shape(), axis);
-    let dtype = read.dtype();
-    let view = read.clone().tensor_view().ok_or_else(|| {
-        Error::Tensor(tenferro_tensor::Error::unsupported_dtype(
-            super::OP,
-            dtype,
-            "an operand without a borrowed view cannot be gathered",
-        ))
-    })?;
-    let view = match view {
-        TensorView::F32(v) => TensorView::F32(v.reshape_view(&shape)?),
-        TensorView::F64(v) => TensorView::F64(v.reshape_view(&shape)?),
-        TensorView::I32(v) => TensorView::I32(v.reshape_view(&shape)?),
-        TensorView::I64(v) => TensorView::I64(v.reshape_view(&shape)?),
-        TensorView::Bool(v) => TensorView::Bool(v.reshape_view(&shape)?),
-        TensorView::C32(v) => TensorView::C32(v.reshape_view(&shape)?),
-        TensorView::C64(v) => TensorView::C64(v.reshape_view(&shape)?),
-    };
-    Ok(TensorRead::from_view(view))
+    Ok(reshaped_read(read, &around(read.shape(), axis))?)
 }
 
 /// `index_select` of `positions` along `axis` (positions may repeat).
@@ -321,17 +305,12 @@ pub(crate) fn execute_concrete(
                 let dtype = slot(operands, &temps, step.left)?.dtype();
                 // A device engine takes a destination view of at most 8 modes
                 // (CUDA dot copy ABI), and a step result has one axis per
-                // label (rank 22 on the 30-qubit circuit). It is held as
-                // `[prefix, rows, suffix]` and relabeled at the end, and each
-                // chunk is contracted into an owned tensor and copied in.
+                // label (rank 22 on the 30-qubit circuit). Its windows are
+                // taken on a rank-3 view `[prefix, rows, suffix]` of it, and
+                // each chunk is contracted into an owned tensor and copied in.
                 let staged = stage_windows(&slot(operands, &temps, step.left)?);
-                let [prefix, rows, suffix] = around(&step.out_shape, step.out_axis);
-                let held_shape = if staged {
-                    vec![prefix, rows, suffix]
-                } else {
-                    step.out_shape.clone()
-                };
-                let mut result = exec.fill_scalar(&held_shape, ContractionScalar::zero(dtype)?)?;
+                let mut result =
+                    exec.fill_scalar(&step.out_shape, ContractionScalar::zero(dtype)?)?;
                 live += numel(result.shape());
                 stats.peak_elements = stats.peak_elements.max(live);
                 let held = {
@@ -342,8 +321,10 @@ pub(crate) fn execute_concrete(
                         right: slot(operands, &temps, step.right)?,
                         gathered: &gathered,
                     };
-                    let mut out = TensorWrite::from_view(view_mut(&mut result)?);
+                    let mut full = view_mut(&mut result)?;
                     if staged {
+                        let rank3 = around(&step.out_shape, step.out_axis);
+                        let mut out = TensorWrite::from_view(reshaped_view_mut(&mut full, &rank3)?);
                         run_chunks_staged(
                             &source,
                             0..step.chunks(),
@@ -353,6 +334,7 @@ pub(crate) fn execute_concrete(
                         )?
                     } else {
                         let overwrite = DotGeneralAccumulation::overwrite(dtype)?;
+                        let mut out = TensorWrite::from_view(full);
                         run_chunks(
                             &source,
                             0..step.chunks(),
@@ -365,10 +347,6 @@ pub(crate) fn execute_concrete(
                 };
                 stats.peak_elements = stats.peak_elements.max(live + held);
                 stats.chunks += step.chunks();
-                if staged {
-                    result =
-                        exec.reshape_read(TensorRead::from_tensor(&result), &step.out_shape)?;
-                }
                 temps[step.out] = Some(result);
                 continue;
             }
@@ -512,65 +490,4 @@ pub(crate) fn execute_eager(
 }
 
 #[cfg(test)]
-mod tests {
-    use std::cell::Cell;
-
-    use tenferro_cpu::CpuEngine;
-    use tenferro_tensor::Tensor;
-
-    use crate::{SampleOptions, SampledEinsumPlan, SampledStepKind, Samples};
-
-    thread_local! {
-        pub(super) static FORCE_STAGED: Cell<bool> = const { Cell::new(false) };
-    }
-
-    /// The device route (contract each chunk, copy it into a rank-3 window)
-    /// on the host engine: same result as the view-window route, in several
-    /// chunks, with a configuration axis that is neither first nor last.
-    #[test]
-    fn staged_windows_equal_view_windows() {
-        let a = Tensor::from_vec_col_major(
-            vec![2, 4, 3],
-            (0..24)
-                .map(|v| f64::from(v) * 0.25 - 2.0)
-                .collect::<Vec<_>>(),
-        )
-        .unwrap();
-        let b = Tensor::from_vec_col_major(
-            vec![3, 2, 3],
-            (0..18)
-                .map(|v| 1.5 - f64::from(v) * 0.125)
-                .collect::<Vec<_>>(),
-        )
-        .unwrap();
-        // Sampled i (extent 4) on a and k (extent 2) on b; a, b, c stay dense.
-        let spec = "aib,bkc->aikc";
-        let (i, k) = (u32::from(b'i'), u32::from(b'k'));
-        let samples = Samples::new([i, k], 5, vec![0, 3, 1, 2, 2, 0, 1, 1, 0, 1]);
-        let options = SampleOptions::default()
-            .max_chunk_elements(8)
-            .outer_select_ratio(0.0);
-        let plan = SampledEinsumPlan::prepare(&[&a, &b], spec, &samples, &options).unwrap();
-        assert!(
-            plan.report()
-                .steps
-                .iter()
-                .any(|s| matches!(s.kind, SampledStepKind::Pairs { chunks } if chunks > 1)),
-            "{:?}",
-            plan.report().steps
-        );
-        let mut engine = CpuEngine::serial();
-        let want = plan.execute_with_stats(&[&a, &b], &mut engine).unwrap();
-        FORCE_STAGED.with(|f| f.set(true));
-        let got = plan.execute_with_stats(&[&a, &b], &mut engine);
-        FORCE_STAGED.with(|f| f.set(false));
-        let got = got.unwrap();
-        assert_eq!(got.0.shape(), want.0.shape());
-        assert_eq!(
-            got.0.as_slice::<f64>().unwrap(),
-            want.0.as_slice::<f64>().unwrap()
-        );
-        assert_eq!(got.1.chunks, want.1.chunks);
-        assert_eq!(got.1.gathered_rows, want.1.gathered_rows);
-    }
-}
+mod tests;

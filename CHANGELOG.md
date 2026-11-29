@@ -129,8 +129,8 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   takes a destination view of at most 8 modes), and failed on the host-side
   accumulate whenever a chunk's contraction was not a plain batched dot. On a
   device engine each chunk is now contracted by the allocating run and copied
-  into its window of a `[prefix, rows, suffix]` step result, so no destination
-  view above rank 3 reaches the dot. CPU engines are unchanged.
+  into its window on a rank-3 view `[prefix, rows, suffix]` of the step result,
+  so no destination view above rank 3 reaches the dot. CPU engines are unchanged.
 
 ### Changed
 
