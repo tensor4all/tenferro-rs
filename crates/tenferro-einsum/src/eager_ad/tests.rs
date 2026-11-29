@@ -225,8 +225,7 @@ fn nary_eager_einsum_expanded_standard_ops_preserve_backward() {
             s.reduce_sum(&out, Some(&[0, 1]))
         })
         .unwrap();
-    let _ = loss
-        .runtime()
+    loss.runtime()
         .with_eager_session(&mut CpuEngine::serial(), |s| s.backward(&loss))
         .unwrap();
 
@@ -258,8 +257,7 @@ fn tracked_nary_einsum_gradients_match_expected_values() {
             s.reduce_sum(&out, Some(&[0, 1]))
         })
         .unwrap();
-    let _ = loss
-        .runtime()
+    loss.runtime()
         .with_eager_session(&mut CpuEngine::serial(), |s| s.backward(&loss))
         .unwrap();
 

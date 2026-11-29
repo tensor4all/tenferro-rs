@@ -82,3 +82,7 @@ path = "tests/prelude.rs"
 [[bench]]
 name = "semantic_transform_baseline"
 harness = false
+
+[[bench]]
+name = "eager_tracked_copies"
+harness = false

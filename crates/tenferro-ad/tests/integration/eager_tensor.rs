@@ -353,12 +353,10 @@ fn eager_backward_seed_for_integer_scalar_does_not_call_float_analytic_ops() {
         .variable_from(Tensor::from_vec_col_major(vec![], vec![3_i32]).unwrap())
         .unwrap();
 
-    let cotangents = x
-        .runtime()
+    x.runtime()
         .with_eager_session(&mut tenferro_cpu::CpuEngine::serial(), |s| s.backward(&x))
         .unwrap();
 
-    assert_eq!(cotangents.len(), 1);
     let grad = x.grad().unwrap().unwrap();
     assert_eq!(grad.as_slice::<i32>().unwrap(), &[1]);
 }
@@ -386,8 +384,7 @@ fn untracked_eager_intermediate_can_later_feed_tracked_ad() {
             s.reduce_sum(&weighted, Some(&[0]))
         })
         .unwrap();
-    let _ = loss
-        .runtime()
+    loss.runtime()
         .with_eager_session(&mut tenferro_cpu::CpuEngine::serial(), |s| {
             s.backward(&loss)
         })
@@ -931,8 +928,7 @@ fn eager_index_select_repeated_positions_accumulates_grad() {
             s.reduce_sum(&weighted, Some(&[0]))
         })
         .unwrap();
-    let _ = loss
-        .runtime()
+    loss.runtime()
         .with_eager_session(&mut tenferro_cpu::CpuEngine::serial(), |s| {
             s.backward(&loss)
         })
@@ -964,8 +960,7 @@ fn eager_x_squared_gradient_matches_finite_difference() {
             s.reduce_sum(&squared, Some(&[0]))
         })
         .unwrap();
-    let _cotangents = loss
-        .runtime()
+    loss.runtime()
         .with_eager_session(&mut tenferro_cpu::CpuEngine::serial(), |s| {
             s.backward(&loss)
         })
@@ -1000,8 +995,7 @@ fn eager_reduce_sum_squares_gradient_matches_finite_difference() {
             session.reduce_sum_squares(&x, Some(&[0]))
         })
         .unwrap();
-    let _cotangents = loss
-        .runtime()
+    loss.runtime()
         .with_eager_session(&mut tenferro_cpu::CpuEngine::serial(), |s| {
             s.backward(&loss)
         })
@@ -1107,8 +1101,7 @@ fn eager_repeated_backward_accumulates_across_calls() {
             .unwrap()
     };
     let loss = make_loss();
-    let _ = loss
-        .runtime()
+    loss.runtime()
         .with_eager_session(&mut tenferro_cpu::CpuEngine::serial(), |s| {
             s.backward(&loss)
         })
@@ -1126,8 +1119,7 @@ fn eager_repeated_backward_accumulates_across_calls() {
     );
 
     let loss = make_loss();
-    let _ = loss
-        .runtime()
+    loss.runtime()
         .with_eager_session(&mut tenferro_cpu::CpuEngine::serial(), |s| {
             s.backward(&loss)
         })
@@ -1163,8 +1155,7 @@ fn eager_matmul_gradients_match_finite_difference() {
             s.reduce_sum(&product, Some(&[0, 1]))
         })
         .unwrap();
-    let _cotangents = loss
-        .runtime()
+    loss.runtime()
         .with_eager_session(&mut tenferro_cpu::CpuEngine::serial(), |s| {
             s.backward(&loss)
         })
@@ -1203,8 +1194,7 @@ fn eager_exp_gradient_matches_primal() {
             session.reduce_sum(&y, Some(&[0]))
         })
         .unwrap();
-    let _cotangents = loss
-        .runtime()
+    loss.runtime()
         .with_eager_session(&mut tenferro_cpu::CpuEngine::serial(), |s| {
             s.backward(&loss)
         })
@@ -1235,8 +1225,7 @@ fn eager_fan_out_accumulates_gradient() {
             s.reduce_sum(&doubled, Some(&[0]))
         })
         .unwrap();
-    let _cotangents = loss
-        .runtime()
+    loss.runtime()
         .with_eager_session(&mut tenferro_cpu::CpuEngine::serial(), |s| {
             s.backward(&loss)
         })
@@ -1270,8 +1259,7 @@ fn eager_clear_grad_resets_only_one_leaf() {
             s.reduce_sum(&product, Some(&[0]))
         })
         .unwrap();
-    let _ = loss
-        .runtime()
+    loss.runtime()
         .with_eager_session(&mut tenferro_cpu::CpuEngine::serial(), |s| {
             s.backward(&loss)
         })
@@ -1298,8 +1286,7 @@ fn eager_clear_grad_resets_only_one_leaf() {
             s.reduce_sum(&squared, Some(&[0]))
         })
         .unwrap();
-    let _ = loss
-        .runtime()
+    loss.runtime()
         .with_eager_session(&mut tenferro_cpu::CpuEngine::serial(), |s| {
             s.backward(&loss)
         })
@@ -1347,8 +1334,7 @@ fn eager_context_clear_grads_resets_all_live_leaves() {
         .unwrap()
     };
     let loss = make_loss();
-    let _ = loss
-        .runtime()
+    loss.runtime()
         .with_eager_session(&mut tenferro_cpu::CpuEngine::serial(), |s| {
             s.backward(&loss)
         })
@@ -1360,8 +1346,7 @@ fn eager_context_clear_grads_resets_all_live_leaves() {
     assert!(y.grad().unwrap().is_none());
 
     let loss = make_loss();
-    let _ = loss
-        .runtime()
+    loss.runtime()
         .with_eager_session(&mut tenferro_cpu::CpuEngine::serial(), |s| {
             s.backward(&loss)
         })
@@ -1407,7 +1392,7 @@ fn eager_unrelated_backward_keeps_existing_leaf_grad() {
             s.reduce_sum(&squared, Some(&[0]))
         })
         .unwrap();
-    let _ = loss_x
+    loss_x
         .runtime()
         .with_eager_session(&mut tenferro_cpu::CpuEngine::serial(), |s| {
             s.backward(&loss_x)
@@ -1431,7 +1416,7 @@ fn eager_unrelated_backward_keeps_existing_leaf_grad() {
             s.reduce_sum(&squared, Some(&[0]))
         })
         .unwrap();
-    let _ = loss_y
+    loss_y
         .runtime()
         .with_eager_session(&mut tenferro_cpu::CpuEngine::serial(), |s| {
             s.backward(&loss_y)
@@ -1530,8 +1515,7 @@ fn eager_detach_cuts_one_gradient_path() {
             s.reduce_sum(&product, Some(&[0]))
         })
         .unwrap();
-    let _cotangents = loss
-        .runtime()
+    loss.runtime()
         .with_eager_session(&mut tenferro_cpu::CpuEngine::serial(), |s| {
             s.backward(&loss)
         })
@@ -1693,8 +1677,7 @@ fn eager_tracked_structural_ops_return_lazy_views_and_backprop() {
             s.reduce_sum(&transposed, Some(&[0, 1]))
         })
         .unwrap();
-    let _cotangents = loss
-        .runtime()
+    loss.runtime()
         .with_eager_session(&mut tenferro_cpu::CpuEngine::serial(), |s| {
             s.backward(&loss)
         })

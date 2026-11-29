@@ -83,9 +83,14 @@ pub mod traced;
 mod transform_cache;
 
 pub use context::{AdContext, AdContextBuilder, AdContextCacheStats};
+#[doc(hidden)]
+pub use eager::{
+    eager_backward_slot_lookup_count, eager_gradient_store_copy_counts,
+    eager_value_materialization_counts,
+};
 pub use eager::{
     EagerNoGradGuard, EagerRuntime, EagerRuntimeCacheStats, EagerSession, EagerTensor,
-    EagerTraceCaptureGuard, GradientValue, Gradients, IntoValueError, ValueGuard,
+    EagerTraceCaptureGuard, GradientValue, IntoValueError, ValueGuard,
 };
 pub use shape_packing::EagerSliceBuilder;
 pub(crate) use tenferro_runtime::scalar_semantics;

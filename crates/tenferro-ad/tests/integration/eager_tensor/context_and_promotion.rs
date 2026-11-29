@@ -73,8 +73,7 @@ fn variable_from_creates_tracked_leaf() {
             session.reduce_sum(&y, Some(&[0]))
         })
         .unwrap();
-    let _ = loss
-        .runtime()
+    loss.runtime()
         .with_eager_session(&mut tenferro_cpu::CpuEngine::serial(), |s| {
             s.backward(&loss)
         })
@@ -241,8 +240,7 @@ fn cross_runtime_detach_keeps_the_source_differentiable() {
             session.reduce_sum(&y, Some(&[0]))
         })
         .unwrap();
-    let _ = loss
-        .runtime()
+    loss.runtime()
         .with_eager_session(&mut tenferro_cpu::CpuEngine::serial(), |s| {
             s.backward(&loss)
         })

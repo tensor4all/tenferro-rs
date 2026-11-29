@@ -1,0 +1,42 @@
+== before 1
+cpu_at_start=2
+tracked_add_materializations calls=2 bytes=802816
+tracked_add_784x128_f32_us=64.40
+first_backward_materializations calls=2 bytes=8
+backward_784x128_f32_us=1272.71
+cpu_at_end=2
+== after 1
+cpu_at_start=2
+tracked_add_materializations calls=0 bytes=0
+tracked_add_784x128_f32_us=24.12
+first_backward_materializations calls=2 bytes=8
+backward_784x128_f32_us=1262.89
+cpu_at_end=2
+== before 2
+cpu_at_start=2
+tracked_add_materializations calls=2 bytes=802816
+tracked_add_784x128_f32_us=62.78
+first_backward_materializations calls=2 bytes=8
+backward_784x128_f32_us=1270.03
+cpu_at_end=2
+== after 2
+cpu_at_start=2
+tracked_add_materializations calls=0 bytes=0
+tracked_add_784x128_f32_us=23.56
+first_backward_materializations calls=2 bytes=8
+backward_784x128_f32_us=1259.53
+cpu_at_end=2
+== before 3
+cpu_at_start=2
+tracked_add_materializations calls=2 bytes=802816
+tracked_add_784x128_f32_us=60.95
+first_backward_materializations calls=2 bytes=8
+backward_784x128_f32_us=1250.19
+cpu_at_end=2
+== after 3
+cpu_at_start=2
+tracked_add_materializations calls=0 bytes=0
+tracked_add_784x128_f32_us=24.54
+first_backward_materializations calls=2 bytes=8
+backward_784x128_f32_us=1267.19
+cpu_at_end=2

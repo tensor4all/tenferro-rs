@@ -15,7 +15,6 @@ host	tenferro-ad	eager::tests::eager_backward_with_rejects_mismatched_seed_shape
 host	tenferro-ad	eager::tests::eager_extension_dispatch_does_not_initialize_lazy_view_materialization_cache
 host	tenferro-ad	eager::tests::eager_functional_ad_reports_inactive_inputs_and_accepts_explicit_rule_context
 host	tenferro-ad	eager::tests::eager_functional_grad_can_feed_jvp
-host	tenferro-ad	eager::tests::eager_gradients_bundle_borrows_and_extracts_one_owner
 host	tenferro-ad	eager::tests::eager_jvp_of_functional_grad_matches_cubic_hvp
 host	tenferro-ad	eager::tests::eager_materialization_uses_the_engine
 host	tenferro-ad	eager::tests::eager_no_grad_scope_suppresses_operation_recording
@@ -39,7 +38,6 @@ host	tenferro-ad	eager::tests::eager_journal_replay_matches_the_traced_path
 host	tenferro-ad	eager::tests::eager_runtime_vjp_can_use_semantic_trace_when_gate_enabled
 host	tenferro-ad	eager::tests::eager_runtime_vjp_returns_composable_tensor_without_touching_grad_slot
 host	tenferro-ad	eager::tests::eager_runtime_vjp_uses_semantic_trace_for_multi_input_graph_when_gate_enabled
-host	tenferro-ad	eager::tests::gradients_take_grad_preserves_group_error_source
 host	tenferro-ad	eager::tests::leaf_session::a_guard_started_inside_the_callback_stays_local_to_it
 host	tenferro-ad	eager::tests::leaf_session::borrowed_eager_no_grad_guard_is_scoped_inside_backend_callback
 host	tenferro-ad	eager::tests::leaf_session::calling_thread_capture_trace_governs_a_session_callback
@@ -253,6 +251,11 @@ host	tenferro-ad::integration	eager_elementwise_into::add_into_rejects_undeclare
 host	tenferro-ad::integration	eager_elementwise_into::every_eager_into_matches_its_allocating_form_and_rejects_before_writing
 host	tenferro-ad::integration	eager_elementwise_into::eager_into_rejects_a_real_operand_against_a_complex_destination_before_writing
 compile-only	tenferro-ad::integration	eager_backend_capability_contract::eager_backend_capability_boundary
+host	tenferro-ad::integration	eager_copy_counts::a_tracked_add_materializes_no_inputs
+host	tenferro-ad::integration	eager_copy_counts::a_tracked_dot_general_materializes_no_inputs
+host	tenferro-ad::integration	eager_copy_counts::backward_looks_up_only_the_reachable_leaves
+host	tenferro-ad::integration	eager_copy_counts::gradients_of_tracked_ops_are_unchanged
+host	tenferro-ad::integration	eager_copy_counts::the_first_backward_stores_gradients_without_copying_and_the_second_accumulates
 host	tenferro-ad::integration	eager_device_placement_contract::eager_ad_seed_and_missing_tangent_zeroes_are_uploaded
 host	tenferro-ad::integration	eager_device_placement_contract::eager_generated_constant_and_shape_outputs_are_uploaded_before_backend_ops
 host	tenferro-ad::integration	eager_device_placement_contract::eager_index_select_imports_hidden_indices_through_borrowed_session

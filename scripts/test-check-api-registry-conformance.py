@@ -31,11 +31,11 @@ EXEC = "&mut dyn tenferro_runtime::runtime::engine::ExecutionEngine"
 ENGINE = "&mut dyn tenferro_tensor::backend::Engine"
 SESSION = "pub fn tenferro_ad::EagerSession<'_>::"
 GRAD_SIG = f"{SESSION}grad(&mut self, &{ET}, &{ET}) -> {R}<{ET}>"
-BACKWARD_SIG = f"{SESSION}backward(&mut self, &{ET}) -> {R}<tenferro_ad::Gradients>"
+BACKWARD_SIG = f"{SESSION}backward(&mut self, &{ET}) -> {R}<()>"
 
 # Lines that must each fail the check when added to a regenerated snapshot.
 REINTRODUCED = {
-    "legacy engine-taking backward": f"pub fn tenferro_ad::EagerTensor::backward(&self, {EXEC}) -> {R}<tenferro_ad::Gradients>",
+    "legacy engine-taking backward": f"pub fn tenferro_ad::EagerTensor::backward(&self, {EXEC}) -> {R}<()>",
     "legacy engine-taking runtime grad": f"pub fn tenferro_ad::EagerRuntime::grad(&alloc::sync::Arc<Self>, {EXEC}, &{ET}, &{ET}) -> {R}<{ET}>",
     "legacy tensor detach": f"pub fn tenferro_ad::EagerTensor::detach(&self, {ENGINE}) -> {R}<Self>",
     "duplicate copy alias on the tensor": f"pub fn tenferro_ad::EagerTensor::to_tensor(&self, {ENGINE}) -> {R}<{T}>",

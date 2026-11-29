@@ -167,8 +167,7 @@ fn backward_accumulates_until_cleared() -> TestResult {
     let mut engine = CpuEngine::serial();
     for _ in 0..2 {
         let loss = square_sum(&ctx, &x);
-        let gradients = ctx.with_eager_session(&mut engine, |s| s.backward(&loss))?;
-        assert_eq!(gradients.len(), 1);
+        ctx.with_eager_session(&mut engine, |s| s.backward(&loss))?;
     }
     assert_eq!(grad_of(&x), Some(vec![4.0, 8.0]));
     x.clear_grad()?;

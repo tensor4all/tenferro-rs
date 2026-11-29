@@ -1,7 +1,7 @@
 //! #2602: every eager operation that needs an engine is an `EagerSession`
 //! method; the engine enters once, through `with_eager_session`.
 
-use tenferro_ad::{EagerRuntime, EagerTensor, Gradients, Tensor};
+use tenferro_ad::{EagerRuntime, EagerTensor, Tensor};
 use tenferro_runtime::ExecutionEngine;
 use tenferro_tensor::backend::Engine;
 
@@ -28,8 +28,8 @@ fn main() -> Result<(), tenferro_ad::Error> {
         let _: Option<EagerTensor> = s.vjp_optional(&y, &x, &seed)?;
         let _: EagerTensor = s.jvp(&y, &x, &seed)?;
         let _: Option<EagerTensor> = s.jvp_optional(&y, &x, &seed)?;
-        let _: Gradients = s.backward(&y)?;
-        let _: Gradients = s.backward_with(&y, &seed)?;
+        let _: () = s.backward(&y)?;
+        let _: () = s.backward_with(&y, &seed)?;
         let _: EagerTensor = s.detach(&y)?;
         let _: Tensor = s.duplicate_value(&y)?;
         let engine: &mut dyn ExecutionEngine = s.engine();

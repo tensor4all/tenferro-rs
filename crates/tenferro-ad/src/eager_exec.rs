@@ -353,6 +353,7 @@ pub(crate) fn exec_standard_op_on_tensor_reads_with_session(
     exec_standard_op_on_tensor_reads_in_session(op, inputs, exec)
 }
 
+#[cfg(test)]
 pub(crate) fn exec_standard_op_on_tensors_with_session(
     op: &StdTensorOp,
     inputs: &[&Tensor],
@@ -648,6 +649,7 @@ pub(crate) fn exec_standard_op_on_tensor_reads_in_session(
     Ok(result)
 }
 
+#[cfg(test)]
 pub(crate) fn exec_standard_op_on_tensors_in_session(
     op: &StdTensorOp,
     inputs: &[&Tensor],

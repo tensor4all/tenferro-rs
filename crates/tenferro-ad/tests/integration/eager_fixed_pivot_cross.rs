@@ -152,8 +152,7 @@ fn take_block_backward_accumulates_to_source() {
             s.reduce_sum(&weighted, Some(&[0, 1]))
         })
         .unwrap();
-    let _ = loss
-        .runtime()
+    loss.runtime()
         .with_eager_session(&mut tenferro_cpu::CpuEngine::serial(), |s| {
             s.backward(&loss)
         })

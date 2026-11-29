@@ -1465,8 +1465,7 @@ fn batched_solve_sum_backward_wrt_matrix_uses_native_batch_layout() {
             s.reduce_sum(&x, Some(&[0, 1, 2]))
         })
         .unwrap();
-    let _ = loss
-        .runtime()
+    loss.runtime()
         .with_eager_session(&mut tenferro_cpu::CpuEngine::serial(), |s| {
             s.backward(&loss)
         })
@@ -1719,8 +1718,7 @@ fn solve_backward_wrt_matrix_and_rhs_matches_analytic_and_finite_difference() {
             s.reduce_sum(&x, Some(&[0, 1]))
         })
         .unwrap();
-    let _ = loss
-        .runtime()
+    loss.runtime()
         .with_eager_session(&mut tenferro_cpu::CpuEngine::serial(), |s| {
             s.backward(&loss)
         })
@@ -1886,8 +1884,7 @@ fn solve_forward_and_backward_match_finite_difference_in_f32() {
             s.reduce_sum(&x, Some(&[0, 1]))
         })
         .unwrap();
-    let _ = loss
-        .runtime()
+    loss.runtime()
         .with_eager_session(&mut tenferro_cpu::CpuEngine::serial(), |s| {
             s.backward(&loss)
         })
@@ -2064,8 +2061,7 @@ fn solve_backward_complex_uses_adjoint_and_matches_finite_difference() {
             s.reduce_sum(&x_sq, Some(&[0, 1]))
         })
         .unwrap();
-    let _ = loss
-        .runtime()
+    loss.runtime()
         .with_eager_session(&mut tenferro_cpu::CpuEngine::serial(), |s| {
             s.backward(&loss)
         })
@@ -2799,8 +2795,7 @@ fn tracked_batched_solve_backward_matches_finite_diff() {
             s.reduce_sum(&squared, Some(&[0, 1, 2]))
         })
         .unwrap();
-    let _ = loss
-        .runtime()
+    loss.runtime()
         .with_eager_session(&mut tenferro_cpu::CpuEngine::serial(), |s| {
             s.backward(&loss)
         })

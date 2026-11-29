@@ -55,17 +55,17 @@ api_ops! {
         signature eager: "pub fn tenferro_ad::EagerSession<'_>::jvp(&mut self, &tenferro_ad::EagerTensor, &tenferro_ad::EagerTensor, &tenferro_ad::EagerTensor) -> tenferro_runtime::error::Result<tenferro_ad::EagerTensor>";
     }
     op backward {
-        summary: "Reverse-mode AD from a scalar eager output: returns the cotangent map and accumulates into the `grad()` slots of the reachable tracked leaves.";
+        summary: "Reverse-mode AD from a scalar eager output: accumulates into the `grad()` slots of the reachable tracked leaves and returns nothing; the first gradient of a leaf is moved into its slot.";
         operands: (output);
         options: none;
-        output: Gradients;
+        output: ();
         dtypes: "See the method documentation.";
         layers: [eager];
         into: [];
         layout: "Reads the retained values of the operands; the derivative program is prepared and run on the session's engine. Every eager operand and seed is checked against the session's runtime before any value is materialized or any gradient slot is written.";
         errors: [ContextMismatch, NonScalarGrad, Validation, RuntimeState, UnsupportedAdRule];
         omissions: ["concrete and traced: not available; traced code differentiates with `AdContext::grad` and has no gradient slots"];
-        signature eager: "pub fn tenferro_ad::EagerSession<'_>::backward(&mut self, &tenferro_ad::EagerTensor) -> tenferro_runtime::error::Result<tenferro_ad::Gradients>";
+        signature eager: "pub fn tenferro_ad::EagerSession<'_>::backward(&mut self, &tenferro_ad::EagerTensor) -> tenferro_runtime::error::Result<()>";
     }
     op detach {
         summary: "Detach an eager tensor from the reverse graph: same value and runtime, no gradient flow.";
@@ -139,7 +139,7 @@ api_ops! {
                 "pub fn tenferro_ad::EagerSession<'_>::grad_optional(&mut self, &tenferro_ad::EagerTensor, &tenferro_ad::EagerTensor) -> tenferro_runtime::error::Result<core::option::Option<tenferro_ad::EagerTensor>>",
                 "pub fn tenferro_ad::EagerSession<'_>::vjp_optional(&mut self, &tenferro_ad::EagerTensor, &tenferro_ad::EagerTensor, &tenferro_ad::EagerTensor) -> tenferro_runtime::error::Result<core::option::Option<tenferro_ad::EagerTensor>>",
                 "pub fn tenferro_ad::EagerSession<'_>::jvp_optional(&mut self, &tenferro_ad::EagerTensor, &tenferro_ad::EagerTensor, &tenferro_ad::EagerTensor) -> tenferro_runtime::error::Result<core::option::Option<tenferro_ad::EagerTensor>>",
-                "pub fn tenferro_ad::EagerSession<'_>::backward_with(&mut self, &tenferro_ad::EagerTensor, &tenferro_ad::EagerTensor) -> tenferro_runtime::error::Result<tenferro_ad::Gradients>"
+                "pub fn tenferro_ad::EagerSession<'_>::backward_with(&mut self, &tenferro_ad::EagerTensor, &tenferro_ad::EagerTensor) -> tenferro_runtime::error::Result<()>"
             ];
             scope: "the inactive-input result form of the eager functional transforms, and the seeded form of eager backward";
             category: "eager AD | result form, seed operand";
@@ -155,7 +155,6 @@ api_ops! {
                 "pub fn tenferro_ad::EagerRuntime::variable_from(&alloc::sync::Arc<Self>, tenferro_tensor::types::Tensor) -> tenferro_runtime::error::Result<tenferro_ad::EagerTensor>",
                 "pub fn tenferro_ad::EagerTensor::grad(&self) -> tenferro_runtime::error::Result<core::option::Option<tenferro_ad::GradientValue>>",
                 "pub fn tenferro_ad::EagerTensor::into_value(self) -> core::result::Result<tenferro_tensor::types::Tensor, tenferro_ad::IntoValueError<Self>>",
-                "pub fn tenferro_ad::Gradients::grad(&self, &computegraph::types::ValueKey<tenferro_ops::std_tensor_op::StdTensorOp>) -> core::option::Option<tenferro_tensor::types::TensorView<'_>>",
                 "pub fn tenferro_ad::GradientValue::to_tensor(&self, &mut dyn tenferro_tensor::backend::Engine) -> tenferro_runtime::error::Result<tenferro_tensor::types::Tensor>"
             ];
             scope: "engine-free eager leaf import, gradient-slot lookup, consuming value extraction, and the stored-gradient copy";

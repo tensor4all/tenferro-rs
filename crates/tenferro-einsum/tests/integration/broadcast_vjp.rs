@@ -134,8 +134,7 @@ fn assert_eager_vjp(case: &BroadcastCase) {
             )
         })
         .unwrap();
-    let _ = loss
-        .runtime()
+    loss.runtime()
         .with_eager_session(&mut engine, |s| s.backward(&loss))
         .unwrap();
 
