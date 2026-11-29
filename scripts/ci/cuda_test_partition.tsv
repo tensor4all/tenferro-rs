@@ -921,6 +921,8 @@ host	tenferro-einsum::plan_cache_memory	retained_bytes_tracks_the_allocator_per_
 host	tenferro-einsum::plan_cache_memory	the_byte_bound_evicts_least_recently_used_and_releases_their_tables
 host	tenferro-einsum::prelude	prelude_calls_concrete_einsum
 host	tenferro-einsum::prelude	prelude_calls_eager_einsum
+host	tenferro-einsum	sampled::jobs::tests::a_missing_chunk_head_subtraction_is_refused_before_any_write
+host	tenferro-einsum	sampled::jobs::tests::three_pairs_split_two_plus_one_at_batch_two_match_dense
 host	tenferro-einsum	sliced::tests::decode_counts_the_first_label_fastest
 host	tenferro-einsum	sliced::tests::omeco_round_trip_keeps_the_pairs
 host	tenferro-einsum	sliced::tests::tree_cost_counts_flops_largest_and_peak
