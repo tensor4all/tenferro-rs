@@ -147,8 +147,9 @@ surrounding graph are not part of it.
    rule's table.
 
 Later uses read the table. The table is bounded by the number of variants a program uses, never grows with shapes
-or graph size, is cleared by the existing cache-clear calls and counted in `cache_stats`. Reads must be lock-free.
-Measured lookup costs (M2, release, 1,200 entries):
+or graph size, is cleared by the existing cache-clear calls and counted in `cache_stats`. **The read path writes
+no shared memory**: no lock and no reference-count increment. Measured lookup costs (M2, release, 1,200
+entries):
 
 | Structure | 1 thread | 8 threads, same entry |
 |---|---|---|
@@ -156,13 +157,19 @@ Measured lookup costs (M2, release, 1,200 entries):
 | `HashMap` with an Fx-style hash | 3.4 ns | — |
 | Fx `HashMap` behind `RwLock`, `Arc` clone | 12.8 ns | **1,664 ns** |
 | Fx `HashMap` behind `Mutex`, `Arc` clone | 9.7 ns | 280 ns |
-| Per-rule slots indexed directly (`OnceLock`), `Arc` clone | 3.9 ns (1.0 ns without the clone) | 3.0 ns |
+| Per-rule slots indexed directly (`OnceLock`), `Arc` clone | 3.9 ns | 334 ns |
+| Per-rule slots indexed directly (`OnceLock`), borrowed | 1.0 ns | 3.1 ns |
 
-A lock on the read path collapses under contention, so the table is a per-rule slot array (or another lock-free
-read structure); only the first use of a variant takes a lock. The cheapest single-node execution it precedes is a
+Every row that slows down under contention writes to one shared cache line on each lookup: the lock word, or the
+`Arc` reference count. Eight cores writing the same line move it between cores on every access, and the
+`RwLock`'s compare-and-swap loop retries on top of that. A read that only loads keeps the line shared in every
+core's cache. So the table is a per-rule slot array (or another structure with load-only reads), lookups return a
+borrow, and only the first use of a variant takes a lock. Entries are immutable; clearing retires the table
+generation and frees it when the runtime drops or when no session holds the old generation. The cheapest single-node execution it precedes is a
 direct kernel call of about 0.6 µs, so the lookup is below 1% of the node's cost.
 
-**Hand-written graphs are an override.** A rule may supply its own `linear` (JVP) and `transpose` (VJP) graphs
+**Hand-written graphs are an optimization hook.** The mechanism is built with the per-variant table (#2797): a rule
+may supply its own `linear` (JVP) and `transpose` (VJP) graphs
 through `AdEmitter` (#2784) for a variant where the derived, optimized graph is measurably slower. `svd` is the
 first candidate (#2797): compare its derived graph (58 prepared commands including the forward) with a
 hand-written one before adding it. Every hand-written graph is tested, with fixed seeds and small shapes:
