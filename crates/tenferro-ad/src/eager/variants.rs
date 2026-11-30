@@ -33,9 +33,10 @@
 //! # Size bound
 //!
 //! The table holds at most [`VARIANT_TABLE_LIMIT`] fragments and evicts the
-//! least recently used. For a fixed set of operations whose inputs have no
+//! oldest published first (FIFO, only at publish: a probe writes no recency,
+//! tenferro-rs#2826). For a fixed set of operations whose inputs have no
 //! extent-1 axis it is bounded by the variant set (operations x dtypes x ranks x
-//! activity masks), which does not grow with distinct shapes. It needs an LRU
+//! activity masks), which does not grow with distinct shapes. It needs a bound
 //! because the variant set is not finite in general: operation *attributes* are
 //! open-ended (einsum subscripts, axis lists), and the two shape-keyed cases
 //! above grow with the distinct shapes they see. Each fragment additionally keeps at most
@@ -140,6 +141,9 @@ struct TableState {
     limit: usize,
     evictions: u64,
     clears: u64,
+    /// Bumped by `clear`; a backward that took its snapshot before a clear
+    /// does not publish into the cleared table.
+    generation: u64,
 }
 
 /// The per-runtime variant table (tenferro-rs#2826).
@@ -168,6 +172,7 @@ impl Default for VariantTable {
                 limit: VARIANT_TABLE_LIMIT,
                 evictions: 0,
                 clears: 0,
+                generation: 0,
             }),
             hits: AtomicU64::new(0),
             misses: AtomicU64::new(0),
@@ -180,7 +185,8 @@ impl Default for VariantTable {
 impl std::fmt::Debug for VariantTable {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("VariantTable")
-            .field("stats", &self.stats().ok())
+            .field("hits", &self.hits.load(Ordering::Relaxed))
+            .field("misses", &self.misses.load(Ordering::Relaxed))
             .finish()
     }
 }
@@ -194,15 +200,17 @@ impl VariantTable {
         })
     }
 
-    /// The current snapshot: the one table lock of a backward.
-    fn snapshot(&self) -> Result<Arc<Snapshot>> {
-        Ok(Arc::clone(&self.lock()?.current))
+    /// The current snapshot and its generation: the one table lock of a backward.
+    fn snapshot(&self) -> Result<(Arc<Snapshot>, u64)> {
+        let state = self.lock()?;
+        Ok((Arc::clone(&state.current), state.generation))
     }
 
     /// Publish a backward's derived variants and add its probe counts. Takes the
     /// lock only when there is something to insert.
     fn publish(
         &self,
+        generation: u64,
         derived: Vec<(Arc<VariantKey>, TableEntry)>,
         hits: u64,
         misses: u64,
@@ -214,8 +222,14 @@ impl VariantTable {
         }
         let mut state = self.lock()?;
         let state = &mut *state;
-        // Copies the map only when a backward still holds this snapshot; the
-        // keys are `Arc`, so the copy is refcount increments.
+        if state.generation != generation {
+            // `clear_caches` ran while this backward was planning.
+            return Ok(());
+        }
+        // The publishing backward still holds its own snapshot, so this copies
+        // the map (O(V), refcount increments only: the keys and entries are
+        // `Arc`), on a miss only, under the lock. The copy is what keeps every
+        // snapshot a backward holds immutable.
         let map = Arc::make_mut(&mut state.current);
         for (key, entry) in derived {
             // A concurrent backward may have published the same variant.
@@ -238,6 +252,7 @@ impl VariantTable {
         let mut state = self.lock()?;
         state.current = Arc::new(Snapshot::default());
         state.order.clear();
+        state.generation = state.generation.wrapping_add(1);
         state.evictions = 0;
         state.clears = state.clears.saturating_add(1);
         self.hits.store(0, Ordering::Relaxed);
@@ -277,7 +292,7 @@ impl VariantTable {
     /// fragment holds.
     #[cfg(test)]
     pub(crate) fn max_prepared_per_fragment(&self) -> usize {
-        let snapshot = self.snapshot().expect("variant table lock");
+        let (snapshot, _) = self.snapshot().expect("variant table lock");
         snapshot
             .values()
             .map(|entry| match entry {
@@ -336,6 +351,7 @@ impl<F> std::ops::Deref for FragmentRef<'_, F> {
 struct Pending<'s> {
     table: &'s VariantTable,
     snapshot: &'s Snapshot,
+    generation: u64,
     derived: HashMap<Arc<VariantKey>, TableEntry, lru::DefaultHasher>,
     order: Vec<Arc<VariantKey>>,
     hits: u64,
@@ -343,10 +359,11 @@ struct Pending<'s> {
 }
 
 impl<'s> Pending<'s> {
-    fn new(table: &'s VariantTable, snapshot: &'s Snapshot) -> Self {
+    fn new(table: &'s VariantTable, snapshot: &'s Snapshot, generation: u64) -> Self {
         Self {
             table,
             snapshot,
+            generation,
             derived: HashMap::default(),
             order: Vec::new(),
             hits: 0,
@@ -385,6 +402,7 @@ impl<'s> Pending<'s> {
             .filter_map(|key| derived.remove(&key).map(|entry| (key, entry)))
             .collect();
         self.table.publish(
+            self.generation,
             derived,
             std::mem::take(&mut self.hits),
             std::mem::take(&mut self.misses),
@@ -747,8 +765,8 @@ pub(crate) fn backward_by_variants(
     // Plan: which outputs receive a cotangent, which inputs are active, and the
     // fragment of each node's variant. No execution happens here.
     // One table lock for the whole backward; every node probes this snapshot.
-    let snapshot = ctx.variant_table.snapshot()?;
-    let mut pending = Pending::new(&ctx.variant_table, &snapshot);
+    let (snapshot, generation) = ctx.variant_table.snapshot()?;
+    let mut pending = Pending::new(&ctx.variant_table, &snapshot, generation);
     let mut has_cotangent: HashSet<(usize, u8)> = HashSet::new();
     has_cotangent.insert(root.identity());
     let mut plan: Vec<PlannedNode<'_>> = Vec::new();
@@ -1277,8 +1295,8 @@ pub(crate) fn jvp_by_variants(
     })?;
 
     // One table lock for the whole forward pass; see `backward_by_variants`.
-    let snapshot = ctx.variant_table.snapshot()?;
-    let mut pending = Pending::new(&ctx.variant_table, &snapshot);
+    let (snapshot, generation) = ctx.variant_table.snapshot()?;
+    let mut pending = Pending::new(&ctx.variant_table, &snapshot, generation);
     // Plan, in reverse: which primal outputs are read, which nodes run.
     let mut needed: HashSet<(usize, u8)> = HashSet::new();
     let mut plan: Vec<PlannedJvpNode<'_>> = Vec::new();
@@ -1494,9 +1512,9 @@ mod pending_tests {
     #[test]
     fn dropping_a_plan_publishes_its_derivations() {
         let ctx = EagerRuntime::new().unwrap();
-        let snapshot = ctx.variant_table.snapshot().unwrap();
+        let (snapshot, generation) = ctx.variant_table.snapshot().unwrap();
         {
-            let mut pending = Pending::new(&ctx.variant_table, &snapshot);
+            let mut pending = Pending::new(&ctx.variant_table, &snapshot, generation);
             assert!(pending.probe(&key(&ctx, Direction::Vjp)).is_none());
             pending.store(key(&ctx, Direction::Vjp), TableEntry::Unsupported);
             assert!(matches!(
@@ -1507,8 +1525,8 @@ mod pending_tests {
         let stats = ctx.variant_table.stats().unwrap();
         assert_eq!((stats.entries, stats.hits, stats.misses), (1, 1, 1));
         assert!(snapshot.is_empty(), "the held snapshot did not change");
-        let later = ctx.variant_table.snapshot().unwrap();
-        let mut pending = Pending::new(&ctx.variant_table, &later);
+        let (later, generation) = ctx.variant_table.snapshot().unwrap();
+        let mut pending = Pending::new(&ctx.variant_table, &later, generation);
         assert!(matches!(
             pending.probe(&key(&ctx, Direction::Vjp)),
             Some(EntryRef::Shared(TableEntry::Unsupported))
@@ -1521,12 +1539,12 @@ mod pending_tests {
     #[test]
     fn a_held_snapshot_is_immutable_across_publish_evict_and_clear() {
         let ctx = EagerRuntime::new().unwrap();
-        let empty = ctx.variant_table.snapshot().unwrap();
-        let mut pending = Pending::new(&ctx.variant_table, &empty);
+        let (empty, generation) = ctx.variant_table.snapshot().unwrap();
+        let mut pending = Pending::new(&ctx.variant_table, &empty, generation);
         pending.store(key(&ctx, Direction::Vjp), TableEntry::Unsupported);
         pending.store(key(&ctx, Direction::Jvp), TableEntry::Unsupported);
         pending.finish().unwrap();
-        let held = ctx.variant_table.snapshot().unwrap();
+        let (held, _) = ctx.variant_table.snapshot().unwrap();
         assert_eq!((empty.len(), held.len()), (0, 2));
         assert!(ctx
             .variant_table
@@ -1539,6 +1557,19 @@ mod pending_tests {
         assert_eq!(ctx.variant_table.stats().unwrap().entries, 1);
         ctx.clear_caches().unwrap();
         assert_eq!(held.len(), 2, "clear does not reach a held snapshot");
+        assert_eq!(ctx.variant_table.stats().unwrap().entries, 0);
+    }
+
+    /// A backward that planned before `clear_caches` does not republish into
+    /// the cleared table.
+    #[test]
+    fn a_plan_that_straddles_a_clear_does_not_publish() {
+        let ctx = EagerRuntime::new().unwrap();
+        let (snapshot, generation) = ctx.variant_table.snapshot().unwrap();
+        let mut pending = Pending::new(&ctx.variant_table, &snapshot, generation);
+        pending.store(key(&ctx, Direction::Vjp), TableEntry::Unsupported);
+        ctx.clear_caches().unwrap();
+        pending.finish().unwrap();
         assert_eq!(ctx.variant_table.stats().unwrap().entries, 0);
     }
 }

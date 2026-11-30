@@ -179,9 +179,9 @@ fn fragments_do_not_grow_with_distinct_shapes() {
     );
 }
 
-/// An open-ended attribute (here a reshape target) is why the table is an LRU.
+/// An open-ended attribute (here a reshape target) is why the table is bounded.
 #[test]
-fn the_table_evicts_least_recently_used_fragments() {
+fn the_table_evicts_oldest_published_fragments() {
     let ctx = EagerRuntime::new().unwrap();
     ctx.variant_table.set_limit_for_test(3).unwrap();
     for n in 1..=6_usize {
@@ -710,9 +710,10 @@ fn an_evicted_variant_rederives_exactly_once() {
     let y = vec_f64(&ctx, &[0.5, 0.6]);
     backward_of(&ctx, &y, |s, x| s.exp(x));
     let after = fragments(&ctx);
-    // Both variants were needed; the evicted one (exp, published first) is
-    // derived again once, reduce_sum is found.
+    // The plan walks root-first, so `reduce_sum` was published first and is the
+    // one FIFO evicted; `exp` (newest) is found, `reduce_sum` derived again once.
     assert_eq!(after.misses - before.misses, 1);
+    assert_eq!(after.hits - before.hits, 1);
     assert_eq!(grad_f64(&x), grad_f64(&y));
 }
 
