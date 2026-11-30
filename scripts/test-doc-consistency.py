@@ -517,9 +517,9 @@ def test_removed_tensor_module_paths_do_not_compile() -> None:
             timeout=180,
         )
 
-    assert result.returncode != 0
-    assert "eager_tensor" in result.stderr
-    assert "traced_tensor" in result.stderr
+    assert result.returncode != 0, result.stderr[-4000:]
+    assert "eager_tensor" in result.stderr, result.stderr[-4000:]
+    assert "traced_tensor" in result.stderr, result.stderr[-4000:]
 
 
 def test_documentation_policy_matches_rendered_internals() -> None:
