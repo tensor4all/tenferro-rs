@@ -82,7 +82,7 @@ fn shared_outputs() -> FrozenProgram {
 }
 
 fn masks(n: usize) -> Vec<Vec<bool>> {
-    // all-active, each single input, and (n > 1) all-but-the-first.
+    // all-active, then each single input alone (not every subset).
     let mut out = vec![vec![true; n]];
     for i in 0..n {
         let mut m = vec![false; n];

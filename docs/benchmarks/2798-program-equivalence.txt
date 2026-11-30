@@ -2,7 +2,7 @@
 
 Why: the phase-A checksum is one sum over 16 numbers and is identical for every size of a
 graph family, so it cannot show that the extraction leaves the produced programs unchanged.
-This compares the whole structure: for 6 graphs x every activity mask x (JVP, VJP with all
+This compares the whole structure: for 6 graphs x activity masks (all-active, plus each single input alone; NOT every subset, so e.g. [false,true,true] is not exercised) x (JVP, VJP with all
 and with only the first output seeded) it dumps the derivative program's inputs, every
 operation (name, input ids, output ids, in order), the outputs and the derivative index maps.
 ProgramValue's Debug is opaque, so ids are renumbered by first appearance.
