@@ -16,6 +16,16 @@ use tenferro_runtime::program::{
 };
 
 /// One optional semantic AD value.
+///
+/// # Examples
+///
+/// ```
+/// use tenferro_ad::semantic_extension::AdValue;
+///
+/// let inactive: AdValue<u32> = AdValue::Absent;
+/// assert_eq!(inactive.value(), None);
+/// assert_eq!(AdValue::Value(7_u32).value(), Some(7));
+/// ```
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum AdValue<V = ProgramValue> {
     /// This primal, tangent, or cotangent is inactive.

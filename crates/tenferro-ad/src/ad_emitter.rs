@@ -22,6 +22,25 @@ use tenferro_runtime::program::{
 /// value's producer, its other uses, an existing binding) is a sign that this
 /// trait is missing a method; add that method deliberately instead of
 /// reaching through to the concrete program type.
+///
+/// # Examples
+///
+/// ```
+/// use tenferro_ad::ad_emitter::AdEmitter;
+/// use tenferro_ops::dim_expr::DimExpr;
+/// use tenferro_runtime::program::{CoreSemanticOp, ProgramInputSpec, SemanticProgramBuilder};
+/// use tenferro_runtime::DType;
+///
+/// fn square<E: AdEmitter>(emitter: &mut E, x: E::Value) -> E::Value {
+///     emitter.add_op(CoreSemanticOp::Mul, &[x, x]).unwrap()[0]
+/// }
+///
+/// let mut builder = SemanticProgramBuilder::new();
+/// let x = builder.input(ProgramInputSpec::new(DType::F64, [DimExpr::Const(2)]))?;
+/// square(&mut builder, x);
+/// assert_eq!(builder.operation_count(), 1);
+/// # Ok::<(), Box<dyn std::error::Error>>(())
+/// ```
 pub trait AdEmitter {
     /// Opaque SSA value token owned by this emitter.
     type Value: Copy + Eq + Hash;
@@ -42,7 +61,8 @@ pub trait AdEmitter {
     ///
     /// # Errors
     ///
-    /// Returns an error for a value this emitter does not own.
+    /// Returns [`ProgramBuildError::ForeignValue`] for a value this emitter
+    /// does not own.
     fn value_metadata(
         &self,
         value: Self::Value,
@@ -52,7 +72,8 @@ pub trait AdEmitter {
     ///
     /// # Errors
     ///
-    /// Returns an error for a value this emitter does not own.
+    /// Returns [`ProgramBuildError::ForeignValue`] for a value this emitter
+    /// does not own.
     fn resolved_extents(
         &self,
         value: Self::Value,
