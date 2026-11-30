@@ -1,0 +1,64 @@
+host: AMD Ryzen AI 9 HX 470 w/ Radeon 890M, 24 logical CPUs; base origin/main 71fa8d5e + instrumentation.patch.txt
+command: env -u RUSTFLAGS -u CARGO_ENCODED_RUSTFLAGS cargo test -p tenferro-ad --release --lib lookup_cost -- --ignored --nocapture
+PROF lines: ns per node from Instant timers (each timer adds ~20-30 ns); 8T prints one line per thread
+note: "PROF ctl" is all zero (timers live on the worker threads); "PROF warm"/"PROF warm8" divide 5 warm-up reps (first use included) by 1 rep and are not per-node figures. Use the 1T, 8T, (a) lines.
+=== run 1
+(b-control) 8 threads, 8 separate runtimes: 8.457µs/node
+PROF ctl ns/node: variants_total=0 pre=0 plan=0 (fragment_for=0, table_lock_wait=0) prepared_for=0 run_prepared_on=0 exec_rest=0
+PROF warm ns/node: variants_total=43317 pre=1768 plan=4446 (fragment_for=2293, table_lock_wait=315) prepared_for=3997 run_prepared_on=25462 exec_rest=7643
+PROF warm8 ns/node: variants_total=45305 pre=1903 plan=3596 (fragment_for=1531, table_lock_wait=310) prepared_for=2820 run_prepared_on=29359 exec_rest=7626
+(a) one backward, 8-thread pool engine: 8.885µs/node; fragment_for threads=1 max concurrent backwards=1
+PROF (a) ns/node: variants_total=8685 pre=320 plan=664 (fragment_for=299, table_lock_wait=62) prepared_for=543 run_prepared_on=5662 exec_rest=1495
+PROF 1T ns/node: variants_total=8063 pre=319 plan=700 (fragment_for=323, table_lock_wait=62) prepared_for=519 run_prepared_on=5037 exec_rest=1487
+#2819 backward per node, 1 thread(s): 8.235µs; fragment_for threads=1 max concurrent backwards=1
+#2819 bare table mutex lock+unlock, 1 thread(s): 23ns per acquisition
+PROF 8T ns/node: variants_total=9684 pre=382 plan=1130 (fragment_for=685, table_lock_wait=251) prepared_for=838 run_prepared_on=5650 exec_rest=1683
+PROF 8T ns/node: variants_total=9702 pre=378 plan=1155 (fragment_for=712, table_lock_wait=279) prepared_for=870 run_prepared_on=5644 exec_rest=1653
+PROF 8T ns/node: variants_total=9775 pre=383 plan=1141 (fragment_for=693, table_lock_wait=262) prepared_for=879 run_prepared_on=5652 exec_rest=1718
+PROF 8T ns/node: variants_total=9862 pre=390 plan=1170 (fragment_for=709, table_lock_wait=277) prepared_for=878 run_prepared_on=5735 exec_rest=1687
+PROF 8T ns/node: variants_total=9954 pre=391 plan=1157 (fragment_for=693, table_lock_wait=271) prepared_for=909 run_prepared_on=5801 exec_rest=1694
+PROF 8T ns/node: variants_total=9972 pre=399 plan=1141 (fragment_for=676, table_lock_wait=250) prepared_for=878 run_prepared_on=5840 exec_rest=1713
+PROF 8T ns/node: variants_total=10411 pre=413 plan=1192 (fragment_for=704, table_lock_wait=259) prepared_for=935 run_prepared_on=6104 exec_rest=1766
+PROF 8T ns/node: variants_total=10483 pre=418 plan=1216 (fragment_for=717, table_lock_wait=281) prepared_for=898 run_prepared_on=6183 exec_rest=1767
+#2819 backward per node, 8 thread(s): 10.224µs; fragment_for threads=8 max concurrent backwards=8
+#2819 bare table mutex lock+unlock, 8 thread(s): 1.324µs per acquisition
+=== run 2
+(b-control) 8 threads, 8 separate runtimes: 8.354µs/node
+PROF ctl ns/node: variants_total=0 pre=0 plan=0 (fragment_for=0, table_lock_wait=0) prepared_for=0 run_prepared_on=0 exec_rest=0
+PROF warm ns/node: variants_total=43191 pre=1759 plan=4427 (fragment_for=2282, table_lock_wait=312) prepared_for=4011 run_prepared_on=25423 exec_rest=7569
+PROF warm8 ns/node: variants_total=45203 pre=1797 plan=3611 (fragment_for=1520, table_lock_wait=310) prepared_for=2794 run_prepared_on=29282 exec_rest=7717
+(a) one backward, 8-thread pool engine: 8.893µs/node; fragment_for threads=1 max concurrent backwards=1
+PROF (a) ns/node: variants_total=8684 pre=326 plan=668 (fragment_for=300, table_lock_wait=62) prepared_for=549 run_prepared_on=5646 exec_rest=1494
+PROF 1T ns/node: variants_total=8083 pre=320 plan=706 (fragment_for=324, table_lock_wait=62) prepared_for=525 run_prepared_on=5045 exec_rest=1486
+#2819 backward per node, 1 thread(s): 8.263µs; fragment_for threads=1 max concurrent backwards=1
+#2819 bare table mutex lock+unlock, 1 thread(s): 23ns per acquisition
+PROF 8T ns/node: variants_total=9623 pre=369 plan=1117 (fragment_for=674, table_lock_wait=254) prepared_for=821 run_prepared_on=5646 exec_rest=1668
+PROF 8T ns/node: variants_total=9740 pre=379 plan=1112 (fragment_for=660, table_lock_wait=241) prepared_for=860 run_prepared_on=5687 exec_rest=1699
+PROF 8T ns/node: variants_total=9730 pre=381 plan=1166 (fragment_for=718, table_lock_wait=281) prepared_for=859 run_prepared_on=5658 exec_rest=1664
+PROF 8T ns/node: variants_total=9754 pre=387 plan=1107 (fragment_for=653, table_lock_wait=231) prepared_for=874 run_prepared_on=5698 exec_rest=1687
+PROF 8T ns/node: variants_total=9795 pre=384 plan=1159 (fragment_for=708, table_lock_wait=277) prepared_for=847 run_prepared_on=5702 exec_rest=1702
+PROF 8T ns/node: variants_total=9817 pre=391 plan=1195 (fragment_for=740, table_lock_wait=292) prepared_for=823 run_prepared_on=5740 exec_rest=1665
+PROF 8T ns/node: variants_total=9884 pre=394 plan=1146 (fragment_for=686, table_lock_wait=247) prepared_for=906 run_prepared_on=5755 exec_rest=1680
+PROF 8T ns/node: variants_total=9940 pre=405 plan=1174 (fragment_for=700, table_lock_wait=264) prepared_for=860 run_prepared_on=5804 exec_rest=1695
+#2819 backward per node, 8 thread(s): 10.024µs; fragment_for threads=8 max concurrent backwards=8
+#2819 bare table mutex lock+unlock, 8 thread(s): 1.334µs per acquisition
+=== run 3
+(b-control) 8 threads, 8 separate runtimes: 8.351µs/node
+PROF ctl ns/node: variants_total=0 pre=0 plan=0 (fragment_for=0, table_lock_wait=0) prepared_for=0 run_prepared_on=0 exec_rest=0
+PROF warm ns/node: variants_total=43439 pre=1754 plan=4496 (fragment_for=2264, table_lock_wait=313) prepared_for=3933 run_prepared_on=25416 exec_rest=7839
+PROF warm8 ns/node: variants_total=45182 pre=1683 plan=3582 (fragment_for=1497, table_lock_wait=309) prepared_for=2680 run_prepared_on=29443 exec_rest=7792
+(a) one backward, 8-thread pool engine: 8.923µs/node; fragment_for threads=1 max concurrent backwards=1
+PROF (a) ns/node: variants_total=8724 pre=318 plan=658 (fragment_for=298, table_lock_wait=62) prepared_for=541 run_prepared_on=5721 exec_rest=1485
+PROF 1T ns/node: variants_total=8069 pre=313 plan=698 (fragment_for=321, table_lock_wait=62) prepared_for=515 run_prepared_on=5063 exec_rest=1478
+#2819 backward per node, 1 thread(s): 8.238µs; fragment_for threads=1 max concurrent backwards=1
+#2819 bare table mutex lock+unlock, 1 thread(s): 24ns per acquisition
+PROF 8T ns/node: variants_total=9731 pre=383 plan=1152 (fragment_for=700, table_lock_wait=282) prepared_for=872 run_prepared_on=5644 exec_rest=1677
+PROF 8T ns/node: variants_total=9661 pre=376 plan=1112 (fragment_for=667, table_lock_wait=251) prepared_for=864 run_prepared_on=5644 exec_rest=1664
+PROF 8T ns/node: variants_total=9760 pre=380 plan=1188 (fragment_for=741, table_lock_wait=307) prepared_for=873 run_prepared_on=5654 exec_rest=1664
+PROF 8T ns/node: variants_total=9840 pre=378 plan=1223 (fragment_for=770, table_lock_wait=328) prepared_for=854 run_prepared_on=5706 exec_rest=1677
+PROF 8T ns/node: variants_total=9863 pre=389 plan=1156 (fragment_for=703, table_lock_wait=287) prepared_for=929 run_prepared_on=5672 exec_rest=1717
+PROF 8T ns/node: variants_total=9990 pre=395 plan=1222 (fragment_for=759, table_lock_wait=315) prepared_for=891 run_prepared_on=5796 exec_rest=1683
+PROF 8T ns/node: variants_total=10092 pre=405 plan=1159 (fragment_for=689, table_lock_wait=264) prepared_for=849 run_prepared_on=5973 exec_rest=1703
+PROF 8T ns/node: variants_total=10347 pre=416 plan=1297 (fragment_for=813, table_lock_wait=334) prepared_for=872 run_prepared_on=5997 exec_rest=1763
+#2819 backward per node, 8 thread(s): 10.151µs; fragment_for threads=8 max concurrent backwards=8
+#2819 bare table mutex lock+unlock, 8 thread(s): 1.34µs per acquisition

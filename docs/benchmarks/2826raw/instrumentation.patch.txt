@@ -1,0 +1,234 @@
+diff --git a/crates/tenferro-ad/src/eager/tests/variants.rs b/crates/tenferro-ad/src/eager/tests/variants.rs
+index 11b37a4e..58b2f264 100644
+--- a/crates/tenferro-ad/src/eager/tests/variants.rs
++++ b/crates/tenferro-ad/src/eager/tests/variants.rs
+@@ -631,3 +631,131 @@ fn warm_backward_lookup_and_lock_counts_per_node() {
+     assert_eq!(table_locks, nodes, "one table-mutex acquisition per node");
+     assert_eq!(memo_locks, nodes, "one prepared-memo acquisition per node");
+ }
++/// Cost of the per-node consult (tenferro-rs#2819), reported not asserted:
++/// `cargo test -p tenferro-ad --release --lib lookup_cost -- --ignored --nocapture`.
++/// Times a warm backward over a 200-node `sin` chain (finite by construction:
++/// |sin| <= 1, gradient is a product of cosines) on 1 and 8 threads, and the
++/// bare table-mutex consult (lock + LRU get + Arc clone) on the same threads.
++#[test]
++#[ignore = "timing report"]
++fn lookup_cost_report() {
++    use std::time::Instant;
++    let ctx = EagerRuntime::new().unwrap();
++    let chain = 200_usize;
++    let build = |x: &EagerTensor| {
++        ctx.with_eager_session(&mut CpuEngine::serial(), |s| {
++            let mut y = s.sin(x)?;
++            for _ in 1..chain {
++                y = s.sin(&y)?;
++            }
++            s.reduce_sum(&y, None)
++        })
++        .unwrap()
++    };
++    let one = |reps: usize| {
++        let mut total = std::time::Duration::ZERO;
++        for _ in 0..reps {
++            let x = vec_f64(&ctx, &[0.3, 0.5, 0.7]);
++            let loss = build(&x);
++            let t = Instant::now();
++            ctx.with_eager_session(&mut CpuEngine::serial(), |s| s.backward(&loss))
++                .unwrap();
++            total += t.elapsed();
++            assert!(
++                grad_f64(&x).iter().all(|g| g.is_finite()),
++                "non-finite gradient"
++            );
++        }
++        total / reps as u32 / (chain as u32 + 1)
++    };
++    let report = |label: &str, reps: u128| {
++        let p = crate::eager::variants::PROF.with(|p| { let v = *p.borrow(); *p.borrow_mut() = [0;8]; v });
++        let d = reps * (chain as u128 + 1);
++        eprintln!("PROF {label} ns/node: variants_total={} pre={} plan={} (fragment_for={}, table_lock_wait={}) prepared_for={} run_prepared_on={} exec_rest={}",
++            p[0]/d, p[1]/d, p[2]/d, p[3]/d, p[6]/d, p[4]/d, p[5]/d, (p[0]-p[1]-p[2]-p[4]-p[5])/d);
++    };
++    // Control for (b): 8 threads, each with its own runtime (no shared table).
++    {
++        let per: Vec<std::time::Duration> = std::thread::scope(|scope| {
++            let hs: Vec<_> = (0..8).map(|_| scope.spawn(|| {
++                let c = EagerRuntime::new().unwrap();
++                let go = |reps: usize| {
++                    let mut total = std::time::Duration::ZERO;
++                    for _ in 0..reps {
++                        let x = vec_f64(&c, &[0.3, 0.5, 0.7]);
++                        let l = c.with_eager_session(&mut CpuEngine::serial(), |s| {
++                            let mut y = s.sin(&x)?;
++                            for _ in 1..chain { y = s.sin(&y)?; }
++                            s.reduce_sum(&y, None)
++                        }).unwrap();
++                        let t = Instant::now();
++                        c.with_eager_session(&mut CpuEngine::serial(), |s| s.backward(&l)).unwrap();
++                        total += t.elapsed();
++                    }
++                    total / reps as u32 / (chain as u32 + 1)
++                };
++                go(5);
++                go(200)
++            })).collect();
++            hs.into_iter().map(|h| h.join().unwrap()).collect()
++        });
++        eprintln!("(b-control) 8 threads, 8 separate runtimes: {:?}/node", per.iter().sum::<std::time::Duration>() / 8);
++        let _ = report("ctl", 1);
++    }
++    use crate::eager::variants::{FRAG_THREADS, MAX_INFLIGHT, reset_seen};
++    use std::sync::atomic::Ordering::Relaxed;
++    one(5); // warm
++    let _ = report("warm", 1);
++    // (a): one backward at a time, on an engine with an 8-thread pool.
++    {
++        let pool = tenferro_cpu::Pool::builder().threads(8).build().unwrap();
++        let mut eng = CpuEngine::new(pool);
++        let build8 = |x: &EagerTensor, eng: &mut CpuEngine| {
++            ctx.with_eager_session(eng, |s| {
++                let mut y = s.sin(x)?;
++                for _ in 1..chain { y = s.sin(&y)?; }
++                s.reduce_sum(&y, None)
++            }).unwrap()
++        };
++        for _ in 0..5 { let x = vec_f64(&ctx, &[0.3, 0.5, 0.7]); let l = build8(&x, &mut eng); ctx.with_eager_session(&mut eng, |s| s.backward(&l)).unwrap(); }
++        let _ = report("warm8", 1);
++        FRAG_THREADS.store(0, Relaxed); MAX_INFLIGHT.store(0, Relaxed); reset_seen();
++        let mut total = std::time::Duration::ZERO;
++        for _ in 0..200 {
++            let x = vec_f64(&ctx, &[0.3, 0.5, 0.7]);
++            let l = build8(&x, &mut eng);
++            let t = Instant::now();
++            ctx.with_eager_session(&mut eng, |s| s.backward(&l)).unwrap();
++            total += t.elapsed();
++        }
++        eprintln!("(a) one backward, 8-thread pool engine: {:?}/node; fragment_for threads={} max concurrent backwards={}",
++            total / 200 / (chain as u32 + 1), FRAG_THREADS.load(Relaxed), MAX_INFLIGHT.load(Relaxed));
++        report("(a)", 200);
++    }
++    for threads in [1_usize, 8] {
++        FRAG_THREADS.store(0, Relaxed); MAX_INFLIGHT.store(0, Relaxed); reset_seen();
++        let per_node: Vec<_> = std::thread::scope(|scope| {
++            let handles: Vec<_> = (0..threads).map(|_| scope.spawn(|| { let r = one(200); report(&format!("{threads}T"), 200); r })).collect();
++            handles.into_iter().map(|h| h.join().unwrap()).collect()
++        });
++        let mean = per_node.iter().sum::<std::time::Duration>() / threads as u32;
++        eprintln!("#2819 backward per node, {threads} thread(s): {mean:?}; fragment_for threads={} max concurrent backwards={}", FRAG_THREADS.load(Relaxed), MAX_INFLIGHT.load(Relaxed));
++        // Bare consult: lock + clone of one hot entry, 1M per thread.
++        let n = 1_000_000_u32;
++        let t = Instant::now();
++        std::thread::scope(|scope| {
++            for _ in 0..threads {
++                scope.spawn(|| {
++                    for _ in 0..n {
++                        let g = ctx.lock_variant_table().unwrap();
++                        std::hint::black_box(&g);
++                    }
++                });
++            }
++        });
++        eprintln!(
++            "#2819 bare table mutex lock+unlock, {threads} thread(s): {:?} per acquisition",
++            t.elapsed() / n
++        );
++    }
++}
+diff --git a/crates/tenferro-ad/src/eager/variants.rs b/crates/tenferro-ad/src/eager/variants.rs
+index 63b6a452..275bebc5 100644
+--- a/crates/tenferro-ad/src/eager/variants.rs
++++ b/crates/tenferro-ad/src/eager/variants.rs
+@@ -66,6 +66,13 @@ use super::semantic::{NodeOutputMeta, SemanticValue};
+ use super::{run_prepared_on, EagerRuntime, EagerTensor, Error, Result};
+ 
+ /// Maximum number of fragments one runtime keeps.
++thread_local! { pub(crate) static PROF: std::cell::RefCell<[u128;8]> = const { std::cell::RefCell::new([0;8]) }; }
++#[inline] pub(crate) fn prof(i: usize, t: std::time::Instant) { PROF.with(|p| p.borrow_mut()[i] += t.elapsed().as_nanos()); }
++pub(crate) static INFLIGHT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
++pub(crate) static MAX_INFLIGHT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
++pub(crate) static FRAG_THREADS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
++thread_local! { static SEEN: std::cell::Cell<bool> = const { std::cell::Cell::new(false) }; }
++pub(crate) fn reset_seen() { SEEN.with(|s| s.set(false)); }
+ pub(crate) const VARIANT_TABLE_LIMIT: usize = 4096;
+ /// Maximum number of shape-specialized `Prepared` handles one fragment keeps.
+ pub(crate) const PREPARED_PER_FRAGMENT: usize = 4;
+@@ -543,6 +550,23 @@ pub(crate) fn backward_by_variants(
+     wrts: &[&EagerTensor],
+     seed: &Tensor,
+ ) -> Result<VariantBackward> {
++    use std::sync::atomic::Ordering::Relaxed;
++    let now = INFLIGHT.fetch_add(1, Relaxed) + 1;
++    MAX_INFLIGHT.fetch_max(now, Relaxed);
++    let t_all = std::time::Instant::now();
++    let r = backward_by_variants_inner(ctx, engine, output, wrts, seed);
++    prof(0, t_all);
++    INFLIGHT.fetch_sub(1, Relaxed);
++    r
++}
++fn backward_by_variants_inner(
++    ctx: &Arc<EagerRuntime>,
++    engine: &mut dyn ExecutionEngine,
++    output: &EagerTensor,
++    wrts: &[&EagerTensor],
++    seed: &Tensor,
++) -> Result<VariantBackward> {
++    let t_pre = std::time::Instant::now();
+     let Some(root) = output.semantic.as_ref() else {
+         return Ok(VariantBackward::Unsupported);
+     };
+@@ -582,6 +606,8 @@ pub(crate) fn backward_by_variants(
+     let mut has_cotangent: HashSet<(usize, u8)> = HashSet::new();
+     has_cotangent.insert(root.identity());
+     let mut plan: Vec<PlannedNode<'_>> = Vec::new();
++    prof(1, t_pre);
++    let t_plan = std::time::Instant::now();
+     for &value in order.iter().rev() {
+         let Some(parts) = value.op_parts() else {
+             return Ok(VariantBackward::Unsupported);
+@@ -639,9 +665,11 @@ pub(crate) fn backward_by_variants(
+                 .map(|child| value_shape(child).map(Box::from).unwrap_or_default())
+                 .collect()
+         };
++        let t_f = std::time::Instant::now();
+         let Some(fragment) = fragment_for(ctx, key, outputs, &shapes)? else {
+             return Ok(VariantBackward::Unsupported);
+         };
++        prof(3, t_f);
+         // A cotangent flows to an input only if this fragment produces one for
+         // it (an integer-valued or non-differentiable input gets none).
+         for (index, child) in inputs.iter().enumerate() {
+@@ -671,6 +699,7 @@ pub(crate) fn backward_by_variants(
+         });
+     }
+ 
++    prof(2, t_plan);
+     // Execute.
+     let seed = {
+         let session: &mut dyn Engine = &mut *engine;
+@@ -788,8 +817,12 @@ pub(crate) fn backward_by_variants(
+             })
+             .collect::<Result<Vec<_>>>()?;
+ 
++        let t_p = std::time::Instant::now();
+         let prepared = prepared_for(ctx, &fragment.program, &fragment.prepared, &reads, &target)?;
++        prof(4, t_p);
++        let t_r = std::time::Instant::now();
+         let results = run_prepared_on(&ctx.runtime, engine, &prepared, &reads)?;
++        prof(5, t_r);
+         drop(reads);
+         drop(taken);
+         drop(dummies);
+@@ -869,7 +902,12 @@ fn lookup_or_derive(
+     shapes: &dyn Fn() -> Box<[Box<[usize]>]>,
+     derive: &dyn Fn(&VariantKey) -> std::result::Result<TableEntry, Derivation>,
+ ) -> Result<Option<TableEntry>> {
+-    let entry = ctx.lock_variant_table()?.get(&key);
++    if !SEEN.with(|s| s.replace(true)) { FRAG_THREADS.fetch_add(1, std::sync::atomic::Ordering::Relaxed); }
++    let t_w = std::time::Instant::now();
++    let mut guard = ctx.lock_variant_table()?;
++    prof(6, t_w);
++    let entry = guard.get(&key);
++    drop(guard);
+     match entry {
+         Some(TableEntry::Unsupported) => return Ok(None),
+         Some(TableEntry::NeedsShapes) => {
