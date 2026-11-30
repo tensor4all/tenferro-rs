@@ -2381,7 +2381,7 @@ dependencies = [
 [[package]]
 name = "tidu"
 version = "0.1.0"
-source = "git+https://github.com/tensor4all/tidu-rs.git?rev=e24461d722c2d3c7ba64f1c7c0dae5c3860a112f#e24461d722c2d3c7ba64f1c7c0dae5c3860a112f"
+source = "git+https://github.com/tensor4all/tidu-rs.git?rev=a4f394026daf96d83361731e6e59543d774760bd#a4f394026daf96d83361731e6e59543d774760bd"
 dependencies = [
  "computegraph 0.1.0 (git+https://github.com/tensor4all/computegraph-rs.git?rev=691def2d82fd4367b397d61209449f68e82050b7)",
 ]

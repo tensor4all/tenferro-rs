@@ -309,8 +309,8 @@ while the maintainer considers reactivating tidu-rs and adding the dependency.
    representation.
 
 **Status (2026-11-30).** Step 1 is merged (#2801). Step 2 is implemented in #2805 against `tidu::walk` from
-tensor4all/tidu-rs#54 (unmerged draft); #2805 does not merge before #54 lands and a release containing it is
-published. The ownership table above is what was built: tidu owns the walks, activity, absent-versus-zero and the
+tensor4all/tidu-rs#54 (merged to tidu-rs main as `a4f39402`, not yet published to crates.io); #2805 does not
+merge before a tidu release containing it is published. The ownership table above is what was built: tidu owns the walks, activity, absent-versus-zero and the
 moment of the cotangent merge; tenferro keeps the formulas, the builder and the `Add` callback. No tidu API beyond
 #54 was needed. Step 3 (#2797, #2786) is not started by this change.
 
