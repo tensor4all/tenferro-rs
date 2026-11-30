@@ -1,0 +1,40 @@
+# label=after threads=1 rep=2 taskset=2 host=minisforum 2026-11-30T08:05:23Z rev=fbf93c6c
+# case,threads,mode,warmup,samples,median_us,min_us,p90_us,cold_first_us
+tiny,1,jvp,200,2000,13.05,12.42,13.44,371.1
+tiny,1,fwd+jvp,200,2000,22.87,22.07,23.31,22.9
+# tiny variant_fragments entries=2 hits=8802 misses=2; prepared_derivatives misses=0; ad_transforms misses=0
+tiny,1,jvp_rec,200,2000,41.09,39.87,41.84,281.5
+tiny,1,fwd+jvp_rec,200,2000,51.61,50.17,52.42,51.9
+# tiny variant_fragments entries=0 hits=0 misses=0; prepared_derivatives misses=0; ad_transforms misses=1
+mlp,1,jvp,100,1000,531.95,525.05,544.85,1289.3
+mlp,1,fwd+jvp,100,1000,1030.66,1023.16,1043.31,1025.1
+# mlp variant_fragments entries=3 hits=8805 misses=3; prepared_derivatives misses=0; ad_transforms misses=0
+mlp,1,jvp_rec,100,1000,680.10,668.05,697.48,1730.0
+mlp,1,fwd+jvp_rec,100,1000,1177.91,1162.74,1193.85,1179.1
+# mlp variant_fragments entries=0 hits=0 misses=0; prepared_derivatives misses=0; ad_transforms misses=1
+chain,1,jvp,5,60,15555.72,15290.90,15834.67,30599.6
+chain,1,fwd+jvp,5,60,21759.53,21226.94,22017.54,21665.5
+# chain variant_fragments entries=5 hits=655 misses=5; prepared_derivatives misses=0; ad_transforms misses=0
+chain,1,jvp_rec,5,60,14478.49,14305.86,14586.73,24721.3
+chain,1,fwd+jvp_rec,5,60,20678.91,20216.51,20848.23,20617.0
+# chain variant_fragments entries=0 hits=0 misses=0; prepared_derivatives misses=0; ad_transforms misses=1
+# churn nonfinite_cases=0 nonfinite_values=0 (of 802 replayed call indices)
+churn,1,jvp,0,400,139.83,116.82,151.50,676.8
+churn,1,fwd+jvp,0,400,177.08,144.42,195.96,197.0
+# churn variant_fragments entries=5 hits=9619 misses=5; prepared_derivatives misses=0; ad_transforms misses=0
+# churn nonfinite_cases=0 nonfinite_values=0 (of 802 replayed call indices)
+churn,1,jvp_rec,0,400,1087.27,807.97,1192.92,1238.4
+churn,1,fwd+jvp_rec,0,400,1050.19,652.84,1280.69,1348.4
+# churn variant_fragments entries=0 hits=0 misses=0; prepared_derivatives misses=0; ad_transforms misses=802
+svd64,1,jvp,50,500,1284.08,1258.65,1298.64,4247.8
+svd64,1,fwd+jvp,50,500,2053.51,2020.03,2072.90,2048.9
+# svd64 variant_fragments entries=4 hits=6608 misses=4; prepared_derivatives misses=0; ad_transforms misses=0
+svd64,1,jvp_rec,50,500,1672.18,1631.10,1695.65,4079.0
+svd64,1,fwd+jvp_rec,50,500,2472.83,2428.33,2501.03,2462.8
+# svd64 variant_fragments entries=0 hits=0 misses=0; prepared_derivatives misses=0; ad_transforms misses=1
+svd512,1,jvp,3,15,223270.88,222488.65,228443.70,244047.1
+svd512,1,fwd+jvp,3,15,325102.36,324557.05,326017.83,325759.3
+# svd512 variant_fragments entries=4 hits=224 misses=4; prepared_derivatives misses=0; ad_transforms misses=0
+svd512,1,jvp_rec,3,15,223561.27,222669.12,224637.65,244367.6
+svd512,1,fwd+jvp_rec,3,15,326070.36,324710.12,327235.09,325583.1
+# svd512 variant_fragments entries=0 hits=0 misses=0; prepared_derivatives misses=0; ad_transforms misses=1

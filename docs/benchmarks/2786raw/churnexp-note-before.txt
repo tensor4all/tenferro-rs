@@ -1,0 +1,6 @@
+# churnexp nonfinite_cases=196 nonfinite_values=1739 (of 802 replayed call indices)
+churnexp,1,jvp,0,400,1073.57,816.67,1183.87,1234.6
+churnexp,1,fwd+jvp,0,400,1041.79,638.50,1264.99,1304.3
+churnexp,1,jvp_rec,0,400,1093.74,800.88,1211.50,1329.6
+churnexp,1,fwd+jvp_rec,0,400,1041.20,639.06,1260.78,1345.8
+# churnexp variant_fragments entries=0 hits=0 misses=0; prepared_derivatives misses=0; ad_transforms misses=1604

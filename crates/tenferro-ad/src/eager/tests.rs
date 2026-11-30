@@ -1,4 +1,5 @@
 mod availability;
+mod jvp_variants;
 mod leaf_session;
 pub(crate) mod lock_counters;
 mod multi_input;

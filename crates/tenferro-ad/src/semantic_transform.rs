@@ -154,6 +154,32 @@ pub fn semantic_jvp(
     active_inputs: &[bool],
     rules: &SemanticExtensionRuleSet,
 ) -> Result<SemanticAdProgram, SemanticAdTransformError> {
+    semantic_jvp_inner(input, active_inputs, rules, None)
+}
+
+/// Forward-mode derivative program that also returns the requested primal outputs.
+///
+/// `derivative_output_indices()` has one entry per source output for the
+/// tangents, followed by one entry per source output for the primal values
+/// (`None` where `primal_outputs` is false, so the program does not compute a
+/// primal nobody reads).
+/// The eager per-variant forward walk (tenferro-rs#2786) uses this to carry
+/// primal values from node to node without a stored residual.
+pub(crate) fn semantic_jvp_with_primal_outputs(
+    input: &FrozenProgram,
+    active_inputs: &[bool],
+    primal_outputs: &[bool],
+    rules: &SemanticExtensionRuleSet,
+) -> Result<SemanticAdProgram, SemanticAdTransformError> {
+    semantic_jvp_inner(input, active_inputs, rules, Some(primal_outputs))
+}
+
+fn semantic_jvp_inner(
+    input: &FrozenProgram,
+    active_inputs: &[bool],
+    rules: &SemanticExtensionRuleSet,
+    primal_mask: Option<&[bool]>,
+) -> Result<SemanticAdProgram, SemanticAdTransformError> {
     validate_activity(
         SemanticTransformRole::Jvp,
         "active_inputs",
@@ -220,10 +246,26 @@ pub fn semantic_jvp(
                 .collect::<Vec<_>>())
         },
     )?;
-    let outputs = tangent_outputs
+    let mut outputs: Vec<AdValue> = tangent_outputs
         .into_iter()
         .map(|value| value.map_or(AdValue::Absent, AdValue::Value))
         .collect();
+    if let Some(mask) = primal_mask {
+        outputs.extend(
+            input
+                .program
+                .outputs()
+                .iter()
+                .enumerate()
+                .map(|(index, source)| {
+                    if mask.get(index).copied().unwrap_or(false) {
+                        AdValue::Value(values[source])
+                    } else {
+                        AdValue::Absent
+                    }
+                }),
+        );
+    }
     finish_derivative(builder.into_inner(), derivative_input_indices, outputs)
 }
 
