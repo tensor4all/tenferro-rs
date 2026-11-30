@@ -8,9 +8,10 @@
 use tenferro_extension_macros::api_ops;
 
 use crate::{
-    CholeskyOptions, Eig, Eigh, EighOptions, EigvalshOptions, FullPivLu, HouseholderQr, Lu,
-    NormOptions, PinvOptions, Qr, QrOptions, RankRevealingQrOptions, RankRevealingQrResult,
-    Slogdet, Svd, SvdOptions, SvdvalsOptions, TriangularSolveOptions,
+    CholeskyOptions, Eig, Eigh, EighOptions, EigvalshOptions, FullPivLu, FullPivLuTruncated,
+    FullPivLuTruncation, HouseholderQr, Lu, NormOptions, PinvOptions, Qr, QrOptions,
+    RankRevealingQrOptions, RankRevealingQrResult, Slogdet, Svd, SvdOptions, SvdvalsOptions,
+    TriangularSolveOptions,
 };
 
 api_ops! {
@@ -587,6 +588,34 @@ let r = runtime.with_eager_session(&mut CpuEngine::serial(), |s| {
 let rt = r.value()?;
 assert_eq!(rt.shape(), &[2, 2]);
 # Ok::<(), tenferro_ad::Error>(())"#;
+    }
+    op full_piv_lu_truncated {
+        summary: "Rank-truncated complete-pivot LU `p a qᵀ ≈ l u`: the factorization stops at `max_rank` pivots or at the first pivot that fails the absolute/relative tolerance, and reports the accepted `rank`. With default options it is `full_piv_lu` plus `rank = min(m, n)`.";
+        operands: (a);
+        options: FullPivLuTruncation;
+        output: FullPivLuTruncated<V, R, I>;
+        dtypes: "`a`: f32, f64, Complex32 or Complex64. `p`, `l`, `u` and `q` have the dtype of `a`; `parity` (+1 or -1) is real for every input; `rank` is i64. `l` is `m x c` and `u` is `c x n` with the capacity `c = min(m, n, max_rank)`; columns of `l` and rows of `u` past an item's rank are zero.";
+        layers: [concrete];
+        into: [];
+        layout: "A rank-2 matrix with non-negative strides is read in place; a negative stride or a batched input (rank >= 3) is gathered once into a compact buffer of the same placement and dtype. Operands stay on their device; nothing is transferred.";
+        errors: [Validation, Unsupported];
+        omissions: ["traced and eager layers: not available (no derivative is defined for a data-dependent rank)", "CUDA: returns `Unsupported`, as `full_piv_lu` does", "lanes (`CpuEngine::with_lanes`): not available; returns `Unsupported`"];
+        example concrete: r#"use tenferro_cpu::CpuEngine;
+use tenferro_linalg::{FullPivLuTruncation, LinalgOps};
+use tenferro_tensor::{Tensor};
+
+let mut engine = CpuEngine::serial();
+// A rank-one 3 x 2 matrix: complete pivoting finds the single pivot and stops.
+let a = Tensor::from_vec_col_major(vec![3, 2], vec![1.0_f64, 2.0, 4.0, 2.0, 4.0, 8.0])?;
+let full = a.full_piv_lu_truncated(&mut engine)?;
+assert_eq!(full.rank.as_slice::<i64>()?, &[2]);
+let r = a.full_piv_lu_truncated_with(&FullPivLuTruncation::default().rel_tol(1.0e-10), &mut engine)?;
+assert_eq!(r.rank.as_slice::<i64>()?, &[1]);
+// The factors keep the capacity min(3, 2) = 2; the permutations stay full.
+assert_eq!(r.l.shape(), &[3, 2]);
+assert_eq!(r.u.shape(), &[2, 2]);
+assert_eq!(r.p.shape(), &[3, 3]);
+# Ok::<(), tenferro_tensor::Error>(())"#;
     }
     op full_piv_lu_solve {
         summary: "Solves `a x = b` through the complete-pivot LU of `a`; a rank-deficient system is rejected.";

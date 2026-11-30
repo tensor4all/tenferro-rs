@@ -972,6 +972,52 @@ pub trait LinalgBackend: Engine {
         ))
     }
 
+    /// Rank-truncated complete-pivoting LU from a tensor read target.
+    ///
+    /// Returns `[P, L, U, Q, parity, rank]`: the shapes of `L` and `U` follow the capacity
+    /// `min(m, n, max_rank)` (see [`crate::FullPivLuTruncated`]), `parity` is real and `rank` is an
+    /// `i64` tensor of the batch shape. With default options the first five outputs are bitwise those
+    /// of [`LinalgBackend::full_piv_lu_read`] (up to the parity dtype of complex borrowed input).
+    ///
+    /// # Examples
+    ///
+    /// ```rust
+    /// use tenferro_cpu::{with_cpu_engine, CpuEngine};
+    /// use tenferro_linalg::{FullPivLuTruncation, LinalgBackend};
+    /// use tenferro_tensor::{Tensor, TensorRead};
+    ///
+    /// // A rank-one 2 x 2 matrix stops after one pivot.
+    /// let input = Tensor::from_vec_col_major(vec![2, 2], vec![1.0_f64, 2.0, 2.0, 4.0])?;
+    /// let mut host = CpuEngine::serial();
+    /// let outputs = with_cpu_engine(&mut host, |backend| {
+    ///     backend.full_piv_lu_truncated_read(
+    ///         TensorRead::from_tensor(&input),
+    ///         FullPivLuTruncation::default().rel_tol(1.0e-10),
+    ///     )
+    /// })
+    /// .expect("CpuEngine must expose a CpuEngine")?;
+    /// assert_eq!(outputs.len(), 6);
+    /// assert_eq!(outputs[5].as_slice::<i64>()?, &[1]);
+    /// # Ok::<(), tenferro_tensor::Error>(())
+    /// ```
+    ///
+    /// # Errors
+    ///
+    /// The default implementation returns `Error::Unsupported` (the CUDA backend has no
+    /// complete-pivoting LU). The CPU backend returns an invalid-argument error for a negative or
+    /// non-finite tolerance and `Unsupported` for a non-floating dtype.
+    #[doc(hidden)]
+    fn full_piv_lu_truncated_read(
+        &mut self,
+        _input: TensorRead<'_>,
+        _truncation: crate::FullPivLuTruncation,
+    ) -> tenferro_tensor::Result<Vec<Tensor>> {
+        Err(tenferro_tensor::Error::unsupported(
+            "full_piv_lu_truncated",
+            "backend does not implement rank-truncated complete-pivoting LU",
+        ))
+    }
+
     /// Compute general eigendecomposition outputs from a tensor read target.
     ///
     /// Backends may canonicalize the input inside the same placement family, but

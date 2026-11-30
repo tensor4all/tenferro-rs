@@ -682,6 +682,22 @@ fn default_svd_read_returns_explicit_backend_boundary_error() {
     ));
 
     let err = backend
+        .full_piv_lu_truncated_read(
+            tenferro_tensor::TensorRead::from_tensor(&Tensor::from_typed::<f64>(
+                input.duplicate().unwrap(),
+            )),
+            tenferro_linalg::FullPivLuTruncation::default(),
+        )
+        .unwrap_err();
+    assert!(matches!(
+        err,
+        Error::Unsupported {
+            op: "full_piv_lu_truncated",
+            ref message,
+        } if message.contains("does not implement")
+    ));
+
+    let err = backend
         .svd_values(&Tensor::from_typed::<f64>(input.duplicate().unwrap()))
         .unwrap_err();
     assert!(matches!(

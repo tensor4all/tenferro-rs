@@ -26,8 +26,8 @@ use crate::flags::{Diag, KeepDims, MatOp, Side, Uplo};
 use crate::results::{Eig, Eigh, FullPivLu, Lu, Qr, Slogdet, Svd};
 use crate::tensor_ext::with_linalg_backend;
 use crate::{
-    lane, EighDriver, HouseholderQr, OwnedLinalg, RankRevealingQrOptions, RankRevealingQrResult,
-    ReadLinalg, SvdShape,
+    lane, EighDriver, FullPivLuTruncated, FullPivLuTruncation, HouseholderQr, OwnedLinalg,
+    RankRevealingQrOptions, RankRevealingQrResult, ReadLinalg, SvdShape,
 };
 
 type Res<T> = tenferro_tensor::Result<T>;
@@ -324,6 +324,35 @@ where
         u: val::<X>(r.u)?,
         q: val::<X>(r.q)?,
         parity,
+    })
+}
+
+fn full_piv_lu_truncated_body(
+    a: TensorRead<'_>,
+    o: &FullPivLuTruncation,
+    e: &mut dyn Engine,
+) -> Res<FullPivLuTruncated<Tensor>> {
+    // One borrowed route for owned and borrowed operands alike: an owned tensor is a compact read,
+    // and the route returns a real parity for every dtype.
+    ReadLinalg::full_piv_lu_truncated_read(a, *o, e)
+}
+
+pub(crate) fn full_piv_lu_truncated<X: AsView + ?Sized>(
+    a: &X,
+    o: &FullPivLuTruncation,
+    e: &mut dyn Engine,
+) -> Res<FullPivLuTruncated<Val<X>, Re<X>, Ix<X>>>
+where
+    X::Repr: LinalgRepr,
+{
+    let r = full_piv_lu_truncated_body(a.as_read(), o, e)?;
+    Ok(FullPivLuTruncated {
+        p: val::<X>(r.p)?,
+        l: val::<X>(r.l)?,
+        u: val::<X>(r.u)?,
+        q: val::<X>(r.q)?,
+        parity: re::<X>(r.parity)?,
+        rank: ix::<X>(r.rank)?,
     })
 }
 

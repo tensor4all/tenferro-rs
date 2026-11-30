@@ -7,6 +7,7 @@ struct TriangularSolveOptions {
     unit_diagonal: bool,
 }
 use crate::extension::apply_qr_gauge;
+use crate::full_piv_lu::validate_full_piv_lu_truncation;
 use crate::rank_revealing_qr::validate_rank_revealing_qr_options;
 use crate::validation::validate_square_matrix;
 
@@ -600,6 +601,32 @@ impl LinalgBackend for CpuEngine {
                 "full_piv_lu",
                 input,
                 |input, buffers, exec| full_piv_lu_entered(exec, buffers, input),
+            )
+        })
+    }
+
+    fn full_piv_lu_truncated_read(
+        &mut self,
+        input: TensorRead<'_>,
+        truncation: crate::FullPivLuTruncation,
+    ) -> tenferro_tensor::Result<Vec<Tensor>> {
+        validate_full_piv_lu_truncation("full_piv_lu_truncated", truncation)?;
+        let input = input.try_host("full_piv_lu_truncated")?;
+        ensure_supported_linalg_dtype("full_piv_lu_truncated", input.dtype())?;
+        self.with_linalg_pool(move |exec, buffers| {
+            // The same complete-pivoting kernel as `full_piv_lu` in both CPU builds (tlinalg, faer):
+            // LAPACK has no rank-revealing complete-pivot LU.
+            if faer_strided_host_ok(&input) {
+                return full_piv_lu_truncated_entered(exec, buffers, &input, truncation);
+            }
+            with_owned_layout(
+                exec,
+                buffers,
+                "full_piv_lu_truncated",
+                input,
+                |input, buffers, exec| {
+                    full_piv_lu_truncated_entered(exec, buffers, input, truncation)
+                },
             )
         })
     }
@@ -2241,6 +2268,106 @@ fn lu_faer_view_entered(
         }),
         unsupported => Err(unsupported_dtype("lu", unsupported.dtype())),
     }
+}
+
+/// Rank-truncated complete-pivoting LU on one host operand: `[P, L, U, Q, parity, rank]`.
+///
+/// `parity` is real for every dtype and `rank` is an `i64` tensor of the batch shape. The owned
+/// and the borrowed-view routes both end here, so they cannot disagree on the parity dtype (the
+/// `full_piv_lu` routes do, #2552 Q21).
+fn full_piv_lu_truncated_entered(
+    exec: &mut Exec<'_>,
+    buffers: &mut BufferPool,
+    input: &HostOperand<'_>,
+    truncation: crate::FullPivLuTruncation,
+) -> tenferro_tensor::Result<Vec<Tensor>> {
+    const OP: &str = "full_piv_lu_truncated";
+    let unsupported = || unsupported_dtype(OP, input.dtype());
+    let (mut outputs, rank) = match input.dtype() {
+        DType::F32 => {
+            let (outputs, rank) = linalg::faer_linalg::full_piv_lu_truncated(
+                exec,
+                buffers,
+                input.as_typed::<f32>().ok_or_else(unsupported)?,
+                truncation,
+            )?;
+            (
+                outputs
+                    .into_iter()
+                    .map(Tensor::from_typed::<f32>)
+                    .collect::<Vec<_>>(),
+                rank,
+            )
+        }
+        DType::F64 => {
+            let (outputs, rank) = linalg::faer_linalg::full_piv_lu_truncated(
+                exec,
+                buffers,
+                input.as_typed::<f64>().ok_or_else(unsupported)?,
+                truncation,
+            )?;
+            (
+                outputs
+                    .into_iter()
+                    .map(Tensor::from_typed::<f64>)
+                    .collect::<Vec<_>>(),
+                rank,
+            )
+        }
+        DType::C32 => {
+            let (outputs, rank) = linalg::faer_linalg::full_piv_lu_truncated(
+                exec,
+                buffers,
+                input.as_typed::<Complex32>().ok_or_else(unsupported)?,
+                truncation,
+            )?;
+            let mut outputs = outputs.into_iter();
+            let mut next = || {
+                outputs.next().ok_or_else(|| {
+                    Error::Internal("full_piv_lu_truncated produced too few outputs".into())
+                })
+            };
+            let (p, l, u, q, parity) = (next()?, next()?, next()?, next()?, next()?);
+            (
+                vec![
+                    Tensor::from_typed::<Complex32>(p),
+                    Tensor::from_typed::<Complex32>(l),
+                    Tensor::from_typed::<Complex32>(u),
+                    Tensor::from_typed::<Complex32>(q),
+                    Tensor::from_typed::<f32>(complex32_real_part_tensor(parity)?),
+                ],
+                rank,
+            )
+        }
+        DType::C64 => {
+            let (outputs, rank) = linalg::faer_linalg::full_piv_lu_truncated(
+                exec,
+                buffers,
+                input.as_typed::<Complex64>().ok_or_else(unsupported)?,
+                truncation,
+            )?;
+            let mut outputs = outputs.into_iter();
+            let mut next = || {
+                outputs.next().ok_or_else(|| {
+                    Error::Internal("full_piv_lu_truncated produced too few outputs".into())
+                })
+            };
+            let (p, l, u, q, parity) = (next()?, next()?, next()?, next()?, next()?);
+            (
+                vec![
+                    Tensor::from_typed::<Complex64>(p),
+                    Tensor::from_typed::<Complex64>(l),
+                    Tensor::from_typed::<Complex64>(u),
+                    Tensor::from_typed::<Complex64>(q),
+                    Tensor::from_typed::<f64>(complex64_real_part_tensor(parity)?),
+                ],
+                rank,
+            )
+        }
+        _ => return Err(unsupported()),
+    };
+    outputs.push(Tensor::from_typed::<i64>(rank));
+    Ok(outputs)
 }
 
 fn full_piv_lu_faer_view_entered(

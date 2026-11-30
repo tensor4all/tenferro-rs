@@ -410,6 +410,7 @@ fn options_exist_exactly_for_the_operations_that_declare_them() {
             "cholesky",
             "eigh",
             "eigvalsh",
+            "full_piv_lu_truncated",
             "norm",
             "pinv",
             "qr",
@@ -435,6 +436,10 @@ fn options_exist_exactly_for_the_operations_that_declare_them() {
         (
             "EigvalshOptions",
             format!("{:?}", crate::EigvalshOptions::default()),
+        ),
+        (
+            "FullPivLuTruncation",
+            format!("{:?}", crate::FullPivLuTruncation::default()),
         ),
         (
             "NormOptions",
