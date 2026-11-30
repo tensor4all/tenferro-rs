@@ -1,0 +1,110 @@
+//! #2797: first-use cost per variant of the eager backward.
+//! usage: d3_first_use <samples>
+//! For each node kind, a fresh `EagerRuntime` (empty variant table and prepared
+//! caches) runs one backward of a one-node graph (plus the final `reduce_sum`),
+//! then the same graph again. `first - second` is what the first use of the
+//! variants of that graph costs: derive + lower/optimize + prepare + first run.
+//! `reduce_sum` alone is reported so its share can be subtracted.
+use std::time::Instant;
+use tenferro_ad::{AdContext, EagerRuntime, EagerTensor, Tensor};
+use tenferro_cpu::CpuEngine;
+use tenferro_linalg::EagerLinalgOps;
+
+fn t(shape: &[usize]) -> Tensor {
+    let n: usize = shape.iter().product();
+    Tensor::from_vec_col_major(
+        shape.to_vec(),
+        (0..n)
+            .map(|i| ((i * 37 + 11) % 97) as f64 * 0.01 + 0.1)
+            .collect(),
+    )
+    .unwrap()
+}
+
+type Build =
+    fn(&mut tenferro_ad::EagerSession<'_>, &[EagerTensor]) -> tenferro_ad::Result<EagerTensor>;
+
+fn median(v: &mut Vec<f64>) -> f64 {
+    v.sort_by(|a, b| a.partial_cmp(b).unwrap());
+    v[v.len() / 2]
+}
+
+fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let samples: usize = std::env::args().nth(1).map_or(Ok(30), |s| s.parse())?;
+    let mut e = CpuEngine::serial();
+    let ad = AdContext::builder()
+        .with_semantic_extension_rules(tenferro_linalg::semantic_ad_rules()?)?
+        .build()?;
+    let cases: Vec<(&str, usize, Vec<Vec<usize>>, Build)> = vec![
+        ("reduce_sum[64]", 1, vec![vec![64]], |s, l| {
+            s.reduce_sum(&l[0], None)
+        }),
+        ("exp[64]", 2, vec![vec![64]], |s, l| {
+            let y = s.exp(&l[0])?;
+            s.reduce_sum(&y, None)
+        }),
+        ("tanh[64]", 2, vec![vec![64]], |s, l| {
+            let y = s.tanh(&l[0])?;
+            s.reduce_sum(&y, None)
+        }),
+        ("add[64]+[64]", 2, vec![vec![64], vec![64]], |s, l| {
+            let y = s.add(&l[0], &l[1])?;
+            s.reduce_sum(&y, None)
+        }),
+        ("mul[64]*[64]", 2, vec![vec![64], vec![64]], |s, l| {
+            let y = s.mul(&l[0], &l[1])?;
+            s.reduce_sum(&y, None)
+        }),
+        (
+            "matmul[64,64]",
+            2,
+            vec![vec![64, 64], vec![64, 64]],
+            |s, l| {
+                let y = s.matmul(&l[0], &l[1])?;
+                s.reduce_sum(&y, None)
+            },
+        ),
+        (
+            "svd[64,64] (3 sums, 2 adds)",
+            6,
+            vec![vec![64, 64]],
+            |s, l| {
+                let r = s.svd(&l[0])?;
+                let a = s.reduce_sum(&r.u, None)?;
+                let b = s.reduce_sum(&r.s, None)?;
+                let c = s.reduce_sum(&r.vh, None)?;
+                let ab = s.add(&a, &b)?;
+                s.add(&ab, &c)
+            },
+        ),
+    ];
+    // Engine and allocator warm-up that is not part of any variant.
+    {
+        let rt = EagerRuntime::with_ad_context(&ad)?;
+        let x = rt.variable_from(t(&[8]))?;
+        let loss = rt.with_eager_session(&mut e, |s| s.reduce_sum(&x, None))?;
+        rt.with_eager_session(&mut e, |s| s.backward(&loss))?;
+    }
+    println!("# case,variants_in_graph,first_us,second_us,first_minus_second_us");
+    for (name, variants, shapes, build) in cases {
+        let (mut first, mut second) = (Vec::new(), Vec::new());
+        for _ in 0..samples {
+            let rt = EagerRuntime::with_ad_context(&ad)?;
+            let mut run = |e: &mut CpuEngine| -> f64 {
+                let leaves: Vec<EagerTensor> = shapes
+                    .iter()
+                    .map(|s| rt.variable_from(t(s)).unwrap())
+                    .collect();
+                let loss = rt.with_eager_session(e, |s| build(s, &leaves)).unwrap();
+                let t0 = Instant::now();
+                rt.with_eager_session(e, |s| s.backward(&loss)).unwrap();
+                t0.elapsed().as_secs_f64() * 1e6
+            };
+            first.push(run(&mut e));
+            second.push(run(&mut e));
+        }
+        let (f, s) = (median(&mut first), median(&mut second));
+        println!("{name},{variants},{f:.1},{s:.1},{:.1}", f - s);
+    }
+    Ok(())
+}
