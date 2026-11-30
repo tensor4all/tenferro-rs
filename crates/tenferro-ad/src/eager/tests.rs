@@ -2,6 +2,7 @@ mod availability;
 mod leaf_session;
 mod multi_input;
 mod residuals;
+mod variants;
 
 use std::any::Any;
 use std::hash::Hasher;
@@ -1395,7 +1396,7 @@ fn a_panicking_extension_callback_restores_the_lent_cache_and_breaks_the_engine(
 }
 
 #[test]
-fn backward_replays_the_eager_record_once() {
+fn backward_replays_no_journal() {
     let ctx = EagerRuntime::new().unwrap();
     let x = ctx
         .variable_from(Tensor::from_vec_col_major(vec![2], vec![2.0_f64, 3.0]).unwrap())
@@ -1418,8 +1419,8 @@ fn backward_replays_the_eager_record_once() {
         .unwrap();
     assert_eq!(
         ctx.semantic_replay_count(),
-        1,
-        "one backward pass must replay the record once, not once per operation"
+        0,
+        "backward executes per-variant fragments and replays no journal (#2797)"
     );
     assert_eq!(
         x.grad().unwrap().unwrap().as_slice::<f64>().unwrap(),

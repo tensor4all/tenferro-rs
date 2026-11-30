@@ -2848,3 +2848,155 @@ fn tracked_batched_solve_backward_matches_finite_diff() {
         );
     }
 }
+
+/// tenferro-rs#2797: eager `backward` executes one derived fragment per node
+/// variant. For every extension family below its gradient must equal the
+/// whole-journal functional gradient (`grad`), which stays on the previous path.
+#[test]
+fn backward_per_variant_fragments_match_functional_gradients_for_linalg_families() {
+    let spd = |ctx: &Arc<EagerRuntime>| {
+        ctx.variable_from(
+            Tensor::from_vec_col_major(
+                vec![3, 3],
+                vec![4.0_f64, 1.0, 0.5, 1.0, 3.0, 0.2, 0.5, 0.2, 2.0],
+            )
+            .unwrap(),
+        )
+        .unwrap()
+    };
+    type Scalar = Box<
+        dyn Fn(
+            &mut tenferro_ad::EagerSession<'_>,
+            &EagerTensor,
+            &EagerTensor,
+        ) -> tenferro_ad::Result<EagerTensor>,
+    >;
+    let sum_all = |s: &mut tenferro_ad::EagerSession<'_>, t: &EagerTensor| {
+        let axes: Vec<isize> = (0..t.shape().len() as isize).collect();
+        s.reduce_sum(t, Some(&axes))
+    };
+    let families: Vec<(&str, Scalar)> = vec![
+        (
+            "svd",
+            Box::new(move |s, a, _| {
+                let Svd { u, s: sv, vh } = s.svd(a)?;
+                let u2 = s.mul(&u, &u)?;
+                let a1 = sum_all(s, &u2)?;
+                let a2 = sum_all(s, &sv)?;
+                let vh2 = s.mul(&vh, &vh)?;
+                let a3 = sum_all(s, &vh2)?;
+                let a12 = s.add(&a1, &a2)?;
+                s.add(&a12, &a3)
+            }),
+        ),
+        (
+            "qr",
+            Box::new(move |s, a, _| {
+                let Qr { q, r } = s.qr(a)?;
+                let r2 = s.mul(&r, &r)?;
+                let q2 = s.mul(&q, &q)?;
+                let a1 = sum_all(s, &r2)?;
+                let a2 = sum_all(s, &q2)?;
+                s.add(&a1, &a2)
+            }),
+        ),
+        (
+            "eigh",
+            Box::new(move |s, a, _| {
+                let Eigh { values: w, .. } = s.eigh(a)?;
+                let w2 = s.mul(&w, &w)?;
+                sum_all(s, &w2)
+            }),
+        ),
+        (
+            "solve",
+            Box::new(move |s, a, b| {
+                let x = s.solve(a, b)?;
+                let x2 = s.mul(&x, &x)?;
+                sum_all(s, &x2)
+            }),
+        ),
+        (
+            "det",
+            Box::new(move |s, a, _| {
+                let d = s.det(a)?;
+                s.mul(&d, &d)
+            }),
+        ),
+        (
+            "inv",
+            Box::new(move |s, a, _| {
+                let i = s.inv(a)?;
+                let i2 = s.mul(&i, &i)?;
+                sum_all(s, &i2)
+            }),
+        ),
+        (
+            "cholesky",
+            Box::new(move |s, a, _| {
+                let l = s.cholesky(a)?;
+                let l2 = s.mul(&l, &l)?;
+                sum_all(s, &l2)
+            }),
+        ),
+    ];
+    for (name, family) in &families {
+        let ctx = ad_test_ctx(); // fresh caches per family
+        let a = spd(&ctx);
+        let b = ctx
+            .variable_from(
+                Tensor::from_vec_col_major(vec![3, 2], vec![1.0_f64, 2.0, 3.0, 0.5, -1.0, 0.25])
+                    .unwrap(),
+            )
+            .unwrap();
+        let loss = ctx
+            .with_eager_session(&mut tenferro_cpu::CpuEngine::serial(), |s| {
+                family(s, &a, &b)
+            })
+            .unwrap();
+        ctx.with_eager_session(&mut tenferro_cpu::CpuEngine::serial(), |s| {
+            s.backward(&loss)
+        })
+        .unwrap();
+        let stats = ctx.cache_stats().unwrap();
+        assert!(
+            stats.variant_fragments.entries > 0,
+            "{name}: no variant fragment was derived"
+        );
+        assert_eq!(
+            stats.prepared_derivatives.entries, 0,
+            "{name}: backward fell back to the whole-journal path"
+        );
+        let (want_a, want_b) = ctx
+            .with_eager_session(&mut tenferro_cpu::CpuEngine::serial(), |s| {
+                let ga = s.grad(&loss, &a)?;
+                let gb = s.grad_optional(&loss, &b)?;
+                tenferro_ad::Result::Ok((ga, gb))
+            })
+            .unwrap();
+        let close = |got: &[f64], want: &[f64]| {
+            assert_eq!(got.len(), want.len(), "{name}");
+            for (g, w) in got.iter().zip(want) {
+                assert!(
+                    (g - w).abs() <= 1e-9 * (1.0 + w.abs()),
+                    "{name}: {g} vs {w}"
+                );
+            }
+        };
+        let mut e = tenferro_cpu::CpuEngine::serial();
+        let got = a.grad().unwrap().unwrap().to_tensor(&mut e).unwrap();
+        let want = want_a.value().unwrap();
+        close(
+            got.as_slice::<f64>().unwrap(),
+            want.as_slice::<f64>().unwrap(),
+        );
+        if let Some(want_b) = want_b {
+            let got = b.grad().unwrap().unwrap().to_tensor(&mut e).unwrap();
+            let want = want_b.value().unwrap();
+            close(
+                got.as_slice::<f64>().unwrap(),
+                want.as_slice::<f64>().unwrap(),
+            );
+        }
+    }
+}
