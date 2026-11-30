@@ -1,6 +1,14 @@
 # Audited CUDA-feature inventory: lane	binary-id	test-name
 # Audit additions and helper chains; never classify by test-name substrings.
 # The cuda-next path's suites (#2208): every case opens a device except the shape arithmetic.
+host	tenferro-ad	ad_emitter::tests::add_vjp_emits_nothing_it_forwards_the_cotangent
+host	tenferro-ad	ad_emitter::tests::div_vjp_emits_the_quotient_rule_in_order
+host	tenferro-ad	ad_emitter::tests::mul_linearize_is_the_product_rule
+host	tenferro-ad	ad_emitter::tests::mul_vjp_conjugates_both_coefficients_for_complex
+host	tenferro-ad	ad_emitter::tests::mul_vjp_emits_one_product_per_input_and_no_conj_for_reals
+host	tenferro-ad	ad_emitter::tests::mul_vjp_returns_absent_for_the_inactive_input
+host	tenferro-ad	ad_emitter::tests::recorder_and_concrete_builder_agree_on_the_emitted_operation_count
+host	tenferro-ad	ad_emitter::tests::sub_vjp_negates_only_the_rhs_cotangent
 host	tenferro-ad	api::tests::api_docs_are_current
 host	tenferro-ad	api::tests::eager_ad_rows_declare_their_session_signature
 host	tenferro-ad	api::tests::exception_table_lists_exact_signatures
