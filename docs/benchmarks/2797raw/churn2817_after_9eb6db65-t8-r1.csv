@@ -1,0 +1,10 @@
+# label=after_9eb6db65 threads=8 rep=1 taskset=0-7 host=minisforum 2026-11-30T05:43:38Z cases=churn(sin/tanh),churnexp(exp/tanh)
+# case,threads,mode,warmup,samples,median_us,min_us,p90_us,cold_first_us
+# churn nonfinite_cases=0 nonfinite_values=0 (of 802 replayed call indices)
+churn,8,backward,0,400,150.16,123.70,162.75,458.9
+churn,8,fwd+bwd,0,400,190.65,157.21,212.19,216.1
+# churn prepared_derivatives entries=0 hits=0 misses=0; ad_transforms entries=0 hits=0 misses=0
+# churnexp nonfinite_cases=196 nonfinite_values=2327 (of 802 replayed call indices)
+churnexp,8,backward,0,400,145.01,120.03,158.72,448.7
+churnexp,8,fwd+bwd,0,400,183.49,147.39,208.20,212.3
+# churnexp prepared_derivatives entries=0 hits=0 misses=0; ad_transforms entries=0 hits=0 misses=0

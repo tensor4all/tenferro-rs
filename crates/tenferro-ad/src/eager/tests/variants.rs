@@ -511,3 +511,72 @@ fn concatenate_with_a_promoted_operand_matches_the_functional_gradient() {
     );
     assert_eq!(gb.as_slice::<f64>().unwrap(), &[3.0, 4.0]);
 }
+
+/// The harness's churn structure for call index `i`: 11 ops on a `[2, 2]` f32
+/// leaf, bit `b` of `i` choosing `unary` (set) or `tanh` (clear). Returns the
+/// number of non-finite forward values (every intermediate and the loss) plus
+/// non-finite cotangent entries (tenferro-rs#2817).
+fn churn_nonfinite_count(
+    i: usize,
+    unary: impl Fn(&mut crate::EagerSession<'_>, &EagerTensor) -> crate::Result<EagerTensor>,
+) -> usize {
+    let ctx = EagerRuntime::new().unwrap();
+    let mut engine = CpuEngine::serial();
+    let x = Tensor::from_vec_col_major(vec![2, 2], (0..4).map(|k| (k % 7) as f32 * 0.01).collect())
+        .unwrap();
+    let leaf = ctx.variable_from(x).unwrap();
+    let mut bad = 0usize;
+    let loss = ctx
+        .with_eager_session(&mut engine, |s| {
+            let mut v = leaf.clone();
+            for b in 0..11 {
+                v = if (i >> b) & 1 == 1 {
+                    unary(s, &v)?
+                } else {
+                    s.tanh(&v)?
+                };
+                bad += v
+                    .value()?
+                    .as_slice::<f32>()?
+                    .iter()
+                    .filter(|x| !x.is_finite())
+                    .count();
+            }
+            s.reduce_sum(&v, None)
+        })
+        .unwrap();
+    ctx.with_eager_session(&mut engine, |s| s.backward(&loss))
+        .unwrap();
+    let grad = leaf.grad().unwrap().unwrap();
+    bad + grad
+        .as_slice::<f32>()
+        .unwrap()
+        .iter()
+        .filter(|x| !x.is_finite())
+        .count()
+}
+
+/// Permanent guard for the churn benchmark case: every one of the 2^11
+/// structures (a superset of the call indices the harness uses) has finite
+/// forward values and a finite gradient. A later op change that lets `Inf`
+/// back in fails here, and the harness asserts the same on the indices it times.
+#[test]
+fn churn_case_is_finite_for_every_structure() {
+    for i in 0..(1usize << 11) {
+        let bad = churn_nonfinite_count(i, |s, v| s.sin(v));
+        assert_eq!(bad, 0, "churn structure {i} has {bad} non-finite value(s)");
+    }
+}
+
+/// The check has teeth: the retired exp/tanh churn op set trips it (44 of the
+/// 400 timed cases had a non-finite gradient in #2816).
+#[test]
+fn churn_finiteness_check_detects_the_retired_exp_tanh_case() {
+    let flagged = (1..=400usize)
+        .filter(|&i| churn_nonfinite_count(i, |s, v| s.exp(v)) > 0)
+        .count();
+    assert!(
+        flagged > 0,
+        "exp/tanh churn should contain non-finite cases"
+    );
+}
