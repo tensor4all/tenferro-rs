@@ -120,6 +120,9 @@ pub(crate) struct VariantTable {
     entries: LruCache<VariantKey, TableEntry>,
     limit: usize,
     stats: CacheStats,
+    /// Variant-table consults since creation (#2819): one per `get`, counted
+    /// at the lookup itself. Not reset by `clear`.
+    lookups: u64,
 }
 
 impl Default for VariantTable {
@@ -128,6 +131,7 @@ impl Default for VariantTable {
             entries: LruCache::unbounded(),
             limit: VARIANT_TABLE_LIMIT,
             stats: CacheStats::empty(),
+            lookups: 0,
         }
     }
 }
@@ -137,6 +141,7 @@ impl std::fmt::Debug for VariantTable {
         f.debug_struct("VariantTable")
             .field("entries", &self.entries.len())
             .field("stats", &self.stats)
+            .field("lookups", &self.lookups)
             .finish()
     }
 }
@@ -182,7 +187,14 @@ impl VariantTable {
             .unwrap_or(0)
     }
 
+    /// Variant-table consults so far (#2819).
+    #[cfg(test)]
+    pub(crate) fn lookups(&self) -> u64 {
+        self.lookups
+    }
+
     fn get(&mut self, key: &VariantKey) -> Option<TableEntry> {
+        self.lookups = self.lookups.saturating_add(1);
         match self.entries.get(key) {
             Some(entry) => {
                 self.stats.hits = self.stats.hits.saturating_add(1);
@@ -793,6 +805,8 @@ fn prepared_for(
     let poisoned =
         || Error::runtime_state("variant_fragment", ErrorPhase::Execution, "lock poisoned");
     {
+        #[cfg(test)]
+        super::tests::lock_counters::bump(&super::tests::lock_counters::PREPARED_MEMO);
         let memo = fragment.prepared.lock().map_err(|_| poisoned())?;
         if let Some((_, prepared)) = memo.iter().find(|(sig, _)| sig.matches_reads(reads)) {
             return Ok(Arc::clone(prepared));

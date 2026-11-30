@@ -1,5 +1,6 @@
 mod availability;
 mod leaf_session;
+pub(crate) mod lock_counters;
 mod multi_input;
 mod residuals;
 mod variants;

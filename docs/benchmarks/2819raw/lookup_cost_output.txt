@@ -1,0 +1,5 @@
+host AMD EPYC 7713P 64-Core Processor, release, `cargo test -p tenferro-ad --release --lib lookup_cost -- --ignored --nocapture` at 08398ff4 + instrumentation
+#2819 backward per node, 1 thread(s): 5.345µs
+#2819 bare table mutex lock+unlock, 1 thread(s): 5ns per acquisition
+#2819 backward per node, 8 thread(s): 8.668µs
+#2819 bare table mutex lock+unlock, 8 thread(s): 365ns per acquisition

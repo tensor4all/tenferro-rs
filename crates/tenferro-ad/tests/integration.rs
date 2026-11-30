@@ -69,6 +69,8 @@ mod gpu_f32_fusion;
 mod gpu_nn_composites;
 #[path = "integration/gpu_strided_reads_in_place.rs"]
 mod gpu_strided_reads_in_place;
+#[path = "integration/gpu_variant_fragments.rs"]
+mod gpu_variant_fragments;
 #[path = "integration/graph_compile.rs"]
 mod graph_compile;
 #[path = "integration/hvp.rs"]
