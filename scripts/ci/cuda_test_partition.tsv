@@ -1722,6 +1722,7 @@ host	tenferro-linalg::integration	full_piv_lu::full_piv_lu_factors_a_tall_matrix
 host	tenferro-linalg::integration	full_piv_lu::full_piv_lu_factors_a_wide_matrix
 host	tenferro-linalg::integration	full_piv_lu::full_piv_lu_factors_rectangular_f32_and_complex_matrices
 host	tenferro-linalg::integration	full_piv_lu::full_piv_lu_reveals_the_rank_of_rank_deficient_rectangular_matrices
+host	tenferro-linalg::integration	full_piv_lu_truncated::cost
 host	tenferro-linalg::integration	full_piv_lu_truncated::abs_tol_stops_at_the_first_small_pivot
 host	tenferro-linalg::integration	full_piv_lu_truncated::batch_items_stop_at_their_own_rank
 host	tenferro-linalg::integration	full_piv_lu_truncated::complex_and_empty_inputs
