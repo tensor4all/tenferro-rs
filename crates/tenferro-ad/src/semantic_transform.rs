@@ -18,6 +18,7 @@ use tenferro_runtime::program::{
 };
 use tenferro_runtime::{CompareDir, DType, DotGeneralConfig};
 
+use crate::ad_emitter::AdEmitter;
 use crate::semantic_extension::{AdValue, SemanticAdError, SemanticExtensionRuleSet};
 use core_dynamic::{dynamic_shape_vjp, linearize_dynamic_shape};
 use core_indexing::{indexing_vjp, linearize_indexing};
@@ -98,6 +99,9 @@ pub struct SemanticAdProgram {
     derivative_input_indices: Box<[Option<usize>]>,
     derivative_output_indices: Box<[Option<usize>]>,
 }
+
+/// A pair of optional AD values, e.g. the two halves of a split cotangent.
+type AdPair<V> = (AdValue<V>, AdValue<V>);
 
 struct ValueShapePlan {
     shape: Vec<DimExpr>,
@@ -232,7 +236,7 @@ fn semantic_jvp_inner(
                     op,
                     &mapped_values(operation.inputs(), &values),
                     &tangent_inputs,
-                    &mut builder,
+                    &mut *builder,
                 )?,
                 _ => {
                     return Err(SemanticAdTransformError::UnsupportedOperationVariant {
@@ -404,7 +408,7 @@ pub(crate) fn semantic_vjp_with_saved_outputs(
                     &mapped_values(operation.outputs(), &values),
                     &cotangent_outputs,
                     active_operation_inputs,
-                    &mut builder,
+                    &mut *builder,
                 )?,
                 _ => {
                     return Err(SemanticAdTransformError::UnsupportedOperationVariant {
@@ -419,7 +423,7 @@ pub(crate) fn semantic_vjp_with_saved_outputs(
                     .collect::<Vec<_>>(),
             )
         },
-        |existing, new| add_cotangents(&mut builder.borrow_mut(), existing, new),
+        |existing, new| add_cotangents(&mut *builder.borrow_mut(), existing, new),
     )?;
     let builder = builder.into_inner();
     let outputs = walk
@@ -469,20 +473,20 @@ fn mapped_values(
 }
 
 /// Merge two cotangent contributions with a semantic `Add`; tidu decides when.
-fn add_cotangents(
-    builder: &mut SemanticProgramBuilder,
-    existing: ProgramValue,
-    new: ProgramValue,
-) -> Result<ProgramValue, SemanticAdTransformError> {
+fn add_cotangents<E: AdEmitter>(
+    builder: &mut E,
+    existing: E::Value,
+    new: E::Value,
+) -> Result<E::Value, SemanticAdTransformError> {
     Ok(builder.add_op(CoreSemanticOp::Add, &[existing, new])?[0])
 }
 
-fn linearize_core(
+pub(crate) fn linearize_core<E: AdEmitter>(
     op: &CoreSemanticOp,
-    primal_inputs: &[ProgramValue],
-    tangent_inputs: &[AdValue],
-    builder: &mut SemanticProgramBuilder,
-) -> Result<Box<[AdValue]>, SemanticAdTransformError> {
+    primal_inputs: &[E::Value],
+    tangent_inputs: &[AdValue<E::Value>],
+    builder: &mut E,
+) -> Result<Box<[AdValue<E::Value>]>, SemanticAdTransformError> {
     let output = match op {
         CoreSemanticOp::Add => add_ad_values(builder, tangent_inputs[0], tangent_inputs[1])?,
         CoreSemanticOp::Sub => sub_ad_values(builder, tangent_inputs[0], tangent_inputs[1])?,
@@ -624,14 +628,14 @@ pub(crate) fn eager_core_residual_spec(
     tenferro_ops::ad::primitive_residual_spec(op).unwrap_or_default()
 }
 
-fn vjp_core(
+pub(crate) fn vjp_core<E: AdEmitter>(
     op: &CoreSemanticOp,
-    primal_inputs: &[ProgramValue],
-    primal_outputs: &[ProgramValue],
-    cotangent_outputs: &[AdValue],
+    primal_inputs: &[E::Value],
+    primal_outputs: &[E::Value],
+    cotangent_outputs: &[AdValue<E::Value>],
     active_inputs: &[bool],
-    builder: &mut SemanticProgramBuilder,
-) -> Result<Box<[AdValue]>, SemanticAdTransformError> {
+    builder: &mut E,
+) -> Result<Box<[AdValue<E::Value>]>, SemanticAdTransformError> {
     let cotangent = cotangent_outputs[0];
     let inputs = match op {
         CoreSemanticOp::Add => vec![
@@ -962,12 +966,12 @@ fn vjp_core(
     Ok(inputs.into_boxed_slice())
 }
 
-fn linearize_unary_core(
-    builder: &mut SemanticProgramBuilder,
+fn linearize_unary_core<E: AdEmitter>(
+    builder: &mut E,
     op: CoreSemanticOp,
-    primal_inputs: &[ProgramValue],
-    tangent: AdValue,
-) -> Result<AdValue, ProgramBuildError> {
+    primal_inputs: &[E::Value],
+    tangent: AdValue<E::Value>,
+) -> Result<AdValue<E::Value>, ProgramBuildError> {
     let AdValue::Value(tangent) = tangent else {
         return Ok(AdValue::Absent);
     };
@@ -977,12 +981,12 @@ fn linearize_unary_core(
     Ok(AdValue::Value(builder.add_op(op, &inputs)?[0]))
 }
 
-fn linearize_dot_general(
-    builder: &mut SemanticProgramBuilder,
-    primal_inputs: &[ProgramValue],
-    tangent_inputs: &[AdValue],
+fn linearize_dot_general<E: AdEmitter>(
+    builder: &mut E,
+    primal_inputs: &[E::Value],
+    tangent_inputs: &[AdValue<E::Value>],
     config: &DotGeneralConfig,
-) -> Result<AdValue, SemanticAdTransformError> {
+) -> Result<AdValue<E::Value>, SemanticAdTransformError> {
     validate_dot_general_metadata(builder, primal_inputs, config, SemanticTransformRole::Jvp)?;
     let mut terms = Vec::with_capacity(2);
     if let AdValue::Value(tangent) = tangent_inputs[0] {
@@ -1015,13 +1019,13 @@ fn linearize_dot_general(
     Ok(AdValue::Value(result))
 }
 
-fn dot_general_vjp(
-    builder: &mut SemanticProgramBuilder,
-    primal_inputs: &[ProgramValue],
-    cotangent: AdValue,
+fn dot_general_vjp<E: AdEmitter>(
+    builder: &mut E,
+    primal_inputs: &[E::Value],
+    cotangent: AdValue<E::Value>,
     active_inputs: &[bool],
     config: &DotGeneralConfig,
-) -> Result<Vec<AdValue>, SemanticAdTransformError> {
+) -> Result<Vec<AdValue<E::Value>>, SemanticAdTransformError> {
     let (lhs_rank, rhs_rank) =
         validate_dot_general_metadata(builder, primal_inputs, config, SemanticTransformRole::Vjp)?;
     let lhs_free = dot_general_free_dims(
@@ -1070,9 +1074,9 @@ fn dot_general_vjp(
     Ok(result)
 }
 
-fn validate_dot_general_metadata(
-    builder: &SemanticProgramBuilder,
-    primal_inputs: &[ProgramValue],
+fn validate_dot_general_metadata<E: AdEmitter>(
+    builder: &E,
+    primal_inputs: &[E::Value],
     config: &DotGeneralConfig,
     role: SemanticTransformRole,
 ) -> Result<(usize, usize), SemanticAdTransformError> {
@@ -1206,11 +1210,11 @@ fn permutation_to_original_order(
     Ok(permutation)
 }
 
-fn transpose_if_needed(
-    builder: &mut SemanticProgramBuilder,
-    value: ProgramValue,
+fn transpose_if_needed<E: AdEmitter>(
+    builder: &mut E,
+    value: E::Value,
     permutation: &[usize],
-) -> Result<ProgramValue, ProgramBuildError> {
+) -> Result<E::Value, ProgramBuildError> {
     if permutation
         .iter()
         .enumerate()
@@ -1234,13 +1238,13 @@ fn dot_general_transpose_metadata_error(message: String) -> SemanticAdTransformE
     }
 }
 
-fn primary_cotangent(
-    builder: &mut SemanticProgramBuilder,
-    cotangent: AdValue,
+fn primary_cotangent<E: AdEmitter>(
+    builder: &mut E,
+    cotangent: AdValue<E::Value>,
     active_inputs: &[bool],
-    primal_inputs: &[ProgramValue],
+    primal_inputs: &[E::Value],
     normalize: bool,
-) -> Result<Vec<AdValue>, SemanticAdTransformError> {
+) -> Result<Vec<AdValue<E::Value>>, SemanticAdTransformError> {
     let mut result = vec![AdValue::Absent; primal_inputs.len()];
     if active_inputs.first().copied().unwrap_or(false) {
         result[0] = if normalize {
@@ -1260,11 +1264,11 @@ fn inverse_permutation(perm: &[usize]) -> Vec<usize> {
     inverse
 }
 
-fn reshape_ad_value_to_input(
-    builder: &mut SemanticProgramBuilder,
-    value: AdValue,
-    primal_input: ProgramValue,
-) -> Result<AdValue, SemanticAdTransformError> {
+fn reshape_ad_value_to_input<E: AdEmitter>(
+    builder: &mut E,
+    value: AdValue<E::Value>,
+    primal_input: E::Value,
+) -> Result<AdValue<E::Value>, SemanticAdTransformError> {
     let shape = value_shape_plan(
         builder,
         primal_input,
@@ -1281,25 +1285,23 @@ fn reshape_ad_value_to_input(
 /// needs the length itself. A program imported for the transform keeps its symbolic
 /// extents, so the answer comes from the binding when the declaration is symbolic;
 /// the emitted payload still uses the symbolic expression.
-fn axis_is_known_singleton(
-    builder: &SemanticProgramBuilder,
-    value: ProgramValue,
-    axis: usize,
-) -> bool {
-    builder.resolved_extent(value, axis).is_ok_and(|extent| {
+fn axis_is_known_singleton<E: AdEmitter>(builder: &E, value: E::Value, axis: usize) -> bool {
+    builder.resolved_extents(value).is_ok_and(|extents| {
         matches!(
-            extent,
-            ShapeExtent::Exact(DimExpr::Const(1)) | ShapeExtent::UpperBound(DimExpr::Const(1))
+            extents.get(axis),
+            Some(
+                ShapeExtent::Exact(DimExpr::Const(1)) | ShapeExtent::UpperBound(DimExpr::Const(1))
+            )
         )
     })
 }
 
-fn transpose_broadcast(
-    builder: &mut SemanticProgramBuilder,
-    value: AdValue,
-    primal_input: ProgramValue,
+fn transpose_broadcast<E: AdEmitter>(
+    builder: &mut E,
+    value: AdValue<E::Value>,
+    primal_input: E::Value,
     dims: &[usize],
-) -> Result<AdValue, SemanticAdTransformError> {
+) -> Result<AdValue<E::Value>, SemanticAdTransformError> {
     let AdValue::Value(mut value) = value else {
         return Ok(AdValue::Absent);
     };
@@ -1395,9 +1397,9 @@ fn transpose_broadcast(
     Ok(AdValue::Value(value))
 }
 
-fn exact_value_shape(
-    builder: &SemanticProgramBuilder,
-    value: ProgramValue,
+fn exact_value_shape<E: AdEmitter>(
+    builder: &E,
+    value: E::Value,
     role: SemanticTransformRole,
     field: &'static str,
 ) -> Result<Vec<tenferro_ops::dim_expr::DimExpr>, SemanticAdTransformError> {
@@ -1420,11 +1422,11 @@ fn abs_output_dtype(dtype: DType) -> DType {
     }
 }
 
-fn add_ad_values(
-    builder: &mut SemanticProgramBuilder,
-    lhs: AdValue,
-    rhs: AdValue,
-) -> Result<AdValue, ProgramBuildError> {
+fn add_ad_values<E: AdEmitter>(
+    builder: &mut E,
+    lhs: AdValue<E::Value>,
+    rhs: AdValue<E::Value>,
+) -> Result<AdValue<E::Value>, ProgramBuildError> {
     match (lhs, rhs) {
         (AdValue::Absent, value) | (value, AdValue::Absent) => Ok(value),
         (AdValue::Value(lhs), AdValue::Value(rhs)) => Ok(AdValue::Value(
@@ -1433,11 +1435,11 @@ fn add_ad_values(
     }
 }
 
-fn sub_ad_values(
-    builder: &mut SemanticProgramBuilder,
-    lhs: AdValue,
-    rhs: AdValue,
-) -> Result<AdValue, ProgramBuildError> {
+fn sub_ad_values<E: AdEmitter>(
+    builder: &mut E,
+    lhs: AdValue<E::Value>,
+    rhs: AdValue<E::Value>,
+) -> Result<AdValue<E::Value>, ProgramBuildError> {
     match (lhs, rhs) {
         (AdValue::Absent, AdValue::Absent) => Ok(AdValue::Absent),
         (value, AdValue::Absent) => Ok(value),
@@ -1450,22 +1452,22 @@ fn sub_ad_values(
     }
 }
 
-fn unary_ad_value(
-    builder: &mut SemanticProgramBuilder,
+fn unary_ad_value<E: AdEmitter>(
+    builder: &mut E,
     op: CoreSemanticOp,
-    value: AdValue,
-) -> Result<AdValue, ProgramBuildError> {
+    value: AdValue<E::Value>,
+) -> Result<AdValue<E::Value>, ProgramBuildError> {
     match value {
         AdValue::Absent => Ok(AdValue::Absent),
         AdValue::Value(value) => Ok(AdValue::Value(builder.add_op(op, &[value])?[0])),
     }
 }
 
-fn multiply_ad_value(
-    builder: &mut SemanticProgramBuilder,
-    value: AdValue,
-    coefficient: ProgramValue,
-) -> Result<AdValue, ProgramBuildError> {
+fn multiply_ad_value<E: AdEmitter>(
+    builder: &mut E,
+    value: AdValue<E::Value>,
+    coefficient: E::Value,
+) -> Result<AdValue<E::Value>, ProgramBuildError> {
     match value {
         AdValue::Absent => Ok(AdValue::Absent),
         AdValue::Value(value) => Ok(AdValue::Value(
@@ -1474,11 +1476,11 @@ fn multiply_ad_value(
     }
 }
 
-fn divide_ad_value(
-    builder: &mut SemanticProgramBuilder,
-    value: AdValue,
-    denominator: ProgramValue,
-) -> Result<AdValue, ProgramBuildError> {
+fn divide_ad_value<E: AdEmitter>(
+    builder: &mut E,
+    value: AdValue<E::Value>,
+    denominator: E::Value,
+) -> Result<AdValue<E::Value>, ProgramBuildError> {
     match value {
         AdValue::Absent => Ok(AdValue::Absent),
         AdValue::Value(value) => Ok(AdValue::Value(
@@ -1487,24 +1489,24 @@ fn divide_ad_value(
     }
 }
 
-fn convert_ad_value(
-    builder: &mut SemanticProgramBuilder,
-    value: AdValue,
+fn convert_ad_value<E: AdEmitter>(
+    builder: &mut E,
+    value: AdValue<E::Value>,
     from: DType,
     to: DType,
-) -> Result<AdValue, ProgramBuildError> {
+) -> Result<AdValue<E::Value>, ProgramBuildError> {
     if from == to {
         return Ok(value);
     }
     unary_ad_value(builder, CoreSemanticOp::Convert { from, to }, value)
 }
 
-fn select_ad_values(
-    builder: &mut SemanticProgramBuilder,
-    condition: ProgramValue,
-    on_true: AdValue,
-    on_false: AdValue,
-) -> Result<AdValue, SemanticAdTransformError> {
+fn select_ad_values<E: AdEmitter>(
+    builder: &mut E,
+    condition: E::Value,
+    on_true: AdValue<E::Value>,
+    on_false: AdValue<E::Value>,
+) -> Result<AdValue<E::Value>, SemanticAdTransformError> {
     match (on_true, on_false) {
         (AdValue::Absent, AdValue::Absent) => Ok(AdValue::Absent),
         (AdValue::Value(on_true), AdValue::Value(on_false)) => Ok(AdValue::Value(
@@ -1525,13 +1527,13 @@ fn select_ad_values(
     }
 }
 
-fn split_select_cotangent(
-    builder: &mut SemanticProgramBuilder,
-    condition: ProgramValue,
-    cotangent: AdValue,
+fn split_select_cotangent<E: AdEmitter>(
+    builder: &mut E,
+    condition: E::Value,
+    cotangent: AdValue<E::Value>,
     true_active: bool,
     false_active: bool,
-) -> Result<(AdValue, AdValue), SemanticAdTransformError> {
+) -> Result<AdPair<E::Value>, SemanticAdTransformError> {
     if !true_active && !false_active {
         return Ok((AdValue::Absent, AdValue::Absent));
     }
@@ -1552,12 +1554,12 @@ fn split_select_cotangent(
     Ok((on_true, on_false))
 }
 
-fn linearize_extrema(
-    builder: &mut SemanticProgramBuilder,
+fn linearize_extrema<E: AdEmitter>(
+    builder: &mut E,
     op: &CoreSemanticOp,
-    primal_inputs: &[ProgramValue],
-    tangent_inputs: &[AdValue],
-) -> Result<AdValue, SemanticAdTransformError> {
+    primal_inputs: &[E::Value],
+    tangent_inputs: &[AdValue<E::Value>],
+) -> Result<AdValue<E::Value>, SemanticAdTransformError> {
     let output = builder.add_op(op.clone(), primal_inputs)?[0];
     let lhs_eq_output = builder.add_op(
         CoreSemanticOp::Compare(CompareDir::Eq),
@@ -1584,13 +1586,13 @@ fn linearize_extrema(
     Ok(add_ad_values(builder, lhs, rhs)?)
 }
 
-fn extrema_vjp(
-    builder: &mut SemanticProgramBuilder,
-    primal_inputs: &[ProgramValue],
-    output: ProgramValue,
-    cotangent: AdValue,
+fn extrema_vjp<E: AdEmitter>(
+    builder: &mut E,
+    primal_inputs: &[E::Value],
+    output: E::Value,
+    cotangent: AdValue<E::Value>,
     active_inputs: &[bool],
-) -> Result<Vec<AdValue>, SemanticAdTransformError> {
+) -> Result<Vec<AdValue<E::Value>>, SemanticAdTransformError> {
     let lhs_eq_output = builder.add_op(
         CoreSemanticOp::Compare(CompareDir::Eq),
         &[primal_inputs[0], output],
@@ -1619,13 +1621,13 @@ fn extrema_vjp(
     ])
 }
 
-fn balanced_extrema_contribution(
-    builder: &mut SemanticProgramBuilder,
-    active: AdValue,
-    self_eq_output: ProgramValue,
-    other_eq_output: ProgramValue,
+fn balanced_extrema_contribution<E: AdEmitter>(
+    builder: &mut E,
+    active: AdValue<E::Value>,
+    self_eq_output: E::Value,
+    other_eq_output: E::Value,
     role: SemanticTransformRole,
-) -> Result<AdValue, SemanticAdTransformError> {
+) -> Result<AdValue<E::Value>, SemanticAdTransformError> {
     let AdValue::Value(active) = active else {
         return Ok(AdValue::Absent);
     };
@@ -1643,11 +1645,11 @@ fn balanced_extrema_contribution(
 /// integer quotient, where the derivative jumps) it is linear in `x` with slope `1` and in `y`
 /// with slope `-trunc(x / y)`. The discontinuities are a measure-zero set and are left
 /// undefined rather than given a one-sided value.
-fn linearize_rem(
-    builder: &mut SemanticProgramBuilder,
-    primal_inputs: &[ProgramValue],
-    tangent_inputs: &[AdValue],
-) -> Result<AdValue, SemanticAdTransformError> {
+fn linearize_rem<E: AdEmitter>(
+    builder: &mut E,
+    primal_inputs: &[E::Value],
+    tangent_inputs: &[AdValue<E::Value>],
+) -> Result<AdValue<E::Value>, SemanticAdTransformError> {
     if !rem_has_real_derivative(builder, primal_inputs)? {
         return Ok(AdValue::Absent);
     }
@@ -1663,12 +1665,12 @@ fn linearize_rem(
 }
 
 /// The reverse rule of `rem`: `d/dx = 1`, `d/dy = -trunc(x / y)`.
-fn rem_vjp(
-    builder: &mut SemanticProgramBuilder,
-    primal_inputs: &[ProgramValue],
-    cotangent: AdValue,
+fn rem_vjp<E: AdEmitter>(
+    builder: &mut E,
+    primal_inputs: &[E::Value],
+    cotangent: AdValue<E::Value>,
     active_inputs: &[bool],
-) -> Result<Vec<AdValue>, SemanticAdTransformError> {
+) -> Result<Vec<AdValue<E::Value>>, SemanticAdTransformError> {
     if !rem_has_real_derivative(builder, primal_inputs)? {
         return Ok(vec![AdValue::Absent, AdValue::Absent]);
     }
@@ -1691,9 +1693,9 @@ fn rem_vjp(
 /// `rem` is defined for the real and integer dtypes only (`SameNumeric` minus complex), so a
 /// float input differentiates and an integer input takes the non-differentiable branch instead
 /// of a derivative that has no dtype to live in.
-fn rem_has_real_derivative(
-    builder: &mut SemanticProgramBuilder,
-    primal_inputs: &[ProgramValue],
+fn rem_has_real_derivative<E: AdEmitter>(
+    builder: &mut E,
+    primal_inputs: &[E::Value],
 ) -> Result<bool, SemanticAdTransformError> {
     Ok(matches!(
         builder.value_metadata(primal_inputs[0])?.dtype(),
@@ -1703,21 +1705,21 @@ fn rem_has_real_derivative(
 
 /// `trunc(x / y)` in the core vocabulary: `rem(q, 1.0)` is `q`'s fractional part (the remainder
 /// takes the dividend's sign), so `q - rem(q, 1.0)` truncates toward zero.
-fn trunc_quotient(
-    builder: &mut SemanticProgramBuilder,
-    primal_inputs: &[ProgramValue],
-) -> Result<ProgramValue, SemanticAdTransformError> {
+fn trunc_quotient<E: AdEmitter>(
+    builder: &mut E,
+    primal_inputs: &[E::Value],
+) -> Result<E::Value, SemanticAdTransformError> {
     let quotient = builder.add_op(CoreSemanticOp::Div, &[primal_inputs[0], primal_inputs[1]])?[0];
     let one = one_like(builder, quotient, SemanticTransformRole::Jvp)?;
     let fraction = builder.add_op(CoreSemanticOp::Rem, &[quotient, one])?[0];
     Ok(builder.add_op(CoreSemanticOp::Sub, &[quotient, fraction])?[0])
 }
 
-fn linearize_clamp(
-    builder: &mut SemanticProgramBuilder,
-    primal_inputs: &[ProgramValue],
-    tangent_inputs: &[AdValue],
-) -> Result<AdValue, SemanticAdTransformError> {
+fn linearize_clamp<E: AdEmitter>(
+    builder: &mut E,
+    primal_inputs: &[E::Value],
+    tangent_inputs: &[AdValue<E::Value>],
+) -> Result<AdValue<E::Value>, SemanticAdTransformError> {
     let masks = clamp_masks(builder, primal_inputs)?;
     let input = mask_ad_value(
         builder,
@@ -1741,12 +1743,12 @@ fn linearize_clamp(
     Ok(add_ad_values(builder, input_and_lower, upper)?)
 }
 
-fn clamp_vjp(
-    builder: &mut SemanticProgramBuilder,
-    primal_inputs: &[ProgramValue],
-    cotangent: AdValue,
+fn clamp_vjp<E: AdEmitter>(
+    builder: &mut E,
+    primal_inputs: &[E::Value],
+    cotangent: AdValue<E::Value>,
     active_inputs: &[bool],
-) -> Result<Vec<AdValue>, SemanticAdTransformError> {
+) -> Result<Vec<AdValue<E::Value>>, SemanticAdTransformError> {
     let masks = clamp_masks(builder, primal_inputs)?;
     let input = mask_ad_value(
         builder,
@@ -1768,10 +1770,10 @@ fn clamp_vjp(
     ])
 }
 
-fn clamp_masks(
-    builder: &mut SemanticProgramBuilder,
-    primal_inputs: &[ProgramValue],
-) -> Result<[ProgramValue; 5], ProgramBuildError> {
+fn clamp_masks<E: AdEmitter>(
+    builder: &mut E,
+    primal_inputs: &[E::Value],
+) -> Result<[E::Value; 5], ProgramBuildError> {
     let input = primal_inputs[0];
     let lower = primal_inputs[1];
     let upper = primal_inputs[2];
@@ -1797,12 +1799,12 @@ fn clamp_masks(
     ])
 }
 
-fn mask_ad_value(
-    builder: &mut SemanticProgramBuilder,
-    active: AdValue,
-    conditions: &[ProgramValue],
+fn mask_ad_value<E: AdEmitter>(
+    builder: &mut E,
+    active: AdValue<E::Value>,
+    conditions: &[E::Value],
     role: SemanticTransformRole,
-) -> Result<AdValue, SemanticAdTransformError> {
+) -> Result<AdValue<E::Value>, SemanticAdTransformError> {
     let AdValue::Value(active) = active else {
         return Ok(AdValue::Absent);
     };
@@ -1814,12 +1816,12 @@ fn mask_ad_value(
     Ok(AdValue::Value(value))
 }
 
-fn linearize_analytic_unary(
-    builder: &mut SemanticProgramBuilder,
+fn linearize_analytic_unary<E: AdEmitter>(
+    builder: &mut E,
     op: &CoreSemanticOp,
-    primal_input: ProgramValue,
-    tangent: AdValue,
-) -> Result<AdValue, SemanticAdTransformError> {
+    primal_input: E::Value,
+    tangent: AdValue<E::Value>,
+) -> Result<AdValue<E::Value>, SemanticAdTransformError> {
     if matches!(tangent, AdValue::Absent) {
         return Ok(AdValue::Absent);
     }
@@ -1828,11 +1830,11 @@ fn linearize_analytic_unary(
     Ok(multiply_ad_value(builder, tangent, coefficient)?)
 }
 
-fn linearize_sign(
-    builder: &mut SemanticProgramBuilder,
-    primal_input: ProgramValue,
-    tangent: AdValue,
-) -> Result<AdValue, SemanticAdTransformError> {
+fn linearize_sign<E: AdEmitter>(
+    builder: &mut E,
+    primal_input: E::Value,
+    tangent: AdValue<E::Value>,
+) -> Result<AdValue<E::Value>, SemanticAdTransformError> {
     let AdValue::Value(tangent_value) = tangent else {
         return Ok(AdValue::Absent);
     };
@@ -1877,12 +1879,12 @@ fn linearize_sign(
     )
 }
 
-fn analytic_unary_coefficient(
-    builder: &mut SemanticProgramBuilder,
+fn analytic_unary_coefficient<E: AdEmitter>(
+    builder: &mut E,
     op: &CoreSemanticOp,
-    primal_input: ProgramValue,
+    primal_input: E::Value,
     role: SemanticTransformRole,
-) -> Result<ProgramValue, SemanticAdTransformError> {
+) -> Result<E::Value, SemanticAdTransformError> {
     let coefficient = match op {
         CoreSemanticOp::Exp | CoreSemanticOp::Expm1 => {
             builder.add_op(CoreSemanticOp::Exp, &[primal_input])?[0]
@@ -1937,11 +1939,11 @@ fn analytic_unary_coefficient(
     Ok(coefficient)
 }
 
-fn one_like(
-    builder: &mut SemanticProgramBuilder,
-    anchor: ProgramValue,
+fn one_like<E: AdEmitter>(
+    builder: &mut E,
+    anchor: E::Value,
     role: SemanticTransformRole,
-) -> Result<ProgramValue, SemanticAdTransformError> {
+) -> Result<E::Value, SemanticAdTransformError> {
     let metadata = builder.value_metadata(anchor)?.clone();
     let dtype = metadata.dtype();
     let bytes = match dtype {
@@ -1969,14 +1971,14 @@ fn one_like(
 }
 
 /// Broadcast a rank-0 `scalar` to `anchor`'s (possibly dynamic) shape.
-fn broadcast_scalar_like(
-    builder: &mut SemanticProgramBuilder,
-    scalar: ProgramValue,
-    anchor: ProgramValue,
+fn broadcast_scalar_like<E: AdEmitter>(
+    builder: &mut E,
+    scalar: E::Value,
+    anchor: E::Value,
     metadata: &ProgramValueMetadata,
     role: SemanticTransformRole,
     what: &'static str,
-) -> Result<ProgramValue, SemanticAdTransformError> {
+) -> Result<E::Value, SemanticAdTransformError> {
     if metadata.shape().is_empty() {
         Ok(scalar)
     } else {
@@ -1992,12 +1994,12 @@ fn broadcast_scalar_like(
 }
 
 /// Build the real constant `value` shaped like a real floating `anchor`.
-fn real_float_constant_like(
-    builder: &mut SemanticProgramBuilder,
-    anchor: ProgramValue,
+fn real_float_constant_like<E: AdEmitter>(
+    builder: &mut E,
+    anchor: E::Value,
     value: f64,
     role: SemanticTransformRole,
-) -> Result<ProgramValue, SemanticAdTransformError> {
+) -> Result<E::Value, SemanticAdTransformError> {
     let metadata = builder.value_metadata(anchor)?.clone();
     let dtype = metadata.dtype();
     let bytes = match dtype {
@@ -2027,11 +2029,11 @@ fn real_float_constant_like(
 /// non-finite, so emission sites that need an additive identity for masked-out
 /// values must materialize a `Constant` zero instead of deriving it from the
 /// active value.
-fn zero_constant_like(
-    builder: &mut SemanticProgramBuilder,
-    anchor: ProgramValue,
+fn zero_constant_like<E: AdEmitter>(
+    builder: &mut E,
+    anchor: E::Value,
     role: SemanticTransformRole,
-) -> Result<ProgramValue, SemanticAdTransformError> {
+) -> Result<E::Value, SemanticAdTransformError> {
     let metadata = builder.value_metadata(anchor)?.clone();
     let dtype = metadata.dtype();
     let bytes = match dtype {
@@ -2068,21 +2070,21 @@ fn zero_constant_like(
     )?)
 }
 
-fn active_cotangent(
-    builder: &mut SemanticProgramBuilder,
-    cotangent: AdValue,
+fn active_cotangent<E: AdEmitter>(
+    builder: &mut E,
+    cotangent: AdValue<E::Value>,
     active: bool,
-    primal_input: ProgramValue,
-) -> Result<AdValue, SemanticAdTransformError> {
+    primal_input: E::Value,
+) -> Result<AdValue<E::Value>, SemanticAdTransformError> {
     normalize_ad_value(builder, cotangent, active, primal_input)
 }
 
-fn normalize_ad_value(
-    builder: &mut SemanticProgramBuilder,
-    value: AdValue,
+fn normalize_ad_value<E: AdEmitter>(
+    builder: &mut E,
+    value: AdValue<E::Value>,
     active: bool,
-    primal_input: ProgramValue,
-) -> Result<AdValue, SemanticAdTransformError> {
+    primal_input: E::Value,
+) -> Result<AdValue<E::Value>, SemanticAdTransformError> {
     if !active {
         return Ok(AdValue::Absent);
     }
@@ -2161,9 +2163,9 @@ fn exact_shape(
         .collect()
 }
 
-fn value_shape_plan(
-    builder: &SemanticProgramBuilder,
-    value: ProgramValue,
+fn value_shape_plan<E: AdEmitter>(
+    builder: &E,
+    value: E::Value,
     role: SemanticTransformRole,
     field: &'static str,
 ) -> Result<ValueShapePlan, SemanticAdTransformError> {
@@ -2203,9 +2205,9 @@ fn shape_plan(
 /// Programs imported for the transform keep their symbolic extents, so a value
 /// that carries a binding reads its concrete shape from the binding instead of
 /// forcing the whole transformed program to become concrete.
-pub(super) fn bounded_usize_shape(
-    builder: &SemanticProgramBuilder,
-    value: ProgramValue,
+pub(super) fn bounded_usize_shape<E: AdEmitter>(
+    builder: &E,
+    value: E::Value,
     field: &'static str,
     accept_upper_bound: bool,
 ) -> Result<Vec<usize>, SemanticAdTransformError> {
@@ -2232,11 +2234,11 @@ pub(super) fn bounded_usize_shape(
     })
 }
 
-fn reshape_ad_value_to_shape(
-    builder: &mut SemanticProgramBuilder,
-    value: AdValue,
+fn reshape_ad_value_to_shape<E: AdEmitter>(
+    builder: &mut E,
+    value: AdValue<E::Value>,
     shape: &ValueShapePlan,
-) -> Result<AdValue, ProgramBuildError> {
+) -> Result<AdValue<E::Value>, ProgramBuildError> {
     match value {
         AdValue::Absent => Ok(AdValue::Absent),
         AdValue::Value(value) => Ok(AdValue::Value(reshape_value_to_shape(
@@ -2245,22 +2247,22 @@ fn reshape_ad_value_to_shape(
     }
 }
 
-fn reshape_value_to_shape(
-    builder: &mut SemanticProgramBuilder,
-    value: ProgramValue,
+fn reshape_value_to_shape<E: AdEmitter>(
+    builder: &mut E,
+    value: E::Value,
     shape: &ValueShapePlan,
-) -> Result<ProgramValue, ProgramBuildError> {
+) -> Result<E::Value, ProgramBuildError> {
     let mut inputs = vec![value];
     let to_shape = builder.translate_input_shape_payload(&shape.shape, &mut inputs);
     Ok(builder.add_op(CoreSemanticOp::Reshape { to_shape }, &inputs)?[0])
 }
 
-fn broadcast_ad_value_in_dim_to_shape(
-    builder: &mut SemanticProgramBuilder,
-    value: AdValue,
+fn broadcast_ad_value_in_dim_to_shape<E: AdEmitter>(
+    builder: &mut E,
+    value: AdValue<E::Value>,
     shape: &ValueShapePlan,
     dims: Vec<usize>,
-) -> Result<AdValue, ProgramBuildError> {
+) -> Result<AdValue<E::Value>, ProgramBuildError> {
     match value {
         AdValue::Absent => Ok(AdValue::Absent),
         AdValue::Value(value) => Ok(AdValue::Value(broadcast_value_in_dim_to_shape(
@@ -2269,23 +2271,23 @@ fn broadcast_ad_value_in_dim_to_shape(
     }
 }
 
-fn broadcast_value_in_dim_to_shape(
-    builder: &mut SemanticProgramBuilder,
-    value: ProgramValue,
+fn broadcast_value_in_dim_to_shape<E: AdEmitter>(
+    builder: &mut E,
+    value: E::Value,
     shape: &ValueShapePlan,
     dims: Vec<usize>,
-) -> Result<ProgramValue, ProgramBuildError> {
+) -> Result<E::Value, ProgramBuildError> {
     let mut inputs = vec![value];
     let shape = builder.translate_input_shape_payload(&shape.shape, &mut inputs);
     Ok(builder.add_op(CoreSemanticOp::BroadcastInDim { shape, dims }, &inputs)?[0])
 }
 
-fn truncate_ad_value_to_dynamic_axes(
-    builder: &mut SemanticProgramBuilder,
-    value: AdValue,
-    shape_source: ProgramValue,
+fn truncate_ad_value_to_dynamic_axes<E: AdEmitter>(
+    builder: &mut E,
+    value: AdValue<E::Value>,
+    shape_source: E::Value,
     dynamic_axes: &[usize],
-) -> Result<AdValue, SemanticAdTransformError> {
+) -> Result<AdValue<E::Value>, SemanticAdTransformError> {
     let AdValue::Value(value) = value else {
         return Ok(AdValue::Absent);
     };
@@ -2297,12 +2299,12 @@ fn truncate_ad_value_to_dynamic_axes(
     )?))
 }
 
-fn truncate_value_to_dynamic_axes(
-    builder: &mut SemanticProgramBuilder,
-    mut value: ProgramValue,
-    shape_source: ProgramValue,
+fn truncate_value_to_dynamic_axes<E: AdEmitter>(
+    builder: &mut E,
+    mut value: E::Value,
+    shape_source: E::Value,
     dynamic_axes: &[usize],
-) -> Result<ProgramValue, ProgramBuildError> {
+) -> Result<E::Value, ProgramBuildError> {
     for &axis in dynamic_axes {
         let size = builder.add_op(CoreSemanticOp::ShapeOf { axis }, &[shape_source])?[0];
         value = builder.add_op(CoreSemanticOp::DynamicTruncate { axis }, &[value, size])?[0];
@@ -2310,10 +2312,10 @@ fn truncate_value_to_dynamic_axes(
     Ok(value)
 }
 
-fn conjugate_if_complex(
-    builder: &mut SemanticProgramBuilder,
-    value: ProgramValue,
-) -> Result<ProgramValue, ProgramBuildError> {
+fn conjugate_if_complex<E: AdEmitter>(
+    builder: &mut E,
+    value: E::Value,
+) -> Result<E::Value, ProgramBuildError> {
     if matches!(
         builder.value_metadata(value)?.dtype(),
         DType::C32 | DType::C64

@@ -184,7 +184,7 @@ fn checked_request_accessors_cover_declared_metadata_and_errors() {
     assert_eq!(direct.residual_mask(), mask);
     assert_eq!(direct.provenance().label(), Some(FAMILY));
     assert!(direct.primal_input_meta(2).is_err());
-    assert_eq!(AdValue::Absent.value(), None);
+    assert_eq!(AdValue::<ProgramValue>::Absent.value(), None);
     assert_eq!(AdValue::Value(input).value(), Some(input));
 }
 

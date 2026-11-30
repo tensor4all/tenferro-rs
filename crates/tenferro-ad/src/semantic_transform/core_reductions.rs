@@ -1,11 +1,11 @@
 use super::*;
 
-pub(super) fn linearize_sum_squares(
-    builder: &mut SemanticProgramBuilder,
-    input: ProgramValue,
-    tangent: AdValue,
+pub(super) fn linearize_sum_squares<E: AdEmitter>(
+    builder: &mut E,
+    input: E::Value,
+    tangent: AdValue<E::Value>,
     axes: &[usize],
-) -> Result<AdValue, SemanticAdTransformError> {
+) -> Result<AdValue<E::Value>, SemanticAdTransformError> {
     let AdValue::Value(tangent) = tangent else {
         return Ok(AdValue::Absent);
     };
@@ -21,13 +21,13 @@ pub(super) fn linearize_sum_squares(
     ))
 }
 
-pub(super) fn sum_squares_vjp(
-    builder: &mut SemanticProgramBuilder,
-    input: ProgramValue,
-    cotangent: AdValue,
+pub(super) fn sum_squares_vjp<E: AdEmitter>(
+    builder: &mut E,
+    input: E::Value,
+    cotangent: AdValue<E::Value>,
     active: bool,
     axes: &[usize],
-) -> Result<Vec<AdValue>, SemanticAdTransformError> {
+) -> Result<Vec<AdValue<E::Value>>, SemanticAdTransformError> {
     if !active {
         return Ok(vec![AdValue::Absent]);
     }
@@ -45,12 +45,12 @@ pub(super) fn sum_squares_vjp(
     )?])
 }
 
-pub(super) fn linearize_nonlinear_reduction(
-    builder: &mut SemanticProgramBuilder,
+pub(super) fn linearize_nonlinear_reduction<E: AdEmitter>(
+    builder: &mut E,
     op: &CoreSemanticOp,
-    primal_inputs: &[ProgramValue],
-    tangent: AdValue,
-) -> Result<AdValue, SemanticAdTransformError> {
+    primal_inputs: &[E::Value],
+    tangent: AdValue<E::Value>,
+) -> Result<AdValue<E::Value>, SemanticAdTransformError> {
     let AdValue::Value(tangent) = tangent else {
         return Ok(AdValue::Absent);
     };
@@ -84,14 +84,14 @@ pub(super) fn linearize_nonlinear_reduction(
     }
 }
 
-pub(super) fn nonlinear_reduction_vjp(
-    builder: &mut SemanticProgramBuilder,
+pub(super) fn nonlinear_reduction_vjp<E: AdEmitter>(
+    builder: &mut E,
     op: &CoreSemanticOp,
-    primal_inputs: &[ProgramValue],
-    answer: ProgramValue,
-    cotangent: AdValue,
+    primal_inputs: &[E::Value],
+    answer: E::Value,
+    cotangent: AdValue<E::Value>,
     active: bool,
-) -> Result<Vec<AdValue>, SemanticAdTransformError> {
+) -> Result<Vec<AdValue<E::Value>>, SemanticAdTransformError> {
     if !active {
         return Ok(vec![AdValue::Absent]);
     }
@@ -131,12 +131,12 @@ fn reduction_axes(op: &CoreSemanticOp) -> Result<&[usize], SemanticAdTransformEr
     }
 }
 
-fn broadcast_reduction_output(
-    builder: &mut SemanticProgramBuilder,
-    output: ProgramValue,
-    input: ProgramValue,
+fn broadcast_reduction_output<E: AdEmitter>(
+    builder: &mut E,
+    output: E::Value,
+    input: E::Value,
     axes: &[usize],
-) -> Result<ProgramValue, SemanticAdTransformError> {
+) -> Result<E::Value, SemanticAdTransformError> {
     let input_shape = exact_value_shape(
         builder,
         input,
@@ -157,12 +157,12 @@ fn broadcast_reduction_output(
     )?[0])
 }
 
-fn reduce_prod_derivative_coefficient(
-    builder: &mut SemanticProgramBuilder,
-    input: ProgramValue,
-    answer: ProgramValue,
+fn reduce_prod_derivative_coefficient<E: AdEmitter>(
+    builder: &mut E,
+    input: E::Value,
+    answer: E::Value,
     axes: &[usize],
-) -> Result<ProgramValue, SemanticAdTransformError> {
+) -> Result<E::Value, SemanticAdTransformError> {
     let dtype = builder.value_metadata(input)?.dtype();
     let one = one_like(builder, input, SemanticTransformRole::Jvp)?;
     let zero = builder.add_op(CoreSemanticOp::Sub, &[one, one])?[0];
@@ -207,12 +207,12 @@ fn reduce_prod_derivative_coefficient(
     )?[0])
 }
 
-fn reduction_chooser_indicators(
-    builder: &mut SemanticProgramBuilder,
-    input: ProgramValue,
-    answer: ProgramValue,
+fn reduction_chooser_indicators<E: AdEmitter>(
+    builder: &mut E,
+    input: E::Value,
+    answer: E::Value,
     axes: &[usize],
-) -> Result<(ProgramValue, ProgramValue), SemanticAdTransformError> {
+) -> Result<(E::Value, E::Value), SemanticAdTransformError> {
     let dtype = builder.value_metadata(input)?.dtype();
     let answer = broadcast_reduction_output(builder, answer, input, axes)?;
     let locations = builder.add_op(CoreSemanticOp::Compare(CompareDir::Eq), &[input, answer])?[0];
