@@ -1,0 +1,27 @@
+#2798 phase B: derivative programs before vs after the tidu::walk extraction.
+
+Why: the phase-A checksum is one sum over 16 numbers and is identical for every size of a
+graph family, so it cannot show that the extraction leaves the produced programs unchanged.
+This compares the whole structure: for 6 graphs x every activity mask x (JVP, VJP with all
+and with only the first output seeded) it dumps the derivative program's inputs, every
+operation (name, input ids, output ids, in order), the outputs and the derivative index maps.
+ProgramValue's Debug is opaque, so ids are renumbered by first appearance.
+Graphs: chain8, chain64, branch_join3, branch_join40, fan_in_and_unused (x*x + x*y, unused
+third input), shared_outputs (output is an input; two outputs share sin(x)).
+
+Re-run (from each revision's checkout, release not required):
+  cargo run -q -p tenferro-ad --example semantic_transform_dump > dump.txt
+  sha256sum dump.txt
+
+before = origin/main 70b57218 (example file copied in, uncommitted)
+after  = this branch
+before sha256: f93a5bcf48a8a52adf43c95bba256698d86d88bac51bc4dcfb540f60b02fa019
+after  sha256: f93a5bcf48a8a52adf43c95bba256698d86d88bac51bc4dcfb540f60b02fa019
+cmp: byte-identical. 45 derivative programs, 4869 operations, 5100 lines, 0 errors.
+
+Negative control: changing one op in branch_join (Sub -> Add) in the before-side example
+makes the dump differ on 3428 lines, so the dump is sensitive to program structure.
+
+Not covered: extension (non-core) operations - SemanticExtensionRuleSet::new() is empty
+here. Those paths (linearize_operation / primal_vjp_operation / linear_transpose_operation)
+are exercised by the existing semantic-transform tests that run in CI.

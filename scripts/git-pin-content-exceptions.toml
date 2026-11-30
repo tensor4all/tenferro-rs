@@ -15,5 +15,5 @@
 
 [[exception]]
 package = "tidu"
-reason = "tidu::walk exists only on tensor4all/tidu-rs#54 (unmerged, unpublished); registry 0.1.0 predates it. Remove this entry and return to the registry dependency once tidu-rs#54 is merged and a release containing src/walk.rs is published. Do not merge this PR before that."
+reason = "tidu::walk exists only on tensor4all/tidu-rs#54 (unmerged, unpublished). cargo publish strips git/rev and keeps version = \"=0.1.0\", so a consumer of a published tenferro-ad resolves registry tidu 0.1.0, which has no walk module and fails to compile (unresolved import tidu::walk). scripts/release-publish.py would catch this late, in its verifying cargo package / publish --dry-run, not at PR time. Remove this entry and return to the registry dependency once tidu-rs#54 is merged and a release containing src/walk.rs is published. Do not merge this PR before that."
 issue = "https://github.com/tensor4all/tenferro-rs/issues/2798"
