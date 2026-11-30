@@ -75,18 +75,31 @@ fn production_paths(root: &Path) -> Vec<String> {
     paths
 }
 
+/// tenferro-rs#2798 (design D6): the AD traversal lives in tidu. The dependency
+/// is allowed only in these manifests and only the `tidu::walk` module may be
+/// used, by the semantic transform that owns the walks.
+const TIDU_MANIFESTS: [&str; 2] = ["Cargo.toml", "crates/tenferro-ad/Cargo.toml"];
+const TIDU_WALK_USER: &str = "crates/tenferro-ad/src/semantic_transform.rs";
+
 fn assert_no_tidu_token(path: &str, source: &str) {
+    if TIDU_MANIFESTS.contains(&path) {
+        return;
+    }
     for (line_index, line) in source.lines().enumerate() {
+        if !line.contains("tidu") {
+            continue;
+        }
         assert!(
-            !line.contains("tidu"),
-            "{path}:{} must not mention the retired tidu dependency: {line}",
+            path == TIDU_WALK_USER
+                && (line.contains("tidu::walk") || line.trim_start().starts_with("//")),
+            "{path}:{} may use tidu only through `tidu::walk` in {TIDU_WALK_USER}: {line}",
             line_index + 1
         );
     }
 }
 
 #[test]
-fn unification_7_removes_tidu_dependency_from_production_sources_and_manifests() {
+fn tidu_is_confined_to_the_walk_module_of_the_semantic_transform() {
     let root = repo_root();
     for path in production_paths(&root) {
         assert_no_tidu_token(&path, &read(&root, &path));

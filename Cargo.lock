@@ -265,6 +265,11 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "450efd17194c59515cc81b1eb553d98c59e407c095a918c84aefbd71bec1eecc"
 
 [[package]]
+name = "computegraph"
+version = "0.1.0"
+source = "git+https://github.com/tensor4all/computegraph-rs.git?rev=691def2d82fd4367b397d61209449f68e82050b7#691def2d82fd4367b397d61209449f68e82050b7"
+
+[[package]]
 name = "conv"
 version = "0.3.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1925,7 +1930,7 @@ dependencies = [
 name = "tenferro-ad"
 version = "0.13.0"
 dependencies = [
- "computegraph",
+ "computegraph 0.1.0 (registry+https://github.com/rust-lang/crates.io-index)",
  "criterion",
  "libm",
  "lru",
@@ -1939,6 +1944,7 @@ dependencies = [
  "tenferro-tensor",
  "tenferro-tensor-core",
  "thiserror 2.0.21",
+ "tidu",
  "trybuild",
 ]
 
@@ -2025,7 +2031,7 @@ dependencies = [
 name = "tenferro-einsum"
 version = "0.13.0"
 dependencies = [
- "computegraph",
+ "computegraph 0.1.0 (registry+https://github.com/rust-lang/crates.io-index)",
  "cpueinsum",
  "criterion",
  "lru",
@@ -2047,7 +2053,7 @@ dependencies = [
 name = "tenferro-ext-sparse"
 version = "0.1.0"
 dependencies = [
- "computegraph",
+ "computegraph 0.1.0 (registry+https://github.com/rust-lang/crates.io-index)",
  "tenferro-ad",
  "tenferro-internal-ops",
  "tenferro-runtime",
@@ -2058,7 +2064,7 @@ dependencies = [
 name = "tenferro-ext-tropical"
 version = "0.1.0"
 dependencies = [
- "computegraph",
+ "computegraph 0.1.0 (registry+https://github.com/rust-lang/crates.io-index)",
  "num-traits",
  "tenferro-ad",
  "tenferro-einsum",
@@ -2072,7 +2078,7 @@ dependencies = [
 name = "tenferro-fft"
 version = "0.13.0"
 dependencies = [
- "computegraph",
+ "computegraph 0.1.0 (registry+https://github.com/rust-lang/crates.io-index)",
  "criterion",
  "libloading 0.8.9",
  "num-complex",
@@ -2151,7 +2157,7 @@ dependencies = [
 name = "tenferro-internal-ops"
 version = "0.13.0"
 dependencies = [
- "computegraph",
+ "computegraph 0.1.0 (registry+https://github.com/rust-lang/crates.io-index)",
  "num-complex",
  "tenferro-core-ops",
  "tenferro-internal-extension-macros",
@@ -2164,7 +2170,7 @@ name = "tenferro-linalg"
 version = "0.13.0"
 dependencies = [
  "colmat",
- "computegraph",
+ "computegraph 0.1.0 (registry+https://github.com/rust-lang/crates.io-index)",
  "criterion",
  "cudarc",
  "libloading 0.8.9",
@@ -2206,7 +2212,7 @@ dependencies = [
 name = "tenferro-runtime"
 version = "0.13.0"
 dependencies = [
- "computegraph",
+ "computegraph 0.1.0 (registry+https://github.com/rust-lang/crates.io-index)",
  "criterion",
  "lru",
  "num-complex",
@@ -2292,7 +2298,7 @@ dependencies = [
 name = "tenferro-xla"
 version = "0.13.0"
 dependencies = [
- "computegraph",
+ "computegraph 0.1.0 (registry+https://github.com/rust-lang/crates.io-index)",
  "libloading 0.8.9",
  "sha2",
  "tenferro-einsum",
@@ -2370,6 +2376,14 @@ dependencies = [
  "loom",
  "rayon",
  "thiserror 1.0.69",
+]
+
+[[package]]
+name = "tidu"
+version = "0.1.0"
+source = "git+https://github.com/tensor4all/tidu-rs.git?rev=a4f394026daf96d83361731e6e59543d774760bd#a4f394026daf96d83361731e6e59543d774760bd"
+dependencies = [
+ "computegraph 0.1.0 (git+https://github.com/tensor4all/computegraph-rs.git?rev=691def2d82fd4367b397d61209449f68e82050b7)",
 ]
 
 [[package]]

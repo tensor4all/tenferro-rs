@@ -5,13 +5,16 @@ mod core_indexing;
 mod core_reductions;
 mod core_structural;
 
+use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
+
+use tidu::walk::{jvp_walk, ReverseWalk, WalkGraph};
 
 use tenferro_ops::{dim_expr::DimExpr, ShapeExtent};
 use tenferro_runtime::program::{
     CoreSemanticOp, FrozenProgram, ProgramBuildError, ProgramFinishError, ProgramImport,
     ProgramInputSpec, ProgramQueryError, ProgramValue, ProgramValueMetadata, SemanticOpRef,
-    SemanticProgramBuilder,
+    SemanticOperationView, SemanticProgramBuilder,
 };
 use tenferro_runtime::{CompareDir, DType, DotGeneralConfig};
 
@@ -157,51 +160,44 @@ pub fn semantic_jvp(
         input.program.inputs().len(),
         active_inputs.len(),
     )?;
-    let mut builder = SemanticProgramBuilder::new();
-    let values = import_source(input, &mut builder)?;
-    let mut tangents = HashMap::new();
+    let builder = RefCell::new(SemanticProgramBuilder::new());
+    let values = import_source(input, &mut builder.borrow_mut())?;
     let mut derivative_input_indices = vec![None; input.program.inputs().len()];
     let mut next_input = input.program.inputs().len();
-    for (index, source) in input.program.inputs().iter().copied().enumerate() {
-        if active_inputs[index] {
+    let operations: Vec<_> = input.program.operations().collect();
+    let graph = WalkGraph {
+        inputs: input.program.inputs(),
+        outputs: input.program.outputs(),
+        operations: &operations,
+        operation_inputs: |operation: &SemanticOperationView<'_>| operation.inputs(),
+        operation_outputs: |operation: &SemanticOperationView<'_>| operation.outputs(),
+    };
+    let tangent_outputs = jvp_walk(
+        &graph,
+        active_inputs,
+        |index, source| {
+            let mut builder = builder.borrow_mut();
             let imported_source = values[&source];
-            let tangent = builder.input(ProgramInputSpec::from_metadata(
-                builder.value_metadata(imported_source)?.clone(),
-            ))?;
+            let metadata = builder.value_metadata(imported_source)?.clone();
+            let tangent = builder.input(ProgramInputSpec::from_metadata(metadata))?;
             derivative_input_indices[index] = Some(next_input);
             next_input += 1;
-            tangents.insert(source, AdValue::Value(tangent));
-        } else {
-            tangents.insert(source, AdValue::Absent);
-        }
-    }
-
-    let live = source_output_liveness(input);
-    for operation in input.program.operations() {
-        let tangent_inputs: Vec<_> = operation
-            .inputs()
-            .iter()
-            .map(|value| tangents.get(value).copied().unwrap_or(AdValue::Absent))
-            .collect();
-        let active_outputs: Vec<_> = operation
-            .outputs()
-            .iter()
-            .map(|value| live.contains(value))
-            .collect();
-        let tangent_outputs = if tangent_inputs
-            .iter()
-            .all(|value| matches!(value, AdValue::Absent))
-        {
-            vec![AdValue::Absent; operation.outputs().len()].into_boxed_slice()
-        } else {
-            match operation.op() {
+            Ok::<_, SemanticAdTransformError>(tangent)
+        },
+        |operation, tangent_inputs, live_outputs| {
+            let mut builder = builder.borrow_mut();
+            let tangent_inputs: Vec<_> = tangent_inputs
+                .iter()
+                .map(|value| value.map_or(AdValue::Absent, AdValue::Value))
+                .collect();
+            let tangent_outputs = match operation.op() {
                 SemanticOpRef::Extension(_) => rules
                     .linearize_operation(
-                        operation,
+                        *operation,
                         &mapped_values(operation.inputs(), &values),
                         &mapped_values(operation.outputs(), &values),
                         &tangent_inputs,
-                        &active_outputs,
+                        live_outputs,
                         &mut builder,
                     )?
                     .tangent_outputs()
@@ -217,20 +213,18 @@ pub fn semantic_jvp(
                         role: SemanticTransformRole::Jvp,
                     });
                 }
-            }
-        };
-        for (source, tangent) in operation.outputs().iter().copied().zip(tangent_outputs) {
-            tangents.insert(source, tangent);
-        }
-    }
-
-    let outputs = input
-        .program
-        .outputs()
-        .iter()
-        .map(|value| tangents.get(value).copied().unwrap_or(AdValue::Absent))
+            };
+            Ok(tangent_outputs
+                .iter()
+                .map(|value| value.value())
+                .collect::<Vec<_>>())
+        },
+    )?;
+    let outputs = tangent_outputs
+        .into_iter()
+        .map(|value| value.map_or(AdValue::Absent, AdValue::Value))
         .collect();
-    finish_derivative(builder, derivative_input_indices, outputs)
+    finish_derivative(builder.into_inner(), derivative_input_indices, outputs)
 }
 
 /// Build a reverse-mode derivative program using extension semantic rules.
@@ -279,8 +273,15 @@ pub(crate) fn semantic_vjp_with_saved_outputs(
     )?;
     let mut builder = SemanticProgramBuilder::new();
     let mut values = import_source(input, &mut builder)?;
-    let forward_active = requested_input_reachability(input, active_inputs);
-    let mut cotangents = HashMap::new();
+    let operations: Vec<_> = input.program.operations().collect();
+    let graph = WalkGraph {
+        inputs: input.program.inputs(),
+        outputs: input.program.outputs(),
+        operations: &operations,
+        operation_inputs: |operation: &SemanticOperationView<'_>| operation.inputs(),
+        operation_outputs: |operation: &SemanticOperationView<'_>| operation.outputs(),
+    };
+    let mut walk = ReverseWalk::new(&graph, active_inputs);
     let mut derivative_input_indices = vec![None; input.program.outputs().len()];
     let mut next_input = input.program.inputs().len();
     for (index, source) in input.program.outputs().iter().copied().enumerate() {
@@ -291,7 +292,9 @@ pub(crate) fn semantic_vjp_with_saved_outputs(
             ))?;
             derivative_input_indices[index] = Some(next_input);
             next_input += 1;
-            accumulate_cotangent(&mut builder, &mut cotangents, source, cotangent)?;
+            walk.accumulate(source, cotangent, |existing, new| {
+                add_cotangents(&mut builder, existing, new)
+            })?;
         }
     }
 
@@ -309,104 +312,78 @@ pub(crate) fn semantic_vjp_with_saved_outputs(
         values.insert(source, saved);
     }
 
-    let operations: Vec<_> = input.program.operations().collect();
-    for operation in operations.into_iter().rev() {
-        let cotangent_outputs: Vec<_> = operation
-            .outputs()
-            .iter()
-            .map(|value| {
-                cotangents
-                    .get(value)
-                    .copied()
-                    .map_or(AdValue::Absent, AdValue::Value)
-            })
-            .collect();
-        if cotangent_outputs
-            .iter()
-            .all(|value| matches!(value, AdValue::Absent))
-        {
-            continue;
-        }
-        let active_operation_inputs: Vec<_> = operation
-            .inputs()
-            .iter()
-            .map(|value| forward_active.contains(value))
-            .collect();
-        if active_operation_inputs.iter().all(|active| !active) {
-            continue;
-        }
-        let cotangent_inputs = match operation.op() {
-            SemanticOpRef::Extension(op) => {
-                if rules.lookup_primal_vjp(op.family_id()).is_some() {
-                    rules.primal_vjp_operation(
-                        operation,
-                        &mapped_values(operation.inputs(), &values),
-                        &mapped_values(operation.outputs(), &values),
-                        &cotangent_outputs,
-                        &active_operation_inputs,
-                        &mut builder,
-                    )?
-                } else {
-                    let inactive_tangents = vec![AdValue::Absent; operation.inputs().len()];
-                    let active_operation_outputs: Vec<_> = cotangent_outputs
-                        .iter()
-                        .map(|value| matches!(value, AdValue::Value(_)))
-                        .collect();
-                    let linearized = rules.linearize_operation(
-                        operation,
-                        &mapped_values(operation.inputs(), &values),
-                        &mapped_values(operation.outputs(), &values),
-                        &inactive_tangents,
-                        &active_operation_outputs,
-                        &mut builder,
-                    )?;
-                    rules.linear_transpose_operation(
-                        operation,
-                        &mapped_values(operation.inputs(), &values),
-                        &mapped_values(operation.outputs(), &values),
-                        &cotangent_outputs,
-                        &active_operation_inputs,
-                        linearized.residuals(),
-                        &mut builder,
-                    )?
+    let builder = RefCell::new(builder);
+    walk.run(
+        |operation, cotangent_outputs, active_operation_inputs| {
+            let mut builder = builder.borrow_mut();
+            let cotangent_outputs: Vec<_> = cotangent_outputs
+                .iter()
+                .map(|value| value.map_or(AdValue::Absent, AdValue::Value))
+                .collect();
+            let cotangent_inputs = match operation.op() {
+                SemanticOpRef::Extension(op) => {
+                    if rules.lookup_primal_vjp(op.family_id()).is_some() {
+                        rules.primal_vjp_operation(
+                            *operation,
+                            &mapped_values(operation.inputs(), &values),
+                            &mapped_values(operation.outputs(), &values),
+                            &cotangent_outputs,
+                            active_operation_inputs,
+                            &mut builder,
+                        )?
+                    } else {
+                        let inactive_tangents = vec![AdValue::Absent; operation.inputs().len()];
+                        let active_operation_outputs: Vec<_> = cotangent_outputs
+                            .iter()
+                            .map(|value| matches!(value, AdValue::Value(_)))
+                            .collect();
+                        let linearized = rules.linearize_operation(
+                            *operation,
+                            &mapped_values(operation.inputs(), &values),
+                            &mapped_values(operation.outputs(), &values),
+                            &inactive_tangents,
+                            &active_operation_outputs,
+                            &mut builder,
+                        )?;
+                        rules.linear_transpose_operation(
+                            *operation,
+                            &mapped_values(operation.inputs(), &values),
+                            &mapped_values(operation.outputs(), &values),
+                            &cotangent_outputs,
+                            active_operation_inputs,
+                            linearized.residuals(),
+                            &mut builder,
+                        )?
+                    }
                 }
-            }
-            SemanticOpRef::Core(op) => vjp_core(
-                op,
-                &mapped_values(operation.inputs(), &values),
-                &mapped_values(operation.outputs(), &values),
-                &cotangent_outputs,
-                &active_operation_inputs,
-                &mut builder,
-            )?,
-            _ => {
-                return Err(SemanticAdTransformError::UnsupportedOperationVariant {
-                    role: SemanticTransformRole::Vjp,
-                });
-            }
-        };
-        for (source, cotangent) in operation.inputs().iter().copied().zip(cotangent_inputs) {
-            if let AdValue::Value(cotangent) = cotangent {
-                accumulate_cotangent(&mut builder, &mut cotangents, source, cotangent)?;
-            }
-        }
-    }
-
-    let outputs = input
-        .program
-        .inputs()
-        .iter()
-        .enumerate()
-        .map(|(index, value)| {
-            if active_inputs[index] {
-                cotangents
-                    .get(value)
-                    .copied()
-                    .map_or(AdValue::Absent, AdValue::Value)
-            } else {
-                AdValue::Absent
-            }
-        })
+                SemanticOpRef::Core(op) => vjp_core(
+                    op,
+                    &mapped_values(operation.inputs(), &values),
+                    &mapped_values(operation.outputs(), &values),
+                    &cotangent_outputs,
+                    active_operation_inputs,
+                    &mut builder,
+                )?,
+                _ => {
+                    return Err(SemanticAdTransformError::UnsupportedOperationVariant {
+                        role: SemanticTransformRole::Vjp,
+                    });
+                }
+            };
+            Ok::<_, SemanticAdTransformError>(
+                cotangent_inputs
+                    .iter()
+                    .map(|value| value.value())
+                    .collect::<Vec<_>>(),
+            )
+        },
+        |existing, new| add_cotangents(&mut builder.borrow_mut(), existing, new),
+    )?;
+    let builder = builder.into_inner();
+    let outputs = walk
+        .finish(active_inputs)
+        .into_iter()
+        .map(|value| value.map_or(AdValue::Absent, AdValue::Value))
         .collect();
     Ok((
         finish_derivative(builder, derivative_input_indices, outputs)?,
@@ -449,58 +426,13 @@ fn mapped_values(
     source.iter().map(|value| values[value]).collect()
 }
 
-fn source_output_liveness(input: &FrozenProgram) -> HashSet<ProgramValue> {
-    let mut live: HashSet<_> = input.program.outputs().iter().copied().collect();
-    let operations: Vec<_> = input.program.operations().collect();
-    for operation in operations.into_iter().rev() {
-        if operation
-            .outputs()
-            .iter()
-            .any(|output| live.contains(output))
-        {
-            live.extend(operation.inputs().iter().copied());
-        }
-    }
-    live
-}
-
-fn requested_input_reachability(
-    input: &FrozenProgram,
-    active_inputs: &[bool],
-) -> HashSet<ProgramValue> {
-    let mut active: HashSet<_> = input
-        .program
-        .inputs()
-        .iter()
-        .copied()
-        .zip(active_inputs.iter().copied())
-        .filter_map(|(value, is_active)| is_active.then_some(value))
-        .collect();
-    for operation in input.program.operations() {
-        if operation
-            .inputs()
-            .iter()
-            .any(|value| active.contains(value))
-        {
-            active.extend(operation.outputs().iter().copied());
-        }
-    }
-    active
-}
-
-fn accumulate_cotangent(
+/// Merge two cotangent contributions with a semantic `Add`; tidu decides when.
+fn add_cotangents(
     builder: &mut SemanticProgramBuilder,
-    cotangents: &mut HashMap<ProgramValue, ProgramValue>,
-    source: ProgramValue,
-    cotangent: ProgramValue,
-) -> Result<(), ProgramBuildError> {
-    let combined = if let Some(existing) = cotangents.get(&source).copied() {
-        builder.add_op(CoreSemanticOp::Add, &[existing, cotangent])?[0]
-    } else {
-        cotangent
-    };
-    cotangents.insert(source, combined);
-    Ok(())
+    existing: ProgramValue,
+    new: ProgramValue,
+) -> Result<ProgramValue, SemanticAdTransformError> {
+    Ok(builder.add_op(CoreSemanticOp::Add, &[existing, new])?[0])
 }
 
 fn linearize_core(
