@@ -82,7 +82,6 @@ host	tenferro-ad	eager::tests::variants::singleton_axes_split_variants_and_broad
 host	tenferro-ad	eager::tests::variants::the_table_evicts_least_recently_used_fragments
 host	tenferro-ad	eager::tests::variants::warm_backward_lookup_and_lock_counts_per_node
 host	tenferro-ad	eager::tests::one_like_tensor_covers_integer_and_bool_dtypes_without_analytic_backend_ops
-benchmark	tenferro-ad	eager::tests::variants::lookup_cost_report
 host	tenferro-ad	eager::tests::residuals::cached_execution_rebinds_residuals_for_each_forward
 host	tenferro-ad	eager::tests::residuals::exp_tanh_reuse_saved_outputs_with_dropped_handles_and_correct_higher_derivatives
 host	tenferro-ad	eager::tests::residuals::intermediate_inputs_are_retained_without_retaining_all_outputs
