@@ -125,24 +125,6 @@ pub(crate) struct VariantTable {
     lookups: u64,
 }
 
-/// Mutex acquisitions on the backward path, counted per thread so a test can
-/// attribute them to its own backward (#2819). Test builds only: the release
-/// build carries no shared counter on this path.
-#[cfg(test)]
-pub(crate) mod lock_counters {
-    use std::cell::Cell;
-    thread_local! {
-        pub(crate) static TABLE: Cell<u64> = const { Cell::new(0) };
-        pub(crate) static PREPARED_MEMO: Cell<u64> = const { Cell::new(0) };
-    }
-    pub(crate) fn bump(counter: &'static std::thread::LocalKey<Cell<u64>>) {
-        counter.with(|c| c.set(c.get() + 1));
-    }
-    pub(crate) fn read(counter: &'static std::thread::LocalKey<Cell<u64>>) -> u64 {
-        counter.with(Cell::get)
-    }
-}
-
 impl Default for VariantTable {
     fn default() -> Self {
         Self {
@@ -824,7 +806,7 @@ fn prepared_for(
         || Error::runtime_state("variant_fragment", ErrorPhase::Execution, "lock poisoned");
     {
         #[cfg(test)]
-        lock_counters::bump(&lock_counters::PREPARED_MEMO);
+        super::tests::lock_counters::bump(&super::tests::lock_counters::PREPARED_MEMO);
         let memo = fragment.prepared.lock().map_err(|_| poisoned())?;
         if let Some((_, prepared)) = memo.iter().find(|(sig, _)| sig.matches_reads(reads)) {
             return Ok(Arc::clone(prepared));

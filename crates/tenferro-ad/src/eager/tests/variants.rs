@@ -589,7 +589,7 @@ fn churn_finiteness_check_detects_the_retired_exp_tanh_case() {
 /// one prepared-memo acquisition per node, none per call beyond that.
 #[test]
 fn warm_backward_lookup_and_lock_counts_per_node() {
-    use super::super::variants::lock_counters::{self, PREPARED_MEMO, TABLE};
+    use super::lock_counters::{self, PREPARED_MEMO, TABLE};
     let ctx = EagerRuntime::new().unwrap();
     let nodes_in_chain = 16_usize; // sin x16, then reduce_sum: 17 planned nodes
     let run = |x: &EagerTensor| {
