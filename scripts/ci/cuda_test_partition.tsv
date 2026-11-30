@@ -70,6 +70,8 @@ host	tenferro-ad	eager::tests::multi_input::backward_shares_one_fragment_per_nod
 host	tenferro-ad	eager::tests::variants::a_length_embedding_derivative_is_keyed_by_shape
 host	tenferro-ad	eager::tests::variants::a_new_structure_over_known_variants_derives_nothing
 host	tenferro-ad	eager::tests::variants::backward_matches_the_functional_gradient_on_a_mixed_graph
+host	tenferro-ad	eager::tests::variants::churn_case_is_finite_for_every_structure
+host	tenferro-ad	eager::tests::variants::churn_finiteness_check_detects_the_retired_exp_tanh_case
 host	tenferro-ad	eager::tests::variants::clearing_the_table_rederives_once
 host	tenferro-ad	eager::tests::variants::concatenate_with_a_promoted_operand_matches_the_functional_gradient
 host	tenferro-ad	eager::tests::variants::concurrent_backward_over_one_variant_agrees

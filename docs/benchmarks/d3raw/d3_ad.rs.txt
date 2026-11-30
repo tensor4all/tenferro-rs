@@ -18,6 +18,34 @@ fn stats(v: &mut Vec<f64>) -> (f64, f64, f64) {
     (v[v.len() / 2], v[0], v[v.len() * 9 / 10])
 }
 
+fn churn_op(s: &mut tenferro_ad::EagerSession<'_>, v: &EagerTensor, bit: bool, exp: bool) -> tenferro_ad::Result<EagerTensor> {
+    if !bit { s.tanh(v) } else if exp { s.exp(v) } else { s.sin(v) }
+}
+
+/// Untimed finiteness gate (#2817): replays every call index the timed loops use and counts non-finite
+/// forward values (each intermediate and the loss) and non-finite cotangent entries.
+fn churn_nonfinite(e: &mut CpuEngine, exp: bool) -> (usize, usize) {
+    let idx: Vec<usize> = std::iter::once(0).chain(std::iter::once(1_000_000)).chain(1..=400).chain(10_001..=10_400).collect();
+    let (mut bad_cases, mut bad_values) = (0, 0);
+    for i in idx {
+        let rt = EagerRuntime::new().unwrap();
+        let leaf = rt.variable_from(t(&[2,2])).unwrap();
+        let mut bad = 0usize;
+        let loss = rt.with_eager_session(e, |s| {
+            let mut v = leaf.clone();
+            for b in 0..11 {
+                v = churn_op(s, &v, (i >> b) & 1 == 1, exp)?;
+                bad += v.value()?.as_slice::<f32>()?.iter().filter(|x| !x.is_finite()).count();
+            }
+            s.reduce_sum(&v, None) }).unwrap();
+        bad += loss.value().unwrap().as_slice::<f32>().unwrap().iter().filter(|x| !x.is_finite()).count();
+        rt.with_eager_session(e, |s| s.backward(&loss)).unwrap();
+        bad += leaf.grad().unwrap().unwrap().as_slice::<f32>().unwrap().iter().filter(|x| !x.is_finite()).count();
+        if bad > 0 { bad_cases += 1; bad_values += bad; }
+    }
+    (bad_cases, bad_values)
+}
+
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let a: Vec<String> = std::env::args().collect();
     let (name, threads) = (a[1].as_str(), a[2].parse::<usize>()?);
@@ -40,15 +68,23 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             fwd: Box::new(|e, l, _| l[0].runtime().with_eager_session(e, |s| {
                 let sq = s.mul(&l[0], &l[0])?; let z = s.add(&sq, &l[1])?; let ex = s.exp(&z)?; let th = s.tanh(&ex)?;
                 s.reduce_sum(&th, None) }).unwrap()) } }
-        "churn" => { let rt = rt.clone(); Case { warm: 0, n: 400,
+        // churn: 11 ops on [2,2] whose sequence is unique per call (bit b of the call index picks the op).
+        // `churn` uses sin/tanh: chosen so every case in the sweep has a finite loss and a finite gradient.
+        // `churnexp` (exp/tanh) is the retired op set, kept only as the "inputs can go Inf" note (#2816); it is not asserted finite.
+        "churn" | "churnexp" => { let rt = rt.clone(); let exp = name == "churnexp"; Case { warm: 0, n: 400,
             leaves: Box::new(move || vec![rt.variable_from(t(&[2,2])).unwrap()]),
-            // structure unique per call: 11 ops, exp/tanh chosen by the bits of the call index
-            fwd: Box::new(|e, l, i| l[0].runtime().with_eager_session(e, |s| {
+            fwd: Box::new(move |e, l, i| l[0].runtime().with_eager_session(e, |s| {
                 let mut v = l[0].clone();
-                for b in 0..11 { v = if (i >> b) & 1 == 1 { s.exp(&v)? } else { s.tanh(&v)? }; }
+                for b in 0..11 { v = churn_op(s, &v, (i >> b) & 1 == 1, exp)?; }
                 s.reduce_sum(&v, None) }).unwrap()) } }
         _ => panic!("case"),
     };
+    if name == "churn" || name == "churnexp" {
+        let (cases, values) = churn_nonfinite(&mut e, name == "churnexp");
+        println!("# {name} nonfinite_cases={cases} nonfinite_values={values} (of 802 replayed call indices)");
+        // hard failure, not a warning: the finite case must stay finite
+        if name == "churn" { assert!(cases == 0, "churn must be finite by construction: {cases} cases, {values} non-finite values"); }
+    }
     // cold: first backward / first fwd+bwd in this fresh process and runtime
     let mut run = |e: &mut CpuEngine, i: usize, mode_fb: bool| -> f64 {
         let l = (c.leaves)();
