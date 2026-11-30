@@ -84,6 +84,8 @@ host	tenferro-ad	eager::tests::leaf_session::runtime_bound_unary_family_preserve
 host	tenferro-ad	eager::tests::multi_input::backward_shares_one_fragment_per_node_and_separates_active_masks
 host	tenferro-ad	eager::tests::variants::a_length_embedding_derivative_is_keyed_by_shape
 host	tenferro-ad	eager::tests::variants::a_new_structure_over_known_variants_derives_nothing
+host	tenferro-ad	eager::tests::variants::an_evicted_variant_rederives_exactly_once
+host	tenferro-ad	eager::tests::variants::backward_is_sound_while_the_table_is_cleared_and_evicted
 host	tenferro-ad	eager::tests::variants::backward_matches_the_functional_gradient_on_a_mixed_graph
 host	tenferro-ad	eager::tests::variants::churn_case_is_finite_for_every_structure
 host	tenferro-ad	eager::tests::variants::churn_finiteness_check_detects_the_retired_exp_tanh_case
@@ -93,9 +95,8 @@ host	tenferro-ad	eager::tests::variants::concurrent_backward_over_one_variant_ag
 host	tenferro-ad	eager::tests::variants::dtype_rank_and_activity_are_part_of_the_variant
 host	tenferro-ad	eager::tests::variants::fragments_do_not_grow_with_distinct_shapes
 host	tenferro-ad	eager::tests::variants::graphs_differing_in_one_variant_never_share_a_fragment
+host	tenferro-ad	eager::tests::variants::lookup_cost_report
 host	tenferro-ad	eager::tests::variants::singleton_axes_split_variants_and_broadcast_gradients_match
-host	tenferro-ad	eager::tests::variants::the_table_evicts_least_recently_used_fragments
-host	tenferro-ad	eager::tests::variants::warm_backward_lookup_and_lock_counts_per_node
 host	tenferro-ad	eager::tests::one_like_tensor_covers_integer_and_bool_dtypes_without_analytic_backend_ops
 host	tenferro-ad	eager::tests::residual_audit::every_primitive_is_swept_or_named
 host	tenferro-ad	eager::tests::residual_audit::no_core_residual_is_declared_but_never_read
@@ -113,8 +114,14 @@ host	tenferro-ad	eager::tests::tensor_read_extension_path_errors_when_runtime_fa
 host	tenferro-ad	eager::tests::untracked_nary_ops_consume_lazy_views_without_materializing_inputs
 host	tenferro-ad	eager::tests::untracked_results_are_retained_without_an_allocation_group
 host	tenferro-ad	eager::tests::untracked_standard_op_results_do_not_enter_value_record_registry
+host	tenferro-ad	eager::tests::variants::the_table_evicts_oldest_published_fragments
+host	tenferro-ad	eager::tests::variants::warm_backward_lookup_and_lock_counts
+host	tenferro-ad	eager::tests::variants::warm_jvp_lookup_and_lock_counts
 host	tenferro-ad	eager::tests::warm_extension_install_skips_install_lock
 host	tenferro-ad	eager::tests::zero_like_tensor_covers_non_f64_dtypes
+host	tenferro-ad	eager::variants::pending_tests::a_held_snapshot_is_immutable_across_publish_evict_and_clear
+host	tenferro-ad	eager::variants::pending_tests::a_plan_that_straddles_a_clear_does_not_publish
+host	tenferro-ad	eager::variants::pending_tests::dropping_a_plan_publishes_its_derivations
 host	tenferro-ad	eager_backend::tests::a_foreign_engine_kind_is_refused_with_a_typed_error
 host	tenferro-ad	eager_backend::tests::cpu_engine_registration_carries_the_engine_id_and_cpu_identity
 host	tenferro-ad	eager_exec::tests::constant_f32_parses_bytes
