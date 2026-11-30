@@ -30,7 +30,7 @@ index 367b071d..2021a0f6 100644
 --- a/crates/tenferro-ad/src/eager/variants.rs
 +++ b/crates/tenferro-ad/src/eager/variants.rs
 @@ -315,6 +315,7 @@ enum EntryRef<'s> {
- 
+
  /// A fragment carried from plan to execution. `Shared` is a borrow out of the
  /// snapshot (no refcount write); `Owned` is a variant this backward derived.
 +thread_local! { pub(crate) static PROF: std::cell::RefCell<[u64;4]> = const { std::cell::RefCell::new([0;4]) }; }
@@ -46,17 +46,17 @@ index 367b071d..2021a0f6 100644
      let mut pending = Pending::new(&ctx.variant_table, &snapshot);
      let mut has_cotangent: HashSet<(usize, u8)> = HashSet::new();
 @@ -843,6 +845,7 @@ pub(crate) fn backward_by_variants(
- 
+
      pending.finish()?;
      drop(pending);
 +    PROF.with(|p| p.borrow_mut()[2] += tp.elapsed().as_nanos() as u64);
- 
+
      // Execute.
      let mut local_prepared = LocalPrepared::default();
 @@ -962,6 +965,7 @@ pub(crate) fn backward_by_variants(
              })
              .collect::<Result<Vec<_>>>()?;
- 
+
 +        let t = std::time::Instant::now();
          let prepared = local_prepared.get(
              ctx,
