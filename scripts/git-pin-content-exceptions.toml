@@ -7,13 +7,7 @@
 # removed. Each entry therefore needs a tracked issue and a concrete reason so
 # that review sees why the deviation is accepted.
 #
-# Current exceptions: `tidu` only (tidu::walk is unpublished). Every other
-# dependency this workspace used to pin has a published release whose sources
-# match and is used from the registry. A warning here does not make a release
-# safe: `cargo publish` would resolve registry tidu 0.1.0, which lacks
-# src/walk.rs, so do not release while the `tidu` entry exists.
-
-[[exception]]
-package = "tidu"
-reason = "tidu::walk is on tensor4all/tidu-rs main (#54, a4f39402) but in no published release. cargo publish strips git/rev and keeps version = \"=0.1.0\", so a consumer of a published tenferro-ad resolves registry tidu 0.1.0, which has no walk module and fails to compile (unresolved import tidu::walk). scripts/release-publish.py would catch this late, in its verifying cargo package / publish --dry-run, not at PR time. Remove this entry once a tidu release containing src/walk.rs is published; then drop git/rev AND bump the version requirement to that release (registry 0.1.0 already exists with different content, so \"=0.1.0\" cannot just be switched to the registry). Do not merge this PR before that."
-issue = "https://github.com/tensor4all/tenferro-rs/issues/2798"
+# Current exceptions: none. Every dependency this workspace used to pin has a
+# published release whose sources match and is used from the registry. The
+# former `tidu` entry was removed when tidu 0.3.0 (which contains src/walk.rs)
+# was published and the workspace moved to the registry release.
