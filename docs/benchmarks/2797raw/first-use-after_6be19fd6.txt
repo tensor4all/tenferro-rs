@@ -1,0 +1,9 @@
+# first-use per variant, label=after_6be19fd6 host=minisforum 2026-11-30T04:27:08Z rev=6be19fd6 taskset=2 samples=30
+# case,variants_in_graph,first_us,second_us,first_minus_second_us
+reduce_sum[64],1,70.6,13.5,57.2
+exp[64],2,147.8,23.7,124.1
+tanh[64],2,238.2,32.0,206.2
+add[64]+[64],2,184.5,29.7,154.9
+mul[64]*[64],2,238.8,32.4,206.3
+matmul[64,64],2,320.5,90.0,230.5
+svd[64,64] (3 sums, 2 adds),6,2614.6,646.2,1968.4

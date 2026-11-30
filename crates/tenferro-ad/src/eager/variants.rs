@@ -1,0 +1,820 @@
+//! Per-variant derived fragments for eager backward (tenferro-rs#2797).
+//!
+//! # Variant
+//!
+//! A **variant** is the unit of reuse: one recorded operation kind together with
+//! everything that makes *its derivative program* differ. [`VariantKey`] is that
+//! definition in code:
+//!
+//! - the operation identity and attributes (`StdTensorOp`, including an
+//!   extension operation's identity and its attributes such as einsum subscripts,
+//!   axis lists or a reshape's target extents);
+//! - the dtype and rank of every input (the extents are *not* part of it: the
+//!   derived program is written over symbolic extents), with two exceptions where
+//!   the derivative genuinely differs with the extents and the concrete input
+//!   shapes are part of the variant: an operation whose derivative embeds literal
+//!   lengths (concatenate, pad, slice, dynamic update), and an input with an
+//!   extent-1 axis (the VJP of a broadcast reduces exactly the axes it expanded
+//!   from extent 1);
+//! - the active-input mask (which inputs a requested leaf is reachable from) and
+//!   the active-output mask (which outputs receive a cotangent);
+//! - the execution context the fragment is prepared for: runtime epoch and
+//!   engine target.
+//!
+//! The graph around a node, the position of the node in the journal and the
+//! concrete extents are not part of it. The fragment for a variant is a function
+//! of the variant alone: it is derived from a single-node program built from the
+//! key and nothing else (see [`derive_fragment`]).
+//!
+//! There is no structural hash of the recorded graph and no promotion of one
+//! variant to another: each variant is derived on its own first use and is
+//! looked up by its own key.
+//!
+//! # Size bound
+//!
+//! The table holds at most [`VARIANT_TABLE_LIMIT`] fragments and evicts the
+//! least recently used. For a fixed set of operations whose inputs have no
+//! extent-1 axis it is bounded by the variant set (operations x dtypes x ranks x
+//! activity masks), which does not grow with distinct shapes. It needs an LRU
+//! because the variant set is not finite in general: operation *attributes* are
+//! open-ended (einsum subscripts, axis lists), and the two shape-keyed cases
+//! above grow with the distinct shapes they see. Each fragment additionally keeps at most
+//! [`PREPARED_PER_FRAGMENT`] shape-specialized `Prepared` handles (a `Prepared`
+//! that contains `dot_general` cannot be reused at another shape); that memo is
+//! the only place where concrete extents are kept, and it is capped per
+//! fragment, so the total is at most `VARIANT_TABLE_LIMIT x
+//! PREPARED_PER_FRAGMENT`.
+
+use std::collections::{HashMap, HashSet};
+use std::sync::{Arc, Mutex};
+
+use lru::LruCache;
+use tenferro_ops::dim_expr::DimExpr;
+use tenferro_ops::std_tensor_op::StdTensorOp;
+use tenferro_runtime::program::{
+    CoreSemanticOp, FrozenProgram, ProgramInputSpec, ProgramValue, SemanticOpRef,
+    SemanticProgramBuilder,
+};
+use tenferro_runtime::{
+    CompiledGraph, EngineTarget, ErrorPhase, ExecutionEngine, GraphCompiler, InputSignature,
+    Prepared, RuntimeEpoch,
+};
+use tenferro_tensor::{CacheStats, DType, Engine, Tensor, TensorRead};
+
+use super::residuals::SavedValue;
+use super::semantic::{NodeOutputMeta, SemanticValue};
+use super::{run_prepared_on, EagerRuntime, EagerTensor, Error, Result};
+
+/// Maximum number of fragments one runtime keeps.
+pub(crate) const VARIANT_TABLE_LIMIT: usize = 4096;
+/// Maximum number of shape-specialized `Prepared` handles one fragment keeps.
+pub(crate) const PREPARED_PER_FRAGMENT: usize = 4;
+
+/// Inputs and outputs a variant can address in its activity masks.
+const MAX_MASK_BITS: usize = 64;
+
+/// The unit of reuse; see the module documentation.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub(crate) struct VariantKey {
+    op: StdTensorOp,
+    inputs: Box<[(DType, u8)]>,
+    active_inputs: u64,
+    active_outputs: u64,
+    /// Concrete input shapes. `None` for a shape-generic variant. `Some` only
+    /// for an operation whose derivative embeds literal lengths (concatenate,
+    /// pad, slice, dynamic update): there the shapes are what make the
+    /// derivative differ, so they are part of the variant.
+    shapes: Option<Box<[Box<[usize]>]>>,
+    epoch: RuntimeEpoch,
+    target: EngineTarget,
+}
+
+/// The derived and optimized VJP program of one variant.
+pub(crate) struct VariantFragment {
+    program: CompiledGraph,
+    /// Program input index of the cotangent of each node output.
+    cotangent_inputs: Box<[Option<usize>]>,
+    /// `(node output index, program input index)` of each saved output.
+    saved_outputs: Box<[(usize, usize)]>,
+    /// Program output index of the cotangent of each node input.
+    input_cotangents: Box<[Option<usize>]>,
+    /// How the program reads the primal value of each node input.
+    input_uses: Box<[InputUse]>,
+    prepared: Mutex<Vec<(InputSignature, Arc<Prepared>)>>,
+}
+
+/// What the table remembers about a variant key.
+#[derive(Clone)]
+enum TableEntry {
+    /// The derived fragment.
+    Fragment(Arc<VariantFragment>),
+    /// The shape-generic derivation needs literal lengths: look up the
+    /// shape-specialized key instead.
+    NeedsShapes,
+    /// The rules cannot derive this variant: use the whole-journal path.
+    Unsupported,
+}
+
+/// The per-runtime variant table.
+pub(crate) struct VariantTable {
+    entries: LruCache<VariantKey, TableEntry>,
+    limit: usize,
+    stats: CacheStats,
+}
+
+impl Default for VariantTable {
+    fn default() -> Self {
+        Self {
+            entries: LruCache::unbounded(),
+            limit: VARIANT_TABLE_LIMIT,
+            stats: CacheStats::empty(),
+        }
+    }
+}
+
+impl std::fmt::Debug for VariantTable {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("VariantTable")
+            .field("entries", &self.entries.len())
+            .field("stats", &self.stats)
+            .finish()
+    }
+}
+
+impl VariantTable {
+    pub(crate) fn clear(&mut self) {
+        let clears = self.stats.clears.saturating_add(1);
+        self.entries.clear();
+        self.stats = CacheStats {
+            clears,
+            ..CacheStats::empty()
+        };
+    }
+
+    pub(crate) fn stats(&self) -> CacheStats {
+        let mut stats = self.stats;
+        stats.entries = self.entries.len();
+        stats
+    }
+
+    #[cfg(test)]
+    pub(crate) fn set_limit_for_test(&mut self, limit: usize) {
+        self.limit = limit.max(1);
+        while self.entries.len() > self.limit {
+            self.entries.pop_lru();
+            self.stats.evictions = self.stats.evictions.saturating_add(1);
+        }
+    }
+
+    /// The largest number of shape-specialized `Prepared` handles any one
+    /// fragment holds.
+    #[cfg(test)]
+    pub(crate) fn max_prepared_per_fragment(&self) -> usize {
+        self.entries
+            .iter()
+            .map(|(_, entry)| match entry {
+                TableEntry::Fragment(fragment) => {
+                    fragment.prepared.lock().map_or(0, |memo| memo.len())
+                }
+                _ => 0,
+            })
+            .max()
+            .unwrap_or(0)
+    }
+
+    fn get(&mut self, key: &VariantKey) -> Option<TableEntry> {
+        match self.entries.get(key) {
+            Some(entry) => {
+                self.stats.hits = self.stats.hits.saturating_add(1);
+                Some(entry.clone())
+            }
+            None => {
+                self.stats.misses = self.stats.misses.saturating_add(1);
+                None
+            }
+        }
+    }
+
+    fn insert(&mut self, key: VariantKey, entry: TableEntry) {
+        // A concurrent derivation of the same variant replaces an equal entry.
+        self.entries.push(key, entry);
+        while self.entries.len() > self.limit {
+            self.entries.pop_lru();
+            self.stats.evictions = self.stats.evictions.saturating_add(1);
+        }
+    }
+}
+
+/// Dtype and rank of one recorded value, from its record.
+fn value_signature(value: &SemanticValue) -> Option<(DType, usize)> {
+    if let Some(data) = value.leaf_value() {
+        return Some((data.dtype(), data.shape().len()));
+    }
+    let parts = value.op_parts()?;
+    let meta = parts.meta?.get(value.output_index() as usize)?;
+    Some((meta.dtype, meta.shape.len()))
+}
+
+/// Concrete shape of one recorded value.
+fn value_shape(value: &SemanticValue) -> Option<&[usize]> {
+    if let Some(data) = value.leaf_value() {
+        return Some(data.shape());
+    }
+    let parts = value.op_parts()?;
+    let meta: &NodeOutputMeta = parts.meta?.get(value.output_index() as usize)?;
+    Some(&meta.shape)
+}
+
+/// Why a fragment could not be derived.
+enum Derivation {
+    /// The rules need literal lengths and the key is shape-generic.
+    NeedsShapes,
+    /// Any other failure.
+    Failed,
+}
+
+fn derive_fragment(
+    ctx: &EagerRuntime,
+    key: &VariantKey,
+    saved_outputs: &[usize],
+) -> std::result::Result<VariantFragment, Derivation> {
+    derive_fragment_inner(ctx, key, saved_outputs).map_err(|error| {
+        let needs_literal = matches!(
+            &error,
+            Error::RuntimeStateSource { source, .. }
+                if source
+                    .downcast_ref::<crate::semantic_transform::SemanticAdTransformError>()
+                    .is_some_and(|inner| matches!(
+                        inner,
+                        crate::semantic_transform::SemanticAdTransformError::UnsupportedMetadata { .. }
+                    ))
+        );
+        if needs_literal && key.shapes.is_none() {
+            Derivation::NeedsShapes
+        } else {
+            Derivation::Failed
+        }
+    })
+}
+
+fn derive_fragment_inner(
+    ctx: &EagerRuntime,
+    key: &VariantKey,
+    saved_outputs: &[usize],
+) -> Result<VariantFragment> {
+    fn map<E>(source: E) -> Error
+    where
+        E: std::error::Error + Send + Sync + 'static,
+    {
+        Error::runtime_state_source("eager variant fragment", ErrorPhase::GraphBuild, source)
+    }
+    let mut builder = SemanticProgramBuilder::new();
+    let mut inputs: Vec<ProgramValue> = Vec::with_capacity(key.inputs.len());
+    for (index, &(dtype, rank)) in key.inputs.iter().enumerate() {
+        let spec = match &key.shapes {
+            Some(shapes) => {
+                ProgramInputSpec::new(dtype, shapes[index].iter().copied().map(DimExpr::Const))
+            }
+            None => ProgramInputSpec::new(
+                dtype,
+                (0..rank as usize).map(|axis| DimExpr::InputDim {
+                    input_idx: index,
+                    axis,
+                }),
+            ),
+        };
+        inputs.push(builder.input(spec).map_err(map)?);
+    }
+    let outputs = super::semantic::append_op(&mut builder, &key.op, &inputs)?;
+    let frozen: FrozenProgram = builder.finish(&outputs).map_err(map)?;
+    let active_inputs: Vec<bool> = (0..key.inputs.len())
+        .map(|i| key.active_inputs >> i & 1 == 1)
+        .collect();
+    let active_outputs: Vec<bool> = (0..outputs.len())
+        .map(|o| key.active_outputs >> o & 1 == 1)
+        .collect();
+    let (derivative, saved_input_indices) =
+        crate::semantic_transform::semantic_vjp_with_saved_outputs(
+            &frozen,
+            &active_inputs,
+            &active_outputs,
+            &ctx.semantic_extension_rules,
+            saved_outputs,
+        )
+        .map_err(map)?;
+    let input_uses = classify_program_inputs(derivative.frozen(), key.inputs.len());
+    let program = GraphCompiler::new().compile_frozen_program(derivative.frozen())?;
+    Ok(VariantFragment {
+        program,
+        cotangent_inputs: derivative.derivative_input_indices().into(),
+        saved_outputs: saved_outputs
+            .iter()
+            .copied()
+            .zip(saved_input_indices)
+            .collect(),
+        input_cotangents: derivative.derivative_output_indices().into(),
+        input_uses,
+        prepared: Mutex::new(Vec::new()),
+    })
+}
+
+/// How a fragment reads the primal value of each node input.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum InputUse {
+    /// Not an operand of any operation.
+    Unused,
+    /// Read only for its shape (`ShapeOf`): any tensor of that dtype and shape
+    /// gives the same result.
+    ShapeOnly,
+    /// Its values are read.
+    Value,
+}
+
+/// How the program reads each of the first `count` inputs.
+fn classify_program_inputs(frozen: &FrozenProgram, count: usize) -> Box<[InputUse]> {
+    let inputs = frozen.program.inputs();
+    let mut uses = vec![InputUse::Unused; count];
+    let mut mark = |value: &ProgramValue, shape_only: bool| {
+        let Some(position) = inputs
+            .iter()
+            .position(|input| input == value)
+            .filter(|&position| position < count)
+        else {
+            return;
+        };
+        if !shape_only {
+            uses[position] = InputUse::Value;
+        } else if uses[position] == InputUse::Unused {
+            uses[position] = InputUse::ShapeOnly;
+        }
+    };
+    for operation in frozen.program.operations() {
+        // Operands that only supply an extent: everything `ShapeOf` reads, and
+        // the shape-anchor operands after the first of a symbolic
+        // `BroadcastInDim` / `Reshape`. Any other consumer reads values.
+        let first_shape_operand = match operation.op() {
+            SemanticOpRef::Core(CoreSemanticOp::ShapeOf { .. }) => 0,
+            SemanticOpRef::Core(
+                CoreSemanticOp::BroadcastInDim { .. } | CoreSemanticOp::Reshape { .. },
+            ) => 1,
+            _ => usize::MAX,
+        };
+        for (position, value) in operation.inputs().iter().enumerate() {
+            mark(value, position >= first_shape_operand);
+        }
+    }
+    for value in frozen.program.outputs() {
+        mark(value, false);
+    }
+    uses.into_boxed_slice()
+}
+
+fn residual_outputs(ctx: &EagerRuntime, op: &StdTensorOp, outputs: usize) -> Vec<usize> {
+    let mask = super::residuals::residual_mask(ctx, op);
+    (0..outputs)
+        .filter(|&index| mask.declares_output(index))
+        .collect()
+}
+
+/// One planned node of a backward walk.
+struct PlannedNode<'a> {
+    value: &'a SemanticValue,
+    fragment: Arc<VariantFragment>,
+    active_inputs: Vec<bool>,
+    active_outputs: Vec<bool>,
+}
+
+/// Outcome of trying the per-variant path.
+pub(crate) enum VariantBackward {
+    /// One gradient per requested leaf, in the order requested.
+    Gradients(Vec<Tensor>),
+    /// The path does not apply to this graph; use the whole-journal path.
+    Unsupported,
+}
+
+/// Reverse pass over the recorded graph: one derived fragment per node variant.
+///
+/// Returns [`VariantBackward::Unsupported`], before any execution, when the
+/// graph contains something this path does not cover: a recorded program, a node
+/// recorded without concrete metadata, or a primal value the fragment reads that
+/// is neither a leaf nor a saved residual.
+pub(crate) fn backward_by_variants(
+    ctx: &Arc<EagerRuntime>,
+    engine: &mut dyn ExecutionEngine,
+    output: &EagerTensor,
+    wrts: &[&EagerTensor],
+    seed: &Tensor,
+) -> Result<VariantBackward> {
+    let Some(root) = output.semantic.as_ref() else {
+        return Ok(VariantBackward::Unsupported);
+    };
+    let Some(wrt_nodes) = wrts
+        .iter()
+        .map(|wrt| wrt.semantic.as_ref().map(SemanticValue::node_id))
+        .collect::<Option<Vec<_>>>()
+    else {
+        return Ok(VariantBackward::Unsupported);
+    };
+    let wrt_set: HashSet<usize> = wrt_nodes.iter().copied().collect();
+
+    // Post-order over operation nodes (inputs before consumers).
+    let mut order: Vec<&SemanticValue> = Vec::new();
+    let mut active: HashMap<usize, bool> = HashMap::new();
+    {
+        let mut stack: Vec<(&SemanticValue, usize)> = vec![(root, 0)];
+        let mut entered: HashSet<usize> = HashSet::new();
+        entered.insert(root.node_id());
+        while let Some(&mut (value, ref mut next)) = stack.last_mut() {
+            if value.is_program() {
+                return Ok(VariantBackward::Unsupported);
+            }
+            let children = value.child_values();
+            if *next < children.len() {
+                let child = &children[*next];
+                *next += 1;
+                if entered.insert(child.node_id()) {
+                    stack.push((child, 0));
+                }
+                continue;
+            }
+            let is_active = if value.is_leaf() {
+                wrt_set.contains(&value.node_id())
+            } else {
+                children
+                    .iter()
+                    .any(|child| active.get(&child.node_id()).copied().unwrap_or(false))
+            };
+            active.insert(value.node_id(), is_active);
+            if !value.is_leaf() {
+                order.push(value);
+            }
+            stack.pop();
+        }
+    }
+    if !active.get(&root.node_id()).copied().unwrap_or(false) {
+        return Ok(VariantBackward::Unsupported);
+    }
+
+    let saved = output
+        .trace
+        .as_ref()
+        .map(super::residuals::EagerTrace::collect)
+        .unwrap_or_default();
+    let saved: HashMap<(usize, u8), &SavedValue> = saved
+        .iter()
+        .map(|value| (value.semantic.identity(), value))
+        .collect();
+
+    let target = ctx.ensure_engine(engine)?;
+    let epoch = ctx.runtime.epoch().map_err(|source| {
+        Error::runtime_state_source("eager variant backward", ErrorPhase::Execution, source)
+    })?;
+
+    // Plan: which outputs receive a cotangent, which inputs are active, and the
+    // fragment of each node's variant. No execution happens here.
+    let mut has_cotangent: HashSet<(usize, u8)> = HashSet::new();
+    has_cotangent.insert(root.identity());
+    let mut plan: Vec<PlannedNode<'_>> = Vec::new();
+    for &value in order.iter().rev() {
+        let Some(parts) = value.op_parts() else {
+            return Ok(VariantBackward::Unsupported);
+        };
+        let outputs = parts.outputs as usize;
+        let inputs = parts.inputs;
+        if parts.meta.is_none() || inputs.len() > MAX_MASK_BITS || outputs > MAX_MASK_BITS {
+            return Ok(VariantBackward::Unsupported);
+        }
+        let node = value.node_id();
+        let active_outputs: Vec<bool> = (0..outputs)
+            .map(|o| has_cotangent.contains(&(node, o as u8)))
+            .collect();
+        if !active_outputs.iter().any(|&a| a) || !active.get(&node).copied().unwrap_or(false) {
+            continue;
+        }
+        let active_inputs: Vec<bool> = inputs
+            .iter()
+            .map(|child| active.get(&child.node_id()).copied().unwrap_or(false))
+            .collect();
+        let mut signature = Vec::with_capacity(inputs.len());
+        let mut has_unit_axis = false;
+        for child in inputs {
+            let (Some((dtype, rank)), Some(shape)) = (value_signature(child), value_shape(child))
+            else {
+                return Ok(VariantBackward::Unsupported);
+            };
+            if rank > MAX_MASK_BITS {
+                return Ok(VariantBackward::Unsupported);
+            }
+            signature.push((dtype, rank as u8));
+            has_unit_axis |= shape.contains(&1);
+        }
+        let key = VariantKey {
+            op: parts.op.clone(),
+            inputs: signature.into_boxed_slice(),
+            active_inputs: mask_bits(&active_inputs),
+            active_outputs: mask_bits(&active_outputs),
+            // The rules decide whether a broadcast expanded an extent-1 axis by
+            // reading the extent, which a symbolic program cannot show them: an
+            // input with an extent-1 axis is therefore keyed by its shapes.
+            shapes: has_unit_axis.then(|| {
+                inputs
+                    .iter()
+                    .map(|child| value_shape(child).map(Box::from).unwrap_or_default())
+                    .collect()
+            }),
+            epoch,
+            target: target.clone(),
+        };
+        let shapes = || -> Box<[Box<[usize]>]> {
+            inputs
+                .iter()
+                .map(|child| value_shape(child).map(Box::from).unwrap_or_default())
+                .collect()
+        };
+        let Some(fragment) = fragment_for(ctx, key, outputs, &shapes)? else {
+            return Ok(VariantBackward::Unsupported);
+        };
+        // A cotangent flows to an input only if this fragment produces one for
+        // it (an integer-valued or non-differentiable input gets none).
+        for (index, child) in inputs.iter().enumerate() {
+            if active_inputs[index] && fragment.input_cotangents[index].is_some() {
+                has_cotangent.insert(child.identity());
+            }
+        }
+        // Every primal value the fragment reads must be available.
+        for (index, child) in inputs.iter().enumerate() {
+            if fragment.input_uses[index] == InputUse::Value
+                && !child.is_leaf()
+                && !saved.contains_key(&child.identity())
+            {
+                return Ok(VariantBackward::Unsupported);
+            }
+        }
+        for &(out, _) in fragment.saved_outputs.iter() {
+            if !saved.contains_key(&(node, out as u8)) {
+                return Ok(VariantBackward::Unsupported);
+            }
+        }
+        plan.push(PlannedNode {
+            value,
+            fragment,
+            active_inputs,
+            active_outputs,
+        });
+    }
+
+    // Execute.
+    let seed = {
+        let session: &mut dyn Engine = &mut *engine;
+        session.to_contiguous_read(TensorRead::from_tensor(seed))?
+    };
+    let mut cotangents: HashMap<(usize, u8), Tensor> = HashMap::new();
+    cotangents.insert(root.identity(), seed);
+    for node in &plan {
+        let parts = node.value.op_parts().expect("planned operation node");
+        let node_id = node.value.node_id();
+        let fragment = &node.fragment;
+        let program_inputs = fragment.program.program().inputs().len();
+
+        // Inputs the fragment does not read by value and that were not saved
+        // (a non-leaf intermediate whose handle may be gone) still have to be
+        // bound, because the program is written over their shapes. They borrow
+        // any bound tensor of the same dtype and shape, and only allocate when
+        // there is none.
+        let out_meta = parts.meta.expect("planned node has metadata");
+        let mut slots: Vec<(usize, DType, &[usize])> = Vec::new();
+        let mut placeholders: Vec<usize> = Vec::new();
+        for (index, child) in parts.inputs.iter().enumerate() {
+            if child.is_leaf() || saved.contains_key(&child.identity()) {
+                let (dtype, _) = value_signature(child).expect("planned input signature");
+                slots.push((
+                    index,
+                    dtype,
+                    value_shape(child).expect("planned input shape"),
+                ));
+            } else {
+                placeholders.push(index);
+            }
+        }
+        for (out, input) in fragment.cotangent_inputs.iter().enumerate() {
+            if let (Some(input), true) = (input, node.active_outputs[out]) {
+                slots.push((*input, out_meta[out].dtype, &out_meta[out].shape));
+            }
+        }
+        for &(out, input) in fragment.saved_outputs.iter() {
+            slots.push((input, out_meta[out].dtype, &out_meta[out].shape));
+        }
+        let mut dummies: Vec<Option<Tensor>> = (0..parts.inputs.len()).map(|_| None).collect();
+        let mut donors: Vec<(usize, usize)> = Vec::new();
+        for &index in &placeholders {
+            let child = &parts.inputs[index];
+            let (dtype, _) = value_signature(child).expect("planned input signature");
+            let shape = value_shape(child)
+                .ok_or_else(|| Error::Internal("planned input has no concrete shape".into()))?;
+            if let Some(&(slot, _, _)) = slots.iter().find(|&&(_, d, sh)| d == dtype && sh == shape)
+            {
+                donors.push((index, slot));
+            } else {
+                let host = Tensor::zeros(dtype, shape)?;
+                let session: &mut dyn Engine = &mut *engine;
+                dummies[index] = Some(
+                    session
+                        .upload_host_tensor(TensorRead::from_tensor(&host))
+                        .map_err(Error::from)?,
+                );
+            }
+        }
+        let taken: Vec<Option<Tensor>> = (0..parts.outputs as usize)
+            .map(|o| {
+                if node.active_outputs[o] {
+                    cotangents.remove(&(node_id, o as u8))
+                } else {
+                    None
+                }
+            })
+            .collect();
+
+        let mut reads: Vec<Option<TensorRead<'_>>> = (0..program_inputs).map(|_| None).collect();
+        for (index, child) in parts.inputs.iter().enumerate() {
+            let read = if let Some(dummy) = &dummies[index] {
+                TensorRead::from_tensor(dummy)
+            } else if placeholders.contains(&index) {
+                continue; // bound from a donor below
+            } else if let Some(data) = child.leaf_value() {
+                data.tensor_read().map_err(|error| {
+                    Error::runtime_state_source(
+                        "eager variant backward",
+                        ErrorPhase::Execution,
+                        error,
+                    )
+                })?
+            } else {
+                let value = saved
+                    .get(&child.identity())
+                    .expect("availability was checked while planning");
+                value.value.tensor_read("eager variant primal")?
+            };
+            reads[index] = Some(read);
+        }
+        for (out, input) in fragment.cotangent_inputs.iter().enumerate() {
+            if let (Some(input), Some(tensor)) = (input, taken[out].as_ref()) {
+                reads[*input] = Some(TensorRead::from_tensor(tensor));
+            }
+        }
+        for &(out, input) in fragment.saved_outputs.iter() {
+            let value = saved
+                .get(&(node_id, out as u8))
+                .expect("availability was checked while planning");
+            reads[input] = Some(value.value.tensor_read("eager variant output")?);
+        }
+        for &(index, slot) in &donors {
+            reads[index] = reads[slot].clone();
+        }
+        let reads = reads
+            .into_iter()
+            .enumerate()
+            .map(|(index, read)| {
+                read.ok_or_else(|| {
+                    Error::Internal(format!("variant fragment input {index} was not bound"))
+                })
+            })
+            .collect::<Result<Vec<_>>>()?;
+
+        let prepared = prepared_for(ctx, fragment, &reads, &target)?;
+        let results = run_prepared_on(&ctx.runtime, engine, &prepared, &reads)?;
+        drop(reads);
+        drop(taken);
+        drop(dummies);
+
+        let session: &mut dyn Engine = &mut *engine;
+        let mut results: Vec<Option<Tensor>> = results.into_iter().map(Some).collect();
+        for (index, child) in parts.inputs.iter().enumerate() {
+            if !node.active_inputs[index] {
+                continue;
+            }
+            let Some(output_index) = fragment.input_cotangents.get(index).copied().flatten() else {
+                continue;
+            };
+            let Some(contribution) = results.get_mut(output_index).and_then(Option::take) else {
+                return Err(Error::Internal(format!(
+                    "variant fragment output {output_index} is unavailable"
+                )));
+            };
+            match cotangents.remove(&child.identity()) {
+                Some(existing) => {
+                    let sum = session
+                        .add_read(
+                            TensorRead::from_tensor(&existing),
+                            TensorRead::from_tensor(&contribution),
+                        )
+                        .map_err(Error::from)?;
+                    cotangents.insert(child.identity(), sum);
+                }
+                None => {
+                    cotangents.insert(child.identity(), contribution);
+                }
+            }
+        }
+    }
+
+    let mut gradients = Vec::with_capacity(wrts.len());
+    for node in wrt_nodes {
+        // A leaf reached by no cotangent is an error the whole-journal path
+        // reports with its own message.
+        match cotangents.remove(&(node, 0)) {
+            Some(gradient) => gradients.push(gradient),
+            None => return Ok(VariantBackward::Unsupported),
+        }
+    }
+    Ok(VariantBackward::Gradients(gradients))
+}
+
+fn mask_bits(mask: &[bool]) -> u64 {
+    mask.iter()
+        .enumerate()
+        .fold(0, |bits, (index, &set)| bits | (u64::from(set) << index))
+}
+
+/// The fragment of `key`'s variant, deriving it on first use; `None` when the
+/// rules cannot derive it (the whole-journal path then runs).
+fn fragment_for(
+    ctx: &EagerRuntime,
+    mut key: VariantKey,
+    outputs: usize,
+    shapes: &dyn Fn() -> Box<[Box<[usize]>]>,
+) -> Result<Option<Arc<VariantFragment>>> {
+    let entry = ctx.lock_variant_table()?.get(&key);
+    match entry {
+        Some(TableEntry::Fragment(fragment)) => return Ok(Some(fragment)),
+        Some(TableEntry::Unsupported) => return Ok(None),
+        // The shape-generic derivation is known to need literal lengths: look
+        // up the shape-specialized key instead.
+        Some(TableEntry::NeedsShapes) => {
+            key.shapes = Some(shapes());
+            let entry = ctx.lock_variant_table()?.get(&key);
+            match entry {
+                Some(TableEntry::Fragment(fragment)) => return Ok(Some(fragment)),
+                Some(_) => return Ok(None),
+                None => {}
+            }
+        }
+        None => {}
+    }
+    let saved_outputs = residual_outputs(ctx, &key.op, outputs);
+    match derive_fragment(ctx, &key, &saved_outputs) {
+        Ok(fragment) => {
+            let fragment = Arc::new(fragment);
+            ctx.lock_variant_table()?
+                .insert(key, TableEntry::Fragment(Arc::clone(&fragment)));
+            Ok(Some(fragment))
+        }
+        Err(Derivation::NeedsShapes) => {
+            let generic = key.clone();
+            ctx.lock_variant_table()?
+                .insert(generic, TableEntry::NeedsShapes);
+            let mut specialized = key;
+            specialized.shapes = Some(shapes());
+            fragment_for(ctx, specialized, outputs, shapes)
+        }
+        Err(Derivation::Failed) => {
+            ctx.lock_variant_table()?
+                .insert(key, TableEntry::Unsupported);
+            Ok(None)
+        }
+    }
+}
+
+fn prepared_for(
+    ctx: &EagerRuntime,
+    fragment: &VariantFragment,
+    reads: &[TensorRead<'_>],
+    target: &EngineTarget,
+) -> Result<Arc<Prepared>> {
+    let poisoned =
+        || Error::runtime_state("variant_fragment", ErrorPhase::Execution, "lock poisoned");
+    {
+        let memo = fragment.prepared.lock().map_err(|_| poisoned())?;
+        if let Some((_, prepared)) = memo.iter().find(|(sig, _)| sig.matches_reads(reads)) {
+            return Ok(Arc::clone(prepared));
+        }
+    }
+    // Prepare outside the lock: a first use at a new shape must not block other
+    // threads running the shapes already prepared.
+    let prepared = Arc::new(ctx.runtime.prepare(
+        &fragment.program,
+        reads,
+        std::slice::from_ref(target),
+    )?);
+    let signature = InputSignature::from_reads(reads).map_err(|source| {
+        Error::runtime_state_source("variant_fragment", ErrorPhase::Execution, source)
+    })?;
+    let mut memo = fragment.prepared.lock().map_err(|_| poisoned())?;
+    if let Some((_, existing)) = memo.iter().find(|(sig, _)| *sig == signature) {
+        return Ok(Arc::clone(existing));
+    }
+    if memo.len() >= PREPARED_PER_FRAGMENT {
+        memo.remove(0);
+    }
+    memo.push((signature, Arc::clone(&prepared)));
+    Ok(prepared)
+}

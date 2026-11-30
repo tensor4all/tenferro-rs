@@ -1,0 +1,513 @@
+//! Per-variant derived fragments for eager backward (tenferro-rs#2797).
+
+use crate::{EagerRuntime, EagerTensor, Tensor};
+use tenferro_cpu::CpuEngine;
+
+fn vec_f64(ctx: &std::sync::Arc<EagerRuntime>, values: &[f64]) -> EagerTensor {
+    ctx.variable_from(Tensor::from_vec_col_major(vec![values.len()], values.to_vec()).unwrap())
+        .unwrap()
+}
+
+fn vec_f32(ctx: &std::sync::Arc<EagerRuntime>, values: &[f32]) -> EagerTensor {
+    ctx.variable_from(Tensor::from_vec_col_major(vec![values.len()], values.to_vec()).unwrap())
+        .unwrap()
+}
+
+fn grad_f64(x: &EagerTensor) -> Vec<f64> {
+    x.grad()
+        .unwrap()
+        .unwrap()
+        .as_slice::<f64>()
+        .unwrap()
+        .to_vec()
+}
+
+fn fragments(ctx: &std::sync::Arc<EagerRuntime>) -> tenferro_tensor::CacheStats {
+    ctx.cache_stats().unwrap().variant_fragments
+}
+
+fn backward_of(
+    ctx: &std::sync::Arc<EagerRuntime>,
+    x: &EagerTensor,
+    f: impl Fn(&mut crate::EagerSession<'_>, &EagerTensor) -> crate::Result<EagerTensor>,
+) {
+    let loss = ctx
+        .with_eager_session(&mut CpuEngine::serial(), |s| {
+            let y = f(s, x)?;
+            s.reduce_sum(&y, None)
+        })
+        .unwrap();
+    ctx.with_eager_session(&mut CpuEngine::serial(), |s| s.backward(&loss))
+        .unwrap();
+}
+
+/// Two graphs that differ in exactly one node's variant each hit their own
+/// fragment; neither reuses the other's.
+#[test]
+fn graphs_differing_in_one_variant_never_share_a_fragment() {
+    let ctx = EagerRuntime::new().unwrap();
+    let xs = [0.3_f64, -0.5, 0.8];
+
+    // Graph A: sum(exp(x)).
+    let a = vec_f64(&ctx, &xs);
+    backward_of(&ctx, &a, |s, x| s.exp(x));
+    let after_a = fragments(&ctx);
+    assert_eq!(
+        after_a.misses, 2,
+        "exp and reduce_sum are derived once each"
+    );
+    for (g, x) in grad_f64(&a).iter().zip(xs) {
+        assert!((g - x.exp()).abs() < 1e-12);
+    }
+
+    // Graph B differs from A only in the unary node: tanh instead of exp.
+    let b = vec_f64(&ctx, &xs);
+    backward_of(&ctx, &b, |s, x| s.tanh(x));
+    let after_b = fragments(&ctx);
+    assert_eq!(after_b.misses, after_a.misses + 1, "only tanh is new");
+    assert_eq!(after_b.hits, after_a.hits + 1, "reduce_sum is shared");
+    for (g, x) in grad_f64(&b).iter().zip(xs) {
+        let want = 1.0 - x.tanh() * x.tanh();
+        assert!((g - want).abs() < 1e-12, "tanh gradient, not exp's");
+    }
+
+    // Re-running each hits only its own fragment: no new derivations.
+    let c = vec_f64(&ctx, &xs);
+    backward_of(&ctx, &c, |s, x| s.exp(x));
+    let d = vec_f64(&ctx, &xs);
+    backward_of(&ctx, &d, |s, x| s.tanh(x));
+    assert_eq!(fragments(&ctx).misses, after_b.misses);
+    assert_eq!(grad_f64(&c), grad_f64(&a));
+    assert_eq!(grad_f64(&d), grad_f64(&b));
+}
+
+/// dtype, rank and activity each split a variant.
+#[test]
+fn dtype_rank_and_activity_are_part_of_the_variant() {
+    let ctx = EagerRuntime::new().unwrap();
+    let f64x = vec_f64(&ctx, &[0.1, 0.2]);
+    backward_of(&ctx, &f64x, |s, x| s.exp(x));
+    let base = fragments(&ctx).misses;
+
+    // Same op and rank, other dtype: a new variant.
+    let f32x = vec_f32(&ctx, &[0.1, 0.2]);
+    let loss = ctx
+        .with_eager_session(&mut CpuEngine::serial(), |s| {
+            let y = s.exp(&f32x)?;
+            s.reduce_sum(&y, None)
+        })
+        .unwrap();
+    ctx.with_eager_session(&mut CpuEngine::serial(), |s| s.backward(&loss))
+        .unwrap();
+    assert_eq!(
+        fragments(&ctx).misses,
+        base + 2,
+        "f32 exp and f32 reduce_sum"
+    );
+
+    // Same op and dtype, other rank: a new variant.
+    let before = fragments(&ctx).misses;
+    let matrix = ctx
+        .variable_from(
+            Tensor::from_vec_col_major(vec![2, 2], vec![0.1_f64, 0.2, 0.3, 0.4]).unwrap(),
+        )
+        .unwrap();
+    backward_of(&ctx, &matrix, |s, x| s.exp(x));
+    assert_eq!(
+        fragments(&ctx).misses,
+        before + 2,
+        "rank-2 exp and reduce_sum"
+    );
+
+    // Activity: mul with both inputs active vs only the left one.
+    let both_l = vec_f64(&ctx, &[1.0, 2.0]);
+    let both_r = vec_f64(&ctx, &[3.0, 4.0]);
+    let before = fragments(&ctx).misses;
+    let loss = ctx
+        .with_eager_session(&mut CpuEngine::serial(), |s| {
+            let y = s.mul(&both_l, &both_r)?;
+            s.reduce_sum(&y, None)
+        })
+        .unwrap();
+    ctx.with_eager_session(&mut CpuEngine::serial(), |s| s.backward(&loss))
+        .unwrap();
+    assert_eq!(
+        fragments(&ctx).misses,
+        before + 1,
+        "mul(both active) is new"
+    );
+    let one_l = vec_f64(&ctx, &[1.0, 2.0]);
+    let constant = ctx
+        .constant_from(Tensor::from_vec_col_major(vec![2], vec![3.0_f64, 4.0]).unwrap())
+        .unwrap();
+    let before = fragments(&ctx).misses;
+    let loss = ctx
+        .with_eager_session(&mut CpuEngine::serial(), |s| {
+            let y = s.mul(&one_l, &constant)?;
+            s.reduce_sum(&y, None)
+        })
+        .unwrap();
+    ctx.with_eager_session(&mut CpuEngine::serial(), |s| s.backward(&loss))
+        .unwrap();
+    assert_eq!(
+        fragments(&ctx).misses,
+        before + 1,
+        "mul(left active) is a different variant from mul(both active)"
+    );
+    assert_eq!(grad_f64(&one_l), vec![3.0, 4.0]);
+    assert_eq!(grad_f64(&both_l), vec![3.0, 4.0]);
+    assert_eq!(grad_f64(&both_r), vec![1.0, 2.0]);
+}
+
+/// The table is bounded by the variant set, not by the number of shapes.
+#[test]
+fn fragments_do_not_grow_with_distinct_shapes() {
+    let ctx = EagerRuntime::new().unwrap();
+    for n in 2..=25_usize {
+        let values: Vec<f64> = (0..n).map(|i| i as f64 * 0.1).collect();
+        let x = vec_f64(&ctx, &values);
+        backward_of(&ctx, &x, |s, x| s.exp(x));
+        assert_eq!(grad_f64(&x).len(), n);
+    }
+    let stats = fragments(&ctx);
+    assert_eq!(stats.entries, 2, "exp and reduce_sum, whatever the length");
+    assert_eq!(stats.misses, 2);
+    assert!(
+        ctx.lock_variant_table()
+            .unwrap()
+            .max_prepared_per_fragment()
+            <= super::super::variants::PREPARED_PER_FRAGMENT,
+        "the shape-specialized memo of a fragment is capped"
+    );
+}
+
+/// An open-ended attribute (here a reshape target) is why the table is an LRU.
+#[test]
+fn the_table_evicts_least_recently_used_fragments() {
+    let ctx = EagerRuntime::new().unwrap();
+    ctx.lock_variant_table().unwrap().set_limit_for_test(3);
+    for n in 1..=6_usize {
+        let values: Vec<f64> = (0..n * 2).map(|i| i as f64 * 0.1).collect();
+        let x = vec_f64(&ctx, &values);
+        backward_of(&ctx, &x, |s, x| s.reshape(x, [n, 2]));
+    }
+    let stats = fragments(&ctx);
+    assert!(stats.entries <= 3);
+    assert!(stats.evictions > 0);
+}
+
+/// A clear retires the table: the next use derives once.
+#[test]
+fn clearing_the_table_rederives_once() {
+    let ctx = EagerRuntime::new().unwrap();
+    let x = vec_f64(&ctx, &[0.5, 0.6]);
+    backward_of(&ctx, &x, |s, x| s.exp(x));
+    assert_eq!(fragments(&ctx).entries, 2);
+    ctx.clear_caches().unwrap();
+    assert_eq!(fragments(&ctx).entries, 0);
+    let y = vec_f64(&ctx, &[0.5, 0.6]);
+    backward_of(&ctx, &y, |s, x| s.exp(x));
+    let stats = fragments(&ctx);
+    assert_eq!((stats.entries, stats.misses), (2, 2));
+    assert_eq!(grad_f64(&x), grad_f64(&y));
+}
+
+/// A backward whose structure is new on every call but whose variants are known
+/// performs no replay, no AD transform and no lowering.
+#[test]
+fn a_new_structure_over_known_variants_derives_nothing() {
+    let ctx = EagerRuntime::new().unwrap();
+    let chain = |bits: u32| {
+        let x = ctx
+            .variable_from(
+                Tensor::from_vec_col_major(vec![2, 2], vec![0.1_f64, 0.2, 0.3, 0.4]).unwrap(),
+            )
+            .unwrap();
+        let loss = ctx
+            .with_eager_session(&mut CpuEngine::serial(), |s| {
+                let mut v = x.clone();
+                for b in 0..6 {
+                    v = if (bits >> b) & 1 == 1 {
+                        s.exp(&v)?
+                    } else {
+                        s.tanh(&v)?
+                    };
+                }
+                s.reduce_sum(&v, None)
+            })
+            .unwrap();
+        ctx.with_eager_session(&mut CpuEngine::serial(), |s| s.backward(&loss))
+            .unwrap();
+        grad_f64(&x)
+    };
+    chain(0b101010);
+    chain(0b010101);
+    let derived = fragments(&ctx).misses;
+    let transforms = ctx.cache_stats().unwrap().ad_transforms.misses;
+    let lowerings = tenferro_runtime::prepare_lowering_count();
+    for bits in 0..64 {
+        chain(bits);
+    }
+    assert_eq!(
+        fragments(&ctx).misses,
+        derived,
+        "no variant is derived again"
+    );
+    assert_eq!(ctx.cache_stats().unwrap().ad_transforms.misses, transforms);
+    assert_eq!(ctx.semantic_replay_count(), 0);
+    assert_eq!(
+        tenferro_runtime::prepare_lowering_count(),
+        lowerings,
+        "no lowering after warm-up"
+    );
+}
+
+/// Gradients through a mixed graph equal the whole-journal (functional) path.
+#[test]
+fn backward_matches_the_functional_gradient_on_a_mixed_graph() {
+    let ctx = EagerRuntime::new().unwrap();
+    let x = ctx
+        .variable_from(
+            Tensor::from_vec_col_major(vec![3, 2], vec![0.1_f64, 0.2, 0.3, 0.4, 0.5, 0.6]).unwrap(),
+        )
+        .unwrap();
+    let w = ctx
+        .variable_from(
+            Tensor::from_vec_col_major(vec![2, 3], vec![0.7_f64, -0.2, 0.1, 0.9, 0.3, -0.4])
+                .unwrap(),
+        )
+        .unwrap();
+    let bias = ctx
+        .variable_from(Tensor::from_vec_col_major(vec![3], vec![0.05_f64, 0.1, -0.1]).unwrap())
+        .unwrap();
+    let loss = ctx
+        .with_eager_session(&mut CpuEngine::serial(), |s| {
+            let h = s.matmul(&x, &w)?; // [3,3]
+            let h = s.add(&h, &bias)?; // broadcast
+            let h = s.tanh(&h)?;
+            let h = s.mul(&h, &h)?;
+            s.reduce_sum(&h, None)
+        })
+        .unwrap();
+    let expected = ctx
+        .with_eager_session(&mut CpuEngine::serial(), |s| {
+            crate::Result::Ok((
+                s.grad(&loss, &x)?,
+                s.grad(&loss, &w)?,
+                s.grad(&loss, &bias)?,
+            ))
+        })
+        .unwrap();
+    ctx.with_eager_session(&mut CpuEngine::serial(), |s| s.backward(&loss))
+        .unwrap();
+    assert_eq!(
+        ctx.semantic_replay_count(),
+        3,
+        "only the three functional grads replay"
+    );
+    assert!(
+        fragments(&ctx).misses >= 5,
+        "backward ran per-variant fragments, not the fallback"
+    );
+    for (leaf, want) in [(&x, &expected.0), (&w, &expected.1), (&bias, &expected.2)] {
+        let got = leaf.grad().unwrap().unwrap();
+        let want = want.value().unwrap();
+        for (g, w) in got
+            .as_slice::<f64>()
+            .unwrap()
+            .iter()
+            .zip(want.as_slice::<f64>().unwrap())
+        {
+            assert!((g - w).abs() < 1e-12, "{g} vs {w}");
+        }
+    }
+}
+
+/// Several threads backpropagating through the same variants agree.
+#[test]
+fn concurrent_backward_over_one_variant_agrees() {
+    let ctx = EagerRuntime::new().unwrap();
+    let want = {
+        let x = vec_f64(&ctx, &[0.2, 0.4, 0.6]);
+        backward_of(&ctx, &x, |s, x| s.exp(x));
+        grad_f64(&x)
+    };
+    std::thread::scope(|scope| {
+        for _ in 0..8 {
+            scope.spawn(|| {
+                for _ in 0..50 {
+                    let x = vec_f64(&ctx, &[0.2, 0.4, 0.6]);
+                    backward_of(&ctx, &x, |s, x| s.exp(x));
+                    assert_eq!(grad_f64(&x), want);
+                }
+            });
+        }
+    });
+    assert_eq!(fragments(&ctx).misses, 2, "each variant is derived once");
+}
+
+/// An operation whose derivative embeds literal lengths (concatenate) has its
+/// input shapes in the variant: other shapes are another variant, the same
+/// shapes reuse the fragment, and the gradients are right in each case.
+#[test]
+fn a_length_embedding_derivative_is_keyed_by_shape() {
+    let ctx = EagerRuntime::new().unwrap();
+    let run = |left: usize, right: usize| {
+        let a = vec_f64(&ctx, &vec![1.0; left]);
+        let b = vec_f64(&ctx, &vec![2.0; right]);
+        let weights: Vec<f64> = (0..left + right).map(|i| i as f64 + 1.0).collect();
+        let w = ctx
+            .constant_from(Tensor::from_vec_col_major(vec![left + right], weights.clone()).unwrap())
+            .unwrap();
+        let loss = ctx
+            .with_eager_session(&mut CpuEngine::serial(), |s| {
+                let cat = s.concatenate(&[&a, &b], 0)?;
+                let weighted = s.mul(&cat, &w)?;
+                s.reduce_sum(&weighted, None)
+            })
+            .unwrap();
+        ctx.with_eager_session(&mut CpuEngine::serial(), |s| s.backward(&loss))
+            .unwrap();
+        assert_eq!(grad_f64(&a), weights[..left].to_vec());
+        assert_eq!(grad_f64(&b), weights[left..].to_vec());
+    };
+    run(2, 3);
+    let first = fragments(&ctx).misses;
+    run(2, 3);
+    assert_eq!(
+        fragments(&ctx).misses,
+        first,
+        "same shapes reuse the fragment"
+    );
+    run(3, 2);
+    assert!(
+        fragments(&ctx).misses > first,
+        "other shapes are another variant, and do not reuse (2,3)'s fragment"
+    );
+    let second = fragments(&ctx).misses;
+    run(3, 2);
+    run(2, 3);
+    assert_eq!(fragments(&ctx).misses, second);
+}
+
+/// The derivative of a broadcast reduces the axes it expanded from extent 1, so
+/// an extent-1 axis is part of the variant: `[3,1]` and `[3,3]` are different
+/// variants, and an explicit singleton-expanding `broadcast_in_dim` and an
+/// implicit broadcasting `add` give the gradients of the whole-journal path.
+#[test]
+fn singleton_axes_split_variants_and_broadcast_gradients_match() {
+    let ctx = EagerRuntime::new().unwrap();
+    let matrix = |rows: usize, cols: usize| {
+        ctx.variable_from(
+            Tensor::from_vec_col_major(
+                vec![rows, cols],
+                (0..rows * cols)
+                    .map(|i| 0.1 * i as f64 + 0.3)
+                    .collect::<Vec<_>>(),
+            )
+            .unwrap(),
+        )
+        .unwrap()
+    };
+    let weights = ctx
+        .constant_from(
+            Tensor::from_vec_col_major(vec![3, 4], (1..=12).map(f64::from).collect::<Vec<_>>())
+                .unwrap(),
+        )
+        .unwrap();
+
+    // Explicit broadcast of a [3,1] operand to [3,4].
+    let x = matrix(3, 1);
+    let loss = ctx
+        .with_eager_session(&mut CpuEngine::serial(), |s| {
+            let wide = s.broadcast_in_dim(&x, &[3, 4], &[0, 1])?;
+            let weighted = s.mul(&wide, &weights)?;
+            s.reduce_sum(&weighted, None)
+        })
+        .unwrap();
+    let want = ctx
+        .with_eager_session(&mut CpuEngine::serial(), |s| s.grad(&loss, &x))
+        .unwrap();
+    ctx.with_eager_session(&mut CpuEngine::serial(), |s| s.backward(&loss))
+        .unwrap();
+    let got = x.grad().unwrap().unwrap();
+    assert_eq!(
+        got.as_slice::<f64>().unwrap(),
+        want.value().unwrap().as_slice::<f64>().unwrap()
+    );
+    // rows of `weights` summed over the four columns
+    assert_eq!(got.as_slice::<f64>().unwrap(), &[22.0, 26.0, 30.0]);
+
+    // Implicit broadcasting add of [3,1] and [3,4].
+    let y = matrix(3, 1);
+    let loss = ctx
+        .with_eager_session(&mut CpuEngine::serial(), |s| {
+            let wide = matrix_ones(&ctx, 3, 4);
+            let sum = s.add(&y, &wide)?;
+            let weighted = s.mul(&sum, &weights)?;
+            s.reduce_sum(&weighted, None)
+        })
+        .unwrap();
+    ctx.with_eager_session(&mut CpuEngine::serial(), |s| s.backward(&loss))
+        .unwrap();
+    assert_eq!(grad_f64(&y), vec![22.0, 26.0, 30.0]);
+
+    // [3,1] and [3,3] are different variants of the same op.
+    let before = fragments(&ctx).misses;
+    let unit = matrix(3, 1);
+    backward_of(&ctx, &unit, |s, v| s.exp(v));
+    let after_unit = fragments(&ctx).misses;
+    let full = matrix(3, 3);
+    backward_of(&ctx, &full, |s, v| s.exp(v));
+    assert!(after_unit > before);
+    assert!(
+        fragments(&ctx).misses > after_unit,
+        "exp on [3,3] must not reuse exp on [3,1]"
+    );
+}
+
+fn matrix_ones(ctx: &std::sync::Arc<EagerRuntime>, rows: usize, cols: usize) -> EagerTensor {
+    ctx.constant_from(
+        Tensor::from_vec_col_major(vec![rows, cols], vec![1.0_f64; rows * cols]).unwrap(),
+    )
+    .unwrap()
+}
+
+/// A concatenate whose operands are promoted to a common dtype records the
+/// promoted dtype on the exactified operand, so its gradient matches the
+/// whole-journal path.
+#[test]
+fn concatenate_with_a_promoted_operand_matches_the_functional_gradient() {
+    let ctx = EagerRuntime::new().unwrap();
+    let a = vec_f32(&ctx, &[0.5, 1.5]);
+    let b = vec_f64(&ctx, &[2.0, 3.0]);
+    let weights = ctx
+        .constant_from(Tensor::from_vec_col_major(vec![4], vec![1.0_f64, 2.0, 3.0, 4.0]).unwrap())
+        .unwrap();
+    let loss = ctx
+        .with_eager_session(&mut CpuEngine::serial(), |s| {
+            let ea = s.exp(&a)?;
+            let cat = s.concatenate(&[&ea, &b], 0)?;
+            let weighted = s.mul(&cat, &weights)?;
+            s.reduce_sum(&weighted, None)
+        })
+        .unwrap();
+    let want = ctx
+        .with_eager_session(&mut CpuEngine::serial(), |s| {
+            crate::Result::Ok((s.grad(&loss, &a)?, s.grad(&loss, &b)?))
+        })
+        .unwrap();
+    ctx.with_eager_session(&mut CpuEngine::serial(), |s| s.backward(&loss))
+        .unwrap();
+    let ga = a.grad().unwrap().unwrap();
+    let gb = b.grad().unwrap().unwrap();
+    assert_eq!(
+        ga.as_slice::<f32>().unwrap(),
+        want.0.value().unwrap().as_slice::<f32>().unwrap()
+    );
+    assert_eq!(
+        gb.as_slice::<f64>().unwrap(),
+        want.1.value().unwrap().as_slice::<f64>().unwrap()
+    );
+    assert_eq!(gb.as_slice::<f64>().unwrap(), &[3.0, 4.0]);
+}

@@ -75,19 +75,7 @@ pub(crate) fn finish_residuals(
     let Some(trace) = &first.trace else {
         return Ok(());
     };
-    let mask = match op {
-        StdTensorOp::Extension(op) => {
-            let rules = &first.ctx.semantic_extension_rules;
-            if let Some(rule) = rules.lookup_primal_vjp(op.family_id()) {
-                rule.residual_mask()
-            } else if let Some(rule) = rules.lookup_linear_transpose(op.family_id()) {
-                rule.residual_mask()
-            } else {
-                ResidualSpec::none()
-            }
-        }
-        _ => crate::semantic_transform::eager_core_residual_spec(op),
-    };
+    let mask = residual_mask(&first.ctx, op);
     let mut saved = Vec::new();
     for (index, tensor) in inputs.iter().enumerate().chain(
         outputs
@@ -120,4 +108,21 @@ pub(crate) fn finish_residuals(
         .saved
         .set(saved)
         .map_err(|_| Error::Internal("eager residual node was already initialized".into()))
+}
+
+/// The residual mask the eager recorder saves for `op`.
+pub(super) fn residual_mask(ctx: &super::EagerRuntime, op: &StdTensorOp) -> ResidualSpec {
+    match op {
+        StdTensorOp::Extension(op) => {
+            let rules = &ctx.semantic_extension_rules;
+            if let Some(rule) = rules.lookup_primal_vjp(op.family_id()) {
+                rule.residual_mask()
+            } else if let Some(rule) = rules.lookup_linear_transpose(op.family_id()) {
+                rule.residual_mask()
+            } else {
+                ResidualSpec::none()
+            }
+        }
+        _ => crate::semantic_transform::eager_core_residual_spec(op),
+    }
 }

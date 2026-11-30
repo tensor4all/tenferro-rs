@@ -46,6 +46,9 @@ pub(crate) enum SemanticNode {
         op: StdTensorOp,
         inputs: Box<[SemanticValue]>,
         outputs: u8,
+        /// Concrete dtype and shape of each output, known when the op was
+        /// recorded. `None` for ops recorded without eager execution (tests).
+        meta: Option<Box<[NodeOutputMeta]>>,
     },
     /// A frozen program whose inputs are recorded values.
     ///
@@ -55,6 +58,21 @@ pub(crate) enum SemanticNode {
         frozen: Arc<FrozenProgram>,
         inputs: Box<[SemanticValue]>,
     },
+}
+
+/// Concrete dtype and shape of one recorded output.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct NodeOutputMeta {
+    pub(crate) dtype: DType,
+    pub(crate) shape: Box<[usize]>,
+}
+
+/// The parts of a recorded operation node, for a per-node reverse walk.
+pub(crate) struct OpParts<'a> {
+    pub(crate) op: &'a StdTensorOp,
+    pub(crate) inputs: &'a [SemanticValue],
+    pub(crate) outputs: u8,
+    pub(crate) meta: Option<&'a [NodeOutputMeta]>,
 }
 
 /// One value of the eager semantic record: a node and one of its outputs.
@@ -143,10 +161,74 @@ impl SemanticValue {
                 op,
                 inputs,
                 outputs: outputs as u8,
+                meta: None,
             }),
             output: 0,
             concrete,
         }
+    }
+
+    /// Record one applied operation together with the concrete metadata of its
+    /// outputs (one entry per output).
+    pub(crate) fn op_with_meta(
+        op: StdTensorOp,
+        inputs: Box<[SemanticValue]>,
+        meta: Box<[NodeOutputMeta]>,
+        concrete: bool,
+    ) -> Self {
+        debug_assert!(!meta.is_empty() && meta.len() <= u8::MAX as usize);
+        Self {
+            node: Arc::new(SemanticNode::Op {
+                op,
+                inputs,
+                outputs: meta.len() as u8,
+                meta: Some(meta),
+            }),
+            output: 0,
+            concrete,
+        }
+    }
+
+    /// The operation parts of this value's node, or `None` for a leaf or a
+    /// recorded program.
+    pub(crate) fn op_parts(&self) -> Option<OpParts<'_>> {
+        match self.node.as_ref() {
+            SemanticNode::Op {
+                op,
+                inputs,
+                outputs,
+                meta,
+            } => Some(OpParts {
+                op,
+                inputs,
+                outputs: *outputs,
+                meta: meta.as_deref(),
+            }),
+            _ => None,
+        }
+    }
+
+    /// The bound data of a leaf value.
+    pub(crate) fn leaf_value(&self) -> Option<&Arc<RetainedValue>> {
+        match self.node.as_ref() {
+            SemanticNode::Leaf { data, .. } => Some(data),
+            _ => None,
+        }
+    }
+
+    /// The output index of this value within its node.
+    pub(crate) fn output_index(&self) -> u8 {
+        self.output
+    }
+
+    /// Whether this value's node is a recorded program (not an op or leaf).
+    pub(crate) fn is_program(&self) -> bool {
+        matches!(self.node.as_ref(), SemanticNode::Program { .. })
+    }
+
+    /// The recorded children of this value's node.
+    pub(crate) fn child_values(&self) -> &[SemanticValue] {
+        self.children()
     }
 
     /// Record a frozen program over recorded inputs.
@@ -435,7 +517,7 @@ impl ReplayBuilder {
     }
 }
 
-fn append_op(
+pub(super) fn append_op(
     builder: &mut SemanticProgramBuilder,
     op: &StdTensorOp,
     inputs: &[ProgramValue],

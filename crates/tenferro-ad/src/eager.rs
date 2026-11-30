@@ -62,6 +62,7 @@ pub(crate) type WeakGradSlot = Weak<Mutex<Option<Arc<AdValueRecord>>>>;
 mod composite;
 mod residuals;
 mod semantic;
+mod variants;
 pub(crate) use residuals::{finish_residuals, EagerTrace};
 use semantic::{replay, SemanticValue};
 
@@ -361,6 +362,8 @@ pub struct EagerRuntimeCacheStats {
     pub ad_transforms: CacheStats,
     /// Prepared eager derivative program cache.
     pub prepared_derivatives: CacheStats,
+    /// Per-variant derived backward fragments (tenferro-rs#2797).
+    pub variant_fragments: CacheStats,
 }
 
 #[cfg(test)]
@@ -756,6 +759,7 @@ pub struct EagerRuntime {
     /// and concrete bound input metadata. Avoids re-running freeze+AD
     /// transform+compile_frozen on warm structure hits.
     prepared_derivative_cache: Mutex<PreparedDerivativeCache>,
+    variant_table: Mutex<variants::VariantTable>,
     /// Test-only count of semantic replays performed for this runtime.
     #[cfg(test)]
     semantic_replays: AtomicUsize,
@@ -3520,6 +3524,12 @@ impl EagerRuntime {
         })
     }
 
+    fn lock_variant_table(&self) -> Result<MutexGuard<'_, variants::VariantTable>> {
+        self.variant_table.lock().map_err(|_| {
+            Error::runtime_state("variant_table", ErrorPhase::Execution, "lock poisoned")
+        })
+    }
+
     fn lock_prepared_derivative_cache(&self) -> Result<MutexGuard<'_, PreparedDerivativeCache>> {
         self.prepared_derivative_cache.lock().map_err(|_| {
             Error::runtime_state(
@@ -3570,6 +3580,7 @@ impl EagerRuntime {
             value_records: Mutex::new(HashMap::new()),
             ad_transform_cache,
             prepared_derivative_cache: Mutex::new(PreparedDerivativeCache::default()),
+            variant_table: Mutex::new(variants::VariantTable::default()),
             #[cfg(test)]
             semantic_replays: AtomicUsize::new(0),
         })
@@ -3828,6 +3839,7 @@ impl EagerRuntime {
     pub fn clear_caches(&self) -> Result<()> {
         self.clear_ad_transform_caches()?;
         self.clear_prepared_derivative_cache()?;
+        self.lock_variant_table()?.clear();
         Ok(())
     }
 
@@ -3875,6 +3887,7 @@ impl EagerRuntime {
         Ok(EagerRuntimeCacheStats {
             ad_transforms: self.ad_transform_cache.stats()?,
             prepared_derivatives: self.lock_prepared_derivative_cache()?.stats(),
+            variant_fragments: self.lock_variant_table()?.stats(),
         })
     }
 
@@ -5766,8 +5779,6 @@ impl EagerTensor {
     }
 
     fn backward_from_seed(&self, engine: &mut dyn ExecutionEngine, seed: Tensor) -> Result<()> {
-        let cotangent =
-            EagerTensor::new_result(Arc::clone(&self.ctx), eager_val_key(), seed, false, None)?;
         // Take the leaves reachable from the journal walk and look up only their
         // slots; the cost no longer grows with every unrelated live tensor.
         let owners = self
@@ -5802,7 +5813,33 @@ impl EagerTensor {
             ));
         }
         let wrts = targets.iter().map(|(_, wrt)| wrt).collect::<Vec<_>>();
-        let gradients = semantic_eager_vjp_many(&self.ctx, engine, self, &wrts, &cotangent)?;
+        let gradients = match variants::backward_by_variants(&self.ctx, engine, self, &wrts, &seed)?
+        {
+            variants::VariantBackward::Gradients(tensors) => {
+                // Gradients are plain tensors: `backward` never records.
+                let mut gradients = Vec::with_capacity(tensors.len());
+                for tensor in tensors {
+                    gradients.push(Some(EagerTensor::new_result(
+                        Arc::clone(&self.ctx),
+                        eager_val_key(),
+                        tensor,
+                        false,
+                        None,
+                    )?));
+                }
+                gradients
+            }
+            variants::VariantBackward::Unsupported => {
+                let cotangent = EagerTensor::new_result(
+                    Arc::clone(&self.ctx),
+                    eager_val_key(),
+                    seed,
+                    false,
+                    None,
+                )?;
+                semantic_eager_vjp_many(&self.ctx, engine, self, &wrts, &cotangent)?
+            }
+        };
         (|| {
             let session: &mut dyn Engine = &mut *engine;
             let mut cotangents = HashMap::new();
@@ -5973,10 +6010,13 @@ fn record_semantic_eager_outputs(
                 semantic
             } else {
                 let concrete = semantic.is_concrete_shape();
-                SemanticValue::op_with_concreteness(
+                SemanticValue::op_with_meta(
                     StdTensorOp::Convert { from, to: target },
                     vec![semantic].into_boxed_slice(),
-                    1,
+                    Box::new([semantic::NodeOutputMeta {
+                        dtype: target,
+                        shape: inputs[index].shape().into(),
+                    }]),
                     concrete,
                 )
             }
@@ -5989,7 +6029,8 @@ fn record_semantic_eager_outputs(
         semantic_inputs
             .into_iter()
             .zip(inputs)
-            .map(|(semantic, input)| {
+            .enumerate()
+            .map(|(index, (semantic, input))| {
                 if semantic.is_concrete_shape() {
                     semantic
                 } else {
@@ -5998,10 +6039,14 @@ fn record_semantic_eager_outputs(
                         .iter()
                         .map(|&size| DimExpr::Const(size))
                         .collect();
-                    SemanticValue::op_with_concreteness(
+                    SemanticValue::op_with_meta(
                         StdTensorOp::Reshape { to_shape },
                         vec![semantic].into_boxed_slice(),
-                        1,
+                        Box::new([semantic::NodeOutputMeta {
+                            // The operand after dtype promotion, not before.
+                            dtype: promotion_plan.target_dtype(index, input.dtype()),
+                            shape: input.shape().into(),
+                        }]),
                         true,
                     )
                 }
@@ -6011,10 +6056,34 @@ fn record_semantic_eager_outputs(
         semantic_inputs
     };
     let output_count = output_metadata.len();
-    let node = SemanticValue::op(op.clone(), semantic_inputs.into_boxed_slice(), output_count);
+    let node = match output_node_meta(output_metadata) {
+        Some(meta) => {
+            SemanticValue::op_with_meta(op.clone(), semantic_inputs.into_boxed_slice(), meta, false)
+        }
+        None => SemanticValue::op(op.clone(), semantic_inputs.into_boxed_slice(), output_count),
+    };
     Ok((0..output_count)
         .map(|index| Some(node.at_output(index as u8)))
         .collect())
+}
+
+/// Concrete per-output metadata for a recorded node, when every output shape is
+/// a constant.
+fn output_node_meta(output_metadata: &[TensorMeta]) -> Option<Box<[semantic::NodeOutputMeta]>> {
+    output_metadata
+        .iter()
+        .map(|meta| {
+            let shape = meta
+                .exact_shape()?
+                .iter()
+                .map(SymDim::constant_value)
+                .collect::<Option<Box<[usize]>>>()?;
+            Some(semantic::NodeOutputMeta {
+                dtype: meta.dtype,
+                shape,
+            })
+        })
+        .collect()
 }
 
 #[cfg(test)]

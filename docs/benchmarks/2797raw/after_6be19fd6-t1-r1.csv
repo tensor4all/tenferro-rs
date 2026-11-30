@@ -1,0 +1,20 @@
+# label=after_6be19fd6 threads=1 rep=1 taskset=2 host=minisforum 2026-11-30T04:24:27Z rev=6be19fd6
+# case,threads,mode,warmup,samples,median_us,min_us,p90_us,cold_first_us
+tiny,1,backward,200,2000,17.84,17.25,18.10,533.6
+tiny,1,fwd+bwd,200,2000,27.40,26.69,27.78,27.4
+# tiny prepared_derivatives entries=0 hits=0 misses=0; ad_transforms entries=0 hits=0 misses=0
+mlp,1,backward,100,1000,588.96,580.23,596.08,1552.9
+mlp,1,fwd+bwd,100,1000,1076.19,1062.61,1086.85,1076.5
+# mlp prepared_derivatives entries=0 hits=0 misses=0; ad_transforms entries=0 hits=0 misses=0
+chain,1,backward,5,60,10195.59,10004.99,10632.16,16494.0
+chain,1,fwd+bwd,5,60,16264.11,15598.25,16518.36,16694.0
+# chain prepared_derivatives entries=0 hits=0 misses=0; ad_transforms entries=0 hits=0 misses=0
+churn,1,backward,0,400,126.93,102.33,138.09,749.3
+churn,1,fwd+bwd,0,400,161.14,134.33,182.08,183.7
+# churn prepared_derivatives entries=0 hits=0 misses=0; ad_transforms entries=0 hits=0 misses=0
+svd64,1,backward,50,500,606.83,587.86,618.52,3796.0
+svd64,1,fwd+bwd,50,500,1372.14,1350.46,1387.73,1389.8
+# svd64 prepared_derivatives entries=0 hits=0 misses=0; ad_transforms entries=0 hits=0 misses=0
+svd512,1,backward,3,15,123928.49,122819.26,124240.83,137007.2
+svd512,1,fwd+bwd,3,15,226317.88,225502.60,228538.42,227290.6
+# svd512 prepared_derivatives entries=0 hits=0 misses=0; ad_transforms entries=0 hits=0 misses=0

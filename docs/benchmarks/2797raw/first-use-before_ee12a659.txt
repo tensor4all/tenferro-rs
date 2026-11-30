@@ -1,0 +1,9 @@
+# first-use per variant, label=before_ee12a659 host=minisforum 2026-11-30T04:27:07Z rev=ee12a659 taskset=2 samples=30
+# case,variants_in_graph,first_us,second_us,first_minus_second_us
+reduce_sum[64],1,68.1,29.3,38.8
+exp[64],2,114.2,28.8,85.4
+tanh[64],2,191.6,37.0,154.6
+add[64]+[64],2,161.9,37.8,124.1
+mul[64]*[64],2,207.8,41.6,166.2
+matmul[64,64],2,311.3,107.9,203.4
+svd[64,64] (3 sums, 2 adds),6,2410.7,663.8,1746.9

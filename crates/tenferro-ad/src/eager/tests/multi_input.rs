@@ -1,7 +1,7 @@
 use crate::{EagerRuntime, Tensor};
 
 #[test]
-fn backward_shares_one_vjp_across_leaves_and_separates_active_masks() {
+fn backward_shares_one_fragment_per_node_and_separates_active_masks() {
     let ctx = EagerRuntime::new().unwrap();
     let leaf = |values| {
         ctx.variable_from(Tensor::from_vec_col_major(vec![2], values).unwrap())
@@ -30,9 +30,12 @@ fn backward_shares_one_vjp_across_leaves_and_separates_active_masks() {
         &[2.0, 3.0]
     );
     assert!(unused.grad().unwrap().is_none());
-    let stats = ctx.cache_stats().unwrap().prepared_derivatives;
-    assert_eq!(stats.entries, 1, "all leaves must share one prepared VJP");
-    assert_eq!(stats.misses, 1);
+    // Backward uses one fragment per node variant (mul with both inputs
+    // active, reduce_sum) and no whole-program prepared derivative.
+    let stats = ctx.cache_stats().unwrap();
+    assert_eq!(stats.variant_fragments.entries, 2);
+    assert_eq!(stats.variant_fragments.misses, 2);
+    assert_eq!(stats.prepared_derivatives.entries, 0);
 
     // A single-input VJP must not reuse the two-input derivative's output map.
     let gx = ctx
@@ -41,15 +44,15 @@ fn backward_shares_one_vjp_across_leaves_and_separates_active_masks() {
         })
         .unwrap();
     assert_eq!(gx.value().unwrap().as_slice::<f64>().unwrap(), &[5.0, 7.0]);
-    assert_eq!(ctx.cache_stats().unwrap().prepared_derivatives.entries, 2);
-    let before = ctx.cache_stats().unwrap().prepared_derivatives;
+    assert_eq!(ctx.cache_stats().unwrap().prepared_derivatives.entries, 1);
+    let before = ctx.cache_stats().unwrap().variant_fragments;
     loss.runtime()
         .with_eager_session(&mut tenferro_cpu::CpuEngine::serial(), |s| {
             s.backward(&loss)
         })
         .unwrap();
-    let after = ctx.cache_stats().unwrap().prepared_derivatives;
-    assert_eq!(after.hits, before.hits + 1);
+    let after = ctx.cache_stats().unwrap().variant_fragments;
+    assert_eq!(after.hits, before.hits + 2, "one hit per node variant");
     assert_eq!(after.misses, before.misses);
     assert_eq!(
         x.grad().unwrap().unwrap().as_slice::<f64>().unwrap(),
