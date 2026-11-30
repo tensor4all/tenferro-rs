@@ -89,6 +89,12 @@ host	tenferro-ad	eager::tests::variants::singleton_axes_split_variants_and_broad
 host	tenferro-ad	eager::tests::variants::the_table_evicts_least_recently_used_fragments
 host	tenferro-ad	eager::tests::variants::warm_backward_lookup_and_lock_counts_per_node
 host	tenferro-ad	eager::tests::one_like_tensor_covers_integer_and_bool_dtypes_without_analytic_backend_ops
+host	tenferro-ad	eager::tests::residual_audit::every_primitive_is_swept_or_named
+host	tenferro-ad	eager::tests::residual_audit::no_core_residual_is_declared_but_never_read
+host	tenferro-ad	eager::tests::residual_audit::no_core_vjp_reads_an_undeclared_primal
+host	tenferro-ad	eager::tests::residual_audit::output_reading_rules_match_the_whole_journal_gradient_without_replay
+host	tenferro-ad	eager::tests::residual_audit::recorded_nodes_carry_the_concrete_output_meta
+host	tenferro-ad	eager::tests::residual_audit::rem_backward_runs_per_node_with_the_intermediate_dropped
 host	tenferro-ad	eager::tests::residuals::cached_execution_rebinds_residuals_for_each_forward
 host	tenferro-ad	eager::tests::residuals::exp_tanh_reuse_saved_outputs_with_dropped_handles_and_correct_higher_derivatives
 host	tenferro-ad	eager::tests::residuals::intermediate_inputs_are_retained_without_retaining_all_outputs
