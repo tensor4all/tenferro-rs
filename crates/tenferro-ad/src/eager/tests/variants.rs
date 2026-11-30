@@ -159,6 +159,54 @@ fn dtype_rank_and_activity_are_part_of_the_variant() {
     assert_eq!(grad_f64(&both_r), vec![1.0, 2.0]);
 }
 
+/// Eager backward of `x * w` with only `x` requiring a gradient dispatches
+/// the multiply of `x`'s cotangent (`ct * w`) and none for `w`'s (`ct * x`)
+/// (#2783). With both inputs active the same engine sees both multiplies, so the
+/// counter does observe the second side when it runs.
+#[test]
+fn backward_dispatches_no_multiply_for_an_inactive_mul_input() {
+    use crate::eager_backend::RecordingEngine;
+    use std::sync::{atomic::AtomicUsize, Arc};
+
+    let ctx = EagerRuntime::new().unwrap();
+    let mut engine = RecordingEngine::new(Arc::new(AtomicUsize::new(0)));
+    let seed = ctx
+        .constant_from(Tensor::from_vec_col_major(vec![3], vec![1.0_f64; 3]).unwrap())
+        .unwrap();
+    let product_backward = |engine: &mut RecordingEngine, lhs: &EagerTensor, rhs: &EagerTensor| {
+        let product = ctx.with_eager_session(engine, |s| s.mul(lhs, rhs)).unwrap();
+        assert_eq!(engine.take_multiplies(), 1, "the forward product");
+        ctx.with_eager_session(engine, |s| s.backward_with(&product, &seed))
+            .unwrap();
+        engine.take_multiplies()
+    };
+
+    let x = vec_f64(&ctx, &[1.0, 2.0, 3.0]);
+    let w = ctx
+        .constant_from(Tensor::from_vec_col_major(vec![3], vec![4.0_f64, 5.0, 6.0]).unwrap())
+        .unwrap();
+    assert_eq!(
+        product_backward(&mut engine, &x, &w),
+        1,
+        "only ct * w runs; the inactive side's ct * x is never dispatched"
+    );
+    assert_eq!(grad_f64(&x), vec![4.0, 5.0, 6.0]);
+
+    let rhs_only = vec_f64(&ctx, &[1.0, 2.0, 3.0]);
+    assert_eq!(product_backward(&mut engine, &w, &rhs_only), 1);
+    assert_eq!(grad_f64(&rhs_only), vec![4.0, 5.0, 6.0]);
+
+    let lhs = vec_f64(&ctx, &[1.0, 2.0, 3.0]);
+    let rhs = vec_f64(&ctx, &[4.0, 5.0, 6.0]);
+    assert_eq!(
+        product_backward(&mut engine, &lhs, &rhs),
+        2,
+        "both sides active: ct * rhs and ct * lhs"
+    );
+    assert_eq!(grad_f64(&lhs), vec![4.0, 5.0, 6.0]);
+    assert_eq!(grad_f64(&rhs), vec![1.0, 2.0, 3.0]);
+}
+
 /// The table is bounded by the variant set, not by the number of shapes.
 #[test]
 fn fragments_do_not_grow_with_distinct_shapes() {

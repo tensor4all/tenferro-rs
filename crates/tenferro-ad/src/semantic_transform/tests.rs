@@ -1,0 +1,433 @@
+//! The reverse-mode program as the rules emit it, before dead-op pruning
+//! (tenferro-rs#2783): an inactive input gets no operation at all.
+
+use std::any::Any;
+use std::hash::Hasher;
+use std::sync::{Arc, Mutex};
+
+use tenferro_ops::ext_op::{ExtensionAliasDeclaration, ExtensionEffectDeclaration, ExtensionOp};
+use tenferro_ops::{ExtensionShapeContext, SymDim};
+
+use super::*;
+use crate::semantic_extension::{
+    ResidualSpec, SemanticLinearTransposeRequest, SemanticLinearTransposeRule,
+    SemanticLinearizeRequest, SemanticLinearizeResult, SemanticLinearizeRule,
+};
+
+/// The variant name of a core operation, without its payload.
+fn op_name(op: SemanticOpRef<'_>) -> String {
+    match op {
+        SemanticOpRef::Core(op) => format!("{op:?}")
+            .split(|c: char| !c.is_alphanumeric())
+            .next()
+            .unwrap_or_default()
+            .to_owned(),
+        SemanticOpRef::Extension(op) => op.family_id().to_owned(),
+        _ => "unknown".to_owned(),
+    }
+}
+
+/// Every operation of the emitted reverse-mode program for `source`, in
+/// emission order, with no pruning; the first `source_ops` are the imported
+/// primal operations and are dropped after checking their count.
+fn emitted_vjp_ops(
+    source: &FrozenProgram,
+    active_inputs: &[bool],
+    rules: &SemanticExtensionRuleSet,
+) -> Vec<String> {
+    let source_ops = source.program.operations().count();
+    let emitted = emit_semantic_vjp(source, active_inputs, &[true], rules, &[]).unwrap();
+    let produced: Vec<bool> = emitted
+        .outputs
+        .iter()
+        .map(|value| matches!(value, AdValue::Value(_)))
+        .collect();
+    assert_eq!(produced, active_inputs, "one cotangent per active input");
+    let outputs: Vec<_> = emitted.outputs.iter().filter_map(|v| v.value()).collect();
+    let program = emitted.builder.finish(&outputs).unwrap();
+    let names: Vec<_> = program
+        .program
+        .operations()
+        .map(|operation| op_name(operation.op()))
+        .collect();
+    let source_names: Vec<_> = source
+        .program
+        .operations()
+        .map(|operation| op_name(operation.op()))
+        .collect();
+    assert_eq!(names[..source_ops], source_names[..], "imported primal ops");
+    names[source_ops..].to_vec()
+}
+
+fn core_source(op: &CoreSemanticOp, dtype: DType, arity: usize) -> FrozenProgram {
+    let mut builder = SemanticProgramBuilder::new();
+    let inputs: Vec<_> = (0..arity)
+        .map(|_| {
+            builder
+                .input(ProgramInputSpec::new(dtype, [DimExpr::Const(3)]))
+                .unwrap()
+        })
+        .collect();
+    let output = builder.add_op(op.clone(), &inputs).unwrap()[0];
+    builder.finish(&[output]).unwrap()
+}
+
+fn core_vjp_ops(op: CoreSemanticOp, dtype: DType, active_inputs: &[bool]) -> Vec<String> {
+    let source = core_source(&op, dtype, active_inputs.len());
+    emitted_vjp_ops(&source, active_inputs, &SemanticExtensionRuleSet::new())
+}
+
+/// For each multi-input rule and each single active input, the emitted program
+/// holds exactly the active side's operations. The all-active row shows the
+/// other side's operations, which a one-active mask must not emit.
+#[test]
+fn single_active_input_emits_only_its_own_cotangent_ops() {
+    const T: bool = true;
+    const F: bool = false;
+    // Tie split of `maximum`/`minimum` for one side: zero, select, one, 1 + 1,
+    // divide by two, select.
+    const TIE: [&str; 8] = [
+        "Constant",
+        "BroadcastInDim",
+        "Select",
+        "Constant",
+        "BroadcastInDim",
+        "Add",
+        "Div",
+        "Select",
+    ];
+    let pow_lhs = ["Constant", "BroadcastInDim", "Sub", "Pow", "Mul", "Mul"];
+    let pow_rhs = ["Log", "Pow", "Mul", "Mul"];
+    let clamp_mask = [
+        "Compare",
+        "Compare",
+        "Constant",
+        "BroadcastInDim",
+        "Select",
+        "Select",
+    ];
+    let cases: Vec<(CoreSemanticOp, DType, Vec<bool>, Vec<&str>)> = vec![
+        (CoreSemanticOp::Sub, DType::F64, vec![T, F], vec![]),
+        (CoreSemanticOp::Sub, DType::F64, vec![F, T], vec!["Neg"]),
+        (CoreSemanticOp::Sub, DType::F64, vec![T, T], vec!["Neg"]),
+        (CoreSemanticOp::Mul, DType::F64, vec![T, F], vec!["Mul"]),
+        (CoreSemanticOp::Mul, DType::F64, vec![F, T], vec!["Mul"]),
+        (
+            CoreSemanticOp::Mul,
+            DType::F64,
+            vec![T, T],
+            vec!["Mul", "Mul"],
+        ),
+        (
+            CoreSemanticOp::Mul,
+            DType::C64,
+            vec![T, F],
+            vec!["Conj", "Mul"],
+        ),
+        (
+            CoreSemanticOp::Mul,
+            DType::C64,
+            vec![F, T],
+            vec!["Conj", "Mul"],
+        ),
+        (CoreSemanticOp::Div, DType::F64, vec![T, F], vec!["Div"]),
+        (
+            CoreSemanticOp::Div,
+            DType::F64,
+            vec![F, T],
+            vec!["Mul", "Mul", "Div", "Neg"],
+        ),
+        (
+            CoreSemanticOp::Div,
+            DType::F64,
+            vec![T, T],
+            vec!["Div", "Mul", "Mul", "Div", "Neg"],
+        ),
+        (
+            CoreSemanticOp::Div,
+            DType::C64,
+            vec![T, F],
+            vec!["Conj", "Div"],
+        ),
+        (
+            CoreSemanticOp::Div,
+            DType::C64,
+            vec![F, T],
+            vec!["Conj", "Conj", "Mul", "Mul", "Div", "Neg"],
+        ),
+        (
+            CoreSemanticOp::Pow,
+            DType::F64,
+            vec![T, F],
+            pow_lhs.to_vec(),
+        ),
+        (
+            CoreSemanticOp::Pow,
+            DType::F64,
+            vec![F, T],
+            pow_rhs.to_vec(),
+        ),
+        (
+            CoreSemanticOp::Pow,
+            DType::F64,
+            vec![T, T],
+            [pow_lhs.as_slice(), pow_rhs.as_slice()].concat(),
+        ),
+        (
+            CoreSemanticOp::Maximum,
+            DType::F64,
+            vec![T, F],
+            [["Maximum", "Compare", "Compare"].as_slice(), &TIE].concat(),
+        ),
+        (
+            CoreSemanticOp::Maximum,
+            DType::F64,
+            vec![F, T],
+            [["Maximum", "Compare", "Compare"].as_slice(), &TIE].concat(),
+        ),
+        (
+            CoreSemanticOp::Maximum,
+            DType::F64,
+            vec![T, T],
+            [["Maximum", "Compare", "Compare"].as_slice(), &TIE, &TIE].concat(),
+        ),
+        (
+            CoreSemanticOp::Minimum,
+            DType::F64,
+            vec![F, T],
+            [["Minimum", "Compare", "Compare"].as_slice(), &TIE].concat(),
+        ),
+        (
+            CoreSemanticOp::Clamp,
+            DType::F64,
+            vec![T, F, F],
+            clamp_mask.to_vec(),
+        ),
+        (
+            CoreSemanticOp::Clamp,
+            DType::F64,
+            vec![F, T, F],
+            clamp_mask.to_vec(),
+        ),
+        (
+            CoreSemanticOp::Clamp,
+            DType::F64,
+            vec![F, F, T],
+            vec!["Maximum", "Compare", "Constant", "BroadcastInDim", "Select"],
+        ),
+    ];
+    let complex_pow_cases = [
+        (
+            vec![T, F],
+            vec![
+                "Constant",
+                "BroadcastInDim",
+                "Sub",
+                "Pow",
+                "Mul",
+                "Conj",
+                "Mul",
+            ],
+        ),
+        (vec![F, T], vec!["Log", "Pow", "Mul", "Conj", "Mul"]),
+    ];
+    for (active, expected) in complex_pow_cases {
+        assert_eq!(
+            core_vjp_ops(CoreSemanticOp::Pow, DType::C64, &active),
+            expected
+        );
+    }
+    assert_eq!(
+        core_vjp_ops(CoreSemanticOp::Minimum, DType::F64, &[T, F]),
+        [["Minimum", "Compare", "Compare"].as_slice(), &TIE].concat(),
+    );
+    let mismatches: Vec<String> = cases
+        .into_iter()
+        .filter_map(|(op, dtype, active, expected)| {
+            let actual = core_vjp_ops(op.clone(), dtype, &active);
+            (actual != expected).then(|| {
+                format!("{op:?} {dtype:?} {active:?}: emitted {actual:?}, want {expected:?}")
+            })
+        })
+        .collect();
+    assert!(mismatches.is_empty(), "{}", mismatches.join("\n"));
+}
+
+const FALLBACK_FAMILY: &str = "tenferro-ad.semantic-transform-fallback-test.v1";
+
+#[test]
+fn no_active_inputs_emit_no_cotangent_ops() {
+    for op in [
+        CoreSemanticOp::Sub,
+        CoreSemanticOp::Mul,
+        CoreSemanticOp::Div,
+        CoreSemanticOp::Pow,
+        CoreSemanticOp::Maximum,
+        CoreSemanticOp::Minimum,
+    ] {
+        assert!(
+            core_vjp_ops(op.clone(), DType::F64, &[false, false]).is_empty(),
+            "{op:?}"
+        );
+    }
+    assert!(core_vjp_ops(CoreSemanticOp::Clamp, DType::F64, &[false, false, false]).is_empty());
+}
+
+/// A two-input extension with a linearize and a transpose rule but no direct
+/// VJP, so reverse mode takes the linearize-then-transpose fallback.
+#[derive(Clone, Debug)]
+struct PairExtension;
+
+impl ExtensionOp for PairExtension {
+    fn family_id(&self) -> &'static str {
+        FALLBACK_FAMILY
+    }
+
+    fn payload_hash(&self, hasher: &mut dyn Hasher) {
+        hasher.write_u8(1);
+    }
+
+    fn payload_eq(&self, other: &dyn ExtensionOp) -> bool {
+        other.as_any().is::<Self>()
+    }
+
+    fn clone_arc(&self) -> Arc<dyn ExtensionOp> {
+        Arc::new(self.clone())
+    }
+
+    fn as_any(&self) -> &dyn Any {
+        self
+    }
+
+    fn input_count(&self) -> usize {
+        2
+    }
+
+    fn output_count(&self) -> usize {
+        1
+    }
+
+    fn semantic_effects(&self) -> ExtensionEffectDeclaration<'_> {
+        ExtensionEffectDeclaration::Declared(&[])
+    }
+
+    fn semantic_aliases(&self) -> ExtensionAliasDeclaration<'_> {
+        ExtensionAliasDeclaration::AllFresh
+    }
+
+    fn infer_output_meta(
+        &self,
+        context: &mut ExtensionShapeContext<'_>,
+    ) -> tenferro_tensor::Result<Vec<(DType, Vec<SymDim>)>> {
+        context.require_same_shape(0, 1)?;
+        Ok(vec![(
+            context.input_dtype(0)?,
+            context.input_shape(0)?.to_vec(),
+        )])
+    }
+}
+
+/// `y = a - b` as a linear map. Records the tangent presence linearize sees
+/// and the active mask the transpose sees.
+#[derive(Debug, Default)]
+struct PairRule {
+    linearize_tangents: Mutex<Vec<Vec<bool>>>,
+    transpose_active: Mutex<Vec<Vec<bool>>>,
+}
+
+impl SemanticLinearizeRule for PairRule {
+    fn family_id(&self) -> &'static str {
+        FALLBACK_FAMILY
+    }
+
+    fn linearize(
+        &self,
+        request: SemanticLinearizeRequest<'_>,
+        builder: &mut SemanticProgramBuilder,
+    ) -> Result<SemanticLinearizeResult, SemanticAdError> {
+        let present: Vec<bool> = request
+            .tangent_inputs()
+            .iter()
+            .map(|tangent| matches!(tangent, AdValue::Value(_)))
+            .collect();
+        self.linearize_tangents.lock().unwrap().push(present);
+        let tangent = sub_ad_values(
+            builder,
+            request.tangent_inputs()[0],
+            request.tangent_inputs()[1],
+        )?;
+        Ok(SemanticLinearizeResult::new([tangent], []))
+    }
+}
+
+impl SemanticLinearTransposeRule for PairRule {
+    fn family_id(&self) -> &'static str {
+        FALLBACK_FAMILY
+    }
+
+    fn residual_mask(&self) -> ResidualSpec {
+        ResidualSpec::none()
+    }
+
+    fn linear_transpose(
+        &self,
+        request: SemanticLinearTransposeRequest<'_>,
+        builder: &mut SemanticProgramBuilder,
+    ) -> Result<Box<[AdValue]>, SemanticAdError> {
+        let active = request.active_inputs().to_vec();
+        self.transpose_active.lock().unwrap().push(active.clone());
+        let cotangent = request.cotangent_outputs()[0];
+        let lhs = if active[0] {
+            cotangent
+        } else {
+            AdValue::Absent
+        };
+        let rhs = if active[1] {
+            unary_ad_value(builder, CoreSemanticOp::Neg, cotangent)?
+        } else {
+            AdValue::Absent
+        };
+        Ok(vec![lhs, rhs].into_boxed_slice())
+    }
+}
+
+/// The extension fallback runs linearize with every tangent absent (only for
+/// its residuals) and hands the transpose the active mask, so a one-active
+/// request emits the active side's transpose ops and nothing else.
+#[test]
+fn extension_fallback_emits_only_active_transpose_ops() {
+    let rule = Arc::new(PairRule::default());
+    let rules = SemanticExtensionRuleSet::new()
+        .with_linearize(rule.clone())
+        .unwrap()
+        .with_linear_transpose(rule.clone())
+        .unwrap();
+    let mut builder = SemanticProgramBuilder::new();
+    let inputs: Vec<_> = (0..2)
+        .map(|_| {
+            builder
+                .input(ProgramInputSpec::new(DType::F64, [DimExpr::Const(3)]))
+                .unwrap()
+        })
+        .collect();
+    let output = builder
+        .add_extension(Arc::new(PairExtension), &inputs)
+        .unwrap()[0];
+    let source = builder.finish(&[output]).unwrap();
+
+    assert_eq!(
+        emitted_vjp_ops(&source, &[true, false], &rules),
+        Vec::<String>::new()
+    );
+    assert_eq!(emitted_vjp_ops(&source, &[false, true], &rules), ["Neg"]);
+    assert_eq!(
+        *rule.linearize_tangents.lock().unwrap(),
+        [[false, false], [false, false]],
+        "linearize sees no tangent"
+    );
+    assert_eq!(
+        *rule.transpose_active.lock().unwrap(),
+        [[true, false], [false, true]],
+        "transpose sees the active mask"
+    );
+}
