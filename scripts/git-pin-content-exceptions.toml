@@ -7,10 +7,11 @@
 # removed. Each entry therefore needs a tracked issue and a concrete reason so
 # that review sees why the deviation is accepted.
 #
-# No exceptions are current: every dependency this workspace used to pin has a
-# published release whose sources match, so the workspace depends on the
-# registry directly. This file stays in place as the place to record a reviewed
-# deviation if a pin is ever reintroduced.
+# Current exceptions: `tidu` only (tidu::walk is unpublished). Every other
+# dependency this workspace used to pin has a published release whose sources
+# match and is used from the registry. A warning here does not make a release
+# safe: `cargo publish` would resolve registry tidu 0.1.0, which lacks
+# src/walk.rs, so do not release while the `tidu` entry exists.
 
 [[exception]]
 package = "tidu"
