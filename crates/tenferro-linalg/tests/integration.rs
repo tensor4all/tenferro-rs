@@ -24,6 +24,8 @@ mod error_causes;
 mod error_contract;
 #[path = "integration/full_piv_lu.rs"]
 mod full_piv_lu;
+#[path = "integration/full_piv_lu_truncated.rs"]
+mod full_piv_lu_truncated;
 #[path = "integration/full_svd_host_checks.rs"]
 mod full_svd_host_checks;
 #[path = "integration/full_svd_lstsq.rs"]

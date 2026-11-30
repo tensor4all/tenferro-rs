@@ -90,6 +90,7 @@ named structs: `Svd { u, s, vh }`, `Qr { q, r }`, `Lu { p, l, u, parity }`,
 | General eigen | `eig`, `eigvals` | none |
 | LU | `lu` | none |
 | Complete-pivot LU | `full_piv_lu`, `full_piv_lu_solve` | none |
+| Rank-truncated complete-pivot LU | `full_piv_lu_truncated`, `full_piv_lu_truncated_with` (concrete layer only) | `FullPivLuTruncation` (`max_rank`, `abs_tol`, `rel_tol`) |
 | Pseudoinverse | `pinv`, `pinv_with` | `PinvOptions` (`rtol`) |
 | Determinants | `det`, `slogdet` | none |
 | Matrix inverse | `inv` | none |
@@ -632,6 +633,16 @@ is a scalar tensor containing `+1` or `-1`. On an owned `Tensor` it is real (`F3
 and `F64` for `F64`/`C64` inputs); the borrowed route returns it in the input dtype, and a typed complex call
 returns `Unsupported` until the two routes agree (#2552 Q21). `full_piv_lu_solve` stays square-only and solves `A * x = b`; the lower-level backend contract also
 exposes an explicit transpose flag.
+
+`full_piv_lu_truncated` is the same complete-pivoting factorization (the same tlinalg/faer kernel) that stops early:
+at `max_rank` pivots, or at the first pivot with `|pivot| <= max(abs_tol, rel_tol * |first pivot|)`. It returns
+`FullPivLuTruncated { p, l, u, q, parity, rank }`: with the capacity `c = min(m, n, max_rank)`, `L` is `m x c` and `U`
+is `c x n`, their columns and rows past an item's `rank` are zero, and `P`/`Q` stay full, so `P^T L U Q` is the
+rank-`rank` approximation. `rank` is an `i64` tensor of the batch shape; batch items may stop at different ranks.
+With default options the factors are bitwise those of `full_piv_lu` and `rank = min(m, n)`. It is a robustness route,
+not a fast one: complete pivoting searches the whole trailing block at every step (measured 2-5x the time of
+the partial-pivot `lu` at `n = 64..1024`, single thread; see `docs/worklogs/2026-12-01-full-piv-lu-truncated.md`).
+It has no traced or eager form and no derivative, and CUDA returns `Unsupported`. `lu` and `full_piv_lu` are unchanged.
 
 <!-- snippet-source: docs/tutorial-code/src/bin/math_snippets.rs#linear_algebra_11 -->
 ```rust

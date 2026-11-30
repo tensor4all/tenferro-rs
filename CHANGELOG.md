@@ -43,6 +43,14 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
+- **`full_piv_lu_truncated` / `full_piv_lu_truncated_with`: rank-truncated complete-pivot
+  LU on the concrete layer** (#2488 step 2). `FullPivLuTruncation { max_rank, abs_tol,
+  rel_tol }` stops the factorization early and `FullPivLuTruncated { p, l, u, q, parity,
+  rank }` reports the accepted pivots per batch item; `L`/`U` have the capacity
+  `min(m, n, max_rank)` and zeros past the rank. It reaches the `tlinalg 0.13`
+  truncating kernel; no LU is written in tenferro. With default options the factors are
+  bitwise those of `full_piv_lu`. Existing routes (`lu`, `full_piv_lu`) and their
+  defaults are unchanged. No traced or eager form, no derivative, CUDA `Unsupported`.
 - **Sampled einsum: `SampledEinsumPlan` and `einsum_at` (#2675).** A
   contraction evaluated only at a list of output configurations,
   `Y[rest..., s] = T[rest..., c_s]`, without forming `T`: each tree node keeps

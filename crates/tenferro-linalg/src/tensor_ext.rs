@@ -21,7 +21,10 @@ use crate::extension::{EighOptions, QrOptions, SvdOptions};
 use crate::lane;
 use crate::traced::real_values_dtype;
 use crate::validation::validate_square_matrix;
-use crate::{LinalgBackend, RankRevealingQrOptions, RankRevealingQrResult};
+use crate::{
+    FullPivLuTruncated, FullPivLuTruncation, LinalgBackend, RankRevealingQrOptions,
+    RankRevealingQrResult,
+};
 
 /// Scalar types supported by statically typed linear algebra methods: `f32`, `f64`,
 /// `Complex32` and `Complex64`.
@@ -365,6 +368,11 @@ pub(crate) trait ReadLinalg {
         self,
         session: &mut dyn Engine,
     ) -> tenferro_tensor::Result<(Tensor, Tensor, Tensor, Tensor, Tensor)>;
+    fn full_piv_lu_truncated_read(
+        self,
+        truncation: FullPivLuTruncation,
+        session: &mut dyn Engine,
+    ) -> tenferro_tensor::Result<FullPivLuTruncated<Tensor>>;
     fn full_piv_lu_solve_read(
         self,
         b: TensorRead<'_>,
@@ -727,6 +735,28 @@ impl ReadLinalg for TensorRead<'_> {
     ) -> tenferro_tensor::Result<(Tensor, Tensor, Tensor, Tensor, Tensor)> {
         with_linalg_backend(session, "full_piv_lu_read", |backend| {
             five(backend.full_piv_lu_read(self)?, "full_piv_lu_read")
+        })
+    }
+    fn full_piv_lu_truncated_read(
+        self,
+        truncation: FullPivLuTruncation,
+        session: &mut dyn Engine,
+    ) -> tenferro_tensor::Result<FullPivLuTruncated<Tensor>> {
+        with_linalg_backend(session, "full_piv_lu_truncated_read", |backend| {
+            let mut outputs = backend.full_piv_lu_truncated_read(self, truncation)?;
+            if outputs.len() != 6 {
+                return Err(arity("full_piv_lu_truncated", 6, outputs.len()));
+            }
+            let rank = outputs.pop().unwrap();
+            let (p, l, u, q, parity) = five(outputs, "full_piv_lu_truncated")?;
+            Ok(FullPivLuTruncated {
+                p,
+                l,
+                u,
+                q,
+                parity,
+                rank,
+            })
         })
     }
     fn full_piv_lu_solve_read(

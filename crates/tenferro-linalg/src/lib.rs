@@ -156,6 +156,7 @@ mod eig_normalize;
 pub mod error;
 mod extension;
 mod flags;
+mod full_piv_lu;
 #[cfg(feature = "cuda")]
 mod gpu;
 mod householder;
@@ -239,6 +240,7 @@ pub fn cuda_batched_eigh_available() -> tenferro_tensor::Result<bool> {
     gpu::batched_eigh_available()
 }
 pub use flags::{Diag, KeepDims, MatOp, Side, SvdShape, Uplo};
+pub use full_piv_lu::{FullPivLuTruncated, FullPivLuTruncation};
 pub use householder::HouseholderQr;
 pub use rank_revealing_qr::{RankRevealingQrOptions, RankRevealingQrResult};
 pub use results::{Eig, Eigh, FullPivLu, Lu, Qr, Slogdet, Svd};

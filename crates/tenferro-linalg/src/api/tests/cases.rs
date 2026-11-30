@@ -15,8 +15,9 @@ use super::support::*;
 #[cfg(feature = "autodiff")]
 use crate::EagerLinalgOps;
 use crate::{
-    CholeskyOptions, EighOptions, EigvalshOptions, LinalgOps, NormOptions, PinvOptions, QrOptions,
-    RankRevealingQrOptions, SvdOptions, SvdvalsOptions, TracedLinalgOps, TriangularSolveOptions,
+    CholeskyOptions, EighOptions, EigvalshOptions, FullPivLuTruncation, LinalgOps, NormOptions,
+    PinvOptions, QrOptions, RankRevealingQrOptions, SvdOptions, SvdvalsOptions, TracedLinalgOps,
+    TriangularSolveOptions,
 };
 
 /// A forwarding case for one operation on one layer; `run` holds the
@@ -178,6 +179,14 @@ fn eager_rank_revealing_qr<T: Sample>() -> TestResult<Pair> {
         let w = s.rank_revealing_qr_with(&a, &RankRevealingQrOptions::default())?;
         Ok::<_, tenferro_ad::Error>((p, w))
     })?;
+    Ok((p.bits()?, w.bits()?))
+}
+
+fn concrete_full_piv_lu_truncated<T: Sample>() -> TestResult<Pair> {
+    let a = tensor::<T>(tall::<T>())?;
+    let mut e = CpuEngine::serial();
+    let p = a.full_piv_lu_truncated(&mut e)?;
+    let w = a.full_piv_lu_truncated_with(&FullPivLuTruncation::default(), &mut e)?;
     Ok((p.bits()?, w.bits()?))
 }
 
@@ -726,6 +735,14 @@ pub(super) fn all() -> Vec<Case> {
             run: [
                 traced_rank_revealing_qr::<f64>,
                 traced_rank_revealing_qr::<Complex64>,
+            ],
+        },
+        Case {
+            op: "full_piv_lu_truncated",
+            layer: "concrete",
+            run: [
+                concrete_full_piv_lu_truncated::<f64>,
+                concrete_full_piv_lu_truncated::<Complex64>,
             ],
         },
         Case {

@@ -6,7 +6,10 @@ use tenferro_cpu::CpuEngine;
 use tenferro_runtime::{ExecutionEngine, GraphCompiler, Runtime, TracedTensor};
 use tenferro_tensor::{DType, Tensor, TensorScalar, TypedTensor};
 
-use crate::{Eig, Eigh, FullPivLu, LinalgScalar, Lu, Qr, RankRevealingQrResult, Slogdet, Svd};
+use crate::{
+    Eig, Eigh, FullPivLu, FullPivLuTruncated, LinalgScalar, Lu, Qr, RankRevealingQrResult, Slogdet,
+    Svd,
+};
 
 pub(super) type TestResult<T> = Result<T, Box<dyn std::error::Error>>;
 /// Bits of the plain call and bits of the `_with(default options)` call.
@@ -144,6 +147,7 @@ struct_bits!(Svd<V, R> { u, s, vh });
 struct_bits!(Qr<V> { q, r });
 struct_bits!(Lu<V, R> { p, l, u, parity });
 struct_bits!(FullPivLu<V, R> { p, l, u, q, parity });
+struct_bits!(FullPivLuTruncated<V, R, I> { p, l, u, q, parity, rank });
 struct_bits!(Eig<C> { values, vectors });
 struct_bits!(Eigh<V, R> { values, vectors });
 struct_bits!(Slogdet<V, R> { sign, log_abs_det });

@@ -43,6 +43,7 @@ suffix: it is a receiver type, an options field or a `Dest` value.
 | `rank_revealing_qr` | LinalgOps | TracedLinalgOps | EagerLinalgOps | `rank_revealing_qr`, `rank_revealing_qr_with` |
 | `lu` | LinalgOps | TracedLinalgOps | EagerLinalgOps | `lu` |
 | `full_piv_lu` | LinalgOps | TracedLinalgOps | EagerLinalgOps | `full_piv_lu` |
+| `full_piv_lu_truncated` | LinalgOps | — | — | `full_piv_lu_truncated`, `full_piv_lu_truncated_with` |
 | `full_piv_lu_solve` | LinalgOps | TracedLinalgOps | EagerLinalgOps | `full_piv_lu_solve` |
 | `solve` | LinalgOps | TracedLinalgOps | EagerLinalgOps | `solve`, `solve_into` (overwrite) |
 | `lstsq` | LinalgOps | TracedLinalgOps | EagerLinalgOps | `lstsq` |
@@ -144,6 +145,20 @@ Complete-pivot LU `p a qᵀ = l u` (`a = pᵀ l u q`) of an `m x n` matrix, squa
 - Omissions:
   - lanes (`CpuEngine::with_lanes`): not available; returns `Unsupported`
   - typed Complex32/Complex64 input: returns `Unsupported`; the borrowed route returns `parity` in the input dtype while the owned route and the typed result type have it real (#2552 Q21); erased inputs keep the dtype their route returns
+
+### full_piv_lu_truncated
+
+Rank-truncated complete-pivot LU `p a qᵀ ≈ l u`: the factorization stops at `max_rank` pivots or at the first pivot that fails the absolute/relative tolerance, and reports the accepted `rank`. With default options it is `full_piv_lu` plus `rank = min(m, n)`.
+
+- Options: `FullPivLuTruncation`
+- Output: `FullPivLuTruncated<V, R, I>`
+- Dtypes: `a`: f32, f64, Complex32 or Complex64. `p`, `l`, `u` and `q` have the dtype of `a`; `parity` (+1 or -1) is real for every input; `rank` is i64. `l` is `m x c` and `u` is `c x n` with the capacity `c = min(m, n, max_rank)`; columns of `l` and rows of `u` past an item's rank are zero.
+- Layout: A rank-2 matrix with non-negative strides is read in place; a negative stride or a batched input (rank >= 3) is gathered once into a compact buffer of the same placement and dtype. Operands stay on their device; nothing is transferred.
+- Errors: `Validation`, `Unsupported`
+- Omissions:
+  - traced and eager layers: not available (no derivative is defined for a data-dependent rank)
+  - CUDA: returns `Unsupported`, as `full_piv_lu` does
+  - lanes (`CpuEngine::with_lanes`): not available; returns `Unsupported`
 
 ### full_piv_lu_solve
 

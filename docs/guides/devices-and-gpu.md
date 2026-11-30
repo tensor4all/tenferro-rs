@@ -459,7 +459,7 @@ operation families are not modeled by the backend capability descriptor.
 | `dynamic_slice` | input `F32`, `F64`, `I32`, `Bool`, `C32`, `C64` with starts `F32`, `F64`, `I32`, or `I64` | Complex and `Bool` start tensors; `I64` inputs are not implemented |
 | `dynamic_update_slice` | operand/update `F32`, `F64`, `I32`, `I64`, `Bool`, `C32`, `C64` with starts `F32`, `F64`, `I32`, or `I64` | StableHLO window write into a compact operand copy; a strided update and a compact offset starts view are read in place |
 | `cholesky`, `triangular_solve`, `lu`, `svd`, `qr`, `eigh`, `solve` | `F32`, `F64`, `C32`, `C64` | cuSOLVER/cuBLAS-backed; integer and `Bool` dtypes are not implemented |
-| `full_piv_lu`, `full_piv_lu_solve` | No CUDA implementation | Returns an error |
+| `full_piv_lu`, `full_piv_lu_solve`, `full_piv_lu_truncated` | No CUDA implementation | Returns an error |
 | General `eig` | No CUDA implementation | cuSOLVER does not provide LAPACK `dgeev`-style general eigendecomposition; download to CPU explicitly |
 | AMD/ROCm | No supported execution backend | Not implemented; a HIP backend would bring its own feature |
 

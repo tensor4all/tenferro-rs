@@ -790,6 +790,91 @@ pub(crate) fn full_piv_lu<T: FaerLinalg>(
     full_piv_lu_impl(exec, buffers, &input.clone().into_dynamic())
 }
 
+/// Rank-truncated complete-pivoting LU of a batch of `m x n` matrices (see
+/// [`crate::FullPivLuTruncated`]).
+///
+/// Returns `[P, L, U, Q, parity]` in the input scalar (`L` is `m x c`, `U` is `c x n` for the
+/// capacity `c = min(m, n, max_rank)`) and the per-item rank as an `i64` tensor of the batch shape.
+fn full_piv_lu_truncated_impl<T: FaerLinalg>(
+    exec: &mut Exec<'_>,
+    buffers: &mut BufferPool,
+    view: &TypedTensorView<'_, T>,
+    truncation: crate::FullPivLuTruncation,
+) -> tenferro_tensor::Result<(Vec<TypedTensor<T>>, TypedTensor<i64>)> {
+    const OP: &str = "full_piv_lu_truncated";
+    let (m, n, batch_shape) = matrix_core_and_batch(view.shape(), OP)?;
+    let provider_truncation = truncation.to_provider();
+    let cap = provider_truncation.capacity(m, n);
+    let placement = view.placement();
+    let p_shape = matrix_with_batch_shape(m, m, batch_shape);
+    let l_shape = matrix_with_batch_shape(m, cap, batch_shape);
+    let u_shape = matrix_with_batch_shape(cap, n, batch_shape);
+    let q_shape = matrix_with_batch_shape(n, n, batch_shape);
+    let batch = checked_product(OP, "batch shape", batch_shape)?;
+    if batch == 0 {
+        return Ok((
+            vec![
+                tensor_from_vec_with_template(p_shape, Vec::new(), placement)?,
+                tensor_from_vec_with_template(l_shape, Vec::new(), placement)?,
+                tensor_from_vec_with_template(u_shape, Vec::new(), placement)?,
+                tensor_from_vec_with_template(q_shape, Vec::new(), placement)?,
+                tensor_from_vec_with_template(batch_shape.to_vec(), Vec::new(), placement)?,
+            ],
+            tensor_from_vec_with_template(batch_shape.to_vec(), Vec::new(), placement)?,
+        ));
+    }
+    let mut p = pooled_output::<T>(buffers, OP, "permutation matrix", &p_shape)?;
+    let mut l = pooled_output::<T>(buffers, OP, "L", &l_shape)?;
+    let mut u = pooled_output::<T>(buffers, OP, "U", &u_shape)?;
+    let mut q = pooled_output::<T>(buffers, OP, "permutation matrix", &q_shape)?;
+    let mut parity = pooled_output::<T>(buffers, OP, "parity", batch_shape)?;
+    let mut rank = vec![core::mem::MaybeUninit::new(0_usize); batch];
+    let mut workspace = pooled_workspace::<T>(
+        buffers,
+        tlinalg::full_piv_lu::full_piv_lu_workspace::<T>(m, n, batch, exec)
+            .map_err(provider(Op::FullPivLu)),
+    )?;
+    tlinalg::full_piv_lu::full_piv_lu_truncated_into(
+        Op::FullPivLu,
+        raw_view(OP, view)?,
+        provider_truncation,
+        p.as_uninit_slice_mut(),
+        l.as_uninit_slice_mut(),
+        u.as_uninit_slice_mut(),
+        q.as_uninit_slice_mut(),
+        parity.as_uninit_slice_mut(),
+        &mut rank,
+        workspace.bytes_mut(),
+        exec,
+    )
+    .map_err(provider(Op::FullPivLu))?;
+    let rank = rank
+        .into_iter()
+        // SAFETY: every element was created by `MaybeUninit::new` above, so it is initialized
+        // whether or not the provider overwrote it.
+        .map(|r| unsafe { r.assume_init() } as i64)
+        .collect::<Vec<_>>();
+    Ok((
+        vec![
+            tensor_from_lease(p, placement)?,
+            tensor_from_lease(l, placement)?,
+            tensor_from_lease(u, placement)?,
+            tensor_from_lease(q, placement)?,
+            tensor_from_lease(parity, placement)?,
+        ],
+        tensor_from_vec_with_template(batch_shape.to_vec(), rank, placement)?,
+    ))
+}
+
+pub(crate) fn full_piv_lu_truncated<T: FaerLinalg>(
+    exec: &mut Exec<'_>,
+    buffers: &mut BufferPool,
+    input: &HostView<'_, T>,
+    truncation: crate::FullPivLuTruncation,
+) -> tenferro_tensor::Result<(Vec<TypedTensor<T>>, TypedTensor<i64>)> {
+    full_piv_lu_truncated_impl(exec, buffers, &input.clone().into_dynamic(), truncation)
+}
+
 /// Validate a batched binary solve: square `A`, an `n`-row matrix RHS, and equal batch shapes.
 ///
 /// Returns `(n, nrhs, batch shape)`.
