@@ -60,6 +60,7 @@ pub(crate) type GradSlot = Arc<Mutex<Option<Arc<AdValueRecord>>>>;
 pub(crate) type WeakGradSlot = Weak<Mutex<Option<Arc<AdValueRecord>>>>;
 
 mod composite;
+mod residual_audit;
 mod residuals;
 mod semantic;
 mod variants;

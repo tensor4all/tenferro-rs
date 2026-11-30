@@ -1940,6 +1940,7 @@ dependencies = [
  "lru",
  "num-complex",
  "num-traits",
+ "tenferro-core-ops",
  "tenferro-cpu",
  "tenferro-gpu",
  "tenferro-internal-extension-macros",

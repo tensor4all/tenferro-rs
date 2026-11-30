@@ -3,6 +3,7 @@ mod jvp_variants;
 mod leaf_session;
 pub(crate) mod lock_counters;
 mod multi_input;
+mod residual_audit;
 mod residuals;
 mod variants;
 

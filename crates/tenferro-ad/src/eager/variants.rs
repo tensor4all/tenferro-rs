@@ -290,6 +290,14 @@ fn classify(key: &VariantKey, error: &Error) -> Derivation {
 /// The single-node source program of a variant, written over symbolic extents
 /// (or the concrete shapes when the key carries them), and its output count.
 fn single_node_program(key: &VariantKey) -> Result<(FrozenProgram, usize)> {
+    single_node_program_of(&key.op, &key.inputs, &key.shapes)
+}
+
+fn single_node_program_of(
+    op: &StdTensorOp,
+    key_inputs: &[(DType, u8)],
+    key_shapes: &Option<Box<[Box<[usize]>]>>,
+) -> Result<(FrozenProgram, usize)> {
     fn map<E>(source: E) -> Error
     where
         E: std::error::Error + Send + Sync + 'static,
@@ -297,9 +305,9 @@ fn single_node_program(key: &VariantKey) -> Result<(FrozenProgram, usize)> {
         Error::runtime_state_source("eager variant fragment", ErrorPhase::GraphBuild, source)
     }
     let mut builder = SemanticProgramBuilder::new();
-    let mut inputs: Vec<ProgramValue> = Vec::with_capacity(key.inputs.len());
-    for (index, &(dtype, rank)) in key.inputs.iter().enumerate() {
-        let spec = match &key.shapes {
+    let mut inputs: Vec<ProgramValue> = Vec::with_capacity(key_inputs.len());
+    for (index, &(dtype, rank)) in key_inputs.iter().enumerate() {
+        let spec = match &key_shapes {
             Some(shapes) => {
                 ProgramInputSpec::new(dtype, shapes[index].iter().copied().map(DimExpr::Const))
             }
@@ -313,7 +321,7 @@ fn single_node_program(key: &VariantKey) -> Result<(FrozenProgram, usize)> {
         };
         inputs.push(builder.input(spec).map_err(map)?);
     }
-    let outputs = super::semantic::append_op(&mut builder, &key.op, &inputs)?;
+    let outputs = super::semantic::append_op(&mut builder, op, &inputs)?;
     let frozen: FrozenProgram = builder.finish(&outputs).map_err(map)?;
     Ok((frozen, outputs.len()))
 }
@@ -323,28 +331,22 @@ fn derive_fragment_inner(
     key: &VariantKey,
     saved_outputs: &[usize],
 ) -> Result<VariantFragment> {
-    fn map<E>(source: E) -> Error
-    where
-        E: std::error::Error + Send + Sync + 'static,
-    {
-        Error::runtime_state_source("eager variant fragment", ErrorPhase::GraphBuild, source)
-    }
-    let (frozen, outputs) = single_node_program(key)?;
-    let active_inputs: Vec<bool> = (0..key.inputs.len())
-        .map(|i| key.active_inputs >> i & 1 == 1)
-        .collect();
-    let active_outputs: Vec<bool> = (0..outputs)
-        .map(|o| key.active_outputs >> o & 1 == 1)
-        .collect();
-    let (derivative, saved_input_indices) =
-        crate::semantic_transform::semantic_vjp_with_saved_outputs(
-            &frozen,
-            &active_inputs,
-            &active_outputs,
-            &ctx.semantic_extension_rules,
-            saved_outputs,
-        )
-        .map_err(map)?;
+    let (derivative, saved_input_indices, audit) = derive_vjp(
+        ctx,
+        &key.op,
+        &key.inputs,
+        &key.shapes,
+        key.active_inputs,
+        key.active_outputs,
+        saved_outputs,
+    )?;
+    // INVARIANT (tenferro-rs#2782): the residual mask declares every primal the
+    // derived VJP reads. An undeclared read is lost on the per-node path.
+    debug_assert!(
+        audit.is_sound(),
+        "residual mask of {:?} under-declares what its VJP reads: {audit:?}",
+        key.op
+    );
     let input_uses = classify_program_inputs(derivative.frozen(), key.inputs.len());
     let program = GraphCompiler::new().compile_frozen_program(derivative.frozen())?;
     Ok(VariantFragment {
@@ -359,6 +361,56 @@ fn derive_fragment_inner(
         input_uses,
         prepared: Mutex::new(Vec::new()),
     })
+}
+
+/// Derive one variant's VJP program and audit its residual declaration against
+/// what the derived program reads. Both the executed fragment and the test gate
+/// go through here, so they cannot drift.
+pub(crate) fn derive_vjp(
+    ctx: &EagerRuntime,
+    op: &StdTensorOp,
+    inputs: &[(DType, u8)],
+    shapes: &Option<Box<[Box<[usize]>]>>,
+    active_inputs: u64,
+    active_outputs: u64,
+    saved_outputs: &[usize],
+) -> Result<(
+    crate::semantic_transform::SemanticAdProgram,
+    Vec<usize>,
+    super::residual_audit::ResidualAudit,
+)> {
+    fn map<E>(source: E) -> Error
+    where
+        E: std::error::Error + Send + Sync + 'static,
+    {
+        Error::runtime_state_source("eager variant fragment", ErrorPhase::GraphBuild, source)
+    }
+    let (frozen, outputs) = single_node_program_of(op, inputs, shapes)?;
+    let active_inputs: Vec<bool> = (0..inputs.len())
+        .map(|i| active_inputs >> i & 1 == 1)
+        .collect();
+    let active_outputs: Vec<bool> = (0..outputs).map(|o| active_outputs >> o & 1 == 1).collect();
+    let (derivative, saved_input_indices) =
+        crate::semantic_transform::semantic_vjp_with_saved_outputs(
+            &frozen,
+            &active_inputs,
+            &active_outputs,
+            &ctx.semantic_extension_rules,
+            saved_outputs,
+        )
+        .map_err(map)?;
+    let saved_pairs: Vec<(usize, usize)> = saved_outputs
+        .iter()
+        .copied()
+        .zip(saved_input_indices.iter().copied())
+        .collect();
+    let audit = super::residual_audit::audit_fragment(
+        &frozen,
+        derivative.frozen(),
+        &super::residuals::residual_mask(ctx, op),
+        &saved_pairs,
+    );
+    Ok((derivative, saved_input_indices, audit))
 }
 
 /// How a fragment reads the primal value of each node input.

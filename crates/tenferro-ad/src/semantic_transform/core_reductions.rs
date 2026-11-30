@@ -88,6 +88,7 @@ pub(super) fn nonlinear_reduction_vjp(
     builder: &mut SemanticProgramBuilder,
     op: &CoreSemanticOp,
     primal_inputs: &[ProgramValue],
+    answer: ProgramValue,
     cotangent: AdValue,
     active: bool,
 ) -> Result<Vec<AdValue>, SemanticAdTransformError> {
@@ -99,7 +100,6 @@ pub(super) fn nonlinear_reduction_vjp(
     };
     let input = primal_inputs[0];
     let axes = reduction_axes(op)?;
-    let answer = builder.add_op(op.clone(), &[input])?[0];
     let cotangent = broadcast_reduction_output(builder, cotangent, input, axes)?;
     let coefficient = match op {
         CoreSemanticOp::ReduceProd { .. } => {

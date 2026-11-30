@@ -120,3 +120,14 @@ declared mask positions. Treat these as unverified until a test is cited here.
 ## Verification
 
 Run the focused semantic extension tests in `tenferro-ad` (`cargo nextest run -p tenferro-ad --features autodiff`), the `ResidualSpec` tests in `tenferro-internal-ops`, `tenferro-ad` doctests and clippy, and the repository PR gates. No release-profile lane exists in `scripts/ci/run_profile.py`; the original "release-equivalent" requirement is unmet.
+
+## Residual completeness gate (tenferro-rs#2782)
+
+Checked request access only covers extension rules. Core rules and the eager per-node path are covered by
+a mechanical audit instead: `eager::residual_audit::audit_fragment` compares what the derived VJP program
+reads (input values, and the primal output when the rule re-emits the primal op) with the residual mask.
+`derive_fragment_inner` runs it under `debug_assert!`, so every eager backward test enforces it, and
+`eager::tests::residual_audit` sweeps the core primitives over every activity pattern and fails on an
+under-declaration (a lost or recomputed primal) and on a declared residual no pattern reads (a leak).
+A new primitive must be added to the sweep or named in its `NOT_SWEPT` list. The declarations live only
+in `primitive_residual_spec`; the eager override is gone.

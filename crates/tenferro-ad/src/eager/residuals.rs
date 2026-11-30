@@ -110,6 +110,11 @@ pub(crate) fn finish_residuals(
         .map_err(|_| Error::Internal("eager residual node was already initialized".into()))
 }
 
+#[cfg(test)]
+pub(crate) fn residual_mask_for_test(ctx: &super::EagerRuntime, op: &StdTensorOp) -> ResidualSpec {
+    residual_mask(ctx, op)
+}
+
 /// The residual mask the eager recorder saves for `op`.
 pub(super) fn residual_mask(ctx: &super::EagerRuntime, op: &StdTensorOp) -> ResidualSpec {
     match op {
