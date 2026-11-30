@@ -115,8 +115,10 @@ VariantTable (behind the existing Mutex; writers only)
    drop guard, so it also runs on every early return (`Unsupported`, or an error). Without that, negative entries
    would be lost and re-derived on every backward. Steps:
    - Lock.
-   - Call `Arc::make_mut(&mut current)`. It mutates the map in place when no backward holds it, and otherwise
-     copies it; because keys are `Arc`, the copy is refcount increments only.
+   - Call `Arc::make_mut(&mut current)`. The publishing backward still holds its own snapshot, so in practice this
+     always copies the map (found in the #2829 review); because keys and entries are `Arc`, the copy is refcount
+     increments only, O(V), and happens on a miss only. A `generation` counter, bumped by `clear_caches`, makes a
+     backward that planned before a clear skip its publish.
    - Insert only the keys not already present, so `order` never holds duplicates.
    - Evict from the front of `order` while `len > limit`.
 4. **Per node, in execution: a load and a call.** `node.fragment` is a reference. The `Prepared` memo follows the

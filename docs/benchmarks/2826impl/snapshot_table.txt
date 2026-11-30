@@ -1,0 +1,9 @@
+round 0: 1 thread: 7.645µs/node
+round 0: 8 threads, one shared runtime (b): 8.622µs/node
+round 0: 8 threads, 8 separate runtimes: 7.672µs/node
+round 1: 1 thread: 7.683µs/node
+round 1: 8 threads, one shared runtime (b): 8.462µs/node
+round 1: 8 threads, 8 separate runtimes: 7.625µs/node
+round 2: 1 thread: 7.766µs/node
+round 2: 8 threads, one shared runtime (b): 8.659µs/node
+round 2: 8 threads, 8 separate runtimes: 7.671µs/node

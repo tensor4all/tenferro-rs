@@ -33,9 +33,10 @@
 //! # Size bound
 //!
 //! The table holds at most [`VARIANT_TABLE_LIMIT`] fragments and evicts the
-//! least recently used. For a fixed set of operations whose inputs have no
+//! oldest published first (FIFO, only at publish: a probe writes no recency,
+//! tenferro-rs#2826). For a fixed set of operations whose inputs have no
 //! extent-1 axis it is bounded by the variant set (operations x dtypes x ranks x
-//! activity masks), which does not grow with distinct shapes. It needs an LRU
+//! activity masks), which does not grow with distinct shapes. It needs a bound
 //! because the variant set is not finite in general: operation *attributes* are
 //! open-ended (einsum subscripts, axis lists), and the two shape-keyed cases
 //! above grow with the distinct shapes they see. Each fragment additionally keeps at most
@@ -45,10 +46,10 @@
 //! fragment, so the total is at most `VARIANT_TABLE_LIMIT x
 //! PREPARED_PER_FRAGMENT`.
 
-use std::collections::{HashMap, HashSet};
-use std::sync::{Arc, Mutex};
+use std::collections::{HashMap, HashSet, VecDeque};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard};
 
-use lru::LruCache;
 use tenferro_ops::dim_expr::DimExpr;
 use tenferro_ops::std_tensor_op::StdTensorOp;
 use tenferro_runtime::program::{
@@ -129,23 +130,54 @@ enum TableEntry {
     Unsupported,
 }
 
-/// The per-runtime variant table.
-pub(crate) struct VariantTable {
-    entries: LruCache<VariantKey, TableEntry>,
+/// One immutable generation of the table. Never mutated once a backward holds it.
+type Snapshot = HashMap<Arc<VariantKey>, TableEntry, lru::DefaultHasher>;
+
+/// The writer side of the table, behind the one mutex.
+struct TableState {
+    current: Arc<Snapshot>,
+    /// Insertion order, one element per key, for FIFO eviction at publish.
+    order: VecDeque<Arc<VariantKey>>,
     limit: usize,
-    stats: CacheStats,
-    /// Variant-table consults since creation (#2819): one per `get`, counted
-    /// at the lookup itself. Not reset by `clear`.
-    lookups: u64,
+    evictions: u64,
+    clears: u64,
+    /// Bumped by `clear`; a backward that took its snapshot before a clear
+    /// does not publish into the cleared table.
+    generation: u64,
+}
+
+/// The per-runtime variant table (tenferro-rs#2826).
+///
+/// A backward takes the current [`Snapshot`] once and probes it without any
+/// lock or shared write; variants it derives go to a plan-local [`Pending`] map
+/// and are published once, before execution. Eviction is FIFO and runs only at
+/// publish, so a snapshot that anyone holds is never changed.
+pub(crate) struct VariantTable {
+    state: Mutex<TableState>,
+    /// Probes that found / did not find a variant. Added once per backward.
+    hits: AtomicU64,
+    misses: AtomicU64,
+    /// Locked per-key consults (#2819). The hot path has none; only the test
+    /// helper [`VariantTable::get`] counts here.
+    #[cfg(test)]
+    lookups: AtomicU64,
 }
 
 impl Default for VariantTable {
     fn default() -> Self {
         Self {
-            entries: LruCache::unbounded(),
-            limit: VARIANT_TABLE_LIMIT,
-            stats: CacheStats::empty(),
-            lookups: 0,
+            state: Mutex::new(TableState {
+                current: Arc::new(Snapshot::default()),
+                order: VecDeque::new(),
+                limit: VARIANT_TABLE_LIMIT,
+                evictions: 0,
+                clears: 0,
+                generation: 0,
+            }),
+            hits: AtomicU64::new(0),
+            misses: AtomicU64::new(0),
+            #[cfg(test)]
+            lookups: AtomicU64::new(0),
         }
     }
 }
@@ -153,45 +185,117 @@ impl Default for VariantTable {
 impl std::fmt::Debug for VariantTable {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("VariantTable")
-            .field("entries", &self.entries.len())
-            .field("stats", &self.stats)
-            .field("lookups", &self.lookups)
+            .field("hits", &self.hits.load(Ordering::Relaxed))
+            .field("misses", &self.misses.load(Ordering::Relaxed))
             .finish()
     }
 }
 
 impl VariantTable {
-    pub(crate) fn clear(&mut self) {
-        let clears = self.stats.clears.saturating_add(1);
-        self.entries.clear();
-        self.stats = CacheStats {
-            clears,
-            ..CacheStats::empty()
-        };
+    fn lock(&self) -> Result<MutexGuard<'_, TableState>> {
+        #[cfg(test)]
+        super::tests::lock_counters::bump(&super::tests::lock_counters::TABLE);
+        self.state.lock().map_err(|_| {
+            Error::runtime_state("variant_table", ErrorPhase::Execution, "lock poisoned")
+        })
     }
 
-    pub(crate) fn stats(&self) -> CacheStats {
-        let mut stats = self.stats;
-        stats.entries = self.entries.len();
-        stats
+    /// The current snapshot and its generation: the one table lock of a backward.
+    fn snapshot(&self) -> Result<(Arc<Snapshot>, u64)> {
+        let state = self.lock()?;
+        Ok((Arc::clone(&state.current), state.generation))
+    }
+
+    /// Publish a backward's derived variants and add its probe counts. Takes the
+    /// lock only when there is something to insert.
+    fn publish(
+        &self,
+        generation: u64,
+        derived: Vec<(Arc<VariantKey>, TableEntry)>,
+        hits: u64,
+        misses: u64,
+    ) -> Result<()> {
+        self.hits.fetch_add(hits, Ordering::Relaxed);
+        self.misses.fetch_add(misses, Ordering::Relaxed);
+        if derived.is_empty() {
+            return Ok(());
+        }
+        let mut state = self.lock()?;
+        let state = &mut *state;
+        if state.generation != generation {
+            // `clear_caches` ran while this backward was planning.
+            return Ok(());
+        }
+        // The publishing backward still holds its own snapshot, so this copies
+        // the map (O(V), refcount increments only: the keys and entries are
+        // `Arc`), on a miss only, under the lock. The copy is what keeps every
+        // snapshot a backward holds immutable.
+        let map = Arc::make_mut(&mut state.current);
+        for (key, entry) in derived {
+            // A concurrent backward may have published the same variant.
+            if !map.contains_key(&*key) {
+                state.order.push_back(Arc::clone(&key));
+                map.insert(key, entry);
+            }
+        }
+        while map.len() > state.limit {
+            let Some(oldest) = state.order.pop_front() else {
+                break;
+            };
+            map.remove(&*oldest);
+            state.evictions = state.evictions.saturating_add(1);
+        }
+        Ok(())
+    }
+
+    pub(crate) fn clear(&self) -> Result<()> {
+        let mut state = self.lock()?;
+        state.current = Arc::new(Snapshot::default());
+        state.order.clear();
+        state.generation = state.generation.wrapping_add(1);
+        state.evictions = 0;
+        state.clears = state.clears.saturating_add(1);
+        self.hits.store(0, Ordering::Relaxed);
+        self.misses.store(0, Ordering::Relaxed);
+        Ok(())
+    }
+
+    pub(crate) fn stats(&self) -> Result<CacheStats> {
+        let state = self.lock()?;
+        Ok(CacheStats {
+            entries: state.current.len(),
+            hits: self.hits.load(Ordering::Relaxed),
+            misses: self.misses.load(Ordering::Relaxed),
+            evictions: state.evictions,
+            clears: state.clears,
+            ..CacheStats::empty()
+        })
     }
 
     #[cfg(test)]
-    pub(crate) fn set_limit_for_test(&mut self, limit: usize) {
-        self.limit = limit.max(1);
-        while self.entries.len() > self.limit {
-            self.entries.pop_lru();
-            self.stats.evictions = self.stats.evictions.saturating_add(1);
+    pub(crate) fn set_limit_for_test(&self, limit: usize) -> Result<()> {
+        let mut state = self.lock()?;
+        let state = &mut *state;
+        state.limit = limit.max(1);
+        let map = Arc::make_mut(&mut state.current);
+        while map.len() > state.limit {
+            let Some(oldest) = state.order.pop_front() else {
+                break;
+            };
+            map.remove(&*oldest);
+            state.evictions = state.evictions.saturating_add(1);
         }
+        Ok(())
     }
 
     /// The largest number of shape-specialized `Prepared` handles any one
     /// fragment holds.
     #[cfg(test)]
     pub(crate) fn max_prepared_per_fragment(&self) -> usize {
-        self.entries
-            .iter()
-            .map(|(_, entry)| match entry {
+        let (snapshot, _) = self.snapshot().expect("variant table lock");
+        snapshot
+            .values()
+            .map(|entry| match entry {
                 TableEntry::Fragment(fragment) => {
                     fragment.prepared.lock().map_or(0, |memo| memo.len())
                 }
@@ -202,33 +306,114 @@ impl VariantTable {
             .unwrap_or(0)
     }
 
-    /// Variant-table consults so far (#2819).
+    /// Locked per-key consults so far (#2819). The backward and JVP paths never
+    /// take one; a test asserts this stays still across a backward.
     #[cfg(test)]
     pub(crate) fn lookups(&self) -> u64 {
-        self.lookups
+        self.lookups.load(Ordering::Relaxed)
     }
 
-    fn get(&mut self, key: &VariantKey) -> Option<TableEntry> {
-        self.lookups = self.lookups.saturating_add(1);
-        match self.entries.get(key) {
-            Some(entry) => {
-                self.stats.hits = self.stats.hits.saturating_add(1);
-                Some(entry.clone())
-            }
-            None => {
-                self.stats.misses = self.stats.misses.saturating_add(1);
-                None
-            }
+    /// A locked per-key consult, kept for tests that inspect the table.
+    #[cfg(test)]
+    fn get(&self, key: &VariantKey) -> Result<Option<TableEntry>> {
+        self.lookups.fetch_add(1, Ordering::Relaxed);
+        Ok(self.lock()?.current.get(key).cloned())
+    }
+}
+
+/// A resolved table entry: borrowed from the backward's snapshot, or owned from
+/// its plan-local `pending` map.
+enum EntryRef<'s> {
+    Shared(&'s TableEntry),
+    Owned(TableEntry),
+}
+
+/// A fragment carried from plan to execution. `Shared` is a borrow out of the
+/// snapshot (no refcount write); `Owned` is a variant this backward derived.
+pub(crate) enum FragmentRef<'s, F> {
+    Shared(&'s F),
+    Owned(Arc<F>),
+}
+
+impl<F> std::ops::Deref for FragmentRef<'_, F> {
+    type Target = F;
+    fn deref(&self) -> &F {
+        match self {
+            FragmentRef::Shared(fragment) => fragment,
+            FragmentRef::Owned(fragment) => fragment,
+        }
+    }
+}
+
+/// One backward's view of the table: the shared snapshot it probes without a
+/// lock, and the variants it derived itself. Publishes on drop, so every early
+/// return (`Unsupported`, an error) still records what was derived.
+struct Pending<'s> {
+    table: &'s VariantTable,
+    snapshot: &'s Snapshot,
+    generation: u64,
+    derived: HashMap<Arc<VariantKey>, TableEntry, lru::DefaultHasher>,
+    order: Vec<Arc<VariantKey>>,
+    hits: u64,
+    misses: u64,
+}
+
+impl<'s> Pending<'s> {
+    fn new(table: &'s VariantTable, snapshot: &'s Snapshot, generation: u64) -> Self {
+        Self {
+            table,
+            snapshot,
+            generation,
+            derived: HashMap::default(),
+            order: Vec::new(),
+            hits: 0,
+            misses: 0,
         }
     }
 
-    fn insert(&mut self, key: VariantKey, entry: TableEntry) {
-        // A concurrent derivation of the same variant replaces an equal entry.
-        self.entries.push(key, entry);
-        while self.entries.len() > self.limit {
-            self.entries.pop_lru();
-            self.stats.evictions = self.stats.evictions.saturating_add(1);
+    /// Probe the snapshot, then the plan's own derivations. No lock, no write
+    /// to shared memory. Counts one hit or miss.
+    fn probe(&mut self, key: &VariantKey) -> Option<EntryRef<'s>> {
+        let snapshot: &'s Snapshot = self.snapshot;
+        if let Some(entry) = snapshot.get(key) {
+            self.hits += 1;
+            return Some(EntryRef::Shared(entry));
         }
+        if let Some(entry) = self.derived.get(key) {
+            self.hits += 1;
+            return Some(EntryRef::Owned(entry.clone()));
+        }
+        self.misses += 1;
+        None
+    }
+
+    fn store(&mut self, key: VariantKey, entry: TableEntry) {
+        let key = Arc::new(key);
+        self.order.push(Arc::clone(&key));
+        self.derived.insert(key, entry);
+    }
+
+    /// Publish now, reporting a poisoned lock. Idempotent.
+    fn finish(&mut self) -> Result<()> {
+        let mut derived = std::mem::take(&mut self.derived);
+        let order = std::mem::take(&mut self.order);
+        let derived: Vec<_> = order
+            .into_iter()
+            .filter_map(|key| derived.remove(&key).map(|entry| (key, entry)))
+            .collect();
+        self.table.publish(
+            self.generation,
+            derived,
+            std::mem::take(&mut self.hits),
+            std::mem::take(&mut self.misses),
+        )
+    }
+}
+
+impl Drop for Pending<'_> {
+    fn drop(&mut self) {
+        // A poisoned lock was already reported by the lock that poisoned it.
+        let _ = self.finish();
     }
 }
 
@@ -474,7 +659,7 @@ fn residual_outputs(ctx: &EagerRuntime, op: &StdTensorOp, outputs: usize) -> Vec
 /// One planned node of a backward walk.
 struct PlannedNode<'a> {
     value: &'a SemanticValue,
-    fragment: Arc<VariantFragment>,
+    fragment: FragmentRef<'a, VariantFragment>,
     active_inputs: Vec<bool>,
     active_outputs: Vec<bool>,
 }
@@ -579,6 +764,9 @@ pub(crate) fn backward_by_variants(
 
     // Plan: which outputs receive a cotangent, which inputs are active, and the
     // fragment of each node's variant. No execution happens here.
+    // One table lock for the whole backward; every node probes this snapshot.
+    let (snapshot, generation) = ctx.variant_table.snapshot()?;
+    let mut pending = Pending::new(&ctx.variant_table, &snapshot, generation);
     let mut has_cotangent: HashSet<(usize, u8)> = HashSet::new();
     has_cotangent.insert(root.identity());
     let mut plan: Vec<PlannedNode<'_>> = Vec::new();
@@ -639,7 +827,7 @@ pub(crate) fn backward_by_variants(
                 .map(|child| value_shape(child).map(Box::from).unwrap_or_default())
                 .collect()
         };
-        let Some(fragment) = fragment_for(ctx, key, outputs, &shapes)? else {
+        let Some(fragment) = fragment_for(ctx, &mut pending, key, outputs, &shapes)? else {
             return Ok(VariantBackward::Unsupported);
         };
         // A cotangent flows to an input only if this fragment produces one for
@@ -671,7 +859,11 @@ pub(crate) fn backward_by_variants(
         });
     }
 
+    pending.finish()?;
+    drop(pending);
+
     // Execute.
+    let mut local_prepared = LocalPrepared::default();
     let seed = {
         let session: &mut dyn Engine = &mut *engine;
         session.to_contiguous_read(TensorRead::from_tensor(seed))?
@@ -788,8 +980,15 @@ pub(crate) fn backward_by_variants(
             })
             .collect::<Result<Vec<_>>>()?;
 
-        let prepared = prepared_for(ctx, &fragment.program, &fragment.prepared, &reads, &target)?;
-        let results = run_prepared_on(&ctx.runtime, engine, &prepared, &reads)?;
+        let prepared = local_prepared.get(
+            ctx,
+            std::ptr::from_ref::<VariantFragment>(fragment) as usize,
+            &fragment.program,
+            &fragment.prepared,
+            &reads,
+            &target,
+        )?;
+        let results = run_prepared_on(&ctx.runtime, engine, prepared, &reads)?;
         drop(reads);
         drop(taken);
         drop(dummies);
@@ -845,66 +1044,107 @@ fn mask_bits(mask: &[bool]) -> u64 {
 
 /// The fragment of `key`'s variant, deriving it on first use; `None` when the
 /// rules cannot derive it (the whole-journal path then runs).
-fn fragment_for(
+fn fragment_for<'s>(
     ctx: &EagerRuntime,
+    pending: &mut Pending<'s>,
     key: VariantKey,
     outputs: usize,
     shapes: &dyn Fn() -> Box<[Box<[usize]>]>,
-) -> Result<Option<Arc<VariantFragment>>> {
-    let entry = lookup_or_derive(ctx, key, shapes, &|key| {
+) -> Result<Option<FragmentRef<'s, VariantFragment>>> {
+    let entry = lookup_or_derive(pending, key, shapes, &|key| {
         let saved_outputs = residual_outputs(ctx, &key.op, outputs);
         derive_fragment(ctx, key, &saved_outputs).map(|f| TableEntry::Fragment(Arc::new(f)))
-    })?;
+    });
     Ok(match entry {
-        Some(TableEntry::Fragment(fragment)) => Some(fragment),
+        Some(EntryRef::Shared(TableEntry::Fragment(fragment))) => {
+            Some(FragmentRef::Shared(&**fragment))
+        }
+        Some(EntryRef::Owned(TableEntry::Fragment(fragment))) => Some(FragmentRef::Owned(fragment)),
         _ => None,
     })
 }
 
-/// The one lookup both directions use: probe the table, derive on a miss, and
-/// handle the shape-specialization and negative entries identically.
-fn lookup_or_derive(
-    ctx: &EagerRuntime,
+/// The one lookup both directions use: probe the snapshot and the plan's own
+/// derivations, derive on a miss, and handle the shape-specialization and
+/// negative entries identically. Takes no lock.
+fn lookup_or_derive<'s>(
+    pending: &mut Pending<'s>,
     mut key: VariantKey,
     shapes: &dyn Fn() -> Box<[Box<[usize]>]>,
     derive: &dyn Fn(&VariantKey) -> std::result::Result<TableEntry, Derivation>,
-) -> Result<Option<TableEntry>> {
-    let entry = ctx.lock_variant_table()?.get(&key);
-    match entry {
-        Some(TableEntry::Unsupported) => return Ok(None),
-        Some(TableEntry::NeedsShapes) => {
+) -> Option<EntryRef<'s>> {
+    let is_fragment =
+        |entry: &TableEntry| matches!(entry, TableEntry::Fragment(_) | TableEntry::Jvp(_));
+    match pending.probe(&key) {
+        Some(EntryRef::Shared(TableEntry::Unsupported))
+        | Some(EntryRef::Owned(TableEntry::Unsupported)) => return None,
+        Some(EntryRef::Shared(TableEntry::NeedsShapes))
+        | Some(EntryRef::Owned(TableEntry::NeedsShapes)) => {
             // The shape-generic derivation is known to need literal lengths:
             // look up the shape-specialized key instead.
             key.shapes = Some(shapes());
-            let entry = ctx.lock_variant_table()?.get(&key);
-            match entry {
-                Some(TableEntry::Fragment(f)) => return Ok(Some(TableEntry::Fragment(f))),
-                Some(TableEntry::Jvp(f)) => return Ok(Some(TableEntry::Jvp(f))),
-                Some(_) => return Ok(None),
+            match pending.probe(&key) {
+                Some(EntryRef::Shared(entry)) if is_fragment(entry) => {
+                    return Some(EntryRef::Shared(entry))
+                }
+                Some(EntryRef::Owned(entry)) if is_fragment(&entry) => {
+                    return Some(EntryRef::Owned(entry))
+                }
+                Some(_) => return None,
                 None => {}
             }
         }
-        Some(entry) => return Ok(Some(entry)),
+        Some(entry) => return Some(entry),
         None => {}
     }
     match derive(&key) {
         Ok(entry) => {
-            ctx.lock_variant_table()?.insert(key, entry.clone());
-            Ok(Some(entry))
+            pending.store(key, entry.clone());
+            Some(EntryRef::Owned(entry))
         }
         Err(Derivation::NeedsShapes) => {
             let generic = key.clone();
-            ctx.lock_variant_table()?
-                .insert(generic, TableEntry::NeedsShapes);
+            pending.store(generic, TableEntry::NeedsShapes);
             let mut specialized = key;
             specialized.shapes = Some(shapes());
-            lookup_or_derive(ctx, specialized, shapes, derive)
+            lookup_or_derive(pending, specialized, shapes, derive)
         }
         Err(Derivation::Failed) => {
-            ctx.lock_variant_table()?
-                .insert(key, TableEntry::Unsupported);
-            Ok(None)
+            pending.store(key, TableEntry::Unsupported);
+            None
         }
+    }
+}
+
+/// `Prepared` handles this backward already resolved, by fragment address and
+/// input signature: the fragment's memo mutex is taken once per distinct
+/// (variant, signature) pair, not once per node. A fragment outlives the
+/// backward that holds it, so its address identifies it for that long.
+#[derive(Default)]
+struct LocalPrepared {
+    by_fragment: HashMap<usize, Vec<(InputSignature, Arc<Prepared>)>>,
+}
+
+impl LocalPrepared {
+    fn get(
+        &mut self,
+        ctx: &EagerRuntime,
+        fragment: usize,
+        program: &CompiledGraph,
+        memo: &Mutex<Vec<(InputSignature, Arc<Prepared>)>>,
+        reads: &[TensorRead<'_>],
+        target: &EngineTarget,
+    ) -> Result<&Arc<Prepared>> {
+        let list = self.by_fragment.entry(fragment).or_default();
+        if let Some(index) = list.iter().position(|(sig, _)| sig.matches_reads(reads)) {
+            return Ok(&list[index].1);
+        }
+        let prepared = prepared_for(ctx, program, memo, reads, target)?;
+        let signature = InputSignature::from_reads(reads).map_err(|source| {
+            Error::runtime_state_source("variant_fragment", ErrorPhase::Execution, source)
+        })?;
+        list.push((signature, prepared));
+        Ok(&list[list.len() - 1].1)
     }
 }
 
@@ -1009,7 +1249,7 @@ fn derive_jvp_fragment_inner(ctx: &EagerRuntime, key: &VariantKey) -> Result<Jvp
 /// One planned node of a forward walk.
 struct PlannedJvpNode<'a> {
     value: &'a SemanticValue,
-    fragment: Arc<JvpFragment>,
+    fragment: FragmentRef<'a, JvpFragment>,
     active_inputs: Vec<bool>,
 }
 
@@ -1054,6 +1294,9 @@ pub(crate) fn jvp_by_variants(
         Error::runtime_state_source("eager variant jvp", ErrorPhase::Execution, source)
     })?;
 
+    // One table lock for the whole forward pass; see `backward_by_variants`.
+    let (snapshot, generation) = ctx.variant_table.snapshot()?;
+    let mut pending = Pending::new(&ctx.variant_table, &snapshot, generation);
     // Plan, in reverse: which primal outputs are read, which nodes run.
     let mut needed: HashSet<(usize, u8)> = HashSet::new();
     let mut plan: Vec<PlannedJvpNode<'_>> = Vec::new();
@@ -1105,11 +1348,12 @@ pub(crate) fn jvp_by_variants(
                 .map(|child| value_shape(child).map(Box::from).unwrap_or_default())
                 .collect()
         };
-        let Some(TableEntry::Jvp(fragment)) = lookup_or_derive(ctx, key, &shapes, &|key| {
+        let fragment = match lookup_or_derive(&mut pending, key, &shapes, &|key| {
             derive_jvp_fragment(ctx, key).map(|f| TableEntry::Jvp(Arc::new(f)))
-        })?
-        else {
-            return Ok(None);
+        }) {
+            Some(EntryRef::Shared(TableEntry::Jvp(fragment))) => FragmentRef::Shared(&**fragment),
+            Some(EntryRef::Owned(TableEntry::Jvp(fragment))) => FragmentRef::Owned(fragment),
+            _ => return Ok(None),
         };
         for (index, child) in inputs.iter().enumerate() {
             if fragment.input_uses[index] == InputUse::Value && !child.is_leaf() {
@@ -1123,8 +1367,11 @@ pub(crate) fn jvp_by_variants(
         });
     }
     plan.reverse();
+    pending.finish()?;
+    drop(pending);
 
     // Execute.
+    let mut local_prepared = LocalPrepared::default();
     let seed = {
         let session: &mut dyn Engine = &mut *engine;
         tangent.duplicate_value_in_session(session)?
@@ -1207,8 +1454,15 @@ pub(crate) fn jvp_by_variants(
                 })
             })
             .collect::<Result<Vec<_>>>()?;
-        let prepared = prepared_for(ctx, &fragment.program, &fragment.prepared, &reads, &target)?;
-        let results = run_prepared_on(&ctx.runtime, engine, &prepared, &reads)?;
+        let prepared = local_prepared.get(
+            ctx,
+            std::ptr::from_ref::<JvpFragment>(fragment) as usize,
+            &fragment.program,
+            &fragment.prepared,
+            &reads,
+            &target,
+        )?;
+        let results = run_prepared_on(&ctx.runtime, engine, prepared, &reads)?;
         drop(reads);
         drop(dummies);
         let mut results: Vec<Option<Tensor>> = results.into_iter().map(Some).collect();
@@ -1230,4 +1484,92 @@ pub(crate) fn jvp_by_variants(
         }
     }
     Ok(tangents.remove(&root.identity()))
+}
+
+#[cfg(test)]
+mod pending_tests {
+    use super::*;
+    use tenferro_cpu::CpuEngine;
+
+    fn key(ctx: &Arc<EagerRuntime>, direction: Direction) -> VariantKey {
+        let mut engine = CpuEngine::serial();
+        let target = ctx.ensure_engine(&mut engine).unwrap();
+        VariantKey {
+            direction,
+            op: StdTensorOp::Exp,
+            inputs: vec![(DType::F64, 1)].into_boxed_slice(),
+            active_inputs: 1,
+            active_outputs: 1,
+            shapes: None,
+            epoch: ctx.runtime.epoch().unwrap(),
+            target,
+        }
+    }
+
+    /// A plan that stops early (an `Unsupported` return, an error) still
+    /// publishes what it derived, so a negative entry is derived once, not on
+    /// every backward.
+    #[test]
+    fn dropping_a_plan_publishes_its_derivations() {
+        let ctx = EagerRuntime::new().unwrap();
+        let (snapshot, generation) = ctx.variant_table.snapshot().unwrap();
+        {
+            let mut pending = Pending::new(&ctx.variant_table, &snapshot, generation);
+            assert!(pending.probe(&key(&ctx, Direction::Vjp)).is_none());
+            pending.store(key(&ctx, Direction::Vjp), TableEntry::Unsupported);
+            assert!(matches!(
+                pending.probe(&key(&ctx, Direction::Vjp)),
+                Some(EntryRef::Owned(TableEntry::Unsupported))
+            ));
+        } // dropped without `finish`: an early return
+        let stats = ctx.variant_table.stats().unwrap();
+        assert_eq!((stats.entries, stats.hits, stats.misses), (1, 1, 1));
+        assert!(snapshot.is_empty(), "the held snapshot did not change");
+        let (later, generation) = ctx.variant_table.snapshot().unwrap();
+        let mut pending = Pending::new(&ctx.variant_table, &later, generation);
+        assert!(matches!(
+            pending.probe(&key(&ctx, Direction::Vjp)),
+            Some(EntryRef::Shared(TableEntry::Unsupported))
+        ));
+        assert!(pending.probe(&key(&ctx, Direction::Jvp)).is_none());
+    }
+
+    /// A snapshot that a backward holds is never changed by a later publish, an
+    /// eviction or a clear; those affect only what is published afterwards.
+    #[test]
+    fn a_held_snapshot_is_immutable_across_publish_evict_and_clear() {
+        let ctx = EagerRuntime::new().unwrap();
+        let (empty, generation) = ctx.variant_table.snapshot().unwrap();
+        let mut pending = Pending::new(&ctx.variant_table, &empty, generation);
+        pending.store(key(&ctx, Direction::Vjp), TableEntry::Unsupported);
+        pending.store(key(&ctx, Direction::Jvp), TableEntry::Unsupported);
+        pending.finish().unwrap();
+        let (held, _) = ctx.variant_table.snapshot().unwrap();
+        assert_eq!((empty.len(), held.len()), (0, 2));
+        assert!(ctx
+            .variant_table
+            .get(&key(&ctx, Direction::Vjp))
+            .unwrap()
+            .is_some());
+        assert_eq!(ctx.variant_table.lookups(), 1, "the test helper counts");
+        ctx.variant_table.set_limit_for_test(1).unwrap();
+        assert_eq!(held.len(), 2, "eviction does not reach a held snapshot");
+        assert_eq!(ctx.variant_table.stats().unwrap().entries, 1);
+        ctx.clear_caches().unwrap();
+        assert_eq!(held.len(), 2, "clear does not reach a held snapshot");
+        assert_eq!(ctx.variant_table.stats().unwrap().entries, 0);
+    }
+
+    /// A backward that planned before `clear_caches` does not republish into
+    /// the cleared table.
+    #[test]
+    fn a_plan_that_straddles_a_clear_does_not_publish() {
+        let ctx = EagerRuntime::new().unwrap();
+        let (snapshot, generation) = ctx.variant_table.snapshot().unwrap();
+        let mut pending = Pending::new(&ctx.variant_table, &snapshot, generation);
+        pending.store(key(&ctx, Direction::Vjp), TableEntry::Unsupported);
+        ctx.clear_caches().unwrap();
+        pending.finish().unwrap();
+        assert_eq!(ctx.variant_table.stats().unwrap().entries, 0);
+    }
 }

@@ -173,19 +173,17 @@ fn fragments_do_not_grow_with_distinct_shapes() {
     assert_eq!(stats.entries, 2, "exp and reduce_sum, whatever the length");
     assert_eq!(stats.misses, 2);
     assert!(
-        ctx.lock_variant_table()
-            .unwrap()
-            .max_prepared_per_fragment()
+        ctx.variant_table.max_prepared_per_fragment()
             <= super::super::variants::PREPARED_PER_FRAGMENT,
         "the shape-specialized memo of a fragment is capped"
     );
 }
 
-/// An open-ended attribute (here a reshape target) is why the table is an LRU.
+/// An open-ended attribute (here a reshape target) is why the table is bounded.
 #[test]
-fn the_table_evicts_least_recently_used_fragments() {
+fn the_table_evicts_oldest_published_fragments() {
     let ctx = EagerRuntime::new().unwrap();
-    ctx.lock_variant_table().unwrap().set_limit_for_test(3);
+    ctx.variant_table.set_limit_for_test(3).unwrap();
     for n in 1..=6_usize {
         let values: Vec<f64> = (0..n * 2).map(|i| i as f64 * 0.1).collect();
         let x = vec_f64(&ctx, &values);
@@ -343,7 +341,18 @@ fn concurrent_backward_over_one_variant_agrees() {
             });
         }
     });
-    assert_eq!(fragments(&ctx).misses, 2, "each variant is derived once");
+    // A snapshot taken before the first publish derives a variant itself (the
+    // stale window of tenferro-rs#2826): at most once per backward in flight,
+    // so at most 8 x 2 here, and never more once published.
+    let derived = fragments(&ctx).misses;
+    assert!((2..=16).contains(&derived), "derivations: {derived}");
+    let x = vec_f64(&ctx, &[0.2, 0.4, 0.6]);
+    backward_of(&ctx, &x, |s, x| s.exp(x));
+    assert_eq!(
+        fragments(&ctx).misses,
+        derived,
+        "published: nothing derived"
+    );
 }
 
 /// An operation whose derivative embeds literal lengths (concatenate) has its
@@ -581,14 +590,13 @@ fn churn_finiteness_check_detects_the_retired_exp_tanh_case() {
     );
 }
 
-/// What one warm backward costs in variant-table consults and mutex
-/// acquisitions, per planned node (tenferro-rs#2819). `#2797` asks for 0
-/// lookups; the implementation resolves each node's fragment at backward time.
-/// This test pins the measured behaviour so a change in either direction is a
-/// deliberate edit: exactly one table consult, one table-mutex acquisition and
-/// one prepared-memo acquisition per node, none per call beyond that.
+/// What one backward costs in variant-table consults and mutex acquisitions
+/// (tenferro-rs#2819, #2826). The snapshot design makes the table's cost a
+/// per-backward one: no locked consult per node, one table lock per backward, one
+/// prepared-memo lock per distinct (variant, signature) pair. `hits` still counts
+/// one probe per node: that is the stated trade-off, not a defect.
 #[test]
-fn warm_backward_lookup_and_lock_counts_per_node() {
+fn warm_backward_lookup_and_lock_counts() {
     use super::lock_counters::{self, PREPARED_MEMO, TABLE};
     let ctx = EagerRuntime::new().unwrap();
     let nodes_in_chain = 16_usize; // sin x16, then reduce_sum: 17 planned nodes
@@ -602,32 +610,218 @@ fn warm_backward_lookup_and_lock_counts_per_node() {
                 s.reduce_sum(&y, None)
             })
             .unwrap();
-        // Read the per-thread counters first: reading `lookups` takes the table
-        // lock itself.
+        let stats0 = fragments(&ctx);
         let (t0, m0) = (
             lock_counters::read(&TABLE),
             lock_counters::read(&PREPARED_MEMO),
         );
-        let l0 = ctx.lock_variant_table().unwrap().lookups();
+        let l0 = ctx.variant_table.lookups();
         ctx.with_eager_session(&mut CpuEngine::serial(), |s| s.backward(&loss))
             .unwrap();
         let (t1, m1) = (
             lock_counters::read(&TABLE),
             lock_counters::read(&PREPARED_MEMO),
         );
-        let l1 = ctx.lock_variant_table().unwrap().lookups();
-        // `l0`'s own lock fell between the `t0` read and the backward.
-        (l1 - l0, t1 - t0 - 1, m1 - m0)
+        let l1 = ctx.variant_table.lookups();
+        let stats1 = fragments(&ctx);
+        (
+            l1 - l0,
+            t1 - t0,
+            m1 - m0,
+            stats1.hits - stats0.hits,
+            stats1.misses - stats0.misses,
+        )
     };
     let cold_x = vec_f64(&ctx, &[0.3, 0.5, 0.7]);
-    run(&cold_x);
-    let warm_x = vec_f64(&ctx, &[0.3, 0.5, 0.7]);
-    let (lookups, table_locks, memo_locks) = run(&warm_x);
+    let (_, cold_locks, _, cold_hits, cold_misses) = run(&cold_x);
     let nodes = (nodes_in_chain + 1) as u64;
+    assert_eq!(cold_misses, 2, "cold: derivations = distinct variants");
+    assert_eq!(cold_hits, nodes - 2, "every other probe is found");
+    assert_eq!(cold_locks, 2, "cold: one snapshot lock and one publish");
+    let warm_x = vec_f64(&ctx, &[0.3, 0.5, 0.7]);
+    let (lookups, table_locks, memo_locks, hits, misses) = run(&warm_x);
     eprintln!(
-        "#2819 warm backward over {nodes} nodes: lookups={lookups} table_locks={table_locks} prepared_memo_locks={memo_locks}"
+        "#2826 warm backward over {nodes} nodes: locked_consults={lookups} table_locks={table_locks} prepared_memo_locks={memo_locks} hits={hits} misses={misses}"
     );
-    assert_eq!(lookups, nodes, "one variant-table consult per node");
-    assert_eq!(table_locks, nodes, "one table-mutex acquisition per node");
-    assert_eq!(memo_locks, nodes, "one prepared-memo acquisition per node");
+    assert_eq!(lookups, 0, "no locked consult on the hot path");
+    assert_eq!(table_locks, 1, "one table lock per backward");
+    assert_eq!(memo_locks, 2, "sin and reduce_sum: two distinct pairs");
+    assert_eq!(hits, nodes, "hits still grows by one per node (trade-off)");
+    assert_eq!(misses, 0);
+}
+
+/// The same counters for the forward walk.
+#[test]
+fn warm_jvp_lookup_and_lock_counts() {
+    use super::lock_counters::{self, PREPARED_MEMO, TABLE};
+    let ctx = EagerRuntime::new().unwrap();
+    let run = || {
+        let x = vec_f64(&ctx, &[0.3, 0.5, 0.7]);
+        let tangent = ctx
+            .constant_from(Tensor::from_vec_col_major(vec![3], vec![1.0_f64, 1.0, 1.0]).unwrap())
+            .unwrap();
+        let loss = ctx
+            .with_eager_session(&mut CpuEngine::serial(), |s| {
+                let mut y = s.sin(&x)?;
+                for _ in 1..16 {
+                    y = s.sin(&y)?;
+                }
+                s.reduce_sum(&y, None)
+            })
+            .unwrap();
+        let _guard = ctx.no_grad();
+        let stats0 = fragments(&ctx);
+        let (t0, m0) = (
+            lock_counters::read(&TABLE),
+            lock_counters::read(&PREPARED_MEMO),
+        );
+        let l0 = ctx.variant_table.lookups();
+        ctx.with_eager_session(&mut CpuEngine::serial(), |s| s.jvp(&loss, &x, &tangent))
+            .unwrap();
+        (
+            ctx.variant_table.lookups() - l0,
+            lock_counters::read(&TABLE) - t0,
+            lock_counters::read(&PREPARED_MEMO) - m0,
+            fragments(&ctx).hits - stats0.hits,
+        )
+    };
+    run();
+    // The chain's variants differ by activity mask (first, middle, last `sin`,
+    // `reduce_sum`); each was derived once and has one signature.
+    let variants = fragments(&ctx).misses;
+    let (lookups, table_locks, memo_locks, hits) = run();
+    assert_eq!(fragments(&ctx).misses, variants, "warm: nothing derived");
+    assert_eq!(lookups, 0);
+    assert_eq!(table_locks, 1);
+    assert_eq!(memo_locks, variants, "one memo lock per distinct pair");
+    assert!(variants < 17);
+    assert_eq!(hits, 17, "hits still grows by one per node");
+}
+
+/// Eviction is FIFO and an evicted variant is derived again exactly once.
+#[test]
+fn an_evicted_variant_rederives_exactly_once() {
+    let ctx = EagerRuntime::new().unwrap();
+    ctx.variant_table.set_limit_for_test(1).unwrap();
+    let x = vec_f64(&ctx, &[0.5, 0.6]);
+    backward_of(&ctx, &x, |s, x| s.exp(x)); // derives exp, reduce_sum; keeps the newest
+    let before = fragments(&ctx);
+    assert_eq!((before.entries, before.evictions), (1, 1));
+    let y = vec_f64(&ctx, &[0.5, 0.6]);
+    backward_of(&ctx, &y, |s, x| s.exp(x));
+    let after = fragments(&ctx);
+    // The plan walks root-first, so `reduce_sum` was published first and is the
+    // one FIFO evicted; `exp` (newest) is found, `reduce_sum` derived again once.
+    assert_eq!(after.misses - before.misses, 1);
+    assert_eq!(after.hits - before.hits, 1);
+    assert_eq!(grad_f64(&x), grad_f64(&y));
+}
+
+/// Backwards over the same variants while another thread clears and forces
+/// evictions still give the serial gradient.
+#[test]
+fn backward_is_sound_while_the_table_is_cleared_and_evicted() {
+    let ctx = EagerRuntime::new().unwrap();
+    let want = {
+        let x = vec_f64(&ctx, &[0.2, 0.4, 0.6]);
+        backward_of(&ctx, &x, |s, x| s.exp(x));
+        grad_f64(&x)
+    };
+    let stop = std::sync::atomic::AtomicBool::new(false);
+    std::thread::scope(|scope| {
+        scope.spawn(|| {
+            let mut round = 0_usize;
+            while !stop.load(std::sync::atomic::Ordering::Relaxed) {
+                if round.is_multiple_of(2) {
+                    ctx.clear_caches().unwrap();
+                } else {
+                    ctx.variant_table.set_limit_for_test(1 + round % 3).unwrap();
+                }
+                round += 1;
+            }
+        });
+        let workers: Vec<_> = (0..2)
+            .map(|_| {
+                scope.spawn(|| {
+                    for _ in 0..60 {
+                        let x = vec_f64(&ctx, &[0.2, 0.4, 0.6]);
+                        backward_of(&ctx, &x, |s, x| s.exp(x));
+                        assert_eq!(grad_f64(&x), want);
+                    }
+                })
+            })
+            .collect();
+        for worker in workers {
+            worker.join().unwrap();
+        }
+        stop.store(true, std::sync::atomic::Ordering::Relaxed);
+    });
+}
+
+/// Per-node cost of a warm backward (tenferro-rs#2826), reported not asserted:
+/// `env -u RUSTFLAGS -u CARGO_ENCODED_RUSTFLAGS cargo test -p tenferro-ad --release --lib lookup_cost -- --ignored --nocapture`.
+/// A 200-node `sin` chain plus `reduce_sum` (finite by construction). Rows:
+/// 1 thread; 8 threads each running its own backward on ONE shared runtime
+/// (case (b), what #2820 measured); 8 threads on 8 separate runtimes (control).
+/// Uses only the public eager API, so the same function runs on a base checkout.
+#[test]
+#[ignore = "timing report"]
+fn lookup_cost_report() {
+    use std::time::{Duration, Instant};
+    let chain = 200_usize;
+    let nodes = chain as u32 + 1;
+    let run = |ctx: &std::sync::Arc<EagerRuntime>, reps: usize| -> Duration {
+        let mut total = Duration::ZERO;
+        for _ in 0..reps {
+            let x = vec_f64(ctx, &[0.3, 0.5, 0.7]);
+            let loss = ctx
+                .with_eager_session(&mut CpuEngine::serial(), |s| {
+                    let mut y = s.sin(&x)?;
+                    for _ in 1..chain {
+                        y = s.sin(&y)?;
+                    }
+                    s.reduce_sum(&y, None)
+                })
+                .unwrap();
+            let t = Instant::now();
+            ctx.with_eager_session(&mut CpuEngine::serial(), |s| s.backward(&loss))
+                .unwrap();
+            total += t.elapsed();
+            assert!(grad_f64(&x).iter().all(|g| g.is_finite()));
+        }
+        total / reps as u32 / nodes
+    };
+    for round in 0..3 {
+        let ctx = EagerRuntime::new().unwrap();
+        run(&ctx, 20);
+        let one = run(&ctx, 300);
+        eprintln!("round {round}: 1 thread: {one:?}/node");
+        for (label, shared) in [
+            ("8 threads, one shared runtime (b)", true),
+            ("8 threads, 8 separate runtimes", false),
+        ] {
+            let shared_ctx = EagerRuntime::new().unwrap();
+            run(&shared_ctx, 20);
+            let per: Vec<Duration> = std::thread::scope(|scope| {
+                let handles: Vec<_> = (0..8)
+                    .map(|_| {
+                        scope.spawn(|| {
+                            let own;
+                            let ctx = if shared {
+                                &shared_ctx
+                            } else {
+                                own = EagerRuntime::new().unwrap();
+                                run(&own, 20);
+                                &own
+                            };
+                            run(ctx, 300)
+                        })
+                    })
+                    .collect();
+                handles.into_iter().map(|h| h.join().unwrap()).collect()
+            });
+            let mean = per.iter().sum::<Duration>() / 8;
+            eprintln!("round {round}: {label}: {mean:?}/node");
+        }
+    }
 }

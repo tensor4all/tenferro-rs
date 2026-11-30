@@ -760,7 +760,7 @@ pub struct EagerRuntime {
     /// and concrete bound input metadata. Avoids re-running freeze+AD
     /// transform+compile_frozen on warm structure hits.
     prepared_derivative_cache: Mutex<PreparedDerivativeCache>,
-    variant_table: Mutex<variants::VariantTable>,
+    variant_table: variants::VariantTable,
     /// Test-only count of semantic replays performed for this runtime.
     #[cfg(test)]
     semantic_replays: AtomicUsize,
@@ -3525,14 +3525,6 @@ impl EagerRuntime {
         })
     }
 
-    fn lock_variant_table(&self) -> Result<MutexGuard<'_, variants::VariantTable>> {
-        #[cfg(test)]
-        tests::lock_counters::bump(&tests::lock_counters::TABLE);
-        self.variant_table.lock().map_err(|_| {
-            Error::runtime_state("variant_table", ErrorPhase::Execution, "lock poisoned")
-        })
-    }
-
     fn lock_prepared_derivative_cache(&self) -> Result<MutexGuard<'_, PreparedDerivativeCache>> {
         self.prepared_derivative_cache.lock().map_err(|_| {
             Error::runtime_state(
@@ -3583,7 +3575,7 @@ impl EagerRuntime {
             value_records: Mutex::new(HashMap::new()),
             ad_transform_cache,
             prepared_derivative_cache: Mutex::new(PreparedDerivativeCache::default()),
-            variant_table: Mutex::new(variants::VariantTable::default()),
+            variant_table: variants::VariantTable::default(),
             #[cfg(test)]
             semantic_replays: AtomicUsize::new(0),
         })
@@ -3842,7 +3834,7 @@ impl EagerRuntime {
     pub fn clear_caches(&self) -> Result<()> {
         self.clear_ad_transform_caches()?;
         self.clear_prepared_derivative_cache()?;
-        self.lock_variant_table()?.clear();
+        self.variant_table.clear()?;
         Ok(())
     }
 
@@ -3890,7 +3882,7 @@ impl EagerRuntime {
         Ok(EagerRuntimeCacheStats {
             ad_transforms: self.ad_transform_cache.stats()?,
             prepared_derivatives: self.lock_prepared_derivative_cache()?.stats(),
-            variant_fragments: self.lock_variant_table()?.stats(),
+            variant_fragments: self.variant_table.stats()?,
         })
     }
 

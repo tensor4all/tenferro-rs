@@ -1,0 +1,74 @@
+diff --git a/crates/tenferro-ad/src/eager/tests/variants.rs b/crates/tenferro-ad/src/eager/tests/variants.rs
+index e9cfb277..544c5d14 100644
+--- a/crates/tenferro-ad/src/eager/tests/variants.rs
++++ b/crates/tenferro-ad/src/eager/tests/variants.rs
+@@ -793,7 +793,9 @@ fn lookup_cost_report() {
+     for round in 0..3 {
+         let ctx = EagerRuntime::new().unwrap();
+         run(&ctx, 20);
++        crate::eager::variants::PROF.with(|p| *p.borrow_mut() = [0;4]);
+         let one = run(&ctx, 300);
++        { let p = crate::eager::variants::PROF.with(|p| *p.borrow()); let d = 300_u64 * u64::from(nodes); eprintln!("PROF 1T run_prepared_on={} memo_local={} plan={}", p[0]/d, p[1]/d, p[2]/d); }
+         eprintln!("round {round}: 1 thread: {one:?}/node");
+         for (label, shared) in [
+             ("8 threads, one shared runtime (b)", true),
+@@ -813,7 +815,11 @@ fn lookup_cost_report() {
+                                 run(&own, 20);
+                                 &own
+                             };
+-                            run(ctx, 300)
++                            let r = run(ctx, 300);
++                            let p = crate::eager::variants::PROF.with(|p| std::mem::take(&mut *p.borrow_mut()));
++                            let d = if shared { 300_u64 } else { 320 } * u64::from(nodes);
++                            eprintln!("PROF {} run_prepared_on={} memo_local={} plan={}", if shared {"shared"} else {"separate"}, p[0]/d, p[1]/d, p[2]/d);
++                            r
+                         })
+                     })
+                     .collect();
+diff --git a/crates/tenferro-ad/src/eager/variants.rs b/crates/tenferro-ad/src/eager/variants.rs
+index 367b071d..2021a0f6 100644
+--- a/crates/tenferro-ad/src/eager/variants.rs
++++ b/crates/tenferro-ad/src/eager/variants.rs
+@@ -315,6 +315,7 @@ enum EntryRef<'s> {
+
+ /// A fragment carried from plan to execution. `Shared` is a borrow out of the
+ /// snapshot (no refcount write); `Owned` is a variant this backward derived.
++thread_local! { pub(crate) static PROF: std::cell::RefCell<[u64;4]> = const { std::cell::RefCell::new([0;4]) }; }
+ pub(crate) enum FragmentRef<'s, F> {
+     Shared(&'s F),
+     Owned(Arc<F>),
+@@ -747,6 +748,7 @@ pub(crate) fn backward_by_variants(
+     // Plan: which outputs receive a cotangent, which inputs are active, and the
+     // fragment of each node's variant. No execution happens here.
+     // One table lock for the whole backward; every node probes this snapshot.
++    let tp = std::time::Instant::now();
+     let snapshot = ctx.variant_table.snapshot()?;
+     let mut pending = Pending::new(&ctx.variant_table, &snapshot);
+     let mut has_cotangent: HashSet<(usize, u8)> = HashSet::new();
+@@ -843,6 +845,7 @@ pub(crate) fn backward_by_variants(
+
+     pending.finish()?;
+     drop(pending);
++    PROF.with(|p| p.borrow_mut()[2] += tp.elapsed().as_nanos() as u64);
+
+     // Execute.
+     let mut local_prepared = LocalPrepared::default();
+@@ -962,6 +965,7 @@ pub(crate) fn backward_by_variants(
+             })
+             .collect::<Result<Vec<_>>>()?;
+
++        let t = std::time::Instant::now();
+         let prepared = local_prepared.get(
+             ctx,
+             std::ptr::from_ref::<VariantFragment>(fragment) as usize,
+@@ -970,7 +974,10 @@ pub(crate) fn backward_by_variants(
+             &reads,
+             &target,
+         )?;
++        PROF.with(|p| p.borrow_mut()[1] += t.elapsed().as_nanos() as u64);
++        let t = std::time::Instant::now();
+         let results = run_prepared_on(&ctx.runtime, engine, prepared, &reads)?;
++        PROF.with(|p| p.borrow_mut()[0] += t.elapsed().as_nanos() as u64);
+         drop(reads);
+         drop(taken);
+         drop(dummies);
