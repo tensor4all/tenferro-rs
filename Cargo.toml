@@ -88,21 +88,21 @@ syn = "2"
 # its parallel width from that token's dispatch costs. `threadteam` (formerly
 # `strided-exec`) is the only crate that depends on Rayon (see `deny.toml`);
 # tenferro starts no task itself.
-strided-view = "0.8.1"
-strided-traits = "0.7.0"
+strided-view = "0.17.0"
+strided-traits = "0.17.0"
 threadteam = "0.6.0"
-strided-perm = { version = "0.15.0", features = ["parallel"] }
+strided-perm = { version = "0.17.0", features = ["parallel"] }
 # The CPU stack resolves to one release train of the strided and tcontract families; one
 # `tcontract-exec` (check `cargo tree -i tcontract-exec`) keeps `Exec` one type.
-cpueinsum = "0.13.1"
-tcontract-exec = "0.13.0"
-tlinalg = "0.12.0"
-strided-basic = { version = "0.15.0", default-features = false }
+cpueinsum = "0.14.0"
+tcontract-exec = "0.14.0"
+tlinalg = "0.13.0"
+strided-basic = { version = "0.17.0", default-features = false }
 # Fused NN kernels moved out of this repository (#2272): axis-0 softmax with a
 # tensor-free contract, caller-provided scratch and the caller's `Exec` token.
-strided-nn = "0.15.0"
-strided-fused = { version = "0.15.0", default-features = false, features = ["parallel"] }
-strided-kernel = { version = "0.15.0", features = ["parallel"] }
+strided-nn = "0.17.0"
+strided-fused = { version = "0.17.0", default-features = false, features = ["parallel"] }
+strided-kernel = { version = "0.17.0", features = ["parallel"] }
 libloading = "0.8"
 # One faer identity for the CPU stack (#1939): tlinalg and this
 # dependency use compatible ranges of tensor4all's faer, published as `colmat`
