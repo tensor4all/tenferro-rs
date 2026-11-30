@@ -2,13 +2,13 @@ use tenferro_runtime::{PadConfig, SliceConfig};
 
 use super::*;
 
-pub(super) fn linearize_concatenate(
-    builder: &mut SemanticProgramBuilder,
-    primal_inputs: &[ProgramValue],
-    tangent_inputs: &[AdValue],
+pub(super) fn linearize_concatenate<E: AdEmitter>(
+    builder: &mut E,
+    primal_inputs: &[E::Value],
+    tangent_inputs: &[AdValue<E::Value>],
     axis: usize,
     input_count: usize,
-) -> Result<AdValue, SemanticAdTransformError> {
+) -> Result<AdValue<E::Value>, SemanticAdTransformError> {
     if tangent_inputs
         .iter()
         .all(|tangent| *tangent == AdValue::Absent)
@@ -33,13 +33,13 @@ pub(super) fn linearize_concatenate(
     ))
 }
 
-pub(super) fn slice_vjp(
-    builder: &mut SemanticProgramBuilder,
-    input: ProgramValue,
-    cotangent: AdValue,
+pub(super) fn slice_vjp<E: AdEmitter>(
+    builder: &mut E,
+    input: E::Value,
+    cotangent: AdValue<E::Value>,
     active: bool,
     config: &SliceConfig,
-) -> Result<Vec<AdValue>, SemanticAdTransformError> {
+) -> Result<Vec<AdValue<E::Value>>, SemanticAdTransformError> {
     if !active {
         return Ok(vec![AdValue::Absent]);
     }
@@ -108,13 +108,13 @@ pub(super) fn slice_vjp(
     )?])
 }
 
-pub(super) fn pad_vjp(
-    builder: &mut SemanticProgramBuilder,
-    input: ProgramValue,
-    cotangent: AdValue,
+pub(super) fn pad_vjp<E: AdEmitter>(
+    builder: &mut E,
+    input: E::Value,
+    cotangent: AdValue<E::Value>,
     active: bool,
     config: &PadConfig,
-) -> Result<Vec<AdValue>, SemanticAdTransformError> {
+) -> Result<Vec<AdValue<E::Value>>, SemanticAdTransformError> {
     if !active {
         return Ok(vec![AdValue::Absent]);
     }
@@ -222,14 +222,14 @@ pub(super) fn pad_vjp(
     )?])
 }
 
-pub(super) fn concatenate_vjp(
-    builder: &mut SemanticProgramBuilder,
-    primal_inputs: &[ProgramValue],
-    cotangent: AdValue,
+pub(super) fn concatenate_vjp<E: AdEmitter>(
+    builder: &mut E,
+    primal_inputs: &[E::Value],
+    cotangent: AdValue<E::Value>,
     active_inputs: &[bool],
     axis: usize,
     input_count: usize,
-) -> Result<Vec<AdValue>, SemanticAdTransformError> {
+) -> Result<Vec<AdValue<E::Value>>, SemanticAdTransformError> {
     let AdValue::Value(cotangent) = cotangent else {
         return Ok(vec![AdValue::Absent; input_count]);
     };
@@ -279,11 +279,11 @@ pub(super) fn concatenate_vjp(
     Ok(result)
 }
 
-fn zero_like(
-    builder: &mut SemanticProgramBuilder,
-    anchor: ProgramValue,
+fn zero_like<E: AdEmitter>(
+    builder: &mut E,
+    anchor: E::Value,
     role: SemanticTransformRole,
-) -> Result<ProgramValue, SemanticAdTransformError> {
+) -> Result<E::Value, SemanticAdTransformError> {
     zero_constant_like(builder, anchor, role)
 }
 

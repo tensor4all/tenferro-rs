@@ -67,6 +67,7 @@
 //! assert!(matches!(tensor_error.kind(), tenferro_tensor::ErrorKind::Validation(_)));
 //! ```
 
+pub mod ad_emitter;
 mod api;
 mod context;
 mod eager;

@@ -45,6 +45,19 @@ A workspace-external fixture crate under `tests/fixtures/extension-authoring` is
 - No new extension DSL; the unused legacy `execute` argument is removed.
 - No implicit device transfer or CPU fallback.
 
+## Core AD rules emit through `AdEmitter` (#2784)
+
+The core derivative rules in `tenferro-ad` (`vjp_core`, `linearize_core` and their helpers) are generic over
+`tenferro_ad::ad_emitter::AdEmitter`: `add_op`, `value_metadata`, `resolved_extents` and
+`translate_input_shape_payload`, which is everything those rules call. `SemanticProgramBuilder` is the concrete
+implementation; the drivers, `finish_derivative` and the post-passes stay on it. A test-only recording emitter
+asserts what a rule emits without building a program.
+
+The public extension rule traits (`SemanticLinearizeRule`, `SemanticLinearTransposeRule`,
+`SemanticPrimalVjpRule`) still take `&mut SemanticProgramBuilder`; they need `add_extension`, `validate_value`
+and request types built on `ProgramValue`, so they move separately. `AdValue<V = ProgramValue>` keeps existing
+extension code source-compatible.
+
 ## Verification
 
 - Run the external fixture and its typed failure assertions.

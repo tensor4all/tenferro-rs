@@ -4,12 +4,12 @@ use tenferro_runtime::{GatherConfig, ScatterConfig};
 
 use super::*;
 
-pub(super) fn linearize_indexing(
-    builder: &mut SemanticProgramBuilder,
+pub(super) fn linearize_indexing<E: AdEmitter>(
+    builder: &mut E,
     op: &CoreSemanticOp,
-    primal_inputs: &[ProgramValue],
-    tangent_inputs: &[AdValue],
-) -> Result<AdValue, SemanticAdTransformError> {
+    primal_inputs: &[E::Value],
+    tangent_inputs: &[AdValue<E::Value>],
+) -> Result<AdValue<E::Value>, SemanticAdTransformError> {
     match op {
         CoreSemanticOp::Gather(config) => linearize_gather(
             builder,
@@ -30,13 +30,13 @@ pub(super) fn linearize_indexing(
     }
 }
 
-pub(super) fn indexing_vjp(
-    builder: &mut SemanticProgramBuilder,
+pub(super) fn indexing_vjp<E: AdEmitter>(
+    builder: &mut E,
     op: &CoreSemanticOp,
-    primal_inputs: &[ProgramValue],
-    cotangent: AdValue,
+    primal_inputs: &[E::Value],
+    cotangent: AdValue<E::Value>,
     active_inputs: &[bool],
-) -> Result<Vec<AdValue>, SemanticAdTransformError> {
+) -> Result<Vec<AdValue<E::Value>>, SemanticAdTransformError> {
     match op {
         CoreSemanticOp::Gather(config) => gather_vjp(
             builder,
@@ -81,12 +81,12 @@ pub(super) fn indexing_vjp(
     }
 }
 
-fn linearize_gather(
-    builder: &mut SemanticProgramBuilder,
-    primal_inputs: &[ProgramValue],
-    tangent: AdValue,
+fn linearize_gather<E: AdEmitter>(
+    builder: &mut E,
+    primal_inputs: &[E::Value],
+    tangent: AdValue<E::Value>,
     op: CoreSemanticOp,
-) -> Result<AdValue, SemanticAdTransformError> {
+) -> Result<AdValue<E::Value>, SemanticAdTransformError> {
     let AdValue::Value(tangent) = tangent else {
         return Ok(AdValue::Absent);
     };
@@ -96,12 +96,12 @@ fn linearize_gather(
     Ok(AdValue::Value(builder.add_op(op, &inputs)?[0]))
 }
 
-fn linearize_scatter(
-    builder: &mut SemanticProgramBuilder,
-    primal_inputs: &[ProgramValue],
-    tangent_inputs: &[AdValue],
+fn linearize_scatter<E: AdEmitter>(
+    builder: &mut E,
+    primal_inputs: &[E::Value],
+    tangent_inputs: &[AdValue<E::Value>],
     config: &ScatterConfig,
-) -> Result<AdValue, SemanticAdTransformError> {
+) -> Result<AdValue<E::Value>, SemanticAdTransformError> {
     match (tangent_inputs[0], tangent_inputs[2]) {
         (AdValue::Absent, AdValue::Absent) => Ok(AdValue::Absent),
         (AdValue::Value(operand), AdValue::Absent) => Ok(AdValue::Value(operand)),
@@ -122,11 +122,11 @@ fn linearize_scatter(
     }
 }
 
-fn linearize_dynamic_update_slice(
-    builder: &mut SemanticProgramBuilder,
-    primal_inputs: &[ProgramValue],
-    tangent_inputs: &[AdValue],
-) -> Result<AdValue, SemanticAdTransformError> {
+fn linearize_dynamic_update_slice<E: AdEmitter>(
+    builder: &mut E,
+    primal_inputs: &[E::Value],
+    tangent_inputs: &[AdValue<E::Value>],
+) -> Result<AdValue<E::Value>, SemanticAdTransformError> {
     if matches!(tangent_inputs[0], AdValue::Absent) && matches!(tangent_inputs[1], AdValue::Absent)
     {
         return Ok(AdValue::Absent);
@@ -151,13 +151,13 @@ fn linearize_dynamic_update_slice(
     ))
 }
 
-fn gather_vjp(
-    builder: &mut SemanticProgramBuilder,
-    primal_inputs: &[ProgramValue],
-    cotangent: AdValue,
+fn gather_vjp<E: AdEmitter>(
+    builder: &mut E,
+    primal_inputs: &[E::Value],
+    cotangent: AdValue<E::Value>,
     active_inputs: &[bool],
     inverse_config: ScatterConfig,
-) -> Result<Vec<AdValue>, SemanticAdTransformError> {
+) -> Result<Vec<AdValue<E::Value>>, SemanticAdTransformError> {
     let mut result = vec![AdValue::Absent; primal_inputs.len()];
     if !active_inputs[0] {
         return Ok(result);
@@ -174,13 +174,13 @@ fn gather_vjp(
     Ok(result)
 }
 
-fn scatter_vjp(
-    builder: &mut SemanticProgramBuilder,
-    primal_inputs: &[ProgramValue],
-    cotangent: AdValue,
+fn scatter_vjp<E: AdEmitter>(
+    builder: &mut E,
+    primal_inputs: &[E::Value],
+    cotangent: AdValue<E::Value>,
     active_inputs: &[bool],
     config: &ScatterConfig,
-) -> Result<Vec<AdValue>, SemanticAdTransformError> {
+) -> Result<Vec<AdValue<E::Value>>, SemanticAdTransformError> {
     let mut result = vec![AdValue::Absent; 3];
     let AdValue::Value(cotangent) = cotangent else {
         return Ok(result);
@@ -217,12 +217,12 @@ fn scatter_vjp(
     Ok(result)
 }
 
-fn dynamic_slice_vjp(
-    builder: &mut SemanticProgramBuilder,
-    primal_inputs: &[ProgramValue],
-    cotangent: AdValue,
+fn dynamic_slice_vjp<E: AdEmitter>(
+    builder: &mut E,
+    primal_inputs: &[E::Value],
+    cotangent: AdValue<E::Value>,
     active_inputs: &[bool],
-) -> Result<Vec<AdValue>, SemanticAdTransformError> {
+) -> Result<Vec<AdValue<E::Value>>, SemanticAdTransformError> {
     let mut result = vec![AdValue::Absent; 2];
     if !active_inputs[0] {
         return Ok(result);
@@ -239,12 +239,12 @@ fn dynamic_slice_vjp(
     Ok(result)
 }
 
-fn dynamic_update_slice_vjp(
-    builder: &mut SemanticProgramBuilder,
-    primal_inputs: &[ProgramValue],
-    cotangent: AdValue,
+fn dynamic_update_slice_vjp<E: AdEmitter>(
+    builder: &mut E,
+    primal_inputs: &[E::Value],
+    cotangent: AdValue<E::Value>,
     active_inputs: &[bool],
-) -> Result<Vec<AdValue>, SemanticAdTransformError> {
+) -> Result<Vec<AdValue<E::Value>>, SemanticAdTransformError> {
     let mut result = vec![AdValue::Absent; 3];
     let AdValue::Value(cotangent) = cotangent else {
         return Ok(result);
@@ -282,10 +282,10 @@ enum InverseGather {
     },
 }
 
-fn inverse_gather(
-    builder: &SemanticProgramBuilder,
-    operand: ProgramValue,
-    updates: ProgramValue,
+fn inverse_gather<E: AdEmitter>(
+    builder: &E,
+    operand: E::Value,
+    updates: E::Value,
     config: &ScatterConfig,
 ) -> Result<InverseGather, SemanticAdTransformError> {
     let operand_rank = builder.value_metadata(operand)?.shape().len();
@@ -339,23 +339,23 @@ fn inverse_gather(
     }
 }
 
-fn ad_value_or_zero(
-    builder: &mut SemanticProgramBuilder,
-    value: AdValue,
-    anchor: ProgramValue,
+fn ad_value_or_zero<E: AdEmitter>(
+    builder: &mut E,
+    value: AdValue<E::Value>,
+    anchor: E::Value,
     role: SemanticTransformRole,
-) -> Result<ProgramValue, SemanticAdTransformError> {
+) -> Result<E::Value, SemanticAdTransformError> {
     match value {
         AdValue::Value(value) => Ok(value),
         AdValue::Absent => zero_like(builder, anchor, role),
     }
 }
 
-fn zero_like(
-    builder: &mut SemanticProgramBuilder,
-    anchor: ProgramValue,
+fn zero_like<E: AdEmitter>(
+    builder: &mut E,
+    anchor: E::Value,
     role: SemanticTransformRole,
-) -> Result<ProgramValue, SemanticAdTransformError> {
+) -> Result<E::Value, SemanticAdTransformError> {
     zero_constant_like(builder, anchor, role)
 }
 

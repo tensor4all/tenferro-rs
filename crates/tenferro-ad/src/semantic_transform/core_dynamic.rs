@@ -4,12 +4,12 @@ use tenferro_runtime::SliceConfig;
 
 use super::*;
 
-pub(super) fn linearize_dynamic_shape(
-    builder: &mut SemanticProgramBuilder,
+pub(super) fn linearize_dynamic_shape<E: AdEmitter>(
+    builder: &mut E,
     op: &CoreSemanticOp,
-    primal_inputs: &[ProgramValue],
-    tangent: AdValue,
-) -> Result<AdValue, SemanticAdTransformError> {
+    primal_inputs: &[E::Value],
+    tangent: AdValue<E::Value>,
+) -> Result<AdValue<E::Value>, SemanticAdTransformError> {
     let AdValue::Value(tangent) = tangent else {
         return Ok(AdValue::Absent);
     };
@@ -18,13 +18,13 @@ pub(super) fn linearize_dynamic_shape(
     ))
 }
 
-pub(super) fn dynamic_shape_vjp(
-    builder: &mut SemanticProgramBuilder,
+pub(super) fn dynamic_shape_vjp<E: AdEmitter>(
+    builder: &mut E,
     op: &CoreSemanticOp,
-    primal_inputs: &[ProgramValue],
-    cotangent: AdValue,
+    primal_inputs: &[E::Value],
+    cotangent: AdValue<E::Value>,
     active_inputs: &[bool],
-) -> Result<Vec<AdValue>, SemanticAdTransformError> {
+) -> Result<Vec<AdValue<E::Value>>, SemanticAdTransformError> {
     let mut result = vec![AdValue::Absent; 2];
     if !active_inputs[0] {
         return Ok(result);
@@ -46,12 +46,12 @@ pub(super) fn dynamic_shape_vjp(
     Ok(result)
 }
 
-fn transpose_pad_to_match(
-    builder: &mut SemanticProgramBuilder,
-    cotangent: ProgramValue,
-    input: ProgramValue,
+fn transpose_pad_to_match<E: AdEmitter>(
+    builder: &mut E,
+    cotangent: E::Value,
+    input: E::Value,
     axis: usize,
-) -> Result<ProgramValue, SemanticAdTransformError> {
+) -> Result<E::Value, SemanticAdTransformError> {
     let metadata = builder.value_metadata(input)?;
     if axis >= metadata.shape().len() {
         return Err(SemanticAdTransformError::UnsupportedMetadata {
