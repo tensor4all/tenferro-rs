@@ -64,7 +64,7 @@ use tenferro_tensor::{CacheStats, DType, Engine, Tensor, TensorRead};
 
 use super::residuals::SavedValue;
 use super::semantic::{NodeOutputMeta, SemanticValue};
-use super::{run_prepared_on, EagerRuntime, EagerTensor, Error, Result};
+use super::{run_prepared_proved_on, EagerRuntime, EagerTensor, Error, Result};
 
 /// Maximum number of fragments one runtime keeps.
 pub(crate) const VARIANT_TABLE_LIMIT: usize = 4096;
@@ -988,7 +988,7 @@ pub(crate) fn backward_by_variants(
             &reads,
             &target,
         )?;
-        let results = run_prepared_on(&ctx.runtime, engine, prepared, &reads)?;
+        let results = run_prepared_proved_on(&ctx.runtime, engine, prepared, &reads)?;
         drop(reads);
         drop(taken);
         drop(dummies);
@@ -1462,7 +1462,7 @@ pub(crate) fn jvp_by_variants(
             &reads,
             &target,
         )?;
-        let results = run_prepared_on(&ctx.runtime, engine, prepared, &reads)?;
+        let results = run_prepared_proved_on(&ctx.runtime, engine, prepared, &reads)?;
         drop(reads);
         drop(dummies);
         let mut results: Vec<Option<Tensor>> = results.into_iter().map(Some).collect();

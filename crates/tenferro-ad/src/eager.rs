@@ -303,6 +303,28 @@ pub(crate) fn run_prepared_on(
         .collect()
 }
 
+/// [`run_prepared_on`] for a plan loop whose caller already proved the input
+/// signature (tenferro-rs#2830).
+///
+/// Goes through `Runtime::run_cached` (#2796), which skips the per-node runtime
+/// check, engine bind and signature compare. The caller must have obtained
+/// `prepared` from a signature-matched memo hit or a `prepare` against these
+/// same `inputs`. A stale epoch, a foreign runtime or a wrong input count still
+/// falls back to the full `run` and its typed error; a debug build also
+/// re-checks the signature.
+pub(crate) fn run_prepared_proved_on(
+    runtime: &Runtime,
+    engine: &mut dyn ExecutionEngine,
+    prepared: &Prepared,
+    inputs: &[TensorRead<'_>],
+) -> Result<Vec<Tensor>> {
+    let outputs = runtime.run_cached(&mut *engine, prepared, inputs)?;
+    outputs
+        .into_iter()
+        .map(|output| output.into_tensor(&mut *engine).map_err(Error::from))
+        .collect()
+}
+
 /// Run a session-capable prepared extension executor on `engine`, lending it
 /// the engine's extension caches for the call.
 pub(crate) fn execute_prepared_extension_on(

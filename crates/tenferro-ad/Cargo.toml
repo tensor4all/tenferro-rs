@@ -79,6 +79,10 @@ name = "integration"
 path = "tests/integration.rs"
 
 [[test]]
+name = "node_cost"
+path = "tests/node_cost.rs"
+
+[[test]]
 name = "prelude"
 path = "tests/prelude.rs"
 
