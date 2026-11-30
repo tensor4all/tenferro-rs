@@ -65,12 +65,17 @@ fn held() -> usize {
 }
 
 /// The relative error under which `retained_bytes` must match the allocator.
-///
-/// The count is tcontract's own report of what a plan owns; the allocator sees
-/// that plus the `Arc` and slot bookkeeping. Measured at `n = 22`: 16 B per plan
-/// (a plan's reported +10,416 B against +10,432 B on the heap), 0.15% of the
-/// smallest plan. The tolerance is the one the tables-sized plans had.
+/// It is the one the tables-sized plans had.
 const TOLERANCE: f64 = 0.02;
+
+/// What the allocator holds per plan beyond the report: the `Arc` and slot
+/// bookkeeping, and with the `ledger` feature the ledger's records. Measured at
+/// `n = 22` for a plan reported at 10,416 B: +16 B without `ledger`, +112 to
+/// +144 B with it locally and +220 B on the CI runner (2.07% of the plan, over
+/// the relative tolerance by itself). It is a per-plan constant, not a fraction
+/// of the plan: against the tables of old it vanished in `TOLERANCE`, against a
+/// 10 KB plan it does not. The allowance is 512 B, 2x the largest measured.
+const BOOKKEEPING_PER_PLAN: usize = 512;
 
 /// Allocator noise that is not plan memory: lazily built engine state. It is
 /// built by the first call, which `Rig::new` makes before the base is taken.
@@ -195,12 +200,16 @@ fn plan_bytes(pairs: &[(u32, u32)]) -> Vec<usize> {
     sums.windows(2).map(|w| w[0] - w[1]).collect()
 }
 
-fn within(reported: usize, measured: usize, what: &str) {
-    let error = (reported as f64 - measured as f64).abs() / measured as f64;
-    println!("{what}: reported {reported} B, allocator {measured} B, error {error:.5}");
+/// `reported` against `measured` for a comparison that spans `plans` plans: the
+/// difference is within `TOLERANCE` of the measured bytes plus the bookkeeping
+/// of each plan.
+fn within(reported: usize, measured: usize, plans: usize, what: &str) {
+    let difference = reported.abs_diff(measured);
+    let allowed = (TOLERANCE * measured as f64) as usize + plans * BOOKKEEPING_PER_PLAN;
+    println!("{what}: reported {reported} B, allocator {measured} B, difference {difference} B (allowed {allowed} B)");
     assert!(
-        error <= TOLERANCE,
-        "{what}: reported {reported} B vs allocator {measured} B (error {error:.4} > {TOLERANCE})"
+        difference <= allowed,
+        "{what}: reported {reported} B vs allocator {measured} B (difference {difference} B > {allowed} B)"
     );
 }
 
@@ -224,10 +233,10 @@ fn retained_bytes_tracks_the_allocator_per_plan_and_after_clear() {
             added < MAX_PLAN_BYTES,
             "{pair:?} retains {added} B, over {MAX_PLAN_BYTES} B"
         );
-        within(retained - last_retained, now - last_held, "new plan");
+        within(retained - last_retained, now - last_held, 1, "new plan");
         (last_retained, last_held) = (retained, now);
     }
-    within(rig.retained(), held() - base, "all plans");
+    within(rig.retained(), held() - base, PAIRS.len(), "all plans");
 
     // A repeat adds nothing.
     rig.apply(PAIRS[0]);
@@ -237,7 +246,12 @@ fn retained_bytes_tracks_the_allocator_per_plan_and_after_clear() {
     let reported = rig.retained();
     rig.engine.plan_cache().clear();
     assert_eq!(rig.retained(), 0);
-    within(reported, before_clear - held(), "freed by clear()");
+    within(
+        reported,
+        before_clear - held(),
+        PAIRS.len(),
+        "freed by clear()",
+    );
     assert!(
         held() - base < SLACK,
         "held {} B above the base",
@@ -297,7 +311,7 @@ fn the_byte_bound_evicts_least_recently_used_and_releases_their_tables() {
     // The plans left (PAIRS[0], PAIRS[2]) are under the bound.
     assert!(sp[0] + sp[2] <= limit);
     // The evicted plan's tables are gone from the heap, not only from the count.
-    within(stats.retained_bytes, held() - base, "after eviction");
+    within(stats.retained_bytes, held() - base, 2, "after eviction");
     // Had the evicted plan stayed on the heap, the heap would hold the third
     // plan's bytes more than `two`; half of them is the line.
     assert!(
@@ -328,6 +342,7 @@ fn the_byte_bound_evicts_least_recently_used_and_releases_their_tables() {
     within(
         stats.retained_bytes,
         held() - base,
+        1,
         "after lowering the bound",
     );
 }
