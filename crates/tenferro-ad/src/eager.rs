@@ -3525,6 +3525,8 @@ impl EagerRuntime {
     }
 
     fn lock_variant_table(&self) -> Result<MutexGuard<'_, variants::VariantTable>> {
+        #[cfg(test)]
+        variants::lock_counters::bump(&variants::lock_counters::TABLE);
         self.variant_table.lock().map_err(|_| {
             Error::runtime_state("variant_table", ErrorPhase::Execution, "lock poisoned")
         })

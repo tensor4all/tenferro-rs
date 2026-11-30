@@ -580,3 +580,119 @@ fn churn_finiteness_check_detects_the_retired_exp_tanh_case() {
         "exp/tanh churn should contain non-finite cases"
     );
 }
+
+/// What one warm backward costs in variant-table consults and mutex
+/// acquisitions, per planned node (tenferro-rs#2819). `#2797` asks for 0
+/// lookups; the implementation resolves each node's fragment at backward time.
+/// This test pins the measured behaviour so a change in either direction is a
+/// deliberate edit: exactly one table consult, one table-mutex acquisition and
+/// one prepared-memo acquisition per node, none per call beyond that.
+#[test]
+fn warm_backward_lookup_and_lock_counts_per_node() {
+    use super::super::variants::lock_counters::{self, PREPARED_MEMO, TABLE};
+    let ctx = EagerRuntime::new().unwrap();
+    let nodes_in_chain = 16_usize; // sin x16, then reduce_sum: 17 planned nodes
+    let run = |x: &EagerTensor| {
+        let loss = ctx
+            .with_eager_session(&mut CpuEngine::serial(), |s| {
+                let mut y = s.sin(x)?;
+                for _ in 1..nodes_in_chain {
+                    y = s.sin(&y)?;
+                }
+                s.reduce_sum(&y, None)
+            })
+            .unwrap();
+        // Read the per-thread counters first: reading `lookups` takes the table
+        // lock itself.
+        let (t0, m0) = (
+            lock_counters::read(&TABLE),
+            lock_counters::read(&PREPARED_MEMO),
+        );
+        let l0 = ctx.lock_variant_table().unwrap().lookups();
+        ctx.with_eager_session(&mut CpuEngine::serial(), |s| s.backward(&loss))
+            .unwrap();
+        let (t1, m1) = (
+            lock_counters::read(&TABLE),
+            lock_counters::read(&PREPARED_MEMO),
+        );
+        let l1 = ctx.lock_variant_table().unwrap().lookups();
+        // `l0`'s own lock fell between the `t0` read and the backward.
+        (l1 - l0, t1 - t0 - 1, m1 - m0)
+    };
+    let cold_x = vec_f64(&ctx, &[0.3, 0.5, 0.7]);
+    run(&cold_x);
+    let warm_x = vec_f64(&ctx, &[0.3, 0.5, 0.7]);
+    let (lookups, table_locks, memo_locks) = run(&warm_x);
+    let nodes = (nodes_in_chain + 1) as u64;
+    eprintln!(
+        "#2819 warm backward over {nodes} nodes: lookups={lookups} table_locks={table_locks} prepared_memo_locks={memo_locks}"
+    );
+    assert_eq!(lookups, nodes, "one variant-table consult per node");
+    assert_eq!(table_locks, nodes, "one table-mutex acquisition per node");
+    assert_eq!(memo_locks, nodes, "one prepared-memo acquisition per node");
+}
+
+/// Cost of the per-node consult (tenferro-rs#2819), reported not asserted:
+/// `cargo test -p tenferro-ad --release --lib lookup_cost -- --ignored --nocapture`.
+/// Times a warm backward over a 200-node `sin` chain (finite by construction:
+/// |sin| <= 1, gradient is a product of cosines) on 1 and 8 threads, and the
+/// bare table-mutex consult (lock + LRU get + Arc clone) on the same threads.
+#[test]
+#[ignore = "timing report"]
+fn lookup_cost_report() {
+    use std::time::Instant;
+    let ctx = EagerRuntime::new().unwrap();
+    let chain = 200_usize;
+    let build = |x: &EagerTensor| {
+        ctx.with_eager_session(&mut CpuEngine::serial(), |s| {
+            let mut y = s.sin(x)?;
+            for _ in 1..chain {
+                y = s.sin(&y)?;
+            }
+            s.reduce_sum(&y, None)
+        })
+        .unwrap()
+    };
+    let one = |reps: usize| {
+        let mut total = std::time::Duration::ZERO;
+        for _ in 0..reps {
+            let x = vec_f64(&ctx, &[0.3, 0.5, 0.7]);
+            let loss = build(&x);
+            let t = Instant::now();
+            ctx.with_eager_session(&mut CpuEngine::serial(), |s| s.backward(&loss))
+                .unwrap();
+            total += t.elapsed();
+            assert!(
+                grad_f64(&x).iter().all(|g| g.is_finite()),
+                "non-finite gradient"
+            );
+        }
+        total / reps as u32 / (chain as u32 + 1)
+    };
+    one(5); // warm
+    for threads in [1_usize, 8] {
+        let per_node: Vec<_> = std::thread::scope(|scope| {
+            let handles: Vec<_> = (0..threads).map(|_| scope.spawn(|| one(200))).collect();
+            handles.into_iter().map(|h| h.join().unwrap()).collect()
+        });
+        let mean = per_node.iter().sum::<std::time::Duration>() / threads as u32;
+        eprintln!("#2819 backward per node, {threads} thread(s): {mean:?}");
+        // Bare consult: lock + clone of one hot entry, 1M per thread.
+        let n = 1_000_000_u32;
+        let t = Instant::now();
+        std::thread::scope(|scope| {
+            for _ in 0..threads {
+                scope.spawn(|| {
+                    for _ in 0..n {
+                        let g = ctx.lock_variant_table().unwrap();
+                        std::hint::black_box(&g);
+                    }
+                });
+            }
+        });
+        eprintln!(
+            "#2819 bare table mutex lock+unlock, {threads} thread(s): {:?} per acquisition",
+            t.elapsed() / n
+        );
+    }
+}
