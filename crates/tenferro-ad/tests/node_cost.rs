@@ -58,12 +58,18 @@ fn once(ctx: &std::sync::Arc<EagerRuntime>) -> (Duration, u64, u64, Vec<f64>) {
             s.reduce_sum(&y, None)
         })
         .unwrap();
-    let (a0, b0) = (ALLOCS.load(Ordering::Relaxed), BYTES.load(Ordering::Relaxed));
+    let (a0, b0) = (
+        ALLOCS.load(Ordering::Relaxed),
+        BYTES.load(Ordering::Relaxed),
+    );
     let t = Instant::now();
     ctx.with_eager_session(&mut CpuEngine::serial(), |s| s.backward(&loss))
         .unwrap();
     let dt = t.elapsed();
-    let (a1, b1) = (ALLOCS.load(Ordering::Relaxed), BYTES.load(Ordering::Relaxed));
+    let (a1, b1) = (
+        ALLOCS.load(Ordering::Relaxed),
+        BYTES.load(Ordering::Relaxed),
+    );
     let g = x
         .grad()
         .unwrap()
@@ -103,14 +109,22 @@ fn node_cost_report() {
     );
     for round in 0..3 {
         let one = per_node(&ctx, 300);
-        eprintln!("round {round}: 1 thread: {:.3} us/node", one.as_secs_f64() * 1e6);
+        eprintln!(
+            "round {round}: 1 thread: {:.3} us/node",
+            one.as_secs_f64() * 1e6
+        );
         let shared = EagerRuntime::new().unwrap();
         per_node(&shared, 20);
         let per: Vec<Duration> = std::thread::scope(|scope| {
-            let hs: Vec<_> = (0..8).map(|_| scope.spawn(|| per_node(&shared, 300))).collect();
+            let hs: Vec<_> = (0..8)
+                .map(|_| scope.spawn(|| per_node(&shared, 300)))
+                .collect();
             hs.into_iter().map(|h| h.join().unwrap()).collect()
         });
         let mean = per.iter().sum::<Duration>() / 8;
-        eprintln!("round {round}: 8 threads shared: {:.3} us/node", mean.as_secs_f64() * 1e6);
+        eprintln!(
+            "round {round}: 8 threads shared: {:.3} us/node",
+            mean.as_secs_f64() * 1e6
+        );
     }
 }
