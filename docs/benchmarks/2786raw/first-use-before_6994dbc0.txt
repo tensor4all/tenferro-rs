@@ -1,0 +1,8 @@
+# case,variants_in_graph,first_us,second_us,first_minus_second_us
+reduce_sum[64],1,40.8,33.0,7.8
+exp[64],2,58.8,44.0,14.8
+tanh[64],2,93.3,65.0,28.3
+add[64]+[64],2,49.9,41.4,8.5
+mul[64]*[64],2,58.6,46.4,12.3
+matmul[64,64],2,94.1,78.5,15.6
+svd[64,64] (3 sums, 2 adds),6,1938.3,1663.3,274.9

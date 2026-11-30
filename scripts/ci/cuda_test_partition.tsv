@@ -38,6 +38,13 @@ host	tenferro-ad	eager::tests::eager_journal_replay_matches_the_traced_path
 host	tenferro-ad	eager::tests::eager_runtime_vjp_can_use_semantic_trace_when_gate_enabled
 host	tenferro-ad	eager::tests::eager_runtime_vjp_returns_composable_tensor_without_touching_grad_slot
 host	tenferro-ad	eager::tests::eager_runtime_vjp_uses_semantic_trace_for_multi_input_graph_when_gate_enabled
+host	tenferro-ad	eager::tests::jvp_variants::jvp_after_warmup_derives_replays_and_transforms_nothing
+host	tenferro-ad	eager::tests::jvp_variants::jvp_churn_case_is_finite_for_every_structure
+host	tenferro-ad	eager::tests::jvp_variants::jvp_churn_finiteness_check_detects_the_exp_tanh_case
+host	tenferro-ad	eager::tests::jvp_variants::jvp_dtype_rank_and_activity_are_part_of_the_variant
+host	tenferro-ad	eager::tests::jvp_variants::jvp_fragments_live_in_the_shared_table_and_clear_with_it
+host	tenferro-ad	eager::tests::jvp_variants::jvp_graphs_differing_in_one_variant_never_share_a_fragment
+host	tenferro-ad	eager::tests::jvp_variants::jvp_per_variant_matches_the_whole_journal_path
 host	tenferro-ad	eager::tests::leaf_session::a_guard_started_inside_the_callback_stays_local_to_it
 host	tenferro-ad	eager::tests::leaf_session::borrowed_eager_no_grad_guard_is_scoped_inside_backend_callback
 host	tenferro-ad	eager::tests::leaf_session::calling_thread_capture_trace_governs_a_session_callback

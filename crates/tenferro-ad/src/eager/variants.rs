@@ -73,9 +73,21 @@ pub(crate) const PREPARED_PER_FRAGMENT: usize = 4;
 /// Inputs and outputs a variant can address in its activity masks.
 const MAX_MASK_BITS: usize = 64;
 
+/// Which derivative a fragment computes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub(crate) enum Direction {
+    /// Reverse mode (eager `backward`).
+    Vjp,
+    /// Forward mode (eager `jvp` without grad recording).
+    Jvp,
+}
+
 /// The unit of reuse; see the module documentation.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub(crate) struct VariantKey {
+    /// Which derivative the fragment computes. The same operation has one
+    /// fragment per direction, in the same table.
+    direction: Direction,
     op: StdTensorOp,
     inputs: Box<[(DType, u8)]>,
     active_inputs: u64,
@@ -108,6 +120,8 @@ pub(crate) struct VariantFragment {
 enum TableEntry {
     /// The derived fragment.
     Fragment(Arc<VariantFragment>),
+    /// The derived forward-mode fragment ([`Direction::Jvp`] keys only).
+    Jvp(Arc<JvpFragment>),
     /// The shape-generic derivation needs literal lengths: look up the
     /// shape-specialized key instead.
     NeedsShapes,
@@ -181,6 +195,7 @@ impl VariantTable {
                 TableEntry::Fragment(fragment) => {
                     fragment.prepared.lock().map_or(0, |memo| memo.len())
                 }
+                TableEntry::Jvp(fragment) => fragment.prepared.lock().map_or(0, |memo| memo.len()),
                 _ => 0,
             })
             .max()
@@ -250,30 +265,31 @@ fn derive_fragment(
     key: &VariantKey,
     saved_outputs: &[usize],
 ) -> std::result::Result<VariantFragment, Derivation> {
-    derive_fragment_inner(ctx, key, saved_outputs).map_err(|error| {
-        let needs_literal = matches!(
-            &error,
-            Error::RuntimeStateSource { source, .. }
-                if source
-                    .downcast_ref::<crate::semantic_transform::SemanticAdTransformError>()
-                    .is_some_and(|inner| matches!(
-                        inner,
-                        crate::semantic_transform::SemanticAdTransformError::UnsupportedMetadata { .. }
-                    ))
-        );
-        if needs_literal && key.shapes.is_none() {
-            Derivation::NeedsShapes
-        } else {
-            Derivation::Failed
-        }
-    })
+    derive_fragment_inner(ctx, key, saved_outputs).map_err(|error| classify(key, &error))
 }
 
-fn derive_fragment_inner(
-    ctx: &EagerRuntime,
-    key: &VariantKey,
-    saved_outputs: &[usize],
-) -> Result<VariantFragment> {
+/// Whether a derivation failed because the rules need literal lengths.
+fn classify(key: &VariantKey, error: &Error) -> Derivation {
+    let needs_literal = matches!(
+        error,
+        Error::RuntimeStateSource { source, .. }
+            if source
+                .downcast_ref::<crate::semantic_transform::SemanticAdTransformError>()
+                .is_some_and(|inner| matches!(
+                    inner,
+                    crate::semantic_transform::SemanticAdTransformError::UnsupportedMetadata { .. }
+                ))
+    );
+    if needs_literal && key.shapes.is_none() {
+        Derivation::NeedsShapes
+    } else {
+        Derivation::Failed
+    }
+}
+
+/// The single-node source program of a variant, written over symbolic extents
+/// (or the concrete shapes when the key carries them), and its output count.
+fn single_node_program(key: &VariantKey) -> Result<(FrozenProgram, usize)> {
     fn map<E>(source: E) -> Error
     where
         E: std::error::Error + Send + Sync + 'static,
@@ -299,10 +315,25 @@ fn derive_fragment_inner(
     }
     let outputs = super::semantic::append_op(&mut builder, &key.op, &inputs)?;
     let frozen: FrozenProgram = builder.finish(&outputs).map_err(map)?;
+    Ok((frozen, outputs.len()))
+}
+
+fn derive_fragment_inner(
+    ctx: &EagerRuntime,
+    key: &VariantKey,
+    saved_outputs: &[usize],
+) -> Result<VariantFragment> {
+    fn map<E>(source: E) -> Error
+    where
+        E: std::error::Error + Send + Sync + 'static,
+    {
+        Error::runtime_state_source("eager variant fragment", ErrorPhase::GraphBuild, source)
+    }
+    let (frozen, outputs) = single_node_program(key)?;
     let active_inputs: Vec<bool> = (0..key.inputs.len())
         .map(|i| key.active_inputs >> i & 1 == 1)
         .collect();
-    let active_outputs: Vec<bool> = (0..outputs.len())
+    let active_outputs: Vec<bool> = (0..outputs)
         .map(|o| key.active_outputs >> o & 1 == 1)
         .collect();
     let (derivative, saved_input_indices) =
@@ -404,6 +435,49 @@ pub(crate) enum VariantBackward {
     Unsupported,
 }
 
+/// Post-order over the operation nodes below `root` (inputs before consumers)
+/// and, per node, whether a node of `wrt_set` is reachable from it. `None` when
+/// the graph holds a recorded program. Shared by the reverse and forward walks.
+fn post_order<'a>(
+    root: &'a SemanticValue,
+    wrt_set: &HashSet<usize>,
+) -> Option<(Vec<&'a SemanticValue>, HashMap<usize, bool>)> {
+    let mut order: Vec<&SemanticValue> = Vec::new();
+    let mut active: HashMap<usize, bool> = HashMap::new();
+    {
+        let mut stack: Vec<(&SemanticValue, usize)> = vec![(root, 0)];
+        let mut entered: HashSet<usize> = HashSet::new();
+        entered.insert(root.node_id());
+        while let Some(&mut (value, ref mut next)) = stack.last_mut() {
+            if value.is_program() {
+                return None;
+            }
+            let children = value.child_values();
+            if *next < children.len() {
+                let child = &children[*next];
+                *next += 1;
+                if entered.insert(child.node_id()) {
+                    stack.push((child, 0));
+                }
+                continue;
+            }
+            let is_active = if value.is_leaf() {
+                wrt_set.contains(&value.node_id())
+            } else {
+                children
+                    .iter()
+                    .any(|child| active.get(&child.node_id()).copied().unwrap_or(false))
+            };
+            active.insert(value.node_id(), is_active);
+            if !value.is_leaf() {
+                order.push(value);
+            }
+            stack.pop();
+        }
+    }
+    Some((order, active))
+}
+
 /// Reverse pass over the recorded graph: one derived fragment per node variant.
 ///
 /// Returns [`VariantBackward::Unsupported`], before any execution, when the
@@ -429,40 +503,9 @@ pub(crate) fn backward_by_variants(
     };
     let wrt_set: HashSet<usize> = wrt_nodes.iter().copied().collect();
 
-    // Post-order over operation nodes (inputs before consumers).
-    let mut order: Vec<&SemanticValue> = Vec::new();
-    let mut active: HashMap<usize, bool> = HashMap::new();
-    {
-        let mut stack: Vec<(&SemanticValue, usize)> = vec![(root, 0)];
-        let mut entered: HashSet<usize> = HashSet::new();
-        entered.insert(root.node_id());
-        while let Some(&mut (value, ref mut next)) = stack.last_mut() {
-            if value.is_program() {
-                return Ok(VariantBackward::Unsupported);
-            }
-            let children = value.child_values();
-            if *next < children.len() {
-                let child = &children[*next];
-                *next += 1;
-                if entered.insert(child.node_id()) {
-                    stack.push((child, 0));
-                }
-                continue;
-            }
-            let is_active = if value.is_leaf() {
-                wrt_set.contains(&value.node_id())
-            } else {
-                children
-                    .iter()
-                    .any(|child| active.get(&child.node_id()).copied().unwrap_or(false))
-            };
-            active.insert(value.node_id(), is_active);
-            if !value.is_leaf() {
-                order.push(value);
-            }
-            stack.pop();
-        }
-    }
+    let Some((order, active)) = post_order(root, &wrt_set) else {
+        return Ok(VariantBackward::Unsupported);
+    };
     if !active.get(&root.node_id()).copied().unwrap_or(false) {
         return Ok(VariantBackward::Unsupported);
     }
@@ -521,6 +564,7 @@ pub(crate) fn backward_by_variants(
             has_unit_axis |= shape.contains(&1);
         }
         let key = VariantKey {
+            direction: Direction::Vjp,
             op: parts.op.clone(),
             inputs: signature.into_boxed_slice(),
             active_inputs: mask_bits(&active_inputs),
@@ -692,7 +736,7 @@ pub(crate) fn backward_by_variants(
             })
             .collect::<Result<Vec<_>>>()?;
 
-        let prepared = prepared_for(ctx, fragment, &reads, &target)?;
+        let prepared = prepared_for(ctx, &fragment.program, &fragment.prepared, &reads, &target)?;
         let results = run_prepared_on(&ctx.runtime, engine, &prepared, &reads)?;
         drop(reads);
         drop(taken);
@@ -751,34 +795,50 @@ fn mask_bits(mask: &[bool]) -> u64 {
 /// rules cannot derive it (the whole-journal path then runs).
 fn fragment_for(
     ctx: &EagerRuntime,
-    mut key: VariantKey,
+    key: VariantKey,
     outputs: usize,
     shapes: &dyn Fn() -> Box<[Box<[usize]>]>,
 ) -> Result<Option<Arc<VariantFragment>>> {
+    let entry = lookup_or_derive(ctx, key, shapes, &|key| {
+        let saved_outputs = residual_outputs(ctx, &key.op, outputs);
+        derive_fragment(ctx, key, &saved_outputs).map(|f| TableEntry::Fragment(Arc::new(f)))
+    })?;
+    Ok(match entry {
+        Some(TableEntry::Fragment(fragment)) => Some(fragment),
+        _ => None,
+    })
+}
+
+/// The one lookup both directions use: probe the table, derive on a miss, and
+/// handle the shape-specialization and negative entries identically.
+fn lookup_or_derive(
+    ctx: &EagerRuntime,
+    mut key: VariantKey,
+    shapes: &dyn Fn() -> Box<[Box<[usize]>]>,
+    derive: &dyn Fn(&VariantKey) -> std::result::Result<TableEntry, Derivation>,
+) -> Result<Option<TableEntry>> {
     let entry = ctx.lock_variant_table()?.get(&key);
     match entry {
-        Some(TableEntry::Fragment(fragment)) => return Ok(Some(fragment)),
         Some(TableEntry::Unsupported) => return Ok(None),
-        // The shape-generic derivation is known to need literal lengths: look
-        // up the shape-specialized key instead.
         Some(TableEntry::NeedsShapes) => {
+            // The shape-generic derivation is known to need literal lengths:
+            // look up the shape-specialized key instead.
             key.shapes = Some(shapes());
             let entry = ctx.lock_variant_table()?.get(&key);
             match entry {
-                Some(TableEntry::Fragment(fragment)) => return Ok(Some(fragment)),
+                Some(TableEntry::Fragment(f)) => return Ok(Some(TableEntry::Fragment(f))),
+                Some(TableEntry::Jvp(f)) => return Ok(Some(TableEntry::Jvp(f))),
                 Some(_) => return Ok(None),
                 None => {}
             }
         }
+        Some(entry) => return Ok(Some(entry)),
         None => {}
     }
-    let saved_outputs = residual_outputs(ctx, &key.op, outputs);
-    match derive_fragment(ctx, &key, &saved_outputs) {
-        Ok(fragment) => {
-            let fragment = Arc::new(fragment);
-            ctx.lock_variant_table()?
-                .insert(key, TableEntry::Fragment(Arc::clone(&fragment)));
-            Ok(Some(fragment))
+    match derive(&key) {
+        Ok(entry) => {
+            ctx.lock_variant_table()?.insert(key, entry.clone());
+            Ok(Some(entry))
         }
         Err(Derivation::NeedsShapes) => {
             let generic = key.clone();
@@ -786,7 +846,7 @@ fn fragment_for(
                 .insert(generic, TableEntry::NeedsShapes);
             let mut specialized = key;
             specialized.shapes = Some(shapes());
-            fragment_for(ctx, specialized, outputs, shapes)
+            lookup_or_derive(ctx, specialized, shapes, derive)
         }
         Err(Derivation::Failed) => {
             ctx.lock_variant_table()?
@@ -798,7 +858,8 @@ fn fragment_for(
 
 fn prepared_for(
     ctx: &EagerRuntime,
-    fragment: &VariantFragment,
+    program: &CompiledGraph,
+    memo: &Mutex<Vec<(InputSignature, Arc<Prepared>)>>,
     reads: &[TensorRead<'_>],
     target: &EngineTarget,
 ) -> Result<Arc<Prepared>> {
@@ -807,22 +868,21 @@ fn prepared_for(
     {
         #[cfg(test)]
         super::tests::lock_counters::bump(&super::tests::lock_counters::PREPARED_MEMO);
-        let memo = fragment.prepared.lock().map_err(|_| poisoned())?;
+        let memo = memo.lock().map_err(|_| poisoned())?;
         if let Some((_, prepared)) = memo.iter().find(|(sig, _)| sig.matches_reads(reads)) {
             return Ok(Arc::clone(prepared));
         }
     }
     // Prepare outside the lock: a first use at a new shape must not block other
     // threads running the shapes already prepared.
-    let prepared = Arc::new(ctx.runtime.prepare(
-        &fragment.program,
-        reads,
-        std::slice::from_ref(target),
-    )?);
+    let prepared = Arc::new(
+        ctx.runtime
+            .prepare(program, reads, std::slice::from_ref(target))?,
+    );
     let signature = InputSignature::from_reads(reads).map_err(|source| {
         Error::runtime_state_source("variant_fragment", ErrorPhase::Execution, source)
     })?;
-    let mut memo = fragment.prepared.lock().map_err(|_| poisoned())?;
+    let mut memo = memo.lock().map_err(|_| poisoned())?;
     if let Some((_, existing)) = memo.iter().find(|(sig, _)| *sig == signature) {
         return Ok(Arc::clone(existing));
     }
@@ -831,4 +891,291 @@ fn prepared_for(
     }
     memo.push((signature, Arc::clone(&prepared)));
     Ok(prepared)
+}
+
+// ---------------------------------------------------------------------------
+// Forward mode (tenferro-rs#2786)
+// ---------------------------------------------------------------------------
+
+/// The derived and optimized JVP program of one variant.
+///
+/// Program inputs: the node's primal inputs, then one tangent seed per active
+/// input. Program outputs: one tangent per node output that has one, then the
+/// primal outputs the key asked for (`active_outputs`; a primal nobody reads is
+/// neither computed nor returned). Carrying primals out of the fragments means no
+/// residual has to be saved.
+pub(crate) struct JvpFragment {
+    program: CompiledGraph,
+    /// Program input index of the tangent seed of each node input.
+    tangent_inputs: Box<[Option<usize>]>,
+    /// Program output index of the tangent of each node output.
+    tangent_outputs: Box<[Option<usize>]>,
+    /// Program output index of each requested primal output.
+    primal_outputs: Box<[Option<usize>]>,
+    /// How the program reads the primal value of each node input.
+    input_uses: Box<[InputUse]>,
+    prepared: Mutex<Vec<(InputSignature, Arc<Prepared>)>>,
+}
+
+fn derive_jvp_fragment(
+    ctx: &EagerRuntime,
+    key: &VariantKey,
+) -> std::result::Result<JvpFragment, Derivation> {
+    derive_jvp_fragment_inner(ctx, key).map_err(|error| classify(key, &error))
+}
+
+fn derive_jvp_fragment_inner(ctx: &EagerRuntime, key: &VariantKey) -> Result<JvpFragment> {
+    let (frozen, outputs) = single_node_program(key)?;
+    let active_inputs: Vec<bool> = (0..key.inputs.len())
+        .map(|i| key.active_inputs >> i & 1 == 1)
+        .collect();
+    let wanted_primals: Vec<bool> = (0..outputs)
+        .map(|o| key.active_outputs >> o & 1 == 1)
+        .collect();
+    let derivative = crate::semantic_transform::semantic_jvp_with_primal_outputs(
+        &frozen,
+        &active_inputs,
+        &wanted_primals,
+        &ctx.semantic_extension_rules,
+    )
+    .map_err(|source| {
+        Error::runtime_state_source("eager variant fragment", ErrorPhase::GraphBuild, source)
+    })?;
+    let input_uses = classify_program_inputs(derivative.frozen(), key.inputs.len());
+    let program = GraphCompiler::new().compile_frozen_program(derivative.frozen())?;
+    let out = derivative.derivative_output_indices();
+    Ok(JvpFragment {
+        program,
+        tangent_inputs: derivative.derivative_input_indices().into(),
+        tangent_outputs: out[..outputs].into(),
+        primal_outputs: out[outputs..].into(),
+        input_uses,
+        prepared: Mutex::new(Vec::new()),
+    })
+}
+
+/// One planned node of a forward walk.
+struct PlannedJvpNode<'a> {
+    value: &'a SemanticValue,
+    fragment: Arc<JvpFragment>,
+    active_inputs: Vec<bool>,
+}
+
+/// Forward pass over the recorded graph: one derived JVP fragment per node
+/// variant, executed in program order on the caller's session.
+///
+/// Planning runs in reverse: a node's primal outputs are requested only if a
+/// consumer's fragment reads them by value (the request is part of the variant,
+/// so the fragment neither computes nor returns a primal nobody reads, which is
+/// what the whole-program derivative's dead-code pruning did), and a node that
+/// has no tangent and whose primals nobody reads is not run at all. Primal
+/// values travel from fragment to fragment, so nothing has to have been saved
+/// and a dropped intermediate handle does not matter.
+///
+/// Returns `None`, so the whole-journal path runs, for a recorded program, a
+/// node without concrete metadata, a variant the rules cannot derive, when
+/// `wrt` does not reach `output`, or when a rule produces no tangent where the
+/// graph structure promised one (an integer or non-differentiable output); in
+/// that last case work already done is discarded.
+pub(crate) fn jvp_by_variants(
+    ctx: &Arc<EagerRuntime>,
+    engine: &mut dyn ExecutionEngine,
+    output: &EagerTensor,
+    wrt: &EagerTensor,
+    tangent: &EagerTensor,
+) -> Result<Option<Tensor>> {
+    let (Some(root), Some(wrt_node)) = (output.semantic.as_ref(), wrt.semantic.as_ref()) else {
+        return Ok(None);
+    };
+    if !wrt_node.is_leaf() {
+        return Ok(None);
+    }
+    let wrt_set: HashSet<usize> = std::iter::once(wrt_node.node_id()).collect();
+    let Some((order, active)) = post_order(root, &wrt_set) else {
+        return Ok(None);
+    };
+    if root.is_leaf() || !active.get(&root.node_id()).copied().unwrap_or(false) {
+        return Ok(None);
+    }
+    let target = ctx.ensure_engine(engine)?;
+    let epoch = ctx.runtime.epoch().map_err(|source| {
+        Error::runtime_state_source("eager variant jvp", ErrorPhase::Execution, source)
+    })?;
+
+    // Plan, in reverse: which primal outputs are read, which nodes run.
+    let mut needed: HashSet<(usize, u8)> = HashSet::new();
+    let mut plan: Vec<PlannedJvpNode<'_>> = Vec::new();
+    for &value in order.iter().rev() {
+        let Some(parts) = value.op_parts() else {
+            return Ok(None);
+        };
+        let outputs = parts.outputs as usize;
+        let inputs = parts.inputs;
+        if parts.meta.is_none() || inputs.len() > MAX_MASK_BITS || outputs > MAX_MASK_BITS {
+            return Ok(None);
+        }
+        let node = value.node_id();
+        let wanted: Vec<bool> = (0..outputs)
+            .map(|o| needed.contains(&(node, o as u8)))
+            .collect();
+        let is_active = active.get(&node).copied().unwrap_or(false);
+        if !is_active && !wanted.iter().any(|&w| w) {
+            continue;
+        }
+        let active_inputs: Vec<bool> = inputs
+            .iter()
+            .map(|child| active.get(&child.node_id()).copied().unwrap_or(false))
+            .collect();
+        let mut signature = Vec::with_capacity(inputs.len());
+        for child in inputs {
+            let Some((dtype, rank)) = value_signature(child) else {
+                return Ok(None);
+            };
+            if rank > MAX_MASK_BITS {
+                return Ok(None);
+            }
+            signature.push((dtype, rank as u8));
+        }
+        let key = VariantKey {
+            direction: Direction::Jvp,
+            op: parts.op.clone(),
+            inputs: signature.into_boxed_slice(),
+            active_inputs: mask_bits(&active_inputs),
+            // For a forward fragment: the primal outputs a consumer reads.
+            active_outputs: mask_bits(&wanted),
+            shapes: None,
+            epoch,
+            target: target.clone(),
+        };
+        let shapes = || -> Box<[Box<[usize]>]> {
+            inputs
+                .iter()
+                .map(|child| value_shape(child).map(Box::from).unwrap_or_default())
+                .collect()
+        };
+        let Some(TableEntry::Jvp(fragment)) = lookup_or_derive(ctx, key, &shapes, &|key| {
+            derive_jvp_fragment(ctx, key).map(|f| TableEntry::Jvp(Arc::new(f)))
+        })?
+        else {
+            return Ok(None);
+        };
+        for (index, child) in inputs.iter().enumerate() {
+            if fragment.input_uses[index] == InputUse::Value && !child.is_leaf() {
+                needed.insert(child.identity());
+            }
+        }
+        plan.push(PlannedJvpNode {
+            value,
+            fragment,
+            active_inputs,
+        });
+    }
+    plan.reverse();
+
+    // Execute.
+    let seed = {
+        let session: &mut dyn Engine = &mut *engine;
+        tangent.duplicate_value_in_session(session)?
+    };
+    let mut tangents: HashMap<(usize, u8), Tensor> = HashMap::new();
+    let mut primals: HashMap<(usize, u8), Tensor> = HashMap::new();
+    tangents.insert(wrt_node.identity(), seed);
+
+    for node in &plan {
+        let parts = node.value.op_parts().expect("planned operation node");
+        let (inputs, outputs) = (parts.inputs, parts.outputs as usize);
+        let fragment = &node.fragment;
+        let node_id = node.value.node_id();
+        let program_inputs = fragment.program.program().inputs().len();
+
+        // A primal input the program does not read by value (and that was not
+        // computed) still has to be bound: it borrows the tangent of the same
+        // value, which has its dtype and shape, and only allocates zeros when
+        // there is none.
+        let mut dummies: Vec<Option<Tensor>> = (0..inputs.len()).map(|_| None).collect();
+        for (index, child) in inputs.iter().enumerate() {
+            if child.is_leaf()
+                || primals.contains_key(&child.identity())
+                || tangents.contains_key(&child.identity())
+            {
+                continue;
+            }
+            let (Some((dtype, _)), Some(shape)) = (value_signature(child), value_shape(child))
+            else {
+                return Ok(None);
+            };
+            let host = Tensor::zeros(dtype, shape)?;
+            let session: &mut dyn Engine = &mut *engine;
+            dummies[index] = Some(
+                session
+                    .upload_host_tensor(TensorRead::from_tensor(&host))
+                    .map_err(Error::from)?,
+            );
+        }
+        let mut reads: Vec<Option<TensorRead<'_>>> = (0..program_inputs).map(|_| None).collect();
+        for (index, child) in inputs.iter().enumerate() {
+            let read = if let Some(data) = child.leaf_value() {
+                data.tensor_read().map_err(|error| {
+                    Error::runtime_state_source("eager variant jvp", ErrorPhase::Execution, error)
+                })?
+            } else if let Some(tensor) = primals.get(&child.identity()) {
+                TensorRead::from_tensor(tensor)
+            } else if let Some(tensor) = tangents.get(&child.identity()) {
+                if fragment.input_uses[index] == InputUse::Value {
+                    return Ok(None);
+                }
+                TensorRead::from_tensor(tensor)
+            } else if let Some(dummy) = &dummies[index] {
+                if fragment.input_uses[index] == InputUse::Value {
+                    return Ok(None);
+                }
+                TensorRead::from_tensor(dummy)
+            } else {
+                return Ok(None);
+            };
+            reads[index] = Some(read);
+            if node.active_inputs[index] {
+                let Some(slot) = fragment.tangent_inputs.get(index).copied().flatten() else {
+                    continue;
+                };
+                // The graph says a tangent reaches this input; a producer whose
+                // rule made none sends us to the whole-journal path.
+                let Some(t) = tangents.get(&child.identity()) else {
+                    return Ok(None);
+                };
+                reads[slot] = Some(TensorRead::from_tensor(t));
+            }
+        }
+        let reads = reads
+            .into_iter()
+            .enumerate()
+            .map(|(index, read)| {
+                read.ok_or_else(|| {
+                    Error::Internal(format!("jvp fragment input {index} was not bound"))
+                })
+            })
+            .collect::<Result<Vec<_>>>()?;
+        let prepared = prepared_for(ctx, &fragment.program, &fragment.prepared, &reads, &target)?;
+        let results = run_prepared_on(&ctx.runtime, engine, &prepared, &reads)?;
+        drop(reads);
+        drop(dummies);
+        let mut results: Vec<Option<Tensor>> = results.into_iter().map(Some).collect();
+        let mut take = |index: usize| {
+            results
+                .get_mut(index)
+                .and_then(Option::take)
+                .ok_or_else(|| {
+                    Error::Internal(format!("jvp fragment output {index} is unavailable"))
+                })
+        };
+        for out in 0..outputs {
+            if let Some(index) = fragment.primal_outputs[out] {
+                primals.insert((node_id, out as u8), take(index)?);
+            }
+            if let Some(index) = fragment.tangent_outputs[out] {
+                tangents.insert((node_id, out as u8), take(index)?);
+            }
+        }
+    }
+    Ok(tangents.remove(&root.identity()))
 }

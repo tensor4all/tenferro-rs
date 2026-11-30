@@ -4816,6 +4816,23 @@ fn semantic_eager_jvp_optional(
         return Ok(None);
     }
 
+    // Without grad recording the result is a plain value, so the per-variant
+    // forward walk applies (tenferro-rs#2786). With recording on, the result must
+    // stay composable (`jvp` of a `jvp`, forward-over-reverse), which needs the
+    // recorded derivative program, so the whole-journal path below runs.
+    if !eager_grad_recording_enabled() {
+        let fast = variants::jvp_by_variants(ctx, engine, output, wrt, tangent)?;
+        if let Some(tensor) = fast {
+            return Ok(Some(EagerTensor::new_result(
+                Arc::clone(ctx),
+                eager_val_key(),
+                tensor,
+                false,
+                None,
+            )?));
+        }
+    }
+
     // One replay for this forward-mode pass; it also answers whether `wrt` is an
     // input of the output's program.
     let source = replay(std::slice::from_ref(output_semantic))?;
