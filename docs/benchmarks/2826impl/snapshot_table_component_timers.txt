@@ -1,0 +1,60 @@
+PROF 1T run_prepared_on=4972 memo_local=558 plan=432
+round 0: 1 thread: 7.879µs/node
+PROF shared run_prepared_on=5566 memo_local=550 plan=511
+PROF shared run_prepared_on=5598 memo_local=550 plan=516
+PROF shared run_prepared_on=5654 memo_local=565 plan=527
+PROF shared run_prepared_on=5767 memo_local=627 plan=543
+PROF shared run_prepared_on=5740 memo_local=574 plan=541
+PROF shared run_prepared_on=5792 memo_local=572 plan=533
+PROF shared run_prepared_on=5814 memo_local=573 plan=549
+PROF shared run_prepared_on=5974 memo_local=622 plan=561
+round 0: 8 threads, one shared runtime (b): 9.094µs/node
+PROF separate run_prepared_on=4902 memo_local=520 plan=453
+PROF separate run_prepared_on=4910 memo_local=524 plan=460
+PROF separate run_prepared_on=4896 memo_local=522 plan=453
+PROF separate run_prepared_on=4937 memo_local=520 plan=462
+PROF separate run_prepared_on=4961 memo_local=527 plan=454
+PROF separate run_prepared_on=4918 memo_local=540 plan=442
+PROF separate run_prepared_on=4959 memo_local=525 plan=451
+PROF separate run_prepared_on=5002 memo_local=523 plan=450
+round 0: 8 threads, 8 separate runtimes: 7.807µs/node
+PROF 1T run_prepared_on=4966 memo_local=542 plan=431
+round 1: 1 thread: 7.842µs/node
+PROF shared run_prepared_on=5541 memo_local=536 plan=488
+PROF shared run_prepared_on=5501 memo_local=546 plan=514
+PROF shared run_prepared_on=5606 memo_local=552 plan=505
+PROF shared run_prepared_on=5569 memo_local=539 plan=525
+PROF shared run_prepared_on=5660 memo_local=540 plan=515
+PROF shared run_prepared_on=5637 memo_local=551 plan=515
+PROF shared run_prepared_on=5646 memo_local=545 plan=504
+PROF shared run_prepared_on=5715 memo_local=556 plan=517
+round 1: 8 threads, one shared runtime (b): 8.834µs/node
+PROF separate run_prepared_on=4865 memo_local=523 plan=450
+PROF separate run_prepared_on=4892 memo_local=561 plan=449
+PROF separate run_prepared_on=4898 memo_local=544 plan=448
+PROF separate run_prepared_on=4897 memo_local=543 plan=455
+PROF separate run_prepared_on=4951 memo_local=520 plan=455
+PROF separate run_prepared_on=4955 memo_local=545 plan=450
+PROF separate run_prepared_on=4967 memo_local=523 plan=447
+PROF separate run_prepared_on=5003 memo_local=529 plan=456
+round 1: 8 threads, 8 separate runtimes: 7.804µs/node
+PROF 1T run_prepared_on=4975 memo_local=550 plan=434
+round 2: 1 thread: 7.878µs/node
+PROF shared run_prepared_on=5527 memo_local=551 plan=506
+PROF shared run_prepared_on=5545 memo_local=581 plan=504
+PROF shared run_prepared_on=5579 memo_local=554 plan=519
+PROF shared run_prepared_on=5554 memo_local=544 plan=517
+PROF shared run_prepared_on=5598 memo_local=555 plan=534
+PROF shared run_prepared_on=5612 memo_local=542 plan=538
+PROF shared run_prepared_on=5729 memo_local=575 plan=545
+PROF shared run_prepared_on=5840 memo_local=578 plan=557
+round 2: 8 threads, one shared runtime (b): 8.941µs/node
+PROF separate run_prepared_on=4893 memo_local=538 plan=453
+PROF separate run_prepared_on=4910 memo_local=529 plan=450
+PROF separate run_prepared_on=4911 memo_local=542 plan=445
+PROF separate run_prepared_on=4963 memo_local=524 plan=458
+PROF separate run_prepared_on=4958 memo_local=530 plan=449
+PROF separate run_prepared_on=4969 memo_local=524 plan=450
+PROF separate run_prepared_on=4954 memo_local=523 plan=459
+PROF separate run_prepared_on=4951 memo_local=540 plan=442
+round 2: 8 threads, 8 separate runtimes: 7.817µs/node
