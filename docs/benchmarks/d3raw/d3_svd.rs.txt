@@ -1,0 +1,49 @@
+//! #2793 D3 gate case 4: eager tracked SVD, loss = sum(u)+sum(s)+sum(vt), f64 [n,n].
+//! usage: d3_svd <n> <threads>. Modes as in d3_ad.
+use std::time::Instant;
+use tenferro_ad::{AdContext, EagerRuntime, Tensor};
+use tenferro_cpu::{CpuEngine, Pool};
+use tenferro_linalg::EagerLinalgOps;
+
+fn mat(n: usize) -> Tensor {
+    let d = (0..n * n).map(|k| { let (i, j) = (k % n, k / n); ((i * 23 + j * 41 + 17) % 997) as f64 / 997.0 - 0.5 }).collect();
+    Tensor::from_vec_col_major(vec![n, n], d).unwrap()
+}
+fn stats(v: &mut Vec<f64>) -> (f64, f64, f64) { v.sort_by(|a, b| a.partial_cmp(b).unwrap()); (v[v.len()/2], v[0], v[v.len()*9/10]) }
+
+fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let a: Vec<String> = std::env::args().collect();
+    let (n, threads) = (a[1].parse::<usize>()?, a[2].parse::<usize>()?);
+    let (warm, cnt) = if n <= 64 { (50, 500) } else { (3, 15) };
+    let mut e = if threads > 1 { CpuEngine::new(Pool::builder().threads(threads).build()?) } else { CpuEngine::serial() };
+    let ad = AdContext::builder().with_semantic_extension_rules(tenferro_linalg::semantic_ad_rules()?)?.build()?;
+    let rt = EagerRuntime::with_ad_context(&ad)?;
+    let m = mat(n);
+    let mut run = |e: &mut CpuEngine, fb: bool| -> f64 {
+        let x = rt.variable_from(m.duplicate().unwrap()).unwrap();
+        let t0 = Instant::now();
+        let loss = rt.with_eager_session(e, |s| {
+            let r = s.svd(&x)?; let (u, sv, vt) = (r.u, r.s, r.vh);
+            let a = s.reduce_sum(&u, None)?; let b = s.reduce_sum(&sv, None)?; let c = s.reduce_sum(&vt, None)?;
+            let ab = s.add(&a, &b)?; s.add(&ab, &c)
+        }).unwrap();
+        let t1 = Instant::now();
+        rt.with_eager_session(e, |s| s.backward(&loss)).unwrap();
+        let t2 = Instant::now();
+        if fb { (t2 - t0).as_secs_f64() * 1e6 } else { (t2 - t1).as_secs_f64() * 1e6 }
+    };
+    let cold_b = run(&mut e, false);
+    let mut vb = Vec::new();
+    for i in 0..warm + cnt { let x = run(&mut e, false); if i >= warm { vb.push(x); } }
+    let cold_f = run(&mut e, true);
+    let mut vf = Vec::new();
+    for i in 0..warm + cnt { let x = run(&mut e, true); if i >= warm { vf.push(x); } }
+    let p = rt.cache_stats()?;
+    let (mb, nb, pb) = stats(&mut vb); let (mf, nf, pf) = stats(&mut vf);
+    println!("svd{n},{threads},backward,{warm},{cnt},{mb:.2},{nb:.2},{pb:.2},{cold_b:.1}");
+    println!("svd{n},{threads},fwd+bwd,{warm},{cnt},{mf:.2},{nf:.2},{pf:.2},{cold_f:.1}");
+    println!("# svd{n} prepared_derivatives entries={} hits={} misses={}; ad_transforms entries={} hits={} misses={}",
+        p.prepared_derivatives.entries, p.prepared_derivatives.hits, p.prepared_derivatives.misses,
+        p.ad_transforms.entries, p.ad_transforms.hits, p.ad_transforms.misses);
+    Ok(())
+}

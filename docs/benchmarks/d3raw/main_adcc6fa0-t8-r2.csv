@@ -1,0 +1,26 @@
+# label=main_adcc6fa0 threads=8 rep=2 taskset=0-7 host=minisforum 2026-11-30T02:52:28Z rev=adcc6fa0
+# case,threads,mode,warmup,samples,median_us,min_us,p90_us,cold_first_us
+tiny,8,backward,200,2000,28.93,28.00,29.57,558.6
+tiny,8,fwd+bwd,200,2000,39.20,38.31,39.73,39.6
+# tiny prepared_derivatives entries=1 hits=4401 misses=1; ad_transforms entries=1 hits=0 misses=1
+# affinity: 0-23 (taskset child)
+mlp,8,backward,100,1000,295.04,285.93,300.05,1641.6
+mlp,8,fwd+bwd,100,1000,481.46,466.42,490.68,477.4
+# mlp prepared_derivatives entries=1 hits=2201 misses=1; ad_transforms entries=1 hits=0 misses=1
+# affinity: 0-23 (taskset child)
+chain,8,backward,5,60,2055.68,1997.75,2087.28,4331.2
+chain,8,fwd+bwd,5,60,3003.86,2950.76,3048.74,3007.3
+# chain prepared_derivatives entries=1 hits=131 misses=1; ad_transforms entries=1 hits=0 misses=1
+# affinity: 0-23 (taskset child)
+churn,8,backward,0,400,1319.92,974.59,1471.28,1976.9
+churn,8,fwd+bwd,0,400,1244.02,791.20,1512.12,1547.7
+# churn prepared_derivatives entries=128 hits=0 misses=802; ad_transforms entries=128 hits=0 misses=802
+# affinity: 0-23 (taskset child)
+
+thread 'main' (395071) panicked at crates/tenferro-linalg/examples/d3_svd.rs:30:57:
+called `Result::unwrap()` on an `Err` value: RuntimeStateSource { op: "semantic_eager_vjp", phase: GraphBuild, source: Extension(MissingRule { family_id: "tenferro-linalg.linalg.v1", role: Linearize }) }
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+thread 'main' (395080) panicked at crates/tenferro-linalg/examples/d3_svd.rs:30:57:
+called `Result::unwrap()` on an `Err` value: RuntimeStateSource { op: "semantic_eager_vjp", phase: GraphBuild, source: Extension(MissingRule { family_id: "tenferro-linalg.linalg.v1", role: Linearize }) }
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace

@@ -1,0 +1,43 @@
+//! #2793 D3: how many elementwise regions are fused in the VJP *program* of
+//! sum(tanh(exp(x*x + c))), f32 [1<<20]. Built with semantic_vjp and prepared directly;
+//! this is the whole-backward program the replay path runs, NOT a per-node fused block.
+use tenferro_ad::semantic_extension::SemanticExtensionRuleSet;
+use tenferro_ad::semantic_transform::semantic_vjp;
+use tenferro_ops::dim_expr::DimExpr;
+use tenferro_runtime::program::{CoreSemanticOp, ProgramInputSpec, SemanticProgramBuilder};
+use tenferro_runtime::{ExecutionEngine, DType, GraphCompiler, Runtime, Tensor, TensorRead};
+
+fn main() {
+    let n = 1usize << 20;
+    let mut b = SemanticProgramBuilder::new();
+    let spec = || ProgramInputSpec::new(DType::F32, vec![DimExpr::Const(n)]);
+    let x = b.input(spec()).unwrap();
+    let c = b.input(spec()).unwrap();
+    let sq = b.add_op(CoreSemanticOp::Mul, &[x, x]).unwrap()[0];
+    let z = b.add_op(CoreSemanticOp::Add, &[sq, c]).unwrap()[0];
+    let e = b.add_op(CoreSemanticOp::Exp, &[z]).unwrap()[0];
+    let t = b.add_op(CoreSemanticOp::Tanh, &[e]).unwrap()[0];
+    let s = b.add_op(CoreSemanticOp::ReduceSum { axes: vec![0] }, &[t]).unwrap()[0];
+    let src = b.finish(&[s]).unwrap();
+    let rules = SemanticExtensionRuleSet::new();
+    // x active, c constant (as in the eager chain case)
+    let vjp = semantic_vjp(&src, &[true, false], &[true], &rules).unwrap();
+    let g = GraphCompiler::new().compile_frozen_program(vjp.frozen()).unwrap();
+    let mut rb = Runtime::builder();
+    let mut eng = tenferro_cpu::CpuEngine::serial();
+    rb.register_engine(tenferro_cpu::runtime_engine_registration(&eng).unwrap()).unwrap();
+    let rt = rb.build().unwrap();
+    let n_in = g.input_count();
+    let ins: Vec<Tensor> = (0..n_in).map(|i| {
+        if i == n_in - 1 { Tensor::from_vec_col_major(vec![], vec![1.0f32]).unwrap() }
+        else { Tensor::from_vec_col_major(vec![n], vec![0.01f32; n]).unwrap() } }).collect();
+    let reads: Vec<TensorRead<'_>> = ins.iter().map(TensorRead::from_tensor).collect();
+    let target = eng.target();
+    let p = rt.prepare(&g, &reads, std::slice::from_ref(&target)).unwrap();
+    let before = p.elementwise_region_execution_counts();
+    let _ = rt.run(&mut [&mut eng], &p, &reads).unwrap();
+    println!("vjp program inputs={n_in} ops_in_source=5");
+    println!("planned (regions, instructions covered) = {:?}", p.elementwise_region_summary());
+    println!("executed counts (fused, fallback) before run {:?} after run {:?}", before, p.elementwise_region_execution_counts());
+    println!("commands = {}", p.execution_command_count());
+}

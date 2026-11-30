@@ -1,0 +1,8 @@
+# label=base6e8f333e threads=8 rep=1 taskset=0-7 host=minisforum 2026-11-30T02:54:03Z rev=6e8f333e (svd only)
+# case,threads,mode,warmup,samples,median_us,min_us,p90_us,cold_first_us
+svd64,8,backward,50,500,791.51,773.19,803.92,4341.9
+svd64,8,fwd+bwd,50,500,1602.60,1567.32,1620.38,1611.8
+# svd64 prepared_derivatives entries=1 hits=1101 misses=1; ad_transforms entries=1 hits=0 misses=1
+svd512,8,backward,3,15,20004.88,19900.68,20106.49,27857.2
+svd512,8,fwd+bwd,3,15,124563.93,124419.30,124699.15,124488.4
+# svd512 prepared_derivatives entries=1 hits=37 misses=1; ad_transforms entries=1 hits=0 misses=1

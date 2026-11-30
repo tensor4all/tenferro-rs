@@ -1,0 +1,82 @@
+//! #2793 D3 gate, cases 1-3 and the changing-structure backward (eager, tracked).
+//! usage: d3_ad <case> <threads>   case in tiny|mlp|chain|churn
+//! Prints one CSV row per mode: backward alone, and tracked forward ops + backward
+//! (leaf creation outside the timer; forward ops record into the journal inside it).
+use std::time::Instant;
+use tenferro_ad::{EagerRuntime, EagerTensor, Tensor};
+use tenferro_cpu::{CpuEngine, Pool};
+
+fn t(shape: &[usize]) -> Tensor {
+    let n: usize = shape.iter().product();
+    Tensor::from_vec_col_major(shape.to_vec(), (0..n).map(|i| (i % 7) as f32 * 0.01).collect()).unwrap()
+}
+type Fwd = Box<dyn Fn(&mut CpuEngine, &Vec<EagerTensor>, usize) -> EagerTensor>;
+struct Case { leaves: Box<dyn Fn() -> Vec<EagerTensor>>, fwd: Fwd, warm: usize, n: usize }
+
+fn stats(v: &mut Vec<f64>) -> (f64, f64, f64) {
+    v.sort_by(|a, b| a.partial_cmp(b).unwrap());
+    (v[v.len() / 2], v[0], v[v.len() * 9 / 10])
+}
+
+fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let a: Vec<String> = std::env::args().collect();
+    let (name, threads) = (a[1].as_str(), a[2].parse::<usize>()?);
+    let mut e = if threads > 1 { CpuEngine::new(Pool::builder().threads(threads).build()?) } else { CpuEngine::serial() };
+    let rt = EagerRuntime::new()?;
+    let c = match name {
+        "tiny" => { let rt = rt.clone(); Case { warm: 200, n: 2000,
+            leaves: Box::new(move || vec![rt.variable_from(t(&[2,2])).unwrap(), rt.constant_from(t(&[2,2])).unwrap()]),
+            fwd: Box::new(|e, l, _| l[0].runtime().with_eager_session(e, |s| { let y = s.add(&l[0], &l[1])?; s.reduce_sum(&y, None) }).unwrap()) } }
+        "mlp" => { let rt = rt.clone(); let (xs, w1, w2, w3) = (t(&[128,784]), t(&[784,128]), t(&[128,64]), t(&[64,10]));
+            Case { warm: 100, n: 1000,
+            leaves: Box::new(move || vec![rt.constant_from(xs.duplicate().unwrap()).unwrap(),
+                rt.variable_from(w1.duplicate().unwrap()).unwrap(), rt.variable_from(w2.duplicate().unwrap()).unwrap(),
+                rt.variable_from(w3.duplicate().unwrap()).unwrap()]),
+            fwd: Box::new(|e, l, _| l[0].runtime().with_eager_session(e, |s| {
+                let h1 = s.matmul(&l[0], &l[1])?; let h2 = s.matmul(&h1, &l[2])?; let h = s.matmul(&h2, &l[3])?;
+                s.reduce_sum(&h, None) }).unwrap()) } }
+        "chain" => { let rt = rt.clone(); Case { warm: 5, n: 60,
+            leaves: Box::new(move || vec![rt.variable_from(t(&[1<<20])).unwrap(), rt.constant_from(t(&[1<<20])).unwrap()]),
+            fwd: Box::new(|e, l, _| l[0].runtime().with_eager_session(e, |s| {
+                let sq = s.mul(&l[0], &l[0])?; let z = s.add(&sq, &l[1])?; let ex = s.exp(&z)?; let th = s.tanh(&ex)?;
+                s.reduce_sum(&th, None) }).unwrap()) } }
+        "churn" => { let rt = rt.clone(); Case { warm: 0, n: 400,
+            leaves: Box::new(move || vec![rt.variable_from(t(&[2,2])).unwrap()]),
+            // structure unique per call: 11 ops, exp/tanh chosen by the bits of the call index
+            fwd: Box::new(|e, l, i| l[0].runtime().with_eager_session(e, |s| {
+                let mut v = l[0].clone();
+                for b in 0..11 { v = if (i >> b) & 1 == 1 { s.exp(&v)? } else { s.tanh(&v)? }; }
+                s.reduce_sum(&v, None) }).unwrap()) } }
+        _ => panic!("case"),
+    };
+    // cold: first backward / first fwd+bwd in this fresh process and runtime
+    let mut run = |e: &mut CpuEngine, i: usize, mode_fb: bool| -> f64 {
+        let l = (c.leaves)();
+        if mode_fb {
+            let t0 = Instant::now();
+            let loss = (c.fwd)(e, &l, i);
+            rt.with_eager_session(e, |s| s.backward(&loss)).unwrap();
+            t0.elapsed().as_secs_f64() * 1e6
+        } else {
+            let loss = (c.fwd)(e, &l, i);
+            let t0 = Instant::now();
+            rt.with_eager_session(e, |s| s.backward(&loss)).unwrap();
+            t0.elapsed().as_secs_f64() * 1e6
+        }
+    };
+    // mode order: backward-alone first (its first call is the cold backward), then fwd+bwd on the same runtime
+    let cold_b = run(&mut e, 0, false);
+    let mut vb = Vec::new();
+    for i in 1..(c.warm + c.n + 1) { let x = run(&mut e, i, false); if i > c.warm { vb.push(x); } }
+    let cold_f = run(&mut e, 1_000_000, true);
+    let mut vf = Vec::new();
+    for i in 1..(c.warm + c.n + 1) { let x = run(&mut e, i + 10_000, true); if i > c.warm { vf.push(x); } }
+    let p = rt.cache_stats()?;
+    let (mb, nb, pb) = stats(&mut vb); let (mf, nf, pf) = stats(&mut vf);
+    println!("{name},{threads},backward,{},{},{mb:.2},{nb:.2},{pb:.2},{cold_b:.1}", c.warm, c.n);
+    println!("{name},{threads},fwd+bwd,{},{},{mf:.2},{nf:.2},{pf:.2},{cold_f:.1}", c.warm, c.n);
+    println!("# {name} prepared_derivatives entries={} hits={} misses={}; ad_transforms entries={} hits={} misses={}",
+        p.prepared_derivatives.entries, p.prepared_derivatives.hits, p.prepared_derivatives.misses,
+        p.ad_transforms.entries, p.ad_transforms.hits, p.ad_transforms.misses);
+    Ok(())
+}

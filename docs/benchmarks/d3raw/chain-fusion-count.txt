@@ -1,0 +1,4 @@
+vjp program inputs=3 ops_in_source=5
+planned (regions, instructions covered) = (1, 5)
+executed counts (fused, fallback) before run (0, 0) after run (1, 0)
+commands = 8
