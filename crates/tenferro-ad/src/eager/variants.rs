@@ -9,8 +9,13 @@
 //! - the operation identity and attributes (`StdTensorOp`, including an
 //!   extension operation's identity and its attributes such as einsum subscripts,
 //!   axis lists or a reshape's target extents);
-//! - the dtype and rank of every input (shapes are *not* part of it: the derived
-//!   program is written over symbolic extents);
+//! - the dtype and rank of every input (the extents are *not* part of it: the
+//!   derived program is written over symbolic extents), with two exceptions where
+//!   the derivative genuinely differs with the extents and the concrete input
+//!   shapes are part of the variant: an operation whose derivative embeds literal
+//!   lengths (concatenate, pad, slice, dynamic update), and an input with an
+//!   extent-1 axis (the VJP of a broadcast reduces exactly the axes it expanded
+//!   from extent 1);
 //! - the active-input mask (which inputs a requested leaf is reachable from) and
 //!   the active-output mask (which outputs receive a cotangent);
 //! - the execution context the fragment is prepared for: runtime epoch and
@@ -28,12 +33,12 @@
 //! # Size bound
 //!
 //! The table holds at most [`VARIANT_TABLE_LIMIT`] fragments and evicts the
-//! least recently used. For a fixed set of operations it is bounded by the
-//! variant set (operations x dtypes x ranks x activity masks), which does not
-//! grow with distinct shapes. It needs an LRU only because operation
-//! *attributes* are open-ended (a program may use arbitrarily many einsum
-//! subscripts or axis lists), so the variant set itself is not finite in
-//! general. Each fragment additionally keeps at most
+//! least recently used. For a fixed set of operations whose inputs have no
+//! extent-1 axis it is bounded by the variant set (operations x dtypes x ranks x
+//! activity masks), which does not grow with distinct shapes. It needs an LRU
+//! because the variant set is not finite in general: operation *attributes* are
+//! open-ended (einsum subscripts, axis lists), and the two shape-keyed cases
+//! above grow with the distinct shapes they see. Each fragment additionally keeps at most
 //! [`PREPARED_PER_FRAGMENT`] shape-specialized `Prepared` handles (a `Prepared`
 //! that contains `dot_general` cannot be reused at another shape); that memo is
 //! the only place where concrete extents are kept, and it is capped per
@@ -491,18 +496,32 @@ pub(crate) fn backward_by_variants(
             .map(|child| active.get(&child.node_id()).copied().unwrap_or(false))
             .collect();
         let mut signature = Vec::with_capacity(inputs.len());
+        let mut has_unit_axis = false;
         for child in inputs {
-            let Some((dtype, rank)) = value_signature(child) else {
+            let (Some((dtype, rank)), Some(shape)) = (value_signature(child), value_shape(child))
+            else {
                 return Ok(VariantBackward::Unsupported);
             };
+            if rank > MAX_MASK_BITS {
+                return Ok(VariantBackward::Unsupported);
+            }
             signature.push((dtype, rank as u8));
+            has_unit_axis |= shape.contains(&1);
         }
         let key = VariantKey {
             op: parts.op.clone(),
             inputs: signature.into_boxed_slice(),
             active_inputs: mask_bits(&active_inputs),
             active_outputs: mask_bits(&active_outputs),
-            shapes: None,
+            // The rules decide whether a broadcast expanded an extent-1 axis by
+            // reading the extent, which a symbolic program cannot show them: an
+            // input with an extent-1 axis is therefore keyed by its shapes.
+            shapes: has_unit_axis.then(|| {
+                inputs
+                    .iter()
+                    .map(|child| value_shape(child).map(Box::from).unwrap_or_default())
+                    .collect()
+            }),
             epoch,
             target: target.clone(),
         };
@@ -724,20 +743,22 @@ fn fragment_for(
     outputs: usize,
     shapes: &dyn Fn() -> Box<[Box<[usize]>]>,
 ) -> Result<Option<Arc<VariantFragment>>> {
-    let generic = ctx.lock_variant_table()?.get(&key);
-    match generic {
+    let entry = ctx.lock_variant_table()?.get(&key);
+    match entry {
         Some(TableEntry::Fragment(fragment)) => return Ok(Some(fragment)),
         Some(TableEntry::Unsupported) => return Ok(None),
-        Some(TableEntry::NeedsShapes) => key.shapes = Some(shapes()),
-        None => {}
-    }
-    if key.shapes.is_some() {
-        if let Some(entry) = ctx.lock_variant_table()?.get(&key) {
-            return Ok(match entry {
-                TableEntry::Fragment(fragment) => Some(fragment),
-                _ => None,
-            });
+        // The shape-generic derivation is known to need literal lengths: look
+        // up the shape-specialized key instead.
+        Some(TableEntry::NeedsShapes) => {
+            key.shapes = Some(shapes());
+            let entry = ctx.lock_variant_table()?.get(&key);
+            match entry {
+                Some(TableEntry::Fragment(fragment)) => return Ok(Some(fragment)),
+                Some(_) => return Ok(None),
+                None => {}
+            }
         }
+        None => {}
     }
     let saved_outputs = residual_outputs(ctx, &key.op, outputs);
     match derive_fragment(ctx, &key, &saved_outputs) {

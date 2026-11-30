@@ -163,7 +163,7 @@ fn dtype_rank_and_activity_are_part_of_the_variant() {
 #[test]
 fn fragments_do_not_grow_with_distinct_shapes() {
     let ctx = EagerRuntime::new().unwrap();
-    for n in 1..=24_usize {
+    for n in 2..=25_usize {
         let values: Vec<f64> = (0..n).map(|i| i as f64 * 0.1).collect();
         let x = vec_f64(&ctx, &values);
         backward_of(&ctx, &x, |s, x| s.exp(x));
@@ -388,4 +388,126 @@ fn a_length_embedding_derivative_is_keyed_by_shape() {
     run(3, 2);
     run(2, 3);
     assert_eq!(fragments(&ctx).misses, second);
+}
+
+/// The derivative of a broadcast reduces the axes it expanded from extent 1, so
+/// an extent-1 axis is part of the variant: `[3,1]` and `[3,3]` are different
+/// variants, and an explicit singleton-expanding `broadcast_in_dim` and an
+/// implicit broadcasting `add` give the gradients of the whole-journal path.
+#[test]
+fn singleton_axes_split_variants_and_broadcast_gradients_match() {
+    let ctx = EagerRuntime::new().unwrap();
+    let matrix = |rows: usize, cols: usize| {
+        ctx.variable_from(
+            Tensor::from_vec_col_major(
+                vec![rows, cols],
+                (0..rows * cols)
+                    .map(|i| 0.1 * i as f64 + 0.3)
+                    .collect::<Vec<_>>(),
+            )
+            .unwrap(),
+        )
+        .unwrap()
+    };
+    let weights = ctx
+        .constant_from(
+            Tensor::from_vec_col_major(vec![3, 4], (1..=12).map(f64::from).collect::<Vec<_>>())
+                .unwrap(),
+        )
+        .unwrap();
+
+    // Explicit broadcast of a [3,1] operand to [3,4].
+    let x = matrix(3, 1);
+    let loss = ctx
+        .with_eager_session(&mut CpuEngine::serial(), |s| {
+            let wide = s.broadcast_in_dim(&x, &[3, 4], &[0, 1])?;
+            let weighted = s.mul(&wide, &weights)?;
+            s.reduce_sum(&weighted, None)
+        })
+        .unwrap();
+    let want = ctx
+        .with_eager_session(&mut CpuEngine::serial(), |s| s.grad(&loss, &x))
+        .unwrap();
+    ctx.with_eager_session(&mut CpuEngine::serial(), |s| s.backward(&loss))
+        .unwrap();
+    let got = x.grad().unwrap().unwrap();
+    assert_eq!(
+        got.as_slice::<f64>().unwrap(),
+        want.value().unwrap().as_slice::<f64>().unwrap()
+    );
+    // rows of `weights` summed over the four columns
+    assert_eq!(got.as_slice::<f64>().unwrap(), &[22.0, 26.0, 30.0]);
+
+    // Implicit broadcasting add of [3,1] and [3,4].
+    let y = matrix(3, 1);
+    let loss = ctx
+        .with_eager_session(&mut CpuEngine::serial(), |s| {
+            let wide = matrix_ones(&ctx, 3, 4);
+            let sum = s.add(&y, &wide)?;
+            let weighted = s.mul(&sum, &weights)?;
+            s.reduce_sum(&weighted, None)
+        })
+        .unwrap();
+    ctx.with_eager_session(&mut CpuEngine::serial(), |s| s.backward(&loss))
+        .unwrap();
+    assert_eq!(grad_f64(&y), vec![22.0, 26.0, 30.0]);
+
+    // [3,1] and [3,3] are different variants of the same op.
+    let before = fragments(&ctx).misses;
+    let unit = matrix(3, 1);
+    backward_of(&ctx, &unit, |s, v| s.exp(v));
+    let after_unit = fragments(&ctx).misses;
+    let full = matrix(3, 3);
+    backward_of(&ctx, &full, |s, v| s.exp(v));
+    assert!(after_unit > before);
+    assert!(
+        fragments(&ctx).misses > after_unit,
+        "exp on [3,3] must not reuse exp on [3,1]"
+    );
+}
+
+fn matrix_ones(ctx: &std::sync::Arc<EagerRuntime>, rows: usize, cols: usize) -> EagerTensor {
+    ctx.constant_from(
+        Tensor::from_vec_col_major(vec![rows, cols], vec![1.0_f64; rows * cols]).unwrap(),
+    )
+    .unwrap()
+}
+
+/// A concatenate whose operands are promoted to a common dtype records the
+/// promoted dtype on the exactified operand, so its gradient matches the
+/// whole-journal path.
+#[test]
+fn concatenate_with_a_promoted_operand_matches_the_functional_gradient() {
+    let ctx = EagerRuntime::new().unwrap();
+    let a = vec_f32(&ctx, &[0.5, 1.5]);
+    let b = vec_f64(&ctx, &[2.0, 3.0]);
+    let weights = ctx
+        .constant_from(Tensor::from_vec_col_major(vec![4], vec![1.0_f64, 2.0, 3.0, 4.0]).unwrap())
+        .unwrap();
+    let loss = ctx
+        .with_eager_session(&mut CpuEngine::serial(), |s| {
+            let ea = s.exp(&a)?;
+            let cat = s.concatenate(&[&ea, &b], 0)?;
+            let weighted = s.mul(&cat, &weights)?;
+            s.reduce_sum(&weighted, None)
+        })
+        .unwrap();
+    let want = ctx
+        .with_eager_session(&mut CpuEngine::serial(), |s| {
+            crate::Result::Ok((s.grad(&loss, &a)?, s.grad(&loss, &b)?))
+        })
+        .unwrap();
+    ctx.with_eager_session(&mut CpuEngine::serial(), |s| s.backward(&loss))
+        .unwrap();
+    let ga = a.grad().unwrap().unwrap();
+    let gb = b.grad().unwrap().unwrap();
+    assert_eq!(
+        ga.as_slice::<f32>().unwrap(),
+        want.0.value().unwrap().as_slice::<f32>().unwrap()
+    );
+    assert_eq!(
+        gb.as_slice::<f64>().unwrap(),
+        want.1.value().unwrap().as_slice::<f64>().unwrap()
+    );
+    assert_eq!(gb.as_slice::<f64>().unwrap(), &[3.0, 4.0]);
 }

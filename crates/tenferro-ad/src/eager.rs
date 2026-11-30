@@ -6029,7 +6029,8 @@ fn record_semantic_eager_outputs(
         semantic_inputs
             .into_iter()
             .zip(inputs)
-            .map(|(semantic, input)| {
+            .enumerate()
+            .map(|(index, (semantic, input))| {
                 if semantic.is_concrete_shape() {
                     semantic
                 } else {
@@ -6042,7 +6043,8 @@ fn record_semantic_eager_outputs(
                         StdTensorOp::Reshape { to_shape },
                         vec![semantic].into_boxed_slice(),
                         Box::new([semantic::NodeOutputMeta {
-                            dtype: input.dtype(),
+                            // The operand after dtype promotion, not before.
+                            dtype: promotion_plan.target_dtype(index, input.dtype()),
                             shape: input.shape().into(),
                         }]),
                         true,
