@@ -621,11 +621,7 @@ fn linearize_core(
 pub(crate) fn eager_core_residual_spec(
     op: &tenferro_ops::std_tensor_op::StdTensorOp,
 ) -> crate::semantic_extension::ResidualSpec {
-    use tenferro_ops::std_tensor_op::StdTensorOp;
-    match op {
-        StdTensorOp::Exp | StdTensorOp::Tanh => crate::semantic_extension::ResidualSpec::output(0),
-        _ => tenferro_ops::ad::primitive_residual_spec(op).unwrap_or_default(),
-    }
+    tenferro_ops::ad::primitive_residual_spec(op).unwrap_or_default()
 }
 
 fn vjp_core(
@@ -689,9 +685,8 @@ fn vjp_core(
             };
             let rhs = if active_inputs[1] {
                 let log = builder.add_op(CoreSemanticOp::Log, &[primal_inputs[0]])?[0];
-                let power =
-                    builder.add_op(CoreSemanticOp::Pow, &[primal_inputs[0], primal_inputs[1]])?[0];
-                let coefficient = builder.add_op(CoreSemanticOp::Mul, &[log, power])?[0];
+                let coefficient =
+                    builder.add_op(CoreSemanticOp::Mul, &[log, primal_outputs[0]])?[0];
                 let coefficient = conjugate_if_complex(builder, coefficient)?;
                 multiply_ad_value(builder, cotangent, coefficient)?
             } else {
@@ -719,9 +714,13 @@ fn vjp_core(
             )?]
         }
         CoreSemanticOp::Sign => vec![AdValue::Absent],
-        CoreSemanticOp::Maximum | CoreSemanticOp::Minimum => {
-            extrema_vjp(builder, op, primal_inputs, cotangent, active_inputs)?
-        }
+        CoreSemanticOp::Maximum | CoreSemanticOp::Minimum => extrema_vjp(
+            builder,
+            primal_inputs,
+            primal_outputs[0],
+            cotangent,
+            active_inputs,
+        )?,
         CoreSemanticOp::Select => {
             let (on_true, on_false) = split_select_cotangent(
                 builder,
@@ -772,6 +771,20 @@ fn vjp_core(
                     let square = builder.add_op(CoreSemanticOp::Mul, &[y, y])?[0];
                     let one = one_like(builder, y, SemanticTransformRole::Vjp)?;
                     builder.add_op(CoreSemanticOp::Sub, &[one, square])?[0]
+                }
+                CoreSemanticOp::Sqrt => {
+                    // 1 / (2 sqrt(x)), from the saved output.
+                    let y = primal_outputs[0];
+                    let twice = builder.add_op(CoreSemanticOp::Add, &[y, y])?[0];
+                    let one = one_like(builder, y, SemanticTransformRole::Vjp)?;
+                    builder.add_op(CoreSemanticOp::Div, &[one, twice])?[0]
+                }
+                CoreSemanticOp::Rsqrt => {
+                    // -rsqrt(x) / (2 x), from the saved output and input.
+                    let negated = builder.add_op(CoreSemanticOp::Neg, &[primal_outputs[0]])?[0];
+                    let twice = builder
+                        .add_op(CoreSemanticOp::Add, &[primal_inputs[0], primal_inputs[0]])?[0];
+                    builder.add_op(CoreSemanticOp::Div, &[negated, twice])?[0]
                 }
                 _ => analytic_unary_coefficient(
                     builder,
@@ -932,9 +945,14 @@ fn vjp_core(
         }
         CoreSemanticOp::ReduceProd { .. }
         | CoreSemanticOp::ReduceMax { .. }
-        | CoreSemanticOp::ReduceMin { .. } => {
-            nonlinear_reduction_vjp(builder, op, primal_inputs, cotangent, active_inputs[0])?
-        }
+        | CoreSemanticOp::ReduceMin { .. } => nonlinear_reduction_vjp(
+            builder,
+            op,
+            primal_inputs,
+            primal_outputs[0],
+            cotangent,
+            active_inputs[0],
+        )?,
         CoreSemanticOp::Rem => rem_vjp(builder, primal_inputs, cotangent, active_inputs)?,
         CoreSemanticOp::Compare(_) => vec![AdValue::Absent, AdValue::Absent],
         CoreSemanticOp::ShapeOf { .. } => vec![AdValue::Absent],
@@ -1568,12 +1586,11 @@ fn linearize_extrema(
 
 fn extrema_vjp(
     builder: &mut SemanticProgramBuilder,
-    op: &CoreSemanticOp,
     primal_inputs: &[ProgramValue],
+    output: ProgramValue,
     cotangent: AdValue,
     active_inputs: &[bool],
 ) -> Result<Vec<AdValue>, SemanticAdTransformError> {
-    let output = builder.add_op(op.clone(), primal_inputs)?[0];
     let lhs_eq_output = builder.add_op(
         CoreSemanticOp::Compare(CompareDir::Eq),
         &[primal_inputs[0], output],

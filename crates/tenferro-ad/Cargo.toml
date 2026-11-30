@@ -55,6 +55,8 @@ trybuild.workspace = true
 # The eager leaf test builds a caller-owned external payload to cover the
 # materialization predicate's decline branch.
 tenferro-tensor-core = { path = "../tenferro-tensor-core", version = "0.13.0" }
+# The residual-declaration gate walks the primitive catalog (tenferro-rs#2782).
+tenferro-core-ops = { path = "../tenferro-core-ops", version = "0.13.0" }
 
 [[bench]]
 name = "eager_ad_transform_cache"
@@ -90,4 +92,8 @@ harness = false
 
 [[bench]]
 name = "prepare_hit"
+harness = false
+
+[[bench]]
+name = "eager_residual_rules"
 harness = false

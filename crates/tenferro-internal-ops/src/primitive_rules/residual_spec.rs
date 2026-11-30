@@ -16,6 +16,11 @@ pub fn primitive_residual_spec(op: &StdTensorOp) -> Option<ResidualSpec> {
 }
 
 // These retention declarations are shared metadata, not differentiation rules.
+// Each one is the exact set of primal values the rule's derived VJP reads: the
+// eager residual-audit gate (`eager::tests::residual_audit`, tenferro-rs#2782)
+// fails when a rule reads a value declared here as absent or keeps one it never
+// reads. Shape-only reads (`ReduceSum`, `Reshape`, `BroadcastInDim`) need no
+// value: the recorded node metadata supplies them.
 pub(super) fn residual_spec_for_kind(kind: PrimitiveOpKind) -> ResidualSpec {
     match kind {
         PrimitiveOpKind::Add => ResidualSpec::none(),
@@ -24,34 +29,34 @@ pub(super) fn residual_spec_for_kind(kind: PrimitiveOpKind) -> ResidualSpec {
         PrimitiveOpKind::Neg => ResidualSpec::none(),
         PrimitiveOpKind::Conj => ResidualSpec::none(),
         PrimitiveOpKind::Div => ResidualSpec::all_inputs(),
-        PrimitiveOpKind::Rem => ResidualSpec::none(),
+        PrimitiveOpKind::Rem => ResidualSpec::all_inputs(),
         PrimitiveOpKind::Abs => ResidualSpec::input(0),
         PrimitiveOpKind::Sign => ResidualSpec::none(),
-        PrimitiveOpKind::Maximum => ResidualSpec::all_inputs(),
-        PrimitiveOpKind::Minimum => ResidualSpec::all_inputs(),
+        PrimitiveOpKind::Maximum => ResidualSpec::all_inputs().with_output(0),
+        PrimitiveOpKind::Minimum => ResidualSpec::all_inputs().with_output(0),
         PrimitiveOpKind::Compare => ResidualSpec::none(),
         PrimitiveOpKind::Select => ResidualSpec::input(0),
         PrimitiveOpKind::Clamp => ResidualSpec::all_inputs(),
-        PrimitiveOpKind::Exp => ResidualSpec::input(0),
+        PrimitiveOpKind::Exp => ResidualSpec::output(0),
         PrimitiveOpKind::Log => ResidualSpec::input(0),
         PrimitiveOpKind::Sin => ResidualSpec::input(0),
         PrimitiveOpKind::Cos => ResidualSpec::input(0),
-        PrimitiveOpKind::Tanh => ResidualSpec::input(0),
-        PrimitiveOpKind::Sqrt => ResidualSpec::input(0),
-        PrimitiveOpKind::Rsqrt => ResidualSpec::input(0),
-        PrimitiveOpKind::Pow => ResidualSpec::all_inputs(),
+        PrimitiveOpKind::Tanh => ResidualSpec::output(0),
+        PrimitiveOpKind::Sqrt => ResidualSpec::output(0),
+        PrimitiveOpKind::Rsqrt => ResidualSpec::input(0).with_output(0),
+        PrimitiveOpKind::Pow => ResidualSpec::all_inputs().with_output(0),
         PrimitiveOpKind::Expm1 => ResidualSpec::input(0),
         PrimitiveOpKind::Log1p => ResidualSpec::input(0),
         PrimitiveOpKind::Erf => ResidualSpec::input(0),
         PrimitiveOpKind::DotGeneral => ResidualSpec::all_inputs(),
-        PrimitiveOpKind::ReduceSum => ResidualSpec::input(0),
+        PrimitiveOpKind::ReduceSum => ResidualSpec::none(),
         PrimitiveOpKind::ReduceSumSquares => ResidualSpec::input(0),
-        PrimitiveOpKind::ReduceProd => ResidualSpec::input(0),
-        PrimitiveOpKind::ReduceMax => ResidualSpec::input(0),
-        PrimitiveOpKind::ReduceMin => ResidualSpec::input(0),
+        PrimitiveOpKind::ReduceProd => ResidualSpec::input(0).with_output(0),
+        PrimitiveOpKind::ReduceMax => ResidualSpec::input(0).with_output(0),
+        PrimitiveOpKind::ReduceMin => ResidualSpec::input(0).with_output(0),
         PrimitiveOpKind::Transpose => ResidualSpec::none(),
-        PrimitiveOpKind::Reshape => ResidualSpec::input(0),
-        PrimitiveOpKind::BroadcastInDim => ResidualSpec::input(0),
+        PrimitiveOpKind::Reshape => ResidualSpec::none(),
+        PrimitiveOpKind::BroadcastInDim => ResidualSpec::none(),
         PrimitiveOpKind::Convert => ResidualSpec::none(),
         PrimitiveOpKind::ExtractDiag => ResidualSpec::input(0),
         PrimitiveOpKind::EmbedDiag => ResidualSpec::none(),
