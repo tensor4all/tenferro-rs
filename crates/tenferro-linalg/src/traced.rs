@@ -1070,7 +1070,10 @@ fn empty_reduction_norm_is_zero(axis_count: usize, ord: Option<f64>) -> bool {
     match ord {
         None => true,
         Some(0.0) => true,
-        Some(p) if p.is_infinite() => true,
+        // The extrema (`±inf`) are `reduce_max`/`reduce_min`, which have no empty-fold
+        // identity. They must reach the reduction so that its zero-length-axis refusal is
+        // reported exactly as the concrete and eager surfaces report it (#2846); folding
+        // them to `0` here would invent a value the input never held.
         Some(p) if p.is_finite() && p > 0.0 => axis_count != 2 || p != 2.0,
         _ => false,
     }
