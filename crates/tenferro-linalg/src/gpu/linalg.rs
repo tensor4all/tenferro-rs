@@ -22,9 +22,31 @@ use tlinalg_gpu::vendor::cuda::cusolver::{
 
 type Result<T> = tenferro_tensor::Result<T>;
 
+/// The cuSOLVER/cuBLAS handle pair as the CUDA session cache stores it.
+///
+/// The cache requires `Send + Sync` of what it stores. `tlinalg-gpu` provides `Send` only, because
+/// the raw handles are not reentrant and that crate cannot say who calls them.
+pub(super) struct SessionHandles(CudaLinalgHandles);
+
+// SAFETY: a handle bundle is only reachable through `&mut CudaEngine`, which is `!Sync` and hands
+// out one session at a time on the calling thread, so no two threads use these handles at once. The
+// runtime's extension cache requires `Send + Sync` of the values it stores; that requirement is
+// about moving the value between threads, not about sharing the raw pointers.
+unsafe impl Sync for SessionHandles {}
+
+impl std::ops::Deref for SessionHandles {
+    type Target = CudaLinalgHandles;
+
+    fn deref(&self) -> &CudaLinalgHandles {
+        &self.0
+    }
+}
+
 /// Load the cuSOLVER/cuBLAS handle pair, adapting the binding crate's error to the tensor error.
-fn load_handles() -> Result<CudaLinalgHandles> {
-    CudaLinalgHandles::load().map_err(crate::error::gpu_error)
+fn load_handles() -> Result<SessionHandles> {
+    CudaLinalgHandles::load()
+        .map(SessionHandles)
+        .map_err(crate::error::gpu_error)
 }
 
 trait LinalgScalar: TensorScalar + Copy + Clone + One + Zero + Neg<Output = Self> {
