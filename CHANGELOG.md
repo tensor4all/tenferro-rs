@@ -46,6 +46,10 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
+- **`tenferro_linalg::rocm_fft::fft`** (#2489, M5, feature `rocm`): a complex-to-complex FFT over all axes on an AMD GPU through
+  rocFFT (c32, c64), on column-major host slices, runtime-loaded and selected by `gpu_provider` (an unavailable ROCm stack is an
+  error, never a reroute). Tensor-free like `rocm_contract`; no `tenferro-fft` entry dispatches to it. No real, batched or
+  partial-axis transforms, and no plan reuse across calls.
 - **`tenferro_linalg::rocm_contract::contract`** (#2489, M4, feature `rocm`): a two-operand
   explicit-output `einsum` on an AMD GPU through rocBLAS GEMM (f32, f64, c32, c64), on column-major
   host slices, selected at run time by `gpu_provider` (an unavailable ROCm stack is an error, never
