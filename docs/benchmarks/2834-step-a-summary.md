@@ -2,9 +2,9 @@
 
 Implements step A of `docs/design/node-buffers-on-the-engine-2834.md`: engine-held driver `Arc`, inline single run,
 driver-held ready token, no input `to_vec`. Base: `origin/main` at `e43073b3`. Host `EVO-X2`
-(different from the issue's host: compare ratios, not absolutes). Raw output: `2834raw/` (`node_cost_*-step-a.txt`, `{main,new}-t*-r*.csv`). The `node_cost` captures record label, rev and host only and are **not CPU-pinned** (libtest `--test-threads=1` is not pinning; the 8-thread row uses the whole machine) and the observer shared the host. Only the D3 CSVs record `taskset=`. The quoted ranges are exactly those committed captures (3 runs x 3 rounds each); an earlier interleaved pass gave the same ordering and was not saved..
+(different from the issue's host: compare ratios, not absolutes). Raw output: `2834raw/` (`node_cost_*-step-a.txt`, `{main,new}-t*-r*.csv`). The `node_cost` captures record label, rev and host only and are **not CPU-pinned** (libtest `--test-threads=1` is not pinning; the 8-thread row uses the whole machine) and the observer shared the host. Only the D3 CSVs record `taskset=`. The quoted ranges are exactly those committed captures (3 runs x 3 rounds each); an earlier interleaved pass gave the same ordering and was not saved.
 
-## node_cost (200-node `sin` chain, counting allocator, backward, mean of 3 rounds, A/B interleaved x3)
+## node_cost (200-node `sin` chain, counting allocator, backward, mean of 3 rounds, back to back, 3 runs each)
 
 | | main | step A |
 | --- | --- | --- |
@@ -28,7 +28,10 @@ The campaign floor (0.551 / 0.966 / 0.993) is against the pre-campaign base, so 
 ratio of ~1.0 against main here.
 
 **The note's criterion ("no case slower beyond noise") is NOT met for MLP at one thread:** it is 0.6% above main
-against a ~0.1% run spread. Every other case is within noise or faster. The sign flips at 8 threads (x0.988) and the node
+against a ~0.1% run spread. SVD512 at 8 threads is also +0.5% (x1.005, 2 reps, spread not measured). The
+`fwd+bwd` rows in the CSVs, not tabulated above, move the same way: mean µs main -> step A, MLP t1 419.0 -> 422.1
+(x1.007), t8 217.2 -> 215.7; SVD64 t1 602.9 -> 600.0, t8 645.3 -> 640.3; SVD512 t1 94102 -> 94264 (x1.002), t8 24864 -> 24999
+(x1.005). The others are within noise or faster. The sign flips at 8 threads (x0.988) and the node
 loop itself is 4% faster, so the likely reading is layout/cache noise, but that is a guess, not a measurement.
 
 ## Caveats

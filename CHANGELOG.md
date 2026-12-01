@@ -8,6 +8,9 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Breaking changes
 
+- **`tenferro_runtime::ImmediateEventDomainDriver` is no longer `Copy` and is no longer a
+  unit value** (#2840): it owns the ready token its coalesced runs share. Build it with
+  `ImmediateEventDomainDriver::new()` or `Default`; it is still `Clone`.
 - **The custom compiler-pass API is removed from `tenferro_runtime::program`**
   (#2689): `SemanticTransform`, `SemanticTransformContext`, `TransformIdentity`
   and `SemanticTransformError`, with their private cache. Nothing in the

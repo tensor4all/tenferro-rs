@@ -1,4 +1,4 @@
-# label=new threads=1 rep=2 taskset=2 host=EVO-X2 rev=aa23bfc0 date=2026-12-01 order=interleaved main/new per rep; cases mlp,svd64,svd512 (d3_ad.rs.txt, d3_svd.rs.txt)
+# label=new threads=1 rep=2 taskset=2 host=EVO-X2 rev=aa23bfc0 date=2026-12-01 (header added by hand after capture; run order was main then new per rep); cases mlp,svd64,svd512 (d3_ad.rs.txt, d3_svd.rs.txt)
 # case,threads,mode,warmup,samples,median_us,min_us,p90_us,cold_first_us
 mlp,1,backward,100,1000,236.52,233.52,239.99,1132.7
 mlp,1,fwd+bwd,100,1000,421.42,416.99,425.37,420.8

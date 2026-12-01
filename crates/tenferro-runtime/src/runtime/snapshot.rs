@@ -1050,9 +1050,10 @@ impl Runtime {
     ///
     /// # Re-entry
     ///
-    /// The engine is borrowed `&mut` for the whole call, and the per-run
-    /// scratch the runtime keeps lives in that engine or in the call's own
-    /// frame, never in the shared `Runtime`. Two threads therefore cannot run
+    /// The engine is borrowed `&mut` for the whole call, and whatever the
+    /// runtime keeps for a run lives in that engine or in the call's own
+    /// frame, never in the shared `Runtime` (the engine's driver shares only a
+    /// stateless ready token across runs). Two threads therefore cannot run
     /// on one engine at once: the borrow checker rejects it (#2834).
     ///
     /// One thread, the engine moved into the scope, is fine:
