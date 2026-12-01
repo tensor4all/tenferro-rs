@@ -2178,7 +2178,6 @@ dependencies = [
  "computegraph",
  "criterion",
  "cudarc",
- "libloading 0.8.9",
  "num-complex",
  "num-traits",
  "serde",
@@ -2194,6 +2193,7 @@ dependencies = [
  "tenferro-tensor",
  "thiserror 2.0.21",
  "tlinalg",
+ "tlinalg-gpu",
 ]
 
 [[package]]
@@ -2420,6 +2420,16 @@ dependencies = [
  "tcontract-exec",
  "thiserror 2.0.21",
  "threadteam",
+]
+
+[[package]]
+name = "tlinalg-gpu"
+version = "0.1.0"
+source = "git+https://github.com/tensor4all/tlinalg-rs?rev=641ef7a9d4cd7b4187dd7231f270dc3fe346a50f#641ef7a9d4cd7b4187dd7231f270dc3fe346a50f"
+dependencies = [
+ "libloading 0.8.9",
+ "num-complex",
+ "thiserror 2.0.21",
 ]
 
 [[package]]

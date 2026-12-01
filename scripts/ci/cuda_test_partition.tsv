@@ -1604,10 +1604,6 @@ host	tenferro-linalg	eig_normalize::tests::a_tiny_f64_column_does_not_square_to_
 host	tenferro-linalg	eig_normalize::tests::a_zero_column_count_is_rejected
 host	tenferro-linalg	eig_normalize::tests::a_zero_column_is_the_typed_non_finite_failure
 host	tenferro-linalg	eig_normalize::tests::every_column_of_every_block_is_unit
-host	tenferro-linalg	gpu::ffi::tests::batched_eigh_capability_follows_the_jax_version_boundary
-host	tenferro-linalg	gpu::ffi::tests::cusolver_cuda_data_type_has_c_abi_integer_layout
-gpu	tenferro-linalg	gpu::ffi::tests::vendor_libraries_are_loaded_once_per_process
-host	tenferro-linalg	gpu::ffi::tests::vtable_opens_when_the_batched_eigh_symbols_are_absent
 host	tenferro-linalg	gpu::linalg::tests::auto_driver_keeps_jax_compatible_threshold
 host	tenferro-linalg	gpu::linalg::tests::eigh_batches_fall_back_to_the_syevd_loop_without_the_batched_entry_point
 host	tenferro-linalg	gpu::linalg::tests::eigh_batches_take_a_batched_routine_at_every_order
@@ -1840,7 +1836,6 @@ host	tenferro-linalg::integration	gpu_linalg_source_contract::cuda_linalg_overri
 host	tenferro-linalg::integration	gpu_linalg_source_contract::cuda_linalg_overrides_lu_read_with_backend_canonicalization
 host	tenferro-linalg::integration	gpu_linalg_source_contract::cuda_linalg_overrides_qr_read_with_backend_canonicalization
 host	tenferro-linalg::integration	gpu_linalg_source_contract::cuda_linalg_overrides_svd_read_with_backend_canonicalization
-host	tenferro-linalg::integration	gpu_linalg_source_contract::cuda_linalg_drop_paths_report_destroy_status
 host	tenferro-linalg::integration	gpu_linalg_source_contract::cuda_rrqr_has_no_payload_download_or_cpu_fallback
 host	tenferro-linalg::integration	gpu_linalg_source_contract::gpu_eigh_sends_every_batch_to_a_batched_routine
 host	tenferro-linalg::integration	gpu_linalg_source_contract::gpu_eigh_values_uses_cusolver_no_vector_mode

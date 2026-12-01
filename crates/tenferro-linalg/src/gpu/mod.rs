@@ -20,7 +20,7 @@
 //! Which ranks and strides are eligible is therefore this provider's internal
 //! decision and not part of the public contract; the CPU lane's predicate lives
 //! in `cpu::linalg::faer_linalg::faer_strided_ok`.
-mod ffi;
+
 mod linalg;
 
 pub(crate) use linalg::ensure_device_resident_read;
@@ -29,6 +29,7 @@ use tenferro_gpu::cuda::CudaEngine;
 use tenferro_tensor::{Tensor, TensorRead, TensorView};
 
 use crate::backend::{unsupported_dtype, LinalgBackend};
+use crate::error::gpu_error;
 use crate::extension::{
     apply_eigh_gauge, apply_svd_gauge, validate_derivative_eps, EighBatchPolicy, EighDriver,
     EighOptions, SvdDriver, SvdOptions,
@@ -39,7 +40,11 @@ use crate::{QrOptions, RankRevealingQrOptions};
 ///
 /// Loads cuSOLVER only: a capability question must not require cuBLAS.
 pub(crate) fn batched_eigh_available() -> tenferro_tensor::Result<bool> {
-    Ok(ffi::cusolver::CusolverDnHandle::load()?.xsyev_batched_available())
+    Ok(
+        tlinalg_gpu::vendor::cuda::cusolver::CusolverDnHandle::load()
+            .map_err(gpu_error)?
+            .xsyev_batched_available(),
+    )
 }
 
 /// cuSOLVER needs compact column-major device storage, so a borrowed view is

@@ -173,6 +173,30 @@ pub(crate) fn invalid_workspace(
     )
 }
 
+/// Adapt a `tlinalg-gpu` vendor-binding failure to the tensor error the extension returns.
+///
+/// The variants keep the typed sources the pre-extraction code produced: a load failure is an I/O
+/// source, a provider status is a [`BackendError::ProviderStatus`], a missing optional symbol is a
+/// runtime-state error.
+#[cfg(feature = "cuda")]
+pub(crate) fn gpu_error(error: tlinalg_gpu::Error) -> tenferro_tensor::Error {
+    match error {
+        tlinalg_gpu::Error::Load { op, source } => tenferro_tensor::Error::io_source(op, source),
+        tlinalg_gpu::Error::RuntimeState { op, detail } => {
+            tenferro_tensor::Error::runtime_state(op, detail)
+        }
+        tlinalg_gpu::Error::ProviderStatus {
+            op,
+            library,
+            call,
+            status,
+        } => backend_status(op, library, call, status),
+        // `tlinalg_gpu::Error` is `#[non_exhaustive]`: a new variant is an unclassified runtime
+        // state until it is mapped here.
+        other => tenferro_tensor::Error::runtime_state(other.op(), other.to_string()),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use std::error::Error as _;
