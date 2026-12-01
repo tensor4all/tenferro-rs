@@ -457,3 +457,16 @@ fn extension_store_round_trip_moves_the_store_without_a_placeholder() {
     engine.restore_extension_caches(caches);
     assert_eq!(engine.runtime_cache_stats().entries, 1);
 }
+
+#[test]
+fn event_domain_driver_is_the_engines_one_driver() {
+    use std::sync::Arc;
+    use tenferro_runtime::ExecutionEngine;
+    let engine = crate::CpuEngine::serial();
+    let first = engine.event_domain_driver();
+    let second = engine.event_domain_driver();
+    assert!(
+        Arc::ptr_eq(&first, &second),
+        "a run takes a clone of the engine's driver instead of building one (#2834)"
+    );
+}

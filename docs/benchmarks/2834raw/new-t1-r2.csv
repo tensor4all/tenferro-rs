@@ -1,0 +1,11 @@
+# label=new threads=1 rep=2 taskset=2 host=EVO-X2 rev=aa23bfc0 date=2026-12-01 (header added by hand after capture; run order was main then new per rep); cases mlp,svd64,svd512 (d3_ad.rs.txt, d3_svd.rs.txt)
+# case,threads,mode,warmup,samples,median_us,min_us,p90_us,cold_first_us
+mlp,1,backward,100,1000,236.52,233.52,239.99,1132.7
+mlp,1,fwd+bwd,100,1000,421.42,416.99,425.37,420.8
+# mlp prepared_derivatives entries=0 hits=0 misses=0; ad_transforms entries=0 hits=0 misses=0
+svd64,1,backward,50,500,240.12,234.47,244.75,2624.7
+svd64,1,fwd+bwd,50,500,597.81,589.10,602.26,594.7
+# svd64 prepared_derivatives entries=0 hits=0 misses=0; ad_transforms entries=0 hits=0 misses=0
+svd512,1,backward,3,15,44709.77,44305.46,45078.15,51786.6
+svd512,1,fwd+bwd,3,15,94449.08,93812.37,95289.29,94680.9
+# svd512 prepared_derivatives entries=0 hits=0 misses=0; ad_transforms entries=0 hits=0 misses=0

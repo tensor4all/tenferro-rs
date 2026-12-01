@@ -295,6 +295,10 @@ impl tenferro_runtime::ExecutionEngine for CpuEngine {
         )
     }
 
+    fn event_domain_driver(&self) -> Arc<dyn tenferro_runtime::EventDomainDriver> {
+        Arc::clone(&self.event_driver) as Arc<dyn tenferro_runtime::EventDomainDriver>
+    }
+
     fn take_extension_caches(&mut self) -> tenferro_runtime::ExtensionCacheStore {
         let store = self.extension_caches.take();
         debug_assert!(

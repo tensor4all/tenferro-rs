@@ -1047,6 +1047,51 @@ impl Runtime {
     /// mismatched inputs, and the engine's own execution errors; the first three
     /// conditions are checked in every build only through the fallback to
     /// [`Self::run`] described above.
+    ///
+    /// # Re-entry
+    ///
+    /// The engine is borrowed `&mut` for the whole call, and whatever the
+    /// runtime keeps for a run lives in that engine or in the call's own
+    /// frame, never in the shared `Runtime` (the engine's driver shares only a
+    /// stateless ready token across runs). Two threads therefore cannot run
+    /// on one engine at once: the borrow checker rejects it (#2834).
+    ///
+    /// One thread, the engine moved into the scope, is fine:
+    ///
+    /// ```
+    /// use tenferro_runtime::{ExecutionEngine, Prepared, Runtime};
+    /// use tenferro_tensor::TensorRead;
+    ///
+    /// fn once<E: ExecutionEngine + Send>(
+    ///     runtime: &Runtime,
+    ///     engine: &mut E,
+    ///     prepared: &Prepared,
+    ///     inputs: &[TensorRead<'_>],
+    /// ) {
+    ///     std::thread::scope(|scope| {
+    ///         scope.spawn(|| runtime.run_cached(engine, prepared, inputs).map(|_| ()));
+    ///     });
+    /// }
+    /// ```
+    ///
+    /// Two scoped threads on the same engine do not compile:
+    ///
+    /// ```compile_fail,E0499
+    /// use tenferro_runtime::{ExecutionEngine, Prepared, Runtime};
+    /// use tenferro_tensor::TensorRead;
+    ///
+    /// fn twice<E: ExecutionEngine + Send>(
+    ///     runtime: &Runtime,
+    ///     engine: &mut E,
+    ///     prepared: &Prepared,
+    ///     inputs: &[TensorRead<'_>],
+    /// ) {
+    ///     std::thread::scope(|scope| {
+    ///         scope.spawn(|| runtime.run_cached(engine, prepared, inputs).map(|_| ()));
+    ///         scope.spawn(|| runtime.run_cached(engine, prepared, inputs).map(|_| ()));
+    ///     });
+    /// }
+    /// ```
     pub fn run_cached<'a>(
         &self,
         engine: &mut dyn super::ExecutionEngine,
