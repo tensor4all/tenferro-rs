@@ -383,11 +383,11 @@ impl PreparedOperationExecutor for ReadPathFallbackPrepared {
         Ok(vec![materialized.duplicate()?])
     }
 
-    fn supports_session(&self) -> bool {
+    fn supports_borrowed_engine(&self) -> bool {
         true
     }
 
-    fn execute_in_session(
+    fn execute_on_borrowed_engine(
         &self,
         session: &mut dyn Engine,
         _caches: &mut tenferro_runtime::ExtensionCacheStore,

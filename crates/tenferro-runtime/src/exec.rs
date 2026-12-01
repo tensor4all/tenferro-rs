@@ -529,7 +529,7 @@ fn validate_exec_input_count(program: &ExecProgram, actual: usize, caller: &str)
     Ok(())
 }
 
-pub(crate) fn is_session_compatible_instruction(
+pub(crate) fn is_borrowed_engine_compatible_instruction(
     inst: &ExecInstruction,
     extension_dispatch: Option<&ExtensionExecutionDispatch<'_>>,
 ) -> bool {
@@ -549,7 +549,7 @@ pub(crate) fn is_session_compatible_instruction(
         .operations
         .get(operation_index)
         .and_then(PreparedOperationPlan::executor)
-        .is_some_and(|executor| executor.supports_session())
+        .is_some_and(|executor| executor.supports_borrowed_engine())
 }
 
 pub(crate) fn execute_backend_op<'input>(
@@ -580,14 +580,14 @@ pub(crate) fn execute_host_instruction_exec<'input>(
 /// True when `inst` cannot run inside a session and needs the extension owner
 /// fallback, which forms the session itself.
 ///
-/// `is_session_compatible_instruction` returns `true` for every non-FFI op and
+/// `is_borrowed_engine_compatible_instruction` returns `true` for every non-FFI op and
 /// for the session-capable FFI ops, so a `false` result can only come from an
-/// extension whose `supports_session()` is false.
+/// extension whose `supports_borrowed_engine()` is false.
 pub(crate) fn needs_owner_extension_fallback(
     inst: &ExecInstruction,
     extension_dispatch: Option<&ExtensionExecutionDispatch<'_>>,
 ) -> bool {
-    !is_session_compatible_instruction(inst, extension_dispatch)
+    !is_borrowed_engine_compatible_instruction(inst, extension_dispatch)
 }
 
 /// Run one non-session-compatible extension instruction through its owner entry.
@@ -738,7 +738,7 @@ fn execute_prepared_extension_instruction_in_session<'input>(
             },
         )
     })?;
-    if !executor.supports_session() {
+    if !executor.supports_borrowed_engine() {
         return Err(Error::unsupported(
             "extension",
             ErrorPhase::Execution,
@@ -749,7 +749,7 @@ fn execute_prepared_extension_instruction_in_session<'input>(
         ));
     }
     let inputs = collect_tensor_reads(slots, inst)?;
-    executor.execute_in_session(session, caches, &inputs)
+    executor.execute_on_borrowed_engine(session, caches, &inputs)
 }
 
 /// Dispatch a compiled `ExecOp::Extension` instruction.

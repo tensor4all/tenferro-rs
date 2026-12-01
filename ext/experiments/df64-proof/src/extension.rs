@@ -2305,11 +2305,11 @@ impl PreparedOperationExecutor for Df64Prepared {
         self.body.execute(Some(engine), caches, inputs)
     }
 
-    fn supports_session(&self) -> bool {
+    fn supports_borrowed_engine(&self) -> bool {
         true
     }
 
-    fn execute_in_session(
+    fn execute_on_borrowed_engine(
         &self,
         session: &mut dyn tenferro_tensor::Engine,
         caches: &mut ExtensionCacheStore,

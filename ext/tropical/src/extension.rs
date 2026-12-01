@@ -289,14 +289,14 @@ impl<B: Engine + 'static> PreparedOperationExecutor for TropicalReferencePrepare
                 RuntimeError::runtime_state_source("extension", ErrorPhase::Execution, source)
             })?;
         let engine: &mut dyn Engine = engine;
-        self.execute_in_session(engine, extension_caches, inputs)
+        self.execute_on_borrowed_engine(engine, extension_caches, inputs)
     }
 
-    fn supports_session(&self) -> bool {
+    fn supports_borrowed_engine(&self) -> bool {
         true
     }
 
-    fn execute_in_session(
+    fn execute_on_borrowed_engine(
         &self,
         session: &mut dyn Engine,
         extension_caches: &mut ExtensionCacheStore,

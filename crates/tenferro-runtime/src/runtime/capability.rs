@@ -300,11 +300,14 @@ pub trait PreparedOperationExecutor: fmt::Debug + Send + Sync + 'static {
     /// Return whether this prepared operation can execute inside a borrowed
     /// backend session.
     ///
+    /// This capability is not the scoped backend-session model that `#2206`
+    /// removed; it only says the operation can run on a lent engine and caches.
+    ///
     /// The scheduler uses this capability to form a session-compatible
     /// admission region. A false result keeps the operation on the ordinary
     /// backend-owned execution path; it is never silently retried from inside
     /// a session.
-    fn supports_session(&self) -> bool {
+    fn supports_borrowed_engine(&self) -> bool {
         false
     }
 
@@ -321,14 +324,14 @@ pub trait PreparedOperationExecutor: fmt::Debug + Send + Sync + 'static {
     /// Implementations may return the same typed error when the selected
     /// backend session does not provide the required capability, or any other
     /// typed execution error from the operation itself.
-    fn execute_in_session(
+    fn execute_on_borrowed_engine(
         &self,
         _session: &mut dyn Engine,
         _extension_caches: &mut ExtensionCacheStore,
         _inputs: &[TensorRead<'_>],
     ) -> crate::Result<Vec<Tensor>> {
         Err(crate::Error::unsupported(
-            "prepared_operation.execute_in_session",
+            "prepared_operation.execute_on_borrowed_engine",
             crate::ErrorPhase::Execution,
             "prepared operation does not support the scheduler-owned backend session",
         ))

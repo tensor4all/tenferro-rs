@@ -132,13 +132,13 @@ fn extension_runtime_macro_requires_paired_session_callbacks() {
         family_id = SESSION_EXTENSION_FAMILY_ID,
         op_type = SessionExtensionOp,
         execute_reads = execute_session_reads,
-        session_supported = supports_session,
+        borrowed_engine_supported = supports_borrowed_engine,
     })
     .expect_err("session callbacks must be supplied together");
 
-    assert!(err
-        .to_string()
-        .contains("execute_in_session and session_supported must be supplied together"));
+    assert!(err.to_string().contains(
+        "execute_on_borrowed_engine and borrowed_engine_supported must be supplied together"
+    ));
 }
 
 #[test]

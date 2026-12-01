@@ -1733,8 +1733,8 @@ define_extension_runtime! {
     runtime = FftRuntime,
     family_id = FFT_EXTENSION_FAMILY_ID,
     op_type = FftOp,
-    execute_in_session = execute_fft_extension_reads_in_session,
-    session_supported = fft_session_supported,
+    execute_on_borrowed_engine = execute_fft_extension_reads_in_session,
+    borrowed_engine_supported = fft_borrowed_engine_supported,
 }
 
 /// Adapter from the scheduler/`apply_eager` borrowed-session shape to the
@@ -1750,7 +1750,7 @@ fn execute_fft_extension_reads_in_session(
     execute_fft_extension_reads_session(op, inputs, &mut ctx)
 }
 
-fn fft_session_supported<B: Engine + 'static>(_op: &FftOp) -> bool {
+fn fft_borrowed_engine_supported<B: Engine + 'static>(_op: &FftOp) -> bool {
     // The session executor routes CPU/CUDA/WebGPU through their FftBackend exec
     // sessions; keep scheduler-session admission consistent with the backends
     // that `execute_fft_extension_reads_on_session` actually handles.
