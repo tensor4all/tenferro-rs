@@ -251,7 +251,7 @@ pub fn select(probe: &dyn Probe, request: Request) -> Selection {
 /// "Available" means the same for both vendors: the vendor's solver and BLAS libraries load **and**
 /// a device is usable. For ROCm `tlinalg-gpu` reports both (the HIP runtime sees a device); for CUDA
 /// `tlinalg-gpu` reports only that cuSOLVER and cuBLAS load, so this probe adds
-/// `tenferro_gpu::cuda::gpu_available()`, the runtime's own device check. A GPU-less machine that has
+/// `tenferro_gpu::cuda::cuda_devices()`, the public device discovery. A GPU-less machine that has
 /// the CUDA toolkit libraries installed is therefore `Unavailable`, not `Available`.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct SystemProbe;
@@ -280,14 +280,18 @@ fn convert(found: tlinalg_gpu::vendor::Availability) -> Availability {
 fn probe_cuda() -> Availability {
     match convert(tlinalg_gpu::vendor::cuda::probe()) {
         Availability::Available { detail } => {
-            if tenferro_gpu::cuda::gpu_available() {
-                Availability::Available {
-                    detail: format!("{detail}; a CUDA device is usable"),
-                }
-            } else {
-                Availability::Unavailable {
-                    reason: format!("{detail}, but the CUDA runtime reports no usable device"),
-                }
+            // The public discovery entry point: a missing driver or no device is a returned
+            // condition, never a panic.
+            match tenferro_gpu::cuda::cuda_devices() {
+                Ok(devices) if !devices.is_empty() => Availability::Available {
+                    detail: format!("{detail}; {} CUDA device(s)", devices.len()),
+                },
+                Ok(_) => Availability::Unavailable {
+                    reason: format!("{detail}, but the CUDA runtime lists no device"),
+                },
+                Err(error) => Availability::Unavailable {
+                    reason: format!("{detail}, but CUDA device discovery failed: {error}"),
+                },
             }
         }
         other => other,

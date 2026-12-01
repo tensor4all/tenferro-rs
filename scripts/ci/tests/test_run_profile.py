@@ -74,6 +74,10 @@ class RunProfileTests(unittest.TestCase):
             (
                 "cargo clippy --workspace --all-targets -- -D warnings "
                 "-D clippy::missing_errors_doc -D clippy::missing_panics_doc",
+                "cargo clippy -p tenferro-linalg --features rocm --all-targets -- "
+                "-D warnings -D clippy::missing_errors_doc -D clippy::missing_panics_doc",
+                "cargo clippy -p tenferro-linalg --features cuda,rocm --all-targets -- "
+                "-D warnings -D clippy::missing_errors_doc -D clippy::missing_panics_doc",
                 "cargo clippy --manifest-path ext/tropical/Cargo.toml --all-targets "
                 "-- -D warnings -D clippy::missing_errors_doc "
                 "-D clippy::missing_panics_doc",

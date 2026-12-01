@@ -160,6 +160,7 @@ mod full_piv_lu;
 #[cfg(feature = "cuda")]
 mod gpu;
 #[cfg(any(feature = "cuda", feature = "rocm"))]
+#[cfg_attr(docsrs, doc(cfg(any(feature = "cuda", feature = "rocm"))))]
 pub mod gpu_provider;
 mod householder;
 mod lane;
