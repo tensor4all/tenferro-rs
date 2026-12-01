@@ -3,14 +3,17 @@
 from __future__ import annotations
 
 import argparse
+import contextlib
 import os
 import pathlib
 import re
 import shlex
+import shutil
 import subprocess
 import sys
 import tempfile
 import textwrap
+from collections.abc import Iterator
 from dataclasses import dataclass
 
 try:
@@ -309,12 +312,45 @@ def parse_ls_remote(output: str) -> dict[str, str]:
     return refs
 
 
+@contextlib.contextmanager
+def scratch_fetch_repo(prefix: str) -> Iterator[str]:
+    """Yield a bare scratch repo for a graph-only fetch, and never fail on teardown.
+
+    `git fetch` leaves a detached maintenance process behind: on git 2.56.1 the
+    scratch repo's `objects/info/commit-graphs/` appears tens of milliseconds
+    *after* the command returns (run 46735601601 failed with `OSError: [Errno 39]
+    Directory not empty: 'commit-graphs'` raised from
+    `TemporaryDirectory.__exit__`). A writer still running while the scratch tree
+    is removed is a teardown concern, not a finding about the pin: disable that
+    writer in the scratch repo, and leak a tree that cannot be removed instead of
+    turning it into a docs-build failure.
+    """
+
+    directory = tempfile.mkdtemp(prefix=prefix)
+    try:
+        _git("init", "--bare", "-q", directory)
+        for key, value in (
+            ("gc.auto", "0"),
+            ("maintenance.auto", "false"),
+            ("fetch.writeCommitGraph", "false"),
+            ("gc.writeCommitGraph", "false"),
+        ):
+            _git("config", key, value, cwd=directory)
+        yield directory
+    finally:
+        try:
+            shutil.rmtree(directory, ignore_errors=True)
+        except OSError:
+            # The verdict is already decided; a leftover scratch tree is not a finding.
+            pass
+
+
 def check_rev_reachable(url: str, rev: str) -> None:
     """Fail unless `rev` is reachable from a branch or tag of `url`.
 
     Cost: one `git ls-remote` (refs only, no objects). A rev equal to a branch or
     tag tip is accepted from that alone. Otherwise a blob-less fetch of
-    heads/tags (commit graph only) decides with `merge-base --is-ancestor`.
+    heads/tags (commit graph only) decides with `for-each-ref --contains`.
     """
 
     msg = f"rev {rev} is not reachable from any ref in {url}"
@@ -326,8 +362,7 @@ def check_rev_reachable(url: str, rev: str) -> None:
     refs = parse_ls_remote(listed.stdout)
     if rev in refs.values():
         return
-    with tempfile.TemporaryDirectory(prefix="tenferro-reach-") as tmp:
-        _git("init", "--bare", "-q", tmp)
+    with scratch_fetch_repo("tenferro-reach-") as tmp:
         fetched = _git(
             "fetch", "-q", "--no-tags", "--filter=blob:none", url,
             "+refs/heads/*:refs/remotes/o/heads/*", "+refs/tags/*:refs/remotes/o/tags/*",

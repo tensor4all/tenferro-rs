@@ -7,6 +7,7 @@ import pathlib
 import subprocess
 import sys
 import tempfile
+import types
 
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
@@ -102,7 +103,43 @@ def test_rev_reachability_rejects_orphaned_sha() -> None:
                 raise AssertionError(f"{bad} should be rejected")
 
 
+def test_scratch_fetch_repo_disables_background_git_writers() -> None:
+    with CHECKER.scratch_fetch_repo("tenferro-reach-") as tmp:
+        scratch = pathlib.Path(tmp)
+        assert _git(scratch, "rev-parse", "--is-bare-repository") == "true"
+        # A post-fetch maintenance/gc child writes objects/info/commit-graphs/ late
+        # enough to race the teardown (run 46735601601); none of it may run here.
+        for key, value in (
+            ("gc.auto", "0"),
+            ("maintenance.auto", "false"),
+            ("fetch.writeCommitGraph", "false"),
+            ("gc.writeCommitGraph", "false"),
+        ):
+            assert _git(scratch, "config", "--get", key) == value
+    assert not scratch.exists()
+
+
+def test_scratch_fetch_repo_teardown_cannot_fail_the_check() -> None:
+    leaked: list[pathlib.Path] = []
+
+    def refuse(*_args: object, **_kwargs: object) -> None:
+        raise OSError(39, "Directory not empty", "commit-graphs")
+
+    real_shutil = CHECKER.shutil
+    CHECKER.shutil = types.SimpleNamespace(rmtree=refuse)
+    try:
+        with CHECKER.scratch_fetch_repo("tenferro-reach-") as tmp:
+            leaked.append(pathlib.Path(tmp))
+            assert (pathlib.Path(tmp) / "HEAD").is_file()
+    finally:
+        CHECKER.shutil = real_shutil
+    for scratch in leaked:
+        real_shutil.rmtree(scratch, ignore_errors=True)
+
+
 if __name__ == "__main__":
     test_all_guides_reject_commit_checkout_hashes()
     test_non_commit_checkout_targets_remain_allowed()
     test_rev_reachability_rejects_orphaned_sha()
+    test_scratch_fetch_repo_disables_background_git_writers()
+    test_scratch_fetch_repo_teardown_cannot_fail_the_check()
