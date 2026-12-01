@@ -167,6 +167,9 @@ mod lane;
 pub mod prelude;
 mod rank_revealing_qr;
 mod results;
+/// Binary einsum contraction on ROCm through rocBLAS GEMM (#2489 M4).
+#[cfg(feature = "rocm")]
+pub mod rocm_contract;
 mod tensor_ext;
 mod traced;
 mod validation;

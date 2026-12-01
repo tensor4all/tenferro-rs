@@ -58,6 +58,11 @@ PROFILE_COMMANDS: dict[str, tuple[str, ...]] = {
         f"cargo test -p tenferro-linalg --features cuda,rocm {_CARGO_TEST_PROFILE} --lib gpu_provider",
         f"cargo test -p tenferro-linalg --features cuda,rocm {_CARGO_TEST_PROFILE} --test gpu_provider_system",
         f"cargo test -p tenferro-linalg --features cuda,rocm {_CARGO_TEST_PROFILE} --doc gpu_provider",
+        # #2489 M4: the ROCm GEMM contraction route. Spec validation and the permutation need no
+        # device; the device tests are #[ignore]d and run by hand on an AMD host.
+        f"cargo test -p tenferro-linalg --features rocm {_CARGO_TEST_PROFILE} --lib rocm_contract",
+        f"cargo test -p tenferro-linalg --features rocm {_CARGO_TEST_PROFILE} --test rocm_contract",
+        f"cargo test -p tenferro-linalg --features cuda,rocm {_CARGO_TEST_PROFILE} --lib rocm_contract",
         # Issue #1790 asks for proportionate CI for the external scalar work. The object-level
         # evidence behind #1785's compilation boundary is otherwise only ever produced by hand,
         # and the claim it makes is checked nowhere else: no ScalarSet type may appear in the

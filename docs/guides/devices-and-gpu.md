@@ -20,6 +20,10 @@ solver and BLAS libraries at run time through `tlinalg-gpu` and adds
 `cuda` and `rocm` features that were built, whether that vendor's libraries load
 and a device is usable, and why a vendor was or was not chosen. The two features
 are additive; a request for one vendor is never rerouted to the other.
+Since M4 the same feature also has `tenferro_linalg::rocm_contract::contract`, a tensor-free
+two-operand `einsum` through rocBLAS GEMM on host slices. It is the GEMM fallback, not hipTensor
+(hipTensor is installed with ROCm 7.2.1 but exits at load on gfx1150), and it is not reached from
+`tenferro-einsum`: that needs the ROCm engine of M1/M2.
 
 Probe before constructing an engine. `tenferro_gpu::cuda::gpu_available()`
 answers whether a CUDA device is usable without reaching the driver's entry

@@ -1,0 +1,156 @@
+//! `rocm_contract::contract` against the CPU einsum route, on a real AMD device.
+//!
+//! Every device test is `#[ignore]`d (run with `--ignored`) so a machine without ROCm reports
+//! "ignored", not a pass. Inputs are deterministic pseudo-random values; the oracle is
+//! `tenferro-einsum`'s CPU engine.
+#![cfg(feature = "rocm")]
+
+use num_complex::Complex64;
+use tenferro_cpu::CpuEngine;
+use tenferro_einsum::EinsumOps;
+use tenferro_linalg::rocm_contract::{contract, RocmScalar};
+use tenferro_tensor::Tensor;
+
+fn fill(n: usize, seed: u64) -> Vec<f64> {
+    let mut s = seed
+        .wrapping_mul(6364136223846793005)
+        .wrapping_add(1442695040888963407);
+    (0..n)
+        .map(|_| {
+            s = s
+                .wrapping_mul(6364136223846793005)
+                .wrapping_add(1442695040888963407);
+            ((s >> 33) as f64 / (1u64 << 31) as f64) - 0.5
+        })
+        .collect()
+}
+
+/// Max |gpu - cpu| over entries, and the CPU max |entry| for scale.
+fn compare_f64(
+    spec: &str,
+    ash: &[usize],
+    bsh: &[usize],
+) -> (f64, f64, tenferro_linalg::rocm_contract::RouteReport) {
+    let a = fill(ash.iter().product(), 1);
+    let b = fill(bsh.iter().product(), 2);
+    let gpu = contract(spec, (ash, &a), (bsh, &b)).expect("rocm contraction");
+    let ta = Tensor::from_vec_col_major(ash.to_vec(), a).unwrap();
+    let tb = Tensor::from_vec_col_major(bsh.to_vec(), b).unwrap();
+    let cpu = [&ta, &tb].einsum(spec, &mut CpuEngine::serial()).unwrap();
+    assert_eq!(cpu.shape(), gpu.shape.as_slice(), "{spec}");
+    let cpu = cpu.as_slice::<f64>().unwrap();
+    let err = cpu
+        .iter()
+        .zip(&gpu.data)
+        .map(|(x, y)| (x - y).abs())
+        .fold(0.0, f64::max);
+    let scale = cpu.iter().map(|x| x.abs()).fold(0.0, f64::max);
+    println!(
+        "{spec} {ash:?} {bsh:?}: route {:?}, max|gpu-cpu| = {err:e}, max|cpu| = {scale:e}",
+        gpu.report
+    );
+    (err, scale, gpu.report)
+}
+
+#[test]
+#[ignore = "needs ROCm and an AMD device; run with --ignored"]
+fn matmul_2x2_matches_cpu() {
+    let (err, _, report) = compare_f64("ij,jk->ik", &[2, 2], &[2, 2]);
+    assert_eq!(report.route, "rocblas-gemm");
+    assert!(err <= 1e-14, "{err:e}");
+}
+
+#[test]
+#[ignore = "needs ROCm and an AMD device; run with --ignored"]
+fn matmul_2x2_known_values() {
+    let c = contract(
+        "ij,jk->ik",
+        (&[2, 2], &[1.0_f64, 3.0, 2.0, 4.0]),
+        (&[2, 2], &[5.0_f64, 7.0, 6.0, 8.0]),
+    )
+    .unwrap();
+    assert_eq!(c.data, [19.0, 43.0, 22.0, 50.0]);
+}
+
+#[test]
+#[ignore = "needs ROCm and an AMD device; run with --ignored"]
+fn three_index_cases_match_cpu() {
+    // Tolerance: k * eps(f64) * scale, with k the contracted extent (see the assertion).
+    for (spec, ash, bsh) in [
+        ("ijk,kl->ijl", vec![3, 4, 5], vec![5, 6]), // one contracted, 2 free on A
+        ("ijk,jkl->il", vec![3, 4, 5], vec![4, 5, 6]), // two contracted labels
+        ("bij,bjk->bik", vec![4, 3, 5], vec![4, 5, 2]), // batch label
+        ("ijk,kjl->li", vec![3, 4, 5], vec![5, 4, 6]), // permuted contraction, transposed output
+        ("ab,cb->ac", vec![7, 9], vec![8, 9]),      // implicit transpose of B
+        ("i,j->ij", vec![3], vec![4]),              // outer product, k = 1
+    ] {
+        let (err, scale, report) = compare_f64(spec, &ash, &bsh);
+        let tol = 1e-13 * (report.k as f64).max(1.0) * scale.max(1.0);
+        assert!(err <= tol, "{spec}: {err:e} > {tol:e}");
+    }
+}
+
+#[test]
+#[ignore = "needs ROCm and an AMD device; run with --ignored"]
+fn f32_and_c64_match_cpu() {
+    let (ash, bsh) = ([5usize, 6], [6usize, 4]);
+    // f32
+    let a: Vec<f32> = fill(30, 3).iter().map(|&x| x as f32).collect();
+    let b: Vec<f32> = fill(24, 4).iter().map(|&x| x as f32).collect();
+    let gpu = contract("ij,jk->ik", (&ash, &a), (&bsh, &b)).unwrap();
+    let cpu = [
+        &Tensor::from_vec_col_major(ash.to_vec(), a).unwrap(),
+        &Tensor::from_vec_col_major(bsh.to_vec(), b).unwrap(),
+    ]
+    .einsum("ij,jk->ik", &mut CpuEngine::serial())
+    .unwrap();
+    let err = cpu
+        .as_slice::<f32>()
+        .unwrap()
+        .iter()
+        .zip(&gpu.data)
+        .map(|(x, y)| (x - y).abs())
+        .fold(0.0, f32::max);
+    println!("f32 max|gpu-cpu| = {err:e}");
+    assert!(err <= 1e-5, "{err:e}");
+    // c64
+    let re = fill(30, 5);
+    let im = fill(30, 6);
+    let a: Vec<Complex64> = re
+        .iter()
+        .zip(&im)
+        .map(|(&r, &i)| Complex64::new(r, i))
+        .collect();
+    let re = fill(24, 7);
+    let im = fill(24, 8);
+    let b: Vec<Complex64> = re
+        .iter()
+        .zip(&im)
+        .map(|(&r, &i)| Complex64::new(r, i))
+        .collect();
+    let gpu = contract("ij,jk->ik", (&ash, &a), (&bsh, &b)).unwrap();
+    let cpu = [
+        &Tensor::from_vec_col_major(ash.to_vec(), a).unwrap(),
+        &Tensor::from_vec_col_major(bsh.to_vec(), b).unwrap(),
+    ]
+    .einsum("ij,jk->ik", &mut CpuEngine::serial())
+    .unwrap();
+    let err = cpu
+        .as_slice::<Complex64>()
+        .unwrap()
+        .iter()
+        .zip(&gpu.data)
+        .map(|(x, y)| (x - y).norm())
+        .fold(0.0, f64::max);
+    println!("c64 max|gpu-cpu| = {err:e}");
+    assert!(err <= 1e-13, "{err:e}");
+}
+
+#[test]
+fn trait_is_implemented_for_the_four_gemm_dtypes() {
+    fn needs<T: RocmScalar>() {}
+    needs::<f32>();
+    needs::<f64>();
+    needs::<num_complex::Complex32>();
+    needs::<Complex64>();
+}

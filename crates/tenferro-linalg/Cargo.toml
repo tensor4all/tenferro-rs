@@ -42,6 +42,7 @@ cuda = [
 # so no linalg routine dispatches to ROCm yet.
 rocm = [
     "dep:tlinalg-gpu",
+    "dep:libloading",
     "tlinalg-gpu/rocm",
 ]
 
@@ -63,6 +64,7 @@ faer.workspace = true
 tlinalg.workspace = true
 tcontract-exec = { workspace = true, features = ["faer"] }
 tlinalg-gpu = { workspace = true, optional = true }
+libloading = { workspace = true, optional = true }
 num-complex.workspace = true
 strided-view.workspace = true
 num-traits.workspace = true
@@ -70,6 +72,8 @@ thiserror.workspace = true
 
 [dev-dependencies]
 criterion.workspace = true
+# The CPU einsum route is the oracle of tests/rocm_contract.rs.
+tenferro-einsum = { path = "../tenferro-einsum", default-features = false }
 serde = { workspace = true, features = ["derive"] }
 serde_json.workspace = true
 
@@ -114,6 +118,11 @@ required-features = ["cuda"]
 [[test]]
 name = "integration"
 path = "tests/integration.rs"
+
+[[test]]
+name = "rocm_contract"
+path = "tests/rocm_contract.rs"
+required-features = ["rocm"]
 
 [[test]]
 name = "prelude"
