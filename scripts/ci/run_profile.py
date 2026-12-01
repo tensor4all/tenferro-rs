@@ -34,6 +34,10 @@ PROFILE_COMMANDS: dict[str, tuple[str, ...]] = {
     ),
     "clippy": (
         f"cargo clippy --workspace --all-targets -- {_CLIPPY_FLAGS}",
+        # #2489 M3: the `rocm` feature of tenferro-linalg and its composition with `cuda` are built
+        # by no other lane (runtime-loaded, so neither ROCm nor the CUDA toolkit is needed).
+        f"cargo clippy -p tenferro-linalg --features rocm --all-targets -- {_CLIPPY_FLAGS}",
+        f"cargo clippy -p tenferro-linalg --features cuda,rocm --all-targets -- {_CLIPPY_FLAGS}",
         "cargo clippy --manifest-path ext/tropical/Cargo.toml --all-targets -- "
         f"{_CLIPPY_FLAGS}",
         "cargo clippy --manifest-path ext/sparse/Cargo.toml --all-targets -- "
@@ -46,6 +50,14 @@ PROFILE_COMMANDS: dict[str, tuple[str, ...]] = {
         # default workspace pass neither runs nor protects it.
         f"cargo nextest run -p tenferro-fft --features autodiff {_NEXTEST_PROFILE} --no-fail-fast",
         f"cargo test --doc --workspace {_CARGO_TEST_PROFILE}",
+        # #2489 M3: vendor selection on a GPU-less host, for each feature composition. `rocm` and
+        # `cuda,rocm` are built by no other test lane; the real-device tests are #[ignore]d.
+        f"cargo test -p tenferro-linalg --features rocm {_CARGO_TEST_PROFILE} --lib gpu_provider",
+        f"cargo test -p tenferro-linalg --features rocm {_CARGO_TEST_PROFILE} --test gpu_provider_system",
+        f"cargo test -p tenferro-linalg --features rocm {_CARGO_TEST_PROFILE} --doc gpu_provider",
+        f"cargo test -p tenferro-linalg --features cuda,rocm {_CARGO_TEST_PROFILE} --lib gpu_provider",
+        f"cargo test -p tenferro-linalg --features cuda,rocm {_CARGO_TEST_PROFILE} --test gpu_provider_system",
+        f"cargo test -p tenferro-linalg --features cuda,rocm {_CARGO_TEST_PROFILE} --doc gpu_provider",
         # Issue #1790 asks for proportionate CI for the external scalar work. The object-level
         # evidence behind #1785's compilation boundary is otherwise only ever produced by hand,
         # and the claim it makes is checked nowhere else: no ScalarSet type may appear in the

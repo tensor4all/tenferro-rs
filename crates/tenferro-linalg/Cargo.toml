@@ -17,7 +17,7 @@ documentation = "https://docs.rs/tenferro-linalg"
 
 [package.metadata.docs.rs]
 rustdoc-args = ["--cfg", "docsrs"]
-features = ["autodiff", "cuda"]
+features = ["autodiff", "cuda", "rocm"]
 
 [features]
 # Test support, off by default (see `tenferro-cpu`): placement-ledger assertions.
@@ -35,6 +35,14 @@ cuda = [
     "dep:tenferro-gpu",
     "dep:tlinalg-gpu",
     "tlinalg-gpu/cuda",
+]
+# The ROCm provider of `tlinalg-gpu` (runtime-loaded rocBLAS/rocSOLVER, no ROCm library linked) and
+# the run-time vendor selection in `gpu_provider`. Additive with `cuda`: neither feature enables,
+# disables or reroutes the other. It adds no ROCm tensor engine (that is `tenferro-gpu`'s, #2489 M1/M2),
+# so no linalg routine dispatches to ROCm yet.
+rocm = [
+    "dep:tlinalg-gpu",
+    "tlinalg-gpu/rocm",
 ]
 
 [dependencies]
@@ -132,3 +140,7 @@ required-features = ["autodiff"]
 name = "gpu_linalg_setup_hoisted"
 path = "tests/gpu_linalg_setup_hoisted.rs"
 required-features = ["cuda"]
+
+[[test]]
+name = "gpu_provider_system"
+path = "tests/gpu_provider_system.rs"

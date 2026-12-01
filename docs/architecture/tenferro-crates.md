@@ -67,7 +67,8 @@ Operation families outside the core (`tenferro-einsum`, `tenferro-fft`,
 `tenferro-linalg`, `ext/*`) take the `autodiff` and `cuda` capabilities from the
 public crates: `tenferro-ad` owns both names, so an extension declares
 `autodiff = ["tenferro-ad/autodiff"]` and reaches CUDA through
-`tenferro-gpu/cuda` and `tenferro-ad/cuda`. No extension forwards a feature of a
+`tenferro-gpu/cuda` and `tenferro-ad/cuda`. (`tenferro-linalg` alone also has an additive
+`rocm` feature that loads `tlinalg-gpu`'s ROCm provider at run time; it carries no engine.) No extension forwards a feature of a
 `tenferro-internal-*` crate; `scripts/check-crate-boundaries.py` checks that, and
 the same script owns the extension-crate boundary rules. `tenferro-runtime`
 declares no feature at all, because AD must not cross its boundary
