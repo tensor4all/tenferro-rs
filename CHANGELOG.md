@@ -46,6 +46,13 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
+- **`tenferro_linalg::rocm_contract::contract`** (#2489, M4, feature `rocm`): a two-operand
+  explicit-output `einsum` on an AMD GPU through rocBLAS GEMM (f32, f64, c32, c64), on column-major
+  host slices, selected at run time by `gpu_provider` (an unavailable ROCm stack is an error, never
+  a reroute). hipTensor is not used: on gfx1150 it terminates the process at load. The route gives
+  up contraction trees and fused transfers and keeps one `dot_general` path. It is tensor-free
+  because the ROCm tensor engine (M1/M2) does not exist yet; no `tenferro-einsum` entry dispatches
+  to it.
 - **`tenferro-linalg` feature `rocm` and `tenferro_linalg::gpu_provider`** (#2489, M3): the
   runtime-loaded ROCm provider of `tlinalg-gpu` (no ROCm library is linked at build time) and a
   run-time vendor query, `select(&dyn Probe, Request) -> Selection`, that says which of the built
