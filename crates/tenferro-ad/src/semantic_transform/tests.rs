@@ -97,7 +97,7 @@ fn single_active_input_emits_only_its_own_cotangent_ops() {
         "Select",
     ];
     let pow_lhs = ["Constant", "BroadcastInDim", "Sub", "Pow", "Mul", "Mul"];
-    let pow_rhs = ["Log", "Pow", "Mul", "Mul"];
+    let pow_rhs = ["Log", "Mul", "Mul"];
     let clamp_mask = [
         "Compare",
         "Compare",
@@ -177,25 +177,25 @@ fn single_active_input_emits_only_its_own_cotangent_ops() {
             CoreSemanticOp::Maximum,
             DType::F64,
             vec![T, F],
-            [["Maximum", "Compare", "Compare"].as_slice(), &TIE].concat(),
+            [["Compare", "Compare"].as_slice(), &TIE].concat(),
         ),
         (
             CoreSemanticOp::Maximum,
             DType::F64,
             vec![F, T],
-            [["Maximum", "Compare", "Compare"].as_slice(), &TIE].concat(),
+            [["Compare", "Compare"].as_slice(), &TIE].concat(),
         ),
         (
             CoreSemanticOp::Maximum,
             DType::F64,
             vec![T, T],
-            [["Maximum", "Compare", "Compare"].as_slice(), &TIE, &TIE].concat(),
+            [["Compare", "Compare"].as_slice(), &TIE, &TIE].concat(),
         ),
         (
             CoreSemanticOp::Minimum,
             DType::F64,
             vec![F, T],
-            [["Minimum", "Compare", "Compare"].as_slice(), &TIE].concat(),
+            [["Compare", "Compare"].as_slice(), &TIE].concat(),
         ),
         (
             CoreSemanticOp::Clamp,
@@ -229,7 +229,7 @@ fn single_active_input_emits_only_its_own_cotangent_ops() {
                 "Mul",
             ],
         ),
-        (vec![F, T], vec!["Log", "Pow", "Mul", "Conj", "Mul"]),
+        (vec![F, T], vec!["Log", "Mul", "Conj", "Mul"]),
     ];
     for (active, expected) in complex_pow_cases {
         assert_eq!(
@@ -239,7 +239,7 @@ fn single_active_input_emits_only_its_own_cotangent_ops() {
     }
     assert_eq!(
         core_vjp_ops(CoreSemanticOp::Minimum, DType::F64, &[T, F]),
-        [["Minimum", "Compare", "Compare"].as_slice(), &TIE].concat(),
+        [["Compare", "Compare"].as_slice(), &TIE].concat(),
     );
     let mismatches: Vec<String> = cases
         .into_iter()

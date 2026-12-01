@@ -695,19 +695,31 @@ pub(crate) fn vjp_core<E: AdEmitter>(
             ]
         }
         CoreSemanticOp::Mul => {
-            let lhs = if active_inputs[0] {
-                let rhs_coefficient = conjugate_if_complex(builder, primal_inputs[1])?;
-                let lhs = multiply_ad_value(builder, cotangent, rhs_coefficient)?;
-                normalize_ad_value(builder, lhs, true, primal_inputs[0])?
+            // Coefficients first, then products, as before gating: each is
+            // emitted only for an active side.
+            let rhs_coefficient = if active_inputs[0] {
+                Some(conjugate_if_complex(builder, primal_inputs[1])?)
             } else {
-                AdValue::Absent
+                None
             };
-            let rhs = if active_inputs[1] {
-                let lhs_coefficient = conjugate_if_complex(builder, primal_inputs[0])?;
-                let rhs = multiply_ad_value(builder, cotangent, lhs_coefficient)?;
-                normalize_ad_value(builder, rhs, true, primal_inputs[1])?
+            let lhs_coefficient = if active_inputs[1] {
+                Some(conjugate_if_complex(builder, primal_inputs[0])?)
             } else {
-                AdValue::Absent
+                None
+            };
+            let lhs = match rhs_coefficient {
+                Some(coefficient) => {
+                    let lhs = multiply_ad_value(builder, cotangent, coefficient)?;
+                    normalize_ad_value(builder, lhs, true, primal_inputs[0])?
+                }
+                None => AdValue::Absent,
+            };
+            let rhs = match lhs_coefficient {
+                Some(coefficient) => {
+                    let rhs = multiply_ad_value(builder, cotangent, coefficient)?;
+                    normalize_ad_value(builder, rhs, true, primal_inputs[1])?
+                }
+                None => AdValue::Absent,
             };
             vec![lhs, rhs]
         }
