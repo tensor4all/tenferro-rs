@@ -1980,18 +1980,3 @@ name = "zmij"
 version = "1.0.23"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "29666d0abbfad1e3dc4dcf6144730dd3a3ab225bbbdac83319345b1b44ccfc1b"
-
-[[patch.unused]]
-name = "cpueinsum"
-version = "0.13.0"
-source = "git+https://github.com/tensor4all/cpueinsum-rs.git?rev=9f11997#9f11997c0c651820fecdd99f061f9a588b707c2e"
-
-[[patch.unused]]
-name = "tcontract"
-version = "0.13.0"
-source = "git+https://github.com/tensor4all/tcontract-rs.git?rev=ca44b476aaa7f017f59afb2807fa1fe0d4939a27#ca44b476aaa7f017f59afb2807fa1fe0d4939a27"
-
-[[patch.unused]]
-name = "tcontract-exec"
-version = "0.13.0"
-source = "git+https://github.com/tensor4all/tcontract-rs.git?rev=ca44b476aaa7f017f59afb2807fa1fe0d4939a27#ca44b476aaa7f017f59afb2807fa1fe0d4939a27"
