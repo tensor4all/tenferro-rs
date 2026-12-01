@@ -28,7 +28,7 @@ The campaign floor (0.551 / 0.966 / 0.993) is against the pre-campaign base, so 
 ratio of ~1.0 against main here.
 
 **The note's criterion ("no case slower beyond noise") is NOT met for MLP at one thread:** it is 0.6% above main
-against a ~0.1% run spread. SVD512 at 8 threads is also +0.5% (x1.005, 2 reps, spread not measured). The
+against a ~0.1% run spread. SVD512 at 8 threads is +0.5% (x1.005, 2 reps), which is within its rep-to-rep spread (0.37% main, 0.47% step A). The
 `fwd+bwd` rows in the CSVs, not tabulated above, move the same way: mean µs main -> step A, MLP t1 419.0 -> 422.1
 (x1.007), t8 217.2 -> 215.7; SVD64 t1 602.9 -> 600.0, t8 645.3 -> 640.3; SVD512 t1 94102 -> 94264 (x1.002), t8 24864 -> 24999
 (x1.005). The others are within noise or faster. The sign flips at 8 threads (x0.988) and the node
@@ -36,6 +36,8 @@ loop itself is 4% faster, so the likely reading is layout/cache noise, but that 
 
 ## Caveats
 
+- The µs rows are sequential (all main, then all step A), not interleaved, so host drift between the two is not excluded. The raw headers record `rev=aa23bfc0`; the later commits on this PR change only docs, tests and a doc comment, so the measured library code is the head's.
+- The D3 t8 cells record `taskset=0-7` only: no L3 topology or observer placement was recorded.
 - `ImmediateEventDomainDriver` was a public `Copy` unit struct and now carries the token, so it is no longer `Copy` and
   `ImmediateEventDomainDriver` is not a value expression any more (`::new()` and `Default` still work). This is the one
   public change, and it follows the note's "driver holds a `OnceLock`".
