@@ -2425,7 +2425,8 @@ dependencies = [
 [[package]]
 name = "tlinalg-gpu"
 version = "0.1.0"
-source = "git+https://github.com/tensor4all/tlinalg-rs?rev=e02d29529940c1e69abf7804dbf6496dd8f78849#e02d29529940c1e69abf7804dbf6496dd8f78849"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "bd16e94d90329e092cc49073d1ebb595b7ab88c7d5ecb87f936c3bfd84297abf"
 dependencies = [
  "libloading 0.8.9",
  "num-complex",

@@ -130,10 +130,8 @@ t4a-cuda-runtime = { git = "https://github.com/tensor4all/t4a-gpu-backend", rev 
 # tensor4all/t4a-cuda-kernels#37 until 0.4.0 was published.
 t4a-cuda-kernels = "=0.4.0"
 # The runtime-loaded cuSOLVER/cuBLAS bindings that tenferro-linalg's CUDA path calls
-# (tlinalg-rs#102). Git-pinned until 0.1.0 is published from this revision;
-# scripts/check-git-pin-content.py then checks the two agree. Tracked in
-# tenferro-rs#2835.
-tlinalg-gpu = { git = "https://github.com/tensor4all/tlinalg-rs", rev = "e02d29529940c1e69abf7804dbf6496dd8f78849", version = "=0.1.0", default-features = false }
+# (tlinalg-rs#102), released as tlinalg-gpu 0.1.0 (tracked in tenferro-rs#2835).
+tlinalg-gpu = { version = "=0.1.0", default-features = false }
 t4a-metal-runtime = { version = "=0.1.2" }
 sha2 = "0.10"
 omeco = "0.2.4"
