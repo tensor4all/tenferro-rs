@@ -1,0 +1,32 @@
+== tf-2830-main2 pass 1
+allocs/node = 20.68, bytes/node = 8795, grad = [0.05274850989718443, 0.012650142358062133, 0.004523485147900727]
+round 0: 1 thread: 7.861 us/node
+round 0: 8 threads shared: 11.446 us/node
+round 1: 1 thread: 7.938 us/node
+round 1: 8 threads shared: 11.597 us/node
+round 2: 1 thread: 7.896 us/node
+round 2: 8 threads shared: 11.468 us/node
+== tenferro-rs-2830 pass 1
+allocs/node = 17.68, bytes/node = 8683, grad = [0.05274850989718443, 0.012650142358062133, 0.004523485147900727]
+round 0: 1 thread: 7.151 us/node
+round 0: 8 threads shared: 10.756 us/node
+round 1: 1 thread: 7.134 us/node
+round 1: 8 threads shared: 10.578 us/node
+round 2: 1 thread: 7.155 us/node
+round 2: 8 threads shared: 10.559 us/node
+== tf-2830-main2 pass 2
+allocs/node = 20.68, bytes/node = 8795, grad = [0.05274850989718443, 0.012650142358062133, 0.004523485147900727]
+round 0: 1 thread: 7.961 us/node
+round 0: 8 threads shared: 11.126 us/node
+round 1: 1 thread: 7.956 us/node
+round 1: 8 threads shared: 11.571 us/node
+round 2: 1 thread: 7.948 us/node
+round 2: 8 threads shared: 11.555 us/node
+== tenferro-rs-2830 pass 2
+allocs/node = 17.68, bytes/node = 8683, grad = [0.05274850989718443, 0.012650142358062133, 0.004523485147900727]
+round 0: 1 thread: 7.149 us/node
+round 0: 8 threads shared: 10.399 us/node
+round 1: 1 thread: 7.174 us/node
+round 1: 8 threads shared: 10.579 us/node
+round 2: 1 thread: 7.194 us/node
+round 2: 8 threads shared: 10.615 us/node
