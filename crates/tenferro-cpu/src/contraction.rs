@@ -446,10 +446,12 @@ struct CachedBinary {
 
 /// Default byte bound on the lower plans a contraction cache retains: 1 GiB.
 ///
-/// The plan bytes are `tcontract` scatter tables, one `i64` per index of each
-/// role group. A plan is a few KiB for an ordinary GEMM and hundreds of MiB when an
-/// operand has a large free group (384 MiB for a two-qubit gate on a 26-qubit
-/// state), so 1 GiB keeps every ordinary workload whole and holds two of those.
+/// The plan bytes are each plan's own `retained_bytes`: the header, its
+/// metadata heaps and its scatter maps, which are O(rank) since
+/// tcontract-rs#222. A plan is a few KiB even for a two-qubit gate on a
+/// 26-qubit complex64 state (the eight-plan reproducer of tenferro-rs#2742
+/// reports 683,680 B including the slot table), so the 1 GiB default is a
+/// safety cap that ordinary workloads do not reach.
 pub(crate) const DEFAULT_BINARY_CACHE_LIMIT_BYTES: usize = 1 << 30;
 
 pub(crate) struct BinaryCache {
