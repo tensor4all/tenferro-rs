@@ -467,7 +467,7 @@ operation families are not modeled by the backend capability descriptor.
 | `cholesky`, `triangular_solve`, `lu`, `svd`, `qr`, `eigh`, `solve` | `F32`, `F64`, `C32`, `C64` | cuSOLVER/cuBLAS-backed; integer and `Bool` dtypes are not implemented |
 | `full_piv_lu`, `full_piv_lu_solve`, `full_piv_lu_truncated` | No CUDA implementation | Returns an error |
 | General `eig` | No CUDA implementation | cuSOLVER does not provide LAPACK `dgeev`-style general eigendecomposition; download to CPU explicitly |
-| AMD/ROCm | No supported execution backend | Not implemented; a HIP backend would bring its own feature |
+| AMD/ROCm | No supported execution backend | No tensor operation runs on an AMD device; `tenferro-linalg`'s `rocm` feature only loads rocBLAS/rocSOLVER and reports availability through `gpu_provider` |
 
 If cuTENSOR, cuSOLVER, or cuBLAS are installed outside normal dynamic-linker
 paths, set `TENFERRO_CUTENSOR_PATH`, `TENFERRO_CUSOLVER_PATH`, or

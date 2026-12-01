@@ -103,9 +103,10 @@ impl Availability {
         matches!(self, Availability::Available { .. })
     }
 
+    /// Why the vendor was not usable; only called on a finding that is not available.
     fn describe(&self) -> String {
         match self {
-            Availability::Available { detail } => format!("available ({detail})"),
+            Availability::Available { .. } => "available".to_owned(),
             Availability::Unavailable { reason } => format!("unavailable ({reason})"),
             Availability::NotBuilt => "feature not built".to_owned(),
         }
