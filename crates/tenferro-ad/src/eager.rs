@@ -333,7 +333,7 @@ pub(crate) fn execute_prepared_extension_on(
     inputs: &[TensorRead<'_>],
 ) -> Result<Vec<Tensor>> {
     with_lent_extension_caches(engine, |engine, caches| {
-        executor.execute_in_session(engine, caches, inputs)
+        executor.execute_on_borrowed_engine(engine, caches, inputs)
     })
 }
 

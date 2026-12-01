@@ -31,8 +31,8 @@ struct RuntimeArgs {
     family_id: Path,
     op_type: Path,
     execute_reads: Option<Path>,
-    execute_in_session: Option<Path>,
-    session_supported: Option<Path>,
+    execute_on_borrowed_engine: Option<Path>,
+    borrowed_engine_supported: Option<Path>,
     backend_bound: Path,
 }
 
@@ -69,8 +69,8 @@ impl Parse for RuntimeArgs {
         let mut family_id = None;
         let mut op_type = None;
         let mut execute_reads = None;
-        let mut execute_in_session = None;
-        let mut session_supported = None;
+        let mut execute_on_borrowed_engine = None;
+        let mut borrowed_engine_supported = None;
         let mut backend_bound = None;
 
         while !input.is_empty() {
@@ -81,8 +81,8 @@ impl Parse for RuntimeArgs {
                 "family_id" => family_id = Some(input.parse()?),
                 "op_type" => op_type = Some(input.parse()?),
                 "execute_reads" => execute_reads = Some(input.parse()?),
-                "execute_in_session" => execute_in_session = Some(input.parse()?),
-                "session_supported" => session_supported = Some(input.parse()?),
+                "execute_on_borrowed_engine" => execute_on_borrowed_engine = Some(input.parse()?),
+                "borrowed_engine_supported" => borrowed_engine_supported = Some(input.parse()?),
                 "backend_bound" => backend_bound = Some(input.parse()?),
                 other => {
                     return Err(syn::Error::new(
@@ -102,8 +102,8 @@ impl Parse for RuntimeArgs {
             family_id: required(family_id, "family_id")?,
             op_type: required(op_type, "op_type")?,
             execute_reads,
-            execute_in_session,
-            session_supported,
+            execute_on_borrowed_engine,
+            borrowed_engine_supported,
             backend_bound: backend_bound
                 .unwrap_or_else(|| syn::parse_quote!(tenferro_tensor::Engine)),
         })
@@ -136,9 +136,9 @@ pub fn derive_extension_family_id(input: TokenStream) -> TokenStream {
 ///   The generated owner entry opens the backend session and the context
 ///   borrows it (`B` is `dyn Engine`), so the callback never runs on
 ///   the owner. Prefer the session route below for new extensions.
-/// * the session route (`execute_in_session` + `session_supported`) is the
-///   preferred one: `session_supported` has signature
-///   `fn<B: BackendBound + 'static>(&OpType) -> bool` and `execute_in_session`
+/// * the session route (`execute_on_borrowed_engine` + `borrowed_engine_supported`) is the
+///   preferred one: `borrowed_engine_supported` has signature
+///   `fn<B: BackendBound + 'static>(&OpType) -> bool` and `execute_on_borrowed_engine`
 ///   has signature
 ///   `fn(&OpType, &mut dyn Engine, &mut ExtensionCacheStore, &[TensorRead<'_>])`.
 ///   With it, the generated owner entry forms the session itself and hands the
@@ -271,15 +271,15 @@ fn expand_extension_runtime(args: RuntimeArgs) -> syn::Result<proc_macro2::Token
         family_id,
         op_type,
         execute_reads,
-        execute_in_session,
-        session_supported,
+        execute_on_borrowed_engine,
+        borrowed_engine_supported,
         backend_bound,
     } = args;
     let module = format_ident!("{}Module", runtime);
     let planning_config = format_ident!("{}PlanningConfig", runtime);
     let prepared_operation = format_ident!("{}PreparedOperation", runtime);
-    let owner_execute = match (&execute_reads, &execute_in_session) {
-        (None, Some(execute_in_session)) => quote! {
+    let owner_execute = match (&execute_reads, &execute_on_borrowed_engine) {
+        (None, Some(execute_on_borrowed_engine)) => quote! {
             fn execute(
                 &self,
                 context: &mut tenferro_runtime::ErasedExecutionContext<'_>,
@@ -295,7 +295,7 @@ fn expand_extension_runtime(args: RuntimeArgs) -> syn::Result<proc_macro2::Token
                         source,
                     ))?;
                 let engine: &mut dyn tenferro_tensor::Engine = engine;
-                Ok(#execute_in_session(&self.op, engine, extension_caches, inputs)?)
+                Ok(#execute_on_borrowed_engine(&self.op, engine, extension_caches, inputs)?)
             }
         },
         (Some(execute_reads), None) => quote! {
@@ -323,38 +323,36 @@ fn expand_extension_runtime(args: RuntimeArgs) -> syn::Result<proc_macro2::Token
         (Some(execute_reads), Some(_)) => {
             return Err(syn::Error::new_spanned(
                 execute_reads,
-                "supply either execute_reads or execute_in_session, not both",
+                "supply either execute_reads or execute_on_borrowed_engine, not both",
             ))
         }
         (None, None) => {
             return Err(syn::Error::new_spanned(
                 &op_type,
-                "either execute_reads or execute_in_session must be supplied",
+                "either execute_reads or execute_on_borrowed_engine must be supplied",
             ))
         }
     };
-    let session_methods = match (execute_in_session, session_supported) {
-        (Some(execute_in_session), Some(session_supported)) => quote! {
-            fn supports_session(&self) -> bool {
-                #session_supported::<B>(&self.op)
+    let session_methods = match (execute_on_borrowed_engine, borrowed_engine_supported) {
+        (Some(execute_on_borrowed_engine), Some(borrowed_engine_supported)) => quote! {
+            fn supports_borrowed_engine(&self) -> bool {
+                #borrowed_engine_supported::<B>(&self.op)
             }
 
-            fn execute_in_session(
+            fn execute_on_borrowed_engine(
                 &self,
                 session: &mut dyn tenferro_tensor::Engine,
                 extension_caches: &mut tenferro_runtime::ExtensionCacheStore,
                 inputs: &[tenferro_tensor::TensorRead<'_>],
             ) -> tenferro_runtime::Result<Vec<tenferro_tensor::Tensor>> {
-                Ok(#execute_in_session(&self.op, session, extension_caches, inputs)?)
+                Ok(#execute_on_borrowed_engine(&self.op, session, extension_caches, inputs)?)
             }
         },
         (None, None) => quote! {},
-        (Some(path), None) | (None, Some(path)) => {
-            return Err(syn::Error::new_spanned(
-                path,
-                "execute_in_session and session_supported must be supplied together",
-            ))
-        }
+        (Some(path), None) | (None, Some(path)) => return Err(syn::Error::new_spanned(
+            path,
+            "execute_on_borrowed_engine and borrowed_engine_supported must be supplied together",
+        )),
     };
     Ok(quote! {
         pub(crate) struct #runtime<B: #backend_bound + 'static> {

@@ -16,7 +16,9 @@ fn session_support_admits_cuda_full_svd_and_still_rejects_the_missing_kernels() 
     // `econ = 0`, or gesvd with `jobu = jobvt = 'A'`), so admission must not
     // keep routing it to the compiled fallback.
     assert!(
-        super::linalg_session_supported::<CudaEngine>(&LinalgExtensionOp::new(LinalgOp::SvdFull)),
+        super::linalg_borrowed_engine_supported::<CudaEngine>(&LinalgExtensionOp::new(
+            LinalgOp::SvdFull
+        )),
         "CUDA must admit SvdFull now that it has a kernel"
     );
     // The ops cuSOLVER genuinely lacks must stay rejected: admission may not
@@ -28,7 +30,7 @@ fn session_support_admits_cuda_full_svd_and_still_rejects_the_missing_kernels() 
         },
     ] {
         assert!(
-            !super::linalg_session_supported::<CudaEngine>(&LinalgExtensionOp::new(op)),
+            !super::linalg_borrowed_engine_supported::<CudaEngine>(&LinalgExtensionOp::new(op)),
             "CUDA must keep rejecting {op:?}"
         );
     }

@@ -405,7 +405,7 @@ struct ExtensionCounters {
     foreign_output_domain: Mutex<Option<AllocationDomainId>>,
     /// When set, the prepared operation advertises the caller-borrowed session
     /// route, so `run_prepared_in` exercises the session-capable extension path.
-    session_capable: bool,
+    borrowed_engine_capable: bool,
 }
 
 #[derive(Debug)]
@@ -893,7 +893,7 @@ struct CountingExtensionEngine {
     family_id: &'static str,
     engine_id: EngineId,
     counters: Arc<ExtensionCounters>,
-    session_capable: bool,
+    borrowed_engine_capable: bool,
 }
 
 impl ExtensionEngine for CountingExtensionEngine {
@@ -920,7 +920,7 @@ impl ExtensionEngine for CountingExtensionEngine {
             binding: request.binding().clone(),
             specialization: request.specialization().clone(),
             counters: Arc::clone(&self.counters),
-            session_capable: self.session_capable,
+            borrowed_engine_capable: self.borrowed_engine_capable,
         });
         Ok(PrepareCapability::Prepared(
             PreparedOperationPlan::executable(prepared.clone(), prepared),
@@ -933,7 +933,7 @@ struct CountingPreparedOperation {
     binding: PreparedOperationBinding,
     specialization: SpecializationProjection,
     counters: Arc<ExtensionCounters>,
-    session_capable: bool,
+    borrowed_engine_capable: bool,
 }
 
 impl PreparedOperation for CountingPreparedOperation {
@@ -1086,11 +1086,11 @@ impl PreparedOperationExecutor for CountingPreparedOperation {
         )?])
     }
 
-    fn supports_session(&self) -> bool {
-        self.session_capable
+    fn supports_borrowed_engine(&self) -> bool {
+        self.borrowed_engine_capable
     }
 
-    fn execute_in_session(
+    fn execute_on_borrowed_engine(
         &self,
         session: &mut dyn tenferro_tensor::Engine,
         _extension_caches: &mut ExtensionCacheStore,
@@ -1122,7 +1122,7 @@ impl ExtensionModule for CountingExtensionModule {
             family_id: self.family_id,
             engine_id: self.engine_id.clone(),
             counters: Arc::clone(&self.counters),
-            session_capable: self.counters.session_capable,
+            borrowed_engine_capable: self.counters.borrowed_engine_capable,
         }))?;
         registrar.register_planning_config(
             self.engine_id.clone(),

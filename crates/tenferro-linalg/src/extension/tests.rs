@@ -100,7 +100,8 @@ fn session_support_admits_every_cpu_linear_algebra_op() {
         LinalgOp::HouseholderQrSplitTangent { right: true },
     ];
     for op in ops {
-        let admitted = super::linalg_session_supported::<CpuEngine>(&LinalgExtensionOp::new(op));
+        let admitted =
+            super::linalg_borrowed_engine_supported::<CpuEngine>(&LinalgExtensionOp::new(op));
         assert!(
             admitted,
             "the CPU linalg session executor runs every op; admission must not narrow: {op:?}"
@@ -111,7 +112,7 @@ fn session_support_admits_every_cpu_linear_algebra_op() {
     // type-only seam admits it like every other CPU linalg kernel.
     let svd_full = LinalgExtensionOp::new(LinalgOp::SvdFull);
     assert!(
-        super::linalg_session_supported::<CpuEngine>(&svd_full),
+        super::linalg_borrowed_engine_supported::<CpuEngine>(&svd_full),
         "SvdFull must be admitted on CPU: faer executes it in-session"
     );
 }
