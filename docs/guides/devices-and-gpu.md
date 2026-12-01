@@ -12,8 +12,14 @@ CUDA support targets NVIDIA CUDA. Metal execution is a first slice behind the
 `tensor4all-meta`): it serves f32 and Complex32 elementwise work and refuses
 everything else with a typed error naming the slice that serves it. WebGPU is
 not provided: `tenferro-gpu` has no `webgpu` feature or WebGPU upload API.
-AMD/ROCm is not a supported execution path either: there is no `rocm` feature
-and no HIP runtime.
+AMD/ROCm is not a supported execution path either: `tenferro-gpu` has no `rocm`
+feature and no HIP runtime, so no tensor operation executes on an AMD device.
+`tenferro-linalg` has a `rocm` feature (issue #2489, M3) that loads the ROCm
+solver and BLAS libraries at run time through `tlinalg-gpu` and adds
+`tenferro_linalg::gpu_provider`, a run-time vendor query: it reports, for the
+`cuda` and `rocm` features that were built, whether that vendor's libraries load
+and a device is usable, and why a vendor was or was not chosen. The two features
+are additive; a request for one vendor is never rerouted to the other.
 
 Probe before constructing an engine. `tenferro_gpu::cuda::gpu_available()`
 answers whether a CUDA device is usable without reaching the driver's entry
@@ -39,7 +45,7 @@ see [CUDA engines and pinned transfers](engines-and-transfers.md).
 | CUDA | Supported | `cuda` | Native NVIDIA CUDA through the `t4a-cuda-kernels` catalogue plus CUDA libraries |
 | Metal | First slice (f32, Complex32; elementwise) | `metal` | `tenferro_gpu::metal`, one shared CPU/Metal allocation domain per context |
 | WebGPU | Not provided | None | No backend or transfer quickstart |
-| ROCm | Not supported for execution | None | No feature and no runtime quickstart |
+| ROCm | Not supported for execution (capability query only) | `rocm` on `tenferro-linalg` | Run-time-loaded rocBLAS/rocSOLVER through `tlinalg-gpu`; `gpu_provider` reports availability; no engine, no tensor op dispatches to it |
 
 ## Metal
 

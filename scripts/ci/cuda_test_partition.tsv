@@ -1617,6 +1617,13 @@ host	tenferro-linalg	gpu::linalg::tests::require_batched_is_satisfied_by_the_jac
 host	tenferro-linalg	gpu::linalg::tests::require_batched_refuses_the_per_matrix_loop_and_names_the_capability
 host	tenferro-linalg	gpu::linalg::tests::explicit_driver_overrides_dimension_policy
 gpu	tenferro-linalg	gpu::linalg::tests::xgesvdp::test_cuda_svd_xgesvdp_full_and_economy
+host	tenferro-linalg	gpu_provider::tests::any_falls_through_to_rocm_and_says_why_cuda_was_skipped
+host	tenferro-linalg	gpu_provider::tests::any_with_both_available_states_the_fixed_order
+host	tenferro-linalg	gpu_provider::tests::any_with_nothing_available_names_every_reason
+host	tenferro-linalg	gpu_provider::tests::named_vendor_available_is_chosen_without_asking_the_other
+host	tenferro-linalg	gpu_provider::tests::named_vendor_is_never_rerouted
+host	tenferro-linalg	gpu_provider::tests::not_built_is_distinct_from_unavailable
+host	tenferro-linalg	gpu_provider::tests::system_probe_reports_rocm_not_built_when_the_feature_is_off
 host	tenferro-linalg	traced::tests::p_norm_rejects_zero_and_non_finite_orders
 host	tenferro-linalg	api::tests::registry::api_docs_are_current
 host	tenferro-linalg	api::tests::registry::declared_omissions_are_unsupported
@@ -1630,6 +1637,7 @@ host	tenferro-linalg	api::tests::registry::undeclared_into_modes_are_unsupported
 host	tenferro-linalg::cpu_linalg_allocation	borrowed_entries_keep_their_steady_state_allocation_counts
 host	tenferro-linalg::cpu_linalg_allocation	cpu_linalg_routes_take_their_scratch_from_the_session_buffer_pool
 host	tenferro-linalg::cpu_linalg_allocation	remaining_linalg_families_keep_their_steady_state_allocation_counts
+host	tenferro-linalg::gpu_provider_system	system_selection_is_consistent_with_what_each_vendor_reports
 host	tenferro-linalg::integration	backend_errors::a_host_payload_cannot_be_relabelled_as_device_memory
 host	tenferro-linalg::integration	backend_errors::cholesky_rejects_rank_less_than_two_even_when_zero_dim
 host	tenferro-linalg::integration	backend_errors::cpu_and_linalg_give_one_verdict_for_the_same_tensor

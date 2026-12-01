@@ -49,8 +49,6 @@
 
 use std::fmt;
 
-use tenferro_tensor::GpuBackendKind;
-
 /// A GPU vendor stack that `tlinalg-gpu` can load.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Vendor {
@@ -70,25 +68,6 @@ impl Vendor {
         match self {
             Vendor::Cuda => "cuda",
             Vendor::Rocm => "rocm",
-        }
-    }
-
-    /// The device-model backend this vendor's devices carry.
-    #[must_use]
-    pub fn backend_kind(self) -> GpuBackendKind {
-        match self {
-            Vendor::Cuda => GpuBackendKind::Cuda,
-            Vendor::Rocm => GpuBackendKind::Rocm,
-        }
-    }
-
-    /// The vendor a device backend belongs to, when `tlinalg-gpu` has a provider for it.
-    #[must_use]
-    pub fn from_backend_kind(kind: &GpuBackendKind) -> Option<Self> {
-        match kind {
-            GpuBackendKind::Cuda => Some(Vendor::Cuda),
-            GpuBackendKind::Rocm => Some(Vendor::Rocm),
-            _ => None,
         }
     }
 }
@@ -269,9 +248,11 @@ pub fn select(probe: &dyn Probe, request: Request) -> Selection {
 /// The probe that asks this machine. It loads only the libraries of the vendors whose feature is
 /// built, and reports the rest as [`Availability::NotBuilt`].
 ///
-/// "Available" means what `tlinalg-gpu` can establish without a tensor: for ROCm the HIP runtime,
-/// rocBLAS and rocSOLVER load and HIP reports a device; for CUDA cuSOLVER and cuBLAS load (CUDA
-/// device enumeration belongs to `tenferro-gpu`'s runtime, not to this probe).
+/// "Available" means the same for both vendors: the vendor's solver and BLAS libraries load **and**
+/// a device is usable. For ROCm `tlinalg-gpu` reports both (the HIP runtime sees a device); for CUDA
+/// `tlinalg-gpu` reports only that cuSOLVER and cuBLAS load, so this probe adds
+/// `tenferro_gpu::cuda::gpu_available()`, the runtime's own device check. A GPU-less machine that has
+/// the CUDA toolkit libraries installed is therefore `Unavailable`, not `Available`.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct SystemProbe;
 
@@ -297,7 +278,20 @@ fn convert(found: tlinalg_gpu::vendor::Availability) -> Availability {
 
 #[cfg(feature = "cuda")]
 fn probe_cuda() -> Availability {
-    convert(tlinalg_gpu::vendor::cuda::probe())
+    match convert(tlinalg_gpu::vendor::cuda::probe()) {
+        Availability::Available { detail } => {
+            if tenferro_gpu::cuda::gpu_available() {
+                Availability::Available {
+                    detail: format!("{detail}; a CUDA device is usable"),
+                }
+            } else {
+                Availability::Unavailable {
+                    reason: format!("{detail}, but the CUDA runtime reports no usable device"),
+                }
+            }
+        }
+        other => other,
+    }
 }
 #[cfg(not(feature = "cuda"))]
 fn probe_cuda() -> Availability {
@@ -414,17 +408,6 @@ mod tests {
         assert_eq!(s.chosen, None);
         assert!(s.reason.contains("cuda: feature not built"), "{s}");
         assert!(s.reason.contains("rocm: unavailable (0 devices)"), "{s}");
-    }
-
-    #[test]
-    fn vendor_maps_to_and_from_the_device_model() {
-        for vendor in Vendor::ALL {
-            assert_eq!(
-                Vendor::from_backend_kind(&vendor.backend_kind()),
-                Some(vendor)
-            );
-        }
-        assert_eq!(Vendor::from_backend_kind(&GpuBackendKind::Metal), None);
     }
 
     #[cfg(not(feature = "rocm"))]

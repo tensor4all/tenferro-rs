@@ -18,7 +18,11 @@ fn system_selection_is_consistent_with_what_each_vendor_reports() {
         let found = SystemProbe.probe(vendor);
         // Not built is a build fact, answered without consulting the machine; built is a run-time
         // fact and is never `NotBuilt`.
-        assert_eq!(found == Availability::NotBuilt, !built, "{vendor}: {found:?}");
+        assert_eq!(
+            found == Availability::NotBuilt,
+            !built,
+            "{vendor}: {found:?}"
+        );
 
         let named = select(&SystemProbe, Request::Vendor(vendor));
         assert_eq!(named.chosen.is_some(), found.is_available(), "{named}");

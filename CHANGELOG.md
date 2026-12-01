@@ -46,6 +46,12 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
+- **`tenferro-linalg` feature `rocm` and `tenferro_linalg::gpu_provider`** (#2489, M3): the
+  runtime-loaded ROCm provider of `tlinalg-gpu` (no ROCm library is linked at build time) and a
+  run-time vendor query, `select(&dyn Probe, Request) -> Selection`, that says which of the built
+  `cuda` / `rocm` providers is available on this machine and why a vendor was or was not chosen.
+  `cuda` and `rocm` are additive; a request for one vendor is never rerouted to the other. There is
+  no ROCm engine yet (`tenferro-gpu` has no `rocm` feature), so no operation dispatches to ROCm.
 - **`full_piv_lu_truncated` / `full_piv_lu_truncated_with`: rank-truncated complete-pivot
   LU on the concrete layer** (#2488 step 2). `FullPivLuTruncation { max_rank, abs_tol,
   rel_tol }` stops the factorization early and `FullPivLuTruncated { p, l, u, q, parity,
