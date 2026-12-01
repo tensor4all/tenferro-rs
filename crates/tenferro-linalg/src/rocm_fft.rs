@@ -34,6 +34,17 @@ use crate::rocm_contract::{
 };
 
 /// Why a ROCm FFT did not run.
+///
+/// # Examples
+///
+/// ```
+/// use num_complex::Complex32;
+/// use tenferro_linalg::rocm_fft::{fft, Direction, Norm, RocmFftError};
+///
+/// // A length that disagrees with the shape fails the same way on every host.
+/// let err = fft(&[4], &[Complex32::new(0.0, 0.0); 3], Direction::Forward, Norm::Backward).unwrap_err();
+/// assert!(matches!(err, RocmFftError::Shape(_)));
+/// ```
 #[derive(Debug, thiserror::Error)]
 #[non_exhaustive]
 pub enum RocmFftError {
@@ -64,6 +75,13 @@ impl From<RocmContractError> for RocmFftError {
 }
 
 /// Transform direction (`e^{-i...}` forward, `e^{+i...}` inverse).
+///
+/// # Examples
+///
+/// ```
+/// use tenferro_linalg::rocm_fft::Direction;
+/// assert_ne!(Direction::Forward, Direction::Inverse);
+/// ```
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Direction {
     /// Forward transform.
@@ -73,6 +91,13 @@ pub enum Direction {
 }
 
 /// Normalisation, with the meaning of `tenferro_fft::FftNorm`.
+///
+/// # Examples
+///
+/// ```
+/// use tenferro_linalg::rocm_fft::Norm;
+/// assert_eq!(Norm::default(), Norm::Backward);
+/// ```
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Norm {
     /// Scale the inverse by `1/N`.
@@ -85,6 +110,14 @@ pub enum Norm {
 }
 
 /// What served a call, for reports.
+///
+/// # Examples
+///
+/// ```
+/// use tenferro_linalg::rocm_fft::FftReport;
+/// let r = FftReport { route: "rocfft", rocfft_version: "1.0.36".into() };
+/// assert_eq!(r.route, "rocfft");
+/// ```
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct FftReport {
     /// Always `"rocfft"`.
@@ -94,6 +127,16 @@ pub struct FftReport {
 }
 
 /// The transform result: column-major data of the input's shape.
+///
+/// # Examples
+///
+/// ```
+/// use num_complex::Complex32;
+/// use tenferro_linalg::rocm_fft::{FftReport, Transform};
+/// let t = Transform { shape: vec![1], data: vec![Complex32::new(1.0, 0.0)],
+///     report: FftReport { route: "rocfft", rocfft_version: String::new() } };
+/// assert_eq!(t.data.len(), t.shape[0]);
+/// ```
 #[derive(Clone, Debug)]
 pub struct Transform<T> {
     /// Output extents (equal to the input's).
@@ -109,6 +152,16 @@ mod sealed {
 }
 
 /// Complex element types rocFFT has a C2C transform for.
+///
+/// # Examples
+///
+/// ```
+/// use num_complex::{Complex32, Complex64};
+/// use tenferro_linalg::rocm_fft::RocmFftScalar;
+/// fn takes<T: RocmFftScalar>() {}
+/// takes::<Complex32>();
+/// takes::<Complex64>();
+/// ```
 pub trait RocmFftScalar: sealed::Sealed + Copy + 'static {
     #[doc(hidden)]
     const PRECISION: i32;
@@ -262,6 +315,16 @@ fn rocfft_status(call: &'static str, status: Status) -> Result<(), RocmFftError>
 /// `shape` (checked before the machine is asked); [`RocmFftError::Unavailable`] when the run-time
 /// selection finds no ROCm provider or rocFFT/HIP does not load; [`RocmFftError::Runtime`] when a
 /// HIP or rocFFT call fails.
+///
+/// # Examples
+///
+/// ```
+/// use num_complex::Complex32;
+/// use tenferro_linalg::rocm_fft::{fft, Direction, Norm};
+///
+/// // Validation precedes the machine query, so this runs on a host without ROCm.
+/// assert!(fft::<Complex32>(&[0], &[], Direction::Forward, Norm::Backward).is_err());
+/// ```
 pub fn fft<T: RocmFftScalar>(
     shape: &[usize],
     data: &[T],

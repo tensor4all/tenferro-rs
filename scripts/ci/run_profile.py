@@ -65,6 +65,7 @@ PROFILE_COMMANDS: dict[str, tuple[str, ...]] = {
         f"cargo test -p tenferro-linalg --features cuda,rocm {_CARGO_TEST_PROFILE} --lib rocm_contract",
         # #2489 M5: the rocFFT route. Shape validation needs no device; device tests are #[ignore]d.
         f"cargo test -p tenferro-linalg --features rocm {_CARGO_TEST_PROFILE} --test rocm_fft",
+        f"cargo test -p tenferro-linalg --features rocm {_CARGO_TEST_PROFILE} --doc rocm_fft",
         # Issue #1790 asks for proportionate CI for the external scalar work. The object-level
         # evidence behind #1785's compilation boundary is otherwise only ever produced by hand,
         # and the claim it makes is checked nowhere else: no ScalarSet type may appear in the
