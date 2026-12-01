@@ -95,11 +95,17 @@ where
     let minus_one = AlignedHostScalar(-T::one());
 
     backend.with_raw(op, |raw| {
-        let handles = raw.resource(CudaLinalgHandles::load)?;
+        let handles = raw.resource(load_handles)?;
         // SAFETY: stream handle is valid for this raw-session scope.
         let stream = raw.stream().raw_handle() as usize as CudaStream;
-        handles.cusolver().set_stream(stream, op)?;
-        handles.cublas().set_stream(stream, op)?;
+        handles
+            .cusolver()
+            .set_stream(stream, op)
+            .map_err(crate::error::gpu_error)?;
+        handles
+            .cublas()
+            .set_stream(stream, op)
+            .map_err(crate::error::gpu_error)?;
 
         // The gemm scalars stay on the host: in `CublasPointerMode::Host` cuBLAS
         // reads alpha/beta when the call is enqueued, so no per-call scalar
@@ -127,17 +133,20 @@ where
             w_ref.raw_ptr(),
             w2_ref.raw_ptr(),
         );
-        let (device_workspace_bytes, host_workspace_bytes) = handles.cusolver().larft_buffer_size(
-            T::DATA_TYPE,
-            m_i64,
-            k_i64,
-            v_ptr,
-            m_i64,
-            coeff_ptr,
-            t_ptr,
-            k_i64,
-            op,
-        )?;
+        let (device_workspace_bytes, host_workspace_bytes) = handles
+            .cusolver()
+            .larft_buffer_size(
+                T::DATA_TYPE,
+                m_i64,
+                k_i64,
+                v_ptr,
+                m_i64,
+                coeff_ptr,
+                t_ptr,
+                k_i64,
+                op,
+            )
+            .map_err(crate::error::gpu_error)?;
         let device_workspace = (device_workspace_bytes > 0)
             .then(|| raw.alloc_bytes(device_workspace_bytes, op))
             .transpose()?;
@@ -158,25 +167,29 @@ where
         // SAFETY: V, tau, T, and both workspaces are live and match the sizes
         // accepted by the preceding Xlarft workspace query.
         unsafe {
-            handles.cusolver().larft(
-                T::DATA_TYPE,
-                m_i64,
-                k_i64,
-                v_ptr,
-                m_i64,
-                coeff_ptr,
-                t_ptr,
-                k_i64,
-                device_workspace_ptr,
-                device_workspace_bytes,
-                host_workspace_ptr,
-                host_workspace_bytes,
-                op,
-            )?;
+            handles
+                .cusolver()
+                .larft(
+                    T::DATA_TYPE,
+                    m_i64,
+                    k_i64,
+                    v_ptr,
+                    m_i64,
+                    coeff_ptr,
+                    t_ptr,
+                    k_i64,
+                    device_workspace_ptr,
+                    device_workspace_bytes,
+                    host_workspace_ptr,
+                    host_workspace_bytes,
+                    op,
+                )
+                .map_err(crate::error::gpu_error)?;
 
             handles
                 .cublas()
-                .set_pointer_mode(CublasPointerMode::Host, op)?;
+                .set_pointer_mode(CublasPointerMode::Host, op)
+                .map_err(crate::error::gpu_error)?;
             let adjoint_v = match T::DATA_TYPE {
                 CudaDataType::F32 | CudaDataType::F64 => CublasOperation::T,
                 CudaDataType::Complex32 | CudaDataType::Complex64 => CublasOperation::C,
@@ -188,57 +201,66 @@ where
             };
             // SAFETY: dimensions and leading dimensions describe live
             // column-major V, T, W, W2, and target device allocations.
-            handles.cublas().gemm(
-                T::DATA_TYPE,
-                adjoint_v,
-                CublasOperation::N,
-                k_i32,
-                columns_i32,
-                m_i32,
-                one_ptr,
-                v_ptr,
-                m_i32,
-                target_ptr.cast_const(),
-                m_i32,
-                zero_ptr,
-                w_ptr,
-                k_i32,
-                op,
-            )?;
-            handles.cublas().gemm(
-                T::DATA_TYPE,
-                apply_t,
-                CublasOperation::N,
-                k_i32,
-                columns_i32,
-                k_i32,
-                one_ptr,
-                t_ptr.cast_const(),
-                k_i32,
-                w_ptr.cast_const(),
-                k_i32,
-                zero_ptr,
-                w2_ptr,
-                k_i32,
-                op,
-            )?;
-            handles.cublas().gemm(
-                T::DATA_TYPE,
-                CublasOperation::N,
-                CublasOperation::N,
-                m_i32,
-                columns_i32,
-                k_i32,
-                minus_one_ptr,
-                v_ptr,
-                m_i32,
-                w2_ptr.cast_const(),
-                k_i32,
-                one_ptr,
-                target_ptr,
-                m_i32,
-                op,
-            )?;
+            handles
+                .cublas()
+                .gemm(
+                    T::DATA_TYPE,
+                    adjoint_v,
+                    CublasOperation::N,
+                    k_i32,
+                    columns_i32,
+                    m_i32,
+                    one_ptr,
+                    v_ptr,
+                    m_i32,
+                    target_ptr.cast_const(),
+                    m_i32,
+                    zero_ptr,
+                    w_ptr,
+                    k_i32,
+                    op,
+                )
+                .map_err(crate::error::gpu_error)?;
+            handles
+                .cublas()
+                .gemm(
+                    T::DATA_TYPE,
+                    apply_t,
+                    CublasOperation::N,
+                    k_i32,
+                    columns_i32,
+                    k_i32,
+                    one_ptr,
+                    t_ptr.cast_const(),
+                    k_i32,
+                    w_ptr.cast_const(),
+                    k_i32,
+                    zero_ptr,
+                    w2_ptr,
+                    k_i32,
+                    op,
+                )
+                .map_err(crate::error::gpu_error)?;
+            handles
+                .cublas()
+                .gemm(
+                    T::DATA_TYPE,
+                    CublasOperation::N,
+                    CublasOperation::N,
+                    m_i32,
+                    columns_i32,
+                    k_i32,
+                    minus_one_ptr,
+                    v_ptr,
+                    m_i32,
+                    w2_ptr.cast_const(),
+                    k_i32,
+                    one_ptr,
+                    target_ptr,
+                    m_i32,
+                    op,
+                )
+                .map_err(crate::error::gpu_error)?;
             Ok(())
         }
     })
@@ -271,21 +293,20 @@ where
     let cols_i32 = as_i32(cols, op, "trailing columns")?;
     let lda = as_i32(matrix.shape()[0], op, "lda")?;
     backend.with_raw(op, |raw| {
-        let handles = raw.resource(CudaLinalgHandles::load)?;
+        let handles = raw.resource(load_handles)?;
         // SAFETY: stream handle is valid for this raw-session scope.
         let stream = raw.stream().raw_handle() as usize as CudaStream;
-        handles.cusolver().set_stream(stream, op)?;
+        handles
+            .cusolver()
+            .set_stream(stream, op)
+            .map_err(crate::error::gpu_error)?;
         let matrix_ref = raw.tensor_mut(matrix)?;
         // SAFETY: row_offset is validated inside the first matrix column.
         let matrix_ptr = unsafe { batch_ptr::<T>(matrix_ref.raw_ptr(), row_offset) };
-        let lwork = handles.cusolver().geqrf_buffer_size(
-            T::DATA_TYPE,
-            rows_i32,
-            cols_i32,
-            matrix_ptr,
-            lda,
-            op,
-        )?;
+        let lwork = handles
+            .cusolver()
+            .geqrf_buffer_size(T::DATA_TYPE, rows_i32, cols_i32, matrix_ptr, lda, op)
+            .map_err(crate::error::gpu_error)?;
         let workspace_bytes = usize::try_from(lwork)
             .map_err(|_| Error::invalid_argument(op, "workspace", "negative length"))?
             .checked_mul(std::mem::size_of::<T>())
@@ -300,18 +321,21 @@ where
         // SAFETY: matrix/tau/workspace/info pointers are live device spans and
         // dimensions describe the validated trailing submatrix with lda=m.
         unsafe {
-            handles.cusolver().geqrf(
-                T::DATA_TYPE,
-                rows_i32,
-                cols_i32,
-                matrix_ptr,
-                lda,
-                coeff_ref.raw_ptr(),
-                workspace_ptr,
-                lwork,
-                info_ref.raw_ptr().cast::<i32>(),
-                op,
-            )?;
+            handles
+                .cusolver()
+                .geqrf(
+                    T::DATA_TYPE,
+                    rows_i32,
+                    cols_i32,
+                    matrix_ptr,
+                    lda,
+                    coeff_ref.raw_ptr(),
+                    workspace_ptr,
+                    lwork,
+                    info_ref.raw_ptr().cast::<i32>(),
+                    op,
+                )
+                .map_err(crate::error::gpu_error)?;
         }
         // ponytail: the doc-hidden compact QR hooks keep the blocking geqrf
         // status read; the public `qr` family skips it.
@@ -433,13 +457,17 @@ where
     let alpha = AlignedHostScalar(T::one());
     let beta = AlignedHostScalar(T::zero());
     backend.with_raw(op, |raw| {
-        let handles = raw.resource(CudaLinalgHandles::load)?;
+        let handles = raw.resource(load_handles)?;
         // SAFETY: stream handle is valid for this raw-session scope.
         let stream = raw.stream().raw_handle() as usize as CudaStream;
-        handles.cublas().set_stream(stream, op)?;
         handles
             .cublas()
-            .set_pointer_mode(CublasPointerMode::Host, op)?;
+            .set_stream(stream, op)
+            .map_err(crate::error::gpu_error)?;
+        handles
+            .cublas()
+            .set_pointer_mode(CublasPointerMode::Host, op)
+            .map_err(crate::error::gpu_error)?;
         let lhs_ref = raw.tensor(lhs)?;
         let rhs_ref = raw.tensor(rhs)?;
         let output = raw.alloc_output::<T>(&[m, n])?;
@@ -447,23 +475,26 @@ where
         // SAFETY: all tensors are validated compact column-major device
         // matrices and dimensions/leading dimensions match their shapes.
         unsafe {
-            handles.cublas().gemm(
-                T::DATA_TYPE,
-                CublasOperation::N,
-                CublasOperation::N,
-                m_i32,
-                n_i32,
-                k_i32,
-                alpha.as_ptr(),
-                lhs_ref.raw_ptr() as *const _,
-                m_i32,
-                rhs_ref.raw_ptr() as *const _,
-                k_i32,
-                beta.as_ptr(),
-                output_ref.raw_ptr(),
-                m_i32,
-                op,
-            )?;
+            handles
+                .cublas()
+                .gemm(
+                    T::DATA_TYPE,
+                    CublasOperation::N,
+                    CublasOperation::N,
+                    m_i32,
+                    n_i32,
+                    k_i32,
+                    alpha.as_ptr(),
+                    lhs_ref.raw_ptr() as *const _,
+                    m_i32,
+                    rhs_ref.raw_ptr() as *const _,
+                    k_i32,
+                    beta.as_ptr(),
+                    output_ref.raw_ptr(),
+                    m_i32,
+                    op,
+                )
+                .map_err(crate::error::gpu_error)?;
         }
         Ok(output)
     })
@@ -679,11 +710,14 @@ where
     let n_i32 = as_i32(n, op, "n")?;
     let lda = as_i32(m, op, "lda")?;
     backend.with_raw(op, |raw| {
-        let handles = raw.resource(CudaLinalgHandles::load)?;
+        let handles = raw.resource(load_handles)?;
         // SAFETY: the stream handle is valid for this raw-session scope and
         // is bound immediately to the session-owned cuSOLVER handle.
         let stream = raw.stream().raw_handle() as usize as CudaStream;
-        handles.cusolver().set_stream(stream, op)?;
+        handles
+            .cusolver()
+            .set_stream(stream, op)
+            .map_err(crate::error::gpu_error)?;
 
         let packed = raw.alloc_output::<T>(input.shape())?;
         {
@@ -698,15 +732,18 @@ where
         let coeff = raw.alloc_output::<T>(&[k])?;
         let lwork = {
             let packed_ref = raw.tensor(&packed)?;
-            handles.cusolver().geqrf_buffer_size(
-                T::DATA_TYPE,
-                m_i32,
-                n_i32,
-                // SAFETY: packed_ref is a validated live device matrix.
-                packed_ref.raw_ptr(),
-                lda,
-                op,
-            )?
+            handles
+                .cusolver()
+                .geqrf_buffer_size(
+                    T::DATA_TYPE,
+                    m_i32,
+                    n_i32,
+                    // SAFETY: packed_ref is a validated live device matrix.
+                    packed_ref.raw_ptr(),
+                    lda,
+                    op,
+                )
+                .map_err(crate::error::gpu_error)?
         };
         let workspace_bytes = usize::try_from(lwork)
             .map_err(|_| Error::invalid_argument(op, "workspace", "negative length"))?
@@ -722,18 +759,21 @@ where
         // SAFETY: all pointers reference validated live device allocations;
         // dimensions and workspace match the checked rank-2 matrix.
         unsafe {
-            handles.cusolver().geqrf(
-                T::DATA_TYPE,
-                m_i32,
-                n_i32,
-                packed_ref.raw_ptr(),
-                lda,
-                coeff_ref.raw_ptr(),
-                workspace_ptr,
-                lwork,
-                info_ref.raw_ptr().cast::<i32>(),
-                op,
-            )?;
+            handles
+                .cusolver()
+                .geqrf(
+                    T::DATA_TYPE,
+                    m_i32,
+                    n_i32,
+                    packed_ref.raw_ptr(),
+                    lda,
+                    coeff_ref.raw_ptr(),
+                    workspace_ptr,
+                    lwork,
+                    info_ref.raw_ptr().cast::<i32>(),
+                    op,
+                )
+                .map_err(crate::error::gpu_error)?;
         }
         // ponytail: the doc-hidden compact QR hooks keep the blocking geqrf
         // status read; the public `qr` family skips it.

@@ -32,8 +32,9 @@ cuda = [
     "tenferro-gpu/cuda",
     "tenferro-ad?/cuda",
     "dep:cudarc",
-    "dep:libloading",
     "dep:tenferro-gpu",
+    "dep:tlinalg-gpu",
+    "tlinalg-gpu/cuda",
 ]
 
 [dependencies]
@@ -53,7 +54,7 @@ faer.workspace = true
 # `&`) and forks its batch lanes over that token.
 tlinalg.workspace = true
 tcontract-exec = { workspace = true, features = ["faer"] }
-libloading = { workspace = true, optional = true }
+tlinalg-gpu = { workspace = true, optional = true }
 num-complex.workspace = true
 strided-view.workspace = true
 num-traits.workspace = true

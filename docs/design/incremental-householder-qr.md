@@ -272,7 +272,7 @@ be synchronized and downloaded for error reporting; matrix, reflector,
 coefficient, gauge, and factor payloads stay device-local.
 
 Required implementation seams are `backend.rs`/`tensor_ext.rs` for owned/read/
-typed QR routing, `gpu/ffi/cusolver.rs` for cuBLAS wrappers, `gpu/linalg.rs` and
+typed QR routing, `tlinalg-gpu`'s `vendor/cuda/cusolver.rs` (tlinalg-rs#102) for cuBLAS wrappers, `gpu/linalg.rs` and
 `gpu/mod.rs` for the five compact hooks and existing QR overrides, and
 `gpu/kernels.rs` for device gauge/assembly kernels. Portable CI compiles CUDA;
 hardware tests cover all four dtypes, reconstruction, factor import, multiple

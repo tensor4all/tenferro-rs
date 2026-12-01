@@ -51,10 +51,13 @@ where
     // Xgesvdp supports both orientations directly; unlike gesvd it needs no
     // wide-matrix adjoint. Its economy factors contain k columns each.
     backend.with_raw(op, |raw| {
-        let handles = raw.resource(CudaLinalgHandles::load)?;
+        let handles = raw.resource(load_handles)?;
         // SAFETY: this stream is used only inside its owning raw session.
         let stream = raw.stream().raw_handle() as usize as CudaStream;
-        handles.cusolver().set_stream(stream, op)?;
+        handles
+            .cusolver()
+            .set_stream(stream, op)
+            .map_err(crate::error::gpu_error)?;
         let work = raw.alloc_output::<T>(input.shape())?;
         let u = raw.alloc_output::<T>(&u_shape)?;
         let v = raw.alloc_output::<T>(&v_shape)?;
@@ -85,18 +88,21 @@ where
             s_ref.raw_ptr(),
             info_ref.raw_ptr(),
         );
-        let (device_bytes, host_bytes) = handles.cusolver().gesvdp_buffer_size(
-            T::DATA_TYPE,
-            jobz,
-            econ,
-            m_i64,
-            n_i64,
-            a_ptr.cast_const(),
-            s_ptr.cast_const(),
-            u_ptr.cast_const(),
-            v_ptr.cast_const(),
-            op,
-        )?;
+        let (device_bytes, host_bytes) = handles
+            .cusolver()
+            .gesvdp_buffer_size(
+                T::DATA_TYPE,
+                jobz,
+                econ,
+                m_i64,
+                n_i64,
+                a_ptr.cast_const(),
+                s_ptr.cast_const(),
+                u_ptr.cast_const(),
+                v_ptr.cast_const(),
+                op,
+            )
+            .map_err(crate::error::gpu_error)?;
         let workspace = raw.alloc_bytes(device_bytes.max(1), op)?;
         let mut workspace_ptr = std::ptr::null_mut();
         workspace.with_ptr(|ptr| workspace_ptr = ptr);
@@ -134,28 +140,31 @@ where
                 // workspaces match the query and all host/device buffers remain
                 // live through synchronization, including on a vendor error.
                 unsafe {
-                    handles.cusolver().gesvdp(
-                        T::DATA_TYPE,
-                        jobz,
-                        econ,
-                        m_i64,
-                        n_i64,
-                        batch_ptr::<T>(a_ptr, a_offset),
-                        batch_ptr::<<T as LinalgScalar>::Real>(s_ptr, s_offset),
-                        batch_ptr::<T>(u_ptr, u_offset),
-                        batch_ptr::<T>(v_ptr, v_offset),
-                        workspace_ptr,
-                        device_bytes,
-                        if host_bytes == 0 {
-                            host_ptr
-                        } else {
-                            host_ptr.byte_add(host_offset)
-                        },
-                        host_bytes,
-                        batch_ptr::<i32>(info_ptr, batch).cast(),
-                        sigma,
-                        op,
-                    )?;
+                    handles
+                        .cusolver()
+                        .gesvdp(
+                            T::DATA_TYPE,
+                            jobz,
+                            econ,
+                            m_i64,
+                            n_i64,
+                            batch_ptr::<T>(a_ptr, a_offset),
+                            batch_ptr::<<T as LinalgScalar>::Real>(s_ptr, s_offset),
+                            batch_ptr::<T>(u_ptr, u_offset),
+                            batch_ptr::<T>(v_ptr, v_offset),
+                            workspace_ptr,
+                            device_bytes,
+                            if host_bytes == 0 {
+                                host_ptr
+                            } else {
+                                host_ptr.byte_add(host_offset)
+                            },
+                            host_bytes,
+                            batch_ptr::<i32>(info_ptr, batch).cast(),
+                            sigma,
+                            op,
+                        )
+                        .map_err(crate::error::gpu_error)?;
                 }
             }
             Ok(())
