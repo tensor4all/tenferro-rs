@@ -209,12 +209,15 @@ impl CpuPlanCache {
 
     /// Bound the bytes the cached contraction plans retain; zero retains none.
     ///
-    /// A cached plan owns tcontract's scatter tables, one `i64` per index of
-    /// each role group of the packed strategy. They scale with the operands'
-    /// free extents, not with the rank: an ordinary GEMM plan is a few KiB, a
-    /// two-qubit gate on a 26-qubit complex64 state holds 384 MiB. The bytes
-    /// counted are [`CpuPlanCache::stats`]'s `retained_bytes` for this family
-    /// ([`CpuPlanCache::contraction_stats`]), and the default is 1 GiB.
+    /// The bound counts each plan's own retained bytes, as reported by
+    /// `tcontract`'s `Plan::retained_bytes`: the plan header, its metadata
+    /// heaps and its scatter maps. Since tcontract-rs#222 those maps are
+    /// O(rank) rather than one `i64` per index of the operands' free extents,
+    /// so an ordinary plan is a few KiB. That figure is not the whole of
+    /// [`CpuPlanCache::stats`]'s `retained_bytes` for this family
+    /// ([`CpuPlanCache::contraction_stats`]): the statistics also count the
+    /// cache's slot table and the layouts of the stored keys, so they can
+    /// exceed the bounded total by several times. The default bound is 1 GiB.
     ///
     /// When storing a plan takes the total over the bound, the least recently
     /// used plans (a hit or a store counts as use) are evicted until it fits,

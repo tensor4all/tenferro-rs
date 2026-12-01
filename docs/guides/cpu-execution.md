@@ -243,9 +243,9 @@ the ID the caller registered them under.
 `CpuEngine::plan_cache()` is more than a log source: it is the handle that
 releases the memory a long-running process accumulates.
 
-**What the cache holds.** Plan tables: compiled contraction plans and their
-scatter maps (one `i64` per index of each role group of the packed strategy).
-It does not hold operand buffers, and it is not the buffer pool.
+**What the cache holds.** Plan tables: compiled contraction plans with their
+metadata and scatter maps, which are O(rank) since tcontract-rs#222. It does
+not hold operand buffers, and it is not the buffer pool.
 `CpuEngine::reset_buffer_pool()` therefore does **not** touch plans. This is
 also why the CPU has no counterpart of the GPU release threshold (#2706): the
 GPU side tunes a workspace *pool*, the CPU side retains plan *tables*, and the
@@ -273,22 +273,25 @@ assert_eq!(engine.plan_cache().stats().entries, 0);
 ```
 <!-- end-snippet-source -->
 
-**Why the bound is bytes, not a count.** Plans differ by five orders of
-magnitude: a few KiB for an ordinary plan, 0.4 to 7 GiB for a plan with large
-free groups. A count cannot bound memory under that spread. Measured on n30m14,
-128 entries with no byte limit held 15.1 GiB and 32 entries 4.5 GiB.
+**Why the bound is bytes, not a count.** Before tcontract-rs#222 a plan carried
+one `i64` per index of each role group, so a plan with large free groups
+reached 0.4 to 7 GiB and plans differed by five orders of magnitude; on n30m14,
+128 entries with no byte limit held 15.1 GiB and 32 entries 4.5 GiB. #222
+replaced those tables with an O(rank) scatter map, so a plan is now a few KiB
+even for a two-qubit gate on a 26-qubit complex64 state. The bound stays in
+bytes because what a plan retains still scales with its size, not with an entry
+count.
 
 **What the 1 GiB default means.** `CpuPlanCache::contraction_limit_bytes()`
-defaults to 1 GiB (`set_contraction_limit_bytes` changes it). It is a byte
-bound that fires long before the 1024-slot cap: on n30m14, 35 entries were held
-against 1024 slots, with 70 byte evictions and 0.81 GiB reported.
+defaults to 1 GiB (`set_contraction_limit_bytes` changes it). Since #222 it is
+a safety cap rather than a working limit: the eight-plan reproducer of #2742
+reports 683,680 B and n30m14's 122 plans 1,851,744 B, both `retained_bytes`
+including the slot table, so no ordinary workload reaches 1 GiB and the bound
+does not evict. The bound itself counts only the plans' own bytes;
+`stats().retained_bytes` also counts the slot table and the key layouts, so it
+is the larger of the two.
 
-**A caveat before you raise it.** Once tcontract-rs#222 is in use, 1 GiB and
-24 GiB are the same run, because the fix removes the per-element scatter
-tables and the bound no longer fires. #222 is not in `main` at the time of
-writing; until it is, a bound below the whole working set does not buy back a
-warm loop either. Raising the bound tunes something that stops mattering once
-the fix lands.
-
-The measurements are in
+The pre-#222 measurements are in
 [`docs/worklogs/2026-11-28-cpu-plan-cache-bound-2742`](../worklogs/2026-11-28-cpu-plan-cache-bound-2742/README.md).
+The post-#222 rerun is in tenferro-rs#2742 (2026-12-01, tcontract-exec 0.14 /
+tcontract 0.15 on main `b7107143`).
