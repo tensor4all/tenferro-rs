@@ -170,6 +170,9 @@ mod results;
 /// Binary einsum contraction on ROCm through rocBLAS GEMM (#2489 M4).
 #[cfg(feature = "rocm")]
 pub mod rocm_contract;
+/// Complex FFT on ROCm through rocFFT (#2489 M5).
+#[cfg(feature = "rocm")]
+pub mod rocm_fft;
 mod tensor_ext;
 mod traced;
 mod validation;

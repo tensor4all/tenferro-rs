@@ -177,22 +177,22 @@ scalar!(
 
 // ---- the HIP memory calls (tlinalg-gpu's HIP binding is device-count only) -------------------
 
-type MallocFn = unsafe extern "C" fn(*mut *mut c_void, usize) -> i32;
-type FreeFn = unsafe extern "C" fn(*mut c_void) -> i32;
-type MemcpyFn = unsafe extern "C" fn(*mut c_void, *const c_void, usize, i32) -> i32;
-type SyncFn = unsafe extern "C" fn() -> i32;
-const HIP_MEMCPY_H2D: i32 = 1;
-const HIP_MEMCPY_D2H: i32 = 2;
+pub(crate) type MallocFn = unsafe extern "C" fn(*mut *mut c_void, usize) -> i32;
+pub(crate) type FreeFn = unsafe extern "C" fn(*mut c_void) -> i32;
+pub(crate) type MemcpyFn = unsafe extern "C" fn(*mut c_void, *const c_void, usize, i32) -> i32;
+pub(crate) type SyncFn = unsafe extern "C" fn() -> i32;
+pub(crate) const HIP_MEMCPY_H2D: i32 = 1;
+pub(crate) const HIP_MEMCPY_D2H: i32 = 2;
 
-struct Hip {
+pub(crate) struct Hip {
     _lib: Library,
-    malloc: MallocFn,
-    free: FreeFn,
-    memcpy: MemcpyFn,
-    sync: SyncFn,
+    pub(crate) malloc: MallocFn,
+    pub(crate) free: FreeFn,
+    pub(crate) memcpy: MemcpyFn,
+    pub(crate) sync: SyncFn,
 }
 
-fn hip() -> Result<&'static Hip, RocmContractError> {
+pub(crate) fn hip() -> Result<&'static Hip, RocmContractError> {
     static HIP: OnceLock<Result<Hip, String>> = OnceLock::new();
     HIP.get_or_init(|| {
         let paths: Vec<String> = match std::env::var("TENFERRO_HIP_PATH") {
@@ -239,7 +239,7 @@ fn hip() -> Result<&'static Hip, RocmContractError> {
     .map_err(|e| RocmContractError::Unavailable(format!("HIP runtime: {e}")))
 }
 
-fn hip_status(call: &'static str, status: i32) -> Result<(), RocmContractError> {
+pub(crate) fn hip_status(call: &'static str, status: i32) -> Result<(), RocmContractError> {
     if status == 0 {
         Ok(())
     } else {
@@ -251,13 +251,13 @@ fn hip_status(call: &'static str, status: i32) -> Result<(), RocmContractError> 
 }
 
 /// A device allocation freed on drop.
-struct DeviceBuf {
-    hip: &'static Hip,
-    ptr: *mut c_void,
+pub(crate) struct DeviceBuf {
+    pub(crate) hip: &'static Hip,
+    pub(crate) ptr: *mut c_void,
 }
 
 impl DeviceBuf {
-    fn new(hip: &'static Hip, bytes: usize) -> Result<Self, RocmContractError> {
+    pub(crate) fn new(hip: &'static Hip, bytes: usize) -> Result<Self, RocmContractError> {
         let mut ptr = std::ptr::null_mut();
         // SAFETY: `ptr` is a valid out pointer; sizes of zero never reach here.
         hip_status("hipMalloc", unsafe { (hip.malloc)(&mut ptr, bytes.max(1)) })?;

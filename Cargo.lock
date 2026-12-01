@@ -2188,6 +2188,7 @@ dependencies = [
  "tenferro-ad",
  "tenferro-cpu",
  "tenferro-einsum",
+ "tenferro-fft",
  "tenferro-gpu",
  "tenferro-internal-extension-macros",
  "tenferro-internal-ops",
