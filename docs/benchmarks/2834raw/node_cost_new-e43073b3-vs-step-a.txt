@@ -1,0 +1,24 @@
+# label=new rev=aa23bfc0 host=EVO-X2 run=1 cmd: node_cost --ignored --nocapture --test-threads=1 (release, RUSTFLAGS unset); re-captured after the fact, all main runs then all step A runs (the interleaved runs quoted in the summary were not saved)
+test node_cost_report ... allocs/node = 13.69, bytes/node = 7172, grad = [0.05274850989718443, 0.012650142358062133, 0.004523485147900727]
+round 0: 1 thread: 4.458 us/node
+round 0: 8 threads shared: 5.601 us/node
+round 1: 1 thread: 4.473 us/node
+round 1: 8 threads shared: 5.482 us/node
+round 2: 1 thread: 4.446 us/node
+round 2: 8 threads shared: 5.806 us/node
+# label=new rev=aa23bfc0 host=EVO-X2 run=2 cmd: node_cost --ignored --nocapture --test-threads=1 (release, RUSTFLAGS unset); re-captured after the fact, all main runs then all step A runs (the interleaved runs quoted in the summary were not saved)
+test node_cost_report ... allocs/node = 13.69, bytes/node = 7172, grad = [0.05274850989718443, 0.012650142358062133, 0.004523485147900727]
+round 0: 1 thread: 4.417 us/node
+round 0: 8 threads shared: 5.566 us/node
+round 1: 1 thread: 4.431 us/node
+round 1: 8 threads shared: 5.421 us/node
+round 2: 1 thread: 4.435 us/node
+round 2: 8 threads shared: 5.778 us/node
+# label=new rev=aa23bfc0 host=EVO-X2 run=3 cmd: node_cost --ignored --nocapture --test-threads=1 (release, RUSTFLAGS unset); re-captured after the fact, all main runs then all step A runs (the interleaved runs quoted in the summary were not saved)
+test node_cost_report ... allocs/node = 13.69, bytes/node = 7172, grad = [0.05274850989718443, 0.012650142358062133, 0.004523485147900727]
+round 0: 1 thread: 4.416 us/node
+round 0: 8 threads shared: 5.553 us/node
+round 1: 1 thread: 4.420 us/node
+round 1: 8 threads shared: 5.473 us/node
+round 2: 1 thread: 4.436 us/node
+round 2: 8 threads shared: 5.720 us/node

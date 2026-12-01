@@ -1,8 +1,8 @@
 # #2834 step A: per-node buffers on the engine
 
 Implements step A of `docs/design/node-buffers-on-the-engine-2834.md`: engine-held driver `Arc`, inline single run,
-driver-held ready token, no input `to_vec`. Base: `origin/main` at `e43073b3`. Host `minisforum`
-(different from the issue's host: compare ratios, not absolutes). Raw per-run output: `2834raw/`.
+driver-held ready token, no input `to_vec`. Base: `origin/main` at `e43073b3`. Host `EVO-X2`
+(different from the issue's host: compare ratios, not absolutes). Raw output: `2834raw/` (`node_cost_*-step-a.txt`, `{main,new}-t*-r*.csv`; each file's header names label, rev, host, pinning).
 
 ## node_cost (200-node `sin` chain, counting allocator, backward, mean of 3 rounds, A/B interleaved x3)
 
@@ -14,7 +14,7 @@ driver-held ready token, no input `to_vec`. Base: `origin/main` at `e43073b3`. H
 | µs/node, 8 threads shared | 6.04-6.26 | 5.38-5.84 |
 | gradient | `[0.05274850989718443, 0.012650142358062133, 0.004523485147900727]` | bit-identical |
 
-## D3 backward median µs (`d3raw` harness, 3 reps t1 pinned cpu 2, 2 reps t8; step A / main)
+## D3 backward µs, mean of the per-rep medians (`d3raw` harness, 3 reps t1 pinned cpu 2, 2 reps t8; step A / main)
 
 | case | t1 | t8 |
 | --- | --- | --- |
@@ -23,8 +23,21 @@ driver-held ready token, no input `to_vec`. Base: `origin/main` at `e43073b3`. H
 | SVD512 | 44709 / 44722 (x1.000) | 7510 / 7470 (x1.005) |
 
 The campaign floor (0.551 / 0.966 / 0.993) is against the pre-campaign base, so an unchanged floor means a
-ratio of ~1.0 against main here. MLP at one thread is 0.6% above main, the one case beyond its ~0.1% run spread; it is
-the opposite sign at 8 threads and the node loop itself is 4% faster, so it is reported, not explained.
+ratio of ~1.0 against main here.
+
+**The note's criterion ("no case slower beyond noise") is NOT met for MLP at one thread:** it is 0.6% above main
+against a ~0.1% run spread. Every other case is within noise or faster. The sign flips at 8 threads (x0.988) and the node
+loop itself is 4% faster, so the likely reading is layout/cache noise, but that is a guess, not a measurement.
+
+## Caveats
+
+- `ImmediateEventDomainDriver` was a public `Copy` unit struct and now carries the token, so it is no longer `Copy` and
+  `ImmediateEventDomainDriver` is not a value expression any more (`::new()` and `Default` still work). This is the one
+  public change, and it follows the note's "driver holds a `OnceLock`".
+- The driver caches one `(domain, token)`. A driver that serves a second `EventDomainId` falls back to the old per-run
+  lazy token for it, so 13.69 is the single-domain case the harness measures.
+- `CudaEngine` still builds its driver per call; only `CpuEngine` (and `RecordingEngine`, by delegation) holds one.
+- The `bytes/node` figure is the harness's, not re-derived per site.
 
 ## Not done: step B
 

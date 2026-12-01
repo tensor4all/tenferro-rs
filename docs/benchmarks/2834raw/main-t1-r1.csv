@@ -1,3 +1,5 @@
+# label=main threads=1 rep=1 taskset=2 host=EVO-X2 rev=e43073b3 date=2026-12-01 order=interleaved main/new per rep; cases mlp,svd64,svd512 (d3_ad.rs.txt, d3_svd.rs.txt)
+# case,threads,mode,warmup,samples,median_us,min_us,p90_us,cold_first_us
 mlp,1,backward,100,1000,235.21,232.70,238.91,1240.8
 mlp,1,fwd+bwd,100,1000,418.25,414.49,421.92,416.9
 # mlp prepared_derivatives entries=0 hits=0 misses=0; ad_transforms entries=0 hits=0 misses=0
