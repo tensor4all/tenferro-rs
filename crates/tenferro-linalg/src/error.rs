@@ -219,6 +219,50 @@ mod tests {
         ));
     }
 
+    #[cfg(feature = "cuda")]
+    #[test]
+    fn gpu_error_keeps_each_failure_class() {
+        use tlinalg_gpu::vendor::cuda::cusolver::LoadError;
+
+        // A library that cannot be loaded is an I/O failure with the op and typed source kept.
+        let load = gpu_error(tlinalg_gpu::Error::Load {
+            op: "cuda_linalg",
+            source: LoadError::Io(std::io::Error::new(
+                std::io::ErrorKind::NotFound,
+                "no library",
+            )),
+        });
+        assert_eq!(load.kind(), ErrorKind::Io);
+        assert!(load
+            .source()
+            .and_then(|source| source.downcast_ref::<LoadError>())
+            .is_some());
+
+        // A non-success vendor status stays a backend failure with the typed provider status.
+        let status = gpu_error(tlinalg_gpu::Error::ProviderStatus {
+            op: "svd",
+            library: "cuSOLVER",
+            call: "cusolverDnSgesvd",
+            status: 7,
+        });
+        assert_eq!(status.kind(), ErrorKind::BackendFailure);
+        assert!(matches!(
+            status.source().and_then(|source| source.downcast_ref()),
+            Some(BackendError::ProviderStatus {
+                library: "cuSOLVER",
+                call: "cusolverDnSgesvd",
+                status: 7,
+            })
+        ));
+
+        // A symbol the loaded library does not export is a runtime-state refusal, not a status.
+        let state = gpu_error(tlinalg_gpu::Error::RuntimeState {
+            op: "eigh",
+            detail: "cusolverDnXsyevBatched is not exported".to_owned(),
+        });
+        assert_eq!(state.kind(), ErrorKind::RuntimeState);
+    }
+
     #[test]
     fn invalid_workspace_keeps_typed_backend_source() {
         let error = invalid_workspace("eigh", "LAPACK", "dsyevd", "query was zero");
