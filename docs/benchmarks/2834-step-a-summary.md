@@ -2,7 +2,7 @@
 
 Implements step A of `docs/design/node-buffers-on-the-engine-2834.md`: engine-held driver `Arc`, inline single run,
 driver-held ready token, no input `to_vec`. Base: `origin/main` at `e43073b3`. Host `EVO-X2`
-(different from the issue's host: compare ratios, not absolutes). Raw output: `2834raw/` (`node_cost_*-step-a.txt`, `{main,new}-t*-r*.csv`; each file's header names label, rev, host, pinning).
+(different from the issue's host: compare ratios, not absolutes). Raw output: `2834raw/` (`node_cost_*-step-a.txt`, `{main,new}-t*-r*.csv`). The `node_cost` captures record label, rev and host only and are **not CPU-pinned** (libtest `--test-threads=1` is not pinning; the 8-thread row uses the whole machine) and the observer shared the host. Only the D3 CSVs record `taskset=`. The quoted ranges are exactly those committed captures (3 runs x 3 rounds each); an earlier interleaved pass gave the same ordering and was not saved..
 
 ## node_cost (200-node `sin` chain, counting allocator, backward, mean of 3 rounds, A/B interleaved x3)
 
@@ -10,17 +10,19 @@ driver-held ready token, no input `to_vec`. Base: `origin/main` at `e43073b3`. H
 | --- | --- | --- |
 | allocations/node | 17.68 | **13.69** (target <= 13.7) |
 | bytes/node | 8683 | 7172 |
-| µs/node, 1 thread | 4.60-4.64 | 4.40-4.46 |
-| µs/node, 8 threads shared | 6.04-6.26 | 5.38-5.84 |
+| µs/node, 1 thread | 4.640-4.679 | 4.416-4.473 |
+| µs/node, 8 threads shared | 6.086-6.726 | 5.421-5.806 |
 | gradient | `[0.05274850989718443, 0.012650142358062133, 0.004523485147900727]` | bit-identical |
 
-## D3 backward µs, mean of the per-rep medians (`d3raw` harness, 3 reps t1 pinned cpu 2, 2 reps t8; step A / main)
+## D3 backward µs, mean of the per-rep medians (`docs/benchmarks/d3raw/d3_ad.rs.txt` and `d3_svd.rs.txt`, built as examples of `tenferro-linalg --features autodiff`; 3 reps t1 pinned cpu 2, 2 reps t8; step A / main)
 
 | case | t1 | t8 |
 | --- | --- | --- |
 | MLP | 236.7 / 235.4 (x1.006) | 118.1 / 119.5 (x0.988) |
 | SVD64 | 240.7 / 241.8 (x0.996) | 277.0 / 279.0 (x0.993) |
 | SVD512 | 44709 / 44722 (x1.000) | 7510 / 7470 (x1.005) |
+
+The t8 cells are 2 reps each, so the x0.988 "faster" for MLP rests on two samples.
 
 The campaign floor (0.551 / 0.966 / 0.993) is against the pre-campaign base, so an unchanged floor means a
 ratio of ~1.0 against main here.

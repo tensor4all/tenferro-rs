@@ -236,8 +236,8 @@ fn runtime_prepared_execution_hot_path_keeps_input_metadata_inline() {
         source.contains("type RuntimeInputShapes<'a> = TinyVec"),
         "Runtime::run_prepared should keep short input shape lists inline"
     );
-    // The resolved read list itself may be `inputs.to_vec()`: it is the single
-    // list that moves into the slots, which the assertion above protects.
+    // `run_cached` passes the caller's `&[TensorRead]` straight through, and the
+    // slots clone each read; there is no intermediate list to keep (#2834).
 }
 
 #[test]

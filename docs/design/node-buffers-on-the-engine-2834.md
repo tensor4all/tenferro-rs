@@ -26,7 +26,7 @@ counts are step 0 of the measurement.
 
 | Allocation | Code | Is it engine scratch or a value? | Disposition |
 | --- | --- | --- | --- |
-| driver `Arc` | `ExecutionEngine::event_domain_driver` default: `Arc::new(ImmediateEventDomainDriver)` per run | **Engine state, built per call.** The driver is stateless, `&self`, `Send + Sync`; it is the engine's, not the call's | `CpuEngine` (`tenferro-cpu/src/runtime_adapter.rs`, which today takes the default) keeps one `Arc` and overrides `event_domain_driver` to clone it; `RecordingEngine` does the same unless it delegates. Refcount only. **Removed** |
+| driver `Arc` | `ExecutionEngine::event_domain_driver` default: `Arc::new(ImmediateEventDomainDriver)` per run | **Engine state, built per call.** The driver is `&self`, `Send + Sync` and keeps no per-call state (step A gives it the ready token below); it is the engine's, not the call's | `CpuEngine` (`tenferro-cpu/src/runtime_adapter.rs`, which today takes the default) keeps one `Arc` and overrides `event_domain_driver` to clone it; `RecordingEngine` does the same unless it delegates. Refcount only. **Removed** |
 | `vec![run]` / `Box<[Run;1]>` | `ScheduledEventDomains::build`, `runs` | Neither: a one-element list inside a private runtime type | Inline small vector (`tinyvec`, already a dependency). **Removed** |
 | ready token `Arc` | `ImmediateEventDomainRun::enqueue`, `shared_token` | Per-call object that carries only the domain id | Driver holds a `OnceLock<(EventDomainId, Arc<dyn EventToken>)>`; `begin_run` hands out a clone when the domain matches. **Removed** |
 | run `Box` | `Driver::begin_run` → `Box<dyn EventDomainRun>` | **Per-call, and genuinely per-call:** the run is what `retire_run` hands back to the engine, and a CUDA run owns stream events that outlive the call. A domain is an `EventDomainId`, a `Copy` value frozen in the prepared schedule (identity, not state); the *run* is the per-call token | **Stays allocated** in step A (see step B) |
@@ -58,7 +58,7 @@ engine owns the memory behind it. This note does not touch that.
 
 ## Where it is implemented
 
-1. **Step A: what exists, no public change** (runtime-private edits in `execution.rs`, `event_domain.rs`; one override in
+1. **Step A: what exists, one public type changes** (`ImmediateEventDomainDriver` stops being a `Copy` unit struct: it owns the ready token; no function or trait signature changes. Implemented in #2840.) (runtime-private edits in `execution.rs`, `event_domain.rs`; one override in
    `tenferro-cpu` (and `RecordingEngine` if it does not delegate); est. 60–90 lines with tests, so it lands separately). Removes four:
    driver `Arc`, `Box<[Run;1]>`, ready token, `to_vec`: **17.68 → ≤ 13.7**. It uses `event_domain_driver`, `retire_run` and
    `tinyvec`, all existing.

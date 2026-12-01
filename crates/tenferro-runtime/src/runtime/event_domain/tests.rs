@@ -59,3 +59,26 @@ fn uncoalesced_run_still_gets_a_fresh_token_per_launch() -> crate::Result<()> {
     assert!(!Arc::ptr_eq(&first, &second));
     Ok(())
 }
+
+#[test]
+fn second_domain_on_one_driver_keeps_its_own_origin() -> crate::Result<()> {
+    let first = test_domain();
+    let second = EventDomainId::runtime_created_for_test(
+        RuntimeId::from_nonzero(NonZeroU64::MIN),
+        RuntimeEpoch::from_nonzero(NonZeroU64::MIN),
+        RegistrationIdentity::new(NonZeroU64::MIN, NonZeroU64::new(2).expect("nonzero")),
+    );
+    assert_ne!(first, second);
+    let driver = ImmediateEventDomainDriver::new();
+    drop(driver.begin_run(first)?);
+    let mut run = driver.begin_run(second)?;
+    assert!(run.enable_single_domain_coalescing());
+    let mut launch = || Ok(());
+    let token = run.enqueue(&[], &mut launch)?;
+    assert_eq!(
+        token.origin(),
+        second,
+        "the cached token belongs to `first`"
+    );
+    Ok(())
+}
