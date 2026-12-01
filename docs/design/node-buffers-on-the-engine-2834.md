@@ -58,7 +58,7 @@ engine owns the memory behind it. This note does not touch that.
 
 ## Where it is implemented
 
-1. **Step A: what exists, one public type changes** (`ImmediateEventDomainDriver` stops being a `Copy` unit struct: it owns the ready token; no function or trait signature changes. Implemented in #2840.) (runtime-private edits in `execution.rs`, `event_domain.rs`; one override in
+1. **Step A: what exists, one public type changes** (`ImmediateEventDomainDriver` stops being a `Copy` unit struct: it owns the ready token; no function or trait signature changes. Implemented in #2840; D3 MLP t1 is +0.6% against a "no case slower beyond noise" criterion, recorded in `docs/benchmarks/2834-step-a-summary.md`.) (runtime-private edits in `execution.rs`, `event_domain.rs`; one override in
    `tenferro-cpu` (and `RecordingEngine` if it does not delegate); est. 60–90 lines with tests, so it lands separately). Removes four:
    driver `Arc`, `Box<[Run;1]>`, ready token, `to_vec`: **17.68 → ≤ 13.7**. It uses `event_domain_driver`, `retire_run` and
    `tinyvec`, all existing.

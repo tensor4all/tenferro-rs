@@ -2,16 +2,16 @@
 
 Implements step A of `docs/design/node-buffers-on-the-engine-2834.md`: engine-held driver `Arc`, inline single run,
 driver-held ready token, no input `to_vec`. Base: `origin/main` at `e43073b3`. Host `EVO-X2`
-(different from the issue's host: compare ratios, not absolutes). Raw output: `2834raw/` (`node_cost_*-step-a.txt`, `{main,new}-t*-r*.csv`). The `node_cost` captures record label, rev and host only and are **not CPU-pinned** (libtest `--test-threads=1` is not pinning; the 8-thread row uses the whole machine) and the observer shared the host. Only the D3 CSVs record `taskset=`. The quoted ranges are exactly those committed captures (3 runs x 3 rounds each); an earlier interleaved pass gave the same ordering and was not saved.
+(different from the issue's host: compare ratios, not absolutes). Raw output: `2834raw/` (`node_cost_main_e43073b3.txt`, `node_cost_step-a_c54180ff.txt`, `{main,new}-t*-r*.csv`). The `node_cost` captures record label, rev and host only and are **not CPU-pinned** (libtest `--test-threads=1` is not pinning; the 8-thread row uses the whole machine) and the observer shared the host. Only the D3 CSVs record `taskset=`. The node_cost runs are 5 interleaved main/step A runs (3 rounds each), captured at the head's own build.
 
-## node_cost (200-node `sin` chain, counting allocator, backward, mean of 3 rounds, back to back, 3 runs each)
+## node_cost (200-node `sin` chain, counting allocator, backward, mean of 3 rounds, 5 runs each, interleaved main/step A)
 
 | | main | step A |
 | --- | --- | --- |
 | allocations/node | 17.68 | **13.69** (target <= 13.7) |
 | bytes/node | 8683 | 7172 |
-| µs/node, 1 thread | 4.640-4.679 | 4.416-4.473 |
-| µs/node, 8 threads shared | 6.086-6.726 | 5.421-5.806 |
+| µs/node, 1 thread | 4.614-4.674 | 4.429-4.498 |
+| µs/node, 8 threads shared | 6.203-6.502 | 5.471-6.641 (overlaps main) |
 | gradient | `[0.05274850989718443, 0.012650142358062133, 0.004523485147900727]` | bit-identical |
 
 ## D3 backward µs, mean of the per-rep medians (`docs/benchmarks/d3raw/d3_ad.rs.txt` and `d3_svd.rs.txt`, built as examples of `tenferro-linalg --features autodiff`; 3 reps t1 pinned cpu 2, 2 reps t8; step A / main)
@@ -36,7 +36,9 @@ loop itself is 4% faster, so the likely reading is layout/cache noise, but that 
 
 ## Caveats
 
-- The µs rows are sequential (all main, then all step A), not interleaved, so host drift between the two is not excluded. The raw headers record `rev=aa23bfc0`; the later commits on this PR change only docs, tests and a doc comment, so the measured library code is the head's.
+- The 1-thread µs gap (about 4%) separates cleanly; the 8-thread step A range overlaps main's (one noisy run), so no 8-thread µs claim is made beyond "not slower" on the median runs. The D3 CSVs were captured interleaved per rep; the earlier `aa23bfc0` node_cost captures were replaced by these.
+- On an engine that takes the default `ExecutionEngine::event_domain_driver` (a fresh driver per call), a non-coalescing run now allocates the ready token eagerly in `begin_run`, one allocation main did not pay. `CpuEngine`/`RecordingEngine` are unaffected; `CudaEngine` still builds its driver per call.
+- **Acceptance status:** allocations met; gradient bit-identical; residual audit passes; re-entry `compile_fail` present. The D3 "no case slower beyond noise" criterion is **not met** for MLP t1 (+0.6%, disjoint from main's reps) and step A is therefore not closed as passing on D3 until a maintainer waives it or it is explained.
 - The D3 t8 cells record `taskset=0-7` only: no L3 topology or observer placement was recorded.
 - `ImmediateEventDomainDriver` was a public `Copy` unit struct and now carries the token, so it is no longer `Copy` and
   `ImmediateEventDomainDriver` is not a value expression any more (`::new()` and `Default` still work). This is the one

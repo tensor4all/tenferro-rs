@@ -1,0 +1,41 @@
+# label=step-a rev=c54180ff host=EVO-X2 date=2026-12-01T07:07:53Z not CPU-pinned; 5 runs interleaved main/new, same session
+# run 1
+test node_cost_report ... allocs/node = 13.69, bytes/node = 7172, grad = [0.05274850989718443, 0.012650142358062133, 0.004523485147900727]
+round 0: 1 thread: 4.498 us/node
+round 0: 8 threads shared: 5.545 us/node
+round 1: 1 thread: 4.492 us/node
+round 1: 8 threads shared: 5.571 us/node
+round 2: 1 thread: 4.498 us/node
+round 2: 8 threads shared: 5.677 us/node
+# run 2
+test node_cost_report ... allocs/node = 13.69, bytes/node = 7172, grad = [0.05274850989718443, 0.012650142358062133, 0.004523485147900727]
+round 0: 1 thread: 4.476 us/node
+round 0: 8 threads shared: 5.496 us/node
+round 1: 1 thread: 4.442 us/node
+round 1: 8 threads shared: 5.811 us/node
+round 2: 1 thread: 4.472 us/node
+round 2: 8 threads shared: 5.615 us/node
+# run 3
+test node_cost_report ... allocs/node = 13.69, bytes/node = 7172, grad = [0.05274850989718443, 0.012650142358062133, 0.004523485147900727]
+round 0: 1 thread: 4.456 us/node
+round 0: 8 threads shared: 5.575 us/node
+round 1: 1 thread: 4.429 us/node
+round 1: 8 threads shared: 5.471 us/node
+round 2: 1 thread: 4.467 us/node
+round 2: 8 threads shared: 6.112 us/node
+# run 4
+test node_cost_report ... allocs/node = 13.69, bytes/node = 7172, grad = [0.05274850989718443, 0.012650142358062133, 0.004523485147900727]
+round 0: 1 thread: 4.493 us/node
+round 0: 8 threads shared: 5.816 us/node
+round 1: 1 thread: 4.476 us/node
+round 1: 8 threads shared: 5.672 us/node
+round 2: 1 thread: 4.471 us/node
+round 2: 8 threads shared: 5.857 us/node
+# run 5
+test node_cost_report ... allocs/node = 13.69, bytes/node = 7172, grad = [0.05274850989718443, 0.012650142358062133, 0.004523485147900727]
+round 0: 1 thread: 4.454 us/node
+round 0: 8 threads shared: 5.796 us/node
+round 1: 1 thread: 4.451 us/node
+round 1: 8 threads shared: 6.641 us/node
+round 2: 1 thread: 4.458 us/node
+round 2: 8 threads shared: 5.726 us/node
