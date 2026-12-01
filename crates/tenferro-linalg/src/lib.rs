@@ -159,6 +159,8 @@ mod flags;
 mod full_piv_lu;
 #[cfg(feature = "cuda")]
 mod gpu;
+#[cfg(any(feature = "cuda", feature = "rocm"))]
+pub mod gpu_provider;
 mod householder;
 mod lane;
 pub mod prelude;

@@ -130,8 +130,10 @@ t4a-cuda-runtime = { git = "https://github.com/tensor4all/t4a-gpu-backend", rev 
 # tensor4all/t4a-cuda-kernels#37 until 0.4.0 was published.
 t4a-cuda-kernels = "=0.4.0"
 # The runtime-loaded cuSOLVER/cuBLAS bindings that tenferro-linalg's CUDA path calls
-# (tlinalg-rs#102), released as tlinalg-gpu 0.1.0 (tracked in tenferro-rs#2835).
-tlinalg-gpu = { version = "=0.1.0", default-features = false }
+# (tlinalg-rs#102), released as tlinalg-gpu 0.1.0 (tracked in tenferro-rs#2835). 0.1.1 adds the
+# `rocm` feature (tlinalg-rs#128, tenferro-rs#2489 M3). It keeps the git pin until 0.1.1 is on
+# crates.io; scripts/check-git-pin-content.py fails until then, so this PR stays a draft.
+tlinalg-gpu = { git = "https://github.com/tensor4all/tlinalg-rs", rev = "b2858ae0c9171ded1a0748cf59f623f669e494d2", version = "=0.1.1", default-features = false }
 t4a-metal-runtime = { version = "=0.1.2" }
 sha2 = "0.10"
 omeco = "0.2.4"

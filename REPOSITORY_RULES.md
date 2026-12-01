@@ -439,7 +439,9 @@ constraints.
   operation-specific AD support behind an `autodiff` feature in the owning
   crate, not in `*-ad` companion crates.
 - User-facing operation crates expose backend features as `cuda` and `webgpu`.
-  A backend with no implementation keeps no placeholder feature. Do not document
+  A backend with no implementation keeps no placeholder feature. `tenferro-linalg` also has
+  `rocm`, which carries real code (the runtime-loaded `tlinalg-gpu` ROCm provider and the run-time
+  vendor selection in `gpu_provider`) but no ROCm engine yet; `cuda` and `rocm` are additive. Do not document
   or require a public `gpu` feature; use internal
   `cfg(any(feature = "cuda", feature = "webgpu"))` checks or internal helper
   features.
