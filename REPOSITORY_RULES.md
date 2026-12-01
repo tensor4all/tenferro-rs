@@ -444,7 +444,8 @@ constraints.
   vendor selection in `gpu_provider`) but no ROCm engine yet; `cuda` and `rocm` are additive. Do not document
   or require a public `gpu` feature; use internal
   `cfg(any(feature = "cuda", feature = "webgpu"))` checks or internal helper
-  features.
+  features (in `tenferro-linalg` the vendor-selection module uses
+  `cfg(any(feature = "cuda", feature = "rocm"))`).
 - Extension crates depend on the runtime, tensor, AD, or GPU crate they need;
   dependency flow must not require a facade crate to depend back on them.
 - Extension AD rules are owned by an explicit `tenferro_ad::AdContext` or rule
