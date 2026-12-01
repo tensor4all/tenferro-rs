@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import importlib.util
 import pathlib
+import subprocess
 import sys
 import tempfile
 
@@ -60,6 +61,48 @@ def test_non_commit_checkout_targets_remain_allowed() -> None:
         assert CHECKER.guide_commit_checkout_hashes(root) == []
 
 
+def _git(cwd: pathlib.Path, *args: str) -> str:
+    done = subprocess.run(
+        ["git", "-c", "user.name=t", "-c", "user.email=t@example.invalid", *args],
+        cwd=cwd, capture_output=True, text=True, check=True,
+    )
+    return done.stdout.strip()
+
+
+def test_rev_reachability_rejects_orphaned_sha() -> None:
+    with tempfile.TemporaryDirectory() as tmp:
+        repo = pathlib.Path(tmp) / "remote"
+        repo.mkdir()
+        _git(repo, "init", "-q", "-b", "main")
+        for name in ("a", "b", "c"):
+            (repo / name).write_text(name)
+            _git(repo, "add", name)
+            _git(repo, "commit", "-q", "-m", name)
+        tip = _git(repo, "rev-parse", "HEAD")
+        ancestor = _git(repo, "rev-parse", "HEAD~1")
+        # Orphan: only reachable from a pull ref, like the real cpueinsum-rs#92 head.
+        _git(repo, "checkout", "-q", "-b", "scratch", "HEAD~2")
+        (repo / "x").write_text("x")
+        _git(repo, "add", "x")
+        _git(repo, "commit", "-q", "-m", "x")
+        orphan = _git(repo, "rev-parse", "HEAD")
+        _git(repo, "update-ref", "refs/pull/1/head", orphan)
+        _git(repo, "checkout", "-q", "main")
+        _git(repo, "branch", "-D", "scratch")
+        url = repo.as_uri()
+
+        CHECKER.check_rev_reachable(url, tip)  # branch tip: ls-remote only
+        CHECKER.check_rev_reachable(url, ancestor)  # ancestor: graph fetch
+        for bad in (orphan, orphan[:7]):
+            try:
+                CHECKER.check_rev_reachable(url, bad)
+            except RuntimeError as error:
+                assert f"rev {bad} is not reachable from any ref in {url}" in str(error)
+            else:  # pragma: no cover
+                raise AssertionError(f"{bad} should be rejected")
+
+
 if __name__ == "__main__":
     test_all_guides_reject_commit_checkout_hashes()
     test_non_commit_checkout_targets_remain_allowed()
+    test_rev_reachability_rejects_orphaned_sha()
