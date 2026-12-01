@@ -1,0 +1,157 @@
+   Compiling proc-macro2 v1.0.107
+   Compiling unicode-ident v1.0.27
+   Compiling quote v1.0.47
+   Compiling autocfg v1.5.1
+   Compiling bytemuck v1.25.2
+   Compiling crossbeam-utils v0.8.23
+   Compiling crossbeam-epoch v0.9.21
+   Compiling crossbeam-deque v0.8.8
+   Compiling rayon-core v1.13.0
+   Compiling either v1.19.0
+   Compiling cfg-if v1.0.5
+   Compiling libm v0.2.16
+   Compiling bitflags v2.13.2
+   Compiling version_check v0.9.5
+   Compiling paste v1.0.15
+   Compiling libc v0.2.191
+   Compiling thiserror v1.0.69
+   Compiling pulp-wasm-simd-flag v0.1.1
+   Compiling reborrow v0.5.5
+   Compiling nano-gemm-codegen v0.2.1
+   Compiling tinyvec v1.13.3
+   Compiling dyn-stack-macros v0.1.3
+   Compiling once_cell v1.21.4
+   Compiling syn v1.0.109
+   Compiling seq-macro v0.3.6
+   Compiling nano-gemm-core v0.2.1
+   Compiling num-traits v0.2.19
+   Compiling serde_core v1.0.229
+   Compiling thiserror v2.0.21
+   Compiling defer v0.2.1
+   Compiling fearless_simd v1.2.0
+   Compiling tenferro-core-ops v0.13.0 (/home/shinaoka/work/tenferro-rs-2834/crates/tenferro-core-ops)
+   Compiling generativity v1.2.1
+   Compiling equator-macro v0.6.0
+   Compiling nano-gemm-f64 v0.2.1
+   Compiling nano-gemm-c64 v0.2.1
+   Compiling raw-cpuid v11.6.0
+   Compiling pulp v0.22.3
+   Compiling nano-gemm-f32 v0.2.1
+   Compiling dyn-stack v0.13.2
+   Compiling nano-gemm-c32 v0.2.1
+   Compiling zerocopy v0.8.63
+   Compiling zmij v1.0.23
+   Compiling serde v1.0.229
+   Compiling foldhash v0.2.0
+   Compiling serde_json v1.0.154
+   Compiling computegraph v0.1.0
+   Compiling crossbeam-channel v0.5.17
+   Compiling crossbeam-queue v0.3.14
+   Compiling equator v0.6.0
+   Compiling t4a-cost v0.1.0
+   Compiling itoa v1.0.18
+   Compiling t4a-desc v0.1.0
+   Compiling memchr v2.8.3
+   Compiling target-tuple v1.0.2
+   Compiling syn v2.0.119
+   Compiling syn v3.0.9
+   Compiling elem-simd-math v0.1.2
+   Compiling hashbrown v0.17.1
+   Compiling atomic-wait v1.1.0
+   Compiling num-complex v0.4.6
+   Compiling num_cpus v1.17.0
+   Compiling anstyle v1.0.14
+   Compiling regex-syntax v0.8.11
+   Compiling winnow v1.0.5
+   Compiling plotters-backend v0.3.7
+   Compiling clap_lex v1.1.1
+   Compiling ciborium-io v0.2.2
+   Compiling serde_spanned v1.1.3
+   Compiling toml_datetime v1.1.3+spec-1.1.0
+   Compiling itertools v0.10.5
+   Compiling same-file v1.0.6
+   Compiling toml_writer v1.2.0+spec-1.1.0
+   Compiling crossbeam v0.8.5
+   Compiling lru v0.18.5
+   Compiling cast v0.3.0
+   Compiling strided-traits v0.17.0
+   Compiling thiserror-impl v1.0.69
+   Compiling equator-macro v0.4.2
+   Compiling equator-macro v0.2.1
+   Compiling thiserror-impl v2.0.21
+   Compiling interpol v0.2.1
+   Compiling serde_derive v1.0.229
+   Compiling zerocopy-derive v0.8.63
+   Compiling tenferro-internal-extension-macros v0.13.0 (/home/shinaoka/work/tenferro-rs-2834/crates/tenferro-internal-extension-macros)
+   Compiling tcontract-kernel v0.14.0
+   Compiling rayon v1.12.0
+   Compiling toml_parser v1.1.5+spec-1.1.0
+   Compiling plotters-svg v0.3.7
+   Compiling clap_builder v4.6.7
+   Compiling regex-automata v0.4.18
+   Compiling criterion-plot v0.5.0
+   Compiling walkdir v2.5.0
+   Compiling is-terminal v0.4.17
+   Compiling tidu v0.3.0
+   Compiling anes v0.1.6
+   Compiling glob v0.3.4
+   Compiling equator v0.2.2
+   Compiling equator v0.4.2
+   Compiling t4a-private-gemm-x86 v0.1.28
+   Compiling oorandom v11.1.5
+   Compiling termcolor v1.4.1
+   Compiling plotters v0.3.7
+   Compiling qd v0.8.0
+   Compiling toml v1.2.1+spec-1.1.0
+   Compiling clap v4.6.7
+   Compiling regex v1.10.6
+   Compiling nano-gemm v0.2.2
+   Compiling strided-view v0.17.0
+   Compiling colmat-traits v0.25.0
+   Compiling tinytemplate v1.2.1
+   Compiling threadteam v0.6.0
+   Compiling t4a-gemm-common v0.20.4
+   Compiling spindle v0.2.6
+   Compiling tenferro-tensor-core v0.13.0 (/home/shinaoka/work/tenferro-rs-2834/crates/tenferro-tensor-core)
+   Compiling trybuild v1.0.122
+   Compiling half v2.7.1
+   Compiling t4a-gemm-c64 v0.20.1
+   Compiling t4a-gemm-f64 v0.20.1
+   Compiling t4a-gemm-c32 v0.20.1
+   Compiling t4a-gemm-f32 v0.20.1
+   Compiling strided-perm v0.17.0
+   Compiling ciborium-ll v0.2.2
+   Compiling tenferro-tensor v0.13.0 (/home/shinaoka/work/tenferro-rs-2834/crates/tenferro-tensor)
+   Compiling strided-basic v0.17.0
+   Compiling t4a-gemm v0.20.1
+   Compiling ciborium v0.2.2
+   Compiling colmat v0.34.0
+   Compiling criterion v0.5.1
+   Compiling strided-fused v0.17.0
+   Compiling strided-nn v0.17.0
+   Compiling strided-kernel v0.17.0
+   Compiling tcontract-exec v0.14.0
+   Compiling tcontract v0.15.0
+   Compiling cpueinsum v0.14.0
+   Compiling tenferro-cpu-basic v0.13.0 (/home/shinaoka/work/tenferro-rs-2834/crates/tenferro-cpu-basic)
+   Compiling tenferro-internal-ops v0.13.0 (/home/shinaoka/work/tenferro-rs-2834/crates/tenferro-internal-ops)
+   Compiling tenferro-internal-cpu-kernels v0.13.0 (/home/shinaoka/work/tenferro-rs-2834/crates/tenferro-internal-cpu-kernels)
+   Compiling tenferro-cpu-fused v0.13.0 (/home/shinaoka/work/tenferro-rs-2834/crates/tenferro-cpu-fused)
+   Compiling tenferro-runtime v0.13.0 (/home/shinaoka/work/tenferro-rs-2834/crates/tenferro-runtime)
+   Compiling tenferro-cpu v0.13.0 (/home/shinaoka/work/tenferro-rs-2834/crates/tenferro-cpu)
+   Compiling tenferro-ad v0.13.0 (/home/shinaoka/work/tenferro-rs-2834/crates/tenferro-ad)
+    Finished `release` profile [optimized] target(s) in 3.22s
+     Running tests/node_cost.rs (target/release/deps/node_cost-9faccac7f64ecff7)
+
+running 1 test
+test node_cost_report ... allocs/node = 17.68, bytes/node = 8683, grad = [0.05274850989718443, 0.012650142358062133, 0.004523485147900727]
+round 0: 1 thread: 7.183 us/node
+round 0: 8 threads shared: 10.702 us/node
+round 1: 1 thread: 7.160 us/node
+round 1: 8 threads shared: 10.691 us/node
+round 2: 1 thread: 7.097 us/node
+round 2: 8 threads shared: 10.773 us/node
+ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 1 filtered out; finished in 6.51s
+
