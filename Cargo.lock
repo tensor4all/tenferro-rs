@@ -2425,7 +2425,7 @@ dependencies = [
 [[package]]
 name = "tlinalg-gpu"
 version = "0.1.1"
-source = "git+https://github.com/tensor4all/tlinalg-rs?rev=b2858ae0c9171ded1a0748cf59f623f669e494d2#b2858ae0c9171ded1a0748cf59f623f669e494d2"
+source = "git+https://github.com/tensor4all/tlinalg-rs?rev=0a88e5e20f542b3f384d38f3e540f66d7f96bb2c#0a88e5e20f542b3f384d38f3e540f66d7f96bb2c"
 dependencies = [
  "libloading 0.8.9",
  "num-complex",
