@@ -110,6 +110,10 @@ impl ExecutionEngine for RecordingEngine {
         self.inner.target()
     }
 
+    fn event_domain_driver(&self) -> std::sync::Arc<dyn tenferro_runtime::EventDomainDriver> {
+        self.inner.event_domain_driver()
+    }
+
     fn as_any_mut(&mut self) -> &mut dyn std::any::Any {
         self.inner.as_any_mut()
     }

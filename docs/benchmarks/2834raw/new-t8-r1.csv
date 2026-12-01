@@ -1,0 +1,9 @@
+mlp,8,backward,100,1000,118.08,115.11,120.74,916.9
+mlp,8,fwd+bwd,100,1000,215.47,209.68,219.01,234.2
+# mlp prepared_derivatives entries=0 hits=0 misses=0; ad_transforms entries=0 hits=0 misses=0
+svd64,8,backward,50,500,277.15,271.30,281.93,2821.6
+svd64,8,fwd+bwd,50,500,641.59,632.01,647.38,646.6
+# svd64 prepared_derivatives entries=0 hits=0 misses=0; ad_transforms entries=0 hits=0 misses=0
+svd512,8,backward,3,15,7492.39,7417.14,7581.49,11424.4
+svd512,8,fwd+bwd,3,15,24968.39,24850.99,25039.09,25149.0
+# svd512 prepared_derivatives entries=0 hits=0 misses=0; ad_transforms entries=0 hits=0 misses=0

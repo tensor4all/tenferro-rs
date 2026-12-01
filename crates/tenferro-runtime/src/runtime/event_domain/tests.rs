@@ -27,3 +27,35 @@ fn immediate_completion_as_any_exposes_the_completion_object() -> crate::Result<
     );
     Ok(())
 }
+
+#[test]
+fn coalesced_runs_of_one_driver_share_its_ready_token() -> crate::Result<()> {
+    let domain = test_domain();
+    let driver = ImmediateEventDomainDriver::new();
+    let mut tokens = Vec::new();
+    for _ in 0..2 {
+        let mut run = driver.begin_run(domain)?;
+        assert!(run.enable_single_domain_coalescing());
+        let mut launch = || Ok(());
+        tokens.push(run.enqueue(&[], &mut launch)?);
+        tokens.push(run.enqueue(&[], &mut launch)?);
+    }
+    assert!(
+        tokens
+            .windows(2)
+            .all(|pair| Arc::ptr_eq(&pair[0], &pair[1])),
+        "every coalesced completion of one driver is the driver's token"
+    );
+    Ok(())
+}
+
+#[test]
+fn uncoalesced_run_still_gets_a_fresh_token_per_launch() -> crate::Result<()> {
+    let domain = test_domain();
+    let mut run = ImmediateEventDomainDriver::new().begin_run(domain)?;
+    let mut launch = || Ok(());
+    let first = run.enqueue(&[], &mut launch)?;
+    let second = run.enqueue(&[], &mut launch)?;
+    assert!(!Arc::ptr_eq(&first, &second));
+    Ok(())
+}
