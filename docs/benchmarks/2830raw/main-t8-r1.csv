@@ -1,0 +1,14 @@
+# label=main threads=8 rep=1 taskset=0-7 host=shinaoka-EVO-X1Pro 2026-11-30T23:51:08Z rev=78b7e55c
+# case,threads,mode,warmup,samples,median_us,min_us,p90_us,cold_first_us
+tiny,8,backward,200,2000,20.50,19.80,20.92,630.4
+tiny,8,fwd+bwd,200,2000,31.30,30.09,31.83,30.7
+# tiny prepared_derivatives entries=0 hits=0 misses=0; ad_transforms entries=0 hits=0 misses=0
+mlp,8,backward,100,1000,244.73,222.69,255.42,1322.8
+mlp,8,fwd+bwd,100,1000,475.80,432.59,487.95,474.8
+# mlp prepared_derivatives entries=0 hits=0 misses=0; ad_transforms entries=0 hits=0 misses=0
+svd64,8,backward,50,500,485.71,472.78,507.03,4138.9
+svd64,8,fwd+bwd,50,500,1074.97,1058.68,1137.95,1080.5
+# svd64 prepared_derivatives entries=0 hits=0 misses=0; ad_transforms entries=0 hits=0 misses=0
+svd512,8,backward,3,15,18830.97,18405.32,18965.90,24544.2
+svd512,8,fwd+bwd,3,15,52302.99,50414.77,52645.98,51943.3
+# svd512 prepared_derivatives entries=0 hits=0 misses=0; ad_transforms entries=0 hits=0 misses=0

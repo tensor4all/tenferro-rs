@@ -1,0 +1,7 @@
+test node_cost_report ... allocs/node = 17.62, bytes/node = 8653, grad = [0.05274850989718443, 0.012650142358062133, 0.004523485147900727]
+round 0: 1 thread: 7.142 us/node
+round 0: 8 threads shared: 11.288 us/node
+round 1: 1 thread: 7.159 us/node
+round 1: 8 threads shared: 11.346 us/node
+round 2: 1 thread: 7.143 us/node
+round 2: 8 threads shared: 11.326 us/node
