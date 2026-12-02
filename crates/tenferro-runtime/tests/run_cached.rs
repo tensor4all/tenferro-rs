@@ -5,6 +5,7 @@
 //! a copy (see `binary_allocations.rs`), and count only the measuring thread.
 
 use std::alloc::{GlobalAlloc, Layout, System};
+use std::hint::black_box;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use tenferro_cpu::CpuEngine;
@@ -255,6 +256,36 @@ fn a_debug_build_rejects_a_mismatched_input_signature() {
     assert_eq!(actual, expected);
 }
 
+/// #2791: `run` on a prepared program with matching inputs allocates no more
+/// than `run_cached`, which checks nothing per call. Whatever is left is the
+/// execution path's own cost, not a signature or metadata rebuild, and the only
+/// payload-sized buffer is the output.
+#[test]
+fn run_matching_the_prepared_signature_allocates_no_more_than_run_cached() {
+    let _guard = serialize();
+    let mut engine = CpuEngine::serial();
+    let runtime = new_runtime(&engine);
+    let x = data();
+    let (_graph, prepared) = exp_prepared(&engine, &runtime, &x);
+    let reads = [TensorRead::from_tensor(&x)];
+    // The engine settles its one-time lazy state on the first run, so measure
+    // two runs that both find it settled.
+    runtime.run(&mut [&mut engine], &prepared, &reads).unwrap();
+    let (cached, cached_total, _) =
+        counted(|| runtime.run_cached(&mut engine, &prepared, &reads).unwrap());
+    black_box(cached);
+    let (outputs, total, payload) =
+        counted(|| runtime.run(&mut [&mut engine], &prepared, &reads).unwrap());
+    black_box(owned(&outputs[0]));
+    // The warmed engine takes the output buffer from its pool, so at most one
+    // payload-sized allocation is left.
+    assert!(payload <= 1, "{payload} payload-sized allocations");
+    assert_eq!(
+        total, cached_total,
+        "run allocated {total} times against run_cached's {cached_total}"
+    );
+}
+
 #[test]
 fn matches_reads_allocates_nothing() {
     let _guard = serialize();
@@ -345,4 +376,25 @@ fn reshape_of_a_slot_used_again_still_copies() {
         owned(&outputs[0]).as_slice::<f64>().unwrap(),
         owned(&outputs[2]).as_slice::<f64>().unwrap()
     );
+}
+
+/// A cache hit in `run` builds no `InputSignature` (#2791): its allocations are
+/// the engine's own, so a run on a warm engine allocates the same on every call,
+/// and the signature comparison alone allocates nothing.
+#[test]
+fn run_hit_allocations_are_stable_and_signature_free() {
+    let _guard = serialize();
+    let mut engine = CpuEngine::serial();
+    let runtime = new_runtime(&engine);
+    let x = data();
+    let (_graph, prepared) = exp_prepared(&engine, &runtime, &x);
+    let reads = [TensorRead::from_tensor(&x)];
+    let _ = runtime.run(&mut [&mut engine], &prepared, &reads).unwrap();
+    let (_, first, _) = counted(|| runtime.run(&mut [&mut engine], &prepared, &reads).unwrap());
+    let (_, second, _) = counted(|| runtime.run(&mut [&mut engine], &prepared, &reads).unwrap());
+    eprintln!("run hit allocations: {first}, {second}");
+    assert_eq!(first, second);
+    let signature = InputSignature::from_reads(&reads).unwrap();
+    let (_, signature_allocations, _) = counted(|| signature.matches_reads(&reads));
+    assert_eq!(signature_allocations, 0);
 }
