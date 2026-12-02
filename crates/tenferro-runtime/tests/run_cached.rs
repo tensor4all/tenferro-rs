@@ -346,3 +346,24 @@ fn reshape_of_a_slot_used_again_still_copies() {
         owned(&outputs[2]).as_slice::<f64>().unwrap()
     );
 }
+
+/// A cache hit in `run` builds no `InputSignature` (#2791): its allocations are
+/// the engine's own, so a run on a warm engine allocates the same on every call,
+/// and the signature comparison alone allocates nothing.
+#[test]
+fn run_hit_allocations_are_stable_and_signature_free() {
+    let _guard = serialize();
+    let mut engine = CpuEngine::serial();
+    let runtime = new_runtime(&engine);
+    let x = data();
+    let (_graph, prepared) = exp_prepared(&engine, &runtime, &x);
+    let reads = [TensorRead::from_tensor(&x)];
+    let _ = runtime.run(&mut [&mut engine], &prepared, &reads).unwrap();
+    let (_, first, _) = counted(|| runtime.run(&mut [&mut engine], &prepared, &reads).unwrap());
+    let (_, second, _) = counted(|| runtime.run(&mut [&mut engine], &prepared, &reads).unwrap());
+    eprintln!("run hit allocations: {first}, {second}");
+    assert_eq!(first, second);
+    let signature = InputSignature::from_reads(&reads).unwrap();
+    let (_, signature_allocations, _) = counted(|| signature.matches_reads(&reads));
+    assert_eq!(signature_allocations, 0);
+}
