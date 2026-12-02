@@ -70,3 +70,9 @@ At equal samples the port is not 48x slower; it is ~10 % faster than the
 prototype on this machine. The issue's 48x is 4.2 s/sample at 10 samples vs
 0.088 s/sample at 1000 samples. The remaining question for this issue is
 whether v0 itself has a removable cost; the profile below answers that.
+
+## Profile of the execute path (milestone 2)
+
+- Turn start (2026-12-02): profiling `bench2850` n30m14, 10 bitstrings,
+  16 threads, c64 under `perf record -g --freq 200` (cap 60 s), to name the
+  root cause at file:line.
