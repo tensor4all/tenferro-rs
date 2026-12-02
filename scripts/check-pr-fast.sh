@@ -239,7 +239,8 @@ fi
 # `scripts/check-api-registry-conformance.py` on it (#2602); locally the same
 # script does both when the pinned nightly and `cargo-public-api` are
 # installed. This gate keeps the checker's logic tested (its self-test) on
-# every code change.
+# every code change, and the self-test is also part of the ci-config profile so
+# a CI-only change to the checker runs its only guard (#2685).
 if [[ "${change_class}" == "code" ]]; then
   run run_python scripts/test-check-api-registry-conformance.py
 else

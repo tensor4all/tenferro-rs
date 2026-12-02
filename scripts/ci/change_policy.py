@@ -94,6 +94,14 @@ _CI_FILES = frozenset(
         # paid GPU lane (#2512).
         "scripts/repository-rules-review.py",
         "scripts/test-repository-rules-review.py",
+        # The registry-conformance checker and its self-test. The checker runs
+        # in the `api-surface` job and from `scripts/api-snapshot.sh`; the
+        # self-test synthesizes the compiled surface from the `api_ops!`
+        # registries. Both are standard-library Python that the pod never
+        # imports, so a change to either belongs to the CI lane and must not
+        # reserve the paid GPU lane (#2685, #2751).
+        "scripts/check-api-registry-conformance.py",
+        "scripts/test-check-api-registry-conformance.py",
     }
 )
 _CI_PREFIXES = (".github/workflows/", "scripts/ci/")

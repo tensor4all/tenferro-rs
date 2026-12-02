@@ -97,6 +97,26 @@ class ChangePolicyTests(unittest.TestCase):
         self.assertFalse(policy.run_docs)
         self.assertFalse(policy.run_rust)
 
+    def test_api_registry_checker_uses_ci_config_lane(self) -> None:
+        """#2685: the checker and its self-test are Python the pod never imports.
+
+        The `api-surface` job runs `test-check-api-registry-conformance.py`
+        unconditionally and the checker itself when the workspace compiles, so
+        a change to either must re-run the CI-configuration lane without
+        reserving the paid GPU lane.
+        """
+        for path in (
+            "scripts/check-api-registry-conformance.py",
+            "scripts/test-check-api-registry-conformance.py",
+        ):
+            with self.subTest(path=path):
+                policy = classify_paths([path])
+                self.assertIs(policy.change_class, ChangeClass.CI_ONLY)
+                self.assertTrue(policy.run_ci_config)
+                self.assertFalse(policy.run_rust)
+                self.assertFalse(policy.run_gpu)
+                self.assertFalse(policy.run_macos)
+
     def test_review_gate_python_scripts_use_ci_config_lane(self) -> None:
         """`review_bot.yml` runs the reviewer; no pod ever imports either file.
 

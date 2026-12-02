@@ -80,3 +80,16 @@ depends on: `scripts/api-snapshot.sh` compiles the surface from the PR's
 merge commit into a temporary directory (#2663) and the check runs on that
 generated surface; no snapshot files are committed. Regenerating the surface
 does not make an undeclared spelling pass.
+
+**Retired entries.** An exception row with `status: retired` is a tombstone,
+not an allowance (#2685): it records a symbol the public surface must no longer
+carry, such as the removed `with_exec` linalg functions (E08 in
+`crates/tenferro-linalg/src/api/registry.rs`) or the `TraceContextEinsumExt`
+methods (E07 in `crates/tenferro-einsum/src/api/registry.rs`). The same check
+fails when a retired symbol reappears in any compiled profile, naming the
+symbol, the profile and the registry entry. A retired trait or type method is
+matched with its owner, so a legitimate same-named method on another trait is
+unaffected; a retired free function is matched by crate and name, so moving it
+to another module or re-exporting it under a new path does not evade the check.
+`scripts/test-check-api-registry-conformance.py` reintroduces both shapes as
+negative fixtures.
