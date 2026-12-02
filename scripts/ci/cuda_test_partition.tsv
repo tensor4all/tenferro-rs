@@ -1608,7 +1608,12 @@ host	tenferro-linalg	error::tests::gpu_error_keeps_each_failure_class
 host	tenferro-linalg	error::tests::invalid_workspace_keeps_typed_backend_source
 host	tenferro-linalg	error::tests::provider_status_keeps_typed_backend_source
 host	tenferro-linalg	extension::cuda_tests::session_support_admits_cuda_full_svd_and_still_rejects_the_missing_kernels
+host	tenferro-linalg	eig_normalize::tests::a_column_whose_norm_exceeds_the_element_max_still_normalizes
+host	tenferro-linalg	eig_normalize::tests::a_failing_column_leaves_the_whole_slice_untouched
 host	tenferro-linalg	eig_normalize::tests::a_huge_f32_column_does_not_square_to_infinity
+host	tenferro-linalg	eig_normalize::tests::a_huge_f32_column_normalizes_to_the_exact_unit_vector
+host	tenferro-linalg	eig_normalize::tests::a_huge_f64_column_normalizes_to_the_exact_unit_vector
+host	tenferro-linalg	eig_normalize::tests::a_non_finite_column_is_still_rejected
 host	tenferro-linalg	eig_normalize::tests::a_short_slice_is_rejected_before_anything_is_written
 host	tenferro-linalg	eig_normalize::tests::a_tiny_f64_column_does_not_square_to_zero
 host	tenferro-linalg	eig_normalize::tests::a_zero_column_count_is_rejected
