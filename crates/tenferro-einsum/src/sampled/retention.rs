@@ -51,14 +51,15 @@ fn element_bytes(dtype: DType) -> usize {
 ///
 /// The limit only ever rises: an engine without a pool, one whose limit is
 /// already at least `bytes`, or one whose caller disabled retention (limit
-/// zero) is left as it is. Dropping the scope restores the previous limit.
-pub(crate) struct RetentionScope<'a> {
-    engine: &'a mut dyn Engine,
+/// zero) is left as it is. Dropping the scope restores the previous limit,
+/// on a normal return, an early `?` return and an unwind alike.
+pub(crate) struct RetentionScope<'a, E: Engine + ?Sized> {
+    engine: &'a mut E,
     previous: Option<usize>,
 }
 
-impl<'a> RetentionScope<'a> {
-    pub(crate) fn enter(engine: &'a mut dyn Engine, bytes: usize) -> Self {
+impl<'a, E: Engine + ?Sized> RetentionScope<'a, E> {
+    pub(crate) fn enter(engine: &'a mut E, bytes: usize) -> Self {
         let previous = engine
             .buffer_retention_limit_bytes()
             .filter(|&current| current != 0 && current < bytes);
@@ -69,7 +70,7 @@ impl<'a> RetentionScope<'a> {
     }
 }
 
-impl Drop for RetentionScope<'_> {
+impl<E: Engine + ?Sized> Drop for RetentionScope<'_, E> {
     fn drop(&mut self) {
         if let Some(previous) = self.previous {
             self.engine.set_buffer_retention_limit_bytes(previous);
@@ -77,16 +78,19 @@ impl Drop for RetentionScope<'_> {
     }
 }
 
-impl<'a> Deref for RetentionScope<'a> {
-    type Target = dyn Engine + 'a;
+impl<E: Engine + ?Sized> Deref for RetentionScope<'_, E> {
+    type Target = E;
 
-    fn deref(&self) -> &Self::Target {
-        &*self.engine
+    fn deref(&self) -> &E {
+        self.engine
     }
 }
 
-impl<'a> DerefMut for RetentionScope<'a> {
-    fn deref_mut(&mut self) -> &mut Self::Target {
-        &mut *self.engine
+impl<E: Engine + ?Sized> DerefMut for RetentionScope<'_, E> {
+    fn deref_mut(&mut self) -> &mut E {
+        self.engine
     }
 }
+
+#[cfg(test)]
+mod tests;
