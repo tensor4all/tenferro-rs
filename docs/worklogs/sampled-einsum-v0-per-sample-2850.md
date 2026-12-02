@@ -1,10 +1,15 @@
 # Sampled einsum v0: per-sample cost on n30m14 (#2850)
 
-Work in progress: the profile and the fix land in later commits on this branch.
+Work in progress: the fix lands in a later commit on this branch.
 
 ## Decisions
 
-- (pending) Root cause from a per-instruction profile of the v0 executor.
+- Root cause (milestone 2): the CPU buffer pool's 100 MiB retention cap
+  (`crates/tenferro-cpu-basic/src/buffer_pool.rs:47`) makes every recycled
+  2^30-element (8 GiB) temporary an immediate serial `munmap`
+  (`buffer_pool.rs:397` -> `:740` -> `:777` -> `:268`) on the calling thread
+  while the 16-thread team idles, and the next step re-faults a fresh
+  8 GiB buffer. Not a per-sample cost: it is per large `Dense` step.
 
 ## Verification conclusions and constraints
 
@@ -76,3 +81,90 @@ whether v0 itself has a removable cost; the profile below answers that.
 - Turn start (2026-12-02): profiling `bench2850` n30m14, 10 bitstrings,
   16 threads, c64 under `perf record -g --freq 200` (cap 60 s), to name the
   root cause at file:line.
+
+- Tool: `perf` is unavailable on this worker (`perf_event_paranoid` = 4, no
+  sudo), so the profile is gdb stack sampling: the runner under gdb, SIGINT
+  every ~0.7 s, `thread apply all bt` per stop; 60 stops spread over the
+  correctness `execute` and the timed `execute` (10 bitstrings, 16 threads,
+  c64), 1020 thread stacks (17 threads per stop). Same binary as milestone 1
+  (built from this branch's base, release + line tables).
+
+### Top symbols by self time (share of all 1020 thread stacks)
+
+| % | symbol (source) |
+|---:|---|
+| 59.9 | `syscall` futex wait: idle team members parked (`threadteam` `park_member`, rayon `sleep`) |
+| 12.9 | `planar` GEMM micro-kernel (`src/kernels/macros.rs`, via `tcontract` `tile_call`) |
+| 11.6 | `writeback_rows` (`tcontract-kernel-0.14.0/src/pack/writeback.rs:452`) |
+| 3.7 | `pack_panel_fmt` (`tcontract-kernel-0.14.0/src/pack/pack.rs`) |
+| 2.3 | `__GI_munmap` (main thread only, see below) |
+| 1.9 | `strided-basic` `map_view.rs` pointwise kernel |
+| 1.1 | `planar_edge` GEMM edge kernel |
+| 0.9 | `ptr::write` |
+| 0.8 | `slice::index` |
+| 0.6 | `Range::spec_next` |
+| 0.5 | `emit_fmt` (`tcontract-kernel` `pack.rs`) |
+| 0.5 | `strided-basic` `gather_plan.rs:984` (IndexSelect gather) |
+| 0.4 | `compute_block` (`tcontract-0.15.0/src/driver/tile.rs`) |
+| 0.3 | `cmp::lt` |
+| 0.3 | `fill` (`src/pack/scatter/map.rs`) |
+| 0.3 | `ptr::read` |
+| 0.3 | `cmp::clamp` |
+| 0.3 | `tinyvec` `deref` |
+| 0.2 | `tcontract-kernel` `pack/scatter.rs:329` (plan-time `unbroken_fraction`) |
+| 0.2 | `advance_replay_state` (`strided-basic` `gather_plan.rs:1048`) |
+
+Of the 386 non-idle stacks: GEMM micro-kernel 34 %, `writeback_rows` 31 %,
+`pack_panel_fmt` 10 %, pointwise map 5 %. The per-thread view hides the
+serial part, so the wall-clock view is per stop:
+
+- main thread in `__GI_munmap` in **23 of 60 stops (38 %)**, and in every one
+  of those 23 stops **0 of 16** team members is running (all parked);
+- in most other stops 7-15 members run the dense GEMM
+  (`tcontract` `static_grid.rs:276` `run_strip` -> `compute_block` -> micro-kernel
+  / `writeback_rows`).
+
+### Hot paths
+
+- Serial path (38 % of stops): `bench2850 main` -> `SampledEinsumPlan::execute`
+  (`tenferro-einsum/src/sampled.rs:607`) -> `execute_with_stats` (`sampled.rs:645`)
+  -> `execute_concrete` (`sampled/exec.rs:289`, frame as reported; the drop of a
+  slot temporary) -> `Tensor` drop (`tenferro-tensor/src/types.rs:2736`) ->
+  `HostBufferRecycler::recycle` (`tenferro-cpu-basic/src/buffer_pool.rs:397`) ->
+  `enforce_retention_limit` (`:740`) -> `evict_smallest_retained_buffer` (`:777`)
+  -> `evict_one_from_pool` (`:268`) -> `free` -> `munmap`.
+- Parallel path: `tcontract` `driver/mod.rs:1087` -> `static_grid.rs:276`
+  `run_strip` -> `tile.rs:417` `compute_block` -> micro-kernel `planar`, and
+  `emit_tile` -> `writeback.rs:265/364/452` `writeback_rows`. `writeback_rows`
+  at 31 % of busy time is consistent with first-touch page faults on freshly
+  mapped 8 GiB outputs (the profile cannot separate faults from stores).
+
+### Root cause
+
+`DEFAULT_MAX_RETAINED_CAPACITY_BYTES = 100 MiB`
+(`crates/tenferro-cpu-basic/src/buffer_pool.rs:47`), enforced on every recycle at
+`buffer_pool.rs:397`. The n30m14 10-sample plan has eight sample-independent
+`Dense` steps with 2^30-element (8 GiB at c64) results (steps 123-145 in the
+plan report). Each such temporary, when freed by `execute_concrete`, is recycled
+into the pool, exceeds the cap, and is evicted at once: `munmap` of 8 GiB on the
+calling thread while the whole team waits. The next large step gets no reuse,
+maps a fresh 8 GiB buffer and page-faults it in again inside the GEMM writeback.
+
+A/B, same binary, same machine state, only the existing env override changed
+(10 bitstrings, 16 threads, c64, timed `execute`, two runs each):
+
+| `TENFERRO_BUFFER_POOL_MAX_RETAINED_BYTES` | execute s | peak RSS | fidelity |
+|---|---:|---:|---:|
+| unset (100 MiB) | 26.43, 27.11 | 16.2 GiB | 0.9999999996 |
+| 25769803776 (24 GiB) | 14.43, 15.01 | 19.4 GiB | 0.9999999996 |
+
+The cap alone is worth 1.8x (about 12 s of 26-27 s). It is a per-large-step
+cost, not a per-sample one: it scales with the number of 2^30-element
+temporaries in the plan, which is the same at 10 and 1000 samples. What remains
+after it (~14.5 s for 3.99e11 multiply-adds) is the plan's dense work.
+
+Minimal fix: none is a one-line change that is unmistakably right. Raising the
+global default cap changes memory policy for every CPU caller (here +3.2 GiB
+RSS); the alternatives (the sampled executor reusing or pre-sizing its own
+large temporaries, or the pool not evicting a buffer that its next acquire will
+want) are design decisions for the lead, not taken this turn. No code changed.
