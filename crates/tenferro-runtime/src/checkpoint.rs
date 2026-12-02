@@ -188,7 +188,7 @@ impl RetainedValue {
 
 #[cfg(test)]
 mod tests {
-    use super::RetainedValue;
+    use super::{RetainedIntoError, RetainedValue};
     use tenferro_tensor::{Tensor, TensorRead};
 
     #[test]
@@ -207,5 +207,26 @@ mod tests {
 
         let read: TensorRead<'_> = retained.tensor_read().unwrap();
         assert_eq!(read.shape(), &[2]);
+    }
+
+    #[test]
+    fn a_unique_retained_value_hands_its_tensor_back() {
+        let tensor = Tensor::from_vec_col_major(vec![2], vec![1.0_f64, 2.0]).unwrap();
+        let retained = RetainedValue::from_tensor(tensor);
+
+        let tensor = retained.try_into_tensor().expect("unique handle extracts");
+        assert_eq!(tensor.shape(), &[2]);
+    }
+
+    #[test]
+    fn a_shared_retained_value_is_returned_unchanged() {
+        let tensor = Tensor::from_vec_col_major(vec![2], vec![1.0_f64, 2.0]).unwrap();
+        let retained = RetainedValue::from_tensor(tensor);
+        let other = retained.clone();
+
+        let refused = retained.try_into_tensor().unwrap_err();
+        assert!(matches!(refused, RetainedIntoError::Shared(_)));
+        drop(refused);
+        assert!(other.try_into_tensor().is_ok());
     }
 }
