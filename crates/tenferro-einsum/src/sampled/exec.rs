@@ -19,7 +19,7 @@ use tenferro_tensor::{
     TensorRead, TensorViewMut, TensorWrite,
 };
 
-use super::plan::{Instr, PairStep, Program};
+use super::plan::{Instr, PairGemm, PairStep, Program};
 use crate::chunked::{
     reshaped_read, reshaped_view_mut, run_chunks, run_chunks_staged, ChunkSource,
 };
@@ -168,6 +168,86 @@ impl ChunkSource for PairChunks<'_, '_> {
     }
 }
 
+/// A pairs step on the host with both operand rows read in place.
+///
+/// One `GroupedGemmJob` per `(pair, batch)` addresses the two slot buffers at
+/// `row * block + b * (m * k)` (left) and `row * block + b * (k * n)` (right),
+/// so no gathered copy of either operand exists. Output offsets run over the
+/// whole step result, which the jobs cover exactly once. `None` when this step
+/// cannot take the route (non-host operand or engine, dtype outside the four BLAS scalars,
+/// or a non-compact operand): the caller then uses the gathered chunks.
+fn pairs_direct(
+    step: &PairStep,
+    gemm: PairGemm,
+    left: &TensorRead<'_>,
+    right: &TensorRead<'_>,
+    exec: &mut dyn Engine,
+) -> Result<Option<Tensor>> {
+    use cpueinsum::{GroupedGemmJob, GroupedPlan};
+    use tenferro_tensor::{Complex32, Complex64, DType};
+
+    let dtype = left.dtype();
+    if right.dtype() != dtype {
+        return Ok(None);
+    }
+    let PairGemm { m, k, n, batch } = gemm;
+    let jobs: Vec<GroupedGemmJob> = (0..step.rows())
+        .flat_map(|p| {
+            let (lo, ro) = (
+                step.left_rows[p] * gemm.left_block(),
+                step.right_rows[p] * gemm.right_block(),
+            );
+            (0..batch).map(move |b| {
+                GroupedGemmJob::new(
+                    lo + b * m * k,
+                    ro + b * k * n,
+                    p * gemm.out_block() + b * m * n,
+                    m,
+                    k,
+                    n,
+                )
+            })
+        })
+        .collect();
+    macro_rules! run {
+        ($ty:ty, $one:expr) => {{
+            let (Ok(lhs), Ok(rhs)) = (left.as_slice::<$ty>(), right.as_slice::<$ty>()) else {
+                return Ok(None);
+            };
+            let plan = GroupedPlan::<$ty>::new(&jobs, &Default::default())
+                .map_err(|e| Error::planning(format!("grouped pair plan: {e}")))?;
+            let mut out = vec![<$ty>::default(); step.rows() * gemm.out_block()];
+            let ran = tenferro_cpu::with_cpu_engine(exec, |cpu| {
+                cpu.with_contraction_exec(|cpu_exec, _, _| {
+                    plan.execute_into(cpu_exec, $one, lhs, rhs, &mut out)
+                        .map_err(|e| {
+                            tenferro_tensor::Error::runtime_state(
+                                "sampled einsum grouped pairs",
+                                e.to_string(),
+                            )
+                        })
+                })
+            });
+            match ran {
+                // A non-CPU engine: the gathered chunks serve it.
+                None => return Ok(None),
+                Some(done) => done?,
+            };
+            Ok(Some(Tensor::from_vec_col_major(
+                step.out_shape.clone(),
+                out,
+            )?))
+        }};
+    }
+    match dtype {
+        DType::F32 => run!(f32, 1.0),
+        DType::F64 => run!(f64, 1.0),
+        DType::C32 => run!(Complex32, Complex32::new(1.0, 0.0)),
+        DType::C64 => run!(Complex64, Complex64::new(1.0, 0.0)),
+        _ => Ok(None),
+    }
+}
+
 /// Whether a pairs step writes its windows by copy: when the operands are on a
 /// device (see the comment at the call). Unit tests can force it on the host.
 fn stage_windows(left: &TensorRead<'_>) -> bool {
@@ -303,12 +383,25 @@ pub(crate) fn execute_concrete(
             }
             Instr::Pairs(step) => {
                 let dtype = slot(operands, &temps, step.left)?.dtype();
+                let staged = stage_windows(&slot(operands, &temps, step.left)?);
+                if let (Some(gemm), false) = (step.gemm, staged) {
+                    let (left, right) = (
+                        slot(operands, &temps, step.left)?,
+                        slot(operands, &temps, step.right)?,
+                    );
+                    if let Some(result) = pairs_direct(step, gemm, &left, &right, exec)? {
+                        live += numel(result.shape());
+                        stats.peak_elements = stats.peak_elements.max(live);
+                        stats.chunks += step.chunks();
+                        temps[step.out] = Some(result);
+                        continue;
+                    }
+                }
                 // A device engine takes a destination view of at most 8 modes
                 // (CUDA dot copy ABI), and a step result has one axis per
                 // label (rank 22 on the 30-qubit circuit). Its windows are
                 // taken on a rank-3 view `[prefix, rows, suffix]` of it, and
                 // each chunk is contracted into an owned tensor and copied in.
-                let staged = stage_windows(&slot(operands, &temps, step.left)?);
                 let mut result =
                     exec.fill_scalar(&step.out_shape, ContractionScalar::zero(dtype)?)?;
                 live += numel(result.shape());

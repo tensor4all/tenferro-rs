@@ -90,3 +90,51 @@ fn staged_windows_equal_view_windows() {
     }
     assert_eq!(chunk_counts, vec![5, 3, 1], "one-row, shorter tail, single");
 }
+
+/// The offset route (rows of the slots read in place by one grouped GEMM job
+/// per pair and batch index) equals the gathered route on a fixed input, and
+/// gathers no pair rows. a[a, k, x, i] and b[k, c, x, j] have the pair axis
+/// last in both slots and the labels in `[M, K, B, p]` / `[K, N, B, p]` order,
+/// so the step takes the route; small-integer values make both routes exact.
+#[test]
+fn offset_route_equals_gathered_route_and_gathers_nothing() {
+    let a = Tensor::from_vec_col_major(
+        vec![2, 3, 2, 4],
+        (0..48).map(|v| f64::from(v % 7) - 3.0).collect::<Vec<_>>(),
+    )
+    .unwrap();
+    let b = Tensor::from_vec_col_major(
+        vec![3, 2, 2, 3],
+        (0..36).map(|v| f64::from(v % 5) - 2.0).collect::<Vec<_>>(),
+    )
+    .unwrap();
+    let (i, j) = (u32::from(b'i'), u32::from(b'j'));
+    // Five distinct (i, j) pairs of the twelve; the left row 3 and right row 0 repeat.
+    let samples = Samples::new([i, j], 6, vec![0, 3, 1, 3, 2, 0, 1, 2, 0, 0, 1, 1]);
+    let options = SampleOptions::default().outer_select_ratio(0.0);
+    let plan =
+        SampledEinsumPlan::prepare(&[&a, &b], "akxi,kcxj->acxij", &samples, &options).unwrap();
+    let gemm = plan
+        .program
+        .instrs
+        .iter()
+        .find_map(|instr| match instr {
+            Instr::Pairs(step) => step.gemm,
+            _ => None,
+        })
+        .expect("a pairs step with in-place rows");
+    assert_eq!((gemm.m, gemm.k, gemm.n, gemm.batch), (2, 3, 2, 2));
+
+    let mut engine = CpuEngine::serial();
+    let (direct, direct_stats) = plan.execute_with_stats(&[&a, &b], &mut engine).unwrap();
+    FORCE_STAGED.with(|f| f.set(true));
+    let gathered = plan.execute_with_stats(&[&a, &b], &mut engine);
+    FORCE_STAGED.with(|f| f.set(false));
+    let (gathered, gathered_stats) = gathered.unwrap();
+    assert_eq!(direct.shape(), gathered.shape());
+    assert_eq!(
+        direct.as_slice::<f64>().unwrap(),
+        gathered.as_slice::<f64>().unwrap()
+    );
+    assert!(gathered_stats.gathered_rows >= direct_stats.gathered_rows + 2 * 5);
+}
