@@ -1,6 +1,6 @@
 # Sampled einsum v0: per-sample cost on n30m14 (#2850)
 
-Work in progress: the fix lands in a later commit on this branch.
+Fix: a buffer-pool retention limit scoped to one sampled-plan execution (milestone 3).
 
 ## Decisions
 
@@ -173,4 +173,29 @@ want) are design decisions for the lead, not taken this turn. No code changed.
 
 - Turn start (2026-12-02): lead decision: keep the 100 MiB global default;
   give the pool a retention limit scoped to one `SampledEinsumPlan` execution
-  (k x largest intermediate), restored on every exit. Implementing it now.
+  (k x largest intermediate), restored on every exit.
+- Design: `TensorBuffer::buffer_retention_limit_bytes` /
+  `set_buffer_retention_limit_bytes` (default: no pool, no-op; `CpuEngine`
+  maps them to its pool limit). `SampledEinsumPlan::prepare` records
+  `retention_bytes` = min(2 x largest slot, planned peak) x element size;
+  `execute_with_stats` enters a `RetentionScope` guard that only raises the
+  limit (never lowers it, never re-enables a zero limit) and restores the
+  caller's limit in `Drop`, so an early `?` return and an unwind restore it
+  too. The restore trims what the scope kept. The global default is unchanged.
+  n30m14 10 samples asks for 2 x 2^30 c64 = 16 GiB.
+- Tests (`sampled::retention::tests`): the scoped limit keeps a freed
+  oversized output and the next same-size step reuses its allocation (same
+  data pointer), then the caller's limit and pool size come back; restore on
+  error return and on unwind; a plan execution restores the caller's limit
+  after a clean and a refused run.
+- Verification: same machine and state as milestone 1 (governor
+  `performance`, boost 0), release, `RUSTFLAGS`/`RUSTC_WRAPPER` unset, the
+  milestone 1 runner and command (10 bitstrings, 16 threads, c64):
+
+| tree | execute s | peak RSS | fidelity |
+|---|---:|---:|---:|
+| base d01e90425 | 24.67 | 16.16 GiB | 0.9999999996 |
+| this branch | 13.46, 13.34 | 19.41 GiB | 0.9999999996 |
+
+  Same speed-up as the 24 GiB env override of milestone 2 (14.4-15.0 s) and
+  the same peak RSS (19.4 GiB), now without changing the global default.
