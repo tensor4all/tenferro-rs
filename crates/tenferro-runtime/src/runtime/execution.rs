@@ -6,6 +6,7 @@
 //! execution state between calls.
 
 use num_complex::{Complex32, Complex64};
+use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
 use std::error::Error as StdError;
 use std::fmt;
@@ -33,9 +34,10 @@ use crate::runtime::{
 use crate::{Error, Result};
 
 // `TensorRead` has no `Default`, so `tinyvec::Array` cannot hold it inline.
-// The run's input list is a `Vec` that is moved, not copied, into the
-// execution slots (`RunSlots::initialize` maps it to `ExecSlot::Read` without
-// collecting), so it is the only per-run input-list allocation.
+// The list is owned only when the run has to resolve retained inputs: a caller
+// that passes one read per program input is validated in place and not copied
+// (#2791), and a partial list is moved, not copied, into the execution slots
+// (`RunSlots::initialize` maps it to `ExecSlot::Read` without collecting).
 type RuntimeInputReads<'a> = Vec<TensorRead<'a>>;
 type RuntimeInputShapes<'a> = TinyVec<[&'a [usize]; 8]>;
 type RuntimeShapeScratch = TinyVec<[usize; 8]>;
@@ -2253,11 +2255,11 @@ enum BoundInputCheck {
     AlreadyValidatedAtPrepare,
 }
 
-fn resolve_input_reads<'a>(
+fn resolve_input_reads<'r, 'a>(
     program: &'a CompiledGraph,
-    inputs: &[TensorRead<'a>],
+    inputs: &'r [TensorRead<'a>],
     bound_inputs: BoundInputCheck,
-) -> Result<RuntimeInputReads<'a>> {
+) -> Result<Cow<'r, [TensorRead<'a>]>> {
     let expected = program.program().inputs().len();
     if inputs.len() > expected {
         return Err(Error::GraphInputCountMismatch {
@@ -2267,14 +2269,15 @@ fn resolve_input_reads<'a>(
     }
     if inputs.is_empty() {
         let resolved = semantic_default_inputs(program)?;
-        if matches!(bound_inputs, BoundInputCheck::AlreadyValidatedAtPrepare) {
-            return Ok(resolved);
+        if !matches!(bound_inputs, BoundInputCheck::AlreadyValidatedAtPrepare) {
+            validate_ordered_input_metadata_reads(program, &resolved)?;
         }
-        validate_ordered_input_metadata_reads(program, &resolved)?;
-        return Ok(resolved);
+        return Ok(Cow::Owned(resolved));
     }
+    // A complete input list is validated in place and used as it is: the run
+    // does not copy the caller's reads into an owned list (#2791).
     let resolved = if inputs.len() == expected {
-        inputs.to_vec()
+        Cow::Borrowed(inputs)
     } else {
         let mut explicit = inputs.iter();
         let mut resolved = RuntimeInputReads::new();
@@ -2303,7 +2306,7 @@ fn resolve_input_reads<'a>(
                 format!("expected {expected} inputs, received {}", inputs.len()),
             ));
         }
-        resolved
+        Cow::Owned(resolved)
     };
     validate_ordered_input_metadata_reads(program, &resolved)?;
     Ok(resolved)
@@ -2331,16 +2334,12 @@ fn validate_ordered_input_metadata_reads(
     program: &CompiledGraph,
     inputs: &[TensorRead<'_>],
 ) -> Result<()> {
-    let actuals = inputs
-        .iter()
-        .map(|input| (input.dtype(), input.shape().to_vec()))
-        .collect::<Vec<_>>();
-    validate_ordered_input_metadata_values(program, &actuals, "Runtime::submit")
+    validate_ordered_input_metadata_values(program, inputs, "Runtime::submit")
 }
 
 fn validate_ordered_input_metadata_values(
     program: &CompiledGraph,
-    actuals: &[(tenferro_tensor::DType, Vec<usize>)],
+    actuals: &[TensorRead<'_>],
     caller: &'static str,
 ) -> Result<()> {
     let expected = program.input_count();
@@ -2350,21 +2349,23 @@ fn validate_ordered_input_metadata_values(
             actual: actuals.len(),
         });
     }
-    let input_shapes: RuntimeInputShapes<'_> =
-        actuals.iter().map(|(_, shape)| shape.as_slice()).collect();
-    for (input_value, (actual_dtype, actual_shape)) in
-        program.program().inputs().iter().zip(actuals)
-    {
+    let input_shapes: RuntimeInputShapes<'_> = actuals
+        .iter()
+        .map(tenferro_tensor::TensorRead::shape)
+        .collect();
+    for (input_value, actual) in program.program().inputs().iter().zip(actuals) {
         let metadata = program
             .program()
             .value_metadata(*input_value)
             .map_err(|source| Error::runtime_state_source(caller, ErrorPhase::Execution, source))?;
-        if metadata.dtype() != *actual_dtype {
+        let actual_dtype = actual.dtype();
+        if metadata.dtype() != actual_dtype {
             return Err(Error::PlaceholderDtypeMismatch {
                 expected: metadata.dtype(),
-                actual: *actual_dtype,
+                actual: actual_dtype,
             });
         }
+        let actual_shape = actual.shape();
         if metadata.shape().len() != actual_shape.len() {
             return Err(Error::PlaceholderRankMismatch {
                 expected: metadata.shape().len(),
@@ -2400,7 +2401,7 @@ fn validate_ordered_input_metadata_values(
         if exact_mismatch {
             return Err(Error::PlaceholderShapeMismatch {
                 expected: expected_shape.into_vec(),
-                actual: actual_shape.clone(),
+                actual: actual_shape.to_vec(),
             });
         }
     }
