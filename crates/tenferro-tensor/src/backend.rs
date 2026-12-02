@@ -3712,6 +3712,47 @@ pub trait TensorFusion {
 /// ```
 pub trait TensorBuffer {
     fn reclaim_buffer(&mut self, _tensor: Tensor) {}
+
+    /// Bytes of recycled buffers the backend's buffer pool retains between
+    /// operations, or `None` for a backend without such a pool.
+    ///
+    /// A planned execution that knows its own working set (for example a
+    /// sampled einsum whose dense steps produce and free same-size gigabyte
+    /// temporaries) raises the limit for its duration with
+    /// [`Self::set_buffer_retention_limit_bytes`] and restores this value on
+    /// exit, so a freed temporary is reused by the next step instead of being
+    /// unmapped and faulted in again.
+    ///
+    /// # Examples
+    ///
+    /// ```rust
+    /// use tenferro_tensor::TensorBuffer;
+    ///
+    /// fn limit<B: TensorBuffer>(backend: &B) -> Option<usize> {
+    ///     backend.buffer_retention_limit_bytes()
+    /// }
+    /// ```
+    fn buffer_retention_limit_bytes(&self) -> Option<usize> {
+        None
+    }
+
+    /// Set the limit [`Self::buffer_retention_limit_bytes`] reports; a backend
+    /// without a buffer pool ignores it.
+    ///
+    /// # Examples
+    ///
+    /// ```rust
+    /// use tenferro_tensor::TensorBuffer;
+    ///
+    /// fn scoped<B: TensorBuffer>(backend: &mut B, bytes: usize) {
+    ///     if let Some(previous) = backend.buffer_retention_limit_bytes() {
+    ///         backend.set_buffer_retention_limit_bytes(bytes);
+    ///         // ... run ...
+    ///         backend.set_buffer_retention_limit_bytes(previous);
+    ///     }
+    /// }
+    /// ```
+    fn set_buffer_retention_limit_bytes(&mut self, _bytes: usize) {}
 }
 
 /// Device transfer operations on backend boundaries.

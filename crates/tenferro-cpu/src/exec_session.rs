@@ -951,6 +951,14 @@ impl TensorBuffer for CpuEngine {
     fn reclaim_buffer(&mut self, tensor: Tensor) {
         crate::backend::reclaim_tensor(&mut self.buffers, tensor);
     }
+
+    fn buffer_retention_limit_bytes(&self) -> Option<usize> {
+        Some(self.buffer_pool_limit_bytes())
+    }
+
+    fn set_buffer_retention_limit_bytes(&mut self, bytes: usize) {
+        self.set_buffer_pool_limit_bytes(bytes);
+    }
 }
 
 impl TensorFusion for CpuEngine {
