@@ -177,6 +177,13 @@ class RunProfileTests(unittest.TestCase):
         self.assertIn("python3 scripts/check-public-boundary-inventory.py", commands_for("docs"))
         self.assertIn("python3 scripts/test-public-boundary-inventory.py", commands_for("ci-config"))
 
+    def test_api_registry_self_test_is_in_the_ci_config_profile(self) -> None:
+        """#2685: a CI-only change to the checker still runs its only guard."""
+        self.assertIn(
+            "python3 scripts/test-check-api-registry-conformance.py",
+            commands_for("ci-config"),
+        )
+
     def test_ci_config_runs_release_publication_checks(self) -> None:
         commands = commands_for("ci-config")
         for command in (

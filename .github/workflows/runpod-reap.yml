@@ -1,8 +1,11 @@
 name: Reclaim orphaned RunPod CI pods
 
+# Hourly, not every 15 minutes (#2751): the billed cost of a mostly-empty
+# reclaim pass is one runner minute each, and an orphan found up to an hour
+# later is still deleted by the next pass and by the owned-run cleanup.
 on:
   schedule:
-    - cron: '7,22,37,52 * * * *'
+    - cron: '7 * * * *'
   workflow_dispatch:
     inputs:
       execute:

@@ -105,8 +105,10 @@ on:
         type: boolean
   workflow_run:
     workflows: ["CI PR workspace tests"]
-    # Start trusted preparation as soon as the upstream workflow exists. The
-    # pre-runpod gate still waits for rustfmt and clippy before any paid pod.
+    # The upstream run's existence starts this workflow so `authorize` can
+    # classify the change, but the hosted archive preparation now waits for
+    # `pre-runpod-gate` (rustfmt and clippy) like the paid pod does (#2751):
+    # preparation that only feeds a failed lint is wasted work.
     types: [in_progress]
 
 # GitHub delivers `in_progress` several times per upstream run (#2002: 3.0
@@ -461,11 +463,12 @@ jobs:
         uses: actions/github-script@v7
         with:
           script: |
-            // Lint is the paid-GPU start gate. Authorization and change
-            // classification already ran before this job; CPU/macOS,
-            // coverage, docs, and repository-review checks remain independent
-            // required merge checks. CUDA archive compilation runs in parallel
-            // with those checks on a cheap hosted runner.
+            // Lint is the start gate for every hosted preparation job
+            // (CUDA/PJRT archive, GPU runtime dependencies) and for the paid
+            // pod (#2751). Authorization and change classification already ran
+            // before this job; CPU/macOS, coverage, docs, and
+            // repository-review checks remain independent required merge
+            // checks, and the archive build still overlaps them.
             const required = ["rustfmt", "clippy"];
 
             const owner = context.repo.owner;
@@ -558,6 +561,7 @@ jobs:
     needs:
       - authorize
       - runpod-contract
+      - pre-runpod-gate
     if: needs.authorize.outputs.gpu_required == 'true' && needs.authorize.outputs.local_gpu_validation != 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 60
@@ -867,7 +871,9 @@ jobs:
 
   gpu-runtime:
     name: Prepare GPU execution dependencies
-    needs: [authorize, runpod-contract]
+    # Same reason as cuda-archive (#2751): a preparation that starts before
+    # lint can only feed a run that will never provision a pod.
+    needs: [authorize, runpod-contract, pre-runpod-gate]
     if: needs.authorize.outputs.gpu_required == 'true' && needs.authorize.outputs.local_gpu_validation != 'true'
     uses: ./.github/workflows/runpod-gpu-runtime.yml
     with:

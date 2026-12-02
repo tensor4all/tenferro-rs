@@ -188,6 +188,7 @@ PROFILE_COMMANDS: dict[str, tuple[str, ...]] = {
         "python3 scripts/check-contraction-kernels.py",
         "python3 scripts/check-isa-rules.py --self-test",
         "python3 scripts/check-isa-rules.py",
+        "python3 scripts/test-check-api-registry-conformance.py",
         "python3 scripts/ci/check-duplicate-test-messages.py",
         "python3 -m unittest discover -s scripts/ci/tests -v",
         "actionlint",
