@@ -369,6 +369,14 @@ with `CARGO_PROFILE_DEV_DEBUG=1` or `CARGO_PROFILE_TEST_DEBUG=1`.
   `publish --pr <n>`, which publishes the required `CI GPU gate` on that head
   with no pod. Spend the hosted gate only for a change this host cannot cover.
   `REPOSITORY_RULES.md` (CI Cost Discipline) is authoritative.
+  The local A100 gate also runs on a Slurm GPU host: request one A100
+  (`srun --partition=gpu --gres=gpu:a100:1 --cpus-per-task=4 --mem=64G --pty bash`),
+  export `CARGO_BUILD_JOBS=4 OMP_NUM_THREADS=4`, and run
+  `python3 scripts/ci/local_gpu_gate.py run --jobs 4 --pjrt-root <site-packages holding
+  jax_plugins/xla_cuda12, nvidia/cudnn/lib and nvidia/cuda_nvcc>`, then
+  `publish --pr <n>` as usual. cuDNN/cuTENSOR on such a host may need an
+  `LD_LIBRARY_PATH`. Such a host may have boost on: its numbers are correctness
+  evidence only, never a published measurement.
 - `createpr` must confirm auto-merge remains enabled and the required branch protection checks are still configured
 
 ## Build Commands
