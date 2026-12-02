@@ -1,0 +1,47 @@
+# Instruction counts behind the #2796 attribution in
+# 2772-prepare-hit-memo-summary.md, measured on the code head of this branch
+# (ce0a954e7 / the runtime it ships) with callgrind, on the same host state as
+# the timing files.
+#
+# 1. Whole-process totals of the prepare_hit harness (unchanged from the
+#    timing runs: the same binary the timing files above come from).
+#      valgrind --tool=callgrind --callgrind-out-file=<out> prepare_hit-<hash>
+#
+#    base d36a669a2 + harness          summary: 767243760   sip::Hasher::write 357262680 (46.56%)
+#    this branch                      summary: 382609730   sip::Hasher::write  99372022 (25.97%)
+#    this branch, memo disabled       summary: 573587755   sip::Hasher::write 187764908 (32.74%)
+#
+#    (Run-to-run spread of the total is under 0.1%.)
+#
+# 2. Per-call instruction cost of one 16-op run, from a throwaway probe binary
+#    (NOT committed: an example that runs one arm per process, so callgrind's
+#    total is that arm only, at a fixed iteration count). Same 16 alternating
+#    exp/tanh on [4] f32, one warm prepare outside the loop.
+#
+#      probe cached 16 <iters>   # rt.run_cached(&mut engine, &prepared, &reads)
+#      probe direct 16 <iters>   # the same 16 exp/tanh through the engine API
+#
+#    totals (Ir), slope between 1,000 and 6,000 iterations:
+#      cached   1,000: 114897221    6,000: 681357214   -> 113,292 per call
+#      direct   1,000:  81790830    6,000: 482725724   ->  80,187 per call
+#
+#    So the lean entry adds ~33.1k instructions per 16-instruction run (~2.1k
+#    per instruction) over calling the same kernels through the engine API, and
+#    the run entry itself is 112.9k per call.
+#
+# 3. Inclusive attribution inside one run_cached call, same probe, 6,000
+#    iterations (callgrind_annotate --inclusive=yes):
+#
+#      Runtime::run_cached                          677,576,132   99.45%   112,929 / call
+#      execution::execute_scheduled                 675,338,132   99.12%   112,556 / call
+#      EngineSet::execute_slot_instruction          579,918,774   85.11%    96,653 / call
+#      exec::execute_backend_op                     480,180,319   70.47%    80,030 / call
+#      tenferro_tensor::capability::capability_entry 31,200,000              5,200 / call
+#
+#    and in the direct arm, capability_entry is the same 31,200,000 for 6,000
+#    calls of the 16 kernels = 5,200 per call, i.e. it is per *instruction* (16
+#    x 325) and shared by both arms, not run-entry overhead.
+#
+# 4. Whole-process attribution of the run_entry bench (1/4/16 ops, all arms):
+#    capability_entry is 1,794,408,000 of 18,531,785,832 Ir = 9.68%, because
+#    every operation in every arm linearly scans the static capability table.

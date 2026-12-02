@@ -36,9 +36,11 @@ rest of the change, so it separates the two things this PR does:
 
 | binary | hit, ns | miss, ns | retired instructions (callgrind, whole process) |
 |---|---|---|---|
-| base `d36a669a2` | 24,300 | 37,149 | 767.5M, 46.55% of it `sip::Hasher::write` |
-| this branch, memo off | 19,247 (19,222–19,337) | 32,017 (31,943–32,063) | 574.1M, 32.71% SipHash |
-| this branch | 1,666 | 32,828 | 382.9M, 25.95% SipHash |
+| base `d36a669a2` | 24,300 | 37,149 | 767.2M, 46.56% of it `sip::Hasher::write` |
+| this branch, memo off | 19,247 (19,222–19,337) | 32,017 (31,943–32,063) | 573.6M, 32.74% SipHash |
+| this branch | 1,666 | 32,828 | 382.6M, 25.97% SipHash |
+
+(Instruction counts from `2772raw/run_entry_instruction_counts.txt`, § 1.)
 
 So the **miss path** (−4.3 µs) is the digest work, not the memo: with the memo off it already drops
 37.1 → 32.0 µs. The memo costs a miss about **+0.8 µs** back (32.0 → 32.8 µs): a memo key clone, one
@@ -72,9 +74,8 @@ Its lookup is one runtime-global `Mutex` plus a linear scan bounded by the prepa
 
 `Runtime::prepare` still resolves the caller's input reads against the program and still builds the
 `InputSignature` that proves the plan applies to these dtypes, shapes, strides and layouts; the memo
-lookup compares that signature and the options. Callgrind puts
-`InputSignature::from_reads` at 2.66M of the 382.9M instructions of the whole run (0.70%, ~1.1k per
-prepare over the 2,500 prepares the harness performs) and `PreparedPlanMemo::get` at 150k. Building the
+lookup compares that signature and the options. callgrind puts `InputSignature::from_reads` at 2.66M of the 382.6M instructions of the whole run (0.70%,
+~1.1k per prepare over the 2,500 prepares the harness performs) and `PreparedPlanMemo::get` at 150k. Building the
 signature is what makes the answer sound — the plan is only valid for the input layouts it was prepared
 for — so it cannot move behind the memo without an allocation-free comparison of the reads against the
 memo's signature, which is the remaining follow-up for this path.
@@ -93,11 +94,16 @@ column is the median of the per-run deltas rather than the difference of the med
 | 4 | 3,982 | 3,682 | 2,261 | 1,721 | 1,437 |
 | 16 | 13,145 | 12,921 | 8,981 | 4,193 | 4,074 |
 
-The lean entry is worth ~0.3 µs per call and its remaining margin over the kernels is ~0.5 µs fixed plus
-~0.22 µs per instruction. That per-instruction cost is *not* in the run entry: callgrind on the 16-op case
-puts 112.9k instructions in one `run_cached` against 60.0k in the same 16 kernels called directly, and the
-per-instruction overhead sits in the shared execution path — `EngineSet::execute_slot_instruction` →
-`exec::execute_backend_op` (~12.1k instructions per instruction, of which ~9.2k are the kernel itself),
-with `tenferro_tensor::capability::capability_entry` at 9.5% of the whole run because it linearly scans the
-static capability table on every operation. Cutting that means changing the dispatch that `run` uses too,
+The lean entry is worth ~0.29 µs per call on the 1-op and 4-op chains (816 − 522 and 1,721 − 1,437) and
+~0.12 µs on the 16-op chain (4,193 − 4,074), so it is a small fixed-ish saving, not a per-instruction one.
+Its remaining margin over the kernels is ~0.5 µs fixed plus ~0.24 µs per instruction (522 ns at 1 op
+against 4,074 ns at 16). That per-instruction cost is *not* in the run entry: a per-call instruction count
+on a 16-op chain puts 112.9k instructions in one `run_cached` against 80.2k for the same 16 `exp`/`tanh`
+calls made through the engine API directly (`2772raw/run_entry_instruction_counts.txt`, § 2) — so the entry
+adds ~33k per 16-instruction run, and ~2.1k of it per instruction. Inside the call,
+`EngineSet::execute_slot_instruction` is 85.11% and `exec::execute_backend_op` 70.47% of the total, i.e. the
+overhead sits in the dispatch both arms share. `tenferro_tensor::capability::capability_entry` is the same
+absolute count (5,200 per 16-instruction call) in *both* arms — 9.68% of the whole `run_entry` bench, which
+runs 1/4/16-op chains plus the direct arm — because every operation linearly scans the static capability
+table; it is not run-entry overhead. Cutting any of that means changing the dispatch that `run` uses too,
 so it is a separate work item rather than a new entry point.
