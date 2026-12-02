@@ -16,12 +16,13 @@ CARGO_BUILD_JOBS=4 cargo bench -p tenferro-runtime --bench prepare_hit --no-run
 taskset -c 4 target/release/build/tenferro-runtime/<hash>/out/prepare_hit-<hash>   # x5
 ```
 
-| | base `d36a669a2` | this branch | delta |
+| | base `d36a669a2` | this branch (`4cff1f167`) | delta |
 |---|---|---|---|
-| `prepare` on a cache hit, ns | 24,374 (24,328-24,426) | 1,666 (1,593-1,670) | −22.7 µs (−93%) |
-| `prepare` on a cleared cache, ns | 37,213 (37,033-37,412) | 32,717 (32,672-32,841) | −4.5 µs (−12%) |
+| `prepare` on a cache hit, ns | 24,374 (24,328-24,426) | 1,617 (1,601-1,701) | −22.8 µs (−93%) |
+| `prepare` on a cleared cache, ns | 37,213 (37,033-37,412) | 32,756 (32,655-32,926) | −4.5 µs (−12%) |
 
-Raw: `2772raw/prepare_hit_base.txt`, `2772raw/prepare_hit_branch.txt` (5 runs each, median of the 5 quoted).
+Raw: `2772raw/prepare_hit_base.txt`, `2772raw/prepare_hit_branch.txt`, `2772raw/prepare_hit_branch_final.txt`
+(5 runs each, median of the 5 quoted).
 
 Callgrind over the same harness (2,500 hits + 2,500 misses), retired instructions: 767.6M base → 382.9M.
 On the base, 46.5% of all instructions were `core::hash::sip::Hasher::write` over the freshly resolved

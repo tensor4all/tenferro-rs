@@ -1,0 +1,7 @@
+# this branch at 4cff1f167, taskset -c 4, 5 runs
+prepare_hit_ns,prepare_miss_ns,entries,hits,misses
+1617,32794,2,0,2502
+1661,32724,2,0,2502
+1601,32756,2,0,2502
+1701,32926,2,0,2502
+1614,32655,2,0,2502
