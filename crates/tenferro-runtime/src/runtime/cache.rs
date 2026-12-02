@@ -14,6 +14,7 @@ use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use lru::LruCache;
 
 use super::cache_owner::{FrozenCacheOwner, FrozenCacheOwnerKind};
+use super::prepare_memo::PreparedPlanMemo;
 use super::{
     CacheInFlightBehavior, CacheOwnerFailure, CacheStats, PreparationKeySummary, PrepareError,
     RuntimeCacheError, RuntimeStateError, SpecializationRequirements,
@@ -80,7 +81,8 @@ pub struct PreparedPlanCacheStats {
     pub entries: usize,
     /// Logical bytes retained by entries, active attempts, and queued records.
     pub retained_bytes: usize,
-    /// Ready or redirect cache hits.
+    /// Ready or redirect cache hits, plus prepares answered by the
+    /// runtime's prepared-plan memo without a probe.
     pub hits: u64,
     /// Distinct producer starts.
     pub misses: u64,
@@ -127,7 +129,12 @@ pub(crate) trait PreparedCacheKey: Clone + Debug + Send + Sync + 'static {
     fn compact_digest(&self) -> u128;
     fn exact_eq(&self, other: &Self) -> bool;
     fn retained_bytes(&self) -> Option<usize>;
-    fn summary(&self) -> PreparationKeySummary;
+    /// The summary of the preparation stack frame for this key, given the
+    /// digest the caller already computed.
+    ///
+    /// The digest is a whole-key hash, so a lookup that needs both must not
+    /// derive them with two passes (tenferro-rs#2772).
+    fn summary_with(&self, digest: u128) -> PreparationKeySummary;
     fn shared_retention(&self) -> Option<SharedRetention<Self::Shared>>;
 }
 
@@ -441,9 +448,11 @@ impl<K: PreparedCacheKey, V: PreparedValue> PreparedPlanCache<K, V> {
         mut before_entry_wait: impl FnMut(),
         mut before_condvar_wait: impl FnMut(),
     ) -> Result<CacheLookup<K, V>, Arc<PrepareError>> {
-        let summary = key.summary();
-        check_preparation_stack::<K>(summary)?;
+        // One whole-key hash feeds both the stack frame and the bucket probe
+        // (tenferro-rs#2772).
         let digest = key.compact_digest();
+        let summary = key.summary_with(digest);
+        check_preparation_stack::<K>(summary)?;
         let mut producer = Some(producer);
         loop {
             match self.probe(&key, digest)? {
@@ -1300,13 +1309,28 @@ impl Drop for StackGuard {
 
 pub(crate) struct RuntimeCacheSet<K: PreparedCacheKey, V: PreparedValue> {
     prepared: PreparedPlanCache<K, V>,
+    /// Front memo for `prepared`: it answers a repeat prepare of the same
+    /// program without a key derivation, and holds its plans weakly
+    /// (tenferro-rs#2772).
+    memo: PreparedPlanMemo,
 }
 
 impl<K: PreparedCacheKey, V: PreparedValue> RuntimeCacheSet<K, V> {
     pub(crate) fn new(limits: PreparedPlanCacheLimits) -> Self {
         Self {
             prepared: PreparedPlanCache::new(limits),
+            memo: PreparedPlanMemo::new(),
         }
+    }
+
+    pub(crate) fn memo(&self) -> &PreparedPlanMemo {
+        &self.memo
+    }
+
+    /// Drop every prepared plan, and the memo entries that name them.
+    pub(crate) fn clear_prepared(&self) -> Result<(), RuntimeStateError> {
+        self.memo.clear();
+        self.prepared.clear()
     }
 
     pub(crate) fn cache_stats(
@@ -1315,7 +1339,13 @@ impl<K: PreparedCacheKey, V: PreparedValue> RuntimeCacheSet<K, V> {
     ) -> Result<RuntimeCacheStats, RuntimeCacheError> {
         let mut runtime_error = None;
         let prepared = match self.prepared.stats() {
-            Ok(stats) => stats,
+            // The memo answers with the plan the cache holds, so its answers
+            // are cache hits for a caller reading these counters
+            // (tenferro-rs#2772).
+            Ok(mut stats) => {
+                stats.hits = stats.hits.saturating_add(self.memo.hits());
+                stats
+            }
             Err(error) => {
                 runtime_error = Some(error);
                 PreparedPlanCacheStats::default()
@@ -1353,7 +1383,7 @@ impl<K: PreparedCacheKey, V: PreparedValue> RuntimeCacheSet<K, V> {
         &self,
         owners: &[FrozenCacheOwner],
     ) -> Result<(), RuntimeCacheError> {
-        let runtime_error = self.prepared.clear().err();
+        let runtime_error = self.clear_prepared().err();
         let mut failures = Vec::new();
         for owner in owners {
             if let Err(source) = owner.owner.clear_caches() {

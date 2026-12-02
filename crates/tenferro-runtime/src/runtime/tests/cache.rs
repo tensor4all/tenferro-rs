@@ -44,7 +44,7 @@ impl PreparedCacheKey for TestKey {
         Some(0)
     }
 
-    fn summary(&self) -> PreparationKeySummary {
+    fn summary_with(&self, _digest: u128) -> PreparationKeySummary {
         PreparationKeySummary::for_test(self.0)
     }
 
@@ -84,7 +84,7 @@ impl PreparedCacheKey for CloneCountingKey {
         Some(0)
     }
 
-    fn summary(&self) -> PreparationKeySummary {
+    fn summary_with(&self, _digest: u128) -> PreparationKeySummary {
         PreparationKeySummary::for_test(self.value)
     }
 
@@ -138,7 +138,7 @@ impl PreparedCacheKey for BlockingKey {
         Some(0)
     }
 
-    fn summary(&self) -> PreparationKeySummary {
+    fn summary_with(&self, _digest: u128) -> PreparationKeySummary {
         PreparationKeySummary::for_test(self.value)
     }
 
@@ -170,7 +170,7 @@ impl PreparedCacheKey for DropKey {
         Some(0)
     }
 
-    fn summary(&self) -> PreparationKeySummary {
+    fn summary_with(&self, _digest: u128) -> PreparationKeySummary {
         PreparationKeySummary::for_test(self.value)
     }
 

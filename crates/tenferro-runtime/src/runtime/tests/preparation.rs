@@ -1,5 +1,6 @@
 use std::collections::VecDeque;
 use std::hash::Hasher;
+use std::num::NonZeroU64;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
@@ -11,6 +12,7 @@ use tenferro_tensor::{DType, MemoryKind, Placement, ShapeVec, StrideVec, Tensor}
 
 use crate::program::{CoreSemanticOp, FrozenProgram, ProgramInputSpec, SemanticProgramBuilder};
 use crate::runtime::engine_registration::ExecutableEngineContract;
+use crate::runtime::prepare_memo::{PreparedPlanMemo, PreparedPlanMemoKey};
 use crate::runtime::{
     CacheInFlightBehavior, CoreCapabilityBundle, ElementwisePrepareRequest, ElementwiseRuntime,
     EngineId, EngineRegistration, ExecutionContextIdentity, ExtensionEngine, ExtensionModule,
@@ -18,11 +20,12 @@ use crate::runtime::{
     ExtensionPrepareRequest, HardwareClassId, InputIngressContract, InputPlacementContract,
     InputSignature, InputSignatureContract, InputSignatureEntry, InputSpecializationRequirements,
     LayoutClass, LayoutRuntime, PrepareCapability, PrepareError, PrepareOptions, PreparedOperation,
-    PreparedOperationBinding, PreparedOperationPlan, ProgramPlacementConstraint,
-    ProviderContractError, ProviderDeviceIdentity, ProviderExecutableBinding, ProviderId,
-    ProviderPreparationBinding, ResidentOutputContract, ResolvedProgramPlacement, Runtime,
-    RuntimeConfigBuilder, RuntimeInputContract, SpecializationProjection,
-    SpecializationRequirements, StorageClass, TransferEndpoint, TransferProvider, TransferRequest,
+    PreparedOperationBinding, PreparedOperationPlan, PreparedPlanCacheStats,
+    ProgramPlacementConstraint, ProviderContractError, ProviderDeviceIdentity,
+    ProviderExecutableBinding, ProviderId, ProviderPreparationBinding, ResidentOutputContract,
+    ResolvedProgramPlacement, Runtime, RuntimeConfigBuilder, RuntimeEpoch, RuntimeId,
+    RuntimeInputContract, SpecializationProjection, SpecializationRequirements, StorageClass,
+    TransferEndpoint, TransferProvider, TransferRequest,
 };
 
 const TEST_EXTENSION_FAMILY: &str = "tenferro.test.identity-extension.v1";
@@ -1003,4 +1006,211 @@ fn phase5_runtime_execution_module_is_the_only_new_execution_owner() {
             && !graph_mod.contains("legacy"),
         "retired graph executor facade and legacy execution path must not remain in graph modules"
     );
+}
+
+fn memo_key<'a>(
+    program: &'a Arc<crate::program::SemanticProgram>,
+    runtime_id: RuntimeId,
+    epoch: RuntimeEpoch,
+    signature: &'a InputSignature,
+    options: &'a PrepareOptions,
+) -> PreparedPlanMemoKey<'a> {
+    PreparedPlanMemoKey {
+        program,
+        runtime_id,
+        epoch,
+        signature,
+        options,
+    }
+}
+
+fn prepared_stats(runtime: &Runtime) -> PreparedPlanCacheStats {
+    runtime.cache_stats().expect("cache stats").prepared_plans
+}
+
+fn recording_runtime() -> (Runtime, Arc<RecordingElementwise>) {
+    let provider = Arc::new(RecordingElementwise::default());
+    let runtime = runtime_with_engines(vec![engine_registration(
+        "tenferro.engine.a",
+        storage_class("tenferro.storage.host"),
+        Arc::clone(&provider),
+    )]);
+    (runtime, provider)
+}
+
+#[test]
+fn repeated_prepare_of_one_program_is_answered_without_a_cache_probe() {
+    let (runtime, provider) = recording_runtime();
+    let frozen = two_input_add_program();
+    let signature = two_input_signature(DType::F64);
+
+    let first = runtime
+        .prepare_for(&frozen, &signature, &PrepareOptions::new())
+        .expect("first plan");
+    let after_miss = prepared_stats(&runtime);
+    let second = runtime
+        .prepare_for(&frozen, &signature, &PrepareOptions::new())
+        .expect("second plan");
+    let after_hit = prepared_stats(&runtime);
+
+    assert!(Arc::ptr_eq(&first, &second));
+    assert_eq!(provider.calls(), 1, "a memo hit re-prepares nothing");
+    assert_eq!(after_miss.misses, 1);
+    assert_eq!(
+        (
+            after_hit.misses,
+            after_hit.preparations,
+            after_hit.entries,
+            after_hit.retained_bytes,
+            after_hit.evictions,
+        ),
+        (
+            after_miss.misses,
+            after_miss.preparations,
+            after_miss.entries,
+            after_miss.retained_bytes,
+            after_miss.evictions,
+        ),
+        "a memo hit must not touch the prepared-plan cache"
+    );
+    assert_eq!(
+        after_hit.hits,
+        after_miss.hits + 1,
+        "a memo hit is reported as a cache hit"
+    );
+}
+
+#[test]
+fn clearing_the_prepared_cache_drops_the_prepare_memo() {
+    let (runtime, provider) = recording_runtime();
+    let frozen = two_input_add_program();
+    let signature = two_input_signature(DType::F64);
+
+    let plan = runtime
+        .prepare_for(&frozen, &signature, &PrepareOptions::new())
+        .expect("first plan");
+    runtime
+        .prepare_for(&frozen, &signature, &PrepareOptions::new())
+        .expect("memo hit");
+    runtime.clear_prepared_cache().expect("cleared");
+    runtime
+        .prepare_for(&frozen, &signature, &PrepareOptions::new())
+        .expect("plan after clear");
+
+    assert_eq!(
+        provider.calls(),
+        2,
+        "clearing must make the next prepare work again"
+    );
+    assert_eq!(prepared_stats(&runtime).misses, 2);
+    drop(plan);
+}
+
+#[test]
+fn an_equivalent_program_object_still_gets_the_prepared_plan_from_the_cache() {
+    let (runtime, provider) = recording_runtime();
+    let signature = two_input_signature(DType::F64);
+    let first_program = two_input_add_program();
+    let second_program = two_input_add_program();
+
+    let first = runtime
+        .prepare_for(&first_program, &signature, &PrepareOptions::new())
+        .expect("first program plan");
+    let second = runtime
+        .prepare_for(&second_program, &signature, &PrepareOptions::new())
+        .expect("second program plan");
+    let stats = prepared_stats(&runtime);
+
+    assert!(Arc::ptr_eq(&first, &second));
+    assert_eq!(provider.calls(), 1);
+    assert_eq!(stats.misses, 1);
+    assert_eq!(stats.hits, 1, "the cache still answers a memo miss");
+}
+
+#[test]
+fn prepare_memo_matches_only_the_key_it_was_recorded_under() {
+    let (runtime, _provider) = recording_runtime();
+    let frozen = two_input_add_program();
+    let other_program = two_input_add_program();
+    let signature = two_input_signature(DType::F64);
+    let other_signature = two_input_signature(DType::I32);
+    let options = PrepareOptions::new();
+    let other_options = PrepareOptions::new().with_cache_in_flight(CacheInFlightBehavior::Refuse);
+    let epoch = RuntimeEpoch::one();
+    let other_epoch = RuntimeEpoch::from_nonzero(NonZeroU64::new(2).expect("nonzero epoch"));
+    let runtime_id = RuntimeId::from_nonzero(NonZeroU64::new(7).expect("nonzero runtime"));
+
+    let key = |program, signature, options, epoch| {
+        memo_key(program, runtime_id, epoch, signature, options)
+    };
+    let current = memo_key(&frozen.program, runtime_id, epoch, &signature, &options);
+    let memo = PreparedPlanMemo::new();
+    let first = runtime
+        .prepare_for(&frozen, &signature, &PrepareOptions::new())
+        .expect("first plan");
+    memo.insert(&current, &first, 4);
+
+    assert_eq!(memo.len(), 1);
+    assert!(memo.get(&current).is_some());
+    assert!(memo
+        .get(&key(&frozen.program, &signature, &options, other_epoch))
+        .is_none());
+    assert!(memo
+        .get(&key(&frozen.program, &other_signature, &options, epoch))
+        .is_none());
+    assert!(memo
+        .get(&key(&frozen.program, &signature, &other_options, epoch))
+        .is_none());
+    assert!(memo
+        .get(&key(&other_program.program, &signature, &options, epoch))
+        .is_none());
+
+    // A record whose plan nobody holds any more answers nothing; the next
+    // insert prunes it instead of growing the memo.
+    runtime.clear_prepared_cache().expect("cleared");
+    drop(first);
+    assert!(memo.get(&current).is_none());
+    let replacement = runtime
+        .prepare_for(&frozen, &signature, &PrepareOptions::new())
+        .expect("replacement plan");
+    memo.insert(&current, &replacement, 4);
+    assert_eq!(memo.len(), 1);
+    assert!(memo.get(&current).is_some());
+
+    memo.clear();
+    assert_eq!(memo.len(), 0);
+    assert!(memo.get(&current).is_none());
+}
+
+#[test]
+fn prepare_memo_keeps_at_most_the_configured_entry_count() {
+    let (runtime, _provider) = recording_runtime();
+    let first_program = two_input_add_program();
+    let second_program = two_input_add_program();
+    let signature = two_input_signature(DType::F64);
+    let options = PrepareOptions::new();
+    let memo = PreparedPlanMemo::new();
+    let runtime_id = RuntimeId::from_nonzero(NonZeroU64::new(7).expect("nonzero runtime"));
+    let key = |program| {
+        memo_key(
+            program,
+            runtime_id,
+            RuntimeEpoch::one(),
+            &signature,
+            &options,
+        )
+    };
+    let first = runtime
+        .prepare_for(&first_program, &signature, &PrepareOptions::new())
+        .expect("first plan");
+    let second = runtime
+        .prepare_for(&first_program, &signature, &PrepareOptions::new())
+        .expect("second plan");
+
+    memo.insert(&key(&first_program.program), &first, 1);
+    memo.insert(&key(&second_program.program), &second, 1);
+
+    assert_eq!(memo.len(), 1);
+    assert!(memo.get(&key(&second_program.program)).is_some());
+    assert!(memo.get(&key(&first_program.program)).is_none());
 }

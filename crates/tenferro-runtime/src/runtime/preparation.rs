@@ -26,6 +26,7 @@ use super::cache::{
     CacheLookup, CacheProduced, PreparedCacheKey, PreparedValue, RuntimeCacheSet, SharedRetention,
 };
 use super::extension::ExtensionFamilyId;
+use super::prepare_memo::PreparedPlanMemoKey;
 use super::schedule::{ExecutionLocation, ScheduleBuildError, ScheduledGraph};
 use super::{
     CoreCapabilityKind, CorePrepareContext, DotGeneralPreparation, DotGeneralPrepareRequest,
@@ -315,8 +316,8 @@ impl PreparedCacheKey for PreparedEntryKey {
         ])
     }
 
-    fn summary(&self) -> super::PreparationKeySummary {
-        super::PreparationKeySummary::new(self.compact_digest())
+    fn summary_with(&self, digest: u128) -> super::PreparationKeySummary {
+        super::PreparationKeySummary::new(digest)
     }
 
     fn shared_retention(&self) -> Option<SharedRetention<Self::Shared>> {
@@ -715,6 +716,21 @@ fn prepare_for_with_compiler_options(
     let snapshot = runtime
         .snapshot()
         .map_err(|source| Arc::new(PrepareError::CacheState { source }))?;
+    let memo_key = PreparedPlanMemoKey {
+        program: &frozen.program,
+        runtime_id: snapshot.runtime_id(),
+        epoch: snapshot.epoch(),
+        signature,
+        options,
+    };
+    // A program that was prepared here before at this signature, options and
+    // epoch is already in the prepared-plan cache with a key that the memo
+    // records, so the resolution and the key digest below can be skipped
+    // (tenferro-rs#2772). Everything above this point still runs on every
+    // call.
+    if let Some(plan) = caches.memo().get(&memo_key) {
+        return Ok(plan);
+    }
     let context = Arc::new(resolve_preparation_context(
         runtime,
         &snapshot,
@@ -740,7 +756,19 @@ fn prepare_for_with_compiler_options(
             move || produce_prepared_entry(&producer_context, &producer_key, signature),
         )?;
         match lookup {
-            CacheLookup::Ready(value) => return Ok(value),
+            CacheLookup::Ready(value) => {
+                // The plan the cache just returned is what a repeat prepare of
+                // this program must get; remember it against the pre-resolution
+                // key (tenferro-rs#2772). The memo holds it weakly and is
+                // bounded by the prepared-plan cache's entry limit, so an
+                // unreadable limit costs a memo entry, not a wrong plan.
+                if let Ok(limits) = caches.prepared().limits() {
+                    caches
+                        .memo()
+                        .insert(&memo_key, &value, limits.max_entries.get());
+                }
+                return Ok(value);
+            }
             CacheLookup::FailedDeterministic(error) | CacheLookup::FailedTransient(error) => {
                 return Err(error);
             }
