@@ -472,12 +472,6 @@ fn classify(key: &VariantKey, error: &Error) -> Derivation {
     }
 }
 
-/// The single-node source program of a variant, written over symbolic extents
-/// (or the concrete shapes when the key carries them), and its output count.
-fn single_node_program(key: &VariantKey) -> Result<(FrozenProgram, usize)> {
-    single_node_program_of(&key.op, &key.inputs, &key.shapes)
-}
-
 fn single_node_program_of(
     op: &StdTensorOp,
     key_inputs: &[(DType, u8)],
@@ -1216,23 +1210,68 @@ fn derive_jvp_fragment(
     derive_jvp_fragment_inner(ctx, key).map_err(|error| classify(key, &error))
 }
 
-fn derive_jvp_fragment_inner(ctx: &EagerRuntime, key: &VariantKey) -> Result<JvpFragment> {
-    let (frozen, outputs) = single_node_program(key)?;
-    let active_inputs: Vec<bool> = (0..key.inputs.len())
-        .map(|i| key.active_inputs >> i & 1 == 1)
-        .collect();
-    let wanted_primals: Vec<bool> = (0..outputs)
-        .map(|o| key.active_outputs >> o & 1 == 1)
-        .collect();
-    let derivative = crate::semantic_transform::semantic_jvp_with_primal_outputs(
-        &frozen,
-        &active_inputs,
-        &wanted_primals,
-        &ctx.semantic_extension_rules,
-    )
-    .map_err(|source| {
+/// Derive one forward-mode variant and audit its residual declaration.
+///
+/// Returns the derivative, the source output count, and the audit. The same
+/// function backs the executed fragment and the JVP sweep, so they cannot
+/// drift.
+pub(crate) fn derive_jvp(
+    ctx: &EagerRuntime,
+    op: &StdTensorOp,
+    inputs: &[(DType, u8)],
+    shapes: &Option<Box<[Box<[usize]>]>>,
+    active_inputs: u64,
+    active_outputs: u64,
+) -> Result<(
+    crate::semantic_transform::SemanticAdProgram,
+    usize,
+    super::residual_audit::ResidualAudit,
+)> {
+    fn map<E>(source: E) -> Error
+    where
+        E: std::error::Error + Send + Sync + 'static,
+    {
         Error::runtime_state_source("eager variant fragment", ErrorPhase::GraphBuild, source)
-    })?;
+    }
+    let (frozen, outputs) = single_node_program_of(op, inputs, shapes)?;
+    let active_inputs: Vec<bool> = (0..inputs.len())
+        .map(|i| active_inputs >> i & 1 == 1)
+        .collect();
+    let active_outputs: Vec<bool> = (0..outputs).map(|o| active_outputs >> o & 1 == 1).collect();
+    let (derivative, unpruned) =
+        crate::semantic_transform::semantic_jvp_with_primal_outputs_and_unpruned(
+            &frozen,
+            &active_inputs,
+            &active_outputs,
+            &ctx.semantic_extension_rules,
+        )
+        .map_err(map)?;
+    let tangent_output_count = derivative.derivative_output_indices()[..outputs]
+        .iter()
+        .flatten()
+        .count();
+    let audit = super::residual_audit::audit_jvp_fragment(
+        &frozen,
+        &unpruned,
+        &super::residuals::residual_mask(ctx, op),
+        tangent_output_count,
+    );
+    Ok((derivative, outputs, audit))
+}
+
+fn derive_jvp_fragment_inner(ctx: &EagerRuntime, key: &VariantKey) -> Result<JvpFragment> {
+    let (derivative, outputs, audit) = derive_jvp(
+        ctx,
+        &key.op,
+        &key.inputs,
+        &key.shapes,
+        key.active_inputs,
+        key.active_outputs,
+    )?;
+    debug_assert!(
+        audit.is_sound(),
+        "forward residual declaration is incomplete: {audit:?}"
+    );
     let input_uses = classify_program_inputs(derivative.frozen(), key.inputs.len());
     let program = GraphCompiler::new().compile_frozen_program(derivative.frozen())?;
     let out = derivative.derivative_output_indices();

@@ -99,7 +99,10 @@ host	tenferro-ad	eager::tests::variants::graphs_differing_in_one_variant_never_s
 host	tenferro-ad	eager::tests::variants::lookup_cost_report
 host	tenferro-ad	eager::tests::variants::singleton_axes_split_variants_and_broadcast_gradients_match
 host	tenferro-ad	eager::tests::one_like_tensor_covers_integer_and_bool_dtypes_without_analytic_backend_ops
+host	tenferro-ad	eager::tests::residual_audit::analytic_unary_jvp_does_not_emit_a_second_primal_operation
 host	tenferro-ad	eager::tests::residual_audit::every_primitive_is_swept_or_named
+host	tenferro-ad	eager::tests::residual_audit::exp_and_tanh_jvp_use_the_primal_output_with_the_intermediate_dropped
+host	tenferro-ad	eager::tests::residual_audit::no_core_jvp_reads_an_undeclared_primal
 host	tenferro-ad	eager::tests::residual_audit::no_core_residual_is_declared_but_never_read
 host	tenferro-ad	eager::tests::residual_audit::no_core_vjp_reads_an_undeclared_primal
 host	tenferro-ad	eager::tests::residual_audit::output_reading_rules_match_the_whole_journal_gradient_without_replay
