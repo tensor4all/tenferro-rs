@@ -1,7 +1,9 @@
 use std::fmt;
 use std::sync::Arc;
 
-use tenferro_tensor::{AllocationGroup, DType, DescriptorSlot, Tensor, TensorRead, TensorValue};
+use tenferro_tensor::{
+    AllocationGroup, DType, DescriptorSlot, GroupError, Tensor, TensorRead, TensorValue,
+};
 
 use crate::error::{Error, ErrorPhase, Result};
 
@@ -15,6 +17,21 @@ pub struct RetainedValue {
     container: Arc<RetentionContainer>,
     dtype: DType,
     shape: Box<[usize]>,
+}
+
+/// Why a retained handle could not hand its tensor back.
+#[doc(hidden)]
+#[derive(Debug)]
+pub enum RetainedIntoError {
+    /// Another handle still retains the same allocation.
+    Shared(RetainedValue),
+    /// The allocation group refused structural extraction.
+    Extract {
+        /// The unchanged handle.
+        value: RetainedValue,
+        /// The group's typed refusal.
+        error: GroupError,
+    },
 }
 
 /// What one retained handle holds.
@@ -132,6 +149,39 @@ impl RetainedValue {
                 )
             }),
             RetentionContainer::CallerOwned { tensor } => Ok(TensorRead::from_tensor(tensor)),
+        }
+    }
+
+    /// Consume this handle and extract its tensor without copying.
+    ///
+    /// A handle shared with another clone returns [`RetainedIntoError::Shared`]
+    /// unchanged, and group extraction failures return the unchanged handle with
+    /// the group error. No fallback materialization is attempted.
+    #[doc(hidden)]
+    pub fn try_into_tensor(self) -> std::result::Result<Tensor, RetainedIntoError> {
+        let Self {
+            container,
+            dtype,
+            shape,
+        } = self;
+        match Arc::try_unwrap(container) {
+            Ok(RetentionContainer::Pooled { group, slot }) => match group.into_tensor(slot) {
+                Ok(tensor) => Ok(tensor),
+                Err((group, error)) => Err(RetainedIntoError::Extract {
+                    value: Self {
+                        container: Arc::new(RetentionContainer::Pooled { group, slot }),
+                        dtype,
+                        shape,
+                    },
+                    error,
+                }),
+            },
+            Ok(RetentionContainer::CallerOwned { tensor }) => Ok(*tensor),
+            Err(container) => Err(RetainedIntoError::Shared(Self {
+                container,
+                dtype,
+                shape,
+            })),
         }
     }
 }

@@ -75,6 +75,9 @@ pub(crate) struct OpParts<'a> {
     pub(crate) meta: Option<&'a [NodeOutputMeta]>,
 }
 
+/// Metadata of one bound leaf, without its retained data.
+pub(crate) type LeafParts = (TensorInputKey, DType, usize, Option<ValueKey<StdTensorOp>>);
+
 /// One value of the eager semantic record: a node and one of its outputs.
 #[derive(Clone)]
 pub(crate) struct SemanticValue {
@@ -140,6 +143,29 @@ impl SemanticValue {
             }),
             output: 0,
             concrete: false,
+        }
+    }
+
+    /// Borrow this leaf's key, dtype, rank and owner without its data.
+    pub(crate) fn leaf_parts(&self) -> Option<LeafParts> {
+        match self.node.as_ref() {
+            SemanticNode::Leaf {
+                key,
+                dtype,
+                rank,
+                owner,
+                ..
+            } => Some((key.clone(), *dtype, *rank, owner.clone())),
+            _ => None,
+        }
+    }
+
+    /// Rebuild a leaf from [`Self::leaf_parts`] and a retained value.
+    pub(crate) fn leaf_from_parts(parts: LeafParts, data: Arc<RetainedValue>) -> Self {
+        let (key, dtype, rank, owner) = parts;
+        match owner {
+            Some(owner) => Self::leaf_for_value(key, dtype, rank, data, owner),
+            None => Self::leaf(key, dtype, rank, data),
         }
     }
 
