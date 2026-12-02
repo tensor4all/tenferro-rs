@@ -1,0 +1,13 @@
+# this branch, taskset -c 4, 3 runs (run_entry bench; run path unchanged by this branch)
+ops,run_ns,run_cached_ns,direct_ns,run_minus_direct_ns,cached_minus_direct_ns
+1,1371,1077,555,816,522
+4,3982,3717,2261,1721,1456
+16,13433,13121,8981,4451,4139
+--
+1,1403,1088,539,864,549
+4,3909,3620,2183,1726,1437
+16,12854,12735,8661,4193,4074
+--
+1,1366,1086,566,800,520
+4,3984,3682,2278,1706,1404
+16,13145,12921,9096,4050,3826
