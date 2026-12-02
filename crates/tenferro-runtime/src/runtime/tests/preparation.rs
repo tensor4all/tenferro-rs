@@ -14,12 +14,13 @@ use crate::program::{CoreSemanticOp, FrozenProgram, ProgramInputSpec, SemanticPr
 use crate::runtime::engine_registration::ExecutableEngineContract;
 use crate::runtime::prepare_memo::{PreparedPlanMemo, PreparedPlanMemoKey};
 use crate::runtime::{
-    CacheInFlightBehavior, CoreCapabilityBundle, ElementwisePrepareRequest, ElementwiseRuntime,
-    EngineId, EngineRegistration, ExecutionContextIdentity, ExtensionEngine, ExtensionModule,
-    ExtensionModuleError, ExtensionModuleId, ExtensionModuleRegistrar, ExtensionPlanningConfig,
-    ExtensionPrepareRequest, HardwareClassId, InputIngressContract, InputPlacementContract,
-    InputSignature, InputSignatureContract, InputSignatureEntry, InputSpecializationRequirements,
-    LayoutClass, LayoutRuntime, PrepareCapability, PrepareError, PrepareOptions, PreparedOperation,
+    CacheInFlightBehavior, CoreCapabilityBundle, DotGeneralPreparation, DotGeneralPrepareRequest,
+    ElementwisePrepareRequest, ElementwiseRuntime, EngineId, EngineRegistration,
+    ExecutionContextIdentity, ExtensionEngine, ExtensionModule, ExtensionModuleError,
+    ExtensionModuleId, ExtensionModuleRegistrar, ExtensionPlanningConfig, ExtensionPrepareRequest,
+    HardwareClassId, InputIngressContract, InputPlacementContract, InputSignature,
+    InputSignatureContract, InputSignatureEntry, InputSpecializationRequirements, LayoutClass,
+    LayoutRuntime, PrepareCapability, PrepareError, PrepareOptions, PreparedOperation,
     PreparedOperationBinding, PreparedOperationPlan, PreparedPlanCacheStats,
     ProgramPlacementConstraint, ProviderContractError, ProviderDeviceIdentity,
     ProviderExecutableBinding, ProviderId, ProviderPreparationBinding, ResidentOutputContract,
@@ -146,6 +147,39 @@ struct RecordingPreparedOperation {
     binding: PreparedOperationBinding,
     specialization: SpecializationProjection,
     retained_bytes: usize,
+}
+
+#[derive(Debug)]
+struct RecordingDotGeneral {
+    calls: AtomicUsize,
+}
+
+impl RecordingDotGeneral {
+    fn new() -> Self {
+        Self {
+            calls: AtomicUsize::new(0),
+        }
+    }
+
+    fn calls(&self) -> usize {
+        self.calls.load(Ordering::SeqCst)
+    }
+}
+
+impl DotGeneralPreparation for RecordingDotGeneral {
+    fn prepare(
+        &self,
+        request: DotGeneralPrepareRequest<'_>,
+    ) -> Result<PrepareCapability, PrepareError> {
+        self.calls.fetch_add(1, Ordering::SeqCst);
+        Ok(PrepareCapability::Prepared(
+            PreparedOperationPlan::metadata(Arc::new(RecordingPreparedOperation {
+                binding: request.context().binding().clone(),
+                specialization: request.context().specialization().clone(),
+                retained_bytes: 0,
+            })),
+        ))
+    }
 }
 
 #[derive(Debug)]
@@ -409,6 +443,51 @@ fn core_then_extension_program() -> FrozenProgram {
     builder.finish(&[output]).expect("frozen mixed program")
 }
 
+/// A dot-general program whose staging depends on `CompilerOptions`
+/// (`dot_decomposer` either keeps one `DotGeneral` or canonicalizes it through
+/// transposes and reshapes).
+fn two_input_dot_program() -> FrozenProgram {
+    let config = tenferro_tensor::DotGeneralConfig {
+        lhs_contracting_dims: [2].as_slice().into(),
+        rhs_contracting_dims: [0].as_slice().into(),
+        lhs_batch_dims: [].as_slice().into(),
+        rhs_batch_dims: [].as_slice().into(),
+    };
+    let mut builder = SemanticProgramBuilder::new();
+    let left = builder
+        .input(ProgramInputSpec::new(
+            DType::F64,
+            [DimExpr::Const(2), DimExpr::Const(3), DimExpr::Const(4)],
+        ))
+        .expect("left input");
+    let right = builder
+        .input(ProgramInputSpec::new(
+            DType::F64,
+            [DimExpr::Const(4), DimExpr::Const(5)],
+        ))
+        .expect("right input");
+    let output = builder
+        .add_op(CoreSemanticOp::DotGeneral { config }, &[left, right])
+        .expect("dot op")[0];
+    builder.finish(&[output]).expect("frozen dot program")
+}
+
+fn two_input_dot_signature() -> InputSignature {
+    InputSignature::new(vec![
+        signature_entry(DType::F64, vec![2, 3, 4].into_iter().collect::<ShapeVec>()),
+        signature_entry(DType::F64, vec![4, 5].into_iter().collect::<ShapeVec>()),
+    ])
+}
+
+fn dot_decomposer_options() -> crate::CompilerOptions {
+    crate::CompilerOptions {
+        optimizer: crate::OptimizerConfig {
+            dot_decomposer: true,
+            ..crate::OptimizerConfig::default()
+        },
+    }
+}
+
 fn two_input_signature(dtype: DType) -> InputSignature {
     InputSignature::new(vec![
         signature_entry(dtype, vec![1024].into_iter().collect::<ShapeVec>()),
@@ -457,6 +536,51 @@ fn engine_registration(
             ),
         )
         .expect("engine registration"),
+    )
+}
+
+/// Registration whose only executable core capability is dot-general.
+fn dot_general_registration(
+    id: &str,
+    storage: StorageClass,
+    provider: Arc<RecordingDotGeneral>,
+) -> EngineRegistration {
+    let mut capabilities = CoreCapabilityBundle::builder();
+    capabilities.dot_general(provider);
+    let ingress_storage = storage.clone();
+    let signature_storage = storage.clone();
+    let ingress = InputIngressContract::new(
+        InputPlacementContract::new(move |placement, candidate| {
+            matches!(
+                placement.memory_kind,
+                MemoryKind::PinnedHost | MemoryKind::UnpinnedHost
+            ) && candidate == &ingress_storage
+        }),
+        InputSignatureContract::new(move |placement, family, domain, candidate| {
+            matches!(
+                placement.memory_kind,
+                MemoryKind::PinnedHost | MemoryKind::UnpinnedHost
+            ) && family.is_none()
+                && domain.is_none()
+                && candidate == &signature_storage
+        }),
+        RuntimeInputContract::new(|_, _| true),
+        ResidentOutputContract::new(|_, _| true),
+    );
+    EngineRegistration::executable(
+        ProviderExecutableBinding::new(
+            engine_id(id),
+            hardware_id("tenferro.cpu.host"),
+            Arc::from(vec![storage.clone()]),
+            storage,
+            ExecutableEngineContract::new(
+                provider_device_identity(id),
+                ExecutionContextIdentity::of::<CpuEngine>(),
+                capabilities.build(),
+                ingress,
+            ),
+        )
+        .expect("dot engine registration"),
     )
 }
 
@@ -1012,6 +1136,7 @@ fn memo_key<'a>(
     program: &'a Arc<crate::program::SemanticProgram>,
     runtime_id: RuntimeId,
     epoch: RuntimeEpoch,
+    compiler_options: crate::CompilerOptions,
     signature: &'a InputSignature,
     options: &'a PrepareOptions,
 ) -> PreparedPlanMemoKey<'a> {
@@ -1019,6 +1144,7 @@ fn memo_key<'a>(
         program,
         runtime_id,
         epoch,
+        compiler_options,
         signature,
         options,
     }
@@ -1140,10 +1266,26 @@ fn prepare_memo_matches_only_the_key_it_was_recorded_under() {
     let other_epoch = RuntimeEpoch::from_nonzero(NonZeroU64::new(2).expect("nonzero epoch"));
     let runtime_id = RuntimeId::from_nonzero(NonZeroU64::new(7).expect("nonzero runtime"));
 
+    let compiler_options = crate::CompilerOptions::default();
+    let other_compiler_options = dot_decomposer_options();
     let key = |program, signature, options, epoch| {
-        memo_key(program, runtime_id, epoch, signature, options)
+        memo_key(
+            program,
+            runtime_id,
+            epoch,
+            compiler_options,
+            signature,
+            options,
+        )
     };
-    let current = memo_key(&frozen.program, runtime_id, epoch, &signature, &options);
+    let current = memo_key(
+        &frozen.program,
+        runtime_id,
+        epoch,
+        compiler_options,
+        &signature,
+        &options,
+    );
     let memo = PreparedPlanMemo::new();
     let first = runtime
         .prepare_for(&frozen, &signature, &PrepareOptions::new())
@@ -1163,6 +1305,16 @@ fn prepare_memo_matches_only_the_key_it_was_recorded_under() {
         .is_none());
     assert!(memo
         .get(&key(&other_program.program, &signature, &options, epoch))
+        .is_none());
+    assert!(memo
+        .get(&memo_key(
+            &frozen.program,
+            runtime_id,
+            epoch,
+            other_compiler_options,
+            &signature,
+            &options,
+        ))
         .is_none());
 
     // A record whose plan nobody holds any more answers nothing; the next
@@ -1205,6 +1357,7 @@ fn prepare_memo_keeps_at_most_the_configured_entry_count() {
             program,
             runtime_id,
             RuntimeEpoch::one(),
+            crate::CompilerOptions::default(),
             &signature,
             &options,
         )
@@ -1222,4 +1375,200 @@ fn prepare_memo_keeps_at_most_the_configured_entry_count() {
     assert_eq!(memo.len(), 1);
     assert!(memo.get(&key(&second_program.program)).is_some());
     assert!(memo.get(&key(&first_program.program)).is_none());
+}
+
+#[test]
+fn two_prepare_paths_differ_only_by_compiler_options_get_two_plans() {
+    // One `FrozenProgram`, compiled twice around `set_compiler_options`: both
+    // `CompiledGraph`s share one `Arc<SemanticProgram>` and differ only in the
+    // compiler options that reach the prepared-program cache identity (B1).
+    let provider = Arc::new(RecordingDotGeneral::new());
+    let runtime = runtime_with_engines(vec![dot_general_registration(
+        "tenferro.engine.dot",
+        storage_class("tenferro.storage.host"),
+        Arc::clone(&provider),
+    )]);
+    let frozen = two_input_dot_program();
+    let signature = two_input_dot_signature();
+    let mut compiler = crate::GraphCompiler::new();
+    let default_graph = compiler
+        .compile_frozen_program(&frozen)
+        .expect("graph with default compiler options");
+    compiler.set_compiler_options(dot_decomposer_options());
+    let decomposed_graph = compiler
+        .compile_frozen_program(&frozen)
+        .expect("graph with dot_decomposer");
+    assert!(Arc::ptr_eq(
+        &default_graph.frozen_program().program,
+        &decomposed_graph.frozen_program().program
+    ));
+    assert_ne!(
+        default_graph.compiler_options(),
+        decomposed_graph.compiler_options()
+    );
+
+    let first = runtime
+        .prepare_compiled_for(&default_graph, &signature, &PrepareOptions::new())
+        .expect("default plan");
+    let second = runtime
+        .prepare_compiled_for(&decomposed_graph, &signature, &PrepareOptions::new())
+        .expect("decomposed plan");
+
+    assert!(
+        !Arc::ptr_eq(&first, &second),
+        "the compiler options are part of the memo key, so the second prepare \
+         must not be answered with the first plan"
+    );
+    assert_staging_names_dot_decomposition(first.root_for_test().staging_for_test(), false);
+    assert_staging_names_dot_decomposition(second.root_for_test().staging_for_test(), true);
+
+    // Each plan keeps its own options and the memo answers each of them.
+    let first_again = runtime
+        .prepare_compiled_for(&default_graph, &signature, &PrepareOptions::new())
+        .expect("default plan again");
+    let second_again = runtime
+        .prepare_compiled_for(&decomposed_graph, &signature, &PrepareOptions::new())
+        .expect("decomposed plan again");
+    assert!(Arc::ptr_eq(&first, &first_again));
+    assert!(Arc::ptr_eq(&second, &second_again));
+
+    // Each distinct compiler options value was resolved and prepared once, and
+    // the repeats above were answered from the memo.
+    assert_eq!(provider.calls(), 2);
+}
+
+#[test]
+fn a_changed_runtime_epoch_misses_the_prepare_memo() {
+    let (runtime, provider) = recording_runtime();
+    let frozen = two_input_add_program();
+    let signature = two_input_signature(DType::F64);
+    let other_storage = storage_class("tenferro.storage.other");
+
+    let first = runtime
+        .prepare_for(&frozen, &signature, &PrepareOptions::new())
+        .expect("first plan");
+    let hit = runtime
+        .prepare_for(&frozen, &signature, &PrepareOptions::new())
+        .expect("memo hit");
+    assert!(Arc::ptr_eq(&first, &hit));
+    assert_eq!(provider.calls(), 1);
+
+    runtime
+        .reconfigure(|edit| {
+            edit.register_engine(engine_registration(
+                "tenferro.engine.b",
+                other_storage,
+                Arc::new(RecordingElementwise::default()),
+            ))?;
+            Ok(())
+        })
+        .expect("engine registered");
+    let after_epoch = runtime
+        .prepare_for(&frozen, &signature, &PrepareOptions::new())
+        .expect("plan at the new epoch");
+    assert!(
+        !Arc::ptr_eq(&first, &after_epoch),
+        "a memo entry of a superseded epoch must not answer"
+    );
+    assert_eq!(provider.calls(), 2, "the new epoch prepared again");
+    let hit_at_new_epoch = runtime
+        .prepare_for(&frozen, &signature, &PrepareOptions::new())
+        .expect("memo hit at the new epoch");
+    assert!(Arc::ptr_eq(&after_epoch, &hit_at_new_epoch));
+    assert_eq!(provider.calls(), 2);
+
+    // Dropping the engine the plan was resolved against changes the epoch too.
+    runtime
+        .reconfigure(|edit| {
+            edit.remove_engine(&engine_id("tenferro.engine.b"))?;
+            Ok(())
+        })
+        .expect("engine removed");
+    let after_removal = runtime
+        .prepare_for(&frozen, &signature, &PrepareOptions::new())
+        .expect("plan after removal");
+    assert!(!Arc::ptr_eq(&after_epoch, &after_removal));
+    assert_eq!(provider.calls(), 3);
+}
+
+#[test]
+fn a_different_placement_constraint_misses_the_prepare_memo() {
+    let provider_b = Arc::new(RecordingElementwise::default());
+    let provider_c = Arc::new(RecordingElementwise::default());
+    let runtime = runtime_with_engines(vec![
+        engine_registration(
+            "tenferro.engine.b",
+            storage_class("tenferro.storage.b"),
+            Arc::clone(&provider_b),
+        ),
+        engine_registration(
+            "tenferro.engine.c",
+            storage_class("tenferro.storage.c"),
+            Arc::clone(&provider_c),
+        ),
+    ]);
+    let frozen = two_input_add_program();
+    let signature = two_input_signature(DType::F64);
+    let placement_b = PrepareOptions::new().with_placement(
+        ProgramPlacementConstraint::new(vec![engine_id("tenferro.engine.b")], None)
+            .expect("placement for b"),
+    );
+    let placement_c = PrepareOptions::new().with_placement(
+        ProgramPlacementConstraint::new(vec![engine_id("tenferro.engine.c")], None)
+            .expect("placement for c"),
+    );
+
+    let plan_b = runtime
+        .prepare_for(&frozen, &signature, &placement_b)
+        .expect("plan on b");
+    let plan_c = runtime
+        .prepare_for(&frozen, &signature, &placement_c)
+        .expect("plan on c");
+
+    assert!(
+        !Arc::ptr_eq(&plan_b, &plan_c),
+        "the prepare options are part of the memo key"
+    );
+    assert_eq!(
+        plan_b.operations_for_test()[0].binding().engine_id(),
+        &engine_id("tenferro.engine.b")
+    );
+    assert_eq!(
+        plan_c.operations_for_test()[0].binding().engine_id(),
+        &engine_id("tenferro.engine.c")
+    );
+    assert_eq!(provider_b.calls(), 1);
+    assert_eq!(provider_c.calls(), 1);
+
+    // Repeating each placement is a memo hit, not a re-preparation.
+    let plan_b_again = runtime
+        .prepare_for(&frozen, &signature, &placement_b)
+        .expect("plan on b again");
+    let plan_c_again = runtime
+        .prepare_for(&frozen, &signature, &placement_c)
+        .expect("plan on c again");
+    assert!(Arc::ptr_eq(&plan_b, &plan_b_again));
+    assert!(Arc::ptr_eq(&plan_c, &plan_c_again));
+    assert_eq!(provider_b.calls(), 1);
+    assert_eq!(provider_c.calls(), 1);
+}
+
+/// Assert the staged program of a plan is the dot-decomposed one (or not).
+fn assert_staging_names_dot_decomposition(staging: &crate::exec::ExecProgram, expected: bool) {
+    let dots = staging
+        .instructions
+        .iter()
+        .filter(|instruction| matches!(instruction.op, crate::exec::ExecOp::DotGeneral(_)))
+        .count();
+    let reshapes = staging
+        .instructions
+        .iter()
+        .filter(|instruction| matches!(instruction.op, crate::exec::ExecOp::Reshape { .. }))
+        .count();
+    assert_eq!(
+        (dots, reshapes > 0),
+        (1, expected),
+        "dot_decomposer={expected} implies {} reshapes: {staging:?}",
+        if expected { "some" } else { "no" }
+    );
 }

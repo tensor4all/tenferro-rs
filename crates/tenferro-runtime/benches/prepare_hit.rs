@@ -4,7 +4,9 @@
 //! of the issue's training-step reproducer) is prepared once outside the timed
 //! region; the timed region calls `prepare` again on the same `CompiledGraph`,
 //! which the runtime's prepared-plan cache answers. A true miss (cache cleared
-//! before every call) is measured for reference. Run pinned:
+//! before every call) is measured for reference. The printed `hits`/`misses`
+//! are read after the hit arm, before the miss arm starts clearing per call, so
+//! they describe the arm the hit number comes from. Run pinned:
 //! `taskset -c 2 cargo bench -p tenferro-runtime --bench prepare_hit`.
 
 use std::hint::black_box;
@@ -103,6 +105,10 @@ fn main() {
         },
         50,
     );
+    // Read the counters before the miss arm: clearing the cache before every
+    // call there zeroes the hit count, so reading after it would report the
+    // hit arm as `hits=0`.
+    let stats = rt.cache_stats().unwrap().prepared_plans;
     let miss = per_call_ns(
         || {
             rt.clear_prepared_cache().unwrap();
@@ -110,7 +116,6 @@ fn main() {
         },
         50,
     );
-    let stats = rt.cache_stats().unwrap().prepared_plans;
     println!("prepare_hit_ns,prepare_miss_ns,entries,hits,misses");
     println!(
         "{warm:.0},{miss:.0},{},{},{}",

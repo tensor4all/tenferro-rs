@@ -720,14 +720,24 @@ fn prepare_for_with_compiler_options(
         program: &frozen.program,
         runtime_id: snapshot.runtime_id(),
         epoch: snapshot.epoch(),
+        compiler_options,
         signature,
         options,
     };
-    // A program that was prepared here before at this signature, options and
-    // epoch is already in the prepared-plan cache with a key that the memo
-    // records, so the resolution and the key digest below can be skipped
-    // (tenferro-rs#2772). Everything above this point still runs on every
-    // call.
+    // A program that was prepared here before at this signature, options,
+    // compiler options and epoch is already in the prepared-plan cache with a
+    // key that the memo records, so the resolution and the key digest below can
+    // be skipped (tenferro-rs#2772). Everything above this point still runs on
+    // every call.
+    //
+    // The bindings (`frozen.bindings`) are deliberately not in the memo key:
+    // `ProgramBindings::freeze` stamps the owner with the builder nonce, and
+    // `tensor_ref_for_input` only answers for a value of that same program
+    // owner, so the bindings of one `Arc<SemanticProgram>` are fixed by the
+    // builder that produced it (the AD path re-attaches them with
+    // `with_input_prefix_bindings_from`, which re-freezes under the same
+    // owner). The cache identity does not carry them either; resolution reads
+    // only the program and the signature.
     if let Some(plan) = caches.memo().get(&memo_key) {
         return Ok(plan);
     }
