@@ -227,6 +227,35 @@ fn elementwise_fusion_declines_bool_and_complex_dtypes() {
         "Bool has no measured vectorized replay and must stay unfused"
     );
 
+    // #2757: the fused `Subtract` is the scalar type's own `-`, so a Bool
+    // region that contains it must still be declined.
+    let bool_lhs = Tensor::from_typed::<bool>(
+        TypedTensor::<bool>::from_vec_col_major(vec![n], bool_data.clone()).unwrap(),
+    );
+    let bool_rhs = Tensor::from_typed::<bool>(
+        TypedTensor::<bool>::from_vec_col_major(vec![n], bool_data.clone()).unwrap(),
+    );
+    let bool_subtract_plan = ElementwiseFusionPlan::new(
+        DType::Bool,
+        2,
+        vec![2],
+        vec![ElementwiseFusionInst::new(
+            ElementwiseFusionOp::Subtract,
+            vec![0, 1],
+        )],
+    );
+    assert!(
+        elementwise_fusion_with_pool(
+            &mut buffers,
+            &[&bool_lhs, &bool_rhs],
+            &bool_subtract_plan,
+            Exec::serial(),
+        )
+        .unwrap()
+        .is_none(),
+        "Bool has no measured vectorized replay and must stay unfused"
+    );
+
     let c32_lhs_data = (0..n)
         .map(|i| num_complex::Complex32::new(i as f32, 1.0))
         .collect::<Vec<_>>();
@@ -411,6 +440,78 @@ macro_rules! ordered_fusion_bit_match {
 ordered_fusion_bit_match!(ordered_fusion_matches_unfused_f32, f32, DType::F32);
 ordered_fusion_bit_match!(ordered_fusion_matches_unfused_f64, f64, DType::F64);
 
+/// #2757: `Subtract` fuses and stays bit-identical to the unfused binary
+/// kernel, so NaN in either operand, both zeros of a signed-zero difference and
+/// the infinities must survive the region unchanged.
+macro_rules! subtract_fusion_bit_match {
+    ($name:ident, $ty:ty, $dtype:expr) => {
+        #[test]
+        fn $name() {
+            use tenferro_tensor::backend::ElementwiseFusionInst;
+
+            let n = ELEMENTWISE_FUSION_MIN_ELEMENTS;
+            let mut buffers = BufferPool::default();
+            let lhs_data: Vec<$ty> = (0..n)
+                .map(|i| match i % 8 {
+                    0 => <$ty>::NAN,
+                    1 => 0.0,
+                    2 => -0.0,
+                    3 => <$ty>::INFINITY,
+                    4 => <$ty>::NEG_INFINITY,
+                    5 => 1.0 + i as $ty,
+                    6 => -1.0 - i as $ty,
+                    _ => (i as $ty) * 0.5,
+                })
+                .collect();
+            let rhs_data: Vec<$ty> = (0..n)
+                .map(|i| match i % 8 {
+                    0 => 1.0,
+                    1 => 0.0,
+                    2 => 0.0,
+                    3 => <$ty>::INFINITY,
+                    4 => <$ty>::NAN,
+                    5 => 0.0,
+                    6 => -0.0,
+                    _ => 1.0 / (i as $ty + 1.0),
+                })
+                .collect();
+            let lhs = Tensor::from_typed::<$ty>(
+                TypedTensor::<$ty>::from_vec_col_major(vec![n], lhs_data.clone()).unwrap(),
+            );
+            let rhs = Tensor::from_typed::<$ty>(
+                TypedTensor::<$ty>::from_vec_col_major(vec![n], rhs_data.clone()).unwrap(),
+            );
+            let plan = ElementwiseFusionPlan::new(
+                $dtype,
+                2,
+                vec![2],
+                vec![ElementwiseFusionInst::new(
+                    ElementwiseFusionOp::Subtract,
+                    vec![0, 1],
+                )],
+            );
+            let outputs =
+                elementwise_fusion_with_pool(&mut buffers, &[&lhs, &rhs], &plan, Exec::serial())
+                    .unwrap()
+                    .expect("Subtract must fuse above the floor");
+            let actual = outputs[0].as_slice::<$ty>().unwrap();
+            for index in 0..n {
+                let expected = lhs_data[index] - rhs_data[index];
+                assert_eq!(
+                    actual[index].to_bits(),
+                    expected.to_bits(),
+                    "Subtract diverged at {index}: {:?} != {:?}",
+                    actual[index],
+                    expected
+                );
+            }
+        }
+    };
+}
+
+subtract_fusion_bit_match!(subtract_fusion_matches_unfused_f32, f32, DType::F32);
+subtract_fusion_bit_match!(subtract_fusion_matches_unfused_f64, f64, DType::F64);
+
 #[test]
 fn elementwise_fusion_returns_none_for_erased_unsupported_ops() {
     use tenferro_tensor::backend::ElementwiseFusionInst;
@@ -563,6 +664,8 @@ fn elementwise_fusion_executes_every_selected_op_against_a_host_reference() {
 
     type BinaryReference = fn(f64, f64) -> f64;
     let binary_cases: &[(ElementwiseFusionOp, BinaryReference)] = &[
+        (ElementwiseFusionOp::Add, |a, b| a + b),
+        (ElementwiseFusionOp::Subtract, |a, b| a - b),
         (ElementwiseFusionOp::Divide, |a, b| a / b),
         (ElementwiseFusionOp::Pow, |a, b| a.powf(b)),
     ];

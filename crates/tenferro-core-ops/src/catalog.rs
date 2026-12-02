@@ -570,6 +570,7 @@ macro_rules! define_elementwise_fusion_op {
         #[derive(Clone, Copy, Debug, Hash, PartialEq, Eq)]
         pub enum ElementwiseFusionOp {
             Add,
+            Subtract,
             Multiply,
             Negate,
             Conj,
@@ -597,6 +598,7 @@ macro_rules! define_elementwise_fusion_op {
             pub(crate) fn iter() -> impl Iterator<Item = Self> {
                 [
                     Self::Add,
+                    Self::Subtract,
                     Self::Multiply,
                     Self::Negate,
                     Self::Conj,
@@ -624,6 +626,7 @@ macro_rules! define_elementwise_fusion_op {
             pub(crate) fn from_primitive_kind(kind: $crate::PrimitiveOpKind) -> Option<Self> {
                 match kind {
                     $crate::PrimitiveOpKind::Add => Some(Self::Add),
+                    $crate::PrimitiveOpKind::Sub => Some(Self::Subtract),
                     $crate::PrimitiveOpKind::Mul => Some(Self::Multiply),
                     $crate::PrimitiveOpKind::Neg => Some(Self::Negate),
                     $crate::PrimitiveOpKind::Conj => Some(Self::Conj),
@@ -651,6 +654,7 @@ macro_rules! define_elementwise_fusion_op {
             pub(crate) fn primitive_kind(self) -> $crate::PrimitiveOpKind {
                 match self {
                     Self::Add => $crate::PrimitiveOpKind::Add,
+                    Self::Subtract => $crate::PrimitiveOpKind::Sub,
                     Self::Multiply => $crate::PrimitiveOpKind::Mul,
                     Self::Negate => $crate::PrimitiveOpKind::Neg,
                     Self::Conj => $crate::PrimitiveOpKind::Conj,
@@ -1006,6 +1010,7 @@ macro_rules! define_exec_op {
             pub(crate) fn elementwise_fusion_op(&self) -> Option<ElementwiseFusionOp> {
                 match self {
                     Self::Add => Some(ElementwiseFusionOp::Add),
+                    Self::Subtract => Some(ElementwiseFusionOp::Subtract),
                     Self::Multiply => Some(ElementwiseFusionOp::Multiply),
                     Self::Negate => Some(ElementwiseFusionOp::Negate),
                     Self::Conj => Some(ElementwiseFusionOp::Conj),

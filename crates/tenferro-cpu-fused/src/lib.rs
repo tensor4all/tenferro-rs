@@ -77,6 +77,10 @@ fn validate_elementwise_fusion_inputs(
 fn strided_fused_op(op: ElementwiseFusionOp) -> FusedOp {
     match op {
         ElementwiseFusionOp::Add => FusedOp::Add,
+        // `FusedOp::Subtract` is the scalar type's own `-`: IEEE for
+        // `f32`/`f64`, so it matches the unfused binary kernel bit for bit,
+        // including which NaN payload and sign propagate (#2757).
+        ElementwiseFusionOp::Subtract => FusedOp::Subtract,
         ElementwiseFusionOp::Multiply => FusedOp::Multiply,
         ElementwiseFusionOp::Negate => FusedOp::Negate,
         ElementwiseFusionOp::Conj => FusedOp::Conj,

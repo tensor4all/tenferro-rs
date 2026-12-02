@@ -1006,6 +1006,73 @@ fn prepared_elementwise_region_executes_as_one_fused_command() {
     );
 }
 
+/// #2757: a `-` in the chain does not break the region. A five-op chain written
+/// with `-` plans and executes exactly one fused region for F64, and its output
+/// stays bit-identical to the same expression evaluated elementwise.
+#[test]
+fn prepared_subtract_chain_plans_one_fused_region() {
+    let trace = tenferro_runtime::TraceContext::new();
+    let mut engine = CpuEngine::serial();
+    let runtime = cpu_runtime(&engine);
+    let n = 16 * 1024usize;
+
+    let x = trace.input_concrete_shape(DType::F64, &[n]).unwrap();
+    let y = trace.input_concrete_shape(DType::F64, &[n]).unwrap();
+    let z = trace.input_concrete_shape(DType::F64, &[n]).unwrap();
+    let product = (&x * &y).unwrap();
+    let difference = (&product - &z).unwrap();
+    let chain = difference.mul(&y).unwrap().add(&x).unwrap();
+    let program = GraphCompiler::new()
+        .compile_with_input_specs(
+            &chain,
+            &[
+                (&x, DType::F64, &[n]),
+                (&y, DType::F64, &[n]),
+                (&z, DType::F64, &[n]),
+            ],
+        )
+        .unwrap();
+
+    let data: Vec<f64> = (0..n)
+        .map(|i| match i % 5 {
+            0 => 0.0,
+            1 => -0.0,
+            2 => (i % 13) as f64 * 0.25 - 1.5,
+            3 => -((i % 7) as f64) * 0.5,
+            _ => 1.0 + (i % 11) as f64 * 0.125,
+        })
+        .collect();
+    let x_input = Tensor::from_vec_col_major(vec![n], data.clone()).unwrap();
+    let y_input = Tensor::from_vec_col_major(vec![n], data.clone()).unwrap();
+    let z_input = Tensor::from_vec_col_major(vec![n], data.clone()).unwrap();
+    let inputs = [&x_input, &y_input, &z_input];
+    let prepared = prepare(&engine, &runtime, &program, &inputs).unwrap();
+    assert_eq!(
+        prepared.elementwise_region_summary(),
+        (1, 4),
+        "the whole chain, `-` included, belongs to one region"
+    );
+
+    let mut out = run_prepared(&mut engine, &runtime, &prepared, &inputs).unwrap();
+    assert_eq!(
+        prepared.elementwise_region_execution_counts(),
+        (1, 0),
+        "F64 executes the region fused and falls back on nothing"
+    );
+
+    let out = out.pop().unwrap();
+    let out = out.as_slice::<f64>().unwrap();
+    for (index, &value) in data.iter().enumerate() {
+        let expected = (value * value - value) * value + value;
+        assert_eq!(
+            out[index].to_bits(),
+            expected.to_bits(),
+            "fused region diverged at {index}: {:?} != {expected:?}",
+            out[index]
+        );
+    }
+}
+
 /// An ordered op (`maximum`/`minimum`/`clamp`) above the floor fuses and keeps
 /// tenferro's NaN propagation.
 ///
