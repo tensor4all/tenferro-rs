@@ -32,7 +32,16 @@
 //! cache's own entry limit, and entries for a superseded epoch are dropped on
 //! the next insert. `clear_prepared_cache` clears the memo with the cache, so
 //! "cleared" keeps meaning "the next prepare does the work".
+//!
+//! # Owner, bounds and accounting
+//!
+//! The memo is owned by the runtime state's cache set, next to the prepared-plan
+//! cache it fronts, so it has no separate configuration: it takes the prepared
+//! cache's entry limit, it is cleared by the same `clear_prepared_cache` and
+//! `clear_caches`, and the bytes its keys retain are reported in the
+//! aggregate prepared-plan `retained_bytes` (see [`PreparedPlanMemo::retained_bytes`]).
 
+use std::mem::size_of;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, Weak};
 
@@ -130,6 +139,32 @@ impl PreparedPlanMemo {
     /// [`Self::clear`].
     pub(crate) fn hits(&self) -> u64 {
         self.hits.load(Ordering::Relaxed)
+    }
+
+    /// Logical bytes this memo retains: the entry records and the shapes and
+    /// strides of the signatures they carry.
+    ///
+    /// The plans an entry names are weak references, so the prepared-plan cache
+    /// owns and accounts for them, not the memo.
+    pub(crate) fn retained_bytes(&self) -> usize {
+        let Ok(entries) = self.entries.lock() else {
+            return 0;
+        };
+        entries
+            .iter()
+            .map(|entry| {
+                size_of::<PreparedPlanMemoEntry>()
+                    + entry
+                        .signature
+                        .entries()
+                        .iter()
+                        .map(|input| {
+                            size_of::<super::signature::InputSignatureEntry>()
+                                + (input.shape().len() + input.strides().len()) * size_of::<usize>()
+                        })
+                        .sum::<usize>()
+            })
+            .sum()
     }
 
     /// Record `plan` as the answer for `key`, dropping entries that can never

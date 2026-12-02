@@ -79,7 +79,8 @@ impl Default for PreparedPlanCacheLimits {
 pub struct PreparedPlanCacheStats {
     /// Retained terminal entries.
     pub entries: usize,
-    /// Logical bytes retained by entries, active attempts, and queued records.
+    /// Logical bytes retained by entries, active attempts, queued records, and
+    /// the keys of the runtime's prepared-plan memo.
     pub retained_bytes: usize,
     /// Ready or redirect cache hits, plus prepares answered by the
     /// runtime's prepared-plan memo without a probe.
@@ -1344,6 +1345,9 @@ impl<K: PreparedCacheKey, V: PreparedValue> RuntimeCacheSet<K, V> {
             // (tenferro-rs#2772).
             Ok(mut stats) => {
                 stats.hits = stats.hits.saturating_add(self.memo.hits());
+                stats.retained_bytes = stats
+                    .retained_bytes
+                    .saturating_add(self.memo.retained_bytes());
                 stats
             }
             Err(error) => {

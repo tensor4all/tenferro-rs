@@ -1177,8 +1177,17 @@ fn prepare_memo_matches_only_the_key_it_was_recorded_under() {
     assert_eq!(memo.len(), 1);
     assert!(memo.get(&current).is_some());
 
+    // The memo accounts for what it retains: one entry record plus the shapes
+    // and strides of the signature it names, and nothing for the plan.
+    let retained = memo.retained_bytes();
+    assert!(
+        retained > std::mem::size_of::<InputSignature>(),
+        "the signature the entry carries is accounted for: {retained}"
+    );
+
     memo.clear();
     assert_eq!(memo.len(), 0);
+    assert_eq!(memo.retained_bytes(), 0);
     assert!(memo.get(&current).is_none());
 }
 
