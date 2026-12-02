@@ -1,6 +1,6 @@
 //! Internal support surface used by `tenferro-ad`.
 
-pub use crate::checkpoint::RetainedValue;
+pub use crate::checkpoint::{RetainedIntoError, RetainedValue};
 pub use crate::metadata::tensor_meta_from_tensor;
 
 /// Allocate one fresh traced leaf key.

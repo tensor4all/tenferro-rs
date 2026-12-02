@@ -17,6 +17,45 @@ use tenferro_tensor::{
 
 use super::super::EagerTensor;
 
+fn host_leaf_tensor(salt: f32) -> Result<Tensor, Error> {
+    Tensor::from_vec_col_major(
+        vec![16, 16],
+        (0..16 * 16)
+            .map(|index| index as f32 * 0.01 + salt)
+            .collect(),
+    )
+    .map_err(Error::from)
+}
+
+fn semantic_leaf_data_ptr(tensor: &EagerTensor) -> *const f32 {
+    let retained = tensor
+        .semantic
+        .as_ref()
+        .expect("an eager leaf records its semantic input")
+        .leaf_value()
+        .expect("a leaf semantic value retains its data");
+    retained
+        .tensor_read()
+        .expect("the retained leaf is readable")
+        .as_slice::<f32>()
+        .expect("the leaf is f32")
+        .as_ptr()
+}
+
+fn assert_leaf_keeps_buffer(leaf: &EagerTensor, source: *const f32) -> Result<(), Error> {
+    assert_eq!(
+        semantic_leaf_data_ptr(leaf),
+        source,
+        "the semantic leaf must read the imported buffer, not a copy"
+    );
+    assert_eq!(
+        leaf.value()?.as_slice::<f32>()?.as_ptr(),
+        source,
+        "the concrete value must read the imported buffer"
+    );
+    Ok(())
+}
+
 #[test]
 fn runtime_bound_eager_session_reuses_entry_and_rejects_foreign_tensors() -> Result<(), Error> {
     let ctx = EagerRuntime::new()?;
@@ -858,6 +897,37 @@ fn host_leaf_construction_needs_no_engine() -> Result<(), Error> {
         doubled.value()?.as_slice::<f64>().map_err(Error::from)?,
         &[1.0, 4.0, 9.0, 16.0]
     );
+    Ok(())
+}
+
+#[test]
+fn owned_leaf_construction_keeps_the_imported_host_buffer() -> Result<(), Error> {
+    let ctx = EagerRuntime::new()?;
+
+    let tensor = host_leaf_tensor(0.25)?;
+    let source = tensor.as_slice::<f32>()?.as_ptr();
+    let constant = ctx.constant_from(tensor)?;
+    assert_leaf_keeps_buffer(&constant, source)?;
+
+    let tensor = host_leaf_tensor(0.5)?;
+    let source = tensor.as_slice::<f32>()?.as_ptr();
+    let variable = ctx.variable_from(tensor)?;
+    assert_leaf_keeps_buffer(&variable, source)?;
+
+    let tensor = host_leaf_tensor(0.75)?;
+    let source = tensor.as_slice::<f32>()?.as_ptr();
+    let session_constant = ctx.with_eager_session(&mut tenferro_cpu::CpuEngine::serial(), |s| {
+        s.constant_from(tensor)
+    })?;
+    assert_leaf_keeps_buffer(&session_constant, source)?;
+
+    let tensor = host_leaf_tensor(1.0)?;
+    let source = tensor.as_slice::<f32>()?.as_ptr();
+    let session_variable = ctx.with_eager_session(&mut tenferro_cpu::CpuEngine::serial(), |s| {
+        s.variable_from(tensor)
+    })?;
+    assert_leaf_keeps_buffer(&session_variable, source)?;
+
     Ok(())
 }
 
