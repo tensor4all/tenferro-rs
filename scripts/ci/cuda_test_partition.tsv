@@ -118,6 +118,7 @@ host	tenferro-ad	eager::tests::tensor_read_extension_path_errors_when_runtime_fa
 host	tenferro-ad	eager::tests::untracked_nary_ops_consume_lazy_views_without_materializing_inputs
 host	tenferro-ad	eager::tests::untracked_results_are_retained_without_an_allocation_group
 host	tenferro-ad	eager::tests::untracked_standard_op_results_do_not_enter_value_record_registry
+host	tenferro-ad	eager::tests::variants::backward_dispatches_no_multiply_for_an_inactive_mul_input
 host	tenferro-ad	eager::tests::variants::the_table_evicts_oldest_published_fragments
 host	tenferro-ad	eager::tests::variants::warm_backward_lookup_and_lock_counts
 host	tenferro-ad	eager::tests::variants::warm_jvp_lookup_and_lock_counts
@@ -178,6 +179,10 @@ host	tenferro-ad	extension::tests::eager_extension_warm_same_id_invalid_module_i
 host	tenferro-ad	extension::tests::legacy_eager_extension_bridge_keeps_arc_module_contract
 host	tenferro-ad	semantic_extension::tests::checked_request_accessors_cover_declared_metadata_and_errors
 host	tenferro-ad	semantic_extension::tests::rule_set_registration_lookup_debug_and_validation_are_covered
+host	tenferro-ad	semantic_transform::tests::clamp_jvp_emits_only_present_tangent_masks
+host	tenferro-ad	semantic_transform::tests::extension_fallback_emits_only_active_transpose_ops
+host	tenferro-ad	semantic_transform::tests::no_active_inputs_emit_no_cotangent_ops
+host	tenferro-ad	semantic_transform::tests::single_active_input_emits_only_its_own_cotangent_ops
 host	tenferro-ad	shape_packing::tests::axis_normalization_handles_ranks_larger_than_isize_max
 host	tenferro-ad	traced::semantic_transform_error_tests::missing_semantic_rule_maps_to_public_transform_error
 host	tenferro-ad	traced::semantic_transform_error_tests::unsupported_semantic_rule_maps_to_public_transform_error

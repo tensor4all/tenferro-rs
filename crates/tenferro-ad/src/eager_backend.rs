@@ -81,6 +81,9 @@ pub(crate) fn unregisterable_engine_error(engine_id: &EngineId) -> crate::Error 
 pub struct RecordingEngine {
     materializations: Arc<AtomicUsize>,
     cast_read_views: Arc<AtomicUsize>,
+    /// Multiply kernels dispatched to this engine, through `mul_read` or
+    /// `elementwise_read_into`.
+    multiplies: AtomicUsize,
     inner: CpuEngine,
 }
 
@@ -99,8 +102,14 @@ impl RecordingEngine {
         Self {
             materializations,
             cast_read_views,
+            multiplies: AtomicUsize::new(0),
             inner: CpuEngine::serial(),
         }
+    }
+
+    /// Take the number of multiply kernels dispatched since the last call.
+    pub(crate) fn take_multiplies(&self) -> usize {
+        self.multiplies.swap(0, Ordering::Relaxed)
     }
 }
 
@@ -157,9 +166,21 @@ impl Engine for RecordingEngine {
 
 #[cfg(test)]
 impl TensorElementwise for RecordingEngine {
-    delegate_recording_backend_methods! {
-        fn elementwise_read_into(op: ElementwiseReadOp, inputs: &[TensorRead<'_>], out: TensorWrite<'_>) -> TensorResult<()>;
-        fn mul_read(lhs: TensorRead<'_>, rhs: TensorRead<'_>) -> TensorResult<Tensor>;
+    fn elementwise_read_into(
+        &mut self,
+        op: ElementwiseReadOp,
+        inputs: &[TensorRead<'_>],
+        out: TensorWrite<'_>,
+    ) -> TensorResult<()> {
+        if op == ElementwiseReadOp::Multiply {
+            self.multiplies.fetch_add(1, Ordering::Relaxed);
+        }
+        self.inner.elementwise_read_into(op, inputs, out)
+    }
+
+    fn mul_read(&mut self, lhs: TensorRead<'_>, rhs: TensorRead<'_>) -> TensorResult<Tensor> {
+        self.multiplies.fetch_add(1, Ordering::Relaxed);
+        self.inner.mul_read(lhs, rhs)
     }
     // Reproduce the previous read-half default: delegate an owned tensor and
     // reject a borrowed view.

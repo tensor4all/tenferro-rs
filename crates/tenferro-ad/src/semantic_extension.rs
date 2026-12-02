@@ -759,6 +759,12 @@ pub trait SemanticLinearizeRule: Debug + Send + Sync + 'static {
 
     /// Emit ordered tangent outputs and residuals into `builder`.
     ///
+    /// An absent tangent input should contribute no operation. A family without
+    /// a [`SemanticPrimalVjpRule`] is differentiated in reverse mode by calling
+    /// this with every tangent absent, only to collect the residuals its
+    /// [`SemanticLinearTransposeRule`] reads; any other operation emitted then
+    /// is work an op-by-op execution would run and discard.
+    ///
     /// # Errors
     ///
     /// Returns [`SemanticAdError::Unsupported`] when the payload is outside

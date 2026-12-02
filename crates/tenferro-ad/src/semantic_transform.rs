@@ -4,6 +4,8 @@ mod core_dynamic;
 mod core_indexing;
 mod core_reductions;
 mod core_structural;
+#[cfg(test)]
+mod tests;
 
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
@@ -317,6 +319,33 @@ pub(crate) fn semantic_vjp_with_saved_outputs(
     rules: &SemanticExtensionRuleSet,
     saved_outputs: &[usize],
 ) -> Result<(SemanticAdProgram, Vec<usize>), SemanticAdTransformError> {
+    let emitted = emit_semantic_vjp(input, active_inputs, active_outputs, rules, saved_outputs)?;
+    Ok((
+        finish_derivative(
+            emitted.builder,
+            emitted.derivative_input_indices,
+            emitted.outputs,
+        )?,
+        emitted.saved_input_indices,
+    ))
+}
+
+/// A reverse-mode derivative program as the rules emitted it, before
+/// [`finish_derivative`] prunes dead operations.
+struct EmittedVjp {
+    builder: SemanticProgramBuilder,
+    derivative_input_indices: Vec<Option<usize>>,
+    outputs: Vec<AdValue>,
+    saved_input_indices: Vec<usize>,
+}
+
+fn emit_semantic_vjp(
+    input: &FrozenProgram,
+    active_inputs: &[bool],
+    active_outputs: &[bool],
+    rules: &SemanticExtensionRuleSet,
+    saved_outputs: &[usize],
+) -> Result<EmittedVjp, SemanticAdTransformError> {
     validate_activity(
         SemanticTransformRole::Vjp,
         "active_inputs",
@@ -390,6 +419,11 @@ pub(crate) fn semantic_vjp_with_saved_outputs(
                             &mut builder,
                         )?
                     } else {
+                        // Linearize runs only for its residuals: every tangent is
+                        // absent, so a rule that emits tangent ops only for present
+                        // tangents emits nothing else here, and the transpose rule
+                        // receives `active_operation_inputs` to emit cotangents for
+                        // the active inputs only (#2783).
                         let inactive_tangents = vec![AdValue::Absent; operation.inputs().len()];
                         let active_operation_outputs: Vec<_> = cotangent_outputs
                             .iter()
@@ -443,10 +477,12 @@ pub(crate) fn semantic_vjp_with_saved_outputs(
         .into_iter()
         .map(|value| value.map_or(AdValue::Absent, AdValue::Value))
         .collect();
-    Ok((
-        finish_derivative(builder, derivative_input_indices, outputs)?,
+    Ok(EmittedVjp {
+        builder,
+        derivative_input_indices,
+        outputs,
         saved_input_indices,
-    ))
+    })
 }
 
 fn import_source(
@@ -659,36 +695,73 @@ pub(crate) fn vjp_core<E: AdEmitter>(
             active_cotangent(builder, cotangent, active_inputs[0], primal_inputs[0])?,
             active_cotangent(builder, cotangent, active_inputs[1], primal_inputs[1])?,
         ],
+        // The multi-input rules below emit the ops of input `i`'s cotangent only
+        // when `active_inputs[i]` holds. An inactive side is `Absent` with no
+        // op behind it, so op-by-op (eager) execution never runs work whose
+        // result is discarded, with or without dead-op pruning (#2783).
         CoreSemanticOp::Sub => {
-            let negated = unary_ad_value(builder, CoreSemanticOp::Neg, cotangent)?;
+            let rhs = if active_inputs[1] {
+                let negated = unary_ad_value(builder, CoreSemanticOp::Neg, cotangent)?;
+                normalize_ad_value(builder, negated, true, primal_inputs[1])?
+            } else {
+                AdValue::Absent
+            };
             vec![
                 active_cotangent(builder, cotangent, active_inputs[0], primal_inputs[0])?,
-                normalize_ad_value(builder, negated, active_inputs[1], primal_inputs[1])?,
+                rhs,
             ]
         }
         CoreSemanticOp::Mul => {
-            let rhs_coefficient = conjugate_if_complex(builder, primal_inputs[1])?;
-            let lhs_coefficient = conjugate_if_complex(builder, primal_inputs[0])?;
-            let lhs = multiply_ad_value(builder, cotangent, rhs_coefficient)?;
-            let rhs = multiply_ad_value(builder, cotangent, lhs_coefficient)?;
-            vec![
-                normalize_ad_value(builder, lhs, active_inputs[0], primal_inputs[0])?,
-                normalize_ad_value(builder, rhs, active_inputs[1], primal_inputs[1])?,
-            ]
+            // Coefficients first, then products, as before gating: each is
+            // emitted only for an active side.
+            let rhs_coefficient = if active_inputs[0] {
+                Some(conjugate_if_complex(builder, primal_inputs[1])?)
+            } else {
+                None
+            };
+            let lhs_coefficient = if active_inputs[1] {
+                Some(conjugate_if_complex(builder, primal_inputs[0])?)
+            } else {
+                None
+            };
+            let lhs = match rhs_coefficient {
+                Some(coefficient) => {
+                    let lhs = multiply_ad_value(builder, cotangent, coefficient)?;
+                    normalize_ad_value(builder, lhs, true, primal_inputs[0])?
+                }
+                None => AdValue::Absent,
+            };
+            let rhs = match lhs_coefficient {
+                Some(coefficient) => {
+                    let rhs = multiply_ad_value(builder, cotangent, coefficient)?;
+                    normalize_ad_value(builder, rhs, true, primal_inputs[1])?
+                }
+                None => AdValue::Absent,
+            };
+            vec![lhs, rhs]
         }
         CoreSemanticOp::Div => {
+            // Both sides read `conj(b)`, and the walk calls a rule only when
+            // some input is active, so it is emitted once and always used.
             let rhs_coefficient = conjugate_if_complex(builder, primal_inputs[1])?;
-            let lhs = divide_ad_value(builder, cotangent, rhs_coefficient)?;
-            let lhs_coefficient = conjugate_if_complex(builder, primal_inputs[0])?;
-            let denominator =
-                builder.add_op(CoreSemanticOp::Mul, &[rhs_coefficient, rhs_coefficient])?[0];
-            let rhs = multiply_ad_value(builder, cotangent, lhs_coefficient)?;
-            let rhs = divide_ad_value(builder, rhs, denominator)?;
-            let rhs = unary_ad_value(builder, CoreSemanticOp::Neg, rhs)?;
-            vec![
-                normalize_ad_value(builder, lhs, active_inputs[0], primal_inputs[0])?,
-                normalize_ad_value(builder, rhs, active_inputs[1], primal_inputs[1])?,
-            ]
+            let lhs = if active_inputs[0] {
+                let lhs = divide_ad_value(builder, cotangent, rhs_coefficient)?;
+                normalize_ad_value(builder, lhs, true, primal_inputs[0])?
+            } else {
+                AdValue::Absent
+            };
+            let rhs = if active_inputs[1] {
+                let lhs_coefficient = conjugate_if_complex(builder, primal_inputs[0])?;
+                let denominator =
+                    builder.add_op(CoreSemanticOp::Mul, &[rhs_coefficient, rhs_coefficient])?[0];
+                let rhs = multiply_ad_value(builder, cotangent, lhs_coefficient)?;
+                let rhs = divide_ad_value(builder, rhs, denominator)?;
+                let rhs = unary_ad_value(builder, CoreSemanticOp::Neg, rhs)?;
+                normalize_ad_value(builder, rhs, true, primal_inputs[1])?
+            } else {
+                AdValue::Absent
+            };
+            vec![lhs, rhs]
         }
         CoreSemanticOp::Pow => {
             let lhs = if active_inputs[0] {
@@ -1618,24 +1691,33 @@ fn extrema_vjp<E: AdEmitter>(
         CoreSemanticOp::Compare(CompareDir::Eq),
         &[primal_inputs[1], output],
     )?[0];
-    let lhs = balanced_extrema_contribution(
-        builder,
-        cotangent,
-        lhs_eq_output,
-        rhs_eq_output,
-        SemanticTransformRole::Vjp,
-    )?;
-    let rhs = balanced_extrema_contribution(
-        builder,
-        cotangent,
-        rhs_eq_output,
-        lhs_eq_output,
-        SemanticTransformRole::Vjp,
-    )?;
-    Ok(vec![
-        normalize_ad_value(builder, lhs, active_inputs[0], primal_inputs[0])?,
-        normalize_ad_value(builder, rhs, active_inputs[1], primal_inputs[1])?,
-    ])
+    // Each side's tie split reads both equality masks, so the masks are shared;
+    // the contribution itself is emitted only for an active side.
+    let lhs = if active_inputs[0] {
+        let lhs = balanced_extrema_contribution(
+            builder,
+            cotangent,
+            lhs_eq_output,
+            rhs_eq_output,
+            SemanticTransformRole::Vjp,
+        )?;
+        normalize_ad_value(builder, lhs, true, primal_inputs[0])?
+    } else {
+        AdValue::Absent
+    };
+    let rhs = if active_inputs[1] {
+        let rhs = balanced_extrema_contribution(
+            builder,
+            cotangent,
+            rhs_eq_output,
+            lhs_eq_output,
+            SemanticTransformRole::Vjp,
+        )?;
+        normalize_ad_value(builder, rhs, true, primal_inputs[1])?
+    } else {
+        AdValue::Absent
+    };
+    Ok(vec![lhs, rhs])
 }
 
 fn balanced_extrema_contribution<E: AdEmitter>(
@@ -1737,23 +1819,25 @@ fn linearize_clamp<E: AdEmitter>(
     primal_inputs: &[E::Value],
     tangent_inputs: &[AdValue<E::Value>],
 ) -> Result<AdValue<E::Value>, SemanticAdTransformError> {
-    let masks = clamp_masks(builder, primal_inputs)?;
-    let input = mask_ad_value(
+    let input = clamp_contribution(
         builder,
+        primal_inputs,
         tangent_inputs[0],
-        &[masks[0], masks[1]],
+        ClampOperand::Input,
         SemanticTransformRole::Jvp,
     )?;
-    let lower = mask_ad_value(
+    let lower = clamp_contribution(
         builder,
+        primal_inputs,
         tangent_inputs[1],
-        &[masks[2], masks[3]],
+        ClampOperand::Lower,
         SemanticTransformRole::Jvp,
     )?;
-    let upper = mask_ad_value(
+    let upper = clamp_contribution(
         builder,
+        primal_inputs,
         tangent_inputs[2],
-        &[masks[4]],
+        ClampOperand::Upper,
         SemanticTransformRole::Jvp,
     )?;
     let input_and_lower = add_ad_values(builder, input, lower)?;
@@ -1766,54 +1850,74 @@ fn clamp_vjp<E: AdEmitter>(
     cotangent: AdValue<E::Value>,
     active_inputs: &[bool],
 ) -> Result<Vec<AdValue<E::Value>>, SemanticAdTransformError> {
-    let masks = clamp_masks(builder, primal_inputs)?;
-    let input = mask_ad_value(
-        builder,
-        cotangent,
-        &[masks[0], masks[1]],
-        SemanticTransformRole::Vjp,
-    )?;
-    let lower = mask_ad_value(
-        builder,
-        cotangent,
-        &[masks[2], masks[3]],
-        SemanticTransformRole::Vjp,
-    )?;
-    let upper = mask_ad_value(builder, cotangent, &[masks[4]], SemanticTransformRole::Vjp)?;
-    Ok(vec![
-        normalize_ad_value(builder, input, active_inputs[0], primal_inputs[0])?,
-        normalize_ad_value(builder, lower, active_inputs[1], primal_inputs[1])?,
-        normalize_ad_value(builder, upper, active_inputs[2], primal_inputs[2])?,
-    ])
+    let operands = [
+        ClampOperand::Input,
+        ClampOperand::Lower,
+        ClampOperand::Upper,
+    ];
+    operands
+        .into_iter()
+        .enumerate()
+        .map(|(index, operand)| {
+            if !active_inputs[index] {
+                return Ok(AdValue::Absent);
+            }
+            let value = clamp_contribution(
+                builder,
+                primal_inputs,
+                cotangent,
+                operand,
+                SemanticTransformRole::Vjp,
+            )?;
+            normalize_ad_value(builder, value, true, primal_inputs[index])
+        })
+        .collect()
 }
 
-fn clamp_masks<E: AdEmitter>(
+/// The operand of `clamp(input, lower, upper)` a derivative flows to.
+#[derive(Clone, Copy)]
+enum ClampOperand {
+    Input,
+    Lower,
+    Upper,
+}
+
+/// `value` masked to where `operand` is the one `clamp` returns.
+///
+/// Each operand builds only its own masks, so an absent tangent or an inactive
+/// cotangent side emits no op: the input passes where `lower < input < upper`,
+/// the lower bound where `input < lower < upper`, the upper bound where
+/// `upper < max(input, lower)`.
+fn clamp_contribution<E: AdEmitter>(
     builder: &mut E,
     primal_inputs: &[E::Value],
-) -> Result<[E::Value; 5], ProgramBuildError> {
+    value: AdValue<E::Value>,
+    operand: ClampOperand,
+    role: SemanticTransformRole,
+) -> Result<AdValue<E::Value>, SemanticAdTransformError> {
+    if matches!(value, AdValue::Absent) {
+        return Ok(AdValue::Absent);
+    }
     let input = primal_inputs[0];
     let lower = primal_inputs[1];
     let upper = primal_inputs[2];
-    let input_gt_lower =
-        builder.add_op(CoreSemanticOp::Compare(CompareDir::Gt), &[input, lower])?[0];
-    let input_lt_upper =
-        builder.add_op(CoreSemanticOp::Compare(CompareDir::Lt), &[input, upper])?[0];
-    let lower_gt_input =
-        builder.add_op(CoreSemanticOp::Compare(CompareDir::Gt), &[lower, input])?[0];
-    let lower_lt_upper =
-        builder.add_op(CoreSemanticOp::Compare(CompareDir::Lt), &[lower, upper])?[0];
-    let max_input_lower = builder.add_op(CoreSemanticOp::Maximum, &[input, lower])?[0];
-    let upper_lt_max_input_lower = builder.add_op(
-        CoreSemanticOp::Compare(CompareDir::Lt),
-        &[upper, max_input_lower],
-    )?[0];
-    Ok([
-        input_gt_lower,
-        input_lt_upper,
-        lower_gt_input,
-        lower_lt_upper,
-        upper_lt_max_input_lower,
-    ])
+    let gt = CoreSemanticOp::Compare(CompareDir::Gt);
+    let lt = CoreSemanticOp::Compare(CompareDir::Lt);
+    let conditions = match operand {
+        ClampOperand::Input => vec![
+            builder.add_op(gt, &[input, lower])?[0],
+            builder.add_op(lt, &[input, upper])?[0],
+        ],
+        ClampOperand::Lower => vec![
+            builder.add_op(gt, &[lower, input])?[0],
+            builder.add_op(lt, &[lower, upper])?[0],
+        ],
+        ClampOperand::Upper => {
+            let max_input_lower = builder.add_op(CoreSemanticOp::Maximum, &[input, lower])?[0];
+            vec![builder.add_op(lt, &[upper, max_input_lower])?[0]]
+        }
+    };
+    mask_ad_value(builder, value, &conditions, role)
 }
 
 fn mask_ad_value<E: AdEmitter>(
