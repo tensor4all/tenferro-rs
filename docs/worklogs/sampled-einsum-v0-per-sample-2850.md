@@ -168,3 +168,9 @@ global default cap changes memory policy for every CPU caller (here +3.2 GiB
 RSS); the alternatives (the sampled executor reusing or pre-sizing its own
 large temporaries, or the pool not evicting a buffer that its next acquire will
 want) are design decisions for the lead, not taken this turn. No code changed.
+
+## Plan-scoped pool retention (milestone 3)
+
+- Turn start (2026-12-02): lead decision: keep the 100 MiB global default;
+  give the pool a retention limit scoped to one `SampledEinsumPlan` execution
+  (k x largest intermediate), restored on every exit. Implementing it now.
