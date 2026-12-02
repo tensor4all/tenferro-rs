@@ -84,13 +84,14 @@ memo's signature, which is the remaining follow-up for this path.
 `Runtime::run_cached` already exists on `d36a669a2` (added by #2811 with the numbers in
 `2796-run-entry-after.txt`); this change adds no run entry and does not touch it — it only re-measures
 here, on the same host state, so the report is one table (`run_entry` bench,
-`2796-run-entry-branch.txt`, 3 runs, median quoted):
+`2796-run-entry-branch.txt`, 3 runs; each column is the median of that column's own 3 runs, so a delta
+column is the median of the per-run deltas rather than the difference of the medians, ns):
 
 | ops | `run` | `run_cached` | direct kernels | `run` − direct | `run_cached` − direct |
 |---|---|---|---|---|---|
-| 1 | 1,371 | 1,077 | 555 | 816 | 522 |
-| 4 | 3,982 | 3,717 | 2,261 | 1,721 | 1,456 |
-| 16 | 13,433 | 13,121 | 8,981 | 4,451 | 4,139 |
+| 1 | 1,371 | 1,086 | 555 | 816 | 522 |
+| 4 | 3,982 | 3,682 | 2,261 | 1,721 | 1,437 |
+| 16 | 13,145 | 12,921 | 8,981 | 4,193 | 4,074 |
 
 The lean entry is worth ~0.3 µs per call and its remaining margin over the kernels is ~0.5 µs fixed plus
 ~0.22 µs per instruction. That per-instruction cost is *not* in the run entry: callgrind on the 16-op case
