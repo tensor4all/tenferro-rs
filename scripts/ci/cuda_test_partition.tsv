@@ -978,6 +978,9 @@ host	tenferro-einsum::prelude	prelude_calls_eager_einsum
 host	tenferro-einsum	sampled::exec::tests::staged_windows_equal_view_windows
 host	tenferro-einsum	sampled::jobs::tests::a_missing_chunk_head_subtraction_is_refused_before_any_write
 host	tenferro-einsum	sampled::jobs::tests::three_pairs_split_two_plus_one_at_batch_two_match_dense
+host	tenferro-einsum	sampled::retention::tests::plan_execution_restores_caller_limit
+host	tenferro-einsum	sampled::retention::tests::scoped_limit_keeps_and_reuses_oversized_buffer_then_restores
+host	tenferro-einsum	sampled::retention::tests::scoped_limit_restored_on_error_and_unwind
 host	tenferro-einsum	sliced::tests::decode_counts_the_first_label_fastest
 host	tenferro-einsum	sliced::tests::omeco_round_trip_keeps_the_pairs
 host	tenferro-einsum	sliced::tests::tree_cost_counts_flops_largest_and_peak
