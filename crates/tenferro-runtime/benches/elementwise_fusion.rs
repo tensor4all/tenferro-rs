@@ -84,6 +84,44 @@ fn compile_broadcast_mul_add(rows: usize, cols: usize) -> CompiledGraph {
         .expect("compiled broadcast-multiply-add graph")
 }
 
+fn compile_sub_chain(n: usize) -> CompiledGraph {
+    let trace = tenferro_runtime::TraceContext::new();
+    let a = trace
+        .input_concrete_shape(DType::F64, &[n])
+        .expect("a placeholder");
+    let b = trace
+        .input_concrete_shape(DType::F64, &[n])
+        .expect("b placeholder");
+    let product = (&a * &b).expect("multiply graph");
+    let sum = (&product + &a).expect("add graph");
+    let difference = (&sum - &b).expect("subtract graph");
+    let scaled = (&difference * &b).expect("multiply graph");
+    let out = (&scaled + &a).expect("add graph");
+    let mut compiler = GraphCompiler::new();
+    compiler
+        .compile_with_input_specs(&out, &[(&a, DType::F64, &[n]), (&b, DType::F64, &[n])])
+        .expect("compiled subtract chain")
+}
+
+fn compile_add_chain(n: usize) -> CompiledGraph {
+    let trace = tenferro_runtime::TraceContext::new();
+    let a = trace
+        .input_concrete_shape(DType::F64, &[n])
+        .expect("a placeholder");
+    let b = trace
+        .input_concrete_shape(DType::F64, &[n])
+        .expect("b placeholder");
+    let product = (&a * &b).expect("multiply graph");
+    let sum = (&product + &a).expect("add graph");
+    let difference = (&sum + &b).expect("add graph");
+    let scaled = (&difference * &b).expect("multiply graph");
+    let out = (&scaled + &a).expect("add graph");
+    let mut compiler = GraphCompiler::new();
+    compiler
+        .compile_with_input_specs(&out, &[(&a, DType::F64, &[n]), (&b, DType::F64, &[n])])
+        .expect("compiled add chain")
+}
+
 /// Benchmark one graph through the prepared path.
 ///
 /// Every production run now goes through the scheduled executor that
@@ -125,6 +163,32 @@ fn bench_runtime_add_mul(c: &mut Criterion) {
     group.finish();
 }
 
+/// Matched pair for #2757: the same five-op chain written with `-` and with
+/// `+`. Both should select one fused region, so both labels should measure the
+/// same cost; before `Subtract` was a fusion op the `-` label ran five
+/// instructions and was measurably slower once the chain outgrew the caches.
+fn bench_runtime_subtract_chain(c: &mut Criterion) {
+    let mut group = c.benchmark_group("runtime_elementwise_chain/f64/subtract_vs_add");
+    for &n in &[65_536_usize, 1_048_576, 4_194_304] {
+        let a = input_tensor(n, 0.5);
+        let b = input_tensor(n, 1.25);
+        group.throughput(criterion::Throughput::Elements(n as u64));
+        bench_both_paths(
+            &mut group,
+            &compile_sub_chain(n),
+            &[&a, &b],
+            format!("sub/{n}"),
+        );
+        bench_both_paths(
+            &mut group,
+            &compile_add_chain(n),
+            &[&a, &b],
+            format!("add/{n}"),
+        );
+    }
+    group.finish();
+}
+
 fn bench_runtime_broadcast_mul(c: &mut Criterion) {
     let mut group = c.benchmark_group("runtime_elementwise_chain/f64/broadcast_mul");
     for &(rows, cols) in &[(256_usize, 256_usize), (1024, 1024)] {
@@ -154,6 +218,7 @@ fn bench_runtime_broadcast_mul_add(c: &mut Criterion) {
 criterion_group!(
     benches,
     bench_runtime_add_mul,
+    bench_runtime_subtract_chain,
     bench_runtime_broadcast_mul,
     bench_runtime_broadcast_mul_add
 );

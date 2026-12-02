@@ -107,7 +107,12 @@ replays its instruction list once instead of once per output.
 The selection is scoped to what was measured. Only `F32`/`F64` regions are
 selected, because 0.6.0's vectorized chunk replay covers only those dtypes;
 C32/C64, integers and bool stay unfused rather than run the unmeasured
-per-element interpreter. Ordered real ops (`Maximum`/`Minimum`/`Clamp`) are
+per-element interpreter. Every arithmetic op the executor can replay is
+selected, `Subtract` included: `strided_fused::FusedOp::Subtract` is the scalar
+type's own `-`, so a region that contains it still matches the unfused binary
+kernel bit for bit, which keeps a chain written with `-` in one region instead
+of sending the whole chain back to the per-instruction path (#2757).
+Ordered real ops (`Maximum`/`Minimum`/`Clamp`) are
 selected: `strided-fused 0.6.0` propagates NaN through the same
 `strided_basic` select the ordinary kernels use (strided-rs#315), so the fused
 route matches the per-instruction route bit for bit. `Remainder` and `Erf`
