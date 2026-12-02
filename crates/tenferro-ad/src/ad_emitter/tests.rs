@@ -188,10 +188,11 @@ fn div_vjp_emits_the_quotient_rule_in_order() {
 #[test]
 fn mul_linearize_is_the_product_rule() {
     let mut rec = Recorder::default();
-    let [x, y, dx, dy] = operands(&mut rec, DType::F64);
+    let [x, y, z, dx, dy] = [(); 5].map(|()| rec.value(DType::F64, 3));
     let out = linearize_core(
         &CoreSemanticOp::Mul,
         &[x, y],
+        &[z],
         &[AdValue::Value(dx), AdValue::Value(dy)],
         &mut rec,
     )

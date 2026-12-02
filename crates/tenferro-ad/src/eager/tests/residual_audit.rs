@@ -7,9 +7,10 @@ use std::collections::BTreeSet;
 use tenferro_core_ops::all_primitive_descriptors;
 use tenferro_ops::dim_expr::DimExpr;
 use tenferro_ops::std_tensor_op::StdTensorOp;
+use tenferro_runtime::program::{CoreSemanticOp, SemanticOpRef};
 use tenferro_tensor::DType;
 
-use crate::eager::variants::derive_vjp;
+use crate::eager::variants::{derive_jvp, derive_vjp};
 use crate::EagerRuntime;
 
 struct Case {
@@ -209,6 +210,51 @@ fn no_core_vjp_reads_an_undeclared_primal() {
     );
 }
 
+/// Audit every activity pattern of one case in forward mode. The shared mask
+/// need not be minimal for the JVP; only an undeclared read is a failure.
+fn audit_jvp_case(ctx: &EagerRuntime, case: &Case) -> crate::eager::residual_audit::ResidualAudit {
+    let sigs: Vec<(DType, u8)> = case
+        .dtypes
+        .iter()
+        .zip(&case.shapes)
+        .map(|(&d, s)| (d, s.len() as u8))
+        .collect();
+    let shapes: Option<Box<[Box<[usize]>]>> =
+        Some(case.shapes.iter().map(|s| s.clone().into()).collect());
+    let n = sigs.len();
+    let mut total = crate::eager::residual_audit::ResidualAudit::default();
+    for active in 1u64..(1 << n) {
+        let (_, _, audit) = derive_jvp(ctx, &case.op, &sigs, &shapes, active, u64::MAX)
+            .unwrap_or_else(|e| panic!("{}: JVP derivation failed: {e}", case.kind));
+        total.undeclared_inputs.extend(&audit.undeclared_inputs);
+        total.undeclared_outputs.extend(&audit.undeclared_outputs);
+    }
+    total.undeclared_inputs.sort_unstable();
+    total.undeclared_inputs.dedup();
+    total.undeclared_outputs.sort_unstable();
+    total.undeclared_outputs.dedup();
+    total
+}
+
+/// Every swept primitive's JVP reads only declared primals (or recomputes
+/// only what the shared mask declares).
+#[test]
+fn no_core_jvp_reads_an_undeclared_primal() {
+    let ctx = EagerRuntime::new().unwrap();
+    let mut failures = Vec::new();
+    for case in cases() {
+        let audit = audit_jvp_case(&ctx, &case);
+        if !audit.is_sound() {
+            failures.push(format!("{}: {audit:?}", case.kind));
+        }
+    }
+    assert!(
+        failures.is_empty(),
+        "under-declared forward residuals:\n{}",
+        failures.join("\n")
+    );
+}
+
 /// Nothing declared is kept for nothing (a declared-but-unread residual).
 #[test]
 fn no_core_residual_is_declared_but_never_read() {
@@ -268,6 +314,11 @@ fn grad(x: &crate::EagerTensor) -> Vec<f64> {
 /// `backward` itself caused.
 fn drop_intermediate(
     values: (&[f64], &[f64]),
+    inner: impl Fn(
+        &mut EagerSession<'_>,
+        &crate::EagerTensor,
+        &crate::EagerTensor,
+    ) -> crate::Result<crate::EagerTensor>,
     f: impl Fn(&mut EagerSession<'_>, &crate::EagerTensor) -> crate::Result<crate::EagerTensor>,
 ) -> (Vec<f64>, Vec<f64>, usize) {
     let ctx = EagerRuntime::new().unwrap();
@@ -275,7 +326,7 @@ fn drop_intermediate(
     let b = leaf(&ctx, values.1);
     let loss = ctx
         .with_eager_session(&mut CpuEngine::serial(), |s| {
-            let z = s.add(&a, &b)?; // dropped when this closure returns
+            let z = inner(s, &a, &b)?; // dropped when this closure returns
             let y = f(s, &z)?;
             s.reduce_sum(&y, None)
         })
@@ -348,9 +399,95 @@ fn output_reading_rules_match_the_whole_journal_gradient_without_replay() {
         }),
     ];
     for (name, f) in cases {
-        let (got, want, replays) = drop_intermediate((&a, &b), f);
+        let (got, want, replays) = drop_intermediate((&a, &b), |s, x, y| s.add(x, y), f);
         assert_eq!(replays, 0, "{name}: backward fell back to the journal");
         assert_close(&got, &want);
+    }
+}
+
+/// Forward mode drops the same intermediate: `exp(x + y)` and `tanh(x * y)`
+/// stay per-node, use the computed primal output instead of emitting the
+/// transcendental a second time, and replay nothing.
+#[test]
+fn exp_and_tanh_jvp_use_the_primal_output_with_the_intermediate_dropped() {
+    let a_values = [0.3_f64, -0.4];
+    let b_values = [0.7_f64, 0.2];
+    for tanh in [false, true] {
+        let ctx = EagerRuntime::new().unwrap();
+        let a = leaf(&ctx, &a_values);
+        let b = leaf(&ctx, &b_values);
+        let tangent = ctx
+            .constant_from(
+                Tensor::from_vec_col_major(vec![a_values.len()], vec![1.0_f64; a_values.len()])
+                    .unwrap(),
+            )
+            .unwrap();
+        let loss = ctx
+            .with_eager_session(&mut CpuEngine::serial(), |s| {
+                let z = if tanh { s.mul(&a, &b)? } else { s.add(&a, &b)? };
+                let y = if tanh { s.tanh(&z)? } else { s.exp(&z)? };
+                let loss = s.reduce_sum(&y, None)?;
+                drop(z);
+                drop(y);
+                crate::Result::Ok(loss)
+            })
+            .unwrap();
+        let replays = ctx.semantic_replay_count();
+        let _guard = ctx.no_grad();
+        let dy = ctx
+            .with_eager_session(&mut CpuEngine::serial(), |s| s.jvp(&loss, &a, &tangent))
+            .unwrap();
+        let got = dy.value().unwrap().as_slice::<f64>().unwrap();
+        let want: f64 = a_values
+            .iter()
+            .zip(b_values)
+            .map(|(&a, b)| {
+                if tanh {
+                    let tanh = (a * b).tanh();
+                    (1.0 - tanh * tanh) * b
+                } else {
+                    (a + b).exp()
+                }
+            })
+            .sum();
+        assert!(
+            (got[0] - want).abs() <= 1e-12 * want.abs().max(1.0),
+            "tanh={tanh}: {got:?} vs {want}"
+        );
+        assert_eq!(
+            ctx.semantic_replay_count(),
+            replays,
+            "tanh={tanh}: no whole-journal replay"
+        );
+    }
+}
+
+/// Forward mode of the output-reading unary rules keeps exactly the imported
+/// primal operation; before #2782 it emitted a second exp/tanh/sqrt/rsqrt for
+/// the coefficient.
+#[test]
+fn analytic_unary_jvp_does_not_emit_a_second_primal_operation() {
+    let ctx = EagerRuntime::new().unwrap();
+    let sigs = [(DType::F64, 1)];
+    let shapes: Option<Box<[Box<[usize]>]>> = Some(vec![vec![3usize].into()].into());
+    for (op, want) in [
+        (StdTensorOp::Exp, CoreSemanticOp::Exp),
+        (StdTensorOp::Tanh, CoreSemanticOp::Tanh),
+        (StdTensorOp::Sqrt, CoreSemanticOp::Sqrt),
+        (StdTensorOp::Rsqrt, CoreSemanticOp::Rsqrt),
+    ] {
+        let (derivative, _, audit) = derive_jvp(&ctx, &op, &sigs, &shapes, 1, 1)
+            .unwrap_or_else(|e| panic!("{op:?}: JVP derivation failed: {e}"));
+        assert!(audit.is_sound(), "{op:?}: {audit:?}");
+        let emitted = derivative
+            .frozen()
+            .program
+            .operations()
+            .filter(
+                |operation| matches!(operation.op(), SemanticOpRef::Core(core) if *core == want),
+            )
+            .count();
+        assert_eq!(emitted, 1, "{op:?}: emitted {emitted} primal operations");
     }
 }
 

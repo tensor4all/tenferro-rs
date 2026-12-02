@@ -158,24 +158,29 @@ pub fn semantic_jvp(
     active_inputs: &[bool],
     rules: &SemanticExtensionRuleSet,
 ) -> Result<SemanticAdProgram, SemanticAdTransformError> {
-    semantic_jvp_inner(input, active_inputs, rules, None)
+    semantic_jvp_inner(input, active_inputs, rules, None, false).map(|(program, _)| program)
 }
 
-/// Forward-mode derivative program that also returns the requested primal outputs.
+/// Forward-mode derivative program that also returns the requested primal outputs,
+/// before dead-operation pruning.
 ///
 /// `derivative_output_indices()` has one entry per source output for the
 /// tangents, followed by one entry per source output for the primal values
 /// (`None` where `primal_outputs` is false, so the program does not compute a
 /// primal nobody reads).
 /// The eager per-variant forward walk (tenferro-rs#2786) uses this to carry
-/// primal values from node to node without a stored residual.
-pub(crate) fn semantic_jvp_with_primal_outputs(
+/// primal values from node to node without a stored residual. The unpruned
+/// program lets the residual audit identify the imported primal operation among
+/// all matching operations, which pruning would hide.
+pub(crate) fn semantic_jvp_with_primal_outputs_and_unpruned(
     input: &FrozenProgram,
     active_inputs: &[bool],
     primal_outputs: &[bool],
     rules: &SemanticExtensionRuleSet,
-) -> Result<SemanticAdProgram, SemanticAdTransformError> {
-    semantic_jvp_inner(input, active_inputs, rules, Some(primal_outputs))
+) -> Result<(SemanticAdProgram, FrozenProgram), SemanticAdTransformError> {
+    let (program, unpruned) =
+        semantic_jvp_inner(input, active_inputs, rules, Some(primal_outputs), true)?;
+    Ok((program, unpruned.expect("unpruned derivative requested")))
 }
 
 fn semantic_jvp_inner(
@@ -183,7 +188,8 @@ fn semantic_jvp_inner(
     active_inputs: &[bool],
     rules: &SemanticExtensionRuleSet,
     primal_mask: Option<&[bool]>,
-) -> Result<SemanticAdProgram, SemanticAdTransformError> {
+    keep_unpruned: bool,
+) -> Result<(SemanticAdProgram, Option<FrozenProgram>), SemanticAdTransformError> {
     validate_activity(
         SemanticTransformRole::Jvp,
         "active_inputs",
@@ -235,6 +241,7 @@ fn semantic_jvp_inner(
                 SemanticOpRef::Core(op) => linearize_core(
                     op,
                     &mapped_values(operation.inputs(), &values),
+                    &mapped_values(operation.outputs(), &values),
                     &tangent_inputs,
                     &mut *builder,
                 )?,
@@ -270,7 +277,12 @@ fn semantic_jvp_inner(
                 }),
         );
     }
-    finish_derivative(builder.into_inner(), derivative_input_indices, outputs)
+    finish_derivative_with_unpruned(
+        builder.into_inner(),
+        derivative_input_indices,
+        outputs,
+        keep_unpruned,
+    )
 }
 
 /// Build a reverse-mode derivative program using extension semantic rules.
@@ -484,6 +496,7 @@ fn add_cotangents<E: AdEmitter>(
 pub(crate) fn linearize_core<E: AdEmitter>(
     op: &CoreSemanticOp,
     primal_inputs: &[E::Value],
+    primal_outputs: &[E::Value],
     tangent_inputs: &[AdValue<E::Value>],
     builder: &mut E,
 ) -> Result<Box<[AdValue<E::Value>]>, SemanticAdTransformError> {
@@ -564,9 +577,13 @@ pub(crate) fn linearize_core<E: AdEmitter>(
         | CoreSemanticOp::Rsqrt
         | CoreSemanticOp::Expm1
         | CoreSemanticOp::Log1p
-        | CoreSemanticOp::Erf => {
-            linearize_analytic_unary(builder, op, primal_inputs[0], tangent_inputs[0])?
-        }
+        | CoreSemanticOp::Erf => linearize_analytic_unary(
+            builder,
+            op,
+            primal_inputs[0],
+            primal_outputs[0],
+            tangent_inputs[0],
+        )?,
         CoreSemanticOp::Transpose { .. }
         | CoreSemanticOp::Reshape { .. }
         | CoreSemanticOp::BroadcastInDim { .. }
@@ -1820,13 +1837,33 @@ fn linearize_analytic_unary<E: AdEmitter>(
     builder: &mut E,
     op: &CoreSemanticOp,
     primal_input: E::Value,
+    primal_output: E::Value,
     tangent: AdValue<E::Value>,
 ) -> Result<AdValue<E::Value>, SemanticAdTransformError> {
     if matches!(tangent, AdValue::Absent) {
         return Ok(AdValue::Absent);
     }
-    let coefficient =
-        analytic_unary_coefficient(builder, op, primal_input, SemanticTransformRole::Jvp)?;
+    // Mirror the VJP coefficients: exp, tanh, sqrt and rsqrt read the saved
+    // primal output instead of emitting the primal operation a second time.
+    let coefficient = match op {
+        CoreSemanticOp::Exp => primal_output,
+        CoreSemanticOp::Tanh => {
+            let square = builder.add_op(CoreSemanticOp::Mul, &[primal_output, primal_output])?[0];
+            let one = one_like(builder, primal_output, SemanticTransformRole::Jvp)?;
+            builder.add_op(CoreSemanticOp::Sub, &[one, square])?[0]
+        }
+        CoreSemanticOp::Sqrt => {
+            let twice = builder.add_op(CoreSemanticOp::Add, &[primal_output, primal_output])?[0];
+            let one = one_like(builder, primal_output, SemanticTransformRole::Jvp)?;
+            builder.add_op(CoreSemanticOp::Div, &[one, twice])?[0]
+        }
+        CoreSemanticOp::Rsqrt => {
+            let negated = builder.add_op(CoreSemanticOp::Neg, &[primal_output])?[0];
+            let twice = builder.add_op(CoreSemanticOp::Add, &[primal_input, primal_input])?[0];
+            builder.add_op(CoreSemanticOp::Div, &[negated, twice])?[0]
+        }
+        _ => analytic_unary_coefficient(builder, op, primal_input, SemanticTransformRole::Jvp)?,
+    };
     Ok(multiply_ad_value(builder, tangent, coefficient)?)
 }
 
@@ -2331,6 +2368,16 @@ fn finish_derivative(
     derivative_input_indices: Vec<Option<usize>>,
     values: Vec<AdValue>,
 ) -> Result<SemanticAdProgram, SemanticAdTransformError> {
+    finish_derivative_with_unpruned(builder, derivative_input_indices, values, false)
+        .map(|(program, _)| program)
+}
+
+fn finish_derivative_with_unpruned(
+    builder: SemanticProgramBuilder,
+    derivative_input_indices: Vec<Option<usize>>,
+    values: Vec<AdValue>,
+    keep_unpruned: bool,
+) -> Result<(SemanticAdProgram, Option<FrozenProgram>), SemanticAdTransformError> {
     let mut outputs = Vec::new();
     let derivative_output_indices = values
         .into_iter()
@@ -2344,13 +2391,17 @@ fn finish_derivative(
         })
         .collect();
     let frozen = builder.finish(&outputs)?;
+    let unpruned = keep_unpruned.then(|| frozen.clone());
     let frozen = prune_dead_derivative_operations(frozen)?;
     let frozen = cancel_double_neg_derivative_operations(frozen)?;
-    Ok(SemanticAdProgram {
-        frozen,
-        derivative_input_indices: derivative_input_indices.into_boxed_slice(),
-        derivative_output_indices,
-    })
+    Ok((
+        SemanticAdProgram {
+            frozen,
+            derivative_input_indices: derivative_input_indices.into_boxed_slice(),
+            derivative_output_indices,
+        },
+        unpruned,
+    ))
 }
 
 fn prune_dead_derivative_operations(
