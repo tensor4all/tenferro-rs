@@ -5202,7 +5202,7 @@ impl EagerTensor {
         // A compact host tensor already has the layout and placement the engine
         // would produce, so retain it directly instead of copying it for the
         // semantic leaf (#2771).
-        let session_borrow = session.as_ref().map(|session| &**session);
+        let session_borrow = session.as_deref();
         if leaf_can_move_owned_tensor(&tensor, session_borrow) {
             let semantic_value = Arc::new(RetainedValue::from_tensor(tensor));
             let semantic = SemanticValue::leaf_for_value(
