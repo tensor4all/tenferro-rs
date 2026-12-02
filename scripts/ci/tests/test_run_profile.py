@@ -74,6 +74,10 @@ class RunProfileTests(unittest.TestCase):
             (
                 "cargo clippy --workspace --all-targets -- -D warnings "
                 "-D clippy::missing_errors_doc -D clippy::missing_panics_doc",
+                "cargo clippy -p tenferro-linalg --features rocm --all-targets -- "
+                "-D warnings -D clippy::missing_errors_doc -D clippy::missing_panics_doc",
+                "cargo clippy -p tenferro-linalg --features cuda,rocm --all-targets -- "
+                "-D warnings -D clippy::missing_errors_doc -D clippy::missing_panics_doc",
                 "cargo clippy --manifest-path ext/tropical/Cargo.toml --all-targets "
                 "-- -D warnings -D clippy::missing_errors_doc "
                 "-D clippy::missing_panics_doc",
@@ -172,6 +176,13 @@ class RunProfileTests(unittest.TestCase):
     def test_inventory_checker_is_in_docs_and_ci_config_profiles(self) -> None:
         self.assertIn("python3 scripts/check-public-boundary-inventory.py", commands_for("docs"))
         self.assertIn("python3 scripts/test-public-boundary-inventory.py", commands_for("ci-config"))
+
+    def test_api_registry_self_test_is_in_the_ci_config_profile(self) -> None:
+        """#2685: a CI-only change to the checker still runs its only guard."""
+        self.assertIn(
+            "python3 scripts/test-check-api-registry-conformance.py",
+            commands_for("ci-config"),
+        )
 
     def test_ci_config_runs_release_publication_checks(self) -> None:
         commands = commands_for("ci-config")

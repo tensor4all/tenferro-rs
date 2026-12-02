@@ -126,13 +126,13 @@ fn execute_force(
         .collect()
 }
 
-fn action_session_supported<B: tenferro_tensor::Engine + 'static>(_op: &ActionOp) -> bool {
+fn action_borrowed_engine_supported<B: tenferro_tensor::Engine + 'static>(_op: &ActionOp) -> bool {
     // The family runs through a session on every backend.
     let _ = std::any::TypeId::of::<B>();
     true
 }
 
-fn force_session_supported<B: tenferro_tensor::Engine + 'static>(_op: &ForceOp) -> bool {
+fn force_borrowed_engine_supported<B: tenferro_tensor::Engine + 'static>(_op: &ForceOp) -> bool {
     // The family runs through a session on every backend.
     let _ = std::any::TypeId::of::<B>();
     true
@@ -145,8 +145,8 @@ mod action_runtime {
         runtime = ActionRuntime,
         family_id = ACTION_FAMILY,
         op_type = ActionOp,
-        execute_in_session = execute_action,
-        session_supported = action_session_supported,
+        execute_on_borrowed_engine = execute_action,
+        borrowed_engine_supported = action_borrowed_engine_supported,
     }
 }
 
@@ -157,8 +157,8 @@ mod force_runtime {
         runtime = ForceRuntime,
         family_id = FORCE_FAMILY,
         op_type = ForceOp,
-        execute_in_session = execute_force,
-        session_supported = force_session_supported,
+        execute_on_borrowed_engine = execute_force,
+        borrowed_engine_supported = force_borrowed_engine_supported,
     }
 }
 

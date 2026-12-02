@@ -6,6 +6,7 @@
 //! execution state between calls.
 
 use num_complex::{Complex32, Complex64};
+use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
 use std::error::Error as StdError;
 use std::fmt;
@@ -33,9 +34,10 @@ use crate::runtime::{
 use crate::{Error, Result};
 
 // `TensorRead` has no `Default`, so `tinyvec::Array` cannot hold it inline.
-// The run's input list is a `Vec` that is moved, not copied, into the
-// execution slots (`RunSlots::initialize` maps it to `ExecSlot::Read` without
-// collecting), so it is the only per-run input-list allocation.
+// The list is owned only when the run has to resolve retained inputs: a caller
+// that passes one read per program input is validated in place and not copied
+// (#2791), and a partial list is moved, not copied, into the execution slots
+// (`RunSlots::initialize` maps it to `ExecSlot::Read` without collecting).
 type RuntimeInputReads<'a> = Vec<TensorRead<'a>>;
 type RuntimeInputShapes<'a> = TinyVec<[&'a [usize]; 8]>;
 type RuntimeShapeScratch = TinyVec<[usize; 8]>;
@@ -436,7 +438,7 @@ pub(super) fn run<'a>(
     }
     let root = prepared.prepared.root();
     engines.take_caches(root.needs_extension_caches());
-    let result = execute_scheduled(root, prepared.prepared.operations(), inputs, &mut engines);
+    let result = execute_scheduled(root, prepared.prepared.operations(), &inputs, &mut engines);
     engines.restore_caches();
     result
 }
@@ -478,12 +480,7 @@ pub(super) fn run_cached<'a>(
     };
     let root = prepared.prepared.root();
     engines.take_caches(root.needs_extension_caches());
-    let result = execute_scheduled(
-        root,
-        prepared.prepared.operations(),
-        inputs.to_vec(),
-        &mut engines,
-    );
+    let result = execute_scheduled(root, prepared.prepared.operations(), inputs, &mut engines);
     engines.restore_caches();
     result
 }
@@ -698,7 +695,7 @@ impl Drop for EngineSet<'_, '_> {
 fn execute_scheduled<'input>(
     root: &super::preparation::PreparedProgramRoot,
     operations: &[PreparedOperationPlan],
-    inputs: RuntimeInputReads<'input>,
+    inputs: &[TensorRead<'input>],
     engines: &mut EngineSet<'_, '_>,
 ) -> Result<Vec<Output<'input>>> {
     let program = root.staging();
@@ -862,12 +859,12 @@ impl<'input> RunSlots<'input> {
     fn initialize(
         &mut self,
         program: &ExecProgram,
-        inputs: RuntimeInputReads<'input>,
+        inputs: &[TensorRead<'input>],
         schedule: &ScheduledGraph,
     ) -> Result<()> {
         crate::exec::initialize_exec_slots_in(
             program,
-            inputs.into_iter().map(ExecSlot::Read),
+            inputs.iter().cloned().map(ExecSlot::Read),
             &mut self.staged,
         )?;
         if schedule.input_locations().len() != program.input_slots.len() {
@@ -1027,7 +1024,7 @@ fn execute_scheduled_slots_into<'input>(
     node_regions: &[super::region::NodeRegion],
     region_counters: &super::region::RegionExecutionCounters,
     operations: &[PreparedOperationPlan],
-    inputs: RuntimeInputReads<'input>,
+    inputs: &[TensorRead<'input>],
     engines: &mut EngineSet<'_, '_>,
     event_domains: &mut Option<ScheduledEventDomains>,
 ) -> Result<RunSlots<'input>> {
@@ -1243,7 +1240,9 @@ fn execute_scheduled_slots_into<'input>(
 
 #[derive(Debug)]
 pub(crate) struct ScheduledEventDomains {
-    runs: Vec<RuntimeOwnedEventDomainRun>,
+    /// Inline for the single-run schedule; every slot is `Some` (the `Option`
+    /// only supplies the `Default` a `TinyVec` needs for its unused inline slot).
+    runs: TinyVec<[Option<RuntimeOwnedEventDomainRun>; 1]>,
     completions: HashMap<EventDependency, Arc<dyn EventToken>>,
     /// Whether the single run reported that submission order alone orders its
     /// nodes. The scheduler then submits each launch without resolving
@@ -1332,7 +1331,7 @@ impl ScheduledEventDomains {
             }
             let coalesced = run.enable_single_domain_coalescing();
             return Ok(Self {
-                runs: vec![run],
+                runs: std::iter::once(Some(run)).collect(),
                 completions: HashMap::new(),
                 coalesced,
             });
@@ -1384,7 +1383,7 @@ impl ScheduledEventDomains {
                 node.event_domain_witness().engine_id(),
             );
         }
-        let mut runs = Vec::with_capacity(drivers.len());
+        let mut runs: TinyVec<[Option<RuntimeOwnedEventDomainRun>; 1]> = TinyVec::new();
         for (domain, engine_id) in drivers {
             let driver = driver_for(&engine_id)?;
             let run = RuntimeOwnedEventDomainRun::new(domain, engine_id, driver.begin_run(domain)?);
@@ -1397,7 +1396,7 @@ impl ScheduledEventDomains {
                     actual,
                 }));
             }
-            runs.push(run);
+            runs.push(Some(run));
         }
         Ok(Self {
             runs,
@@ -1410,7 +1409,7 @@ impl ScheduledEventDomains {
     pub(crate) fn for_test(
         drivers: Vec<(super::EventDomainId, Arc<dyn super::EventDomainDriver>)>,
     ) -> Result<Self> {
-        let mut runs = Vec::with_capacity(drivers.len());
+        let mut runs: TinyVec<[Option<RuntimeOwnedEventDomainRun>; 1]> = TinyVec::new();
         for (domain, driver) in drivers {
             let engine_id =
                 EngineId::new("tenferro-test.event-domain-engine").expect("test engine id");
@@ -1424,7 +1423,7 @@ impl ScheduledEventDomains {
                     actual,
                 }));
             }
-            runs.push(run);
+            runs.push(Some(run));
         }
         Ok(Self {
             runs,
@@ -1446,12 +1445,14 @@ impl ScheduledEventDomains {
             // so submit the launch through the run's own submission context
             // without resolving dependencies or recording a completion.
             debug_assert_eq!(self.runs.len(), 1);
-            self.runs[0].enqueue(&[], launch)?;
+            self.run_mut(0).enqueue(&[], launch)?;
             return Ok(());
         }
         let destination = completion.domain();
         let run_index = self.run_index(completion.domain())?;
-        let actual_preflight_domain = self.runs[run_index].domain(EventDomainOperation::Enqueue)?;
+        let actual_preflight_domain = self
+            .run_mut(run_index)
+            .domain(EventDomainOperation::Enqueue)?;
         if actual_preflight_domain != destination {
             return Err(event_domain_error(EventDomainError::RunDomainMismatch {
                 operation: EventDomainOperation::Enqueue,
@@ -1461,7 +1462,9 @@ impl ScheduledEventDomains {
             }));
         }
         let dependencies = self.classify_dependencies(node_index, node, destination)?;
-        let actual_run_domain = self.runs[run_index].domain(EventDomainOperation::Enqueue)?;
+        let actual_run_domain = self
+            .run_mut(run_index)
+            .domain(EventDomainOperation::Enqueue)?;
         if actual_run_domain != destination {
             return Err(event_domain_error(EventDomainError::RunDomainMismatch {
                 operation: EventDomainOperation::Enqueue,
@@ -1470,7 +1473,7 @@ impl ScheduledEventDomains {
                 actual: actual_run_domain,
             }));
         }
-        let completion_event = self.runs[run_index].enqueue(&dependencies, launch)?;
+        let completion_event = self.run_mut(run_index).enqueue(&dependencies, launch)?;
         let actual = completion_event.origin();
         if actual != completion.domain() {
             return Err(event_domain_error(
@@ -1576,10 +1579,17 @@ impl ScheduledEventDomains {
         Ok(admitted)
     }
 
+    fn run_mut(&mut self, index: usize) -> &mut RuntimeOwnedEventDomainRun {
+        self.runs[index]
+            .as_mut()
+            .expect("every scheduled run slot is populated")
+    }
+
     fn run_index(&self, domain: super::EventDomainId) -> Result<usize> {
         if let Some(index) = self
             .runs
             .iter()
+            .flatten()
             .position(|run| run.requested_domain() == domain)
         {
             return Ok(index);
@@ -1591,12 +1601,13 @@ impl ScheduledEventDomains {
     fn into_pending_runs(self) -> impl Iterator<Item = (EngineId, Box<dyn EventDomainRun>)> {
         self.runs
             .into_iter()
+            .flatten()
             .filter_map(RuntimeOwnedEventDomainRun::into_pending)
     }
 
     pub(crate) fn drain(&mut self) -> Result<()> {
         let mut failures = Vec::new();
-        for run in &mut self.runs {
+        for run in self.runs.iter_mut().flatten() {
             if let Err(error) = run.drain() {
                 failures.push(error);
             }
@@ -2244,11 +2255,11 @@ enum BoundInputCheck {
     AlreadyValidatedAtPrepare,
 }
 
-fn resolve_input_reads<'a>(
+fn resolve_input_reads<'r, 'a>(
     program: &'a CompiledGraph,
-    inputs: &[TensorRead<'a>],
+    inputs: &'r [TensorRead<'a>],
     bound_inputs: BoundInputCheck,
-) -> Result<RuntimeInputReads<'a>> {
+) -> Result<Cow<'r, [TensorRead<'a>]>> {
     let expected = program.program().inputs().len();
     if inputs.len() > expected {
         return Err(Error::GraphInputCountMismatch {
@@ -2258,14 +2269,15 @@ fn resolve_input_reads<'a>(
     }
     if inputs.is_empty() {
         let resolved = semantic_default_inputs(program)?;
-        if matches!(bound_inputs, BoundInputCheck::AlreadyValidatedAtPrepare) {
-            return Ok(resolved);
+        if !matches!(bound_inputs, BoundInputCheck::AlreadyValidatedAtPrepare) {
+            validate_ordered_input_metadata_reads(program, &resolved)?;
         }
-        validate_ordered_input_metadata_reads(program, &resolved)?;
-        return Ok(resolved);
+        return Ok(Cow::Owned(resolved));
     }
+    // A complete input list is validated in place and used as it is: the run
+    // does not copy the caller's reads into an owned list (#2791).
     let resolved = if inputs.len() == expected {
-        inputs.to_vec()
+        Cow::Borrowed(inputs)
     } else {
         let mut explicit = inputs.iter();
         let mut resolved = RuntimeInputReads::new();
@@ -2294,7 +2306,7 @@ fn resolve_input_reads<'a>(
                 format!("expected {expected} inputs, received {}", inputs.len()),
             ));
         }
-        resolved
+        Cow::Owned(resolved)
     };
     validate_ordered_input_metadata_reads(program, &resolved)?;
     Ok(resolved)
@@ -2322,16 +2334,12 @@ fn validate_ordered_input_metadata_reads(
     program: &CompiledGraph,
     inputs: &[TensorRead<'_>],
 ) -> Result<()> {
-    let actuals = inputs
-        .iter()
-        .map(|input| (input.dtype(), input.shape().to_vec()))
-        .collect::<Vec<_>>();
-    validate_ordered_input_metadata_values(program, &actuals, "Runtime::submit")
+    validate_ordered_input_metadata_values(program, inputs, "Runtime::submit")
 }
 
 fn validate_ordered_input_metadata_values(
     program: &CompiledGraph,
-    actuals: &[(tenferro_tensor::DType, Vec<usize>)],
+    actuals: &[TensorRead<'_>],
     caller: &'static str,
 ) -> Result<()> {
     let expected = program.input_count();
@@ -2341,21 +2349,23 @@ fn validate_ordered_input_metadata_values(
             actual: actuals.len(),
         });
     }
-    let input_shapes: RuntimeInputShapes<'_> =
-        actuals.iter().map(|(_, shape)| shape.as_slice()).collect();
-    for (input_value, (actual_dtype, actual_shape)) in
-        program.program().inputs().iter().zip(actuals)
-    {
+    let input_shapes: RuntimeInputShapes<'_> = actuals
+        .iter()
+        .map(tenferro_tensor::TensorRead::shape)
+        .collect();
+    for (input_value, actual) in program.program().inputs().iter().zip(actuals) {
         let metadata = program
             .program()
             .value_metadata(*input_value)
             .map_err(|source| Error::runtime_state_source(caller, ErrorPhase::Execution, source))?;
-        if metadata.dtype() != *actual_dtype {
+        let actual_dtype = actual.dtype();
+        if metadata.dtype() != actual_dtype {
             return Err(Error::PlaceholderDtypeMismatch {
                 expected: metadata.dtype(),
-                actual: *actual_dtype,
+                actual: actual_dtype,
             });
         }
+        let actual_shape = actual.shape();
         if metadata.shape().len() != actual_shape.len() {
             return Err(Error::PlaceholderRankMismatch {
                 expected: metadata.shape().len(),
@@ -2391,7 +2401,7 @@ fn validate_ordered_input_metadata_values(
         if exact_mismatch {
             return Err(Error::PlaceholderShapeMismatch {
                 expected: expected_shape.into_vec(),
-                actual: actual_shape.clone(),
+                actual: actual_shape.to_vec(),
             });
         }
     }

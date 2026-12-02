@@ -9,7 +9,8 @@ a surface the `api_ops!` registries do not declare. It reads:
   a `signature <layer>: "..."` line declares a canonical compiled signature,
   and every exception row lists its permitted symbols. An exception symbol
   written as a full `pub fn ...` line permits exactly that signature; a bare
-  path permits the name with any signature but never an engine argument;
+  path permits the name with any signature but never an engine argument; a row
+  with `status: retired` permits nothing at all (rule 5);
 - a directory of generated public-API surface files
   (`--surface-dir DIR`, the temporary directory of `scripts/api-snapshot.sh`).
 
@@ -32,7 +33,25 @@ Rules, over every snapshot profile in the directory (default and CUDA):
    must be a declared signature or an exact-signature exception. Eager
    operations take the engine once, through `EagerRuntime::with_eager_session`;
 4. no stale exception: every `tenferro_ad` exception signature (or path)
-   exists in every `tenferro-ad` profile.
+   exists in every `tenferro-ad` profile;
+5. no retired symbol: an exception row whose `status: retired` marks a removed
+   symbol is a tombstone, not an allowance (#2685). If any snapshot profile
+   contains it, the check fails with the symbol, the profile and the registry
+   entry. A retired bare path is matched by crate and name; when it names a
+   trait or type method (`crate::Owner::method`, an upper-case owner) the owner
+   must match too, so a legitimate same-named method elsewhere is unaffected.
+   A module path on a free function is dropped and the name is matched anywhere
+   in that crate, because a move or a re-export changes the rendered path, not
+   the retired symbol.
+
+The scope for unregistered eager *core* aliases is rule 2: a second spelling is
+rejected when it is a public function owned by, or implemented for, an eager
+receiver (`EagerSession`, `EagerTensor`, `EagerRuntime`, `GradientValue`,
+`Gradients`), including trait methods and re-exported paths. A free helper that
+takes eager values but has no eager receiver is out of scope unless it names an
+engine type (rule 3, which catches the legacy engine argument). Extending rule 2
+to another receiver set needs a matching entry there and a negative fixture in
+`scripts/test-check-api-registry-conformance.py`.
 
 Known limit: rustdoc JSON renders items under the type's own name, so a renamed
 re-export (`pub use EagerSession as Session`) is checked under `EagerSession`;
@@ -75,6 +94,7 @@ EAGER_TYPE = re.compile(r"\b(?:Eager\w+|GradientValue|Gradients)\b")
 OP_RE = re.compile(r"^\s{4}op (\w+) \{$")
 SIGNATURE_RE = re.compile(r'^\s+signature (\w+): "(.*)";$')
 EXCEPTION_RE = re.compile(r"^\s{8}(E\d+) \{$")
+STATUS_RE = re.compile(r"^\s+status: (retained|retired);$")
 SYMBOL_RE = re.compile(r'^\s+"(.+)",?$')
 FN_PREFIX = re.compile(r"^pub (?:(?:const|unsafe|async|extern \"[^\"]*\") )*fn ")
 
@@ -84,9 +104,12 @@ class Registry:
     signatures: dict[str, tuple[str, str]] = field(default_factory=dict)  # line -> (op, file)
     exceptions: dict[str, str] = field(default_factory=dict)  # bare path -> id
     exception_lines: dict[str, str] = field(default_factory=dict)  # exact `pub fn` line -> id
+    retired: dict[str, tuple[str, str]] = field(default_factory=dict)  # retired symbol -> (id, file)
 
-    def add_exception(self, symbol: str, ex: str) -> None:
-        if symbol.startswith("pub "):
+    def add_exception(self, symbol: str, ex: str, status: str = "retained", where: str = "") -> None:
+        if status == "retired":
+            self.retired[symbol] = (ex, where)
+        elif symbol.startswith("pub "):
             self.exception_lines[symbol] = ex
         else:
             self.exceptions[symbol] = ex
@@ -95,23 +118,35 @@ class Registry:
 def parse_registries(root: pathlib.Path) -> Registry:
     reg = Registry()
     for path in sorted(root.glob("crates/*/src/api/registry.rs")):
+        where = str(path.relative_to(root))
         op = None
         exception = None
+        status = None
+        symbols: list[str] = []
         in_symbols = False
+
+        def flush() -> None:
+            nonlocal exception, status, symbols
+            if exception is not None:
+                for symbol in symbols:
+                    reg.add_exception(symbol, exception, status or "retained", where)
+            exception, status, symbols = None, None, []
+
         for line in path.read_text(encoding="utf-8").splitlines():
             if m := OP_RE.match(line):
-                op, exception = m.group(1), None
+                flush()
+                op = m.group(1)
                 continue
             if m := SIGNATURE_RE.match(line):
-                reg.signatures[m.group(2).replace('\\"', '"')] = (op or "?", str(path.relative_to(root)))
+                reg.signatures[m.group(2).replace('\\"', '"')] = (op or "?", where)
                 continue
             if m := EXCEPTION_RE.match(line):
+                flush()
                 exception, op = m.group(1), None
                 continue
-            if exception and line.strip().startswith("symbols: ["):
+            if exception is not None and line.strip().startswith("symbols: ["):
                 in_symbols = True
-                for symbol in re.findall(r'"([^"]+)"', line):
-                    reg.add_exception(symbol, exception)
+                symbols.extend(re.findall(r'"([^"]+)"', line))
                 if line.rstrip().endswith("];"):
                     in_symbols = False
                 continue
@@ -119,7 +154,11 @@ def parse_registries(root: pathlib.Path) -> Registry:
                 if line.strip().startswith("];"):
                     in_symbols = False
                 elif m := SYMBOL_RE.match(line):
-                    reg.add_exception(m.group(1), exception)
+                    symbols.append(m.group(1))
+                continue
+            if exception is not None and (m := STATUS_RE.match(line)):
+                status = m.group(1)
+        flush()
     return reg
 
 
@@ -229,6 +268,47 @@ def symbol_candidates(item: Item, recv: set[str]) -> set[str]:
     return out
 
 
+def surface_keys(lines: list[str], impls: dict[str, set[str]]) -> set[tuple[str, str | None, str]]:
+    """`(crate, owner, name)` for every public function the surface renders.
+
+    Uses the same receiver normalization as the exception rules, so a trait
+    method implemented for an eager receiver also appears under that receiver.
+    """
+    keys: set[tuple[str, str | None, str]] = set()
+    for line in lines:
+        item = parse_fn(line)
+        if item is None:
+            continue
+        for candidate in symbol_candidates(item, receivers(item, impls)):
+            parts = split_path(candidate)
+            if len(parts) < 2:
+                continue
+            crate, name = strip_generics(parts[0]), strip_generics(parts[-1])
+            owner = strip_generics(parts[-2]) if len(parts) >= 3 else None
+            keys.add((crate, owner, name))
+    return keys
+
+
+def retired_is_public(symbol: str, keys: set[tuple[str, str | None, str]], normalized_lines: set[str]) -> bool:
+    """Whether a `status: retired` registry symbol is rendered by this profile."""
+    if symbol.startswith("pub "):
+        return normalize(symbol) in normalized_lines
+    parts = split_path(symbol)
+    if len(parts) < 2:
+        return False
+    crate, name = strip_generics(parts[0]), strip_generics(parts[-1])
+    owner = strip_generics(parts[-2]) if len(parts) >= 3 else None
+    if owner is not None and owner[:1].isupper():
+        # A trait or type method: the owner keeps the check narrow.
+        return any(c == crate and o == owner and n == name for c, o, n in keys)
+    # A free function, including one written with its defining module: a move
+    # or a re-export changes the path, not the retired symbol.
+    return any(
+        c == crate and n == name and (o is None or not o[:1].isupper())
+        for c, o, n in keys
+    )
+
+
 def check(surface: pathlib.Path, root: pathlib.Path) -> list[str]:
     reg = parse_registries(root)
     errors: list[str] = []
@@ -292,6 +372,20 @@ def check(surface: pathlib.Path, root: pathlib.Path) -> list[str]:
         for sig, ex in sorted(reg.exception_lines.items()):
             if sig.startswith("pub fn tenferro_ad::") and sig not in line_set:
                 errors.append(f"{profile.name}: exception {ex} lists a signature that is not public:\n    {sig}")
+
+    # 5. no retired symbol: a tombstone is not an allowance (#2685).
+    if reg.retired:
+        for path in files:
+            lines = path.read_text(encoding="utf-8").splitlines()
+            keys = surface_keys(lines, trait_impls(lines))
+            normalized = {normalize(line) for line in lines}
+            for symbol, (ex, where) in sorted(reg.retired.items()):
+                if retired_is_public(symbol, keys, normalized):
+                    errors.append(
+                        f"{path.name}: retired registry entry {ex} is public in this profile:\n"
+                        f"    symbol: {symbol}\n"
+                        f"    registry: {where}"
+                    )
     return errors
 
 
@@ -302,7 +396,10 @@ def main() -> int:
     args = parser.parse_args()
     errors = check(args.surface_dir, args.root_dir)
     if errors:
-        print("api-registry-conformance: the compiled eager surface does not match the registry (#2602):", file=sys.stderr)
+        print(
+            "api-registry-conformance: the compiled eager surface does not match the registry (#2602, #2685):",
+            file=sys.stderr,
+        )
         for e in errors:
             print(f"- {e}", file=sys.stderr)
         return 1

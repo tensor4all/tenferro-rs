@@ -8,6 +8,9 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Breaking changes
 
+- **`tenferro_runtime::ImmediateEventDomainDriver` is no longer `Copy` and is no longer a
+  unit value** (#2840): it owns the ready token its coalesced runs share. Build it with
+  `ImmediateEventDomainDriver::new()` or `Default`; it is still `Clone`.
 - **The custom compiler-pass API is removed from `tenferro_runtime::program`**
   (#2689): `SemanticTransform`, `SemanticTransformContext`, `TransformIdentity`
   and `SemanticTransformError`, with their private cache. Nothing in the
@@ -43,6 +46,23 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
+- **`tenferro_linalg::rocm_fft::fft`** (#2489, M5, feature `rocm`): a complex-to-complex FFT over all axes on an AMD GPU through
+  rocFFT (c32, c64), on column-major host slices, runtime-loaded and selected by `gpu_provider` (an unavailable ROCm stack is an
+  error, never a reroute). Tensor-free like `rocm_contract`; no `tenferro-fft` entry dispatches to it. No real, batched or
+  partial-axis transforms, and no plan reuse across calls.
+- **`tenferro_linalg::rocm_contract::contract`** (#2489, M4, feature `rocm`): a two-operand
+  explicit-output `einsum` on an AMD GPU through rocBLAS GEMM (f32, f64, c32, c64), on column-major
+  host slices, selected at run time by `gpu_provider` (an unavailable ROCm stack is an error, never
+  a reroute). hipTensor is not used: on gfx1150 it terminates the process at load. The route gives
+  up contraction trees and fused transfers and keeps one `dot_general` path. It is tensor-free
+  because the ROCm tensor engine (M1/M2) does not exist yet; no `tenferro-einsum` entry dispatches
+  to it.
+- **`tenferro-linalg` feature `rocm` and `tenferro_linalg::gpu_provider`** (#2489, M3): the
+  runtime-loaded ROCm provider of `tlinalg-gpu` (no ROCm library is linked at build time) and a
+  run-time vendor query, `select(&dyn Probe, Request) -> Selection`, that says which of the built
+  `cuda` / `rocm` providers is available on this machine and why a vendor was or was not chosen.
+  `cuda` and `rocm` are additive; a request for one vendor is never rerouted to the other. There is
+  no ROCm engine yet (`tenferro-gpu` has no `rocm` feature), so no operation dispatches to ROCm.
 - **`full_piv_lu_truncated` / `full_piv_lu_truncated_with`: rank-truncated complete-pivot
   LU on the concrete layer** (#2488 step 2). `FullPivLuTruncation { max_rank, abs_tol,
   rel_tol }` stops the factorization early and `FullPivLuTruncated { p, l, u, q, parity,

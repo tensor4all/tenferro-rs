@@ -313,6 +313,27 @@ class WorkflowShapeTests(unittest.TestCase):
                 text = (ROOT / ".github/workflows" / workflow).read_text()
                 self.assertNotIn("Local GPU validation:", text)
 
+class EvidenceBodyTests(unittest.TestCase):
+    def test_body_has_no_absolute_home_path(self) -> None:
+        home = str(Path.home())
+        env = {
+            "CUDARC_CUDA_VERSION": "12080",
+            "TENFERRO_CUDA_ARTIFACT_CACHE": f"{home}/.cache/tenferro/t4a-cuda-artifacts",
+        }
+        steps = [
+            ("CUDA archive", ["cargo", "nextest", "archive", "--archive-file",
+                              "/home/someone/work/target/a.tar.zst"], env),
+            ("PJRT device lane", ["python3", "--pjrt", f"{home}/venv/site-packages"], env),
+        ]
+        results = [(n, c, 0, ["1 passed"]) for n, c, _ in steps]
+        facts = {"gpus": "A100", "driver_cuda": "12.9", "toolkit": "12.0"}
+        body = gate.evidence_body(sha=SHA, passed=True, facts=facts, env=env,
+                                  results=results, steps=steps)
+        self.assertNotRegex(body, r"/(?:home|Users)/[^/\s]+/")
+        self.assertNotIn(home, body)
+        self.assertIn("TENFERRO_CUDA_ARTIFACT_CACHE=~/.cache/tenferro/t4a-cuda-artifacts", body)
+        self.assertTrue(body.startswith(gate.marker_line(SHA)))
+
 
 if __name__ == "__main__":
     unittest.main()

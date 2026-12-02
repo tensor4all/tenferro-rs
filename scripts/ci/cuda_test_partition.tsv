@@ -61,6 +61,7 @@ host	tenferro-ad	eager::tests::leaf_session::gradient_slots_accumulate_on_borrow
 host	tenferro-ad	eager::tests::leaf_session::host_leaf_construction_needs_no_engine
 host	tenferro-ad	eager::tests::leaf_session::host_leaf_materialization_matches_the_cpu_backend_acceptance
 host	tenferro-ad	eager::tests::leaf_session::into_value_refuses_a_view_layout_instead_of_changing_values
+host	tenferro-ad	eager::tests::leaf_session::owned_leaf_construction_keeps_the_imported_host_buffer
 host	tenferro-ad	eager::tests::leaf_session::runtime_bound_binary_family_preserves_broadcast_ad_and_context
 host	tenferro-ad	eager::tests::leaf_session::runtime_bound_captured_views_materialize_untracked_inputs_in_session
 host	tenferro-ad	eager::tests::leaf_session::runtime_bound_conjugating_dot_preserves_fast_and_tracked_paths
@@ -669,8 +670,8 @@ host	tenferro-einsum	concrete_tests::binary_dot_shape_check_uses_original_operan
 host	tenferro-einsum	concrete_tests::binary_read_into_rejects_extra_inputs_without_mutating_output
 host	tenferro-einsum	concrete_tests::concrete_einsum_ellipsis_supports_broadcast_and_programmatic_notation
 host	tenferro-einsum	concrete_tests::concrete_einsum_ellipsis_supports_diagonal_and_zero_rank_cases
-host	tenferro-einsum	concrete_tests::concrete_einsum_plan_execute_in_session_matches_expected_values
-host	tenferro-einsum	concrete_tests::concrete_einsum_plan_execute_in_session_rejects_bad_inputs
+host	tenferro-einsum	concrete_tests::concrete_einsum_plan_execute_on_borrowed_engine_matches_expected_values
+host	tenferro-einsum	concrete_tests::concrete_einsum_plan_execute_on_borrowed_engine_rejects_bad_inputs
 host	tenferro-einsum	concrete_tests::concrete_einsum_plan_execute_into_in_session_validates_output
 host	tenferro-einsum	concrete_tests::concrete_einsum_plan_execute_into_rejects_incompatible_output
 host	tenferro-einsum	concrete_tests::concrete_einsum_plan_execute_into_writes_reused_outputs
@@ -983,6 +984,9 @@ host	tenferro-einsum::prelude	prelude_calls_eager_einsum
 host	tenferro-einsum	sampled::exec::tests::staged_windows_equal_view_windows
 host	tenferro-einsum	sampled::jobs::tests::a_missing_chunk_head_subtraction_is_refused_before_any_write
 host	tenferro-einsum	sampled::jobs::tests::three_pairs_split_two_plus_one_at_batch_two_match_dense
+host	tenferro-einsum	sampled::retention::tests::plan_execution_restores_caller_limit
+host	tenferro-einsum	sampled::retention::tests::scoped_limit_keeps_and_reuses_oversized_buffer_then_restores
+host	tenferro-einsum	sampled::retention::tests::scoped_limit_restored_on_error_and_unwind
 host	tenferro-einsum	sliced::tests::decode_counts_the_first_label_fastest
 host	tenferro-einsum	sliced::tests::omeco_round_trip_keeps_the_pairs
 host	tenferro-einsum	sliced::tests::tree_cost_counts_flops_largest_and_peak
@@ -1602,6 +1606,7 @@ host	tenferro-linalg	cpu::tests::managed_cholesky::managed_traced_cholesky_prese
 host	tenferro-linalg	cpu::tlinalg_error::tests::every_known_variant_maps_to_its_documented_tenferro_error
 host	tenferro-linalg	cpu::tlinalg_error::tests::op_argument_wins_over_the_op_stored_in_the_error
 host	tenferro-linalg	cpu::tlinalg_error::tests::public_path_is_the_mapping_tenferro_uses
+host	tenferro-linalg	error::tests::gpu_error_keeps_each_failure_class
 host	tenferro-linalg	error::tests::invalid_workspace_keeps_typed_backend_source
 host	tenferro-linalg	error::tests::provider_status_keeps_typed_backend_source
 host	tenferro-linalg	extension::cuda_tests::session_support_admits_cuda_full_svd_and_still_rejects_the_missing_kernels
@@ -1611,10 +1616,6 @@ host	tenferro-linalg	eig_normalize::tests::a_tiny_f64_column_does_not_square_to_
 host	tenferro-linalg	eig_normalize::tests::a_zero_column_count_is_rejected
 host	tenferro-linalg	eig_normalize::tests::a_zero_column_is_the_typed_non_finite_failure
 host	tenferro-linalg	eig_normalize::tests::every_column_of_every_block_is_unit
-host	tenferro-linalg	gpu::ffi::tests::batched_eigh_capability_follows_the_jax_version_boundary
-host	tenferro-linalg	gpu::ffi::tests::cusolver_cuda_data_type_has_c_abi_integer_layout
-gpu	tenferro-linalg	gpu::ffi::tests::vendor_libraries_are_loaded_once_per_process
-host	tenferro-linalg	gpu::ffi::tests::vtable_opens_when_the_batched_eigh_symbols_are_absent
 host	tenferro-linalg	gpu::linalg::tests::auto_driver_keeps_jax_compatible_threshold
 host	tenferro-linalg	gpu::linalg::tests::eigh_batches_fall_back_to_the_syevd_loop_without_the_batched_entry_point
 host	tenferro-linalg	gpu::linalg::tests::eigh_batches_take_a_batched_routine_at_every_order
@@ -1625,6 +1626,13 @@ host	tenferro-linalg	gpu::linalg::tests::require_batched_is_satisfied_by_the_jac
 host	tenferro-linalg	gpu::linalg::tests::require_batched_refuses_the_per_matrix_loop_and_names_the_capability
 host	tenferro-linalg	gpu::linalg::tests::explicit_driver_overrides_dimension_policy
 gpu	tenferro-linalg	gpu::linalg::tests::xgesvdp::test_cuda_svd_xgesvdp_full_and_economy
+host	tenferro-linalg	gpu_provider::tests::any_falls_through_to_rocm_and_says_why_cuda_was_skipped
+host	tenferro-linalg	gpu_provider::tests::any_with_both_available_states_the_fixed_order
+host	tenferro-linalg	gpu_provider::tests::any_with_nothing_available_names_every_reason
+host	tenferro-linalg	gpu_provider::tests::named_vendor_available_is_chosen_without_asking_the_other
+host	tenferro-linalg	gpu_provider::tests::named_vendor_is_never_rerouted
+host	tenferro-linalg	gpu_provider::tests::not_built_is_distinct_from_unavailable
+host	tenferro-linalg	gpu_provider::tests::system_probe_reports_rocm_not_built_when_the_feature_is_off
 host	tenferro-linalg	traced::tests::p_norm_rejects_zero_and_non_finite_orders
 host	tenferro-linalg	api::tests::registry::api_docs_are_current
 host	tenferro-linalg	api::tests::registry::declared_omissions_are_unsupported
@@ -1638,6 +1646,7 @@ host	tenferro-linalg	api::tests::registry::undeclared_into_modes_are_unsupported
 host	tenferro-linalg::cpu_linalg_allocation	borrowed_entries_keep_their_steady_state_allocation_counts
 host	tenferro-linalg::cpu_linalg_allocation	cpu_linalg_routes_take_their_scratch_from_the_session_buffer_pool
 host	tenferro-linalg::cpu_linalg_allocation	remaining_linalg_families_keep_their_steady_state_allocation_counts
+host	tenferro-linalg::gpu_provider_system	system_selection_is_consistent_with_what_each_vendor_reports
 host	tenferro-linalg::integration	backend_errors::a_host_payload_cannot_be_relabelled_as_device_memory
 host	tenferro-linalg::integration	backend_errors::cholesky_rejects_rank_less_than_two_even_when_zero_dim
 host	tenferro-linalg::integration	backend_errors::cpu_and_linalg_give_one_verdict_for_the_same_tensor
@@ -1847,7 +1856,6 @@ host	tenferro-linalg::integration	gpu_linalg_source_contract::cuda_linalg_overri
 host	tenferro-linalg::integration	gpu_linalg_source_contract::cuda_linalg_overrides_lu_read_with_backend_canonicalization
 host	tenferro-linalg::integration	gpu_linalg_source_contract::cuda_linalg_overrides_qr_read_with_backend_canonicalization
 host	tenferro-linalg::integration	gpu_linalg_source_contract::cuda_linalg_overrides_svd_read_with_backend_canonicalization
-host	tenferro-linalg::integration	gpu_linalg_source_contract::cuda_linalg_drop_paths_report_destroy_status
 host	tenferro-linalg::integration	gpu_linalg_source_contract::cuda_rrqr_has_no_payload_download_or_cpu_fallback
 host	tenferro-linalg::integration	gpu_linalg_source_contract::gpu_eigh_sends_every_batch_to_a_batched_routine
 host	tenferro-linalg::integration	gpu_linalg_source_contract::gpu_eigh_values_uses_cusolver_no_vector_mode
@@ -1915,6 +1923,7 @@ host	tenferro-linalg::integration	traced_correctness::norm_supports_vector_zero_
 host	tenferro-linalg::integration	traced_correctness::pseudoinverse_and_norm_eval
 host	tenferro-linalg::integration	traced_correctness::qr_traced_tensor_returns_q_and_r
 host	tenferro-linalg::integration	traced_correctness::svd_traced_tensor_returns_three_outputs
+host	tenferro-linalg::integration	traced_correctness::traced_norm_extrema_over_an_empty_axis_refuse_like_the_concrete_surface
 host	tenferro-linalg::integration	traced_correctness::traced_norm_over_an_empty_axis_is_a_real_zero
 host	tenferro-linalg::integration	traced_correctness::traced_pinv_rtol_and_p_norm_use_their_scalars
 host	tenferro-linalg::integration	traced_correctness::traced_solve_accepts_a_tiny_nonzero_complex_pivot

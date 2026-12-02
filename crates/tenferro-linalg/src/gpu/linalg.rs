@@ -5,11 +5,6 @@ use std::os::raw::c_char;
 use num_complex::{Complex32, Complex64};
 use num_traits::{One, Zero};
 
-use super::ffi::cusolver::{
-    xsyev_batched_available, CublasDiagType, CublasFillMode, CublasOperation, CublasPointerMode,
-    CublasSideMode, CudaDataType, CudaLinalgHandles, CudaStream, CusolverEigMode,
-    XSYEV_BATCHED_MIN_VERSION,
-};
 use crate::backend::CompactQrResult;
 use crate::extension::{EighBatchPolicy, EighDriver, QrGauge, QrOptions, SvdDriver};
 use crate::validation::validate_square_matrix;
@@ -19,8 +14,40 @@ use tenferro_tensor::{
     DType, Error, StorageBuffer, Tensor, TensorDeviceTransfer, TensorRead, TensorReduction,
     TensorScalar, TensorStructural, TensorView, TypedTensor, ValidationError,
 };
+use tlinalg_gpu::vendor::cuda::cusolver::{
+    xsyev_batched_available, CublasDiagType, CublasFillMode, CublasOperation, CublasPointerMode,
+    CublasSideMode, CudaDataType, CudaLinalgHandles, CudaStream, CusolverEigMode,
+    XSYEV_BATCHED_MIN_VERSION,
+};
 
 type Result<T> = tenferro_tensor::Result<T>;
+
+/// The cuSOLVER/cuBLAS handle pair as the CUDA session cache stores it.
+///
+/// The cache requires `Send + Sync` of what it stores. `tlinalg-gpu` provides `Send` only, because
+/// the raw handles are not reentrant and that crate cannot say who calls them.
+pub(super) struct SessionHandles(CudaLinalgHandles);
+
+// SAFETY: a handle bundle is only reachable through `&mut CudaEngine`, which is `!Sync` and hands
+// out one session at a time on the calling thread, so no two threads use these handles at once. The
+// runtime's extension cache requires `Send + Sync` of the values it stores; that requirement is
+// about moving the value between threads, not about sharing the raw pointers.
+unsafe impl Sync for SessionHandles {}
+
+impl std::ops::Deref for SessionHandles {
+    type Target = CudaLinalgHandles;
+
+    fn deref(&self) -> &CudaLinalgHandles {
+        &self.0
+    }
+}
+
+/// Load the cuSOLVER/cuBLAS handle pair, adapting the binding crate's error to the tensor error.
+fn load_handles() -> Result<SessionHandles> {
+    CudaLinalgHandles::load()
+        .map(SessionHandles)
+        .map_err(crate::error::gpu_error)
+}
 
 trait LinalgScalar: TensorScalar + Copy + Clone + One + Zero + Neg<Output = Self> {
     type Real: TensorScalar + Copy + Clone + Zero + Into<f64>;
@@ -1479,11 +1506,14 @@ where
     // the tenferro primary context is current, library handles are acquired
     // once per runtime, and the captured stream orders every enqueued call.
     let work = backend.with_raw(OP, |raw| {
-        let handles = raw.resource(CudaLinalgHandles::load)?;
+        let handles = raw.resource(load_handles)?;
         // SAFETY: the stream handle is valid only for this raw-session scope;
         // it is used immediately to bind the cuSOLVER handle and not retained.
         let stream = raw.stream().raw_handle() as usize as CudaStream;
-        handles.cusolver().set_stream(stream, OP)?;
+        handles
+            .cusolver()
+            .set_stream(stream, OP)
+            .map_err(crate::error::gpu_error)?;
 
         // Clone `input` into a fresh work matrix on the session stream.
         let work = raw.alloc_output::<T>(input.shape())?;
@@ -1502,16 +1532,19 @@ where
         let n_i32 = as_i32(n, OP, "n")?;
         let lwork = {
             let first_ref = raw.tensor(&work)?;
-            handles.cusolver().potrf_buffer_size(
-                T::DATA_TYPE,
-                CublasFillMode::Lower,
-                n_i32,
-                // SAFETY: `first_ref` is a validated device span on this
-                // runtime; cuSOLVER only queries the leading dimension here.
-                first_ref.raw_ptr(),
-                lda,
-                OP,
-            )?
+            handles
+                .cusolver()
+                .potrf_buffer_size(
+                    T::DATA_TYPE,
+                    CublasFillMode::Lower,
+                    n_i32,
+                    // SAFETY: `first_ref` is a validated device span on this
+                    // runtime; cuSOLVER only queries the leading dimension here.
+                    first_ref.raw_ptr(),
+                    lda,
+                    OP,
+                )
+                .map_err(crate::error::gpu_error)?
         };
         let workspace_nbytes = {
             let lwork = usize::try_from(lwork).map_err(|_| {
@@ -1565,7 +1598,8 @@ where
                     batch_info,
                     OP,
                 )
-            }?;
+            }
+            .map_err(crate::error::gpu_error)?;
         }
 
         // Host barrier (only for reading the solver diagnostics).
@@ -1658,11 +1692,14 @@ where
     let zero_dim = has_zero_dim(a.shape()) || has_zero_dim(b.shape());
 
     backend.with_raw(op, |raw| {
-        let handles = raw.resource(CudaLinalgHandles::load)?;
+        let handles = raw.resource(load_handles)?;
         // SAFETY: the stream handle is valid only for this raw-session scope;
         // it is used immediately to bind the cuBLAS handle and not retained.
         let stream = raw.stream().raw_handle() as usize as CudaStream;
-        handles.cublas().set_stream(stream, op)?;
+        handles
+            .cublas()
+            .set_stream(stream, op)
+            .map_err(crate::error::gpu_error)?;
 
         // The fast path still validates residency before allocating the empty
         // output: `raw.tensor` checks the tensors are resident on this
@@ -1735,22 +1772,25 @@ where
             // device pointer per batch, and scalar dimensions/leading
             // dimensions are validated.
             unsafe {
-                handles.cublas().trsm_batched(
-                    T::DATA_TYPE,
-                    side,
-                    uplo,
-                    trans,
-                    diag,
-                    m,
-                    n_rhs,
-                    (&alpha as *const T).cast(),
-                    a_array_ptr.cast_const(),
-                    lda,
-                    b_array_ptr,
-                    ldb,
-                    as_i32(batch_total, op, "batch_count")?,
-                    op,
-                )?;
+                handles
+                    .cublas()
+                    .trsm_batched(
+                        T::DATA_TYPE,
+                        side,
+                        uplo,
+                        trans,
+                        diag,
+                        m,
+                        n_rhs,
+                        (&alpha as *const T).cast(),
+                        a_array_ptr.cast_const(),
+                        lda,
+                        b_array_ptr,
+                        ldb,
+                        as_i32(batch_total, op, "batch_count")?,
+                        op,
+                    )
+                    .map_err(crate::error::gpu_error)?;
             }
         } else {
             // SAFETY: zero offset points at the first element of the live
@@ -1766,21 +1806,24 @@ where
             // satisfy cuBLAS trsm for the validated single-batch triangular
             // solve.
             unsafe {
-                handles.cublas().trsm(
-                    T::DATA_TYPE,
-                    side,
-                    uplo,
-                    trans,
-                    diag,
-                    m,
-                    n_rhs,
-                    (&alpha as *const T).cast(),
-                    batch_a.cast(),
-                    lda,
-                    batch_b,
-                    ldb,
-                    op,
-                )?;
+                handles
+                    .cublas()
+                    .trsm(
+                        T::DATA_TYPE,
+                        side,
+                        uplo,
+                        trans,
+                        diag,
+                        m,
+                        n_rhs,
+                        (&alpha as *const T).cast(),
+                        batch_a.cast(),
+                        lda,
+                        batch_b,
+                        ldb,
+                        op,
+                    )
+                    .map_err(crate::error::gpu_error)?;
             }
         }
         Ok(out)
@@ -1868,11 +1911,14 @@ where
     let matrix_stride = checked_mul_usize(op, "lu matrix stride", m, n)?;
 
     backend.with_raw(op, |raw| {
-        let handles = raw.resource(CudaLinalgHandles::load)?;
+        let handles = raw.resource(load_handles)?;
         // SAFETY: the stream handle is valid only for this raw-session scope;
         // it is used immediately to bind the cuSOLVER handle and not retained.
         let stream = raw.stream().raw_handle() as usize as CudaStream;
-        handles.cusolver().set_stream(stream, op)?;
+        handles
+            .cusolver()
+            .set_stream(stream, op)
+            .map_err(crate::error::gpu_error)?;
 
         // Clone `input` into a fresh work matrix on the session stream.
         let work = raw.alloc_output::<T>(input.shape())?;
@@ -1888,16 +1934,19 @@ where
 
         let lwork = {
             let a_ref = raw.tensor(&work)?;
-            handles.cusolver().getrf_buffer_size(
-                T::DATA_TYPE,
-                m_i32,
-                n_i32,
-                // SAFETY: `a_ref` is a validated device span on this runtime;
-                // cuSOLVER only queries the leading dimension here.
-                a_ref.raw_ptr(),
-                lda,
-                op,
-            )?
+            handles
+                .cusolver()
+                .getrf_buffer_size(
+                    T::DATA_TYPE,
+                    m_i32,
+                    n_i32,
+                    // SAFETY: `a_ref` is a validated device span on this runtime;
+                    // cuSOLVER only queries the leading dimension here.
+                    a_ref.raw_ptr(),
+                    lda,
+                    op,
+                )
+                .map_err(crate::error::gpu_error)?
         };
         let workspace_nbytes = {
             let lwork = usize::try_from(lwork).map_err(|_| {
@@ -1954,7 +2003,8 @@ where
                     batch_info.cast::<i32>(),
                     op,
                 )
-            }?;
+            }
+            .map_err(crate::error::gpu_error)?;
         }
 
         if check_status {
@@ -2222,11 +2272,14 @@ where
             // constraint on gesvdj, so no transpose trick is needed here.
             let econ = if full { 0 } else { 1 };
             let (u, s, v) = backend.with_raw(op, |raw| {
-                let handles = raw.resource(CudaLinalgHandles::load)?;
+                let handles = raw.resource(load_handles)?;
                 // SAFETY: the stream handle is valid only for this raw-session
                 // scope; it is used immediately to bind cuSOLVER and not retained.
                 let stream = raw.stream().raw_handle() as usize as CudaStream;
-                handles.cusolver().set_stream(stream, op)?;
+                handles
+                    .cusolver()
+                    .set_stream(stream, op)
+                    .map_err(crate::error::gpu_error)?;
 
                 // Clone `input` into a fresh work matrix on the session stream.
                 let work = raw.alloc_output::<T>(input.shape())?;
@@ -2254,33 +2307,39 @@ where
                 let lda = as_i32(m, op, "lda")?;
                 let ldu = as_i32(m, op, "ldu")?;
                 let ldv = as_i32(n, op, "ldv")?;
-                let params = handles.cusolver().create_gesvdj_info(op)?;
+                let params = handles
+                    .cusolver()
+                    .create_gesvdj_info(op)
+                    .map_err(crate::error::gpu_error)?;
                 let lwork = {
                     let a_ref = raw.tensor(&work)?;
                     let u_ref = raw.tensor(&u)?;
                     let s_ref = raw.tensor(&s)?;
                     let v_ref = raw.tensor(&v)?;
-                    handles.cusolver().gesvdj_buffer_size(
-                        T::DATA_TYPE,
-                        CusolverEigMode::Vector,
-                        econ,
-                        m_i32,
-                        n_i32,
-                        // SAFETY: all spans are validated device allocations on
-                        // this runtime; only leading dimensions are queried here.
-                        a_ref.raw_ptr().cast_const(),
-                        lda,
-                        // SAFETY: `s_ref` is a validated device span on this runtime; the pointer is used only within the raw-session scope.
-                        s_ref.raw_ptr().cast_const(),
-                        // SAFETY: `u_ref` is a validated device span on this runtime; the pointer is used only within the raw-session scope.
-                        u_ref.raw_ptr().cast_const(),
-                        ldu,
-                        // SAFETY: `v_ref` is a validated device span on this runtime; the pointer is used only within the raw-session scope.
-                        v_ref.raw_ptr().cast_const(),
-                        ldv,
-                        &params,
-                        op,
-                    )?
+                    handles
+                        .cusolver()
+                        .gesvdj_buffer_size(
+                            T::DATA_TYPE,
+                            CusolverEigMode::Vector,
+                            econ,
+                            m_i32,
+                            n_i32,
+                            // SAFETY: all spans are validated device allocations on
+                            // this runtime; only leading dimensions are queried here.
+                            a_ref.raw_ptr().cast_const(),
+                            lda,
+                            // SAFETY: `s_ref` is a validated device span on this runtime; the pointer is used only within the raw-session scope.
+                            s_ref.raw_ptr().cast_const(),
+                            // SAFETY: `u_ref` is a validated device span on this runtime; the pointer is used only within the raw-session scope.
+                            u_ref.raw_ptr().cast_const(),
+                            ldu,
+                            // SAFETY: `v_ref` is a validated device span on this runtime; the pointer is used only within the raw-session scope.
+                            v_ref.raw_ptr().cast_const(),
+                            ldv,
+                            &params,
+                            op,
+                        )
+                        .map_err(crate::error::gpu_error)?
                 };
                 let workspace_nbytes = {
                     let lwork = usize::try_from(lwork).map_err(|_| {
@@ -2361,7 +2420,8 @@ where
                             &params,
                             op,
                         )
-                    }?;
+                    }
+                    .map_err(crate::error::gpu_error)?;
                 }
 
                 // Host barrier (only for reading the solver diagnostics).
@@ -2400,11 +2460,14 @@ where
             };
 
             let (gesvd_u, s, gesvd_vt) = backend.with_raw(op, |raw| {
-                let handles = raw.resource(CudaLinalgHandles::load)?;
+                let handles = raw.resource(load_handles)?;
                 // SAFETY: the stream handle is valid only for this raw-session
                 // scope; it is used immediately to bind cuSOLVER and not retained.
                 let stream = raw.stream().raw_handle() as usize as CudaStream;
-                handles.cusolver().set_stream(stream, op)?;
+                handles
+                    .cusolver()
+                    .set_stream(stream, op)
+                    .map_err(crate::error::gpu_error)?;
 
                 // `work` is either the adjointed input (m < n) or a
                 // clone of `input` made on the session stream.
@@ -2451,12 +2514,10 @@ where
                 let lda = gesvd_m_i32;
                 let ldu = gesvd_m_i32;
                 let ldvt = as_i32(gesvd_vt_rows, op, "ldvt")?;
-                let lwork = handles.cusolver().gesvd_buffer_size(
-                    T::DATA_TYPE,
-                    gesvd_m_i32,
-                    gesvd_n_i32,
-                    op,
-                )?;
+                let lwork = handles
+                    .cusolver()
+                    .gesvd_buffer_size(T::DATA_TYPE, gesvd_m_i32, gesvd_n_i32, op)
+                    .map_err(crate::error::gpu_error)?;
                 let workspace_nbytes = {
                     let lwork = usize::try_from(lwork).map_err(|_| {
                         Error::invalid_argument(
@@ -2545,7 +2606,8 @@ where
                             batch_info,
                             op,
                         )
-                    }?;
+                    }
+                    .map_err(crate::error::gpu_error)?;
                 }
 
                 // Host barrier (only for reading the solver diagnostics).
@@ -2689,11 +2751,14 @@ where
             let mut v_shape = vec![n, k];
             v_shape.extend_from_slice(batch_shape);
             backend.with_raw(OP, |raw| {
-                let handles = raw.resource(CudaLinalgHandles::load)?;
+                let handles = raw.resource(load_handles)?;
                 // SAFETY: the stream handle is valid only for this raw-session
                 // scope; it is used immediately to bind cuSOLVER and not retained.
                 let stream = raw.stream().raw_handle() as usize as CudaStream;
-                handles.cusolver().set_stream(stream, OP)?;
+                handles
+                    .cusolver()
+                    .set_stream(stream, OP)
+                    .map_err(crate::error::gpu_error)?;
 
                 // Clone `input` into a fresh work matrix on the session stream.
                 let work = raw.alloc_output::<T>(input.shape())?;
@@ -2719,33 +2784,39 @@ where
                 let m_i32 = as_i32(m, OP, "m")?;
                 let n_i32 = as_i32(n, OP, "n")?;
                 let lda = as_i32(m, OP, "lda")?;
-                let params = handles.cusolver().create_gesvdj_info(OP)?;
+                let params = handles
+                    .cusolver()
+                    .create_gesvdj_info(OP)
+                    .map_err(crate::error::gpu_error)?;
                 let lwork = {
                     let a_ref = raw.tensor(&work)?;
                     let s_ref = raw.tensor(&s)?;
                     let u_ref = raw.tensor(&u)?;
                     let v_ref = raw.tensor(&v)?;
-                    handles.cusolver().gesvdj_buffer_size(
-                        T::DATA_TYPE,
-                        CusolverEigMode::NoVector,
-                        1,
-                        m_i32,
-                        n_i32,
-                        // SAFETY: all spans are validated device allocations on
-                        // this runtime; only leading dimensions are queried here.
-                        a_ref.raw_ptr().cast_const(),
-                        lda,
-                        // SAFETY: `s_ref` is a validated device span on this runtime; the pointer is used only within the raw-session scope.
-                        s_ref.raw_ptr().cast_const(),
-                        // SAFETY: `u_ref` is a validated device span on this runtime; the pointer is used only within the raw-session scope.
-                        u_ref.raw_ptr().cast_const(),
-                        lda,
-                        // SAFETY: `v_ref` is a validated device span on this runtime; the pointer is used only within the raw-session scope.
-                        v_ref.raw_ptr().cast_const(),
-                        n_i32,
-                        &params,
-                        OP,
-                    )?
+                    handles
+                        .cusolver()
+                        .gesvdj_buffer_size(
+                            T::DATA_TYPE,
+                            CusolverEigMode::NoVector,
+                            1,
+                            m_i32,
+                            n_i32,
+                            // SAFETY: all spans are validated device allocations on
+                            // this runtime; only leading dimensions are queried here.
+                            a_ref.raw_ptr().cast_const(),
+                            lda,
+                            // SAFETY: `s_ref` is a validated device span on this runtime; the pointer is used only within the raw-session scope.
+                            s_ref.raw_ptr().cast_const(),
+                            // SAFETY: `u_ref` is a validated device span on this runtime; the pointer is used only within the raw-session scope.
+                            u_ref.raw_ptr().cast_const(),
+                            lda,
+                            // SAFETY: `v_ref` is a validated device span on this runtime; the pointer is used only within the raw-session scope.
+                            v_ref.raw_ptr().cast_const(),
+                            n_i32,
+                            &params,
+                            OP,
+                        )
+                        .map_err(crate::error::gpu_error)?
                 };
                 let workspace_nbytes = {
                     let lwork = usize::try_from(lwork).map_err(|_| {
@@ -2828,7 +2899,8 @@ where
                             &params,
                             OP,
                         )
-                    }?;
+                    }
+                    .map_err(crate::error::gpu_error)?;
                 }
 
                 // Host barrier (only for reading the solver diagnostics).
@@ -2853,11 +2925,14 @@ where
             };
 
             let s = backend.with_raw(OP, |raw| {
-                let handles = raw.resource(CudaLinalgHandles::load)?;
+                let handles = raw.resource(load_handles)?;
                 // SAFETY: the stream handle is valid only for this raw-session
                 // scope; it is used immediately to bind cuSOLVER and not retained.
                 let stream = raw.stream().raw_handle() as usize as CudaStream;
-                handles.cusolver().set_stream(stream, OP)?;
+                handles
+                    .cusolver()
+                    .set_stream(stream, OP)
+                    .map_err(crate::error::gpu_error)?;
 
                 // `work` is either the adjointed input (m < n) or a
                 // clone of `input` made on the session stream.
@@ -2894,12 +2969,10 @@ where
                 let gesvd_m_i32 = as_i32(gesvd_m, OP, "gesvd m")?;
                 let gesvd_n_i32 = as_i32(gesvd_n, OP, "gesvd n")?;
                 let lda = gesvd_m_i32;
-                let lwork = handles.cusolver().gesvd_buffer_size(
-                    T::DATA_TYPE,
-                    gesvd_m_i32,
-                    gesvd_n_i32,
-                    OP,
-                )?;
+                let lwork = handles
+                    .cusolver()
+                    .gesvd_buffer_size(T::DATA_TYPE, gesvd_m_i32, gesvd_n_i32, OP)
+                    .map_err(crate::error::gpu_error)?;
                 let workspace_nbytes = {
                     let lwork = usize::try_from(lwork).map_err(|_| {
                         Error::invalid_argument(
@@ -2960,25 +3033,28 @@ where
                     // SAFETY: no-vector gesvd permits null U/VT pointers with
                     // unit leading dimensions; other pointers and workspace are validated.
                     unsafe {
-                        handles.cusolver().gesvd(
-                            T::DATA_TYPE,
-                            job,
-                            job,
-                            gesvd_m_i32,
-                            gesvd_n_i32,
-                            batch_a,
-                            lda,
-                            batch_s,
-                            std::ptr::null_mut(),
-                            1,
-                            std::ptr::null_mut(),
-                            1,
-                            workspace_ptr,
-                            lwork,
-                            rwork_ptr,
-                            batch_info,
-                            OP,
-                        )?;
+                        handles
+                            .cusolver()
+                            .gesvd(
+                                T::DATA_TYPE,
+                                job,
+                                job,
+                                gesvd_m_i32,
+                                gesvd_n_i32,
+                                batch_a,
+                                lda,
+                                batch_s,
+                                std::ptr::null_mut(),
+                                1,
+                                std::ptr::null_mut(),
+                                1,
+                                workspace_ptr,
+                                lwork,
+                                rwork_ptr,
+                                batch_info,
+                                OP,
+                            )
+                            .map_err(crate::error::gpu_error)?;
                     }
                 }
 
@@ -3040,11 +3116,14 @@ where
     let tau_bytes = checked_mul_usize(OP, "qr tau workspace bytes", k, std::mem::size_of::<T>())?;
 
     let (q, work) = backend.with_raw(OP, |raw| {
-        let handles = raw.resource(CudaLinalgHandles::load)?;
+        let handles = raw.resource(load_handles)?;
         // SAFETY: the stream handle is valid only for this raw-session scope;
         // it is used immediately to bind the cuSOLVER handle and not retained.
         let stream = raw.stream().raw_handle() as usize as CudaStream;
-        handles.cusolver().set_stream(stream, OP)?;
+        handles
+            .cusolver()
+            .set_stream(stream, OP)
+            .map_err(crate::error::gpu_error)?;
 
         // Clone `input` into a fresh work matrix on the session stream.
         let work = raw.alloc_output::<T>(input.shape())?;
@@ -3061,16 +3140,19 @@ where
 
         let geqrf_lwork = {
             let work_ref = raw.tensor(&work)?;
-            handles.cusolver().geqrf_buffer_size(
-                T::DATA_TYPE,
-                m_i32,
-                n_i32,
-                // SAFETY: `work_ref` is a validated device span on this
-                // runtime; cuSOLVER only queries the leading dimension here.
-                work_ref.raw_ptr(),
-                lda,
-                OP,
-            )?
+            handles
+                .cusolver()
+                .geqrf_buffer_size(
+                    T::DATA_TYPE,
+                    m_i32,
+                    n_i32,
+                    // SAFETY: `work_ref` is a validated device span on this
+                    // runtime; cuSOLVER only queries the leading dimension here.
+                    work_ref.raw_ptr(),
+                    lda,
+                    OP,
+                )
+                .map_err(crate::error::gpu_error)?
         };
         let geqrf_workspace_nbytes = {
             let lwork = usize::try_from(geqrf_lwork).map_err(|_| {
@@ -3094,18 +3176,21 @@ where
 
         let orgqr_lwork = {
             let q_ref = raw.tensor(&q)?;
-            handles.cusolver().orgqr_buffer_size(
-                T::DATA_TYPE,
-                m_i32,
-                k_i32,
-                k_i32,
-                // SAFETY: `q_ref` and `tau_ptr` are validated device spans on
-                // this runtime; only the leading dimensions are queried here.
-                q_ref.raw_ptr().cast_const(),
-                lda,
-                tau_ptr.cast_const(),
-                OP,
-            )?
+            handles
+                .cusolver()
+                .orgqr_buffer_size(
+                    T::DATA_TYPE,
+                    m_i32,
+                    k_i32,
+                    k_i32,
+                    // SAFETY: `q_ref` and `tau_ptr` are validated device spans on
+                    // this runtime; only the leading dimensions are queried here.
+                    q_ref.raw_ptr().cast_const(),
+                    lda,
+                    tau_ptr.cast_const(),
+                    OP,
+                )
+                .map_err(crate::error::gpu_error)?
         };
         let orgqr_workspace_nbytes = {
             let lwork = usize::try_from(orgqr_lwork).map_err(|_| {
@@ -3166,7 +3251,8 @@ where
                     batch_geqrf_info,
                     OP,
                 )
-            }?;
+            }
+            .map_err(crate::error::gpu_error)?;
 
             // Copy the reflectors from `work` into `q` on the session stream.
             // SAFETY: `batch_q` and `batch_work` are validated device spans on
@@ -3197,7 +3283,8 @@ where
                     batch_orgqr_info,
                     OP,
                 )
-            }?;
+            }
+            .map_err(crate::error::gpu_error)?;
         }
 
         // The vendor status flags stay on the device: reading them is a host
@@ -3257,11 +3344,14 @@ where
     }
 
     let (values, work) = backend.with_raw(OP, |raw| {
-        let handles = raw.resource(CudaLinalgHandles::load)?;
+        let handles = raw.resource(load_handles)?;
         // SAFETY: the stream handle is valid only for this raw-session scope;
         // it is used immediately to bind the cuSOLVER handle and not retained.
         let stream = raw.stream().raw_handle() as usize as CudaStream;
-        handles.cusolver().set_stream(stream, OP)?;
+        handles
+            .cusolver()
+            .set_stream(stream, OP)
+            .map_err(crate::error::gpu_error)?;
         // A cuSOLVER without `XsyevBatched` sends the batch to the per-matrix
         // loop instead of failing (#2413); `RequireBatched` refuses that loop
         // instead of taking it.
@@ -3279,9 +3369,12 @@ where
         // drops at the end of the closure. This matches the `gesvdj` path.
         let syevj_params = match routine {
             CusolverEighRoutine::Syevd | CusolverEighRoutine::XsyevBatched => None,
-            CusolverEighRoutine::Syevj | CusolverEighRoutine::SyevjBatched => {
-                Some(handles.cusolver().create_syevj_info(OP)?)
-            }
+            CusolverEighRoutine::Syevj | CusolverEighRoutine::SyevjBatched => Some(
+                handles
+                    .cusolver()
+                    .create_syevj_info(OP)
+                    .map_err(crate::error::gpu_error)?,
+            ),
         };
 
         // Clone `input` into a fresh work matrix on the session stream.
@@ -3307,17 +3400,22 @@ where
             let a_ptr = a_ref.raw_ptr().cast_const();
             // SAFETY: `values_ref` is a validated device span on this runtime.
             let values_ptr = values_ref.raw_ptr().cast_const();
-            Some(handles.cusolver().xsyev_batched_buffer_size(
-                T::DATA_TYPE,
-                CusolverEigMode::Vector,
-                CublasFillMode::Lower,
-                n_i64,
-                a_ptr,
-                lda_i64,
-                values_ptr,
-                batch_total_i64,
-                OP,
-            )?)
+            Some(
+                handles
+                    .cusolver()
+                    .xsyev_batched_buffer_size(
+                        T::DATA_TYPE,
+                        CusolverEigMode::Vector,
+                        CublasFillMode::Lower,
+                        n_i64,
+                        a_ptr,
+                        lda_i64,
+                        values_ptr,
+                        batch_total_i64,
+                        OP,
+                    )
+                    .map_err(crate::error::gpu_error)?,
+            )
         } else {
             None
         };
@@ -3332,18 +3430,22 @@ where
             // SAFETY: `values_ref` is a validated device span on this runtime; the pointer is used only within the raw-session scope.
             let values_ptr = values_ref.raw_ptr().cast_const();
             match &syevj_params {
-                None => handles.cusolver().syevd_buffer_size(
-                    T::DATA_TYPE,
-                    CusolverEigMode::Vector,
-                    CublasFillMode::Lower,
-                    n_i32,
-                    a_ptr,
-                    lda,
-                    values_ptr,
-                    OP,
-                )?,
-                Some(params) if routine == CusolverEighRoutine::SyevjBatched => {
-                    handles.cusolver().syevj_batched_buffer_size(
+                None => handles
+                    .cusolver()
+                    .syevd_buffer_size(
+                        T::DATA_TYPE,
+                        CusolverEigMode::Vector,
+                        CublasFillMode::Lower,
+                        n_i32,
+                        a_ptr,
+                        lda,
+                        values_ptr,
+                        OP,
+                    )
+                    .map_err(crate::error::gpu_error)?,
+                Some(params) if routine == CusolverEighRoutine::SyevjBatched => handles
+                    .cusolver()
+                    .syevj_batched_buffer_size(
                         T::DATA_TYPE,
                         CusolverEigMode::Vector,
                         CublasFillMode::Lower,
@@ -3354,19 +3456,22 @@ where
                         params,
                         batch_total_i32,
                         OP,
-                    )?
-                }
-                Some(params) => handles.cusolver().syevj_buffer_size(
-                    T::DATA_TYPE,
-                    CusolverEigMode::Vector,
-                    CublasFillMode::Lower,
-                    n_i32,
-                    a_ptr,
-                    lda,
-                    values_ptr,
-                    params,
-                    OP,
-                )?,
+                    )
+                    .map_err(crate::error::gpu_error)?,
+                Some(params) => handles
+                    .cusolver()
+                    .syevj_buffer_size(
+                        T::DATA_TYPE,
+                        CusolverEigMode::Vector,
+                        CublasFillMode::Lower,
+                        n_i32,
+                        a_ptr,
+                        lda,
+                        values_ptr,
+                        params,
+                        OP,
+                    )
+                    .map_err(crate::error::gpu_error)?,
             }
         };
         // `Xsyev` reports byte sizes for a device and a host workspace; the
@@ -3442,7 +3547,8 @@ where
                     batch_total_i32,
                     OP,
                 )
-            }?;
+            }
+            .map_err(crate::error::gpu_error)?;
         }
         if routine == CusolverEighRoutine::XsyevBatched {
             // SAFETY: the batch-wide matrix, eigenvalue, and info allocations
@@ -3465,7 +3571,8 @@ where
                     batch_total_i64,
                     OP,
                 )
-            }?;
+            }
+            .map_err(crate::error::gpu_error)?;
         }
         // The batched launch above already covered every matrix.
         let per_matrix_batches = match routine {
@@ -3507,7 +3614,8 @@ where
                             batch_info,
                             OP,
                         )
-                    }?;
+                    }
+                    .map_err(crate::error::gpu_error)?;
                 }
                 // SAFETY: as above, plus `params` is the same object the
                 // workspace size was queried with.
@@ -3527,7 +3635,8 @@ where
                             params,
                             OP,
                         )
-                    }?;
+                    }
+                    .map_err(crate::error::gpu_error)?;
                 }
             }
         }
@@ -3579,11 +3688,14 @@ where
     }
 
     let values = backend.with_raw(OP, |raw| {
-        let handles = raw.resource(CudaLinalgHandles::load)?;
+        let handles = raw.resource(load_handles)?;
         // SAFETY: the stream handle is valid only for this raw-session scope;
         // it is used immediately to bind the cuSOLVER handle and not retained.
         let stream = raw.stream().raw_handle() as usize as CudaStream;
-        handles.cusolver().set_stream(stream, OP)?;
+        handles
+            .cusolver()
+            .set_stream(stream, OP)
+            .map_err(crate::error::gpu_error)?;
         // A cuSOLVER without `XsyevBatched` sends the batch to the per-matrix
         // loop below instead of failing (#2413). The values-only entries carry
         // no `EighBatchPolicy`, so they always accept that loop.
@@ -3601,9 +3713,12 @@ where
         // drops at the end of the closure. This matches the `gesvdj` path.
         let syevj_params = match routine {
             CusolverEighRoutine::Syevd | CusolverEighRoutine::XsyevBatched => None,
-            CusolverEighRoutine::Syevj | CusolverEighRoutine::SyevjBatched => {
-                Some(handles.cusolver().create_syevj_info(OP)?)
-            }
+            CusolverEighRoutine::Syevj | CusolverEighRoutine::SyevjBatched => Some(
+                handles
+                    .cusolver()
+                    .create_syevj_info(OP)
+                    .map_err(crate::error::gpu_error)?,
+            ),
         };
 
         // Clone `input` into a fresh work matrix on the session stream.
@@ -3629,17 +3744,22 @@ where
             let a_ptr = a_ref.raw_ptr().cast_const();
             // SAFETY: `values_ref` is a validated device span on this runtime.
             let values_ptr = values_ref.raw_ptr().cast_const();
-            Some(handles.cusolver().xsyev_batched_buffer_size(
-                T::DATA_TYPE,
-                CusolverEigMode::NoVector,
-                CublasFillMode::Lower,
-                n_i64,
-                a_ptr,
-                lda_i64,
-                values_ptr,
-                batch_total_i64,
-                OP,
-            )?)
+            Some(
+                handles
+                    .cusolver()
+                    .xsyev_batched_buffer_size(
+                        T::DATA_TYPE,
+                        CusolverEigMode::NoVector,
+                        CublasFillMode::Lower,
+                        n_i64,
+                        a_ptr,
+                        lda_i64,
+                        values_ptr,
+                        batch_total_i64,
+                        OP,
+                    )
+                    .map_err(crate::error::gpu_error)?,
+            )
         } else {
             None
         };
@@ -3654,18 +3774,22 @@ where
             // SAFETY: `values_ref` is a validated device span on this runtime; the pointer is used only within the raw-session scope.
             let values_ptr = values_ref.raw_ptr().cast_const();
             match &syevj_params {
-                None => handles.cusolver().syevd_buffer_size(
-                    T::DATA_TYPE,
-                    CusolverEigMode::NoVector,
-                    CublasFillMode::Lower,
-                    n_i32,
-                    a_ptr,
-                    lda,
-                    values_ptr,
-                    OP,
-                )?,
-                Some(params) if routine == CusolverEighRoutine::SyevjBatched => {
-                    handles.cusolver().syevj_batched_buffer_size(
+                None => handles
+                    .cusolver()
+                    .syevd_buffer_size(
+                        T::DATA_TYPE,
+                        CusolverEigMode::NoVector,
+                        CublasFillMode::Lower,
+                        n_i32,
+                        a_ptr,
+                        lda,
+                        values_ptr,
+                        OP,
+                    )
+                    .map_err(crate::error::gpu_error)?,
+                Some(params) if routine == CusolverEighRoutine::SyevjBatched => handles
+                    .cusolver()
+                    .syevj_batched_buffer_size(
                         T::DATA_TYPE,
                         CusolverEigMode::NoVector,
                         CublasFillMode::Lower,
@@ -3676,19 +3800,22 @@ where
                         params,
                         batch_total_i32,
                         OP,
-                    )?
-                }
-                Some(params) => handles.cusolver().syevj_buffer_size(
-                    T::DATA_TYPE,
-                    CusolverEigMode::NoVector,
-                    CublasFillMode::Lower,
-                    n_i32,
-                    a_ptr,
-                    lda,
-                    values_ptr,
-                    params,
-                    OP,
-                )?,
+                    )
+                    .map_err(crate::error::gpu_error)?,
+                Some(params) => handles
+                    .cusolver()
+                    .syevj_buffer_size(
+                        T::DATA_TYPE,
+                        CusolverEigMode::NoVector,
+                        CublasFillMode::Lower,
+                        n_i32,
+                        a_ptr,
+                        lda,
+                        values_ptr,
+                        params,
+                        OP,
+                    )
+                    .map_err(crate::error::gpu_error)?,
             }
         };
         // `Xsyev` reports byte sizes for a device and a host workspace; the
@@ -3764,7 +3891,8 @@ where
                     batch_total_i32,
                     OP,
                 )
-            }?;
+            }
+            .map_err(crate::error::gpu_error)?;
         }
         if routine == CusolverEighRoutine::XsyevBatched {
             // SAFETY: the batch-wide matrix, eigenvalue, and info allocations
@@ -3787,7 +3915,8 @@ where
                     batch_total_i64,
                     OP,
                 )
-            }?;
+            }
+            .map_err(crate::error::gpu_error)?;
         }
         // The batched launch above already covered every matrix.
         let per_matrix_batches = match routine {
@@ -3829,7 +3958,8 @@ where
                             batch_info,
                             OP,
                         )
-                    }?;
+                    }
+                    .map_err(crate::error::gpu_error)?;
                 }
                 // SAFETY: as above, plus `params` is the same object the
                 // workspace size was queried with.
@@ -3849,7 +3979,8 @@ where
                             params,
                             OP,
                         )
-                    }?;
+                    }
+                    .map_err(crate::error::gpu_error)?;
                 }
             }
         }

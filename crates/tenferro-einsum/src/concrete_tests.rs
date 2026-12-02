@@ -1435,7 +1435,7 @@ fn f64_plan_fixture() -> (Tensor, Tensor, ConcreteEinsumPlan) {
 }
 
 #[test]
-fn concrete_einsum_plan_execute_in_session_matches_expected_values() {
+fn concrete_einsum_plan_execute_on_borrowed_engine_matches_expected_values() {
     let (lhs, rhs, plan) = f64_plan_fixture();
     let mut backend = CpuEngine::serial();
 
@@ -1475,7 +1475,7 @@ fn concrete_einsum_plan_execute_in_session_matches_expected_values() {
 }
 
 #[test]
-fn concrete_einsum_plan_execute_in_session_rejects_bad_inputs() {
+fn concrete_einsum_plan_execute_on_borrowed_engine_rejects_bad_inputs() {
     let (lhs, _rhs, plan) = f64_plan_fixture();
     let wrong_shape = Tensor::from_vec_col_major(vec![2, 3], vec![1.0_f64; 6]).unwrap();
     let wrong_dtype = Tensor::from_vec_col_major(vec![3, 2], vec![1.0_f32; 6]).unwrap();

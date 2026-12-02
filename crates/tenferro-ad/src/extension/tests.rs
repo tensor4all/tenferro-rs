@@ -108,7 +108,7 @@ impl ExtensionPlanningConfig for BridgeConfig {
 struct BridgeEngine {
     family_id: &'static str,
     engine_id: EngineId,
-    session_capable: bool,
+    borrowed_engine_capable: bool,
     unsupported_prepare: bool,
 }
 
@@ -142,7 +142,7 @@ impl ExtensionEngine for BridgeEngine {
         let prepared = Arc::new(BridgePrepared {
             binding: request.binding().clone(),
             specialization: request.specialization().clone(),
-            session_capable: self.session_capable,
+            borrowed_engine_capable: self.borrowed_engine_capable,
         });
         let operation: PreparedOperationHandle = Arc::clone(&prepared) as PreparedOperationHandle;
         let executor: PreparedOperationExecutorHandle = prepared as PreparedOperationExecutorHandle;
@@ -156,7 +156,7 @@ impl ExtensionEngine for BridgeEngine {
 struct BridgePrepared {
     binding: PreparedOperationBinding,
     specialization: SpecializationProjection,
-    session_capable: bool,
+    borrowed_engine_capable: bool,
 }
 
 impl PreparedOperation for BridgePrepared {
@@ -195,11 +195,11 @@ impl PreparedOperationExecutor for BridgePrepared {
         Ok(vec![output])
     }
 
-    fn supports_session(&self) -> bool {
-        self.session_capable
+    fn supports_borrowed_engine(&self) -> bool {
+        self.borrowed_engine_capable
     }
 
-    fn execute_in_session(
+    fn execute_on_borrowed_engine(
         &self,
         session: &mut dyn Engine,
         _caches: &mut tenferro_runtime::ExtensionCacheStore,
@@ -215,7 +215,7 @@ impl PreparedOperationExecutor for BridgePrepared {
 struct BridgeModule {
     module_id: ExtensionModuleId,
     engine_id: Option<EngineId>,
-    session_capable: bool,
+    borrowed_engine_capable: bool,
     unsupported_prepare: bool,
 }
 
@@ -225,7 +225,7 @@ impl BridgeModule {
             module_id: ExtensionModuleId::new("tenferro-tests.eager-extension-bridge.module")
                 .unwrap(),
             engine_id: None,
-            session_capable: true,
+            borrowed_engine_capable: true,
             unsupported_prepare: false,
         })
     }
@@ -235,7 +235,7 @@ impl BridgeModule {
             module_id: ExtensionModuleId::new("tenferro-tests.eager-extension-bridge.module")
                 .unwrap(),
             engine_id: Some(engine_id),
-            session_capable: true,
+            borrowed_engine_capable: true,
             unsupported_prepare: false,
         })
     }
@@ -245,7 +245,7 @@ impl BridgeModule {
             module_id: ExtensionModuleId::new("tenferro-tests.eager-extension-bridge.module")
                 .unwrap(),
             engine_id: Some(engine_id),
-            session_capable: false,
+            borrowed_engine_capable: false,
             unsupported_prepare: false,
         })
     }
@@ -255,7 +255,7 @@ impl BridgeModule {
             module_id: ExtensionModuleId::new("tenferro-tests.eager-extension-bridge.module")
                 .unwrap(),
             engine_id: Some(engine_id),
-            session_capable: true,
+            borrowed_engine_capable: true,
             unsupported_prepare: true,
         })
     }
@@ -276,7 +276,7 @@ impl ExtensionModule for BridgeModule {
         registrar.register_engine(Arc::new(BridgeEngine {
             family_id: BridgeProbe::one().family_id(),
             engine_id: engine_id.clone(),
-            session_capable: self.session_capable,
+            borrowed_engine_capable: self.borrowed_engine_capable,
             unsupported_prepare: self.unsupported_prepare,
         }))?;
         registrar.register_planning_config(
@@ -334,7 +334,7 @@ fn eager_extension_native_context_path_executes_through_erased_backend() {
     let ctx = EagerRuntime::new().unwrap();
     let input = input(&ctx);
     let engine_id = tenferro_cpu::runtime_engine_id().unwrap();
-    // A context-only prepared op (supports_session == false) must execute
+    // A context-only prepared op (supports_borrowed_engine == false) must execute
     // through the mandatory `execute` bridge over the erased backend context,
     // not fall back to the compiled-program path.
     let outputs = execute_legacy_probe(

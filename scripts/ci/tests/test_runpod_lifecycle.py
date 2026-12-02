@@ -7,7 +7,8 @@ from unittest.mock import Mock, patch
 
 from scripts.ci.runpod_http import Response
 from scripts.ci.runpod_lifecycle import HostedClient, WORKFLOW_PATH, owner, ownership_environment
-from scripts.ci.runpod_reap import main, reap, reason_to_reap
+from scripts.ci.runpod_reap import (QUEUED_RUN_BACKSTOP_SECONDS, main, reap, reap_queued_runs,
+                                    reason_to_cancel_run, reason_to_reap)
 
 REPO = "tensor4all/tenferro-rs"
 HEAD = "a" * 40
@@ -17,6 +18,22 @@ POD = {"id": "pod", "name": "tenferro-rs-gpu-ci-123", "env": ownership_environme
        "lastStartedAt": "2026-10-09T11:50:00Z"}
 RUN = {"id": 123, "run_attempt": 2, "status": "in_progress", "path": WORKFLOW_PATH,
        "repository": {"full_name": REPO}, "updated_at": "2026-10-09T11:50:00Z"}
+QUEUED = {"id": 46706005802, "run_attempt": 2, "status": "queued", "path": WORKFLOW_PATH,
+          "repository": {"full_name": REPO}, "created_at": "2026-10-09T00:00:00Z",
+          "updated_at": "2026-10-09T00:00:00Z"}
+
+
+def runs_client(*runs, repository=REPO):
+    """Serve fixed run fixtures on the first queued listing, then nothing."""
+    client = Mock(repository=repository)
+    pages = {"queued": list(runs)}
+
+    def github(path):
+        status = path.split("status=", 1)[1].split("&", 1)[0]
+        return {"total_count": 0, "workflow_runs": pages.pop(status, [])}
+
+    client.github.side_effect = github
+    return client
 
 
 class HostedLifecycleTests(unittest.TestCase):
@@ -144,6 +161,109 @@ class ReaperTests(unittest.TestCase):
         self.assertEqual(result["pods"][0]["cost"]["paid_seconds"], 600)
         self.assertAlmostEqual(result["pods"][0]["cost"]["estimated_gpu_cost"], 0.1)
 
+    def test_orphaned_queued_run_past_the_backstop_is_selected(self):
+        client = runs_client(QUEUED)
+        result = reap_queued_runs(client, [], execute=False, now=NOW)
+        self.assertEqual(result["errors"], [])
+        self.assertEqual(result["runs"], [{"run_id": 46706005802, "attempt": 2,
+                                           "status": "queued", "age_seconds": 12 * 3600,
+                                           "reason": "queued with no pod past the six-hour queue backstop"}])
+        client.cancel.assert_not_called()
+        client.delete.assert_not_called()
+
+    def test_every_queued_status_is_listed_and_judged(self):
+        client = runs_client()
+        reap_queued_runs(client, [], execute=False, now=NOW)
+        paths = [call.args[0] for call in client.github.call_args_list]
+        self.assertEqual([path.split("status=", 1)[1].split("&", 1)[0] for path in paths],
+                         ["queued", "waiting", "pending", "requested"])
+        for status in ("queued", "waiting", "pending", "requested"):
+            with self.subTest(status=status):
+                self.assertIn("six-hour", reason_to_cancel_run({**QUEUED, "status": status},
+                                                               set(), 12 * 3600))
+
+    def test_queued_run_with_a_live_pod_is_never_cancelled(self):
+        for attempt in (1, 2):
+            with self.subTest(attempt=attempt):
+                owned_run = {**QUEUED, "id": int(ENV["GITHUB_RUN_ID"]), "run_attempt": attempt}
+                client = runs_client(owned_run)
+                result = reap_queued_runs(client, [POD], execute=True, now=NOW)
+                self.assertEqual(result["errors"], [])
+                self.assertEqual(result["runs"][0]["reason"], None)
+                client.cancel.assert_not_called()
+        # An untagged/foreign pod never exempts a run.
+        client = runs_client(QUEUED)
+        result = reap_queued_runs(client, [{**POD, "env": {}}], execute=False, now=NOW)
+        self.assertIn("six-hour", result["runs"][0]["reason"])
+
+    def test_recent_queued_run_stays_within_the_backstop(self):
+        client = runs_client({**QUEUED, "created_at": "2026-10-09T11:59:00Z"})
+        result = reap_queued_runs(client, [], execute=False, now=NOW)
+        self.assertEqual(result["errors"], [])
+        self.assertEqual(result["runs"][0]["age_seconds"], 60)
+        self.assertIsNone(result["runs"][0]["reason"])
+        self.assertEqual(QUEUED_RUN_BACKSTOP_SECONDS, 6 * 3600)
+        self.assertIsNone(reason_to_cancel_run(QUEUED, set(), QUEUED_RUN_BACKSTOP_SECONDS - 1))
+
+    def test_foreign_workflow_run_and_unknown_state_are_reported_not_cancelled(self):
+        client = runs_client({**QUEUED, "path": ".github/workflows/another.yml"},
+                             {**QUEUED, "id": 456, "status": "in_progress"})
+        result = reap_queued_runs(client, [], execute=True, now=NOW)
+        self.assertEqual([record["run_id"] for record in result["runs"]], [46706005802, 456])
+        self.assertEqual(["reason" in record for record in result["runs"]], [False, False])
+        self.assertIn("does not belong to the CI workflow", result["errors"][0])
+        self.assertIn("Unknown workflow status: in_progress", result["errors"][1])
+        client.cancel.assert_not_called()
+
+    def test_unreadable_queued_run_is_an_error_not_a_cancellation(self):
+        for changes in ({"id": "123"}, {"run_attempt": None}, {"created_at": None}):
+            with self.subTest(changes=changes):
+                client = runs_client({**QUEUED, **changes})
+                result = reap_queued_runs(client, [], execute=True, now=NOW)
+                self.assertEqual(len(result["errors"]), 1)
+                client.cancel.assert_not_called()
+
+    def test_execute_cancels_a_selected_run_exactly_once(self):
+        for execute, expected in ((True, 1), (False, 0)):
+            with self.subTest(execute=execute):
+                client = runs_client(QUEUED)
+                result = reap_queued_runs(client, [], execute=execute, now=NOW)
+                self.assertEqual(result["errors"], [])
+                self.assertEqual(client.cancel.call_count, expected)
+                if expected:
+                    client.cancel.assert_called_once_with("46706005802", "2")
+                    self.assertTrue(result["runs"][0]["cancelled"])
+
+    def test_listing_failure_is_reported_not_raised(self):
+        client = Mock(repository=REPO)
+        client.github.side_effect = RuntimeError("GitHub actions/workflows/x/runs: HTTP 503")
+        result = reap_queued_runs(client, [], execute=True, now=NOW)
+        self.assertEqual(result["runs"], [])
+        self.assertRegex(result["errors"][0], "Queued run listing: .*HTTP 503")
+        client.cancel.assert_not_called()
+
+    def test_cli_writes_pod_decisions_when_the_run_listing_fails(self):
+        client = Mock(repository=REPO)
+        client.pods.return_value = [{**POD, "costPerHr": 0.6}]
+        client.delete.return_value = "2026-10-09T12:00:00Z"
+
+        def github(path):
+            if path == "actions/runs/123":
+                return {**RUN, "status": "completed"}
+            raise RuntimeError(f"GitHub {path}: HTTP 503")
+
+        client.github.side_effect = github
+        with tempfile.TemporaryDirectory() as folder, \
+                patch("sys.argv", ["reaper", "--execute", "--output", folder + "/result.json"]), \
+                patch("scripts.ci.runpod_reap.HostedClient.from_environment", return_value=client):
+            self.assertEqual(main(), 1)
+            result = json.loads((Path(folder) / "result.json").read_text())
+            self.assertTrue(result["execute"])
+            self.assertEqual(len(result["pods"]), 1)
+            self.assertEqual(result["pods"][0]["deleted_at"], "2026-10-09T12:00:00Z")
+            self.assertEqual(result["runs"], [])
+            self.assertRegex(result["errors"][0], "Queued run listing: .*HTTP 503")
+
     def test_unknown_github_state_does_not_delete_even_old_pod(self):
         client = Mock(repository=REPO)
         client.github.side_effect = RuntimeError("HTTP 503")
@@ -172,12 +292,14 @@ class ReaperTests(unittest.TestCase):
     def test_cli_reads_provider_array_and_writes_only_decisions(self):
         client = Mock(repository=REPO)
         client.pods.return_value = [{**POD, "env": {}}]
+        client.github.side_effect = lambda path: {"total_count": 0, "workflow_runs": []}
         with tempfile.TemporaryDirectory() as folder, patch("sys.argv", ["reaper", "--output", folder + "/result.json"]), \
                 patch("scripts.ci.runpod_reap.HostedClient.from_environment", return_value=client):
             self.assertEqual(main(), 0)
             result = json.loads((Path(folder) / "result.json").read_text())
             self.assertFalse(result["execute"])
             self.assertEqual(result["pods"], [])
+            self.assertEqual(result["runs"], [])
             self.assertNotIn("env", result)
 
     def test_scheduled_workflow_is_independent_hosted_and_trusted(self):

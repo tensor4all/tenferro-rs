@@ -35,14 +35,14 @@ const STRIDED_LAYOUT: &str = "tenferro.layout.strided.v1";
 /// ```
 #[derive(Clone, Debug, Eq, Hash, PartialEq)]
 pub struct InputSignatureEntry {
-    dtype: DType,
-    shape: ShapeVec,
-    placement: Placement,
-    layout_class: LayoutClass,
-    strides: StrideVec,
-    alignment_log2: Option<u8>,
-    backend_family: Option<&'static str>,
-    allocation_domain: Option<AllocationDomainId>,
+    pub(super) dtype: DType,
+    pub(super) shape: ShapeVec,
+    pub(super) placement: Placement,
+    pub(super) layout_class: LayoutClass,
+    pub(super) strides: StrideVec,
+    pub(super) alignment_log2: Option<u8>,
+    pub(super) backend_family: Option<&'static str>,
+    pub(super) allocation_domain: Option<AllocationDomainId>,
 }
 
 #[derive(Clone, Copy)]
@@ -541,7 +541,7 @@ fn view_placement(view: &TensorView<'_>) -> Placement {
     }
 }
 
-fn layout_class(compact: bool) -> LayoutClass {
+pub(super) fn layout_class(compact: bool) -> LayoutClass {
     let value = if compact {
         COMPACT_COL_MAJOR_LAYOUT
     } else {

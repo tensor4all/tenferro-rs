@@ -1195,10 +1195,10 @@ fn execute_linalg_extension_reads_in_session<S: LinalgBackend>(
     execute_linalg(op.op(), &input_refs, session)
 }
 
-fn linalg_session_supported<B: Engine + 'static>(
+fn linalg_borrowed_engine_supported<B: Engine + 'static>(
     #[cfg_attr(not(feature = "cuda"), allow(unused_variables))] op: &LinalgExtensionOp,
 ) -> bool {
-    // The `supports_session` contract (capability.rs) requires that an op is
+    // The `supports_borrowed_engine` contract (capability.rs) requires that an op is
     // admitted to a scheduler session only when the session executor genuinely
     // executes it without returning `Unsupported`. Admission is exactly
     // per-op/per-backend so `apply_eager` keeps the native prepared path for
@@ -1253,8 +1253,8 @@ define_extension_runtime! {
     runtime = LinalgRuntime,
     family_id = LINALG_EXTENSION_FAMILY_ID,
     op_type = LinalgExtensionOp,
-    execute_in_session = execute_linalg_extension_in_session,
-    session_supported = linalg_session_supported,
+    execute_on_borrowed_engine = execute_linalg_extension_in_session,
+    borrowed_engine_supported = linalg_borrowed_engine_supported,
     backend_bound = Engine,
 }
 

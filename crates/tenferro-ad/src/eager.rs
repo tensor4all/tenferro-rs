@@ -27,7 +27,7 @@ use tenferro_ops::dim_expr::DimExpr;
 #[cfg(test)]
 use tenferro_ops::input_key::TensorInputKey;
 use tenferro_ops::{std_tensor_op::StdTensorOp, SymDim, TensorMeta};
-use tenferro_runtime::ad_support::RetainedValue;
+use tenferro_runtime::ad_support::{RetainedIntoError, RetainedValue};
 use tenferro_runtime::program::{ProgramValueMetadata, SemanticFingerprint, SemanticProgram};
 use tenferro_runtime::{
     CompiledGraph, EngineId, EngineTarget, ErrorPhase, ExecutionContextIdentity, ExecutionEngine,
@@ -38,8 +38,8 @@ use tenferro_tensor::Engine;
 use tenferro_tensor::TypedTensor;
 use tenferro_tensor::{
     AllocationGroup, CacheStats, CompareDir, DType, DescriptorSlot, DotGeneralConfig, GatherConfig,
-    GroupError, IntoShapeVec, PadConfig, ScatterConfig, SliceConfig, Tensor, TensorRead,
-    TensorScalar, TensorValue, TensorView,
+    GroupError, IntoShapeVec, MemoryKind, PadConfig, ScatterConfig, SliceConfig, Tensor,
+    TensorRead, TensorScalar, TensorValue, TensorView,
 };
 
 use crate::eager_backend::{
@@ -333,7 +333,7 @@ pub(crate) fn execute_prepared_extension_on(
     inputs: &[TensorRead<'_>],
 ) -> Result<Vec<Tensor>> {
     with_lent_extension_caches(engine, |engine, caches| {
-        executor.execute_in_session(engine, caches, inputs)
+        executor.execute_on_borrowed_engine(engine, caches, inputs)
     })
 }
 
@@ -632,6 +632,11 @@ enum RetentionContainer {
         /// Boxed because a tensor value is much larger than the pooled variant.
         tensor: Box<Tensor>,
     },
+    /// Storage shared with the semantic leaf record.
+    ///
+    /// A leaf owns exactly one retained allocation. Its concrete value and its
+    /// semantic input read the same storage instead of each retaining a copy.
+    Retained { value: Arc<RetainedValue> },
     /// An untracked result held directly.
     ///
     /// No AD group, residual or gradient will share it, so it needs no
@@ -685,6 +690,17 @@ impl AdValueRecord {
         Ok(Self::from_group(group, slot, dtype, shape))
     }
 
+    /// Retain the storage a semantic leaf already owns.
+    fn from_retained(value: Arc<RetainedValue>) -> Arc<Self> {
+        let dtype = value.dtype();
+        let shape = value.shape().to_vec().into_boxed_slice();
+        Arc::new(Self {
+            container: Arc::new(RetentionContainer::Retained { value }),
+            dtype,
+            shape,
+        })
+    }
+
     /// Retain an untracked result without building an allocation group.
     fn from_untracked_tensor(tensor: Tensor, op: &'static str) -> Result<Arc<Self>> {
         if matches!(tensor.dtype(), DType::External(_)) {
@@ -707,6 +723,9 @@ impl AdValueRecord {
                 Error::runtime_state_source(op, ErrorPhase::Execution, error)
             }),
             RetentionContainer::CallerOwned { tensor } => Ok(TensorRead::from_tensor(tensor)),
+            RetentionContainer::Retained { value } => value
+                .tensor_read()
+                .map_err(|error| Error::runtime_state_source(op, ErrorPhase::Execution, error)),
             RetentionContainer::Owned { tensor } => Ok(TensorRead::from_tensor(tensor)),
         }
     }
@@ -5125,6 +5144,30 @@ impl fmt::Debug for EagerTensor {
     }
 }
 
+/// Whether leaf construction can retain `tensor` without materializing a copy.
+///
+/// The owned path moves a compact host tensor into the one retained allocation
+/// shared by the leaf value and its semantic input. Views, backend-family
+/// buffers, device tensors and caller-owned payloads keep the existing engine
+/// path, which validates and materializes them.
+fn leaf_can_move_owned_tensor(tensor: &Tensor, session: Option<&dyn ExecutionEngine>) -> bool {
+    if !matches!(tensor.is_col_major_contiguous(), Ok(true))
+        || matches!(tensor.dtype(), DType::External(_))
+    {
+        return false;
+    }
+    let read = TensorRead::from_tensor(tensor);
+    if read.backend_family().is_some()
+        || !matches!(
+            read.placement().memory_kind,
+            MemoryKind::PinnedHost | MemoryKind::UnpinnedHost
+        )
+    {
+        return false;
+    }
+    session.is_none_or(|engine| engine.target().allocation_domain().is_none())
+}
+
 impl EagerTensor {
     pub(crate) fn new_leaf(
         ctx: Arc<EagerRuntime>,
@@ -5138,7 +5181,7 @@ impl EagerTensor {
         ctx: Arc<EagerRuntime>,
         tensor: Tensor,
         requires_grad: bool,
-        session: &mut dyn Engine,
+        session: &mut dyn ExecutionEngine,
     ) -> Result<Self> {
         Self::new_leaf_with_session(ctx, tensor, requires_grad, Some(session))
     }
@@ -5147,7 +5190,7 @@ impl EagerTensor {
         ctx: Arc<EagerRuntime>,
         tensor: Tensor,
         requires_grad: bool,
-        session: Option<&mut dyn Engine>,
+        session: Option<&mut dyn ExecutionEngine>,
     ) -> Result<Self> {
         let key = eager_val_key();
         // A host-placement tensor needs no backend session: the CPU backend only
@@ -5155,6 +5198,31 @@ impl EagerTensor {
         // admission, provider exclusion, and session construction without doing
         // any provider work (#1704). Views and backend-family reads keep the
         // session path, and device runtimes keep it for every read.
+        //
+        // A compact host tensor already has the layout and placement the engine
+        // would produce, so retain it directly instead of copying it for the
+        // semantic leaf (#2771).
+        let session_borrow = session.as_deref();
+        if leaf_can_move_owned_tensor(&tensor, session_borrow) {
+            let semantic_value = Arc::new(RetainedValue::from_tensor(tensor));
+            let semantic = SemanticValue::leaf_for_value(
+                next_input_key(),
+                semantic_value.dtype(),
+                semantic_value.shape().len(),
+                Arc::clone(&semantic_value),
+                key.clone(),
+            );
+            let value = AdValueRecord::from_retained(semantic_value);
+            return Self::from_parts(EagerTensorParts {
+                ctx,
+                key,
+                requires_grad,
+                trace: None,
+                semantic: Some(semantic),
+                value,
+                register_value: true,
+            });
+        }
         let read = TensorRead::from_tensor(&tensor);
         let semantic_tensor =
             match session {
@@ -5449,7 +5517,12 @@ impl EagerTensor {
         if Arc::strong_count(&self._record) != 1 {
             return Err(IntoValueError::NotUnique(self));
         }
-        let Self { _record, .. } = self;
+        let Self {
+            _record,
+            semantic: outer_semantic,
+            ..
+        } = self;
+        drop(outer_semantic);
         let record = match Arc::try_unwrap(_record) {
             Ok(record) => record,
             Err(record) => return Err(IntoValueError::NotUnique(Self::from_record(record))),
@@ -5503,6 +5576,51 @@ impl EagerTensor {
             }
         };
         let (group, slot) = match container {
+            // A leaf's value and semantic input share one retained allocation.
+            // Drop the semantic handle before extraction so it is the only other
+            // reference; a genuinely shared handle comes back as `Shared`.
+            RetentionContainer::Retained { value: retained } => {
+                let leaf_parts = semantic.as_ref().and_then(SemanticValue::leaf_parts);
+                drop(semantic);
+                let rebuild = |retained: Arc<RetainedValue>| {
+                    let semantic = leaf_parts
+                        .map(|parts| SemanticValue::leaf_from_parts(parts, Arc::clone(&retained)));
+                    Arc::new(EagerTensorRecord {
+                        value: Arc::new(AdValueRecord {
+                            container: Arc::new(RetentionContainer::Retained { value: retained }),
+                            dtype,
+                            shape,
+                        }),
+                        key,
+                        trace,
+                        semantic,
+                        requires_grad,
+                        grad_slot,
+                        ctx,
+                    })
+                };
+                let retained = match Arc::try_unwrap(retained) {
+                    Ok(retained) => retained,
+                    Err(retained) => {
+                        return Err(IntoValueError::NotUnique(Self::from_record(rebuild(
+                            retained,
+                        ))));
+                    }
+                };
+                return match retained.try_into_tensor() {
+                    Ok(tensor) => Ok(tensor),
+                    Err(RetainedIntoError::Shared(retained)) => Err(IntoValueError::NotUnique(
+                        Self::from_record(rebuild(Arc::new(retained))),
+                    )),
+                    Err(RetainedIntoError::Extract {
+                        value: retained,
+                        error,
+                    }) => Err(IntoValueError::Extract {
+                        value: Self::from_record(rebuild(Arc::new(retained))),
+                        error,
+                    }),
+                };
+            }
             // A caller-owned payload is handed back to its owner unchanged.
             RetentionContainer::CallerOwned { tensor } => return Ok(*tensor),
             RetentionContainer::Owned { tensor } => return Ok(tensor),

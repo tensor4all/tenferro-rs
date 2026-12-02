@@ -204,7 +204,7 @@ fn execute_prepared_executor(
     executor: &dyn tenferro_runtime::PreparedOperationExecutor,
     input_reads: &[TensorRead<'_>],
 ) -> Result<Vec<Tensor>> {
-    if executor.supports_session() {
+    if executor.supports_borrowed_engine() {
         return execute_prepared_extension_on(engine, executor, input_reads);
     }
     let identity = engine.target().context_identity();

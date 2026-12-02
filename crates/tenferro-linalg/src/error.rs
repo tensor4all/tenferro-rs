@@ -173,6 +173,30 @@ pub(crate) fn invalid_workspace(
     )
 }
 
+/// Adapt a `tlinalg-gpu` vendor-binding failure to the tensor error the extension returns.
+///
+/// The variants keep the typed sources the pre-extraction code produced: a load failure is an I/O
+/// source, a provider status is a [`BackendError::ProviderStatus`], a missing optional symbol is a
+/// runtime-state error.
+#[cfg(feature = "cuda")]
+pub(crate) fn gpu_error(error: tlinalg_gpu::Error) -> tenferro_tensor::Error {
+    match error {
+        tlinalg_gpu::Error::Load { op, source } => tenferro_tensor::Error::io_source(op, source),
+        tlinalg_gpu::Error::RuntimeState { op, detail } => {
+            tenferro_tensor::Error::runtime_state(op, detail)
+        }
+        tlinalg_gpu::Error::ProviderStatus {
+            op,
+            library,
+            call,
+            status,
+        } => backend_status(op, library, call, status),
+        // `tlinalg_gpu::Error` is `#[non_exhaustive]`: a new variant is an unclassified runtime
+        // state until it is mapped here.
+        other => tenferro_tensor::Error::runtime_state(other.op(), other.to_string()),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use std::error::Error as _;
@@ -193,6 +217,50 @@ mod tests {
                 status: 7,
             })
         ));
+    }
+
+    #[cfg(feature = "cuda")]
+    #[test]
+    fn gpu_error_keeps_each_failure_class() {
+        use tlinalg_gpu::vendor::cuda::cusolver::LoadError;
+
+        // A library that cannot be loaded is an I/O failure with the op and typed source kept.
+        let load = gpu_error(tlinalg_gpu::Error::Load {
+            op: "cuda_linalg",
+            source: LoadError::Io(std::io::Error::new(
+                std::io::ErrorKind::NotFound,
+                "no library",
+            )),
+        });
+        assert_eq!(load.kind(), ErrorKind::Io);
+        assert!(load
+            .source()
+            .and_then(|source| source.downcast_ref::<LoadError>())
+            .is_some());
+
+        // A non-success vendor status stays a backend failure with the typed provider status.
+        let status = gpu_error(tlinalg_gpu::Error::ProviderStatus {
+            op: "svd",
+            library: "cuSOLVER",
+            call: "cusolverDnSgesvd",
+            status: 7,
+        });
+        assert_eq!(status.kind(), ErrorKind::BackendFailure);
+        assert!(matches!(
+            status.source().and_then(|source| source.downcast_ref()),
+            Some(BackendError::ProviderStatus {
+                library: "cuSOLVER",
+                call: "cusolverDnSgesvd",
+                status: 7,
+            })
+        ));
+
+        // A symbol the loaded library does not export is a runtime-state refusal, not a status.
+        let state = gpu_error(tlinalg_gpu::Error::RuntimeState {
+            op: "eigh",
+            detail: "cusolverDnXsyevBatched is not exported".to_owned(),
+        });
+        assert_eq!(state.kind(), ErrorKind::RuntimeState);
     }
 
     #[test]

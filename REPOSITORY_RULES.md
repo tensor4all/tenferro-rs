@@ -439,10 +439,13 @@ constraints.
   operation-specific AD support behind an `autodiff` feature in the owning
   crate, not in `*-ad` companion crates.
 - User-facing operation crates expose backend features as `cuda` and `webgpu`.
-  A backend with no implementation keeps no placeholder feature. Do not document
+  A backend with no implementation keeps no placeholder feature. `tenferro-linalg` also has
+  `rocm`, which carries real code (the runtime-loaded `tlinalg-gpu` ROCm provider and the run-time
+  vendor selection in `gpu_provider`) but no ROCm engine yet; `cuda` and `rocm` are additive. Do not document
   or require a public `gpu` feature; use internal
   `cfg(any(feature = "cuda", feature = "webgpu"))` checks or internal helper
-  features.
+  features (in `tenferro-linalg` the vendor-selection module uses
+  `cfg(any(feature = "cuda", feature = "rocm"))`).
 - Extension crates depend on the runtime, tensor, AD, or GPU crate they need;
   dependency flow must not require a facade crate to depend back on them.
 - Extension AD rules are owned by an explicit `tenferro_ad::AdContext` or rule
@@ -565,7 +568,7 @@ checking where it lives.
   belongs behind the backend/FFI seam, not in graph or rule code.
 - **Document each block.** Keep the validation invariant next to the `unsafe`
   block (`// SAFETY:`) and test the boundary conditions. New FFI binding files
-  should follow the existing `cusolver.rs` / `cuda/ffi` patterns.
+  should follow the existing `tlinalg-gpu` `vendor/cuda/cusolver.rs` / `cuda/ffi` patterns.
 
 ## File Organization
 

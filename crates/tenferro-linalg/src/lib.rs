@@ -159,11 +159,20 @@ mod flags;
 mod full_piv_lu;
 #[cfg(feature = "cuda")]
 mod gpu;
+#[cfg(any(feature = "cuda", feature = "rocm"))]
+#[cfg_attr(docsrs, doc(cfg(any(feature = "cuda", feature = "rocm"))))]
+pub mod gpu_provider;
 mod householder;
 mod lane;
 pub mod prelude;
 mod rank_revealing_qr;
 mod results;
+/// Binary einsum contraction on ROCm through rocBLAS GEMM (#2489 M4).
+#[cfg(feature = "rocm")]
+pub mod rocm_contract;
+/// Complex FFT on ROCm through rocFFT (#2489 M5).
+#[cfg(feature = "rocm")]
+pub mod rocm_fft;
 mod tensor_ext;
 mod traced;
 mod validation;

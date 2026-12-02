@@ -334,8 +334,8 @@ fn prepared_operation_source_contract_splits_metadata_from_execution_surface() {
 
     for required in [
         "fn execute(",
-        "fn execute_in_session(",
-        "fn supports_session(",
+        "fn execute_on_borrowed_engine(",
+        "fn supports_borrowed_engine(",
         "&mut ErasedExecutionContext<'_>",
         "&mut dyn Engine",
         "&mut ExtensionCacheStore",

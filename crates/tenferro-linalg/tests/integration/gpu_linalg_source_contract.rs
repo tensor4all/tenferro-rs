@@ -11,17 +11,6 @@ fn linalg_source() -> String {
     source
 }
 
-fn gpu_ffi_source() -> String {
-    fs::read_to_string(
-        Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("src")
-            .join("gpu")
-            .join("ffi")
-            .join("cusolver.rs"),
-    )
-    .unwrap_or_else(|err| panic!("GPU linalg FFI source should be readable: {err}"))
-}
-
 fn extension_source() -> String {
     fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("src/extension.rs"))
         .unwrap_or_else(|err| panic!("linalg extension source should be readable: {err}"))
@@ -51,6 +40,13 @@ fn workspace_root() -> &'static Path {
 fn read_workspace_source(path: &str) -> String {
     fs::read_to_string(workspace_root().join(path))
         .unwrap_or_else(|err| panic!("workspace source {path} should be readable: {err}"))
+}
+
+/// `rustfmt` wraps a method chain once a `.map_err(..)` follows it, so a needle written on one
+/// line is compared with the source with all whitespace removed from both sides.
+fn contains_ignoring_whitespace(haystack: &str, needle: &str) -> bool {
+    let strip = |text: &str| text.split_whitespace().collect::<String>();
+    strip(haystack).contains(&strip(needle))
 }
 
 fn source_section<'a>(source: &'a str, start: &str, end: &str) -> &'a str {
@@ -150,21 +146,6 @@ fn compact_householder_cuda_uses_incremental_device_native_paths() {
     assert!(from_factors.contains("assemble_from_factors_typed"));
     assert!(!from_factors.contains("\n    qr_typed("));
     assert!(!from_factors.contains("download_tensor"));
-
-    let ffi = gpu_ffi_source();
-    for symbol in [
-        "cusolverDnCreateParams",
-        "cusolverDnDestroyParams",
-        "cusolverDnXlarft_bufferSize",
-        "cusolverDnXlarft",
-        "cublasSgemm_v2",
-        "cublasDgemm_v2",
-        "cublasCgemm_v2",
-        "cublasZgemm_v2",
-        "cublasSetPointerMode_v2",
-    ] {
-        assert!(ffi.contains(symbol), "missing CUDA FFI symbol {symbol}");
-    }
 }
 
 #[test]
@@ -347,38 +328,6 @@ fn gpu_solve_uses_packed_lu_without_public_lu_materialization() {
         solve_source.contains("lu_solve_prepared("),
         "GPU solve should use the prepared LU solve path"
     );
-}
-
-#[test]
-fn cuda_linalg_drop_paths_report_destroy_status() {
-    let source = read_workspace_source("tenferro-linalg/src/gpu/ffi/cusolver.rs");
-    for banned in [
-        "let _ = unsafe { (self.lib.vtable.destroy)(self.raw) };",
-        "(self.handle.lib.vtable.destroy_gesvdj_info)(self.raw);",
-    ] {
-        assert!(
-            !source.contains(banned),
-            "CUDA linalg Drop paths must inspect destroy status instead of discarding it: found {banned}"
-        );
-    }
-    let handle_drop = source_section(
-        &source,
-        "impl Drop for CusolverDnHandle",
-        "pub struct CublasHandle",
-    );
-    assert_before(handle_drop, "destroy_params", "vtable.destroy)(self.raw)");
-    assert!(source.contains("if let Err(error) = lib.check_status"));
-    assert!(source.contains("let destroy_status = unsafe { (lib.vtable.destroy)(raw) }"));
-
-    for helper in [
-        "report_cusolver_destroy_status",
-        "report_cublas_destroy_status",
-    ] {
-        assert!(
-            source.contains(helper),
-            "CUDA linalg Drop paths should report non-success destroy statuses through {helper}"
-        );
-    }
 }
 
 #[test]
@@ -575,7 +524,7 @@ fn gpu_eigh_sends_every_batch_to_a_batched_routine() {
             "let call = routine.call_name();",
         ] {
             assert!(
-                section.contains(needle),
+                contains_ignoring_whitespace(section, needle),
                 "GPU eigh driver path should contain {needle}"
             );
         }
@@ -725,7 +674,6 @@ fn gpu_svd_uses_jax_compatible_default_driver_selection() {
     let source = linalg_source();
     let svd = source_section(&source, "fn svd_typed", "fn empty_svd_outputs");
     let svd_values = source_section(&source, "fn svd_values_typed", "fn qr_typed");
-    let ffi = read_workspace_source("tenferro-linalg/src/gpu/ffi/cusolver.rs");
     let polar = read_workspace_source("tenferro-linalg/src/gpu/linalg/svd_polar.rs");
     assert!(svd.contains("svd_polar::svd_polar_typed(backend, input, full, true, op)"));
     assert!(svd_values.contains("svd_polar::svd_polar_typed(backend, input, false, false, OP)"));
@@ -737,16 +685,9 @@ fn gpu_svd_uses_jax_compatible_default_driver_selection() {
         "host_ptr.byte_add(host_offset)",
         "raw.synchronize()",
     ] {
-        assert!(polar.contains(needle), "Xgesvdp contract missing {needle}");
-    }
-    for needle in [
-        "cusolverDnXgesvdp_bufferSize\\0",
-        "cusolverDnXgesvdp\\0",
-        "self.lib.vtable.xgesvdp)(",
-    ] {
         assert!(
-            ffi.contains(needle),
-            "Xgesvdp FFI contract missing {needle}"
+            contains_ignoring_whitespace(&polar, needle),
+            "Xgesvdp contract missing {needle}"
         );
     }
 
@@ -781,7 +722,7 @@ fn gpu_svd_uses_jax_compatible_default_driver_selection() {
             format!("check_solver_info({op_tag}, \"cusolverDn*gesvd\""),
         ] {
             assert!(
-                section.contains(&needle),
+                contains_ignoring_whitespace(section, &needle),
                 "GPU SVD driver path should contain {needle}"
             );
         }
@@ -830,7 +771,7 @@ fn gpu_svd_uses_jax_compatible_default_driver_selection() {
         "T::copy_matrix_adjoint(backend, &gesvd_u, &vt_shape, op)?",
     ] {
         assert!(
-            svd.contains(needle),
+            contains_ignoring_whitespace(svd, needle),
             "wide factor gesvd should solve the device adjoint and map factors back: missing {needle}"
         );
     }
@@ -842,7 +783,7 @@ fn gpu_svd_uses_jax_compatible_default_driver_selection() {
         "gesvd_n_i32",
     ] {
         assert!(
-            svd_values.contains(needle),
+            contains_ignoring_whitespace(svd_values, needle),
             "wide values-only gesvd should solve the device adjoint: missing {needle}"
         );
     }
@@ -860,34 +801,12 @@ fn gpu_svd_uses_jax_compatible_default_driver_selection() {
             "wide gesvd orientation must not download factor data: found {banned}"
         );
     }
-
-    for needle in [
-        "pub struct GesvdjInfo",
-        "cusolverDnCreateGesvdjInfo",
-        "cusolverDnDestroyGesvdjInfo",
-        "cusolverDnSgesvdj_bufferSize",
-        "cusolverDnDgesvdj_bufferSize",
-        "cusolverDnCgesvdj_bufferSize",
-        "cusolverDnZgesvdj_bufferSize",
-        "cusolverDnSgesvdj",
-        "cusolverDnDgesvdj",
-        "cusolverDnCgesvdj",
-        "cusolverDnZgesvdj",
-        "pub fn gesvdj_buffer_size",
-        "pub unsafe fn gesvdj",
-    ] {
-        assert!(
-            ffi.contains(needle),
-            "cuSOLVER FFI should expose gesvdj support: missing {needle}"
-        );
-    }
 }
 
 #[test]
 fn gpu_eigh_values_uses_cusolver_no_vector_mode() {
     let source = linalg_source();
     let gpu_mod = gpu_mod_source();
-    let ffi = read_workspace_source("tenferro-linalg/src/gpu/ffi/cusolver.rs");
 
     assert!(
         source.contains("pub(super) fn eigh_values"),
@@ -901,22 +820,13 @@ fn gpu_eigh_values_uses_cusolver_no_vector_mode() {
         gpu_mod.contains("fn eigh_values"),
         "CUDA linalg backend should override eigh_values"
     );
-    assert!(
-        ffi.contains("NoVector = 0"),
-        "cuSOLVER eig mode enum should expose values-only mode"
-    );
 }
 
 #[test]
 fn gpu_triangular_solve_uses_batched_cublas_when_batching_is_present() {
     let source = linalg_source();
-    let ffi = read_workspace_source("tenferro-linalg/src/gpu/ffi/cusolver.rs");
     let triangular = source_section(&source, "fn triangular_solve_typed_with_op", "fn lu_typed");
 
-    assert!(
-        ffi.contains("trsm_batched"),
-        "cuBLAS FFI should expose a batched triangular solve entry point"
-    );
     assert!(
         triangular.contains("trsm_batched"),
         "GPU triangular_solve should use the batched entry point for batched inputs"

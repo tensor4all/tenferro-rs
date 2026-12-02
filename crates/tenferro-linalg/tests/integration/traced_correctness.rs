@@ -1,7 +1,7 @@
 use num_complex::Complex64;
 use tenferro_linalg::TracedLinalgOps;
 use tenferro_linalg::{
-    Eig, Eigh, Lu, NormOptions, NormOrd, Qr, Slogdet, Svd, TriangularSolveOptions,
+    Eig, Eigh, LinalgOps, Lu, NormOptions, NormOrd, Qr, Slogdet, Svd, TriangularSolveOptions,
 };
 use tenferro_runtime::{GraphCompiler, Tensor, TracedTensor, TypedTensor};
 use tenferro_tensor::AxisVec;
@@ -508,6 +508,48 @@ fn traced_norm_over_an_empty_axis_is_a_real_zero() {
     let results = run_many(&[&norm]);
 
     assert_tensor_f64_eq(get_f64_data(&results[0]), &[0.0, 0.0]);
+}
+
+#[test]
+fn traced_norm_extrema_over_an_empty_axis_refuse_like_the_concrete_surface() {
+    // `Inf`/`NegInf` are extrema (`reduce_max`/`reduce_min`), which have no empty-fold
+    // identity. The concrete and eager surfaces refuse a zero-length reduced axis; the
+    // traced surface must reach the same refusal instead of folding the norm to 0 (#2846).
+    let trace = tenferro_runtime::TraceContext::new();
+    let concrete = Tensor::from_typed::<f64>(
+        TypedTensor::from_vec_col_major(vec![0], Vec::<f64>::new()).unwrap(),
+    );
+    let mut engine = tenferro_cpu::CpuEngine::serial();
+    for ord in [NormOrd::Inf, NormOrd::NegInf] {
+        let a = trace
+            .from_vec_col_major(vec![0], Vec::<f64>::new())
+            .unwrap();
+        let norm = a
+            .norm_with(
+                &NormOptions::default()
+                    .ord(ord)
+                    .axes(Some([0].into_iter().collect::<AxisVec>())),
+            )
+            .expect("the traced surface defers the fold to the reduction");
+        let mut compiler = GraphCompiler::new();
+        let program = compiler.compile_many(&[&norm]).unwrap();
+        let error = support::run_all(&program, &[])
+            .expect_err("an extrema fold has no empty-fold identity");
+        let concrete_error = concrete
+            .norm_with(
+                &NormOptions::default()
+                    .ord(ord)
+                    .axes(Some([0].into_iter().collect::<AxisVec>())),
+                &mut engine,
+            )
+            .expect_err("the concrete surface refuses the same input");
+        for message in [error.to_string(), concrete_error.to_string()] {
+            assert!(
+                message.contains("cannot reduce over zero-length axis 0"),
+                "unexpected error: {message}"
+            );
+        }
+    }
 }
 
 #[test]

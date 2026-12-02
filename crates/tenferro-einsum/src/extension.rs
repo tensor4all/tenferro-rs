@@ -1102,8 +1102,8 @@ define_extension_runtime! {
     runtime = EinsumRuntime,
     family_id = EINSUM_EXTENSION_FAMILY_ID,
     op_type = EinsumExtensionOp,
-    execute_in_session = execute_einsum_extension_reads_in_session,
-    session_supported = einsum_session_supported,
+    execute_on_borrowed_engine = execute_einsum_extension_reads_in_session,
+    borrowed_engine_supported = einsum_borrowed_engine_supported,
 }
 
 pub(crate) fn execute_einsum_extension_session_reads(
@@ -1142,7 +1142,9 @@ fn execute_einsum_extension_reads_in_session(
     execute_einsum_extension_session_reads(op, inputs, &mut ctx)
 }
 
-fn einsum_session_supported<B: tenferro_tensor::Engine + 'static>(_op: &EinsumExtensionOp) -> bool {
+fn einsum_borrowed_engine_supported<B: tenferro_tensor::Engine + 'static>(
+    _op: &EinsumExtensionOp,
+) -> bool {
     // The session executor runs the same forward kernel on any backend session
     // below (the einsum execution only needs elementwise/dot session ops), so
     // CPU and CUDA sessions both qualify for `apply_eager`'s native path.

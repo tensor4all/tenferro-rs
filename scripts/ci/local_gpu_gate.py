@@ -338,6 +338,48 @@ def lane_steps(
     ]
 
 
+HOME_PATH = re.compile(r"(?:/home|/Users)/[^/\s`'\"]+")
+
+
+def redact_home(text: str) -> str:
+    """Replace every absolute home-directory path with `~`; the evidence body is public."""
+
+    text = text.replace(str(Path.home()), "~")
+    return HOME_PATH.sub("~", text)
+
+
+def evidence_body(*, sha: str, passed: bool, facts: dict[str, str],
+                  env: dict[str, str],
+                  results: Sequence[tuple[str, Sequence[str], int, Sequence[str]]],
+                  steps: Sequence[tuple[str, Sequence[str], dict[str, str]]]) -> str:
+    """The public PR comment for one run (no private paths; Host line is intended)."""
+
+    verdict = "passed" if passed else "failed"
+    lines = [
+        marker_line(sha) if passed else f"<!-- {MARKER_PREFIX}:{sha}:failed -->",
+        f"Local GPU gate: **{verdict}** on `{sha}`",
+        "",
+        f"- Host: `{socket.gethostname()}`",
+        f"- GPU: {facts['gpus']} (driver CUDA {facts['driver_cuda']}, toolkit {facts['toolkit']})",
+        f"- `CUDARC_CUDA_VERSION={env['CUDARC_CUDA_VERSION']}`, "
+        f"`TENFERRO_CUDA_ARTIFACT_CACHE={env['TENFERRO_CUDA_ARTIFACT_CACHE']}`",
+        "",
+        "| step | result | nextest summary |",
+        "|---|---|---|",
+    ]
+    for name, _, code, summary in results:
+        lines.append(f"| {name} | {'ok' if code == 0 else f'exit {code}'} | "
+                     f"{'<br>'.join(summary)} |")
+    ran = {name for name, *_ in results}
+    for name, *_ in steps:
+        if name not in ran:
+            lines.append(f"| {name} | NOT RUN (an earlier step failed) | |")
+    lines += ["", "Commands:", "", "```text"]
+    lines += [shlex.join(command) for _, command, *_ in results]
+    lines += ["```"]
+    return redact_home("\n".join(lines) + "\n")
+
+
 def run(args: argparse.Namespace) -> int:
     if dirty := git("status", "--porcelain"):
         print(f"The worktree is not clean; commit first:\n{dirty}", file=sys.stderr)
@@ -391,33 +433,12 @@ def run(args: argparse.Namespace) -> int:
               "Leave the worktree untouched while `run` executes.", file=sys.stderr)
         return 2
 
-    verdict = "passed" if passed else "failed"
-    lines = [
-        marker_line(sha) if passed else f"<!-- {MARKER_PREFIX}:{sha}:failed -->",
-        f"Local GPU gate: **{verdict}** on `{sha}`",
-        "",
-        f"- Host: `{socket.gethostname()}`",
-        f"- GPU: {facts['gpus']} (driver CUDA {facts['driver_cuda']}, toolkit {facts['toolkit']})",
-        f"- `CUDARC_CUDA_VERSION={env['CUDARC_CUDA_VERSION']}`, "
-        f"`TENFERRO_CUDA_ARTIFACT_CACHE={env['TENFERRO_CUDA_ARTIFACT_CACHE']}`",
-        "",
-        "| step | result | nextest summary |",
-        "|---|---|---|",
-    ]
-    for name, _, code, summary in results:
-        lines.append(f"| {name} | {'ok' if code == 0 else f'exit {code}'} | "
-                     f"{'<br>'.join(summary)} |")
-    ran = {name for name, *_ in results}
-    for name, *_ in steps:
-        if name not in ran:
-            lines.append(f"| {name} | NOT RUN (an earlier step failed) | |")
-    lines += ["", "Commands:", "", "```text"]
-    lines += [shlex.join(command) for _, command, *_ in results]
-    lines += ["```"]
+    body = evidence_body(sha=sha, passed=passed, facts=facts, env=env,
+                         results=results, steps=steps)
     record = {
         "sha": sha,
         "passed": passed,
-        "body": "\n".join(lines) + "\n",
+        "body": body,
     }
     (out / f"{sha}.json").write_text(json.dumps(record, indent=2))
     print(record["body"])

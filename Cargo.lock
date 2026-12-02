@@ -2187,6 +2187,8 @@ dependencies = [
  "tcontract-exec",
  "tenferro-ad",
  "tenferro-cpu",
+ "tenferro-einsum",
+ "tenferro-fft",
  "tenferro-gpu",
  "tenferro-internal-extension-macros",
  "tenferro-internal-ops",
@@ -2194,6 +2196,7 @@ dependencies = [
  "tenferro-tensor",
  "thiserror 2.0.21",
  "tlinalg",
+ "tlinalg-gpu",
 ]
 
 [[package]]
@@ -2420,6 +2423,17 @@ dependencies = [
  "tcontract-exec",
  "thiserror 2.0.21",
  "threadteam",
+]
+
+[[package]]
+name = "tlinalg-gpu"
+version = "0.1.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "d04aeaa32c62f9ca21b1b4869ff69c05a5f1b2daefad18f40d00985a7f5cbb5f"
+dependencies = [
+ "libloading 0.8.9",
+ "num-complex",
+ "thiserror 2.0.21",
 ]
 
 [[package]]

@@ -1,7 +1,9 @@
 use std::fmt;
 use std::sync::Arc;
 
-use tenferro_tensor::{AllocationGroup, DType, DescriptorSlot, Tensor, TensorRead, TensorValue};
+use tenferro_tensor::{
+    AllocationGroup, DType, DescriptorSlot, GroupError, Tensor, TensorRead, TensorValue,
+};
 
 use crate::error::{Error, ErrorPhase, Result};
 
@@ -15,6 +17,21 @@ pub struct RetainedValue {
     container: Arc<RetentionContainer>,
     dtype: DType,
     shape: Box<[usize]>,
+}
+
+/// Why a retained handle could not hand its tensor back.
+#[doc(hidden)]
+#[derive(Debug)]
+pub enum RetainedIntoError {
+    /// Another handle still retains the same allocation.
+    Shared(RetainedValue),
+    /// The allocation group refused structural extraction.
+    Extract {
+        /// The unchanged handle.
+        value: RetainedValue,
+        /// The group's typed refusal.
+        error: GroupError,
+    },
 }
 
 /// What one retained handle holds.
@@ -134,11 +151,44 @@ impl RetainedValue {
             RetentionContainer::CallerOwned { tensor } => Ok(TensorRead::from_tensor(tensor)),
         }
     }
+
+    /// Consume this handle and extract its tensor without copying.
+    ///
+    /// A handle shared with another clone returns [`RetainedIntoError::Shared`]
+    /// unchanged, and group extraction failures return the unchanged handle with
+    /// the group error. No fallback materialization is attempted.
+    #[doc(hidden)]
+    pub fn try_into_tensor(self) -> std::result::Result<Tensor, RetainedIntoError> {
+        let Self {
+            container,
+            dtype,
+            shape,
+        } = self;
+        match Arc::try_unwrap(container) {
+            Ok(RetentionContainer::Pooled { group, slot }) => match group.into_tensor(slot) {
+                Ok(tensor) => Ok(tensor),
+                Err((group, error)) => Err(RetainedIntoError::Extract {
+                    value: Self {
+                        container: Arc::new(RetentionContainer::Pooled { group, slot }),
+                        dtype,
+                        shape,
+                    },
+                    error,
+                }),
+            },
+            Ok(RetentionContainer::CallerOwned { tensor }) => Ok(*tensor),
+            Err(container) => Err(RetainedIntoError::Shared(Self {
+                container,
+                dtype,
+                shape,
+            })),
+        }
+    }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::RetainedValue;
+    use super::{RetainedIntoError, RetainedValue};
     use tenferro_tensor::{Tensor, TensorRead};
 
     #[test]
@@ -157,5 +207,26 @@ mod tests {
 
         let read: TensorRead<'_> = retained.tensor_read().unwrap();
         assert_eq!(read.shape(), &[2]);
+    }
+
+    #[test]
+    fn a_unique_retained_value_hands_its_tensor_back() {
+        let tensor = Tensor::from_vec_col_major(vec![2], vec![1.0_f64, 2.0]).unwrap();
+        let retained = RetainedValue::from_tensor(tensor);
+
+        let tensor = retained.try_into_tensor().expect("unique handle extracts");
+        assert_eq!(tensor.shape(), &[2]);
+    }
+
+    #[test]
+    fn a_shared_retained_value_is_returned_unchanged() {
+        let tensor = Tensor::from_vec_col_major(vec![2], vec![1.0_f64, 2.0]).unwrap();
+        let retained = RetainedValue::from_tensor(tensor);
+        let other = retained.clone();
+
+        let refused = retained.try_into_tensor().unwrap_err();
+        assert!(matches!(refused, RetainedIntoError::Shared(_)));
+        drop(refused);
+        assert!(other.try_into_tensor().is_ok());
     }
 }

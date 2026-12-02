@@ -19,6 +19,12 @@ except ModuleNotFoundError:  # pragma: no cover
     tomllib = None
 
 
+# Refs cargo does not fetch for a `rev`: a sha only reachable from these is orphaned.
+NON_CARGO_REF_PREFIXES = ("refs/pull/", "refs/merge-requests/", "refs/changes/")
+GIT_REV_PIN = re.compile(r'git\s*=\s*"([^"]+)"\s*,\s*rev\s*=\s*"([^"]+)"')
+SKIP_DIRS = {"target", ".git", "node_modules"}
+
+
 @dataclass(frozen=True)
 class GuideCase:
     name: str
@@ -281,6 +287,81 @@ def validate_no_guide_commit_checkout_hashes(root: pathlib.Path) -> None:
         raise RuntimeError(f"guide commit checkout hash pin found: {details}")
 
 
+def _git(*args: str, cwd: str | None = None) -> subprocess.CompletedProcess:
+    env = {**os.environ, "GIT_TERMINAL_PROMPT": "0"}
+    return subprocess.run(
+        ["git", *args], cwd=cwd, env=env, capture_output=True, text=True, check=False
+    )
+
+
+def parse_ls_remote(output: str) -> dict[str, str]:
+    """Map ref name to sha, using the peeled commit for annotated tags."""
+
+    refs: dict[str, str] = {}
+    for line in output.splitlines():
+        sha, _, ref = line.partition("\t")
+        if not ref or ref.startswith(NON_CARGO_REF_PREFIXES):
+            continue
+        if ref.endswith("^{}"):
+            refs[ref[:-3]] = sha
+        else:
+            refs.setdefault(ref, sha)
+    return refs
+
+
+def check_rev_reachable(url: str, rev: str) -> None:
+    """Fail unless `rev` is reachable from a branch or tag of `url`.
+
+    Cost: one `git ls-remote` (refs only, no objects). A rev equal to a branch or
+    tag tip is accepted from that alone. Otherwise a blob-less fetch of
+    heads/tags (commit graph only) decides with `merge-base --is-ancestor`.
+    """
+
+    msg = f"rev {rev} is not reachable from any ref in {url}"
+    if not re.fullmatch(r"[0-9a-f]{40}", rev):
+        raise RuntimeError(f"{msg} (pin the full 40-hex sha, not an abbreviation)")
+    listed = _git("ls-remote", url)
+    if listed.returncode != 0:
+        raise RuntimeError(f"git ls-remote {url} failed: {listed.stderr.strip()}")
+    refs = parse_ls_remote(listed.stdout)
+    if rev in refs.values():
+        return
+    with tempfile.TemporaryDirectory(prefix="tenferro-reach-") as tmp:
+        _git("init", "--bare", "-q", tmp)
+        fetched = _git(
+            "fetch", "-q", "--no-tags", "--filter=blob:none", url,
+            "+refs/heads/*:refs/remotes/o/heads/*", "+refs/tags/*:refs/remotes/o/tags/*",
+            cwd=tmp,
+        )
+        if fetched.returncode != 0:
+            raise RuntimeError(f"git fetch {url} failed: {fetched.stderr.strip()}")
+        if _git("cat-file", "-e", f"{rev}^{{commit}}", cwd=tmp).returncode != 0:
+            raise RuntimeError(msg)
+        contains = _git(
+            "for-each-ref", "--contains", rev, "--count=1", "--format=%(refname)",
+            "refs/remotes/o", cwd=tmp,
+        )
+        if contains.returncode != 0 or not contains.stdout.strip():
+            raise RuntimeError(msg)
+
+
+def manifest_git_rev_pins(root: pathlib.Path) -> list[tuple[str, str]]:
+    """Return the unique (url, rev) pairs pinned by `git = ..., rev = ...` in any Cargo.toml."""
+
+    pins: set[tuple[str, str]] = set()
+    for manifest in sorted(root.rglob("Cargo.toml")):
+        if SKIP_DIRS & set(manifest.relative_to(root).parts):
+            continue
+        for url, rev in GIT_REV_PIN.findall(manifest.read_text(encoding="utf-8")):
+            pins.add((url, rev))
+    return sorted(pins)
+
+
+def validate_git_rev_pins(root: pathlib.Path) -> None:
+    for url, rev in manifest_git_rev_pins(root):
+        check_rev_reachable(url, rev)
+
+
 def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--root-dir", default=".", help="Repository root")
@@ -371,11 +452,6 @@ def run_case(root: pathlib.Path, target_dir: pathlib.Path, case: GuideCase) -> N
                 [workspace]
 
                 {absolutize_repo_paths(block, root)}
-
-                [patch.crates-io]
-                cpueinsum = {{ git = "https://github.com/tensor4all/cpueinsum-rs.git", rev = "9f11997" }}
-                tcontract = {{ git = "https://github.com/tensor4all/tcontract-rs.git", rev = "ca44b476aaa7f017f59afb2807fa1fe0d4939a27" }}
-                tcontract-exec = {{ git = "https://github.com/tensor4all/tcontract-rs.git", rev = "ca44b476aaa7f017f59afb2807fa1fe0d4939a27" }}
                 """
             ).lstrip(),
             encoding="utf-8",
@@ -401,6 +477,7 @@ def main() -> int:
 
     try:
         validate_no_guide_commit_checkout_hashes(root)
+        validate_git_rev_pins(root)
         for case in CASES:
             run_case(root, target_dir, case)
     except RuntimeError as err:

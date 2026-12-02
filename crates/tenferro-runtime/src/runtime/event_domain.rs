@@ -414,8 +414,13 @@ impl EventToken for ReadyEventToken {
 ///
 /// let _driver = ImmediateEventDomainDriver::new();
 /// ```
-#[derive(Clone, Copy, Debug, Default)]
-pub struct ImmediateEventDomainDriver;
+///
+/// The driver keeps the ready token of the one domain it has served, so the
+/// coalesced runs it opens share it instead of each allocating its own.
+#[derive(Clone, Debug, Default)]
+pub struct ImmediateEventDomainDriver {
+    ready: std::sync::OnceLock<(EventDomainId, Arc<dyn EventToken>)>,
+}
 
 impl ImmediateEventDomainDriver {
     /// Construct a blocking immediate driver.
@@ -429,7 +434,9 @@ impl ImmediateEventDomainDriver {
     /// ```
     #[must_use]
     pub const fn new() -> Self {
-        Self
+        Self {
+            ready: std::sync::OnceLock::new(),
+        }
     }
 }
 
@@ -439,10 +446,18 @@ impl EventDomainDriver for ImmediateEventDomainDriver {
     }
 
     fn begin_run(&self, domain: EventDomainId) -> crate::Result<Box<dyn EventDomainRun>> {
+        let (ready_domain, ready) = self.ready.get_or_init(|| {
+            (
+                domain,
+                Arc::new(ReadyEventToken { origin: domain }) as Arc<dyn EventToken>,
+            )
+        });
+        // A different domain on the same driver is served lazily by the run.
+        let shared_token = (*ready_domain == domain).then(|| Arc::clone(ready));
         Ok(Box::new(ImmediateEventDomainRun {
             domain,
             coalesced: false,
-            shared_token: None,
+            shared_token,
         }))
     }
 }
@@ -455,7 +470,8 @@ struct ImmediateEventDomainRun {
     /// submission order alone already orders the run's nodes and the per-node
     /// completion tokens carry no information.
     coalesced: bool,
-    /// The token every coalesced completion reports, created on first use.
+    /// The token every coalesced completion reports: the driver's, or one
+    /// created on first use when the driver serves another domain.
     ///
     /// A coalesced run's token only carries the domain, so one shared token
     /// answers every node instead of one allocation per node.
