@@ -42,3 +42,31 @@ Work in progress: the profile and the fix land in later commits on this branch.
   should need: the prototype's 0.088 s per sample at 16 threads cannot
   be 40 GFLOP of work. The cost is in what the plan asks for, not only
   in how the executor runs it; the profile below separates the two.
+
+## Same sample count, same machine: no 48x gap
+
+The plan's own report (`SampledEinsumPlan::report`) splits the work:
+
+| samples | total multiply-adds | of which sample-independent `Dense` steps | planned peak |
+|---:|---:|---:|---:|
+| 10 | 3.99e11 | ~3.4e11 (step 123 alone 1.37e11, eight 2^30-element results) | 2^31 elements |
+| 1000 | 4.72e11 | the same ~3.4e11 | 3 * 2^30 elements |
+
+About 85 % of the 10-sample plan is dense contraction over labels no sample
+touches; it costs the same at 10 and at 1000 samples. Dividing a 10-sample
+run by 10 and a 1000-sample run by 1000 compares that fixed cost amortised
+over 10 against the same cost amortised over 1000. The prototype's 88 s
+(worklog `2026-11-28-cpu-plan-cache-bound-2742`) is for **1000** bitstrings.
+
+Measured here, both at 1000 bitstrings, 16 threads, complex64, one run each,
+same machine and state as above:
+
+| executor | command | execute s | per sample | fidelity |
+|---|---|---:|---:|---:|
+| port (v0, this branch base) | `bench2850 ... '{"bitstrings":1000,...}'` | 84.5 | 84 ms | 0.99999999978 |
+| prototype `Fanerst/sampled-einsum@c482b79` (its pinned tenferro) | `circuit_amplitudes data/n30m14 16 c64 1` | 93.5 | 94 ms | 0.99999999978 |
+
+At equal samples the port is not 48x slower; it is ~10 % faster than the
+prototype on this machine. The issue's 48x is 4.2 s/sample at 10 samples vs
+0.088 s/sample at 1000 samples. The remaining question for this issue is
+whether v0 itself has a removable cost; the profile below answers that.
