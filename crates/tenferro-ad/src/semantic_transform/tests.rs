@@ -287,8 +287,17 @@ fn clamp_jvp_emits_only_present_tangent_masks() {
                 AdValue::Absent
             }
         });
-        let result =
-            linearize_core(&CoreSemanticOp::Clamp, &primals, &tangents, &mut builder).unwrap();
+        // Clamp's JVP emits from the primal inputs and the tangents only, so the
+        // primal output is not read; any value of the same type satisfies the
+        // signature (the arity that #2822 changed when it added the parameter).
+        let result = linearize_core(
+            &CoreSemanticOp::Clamp,
+            &primals,
+            &primals[0..1],
+            &tangents,
+            &mut builder,
+        )
+        .unwrap();
         assert_eq!(result.len(), 1);
         assert_eq!(result[0].value().is_some(), present.iter().any(|&v| v));
         let outputs: Vec<_> = result.iter().filter_map(|value| value.value()).collect();
