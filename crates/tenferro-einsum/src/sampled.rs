@@ -70,6 +70,7 @@ mod exec;
 #[allow(dead_code)] // wired into the pair step in the next commit
 mod jobs;
 mod plan;
+mod retention;
 
 #[cfg(feature = "autodiff")]
 pub(crate) use exec::execute_eager;
@@ -413,6 +414,9 @@ pub struct SampledEinsumPlan {
     /// One prepared plan per contraction of the program.
     plans: Vec<ConcreteEinsumPlan>,
     report: SampledEinsumReport,
+    /// Buffer-pool retention limit one concrete execution asks the engine for
+    /// (`retention::retention_bytes`).
+    retention_bytes: usize,
 }
 
 impl SampledEinsumPlan {
@@ -525,12 +529,14 @@ impl SampledEinsumPlan {
             peak_elements,
             eager_peak_elements,
         };
+        let retention_bytes = retention::retention_bytes(&program, peak_elements, dtype);
         Ok(Self {
             inputs,
             conj: options.einsum.conj.clone(),
             program,
             plans,
             report,
+            retention_bytes,
         })
     }
 
@@ -639,6 +645,11 @@ impl SampledEinsumPlan {
     ) -> Res<(tenferro_tensor::Tensor, SampledExecStats)> {
         let reads = inputs.reads();
         self.check_inputs(&reads)?;
+        // Freed dense temporaries above the engine's default retention are
+        // reused by the next step of their size instead of being unmapped;
+        // the caller's limit comes back on every exit (#2850).
+        let mut scope = retention::RetentionScope::enter(exec, self.retention_bytes);
+        let exec: &mut dyn Engine = &mut *scope;
         let conj = crate::api::concrete::conjugate(&reads, &self.conj, exec)?;
         let reads = crate::api::concrete::substituted(&reads, &conj);
         let (out, stats) =
