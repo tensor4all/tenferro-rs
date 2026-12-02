@@ -84,6 +84,106 @@ pub(crate) struct PairStep {
     /// Axis of `out` that carries the pairs.
     pub(crate) out_axis: usize,
     pub(crate) out_shape: Vec<usize>,
+    /// Set when both operand slots already hold a row as one compact
+    /// column-major GEMM block (see [`PairGemm`]); the host executor then reads
+    /// the slots at row offsets and gathers nothing.
+    pub(crate) gemm: Option<PairGemm>,
+}
+
+/// Geometry of a pair step whose operand rows are GEMM blocks in place.
+///
+/// With the pair axis last in both operands, row `r` of a slot is the
+/// contiguous block `[r * block, (r + 1) * block)`. Left labels ordered
+/// `[M.., K.., B.., p]`, right `[K.., N.., B.., p]` and the result
+/// `[M.., N.., B.., p]` (`M` only left, `N` only right, `K` summed, `B` shared
+/// and kept) make each pair `batch` GEMMs of `(m, k, n)` at plain offsets of the
+/// slot storage. No operand is permuted: a step whose labels do not fit keeps
+/// the gathered chunks.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct PairGemm {
+    pub(crate) m: usize,
+    pub(crate) k: usize,
+    pub(crate) n: usize,
+    pub(crate) batch: usize,
+}
+
+impl PairGemm {
+    pub(crate) fn left_block(&self) -> usize {
+        self.m * self.k * self.batch
+    }
+    pub(crate) fn right_block(&self) -> usize {
+        self.k * self.n * self.batch
+    }
+    pub(crate) fn out_block(&self) -> usize {
+        self.m * self.n * self.batch
+    }
+}
+
+/// [`PairGemm`] of `lhs, rhs -> out` over pair label `p`, if the labels are
+/// already in GEMM order.
+fn pair_gemm(
+    lhs: &[u32],
+    rhs: &[u32],
+    out: &[u32],
+    p: u32,
+    dims: &HashMap<u32, usize>,
+) -> Option<PairGemm> {
+    let ((lp, l), (rp, r), (op, _)) = (lhs.split_last()?, rhs.split_last()?, out.split_last()?);
+    if [*lp, *rp, *op] != [p; 3] {
+        return None;
+    }
+    let (in_l, in_r, in_o): (HashSet<u32>, HashSet<u32>, HashSet<u32>) = (
+        lhs.iter().copied().collect(),
+        rhs.iter().copied().collect(),
+        out.iter().copied().collect(),
+    );
+    if in_l.len() != lhs.len() || in_r.len() != rhs.len() {
+        return None;
+    }
+    // Split `labels` into three groups whose classes must not decrease.
+    let split = |labels: &[u32], class: &dyn Fn(u32) -> Option<usize>| {
+        let mut groups: [Vec<u32>; 3] = Default::default();
+        let mut last = 0;
+        for &x in labels {
+            let c = class(x)?;
+            if c < last {
+                return None;
+            }
+            last = c;
+            groups[c].push(x);
+        }
+        Some(groups)
+    };
+    // Left: M < K < B. Right: K < N < B.
+    let [m_l, k_l, b_l] = split(l, &|x| match (in_r.contains(&x), in_o.contains(&x)) {
+        (false, true) => Some(0),
+        (true, false) => Some(1),
+        (true, true) => Some(2),
+        (false, false) => None,
+    })?;
+    let [k_r, n_r, b_r] = split(r, &|x| match (in_l.contains(&x), in_o.contains(&x)) {
+        (true, false) => Some(0),
+        (false, true) => Some(1),
+        (true, true) => Some(2),
+        (false, false) => None,
+    })?;
+    let expected: Vec<u32> = [&m_l, &n_r, &b_l]
+        .into_iter()
+        .flatten()
+        .copied()
+        .chain([p])
+        .collect();
+    if k_l != k_r || b_l != b_r || expected != out {
+        return None;
+    }
+    let size = |labels: &[u32]| labels.iter().map(|x| dims[x]).product::<usize>();
+    let gemm = PairGemm {
+        m: size(&m_l),
+        k: size(&k_l),
+        n: size(&n_r),
+        batch: size(&b_l),
+    };
+    (gemm.left_block() > 0 && gemm.right_block() > 0 && gemm.out_block() > 0).then_some(gemm)
 }
 
 impl PairStep {
@@ -694,6 +794,7 @@ pub(crate) fn plan(
                         }
                     };
                     let out_shape = b.shape(&out);
+                    let gemm = pair_gemm(&lhs, &rhs, &out, p, &b.dims);
                     let slot = b.new_slot(out_shape.clone());
                     let step = PairStep {
                         left: l.slot,
@@ -708,6 +809,7 @@ pub(crate) fn plan(
                         out: slot,
                         out_axis,
                         out_shape,
+                        gemm,
                     };
                     let chunks = step.chunks();
                     b.instrs.push(Instr::Pairs(Box::new(step)));
@@ -835,7 +937,14 @@ pub(crate) fn peaks(program: &Program) -> (usize, usize) {
                 // Concrete: the result, then each chunk's gathered rows on top.
                 bump(&mut concrete, e[step.out]);
                 let widest = step.range(0).len();
-                let held = (left_per_row + right_per_row) * widest;
+                // A step with `gemm` reads its slots in place on the host and
+                // holds nothing per chunk (a device engine stages the chunks
+                // instead, which this count does not include).
+                let held = if step.gemm.is_some() {
+                    0
+                } else {
+                    (left_per_row + right_per_row) * widest
+                };
                 concrete.1 = concrete.1.max(concrete.0 + held);
                 // Eager: per chunk the gathered rows and the piece, then the pieces stay.
                 let chunks = step.chunks();

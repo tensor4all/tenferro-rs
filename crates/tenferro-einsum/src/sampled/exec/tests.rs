@@ -90,3 +90,62 @@ fn staged_windows_equal_view_windows() {
     }
     assert_eq!(chunk_counts, vec![5, 3, 1], "one-row, shorter tail, single");
 }
+
+/// The in-place route (jobs with `lhs_offset` / `rhs_offset` into the slot
+/// storage, #2858) equals the gathered route on one fixed small input, and it
+/// gathers no rows. `a[m, k, x, i]` and `b[k, n, x, j]` give a pairs step in
+/// GEMM order (`[M, K, B, p]`, `[K, N, B, p]` -> `[M, N, B, p]`) with a repeated
+/// left row and a shorter last chunk on the gathered side.
+#[test]
+fn in_place_pairs_equal_gathered_pairs() {
+    let a = Tensor::from_vec_col_major(
+        vec![2, 3, 2, 4],
+        (0..48)
+            .map(|v| f64::from(v) * 0.25 - 2.0)
+            .collect::<Vec<_>>(),
+    )
+    .unwrap();
+    let b = Tensor::from_vec_col_major(
+        vec![3, 2, 2, 3],
+        (0..36)
+            .map(|v| 1.5 - f64::from(v) * 0.125)
+            .collect::<Vec<_>>(),
+    )
+    .unwrap();
+    let spec = "mkxi,knxj->mnxij";
+    let (i, j) = (u32::from(b'i'), u32::from(b'j'));
+    let samples = Samples::new([i, j], 5, vec![0, 3, 1, 2, 2, 0, 1, 1, 0, 1]);
+    let options = SampleOptions::default()
+        .max_chunk_elements(40)
+        .outer_select_ratio(0.0);
+    let plan = SampledEinsumPlan::prepare(&[&a, &b], spec, &samples, &options).unwrap();
+    let step = plan
+        .program
+        .instrs
+        .iter()
+        .find_map(|instr| match instr {
+            Instr::Pairs(step) => Some(step),
+            _ => None,
+        })
+        .expect("a pairs step");
+    assert!(step.gemm.is_some(), "the step must take the in-place route");
+    assert!(step.chunks() > 1, "the gathered side must chunk");
+
+    let mut engine = CpuEngine::serial();
+    FORCE_STAGED.with(|f| f.set(true));
+    let gathered = plan.execute_with_stats(&[&a, &b], &mut engine);
+    FORCE_STAGED.with(|f| f.set(false));
+    let gathered = gathered.unwrap();
+    let direct = plan.execute_with_stats(&[&a, &b], &mut engine).unwrap();
+    assert_eq!(direct.0.shape(), gathered.0.shape());
+    assert_eq!(
+        direct.0.as_slice::<f64>().unwrap(),
+        gathered.0.as_slice::<f64>().unwrap()
+    );
+    // Leaf restrictions gather the same rows on both routes; the pairs step
+    // gathers two rows per pair on the gathered route and none in place.
+    assert_eq!(
+        gathered.1.gathered_rows - direct.1.gathered_rows,
+        2 * step.rows()
+    );
+}

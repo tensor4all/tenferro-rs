@@ -303,6 +303,23 @@ pub(crate) fn execute_concrete(
             }
             Instr::Pairs(step) => {
                 let dtype = slot(operands, &temps, step.left)?.dtype();
+                if let Some(gemm) = step.gemm {
+                    let (left, right) = (
+                        slot(operands, &temps, step.left)?,
+                        slot(operands, &temps, step.right)?,
+                    );
+                    if !stage_windows(&left) {
+                        if let Some(result) =
+                            super::direct::pairs_in_place(step, gemm, &left, &right, exec)?
+                        {
+                            live += numel(result.shape());
+                            stats.peak_elements = stats.peak_elements.max(live);
+                            stats.chunks += step.chunks();
+                            temps[step.out] = Some(result);
+                            continue;
+                        }
+                    }
+                }
                 // A device engine takes a destination view of at most 8 modes
                 // (CUDA dot copy ABI), and a step result has one axis per
                 // label (rank 22 on the 30-qubit circuit). Its windows are

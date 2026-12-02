@@ -66,6 +66,7 @@ use crate::api::{ConjMask, EinsumInputs, EinsumOptions, EinsumSpec};
 use crate::concrete::ConcreteEinsumInputSpec;
 use crate::{ConcreteEinsumPlan, EinsumOptimize, Error, Subscripts};
 
+mod direct;
 mod exec;
 #[allow(dead_code)] // wired into the pair step in the next commit
 mod jobs;
