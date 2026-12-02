@@ -256,6 +256,65 @@ fn single_active_input_emits_only_its_own_cotangent_ops() {
 const FALLBACK_FAMILY: &str = "tenferro-ad.semantic-transform-fallback-test.v1";
 
 #[test]
+fn clamp_jvp_emits_only_present_tangent_masks() {
+    let mask_ops = [
+        "Compare",
+        "Compare",
+        "Constant",
+        "BroadcastInDim",
+        "Select",
+        "Select",
+    ];
+    let upper_ops = ["Maximum", "Compare", "Constant", "BroadcastInDim", "Select"];
+    for present in [
+        [false, false, false],
+        [true, false, false],
+        [false, true, false],
+        [false, false, true],
+        [true, true, true],
+    ] {
+        let mut builder = SemanticProgramBuilder::new();
+        let mut input = || {
+            builder
+                .input(ProgramInputSpec::new(DType::F64, [DimExpr::Const(3)]))
+                .unwrap()
+        };
+        let primals = [input(), input(), input()];
+        let tangents = present.map(|active| {
+            if active {
+                AdValue::Value(input())
+            } else {
+                AdValue::Absent
+            }
+        });
+        let result =
+            linearize_core(&CoreSemanticOp::Clamp, &primals, &tangents, &mut builder).unwrap();
+        assert_eq!(result.len(), 1);
+        assert_eq!(result[0].value().is_some(), present.iter().any(|&v| v));
+        let outputs: Vec<_> = result.iter().filter_map(|value| value.value()).collect();
+        // Builder::finish does not prune: unused masks from absent tangents
+        // would still appear in this sequence.
+        let program = builder.finish(&outputs).unwrap();
+        let emitted: Vec<_> = program
+            .program
+            .operations()
+            .map(|operation| op_name(operation.op()))
+            .collect();
+        let mut expected = Vec::new();
+        for (index, &active) in present.iter().enumerate() {
+            if active {
+                expected.extend_from_slice(if index == 2 { &upper_ops } else { &mask_ops });
+            }
+        }
+        expected.extend(std::iter::repeat_n(
+            "Add",
+            present.iter().filter(|&&v| v).count().saturating_sub(1),
+        ));
+        assert_eq!(emitted, expected, "tangent presence {present:?}");
+    }
+}
+
+#[test]
 fn no_active_inputs_emit_no_cotangent_ops() {
     for op in [
         CoreSemanticOp::Sub,

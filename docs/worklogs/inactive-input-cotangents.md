@@ -25,6 +25,11 @@
 - A per-engine dispatch counter observes one backward multiply for either
   single-active mask and two for the both-active control, with correct gradients.
   An explicit vector cotangent keeps this check focused on multiplication.
+  This is an end-to-end execution check after pruning; the unpruned structural
+  tests, rather than the dispatch count, detect loss of rule-level gating.
+- Clamp JVP emission is checked with each tangent alone, all tangents absent,
+  and all tangents present. Absent tangents emit no masks, while the all-present
+  control retains all three contributions and their two additions.
 - The AD unit and integration suites pass, including numerical gradients,
   higher derivatives, broadcast behavior, masked non-finite cotangents, and the
   compile-time eager API contracts. These are operation-count guarantees, not

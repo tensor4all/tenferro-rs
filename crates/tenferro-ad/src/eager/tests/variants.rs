@@ -163,6 +163,9 @@ fn dtype_rank_and_activity_are_part_of_the_variant() {
 /// the multiply of `x`'s cotangent (`ct * w`) and none for `w`'s (`ct * x`)
 /// (#2783). With both inputs active the same engine sees both multiplies, so the
 /// counter does observe the second side when it runs.
+/// This checks end-to-end dispatch after pruning. The unpruned structural test
+/// in `semantic_transform::tests` detects a regression in rule-level gating;
+/// pruning could keep this dispatch check green even if that gating regressed.
 #[test]
 fn backward_dispatches_no_multiply_for_an_inactive_mul_input() {
     use crate::eager_backend::RecordingEngine;
