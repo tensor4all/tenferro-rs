@@ -280,6 +280,7 @@ fn clamp_jvp_emits_only_present_tangent_masks() {
                 .unwrap()
         };
         let primals = [input(), input(), input()];
+        let primal_outputs = [input()];
         let tangents = present.map(|active| {
             if active {
                 AdValue::Value(input())
@@ -287,8 +288,14 @@ fn clamp_jvp_emits_only_present_tangent_masks() {
                 AdValue::Absent
             }
         });
-        let result =
-            linearize_core(&CoreSemanticOp::Clamp, &primals, &tangents, &mut builder).unwrap();
+        let result = linearize_core(
+            &CoreSemanticOp::Clamp,
+            &primals,
+            &primal_outputs,
+            &tangents,
+            &mut builder,
+        )
+        .unwrap();
         assert_eq!(result.len(), 1);
         assert_eq!(result[0].value().is_some(), present.iter().any(|&v| v));
         let outputs: Vec<_> = result.iter().filter_map(|value| value.value()).collect();
