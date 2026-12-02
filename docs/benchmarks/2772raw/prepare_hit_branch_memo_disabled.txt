@@ -1,0 +1,11 @@
+# this branch (code head d9d297035) with the memo switched off in the binary
+# only (get() returns None, insert() returns early; not committed), so the hit
+# column is a cache-answered prepare that still pays resolution and the single
+# identity digest: it isolates the digest-pass removal from the memo.
+# 5 runs, interleaved with the other two files.
+prepare_hit_ns,prepare_miss_ns,entries,hits,misses
+19222,31943,2,2500,2
+19247,31989,2,2500,2
+19234,32063,2,2500,2
+19259,32047,2,2500,2
+19337,32017,2,2500,2

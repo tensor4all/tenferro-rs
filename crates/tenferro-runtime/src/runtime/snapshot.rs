@@ -751,7 +751,7 @@ impl Runtime {
     /// Returns [`RuntimeStateError`] when the runtime-owned prepared cache state
     /// cannot be accessed.
     pub fn clear_prepared_cache(&self) -> Result<(), RuntimeStateError> {
-        self.0.caches.prepared().clear()
+        self.0.caches.clear_prepared()
     }
 
     /// Return aggregate cache statistics for the runtime and registered cache

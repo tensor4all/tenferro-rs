@@ -88,6 +88,10 @@ path = "tests/typed_elementwise_allocations.rs"
 name = "run_entry"
 harness = false
 
+[[bench]]
+name = "prepare_hit"
+harness = false
+
 [[test]]
 name = "run_cached"
 path = "tests/run_cached.rs"

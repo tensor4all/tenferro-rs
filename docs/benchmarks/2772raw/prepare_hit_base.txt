@@ -1,0 +1,10 @@
+# origin/main d36a669a2 plus the prepare_hit harness only (the bench file and
+# its Cargo.toml entry; no runtime change). taskset -c 4, release bench profile.
+# 5 runs, interleaved run-by-run with prepare_hit_branch_final.txt and
+# prepare_hit_branch_memo_disabled.txt on the same host state.
+prepare_hit_ns,prepare_miss_ns,entries,hits,misses
+24229,37075,2,2500,2
+24336,37262,2,2500,2
+24223,37182,2,2500,2
+24300,37149,2,2500,2
+24370,37144,2,2500,2

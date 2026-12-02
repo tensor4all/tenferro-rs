@@ -11,6 +11,7 @@ mod extension_provider;
 mod identity;
 mod policy;
 mod preparation;
+mod prepare_memo;
 mod region;
 mod schedule;
 mod signature;

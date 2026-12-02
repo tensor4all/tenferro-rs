@@ -1,0 +1,8 @@
+# this branch, code head d9d297035. taskset -c 4, release bench profile.
+# 5 runs, interleaved with the base and memo-disabled files.
+prepare_hit_ns,prepare_miss_ns,entries,hits,misses
+1588,32897,2,1250,2
+1713,32905,2,1250,2
+1672,32828,2,1250,2
+1666,32750,2,1250,2
+1590,32707,2,1250,2
