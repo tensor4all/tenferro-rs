@@ -1,18 +1,27 @@
 //! The prepared-plan cache compares the contribution's identity, not the program object.
 //!
-//! A repeated prepare of one program is answered before the resolution (tenferro-rs#2772), so
-//! the extension's identity is compared only when the cache itself has to match a candidate.
 //! Two programs compiled separately from the same traced graph are distinct
-//! `Arc<SemanticProgram>` objects, so the second prepare still resolves and the cache compares
-//! `ExtensionOp::payload_eq`, `ExtensionPlanningConfig::payload_eq` and its own exact key
-//! equality against the entry the first prepare retained. This test pins that the comparison
+//! `Arc<SemanticProgram>` objects, so a repeat prepare cannot be answered by the program the
+//! first prepare named and the extension's identity has to be compared instead: the memo
+//! confirms the candidate with `SemanticIdentity::exact_eq`, which compares
+//! `ExtensionOp::payload_eq` for the contributing operations. This test pins that the comparison
 //! runs, that the second program is served by that one entry, and that both plans run.
+//!
+//! The same comparison is what the prepared-plan cache relies on when it matches a retained entry
+//! instead of starting a producer, so the payload identity of the remaining operations, whose
+//! repeat prepares the memo answers from the same program object, is pinned directly below.
 
+use std::collections::hash_map::DefaultHasher;
+use std::hash::Hasher;
 use std::sync::Arc;
 
 use support::{prepare_for_engine, run_prepared};
+use tenferro_ad::extension::ExtensionOp;
 use tenferro_cpu::CpuEngine;
-use tenferro_df64_proof::extension::{module, Df64QrVjp, DF64_SCALAR_IDENTITY};
+use tenferro_df64_proof::extension::{
+    module, Df64Einsum, Df64EinsumJvp, Df64EinsumVjp, Df64Expand, Df64FromF64, Df64Qr, Df64QrJvp,
+    Df64QrVjp, Df64ToF64, Df64Total, DF64_OPS_FAMILY, DF64_SCALAR_IDENTITY,
+};
 use tenferro_df64_proof::Df64;
 use tenferro_runtime::extension::apply;
 use tenferro_runtime::{GraphCompiler, Runtime, TraceContext, TracedTensor};
@@ -55,6 +64,98 @@ fn payload(tensor: &Tensor) -> Vec<Df64> {
             .to_vec(),
         None => panic!("expected an externally defined payload"),
     }
+}
+
+fn payload_fingerprint(operation: &dyn ExtensionOp) -> u64 {
+    let mut hasher = DefaultHasher::new();
+    operation.payload_hash(&mut hasher);
+    hasher.finish()
+}
+
+/// Equal payloads stay interchangeable and unequal ones never are, for every operation the
+/// prepared-plan cache can match.
+///
+/// A cache hit replaces one prepared program with another, so the payload comparison is the only
+/// thing that keeps two different contributions apart. The parameterless operations carry no
+/// payload and are equal exactly when the operation type is; the parameterised ones compare their
+/// parameters, and every operation reports the one shared family.
+#[test]
+fn operation_payload_identity_is_exact() {
+    // The parameterless operations are equal to themselves and to no other operation.
+    assert!(Df64Total.payload_eq(&Df64Total));
+    assert!(!Df64Total.payload_eq(&Df64FromF64));
+    assert!(Df64FromF64.payload_eq(&Df64FromF64));
+    assert!(!Df64FromF64.payload_eq(&Df64ToF64));
+    assert!(Df64ToF64.payload_eq(&Df64ToF64));
+    assert!(!Df64ToF64.payload_eq(&Df64FromF64));
+    assert!(Df64Qr.payload_eq(&Df64Qr));
+    assert!(!Df64Qr.payload_eq(&Df64QrJvp));
+    assert!(Df64QrJvp.payload_eq(&Df64QrJvp));
+    assert!(!Df64QrJvp.payload_eq(&Df64Qr));
+    for operation in [
+        &Df64Total as &dyn ExtensionOp,
+        &Df64FromF64,
+        &Df64ToF64,
+        &Df64Qr,
+        &Df64QrJvp,
+    ] {
+        assert_eq!(operation.family_id(), DF64_OPS_FAMILY);
+    }
+
+    // An expansion carries its output shape: the same shape is one contribution, a transposed
+    // one is another, and neither is the parameterless total it shares a family with.
+    let expand = Df64Expand::new(vec![2, 3]);
+    assert!(expand.payload_eq(&Df64Expand::new(vec![2, 3])));
+    assert!(!expand.payload_eq(&Df64Expand::new(vec![3, 2])));
+    assert!(!expand.payload_eq(&Df64Total));
+    assert_eq!(
+        payload_fingerprint(&expand),
+        payload_fingerprint(&Df64Expand::new(vec![2, 3]))
+    );
+
+    // An einsum carries its labels, the adjoint its operand labels, and the tangent its operand
+    // labels and its tangent mask: two contributions differ when any of those differ.
+    let einsum = Df64Einsum::new(&[0, 1], &[1, 2], &[0, 2]).expect("a contraction");
+    assert!(einsum.payload_eq(&Df64Einsum::new(&[0, 1], &[1, 2], &[0, 2]).expect("a contraction")));
+    assert!(!einsum.payload_eq(&Df64Einsum::new(&[0, 1], &[1, 2], &[2, 0]).expect("a contraction")));
+    assert!(
+        !einsum.payload_eq(&Df64EinsumVjp::of(&[&[0, 1], &[1, 2]], &[0, 2]).expect("an adjoint"))
+    );
+    assert_eq!(
+        payload_fingerprint(&einsum),
+        payload_fingerprint(&Df64Einsum::new(&[0, 1], &[1, 2], &[0, 2]).expect("a contraction"))
+    );
+
+    let adjoint = Df64EinsumVjp::of(&[&[0, 1], &[1, 2]], &[0, 2]).expect("an adjoint");
+    assert!(
+        adjoint.payload_eq(&Df64EinsumVjp::of(&[&[0, 1], &[1, 2]], &[0, 2]).expect("an adjoint"))
+    );
+    assert!(
+        !adjoint.payload_eq(&Df64EinsumVjp::of(&[&[0, 1], &[1, 2]], &[1, 0]).expect("an adjoint"))
+    );
+    assert_eq!(
+        payload_fingerprint(&adjoint),
+        payload_fingerprint(&Df64EinsumVjp::of(&[&[0, 1], &[1, 2]], &[0, 2]).expect("an adjoint"))
+    );
+
+    let tangent =
+        Df64EinsumJvp::of(&[&[0, 1], &[1, 2]], &[0, 2], &[true, false]).expect("a tangent");
+    assert!(tangent.payload_eq(
+        &Df64EinsumJvp::of(&[&[0, 1], &[1, 2]], &[0, 2], &[true, false]).expect("a tangent")
+    ));
+    assert!(!tangent.payload_eq(
+        &Df64EinsumJvp::of(&[&[0, 1], &[1, 2]], &[0, 2], &[false, true]).expect("a tangent")
+    ));
+    assert_eq!(
+        payload_fingerprint(&tangent),
+        payload_fingerprint(
+            &Df64EinsumJvp::of(&[&[0, 1], &[1, 2]], &[0, 2], &[true, false]).expect("a tangent")
+        )
+    );
+
+    // The factorization adjoint compares which of its two outputs the caller wants.
+    assert!(Df64QrVjp::of(false, true).payload_eq(&Df64QrVjp::of(false, true)));
+    assert!(!Df64QrVjp::of(false, true).payload_eq(&Df64QrVjp::of(true, true)));
 }
 
 #[test]
