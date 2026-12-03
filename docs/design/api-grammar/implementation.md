@@ -175,7 +175,7 @@ pub enum KeepDims { No, Yes }
 
 - どれも `Clone, Copy, Debug, PartialEq, Eq, Hash` を derive し、`#[non_exhaustive]` は付けません（値が増える見込みがないため）。
 - 既定値は `Default` で明示します。現行の暗黙の既定に合わせて、`Side::Left`、`Uplo::Lower`、`MatOp::None`、`Diag::NonUnit`、`Conj::No`、`KeepDims::No` とします。
-- `MatOp::Adjoint` は現行の4つの bool では表せません。**[本書で決定]** 複素入力で `Adjoint` が来た場合は、実装できていなければ `Error::Unsupported` を返します。黙って `Transpose` として扱ってはいけません。
+- `MatOp::Adjoint` は現行の4つの bool では表せません。**[本書で決定]** 複素入力で `Adjoint` が来た場合、実装できていなければ `Error::Unsupported` を返し、黙って `Transpose` として扱ってはいけません。`triangular_solve` は実装済みです（読む三角を共役してから転置する）。まだ実装していない演算は `api-ops.md` の Omissions に明記します。
 
 ### 3.4 Options の形
 

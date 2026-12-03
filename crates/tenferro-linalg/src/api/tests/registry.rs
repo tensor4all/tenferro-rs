@@ -10,10 +10,7 @@ use tenferro_tensor::{
 use super::cases;
 use super::support::*;
 use crate::api::registry::{api_docs_sync, API_LAYERS, API_OPS};
-use crate::{
-    CholeskyOptions, LinalgOps, MatOp, Svd, SvdGauge, SvdOptions, SvdShape, TriangularSolveOptions,
-    Uplo,
-};
+use crate::{LinalgOps, Svd, SvdGauge, SvdOptions, SvdShape, Uplo};
 
 // ------------------------------------------------------------ 1. forwarding
 
@@ -277,22 +274,21 @@ fn declared_omissions_are_unsupported() -> TestResult<()> {
         .gauge(SvdGauge::CanonicalPivot);
     let err = a.svd_with(&opts, &mut e).expect_err("full + gauge");
     assert_eq!(err.kind(), ErrorKind::Unsupported, "{err}");
-    // `CholeskyOptions::uplo(Upper)`.
-    let spd = tensor::<f64>(sq::<f64>())?;
-    let err = spd
-        .cholesky_with(&CholeskyOptions::default().uplo(Uplo::Upper), &mut e)
-        .expect_err("upper cholesky");
-    assert_eq!(err.kind(), ErrorKind::Unsupported, "{err}");
-    // `MatOp::Adjoint` on a complex matrix.
-    let c = tensor::<Complex64>(sq::<Complex64>())?;
-    let cb = tensor::<Complex64>(rhs::<Complex64>())?;
-    let err = c
-        .triangular_solve_with(
-            &cb,
-            &TriangularSolveOptions::default().op(MatOp::Adjoint),
-            &mut e,
+    // A lane still refuses `EighOptions::uplo(Upper)`, because it cannot
+    // conjugate and transpose the operand into the triangle it reads.
+    let sq = tensor::<f64>(sq::<f64>())?;
+    let mut pools = [tenferro_cpu::BufferPool::new()];
+    let lanes = e.with_lanes(&[1], &mut pools, |_, lane| {
+        sq.eigh_with(
+            &crate::extension::EighOptions::default().uplo(Uplo::Upper),
+            lane,
         )
-        .expect_err("complex adjoint");
+    })?;
+    let err = lanes
+        .into_iter()
+        .next()
+        .expect("one lane")
+        .expect_err("upper eigh in a lane");
     assert_eq!(err.kind(), ErrorKind::Unsupported, "{err}");
     Ok(())
 }

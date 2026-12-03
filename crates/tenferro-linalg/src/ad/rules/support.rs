@@ -8,6 +8,7 @@ use tenferro_ops::std_tensor_op::StdTensorOp;
 use tenferro_tensor::{DType, DotGeneralConfig, PadConfig};
 
 use crate::extension::LinalgOp;
+use crate::flags::Uplo;
 
 use super::{conjugate_linear_if_dtype_complex, conjugate_primal_if_dtype_complex, linalg_std_op};
 
@@ -477,23 +478,34 @@ pub(super) fn project_triangular_operand_linear(
     linear_unary(builder, op, input)
 }
 
-pub(super) fn self_adjoint_from_lower_linear(
+/// Symmetrize the triangle the primal decomposition read.
+///
+/// The eigensolver and Cholesky read one triangle of the Hermitian input and
+/// ignore the other half, so the tangent of that half never reaches the
+/// primal. Mirroring the read triangle across the diagonal — and halving the
+/// diagonal of a complex input, whose diagonal is real — is the derivative of
+/// that read.
+pub(super) fn self_adjoint_from_triangle_linear(
     builder: &mut dyn PrimitiveRuleBuilder,
     input: LocalValueId,
     rank: usize,
     dtype: DType,
     diag_shape: Vec<DimExpr>,
+    uplo: Uplo,
     op: &'static str,
 ) -> ADRuleResult<LocalValueId> {
-    let strict_lower = builder.add_operation(
-        StdTensorOp::Tril { k: -1 },
+    let stored_triangle = builder.add_operation(
+        match uplo {
+            Uplo::Lower => StdTensorOp::Tril { k: -1 },
+            Uplo::Upper => StdTensorOp::Triu { k: 1 },
+        },
         vec![ValueRef::Local(input)],
         OperationRole::Linearized {
             active_mask: vec![true],
         },
     )[0];
-    let strict_lower_h = adjoint_matrix_linear(builder, strict_lower, rank, dtype);
-    let offdiag = linear_add(builder, strict_lower, strict_lower_h);
+    let stored_triangle_h = adjoint_matrix_linear(builder, stored_triangle, rank, dtype);
+    let offdiag = linear_add(builder, stored_triangle, stored_triangle_h);
 
     let diag = extract_diag_linear(builder, input);
     let diag = if matches!(dtype, DType::F32 | DType::F64) {

@@ -866,7 +866,7 @@ assert!(close(x[0], 1.0) && close(x[1], 2.0));
         into: [];
         layout: "A rank-2 `a` with non-negative strides is read in place and a rank-2 `b` is gathered straight into the right-hand side; any other shape or layout is gathered once into compact buffers of the same placement and dtype. Operands stay on their device; nothing is transferred.";
         errors: [Validation, Unsupported, NumericalFailure(Singular)];
-        omissions: ["`MatOp::Adjoint` on a complex matrix returns `Unsupported`; for a real matrix it equals `MatOp::Transpose`", "lanes (`CpuEngine::with_lanes`): not available; returns `Unsupported`"];
+        omissions: ["lanes (`CpuEngine::with_lanes`): not available; returns `Unsupported`"];
         example concrete: r#"use tenferro_cpu::CpuEngine;
 use tenferro_linalg::{LinalgOps, TriangularSolveOptions, MatOp};
 use tenferro_tensor::{Tensor};
@@ -948,7 +948,7 @@ assert!(close(y[0], 1.0 / 6.0) && close(y[1], 5.0 / 3.0));
 # Ok::<(), tenferro_ad::Error>(())"#;
     }
     op cholesky {
-        summary: "Lower Cholesky factor `l` of a Hermitian positive-definite matrix, `a = l l^H`.";
+        summary: "Cholesky factor of a Hermitian positive-definite matrix: `l` (lower) or `u = l^H` (upper).";
         operands: (a);
         options: CholeskyOptions;
         output: V;
@@ -957,7 +957,7 @@ assert!(close(y[0], 1.0 / 6.0) && close(y[1], 5.0 / 3.0));
         into: [];
         layout: "A rank-2 matrix with non-negative strides (compact, transposed or any strided view) is read in place; a negative stride, or a batched input (rank >= 3), is gathered once into a compact buffer of the same placement and dtype before the computation. Operands stay on their device; nothing is transferred.";
         errors: [Validation, Unsupported, NumericalFailure(NonConvergence)];
-        omissions: ["`Uplo::Upper` returns `Unsupported`: only the lower factor is computed", "lanes (`CpuEngine::with_lanes`): not available; returns `Unsupported`"];
+        omissions: ["lanes (`CpuEngine::with_lanes`): not available; returns `Unsupported`"];
         example concrete: r#"use tenferro_cpu::CpuEngine;
 use tenferro_linalg::{LinalgOps, CholeskyOptions, Uplo};
 use tenferro_tensor::{Tensor};
@@ -966,14 +966,19 @@ let mut engine = CpuEngine::serial();
 let a = Tensor::from_vec_col_major(vec![2, 2], vec![4.0_f64, 2.0, 2.0, 3.0])?;
 let r = a.cholesky(&mut engine)?;
 let w = a.cholesky_with(&CholeskyOptions::default().uplo(Uplo::Lower), &mut engine)?;
+let u = a.cholesky_with(&CholeskyOptions::default().uplo(Uplo::Upper), &mut engine)?;
 let rt = &r;
 let wt = &w;
+let ut = &u;
 let close = |x: f64, y: f64| (x - y).abs() < 1e-9;
 assert_eq!(rt.shape(), &[2, 2]);
 // l = [[2, 0], [1, sqrt(2)]].
 let l = rt.as_slice::<f64>()?;
 assert!(close(l[0], 2.0) && close(l[1], 1.0) && close(l[3], 2.0_f64.sqrt()));
 assert_eq!(wt.as_slice::<f64>()?, l);
+// u = l^H = [[2, 1], [0, sqrt(2)]], so `u^H u == a`.
+let u = ut.as_slice::<f64>()?;
+assert!(close(u[0], 2.0) && close(u[1], 0.0) && close(u[2], 1.0) && close(u[3], 2.0_f64.sqrt()));
 # Ok::<(), tenferro_tensor::Error>(())"#;
         example traced: r#"use tenferro_cpu::CpuEngine;
 use tenferro_linalg::{TracedLinalgOps, CholeskyOptions, Uplo};
@@ -1161,7 +1166,7 @@ assert_eq!(rt.shape(), &[2]);
 # Ok::<(), tenferro_ad::Error>(())"#;
     }
     op eigh {
-        summary: "Eigendecomposition of a Hermitian matrix (the lower triangle is read); `values` are real and ascending.";
+        summary: "Eigendecomposition of a Hermitian matrix (the triangle named by `EighOptions::uplo` is read, lower by default); `values` are real and ascending.";
         operands: (a);
         options: EighOptions;
         output: Eigh<V, R>;
@@ -1170,7 +1175,7 @@ assert_eq!(rt.shape(), &[2]);
         into: [];
         layout: "A rank-2 matrix with non-negative strides (compact, transposed or any strided view) is read in place; a negative stride, or a batched input (rank >= 3), is gathered once into a compact buffer of the same placement and dtype before the computation. Operands stay on their device; nothing is transferred. In a lane (`CpuEngine::with_lanes`), a negative-stride input is gathered once into the lane's pool; zero steady-state allocation is promised only for non-negative strides. A batched operand is read in place in a lane.";
         errors: [Validation, Unsupported, NumericalFailure(NonConvergence)];
-        omissions: ["`driver` is a hint for providers that can choose a driver; the current CPU provider ignores it"];
+        omissions: ["`driver` is a hint for providers that can choose a driver; the current CPU provider ignores it", "lanes (`CpuEngine::with_lanes`): `EighOptions::uplo(Uplo::Upper)` returns `Unsupported`; the lane provider reads the lower triangle and a lane cannot conjugate and transpose the operand"];
         example concrete: r#"use tenferro_cpu::CpuEngine;
 use tenferro_linalg::{LinalgOps, EighOptions, EighGauge};
 use tenferro_tensor::{Tensor};

@@ -142,12 +142,17 @@ impl LinalgAdRule {
                 "tenferro-linalg.rank_revealing_qr",
                 ADRuleKind::Jvp,
             )),
-            LinalgOp::Eigh { derivative_eps, .. } => rules::linearize_eigh(
+            LinalgOp::Eigh {
+                derivative_eps,
+                uplo,
+                ..
+            } => rules::linearize_eigh(
                 builder,
                 primal_in,
                 primal_out,
                 tangent_in,
                 derivative_eps,
+                uplo,
                 ctx,
             ),
             LinalgOp::EighVals {
@@ -734,6 +739,7 @@ mod tests {
                     gauge: EighGauge::Raw,
                     driver: EighDriver::Auto,
                     batch_policy: EighBatchPolicy::AllowPerMatrixFallback,
+                    uplo: crate::flags::Uplo::Lower,
                 },
                 eigh_context(),
                 vec![None, None],
@@ -823,6 +829,7 @@ mod tests {
             gauge: EighGauge::Raw,
             driver: EighDriver::Auto,
             batch_policy: EighBatchPolicy::AllowPerMatrixFallback,
+            uplo: crate::flags::Uplo::Lower,
         });
 
         let result = LinalgAdRule
@@ -1113,6 +1120,7 @@ mod tests {
             gauge: EighGauge::Raw,
             driver: EighDriver::Auto,
             batch_policy: EighBatchPolicy::AllowPerMatrixFallback,
+            uplo: crate::flags::Uplo::Lower,
         });
 
         let result = LinalgAdRule
@@ -1241,6 +1249,7 @@ mod tests {
                 gauge: EighGauge::Raw,
                 driver: EighDriver::Auto,
                 batch_policy: EighBatchPolicy::AllowPerMatrixFallback,
+                uplo: crate::flags::Uplo::Lower,
             },
             LinalgOp::EighVals {
                 derivative_eps: DEFAULT_DECOMPOSITION_DERIVATIVE_EPS,
@@ -1560,6 +1569,7 @@ mod tests {
                     gauge: EighGauge::Raw,
                     driver: EighDriver::Auto,
                     batch_policy: EighBatchPolicy::AllowPerMatrixFallback,
+                    uplo: crate::flags::Uplo::Lower,
                 },
                 active_outputs: &[0, 1],
                 matrix: symmetric,
@@ -2373,6 +2383,7 @@ mod tests {
                     gauge: EighGauge::Raw,
                     driver: EighDriver::Auto,
                     batch_policy: EighBatchPolicy::AllowPerMatrixFallback,
+                    uplo: crate::flags::Uplo::Lower,
                 },
                 vec![true, true],
                 true,
@@ -2584,6 +2595,7 @@ mod tests {
                     gauge: EighGauge::Raw,
                     driver: EighDriver::Auto,
                     batch_policy: EighBatchPolicy::AllowPerMatrixFallback,
+                    uplo: crate::flags::Uplo::Lower,
                 },
                 vec![true, true],
             ),

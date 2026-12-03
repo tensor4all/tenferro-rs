@@ -12,7 +12,7 @@ pub struct CompactQrResult {
 
 pub(crate) use crate::error::unsupported_dtype;
 use crate::extension::{
-    apply_eigh_gauge, apply_qr_gauge, apply_svd_gauge, reject_required_batched,
+    apply_eigh_gauge, apply_qr_gauge, apply_svd_gauge, eigh_uplo_operand, reject_required_batched,
     validate_derivative_eps, EighDriver, EighOptions, QrOptions, SvdDriver, SvdOptions,
 };
 use crate::RankRevealingQrOptions;
@@ -753,7 +753,11 @@ pub trait LinalgBackend: Engine {
     ) -> tenferro_tensor::Result<Vec<Tensor>> {
         validate_derivative_eps("eigh_with_options", options.derivative_eps)?;
         reject_required_batched("eigh_with_options", &options, input.shape())?;
-        let mut outputs = self.eigh(input)?;
+        let transposed = eigh_uplo_operand(self, TensorRead::from_tensor(input), options.uplo)?;
+        let mut outputs = match &transposed {
+            Some(transposed) => self.eigh(transposed)?,
+            None => self.eigh(input)?,
+        };
         apply_eigh_gauge(options.gauge, &mut outputs)?;
         Ok(outputs)
     }
@@ -810,7 +814,10 @@ pub trait LinalgBackend: Engine {
     ) -> tenferro_tensor::Result<Vec<Tensor>> {
         validate_derivative_eps("eigh_with_options_read", options.derivative_eps)?;
         reject_required_batched("eigh_with_options_read", &options, input.shape())?;
-        let mut outputs = self.eigh_read(input)?;
+        let mut outputs = match eigh_uplo_operand(self, input.clone(), options.uplo)? {
+            Some(transposed) => self.eigh_read(TensorRead::from_tensor(&transposed))?,
+            None => self.eigh_read(input)?,
+        };
         apply_eigh_gauge(options.gauge, &mut outputs)?;
         Ok(outputs)
     }

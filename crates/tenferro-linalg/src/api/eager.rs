@@ -7,7 +7,7 @@
 
 use tenferro_ad::{EagerSession, EagerTensor, Error, Result};
 
-use super::concrete::{require_lower, triangular_flags};
+use super::concrete::triangular_flags;
 use super::options::{
     CholeskyOptions, EigvalshOptions, NormOptions, PinvOptions, SvdvalsOptions,
     TriangularSolveOptions,
@@ -17,16 +17,24 @@ use crate::eager_ext::{apply_linalg_eager_in_session, one_output};
 use crate::extension::{
     EighOptions, LinalgOp, QrOptions, SvdOptions, DEFAULT_DECOMPOSITION_DERIVATIVE_EPS,
 };
-use crate::flags::KeepDims;
+use crate::flags::{KeepDims, MatOp, Uplo};
 use crate::results::{Eig, Eigh, FullPivLu, Lu, Qr, Slogdet, Svd};
 use crate::validation::ensure_float_or_complex;
 use crate::{EighDriver, HouseholderQr, RankRevealingQrOptions, RankRevealingQrResult, SvdShape};
+use tenferro_tensor::DType;
 
 type S<'a, 'b> = &'a mut EagerSession<'b>;
 type T = EagerTensor;
 
 fn unsupported(op: &'static str, message: &str) -> Error {
     tenferro_tensor::Error::unsupported(op, message).into()
+}
+
+/// `swap(0, 1)` as the signed permutation `EagerSession::transpose` takes.
+fn matrix_transpose_perm(rank: usize) -> Vec<isize> {
+    let mut perm: Vec<isize> = (0..rank).map(|axis| axis as isize).collect();
+    perm.swap(0, 1);
+    perm
 }
 
 pub(crate) fn svd(s: S<'_, '_>, a: &T, o: &SvdOptions) -> Result<Svd<T, T>> {
@@ -110,17 +118,29 @@ pub(crate) fn triangular_solve(
     b: &T,
     o: &TriangularSolveOptions,
 ) -> Result<T> {
-    let complex = matches!(
-        a.dtype(),
-        tenferro_tensor::DType::C32 | tenferro_tensor::DType::C64
-    );
+    let complex = matches!(a.dtype(), DType::C32 | DType::C64);
     let (left, lower, transpose, unit) = triangular_flags(o, complex)?;
+    if complex && o.op == MatOp::Adjoint {
+        // `A^H = conj(A)^T`: conjugate first, then transpose. Only the selected
+        // triangle of `a` is read, so conjugating the other half is inert.
+        let conjugated = s.conj(a)?;
+        return Old::triangular_solve(s, &conjugated, b, left, lower, transpose, unit);
+    }
     Old::triangular_solve(s, a, b, left, lower, transpose, unit)
 }
 
 pub(crate) fn cholesky(s: S<'_, '_>, a: &T, o: &CholeskyOptions) -> Result<T> {
-    require_lower(o)?;
-    Old::cholesky(s, a)
+    let lower = Old::cholesky(s, a)?;
+    match o.uplo {
+        Uplo::Lower => Ok(lower),
+        Uplo::Upper => {
+            let conjugated = s.conj(&lower)?;
+            s.transpose(
+                &conjugated,
+                &matrix_transpose_perm(conjugated.shape().len()),
+            )
+        }
+    }
 }
 
 pub(crate) fn eig(s: S<'_, '_>, a: &T) -> Result<Eig<T>> {

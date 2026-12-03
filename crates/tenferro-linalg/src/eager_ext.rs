@@ -298,6 +298,7 @@ impl EagerLinalg for EagerSession<'_> {
                     gauge: options.gauge,
                     driver: options.driver,
                     batch_policy: options.batch_policy,
+                    uplo: options.uplo,
                 },
                 &[input],
             )?,

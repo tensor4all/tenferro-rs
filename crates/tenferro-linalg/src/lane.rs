@@ -28,6 +28,7 @@ use crate::extension::{
     apply_eigh_gauge, apply_svd_gauge, reject_required_batched, validate_derivative_eps,
     EighOptions, SvdOptions,
 };
+use crate::flags::Uplo;
 use crate::LinalgScalar;
 
 type Out<T> = Option<tenferro_tensor::Result<T>>;
@@ -215,6 +216,20 @@ pub(crate) fn try_lane_eigh(
         options.map(|(entry, options)| reject_required_batched(entry, &options, input.shape()))
     {
         return Some(Err(error));
+    }
+    // The lane kernels read the lower triangle through the same provider entry, and a
+    // borrowed lane engine cannot conjugate or transpose an operand into the other
+    // triangle, so `Uplo::Upper` is refused here rather than answered with the wrong
+    // half of the matrix.
+    if let Some((entry, options)) = options
+        && options.uplo == Uplo::Upper
+    {
+        return Some(Err(tenferro_tensor::Error::unsupported(
+            entry,
+            "Uplo::Upper is not available in a lane; the lane provider reads the lower triangle \
+             and a lane cannot conjugate and transpose the operand. Run the same call outside \
+             CpuEngine::with_lanes, or pass Uplo::Lower",
+        )));
     }
     let lane = on_lane!(engine, input, "eigh", eigh_body())?;
     Some((|| {

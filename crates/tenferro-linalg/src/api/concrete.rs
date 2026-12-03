@@ -438,22 +438,18 @@ where
     val::<X>(lstsq_body(a.as_read(), b.as_read(), e)?)
 }
 
-/// The former `(left_side, lower, transpose_a, unit_diagonal)` flags of
-/// `o`, or `Unsupported` for an adjoint of a complex matrix.
+/// The former `(left_side, lower, transpose_a, unit_diagonal)` flags of `o`.
+///
+/// `MatOp::Adjoint` maps to `transpose_a = true`; on a complex matrix the
+/// conjugate half is applied to the operand by the caller (see
+/// [`triangular_solve_body`]) because the flag tuple itself cannot spell it.
 pub(crate) fn triangular_flags(
     o: &TriangularSolveOptions,
-    complex: bool,
+    _complex: bool,
 ) -> Res<(bool, bool, bool, bool)> {
     let transpose_a = match o.op {
         MatOp::None => false,
-        MatOp::Transpose => true,
-        MatOp::Adjoint if complex => {
-            return Err(Error::unsupported(
-                "triangular_solve",
-                "MatOp::Adjoint of a complex matrix is not implemented; use MatOp::Transpose on a conjugated matrix",
-            ));
-        }
-        MatOp::Adjoint => true,
+        MatOp::Transpose | MatOp::Adjoint => true,
     };
     Ok((
         o.side == Side::Left,
@@ -469,7 +465,22 @@ fn triangular_solve_body(
     o: &TriangularSolveOptions,
     e: &mut dyn Engine,
 ) -> Res<Tensor> {
-    let (left, lower, transpose, unit) = triangular_flags(o, is_complex(&a))?;
+    let complex = is_complex(&a);
+    let (left, lower, transpose, unit) = triangular_flags(o, complex)?;
+    if complex && o.op == MatOp::Adjoint {
+        // `A^H = conj(A)^T`: conjugate the operand, then let the transpose flag
+        // read the transposed (now upper) triangle of the conjugate. Only the
+        // selected triangle is read, so conjugating the other half is inert.
+        let conjugated = e.conj_read(a)?;
+        let conjugated = TensorRead::from_tensor(&conjugated);
+        return route2(
+            conjugated,
+            b,
+            e,
+            |ta, tb, e| OwnedLinalg::triangular_solve(ta, tb, left, lower, transpose, unit, e),
+            |ra, rb, e| ReadLinalg::triangular_solve_read(ra, rb, left, lower, transpose, unit, e),
+        );
+    }
     route2(
         a,
         b,
@@ -491,24 +502,25 @@ where
     val::<X>(triangular_solve_body(a.as_read(), b.as_read(), o, e)?)
 }
 
-pub(crate) fn require_lower(o: &CholeskyOptions) -> Res<()> {
-    match o.uplo {
-        Uplo::Lower => Ok(()),
-        Uplo::Upper => Err(Error::unsupported(
-            "cholesky",
-            "Uplo::Upper is not implemented; the factorization returns the lower factor",
-        )),
-    }
+/// `A^H` of a matrix, for the upper Cholesky factor `u = l^H`.
+pub(crate) fn conjugate_transpose_tensor(t: &Tensor, e: &mut dyn Engine) -> Res<Tensor> {
+    let conjugated = e.conj_read(TensorRead::from_tensor(t))?;
+    let mut perm: Vec<usize> = (0..conjugated.shape().len()).collect();
+    perm.swap(0, 1);
+    e.transpose_read(TensorRead::from_tensor(&conjugated), &perm)
 }
 
 fn cholesky_body(a: TensorRead<'_>, o: &CholeskyOptions, e: &mut dyn Engine) -> Res<Tensor> {
-    require_lower(o)?;
-    route(
+    let lower = route(
         a,
         e,
         |t, e| OwnedLinalg::cholesky(t, e),
         |r, e| ReadLinalg::cholesky_read(r, e),
-    )
+    )?;
+    match o.uplo {
+        Uplo::Lower => Ok(lower),
+        Uplo::Upper => conjugate_transpose_tensor(&lower, e),
+    }
 }
 
 pub(crate) fn cholesky<X: AsView + ?Sized>(
