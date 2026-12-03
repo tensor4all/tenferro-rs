@@ -4,9 +4,7 @@
 # minutes, and tensor4all-rs#1146 then reported `repository rules review gate  pass`.
 # Nothing below this header changes.
 #
-# Re-saved again on 2026-12-03 (tenferro-rs#2877): every run since 2026-12-02T20:44Z was
-# `startup_failure` with zero jobs, and `gh workflow disable`/`enable` did not re-register it.
-# Same remedy as d645d1a05: comment lines only, re-registered by re-saving on `main`.
+# Renamed on 2026-12-03 (tenferro-rs#2877) to obtain a fresh workflow registration; nothing else changed.
 name: review bot
 
 # Delta-scoped REPOSITORY_RULES and PERFORMANCE_TIPS review. This workflow runs from the trusted base
