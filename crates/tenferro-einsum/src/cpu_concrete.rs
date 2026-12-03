@@ -134,11 +134,11 @@ pub(crate) fn execute_cached(
                             _ => Err(tenferro_tensor::Error::dtype_mismatch("CPU einsum", inputs[0].dtype(), input.dtype())),
                         }).collect::<tenferro_tensor::Result<Vec<_>>>()?;
                         run(&mut Execution { exec, workspaces, max_retained_bytes: buffers.max_retained_capacity_bytes() }, tree, cache, |shape| {
-                            let mut output = tenferro_cpu_basic::PooledUninitOutput::new(buffers, shape)?;
+                            let mut output = tenferro_cpu::UninitOutput::new(buffers, shape)?;
                             output.as_uninit_slice_mut().fill(std::mem::MaybeUninit::new(Default::default()));
                             // SAFETY: every physical element of the compact output
                             // has just been initialized, before lower N-ary execution.
-                            unsafe { output.assume_init_recycled() }
+                            unsafe { output.assume_init() }
                         }, &views, tree.output_shape())
                     },)*
                     _ => unreachable!("supported scalar dispatch checked above"),

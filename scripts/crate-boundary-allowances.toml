@@ -14,77 +14,6 @@ files = [
 ]
 
 [[allow]]
-item = "tenferro-cpu-basic"
-removed_by = "#2694 step 2"
-reason = "`PooledUninitOutput` from the implementation crate; replaced by a public pooled-output API."
-files = [
-    "crates/tenferro-einsum/Cargo.toml",
-    "crates/tenferro-einsum/src/cpu_concrete.rs",
-]
-
-[[allow]]
-item = "tenferro_gpu::CudaEngine"
-removed_by = "#2694 step 3"
-reason = "`#[doc(hidden)]` CUDA item of `tenferro-gpu`; replaced by the public GPU window."
-files = [
-    "crates/tenferro-einsum/src/eager_ad.rs",
-    "crates/tenferro-einsum/src/extension.rs",
-    "crates/tenferro-einsum/tests/integration/cuda_eager_tensor.rs",
-    "crates/tenferro-einsum/tests/integration/cuda_sampled_einsum.rs",
-    "crates/tenferro-fft/src/cuda/mod.rs",
-    "crates/tenferro-fft/src/cuda/plan.rs",
-    "crates/tenferro-fft/src/cuda/tests.rs",
-    "crates/tenferro-fft/src/cuda/tests/canonicalization.rs",
-    "crates/tenferro-fft/src/eager_ext.rs",
-    "crates/tenferro-fft/src/lib.rs",
-    "crates/tenferro-fft/tests/backend_capability.rs",
-    "crates/tenferro-fft/tests/cuda_fft/common.rs",
-    "crates/tenferro-fft/tests/cuda_fft/eager.rs",
-    "crates/tenferro-fft/tests/cuda_fft/support.rs",
-    "crates/tenferro-linalg/benches/cuda_svd_driver.rs",
-    "crates/tenferro-linalg/benches/incremental_householder_qr.rs",
-    "crates/tenferro-linalg/src/eager_ext.rs",
-    "crates/tenferro-linalg/src/extension.rs",
-    "crates/tenferro-linalg/src/extension/cuda_tests.rs",
-    "crates/tenferro-linalg/src/gpu/linalg.rs",
-    "crates/tenferro-linalg/src/gpu/linalg/tests/xgesvdp.rs",
-    "crates/tenferro-linalg/src/gpu/mod.rs",
-    "crates/tenferro-linalg/tests/gpu_linalg_setup_hoisted.rs",
-    "crates/tenferro-linalg/tests/integration/deferred_completion.rs",
-    "crates/tenferro-linalg/tests/integration/determinant_extremes.rs",
-    "crates/tenferro-linalg/tests/integration/eager_tensor.rs",
-    "crates/tenferro-linalg/tests/integration/gpu_linalg.rs",
-]
-
-[[allow]]
-item = "tenferro_gpu::CudaRuntime"
-removed_by = "#2694 step 3"
-reason = "`#[doc(hidden)]` CUDA item of `tenferro-gpu`; replaced by the public GPU window."
-files = [
-    "crates/tenferro-fft/src/cuda/plan.rs",
-    "crates/tenferro-fft/src/cuda/tests/plan.rs",
-    "crates/tenferro-linalg/benches/cuda_svd_driver.rs",
-    "crates/tenferro-linalg/tests/gpu_linalg_setup_hoisted.rs",
-]
-
-[[allow]]
-item = "tenferro_gpu::CudaRuntimeIdentity"
-removed_by = "#2694 step 3"
-reason = "`#[doc(hidden)]` CUDA item of `tenferro-gpu`; replaced by the public GPU window."
-files = [
-    "crates/tenferro-fft/src/cuda/descriptor.rs",
-    "crates/tenferro-fft/tests/cuda_fft/cache.rs",
-]
-
-[[allow]]
-item = "tenferro_gpu::DeviceBytes"
-removed_by = "#2694 step 3"
-reason = "`#[doc(hidden)]` CUDA item of `tenferro-gpu`; replaced by the public GPU window."
-files = [
-    "crates/tenferro-fft/src/cuda/plan.rs",
-]
-
-[[allow]]
 item = "tenferro_gpu::download_tensor"
 removed_by = "#2694 step 3"
 reason = "`#[doc(hidden)]` CUDA item of `tenferro-gpu`; replaced by the public GPU window."
@@ -145,15 +74,6 @@ files = [
     "crates/tenferro-linalg/tests/integration/gpu_linalg.rs",
 ]
 
-[[allow]]
-item = "tenferro_gpu::with_cuda_engine"
-removed_by = "#2694 step 3"
-reason = "`#[doc(hidden)]` CUDA item of `tenferro-gpu`; replaced by the public GPU window."
-files = [
-    "crates/tenferro-fft/src/lib.rs",
-    "crates/tenferro-linalg/src/extension.rs",
-    "crates/tenferro-linalg/src/tensor_ext.rs",
-]
 
 [[allow]]
 item = "tenferro-internal-extension-macros"

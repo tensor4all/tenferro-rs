@@ -10,7 +10,6 @@ use super::runtime::CudaRuntime;
 /// A failure of the engine itself.
 #[derive(Debug)]
 #[non_exhaustive]
-#[doc(hidden)]
 pub enum CudaEngineError {
     /// The runtime could not be opened.
     Open(CudaDeviceError),
@@ -62,7 +61,6 @@ pub(crate) fn default_runtime_engine_id() -> tenferro_runtime::EngineId {
 /// two threads submitting concurrently must serialise outside the engine. Explicit
 /// host transfers go through [`CudaRuntime`](super::CudaRuntime), which serialises on
 /// the same runtime's submission lock.
-#[doc(hidden)]
 pub struct CudaEngine {
     runtime: CudaRuntime,
     /// The cuTENSOR handle, created on the first contraction: a plan cache lives beside
@@ -159,7 +157,6 @@ impl CudaEngine {
     ///
     /// [`CudaEngineError::Open`] when the device is unknown or the driver cannot open
     /// it.
-    #[doc(hidden)]
     pub fn open(device_id: CudaDeviceId) -> Result<CudaEngine, CudaEngineError> {
         Ok(CudaEngine {
             runtime: CudaRuntime::new(device_id)?,
@@ -273,7 +270,6 @@ impl CudaEngine {
     }
 
     /// Identity of the runtime this engine owns.
-    #[doc(hidden)]
     pub fn runtime_identity(&self) -> super::runtime::CudaRuntimeIdentity {
         self.runtime.identity().clone()
     }
@@ -408,7 +404,6 @@ impl CudaEngine {
     }
 
     /// The runtime this engine owns.
-    #[doc(hidden)]
     pub fn runtime(&self) -> &CudaRuntime {
         &self.runtime
     }

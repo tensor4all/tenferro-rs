@@ -7,6 +7,44 @@
 //! A caller's tensor is safe to borrow for as long as the vendor work runs: dropping a buffer
 //! releases it with `cuMemFreeAsync` on the same stream, so the free is ordered after any call the
 //! session enqueued. `retain_tensor` therefore only proves the tensor belongs to this runtime.
+//!
+//! # The public GPU window
+//!
+//! This module is the supported way for an extension crate to call a vendor library (cuFFT,
+//! cuBLAS, cuSOLVER, ...) on a [`CudaEngine`]'s stream:
+//!
+//! - [`with_cuda_engine`] recognizes a CUDA engine behind `&mut dyn Engine`;
+//! - [`CudaEngine::with_raw`](super::CudaEngine::with_raw) opens a [`Session`];
+//! - [`Session::stream`] is the stream every vendor call must be enqueued on;
+//! - [`Session::tensor`] / [`Session::tensor_mut`] give the device pointers of the extension's
+//!   inputs and outputs, and [`Session::alloc_output`] / [`Session::alloc_bytes`] give outputs and
+//!   scratch;
+//! - [`CudaEngine::runtime_identity`](super::CudaEngine::runtime_identity) returns a
+//!   [`CudaRuntimeIdentity`](super::CudaRuntimeIdentity): `Clone + Eq + Hash` identity equal
+//!   only for the same opened runtime, usable as part of a plan-cache key.
+//!
+//! Explicit-device rules still hold: a tensor that is not resident on this engine is refused
+//! (`RuntimeState`), never transferred implicitly, and nothing here synchronizes unless the
+//! caller calls [`Session::synchronize`].
+//!
+//! ```no_run
+//! # fn main() -> Result<(), Box<dyn std::error::Error>> {
+//! use tenferro_gpu::cuda::{gpu_available, CudaDeviceId, CudaEngine};
+//!
+//! if gpu_available() {
+//!     let mut engine = CudaEngine::open(CudaDeviceId::from_ordinal(0))?;
+//!     let key = engine.runtime_identity();
+//!     engine.with_raw("example", |session| {
+//!         let _stream = session.stream().raw_handle(); // bind a vendor plan to this
+//!         let scratch = session.alloc_bytes(1024, "example")?;
+//!         assert_eq!(scratch.byte_len(), 1024);
+//!         Ok(())
+//!     })?;
+//!     assert!(key == engine.runtime_identity());
+//! }
+//! # Ok(())
+//! # }
+//! ```
 
 use tenferro_tensor::{StorageBuffer, TensorScalar, TypedTensor};
 
@@ -15,7 +53,6 @@ use super::storage::CudaStorage;
 
 /// A handle to the runtime's own stream, valid for the session's life.
 #[derive(Debug, Clone, Copy)]
-#[doc(hidden)]
 pub struct StreamRef {
     handle: u64,
 }
@@ -23,7 +60,6 @@ pub struct StreamRef {
 impl StreamRef {
     /// The raw `CUstream`, as the value a vendor binding takes.
     #[must_use]
-    #[doc(hidden)]
     pub fn raw_handle(self) -> u64 {
         self.handle
     }
@@ -31,7 +67,6 @@ impl StreamRef {
 
 /// A device address the session handed out, valid until the scope's work completes.
 #[derive(Debug, Clone, Copy)]
-#[doc(hidden)]
 pub struct DeviceBytes<'s> {
     pointer: u64,
     bytes: usize,
@@ -40,14 +75,12 @@ pub struct DeviceBytes<'s> {
 
 impl DeviceBytes<'_> {
     /// Run `f` with the device address.
-    #[doc(hidden)]
     pub fn with_ptr<R>(&self, f: impl FnOnce(*mut std::ffi::c_void) -> R) -> R {
         f(self.pointer as usize as *mut std::ffi::c_void)
     }
 
     /// Number of bytes at the address.
     #[must_use]
-    #[doc(hidden)]
     pub fn byte_len(&self) -> usize {
         self.bytes
     }
@@ -55,7 +88,6 @@ impl DeviceBytes<'_> {
 
 /// A read-only device view of a caller's tensor.
 #[derive(Debug, Clone, Copy)]
-#[doc(hidden)]
 pub struct TensorRef<'a, T> {
     pointer: u64,
     bytes: usize,
@@ -64,20 +96,17 @@ pub struct TensorRef<'a, T> {
 
 impl<T> TensorRef<'_, T> {
     /// The tensor's device address, as a vendor binding takes it.
-    #[doc(hidden)]
     pub fn raw_ptr(&self) -> *mut std::ffi::c_void {
         self.pointer as usize as *mut std::ffi::c_void
     }
 
     /// Run `f` with the tensor's device address.
-    #[doc(hidden)]
     pub fn with_ptr<R>(&self, f: impl FnOnce(*mut std::ffi::c_void) -> R) -> R {
         f(self.pointer as usize as *mut std::ffi::c_void)
     }
 
     /// Number of bytes the tensor spans.
     #[must_use]
-    #[doc(hidden)]
     pub fn byte_len(&self) -> usize {
         self.bytes
     }
@@ -85,7 +114,6 @@ impl<T> TensorRef<'_, T> {
 
 /// A writable device view of a caller's tensor.
 #[derive(Debug, Clone, Copy)]
-#[doc(hidden)]
 pub struct TensorMut<'a, T> {
     pointer: u64,
     bytes: usize,
@@ -94,27 +122,23 @@ pub struct TensorMut<'a, T> {
 
 impl<T> TensorMut<'_, T> {
     /// The tensor's device address, as a vendor binding takes it.
-    #[doc(hidden)]
     pub fn raw_ptr(&self) -> *mut std::ffi::c_void {
         self.pointer as usize as *mut std::ffi::c_void
     }
 
     /// Run `f` with the tensor's device address.
-    #[doc(hidden)]
     pub fn with_ptr<R>(&self, f: impl FnOnce(*mut std::ffi::c_void) -> R) -> R {
         f(self.pointer as usize as *mut std::ffi::c_void)
     }
 
     /// Number of bytes the tensor spans.
     #[must_use]
-    #[doc(hidden)]
     pub fn byte_len(&self) -> usize {
         self.bytes
     }
 }
 
 /// One raw scope, handed to an extension's closure.
-#[doc(hidden)]
 pub struct Session<'s> {
     runtime: super::CudaRuntime,
     scope: t4a_cuda_runtime::RawScope<'s>,
@@ -130,7 +154,6 @@ pub struct Session<'s> {
 impl<'s> Session<'s> {
     /// The runtime's stream, for a vendor library to bind its plan to.
     #[must_use]
-    #[doc(hidden)]
     pub fn stream(&self) -> StreamRef {
         StreamRef {
             handle: self.scope.stream(),
@@ -142,7 +165,6 @@ impl<'s> Session<'s> {
     /// # Errors
     ///
     /// [`crate::Error::RuntimeStateSource`] when the allocation or its zero fill fails.
-    #[doc(hidden)]
     pub fn alloc_bytes(&self, nbytes: usize, op: &'static str) -> crate::Result<DeviceBytes<'s>> {
         let buffer = self
             .scope
@@ -169,7 +191,6 @@ impl<'s> Session<'s> {
     /// # Errors
     ///
     /// [`crate::Error::RuntimeState`] when the driver refuses the copy.
-    #[doc(hidden)]
     /// # Safety
     ///
     /// `destination` and `source` must be device addresses this session's engine owns, `bytes`
@@ -208,7 +229,6 @@ impl<'s> Session<'s> {
     /// # Errors
     ///
     /// [`crate::Error::RuntimeState`] when the allocation or the copy is refused.
-    #[doc(hidden)]
     pub fn upload_bytes(&self, bytes: &[u8], op: &'static str) -> crate::Result<DeviceBytes<'s>> {
         self.runtime.note_host_upload();
         let device = self.alloc_bytes(bytes.len(), op)?;
@@ -245,7 +265,6 @@ impl<'s> Session<'s> {
     ///
     /// [`crate::Error::RuntimeState`] when the tensor is not this runtime's allocation, and the
     /// runtime's own failure when the copy or its barrier fails.
-    #[doc(hidden)]
     pub fn download_tensor<T: TensorScalar>(
         &self,
         tensor: &TypedTensor<T>,
@@ -315,7 +334,6 @@ impl<'s> Session<'s> {
     ///
     /// [`crate::Error::RuntimeState`] when the allocation fails or the shape does not describe a
     /// column-major tensor of `T`.
-    #[doc(hidden)]
     pub fn alloc_output<T: TensorScalar>(&self, shape: &[usize]) -> crate::Result<TypedTensor<T>> {
         const OP: &str = "cuda raw alloc_output";
         let count = shape.iter().try_fold(1usize, |product, &extent| {
@@ -346,7 +364,6 @@ impl<'s> Session<'s> {
     /// # Errors
     ///
     /// [`crate::Error::RuntimeState`] when the tensor is not this runtime's allocation.
-    #[doc(hidden)]
     pub fn tensor<T: TensorScalar>(
         &self,
         tensor: &TypedTensor<T>,
@@ -364,7 +381,6 @@ impl<'s> Session<'s> {
     /// # Errors
     ///
     /// [`crate::Error::RuntimeState`] when the tensor is not this runtime's allocation.
-    #[doc(hidden)]
     pub fn tensor_mut<T: TensorScalar>(
         &self,
         tensor: &TypedTensor<T>,
@@ -382,7 +398,6 @@ impl<'s> Session<'s> {
     /// # Errors
     ///
     /// [`crate::Error::RuntimeState`] when the tensor is not this runtime's allocation.
-    #[doc(hidden)]
     /// # Safety
     ///
     /// The returned address stays valid only while `tensor`'s allocation is resident on this
@@ -461,7 +476,6 @@ impl<'s> Session<'s> {
     /// # Errors
     ///
     /// [`crate::Error::RuntimeStateSource`] when the stream cannot be synchronised.
-    #[doc(hidden)]
     pub fn synchronize(&self) -> crate::Result<()> {
         let stream = self.scope.stream() as usize as *mut cudarc::driver::sys::CUstream_st;
         // SAFETY: the scope hands out this runtime's own stream; a barrier on it neither reads nor
@@ -518,7 +532,6 @@ pub(crate) struct CudaEngineMarker;
 /// Visit this engine through the tensor crate's engine trait, as an extension does.
 ///
 /// Returns `None` when `engine` is not this backend's engine.
-#[doc(hidden)]
 pub fn with_cuda_engine<B, R>(engine: &mut B, f: impl FnOnce(&mut CudaEngine) -> R) -> Option<R>
 where
     B: tenferro_tensor::Engine + ?Sized,
@@ -539,8 +552,8 @@ impl CudaEngine {
     ///
     /// # Errors
     ///
-    /// The closure's own failure, and the runtime's when the scope cannot be opened.
-    #[doc(hidden)]
+    /// [`crate::Error::RuntimeStateSource`] when the runtime refuses or fails to open the raw
+    /// scope, and the closure's own error otherwise.
     pub fn with_raw<R>(
         &mut self,
         _op: &'static str,

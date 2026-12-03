@@ -35,7 +35,6 @@ tenferro-ad = { path = "../tenferro-ad", version = "0.13.0", default-features = 
 tenferro-internal-extension-macros = { path = "../tenferro-internal-extension-macros", version = "0.13.0" }
 tenferro-tensor = { path = "../tenferro-tensor", version = "0.13.0", default-features = false }
 tenferro-cpu = { path = "../tenferro-cpu", version = "0.13.0", default-features = false }
-tenferro-cpu-basic = { path = "../tenferro-cpu-basic", version = "0.13.0" }
 cpueinsum.workspace = true
 tenferro-gpu = { path = "../tenferro-gpu", version = "0.13.0", default-features = false, optional = true }
 computegraph.workspace = true

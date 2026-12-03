@@ -87,6 +87,7 @@ mod softmax;
 mod structural;
 #[cfg(test)]
 pub(crate) mod test_support;
+mod uninit_output;
 
 use num_complex::{Complex32, Complex64};
 #[cfg(test)]
@@ -143,6 +144,7 @@ pub use tenferro_internal_cpu_kernels::{same_variant_pair, same_variant_unary};
 /// [`CpuEngine::exec`] returns the different `tcontract_exec::Exec` bundle.
 pub use threadteam;
 pub use threadteam::{Pool, PoolBuilder};
+pub use uninit_output::UninitOutput;
 
 /// Visit the [`CpuEngine`] behind a type-erased engine, if it is one.
 ///

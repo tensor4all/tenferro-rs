@@ -9,7 +9,6 @@ use crate::cuda::{CudaDeviceError, CudaDeviceId, CudaDeviceInfo};
 
 /// Identity of one opened runtime; equal only for clones of the same handle.
 #[derive(Debug, Clone)]
-#[doc(hidden)]
 pub struct CudaRuntimeIdentity {
     marker: Arc<u8>,
 }
@@ -411,7 +410,6 @@ fn create_private_dir(dir: &std::path::Path) -> std::io::Result<()> {
 /// numerical submission belongs to the [`CudaEngine`](super::CudaEngine) that owns
 /// the same state.
 #[derive(Clone)]
-#[doc(hidden)]
 pub struct CudaRuntime {
     pub(crate) inner: Arc<CudaRuntimeState>,
 }
@@ -485,7 +483,6 @@ impl CudaRuntime {
     }
 
     /// The device this runtime owns.
-    #[doc(hidden)]
     pub fn device_id(&self) -> CudaDeviceId {
         self.inner.device_id
     }
@@ -509,7 +506,6 @@ impl CudaRuntime {
     }
 
     /// The shared-allocation domain every buffer of this runtime belongs to.
-    #[doc(hidden)]
     pub fn allocation_domain_id(&self) -> AllocationDomainId {
         self.inner.allocation_domain
     }
@@ -591,8 +587,8 @@ impl CudaRuntime {
     ///
     /// # Errors
     ///
-    /// The closure's own failure, and the runtime's when the context cannot be activated.
-    #[doc(hidden)]
+    /// [`crate::Error::RuntimeStateSource`] when the runtime cannot activate the context, and the
+    /// closure's own error otherwise.
     pub fn with_current_context<R>(
         &self,
         op: &'static str,
@@ -920,7 +916,6 @@ impl CudaRuntime {
     /// # Errors
     ///
     /// [`CudaDeviceError::Initialization`] when the stream reports a failure.
-    #[doc(hidden)]
     pub fn synchronize(&self) -> Result<(), CudaDeviceError> {
         self.inner
             .stream_waits
