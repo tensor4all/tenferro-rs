@@ -60,6 +60,8 @@ host	tenferro-ad	eager::tests::leaf_session::calling_thread_no_grad_governs_a_se
 host	tenferro-ad	eager::tests::leaf_session::gradient_slots_accumulate_on_borrowed_cpu_session
 host	tenferro-ad	eager::tests::leaf_session::host_leaf_construction_needs_no_engine
 host	tenferro-ad	eager::tests::leaf_session::host_leaf_materialization_matches_the_cpu_backend_acceptance
+host	tenferro-ad	eager::tests::leaf_session::into_value_hands_a_unique_leaf_the_buffer_it_retained
+host	tenferro-ad	eager::tests::leaf_session::into_value_refuses_a_leaf_a_recorded_op_still_holds
 host	tenferro-ad	eager::tests::leaf_session::into_value_refuses_a_view_layout_instead_of_changing_values
 host	tenferro-ad	eager::tests::leaf_session::owned_leaf_construction_keeps_the_imported_host_buffer
 host	tenferro-ad	eager::tests::leaf_session::runtime_bound_binary_family_preserves_broadcast_ad_and_context
