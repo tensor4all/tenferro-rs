@@ -78,6 +78,7 @@ mod extension_execution_context;
 pub mod graph;
 mod metadata;
 pub mod prelude;
+mod prepare_counters;
 pub mod program;
 pub mod runtime;
 #[doc(hidden)]
@@ -105,7 +106,34 @@ pub use compiler::{CompilerOptions, OptimizerConfig};
 #[doc(hidden)]
 #[must_use]
 pub fn prepare_lowering_count() -> u64 {
-    compiler::semantic_staging::lowering_count()
+    prepare_counters::lowering_count()
+}
+
+/// Execution-IR optimizer pipeline runs on the current thread, counted where
+/// the pipeline starts. Test and benchmark instrumentation (tenferro-rs#2788);
+/// not stable API.
+#[doc(hidden)]
+#[must_use]
+pub fn prepare_optimizer_run_count() -> u64 {
+    prepare_counters::optimizer_run_count()
+}
+
+/// Prepared-plan key digests computed on the current thread, counted in the key
+/// itself. Test and benchmark instrumentation (tenferro-rs#2788); not stable
+/// API.
+#[doc(hidden)]
+#[must_use]
+pub fn prepare_compact_digest_count() -> u64 {
+    prepare_counters::compact_digest_count()
+}
+
+/// Structural equality checks on the current thread, counted in the equality
+/// itself. Test and benchmark instrumentation (tenferro-rs#2788); not stable
+/// API.
+#[doc(hidden)]
+#[must_use]
+pub fn prepare_exact_eq_count() -> u64 {
+    prepare_counters::exact_eq_count()
 }
 pub use error::{
     ContextId, Error, ErrorPhase, Result, RuntimeFailureReasonRef, ShapeConstraintEvalError,

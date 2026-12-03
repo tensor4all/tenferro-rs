@@ -217,6 +217,10 @@ struct PreparedRootIdentity {
     operation_placements: Box<[ResolvedProgramPlacement]>,
     input_endpoints: Box<[ResolvedTransferEndpoint]>,
     extension_planning: Box<[ExtensionPlanningIdentity]>,
+    /// The identity digest, computed once when the identity is built so a
+    /// prepared-plan key never re-hashes the identity it was derived from
+    /// (tenferro-rs#2788, item 3).
+    root_digest: u128,
 }
 
 impl fmt::Debug for PreparedRootIdentity {
@@ -296,12 +300,14 @@ impl PreparedCacheKey for PreparedEntryKey {
     type Shared = PreparedProgramRoot;
 
     fn compact_digest(&self) -> u128 {
+        crate::prepare_counters::count_compact_digest();
         let first = compact_digest_half(0x5034_4b31, self);
         let second = compact_digest_half(0x5034_4b32, self);
         (u128::from(first) << 64) | u128::from(second)
     }
 
     fn exact_eq(&self, other: &Self) -> bool {
+        crate::prepare_counters::count_exact_eq();
         root_identity_exact_eq(self.root.identity(), other.root.identity())
             && self.requirements == other.requirements
             && self.specialization == other.specialization
@@ -738,7 +744,14 @@ fn prepare_for_with_compiler_options(
     // `with_input_prefix_bindings_from`, which re-freezes under the same
     // owner). The cache identity does not carry them either; resolution reads
     // only the program and the signature.
-    if let Some(plan) = caches.memo().get(&memo_key) {
+    // An unreadable limit still answers a hit, it just does not record a new
+    // re-traced match; recording is bounded by the prepared-plan entry limit the
+    // same way `insert` below is.
+    let memo_limit = caches
+        .prepared()
+        .limits()
+        .map_or(0, |limits| limits.max_entries.get());
+    if let Some(plan) = caches.memo().get(&memo_key, memo_limit) {
         return Ok(plan);
     }
     let context = Arc::new(resolve_preparation_context(
@@ -772,10 +785,8 @@ fn prepare_for_with_compiler_options(
                 // key (tenferro-rs#2772). The memo holds it weakly and is
                 // bounded by the prepared-plan cache's entry limit, so an
                 // unreadable limit costs a memo entry, not a wrong plan.
-                if let Ok(limits) = caches.prepared().limits() {
-                    caches
-                        .memo()
-                        .insert(&memo_key, &value, limits.max_entries.get());
+                if memo_limit > 0 {
+                    caches.memo().insert(&memo_key, &value, memo_limit);
                 }
                 return Ok(value);
             }
@@ -1277,16 +1288,27 @@ fn build_preparation_context(
         &operation_locations,
         &transfer_registry,
     )?;
-    ScheduledGraph::from_exec_program(
-        staging,
-        root_location.clone(),
-        &input_locations,
-        &operation_locations,
-        &transfer_registry,
-    )
-    .map_err(schedule_prepare_error)?;
+    // INVARIANT: only a program whose operations sit on more than one location
+    // can have an inter-operation transfer with no route, and that is the one
+    // failure the resolution must see here so it can try another candidate
+    // route. A single-location program's schedule is built once, by the
+    // prepared root it belongs to; the throwaway build here is skipped
+    // (tenferro-rs#2788, item 3).
+    if operation_locations
+        .iter()
+        .any(|location| *location != root_location)
+    {
+        ScheduledGraph::from_exec_program(
+            staging,
+            root_location.clone(),
+            &input_locations,
+            &operation_locations,
+            &transfer_registry,
+        )
+        .map_err(schedule_prepare_error)?;
+    }
     let planning_key = ResolvedPlanningKey::from_config(&primary_planning);
-    let root_identity = Arc::new(PreparedRootIdentity {
+    let mut root_identity = PreparedRootIdentity {
         semantic_fingerprint: frozen.program.semantic_fingerprint(),
         semantic: Arc::clone(&frozen.program),
         runtime_id: runtime.id(),
@@ -1306,7 +1328,10 @@ fn build_preparation_context(
             .map(|location| location.resolved_endpoint().clone())
             .collect(),
         extension_planning: extension_identities.into_boxed_slice(),
-    });
+        root_digest: 0,
+    };
+    root_identity.root_digest = root_identity_digest(&root_identity);
+    let root_identity = Arc::new(root_identity);
 
     Ok(PreparationContext {
         root_identity,
@@ -1318,13 +1343,6 @@ fn build_preparation_context(
         transfer_registry,
         extension_planning: extension_planning.into(),
     })
-}
-
-fn is_route_specific_prepare_error(error: &PrepareError) -> bool {
-    matches!(
-        error,
-        PrepareError::NoInputIngress { .. } | PrepareError::MissingTransferProvider { .. }
-    )
 }
 
 fn schedule_prepare_error(source: ScheduleBuildError) -> Arc<PrepareError> {
@@ -1344,6 +1362,13 @@ fn schedule_prepare_error(source: ScheduleBuildError) -> Arc<PrepareError> {
             source: Arc::new(source),
         }),
     }
+}
+
+fn is_route_specific_prepare_error(error: &PrepareError) -> bool {
+    matches!(
+        error,
+        PrepareError::NoInputIngress { .. } | PrepareError::MissingTransferProvider { .. }
+    )
 }
 
 // INVARIANT: cross-storage dispatch uses the same immutable preparation inputs
@@ -2252,10 +2277,25 @@ impl StdError for MissingSharedRoot {}
 fn compact_digest_half(prefix: u64, key: &PreparedEntryKey) -> u64 {
     let mut hasher = DefaultHasher::new();
     hasher.write_u64(prefix);
-    hash_root_identity_for_digest(key.root.identity(), &mut hasher);
+    hasher.write_u128(key.root.identity().root_digest);
     key.requirements.hash(&mut hasher);
     key.specialization.hash(&mut hasher);
     hasher.finish()
+}
+
+/// The identity digest stored on a freshly built root identity.
+///
+/// The two halves use the prefixes of the prepared-plan key halves but hash only
+/// the identity, so a key digest is one `write_u128` plus its requirements and
+/// specialization instead of the whole identity.
+fn root_identity_digest(identity: &PreparedRootIdentity) -> u128 {
+    let half = |prefix: u64| {
+        let mut hasher = DefaultHasher::new();
+        hasher.write_u64(prefix);
+        hash_root_identity_for_digest(identity, &mut hasher);
+        hasher.finish()
+    };
+    (u128::from(half(0x5034_4b31)) << 64) | u128::from(half(0x5034_4b32))
 }
 
 fn hash_root_identity_for_digest(identity: &PreparedRootIdentity, state: &mut impl Hasher) {

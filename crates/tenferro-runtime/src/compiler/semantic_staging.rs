@@ -19,18 +19,8 @@ pub(crate) fn stage_semantic_program(
     program: &SemanticProgram,
     options: CompilerOptions,
 ) -> Result<ExecProgram> {
-    LOWERINGS.with(|count| count.set(count.get() + 1));
+    crate::prepare_counters::count_lowering();
     build_exec_staging(program, options)
-}
-
-thread_local! {
-    static LOWERINGS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
-}
-
-/// Semantic-to-execution lowerings (staging, optimization and dot passes) run on
-/// the current thread, counted at the lowering itself (tenferro-rs#2788).
-pub(crate) fn lowering_count() -> u64 {
-    LOWERINGS.with(std::cell::Cell::get)
 }
 
 /// Staged execution programs of one semantic program, one per compiler options.

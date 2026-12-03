@@ -1254,7 +1254,7 @@ fn an_equivalent_program_object_still_gets_the_prepared_plan_from_the_cache() {
 }
 
 #[test]
-fn prepare_memo_matches_only_the_key_it_was_recorded_under() {
+fn prepare_memo_matches_a_key_or_a_structurally_identical_program() {
     let (runtime, _provider) = recording_runtime();
     let frozen = two_input_add_program();
     let other_program = two_input_add_program();
@@ -1293,41 +1293,79 @@ fn prepare_memo_matches_only_the_key_it_was_recorded_under() {
     memo.insert(&current, &first, 4);
 
     assert_eq!(memo.len(), 1);
-    assert!(memo.get(&current).is_some());
+    assert!(memo.get(&current, 4).is_some());
     assert!(memo
-        .get(&key(&frozen.program, &signature, &options, other_epoch))
+        .get(&key(&frozen.program, &signature, &options, other_epoch), 4)
         .is_none());
     assert!(memo
-        .get(&key(&frozen.program, &other_signature, &options, epoch))
+        .get(&key(&frozen.program, &other_signature, &options, epoch), 4)
         .is_none());
     assert!(memo
-        .get(&key(&frozen.program, &signature, &other_options, epoch))
+        .get(&key(&frozen.program, &signature, &other_options, epoch), 4)
+        .is_none());
+    // A structurally identical program (a re-traced graph) is the same plan:
+    // the fingerprint matches and `semantic_eq` confirms it (#2788 item 2).
+    {
+        let retraced = memo
+            .get(&key(&other_program.program, &signature, &options, epoch), 4)
+            .expect("a re-traced program is answered");
+        assert!(Arc::ptr_eq(&retraced, &first));
+    }
+    // The confirmed match is recorded against the new program, so the next
+    // prepare of that same graph is a pointer-identity hit: no second entry and
+    // no second structural comparison.
+    let spoke_to = memo.len();
+    let comparisons = crate::prepare_counters::exact_eq_count();
+    {
+        let again = memo
+            .get(&key(&other_program.program, &signature, &options, epoch), 4)
+            .expect("the recorded graph is answered");
+        assert!(Arc::ptr_eq(&again, &first));
+    }
+    assert_eq!(crate::prepare_counters::exact_eq_count(), comparisons);
+    assert_eq!(memo.len(), spoke_to);
+    // A program with a different operation is not.
+    let different_program = {
+        let mut builder = crate::program::SemanticProgramBuilder::new();
+        let left = builder
+            .input(ProgramInputSpec::new(DType::F64, [DimExpr::Const(1024)]))
+            .expect("left input");
+        let negated = builder
+            .add_op(CoreSemanticOp::Neg, &[left])
+            .expect("neg op")[0];
+        builder.finish(&[negated]).expect("frozen neg program")
+    };
+    assert!(memo
+        .get(
+            &key(&different_program.program, &signature, &options, epoch,),
+            4,
+        )
         .is_none());
     assert!(memo
-        .get(&key(&other_program.program, &signature, &options, epoch))
-        .is_none());
-    assert!(memo
-        .get(&memo_key(
-            &frozen.program,
-            runtime_id,
-            epoch,
-            other_compiler_options,
-            &signature,
-            &options,
-        ))
+        .get(
+            &memo_key(
+                &frozen.program,
+                runtime_id,
+                epoch,
+                other_compiler_options,
+                &signature,
+                &options,
+            ),
+            4,
+        )
         .is_none());
 
     // A record whose plan nobody holds any more answers nothing; the next
     // insert prunes it instead of growing the memo.
     runtime.clear_prepared_cache().expect("cleared");
     drop(first);
-    assert!(memo.get(&current).is_none());
+    assert!(memo.get(&current, 4).is_none());
     let replacement = runtime
         .prepare_for(&frozen, &signature, &PrepareOptions::new())
         .expect("replacement plan");
     memo.insert(&current, &replacement, 4);
     assert_eq!(memo.len(), 1);
-    assert!(memo.get(&current).is_some());
+    assert!(memo.get(&current, 4).is_some());
 
     // The memo accounts for what it retains: one entry record plus the shapes
     // and strides of the signature it names, and nothing for the plan.
@@ -1340,7 +1378,7 @@ fn prepare_memo_matches_only_the_key_it_was_recorded_under() {
     memo.clear();
     assert_eq!(memo.len(), 0);
     assert_eq!(memo.retained_bytes(), 0);
-    assert!(memo.get(&current).is_none());
+    assert!(memo.get(&current, 4).is_none());
 }
 
 #[test]
@@ -1372,9 +1410,14 @@ fn prepare_memo_keeps_at_most_the_configured_entry_count() {
     memo.insert(&key(&first_program.program), &first, 1);
     memo.insert(&key(&second_program.program), &second, 1);
 
-    assert_eq!(memo.len(), 1);
-    assert!(memo.get(&key(&second_program.program)).is_some());
-    assert!(memo.get(&key(&first_program.program)).is_none());
+    assert_eq!(memo.len(), 1, "the entry bound still holds");
+    assert!(memo.get(&key(&second_program.program), 4).is_some());
+    // The pruned entry is gone as a record, but the surviving entry names a
+    // structurally identical program, so it answers both (#2788 item 2).
+    let answer = memo
+        .get(&key(&first_program.program), 4)
+        .expect("structurally identical program");
+    assert!(Arc::ptr_eq(&answer, &second));
 }
 
 #[test]

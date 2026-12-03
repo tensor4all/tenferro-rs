@@ -86,6 +86,7 @@ impl SemanticIdentity {
         other: &Self,
         right: &SemanticProgram,
     ) -> bool {
+        crate::prepare_counters::count_exact_eq();
         if self.fingerprint != other.fingerprint
             || left.inputs.len() != right.inputs.len()
             || left.outputs.len() != right.outputs.len()
