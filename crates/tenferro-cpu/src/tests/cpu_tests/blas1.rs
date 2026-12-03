@@ -48,6 +48,18 @@ fn axpby(
     .unwrap();
 }
 
+fn scale(backend: &mut CpuEngine, alpha: ContractionScalar, x: &Tensor, y: &mut Tensor) {
+    crate::test_support::on_engine(backend, |session| {
+        session.scale_read_into(
+            alpha,
+            TensorRead::from_tensor(x),
+            TensorWrite::from_tensor(y),
+        )
+    })
+    .unwrap()
+    .unwrap();
+}
+
 #[test]
 fn blas1_compact_f32_f64_c32_c64_matches_scalar_references() {
     let _guard = MATERIALIZATION_TEST_LOCK.lock().unwrap();
@@ -689,4 +701,166 @@ fn blas1_cg_microfixture_uses_session_primitives_without_element_loops() {
 
     assert!((x.as_slice::<f64>().unwrap()[0] - 1.0).abs() < 1.0e-12);
     assert!((x.as_slice::<f64>().unwrap()[1] - 1.0).abs() < 1.0e-12);
+}
+
+#[test]
+fn blas1_scale_overwrites_nan_destination_exactly() {
+    let mut backend = crate::test_support::cpu_engine(1).unwrap();
+
+    let x = Tensor::from_vec_col_major(vec![2], vec![2.0_f64, -3.0]).unwrap();
+    let mut y = Tensor::from_vec_col_major(vec![2], vec![f64::NAN, f64::NAN]).unwrap();
+    scale(&mut backend, ContractionScalar::F64(2.0), &x, &mut y);
+    assert_eq!(y.as_slice::<f64>().unwrap(), &[4.0, -6.0]);
+
+    let x = Tensor::from_vec_col_major(
+        vec![2],
+        vec![Complex64::new(2.0, 1.0), Complex64::new(-3.0, 4.0)],
+    )
+    .unwrap();
+    let mut y =
+        Tensor::from_vec_col_major(vec![2], vec![Complex64::new(f64::NAN, f64::NAN); 2]).unwrap();
+    scale(
+        &mut backend,
+        ContractionScalar::C64(Complex64::new(2.0, 0.0)),
+        &x,
+        &mut y,
+    );
+    assert_eq!(
+        y.as_slice::<Complex64>().unwrap(),
+        &[Complex64::new(4.0, 2.0), Complex64::new(-6.0, 8.0)]
+    );
+}
+
+#[test]
+fn blas1_scale_compact_views_cover_all_supported_dtypes() {
+    let mut backend = crate::test_support::cpu_engine(1).unwrap();
+
+    macro_rules! check {
+        ($ty:ty, $tensor_variant:ident, $view_variant:ident, $scalar_variant:ident, $alpha:expr, $one:expr, $two:expr) => {{
+            let alpha: $ty = $alpha;
+            let (one, two): ($ty, $ty) = ($one, $two);
+            let x = Tensor::from_typed::<preset_scalar!($tensor_variant)>(
+                TypedTensor::<$ty>::from_vec_col_major(vec![2], vec![one, two]).unwrap(),
+            );
+            let mut storage = vec![two, one];
+            let view = TypedTensorViewMut::from_slice([2], [1], 0, &mut storage).unwrap();
+            crate::test_support::on_engine(&mut backend, |session| {
+                session.scale_read_into(
+                    ContractionScalar::$scalar_variant(alpha),
+                    TensorRead::from_tensor(&x),
+                    TensorWrite::from_view(TensorViewMut::$view_variant(view)),
+                )
+            })
+            .unwrap()
+            .unwrap();
+            assert_eq!(storage, vec![alpha * one, alpha * two]);
+        }};
+    }
+
+    check!(f32, F32, F32, F32, 2.0_f32, 1.0_f32, -3.0_f32);
+    check!(f64, F64, F64, F64, 2.0_f64, 1.0_f64, -3.0_f64);
+    check!(
+        Complex32,
+        C32,
+        C32,
+        C32,
+        Complex32::new(2.0, 0.0),
+        Complex32::new(1.0, 2.0),
+        Complex32::new(-3.0, 4.0)
+    );
+    check!(
+        Complex64,
+        C64,
+        C64,
+        C64,
+        Complex64::new(2.0, 0.0),
+        Complex64::new(1.0, 2.0),
+        Complex64::new(-3.0, 4.0)
+    );
+}
+
+#[test]
+fn blas1_scale_strided_destination_region_preserves_surrounding_bytes() {
+    let mut backend = crate::test_support::cpu_engine(2).unwrap();
+    // Column-major `[4, 3]` strides; region rows 0..2, columns 1..3.
+    let region = [5_usize, 6, 9, 10];
+    let alpha = 2.0_f64;
+
+    let mut storage: Vec<f64> = (0..12).map(|index| 20.0 + f64::from(index)).collect();
+    let mut expected = storage.clone();
+    let source: Vec<f64> = (0..12).map(|index| f64::from(index) - 6.0).collect();
+    let source_before = source.clone();
+    let source_region: Vec<f64> = [1_usize, 2, 5, 6].iter().map(|&i| source[i]).collect();
+    for (position, &index) in region.iter().enumerate() {
+        expected[index] = alpha * source_region[position];
+    }
+
+    let source_view = TypedTensorView::from_slice(vec![2, 2], vec![1, 4], 1, &source).unwrap();
+    let destination =
+        TypedTensorViewMut::from_slice(vec![2, 2], vec![1, 4], 5, &mut storage).unwrap();
+    crate::test_support::on_engine(&mut backend, |session| {
+        session.scale_read_into(
+            ContractionScalar::F64(alpha),
+            TensorRead::from_view(TensorView::F64(source_view)),
+            TensorWrite::from_view(TensorViewMut::F64(destination)),
+        )
+    })
+    .unwrap()
+    .unwrap();
+    assert_eq!(storage, expected);
+    assert_eq!(source, source_before);
+}
+
+#[test]
+fn blas1_invalid_scale_requests_leave_y_byte_identical() {
+    let mut backend = crate::test_support::cpu_engine(1).unwrap();
+    let x = Tensor::from_vec_col_major(vec![2], vec![1.0_f64, 2.0]).unwrap();
+    let mut y = Tensor::from_vec_col_major(vec![2], vec![10.0_f64, 20.0]).unwrap();
+
+    let before = y.as_slice::<f64>().unwrap().to_vec();
+    assert!(crate::test_support::on_engine(&mut backend, |session| {
+        session.scale_read_into(
+            ContractionScalar::F32(2.0),
+            TensorRead::from_tensor(&x),
+            TensorWrite::from_tensor(&mut y),
+        )
+    })
+    .unwrap()
+    .is_err());
+    assert_eq!(y.as_slice::<f64>().unwrap(), before.as_slice());
+
+    let mut storage = vec![10.0_f64, 20.0, 30.0, 40.0];
+    let storage_before = storage.clone();
+    let wrong_shape = Tensor::from_vec_col_major(vec![3], vec![1.0_f64; 3]).unwrap();
+    let destination = TypedTensorViewMut::from_slice(vec![2], vec![2], 0, &mut storage).unwrap();
+    assert!(crate::test_support::on_engine(&mut backend, |session| {
+        session.scale_read_into(
+            ContractionScalar::F64(2.0),
+            TensorRead::from_tensor(&wrong_shape),
+            TensorWrite::from_view(TensorViewMut::F64(destination)),
+        )
+    })
+    .unwrap()
+    .is_err());
+    assert_eq!(storage, storage_before);
+}
+
+#[test]
+fn blas1_axpby_beta_zero_still_propagates_destination_nan() {
+    let mut backend = crate::test_support::cpu_engine(1).unwrap();
+    let x = Tensor::from_vec_col_major(vec![2], vec![2.0_f64, -3.0]).unwrap();
+    let mut y = Tensor::from_vec_col_major(vec![2], vec![f64::NAN, f64::NAN]).unwrap();
+
+    axpby(
+        &mut backend,
+        ContractionScalar::F64(2.0),
+        &x,
+        ContractionScalar::F64(0.0),
+        &mut y,
+    );
+    assert!(y
+        .as_slice::<f64>()
+        .unwrap()
+        .iter()
+        .all(|value| value.is_nan()));
 }
