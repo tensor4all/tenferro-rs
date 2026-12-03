@@ -1173,6 +1173,36 @@ fn into_value_refuses_a_leaf_a_recorded_op_still_holds() -> Result<(), Error> {
 }
 
 #[test]
+fn backward_from_a_pre_refusal_loss_reaches_the_rebuilt_leaf() -> Result<(), Error> {
+    let ctx = EagerRuntime::new()?;
+    let x = ctx.variable_from(Tensor::from_vec_col_major(vec![2], vec![2.0_f64, 3.0])?)?;
+    let loss = ctx.with_eager_session(&mut tenferro_cpu::CpuEngine::serial(), |s| {
+        let squared = s.mul(&x, &x)?;
+        s.reduce_sum(&squared, Some(&[0]))
+    })?;
+
+    // The recorded loss keeps the leaf shared, so `into_value` refuses and
+    // rebuilds the handle; the original record is dropped by the refusal.
+    let handle = match x.into_value() {
+        Ok(_) => panic!("a leaf a recorded op still holds must not hand its buffer over"),
+        Err(crate::IntoValueError::NotUnique(handle)) => handle,
+        Err(crate::IntoValueError::Extract { .. }) => panic!("expected NotUnique"),
+    };
+
+    // `backward` from the loss recorded before the refusal still resolves the
+    // leaf through the runtime's value records and writes its gradient.
+    loss.runtime()
+        .with_eager_session(&mut tenferro_cpu::CpuEngine::serial(), |s| {
+            s.backward(&loss)
+        })?;
+    let gradient = handle
+        .grad()?
+        .expect("backward must write the rebuilt leaf's gradient");
+    assert_eq!(gradient.as_slice::<f64>()?, &[4.0, 6.0]);
+    Ok(())
+}
+
+#[test]
 fn into_value_refuses_a_view_layout_instead_of_changing_values() -> Result<(), Error> {
     let ctx = EagerRuntime::new()?;
     let x = ctx.constant_from(Tensor::from_vec_col_major(

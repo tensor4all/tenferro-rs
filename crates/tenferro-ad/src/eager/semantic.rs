@@ -287,6 +287,12 @@ impl SemanticValue {
         (self.node_id(), self.output)
     }
 
+    /// Whether another semantic value (for example a recorded operation's
+    /// input) shares this value's node.
+    pub(crate) fn node_is_shared(&self) -> bool {
+        Arc::strong_count(&self.node) > 1
+    }
+
     /// Stable identity of this value's node.
     pub(crate) fn node_id(&self) -> usize {
         Arc::as_ptr(&self.node) as usize
