@@ -753,8 +753,13 @@ fn blas1_session_defaults_are_unsupported_without_transfer_or_fallback() {
         ContractionScalar::F64(1.0),
         TensorWrite::from_tensor(&mut output),
     );
+    let scale = backend.scale_read_into(
+        ContractionScalar::F64(1.0),
+        TensorRead::from_tensor(&input),
+        TensorWrite::from_tensor(&mut output),
+    );
 
-    for result in [vdot.map(|_| ()), norm.map(|_| ()), axpby] {
+    for result in [vdot.map(|_| ()), norm.map(|_| ()), axpby, scale] {
         assert!(matches!(result, Err(crate::Error::Unsupported { .. })));
     }
     assert!(backend.calls.is_empty());

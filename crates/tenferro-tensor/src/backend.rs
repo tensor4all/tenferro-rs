@@ -3876,6 +3876,60 @@ pub fn validate_axpby_read_into_accum(
     validate_read_into_destination(op, std::slice::from_ref(x), y)
 }
 
+/// Validate the shared input and destination contract for
+/// [`Engine::scale_read_into`].
+///
+/// The rules mirror [`validate_axpby_read_into_accum`]: one supported BLAS-1
+/// dtype for the scalar, input, and destination; equal shapes; compatible
+/// placement; and no overlap between the input and destination storage. The
+/// destination is never read, so its previous contents do not constrain the
+/// validation.
+///
+/// # Examples
+///
+/// ```rust
+/// use tenferro_tensor::backend::validate_scale_read_into;
+/// use tenferro_tensor::{ContractionScalar, Tensor, TensorRead, TensorWrite};
+///
+/// let x = Tensor::from_vec_col_major(vec![2], vec![2.0_f64, -3.0])?;
+/// let mut y = Tensor::from_vec_col_major(vec![2], vec![f64::NAN; 2])?;
+/// validate_scale_read_into(
+///     ContractionScalar::F64(2.0),
+///     &TensorRead::from_tensor(&x),
+///     &TensorWrite::from_tensor(&mut y),
+/// )?;
+/// # Ok::<(), tenferro_tensor::Error>(())
+/// ```
+#[doc(hidden)]
+pub fn validate_scale_read_into(
+    alpha: ContractionScalar,
+    x: &TensorRead<'_>,
+    y: &TensorWrite<'_>,
+) -> crate::Result<()> {
+    let op = "Engine::scale_read_into";
+    validate_supported_blas1_dtype(op, x.dtype())?;
+    if y.dtype() != x.dtype() {
+        return Err(Error::dtype_mismatch(op, x.dtype(), y.dtype()));
+    }
+    if alpha.dtype() != x.dtype() {
+        return Err(Error::dtype_mismatch(op, x.dtype(), alpha.dtype()));
+    }
+    if x.shape() != y.shape() {
+        return Err(Error::shape_mismatch(
+            op,
+            x.shape().to_vec(),
+            y.shape().to_vec(),
+        ));
+    }
+    validate_shape_product(op, x.shape())?;
+    // INVARIANT: write-injectivity is already proved when a destination view is
+    // constructed (`validate_mutable_no_overlap`), and an owned destination is
+    // compact by construction, so no element-wise re-check is needed here. Only
+    // the `x`/`y` alias rejection below remains.
+    validate_compatible_placement(op, x, &y.as_read())?;
+    validate_read_into_destination(op, std::slice::from_ref(x), y)
+}
+
 /// # Errors
 ///
 /// Returns [`Error::Unsupported`] when `dtype` is not floating or complex.
@@ -4256,6 +4310,50 @@ pub trait Engine: TensorBackendOps + SessionCachedDot + TensorDeviceTransfer {
         Err(Error::unsupported(
             "Engine::axpby_read_into_accum",
             "backend session does not implement axpby_read_into_accum",
+        ))
+    }
+
+    /// Overwrite caller-owned storage with `y <- alpha * x` in one pass.
+    ///
+    /// Unlike [`Engine::axpby_read_into_accum`], this hook never reads an
+    /// element of `y`: every destination element is overwritten, so a
+    /// destination pre-filled with NaN or infinity cannot contaminate the
+    /// result. Scalars must have the exact tensor dtype; real coefficients for
+    /// complex vectors are represented as complex values with zero imaginary
+    /// part. The destination must be write-injective and disjoint from `x`; any
+    /// x/y storage overlap is rejected before mutation. A strided or offset
+    /// destination view is accepted, so a caller can overwrite a region of a
+    /// larger allocation.
+    ///
+    /// # Examples
+    ///
+    /// ```rust
+    /// use tenferro_tensor::{Engine, ContractionScalar, TensorRead, TensorWrite};
+    ///
+    /// fn scale(session: &mut dyn Engine, x: TensorRead<'_>, y: TensorWrite<'_>)
+    ///     -> tenferro_tensor::Result<()>
+    /// {
+    ///     session.scale_read_into(ContractionScalar::F64(2.0), x, y)
+    /// }
+    /// ```
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::Unsupported`] when the backend does not override this
+    /// capability or the dtype is unsupported; [`Error::Validation`] with
+    /// `DTypeMismatch`, `ShapeMismatch`, or `InvalidArgument` for scalar/dtype,
+    /// shape, placement, injectivity, or overlap failures; or
+    /// [`Error::RuntimeState`] for inaccessible backend storage. Invalid
+    /// requests leave the destination unchanged.
+    fn scale_read_into(
+        &mut self,
+        _alpha: ContractionScalar,
+        _x: TensorRead<'_>,
+        _y: TensorWrite<'_>,
+    ) -> crate::Result<()> {
+        Err(Error::unsupported(
+            "Engine::scale_read_into",
+            "backend session does not implement scale_read_into",
         ))
     }
 
