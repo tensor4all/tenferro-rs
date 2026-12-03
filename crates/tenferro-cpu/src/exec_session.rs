@@ -1099,6 +1099,18 @@ impl Engine for CpuEngine {
         })
     }
 
+    fn scale_read_into(
+        &mut self,
+        alpha: ContractionScalar,
+        x: TensorRead<'_>,
+        y: TensorWrite<'_>,
+    ) -> crate::Result<()> {
+        tenferro_tensor::backend::validate_scale_read_into(alpha, &x, &y)?;
+        self.run_native_with_exec(|exec, buffers| {
+            crate::blas1::scale_read_into(buffers, alpha, x, y, exec)
+        })
+    }
+
     fn native_engine(&mut self) -> Option<tenferro_tensor::NativeSessionRef<'_>> {
         // SAFETY: `CpuEngineMarker` is private to this crate, and this is the
         // only place a token carrying it is created; it always points to a
