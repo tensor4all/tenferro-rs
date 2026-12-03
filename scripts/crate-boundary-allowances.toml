@@ -34,27 +34,6 @@ files = [
 ]
 
 [[allow]]
-item = "tenferro_gpu::gpu_available"
-removed_by = "#2694 step 3"
-reason = "`#[doc(hidden)]` CUDA item of `tenferro-gpu`; replaced by the public GPU window."
-files = [
-    "crates/tenferro-einsum/tests/integration/cuda_eager_tensor.rs",
-    "crates/tenferro-einsum/tests/integration/cuda_sampled_einsum.rs",
-    "crates/tenferro-fft/src/cuda/tests/canonicalization.rs",
-    "crates/tenferro-fft/tests/cuda_fft/cache.rs",
-    "crates/tenferro-fft/tests/cuda_fft/concrete.rs",
-    "crates/tenferro-fft/tests/cuda_fft/eager.rs",
-    "crates/tenferro-fft/tests/cuda_fft/traced.rs",
-    "crates/tenferro-fft/tests/cuda_fft/validation.rs",
-    "crates/tenferro-fft/tests/cuda_fft/zero_batch.rs",
-    "crates/tenferro-linalg/benches/cuda_svd_driver.rs",
-    "crates/tenferro-linalg/benches/incremental_householder_qr.rs",
-    "crates/tenferro-linalg/tests/integration/deferred_completion.rs",
-    "crates/tenferro-linalg/tests/integration/eager_tensor.rs",
-    "crates/tenferro-linalg/tests/integration/gpu_linalg.rs",
-]
-
-[[allow]]
 item = "tenferro_gpu::upload_tensor"
 removed_by = "#2694 step 3"
 reason = "`#[doc(hidden)]` CUDA item of `tenferro-gpu`; replaced by the public GPU window."

@@ -114,6 +114,10 @@ pub(crate) fn cpu_contraction_unsupported_dtype_message(dtype: DType) -> String 
 }
 
 pub use batch_policy::{with_batch_policy, CpuBatchPolicy, CpuBatchStrategy, CpuBatchThresholds};
+/// The scalar bound of [`UninitOutput`] and [`BufferPool`], re-exported so a signature that
+/// names it resolves from the public API; see the trait for the types that satisfy it.
+#[doc(inline)]
+pub use buffer_pool::PoolScalar;
 
 pub use borrowed_engine::with_borrowed_cpu_engine;
 pub use buffer_pool::{BufferPool, BufferPoolStats};
