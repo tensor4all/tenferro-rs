@@ -472,8 +472,11 @@ fn execute_reshape(
         && matches!(cell, Some(ExecSlot::Owned(_)))
         && let Some(ExecSlot::Owned(tensor)) = cell
     {
-        // Backend storage or a count mismatch leaves the tensor in place and
-        // falls through to the copy, which reports the error it always reported.
+        // A descriptor that is not the whole compact root (a strided or offset
+        // sub-view) or a count mismatch leaves the tensor in place and falls
+        // through to the copy, which reports the error it always reported. The
+        // owned form covers host and group-backed (device) storage alike, so a
+        // device reshape is a relabel too.
         if tensor.try_reshape_in_place(&shape)
             && let Some(ExecSlot::Owned(reshaped)) = cell.take()
         {

@@ -22,6 +22,7 @@ pub fn optimize_exec_program(
     input_shapes: &[Vec<DimExpr>],
     config: OptimizerConfig,
 ) -> Result<()> {
+    crate::prepare_counters::count_optimizer_run();
     super::conj_sinking(program, input_dtypes, input_shapes)?;
     super::dot_dimension_sorter(program);
     if config.algebraic_layout_simplifier {

@@ -1,0 +1,74 @@
+//! Prepare-phase counters, counted at the source that does the work
+//! (tenferro-rs#2788).
+//!
+//! Each counter is a thread-local cell incremented by the function that
+//! performs the work, so a test can assert what a repeated `prepare` skips
+//! instead of inferring it from wall-clock time:
+//!
+//! - [`count_lowering`]: a semantic program lowered and optimized into a staged
+//!   execution program;
+//! - [`count_optimizer_run`]: the execution-IR optimizer pipeline;
+//! - [`count_compact_digest`]: a prepared-plan cache key digested for the
+//!   fingerprint probe;
+//! - [`count_exact_eq`]: a structural equality on a program or a prepared-plan
+//!   key, the confirmation a fingerprint probe needs.
+//!
+//! The public accessors are `#[doc(hidden)]` test instrumentation in the crate
+//! root.
+
+use std::cell::Cell;
+
+thread_local! {
+    static LOWERINGS: Cell<u64> = const { Cell::new(0) };
+    static OPTIMIZER_RUNS: Cell<u64> = const { Cell::new(0) };
+    static COMPACT_DIGESTS: Cell<u64> = const { Cell::new(0) };
+    static EXACT_EQS: Cell<u64> = const { Cell::new(0) };
+}
+
+fn bump(counter: &'static std::thread::LocalKey<Cell<u64>>) {
+    counter.with(|count| count.set(count.get() + 1));
+}
+
+fn read(counter: &'static std::thread::LocalKey<Cell<u64>>) -> u64 {
+    counter.with(Cell::get)
+}
+
+/// Count one semantic-to-execution lowering on this thread.
+pub(crate) fn count_lowering() {
+    bump(&LOWERINGS);
+}
+
+/// Count one execution-IR optimizer pipeline run on this thread.
+pub(crate) fn count_optimizer_run() {
+    bump(&OPTIMIZER_RUNS);
+}
+
+/// Count one prepared-plan key digest on this thread.
+pub(crate) fn count_compact_digest() {
+    bump(&COMPACT_DIGESTS);
+}
+
+/// Count one structural equality check on this thread.
+pub(crate) fn count_exact_eq() {
+    bump(&EXACT_EQS);
+}
+
+/// Lowerings on this thread.
+pub(crate) fn lowering_count() -> u64 {
+    read(&LOWERINGS)
+}
+
+/// Optimizer pipeline runs on this thread.
+pub(crate) fn optimizer_run_count() -> u64 {
+    read(&OPTIMIZER_RUNS)
+}
+
+/// Prepared-plan key digests on this thread.
+pub(crate) fn compact_digest_count() -> u64 {
+    read(&COMPACT_DIGESTS)
+}
+
+/// Structural equality checks on this thread.
+pub(crate) fn exact_eq_count() -> u64 {
+    read(&EXACT_EQS)
+}

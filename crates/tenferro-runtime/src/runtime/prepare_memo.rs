@@ -18,10 +18,15 @@
 //! resolution is a deterministic function of the program, the compiler options,
 //! the signature, the prepare options and the runtime snapshot (that is why a
 //! re-traced program with the same signature hits the same entry, and why
-//! `epoch` is part of the identity). The memo additionally requires the *same*
-//! program object. That is stricter than the freedom the cache key allows (the
-//! cache compares normalized semantics, the memo the very same allocation), but
-//! on its own it is not sufficient: one `Arc<SemanticProgram>` can be prepared
+//! `epoch` is part of the identity). The memo answers the *same* program
+//! allocation by pointer identity alone, and a structurally identical program
+//! (a re-traced graph) only after the semantic fingerprint matches and
+//! `semantic_eq` confirms it — the same two-step the prepared-plan cache uses,
+//! but before the resolution, the lowering and the key digest
+//! (tenferro-rs#2788, item 2).
+//!
+//! Pointer identity is stricter than the freedom the cache key allows, but on
+//! its own it is not sufficient: one `Arc<SemanticProgram>` can be prepared
 //! under different `CompilerOptions` (`GraphCompiler::set_compiler_options`
 //! between two `compile_frozen_program` calls on one `FrozenProgram`), so the
 //! compiler options are part of the key exactly as they are part of the cache
@@ -71,7 +76,9 @@
 //! most that many entries comparing pointers and small values; it is not a hash
 //! table and it does not shard, so the cost of a hit grows with the entry limit
 //! and two prepares on one runtime serialize on that lock. That is cheaper than
-//! the resolution and identity hash a hit replaces, but it is not free.
+//! the resolution and identity hash a hit replaces, but it is not free. A
+//! retraced match takes the lock a second time to collect its candidates and
+//! then runs `semantic_eq` unlocked.
 
 use std::mem::size_of;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -113,24 +120,58 @@ struct PreparedPlanMemoEntry {
 }
 
 impl PreparedPlanMemoEntry {
-    /// Whether this entry was created for `key` (ignoring whether its plan is
-    /// still alive).
-    fn names(&self, key: &PreparedPlanMemoKey<'_>) -> bool {
+    /// Whether this entry was created for everything in `key` except the
+    /// program object itself.
+    fn names_without_program(&self, key: &PreparedPlanMemoKey<'_>) -> bool {
         self.runtime_id == key.runtime_id
             && self.epoch == key.epoch
             && self.compiler_options == key.compiler_options
-            && Weak::ptr_eq(&self.program, &Arc::downgrade(key.program))
             && self.signature == *key.signature
             && self.options == *key.options
     }
 
-    /// The plan this entry names, if it still names `key` and the plan is
-    /// still alive.
-    fn matching(&self, key: &PreparedPlanMemoKey<'_>) -> Option<Arc<PreparedProgram>> {
-        if !self.names(key) {
+    /// Whether this entry names the very same program allocation as `key`.
+    ///
+    /// The raw pointers are compared, not two `Weak`s, so the scan over the
+    /// entries does not touch a reference count.
+    fn same_program(&self, key: &PreparedPlanMemoKey<'_>) -> bool {
+        std::ptr::eq(Weak::as_ptr(&self.program), Arc::as_ptr(key.program))
+    }
+
+    /// The plan of the same program allocation, if it is still alive.
+    ///
+    /// The pointer comparison comes first: it rejects every other entry of the
+    /// scan in one comparison, before the signature and the options of the
+    /// entry are compared.
+    fn matching_program(&self, key: &PreparedPlanMemoKey<'_>) -> Option<Arc<PreparedProgram>> {
+        if !self.same_program(key) || !self.names_without_program(key) {
             return None;
         }
         self.plan.upgrade()
+    }
+
+    /// The program and plan of a structurally identical program, if this entry
+    /// is a candidate: everything cheap matches, the program allocation differs
+    /// and the fingerprints agree. The caller confirms it with `semantic_eq`
+    /// outside the lock.
+    fn retraced_candidate(
+        &self,
+        key: &PreparedPlanMemoKey<'_>,
+    ) -> Option<(Arc<SemanticProgram>, Arc<PreparedProgram>)> {
+        // Cheapest rejections first: the pointer, then the 16-byte semantic
+        // fingerprint, then the signature and the options.
+        if self.same_program(key) {
+            return None;
+        }
+        let program = self.program.upgrade()?;
+        if program.semantic_fingerprint() != key.program.semantic_fingerprint() {
+            return None;
+        }
+        if !self.names_without_program(key) {
+            return None;
+        }
+        let plan = self.plan.upgrade()?;
+        Some((program, plan))
     }
 
     /// Whether the entry can never answer again: its plan or its program was
@@ -166,13 +207,45 @@ impl PreparedPlanMemo {
 
     /// The plan a previous prepare with this key produced, if the prepared-plan
     /// cache still holds it.
-    pub(crate) fn get(&self, key: &PreparedPlanMemoKey<'_>) -> Option<Arc<PreparedProgram>> {
-        // A poisoned memo costs a miss and nothing else: the plan then comes
-        // from the prepared-plan cache as it always did.
-        let entries = self.entries.lock().ok()?;
-        let plan = entries.iter().find_map(|entry| entry.matching(key))?;
-        self.hits.fetch_add(1, Ordering::Relaxed);
-        Some(plan)
+    ///
+    /// The same program allocation is answered by pointer identity alone. A
+    /// structurally identical program (a re-traced graph) is a different
+    /// allocation, so it is answered only after the fingerprint candidates are
+    /// confirmed with `semantic_eq`; that comparison happens outside the memo
+    /// lock so a long program does not hold it. A confirmed re-traced match is
+    /// recorded against the new program (when `max_entries` allows recording),
+    /// so the next prepare of that graph is a pointer-identity hit and does not
+    /// compare structure again.
+    pub(crate) fn get(
+        &self,
+        key: &PreparedPlanMemoKey<'_>,
+        max_entries: usize,
+    ) -> Option<Arc<PreparedProgram>> {
+        let candidates: Vec<_> = {
+            // A poisoned memo costs a miss and nothing else: the plan then comes
+            // from the prepared-plan cache as it always did.
+            let entries = self.entries.lock().ok()?;
+            if let Some(plan) = entries.iter().find_map(|entry| entry.matching_program(key)) {
+                self.hits.fetch_add(1, Ordering::Relaxed);
+                return Some(plan);
+            }
+            // The candidates are only collected here; `semantic_eq` runs below,
+            // outside the lock.
+            entries
+                .iter()
+                .filter_map(|entry| entry.retraced_candidate(key))
+                .collect()
+        };
+        for (program, plan) in candidates {
+            if program.semantic_eq(key.program) {
+                self.hits.fetch_add(1, Ordering::Relaxed);
+                if max_entries > 0 {
+                    self.insert(key, &plan, max_entries);
+                }
+                return Some(plan);
+            }
+        }
+        None
     }
 
     /// Answers that skipped the prepared-plan cache probe, since the last
@@ -221,7 +294,10 @@ impl PreparedPlanMemo {
         let Ok(mut entries) = self.entries.lock() else {
             return;
         };
-        entries.retain(|entry| !entry.is_stale(key.epoch) && !entry.names(key));
+        entries.retain(|entry| {
+            !entry.is_stale(key.epoch)
+                && !(entry.names_without_program(key) && entry.same_program(key))
+        });
         while entries.len() >= max_entries {
             entries.remove(0);
         }

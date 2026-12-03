@@ -376,6 +376,10 @@ impl AdContext {
 
     /// Forward-mode Jacobian-vector product.
     ///
+    /// A data-less placeholder tangent of the output's own context (with the
+    /// `wrt` leaf's dtype and shape) is the tangent itself and keeps its key, so
+    /// a compiled program can name it; any other data-less tangent is rejected.
+    ///
     /// # Examples
     ///
     /// ```rust
@@ -498,6 +502,13 @@ impl AdContext {
     }
 
     /// Reverse-mode vector-Jacobian product.
+    ///
+    /// The cotangent takes one of two forms, the same rule as
+    /// [`vjp_many`](Self::vjp_many): data-carrying data is bound as a fresh
+    /// input, while a data-less placeholder of the output's own context (with
+    /// the output's dtype and shape) is the seed itself and keeps its key, so
+    /// [`compile_with_inputs`](tenferro_runtime::GraphCompiler::compile_with_inputs)
+    /// can name it and the program reruns with new seed values.
     ///
     /// Complex cotangents use tenferro's Hermitian real-inner-product
     /// convention. Non-real complex cotangent seeds therefore need an explicit
