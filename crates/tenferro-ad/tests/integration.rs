@@ -109,6 +109,8 @@ mod signed_axes;
 mod staging_surface_contract;
 #[path = "integration/sym_dim.rs"]
 mod sym_dim;
+#[path = "integration/symbolic_broadcast_fusion.rs"]
+mod symbolic_broadcast_fusion;
 #[path = "integration/symbolic_grad.rs"]
 mod symbolic_grad;
 #[path = "integration/symbolic_input.rs"]
