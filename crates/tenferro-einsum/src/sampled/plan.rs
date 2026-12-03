@@ -34,6 +34,7 @@ use std::collections::{HashMap, HashSet};
 
 use crate::{Error, Result, Subscripts};
 
+use super::jobs::PairGeometry;
 use super::{SampleOptions, SampledStepKind, SampledStepReport, Samples, OP};
 
 /// One primitive operation of a plan. Slots `0..n_inputs` are the operands;
@@ -84,6 +85,12 @@ pub(crate) struct PairStep {
     /// Axis of `out` that carries the pairs.
     pub(crate) out_axis: usize,
     pub(crate) out_shape: Vec<usize>,
+    /// Set when the children were laid out as `[M, K, B, P]` and `[K, N, B, P]`
+    /// and the result as `[M, N, B, P]` (#2862): a row of either child is then
+    /// one contiguous slab and a pair is `batch` GEMMs on the slots in place,
+    /// with no gather. The concrete CPU executor takes that route; a device
+    /// engine and the eager layer run the chunked gather on the same layout.
+    pub(crate) grouped: Option<PairGeometry>,
 }
 
 impl PairStep {
@@ -284,6 +291,72 @@ fn canonical_out(lhs: &[u32], rhs: &[u32], keep: impl Fn(u32) -> bool) -> Vec<u3
             .filter(|&x| keep(x) && in_rhs.contains(&x)),
     );
     out
+}
+
+/// The child and result label orders of a pair step whose contraction is a
+/// batched GEMM per pair (#2862), with the pair label `p` last everywhere:
+/// left `[M, K, B, p]`, right `[K, N, B, p]`, result `[M, N, B, p]`, where `M`
+/// and `N` are the one-sided labels, `K` the shared labels summed here and `B`
+/// the shared labels that survive. `None` when a label is repeated on one side
+/// or a one-sided label is summed (a reduction, not a GEMM): such a step keeps
+/// its children's layout and the gather.
+struct GemmLayout {
+    left: Vec<u32>,
+    right: Vec<u32>,
+    out: Vec<u32>,
+    geometry: PairGeometry,
+}
+
+fn gemm_layout(
+    lhs: &[u32],
+    rhs: &[u32],
+    p: u32,
+    survive: impl Fn(u32) -> bool,
+    dims: &HashMap<u32, usize>,
+) -> Option<GemmLayout> {
+    let in_lhs: HashSet<u32> = lhs.iter().copied().collect();
+    let in_rhs: HashSet<u32> = rhs.iter().copied().collect();
+    if in_lhs.len() != lhs.len() || in_rhs.len() != rhs.len() {
+        return None;
+    }
+    let m: Vec<u32> = lhs
+        .iter()
+        .copied()
+        .filter(|x| !in_rhs.contains(x))
+        .collect();
+    let n: Vec<u32> = rhs
+        .iter()
+        .copied()
+        .filter(|x| !in_lhs.contains(x))
+        .collect();
+    if m.iter().chain(&n).any(|&x| !survive(x)) {
+        return None;
+    }
+    let shared = || {
+        lhs.iter()
+            .copied()
+            .filter(|x| in_rhs.contains(x) && *x != p)
+    };
+    let k: Vec<u32> = shared().filter(|&x| !survive(x)).collect();
+    let batch: Vec<u32> = shared().filter(|&x| survive(x)).collect();
+    let extent = |labels: &[u32]| labels.iter().map(|x| dims[x]).product::<usize>();
+    let geometry = PairGeometry {
+        m: extent(&m),
+        k: extent(&k),
+        n: extent(&n),
+        batch: extent(&batch),
+    };
+    let cat = |parts: [&[u32]; 3]| -> Vec<u32> {
+        let mut v: Vec<u32> = parts.concat();
+        v.push(p);
+        v
+    };
+    Some(GemmLayout {
+        left: cat([&m, &k, &batch]),
+        right: cat([&k, &n, &batch]),
+        out: cat([&m, &n, &batch]),
+        geometry,
+    })
 }
 
 fn invalid(argument: &'static str, message: impl Into<String>) -> Error {
@@ -537,6 +610,8 @@ pub(crate) fn plan(
         let survive = |x: u32| rest_set.contains(&x) || count.get(&x).copied().unwrap_or(0) > 0;
         let rows_left = l.cfg.as_ref().map_or(1, |c| c.rows);
         let rows_right = r.cfg.as_ref().map_or(1, |c| c.rows);
+        // The slots freed after the step: the children, or their relayouts.
+        let (mut free_left, mut free_right) = (l.slot, r.slot);
         let (node, kind, madds) = match (&l.cfg, &r.cfg) {
             (None, None) => {
                 let out = canonical_out(&l.labels, &r.labels, survive);
@@ -633,24 +708,55 @@ pub(crate) fn plan(
                     )
                 } else {
                     let p = b.fresh_label(rows);
-                    let lhs: Vec<u32> = l
+                    let mut lhs: Vec<u32> = l
                         .labels
                         .iter()
                         .map(|&x| if x == cl.label { p } else { x })
                         .collect();
-                    let rhs: Vec<u32> = r
+                    let mut rhs: Vec<u32> = r
                         .labels
                         .iter()
                         .map(|&x| if x == cr.label { p } else { x })
                         .collect();
-                    let out = canonical_out(&lhs, &rhs, |x| x == p || survive(x));
-                    let axis_left = l
-                        .labels
+                    let mut out = canonical_out(&lhs, &rhs, |x| x == p || survive(x));
+                    let (mut left_slot, mut right_slot) = (l.slot, r.slot);
+                    let mut left_labels = l.labels.clone();
+                    let mut right_labels = r.labels.clone();
+                    let mut grouped = None;
+                    // #2862: lay the children out as `[M, K, B, P]` and
+                    // `[K, N, B, P]` (one transpose each, only when the layout
+                    // differs), so a row is a contiguous slab and the pair a
+                    // GEMM on it instead of a gather of the row.
+                    if let Some(g) = gemm_layout(&lhs, &rhs, p, |x| x == p || survive(x), &b.dims) {
+                        let back = |labels: &[u32], c: u32| -> Vec<u32> {
+                            labels.iter().map(|&x| if x == p { c } else { x }).collect()
+                        };
+                        let target = back(&g.left, cl.label);
+                        if target != left_labels {
+                            left_slot =
+                                b.einsum(vec![left_slot], vec![left_labels], target.clone());
+                            b.free_if_temp(l.slot);
+                            free_left = left_slot;
+                            left_labels = target;
+                        }
+                        let target = back(&g.right, cr.label);
+                        if target != right_labels {
+                            right_slot =
+                                b.einsum(vec![right_slot], vec![right_labels], target.clone());
+                            b.free_if_temp(r.slot);
+                            free_right = right_slot;
+                            right_labels = target;
+                        }
+                        lhs = g.left;
+                        rhs = g.right;
+                        out = g.out;
+                        grouped = Some(g.geometry);
+                    }
+                    let axis_left = left_labels
                         .iter()
                         .position(|&x| x == cl.label)
                         .expect("cfg axis");
-                    let axis_right = r
-                        .labels
+                    let axis_right = right_labels
                         .iter()
                         .position(|&x| x == cr.label)
                         .expect("cfg axis");
@@ -659,8 +765,8 @@ pub(crate) fn plan(
                         .position(|&x| x == p)
                         .expect("pair axis survives");
                     let per_row = (b.elems(&out) / rows)
-                        .max(b.elems(&l.labels) / cl.rows)
-                        .max(b.elems(&r.labels) / cr.rows)
+                        .max(b.elems(&left_labels) / cl.rows)
+                        .max(b.elems(&right_labels) / cr.rows)
                         .max(1);
                     let chunk = (opts.max_chunk_elements / per_row).clamp(1, rows);
                     let left_rows: Vec<usize> = pair_keys
@@ -696,8 +802,8 @@ pub(crate) fn plan(
                     let out_shape = b.shape(&out);
                     let slot = b.new_slot(out_shape.clone());
                     let step = PairStep {
-                        left: l.slot,
-                        right: r.slot,
+                        left: left_slot,
+                        right: right_slot,
                         axis_left,
                         axis_right,
                         left_rows,
@@ -708,6 +814,7 @@ pub(crate) fn plan(
                         out: slot,
                         out_axis,
                         out_shape,
+                        grouped,
                     };
                     let chunks = step.chunks();
                     b.instrs.push(Instr::Pairs(Box::new(step)));
@@ -727,8 +834,8 @@ pub(crate) fn plan(
                 }
             }
         };
-        b.free_if_temp(l.slot);
-        b.free_if_temp(r.slot);
+        b.free_if_temp(free_left);
+        b.free_if_temp(free_right);
         for x in node
             .labels
             .iter()
@@ -834,7 +941,12 @@ pub(crate) fn peaks(program: &Program) -> (usize, usize) {
                 let out_per_row = per_row(step.out, step.out_axis);
                 // Concrete: the result, then each chunk's gathered rows on top.
                 bump(&mut concrete, e[step.out]);
-                let widest = step.range(0).len();
+                // The grouped CPU route (#2862) gathers nothing.
+                let widest = if step.grouped.is_some() {
+                    0
+                } else {
+                    step.range(0).len()
+                };
                 let held = (left_per_row + right_per_row) * widest;
                 concrete.1 = concrete.1.max(concrete.0 + held);
                 // Eager: per chunk the gathered rows and the piece, then the pieces stay.

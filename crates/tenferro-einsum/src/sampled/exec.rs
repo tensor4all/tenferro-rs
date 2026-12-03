@@ -19,6 +19,7 @@ use tenferro_tensor::{
     TensorRead, TensorViewMut, TensorWrite,
 };
 
+use super::jobs::{pair_jobs, PairGeometry};
 use super::plan::{Instr, PairStep, Program};
 use crate::chunked::{
     reshaped_read, reshaped_view_mut, run_chunks, run_chunks_staged, ChunkSource,
@@ -182,6 +183,76 @@ fn stage_windows(left: &TensorRead<'_>) -> bool {
     }
 }
 
+/// A gathered-pairs step on the grouped CPU route (#2862): the children are
+/// laid out `[M, K, B, P]` / `[K, N, B, P]`, so every pair is `batch` GEMMs
+/// addressing both slots in place, one `GroupedPlan` call for all pairs (one
+/// pair per job, the jobs of one left row next to each other). `None` when the
+/// route does not apply (a device engine, a non-GEMM dtype, a strided operand):
+/// the caller then runs the chunked gather on the same layout.
+fn grouped_pairs(
+    exec: &mut dyn Engine,
+    step: &PairStep,
+    geometry: PairGeometry,
+    left: &TensorRead<'_>,
+    right: &TensorRead<'_>,
+) -> Result<Option<Tensor>> {
+    use tenferro_tensor::{Complex32, Complex64, DType};
+    let dtype = left.dtype();
+    if right.dtype() != dtype
+        || !matches!(dtype, DType::F32 | DType::F64 | DType::C32 | DType::C64)
+        || stage_windows(left)
+        || !left.is_host_memory()
+        || !right.is_host_memory()
+        || !left.is_col_major_contiguous().unwrap_or(false)
+        || !right.is_col_major_contiguous().unwrap_or(false)
+    {
+        return Ok(None);
+    }
+    let mut jobs = pair_jobs(geometry, &step.left_rows, &step.right_rows, 0..step.rows());
+    // Rows-grouped: the jobs that read one left slab run next to each other.
+    jobs.sort_by_key(|job| job.lhs_offset);
+    let len = numel(&step.out_shape);
+    let shape = step.out_shape.clone();
+    let ran = tenferro_cpu::with_cpu_engine(exec, |cpu| {
+        cpu.with_contraction_exec(|cexec, _, _| {
+            fn run<T: tenferro_tensor::TensorScalar + cpueinsum::Scalar>(
+                cexec: &mut cpueinsum::Exec<'_>,
+                jobs: &[cpueinsum::GroupedGemmJob],
+                left: &TensorRead<'_>,
+                right: &TensorRead<'_>,
+                len: usize,
+                shape: Vec<usize>,
+            ) -> tenferro_tensor::Result<Tensor> {
+                let backend = |e: cpueinsum::Error| {
+                    tenferro_tensor::Error::backend_source("sampled einsum grouped pairs", e)
+                };
+                let plan =
+                    cpueinsum::GroupedPlan::<T>::new(jobs, &Default::default()).map_err(backend)?;
+                let mut out = vec![T::default(); len];
+                plan.execute_into(
+                    cexec,
+                    T::ONE,
+                    left.as_slice::<T>()?,
+                    right.as_slice::<T>()?,
+                    &mut out,
+                )
+                .map_err(backend)?;
+                Tensor::from_vec_col_major(shape, out)
+            }
+            match dtype {
+                DType::F32 => run::<f32>(cexec, &jobs, left, right, len, shape),
+                DType::F64 => run::<f64>(cexec, &jobs, left, right, len, shape),
+                DType::C32 => run::<Complex32>(cexec, &jobs, left, right, len, shape),
+                _ => run::<Complex64>(cexec, &jobs, left, right, len, shape),
+            }
+        })
+    });
+    match ran {
+        None => Ok(None),
+        Some(result) => Ok(Some(result?)),
+    }
+}
+
 fn slot<'a>(
     operands: &[TensorRead<'a>],
     temps: &'a [Option<Tensor>],
@@ -302,6 +373,22 @@ pub(crate) fn execute_concrete(
                 (*out, exec.reshape_read(read, shape)?)
             }
             Instr::Pairs(step) => {
+                if let Some(geometry) = step.grouped {
+                    let grouped = grouped_pairs(
+                        exec,
+                        step,
+                        geometry,
+                        &slot(operands, &temps, step.left)?,
+                        &slot(operands, &temps, step.right)?,
+                    )?;
+                    if let Some(result) = grouped {
+                        live += numel(result.shape());
+                        stats.peak_elements = stats.peak_elements.max(live);
+                        stats.chunks += step.chunks();
+                        temps[step.out] = Some(result);
+                        continue;
+                    }
+                }
                 let dtype = slot(operands, &temps, step.left)?.dtype();
                 // A device engine takes a destination view of at most 8 modes
                 // (CUDA dot copy ABI), and a step result has one axis per
