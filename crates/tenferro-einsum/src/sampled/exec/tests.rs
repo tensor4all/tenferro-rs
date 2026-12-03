@@ -19,11 +19,13 @@ thread_local! {
 /// one), for one-row chunks, a shorter last chunk, and a single chunk.
 #[test]
 fn staged_windows_equal_view_windows() {
-    // a[a, x, i, y] and b[x, y, k, c]: the pairs result is [a, c, x, p, y]
+    // a[a, x, i, y, z] and b[x, y, k, c]: the pairs result is [a, c, x, p, y]
     // (left-free, right-free, then the batch labels x, p, y in the left order).
+    // `z` is summed on the left alone, so the step is not a GEMM and keeps the
+    // gather on its children's own layout (#2862).
     let a = Tensor::from_vec_col_major(
-        vec![2, 2, 4, 3],
-        (0..48)
+        vec![2, 2, 4, 3, 2],
+        (0..96)
             .map(|v| f64::from(v) * 0.25 - 2.0)
             .collect::<Vec<_>>(),
     )
@@ -35,7 +37,7 @@ fn staged_windows_equal_view_windows() {
             .collect::<Vec<_>>(),
     )
     .unwrap();
-    let spec = "axiy,xykc->axiykc";
+    let spec = "axiyz,xykc->axiykc";
     let (i, k) = (u32::from(b'i'), u32::from(b'k'));
     // Five distinct (i, k) pairs of the eight.
     let samples = Samples::new([i, k], 5, vec![0, 3, 1, 2, 2, 0, 1, 1, 0, 1]);
@@ -89,4 +91,100 @@ fn staged_windows_equal_view_windows() {
         assert_eq!(got.1.gathered_rows, want.1.gathered_rows, "cap {cap}");
     }
     assert_eq!(chunk_counts, vec![5, 3, 1], "one-row, shorter tail, single");
+}
+
+/// #2862: a GEMM-shaped pair step is planned on `[M, K, B, P]` / `[K, N, B, P]`
+/// children with the pair axis last, and the grouped CPU route gives the same
+/// result as the chunked gather on that layout (forced through the staged
+/// device route on the host) while gathering no pair rows, for f64 and c64.
+#[test]
+fn grouped_pairs_equal_the_gather_and_gather_no_pair_rows() {
+    use tenferro_tensor::Complex64;
+    // a[a, x, i, y, j] and b[x, j, y, k, c]: j is summed (K), x and y are
+    // batch labels (B), a and c the free labels (M, N), i and k sampled.
+    let (sa, sb) = (vec![2, 2, 4, 3, 3], vec![2, 3, 3, 2, 3]);
+    let (na, nb) = (sa.iter().product::<usize>(), sb.iter().product::<usize>());
+    let spec = "axiyj,xjykc->axiykc";
+    let (i, k) = (u32::from(b'i'), u32::from(b'k'));
+    let samples = Samples::new([i, k], 6, vec![0, 3, 1, 2, 2, 0, 1, 1, 0, 1, 0, 1]);
+    let fa: Vec<f64> = (0..na).map(|v| (v as f64) * 0.25 - 3.0).collect();
+    let fb: Vec<f64> = (0..nb).map(|v| 1.5 - (v as f64) * 0.125).collect();
+    for complex in [false, true] {
+        let (a, b) = if complex {
+            let c = |v: &[f64], s: f64| -> Vec<Complex64> {
+                v.iter().map(|&x| Complex64::new(x, s * x + 0.5)).collect()
+            };
+            (
+                Tensor::from_vec_col_major(sa.clone(), c(&fa, 0.5)).unwrap(),
+                Tensor::from_vec_col_major(sb.clone(), c(&fb, -0.25)).unwrap(),
+            )
+        } else {
+            (
+                Tensor::from_vec_col_major(sa.clone(), fa.clone()).unwrap(),
+                Tensor::from_vec_col_major(sb.clone(), fb.clone()).unwrap(),
+            )
+        };
+        for cap in [8, 1000] {
+            let options = SampleOptions::default()
+                .max_chunk_elements(cap)
+                .outer_select_ratio(0.0);
+            let plan = SampledEinsumPlan::prepare(&[&a, &b], spec, &samples, &options).unwrap();
+            let step = plan
+                .program
+                .instrs
+                .iter()
+                .find_map(|instr| match instr {
+                    Instr::Pairs(step) => Some(step),
+                    _ => None,
+                })
+                .expect("a pairs step");
+            let g = step.grouped.expect("a GEMM-shaped step is grouped");
+            assert_eq!((g.m, g.k, g.n, g.batch), (2, 3, 3, 6));
+            assert_eq!(step.out_axis + 1, step.out_shape.len(), "pair axis last");
+            assert_eq!(
+                step.axis_left + 1,
+                plan.program.slot_shapes[step.left].len()
+            );
+            assert_eq!(
+                step.axis_right + 1,
+                plan.program.slot_shapes[step.right].len()
+            );
+
+            let mut engine = CpuEngine::serial();
+            let got = plan.execute_with_stats(&[&a, &b], &mut engine).unwrap();
+            FORCE_STAGED.with(|f| f.set(true));
+            let want = plan.execute_with_stats(&[&a, &b], &mut engine);
+            FORCE_STAGED.with(|f| f.set(false));
+            let want = want.unwrap();
+            assert_eq!(got.0.shape(), want.0.shape());
+            let pairs = 2 * step.rows();
+            assert_eq!(
+                got.1.gathered_rows + pairs,
+                want.1.gathered_rows,
+                "cap {cap}"
+            );
+            assert_eq!(
+                got.1.peak_elements,
+                plan.report().peak_elements,
+                "cap {cap}"
+            );
+            if complex {
+                let (g, w) = (
+                    got.0.as_slice::<Complex64>().unwrap(),
+                    want.0.as_slice::<Complex64>().unwrap(),
+                );
+                for (x, y) in g.iter().zip(w) {
+                    assert!((x - y).norm() <= 1e-12 * (1.0 + y.norm()), "{x} vs {y}");
+                }
+            } else {
+                let (g, w) = (
+                    got.0.as_slice::<f64>().unwrap(),
+                    want.0.as_slice::<f64>().unwrap(),
+                );
+                for (x, y) in g.iter().zip(w) {
+                    assert!((x - y).abs() <= 1e-12 * (1.0 + y.abs()), "{x} vs {y}");
+                }
+            }
+        }
+    }
 }
