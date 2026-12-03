@@ -14,6 +14,7 @@ import xml.etree.ElementTree as ET
 
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
+WORKFLOW_RESOLVER_PATH = ROOT / "scripts" / "ci" / "review_gate_workflow.py"
 
 
 DOCUMENTATION_REQUIREMENT_HOMES = (
@@ -72,6 +73,24 @@ DOCUMENTATION_REQUIREMENT_HOMES = (
 
 def read(relative: str) -> str:
     return (ROOT / relative).read_text(encoding="utf-8")
+
+
+def load_workflow_resolver():
+    """Load the resolver that finds the review gate workflow by its content.
+
+    The workflow was renamed out of `review_bot.yml` in #2877, so the docs checks
+    audit whatever file currently publishes the required
+    `repository rules review gate` check instead of a path that no longer exists.
+    """
+
+    spec = importlib.util.spec_from_file_location(
+        "review_gate_workflow", WORKFLOW_RESOLVER_PATH
+    )
+    if spec is None or spec.loader is None:
+        raise RuntimeError(f"unable to load {WORKFLOW_RESOLVER_PATH}")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
 
 
 def read_toml(relative: str) -> dict:
@@ -307,24 +326,24 @@ def test_ci_enforces_public_error_docs_and_extension_clippy() -> None:
 
 
 def test_review_bot_workflow_exists() -> None:
-    text = read(".github/workflows/review_bot.yml")
+    path, text = load_workflow_resolver().review_bot_workflow()
 
-    assert "name: review bot" in text
-    assert "name: repository rules review gate" in text
+    assert "name: review bot" in text, path.name
+    assert "name: repository rules review gate" in text, path.name
     # The external LLM review is permanently disabled: the review runs the
     # deterministic checks with an explicit skip reason and never sends the
     # diff to a model provider.
-    assert "DEEPSEEK_API_KEY" not in text
-    assert "--llm-skipped-reason" in text
-    assert "rules-review:waive" in text
+    assert "DEEPSEEK_API_KEY" not in text, path.name
+    assert "--llm-skipped-reason" in text, path.name
+    assert "rules-review:waive" in text, path.name
 
 
 def test_review_bot_runs_deterministic_checks_without_llm() -> None:
-    text = read(".github/workflows/review_bot.yml")
+    path, text = load_workflow_resolver().review_bot_workflow()
 
-    assert "--dry-run" in text
-    assert "deepseek-v4-pro" not in text
-    assert "DEEPSEEK_MODEL" not in text
+    assert "--dry-run" in text, path.name
+    assert "deepseek-v4-pro" not in text, path.name
+    assert "DEEPSEEK_MODEL" not in text, path.name
 
 
 def test_repo_settings_requires_repository_rules_review() -> None:

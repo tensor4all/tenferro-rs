@@ -9,7 +9,7 @@ on:
       - ".github/workflows/ci*.yml"
       - ".github/workflows/CI_gpu.yml"
       - ".github/workflows/runpod-*.yml"
-      - ".github/workflows/review_bot.yml"
+      - ".github/workflows/review-gate*.yml"
       - ".github/workflows/pr-verification.yml"
       - ".github/workflows/local-gpu-gate.yml"
       - ".github/workflows/creusot-proof.yml"

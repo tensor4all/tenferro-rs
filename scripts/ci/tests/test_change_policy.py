@@ -118,14 +118,14 @@ class ChangePolicyTests(unittest.TestCase):
                 self.assertFalse(policy.run_macos)
 
     def test_review_gate_python_scripts_use_ci_config_lane(self) -> None:
-        """`review_bot.yml` runs the reviewer; no pod ever imports either file.
+        """The review-gate workflow runs the reviewer; no pod imports either file.
 
         Both files are Python, and the device suite the paid lane runs cannot
-        observe them: `.github/workflows/review_bot.yml` executes
-        `repository-rules-review.py` from the trusted base revision, and
-        `test-repository-rules-review.py` is the fixture suite that exercises
-        it. A Python-only change to either therefore belongs to the CI
-        configuration lane and must not reserve a pod (#2512).
+        observe them: the review-gate workflow (renamed out of `review_bot.yml`
+        in #2877) executes `repository-rules-review.py` from the trusted base
+        revision, and `test-repository-rules-review.py` is the fixture suite
+        that exercises it. A Python-only change to either therefore belongs to
+        the CI configuration lane and must not reserve a pod (#2512).
         """
         for path in (
             "scripts/repository-rules-review.py",
