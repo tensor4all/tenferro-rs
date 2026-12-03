@@ -36,8 +36,10 @@ impl<T: PoolScalar> UninitOutput<T> {
     /// Takes a compact column-major output of `shape` from `pool`.
     ///
     /// # Errors
-    /// Returns a validation error if the shape product or layout overflows,
-    /// or a backend error if the allocation cannot be reserved.
+    /// Returns [`tenferro_tensor::Error::Validation`] with
+    /// `ValidationError::InvalidArgument` when the shape product or the compact
+    /// stride arithmetic overflows, or [`tenferro_tensor::Error::BackendSource`]
+    /// when the pool cannot reserve the requested bytes.
     pub fn new(pool: &BufferPool, shape: impl IntoShapeVec) -> Result<Self> {
         PooledUninitOutput::new(pool, shape).map(Self)
     }
@@ -53,7 +55,10 @@ impl<T: PoolScalar> UninitOutput<T> {
     /// Every element of the output must have been initialized.
     ///
     /// # Errors
-    /// Returns a backend error if the tensor cannot be assembled.
+    /// Returns [`tenferro_tensor::Error::Validation`] with
+    /// `ValidationError::IntegerOverflow` when the compact column-major strides of
+    /// the shape overflow `isize`, or `ValidationError::ShapeDataLengthMismatch`
+    /// when the initialized element count disagrees with the shape product.
     pub unsafe fn assume_init(self) -> Result<TypedTensor<T>> {
         // SAFETY: forwarded caller contract.
         unsafe { self.0.assume_init_recycled() }

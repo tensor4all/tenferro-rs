@@ -587,7 +587,8 @@ impl CudaRuntime {
     ///
     /// # Errors
     ///
-    /// The closure's own failure, and the runtime's when the context cannot be activated.
+    /// [`crate::Error::RuntimeStateSource`] when the runtime cannot activate the context, and the
+    /// closure's own error otherwise.
     pub fn with_current_context<R>(
         &self,
         op: &'static str,

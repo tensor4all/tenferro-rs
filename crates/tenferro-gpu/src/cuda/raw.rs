@@ -552,7 +552,8 @@ impl CudaEngine {
     ///
     /// # Errors
     ///
-    /// The closure's own failure, and the runtime's when the scope cannot be opened.
+    /// [`crate::Error::RuntimeStateSource`] when the runtime refuses or fails to open the raw
+    /// scope, and the closure's own error otherwise.
     pub fn with_raw<R>(
         &mut self,
         _op: &'static str,
