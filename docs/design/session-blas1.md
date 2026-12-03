@@ -22,9 +22,15 @@ fn axpby_read_into_accum(
     beta: ContractionScalar,
     y: TensorWrite<'_>,
 ) -> Result<()>;
+fn scale_read_into(
+    &mut self,
+    alpha: ContractionScalar,
+    x: TensorRead<'_>,
+    y: TensorWrite<'_>,
+) -> Result<()>;
 ```
 
-Defaults return typed `Unsupported`. They never transfer, construct a CPU backend, or fall back. CPU backend/session implementations override all three. No new operation-family crate or solver API is introduced.
+Defaults return typed `Unsupported`. They never transfer, construct a CPU backend, or fall back. CPU backend/session implementations override these hooks. Other engines keep the default `Unsupported` until they implement them. No new operation-family crate or solver API is introduced.
 
 `ContractionScalar` is reused rather than adding another scalar enum. `alpha` and `beta` must have the exact tensor dtype; callers represent real coefficients for complex vectors as complex values with zero imaginary part. Supported tensor dtypes are F32, F64, C32, and C64.
 
@@ -34,7 +40,8 @@ Shared backend-neutral validation runs before allocation or destination mutation
 
 - `vdot_read`: identical dtype, shape, element count, and compatible placement; result is a rank-0 tensor of the input dtype; computes `sum(conj(lhs) * rhs)`.
 - `norm_squared_read`: supported dtype and placement; result is rank-0 F32 for F32/C32 and F64 for F64/C64; computes the real nonnegative sum of squared magnitudes without `sqrt`.
-- `axpby_read_into_accum`: exact x/y shape, dtype, placement, scalar dtype, write-injective destination (compact, strided, or offset), and conservative x/y non-overlap. All failures occur before mutation. It computes `y <- alpha*x + beta*y` in one destination pass.
+- `axpby_read_into_accum`: exact x/y shape, dtype, placement, scalar dtype, write-injective destination (compact, strided, or offset), and conservative x/y non-overlap. All failures occur before mutation. It computes `y <- alpha*x + beta*y` in one destination pass and deliberately reads the old destination, so `beta = 0` still propagates an old NaN.
+- `scale_read_into`: the same shape, dtype, placement, scalar dtype, write-injective destination, and conservative x/y non-overlap rules. It computes `y <- alpha*x` without reading any destination element, so a NaN/Inf-filled destination is fully overwritten. All failures occur before mutation.
 
 Any x/y storage overlap is rejected with the existing typed destination-overlap validation error. Supporting exact alias is unnecessary and would weaken the simple mutation proof. Empty tensors preserve the same contracts: dot/norm return zero and AXPBY is a validated no-op.
 
@@ -56,12 +63,18 @@ When `y` is strided or offset, build a `StridedViewMut` for the destination and 
 
 Both loops execute inside the repository CPU context. One-thread sessions use a serial zip loop; multi-thread sessions use Rayon only inside `CpuExecutionContext::with_native_parallelism`, with disjoint destination chunks. Neither path allocates a full-size temporary.
 
+### Overwriting scale
+
+The compact path wraps `x` and the destination bytes as one-dimensional `StridedView`/`StridedViewMut` values and calls `strided_kernel::copy_scale_into`. The general path builds the same views from the caller's strides and offsets, including a destination view at a nonzero offset, and uses the same `copy_scale_into` traversal. `copy_scale_into` is the overwriting map (`dest[i] = alpha * src[i]`); it reads only `x`, so the destination's previous bytes never enter the computation. Both paths run under the caller-held execution token and stage nothing tensor-sized.
+
 ## Tests and benchmark
 
 - CPU F32/F64/C32/C64 compact values for all operations against scalar references; complex VDOT conjugates only lhs.
 - Strided lhs/rhs VDOT and norm consume provider/strided views; strided x AXPBY into a compact destination records exactly one materialization; the strided-destination path records none.
 - Strided/offset destination regions inside a larger allocation (with compact and with strided `x`) accumulate the expected values and leave the surrounding bytes byte-identical.
 - Invalid dtype/shape/placement/scalar/overlap cases prove destination bytes unchanged.
+- `scale_read_into` overwrites NaN-filled F64 and C64 destinations with the exact expected values; compact and strided/offset destinations are covered, and bytes outside a destination region stay unchanged.
+- Invalid scale dtype/shape/scalar/overlap cases prove destination bytes unchanged, while AXPBY with `beta = 0` still propagates an old destination NaN.
 - A fake unsupported session returns typed `Unsupported` and records no transfer/fallback.
 - Allocation instrumentation proves norm and fused AXPBY allocate no full-size temporary; VDOT allocates only rank-0 output plus provider-bounded bookkeeping.
 - A downstream-style CG microfixture uses `copy_read_into`, VDOT, norm-squared, and AXPBY without manual element loops.
@@ -69,7 +82,7 @@ Both loops execute inside the repository CPU context. One-thread sessions use a 
 
 ## Numerical order
 
-VDOT follows the selected dot provider's reduction order. Norm-squared follows strided-kernel reduction order. Results are tested with dtype-appropriate tolerances rather than bitwise equality. AXPBY is elementwise and deterministic for a fixed scalar implementation.
+VDOT follows the selected dot provider's reduction order. Norm-squared follows strided-kernel reduction order. Results are tested with dtype-appropriate tolerances rather than bitwise equality. AXPBY and scale are elementwise and deterministic for a fixed scalar implementation.
 
 ## Non-goals
 

@@ -661,6 +661,7 @@ inline `#[cfg(test)]` restriction from it.
   | Static slice, reverse, pad, concatenate | `strided-kernel` (`ErasedSlicePlan`, `ErasedReversePlan`, `ErasedPadPlan`, `ErasedConcatenatePlan`) |
   | Structural (`transpose`, `broadcast`, `extract_diag`, `embed_diagonal`, `tril`/`triu`) | `strided-kernel` (view/copy and dense full-overwrite kernels) |
   | AXPBY (`y = alpha*x + beta*y`) | `strided-kernel::axpby_accum` |
+  | Scale (`y = alpha*x`) | `strided-kernel::copy_scale_into` |
   | Gather | `strided-kernel` (`ErasedGatherPlan`) |
   | Additive scatter | `strided-kernel` (`ErasedScatterPlan`) |
   | Fixed-window dynamic slice/update | `strided-kernel` (`ErasedDynamicSlicePlan`, `ErasedDynamicUpdateSlicePlan`) |
