@@ -1092,6 +1092,87 @@ fn calling_thread_capture_trace_governs_a_session_callback() -> Result<(), Error
 }
 
 #[test]
+fn into_value_hands_a_unique_leaf_the_buffer_it_retained() -> Result<(), Error> {
+    let ctx = EagerRuntime::new()?;
+    let tensor = host_leaf_tensor(0.125)?;
+    let source = tensor.as_slice::<f32>()?.as_ptr();
+    let leaf = ctx.constant_from(tensor)?;
+    assert_leaf_keeps_buffer(&leaf, source)?;
+
+    // A unique leaf has no other handle on its retained allocation, so
+    // extraction returns that allocation instead of copying its values.
+    let extracted = match leaf.into_value() {
+        Ok(extracted) => extracted,
+        Err(_) => panic!("a uniquely owned leaf must hand its retained tensor back"),
+    };
+    assert_eq!(extracted.shape(), &[16, 16]);
+    assert_eq!(
+        extracted.as_slice::<f32>()?.as_ptr(),
+        source,
+        "the extracted tensor must be the retained buffer, not a copy"
+    );
+    Ok(())
+}
+
+#[test]
+fn into_value_refuses_a_leaf_a_recorded_op_still_holds() -> Result<(), Error> {
+    let ctx = EagerRuntime::new()?;
+    let x = ctx.variable_from(Tensor::from_vec_col_major(vec![2], vec![2.0_f64, 3.0])?)?;
+    let key = x.key.clone();
+    let trace = x.trace.clone();
+    let ctx_id = x.ctx_id();
+    let grad_slot = Arc::clone(&x.grad_slot);
+
+    // The recorded operation keeps the leaf's semantic handle, and with it the
+    // retained allocation, alive: extraction must refuse rather than copy.
+    let loss = ctx.with_eager_session(&mut tenferro_cpu::CpuEngine::serial(), |s| {
+        let squared = s.mul(&x, &x)?;
+        s.reduce_sum(&squared, Some(&[0]))
+    })?;
+    // Hold `loss` across the refusal: dropping it would release the recorded
+    // operation and with it the leaf's shared retained allocation.
+    assert_eq!(loss.value()?.as_slice::<f64>()?, &[13.0]);
+
+    let handle = match x.into_value() {
+        Ok(_) => panic!("a leaf a recorded op still holds must not hand its buffer over"),
+        Err(crate::IntoValueError::NotUnique(handle)) => handle,
+        Err(crate::IntoValueError::Extract { .. }) => {
+            panic!("a shared retained allocation refuses with NotUnique, not Extract")
+        }
+    };
+    assert_eq!(handle.key, key, "the refused handle keeps its value key");
+    assert_eq!(
+        handle.trace.is_some(),
+        trace.is_some(),
+        "the refused handle keeps its trace"
+    );
+    assert_eq!(
+        handle.ctx_id(),
+        ctx_id,
+        "the refused handle keeps its context"
+    );
+    assert!(
+        Arc::ptr_eq(&handle.grad_slot, &grad_slot),
+        "the refused handle keeps its gradient slot"
+    );
+
+    // The refused handle is still a working leaf: it reads its value, records
+    // new operations, and differentiation through them uses the gradient slot
+    // the rebuilt handle kept.
+    assert_eq!(handle.value()?.as_slice::<f64>()?, &[2.0, 3.0]);
+    let gradient =
+        handle
+            .runtime()
+            .with_eager_session(&mut tenferro_cpu::CpuEngine::serial(), |s| {
+                let squared = s.mul(&handle, &handle)?;
+                let loss = s.reduce_sum(&squared, None)?;
+                s.grad(&loss, &handle)
+            })?;
+    assert_eq!(gradient.value()?.as_slice::<f64>()?, &[4.0, 6.0]);
+    Ok(())
+}
+
+#[test]
 fn into_value_refuses_a_view_layout_instead_of_changing_values() -> Result<(), Error> {
     let ctx = EagerRuntime::new()?;
     let x = ctx.constant_from(Tensor::from_vec_col_major(
