@@ -84,6 +84,7 @@ host	tenferro-ad	eager::tests::leaf_session::runtime_bound_scaling_preserves_err
 host	tenferro-ad	eager::tests::leaf_session::runtime_bound_scatter_preserves_values_ad_and_foreign_checks
 host	tenferro-ad	eager::tests::leaf_session::runtime_bound_triangles_preserve_values_gradients_and_runtime_identity
 host	tenferro-ad	eager::tests::leaf_session::runtime_bound_unary_family_preserves_values_and_ad
+host	tenferro-ad	eager::tests::leaf_session::backward_from_a_pre_refusal_loss_reaches_the_rebuilt_leaf
 host	tenferro-ad	eager::tests::multi_input::backward_shares_one_fragment_per_node_and_separates_active_masks
 host	tenferro-ad	eager::tests::variants::a_length_embedding_derivative_is_keyed_by_shape
 host	tenferro-ad	eager::tests::variants::a_new_structure_over_known_variants_derives_nothing
