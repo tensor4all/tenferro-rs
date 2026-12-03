@@ -2474,15 +2474,56 @@ fn reads_built_on_an_external_payload_answer_instead_of_aborting() {
     assert!(transposed.tensor_read().is_none());
 }
 
-/// #2790: a descriptor that is the whole compact root can be relabelled in
-/// place, so a device or group-backed buffer is moved rather than copied.
-#[test]
-fn typed_tensor_try_reshape_in_place_relabels_a_whole_group_descriptor() {
-    let source =
-        Tensor::from_vec_col_major(vec![6], vec![1.0_f64, 2.0, 3.0, 4.0, 5.0, 6.0]).unwrap();
+/// A group-backed `f64` tensor whose descriptor is the whole compact root of
+/// `values`; the shape is `[values.len()]`.
+fn whole_group_tensor(values: Vec<f64>) -> Tensor {
+    let source = Tensor::from_vec_col_major(vec![values.len()], values).unwrap();
     let mut group = crate::AllocationGroup::new();
     let slot = group.append_tensor(source).unwrap();
-    let mut tensor = group.take_tensor(slot).unwrap();
+    group.take_tensor(slot).unwrap()
+}
+
+/// The group-backed owner of the compact `[1..3]` slice of a four-element
+/// `f64` root: a descriptor with offset one over a wider allocation (#2023).
+fn offset_slice_group_tensor() -> Tensor {
+    let value = TensorValue::from_tensor(
+        Tensor::from_vec_col_major(vec![4], vec![1.0_f64, 2.0, 3.0, 4.0]).unwrap(),
+    )
+    .slice_view(&SliceConfig {
+        starts: vec![1],
+        limits: vec![3],
+        strides: vec![1],
+    })
+    .unwrap();
+    let (group, slot, _, _) = value
+        .try_into_group_parts()
+        .expect("a pooled value enters a group");
+    group
+        .into_tensor(slot)
+        .expect("a compact root-spanning slice extracts")
+}
+
+/// Address and byte length of the allocation root a group-backed tensor reads.
+fn group_root_identity(tensor: &Tensor) -> (usize, usize) {
+    let typed = tensor.as_typed::<f64>().expect("an f64 tensor");
+    let root = typed.as_view().host_storage().expect("a host root");
+    (root.as_ptr() as usize, std::mem::size_of_val(root))
+}
+
+/// #2790: a descriptor that is the whole compact root can be relabelled in
+/// place, so a device or group-backed buffer is moved rather than copied.
+///
+/// The move has to rewrite the descriptor the group carries, not only the shape
+/// cached on the tensor: the descriptor is the storage truth, so a relabel of
+/// the cached copy alone would leave the two at different extents. The
+/// assertions below therefore read the descriptor and the allocation back out
+/// of the group, and pin both against what they were before the move.
+#[test]
+fn typed_tensor_try_reshape_in_place_relabels_a_whole_group_descriptor() {
+    let mut tensor = whole_group_tensor(vec![1.0, 2.0, 3.0, 4.0, 5.0, 6.0]);
+    // The buffer the move must keep instead of copying.
+    let root = group_root_identity(&tensor);
+    assert_eq!(root.1, 6 * std::mem::size_of::<f64>());
 
     assert!(tensor.try_reshape_in_place(&[2, 3]));
 
@@ -2494,4 +2535,84 @@ fn typed_tensor_try_reshape_in_place_relabels_a_whole_group_descriptor() {
         tensor.as_slice::<f64>().unwrap(),
         &[1.0, 2.0, 3.0, 4.0, 5.0, 6.0]
     );
+
+    {
+        let typed = tensor.as_typed::<f64>().expect("an f64 tensor");
+        // The cached shape and layout were relabelled too.
+        assert_eq!(typed.shape(), &[2, 3]);
+        assert_eq!(typed.strides(), &[1, 2]);
+        // And so was the descriptor: this reads the layout the group carries.
+        let descriptor = typed.physical_layout();
+        assert_eq!(descriptor.shape(), &[2, 3]);
+        assert_eq!(descriptor.strides(), &[1, 2]);
+        assert_eq!(descriptor.offset(), 0);
+    }
+
+    // The same allocation, still whole, read straight out of the group.
+    let (group, slot) = tensor.into_group_parts();
+    let carried = group.descriptor_layout(slot).expect("a live descriptor");
+    assert_eq!(carried.shape(), &[2, 3]);
+    assert_eq!(carried.strides(), &[1, 2]);
+    assert_eq!(carried.offset(), 0);
+    assert_eq!(group.descriptor_backing_len(slot), Some(6));
+    assert_eq!(group.host_root_metadata::<f64>(slot), Some(root));
+}
+
+/// #2790: a compact sub-view of a wider root is refused, not relabelled.
+///
+/// Its element count matches, so only the `0..n` logical-range condition can
+/// refuse it; a relabel would make the descriptor read the root prefix instead
+/// of the slice.
+#[test]
+fn typed_tensor_try_reshape_in_place_refuses_a_group_sub_view() {
+    let mut tensor = offset_slice_group_tensor();
+    let root = group_root_identity(&tensor);
+    assert_eq!(root.1, 4 * std::mem::size_of::<f64>());
+    assert_eq!(tensor.as_slice::<f64>().unwrap(), &[2.0, 3.0]);
+
+    assert!(!tensor.try_reshape_in_place(&[1, 2]));
+
+    // Refused means untouched: the same logical slice, descriptor and root.
+    assert_eq!(tensor.shape(), &[2]);
+    {
+        let typed = tensor.as_typed::<f64>().expect("an f64 tensor");
+        let descriptor = typed.physical_layout();
+        assert_eq!(descriptor.shape(), &[2]);
+        assert_eq!(descriptor.strides(), &[1]);
+        assert_eq!(descriptor.offset(), 1);
+    }
+    assert_eq!(tensor.as_slice::<f64>().unwrap(), &[2.0, 3.0]);
+
+    let (group, slot) = tensor.into_group_parts();
+    let carried = group.descriptor_layout(slot).expect("a live descriptor");
+    assert_eq!(carried.shape(), &[2]);
+    assert_eq!(carried.strides(), &[1]);
+    assert_eq!(carried.offset(), 1);
+    assert_eq!(group.descriptor_backing_len(slot), Some(4));
+    assert_eq!(group.host_root_metadata::<f64>(slot), Some(root));
+}
+
+/// #2790: an element-count mismatch is refused even for a whole-root
+/// descriptor, and the tensor is left as it was.
+#[test]
+fn typed_tensor_try_reshape_in_place_refuses_a_group_count_mismatch() {
+    let mut tensor = whole_group_tensor(vec![1.0, 2.0, 3.0, 4.0, 5.0, 6.0]);
+    let root = group_root_identity(&tensor);
+
+    assert!(!tensor.try_reshape_in_place(&[7]));
+    assert!(!tensor.try_reshape_in_place(&[2, 4]));
+
+    assert_eq!(tensor.shape(), &[6]);
+    assert_eq!(
+        tensor.as_slice::<f64>().unwrap(),
+        &[1.0, 2.0, 3.0, 4.0, 5.0, 6.0]
+    );
+
+    let (group, slot) = tensor.into_group_parts();
+    let carried = group.descriptor_layout(slot).expect("a live descriptor");
+    assert_eq!(carried.shape(), &[6]);
+    assert_eq!(carried.strides(), &[1]);
+    assert_eq!(carried.offset(), 0);
+    assert_eq!(group.descriptor_backing_len(slot), Some(6));
+    assert_eq!(group.host_root_metadata::<f64>(slot), Some(root));
 }
