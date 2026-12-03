@@ -56,7 +56,30 @@ impl crate::gpu::Backend for CudaBackend {
 }
 
 /// Whether any CUDA device is usable, probed through the CUDA runtime.
-#[doc(hidden)]
+///
+/// A capability query, not an action: it asks the runtime how many devices it can open and
+/// reports whether that count is non-zero, so nothing is bound, allocated or configured and
+/// the answer is the same however often it is asked. Call it before [`CudaEngine::open`] to
+/// turn "this host has no CUDA device" into a skip instead of an error.
+///
+/// Only the cost of the probe is paid: a driver that is missing or refuses discovery counts
+/// as unavailable rather than as a failure.
+///
+/// # Panics
+///
+/// Panics when `TENFERRO_REQUIRE_GPU` is set and no device is usable, which is how a hardware
+/// lane refuses to report success without hardware. Leave the variable unset for the ordinary
+/// query.
+///
+/// # Examples
+///
+/// ```
+/// use tenferro_gpu::cuda::gpu_available;
+///
+/// // The probe is idempotent: a host without a CUDA device simply reports `false`.
+/// let available = gpu_available();
+/// assert_eq!(available, gpu_available());
+/// ```
 pub fn gpu_available() -> bool {
     let available = t4a_cuda_runtime::device_count()
         .map(|count| count > 0)

@@ -15,6 +15,13 @@ use crate::buffer_pool::{BufferPool, PoolScalar};
 /// Until [`UninitOutput::assume_init`] is called, only `MaybeUninit` access
 /// is exposed.
 ///
+/// # Scalar types
+///
+/// `T` is bounded by [`PoolScalar`], the sealed trait of the scalar dtypes tenferro
+/// pools for CPU execution. The types that satisfy it are `f32`, `f64`, `i32`, `i64`,
+/// `bool`, [`num_complex::Complex32`] and [`num_complex::Complex64`]; the bound is
+/// sealed, so no other type can be substituted.
+///
 /// # Examples
 ///
 /// ```

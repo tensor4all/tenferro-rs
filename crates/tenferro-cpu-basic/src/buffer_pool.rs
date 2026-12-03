@@ -124,7 +124,10 @@ impl fmt::Debug for BufferPool {
 /// Scalar types supported by [`BufferPool`].
 ///
 /// The trait is sealed to the scalar dtypes that tenferro currently pools for
-/// CPU execution.
+/// CPU execution: `f32`, `f64`, `i32`, `i64`, `bool`, [`num_complex::Complex32`] and
+/// [`num_complex::Complex64`]. Because it is sealed, an extension cannot implement it for
+/// its own type; it is public so a signature that names it (such as
+/// [`crate::PooledUninitOutput`]'s) can be resolved, not as an extension point.
 ///
 /// # Examples
 ///

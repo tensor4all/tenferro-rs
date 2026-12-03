@@ -91,12 +91,12 @@ pub use cpueinsum::WorkModel as CpuBatchThresholds;
 
 /// Run `f` on `engine` with `policy` as the effective CPU batch policy.
 ///
-/// This is the scoped override of the precedence described in the [module
-/// docs](self): wrapping a single call expresses a per-operation choice. The
-/// previous policy is restored when `f` returns, returns an error or unwinds,
-/// and scopes nest with the innermost winning. `f` runs on the caller's own
-/// engine, so a forwarding engine keeps its own overrides inside the scope.
-/// Nothing here mutates process-global state.
+/// This is the scoped override of the precedence rule: an enclosing scope wins over the
+/// [`crate::CpuEngine`] default, so wrapping a single call expresses a per-operation choice.
+/// The previous policy is restored when `f` returns, returns an error or unwinds, and scopes
+/// nest with the innermost winning. `f` runs on the caller's own engine, so a forwarding
+/// engine keeps its own overrides inside the scope. Nothing here mutates process-global
+/// state.
 ///
 /// # Examples
 ///
