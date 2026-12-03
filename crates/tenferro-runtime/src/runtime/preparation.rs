@@ -355,6 +355,10 @@ pub(crate) struct PreparedProgramRoot {
 }
 
 impl PreparedProgramRoot {
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "one prepare-time input per planning stage; a parameter struct would only rename them"
+    )]
     fn new(
         identity: Arc<PreparedRootIdentity>,
         staging: Arc<ExecProgram>,
