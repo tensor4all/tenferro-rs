@@ -864,3 +864,36 @@ fn blas1_axpby_beta_zero_still_propagates_destination_nan() {
         .iter()
         .all(|value| value.is_nan()));
 }
+
+#[test]
+fn blas1_scale_compact_source_and_empty_view_are_supported() {
+    let mut backend = crate::test_support::cpu_engine(1).unwrap();
+    let x = Tensor::from_vec_col_major(vec![2], vec![1.0_f64, 2.0]).unwrap();
+    let mut storage = [0.0_f64; 6];
+    let destination = TypedTensorViewMut::from_slice(vec![2], vec![3], 1, &mut storage).unwrap();
+    crate::test_support::on_engine(&mut backend, |session| {
+        session.scale_read_into(
+            ContractionScalar::F64(2.0),
+            TensorRead::from_tensor(&x),
+            TensorWrite::from_view(TensorViewMut::F64(destination)),
+        )
+    })
+    .unwrap()
+    .unwrap();
+    assert_eq!(storage, [0.0, 2.0, 0.0, 0.0, 4.0, 0.0]);
+
+    let empty_x = Tensor::from_vec_col_major(vec![0], Vec::<f64>::new()).unwrap();
+    let mut empty_storage: Vec<f64> = Vec::new();
+    let empty_destination =
+        TypedTensorViewMut::from_slice(vec![0], vec![1], 0, &mut empty_storage).unwrap();
+    crate::test_support::on_engine(&mut backend, |session| {
+        session.scale_read_into(
+            ContractionScalar::F64(2.0),
+            TensorRead::from_tensor(&empty_x),
+            TensorWrite::from_view(TensorViewMut::F64(empty_destination)),
+        )
+    })
+    .unwrap()
+    .unwrap();
+    assert!(empty_storage.is_empty());
+}
