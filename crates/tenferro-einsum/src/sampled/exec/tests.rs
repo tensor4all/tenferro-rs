@@ -197,3 +197,61 @@ fn grouped_pairs_equal_the_gather_and_gather_no_pair_rows() {
         }
     }
 }
+
+/// #2862: two M labels and two K labels whose order differs between the
+/// children, on operand children (relaid out, not temporaries): the grouped
+/// route must agree with the gather and gather no pair rows.
+#[test]
+fn grouped_pairs_with_several_m_and_k_labels_equal_the_gather() {
+    // a[a, j, b, x, i, l] and b[l, x, j, k, c]: a, b are M, c is N, j, l are K
+    // (in the opposite order on the right), x is the batch label.
+    let (sa, sb) = (vec![2, 3, 2, 2, 4, 2], vec![2, 2, 3, 3, 2]);
+    let (na, nb) = (sa.iter().product::<usize>(), sb.iter().product::<usize>());
+    let spec = "ajbxil,lxjkc->abcxik";
+    let (i, k) = (u32::from(b'i'), u32::from(b'k'));
+    let samples = Samples::new([i, k], 4, vec![0, 3, 1, 2, 2, 2, 0, 1]);
+    let a = Tensor::from_vec_col_major(
+        sa,
+        (0..na)
+            .map(|v| (v as f64) * 0.125 - 3.0)
+            .collect::<Vec<_>>(),
+    )
+    .unwrap();
+    let b = Tensor::from_vec_col_major(
+        sb,
+        (0..nb)
+            .map(|v| 1.0 - (v as f64) * 0.0625)
+            .collect::<Vec<_>>(),
+    )
+    .unwrap();
+    let options = SampleOptions::default()
+        .max_chunk_elements(1000)
+        .outer_select_ratio(0.0);
+    let plan = SampledEinsumPlan::prepare(&[&a, &b], spec, &samples, &options).unwrap();
+    let step = plan
+        .program
+        .instrs
+        .iter()
+        .find_map(|instr| match instr {
+            Instr::Pairs(step) => Some(step),
+            _ => None,
+        })
+        .expect("a pairs step");
+    let g = step.grouped.expect("a GEMM-shaped step is grouped");
+    assert_eq!((g.m, g.k, g.n, g.batch), (4, 6, 2, 2));
+    let mut engine = CpuEngine::serial();
+    let got = plan.execute_with_stats(&[&a, &b], &mut engine).unwrap();
+    FORCE_STAGED.with(|f| f.set(true));
+    let want = plan.execute_with_stats(&[&a, &b], &mut engine);
+    FORCE_STAGED.with(|f| f.set(false));
+    let want = want.unwrap();
+    assert_eq!(got.0.shape(), want.0.shape());
+    assert_eq!(got.1.gathered_rows + 2 * step.rows(), want.1.gathered_rows);
+    let (g, w) = (
+        got.0.as_slice::<f64>().unwrap(),
+        want.0.as_slice::<f64>().unwrap(),
+    );
+    for (x, y) in g.iter().zip(w) {
+        assert!((x - y).abs() <= 1e-12 * (1.0 + y.abs()), "{x} vs {y}");
+    }
+}
