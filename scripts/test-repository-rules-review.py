@@ -9,16 +9,27 @@ import sys
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 MODULE_PATH = ROOT / "scripts" / "repository-rules-review.py"
+WORKFLOW_RESOLVER_PATH = ROOT / "scripts" / "ci" / "review_gate_workflow.py"
 
 
-def load_module():
-    spec = importlib.util.spec_from_file_location("repository_rules_review", MODULE_PATH)
+def load_script(name: str, path: pathlib.Path):
+    spec = importlib.util.spec_from_file_location(name, path)
     if spec is None or spec.loader is None:
-        raise RuntimeError(f"unable to load {MODULE_PATH}")
+        raise RuntimeError(f"unable to load {path}")
     module = importlib.util.module_from_spec(spec)
     sys.modules[spec.name] = module
     spec.loader.exec_module(module)
     return module
+
+
+def load_module():
+    return load_script("repository_rules_review", MODULE_PATH)
+
+
+def load_workflow_resolver():
+    """Load the shared resolver that finds the review gate by its content."""
+
+    return load_script("review_gate_workflow", WORKFLOW_RESOLVER_PATH)
 
 
 # Secret-shaped fixtures are assembled at runtime so this file contains no
@@ -2359,13 +2370,15 @@ def test_content_triggers_never_select_human_only_sections() -> None:
 def test_budget_is_smaller_than_the_workflow_timeout() -> None:
     """The script must finish before the job is killed, or no report is posted."""
     mod = load_module()
-    workflow = (mod.ROOT / ".github" / "workflows" / "review_bot.yml").read_text()
+    # Resolved by content, not by path: the workflow was renamed in #2877 and the
+    # timeout contract follows the file, not its name.
+    workflow_path, workflow = load_workflow_resolver().review_bot_workflow()
     minutes = [
         int(line.split(":")[1].strip())
         for line in workflow.splitlines()
         if line.strip().startswith("timeout-minutes:")
     ]
-    assert minutes, "review_bot.yml lost its job timeout"
+    assert minutes, f"{workflow_path.name} lost its job timeout"
     assert mod.DEFAULT_BUDGET_SECONDS < min(minutes) * 60
 
 

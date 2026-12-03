@@ -78,15 +78,15 @@ _CI_FILES = frozenset(
         "scripts/check-isa-rules.py",
         "scripts/check-public-boundary-inventory.py",
         "scripts/test-public-boundary-inventory.py",
-        # The review waiver is executed by `.github/workflows/review_bot.yml`, so
-        # its decision and its fixture test belong to the CI lane: a change to
-        # either must re-run the CI-configuration job and must not reserve the
-        # paid GPU lane for a JavaScript-only edit.
+        # The review waiver is executed by the review-gate workflow (renamed out
+        # of `review_bot.yml` in #2877), so its decision and its fixture test
+        # belong to the CI lane: a change to either must re-run the
+        # CI-configuration job and must not reserve the paid GPU lane for a
+        # JavaScript-only edit.
         "scripts/review-waiver.js",
         "scripts/test-review-waiver.js",
-        # The review gate's Python half, by the same argument:
-        # `.github/workflows/review_bot.yml` executes
-        # `scripts/repository-rules-review.py`, and
+        # The review gate's Python half, by the same argument: the review-gate
+        # workflow executes `scripts/repository-rules-review.py`, and
         # `scripts/test-repository-rules-review.py` is the fixture suite that
         # exercises it. Neither file is Rust and the pod's device suite never
         # imports them, so a Python-only change to either belongs to the CI

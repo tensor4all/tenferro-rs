@@ -7,6 +7,8 @@ import textwrap
 import unittest
 from pathlib import Path
 
+from scripts.ci.review_gate_workflow import review_bot_workflow_text
+
 
 ROOT = Path(__file__).resolve().parents[3]
 CUDA_ARCHIVE_TEST_FILTER = (
@@ -406,9 +408,13 @@ class WorkflowContractTests(unittest.TestCase):
         (#89). The contract is unchanged in substance: the actor's repository
         role or association decides, both verifiers use the same decision, and
         nothing authorizes on a weaker field.
+
+        The workflow is resolved by content (`review_bot_workflow_text`): the
+        file was renamed out of `review_bot.yml` in #2877, and the audited
+        contract follows the job, not the path.
         """
 
-        workflow = read(".github/workflows/review_bot.yml")
+        workflow = review_bot_workflow_text()
         waiver = read("scripts/review-waiver.js")
 
         self.assertEqual(
@@ -459,7 +465,7 @@ class WorkflowContractTests(unittest.TestCase):
         self.assertNotIn("listEventsForTimeline", waiver)
         self.assertNotIn("headUpdateTimes", waiver)
         self.assertNotIn("latestHeadUpdate", waiver)
-        workflow = read(".github/workflows/review_bot.yml")
+        workflow = review_bot_workflow_text()
         self.assertNotIn("listEventsForTimeline", workflow)
         self.assertNotIn("latestHeadUpdate", workflow)
         self.assertNotIn("labelTime", workflow)
@@ -478,7 +484,7 @@ class WorkflowContractTests(unittest.TestCase):
         fail" safety net are what actually guard something.
         """
 
-        workflow = read(".github/workflows/review_bot.yml")
+        workflow = review_bot_workflow_text()
 
         def job(name: str) -> str:
             start = workflow.index(f"\n  {name}:\n") + 1
