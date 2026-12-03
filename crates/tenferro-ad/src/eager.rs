@@ -5150,6 +5150,20 @@ impl fmt::Debug for EagerTensor {
 /// shared by the leaf value and its semantic input. Views, backend-family
 /// buffers, device tensors and caller-owned payloads keep the existing engine
 /// path, which validates and materializes them.
+///
+/// The test is layout-only: compact strides say nothing about which allocation
+/// the descriptor covers, so a tensor that starts at a non-zero offset of a
+/// larger root, or describes fewer elements than the root holds, is accepted
+/// here too. Such a leaf keeps the parent allocation alive, and that is not a
+/// regression from the engine path (`tenferro-rs#2864`): the leaf's concrete
+/// value adopts the tensor's own descriptor and root on both paths
+/// (`AdValueRecord::from_tensor` moves them into a group without copying), so
+/// the pre-`#2771` engine path retained the parent as well and only
+/// materialized a trimmed copy of the *semantic* input. Moving the tensor here
+/// shares one allocation between the value and the semantic input instead of
+/// adding that copy, so a sub-slice leaf retains no more than before. A gate on
+/// offset zero plus full backing length would therefore save no memory; it would
+/// only bring the extra copy back.
 fn leaf_can_move_owned_tensor(tensor: &Tensor, session: Option<&dyn ExecutionEngine>) -> bool {
     if !matches!(tensor.is_col_major_contiguous(), Ok(true))
         || matches!(tensor.dtype(), DType::External(_))
