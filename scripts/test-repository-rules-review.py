@@ -9,6 +9,9 @@ import sys
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 MODULE_PATH = ROOT / "scripts" / "repository-rules-review.py"
+sys.path.insert(0, str(ROOT / "scripts"))
+
+from workflow_sources import review_bot_workflow  # noqa: E402
 
 
 def load_module():
@@ -2359,13 +2362,13 @@ def test_content_triggers_never_select_human_only_sections() -> None:
 def test_budget_is_smaller_than_the_workflow_timeout() -> None:
     """The script must finish before the job is killed, or no report is posted."""
     mod = load_module()
-    workflow = (mod.ROOT / ".github" / "workflows" / "review_bot.yml").read_text()
+    workflow = review_bot_workflow(mod.ROOT).read_text(encoding="utf-8")
     minutes = [
         int(line.split(":")[1].strip())
         for line in workflow.splitlines()
         if line.strip().startswith("timeout-minutes:")
     ]
-    assert minutes, "review_bot.yml lost its job timeout"
+    assert minutes, "the review bot workflow lost its job timeout"
     assert mod.DEFAULT_BUDGET_SECONDS < min(minutes) * 60
 
 

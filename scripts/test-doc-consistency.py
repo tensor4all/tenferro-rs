@@ -14,6 +14,9 @@ import xml.etree.ElementTree as ET
 
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "scripts"))
+
+from workflow_sources import review_bot_workflow  # noqa: E402
 
 
 DOCUMENTATION_REQUIREMENT_HOMES = (
@@ -306,8 +309,14 @@ def test_ci_enforces_public_error_docs_and_extension_clippy() -> None:
     assert "cargo clippy --manifest-path ext/sparse/Cargo.toml" in text
 
 
+def review_bot_workflow_text() -> str:
+    """The review-gate workflow, wherever `.github/workflows/` keeps it (#2878)."""
+
+    return review_bot_workflow(ROOT).read_text(encoding="utf-8")
+
+
 def test_review_bot_workflow_exists() -> None:
-    text = read(".github/workflows/review_bot.yml")
+    text = review_bot_workflow_text()
 
     assert "name: review bot" in text
     assert "name: repository rules review gate" in text
@@ -320,7 +329,7 @@ def test_review_bot_workflow_exists() -> None:
 
 
 def test_review_bot_runs_deterministic_checks_without_llm() -> None:
-    text = read(".github/workflows/review_bot.yml")
+    text = review_bot_workflow_text()
 
     assert "--dry-run" in text
     assert "deepseek-v4-pro" not in text

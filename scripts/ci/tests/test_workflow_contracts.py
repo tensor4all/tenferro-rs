@@ -2,6 +2,7 @@ import json
 import re
 import os
 import subprocess
+import sys
 import tempfile
 import textwrap
 import unittest
@@ -9,6 +10,9 @@ from pathlib import Path
 
 
 ROOT = Path(__file__).resolve().parents[3]
+sys.path.insert(0, str(ROOT / "scripts"))
+
+from workflow_sources import review_bot_workflow  # noqa: E402
 CUDA_ARCHIVE_TEST_FILTER = (
     "-E 'not (test(eager_backend_capability_boundary) | "
     "test(execution_session_capability_cannot_project_or_escape_owner_borrow) | "
@@ -25,6 +29,12 @@ def read(path: str) -> str:
         runtime = (ROOT / ".github/workflows/runpod-gpu-runtime.yml").read_text()
         text = text[:index] + runtime[runtime.index("  prepare-runtime:"):] + execution[execution.index("  start-runpod:"):] + text[index:]
     return text
+
+
+def read_review_bot_workflow() -> str:
+    """The review-gate workflow, resolved so a rename cannot break the checks."""
+
+    return read(str(review_bot_workflow(ROOT).relative_to(ROOT)))
 
 
 def job_block(text: str, job: str) -> str:
@@ -408,7 +418,7 @@ class WorkflowContractTests(unittest.TestCase):
         nothing authorizes on a weaker field.
         """
 
-        workflow = read(".github/workflows/review_bot.yml")
+        workflow = read_review_bot_workflow()
         waiver = read("scripts/review-waiver.js")
 
         self.assertEqual(
@@ -459,7 +469,7 @@ class WorkflowContractTests(unittest.TestCase):
         self.assertNotIn("listEventsForTimeline", waiver)
         self.assertNotIn("headUpdateTimes", waiver)
         self.assertNotIn("latestHeadUpdate", waiver)
-        workflow = read(".github/workflows/review_bot.yml")
+        workflow = read_review_bot_workflow()
         self.assertNotIn("listEventsForTimeline", workflow)
         self.assertNotIn("latestHeadUpdate", workflow)
         self.assertNotIn("labelTime", workflow)
@@ -478,7 +488,7 @@ class WorkflowContractTests(unittest.TestCase):
         fail" safety net are what actually guard something.
         """
 
-        workflow = read(".github/workflows/review_bot.yml")
+        workflow = read_review_bot_workflow()
 
         def job(name: str) -> str:
             start = workflow.index(f"\n  {name}:\n") + 1
