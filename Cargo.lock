@@ -2045,7 +2045,6 @@ dependencies = [
  "serde_json",
  "tenferro-ad",
  "tenferro-cpu",
- "tenferro-cpu-basic",
  "tenferro-gpu",
  "tenferro-internal-extension-macros",
  "tenferro-runtime",
