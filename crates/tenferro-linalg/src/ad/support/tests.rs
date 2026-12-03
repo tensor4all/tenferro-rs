@@ -82,6 +82,7 @@ fn manifest_internal_mapping_covers_linalg_op_variants() {
                 gauge: EighGauge::Raw,
                 driver: EighDriver::Auto,
                 batch_policy: EighBatchPolicy::AllowPerMatrixFallback,
+                uplo: crate::flags::Uplo::Lower,
             },
             LinalgAdOpKind::Eigh,
         ),

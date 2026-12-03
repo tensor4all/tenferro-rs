@@ -175,7 +175,7 @@ pub enum KeepDims { No, Yes }
 
 - どれも `Clone, Copy, Debug, PartialEq, Eq, Hash` を derive し、`#[non_exhaustive]` は付けません（値が増える見込みがないため）。
 - 既定値は `Default` で明示します。現行の暗黙の既定に合わせて、`Side::Left`、`Uplo::Lower`、`MatOp::None`、`Diag::NonUnit`、`Conj::No`、`KeepDims::No` とします。
-- `MatOp::Adjoint` は現行の4つの bool では表せません。**[本書で決定]** 複素入力で `Adjoint` が来た場合は、実装できていなければ `Error::Unsupported` を返します。黙って `Transpose` として扱ってはいけません。
+- `MatOp::Adjoint` は現行の4つの bool では表せません。**[本書で決定]** 複素入力で `Adjoint` が来た場合、実装できていなければ `Error::Unsupported` を返し、黙って `Transpose` として扱ってはいけません。`triangular_solve` は実装済みです（読む三角を共役してから転置する）。まだ実装していない演算は `api-ops.md` の Omissions に明記します。
 
 ### 3.4 Options の形
 
@@ -402,9 +402,9 @@ impl<T: LinalgScalar> AsView for TypedTensorView<'_, T> { type Repr = Typed<T>; 
 | full_piv_lu_solve | なし | 同上 |
 | solve / lstsq | なし | 同上 |
 | triangular_solve | `TriangularSolveOptions` | §3.3 |
-| cholesky | `CholeskyOptions` | `uplo`（現行は下三角固定なので、既定を `Lower` にし、`Upper` は未対応なら `Unsupported`） |
+| cholesky | `CholeskyOptions` | `uplo`。`Lower` は下三角因子 `l`、`Upper` はその共役転置 `u = l^H` を返す |
 | eig / eigvals | なし | 同上 |
-| eigh / eigvalsh | `EighOptions` / `EigvalshOptions` | 既存（`gauge`、`driver`、`derivative_eps`） |
+| eigh / eigvalsh | `EighOptions` / `EigvalshOptions` | 既存（`gauge`、`driver`、`derivative_eps`、`uplo`。`uplo` は読み込む三角を選び、既定は `Lower`） |
 | slogdet / det / inv | なし | 同上 |
 | pinv | `PinvOptions` | `rtol: Option<f64>`（旧 `pinv_with_rtol`） |
 | norm | `NormOptions` | §3.3 |

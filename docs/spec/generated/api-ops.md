@@ -208,12 +208,11 @@ Solves a triangular system with `a` (or its transpose) on the chosen side; only 
 - Layout: A rank-2 `a` with non-negative strides is read in place and a rank-2 `b` is gathered straight into the right-hand side; any other shape or layout is gathered once into compact buffers of the same placement and dtype. Operands stay on their device; nothing is transferred.
 - Errors: `Validation`, `Unsupported`, `NumericalFailure(Singular)`
 - Omissions:
-  - `MatOp::Adjoint` on a complex matrix returns `Unsupported`; for a real matrix it equals `MatOp::Transpose`
   - lanes (`CpuEngine::with_lanes`): not available; returns `Unsupported`
 
 ### cholesky
 
-Lower Cholesky factor `l` of a Hermitian positive-definite matrix, `a = l l^H`.
+Cholesky factor of a Hermitian positive-definite matrix: `l` (lower) or `u = l^H` (upper).
 
 - Options: `CholeskyOptions`
 - Output: `V`
@@ -221,7 +220,6 @@ Lower Cholesky factor `l` of a Hermitian positive-definite matrix, `a = l l^H`.
 - Layout: A rank-2 matrix with non-negative strides (compact, transposed or any strided view) is read in place; a negative stride, or a batched input (rank >= 3), is gathered once into a compact buffer of the same placement and dtype before the computation. Operands stay on their device; nothing is transferred.
 - Errors: `Validation`, `Unsupported`, `NumericalFailure(NonConvergence)`
 - Omissions:
-  - `Uplo::Upper` returns `Unsupported`: only the lower factor is computed
   - lanes (`CpuEngine::with_lanes`): not available; returns `Unsupported`
 
 ### eig
@@ -249,7 +247,7 @@ Eigenvalues of a general matrix, as complex numbers.
 
 ### eigh
 
-Eigendecomposition of a Hermitian matrix (the lower triangle is read); `values` are real and ascending.
+Eigendecomposition of a Hermitian matrix (the triangle named by `EighOptions::uplo` is read, lower by default); `values` are real and ascending.
 
 - Options: `EighOptions`
 - Output: `Eigh<V, R>`
@@ -258,6 +256,7 @@ Eigendecomposition of a Hermitian matrix (the lower triangle is read); `values` 
 - Errors: `Validation`, `Unsupported`, `NumericalFailure(NonConvergence)`
 - Omissions:
   - `driver` is a hint for providers that can choose a driver; the current CPU provider ignores it
+  - lanes (`CpuEngine::with_lanes`): `EighOptions::uplo(Uplo::Upper)` returns `Unsupported`; the lane provider reads the lower triangle and a lane cannot conjugate and transpose the operand
 
 ### eigvalsh
 

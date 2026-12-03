@@ -1,7 +1,8 @@
 use num_complex::Complex64;
 use tenferro_linalg::TracedLinalgOps;
 use tenferro_linalg::{
-    Eig, Eigh, LinalgOps, Lu, NormOptions, NormOrd, Qr, Slogdet, Svd, TriangularSolveOptions,
+    CholeskyOptions, Eig, Eigh, LinalgOps, Lu, MatOp, NormOptions, NormOrd, Qr, Slogdet, Svd,
+    TriangularSolveOptions, Uplo,
 };
 use tenferro_runtime::{GraphCompiler, Tensor, TracedTensor, TypedTensor};
 use tenferro_tensor::AxisVec;
@@ -107,6 +108,81 @@ fn linalg_single_output_traced_tensor_functions_eval() {
     assert_eq!(get_f64_data(&results[0]), &[2.0, 0.0, 0.0, 3.0]);
     assert_eq!(get_f64_data(&results[1]), &[2.0, 3.0]);
     assert_eq!(get_f64_data(&results[2]), &[2.0, 3.0]);
+}
+
+#[test]
+fn traced_cholesky_upper_uplo_returns_the_conjugate_transpose() {
+    let trace = tenferro_runtime::TraceContext::new();
+    let a = trace
+        .from_tensor_concrete_shape(f64_tensor(vec![2, 2], vec![4.0, 2.0, 2.0, 3.0]))
+        .unwrap();
+    let lower = a
+        .cholesky_with(&CholeskyOptions::default().uplo(Uplo::Lower))
+        .unwrap();
+    let upper = a
+        .cholesky_with(&CholeskyOptions::default().uplo(Uplo::Upper))
+        .unwrap();
+    let results = run_many(&[&lower, &upper]);
+
+    let l = get_f64_data(&results[0]);
+    let u = get_f64_data(&results[1]);
+    // u = l^H entry by entry, and `u` is upper triangular.
+    for i in 0..2 {
+        for j in 0..2 {
+            assert!((u[i + 2 * j] - l[j + 2 * i]).abs() < 1e-12);
+        }
+    }
+    assert_eq!(u[1], 0.0);
+    assert!(u[0] > 0.0);
+}
+
+#[test]
+fn traced_complex_triangular_solve_with_adjoint_matches_a_hand_checked_solution() {
+    let trace = tenferro_runtime::TraceContext::new();
+    // Lower triangular [[1 + i, 0], [2, 3 - i]], column-major.
+    let a = trace
+        .from_tensor_concrete_shape(Tensor::from_typed::<tenferro_tensor::Complex64>(
+            TypedTensor::from_vec_col_major(
+                vec![2, 2],
+                vec![
+                    Complex64::new(1.0, 1.0),
+                    Complex64::new(2.0, 0.0),
+                    Complex64::new(0.0, 0.0),
+                    Complex64::new(3.0, -1.0),
+                ],
+            )
+            .unwrap(),
+        ))
+        .unwrap();
+    // With `x = [1 - 2i, 0.5 + 0.25i]`, `b = a^H x`.
+    let x = [Complex64::new(1.0, -2.0), Complex64::new(0.5, 0.25)];
+    let entries = [
+        Complex64::new(1.0, 1.0),
+        Complex64::new(2.0, 0.0),
+        Complex64::new(0.0, 0.0),
+        Complex64::new(3.0, -1.0),
+    ];
+    let mut b = [Complex64::new(0.0, 0.0); 2];
+    for i in 0..2 {
+        for k in 0..2 {
+            b[i] += entries[k + 2 * i].conj() * x[k];
+        }
+    }
+    let b = trace
+        .from_tensor_concrete_shape(Tensor::from_typed::<tenferro_tensor::Complex64>(
+            TypedTensor::from_vec_col_major(vec![2, 1], b.to_vec()).unwrap(),
+        ))
+        .unwrap();
+
+    let solved = a
+        .triangular_solve_with(&b, &TriangularSolveOptions::default().op(MatOp::Adjoint))
+        .unwrap();
+    let results = run_many(&[&solved]);
+
+    let got = get_c64_data(&results[0]);
+    for i in 0..2 {
+        assert!((got[i] - x[i]).norm() < 1e-12);
+    }
 }
 
 #[test]

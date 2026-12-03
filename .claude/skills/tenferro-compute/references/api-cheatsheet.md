@@ -207,7 +207,9 @@ as an ordinary `&mut dyn Engine`. Inside a lane, call the ordinary grammar
 (`view.svd(lane)`, `view.svd_with(&opts, lane)`); results come back in lane
 order as `Result<Vec<R>>`. Only `svd`, `svdvals`, `qr`, `eigh`, `eigvalsh` and
 `eigvals` run in a lane; every other operation on a lane engine returns
-`Unsupported`. Keep the pools across calls: a lane draws every output,
+`Unsupported`. `eigh` runs in a lane only for `EighOptions::uplo == Uplo::Lower`:
+a lane cannot conjugate and transpose the operand, so `Uplo::Upper` returns
+`Unsupported` there and works on the ordinary engine. Keep the pools across calls: a lane draws every output,
 workspace and gather buffer from its pool. A negative-stride input is gathered
 once into the lane's pool; zero steady-state allocation is promised only for
 non-negative strides.

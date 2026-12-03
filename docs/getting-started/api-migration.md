@@ -71,7 +71,7 @@ its new traits.
 | `a.svd_with_options(opts, exec)`, `qr_with_options`, `eigh_with_options` | `a.svd_with(&opts, exec)`, `a.qr_with(&opts, exec)`, `a.eigh_with(&opts, exec)` |
 | `a.rank_revealing_qr(opts, exec)` | `a.rank_revealing_qr_with(&opts, exec)` |
 | `a.pinv_with_rtol(rtol, exec)` | `a.pinv_with(&PinvOptions::default().rtol(Some(rtol)), exec)` |
-| `a.triangular_solve(&b, left_side, lower, transpose_a, unit_diagonal, exec)` | `a.triangular_solve_with(&b, &TriangularSolveOptions::default().side(..).uplo(..).op(..).diag(..), exec)` with `Side::{Left, Right}`, `Uplo::{Lower, Upper}`, `MatOp::{None, Transpose}`, `Diag::{NonUnit, Unit}`; `a.triangular_solve(&b, exec)` is left, lower, no transpose, non-unit |
+| `a.triangular_solve(&b, left_side, lower, transpose_a, unit_diagonal, exec)` | `a.triangular_solve_with(&b, &TriangularSolveOptions::default().side(..).uplo(..).op(..).diag(..), exec)` with `Side::{Left, Right}`, `Uplo::{Lower, Upper}`, `MatOp::{None, Transpose, Adjoint}`, `Diag::{NonUnit, Unit}`; `a.triangular_solve(&b, exec)` is left, lower, no transpose, non-unit; `MatOp::Adjoint` conjugates the triangle it reads before transposing, for complex `a` too |
 | `a.norm(ord, dim, keepdim, exec)` | `a.norm(exec)` for the Frobenius default, otherwise `a.norm_with(&NormOptions::default().ord(NormOrd::..).axes(Some([0].into())).keep_dims(KeepDims::Yes), exec)`; `None → NormOrd::Frobenius`, `Some(0.0) → NormOrd::Zero`, `Some(±∞) → NormOrd::Inf` / `NegInf`, other `Some(p) → NormOrd::P(p)` |
 | `r.solve_read_into(b, out, exec)` | `r.solve_into(&b, exec, Dest::overwrite(out))` (overwrite only) |
 | `ctx.svd(value)` (`TraceContextLinalgExt` on `TraceValue`) | `t.svd()` on a `TracedTensor` |

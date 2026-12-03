@@ -13,7 +13,7 @@ use tenferro_tensor::{DType, Engine, Error, ErrorKind, Tensor, TensorRead};
 use tenferro_gpu::cuda::raw::with_cuda_engine;
 
 use crate::backend::LinalgBackend;
-use crate::flags::SvdShape;
+use crate::flags::{SvdShape, Uplo};
 use crate::RankRevealingQrOptions;
 
 #[cfg(all(test, feature = "cuda"))]
@@ -310,13 +310,15 @@ pub enum EighDriver {
 /// # Examples
 ///
 /// ```rust
-/// use tenferro_linalg::{EighDriver, EighOptions};
+/// use tenferro_linalg::{EighDriver, EighOptions, Uplo};
 ///
 /// let options = EighOptions::default()
 ///     .derivative_eps(1.0e-10)
-///     .driver(EighDriver::Jacobi);
+///     .driver(EighDriver::Jacobi)
+///     .uplo(Uplo::Upper);
 /// assert_eq!(options.derivative_eps, 1.0e-10);
 /// assert_eq!(options.driver, EighDriver::Jacobi);
+/// assert_eq!(options.uplo, Uplo::Upper);
 /// ```
 #[derive(Clone, Copy, Debug, PartialEq)]
 #[non_exhaustive]
@@ -329,6 +331,8 @@ pub struct EighOptions {
     pub driver: EighDriver,
     /// Whether a real batch may fall back to one launch per matrix.
     pub batch_policy: EighBatchPolicy,
+    /// Which triangle of the Hermitian input is read.
+    pub uplo: Uplo,
 }
 
 impl Default for EighOptions {
@@ -338,6 +342,7 @@ impl Default for EighOptions {
             derivative_eps: DEFAULT_DECOMPOSITION_DERIVATIVE_EPS,
             driver: EighDriver::Auto,
             batch_policy: EighBatchPolicy::AllowPerMatrixFallback,
+            uplo: Uplo::Lower,
         }
     }
 }
@@ -461,6 +466,22 @@ impl EighOptions {
         self.batch_policy = batch_policy;
         self
     }
+
+    /// Return options that read the given triangle of the Hermitian input.
+    ///
+    /// # Examples
+    ///
+    /// ```rust
+    /// use tenferro_linalg::{EighOptions, Uplo};
+    ///
+    /// let options = EighOptions::default().uplo(Uplo::Upper);
+    /// assert_eq!(options.uplo, Uplo::Upper);
+    /// assert_eq!(EighOptions::default().uplo, Uplo::Lower);
+    /// ```
+    pub fn uplo(mut self, uplo: Uplo) -> Self {
+        self.uplo = uplo;
+        self
+    }
 }
 
 /// Options for QR decomposition.
@@ -503,6 +524,30 @@ impl QrOptions {
         self.gauge = gauge;
         self
     }
+}
+
+/// Present a Hermitian operand so the lower-triangle-reading kernels see the
+/// triangle the caller asked for.
+///
+/// Every provider reads the lower triangle, so `Uplo::Upper` is folded onto it:
+/// the upper triangle of `a` is the lower triangle of `a^H`, so the operand is
+/// conjugated and transposed first. Returns `None` for `Uplo::Lower`, which
+/// needs no operand copy, and for a rank below two, where the transpose has no
+/// matrix axes to swap and the provider's own rank check reports the error.
+pub(crate) fn eigh_uplo_operand<S: Engine + ?Sized>(
+    engine: &mut S,
+    input: TensorRead<'_>,
+    uplo: Uplo,
+) -> tenferro_tensor::Result<Option<Tensor>> {
+    if uplo == Uplo::Lower || input.shape().len() < 2 {
+        return Ok(None);
+    }
+    let conjugated = engine.conj_read(input)?;
+    let mut perm: Vec<usize> = (0..conjugated.shape().len()).collect();
+    perm.swap(0, 1);
+    engine
+        .transpose_read(TensorRead::from_tensor(&conjugated), &perm)
+        .map(Some)
 }
 
 pub(crate) fn validate_derivative_eps(
@@ -624,6 +669,7 @@ pub(crate) enum LinalgOp {
         gauge: EighGauge,
         driver: EighDriver,
         batch_policy: EighBatchPolicy,
+        uplo: Uplo,
     },
     /// Eigenvalues only.
     EighVals {
@@ -795,11 +841,13 @@ impl ExtensionOp for LinalgExtensionOp {
                 gauge,
                 driver,
                 batch_policy,
+                uplo,
             } => {
                 hasher.write_u64(derivative_eps.to_bits());
                 hash_eigh_gauge(hasher, gauge);
                 hash_eigh_driver(hasher, driver);
                 hash_eigh_batch_policy(hasher, batch_policy);
+                hash_uplo(hasher, uplo);
             }
             LinalgOp::Eig { input_dtype } | LinalgOp::EigVals { input_dtype } => {
                 hash_dtype(hasher, input_dtype);
@@ -888,6 +936,7 @@ impl ExtensionOp for LinalgExtensionOp {
             LinalgOp::Eigh {
                 derivative_eps,
                 driver,
+                uplo: Uplo::Lower,
                 ..
             } if live_outputs == [true, false] => Some(Arc::new(Self::new(LinalgOp::EighVals {
                 derivative_eps,
@@ -1131,6 +1180,7 @@ fn execute_linalg_extension_reads_in_session<S: LinalgBackend>(
             gauge,
             driver,
             batch_policy,
+            uplo,
         } => {
             return session.eigh_with_options_read(
                 inputs[0].clone(),
@@ -1139,6 +1189,7 @@ fn execute_linalg_extension_reads_in_session<S: LinalgBackend>(
                     gauge,
                     driver,
                     batch_policy,
+                    uplo,
                 },
             );
         }
@@ -1356,6 +1407,7 @@ fn execute_linalg<B: LinalgBackend>(
             gauge,
             driver,
             batch_policy,
+            uplo,
         } => backend.eigh_with_options(
             inputs[0],
             EighOptions {
@@ -1363,6 +1415,7 @@ fn execute_linalg<B: LinalgBackend>(
                 gauge,
                 driver,
                 batch_policy,
+                uplo,
             },
         ),
         LinalgOp::EighVals { driver, .. } => {
@@ -2287,6 +2340,14 @@ fn hash_eigh_batch_policy(hasher: &mut dyn Hasher, policy: EighBatchPolicy) {
     let tag = match policy {
         EighBatchPolicy::AllowPerMatrixFallback => 0,
         EighBatchPolicy::RequireBatched => 1,
+    };
+    hasher.write_u8(tag);
+}
+
+fn hash_uplo(hasher: &mut dyn Hasher, uplo: Uplo) {
+    let tag = match uplo {
+        Uplo::Lower => 0,
+        Uplo::Upper => 1,
     };
     hasher.write_u8(tag);
 }

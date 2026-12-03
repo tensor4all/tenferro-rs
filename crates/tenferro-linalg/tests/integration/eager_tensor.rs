@@ -10,8 +10,8 @@ use tenferro_gpu::{
 };
 use tenferro_linalg::SvdShape;
 use tenferro_linalg::{
-    EagerLinalgOps, EighGauge, EighOptions, LinalgBackend, QrGauge, QrOptions,
-    RankRevealingQrOptions, SvdGauge, SvdOptions,
+    CholeskyOptions, EagerLinalgOps, EighGauge, EighOptions, LinalgBackend, MatOp, QrGauge,
+    QrOptions, RankRevealingQrOptions, SvdGauge, SvdOptions, Uplo,
 };
 use tenferro_linalg::{
     Eig, Eigh, FullPivLu, KeepDims, Lu, NormOptions, NormOrd, PinvOptions, Qr, Slogdet, Svd,
@@ -728,6 +728,102 @@ fn borrowed_cholesky_preserves_gradients_and_rejects_foreign_runtime() {
             .unwrap(),
         &[0.25]
     );
+}
+
+#[test]
+fn cholesky_upper_uplo_returns_the_conjugate_transpose() {
+    let ctx = test_ctx();
+    // Column-major [[4, 2], [2, 3]]: Hermitian positive definite.
+    let a = ctx
+        .constant_from(
+            Tensor::from_vec_col_major(vec![2, 2], vec![4.0_f64, 2.0, 2.0, 3.0]).unwrap(),
+        )
+        .unwrap();
+    let (lower, upper) = ctx
+        .with_eager_session(&mut tenferro_cpu::CpuEngine::serial(), |s| {
+            let lower = s.cholesky_with(&a, &CholeskyOptions::default().uplo(Uplo::Lower))?;
+            let upper = s.cholesky_with(&a, &CholeskyOptions::default().uplo(Uplo::Upper))?;
+            Ok::<_, tenferro_ad::Error>((lower, upper))
+        })
+        .unwrap();
+
+    let value = |t: &EagerTensor| {
+        f64_data(
+            &t.runtime()
+                .with_eager_session(&mut tenferro_cpu::CpuEngine::serial(), |s| {
+                    s.duplicate_value(t)
+                })
+                .unwrap(),
+        )
+        .to_vec()
+    };
+    let l = value(&lower);
+    let u = value(&upper);
+    // u = l^H entry by entry: u[i][j] = l[j][i].
+    for i in 0..2 {
+        for j in 0..2 {
+            assert!((u[i + 2 * j] - l[j + 2 * i]).abs() < 1e-12);
+        }
+    }
+    // u is upper triangular.
+    assert_eq!(u[1], 0.0);
+    assert!(u[0] > 0.0);
+}
+
+#[test]
+fn complex_triangular_solve_with_adjoint_matches_a_hand_checked_solution() {
+    let ctx = test_ctx();
+    // Lower triangular [[1 + i, 0], [2, 3 - i]], column-major.
+    let a = ctx
+        .constant_from(
+            Tensor::from_vec_col_major(
+                vec![2, 2],
+                vec![
+                    Complex64::new(1.0, 1.0),
+                    Complex64::new(2.0, 0.0),
+                    Complex64::new(0.0, 0.0),
+                    Complex64::new(3.0, -1.0),
+                ],
+            )
+            .unwrap(),
+        )
+        .unwrap();
+    // With `x = [1 - 2i, 0.5 + 0.25i]`, `b = a^H x`.
+    let x = [Complex64::new(1.0, -2.0), Complex64::new(0.5, 0.25)];
+    // (a^H)[i][k] = conj(a[k][i]); a[1] = 2 and a[0] = 1 + i, a[3] = 3 - i.
+    let a_entries = [
+        Complex64::new(1.0, 1.0),
+        Complex64::new(2.0, 0.0),
+        Complex64::new(0.0, 0.0),
+        Complex64::new(3.0, -1.0),
+    ];
+    let mut b = [Complex64::new(0.0, 0.0); 2];
+    for i in 0..2 {
+        for k in 0..2 {
+            b[i] += a_entries[k + 2 * i].conj() * x[k];
+        }
+    }
+    let b_tensor = ctx
+        .constant_from(Tensor::from_vec_col_major(vec![2, 1], b.to_vec()).unwrap())
+        .unwrap();
+
+    let solved = ctx
+        .with_eager_session(&mut tenferro_cpu::CpuEngine::serial(), |s| {
+            s.triangular_solve_with(
+                &a,
+                &b_tensor,
+                &TriangularSolveOptions::default().op(MatOp::Adjoint),
+            )
+        })
+        .unwrap();
+    let solved_value = solved
+        .runtime()
+        .with_eager_session(&mut tenferro_cpu::CpuEngine::serial(), |s| {
+            s.duplicate_value(&solved)
+        })
+        .unwrap();
+    let got = c64_data(&solved_value);
+    assert_close_c64_slice(got, &x, 1e-12);
 }
 
 #[test]

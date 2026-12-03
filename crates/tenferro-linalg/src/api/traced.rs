@@ -9,8 +9,9 @@ use std::sync::Arc;
 
 use tenferro_runtime::extension::apply;
 use tenferro_runtime::{Error, Result, TracedTensor};
+use tenferro_tensor::DType;
 
-use super::concrete::{require_lower, triangular_flags};
+use super::concrete::triangular_flags;
 use super::options::{
     CholeskyOptions, EigvalshOptions, NormOptions, PinvOptions, SvdvalsOptions,
     TriangularSolveOptions,
@@ -19,7 +20,7 @@ use crate::extension::{
     EighOptions, LinalgExtensionOp, LinalgOp, QrOptions, SvdOptions,
     DEFAULT_DECOMPOSITION_DERIVATIVE_EPS,
 };
-use crate::flags::KeepDims;
+use crate::flags::{KeepDims, MatOp, Uplo};
 use crate::results::{Eig, Eigh, FullPivLu, Lu, Qr, Slogdet, Svd};
 use crate::traced::TracedLinalg as Old;
 use crate::validation::ensure_float_or_complex;
@@ -29,6 +30,13 @@ type T = TracedTensor;
 
 fn unsupported(op: &'static str, message: &str) -> Error {
     tenferro_tensor::Error::unsupported(op, message).into()
+}
+
+/// `swap(0, 1)` as the signed permutation `Tensor::transpose` takes.
+fn matrix_transpose_perm(rank: usize) -> Vec<isize> {
+    let mut perm: Vec<isize> = (0..rank).map(|axis| axis as isize).collect();
+    perm.swap(0, 1);
+    perm
 }
 
 fn single(outputs: Vec<T>, name: &str) -> Result<T> {
@@ -115,17 +123,26 @@ pub(crate) fn lstsq(a: &T, b: &T) -> Result<T> {
 }
 
 pub(crate) fn triangular_solve(a: &T, b: &T, o: &TriangularSolveOptions) -> Result<T> {
-    let complex = matches!(
-        a.dtype(),
-        tenferro_tensor::DType::C32 | tenferro_tensor::DType::C64
-    );
+    let complex = matches!(a.dtype(), DType::C32 | DType::C64);
     let (left, lower, transpose, unit) = triangular_flags(o, complex)?;
+    if complex && o.op == MatOp::Adjoint {
+        // `A^H = conj(A)^T`: conjugate first, then transpose. Only the selected
+        // triangle of `a` is read, so conjugating the other half is inert.
+        let conjugated = a.conj()?;
+        return Old::triangular_solve(&conjugated, b, left, lower, transpose, unit);
+    }
     Old::triangular_solve(a, b, left, lower, transpose, unit)
 }
 
 pub(crate) fn cholesky(a: &T, o: &CholeskyOptions) -> Result<T> {
-    require_lower(o)?;
-    Old::cholesky(a)
+    let lower = Old::cholesky(a)?;
+    match o.uplo {
+        Uplo::Lower => Ok(lower),
+        Uplo::Upper => {
+            let conjugated = lower.conj()?;
+            conjugated.transpose(&matrix_transpose_perm(conjugated.rank()))
+        }
+    }
 }
 
 pub(crate) fn eig(a: &T) -> Result<Eig<T>> {

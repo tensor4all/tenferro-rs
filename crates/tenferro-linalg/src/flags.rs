@@ -41,9 +41,10 @@ pub enum Uplo {
 
 /// Transformation applied to a matrix operand.
 ///
-/// `Adjoint` is the conjugate transpose; an operation that cannot honour it for
+/// `Adjoint` is the conjugate transpose. An operation that cannot honour it for
 /// complex input returns `Error::Unsupported` instead of treating it as
-/// `Transpose`.
+/// `Transpose`; `triangular_solve` honours it by conjugating the triangle it
+/// reads before the transpose.
 ///
 /// # Examples
 ///

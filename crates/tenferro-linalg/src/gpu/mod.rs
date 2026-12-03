@@ -31,8 +31,8 @@ use tenferro_tensor::{Tensor, TensorRead, TensorView};
 use crate::backend::{unsupported_dtype, LinalgBackend};
 use crate::error::gpu_error;
 use crate::extension::{
-    apply_eigh_gauge, apply_svd_gauge, validate_derivative_eps, EighBatchPolicy, EighDriver,
-    EighOptions, SvdDriver, SvdOptions,
+    apply_eigh_gauge, apply_svd_gauge, eigh_uplo_operand, validate_derivative_eps, EighBatchPolicy,
+    EighDriver, EighOptions, SvdDriver, SvdOptions,
 };
 use crate::{QrOptions, RankRevealingQrOptions};
 
@@ -527,7 +527,9 @@ impl LinalgBackend for CudaEngine {
         options: EighOptions,
     ) -> tenferro_tensor::Result<Vec<Tensor>> {
         validate_derivative_eps("eigh_with_options", options.derivative_eps)?;
-        let mut outputs = linalg::eigh(self, input, options.driver, options.batch_policy)?;
+        let transposed = eigh_uplo_operand(self, TensorRead::from_tensor(input), options.uplo)?;
+        let operand = transposed.as_ref().unwrap_or(input);
+        let mut outputs = linalg::eigh(self, operand, options.driver, options.batch_policy)?;
         apply_eigh_gauge(options.gauge, &mut outputs)?;
         Ok(outputs)
     }
@@ -538,6 +540,13 @@ impl LinalgBackend for CudaEngine {
         options: EighOptions,
     ) -> tenferro_tensor::Result<Vec<Tensor>> {
         validate_derivative_eps("eigh_with_options_read", options.derivative_eps)?;
+        // `Uplo::Upper` is folded into `input` as its adjoint so the lower-reading
+        // kernel sees the requested triangle; `input` then names the operand.
+        let folded = eigh_uplo_operand(self, input.clone(), options.uplo)?;
+        let input = match &folded {
+            Some(folded) => TensorRead::from_tensor(folded),
+            None => input,
+        };
         let mut outputs = eigh_read_with_driver(self, input, options.driver, options.batch_policy)?;
         apply_eigh_gauge(options.gauge, &mut outputs)?;
         Ok(outputs)

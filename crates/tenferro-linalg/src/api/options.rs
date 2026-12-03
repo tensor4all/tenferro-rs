@@ -103,6 +103,40 @@ impl EigvalshOptions {
 /// assert_eq!(options.op, MatOp::Transpose);
 /// assert_eq!(options.diag, Diag::Unit);
 /// ```
+///
+/// `MatOp::Adjoint` works for complex matrices too: it conjugates the triangle
+/// it reads before transposing it, so `a^H x = b` is solved, not `a^T x = b`.
+///
+/// ```
+/// use num_complex::Complex64;
+/// use tenferro_cpu::CpuEngine;
+/// use tenferro_linalg::{LinalgOps, MatOp, TriangularSolveOptions};
+/// use tenferro_tensor::Tensor;
+///
+/// let mut engine = CpuEngine::serial();
+/// // The lower triangle of [[1 + i, 0], [2, 3 - i]] as a column-major matrix.
+/// let a = Tensor::from_vec_col_major(
+///     vec![2, 2],
+///     vec![
+///         Complex64::new(1.0, 1.0),
+///         Complex64::new(2.0, 0.0),
+///         Complex64::new(0.0, 0.0),
+///         Complex64::new(3.0, -1.0),
+///     ],
+/// )?;
+/// // a^H = [[1 - i, 2], [0, 3 + i]]; solving a^H x = [1, 1] gives
+/// // x = [0.1 + 0.3i, 0.3 - 0.1i].
+/// let b = Tensor::from_vec_col_major(vec![2, 1], vec![Complex64::new(1.0, 0.0); 2])?;
+/// let x = a.triangular_solve_with(
+///     &b,
+///     &TriangularSolveOptions::default().op(MatOp::Adjoint),
+///     &mut engine,
+/// )?;
+/// let x = x.as_slice::<Complex64>()?;
+/// assert!((x[0] - Complex64::new(0.1, 0.3)).norm() < 1e-12, "{x:?}");
+/// assert!((x[1] - Complex64::new(0.3, -0.1)).norm() < 1e-12, "{x:?}");
+/// # Ok::<(), tenferro_tensor::Error>(())
+/// ```
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 #[non_exhaustive]
 pub struct TriangularSolveOptions {
@@ -110,8 +144,8 @@ pub struct TriangularSolveOptions {
     pub side: Side,
     /// Which triangle of the matrix is referenced.
     pub uplo: Uplo,
-    /// Transformation applied to the matrix. `MatOp::Adjoint` on a complex
-    /// matrix returns `Unsupported`.
+    /// Transformation applied to the matrix. `MatOp::Adjoint` of a complex
+    /// matrix conjugates the triangle it reads before the transpose.
     pub op: MatOp,
     /// Whether the diagonal is implicitly one.
     pub diag: Diag,
@@ -186,11 +220,38 @@ impl TriangularSolveOptions {
 /// assert_eq!(options.uplo, Uplo::Lower);
 /// assert_eq!(options.uplo(Uplo::Upper).uplo, Uplo::Upper);
 /// ```
+///
+/// The upper factor is the conjugate transpose of the lower one, so both
+/// options read the same lower triangle of `a`:
+///
+/// ```
+/// use tenferro_cpu::CpuEngine;
+/// use tenferro_linalg::{CholeskyOptions, LinalgOps, Uplo};
+/// use tenferro_tensor::Tensor;
+///
+/// let mut engine = CpuEngine::serial();
+/// let a = Tensor::from_vec_col_major(vec![2, 2], vec![4.0_f64, 2.0, 2.0, 3.0])?;
+/// let l = a.cholesky(&mut engine)?;
+/// let u = a.cholesky_with(&CholeskyOptions::default().uplo(Uplo::Upper), &mut engine)?;
+/// // l = [[2, 0], [1, sqrt(2)]], u = l^H = [[2, 1], [0, sqrt(2)]].
+/// let expected = [2.0, 0.0, 1.0, 2.0_f64.sqrt()];
+/// let u = u.as_slice::<f64>()?;
+/// assert!(
+///     u.iter().zip(expected).all(|(x, y)| (x - y).abs() < 1e-12),
+///     "{u:?} != {expected:?}"
+/// );
+/// # let _ = l;
+/// # Ok::<(), tenferro_tensor::Error>(())
+/// ```
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 #[non_exhaustive]
 pub struct CholeskyOptions {
-    /// Which triangular factor is returned. The implementation computes the
-    /// lower factor only, so `Uplo::Upper` returns `Unsupported`.
+    /// Which triangular factor is returned: `Lower` gives `a = l l^H`, `Upper`
+    /// gives `a = u^H u` with `u = l^H`.
+    ///
+    /// Either way only the lower triangle of `a` is read, so the two factors
+    /// come from one factorization; `Upper` derives `u` as the conjugate
+    /// transpose of the lower factor rather than factorizing again.
     pub uplo: Uplo,
 }
 

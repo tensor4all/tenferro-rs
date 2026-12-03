@@ -64,6 +64,7 @@ fn session_support_admits_every_cpu_linear_algebra_op() {
             gauge: EighGauge::Raw,
             driver: EighDriver::Auto,
             batch_policy: EighBatchPolicy::AllowPerMatrixFallback,
+            uplo: crate::flags::Uplo::Lower,
         },
         LinalgOp::EighVals {
             derivative_eps: 0.0,
@@ -396,6 +397,7 @@ fn decomposition_value_outputs_prune_to_values_only_ops() {
         gauge: EighGauge::Raw,
         driver: EighDriver::Jacobi,
         batch_policy: EighBatchPolicy::AllowPerMatrixFallback,
+        uplo: crate::flags::Uplo::Lower,
     });
     let pruned_eigh = eigh
         .prune_outputs(&[true, false])

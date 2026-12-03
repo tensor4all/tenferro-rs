@@ -1,9 +1,9 @@
 use num_complex::Complex64;
 use tenferro_cpu::CpuEngine;
 use tenferro_linalg::{
-    Eig, EighBatchPolicy, EighOptions, KeepDims, LinalgBackend, LinalgOps, NormOptions, NormOrd,
-    PinvOptions, Qr, QrOptions, RankRevealingQrOptions, Slogdet, Svd, SvdOptions,
-    TriangularSolveOptions, Uplo,
+    CholeskyOptions, Eig, EighBatchPolicy, EighOptions, KeepDims, LinalgBackend, LinalgOps, MatOp,
+    NormOptions, NormOrd, PinvOptions, Qr, QrOptions, RankRevealingQrOptions, Slogdet, Svd,
+    SvdOptions, TriangularSolveOptions, Uplo,
 };
 use tenferro_tensor::{AxisVec, Dest, Tensor, TensorRead, TensorScalar, TypedTensor};
 
@@ -1076,4 +1076,179 @@ fn require_batched_allows_one_matrix_and_singleton_batches() {
             input.shape()
         );
     }
+}
+
+/// `Uplo::Upper` returns `u = l^H`, so `u^H u == a` and `u` is upper triangular.
+#[test]
+fn cholesky_upper_uplo_reconstructs_the_matrix() {
+    let mut host = tenferro_cpu::CpuEngine::serial();
+    // Column-major [[4, 1, 1], [1, 3, 0], [1, 0, 2]]: Hermitian, positive definite.
+    let a = Tensor::from_vec_col_major(
+        vec![3, 3],
+        vec![4.0_f64, 1.0, 1.0, 1.0, 3.0, 0.0, 1.0, 0.0, 2.0],
+    )
+    .unwrap();
+
+    let lower = a
+        .cholesky_with(&CholeskyOptions::default().uplo(Uplo::Lower), &mut host)
+        .unwrap()
+        .as_slice::<f64>()
+        .unwrap()
+        .to_vec();
+    let upper = a
+        .cholesky_with(&CholeskyOptions::default().uplo(Uplo::Upper), &mut host)
+        .unwrap()
+        .as_slice::<f64>()
+        .unwrap()
+        .to_vec();
+
+    let close = |x: f64, y: f64| (x - y).abs() < 1e-9;
+    // `u` is the conjugate transpose of `l`, entry by entry: `u[i][j] = l[j][i]`.
+    for i in 0..3 {
+        for j in 0..3 {
+            assert!(
+                close(upper[i + 3 * j], lower[j + 3 * i]),
+                "u[{i}][{j}] = {} but conj(l[{j}][{i}]) = {}",
+                upper[i + 3 * j],
+                lower[j + 3 * i]
+            );
+        }
+    }
+    // Only the upper triangle is populated.
+    for i in 1..3 {
+        for j in 0..i {
+            assert_eq!(upper[i + 3 * j], 0.0, "u[{i}][{j}] should be zero");
+        }
+    }
+    // `u^H u == a`.
+    for i in 0..3 {
+        for j in 0..3 {
+            let mut sum = 0.0;
+            for k in 0..3 {
+                sum += upper[k + 3 * i] * upper[k + 3 * j];
+            }
+            assert!(
+                close(sum, a.as_slice::<f64>().unwrap()[i + 3 * j]),
+                "(u^H u)[{i}][{j}] = {sum}"
+            );
+        }
+    }
+}
+
+/// `EighOptions::uplo(Upper)` reads the upper triangle: the lower half is garbage.
+#[test]
+fn eigh_upper_uplo_reads_only_the_upper_triangle() {
+    let mut host = tenferro_cpu::CpuEngine::serial();
+    let close = |x: f64, y: f64| (x - y).abs() < 1e-9;
+
+    // Upper triangle of [[4, 2], [2, 3]]; the lower half is `NaN`.
+    let mut upper = vec![4.0_f64, f64::NAN, 2.0, 3.0];
+    let upper_tensor = Tensor::from_vec_col_major(vec![2, 2], upper.clone()).unwrap();
+    let from_upper = upper_tensor
+        .eigh_with(&EighOptions::default().uplo(Uplo::Upper), &mut host)
+        .unwrap();
+
+    // The same matrix spelled with its lower triangle, read with the default.
+    upper[1] = 2.0;
+    let lower = vec![4.0_f64, 2.0, f64::NAN, 3.0];
+    let lower_tensor = Tensor::from_vec_col_major(vec![2, 2], lower).unwrap();
+    let from_lower = lower_tensor
+        .eigh_with(&EighOptions::default().uplo(Uplo::Lower), &mut host)
+        .unwrap();
+
+    let expected = [(7.0 - 17.0_f64.sqrt()) / 2.0, (7.0 + 17.0_f64.sqrt()) / 2.0];
+    let got = from_upper.values.as_slice::<f64>().unwrap();
+    assert!(close(got[0], expected[0]) && close(got[1], expected[1]));
+    assert_eq!(
+        got,
+        from_lower.values.as_slice::<f64>().unwrap(),
+        "the two triangles name the same matrix"
+    );
+
+    // The default is still the lower triangle: reading `upper`'s NaN lower half
+    // with `Uplo::Lower` does not give the same answer.
+    let naive = upper_tensor
+        .eigh_with(&EighOptions::default(), &mut host)
+        .unwrap();
+    assert!(!close(
+        naive.values.as_slice::<f64>().unwrap()[0],
+        expected[0]
+    ));
+}
+
+/// Complex `MatOp::Adjoint` conjugates before transposing: `a^H x = b`.
+#[test]
+fn complex_triangular_solve_honours_adjoint() {
+    let mut host = tenferro_cpu::CpuEngine::serial();
+    // Lower triangular, column-major:
+    //   a = [[1 + i,     0,     0],
+    //        [2,      3 - i,    0],
+    //        [0,        4i,   5 + 0i]]
+    let a = Tensor::from_vec_col_major(
+        vec![3, 3],
+        vec![
+            Complex64::new(1.0, 1.0),
+            Complex64::new(2.0, 0.0),
+            Complex64::new(0.0, 0.0),
+            Complex64::new(0.0, 0.0),
+            Complex64::new(3.0, -1.0),
+            Complex64::new(0.0, 4.0),
+            Complex64::new(0.0, 0.0),
+            Complex64::new(0.0, 0.0),
+            Complex64::new(5.0, 0.0),
+        ],
+    )
+    .unwrap();
+
+    // Hand-picked `x`, so `b = a^H x` is known exactly in complex arithmetic.
+    let x = [
+        Complex64::new(1.0, -2.0),
+        Complex64::new(0.5, 0.25),
+        Complex64::new(-1.0, 3.0),
+    ];
+    // a^H = conj(a)^T. Its row `i` is conj(a) column `i`, i.e. conj(a[i][:]).
+    let a_slice = a.as_slice::<Complex64>().unwrap().to_vec();
+    let mut b = [Complex64::new(0.0, 0.0); 3];
+    for i in 0..3 {
+        let mut sum = Complex64::new(0.0, 0.0);
+        for k in 0..3 {
+            // (a^H)[i][k] = conj(a[k][i]).
+            sum += a_slice[k + 3 * i].conj() * x[k];
+        }
+        b[i] = sum;
+    }
+    let b_tensor = Tensor::from_vec_col_major(vec![3, 1], b.to_vec()).unwrap();
+
+    let solved = a
+        .triangular_solve_with(
+            &b_tensor,
+            &TriangularSolveOptions::default().op(MatOp::Adjoint),
+            &mut host,
+        )
+        .unwrap();
+    let got = solved.as_slice::<Complex64>().unwrap();
+
+    for i in 0..3 {
+        assert!(
+            (got[i] - x[i]).norm() < 1e-12,
+            "x[{i}]: got {:?}, want {:?}",
+            got[i],
+            x[i]
+        );
+    }
+
+    // `MatOp::Transpose` of the same matrix is a different system: check the
+    // adjoint path is not just the transpose path.
+    let transposed = a
+        .triangular_solve_with(
+            &b_tensor,
+            &TriangularSolveOptions::default().op(MatOp::Transpose),
+            &mut host,
+        )
+        .unwrap();
+    let other = transposed.as_slice::<Complex64>().unwrap();
+    assert!(
+        (0..3).any(|i| (other[i] - x[i]).norm() > 1e-9),
+        "transpose and adjoint must not agree on a complex matrix"
+    );
 }

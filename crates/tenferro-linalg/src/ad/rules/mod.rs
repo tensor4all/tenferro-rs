@@ -26,6 +26,7 @@ use crate::extension::{
     EighBatchPolicy, EighDriver, EighGauge, LinalgExtensionOp, LinalgOp, QrGauge, SvdDriver,
     SvdGauge,
 };
+use crate::flags::Uplo;
 use tenferro_ops::ad::context::{resolve_and_guard, ShapeGuardContext};
 pub(crate) use tenferro_ops::ad::support::{
     conjugate_linear_if_dtype_complex, conjugate_primal_if_dtype_complex,
@@ -995,6 +996,7 @@ pub(crate) fn linearize_eigh(
     primal_out: &[ValueKey<StdTensorOp>],
     tangent_in: &[Option<LocalValueId>],
     eps: f64,
+    uplo: Uplo,
     ctx: &mut ShapeGuardContext,
 ) -> ADRuleResult<Vec<Option<LocalValueId>>> {
     let Some(da) = tangent_in[0] else {
@@ -1017,12 +1019,13 @@ pub(crate) fn linearize_eigh(
     let w = ValueRef::External(primal_out[0].clone());
     let w_dtype = ctx.dtype_of(&w)?;
     let v = ValueRef::External(primal_out[1].clone());
-    let da_self_adjoint = self_adjoint_from_lower_linear(
+    let da_self_adjoint = self_adjoint_from_triangle_linear(
         builder,
         da,
         matrix_rank,
         dtype,
         vector_shape(n.clone(), batch_shape),
+        uplo,
         "linearize_eigh",
     )?;
 
@@ -1118,17 +1121,19 @@ pub(crate) fn linearize_eigh_values(
             // The values-only tangent has no batch policy, so its recomputed
             // spectrum accepts the per-matrix fallback.
             batch_policy: EighBatchPolicy::AllowPerMatrixFallback,
+            uplo: Uplo::Lower,
         }),
         vec![ValueRef::External(primal_in[0].clone())],
         OperationRole::Primary,
     );
     let v = ValueRef::Local(eigh_outputs[1]);
-    let da_self_adjoint = self_adjoint_from_lower_linear(
+    let da_self_adjoint = self_adjoint_from_triangle_linear(
         builder,
         da,
         matrix_rank,
         dtype,
         vector_shape(n.clone(), batch_shape),
+        Uplo::Lower,
         "linearize_eigh_values",
     )?;
     let vh = adjoint_matrix_fixed(builder, v.clone(), matrix_rank, dtype);
@@ -1191,12 +1196,13 @@ pub(crate) fn linearize_cholesky(
     let (n, _, batch_shape) = matrix_shape_parts(input_shape, "linearize_cholesky");
     let dtype = ctx.dtype_of(&ValueRef::External(primal_in[0].clone()))?;
     let l = ValueRef::External(primal_out[0].clone());
-    let da_self_adjoint = self_adjoint_from_lower_linear(
+    let da_self_adjoint = self_adjoint_from_triangle_linear(
         builder,
         da,
         matrix_rank,
         dtype,
         vector_shape(n.clone(), batch_shape),
+        Uplo::Lower,
         "linearize_cholesky",
     )?;
     let l_conj = conjugate_primal_if_dtype_complex(builder, l.clone(), dtype);
