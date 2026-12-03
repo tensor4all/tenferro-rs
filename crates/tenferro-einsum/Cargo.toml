@@ -49,6 +49,7 @@ thiserror.workspace = true
 tenferro-internal-ops = { path = "../tenferro-internal-ops", version = "0.13.0", default-features = false }
 criterion.workspace = true
 num-complex.workspace = true
+serde_json.workspace = true
 
 [[bench]]
 name = "einsum_cpu_bench"
