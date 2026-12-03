@@ -124,7 +124,7 @@ fn grouped_pairs_equal_the_gather_and_gather_no_pair_rows() {
                 Tensor::from_vec_col_major(sb.clone(), fb.clone()).unwrap(),
             )
         };
-        for cap in [8, 1000] {
+        for cap in [8, 400, 1000] {
             let options = SampleOptions::default()
                 .max_chunk_elements(cap)
                 .outer_select_ratio(0.0);
@@ -140,6 +140,13 @@ fn grouped_pairs_equal_the_gather_and_gather_no_pair_rows() {
                 .expect("a pairs step");
             let g = step.grouped.expect("a GEMM-shaped step is grouped");
             assert_eq!((g.m, g.k, g.n, g.batch), (2, 3, 3, 6));
+            // The job descriptors of a chunk are bounded by the cap (a
+            // one-row chunk is the floor), and the report counts them.
+            let desc = super::super::plan::grouped_job_elements(step, g);
+            assert!(step.chunk == 1 || desc <= cap, "cap {cap}: {desc}");
+            if cap == 400 {
+                assert!(step.chunks() > 1 && step.chunks() < step.rows());
+            }
             assert_eq!(step.out_axis + 1, step.out_shape.len(), "pair axis last");
             assert_eq!(
                 step.axis_left + 1,
@@ -163,11 +170,13 @@ fn grouped_pairs_equal_the_gather_and_gather_no_pair_rows() {
                 want.1.gathered_rows,
                 "cap {cap}"
             );
-            assert_eq!(
-                got.1.peak_elements,
-                plan.report().peak_elements,
+            // The report is the conservative bound: it keeps the larger of the
+            // gather and the descriptors, the run holds only the descriptors.
+            assert!(
+                got.1.peak_elements <= plan.report().peak_elements,
                 "cap {cap}"
             );
+            assert!(plan.report().peak_elements >= want.1.peak_elements.min(got.1.peak_elements));
             if complex {
                 let (g, w) = (
                     got.0.as_slice::<Complex64>().unwrap(),

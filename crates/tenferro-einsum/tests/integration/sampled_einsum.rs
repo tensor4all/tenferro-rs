@@ -669,10 +669,12 @@ fn a_warm_rerun_prepares_no_new_plans() {
     let options = net.along(
         &[(0, 1)],
         SampleOptions::default()
-            .max_chunk_elements(2 * 5 * 3)
+            .max_chunk_elements(2 * 42)
             .outer_select_ratio(0.0),
     );
     let plan = SampledEinsumPlan::prepare(&refs, &net.subscripts(), &samples, &options).unwrap();
+    // (A grouped row costs `batch * 14` descriptor elements, 42 here, which
+    // is wider than the 15 elements of its operand and result rows.)
     assert_eq!(
         plan.report().steps[0].kind,
         SampledStepKind::Pairs { chunks: 6 }
@@ -697,8 +699,8 @@ fn a_warm_rerun_prepares_no_new_plans() {
             engine.plan_cache().stats().misses,
         )
     };
-    let (six, six_misses) = cold_misses(2 * 5 * 3);
-    let (three, three_misses) = cold_misses(4 * 5 * 3);
+    let (six, six_misses) = cold_misses(2 * 42);
+    let (three, three_misses) = cold_misses(4 * 42);
     assert_eq!(
         (six, three),
         (

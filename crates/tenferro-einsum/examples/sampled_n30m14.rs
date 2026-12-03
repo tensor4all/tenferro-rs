@@ -155,7 +155,9 @@ fn main() -> Result<()> {
     let na: f64 = amps.iter().map(|x| x.norm_sqr()).sum();
     let nb: f64 = want.iter().map(|x| x.norm_sqr()).sum();
     let fidelity = dot.norm_sqr() / (na * nb);
-    if fidelity <= 0.999_999 {
+    // NaN (e.g. a zero norm) must fail too. The fidelity is scale-invariant:
+    // a wrong global factor passes, which is fine for an A/B of one program.
+    if !fidelity.is_finite() || fidelity <= 0.999_999 {
         return Err(format!("fidelity {fidelity}").into());
     }
     drop(checked);

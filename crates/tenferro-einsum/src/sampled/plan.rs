@@ -88,9 +88,23 @@ pub(crate) struct PairStep {
     /// Set when the children were laid out as `[M, K, B, P]` and `[K, N, B, P]`
     /// and the result as `[M, N, B, P]` (#2862): a row of either child is then
     /// one contiguous slab and a pair is `batch` GEMMs on the slots in place,
-    /// with no gather. The concrete CPU executor takes that route; a device
-    /// engine and the eager layer run the chunked gather on the same layout.
+    /// with no gather. The concrete CPU executor takes that route, one chunk at a
+    /// time; a device engine and the eager layer still run the chunked gather
+    /// on the same layout, so they pay the relayout transposes (one per child
+    /// whose labels differ) for no gain: accepted, one planner for all executors.
     pub(crate) grouped: Option<PairGeometry>,
+}
+
+/// Planner cost of one grouped GEMM job, in 8-byte units: the 48-byte
+/// `GroupedGemmJob` plus the ~64-byte prepared job of `GroupedPlan` (112 B).
+pub(crate) const GROUPED_JOB_ELEMS: usize = 14;
+
+/// Elements the job descriptors of the widest chunk of a grouped step take.
+pub(crate) fn grouped_job_elements(step: &PairStep, geometry: PairGeometry) -> usize {
+    step.range(0)
+        .len()
+        .saturating_mul(geometry.batch)
+        .saturating_mul(GROUPED_JOB_ELEMS)
 }
 
 impl PairStep {
@@ -764,7 +778,12 @@ pub(crate) fn plan(
                         .iter()
                         .position(|&x| x == p)
                         .expect("pair axis survives");
+                    // The grouped route's job descriptors are per pair too.
+                    let desc_per_row = grouped.map_or(0, |g: PairGeometry| {
+                        g.batch.saturating_mul(GROUPED_JOB_ELEMS)
+                    });
                     let per_row = (b.elems(&out) / rows)
+                        .max(desc_per_row)
                         .max(b.elems(&left_labels) / cl.rows)
                         .max(b.elems(&right_labels) / cr.rows)
                         .max(1);
@@ -900,6 +919,22 @@ pub(crate) fn plan(
     })
 }
 
+/// Elements the widest chunk of a pairs step holds on top of its result: its
+/// gathered rows (the chunked gather, which every non-CPU / strided / integer
+/// run takes) or its grouped job descriptors (the CPU grouped route, #2862),
+/// whichever is larger, since the planner cannot know which route runs.
+pub(crate) fn chunk_held(program: &Program, step: &PairStep) -> usize {
+    let per_row = |slot: usize, axis: usize| {
+        let shape = &program.slot_shapes[slot];
+        shape.iter().product::<usize>() / shape[axis].max(1)
+    };
+    let widest = step.range(0).len();
+    let gather =
+        (per_row(step.left, step.axis_left) + per_row(step.right, step.axis_right)) * widest;
+    step.grouped
+        .map_or(gather, |g| gather.max(grouped_job_elements(step, g)))
+}
+
 /// The two executors' peaks of live temporaries, from the planned sizes.
 ///
 /// Counted: every slot an instruction writes, from that instruction until
@@ -941,13 +976,11 @@ pub(crate) fn peaks(program: &Program) -> (usize, usize) {
                 let out_per_row = per_row(step.out, step.out_axis);
                 // Concrete: the result, then each chunk's gathered rows on top.
                 bump(&mut concrete, e[step.out]);
-                // The grouped CPU route (#2862) gathers nothing.
-                let widest = if step.grouped.is_some() {
-                    0
-                } else {
-                    step.range(0).len()
-                };
-                let held = (left_per_row + right_per_row) * widest;
+                // A chunk holds its gathered rows (the chunked gather, which
+                // every non-CPU / strided / integer run takes) or its grouped
+                // job descriptors (the CPU grouped route, #2862): whichever
+                // is larger, since the planner cannot know which route runs.
+                let held = chunk_held(program, step);
                 concrete.1 = concrete.1.max(concrete.0 + held);
                 // Eager: per chunk the gathered rows and the piece, then the pieces stay.
                 let chunks = step.chunks();

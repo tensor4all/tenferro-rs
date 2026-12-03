@@ -20,6 +20,7 @@ use tenferro_tensor::{
 };
 
 use super::jobs::{pair_jobs, PairGeometry};
+use super::plan::chunk_held;
 use super::plan::{Instr, PairStep, Program};
 use crate::chunked::{
     reshaped_read, reshaped_view_mut, run_chunks, run_chunks_staged, ChunkSource,
@@ -208,16 +209,14 @@ fn grouped_pairs(
     {
         return Ok(None);
     }
-    let mut jobs = pair_jobs(geometry, &step.left_rows, &step.right_rows, 0..step.rows());
-    // Rows-grouped: the jobs that read one left slab run next to each other.
-    jobs.sort_by_key(|job| job.lhs_offset);
     let len = numel(&step.out_shape);
     let shape = step.out_shape.clone();
     let ran = tenferro_cpu::with_cpu_engine(exec, |cpu| {
         cpu.with_contraction_exec(|cexec, _, _| {
             fn run<T: tenferro_tensor::TensorScalar + cpueinsum::Scalar>(
                 cexec: &mut cpueinsum::Exec<'_>,
-                jobs: &[cpueinsum::GroupedGemmJob],
+                step: &PairStep,
+                geometry: PairGeometry,
                 left: &TensorRead<'_>,
                 right: &TensorRead<'_>,
                 len: usize,
@@ -226,24 +225,33 @@ fn grouped_pairs(
                 let backend = |e: cpueinsum::Error| {
                     tenferro_tensor::Error::backend_source("sampled einsum grouped pairs", e)
                 };
-                let plan =
-                    cpueinsum::GroupedPlan::<T>::new(jobs, &Default::default()).map_err(backend)?;
                 let mut out = vec![T::default(); len];
-                plan.execute_into(
-                    cexec,
-                    T::ONE,
-                    left.as_slice::<T>()?,
-                    right.as_slice::<T>()?,
-                    &mut out,
-                )
-                .map_err(backend)?;
+                let block = geometry.out_block();
+                // One chunk at a time: the job list and the prepared plan are
+                // bounded by the chunk (`GROUPED_JOB_ELEMS` per job, counted
+                // by `peaks()`), not by the whole step.
+                for id in 0..step.chunks() {
+                    let range = step.range(id);
+                    let jobs =
+                        pair_jobs(geometry, &step.left_rows, &step.right_rows, range.clone());
+                    let plan = cpueinsum::GroupedPlan::<T>::new(&jobs, &Default::default())
+                        .map_err(backend)?;
+                    plan.execute_into(
+                        cexec,
+                        T::ONE,
+                        left.as_slice::<T>()?,
+                        right.as_slice::<T>()?,
+                        &mut out[range.start * block..range.end * block],
+                    )
+                    .map_err(backend)?;
+                }
                 Tensor::from_vec_col_major(shape, out)
             }
             match dtype {
-                DType::F32 => run::<f32>(cexec, &jobs, left, right, len, shape),
-                DType::F64 => run::<f64>(cexec, &jobs, left, right, len, shape),
-                DType::C32 => run::<Complex32>(cexec, &jobs, left, right, len, shape),
-                _ => run::<Complex64>(cexec, &jobs, left, right, len, shape),
+                DType::F32 => run::<f32>(cexec, step, geometry, left, right, len, shape),
+                DType::F64 => run::<f64>(cexec, step, geometry, left, right, len, shape),
+                DType::C32 => run::<Complex32>(cexec, step, geometry, left, right, len, shape),
+                _ => run::<Complex64>(cexec, step, geometry, left, right, len, shape),
             }
         })
     });
@@ -383,7 +391,8 @@ pub(crate) fn execute_concrete(
                     )?;
                     if let Some(result) = grouped {
                         live += numel(result.shape());
-                        stats.peak_elements = stats.peak_elements.max(live);
+                        stats.peak_elements =
+                            stats.peak_elements.max(live + chunk_held(program, step));
                         stats.chunks += step.chunks();
                         temps[step.out] = Some(result);
                         continue;
