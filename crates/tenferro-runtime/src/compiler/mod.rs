@@ -406,6 +406,7 @@ pub(crate) fn compile_std_to_exec_with_effects(
         shape_guards: Vec::new(),
     };
     optimizer::optimize_exec_program(&mut program, input_dtypes, input_shapes, options.optimizer)?;
+    hoist_constants(&mut program);
     // Build the final SSA index once. Provenance resolution below is then
     // O(total constraint-origin outputs), rather than rescanning all final
     // instructions for every constraint-bearing extension.
@@ -2109,3 +2110,23 @@ pub(crate) fn eliminate_dead_code(program: &mut ExecProgram) {
 
 #[cfg(test)]
 mod tests;
+
+/// Move every `Constant` (a rank-0 scalar with no inputs) to the front of the
+/// program, keeping the relative order of everything else (#2884).
+///
+/// A constant is a host instruction, so left between two elementwise
+/// instructions it ends the fused region there. Hoisted, it runs first and the
+/// region reads its slot as an ordinary external input, so one region covers the
+/// whole elementwise chain. A constant has no inputs, so moving it earlier
+/// changes no value, and its scalar slot is live a little longer.
+fn hoist_constants(program: &mut ExecProgram) {
+    let is_constant = |inst: &ExecInstruction| matches!(inst.op, ExecOp::Constant { .. });
+    if program.instructions.iter().all(|inst| !is_constant(inst)) {
+        return;
+    }
+    let (mut hoisted, rest): (Vec<_>, Vec<_>) = std::mem::take(&mut program.instructions)
+        .into_iter()
+        .partition(|inst| is_constant(inst));
+    hoisted.extend(rest);
+    program.instructions = hoisted;
+}
