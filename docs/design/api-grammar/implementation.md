@@ -402,9 +402,9 @@ impl<T: LinalgScalar> AsView for TypedTensorView<'_, T> { type Repr = Typed<T>; 
 | full_piv_lu_solve | なし | 同上 |
 | solve / lstsq | なし | 同上 |
 | triangular_solve | `TriangularSolveOptions` | §3.3 |
-| cholesky | `CholeskyOptions` | `uplo`（現行は下三角固定なので、既定を `Lower` にし、`Upper` は未対応なら `Unsupported`） |
+| cholesky | `CholeskyOptions` | `uplo`。`Lower` は下三角因子 `l`、`Upper` はその共役転置 `u = l^H` を返す |
 | eig / eigvals | なし | 同上 |
-| eigh / eigvalsh | `EighOptions` / `EigvalshOptions` | 既存（`gauge`、`driver`、`derivative_eps`） |
+| eigh / eigvalsh | `EighOptions` / `EigvalshOptions` | 既存（`gauge`、`driver`、`derivative_eps`、`uplo`。`uplo` は読み込む三角を選び、既定は `Lower`） |
 | slogdet / det / inv | なし | 同上 |
 | pinv | `PinvOptions` | `rtol: Option<f64>`（旧 `pinv_with_rtol`） |
 | norm | `NormOptions` | §3.3 |
