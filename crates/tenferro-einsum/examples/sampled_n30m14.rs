@@ -155,7 +155,7 @@ fn main() -> Result<()> {
     let na: f64 = amps.iter().map(|x| x.norm_sqr()).sum();
     let nb: f64 = want.iter().map(|x| x.norm_sqr()).sum();
     let fidelity = dot.norm_sqr() / (na * nb);
-    if !(fidelity > 0.999_999) {
+    if fidelity <= 0.999_999 {
         return Err(format!("fidelity {fidelity}").into());
     }
     drop(checked);
