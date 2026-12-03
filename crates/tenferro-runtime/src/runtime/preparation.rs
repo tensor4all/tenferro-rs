@@ -357,6 +357,7 @@ impl PreparedProgramRoot {
         input_locations: &[ExecutionLocation],
         operation_locations: &[ExecutionLocation],
         transfer_registry: &FrozenTransferRegistry,
+        input_shapes: &[&[usize]],
     ) -> Result<Self, ScheduleBuildError> {
         let semantic = Arc::clone(&identity.semantic);
         // Fold metadata-only operations into their consumer once the
@@ -371,6 +372,9 @@ impl PreparedProgramRoot {
                     None => Some(&root_location),
                 };
             let mut folded = ExecProgram::clone(&staging);
+            // Concrete input shapes are known here (#2884); the entry is
+            // specialized on the dimensions this reads.
+            crate::compiler::resolve_symbolic_broadcast_shapes(&mut folded, input_shapes);
             crate::compiler::fold_metadata_views(&mut folded, |producer, consumer| {
                 match (location_of(producer), location_of(consumer)) {
                     (Some(producer), Some(consumer)) => {
@@ -749,7 +753,7 @@ fn prepare_for_with_compiler_options(
         signature,
         options,
     )?);
-    let mut requirements = SpecializationRequirements::polymorphic(signature.entries().len());
+    let mut requirements = baked_shape_requirements(&context.staging, signature.entries().len())?;
     let retry_limit = specialization_retry_bound(&requirements, signature)?;
     let mut specialization = project_requirements(&requirements, signature)?;
     let mut root = PreparedRootKey::Identity(Arc::clone(&context.root_identity));
@@ -1802,7 +1806,7 @@ fn prepare_entry(
     key: &PreparedEntryKey,
     signature: &InputSignature,
 ) -> PreparedProgramResult<ProducedEntry> {
-    let root = root_for_key(context, &key.root)?;
+    let root = root_for_key(context, &key.root, signature)?;
     let mut operations = Vec::with_capacity(context.operation_dispatch.len());
     for (operation, dispatch) in root
         .semantic
@@ -1844,6 +1848,7 @@ fn prepare_entry(
 fn root_for_key(
     context: &PreparationContext,
     root_key: &PreparedRootKey,
+    signature: &InputSignature,
 ) -> PreparedProgramResult<Arc<PreparedProgramRoot>> {
     if let Some(root) = root_key.prepared_root() {
         return Ok(root);
@@ -1860,6 +1865,11 @@ fn root_for_key(
         &context.input_locations,
         &context.operation_locations,
         &context.transfer_registry,
+        &signature
+            .entries()
+            .iter()
+            .map(|entry| entry.shape())
+            .collect::<Vec<_>>(),
     )
     .map(Arc::new)
     .map_err(|source| match source {
@@ -2696,6 +2706,33 @@ fn input_projection_retained_bytes(
             _ => 0,
         },
     ])
+}
+
+/// Requirements that are polymorphic except for the input dimensions the root
+/// bakes into its program (#2884): a symbolic `BroadcastInDim` resolved at
+/// prepare time is valid only for inputs of those extents, so the entry must
+/// not be shared with other extents.
+fn baked_shape_requirements(
+    staging: &ExecProgram,
+    input_count: usize,
+) -> PreparedProgramResult<SpecializationRequirements> {
+    let axes = crate::compiler::symbolic_broadcast_input_axes(staging);
+    if axes.len() != input_count || axes.iter().all(Vec::is_empty) {
+        return Ok(SpecializationRequirements::polymorphic(input_count));
+    }
+    let inputs = axes
+        .into_iter()
+        .map(|axes| {
+            let mut builder = InputSpecializationRequirements::builder();
+            if !axes.is_empty() {
+                builder.rank(true).concrete_dimensions(axes);
+            }
+            builder.build()
+        })
+        .collect::<Result<Vec<_>, _>>()
+        // Rank is required and the axes are unique, so `build` cannot fail.
+        .map_err(|_| accounting_prepare_error())?;
+    Ok(SpecializationRequirements::new(inputs))
 }
 
 fn specialization_retry_bound(
