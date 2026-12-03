@@ -2042,6 +2042,7 @@ dependencies = [
  "lru",
  "num-complex",
  "omeco",
+ "serde_json",
  "tenferro-ad",
  "tenferro-cpu",
  "tenferro-cpu-basic",

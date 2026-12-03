@@ -340,6 +340,7 @@ removed_by = "unassigned"
 reason = "`#[doc(hidden)]` item outside `tenferro-gpu`, not in #2694's table; found by this gate."
 files = [
     "crates/tenferro-einsum/src/cpu_concrete.rs",
+    "crates/tenferro-einsum/src/sampled/exec.rs",
     "crates/tenferro-fft/src/backend/tests.rs",
     "crates/tenferro-fft/src/concrete_tests.rs",
     "crates/tenferro-fft/src/eager_in_place.rs",
