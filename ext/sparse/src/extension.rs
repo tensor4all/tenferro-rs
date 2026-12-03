@@ -12,11 +12,13 @@ use tenferro_ad::semantic_extension::{
     SemanticLinearizeRequest, SemanticLinearizeResult, SemanticLinearizeRule,
     SemanticPrimalVjpRequest, SemanticPrimalVjpRule,
 };
-use tenferro_ops::ext_op::{ExtensionAliasDeclaration, ExtensionEffectDeclaration, ExtensionOp};
-use tenferro_ops::SymDim;
 use tenferro_runtime::extension::apply;
+use tenferro_runtime::extension::{
+    ExtensionAliasDeclaration, ExtensionEffectDeclaration, ExtensionOp,
+};
 #[cfg(feature = "autodiff")]
 use tenferro_runtime::program::{ProgramValue, SemanticProgramBuilder};
+use tenferro_runtime::SymDim;
 use tenferro_runtime::{
     CoreCapabilityKind, EngineId, ErasedExecutionContext, ErrorPhase, ExecutionContextIdentity,
     ExtensionCacheStore, ExtensionEngine, ExtensionModule, ExtensionModuleId,
@@ -543,7 +545,7 @@ impl ExtensionOp for SparseMatmulOp {
 
     fn infer_output_meta(
         &self,
-        ctx: &mut tenferro_ops::ExtensionShapeContext<'_>,
+        ctx: &mut tenferro_runtime::extension::ExtensionShapeContext<'_>,
     ) -> Result<Vec<(DType, Vec<SymDim>)>> {
         let input_dtypes = [ctx.input_dtype(0)?, ctx.input_dtype(1)?];
         let input_shapes = [ctx.input_shape(0)?, ctx.input_shape(1)?];
@@ -606,7 +608,7 @@ impl ExtensionOp for SparseMatmulJvpOp {
 
     fn infer_output_meta(
         &self,
-        ctx: &mut tenferro_ops::ExtensionShapeContext<'_>,
+        ctx: &mut tenferro_runtime::extension::ExtensionShapeContext<'_>,
     ) -> Result<Vec<(DType, Vec<SymDim>)>> {
         let input_dtypes = (0..self.input_count())
             .map(|input| ctx.input_dtype(input))
@@ -689,7 +691,7 @@ impl ExtensionOp for SparseMatmulVjpOp {
 
     fn infer_output_meta(
         &self,
-        ctx: &mut tenferro_ops::ExtensionShapeContext<'_>,
+        ctx: &mut tenferro_runtime::extension::ExtensionShapeContext<'_>,
     ) -> Result<Vec<(DType, Vec<SymDim>)>> {
         if self.active_input >= 2 {
             return Err(invalid("invalid sparse VJP metadata"));
@@ -1125,7 +1127,7 @@ fn validate_primal_meta(input_dtypes: &[DType], input_shapes: &[&[SymDim]]) -> R
 }
 
 fn require_primal_shape_constraints(
-    ctx: &mut tenferro_ops::ExtensionShapeContext<'_>,
+    ctx: &mut tenferro_runtime::extension::ExtensionShapeContext<'_>,
     plan: &SparseMatmulPlan,
 ) -> Result<()> {
     ctx.require_equal(ctx.input_axis(0, 0)?, SymDim::from(plan.left_nnz()))?;

@@ -477,12 +477,14 @@ pub(crate) fn withhold_unproved_exactness(
     })
 }
 
-/// Compute the full `(dtype, shape)` meta for every output of a
-/// `StdTensorOp::Extension(op)` instruction.
+/// Compute the full `(dtype, shape)` meta for every output of an
+/// [`ExtensionOp`] instruction.
 ///
-/// This is the single source of truth for multi-output extensions —
-/// [`infer_output_dtype`] only returns the first slot's dtype. Prefer this
-/// when populating `ExecInstruction` fields.
+/// This is the single source of truth for extension output metadata through
+/// graph lowering, and the entry point for an extension author who wants to
+/// check its own [`ExtensionOp::infer_output_meta`] rules without building a
+/// graph. [`infer_output_dtype`] only returns the first slot's dtype; prefer
+/// this when every output slot matters.
 ///
 /// `input_dtypes` must have length `op.input_count()` and be consistent with
 /// `input_shapes`. `input_shapes` uses [`DimExpr`] expressions so shape
@@ -497,6 +499,55 @@ pub(crate) fn withhold_unproved_exactness(
 /// the extension does not provide output metadata for the supplied
 /// configuration. The extension's typed source is retained in
 /// [`crate::Error::Extension`] when it supplies one.
+///
+/// # Examples
+///
+/// ```rust
+/// # use std::any::Any;
+/// # use std::sync::Arc;
+/// use tenferro_runtime::extension::{
+///     infer_extension_output_meta, ExtensionEffectDeclaration, ExtensionAliasDeclaration,
+///     ExtensionOp, ExtensionShapeContext,
+/// };
+/// use tenferro_runtime::{DType, DimExpr, SymDim};
+///
+/// # #[derive(Clone, Debug)]
+/// # struct IdentityExt;
+/// # impl ExtensionOp for IdentityExt {
+/// #     fn family_id(&self) -> &'static str { "example.identity.v1" }
+/// #     fn payload_hash(&self, _hasher: &mut dyn std::hash::Hasher) {}
+/// #     fn payload_eq(&self, other: &dyn ExtensionOp) -> bool {
+/// #         other.as_any().downcast_ref::<IdentityExt>().is_some()
+/// #     }
+/// #     fn clone_arc(&self) -> Arc<dyn ExtensionOp> { Arc::new(self.clone()) }
+/// #     fn as_any(&self) -> &dyn Any { self }
+/// #     fn input_count(&self) -> usize { 1 }
+/// #     fn output_count(&self) -> usize { 1 }
+/// #     fn infer_output_meta(
+/// #         &self,
+/// #         ctx: &mut ExtensionShapeContext<'_>,
+/// #     ) -> tenferro_tensor::Result<Vec<(DType, Vec<SymDim>)>> {
+/// #         Ok(vec![(ctx.input_dtype(0)?, ctx.input_shape(0)?.to_vec())])
+/// #     }
+/// #     fn semantic_effects(&self) -> ExtensionEffectDeclaration<'_> {
+/// #         ExtensionEffectDeclaration::Declared(&[])
+/// #     }
+/// #     fn semantic_aliases(&self) -> ExtensionAliasDeclaration<'_> {
+/// #         ExtensionAliasDeclaration::AllFresh
+/// #     }
+/// # }
+/// let op = IdentityExt;
+/// let metas = infer_extension_output_meta(
+///     &op,
+///     &[DType::F64],
+///     &[&[DimExpr::Const(2), DimExpr::Const(3)]],
+/// )
+/// .unwrap();
+/// assert_eq!(
+///     metas,
+///     vec![(DType::F64, vec![DimExpr::Const(2), DimExpr::Const(3)])]
+/// );
+/// ```
 pub fn infer_extension_output_meta(
     op: &dyn ExtensionOp,
     input_dtypes: &[DType],

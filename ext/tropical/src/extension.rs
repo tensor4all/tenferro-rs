@@ -13,10 +13,12 @@ use tenferro_ad::semantic_extension::{
     SemanticPrimalVjpRequest, SemanticPrimalVjpRule,
 };
 use tenferro_einsum::Subscripts;
-use tenferro_ops::ext_op::{ExtensionAliasDeclaration, ExtensionEffectDeclaration, ExtensionOp};
-use tenferro_ops::SymDim;
+use tenferro_runtime::extension::{
+    ExtensionAliasDeclaration, ExtensionEffectDeclaration, ExtensionOp,
+};
 #[cfg(feature = "autodiff")]
 use tenferro_runtime::program::{ProgramValue, SemanticProgramBuilder};
+use tenferro_runtime::SymDim;
 use tenferro_runtime::{
     CoreCapabilityKind, EngineId, ErasedExecutionContext, Error as RuntimeError, ErrorPhase,
     ExecutionContextIdentity, ExtensionCacheStore, ExtensionEngine, ExtensionModule,
@@ -433,7 +435,7 @@ impl ExtensionOp for TropicalEinsumOp {
 
     fn infer_output_meta(
         &self,
-        ctx: &mut tenferro_ops::ExtensionShapeContext<'_>,
+        ctx: &mut tenferro_runtime::extension::ExtensionShapeContext<'_>,
     ) -> tenferro_tensor::Result<Vec<(DType, Vec<SymDim>)>> {
         let input_dtypes = [ctx.input_dtype(0)?, ctx.input_dtype(1)?];
         let input_shapes = [ctx.input_shape(0)?.to_vec(), ctx.input_shape(1)?.to_vec()];
@@ -512,7 +514,7 @@ impl ExtensionOp for TropicalEinsumJvpOp {
 
     fn infer_output_meta(
         &self,
-        ctx: &mut tenferro_ops::ExtensionShapeContext<'_>,
+        ctx: &mut tenferro_runtime::extension::ExtensionShapeContext<'_>,
     ) -> tenferro_tensor::Result<Vec<(DType, Vec<SymDim>)>> {
         let input_dtypes = (0..self.input_count())
             .map(|input| ctx.input_dtype(input))
@@ -602,7 +604,7 @@ impl ExtensionOp for TropicalEinsumVjpOp {
 
     fn infer_output_meta(
         &self,
-        ctx: &mut tenferro_ops::ExtensionShapeContext<'_>,
+        ctx: &mut tenferro_runtime::extension::ExtensionShapeContext<'_>,
     ) -> tenferro_tensor::Result<Vec<(DType, Vec<SymDim>)>> {
         if self.active_input >= 2 {
             return Err(invalid_config(
@@ -1009,7 +1011,7 @@ fn validate_semantic_ad_supported(
 }
 
 fn infer_tropical_output_meta(
-    ctx: &mut tenferro_ops::ExtensionShapeContext<'_>,
+    ctx: &mut tenferro_runtime::extension::ExtensionShapeContext<'_>,
     subscripts: &Subscripts,
     input_dtypes: &[DType],
     input_shapes: &[Vec<SymDim>],

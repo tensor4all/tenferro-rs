@@ -2,8 +2,8 @@ use tenferro_einsum::{
     parse_einsum_subscripts, ContractionTree, EinsumOptimize, Subscripts, TensorDotAxes,
     TracedEinsumOps, TracedTensordotOps,
 };
-use tenferro_ops::dim_expr::DimExpr;
 use tenferro_runtime::program::ProgramInputSpec;
+use tenferro_runtime::DimExpr;
 use tenferro_runtime::{GraphCompiler, TraceContext};
 use tenferro_tensor::{DType, Tensor};
 

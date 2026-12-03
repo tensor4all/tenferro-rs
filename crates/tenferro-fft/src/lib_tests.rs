@@ -1,36 +1,35 @@
 use super::*;
+use tenferro_runtime::DimExpr;
+
+/// Run the public extension shape-inference entry point on a symbolic input list.
+fn infer_meta(
+    op: &dyn ExtensionOp,
+    input_dtypes: &[DType],
+    input_shapes: &[&[DimExpr]],
+) -> tenferro_runtime::Result<Vec<(DType, Vec<DimExpr>)>> {
+    tenferro_runtime::extension::infer_extension_output_meta(op, input_dtypes, input_shapes)
+}
 
 #[test]
 fn fft_infer_output_meta_rejects_invalid_trait_inputs_without_panicking() {
     let op = FftOp::new(FftOperation::R2cOnesided, vec![0], None, FftNorm::Backward);
-    let shape = [SymDim::from(4usize)];
+    let shape = [DimExpr::Const(4)];
 
-    assert!(tenferro_ops::ext_op::invoke_extension_shape_inference(&op, &[], &[&shape]).is_err());
-    assert!(
-        tenferro_ops::ext_op::invoke_extension_shape_inference(&op, &[DType::F64], &[]).is_err()
-    );
-    assert!(
-        tenferro_ops::ext_op::invoke_extension_shape_inference(&op, &[DType::I64], &[&shape])
-            .is_err()
-    );
+    assert!(infer_meta(&op, &[], &[&shape[..]]).is_err());
+    assert!(infer_meta(&op, &[DType::F64], &[]).is_err());
+    assert!(infer_meta(&op, &[DType::I64], &[&shape[..]]).is_err());
 
     let bad_axis = FftOp::new(FftOperation::C2cForward, vec![2], None, FftNorm::Backward);
-    assert!(tenferro_ops::ext_op::invoke_extension_shape_inference(
-        &bad_axis,
-        &[DType::C64],
-        &[&shape]
-    )
-    .is_err());
+    assert!(infer_meta(&bad_axis, &[DType::C64], &[&shape[..]]).is_err());
 }
 
 #[test]
 fn symbolic_irfft_rejects_a_length_one_spectrum_like_the_concrete_path() {
     let op = FftOp::new(FftOperation::C2r, vec![0], None, FftNorm::Backward);
-    let shape = [SymDim::from(1usize)];
+    let shape = [DimExpr::Const(1)];
 
-    let symbolic =
-        tenferro_ops::ext_op::invoke_extension_shape_inference(&op, &[DType::C64], &[&shape])
-            .expect_err("a length-1 one-sided spectrum has output length 0");
+    let symbolic = infer_meta(&op, &[DType::C64], &[&shape[..]])
+        .expect_err("a length-1 one-sided spectrum has output length 0");
     let concrete =
         output_shape_c2r(&[1usize], 0, None).expect_err("the concrete path rejects the same");
 
@@ -47,23 +46,15 @@ fn symbolic_transform_length_rejects_zero_like_the_concrete_path() {
             .expect_err("the concrete path rejects a zero transform length");
 
         let zero_input = FftOp::new(operation, vec![0], None, FftNorm::Backward);
-        let shape = [SymDim::from(0usize)];
-        let symbolic = tenferro_ops::ext_op::invoke_extension_shape_inference(
-            &zero_input,
-            &[dtype],
-            &[&shape],
-        )
-        .expect_err("a symbolic zero extent must be rejected the same way");
+        let shape = [DimExpr::Const(0)];
+        let symbolic = infer_meta(&zero_input, &[dtype], &[&shape[..]])
+            .expect_err("a symbolic zero extent must be rejected the same way");
         assert_eq!(symbolic.to_string(), concrete.to_string(), "{operation:?}");
 
         let zero_length = FftOp::new(operation, vec![0], Some(vec![0]), FftNorm::Backward);
-        let shape = [SymDim::from(4usize)];
-        let symbolic = tenferro_ops::ext_op::invoke_extension_shape_inference(
-            &zero_length,
-            &[dtype],
-            &[&shape],
-        )
-        .expect_err("an explicit zero transform length must be rejected");
+        let shape = [DimExpr::Const(4)];
+        let symbolic = infer_meta(&zero_length, &[dtype], &[&shape[..]])
+            .expect_err("an explicit zero transform length must be rejected");
         assert_eq!(symbolic.to_string(), concrete.to_string(), "{operation:?}");
     }
 }
@@ -118,8 +109,8 @@ fn axis_lane_layout_rejects_stride_overflow() {
 #[cfg(feature = "autodiff")]
 #[test]
 fn fft_semantic_rules_emit_extension_first_jvp_and_length_restoring_transpose() {
-    use tenferro_ops::dim_expr::DimExpr;
     use tenferro_runtime::program::{ProgramInputSpec, SemanticOpRef, SemanticProgramBuilder};
+    use tenferro_runtime::DimExpr;
 
     let fft_op = FftOp::new(
         FftOperation::C2cForward,
@@ -208,8 +199,8 @@ fn fft_semantic_rules_emit_extension_first_jvp_and_length_restoring_transpose() 
 #[test]
 fn fft_semantic_rules_run_through_whole_program_jvp_and_vjp() {
     use tenferro_ad::AdContext;
-    use tenferro_ops::dim_expr::DimExpr;
     use tenferro_runtime::program::{ProgramInputSpec, SemanticOpRef, SemanticProgramBuilder};
+    use tenferro_runtime::DimExpr;
 
     let mut builder = SemanticProgramBuilder::new();
     let input = builder
@@ -253,8 +244,8 @@ fn fft_semantic_rules_run_through_whole_program_jvp_and_vjp() {
 #[test]
 fn rfft_rules_on_a_symbolic_extent_linearize_but_refuse_the_parity_dependent_transpose() {
     use tenferro_ad::AdContext;
-    use tenferro_ops::dim_expr::DimExpr;
     use tenferro_runtime::program::{ProgramInputSpec, SemanticProgramBuilder};
+    use tenferro_runtime::DimExpr;
 
     let mut builder = SemanticProgramBuilder::new();
     let input = builder

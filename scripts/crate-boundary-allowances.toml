@@ -7,14 +7,10 @@
 
 [[allow]]
 item = "tenferro-internal-ops"
-removed_by = "#2694 step 1"
-reason = "Cargo.toml edge that only enables the `autodiff`/`cuda` features; public crates forward them."
+removed_by = "#2694 step 3"
+reason = "(p55.2) Cargo.toml edge of `tenferro-linalg`; the other four extension crates dropped it in #2694 step 1, linalg keeps it until its source use is routed."
 files = [
-    "crates/tenferro-einsum/Cargo.toml",
-    "crates/tenferro-fft/Cargo.toml",
     "crates/tenferro-linalg/Cargo.toml",
-    "ext/sparse/Cargo.toml",
-    "ext/tropical/Cargo.toml",
 ]
 
 [[allow]]
@@ -177,27 +173,9 @@ files = [
 
 [[allow]]
 item = "tenferro-internal-ops"
-removed_by = "unassigned"
-reason = "source use of `tenferro_ops` (internal-ops). #2694 says no source file uses it; it does now. Needs an issue or a step-1 scope extension."
+removed_by = "#2694 step 3"
+reason = "(p55.2) `tenferro_ops` items in `tenferro-linalg` source; #2694 step 1 exposed the vocabulary from public crates and routed the other four extension crates."
 files = [
-    "crates/tenferro-einsum/benches/mps_inner_product.rs",
-    "crates/tenferro-einsum/benches/mps_inner_product_compile.rs",
-    "crates/tenferro-einsum/src/broadcast.rs",
-    "crates/tenferro-einsum/src/broadcast/tests.rs",
-    "crates/tenferro-einsum/src/builder.rs",
-    "crates/tenferro-einsum/src/eager_ad.rs",
-    "crates/tenferro-einsum/src/extension.rs",
-    "crates/tenferro-einsum/src/extension/tests.rs",
-    "crates/tenferro-einsum/src/tests/builder_tests.rs",
-    "crates/tenferro-einsum/src/traced.rs",
-    "crates/tenferro-einsum/src/traced/tests.rs",
-    "crates/tenferro-einsum/tests/integration/runtime_buffer_pool.rs",
-    "crates/tenferro-einsum/tests/integration/shape_constraints.rs",
-    "crates/tenferro-einsum/tests/integration/trace_context_einsum.rs",
-    "crates/tenferro-einsum/tests/integration/traced_correctness.rs",
-    "crates/tenferro-einsum/tests/integration/traced_graph_cache.rs",
-    "crates/tenferro-fft/src/lib.rs",
-    "crates/tenferro-fft/src/lib_tests.rs",
     "crates/tenferro-linalg/src/ad.rs",
     "crates/tenferro-linalg/src/ad/rules/mod.rs",
     "crates/tenferro-linalg/src/ad/rules/solve.rs",
@@ -207,10 +185,6 @@ files = [
     "crates/tenferro-linalg/src/extension.rs",
     "crates/tenferro-linalg/src/extension/tests.rs",
     "crates/tenferro-linalg/tests/integration/traced_ad_explicit.rs",
-    "ext/sparse/src/extension.rs",
-    "ext/sparse/src/extension/tests.rs",
-    "ext/tropical/src/extension.rs",
-    "ext/tropical/src/extension/tests.rs",
 ]
 
 [[allow]]

@@ -2,9 +2,9 @@ use std::collections::hash_map::DefaultHasher;
 use std::hash::{Hash, Hasher};
 use std::sync::Arc;
 
-use tenferro_ops::dim_expr::DimExpr;
 use tenferro_runtime::extension::{ExtensionCacheKey, ExtensionCacheStore};
 use tenferro_runtime::program::ProgramBuildError;
+use tenferro_runtime::DimExpr;
 use tenferro_runtime::{TraceContext, TraceValue, TracedTensor};
 use tenferro_tensor::{ErrorKind, ValidationKind};
 

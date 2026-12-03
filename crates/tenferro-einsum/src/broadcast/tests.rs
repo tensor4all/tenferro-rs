@@ -1,4 +1,4 @@
-use tenferro_ops::sym_dim::SymDim;
+use tenferro_runtime::SymDim;
 
 use super::*;
 

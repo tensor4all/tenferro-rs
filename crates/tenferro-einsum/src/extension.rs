@@ -16,20 +16,20 @@ use tenferro_ad::semantic_extension::{
     SemanticPrimalVjpRequest, SemanticPrimalVjpRule,
 };
 use tenferro_extension_macros::define_extension_runtime;
-#[cfg(feature = "autodiff")]
-use tenferro_ops::dim_expr::DimExpr;
-use tenferro_ops::ext_op::{
+use tenferro_runtime::extension::{ExtensionCacheKey, ExtensionExecutionContext};
+use tenferro_runtime::extension::{
     ExtensionLoweringError, ExtensionLoweringResult, ExtensionOp, ExtensionStandardLowering,
 };
-use tenferro_ops::std_tensor_op::StdTensorOp;
-use tenferro_ops::sym_dim::SymDim;
-#[cfg(feature = "autodiff")]
-use tenferro_ops::ShapeExtent;
-use tenferro_runtime::extension::{ExtensionCacheKey, ExtensionExecutionContext};
 #[cfg(feature = "autodiff")]
 use tenferro_runtime::program::{
     CoreSemanticOp, ProgramValue, ProgramValueMetadata, SemanticProgramBuilder,
 };
+#[cfg(feature = "autodiff")]
+use tenferro_runtime::DimExpr;
+#[cfg(feature = "autodiff")]
+use tenferro_runtime::ShapeExtent;
+use tenferro_runtime::StdTensorOp;
+use tenferro_runtime::SymDim;
 use tenferro_tensor::{DType, Engine, Error as TensorError, Tensor, TensorRead};
 
 #[cfg(feature = "autodiff")]
@@ -207,17 +207,17 @@ impl ExtensionOp for EinsumExtensionOp {
         1
     }
 
-    fn semantic_effects(&self) -> tenferro_ops::ext_op::ExtensionEffectDeclaration<'_> {
-        tenferro_ops::ext_op::ExtensionEffectDeclaration::Declared(&[])
+    fn semantic_effects(&self) -> tenferro_runtime::extension::ExtensionEffectDeclaration<'_> {
+        tenferro_runtime::extension::ExtensionEffectDeclaration::Declared(&[])
     }
 
-    fn semantic_aliases(&self) -> tenferro_ops::ext_op::ExtensionAliasDeclaration<'_> {
-        tenferro_ops::ext_op::ExtensionAliasDeclaration::AllFresh
+    fn semantic_aliases(&self) -> tenferro_runtime::extension::ExtensionAliasDeclaration<'_> {
+        tenferro_runtime::extension::ExtensionAliasDeclaration::AllFresh
     }
 
     fn infer_output_meta(
         &self,
-        ctx: &mut tenferro_ops::ExtensionShapeContext<'_>,
+        ctx: &mut tenferro_runtime::extension::ExtensionShapeContext<'_>,
     ) -> tenferro_tensor::Result<Vec<(DType, Vec<SymDim>)>> {
         let input_dtypes = (0..self.input_count())
             .map(|input| ctx.input_dtype(input))

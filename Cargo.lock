@@ -2048,7 +2048,6 @@ dependencies = [
  "tenferro-cpu-basic",
  "tenferro-gpu",
  "tenferro-internal-extension-macros",
- "tenferro-internal-ops",
  "tenferro-runtime",
  "tenferro-tensor",
  "thiserror 2.0.21",
@@ -2061,7 +2060,6 @@ version = "0.1.0"
 dependencies = [
  "computegraph",
  "tenferro-ad",
- "tenferro-internal-ops",
  "tenferro-runtime",
  "tenferro-tensor",
 ]
@@ -2074,7 +2072,6 @@ dependencies = [
  "num-traits",
  "tenferro-ad",
  "tenferro-einsum",
- "tenferro-internal-ops",
  "tenferro-runtime",
  "tenferro-tensor",
  "thiserror 2.0.21",
@@ -2096,7 +2093,6 @@ dependencies = [
  "tenferro-cpu",
  "tenferro-gpu",
  "tenferro-internal-extension-macros",
- "tenferro-internal-ops",
  "tenferro-runtime",
  "tenferro-tensor",
  "thiserror 2.0.21",

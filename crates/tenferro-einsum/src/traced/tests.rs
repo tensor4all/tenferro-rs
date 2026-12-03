@@ -1,5 +1,5 @@
-use tenferro_ops::dim_expr::DimExpr;
 use tenferro_runtime::program::{ProgramInputSpec, SemanticOpRef};
+use tenferro_runtime::DimExpr;
 use tenferro_runtime::TraceContext;
 use tenferro_tensor::DType;
 

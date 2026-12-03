@@ -1,7 +1,7 @@
 use tenferro_cpu::CpuEngine;
 use tenferro_einsum::TracedEinsumOps;
-use tenferro_ops::dim_expr::DimExpr;
 use tenferro_runtime::program::ProgramInputSpec;
+use tenferro_runtime::DimExpr;
 use tenferro_runtime::{GraphCompiler, Tensor, TraceContext, TypedTensor};
 
 use super::support;

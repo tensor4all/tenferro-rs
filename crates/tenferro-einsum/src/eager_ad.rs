@@ -19,9 +19,9 @@ use tenferro_ad::{EagerSession, EagerTensor};
 use tenferro_cpu::CpuEngine;
 #[cfg(feature = "cuda")]
 use tenferro_gpu::cuda::CudaEngine;
-use tenferro_ops::dim_expr::DimExpr;
-use tenferro_ops::input_key::TensorInputKey;
-use tenferro_ops::std_tensor_op::StdTensorOp;
+use tenferro_runtime::DimExpr;
+use tenferro_runtime::StdTensorOp;
+use tenferro_runtime::TensorInputKey;
 use tenferro_runtime::{ErrorPhase, ExtensionCacheKey, ExtensionModule};
 use tenferro_tensor::{ErrorKind, ShapeMismatch, ValidationError, ValidationKind};
 

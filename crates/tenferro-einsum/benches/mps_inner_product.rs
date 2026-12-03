@@ -2,8 +2,8 @@ use criterion::{black_box, criterion_group, criterion_main, BatchSize, Benchmark
 use num_complex::Complex64;
 use tenferro_cpu::CpuEngine;
 use tenferro_einsum::TracedEinsumOps;
-use tenferro_ops::dim_expr::DimExpr;
 use tenferro_runtime::program::{CoreSemanticOp, ProgramInputSpec};
+use tenferro_runtime::DimExpr;
 use tenferro_runtime::{
     CompiledGraph, ExecutionEngine, GraphCompiler, Runtime, Tensor, TensorRead, TraceContext,
     TypedTensor,
