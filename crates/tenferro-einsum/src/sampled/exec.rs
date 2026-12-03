@@ -209,9 +209,11 @@ fn grouped_pairs(
     {
         return Ok(None);
     }
-    let len = numel(&step.out_shape);
-    let shape = step.out_shape.clone();
     let ran = tenferro_cpu::with_cpu_engine(exec, |cpu| {
+        // The result comes from the engine's buffer pool, like every other
+        // temporary, so a freed relayout buffer is reused instead of a plain
+        // heap allocation standing next to the retained pool (#2862).
+        let mut result = cpu.fill_scalar(&step.out_shape, ContractionScalar::zero(dtype)?)?;
         cpu.with_contraction_exec(|cexec, _, _| {
             fn run<T: tenferro_tensor::TensorScalar + cpueinsum::Scalar>(
                 cexec: &mut cpueinsum::Exec<'_>,
@@ -219,13 +221,12 @@ fn grouped_pairs(
                 geometry: PairGeometry,
                 left: &TensorRead<'_>,
                 right: &TensorRead<'_>,
-                len: usize,
-                shape: Vec<usize>,
-            ) -> tenferro_tensor::Result<Tensor> {
+                result: &mut Tensor,
+            ) -> tenferro_tensor::Result<()> {
                 let backend = |e: cpueinsum::Error| {
                     tenferro_tensor::Error::backend_source("sampled einsum grouped pairs", e)
                 };
-                let mut out = vec![T::default(); len];
+                let out = result.as_slice_mut::<T>()?;
                 let block = geometry.out_block();
                 // One chunk at a time: the job list and the prepared plan are
                 // bounded by the chunk (`GROUPED_JOB_ELEMS` per job, counted
@@ -245,14 +246,15 @@ fn grouped_pairs(
                     )
                     .map_err(backend)?;
                 }
-                Tensor::from_vec_col_major(shape, out)
+                Ok(())
             }
             match dtype {
-                DType::F32 => run::<f32>(cexec, step, geometry, left, right, len, shape),
-                DType::F64 => run::<f64>(cexec, step, geometry, left, right, len, shape),
-                DType::C32 => run::<Complex32>(cexec, step, geometry, left, right, len, shape),
-                _ => run::<Complex64>(cexec, step, geometry, left, right, len, shape),
-            }
+                DType::F32 => run::<f32>(cexec, step, geometry, left, right, &mut result),
+                DType::F64 => run::<f64>(cexec, step, geometry, left, right, &mut result),
+                DType::C32 => run::<Complex32>(cexec, step, geometry, left, right, &mut result),
+                _ => run::<Complex64>(cexec, step, geometry, left, right, &mut result),
+            }?;
+            Ok(result)
         })
     });
     match ran {
