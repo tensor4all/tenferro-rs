@@ -174,14 +174,14 @@ tenferro-ad               -> tenferro-runtime, tenferro-internal-ops,
                               tenferro-tensor, tenferro-cpu,
                               tenferro-internal-extension-macros
 
-tenferro-einsum           -> tenferro-runtime, tenferro-internal-ops,
+tenferro-einsum           -> tenferro-runtime,
                               tenferro-tensor, tenferro-cpu,
                               tenferro-cpu-basic,
                               tenferro-internal-extension-macros
 tenferro-linalg           -> tenferro-runtime, tenferro-internal-ops,
                               tenferro-tensor, tenferro-cpu,
                               tenferro-internal-extension-macros
-tenferro-fft              -> tenferro-runtime, tenferro-internal-ops,
+tenferro-fft              -> tenferro-runtime,
                               tenferro-tensor, tenferro-cpu,
                               tenferro-internal-extension-macros
 tenferro-mpi              -> tenferro-tensor

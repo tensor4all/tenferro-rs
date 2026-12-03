@@ -40,8 +40,8 @@ use computegraph::graph::GraphBuilder;
 use computegraph::types::{OperationRole, ValueRef};
 use tinyvec::TinyVec;
 
-use tenferro_ops::dim_expr::DimExpr;
-use tenferro_ops::std_tensor_op::StdTensorOp;
+use tenferro_runtime::DimExpr;
+use tenferro_runtime::StdTensorOp;
 use tenferro_tensor::DotGeneralConfig;
 
 use crate::planning::tree::ContractionTree;

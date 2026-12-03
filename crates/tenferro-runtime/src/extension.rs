@@ -7,6 +7,13 @@
 //!
 //! See `docs/spec/extension-op.md` for the normative contract.
 //!
+//! The shape and lowering vocabulary an implementation names is re-exported
+//! here: [`ExtensionShapeContext`] for metadata inference, the
+//! [`ExtensionStandardLowering`] outcome of [`ExtensionOp::lower_to_standard_ops`],
+//! and [`infer_extension_output_meta`] to run the same inference the compiler
+//! runs. [`StdTensorOp`], [`SymDim`], and [`DimExpr`](crate::DimExpr) are
+//! re-exported from the crate root.
+//!
 //! # Examples
 //!
 //! ```rust
@@ -26,6 +33,7 @@ use crate::trace_ops::{append_core, append_extension, finish_derived};
 use crate::traced::{ensure_same_context, TracedTensor};
 
 pub use crate::compiler::CompilerOptions;
+pub use crate::shape_infer::infer_extension_output_meta;
 #[doc(hidden)]
 pub use crate::shape_infer::{
     infer_output_dtype, infer_output_extents, infer_output_shapes, promote_dtype,
@@ -34,7 +42,8 @@ pub use crate::shape_infer::{
 pub use tenferro_extension_macros::define_extension_runtime;
 pub use tenferro_ops::ext_op::{
     ExtensionAlias, ExtensionAliasDeclaration, ExtensionEffect, ExtensionEffectAccess,
-    ExtensionEffectDeclaration, ExtensionOp,
+    ExtensionEffectDeclaration, ExtensionLoweringError, ExtensionLoweringResult, ExtensionOp,
+    ExtensionStandardLowering,
 };
 pub use tenferro_ops::{ExtensionFamilyId, ExtensionShapeContext, SymDim};
 

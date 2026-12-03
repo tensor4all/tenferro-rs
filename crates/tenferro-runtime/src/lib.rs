@@ -152,6 +152,10 @@ pub use runtime::{
 pub use shape_constraint::ShapeGuard;
 pub use shape_packing::TracedSliceBuilder;
 pub use sym_dim::SymDim;
+pub use tenferro_ops::dim_expr::DimExpr;
+pub use tenferro_ops::input_key::TensorInputKey;
+pub use tenferro_ops::shape_extent::ShapeExtent;
+pub use tenferro_ops::std_tensor_op::StdTensorOp;
 pub use tenferro_ops::ShapeRelation;
 pub use tenferro_tensor::{
     CacheStats, CompareDir, DType, DotGeneralConfig, Engine, GatherConfig, MemoryKind, PadConfig,

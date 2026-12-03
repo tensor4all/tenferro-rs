@@ -4,7 +4,7 @@ use std::hash::Hasher;
 use super::*;
 use crate::optimize::EinsumPlanSpec;
 use tenferro_cpu::CpuEngine;
-use tenferro_ops::ext_op::invoke_extension_shape_inference;
+use tenferro_runtime::extension::infer_extension_output_meta;
 use tenferro_runtime::{ExtensionCacheSelector, ExtensionCacheStore, ExtensionExecutionContext};
 use tenferro_tensor::{TensorRead, TensorValue};
 
@@ -12,8 +12,8 @@ use tenferro_tensor::{TensorRead, TensorValue};
 #[test]
 fn semantic_rules_run_through_whole_program_jvp_and_vjp() {
     use tenferro_ad::AdContext;
-    use tenferro_ops::dim_expr::DimExpr;
     use tenferro_runtime::program::{ProgramInputSpec, SemanticOpRef, SemanticProgramBuilder};
+    use tenferro_runtime::DimExpr;
 
     let mut builder = SemanticProgramBuilder::new();
     let lhs = builder
@@ -71,8 +71,8 @@ fn semantic_rules_run_through_whole_program_jvp_and_vjp() {
 #[test]
 fn vjp_refuses_an_axis_whose_broadcast_is_undecided() {
     use tenferro_ad::AdContext;
-    use tenferro_ops::dim_expr::DimExpr;
     use tenferro_runtime::program::{ProgramInputSpec, SemanticProgramBuilder};
+    use tenferro_runtime::DimExpr;
 
     let mut builder = SemanticProgramBuilder::new();
     let lhs = builder
@@ -125,33 +125,36 @@ fn vjp_refuses_an_axis_whose_broadcast_is_undecided() {
 
 #[test]
 fn infer_output_meta_uses_output_labels_and_promotes_dtype() {
-    let op = EinsumExtensionOp::new(EinsumSubscripts::new(&[&[0, 1], &[1, 2]], &[0, 2]));
-    let lhs_shape = [SymDim::from(2usize), SymDim::from(3usize)];
-    let rhs_shape = [SymDim::from(3usize), SymDim::from(4usize)];
+    use tenferro_runtime::DimExpr;
 
-    let meta = invoke_extension_shape_inference(
+    let op = EinsumExtensionOp::new(EinsumSubscripts::new(&[&[0, 1], &[1, 2]], &[0, 2]));
+    let lhs_shape = [DimExpr::Const(2), DimExpr::Const(3)];
+    let rhs_shape = [DimExpr::Const(3), DimExpr::Const(4)];
+
+    let meta = infer_extension_output_meta(
         &op,
         &[DType::F32, DType::F64],
         &[lhs_shape.as_slice(), rhs_shape.as_slice()],
     )
-    .unwrap()
-    .output_metas;
+    .unwrap();
 
     assert_eq!(meta[0].0, DType::F64);
-    assert_eq!(meta[0].1, vec![SymDim::from(2usize), SymDim::from(4usize)]);
+    assert_eq!(meta[0].1, vec![DimExpr::Const(2), DimExpr::Const(4)]);
 }
 
 #[test]
 fn infer_output_meta_rejects_an_externally_defined_scalar() {
+    use tenferro_runtime::DimExpr;
+
     let op = EinsumExtensionOp::new(EinsumSubscripts::new(&[&[0, 1], &[1, 2]], &[0, 2]));
-    let lhs_shape = [SymDim::from(2usize), SymDim::from(3usize)];
-    let rhs_shape = [SymDim::from(3usize), SymDim::from(4usize)];
+    let lhs_shape = [DimExpr::Const(2), DimExpr::Const(3)];
+    let rhs_shape = [DimExpr::Const(3), DimExpr::Const(4)];
     // The rejection is driven by the tag, so a synthetic external identity exercises the
     // branch without depending on a contribution crate; a real adapter supplies its own.
     let external = DType::External(core::any::TypeId::of::<u64>());
 
     for dtypes in [[external, DType::F64], [DType::F64, external]] {
-        let error = invoke_extension_shape_inference(
+        let error = infer_extension_output_meta(
             &op,
             &dtypes,
             &[lhs_shape.as_slice(), rhs_shape.as_slice()],
@@ -159,9 +162,12 @@ fn infer_output_meta_rejects_an_externally_defined_scalar() {
         .expect_err("an externally defined scalar has no inferred output metadata");
 
         match error {
-            tenferro_tensor::Error::UnsupportedDType {
-                op, dtype, message, ..
-            } => {
+            tenferro_runtime::Error::TensorRuntime(tenferro_tensor::Error::UnsupportedDType {
+                op,
+                dtype,
+                message,
+                ..
+            }) => {
                 assert_eq!(op, "einsum");
                 assert_eq!(dtype, external, "the error must name the offending input");
                 assert!(
@@ -203,31 +209,36 @@ fn extension_dtype_promotion_delegates_to_canonical_tensor_rules() {
 }
 
 #[test]
-fn infer_output_meta_keeps_structural_errors_and_records_extent_equality() {
-    let op = EinsumExtensionOp::new(EinsumSubscripts::new(&[&[0, 1], &[1, 2]], &[0, 2]));
-    let lhs_shape = [SymDim::from(2usize), SymDim::from(3usize)];
-    let bad_rhs_rank = [SymDim::from(3usize)];
-    let bad_rhs_extent = [SymDim::from(5usize), SymDim::from(4usize)];
+fn infer_output_meta_reports_structural_errors_and_accepts_extent_mismatches() {
+    use tenferro_runtime::DimExpr;
 
-    assert!(invoke_extension_shape_inference(
+    let op = EinsumExtensionOp::new(EinsumSubscripts::new(&[&[0, 1], &[1, 2]], &[0, 2]));
+    let lhs_shape = [DimExpr::Const(2), DimExpr::Const(3)];
+    let bad_rhs_rank = [DimExpr::Const(3)];
+    let bad_rhs_extent = [DimExpr::Const(5), DimExpr::Const(4)];
+
+    assert!(infer_extension_output_meta(
         &op,
         &[DType::F64],
         &[lhs_shape.as_slice(), bad_rhs_rank.as_slice()]
     )
     .is_err());
-    assert!(invoke_extension_shape_inference(
+    assert!(infer_extension_output_meta(
         &op,
         &[DType::F64, DType::F64],
         &[lhs_shape.as_slice(), bad_rhs_rank.as_slice()]
     )
     .is_err());
-    let inferred = invoke_extension_shape_inference(
+    let inferred = infer_extension_output_meta(
         &op,
         &[DType::F64, DType::F64],
         &[lhs_shape.as_slice(), bad_rhs_extent.as_slice()],
     )
-    .expect("extent mismatch is represented as a shape equality");
-    assert_eq!(inferred.constraints.len(), 1);
+    .expect("extent mismatch is represented as a shape equality, not an error");
+    assert_eq!(
+        inferred,
+        vec![(DType::F64, vec![DimExpr::Const(2), DimExpr::Const(4)])]
+    );
 }
 
 #[test]

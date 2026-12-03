@@ -2,8 +2,8 @@ use tenferro_einsum::{
     parse_einsum_subscripts, EinsumAxis, EinsumNotation, EinsumOptimize, EinsumOptions,
     TracedEinsumOps, EINSUM_EXTENSION_FAMILY_ID,
 };
-use tenferro_ops::dim_expr::DimExpr;
 use tenferro_runtime::program::{ProgramInputSpec, SemanticOpRef};
+use tenferro_runtime::DimExpr;
 use tenferro_runtime::{CompiledGraph, Error as RuntimeError, GraphCompiler, TraceContext};
 use tenferro_tensor::{DType, Error as TensorError, ShapeMismatch, Tensor, ValidationError};
 

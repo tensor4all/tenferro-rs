@@ -10,8 +10,8 @@
 use std::collections::HashMap;
 
 #[cfg(feature = "autodiff")]
-use tenferro_ops::dim_expr::DimExpr;
-use tenferro_ops::sym_dim::SymDim;
+use tenferro_runtime::DimExpr;
+use tenferro_runtime::SymDim;
 
 /// How two extents of one label relate under singleton broadcasting.
 ///

@@ -756,7 +756,7 @@ host	tenferro-einsum	ellipsis::tests::resolves_zero_rank_ellipsis_and_programmat
 host	tenferro-einsum	extension::tests::einsum_extension_caches_verify_exact_key_data_after_hash_lookup
 host	tenferro-einsum	extension::tests::execute_einsum_extension_reads_consumes_strided_view_inputs
 host	tenferro-einsum	extension::tests::extension_dtype_promotion_delegates_to_canonical_tensor_rules
-host	tenferro-einsum	extension::tests::infer_output_meta_keeps_structural_errors_and_records_extent_equality
+host	tenferro-einsum	extension::tests::infer_output_meta_reports_structural_errors_and_accepts_extent_mismatches
 host	tenferro-einsum	extension::tests::infer_output_meta_rejects_an_externally_defined_scalar
 host	tenferro-einsum	extension::tests::infer_output_meta_uses_output_labels_and_promotes_dtype
 host	tenferro-einsum	extension::tests::payload_identity_includes_output_shape_hint

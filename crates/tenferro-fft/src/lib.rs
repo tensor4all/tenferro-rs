@@ -149,12 +149,12 @@ use tenferro_extension_macros::define_extension_runtime;
 use tenferro_gpu::cuda::raw::with_cuda_engine;
 #[cfg(feature = "cuda")]
 use tenferro_gpu::cuda::CudaEngine;
-use tenferro_ops::SymDim;
 use tenferro_runtime::extension::{
     apply, ExtensionCacheStore, ExtensionExecutionContext, ExtensionOp,
 };
 #[cfg(feature = "autodiff")]
 use tenferro_runtime::program::{CoreSemanticOp, ProgramValue, SemanticProgramBuilder};
+use tenferro_runtime::SymDim;
 use tenferro_runtime::{Error, ErrorPhase, Result, TracedTensor};
 use tenferro_tensor::{AsView, CacheStats, DType, Engine, ErrorKind, Tensor, TensorRead};
 #[cfg(feature = "autodiff")]
@@ -790,17 +790,17 @@ impl ExtensionOp for FftOp {
         1
     }
 
-    fn semantic_effects(&self) -> tenferro_ops::ext_op::ExtensionEffectDeclaration<'_> {
-        tenferro_ops::ext_op::ExtensionEffectDeclaration::Declared(&[])
+    fn semantic_effects(&self) -> tenferro_runtime::extension::ExtensionEffectDeclaration<'_> {
+        tenferro_runtime::extension::ExtensionEffectDeclaration::Declared(&[])
     }
 
-    fn semantic_aliases(&self) -> tenferro_ops::ext_op::ExtensionAliasDeclaration<'_> {
-        tenferro_ops::ext_op::ExtensionAliasDeclaration::AllFresh
+    fn semantic_aliases(&self) -> tenferro_runtime::extension::ExtensionAliasDeclaration<'_> {
+        tenferro_runtime::extension::ExtensionAliasDeclaration::AllFresh
     }
 
     fn infer_output_meta(
         &self,
-        ctx: &mut tenferro_ops::ExtensionShapeContext<'_>,
+        ctx: &mut tenferro_runtime::extension::ExtensionShapeContext<'_>,
     ) -> tenferro_tensor::Result<Vec<(DType, Vec<SymDim>)>> {
         let input_dtype = ctx.input_dtype(0)?;
         let input_shape = ctx.input_shape(0)?;
@@ -1463,7 +1463,7 @@ fn semantic_fft_concrete_extent(
     // A bound extent can still be an unfolded expression such as `8 / 2 + 1`
     // (the extent of an rfft output), so evaluate any input-free expression.
     match builder.resolved_extent(value, axis)? {
-        tenferro_ops::ShapeExtent::Exact(extent) if extent.max_input_idx().is_none() => {
+        tenferro_runtime::ShapeExtent::Exact(extent) if extent.max_input_idx().is_none() => {
             extent.eval(&[]).map_err(|error| {
                 semantic_fft_unsupported_family(
                     fft_ad_family_id(fft_op.operation),
@@ -1508,7 +1508,7 @@ fn restore_semantic_adjoint_input_length(
         // A bound extent can still be an unfolded expression such as `8 / 2 + 1`,
         // so resolve it like the real-transform adjoints do.
         let input_len = match builder.resolved_extent(primal_input, axis)? {
-            tenferro_ops::ShapeExtent::Exact(tenferro_ops::dim_expr::DimExpr::Const(value)) => {
+            tenferro_runtime::ShapeExtent::Exact(tenferro_runtime::DimExpr::Const(value)) => {
                 Some(value)
             }
             _ => None,
@@ -1571,7 +1571,7 @@ fn concrete_extents(
     let mut extents = Vec::new();
     for extent in builder.resolved_extents(value)? {
         match extent {
-            tenferro_ops::ShapeExtent::Exact(tenferro_ops::dim_expr::DimExpr::Const(value)) => {
+            tenferro_runtime::ShapeExtent::Exact(tenferro_runtime::DimExpr::Const(value)) => {
                 extents.push(value);
             }
             _ => return Ok(None),

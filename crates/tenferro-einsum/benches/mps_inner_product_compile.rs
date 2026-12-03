@@ -1,8 +1,8 @@
 use criterion::{black_box, criterion_group, criterion_main, BenchmarkId, Criterion};
 use num_complex::Complex64;
 use tenferro_einsum::TracedEinsumOps;
-use tenferro_ops::dim_expr::DimExpr;
 use tenferro_runtime::program::ProgramInputSpec;
+use tenferro_runtime::DimExpr;
 use tenferro_runtime::{CompiledGraph, DType, GraphCompiler, Tensor, TraceContext, TracedGraph};
 
 const PHYS_DIM: usize = 2;

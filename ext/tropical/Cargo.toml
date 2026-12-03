@@ -28,7 +28,6 @@ tropical-gemm = ["dep:tropical-gemm"]
 [dependencies]
 tenferro-ad = { path = "../../crates/tenferro-ad", default-features = false, optional = true }
 tenferro-einsum = { path = "../../crates/tenferro-einsum" }
-tenferro-internal-ops = { path = "../../crates/tenferro-internal-ops", default-features = false }
 tenferro-runtime = { path = "../../crates/tenferro-runtime" }
 tenferro-tensor = { path = "../../crates/tenferro-tensor" }
 computegraph = { version = "=0.1.0", optional = true }

@@ -3,9 +3,9 @@ use std::sync::Arc;
 
 use tenferro_ad::AdContext;
 use tenferro_cpu::CpuEngine;
-use tenferro_ops::dim_expr::DimExpr;
-use tenferro_ops::SymDim;
 use tenferro_runtime::program::{ProgramInputSpec, SemanticProgramBuilder};
+use tenferro_runtime::DimExpr;
+use tenferro_runtime::SymDim;
 use tenferro_runtime::{ExecutionEngine, GraphCompiler, Runtime, TensorRead};
 use tenferro_tensor::{
     core::DType as CoreDType, DType, Error, ErrorKind, ShapeMismatch, Tensor, ValidationError,

@@ -1,9 +1,9 @@
 use computegraph::graph::GraphBuilder;
 use computegraph::types::{ValueKey, ValueRef};
 
-use tenferro_ops::dim_expr::DimExpr;
-use tenferro_ops::input_key::TensorInputKey;
-use tenferro_ops::std_tensor_op::StdTensorOp;
+use tenferro_runtime::DimExpr;
+use tenferro_runtime::StdTensorOp;
+use tenferro_runtime::TensorInputKey;
 
 use crate::builder::{build_einsum_graph, build_einsum_graph_dim_expr};
 use crate::planning::tree::ContractionTree;
