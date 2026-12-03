@@ -5442,6 +5442,19 @@ impl EagerTensor {
         }
     }
 
+    /// Wrap a record rebuilt by a refused `into_value` and re-register it.
+    ///
+    /// The original record was consumed, so its weak `value_records` entry is
+    /// dead; without re-registering, a loss recorded before the refusal could
+    /// no longer resolve this leaf in `backward`. The key is unchanged, so the
+    /// entry only replaces the dead one and holds no strong reference.
+    fn from_rebuilt_record(record: Arc<EagerTensorRecord>) -> Self {
+        // A poisoned lock leaves `backward` unable to run anyway; the refusal
+        // must still hand the value back, so the error is not propagated.
+        let _ = record.ctx.try_register_value_record(&record.key, &record);
+        Self::from_record(record)
+    }
+
     pub(crate) fn from_record(record: Arc<EagerTensorRecord>) -> Self {
         Self {
             key: record.key.clone(),
@@ -5562,7 +5575,7 @@ impl EagerTensor {
                     grad_slot,
                     ctx,
                 });
-                return Err(IntoValueError::NotUnique(Self::from_record(record)));
+                return Err(IntoValueError::NotUnique(Self::from_rebuilt_record(record)));
             }
         };
         let AdValueRecord {
@@ -5586,7 +5599,7 @@ impl EagerTensor {
                     grad_slot,
                     ctx,
                 });
-                return Err(IntoValueError::NotUnique(Self::from_record(record)));
+                return Err(IntoValueError::NotUnique(Self::from_rebuilt_record(record)));
             }
         };
         let (group, slot) = match container {
@@ -5594,6 +5607,26 @@ impl EagerTensor {
             // Drop the semantic handle before extraction so it is the only other
             // reference; a genuinely shared handle comes back as `Shared`.
             RetentionContainer::Retained { value: retained } => {
+                // A recorded operation holds this leaf's semantic node. Keep
+                // that node on the refused handle: a loss recorded before the
+                // refusal identifies its leaf by node, so a rebuilt node would
+                // cut `backward` off from it.
+                if semantic.as_ref().is_some_and(SemanticValue::node_is_shared) {
+                    let record = Arc::new(EagerTensorRecord {
+                        value: Arc::new(AdValueRecord {
+                            container: Arc::new(RetentionContainer::Retained { value: retained }),
+                            dtype,
+                            shape,
+                        }),
+                        key,
+                        trace,
+                        semantic,
+                        requires_grad,
+                        grad_slot,
+                        ctx,
+                    });
+                    return Err(IntoValueError::NotUnique(Self::from_rebuilt_record(record)));
+                }
                 let leaf_parts = semantic.as_ref().and_then(SemanticValue::leaf_parts);
                 drop(semantic);
                 let rebuild = |retained: Arc<RetainedValue>| {
@@ -5616,21 +5649,21 @@ impl EagerTensor {
                 let retained = match Arc::try_unwrap(retained) {
                     Ok(retained) => retained,
                     Err(retained) => {
-                        return Err(IntoValueError::NotUnique(Self::from_record(rebuild(
-                            retained,
-                        ))));
+                        return Err(IntoValueError::NotUnique(Self::from_rebuilt_record(
+                            rebuild(retained),
+                        )));
                     }
                 };
                 return match retained.try_into_tensor() {
                     Ok(tensor) => Ok(tensor),
                     Err(RetainedIntoError::Shared(retained)) => Err(IntoValueError::NotUnique(
-                        Self::from_record(rebuild(Arc::new(retained))),
+                        Self::from_rebuilt_record(rebuild(Arc::new(retained))),
                     )),
                     Err(RetainedIntoError::Extract {
                         value: retained,
                         error,
                     }) => Err(IntoValueError::Extract {
-                        value: Self::from_record(rebuild(Arc::new(retained))),
+                        value: Self::from_rebuilt_record(rebuild(Arc::new(retained))),
                         error,
                     }),
                 };
@@ -5657,7 +5690,7 @@ impl EagerTensor {
                     ctx,
                 });
                 Err(IntoValueError::Extract {
-                    value: Self::from_record(record),
+                    value: Self::from_rebuilt_record(record),
                     error,
                 })
             }
