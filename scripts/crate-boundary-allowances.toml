@@ -7,8 +7,8 @@
 
 [[allow]]
 item = "tenferro-internal-ops"
-removed_by = "#2694 step 3 (p55.2)"
-reason = "Cargo.toml edge of `tenferro-linalg`; the other four extension crates dropped it in #2694 step 1, linalg keeps it until its source use is routed."
+removed_by = "#2694 step 3"
+reason = "(p55.2) Cargo.toml edge of `tenferro-linalg`; the other four extension crates dropped it in #2694 step 1, linalg keeps it until its source use is routed."
 files = [
     "crates/tenferro-linalg/Cargo.toml",
 ]
@@ -173,8 +173,8 @@ files = [
 
 [[allow]]
 item = "tenferro-internal-ops"
-removed_by = "#2694 step 3 (p55.2)"
-reason = "`tenferro_ops` items in `tenferro-linalg` source; #2694 step 1 exposed the vocabulary from public crates and routed the other four extension crates."
+removed_by = "#2694 step 3"
+reason = "(p55.2) `tenferro_ops` items in `tenferro-linalg` source; #2694 step 1 exposed the vocabulary from public crates and routed the other four extension crates."
 files = [
     "crates/tenferro-linalg/src/ad.rs",
     "crates/tenferro-linalg/src/ad/rules/mod.rs",
