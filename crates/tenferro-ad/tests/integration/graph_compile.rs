@@ -211,6 +211,42 @@ fn vjp_many_with_a_placeholder_seed_compiles_once_and_reruns_with_new_seeds() {
     }
 }
 
+/// #2789: the same rule holds for a forward-mode tangent, so the JVP program
+/// names the tangent placeholder and reruns with new tangent values.
+#[test]
+fn jvp_with_a_placeholder_tangent_compiles_once_and_reruns_with_new_tangents() {
+    use tenferro_runtime::Tensor;
+
+    let ad = tenferro_ad::AdContext::builder().build().unwrap();
+    let trace = TraceContext::new();
+    let x = trace.input_concrete_shape(DType::F64, &[3]).unwrap();
+    let w = trace.input_concrete_shape(DType::F64, &[3]).unwrap();
+    let tangent = trace.input_concrete_shape(DType::F64, &[3]).unwrap();
+    let out = (&x * &w).unwrap().reduce_sum(None).unwrap();
+    let dx = ad.jvp(&out, &x, &tangent).unwrap();
+
+    // The output tangent is sum(tangent * w), so these two placeholders are read.
+    let program = GraphCompiler::new()
+        .compile_with_inputs(&[&dx], &[&w, &tangent])
+        .unwrap();
+    assert_eq!(
+        program.input_count(),
+        2,
+        "inputs are the placeholders, no hidden tangent"
+    );
+
+    let ws = Tensor::from_vec_col_major(vec![3], vec![4.0_f64, 5.0, 6.0]).unwrap();
+    let runtime = crate::support::cpu_runtime();
+    for scale in [1.0_f64, 2.5] {
+        let tangent_value =
+            Tensor::from_vec_col_major(vec![3], vec![scale, -scale, 0.5 * scale]).unwrap();
+        let outputs =
+            crate::support::run_on_cpu(&runtime, &program, &[&ws, &tangent_value]).unwrap();
+        // Forward mode maps the output, so the tangent is sum(tangent * w).
+        assert_eq!(outputs[0].as_slice::<f64>().unwrap(), [2.0 * scale]);
+    }
+}
+
 #[test]
 fn vjp_many_rejects_a_cotangent_that_is_neither_data_nor_a_placeholder() {
     let ad = tenferro_ad::AdContext::builder().build().unwrap();
