@@ -1,0 +1,72 @@
+#2798 / B2: one harness, one host, both revisions - uncached semantic JVP/VJP.
+
+Harness: crates/tenferro-ad/benches/semantic_transform_baseline.rs (unchanged; the
+phase-A harness of #2801). Same rules, replay path, runtime, caches, inputs, release
+profile and thread count on both sides; graph setup is outside the timer; every row
+verifies the derivative result through `checksum` and the JVP/VJP dot identity.
+
+before = 6e8f333e7 (the pinned phase-A revision, pre-extraction)
+after  = 5f5d09304363 (main: semantics on `tidu::walk` via #2805, plus the later AD
+         rule fixes that main carries; the paired before/after of the extraction
+         alone is 2798-rebased-before-after-ryzen-ai-max-395.txt, ~1.00x)
+
+Host: AMD Ryzen AI 9 HX 470 (24 logical CPUs, shared, 5-6 other users, load ~0.5-0.9).
+Release build of each revision in its own target dir, run pinned: `taskset -c 2`, one
+process per revision. Perf numbers from this host are RELATIVE ONLY: the host was not
+shown idle and no published benchmark number is taken from it.
+
+Reproduce:
+  git worktree add /tmp/b <before>
+  cp crates/tenferro-ad/benches/semantic_transform_baseline.rs /tmp/b/crates/tenferro-ad/benches/
+  # plus the [[bench]] entry in /tmp/b/crates/tenferro-ad/Cargo.toml for revisions that lack it
+  (cd /tmp/b && taskset -c 2 cargo run --release -p tenferro-ad --bench semantic_transform_baseline)
+  taskset -c 2 cargo run --release -p tenferro-ad --bench semantic_transform_baseline
+
+## Paired results, us (median of the harness's samples)
+
+chain        nodes=    8 JVP     80.87 ->     72.42 (0.896x)   VJP     75.03 ->     74.34 (0.991x)
+chain        nodes=   32 JVP    286.27 ->    266.96 (0.933x)   VJP    272.73 ->    274.53 (1.007x)
+chain        nodes=  128 JVP   1026.96 ->    928.54 (0.904x)   VJP    975.00 ->    962.42 (0.987x)
+chain        nodes=  512 JVP   3907.15 ->   3576.64 (0.915x)   VJP   3704.39 ->   3697.98 (0.998x)
+chain        nodes= 2048 JVP  15921.53 ->  14189.42 (0.891x)   VJP  14943.22 ->  14856.49 (0.994x)
+branch_join  nodes=    2 JVP     68.72 ->     68.61 (0.998x)   VJP     77.55 ->     77.33 (0.997x)
+branch_join  nodes=    8 JVP    270.02 ->    273.37 (1.012x)   VJP    306.85 ->    306.11 (0.998x)
+branch_join  nodes=   32 JVP    996.53 ->    999.24 (1.003x)   VJP   1131.07 ->   1125.68 (0.995x)
+branch_join  nodes=  128 JVP   3829.97 ->   3835.59 (1.001x)   VJP   4370.91 ->   4352.07 (0.996x)
+branch_join  nodes=  410 JVP  12279.31 ->  12379.52 (1.008x)   VJP  14053.52 ->  14006.65 (0.997x)
+
+Slope per additional node (harness's own least-squares over the five sizes):
+
+chain       JVP 7760.7 -> 6911.4 ns/node (-10.9%)   VJP 7281.4 -> 7239.4 ns/node (-0.6%)
+branch_join JVP 5977.2 -> 6026.1 ns/node (+0.8%)    VJP 6842.5 -> 6819.8 ns/node (-0.3%)
+
+## Numerical parity
+
+`checksum` (the tangent/cotangent sum the harness returns) and `dot_identity`
+(JVP-tangent dotted with the seed against VJP-cotangent dotted with the tangent) are
+bit-identical for every graph and every size above, before and after. The extraction
+therefore changes no derivative value.
+
+The full derivative-program dump is NOT identical between 6e8f333e and current main:
+`cargo run -p tenferro-ad --example semantic_transform_dump` gives
+f93a5bcf48a8a52adf43c95bba256698d86d88bac51bc4dcfb540f60b02fa019 at 6e8f333e and
+fb5d54b03fcbacea0ea576bd2e2fb735ec875dc25432c179eaeb9693b9e3425b at main (612 diff
+lines, e.g. saved outputs replacing replayed `Exp` nodes). That difference comes from
+the AD rule changes merged after the extraction (#2857 and its follow-ups), not from
+the traversal: 2798-program-equivalence.txt compares the extraction against its own
+immediate base and reports 45 programs / 4869 operations / 5100 lines byte-identical.
+Both statements are needed - the checksums bound the values, the dumps bound the
+structure at the revision where the extraction landed.
+
+## What the extraction owns (unchanged by this PR, recorded for review)
+
+`crates/tenferro-ad/src/semantic_transform.rs` builds one `tidu::walk::WalkGraph` over
+its native `ProgramValue` ids and calls `jvp_walk` / `ReverseWalk`; activity, absent
+versus numeric zero, fan-in merging and the walk order live in tidu, while the
+derivative formulas, saved primals, shapes, dtypes and conjugate semantics stay in
+tenferro-ad. tidu-rs is not archived (tensor4all/tidu-rs#48 is still open, and the
+workspace depends on the published `tidu = "0.3.0"`), so nothing was moved into
+tenferro-rs for this phase and nothing was pushed to tidu-rs.
+
+Raw logs: the two harness runs are reproduced by the commands above; the values in
+this file are exactly what `semantic_transform_baseline` printed.
