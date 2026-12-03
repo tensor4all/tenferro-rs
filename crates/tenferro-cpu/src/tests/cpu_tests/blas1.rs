@@ -897,3 +897,104 @@ fn blas1_scale_compact_source_and_empty_view_are_supported() {
     .unwrap();
     assert!(empty_storage.is_empty());
 }
+
+#[test]
+fn blas1_scale_strided_source_into_owned_destination_covers_all_dtypes() {
+    let mut backend = crate::test_support::cpu_engine(1).unwrap();
+
+    macro_rules! check {
+        ($ty:ty, $tensor_variant:ident, $view_variant:ident, $scalar_variant:ident, $alpha:expr, $one:expr, $two:expr) => {{
+            let alpha: $ty = $alpha;
+            let (one, two): ($ty, $ty) = ($one, $two);
+            let zero = <$ty>::default();
+            let storage = vec![zero, one, zero, zero, two];
+            let source = TypedTensorView::from_slice(vec![2], vec![3], 1, &storage).unwrap();
+            let mut y = Tensor::from_typed::<preset_scalar!($tensor_variant)>(
+                TypedTensor::<$ty>::from_vec_col_major(vec![2], vec![zero; 2]).unwrap(),
+            );
+            crate::test_support::on_engine(&mut backend, |session| {
+                session.scale_read_into(
+                    ContractionScalar::$scalar_variant(alpha),
+                    TensorRead::from_view(TensorView::$view_variant(source)),
+                    TensorWrite::from_tensor(&mut y),
+                )
+            })
+            .unwrap()
+            .unwrap();
+            assert_eq!(y.as_slice::<$ty>().unwrap(), &[alpha * one, alpha * two]);
+        }};
+    }
+
+    check!(f32, F32, F32, F32, 2.0_f32, 1.0_f32, -3.0_f32);
+    check!(f64, F64, F64, F64, 2.0_f64, 1.0_f64, -3.0_f64);
+    check!(
+        Complex32,
+        C32,
+        C32,
+        C32,
+        Complex32::new(2.0, 0.0),
+        Complex32::new(1.0, 2.0),
+        Complex32::new(-3.0, 4.0)
+    );
+    check!(
+        Complex64,
+        C64,
+        C64,
+        C64,
+        Complex64::new(2.0, 0.0),
+        Complex64::new(1.0, 2.0),
+        Complex64::new(-3.0, 4.0)
+    );
+}
+
+#[test]
+fn blas1_scale_defensive_dtype_errors_are_reported_as_internal() {
+    let x32 = Tensor::from_vec_col_major(vec![1], vec![1.0_f32]).unwrap();
+    let mut y64 = Tensor::from_vec_col_major(vec![1], vec![0.0_f64]).unwrap();
+    assert!(matches!(
+        crate::blas1::scale_strided_write_f64(
+            TensorRead::from_tensor(&x32),
+            TensorWrite::from_tensor(&mut y64),
+            2.0,
+            Exec::serial(),
+        ),
+        Err(Error::Internal(_))
+    ));
+
+    let x64 = Tensor::from_vec_col_major(vec![1], vec![1.0_f64]).unwrap();
+    let mut y32 = Tensor::from_vec_col_major(vec![1], vec![0.0_f32]).unwrap();
+    assert!(matches!(
+        crate::blas1::scale_strided_write_f64(
+            TensorRead::from_tensor(&x64),
+            TensorWrite::from_tensor(&mut y32),
+            2.0,
+            Exec::serial(),
+        ),
+        Err(Error::Internal(_))
+    ));
+
+    let mut storage = [0.0_f32];
+    let destination = TypedTensorViewMut::from_slice([1], [1], 0, &mut storage).unwrap();
+    assert!(matches!(
+        crate::blas1::scale_strided_write_f64(
+            TensorRead::from_tensor(&x64),
+            TensorWrite::from_view(TensorViewMut::F32(destination)),
+            2.0,
+            Exec::serial(),
+        ),
+        Err(Error::Internal(_))
+    ));
+
+    assert!(matches!(
+        crate::blas1::scale_write_f64(
+            &[1.0],
+            TensorWrite::from_tensor(&mut y32),
+            2.0,
+            Exec::serial(),
+        ),
+        Err(Error::Internal(_))
+    ));
+
+    let mut empty: [f64; 0] = [];
+    assert!(crate::blas1::scale_typed(&[1.0_f64], &mut empty, 2.0, Exec::serial()).is_err());
+}

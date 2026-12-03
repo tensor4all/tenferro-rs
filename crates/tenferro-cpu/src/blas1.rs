@@ -327,7 +327,12 @@ pub(crate) fn scale_read_into(
 ///
 /// `copy_scale_into` is the overwriting map: it reads `x` only, so the previous
 /// destination bytes never enter the computation.
-fn scale_typed<T>(x_data: &[T], y_data: &mut [T], alpha: T, exec: Exec<'_>) -> crate::Result<()>
+pub(crate) fn scale_typed<T>(
+    x_data: &[T],
+    y_data: &mut [T],
+    alpha: T,
+    exec: Exec<'_>,
+) -> crate::Result<()>
 where
     T: Copy + Send + Sync + Mul<Output = T>,
 {
@@ -344,7 +349,7 @@ where
 
 macro_rules! scale_write {
     ($name:ident, $variant:ident, $ty:ty) => {
-        fn $name(
+        pub(crate) fn $name(
             x_data: &[$ty],
             y: TensorWrite<'_>,
             alpha: $ty,
@@ -402,7 +407,7 @@ scale_write!(scale_write_c64, C64, Complex64);
 /// no compact staging buffer is needed on this path.
 macro_rules! scale_strided_write {
     ($name:ident, $variant:ident, $ty:ty) => {
-        fn $name(
+        pub(crate) fn $name(
             x: TensorRead<'_>,
             y: TensorWrite<'_>,
             alpha: $ty,
