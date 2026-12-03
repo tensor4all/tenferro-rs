@@ -554,7 +554,7 @@ fn typed_tensor_static_rank_constructs_compact_layout() {
     let tensor =
         TypedTensor::<f64, Rank<2>>::from_vec_col_major([2, 2], vec![1.0, 2.0, 3.0, 4.0]).unwrap();
     assert_eq!(tensor.shape(), &[2, 2]);
-    assert_eq!(tensor.layout().strides(), &[1, 2]);
+    assert_eq!(tensor.layout_linear_offset(&[1, 0]).unwrap(), 1);
     assert!(tensor.layout().is_compact_col_major().unwrap());
 }
 
@@ -1258,7 +1258,7 @@ fn typed_tensor_metadata_accessors_keep_owned_scalar_storage_rooted() {
     assert_eq!(tensor.shape(), &[2, 3]);
     assert_eq!(tensor.rank(), 2);
     assert_eq!(tensor.n_elements(), 6);
-    assert_eq!(tensor.layout().strides(), &[1, 2]);
+    assert_eq!(tensor.layout_linear_offset(&[1, 0]).unwrap(), 1);
     assert!(tensor.into_layout().is_compact_col_major().unwrap());
 }
 
@@ -2472,4 +2472,26 @@ fn reads_built_on_an_external_payload_answer_instead_of_aborting() {
         .unwrap();
     assert!(transposed.is_view());
     assert!(transposed.tensor_read().is_none());
+}
+
+/// #2790: a descriptor that is the whole compact root can be relabelled in
+/// place, so a device or group-backed buffer is moved rather than copied.
+#[test]
+fn typed_tensor_try_reshape_in_place_relabels_a_whole_group_descriptor() {
+    let source =
+        Tensor::from_vec_col_major(vec![6], vec![1.0_f64, 2.0, 3.0, 4.0, 5.0, 6.0]).unwrap();
+    let mut group = crate::AllocationGroup::new();
+    let slot = group.append_tensor(source).unwrap();
+    let mut tensor = group.take_tensor(slot).unwrap();
+
+    assert!(tensor.try_reshape_in_place(&[2, 3]));
+
+    assert_eq!(tensor.shape(), &[2, 3]);
+    assert_eq!(tensor.layout_linear_offset(&[1, 0]).unwrap(), 1);
+    // The values still come from the same allocation, read through the
+    // descriptor the relabel rewrote.
+    assert_eq!(
+        tensor.as_slice::<f64>().unwrap(),
+        &[1.0, 2.0, 3.0, 4.0, 5.0, 6.0]
+    );
 }

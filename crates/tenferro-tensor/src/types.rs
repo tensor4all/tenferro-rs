@@ -2432,20 +2432,24 @@ impl<T, R: TensorRank, D: Representation> std::fmt::Debug for TypedTensor<T, R, 
 }
 
 impl<T> TypedTensor<T, DynRank, Dynamic> {
-    /// Relabel this host tensor's shape in place, without touching its elements.
+    /// Relabel this owned tensor's shape in place, without touching its elements.
     ///
     /// An owned tensor is always compact column-major, so a reshape with the
     /// same element count is metadata-only. Returns `false`, leaving the tensor
-    /// unchanged, for backend-resident storage, an overflowing shape or a
-    /// mismatched element count; a copying reshape then reports the error.
-    /// Group-backed storage (an allocation descriptor owns its layout) is refused too.
-    pub fn try_reshape_in_place(&mut self, shape: &[usize]) -> bool {
+    /// unchanged, for an overflowing shape, a mismatched element count, or a
+    /// group-backed tensor whose descriptor is not the whole compact root; a
+    /// copying reshape then reports the error.
+    ///
+    /// A group-backed tensor is the runtime union's device form: the descriptor
+    /// owns the layout, so a successful relabel rewrites the descriptor too. That
+    /// is what lets the execution path move a device buffer instead of copying it
+    /// (tenferro-rs#2790), and it stays metadata-only because only a descriptor
+    /// that is compact from offset zero over its whole root qualifies.
+    pub fn try_reshape_in_place(&mut self, shape: &[usize]) -> bool
+    where
+        T: TensorScalar,
+    {
         const OP: &str = "TypedTensor::try_reshape_in_place";
-        // Only plain host storage: a group-backed tensor's allocation descriptor
-        // owns its shape, strides and offset, and this relabels only the cached copy.
-        if !matches!(self.storage, DynamicStorage::Host(_)) {
-            return false;
-        }
         let (Ok(from), Ok(to)) = (
             checked_view_element_count(self.shape.as_ref(), OP),
             checked_view_element_count(shape, OP),
@@ -2458,9 +2462,79 @@ impl<T> TypedTensor<T, DynRank, Dynamic> {
         let Ok(layout) = col_major_strides(shape) else {
             return false;
         };
-        self.shape = shape_vec(shape);
-        self.layout = layout;
-        true
+        match &self.storage {
+            DynamicStorage::Host(_) => {
+                self.shape = shape_vec(shape);
+                self.layout = layout;
+                true
+            }
+            DynamicStorage::Group(storage) => {
+                let core = &*storage.group;
+                // A sub-view of a wider root is compact too, but its logical
+                // elements do not start at offset zero of the allocation, so
+                // relabelling would read the wrong bytes.
+                let Ok(range) = group_logical_range(core, OP) else {
+                    return false;
+                };
+                if range != (0..from) {
+                    return false;
+                }
+                // The descriptor is the storage truth, so it has to be rewritten
+                // before the cached shape and layout are.
+                let placeholder = DynamicStorage::Host(HostStorage {
+                    data: HostData::new(Vec::new()),
+                });
+                let DynamicStorage::Group(storage) =
+                    std::mem::replace(&mut self.storage, placeholder)
+                else {
+                    unreachable!("the storage was just matched as group-backed")
+                };
+                let OwnedTensorGroup {
+                    group,
+                    slot,
+                    allocation_index,
+                    ..
+                } = *storage.group;
+                let reshaped = group
+                    .update_descriptor_layout(slot, shape.to_vec(), layout.to_vec(), 0)
+                    .map_err(|(group, _error)| group);
+                let group = match reshaped {
+                    Ok(group) => group,
+                    Err(group) => {
+                        // The descriptor is unchanged, so the tensor goes back as
+                        // it was and the caller's copying reshape reports.
+                        self.restore_group(group, slot, allocation_index);
+                        return false;
+                    }
+                };
+                self.restore_group(group, slot, allocation_index);
+                self.shape = shape_vec(shape);
+                self.layout = layout;
+                true
+            }
+        }
+    }
+
+    /// Put a consumed group back into this tensor, re-deriving its host view.
+    fn restore_group(
+        &mut self,
+        group: AllocationGroup,
+        slot: DescriptorSlot,
+        allocation_index: AllocationSlot,
+    ) where
+        T: TensorScalar,
+    {
+        let (host_ptr, host_byte_len) = host_metadata::<T>(&group, slot);
+        self.storage = DynamicStorage::Group(GroupStorage {
+            group: Box::new(OwnedTensorGroup {
+                group,
+                slot,
+                allocation_index,
+                host_ptr,
+                host_byte_len,
+                _rank: std::marker::PhantomData,
+            }),
+        });
     }
 }
 
