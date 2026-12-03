@@ -1309,7 +1309,9 @@ impl AllocationGroup {
             .map(|owner| owner.root_span().root_resource())
     }
 
-    pub(crate) fn descriptor_layout(&self, slot: DescriptorSlot) -> Option<TensorLayout<DynRank>> {
+    /// Return one descriptor's logical layout without borrowing its storage.
+    #[doc(hidden)]
+    pub fn descriptor_layout(&self, slot: DescriptorSlot) -> Option<TensorLayout<DynRank>> {
         self.resolve_descriptor(slot)
             .ok()
             .map(|(_, descriptor)| descriptor.layout().clone())

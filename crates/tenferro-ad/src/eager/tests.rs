@@ -1377,10 +1377,9 @@ fn untracked_results_are_retained_without_an_allocation_group() {
         .unwrap();
 
     assert!(!y.tracks_grad());
-    assert!(matches!(
-        y._record.value.container.as_ref(),
-        super::RetentionContainer::Owned { .. }
-    ));
+    // The untracked result holds its tensor whole: the handle presents its
+    // owner's own layout, so nothing was pooled and nothing is a view.
+    assert!(y._record.value.is_owner_layout());
     // The borrowed view, a duplicate and ownership extraction all still work.
     assert_eq!(y.value().unwrap().as_slice::<f64>().unwrap(), &[-1.0, 2.0]);
     assert_eq!(

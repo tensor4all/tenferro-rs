@@ -1,9 +1,12 @@
-//! tenferro-rs#2778: a tracked eager op reads its inputs in place.
+//! tenferro-rs#2778, #2779: eager paths that must not copy a retained value.
 //!
-//! Copies are counted at their source (`duplicate_value_in_session`), not
-//! through a global allocator.
+//! Copies are counted at their source, one counter per copy helper
+//! (`to_contiguous_read`, `duplicate_value_in_session`, `cpu_host_owned_read`),
+//! and always as calls and bytes rather than as global allocations.
 
-use tenferro_ad::{eager_value_materialization_counts as counts, EagerRuntime, Tensor};
+use tenferro_ad::{
+    eager_materialization_counts as counts, EagerMaterializationCounts, EagerRuntime, Tensor,
+};
 use tenferro_cpu::CpuEngine;
 use tenferro_tensor::DotGeneralConfig;
 
@@ -22,8 +25,7 @@ fn a_tracked_add_materializes_no_inputs() {
     let sum = ctx
         .with_eager_session(&mut CpuEngine::serial(), |s| s.add(&a, &b))
         .unwrap();
-    let after = counts();
-    assert_eq!((after.0 - before.0, after.1 - before.1), (0, 0));
+    assert_eq!(counts().since(before), EagerMaterializationCounts::zero());
     assert_eq!(sum.shape(), &[64, 64]);
 }
 
@@ -41,8 +43,7 @@ fn a_tracked_dot_general_materializes_no_inputs() {
     let product = ctx
         .with_eager_session(&mut CpuEngine::serial(), |s| s.dot_general(&a, &b, config))
         .unwrap();
-    let after = counts();
-    assert_eq!((after.0 - before.0, after.1 - before.1), (0, 0));
+    assert_eq!(counts().since(before), EagerMaterializationCounts::zero());
     assert_eq!(product.shape(), &[64, 16]);
 }
 
@@ -135,4 +136,152 @@ fn backward_looks_up_only_the_reachable_leaves() {
     );
     assert!(unrelated.iter().all(|u| u.grad().unwrap().is_none()));
     assert!(x.grad().unwrap().is_some() && w.grad().unwrap().is_some());
+}
+
+fn var64(ctx: &std::sync::Arc<EagerRuntime>) -> tenferro_ad::EagerTensor {
+    let data: Vec<f32> = (0..64 * 64).map(|i| (i % 13) as f32 * 0.25).collect();
+    ctx.variable_from(Tensor::from_vec_col_major(vec![64, 64], data).unwrap())
+        .unwrap()
+}
+
+/// tenferro-rs#2779 items 1 and 3: a leaf and an untracked input of a tracked op
+/// are retained by sharing the container, not by copying the payload.
+#[test]
+fn leaves_and_untracked_inputs_are_retained_without_materializing() {
+    let ctx = EagerRuntime::new().unwrap();
+    let data = || -> Vec<f32> { (0..64 * 64).map(|i| (i % 11) as f32 * 0.5).collect() };
+
+    let before = counts();
+    let x = ctx
+        .variable_from(Tensor::from_vec_col_major(vec![64, 64], data()).unwrap())
+        .unwrap();
+    let c = ctx
+        .constant_from(Tensor::from_vec_col_major(vec![64, 64], data()).unwrap())
+        .unwrap();
+    assert_eq!(
+        counts().since(before),
+        EagerMaterializationCounts::zero(),
+        "variable_from and constant_from copy nothing"
+    );
+
+    // A tracked op whose second input carries no semantic value: the constant
+    // leaf shares that input's container instead of duplicating it.
+    let untracked = ctx
+        .constant_from(Tensor::from_vec_col_major(vec![64, 64], data()).unwrap())
+        .unwrap();
+    let before = counts();
+    let product = ctx
+        .with_eager_session(&mut CpuEngine::serial(), |s| s.mul(&x, &untracked))
+        .unwrap();
+    assert_eq!(
+        counts().since(before),
+        EagerMaterializationCounts::zero(),
+        "the untracked input of a tracked op is retained, not duplicated"
+    );
+    assert_eq!(product.shape(), &[64, 64]);
+    let _ = c;
+}
+
+/// tenferro-rs#2779 item 2: the structural ops build a new layout over the same
+/// retained container and copy no elements.
+#[test]
+fn structural_ops_share_the_retained_container() {
+    let ctx = EagerRuntime::new().unwrap();
+    let x = var64(&ctx);
+    let before = counts();
+    let (transposed, reshaped, sliced, broadcast) = ctx
+        .with_eager_session(&mut CpuEngine::serial(), |s| {
+            let transposed = s.transpose(&x, &[1, 0])?;
+            let reshaped = s.reshape(&x, [4096])?;
+            let sliced = s.slice(
+                &transposed,
+                tenferro_tensor::SliceConfig {
+                    starts: vec![0, 0],
+                    limits: vec![64, 32],
+                    strides: vec![1, 1],
+                },
+            )?;
+            let broadcast = s.broadcast_in_dim(&x, &[3, 64, 64], &[1, 2])?;
+            Ok::<_, tenferro_ad::Error>((transposed, reshaped, sliced, broadcast))
+        })
+        .unwrap();
+    assert_eq!(
+        counts().since(before),
+        EagerMaterializationCounts::zero(),
+        "transpose/reshape/slice/broadcast_in_dim copy nothing"
+    );
+    assert_eq!(transposed.shape(), &[64, 64]);
+    assert_eq!(reshaped.shape(), &[4096]);
+    assert_eq!(sliced.shape(), &[64, 32]);
+    assert_eq!(broadcast.shape(), &[3, 64, 64]);
+
+    // The shared layouts still read the original elements in the right order.
+    // Reading a structural handle's compact values is the explicit
+    // materialization boundary, so it is taken after the count assertion.
+    let (xv, transposed_values, reshaped_values, sliced_shape) = ctx
+        .with_eager_session(&mut CpuEngine::serial(), |s| {
+            let mut read = |t: &tenferro_ad::EagerTensor| -> Result<Vec<f32>, tenferro_ad::Error> {
+                Ok(s.duplicate_value(t)?.as_slice::<f32>()?.to_vec())
+            };
+            let xv = read(&x)?;
+            let transposed_values = read(&transposed)?;
+            let reshaped_values = read(&reshaped)?;
+            let sliced_shape = s.duplicate_value(&sliced)?.shape().to_vec();
+            Ok::<_, tenferro_ad::Error>((xv, transposed_values, reshaped_values, sliced_shape))
+        })
+        .unwrap();
+    // Column-major `T[i + 64*j] == x[j + 64*i]`.
+    assert_eq!(transposed_values[..4], [xv[0], xv[64], xv[128], xv[192]]);
+    assert_eq!(reshaped_values, xv);
+    assert_eq!(sliced_shape, vec![64, 32]);
+}
+
+/// tenferro-rs#2779 (behaviour change): a structural handle carries a view of its
+/// input's container, so `into_value` refuses it instead of dropping the layout.
+#[test]
+fn into_value_refuses_a_structural_view_and_still_extracts_an_owner() {
+    use tenferro_ad::IntoValueError;
+
+    let ctx = EagerRuntime::new().unwrap();
+    let x = var64(&ctx);
+    let transposed = ctx
+        .with_eager_session(&mut CpuEngine::serial(), |s| {
+            let t = s.transpose(&x, &[1, 0])?;
+            let _ = s.duplicate_value(&t)?;
+            Ok::<_, tenferro_ad::Error>(t)
+        })
+        .unwrap();
+    // The session copy above caused the extraction attempt to fail; a plain
+    // untracked structural value is what the refusal is about.
+    let untracked = ctx
+        .constant_from(Tensor::from_vec_col_major(vec![64, 64], vec![0.5f32; 4096]).unwrap())
+        .unwrap();
+    let structural = ctx
+        .with_eager_session(&mut CpuEngine::serial(), |s| {
+            s.transpose(&untracked, &[1, 0])
+        })
+        .unwrap();
+    match structural.into_value() {
+        Err(IntoValueError::Extract { error, .. }) => {
+            assert!(
+                matches!(
+                    error,
+                    tenferro_tensor::GroupError::NonCompactDescriptor { .. }
+                ),
+                "a transposed layout is not its owner's compact layout: {error:?}"
+            );
+        }
+        Err(IntoValueError::NotUnique(_)) => {
+            panic!("an untracked structural handle is unique, only its layout is a view")
+        }
+        Ok(_) => panic!("a transposed value must not extract its owner uncompact"),
+    }
+    assert_eq!(transposed.shape(), &[64, 64]);
+
+    // An owner-layout handle with no live graph still extracts without a copy.
+    let owner = ctx
+        .constant_from(Tensor::from_vec_col_major(vec![2], vec![1.0f32, 2.0]).unwrap())
+        .unwrap();
+    let extracted = owner.into_value().expect("unique owner layout extracts");
+    assert_eq!(extracted.as_slice::<f32>().unwrap(), &[1.0, 2.0]);
 }

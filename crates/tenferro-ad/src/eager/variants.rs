@@ -946,7 +946,7 @@ pub(crate) fn backward_by_variants(
                 let value = saved
                     .get(&child.identity())
                     .expect("availability was checked while planning");
-                value.value.tensor_read("eager variant primal")?
+                value.value.tensor_read()?
             };
             reads[index] = Some(read);
         }
@@ -959,7 +959,7 @@ pub(crate) fn backward_by_variants(
             let value = saved
                 .get(&(node_id, out as u8))
                 .expect("availability was checked while planning");
-            reads[input] = Some(value.value.tensor_read("eager variant output")?);
+            reads[input] = Some(value.value.tensor_read()?);
         }
         for &(index, slot) in &donors {
             reads[index] = reads[slot].clone();

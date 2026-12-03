@@ -31,11 +31,15 @@ mod tests;
 pub use col_major::{ColMajorView, ColMajorViewMut};
 pub use strided_view::StridedSliceSpec;
 
-pub(crate) fn shape_vec(shape: &[usize]) -> ShapeVec {
+/// Build the erased shape vector of one logical shape.
+#[doc(hidden)]
+pub fn shape_vec(shape: &[usize]) -> ShapeVec {
     shape.iter().copied().collect()
 }
 
-pub(crate) fn stride_vec(strides: &[isize]) -> StrideVec {
+/// Build the erased stride vector of one logical layout.
+#[doc(hidden)]
+pub fn stride_vec(strides: &[isize]) -> StrideVec {
     strides.iter().copied().collect()
 }
 
@@ -3761,6 +3765,22 @@ impl<'a, T: 'static, R: TensorRank, D: Representation> TypedTensorView<'a, T, R,
     #[doc(hidden)]
     pub fn backing_len(&self) -> usize {
         self.buffer.len()
+    }
+
+    /// Keep this view's buffer, retained root and placement and present it
+    /// through `layout`.
+    ///
+    /// The caller has already validated `layout` against the backing storage;
+    /// this is the metadata half of a checked re-layout.
+    #[doc(hidden)]
+    pub fn relayout(self, layout: TensorLayout<R>) -> Self {
+        Self {
+            buffer: self.buffer,
+            root: self.root,
+            layout,
+            placement: self.placement,
+            _representation: std::marker::PhantomData,
+        }
     }
 
     /// Return the backend allocation for backend integrations.
@@ -7738,60 +7758,12 @@ impl TensorValue {
     /// # Ok::<(), tenferro_tensor::Error>(())
     /// ```
     pub fn slice_view(self, config: &SliceConfig) -> crate::Result<Self> {
-        let op = "TensorValue::slice_view";
-        if config.starts.len() != self.shape().len()
-            || config.limits.len() != self.shape().len()
-            || config.strides.len() != self.shape().len()
-        {
-            return Err(crate::Error::validation(
-                op,
-                ValidationError::RankMismatch {
-                    expected: self.shape().len(),
-                    actual: config.starts.len(),
-                },
-            ));
-        }
-        // The per-axis specs stay inline: a metadata-only slice must not
-        // allocate its own scratch at rank <= 8 (#2040).
-        let mut specs = TinyVec::<[CoreSliceSpec; 8]>::with_capacity(self.shape().len());
-        for (((&start, &limit), &stride), &axis_len) in config
-            .starts
-            .iter()
-            .zip(config.limits.iter())
-            .zip(config.strides.iter())
-            .zip(self.shape())
-        {
-            let start = isize::try_from(start).map_err(|_| {
-                crate::Error::invalid_argument(
-                    op,
-                    "slice start",
-                    "slice start does not fit in isize",
-                )
-            })?;
-            let limit = isize::try_from(limit).map_err(|_| {
-                crate::Error::invalid_argument(
-                    op,
-                    "slice limit",
-                    "slice limit does not fit in isize",
-                )
-            })?;
-            let stride = isize::try_from(stride).map_err(|_| {
-                crate::Error::invalid_argument(
-                    op,
-                    "slice stride",
-                    "slice stride does not fit in isize",
-                )
-            })?;
-            specs.push(core_slice_spec(
-                StridedSliceSpec::new(start, Some(limit), stride),
-                axis_len,
-                op,
-            )?);
-        }
-        let layout = self
-            .layout
-            .slice_view(&specs, tensor_buffer_len(&self.owner))
-            .map_err(|err| tensor_layout_error(op, err))?;
+        let layout = slice_layout(
+            &self.layout,
+            config,
+            tensor_buffer_len(&self.owner),
+            "TensorValue::slice_view",
+        )?;
         Ok(Self {
             owner: self.owner,
             layout,
@@ -7893,7 +7865,9 @@ fn duplicate_backing_storage(tensor: &Tensor) -> crate::Result<Tensor> {
     }
 }
 
-fn tensor_layout(tensor: &Tensor) -> TensorLayout<DynRank> {
+/// Return the physical layout a tensor's own storage presents.
+#[doc(hidden)]
+pub fn tensor_layout(tensor: &Tensor) -> TensorLayout<DynRank> {
     match &tensor.payload {
         // A caller-owned payload carries its own view layout, so strides and offset
         // come from the payload rather than from a compact assumption.
@@ -8732,6 +8706,31 @@ impl<'a> TensorView<'a> {
         }
     }
 
+    /// Return the backing-storage length of this view in elements.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use tenferro_tensor::TensorView;
+    ///
+    /// let data = [0.0_f64; 6];
+    /// let view = TensorView::f64(&[2, 3], &data)?;
+    /// assert_eq!(view.backing_len(), 6);
+    /// # Ok::<(), tenferro_tensor::Error>(())
+    /// ```
+    #[doc(hidden)]
+    pub fn backing_len(&self) -> usize {
+        match self {
+            Self::F32(t) => t.backing_len(),
+            Self::F64(t) => t.backing_len(),
+            Self::I32(t) => t.backing_len(),
+            Self::I64(t) => t.backing_len(),
+            Self::Bool(t) => t.backing_len(),
+            Self::C32(t) => t.backing_len(),
+            Self::C64(t) => t.backing_len(),
+        }
+    }
+
     /// Return strides in element units.
     ///
     /// # Examples
@@ -9216,6 +9215,76 @@ impl<'a> TensorRead<'a> {
             Self::Tensor(tensor) => tensor_view_with_layout(tensor, tensor_layout(tensor)),
             Self::View(view) => Some(view),
         }
+    }
+
+    /// Present this read target through `layout` without copying elements.
+    ///
+    /// An owned preset is borrowed and an existing view keeps its buffer,
+    /// retained root and placement; only the layout metadata changes. This is
+    /// the primitive a retention handle uses to expose a structural view of a
+    /// shared owner (tenferro-rs#2779), and the counterpart of
+    /// [`TensorValue::from_parts`] for a borrowed source.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use tenferro_tensor::{Tensor, TensorLayout, TensorRead};
+    ///
+    /// let tensor = Tensor::from_vec_col_major(vec![2, 2], vec![1.0_f64, 2.0, 3.0, 4.0])?;
+    /// let compact = TensorLayout::compact(vec![2, 2])
+    ///     .map_err(|err| tenferro_tensor::Error::validation("transpose_view", err))?;
+    /// let transposed = compact
+    ///     .transpose_view([1, 0])
+    ///     .map_err(|err| tenferro_tensor::Error::validation("transpose_view", err))?;
+    /// let read = TensorRead::from_tensor(&tensor).with_layout(transposed)?;
+    /// assert_eq!(read.shape(), &[2, 2]);
+    /// assert_eq!(read.strides()?, vec![2, 1]);
+    /// # Ok::<(), tenferro_tensor::Error>(())
+    /// ```
+    ///
+    /// # Errors
+    ///
+    /// Returns [`crate::Error::UnsupportedDType`] for a caller-owned payload,
+    /// which has no borrowed view, or a validation error when `layout` is not a
+    /// checked view inside this read's backing storage.
+    #[doc(hidden)]
+    pub fn with_layout(self, layout: TensorLayout<DynRank>) -> crate::Result<Self> {
+        let dtype = self.dtype();
+        let view = self.tensor_view().ok_or_else(|| {
+            crate::Error::unsupported_dtype(
+                "TensorRead::with_layout",
+                dtype,
+                "a caller-owned payload has no borrowed view",
+            )
+        })?;
+        // Revalidate the requested layout against the borrowed storage: a
+        // retention handle builds it from validated metadata, so a rejection
+        // here is a construction bug rather than caller input.
+        let backing = match &view {
+            TensorView::F32(view) => view.backing_len(),
+            TensorView::F64(view) => view.backing_len(),
+            TensorView::I32(view) => view.backing_len(),
+            TensorView::I64(view) => view.backing_len(),
+            TensorView::Bool(view) => view.backing_len(),
+            TensorView::C32(view) => view.backing_len(),
+            TensorView::C64(view) => view.backing_len(),
+        };
+        TensorLayout::<DynRank>::from_parts(
+            shape_vec(layout.shape()),
+            stride_vec(layout.strides()),
+            layout.offset(),
+            backing,
+        )
+        .map_err(|err| tensor_layout_error("TensorRead::with_layout", err))?;
+        Ok(Self::View(match view {
+            TensorView::F32(view) => TensorView::F32(view.relayout(layout)),
+            TensorView::F64(view) => TensorView::F64(view.relayout(layout)),
+            TensorView::I32(view) => TensorView::I32(view.relayout(layout)),
+            TensorView::I64(view) => TensorView::I64(view.relayout(layout)),
+            TensorView::Bool(view) => TensorView::Bool(view.relayout(layout)),
+            TensorView::C32(view) => TensorView::C32(view.relayout(layout)),
+            TensorView::C64(view) => TensorView::C64(view.relayout(layout)),
+        }))
     }
 
     /// Build a metadata-only stride-0 broadcast of this read.
@@ -10287,6 +10356,81 @@ fn relaxed_col_major_contiguous(
             .ok_or_else(|| crate::Error::validation(op, ValidationError::IntegerOverflow))?;
     }
     Ok(true)
+}
+
+/// Compute the metadata-only slice layout of `layout`.
+///
+/// This is the layout half of [`TensorValue::slice_view`], exposed so a
+/// retention handle can present a slice of its shared owner without a physical
+/// copy (tenferro-rs#2779).
+///
+/// # Errors
+///
+/// Returns the same validation errors as [`TensorValue::slice_view`].
+#[doc(hidden)]
+pub fn slice_layout(
+    layout: &TensorLayout<DynRank>,
+    config: &SliceConfig,
+    buffer_len: usize,
+    op: &'static str,
+) -> crate::Result<TensorLayout<DynRank>> {
+    if config.starts.len() != layout.shape().len()
+        || config.limits.len() != layout.shape().len()
+        || config.strides.len() != layout.shape().len()
+    {
+        return Err(crate::Error::validation(
+            op,
+            ValidationError::RankMismatch {
+                expected: layout.shape().len(),
+                actual: config.starts.len(),
+            },
+        ));
+    }
+    let mut specs = TinyVec::<[CoreSliceSpec; 8]>::with_capacity(layout.shape().len());
+    for (((&start, &limit), &stride), &axis_len) in config
+        .starts
+        .iter()
+        .zip(config.limits.iter())
+        .zip(config.strides.iter())
+        .zip(layout.shape())
+    {
+        let start = isize::try_from(start).map_err(|_| {
+            crate::Error::invalid_argument(op, "slice start", "slice start does not fit in isize")
+        })?;
+        let limit = isize::try_from(limit).map_err(|_| {
+            crate::Error::invalid_argument(op, "slice limit", "slice limit does not fit in isize")
+        })?;
+        let stride = isize::try_from(stride).map_err(|_| {
+            crate::Error::invalid_argument(op, "slice stride", "slice stride does not fit in isize")
+        })?;
+        specs.push(core_slice_spec(
+            StridedSliceSpec::new(start, Some(limit), stride),
+            axis_len,
+            op,
+        )?);
+    }
+    layout
+        .slice_view(&specs, buffer_len)
+        .map_err(|err| tensor_layout_error(op, err))
+}
+
+/// Compute the metadata-only reshape layout of `layout` into `shape`.
+///
+/// This is the layout half of [`TensorValue::reshape_view`], exposed so a
+/// retention handle can present its shared owner through a new shape without a
+/// physical copy (tenferro-rs#2779).
+///
+/// # Errors
+///
+/// Returns the same validation errors as [`TensorValue::reshape_view`].
+#[doc(hidden)]
+pub fn reshape_layout(
+    layout: &TensorLayout<DynRank>,
+    shape: &[usize],
+    buffer_len: usize,
+    op: &'static str,
+) -> crate::Result<TensorLayout<DynRank>> {
+    reshape_layout_dyn(layout, shape, buffer_len, op)
 }
 
 fn reshape_layout_dyn<R: TensorRank>(

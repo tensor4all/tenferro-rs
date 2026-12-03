@@ -198,6 +198,18 @@ root or an exclusive region claim when that is the actual source of its storage.
 3. Independently retained read regions hold the required root pin and access
    claim; they prevent conflicting mutation until released. Existing checked
    disjoint owning-region claims remain valid; root sharing is not write access.
+
+**Implemented (#2779).** One retention container, `RetainedValue`, is shared by
+`Arc`; an eager value, a semantic leaf and a residual hold `Arc` clones of the
+same container, never copies of the payload. An eager value is that `Arc` plus
+one `TensorLayout`, so `transpose`, a compatible `reshape`, `slice` and
+`broadcast_in_dim` build a new layout over the same container and copy nothing;
+an untracked input of a tracked op is retained by the same `Arc` clone. A leaf
+(`variable_from` / `constant_from`) keeps its owned tensor whole: the retention
+container's `Owned` arm is the ordinary path, so transition 1 allocates no group
+and copies no elements. Where a consumer needs a compact owner — `into_value`,
+`EagerSession::duplicate_value` — the copy is explicit and counted
+(`eager_materialization_counts`, one counter per copy helper, calls and bytes).
 4. Extraction into an ordinary owner requires compact layout, correct dtype/
    representation, an exclusive claim and no conflicting outstanding access or
    pending completion. Reject invalid extraction without consuming the group's
@@ -719,6 +731,17 @@ and test a revised public mode contract; renaming it is not enough. Preserve
 consuming in-place FFT's ownership guarantee. Saved values and factors survive
 dropped forward handles; unrelated live leaves must not become a mandatory cost
 of ordinary tensors. #1803 residual tuning remains separate from AD correctness.
+
+**D2 behaviour change, implemented (#2779).** `EagerTensor::into_value` refuses
+a handle whose layout is a structural view of its container: extracting would
+hand back the owner without that layout, so the attempt returns
+`IntoValueError::Extract` wrapping `GroupError::NonCompactDescriptor`, and the
+unchanged handle comes back with it. A handle whose layout *is* its owner's
+layout still extracts with no copy. A tracked leaf whose recorded graph is still
+alive keeps returning `IntoValueError::NotUnique`, because the graph retains the
+leaf node; the handle keeps that node identity so `backward` can still resolve
+it. Structural ops therefore accumulate through a shared container and
+materialize once, explicitly, at the boundary that needs a compact owner.
 
 **Implemented mapping (#1938 session phase).** Backward and JVP stage residuals,
 bindings and the seed in one backend session. Gradient duplication and storage

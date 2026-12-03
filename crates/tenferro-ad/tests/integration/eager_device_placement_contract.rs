@@ -107,10 +107,13 @@ fn eager_index_select_imports_hidden_indices_through_borrowed_session() {
     assert!(upload.contains(".upload_host_tensor(TensorRead::from_tensor(&tensor))"));
     assert!(upload.contains("self.constant_from(uploaded)"));
     let leaf = source_section(&eager, "fn new_leaf_with_session(", "fn new_result(");
+    // The leaf still materializes through the caller's borrowed session; the
+    // call now goes through the site counter, which forwards to the same
+    // `to_contiguous_read` (tenferro-rs#2779).
     assert_ordered_needles(
         "new_leaf_with_session",
         leaf,
-        &["Some(session) => session.to_contiguous_read(read)"],
+        &["crate::eager_materialization::to_contiguous_read(session, read)"],
     );
 }
 

@@ -8,16 +8,17 @@ use tenferro_ops::broadcast::{
 };
 use tenferro_ops::dim_expr::DimExpr;
 use tenferro_ops::std_tensor_op::StdTensorOp;
-use tenferro_tensor::{SliceConfig, Tensor, TensorValue};
+use tenferro_tensor::{SliceConfig, Tensor};
 
 use crate::eager::{
     eager_capture_active, eager_grad_recording_enabled, eager_op_profile_start,
     maybe_print_eager_op_profile, profile_eager_op_section, record_eager_op_profile,
-    record_eager_outputs_in_session, record_eager_value_outputs_in_session, EagerSession,
-    EagerTensor,
+    record_eager_outputs_in_session, record_eager_retained_outputs_in_session, AdValueRecord,
+    EagerSession, EagerTensor,
 };
 use crate::eager_exec::exec_standard_op_on_tensor_reads_with_session;
 use crate::error::{Error, Result};
+use tenferro_runtime::ad_support::RetainedValue;
 
 /// Whether an untracked fast path may skip AD recording for `tensors`.
 ///
@@ -199,11 +200,10 @@ impl EagerTensor {
         perm: &[usize],
         session: &mut dyn tenferro_tensor::Engine,
     ) -> Result<Self> {
-        let base = self.duplicate_value_in_session(session)?;
-        let value = TensorValue::from_tensor(base)
-            .transpose_view(perm)
-            .map_err(Error::TensorRuntime)?;
-        Self::nary_value_op_in_session(
+        // A transpose is a new layout over the same retained container, so the
+        // source is shared rather than copied (tenferro-rs#2779 item 2).
+        let value = self.shared_view(|record| record.transpose(perm))?;
+        Self::nary_retained_op_in_session(
             &[self],
             StdTensorOp::Transpose {
                 perm: perm.to_vec(),
@@ -221,9 +221,11 @@ impl EagerTensor {
         let op = StdTensorOp::Reshape {
             to_shape: DimExpr::from_concrete(shape),
         };
-        let base = self.duplicate_value_in_session(session)?;
-        if let Ok(value) = TensorValue::from_tensor(base).reshape_view(shape) {
-            return Self::nary_value_op_in_session(&[self], op, value, session);
+        // A reshape the retained layout can express is a new layout over the
+        // same container; any other reshape runs the op, which is the explicit
+        // materialization boundary (tenferro-rs#2779 item 2).
+        if let Ok(value) = self.shared_view(|record| record.reshape(shape)) {
+            return Self::nary_retained_op_in_session(&[self], op, value, session);
         }
         Self::nary_op_in_session(&[self], op, session)
     }
@@ -233,11 +235,10 @@ impl EagerTensor {
         config: SliceConfig,
         session: &mut dyn tenferro_tensor::Engine,
     ) -> Result<Self> {
-        let base = self.duplicate_value_in_session(session)?;
-        let value = TensorValue::from_tensor(base)
-            .slice_view(&config)
-            .map_err(Error::TensorRuntime)?;
-        Self::nary_value_op_in_session(&[self], StdTensorOp::Slice(config), value, session)
+        // A slice is a new layout over the same retained container, so no
+        // elements are copied (tenferro-rs#2779 item 2).
+        let value = self.shared_view(|record| record.slice(&config))?;
+        Self::nary_retained_op_in_session(&[self], StdTensorOp::Slice(config), value, session)
     }
 
     pub(crate) fn broadcast_in_dim_in_session(
@@ -253,25 +254,34 @@ impl EagerTensor {
             shape: DimExpr::from_concrete(shape),
             dims: dims.to_vec(),
         };
-        // INVARIANT: output descriptors cannot borrow the input's move-only
-        // allocation group, so this explicit duplicate owns the view's root.
-        let base = self.duplicate_value_in_session(session)?;
-        let value = TensorValue::from_tensor(base)
-            .broadcast_in_dim_view(shape, dims)
-            .map_err(Error::TensorRuntime)?;
-        Self::nary_value_op_in_session(&[self], op, value, session)
+        // A broadcast is a stride-0 layout over the same retained container, so
+        // no elements are copied (tenferro-rs#2779 item 2).
+        let value = self.shared_view(|record| record.broadcast_in_dim(shape, dims))?;
+        Self::nary_retained_op_in_session(&[self], op, value, session)
     }
 
-    pub(crate) fn nary_value_op_in_session(
+    /// Present this value's retained container through one structural layout.
+    ///
+    /// The result is a new `Arc` handle over the same container, so no elements
+    /// are copied (tenferro-rs#2779 item 2). `build` receives the record and
+    /// returns the shared view, or the typed refusal when the retained layout
+    /// cannot express it.
+    fn shared_view(
+        &self,
+        build: impl FnOnce(&AdValueRecord) -> Result<RetainedValue>,
+    ) -> Result<Arc<AdValueRecord>> {
+        Ok(Arc::new(build(self.retained_record())?))
+    }
+
+    pub(crate) fn nary_retained_op_in_session(
         tensors: &[&Self],
         op: StdTensorOp,
-        value: TensorValue,
+        value: Arc<AdValueRecord>,
         session: &mut dyn tenferro_tensor::Engine,
     ) -> Result<Self> {
         let Some(first) = tensors.first() else {
             return Err(empty_nary_input_error(&op));
         };
-
         let ctx = Arc::clone(&first.ctx);
         for tensor in tensors.iter().skip(1) {
             if !first.same_context(tensor) {
@@ -285,18 +295,22 @@ impl EagerTensor {
         if !eager_grad_recording_enabled()
             || (!eager_capture_active() && !tensors.iter().any(|tensor| tensor.requires_grad))
         {
-            return Self::new_untracked_value_result(ctx, value);
+            return Ok(Self::new_untracked_retained_result(ctx, value));
         }
 
-        let output_ref = &value;
-        let mut recorded =
-            record_eager_value_outputs_in_session(&op, &[output_ref], tensors, session)?;
+        let mut recorded = record_eager_retained_outputs_in_session(
+            &op,
+            &[value.layout()],
+            &[value.dtype()],
+            tensors,
+            session,
+        )?;
         let trace = recorded.traces.pop().ok_or_else(|| {
             Error::Internal(format!("expected one eager trace for {:?}, got 0", op))
         })?;
         let semantic = recorded.semantic_values.pop().flatten();
 
-        let result = Self::new_result_value(
+        let result = Self::new_result_retained(
             ctx,
             trace.key,
             value,

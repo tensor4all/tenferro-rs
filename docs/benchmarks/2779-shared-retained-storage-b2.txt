@@ -1,0 +1,60 @@
+#2779 / bundle 2793 B2 — shared retained storage, before/after
+
+Host: this worker slot (`cpu_at_start=2`), governor `performance`, `taskset -c 2`,
+alternating binaries, 3 runs each, the median of each run shown.
+
+- **before**: `ff44e8bb5` (head of `bundle/2793-b2` before phase 3) in a detached
+  worktree at `/tmp/p3before`, `CARGO_TARGET_DIR=…/.cache/evo-w12/target-before`.
+- **after**: the phase-3 working tree.
+- Probe: `crates/tenferro-ad/benches/eager_materialization_probe.rs`
+  (`harness = false`), the same source in both trees. Value: a compact owned
+  `[784,128]` f32 tensor (401,408 B), one pinned serial `CpuEngine`.
+
+| path (µs)                          | before | after | change |
+| ---------------------------------- | -----: | ----: | -----: |
+| `variable_from` `[784,128]` f32    |  53.6  | 52.2  |  −3 %  |
+| `transpose`                        |  14.5  |  1.32 |  −91 % |
+| compatible `reshape`               |  14.5  |  1.65 |  −89 % |
+| `slice` of a transposed value      |  40.9  |  2.2  |  −95 % |
+| `broadcast_in_dim`                 |  14.9  |  1.66 |  −89 % |
+| tracked `mul` with untracked input |  23.8  | 24.1  |  ±0 %  |
+
+## Reading
+
+`transpose`, a compatible `reshape`, `slice` and `broadcast_in_dim` now build a
+new layout over the same `Arc` retention container, so the whole-tensor copy each
+of them made is gone; their remaining cost is the trace record and the handle.
+
+`variable_from` was already copy-free before this change: `new_leaf_with_session`
+moves an owned compact host tensor into the retention container
+(`leaf_can_move_owned_tensor`), so its 52 µs is the runtime bookkeeping and the
+`Tensor` hand-off, not a payload copy. The change here is structural: the leaf
+now keeps that tensor in the container's ordinary `Owned` arm instead of
+promoting an `AllocationGroup`, which is what makes the shared-layout paths
+above possible.
+
+`tracked_mul` with an untracked input is dominated by the `mul` kernel and its
+trace record; the untracked input's copy is removed (see the counter below) but
+was not visible in wall time at this size.
+
+## Materialization counters (the numbers the issue asks to assert)
+
+`eager_materialization_counts`, one counter per copy helper, in calls and bytes:
+
+| case (this tree)                                        | calls | bytes |
+| ------------------------------------------------------- | ----: | ----: |
+| `variable_from` compact owned `[64,64]` f32              |     0 |     0 |
+| `constant_from` compact owned `[64,64]` f32              |     0 |     0 |
+| `transpose` / compatible `reshape` / `slice` / broadcast |     0 |     0 |
+| tracked op with one untracked input                     |     0 |     0 |
+
+Asserted exactly in
+`crates/tenferro-ad/tests/integration/eager_copy_counts.rs`
+(`leaves_and_untracked_inputs_are_retained_without_materializing`,
+`structural_ops_share_the_retained_container`).
+
+Before phase 3 the same probe of `eager_value_materialization_counts` measured
+`variable_from` `(0, 0)`, `constant_from` `(0, 0)`, a tracked op with an
+untracked input `(1, 16384)`, and each of the four structural ops
+`(1, 16384)` on a 16 KB value — so the two remaining copy sites were exactly the
+issue's items 2 and 3.
