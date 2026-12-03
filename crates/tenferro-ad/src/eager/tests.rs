@@ -138,7 +138,7 @@ fn untracked_standard_op_results_do_not_enter_value_record_registry() {
     let rhs = ctx
         .constant_from(Tensor::from_vec_col_major(vec![1, 1], vec![3.0_f64]).unwrap())
         .unwrap();
-    let records_before = ctx.value_records.lock().unwrap().len();
+    let records_before = ctx.values.lock().unwrap().len();
 
     let output = ctx
         .with_eager_session(&mut tenferro_cpu::CpuEngine::serial(), |s| {
@@ -156,7 +156,35 @@ fn untracked_standard_op_results_do_not_enter_value_record_registry() {
         .unwrap();
 
     assert!(!output.tracks_grad());
-    assert_eq!(ctx.value_records.lock().unwrap().len(), records_before);
+    assert_eq!(ctx.values.lock().unwrap().len(), records_before);
+}
+
+/// tenferro-rs#2780 item 2: a tracked op registers its gradient slot and its
+/// value record under one lock acquisition, not one per map.
+#[test]
+fn a_tracked_op_takes_one_registry_lock() {
+    let ctx = EagerRuntime::new().unwrap();
+    // A variable and a constant: one tracked leaf and one untracked input.
+    let x = ctx
+        .variable_from(
+            Tensor::from_vec_col_major(vec![2, 2], vec![1.0_f64, 2.0, 3.0, 4.0]).unwrap(),
+        )
+        .unwrap();
+    let w = ctx
+        .constant_from(
+            Tensor::from_vec_col_major(vec![2, 2], vec![1.0_f64, 0.5, 2.0, 0.25]).unwrap(),
+        )
+        .unwrap();
+    let before = super::eager_registry_lock_count();
+    let product = ctx
+        .with_eager_session(&mut tenferro_cpu::CpuEngine::serial(), |s| s.mul(&x, &w))
+        .unwrap();
+    assert!(product.tracks_grad());
+    assert_eq!(
+        super::eager_registry_lock_count() - before,
+        1,
+        "one tracked result, one registry lock acquisition"
+    );
 }
 
 #[test]
@@ -180,7 +208,7 @@ fn eager_runtime_gradient_helpers_do_not_unwrap_poisoned_locks() {
     .is_ok());
 
     let poisoned_registry = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        let _guard = ctx.grad_slots.lock().unwrap();
+        let _guard = ctx.values.lock().unwrap();
         panic!("poison eager gradient registry");
     }));
     assert!(poisoned_registry.is_err());
@@ -1334,8 +1362,7 @@ fn dropped_values_do_not_accumulate_in_the_runtime_registries() {
     }
     // Dead weak entries are swept whenever an insert would grow the table, so
     // the registries track live values rather than every value ever created.
-    assert!(ctx.value_records.lock().unwrap().len() < 64);
-    assert!(ctx.grad_slots.lock().unwrap().len() < 64);
+    assert!(ctx.values.lock().unwrap().len() < 64);
     assert!(keep.tracks_grad());
 }
 

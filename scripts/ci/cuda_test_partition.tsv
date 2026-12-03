@@ -17,6 +17,7 @@ host	tenferro-ad	eager::tests::availability::backward_rejects_absent_derivative_
 host	tenferro-ad	eager::tests::availability::backward_rejects_empty_gradients_but_storage_allows_empty_groups
 host	tenferro-ad	eager::tests::availability::semantic_ad_ignores_retired_switch_in_fresh_processes
 host	tenferro-ad	eager::tests::availability::semantic_ad_returns_gradients_without_an_enable_switch
+host	tenferro-ad	eager::tests::a_tracked_op_takes_one_registry_lock
 host	tenferro-ad	eager::tests::dropped_values_do_not_accumulate_in_the_runtime_registries
 host	tenferro-ad	eager::tests::eager_backward_with_accepts_vector_cotangent_seed
 host	tenferro-ad	eager::tests::eager_backward_with_rejects_mismatched_seed_shape

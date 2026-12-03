@@ -86,7 +86,7 @@ mod transform_cache;
 pub use context::{AdContext, AdContextBuilder, AdContextCacheStats};
 #[doc(hidden)]
 pub use eager::{
-    eager_backward_slot_lookup_count, eager_gradient_store_copy_counts,
+    eager_backward_slot_lookup_count, eager_gradient_store_copy_counts, eager_registry_lock_count,
     eager_value_materialization_counts,
 };
 pub use eager::{

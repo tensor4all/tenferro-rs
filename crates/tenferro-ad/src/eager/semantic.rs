@@ -170,11 +170,16 @@ impl SemanticValue {
     }
 
     /// Record one applied operation with its output count.
+    ///
+    /// Only the test-side graph recording builds a node without concrete output
+    /// metadata; the eager path always has it (`#2780` item 4).
+    #[cfg(test)]
     pub(crate) fn op(op: StdTensorOp, inputs: Box<[SemanticValue]>, outputs: usize) -> Self {
         Self::op_with_concreteness(op, inputs, outputs, false)
     }
 
     /// Record one applied operation whose symbolic shape is known to be concrete.
+    #[cfg(test)]
     pub(crate) fn op_with_concreteness(
         op: StdTensorOp,
         inputs: Box<[SemanticValue]>,

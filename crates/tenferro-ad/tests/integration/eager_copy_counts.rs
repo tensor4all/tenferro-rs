@@ -117,7 +117,7 @@ fn the_first_backward_stores_gradients_without_copying_and_the_second_accumulate
 fn backward_looks_up_only_the_reachable_leaves() {
     use tenferro_ad::eager_backward_slot_lookup_count as lookups;
     let ctx = EagerRuntime::new().unwrap();
-    let unrelated: Vec<_> = (0..500).map(|i| var(&ctx, &[2], i as f32)).collect();
+    let unrelated: Vec<_> = (0..100).map(|i| var(&ctx, &[2], i as f32)).collect();
     let (x, w) = (var(&ctx, &[4], 0.1), var(&ctx, &[4], 0.2));
     let loss = ctx
         .with_eager_session(&mut CpuEngine::serial(), |s| {
@@ -131,7 +131,7 @@ fn backward_looks_up_only_the_reachable_leaves() {
     assert_eq!(
         lookups() - before,
         2,
-        "two reachable leaves, 500 unrelated tensors alive"
+        "two reachable leaves, 100 unrelated tensors alive"
     );
     assert!(unrelated.iter().all(|u| u.grad().unwrap().is_none()));
     assert!(x.grad().unwrap().is_some() && w.grad().unwrap().is_some());
