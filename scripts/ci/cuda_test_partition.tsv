@@ -984,6 +984,8 @@ host	tenferro-einsum::plan_cache_memory	retained_bytes_tracks_the_allocator_per_
 host	tenferro-einsum::plan_cache_memory	the_byte_bound_evicts_least_recently_used_and_releases_their_tables
 host	tenferro-einsum::prelude	prelude_calls_concrete_einsum
 host	tenferro-einsum::prelude	prelude_calls_eager_einsum
+host	tenferro-einsum	sampled::exec::tests::grouped_pairs_equal_the_gather_and_gather_no_pair_rows
+host	tenferro-einsum	sampled::exec::tests::grouped_pairs_with_several_m_and_k_labels_equal_the_gather
 host	tenferro-einsum	sampled::exec::tests::staged_windows_equal_view_windows
 host	tenferro-einsum	sampled::jobs::tests::a_missing_chunk_head_subtraction_is_refused_before_any_write
 host	tenferro-einsum	sampled::jobs::tests::three_pairs_split_two_plus_one_at_batch_two_match_dense
