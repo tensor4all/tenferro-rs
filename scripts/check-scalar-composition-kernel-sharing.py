@@ -47,6 +47,20 @@ def target_root() -> Path:
     return path if path.is_absolute() else ROOT / path
 
 
+def display_path(path: Path) -> str:
+    """Path for the report: repository-relative, or bare when outside the checkout.
+
+    `CARGO_TARGET_DIR` may point outside the repository (worker slots keep the
+    build cache elsewhere), so the assembly is not always under `ROOT`. The
+    record is meant to be host-neutral, so the outside directory is dropped
+    rather than published.
+    """
+    try:
+        return str(path.relative_to(ROOT))
+    except ValueError:
+        return path.name
+
+
 def emitted_assemblies(profile_root: Path, stem: str) -> list[Path]:
     """Assembly files of `stem`, newest first.
 
@@ -204,7 +218,7 @@ def main() -> int:
     preset_references = sum(references(assembly, symbol) for symbol in preset)
     external_references = sum(references(assembly, symbol) for symbol in external)
 
-    record["assembly"] = str(assembly_path.relative_to(ROOT))
+    record["assembly"] = display_path(assembly_path)
     record["assembly_bytes"] = assembly_path.stat().st_size
     record["defined_symbols"] = len(defined)
     record["kernel_entries"] = {
@@ -331,7 +345,7 @@ def compare_with(
             and EXTERNAL_MEMBER in name
         }
     )
-    comparison["assembly"] = str(assembly_path.relative_to(ROOT))
+    comparison["assembly"] = display_path(assembly_path)
     comparison["assembly_bytes"] = assembly_path.stat().st_size
     comparison["external_instantiations"] = len(external)
     named_after_a_set = [name for name in external if any(entry in name for entry in set_names(args))]

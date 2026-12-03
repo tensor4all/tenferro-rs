@@ -12,6 +12,18 @@ spec.loader.exec_module(scalar)
 
 
 class ScalarProfileTests(unittest.TestCase):
+    def test_display_path_keeps_the_report_inside_the_checkout(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary) / "checkout"
+            inside = root / "target" / "release" / "deps" / "composition-aaaa.s"
+            outside = Path(temporary) / "cache" / "release" / "deps" / "composition-bbbb.s"
+            for path in (inside, outside):
+                path.parent.mkdir(parents=True)
+                path.write_text("")
+            with patch.object(scalar, "ROOT", root):
+                self.assertEqual(scalar.display_path(inside), "target/release/deps/composition-aaaa.s")
+                self.assertEqual(scalar.display_path(outside), "composition-bbbb.s")
+
     def test_assemblies_are_found_in_both_cargo_layouts(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:
             profile = Path(temporary) / "ci"
