@@ -153,8 +153,42 @@ pub use shape_constraint::ShapeGuard;
 pub use shape_packing::TracedSliceBuilder;
 pub use sym_dim::SymDim;
 pub use tenferro_ops::dim_expr::DimExpr;
+/// Identifies one input slot of a traced graph.
+///
+/// A key is a `User` input named by a caller-supplied id, or an AD tangent
+/// input (`Tangent`) that wraps the key it is differentiated with respect to.
+/// A tangent key's primal data always lives at [`TensorInputKey::primal_root`].
+///
+/// The `Tangent` variant is `#[cfg(feature = "autodiff")]`: the public type's
+/// shape therefore depends on feature unification through `tenferro-ad`.
+///
+/// # Examples
+///
+/// ```rust
+/// use tenferro_runtime::TensorInputKey;
+///
+/// let key = TensorInputKey::User { id: 7 };
+/// assert!(!key.is_tangent());
+/// assert_eq!(key.primal_root(), &key);
+/// ```
 pub use tenferro_ops::input_key::TensorInputKey;
 pub use tenferro_ops::shape_extent::ShapeExtent;
+/// One operation in the standard tensor graph vocabulary.
+///
+/// This enum names every operation a traced program can contain: the semiring
+/// core (`Add`, `Mul`, `DotGeneral`, ...), the elementwise and analytic
+/// operations, shape manipulation, indexing, reductions, and the out-of-tree
+/// extension carrier (`Extension`). It is the public spelling of the graph
+/// operation type that graph builders and lowering layers share.
+///
+/// # Examples
+///
+/// ```rust
+/// use tenferro_runtime::StdTensorOp;
+///
+/// let op = StdTensorOp::Add;
+/// assert!(matches!(op, StdTensorOp::Add));
+/// ```
 pub use tenferro_ops::std_tensor_op::StdTensorOp;
 pub use tenferro_ops::ShapeRelation;
 pub use tenferro_tensor::{
