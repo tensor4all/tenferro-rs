@@ -186,3 +186,256 @@ pub struct Slogdet<V, R = V> {
     /// See the type-level documentation.
     pub log_abs_det: R,
 }
+
+/// Packed partial-pivot LU factors, as `LinalgBackend::lu_factor` returns them.
+///
+/// - `packed_lu`: `L` (unit diagonal implied) and `U` packed in one matrix
+/// - `pivots`: the row-interchange sequence
+/// - `parity`: permutation parity
+///
+/// # Examples
+///
+/// ```
+/// use tenferro_linalg::LuFactor;
+///
+/// let r = LuFactor { packed_lu: 1, pivots: 2, parity: 3 };
+/// let LuFactor { packed_lu, pivots, parity } = r;
+/// assert_eq!((packed_lu, pivots, parity), (1, 2, 3));
+/// ```
+#[derive(Clone, Debug)]
+pub struct LuFactor<V> {
+    /// See the type-level documentation.
+    pub packed_lu: V,
+    /// See the type-level documentation.
+    pub pivots: V,
+    /// See the type-level documentation.
+    pub parity: V,
+}
+
+/// The solution of `a x = b` together with the packed factors of `a`, as
+/// `LinalgBackend::lu_factor_solve` returns them.
+///
+/// # Examples
+///
+/// ```
+/// use tenferro_linalg::LuFactorSolve;
+///
+/// let r = LuFactorSolve { x: 1, packed_lu: 2, pivots: 3 };
+/// let LuFactorSolve { x, packed_lu, pivots } = r;
+/// assert_eq!((x, packed_lu, pivots), (1, 2, 3));
+/// ```
+#[derive(Clone, Debug)]
+pub struct LuFactorSolve<V> {
+    /// See the type-level documentation.
+    pub x: V,
+    /// See the type-level documentation.
+    pub packed_lu: V,
+    /// See the type-level documentation.
+    pub pivots: V,
+}
+
+/// Conversions between the fixed result structs and the positional output list
+/// of the extension runtime (the dtype-erased graph boundary) and of the CUDA
+/// provider, which still assembles its outputs positionally.
+pub(crate) mod positional {
+    use super::{Eig, Eigh, FullPivLu, Lu, LuFactor, LuFactorSolve, Qr, Svd};
+    use crate::{FullPivLuTruncated, RankRevealingQrResult};
+    use tenferro_tensor::{Error, Result, Tensor};
+
+    fn arity(op: &'static str, expected: usize, actual: usize) -> Error {
+        Error::Internal(format!(
+            "{op} backend contract expected {expected} outputs, got {actual}"
+        ))
+    }
+
+    fn take<const N: usize>(op: &'static str, outputs: Vec<Tensor>) -> Result<[Tensor; N]> {
+        let count = outputs.len();
+        <[Tensor; N]>::try_from(outputs).map_err(|_| arity(op, N, count))
+    }
+
+    /// Build a result struct from, and flatten it to, the positional output list.
+    pub(crate) trait Positional: Sized {
+        /// Positional output list, in field order.
+        fn into_outputs(self) -> Vec<Tensor>;
+        /// The inverse of [`Positional::into_outputs`].
+        #[cfg_attr(not(feature = "cuda"), allow(dead_code))]
+        fn from_outputs(op: &'static str, outputs: Vec<Tensor>) -> Result<Self>;
+    }
+
+    impl Positional for Svd<Tensor, Tensor> {
+        fn into_outputs(self) -> Vec<Tensor> {
+            vec![self.u, self.s, self.vh]
+        }
+        fn from_outputs(op: &'static str, outputs: Vec<Tensor>) -> Result<Self> {
+            let [u, s, vh] = take(op, outputs)?;
+            Ok(Self { u, s, vh })
+        }
+    }
+    impl Positional for Qr<Tensor> {
+        fn into_outputs(self) -> Vec<Tensor> {
+            vec![self.q, self.r]
+        }
+        fn from_outputs(op: &'static str, outputs: Vec<Tensor>) -> Result<Self> {
+            let [q, r] = take(op, outputs)?;
+            Ok(Self { q, r })
+        }
+    }
+    impl Positional for Eigh<Tensor, Tensor> {
+        fn into_outputs(self) -> Vec<Tensor> {
+            vec![self.values, self.vectors]
+        }
+        fn from_outputs(op: &'static str, outputs: Vec<Tensor>) -> Result<Self> {
+            let [values, vectors] = take(op, outputs)?;
+            Ok(Self { values, vectors })
+        }
+    }
+    impl Positional for Eig<Tensor> {
+        fn into_outputs(self) -> Vec<Tensor> {
+            vec![self.values, self.vectors]
+        }
+        fn from_outputs(op: &'static str, outputs: Vec<Tensor>) -> Result<Self> {
+            let [values, vectors] = take(op, outputs)?;
+            Ok(Self { values, vectors })
+        }
+    }
+    impl Positional for Lu<Tensor, Tensor> {
+        fn into_outputs(self) -> Vec<Tensor> {
+            vec![self.p, self.l, self.u, self.parity]
+        }
+        fn from_outputs(op: &'static str, outputs: Vec<Tensor>) -> Result<Self> {
+            let [p, l, u, parity] = take(op, outputs)?;
+            Ok(Self { p, l, u, parity })
+        }
+    }
+    impl Positional for FullPivLu<Tensor, Tensor> {
+        fn into_outputs(self) -> Vec<Tensor> {
+            vec![self.p, self.l, self.u, self.q, self.parity]
+        }
+        fn from_outputs(op: &'static str, outputs: Vec<Tensor>) -> Result<Self> {
+            let [p, l, u, q, parity] = take(op, outputs)?;
+            Ok(Self { p, l, u, q, parity })
+        }
+    }
+    impl Positional for FullPivLuTruncated<Tensor, Tensor, Tensor> {
+        fn into_outputs(self) -> Vec<Tensor> {
+            vec![self.p, self.l, self.u, self.q, self.parity, self.rank]
+        }
+        fn from_outputs(op: &'static str, outputs: Vec<Tensor>) -> Result<Self> {
+            let [p, l, u, q, parity, rank] = take(op, outputs)?;
+            Ok(Self {
+                p,
+                l,
+                u,
+                q,
+                parity,
+                rank,
+            })
+        }
+    }
+    impl Positional for RankRevealingQrResult<Tensor, Tensor> {
+        fn into_outputs(self) -> Vec<Tensor> {
+            vec![self.q, self.r, self.column_permutation, self.rank]
+        }
+        fn from_outputs(op: &'static str, outputs: Vec<Tensor>) -> Result<Self> {
+            let [q, r, column_permutation, rank] = take(op, outputs)?;
+            Ok(Self {
+                q,
+                r,
+                column_permutation,
+                rank,
+            })
+        }
+    }
+    /// Run an in-place gauge routine that takes the outputs as a slice, on a result struct,
+    /// without a heap vector: the fields move into a fixed array and back.
+    pub(crate) trait GaugeInPlace: Sized {
+        fn gauge(self, apply: impl FnOnce(&mut [Tensor]) -> Result<()>) -> Result<Self>;
+    }
+    impl GaugeInPlace for Svd<Tensor, Tensor> {
+        fn gauge(self, apply: impl FnOnce(&mut [Tensor]) -> Result<()>) -> Result<Self> {
+            let mut a = [self.u, self.s, self.vh];
+            apply(&mut a)?;
+            let [u, s, vh] = a;
+            Ok(Self { u, s, vh })
+        }
+    }
+    impl GaugeInPlace for Qr<Tensor> {
+        fn gauge(self, apply: impl FnOnce(&mut [Tensor]) -> Result<()>) -> Result<Self> {
+            let mut a = [self.q, self.r];
+            apply(&mut a)?;
+            let [q, r] = a;
+            Ok(Self { q, r })
+        }
+    }
+    impl GaugeInPlace for Eigh<Tensor, Tensor> {
+        fn gauge(self, apply: impl FnOnce(&mut [Tensor]) -> Result<()>) -> Result<Self> {
+            let mut a = [self.values, self.vectors];
+            apply(&mut a)?;
+            let [values, vectors] = a;
+            Ok(Self { values, vectors })
+        }
+    }
+
+    impl Positional for LuFactor<Tensor> {
+        fn into_outputs(self) -> Vec<Tensor> {
+            vec![self.packed_lu, self.pivots, self.parity]
+        }
+        fn from_outputs(op: &'static str, outputs: Vec<Tensor>) -> Result<Self> {
+            let [packed_lu, pivots, parity] = take(op, outputs)?;
+            Ok(Self {
+                packed_lu,
+                pivots,
+                parity,
+            })
+        }
+    }
+    impl Positional for LuFactorSolve<Tensor> {
+        fn into_outputs(self) -> Vec<Tensor> {
+            vec![self.x, self.packed_lu, self.pivots]
+        }
+        fn from_outputs(op: &'static str, outputs: Vec<Tensor>) -> Result<Self> {
+            let [x, packed_lu, pivots] = take(op, outputs)?;
+            Ok(Self {
+                x,
+                packed_lu,
+                pivots,
+            })
+        }
+    }
+
+    impl From<Svd<Tensor, Tensor>> for (Tensor, Tensor, Tensor) {
+        fn from(r: Svd<Tensor, Tensor>) -> Self {
+            (r.u, r.s, r.vh)
+        }
+    }
+    impl From<Qr<Tensor>> for (Tensor, Tensor) {
+        fn from(r: Qr<Tensor>) -> Self {
+            (r.q, r.r)
+        }
+    }
+    impl From<Eigh<Tensor, Tensor>> for (Tensor, Tensor) {
+        fn from(r: Eigh<Tensor, Tensor>) -> Self {
+            (r.values, r.vectors)
+        }
+    }
+    impl From<Eig<Tensor>> for (Tensor, Tensor) {
+        fn from(r: Eig<Tensor>) -> Self {
+            (r.values, r.vectors)
+        }
+    }
+    impl From<Lu<Tensor, Tensor>> for (Tensor, Tensor, Tensor, Tensor) {
+        fn from(r: Lu<Tensor, Tensor>) -> Self {
+            (r.p, r.l, r.u, r.parity)
+        }
+    }
+    impl From<FullPivLu<Tensor, Tensor>> for (Tensor, Tensor, Tensor, Tensor, Tensor) {
+        fn from(r: FullPivLu<Tensor, Tensor>) -> Self {
+            (r.p, r.l, r.u, r.q, r.parity)
+        }
+    }
+    impl From<RankRevealingQrResult<Tensor, Tensor>> for (Tensor, Tensor, Tensor, Tensor) {
+        fn from(r: RankRevealingQrResult<Tensor, Tensor>) -> Self {
+            (r.q, r.r, r.column_permutation, r.rank)
+        }
+    }
+}

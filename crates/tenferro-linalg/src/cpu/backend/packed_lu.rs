@@ -207,7 +207,7 @@ pub(super) fn lu_factor_solve_entered(
     buffers: &mut BufferPool,
     a: &HostOperand<'_>,
     b: &HostOperand<'_>,
-) -> tenferro_tensor::Result<Vec<Tensor>> {
+) -> tenferro_tensor::Result<crate::LuFactorSolve<Tensor>> {
     const OP: &str = "lu_factor_solve";
     let inconsistent = || Error::dtype_mismatch(OP, a.dtype(), b.dtype());
     macro_rules! factor_solve_as {
@@ -215,11 +215,11 @@ pub(super) fn lu_factor_solve_entered(
             let a = a.as_typed::<$scalar>().ok_or_else(inconsistent)?;
             let b = b.as_typed::<$scalar>().ok_or_else(inconsistent)?;
             let (x, lu, pivots) = lu_factor_solve_typed(exec, buffers, a, b)?;
-            Ok(vec![
-                Tensor::from_typed::<$scalar>(x),
-                Tensor::from_typed::<$scalar>(lu),
-                Tensor::from_typed::<i32>(pivots),
-            ])
+            Ok(crate::LuFactorSolve {
+                x: Tensor::from_typed::<$scalar>(x),
+                packed_lu: Tensor::from_typed::<$scalar>(lu),
+                pivots: Tensor::from_typed::<i32>(pivots),
+            })
         }};
     }
     match a.dtype() {

@@ -252,6 +252,6 @@ pub use flags::{Diag, KeepDims, MatOp, Side, SvdShape, Uplo};
 pub use full_piv_lu::{FullPivLuTruncated, FullPivLuTruncation};
 pub use householder::HouseholderQr;
 pub use rank_revealing_qr::{RankRevealingQrOptions, RankRevealingQrResult};
-pub use results::{Eig, Eigh, FullPivLu, Lu, Qr, Slogdet, Svd};
+pub use results::{Eig, Eigh, FullPivLu, Lu, LuFactor, LuFactorSolve, Qr, Slogdet, Svd};
 pub use tensor_ext::LinalgScalar;
 pub(crate) use tensor_ext::{OwnedLinalg, ReadLinalg};

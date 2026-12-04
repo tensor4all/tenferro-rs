@@ -512,7 +512,7 @@ impl OwnedLinalg for Tensor {
         session: &mut dyn Engine,
     ) -> tenferro_tensor::Result<RankRevealingQrResult<Tensor>> {
         with_linalg_backend(session, "rank_revealing_qr", |backend| {
-            rank_revealing_qr_result(backend.rank_revealing_qr(self, options)?)
+            backend.rank_revealing_qr(self, options)
         })
     }
     fn lu(
@@ -718,7 +718,7 @@ impl ReadLinalg for TensorRead<'_> {
         session: &mut dyn Engine,
     ) -> tenferro_tensor::Result<RankRevealingQrResult<Tensor>> {
         with_linalg_backend(session, "rank_revealing_qr_read", |backend| {
-            rank_revealing_qr_result(backend.rank_revealing_qr_read(self, options)?)
+            Ok(backend.rank_revealing_qr_read(self, options)?)
         })
     }
     fn lu_read(
@@ -743,20 +743,7 @@ impl ReadLinalg for TensorRead<'_> {
         session: &mut dyn Engine,
     ) -> tenferro_tensor::Result<FullPivLuTruncated<Tensor>> {
         with_linalg_backend(session, "full_piv_lu_truncated_read", |backend| {
-            let mut outputs = backend.full_piv_lu_truncated_read(self, truncation)?;
-            if outputs.len() != 6 {
-                return Err(arity("full_piv_lu_truncated", 6, outputs.len()));
-            }
-            let rank = outputs.pop().unwrap();
-            let (p, l, u, q, parity) = five(outputs, "full_piv_lu_truncated")?;
-            Ok(FullPivLuTruncated {
-                p,
-                l,
-                u,
-                q,
-                parity,
-                rank,
-            })
+            backend.full_piv_lu_truncated_read(self, truncation)
         })
     }
     fn full_piv_lu_solve_read(
@@ -917,18 +904,6 @@ impl ReadLinalg for TensorRead<'_> {
     }
 }
 
-fn rank_revealing_qr_result(
-    outputs: Vec<Tensor>,
-) -> tenferro_tensor::Result<RankRevealingQrResult<Tensor>> {
-    let (q, r, column_permutation, rank) = four(outputs, "rank_revealing_qr")?;
-    Ok(RankRevealingQrResult {
-        q,
-        r,
-        column_permutation,
-        rank,
-    })
-}
-
 /// Run a concrete linalg body against the built-in linalg execution sessions
 /// (CPU/CUDA) carried by `session`, returning a typed capability error when
 /// the session does not expose a linalg execution capability.
@@ -998,57 +973,29 @@ fn empty_square_slogdet_on(
     ))
 }
 
-fn arity(name: &'static str, expected: usize, actual: usize) -> tenferro_tensor::Error {
-    tenferro_tensor::Error::Internal(format!(
-        "{name} backend contract expected {expected} outputs, got {actual}"
-    ))
-}
-fn two(mut out: Vec<Tensor>, name: &'static str) -> tenferro_tensor::Result<(Tensor, Tensor)> {
-    if out.len() != 2 {
-        return Err(arity(name, 2, out.len()));
-    }
-    let b = out.pop().unwrap();
-    let a = out.pop().unwrap();
-    Ok((a, b))
+fn two(
+    out: impl Into<(Tensor, Tensor)>,
+    _name: &'static str,
+) -> tenferro_tensor::Result<(Tensor, Tensor)> {
+    Ok(out.into())
 }
 fn three(
-    mut out: Vec<Tensor>,
-    name: &'static str,
+    out: impl Into<(Tensor, Tensor, Tensor)>,
+    _name: &'static str,
 ) -> tenferro_tensor::Result<(Tensor, Tensor, Tensor)> {
-    if out.len() != 3 {
-        return Err(arity(name, 3, out.len()));
-    }
-    let c = out.pop().unwrap();
-    let b = out.pop().unwrap();
-    let a = out.pop().unwrap();
-    Ok((a, b, c))
-}
-fn four(
-    mut out: Vec<Tensor>,
-    name: &'static str,
-) -> tenferro_tensor::Result<(Tensor, Tensor, Tensor, Tensor)> {
-    if out.len() != 4 {
-        return Err(arity(name, 4, out.len()));
-    }
-    let d = out.pop().unwrap();
-    let c = out.pop().unwrap();
-    let b = out.pop().unwrap();
-    let a = out.pop().unwrap();
-    Ok((a, b, c, d))
+    Ok(out.into())
 }
 fn five(
-    mut out: Vec<Tensor>,
-    name: &'static str,
+    out: impl Into<(Tensor, Tensor, Tensor, Tensor, Tensor)>,
+    _name: &'static str,
 ) -> tenferro_tensor::Result<(Tensor, Tensor, Tensor, Tensor, Tensor)> {
-    if out.len() != 5 {
-        return Err(arity(name, 5, out.len()));
-    }
-    let e = out.pop().unwrap();
-    let d = out.pop().unwrap();
-    let c = out.pop().unwrap();
-    let b = out.pop().unwrap();
-    let a = out.pop().unwrap();
-    Ok((a, b, c, d, e))
+    Ok(out.into())
+}
+fn four(
+    out: impl Into<(Tensor, Tensor, Tensor, Tensor)>,
+    _name: &'static str,
+) -> tenferro_tensor::Result<(Tensor, Tensor, Tensor, Tensor)> {
+    Ok(out.into())
 }
 
 // Composite implementations are kept below the surface adapters so every
