@@ -102,6 +102,9 @@ mod plan_cache;
 pub use contraction::take_last_plan_route;
 #[doc(hidden)]
 pub use contraction::ContractionWorkspaces;
+#[cfg(any(test, feature = "route-report"))]
+#[doc(hidden)]
+pub use contraction::{take_last_dot_route, DotRoute};
 pub use contraction::{DotLayout, PreparedDot};
 mod gemm;
 mod indexed_plan_cache;

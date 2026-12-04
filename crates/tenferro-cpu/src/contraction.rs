@@ -69,6 +69,90 @@ pub fn take_last_plan_route() -> Option<(
     LAST_PLAN_ROUTE.with(|last| last.replace(None))
 }
 
+/// The route a contraction took on its last execution, plan-cache hit or miss.
+///
+/// `take_last_plan_route` is written when a plan is *built*, so a cached plan
+/// leaves it empty. This record is written on every execution (#2745), so a
+/// table entry that fires on the wrong side on some host stays visible.
+#[cfg(any(test, feature = "route-report"))]
+#[doc(hidden)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct DotRoute {
+    /// The strategy the plan selected.
+    pub algorithm: cpueinsum::tcontract::Algorithm,
+    /// The rule that selected it.
+    pub reason: cpueinsum::tcontract::Reason,
+    /// `Some(n)` when the faer route runs its fixed-size `n x n` batched
+    /// kernel instead of one general GEMM per item.
+    ///
+    /// tcontract does not report this itself, so it is derived here from the
+    /// plan's `m = n = k` and the dtype with the same table tcontract uses
+    /// (`2x2`/`3x3` for every dtype, `4x4`/`5x5` for `f64`). It is a mirror of
+    /// that table: a change to it upstream must be mirrored here.
+    pub fixed_kernel: Option<usize>,
+}
+
+#[cfg(any(test, feature = "route-report"))]
+thread_local! {
+    static LAST_DOT_ROUTE: std::cell::Cell<Option<DotRoute>> = const { std::cell::Cell::new(None) };
+}
+
+/// The route of the last contraction executed on this thread, and clears it.
+///
+/// Unlike [`take_last_plan_route`] this is recorded on every successful
+/// execution, including plan-cache hits.
+#[cfg(any(test, feature = "route-report"))]
+#[doc(hidden)]
+pub fn take_last_dot_route() -> Option<DotRoute> {
+    LAST_DOT_ROUTE.with(|last| last.replace(None))
+}
+
+#[cfg(any(test, feature = "route-report"))]
+fn record_dot_route<T: Scalar>(
+    plan: &BinaryPlan<T>,
+    lhs_shape: &[usize],
+    rhs_shape: &[usize],
+    config: &DotGeneralConfig,
+) {
+    use cpueinsum::tcontract::Algorithm;
+    let report = plan.report();
+    // Free extents: the dims that are neither contracted nor batch.
+    let free = |shape: &[usize], contracting: &[usize], batch: &[usize]| {
+        (0..shape.len())
+            .filter(|d| !contracting.contains(d) && !batch.contains(d))
+            .map(|d| shape[d])
+            .product::<usize>()
+    };
+    let m = free(
+        lhs_shape,
+        &config.lhs_contracting_dims,
+        &config.lhs_batch_dims,
+    );
+    let n = free(
+        rhs_shape,
+        &config.rhs_contracting_dims,
+        &config.rhs_batch_dims,
+    );
+    let k = config
+        .lhs_contracting_dims
+        .iter()
+        .map(|&d| lhs_shape[d])
+        .product::<usize>();
+    let f64_real = std::any::TypeId::of::<T>() == std::any::TypeId::of::<f64>();
+    let fixed_kernel = (report.algorithm == Algorithm::Faer
+        && m == n
+        && n == k
+        && (m == 2 || m == 3 || ((m == 4 || m == 5) && f64_real)))
+        .then_some(m);
+    LAST_DOT_ROUTE.with(|last| {
+        last.set(Some(DotRoute {
+            algorithm: report.algorithm,
+            reason: report.reason,
+            fixed_kernel,
+        }))
+    });
+}
+
 #[cfg(test)]
 fn record_contraction_route(route: cpueinsum::ExecutionRoute) {
     LAST_FAER.with(|last| last.set(Some(matches!(route, cpueinsum::ExecutionRoute::Faer))));
@@ -769,6 +853,8 @@ fn initialized<T: Scalar>(
     let b = rhs.host_storage()?;
     let d = out.host_storage_mut()?;
     let plan = plans.binary_plan::<T>(slot, key, config)?;
+    #[cfg(any(test, feature = "route-report"))]
+    record_dot_route(&plan, lhs.shape(), rhs.shape(), config);
     let result = plan.execute_slices_accum(
         exec,
         alpha,
@@ -812,6 +898,8 @@ fn fresh<T: Scalar>(
     let a = lhs.host_storage()?;
     let b = rhs.host_storage()?;
     let plan = plans.binary_plan::<T>(slot, key, config)?;
+    #[cfg(any(test, feature = "route-report"))]
+    record_dot_route(&plan, lhs.shape(), rhs.shape(), config);
     {
         {
             let mut output = PooledUninitOutput::<T>::new(buffers, shape)?;

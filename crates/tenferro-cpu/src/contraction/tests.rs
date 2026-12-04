@@ -565,3 +565,147 @@ mod faer_limit {
         }
     }
 }
+
+/// Batched fixed-size products (#2745): numerics against a direct loop, and the
+/// route diagnostic naming the fixed-size kernel, on a first call and on a
+/// plan-cache hit.
+mod fixed_size_batched {
+    use crate::contraction::take_last_dot_route;
+    use crate::test_support::{cpu_engine, with_cpu_session};
+    use tenferro_tensor::{Complex64, DotGeneralConfig, Tensor, TensorDot, TensorRead};
+
+    fn config() -> DotGeneralConfig {
+        DotGeneralConfig {
+            lhs_contracting_dims: [1].as_slice().into(),
+            rhs_contracting_dims: [0].as_slice().into(),
+            lhs_batch_dims: [2].as_slice().into(),
+            rhs_batch_dims: [2].as_slice().into(),
+        }
+    }
+
+    fn data(len: usize, seed: usize) -> Vec<Complex64> {
+        (0..len)
+            .map(|i| {
+                let x = (i * 13 + seed) % 37;
+                Complex64::new(x as f64 / 31.0, ((i * 17 + seed) % 29) as f64 / 23.0)
+            })
+            .collect()
+    }
+
+    /// `C[i,j,b] = sum_k A[i,k,b] B[k,j,b]`, column-major `[n, n, batch]`.
+    fn direct(a: &[Complex64], b: &[Complex64], n: usize, batch: usize) -> Vec<Complex64> {
+        let at = |m: &[Complex64], i, j, t| m[i + n * (j + n * t)];
+        let mut out = vec![Complex64::new(0.0, 0.0); n * n * batch];
+        for t in 0..batch {
+            for j in 0..n {
+                for i in 0..n {
+                    let mut s = Complex64::new(0.0, 0.0);
+                    for k in 0..n {
+                        s += at(a, i, k, t) * at(b, k, j, t);
+                    }
+                    out[i + n * (j + n * t)] = s;
+                }
+            }
+        }
+        out
+    }
+
+    /// Run twice on one engine so the second call is a plan-cache hit; the
+    /// diagnostic must be recorded on both. Returns the second call's route.
+    fn route_and_result(a: Tensor, b: Tensor) -> (crate::contraction::DotRoute, Tensor) {
+        let mut engine = cpu_engine(1).unwrap();
+        let mut last = None;
+        let mut result = None;
+        for call in 0..2 {
+            let _ = take_last_dot_route();
+            let out = with_cpu_session(&mut engine, |session| {
+                session
+                    .dot_general_read(
+                        TensorRead::from_tensor(&a),
+                        TensorRead::from_tensor(&b),
+                        &config(),
+                    )
+                    .unwrap()
+            });
+            let route =
+                take_last_dot_route().unwrap_or_else(|| panic!("call {call}: no route recorded"));
+            if let Some(first) = last {
+                assert_eq!(first, route, "a cache hit must report the same route");
+            }
+            last = Some(route);
+            result = Some(out);
+        }
+        (last.unwrap(), result.unwrap())
+    }
+
+    fn check_c64(n: usize, batch: usize, fixed: Option<usize>) {
+        let (av, bv) = (data(n * n * batch, 2), data(n * n * batch, 3));
+        let a = Tensor::from_vec_col_major(vec![n, n, batch], av.clone()).unwrap();
+        let b = Tensor::from_vec_col_major(vec![n, n, batch], bv.clone()).unwrap();
+        let (route, got) = route_and_result(a, b);
+        assert_eq!(
+            route.fixed_kernel, fixed,
+            "c64 {n}x{n} batch {batch}: {route:?}"
+        );
+        let want = direct(&av, &bv, n, batch);
+        let got = got.as_slice::<Complex64>().unwrap();
+        let tol = 8.0 * n as f64 * f64::EPSILON * 4.0;
+        for (g, w) in got.iter().zip(&want) {
+            assert!(
+                (g - w).norm() <= tol,
+                "c64 {n}x{n} batch {batch}: {g} vs {w}"
+            );
+        }
+    }
+
+    /// Batch counts cover below one vector group, exact groups and tails.
+    const BATCHES: [usize; 6] = [1, 2, 3, 7, 8, 37];
+
+    #[test]
+    fn c64_2x2_and_3x3_take_the_fixed_size_kernel() {
+        for n in [2, 3] {
+            for batch in BATCHES {
+                check_c64(n, batch, Some(n));
+            }
+        }
+    }
+
+    #[test]
+    fn c64_4x4_and_5x5_stay_on_the_general_route() {
+        for n in [4, 5] {
+            check_c64(n, 9, None);
+        }
+    }
+
+    #[test]
+    fn f64_2x2_to_5x5_take_the_fixed_size_kernel() {
+        for n in 2..=5usize {
+            let batch = 11;
+            let av: Vec<f64> = data(n * n * batch, 2).iter().map(|c| c.re).collect();
+            let bv: Vec<f64> = data(n * n * batch, 3).iter().map(|c| c.im).collect();
+            let a = Tensor::from_vec_col_major(vec![n, n, batch], av.clone()).unwrap();
+            let b = Tensor::from_vec_col_major(vec![n, n, batch], bv.clone()).unwrap();
+            let (route, got) = route_and_result(a, b);
+            assert_eq!(route.fixed_kernel, Some(n), "f64 {n}x{n}: {route:?}");
+            let got = got.as_slice::<f64>().unwrap();
+            for t in 0..batch {
+                for j in 0..n {
+                    for i in 0..n {
+                        let at = |m: &[f64], r, c| m[r + n * (c + n * t)];
+                        let want: f64 = (0..n).map(|k| at(&av, i, k) * at(&bv, k, j)).sum();
+                        assert!((got[i + n * (j + n * t)] - want).abs() <= 1e-12);
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn non_square_batches_do_not_report_a_fixed_kernel() {
+        let (m, k, n, batch) = (2, 3, 2, 5);
+        let a = Tensor::from_vec_col_major(vec![m, k, batch], data(m * k * batch, 2)).unwrap();
+        let b = Tensor::from_vec_col_major(vec![k, n, batch], data(k * n * batch, 3)).unwrap();
+        let (route, _) = route_and_result(a, b);
+        assert_eq!(route.fixed_kernel, None, "{route:?}");
+    }
+}
