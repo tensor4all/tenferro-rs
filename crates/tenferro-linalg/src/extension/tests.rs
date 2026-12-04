@@ -169,7 +169,10 @@ fn read_capable_extension_ops_dispatch_before_owned_fallback() {
         .unwrap()
         .split("let materialized_inputs")
         .next()
-        .unwrap();
+        .unwrap()
+        // rustfmt may break the `session\n    .hook(` call chain across lines.
+        .split_whitespace()
+        .collect::<String>();
     for hook in [
         "svd_with_options_read",
         "svd_full_read",

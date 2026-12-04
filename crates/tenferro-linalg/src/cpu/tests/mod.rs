@@ -295,3 +295,4 @@ mod dtype;
 mod faer_lanes;
 mod linalg;
 mod managed_cholesky;
+mod read_into_fallbacks;

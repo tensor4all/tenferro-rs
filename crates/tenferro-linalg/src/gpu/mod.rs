@@ -34,7 +34,11 @@ use crate::extension::{
     apply_eigh_gauge, apply_svd_gauge, eigh_uplo_operand, validate_derivative_eps, EighBatchPolicy,
     EighDriver, EighOptions, SvdDriver, SvdOptions,
 };
-use crate::{QrOptions, RankRevealingQrOptions};
+use crate::results::positional::{GaugeInPlace, Positional};
+use crate::{
+    Eig, Eigh, FullPivLu, Lu, LuFactor, Qr, QrOptions, RankRevealingQrOptions,
+    RankRevealingQrResult, Svd,
+};
 
 /// Whether the loaded cuSOLVER can diagonalise a whole batch in one launch.
 ///
@@ -53,7 +57,7 @@ fn svd_read_with_driver(
     session: &mut CudaEngine,
     input: TensorRead<'_>,
     driver: SvdDriver,
-) -> tenferro_tensor::Result<Vec<Tensor>> {
+) -> tenferro_tensor::Result<Svd<Tensor, Tensor>> {
     // A caller-owned payload has no preset view (#2486); refuse it like any
     // other dtype cuSOLVER does not cover.
     let dtype = input.dtype();
@@ -64,22 +68,34 @@ fn svd_read_with_driver(
         TensorView::F32(view) => {
             let compact = session.to_contiguous_view(&view)?;
             let input = Tensor::from_typed::<f32>(compact);
-            linalg::svd(session, &input, driver)
+            <Svd<Tensor, Tensor> as Positional>::from_outputs(
+                "svd",
+                linalg::svd(session, &input, driver)?,
+            )
         }
         TensorView::F64(view) => {
             let compact = session.to_contiguous_view(&view)?;
             let input = Tensor::from_typed::<f64>(compact);
-            linalg::svd(session, &input, driver)
+            <Svd<Tensor, Tensor> as Positional>::from_outputs(
+                "svd",
+                linalg::svd(session, &input, driver)?,
+            )
         }
         TensorView::C32(view) => {
             let compact = session.to_contiguous_view(&view)?;
             let input = Tensor::from_typed::<num_complex::Complex32>(compact);
-            linalg::svd(session, &input, driver)
+            <Svd<Tensor, Tensor> as Positional>::from_outputs(
+                "svd",
+                linalg::svd(session, &input, driver)?,
+            )
         }
         TensorView::C64(view) => {
             let compact = session.to_contiguous_view(&view)?;
             let input = Tensor::from_typed::<num_complex::Complex64>(compact);
-            linalg::svd(session, &input, driver)
+            <Svd<Tensor, Tensor> as Positional>::from_outputs(
+                "svd",
+                linalg::svd(session, &input, driver)?,
+            )
         }
         TensorView::I32(_) | TensorView::I64(_) | TensorView::Bool(_) => {
             Err(unsupported_dtype("svd", input.dtype()))
@@ -132,7 +148,7 @@ fn eigh_read_with_driver(
     input: TensorRead<'_>,
     driver: EighDriver,
     batch_policy: EighBatchPolicy,
-) -> tenferro_tensor::Result<Vec<Tensor>> {
+) -> tenferro_tensor::Result<Eigh<Tensor, Tensor>> {
     // A caller-owned payload has no preset view (#2486); refuse it like any
     // other dtype cuSOLVER does not cover.
     let dtype = input.dtype();
@@ -143,22 +159,34 @@ fn eigh_read_with_driver(
         TensorView::F32(view) => {
             let compact = session.to_contiguous_view(&view)?;
             let input = Tensor::from_typed::<f32>(compact);
-            linalg::eigh(session, &input, driver, batch_policy)
+            <Eigh<Tensor, Tensor> as Positional>::from_outputs(
+                "eigh",
+                linalg::eigh(session, &input, driver, batch_policy)?,
+            )
         }
         TensorView::F64(view) => {
             let compact = session.to_contiguous_view(&view)?;
             let input = Tensor::from_typed::<f64>(compact);
-            linalg::eigh(session, &input, driver, batch_policy)
+            <Eigh<Tensor, Tensor> as Positional>::from_outputs(
+                "eigh",
+                linalg::eigh(session, &input, driver, batch_policy)?,
+            )
         }
         TensorView::C32(view) => {
             let compact = session.to_contiguous_view(&view)?;
             let input = Tensor::from_typed::<num_complex::Complex32>(compact);
-            linalg::eigh(session, &input, driver, batch_policy)
+            <Eigh<Tensor, Tensor> as Positional>::from_outputs(
+                "eigh",
+                linalg::eigh(session, &input, driver, batch_policy)?,
+            )
         }
         TensorView::C64(view) => {
             let compact = session.to_contiguous_view(&view)?;
             let input = Tensor::from_typed::<num_complex::Complex64>(compact);
-            linalg::eigh(session, &input, driver, batch_policy)
+            <Eigh<Tensor, Tensor> as Positional>::from_outputs(
+                "eigh",
+                linalg::eigh(session, &input, driver, batch_policy)?,
+            )
         }
         TensorView::I32(_) | TensorView::I64(_) | TensorView::Bool(_) => {
             Err(unsupported_dtype("eigh", input.dtype()))
@@ -221,16 +249,22 @@ impl LinalgBackend for CudaEngine {
         linalg::triangular_solve(self, a, b, left_side, lower, transpose_a, unit_diagonal)
     }
 
-    fn lu(&mut self, input: &Tensor) -> tenferro_tensor::Result<Vec<Tensor>> {
-        linalg::lu(self, input)
+    fn lu(&mut self, input: &Tensor) -> tenferro_tensor::Result<Lu<Tensor, Tensor>> {
+        <Lu<Tensor, Tensor> as Positional>::from_outputs("lu", linalg::lu(self, input)?)
     }
 
-    fn lu_factor(&mut self, input: &Tensor) -> tenferro_tensor::Result<Vec<Tensor>> {
-        linalg::lu_factor(self, input)
+    fn lu_factor(&mut self, input: &Tensor) -> tenferro_tensor::Result<LuFactor<Tensor>> {
+        <LuFactor<Tensor> as Positional>::from_outputs("lu_factor", linalg::lu_factor(self, input)?)
     }
 
-    fn full_piv_lu(&mut self, input: &Tensor) -> tenferro_tensor::Result<Vec<Tensor>> {
-        linalg::full_piv_lu(self, input)
+    fn full_piv_lu(
+        &mut self,
+        input: &Tensor,
+    ) -> tenferro_tensor::Result<FullPivLu<Tensor, Tensor>> {
+        <FullPivLu<Tensor, Tensor> as Positional>::from_outputs(
+            "full_piv_lu",
+            linalg::full_piv_lu(self, input)?,
+        )
     }
 
     fn full_piv_lu_solve(
@@ -242,23 +276,31 @@ impl LinalgBackend for CudaEngine {
         linalg::full_piv_lu_solve(self, a, b, transpose_a)
     }
 
-    fn svd(&mut self, input: &Tensor) -> tenferro_tensor::Result<Vec<Tensor>> {
-        linalg::svd(self, input, SvdDriver::Auto)
+    fn svd(&mut self, input: &Tensor) -> tenferro_tensor::Result<Svd<Tensor, Tensor>> {
+        <Svd<Tensor, Tensor> as Positional>::from_outputs(
+            "svd",
+            linalg::svd(self, input, SvdDriver::Auto)?,
+        )
     }
 
     fn svd_with_options(
         &mut self,
         input: &Tensor,
         options: SvdOptions,
-    ) -> tenferro_tensor::Result<Vec<Tensor>> {
+    ) -> tenferro_tensor::Result<Svd<Tensor, Tensor>> {
         validate_derivative_eps("svd_with_options", options.derivative_eps)?;
-        let mut outputs = linalg::svd(self, input, options.driver)?;
-        apply_svd_gauge(options.gauge, &mut outputs)?;
-        Ok(outputs)
+        let outputs = <Svd<Tensor, Tensor> as Positional>::from_outputs(
+            "svd",
+            linalg::svd(self, input, options.driver)?,
+        )?;
+        outputs.gauge(|outputs| apply_svd_gauge(options.gauge, outputs))
     }
 
-    fn svd_full(&mut self, input: &Tensor) -> tenferro_tensor::Result<Vec<Tensor>> {
-        linalg::svd_full(self, input)
+    fn svd_full(&mut self, input: &Tensor) -> tenferro_tensor::Result<Svd<Tensor, Tensor>> {
+        <Svd<Tensor, Tensor> as Positional>::from_outputs(
+            "svd_full",
+            linalg::svd_full(self, input)?,
+        )
     }
 
     fn svd_values(&mut self, input: &Tensor) -> tenferro_tensor::Result<Tensor> {
@@ -273,7 +315,10 @@ impl LinalgBackend for CudaEngine {
         linalg::svd_values(self, input, driver)
     }
 
-    fn svd_full_read(&mut self, input: TensorRead<'_>) -> tenferro_tensor::Result<Vec<Tensor>> {
+    fn svd_full_read(
+        &mut self,
+        input: TensorRead<'_>,
+    ) -> tenferro_tensor::Result<Svd<Tensor, Tensor>> {
         // Matches the existing CUDA `svd_read` contract: cuSOLVER needs compact
         // column-major device storage, so a view is canonicalized on the device
         // (never transferred across the host boundary) and then decomposed.
@@ -310,7 +355,7 @@ impl LinalgBackend for CudaEngine {
         }
     }
 
-    fn svd_read(&mut self, input: TensorRead<'_>) -> tenferro_tensor::Result<Vec<Tensor>> {
+    fn svd_read(&mut self, input: TensorRead<'_>) -> tenferro_tensor::Result<Svd<Tensor, Tensor>> {
         svd_read_with_driver(self, input, SvdDriver::Auto)
     }
 
@@ -318,11 +363,10 @@ impl LinalgBackend for CudaEngine {
         &mut self,
         input: TensorRead<'_>,
         options: SvdOptions,
-    ) -> tenferro_tensor::Result<Vec<Tensor>> {
+    ) -> tenferro_tensor::Result<Svd<Tensor, Tensor>> {
         validate_derivative_eps("svd_with_options_read", options.derivative_eps)?;
-        let mut outputs = svd_read_with_driver(self, input, options.driver)?;
-        apply_svd_gauge(options.gauge, &mut outputs)?;
-        Ok(outputs)
+        let outputs = svd_read_with_driver(self, input, options.driver)?;
+        outputs.gauge(|outputs| apply_svd_gauge(options.gauge, outputs))
     }
 
     fn svd_values_read(&mut self, input: TensorRead<'_>) -> tenferro_tensor::Result<Tensor> {
@@ -337,19 +381,22 @@ impl LinalgBackend for CudaEngine {
         svd_values_read_with_driver(self, input, driver)
     }
 
-    fn qr(&mut self, input: &Tensor) -> tenferro_tensor::Result<Vec<Tensor>> {
-        linalg::qr(self, input)
+    fn qr(&mut self, input: &Tensor) -> tenferro_tensor::Result<Qr<Tensor>> {
+        <Qr<Tensor> as Positional>::from_outputs("qr", linalg::qr(self, input)?)
     }
 
     fn qr_with_options(
         &mut self,
         input: &Tensor,
         options: QrOptions,
-    ) -> tenferro_tensor::Result<Vec<Tensor>> {
-        linalg::qr_with_options(self, input, options)
+    ) -> tenferro_tensor::Result<Qr<Tensor>> {
+        <Qr<Tensor> as Positional>::from_outputs(
+            "qr_with_options",
+            linalg::qr_with_options(self, input, options)?,
+        )
     }
 
-    fn qr_read(&mut self, input: TensorRead<'_>) -> tenferro_tensor::Result<Vec<Tensor>> {
+    fn qr_read(&mut self, input: TensorRead<'_>) -> tenferro_tensor::Result<Qr<Tensor>> {
         // A caller-owned payload has no preset view (#2486); refuse it like any
         // other dtype cuSOLVER does not cover.
         let dtype = input.dtype();
@@ -387,15 +434,18 @@ impl LinalgBackend for CudaEngine {
         &mut self,
         input: &Tensor,
         options: RankRevealingQrOptions,
-    ) -> tenferro_tensor::Result<Vec<Tensor>> {
-        linalg::rank_revealing_qr(self, input, options)
+    ) -> tenferro_tensor::Result<RankRevealingQrResult<Tensor, Tensor>> {
+        <RankRevealingQrResult<Tensor, Tensor> as Positional>::from_outputs(
+            "rank_revealing_qr",
+            linalg::rank_revealing_qr(self, input, options)?,
+        )
     }
 
     fn rank_revealing_qr_read(
         &mut self,
         input: TensorRead<'_>,
         options: RankRevealingQrOptions,
-    ) -> tenferro_tensor::Result<Vec<Tensor>> {
+    ) -> tenferro_tensor::Result<RankRevealingQrResult<Tensor, Tensor>> {
         // A caller-owned payload has no preset view (#2486); refuse it like any
         // other dtype cuSOLVER does not cover.
         let dtype = input.dtype();
@@ -474,7 +524,7 @@ impl LinalgBackend for CudaEngine {
         &mut self,
         input: TensorRead<'_>,
         options: QrOptions,
-    ) -> tenferro_tensor::Result<Vec<Tensor>> {
+    ) -> tenferro_tensor::Result<Qr<Tensor>> {
         // A caller-owned payload has no preset view (#2486); refuse it like any
         // other dtype cuSOLVER does not cover.
         let dtype = input.dtype();
@@ -484,26 +534,38 @@ impl LinalgBackend for CudaEngine {
         match input {
             TensorView::F32(view) => {
                 let compact = self.to_contiguous_view(&view)?;
-                linalg::qr_with_options(self, &Tensor::from_typed::<f32>(compact), options)
+                <Qr<Tensor> as Positional>::from_outputs(
+                    "qr_with_options",
+                    linalg::qr_with_options(self, &Tensor::from_typed::<f32>(compact), options)?,
+                )
             }
             TensorView::F64(view) => {
                 let compact = self.to_contiguous_view(&view)?;
-                linalg::qr_with_options(self, &Tensor::from_typed::<f64>(compact), options)
+                <Qr<Tensor> as Positional>::from_outputs(
+                    "qr_with_options",
+                    linalg::qr_with_options(self, &Tensor::from_typed::<f64>(compact), options)?,
+                )
             }
             TensorView::C32(view) => {
                 let compact = self.to_contiguous_view(&view)?;
-                linalg::qr_with_options(
-                    self,
-                    &Tensor::from_typed::<num_complex::Complex32>(compact),
-                    options,
+                <Qr<Tensor> as Positional>::from_outputs(
+                    "qr_with_options",
+                    linalg::qr_with_options(
+                        self,
+                        &Tensor::from_typed::<num_complex::Complex32>(compact),
+                        options,
+                    )?,
                 )
             }
             TensorView::C64(view) => {
                 let compact = self.to_contiguous_view(&view)?;
-                linalg::qr_with_options(
-                    self,
-                    &Tensor::from_typed::<num_complex::Complex64>(compact),
-                    options,
+                <Qr<Tensor> as Positional>::from_outputs(
+                    "qr_with_options",
+                    linalg::qr_with_options(
+                        self,
+                        &Tensor::from_typed::<num_complex::Complex64>(compact),
+                        options,
+                    )?,
                 )
             }
             TensorView::I32(_) | TensorView::I64(_) | TensorView::Bool(_) => {
@@ -512,12 +574,15 @@ impl LinalgBackend for CudaEngine {
         }
     }
 
-    fn eigh(&mut self, input: &Tensor) -> tenferro_tensor::Result<Vec<Tensor>> {
-        linalg::eigh(
-            self,
-            input,
-            EighDriver::Auto,
-            EighBatchPolicy::AllowPerMatrixFallback,
+    fn eigh(&mut self, input: &Tensor) -> tenferro_tensor::Result<Eigh<Tensor, Tensor>> {
+        <Eigh<Tensor, Tensor> as Positional>::from_outputs(
+            "eigh",
+            linalg::eigh(
+                self,
+                input,
+                EighDriver::Auto,
+                EighBatchPolicy::AllowPerMatrixFallback,
+            )?,
         )
     }
 
@@ -525,20 +590,22 @@ impl LinalgBackend for CudaEngine {
         &mut self,
         input: &Tensor,
         options: EighOptions,
-    ) -> tenferro_tensor::Result<Vec<Tensor>> {
+    ) -> tenferro_tensor::Result<Eigh<Tensor, Tensor>> {
         validate_derivative_eps("eigh_with_options", options.derivative_eps)?;
         let transposed = eigh_uplo_operand(self, TensorRead::from_tensor(input), options.uplo)?;
         let operand = transposed.as_ref().unwrap_or(input);
-        let mut outputs = linalg::eigh(self, operand, options.driver, options.batch_policy)?;
-        apply_eigh_gauge(options.gauge, &mut outputs)?;
-        Ok(outputs)
+        let outputs = <Eigh<Tensor, Tensor> as Positional>::from_outputs(
+            "eigh",
+            linalg::eigh(self, operand, options.driver, options.batch_policy)?,
+        )?;
+        outputs.gauge(|outputs| apply_eigh_gauge(options.gauge, outputs))
     }
 
     fn eigh_with_options_read(
         &mut self,
         input: TensorRead<'_>,
         options: EighOptions,
-    ) -> tenferro_tensor::Result<Vec<Tensor>> {
+    ) -> tenferro_tensor::Result<Eigh<Tensor, Tensor>> {
         validate_derivative_eps("eigh_with_options_read", options.derivative_eps)?;
         // `Uplo::Upper` is folded into `input` as its adjoint so the lower-reading
         // kernel sees the requested triangle; `input` then names the operand.
@@ -547,12 +614,14 @@ impl LinalgBackend for CudaEngine {
             Some(folded) => TensorRead::from_tensor(folded),
             None => input,
         };
-        let mut outputs = eigh_read_with_driver(self, input, options.driver, options.batch_policy)?;
-        apply_eigh_gauge(options.gauge, &mut outputs)?;
-        Ok(outputs)
+        let outputs = eigh_read_with_driver(self, input, options.driver, options.batch_policy)?;
+        outputs.gauge(|outputs| apply_eigh_gauge(options.gauge, outputs))
     }
 
-    fn eigh_read(&mut self, input: TensorRead<'_>) -> tenferro_tensor::Result<Vec<Tensor>> {
+    fn eigh_read(
+        &mut self,
+        input: TensorRead<'_>,
+    ) -> tenferro_tensor::Result<Eigh<Tensor, Tensor>> {
         eigh_read_with_driver(
             self,
             input,
@@ -595,7 +664,7 @@ impl LinalgBackend for CudaEngine {
         }
     }
 
-    fn lu_read(&mut self, input: TensorRead<'_>) -> tenferro_tensor::Result<Vec<Tensor>> {
+    fn lu_read(&mut self, input: TensorRead<'_>) -> tenferro_tensor::Result<Lu<Tensor, Tensor>> {
         // A caller-owned payload has no preset view (#2486); refuse it like any
         // other dtype cuSOLVER does not cover.
         let dtype = input.dtype();
@@ -629,7 +698,10 @@ impl LinalgBackend for CudaEngine {
         }
     }
 
-    fn full_piv_lu_read(&mut self, input: TensorRead<'_>) -> tenferro_tensor::Result<Vec<Tensor>> {
+    fn full_piv_lu_read(
+        &mut self,
+        input: TensorRead<'_>,
+    ) -> tenferro_tensor::Result<FullPivLu<Tensor, Tensor>> {
         // A caller-owned payload has no preset view (#2486); refuse it like any
         // other dtype cuSOLVER does not cover.
         let dtype = input.dtype();
@@ -663,7 +735,7 @@ impl LinalgBackend for CudaEngine {
         }
     }
 
-    fn eig_read(&mut self, input: TensorRead<'_>) -> tenferro_tensor::Result<Vec<Tensor>> {
+    fn eig_read(&mut self, input: TensorRead<'_>) -> tenferro_tensor::Result<Eig<Tensor>> {
         // A caller-owned payload has no preset view (#2486); refuse it like any
         // other dtype cuSOLVER does not cover.
         let dtype = input.dtype();
@@ -721,8 +793,8 @@ impl LinalgBackend for CudaEngine {
         eigh_values_read_with_driver(self, input, driver)
     }
 
-    fn eig(&mut self, input: &Tensor) -> tenferro_tensor::Result<Vec<Tensor>> {
-        linalg::eig(self, input)
+    fn eig(&mut self, input: &Tensor) -> tenferro_tensor::Result<Eig<Tensor>> {
+        <Eig<Tensor> as Positional>::from_outputs("eig", linalg::eig(self, input)?)
     }
 
     fn solve(&mut self, a: &Tensor, b: &Tensor) -> tenferro_tensor::Result<Tensor> {

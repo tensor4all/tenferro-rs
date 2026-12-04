@@ -39,9 +39,10 @@ fn test_prepared_lu_solve_reuses_an_entered_cpu_session() {
     let factors = with_cpu_linalg(&mut backend, |backend| backend.lu_factor(&a)).unwrap();
 
     let (direct, transposed) = with_cpu_linalg(&mut backend, |session| {
-        let direct = session.lu_solve_prepared(&a, &factors[0], &factors[1], &b, false, false)?;
+        let direct =
+            session.lu_solve_prepared(&a, &factors.packed_lu, &factors.pivots, &b, false, false)?;
         let transposed =
-            session.lu_solve_prepared(&a, &factors[0], &factors[1], &b, true, false)?;
+            session.lu_solve_prepared(&a, &factors.packed_lu, &factors.pivots, &b, true, false)?;
         Ok::<_, tenferro_tensor::Error>((direct, transposed))
     })
     .unwrap();
@@ -186,12 +187,11 @@ fn test_lu_zero_sized_batch_outputs_empty_parity() {
     let mut backend = tenferro_cpu::CpuEngine::serial();
     let outputs = with_cpu_linalg(&mut backend, |backend| backend.lu(&input)).unwrap();
 
-    assert_eq!(outputs.len(), 4);
-    assert_eq!(outputs[0].shape(), &[2, 2, 0]);
-    assert_eq!(outputs[1].shape(), &[2, 2, 0]);
-    assert_eq!(outputs[2].shape(), &[2, 2, 0]);
-    assert_eq!(outputs[3].shape(), &[0]);
-    for output in outputs {
+    assert_eq!(outputs.p.shape(), &[2, 2, 0]);
+    assert_eq!(outputs.l.shape(), &[2, 2, 0]);
+    assert_eq!(outputs.u.shape(), &[2, 2, 0]);
+    assert_eq!(outputs.parity.shape(), &[0]);
+    for output in [&outputs.p, &outputs.l, &outputs.u, &outputs.parity] {
         assert!(output
             .as_typed::<f64>()
             .expect("expected f64 tensor")
@@ -256,9 +256,8 @@ fn test_eig_returns_complex_outputs_for_real_input() {
     );
     let mut backend = tenferro_cpu::CpuEngine::serial();
     let outputs = with_cpu_linalg(&mut backend, |backend| backend.eig(&input)).unwrap();
-    assert_eq!(outputs.len(), 2);
-    assert_eq!(outputs[0].shape(), &[2]);
-    assert_eq!(outputs[1].shape(), &[2, 2]);
+    assert_eq!(outputs.values.shape(), &[2]);
+    assert_eq!(outputs.vectors.shape(), &[2, 2]);
 }
 
 /// `eig` on a zero-extent input returns empty complex outputs whose precision follows the input: a real
@@ -283,9 +282,8 @@ fn test_faer_eig_zero_extent_returns_empty_complex_outputs_per_input_width() {
         })
         .unwrap();
 
-        assert_eq!(outputs.len(), 2, "eig returns values and vectors");
-        assert_eq!(outputs[0].dtype(), DType::C32);
-        assert_eq!(outputs[1].dtype(), DType::C32);
+        assert_eq!(outputs.values.dtype(), DType::C32);
+        assert_eq!(outputs.vectors.dtype(), DType::C32);
     }
 }
 

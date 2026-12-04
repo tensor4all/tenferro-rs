@@ -232,14 +232,17 @@ fn cuda_svd_auto_reconstructs_dense_dtypes_and_shapes_from_min_dim_256() {
             let device = upload(&gpu, &input);
             let factors =
                 with_cuda_linalg_session(&mut gpu, |session| session.svd(&device)).unwrap();
-            for factor in &factors {
+            for factor in [&factors.u, &factors.s, &factors.vh] {
                 assert_eq!(
                     factor.placement().memory_kind,
                     tenferro_tensor::MemoryKind::Device,
                     "Auto SVD factors must stay resident on the device"
                 );
             }
-            let host: Vec<Tensor> = factors.iter().map(|t| download(&gpu, t)).collect();
+            let host: Vec<Tensor> = [&factors.u, &factors.s, &factors.vh]
+                .into_iter()
+                .map(|t| download(&gpu, t))
+                .collect();
             let k = m.min(n);
             assert_eq!(&host[0].shape()[..2], &[m, k]);
             assert_eq!(&host[2].shape()[..2], &[k, n]);
@@ -274,7 +277,11 @@ fn cuda_svd_auto_keeps_the_accurate_driver_across_the_1024_boundary() {
             session.svd_with_options(&device, SvdOptions::default().driver(expected))
         })
         .unwrap();
-        for (actual, expected) in auto.iter().zip(&explicit) {
+        for (actual, expected) in
+            [&auto.u, &auto.s, &auto.vh]
+                .into_iter()
+                .zip([&explicit.u, &explicit.s, &explicit.vh])
+        {
             assert_tensor_close(&download(&gpu, actual), &download(&gpu, expected), 0.0);
         }
     }
@@ -313,7 +320,7 @@ fn cuda_svd_auto_rank_deficient_spectrum_and_pinv_residual() {
 
         let device = upload(&gpu, &input);
         let factors = with_cuda_linalg_session(&mut gpu, |session| session.svd(&device)).unwrap();
-        let values = real_values(&download(&gpu, &factors[1]));
+        let values = real_values(&download(&gpu, &factors.s));
         let smax = values[0];
         let tail = values[RANK..]
             .iter()
@@ -423,7 +430,7 @@ fn cuda_svd_auto_values_only_matches_full_factors_for_all_dtypes() {
         let input = dense_input(dtype, &[N, N], 0x2182_3000 + case as u64);
         let device = upload(&gpu, &input);
         let factors = with_cuda_linalg_session(&mut gpu, |session| session.svd(&device)).unwrap();
-        let s = download(&gpu, &factors[1]);
+        let s = download(&gpu, &factors.s);
         let smax = real_values(&s)[0];
         let values = with_cuda_linalg_session(&mut gpu, |session| {
             session.svd_values_with_driver(&device, SvdDriver::Auto)

@@ -14,7 +14,9 @@
 //! The result is re-wrapped through [`LinalgRepr`](crate::LinalgRepr)'s checked
 //! downcasts for typed inputs.
 
-use tenferro_tensor::{AsView, Dest, DestMode, Engine, Error, Repr, Tensor, TensorRead};
+use tenferro_tensor::{
+    AsView, Dest, DestMode, Engine, Error, Repr, Tensor, TensorRead, TensorWrite,
+};
 
 use super::options::{
     CholeskyOptions, EigvalshOptions, NormOptions, PinvOptions, SvdvalsOptions,
@@ -633,6 +635,202 @@ where
     X::Repr: LinalgRepr,
 {
     re::<X>(eigvalsh_body(a.as_read(), o, e)?)
+}
+
+// ------------------------------------------------------------- `_into` (overwrite)
+
+/// Rejects a destination mode other than overwrite, before any destination is touched.
+fn check_overwrite<W>(op: &'static str, dest: &Dest<W>) -> Res<()> {
+    match dest.mode() {
+        DestMode::Overwrite => Ok(()),
+        mode => Err(Error::unsupported(
+            op,
+            format!("destination mode {mode:?} is not supported; {op} overwrites its destination"),
+        )),
+    }
+}
+
+/// The erased write target of a destination shaped like the input's own representation.
+fn value_target<'a, X: AsView + ?Sized>(
+    op: &'static str,
+    dest: Dest<<X::Repr as Repr>::Write<'a>>,
+) -> Res<TensorWrite<'a>>
+where
+    X::Repr: LinalgRepr,
+{
+    check_overwrite(op, &dest)?;
+    Ok(<X::Repr as Repr>::erase_write(dest.into_target()))
+}
+
+/// The erased write target of a destination for a real-valued output.
+fn real_target<'a, X: AsView + ?Sized>(
+    op: &'static str,
+    dest: Dest<<X::Repr as LinalgRepr>::RealWrite<'a>>,
+) -> Res<TensorWrite<'a>>
+where
+    X::Repr: LinalgRepr,
+{
+    check_overwrite(op, &dest)?;
+    Ok(<X::Repr as LinalgRepr>::erase_real_write(
+        dest.into_target(),
+    ))
+}
+
+/// Copies an allocated result into an erased destination (the route of every option set that has
+/// no direct provider write).
+fn copy_into(result: &Tensor, out: TensorWrite<'_>, e: &mut dyn Engine) -> Res<()> {
+    e.copy_read_into(TensorRead::from_tensor(result), out)
+}
+
+pub(crate) fn cholesky_into<X: AsView + ?Sized>(
+    a: &X,
+    o: &CholeskyOptions,
+    e: &mut dyn Engine,
+    dest: Dest<<X::Repr as Repr>::Write<'_>>,
+) -> Res<()>
+where
+    X::Repr: LinalgRepr,
+{
+    let out = value_target::<X>("cholesky_into", dest)?;
+    match o.uplo {
+        Uplo::Lower => with_linalg_backend(e, "cholesky_into", |backend| {
+            backend.cholesky_read_into(a.as_read(), out)
+        }),
+        // The upper factor is the conjugate transpose of the lower one; no provider writes it.
+        Uplo::Upper => {
+            let upper = cholesky_body(a.as_read(), o, e)?;
+            copy_into(&upper, out, e)
+        }
+    }
+}
+
+#[allow(clippy::type_complexity)]
+pub(crate) fn eigh_into<X: AsView + ?Sized>(
+    a: &X,
+    o: &EighOptions,
+    e: &mut dyn Engine,
+    dest: Eigh<Dest<<X::Repr as Repr>::Write<'_>>, Dest<<X::Repr as LinalgRepr>::RealWrite<'_>>>,
+) -> Res<()>
+where
+    X::Repr: LinalgRepr,
+{
+    check_overwrite("eigh_into", &dest.values)?;
+    check_overwrite("eigh_into", &dest.vectors)?;
+    let out = Eigh {
+        values: real_target::<X>("eigh_into", dest.values)?,
+        vectors: value_target::<X>("eigh_into", dest.vectors)?,
+    };
+    let o = *o;
+    with_linalg_backend(e, "eigh_into", |backend| {
+        backend.eigh_read_into(a.as_read(), o, out)
+    })
+}
+
+pub(crate) fn eigvalsh_into<X: AsView + ?Sized>(
+    a: &X,
+    o: &EigvalshOptions,
+    e: &mut dyn Engine,
+    dest: Dest<<X::Repr as LinalgRepr>::RealWrite<'_>>,
+) -> Res<()>
+where
+    X::Repr: LinalgRepr,
+{
+    let out = real_target::<X>("eigvalsh_into", dest)?;
+    let driver = o.driver;
+    with_linalg_backend(e, "eigvalsh_into", |backend| {
+        backend.eigh_values_read_into(a.as_read(), driver, out)
+    })
+}
+
+#[allow(clippy::type_complexity)]
+pub(crate) fn svd_into<X: AsView + ?Sized>(
+    a: &X,
+    o: &SvdOptions,
+    e: &mut dyn Engine,
+    dest: Svd<Dest<<X::Repr as Repr>::Write<'_>>, Dest<<X::Repr as LinalgRepr>::RealWrite<'_>>>,
+) -> Res<()>
+where
+    X::Repr: LinalgRepr,
+{
+    check_overwrite("svd_into", &dest.u)?;
+    check_overwrite("svd_into", &dest.s)?;
+    check_overwrite("svd_into", &dest.vh)?;
+    if o.shape == SvdShape::Full && *o != SvdOptions::default().shape(SvdShape::Full) {
+        return Err(Error::unsupported(
+            "svd_into",
+            "SvdShape::Full does not support a non-default gauge, derivative_eps or driver yet; use SvdShape::Thin or the default options",
+        ));
+    }
+    let out = Svd {
+        u: value_target::<X>("svd_into", dest.u)?,
+        s: real_target::<X>("svd_into", dest.s)?,
+        vh: value_target::<X>("svd_into", dest.vh)?,
+    };
+    let o = *o;
+    with_linalg_backend(e, "svd_into", |backend| {
+        backend.svd_read_into(a.as_read(), o, out)
+    })
+}
+
+pub(crate) fn svdvals_into<X: AsView + ?Sized>(
+    a: &X,
+    o: &SvdvalsOptions,
+    e: &mut dyn Engine,
+    dest: Dest<<X::Repr as LinalgRepr>::RealWrite<'_>>,
+) -> Res<()>
+where
+    X::Repr: LinalgRepr,
+{
+    let out = real_target::<X>("svdvals_into", dest)?;
+    let driver = o.driver;
+    with_linalg_backend(e, "svdvals_into", |backend| {
+        backend.svd_values_read_into(a.as_read(), driver, out)
+    })
+}
+
+pub(crate) fn qr_into<X: AsView + ?Sized>(
+    a: &X,
+    o: &QrOptions,
+    e: &mut dyn Engine,
+    dest: Qr<Dest<<X::Repr as Repr>::Write<'_>>>,
+) -> Res<()>
+where
+    X::Repr: LinalgRepr,
+{
+    check_overwrite("qr_into", &dest.q)?;
+    check_overwrite("qr_into", &dest.r)?;
+    let out = Qr {
+        q: value_target::<X>("qr_into", dest.q)?,
+        r: value_target::<X>("qr_into", dest.r)?,
+    };
+    let o = *o;
+    with_linalg_backend(e, "qr_into", |backend| {
+        backend.qr_read_into(a.as_read(), o, out)
+    })
+}
+
+pub(crate) fn triangular_solve_into<X: AsView + ?Sized>(
+    a: &X,
+    b: &impl AsView<Repr = X::Repr>,
+    o: &TriangularSolveOptions,
+    e: &mut dyn Engine,
+    dest: Dest<<X::Repr as Repr>::Write<'_>>,
+) -> Res<()>
+where
+    X::Repr: LinalgRepr,
+{
+    let out = value_target::<X>("triangular_solve_into", dest)?;
+    let (a, b) = (a.as_read(), b.as_read());
+    let complex = is_complex(&a);
+    if complex && o.op == MatOp::Adjoint {
+        // The adjoint of a complex operand conjugates it first; no provider writes that case.
+        let x = triangular_solve_body(a, b, o, e)?;
+        return copy_into(&x, out, e);
+    }
+    let (left, lower, transpose, unit) = triangular_flags(o, complex)?;
+    with_linalg_backend(e, "triangular_solve_into", |backend| {
+        backend.triangular_solve_read_into(a, b, left, lower, transpose, unit, out)
+    })
 }
 
 // ------------------------------------------------------------ determinant family

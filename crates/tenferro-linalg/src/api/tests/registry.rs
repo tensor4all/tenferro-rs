@@ -202,13 +202,25 @@ fn into_ops() -> Vec<&'static str> {
 }
 
 #[test]
-fn only_solve_declares_into_and_only_overwrite() {
-    assert_eq!(into_ops(), vec!["solve"]);
-    let solve = API_OPS
-        .iter()
-        .find(|op| op.name == "solve")
-        .map(|op| op.into);
-    assert_eq!(solve, Some(&["overwrite"][..]));
+fn declared_into_ops_are_overwrite_only() {
+    let mut declared = into_ops();
+    declared.sort_unstable();
+    assert_eq!(
+        declared,
+        vec![
+            "cholesky",
+            "eigh",
+            "eigvalsh",
+            "qr",
+            "solve",
+            "svd",
+            "svdvals",
+            "triangular_solve"
+        ]
+    );
+    for op in API_OPS.iter().filter(|op| !op.into.is_empty()) {
+        assert_eq!(op.into, &["overwrite"][..], "{}", op.name);
+    }
 }
 
 #[test]

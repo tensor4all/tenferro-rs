@@ -165,6 +165,7 @@ files = [
     "crates/tenferro-linalg/src/cpu/backend.rs",
     "crates/tenferro-linalg/src/cpu/backend/packed_lu.rs",
     "crates/tenferro-linalg/src/cpu/linalg/faer_linalg.rs",
+    "crates/tenferro-linalg/src/cpu/linalg/faer_linalg/direct.rs",
     "crates/tenferro-linalg/src/cpu/linalg/faer_linalg/with_exec.rs",
     "crates/tenferro-linalg/src/cpu/linalg/mod.rs",
     "crates/tenferro-linalg/src/cpu/tlinalg.rs",

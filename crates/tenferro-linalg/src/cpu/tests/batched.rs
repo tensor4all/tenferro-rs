@@ -185,7 +185,7 @@ fn batched_lu_solves_match_residual_oracle_across_sizes_dtypes_and_flags() {
                     let a = dt.tensor(&[n, n, batch], &a_data);
                     let factors = with_cpu_linalg(&mut backend, |s| s.lu_factor(&a)).unwrap();
                     if n >= 2 {
-                        let pivots = data(&factors[1]);
+                        let pivots = data(&factors.pivots);
                         assert!(
                             pivots
                                 .iter()
@@ -203,8 +203,8 @@ fn batched_lu_solves_match_residual_oracle_across_sizes_dtypes_and_flags() {
                             let x = with_cpu_linalg(&mut backend, |s| {
                                 s.lu_solve_prepared(
                                     &a,
-                                    &factors[0],
-                                    &factors[1],
+                                    &factors.packed_lu,
+                                    &factors.pivots,
                                     &b,
                                     flags.0,
                                     flags.1,
@@ -229,18 +229,26 @@ fn batched_lu_solves_match_residual_oracle_across_sizes_dtypes_and_flags() {
 
                         let fused =
                             with_cpu_linalg(&mut backend, |s| s.lu_factor_solve(&a, &b)).unwrap();
-                        assert_eq!(fused.len(), 3);
                         let split = with_cpu_linalg(&mut backend, |s| {
-                            s.lu_solve_prepared(&a, &factors[0], &factors[1], &b, false, false)
+                            s.lu_solve_prepared(
+                                &a,
+                                &factors.packed_lu,
+                                &factors.pivots,
+                                &b,
+                                false,
+                                false,
+                            )
                         })
                         .unwrap();
                         let scale = dt.tol() * n as f64;
                         assert!(
-                            max_diff(&data(&fused[0]), &data(&split)) < scale * 10.0,
+                            max_diff(&data(&fused.x), &data(&split)) < scale * 10.0,
                             "{kind:?} {dt:?} n={n}: fused and split solves disagree"
                         );
-                        assert!(max_diff(&data(&fused[1]), &data(&factors[0])) < scale);
-                        assert_eq!(data(&fused[2]), data(&factors[1]));
+                        assert!(
+                            max_diff(&data(&fused.packed_lu), &data(&factors.packed_lu)) < scale
+                        );
+                        assert_eq!(data(&fused.pivots), data(&factors.pivots));
                     }
                 }
             }
@@ -265,22 +273,22 @@ fn batched_lu_solves_keep_the_lapack_pivot_convention() {
                 let fused = with_cpu_linalg(&mut backend, |s| s.lu_factor_solve(&a, &b)).unwrap();
                 let factors = with_cpu_linalg(&mut backend, |s| s.lu_factor(&a)).unwrap();
                 let split = with_cpu_linalg(&mut backend, |s| {
-                    s.lu_solve_prepared(&a, &factors[0], &factors[1], &b, false, false)
+                    s.lu_solve_prepared(&a, &factors.packed_lu, &factors.pivots, &b, false, false)
                 })
                 .unwrap();
                 let scale = dt.tol() * 10.0 * n as f64;
                 assert!(
-                    max_diff(&data(&fused[0]), &data(&split)) < scale,
+                    max_diff(&data(&fused.x), &data(&split)) < scale,
                     "{kind} {dt:?} n={n}: fused and split solves disagree"
                 );
                 assert!(
-                    max_diff(&data(&fused[1]), &data(&factors[0])) < scale,
+                    max_diff(&data(&fused.packed_lu), &data(&factors.packed_lu)) < scale,
                     "{kind} {dt:?} n={n}: fused factors differ from lu_factor"
                 );
                 // The factors carry 1-based column pivots, the LAPACK getrf
                 // convention shared by every compiled route.
-                let pivots = data(&fused[2]);
-                assert_eq!(pivots, data(&factors[1]), "{kind} {dt:?} n={n}");
+                let pivots = data(&fused.pivots);
+                assert_eq!(pivots, data(&factors.pivots), "{kind} {dt:?} n={n}");
                 for (row, pivot) in pivots.iter().enumerate() {
                     let pivot = pivot.re as usize;
                     assert!(
@@ -317,7 +325,14 @@ fn batched_lu_solves_report_a_singular_batch_member() {
             let factors = with_cpu_linalg(&mut backend, |s| s.lu_factor(&a)).unwrap();
             for flags in FLAGS {
                 let prepared = with_cpu_linalg(&mut backend, |s| {
-                    s.lu_solve_prepared(&a, &factors[0], &factors[1], &b, flags.0, flags.1)
+                    s.lu_solve_prepared(
+                        &a,
+                        &factors.packed_lu,
+                        &factors.pivots,
+                        &b,
+                        flags.0,
+                        flags.1,
+                    )
                 });
                 assert!(
                     prepared.is_err(),
@@ -329,8 +344,8 @@ fn batched_lu_solves_report_a_singular_batch_member() {
             let empty_rhs = dt.tensor(&[n, 0, batch], &[]);
             let outputs =
                 with_cpu_linalg(&mut backend, |s| s.lu_factor_solve(&a, &empty_rhs)).unwrap();
-            assert_eq!(outputs[0].shape(), &[n, 0, batch]);
-            assert_eq!(outputs[1].shape(), &[n, n, batch]);
+            assert_eq!(outputs.x.shape(), &[n, 0, batch]);
+            assert_eq!(outputs.packed_lu.shape(), &[n, n, batch]);
         }
     }
 }
@@ -348,12 +363,19 @@ fn batched_lu_solves_accept_empty_batches_and_zero_sizes() {
                 let b = dt.tensor(&b_shape, &[]);
                 let fused = with_cpu_linalg(&mut backend, |s| s.lu_factor_solve(&a, &b))
                     .unwrap_or_else(|err| panic!("{kind:?} {dt:?} {a_shape:?}: {err}"));
-                assert_eq!(fused[0].shape(), b.shape());
-                assert_eq!(fused[1].shape(), a.shape());
+                assert_eq!(fused.x.shape(), b.shape());
+                assert_eq!(fused.packed_lu.shape(), a.shape());
                 let factors = with_cpu_linalg(&mut backend, |s| s.lu_factor(&a)).unwrap();
                 for flags in FLAGS {
                     let x = with_cpu_linalg(&mut backend, |s| {
-                        s.lu_solve_prepared(&a, &factors[0], &factors[1], &b, flags.0, flags.1)
+                        s.lu_solve_prepared(
+                            &a,
+                            &factors.packed_lu,
+                            &factors.pivots,
+                            &b,
+                            flags.0,
+                            flags.1,
+                        )
                     })
                     .unwrap();
                     assert_eq!(x.shape(), b.shape());
@@ -477,8 +499,8 @@ fn batched_eigh_reconstructs_every_matrix() {
                 let a_data = a_data_for(dt, &hermitian_matrices(n, batch, dt.complex()));
                 let a = dt.tensor(&[n, n, batch], &a_data);
                 let outputs = with_cpu_linalg(&mut backend, |s| s.eigh(&a)).unwrap();
-                let w = data(&outputs[0]);
-                let v = data(&outputs[1]);
+                let w = data(&outputs.values);
+                let v = data(&outputs.vectors);
                 assert_eq!(w.len(), n * batch);
                 let only = data(&with_cpu_linalg(&mut backend, |s| s.eigh_values(&a)).unwrap());
                 let tol = dt.tol() * 10.0 * n as f64;
@@ -544,25 +566,25 @@ fn batched_svd_variants_reconstruct_every_matrix() {
                 let label = format!("{kind:?} {dt:?} {m}x{n}");
 
                 let thin = with_cpu_linalg(&mut backend, |s| s.svd(&a)).unwrap();
-                assert_eq!(thin[0].shape(), &[m, k, batch]);
-                assert_eq!(thin[2].shape(), &[k, n, batch]);
-                let s_thin = data(&thin[1]);
+                assert_eq!(thin.u.shape(), &[m, k, batch]);
+                assert_eq!(thin.vh.shape(), &[k, n, batch]);
+                let s_thin = data(&thin.s);
                 check_svd_reconstruction(
                     &format!("{label} thin"),
                     &a_data,
-                    (&data(&thin[0]), &s_thin, &data(&thin[2])),
+                    (&data(&thin.u), &s_thin, &data(&thin.vh)),
                     (m, n, batch),
                     (k, k),
                     tol,
                 );
 
                 let full = with_cpu_linalg(&mut backend, |s| s.svd_full(&a)).unwrap();
-                assert_eq!(full[0].shape(), &[m, m, batch]);
-                assert_eq!(full[2].shape(), &[n, n, batch]);
+                assert_eq!(full.u.shape(), &[m, m, batch]);
+                assert_eq!(full.vh.shape(), &[n, n, batch]);
                 check_svd_reconstruction(
                     &format!("{label} full"),
                     &a_data,
-                    (&data(&full[0]), &data(&full[1]), &data(&full[2])),
+                    (&data(&full.u), &data(&full.s), &data(&full.vh)),
                     (m, n, batch),
                     (m, n),
                     tol,
@@ -582,11 +604,11 @@ fn batched_eigh_and_svd_accept_empty_batches() {
             let a = dt.tensor(&[3, 3, 0], &[]);
             let eigh = with_cpu_linalg(&mut backend, |s| s.eigh(&a))
                 .unwrap_or_else(|err| panic!("{kind:?} {dt:?} eigh: {err}"));
-            assert_eq!(eigh[1].shape(), &[3, 3, 0]);
+            assert_eq!(eigh.vectors.shape(), &[3, 3, 0]);
             let w = with_cpu_linalg(&mut backend, |s| s.eigh_values(&a)).unwrap();
             assert_eq!(w.shape(), &[3, 0]);
             let svd = with_cpu_linalg(&mut backend, |s| s.svd(&a)).unwrap();
-            assert_eq!(svd[0].shape(), &[3, 3, 0]);
+            assert_eq!(svd.u.shape(), &[3, 3, 0]);
             let sv = with_cpu_linalg(&mut backend, |s| s.svd_values(&a)).unwrap();
             assert_eq!(sv.shape(), &[3, 0]);
         }

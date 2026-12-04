@@ -15,6 +15,7 @@ use tenferro_gpu::cuda::raw::with_cuda_engine;
 
 use crate::backend::LinalgBackend;
 use crate::flags::{SvdShape, Uplo};
+use crate::results::positional::Positional;
 use crate::RankRevealingQrOptions;
 
 #[cfg(all(test, feature = "cuda"))]
@@ -1146,35 +1147,43 @@ fn execute_linalg_extension_reads_in_session<S: LinalgBackend>(
     // packing here would defeat that path before provider dispatch.
     match op.op() {
         LinalgOp::Cholesky => return Ok(vec![session.cholesky_read(inputs[0].clone())?]),
-        LinalgOp::Lu => return session.lu_read(inputs[0].clone()),
-        LinalgOp::FullPivLu => return session.full_piv_lu_read(inputs[0].clone()),
+        LinalgOp::Lu => return Ok(session.lu_read(inputs[0].clone())?.into_outputs()),
+        LinalgOp::FullPivLu => {
+            return Ok(session.full_piv_lu_read(inputs[0].clone())?.into_outputs())
+        }
         LinalgOp::Svd {
             derivative_eps,
             gauge,
             driver,
         } => {
-            return session.svd_with_options_read(
-                inputs[0].clone(),
-                SvdOptions::default()
-                    .derivative_eps(derivative_eps)
-                    .gauge(gauge)
-                    .driver(driver),
-            );
+            return Ok(session
+                .svd_with_options_read(
+                    inputs[0].clone(),
+                    SvdOptions::default()
+                        .derivative_eps(derivative_eps)
+                        .gauge(gauge)
+                        .driver(driver),
+                )?
+                .into_outputs());
         }
-        LinalgOp::SvdFull => return session.svd_full_read(inputs[0].clone()),
+        LinalgOp::SvdFull => return Ok(session.svd_full_read(inputs[0].clone())?.into_outputs()),
         LinalgOp::SvdVals { driver, .. } => {
             return Ok(vec![
                 session.svd_values_with_driver_read(inputs[0].clone(), driver)?
             ]);
         }
         LinalgOp::Qr { gauge } => {
-            return session.qr_with_options_read(inputs[0].clone(), QrOptions { gauge });
+            return Ok(session
+                .qr_with_options_read(inputs[0].clone(), QrOptions { gauge })?
+                .into_outputs());
         }
         LinalgOp::RankRevealingQr { gauge, rtol, atol } => {
-            return session.rank_revealing_qr_read(
-                inputs[0].clone(),
-                RankRevealingQrOptions { gauge, rtol, atol },
-            );
+            return Ok(session
+                .rank_revealing_qr_read(
+                    inputs[0].clone(),
+                    RankRevealingQrOptions { gauge, rtol, atol },
+                )?
+                .into_outputs());
         }
         LinalgOp::Eigh {
             derivative_eps,
@@ -1183,23 +1192,25 @@ fn execute_linalg_extension_reads_in_session<S: LinalgBackend>(
             batch_policy,
             uplo,
         } => {
-            return session.eigh_with_options_read(
-                inputs[0].clone(),
-                EighOptions {
-                    derivative_eps,
-                    gauge,
-                    driver,
-                    batch_policy,
-                    uplo,
-                },
-            );
+            return Ok(session
+                .eigh_with_options_read(
+                    inputs[0].clone(),
+                    EighOptions {
+                        derivative_eps,
+                        gauge,
+                        driver,
+                        batch_policy,
+                        uplo,
+                    },
+                )?
+                .into_outputs());
         }
         LinalgOp::EighVals { driver, .. } => {
             return Ok(vec![
                 session.eigh_values_with_driver_read(inputs[0].clone(), driver)?
             ]);
         }
-        LinalgOp::Eig { .. } => return session.eig_read(inputs[0].clone()),
+        LinalgOp::Eig { .. } => return Ok(session.eig_read(inputs[0].clone())?.into_outputs()),
         LinalgOp::EigVals { .. } => return Ok(vec![session.eig_values_read(inputs[0].clone())?]),
         LinalgOp::Solve => match session.solve_read(inputs[0].clone(), inputs[1].clone()) {
             Ok(output) => return Ok(vec![output]),
@@ -1317,8 +1328,8 @@ fn execute_linalg<B: LinalgBackend>(
 ) -> tenferro_tensor::Result<Vec<Tensor>> {
     match op {
         LinalgOp::Cholesky => Ok(vec![backend.cholesky(inputs[0])?]),
-        LinalgOp::Lu => backend.lu(inputs[0]),
-        LinalgOp::LuFactor => backend.lu_factor(inputs[0]),
+        LinalgOp::Lu => Ok(backend.lu(inputs[0])?.into_outputs()),
+        LinalgOp::LuFactor => Ok(backend.lu_factor(inputs[0])?.into_outputs()),
         LinalgOp::SignDetFromLuFactor => {
             Ok(vec![signdet_from_lu_factor(inputs[1], inputs[2], backend)?])
         }
@@ -1334,33 +1345,39 @@ fn execute_linalg<B: LinalgBackend>(
             transpose_a,
             conjugate_a,
         )?]),
-        LinalgOp::FullPivLu => backend.full_piv_lu(inputs[0]),
+        LinalgOp::FullPivLu => Ok(backend.full_piv_lu(inputs[0])?.into_outputs()),
         LinalgOp::FullPivLuSolve { transpose_a } => Ok(vec![backend.full_piv_lu_solve(
             inputs[0],
             inputs[1],
             transpose_a,
         )?]),
         LinalgOp::Solve => Ok(vec![backend.solve(inputs[0], inputs[1])?]),
-        LinalgOp::LuFactorSolve => backend.lu_factor_solve(inputs[0], inputs[1]),
+        LinalgOp::LuFactorSolve => Ok(backend
+            .lu_factor_solve(inputs[0], inputs[1])?
+            .into_outputs()),
         LinalgOp::Svd {
             derivative_eps,
             gauge,
             driver,
-        } => backend.svd_with_options(
-            inputs[0],
-            SvdOptions::default()
-                .derivative_eps(derivative_eps)
-                .gauge(gauge)
-                .driver(driver),
-        ),
-        LinalgOp::SvdFull => backend.svd_full(inputs[0]),
+        } => Ok(backend
+            .svd_with_options(
+                inputs[0],
+                SvdOptions::default()
+                    .derivative_eps(derivative_eps)
+                    .gauge(gauge)
+                    .driver(driver),
+            )?
+            .into_outputs()),
+        LinalgOp::SvdFull => Ok(backend.svd_full(inputs[0])?.into_outputs()),
         LinalgOp::SvdVals { driver, .. } => {
             Ok(vec![backend.svd_values_with_driver(inputs[0], driver)?])
         }
-        LinalgOp::Qr { gauge } => backend.qr_with_options(inputs[0], QrOptions { gauge }),
-        LinalgOp::RankRevealingQr { gauge, rtol, atol } => {
-            backend.rank_revealing_qr(inputs[0], RankRevealingQrOptions { gauge, rtol, atol })
-        }
+        LinalgOp::Qr { gauge } => Ok(backend
+            .qr_with_options(inputs[0], QrOptions { gauge })?
+            .into_outputs()),
+        LinalgOp::RankRevealingQr { gauge, rtol, atol } => Ok(backend
+            .rank_revealing_qr(inputs[0], RankRevealingQrOptions { gauge, rtol, atol })?
+            .into_outputs()),
         LinalgOp::HouseholderQrFactor => {
             let state = backend.householder_qr(inputs[0])?;
             Ok(vec![state.packed, state.coeff])
@@ -1409,20 +1426,22 @@ fn execute_linalg<B: LinalgBackend>(
             driver,
             batch_policy,
             uplo,
-        } => backend.eigh_with_options(
-            inputs[0],
-            EighOptions {
-                derivative_eps,
-                gauge,
-                driver,
-                batch_policy,
-                uplo,
-            },
-        ),
+        } => Ok(backend
+            .eigh_with_options(
+                inputs[0],
+                EighOptions {
+                    derivative_eps,
+                    gauge,
+                    driver,
+                    batch_policy,
+                    uplo,
+                },
+            )?
+            .into_outputs()),
         LinalgOp::EighVals { driver, .. } => {
             Ok(vec![backend.eigh_values_with_driver(inputs[0], driver)?])
         }
-        LinalgOp::Eig { .. } => backend.eig(inputs[0]),
+        LinalgOp::Eig { .. } => Ok(backend.eig(inputs[0])?.into_outputs()),
         LinalgOp::EigVals { .. } => Ok(vec![backend.eig_values(inputs[0])?]),
         LinalgOp::TriangularSolve {
             left_side,
