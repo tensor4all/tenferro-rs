@@ -15,7 +15,8 @@ use crate::gemm::GemmAnalysisCache;
 use crate::indexed_plan_cache::{IndexedPlanCache, IndexedPlanCacheLimits, IndexedPlanKey};
 use crate::CacheStats;
 use strided_kernel::{
-    ErasedDynamicSlicePlan, ErasedDynamicUpdateSlicePlan, ErasedGatherPlan, ErasedScatterPlan,
+    ErasedDynamicSlicePlan, ErasedDynamicUpdateSlicePlan, ErasedGatherPlan, ErasedReducePlan,
+    ErasedScatterPlan,
 };
 
 /// A shareable, bounded cache of immutable CPU numerical plans.
@@ -325,6 +326,14 @@ impl CpuPlanCache {
         compile: impl FnOnce() -> Result<ErasedGatherPlan, E>,
     ) -> Result<Arc<ErasedGatherPlan>, E> {
         self.lock().indexed.gather(key, compile)
+    }
+
+    pub(crate) fn reduce<E>(
+        &self,
+        key: IndexedPlanKey,
+        compile: impl FnOnce() -> Result<ErasedReducePlan, E>,
+    ) -> Result<Arc<ErasedReducePlan>, E> {
+        self.lock().indexed.reduce(key, compile)
     }
 
     pub(crate) fn scatter<E>(

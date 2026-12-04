@@ -88,7 +88,7 @@ fn reduce_sum_read_covers_every_preset_view() {
                 .expect("the tensor was built from this scalar")
                 .as_view();
             let read = TensorRead::from_view(TensorView::$variant(typed));
-            let result = reduce_sum_read(&mut buffers, read, &[0], Exec::serial());
+            let result = reduce_sum_read(None, &mut buffers, read, &[0], Exec::serial());
             if $supported {
                 assert!(result.is_ok(), "{} view must reduce", stringify!($scalar));
             } else {
@@ -182,4 +182,28 @@ fn reduction_read_tables_cover_views_and_sum_squares_refusals() {
         );
         assert!(norms.is_err(), "squared norm admits floating dtypes only");
     }
+}
+
+/// A repeated axis reduction replays one cached plan per layout and returns the
+/// same values as an uncached call (#2769).
+#[test]
+fn reduce_sum_replays_cached_plan_per_layout() {
+    use super::reduce_sum_planned;
+    let plans = crate::CpuPlanCache::new();
+    let a = Tensor::from_vec_col_major(vec![2, 3], vec![1.0_f64, 2.0, 3.0, 4.0, 5.0, 6.0]).unwrap();
+    let expected = reduce_sum(&a, &[0], Exec::serial()).unwrap();
+    for _ in 0..3 {
+        let got = reduce_sum_planned(Some(&plans), &a, &[0], Exec::serial()).unwrap();
+        assert_eq!(
+            got.as_slice::<f64>().unwrap(),
+            expected.as_slice::<f64>().unwrap()
+        );
+    }
+    let stats = plans.indexed_stats();
+    assert_eq!((stats.entries, stats.misses, stats.hits), (1, 1, 2));
+    // A different axis set is a different plan; clearing empties the table.
+    reduce_sum_planned(Some(&plans), &a, &[1], Exec::serial()).unwrap();
+    assert_eq!(plans.indexed_stats().entries, 2);
+    plans.clear_indexed();
+    assert_eq!(plans.indexed_stats().entries, 0);
 }
