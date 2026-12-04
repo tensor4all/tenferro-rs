@@ -569,13 +569,13 @@ fn default_svd_read_returns_explicit_backend_boundary_error() {
         panic_backend_methods! {
             cholesky(input: &Tensor) -> tenferro_tensor::Result<Tensor>;
             triangular_solve(a: &Tensor, b: &Tensor, left_side: bool, lower: bool, transpose_a: bool, unit_diagonal: bool) -> tenferro_tensor::Result<Tensor>;
-            lu(input: &Tensor) -> tenferro_tensor::Result<Vec<Tensor>>;
-            full_piv_lu(input: &Tensor) -> tenferro_tensor::Result<Vec<Tensor>>;
+            lu(input: &Tensor) -> tenferro_tensor::Result<tenferro_linalg::Lu<Tensor>>;
+            full_piv_lu(input: &Tensor) -> tenferro_tensor::Result<tenferro_linalg::FullPivLu<Tensor>>;
             full_piv_lu_solve(a: &Tensor, b: &Tensor, transpose_a: bool) -> tenferro_tensor::Result<Tensor>;
-            svd(input: &Tensor) -> tenferro_tensor::Result<Vec<Tensor>>;
-            qr(input: &Tensor) -> tenferro_tensor::Result<Vec<Tensor>>;
-            eigh(input: &Tensor) -> tenferro_tensor::Result<Vec<Tensor>>;
-            eig(input: &Tensor) -> tenferro_tensor::Result<Vec<Tensor>>;
+            svd(input: &Tensor) -> tenferro_tensor::Result<tenferro_linalg::Svd<Tensor>>;
+            qr(input: &Tensor) -> tenferro_tensor::Result<tenferro_linalg::Qr<Tensor>>;
+            eigh(input: &Tensor) -> tenferro_tensor::Result<tenferro_linalg::Eigh<Tensor>>;
+            eig(input: &Tensor) -> tenferro_tensor::Result<tenferro_linalg::Eig<Tensor>>;
             solve(a: &Tensor, b: &Tensor) -> tenferro_tensor::Result<Tensor>;
         }
 
@@ -979,7 +979,7 @@ fn cpu_lu_solve_prepared_consumes_packed_factor_outputs() {
         let b = f64_tensor(vec![2, 1], vec![4.0, 9.0]);
         let factors = backend.lu_factor(&a).unwrap();
         let x = backend
-            .lu_solve_prepared(&a, &factors[0], &factors[1], &b, false, false)
+            .lu_solve_prepared(&a, &factors.packed_lu, &factors.pivots, &b, false, false)
             .unwrap();
         assert_eq!(f64_values(&x), vec![2.0, 3.0]);
 
@@ -987,7 +987,7 @@ fn cpu_lu_solve_prepared_consumes_packed_factor_outputs() {
         let b = f64_tensor(vec![2, 1], vec![5.0, 31.0]);
         let factors = backend.lu_factor(&a).unwrap();
         let x = backend
-            .lu_solve_prepared(&a, &factors[0], &factors[1], &b, true, false)
+            .lu_solve_prepared(&a, &factors.packed_lu, &factors.pivots, &b, true, false)
             .unwrap();
         let values = f64_values(&x);
         assert!((values[0] - 5.0).abs() < 1.0e-12);
@@ -1008,7 +1008,7 @@ fn cpu_lu_solve_prepared_consumes_packed_factor_outputs() {
         );
         let factors = backend.lu_factor(&a).unwrap();
         let x = backend
-            .lu_solve_prepared(&a, &factors[0], &factors[1], &b, true, true)
+            .lu_solve_prepared(&a, &factors.packed_lu, &factors.pivots, &b, true, true)
             .unwrap();
         let values = c64_values(&x);
         assert!((values[0] - Complex64::new(2.0, 0.0)).norm() < 1.0e-12);
@@ -1023,12 +1023,12 @@ fn cpu_lu_factor_covers_pivoted_real_and_complex_dtypes() {
     support::with_cpu_linalg(&mut backend, |backend| {
         let a = f32_tensor(vec![2, 2], vec![0.0, 1.0, 1.0, 0.0]);
         let factors = backend.lu_factor(&a).unwrap();
-        assert!(matches!(&factors[0].as_typed::<f32>(), Some(t) if t.shape() == [2, 2]));
+        assert!(matches!(&factors.packed_lu.as_typed::<f32>(), Some(t) if t.shape() == [2, 2]));
         assert!(
-            matches!(&factors[1].as_typed::<i32>(), Some(t) if t.host_data().unwrap() == [2, 2])
+            matches!(&factors.pivots.as_typed::<i32>(), Some(t) if t.host_data().unwrap() == [2, 2])
         );
         assert!(
-            matches!(&factors[2].as_typed::<f32>(), Some(t) if t.host_data().unwrap() == [-1.0])
+            matches!(&factors.parity.as_typed::<f32>(), Some(t) if t.host_data().unwrap() == [-1.0])
         );
 
         let a = c32_tensor(
@@ -1041,12 +1041,14 @@ fn cpu_lu_factor_covers_pivoted_real_and_complex_dtypes() {
             ],
         );
         let factors = backend.lu_factor(&a).unwrap();
-        assert!(matches!(&factors[0].as_typed::<Complex32>(), Some(t) if t.shape() == [2, 2]));
         assert!(
-            matches!(&factors[1].as_typed::<i32>(), Some(t) if t.host_data().unwrap() == [1, 2])
+            matches!(&factors.packed_lu.as_typed::<Complex32>(), Some(t) if t.shape() == [2, 2])
         );
         assert!(
-            matches!(&factors[2].as_typed::<Complex32>(), Some(t) if t.host_data().unwrap() == [Complex32::new(1.0, 0.0)])
+            matches!(&factors.pivots.as_typed::<i32>(), Some(t) if t.host_data().unwrap() == [1, 2])
+        );
+        assert!(
+            matches!(&factors.parity.as_typed::<Complex32>(), Some(t) if t.host_data().unwrap() == [Complex32::new(1.0, 0.0)])
         );
     });
 }
@@ -1145,7 +1147,7 @@ fn cpu_lu_solve_prepared_restores_vector_rhs_and_validates_inputs() {
         let b = f64_tensor(vec![2], vec![6.0, 20.0]);
 
         let x = backend
-            .lu_solve_prepared(&a, &factors[0], &factors[1], &b, false, false)
+            .lu_solve_prepared(&a, &factors.packed_lu, &factors.pivots, &b, false, false)
             .unwrap();
         assert_eq!(x.shape(), &[2]);
         assert_eq!(f64_values(&x), vec![3.0, 5.0]);
@@ -1160,7 +1162,7 @@ fn cpu_lu_solve_prepared_restores_vector_rhs_and_validates_inputs() {
 
         let bad_pivots = f64_tensor(vec![2], vec![1.0, 2.0]);
         let err = backend
-            .lu_solve_prepared(&a, &factors[0], &bad_pivots, &b, false, false)
+            .lu_solve_prepared(&a, &factors.packed_lu, &bad_pivots, &b, false, false)
             .unwrap_err();
         assert!(matches!(
             err,
@@ -1175,7 +1177,14 @@ fn cpu_lu_solve_prepared_restores_vector_rhs_and_validates_inputs() {
             vec![Complex64::new(1.0, 0.0), Complex64::new(2.0, 0.0)],
         );
         let err = backend
-            .lu_solve_prepared(&a, &factors[0], &factors[1], &bad_b, false, false)
+            .lu_solve_prepared(
+                &a,
+                &factors.packed_lu,
+                &factors.pivots,
+                &bad_b,
+                false,
+                false,
+            )
             .unwrap_err();
         assert!(matches!(
             err,

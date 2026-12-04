@@ -571,7 +571,7 @@ fn cpu_eigh_outputs_are_typed_without_count_adapters() {
     let source = cpu_backend_source();
     let eigh_impl = rust_function_section(&source, "eigh_entered");
     assert!(
-        eigh_impl.contains(".map(pair_erased)"),
+        eigh_impl.contains(".map(eigh_erased)"),
         "CPU eigh should erase the typed pair directly"
     );
     for removed in [

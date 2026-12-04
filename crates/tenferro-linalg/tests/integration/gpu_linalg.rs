@@ -453,10 +453,10 @@ fn test_cuda_lu_f32_reconstructs_pa_equals_lu() {
     let mut gpu = gpu_backend();
     let gpu_input = upload(&gpu, &input);
     let outputs = with_cuda_linalg_session(&mut gpu, |session| session.lu(&gpu_input)).unwrap();
-    let p = download(&gpu, &outputs[0]);
-    let l = download(&gpu, &outputs[1]);
-    let u = download(&gpu, &outputs[2]);
-    let parity = download(&gpu, &outputs[3]);
+    let p = download(&gpu, &outputs.p);
+    let l = download(&gpu, &outputs.l);
+    let u = download(&gpu, &outputs.u);
+    let parity = download(&gpu, &outputs.parity);
 
     let p_data = p.as_slice::<f32>().unwrap().to_vec();
     let l_data = l.as_slice::<f32>().unwrap().to_vec();
@@ -474,10 +474,10 @@ fn test_cuda_lu_f32_handles_rectangular_pivots() {
     let mut gpu = gpu_backend();
     let gpu_input = upload(&gpu, &rectangular);
     let outputs = with_cuda_linalg_session(&mut gpu, |session| session.lu(&gpu_input)).unwrap();
-    let p = download(&gpu, &outputs[0]);
-    let l = download(&gpu, &outputs[1]);
-    let u = download(&gpu, &outputs[2]);
-    let parity = download(&gpu, &outputs[3]);
+    let p = download(&gpu, &outputs.p);
+    let l = download(&gpu, &outputs.l);
+    let u = download(&gpu, &outputs.u);
+    let parity = download(&gpu, &outputs.parity);
     assert_eq!(p.shape(), &[3, 3]);
     assert_eq!(l.shape(), &[3, 2]);
     assert_eq!(u.shape(), &[2, 2]);
@@ -500,10 +500,10 @@ fn test_cuda_lu_f32_handles_batched_pivots() {
     let mut gpu = gpu_backend();
     let gpu_input = upload(&gpu, &batched);
     let outputs = with_cuda_linalg_session(&mut gpu, |session| session.lu(&gpu_input)).unwrap();
-    let p = download(&gpu, &outputs[0]);
-    let l = download(&gpu, &outputs[1]);
-    let u = download(&gpu, &outputs[2]);
-    let parity = download(&gpu, &outputs[3]);
+    let p = download(&gpu, &outputs.p);
+    let l = download(&gpu, &outputs.l);
+    let u = download(&gpu, &outputs.u);
+    let parity = download(&gpu, &outputs.parity);
     assert_eq!(p.shape(), &[2, 2, 2]);
     assert_eq!(l.shape(), &[2, 2, 2]);
     assert_eq!(u.shape(), &[2, 2, 2]);
@@ -538,9 +538,9 @@ fn test_cuda_svd_c32_reconstructs_input() {
     let mut gpu = gpu_backend();
     let gpu_input = upload(&gpu, &input);
     let outputs = with_cuda_linalg_session(&mut gpu, |session| session.svd(&gpu_input)).unwrap();
-    let u = download(&gpu, &outputs[0]);
-    let s = download(&gpu, &outputs[1]);
-    let vt = download(&gpu, &outputs[2]);
+    let u = download(&gpu, &outputs.u);
+    let s = download(&gpu, &outputs.s);
+    let vt = download(&gpu, &outputs.vh);
     let u_data = u.as_slice::<Complex32>().unwrap().to_vec();
     let s_data = s.as_slice::<f32>().unwrap().to_vec();
     let vt_data = vt.as_slice::<Complex32>().unwrap().to_vec();
@@ -590,9 +590,9 @@ fn test_cuda_svd_gesvd_wide_f64_reconstructs_and_matches_values() {
     let mut gpu = gpu_backend();
     let gpu_input = upload(&gpu, &input);
     let outputs = with_cuda_linalg_session(&mut gpu, |session| session.svd(&gpu_input)).unwrap();
-    let u = download(&gpu, &outputs[0]);
-    let s = download(&gpu, &outputs[1]);
-    let vt = download(&gpu, &outputs[2]);
+    let u = download(&gpu, &outputs.u);
+    let s = download(&gpu, &outputs.s);
+    let vt = download(&gpu, &outputs.vh);
     let gpu_values =
         with_cuda_linalg_session(&mut gpu, |session| session.svd_values(&gpu_input)).unwrap();
     let values = download(&gpu, &gpu_values);
@@ -644,9 +644,9 @@ fn test_cuda_svd_gesvd_wide_c64_preserves_adjoint_mapping() {
     let mut gpu = gpu_backend();
     let gpu_input = upload(&gpu, &input);
     let outputs = with_cuda_linalg_session(&mut gpu, |session| session.svd(&gpu_input)).unwrap();
-    let u = download(&gpu, &outputs[0]);
-    let s = download(&gpu, &outputs[1]);
-    let vt = download(&gpu, &outputs[2]);
+    let u = download(&gpu, &outputs.u);
+    let s = download(&gpu, &outputs.s);
+    let vt = download(&gpu, &outputs.vh);
     let gpu_values =
         with_cuda_linalg_session(&mut gpu, |session| session.svd_values(&gpu_input)).unwrap();
     let values = download(&gpu, &gpu_values);
@@ -698,9 +698,9 @@ fn test_cuda_svd_gesvd_tall_f64_retains_direct_route() {
     let mut gpu = gpu_backend();
     let gpu_input = upload(&gpu, &input);
     let outputs = with_cuda_linalg_session(&mut gpu, |session| session.svd(&gpu_input)).unwrap();
-    let u = download(&gpu, &outputs[0]);
-    let s = download(&gpu, &outputs[1]);
-    let vt = download(&gpu, &outputs[2]);
+    let u = download(&gpu, &outputs.u);
+    let s = download(&gpu, &outputs.s);
+    let vt = download(&gpu, &outputs.vh);
     let u_data = u.as_slice::<f64>().unwrap();
     let s_data = s.as_slice::<f64>().unwrap();
     let vt_data = vt.as_slice::<f64>().unwrap();
@@ -748,9 +748,9 @@ fn check_forced_svd_driver(m: usize, n: usize, driver: SvdDriver) {
         session.svd_with_options(&gpu_input, options)
     })
     .unwrap();
-    let u = download(&gpu, &outputs[0]);
-    let s = download(&gpu, &outputs[1]);
-    let vt = download(&gpu, &outputs[2]);
+    let u = download(&gpu, &outputs.u);
+    let s = download(&gpu, &outputs.s);
+    let vt = download(&gpu, &outputs.vh);
     assert_eq!(u.shape(), &[m, k]);
     assert_eq!(s.shape(), &[k]);
     assert_eq!(vt.shape(), &[k, n]);
@@ -772,7 +772,7 @@ fn check_forced_svd_driver(m: usize, n: usize, driver: SvdDriver) {
         session.svd_with_options_read(TensorRead::from_tensor(&gpu_input), options)
     })
     .unwrap();
-    let read_s = download(&gpu, &read_outputs[1]);
+    let read_s = download(&gpu, &read_outputs.s);
     assert_tensor_close(&read_s, &s, 1e-10);
 
     let gpu_values = with_cuda_linalg_session(&mut gpu, |session| {
@@ -821,7 +821,10 @@ fn test_cuda_svd_auto_driver_matches_default_svd() {
         session.svd_with_options(&gpu_input, SvdOptions::default().driver(SvdDriver::Auto))
     })
     .unwrap();
-    for (default, auto) in default_outputs.iter().zip(&auto_outputs) {
+    for (default, auto) in [&default_outputs.u, &default_outputs.s, &default_outputs.vh]
+        .into_iter()
+        .zip([&auto_outputs.u, &auto_outputs.s, &auto_outputs.vh])
+    {
         assert_tensor_close(&download(&gpu, auto), &download(&gpu, default), 0.0);
     }
 }
@@ -1149,7 +1152,7 @@ fn test_cuda_qr_positive_diagonal_owned_and_read_paths_stay_on_device() {
         )
     });
     for outputs in [owned, read] {
-        let r = download(&gpu, &outputs[1]);
+        let r = download(&gpu, &outputs.r);
         let values = r.as_slice::<Complex64>().unwrap();
         for index in 0..2 {
             let diagonal = values[index + index * 2];
@@ -1178,7 +1181,7 @@ fn test_cuda_qr_positive_diagonal_owned_and_read_paths_stay_on_device() {
     let outputs = with_cuda_linalg_session(&mut gpu, |session| {
         session.qr_with_options(&batched, options).unwrap()
     });
-    let r = download(&gpu, &outputs[1]);
+    let r = download(&gpu, &outputs.r);
     let values = r.as_slice::<Complex64>().unwrap();
     for batch in 0..2 {
         for index in 0..2 {
@@ -1204,7 +1207,7 @@ fn test_cuda_qr_positive_diagonal_owned_and_read_paths_stay_on_device() {
     let outputs = with_cuda_linalg_session(&mut gpu, |session| {
         session.qr_with_options(&real_batched, options).unwrap()
     });
-    let r = download(&gpu, &outputs[1]);
+    let r = download(&gpu, &outputs.r);
     let values = r.as_slice::<f64>().unwrap();
     for batch in 0..4 {
         for index in 0..2 {
@@ -1231,8 +1234,8 @@ fn test_cuda_qr_default_skips_solver_status_readback() {
     // flags would have fired (cuSOLVER does not set them for rank deficiency);
     // the source contract guards the removed reads.
     let outputs = with_cuda_linalg_session(&mut gpu, |session| session.qr(&input_gpu)).unwrap();
-    let q = download(&gpu, &outputs[0]);
-    let r = download(&gpu, &outputs[1]);
+    let q = download(&gpu, &outputs.q);
+    let r = download(&gpu, &outputs.r);
     let q_values: Vec<num_complex::Complex64> = q
         .as_slice::<f64>()
         .unwrap()
@@ -1325,8 +1328,8 @@ fn test_cuda_qr_f32_reconstructs_input() {
     let mut gpu = gpu_backend();
     let gpu_input = upload(&gpu, &input);
     let outputs = with_cuda_linalg_session(&mut gpu, |session| session.qr(&gpu_input)).unwrap();
-    let q = download(&gpu, &outputs[0]);
-    let r = download(&gpu, &outputs[1]);
+    let q = download(&gpu, &outputs.q);
+    let r = download(&gpu, &outputs.r);
     let recon = matmul_f32(
         q.as_slice::<f32>().unwrap(),
         r.as_slice::<f32>().unwrap(),
@@ -1377,8 +1380,8 @@ fn check_forced_eigh_driver(n: usize, batch: usize, driver: EighDriver) {
         session.eigh_with_options(&gpu_input, options)
     })
     .unwrap();
-    let values = download(&gpu, &outputs[0]);
-    let vectors = download(&gpu, &outputs[1]);
+    let values = download(&gpu, &outputs.values);
+    let vectors = download(&gpu, &outputs.vectors);
     let expected_values_shape: Vec<usize> = if batch > 1 { vec![n, batch] } else { vec![n] };
     assert_eq!(values.shape(), expected_values_shape.as_slice());
     assert_eq!(vectors.shape(), input.shape());
@@ -1414,7 +1417,7 @@ fn check_forced_eigh_driver(n: usize, batch: usize, driver: EighDriver) {
         session.eigh_with_options_read(TensorRead::from_tensor(&gpu_input), options)
     })
     .unwrap();
-    assert_tensor_close(&download(&gpu, &read_outputs[0]), &values, 1e-10);
+    assert_tensor_close(&download(&gpu, &read_outputs.values), &values, 1e-10);
 
     let gpu_values = with_cuda_linalg_session(&mut gpu, |session| {
         session.eigh_values_with_driver(&gpu_input, driver)
@@ -1516,8 +1519,8 @@ fn test_cuda_eigh_complex_batches_run_through_xsyev_batched() {
     let input = tensor_c64(vec![n, n, batch], data.clone());
     let device = upload(&gpu, &input);
     let outputs = with_cuda_linalg_session(&mut gpu, |session| session.eigh(&device)).unwrap();
-    let values = download(&gpu, &outputs[0]);
-    let vectors = download(&gpu, &outputs[1]);
+    let values = download(&gpu, &outputs.values);
+    let vectors = download(&gpu, &outputs.vectors);
     assert_eq!(values.shape(), &[n, batch]);
     let values_data = values.as_slice::<f64>().unwrap();
     let vectors_data = vectors.as_slice::<Complex64>().unwrap();
@@ -1582,10 +1585,13 @@ fn test_cuda_eigh_batch_policy_requires_the_batched_routine() {
                     session.eigh_with_options(&device, permissive)
                 })
                 .unwrap();
-                for (strict, default) in outputs.iter().zip(&default_outputs) {
+                for (strict, default) in [&outputs.values, &outputs.vectors]
+                    .into_iter()
+                    .zip([&default_outputs.values, &default_outputs.vectors])
+                {
                     assert_tensor_close(&download(&gpu, strict), &download(&gpu, default), 0.0);
                 }
-                let values = download(&gpu, &outputs[0]);
+                let values = download(&gpu, &outputs.values);
                 let mut cpu = cpu_backend();
                 let expected =
                     with_cpu_linalg_session(&mut cpu, |session| session.eigh_values(&input))
@@ -1636,7 +1642,10 @@ fn test_cuda_eigh_auto_driver_matches_default_eigh() {
         session.eigh_with_options(&gpu_input, EighOptions::default().driver(EighDriver::Auto))
     })
     .unwrap();
-    for (default, auto) in default_outputs.iter().zip(&auto_outputs) {
+    for (default, auto) in [&default_outputs.values, &default_outputs.vectors]
+        .into_iter()
+        .zip([&auto_outputs.values, &auto_outputs.vectors])
+    {
         assert_tensor_close(&download(&gpu, auto), &download(&gpu, default), 0.0);
     }
 }
@@ -1657,8 +1666,8 @@ fn test_cuda_eigh_c64_reconstructs_input() {
     let mut gpu = gpu_backend();
     let gpu_input = upload(&gpu, &input);
     let outputs = with_cuda_linalg_session(&mut gpu, |session| session.eigh(&gpu_input)).unwrap();
-    let values = download(&gpu, &outputs[0]);
-    let vectors = download(&gpu, &outputs[1]);
+    let values = download(&gpu, &outputs.values);
+    let vectors = download(&gpu, &outputs.vectors);
     let values_complex = values
         .as_slice::<f64>()
         .unwrap()
@@ -1737,18 +1746,22 @@ fn test_cuda_rank_revealing_qr_f64_reconstructs_interspersed_rank_deficiency() {
         session.rank_revealing_qr(&gpu_input, RankRevealingQrOptions::default().rtol(1.0e-12))
     })
     .unwrap();
-    assert_eq!(outputs.len(), 4);
-    for output in &outputs {
+    for output in [
+        &outputs.q,
+        &outputs.r,
+        &outputs.column_permutation,
+        &outputs.rank,
+    ] {
         assert!(match output.dtype() {
             tenferro_tensor::DType::F64 => output.as_slice::<f64>().is_err(),
             tenferro_tensor::DType::I64 => output.as_slice::<i64>().is_err(),
             dtype => panic!("unexpected RRQR dtype {dtype:?}"),
         });
     }
-    let q = download(&gpu, &outputs[0]);
-    let r = download(&gpu, &outputs[1]);
-    let permutation = download(&gpu, &outputs[2]);
-    let rank = download(&gpu, &outputs[3]);
+    let q = download(&gpu, &outputs.q);
+    let r = download(&gpu, &outputs.r);
+    let permutation = download(&gpu, &outputs.column_permutation);
+    let rank = download(&gpu, &outputs.rank);
     assert_eq!(permutation.as_slice::<i64>().unwrap(), &[0, 1, 3, 2, 4]);
     assert_eq!(rank.as_slice::<i64>().unwrap(), &[3]);
     let reconstructed = matmul_f64(
@@ -1811,10 +1824,10 @@ fn test_cuda_rank_revealing_qr_complex_dtypes_reconstruct() {
         )
     })
     .unwrap();
-    let q = download(&gpu, &outputs[0]);
-    let r = download(&gpu, &outputs[1]);
-    let permutation = download(&gpu, &outputs[2]);
-    let rank = download(&gpu, &outputs[3]);
+    let q = download(&gpu, &outputs.q);
+    let r = download(&gpu, &outputs.r);
+    let permutation = download(&gpu, &outputs.column_permutation);
+    let rank = download(&gpu, &outputs.rank);
     assert_eq!(rank.as_slice::<i64>().unwrap(), &[2]);
     let p = permutation.as_slice::<i64>().unwrap();
     let expected = p
@@ -1859,10 +1872,10 @@ fn test_cuda_rank_revealing_qr_complex_dtypes_reconstruct() {
         )
     })
     .unwrap();
-    let q = download(&gpu, &outputs[0]);
-    let r = download(&gpu, &outputs[1]);
-    let permutation = download(&gpu, &outputs[2]);
-    let rank = download(&gpu, &outputs[3]);
+    let q = download(&gpu, &outputs.q);
+    let r = download(&gpu, &outputs.r);
+    let permutation = download(&gpu, &outputs.column_permutation);
+    let rank = download(&gpu, &outputs.rank);
     assert_eq!(rank.as_slice::<i64>().unwrap(), &[2]);
     let p = permutation.as_slice::<i64>().unwrap();
     let expected = p
@@ -1905,10 +1918,10 @@ fn test_cuda_rank_revealing_qr_f32_batched_and_scaled_ranks() {
         session.rank_revealing_qr(&gpu_input, RankRevealingQrOptions::default().rtol(1.0e-5))
     })
     .unwrap();
-    let permutation = download(&gpu, &outputs[2]);
-    let rank = download(&gpu, &outputs[3]);
-    assert_eq!(outputs[0].shape(), &[3, 2, 2]);
-    assert_eq!(outputs[1].shape(), &[2, 2, 2]);
+    let permutation = download(&gpu, &outputs.column_permutation);
+    let rank = download(&gpu, &outputs.rank);
+    assert_eq!(outputs.q.shape(), &[3, 2, 2]);
+    assert_eq!(outputs.r.shape(), &[2, 2, 2]);
     assert_eq!(permutation.shape(), &[2, 2]);
     assert_eq!(rank.shape(), &[2]);
     assert_eq!(rank.as_slice::<i64>().unwrap(), &[2, 1]);
@@ -2301,16 +2314,16 @@ fn cuda_full_svd_covers_every_dtype_and_orientation_through_gesvdj() {
             let gpu_input = upload(&gpu, &input);
             let outputs =
                 with_cuda_linalg_session(&mut gpu, |session| session.svd_full(&gpu_input)).unwrap();
-            for output in &outputs {
+            for output in [&outputs.u, &outputs.s, &outputs.vh] {
                 assert_eq!(
                     output.placement().memory_kind,
                     tenferro_tensor::MemoryKind::Device,
                     "full-SVD outputs must stay resident on the device"
                 );
             }
-            let u = download(&gpu, &outputs[0]);
-            let s = download(&gpu, &outputs[1]);
-            let vt = download(&gpu, &outputs[2]);
+            let u = download(&gpu, &outputs.u);
+            let s = download(&gpu, &outputs.s);
+            let vt = download(&gpu, &outputs.vh);
             assert_full_svd_on_host(m, n, &source, &u, &s, &vt, tol);
         }
     }
@@ -2330,17 +2343,17 @@ fn cuda_full_svd_matches_the_cpu_spectrum() {
     let gpu_input = upload(&gpu, &input);
     let outputs =
         with_cuda_linalg_session(&mut gpu, |session| session.svd_full(&gpu_input)).unwrap();
-    let s = download(&gpu, &outputs[1]);
+    let s = download(&gpu, &outputs.s);
     // Only the spectrum is provider-independent; the bases may differ by phase
     // and in the null subspace.
-    for (device, host) in real_values(&s).iter().zip(real_values(&expected[1])) {
+    for (device, host) in real_values(&s).iter().zip(real_values(&expected.s)) {
         assert!(
             (device - host).abs() < 1.0e-9,
             "device and host spectra disagree: {device} vs {host}"
         );
     }
-    assert_eq!(outputs[0].shape(), expected[0].shape());
-    assert_eq!(outputs[2].shape(), expected[2].shape());
+    assert_eq!(outputs.u.shape(), expected.u.shape());
+    assert_eq!(outputs.vh.shape(), expected.vh.shape());
 }
 
 #[test]
@@ -2355,14 +2368,14 @@ fn cuda_full_svd_handles_batched_inputs() {
     let gpu_input = upload(&gpu, &input);
     let outputs =
         with_cuda_linalg_session(&mut gpu, |session| session.svd_full(&gpu_input)).unwrap();
-    assert_eq!(outputs[0].shape(), &[m, m, batch]);
-    assert_eq!(outputs[1].shape(), &[m.min(n), batch]);
-    assert_eq!(outputs[2].shape(), &[n, n, batch]);
+    assert_eq!(outputs.u.shape(), &[m, m, batch]);
+    assert_eq!(outputs.s.shape(), &[m.min(n), batch]);
+    assert_eq!(outputs.vh.shape(), &[n, n, batch]);
 
     let source = complex_values(&input);
-    let u = complex_values(&download(&gpu, &outputs[0]));
-    let s = real_values(&download(&gpu, &outputs[1]));
-    let vt = complex_values(&download(&gpu, &outputs[2]));
+    let u = complex_values(&download(&gpu, &outputs.u));
+    let s = real_values(&download(&gpu, &outputs.s));
+    let vt = complex_values(&download(&gpu, &outputs.vh));
     for slab in 0..batch {
         let slab_source = &source[slab * m * n..(slab + 1) * m * n];
         let slab_u = &u[slab * m * m..(slab + 1) * m * m];
@@ -2403,9 +2416,9 @@ fn cuda_full_svd_read_accepts_a_strided_device_view() {
     })
     .unwrap();
     // The view is the transpose, so the decomposed matrix is `n x m`.
-    assert_eq!(outputs[0].shape(), &[n, n]);
-    assert_eq!(outputs[1].shape(), &[m.min(n)]);
-    assert_eq!(outputs[2].shape(), &[m, m]);
+    assert_eq!(outputs.u.shape(), &[n, n]);
+    assert_eq!(outputs.s.shape(), &[m.min(n)]);
+    assert_eq!(outputs.vh.shape(), &[m, m]);
 
     let source_transposed: Vec<Complex64> = (0..m * n)
         .map(|index| {
@@ -2414,9 +2427,9 @@ fn cuda_full_svd_read_accepts_a_strided_device_view() {
             Complex64::new(base.as_slice::<f64>().unwrap()[col + row * m], 0.0)
         })
         .collect();
-    let u = download(&gpu, &outputs[0]);
-    let s = download(&gpu, &outputs[1]);
-    let vt = download(&gpu, &outputs[2]);
+    let u = download(&gpu, &outputs.u);
+    let s = download(&gpu, &outputs.s);
+    let vt = download(&gpu, &outputs.vh);
     assert_full_svd_on_host(n, m, &source_transposed, &u, &s, &vt, 1.0e-10);
 }
 
@@ -2432,11 +2445,11 @@ fn cuda_full_svd_keeps_square_factors_when_a_core_dimension_is_empty() {
         let gpu_input = upload(&gpu, &input);
         let outputs =
             with_cuda_linalg_session(&mut gpu, |session| session.svd_full(&gpu_input)).unwrap();
-        assert_eq!(outputs[0].shape(), &[m, m]);
-        assert_eq!(outputs[1].shape(), &[m.min(n)]);
-        assert_eq!(outputs[2].shape(), &[n, n]);
-        let u = complex_values(&download(&gpu, &outputs[0]));
-        let vt = complex_values(&download(&gpu, &outputs[2]));
+        assert_eq!(outputs.u.shape(), &[m, m]);
+        assert_eq!(outputs.s.shape(), &[m.min(n)]);
+        assert_eq!(outputs.vh.shape(), &[n, n]);
+        let u = complex_values(&download(&gpu, &outputs.u));
+        let vt = complex_values(&download(&gpu, &outputs.vh));
         assert_isometric(&u, m, m, 1.0e-12, "empty U");
         assert_isometric(&vt, n, n, 1.0e-12, "empty Vt");
     }
@@ -2481,14 +2494,14 @@ fn cuda_full_svd_tall_above_the_gesvdj_threshold_uses_gesvd() {
     let gpu_input = upload(&gpu, &input);
     let outputs =
         with_cuda_linalg_session(&mut gpu, |session| session.svd_full(&gpu_input)).unwrap();
-    assert_eq!(outputs[0].shape(), &[M, M]);
-    assert_eq!(outputs[1].shape(), &[N]);
-    assert_eq!(outputs[2].shape(), &[N, N]);
+    assert_eq!(outputs.u.shape(), &[M, M]);
+    assert_eq!(outputs.s.shape(), &[N]);
+    assert_eq!(outputs.vh.shape(), &[N, N]);
 
     let source = complex_values(&input);
-    let u = download(&gpu, &outputs[0]);
-    let s = download(&gpu, &outputs[1]);
-    let vt = download(&gpu, &outputs[2]);
+    let u = download(&gpu, &outputs.u);
+    let s = download(&gpu, &outputs.s);
+    let vt = download(&gpu, &outputs.vh);
     assert_full_svd_on_host(M, N, &source, &u, &s, &vt, 1.0e-9);
 }
 
@@ -2515,14 +2528,14 @@ fn cuda_full_svd_wide_above_the_gesvdj_threshold_reuses_the_adjoint_trick() {
     let gpu_input = upload(&gpu, &input);
     let outputs =
         with_cuda_linalg_session(&mut gpu, |session| session.svd_full(&gpu_input)).unwrap();
-    assert_eq!(outputs[0].shape(), &[M, M]);
-    assert_eq!(outputs[1].shape(), &[M]);
-    assert_eq!(outputs[2].shape(), &[N, N]);
+    assert_eq!(outputs.u.shape(), &[M, M]);
+    assert_eq!(outputs.s.shape(), &[M]);
+    assert_eq!(outputs.vh.shape(), &[N, N]);
 
     let source = complex_values(&input);
-    let u = download(&gpu, &outputs[0]);
-    let s = download(&gpu, &outputs[1]);
-    let vt = download(&gpu, &outputs[2]);
+    let u = download(&gpu, &outputs.u);
+    let s = download(&gpu, &outputs.s);
+    let vt = download(&gpu, &outputs.vh);
     assert_full_svd_on_host(M, N, &source, &u, &s, &vt, 1.0e-9);
 }
 

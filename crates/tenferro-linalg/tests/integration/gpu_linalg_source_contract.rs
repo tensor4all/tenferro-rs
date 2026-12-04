@@ -380,7 +380,7 @@ fn cuda_linalg_overrides_svd_read_with_backend_canonicalization() {
     let with_options_source = source_section(&source, "fn svd_with_options_read", "fn qr");
     for needle in [
         "svd_read_with_driver(self, input, options.driver)",
-        "apply_svd_gauge(options.gauge, &mut outputs)?",
+        "outputs.gauge(|outputs| apply_svd_gauge(options.gauge, outputs))",
     ] {
         assert!(
             with_options_source.contains(needle),
@@ -450,7 +450,7 @@ fn cuda_linalg_overrides_eigh_read_with_backend_canonicalization() {
     let with_options_source = source_section(&source, "fn eigh_with_options_read", "fn eigh_read(");
     for needle in [
         "eigh_read_with_driver(self, input, options.driver, options.batch_policy)",
-        "apply_eigh_gauge(options.gauge, &mut outputs)?",
+        "outputs.gauge(|outputs| apply_eigh_gauge(options.gauge, outputs))",
     ] {
         assert!(
             with_options_source.contains(needle),

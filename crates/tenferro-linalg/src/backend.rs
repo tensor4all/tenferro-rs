@@ -216,7 +216,7 @@ pub trait LinalgBackend: Engine {
     ///     })
     ///     .expect("CpuEngine must expose a CpuEngine")
     /// }?;
-    /// assert_eq!(outputs[1].shape(), &[2]);
+    /// assert_eq!(outputs.s.shape(), &[2]);
     /// # Ok::<(), tenferro_tensor::Error>(())
     /// ```
     ///
@@ -289,9 +289,9 @@ pub trait LinalgBackend: Engine {
     ///     })
     ///     .expect("CpuEngine must expose a CpuEngine")
     /// }?;
-    /// assert_eq!(outputs[0].shape(), &[1, 1]);
-    /// assert_eq!(outputs[1].shape(), &[1]);
-    /// assert_eq!(outputs[2].shape(), &[2, 2]);
+    /// assert_eq!(outputs.u.shape(), &[1, 1]);
+    /// assert_eq!(outputs.s.shape(), &[1]);
+    /// assert_eq!(outputs.vh.shape(), &[2, 2]);
     /// # Ok::<(), tenferro_tensor::Error>(())
     /// ```
     ///
@@ -357,7 +357,7 @@ pub trait LinalgBackend: Engine {
     ///     })
     ///     .expect("CpuEngine must expose a CpuEngine")
     /// }?;
-    /// assert_eq!(outputs[1].shape(), &[2]);
+    /// assert_eq!(outputs.s.shape(), &[2]);
     /// # Ok::<(), tenferro_tensor::Error>(())
     /// ```
     ///
@@ -404,7 +404,7 @@ pub trait LinalgBackend: Engine {
     ///     })
     ///     .expect("CpuEngine must expose a CpuEngine")
     /// }?;
-    /// assert_eq!(outputs[1].shape(), &[2]);
+    /// assert_eq!(outputs.s.shape(), &[2]);
     /// # Ok::<(), tenferro_tensor::Error>(())
     /// ```
     ///
@@ -489,7 +489,7 @@ pub trait LinalgBackend: Engine {
     ///     })
     ///     .expect("CpuEngine must expose a CpuEngine")
     /// }?;
-    /// assert_eq!(outputs[0].shape(), &[2, 2]);
+    /// assert_eq!(outputs.q.shape(), &[2, 2]);
     /// # Ok::<(), tenferro_tensor::Error>(())
     /// ```
     ///
@@ -538,8 +538,8 @@ pub trait LinalgBackend: Engine {
     ///     })
     ///     .expect("CpuEngine must expose a CpuEngine")
     /// }?;
-    /// assert_eq!(outputs[0].shape(), &[2, 2]);
-    /// assert_eq!(outputs[1].shape(), &[2, 2]);
+    /// assert_eq!(outputs.q.shape(), &[2, 2]);
+    /// assert_eq!(outputs.r.shape(), &[2, 2]);
     /// # Ok::<(), tenferro_tensor::Error>(())
     /// ```
     ///
@@ -578,7 +578,7 @@ pub trait LinalgBackend: Engine {
     ///     })
     ///     .expect("CpuEngine must expose a CpuEngine")
     /// }?;
-    /// assert_eq!(outputs[0].shape(), &[2, 2]);
+    /// assert_eq!(outputs.q.shape(), &[2, 2]);
     /// # Ok::<(), tenferro_tensor::Error>(())
     /// ```
     ///
@@ -737,7 +737,7 @@ pub trait LinalgBackend: Engine {
     ///     })
     ///     .expect("CpuEngine must expose a CpuEngine")
     /// }?;
-    /// assert_eq!(outputs[0].shape(), &[2]);
+    /// assert_eq!(outputs.values.shape(), &[2]);
     /// # Ok::<(), tenferro_tensor::Error>(())
     /// ```
     ///
@@ -808,7 +808,7 @@ pub trait LinalgBackend: Engine {
     ///     })
     ///     .expect("CpuEngine must expose a CpuEngine")
     /// }?;
-    /// assert_eq!(outputs[0].shape(), &[2]);
+    /// assert_eq!(outputs.values.shape(), &[2]);
     /// # Ok::<(), tenferro_tensor::Error>(())
     /// ```
     ///
@@ -860,8 +860,8 @@ pub trait LinalgBackend: Engine {
     ///     })
     ///     .expect("CpuEngine must expose a CpuEngine")
     /// }?;
-    /// assert_eq!(outputs[0].shape(), &[2]);
-    /// assert_eq!(outputs[1].shape(), &[2, 2]);
+    /// assert_eq!(outputs.values.shape(), &[2]);
+    /// assert_eq!(outputs.vectors.shape(), &[2, 2]);
     /// # Ok::<(), tenferro_tensor::Error>(())
     /// ```
     ///
@@ -942,7 +942,6 @@ pub trait LinalgBackend: Engine {
     ///     })
     ///     .expect("CpuEngine must expose a CpuEngine")
     /// }?;
-    /// assert_eq!(outputs.len(), 4);
     /// # Ok::<(), tenferro_tensor::Error>(())
     /// ```
     ///
@@ -981,7 +980,6 @@ pub trait LinalgBackend: Engine {
     ///     })
     ///     .expect("CpuEngine must expose a CpuEngine")
     /// }?;
-    /// assert_eq!(outputs.len(), 5);
     /// # Ok::<(), tenferro_tensor::Error>(())
     /// ```
     ///
@@ -1024,8 +1022,7 @@ pub trait LinalgBackend: Engine {
     ///     )
     /// })
     /// .expect("CpuEngine must expose a CpuEngine")?;
-    /// assert_eq!(outputs.len(), 6);
-    /// assert_eq!(outputs[5].as_slice::<i64>()?, &[1]);
+    /// assert_eq!(outputs.rank.as_slice::<i64>()?, &[1]);
     /// # Ok::<(), tenferro_tensor::Error>(())
     /// ```
     ///
@@ -1069,7 +1066,6 @@ pub trait LinalgBackend: Engine {
     ///     })
     ///     .expect("CpuEngine must expose a CpuEngine")
     /// }?;
-    /// assert_eq!(outputs.len(), 2);
     /// # Ok::<(), tenferro_tensor::Error>(())
     /// ```
     ///
