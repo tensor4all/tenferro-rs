@@ -20,6 +20,7 @@ pub use tenferro_tensor::{
 mod dtype_gate;
 pub use dtype_gate::{
     check_dtype_enabled, dtype_disabled, dtype_enabled, dtype_feature, dtype_mismatch_or_disabled,
+    unsupported_dtype_or_disabled,
 };
 
 pub mod buffer_pool;

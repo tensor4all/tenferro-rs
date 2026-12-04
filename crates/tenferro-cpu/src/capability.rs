@@ -106,149 +106,288 @@ const fn dot_native(dtype: DType) -> OperationCapability {
 }
 
 const CPU_CAPABILITIES: &[OperationCapability] = &[
+    #[cfg(feature = "dtype-f32")]
     same_dtype_write(PrimitiveOpKind::Add, DType::F32, N, F),
+    #[cfg(feature = "dtype-f64")]
     same_dtype_write(PrimitiveOpKind::Add, DType::F64, N, F),
+    #[cfg(feature = "dtype-i32")]
     same_dtype_write(PrimitiveOpKind::Add, DType::I32, N, F),
+    #[cfg(feature = "dtype-i64")]
     same_dtype_write(PrimitiveOpKind::Add, DType::I64, N, F),
+    #[cfg(feature = "dtype-c32")]
     same_dtype_write(PrimitiveOpKind::Add, DType::C32, N, F),
+    #[cfg(feature = "dtype-c64")]
     same_dtype_write(PrimitiveOpKind::Add, DType::C64, N, F),
+    #[cfg(feature = "dtype-f32")]
     same_dtype_write(PrimitiveOpKind::Sub, DType::F32, N, F),
+    #[cfg(feature = "dtype-f64")]
     same_dtype_write(PrimitiveOpKind::Sub, DType::F64, N, F),
+    #[cfg(feature = "dtype-i32")]
     same_dtype_write(PrimitiveOpKind::Sub, DType::I32, N, F),
+    #[cfg(feature = "dtype-i64")]
     same_dtype_write(PrimitiveOpKind::Sub, DType::I64, N, F),
+    #[cfg(feature = "dtype-c32")]
     same_dtype_write(PrimitiveOpKind::Sub, DType::C32, N, F),
+    #[cfg(feature = "dtype-c64")]
     same_dtype_write(PrimitiveOpKind::Sub, DType::C64, N, F),
+    #[cfg(feature = "dtype-f32")]
     same_dtype_write(PrimitiveOpKind::Mul, DType::F32, N, F),
+    #[cfg(feature = "dtype-f64")]
     same_dtype_write(PrimitiveOpKind::Mul, DType::F64, N, F),
+    #[cfg(feature = "dtype-i32")]
     same_dtype_write(PrimitiveOpKind::Mul, DType::I32, N, F),
+    #[cfg(feature = "dtype-i64")]
     same_dtype_write(PrimitiveOpKind::Mul, DType::I64, N, F),
+    #[cfg(feature = "dtype-c32")]
     same_dtype_write(PrimitiveOpKind::Mul, DType::C32, N, F),
+    #[cfg(feature = "dtype-c64")]
     same_dtype_write(PrimitiveOpKind::Mul, DType::C64, N, F),
+    #[cfg(feature = "dtype-f32")]
     same_dtype_write(PrimitiveOpKind::Neg, DType::F32, N, F),
+    #[cfg(feature = "dtype-f64")]
     same_dtype_write(PrimitiveOpKind::Neg, DType::F64, N, F),
+    #[cfg(feature = "dtype-i32")]
     same_dtype_write(PrimitiveOpKind::Neg, DType::I32, N, F),
+    #[cfg(feature = "dtype-i64")]
     same_dtype_write(PrimitiveOpKind::Neg, DType::I64, N, F),
+    #[cfg(feature = "dtype-c32")]
     same_dtype_write(PrimitiveOpKind::Neg, DType::C32, N, F),
+    #[cfg(feature = "dtype-c64")]
     same_dtype_write(PrimitiveOpKind::Neg, DType::C64, N, F),
+    #[cfg(feature = "dtype-f32")]
     same_dtype_write(PrimitiveOpKind::Conj, DType::F32, N, F),
+    #[cfg(feature = "dtype-f64")]
     same_dtype_write(PrimitiveOpKind::Conj, DType::F64, N, F),
+    #[cfg(feature = "dtype-c32")]
     same_dtype_write(PrimitiveOpKind::Conj, DType::C32, N, F),
+    #[cfg(feature = "dtype-c64")]
     same_dtype_write(PrimitiveOpKind::Conj, DType::C64, N, F),
+    #[cfg(feature = "dtype-f32")]
     same_dtype_write(PrimitiveOpKind::Div, DType::F32, N, F),
+    #[cfg(feature = "dtype-f64")]
     same_dtype_write(PrimitiveOpKind::Div, DType::F64, N, F),
+    #[cfg(feature = "dtype-i32")]
     same_dtype_write(PrimitiveOpKind::Div, DType::I32, N, F),
+    #[cfg(feature = "dtype-i64")]
     same_dtype_write(PrimitiveOpKind::Div, DType::I64, N, F),
+    #[cfg(feature = "dtype-c32")]
     same_dtype_write(PrimitiveOpKind::Div, DType::C32, N, F),
+    #[cfg(feature = "dtype-c64")]
     same_dtype_write(PrimitiveOpKind::Div, DType::C64, N, F),
+    #[cfg(feature = "dtype-f32")]
     same_dtype(PrimitiveOpKind::Rem, DType::F32, N),
+    #[cfg(feature = "dtype-f64")]
     same_dtype(PrimitiveOpKind::Rem, DType::F64, N),
+    #[cfg(feature = "dtype-i32")]
     same_dtype(PrimitiveOpKind::Rem, DType::I32, N),
+    #[cfg(feature = "dtype-i64")]
     same_dtype(PrimitiveOpKind::Rem, DType::I64, N),
+    #[cfg(feature = "dtype-f32")]
     same_dtype(PrimitiveOpKind::Abs, DType::F32, N),
+    #[cfg(feature = "dtype-f64")]
     same_dtype(PrimitiveOpKind::Abs, DType::F64, N),
+    #[cfg(feature = "dtype-i32")]
     same_dtype(PrimitiveOpKind::Abs, DType::I32, N),
+    #[cfg(feature = "dtype-i64")]
     same_dtype(PrimitiveOpKind::Abs, DType::I64, N),
+    #[cfg(all(feature = "dtype-c32", feature = "dtype-f32"))]
     owned_read(PrimitiveOpKind::Abs, DType::C32, DType::F32, N),
+    #[cfg(all(feature = "dtype-c64", feature = "dtype-f64"))]
     owned_read(PrimitiveOpKind::Abs, DType::C64, DType::F64, N),
+    #[cfg(feature = "dtype-f32")]
     same_dtype(PrimitiveOpKind::Sign, DType::F32, N),
+    #[cfg(feature = "dtype-f64")]
     same_dtype(PrimitiveOpKind::Sign, DType::F64, N),
+    #[cfg(feature = "dtype-i32")]
     same_dtype(PrimitiveOpKind::Sign, DType::I32, N),
+    #[cfg(feature = "dtype-i64")]
     same_dtype(PrimitiveOpKind::Sign, DType::I64, N),
+    #[cfg(feature = "dtype-c32")]
     same_dtype(PrimitiveOpKind::Sign, DType::C32, N),
+    #[cfg(feature = "dtype-c64")]
     same_dtype(PrimitiveOpKind::Sign, DType::C64, N),
+    #[cfg(feature = "dtype-f32")]
     same_dtype(PrimitiveOpKind::Maximum, DType::F32, N),
+    #[cfg(feature = "dtype-f64")]
     same_dtype(PrimitiveOpKind::Maximum, DType::F64, N),
+    #[cfg(feature = "dtype-i32")]
     same_dtype(PrimitiveOpKind::Maximum, DType::I32, N),
+    #[cfg(feature = "dtype-i64")]
     same_dtype(PrimitiveOpKind::Maximum, DType::I64, N),
+    #[cfg(feature = "dtype-f32")]
     same_dtype(PrimitiveOpKind::Minimum, DType::F32, N),
+    #[cfg(feature = "dtype-f64")]
     same_dtype(PrimitiveOpKind::Minimum, DType::F64, N),
+    #[cfg(feature = "dtype-i32")]
     same_dtype(PrimitiveOpKind::Minimum, DType::I32, N),
+    #[cfg(feature = "dtype-i64")]
     same_dtype(PrimitiveOpKind::Minimum, DType::I64, N),
+    #[cfg(all(feature = "dtype-bool", feature = "dtype-f32"))]
     owned_read(PrimitiveOpKind::Compare, DType::F32, DType::Bool, N),
+    #[cfg(all(feature = "dtype-bool", feature = "dtype-f64"))]
     owned_read(PrimitiveOpKind::Compare, DType::F64, DType::Bool, N),
+    #[cfg(all(feature = "dtype-bool", feature = "dtype-i32"))]
     owned_read(PrimitiveOpKind::Compare, DType::I32, DType::Bool, N),
+    #[cfg(all(feature = "dtype-bool", feature = "dtype-i64"))]
     owned_read(PrimitiveOpKind::Compare, DType::I64, DType::Bool, N),
+    #[cfg(feature = "dtype-bool")]
     owned_read(PrimitiveOpKind::Compare, DType::Bool, DType::Bool, N),
+    #[cfg(feature = "dtype-f32")]
     same_dtype(PrimitiveOpKind::Select, DType::F32, N),
+    #[cfg(feature = "dtype-f64")]
     same_dtype(PrimitiveOpKind::Select, DType::F64, N),
+    #[cfg(feature = "dtype-i32")]
     same_dtype(PrimitiveOpKind::Select, DType::I32, N),
+    #[cfg(feature = "dtype-i64")]
     same_dtype(PrimitiveOpKind::Select, DType::I64, N),
+    #[cfg(feature = "dtype-bool")]
     same_dtype(PrimitiveOpKind::Select, DType::Bool, N),
+    #[cfg(feature = "dtype-c32")]
     same_dtype(PrimitiveOpKind::Select, DType::C32, N),
+    #[cfg(feature = "dtype-c64")]
     same_dtype(PrimitiveOpKind::Select, DType::C64, N),
+    #[cfg(feature = "dtype-f32")]
     same_dtype(PrimitiveOpKind::Clamp, DType::F32, N),
+    #[cfg(feature = "dtype-f64")]
     same_dtype(PrimitiveOpKind::Clamp, DType::F64, N),
+    #[cfg(feature = "dtype-f32")]
     same_dtype(PrimitiveOpKind::Exp, DType::F32, N),
+    #[cfg(feature = "dtype-f64")]
     same_dtype(PrimitiveOpKind::Exp, DType::F64, N),
+    #[cfg(feature = "dtype-c32")]
     same_dtype(PrimitiveOpKind::Exp, DType::C32, N),
+    #[cfg(feature = "dtype-c64")]
     same_dtype(PrimitiveOpKind::Exp, DType::C64, N),
+    #[cfg(feature = "dtype-f32")]
     same_dtype(PrimitiveOpKind::Log, DType::F32, N),
+    #[cfg(feature = "dtype-f64")]
     same_dtype(PrimitiveOpKind::Log, DType::F64, N),
+    #[cfg(feature = "dtype-c32")]
     same_dtype(PrimitiveOpKind::Log, DType::C32, N),
+    #[cfg(feature = "dtype-c64")]
     same_dtype(PrimitiveOpKind::Log, DType::C64, N),
+    #[cfg(feature = "dtype-f32")]
     same_dtype(PrimitiveOpKind::Sin, DType::F32, N),
+    #[cfg(feature = "dtype-f64")]
     same_dtype(PrimitiveOpKind::Sin, DType::F64, N),
+    #[cfg(feature = "dtype-c32")]
     same_dtype(PrimitiveOpKind::Sin, DType::C32, N),
+    #[cfg(feature = "dtype-c64")]
     same_dtype(PrimitiveOpKind::Sin, DType::C64, N),
+    #[cfg(feature = "dtype-f32")]
     same_dtype(PrimitiveOpKind::Cos, DType::F32, N),
+    #[cfg(feature = "dtype-f64")]
     same_dtype(PrimitiveOpKind::Cos, DType::F64, N),
+    #[cfg(feature = "dtype-c32")]
     same_dtype(PrimitiveOpKind::Cos, DType::C32, N),
+    #[cfg(feature = "dtype-c64")]
     same_dtype(PrimitiveOpKind::Cos, DType::C64, N),
+    #[cfg(feature = "dtype-f32")]
     same_dtype(PrimitiveOpKind::Tanh, DType::F32, N),
+    #[cfg(feature = "dtype-f64")]
     same_dtype(PrimitiveOpKind::Tanh, DType::F64, N),
+    #[cfg(feature = "dtype-c32")]
     same_dtype(PrimitiveOpKind::Tanh, DType::C32, N),
+    #[cfg(feature = "dtype-c64")]
     same_dtype(PrimitiveOpKind::Tanh, DType::C64, N),
+    #[cfg(feature = "dtype-f32")]
     same_dtype(PrimitiveOpKind::Sqrt, DType::F32, N),
+    #[cfg(feature = "dtype-f64")]
     same_dtype(PrimitiveOpKind::Sqrt, DType::F64, N),
+    #[cfg(feature = "dtype-c32")]
     same_dtype(PrimitiveOpKind::Sqrt, DType::C32, N),
+    #[cfg(feature = "dtype-c64")]
     same_dtype(PrimitiveOpKind::Sqrt, DType::C64, N),
+    #[cfg(feature = "dtype-f32")]
     same_dtype(PrimitiveOpKind::Rsqrt, DType::F32, N),
+    #[cfg(feature = "dtype-f64")]
     same_dtype(PrimitiveOpKind::Rsqrt, DType::F64, N),
+    #[cfg(feature = "dtype-c32")]
     same_dtype(PrimitiveOpKind::Rsqrt, DType::C32, N),
+    #[cfg(feature = "dtype-c64")]
     same_dtype(PrimitiveOpKind::Rsqrt, DType::C64, N),
+    #[cfg(feature = "dtype-f32")]
     same_dtype(PrimitiveOpKind::Pow, DType::F32, N),
+    #[cfg(feature = "dtype-f64")]
     same_dtype(PrimitiveOpKind::Pow, DType::F64, N),
+    #[cfg(feature = "dtype-i32")]
     same_dtype(PrimitiveOpKind::Pow, DType::I32, N),
+    #[cfg(feature = "dtype-i64")]
     same_dtype(PrimitiveOpKind::Pow, DType::I64, N),
+    #[cfg(feature = "dtype-c32")]
     same_dtype(PrimitiveOpKind::Pow, DType::C32, N),
+    #[cfg(feature = "dtype-c64")]
     same_dtype(PrimitiveOpKind::Pow, DType::C64, N),
+    #[cfg(feature = "dtype-f32")]
     same_dtype(PrimitiveOpKind::Expm1, DType::F32, N),
+    #[cfg(feature = "dtype-f64")]
     same_dtype(PrimitiveOpKind::Expm1, DType::F64, N),
+    #[cfg(feature = "dtype-c32")]
     same_dtype(PrimitiveOpKind::Expm1, DType::C32, N),
+    #[cfg(feature = "dtype-c64")]
     same_dtype(PrimitiveOpKind::Expm1, DType::C64, N),
+    #[cfg(feature = "dtype-f32")]
     same_dtype(PrimitiveOpKind::Log1p, DType::F32, N),
+    #[cfg(feature = "dtype-f64")]
     same_dtype(PrimitiveOpKind::Log1p, DType::F64, N),
+    #[cfg(feature = "dtype-c32")]
     same_dtype(PrimitiveOpKind::Log1p, DType::C32, N),
+    #[cfg(feature = "dtype-c64")]
     same_dtype(PrimitiveOpKind::Log1p, DType::C64, N),
+    #[cfg(feature = "dtype-f32")]
     same_dtype(PrimitiveOpKind::Erf, DType::F32, N),
+    #[cfg(feature = "dtype-f64")]
     same_dtype(PrimitiveOpKind::Erf, DType::F64, N),
+    #[cfg(feature = "dtype-f32")]
     same_dtype(PrimitiveOpKind::ReduceSum, DType::F32, N),
+    #[cfg(feature = "dtype-f64")]
     same_dtype(PrimitiveOpKind::ReduceSum, DType::F64, N),
+    #[cfg(feature = "dtype-i32")]
     same_dtype(PrimitiveOpKind::ReduceSum, DType::I32, N),
+    #[cfg(feature = "dtype-i64")]
     same_dtype(PrimitiveOpKind::ReduceSum, DType::I64, N),
+    #[cfg(feature = "dtype-c32")]
     same_dtype(PrimitiveOpKind::ReduceSum, DType::C32, N),
+    #[cfg(feature = "dtype-c64")]
     same_dtype(PrimitiveOpKind::ReduceSum, DType::C64, N),
+    #[cfg(feature = "dtype-f32")]
     same_dtype(PrimitiveOpKind::ReduceSumSquares, DType::F32, N),
+    #[cfg(feature = "dtype-f64")]
     same_dtype(PrimitiveOpKind::ReduceSumSquares, DType::F64, N),
+    #[cfg(feature = "dtype-f32")]
     same_dtype(PrimitiveOpKind::ReduceProd, DType::F32, N),
+    #[cfg(feature = "dtype-f64")]
     same_dtype(PrimitiveOpKind::ReduceProd, DType::F64, N),
+    #[cfg(feature = "dtype-i32")]
     same_dtype(PrimitiveOpKind::ReduceProd, DType::I32, N),
+    #[cfg(feature = "dtype-i64")]
     same_dtype(PrimitiveOpKind::ReduceProd, DType::I64, N),
+    #[cfg(feature = "dtype-c32")]
     same_dtype(PrimitiveOpKind::ReduceProd, DType::C32, N),
+    #[cfg(feature = "dtype-c64")]
     same_dtype(PrimitiveOpKind::ReduceProd, DType::C64, N),
+    #[cfg(feature = "dtype-f32")]
     same_dtype(PrimitiveOpKind::ReduceMax, DType::F32, N),
+    #[cfg(feature = "dtype-f64")]
     same_dtype(PrimitiveOpKind::ReduceMax, DType::F64, N),
+    #[cfg(feature = "dtype-i32")]
     same_dtype(PrimitiveOpKind::ReduceMax, DType::I32, N),
+    #[cfg(feature = "dtype-i64")]
     same_dtype(PrimitiveOpKind::ReduceMax, DType::I64, N),
+    #[cfg(feature = "dtype-f32")]
     same_dtype(PrimitiveOpKind::ReduceMin, DType::F32, N),
+    #[cfg(feature = "dtype-f64")]
     same_dtype(PrimitiveOpKind::ReduceMin, DType::F64, N),
+    #[cfg(feature = "dtype-i32")]
     same_dtype(PrimitiveOpKind::ReduceMin, DType::I32, N),
+    #[cfg(feature = "dtype-i64")]
     same_dtype(PrimitiveOpKind::ReduceMin, DType::I64, N),
+    #[cfg(feature = "dtype-f32")]
     dot_native(DType::F32),
+    #[cfg(feature = "dtype-f64")]
     dot_native(DType::F64),
+    #[cfg(feature = "dtype-c32")]
     dot_native(DType::C32),
+    #[cfg(feature = "dtype-c64")]
     dot_native(DType::C64),
 ];
-
-#[cfg(test)]
-mod tests;

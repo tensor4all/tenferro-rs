@@ -851,7 +851,7 @@ fn writable_view<'a>(out: TensorWrite<'a>, op: &'static str) -> crate::Result<Te
             macro_rules! view { ($($variant:ident => $ty:ty),*) => { match tensor.dtype() {
                 $(tenferro_tensor::DType::$variant => TensorViewMut::$variant(tensor.as_typed_mut::<$ty>()
                     .ok_or_else(|| crate::Error::runtime_state(op, "incompatible typed output"))?.as_view_mut()),)*
-                dtype => return Err(crate::Error::unsupported_dtype(op, dtype, crate::cpu_contraction_unsupported_dtype_message(dtype))),
+                dtype => return Err(tenferro_cpu_basic::unsupported_dtype_or_disabled(op, dtype, crate::cpu_contraction_unsupported_dtype_message(dtype))),
             } }; }
             view!(F32 => f32, F64 => f64, C32 => num_complex::Complex32, C64 => num_complex::Complex64)
         }

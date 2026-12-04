@@ -94,7 +94,7 @@ fn allocate_dot_output(
         #[cfg(feature = "dtype-c64")]
         DType::C64 => pooled_zero_tensor(buffers, &shape)
             .map(Tensor::from_typed::<tenferro_tensor::Complex64>),
-        dtype => Err(crate::Error::unsupported_dtype(
+        dtype => Err(tenferro_cpu_basic::unsupported_dtype_or_disabled(
             "dot_general",
             dtype,
             crate::cpu_contraction_unsupported_dtype_message(dtype),
@@ -115,7 +115,7 @@ fn flatten_compact_read(
     }
     /// The typed tensor behind a read adapter's tensor, or the refusal this adapter reports.
     fn read_refusal(tensor: &Tensor) -> crate::Error {
-        crate::Error::unsupported_dtype(
+        tenferro_cpu_basic::unsupported_dtype_or_disabled(
             "flatten_compact_read",
             tensor.dtype(),
             "an externally defined payload is not a compact runtime read",
@@ -183,7 +183,7 @@ fn flatten_compact_read(
             // A caller-owned payload has no compact runtime read.
             DType::External(_) => Err(read_refusal(tensor)),
             #[allow(unreachable_patterns)]
-            other => return Err(tenferro_cpu_basic::dtype_disabled("read_refusal", other)),
+            other => Err(tenferro_cpu_basic::dtype_disabled("read_refusal", other)),
         },
         TensorRead::View(TensorView::F32(view)) => flatten!(F32, view),
         TensorRead::View(TensorView::F64(view)) => flatten!(F64, view),
@@ -785,7 +785,7 @@ impl SessionCachedDot for CpuEngine {
         }
         // Only floating and complex contractions have a CPU numerical route;
         // integer and Bool operands are rejected before the output is touched.
-        Err(crate::Error::unsupported_dtype(
+        Err(tenferro_cpu_basic::unsupported_dtype_or_disabled(
             "dot_general",
             lhs.dtype(),
             crate::cpu_contraction_unsupported_dtype_message(lhs.dtype()),

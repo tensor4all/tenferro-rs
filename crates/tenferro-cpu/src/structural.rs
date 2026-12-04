@@ -155,13 +155,16 @@ macro_rules! dispatch_tensor_unary_result {
                 Ok(Tensor::from_typed::<Complex64>($body?))
             }
             // A caller-owned payload has no CPU implementation for this operation.
-            DType::External(type_id) => Err(crate::Error::unsupported_dtype(
+            DType::External(type_id) => Err(tenferro_cpu_basic::unsupported_dtype_or_disabled(
                 "structural",
                 DType::External(type_id),
                 "an externally defined payload is not supported by this CPU operation",
             )),
             #[allow(unreachable_patterns)]
-            other => return Err(tenferro_cpu_basic::dtype_disabled("validate_permutation", other)),
+            other => Err(tenferro_cpu_basic::dtype_disabled(
+                "validate_permutation",
+                other,
+            )),
         }
     }};
 }
@@ -171,7 +174,7 @@ fn structural_operand<T: tenferro_tensor::TensorScalar>(
     input: &Tensor,
 ) -> crate::Result<&TypedTensor<T>> {
     input.as_typed::<T>().ok_or_else(|| {
-        crate::Error::unsupported_dtype(
+        tenferro_cpu_basic::unsupported_dtype_or_disabled(
             "structural",
             input.dtype(),
             "an externally defined payload is not supported by this CPU operation",
@@ -265,13 +268,16 @@ macro_rules! dispatch_tensor_unary_with_bool_special_result {
                 Ok(Tensor::from_typed::<Complex64>($body?))
             }
             // A caller-owned payload has no CPU implementation for this operation.
-            DType::External(type_id) => Err(crate::Error::unsupported_dtype(
+            DType::External(type_id) => Err(tenferro_cpu_basic::unsupported_dtype_or_disabled(
                 "structural",
                 DType::External(type_id),
                 "an externally defined payload is not supported by this CPU operation",
             )),
             #[allow(unreachable_patterns)]
-            other => return Err(tenferro_cpu_basic::dtype_disabled("structural_operand", other)),
+            other => Err(tenferro_cpu_basic::dtype_disabled(
+                "structural_operand",
+                other,
+            )),
         }
     }};
 }
@@ -516,15 +522,30 @@ pub(crate) fn transpose_read_with_pool(
             typed_transpose_view_with_pool(buffers, &view, perm, exec)
         }),
         #[allow(unreachable_patterns)]
-        other => return Err(tenferro_cpu_basic::dtype_disabled("transpose_read_with_pool", other.dtype())),
+        other => Err(tenferro_cpu_basic::dtype_disabled(
+            "transpose_read_with_pool",
+            other.dtype(),
+        )),
         #[allow(unreachable_patterns)]
-        other => return Err(tenferro_cpu_basic::dtype_disabled("transpose_read_with_pool", other.dtype())),
+        other => Err(tenferro_cpu_basic::dtype_disabled(
+            "transpose_read_with_pool",
+            other.dtype(),
+        )),
         #[allow(unreachable_patterns)]
-        other => return Err(tenferro_cpu_basic::dtype_disabled("transpose_read_with_pool", other.dtype())),
+        other => Err(tenferro_cpu_basic::dtype_disabled(
+            "transpose_read_with_pool",
+            other.dtype(),
+        )),
         #[allow(unreachable_patterns)]
-        other => return Err(tenferro_cpu_basic::dtype_disabled("transpose_read_with_pool", other.dtype())),
+        other => Err(tenferro_cpu_basic::dtype_disabled(
+            "transpose_read_with_pool",
+            other.dtype(),
+        )),
         #[allow(unreachable_patterns)]
-        other => return Err(tenferro_cpu_basic::dtype_disabled("transpose_read_with_pool", other.dtype())),
+        other => Err(tenferro_cpu_basic::dtype_disabled(
+            "transpose_read_with_pool",
+            other.dtype(),
+        )),
     }
 }
 
@@ -648,15 +669,30 @@ pub(crate) fn broadcast_in_dim_read_with_pool(
             typed_broadcast_in_dim_view_with_pool(buffers, &view, shape, dims, exec)
         }),
         #[allow(unreachable_patterns)]
-        other => return Err(tenferro_cpu_basic::dtype_disabled("broadcast_in_dim_read_with_pool", other.dtype())),
+        other => Err(tenferro_cpu_basic::dtype_disabled(
+            "broadcast_in_dim_read_with_pool",
+            other.dtype(),
+        )),
         #[allow(unreachable_patterns)]
-        other => return Err(tenferro_cpu_basic::dtype_disabled("broadcast_in_dim_read_with_pool", other.dtype())),
+        other => Err(tenferro_cpu_basic::dtype_disabled(
+            "broadcast_in_dim_read_with_pool",
+            other.dtype(),
+        )),
         #[allow(unreachable_patterns)]
-        other => return Err(tenferro_cpu_basic::dtype_disabled("broadcast_in_dim_read_with_pool", other.dtype())),
+        other => Err(tenferro_cpu_basic::dtype_disabled(
+            "broadcast_in_dim_read_with_pool",
+            other.dtype(),
+        )),
         #[allow(unreachable_patterns)]
-        other => return Err(tenferro_cpu_basic::dtype_disabled("broadcast_in_dim_read_with_pool", other.dtype())),
+        other => Err(tenferro_cpu_basic::dtype_disabled(
+            "broadcast_in_dim_read_with_pool",
+            other.dtype(),
+        )),
         #[allow(unreachable_patterns)]
-        other => return Err(tenferro_cpu_basic::dtype_disabled("broadcast_in_dim_read_with_pool", other.dtype())),
+        other => Err(tenferro_cpu_basic::dtype_disabled(
+            "broadcast_in_dim_read_with_pool",
+            other.dtype(),
+        )),
     }
 }
 
@@ -1162,7 +1198,7 @@ pub(crate) fn cast_with_pool(
         // rejects it instead of guessing a representation.
         DType::External(_) => Err(cast_outside_table(input.dtype(), to)),
         #[allow(unreachable_patterns)]
-        other => return Err(tenferro_cpu_basic::dtype_disabled("cast_with_pool", other)),
+        other => Err(tenferro_cpu_basic::dtype_disabled("cast_with_pool", other)),
     }
 }
 
@@ -1236,7 +1272,10 @@ pub(crate) fn cast_read_with_pool(
             exec,
         ),
         #[allow(unreachable_patterns)]
-        other => return Err(tenferro_cpu_basic::dtype_disabled("cast_read_with_pool", other.dtype())),
+        other => Err(tenferro_cpu_basic::dtype_disabled(
+            "cast_read_with_pool",
+            other.dtype(),
+        )),
     }
 }
 
@@ -1248,7 +1287,7 @@ fn cast_operand<T: tenferro_tensor::TensorScalar>(
     input: &Tensor,
 ) -> crate::Result<&TypedTensor<T>> {
     input.as_typed::<T>().ok_or_else(|| {
-        crate::Error::unsupported_dtype(
+        tenferro_cpu_basic::unsupported_dtype_or_disabled(
             "convert",
             input.dtype(),
             "the cast table does not cover this dtype",
@@ -1378,15 +1417,30 @@ pub(crate) fn tril_read_with_pool(
             bool | v | typed_triangular_mask_read(buffers, &v, k, false, false, exec)
         ),
         #[allow(unreachable_patterns)]
-        other => return Err(tenferro_cpu_basic::dtype_disabled("tril_read_with_pool", other.dtype())),
+        other => Err(tenferro_cpu_basic::dtype_disabled(
+            "tril_read_with_pool",
+            other.dtype(),
+        )),
         #[allow(unreachable_patterns)]
-        other => return Err(tenferro_cpu_basic::dtype_disabled("tril_read_with_pool", other.dtype())),
+        other => Err(tenferro_cpu_basic::dtype_disabled(
+            "tril_read_with_pool",
+            other.dtype(),
+        )),
         #[allow(unreachable_patterns)]
-        other => return Err(tenferro_cpu_basic::dtype_disabled("tril_read_with_pool", other.dtype())),
+        other => Err(tenferro_cpu_basic::dtype_disabled(
+            "tril_read_with_pool",
+            other.dtype(),
+        )),
         #[allow(unreachable_patterns)]
-        other => return Err(tenferro_cpu_basic::dtype_disabled("tril_read_with_pool", other.dtype())),
+        other => Err(tenferro_cpu_basic::dtype_disabled(
+            "tril_read_with_pool",
+            other.dtype(),
+        )),
         #[allow(unreachable_patterns)]
-        other => return Err(tenferro_cpu_basic::dtype_disabled("tril_read_with_pool", other.dtype())),
+        other => Err(tenferro_cpu_basic::dtype_disabled(
+            "tril_read_with_pool",
+            other.dtype(),
+        )),
     }
 }
 
@@ -1405,15 +1459,30 @@ pub(crate) fn triu_read_with_pool(
             bool | v | typed_triangular_mask_read(buffers, &v, k, true, false, exec)
         ),
         #[allow(unreachable_patterns)]
-        other => return Err(tenferro_cpu_basic::dtype_disabled("triu_read_with_pool", other.dtype())),
+        other => Err(tenferro_cpu_basic::dtype_disabled(
+            "triu_read_with_pool",
+            other.dtype(),
+        )),
         #[allow(unreachable_patterns)]
-        other => return Err(tenferro_cpu_basic::dtype_disabled("triu_read_with_pool", other.dtype())),
+        other => Err(tenferro_cpu_basic::dtype_disabled(
+            "triu_read_with_pool",
+            other.dtype(),
+        )),
         #[allow(unreachable_patterns)]
-        other => return Err(tenferro_cpu_basic::dtype_disabled("triu_read_with_pool", other.dtype())),
+        other => Err(tenferro_cpu_basic::dtype_disabled(
+            "triu_read_with_pool",
+            other.dtype(),
+        )),
         #[allow(unreachable_patterns)]
-        other => return Err(tenferro_cpu_basic::dtype_disabled("triu_read_with_pool", other.dtype())),
+        other => Err(tenferro_cpu_basic::dtype_disabled(
+            "triu_read_with_pool",
+            other.dtype(),
+        )),
         #[allow(unreachable_patterns)]
-        other => return Err(tenferro_cpu_basic::dtype_disabled("triu_read_with_pool", other.dtype())),
+        other => Err(tenferro_cpu_basic::dtype_disabled(
+            "triu_read_with_pool",
+            other.dtype(),
+        )),
     }
 }
 
@@ -1434,15 +1503,30 @@ pub(crate) fn embed_diagonal_read_with_pool(
                 | typed_embed_diagonal_read_with_fill(buffers, &v, axis_a, axis_b, false, exec)
         ),
         #[allow(unreachable_patterns)]
-        other => return Err(tenferro_cpu_basic::dtype_disabled("embed_diagonal_read_with_pool", other.dtype())),
+        other => Err(tenferro_cpu_basic::dtype_disabled(
+            "embed_diagonal_read_with_pool",
+            other.dtype(),
+        )),
         #[allow(unreachable_patterns)]
-        other => return Err(tenferro_cpu_basic::dtype_disabled("embed_diagonal_read_with_pool", other.dtype())),
+        other => Err(tenferro_cpu_basic::dtype_disabled(
+            "embed_diagonal_read_with_pool",
+            other.dtype(),
+        )),
         #[allow(unreachable_patterns)]
-        other => return Err(tenferro_cpu_basic::dtype_disabled("embed_diagonal_read_with_pool", other.dtype())),
+        other => Err(tenferro_cpu_basic::dtype_disabled(
+            "embed_diagonal_read_with_pool",
+            other.dtype(),
+        )),
         #[allow(unreachable_patterns)]
-        other => return Err(tenferro_cpu_basic::dtype_disabled("embed_diagonal_read_with_pool", other.dtype())),
+        other => Err(tenferro_cpu_basic::dtype_disabled(
+            "embed_diagonal_read_with_pool",
+            other.dtype(),
+        )),
         #[allow(unreachable_patterns)]
-        other => return Err(tenferro_cpu_basic::dtype_disabled("embed_diagonal_read_with_pool", other.dtype())),
+        other => Err(tenferro_cpu_basic::dtype_disabled(
+            "embed_diagonal_read_with_pool",
+            other.dtype(),
+        )),
     }
 }
 
@@ -1464,15 +1548,30 @@ pub(crate) fn extract_diagonal_read_with_pool(
             ))
         }
         #[allow(unreachable_patterns)]
-        other => return Err(tenferro_cpu_basic::dtype_disabled("extract_diagonal_read_with_pool", other.dtype())),
+        other => Err(tenferro_cpu_basic::dtype_disabled(
+            "extract_diagonal_read_with_pool",
+            other.dtype(),
+        )),
         #[allow(unreachable_patterns)]
-        other => return Err(tenferro_cpu_basic::dtype_disabled("extract_diagonal_read_with_pool", other.dtype())),
+        other => Err(tenferro_cpu_basic::dtype_disabled(
+            "extract_diagonal_read_with_pool",
+            other.dtype(),
+        )),
         #[allow(unreachable_patterns)]
-        other => return Err(tenferro_cpu_basic::dtype_disabled("extract_diagonal_read_with_pool", other.dtype())),
+        other => Err(tenferro_cpu_basic::dtype_disabled(
+            "extract_diagonal_read_with_pool",
+            other.dtype(),
+        )),
         #[allow(unreachable_patterns)]
-        other => return Err(tenferro_cpu_basic::dtype_disabled("extract_diagonal_read_with_pool", other.dtype())),
+        other => Err(tenferro_cpu_basic::dtype_disabled(
+            "extract_diagonal_read_with_pool",
+            other.dtype(),
+        )),
         #[allow(unreachable_patterns)]
-        other => return Err(tenferro_cpu_basic::dtype_disabled("extract_diagonal_read_with_pool", other.dtype())),
+        other => Err(tenferro_cpu_basic::dtype_disabled(
+            "extract_diagonal_read_with_pool",
+            other.dtype(),
+        )),
     }
 }
 

@@ -120,7 +120,7 @@ fn clone_host_tensor_read(op: &'static str, tensor: &Tensor) -> Result<Tensor> {
         }
         // A caller-owned payload must be duplicated by its owner, because this
         // crate cannot clone an erased element type.
-        DType::External(type_id) => Err(crate::Error::unsupported_dtype(
+        DType::External(type_id) => Err(tenferro_cpu_basic::unsupported_dtype_or_disabled(
             op,
             tenferro_tensor::DType::External(type_id),
             "an externally defined payload must be duplicated by its owner",
@@ -139,7 +139,7 @@ fn host_typed<'a, T: tenferro_tensor::TensorScalar>(
     tensor: &'a Tensor,
 ) -> Result<&'a TypedTensor<T>> {
     tensor.as_typed::<T>().ok_or_else(|| {
-        crate::Error::unsupported_dtype(
+        tenferro_cpu_basic::unsupported_dtype_or_disabled(
             op,
             tensor.dtype(),
             "an externally defined payload must be duplicated by its owner",

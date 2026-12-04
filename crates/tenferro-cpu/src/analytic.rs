@@ -213,7 +213,7 @@ fn analytic_read_operand<T: tenferro_tensor::TensorScalar>(
     tensor: &Tensor,
 ) -> crate::Result<&TypedTensor<T>> {
     tensor.as_typed::<T>().ok_or_else(|| {
-        crate::Error::unsupported_dtype(
+        tenferro_cpu_basic::unsupported_dtype_or_disabled(
             "read_as_analytic_view",
             tensor.dtype(),
             "an externally defined payload has no analytic read view",
@@ -244,14 +244,19 @@ fn read_as_analytic_view(input: TensorRead<'_>) -> crate::Result<AnalyticReadVie
             DType::Bool => AnalyticReadView::Bool,
             // A caller-owned payload has no analytic read view.
             DType::External(type_id) => {
-                return Err(crate::Error::unsupported_dtype(
+                return Err(tenferro_cpu_basic::unsupported_dtype_or_disabled(
                     "read_as_analytic_view",
                     DType::External(type_id),
                     "an externally defined payload has no analytic read view",
                 ));
             }
             #[allow(unreachable_patterns)]
-            other => return Err(tenferro_cpu_basic::dtype_disabled("read_as_analytic_view", other)),
+            other => {
+                return Err(tenferro_cpu_basic::dtype_disabled(
+                    "read_as_analytic_view",
+                    other,
+                ));
+            }
         },
         TensorRead::View(TensorView::F32(view)) => AnalyticReadView::F32(view),
         TensorRead::View(TensorView::F64(view)) => AnalyticReadView::F64(view),
@@ -353,7 +358,11 @@ fn require_cpu_capability(
     )
     .map(|_| ())
     .ok_or_else(|| {
-        crate::Error::unsupported_dtype(op, dtype, unsupported_analytic_dtype_message(dtype))
+        tenferro_cpu_basic::unsupported_dtype_or_disabled(
+            op,
+            dtype,
+            unsupported_analytic_dtype_message(dtype),
+        )
     })
 }
 
@@ -651,12 +660,12 @@ fn analytic_pair_operands<'a, T: tenferro_tensor::TensorScalar>(
     lhs: &'a Tensor,
     rhs: &'a Tensor,
 ) -> crate::Result<(&'a TypedTensor<T>, &'a TypedTensor<T>)> {
-    let a = lhs
-        .as_typed::<T>()
-        .ok_or_else(|| tenferro_cpu_basic::dtype_mismatch_or_disabled("pow", lhs.dtype(), rhs.dtype()))?;
-    let b = rhs
-        .as_typed::<T>()
-        .ok_or_else(|| tenferro_cpu_basic::dtype_mismatch_or_disabled("pow", lhs.dtype(), rhs.dtype()))?;
+    let a = lhs.as_typed::<T>().ok_or_else(|| {
+        tenferro_cpu_basic::dtype_mismatch_or_disabled("pow", lhs.dtype(), rhs.dtype())
+    })?;
+    let b = rhs.as_typed::<T>().ok_or_else(|| {
+        tenferro_cpu_basic::dtype_mismatch_or_disabled("pow", lhs.dtype(), rhs.dtype())
+    })?;
     Ok((a, b))
 }
 
@@ -698,7 +707,9 @@ pub(crate) fn pow_read_with_pool(
                 "pow", buffers, &a, &b, exec,
             )?))
         }
-        _ => Err(tenferro_cpu_basic::dtype_mismatch_or_disabled("pow", lhs_dtype, rhs_dtype)),
+        _ => Err(tenferro_cpu_basic::dtype_mismatch_or_disabled(
+            "pow", lhs_dtype, rhs_dtype,
+        )),
     }
 }
 

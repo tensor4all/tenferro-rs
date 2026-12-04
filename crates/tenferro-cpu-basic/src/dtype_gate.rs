@@ -100,6 +100,29 @@ pub fn dtype_disabled(op: &'static str, dtype: DType) -> Error {
     )
 }
 
+/// The refusal for a dtype `op` has no kernel for: [`dtype_disabled`] when the kernels were compiled
+/// out, otherwise the ordinary `Error::unsupported_dtype` carrying `message`.
+///
+/// # Examples
+///
+/// ```rust
+/// use tenferro_cpu_basic::{unsupported_dtype_or_disabled, DType, Error};
+///
+/// let err = unsupported_dtype_or_disabled("add", DType::Bool, "Bool has no add");
+/// assert!(matches!(err, Error::UnsupportedDType { op: "add", .. }));
+/// ```
+pub fn unsupported_dtype_or_disabled(
+    op: &'static str,
+    dtype: DType,
+    message: impl Into<String>,
+) -> Error {
+    if dtype_enabled(dtype) {
+        Error::unsupported_dtype(op, dtype, message)
+    } else {
+        dtype_disabled(op, dtype)
+    }
+}
+
 /// `Ok` when `dtype` is compiled in, otherwise [`dtype_disabled`].
 ///
 /// # Examples

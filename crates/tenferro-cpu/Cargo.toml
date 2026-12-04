@@ -124,6 +124,10 @@ path = "examples/route_faerlimit.rs"
 required-features = ["route-report"]
 
 [[test]]
+name = "reduced_dtype_features"
+path = "tests/reduced_dtype_features.rs"
+
+[[test]]
 name = "prepared_dot"
 path = "tests/prepared_dot.rs"
 

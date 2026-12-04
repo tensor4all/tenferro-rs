@@ -89,6 +89,9 @@ fn ternary_dtype_error(op: &'static str, dtypes: [DType; 3]) -> crate::Error {
 
 fn dtype_pair_error(op: &'static str, lhs: DType, rhs: DType) -> crate::Error {
     if lhs == rhs {
+        if !tenferro_cpu_basic::dtype_enabled(lhs) {
+            return tenferro_cpu_basic::dtype_disabled(op, lhs);
+        }
         let supported = match op {
             "clamp" => "F32/F64",
             "maximum" | "minimum" | "rem" => "F32/F64/I32/I64",
@@ -110,6 +113,9 @@ fn unary_dtype_error(
     supported: &'static str,
     recommend_f64: bool,
 ) -> crate::Error {
+    if !tenferro_cpu_basic::dtype_enabled(dtype) {
+        return tenferro_cpu_basic::dtype_disabled(op, dtype);
+    }
     let remedy = (recommend_f64 && matches!(dtype, DType::I32 | DType::I64))
         .then_some("; convert to F64 before this operation");
     crate::Error::unsupported(
@@ -1236,7 +1242,7 @@ fn read_typed<'a, T: tenferro_tensor::TensorScalar>(
         .as_typed::<T>()
         .map(|tensor| tensor.as_view())
         .ok_or_else(|| {
-            crate::Error::unsupported_dtype(
+            tenferro_cpu_basic::unsupported_dtype_or_disabled(
                 "read_as_cpu_view",
                 dtype,
                 "the CPU read view covers the preset scalars",
@@ -1265,13 +1271,16 @@ fn read_as_cpu_view(input: TensorRead<'_>) -> crate::Result<CpuReadView<'_>> {
             DType::C64 => Ok(CpuReadView::C64(read_typed::<tenferro_tensor::Complex64>(
                 tensor,
             )?)),
-            DType::External(..) => Err(crate::Error::unsupported_dtype(
+            DType::External(..) => Err(tenferro_cpu_basic::unsupported_dtype_or_disabled(
                 "read_as_cpu_view",
                 tensor.dtype(),
                 "the CPU read view covers the preset scalars",
             )),
             #[allow(unreachable_patterns)]
-            other => return Err(tenferro_cpu_basic::dtype_disabled("read_as_cpu_view", other)),
+            other => Err(tenferro_cpu_basic::dtype_disabled(
+                "read_as_cpu_view",
+                other,
+            )),
         },
         TensorRead::View(TensorView::F32(view)) => Ok(CpuReadView::F32(view)),
         TensorRead::View(TensorView::F64(view)) => Ok(CpuReadView::F64(view)),
@@ -1748,7 +1757,9 @@ pub fn div_read_with_pool(
                 buffers, &complex, &scalar, exec,
             )?))
         }
-        _ => Err(tenferro_cpu_basic::dtype_mismatch_or_disabled("div", lhs_dtype, rhs_dtype)),
+        _ => Err(tenferro_cpu_basic::dtype_mismatch_or_disabled(
+            "div", lhs_dtype, rhs_dtype,
+        )),
     }
 }
 
@@ -1930,7 +1941,7 @@ pub fn neg_with_pool(
             exec,
         )?)),
         #[allow(unreachable_patterns)]
-        other => return Err(tenferro_cpu_basic::dtype_disabled("neg_with_pool", other)),
+        other => Err(tenferro_cpu_basic::dtype_disabled("neg_with_pool", other)),
     }
 }
 
@@ -2041,7 +2052,7 @@ pub fn conj_with_pool(
             exec,
         )?)),
         #[allow(unreachable_patterns)]
-        other => return Err(tenferro_cpu_basic::dtype_disabled("conj_with_pool", other)),
+        other => Err(tenferro_cpu_basic::dtype_disabled("conj_with_pool", other)),
     }
 }
 
@@ -2156,7 +2167,7 @@ pub fn abs_with_pool(
             exec,
         )?)),
         #[allow(unreachable_patterns)]
-        other => return Err(tenferro_cpu_basic::dtype_disabled("abs_with_pool", other)),
+        other => Err(tenferro_cpu_basic::dtype_disabled("abs_with_pool", other)),
     }
 }
 
@@ -2282,7 +2293,7 @@ pub fn sign_with_pool(
             exec,
         )?)),
         #[allow(unreachable_patterns)]
-        other => return Err(tenferro_cpu_basic::dtype_disabled("sign_with_pool", other)),
+        other => Err(tenferro_cpu_basic::dtype_disabled("sign_with_pool", other)),
     }
 }
 

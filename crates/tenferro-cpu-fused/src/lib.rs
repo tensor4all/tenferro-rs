@@ -150,7 +150,9 @@ fn strided_fused_plan(plan: &ElementwiseFusionPlan) -> FusedPlan {
 /// The two dtypes the CPU fused replay covers.
 #[derive(Clone, Copy)]
 enum FusedDType {
+    #[cfg(feature = "dtype-f32")]
     F32,
+    #[cfg(feature = "dtype-f64")]
     F64,
 }
 
@@ -221,7 +223,7 @@ fn fused_host<'a, T: tenferro_tensor::TensorScalar>(
     input: &'a Tensor,
 ) -> crate::Result<&'a TypedTensor<T>> {
     input.as_typed::<T>().ok_or_else(|| {
-        crate::Error::unsupported_dtype(
+        tenferro_cpu_basic::unsupported_dtype_or_disabled(
             op,
             input.dtype(),
             "an externally defined payload is not a fused input",

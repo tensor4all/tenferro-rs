@@ -432,7 +432,7 @@ pub(crate) fn preset_view<'a>(op: &'static str, read: TensorRead<'a>) -> Result<
     // here, naming its feature, before any dispatch table is reached.
     tenferro_cpu_basic::check_dtype_enabled(op, dtype)?;
     read.tensor_view().ok_or_else(|| {
-        Error::unsupported_dtype(
+        tenferro_cpu_basic::unsupported_dtype_or_disabled(
             op,
             dtype,
             "an externally defined payload has no preset-scalar view on the CPU backend",
@@ -465,13 +465,15 @@ pub(crate) fn copy_tensor_read_into(
                 TensorWrite::View(TensorViewMut::$variant(mut dst)) => {
                     structural::typed_copy_view_into(&src, &mut dst, op, exec)
                 }
-                _ => Err(tenferro_cpu_basic::dtype_mismatch_or_disabled(op, src_dtype, dst_dtype)),
+                _ => Err(tenferro_cpu_basic::dtype_mismatch_or_disabled(
+                    op, src_dtype, dst_dtype,
+                )),
             }
         }};
     }
     /// The typed tensor behind a read adapter's tensor, or the refusal this adapter reports.
     fn read_refusal(tensor: &Tensor) -> crate::Error {
-        crate::Error::unsupported_dtype(
+        tenferro_cpu_basic::unsupported_dtype_or_disabled(
             "copy_tensor_read_into",
             tensor.dtype(),
             "an externally defined payload is not a runtime read",
@@ -539,7 +541,7 @@ pub(crate) fn copy_tensor_read_into(
             // A caller-owned payload has no compact runtime read.
             DType::External(_) => Err(read_refusal(tensor)),
             #[allow(unreachable_patterns)]
-            other => return Err(tenferro_cpu_basic::dtype_disabled("read_refusal", other)),
+            other => Err(tenferro_cpu_basic::dtype_disabled("read_refusal", other)),
         },
         TensorRead::View(TensorView::F32(src)) => copy_source!(F32, src),
         TensorRead::View(TensorView::F64(src)) => copy_source!(F64, src),
@@ -617,7 +619,10 @@ fn clone_host_tensor_read(op: &'static str, tensor: &Tensor) -> crate::Result<Te
             tensor.placement().clone(),
         )),
         #[allow(unreachable_patterns)]
-        other => return Err(tenferro_cpu_basic::dtype_disabled("clone_host_tensor_read", other)),
+        other => Err(tenferro_cpu_basic::dtype_disabled(
+            "clone_host_tensor_read",
+            other,
+        )),
     }
 }
 
@@ -636,7 +641,7 @@ fn host_typed<'a, T: TensorScalar>(
 
 /// The refusal the accessor reports when the tag and the runtime dtype disagree.
 fn host_typed_error(op: &'static str, tensor: &Tensor) -> crate::Error {
-    crate::Error::unsupported_dtype(
+    tenferro_cpu_basic::unsupported_dtype_or_disabled(
         op,
         tensor.dtype(),
         "the CPU host clone requires a preset scalar",
@@ -673,7 +678,10 @@ fn materialize_tensor_view(
         #[cfg(feature = "dtype-c64")]
         TensorView::C64(view) => materialize!(C64, view),
         #[allow(unreachable_patterns)]
-        other => return Err(tenferro_cpu_basic::dtype_disabled("materialize_tensor_view", other.dtype())),
+        other => Err(tenferro_cpu_basic::dtype_disabled(
+            "materialize_tensor_view",
+            other.dtype(),
+        )),
     }
 }
 

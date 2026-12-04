@@ -20,9 +20,9 @@ fn validated_operand<'a, T: tenferro_tensor::TensorScalar>(
     op: &'static str,
     message: &'static str,
 ) -> crate::Result<&'a TypedTensor<T>> {
-    tensor
-        .as_typed::<T>()
-        .ok_or_else(|| crate::Error::unsupported_dtype(op, tensor.dtype(), message))
+    tensor.as_typed::<T>().ok_or_else(|| {
+        tenferro_cpu_basic::unsupported_dtype_or_disabled(op, tensor.dtype(), message)
+    })
 }
 
 // A canonical GEMM operand: the caller's compact view or a packed copy.
@@ -368,7 +368,7 @@ macro_rules! validate_owned_layout_table {
     ($tensor:expr, $op:expr, $message:expr, $role:expr) => {
         match $tensor.dtype() {
             // A caller-owned payload is not a runtime operand.
-            DType::External(type_id) => Err(crate::Error::unsupported_dtype(
+            DType::External(type_id) => Err(tenferro_cpu_basic::unsupported_dtype_or_disabled(
                 $op,
                 DType::External(type_id),
                 $message,
@@ -404,7 +404,10 @@ macro_rules! validate_owned_layout_table {
                 $role
             ),
             #[allow(unreachable_patterns)]
-            other => return Err(tenferro_cpu_basic::dtype_disabled("validate_layout_metadata", other)),
+            other => Err(tenferro_cpu_basic::dtype_disabled(
+                "validate_layout_metadata",
+                other,
+            )),
         }
     };
 }
@@ -433,7 +436,10 @@ fn validate_read_layout(tensor: &TensorRead<'_>, role: &'static str) -> Result<u
             #[cfg(feature = "dtype-c64")]
             TensorView::C64(view) => validate_read_view_layout!(view, role),
             #[allow(unreachable_patterns)]
-            other => return Err(tenferro_cpu_basic::dtype_disabled("validate_read_layout", other.dtype())),
+            other => Err(tenferro_cpu_basic::dtype_disabled(
+                "validate_read_layout",
+                other.dtype(),
+            )),
         },
     }
 }
@@ -462,7 +468,10 @@ fn validate_write_layout(tensor: &TensorWrite<'_>, role: &'static str) -> Result
             #[cfg(feature = "dtype-c64")]
             TensorViewMut::C64(view) => validate_write_view_layout!(view, role),
             #[allow(unreachable_patterns)]
-            other => return Err(tenferro_cpu_basic::dtype_disabled("validate_write_layout", other.dtype())),
+            other => Err(tenferro_cpu_basic::dtype_disabled(
+                "validate_write_layout",
+                other.dtype(),
+            )),
         },
     }
 }
@@ -523,10 +532,18 @@ pub(crate) fn validate_dot_general<'a>(
     accumulation: DotGeneralAccumulation,
 ) -> Result<ValidatedDotGeneral<'a>> {
     if lhs.dtype() != rhs.dtype() {
-        return Err(tenferro_cpu_basic::dtype_mismatch_or_disabled(OP, lhs.dtype(), rhs.dtype()));
+        return Err(tenferro_cpu_basic::dtype_mismatch_or_disabled(
+            OP,
+            lhs.dtype(),
+            rhs.dtype(),
+        ));
     }
     if output.dtype() != lhs.dtype() {
-        return Err(tenferro_cpu_basic::dtype_mismatch_or_disabled(OP, output.dtype(), lhs.dtype()));
+        return Err(tenferro_cpu_basic::dtype_mismatch_or_disabled(
+            OP,
+            output.dtype(),
+            lhs.dtype(),
+        ));
     }
     if accumulation.alpha.dtype() != lhs.dtype() {
         return Err(tenferro_cpu_basic::dtype_mismatch_or_disabled(

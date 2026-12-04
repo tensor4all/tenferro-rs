@@ -192,13 +192,16 @@ macro_rules! dispatch_tensor_unary_result {
                 Ok(Tensor::from_typed::<num_complex::Complex64>($body?))
             }
             // A caller-owned payload has no CPU operation implementation.
-            DType::External(type_id) => Err(crate::Error::unsupported_dtype(
+            DType::External(type_id) => Err(tenferro_cpu_basic::unsupported_dtype_or_disabled(
                 "cpu",
                 tenferro_tensor::DType::External(type_id),
                 "an externally defined payload is not supported by this CPU operation",
             )),
             #[allow(unreachable_patterns)]
-            other => return Err(tenferro_cpu_basic::dtype_disabled("indexed_plan_key", other)),
+            other => Err(tenferro_cpu_basic::dtype_disabled(
+                "indexed_plan_key",
+                other,
+            )),
         }
     }};
 }
@@ -208,7 +211,7 @@ fn unary_operand<T: tenferro_tensor::TensorScalar>(
     input: &Tensor,
 ) -> crate::Result<&TypedTensor<T>> {
     input.as_typed::<T>().ok_or_else(|| {
-        crate::Error::unsupported_dtype(
+        tenferro_cpu_basic::unsupported_dtype_or_disabled(
             "cpu",
             input.dtype(),
             "an externally defined payload is not supported by this CPU operation",
@@ -256,7 +259,11 @@ macro_rules! dispatch_same_dtype_result {
                 let ($lhs_t, $rhs_t) = pair_operands::<num_complex::Complex64>($op, lhs, rhs)?;
                 Ok(Tensor::from_typed::<num_complex::Complex64>($body?))
             }
-            _ => Err(tenferro_cpu_basic::dtype_mismatch_or_disabled($op, lhs.dtype(), rhs.dtype())),
+            _ => Err(tenferro_cpu_basic::dtype_mismatch_or_disabled(
+                $op,
+                lhs.dtype(),
+                rhs.dtype(),
+            )),
         }
     }};
 }
@@ -299,7 +306,11 @@ macro_rules! dispatch_same_dtype_without_bool_result {
             #[cfg(feature = "dtype-bool")]
             (DType::Bool, DType::Bool) => Err(crate::Error::unsupported($op, $bool_message)),
 
-            _ => Err(tenferro_cpu_basic::dtype_mismatch_or_disabled($op, lhs.dtype(), rhs.dtype())),
+            _ => Err(tenferro_cpu_basic::dtype_mismatch_or_disabled(
+                $op,
+                lhs.dtype(),
+                rhs.dtype(),
+            )),
         }
     }};
 }
@@ -311,7 +322,8 @@ macro_rules! dispatch_same_dtype_without_bool_result {
 macro_rules! read_pair_operands {
     ($op:literal, $ty:ty, $variant:ident, $lhs:expr, $rhs:expr, |$a:ident, $b:ident| $body:expr) => {{
         let (lhs, rhs): (&TensorRead<'_>, &TensorRead<'_>) = ($lhs, $rhs);
-        let mismatch = || tenferro_cpu_basic::dtype_mismatch_or_disabled($op, lhs.dtype(), rhs.dtype());
+        let mismatch =
+            || tenferro_cpu_basic::dtype_mismatch_or_disabled($op, lhs.dtype(), rhs.dtype());
         macro_rules! descriptor {
             ($read:expr) => {
                 match $read {
@@ -339,12 +351,12 @@ fn pair_operands<'a, T: tenferro_tensor::TensorScalar>(
     lhs: &'a Tensor,
     rhs: &'a Tensor,
 ) -> crate::Result<(&'a TypedTensor<T>, &'a TypedTensor<T>)> {
-    let lhs_t = lhs
-        .as_typed::<T>()
-        .ok_or_else(|| tenferro_cpu_basic::dtype_mismatch_or_disabled(op, lhs.dtype(), rhs.dtype()))?;
-    let rhs_t = rhs
-        .as_typed::<T>()
-        .ok_or_else(|| tenferro_cpu_basic::dtype_mismatch_or_disabled(op, lhs.dtype(), rhs.dtype()))?;
+    let lhs_t = lhs.as_typed::<T>().ok_or_else(|| {
+        tenferro_cpu_basic::dtype_mismatch_or_disabled(op, lhs.dtype(), rhs.dtype())
+    })?;
+    let rhs_t = rhs.as_typed::<T>().ok_or_else(|| {
+        tenferro_cpu_basic::dtype_mismatch_or_disabled(op, lhs.dtype(), rhs.dtype())
+    })?;
     Ok((lhs_t, rhs_t))
 }
 
@@ -433,15 +445,10 @@ pub(crate) fn gather_read_with_pool(
             ))
         }
         #[allow(unreachable_patterns)]
-        other => return Err(tenferro_cpu_basic::dtype_disabled("gather_read_with_pool", other.dtype())),
-        #[allow(unreachable_patterns)]
-        other => return Err(tenferro_cpu_basic::dtype_disabled("gather_read_with_pool", other.dtype())),
-        #[allow(unreachable_patterns)]
-        other => return Err(tenferro_cpu_basic::dtype_disabled("gather_read_with_pool", other.dtype())),
-        #[allow(unreachable_patterns)]
-        other => return Err(tenferro_cpu_basic::dtype_disabled("gather_read_with_pool", other.dtype())),
-        #[allow(unreachable_patterns)]
-        other => return Err(tenferro_cpu_basic::dtype_disabled("gather_read_with_pool", other.dtype())),
+        other => Err(tenferro_cpu_basic::dtype_disabled(
+            "gather_read_with_pool",
+            other.dtype(),
+        )),
     }
 }
 
@@ -571,15 +578,10 @@ pub(crate) fn slice_read_with_pool(
             dispatch_tensor_view_result!(view, |v| typed_slice_view(buffers, &v, config, exec,))
         }
         #[allow(unreachable_patterns)]
-        other => return Err(tenferro_cpu_basic::dtype_disabled("slice_read_with_pool", other.dtype())),
-        #[allow(unreachable_patterns)]
-        other => return Err(tenferro_cpu_basic::dtype_disabled("slice_read_with_pool", other.dtype())),
-        #[allow(unreachable_patterns)]
-        other => return Err(tenferro_cpu_basic::dtype_disabled("slice_read_with_pool", other.dtype())),
-        #[allow(unreachable_patterns)]
-        other => return Err(tenferro_cpu_basic::dtype_disabled("slice_read_with_pool", other.dtype())),
-        #[allow(unreachable_patterns)]
-        other => return Err(tenferro_cpu_basic::dtype_disabled("slice_read_with_pool", other.dtype())),
+        other => Err(tenferro_cpu_basic::dtype_disabled(
+            "slice_read_with_pool",
+            other.dtype(),
+        )),
     }
 }
 
@@ -655,15 +657,10 @@ pub(crate) fn dynamic_slice_read_with_pool(
             ))
         }
         #[allow(unreachable_patterns)]
-        other => return Err(tenferro_cpu_basic::dtype_disabled("dynamic_slice_read_with_pool", other.dtype())),
-        #[allow(unreachable_patterns)]
-        other => return Err(tenferro_cpu_basic::dtype_disabled("dynamic_slice_read_with_pool", other.dtype())),
-        #[allow(unreachable_patterns)]
-        other => return Err(tenferro_cpu_basic::dtype_disabled("dynamic_slice_read_with_pool", other.dtype())),
-        #[allow(unreachable_patterns)]
-        other => return Err(tenferro_cpu_basic::dtype_disabled("dynamic_slice_read_with_pool", other.dtype())),
-        #[allow(unreachable_patterns)]
-        other => return Err(tenferro_cpu_basic::dtype_disabled("dynamic_slice_read_with_pool", other.dtype())),
+        other => Err(tenferro_cpu_basic::dtype_disabled(
+            "dynamic_slice_read_with_pool",
+            other.dtype(),
+        )),
     }
 }
 
@@ -801,15 +798,10 @@ pub(crate) fn pad_read_with_pool(
             dispatch_tensor_view_result!(view, |v| typed_pad_view(buffers, &v, config, exec,))
         }
         #[allow(unreachable_patterns)]
-        other => return Err(tenferro_cpu_basic::dtype_disabled("pad_read_with_pool", other.dtype())),
-        #[allow(unreachable_patterns)]
-        other => return Err(tenferro_cpu_basic::dtype_disabled("pad_read_with_pool", other.dtype())),
-        #[allow(unreachable_patterns)]
-        other => return Err(tenferro_cpu_basic::dtype_disabled("pad_read_with_pool", other.dtype())),
-        #[allow(unreachable_patterns)]
-        other => return Err(tenferro_cpu_basic::dtype_disabled("pad_read_with_pool", other.dtype())),
-        #[allow(unreachable_patterns)]
-        other => return Err(tenferro_cpu_basic::dtype_disabled("pad_read_with_pool", other.dtype())),
+        other => Err(tenferro_cpu_basic::dtype_disabled(
+            "pad_read_with_pool",
+            other.dtype(),
+        )),
     }
 }
 
@@ -835,7 +827,11 @@ pub(crate) fn concatenate_read_with_pool(
                 .map(|input| match input {
                     TensorRead::Tensor(tensor) => {
                         let typed = TensorAsTyped::<$ty>::as_typed(*tensor).ok_or_else(|| {
-                            tenferro_cpu_basic::dtype_mismatch_or_disabled("concatenate", dtype, tensor.dtype())
+                            tenferro_cpu_basic::dtype_mismatch_or_disabled(
+                                "concatenate",
+                                dtype,
+                                tensor.dtype(),
+                            )
                         })?;
                         Operand::from_typed("concatenate", typed)
                     }
@@ -868,13 +864,16 @@ pub(crate) fn concatenate_read_with_pool(
         #[cfg(feature = "dtype-c64")]
         DType::C64 => concatenate_operands!(tenferro_tensor::Complex64, C64),
         // A caller-owned payload has no CPU operation implementation.
-        DType::External(type_id) => Err(crate::Error::unsupported_dtype(
+        DType::External(type_id) => Err(tenferro_cpu_basic::unsupported_dtype_or_disabled(
             "cpu",
             tenferro_tensor::DType::External(type_id),
             "an externally defined payload is not supported by this CPU operation",
         )),
         #[allow(unreachable_patterns)]
-        other => return Err(tenferro_cpu_basic::dtype_disabled("concatenate_read_with_pool", other)),
+        other => Err(tenferro_cpu_basic::dtype_disabled(
+            "concatenate_read_with_pool",
+            other,
+        )),
     }
 }
 
@@ -918,15 +917,10 @@ pub(crate) fn reverse_read_with_pool(
             dispatch_tensor_view_result!(view, |v| typed_reverse_view(buffers, &v, axes, exec,))
         }
         #[allow(unreachable_patterns)]
-        other => return Err(tenferro_cpu_basic::dtype_disabled("reverse_read_with_pool", other.dtype())),
-        #[allow(unreachable_patterns)]
-        other => return Err(tenferro_cpu_basic::dtype_disabled("reverse_read_with_pool", other.dtype())),
-        #[allow(unreachable_patterns)]
-        other => return Err(tenferro_cpu_basic::dtype_disabled("reverse_read_with_pool", other.dtype())),
-        #[allow(unreachable_patterns)]
-        other => return Err(tenferro_cpu_basic::dtype_disabled("reverse_read_with_pool", other.dtype())),
-        #[allow(unreachable_patterns)]
-        other => return Err(tenferro_cpu_basic::dtype_disabled("reverse_read_with_pool", other.dtype())),
+        other => Err(tenferro_cpu_basic::dtype_disabled(
+            "reverse_read_with_pool",
+            other.dtype(),
+        )),
     }
 }
 
@@ -1104,7 +1098,11 @@ where
         .iter()
         .map(|tensor| {
             let typed = TensorAsTyped::<T>::as_typed(*tensor).ok_or_else(|| {
-                tenferro_cpu_basic::dtype_mismatch_or_disabled("concatenate", first_dtype, tensor.dtype())
+                tenferro_cpu_basic::dtype_mismatch_or_disabled(
+                    "concatenate",
+                    first_dtype,
+                    tensor.dtype(),
+                )
             })?;
             Operand::from_typed("concatenate", typed)
         })
@@ -1476,7 +1474,10 @@ fn try_index_tensor(tensor: &Tensor) -> crate::Result<IndexTensor<'_>> {
         DType::Bool => Err(unsupported_index_dtype(false)),
         DType::C32 | DType::C64 | DType::External(_) => Err(unsupported_index_dtype(true)),
         #[allow(unreachable_patterns)]
-        other => return Err(tenferro_cpu_basic::dtype_disabled("try_index_tensor", other)),
+        other => Err(tenferro_cpu_basic::dtype_disabled(
+            "try_index_tensor",
+            other,
+        )),
     }
 }
 

@@ -17,6 +17,9 @@ fn unsupported_dtype_with_supported(
     dtype: DType,
     supported: &'static str,
 ) -> crate::Error {
+    if !tenferro_cpu_basic::dtype_enabled(dtype) {
+        return tenferro_cpu_basic::dtype_disabled(op, dtype);
+    }
     crate::Error::unsupported(
         op,
         format!("unsupported dtype {dtype:?}; supported dtypes: {supported}"),
@@ -24,6 +27,9 @@ fn unsupported_dtype_with_supported(
 }
 
 fn unsupported_sum_squares_dtype(op: &'static str, dtype: DType) -> crate::Error {
+    if !tenferro_cpu_basic::dtype_enabled(dtype) {
+        return tenferro_cpu_basic::dtype_disabled(op, dtype);
+    }
     let remedy =
         matches!(dtype, DType::I32 | DType::I64).then_some("; convert to F64 before reduction");
     crate::Error::unsupported(
@@ -220,7 +226,10 @@ pub(crate) fn reduce_sum(input: &Tensor, axes: &[usize], exec: Exec<'_>) -> crat
             view, axes, exec,
         )?)),
         #[allow(unreachable_patterns)]
-        other => return Err(tenferro_cpu_basic::dtype_disabled("reduce_sum", other.dtype())),
+        other => Err(tenferro_cpu_basic::dtype_disabled(
+            "reduce_sum",
+            other.dtype(),
+        )),
     }
 }
 
@@ -513,7 +522,10 @@ pub(crate) fn reduce_prod(input: &Tensor, axes: &[usize], exec: Exec<'_>) -> cra
             view, axes, exec,
         )?)),
         #[allow(unreachable_patterns)]
-        other => return Err(tenferro_cpu_basic::dtype_disabled("reduce_prod", other.dtype())),
+        other => Err(tenferro_cpu_basic::dtype_disabled(
+            "reduce_prod",
+            other.dtype(),
+        )),
     }
 }
 
@@ -606,7 +618,10 @@ pub(crate) fn reduce_max(input: &Tensor, axes: &[usize], exec: Exec<'_>) -> crat
             unsupported_dtype_with_supported("reduce_max", input.dtype(), "F32/F64/I32/I64"),
         ),
         #[allow(unreachable_patterns)]
-        other => return Err(tenferro_cpu_basic::dtype_disabled("reduce_max", other.dtype())),
+        other => Err(tenferro_cpu_basic::dtype_disabled(
+            "reduce_max",
+            other.dtype(),
+        )),
     }
 }
 
@@ -693,7 +708,10 @@ pub(crate) fn reduce_min(input: &Tensor, axes: &[usize], exec: Exec<'_>) -> crat
             unsupported_dtype_with_supported("reduce_min", input.dtype(), "F32/F64/I32/I64"),
         ),
         #[allow(unreachable_patterns)]
-        other => return Err(tenferro_cpu_basic::dtype_disabled("reduce_min", other.dtype())),
+        other => Err(tenferro_cpu_basic::dtype_disabled(
+            "reduce_min",
+            other.dtype(),
+        )),
     }
 }
 

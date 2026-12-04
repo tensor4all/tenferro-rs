@@ -86,7 +86,7 @@ fn write_typed<T: tenferro_tensor::TensorScalar>(
 ) -> crate::Result<&mut tenferro_tensor::TypedTensor<T>> {
     let dtype = tensor.dtype();
     tensor.as_typed_mut::<T>().ok_or_else(|| {
-        crate::Error::unsupported_dtype(
+        tenferro_cpu_basic::unsupported_dtype_or_disabled(
             "tensor_write_view",
             dtype,
             "the write view covers the preset scalars",
@@ -127,13 +127,16 @@ fn tensor_write_view(out: TensorWrite<'_>) -> crate::Result<TensorViewMut<'_>> {
                 DType::C64 => Ok(TensorViewMut::C64(
                     write_typed::<tenferro_tensor::Complex64>(tensor)?.as_view_mut(),
                 )),
-                DType::External(..) => Err(crate::Error::unsupported_dtype(
+                DType::External(..) => Err(tenferro_cpu_basic::unsupported_dtype_or_disabled(
                     "tensor_write_view",
                     dtype,
                     "the write view covers the preset scalars",
                 )),
                 #[allow(unreachable_patterns)]
-                other => return Err(tenferro_cpu_basic::dtype_disabled("tensor_write_view", other)),
+                other => Err(tenferro_cpu_basic::dtype_disabled(
+                    "tensor_write_view",
+                    other,
+                )),
             }
         }
         TensorWrite::View(view) => Ok(view),
