@@ -236,23 +236,17 @@ fn structural_ops_share_the_retained_container() {
     assert_eq!(sliced_shape, vec![64, 32]);
 }
 
-/// tenferro-rs#2779 (behaviour change): a structural handle carries a view of its
-/// input's container, so `into_value` refuses it instead of dropping the layout.
+/// tenferro-rs#2779 (behaviour change): a strided view is refused, a compact
+/// slice of a uniquely held root extracts with its layout, a shared root is not
+/// stolen, and an owner-layout handle still extracts.
 #[test]
 fn into_value_refuses_a_structural_view_and_still_extracts_an_owner() {
     use tenferro_ad::IntoValueError;
+    use tenferro_tensor::SliceConfig;
 
     let ctx = EagerRuntime::new().unwrap();
-    let x = var64(&ctx);
-    let transposed = ctx
-        .with_eager_session(&mut CpuEngine::serial(), |s| {
-            let t = s.transpose(&x, &[1, 0])?;
-            let _ = s.duplicate_value(&t)?;
-            Ok::<_, tenferro_ad::Error>(t)
-        })
-        .unwrap();
-    // The session copy above caused the extraction attempt to fail; a plain
-    // untracked structural value is what the refusal is about.
+
+    // A strided view (transpose) is refused with the unchanged handle.
     let untracked = ctx
         .constant_from(Tensor::from_vec_col_major(vec![64, 64], vec![0.5f32; 4096]).unwrap())
         .unwrap();
@@ -262,7 +256,7 @@ fn into_value_refuses_a_structural_view_and_still_extracts_an_owner() {
         })
         .unwrap();
     match structural.into_value() {
-        Err(IntoValueError::Extract { error, .. }) => {
+        Err(IntoValueError::Extract { error, value }) => {
             assert!(
                 matches!(
                     error,
@@ -270,13 +264,66 @@ fn into_value_refuses_a_structural_view_and_still_extracts_an_owner() {
                 ),
                 "a transposed layout is not its owner's compact layout: {error:?}"
             );
+            assert_eq!(value.shape(), &[64, 64]);
         }
         Err(IntoValueError::NotUnique(_)) => {
             panic!("an untracked structural handle is unique, only its layout is a view")
         }
         Ok(_) => panic!("a transposed value must not extract its owner uncompact"),
     }
-    assert_eq!(transposed.shape(), &[64, 64]);
+
+    // A strided slice is refused too, even when its root is uniquely held.
+    let root = ctx
+        .constant_from(Tensor::from_vec_col_major(vec![4], vec![1.0f32, 2.0, 3.0, 4.0]).unwrap())
+        .unwrap();
+    let strided = ctx
+        .with_eager_session(&mut CpuEngine::serial(), |s| {
+            s.slice(
+                &root,
+                SliceConfig {
+                    starts: vec![0],
+                    limits: vec![4],
+                    strides: vec![2],
+                },
+            )
+        })
+        .unwrap();
+    drop(root);
+    assert!(matches!(
+        strided.into_value(),
+        Err(IntoValueError::Extract {
+            error: tenferro_tensor::GroupError::NonCompactDescriptor { .. },
+            ..
+        })
+    ));
+
+    // A compact slice of a uniquely held root extracts the sliced values.
+    let root = ctx
+        .constant_from(Tensor::from_vec_col_major(vec![4], vec![1.0f32, 2.0, 3.0, 4.0]).unwrap())
+        .unwrap();
+    let config = || SliceConfig {
+        starts: vec![1],
+        limits: vec![3],
+        strides: vec![1],
+    };
+    let shared_slice = ctx
+        .with_eager_session(&mut CpuEngine::serial(), |s| s.slice(&root, config()))
+        .unwrap();
+    // While `root` is alive the container is shared: the slice is returned
+    // unchanged as `NotUnique` instead of stealing the root.
+    let shared_slice = match shared_slice.into_value() {
+        Err(IntoValueError::NotUnique(handle)) => handle,
+        other => panic!(
+            "a slice of a shared root must be NotUnique: {:?}",
+            other.is_ok()
+        ),
+    };
+    drop(root);
+    let extracted = shared_slice
+        .into_value()
+        .expect("a compact slice of a uniquely held root extracts");
+    assert_eq!(extracted.shape(), &[2]);
+    assert_eq!(extracted.as_slice::<f32>().unwrap(), &[2.0, 3.0]);
 
     // An owner-layout handle with no live graph still extracts without a copy.
     let owner = ctx

@@ -5459,14 +5459,23 @@ impl EagerTensor {
     /// An eager value is now a retained container plus a layout, so a structural
     /// operation (`transpose`, a compatible `reshape`, `slice`,
     /// `broadcast_in_dim`) presents a *view* of its input's container rather
-    /// than a copy. Extracting a tensor from such a handle is refused with
-    /// [`IntoValueError::Extract`] wrapping
-    /// [`tenferro_tensor::GroupError::NonCompactDescriptor`], because the
-    /// requested layout is not its owner's compact whole-allocation layout and
-    /// handing it back would silently drop the layout. Materialize the value
-    /// explicitly instead ([`EagerSession::duplicate_value`], or
-    /// `ValueGuard::as_slice` for a compact view). A leaf whose layout *is* its
-    /// owner's layout still extracts with no copy.
+    /// than a copy. What `into_value` does with such a handle depends on the
+    /// layout:
+    ///
+    /// - a *compact* view (for example a compact `slice`) of a uniquely held
+    ///   root extracts with no copy; the returned tensor still presents the
+    ///   slice layout over the whole retained root;
+    /// - a strided (non-compact) view such as a `transpose`, a view over a
+    ///   caller-owned payload, is refused with [`IntoValueError::Extract`]
+    ///   wrapping [`tenferro_tensor::GroupError::NonCompactDescriptor`], because
+    ///   handing the owner back would silently drop the layout;
+    /// - a compact view whose root is still shared returns
+    ///   [`IntoValueError::NotUnique`].
+    ///
+    /// Materialize a refused value explicitly instead
+    /// ([`EagerSession::duplicate_value`], or `ValueGuard::as_slice` for a
+    /// compact view). A leaf whose layout *is* its owner's layout still extracts
+    /// with no copy.
     ///
     /// A tracked leaf whose recorded graph is still alive also returns
     /// [`IntoValueError::NotUnique`], because the graph retains the same node;
@@ -6393,10 +6402,11 @@ fn count_eager_registry_lock() {
 }
 
 /// Acquisitions of the AD registry lock on the current thread
-/// (tenferro-rs#2780): one per tracked result and one per reachable leaf in
-/// `backward`, not one per map.
+/// (tenferro-rs#2780): one per tracked result and one per `backward` walk, not
+/// one per map.
 ///
-/// Test and benchmark instrumentation, counted at the lock; not stable API.
+/// Test instrumentation, not stable API. The counter only increments under
+/// `#[cfg(test)]` of `tenferro-ad`, so it always returns 0 from any other target.
 #[doc(hidden)]
 #[must_use]
 pub fn eager_registry_lock_count() -> u64 {

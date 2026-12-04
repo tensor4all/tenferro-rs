@@ -733,11 +733,14 @@ dropped forward handles; unrelated live leaves must not become a mandatory cost
 of ordinary tensors. #1803 residual tuning remains separate from AD correctness.
 
 **D2 behaviour change, implemented (#2779).** `EagerTensor::into_value` refuses
-a handle whose layout is a structural view of its container: extracting would
-hand back the owner without that layout, so the attempt returns
-`IntoValueError::Extract` wrapping `GroupError::NonCompactDescriptor`, and the
-unchanged handle comes back with it. A handle whose layout *is* its owner's
-layout still extracts with no copy. A tracked leaf whose recorded graph is still
+a handle whose layout is a strided (non-compact) view of its container, or a view
+over a caller-owned payload: extracting would hand back the owner without that
+layout, so the attempt returns `IntoValueError::Extract` wrapping
+`GroupError::NonCompactDescriptor`, and the unchanged handle comes back with it.
+A compact view (a compact slice) of a uniquely held root extracts with no copy
+and keeps presenting its slice layout over the whole root; while the root is
+shared it returns `IntoValueError::NotUnique`. A handle whose layout *is* its
+owner's layout still extracts with no copy. A tracked leaf whose recorded graph is still
 alive keeps returning `IntoValueError::NotUnique`, because the graph retains the
 leaf node; the handle keeps that node identity so `backward` can still resolve
 it. Structural ops therefore accumulate through a shared container and
