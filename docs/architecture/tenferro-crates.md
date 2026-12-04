@@ -246,7 +246,10 @@ Rules:
   not own fused execution.
 - `tenferro-cpu-fused` owns runtime-DAG fused elementwise execution and depends
   on basic plus `strided-fused`; it does not depend on ordinary kernel code.
-  Both families receive the enclosing CPU context and pool.
+  Both families receive the enclosing CPU context and pool. `tenferro-cpu` links
+  `tenferro-cpu-fused` only with its `fused` feature (default `full`); the
+  `dtype-*`, `fused`, `nn` and `simd-math` features select compiled kernels and are
+  forwarded by `tenferro-linalg`, `tenferro-einsum` and `tenferro-fft` (#2909).
 - `tenferro-gpu` owns GPU backend implementation and transfer helpers.
 - `tenferro-runtime` owns graph construction, compilation, execution,
   immutable runtime snapshots/reconfiguration, preparation SPI/cache substrate,
