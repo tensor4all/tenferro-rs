@@ -1618,6 +1618,13 @@ host	tenferro-linalg	cpu::tests::managed_cholesky::managed_borrowed_cholesky_res
 host	tenferro-linalg	cpu::tests::managed_cholesky::managed_cholesky_stages_its_factor_in_pooled_storage
 host	tenferro-linalg	cpu::tests::managed_cholesky::managed_snapshot_is_independent_and_rejects_foreign_storage
 host	tenferro-linalg	cpu::tests::managed_cholesky::managed_traced_cholesky_preserves_domain_and_values
+host	tenferro-linalg	cpu::tests::read_into_fallbacks::an_empty_operand_leaves_the_direct_route_and_still_answers
+host	tenferro-linalg	cpu::tests::read_into_fallbacks::defaults_reject_a_bad_destination_before_the_first_write
+host	tenferro-linalg	cpu::tests::read_into_fallbacks::defaults_reject_a_destination_on_another_placement
+host	tenferro-linalg	cpu::tests::read_into_fallbacks::defaults_write_what_the_allocating_entries_return
+host	tenferro-linalg	cpu::tests::read_into_fallbacks::direct_route_c32_arm
+host	tenferro-linalg	cpu::tests::read_into_fallbacks::direct_route_c64_arm
+host	tenferro-linalg	cpu::tests::read_into_fallbacks::padded_destinations_and_non_default_options_take_the_fallback
 host	tenferro-linalg	cpu::tlinalg_error::tests::every_known_variant_maps_to_its_documented_tenferro_error
 host	tenferro-linalg	cpu::tlinalg_error::tests::op_argument_wins_over_the_op_stored_in_the_error
 host	tenferro-linalg	cpu::tlinalg_error::tests::public_path_is_the_mapping_tenferro_uses
@@ -1653,6 +1660,9 @@ host	tenferro-linalg	gpu_provider::tests::named_vendor_available_is_chosen_witho
 host	tenferro-linalg	gpu_provider::tests::named_vendor_is_never_rerouted
 host	tenferro-linalg	gpu_provider::tests::not_built_is_distinct_from_unavailable
 host	tenferro-linalg	gpu_provider::tests::system_probe_reports_rocm_not_built_when_the_feature_is_off
+host	tenferro-linalg	results::tests::every_result_struct_round_trips_through_the_positional_list
+host	tenferro-linalg	results::tests::gauge_in_place_hands_the_fields_to_the_routine_in_order
+host	tenferro-linalg	results::tests::result_structs_convert_to_the_former_tuples
 host	tenferro-linalg	traced::tests::p_norm_rejects_zero_and_non_finite_orders
 host	tenferro-linalg	api::tests::registry::api_docs_are_current
 host	tenferro-linalg	api::tests::registry::declared_into_ops_are_overwrite_only
@@ -1667,6 +1677,7 @@ host	tenferro-linalg::cpu_linalg_allocation	borrowed_entries_keep_their_steady_s
 host	tenferro-linalg::cpu_linalg_allocation	cpu_linalg_routes_take_their_scratch_from_the_session_buffer_pool
 host	tenferro-linalg::cpu_linalg_allocation	into_entries_allocate_nothing_per_call_in_steady_state
 host	tenferro-linalg::cpu_linalg_allocation	remaining_linalg_families_keep_their_steady_state_allocation_counts
+host	tenferro-linalg::cpu_linalg_allocation	solve_into_and_complex_eigh_into_allocate_nothing_per_call
 host	tenferro-linalg::gpu_provider_system	system_selection_is_consistent_with_what_each_vendor_reports
 host	tenferro-linalg::integration	backend_errors::a_host_payload_cannot_be_relabelled_as_device_memory
 host	tenferro-linalg::integration	backend_errors::cholesky_rejects_rank_less_than_two_even_when_zero_dim
@@ -1682,6 +1693,7 @@ host	tenferro-linalg::integration	backend_errors::cpu_values_only_decompositions
 host	tenferro-linalg::integration	backend_errors::default_svd_read_returns_explicit_backend_boundary_error
 host	tenferro-linalg::integration	backend_errors::full_piv_lu_solve_rejects_batch_mismatch_without_backend_panic
 host	tenferro-linalg::integration	backend_errors::full_piv_lu_solve_rejects_invalid_dtype_pairs_before_zero_dim_fast_path
+host	tenferro-linalg::integration	backend_errors::portable_read_into_defaults_write_what_the_allocating_entries_return
 host	tenferro-linalg::integration	backend_errors::solve_rejects_invalid_dtype_pairs_before_zero_dim_fast_path
 host	tenferro-linalg::integration	backend_errors::solve_rejects_singular_matrix
 host	tenferro-linalg::integration	backend_errors::triangular_solve_rejects_batch_mismatch_without_backend_panic
