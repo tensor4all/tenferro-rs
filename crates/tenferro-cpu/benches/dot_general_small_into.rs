@@ -33,7 +33,12 @@ fn f64_tensor(n: usize, salt: f64) -> Tensor {
 
 fn c64_tensor(n: usize, salt: f64) -> Tensor {
     let v = (0..n * n)
-        .map(|i| Complex64::new(((i * 7 + 3) % 11) as f64 * 0.25 + salt, ((i * 5 + 1) % 13) as f64 * 0.125))
+        .map(|i| {
+            Complex64::new(
+                ((i * 7 + 3) % 11) as f64 * 0.25 + salt,
+                ((i * 5 + 1) % 13) as f64 * 0.125,
+            )
+        })
         .collect();
     Tensor::from_vec_col_major(vec![n, n], v).unwrap()
 }

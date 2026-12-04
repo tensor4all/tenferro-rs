@@ -231,7 +231,16 @@ impl DotL1 {
                 Arc::clone(plan)
             }
             None => self.fill::<T>(
-                exec, plans, reads, out_t, dims, config, accumulation, index, epoch, slot_of,
+                exec,
+                plans,
+                reads,
+                out_t,
+                dims,
+                config,
+                accumulation,
+                index,
+                epoch,
+                slot_of,
             )?,
         };
 
@@ -241,7 +250,11 @@ impl DotL1 {
         if !(a.is_host_memory() && b.is_host_memory() && d.is_host_memory()) {
             return None;
         }
-        let (a, b, d) = (a.host_data().ok()?, b.host_data().ok()?, d.host_data_mut().ok()?);
+        let (a, b, d) = (
+            a.host_data().ok()?,
+            b.host_data().ok()?,
+            d.host_data_mut().ok()?,
+        );
         let result = plan.execute_slices_accum(
             exec,
             alpha,

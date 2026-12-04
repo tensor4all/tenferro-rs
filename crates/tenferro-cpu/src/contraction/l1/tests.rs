@@ -26,7 +26,12 @@ fn f64_data(len: usize, seed: f64) -> Vec<f64> {
 
 fn c64_data(len: usize, seed: f64) -> Vec<Complex64> {
     (0..len)
-        .map(|i| Complex64::new(((i as f64 + seed) * 0.21).cos(), ((i as f64) * 0.13 - seed).sin()))
+        .map(|i| {
+            Complex64::new(
+                ((i as f64 + seed) * 0.21).cos(),
+                ((i as f64) * 0.13 - seed).sin(),
+            )
+        })
         .collect()
 }
 
@@ -198,7 +203,11 @@ fn clearing_or_rebounding_the_plan_cache_invalidates_every_engine_slot() {
     assert_eq!(first.dot_l1.stats(), DotL1Stats { hits: 1, fills: 1 });
     plans.clear();
     run(&mut first);
-    assert_eq!(first.dot_l1.stats().fills, 2, "a cleared cache refills the slot");
+    assert_eq!(
+        first.dot_l1.stats().fills,
+        2,
+        "a cleared cache refills the slot"
+    );
     plans.set_contraction_capacity(0);
     run(&mut first);
     run(&mut first);
