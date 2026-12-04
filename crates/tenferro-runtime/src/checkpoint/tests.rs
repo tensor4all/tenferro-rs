@@ -69,3 +69,50 @@ fn a_shared_retained_value_is_returned_unchanged() {
     drop(refused);
     assert!(other.try_into_tensor().is_ok());
 }
+
+/// A compact slice of a uniquely held root is handed back as an owner that
+/// still presents the slice layout over the whole retained root (#2023).
+#[test]
+fn a_compact_slice_of_a_unique_root_extracts_with_its_layout() {
+    let tensor = Tensor::from_vec_col_major(vec![4], vec![1.0_f64, 2.0, 3.0, 4.0]).unwrap();
+    let retained = RetainedValue::from_tensor(tensor);
+    let slice_layout = tenferro_tensor::TensorLayout::<tenferro_tensor::DynRank>::from_parts(
+        [2usize].into_iter().collect(),
+        [1isize].into_iter().collect(),
+        1,
+        4,
+    )
+    .expect("a slice inside the root");
+    let slice = retained
+        .with_layout(slice_layout)
+        .expect("a checked layout");
+    drop(retained);
+    assert!(!slice.is_owner_layout());
+
+    let tensor = slice.try_into_tensor().expect("a unique compact slice");
+    assert_eq!(tensor.shape(), &[2]);
+    assert_eq!(tensor.as_slice::<f64>().unwrap(), &[2.0, 3.0]);
+}
+
+/// While the owner handle is alive the slice is shared, so it is refused
+/// unchanged instead of stealing the root.
+#[test]
+fn a_compact_slice_of_a_shared_root_stays_shared() {
+    let tensor = Tensor::from_vec_col_major(vec![4], vec![1.0_f64, 2.0, 3.0, 4.0]).unwrap();
+    let retained = RetainedValue::from_tensor(tensor);
+    let slice_layout = tenferro_tensor::TensorLayout::<tenferro_tensor::DynRank>::from_parts(
+        [2usize].into_iter().collect(),
+        [1isize].into_iter().collect(),
+        1,
+        4,
+    )
+    .expect("a slice inside the root");
+    let slice = retained
+        .with_layout(slice_layout)
+        .expect("a checked layout");
+
+    assert!(matches!(
+        slice.try_into_tensor().unwrap_err(),
+        RetainedIntoError::Shared(_)
+    ));
+}

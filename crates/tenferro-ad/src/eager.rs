@@ -617,6 +617,22 @@ fn retained_record_from_tensor(tensor: Tensor) -> Arc<AdValueRecord> {
     Arc::new(RetainedValue::from_tensor(tensor))
 }
 
+/// Retain the engine-session value of a leaf that could not move whole.
+///
+/// A device or non-compact tensor keeps its descriptor in a pooled allocation
+/// group, so an eager read of it is a descriptor view and an in-place or
+/// borrowed device read keeps its allocation-group path (tenferro-rs#2779).
+fn retained_record_for_session_value(tensor: Tensor) -> Arc<AdValueRecord> {
+    if matches!(tensor.dtype(), DType::External(_)) {
+        // A caller-owned payload owns no allocation group.
+        return retained_record_from_tensor(tensor);
+    }
+    match RetainedValue::from_tensor_value(TensorValue::from_tensor(tensor)) {
+        Ok(retained) => Arc::new(retained),
+        Err(error) => unreachable!("a preset tensor transfers into a group: {error}"),
+    }
+}
+
 fn retained_record_from_group(
     group: AllocationGroup,
     slot: DescriptorSlot,
@@ -5165,7 +5181,7 @@ impl EagerTensor {
             semantic_value,
             key.clone(),
         );
-        let value = retained_record_from_tensor(tensor);
+        let value = retained_record_for_session_value(tensor);
         Self::from_parts(EagerTensorParts {
             ctx,
             key,

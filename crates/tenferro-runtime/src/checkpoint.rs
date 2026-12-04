@@ -409,7 +409,18 @@ impl RetainedValue {
     #[allow(clippy::result_large_err)]
     #[doc(hidden)]
     pub fn try_into_tensor(self) -> std::result::Result<Tensor, RetainedIntoError> {
-        if !self.is_owner_layout() {
+        let owner_layout = self.is_owner_layout();
+        // A strided view can never be handed back as an owner, shared or not, so
+        // it is refused before uniqueness is asked; only a compact view (a slice)
+        // of a uniquely held root is re-seated below.
+        let compact_view = self.layout.is_compact_col_major().unwrap_or(false);
+        if !owner_layout
+            && (!compact_view
+                || matches!(
+                    self.container.as_ref(),
+                    RetentionContainer::CallerOwned { .. }
+                ))
+        {
             // No slot index names the refusal: the handle presents a view, not
             // one descriptor of a group.
             return Err(RetainedIntoError::Extract {
@@ -422,26 +433,62 @@ impl RetainedValue {
             dtype,
             layout,
         } = self;
-        match Arc::try_unwrap(container) {
-            Ok(RetentionContainer::Pooled { group, slot }) => match group.into_tensor(slot) {
-                Ok(tensor) => Ok(tensor),
-                Err((group, error)) => Err(RetainedIntoError::Extract {
-                    value: Self {
-                        container: Arc::new(RetentionContainer::Pooled { group, slot }),
-                        dtype,
-                        layout,
-                    },
-                    error,
-                }),
-            },
-            Ok(RetentionContainer::CallerOwned { tensor })
-            | Ok(RetentionContainer::Owned { tensor }) => Ok(*tensor),
-            Err(container) => Err(RetainedIntoError::Shared(Self {
-                container,
+        let container = match Arc::try_unwrap(container) {
+            Ok(container) => container,
+            Err(container) => {
+                return Err(RetainedIntoError::Shared(Self {
+                    container,
+                    dtype,
+                    layout,
+                }))
+            }
+        };
+        match container {
+            RetentionContainer::Pooled { group, slot } => {
+                Self::extract_group(group, slot, dtype, layout, owner_layout)
+            }
+            RetentionContainer::CallerOwned { tensor } => Ok(*tensor),
+            RetentionContainer::Owned { tensor } if owner_layout => Ok(*tensor),
+            RetentionContainer::Owned { tensor } => {
+                // A view over a uniquely held compact owner: re-seat the owner as
+                // a one-descriptor group so the slice layout can be applied
+                // without copying (tenferro-rs#2023).
+                match AllocationGroup::from_tensors(vec![*tensor]) {
+                    Ok((group, slots)) => {
+                        Self::extract_group(group, slots[0], dtype, layout, false)
+                    }
+                    Err(error) => unreachable!("an owned host tensor has a group: {error}"),
+                }
+            }
+        }
+    }
+
+    /// Extract a uniquely held group descriptor, presenting `layout` over the
+    /// retained root when it differs from the descriptor's own.
+    #[allow(clippy::result_large_err)]
+    fn extract_group(
+        group: AllocationGroup,
+        slot: DescriptorSlot,
+        dtype: DType,
+        layout: TensorLayout<DynRank>,
+        owner_layout: bool,
+    ) -> std::result::Result<Tensor, RetainedIntoError> {
+        let extracted = if owner_layout {
+            group.into_tensor(slot)
+        } else {
+            // A compact slice of a uniquely held root: the owner is handed back
+            // presenting the slice layout, so the whole root survives and the
+            // descriptor still bounds writes (tenferro-rs#2023).
+            group.into_tensor_with_layout(slot, &layout)
+        };
+        extracted.map_err(|(group, error)| RetainedIntoError::Extract {
+            value: Self {
+                container: Arc::new(RetentionContainer::Pooled { group, slot }),
                 dtype,
                 layout,
-            })),
-        }
+            },
+            error,
+        })
     }
 }
 
