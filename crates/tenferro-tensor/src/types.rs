@@ -1302,7 +1302,21 @@ pub struct TypedTensor<T, R: TensorRank = DynRank, D: Representation = Dynamic> 
     /// Column-major element strides, cached at construction so a strided view of
     /// this tensor borrows its layout instead of recomputing it per operation.
     layout: StrideVec,
+    /// Whether `layout` is the compact column-major stride vector of `shape`,
+    /// stored so that asking is a field read instead of a recomputation (#2769).
+    /// Set wherever shape or strides are set.
+    col_major_compact: bool,
     storage: D::Storage<T, R>,
+}
+
+/// Whether `strides` is the compact column-major stride vector of `shape`
+/// (an empty extent makes any strides compact, as in
+/// [`TensorLayout::is_compact_col_major`]).
+fn strides_are_col_major_compact(shape: &[usize], strides: &[isize]) -> bool {
+    if shape.contains(&0) {
+        return true;
+    }
+    col_major_strides(shape).is_ok_and(|expected| expected.as_slice() == strides)
 }
 
 /// Validate and adopt a column-major host vector as a statically host-owned tensor.
@@ -1321,6 +1335,7 @@ fn typed_host_tensor_from_vec_col_major<T, R: TensorRank>(
         shape,
         placement: <Host as Representation>::default_placement(),
         layout,
+        col_major_compact: true,
         storage: HostStorage {
             data: HostData::new(data),
         },
@@ -1576,6 +1591,7 @@ impl<T, R: TensorRank> TypedTensor<T, R, Host> {
             shape: self.shape,
             placement: self.placement,
             layout: self.layout,
+            col_major_compact: self.col_major_compact,
             storage: DynamicStorage::Host(self.storage),
         }
     }
@@ -1896,6 +1912,7 @@ impl<T: TensorScalar, R: TensorRank> TypedTensor<T, R, Host> {
             shape,
             placement,
             layout,
+            col_major_compact,
             storage,
         } = self;
         let group = promote_host_group(shape.clone(), storage.data)?;
@@ -1903,6 +1920,7 @@ impl<T: TensorScalar, R: TensorRank> TypedTensor<T, R, Host> {
             shape,
             placement,
             layout,
+            col_major_compact,
             storage: GroupStorage {
                 group: Box::new(group),
             },
@@ -2042,6 +2060,7 @@ impl<T, R: TensorRank> TypedTensor<T, R, Gpu> {
                     shape: group_shape,
                     placement,
                     layout: stride_vec(layout.strides()),
+                    col_major_compact: strides_are_col_major_compact(layout.shape(), layout.strides()),
                     storage: GroupStorage {
                         group: Box::new(group),
                     },
@@ -2066,6 +2085,7 @@ impl<T, R: TensorRank> TypedTensor<T, R, Gpu> {
             shape: self.shape,
             placement: self.placement,
             layout: self.layout,
+            col_major_compact: self.col_major_compact,
             storage: DynamicStorage::Group(self.storage),
         }
     }
@@ -2196,6 +2216,7 @@ impl<T, R: TensorRank> TypedTensor<T, R, Dynamic> {
             shape,
             placement,
             layout,
+            col_major_compact,
             storage,
         } = self;
         match storage {
@@ -2209,6 +2230,7 @@ impl<T, R: TensorRank> TypedTensor<T, R, Dynamic> {
                 shape,
                 placement,
                 layout,
+                col_major_compact,
                 storage: host,
             }),
             DynamicStorage::Group(group) => Err(ReinterpretError::new(
@@ -2216,6 +2238,7 @@ impl<T, R: TensorRank> TypedTensor<T, R, Dynamic> {
                     shape,
                     placement,
                     layout,
+                    col_major_compact,
                     storage: DynamicStorage::Group(group),
                 },
                 crate::Error::runtime_state(
@@ -2252,6 +2275,7 @@ impl<T, R: TensorRank> TypedTensor<T, R, Dynamic> {
             shape,
             placement,
             layout,
+            col_major_compact,
             storage,
         } = self;
         match storage {
@@ -2259,6 +2283,7 @@ impl<T, R: TensorRank> TypedTensor<T, R, Dynamic> {
                 shape,
                 placement,
                 layout,
+                col_major_compact,
                 storage: group,
             }),
             DynamicStorage::Host(host) => Err(ReinterpretError::new(
@@ -2266,6 +2291,7 @@ impl<T, R: TensorRank> TypedTensor<T, R, Dynamic> {
                     shape,
                     placement,
                     layout,
+                    col_major_compact,
                     storage: DynamicStorage::Host(host),
                 },
                 crate::Error::runtime_state(
@@ -2386,8 +2412,7 @@ impl<T, R: TensorRank> TypedTensor<T, R, Dynamic> {
     /// canonicalize an owned tensor must use this accessor.
     pub(crate) fn physical_layout(&self) -> TensorLayout<R> {
         match &self.storage {
-            DynamicStorage::Host(_) => TensorLayout::<R>::compact(self.shape.clone())
-                .unwrap_or_else(|err| unreachable!("validated owned shape: {err}")),
+            DynamicStorage::Host(_) => self.compact_layout(),
             DynamicStorage::Group(core) => group_physical_layout(&core.group),
         }
     }
@@ -2470,6 +2495,7 @@ impl<T> TypedTensor<T, DynRank, Dynamic> {
             DynamicStorage::Host(_) => {
                 self.shape = shape_vec(shape);
                 self.layout = layout;
+                self.col_major_compact = true;
                 true
             }
             DynamicStorage::Group(storage) => {
@@ -2514,6 +2540,7 @@ impl<T> TypedTensor<T, DynRank, Dynamic> {
                 self.restore_group(group, slot, allocation_index);
                 self.shape = shape_vec(shape);
                 self.layout = layout;
+                self.col_major_compact = true;
                 true
             }
         }
@@ -2621,6 +2648,17 @@ impl<T, R: TensorRank, D: Representation> TypedTensor<T, R, D> {
     /// assert_eq!(t.layout().strides(), &[1, 2]);
     /// ```
     pub fn layout(&self) -> TensorLayout<R> {
+        self.compact_layout()
+    }
+
+    /// The compact column-major layout of this owner, from the stored strides.
+    fn compact_layout(&self) -> TensorLayout<R> {
+        if self.col_major_compact {
+            return TensorLayout::from_stored_compact_col_major(self.shape.clone(), &self.layout)
+                .unwrap_or_else(|err| unreachable!("validated owned shape: {err}"));
+        }
+        // A group-backed owner whose descriptor is strided keeps the compact
+        // construction layout as its reported layout.
         TensorLayout::compact(self.shape.clone())
             .unwrap_or_else(|err| unreachable!("validated owned shape: {err}"))
     }
@@ -2709,9 +2747,8 @@ impl<T, R: TensorRank, D: Representation> TypedTensor<T, R, D> {
     /// [`tenferro_tensor_core::ValidationError::IntegerOverflow`] when
     /// compactness arithmetic overflows.
     pub fn is_col_major_contiguous(&self) -> crate::Result<bool> {
-        self.layout()
-            .is_compact_col_major()
-            .map_err(|err| tensor_layout_error("TypedTensor::is_col_major_contiguous", err))
+        // `layout()` is the compact construction layout by definition.
+        Ok(true)
     }
 
     /// Return a compact string summary of this tensor's layout metadata.
@@ -8115,6 +8152,7 @@ pub(crate) fn tensor_from_group(
             shape: shape_vec(layout.shape()),
             placement,
             layout: stride_vec(layout.strides()),
+            col_major_compact: strides_are_col_major_compact(layout.shape(), layout.strides()),
             storage: DynamicStorage::Group(GroupStorage {
                 group: Box::new(OwnedTensorGroup {
                     group,
@@ -10669,6 +10707,7 @@ fn try_typed_tensor_from_vec_col_major<T, R: TensorRank>(
         shape,
         placement: default_placement(),
         layout,
+        col_major_compact: true,
         storage: DynamicStorage::Host(HostStorage {
             data: HostData::new(data),
         }),
@@ -10745,6 +10784,7 @@ fn typed_tensor_from_backend_allocation<T: TensorScalar + Send + Sync + 'static,
         shape,
         placement,
         layout: stride_vec(layout.strides()),
+        col_major_compact: strides_are_col_major_compact(layout.shape(), layout.strides()),
         storage: DynamicStorage::Group(GroupStorage {
             group: Box::new(OwnedTensorGroup {
                 group,
@@ -10778,6 +10818,7 @@ fn try_typed_tensor_from_buffer_col_major<
                 shape: group_shape,
                 placement,
                 layout: stride_vec(layout.strides()),
+                col_major_compact: strides_are_col_major_compact(layout.shape(), layout.strides()),
                 storage: DynamicStorage::Host(HostStorage {
                     data: HostData::new(data),
                 }),
@@ -10793,6 +10834,7 @@ fn try_typed_tensor_from_buffer_col_major<
                 shape: group_shape,
                 placement,
                 layout: stride_vec(layout.strides()),
+                col_major_compact: strides_are_col_major_compact(layout.shape(), layout.strides()),
                 storage: DynamicStorage::Group(GroupStorage {
                     group: Box::new(group),
                 }),
@@ -10924,6 +10966,7 @@ impl<T, R: TensorRank> TypedTensor<T, R> {
             shape,
             placement,
             layout,
+            col_major_compact,
             storage,
         } = self;
         match storage {
@@ -10937,6 +10980,7 @@ impl<T, R: TensorRank> TypedTensor<T, R> {
                                 shape,
                                 placement,
                                 layout,
+                                col_major_compact,
                                 storage: DynamicStorage::Group(GroupStorage { group }),
                             },
                             error,
@@ -10961,6 +11005,7 @@ impl<T, R: TensorRank> TypedTensor<T, R> {
                             shape,
                             placement,
                             layout,
+                            col_major_compact,
                             storage: DynamicStorage::Group(GroupStorage {
                                 group: Box::new(group),
                             }),
@@ -11284,6 +11329,7 @@ impl<T, R: TensorRank> TypedTensor<T, R> {
             shape,
             placement,
             layout: stride_vec(layout.strides()),
+            col_major_compact: strides_are_col_major_compact(layout.shape(), layout.strides()),
             storage,
         })
     }
@@ -11782,6 +11828,7 @@ impl<T: TensorScalar, R: TensorRank> TypedTensor<T, R> {
             shape,
             placement,
             layout,
+            col_major_compact,
             storage,
         } = self;
         match storage {
@@ -11792,6 +11839,7 @@ impl<T: TensorScalar, R: TensorRank> TypedTensor<T, R> {
                     shape,
                     placement,
                     layout,
+                    col_major_compact,
                     storage: DynamicStorage::Group(GroupStorage {
                         group: Box::new(group),
                     }),
@@ -11801,6 +11849,7 @@ impl<T: TensorScalar, R: TensorRank> TypedTensor<T, R> {
                 shape,
                 placement,
                 layout,
+                col_major_compact,
                 storage: DynamicStorage::Group(core),
             },
         }
@@ -11941,6 +11990,7 @@ fn reinterpret_owned<S: TensorScalar, U: TensorScalar, R: TensorRank>(
         shape,
         placement,
         layout,
+        col_major_compact,
         storage,
     } = owner.into_managed();
     let DynamicStorage::Group(GroupStorage { group }) = storage else {
@@ -11955,6 +12005,10 @@ fn reinterpret_owned<S: TensorScalar, U: TensorScalar, R: TensorRank>(
             shape: shape_vec(target_layout.shape()),
             placement,
             layout: stride_vec(target_layout.strides()),
+            col_major_compact: strides_are_col_major_compact(
+                target_layout.shape(),
+                target_layout.strides(),
+            ),
             storage: DynamicStorage::Group(GroupStorage {
                 group: Box::new(group),
             }),
@@ -11964,6 +12018,7 @@ fn reinterpret_owned<S: TensorScalar, U: TensorScalar, R: TensorRank>(
                 shape,
                 placement,
                 layout,
+                col_major_compact,
                 storage: DynamicStorage::Group(GroupStorage {
                     group: Box::new(group),
                 }),
@@ -12909,9 +12964,10 @@ impl Tensor {
     /// compactness arithmetic overflows.
     pub fn is_col_major_contiguous(&self) -> crate::Result<bool> {
         match &self.payload {
-            TensorPayload::Native(_) => tensor_layout(self)
-                .is_compact_col_major()
-                .map_err(|err| tensor_layout_error("Tensor::is_col_major_contiguous", err)),
+            // The fact is stored with the owner, set wherever its shape or strides are.
+            TensorPayload::Native(preset) => {
+                Ok(with_preset!(preset, |typed| typed.col_major_compact))
+            }
             // The payload is a compact column-major host tensor by construction.
             TensorPayload::External(..) => Ok(true),
         }

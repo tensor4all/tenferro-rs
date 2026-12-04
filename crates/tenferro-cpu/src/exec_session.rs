@@ -805,6 +805,7 @@ impl SessionCachedDot for CpuEngine {
         accumulation: DotGeneralAccumulation,
         out: TensorWrite<'_>,
     ) -> crate::Result<()> {
+        let mut out = out;
         if matches!(
             lhs.dtype(),
             DType::F32 | DType::F64 | DType::C32 | DType::C64
@@ -814,11 +815,11 @@ impl SessionCachedDot for CpuEngine {
                     exec,
                     plans,
                     cache_slot,
-                    lhs,
-                    rhs,
+                    &lhs,
+                    &rhs,
                     config,
                     accumulation,
-                    out,
+                    &mut out,
                 )
             });
         }

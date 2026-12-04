@@ -52,3 +52,17 @@ fn a_rank_change_recomputes_the_layout() {
     assert_eq!(ranked.shape(), &[2, 3]);
     assert_eq!(ranked.strides(), expected(&[2, 3]));
 }
+
+/// #2769 D1: the stored compactness fact follows a metadata-only reshape.
+#[test]
+fn stored_layout_facts_follow_in_place_reshape() {
+    let mut t =
+        tenferro_tensor::TypedTensor::<f64>::from_vec_col_major(vec![2, 3], vec![0.0; 6]).unwrap();
+    assert!(t.is_col_major_contiguous().unwrap());
+    assert!(t.try_reshape_in_place(&[3, 2]));
+    assert_eq!(t.strides(), &[1, 3]);
+    assert_eq!(t.layout().strides(), &[1, 3]);
+    assert!(t.is_col_major_contiguous().unwrap());
+    let tensor = tenferro_tensor::Tensor::from_typed(t);
+    assert!(tensor.is_col_major_contiguous().unwrap());
+}

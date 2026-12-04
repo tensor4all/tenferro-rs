@@ -117,3 +117,7 @@ path = "tests/prepared_dot.rs"
 [[bench]]
 name = "prepared_dot_replay"
 harness = false
+
+[[bench]]
+name = "eager_small_ops"
+harness = false

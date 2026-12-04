@@ -749,17 +749,17 @@ fn initialized<T: Scalar>(
     exec: &mut Exec<'_>,
     plans: &crate::CpuPlanCache,
     slot: Option<usize>,
-    lhs: TypedTensorView<'_, T>,
-    rhs: TypedTensorView<'_, T>,
-    mut out: TypedTensorViewMut<'_, T>,
+    lhs: &TypedTensorView<'_, T>,
+    rhs: &TypedTensorView<'_, T>,
+    out: &mut TypedTensorViewMut<'_, T>,
     config: &DotGeneralConfig,
     accumulation: DotGeneralAccumulation,
     alpha: T,
     beta: T,
 ) -> crate::Result<()> {
     let key = key(
-        &lhs,
-        &rhs,
+        lhs,
+        rhs,
         Layout::new(out.shape(), out.strides(), out.offset()),
         accumulation,
         exec.budget(),
@@ -862,77 +862,72 @@ pub(crate) fn dot_fresh(
     dispatch!(F32, F64, C32, C64)
 }
 
-fn writable_view<'a>(out: TensorWrite<'a>, op: &'static str) -> crate::Result<TensorViewMut<'a>> {
-    Ok(match out {
-        TensorWrite::View(view) => view,
-        TensorWrite::Tensor(tensor) => {
-            macro_rules! view { ($($variant:ident => $ty:ty),*) => { match tensor.dtype() {
-                $(tenferro_tensor::DType::$variant => TensorViewMut::$variant(tensor.as_typed_mut::<$ty>()
-                    .ok_or_else(|| crate::Error::runtime_state(op, "incompatible typed output"))?.as_view_mut()),)*
-                dtype => return Err(crate::Error::unsupported_dtype(op, dtype, crate::cpu_contraction_unsupported_dtype_message(dtype))),
-            } }; }
-            view!(F32 => f32, F64 => f64, C32 => num_complex::Complex32, C64 => num_complex::Complex64)
-        }
-    })
+fn writable_view<'a>(tensor: &'a mut Tensor, op: &'static str) -> crate::Result<TensorViewMut<'a>> {
+    macro_rules! view { ($($variant:ident => $ty:ty),*) => { match tensor.dtype() {
+        $(tenferro_tensor::DType::$variant => TensorViewMut::$variant(tensor.as_typed_mut::<$ty>()
+            .ok_or_else(|| crate::Error::runtime_state(op, "incompatible typed output"))?.as_view_mut()),)*
+        dtype => return Err(crate::Error::unsupported_dtype(op, dtype, crate::cpu_contraction_unsupported_dtype_message(dtype))),
+    } }; }
+    Ok(view!(F32 => f32, F64 => f64, C32 => num_complex::Complex32, C64 => num_complex::Complex64))
 }
 
+/// Dispatch one validated contraction on the scalar type shared by the views.
 #[allow(clippy::too_many_arguments)]
-pub(crate) fn dot_into(
+fn dispatch_initialized(
     exec: &mut Exec<'_>,
     plans: &crate::CpuPlanCache,
     slot: Option<usize>,
-    lhs: TensorRead<'_>,
-    rhs: TensorRead<'_>,
+    lhs: &TensorView<'_>,
+    rhs: &TensorView<'_>,
+    out: &mut TensorViewMut<'_>,
     config: &DotGeneralConfig,
     accumulation: DotGeneralAccumulation,
-    out: TensorWrite<'_>,
 ) -> crate::Result<()> {
-    crate::dot_runtime::validate_dot_general(&lhs, &rhs, &out, config, accumulation)?;
-    if lhs.dtype() != rhs.dtype() {
-        return Err(crate::Error::dtype_mismatch(
-            "dot_general",
-            lhs.dtype(),
-            rhs.dtype(),
-        ));
-    }
-    if lhs.dtype() != out.dtype() {
-        return Err(crate::Error::dtype_mismatch(
-            "dot_general",
-            lhs.dtype(),
-            out.dtype(),
-        ));
-    }
-    let shape = tenferro_tensor::backend::dot_general_output_shape(
-        lhs.shape(),
-        rhs.shape(),
-        config,
-        "dot_general",
-    )?;
-    if shape.as_slice() != out.shape() {
-        return Err(crate::Error::shape_mismatch(
-            "dot_general",
-            shape.to_vec(),
-            out.shape().to_vec(),
-        ));
-    }
-    for scalar in [accumulation.alpha, accumulation.beta] {
-        if scalar.dtype() != lhs.dtype() {
-            return Err(crate::Error::dtype_mismatch(
-                "dot_general",
-                lhs.dtype(),
-                scalar.dtype(),
-            ));
-        }
-    }
-    let out = writable_view(out, "dot_general")?;
     macro_rules! dispatch {
-        ($($variant:ident),*) => { match (crate::preset_view("dot_general", lhs)?, crate::preset_view("dot_general", rhs)?, out, accumulation.alpha, accumulation.beta) {
+        ($($variant:ident),*) => { match (lhs, rhs, out, accumulation.alpha, accumulation.beta) {
             $((TensorView::$variant(a), TensorView::$variant(b), TensorViewMut::$variant(d), ContractionScalar::$variant(alpha), ContractionScalar::$variant(beta)) =>
                 initialized(exec, plans, slot, a, b, d, config, accumulation, alpha, beta),)*
             _ => Err(crate::Error::runtime_state("dot_general", "operands and accumulation scalars must have matching supported dtypes")),
         } };
     }
     dispatch!(F32, F64, C32, C64)
+}
+
+/// `out += alpha * lhs . rhs + beta * out` on borrowed operands.
+///
+/// Public signatures take the reads by value (one move at the entry); everything
+/// below borrows them (#2769 D2). The one validation pass is
+/// [`crate::dot_runtime::validate_dot_general`]; its dtype, output-shape and
+/// scalar checks are not repeated here (#2769 D3).
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn dot_into(
+    exec: &mut Exec<'_>,
+    plans: &crate::CpuPlanCache,
+    slot: Option<usize>,
+    lhs: &TensorRead<'_>,
+    rhs: &TensorRead<'_>,
+    config: &DotGeneralConfig,
+    accumulation: DotGeneralAccumulation,
+    out: &mut TensorWrite<'_>,
+) -> crate::Result<()> {
+    let validated = crate::dot_runtime::validate_dot_general(lhs, rhs, out, config, accumulation)?;
+    debug_assert_eq!(lhs.dtype(), validated.dtype());
+    debug_assert_eq!(rhs.dtype(), validated.dtype());
+    debug_assert_eq!(out.dtype(), validated.dtype());
+    debug_assert_eq!(accumulation.alpha.dtype(), validated.dtype());
+    debug_assert_eq!(accumulation.beta.dtype(), validated.dtype());
+    let (mut lhs_slot, mut rhs_slot) = (None, None);
+    let lhs = crate::preset_view_ref("dot_general", lhs, &mut lhs_slot)?;
+    let rhs = crate::preset_view_ref("dot_general", rhs, &mut rhs_slot)?;
+    match out {
+        TensorWrite::View(view) => {
+            dispatch_initialized(exec, plans, slot, lhs, rhs, view, config, accumulation)
+        }
+        TensorWrite::Tensor(tensor) => {
+            let mut view = writable_view(tensor, "dot_general")?;
+            dispatch_initialized(exec, plans, slot, lhs, rhs, &mut view, config, accumulation)
+        }
+    }
 }
 
 impl crate::CpuPlanCache {
