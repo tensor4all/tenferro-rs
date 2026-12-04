@@ -147,7 +147,10 @@ Internal: tenferro-core-ops
 The dependency direction is deliberately one-way. Arrows below mean
 "depends on". The CPU-to-runtime line records the implemented runtime
 registration adapters: Phase 4 preparation metadata and the Phase 5
-runtime-owned execution bridge. It is not a runtime-to-CPU dependency:
+runtime-owned execution bridge. It is not a runtime-to-CPU dependency.
+`tenferro-cpu` also has an optional dependency on `tenferro-cpu-fused`, enabled by
+its `fused` feature (default `full`); the diagram lists production dependencies
+that are always linked:
 
 ```text
 tenferro-tensor           -> tenferro-tensor-core, tenferro-core-ops
@@ -159,7 +162,7 @@ tenferro-cpu-fused        -> tenferro-tensor, tenferro-cpu-basic,
                               strided-basic, strided-fused
 tenferro-cpu              -> tenferro-runtime
 tenferro-cpu              -> tenferro-tensor, tenferro-core-ops,
-                              tenferro-cpu-basic, tenferro-cpu-fused,
+                              tenferro-cpu-basic,
                               tenferro-internal-cpu-kernels
 tenferro-gpu              -> tenferro-tensor, tenferro-core-ops,
                               tenferro-cpu, tenferro-runtime

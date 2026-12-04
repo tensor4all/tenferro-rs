@@ -97,6 +97,16 @@ fn run_linalg(n: usize, engine: &mut dyn Engine) -> tenferro_tensor::Result<f64>
 }
 
 /// The #2764 cholesky probe: a single `cholesky` through `&mut dyn Engine` and nothing else.
+///
+/// # Examples
+///
+/// The crate is built as a `cdylib` only, so rustdoc does not compile this example; it is the
+/// call a consumer of the shared library makes.
+///
+/// ```
+/// let checksum = tenferro_size_probe::tenferro_size_probe_mix(8);
+/// assert!(checksum.is_finite());
+/// ```
 #[cfg(feature = "cholesky-only")]
 #[no_mangle]
 pub extern "C" fn tenferro_size_probe_mix(n: usize) -> f64 {
@@ -109,6 +119,16 @@ pub extern "C" fn tenferro_size_probe_mix(n: usize) -> f64 {
 }
 
 /// Runs the mix on an `n x n` problem and returns the checksum (NaN on error).
+///
+/// # Examples
+///
+/// The crate is built as a `cdylib` only, so rustdoc does not compile this example; it is the
+/// call a consumer of the shared library makes.
+///
+/// ```
+/// let checksum = tenferro_size_probe::tenferro_size_probe_mix(8);
+/// assert!(checksum.is_finite());
+/// ```
 #[cfg(not(feature = "cholesky-only"))]
 #[no_mangle]
 pub extern "C" fn tenferro_size_probe_mix(n: usize) -> f64 {
