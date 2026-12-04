@@ -1309,7 +1309,9 @@ impl AllocationGroup {
             .map(|owner| owner.root_span().root_resource())
     }
 
-    pub(crate) fn descriptor_layout(&self, slot: DescriptorSlot) -> Option<TensorLayout<DynRank>> {
+    /// Return one descriptor's logical layout without borrowing its storage.
+    #[doc(hidden)]
+    pub fn descriptor_layout(&self, slot: DescriptorSlot) -> Option<TensorLayout<DynRank>> {
         self.resolve_descriptor(slot)
             .ok()
             .map(|(_, descriptor)| descriptor.layout().clone())
@@ -1698,6 +1700,36 @@ impl AllocationGroup {
             layout,
             placement,
         ))
+    }
+
+    /// Consume the group and extract one descriptor as a standalone tensor
+    /// that presents `layout` over the retained root.
+    ///
+    /// This is [`AllocationGroup::into_tensor`] for a handle whose metadata-only
+    /// view (for example a compact slice at a nonzero offset) differs from the
+    /// descriptor's recorded layout: the descriptor is re-laid out first, then
+    /// extracted with the same compactness and aliasing checks, so the whole
+    /// root is preserved and no element is copied.
+    ///
+    /// # Errors
+    ///
+    /// Returns the group and the typed error when the layout is invalid for the
+    /// root or the extraction is refused (aliased, strided or non-root-spanning).
+    /// A refused extraction leaves the descriptor presenting `layout`.
+    #[doc(hidden)]
+    #[allow(clippy::result_large_err)]
+    pub fn into_tensor_with_layout(
+        self,
+        slot: DescriptorSlot,
+        layout: &TensorLayout<DynRank>,
+    ) -> Result<crate::Tensor, (Self, GroupError)> {
+        let group = self.update_descriptor_layout(
+            slot,
+            layout.shape().to_vec(),
+            layout.strides().to_vec(),
+            layout.offset(),
+        )?;
+        group.into_tensor(slot)
     }
 
     // INVARIANT: structural extraction must return the unchanged group on

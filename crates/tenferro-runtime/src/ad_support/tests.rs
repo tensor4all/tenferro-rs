@@ -1,27 +1,47 @@
 use tenferro_tensor::DType;
 
 #[test]
-fn a_retained_pooled_value_reads_back_and_renders_its_container() {
-    // A pooled value is retained through its allocation group, read back as a borrowed
-    // descriptor view, and its handle renders the container it holds rather than a slot.
+fn a_retained_owned_value_reads_back_and_renders_its_container() {
+    // A value retained from an owned tensor keeps that tensor whole, so no
+    // allocation group is promoted and no elements are copied
+    // (tenferro-rs#2780 item 1, #2779 item 1). The handle renders the container
+    // it holds rather than a slot.
     let tensor =
         tenferro_tensor::Tensor::from_vec_col_major(vec![2], vec![1.0_f64, 2.0]).expect("shape");
     let retained = super::RetainedValue::from_tensor(tensor);
 
     assert_eq!(retained.dtype(), DType::F64);
     assert_eq!(retained.shape(), &[2]);
+    assert!(retained.is_owner_layout());
     let rendered = format!("{retained:?}");
     assert!(rendered.contains("RetainedValue"), "{rendered}");
-    assert!(rendered.contains("Pooled"), "{rendered}");
+    assert!(rendered.contains("Owned"), "{rendered}");
 
-    match retained.tensor_read().expect("a pooled read") {
+    // An owner-layout handle reads its tensor through the same view a compact
+    // tensor offers, once `tensor_read` lifts the whole-tensor arm back to it.
+    match retained.tensor_read().expect("an owner-layout read") {
+        tenferro_tensor::TensorRead::Tensor(tensor) => {
+            assert_eq!(
+                tenferro_tensor::TensorRead::from_tensor(tensor)
+                    .tensor_view()
+                    .expect("preset scalar")
+                    .as_slice::<f64>()
+                    .expect("slice"),
+                &[1.0, 2.0]
+            );
+        }
         tenferro_tensor::TensorRead::View(view) => {
             assert_eq!(view.as_slice::<f64>().expect("slice"), &[1.0, 2.0]);
         }
-        tenferro_tensor::TensorRead::Tensor(_) => {
-            panic!("a pooled value is read as a borrowed descriptor view");
-        }
     }
+    assert_eq!(
+        retained
+            .tensor_view()
+            .expect("compact host view")
+            .as_slice::<f64>()
+            .expect("slice"),
+        &[1.0, 2.0]
+    );
 }
 
 #[test]

@@ -1,0 +1,45 @@
+# #2796 per-call work left after #2811/#2867: single-target engine lookup and the
+# region path honouring the cached run's output trust.
+# host: AMD Ryzen AI 9 HX 470, shared with 5-6 other users; release; taskset -c 2
+# harness: crates/tenferro-runtime/benches/run_entry.rs (prepare paid once, outside the timed region)
+# fetched with: taskset -c 2 cargo bench -p tenferro-runtime --bench run_entry --no-run, then the binary
+#
+# before = 1563d0703 (branch tip as dispatched); after = this phase's commit. Same host, same binary,
+# same pinned CPU; the three after rows are three consecutive runs.
+ops,run_ns,run_cached_ns,direct_ns,cached_minus_direct_ns
+# before
+1,2079,1638,816,822
+4,5888,5489,3350,2139
+16,19509,19029,13376,5653
+# after
+1,2067,1656,816,840
+4,5947,5230,3353,1877
+16,19794,18227,13383,4844
+--
+1,2130,1656,794,862
+4,5995,5096,3272,1825
+16,19972,17527,13071,4456
+--
+1,2106,1625,858,767
+4,5793,5163,3502,1662
+16,19201,17662,14073,3589
+
+# What the phase-removal profile (temporary thread-local probe over execute_scheduled,
+# removed before the commit) showed per call at 16 ops, before the change:
+#   engine.index_of 19 x 53 ns = 1008 ns   (a linear scan of the target list per command)
+#   domains.new 285, slots.initialize 286, region.fuse 501, collect_outputs 204, retire 264
+#   cmd.execute ~1055-1270 ns against ~836 ns for the same kernel called directly
+# and the 4-element, 16-op program takes the per-command path because the fused
+# region entry point declines 4 elements (ELEMENTWISE_FUSION_MIN_ELEMENTS).
+#
+# Changes measured here:
+#   1. EngineSet::index_of returns 0 for a one-target run instead of scanning.
+#   2. The region path now honours trust_outputs, like a single command (release
+#      run_cached no longer pays a residency check per region and per fallback
+#      command). Runtime::run still validates everything (trust_outputs == false).
+#
+# Not met: the issue's "within 0.5 us of the direct call" at 1 op (840 ns over) and
+# "under 100 ns per instruction" at 16 ops (~270 ns over, dominated by the
+# per-command dispatch and buffer-reclaim path around a ~830 ns kernel, not by the
+# scheduler). What is left is item 3 of the issue (the per-instruction work inside
+# the dispatch/pool path), and the fixed per-run prologue above.
