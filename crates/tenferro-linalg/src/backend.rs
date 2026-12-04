@@ -624,6 +624,19 @@ pub trait LinalgBackend: Engine {
         ))
     }
 
+    /// Compact Householder QR of a borrowed operand.
+    ///
+    /// The default stages the operand through `to_contiguous_read`; a host backend overrides it so
+    /// a compact operand reaches the packed factorization state without that staging copy.
+    #[doc(hidden)]
+    fn householder_qr_read(
+        &mut self,
+        input: TensorRead<'_>,
+    ) -> tenferro_tensor::Result<CompactQrResult> {
+        let compact = self.to_contiguous_read(input)?;
+        self.householder_qr(&compact)
+    }
+
     #[doc(hidden)]
     fn householder_qr_from_factors(
         &mut self,

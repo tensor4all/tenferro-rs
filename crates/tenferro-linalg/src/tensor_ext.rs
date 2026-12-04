@@ -1434,16 +1434,15 @@ fn matmul_preserve_trailing_batch_read<B: Engine + ?Sized>(
 
 /// Compact Householder QR of a borrowed operand.
 ///
-/// The compact factorization takes an owned tensor, so a borrowed operand is
-/// first made compact (same placement and dtype) by the backend.
+/// The backend factors a compact borrowed operand straight into its packed
+/// state; only a non-compact operand is gathered first.
 pub(crate) fn householder_qr_read(
     a: TensorRead<'_>,
     session: &mut dyn Engine,
 ) -> tenferro_tensor::Result<crate::HouseholderQr<Tensor>> {
     with_linalg_backend(session, "householder_qr", |backend| {
-        let compact = backend.to_contiguous_read(a)?;
         backend
-            .householder_qr(&compact)
+            .householder_qr_read(a)
             .map(crate::HouseholderQr::from_backend)
     })
 }
