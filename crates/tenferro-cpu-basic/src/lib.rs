@@ -17,6 +17,11 @@ pub use tenferro_tensor::{
     CacheStats, DType, Error, ErrorKind, TensorRank, TensorScalar, TypedTensor, TypedTensorView,
 };
 
+mod dtype_gate;
+pub use dtype_gate::{
+    check_dtype_enabled, dtype_disabled, dtype_enabled, dtype_feature, dtype_mismatch_or_disabled,
+};
+
 pub mod buffer_pool;
 pub use buffer_pool::{BufferPool, PoolScalar};
 mod pooled_uninit_output;

@@ -871,14 +871,14 @@ pub(crate) fn dot_into(
 ) -> crate::Result<()> {
     crate::dot_runtime::validate_dot_general(&lhs, &rhs, &out, config, accumulation)?;
     if lhs.dtype() != rhs.dtype() {
-        return Err(crate::Error::dtype_mismatch(
+        return Err(tenferro_cpu_basic::dtype_mismatch_or_disabled(
             "dot_general",
             lhs.dtype(),
             rhs.dtype(),
         ));
     }
     if lhs.dtype() != out.dtype() {
-        return Err(crate::Error::dtype_mismatch(
+        return Err(tenferro_cpu_basic::dtype_mismatch_or_disabled(
             "dot_general",
             lhs.dtype(),
             out.dtype(),
@@ -899,7 +899,7 @@ pub(crate) fn dot_into(
     }
     for scalar in [accumulation.alpha, accumulation.beta] {
         if scalar.dtype() != lhs.dtype() {
-            return Err(crate::Error::dtype_mismatch(
+            return Err(tenferro_cpu_basic::dtype_mismatch_or_disabled(
                 "dot_general",
                 lhs.dtype(),
                 scalar.dtype(),

@@ -47,10 +47,12 @@ macro_rules! preset_scalar {
 macro_rules! dispatch_ternary_result_with_pool {
     ($op:literal, $a:expr, $b:expr, $c:expr, |$x:ident, $y:ident, $z:ident| $body:expr) => {{
         match $a.dtype() {
+            #[cfg(feature = "dtype-f32")]
             DType::F32 => {
                 let ($x, $y, $z) = ternary_operands::<f32>($op, $a, $b, $c)?;
                 Ok(Tensor::from_typed::<f32>($body?))
             }
+            #[cfg(feature = "dtype-f64")]
             DType::F64 => {
                 let ($x, $y, $z) = ternary_operands::<f64>($op, $a, $b, $c)?;
                 Ok(Tensor::from_typed::<f64>($body?))
@@ -98,7 +100,7 @@ fn dtype_pair_error(op: &'static str, lhs: DType, rhs: DType) -> crate::Error {
             format!("unsupported dtype {lhs:?}; supported dtypes: {supported}"),
         )
     } else {
-        crate::Error::dtype_mismatch(op, lhs, rhs)
+        tenferro_cpu_basic::dtype_mismatch_or_disabled(op, lhs, rhs)
     }
 }
 
@@ -656,18 +658,23 @@ pub fn add_with_pool(
     exec: Exec<'_>,
 ) -> crate::Result<Tensor> {
     match (lhs.dtype(), rhs.dtype()) {
+        #[cfg(feature = "dtype-f32")]
         (DType::F32, DType::F32) => {
             same_dtype_binary!(buffers, exec, lhs, rhs, f32, typed_add_with_pool, "add")
         }
+        #[cfg(feature = "dtype-f64")]
         (DType::F64, DType::F64) => {
             same_dtype_binary!(buffers, exec, lhs, rhs, f64, typed_add_with_pool, "add")
         }
+        #[cfg(feature = "dtype-i32")]
         (DType::I32, DType::I32) => {
             same_dtype_binary!(buffers, exec, lhs, rhs, i32, typed_add_with_pool, "add")
         }
+        #[cfg(feature = "dtype-i64")]
         (DType::I64, DType::I64) => {
             same_dtype_binary!(buffers, exec, lhs, rhs, i64, typed_add_with_pool, "add")
         }
+        #[cfg(feature = "dtype-c32")]
         (DType::C32, DType::C32) => {
             same_dtype_binary!(
                 buffers,
@@ -679,6 +686,7 @@ pub fn add_with_pool(
                 "add"
             )
         }
+        #[cfg(feature = "dtype-c64")]
         (DType::C64, DType::C64) => {
             same_dtype_binary!(
                 buffers,
@@ -941,18 +949,23 @@ pub fn sub_with_pool(
     exec: Exec<'_>,
 ) -> crate::Result<Tensor> {
     match (lhs.dtype(), rhs.dtype()) {
+        #[cfg(feature = "dtype-f32")]
         (DType::F32, DType::F32) => {
             same_dtype_binary!(buffers, exec, lhs, rhs, f32, typed_sub_with_pool, "sub")
         }
+        #[cfg(feature = "dtype-f64")]
         (DType::F64, DType::F64) => {
             same_dtype_binary!(buffers, exec, lhs, rhs, f64, typed_sub_with_pool, "sub")
         }
+        #[cfg(feature = "dtype-i32")]
         (DType::I32, DType::I32) => {
             same_dtype_binary!(buffers, exec, lhs, rhs, i32, typed_sub_with_pool, "sub")
         }
+        #[cfg(feature = "dtype-i64")]
         (DType::I64, DType::I64) => {
             same_dtype_binary!(buffers, exec, lhs, rhs, i64, typed_sub_with_pool, "sub")
         }
+        #[cfg(feature = "dtype-c32")]
         (DType::C32, DType::C32) => {
             same_dtype_binary!(
                 buffers,
@@ -964,6 +977,7 @@ pub fn sub_with_pool(
                 "sub"
             )
         }
+        #[cfg(feature = "dtype-c64")]
         (DType::C64, DType::C64) => {
             same_dtype_binary!(
                 buffers,
@@ -1089,18 +1103,23 @@ pub fn mul_with_pool(
     exec: Exec<'_>,
 ) -> crate::Result<Tensor> {
     match (lhs.dtype(), rhs.dtype()) {
+        #[cfg(feature = "dtype-f32")]
         (DType::F32, DType::F32) => {
             same_dtype_binary!(buffers, exec, lhs, rhs, f32, typed_mul_with_pool, "mul")
         }
+        #[cfg(feature = "dtype-f64")]
         (DType::F64, DType::F64) => {
             same_dtype_binary!(buffers, exec, lhs, rhs, f64, typed_mul_with_pool, "mul")
         }
+        #[cfg(feature = "dtype-i32")]
         (DType::I32, DType::I32) => {
             same_dtype_binary!(buffers, exec, lhs, rhs, i32, typed_mul_with_pool, "mul")
         }
+        #[cfg(feature = "dtype-i64")]
         (DType::I64, DType::I64) => {
             same_dtype_binary!(buffers, exec, lhs, rhs, i64, typed_mul_with_pool, "mul")
         }
+        #[cfg(feature = "dtype-c32")]
         (DType::C32, DType::C32) => {
             same_dtype_binary!(
                 buffers,
@@ -1112,6 +1131,7 @@ pub fn mul_with_pool(
                 "mul"
             )
         }
+        #[cfg(feature = "dtype-c64")]
         (DType::C64, DType::C64) => {
             same_dtype_binary!(
                 buffers,
@@ -1227,14 +1247,21 @@ fn read_typed<'a, T: tenferro_tensor::TensorScalar>(
 fn read_as_cpu_view(input: TensorRead<'_>) -> crate::Result<CpuReadView<'_>> {
     match input {
         TensorRead::Tensor(tensor) => match tensor.dtype() {
+            #[cfg(feature = "dtype-f32")]
             DType::F32 => Ok(CpuReadView::F32(read_typed::<f32>(tensor)?)),
+            #[cfg(feature = "dtype-f64")]
             DType::F64 => Ok(CpuReadView::F64(read_typed::<f64>(tensor)?)),
+            #[cfg(feature = "dtype-i32")]
             DType::I32 => Ok(CpuReadView::I32(read_typed::<i32>(tensor)?)),
+            #[cfg(feature = "dtype-i64")]
             DType::I64 => Ok(CpuReadView::I64(read_typed::<i64>(tensor)?)),
+            #[cfg(feature = "dtype-bool")]
             DType::Bool => Ok(CpuReadView::Bool(read_typed::<bool>(tensor)?)),
+            #[cfg(feature = "dtype-c32")]
             DType::C32 => Ok(CpuReadView::C32(read_typed::<tenferro_tensor::Complex32>(
                 tensor,
             )?)),
+            #[cfg(feature = "dtype-c64")]
             DType::C64 => Ok(CpuReadView::C64(read_typed::<tenferro_tensor::Complex64>(
                 tensor,
             )?)),
@@ -1243,6 +1270,8 @@ fn read_as_cpu_view(input: TensorRead<'_>) -> crate::Result<CpuReadView<'_>> {
                 tensor.dtype(),
                 "the CPU read view covers the preset scalars",
             )),
+            #[allow(unreachable_patterns)]
+            other => return Err(tenferro_cpu_basic::dtype_disabled("read_as_cpu_view", other)),
         },
         TensorRead::View(TensorView::F32(view)) => Ok(CpuReadView::F32(view)),
         TensorRead::View(TensorView::F64(view)) => Ok(CpuReadView::F64(view)),
@@ -1399,11 +1428,17 @@ pub fn broadcast_multiply_read_with_pool(
     }
 
     match (lhs, rhs) {
+        #[cfg(feature = "dtype-f32")]
         (CpuReadView::F32(lhs), CpuReadView::F32(rhs)) => dispatch!(F32, lhs, rhs),
+        #[cfg(feature = "dtype-f64")]
         (CpuReadView::F64(lhs), CpuReadView::F64(rhs)) => dispatch!(F64, lhs, rhs),
+        #[cfg(feature = "dtype-i32")]
         (CpuReadView::I32(lhs), CpuReadView::I32(rhs)) => dispatch!(I32, lhs, rhs),
+        #[cfg(feature = "dtype-i64")]
         (CpuReadView::I64(lhs), CpuReadView::I64(rhs)) => dispatch!(I64, lhs, rhs),
+        #[cfg(feature = "dtype-c32")]
         (CpuReadView::C32(lhs), CpuReadView::C32(rhs)) => dispatch!(C32, lhs, rhs),
+        #[cfg(feature = "dtype-c64")]
         (CpuReadView::C64(lhs), CpuReadView::C64(rhs)) => dispatch!(C64, lhs, rhs),
         _ => Ok(None),
     }
@@ -1475,21 +1510,27 @@ pub fn broadcast_multiply_value_with_pool_and_tag(
     }
 
     match (lhs_view, rhs_view) {
+        #[cfg(feature = "dtype-f32")]
         (CpuReadView::F32(lhs_view), CpuReadView::F32(rhs_view)) => {
             dispatch_lazy!(F32, lhs_view, rhs_view);
         }
+        #[cfg(feature = "dtype-f64")]
         (CpuReadView::F64(lhs_view), CpuReadView::F64(rhs_view)) => {
             dispatch_lazy!(F64, lhs_view, rhs_view);
         }
+        #[cfg(feature = "dtype-i32")]
         (CpuReadView::I32(lhs_view), CpuReadView::I32(rhs_view)) => {
             dispatch_lazy!(I32, lhs_view, rhs_view);
         }
+        #[cfg(feature = "dtype-i64")]
         (CpuReadView::I64(lhs_view), CpuReadView::I64(rhs_view)) => {
             dispatch_lazy!(I64, lhs_view, rhs_view);
         }
+        #[cfg(feature = "dtype-c32")]
         (CpuReadView::C32(lhs_view), CpuReadView::C32(rhs_view)) => {
             dispatch_lazy!(C32, lhs_view, rhs_view);
         }
+        #[cfg(feature = "dtype-c64")]
         (CpuReadView::C64(lhs_view), CpuReadView::C64(rhs_view)) => {
             dispatch_lazy!(C64, lhs_view, rhs_view);
         }
@@ -1533,12 +1574,15 @@ pub fn div_with_pool(
     exec: Exec<'_>,
 ) -> crate::Result<Tensor> {
     match (lhs.dtype(), rhs.dtype()) {
+        #[cfg(feature = "dtype-f32")]
         (DType::F32, DType::F32) => {
             same_dtype_binary!(buffers, exec, lhs, rhs, f32, typed_div_with_pool, "div")
         }
+        #[cfg(feature = "dtype-f64")]
         (DType::F64, DType::F64) => {
             same_dtype_binary!(buffers, exec, lhs, rhs, f64, typed_div_with_pool, "div")
         }
+        #[cfg(feature = "dtype-i32")]
         (DType::I32, DType::I32) => {
             same_dtype_binary!(
                 buffers,
@@ -1550,6 +1594,7 @@ pub fn div_with_pool(
                 "div"
             )
         }
+        #[cfg(feature = "dtype-i64")]
         (DType::I64, DType::I64) => {
             same_dtype_binary!(
                 buffers,
@@ -1561,6 +1606,7 @@ pub fn div_with_pool(
                 "div"
             )
         }
+        #[cfg(feature = "dtype-c32")]
         (DType::C32, DType::C32) => {
             same_dtype_binary!(
                 buffers,
@@ -1572,6 +1618,7 @@ pub fn div_with_pool(
                 "div"
             )
         }
+        #[cfg(feature = "dtype-c64")]
         (DType::C64, DType::C64) => {
             same_dtype_binary!(
                 buffers,
@@ -1627,7 +1674,7 @@ pub fn div_with_pool(
             let out = typed_div_with_pool(buffers, first, &scalar, exec)?;
             Ok(Tensor::from_typed::<Complex<f64>>(out))
         }
-        _ => Err(crate::Error::dtype_mismatch(
+        _ => Err(tenferro_cpu_basic::dtype_mismatch_or_disabled(
             "div",
             lhs.dtype(),
             rhs.dtype(),
@@ -1645,24 +1692,31 @@ pub fn div_read_with_pool(
     let lhs_dtype = lhs.dtype();
     let rhs_dtype = rhs.dtype();
     match (read_as_cpu_view(lhs)?, read_as_cpu_view(rhs)?) {
+        #[cfg(feature = "dtype-f32")]
         (CpuReadView::F32(a), CpuReadView::F32(b)) => Ok(Tensor::from_typed::<f32>(
             typed_div_with_pool(buffers, &a, &b, exec)?,
         )),
+        #[cfg(feature = "dtype-f64")]
         (CpuReadView::F64(a), CpuReadView::F64(b)) => Ok(Tensor::from_typed::<f64>(
             typed_div_with_pool(buffers, &a, &b, exec)?,
         )),
+        #[cfg(feature = "dtype-i32")]
         (CpuReadView::I32(a), CpuReadView::I32(b)) => Ok(Tensor::from_typed::<i32>(
             typed_integer_div_with_pool(buffers, &a, &b, exec)?,
         )),
+        #[cfg(feature = "dtype-i64")]
         (CpuReadView::I64(a), CpuReadView::I64(b)) => Ok(Tensor::from_typed::<i64>(
             typed_integer_div_with_pool(buffers, &a, &b, exec)?,
         )),
+        #[cfg(feature = "dtype-c32")]
         (CpuReadView::C32(a), CpuReadView::C32(b)) => Ok(Tensor::from_typed::<Complex<f32>>(
             typed_div_with_pool(buffers, &a, &b, exec)?,
         )),
+        #[cfg(feature = "dtype-c64")]
         (CpuReadView::C64(a), CpuReadView::C64(b)) => Ok(Tensor::from_typed::<Complex<f64>>(
             typed_div_with_pool(buffers, &a, &b, exec)?,
         )),
+        #[cfg(all(feature = "dtype-c32", feature = "dtype-f32"))]
         (CpuReadView::F32(real), CpuReadView::C32(complex)) if real.shape().is_empty() => {
             let scalar = complex_scalar_tensor_from_view(&real)?;
             let scalar = scalar.as_view();
@@ -1670,6 +1724,7 @@ pub fn div_read_with_pool(
                 buffers, &scalar, &complex, exec,
             )?))
         }
+        #[cfg(all(feature = "dtype-c32", feature = "dtype-f32"))]
         (CpuReadView::C32(complex), CpuReadView::F32(real)) if real.shape().is_empty() => {
             let scalar = complex_scalar_tensor_from_view(&real)?;
             let scalar = scalar.as_view();
@@ -1677,6 +1732,7 @@ pub fn div_read_with_pool(
                 buffers, &complex, &scalar, exec,
             )?))
         }
+        #[cfg(all(feature = "dtype-c64", feature = "dtype-f64"))]
         (CpuReadView::F64(real), CpuReadView::C64(complex)) if real.shape().is_empty() => {
             let scalar = complex_scalar_tensor_from_view(&real)?;
             let scalar = scalar.as_view();
@@ -1684,6 +1740,7 @@ pub fn div_read_with_pool(
                 buffers, &scalar, &complex, exec,
             )?))
         }
+        #[cfg(all(feature = "dtype-c64", feature = "dtype-f64"))]
         (CpuReadView::C64(complex), CpuReadView::F64(real)) if real.shape().is_empty() => {
             let scalar = complex_scalar_tensor_from_view(&real)?;
             let scalar = scalar.as_view();
@@ -1691,7 +1748,7 @@ pub fn div_read_with_pool(
                 buffers, &complex, &scalar, exec,
             )?))
         }
-        _ => Err(crate::Error::dtype_mismatch("div", lhs_dtype, rhs_dtype)),
+        _ => Err(tenferro_cpu_basic::dtype_mismatch_or_disabled("div", lhs_dtype, rhs_dtype)),
     }
 }
 
@@ -1726,12 +1783,15 @@ pub fn rem_with_pool(
     exec: Exec<'_>,
 ) -> crate::Result<Tensor> {
     match (lhs.dtype(), rhs.dtype()) {
+        #[cfg(feature = "dtype-f32")]
         (DType::F32, DType::F32) => {
             same_dtype_binary!(buffers, exec, lhs, rhs, f32, typed_rem_with_pool, "rem")
         }
+        #[cfg(feature = "dtype-f64")]
         (DType::F64, DType::F64) => {
             same_dtype_binary!(buffers, exec, lhs, rhs, f64, typed_rem_with_pool, "rem")
         }
+        #[cfg(feature = "dtype-i32")]
         (DType::I32, DType::I32) => {
             same_dtype_binary!(
                 buffers,
@@ -1743,6 +1803,7 @@ pub fn rem_with_pool(
                 "rem"
             )
         }
+        #[cfg(feature = "dtype-i64")]
         (DType::I64, DType::I64) => {
             same_dtype_binary!(
                 buffers,
@@ -1768,15 +1829,19 @@ pub fn rem_read_with_pool(
     let lhs_dtype = lhs.dtype();
     let rhs_dtype = rhs.dtype();
     match (read_as_cpu_view(lhs)?, read_as_cpu_view(rhs)?) {
+        #[cfg(feature = "dtype-f32")]
         (CpuReadView::F32(a), CpuReadView::F32(b)) => Ok(Tensor::from_typed::<f32>(
             typed_rem_with_pool(buffers, &a, &b, exec)?,
         )),
+        #[cfg(feature = "dtype-f64")]
         (CpuReadView::F64(a), CpuReadView::F64(b)) => Ok(Tensor::from_typed::<f64>(
             typed_rem_with_pool(buffers, &a, &b, exec)?,
         )),
+        #[cfg(feature = "dtype-i32")]
         (CpuReadView::I32(a), CpuReadView::I32(b)) => Ok(Tensor::from_typed::<i32>(
             typed_integer_rem_with_pool(buffers, &a, &b, exec)?,
         )),
+        #[cfg(feature = "dtype-i64")]
         (CpuReadView::I64(a), CpuReadView::I64(b)) => Ok(Tensor::from_typed::<i64>(
             typed_integer_rem_with_pool(buffers, &a, &b, exec)?,
         )),
@@ -1810,6 +1875,7 @@ pub fn neg_with_pool(
     exec: Exec<'_>,
 ) -> crate::Result<Tensor> {
     match input.dtype() {
+        #[cfg(feature = "dtype-f32")]
         DType::F32 => Ok(Tensor::from_typed::<f32>(typed_neg_with_pool(
             buffers,
             input.as_typed::<f32>().ok_or_else(|| {
@@ -1817,6 +1883,7 @@ pub fn neg_with_pool(
             })?,
             exec,
         )?)),
+        #[cfg(feature = "dtype-f64")]
         DType::F64 => Ok(Tensor::from_typed::<f64>(typed_neg_with_pool(
             buffers,
             input.as_typed::<f64>().ok_or_else(|| {
@@ -1824,6 +1891,7 @@ pub fn neg_with_pool(
             })?,
             exec,
         )?)),
+        #[cfg(feature = "dtype-i32")]
         DType::I32 => Ok(Tensor::from_typed::<i32>(typed_neg_with_pool(
             buffers,
             input.as_typed::<i32>().ok_or_else(|| {
@@ -1831,6 +1899,7 @@ pub fn neg_with_pool(
             })?,
             exec,
         )?)),
+        #[cfg(feature = "dtype-i64")]
         DType::I64 => Ok(Tensor::from_typed::<i64>(typed_neg_with_pool(
             buffers,
             input.as_typed::<i64>().ok_or_else(|| {
@@ -1844,6 +1913,7 @@ pub fn neg_with_pool(
             "F32/F64/I32/I64/C32/C64",
             false,
         )),
+        #[cfg(feature = "dtype-c32")]
         DType::C32 => Ok(Tensor::from_typed::<Complex<f32>>(typed_neg_with_pool(
             buffers,
             input.as_typed::<Complex<f32>>().ok_or_else(|| {
@@ -1851,6 +1921,7 @@ pub fn neg_with_pool(
             })?,
             exec,
         )?)),
+        #[cfg(feature = "dtype-c64")]
         DType::C64 => Ok(Tensor::from_typed::<Complex<f64>>(typed_neg_with_pool(
             buffers,
             input.as_typed::<Complex<f64>>().ok_or_else(|| {
@@ -1858,6 +1929,8 @@ pub fn neg_with_pool(
             })?,
             exec,
         )?)),
+        #[allow(unreachable_patterns)]
+        other => return Err(tenferro_cpu_basic::dtype_disabled("neg_with_pool", other)),
     }
 }
 
@@ -1869,21 +1942,27 @@ pub fn neg_read_with_pool(
 ) -> crate::Result<Tensor> {
     let dtype = input.dtype();
     match read_as_cpu_view(input)? {
+        #[cfg(feature = "dtype-f32")]
         CpuReadView::F32(t) => Ok(Tensor::from_typed::<f32>(typed_neg_with_pool(
             buffers, &t, exec,
         )?)),
+        #[cfg(feature = "dtype-f64")]
         CpuReadView::F64(t) => Ok(Tensor::from_typed::<f64>(typed_neg_with_pool(
             buffers, &t, exec,
         )?)),
+        #[cfg(feature = "dtype-i32")]
         CpuReadView::I32(t) => Ok(Tensor::from_typed::<i32>(typed_neg_with_pool(
             buffers, &t, exec,
         )?)),
+        #[cfg(feature = "dtype-i64")]
         CpuReadView::I64(t) => Ok(Tensor::from_typed::<i64>(typed_neg_with_pool(
             buffers, &t, exec,
         )?)),
+        #[cfg(feature = "dtype-c32")]
         CpuReadView::C32(t) => Ok(Tensor::from_typed::<Complex<f32>>(typed_neg_with_pool(
             buffers, &t, exec,
         )?)),
+        #[cfg(feature = "dtype-c64")]
         CpuReadView::C64(t) => Ok(Tensor::from_typed::<Complex<f64>>(typed_neg_with_pool(
             buffers, &t, exec,
         )?)),
@@ -1923,6 +2002,7 @@ pub fn conj_with_pool(
     exec: Exec<'_>,
 ) -> crate::Result<Tensor> {
     match input.dtype() {
+        #[cfg(feature = "dtype-f32")]
         DType::F32 => Ok(Tensor::from_typed::<f32>(typed_conj_with_pool(
             buffers,
             input
@@ -1930,6 +2010,7 @@ pub fn conj_with_pool(
                 .ok_or_else(|| unary_dtype_error("conj", input.dtype(), "F32/F64/C32/C64", true))?,
             exec,
         )?)),
+        #[cfg(feature = "dtype-f64")]
         DType::F64 => Ok(Tensor::from_typed::<f64>(typed_conj_with_pool(
             buffers,
             input
@@ -1943,6 +2024,7 @@ pub fn conj_with_pool(
             "F32/F64/C32/C64",
             true,
         )),
+        #[cfg(feature = "dtype-c32")]
         DType::C32 => Ok(Tensor::from_typed::<Complex<f32>>(typed_conj_with_pool(
             buffers,
             input
@@ -1950,6 +2032,7 @@ pub fn conj_with_pool(
                 .ok_or_else(|| unary_dtype_error("conj", input.dtype(), "F32/F64/C32/C64", true))?,
             exec,
         )?)),
+        #[cfg(feature = "dtype-c64")]
         DType::C64 => Ok(Tensor::from_typed::<Complex<f64>>(typed_conj_with_pool(
             buffers,
             input
@@ -1957,6 +2040,8 @@ pub fn conj_with_pool(
                 .ok_or_else(|| unary_dtype_error("conj", input.dtype(), "F32/F64/C32/C64", true))?,
             exec,
         )?)),
+        #[allow(unreachable_patterns)]
+        other => return Err(tenferro_cpu_basic::dtype_disabled("conj_with_pool", other)),
     }
 }
 
@@ -1968,15 +2053,19 @@ pub fn conj_read_with_pool(
 ) -> crate::Result<Tensor> {
     let dtype = input.dtype();
     match read_as_cpu_view(input)? {
+        #[cfg(feature = "dtype-f32")]
         CpuReadView::F32(t) => Ok(Tensor::from_typed::<f32>(typed_conj_with_pool(
             buffers, &t, exec,
         )?)),
+        #[cfg(feature = "dtype-f64")]
         CpuReadView::F64(t) => Ok(Tensor::from_typed::<f64>(typed_conj_with_pool(
             buffers, &t, exec,
         )?)),
+        #[cfg(feature = "dtype-c32")]
         CpuReadView::C32(t) => Ok(Tensor::from_typed::<Complex<f32>>(typed_conj_with_pool(
             buffers, &t, exec,
         )?)),
+        #[cfg(feature = "dtype-c64")]
         CpuReadView::C64(t) => Ok(Tensor::from_typed::<Complex<f64>>(typed_conj_with_pool(
             buffers, &t, exec,
         )?)),
@@ -2012,6 +2101,7 @@ pub fn abs_with_pool(
     exec: Exec<'_>,
 ) -> crate::Result<Tensor> {
     match input.dtype() {
+        #[cfg(feature = "dtype-f32")]
         DType::F32 => Ok(Tensor::from_typed::<f32>(typed_abs_with_pool(
             buffers,
             input.as_typed::<f32>().ok_or_else(|| {
@@ -2019,6 +2109,7 @@ pub fn abs_with_pool(
             })?,
             exec,
         )?)),
+        #[cfg(feature = "dtype-f64")]
         DType::F64 => Ok(Tensor::from_typed::<f64>(typed_abs_with_pool(
             buffers,
             input.as_typed::<f64>().ok_or_else(|| {
@@ -2026,6 +2117,7 @@ pub fn abs_with_pool(
             })?,
             exec,
         )?)),
+        #[cfg(feature = "dtype-i32")]
         DType::I32 => Ok(Tensor::from_typed::<i32>(typed_abs_with_pool(
             buffers,
             input.as_typed::<i32>().ok_or_else(|| {
@@ -2033,6 +2125,7 @@ pub fn abs_with_pool(
             })?,
             exec,
         )?)),
+        #[cfg(feature = "dtype-i64")]
         DType::I64 => Ok(Tensor::from_typed::<i64>(typed_abs_with_pool(
             buffers,
             input.as_typed::<i64>().ok_or_else(|| {
@@ -2046,6 +2139,7 @@ pub fn abs_with_pool(
             "F32/F64/I32/I64/C32/C64",
             false,
         )),
+        #[cfg(feature = "dtype-c32")]
         DType::C32 => Ok(Tensor::from_typed::<f32>(typed_complex_abs_with_pool(
             buffers,
             input.as_typed::<Complex<f32>>().ok_or_else(|| {
@@ -2053,6 +2147,7 @@ pub fn abs_with_pool(
             })?,
             exec,
         )?)),
+        #[cfg(feature = "dtype-c64")]
         DType::C64 => Ok(Tensor::from_typed::<f64>(typed_complex_abs_with_pool(
             buffers,
             input.as_typed::<Complex<f64>>().ok_or_else(|| {
@@ -2060,6 +2155,8 @@ pub fn abs_with_pool(
             })?,
             exec,
         )?)),
+        #[allow(unreachable_patterns)]
+        other => return Err(tenferro_cpu_basic::dtype_disabled("abs_with_pool", other)),
     }
 }
 
@@ -2071,21 +2168,27 @@ pub fn abs_read_with_pool(
 ) -> crate::Result<Tensor> {
     let dtype = input.dtype();
     match read_as_cpu_view(input)? {
+        #[cfg(feature = "dtype-f32")]
         CpuReadView::F32(t) => Ok(Tensor::from_typed::<f32>(typed_abs_with_pool(
             buffers, &t, exec,
         )?)),
+        #[cfg(feature = "dtype-f64")]
         CpuReadView::F64(t) => Ok(Tensor::from_typed::<f64>(typed_abs_with_pool(
             buffers, &t, exec,
         )?)),
+        #[cfg(feature = "dtype-i32")]
         CpuReadView::I32(t) => Ok(Tensor::from_typed::<i32>(typed_abs_with_pool(
             buffers, &t, exec,
         )?)),
+        #[cfg(feature = "dtype-i64")]
         CpuReadView::I64(t) => Ok(Tensor::from_typed::<i64>(typed_abs_with_pool(
             buffers, &t, exec,
         )?)),
+        #[cfg(feature = "dtype-c32")]
         CpuReadView::C32(t) => Ok(Tensor::from_typed::<f32>(typed_complex_abs_with_pool(
             buffers, &t, exec,
         )?)),
+        #[cfg(feature = "dtype-c64")]
         CpuReadView::C64(t) => Ok(Tensor::from_typed::<f64>(typed_complex_abs_with_pool(
             buffers, &t, exec,
         )?)),
@@ -2124,6 +2227,7 @@ pub fn sign_with_pool(
     exec: Exec<'_>,
 ) -> crate::Result<Tensor> {
     match input.dtype() {
+        #[cfg(feature = "dtype-f32")]
         DType::F32 => Ok(Tensor::from_typed::<f32>(typed_sign_with_pool(
             buffers,
             input.as_typed::<f32>().ok_or_else(|| {
@@ -2131,6 +2235,7 @@ pub fn sign_with_pool(
             })?,
             exec,
         )?)),
+        #[cfg(feature = "dtype-f64")]
         DType::F64 => Ok(Tensor::from_typed::<f64>(typed_sign_with_pool(
             buffers,
             input.as_typed::<f64>().ok_or_else(|| {
@@ -2138,6 +2243,7 @@ pub fn sign_with_pool(
             })?,
             exec,
         )?)),
+        #[cfg(feature = "dtype-i32")]
         DType::I32 => Ok(Tensor::from_typed::<i32>(typed_sign_with_pool(
             buffers,
             input.as_typed::<i32>().ok_or_else(|| {
@@ -2145,6 +2251,7 @@ pub fn sign_with_pool(
             })?,
             exec,
         )?)),
+        #[cfg(feature = "dtype-i64")]
         DType::I64 => Ok(Tensor::from_typed::<i64>(typed_sign_with_pool(
             buffers,
             input.as_typed::<i64>().ok_or_else(|| {
@@ -2158,6 +2265,7 @@ pub fn sign_with_pool(
             "F32/F64/I32/I64/C32/C64",
             false,
         )),
+        #[cfg(feature = "dtype-c32")]
         DType::C32 => Ok(Tensor::from_typed::<Complex<f32>>(typed_sign_with_pool(
             buffers,
             input.as_typed::<Complex<f32>>().ok_or_else(|| {
@@ -2165,6 +2273,7 @@ pub fn sign_with_pool(
             })?,
             exec,
         )?)),
+        #[cfg(feature = "dtype-c64")]
         DType::C64 => Ok(Tensor::from_typed::<Complex<f64>>(typed_sign_with_pool(
             buffers,
             input.as_typed::<Complex<f64>>().ok_or_else(|| {
@@ -2172,6 +2281,8 @@ pub fn sign_with_pool(
             })?,
             exec,
         )?)),
+        #[allow(unreachable_patterns)]
+        other => return Err(tenferro_cpu_basic::dtype_disabled("sign_with_pool", other)),
     }
 }
 
@@ -2183,21 +2294,27 @@ pub fn sign_read_with_pool(
 ) -> crate::Result<Tensor> {
     let dtype = input.dtype();
     match read_as_cpu_view(input)? {
+        #[cfg(feature = "dtype-f32")]
         CpuReadView::F32(t) => Ok(Tensor::from_typed::<f32>(typed_sign_with_pool(
             buffers, &t, exec,
         )?)),
+        #[cfg(feature = "dtype-f64")]
         CpuReadView::F64(t) => Ok(Tensor::from_typed::<f64>(typed_sign_with_pool(
             buffers, &t, exec,
         )?)),
+        #[cfg(feature = "dtype-i32")]
         CpuReadView::I32(t) => Ok(Tensor::from_typed::<i32>(typed_sign_with_pool(
             buffers, &t, exec,
         )?)),
+        #[cfg(feature = "dtype-i64")]
         CpuReadView::I64(t) => Ok(Tensor::from_typed::<i64>(typed_sign_with_pool(
             buffers, &t, exec,
         )?)),
+        #[cfg(feature = "dtype-c32")]
         CpuReadView::C32(t) => Ok(Tensor::from_typed::<Complex<f32>>(typed_sign_with_pool(
             buffers, &t, exec,
         )?)),
+        #[cfg(feature = "dtype-c64")]
         CpuReadView::C64(t) => Ok(Tensor::from_typed::<Complex<f64>>(typed_sign_with_pool(
             buffers, &t, exec,
         )?)),
@@ -2240,6 +2357,7 @@ pub fn maximum_with_pool(
     reject_complex_ordered_dtypes("maximum", &[lhs.dtype(), rhs.dtype()])?;
 
     match (lhs.dtype(), rhs.dtype()) {
+        #[cfg(feature = "dtype-f32")]
         (DType::F32, DType::F32) => {
             same_dtype_binary!(
                 buffers,
@@ -2251,6 +2369,7 @@ pub fn maximum_with_pool(
                 "maximum"
             )
         }
+        #[cfg(feature = "dtype-f64")]
         (DType::F64, DType::F64) => {
             same_dtype_binary!(
                 buffers,
@@ -2262,6 +2381,7 @@ pub fn maximum_with_pool(
                 "maximum"
             )
         }
+        #[cfg(feature = "dtype-i32")]
         (DType::I32, DType::I32) => {
             same_dtype_binary!(
                 buffers,
@@ -2273,6 +2393,7 @@ pub fn maximum_with_pool(
                 "maximum"
             )
         }
+        #[cfg(feature = "dtype-i64")]
         (DType::I64, DType::I64) => {
             same_dtype_binary!(
                 buffers,
@@ -2300,15 +2421,19 @@ pub fn maximum_read_with_pool(
     reject_complex_ordered_dtypes("maximum", &[lhs_dtype, rhs_dtype])?;
 
     match (read_as_cpu_view(lhs)?, read_as_cpu_view(rhs)?) {
+        #[cfg(feature = "dtype-f32")]
         (CpuReadView::F32(a), CpuReadView::F32(b)) => Ok(Tensor::from_typed::<f32>(
             typed_maximum_with_pool(buffers, &a, &b, exec)?,
         )),
+        #[cfg(feature = "dtype-f64")]
         (CpuReadView::F64(a), CpuReadView::F64(b)) => Ok(Tensor::from_typed::<f64>(
             typed_maximum_with_pool(buffers, &a, &b, exec)?,
         )),
+        #[cfg(feature = "dtype-i32")]
         (CpuReadView::I32(a), CpuReadView::I32(b)) => Ok(Tensor::from_typed::<i32>(
             typed_maximum_with_pool(buffers, &a, &b, exec)?,
         )),
+        #[cfg(feature = "dtype-i64")]
         (CpuReadView::I64(a), CpuReadView::I64(b)) => Ok(Tensor::from_typed::<i64>(
             typed_maximum_with_pool(buffers, &a, &b, exec)?,
         )),
@@ -2346,6 +2471,7 @@ pub fn minimum_with_pool(
     reject_complex_ordered_dtypes("minimum", &[lhs.dtype(), rhs.dtype()])?;
 
     match (lhs.dtype(), rhs.dtype()) {
+        #[cfg(feature = "dtype-f32")]
         (DType::F32, DType::F32) => {
             same_dtype_binary!(
                 buffers,
@@ -2357,6 +2483,7 @@ pub fn minimum_with_pool(
                 "minimum"
             )
         }
+        #[cfg(feature = "dtype-f64")]
         (DType::F64, DType::F64) => {
             same_dtype_binary!(
                 buffers,
@@ -2368,6 +2495,7 @@ pub fn minimum_with_pool(
                 "minimum"
             )
         }
+        #[cfg(feature = "dtype-i32")]
         (DType::I32, DType::I32) => {
             same_dtype_binary!(
                 buffers,
@@ -2379,6 +2507,7 @@ pub fn minimum_with_pool(
                 "minimum"
             )
         }
+        #[cfg(feature = "dtype-i64")]
         (DType::I64, DType::I64) => {
             same_dtype_binary!(
                 buffers,
@@ -2406,15 +2535,19 @@ pub fn minimum_read_with_pool(
     reject_complex_ordered_dtypes("minimum", &[lhs_dtype, rhs_dtype])?;
 
     match (read_as_cpu_view(lhs)?, read_as_cpu_view(rhs)?) {
+        #[cfg(feature = "dtype-f32")]
         (CpuReadView::F32(a), CpuReadView::F32(b)) => Ok(Tensor::from_typed::<f32>(
             typed_minimum_with_pool(buffers, &a, &b, exec)?,
         )),
+        #[cfg(feature = "dtype-f64")]
         (CpuReadView::F64(a), CpuReadView::F64(b)) => Ok(Tensor::from_typed::<f64>(
             typed_minimum_with_pool(buffers, &a, &b, exec)?,
         )),
+        #[cfg(feature = "dtype-i32")]
         (CpuReadView::I32(a), CpuReadView::I32(b)) => Ok(Tensor::from_typed::<i32>(
             typed_minimum_with_pool(buffers, &a, &b, exec)?,
         )),
+        #[cfg(feature = "dtype-i64")]
         (CpuReadView::I64(a), CpuReadView::I64(b)) => Ok(Tensor::from_typed::<i64>(
             typed_minimum_with_pool(buffers, &a, &b, exec)?,
         )),
@@ -2453,6 +2586,7 @@ pub fn compare_with_pool(
     reject_complex_unsupported_compare_dtypes(dir, &[lhs.dtype(), rhs.dtype()])?;
 
     match (lhs.dtype(), rhs.dtype()) {
+        #[cfg(feature = "dtype-f32")]
         (DType::F32, DType::F32) => Ok(Tensor::from_typed::<bool>(typed_compare_with_pool(
             buffers,
             &pair_operand::<f32>("compare", lhs, rhs, lhs)?.as_view(),
@@ -2460,6 +2594,7 @@ pub fn compare_with_pool(
             dir,
             exec,
         )?)),
+        #[cfg(feature = "dtype-f64")]
         (DType::F64, DType::F64) => Ok(Tensor::from_typed::<bool>(typed_compare_with_pool(
             buffers,
             &pair_operand::<f64>("compare", lhs, rhs, lhs)?.as_view(),
@@ -2467,6 +2602,7 @@ pub fn compare_with_pool(
             dir,
             exec,
         )?)),
+        #[cfg(feature = "dtype-i32")]
         (DType::I32, DType::I32) => Ok(Tensor::from_typed::<bool>(typed_compare_with_pool(
             buffers,
             &pair_operand::<i32>("compare", lhs, rhs, lhs)?.as_view(),
@@ -2474,6 +2610,7 @@ pub fn compare_with_pool(
             dir,
             exec,
         )?)),
+        #[cfg(feature = "dtype-i64")]
         (DType::I64, DType::I64) => Ok(Tensor::from_typed::<bool>(typed_compare_with_pool(
             buffers,
             &pair_operand::<i64>("compare", lhs, rhs, lhs)?.as_view(),
@@ -2481,6 +2618,7 @@ pub fn compare_with_pool(
             dir,
             exec,
         )?)),
+        #[cfg(feature = "dtype-bool")]
         (DType::Bool, DType::Bool) => Ok(Tensor::from_typed::<bool>(typed_compare_with_pool(
             buffers,
             &pair_operand::<bool>("compare", lhs, rhs, lhs)?.as_view(),
@@ -2488,6 +2626,7 @@ pub fn compare_with_pool(
             dir,
             exec,
         )?)),
+        #[cfg(feature = "dtype-c32")]
         (DType::C32, DType::C32) => Ok(Tensor::from_typed::<bool>(typed_compare_with_pool(
             buffers,
             pair_operand::<Complex<f32>>("compare", lhs, rhs, lhs)?,
@@ -2495,6 +2634,7 @@ pub fn compare_with_pool(
             dir,
             exec,
         )?)),
+        #[cfg(feature = "dtype-c64")]
         (DType::C64, DType::C64) => Ok(Tensor::from_typed::<bool>(typed_compare_with_pool(
             buffers,
             pair_operand::<Complex<f64>>("compare", lhs, rhs, lhs)?,
@@ -2502,7 +2642,7 @@ pub fn compare_with_pool(
             dir,
             exec,
         )?)),
-        _ => Err(crate::Error::dtype_mismatch(
+        _ => Err(tenferro_cpu_basic::dtype_mismatch_or_disabled(
             "compare",
             lhs.dtype(),
             rhs.dtype(),
@@ -2523,28 +2663,35 @@ pub fn compare_read_with_pool(
     reject_complex_unsupported_compare_dtypes(dir, &[lhs_dtype, rhs_dtype])?;
 
     match (read_as_cpu_view(lhs)?, read_as_cpu_view(rhs)?) {
+        #[cfg(feature = "dtype-f32")]
         (CpuReadView::F32(a), CpuReadView::F32(b)) => Ok(Tensor::from_typed::<bool>(
             typed_compare_with_pool(buffers, &a, &b, dir, exec)?,
         )),
+        #[cfg(feature = "dtype-f64")]
         (CpuReadView::F64(a), CpuReadView::F64(b)) => Ok(Tensor::from_typed::<bool>(
             typed_compare_with_pool(buffers, &a, &b, dir, exec)?,
         )),
+        #[cfg(feature = "dtype-i32")]
         (CpuReadView::I32(a), CpuReadView::I32(b)) => Ok(Tensor::from_typed::<bool>(
             typed_compare_with_pool(buffers, &a, &b, dir, exec)?,
         )),
+        #[cfg(feature = "dtype-i64")]
         (CpuReadView::I64(a), CpuReadView::I64(b)) => Ok(Tensor::from_typed::<bool>(
             typed_compare_with_pool(buffers, &a, &b, dir, exec)?,
         )),
+        #[cfg(feature = "dtype-bool")]
         (CpuReadView::Bool(a), CpuReadView::Bool(b)) => Ok(Tensor::from_typed::<bool>(
             typed_compare_with_pool(buffers, &a, &b, dir, exec)?,
         )),
+        #[cfg(feature = "dtype-c32")]
         (CpuReadView::C32(a), CpuReadView::C32(b)) => Ok(Tensor::from_typed::<bool>(
             typed_compare_with_pool(buffers, &a, &b, dir, exec)?,
         )),
+        #[cfg(feature = "dtype-c64")]
         (CpuReadView::C64(a), CpuReadView::C64(b)) => Ok(Tensor::from_typed::<bool>(
             typed_compare_with_pool(buffers, &a, &b, dir, exec)?,
         )),
-        _ => Err(crate::Error::dtype_mismatch(
+        _ => Err(tenferro_cpu_basic::dtype_mismatch_or_disabled(
             "compare", lhs_dtype, rhs_dtype,
         )),
     }
@@ -2580,54 +2727,62 @@ pub fn select_with_pool(
     exec: Exec<'_>,
 ) -> crate::Result<Tensor> {
     match (pred.dtype(), on_true.dtype(), on_false.dtype()) {
+        #[cfg(all(feature = "dtype-bool", feature = "dtype-f32"))]
         (DType::Bool, DType::F32, DType::F32) => {
             let (p, t, f) = select_operands::<f32>("select", pred, on_true, on_false)?;
             Ok(Tensor::from_typed::<f32>(typed_select_with_pool(
                 buffers, p, t, f, exec,
             )?))
         }
+        #[cfg(all(feature = "dtype-bool", feature = "dtype-f64"))]
         (DType::Bool, DType::F64, DType::F64) => {
             let (p, t, f) = select_operands::<f64>("select", pred, on_true, on_false)?;
             Ok(Tensor::from_typed::<f64>(typed_select_with_pool(
                 buffers, p, t, f, exec,
             )?))
         }
+        #[cfg(all(feature = "dtype-bool", feature = "dtype-i32"))]
         (DType::Bool, DType::I32, DType::I32) => {
             let (p, t, f) = select_operands::<i32>("select", pred, on_true, on_false)?;
             Ok(Tensor::from_typed::<i32>(typed_select_with_pool(
                 buffers, p, t, f, exec,
             )?))
         }
+        #[cfg(all(feature = "dtype-bool", feature = "dtype-i64"))]
         (DType::Bool, DType::I64, DType::I64) => {
             let (p, t, f) = select_operands::<i64>("select", pred, on_true, on_false)?;
             Ok(Tensor::from_typed::<i64>(typed_select_with_pool(
                 buffers, p, t, f, exec,
             )?))
         }
+        #[cfg(feature = "dtype-bool")]
         (DType::Bool, DType::Bool, DType::Bool) => {
             let (p, t, f) = select_operands::<bool>("select", pred, on_true, on_false)?;
             Ok(Tensor::from_typed::<bool>(typed_select_with_pool(
                 buffers, p, t, f, exec,
             )?))
         }
+        #[cfg(all(feature = "dtype-bool", feature = "dtype-c32"))]
         (DType::Bool, DType::C32, DType::C32) => {
             let (p, t, f) = select_operands::<Complex<f32>>("select", pred, on_true, on_false)?;
             Ok(Tensor::from_typed::<Complex<f32>>(typed_select_with_pool(
                 buffers, p, t, f, exec,
             )?))
         }
+        #[cfg(all(feature = "dtype-bool", feature = "dtype-c64"))]
         (DType::Bool, DType::C64, DType::C64) => {
             let (p, t, f) = select_operands::<Complex<f64>>("select", pred, on_true, on_false)?;
             Ok(Tensor::from_typed::<Complex<f64>>(typed_select_with_pool(
                 buffers, p, t, f, exec,
             )?))
         }
-        (DType::Bool, _, _) => Err(crate::Error::dtype_mismatch(
+        #[cfg(feature = "dtype-bool")]
+        (DType::Bool, _, _) => Err(tenferro_cpu_basic::dtype_mismatch_or_disabled(
             "select",
             on_true.dtype(),
             on_false.dtype(),
         )),
-        _ => Err(crate::Error::dtype_mismatch(
+        _ => Err(tenferro_cpu_basic::dtype_mismatch_or_disabled(
             "select",
             pred.dtype(),
             crate::DType::Bool,
@@ -2670,9 +2825,9 @@ fn select_error(
     on_false: &Tensor,
 ) -> crate::Error {
     if pred.dtype() != DType::Bool {
-        crate::Error::dtype_mismatch(op, pred.dtype(), DType::Bool)
+        tenferro_cpu_basic::dtype_mismatch_or_disabled(op, pred.dtype(), DType::Bool)
     } else {
-        crate::Error::dtype_mismatch(op, on_true.dtype(), on_false.dtype())
+        tenferro_cpu_basic::dtype_mismatch_or_disabled(op, on_true.dtype(), on_false.dtype())
     }
 }
 
@@ -2692,33 +2847,41 @@ pub fn select_read_with_pool(
         read_as_cpu_view(on_true)?,
         read_as_cpu_view(on_false)?,
     ) {
+        #[cfg(all(feature = "dtype-bool", feature = "dtype-f32"))]
         (CpuReadView::Bool(p), CpuReadView::F32(t), CpuReadView::F32(f)) => Ok(
             Tensor::from_typed::<f32>(typed_select_with_pool(buffers, &p, &t, &f, exec)?),
         ),
+        #[cfg(all(feature = "dtype-bool", feature = "dtype-f64"))]
         (CpuReadView::Bool(p), CpuReadView::F64(t), CpuReadView::F64(f)) => Ok(
             Tensor::from_typed::<f64>(typed_select_with_pool(buffers, &p, &t, &f, exec)?),
         ),
+        #[cfg(all(feature = "dtype-bool", feature = "dtype-i32"))]
         (CpuReadView::Bool(p), CpuReadView::I32(t), CpuReadView::I32(f)) => Ok(
             Tensor::from_typed::<i32>(typed_select_with_pool(buffers, &p, &t, &f, exec)?),
         ),
+        #[cfg(all(feature = "dtype-bool", feature = "dtype-i64"))]
         (CpuReadView::Bool(p), CpuReadView::I64(t), CpuReadView::I64(f)) => Ok(
             Tensor::from_typed::<i64>(typed_select_with_pool(buffers, &p, &t, &f, exec)?),
         ),
+        #[cfg(feature = "dtype-bool")]
         (CpuReadView::Bool(p), CpuReadView::Bool(t), CpuReadView::Bool(f)) => Ok(
             Tensor::from_typed::<bool>(typed_select_with_pool(buffers, &p, &t, &f, exec)?),
         ),
+        #[cfg(all(feature = "dtype-bool", feature = "dtype-c32"))]
         (CpuReadView::Bool(p), CpuReadView::C32(t), CpuReadView::C32(f)) => Ok(
             Tensor::from_typed::<Complex<f32>>(typed_select_with_pool(buffers, &p, &t, &f, exec)?),
         ),
+        #[cfg(all(feature = "dtype-bool", feature = "dtype-c64"))]
         (CpuReadView::Bool(p), CpuReadView::C64(t), CpuReadView::C64(f)) => Ok(
             Tensor::from_typed::<Complex<f64>>(typed_select_with_pool(buffers, &p, &t, &f, exec)?),
         ),
-        (CpuReadView::Bool(_), _, _) => Err(crate::Error::dtype_mismatch(
+        #[cfg(feature = "dtype-bool")]
+        (CpuReadView::Bool(_), _, _) => Err(tenferro_cpu_basic::dtype_mismatch_or_disabled(
             "select",
             true_dtype,
             false_dtype,
         )),
-        _ => Err(crate::Error::dtype_mismatch(
+        _ => Err(tenferro_cpu_basic::dtype_mismatch_or_disabled(
             "select",
             pred_dtype,
             crate::DType::Bool,
@@ -2780,17 +2943,19 @@ pub fn clamp_read_with_pool(
         read_as_cpu_view(lower)?,
         read_as_cpu_view(upper)?,
     ) {
+        #[cfg(feature = "dtype-f32")]
         (CpuReadView::F32(input), CpuReadView::F32(lower), CpuReadView::F32(upper)) => {
             Ok(Tensor::from_typed::<f32>(typed_clamp_with_pool(
                 buffers, &input, &lower, &upper, exec,
             )?))
         }
+        #[cfg(feature = "dtype-f64")]
         (CpuReadView::F64(input), CpuReadView::F64(lower), CpuReadView::F64(upper)) => {
             Ok(Tensor::from_typed::<f64>(typed_clamp_with_pool(
                 buffers, &input, &lower, &upper, exec,
             )?))
         }
-        _ => Err(crate::Error::dtype_mismatch(
+        _ => Err(tenferro_cpu_basic::dtype_mismatch_or_disabled(
             "clamp",
             input_dtype,
             lower_dtype,

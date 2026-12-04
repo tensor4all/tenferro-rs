@@ -1,4 +1,10 @@
 #![doc(hidden)]
+// A reduced build compiles dispatch arms out, which leaves helpers and imports that only those arms
+// used; they are live in the default (`full`) build, where this lint stays on.
+#![cfg_attr(
+    not(feature = "full"),
+    allow(unused_imports, unused_variables, unused_mut, dead_code)
+)]
 
 //! Internal ordinary CPU kernel implementations.
 //!
@@ -77,30 +83,37 @@ fn clone_host_tensor_read(op: &'static str, tensor: &Tensor) -> Result<Tensor> {
         }};
     }
     match tensor.dtype() {
+        #[cfg(feature = "dtype-f32")]
         DType::F32 => {
             let tensor = host_typed::<f32>(op, tensor)?;
             clone_host!(F32, tensor)
         }
+        #[cfg(feature = "dtype-f64")]
         DType::F64 => {
             let tensor = host_typed::<f64>(op, tensor)?;
             clone_host!(F64, tensor)
         }
+        #[cfg(feature = "dtype-i32")]
         DType::I32 => {
             let tensor = host_typed::<i32>(op, tensor)?;
             clone_host!(I32, tensor)
         }
+        #[cfg(feature = "dtype-i64")]
         DType::I64 => {
             let tensor = host_typed::<i64>(op, tensor)?;
             clone_host!(I64, tensor)
         }
+        #[cfg(feature = "dtype-bool")]
         DType::Bool => {
             let tensor = host_typed::<bool>(op, tensor)?;
             clone_host!(Bool, tensor)
         }
+        #[cfg(feature = "dtype-c32")]
         DType::C32 => {
             let tensor = host_typed::<Complex32>(op, tensor)?;
             clone_host!(C32, tensor)
         }
+        #[cfg(feature = "dtype-c64")]
         DType::C64 => {
             let tensor = host_typed::<Complex64>(op, tensor)?;
             clone_host!(C64, tensor)
@@ -148,12 +161,19 @@ fn materialize_tensor_view(
         }};
     }
     match view {
+        #[cfg(feature = "dtype-f32")]
         TensorView::F32(view) => materialize!(F32, view),
+        #[cfg(feature = "dtype-f64")]
         TensorView::F64(view) => materialize!(F64, view),
+        #[cfg(feature = "dtype-i32")]
         TensorView::I32(view) => materialize!(I32, view),
+        #[cfg(feature = "dtype-i64")]
         TensorView::I64(view) => materialize!(I64, view),
+        #[cfg(feature = "dtype-bool")]
         TensorView::Bool(view) => materialize!(Bool, view),
+        #[cfg(feature = "dtype-c32")]
         TensorView::C32(view) => materialize!(C32, view),
+        #[cfg(feature = "dtype-c64")]
         TensorView::C64(view) => materialize!(C64, view),
     }
 }

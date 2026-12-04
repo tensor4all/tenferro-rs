@@ -18,6 +18,7 @@
 use core::any::TypeId;
 use core::mem::MaybeUninit;
 
+#[cfg(feature = "simd-math")]
 use elem_simd_math::{f32 as kernels32, f64 as kernels64};
 
 /// Which vectorized kernel an operation should try, resolved once at the dispatch boundary.
@@ -37,7 +38,21 @@ pub(crate) enum VectorKernel {
 
 /// Applies `kernel` to `src`, writing `dst`.
 ///
+/// Returns `false` when there is no vectorized kernel for `T`, leaving `dst` untouched. Without the
+/// `simd-math` feature there is never one, and the caller runs the scalar `libm` path.
+#[cfg(not(feature = "simd-math"))]
+pub(crate) fn apply<T: 'static>(
+    _kernel: VectorKernel,
+    _src: &[T],
+    _dst: &mut [MaybeUninit<T>],
+) -> bool {
+    false
+}
+
+/// Applies `kernel` to `src`, writing `dst`; the `simd-math` build of [`apply`].
+///
 /// Returns `false` when there is no vectorized kernel for `T`, leaving `dst` untouched.
+#[cfg(feature = "simd-math")]
 pub(crate) fn apply<T: 'static>(
     kernel: VectorKernel,
     src: &[T],
@@ -88,7 +103,7 @@ pub(crate) fn apply<T: 'static>(
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "simd-math"))]
 mod tests {
     use super::*;
 

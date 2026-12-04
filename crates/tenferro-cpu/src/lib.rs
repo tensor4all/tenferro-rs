@@ -26,6 +26,12 @@
 //! # Ok::<(), Box<dyn std::error::Error>>(())
 //! ```
 #![cfg_attr(docsrs, feature(doc_cfg))]
+// A reduced build compiles dispatch arms out, which leaves helpers and imports that only those arms
+// used; they are live in the default (`full`) build, where this lint stays on.
+#![cfg_attr(
+    not(feature = "full"),
+    allow(unused_imports, unused_variables, unused_mut, dead_code)
+)]
 /// The Rust scalar type behind a preset variant name a macro received.
 macro_rules! preset_scalar {
     (F32) => {
@@ -50,6 +56,7 @@ macro_rules! preset_scalar {
         num_complex::Complex64
     };
 }
+#[cfg(feature = "nn")]
 mod activation;
 mod analytic;
 pub mod backend;
@@ -83,6 +90,7 @@ mod provider;
 mod reduction;
 mod runtime_adapter;
 mod simd_math;
+#[cfg(feature = "nn")]
 mod softmax;
 mod structural;
 #[cfg(test)]
@@ -394,13 +402,22 @@ fn materialize_managed_read(
     // Compact managed descriptors cover retained eager/traced values. Strided
     // managed canonicalization remains an explicit unsupported boundary.
     match preset_view(op, input)? {
+        #[cfg(feature = "dtype-f32")]
         TensorView::F32(view) => copy(op, view, domain),
+        #[cfg(feature = "dtype-f64")]
         TensorView::F64(view) => copy(op, view, domain),
+        #[cfg(feature = "dtype-i32")]
         TensorView::I32(view) => copy(op, view, domain),
+        #[cfg(feature = "dtype-i64")]
         TensorView::I64(view) => copy(op, view, domain),
+        #[cfg(feature = "dtype-bool")]
         TensorView::Bool(view) => copy(op, view, domain),
+        #[cfg(feature = "dtype-c32")]
         TensorView::C32(view) => copy(op, view, domain),
+        #[cfg(feature = "dtype-c64")]
         TensorView::C64(view) => copy(op, view, domain),
+        #[allow(unreachable_patterns)]
+        other => Err(tenferro_cpu_basic::dtype_disabled(op, other.dtype())),
     }
 }
 
@@ -411,6 +428,9 @@ fn materialize_managed_read(
 /// payload, so `op` reports it as an unsupported dtype.
 pub(crate) fn preset_view<'a>(op: &'static str, read: TensorRead<'a>) -> Result<TensorView<'a>> {
     let dtype = read.dtype();
+    // The front door of every view-based kernel: a dtype compiled out of this build is refused
+    // here, naming its feature, before any dispatch table is reached.
+    tenferro_cpu_basic::check_dtype_enabled(op, dtype)?;
     read.tensor_view().ok_or_else(|| {
         Error::unsupported_dtype(
             op,
@@ -445,7 +465,7 @@ pub(crate) fn copy_tensor_read_into(
                 TensorWrite::View(TensorViewMut::$variant(mut dst)) => {
                     structural::typed_copy_view_into(&src, &mut dst, op, exec)
                 }
-                _ => Err(crate::Error::dtype_mismatch(op, src_dtype, dst_dtype)),
+                _ => Err(tenferro_cpu_basic::dtype_mismatch_or_disabled(op, src_dtype, dst_dtype)),
             }
         }};
     }
@@ -460,6 +480,7 @@ pub(crate) fn copy_tensor_read_into(
 
     match src {
         TensorRead::Tensor(tensor) => match tensor.dtype() {
+            #[cfg(feature = "dtype-f32")]
             DType::F32 => copy_source!(
                 F32,
                 tensor
@@ -467,6 +488,7 @@ pub(crate) fn copy_tensor_read_into(
                     .ok_or_else(|| read_refusal(tensor))?
                     .as_view()
             ),
+            #[cfg(feature = "dtype-f64")]
             DType::F64 => copy_source!(
                 F64,
                 tensor
@@ -474,6 +496,7 @@ pub(crate) fn copy_tensor_read_into(
                     .ok_or_else(|| read_refusal(tensor))?
                     .as_view()
             ),
+            #[cfg(feature = "dtype-i32")]
             DType::I32 => copy_source!(
                 I32,
                 tensor
@@ -481,6 +504,7 @@ pub(crate) fn copy_tensor_read_into(
                     .ok_or_else(|| read_refusal(tensor))?
                     .as_view()
             ),
+            #[cfg(feature = "dtype-i64")]
             DType::I64 => copy_source!(
                 I64,
                 tensor
@@ -488,6 +512,7 @@ pub(crate) fn copy_tensor_read_into(
                     .ok_or_else(|| read_refusal(tensor))?
                     .as_view()
             ),
+            #[cfg(feature = "dtype-bool")]
             DType::Bool => copy_source!(
                 Bool,
                 tensor
@@ -495,6 +520,7 @@ pub(crate) fn copy_tensor_read_into(
                     .ok_or_else(|| read_refusal(tensor))?
                     .as_view()
             ),
+            #[cfg(feature = "dtype-c32")]
             DType::C32 => copy_source!(
                 C32,
                 tensor
@@ -502,6 +528,7 @@ pub(crate) fn copy_tensor_read_into(
                     .ok_or_else(|| read_refusal(tensor))?
                     .as_view()
             ),
+            #[cfg(feature = "dtype-c64")]
             DType::C64 => copy_source!(
                 C64,
                 tensor
@@ -511,6 +538,8 @@ pub(crate) fn copy_tensor_read_into(
             ),
             // A caller-owned payload has no compact runtime read.
             DType::External(_) => Err(read_refusal(tensor)),
+            #[allow(unreachable_patterns)]
+            other => return Err(tenferro_cpu_basic::dtype_disabled("read_refusal", other)),
         },
         TensorRead::View(TensorView::F32(src)) => copy_source!(F32, src),
         TensorRead::View(TensorView::F64(src)) => copy_source!(F64, src),
@@ -542,30 +571,37 @@ fn clone_host_tensor_read(op: &'static str, tensor: &Tensor) -> crate::Result<Te
     }
 
     match tensor.dtype() {
+        #[cfg(feature = "dtype-f32")]
         DType::F32 => {
             let tensor = host_typed::<f32>(op, tensor)?;
             clone_host!(F32, tensor)
         }
+        #[cfg(feature = "dtype-f64")]
         DType::F64 => {
             let tensor = host_typed::<f64>(op, tensor)?;
             clone_host!(F64, tensor)
         }
+        #[cfg(feature = "dtype-i32")]
         DType::I32 => {
             let tensor = host_typed::<i32>(op, tensor)?;
             clone_host!(I32, tensor)
         }
+        #[cfg(feature = "dtype-i64")]
         DType::I64 => {
             let tensor = host_typed::<i64>(op, tensor)?;
             clone_host!(I64, tensor)
         }
+        #[cfg(feature = "dtype-bool")]
         DType::Bool => {
             let tensor = host_typed::<bool>(op, tensor)?;
             clone_host!(Bool, tensor)
         }
+        #[cfg(feature = "dtype-c32")]
         DType::C32 => {
             let tensor = host_typed::<Complex32>(op, tensor)?;
             clone_host!(C32, tensor)
         }
+        #[cfg(feature = "dtype-c64")]
         DType::C64 => {
             let tensor = host_typed::<Complex64>(op, tensor)?;
             clone_host!(C64, tensor)
@@ -580,6 +616,8 @@ fn clone_host_tensor_read(op: &'static str, tensor: &Tensor) -> crate::Result<Te
                 .duplicate(),
             tensor.placement().clone(),
         )),
+        #[allow(unreachable_patterns)]
+        other => return Err(tenferro_cpu_basic::dtype_disabled("clone_host_tensor_read", other)),
     }
 }
 
@@ -620,13 +658,22 @@ fn materialize_tensor_view(
     }
 
     match view {
+        #[cfg(feature = "dtype-f32")]
         TensorView::F32(view) => materialize!(F32, view),
+        #[cfg(feature = "dtype-f64")]
         TensorView::F64(view) => materialize!(F64, view),
+        #[cfg(feature = "dtype-i32")]
         TensorView::I32(view) => materialize!(I32, view),
+        #[cfg(feature = "dtype-i64")]
         TensorView::I64(view) => materialize!(I64, view),
+        #[cfg(feature = "dtype-bool")]
         TensorView::Bool(view) => materialize!(Bool, view),
+        #[cfg(feature = "dtype-c32")]
         TensorView::C32(view) => materialize!(C32, view),
+        #[cfg(feature = "dtype-c64")]
         TensorView::C64(view) => materialize!(C64, view),
+        #[allow(unreachable_patterns)]
+        other => return Err(tenferro_cpu_basic::dtype_disabled("materialize_tensor_view", other.dtype())),
     }
 }
 

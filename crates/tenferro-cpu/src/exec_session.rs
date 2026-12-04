@@ -13,9 +13,11 @@ use tenferro_tensor::{
 };
 
 use super::backend::elementwise_read_into_fallback_with_pool;
+#[cfg(feature = "nn")]
+use super::{activation, softmax};
 use super::{
-    activation, analytic, copy_tensor_read_into, elementwise, indexing,
-    materialize_tensor_read_in_domain, reduction, softmax, structural,
+    analytic, copy_tensor_read_into, elementwise, indexing, materialize_tensor_read_in_domain,
+    reduction, structural,
 };
 
 /// Native-engine marker for [`CpuEngine`]; private to this crate so no other
@@ -82,10 +84,14 @@ fn allocate_dot_output(
 ) -> crate::Result<Tensor> {
     let shape = shape.into_shape_vec();
     match dtype {
+        #[cfg(feature = "dtype-f32")]
         DType::F32 => pooled_zero_tensor(buffers, &shape).map(Tensor::from_typed::<f32>),
+        #[cfg(feature = "dtype-f64")]
         DType::F64 => pooled_zero_tensor(buffers, &shape).map(Tensor::from_typed::<f64>),
+        #[cfg(feature = "dtype-c32")]
         DType::C32 => pooled_zero_tensor(buffers, &shape)
             .map(Tensor::from_typed::<tenferro_tensor::Complex32>),
+        #[cfg(feature = "dtype-c64")]
         DType::C64 => pooled_zero_tensor(buffers, &shape)
             .map(Tensor::from_typed::<tenferro_tensor::Complex64>),
         dtype => Err(crate::Error::unsupported_dtype(
@@ -118,6 +124,7 @@ fn flatten_compact_read(
 
     match input {
         TensorRead::Tensor(tensor) => match tensor.dtype() {
+            #[cfg(feature = "dtype-f32")]
             DType::F32 => flatten!(
                 F32,
                 tensor
@@ -125,6 +132,7 @@ fn flatten_compact_read(
                     .ok_or_else(|| read_refusal(tensor))?
                     .as_view()
             ),
+            #[cfg(feature = "dtype-f64")]
             DType::F64 => flatten!(
                 F64,
                 tensor
@@ -132,6 +140,7 @@ fn flatten_compact_read(
                     .ok_or_else(|| read_refusal(tensor))?
                     .as_view()
             ),
+            #[cfg(feature = "dtype-i32")]
             DType::I32 => flatten!(
                 I32,
                 tensor
@@ -139,6 +148,7 @@ fn flatten_compact_read(
                     .ok_or_else(|| read_refusal(tensor))?
                     .as_view()
             ),
+            #[cfg(feature = "dtype-i64")]
             DType::I64 => flatten!(
                 I64,
                 tensor
@@ -146,6 +156,7 @@ fn flatten_compact_read(
                     .ok_or_else(|| read_refusal(tensor))?
                     .as_view()
             ),
+            #[cfg(feature = "dtype-bool")]
             DType::Bool => flatten!(
                 Bool,
                 tensor
@@ -153,6 +164,7 @@ fn flatten_compact_read(
                     .ok_or_else(|| read_refusal(tensor))?
                     .as_view()
             ),
+            #[cfg(feature = "dtype-c32")]
             DType::C32 => flatten!(
                 C32,
                 tensor
@@ -160,6 +172,7 @@ fn flatten_compact_read(
                     .ok_or_else(|| read_refusal(tensor))?
                     .as_view()
             ),
+            #[cfg(feature = "dtype-c64")]
             DType::C64 => flatten!(
                 C64,
                 tensor
@@ -169,6 +182,8 @@ fn flatten_compact_read(
             ),
             // A caller-owned payload has no compact runtime read.
             DType::External(_) => Err(read_refusal(tensor)),
+            #[allow(unreachable_patterns)]
+            other => return Err(tenferro_cpu_basic::dtype_disabled("read_refusal", other)),
         },
         TensorRead::View(TensorView::F32(view)) => flatten!(F32, view),
         TensorRead::View(TensorView::F64(view)) => flatten!(F64, view),
@@ -512,7 +527,7 @@ impl CpuEngine {
     ) -> crate::Result<Tensor> {
         let dtype = lhs.dtype();
         if rhs.dtype() != dtype {
-            return Err(crate::Error::dtype_mismatch(
+            return Err(tenferro_cpu_basic::dtype_mismatch_or_disabled(
                 "dot_general",
                 dtype,
                 rhs.dtype(),
@@ -967,9 +982,19 @@ impl TensorFusion for CpuEngine {
         inputs: &[&Tensor],
         plan: &ElementwiseFusionPlan,
     ) -> crate::Result<Option<Vec<Tensor>>> {
-        self.run_native_with_exec(|exec, buffers| {
-            tenferro_cpu_fused::elementwise_fusion_with_pool(buffers, inputs, plan, exec)
-        })
+        // Without the `fused` feature this engine offers no fusion: `Ok(None)` is the trait's own
+        // answer for "not executed here", so the caller runs the unfused ops.
+        #[cfg(feature = "fused")]
+        {
+            self.run_native_with_exec(|exec, buffers| {
+                tenferro_cpu_fused::elementwise_fusion_with_pool(buffers, inputs, plan, exec)
+            })
+        }
+        #[cfg(not(feature = "fused"))]
+        {
+            let _ = (inputs, plan);
+            Ok(None)
+        }
     }
 
     fn execute_broadcast_multiply(
@@ -1070,9 +1095,19 @@ impl Engine for CpuEngine {
         input: TensorRead<'_>,
     ) -> crate::Result<Option<Tensor>> {
         crate::blas1::validate_cpu_read(op.label(), &input)?;
-        self.run_native_with_exec(|exec, buffers| {
-            activation::fused_activation_read_with_pool(buffers, op, input, exec)
-        })
+        // Without the `nn` feature there is no fused kernel: `Ok(None)` is the trait's answer for
+        // "no fused path", and the caller keeps the composite formulation.
+        #[cfg(feature = "nn")]
+        {
+            self.run_native_with_exec(|exec, buffers| {
+                activation::fused_activation_read_with_pool(buffers, op, input, exec)
+            })
+        }
+        #[cfg(not(feature = "nn"))]
+        {
+            let _ = (op, input);
+            Ok(None)
+        }
     }
 
     fn softmax_read(
@@ -1081,9 +1116,18 @@ impl Engine for CpuEngine {
         axis: usize,
     ) -> crate::Result<Option<Tensor>> {
         crate::blas1::validate_cpu_read("softmax", &input)?;
-        self.run_native_with_exec(|exec, buffers| {
-            softmax::softmax_read_with_pool(buffers, input, axis, exec)
-        })
+        // As for `fused_activation_read`: without `nn`, `Ok(None)` keeps the composite softmax.
+        #[cfg(feature = "nn")]
+        {
+            self.run_native_with_exec(|exec, buffers| {
+                softmax::softmax_read_with_pool(buffers, input, axis, exec)
+            })
+        }
+        #[cfg(not(feature = "nn"))]
+        {
+            let _ = (input, axis);
+            Ok(None)
+        }
     }
 
     fn axpby_read_into_accum(

@@ -45,10 +45,10 @@ dtype-i32 = ["tenferro-cpu-basic/dtype-i32", "tenferro-internal-cpu-kernels/dtyp
 dtype-i64 = ["tenferro-cpu-basic/dtype-i64", "tenferro-internal-cpu-kernels/dtype-i64", "tenferro-cpu-fused?/dtype-i64"]
 dtype-bool = ["tenferro-cpu-basic/dtype-bool", "tenferro-internal-cpu-kernels/dtype-bool", "tenferro-cpu-fused?/dtype-bool"]
 # Op families. `fused` compiles the fused elementwise executor (`tenferro-cpu-fused`), `nn` the softmax
-# and activation kernels (`strided-nn`), `simd-math` the vectorised `exp`/`log`/... kernels
+# and fused-activation kernels (`strided-nn`, `elem-simd-math`), `simd-math` the vectorised `exp`/`log`/... kernels
 # (`elem-simd-math`); with `simd-math` off the same op runs the scalar `libm` path.
 fused = ["dep:tenferro-cpu-fused"]
-nn = ["dep:strided-nn"]
+nn = ["dep:strided-nn", "dep:elem-simd-math"]
 simd-math = ["dep:elem-simd-math"]
 # Every kernel; a plain union of the `dtype-*` and op-family features above.
 full = ["dtype-f64", "dtype-f32", "dtype-c64", "dtype-c32", "dtype-i32", "dtype-i64", "dtype-bool", "fused", "nn", "simd-math"]

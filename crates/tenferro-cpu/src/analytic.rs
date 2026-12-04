@@ -224,16 +224,23 @@ fn analytic_read_operand<T: tenferro_tensor::TensorScalar>(
 fn read_as_analytic_view(input: TensorRead<'_>) -> crate::Result<AnalyticReadView<'_>> {
     Ok(match input {
         TensorRead::Tensor(tensor) => match tensor.dtype() {
+            #[cfg(feature = "dtype-f32")]
             DType::F32 => AnalyticReadView::F32(analytic_read_operand::<f32>(tensor)?.as_view()),
+            #[cfg(feature = "dtype-f64")]
             DType::F64 => AnalyticReadView::F64(analytic_read_operand::<f64>(tensor)?.as_view()),
+            #[cfg(feature = "dtype-i32")]
             DType::I32 => AnalyticReadView::I32(analytic_read_operand::<i32>(tensor)?.as_view()),
+            #[cfg(feature = "dtype-i64")]
             DType::I64 => AnalyticReadView::I64(analytic_read_operand::<i64>(tensor)?.as_view()),
+            #[cfg(feature = "dtype-c32")]
             DType::C32 => {
                 AnalyticReadView::C32(analytic_read_operand::<Complex32>(tensor)?.as_view())
             }
+            #[cfg(feature = "dtype-c64")]
             DType::C64 => {
                 AnalyticReadView::C64(analytic_read_operand::<Complex64>(tensor)?.as_view())
             }
+            #[cfg(feature = "dtype-bool")]
             DType::Bool => AnalyticReadView::Bool,
             // A caller-owned payload has no analytic read view.
             DType::External(type_id) => {
@@ -243,6 +250,8 @@ fn read_as_analytic_view(input: TensorRead<'_>) -> crate::Result<AnalyticReadVie
                     "an externally defined payload has no analytic read view",
                 ));
             }
+            #[allow(unreachable_patterns)]
+            other => return Err(tenferro_cpu_basic::dtype_disabled("read_as_analytic_view", other)),
         },
         TensorRead::View(TensorView::F32(view)) => AnalyticReadView::F32(view),
         TensorRead::View(TensorView::F64(view)) => AnalyticReadView::F64(view),
@@ -587,43 +596,49 @@ pub(crate) fn pow_with_pool(
     rhs: &Tensor,
 ) -> crate::Result<Tensor> {
     match (lhs.dtype(), rhs.dtype()) {
+        #[cfg(feature = "dtype-f32")]
         (DType::F32, DType::F32) => {
             let (a, b) = analytic_pair_operands::<f32>(lhs, rhs)?;
             Ok(Tensor::from_typed::<f32>(typed_pow_with_pool(
                 buffers, a, b,
             )?))
         }
+        #[cfg(feature = "dtype-f64")]
         (DType::F64, DType::F64) => {
             let (a, b) = analytic_pair_operands::<f64>(lhs, rhs)?;
             Ok(Tensor::from_typed::<f64>(typed_pow_with_pool(
                 buffers, a, b,
             )?))
         }
+        #[cfg(feature = "dtype-i32")]
         (DType::I32, DType::I32) => {
             let (a, b) = analytic_pair_operands::<i32>(lhs, rhs)?;
             Ok(Tensor::from_typed::<i32>(typed_integer_pow_with_pool(
                 buffers, a, b,
             )?))
         }
+        #[cfg(feature = "dtype-i64")]
         (DType::I64, DType::I64) => {
             let (a, b) = analytic_pair_operands::<i64>(lhs, rhs)?;
             Ok(Tensor::from_typed::<i64>(typed_integer_pow_with_pool(
                 buffers, a, b,
             )?))
         }
+        #[cfg(feature = "dtype-c32")]
         (DType::C32, DType::C32) => {
             let (a, b) = analytic_pair_operands::<Complex32>(lhs, rhs)?;
             Ok(Tensor::from_typed::<Complex32>(typed_pow_with_pool(
                 buffers, a, b,
             )?))
         }
+        #[cfg(feature = "dtype-c64")]
         (DType::C64, DType::C64) => {
             let (a, b) = analytic_pair_operands::<Complex64>(lhs, rhs)?;
             Ok(Tensor::from_typed::<Complex64>(typed_pow_with_pool(
                 buffers, a, b,
             )?))
         }
-        _ => Err(crate::Error::dtype_mismatch(
+        _ => Err(tenferro_cpu_basic::dtype_mismatch_or_disabled(
             "pow",
             lhs.dtype(),
             rhs.dtype(),
@@ -638,10 +653,10 @@ fn analytic_pair_operands<'a, T: tenferro_tensor::TensorScalar>(
 ) -> crate::Result<(&'a TypedTensor<T>, &'a TypedTensor<T>)> {
     let a = lhs
         .as_typed::<T>()
-        .ok_or_else(|| crate::Error::dtype_mismatch("pow", lhs.dtype(), rhs.dtype()))?;
+        .ok_or_else(|| tenferro_cpu_basic::dtype_mismatch_or_disabled("pow", lhs.dtype(), rhs.dtype()))?;
     let b = rhs
         .as_typed::<T>()
-        .ok_or_else(|| crate::Error::dtype_mismatch("pow", lhs.dtype(), rhs.dtype()))?;
+        .ok_or_else(|| tenferro_cpu_basic::dtype_mismatch_or_disabled("pow", lhs.dtype(), rhs.dtype()))?;
     Ok((a, b))
 }
 
@@ -655,29 +670,35 @@ pub(crate) fn pow_read_with_pool(
     let rhs_dtype = rhs.dtype();
     let (lhs_view, rhs_view) = (read_as_analytic_view(lhs)?, read_as_analytic_view(rhs)?);
     match (lhs_view, rhs_view) {
+        #[cfg(feature = "dtype-f32")]
         (AnalyticReadView::F32(a), AnalyticReadView::F32(b)) => Ok(Tensor::from_typed::<f32>(
             typed_pow_view_with_pool("pow", buffers, &a, &b, exec)?,
         )),
+        #[cfg(feature = "dtype-f64")]
         (AnalyticReadView::F64(a), AnalyticReadView::F64(b)) => Ok(Tensor::from_typed::<f64>(
             typed_pow_view_with_pool("pow", buffers, &a, &b, exec)?,
         )),
+        #[cfg(feature = "dtype-i32")]
         (AnalyticReadView::I32(a), AnalyticReadView::I32(b)) => Ok(Tensor::from_typed::<i32>(
             typed_integer_pow_view_with_pool(buffers, &a, &b, exec)?,
         )),
+        #[cfg(feature = "dtype-i64")]
         (AnalyticReadView::I64(a), AnalyticReadView::I64(b)) => Ok(Tensor::from_typed::<i64>(
             typed_integer_pow_view_with_pool(buffers, &a, &b, exec)?,
         )),
+        #[cfg(feature = "dtype-c32")]
         (AnalyticReadView::C32(a), AnalyticReadView::C32(b)) => {
             Ok(Tensor::from_typed::<Complex32>(typed_pow_view_with_pool(
                 "pow", buffers, &a, &b, exec,
             )?))
         }
+        #[cfg(feature = "dtype-c64")]
         (AnalyticReadView::C64(a), AnalyticReadView::C64(b)) => {
             Ok(Tensor::from_typed::<Complex64>(typed_pow_view_with_pool(
                 "pow", buffers, &a, &b, exec,
             )?))
         }
-        _ => Err(crate::Error::dtype_mismatch("pow", lhs_dtype, rhs_dtype)),
+        _ => Err(tenferro_cpu_basic::dtype_mismatch_or_disabled("pow", lhs_dtype, rhs_dtype)),
     }
 }
 

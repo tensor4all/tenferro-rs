@@ -119,30 +119,37 @@ macro_rules! dispatch_tensor_unary_result {
     ($input:expr, |$tensor:ident| $body:expr) => {{
         let input = $input;
         match input.dtype() {
+            #[cfg(feature = "dtype-f32")]
             DType::F32 => {
                 let $tensor = structural_operand::<f32>(input)?;
                 Ok(Tensor::from_typed::<f32>($body?))
             }
+            #[cfg(feature = "dtype-f64")]
             DType::F64 => {
                 let $tensor = structural_operand::<f64>(input)?;
                 Ok(Tensor::from_typed::<f64>($body?))
             }
+            #[cfg(feature = "dtype-i32")]
             DType::I32 => {
                 let $tensor = structural_operand::<i32>(input)?;
                 Ok(Tensor::from_typed::<i32>($body?))
             }
+            #[cfg(feature = "dtype-i64")]
             DType::I64 => {
                 let $tensor = structural_operand::<i64>(input)?;
                 Ok(Tensor::from_typed::<i64>($body?))
             }
+            #[cfg(feature = "dtype-bool")]
             DType::Bool => {
                 let $tensor = structural_operand::<bool>(input)?;
                 Ok(Tensor::from_typed::<bool>($body?))
             }
+            #[cfg(feature = "dtype-c32")]
             DType::C32 => {
                 let $tensor = structural_operand::<Complex32>(input)?;
                 Ok(Tensor::from_typed::<Complex32>($body?))
             }
+            #[cfg(feature = "dtype-c64")]
             DType::C64 => {
                 let $tensor = structural_operand::<Complex64>(input)?;
                 Ok(Tensor::from_typed::<Complex64>($body?))
@@ -153,6 +160,8 @@ macro_rules! dispatch_tensor_unary_result {
                 DType::External(type_id),
                 "an externally defined payload is not supported by this CPU operation",
             )),
+            #[allow(unreachable_patterns)]
+            other => return Err(tenferro_cpu_basic::dtype_disabled("validate_permutation", other)),
         }
     }};
 }
@@ -173,13 +182,22 @@ fn structural_operand<T: tenferro_tensor::TensorScalar>(
 macro_rules! dispatch_tensor_view_unary_result {
     ($input:expr, |$view:ident| $body:expr) => {
         match $input {
+            #[cfg(feature = "dtype-f32")]
             TensorView::F32($view) => Ok(Tensor::from_typed::<f32>($body?)),
+            #[cfg(feature = "dtype-f64")]
             TensorView::F64($view) => Ok(Tensor::from_typed::<f64>($body?)),
+            #[cfg(feature = "dtype-i32")]
             TensorView::I32($view) => Ok(Tensor::from_typed::<i32>($body?)),
+            #[cfg(feature = "dtype-i64")]
             TensorView::I64($view) => Ok(Tensor::from_typed::<i64>($body?)),
+            #[cfg(feature = "dtype-bool")]
             TensorView::Bool($view) => Ok(Tensor::from_typed::<bool>($body?)),
+            #[cfg(feature = "dtype-c32")]
             TensorView::C32($view) => Ok(Tensor::from_typed::<tenferro_tensor::Complex32>($body?)),
+            #[cfg(feature = "dtype-c64")]
             TensorView::C64($view) => Ok(Tensor::from_typed::<tenferro_tensor::Complex64>($body?)),
+            #[allow(unreachable_patterns)]
+            other => Err(tenferro_cpu_basic::dtype_disabled("cpu", other.dtype())),
         }
     };
 }
@@ -187,13 +205,22 @@ macro_rules! dispatch_tensor_view_unary_result {
 macro_rules! dispatch_tensor_view_with_bool_special_result {
     ($view:expr, |$v:ident| $body:expr, bool |$bool_v:ident| $bool_body:expr) => {
         match $view {
+            #[cfg(feature = "dtype-bool")]
             TensorView::Bool($bool_v) => Ok(Tensor::from_typed::<bool>($bool_body?)),
+            #[cfg(feature = "dtype-f32")]
             TensorView::F32($v) => Ok(Tensor::from_typed::<f32>($body?)),
+            #[cfg(feature = "dtype-f64")]
             TensorView::F64($v) => Ok(Tensor::from_typed::<f64>($body?)),
+            #[cfg(feature = "dtype-i32")]
             TensorView::I32($v) => Ok(Tensor::from_typed::<i32>($body?)),
+            #[cfg(feature = "dtype-i64")]
             TensorView::I64($v) => Ok(Tensor::from_typed::<i64>($body?)),
+            #[cfg(feature = "dtype-c32")]
             TensorView::C32($v) => Ok(Tensor::from_typed::<Complex32>($body?)),
+            #[cfg(feature = "dtype-c64")]
             TensorView::C64($v) => Ok(Tensor::from_typed::<Complex64>($body?)),
+            #[allow(unreachable_patterns)]
+            other => Err(tenferro_cpu_basic::dtype_disabled("cpu", other.dtype())),
         }
     };
 }
@@ -202,30 +229,37 @@ macro_rules! dispatch_tensor_unary_with_bool_special_result {
     ($input:expr, |$tensor:ident| $body:expr, bool |$bool_tensor:ident| $bool_body:expr) => {{
         let input = $input;
         match input.dtype() {
+            #[cfg(feature = "dtype-bool")]
             DType::Bool => {
                 let $bool_tensor = structural_operand::<bool>(input)?;
                 Ok(Tensor::from_typed::<bool>($bool_body?))
             }
+            #[cfg(feature = "dtype-f32")]
             DType::F32 => {
                 let $tensor = structural_operand::<f32>(input)?;
                 Ok(Tensor::from_typed::<f32>($body?))
             }
+            #[cfg(feature = "dtype-f64")]
             DType::F64 => {
                 let $tensor = structural_operand::<f64>(input)?;
                 Ok(Tensor::from_typed::<f64>($body?))
             }
+            #[cfg(feature = "dtype-i32")]
             DType::I32 => {
                 let $tensor = structural_operand::<i32>(input)?;
                 Ok(Tensor::from_typed::<i32>($body?))
             }
+            #[cfg(feature = "dtype-i64")]
             DType::I64 => {
                 let $tensor = structural_operand::<i64>(input)?;
                 Ok(Tensor::from_typed::<i64>($body?))
             }
+            #[cfg(feature = "dtype-c32")]
             DType::C32 => {
                 let $tensor = structural_operand::<Complex32>(input)?;
                 Ok(Tensor::from_typed::<Complex32>($body?))
             }
+            #[cfg(feature = "dtype-c64")]
             DType::C64 => {
                 let $tensor = structural_operand::<Complex64>(input)?;
                 Ok(Tensor::from_typed::<Complex64>($body?))
@@ -236,6 +270,8 @@ macro_rules! dispatch_tensor_unary_with_bool_special_result {
                 DType::External(type_id),
                 "an externally defined payload is not supported by this CPU operation",
             )),
+            #[allow(unreachable_patterns)]
+            other => return Err(tenferro_cpu_basic::dtype_disabled("structural_operand", other)),
         }
     }};
 }
@@ -479,6 +515,16 @@ pub(crate) fn transpose_read_with_pool(
         TensorRead::View(input) => dispatch_tensor_view_unary_result!(input, |view| {
             typed_transpose_view_with_pool(buffers, &view, perm, exec)
         }),
+        #[allow(unreachable_patterns)]
+        other => return Err(tenferro_cpu_basic::dtype_disabled("transpose_read_with_pool", other.dtype())),
+        #[allow(unreachable_patterns)]
+        other => return Err(tenferro_cpu_basic::dtype_disabled("transpose_read_with_pool", other.dtype())),
+        #[allow(unreachable_patterns)]
+        other => return Err(tenferro_cpu_basic::dtype_disabled("transpose_read_with_pool", other.dtype())),
+        #[allow(unreachable_patterns)]
+        other => return Err(tenferro_cpu_basic::dtype_disabled("transpose_read_with_pool", other.dtype())),
+        #[allow(unreachable_patterns)]
+        other => return Err(tenferro_cpu_basic::dtype_disabled("transpose_read_with_pool", other.dtype())),
     }
 }
 
@@ -601,6 +647,16 @@ pub(crate) fn broadcast_in_dim_read_with_pool(
         TensorRead::View(input) => dispatch_tensor_view_unary_result!(input, |view| {
             typed_broadcast_in_dim_view_with_pool(buffers, &view, shape, dims, exec)
         }),
+        #[allow(unreachable_patterns)]
+        other => return Err(tenferro_cpu_basic::dtype_disabled("broadcast_in_dim_read_with_pool", other.dtype())),
+        #[allow(unreachable_patterns)]
+        other => return Err(tenferro_cpu_basic::dtype_disabled("broadcast_in_dim_read_with_pool", other.dtype())),
+        #[allow(unreachable_patterns)]
+        other => return Err(tenferro_cpu_basic::dtype_disabled("broadcast_in_dim_read_with_pool", other.dtype())),
+        #[allow(unreachable_patterns)]
+        other => return Err(tenferro_cpu_basic::dtype_disabled("broadcast_in_dim_read_with_pool", other.dtype())),
+        #[allow(unreachable_patterns)]
+        other => return Err(tenferro_cpu_basic::dtype_disabled("broadcast_in_dim_read_with_pool", other.dtype())),
     }
 }
 
@@ -689,7 +745,7 @@ macro_rules! cast_to {
 
 /// Refuse a destination outside this table (an externally defined payload).
 fn cast_outside_table(from: DType, to: DType) -> crate::Error {
-    crate::Error::dtype_mismatch("convert", from, to)
+    tenferro_cpu_basic::dtype_mismatch_or_disabled("convert", from, to)
 }
 
 impl CastFrom for f32 {
@@ -701,17 +757,23 @@ impl CastFrom for f32 {
         exec: Exec<'_>,
     ) -> crate::Result<Tensor> {
         match to {
+            #[cfg(feature = "dtype-f32")]
             DType::F32 => cast_to!(buffers, src, placement, F32, |x| x, exec),
+            #[cfg(feature = "dtype-f64")]
             DType::F64 => cast_to!(buffers, src, placement, F64, |x| x as f64, exec),
+            #[cfg(feature = "dtype-i32")]
             DType::I32 => {
                 validate_real_values_cast_to_i32(src, |x| x as f64)?;
                 cast_to!(buffers, src, placement, I32, |x| x as i32, exec)
             }
+            #[cfg(feature = "dtype-i64")]
             DType::I64 => {
                 validate_real_values_cast_to_i64(src, |x| x as f64)?;
                 cast_to!(buffers, src, placement, I64, |x| x as i64, exec)
             }
+            #[cfg(feature = "dtype-bool")]
             DType::Bool => cast_to!(buffers, src, placement, Bool, |x| x != 0.0, exec),
+            #[cfg(feature = "dtype-c32")]
             DType::C32 => cast_to!(
                 buffers,
                 src,
@@ -720,6 +782,7 @@ impl CastFrom for f32 {
                 |x| Complex32::new(x, 0.0),
                 exec
             ),
+            #[cfg(feature = "dtype-c64")]
             DType::C64 => cast_to!(
                 buffers,
                 src,
@@ -742,17 +805,23 @@ impl CastFrom for f64 {
         exec: Exec<'_>,
     ) -> crate::Result<Tensor> {
         match to {
+            #[cfg(feature = "dtype-f32")]
             DType::F32 => cast_to!(buffers, src, placement, F32, |x| x as f32, exec),
+            #[cfg(feature = "dtype-f64")]
             DType::F64 => cast_to!(buffers, src, placement, F64, |x| x, exec),
+            #[cfg(feature = "dtype-i32")]
             DType::I32 => {
                 validate_real_values_cast_to_i32(src, |x| x)?;
                 cast_to!(buffers, src, placement, I32, |x| x as i32, exec)
             }
+            #[cfg(feature = "dtype-i64")]
             DType::I64 => {
                 validate_real_values_cast_to_i64(src, |x| x)?;
                 cast_to!(buffers, src, placement, I64, |x| x as i64, exec)
             }
+            #[cfg(feature = "dtype-bool")]
             DType::Bool => cast_to!(buffers, src, placement, Bool, |x| x != 0.0, exec),
+            #[cfg(feature = "dtype-c32")]
             DType::C32 => cast_to!(
                 buffers,
                 src,
@@ -761,6 +830,7 @@ impl CastFrom for f64 {
                 |x| Complex32::new(x as f32, 0.0),
                 exec
             ),
+            #[cfg(feature = "dtype-c64")]
             DType::C64 => cast_to!(
                 buffers,
                 src,
@@ -783,11 +853,17 @@ impl CastFrom for i32 {
         exec: Exec<'_>,
     ) -> crate::Result<Tensor> {
         match to {
+            #[cfg(feature = "dtype-f32")]
             DType::F32 => cast_to!(buffers, src, placement, F32, |x| x as f32, exec),
+            #[cfg(feature = "dtype-f64")]
             DType::F64 => cast_to!(buffers, src, placement, F64, |x| x as f64, exec),
+            #[cfg(feature = "dtype-i32")]
             DType::I32 => cast_to!(buffers, src, placement, I32, |x| x, exec),
+            #[cfg(feature = "dtype-i64")]
             DType::I64 => cast_to!(buffers, src, placement, I64, |x| x as i64, exec),
+            #[cfg(feature = "dtype-bool")]
             DType::Bool => cast_to!(buffers, src, placement, Bool, |x| x != 0, exec),
+            #[cfg(feature = "dtype-c32")]
             DType::C32 => cast_to!(
                 buffers,
                 src,
@@ -796,6 +872,7 @@ impl CastFrom for i32 {
                 |x| Complex32::new(x as f32, 0.0),
                 exec
             ),
+            #[cfg(feature = "dtype-c64")]
             DType::C64 => cast_to!(
                 buffers,
                 src,
@@ -818,11 +895,17 @@ impl CastFrom for i64 {
         exec: Exec<'_>,
     ) -> crate::Result<Tensor> {
         match to {
+            #[cfg(feature = "dtype-f32")]
             DType::F32 => cast_to!(buffers, src, placement, F32, |x| x as f32, exec),
+            #[cfg(feature = "dtype-f64")]
             DType::F64 => cast_to!(buffers, src, placement, F64, |x| x as f64, exec),
+            #[cfg(feature = "dtype-i32")]
             DType::I32 => cast_to!(buffers, src, placement, I32, |x| x as i32, exec),
+            #[cfg(feature = "dtype-i64")]
             DType::I64 => cast_to!(buffers, src, placement, I64, |x| x, exec),
+            #[cfg(feature = "dtype-bool")]
             DType::Bool => cast_to!(buffers, src, placement, Bool, |x| x != 0, exec),
+            #[cfg(feature = "dtype-c32")]
             DType::C32 => cast_to!(
                 buffers,
                 src,
@@ -831,6 +914,7 @@ impl CastFrom for i64 {
                 |x| Complex32::new(x as f32, 0.0),
                 exec
             ),
+            #[cfg(feature = "dtype-c64")]
             DType::C64 => cast_to!(
                 buffers,
                 src,
@@ -853,6 +937,7 @@ impl CastFrom for bool {
         exec: Exec<'_>,
     ) -> crate::Result<Tensor> {
         match to {
+            #[cfg(feature = "dtype-f32")]
             DType::F32 => cast_to!(
                 buffers,
                 src,
@@ -861,6 +946,7 @@ impl CastFrom for bool {
                 |x| if x { 1.0 } else { 0.0 },
                 exec
             ),
+            #[cfg(feature = "dtype-f64")]
             DType::F64 => cast_to!(
                 buffers,
                 src,
@@ -869,6 +955,7 @@ impl CastFrom for bool {
                 |x| if x { 1.0 } else { 0.0 },
                 exec
             ),
+            #[cfg(feature = "dtype-i32")]
             DType::I32 => cast_to!(
                 buffers,
                 src,
@@ -877,6 +964,7 @@ impl CastFrom for bool {
                 |x| if x { 1 } else { 0 },
                 exec
             ),
+            #[cfg(feature = "dtype-i64")]
             DType::I64 => cast_to!(
                 buffers,
                 src,
@@ -885,7 +973,9 @@ impl CastFrom for bool {
                 |x| if x { 1 } else { 0 },
                 exec
             ),
+            #[cfg(feature = "dtype-bool")]
             DType::Bool => cast_to!(buffers, src, placement, Bool, |x| x, exec),
+            #[cfg(feature = "dtype-c32")]
             DType::C32 => cast_to!(
                 buffers,
                 src,
@@ -894,6 +984,7 @@ impl CastFrom for bool {
                 |x| Complex32::new(if x { 1.0 } else { 0.0 }, 0.0),
                 exec
             ),
+            #[cfg(feature = "dtype-c64")]
             DType::C64 => cast_to!(
                 buffers,
                 src,
@@ -916,16 +1007,21 @@ impl CastFrom for Complex32 {
         exec: Exec<'_>,
     ) -> crate::Result<Tensor> {
         match to {
+            #[cfg(feature = "dtype-f32")]
             DType::F32 => cast_to!(buffers, src, placement, F32, |z| z.re, exec),
+            #[cfg(feature = "dtype-f64")]
             DType::F64 => cast_to!(buffers, src, placement, F64, |z| z.re as f64, exec),
+            #[cfg(feature = "dtype-i32")]
             DType::I32 => {
                 validate_real_values_cast_to_i32(src, |z| z.re as f64)?;
                 cast_to!(buffers, src, placement, I32, |z| z.re as i32, exec)
             }
+            #[cfg(feature = "dtype-i64")]
             DType::I64 => {
                 validate_real_values_cast_to_i64(src, |z| z.re as f64)?;
                 cast_to!(buffers, src, placement, I64, |z| z.re as i64, exec)
             }
+            #[cfg(feature = "dtype-bool")]
             DType::Bool => cast_to!(
                 buffers,
                 src,
@@ -934,7 +1030,9 @@ impl CastFrom for Complex32 {
                 |z| z.re != 0.0 || z.im != 0.0,
                 exec
             ),
+            #[cfg(feature = "dtype-c32")]
             DType::C32 => cast_to!(buffers, src, placement, C32, |z| z, exec),
+            #[cfg(feature = "dtype-c64")]
             DType::C64 => cast_to!(
                 buffers,
                 src,
@@ -957,16 +1055,21 @@ impl CastFrom for Complex64 {
         exec: Exec<'_>,
     ) -> crate::Result<Tensor> {
         match to {
+            #[cfg(feature = "dtype-f32")]
             DType::F32 => cast_to!(buffers, src, placement, F32, |z| z.re as f32, exec),
+            #[cfg(feature = "dtype-f64")]
             DType::F64 => cast_to!(buffers, src, placement, F64, |z| z.re, exec),
+            #[cfg(feature = "dtype-i32")]
             DType::I32 => {
                 validate_real_values_cast_to_i32(src, |z| z.re)?;
                 cast_to!(buffers, src, placement, I32, |z| z.re as i32, exec)
             }
+            #[cfg(feature = "dtype-i64")]
             DType::I64 => {
                 validate_real_values_cast_to_i64(src, |z| z.re)?;
                 cast_to!(buffers, src, placement, I64, |z| z.re as i64, exec)
             }
+            #[cfg(feature = "dtype-bool")]
             DType::Bool => cast_to!(
                 buffers,
                 src,
@@ -975,6 +1078,7 @@ impl CastFrom for Complex64 {
                 |z| z.re != 0.0 || z.im != 0.0,
                 exec
             ),
+            #[cfg(feature = "dtype-c32")]
             DType::C32 => cast_to!(
                 buffers,
                 src,
@@ -983,6 +1087,7 @@ impl CastFrom for Complex64 {
                 |z| Complex32::new(z.re as f32, z.im as f32),
                 exec
             ),
+            #[cfg(feature = "dtype-c64")]
             DType::C64 => cast_to!(buffers, src, placement, C64, |z| z, exec),
             _ => Err(cast_outside_table(DType::C64, to)),
         }
@@ -997,6 +1102,7 @@ pub(crate) fn cast_with_pool(
 ) -> crate::Result<Tensor> {
     let placement = input.placement().clone();
     match input.dtype() {
+        #[cfg(feature = "dtype-f32")]
         DType::F32 => f32::cast_from(
             buffers,
             &host_view("cast", cast_operand::<f32>(input)?)?,
@@ -1004,6 +1110,7 @@ pub(crate) fn cast_with_pool(
             to,
             exec,
         ),
+        #[cfg(feature = "dtype-f64")]
         DType::F64 => f64::cast_from(
             buffers,
             &host_view("cast", cast_operand::<f64>(input)?)?,
@@ -1011,6 +1118,7 @@ pub(crate) fn cast_with_pool(
             to,
             exec,
         ),
+        #[cfg(feature = "dtype-i32")]
         DType::I32 => i32::cast_from(
             buffers,
             &host_view("cast", cast_operand::<i32>(input)?)?,
@@ -1018,6 +1126,7 @@ pub(crate) fn cast_with_pool(
             to,
             exec,
         ),
+        #[cfg(feature = "dtype-i64")]
         DType::I64 => i64::cast_from(
             buffers,
             &host_view("cast", cast_operand::<i64>(input)?)?,
@@ -1025,6 +1134,7 @@ pub(crate) fn cast_with_pool(
             to,
             exec,
         ),
+        #[cfg(feature = "dtype-bool")]
         DType::Bool => bool::cast_from(
             buffers,
             &host_view("cast", cast_operand::<bool>(input)?)?,
@@ -1032,6 +1142,7 @@ pub(crate) fn cast_with_pool(
             to,
             exec,
         ),
+        #[cfg(feature = "dtype-c32")]
         DType::C32 => Complex32::cast_from(
             buffers,
             &host_view("cast", cast_operand::<Complex32>(input)?)?,
@@ -1039,6 +1150,7 @@ pub(crate) fn cast_with_pool(
             to,
             exec,
         ),
+        #[cfg(feature = "dtype-c64")]
         DType::C64 => Complex64::cast_from(
             buffers,
             &host_view("cast", cast_operand::<Complex64>(input)?)?,
@@ -1049,6 +1161,8 @@ pub(crate) fn cast_with_pool(
         // A caller-owned payload has no conversion table here, so the conversion
         // rejects it instead of guessing a representation.
         DType::External(_) => Err(cast_outside_table(input.dtype(), to)),
+        #[allow(unreachable_patterns)]
+        other => return Err(tenferro_cpu_basic::dtype_disabled("cast_with_pool", other)),
     }
 }
 
@@ -1065,6 +1179,7 @@ pub(crate) fn cast_read_with_pool(
     };
     let placement = view.placement().clone();
     match view {
+        #[cfg(feature = "dtype-f32")]
         TensorView::F32(view) => f32::cast_from(
             buffers,
             &read_host_view("cast", &view)?,
@@ -1072,6 +1187,7 @@ pub(crate) fn cast_read_with_pool(
             to,
             exec,
         ),
+        #[cfg(feature = "dtype-f64")]
         TensorView::F64(view) => f64::cast_from(
             buffers,
             &read_host_view("cast", &view)?,
@@ -1079,6 +1195,7 @@ pub(crate) fn cast_read_with_pool(
             to,
             exec,
         ),
+        #[cfg(feature = "dtype-i32")]
         TensorView::I32(view) => i32::cast_from(
             buffers,
             &read_host_view("cast", &view)?,
@@ -1086,6 +1203,7 @@ pub(crate) fn cast_read_with_pool(
             to,
             exec,
         ),
+        #[cfg(feature = "dtype-i64")]
         TensorView::I64(view) => i64::cast_from(
             buffers,
             &read_host_view("cast", &view)?,
@@ -1093,6 +1211,7 @@ pub(crate) fn cast_read_with_pool(
             to,
             exec,
         ),
+        #[cfg(feature = "dtype-bool")]
         TensorView::Bool(view) => bool::cast_from(
             buffers,
             &read_host_view("cast", &view)?,
@@ -1100,6 +1219,7 @@ pub(crate) fn cast_read_with_pool(
             to,
             exec,
         ),
+        #[cfg(feature = "dtype-c32")]
         TensorView::C32(view) => Complex32::cast_from(
             buffers,
             &read_host_view("cast", &view)?,
@@ -1107,6 +1227,7 @@ pub(crate) fn cast_read_with_pool(
             to,
             exec,
         ),
+        #[cfg(feature = "dtype-c64")]
         TensorView::C64(view) => Complex64::cast_from(
             buffers,
             &read_host_view("cast", &view)?,
@@ -1114,6 +1235,8 @@ pub(crate) fn cast_read_with_pool(
             to,
             exec,
         ),
+        #[allow(unreachable_patterns)]
+        other => return Err(tenferro_cpu_basic::dtype_disabled("cast_read_with_pool", other.dtype())),
     }
 }
 
@@ -1254,6 +1377,16 @@ pub(crate) fn tril_read_with_pool(
             |v| typed_tril_read(buffers, &v, k, exec),
             bool | v | typed_triangular_mask_read(buffers, &v, k, false, false, exec)
         ),
+        #[allow(unreachable_patterns)]
+        other => return Err(tenferro_cpu_basic::dtype_disabled("tril_read_with_pool", other.dtype())),
+        #[allow(unreachable_patterns)]
+        other => return Err(tenferro_cpu_basic::dtype_disabled("tril_read_with_pool", other.dtype())),
+        #[allow(unreachable_patterns)]
+        other => return Err(tenferro_cpu_basic::dtype_disabled("tril_read_with_pool", other.dtype())),
+        #[allow(unreachable_patterns)]
+        other => return Err(tenferro_cpu_basic::dtype_disabled("tril_read_with_pool", other.dtype())),
+        #[allow(unreachable_patterns)]
+        other => return Err(tenferro_cpu_basic::dtype_disabled("tril_read_with_pool", other.dtype())),
     }
 }
 
@@ -1271,6 +1404,16 @@ pub(crate) fn triu_read_with_pool(
             |v| typed_triu_read(buffers, &v, k, exec),
             bool | v | typed_triangular_mask_read(buffers, &v, k, true, false, exec)
         ),
+        #[allow(unreachable_patterns)]
+        other => return Err(tenferro_cpu_basic::dtype_disabled("triu_read_with_pool", other.dtype())),
+        #[allow(unreachable_patterns)]
+        other => return Err(tenferro_cpu_basic::dtype_disabled("triu_read_with_pool", other.dtype())),
+        #[allow(unreachable_patterns)]
+        other => return Err(tenferro_cpu_basic::dtype_disabled("triu_read_with_pool", other.dtype())),
+        #[allow(unreachable_patterns)]
+        other => return Err(tenferro_cpu_basic::dtype_disabled("triu_read_with_pool", other.dtype())),
+        #[allow(unreachable_patterns)]
+        other => return Err(tenferro_cpu_basic::dtype_disabled("triu_read_with_pool", other.dtype())),
     }
 }
 
@@ -1290,6 +1433,16 @@ pub(crate) fn embed_diagonal_read_with_pool(
             bool | v
                 | typed_embed_diagonal_read_with_fill(buffers, &v, axis_a, axis_b, false, exec)
         ),
+        #[allow(unreachable_patterns)]
+        other => return Err(tenferro_cpu_basic::dtype_disabled("embed_diagonal_read_with_pool", other.dtype())),
+        #[allow(unreachable_patterns)]
+        other => return Err(tenferro_cpu_basic::dtype_disabled("embed_diagonal_read_with_pool", other.dtype())),
+        #[allow(unreachable_patterns)]
+        other => return Err(tenferro_cpu_basic::dtype_disabled("embed_diagonal_read_with_pool", other.dtype())),
+        #[allow(unreachable_patterns)]
+        other => return Err(tenferro_cpu_basic::dtype_disabled("embed_diagonal_read_with_pool", other.dtype())),
+        #[allow(unreachable_patterns)]
+        other => return Err(tenferro_cpu_basic::dtype_disabled("embed_diagonal_read_with_pool", other.dtype())),
     }
 }
 
@@ -1310,6 +1463,16 @@ pub(crate) fn extract_diagonal_read_with_pool(
                 buffers, &v, axis_a, axis_b, exec,
             ))
         }
+        #[allow(unreachable_patterns)]
+        other => return Err(tenferro_cpu_basic::dtype_disabled("extract_diagonal_read_with_pool", other.dtype())),
+        #[allow(unreachable_patterns)]
+        other => return Err(tenferro_cpu_basic::dtype_disabled("extract_diagonal_read_with_pool", other.dtype())),
+        #[allow(unreachable_patterns)]
+        other => return Err(tenferro_cpu_basic::dtype_disabled("extract_diagonal_read_with_pool", other.dtype())),
+        #[allow(unreachable_patterns)]
+        other => return Err(tenferro_cpu_basic::dtype_disabled("extract_diagonal_read_with_pool", other.dtype())),
+        #[allow(unreachable_patterns)]
+        other => return Err(tenferro_cpu_basic::dtype_disabled("extract_diagonal_read_with_pool", other.dtype())),
     }
 }
 
