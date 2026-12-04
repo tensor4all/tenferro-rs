@@ -9228,10 +9228,10 @@ impl<'a> TensorRead<'a> {
     /// # Examples
     ///
     /// ```
-    /// use tenferro_tensor::{Tensor, TensorLayout, TensorRead};
+    /// use tenferro_tensor::{DynRank, Tensor, TensorLayout, TensorRead};
     ///
     /// let tensor = Tensor::from_vec_col_major(vec![2, 2], vec![1.0_f64, 2.0, 3.0, 4.0])?;
-    /// let compact = TensorLayout::compact(vec![2, 2])
+    /// let compact = TensorLayout::<DynRank>::compact(vec![2, 2].into_iter().collect())
     ///     .map_err(|err| tenferro_tensor::Error::validation("transpose_view", err))?;
     /// let transposed = compact
     ///     .transpose_view([1, 0])
