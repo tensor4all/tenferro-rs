@@ -784,6 +784,7 @@ fn cast_outside_table(from: DType, to: DType) -> crate::Error {
     tenferro_cpu_basic::dtype_mismatch_or_disabled("convert", from, to)
 }
 
+#[cfg(feature = "dtype-f32")]
 impl CastFrom for f32 {
     fn cast_from(
         buffers: &mut BufferPool,
@@ -832,6 +833,7 @@ impl CastFrom for f32 {
     }
 }
 
+#[cfg(feature = "dtype-f64")]
 impl CastFrom for f64 {
     fn cast_from(
         buffers: &mut BufferPool,
@@ -880,6 +882,7 @@ impl CastFrom for f64 {
     }
 }
 
+#[cfg(feature = "dtype-i32")]
 impl CastFrom for i32 {
     fn cast_from(
         buffers: &mut BufferPool,
@@ -922,6 +925,7 @@ impl CastFrom for i32 {
     }
 }
 
+#[cfg(feature = "dtype-i64")]
 impl CastFrom for i64 {
     fn cast_from(
         buffers: &mut BufferPool,
@@ -964,6 +968,7 @@ impl CastFrom for i64 {
     }
 }
 
+#[cfg(feature = "dtype-bool")]
 impl CastFrom for bool {
     fn cast_from(
         buffers: &mut BufferPool,
@@ -1034,6 +1039,7 @@ impl CastFrom for bool {
     }
 }
 
+#[cfg(feature = "dtype-c32")]
 impl CastFrom for Complex32 {
     fn cast_from(
         buffers: &mut BufferPool,
@@ -1082,6 +1088,7 @@ impl CastFrom for Complex32 {
     }
 }
 
+#[cfg(feature = "dtype-c64")]
 impl CastFrom for Complex64 {
     fn cast_from(
         buffers: &mut BufferPool,

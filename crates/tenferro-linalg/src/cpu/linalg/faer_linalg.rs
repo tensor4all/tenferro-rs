@@ -8,8 +8,9 @@
 
 use crate::cpu::linalg::HostView;
 use faer::{MatMut, MatRef};
-#[cfg(feature = "dtype-c32")]
+#[cfg(any(feature = "dtype-f32", feature = "dtype-c32"))]
 use num_complex::Complex32;
+#[cfg(any(feature = "dtype-c64", feature = "dtype-f64"))]
 use num_complex::Complex64;
 use strided_view::{RawStridedMut, RawStridedRef};
 
