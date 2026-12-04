@@ -28,6 +28,15 @@
 //! and `tenferro-fft` expose the same names and forward them here. The single-precision and
 //! complex buffer-pool slots exist in every build (storage, not kernels).
 //!
+//! # Binary size
+//!
+//! A downstream release binary shrinks most by setting `lto = "fat"` and
+//! `codegen-units = 1` under `[profile.release]` in **its own** manifest (thin LTO does
+//! not help; a library's profile does not reach its consumers). The dtype features above
+//! are the next step. See the
+//! [`Binary size` section of the README](https://github.com/tensor4all/tenferro-rs#binary-size)
+//! for the measured effect, the build-time cost, and when the result does not hold.
+//!
 //! A [`CpuEngine`] owns one [`Pool`] built by the caller (or none) and the
 //! workspace its operations write. Every operation takes the engine as `&mut`:
 //!
