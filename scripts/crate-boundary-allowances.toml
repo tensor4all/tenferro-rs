@@ -168,6 +168,7 @@ files = [
     "crates/tenferro-linalg/src/cpu/linalg/faer_linalg/with_exec.rs",
     "crates/tenferro-linalg/src/cpu/linalg/mod.rs",
     "crates/tenferro-linalg/src/cpu/tlinalg.rs",
+    "crates/tenferro-linalg/src/error.rs",
     "crates/tenferro-linalg/src/lane.rs",
     "crates/tenferro-linalg/src/tensor_ext.rs",
     "crates/tenferro-linalg/tests/cpu_linalg_allocation.rs",

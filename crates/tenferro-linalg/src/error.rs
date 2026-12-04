@@ -132,7 +132,13 @@ pub(crate) fn into_tensor_error(op: &'static str, source: Error) -> tenferro_ten
 }
 
 /// Construct a typed unsupported-dtype tensor error for linalg backends.
+///
+/// A dtype whose `dtype-*` kernels were compiled out reports `Error::Unsupported` naming the
+/// missing feature instead.
 pub(crate) fn unsupported_dtype(op: &'static str, dtype: DType) -> tenferro_tensor::Error {
+    if !tenferro_cpu::linalg_interop::dtype_enabled(dtype) {
+        return tenferro_cpu::linalg_interop::dtype_disabled(op, dtype);
+    }
     into_tensor_error(op, Error::UnsupportedDType { op, dtype })
 }
 

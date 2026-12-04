@@ -20,9 +20,9 @@ fn validated_operand<'a, T: tenferro_tensor::TensorScalar>(
     op: &'static str,
     message: &'static str,
 ) -> crate::Result<&'a TypedTensor<T>> {
-    tensor
-        .as_typed::<T>()
-        .ok_or_else(|| crate::Error::unsupported_dtype(op, tensor.dtype(), message))
+    tensor.as_typed::<T>().ok_or_else(|| {
+        tenferro_cpu_basic::unsupported_dtype_or_disabled(op, tensor.dtype(), message)
+    })
 }
 
 // A canonical GEMM operand: the caller's compact view or a packed copy.
@@ -368,34 +368,46 @@ macro_rules! validate_owned_layout_table {
     ($tensor:expr, $op:expr, $message:expr, $role:expr) => {
         match $tensor.dtype() {
             // A caller-owned payload is not a runtime operand.
-            DType::External(type_id) => Err(crate::Error::unsupported_dtype(
+            DType::External(type_id) => Err(tenferro_cpu_basic::unsupported_dtype_or_disabled(
                 $op,
                 DType::External(type_id),
                 $message,
             )),
+            #[cfg(feature = "dtype-f32")]
             DType::F32 => {
                 validate_owned_layout!(validated_operand::<f32>($tensor, $op, $message)?, $role)
             }
+            #[cfg(feature = "dtype-f64")]
             DType::F64 => {
                 validate_owned_layout!(validated_operand::<f64>($tensor, $op, $message)?, $role)
             }
+            #[cfg(feature = "dtype-i32")]
             DType::I32 => {
                 validate_owned_layout!(validated_operand::<i32>($tensor, $op, $message)?, $role)
             }
+            #[cfg(feature = "dtype-i64")]
             DType::I64 => {
                 validate_owned_layout!(validated_operand::<i64>($tensor, $op, $message)?, $role)
             }
+            #[cfg(feature = "dtype-bool")]
             DType::Bool => {
                 validate_owned_layout!(validated_operand::<bool>($tensor, $op, $message)?, $role)
             }
+            #[cfg(feature = "dtype-c32")]
             DType::C32 => validate_owned_layout!(
                 validated_operand::<Complex32>($tensor, $op, $message)?,
                 $role
             ),
+            #[cfg(feature = "dtype-c64")]
             DType::C64 => validate_owned_layout!(
                 validated_operand::<Complex64>($tensor, $op, $message)?,
                 $role
             ),
+            #[allow(unreachable_patterns)]
+            other => Err(tenferro_cpu_basic::dtype_disabled(
+                "validate_layout_metadata",
+                other,
+            )),
         }
     };
 }
@@ -409,13 +421,25 @@ fn validate_read_layout(tensor: &TensorRead<'_>, role: &'static str) -> Result<u
             role
         ),
         TensorRead::View(view) => match view {
+            #[cfg(feature = "dtype-f32")]
             TensorView::F32(view) => validate_read_view_layout!(view, role),
+            #[cfg(feature = "dtype-f64")]
             TensorView::F64(view) => validate_read_view_layout!(view, role),
+            #[cfg(feature = "dtype-i32")]
             TensorView::I32(view) => validate_read_view_layout!(view, role),
+            #[cfg(feature = "dtype-i64")]
             TensorView::I64(view) => validate_read_view_layout!(view, role),
+            #[cfg(feature = "dtype-bool")]
             TensorView::Bool(view) => validate_read_view_layout!(view, role),
+            #[cfg(feature = "dtype-c32")]
             TensorView::C32(view) => validate_read_view_layout!(view, role),
+            #[cfg(feature = "dtype-c64")]
             TensorView::C64(view) => validate_read_view_layout!(view, role),
+            #[allow(unreachable_patterns)]
+            other => Err(tenferro_cpu_basic::dtype_disabled(
+                "validate_read_layout",
+                other.dtype(),
+            )),
         },
     }
 }
@@ -429,13 +453,25 @@ fn validate_write_layout(tensor: &TensorWrite<'_>, role: &'static str) -> Result
             role
         ),
         TensorWrite::View(view) => match view {
+            #[cfg(feature = "dtype-f32")]
             TensorViewMut::F32(view) => validate_write_view_layout!(view, role),
+            #[cfg(feature = "dtype-f64")]
             TensorViewMut::F64(view) => validate_write_view_layout!(view, role),
+            #[cfg(feature = "dtype-i32")]
             TensorViewMut::I32(view) => validate_write_view_layout!(view, role),
+            #[cfg(feature = "dtype-i64")]
             TensorViewMut::I64(view) => validate_write_view_layout!(view, role),
+            #[cfg(feature = "dtype-bool")]
             TensorViewMut::Bool(view) => validate_write_view_layout!(view, role),
+            #[cfg(feature = "dtype-c32")]
             TensorViewMut::C32(view) => validate_write_view_layout!(view, role),
+            #[cfg(feature = "dtype-c64")]
             TensorViewMut::C64(view) => validate_write_view_layout!(view, role),
+            #[allow(unreachable_patterns)]
+            other => Err(tenferro_cpu_basic::dtype_disabled(
+                "validate_write_layout",
+                other.dtype(),
+            )),
         },
     }
 }
@@ -476,7 +512,7 @@ pub(crate) fn validate_dot_operands(
     crate::structural::validate_cpu_host_read(OP, "lhs", lhs)?;
     crate::structural::validate_cpu_host_read(OP, "rhs", rhs)?;
     if accumulation.alpha.dtype() != lhs.dtype() || accumulation.beta.dtype() != lhs.dtype() {
-        return Err(Error::dtype_mismatch(
+        return Err(tenferro_cpu_basic::dtype_mismatch_or_disabled(
             OP,
             lhs.dtype(),
             accumulation.alpha.dtype(),
@@ -496,20 +532,28 @@ pub(crate) fn validate_dot_general<'a>(
     accumulation: DotGeneralAccumulation,
 ) -> Result<ValidatedDotGeneral<'a>> {
     if lhs.dtype() != rhs.dtype() {
-        return Err(Error::dtype_mismatch(OP, lhs.dtype(), rhs.dtype()));
+        return Err(tenferro_cpu_basic::dtype_mismatch_or_disabled(
+            OP,
+            lhs.dtype(),
+            rhs.dtype(),
+        ));
     }
     if output.dtype() != lhs.dtype() {
-        return Err(Error::dtype_mismatch(OP, output.dtype(), lhs.dtype()));
+        return Err(tenferro_cpu_basic::dtype_mismatch_or_disabled(
+            OP,
+            output.dtype(),
+            lhs.dtype(),
+        ));
     }
     if accumulation.alpha.dtype() != lhs.dtype() {
-        return Err(Error::dtype_mismatch(
+        return Err(tenferro_cpu_basic::dtype_mismatch_or_disabled(
             OP,
             lhs.dtype(),
             accumulation.alpha.dtype(),
         ));
     }
     if accumulation.beta.dtype() != lhs.dtype() {
-        return Err(Error::dtype_mismatch(
+        return Err(tenferro_cpu_basic::dtype_mismatch_or_disabled(
             OP,
             lhs.dtype(),
             accumulation.beta.dtype(),

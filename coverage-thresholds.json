@@ -14,6 +14,7 @@
   "_comment_batch_policy_scope": "crates/tenferro-cpu/src/batch_policy.rs is the scoped CpuBatchPolicy override (#2142). Every region of with_batch_policy runs in the precedence/error/unwind/non-CPU tests (crates/tenferro-cpu/src/backend/tests/batch_policy.rs) and the forced-lane linalg/einsum tests, but llvm-cov also attributes zero-count instantiations from a second tenferro-cpu build (feature unification) and from generic instantiations in test binaries that never call it, which caps the merged line figure at the measured baseline. Raise it only with meaningful coverage.",
   "_comment_2552_api_grammar_baseline": "S0-S7 of #2552 replaced the per-layer linalg/einsum/fft extension traits with one registry-driven grammar. The files listed in `files` below carry the generated forwarding methods, option builders, trace/eager error shaping and the feature-gated borrowed-engine/typed-tensor adapters. Their behavior contract is the registry doctest examples plus the eager/traced parity and oracle tests; llvm-cov counts neither doctests nor compile-time proc-macro execution, so the remaining lines are generated boilerplate and feature arms the workspace profile does not reach. These thresholds record the measured post-grammar baseline. Raise them with behavioral tests, not line padding.",
   "_comment_rust_1_100_line_attribution": "Rust 1.100 attributes the error-propagation line of a call chain (`.map_err(..)`, `.ok_or_else(..)`, a trailing `?`, `.collect::<Result<_>>()?`) and some defensive closures to the never-taken error region instead of the executed call. With identical source and tests, workspace llvm-cov on 1.99.1 passes 263/263 files and on 1.100.0 fails 12 (every newly uncovered line is such an error-path adapter; no executed code lost coverage). The thresholds of those 12 files record their Rust 1.100 baseline, rounded down; raise them only with meaningful coverage, not line-padding.",
+  "_comment_dtype_features_2909": "The dtype-*/op-family features of #2909 move the CPU capability table and the simd-math dispatch behind cfg gates. crates/tenferro-cpu/src/capability.rs is a const table whose const fn builders run at compile time, so llvm-cov never counts those lines (the table is asserted by the doctest and the capability tests); simd_math.rs keeps unreachable guard arms and the non-simd stub, and read_into.rs keeps error-adapter lines that Rust 1.100 attributes to the never-taken error region. These thresholds record the measured baseline, rounded down; raise them only with meaningful coverage, not line-padding.",
   "default": 80,
   "exclude": [
     "crates/tenferro-gpu/src/kernels/diagonal.rs",
@@ -29,6 +30,9 @@
     "docs/tutorial-code/src/bin/xla_pjrt_execution.rs"
   ],
   "files": {
+    "crates/tenferro-cpu/src/capability.rs": 12,
+    "crates/tenferro-cpu/src/simd_math.rs": 60,
+    "crates/tenferro-internal-cpu-kernels/src/read_into.rs": 78,
     "crates/tenferro-cpu/src/borrowed_engine.rs": 23,
     "crates/tenferro-einsum/src/api/options.rs": 68,
     "crates/tenferro-einsum/src/api/traced.rs": 75,

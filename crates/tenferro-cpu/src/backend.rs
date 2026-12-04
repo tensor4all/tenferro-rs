@@ -67,14 +67,23 @@ pub(crate) fn elementwise_read_into_fallback_with_pool(
 
 pub(crate) fn reclaim_tensor(buffers: &mut BufferPool, tensor: Tensor) {
     match tensor.dtype() {
+        #[cfg(feature = "dtype-f32")]
         DType::F32 => reclaim_tensor_typed::<f32>(buffers, tensor),
+        #[cfg(feature = "dtype-f64")]
         DType::F64 => reclaim_tensor_typed::<f64>(buffers, tensor),
+        #[cfg(feature = "dtype-i32")]
         DType::I32 => reclaim_tensor_typed::<i32>(buffers, tensor),
+        #[cfg(feature = "dtype-i64")]
         DType::I64 => reclaim_tensor_typed::<i64>(buffers, tensor),
+        #[cfg(feature = "dtype-bool")]
         DType::Bool => reclaim_tensor_typed::<bool>(buffers, tensor),
+        #[cfg(feature = "dtype-c32")]
         DType::C32 => reclaim_tensor_typed::<Complex32>(buffers, tensor),
+        #[cfg(feature = "dtype-c64")]
         DType::C64 => reclaim_tensor_typed::<Complex64>(buffers, tensor),
-        DType::External(_) => {}
+        // An external payload, or a dtype compiled out of this build, is dropped instead of pooled.
+        #[allow(unreachable_patterns)]
+        _ => {}
     }
 }
 

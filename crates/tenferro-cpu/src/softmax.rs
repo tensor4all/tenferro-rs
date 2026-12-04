@@ -36,6 +36,7 @@ pub(crate) fn softmax_read_with_pool(
     }
     let workers = exec.budget().get();
     match input.dtype() {
+        #[cfg(feature = "dtype-f32")]
         DType::F32 => {
             if let Ok(data) = input.as_slice::<f32>() {
                 return softmax_f32(workers, buffers, &shape, data, exec).map(Some);
@@ -43,6 +44,7 @@ pub(crate) fn softmax_read_with_pool(
             let tensor = materialize_tensor_read(buffers, "softmax", input, exec.reborrow())?;
             softmax_f32(workers, buffers, &shape, tensor.as_slice::<f32>()?, exec).map(Some)
         }
+        #[cfg(feature = "dtype-f64")]
         DType::F64 => {
             if let Ok(data) = input.as_slice::<f64>() {
                 return softmax_f64(workers, buffers, &shape, data, exec).map(Some);

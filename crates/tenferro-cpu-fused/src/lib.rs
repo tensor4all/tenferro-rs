@@ -1,6 +1,20 @@
 #![doc(hidden)]
+// A reduced build compiles dispatch arms out, which leaves helpers and imports that only those arms
+// used; they are live in the default (`full`) build, where this lint stays on.
+#![cfg_attr(
+    not(feature = "full"),
+    allow(unused_imports, unused_variables, unused_mut, dead_code)
+)]
 
 //! Fused CPU elementwise execution.
+//!
+//! # Cargo features
+//!
+//! `dtype-f64`, `dtype-f32`, `dtype-c64`, `dtype-c32`, `dtype-i32`, `dtype-i64` and `dtype-bool`
+//! compile the kernels of that dtype in or out (`dtype-c64` turns on `dtype-f64`, `dtype-c32`
+//! turns on `dtype-f32`). `full` is their union and the default. They are forwarded from
+//! `tenferro-cpu`, whose `# Cargo features` section is the reference; a compiled-out kernel
+//! returns `Error::Unsupported` naming the feature. No feature touches the CPU instruction set.
 
 /// Internal result alias for the fused CPU adapter.
 ///
@@ -64,7 +78,7 @@ fn validate_elementwise_fusion_inputs(
     }
     for input in inputs {
         if input.dtype() != plan.dtype() {
-            return Err(crate::Error::dtype_mismatch(
+            return Err(tenferro_cpu_basic::dtype_mismatch_or_disabled(
                 ELEMENTWISE_FUSION_OP,
                 input.dtype(),
                 plan.dtype(),
@@ -144,7 +158,9 @@ fn strided_fused_plan(plan: &ElementwiseFusionPlan) -> FusedPlan {
 /// The two dtypes the CPU fused replay covers.
 #[derive(Clone, Copy)]
 enum FusedDType {
+    #[cfg(feature = "dtype-f32")]
     F32,
+    #[cfg(feature = "dtype-f64")]
     F64,
 }
 
@@ -152,7 +168,9 @@ impl FusedDType {
     /// The erased kernel tag for this dtype.
     fn kernel(self) -> KernelDType {
         match self {
+            #[cfg(feature = "dtype-f32")]
             FusedDType::F32 => KernelDType::F32,
+            #[cfg(feature = "dtype-f64")]
             FusedDType::F64 => KernelDType::F64,
         }
     }
@@ -169,7 +187,9 @@ impl FusedDType {
 /// strided-rs#315).
 fn select_fused_dtype(plan: &ElementwiseFusionPlan) -> Option<FusedDType> {
     match plan.dtype() {
+        #[cfg(feature = "dtype-f32")]
         DType::F32 => Some(FusedDType::F32),
+        #[cfg(feature = "dtype-f64")]
         DType::F64 => Some(FusedDType::F64),
         _ => None,
     }
@@ -196,7 +216,9 @@ fn tensor_host_bytes(dtype: FusedDType, input: &Tensor) -> crate::Result<&[u8]> 
     }
 
     match dtype {
+        #[cfg(feature = "dtype-f32")]
         FusedDType::F32 => bytes!(fused_host::<f32>(op, input)?),
+        #[cfg(feature = "dtype-f64")]
         FusedDType::F64 => bytes!(fused_host::<f64>(op, input)?),
     }
 }
@@ -209,7 +231,7 @@ fn fused_host<'a, T: tenferro_tensor::TensorScalar>(
     input: &'a Tensor,
 ) -> crate::Result<&'a TypedTensor<T>> {
     input.as_typed::<T>().ok_or_else(|| {
-        crate::Error::unsupported_dtype(
+        tenferro_cpu_basic::unsupported_dtype_or_disabled(
             op,
             input.dtype(),
             "an externally defined payload is not a fused input",
@@ -356,9 +378,11 @@ fn execute_erased_fused_outputs(
         .collect();
     let kernel = dtype.kernel();
     match dtype {
+        #[cfg(feature = "dtype-f32")]
         FusedDType::F32 => {
             execute_erased_fused_plan::<f32>(buffers, kernel, &input_ptrs, shape, plan, exec)
         }
+        #[cfg(feature = "dtype-f64")]
         FusedDType::F64 => {
             execute_erased_fused_plan::<f64>(buffers, kernel, &input_ptrs, shape, plan, exec)
         }
