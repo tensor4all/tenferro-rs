@@ -170,11 +170,18 @@ pub(crate) struct ValidatedDotGeneral<'a> {
     // validation itself, not the retained axis description.
     #[allow(dead_code)]
     axes: ContractionAxes<'a>,
+    /// The one dtype of both operands, the output and both accumulation scalars.
+    dtype: DType,
     #[cfg(test)]
     output_element_count: usize,
 }
 
 impl<'a> ValidatedDotGeneral<'a> {
+    /// The dtype every checked operand, output and scalar shares.
+    pub(crate) fn dtype(&self) -> DType {
+        self.dtype
+    }
+
     #[cfg(test)]
     pub(crate) fn axes(&self) -> &ContractionAxes<'a> {
         &self.axes
@@ -574,6 +581,7 @@ pub(crate) fn validate_dot_general<'a>(
 
     Ok(ValidatedDotGeneral {
         axes,
+        dtype: lhs.dtype(),
         #[cfg(test)]
         output_element_count: _output_element_count,
     })

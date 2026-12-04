@@ -463,6 +463,28 @@ pub(crate) fn preset_view<'a>(op: &'static str, read: TensorRead<'a>) -> Result<
     })
 }
 
+/// [`preset_view`] by reference: a `View` read is borrowed in place, and an owned
+/// tensor read is viewed into `slot`, so nothing is moved or cloned per call (#2769).
+pub(crate) fn preset_view_ref<'s, 'a>(
+    op: &'static str,
+    read: &'s TensorRead<'a>,
+    slot: &'s mut Option<TensorView<'a>>,
+) -> Result<&'s TensorView<'a>> {
+    match read {
+        TensorRead::View(view) => Ok(view),
+        TensorRead::Tensor(tensor) => {
+            let view = TensorRead::Tensor(tensor).tensor_view().ok_or_else(|| {
+                Error::unsupported_dtype(
+                    op,
+                    tensor.dtype(),
+                    "an externally defined payload has no preset-scalar view on the CPU backend",
+                )
+            })?;
+            Ok(slot.insert(view))
+        }
+    }
+}
+
 pub(crate) fn copy_tensor_read_into(
     op: &'static str,
     src: TensorRead<'_>,

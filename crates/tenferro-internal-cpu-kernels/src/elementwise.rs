@@ -190,35 +190,41 @@ type AxisVec<T> = TinyVec<[T; 8]>;
 /// offset and reads through zero strides.
 struct Operand<'a, T> {
     data: &'a [T],
-    dims: AxisVec<usize>,
-    strides: AxisVec<isize>,
+    dims: &'a [usize],
+    /// The view's own strides, or `None` for a broadcast operand (all zero).
+    strides: Option<&'a [isize]>,
+    zero_strides: AxisVec<isize>,
     offset: isize,
 }
 
 impl<'a, T: KernelStorageElement> Operand<'a, T> {
-    fn new(view: &StridedView<'a, T>) -> Self {
+    /// Borrow the view's metadata in place: no per-call metadata copy (#2769).
+    fn new(view: &'a StridedView<'a, T>) -> Self {
         Self {
             data: view.data(),
-            dims: view.dims().iter().copied().collect(),
-            strides: view.strides().iter().copied().collect(),
+            dims: view.dims(),
+            strides: Some(view.strides()),
+            zero_strides: AxisVec::new(),
             offset: view.offset(),
         }
     }
 
-    fn broadcast_to(view: &StridedView<'a, T>, shape: &[usize]) -> Self {
+    fn broadcast_to(view: &'a StridedView<'a, T>, shape: &'a [usize]) -> Self {
         if view.dims() == shape {
             return Self::new(view);
         }
         Self {
             data: view.data(),
-            dims: shape.iter().copied().collect(),
-            strides: shape.iter().map(|_| 0).collect(),
+            dims: shape,
+            strides: None,
+            zero_strides: shape.iter().map(|_| 0).collect(),
             offset: view.offset(),
         }
     }
 
     fn erased(&self, op: &'static str) -> crate::Result<ErasedRawStridedRef<'_>> {
-        ErasedRawStridedRef::from_slice(self.data, &self.dims, &self.strides, self.offset)
+        let strides = self.strides.unwrap_or(&self.zero_strides);
+        ErasedRawStridedRef::from_slice(self.data, self.dims, strides, self.offset)
             .map_err(|err| crate::Error::backend_source(op, err))
     }
 }

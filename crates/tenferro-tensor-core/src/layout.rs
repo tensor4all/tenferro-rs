@@ -218,6 +218,42 @@ impl<R: TensorRank> TensorLayout<R> {
         })
     }
 
+    /// Rebuild the compact column-major layout of `shape` from its already
+    /// computed `strides`, without recomputing them.
+    ///
+    /// This is the constructor for an owner that stores its compact strides: it
+    /// is [`TensorLayout::compact`] minus the stride arithmetic. `strides` must
+    /// be the column-major strides of `shape` (checked in debug builds).
+    ///
+    /// # Examples
+    ///
+    /// ```rust
+    /// use tenferro_tensor_core::{DynRank, TensorLayout};
+    ///
+    /// let shape: <DynRank as tenferro_tensor_core::TensorRank>::Shape = vec![2, 3].into_iter().collect();
+    /// let layout = TensorLayout::<DynRank>::from_stored_compact_col_major(shape, &[1, 2])?;
+    /// assert_eq!(layout, TensorLayout::<DynRank>::compact(vec![2, 3].into_iter().collect())?);
+    /// # Ok::<(), tenferro_tensor_core::ValidationError>(())
+    /// ```
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ValidationError::RankMismatch`] when the stride count does not
+    /// fit the rank.
+    #[doc(hidden)]
+    pub fn from_stored_compact_col_major(shape: R::Shape, strides: &[isize]) -> Result<Self> {
+        debug_assert!(
+            col_major_strides(shape.as_ref()).is_ok_and(|expected| expected.as_slice() == strides),
+            "stored strides are not the compact column-major strides of the shape"
+        );
+        let strides = R::strides_from_vec(strides.iter().copied().collect::<StrideVec>())?;
+        Ok(Self {
+            shape,
+            strides,
+            offset: 0,
+        })
+    }
+
     /// Create a layout from shape, strides, element offset, and backing buffer length.
     ///
     /// # Examples
