@@ -971,6 +971,10 @@ fn eager_prepared_derivative_cache_reuses_runtime_preparation() {
     assert_eq!(after_second.preparations, after_first.preparations);
 }
 
+fn vjp_stats(ctx: &EagerRuntime) -> tenferro_runtime::CacheStats {
+    ctx.cache_stats().unwrap().prepared_derivatives
+}
+
 /// A fingerprint-key hit whose stored source program differs structurally must
 /// be a miss that recomputes the derivative. A natural 128-bit collision is
 /// unreachable, so the test forces the mismatch: after one VJP populates the
@@ -1042,10 +1046,6 @@ fn eager_prepared_derivative_cache_fingerprint_hit_requires_exact_equality() {
     // The entry was replaced with the real program: the next call hits again.
     assert_eq!(grad(&vjp(&ctx)), [4.0, 6.0]);
     assert_eq!(vjp_stats(&ctx).hits, before.hits + 1);
-}
-
-fn vjp_stats(ctx: &EagerRuntime) -> tenferro_runtime::CacheStats {
-    ctx.cache_stats().unwrap().prepared_derivatives
 }
 
 #[test]
