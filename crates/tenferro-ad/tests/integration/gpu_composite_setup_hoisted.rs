@@ -221,6 +221,19 @@ fn primitive_kernels(name: &str) -> u64 {
     }
 }
 
+/// The borrowed `weight`/`bias` broadcasts of a normalization (`apply_affine`): the direct route
+/// launches one broadcast kernel for each; the eager route reads them as stride-0 views.
+/// RunPod run 47216324353 measured layer_norm (weight and bias) at `[10, 10, 0]` eager against
+/// `[12, 12, 0]` direct. rms_norm (weight only) is expected to save one; the run stopped at
+/// layer_norm, so that case is bounded rather than pinned.
+fn affine_broadcasts(name: &str) -> u64 {
+    match name {
+        "layer_norm" => 2,
+        "rms_norm" => 1,
+        _ => 0,
+    }
+}
+
 #[test]
 #[ignore = "requires a CUDA device"]
 fn composites_transfer_nothing_and_allocate_only_results_in_steady_state() {
@@ -270,10 +283,20 @@ fn composites_transfer_nothing_and_allocate_only_results_in_steady_state() {
                 Ok::<_, tenferro_ad::Error>((cost, s.duplicate_value(&out)?))
             })
             .unwrap_or_else(|error| panic!("eager {name}: {error}"));
+        // The eager route reads a borrowed weight/bias broadcast as a stride-0 view of its base
+        // (`EagerSession::broadcast_in_dim`), where the direct route materializes it: one launch
+        // and one allocation per such broadcast (see `affine_broadcasts`). Nothing else may differ.
+        let saved = affine_broadcasts(name);
+        let [eager_allocations, eager_launches, eager_transfers] = eager_cost;
+        assert_eq!(eager_transfers, 0, "eager {name} transfers nothing");
         assert_eq!(
-            eager_cost,
-            [allocations, launches, 0],
-            "eager {name} costs what the direct route costs"
+            eager_allocations, eager_launches,
+            "eager {name}: every allocation is a kernel's result"
+        );
+        assert!(
+            (launches - saved..=launches).contains(&eager_launches),
+            "eager {name} costs the direct route's {launches} launches minus at most the {saved} \
+             materialized affine broadcasts it skips, got {eager_cost:?}"
         );
         assert_eq!(
             host_bits(&runtime, &out),
