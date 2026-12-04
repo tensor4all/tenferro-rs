@@ -27,13 +27,23 @@ fn read_is_host(input: &TensorRead<'_>) -> bool {
     match input {
         TensorRead::Tensor(tensor) => !tensor.is_backend_buffer(),
         TensorRead::View(view) => match view {
+            #[cfg(feature = "dtype-f32")]
             TensorView::F32(view) => view.backend_buffer().is_none(),
+            #[cfg(feature = "dtype-f64")]
             TensorView::F64(view) => view.backend_buffer().is_none(),
+            #[cfg(feature = "dtype-i32")]
             TensorView::I32(view) => view.backend_buffer().is_none(),
+            #[cfg(feature = "dtype-i64")]
             TensorView::I64(view) => view.backend_buffer().is_none(),
+            #[cfg(feature = "dtype-bool")]
             TensorView::Bool(view) => view.backend_buffer().is_none(),
+            #[cfg(feature = "dtype-c32")]
             TensorView::C32(view) => view.backend_buffer().is_none(),
+            #[cfg(feature = "dtype-c64")]
             TensorView::C64(view) => view.backend_buffer().is_none(),
+            #[allow(unreachable_patterns)]
+            // A compiled-out dtype is refused by the dispatch that follows, naming its feature.
+            _ => true,
         },
     }
 }
@@ -76,7 +86,7 @@ fn write_typed<T: tenferro_tensor::TensorScalar>(
 ) -> crate::Result<&mut tenferro_tensor::TypedTensor<T>> {
     let dtype = tensor.dtype();
     tensor.as_typed_mut::<T>().ok_or_else(|| {
-        crate::Error::unsupported_dtype(
+        tenferro_cpu_basic::unsupported_dtype_or_disabled(
             "tensor_write_view",
             dtype,
             "the write view covers the preset scalars",
@@ -89,31 +99,43 @@ fn tensor_write_view(out: TensorWrite<'_>) -> crate::Result<TensorViewMut<'_>> {
         TensorWrite::Tensor(tensor) => {
             let dtype = tensor.dtype();
             match dtype {
+                #[cfg(feature = "dtype-f32")]
                 DType::F32 => Ok(TensorViewMut::F32(
                     write_typed::<f32>(tensor)?.as_view_mut(),
                 )),
+                #[cfg(feature = "dtype-f64")]
                 DType::F64 => Ok(TensorViewMut::F64(
                     write_typed::<f64>(tensor)?.as_view_mut(),
                 )),
+                #[cfg(feature = "dtype-i32")]
                 DType::I32 => Ok(TensorViewMut::I32(
                     write_typed::<i32>(tensor)?.as_view_mut(),
                 )),
+                #[cfg(feature = "dtype-i64")]
                 DType::I64 => Ok(TensorViewMut::I64(
                     write_typed::<i64>(tensor)?.as_view_mut(),
                 )),
+                #[cfg(feature = "dtype-bool")]
                 DType::Bool => Ok(TensorViewMut::Bool(
                     write_typed::<bool>(tensor)?.as_view_mut(),
                 )),
+                #[cfg(feature = "dtype-c32")]
                 DType::C32 => Ok(TensorViewMut::C32(
                     write_typed::<tenferro_tensor::Complex32>(tensor)?.as_view_mut(),
                 )),
+                #[cfg(feature = "dtype-c64")]
                 DType::C64 => Ok(TensorViewMut::C64(
                     write_typed::<tenferro_tensor::Complex64>(tensor)?.as_view_mut(),
                 )),
-                DType::External(..) => Err(crate::Error::unsupported_dtype(
+                DType::External(..) => Err(tenferro_cpu_basic::unsupported_dtype_or_disabled(
                     "tensor_write_view",
                     dtype,
                     "the write view covers the preset scalars",
+                )),
+                #[allow(unreachable_patterns)]
+                other => Err(tenferro_cpu_basic::dtype_disabled(
+                    "tensor_write_view",
+                    other,
                 )),
             }
         }
@@ -270,24 +292,31 @@ fn execute_one_shot_elementwise(
         ($map_op:expr) => {{
             let input = inputs[0].clone().tensor_view().ok_or_else(no_view)?;
             match (input, out) {
+                #[cfg(feature = "dtype-f32")]
                 (TensorView::F32(input), TensorViewMut::F32(out)) => {
                     execute_one_shot_map(KernelDType::F32, $map_op, input, out, exec)
                 }
+                #[cfg(feature = "dtype-f64")]
                 (TensorView::F64(input), TensorViewMut::F64(out)) => {
                     execute_one_shot_map(KernelDType::F64, $map_op, input, out, exec)
                 }
+                #[cfg(feature = "dtype-i32")]
                 (TensorView::I32(input), TensorViewMut::I32(out)) => {
                     execute_one_shot_map(KernelDType::I32, $map_op, input, out, exec)
                 }
+                #[cfg(feature = "dtype-i64")]
                 (TensorView::I64(input), TensorViewMut::I64(out)) => {
                     execute_one_shot_map(KernelDType::I64, $map_op, input, out, exec)
                 }
+                #[cfg(feature = "dtype-bool")]
                 (TensorView::Bool(input), TensorViewMut::Bool(out)) => {
                     execute_one_shot_map(KernelDType::Bool, $map_op, input, out, exec)
                 }
+                #[cfg(feature = "dtype-c32")]
                 (TensorView::C32(input), TensorViewMut::C32(out)) => {
                     execute_one_shot_map(KernelDType::C32, $map_op, input, out, exec)
                 }
+                #[cfg(feature = "dtype-c64")]
                 (TensorView::C64(input), TensorViewMut::C64(out)) => {
                     execute_one_shot_map(KernelDType::C64, $map_op, input, out, exec)
                 }
@@ -300,21 +329,27 @@ fn execute_one_shot_elementwise(
             let lhs = inputs[0].clone().tensor_view().ok_or_else(no_view)?;
             let rhs = inputs[1].clone().tensor_view().ok_or_else(no_view)?;
             match (lhs, rhs, out) {
+                #[cfg(feature = "dtype-f32")]
                 (TensorView::F32(lhs), TensorView::F32(rhs), TensorViewMut::F32(out)) => {
                     execute_one_shot_zip(KernelDType::F32, DType::F32, $zip_op, lhs, rhs, out, exec)
                 }
+                #[cfg(feature = "dtype-f64")]
                 (TensorView::F64(lhs), TensorView::F64(rhs), TensorViewMut::F64(out)) => {
                     execute_one_shot_zip(KernelDType::F64, DType::F64, $zip_op, lhs, rhs, out, exec)
                 }
+                #[cfg(feature = "dtype-i32")]
                 (TensorView::I32(lhs), TensorView::I32(rhs), TensorViewMut::I32(out)) => {
                     execute_one_shot_zip(KernelDType::I32, DType::I32, $zip_op, lhs, rhs, out, exec)
                 }
+                #[cfg(feature = "dtype-i64")]
                 (TensorView::I64(lhs), TensorView::I64(rhs), TensorViewMut::I64(out)) => {
                     execute_one_shot_zip(KernelDType::I64, DType::I64, $zip_op, lhs, rhs, out, exec)
                 }
+                #[cfg(feature = "dtype-c32")]
                 (TensorView::C32(lhs), TensorView::C32(rhs), TensorViewMut::C32(out)) => {
                     execute_one_shot_zip(KernelDType::C32, DType::C32, $zip_op, lhs, rhs, out, exec)
                 }
+                #[cfg(feature = "dtype-c64")]
                 (TensorView::C64(lhs), TensorView::C64(rhs), TensorViewMut::C64(out)) => {
                     execute_one_shot_zip(KernelDType::C64, DType::C64, $zip_op, lhs, rhs, out, exec)
                 }

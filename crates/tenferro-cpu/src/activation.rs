@@ -116,6 +116,7 @@ pub(crate) fn fused_activation_read_with_pool(
 ) -> crate::Result<Option<Tensor>> {
     let shape = input.shape().to_vec();
     match input.dtype() {
+        #[cfg(feature = "dtype-f32")]
         DType::F32 => {
             if let Ok(data) = input.as_slice::<f32>() {
                 return fused_slice(buffers, kernel_f32(op), &shape, data, exec).map(Some);
@@ -130,6 +131,7 @@ pub(crate) fn fused_activation_read_with_pool(
             )
             .map(Some)
         }
+        #[cfg(feature = "dtype-f64")]
         DType::F64 => {
             if let Ok(data) = input.as_slice::<f64>() {
                 return fused_slice(buffers, kernel_f64(op), &shape, data, exec).map(Some);

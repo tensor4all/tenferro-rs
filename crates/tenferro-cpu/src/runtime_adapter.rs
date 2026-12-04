@@ -225,7 +225,15 @@ impl ElementwiseRuntime for CpuPreparer {
     }
 
     fn max_fused_region_inputs(&self) -> Option<usize> {
-        Some(tenferro_cpu_fused::ERASED_FUSION_MAX_INPUTS)
+        #[cfg(feature = "fused")]
+        {
+            Some(tenferro_cpu_fused::ERASED_FUSION_MAX_INPUTS)
+        }
+        // Without the `fused` feature no region is fused.
+        #[cfg(not(feature = "fused"))]
+        {
+            None
+        }
     }
 }
 

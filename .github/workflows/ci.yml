@@ -149,6 +149,22 @@ jobs:
       - name: Run sparse extension clippy
         if: needs.policy.result == 'success' && needs.policy.outputs.run_rust == 'true'
         run: cargo clippy --manifest-path ext/sparse/Cargo.toml --all-targets -- -D warnings -D clippy::missing_errors_doc -D clippy::missing_panics_doc
+      # Reduced kernel sets (#2909): the dispatch tables must compile with the dtype / family
+      # features off, and a compiled-out kernel must report `Error::Unsupported`.
+      - name: Check the f64-only build of the CPU engine and linalg
+        if: needs.policy.result == 'success' && needs.policy.outputs.run_rust == 'true'
+        run: cargo check -p tenferro-cpu -p tenferro-linalg --no-default-features --features dtype-f64
+      - name: Check the f64 + c32 + fused + nn + simd-math build of the CPU engine and linalg
+        if: needs.policy.result == 'success' && needs.policy.outputs.run_rust == 'true'
+        run: cargo check -p tenferro-cpu -p tenferro-linalg --no-default-features --features dtype-f64,dtype-c32,fused,nn,simd-math
+      - name: Compiled-out dtypes report Unsupported (reduced build)
+        if: needs.policy.result == 'success' && needs.policy.outputs.run_rust == 'true'
+        run: cargo test -p tenferro-cpu --no-default-features --features dtype-f64 --test reduced_dtype_features
+      # Nightly only: a forgotten `cfg` arm still compiles and only leaves code behind, which no
+      # `cargo check` lane can see. Too slow for PR lanes (a release cdylib build, twice).
+      - name: No f32 instantiations in the f64/c64-only probe (nightly)
+        if: github.event_name == 'schedule' && needs.policy.result == 'success'
+        run: python3 scripts/ci/check_dtype_symbols.py --control
       - name: Report clippy disposition
         if: always()
         env:
