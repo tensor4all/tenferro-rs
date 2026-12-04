@@ -391,3 +391,6 @@ const CPU_CAPABILITIES: &[OperationCapability] = &[
     #[cfg(feature = "dtype-c64")]
     dot_native(DType::C64),
 ];
+
+#[cfg(test)]
+mod tests;
