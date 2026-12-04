@@ -439,3 +439,222 @@ pub(crate) mod positional {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::positional::{GaugeInPlace, Positional};
+    use super::*;
+    use crate::{FullPivLuTruncated, RankRevealingQrResult};
+    use tenferro_tensor::Tensor;
+
+    fn t(tag: f64) -> Tensor {
+        Tensor::from_vec_col_major([1], vec![tag]).unwrap()
+    }
+
+    fn tags(list: &[Tensor]) -> Vec<f64> {
+        list.iter()
+            .map(|x| x.as_slice::<f64>().unwrap()[0])
+            .collect()
+    }
+
+    /// Flatten, rebuild, flatten again: the order is the field order, and a wrong arity is an
+    /// internal error naming the operation.
+    fn round_trip<R: Positional>(value: R, arity: usize) {
+        let outputs = value.into_outputs();
+        let expected: Vec<f64> = (0..arity).map(|i| i as f64).collect();
+        assert_eq!(tags(&outputs), expected);
+        let rebuilt = R::from_outputs("op", outputs).ok().unwrap();
+        let mut outputs = rebuilt.into_outputs();
+        assert_eq!(tags(&outputs), expected);
+        outputs.pop();
+        let message = match R::from_outputs("my_op", outputs) {
+            Err(error) => error.to_string(),
+            Ok(_) => panic!("a short output list must be rejected"),
+        };
+        assert!(message.contains("my_op"), "{message}");
+        assert!(
+            message.contains(&format!("expected {arity} outputs")),
+            "{message}"
+        );
+    }
+
+    #[test]
+    fn every_result_struct_round_trips_through_the_positional_list() {
+        round_trip(
+            Svd {
+                u: t(0.0),
+                s: t(1.0),
+                vh: t(2.0),
+            },
+            3,
+        );
+        round_trip(
+            Qr {
+                q: t(0.0),
+                r: t(1.0),
+            },
+            2,
+        );
+        round_trip(
+            Eigh {
+                values: t(0.0),
+                vectors: t(1.0),
+            },
+            2,
+        );
+        round_trip(
+            Eig {
+                values: t(0.0),
+                vectors: t(1.0),
+            },
+            2,
+        );
+        round_trip(
+            Lu {
+                p: t(0.0),
+                l: t(1.0),
+                u: t(2.0),
+                parity: t(3.0),
+            },
+            4,
+        );
+        round_trip(
+            FullPivLu {
+                p: t(0.0),
+                l: t(1.0),
+                u: t(2.0),
+                q: t(3.0),
+                parity: t(4.0),
+            },
+            5,
+        );
+        round_trip(
+            FullPivLuTruncated {
+                p: t(0.0),
+                l: t(1.0),
+                u: t(2.0),
+                q: t(3.0),
+                parity: t(4.0),
+                rank: t(5.0),
+            },
+            6,
+        );
+        round_trip(
+            RankRevealingQrResult {
+                q: t(0.0),
+                r: t(1.0),
+                column_permutation: t(2.0),
+                rank: t(3.0),
+            },
+            4,
+        );
+        round_trip(
+            LuFactor {
+                packed_lu: t(0.0),
+                pivots: t(1.0),
+                parity: t(2.0),
+            },
+            3,
+        );
+        round_trip(
+            LuFactorSolve {
+                x: t(0.0),
+                packed_lu: t(1.0),
+                pivots: t(2.0),
+            },
+            3,
+        );
+    }
+
+    #[test]
+    fn gauge_in_place_hands_the_fields_to_the_routine_in_order() {
+        fn bump(list: &mut [Tensor]) -> tenferro_tensor::Result<()> {
+            for (i, x) in list.iter_mut().enumerate() {
+                *x = t(10.0 + i as f64);
+            }
+            Ok(())
+        }
+        let r = Svd {
+            u: t(0.0),
+            s: t(1.0),
+            vh: t(2.0),
+        }
+        .gauge(bump)
+        .unwrap();
+        assert_eq!(tags(&[r.u, r.s, r.vh]), [10.0, 11.0, 12.0]);
+        let r = Qr {
+            q: t(0.0),
+            r: t(1.0),
+        }
+        .gauge(bump)
+        .unwrap();
+        assert_eq!(tags(&[r.q, r.r]), [10.0, 11.0]);
+        let r = Eigh {
+            values: t(0.0),
+            vectors: t(1.0),
+        }
+        .gauge(bump)
+        .unwrap();
+        assert_eq!(tags(&[r.values, r.vectors]), [10.0, 11.0]);
+        let failed = Qr {
+            q: t(0.0),
+            r: t(1.0),
+        }
+        .gauge(|_| Err(tenferro_tensor::Error::Internal("boom".into())));
+        assert!(failed.is_err());
+    }
+
+    #[test]
+    fn result_structs_convert_to_the_former_tuples() {
+        let (a, b, c) = Svd {
+            u: t(0.0),
+            s: t(1.0),
+            vh: t(2.0),
+        }
+        .into();
+        assert_eq!(tags(&[a, b, c]), [0.0, 1.0, 2.0]);
+        let (a, b): (Tensor, Tensor) = Qr {
+            q: t(0.0),
+            r: t(1.0),
+        }
+        .into();
+        assert_eq!(tags(&[a, b]), [0.0, 1.0]);
+        let (a, b): (Tensor, Tensor) = Eigh {
+            values: t(0.0),
+            vectors: t(1.0),
+        }
+        .into();
+        assert_eq!(tags(&[a, b]), [0.0, 1.0]);
+        let (a, b): (Tensor, Tensor) = Eig {
+            values: t(0.0),
+            vectors: t(1.0),
+        }
+        .into();
+        assert_eq!(tags(&[a, b]), [0.0, 1.0]);
+        let (a, b, c, d): (Tensor, Tensor, Tensor, Tensor) = Lu {
+            p: t(0.0),
+            l: t(1.0),
+            u: t(2.0),
+            parity: t(3.0),
+        }
+        .into();
+        assert_eq!(tags(&[a, b, c, d]), [0.0, 1.0, 2.0, 3.0]);
+        let (a, b, c, d, e): (Tensor, Tensor, Tensor, Tensor, Tensor) = FullPivLu {
+            p: t(0.0),
+            l: t(1.0),
+            u: t(2.0),
+            q: t(3.0),
+            parity: t(4.0),
+        }
+        .into();
+        assert_eq!(tags(&[a, b, c, d, e]), [0.0, 1.0, 2.0, 3.0, 4.0]);
+        let (a, b, c, d): (Tensor, Tensor, Tensor, Tensor) = RankRevealingQrResult {
+            q: t(0.0),
+            r: t(1.0),
+            column_permutation: t(2.0),
+            rank: t(3.0),
+        }
+        .into();
+        assert_eq!(tags(&[a, b, c, d]), [0.0, 1.0, 2.0, 3.0]);
+    }
+}

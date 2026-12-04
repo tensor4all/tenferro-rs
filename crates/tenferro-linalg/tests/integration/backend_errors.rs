@@ -105,504 +105,832 @@ fn assert_no_panic_backend_download_error<T>(
     assert_backend_download_error(result.unwrap(), expected_op);
 }
 
-#[test]
-fn default_svd_read_returns_explicit_backend_boundary_error() {
-    struct DefaultOnlyLinalgBackend {
-        eig_values_result: Option<Tensor>,
-        eig_values_calls: usize,
+struct DefaultOnlyLinalgBackend<const FORWARD: bool = false> {
+    eig_values_result: Option<Tensor>,
+    eig_values_calls: usize,
+    inner: Option<tenferro_cpu::CpuEngine>,
+}
+
+macro_rules! panic_backend_methods {
+    ($($name:ident($($arg:ident : $argty:ty),*) -> $ret:ty;)+) => {
+        $(
+            fn $name(&mut self, $($arg: $argty),*) -> $ret {
+                $(let _ = &$arg;)*
+                panic!(concat!(stringify!($name), " should not be called by this test"))
+            }
+        )+
+    };
+}
+
+impl<const FORWARD: bool> TensorElementwise for DefaultOnlyLinalgBackend<FORWARD> {
+    fn elementwise_read_into(
+        &mut self,
+        op: ElementwiseReadOp,
+        inputs: &[TensorRead<'_>],
+        out: TensorWrite<'_>,
+    ) -> tenferro_tensor::Result<()> {
+        let _ = (op, inputs, out);
+        panic!("elementwise_read_into should not be called by this test")
     }
 
-    macro_rules! panic_backend_methods {
-        ($($name:ident($($arg:ident : $argty:ty),*) -> $ret:ty;)+) => {
-            $(
-                fn $name(&mut self, $($arg: $argty),*) -> $ret {
-                    $(let _ = &$arg;)*
-                    panic!(concat!(stringify!($name), " should not be called by this test"))
-                }
-            )+
+    // Reproduce the previous read-half default: delegate an owned tensor and
+    // reject a borrowed view.
+    fn add_read(
+        &mut self,
+        lhs: TensorRead<'_>,
+        rhs: TensorRead<'_>,
+    ) -> tenferro_tensor::Result<Tensor> {
+        let _ = tenferro_tensor::backend::read_owned_tensor("add", lhs)?;
+        let _ = tenferro_tensor::backend::read_owned_tensor("add", rhs)?;
+        panic!("add should not be called by this test")
+    }
+
+    // Reproduce the previous read-half default: delegate an owned tensor and
+    // reject a borrowed view.
+    fn sub_read(
+        &mut self,
+        lhs: TensorRead<'_>,
+        rhs: TensorRead<'_>,
+    ) -> tenferro_tensor::Result<Tensor> {
+        let _ = tenferro_tensor::backend::read_owned_tensor("sub", lhs)?;
+        let _ = tenferro_tensor::backend::read_owned_tensor("sub", rhs)?;
+        panic!("sub should not be called by this test")
+    }
+
+    // Reproduce the previous read-half default: delegate an owned tensor and
+    // reject a borrowed view.
+    fn mul_read(
+        &mut self,
+        lhs: TensorRead<'_>,
+        rhs: TensorRead<'_>,
+    ) -> tenferro_tensor::Result<Tensor> {
+        let _ = tenferro_tensor::backend::read_owned_tensor("mul", lhs)?;
+        let _ = tenferro_tensor::backend::read_owned_tensor("mul", rhs)?;
+        panic!("mul should not be called by this test")
+    }
+
+    // Reproduce the previous read-half default: delegate an owned tensor and
+    // reject a borrowed view.
+    fn neg_read(&mut self, input: TensorRead<'_>) -> tenferro_tensor::Result<Tensor> {
+        let _ = tenferro_tensor::backend::read_owned_tensor("neg", input)?;
+        panic!("neg should not be called by this test")
+    }
+
+    // Reproduce the previous read-half default: delegate an owned tensor and
+    // reject a borrowed view.
+    fn conj_read(&mut self, input: TensorRead<'_>) -> tenferro_tensor::Result<Tensor> {
+        let _ = tenferro_tensor::backend::read_owned_tensor("conj", input)?;
+        panic!("conj should not be called by this test")
+    }
+
+    // Reproduce the previous read-half default: delegate an owned tensor and
+    // reject a borrowed view.
+    fn div_read(
+        &mut self,
+        lhs: TensorRead<'_>,
+        rhs: TensorRead<'_>,
+    ) -> tenferro_tensor::Result<Tensor> {
+        let _ = tenferro_tensor::backend::read_owned_tensor("div", lhs)?;
+        let _ = tenferro_tensor::backend::read_owned_tensor("div", rhs)?;
+        panic!("div should not be called by this test")
+    }
+
+    // Reproduce the previous read-half default: delegate an owned tensor and
+    // reject a borrowed view.
+    fn abs_read(&mut self, input: TensorRead<'_>) -> tenferro_tensor::Result<Tensor> {
+        let _ = tenferro_tensor::backend::read_owned_tensor("abs", input)?;
+        panic!("abs should not be called by this test")
+    }
+
+    // Reproduce the previous read-half default: delegate an owned tensor and
+    // reject a borrowed view.
+    fn sign_read(&mut self, input: TensorRead<'_>) -> tenferro_tensor::Result<Tensor> {
+        let _ = tenferro_tensor::backend::read_owned_tensor("sign", input)?;
+        panic!("sign should not be called by this test")
+    }
+
+    // Reproduce the previous read-half default: delegate an owned tensor and
+    // reject a borrowed view.
+    fn maximum_read(
+        &mut self,
+        lhs: TensorRead<'_>,
+        rhs: TensorRead<'_>,
+    ) -> tenferro_tensor::Result<Tensor> {
+        let _ = tenferro_tensor::backend::read_owned_tensor("maximum", lhs)?;
+        let _ = tenferro_tensor::backend::read_owned_tensor("maximum", rhs)?;
+        panic!("maximum should not be called by this test")
+    }
+
+    // Reproduce the previous read-half default: delegate an owned tensor and
+    // reject a borrowed view.
+    fn minimum_read(
+        &mut self,
+        lhs: TensorRead<'_>,
+        rhs: TensorRead<'_>,
+    ) -> tenferro_tensor::Result<Tensor> {
+        let _ = tenferro_tensor::backend::read_owned_tensor("minimum", lhs)?;
+        let _ = tenferro_tensor::backend::read_owned_tensor("minimum", rhs)?;
+        panic!("minimum should not be called by this test")
+    }
+
+    // Reproduce the previous read-half default: delegate an owned tensor and
+    // reject a borrowed view.
+    fn compare_read(
+        &mut self,
+        lhs: TensorRead<'_>,
+        rhs: TensorRead<'_>,
+        dir: &CompareDir,
+    ) -> tenferro_tensor::Result<Tensor> {
+        let _ = tenferro_tensor::backend::read_owned_tensor("compare", lhs)?;
+        let _ = tenferro_tensor::backend::read_owned_tensor("compare", rhs)?;
+        let _ = dir;
+        panic!("compare should not be called in this test")
+    }
+
+    // Reproduce the previous read-half default: delegate an owned tensor and
+    // reject a borrowed view.
+    fn select_read(
+        &mut self,
+        pred: TensorRead<'_>,
+        on_true: TensorRead<'_>,
+        on_false: TensorRead<'_>,
+    ) -> tenferro_tensor::Result<Tensor> {
+        let _ = tenferro_tensor::backend::read_owned_tensor("select", pred)?;
+        let _ = tenferro_tensor::backend::read_owned_tensor("select", on_true)?;
+        let _ = tenferro_tensor::backend::read_owned_tensor("select", on_false)?;
+        panic!("select should not be called by this test")
+    }
+
+    // Reproduce the previous read-half default: delegate an owned tensor and
+    // reject a borrowed view.
+    fn clamp_read(
+        &mut self,
+        input: TensorRead<'_>,
+        lower: TensorRead<'_>,
+        upper: TensorRead<'_>,
+    ) -> tenferro_tensor::Result<Tensor> {
+        let _ = tenferro_tensor::backend::read_owned_tensor("clamp", input)?;
+        let _ = tenferro_tensor::backend::read_owned_tensor("clamp", lower)?;
+        let _ = tenferro_tensor::backend::read_owned_tensor("clamp", upper)?;
+        panic!("clamp should not be called in this test")
+    }
+}
+
+impl<const FORWARD: bool> TensorAnalytic for DefaultOnlyLinalgBackend<FORWARD> {
+    // Reproduce the previous read-half default: delegate an owned tensor and
+    // reject a borrowed view.
+    fn exp_read(
+        &mut self,
+        input: tenferro_tensor::TensorRead<'_>,
+    ) -> tenferro_tensor::Result<Tensor> {
+        let _ = tenferro_tensor::backend::read_owned_tensor("exp", input)?;
+        panic!("exp should not be called by this test")
+    }
+
+    // Reproduce the previous read-half default: delegate an owned tensor and
+    // reject a borrowed view.
+    fn log_read(
+        &mut self,
+        input: tenferro_tensor::TensorRead<'_>,
+    ) -> tenferro_tensor::Result<Tensor> {
+        let _ = tenferro_tensor::backend::read_owned_tensor("log", input)?;
+        panic!("log should not be called by this test")
+    }
+
+    // Reproduce the previous read-half default: delegate an owned tensor and
+    // reject a borrowed view.
+    fn sin_read(
+        &mut self,
+        input: tenferro_tensor::TensorRead<'_>,
+    ) -> tenferro_tensor::Result<Tensor> {
+        let _ = tenferro_tensor::backend::read_owned_tensor("sin", input)?;
+        panic!("sin should not be called by this test")
+    }
+
+    // Reproduce the previous read-half default: delegate an owned tensor and
+    // reject a borrowed view.
+    fn cos_read(
+        &mut self,
+        input: tenferro_tensor::TensorRead<'_>,
+    ) -> tenferro_tensor::Result<Tensor> {
+        let _ = tenferro_tensor::backend::read_owned_tensor("cos", input)?;
+        panic!("cos should not be called by this test")
+    }
+
+    // Reproduce the previous read-half default: delegate an owned tensor and
+    // reject a borrowed view.
+    fn tanh_read(
+        &mut self,
+        input: tenferro_tensor::TensorRead<'_>,
+    ) -> tenferro_tensor::Result<Tensor> {
+        let _ = tenferro_tensor::backend::read_owned_tensor("tanh", input)?;
+        panic!("tanh should not be called by this test")
+    }
+
+    // Reproduce the previous read-half default: delegate an owned tensor and
+    // reject a borrowed view.
+    fn sqrt_read(
+        &mut self,
+        input: tenferro_tensor::TensorRead<'_>,
+    ) -> tenferro_tensor::Result<Tensor> {
+        let _ = tenferro_tensor::backend::read_owned_tensor("sqrt", input)?;
+        panic!("sqrt should not be called by this test")
+    }
+
+    // Reproduce the previous read-half default: delegate an owned tensor and
+    // reject a borrowed view.
+    fn rsqrt_read(
+        &mut self,
+        input: tenferro_tensor::TensorRead<'_>,
+    ) -> tenferro_tensor::Result<Tensor> {
+        let _ = tenferro_tensor::backend::read_owned_tensor("rsqrt", input)?;
+        panic!("rsqrt should not be called by this test")
+    }
+
+    // Reproduce the previous read-half default: delegate an owned tensor and
+    // reject a borrowed view.
+    fn pow_read(
+        &mut self,
+        lhs: tenferro_tensor::TensorRead<'_>,
+        rhs: tenferro_tensor::TensorRead<'_>,
+    ) -> tenferro_tensor::Result<Tensor> {
+        let _ = tenferro_tensor::backend::read_owned_tensor("pow", lhs)?;
+        let _ = tenferro_tensor::backend::read_owned_tensor("pow", rhs)?;
+        panic!("pow should not be called by this test")
+    }
+
+    // Reproduce the previous read-half default: delegate an owned tensor and
+    // reject a borrowed view.
+    fn expm1_read(
+        &mut self,
+        input: tenferro_tensor::TensorRead<'_>,
+    ) -> tenferro_tensor::Result<Tensor> {
+        let _ = tenferro_tensor::backend::read_owned_tensor("expm1", input)?;
+        panic!("expm1 should not be called by this test")
+    }
+
+    // Reproduce the previous read-half default: delegate an owned tensor and
+    // reject a borrowed view.
+    fn log1p_read(
+        &mut self,
+        input: tenferro_tensor::TensorRead<'_>,
+    ) -> tenferro_tensor::Result<Tensor> {
+        let _ = tenferro_tensor::backend::read_owned_tensor("log1p", input)?;
+        panic!("log1p should not be called by this test")
+    }
+
+    fn erf_read(
+        &mut self,
+        input: tenferro_tensor::TensorRead<'_>,
+    ) -> tenferro_tensor::Result<Tensor> {
+        let _ = tenferro_tensor::backend::read_owned_tensor("erf", input)?;
+        panic!("erf should not be called by this test")
+    }
+}
+
+impl<const FORWARD: bool> TensorStructural for DefaultOnlyLinalgBackend<FORWARD> {
+    panic_backend_methods! {
+        cast(input: &Tensor, to: DType) -> tenferro_tensor::Result<Tensor>;
+        extract_diagonal(input: &Tensor, axis_a: usize, axis_b: usize) -> tenferro_tensor::Result<Tensor>;
+        embed_diagonal(input: &Tensor, axis_a: usize, axis_b: usize) -> tenferro_tensor::Result<Tensor>;
+        tril(input: &Tensor, k: i64) -> tenferro_tensor::Result<Tensor>;
+        triu(input: &Tensor, k: i64) -> tenferro_tensor::Result<Tensor>;
+    }
+
+    // The previous read-half default delegated owned tensors to the one-shot
+    // method and rejected borrowed views. Reproduce it explicitly rather than
+    // forwarding a view, which would widen the accepted input surface.
+    fn transpose_read(
+        &mut self,
+        input: TensorRead<'_>,
+        perm: &[usize],
+    ) -> tenferro_tensor::Result<Tensor> {
+        let _ = tenferro_tensor::backend::read_owned_tensor("transpose", input)?;
+        let _ = perm;
+        panic!("transpose should not be called in this test")
+    }
+
+    // The previous read-half default delegated owned tensors to the one-shot
+    // method and rejected borrowed views. Reproduce it explicitly rather than
+    // forwarding a view, which would widen the accepted input surface.
+    fn reshape_read(
+        &mut self,
+        input: TensorRead<'_>,
+        shape: &[usize],
+    ) -> tenferro_tensor::Result<Tensor> {
+        let _ = tenferro_tensor::backend::read_owned_tensor("reshape", input)?;
+        let _ = shape;
+        panic!("reshape should not be called in this test")
+    }
+
+    // The previous read-half default delegated owned tensors to the one-shot
+    // method and rejected borrowed views. Reproduce it explicitly rather than
+    // forwarding a view, which would widen the accepted input surface.
+    fn broadcast_in_dim_read(
+        &mut self,
+        input: TensorRead<'_>,
+        shape: &[usize],
+        dims: &[usize],
+    ) -> tenferro_tensor::Result<Tensor> {
+        let _ = tenferro_tensor::backend::read_owned_tensor("broadcast_in_dim", input)?;
+        let _ = (shape, dims);
+        panic!("broadcast_in_dim should not be called in this test")
+    }
+
+    fn copy_read_into(
+        &mut self,
+        src: TensorRead<'_>,
+        dst: TensorWrite<'_>,
+    ) -> tenferro_tensor::Result<()> {
+        let Some(src) = src.as_tensor().and_then(|tensor| tensor.as_typed::<f64>()) else {
+            panic!("the default solve_read_into test uses an owned f64 source")
         };
+        let TensorWrite::Tensor(dst) = dst else {
+            panic!("the default solve_read_into test uses an owned f64 destination")
+        };
+        let Some(dst) = dst.as_typed_mut::<f64>() else {
+            panic!("the default solve_read_into test uses an owned f64 destination")
+        };
+        dst.host_data_mut()?.copy_from_slice(src.host_data()?);
+        Ok(())
+    }
+}
+
+impl<const FORWARD: bool> TensorReduction for DefaultOnlyLinalgBackend<FORWARD> {
+    // The previous read-half default delegated owned tensors to the one-shot
+    // method and rejected borrowed views. Reproduce it explicitly.
+    fn reduce_sum_read(
+        &mut self,
+        input: TensorRead<'_>,
+        axes: &[usize],
+    ) -> tenferro_tensor::Result<Tensor> {
+        let _ = tenferro_tensor::backend::read_owned_tensor("reduce_sum", input)?;
+        let _ = axes;
+        panic!("reduce_sum should not be called in this test")
     }
 
-    impl TensorElementwise for DefaultOnlyLinalgBackend {
-        fn elementwise_read_into(
-            &mut self,
-            op: ElementwiseReadOp,
-            inputs: &[TensorRead<'_>],
-            out: TensorWrite<'_>,
-        ) -> tenferro_tensor::Result<()> {
-            let _ = (op, inputs, out);
-            panic!("elementwise_read_into should not be called by this test")
-        }
-
-        // Reproduce the previous read-half default: delegate an owned tensor and
-        // reject a borrowed view.
-        fn add_read(
-            &mut self,
-            lhs: TensorRead<'_>,
-            rhs: TensorRead<'_>,
-        ) -> tenferro_tensor::Result<Tensor> {
-            let _ = tenferro_tensor::backend::read_owned_tensor("add", lhs)?;
-            let _ = tenferro_tensor::backend::read_owned_tensor("add", rhs)?;
-            panic!("add should not be called by this test")
-        }
-
-        // Reproduce the previous read-half default: delegate an owned tensor and
-        // reject a borrowed view.
-        fn sub_read(
-            &mut self,
-            lhs: TensorRead<'_>,
-            rhs: TensorRead<'_>,
-        ) -> tenferro_tensor::Result<Tensor> {
-            let _ = tenferro_tensor::backend::read_owned_tensor("sub", lhs)?;
-            let _ = tenferro_tensor::backend::read_owned_tensor("sub", rhs)?;
-            panic!("sub should not be called by this test")
-        }
-
-        // Reproduce the previous read-half default: delegate an owned tensor and
-        // reject a borrowed view.
-        fn mul_read(
-            &mut self,
-            lhs: TensorRead<'_>,
-            rhs: TensorRead<'_>,
-        ) -> tenferro_tensor::Result<Tensor> {
-            let _ = tenferro_tensor::backend::read_owned_tensor("mul", lhs)?;
-            let _ = tenferro_tensor::backend::read_owned_tensor("mul", rhs)?;
-            panic!("mul should not be called by this test")
-        }
-
-        // Reproduce the previous read-half default: delegate an owned tensor and
-        // reject a borrowed view.
-        fn neg_read(&mut self, input: TensorRead<'_>) -> tenferro_tensor::Result<Tensor> {
-            let _ = tenferro_tensor::backend::read_owned_tensor("neg", input)?;
-            panic!("neg should not be called by this test")
-        }
-
-        // Reproduce the previous read-half default: delegate an owned tensor and
-        // reject a borrowed view.
-        fn conj_read(&mut self, input: TensorRead<'_>) -> tenferro_tensor::Result<Tensor> {
-            let _ = tenferro_tensor::backend::read_owned_tensor("conj", input)?;
-            panic!("conj should not be called by this test")
-        }
-
-        // Reproduce the previous read-half default: delegate an owned tensor and
-        // reject a borrowed view.
-        fn div_read(
-            &mut self,
-            lhs: TensorRead<'_>,
-            rhs: TensorRead<'_>,
-        ) -> tenferro_tensor::Result<Tensor> {
-            let _ = tenferro_tensor::backend::read_owned_tensor("div", lhs)?;
-            let _ = tenferro_tensor::backend::read_owned_tensor("div", rhs)?;
-            panic!("div should not be called by this test")
-        }
-
-        // Reproduce the previous read-half default: delegate an owned tensor and
-        // reject a borrowed view.
-        fn abs_read(&mut self, input: TensorRead<'_>) -> tenferro_tensor::Result<Tensor> {
-            let _ = tenferro_tensor::backend::read_owned_tensor("abs", input)?;
-            panic!("abs should not be called by this test")
-        }
-
-        // Reproduce the previous read-half default: delegate an owned tensor and
-        // reject a borrowed view.
-        fn sign_read(&mut self, input: TensorRead<'_>) -> tenferro_tensor::Result<Tensor> {
-            let _ = tenferro_tensor::backend::read_owned_tensor("sign", input)?;
-            panic!("sign should not be called by this test")
-        }
-
-        // Reproduce the previous read-half default: delegate an owned tensor and
-        // reject a borrowed view.
-        fn maximum_read(
-            &mut self,
-            lhs: TensorRead<'_>,
-            rhs: TensorRead<'_>,
-        ) -> tenferro_tensor::Result<Tensor> {
-            let _ = tenferro_tensor::backend::read_owned_tensor("maximum", lhs)?;
-            let _ = tenferro_tensor::backend::read_owned_tensor("maximum", rhs)?;
-            panic!("maximum should not be called by this test")
-        }
-
-        // Reproduce the previous read-half default: delegate an owned tensor and
-        // reject a borrowed view.
-        fn minimum_read(
-            &mut self,
-            lhs: TensorRead<'_>,
-            rhs: TensorRead<'_>,
-        ) -> tenferro_tensor::Result<Tensor> {
-            let _ = tenferro_tensor::backend::read_owned_tensor("minimum", lhs)?;
-            let _ = tenferro_tensor::backend::read_owned_tensor("minimum", rhs)?;
-            panic!("minimum should not be called by this test")
-        }
-
-        // Reproduce the previous read-half default: delegate an owned tensor and
-        // reject a borrowed view.
-        fn compare_read(
-            &mut self,
-            lhs: TensorRead<'_>,
-            rhs: TensorRead<'_>,
-            dir: &CompareDir,
-        ) -> tenferro_tensor::Result<Tensor> {
-            let _ = tenferro_tensor::backend::read_owned_tensor("compare", lhs)?;
-            let _ = tenferro_tensor::backend::read_owned_tensor("compare", rhs)?;
-            let _ = dir;
-            panic!("compare should not be called in this test")
-        }
-
-        // Reproduce the previous read-half default: delegate an owned tensor and
-        // reject a borrowed view.
-        fn select_read(
-            &mut self,
-            pred: TensorRead<'_>,
-            on_true: TensorRead<'_>,
-            on_false: TensorRead<'_>,
-        ) -> tenferro_tensor::Result<Tensor> {
-            let _ = tenferro_tensor::backend::read_owned_tensor("select", pred)?;
-            let _ = tenferro_tensor::backend::read_owned_tensor("select", on_true)?;
-            let _ = tenferro_tensor::backend::read_owned_tensor("select", on_false)?;
-            panic!("select should not be called by this test")
-        }
-
-        // Reproduce the previous read-half default: delegate an owned tensor and
-        // reject a borrowed view.
-        fn clamp_read(
-            &mut self,
-            input: TensorRead<'_>,
-            lower: TensorRead<'_>,
-            upper: TensorRead<'_>,
-        ) -> tenferro_tensor::Result<Tensor> {
-            let _ = tenferro_tensor::backend::read_owned_tensor("clamp", input)?;
-            let _ = tenferro_tensor::backend::read_owned_tensor("clamp", lower)?;
-            let _ = tenferro_tensor::backend::read_owned_tensor("clamp", upper)?;
-            panic!("clamp should not be called in this test")
-        }
+    // The previous read-half default delegated owned tensors to the one-shot
+    // method and rejected borrowed views. Reproduce it explicitly.
+    fn reduce_prod_read(
+        &mut self,
+        input: TensorRead<'_>,
+        axes: &[usize],
+    ) -> tenferro_tensor::Result<Tensor> {
+        let _ = tenferro_tensor::backend::read_owned_tensor("reduce_prod", input)?;
+        let _ = axes;
+        panic!("reduce_prod should not be called in this test")
     }
 
-    impl TensorAnalytic for DefaultOnlyLinalgBackend {
-        // Reproduce the previous read-half default: delegate an owned tensor and
-        // reject a borrowed view.
-        fn exp_read(
-            &mut self,
-            input: tenferro_tensor::TensorRead<'_>,
-        ) -> tenferro_tensor::Result<Tensor> {
-            let _ = tenferro_tensor::backend::read_owned_tensor("exp", input)?;
-            panic!("exp should not be called by this test")
-        }
-
-        // Reproduce the previous read-half default: delegate an owned tensor and
-        // reject a borrowed view.
-        fn log_read(
-            &mut self,
-            input: tenferro_tensor::TensorRead<'_>,
-        ) -> tenferro_tensor::Result<Tensor> {
-            let _ = tenferro_tensor::backend::read_owned_tensor("log", input)?;
-            panic!("log should not be called by this test")
-        }
-
-        // Reproduce the previous read-half default: delegate an owned tensor and
-        // reject a borrowed view.
-        fn sin_read(
-            &mut self,
-            input: tenferro_tensor::TensorRead<'_>,
-        ) -> tenferro_tensor::Result<Tensor> {
-            let _ = tenferro_tensor::backend::read_owned_tensor("sin", input)?;
-            panic!("sin should not be called by this test")
-        }
-
-        // Reproduce the previous read-half default: delegate an owned tensor and
-        // reject a borrowed view.
-        fn cos_read(
-            &mut self,
-            input: tenferro_tensor::TensorRead<'_>,
-        ) -> tenferro_tensor::Result<Tensor> {
-            let _ = tenferro_tensor::backend::read_owned_tensor("cos", input)?;
-            panic!("cos should not be called by this test")
-        }
-
-        // Reproduce the previous read-half default: delegate an owned tensor and
-        // reject a borrowed view.
-        fn tanh_read(
-            &mut self,
-            input: tenferro_tensor::TensorRead<'_>,
-        ) -> tenferro_tensor::Result<Tensor> {
-            let _ = tenferro_tensor::backend::read_owned_tensor("tanh", input)?;
-            panic!("tanh should not be called by this test")
-        }
-
-        // Reproduce the previous read-half default: delegate an owned tensor and
-        // reject a borrowed view.
-        fn sqrt_read(
-            &mut self,
-            input: tenferro_tensor::TensorRead<'_>,
-        ) -> tenferro_tensor::Result<Tensor> {
-            let _ = tenferro_tensor::backend::read_owned_tensor("sqrt", input)?;
-            panic!("sqrt should not be called by this test")
-        }
-
-        // Reproduce the previous read-half default: delegate an owned tensor and
-        // reject a borrowed view.
-        fn rsqrt_read(
-            &mut self,
-            input: tenferro_tensor::TensorRead<'_>,
-        ) -> tenferro_tensor::Result<Tensor> {
-            let _ = tenferro_tensor::backend::read_owned_tensor("rsqrt", input)?;
-            panic!("rsqrt should not be called by this test")
-        }
-
-        // Reproduce the previous read-half default: delegate an owned tensor and
-        // reject a borrowed view.
-        fn pow_read(
-            &mut self,
-            lhs: tenferro_tensor::TensorRead<'_>,
-            rhs: tenferro_tensor::TensorRead<'_>,
-        ) -> tenferro_tensor::Result<Tensor> {
-            let _ = tenferro_tensor::backend::read_owned_tensor("pow", lhs)?;
-            let _ = tenferro_tensor::backend::read_owned_tensor("pow", rhs)?;
-            panic!("pow should not be called by this test")
-        }
-
-        // Reproduce the previous read-half default: delegate an owned tensor and
-        // reject a borrowed view.
-        fn expm1_read(
-            &mut self,
-            input: tenferro_tensor::TensorRead<'_>,
-        ) -> tenferro_tensor::Result<Tensor> {
-            let _ = tenferro_tensor::backend::read_owned_tensor("expm1", input)?;
-            panic!("expm1 should not be called by this test")
-        }
-
-        // Reproduce the previous read-half default: delegate an owned tensor and
-        // reject a borrowed view.
-        fn log1p_read(
-            &mut self,
-            input: tenferro_tensor::TensorRead<'_>,
-        ) -> tenferro_tensor::Result<Tensor> {
-            let _ = tenferro_tensor::backend::read_owned_tensor("log1p", input)?;
-            panic!("log1p should not be called by this test")
-        }
-
-        fn erf_read(
-            &mut self,
-            input: tenferro_tensor::TensorRead<'_>,
-        ) -> tenferro_tensor::Result<Tensor> {
-            let _ = tenferro_tensor::backend::read_owned_tensor("erf", input)?;
-            panic!("erf should not be called by this test")
-        }
+    // The previous read-half default delegated owned tensors to the one-shot
+    // method and rejected borrowed views. Reproduce it explicitly.
+    fn reduce_max_read(
+        &mut self,
+        input: TensorRead<'_>,
+        axes: &[usize],
+    ) -> tenferro_tensor::Result<Tensor> {
+        let _ = tenferro_tensor::backend::read_owned_tensor("reduce_max", input)?;
+        let _ = axes;
+        panic!("reduce_max should not be called in this test")
     }
 
-    impl TensorStructural for DefaultOnlyLinalgBackend {
-        panic_backend_methods! {
-            cast(input: &Tensor, to: DType) -> tenferro_tensor::Result<Tensor>;
-            extract_diagonal(input: &Tensor, axis_a: usize, axis_b: usize) -> tenferro_tensor::Result<Tensor>;
-            embed_diagonal(input: &Tensor, axis_a: usize, axis_b: usize) -> tenferro_tensor::Result<Tensor>;
-            tril(input: &Tensor, k: i64) -> tenferro_tensor::Result<Tensor>;
-            triu(input: &Tensor, k: i64) -> tenferro_tensor::Result<Tensor>;
-        }
-
-        // The previous read-half default delegated owned tensors to the one-shot
-        // method and rejected borrowed views. Reproduce it explicitly rather than
-        // forwarding a view, which would widen the accepted input surface.
-        fn transpose_read(
-            &mut self,
-            input: TensorRead<'_>,
-            perm: &[usize],
-        ) -> tenferro_tensor::Result<Tensor> {
-            let _ = tenferro_tensor::backend::read_owned_tensor("transpose", input)?;
-            let _ = perm;
-            panic!("transpose should not be called in this test")
-        }
-
-        // The previous read-half default delegated owned tensors to the one-shot
-        // method and rejected borrowed views. Reproduce it explicitly rather than
-        // forwarding a view, which would widen the accepted input surface.
-        fn reshape_read(
-            &mut self,
-            input: TensorRead<'_>,
-            shape: &[usize],
-        ) -> tenferro_tensor::Result<Tensor> {
-            let _ = tenferro_tensor::backend::read_owned_tensor("reshape", input)?;
-            let _ = shape;
-            panic!("reshape should not be called in this test")
-        }
-
-        // The previous read-half default delegated owned tensors to the one-shot
-        // method and rejected borrowed views. Reproduce it explicitly rather than
-        // forwarding a view, which would widen the accepted input surface.
-        fn broadcast_in_dim_read(
-            &mut self,
-            input: TensorRead<'_>,
-            shape: &[usize],
-            dims: &[usize],
-        ) -> tenferro_tensor::Result<Tensor> {
-            let _ = tenferro_tensor::backend::read_owned_tensor("broadcast_in_dim", input)?;
-            let _ = (shape, dims);
-            panic!("broadcast_in_dim should not be called in this test")
-        }
-
-        fn copy_read_into(
-            &mut self,
-            src: TensorRead<'_>,
-            dst: TensorWrite<'_>,
-        ) -> tenferro_tensor::Result<()> {
-            let Some(src) = src.as_tensor().and_then(|tensor| tensor.as_typed::<f64>()) else {
-                panic!("the default solve_read_into test uses an owned f64 source")
-            };
-            let TensorWrite::Tensor(dst) = dst else {
-                panic!("the default solve_read_into test uses an owned f64 destination")
-            };
-            let Some(dst) = dst.as_typed_mut::<f64>() else {
-                panic!("the default solve_read_into test uses an owned f64 destination")
-            };
-            dst.host_data_mut()?.copy_from_slice(src.host_data()?);
-            Ok(())
-        }
+    // The previous read-half default delegated owned tensors to the one-shot
+    // method and rejected borrowed views. Reproduce it explicitly.
+    fn reduce_min_read(
+        &mut self,
+        input: TensorRead<'_>,
+        axes: &[usize],
+    ) -> tenferro_tensor::Result<Tensor> {
+        let _ = tenferro_tensor::backend::read_owned_tensor("reduce_min", input)?;
+        let _ = axes;
+        panic!("reduce_min should not be called in this test")
     }
+}
 
-    impl TensorReduction for DefaultOnlyLinalgBackend {
-        // The previous read-half default delegated owned tensors to the one-shot
-        // method and rejected borrowed views. Reproduce it explicitly.
-        fn reduce_sum_read(
-            &mut self,
-            input: TensorRead<'_>,
-            axes: &[usize],
-        ) -> tenferro_tensor::Result<Tensor> {
-            let _ = tenferro_tensor::backend::read_owned_tensor("reduce_sum", input)?;
-            let _ = axes;
-            panic!("reduce_sum should not be called in this test")
-        }
-
-        // The previous read-half default delegated owned tensors to the one-shot
-        // method and rejected borrowed views. Reproduce it explicitly.
-        fn reduce_prod_read(
-            &mut self,
-            input: TensorRead<'_>,
-            axes: &[usize],
-        ) -> tenferro_tensor::Result<Tensor> {
-            let _ = tenferro_tensor::backend::read_owned_tensor("reduce_prod", input)?;
-            let _ = axes;
-            panic!("reduce_prod should not be called in this test")
-        }
-
-        // The previous read-half default delegated owned tensors to the one-shot
-        // method and rejected borrowed views. Reproduce it explicitly.
-        fn reduce_max_read(
-            &mut self,
-            input: TensorRead<'_>,
-            axes: &[usize],
-        ) -> tenferro_tensor::Result<Tensor> {
-            let _ = tenferro_tensor::backend::read_owned_tensor("reduce_max", input)?;
-            let _ = axes;
-            panic!("reduce_max should not be called in this test")
-        }
-
-        // The previous read-half default delegated owned tensors to the one-shot
-        // method and rejected borrowed views. Reproduce it explicitly.
-        fn reduce_min_read(
-            &mut self,
-            input: TensorRead<'_>,
-            axes: &[usize],
-        ) -> tenferro_tensor::Result<Tensor> {
-            let _ = tenferro_tensor::backend::read_owned_tensor("reduce_min", input)?;
-            let _ = axes;
-            panic!("reduce_min should not be called in this test")
-        }
+impl<const FORWARD: bool> TensorIndexing for DefaultOnlyLinalgBackend<FORWARD> {
+    panic_backend_methods! {
+        gather(operand: &Tensor, start_indices: &Tensor, config: &GatherConfig) -> tenferro_tensor::Result<Tensor>;
+        scatter(operand: &Tensor, scatter_indices: &Tensor, updates: &Tensor, config: &ScatterConfig) -> tenferro_tensor::Result<Tensor>;
+        slice(input: &Tensor, config: &SliceConfig) -> tenferro_tensor::Result<Tensor>;
+        dynamic_slice(input: &Tensor, starts: &Tensor, slice_sizes: &[usize]) -> tenferro_tensor::Result<Tensor>;
+        dynamic_update_slice(operand: &Tensor, update: &Tensor, starts: &Tensor) -> tenferro_tensor::Result<Tensor>;
+        pad(input: &Tensor, config: &PadConfig) -> tenferro_tensor::Result<Tensor>;
+        concatenate(inputs: &[&Tensor], axis: usize) -> tenferro_tensor::Result<Tensor>;
+        reverse(input: &Tensor, axes: &[usize]) -> tenferro_tensor::Result<Tensor>;
     }
+}
 
-    impl TensorIndexing for DefaultOnlyLinalgBackend {
-        panic_backend_methods! {
-            gather(operand: &Tensor, start_indices: &Tensor, config: &GatherConfig) -> tenferro_tensor::Result<Tensor>;
-            scatter(operand: &Tensor, scatter_indices: &Tensor, updates: &Tensor, config: &ScatterConfig) -> tenferro_tensor::Result<Tensor>;
-            slice(input: &Tensor, config: &SliceConfig) -> tenferro_tensor::Result<Tensor>;
-            dynamic_slice(input: &Tensor, starts: &Tensor, slice_sizes: &[usize]) -> tenferro_tensor::Result<Tensor>;
-            dynamic_update_slice(operand: &Tensor, update: &Tensor, starts: &Tensor) -> tenferro_tensor::Result<Tensor>;
-            pad(input: &Tensor, config: &PadConfig) -> tenferro_tensor::Result<Tensor>;
-            concatenate(inputs: &[&Tensor], axis: usize) -> tenferro_tensor::Result<Tensor>;
-            reverse(input: &Tensor, axes: &[usize]) -> tenferro_tensor::Result<Tensor>;
-        }
-    }
-
-    impl TensorDot for DefaultOnlyLinalgBackend {
-        // The previous read-half default delegated an owned pair to the one-shot
-        // method and materialized borrowed views through to_contiguous_read before
-        // contracting. Reproduce that exactly rather than forwarding a view.
-        fn dot_general_read(
-            &mut self,
-            lhs: TensorRead<'_>,
-            rhs: TensorRead<'_>,
-            _config: &DotGeneralConfig,
-        ) -> tenferro_tensor::Result<Tensor> {
-            match (lhs.as_tensor(), rhs.as_tensor()) {
-                (Some(_), Some(_)) => panic!("dot_general should not be called by this test"),
-                _ => {
-                    let _ = self.to_contiguous_read(lhs)?;
-                    let _ = self.to_contiguous_read(rhs)?;
-                    panic!("dot_general should not be called by this test")
-                }
+impl<const FORWARD: bool> TensorDot for DefaultOnlyLinalgBackend<FORWARD> {
+    // The previous read-half default delegated an owned pair to the one-shot
+    // method and materialized borrowed views through to_contiguous_read before
+    // contracting. Reproduce that exactly rather than forwarding a view.
+    fn dot_general_read(
+        &mut self,
+        lhs: TensorRead<'_>,
+        rhs: TensorRead<'_>,
+        _config: &DotGeneralConfig,
+    ) -> tenferro_tensor::Result<Tensor> {
+        match (lhs.as_tensor(), rhs.as_tensor()) {
+            (Some(_), Some(_)) => panic!("dot_general should not be called by this test"),
+            _ => {
+                let _ = self.to_contiguous_read(lhs)?;
+                let _ = self.to_contiguous_read(rhs)?;
+                panic!("dot_general should not be called by this test")
             }
         }
     }
+}
 
-    impl TensorFusion for DefaultOnlyLinalgBackend {}
-    impl TensorBuffer for DefaultOnlyLinalgBackend {}
-    impl TensorDeviceTransfer for DefaultOnlyLinalgBackend {
-        fn download_to_host(&mut self, _tensor: TensorRead<'_>) -> tenferro_tensor::Result<Tensor> {
-            Err(Error::unsupported(
-                "DefaultOnlyLinalgBackend::download_to_host",
-                "test backend does not transfer tensors",
-            ))
-        }
-
-        fn upload_host_tensor(
-            &mut self,
-            _tensor: TensorRead<'_>,
-        ) -> tenferro_tensor::Result<Tensor> {
-            Err(Error::unsupported(
-                "DefaultOnlyLinalgBackend::upload_host_tensor",
-                "test backend does not transfer tensors",
-            ))
-        }
-    }
-    impl tenferro_tensor::SessionCachedDot for DefaultOnlyLinalgBackend {}
-
-    impl Engine for DefaultOnlyLinalgBackend {}
-
-    impl LinalgBackend for DefaultOnlyLinalgBackend {
-        panic_backend_methods! {
-            cholesky(input: &Tensor) -> tenferro_tensor::Result<Tensor>;
-            triangular_solve(a: &Tensor, b: &Tensor, left_side: bool, lower: bool, transpose_a: bool, unit_diagonal: bool) -> tenferro_tensor::Result<Tensor>;
-            lu(input: &Tensor) -> tenferro_tensor::Result<tenferro_linalg::Lu<Tensor>>;
-            full_piv_lu(input: &Tensor) -> tenferro_tensor::Result<tenferro_linalg::FullPivLu<Tensor>>;
-            full_piv_lu_solve(a: &Tensor, b: &Tensor, transpose_a: bool) -> tenferro_tensor::Result<Tensor>;
-            svd(input: &Tensor) -> tenferro_tensor::Result<tenferro_linalg::Svd<Tensor>>;
-            qr(input: &Tensor) -> tenferro_tensor::Result<tenferro_linalg::Qr<Tensor>>;
-            eigh(input: &Tensor) -> tenferro_tensor::Result<tenferro_linalg::Eigh<Tensor>>;
-            eig(input: &Tensor) -> tenferro_tensor::Result<tenferro_linalg::Eig<Tensor>>;
-            solve(a: &Tensor, b: &Tensor) -> tenferro_tensor::Result<Tensor>;
-        }
-
-        fn solve_read(
-            &mut self,
-            _a: TensorRead<'_>,
-            b: TensorRead<'_>,
-        ) -> tenferro_tensor::Result<Tensor> {
-            Ok(Tensor::from_typed::<f64>(
-                TypedTensor::from_vec_col_major(b.shape().to_vec(), vec![2.0, 3.0]).unwrap(),
-            ))
-        }
-
-        fn eig_values(&mut self, _input: &Tensor) -> tenferro_tensor::Result<Tensor> {
-            self.eig_values_calls += 1;
-            Ok(self
-                .eig_values_result
-                .take()
-                .expect("eig_values result configured by the test"))
-        }
+impl<const FORWARD: bool> TensorFusion for DefaultOnlyLinalgBackend<FORWARD> {}
+impl<const FORWARD: bool> TensorBuffer for DefaultOnlyLinalgBackend<FORWARD> {}
+impl<const FORWARD: bool> TensorDeviceTransfer for DefaultOnlyLinalgBackend<FORWARD> {
+    fn download_to_host(&mut self, _tensor: TensorRead<'_>) -> tenferro_tensor::Result<Tensor> {
+        Err(Error::unsupported(
+            "DefaultOnlyLinalgBackend::download_to_host",
+            "test backend does not transfer tensors",
+        ))
     }
 
-    let input =
-        TypedTensor::<f64>::from_vec_col_major(vec![2, 2], vec![1.0, 0.0, 0.0, 2.0]).unwrap();
-    let mut backend = DefaultOnlyLinalgBackend {
+    fn upload_host_tensor(&mut self, _tensor: TensorRead<'_>) -> tenferro_tensor::Result<Tensor> {
+        Err(Error::unsupported(
+            "DefaultOnlyLinalgBackend::upload_host_tensor",
+            "test backend does not transfer tensors",
+        ))
+    }
+}
+impl<const FORWARD: bool> tenferro_tensor::SessionCachedDot for DefaultOnlyLinalgBackend<FORWARD> {}
+
+impl<const FORWARD: bool> Engine for DefaultOnlyLinalgBackend<FORWARD> {}
+
+impl LinalgBackend for DefaultOnlyLinalgBackend<false> {
+    panic_backend_methods! {
+        cholesky(input: &Tensor) -> tenferro_tensor::Result<Tensor>;
+        triangular_solve(a: &Tensor, b: &Tensor, left_side: bool, lower: bool, transpose_a: bool, unit_diagonal: bool) -> tenferro_tensor::Result<Tensor>;
+        lu(input: &Tensor) -> tenferro_tensor::Result<tenferro_linalg::Lu<Tensor>>;
+        full_piv_lu(input: &Tensor) -> tenferro_tensor::Result<tenferro_linalg::FullPivLu<Tensor>>;
+        full_piv_lu_solve(a: &Tensor, b: &Tensor, transpose_a: bool) -> tenferro_tensor::Result<Tensor>;
+        svd(input: &Tensor) -> tenferro_tensor::Result<tenferro_linalg::Svd<Tensor>>;
+        qr(input: &Tensor) -> tenferro_tensor::Result<tenferro_linalg::Qr<Tensor>>;
+        eigh(input: &Tensor) -> tenferro_tensor::Result<tenferro_linalg::Eigh<Tensor>>;
+        eig(input: &Tensor) -> tenferro_tensor::Result<tenferro_linalg::Eig<Tensor>>;
+        solve(a: &Tensor, b: &Tensor) -> tenferro_tensor::Result<Tensor>;
+    }
+
+    fn solve_read(
+        &mut self,
+        _a: TensorRead<'_>,
+        b: TensorRead<'_>,
+    ) -> tenferro_tensor::Result<Tensor> {
+        Ok(Tensor::from_typed::<f64>(
+            TypedTensor::from_vec_col_major(b.shape().to_vec(), vec![2.0, 3.0]).unwrap(),
+        ))
+    }
+
+    fn eig_values(&mut self, _input: &Tensor) -> tenferro_tensor::Result<Tensor> {
+        self.eig_values_calls += 1;
+        Ok(self
+            .eig_values_result
+            .take()
+            .expect("eig_values result configured by the test"))
+    }
+}
+
+/// The same SPI-only backend with its linalg methods forwarded to a CPU engine, so that the
+/// portable `*_read_into` defaults of `LinalgBackend` run end to end (#2770).
+impl DefaultOnlyLinalgBackend<true> {
+    fn cpu(&mut self) -> &mut tenferro_cpu::CpuEngine {
+        self.inner
+            .as_mut()
+            .expect("the forwarding backend owns a CPU engine")
+    }
+}
+
+impl LinalgBackend for DefaultOnlyLinalgBackend<true> {
+    fn cholesky(&mut self, input: &Tensor) -> tenferro_tensor::Result<Tensor> {
+        LinalgBackend::cholesky(self.cpu(), input)
+    }
+    fn triangular_solve(
+        &mut self,
+        a: &Tensor,
+        b: &Tensor,
+        left_side: bool,
+        lower: bool,
+        transpose_a: bool,
+        unit_diagonal: bool,
+    ) -> tenferro_tensor::Result<Tensor> {
+        LinalgBackend::triangular_solve(
+            self.cpu(),
+            a,
+            b,
+            left_side,
+            lower,
+            transpose_a,
+            unit_diagonal,
+        )
+    }
+    fn lu(&mut self, input: &Tensor) -> tenferro_tensor::Result<tenferro_linalg::Lu<Tensor>> {
+        LinalgBackend::lu(self.cpu(), input)
+    }
+    fn full_piv_lu(
+        &mut self,
+        input: &Tensor,
+    ) -> tenferro_tensor::Result<tenferro_linalg::FullPivLu<Tensor>> {
+        LinalgBackend::full_piv_lu(self.cpu(), input)
+    }
+    fn full_piv_lu_solve(
+        &mut self,
+        a: &Tensor,
+        b: &Tensor,
+        transpose_a: bool,
+    ) -> tenferro_tensor::Result<Tensor> {
+        LinalgBackend::full_piv_lu_solve(self.cpu(), a, b, transpose_a)
+    }
+    fn svd(&mut self, input: &Tensor) -> tenferro_tensor::Result<tenferro_linalg::Svd<Tensor>> {
+        LinalgBackend::svd(self.cpu(), input)
+    }
+    fn qr(&mut self, input: &Tensor) -> tenferro_tensor::Result<tenferro_linalg::Qr<Tensor>> {
+        LinalgBackend::qr(self.cpu(), input)
+    }
+    fn eigh(&mut self, input: &Tensor) -> tenferro_tensor::Result<tenferro_linalg::Eigh<Tensor>> {
+        LinalgBackend::eigh(self.cpu(), input)
+    }
+    fn eig(&mut self, input: &Tensor) -> tenferro_tensor::Result<tenferro_linalg::Eig<Tensor>> {
+        LinalgBackend::eig(self.cpu(), input)
+    }
+    fn solve(&mut self, a: &Tensor, b: &Tensor) -> tenferro_tensor::Result<Tensor> {
+        LinalgBackend::solve(self.cpu(), a, b)
+    }
+
+    fn lu_factor(
+        &mut self,
+        input: &Tensor,
+    ) -> tenferro_tensor::Result<tenferro_linalg::LuFactor<Tensor>> {
+        LinalgBackend::lu_factor(self.cpu(), input)
+    }
+    fn lu_solve_prepared(
+        &mut self,
+        a: &Tensor,
+        packed_lu: &Tensor,
+        pivots: &Tensor,
+        b: &Tensor,
+        transpose_a: bool,
+        conjugate_a: bool,
+    ) -> tenferro_tensor::Result<Tensor> {
+        LinalgBackend::lu_solve_prepared(
+            self.cpu(),
+            a,
+            packed_lu,
+            pivots,
+            b,
+            transpose_a,
+            conjugate_a,
+        )
+    }
+
+    fn cholesky_read(&mut self, input: TensorRead<'_>) -> tenferro_tensor::Result<Tensor> {
+        LinalgBackend::cholesky_read(self.cpu(), input)
+    }
+    fn eigh_with_options_read(
+        &mut self,
+        input: TensorRead<'_>,
+        options: tenferro_linalg::EighOptions,
+    ) -> tenferro_tensor::Result<tenferro_linalg::Eigh<Tensor>> {
+        LinalgBackend::eigh_with_options_read(self.cpu(), input, options)
+    }
+    fn eigh_values_with_driver_read(
+        &mut self,
+        input: TensorRead<'_>,
+        driver: tenferro_linalg::EighDriver,
+    ) -> tenferro_tensor::Result<Tensor> {
+        LinalgBackend::eigh_values_with_driver_read(self.cpu(), input, driver)
+    }
+    fn svd_read(
+        &mut self,
+        input: TensorRead<'_>,
+    ) -> tenferro_tensor::Result<tenferro_linalg::Svd<Tensor>> {
+        LinalgBackend::svd_read(self.cpu(), input)
+    }
+    fn svd_with_options_read(
+        &mut self,
+        input: TensorRead<'_>,
+        options: tenferro_linalg::SvdOptions,
+    ) -> tenferro_tensor::Result<tenferro_linalg::Svd<Tensor>> {
+        LinalgBackend::svd_with_options_read(self.cpu(), input, options)
+    }
+    fn svd_full_read(
+        &mut self,
+        input: TensorRead<'_>,
+    ) -> tenferro_tensor::Result<tenferro_linalg::Svd<Tensor>> {
+        LinalgBackend::svd_full_read(self.cpu(), input)
+    }
+    fn svd_values_with_driver_read(
+        &mut self,
+        input: TensorRead<'_>,
+        driver: tenferro_linalg::SvdDriver,
+    ) -> tenferro_tensor::Result<Tensor> {
+        LinalgBackend::svd_values_with_driver_read(self.cpu(), input, driver)
+    }
+    fn qr_with_options_read(
+        &mut self,
+        input: TensorRead<'_>,
+        options: QrOptions,
+    ) -> tenferro_tensor::Result<tenferro_linalg::Qr<Tensor>> {
+        LinalgBackend::qr_with_options_read(self.cpu(), input, options)
+    }
+    fn triangular_solve_read(
+        &mut self,
+        a: TensorRead<'_>,
+        b: TensorRead<'_>,
+        left_side: bool,
+        lower: bool,
+        transpose_a: bool,
+        unit_diagonal: bool,
+    ) -> tenferro_tensor::Result<Tensor> {
+        LinalgBackend::triangular_solve_read(
+            self.cpu(),
+            a,
+            b,
+            left_side,
+            lower,
+            transpose_a,
+            unit_diagonal,
+        )
+    }
+    fn solve_read(
+        &mut self,
+        a: TensorRead<'_>,
+        b: TensorRead<'_>,
+    ) -> tenferro_tensor::Result<Tensor> {
+        LinalgBackend::solve_read(self.cpu(), a, b)
+    }
+}
+
+/// A backend that implements only the allocating entries gets every `*_read_into` from the
+/// portable defaults: compute, validate every destination, then copy.
+#[test]
+fn portable_read_into_defaults_write_what_the_allocating_entries_return() {
+    use tenferro_linalg::{
+        Eigh, EighDriver, EighOptions, Qr, Svd, SvdDriver, SvdOptions, SvdShape,
+    };
+
+    let mut backend = DefaultOnlyLinalgBackend::<true> {
         eig_values_result: None,
         eig_values_calls: 0,
+        inner: Some(tenferro_cpu::CpuEngine::serial()),
+    };
+    let nan = |shape: &[usize]| {
+        let len = shape.iter().product();
+        f64_tensor(shape.to_vec(), vec![f64::NAN; len])
+    };
+    let spd = f64_tensor(
+        vec![3, 3],
+        vec![4.0, 1.0, 0.0, 1.0, 3.0, 1.0, 0.0, 1.0, 2.0],
+    );
+    let tall = f64_tensor(vec![3, 2], vec![1.0, 2.0, 0.5, -1.0, 0.25, 3.0]);
+    let rhs = f64_tensor(vec![3, 2], vec![1.0, -2.0, 3.0, 0.5, 4.0, -1.0]);
+    fn read(t: &Tensor) -> TensorRead<'_> {
+        TensorRead::from_tensor(t)
+    }
+    let same = |got: &Tensor, want: &Tensor| assert_eq!(f64_values(got), f64_values(want));
+
+    let want = backend.cholesky_read(read(&spd)).unwrap();
+    let mut out = nan(&[3, 3]);
+    backend
+        .cholesky_read_into(read(&spd), TensorWrite::from_tensor(&mut out))
+        .unwrap();
+    same(&out, &want);
+
+    let want = backend
+        .eigh_with_options_read(read(&spd), EighOptions::default())
+        .unwrap();
+    let (mut values, mut vectors) = (nan(&[3]), nan(&[3, 3]));
+    backend
+        .eigh_read_into(
+            read(&spd),
+            EighOptions::default(),
+            Eigh {
+                values: TensorWrite::from_tensor(&mut values),
+                vectors: TensorWrite::from_tensor(&mut vectors),
+            },
+        )
+        .unwrap();
+    same(&values, &want.values);
+    same(&vectors, &want.vectors);
+
+    let want = backend
+        .eigh_values_with_driver_read(read(&spd), EighDriver::default())
+        .unwrap();
+    let mut out = nan(&[3]);
+    backend
+        .eigh_values_read_into(
+            read(&spd),
+            EighDriver::default(),
+            TensorWrite::from_tensor(&mut out),
+        )
+        .unwrap();
+    same(&out, &want);
+
+    let thin_options = SvdOptions::default().derivative_eps(1.0e-3);
+    let full_options = SvdOptions::default().shape(SvdShape::Full);
+    for options in [SvdOptions::default(), thin_options, full_options] {
+        let want = match options.shape {
+            SvdShape::Full => backend.svd_full_read(read(&tall)).unwrap(),
+            SvdShape::Thin => backend.svd_with_options_read(read(&tall), options).unwrap(),
+        };
+        let (mut u, mut s, mut vh) = (
+            nan(want.u.shape()),
+            nan(want.s.shape()),
+            nan(want.vh.shape()),
+        );
+        backend
+            .svd_read_into(
+                read(&tall),
+                options,
+                Svd {
+                    u: TensorWrite::from_tensor(&mut u),
+                    s: TensorWrite::from_tensor(&mut s),
+                    vh: TensorWrite::from_tensor(&mut vh),
+                },
+            )
+            .unwrap();
+        same(&u, &want.u);
+        same(&s, &want.s);
+        same(&vh, &want.vh);
+    }
+
+    let want = backend
+        .svd_values_with_driver_read(read(&tall), SvdDriver::default())
+        .unwrap();
+    let mut out = nan(&[2]);
+    backend
+        .svd_values_read_into(
+            read(&tall),
+            SvdDriver::default(),
+            TensorWrite::from_tensor(&mut out),
+        )
+        .unwrap();
+    same(&out, &want);
+
+    let want = backend
+        .qr_with_options_read(read(&tall), QrOptions::default())
+        .unwrap();
+    let (mut q, mut r) = (nan(want.q.shape()), nan(want.r.shape()));
+    backend
+        .qr_read_into(
+            read(&tall),
+            QrOptions::default(),
+            Qr {
+                q: TensorWrite::from_tensor(&mut q),
+                r: TensorWrite::from_tensor(&mut r),
+            },
+        )
+        .unwrap();
+    same(&q, &want.q);
+    same(&r, &want.r);
+
+    let want = backend
+        .triangular_solve_read(read(&spd), read(&rhs), true, true, false, false)
+        .unwrap();
+    let mut x = nan(&[3, 2]);
+    backend
+        .triangular_solve_read_into(
+            read(&spd),
+            read(&rhs),
+            true,
+            true,
+            false,
+            false,
+            TensorWrite::from_tensor(&mut x),
+        )
+        .unwrap();
+    same(&x, &want);
+
+    let want = backend.solve_read(read(&spd), read(&rhs)).unwrap();
+    let mut x = nan(&[3, 2]);
+    backend
+        .solve_read_into(read(&spd), read(&rhs), TensorWrite::from_tensor(&mut x))
+        .unwrap();
+    same(&x, &want);
+
+    // The fused factor-and-solve default composes `lu_factor` with `lu_solve_prepared`.
+    let fused = backend.lu_factor_solve(&spd, &rhs).unwrap();
+    same(&fused.x, &want);
+
+    // A destination of the wrong shape is refused before any value is written.
+    let mut bad = nan(&[2, 2]);
+    assert!(backend
+        .cholesky_read_into(read(&spd), TensorWrite::from_tensor(&mut bad))
+        .is_err());
+    assert!(f64_values(&bad).iter().all(|x| x.is_nan()));
+}
+
+#[test]
+fn default_svd_read_returns_explicit_backend_boundary_error() {
+    let input =
+        TypedTensor::<f64>::from_vec_col_major(vec![2, 2], vec![1.0, 0.0, 0.0, 2.0]).unwrap();
+    let mut backend = DefaultOnlyLinalgBackend::<false> {
+        eig_values_result: None,
+        eig_values_calls: 0,
+        inner: None,
     };
     let state_tensor = Tensor::from_typed::<f64>(input.duplicate().unwrap());
     let unsupported = [

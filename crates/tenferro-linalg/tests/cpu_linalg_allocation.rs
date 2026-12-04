@@ -737,3 +737,82 @@ fn into_entries_allocate_nothing_per_call_in_steady_state() {
     });
     assert_eq!(bits(&x), bits(&expected));
 }
+
+/// The acceptance cases of #2770 that the test above does not cover: `solve_into` on 16x16 f64
+/// and the complex `eigh_into` arm (8x8 c64 vectors, f64 values). Every round after one warm-up
+/// call must allocate nothing, and the destinations match the allocating entries bit for bit.
+#[test]
+fn solve_into_and_complex_eigh_into_allocate_nothing_per_call() {
+    use tenferro_linalg::{Eigh, EighOptions};
+    use tenferro_tensor::Dest;
+
+    fn bits_f64(t: &Tensor) -> Vec<u64> {
+        t.as_slice::<f64>()
+            .unwrap()
+            .iter()
+            .map(|x| x.to_bits())
+            .collect()
+    }
+    fn bits_c64(t: &Tensor) -> Vec<(u64, u64)> {
+        t.as_slice::<Complex64>()
+            .unwrap()
+            .iter()
+            .map(|x| (x.re.to_bits(), x.im.to_bits()))
+            .collect()
+    }
+    /// One warm-up call, then every round must allocate nothing.
+    fn require_zero_every_round(
+        host: &mut CpuEngine,
+        name: &str,
+        call: &mut dyn FnMut(&mut dyn Engine),
+    ) {
+        call(&mut *host);
+        for round in 0..6 {
+            let report = measure(|| call(&mut *host));
+            assert_eq!(
+                report.allocations, 0,
+                "{name} allocated in steady-state round {round}"
+            );
+        }
+    }
+
+    let _serial = serial_test();
+    let mut host = faer_backend();
+
+    // solve_into, 16x16 f64
+    let n = 16;
+    let (a, b) = (f64_spd(n), f64_matrix(n));
+    let expected = a.solve(&b, &mut host).unwrap();
+    let mut x = Tensor::from_typed::<f64>(
+        TypedTensor::from_vec_col_major(vec![n, n], vec![f64::NAN; n * n]).unwrap(),
+    );
+    require_zero_every_round(&mut host, "solve_into/16 f64", &mut |e| {
+        a.solve_into(&b, e, Dest::overwrite(&mut x)).unwrap()
+    });
+    assert_eq!(bits_f64(&x), bits_f64(&expected));
+
+    // eigh_into, 8x8 c64 (values are f64)
+    let n = 8;
+    let h = c64_hermitian(n);
+    let expected = h.eigh(&mut host).unwrap();
+    let mut values = Tensor::from_typed::<f64>(
+        TypedTensor::from_vec_col_major(vec![n], vec![f64::NAN; n]).unwrap(),
+    );
+    let nan = Complex64::new(f64::NAN, f64::NAN);
+    let mut vectors = Tensor::from_typed::<Complex64>(
+        TypedTensor::from_vec_col_major(vec![n, n], vec![nan; n * n]).unwrap(),
+    );
+    require_zero_every_round(&mut host, "eigh_into/8 c64", &mut |e| {
+        h.eigh_into(
+            &EighOptions::default(),
+            e,
+            Eigh {
+                values: Dest::overwrite(&mut values),
+                vectors: Dest::overwrite(&mut vectors),
+            },
+        )
+        .unwrap()
+    });
+    assert_eq!(bits_f64(&values), bits_f64(&expected.values));
+    assert_eq!(bits_c64(&vectors), bits_c64(&expected.vectors));
+}
