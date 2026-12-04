@@ -33,8 +33,9 @@ ledger = ["threadteam/ledger"]
 # Host-check support, off by default: the crate reports the driver and tcontract
 # selection reason of every prepared contraction plan (`take_last_plan_route`),
 # so `examples/route_faerlimit.rs` can check which way a host and thread budget
-# route a c64 product. The record is written on plan preparation only, never per
-# contraction.
+# route a c64 product. The plan record is written on plan preparation only; the
+# dot-route record (`take_last_dot_route`/`DotRoute`) is written on every binary
+# dot execution, cache hit or not.
 route-report = []
 # Dtype kernels, forwarded to the kernel crates. `dtype-c32` implies `dtype-f32`, `dtype-c64` implies `dtype-f64`.
 dtype-f64 = ["tenferro-cpu-basic/dtype-f64", "tenferro-internal-cpu-kernels/dtype-f64", "tenferro-cpu-fused?/dtype-f64"]

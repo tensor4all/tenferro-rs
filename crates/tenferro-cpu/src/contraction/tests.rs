@@ -583,13 +583,30 @@ mod fixed_size_batched {
         }
     }
 
+    /// Operands for one seed. Strides and offsets depend on the seed (not just
+    /// an additive shift), so two seeds give decorrelated operands rather than
+    /// `B ~ A + const`.
     fn data(len: usize, seed: usize) -> Vec<Complex64> {
         (0..len)
             .map(|i| {
-                let x = (i * 13 + seed) % 37;
-                Complex64::new(x as f64 / 31.0, ((i * 17 + seed) % 29) as f64 / 23.0)
+                let x = (i * (13 + 4 * seed) + 11 * seed) % 37;
+                let y = (i * (17 + 6 * seed) + 3 * seed) % 29;
+                Complex64::new(x as f64 / 31.0, y as f64 / 23.0)
             })
             .collect()
+    }
+
+    /// Real operands, drawn from the real part of `data` for the seed.
+    fn real(len: usize, seed: usize) -> Vec<f64> {
+        data(len, seed).iter().map(|c| c.re).collect()
+    }
+
+    const GAMMA_SAFETY: f64 = 4.0;
+
+    /// Normwise bound `GAMMA_SAFETY * n * eps * max|w|`, as `faer_limit` documents.
+    fn bound(n: usize, want: impl Iterator<Item = f64>) -> f64 {
+        let scale = want.fold(1.0_f64, f64::max);
+        GAMMA_SAFETY * n as f64 * f64::EPSILON * scale
     }
 
     /// `C[i,j,b] = sum_k A[i,k,b] B[k,j,b]`, column-major `[n, n, batch]`.
@@ -627,6 +644,7 @@ mod fixed_size_batched {
         let mut result = None;
         for call in 0..2 {
             let _ = take_last_dot_route();
+            let _ = crate::contraction::take_last_plan_route();
             let out = with_cpu_session(&mut engine, |session| {
                 session
                     .dot_general_with_conj(&a, &b, config, false, rhs_conj)
@@ -634,6 +652,15 @@ mod fixed_size_batched {
             });
             let route =
                 take_last_dot_route().unwrap_or_else(|| panic!("call {call}: no route recorded"));
+            assert!(route.execution.is_some(), "call {call}: {route:?}");
+            if call == 1 {
+                // The plan record is written only when a plan is built, so an
+                // empty one proves call 2 was a plan-cache hit.
+                assert!(
+                    crate::contraction::take_last_plan_route().is_none(),
+                    "call 2 rebuilt its plan: not a cache hit"
+                );
+            }
             if let Some(first) = last {
                 assert_eq!(first, route, "a cache hit must report the same route");
             }
@@ -654,7 +681,7 @@ mod fixed_size_batched {
         );
         let want = direct(&av, &bv, n, batch);
         let got = got.as_slice::<Complex64>().unwrap();
-        let tol = 8.0 * n as f64 * f64::EPSILON * 4.0;
+        let tol = bound(n, want.iter().map(|w| w.norm()));
         for (g, w) in got.iter().zip(&want) {
             assert!(
                 (g - w).norm() <= tol,
@@ -675,6 +702,9 @@ mod fixed_size_batched {
         }
     }
 
+    /// The 2..=3 (c64) and 2..=5 (f64) fixed-size boundary is tcontract 0.17's
+    /// small-GEMM table, not tenferro's; a widening upstream turns this red
+    /// without a regression here.
     #[test]
     fn c64_4x4_and_5x5_stay_on_the_general_route() {
         for n in [4, 5] {
@@ -686,23 +716,34 @@ mod fixed_size_batched {
     fn f64_2x2_to_5x5_take_the_fixed_size_kernel() {
         for n in 2..=5usize {
             let batch = 11;
-            let av: Vec<f64> = data(n * n * batch, 2).iter().map(|c| c.re).collect();
-            let bv: Vec<f64> = data(n * n * batch, 3).iter().map(|c| c.im).collect();
+            let av = real(n * n * batch, 2);
+            let bv = real(n * n * batch, 3);
             let a = Tensor::from_vec_col_major(vec![n, n, batch], av.clone()).unwrap();
             let b = Tensor::from_vec_col_major(vec![n, n, batch], bv.clone()).unwrap();
             let (route, got) = route_and_result(a, b);
             assert_eq!(route.fixed_kernel, Some(n), "f64 {n}x{n}: {route:?}");
             let got = got.as_slice::<f64>().unwrap();
+            let maxw = av.iter().chain(&bv).fold(1.0_f64, |m, x| m.max(x.abs()));
+            let tol = bound(n, std::iter::once(maxw * maxw * n as f64));
             for t in 0..batch {
                 for j in 0..n {
                     for i in 0..n {
                         let at = |m: &[f64], r, c| m[r + n * (c + n * t)];
                         let want: f64 = (0..n).map(|k| at(&av, i, k) * at(&bv, k, j)).sum();
-                        assert!((got[i + n * (j + n * t)] - want).abs() <= 1e-12);
+                        assert!((got[i + n * (j + n * t)] - want).abs() <= tol);
                     }
                 }
             }
         }
+    }
+
+    /// A read clears the record: a second read with no execution between is `None`.
+    #[test]
+    fn dot_route_is_cleared_on_read() {
+        let a = Tensor::from_vec_col_major(vec![2, 2, 1], data(4, 2)).unwrap();
+        let b = Tensor::from_vec_col_major(vec![2, 2, 1], data(4, 3)).unwrap();
+        let (_route, _) = route_and_result(a, b);
+        assert!(take_last_dot_route().is_none());
     }
 
     /// `A . op(B)` for `op` = transpose, conjugate, conjugate transpose: the
@@ -739,6 +780,8 @@ mod fixed_size_batched {
                         "{name} {n}x{n} b{batch}"
                     );
                     let got = got.as_slice::<Complex64>().unwrap();
+                    let maxw = av.iter().chain(&bv).fold(1.0_f64, |m, x| m.max(x.norm()));
+                    let tol = bound(n, std::iter::once(maxw * maxw * n as f64));
                     let at = |m: &[Complex64], i: usize, j: usize, t: usize| m[i + n * (j + n * t)];
                     for t in 0..batch {
                         for j in 0..n {
@@ -756,7 +799,7 @@ mod fixed_size_batched {
                                 }
                                 let g = got[i + n * (j + n * t)];
                                 assert!(
-                                    (g - want).norm() <= 8.0 * n as f64 * f64::EPSILON * 4.0,
+                                    (g - want).norm() <= tol,
                                     "{name} {n}x{n} b{batch} [{i},{j},{t}]: {g} vs {want}"
                                 );
                             }

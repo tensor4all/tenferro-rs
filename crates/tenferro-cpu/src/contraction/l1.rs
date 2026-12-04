@@ -174,6 +174,8 @@ fn run_plan<T: L1Scalar>(
     b: &[T],
     d: &mut [T],
 ) -> crate::Result<()> {
+    #[cfg(any(test, feature = "route-report"))]
+    super::record_dot_route(plan);
     let result = plan.execute_slices_accum(
         exec,
         alpha,
@@ -186,6 +188,10 @@ fn run_plan<T: L1Scalar>(
     #[cfg(test)]
     if let Ok(route) = &result {
         super::record_contraction_route(*route);
+    }
+    #[cfg(any(test, feature = "route-report"))]
+    if let Ok(route) = &result {
+        super::record_execution_route(*route);
     }
     result
         .map(|_| ())

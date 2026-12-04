@@ -97,7 +97,7 @@ mod contraction;
 mod engine;
 mod exec_session;
 mod plan_cache;
-#[cfg(feature = "route-report")]
+#[cfg(any(test, feature = "route-report"))]
 #[doc(hidden)]
 pub use contraction::take_last_plan_route;
 #[doc(hidden)]

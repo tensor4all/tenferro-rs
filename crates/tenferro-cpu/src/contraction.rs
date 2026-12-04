@@ -74,6 +74,9 @@ pub fn take_last_plan_route() -> Option<(
 /// `take_last_plan_route` is written when a plan is *built*, so a cached plan
 /// leaves it empty. This record is written on every execution (#2745), so a
 /// table entry that fires on the wrong side on some host stays visible.
+/// Written by `dot_general` (general and L1-table paths) and by
+/// `PreparedDot::execute_in`; the n-ary `ContractionWorkspaces` path does not
+/// write it.
 #[cfg(any(test, feature = "route-report"))]
 #[doc(hidden)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -100,7 +103,8 @@ thread_local! {
 /// The route of the last contraction executed on this thread, and clears it.
 ///
 /// Unlike [`take_last_plan_route`] this is recorded on every successful
-/// execution, including plan-cache hits.
+/// binary-dot execution, including plan-cache hits and prepared replays; the
+/// n-ary `ContractionWorkspaces` path does not record it.
 #[cfg(any(test, feature = "route-report"))]
 #[doc(hidden)]
 pub fn take_last_dot_route() -> Option<DotRoute> {
@@ -108,7 +112,7 @@ pub fn take_last_dot_route() -> Option<DotRoute> {
 }
 
 #[cfg(any(test, feature = "route-report"))]
-fn record_dot_route<T: Scalar>(plan: &BinaryPlan<T>) {
+fn record_dot_route<T: cpueinsum::Scalar>(plan: &BinaryPlan<T>) {
     use cpueinsum::tcontract::SmallGemm;
     let report = plan.report();
     let fixed_kernel = match report.small_gemm {
@@ -883,11 +887,11 @@ fn fresh<T: Scalar>(
     let a = lhs.host_storage()?;
     let b = rhs.host_storage()?;
     let plan = plans.binary_plan::<T>(slot, key, config)?;
-    #[cfg(any(test, feature = "route-report"))]
-    record_dot_route(&plan);
     {
         {
             let mut output = PooledUninitOutput::<T>::new(buffers, shape)?;
+            #[cfg(any(test, feature = "route-report"))]
+            record_dot_route(&plan);
             let result = plan.execute_uninit_slices(
                 exec,
                 alpha,

@@ -221,16 +221,22 @@ impl<T: cpueinsum::Scalar> PreparedDot<T> {
         self.lhs.check("lhs", lhs.len())?;
         self.rhs.check("rhs", rhs.len())?;
         self.out.check("out", out.len())?;
-        self.plan
-            .execute_slices_accum(
-                exec,
-                alpha,
-                (lhs, self.lhs.offset),
-                (rhs, self.rhs.offset),
-                beta,
-                SliceAccumulationSource::Output,
-                (out, self.out.offset),
-            )
+        #[cfg(any(test, feature = "route-report"))]
+        super::record_dot_route(&self.plan);
+        let result = self.plan.execute_slices_accum(
+            exec,
+            alpha,
+            (lhs, self.lhs.offset),
+            (rhs, self.rhs.offset),
+            beta,
+            SliceAccumulationSource::Output,
+            (out, self.out.offset),
+        );
+        #[cfg(any(test, feature = "route-report"))]
+        if let Ok(route) = &result {
+            super::record_execution_route(*route);
+        }
+        result
             .map(|_| ())
             .map_err(|error| error.into_crate_error(OP))
     }
