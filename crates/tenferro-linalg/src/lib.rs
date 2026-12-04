@@ -152,6 +152,7 @@
 //! # Ok(())
 //! # }
 //! ```
+
 // A misaligned pointer handed to a CUDA library is undefined behaviour and
 // fails only on some library versions: `cuDoubleComplex` is `double2`, which
 // CUDA declares `__align__(16)`, while `num_complex::Complex64` is 8-aligned,
@@ -160,6 +161,15 @@
 // FFI boundary rather than re-auditing it by hand.
 #![cfg_attr(docsrs, feature(doc_cfg))]
 #![deny(clippy::cast_ptr_alignment)]
+
+// Every linalg kernel is a float or complex kernel (`dtype-c64` implies `dtype-f64`, `dtype-c32`
+// implies `dtype-f32`). With neither float feature selected every dispatch arm is compiled out
+// and the dispatch code has no type to infer (#2915), so say so instead of failing inside it.
+#[cfg(not(any(feature = "dtype-f32", feature = "dtype-f64")))]
+compile_error!(
+    "tenferro-linalg needs at least one of the `dtype-f32` / `dtype-f64` features \
+     (`dtype-c32` / `dtype-c64` imply them): every linalg kernel is a float or complex kernel"
+);
 
 #[cfg(feature = "autodiff")]
 mod ad;
