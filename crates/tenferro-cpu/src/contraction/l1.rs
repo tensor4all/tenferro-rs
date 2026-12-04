@@ -149,6 +149,7 @@ impl DotL1 {
     /// when its first validation fails; the caller then runs the general path,
     /// which gives the identical result or error. `slot_of` computes the shared
     /// cache slot and is called only on a fill.
+    #[allow(clippy::too_many_arguments)]
     pub(crate) fn run(
         &mut self,
         exec: &mut Exec<'_>,
@@ -292,7 +293,7 @@ impl DotL1 {
         slot_of: impl FnOnce() -> Option<usize>,
     ) -> Option<Arc<BinaryPlan<T>>> {
         let (lhs, rhs) = reads;
-        let write = TensorWrite::from_tensor(&mut **out_t);
+        let write = TensorWrite::from_tensor(out_t);
         // Any failure here is reproduced, with its exact error, by the general path.
         crate::dot_runtime::validate_dot_general(lhs, rhs, &write, config, *accumulation).ok()?;
         let [_, _, _, _, om, on] = dims;
