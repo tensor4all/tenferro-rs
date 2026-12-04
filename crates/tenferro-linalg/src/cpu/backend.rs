@@ -468,6 +468,24 @@ impl LinalgBackend for CpuEngine {
         self.with_linalg_pool(|exec, buffers| householder_qr_entered(exec, buffers, input))
     }
 
+    fn householder_qr_read(
+        &mut self,
+        input: TensorRead<'_>,
+    ) -> tenferro_tensor::Result<CompactQrResult> {
+        let input = input.try_host("householder_qr")?;
+        self.with_linalg_pool(move |exec, buffers| {
+            // A compact operand is copied once, into the packed state; only a non-compact
+            // operand is gathered first.
+            with_owned_layout(
+                exec,
+                buffers,
+                "householder_qr",
+                input,
+                |input, buffers, exec| householder_qr_entered(exec, buffers, input),
+            )
+        })
+    }
+
     fn householder_qr_from_factors(
         &mut self,
         q: &Tensor,
