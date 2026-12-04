@@ -70,6 +70,10 @@ name = "dot_general_overhead"
 harness = false
 
 [[bench]]
+name = "dot_general_small_into"
+harness = false
+
+[[bench]]
 name = "pairwise_contraction"
 harness = false
 
