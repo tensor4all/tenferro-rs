@@ -203,17 +203,19 @@ fn into_ops() -> Vec<&'static str> {
 
 #[test]
 fn declared_into_ops_are_overwrite_only() {
+    let mut declared = into_ops();
+    declared.sort_unstable();
     assert_eq!(
-        into_ops(),
+        declared,
         vec![
-            "svd",
-            "svdvals",
-            "qr",
             "cholesky",
-            "triangular_solve",
             "eigh",
             "eigvalsh",
-            "solve"
+            "qr",
+            "solve",
+            "svd",
+            "svdvals",
+            "triangular_solve"
         ]
     );
     for op in API_OPS.iter().filter(|op| !op.into.is_empty()) {

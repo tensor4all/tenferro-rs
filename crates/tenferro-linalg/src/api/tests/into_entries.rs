@@ -249,7 +249,7 @@ fn a_destination_of_the_wrong_shape_or_mode_is_refused_before_any_write() -> Tes
             Dest::overwrite(&mut wrong),
         )
         .expect_err("wrong shape");
-    assert_eq!(err.kind(), ErrorKind::Validation, "{err}");
+    assert!(matches!(err.kind(), ErrorKind::Validation(_)), "{err}");
     assert_eq!(wrong.as_slice::<f64>()?, &sentinel[..]);
 
     // A foreign mode on any one destination leaves every destination untouched.

@@ -1655,16 +1655,17 @@ host	tenferro-linalg	gpu_provider::tests::not_built_is_distinct_from_unavailable
 host	tenferro-linalg	gpu_provider::tests::system_probe_reports_rocm_not_built_when_the_feature_is_off
 host	tenferro-linalg	traced::tests::p_norm_rejects_zero_and_non_finite_orders
 host	tenferro-linalg	api::tests::registry::api_docs_are_current
+host	tenferro-linalg	api::tests::registry::declared_into_ops_are_overwrite_only
 host	tenferro-linalg	api::tests::registry::declared_omissions_are_unsupported
 host	tenferro-linalg	api::tests::registry::every_input_kind_returns_the_owned_result
 host	tenferro-linalg	api::tests::registry::every_registry_entry_has_a_forwarding_case
-host	tenferro-linalg	api::tests::registry::only_solve_declares_into_and_only_overwrite
 host	tenferro-linalg	api::tests::registry::op_and_op_with_default_options_agree_bit_for_bit
 host	tenferro-linalg	api::tests::registry::solve_into_overwrite_never_reads_the_destination
 host	tenferro-linalg	api::tests::registry::typed_complex_lu_matches_erased_and_full_piv_lu_is_a_declared_omission
 host	tenferro-linalg	api::tests::registry::undeclared_into_modes_are_unsupported_before_any_write
 host	tenferro-linalg::cpu_linalg_allocation	borrowed_entries_keep_their_steady_state_allocation_counts
 host	tenferro-linalg::cpu_linalg_allocation	cpu_linalg_routes_take_their_scratch_from_the_session_buffer_pool
+host	tenferro-linalg::cpu_linalg_allocation	into_entries_allocate_nothing_per_call_in_steady_state
 host	tenferro-linalg::cpu_linalg_allocation	remaining_linalg_families_keep_their_steady_state_allocation_counts
 host	tenferro-linalg::gpu_provider_system	system_selection_is_consistent_with_what_each_vendor_reports
 host	tenferro-linalg::integration	backend_errors::a_host_payload_cannot_be_relabelled_as_device_memory
@@ -2033,3 +2034,9 @@ host	tenferro-fft	cpu::lanes::tests::complex_lane_invalid_transform_lengths_pres
 host	tenferro-fft	cpu::lanes::tests::real_lane_span_validation_preserves_destination_and_execution_resources
 host	tenferro-fft	cpu::lanes::tests::empty_real_batches_do_not_touch_storage_or_create_plans
 host	tenferro-fft	cpu::lanes::tests::real_plan_failure_recycles_both_slabs_after_serial_and_parallel_jobs
+
+host	tenferro-linalg	api::tests::into_entries::typed_f64_into_entries_match_the_allocating_entries
+host	tenferro-linalg	api::tests::into_entries::typed_complex64_into_entries_match_the_allocating_entries
+host	tenferro-linalg	api::tests::into_entries::options_without_a_direct_provider_write_still_match_the_allocating_entries
+host	tenferro-linalg	api::tests::into_entries::an_empty_operand_takes_the_copy_route
+host	tenferro-linalg	api::tests::into_entries::a_destination_of_the_wrong_shape_or_mode_is_refused_before_any_write
