@@ -2,6 +2,7 @@ use std::any::Any;
 use std::hash::{Hash, Hasher};
 use std::sync::Arc;
 
+#[allow(unused_imports)]
 use num_complex::{Complex32, Complex64};
 use tenferro_cpu::with_cpu_engine;
 use tenferro_extension_macros::define_extension_runtime;
@@ -1548,18 +1549,22 @@ fn apply_canonical_pivot_svd_gauge(outputs: &mut [Tensor]) -> tenferro_tensor::R
     let layout = canonical_svd_gauge_layout(m, k, n, &u_shape[2..])?;
 
     match (u.dtype(), vt.dtype()) {
+        #[cfg(feature = "dtype-f64")]
         (tenferro_tensor::DType::F64, tenferro_tensor::DType::F64) => {
             let (u, vt) = svd_gauge_pair_mut::<f64>(u, vt)?;
             canonicalize_svd_gauge_f64(u.host_data_mut()?, vt.host_data_mut()?, layout)
         }
+        #[cfg(feature = "dtype-f32")]
         (tenferro_tensor::DType::F32, tenferro_tensor::DType::F32) => {
             let (u, vt) = svd_gauge_pair_mut::<f32>(u, vt)?;
             canonicalize_svd_gauge_f32(u.host_data_mut()?, vt.host_data_mut()?, layout)
         }
+        #[cfg(feature = "dtype-c64")]
         (tenferro_tensor::DType::C64, tenferro_tensor::DType::C64) => {
             let (u, vt) = svd_gauge_pair_mut::<Complex64>(u, vt)?;
             canonicalize_svd_gauge_c64(u.host_data_mut()?, vt.host_data_mut()?, layout)
         }
+        #[cfg(feature = "dtype-c32")]
         (tenferro_tensor::DType::C32, tenferro_tensor::DType::C32) => {
             let (u, vt) = svd_gauge_pair_mut::<Complex32>(u, vt)?;
             canonicalize_svd_gauge_c32(u.host_data_mut()?, vt.host_data_mut()?, layout)
@@ -1669,6 +1674,7 @@ fn canonical_svd_gauge_layout(
     })
 }
 
+#[cfg(feature = "dtype-f64")]
 fn canonicalize_svd_gauge_f64(
     u: &mut [f64],
     vt: &mut [f64],
@@ -1698,6 +1704,7 @@ fn canonicalize_svd_gauge_f64(
     Ok(())
 }
 
+#[cfg(feature = "dtype-f32")]
 fn canonicalize_svd_gauge_f32(
     u: &mut [f32],
     vt: &mut [f32],
@@ -1727,6 +1734,7 @@ fn canonicalize_svd_gauge_f32(
     Ok(())
 }
 
+#[cfg(feature = "dtype-c64")]
 fn canonicalize_svd_gauge_c64(
     u: &mut [Complex64],
     vt: &mut [Complex64],
@@ -1760,6 +1768,7 @@ fn canonicalize_svd_gauge_c64(
     Ok(())
 }
 
+#[cfg(feature = "dtype-c32")]
 fn canonicalize_svd_gauge_c32(
     u: &mut [Complex32],
     vt: &mut [Complex32],
@@ -1793,6 +1802,7 @@ fn canonicalize_svd_gauge_c32(
     Ok(())
 }
 
+#[cfg(feature = "dtype-f64")]
 fn max_abs_pivot_f64(u_column: &[f64]) -> usize {
     let mut pivot = 0;
     let mut pivot_abs = u_column[0].abs();
@@ -1806,6 +1816,7 @@ fn max_abs_pivot_f64(u_column: &[f64]) -> usize {
     pivot
 }
 
+#[cfg(feature = "dtype-f32")]
 fn max_abs_pivot_f32(u_column: &[f32]) -> usize {
     let mut pivot = 0;
     let mut pivot_abs = u_column[0].abs();
@@ -1819,6 +1830,7 @@ fn max_abs_pivot_f32(u_column: &[f32]) -> usize {
     pivot
 }
 
+#[cfg(feature = "dtype-c64")]
 fn max_abs_pivot_c64(u_column: &[Complex64]) -> usize {
     let mut pivot = 0;
     let mut pivot_abs = u_column[0].norm_sqr();
@@ -1832,6 +1844,7 @@ fn max_abs_pivot_c64(u_column: &[Complex64]) -> usize {
     pivot
 }
 
+#[cfg(feature = "dtype-c32")]
 fn max_abs_pivot_c32(u_column: &[Complex32]) -> usize {
     let mut pivot = 0;
     let mut pivot_abs = u_column[0].norm_sqr();

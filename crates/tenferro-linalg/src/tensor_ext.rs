@@ -229,21 +229,32 @@ pub(crate) mod private {
             }
         )*};
     }
-    impl_sealed!(f32, f64, num_complex::Complex32, num_complex::Complex64);
+    #[cfg(feature = "dtype-f32")]
+    impl_sealed!(f32);
+    #[cfg(feature = "dtype-f64")]
+    impl_sealed!(f64);
+    #[cfg(feature = "dtype-c32")]
+    impl_sealed!(num_complex::Complex32);
+    #[cfg(feature = "dtype-c64")]
+    impl_sealed!(num_complex::Complex64);
 }
 
+#[cfg(feature = "dtype-f32")]
 impl LinalgScalar for f32 {
     type Complex = Complex32;
     type RealScalar = f32;
 }
+#[cfg(feature = "dtype-f64")]
 impl LinalgScalar for f64 {
     type Complex = Complex64;
     type RealScalar = f64;
 }
+#[cfg(feature = "dtype-c32")]
 impl LinalgScalar for Complex32 {
     type Complex = Complex32;
     type RealScalar = f32;
 }
+#[cfg(feature = "dtype-c64")]
 impl LinalgScalar for Complex64 {
     type Complex = Complex64;
     type RealScalar = f64;

@@ -1,6 +1,14 @@
 #![doc(hidden)]
 
 //! Shared host CPU resources and low-level adapters.
+//!
+//! # Cargo features
+//!
+//! `dtype-f64`, `dtype-f32`, `dtype-c64`, `dtype-c32`, `dtype-i32`, `dtype-i64` and `dtype-bool`
+//! compile the kernels of that dtype in or out (`dtype-c64` turns on `dtype-f64`, `dtype-c32`
+//! turns on `dtype-f32`). `full` is their union and the default. They are forwarded from
+//! `tenferro-cpu`, whose `# Cargo features` section is the reference; a compiled-out kernel
+//! returns `Error::Unsupported` naming the feature. No feature touches the CPU instruction set.
 
 /// Internal result alias for shared CPU adapters.
 ///
@@ -15,6 +23,12 @@ pub type Result<T> = tenferro_tensor::Result<T>;
 use tenferro_tensor::CompareDir;
 pub use tenferro_tensor::{
     CacheStats, DType, Error, ErrorKind, TensorRank, TensorScalar, TypedTensor, TypedTensorView,
+};
+
+mod dtype_gate;
+pub use dtype_gate::{
+    check_dtype_enabled, dtype_disabled, dtype_enabled, dtype_feature, dtype_mismatch_or_disabled,
+    unsupported_dtype_or_disabled,
 };
 
 pub mod buffer_pool;

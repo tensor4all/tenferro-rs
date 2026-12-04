@@ -17,6 +17,9 @@ fn unsupported_dtype_with_supported(
     dtype: DType,
     supported: &'static str,
 ) -> crate::Error {
+    if !tenferro_cpu_basic::dtype_enabled(dtype) {
+        return tenferro_cpu_basic::dtype_disabled(op, dtype);
+    }
     crate::Error::unsupported(
         op,
         format!("unsupported dtype {dtype:?}; supported dtypes: {supported}"),
@@ -24,6 +27,9 @@ fn unsupported_dtype_with_supported(
 }
 
 fn unsupported_sum_squares_dtype(op: &'static str, dtype: DType) -> crate::Error {
+    if !tenferro_cpu_basic::dtype_enabled(dtype) {
+        return tenferro_cpu_basic::dtype_disabled(op, dtype);
+    }
     let remedy =
         matches!(dtype, DType::I32 | DType::I64).then_some("; convert to F64 before reduction");
     crate::Error::unsupported(
@@ -189,29 +195,41 @@ pub(crate) fn reduce_sum(input: &Tensor, axes: &[usize], exec: Exec<'_>) -> crat
 
     let input = host_operand("reduce_sum", input)?;
     match &input {
+        #[cfg(feature = "dtype-f32")]
         TensorView::F32(view) => Ok(Tensor::from_typed::<f32>(typed_reduce_sum(
             view, axes, exec,
         )?)),
+        #[cfg(feature = "dtype-f64")]
         TensorView::F64(view) => Ok(Tensor::from_typed::<f64>(typed_reduce_sum(
             view, axes, exec,
         )?)),
+        #[cfg(feature = "dtype-i32")]
         TensorView::I32(view) => Ok(Tensor::from_typed::<i32>(typed_reduce_sum_wrapping(
             view, axes, exec,
         )?)),
+        #[cfg(feature = "dtype-i64")]
         TensorView::I64(view) => Ok(Tensor::from_typed::<i64>(typed_reduce_sum_wrapping(
             view, axes, exec,
         )?)),
+        #[cfg(feature = "dtype-bool")]
         TensorView::Bool(_) => Err(unsupported_dtype_with_supported(
             "reduce_sum",
             DType::Bool,
             "F32/F64/I32/I64/C32/C64",
         )),
+        #[cfg(feature = "dtype-c32")]
         TensorView::C32(view) => Ok(Tensor::from_typed::<Complex32>(typed_reduce_sum(
             view, axes, exec,
         )?)),
+        #[cfg(feature = "dtype-c64")]
         TensorView::C64(view) => Ok(Tensor::from_typed::<Complex64>(typed_reduce_sum(
             view, axes, exec,
         )?)),
+        #[allow(unreachable_patterns)]
+        other => Err(tenferro_cpu_basic::dtype_disabled(
+            "reduce_sum",
+            other.dtype(),
+        )),
     }
 }
 
@@ -229,29 +247,38 @@ pub(crate) fn reduce_sum_read(
 
     match input {
         TensorRead::Tensor(input) => reduce_sum(input, axes, exec),
+        #[cfg(feature = "dtype-f32")]
         TensorRead::View(TensorView::F32(t)) => Ok(Tensor::from_typed::<f32>(
             typed_reduce_view_erased(buffers, &t, axes, ReduceOp::Sum, "reduce_sum", exec)?,
         )),
+        #[cfg(feature = "dtype-f64")]
         TensorRead::View(TensorView::F64(t)) => Ok(Tensor::from_typed::<f64>(
             typed_reduce_view_erased(buffers, &t, axes, ReduceOp::Sum, "reduce_sum", exec)?,
         )),
+        #[cfg(feature = "dtype-i32")]
         TensorRead::View(TensorView::I32(t)) => Ok(Tensor::from_typed::<i32>(
             typed_reduce_view_erased(buffers, &t, axes, ReduceOp::Sum, "reduce_sum", exec)?,
         )),
+        #[cfg(feature = "dtype-i64")]
         TensorRead::View(TensorView::I64(t)) => Ok(Tensor::from_typed::<i64>(
             typed_reduce_view_erased(buffers, &t, axes, ReduceOp::Sum, "reduce_sum", exec)?,
         )),
+        #[cfg(feature = "dtype-bool")]
         TensorRead::View(TensorView::Bool(_)) => Err(unsupported_dtype_with_supported(
             "reduce_sum",
             DType::Bool,
             "F32/F64/I32/I64/C32/C64",
         )),
+        #[cfg(feature = "dtype-c32")]
         TensorRead::View(TensorView::C32(t)) => Ok(Tensor::from_typed::<Complex32>(
             typed_reduce_view_erased(buffers, &t, axes, ReduceOp::Sum, "reduce_sum", exec)?,
         )),
+        #[cfg(feature = "dtype-c64")]
         TensorRead::View(TensorView::C64(t)) => Ok(Tensor::from_typed::<Complex64>(
             typed_reduce_view_erased(buffers, &t, axes, ReduceOp::Sum, "reduce_sum", exec)?,
         )),
+        #[allow(unreachable_patterns)]
+        TensorRead::View(other) => Err(tenferro_cpu_basic::dtype_disabled("cpu", other.dtype())),
     }
 }
 
@@ -279,6 +306,7 @@ pub(crate) fn reduce_sum_squares(
 
     let input = host_operand("reduce_sum_squares", input)?;
     match &input {
+        #[cfg(feature = "dtype-f32")]
         TensorView::F32(view) => Ok(Tensor::from_typed::<f32>(typed_reduce_erased(
             view,
             axes,
@@ -286,6 +314,7 @@ pub(crate) fn reduce_sum_squares(
             "reduce_sum_squares",
             exec,
         )?)),
+        #[cfg(feature = "dtype-f64")]
         TensorView::F64(view) => Ok(Tensor::from_typed::<f64>(typed_reduce_erased(
             view,
             axes,
@@ -316,24 +345,28 @@ pub(crate) fn norm_squared_read(
 ) -> crate::Result<Tensor> {
     match input {
         TensorRead::Tensor(tensor) => match tensor.dtype() {
+            #[cfg(feature = "dtype-f32")]
             DType::F32 => {
                 let input = norm_squared_operand::<f32>(tensor)?;
                 let view = typed_view("Engine::norm_squared_read", input)?;
                 let value = norm_squared_scalar(&view, |x| x * x, 0.0_f32, exec)?;
                 pooled_scalar_f32(buffers, value)
             }
+            #[cfg(feature = "dtype-f64")]
             DType::F64 => {
                 let input = norm_squared_operand::<f64>(tensor)?;
                 let view = typed_view("Engine::norm_squared_read", input)?;
                 let value = norm_squared_scalar(&view, |x| x * x, 0.0_f64, exec)?;
                 pooled_scalar_f64(buffers, value)
             }
+            #[cfg(feature = "dtype-c32")]
             DType::C32 => {
                 let input = norm_squared_operand::<Complex32>(tensor)?;
                 let view = typed_view("Engine::norm_squared_read", input)?;
                 let value = norm_squared_scalar(&view, |x| x.norm_sqr(), 0.0_f32, exec)?;
                 pooled_scalar_f32(buffers, value)
             }
+            #[cfg(feature = "dtype-c64")]
             DType::C64 => {
                 let input = norm_squared_operand::<Complex64>(tensor)?;
                 let view = typed_view("Engine::norm_squared_read", input)?;
@@ -346,21 +379,25 @@ pub(crate) fn norm_squared_read(
             )),
         },
         TensorRead::View(input) => match input {
+            #[cfg(feature = "dtype-f32")]
             TensorView::F32(input) => {
                 let view = typed_view_from_view("Engine::norm_squared_read", &input)?;
                 let value = norm_squared_scalar(&view, |x| x * x, 0.0_f32, exec)?;
                 pooled_scalar_f32(buffers, value)
             }
+            #[cfg(feature = "dtype-f64")]
             TensorView::F64(input) => {
                 let view = typed_view_from_view("Engine::norm_squared_read", &input)?;
                 let value = norm_squared_scalar(&view, |x| x * x, 0.0_f64, exec)?;
                 pooled_scalar_f64(buffers, value)
             }
+            #[cfg(feature = "dtype-c32")]
             TensorView::C32(input) => {
                 let view = typed_view_from_view("Engine::norm_squared_read", &input)?;
                 let value = norm_squared_scalar(&view, |x| x.norm_sqr(), 0.0_f32, exec)?;
                 pooled_scalar_f32(buffers, value)
             }
+            #[cfg(feature = "dtype-c64")]
             TensorView::C64(input) => {
                 let view = typed_view_from_view("Engine::norm_squared_read", &input)?;
                 let value = norm_squared_scalar(&view, |x| x.norm_sqr(), 0.0_f64, exec)?;
@@ -389,6 +426,7 @@ where
         .map_err(|err| crate::Error::backend_source("Engine::norm_squared_read", err))
 }
 
+#[cfg(feature = "dtype-f32")]
 fn pooled_scalar_f32(buffers: &mut BufferPool, value: f32) -> crate::Result<Tensor> {
     let mut output = PooledUninitOutput::<f32>::new(buffers, vec![])?;
     output.as_uninit_slice_mut()[0].write(value);
@@ -423,6 +461,7 @@ pub(crate) fn reduce_sum_squares_read(
 
     match input {
         TensorRead::Tensor(input) => reduce_sum_squares(buffers, input, axes, exec),
+        #[cfg(feature = "dtype-f32")]
         TensorRead::View(TensorView::F32(t)) => {
             Ok(Tensor::from_typed::<f32>(typed_reduce_view_erased(
                 buffers,
@@ -433,6 +472,7 @@ pub(crate) fn reduce_sum_squares_read(
                 exec,
             )?))
         }
+        #[cfg(feature = "dtype-f64")]
         TensorRead::View(TensorView::F64(t)) => {
             Ok(Tensor::from_typed::<f64>(typed_reduce_view_erased(
                 buffers,
@@ -463,29 +503,41 @@ pub(crate) fn reduce_prod(input: &Tensor, axes: &[usize], exec: Exec<'_>) -> cra
 
     let input = host_operand("reduce_prod", input)?;
     match &input {
+        #[cfg(feature = "dtype-f32")]
         TensorView::F32(view) => Ok(Tensor::from_typed::<f32>(typed_reduce_prod(
             view, axes, exec,
         )?)),
+        #[cfg(feature = "dtype-f64")]
         TensorView::F64(view) => Ok(Tensor::from_typed::<f64>(typed_reduce_prod(
             view, axes, exec,
         )?)),
+        #[cfg(feature = "dtype-i32")]
         TensorView::I32(view) => Ok(Tensor::from_typed::<i32>(typed_reduce_prod_wrapping(
             view, axes, exec,
         )?)),
+        #[cfg(feature = "dtype-i64")]
         TensorView::I64(view) => Ok(Tensor::from_typed::<i64>(typed_reduce_prod_wrapping(
             view, axes, exec,
         )?)),
+        #[cfg(feature = "dtype-bool")]
         TensorView::Bool(_) => Err(unsupported_dtype_with_supported(
             "reduce_prod",
             DType::Bool,
             "F32/F64/I32/I64/C32/C64",
         )),
+        #[cfg(feature = "dtype-c32")]
         TensorView::C32(view) => Ok(Tensor::from_typed::<Complex32>(typed_reduce_prod(
             view, axes, exec,
         )?)),
+        #[cfg(feature = "dtype-c64")]
         TensorView::C64(view) => Ok(Tensor::from_typed::<Complex64>(typed_reduce_prod(
             view, axes, exec,
         )?)),
+        #[allow(unreachable_patterns)]
+        other => Err(tenferro_cpu_basic::dtype_disabled(
+            "reduce_prod",
+            other.dtype(),
+        )),
     }
 }
 
@@ -503,29 +555,38 @@ pub(crate) fn reduce_prod_read(
 
     match input {
         TensorRead::Tensor(input) => reduce_prod(input, axes, exec),
+        #[cfg(feature = "dtype-f32")]
         TensorRead::View(TensorView::F32(t)) => Ok(Tensor::from_typed::<f32>(
             typed_reduce_view_erased(buffers, &t, axes, ReduceOp::Product, "reduce_prod", exec)?,
         )),
+        #[cfg(feature = "dtype-f64")]
         TensorRead::View(TensorView::F64(t)) => Ok(Tensor::from_typed::<f64>(
             typed_reduce_view_erased(buffers, &t, axes, ReduceOp::Product, "reduce_prod", exec)?,
         )),
+        #[cfg(feature = "dtype-i32")]
         TensorRead::View(TensorView::I32(t)) => Ok(Tensor::from_typed::<i32>(
             typed_reduce_view_erased(buffers, &t, axes, ReduceOp::Product, "reduce_prod", exec)?,
         )),
+        #[cfg(feature = "dtype-i64")]
         TensorRead::View(TensorView::I64(t)) => Ok(Tensor::from_typed::<i64>(
             typed_reduce_view_erased(buffers, &t, axes, ReduceOp::Product, "reduce_prod", exec)?,
         )),
+        #[cfg(feature = "dtype-bool")]
         TensorRead::View(TensorView::Bool(_)) => Err(unsupported_dtype_with_supported(
             "reduce_prod",
             DType::Bool,
             "F32/F64/I32/I64/C32/C64",
         )),
+        #[cfg(feature = "dtype-c32")]
         TensorRead::View(TensorView::C32(t)) => Ok(Tensor::from_typed::<Complex32>(
             typed_reduce_view_erased(buffers, &t, axes, ReduceOp::Product, "reduce_prod", exec)?,
         )),
+        #[cfg(feature = "dtype-c64")]
         TensorRead::View(TensorView::C64(t)) => Ok(Tensor::from_typed::<Complex64>(
             typed_reduce_view_erased(buffers, &t, axes, ReduceOp::Product, "reduce_prod", exec)?,
         )),
+        #[allow(unreachable_patterns)]
+        TensorRead::View(other) => Err(tenferro_cpu_basic::dtype_disabled("cpu", other.dtype())),
     }
 }
 
@@ -542,6 +603,7 @@ pub(crate) fn reduce_max(input: &Tensor, axes: &[usize], exec: Exec<'_>) -> crat
 
     let input = host_operand("reduce_max", input)?;
     match &input {
+        #[cfg(feature = "dtype-f32")]
         TensorView::F32(view) => Ok(Tensor::from_typed::<f32>(typed_reduce_erased(
             view,
             axes,
@@ -549,6 +611,7 @@ pub(crate) fn reduce_max(input: &Tensor, axes: &[usize], exec: Exec<'_>) -> crat
             "reduce_max",
             exec,
         )?)),
+        #[cfg(feature = "dtype-f64")]
         TensorView::F64(view) => Ok(Tensor::from_typed::<f64>(typed_reduce_erased(
             view,
             axes,
@@ -556,6 +619,7 @@ pub(crate) fn reduce_max(input: &Tensor, axes: &[usize], exec: Exec<'_>) -> crat
             "reduce_max",
             exec,
         )?)),
+        #[cfg(feature = "dtype-i32")]
         TensorView::I32(view) => Ok(Tensor::from_typed::<i32>(typed_reduce_erased(
             view,
             axes,
@@ -563,6 +627,7 @@ pub(crate) fn reduce_max(input: &Tensor, axes: &[usize], exec: Exec<'_>) -> crat
             "reduce_max",
             exec,
         )?)),
+        #[cfg(feature = "dtype-i64")]
         TensorView::I64(view) => Ok(Tensor::from_typed::<i64>(typed_reduce_erased(
             view,
             axes,
@@ -573,6 +638,11 @@ pub(crate) fn reduce_max(input: &Tensor, axes: &[usize], exec: Exec<'_>) -> crat
         TensorView::Bool(_) | TensorView::C32(_) | TensorView::C64(_) => Err(
             unsupported_dtype_with_supported("reduce_max", input.dtype(), "F32/F64/I32/I64"),
         ),
+        #[allow(unreachable_patterns)]
+        other => Err(tenferro_cpu_basic::dtype_disabled(
+            "reduce_max",
+            other.dtype(),
+        )),
     }
 }
 
@@ -590,15 +660,19 @@ pub(crate) fn reduce_max_read(
 
     match input {
         TensorRead::Tensor(input) => reduce_max(input, axes, exec),
+        #[cfg(feature = "dtype-f32")]
         TensorRead::View(TensorView::F32(t)) => Ok(Tensor::from_typed::<f32>(
             typed_reduce_view_erased(buffers, &t, axes, ReduceOp::Max, "reduce_max", exec)?,
         )),
+        #[cfg(feature = "dtype-f64")]
         TensorRead::View(TensorView::F64(t)) => Ok(Tensor::from_typed::<f64>(
             typed_reduce_view_erased(buffers, &t, axes, ReduceOp::Max, "reduce_max", exec)?,
         )),
+        #[cfg(feature = "dtype-i32")]
         TensorRead::View(TensorView::I32(t)) => Ok(Tensor::from_typed::<i32>(
             typed_reduce_view_erased(buffers, &t, axes, ReduceOp::Max, "reduce_max", exec)?,
         )),
+        #[cfg(feature = "dtype-i64")]
         TensorRead::View(TensorView::I64(t)) => Ok(Tensor::from_typed::<i64>(
             typed_reduce_view_erased(buffers, &t, axes, ReduceOp::Max, "reduce_max", exec)?,
         )),
@@ -623,6 +697,7 @@ pub(crate) fn reduce_min(input: &Tensor, axes: &[usize], exec: Exec<'_>) -> crat
 
     let input = host_operand("reduce_min", input)?;
     match &input {
+        #[cfg(feature = "dtype-f32")]
         TensorView::F32(view) => Ok(Tensor::from_typed::<f32>(typed_reduce_erased(
             view,
             axes,
@@ -630,6 +705,7 @@ pub(crate) fn reduce_min(input: &Tensor, axes: &[usize], exec: Exec<'_>) -> crat
             "reduce_min",
             exec,
         )?)),
+        #[cfg(feature = "dtype-f64")]
         TensorView::F64(view) => Ok(Tensor::from_typed::<f64>(typed_reduce_erased(
             view,
             axes,
@@ -637,6 +713,7 @@ pub(crate) fn reduce_min(input: &Tensor, axes: &[usize], exec: Exec<'_>) -> crat
             "reduce_min",
             exec,
         )?)),
+        #[cfg(feature = "dtype-i32")]
         TensorView::I32(view) => Ok(Tensor::from_typed::<i32>(typed_reduce_erased(
             view,
             axes,
@@ -644,6 +721,7 @@ pub(crate) fn reduce_min(input: &Tensor, axes: &[usize], exec: Exec<'_>) -> crat
             "reduce_min",
             exec,
         )?)),
+        #[cfg(feature = "dtype-i64")]
         TensorView::I64(view) => Ok(Tensor::from_typed::<i64>(typed_reduce_erased(
             view,
             axes,
@@ -654,6 +732,11 @@ pub(crate) fn reduce_min(input: &Tensor, axes: &[usize], exec: Exec<'_>) -> crat
         TensorView::Bool(_) | TensorView::C32(_) | TensorView::C64(_) => Err(
             unsupported_dtype_with_supported("reduce_min", input.dtype(), "F32/F64/I32/I64"),
         ),
+        #[allow(unreachable_patterns)]
+        other => Err(tenferro_cpu_basic::dtype_disabled(
+            "reduce_min",
+            other.dtype(),
+        )),
     }
 }
 
@@ -671,15 +754,19 @@ pub(crate) fn reduce_min_read(
 
     match input {
         TensorRead::Tensor(input) => reduce_min(input, axes, exec),
+        #[cfg(feature = "dtype-f32")]
         TensorRead::View(TensorView::F32(t)) => Ok(Tensor::from_typed::<f32>(
             typed_reduce_view_erased(buffers, &t, axes, ReduceOp::Min, "reduce_min", exec)?,
         )),
+        #[cfg(feature = "dtype-f64")]
         TensorRead::View(TensorView::F64(t)) => Ok(Tensor::from_typed::<f64>(
             typed_reduce_view_erased(buffers, &t, axes, ReduceOp::Min, "reduce_min", exec)?,
         )),
+        #[cfg(feature = "dtype-i32")]
         TensorRead::View(TensorView::I32(t)) => Ok(Tensor::from_typed::<i32>(
             typed_reduce_view_erased(buffers, &t, axes, ReduceOp::Min, "reduce_min", exec)?,
         )),
+        #[cfg(feature = "dtype-i64")]
         TensorRead::View(TensorView::I64(t)) => Ok(Tensor::from_typed::<i64>(
             typed_reduce_view_erased(buffers, &t, axes, ReduceOp::Min, "reduce_min", exec)?,
         )),

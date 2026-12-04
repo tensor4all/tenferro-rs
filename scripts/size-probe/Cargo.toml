@@ -1,0 +1,45 @@
+# Binary-size probe for the `dtype-*` / family features (tenferro-rs#2909; the #2764 SDP-like mix).
+#
+# A standalone workspace: it is not a member of the root workspace and is only built by
+# `scripts/ci/check_dtype_symbols.py` (nightly) and by hand for the size measurements in
+# `docs/benchmarks/2909-dtype-feature-sizes.md`. It links `tenferro-cpu` and `tenferro-linalg` by
+# path and exercises the consumer's mix through `&mut dyn Engine`, so the vtable pins every kernel
+# the build contains.
+[package]
+name = "tenferro-size-probe"
+version = "0.0.0"
+edition = "2021"
+publish = false
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+tenferro-cpu = { path = "../../crates/tenferro-cpu", default-features = false }
+tenferro-linalg = { path = "../../crates/tenferro-linalg", default-features = false, optional = true }
+tenferro-tensor = { path = "../../crates/tenferro-tensor" }
+
+[features]
+# `linalg` adds the #2764 SDP-like mix (cholesky, eigh, svd, solve) on top of the engine ops. The nightly
+# symbol check builds with it: the linalg dispatch tables are gated like the engine's.
+linalg = ["dep:tenferro-linalg"]
+# The #2764 cholesky probe: one `cholesky` and nothing else (needs `linalg`).
+cholesky-only = ["linalg"]
+# The probe's own feature names are the library's: `--features full` is today's build, and
+# `--features dtype-f64,dtype-c64` the f64/c64-only build the nightly symbol check inspects.
+dtype-f64 = ["tenferro-cpu/dtype-f64", "tenferro-linalg?/dtype-f64"]
+dtype-f32 = ["tenferro-cpu/dtype-f32", "tenferro-linalg?/dtype-f32"]
+dtype-c64 = ["dtype-f64", "tenferro-cpu/dtype-c64", "tenferro-linalg?/dtype-c64"]
+dtype-c32 = ["dtype-f32", "tenferro-cpu/dtype-c32", "tenferro-linalg?/dtype-c32"]
+dtype-i32 = ["tenferro-cpu/dtype-i32", "tenferro-linalg?/dtype-i32"]
+dtype-i64 = ["tenferro-cpu/dtype-i64", "tenferro-linalg?/dtype-i64"]
+dtype-bool = ["tenferro-cpu/dtype-bool", "tenferro-linalg?/dtype-bool"]
+fused = ["tenferro-cpu/fused", "tenferro-linalg?/fused"]
+nn = ["tenferro-cpu/nn", "tenferro-linalg?/nn"]
+simd-math = ["tenferro-cpu/simd-math", "tenferro-linalg?/simd-math"]
+full = ["tenferro-cpu/full", "tenferro-linalg?/full"]
+
+[workspace]
+
+[profile.release]
+# The stock release profile (no LTO) unless a measurement passes `--config` overrides.

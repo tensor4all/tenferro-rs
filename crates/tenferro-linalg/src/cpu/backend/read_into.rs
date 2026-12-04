@@ -52,9 +52,13 @@ pub(super) fn cholesky(
     let a = input.clone().try_host(OP)?.into_dynamic();
     let mut x = out.try_mut_host(OP)?.into_dynamic();
     let done = engine.with_linalg_pool(|exec, buffers| match (&a, &mut x) {
+        #[cfg(feature = "dtype-f32")]
         (TensorView::F32(a), TensorViewMut::F32(x)) => faer::cholesky_into(exec, buffers, a, x),
+        #[cfg(feature = "dtype-f64")]
         (TensorView::F64(a), TensorViewMut::F64(x)) => faer::cholesky_into(exec, buffers, a, x),
+        #[cfg(feature = "dtype-c32")]
         (TensorView::C32(a), TensorViewMut::C32(x)) => faer::cholesky_into(exec, buffers, a, x),
+        #[cfg(feature = "dtype-c64")]
         (TensorView::C64(a), TensorViewMut::C64(x)) => faer::cholesky_into(exec, buffers, a, x),
         _ => Ok(false),
     })?;
@@ -89,15 +93,19 @@ pub(super) fn eigh(
     let mut values = out.values.try_mut_host(OP)?.into_dynamic();
     let mut vectors = out.vectors.try_mut_host(OP)?.into_dynamic();
     let done = engine.with_linalg_pool(|exec, buffers| match (&a, &mut values, &mut vectors) {
+        #[cfg(feature = "dtype-f32")]
         (TensorView::F32(a), TensorViewMut::F32(v), TensorViewMut::F32(w)) => {
             faer::eigh_into(exec, buffers, a, v, w)
         }
+        #[cfg(feature = "dtype-f64")]
         (TensorView::F64(a), TensorViewMut::F64(v), TensorViewMut::F64(w)) => {
             faer::eigh_into(exec, buffers, a, v, w)
         }
+        #[cfg(feature = "dtype-c32")]
         (TensorView::C32(a), TensorViewMut::F32(v), TensorViewMut::C32(w)) => {
             faer::eigh_into(exec, buffers, a, v, w)
         }
+        #[cfg(feature = "dtype-c64")]
         (TensorView::C64(a), TensorViewMut::F64(v), TensorViewMut::C64(w)) => {
             faer::eigh_into(exec, buffers, a, v, w)
         }
@@ -135,9 +143,13 @@ pub(super) fn eigh_values(
     let a = input.clone().try_host(OP)?.into_dynamic();
     let mut values = out.try_mut_host(OP)?.into_dynamic();
     let done = engine.with_linalg_pool(|exec, buffers| match (&a, &mut values) {
+        #[cfg(feature = "dtype-f32")]
         (TensorView::F32(a), TensorViewMut::F32(v)) => faer::eigh_values_into(exec, buffers, a, v),
+        #[cfg(feature = "dtype-f64")]
         (TensorView::F64(a), TensorViewMut::F64(v)) => faer::eigh_values_into(exec, buffers, a, v),
+        #[cfg(feature = "dtype-c32")]
         (TensorView::C32(a), TensorViewMut::F32(v)) => faer::eigh_values_into(exec, buffers, a, v),
+        #[cfg(feature = "dtype-c64")]
         (TensorView::C64(a), TensorViewMut::F64(v)) => faer::eigh_values_into(exec, buffers, a, v),
         _ => Ok(false),
     })?;
@@ -172,24 +184,28 @@ pub(super) fn svd(
     let mut s = out.s.try_mut_host(OP)?.into_dynamic();
     let mut vh = out.vh.try_mut_host(OP)?.into_dynamic();
     let done = engine.with_linalg_pool(|exec, buffers| match (&a, &mut u, &mut s, &mut vh) {
+        #[cfg(feature = "dtype-f32")]
         (
             TensorView::F32(a),
             TensorViewMut::F32(u),
             TensorViewMut::F32(s),
             TensorViewMut::F32(vh),
         ) => faer::svd_into(exec, buffers, a, u, s, vh),
+        #[cfg(feature = "dtype-f64")]
         (
             TensorView::F64(a),
             TensorViewMut::F64(u),
             TensorViewMut::F64(s),
             TensorViewMut::F64(vh),
         ) => faer::svd_into(exec, buffers, a, u, s, vh),
+        #[cfg(feature = "dtype-c32")]
         (
             TensorView::C32(a),
             TensorViewMut::C32(u),
             TensorViewMut::F32(s),
             TensorViewMut::C32(vh),
         ) => faer::svd_into(exec, buffers, a, u, s, vh),
+        #[cfg(feature = "dtype-c64")]
         (
             TensorView::C64(a),
             TensorViewMut::C64(u),
@@ -231,9 +247,13 @@ pub(super) fn svd_values(
     let a = input.clone().try_host(OP)?.into_dynamic();
     let mut values = out.try_mut_host(OP)?.into_dynamic();
     let done = engine.with_linalg_pool(|exec, buffers| match (&a, &mut values) {
+        #[cfg(feature = "dtype-f32")]
         (TensorView::F32(a), TensorViewMut::F32(s)) => faer::svd_values_into(exec, buffers, a, s),
+        #[cfg(feature = "dtype-f64")]
         (TensorView::F64(a), TensorViewMut::F64(s)) => faer::svd_values_into(exec, buffers, a, s),
+        #[cfg(feature = "dtype-c32")]
         (TensorView::C32(a), TensorViewMut::F32(s)) => faer::svd_values_into(exec, buffers, a, s),
+        #[cfg(feature = "dtype-c64")]
         (TensorView::C64(a), TensorViewMut::F64(s)) => faer::svd_values_into(exec, buffers, a, s),
         _ => Ok(false),
     })?;
@@ -265,15 +285,19 @@ pub(super) fn qr(
     let mut q = out.q.try_mut_host(OP)?.into_dynamic();
     let mut r = out.r.try_mut_host(OP)?.into_dynamic();
     let done = engine.with_linalg_pool(|exec, buffers| match (&a, &mut q, &mut r) {
+        #[cfg(feature = "dtype-f32")]
         (TensorView::F32(a), TensorViewMut::F32(q), TensorViewMut::F32(r)) => {
             faer::qr_into(exec, buffers, a, q, r)
         }
+        #[cfg(feature = "dtype-f64")]
         (TensorView::F64(a), TensorViewMut::F64(q), TensorViewMut::F64(r)) => {
             faer::qr_into(exec, buffers, a, q, r)
         }
+        #[cfg(feature = "dtype-c32")]
         (TensorView::C32(a), TensorViewMut::C32(q), TensorViewMut::C32(r)) => {
             faer::qr_into(exec, buffers, a, q, r)
         }
+        #[cfg(feature = "dtype-c64")]
         (TensorView::C64(a), TensorViewMut::C64(q), TensorViewMut::C64(r)) => {
             faer::qr_into(exec, buffers, a, q, r)
         }
@@ -322,15 +346,19 @@ pub(super) fn triangular_solve(
     let bv = b.clone().try_host(OP)?.into_dynamic();
     let mut x = out.try_mut_host(OP)?.into_dynamic();
     let done = engine.with_linalg_pool(|exec, buffers| match (&av, &bv, &mut x) {
+        #[cfg(feature = "dtype-f32")]
         (TensorView::F32(a), TensorView::F32(b), TensorViewMut::F32(x)) => {
             faer::triangular_solve_into(exec, buffers, a, b, flags, x)
         }
+        #[cfg(feature = "dtype-f64")]
         (TensorView::F64(a), TensorView::F64(b), TensorViewMut::F64(x)) => {
             faer::triangular_solve_into(exec, buffers, a, b, flags, x)
         }
+        #[cfg(feature = "dtype-c32")]
         (TensorView::C32(a), TensorView::C32(b), TensorViewMut::C32(x)) => {
             faer::triangular_solve_into(exec, buffers, a, b, flags, x)
         }
+        #[cfg(feature = "dtype-c64")]
         (TensorView::C64(a), TensorView::C64(b), TensorViewMut::C64(x)) => {
             faer::triangular_solve_into(exec, buffers, a, b, flags, x)
         }

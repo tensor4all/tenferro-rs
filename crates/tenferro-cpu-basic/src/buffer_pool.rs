@@ -408,6 +408,10 @@ impl_pool_scalar!(f64, f64_pool, 0.0);
 impl_pool_scalar!(f32, f32_pool, 0.0);
 impl_pool_scalar!(i32, i32_pool, 0);
 impl_pool_scalar!(i64, i64_pool, 0);
+// The pool has a slot for every dtype in every build. A slot is storage, not a kernel: the index,
+// mask and real-part types (and the `tenferro-fft` / `tenferro-einsum` kernels, which forward the
+// features but do not gate their own code in phase 1) allocate them whatever `dtype-*` is on.
+// Comparisons and masks produce `bool` whatever dtype features are on.
 impl_pool_scalar!(bool, bool_pool, false);
 impl_pool_scalar!(Complex64, c64_pool, Complex64::new(0.0, 0.0));
 impl_pool_scalar!(Complex32, c32_pool, Complex32::new(0.0, 0.0));

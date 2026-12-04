@@ -90,6 +90,24 @@
 //! |---|---|
 //! | `autodiff` | The eager layer (`EagerLinalgOps`) and AD rules. Adds the `tenferro-ad` dependency. |
 //! | `cuda` | CUDA execution through `tenferro-gpu`. |
+//! | `full` (default) | Every kernel below: the union of the `dtype-*` and op-family features. |
+//! | `dtype-f64`, `dtype-f32` | Real kernels. |
+//! | `dtype-c64`, `dtype-c32` | Complex kernels; each turns on the real dtype of the same precision (`dtype-c64` turns on `dtype-f64`, `dtype-c32` turns on `dtype-f32`), because complex `abs`, `eigh` eigenvalues and `svd` singular values are real. |
+//! | `dtype-i32`, `dtype-i64`, `dtype-bool` | Integer and boolean kernels. |
+//! | `fused` | The fused elementwise executor (`tenferro-cpu-fused`). |
+//! | `nn` | Softmax and fused-activation kernels. |
+//! | `simd-math` | The vectorised `exp`/`log`/... kernels; off, the same op runs the scalar `libm` path (a performance trade, not a fallback). |
+//!
+//! The `dtype-*`, `fused`, `nn`, `simd-math` and `full` features have the same names as
+//! `tenferro-cpu`'s and forward to it, so a consumer names the dtype, not the crate that owns the
+//! kernel. In this crate they gate the faer dispatch tables and the gauge canonicalisation.
+//! The kernel features only choose which kernels are compiled; they never touch the CPU
+//! instruction set (SIMD is picked at run time). Tensor types and signatures do not depend on
+//! them: creating a `c64` tensor always succeeds. Running a kernel that was compiled out returns
+//! `Error::Unsupported` naming the missing feature; it never casts to another dtype and never
+//! falls back to a slower path. A smaller build is explicit:
+//! `default-features = false, features = ["dtype-f64"]`. `ledger` and `route-report` are not part
+//! of `full`.
 //!
 //! `autodiff` is not a heavy dependency switch: `tenferro-ad` is the crate that
 //! owns `EagerSession`/`EagerTensor`, so an eager linalg surface without it
@@ -134,6 +152,7 @@
 //! # Ok(())
 //! # }
 //! ```
+
 // A misaligned pointer handed to a CUDA library is undefined behaviour and
 // fails only on some library versions: `cuDoubleComplex` is `double2`, which
 // CUDA declares `__align__(16)`, while `num_complex::Complex64` is 8-aligned,
@@ -142,6 +161,15 @@
 // FFI boundary rather than re-auditing it by hand.
 #![cfg_attr(docsrs, feature(doc_cfg))]
 #![deny(clippy::cast_ptr_alignment)]
+
+// Every linalg kernel is a float or complex kernel (`dtype-c64` implies `dtype-f64`, `dtype-c32`
+// implies `dtype-f32`). With neither float feature selected every dispatch arm is compiled out
+// and the dispatch code has no type to infer (#2915), so say so instead of failing inside it.
+#[cfg(not(any(feature = "dtype-f32", feature = "dtype-f64")))]
+compile_error!(
+    "tenferro-linalg needs at least one of the `dtype-f32` / `dtype-f64` features \
+     (`dtype-c32` / `dtype-c64` imply them): every linalg kernel is a float or complex kernel"
+);
 
 #[cfg(feature = "autodiff")]
 mod ad;

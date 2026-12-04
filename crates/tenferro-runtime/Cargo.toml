@@ -42,7 +42,7 @@ criterion.workspace = true
 # tenferro-runtime, forming a publish cycle. Dev-dependencies are stripped from
 # the published manifest, so an unversioned path dev-dependency is sufficient.
 #
-tenferro-cpu = { path = "../tenferro-cpu", default-features = false }
+tenferro-cpu = { path = "../tenferro-cpu" }
 
 [[bench]]
 name = "elementwise_fusion"

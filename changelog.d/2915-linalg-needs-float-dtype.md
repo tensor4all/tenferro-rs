@@ -1,0 +1,1 @@
+- **`tenferro-linalg` now rejects a dtype set without `dtype-f32` / `dtype-f64` with a `compile_error!`** (#2915). Such a set (`--no-default-features --features dtype-i32`, `dtype-bool`, `dtype-i64,nn`) never built (E0282 / E0277 inside the dispatch code) since #2912; the error now names the requirement. `dtype-c32` / `dtype-c64` imply the float features, so they satisfy it.

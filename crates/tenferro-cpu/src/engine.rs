@@ -133,6 +133,8 @@ pub struct CpuEngine {
     pub(crate) resources: ExecutionResources,
     pub(crate) buffers: BufferPool,
     pub(crate) plans: CpuPlanCache,
+    /// Lock-free plan slots for compact rank-2 `f64`/`c64` contractions (#2769).
+    pub(crate) dot_l1: crate::contraction::DotL1,
     pub(crate) batch_policy: crate::CpuBatchPolicy,
     pub(crate) allocation_domain: Option<Arc<dyn SharedTensorAllocationDomain>>,
     fft_provider: Option<Arc<dyn std::any::Any + Send + Sync>>,
@@ -197,6 +199,7 @@ impl CpuEngine {
             resources,
             buffers: BufferPool::new(),
             plans: CpuPlanCache::new(),
+            dot_l1: crate::contraction::DotL1::default(),
             batch_policy: crate::CpuBatchPolicy::default(),
             allocation_domain: None,
             fft_provider: None,
@@ -256,6 +259,7 @@ impl CpuEngine {
     #[must_use]
     pub fn with_plan_cache(mut self, plans: CpuPlanCache) -> Self {
         self.plans = plans;
+        self.dot_l1.clear();
         self
     }
 

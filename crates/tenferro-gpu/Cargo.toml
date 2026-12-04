@@ -23,6 +23,21 @@ features = ["cuda"]
 name = "tenferro_gpu"
 
 [features]
+# Kernel selection, forwarded to `tenferro-cpu` (same names, same kernel set; see its `# Cargo features`).
+# `default = ["full"]` keeps a plain dependency on this crate a full build; a reduced build names
+# `default-features = false` plus the `dtype-*` features it needs.
+dtype-f64 = ["tenferro-cpu/dtype-f64"]
+dtype-f32 = ["tenferro-cpu/dtype-f32"]
+dtype-c64 = ["dtype-f64", "tenferro-cpu/dtype-c64"]
+dtype-c32 = ["dtype-f32", "tenferro-cpu/dtype-c32"]
+dtype-i32 = ["tenferro-cpu/dtype-i32"]
+dtype-i64 = ["tenferro-cpu/dtype-i64"]
+dtype-bool = ["tenferro-cpu/dtype-bool"]
+fused = ["tenferro-cpu/fused"]
+nn = ["tenferro-cpu/nn"]
+simd-math = ["tenferro-cpu/simd-math"]
+full = ["dtype-f64", "dtype-f32", "dtype-c64", "dtype-c32", "dtype-i32", "dtype-i64", "dtype-bool", "fused", "nn", "simd-math"]
+default = ["full"]
 # The CUDA engine: the operation surface over the kernel catalogue, plus the vendor bindings.
 cuda = [
     "dep:t4a-cuda-runtime",

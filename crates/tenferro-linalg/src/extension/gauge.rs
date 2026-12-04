@@ -1,3 +1,4 @@
+#[allow(unused_imports)]
 use num_complex::{Complex32, Complex64};
 use tenferro_tensor::{Error, Tensor};
 
@@ -62,24 +63,28 @@ fn apply_canonical_pivot_eigh_gauge(outputs: &mut [Tensor]) -> tenferro_tensor::
     let batch_count = checked_batch_count("tenferro-linalg.eigh", &vectors_shape[2..])?;
 
     match vectors.dtype() {
+        #[cfg(feature = "dtype-f64")]
         tenferro_tensor::DType::F64 => canonicalize_eigh_gauge_f64(
             gauge_operand_mut::<f64>(vectors, "tenferro-linalg.eigh")?.host_data_mut()?,
             n,
             batch_count,
             "tenferro-linalg.eigh",
         ),
+        #[cfg(feature = "dtype-f32")]
         tenferro_tensor::DType::F32 => canonicalize_eigh_gauge_f32(
             gauge_operand_mut::<f32>(vectors, "tenferro-linalg.eigh")?.host_data_mut()?,
             n,
             batch_count,
             "tenferro-linalg.eigh",
         ),
+        #[cfg(feature = "dtype-c64")]
         tenferro_tensor::DType::C64 => canonicalize_eigh_gauge_c64(
             gauge_operand_mut::<Complex64>(vectors, "tenferro-linalg.eigh")?.host_data_mut()?,
             n,
             batch_count,
             "tenferro-linalg.eigh",
         ),
+        #[cfg(feature = "dtype-c32")]
         tenferro_tensor::DType::C32 => canonicalize_eigh_gauge_c32(
             gauge_operand_mut::<Complex32>(vectors, "tenferro-linalg.eigh")?.host_data_mut()?,
             n,
@@ -146,6 +151,7 @@ fn apply_positive_diagonal_qr_gauge(outputs: &mut [Tensor]) -> tenferro_tensor::
     let batch_count = checked_batch_count("tenferro-linalg.qr", &q_shape[2..])?;
 
     match (q.dtype(), r.dtype()) {
+        #[cfg(feature = "dtype-f64")]
         (tenferro_tensor::DType::F64, tenferro_tensor::DType::F64) => {
             let (q, r) = gauge_pair_operands_mut::<f64>(q, r)?;
             canonicalize_qr_gauge_f64(
@@ -158,6 +164,7 @@ fn apply_positive_diagonal_qr_gauge(outputs: &mut [Tensor]) -> tenferro_tensor::
                 "tenferro-linalg.qr",
             )
         }
+        #[cfg(feature = "dtype-f32")]
         (tenferro_tensor::DType::F32, tenferro_tensor::DType::F32) => {
             let (q, r) = gauge_pair_operands_mut::<f32>(q, r)?;
             canonicalize_qr_gauge_f32(
@@ -170,6 +177,7 @@ fn apply_positive_diagonal_qr_gauge(outputs: &mut [Tensor]) -> tenferro_tensor::
                 "tenferro-linalg.qr",
             )
         }
+        #[cfg(feature = "dtype-c64")]
         (tenferro_tensor::DType::C64, tenferro_tensor::DType::C64) => {
             let (q, r) = gauge_pair_operands_mut::<Complex64>(q, r)?;
             canonicalize_qr_gauge_c64(
@@ -182,6 +190,7 @@ fn apply_positive_diagonal_qr_gauge(outputs: &mut [Tensor]) -> tenferro_tensor::
                 "tenferro-linalg.qr",
             )
         }
+        #[cfg(feature = "dtype-c32")]
         (tenferro_tensor::DType::C32, tenferro_tensor::DType::C32) => {
             let (q, r) = gauge_pair_operands_mut::<Complex32>(q, r)?;
             canonicalize_qr_gauge_c32(
@@ -220,6 +229,7 @@ fn gauge_pair_operands_mut<'a, T: tenferro_tensor::TensorScalar>(
     Ok((q_t, r_t))
 }
 
+#[cfg(feature = "dtype-f64")]
 fn canonicalize_eigh_gauge_f64(
     vectors: &mut [f64],
     n: usize,
@@ -242,6 +252,7 @@ fn canonicalize_eigh_gauge_f64(
     Ok(())
 }
 
+#[cfg(feature = "dtype-f32")]
 fn canonicalize_eigh_gauge_f32(
     vectors: &mut [f32],
     n: usize,
@@ -264,6 +275,7 @@ fn canonicalize_eigh_gauge_f32(
     Ok(())
 }
 
+#[cfg(feature = "dtype-c64")]
 fn canonicalize_eigh_gauge_c64(
     vectors: &mut [Complex64],
     n: usize,
@@ -290,6 +302,7 @@ fn canonicalize_eigh_gauge_c64(
     Ok(())
 }
 
+#[cfg(feature = "dtype-c32")]
 fn canonicalize_eigh_gauge_c32(
     vectors: &mut [Complex32],
     n: usize,
@@ -316,6 +329,7 @@ fn canonicalize_eigh_gauge_c32(
     Ok(())
 }
 
+#[cfg(feature = "dtype-f64")]
 fn canonicalize_qr_gauge_f64(
     q: &mut [f64],
     r: &mut [f64],
@@ -344,6 +358,7 @@ fn canonicalize_qr_gauge_f64(
     Ok(())
 }
 
+#[cfg(feature = "dtype-f32")]
 fn canonicalize_qr_gauge_f32(
     q: &mut [f32],
     r: &mut [f32],
@@ -372,6 +387,7 @@ fn canonicalize_qr_gauge_f32(
     Ok(())
 }
 
+#[cfg(feature = "dtype-c64")]
 fn canonicalize_qr_gauge_c64(
     q: &mut [Complex64],
     r: &mut [Complex64],
@@ -405,6 +421,7 @@ fn canonicalize_qr_gauge_c64(
     Ok(())
 }
 
+#[cfg(feature = "dtype-c32")]
 fn canonicalize_qr_gauge_c32(
     q: &mut [Complex32],
     r: &mut [Complex32],
@@ -438,6 +455,7 @@ fn canonicalize_qr_gauge_c32(
     Ok(())
 }
 
+#[cfg(feature = "dtype-f64")]
 fn max_abs_pivot_f64(values: &[f64], base: usize, rows: usize, col: usize) -> usize {
     let mut pivot = 0;
     let mut pivot_abs = values[base + rows * col].abs();
@@ -451,6 +469,7 @@ fn max_abs_pivot_f64(values: &[f64], base: usize, rows: usize, col: usize) -> us
     pivot
 }
 
+#[cfg(feature = "dtype-f32")]
 fn max_abs_pivot_f32(values: &[f32], base: usize, rows: usize, col: usize) -> usize {
     let mut pivot = 0;
     let mut pivot_abs = values[base + rows * col].abs();
@@ -464,6 +483,7 @@ fn max_abs_pivot_f32(values: &[f32], base: usize, rows: usize, col: usize) -> us
     pivot
 }
 
+#[cfg(feature = "dtype-c64")]
 fn max_abs_pivot_c64(values: &[Complex64], base: usize, rows: usize, col: usize) -> usize {
     let mut pivot = 0;
     let mut pivot_abs = values[base + rows * col].norm_sqr();
@@ -477,6 +497,7 @@ fn max_abs_pivot_c64(values: &[Complex64], base: usize, rows: usize, col: usize)
     pivot
 }
 
+#[cfg(feature = "dtype-c32")]
 fn max_abs_pivot_c32(values: &[Complex32], base: usize, rows: usize, col: usize) -> usize {
     let mut pivot = 0;
     let mut pivot_abs = values[base + rows * col].norm_sqr();
