@@ -860,6 +860,7 @@ impl SessionCachedDot for CpuEngine {
                     accumulation,
                     &mut out,
                 )
+                .map(|_route| ())
             });
         }
         // Only floating and complex contractions have a CPU numerical route;
