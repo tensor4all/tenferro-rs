@@ -547,8 +547,11 @@ jobs:
           ref: ${{ env.TENFERRO_REF }}
           path: tenferro-rs
 
+      # Five ~216 MB parts. A healthy pull took 7-117 s, but one exceeded the
+      # old four-minute cap with no output; eight minutes still leaves room in
+      # the lifecycle watchdog's 15-minute setup budget (#2901).
       - name: Download staged execution payload
-        timeout-minutes: 4
+        timeout-minutes: 8
         uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c
         with:
           pattern: ${{ inputs.runtime_artifact_prefix }}-common-part*
