@@ -29,6 +29,7 @@ host	tenferro-ad	eager::tests::eager_no_grad_scope_suppresses_operation_recordin
 host	tenferro-ad	eager::tests::eager_op_profile_helpers_cover_enabled_paths
 host	tenferro-ad	eager::tests::eager_op_profile_start_respects_enabled_gate
 host	tenferro-ad	eager::tests::eager_prepared_derivative_cache_is_visible_and_clearable
+host	tenferro-ad	eager::tests::eager_prepared_derivative_cache_fingerprint_hit_requires_exact_equality
 host	tenferro-ad	eager::tests::eager_prepared_derivative_cache_limit_evicts_lru_entries
 host	tenferro-ad	eager::tests::eager_prepared_derivative_cache_reuses_runtime_preparation
 host	tenferro-ad	eager::tests::eager_recording_retains_symbolic_semantic_trace_for_shape_churn

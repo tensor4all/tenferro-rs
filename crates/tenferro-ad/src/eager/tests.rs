@@ -971,6 +971,83 @@ fn eager_prepared_derivative_cache_reuses_runtime_preparation() {
     assert_eq!(after_second.preparations, after_first.preparations);
 }
 
+fn vjp_stats(ctx: &EagerRuntime) -> tenferro_runtime::CacheStats {
+    ctx.cache_stats().unwrap().prepared_derivatives
+}
+
+/// A fingerprint-key hit whose stored source program differs structurally must
+/// be a miss that recomputes the derivative. A natural 128-bit collision is
+/// unreachable, so the test forces the mismatch: after one VJP populates the
+/// cache, the entry under the real key is replaced by one holding the program of
+/// a different journal (`x + x`) and a poisoned derivative (no gradient output).
+/// Serving that entry would return no gradient; the exact check must miss.
+#[test]
+fn eager_prepared_derivative_cache_fingerprint_hit_requires_exact_equality() {
+    let ctx = EagerRuntime::new().unwrap();
+    let x = ctx
+        .variable_from(Tensor::from_vec_col_major(vec![2], vec![2.0_f64, 3.0]).unwrap())
+        .unwrap();
+    let seed = ctx
+        .constant_from(Tensor::from_vec_col_major(vec![2], vec![1.0_f64, 1.0]).unwrap())
+        .unwrap();
+    let (y, other) = ctx
+        .with_eager_session(&mut tenferro_cpu::CpuEngine::serial(), |s| {
+            Ok::<_, tenferro_runtime::Error>((s.mul(&x, &x)?, s.add(&x, &x)?))
+        })
+        .unwrap();
+    let vjp = |ctx: &Arc<EagerRuntime>| {
+        ctx.with_eager_session(&mut tenferro_cpu::CpuEngine::serial(), |s| {
+            s.vjp(&y, &x, &seed)
+        })
+        .unwrap()
+    };
+    let grad = |t: &EagerTensor| t.value().unwrap().as_slice::<f64>().unwrap().to_vec();
+
+    assert_eq!(grad(&vjp(&ctx)), [4.0, 6.0]);
+    assert_eq!(vjp_stats(&ctx).hits, 0);
+    // Untampered second call is a genuine hit.
+    assert_eq!(grad(&vjp(&ctx)), [4.0, 6.0]);
+    let before = vjp_stats(&ctx);
+    assert_eq!((before.hits, before.entries), (1, 1));
+
+    let different = crate::eager::semantic::replay(&[other.semantic.clone().unwrap()])
+        .unwrap()
+        .frozen()
+        .program
+        .clone();
+    {
+        let mut cache = ctx.lock_prepared_derivative_cache().unwrap();
+        let (key, entry) = cache
+            .entries
+            .iter()
+            .next()
+            .map(|(k, e)| (k.clone(), e))
+            .unwrap();
+        assert!(!different.semantic_eq(&entry.source_program));
+        let real = &entry.value;
+        let poisoned = Arc::new(super::PreparedDerivative {
+            program: Arc::clone(&real.program),
+            execution_program: Arc::clone(&real.execution_program),
+            saved_input_indices: real.saved_input_indices.clone(),
+            prepared: Arc::clone(&real.prepared),
+            seed_input_index: real.seed_input_index,
+            derivative_output_indices: vec![None; real.derivative_output_indices.len()]
+                .into_boxed_slice(),
+        });
+        cache.insert(key, different, poisoned);
+    }
+
+    // Same key, structurally different stored program: miss, correct gradient.
+    assert_eq!(grad(&vjp(&ctx)), [4.0, 6.0]);
+    let after = vjp_stats(&ctx);
+    assert_eq!(after.hits, before.hits);
+    assert_eq!(after.misses, before.misses + 1);
+    assert_eq!(after.entries, 1);
+    // The entry was replaced with the real program: the next call hits again.
+    assert_eq!(grad(&vjp(&ctx)), [4.0, 6.0]);
+    assert_eq!(vjp_stats(&ctx).hits, before.hits + 1);
+}
+
 #[test]
 fn eager_prepared_derivative_cache_is_visible_and_clearable() {
     let ctx = EagerRuntime::new().unwrap();
