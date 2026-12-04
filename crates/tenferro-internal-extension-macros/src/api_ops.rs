@@ -84,6 +84,10 @@ pub(crate) struct Op {
     pub dtypes: LitStr,
     pub layers: Vec<Ident>,
     pub into: Vec<Ident>,
+    /// `dest: <type>;`: the destination type of `_into` for an op whose destination is not the
+    /// layer's single-tensor `dest` (a multi-output op takes one destination per output). The
+    /// layer `types` names and `Output` are substituted as in the layer `dest`.
+    pub dest: Option<Type>,
     pub layout: LitStr,
     pub errors: Vec<ErrorEntry>,
     pub omissions: Vec<LitStr>,

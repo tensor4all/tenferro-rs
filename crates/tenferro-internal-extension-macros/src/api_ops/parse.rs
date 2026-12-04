@@ -302,6 +302,7 @@ fn parse_op(input: ParseStream<'_>) -> syn::Result<Op> {
     let mut dtypes = None;
     let mut layers = None;
     let mut into = None;
+    let mut op_dest = None;
     let mut layout = None;
     let mut errors = None;
     let mut omissions = None;
@@ -376,6 +377,7 @@ fn parse_op(input: ParseStream<'_>) -> syn::Result<Op> {
             "dtypes" => set(&mut dtypes, &key, input.parse::<LitStr>()?)?,
             "layers" => set(&mut layers, &key, list::<Ident>(input)?)?,
             "into" => set(&mut into, &key, list::<Ident>(input)?)?,
+            "dest" => set(&mut op_dest, &key, input.parse::<Type>()?)?,
             "layout" => set(&mut layout, &key, input.parse::<LitStr>()?)?,
             "errors" => set(&mut errors, &key, list::<ErrorEntry>(input)?)?,
             "omissions" => set(&mut omissions, &key, list::<LitStr>(input)?)?,
@@ -399,6 +401,7 @@ fn parse_op(input: ParseStream<'_>) -> syn::Result<Op> {
         dtypes: need(dtypes, &name, "dtypes")?,
         layers: need(layers, &name, "layers")?,
         into: need(into, &name, "into")?,
+        dest: op_dest,
         layout: need(layout, &name, "layout")?,
         errors: need(errors, &name, "errors")?,
         omissions: need(omissions, &name, "omissions")?,

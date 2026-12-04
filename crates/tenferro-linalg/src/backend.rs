@@ -1280,6 +1280,139 @@ pub trait LinalgBackend: Engine {
         solve_read_into_default(self, a, b, out)
     }
 
+    /// Overwrite `out` with the lower Cholesky factor of `input` (`_into` form of
+    /// [`LinalgBackend::cholesky_read`]).
+    ///
+    /// The default computes the factor and copies it into `out`. A backend overrides it to write
+    /// the factor straight into a compatible `out` without a fresh output tensor. The contents of
+    /// `out` are unspecified when the call fails.
+    ///
+    /// # Errors
+    ///
+    /// Returns the errors of `cholesky_read`, plus a validation error when `out` overlaps `input`
+    /// or differs from the factor in shape, dtype or placement.
+    #[doc(hidden)]
+    fn cholesky_read_into(
+        &mut self,
+        input: TensorRead<'_>,
+        out: TensorWrite<'_>,
+    ) -> tenferro_tensor::Result<()> {
+        cholesky_read_into_default(self, input, out)
+    }
+
+    /// Overwrite `out` with the eigendecomposition of `input` (`_into` form of
+    /// [`LinalgBackend::eigh_with_options_read`]).
+    ///
+    /// The default computes the decomposition and copies each output into its destination.
+    ///
+    /// # Errors
+    ///
+    /// Returns the errors of `eigh_with_options_read`, plus a validation error when a destination
+    /// overlaps `input` or differs from its output in shape, dtype or placement.
+    #[doc(hidden)]
+    fn eigh_read_into(
+        &mut self,
+        input: TensorRead<'_>,
+        options: EighOptions,
+        out: Eigh<TensorWrite<'_>, TensorWrite<'_>>,
+    ) -> tenferro_tensor::Result<()> {
+        eigh_read_into_default(self, input, options, out)
+    }
+
+    /// Overwrite `out` with the Hermitian eigenvalues of `input` (`_into` form of
+    /// [`LinalgBackend::eigh_values_with_driver_read`]).
+    ///
+    /// # Errors
+    ///
+    /// As [`LinalgBackend::eigh_read_into`].
+    #[doc(hidden)]
+    fn eigh_values_read_into(
+        &mut self,
+        input: TensorRead<'_>,
+        driver: EighDriver,
+        out: TensorWrite<'_>,
+    ) -> tenferro_tensor::Result<()> {
+        eigh_values_read_into_default(self, input, driver, out)
+    }
+
+    /// Overwrite `out` with the singular value decomposition of `input` (`_into` form of
+    /// [`LinalgBackend::svd_with_options_read`]).
+    ///
+    /// # Errors
+    ///
+    /// As [`LinalgBackend::eigh_read_into`].
+    #[doc(hidden)]
+    fn svd_read_into(
+        &mut self,
+        input: TensorRead<'_>,
+        options: SvdOptions,
+        out: Svd<TensorWrite<'_>, TensorWrite<'_>>,
+    ) -> tenferro_tensor::Result<()> {
+        svd_read_into_default(self, input, options, out)
+    }
+
+    /// Overwrite `out` with the singular values of `input` (`_into` form of
+    /// [`LinalgBackend::svd_values_with_driver_read`]).
+    ///
+    /// # Errors
+    ///
+    /// As [`LinalgBackend::eigh_read_into`].
+    #[doc(hidden)]
+    fn svd_values_read_into(
+        &mut self,
+        input: TensorRead<'_>,
+        driver: SvdDriver,
+        out: TensorWrite<'_>,
+    ) -> tenferro_tensor::Result<()> {
+        svd_values_read_into_default(self, input, driver, out)
+    }
+
+    /// Overwrite `out` with the QR decomposition of `input` (`_into` form of
+    /// [`LinalgBackend::qr_with_options_read`]).
+    ///
+    /// # Errors
+    ///
+    /// As [`LinalgBackend::eigh_read_into`].
+    #[doc(hidden)]
+    fn qr_read_into(
+        &mut self,
+        input: TensorRead<'_>,
+        options: QrOptions,
+        out: Qr<TensorWrite<'_>>,
+    ) -> tenferro_tensor::Result<()> {
+        qr_read_into_default(self, input, options, out)
+    }
+
+    /// Overwrite `out` with the solution of a triangular system (`_into` form of
+    /// [`LinalgBackend::triangular_solve_read`]).
+    ///
+    /// # Errors
+    ///
+    /// As [`LinalgBackend::eigh_read_into`].
+    #[doc(hidden)]
+    #[allow(clippy::too_many_arguments)]
+    fn triangular_solve_read_into(
+        &mut self,
+        a: TensorRead<'_>,
+        b: TensorRead<'_>,
+        left_side: bool,
+        lower: bool,
+        transpose_a: bool,
+        unit_diagonal: bool,
+        out: TensorWrite<'_>,
+    ) -> tenferro_tensor::Result<()> {
+        triangular_solve_read_into_default(
+            self,
+            a,
+            b,
+            left_side,
+            lower,
+            transpose_a,
+            unit_diagonal,
+            out,
+        )
+    }
+
     #[doc(hidden)]
     fn lu_solve_prepared(
         &mut self,
@@ -1326,6 +1459,152 @@ pub trait LinalgBackend: Engine {
             pivots,
         })
     }
+}
+
+/// Copy freshly computed results into caller destinations, the default of every `*_read_into`.
+///
+/// Every destination is checked against its result (shape, dtype, placement) and against the
+/// inputs (storage overlap) before the first copy, so a rejected call leaves all of them
+/// untouched.
+pub(crate) fn copy_results_into<B: LinalgBackend + ?Sized, const N: usize>(
+    backend: &mut B,
+    op: &'static str,
+    inputs: &[TensorRead<'_>],
+    results: [(&Tensor, TensorWrite<'_>); N],
+) -> tenferro_tensor::Result<()> {
+    for (result, out) in &results {
+        if result.shape() != out.shape() {
+            return Err(tenferro_tensor::Error::shape_mismatch(
+                op,
+                result.shape().to_vec(),
+                out.shape().to_vec(),
+            ));
+        }
+        if result.dtype() != out.dtype() {
+            return Err(tenferro_tensor::Error::dtype_mismatch(
+                op,
+                result.dtype(),
+                out.dtype(),
+            ));
+        }
+        if result.placement() != out.as_read().placement() {
+            return Err(tenferro_tensor::Error::invalid_argument(
+                op,
+                "out",
+                format!(
+                    "destination placement {:?} does not match result placement {:?}",
+                    out.as_read().placement(),
+                    result.placement()
+                ),
+            ));
+        }
+        tenferro_tensor::backend::validate_read_into_destination(op, inputs, out)?;
+    }
+    for (result, out) in results {
+        backend.copy_read_into(TensorRead::from_tensor(result), out)?;
+    }
+    Ok(())
+}
+
+pub(crate) fn cholesky_read_into_default<B: LinalgBackend + ?Sized>(
+    backend: &mut B,
+    input: TensorRead<'_>,
+    out: TensorWrite<'_>,
+) -> tenferro_tensor::Result<()> {
+    let factor = backend.cholesky_read(input.clone())?;
+    copy_results_into(backend, "cholesky_read_into", &[input], [(&factor, out)])
+}
+
+pub(crate) fn eigh_read_into_default<B: LinalgBackend + ?Sized>(
+    backend: &mut B,
+    input: TensorRead<'_>,
+    options: EighOptions,
+    out: Eigh<TensorWrite<'_>, TensorWrite<'_>>,
+) -> tenferro_tensor::Result<()> {
+    let r = backend.eigh_with_options_read(input.clone(), options)?;
+    copy_results_into(
+        backend,
+        "eigh_read_into",
+        &[input],
+        [(&r.values, out.values), (&r.vectors, out.vectors)],
+    )
+}
+
+pub(crate) fn eigh_values_read_into_default<B: LinalgBackend + ?Sized>(
+    backend: &mut B,
+    input: TensorRead<'_>,
+    driver: EighDriver,
+    out: TensorWrite<'_>,
+) -> tenferro_tensor::Result<()> {
+    let values = backend.eigh_values_with_driver_read(input.clone(), driver)?;
+    copy_results_into(backend, "eigh_values_read_into", &[input], [(&values, out)])
+}
+
+pub(crate) fn svd_read_into_default<B: LinalgBackend + ?Sized>(
+    backend: &mut B,
+    input: TensorRead<'_>,
+    options: SvdOptions,
+    out: Svd<TensorWrite<'_>, TensorWrite<'_>>,
+) -> tenferro_tensor::Result<()> {
+    let r = match options.shape {
+        crate::SvdShape::Thin if options == SvdOptions::default() => {
+            backend.svd_read(input.clone())?
+        }
+        crate::SvdShape::Thin => backend.svd_with_options_read(input.clone(), options)?,
+        crate::SvdShape::Full => backend.svd_full_read(input.clone())?,
+    };
+    copy_results_into(
+        backend,
+        "svd_read_into",
+        &[input],
+        [(&r.u, out.u), (&r.s, out.s), (&r.vh, out.vh)],
+    )
+}
+
+pub(crate) fn svd_values_read_into_default<B: LinalgBackend + ?Sized>(
+    backend: &mut B,
+    input: TensorRead<'_>,
+    driver: SvdDriver,
+    out: TensorWrite<'_>,
+) -> tenferro_tensor::Result<()> {
+    let values = backend.svd_values_with_driver_read(input.clone(), driver)?;
+    copy_results_into(backend, "svd_values_read_into", &[input], [(&values, out)])
+}
+
+pub(crate) fn qr_read_into_default<B: LinalgBackend + ?Sized>(
+    backend: &mut B,
+    input: TensorRead<'_>,
+    options: QrOptions,
+    out: Qr<TensorWrite<'_>>,
+) -> tenferro_tensor::Result<()> {
+    let r = backend.qr_with_options_read(input.clone(), options)?;
+    copy_results_into(
+        backend,
+        "qr_read_into",
+        &[input],
+        [(&r.q, out.q), (&r.r, out.r)],
+    )
+}
+
+pub(crate) fn triangular_solve_read_into_default<B: LinalgBackend + ?Sized>(
+    backend: &mut B,
+    a: TensorRead<'_>,
+    b: TensorRead<'_>,
+    left_side: bool,
+    lower: bool,
+    transpose_a: bool,
+    unit_diagonal: bool,
+    out: TensorWrite<'_>,
+) -> tenferro_tensor::Result<()> {
+    let x = backend.triangular_solve_read(
+        a.clone(),
+        b.clone(),
+        left_side,
+        lower,
+        transpose_a,
+        unit_diagonal,
+    )?;
+    copy_results_into(backend, "triangular_solve_read_into", &[a, b], [(&x, out)])
 }
 
 pub(crate) fn solve_read_into_default<B: LinalgBackend + ?Sized>(

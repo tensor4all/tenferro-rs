@@ -200,6 +200,8 @@ pub fn define_extension_runtime(input: TokenStream) -> TokenStream {
 ///         layers: [concrete];
 ///         into: [];                  // overwrite | accumulate | scaled; with
 ///                                    // `options: none;` the `_into` form takes no options
+///         // optional: `dest: Svd<WV, WR>;` replaces the layer `dest` for this op's `_into`
+///         // (one destination per output; layer `types` keys and `Output` are substituted)
 ///         layout: "...";
 ///         errors: [Validation, NumericalFailure(NonConvergence)];
 ///         omissions: [];

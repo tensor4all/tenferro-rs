@@ -797,6 +797,83 @@ impl LinalgBackend for CpuEngine {
         })
     }
 
+    fn cholesky_read_into(
+        &mut self,
+        input: TensorRead<'_>,
+        out: TensorWrite<'_>,
+    ) -> tenferro_tensor::Result<()> {
+        read_into::cholesky(self, input, out)
+    }
+
+    fn eigh_read_into(
+        &mut self,
+        input: TensorRead<'_>,
+        options: crate::EighOptions,
+        out: Eigh<TensorWrite<'_>, TensorWrite<'_>>,
+    ) -> tenferro_tensor::Result<()> {
+        read_into::eigh(self, input, options, out)
+    }
+
+    fn eigh_values_read_into(
+        &mut self,
+        input: TensorRead<'_>,
+        driver: crate::EighDriver,
+        out: TensorWrite<'_>,
+    ) -> tenferro_tensor::Result<()> {
+        read_into::eigh_values(self, input, driver, out)
+    }
+
+    fn svd_read_into(
+        &mut self,
+        input: TensorRead<'_>,
+        options: crate::SvdOptions,
+        out: Svd<TensorWrite<'_>, TensorWrite<'_>>,
+    ) -> tenferro_tensor::Result<()> {
+        read_into::svd(self, input, options, out)
+    }
+
+    fn svd_values_read_into(
+        &mut self,
+        input: TensorRead<'_>,
+        driver: crate::SvdDriver,
+        out: TensorWrite<'_>,
+    ) -> tenferro_tensor::Result<()> {
+        read_into::svd_values(self, input, driver, out)
+    }
+
+    fn qr_read_into(
+        &mut self,
+        input: TensorRead<'_>,
+        options: crate::QrOptions,
+        out: Qr<TensorWrite<'_>>,
+    ) -> tenferro_tensor::Result<()> {
+        read_into::qr(self, input, options, out)
+    }
+
+    fn triangular_solve_read_into(
+        &mut self,
+        a: TensorRead<'_>,
+        b: TensorRead<'_>,
+        left_side: bool,
+        lower: bool,
+        transpose_a: bool,
+        unit_diagonal: bool,
+        out: TensorWrite<'_>,
+    ) -> tenferro_tensor::Result<()> {
+        read_into::triangular_solve(
+            self,
+            a,
+            b,
+            linalg::faer_linalg::TriangularFlags {
+                left_side,
+                lower,
+                transpose_a,
+                unit_diagonal,
+            },
+            out,
+        )
+    }
+
     fn solve_read_into(
         &mut self,
         a: TensorRead<'_>,
@@ -1364,8 +1441,8 @@ fn full_piv_lu_entered(
         };
     }
     match input.dtype() {
-        DType::F32 => run!(f32, |o| Ok(full_piv_lu_real_public::<f32>(o))),
-        DType::F64 => run!(f64, |o| Ok(full_piv_lu_real_public::<f64>(o))),
+        DType::F32 => run!(f32, |o| Ok(full_piv_lu_same_scalar_public::<f32>(o))),
+        DType::F64 => run!(f64, |o| Ok(full_piv_lu_same_scalar_public::<f64>(o))),
         DType::C32 => run!(Complex32, full_piv_lu_c32_outputs_to_public_tensors),
         DType::C64 => run!(Complex64, full_piv_lu_c64_outputs_to_public_tensors),
         _ => Err(unsupported_dtype("full_piv_lu", input.dtype())),
@@ -2290,8 +2367,8 @@ fn full_piv_lu_truncated_entered(
         }};
     }
     match input.dtype() {
-        DType::F32 => run!(f32, |o| Ok(full_piv_lu_real_public::<f32>(o))),
-        DType::F64 => run!(f64, |o| Ok(full_piv_lu_real_public::<f64>(o))),
+        DType::F32 => run!(f32, |o| Ok(full_piv_lu_same_scalar_public::<f32>(o))),
+        DType::F64 => run!(f64, |o| Ok(full_piv_lu_same_scalar_public::<f64>(o))),
         DType::C32 => run!(Complex32, full_piv_lu_c32_outputs_to_public_tensors),
         DType::C64 => run!(Complex64, full_piv_lu_c64_outputs_to_public_tensors),
         _ => Err(unsupported()),
@@ -2303,15 +2380,16 @@ fn full_piv_lu_faer_view_entered(
     buffers: &mut BufferPool,
     input: HostOperand<'_>,
 ) -> tenferro_tensor::Result<FullPivLu<Tensor, Tensor>> {
+    // The borrowed-view route keeps every output in the input scalar, the parity included.
     match input {
         TensorView::F32(view) => linalg::faer_linalg::full_piv_lu(exec, buffers, &view)
-            .map(full_piv_lu_real_public::<f32>),
+            .map(full_piv_lu_same_scalar_public::<f32>),
         TensorView::F64(view) => linalg::faer_linalg::full_piv_lu(exec, buffers, &view)
-            .map(full_piv_lu_real_public::<f64>),
+            .map(full_piv_lu_same_scalar_public::<f64>),
         TensorView::C32(view) => linalg::faer_linalg::full_piv_lu(exec, buffers, &view)
-            .and_then(full_piv_lu_c32_outputs_to_public_tensors),
+            .map(full_piv_lu_same_scalar_public::<Complex32>),
         TensorView::C64(view) => linalg::faer_linalg::full_piv_lu(exec, buffers, &view)
-            .and_then(full_piv_lu_c64_outputs_to_public_tensors),
+            .map(full_piv_lu_same_scalar_public::<Complex64>),
         unsupported => Err(unsupported_dtype("full_piv_lu", unsupported.dtype())),
     }
 }
@@ -2480,7 +2558,7 @@ fn lu_public<T: TensorScalar>([p, l, u, parity]: [TypedTensor<T>; 4]) -> Lu<Tens
     }
 }
 
-fn full_piv_lu_real_public<T: TensorScalar>(
+fn full_piv_lu_same_scalar_public<T: TensorScalar>(
     [p, l, u, q, parity]: [TypedTensor<T>; 5],
 ) -> FullPivLu<Tensor, Tensor> {
     FullPivLu {
@@ -2591,6 +2669,7 @@ fn unsupported_pair(
 }
 
 mod packed_lu;
+mod read_into;
 
 #[cfg(test)]
 mod tests;

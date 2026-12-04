@@ -343,7 +343,7 @@ fn cpu_linalg_routes_take_their_scratch_from_the_session_buffer_pool() {
         "faer/lu_solve_prepared/48",
         |session| {
             with_session(session, |cpu| {
-                cpu.lu_solve_prepared(&a, &packed[0], &packed[1], &a, false, false)
+                cpu.lu_solve_prepared(&a, &packed.packed_lu, &packed.pivots, &a, false, false)
                     .unwrap();
             });
         },
@@ -601,4 +601,139 @@ fn borrowed_entries_keep_their_steady_state_allocation_counts() {
         "borrowed entries allocate more per call than the recorded ceilings:\n{}",
         failures.join("\n")
     );
+}
+
+/// The `_into` entries (#2770) write into caller-owned destinations with the engine's pooled
+/// scratch: after warm-up a call allocates nothing, and the destinations hold exactly what the
+/// allocating entries return.
+#[test]
+fn into_entries_allocate_nothing_per_call_in_steady_state() {
+    use tenferro_linalg::{
+        CholeskyOptions, Eigh, EighOptions, EigvalshOptions, Qr, QrOptions, Svd, SvdOptions,
+        SvdvalsOptions, TriangularSolveOptions,
+    };
+    use tenferro_tensor::Dest;
+
+    fn zeros(shape: &[usize]) -> Tensor {
+        let len = shape.iter().product();
+        Tensor::from_typed::<f64>(
+            TypedTensor::from_vec_col_major(shape.to_vec(), vec![f64::NAN; len]).unwrap(),
+        )
+    }
+    fn bits(t: &Tensor) -> Vec<u64> {
+        t.as_slice::<f64>()
+            .unwrap()
+            .iter()
+            .map(|x| x.to_bits())
+            .collect()
+    }
+    /// Run `call` until warm, then require zero allocations from the best of a few rounds.
+    fn require_zero(host: &mut CpuEngine, name: &str, call: &mut dyn FnMut(&mut dyn Engine)) {
+        let mut best = usize::MAX;
+        for _ in 0..6 {
+            let report = measure(|| call(&mut *host));
+            best = best.min(report.allocations);
+        }
+        eprintln!("{name}: {best} allocations");
+        assert_eq!(best, 0, "{name} allocates per call after warm-up");
+    }
+
+    let _serial = serial_test();
+    let mut host = faer_backend();
+    let n = 16;
+    let spd = f64_spd(n);
+    let general = f64_matrix(n);
+
+    // cholesky_into
+    let expected = spd.cholesky(&mut host).unwrap();
+    let mut l = zeros(&[n, n]);
+    require_zero(&mut host, "cholesky_into/16", &mut |e| {
+        spd.cholesky_into(&CholeskyOptions::default(), e, Dest::overwrite(&mut l))
+            .unwrap()
+    });
+    assert_eq!(bits(&l), bits(&expected));
+
+    // eigh_into
+    let expected = spd.eigh(&mut host).unwrap();
+    let (mut values, mut vectors) = (zeros(&[n]), zeros(&[n, n]));
+    require_zero(&mut host, "eigh_into/16", &mut |e| {
+        spd.eigh_into(
+            &EighOptions::default(),
+            e,
+            Eigh {
+                values: Dest::overwrite(&mut values),
+                vectors: Dest::overwrite(&mut vectors),
+            },
+        )
+        .unwrap()
+    });
+    assert_eq!(bits(&values), bits(&expected.values));
+    assert_eq!(bits(&vectors), bits(&expected.vectors));
+
+    // eigvalsh_into, svdvals_into
+    let expected = spd.eigvalsh(&mut host).unwrap();
+    let mut out = zeros(&[n]);
+    require_zero(&mut host, "eigvalsh_into/16", &mut |e| {
+        spd.eigvalsh_into(&EigvalshOptions::default(), e, Dest::overwrite(&mut out))
+            .unwrap()
+    });
+    assert_eq!(bits(&out), bits(&expected));
+    let expected = general.svdvals(&mut host).unwrap();
+    let mut out = zeros(&[n]);
+    require_zero(&mut host, "svdvals_into/16", &mut |e| {
+        general
+            .svdvals_into(&SvdvalsOptions::default(), e, Dest::overwrite(&mut out))
+            .unwrap()
+    });
+    assert_eq!(bits(&out), bits(&expected));
+
+    // svd_into, qr_into
+    let expected = general.svd(&mut host).unwrap();
+    let (mut u, mut s, mut vh) = (zeros(&[n, n]), zeros(&[n]), zeros(&[n, n]));
+    require_zero(&mut host, "svd_into/16", &mut |e| {
+        general
+            .svd_into(
+                &SvdOptions::default(),
+                e,
+                Svd {
+                    u: Dest::overwrite(&mut u),
+                    s: Dest::overwrite(&mut s),
+                    vh: Dest::overwrite(&mut vh),
+                },
+            )
+            .unwrap()
+    });
+    assert_eq!(bits(&u), bits(&expected.u));
+    assert_eq!(bits(&s), bits(&expected.s));
+    assert_eq!(bits(&vh), bits(&expected.vh));
+    let expected = general.qr(&mut host).unwrap();
+    let (mut q, mut r) = (zeros(&[n, n]), zeros(&[n, n]));
+    require_zero(&mut host, "qr_into/16", &mut |e| {
+        general
+            .qr_into(
+                &QrOptions::default(),
+                e,
+                Qr {
+                    q: Dest::overwrite(&mut q),
+                    r: Dest::overwrite(&mut r),
+                },
+            )
+            .unwrap()
+    });
+    assert_eq!(bits(&q), bits(&expected.q));
+    assert_eq!(bits(&r), bits(&expected.r));
+
+    // triangular_solve_into
+    let expected = spd.triangular_solve(&general, &mut host).unwrap();
+    let mut x = zeros(&[n, n]);
+    require_zero(&mut host, "triangular_solve_into/16", &mut |e| {
+        spd.triangular_solve_into(
+            &general,
+            &TriangularSolveOptions::default(),
+            e,
+            Dest::overwrite(&mut x),
+        )
+        .unwrap()
+    });
+    assert_eq!(bits(&x), bits(&expected));
 }

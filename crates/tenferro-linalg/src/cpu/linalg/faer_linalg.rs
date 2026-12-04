@@ -21,9 +21,14 @@ use super::{
     reject_negative_strides,
 };
 
+mod direct;
 mod with_exec;
 use crate::cpu::tlinalg::PooledWorkspace;
 use crate::cpu::tlinalg_error::map_error;
+pub(crate) use direct::{
+    cholesky_into, eigh_into, eigh_values_into, qr_into, svd_into, svd_values_into,
+    triangular_solve_into, TriangularFlags,
+};
 pub(crate) use with_exec::{
     eig_values_typed, eigh_typed, eigh_values_typed, qr_typed, svd_typed, svd_values_typed,
 };
