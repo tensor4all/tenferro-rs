@@ -212,6 +212,57 @@ impl CpuEngine {
         })
     }
 
+    /// The compact rank-2 `f64`/`c64` fast path of `dot_general_read_into_accum`.
+    ///
+    /// `None` means the request is not one the engine's L1 table specialises (or
+    /// failed its one-time validation), and the caller runs the general path.
+    fn dot_rank2_l1(
+        &mut self,
+        lhs: &TensorRead<'_>,
+        rhs: &TensorRead<'_>,
+        config: &DotGeneralConfig,
+        accumulation: &DotGeneralAccumulation,
+        out: &mut TensorWrite<'_>,
+    ) -> Option<crate::Result<()>> {
+        // Cheap screen before the provider bundle is minted.
+        let (TensorRead::Tensor(l), TensorRead::Tensor(_), TensorWrite::Tensor(_)) =
+            (lhs, rhs, &*out)
+        else {
+            return None;
+        };
+        if !matches!(l.dtype(), DType::F64 | DType::C64) || l.shape().len() != 2 {
+            return None;
+        }
+        self.check_entry("dot_general").ok()?;
+        let _retention = self
+            .resources
+            .retention_guard(self.buffers.max_retained_capacity_bytes());
+        let mut exec = self.resources.exec(self.batch_policy);
+        let plans = &self.plans;
+        let l1 = &mut self.dot_l1;
+        guard_unwind(&mut self.buffers, &mut self.broken, |_| {
+            l1.run(
+                &mut exec,
+                plans,
+                lhs,
+                rhs,
+                config,
+                accumulation,
+                out,
+                || {
+                    eager_dot_cache_slot(
+                        plans.contraction_capacity(),
+                        lhs,
+                        rhs,
+                        config,
+                        accumulation.lhs_conj,
+                        accumulation.rhs_conj,
+                    )
+                },
+            )
+        })
+    }
+
     /// Run a contraction-provider call with the engine's bundle, buffers and
     /// plans; the provider splits the bundle's token itself.
     fn run_contraction<R>(
@@ -645,8 +696,11 @@ impl TensorDot for CpuEngine {
         rhs: TensorRead<'_>,
         config: &DotGeneralConfig,
         accumulation: DotGeneralAccumulation,
-        out: TensorWrite<'_>,
+        mut out: TensorWrite<'_>,
     ) -> crate::Result<()> {
+        if let Some(result) = self.dot_rank2_l1(&lhs, &rhs, config, &accumulation, &mut out) {
+            return result;
+        }
         let slot = eager_dot_cache_slot(
             self.plans.contraction_capacity(),
             &lhs,
