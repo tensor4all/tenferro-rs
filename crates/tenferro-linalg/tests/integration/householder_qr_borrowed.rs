@@ -158,9 +158,18 @@ fn compact_borrowed_view_retains_no_more_than_the_owned_route() {
         view_bytes, owned_bytes,
         "the compact borrowed route retains a different amount than the owned route"
     );
+    // Copy budget of the compact route: the packed state only, i.e. strictly less than one input
+    // matrix (1296 B measured against a 14744 B input). The pre-change route also staged the
+    // input, so it retained owned_bytes + input_bytes (about 16040 B), which exceeds this bound.
+    assert!(
+        view_bytes < input_bytes,
+        "compact view retained {view_bytes} B, budget < {input_bytes} B (one input matrix); \
+         the old staging route is expected at about {} B",
+        owned_bytes + input_bytes
+    );
 
-    // A noncompact operand still pays one gather; the pool must show exactly that matrix more,
-    // which is what distinguishes input staging from the required packed output.
+    // A noncompact operand still pays one gather; its retained capacity must reach at least one
+    // input matrix, which shows the counter does see a staged copy of the input.
     let transposed = typed.as_view().transpose_view([1, 0]).unwrap();
     let mut gather_engine = CpuEngine::serial();
     let gather_bytes = retained_with_live_result(
@@ -169,7 +178,8 @@ fn compact_borrowed_view_retains_no_more_than_the_owned_route() {
     );
     println!("retained while live: transposed view {gather_bytes} B (input {input_bytes} B)");
     assert!(
-        gather_bytes >= owned_bytes.saturating_sub(input_bytes),
-        "sanity: the noncompact route is not cheaper than the packed state alone"
+        gather_bytes >= input_bytes,
+        "noncompact gather retained {gather_bytes} B, expected at least {input_bytes} B (one \
+         staged input matrix); the counter would not see a staging copy"
     );
 }
