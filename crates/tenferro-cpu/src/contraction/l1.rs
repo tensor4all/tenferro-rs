@@ -12,10 +12,25 @@
 //!
 //! The table is a field of the engine, which every call takes by `&mut`, so no
 //! lock or atomic read-modify-write is involved on a hit besides the one
-//! relaxed counter that keeps the shared cache's hit statistics unchanged.
-//! Anything the table does not recognise - a view operand, another rank or
-//! dtype, a non-host payload, a request that fails validation - returns `None`
-//! and runs the general path untouched, which also produces every error.
+//! relaxed counter that reports the hit to the shared cache. Anything the table
+//! does not recognise - a view operand, another rank or dtype, a non-host
+//! payload, a request that fails validation - returns `None` and runs the
+//! general path untouched, which also produces every error.
+//!
+//! # Hit accounting and retained plans
+//!
+//! The table stores a plan only when the shared cache retained it. A plan that
+//! alone exceeds the cache's byte bound is handed out for its call and kept
+//! nowhere, so the next call repeats the envelope and the shared miss, exactly
+//! as the general path does; in particular a zero byte limit retains nothing.
+//!
+//! The reported hit and miss counts match the general path while no other plan
+//! competes for the shared slot or its byte bound. An L1 hit does not advance
+//! the shared cache's recency, so a slot collision or LRU eviction can make the
+//! shared cache miss (or evict) a plan the table still replays. That affects
+//! only the accounting and the shared cache's retained-byte bound; the replayed
+//! plan is still the correct one. The table's extra `Arc` also defeats #2314's
+//! in-place rebuild, so a colliding miss allocates a fresh `Arc`.
 
 use super::{Key, Layout, LowerContractionError, Scalar};
 use cpueinsum::{BinaryPlan, Exec, SliceAccumulationSource};
@@ -130,6 +145,53 @@ fn slot_index(dims: &[usize; 6], dtype: DType, lhs_conj: bool, rhs_conj: bool) -
     (h % SLOTS as u64) as usize
 }
 
+/// The host slices of a validated request, or `None` when the request must run
+/// the general path (non-host or non-compact payload).
+fn host_slices<'a, T: L1Scalar>(
+    lhs_t: &'a Tensor,
+    rhs_t: &'a Tensor,
+    out_t: &'a mut Tensor,
+) -> Option<(&'a [T], &'a [T], &'a mut [T])> {
+    let a = lhs_t.as_typed::<T>()?;
+    let b = rhs_t.as_typed::<T>()?;
+    let d = out_t.as_typed_mut::<T>()?;
+    if !(a.is_host_memory() && b.is_host_memory() && d.is_host_memory()) {
+        return None;
+    }
+    Some((
+        a.host_data().ok()?,
+        b.host_data().ok()?,
+        d.host_data_mut().ok()?,
+    ))
+}
+
+fn run_plan<T: L1Scalar>(
+    plan: &BinaryPlan<T>,
+    exec: &mut Exec<'_>,
+    alpha: T,
+    beta: T,
+    a: &[T],
+    b: &[T],
+    d: &mut [T],
+) -> crate::Result<()> {
+    let result = plan.execute_slices_accum(
+        exec,
+        alpha,
+        (a, 0),
+        (b, 0),
+        beta,
+        SliceAccumulationSource::Output,
+        (d, 0),
+    );
+    #[cfg(test)]
+    if let Ok(route) = &result {
+        super::record_contraction_route(*route);
+    }
+    result
+        .map(|_| ())
+        .map_err(|error| error.into_crate_error("dot_general"))
+}
+
 impl DotL1 {
     /// Drop every stored plan.
     pub(crate) fn clear(&mut self) {
@@ -224,14 +286,18 @@ impl DotL1 {
                     && entry.dims == dims
                     && entry.config == *config
             })
-            .and_then(|entry| T::stored(&entry.plan));
+            .and_then(|entry| T::stored(&entry.plan))
+            .map(Arc::clone);
         let plan = match hit {
             Some(plan) => {
+                let (a, b, d) = host_slices::<T>(lhs_t, rhs_t, out_t)?;
+                // Count only after every check that can still decline the
+                // request: the general path would otherwise count it again.
                 self.stats.hits += 1;
                 plans.record_l1_hit();
-                Arc::clone(plan)
+                return Some(run_plan(&plan, exec, alpha, beta, a, b, d));
             }
-            None => self.fill::<T>(
+            None => match self.fill::<T>(
                 exec,
                 plans,
                 reads,
@@ -242,38 +308,14 @@ impl DotL1 {
                 index,
                 epoch,
                 slot_of,
-            )?,
+            )? {
+                Ok(plan) => plan,
+                Err(error) => return Some(Err(error)),
+            },
         };
 
-        let a = lhs_t.as_typed::<T>()?;
-        let b = rhs_t.as_typed::<T>()?;
-        let d = out_t.as_typed_mut::<T>()?;
-        if !(a.is_host_memory() && b.is_host_memory() && d.is_host_memory()) {
-            return None;
-        }
-        let (a, b, d) = (
-            a.host_data().ok()?,
-            b.host_data().ok()?,
-            d.host_data_mut().ok()?,
-        );
-        let result = plan.execute_slices_accum(
-            exec,
-            alpha,
-            (a, 0),
-            (b, 0),
-            beta,
-            SliceAccumulationSource::Output,
-            (d, 0),
-        );
-        #[cfg(test)]
-        if let Ok(route) = &result {
-            super::record_contraction_route(*route);
-        }
-        Some(
-            result
-                .map(|_| ())
-                .map_err(|error| error.into_crate_error("dot_general")),
-        )
+        let (a, b, d) = host_slices::<T>(lhs_t, rhs_t, out_t)?;
+        Some(run_plan(&plan, exec, alpha, beta, a, b, d))
     }
 
     /// The first request of a geometry: validate it through the general checks,
@@ -291,7 +333,7 @@ impl DotL1 {
         index: usize,
         epoch: u64,
         slot_of: impl FnOnce() -> Option<usize>,
-    ) -> Option<Arc<BinaryPlan<T>>> {
+    ) -> Option<crate::Result<Arc<BinaryPlan<T>>>> {
         let (lhs, rhs) = reads;
         let write = TensorWrite::from_tensor(out_t);
         // Any failure here is reproduced, with its exact error, by the general path.
@@ -303,6 +345,14 @@ impl DotL1 {
         };
         let layout = |tensor: &Tensor, shape: [usize; 2]| -> Option<Layout> {
             let typed = tensor.as_typed::<T>()?;
+            // The entry remembers dims only, so it may store only a plan whose
+            // layout follows from them. Owned tensors are compact column-major
+            // by construction; this keeps an unexpected strided one on the
+            // general path instead of letting a later compact request replay it.
+            let compact = tenferro_tensor::col_major_strides(&shape).ok()?;
+            if typed.strides() != compact.as_slice() {
+                return None;
+            }
             Some(Layout::new(&shape, typed.strides(), 0))
         };
         let key = Key {
@@ -316,10 +366,16 @@ impl DotL1 {
         };
         let budget = key.budget;
         let slot = slot_of();
-        let plan = plans.binary_plan::<T>(slot, key, config).ok()?;
-        // Only a plan the shared cache would retain is worth remembering: with no
-        // slot (capacity zero) the cache keeps nothing and neither does the table.
-        if slot.is_some() {
+        let (plan, retained) = match plans.binary_plan_retained::<T>(slot, key, config) {
+            Ok(lookup) => lookup,
+            // The general path would repeat the same lookup and the same miss
+            // before producing this error; hand the error out directly instead.
+            Err(error) => return Some(Err(error)),
+        };
+        // Only a plan the shared cache retained is worth remembering: with no
+        // slot (capacity zero) or a plan over the byte bound the cache keeps
+        // nothing and neither does the table.
+        if retained {
             if self.slots.is_empty() {
                 self.slots.resize_with(SLOTS, || None);
             }
@@ -334,7 +390,7 @@ impl DotL1 {
             });
         }
         self.stats.fills += 1;
-        Some(plan)
+        Some(Ok(plan))
     }
 }
 

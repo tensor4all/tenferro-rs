@@ -598,6 +598,7 @@ impl BinaryCache {
     /// preparation leaves the previous entry untouched. A request without a
     /// retained slot (no slot, or one beyond `capacity`) has no storage to
     /// reuse and allocates a new `Arc`.
+    #[cfg(test)]
     fn plan<T: Scalar>(
         &mut self,
         slot: Option<usize>,
@@ -605,6 +606,20 @@ impl BinaryCache {
         key: Key,
         config: &DotGeneralConfig,
     ) -> crate::Result<Arc<BinaryPlan<T>>> {
+        Ok(self.plan_retained(slot, capacity, key, config)?.0)
+    }
+
+    /// [`BinaryCache::plan`], also reporting whether the cache kept the returned
+    /// plan in a slot. A plan that alone exceeds `limit_bytes`, or a request
+    /// without a slot inside `capacity`, is handed out for its call but not
+    /// retained.
+    fn plan_retained<T: Scalar>(
+        &mut self,
+        slot: Option<usize>,
+        capacity: usize,
+        key: Key,
+        config: &DotGeneralConfig,
+    ) -> crate::Result<(Arc<BinaryPlan<T>>, bool)> {
         let prepare = || -> crate::Result<BinaryPlan<T>> {
             let lhs = if key.lhs_conj {
                 key.lhs.spec()?.conj()
@@ -633,7 +648,7 @@ impl BinaryCache {
             Ok(plan)
         };
         let Some(slot) = slot.filter(|&slot| slot < capacity) else {
-            return Ok(Arc::new(prepare()?));
+            return Ok((Arc::new(prepare()?), false));
         };
         let matches = self
             .slots
@@ -653,7 +668,7 @@ impl BinaryCache {
             if plan_bytes > self.limit_bytes {
                 // Alone over the bound: hand it out for this call and keep nothing.
                 // The slot's previous plan stays; it still fits.
-                return Ok(Arc::new(plan));
+                return Ok((Arc::new(plan), false));
             }
             self.tick = self.tick.wrapping_add(1);
             let last_used = self.tick;
@@ -701,12 +716,13 @@ impl BinaryCache {
             .ok_or_else(|| {
                 crate::Error::runtime_state("dot_general", "cached numerical plan slot is empty")
             })?;
-        plan.downcast::<BinaryPlan<T>>().map_err(|_| {
+        let plan = plan.downcast::<BinaryPlan<T>>().map_err(|_| {
             crate::Error::runtime_state(
                 "dot_general",
                 "cached numerical plan has incompatible scalar type",
             )
-        })
+        })?;
+        Ok((plan, true))
     }
 }
 
@@ -928,9 +944,23 @@ impl crate::CpuPlanCache {
         key: Key,
         config: &DotGeneralConfig,
     ) -> crate::Result<Arc<BinaryPlan<T>>> {
+        Ok(self.binary_plan_retained(slot, key, config)?.0)
+    }
+
+    /// [`CpuPlanCache::binary_plan`], also reporting whether the shared cache
+    /// retained the returned plan (see [`BinaryCache::plan_retained`]).
+    fn binary_plan_retained<T: Scalar>(
+        &self,
+        slot: Option<usize>,
+        key: Key,
+        config: &DotGeneralConfig,
+    ) -> crate::Result<(Arc<BinaryPlan<T>>, bool)> {
         let mut state = self.lock();
         let capacity = state.gemm.capacity();
-        state.gemm.binary.plan::<T>(slot, capacity, key, config)
+        state
+            .gemm
+            .binary
+            .plan_retained::<T>(slot, capacity, key, config)
     }
 }
 

@@ -47,7 +47,11 @@ pub struct CpuPlanCache {
 /// (`clear`, a new capacity, a new byte limit), which invalidates every L1 entry
 /// of every engine holding this cache. `hits` counts the calls an L1 entry served,
 /// so the reported contraction hit count is the same as if each one had been a
-/// locked lookup.
+/// locked lookup, with one qualification: an L1 hit does not touch the shared
+/// cache's recency, so a slot collision or an LRU eviction can make the shared
+/// cache miss (or evict) a plan the L1 table still replays. The counters then
+/// differ from the general path; the replayed plan is still correct and the L1
+/// table stores only plans the shared cache retained on the fill.
 #[derive(Default)]
 struct L1Shared {
     epoch: AtomicU64,

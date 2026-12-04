@@ -185,6 +185,7 @@ fn rank2_results_are_bitwise_those_of_the_general_path() {
 fn clearing_or_rebounding_the_plan_cache_invalidates_every_engine_slot() {
     let plans = crate::CpuPlanCache::new();
     let mut first = CpuEngine::serial().with_plan_cache(plans.clone());
+    let mut second = CpuEngine::serial().with_plan_cache(plans.clone());
     let a = Tensor::from_vec_col_major(vec![3, 3], f64_data(9, 1.0)).unwrap();
     let b = Tensor::from_vec_col_major(vec![3, 3], f64_data(9, 2.0)).unwrap();
     let mut out = Tensor::from_vec_col_major(vec![3, 3], vec![0.0_f64; 9]).unwrap();
@@ -200,23 +201,129 @@ fn clearing_or_rebounding_the_plan_cache_invalidates_every_engine_slot() {
     };
     run(&mut first);
     run(&mut first);
+    run(&mut second);
+    run(&mut second);
     assert_eq!(first.dot_l1.stats(), DotL1Stats { hits: 1, fills: 1 });
+    assert_eq!(second.dot_l1.stats(), DotL1Stats { hits: 1, fills: 1 });
+
     plans.clear();
     run(&mut first);
+    run(&mut first);
+    run(&mut second);
+    run(&mut second);
     assert_eq!(
-        first.dot_l1.stats().fills,
-        2,
-        "a cleared cache refills the slot"
+        first.dot_l1.stats(),
+        DotL1Stats { hits: 2, fills: 2 },
+        "a cleared cache refills both engines' slots"
     );
+    assert_eq!(second.dot_l1.stats(), DotL1Stats { hits: 2, fills: 2 });
+
     plans.set_contraction_capacity(0);
+    let before = (first.dot_l1.stats(), second.dot_l1.stats());
     run(&mut first);
     run(&mut first);
+    run(&mut second);
+    run(&mut second);
     assert_eq!(
-        first.dot_l1.stats().hits,
-        1,
+        first.dot_l1.stats(),
+        DotL1Stats {
+            hits: before.0.hits,
+            fills: before.0.fills + 2,
+        },
         "with no retained slot nothing is remembered"
     );
+    assert_eq!(
+        second.dot_l1.stats(),
+        DotL1Stats {
+            hits: before.1.hits,
+            fills: before.1.fills + 2,
+        }
+    );
     assert_eq!(plans.contraction_stats().entries, 0);
+
+    plans.set_contraction_capacity(16);
+    let before = (first.dot_l1.stats(), second.dot_l1.stats());
+    run(&mut first);
+    run(&mut second);
+    run(&mut first);
+    run(&mut second);
+    assert_eq!(
+        first.dot_l1.stats(),
+        DotL1Stats {
+            hits: before.0.hits + 1,
+            fills: before.0.fills + 1,
+        },
+        "restoring a retained slot refills once and then hits again"
+    );
+    assert_eq!(
+        second.dot_l1.stats(),
+        DotL1Stats {
+            hits: before.1.hits + 1,
+            fills: before.1.fills + 1,
+        }
+    );
+
+    plans.set_contraction_limit_bytes(0);
+    let before = (first.dot_l1.stats(), second.dot_l1.stats());
+    run(&mut first);
+    run(&mut first);
+    run(&mut second);
+    run(&mut second);
+    assert_eq!(
+        first.dot_l1.stats(),
+        DotL1Stats {
+            hits: before.0.hits,
+            fills: before.0.fills + 2,
+        },
+        "a byte bound of zero invalidates every slot and retains nothing"
+    );
+    assert_eq!(
+        second.dot_l1.stats(),
+        DotL1Stats {
+            hits: before.1.hits,
+            fills: before.1.fills + 2,
+        }
+    );
+    assert_eq!(plans.contraction_stats().entries, 0);
+}
+
+#[test]
+fn plans_over_the_byte_limit_are_not_remembered_and_match_the_general_path() {
+    for limit in [0, 1] {
+        let mut fast = CpuEngine::serial();
+        let mut general = CpuEngine::serial();
+        fast.plan_cache().set_contraction_limit_bytes(limit);
+        general.plan_cache().set_contraction_limit_bytes(limit);
+        let (m, k, n) = (4, 4, 4);
+        let a = Tensor::from_vec_col_major(vec![m, k], f64_data(m * k, 1.0)).unwrap();
+        let b = Tensor::from_vec_col_major(vec![k, n], f64_data(k * n, 2.0)).unwrap();
+        let mut out = Tensor::from_vec_col_major(vec![m, n], vec![0.0_f64; m * n]).unwrap();
+        let calls = 5_u64;
+        for _ in 0..calls {
+            fast.dot_general_read_into(
+                TensorRead::from_tensor(&a),
+                TensorRead::from_tensor(&b),
+                &matmul_config(),
+                TensorWrite::from_tensor(&mut out),
+            )
+            .unwrap();
+            general_into(&mut general, &a, &b, overwrite_f64(), &mut out);
+        }
+        assert_eq!(
+            fast.dot_l1.stats(),
+            DotL1Stats {
+                hits: 0,
+                fills: calls,
+            },
+            "limit {limit}: an oversized plan is never remembered"
+        );
+        let fast_stats = fast.plan_cache().contraction_stats();
+        let general_stats = general.plan_cache().contraction_stats();
+        assert_eq!(fast_stats, general_stats, "limit {limit}");
+        assert_eq!(fast_stats.hits, 0);
+        assert_eq!(fast_stats.misses, calls);
+        assert_eq!(fast_stats.entries, 0);
+    }
 }
 
 #[test]
