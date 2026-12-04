@@ -73,6 +73,75 @@ disappears.
 **f32+c32 carries about as much as f64+c64.** Combined with #2766's gating experiment
 (21.0 → 14.8 MB no-LTO, 7.4 → 5.3 MB fat), dtype features are the second lever.
 
+## 2b. The vtable experiment — what actually made it small without LTO
+
+This is the experiment the M2 session ran to answer "is the cost the trait's size, or the
+coercion to `&mut dyn Engine`?" It is the one that showed a way to a small binary **without**
+LTO. All `__text`, MB, Apple M2 at `61e0a108`:
+
+| probe | release, no LTO | `lto = "thin"` | `lto = "fat"`, `codegen-units = 1` |
+|---|---:|---:|---:|
+| `CpuEngine::serial()` only | 0.31 | – | 0.26 |
+| colmat `llt` f64, called directly | 0.68 | – | 0.59 |
+| `&mut CpuEngine as &mut dyn Engine`, `black_box`ed | 18.6 | – | 15.0 |
+| public `a.cholesky(&mut engine)` | **19.5** | 20.6 | **2.5** |
+| static `<CpuEngine as LinalgBackend>::cholesky` | **2.9** | – | 2.5 |
+| SDP-like mix (cholesky, trsm, eigh, svd, solve, GEMM via `dyn Engine`) | 21.0 | 22.3 | **7.4** |
+
+Read the rows together and the cause is unambiguous:
+
+- **`0.68 MB` is the whole cost of actually calling colmat.** Everything above it is the
+  interface.
+- **Coercing to `&mut dyn Engine` costs ~18 MB** (0.68 → 18.6). Creating the vtable pins all
+  ~100 `Engine` methods for every dtype, about **16 MB** of monomorphised code.
+- **Calling a static implementation instead costs almost nothing** (2.9 MB): same work, no
+  vtable.
+- **`lto = "thin"` does not help** (20.6 vs 19.5) — it does not devirtualise. **Fat LTO does**
+  (2.5): every `dyn Engine` call in these probes is devirtualised and the vtable is dropped; in
+  the SDP-like probe the only `CpuEngine` method left is the `dot_general_read` it actually
+  calls. The vtable survives only when the trait object genuinely escapes — the `black_box`
+  row, still 15.0 MB.
+- **`dyn LinalgBackend` is not the same problem**: it devirtualises even without LTO, and the
+  cholesky probe contains no svd/eigh/qr code.
+
+**The prototype that makes it small without LTO**: a generic entry
+`fn cholesky<E: Entry + ?Sized>(&self, e: &mut E)`, with a static impl for `CpuEngine` and a
+dyn impl for `dyn Engine + '_`. Both existing call sites — `a.cholesky(&mut cpu)` and
+`a.cholesky(d)` where `d: &mut dyn Engine` has any lifetime — compile unchanged, and the
+no-LTO probe goes **19.5 → 2.9 MB**.
+
+Its costs, measured rather than guessed:
+
+- it **breaks deref-coercion call sites** (`&mut Box<dyn Engine>`) and fn-pointer uses;
+- **every internal `dyn Engine` coercion must go**, or the vtable comes back; making the
+  internal bodies generic over `E: Engine + ?Sized` turns an accidental coercion into a
+  compile error, which is the enforcement;
+- so it wants **one named escape hatch** plus a **non-LTO probe in CI** that asserts no unused
+  `Engine` impl symbols.
+
+**Why not split `Engine` into per-family traits instead**: a call graph of the 102 `Engine`
+impls shows heavy sharing — the `TensorDot` methods alone reach ~5.6 MB through shared strided
+kernels, and only `execute_elementwise_fusion` (~1.1 MB) is large and exclusive. A per-family
+split would buy little.
+
+**Cost of fat LTO itself** (8 cores, two artifacts, rustc cache off): clean build **197 s vs
+217 s**; incremental build after a one-line leaf change **98 s vs 1.9 s**; peak RSS **2.3 GB vs
+0.9 GB**. Small-matrix calls get **8–20 % faster** from fewer instructions per call at the same
+IPC. It suits release profiles and rules itself out for development builds.
+
+## 2c. Gating the dtypes out (an experiment, not a proposal)
+
+Compiling out the f32/c32 arms — about 330 arms gated with `#[cfg(any())]`:
+
+| probe (`__text`, MB) | baseline | f32/c32 out, tenferro crates only | + strided-basic/kernel/fused `erased` |
+|---|---:|---:|---:|
+| SDP-like, no LTO | **21.0** | 17.4 | **14.8** |
+| SDP-like, fat LTO | **7.4** | – | **5.3** |
+
+Gating the tenferro crates alone saves 3.6 MB; the rest of the saving needs the `strided-*`
+side to accept a dtype set, which is a design note rather than a patch. This is the second
+lever, not the first.
+
 ## 3. Small-matrix dispatch — Apple M2 at `61e0a108`
 
 On 4×4 f64:
@@ -135,7 +204,8 @@ codegen-units = 1
 
 ## 6. Provenance
 
-Two comment threads on **#2764** carried these numbers (2026-11-28 on an M2 at `61e0a108` and
+The vtable and gating tables in §2b and §2c come from the 2026-11-28 comment on **#2766**
+(same M2 session). Two comment threads on **#2764** carried the size and dispatch numbers (2026-11-28 on an M2 at `61e0a108` and
 2026-11-29 on Linux x86_64 at `bbe33d754`), and a triage comment maps them onto #2766 / #2769 /
 #2770 / #2684. This file is that record moved into the tree. Written by an AI agent (Claude) at
 Hiroshi's request.
