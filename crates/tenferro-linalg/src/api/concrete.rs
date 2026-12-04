@@ -704,6 +704,7 @@ where
     }
 }
 
+#[allow(clippy::type_complexity)]
 pub(crate) fn eigh_into<X: AsView + ?Sized>(
     a: &X,
     o: &EighOptions,
@@ -741,6 +742,7 @@ where
     })
 }
 
+#[allow(clippy::type_complexity)]
 pub(crate) fn svd_into<X: AsView + ?Sized>(
     a: &X,
     o: &SvdOptions,

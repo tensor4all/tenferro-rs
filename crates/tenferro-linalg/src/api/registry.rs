@@ -5,6 +5,8 @@
 //! metadata constants; the numerical bodies are the hand-written functions of
 //! `crate::api::{concrete, traced, eager}`.
 
+#![allow(clippy::type_complexity)]
+
 use tenferro_extension_macros::api_ops;
 
 use crate::{

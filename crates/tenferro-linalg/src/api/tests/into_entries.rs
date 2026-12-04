@@ -12,10 +12,9 @@ use crate::{
     QrOptions, Svd, SvdOptions, SvdShape, SvdvalsOptions, TriangularSolveOptions, Uplo,
 };
 
-fn bits<T: tenferro_tensor::TensorScalar>(t: &TypedTensor<T>) -> TestResult<Vec<Vec<u64>>>
-where
-    T: Copy + Into<Complex64>,
-{
+fn bits<T: tenferro_tensor::TensorScalar + Copy + Into<Complex64>>(
+    t: &TypedTensor<T>,
+) -> TestResult<Vec<Vec<u64>>> {
     Ok(t.host_data()?
         .iter()
         .map(|&x| {

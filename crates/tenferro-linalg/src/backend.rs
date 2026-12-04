@@ -1582,6 +1582,7 @@ pub(crate) fn qr_read_into_default<B: LinalgBackend + ?Sized>(
     )
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn triangular_solve_read_into_default<B: LinalgBackend + ?Sized>(
     backend: &mut B,
     a: TensorRead<'_>,

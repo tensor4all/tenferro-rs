@@ -718,7 +718,7 @@ impl ReadLinalg for TensorRead<'_> {
         session: &mut dyn Engine,
     ) -> tenferro_tensor::Result<RankRevealingQrResult<Tensor>> {
         with_linalg_backend(session, "rank_revealing_qr_read", |backend| {
-            Ok(backend.rank_revealing_qr_read(self, options)?)
+            backend.rank_revealing_qr_read(self, options)
         })
     }
     fn lu_read(
