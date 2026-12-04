@@ -4,11 +4,12 @@ The deterministic review gate is an audited artefact: it has to keep publishing
 the required ``repository rules review gate`` check from a ``pull_request_target``
 run, and its jobs have to keep running the base tree's review script instead of
 the PR's. Its file name is *not* part of that contract — tenferro-rs#2877 moved
-``.github/workflows/review_bot.yml`` to ``.github/workflows/review-gate.yml`` and
-added a replacement registration at ``.github/workflows/review-gate-2.yml`` to
-get a fresh Actions registration, and a path-pinned check turned that
-maintenance step into a red ``CI configuration checks`` / ``docs-site`` on every
-PR.
+``.github/workflows/review_bot.yml`` to ``.github/workflows/review-gate.yml``
+(and briefly added a second copy) chasing a fresh Actions registration, and a
+path-pinned check turned that maintenance step into a red
+``CI configuration checks`` / ``docs-site`` on every PR. The real cause turned
+out to be GitHub's default ``pull_request_target`` block for public repositories
+(enforced 2026-12-02); an org Actions event policy now allows it for this file.
 
 So the checks resolve the file(s) from what they audit:
 
