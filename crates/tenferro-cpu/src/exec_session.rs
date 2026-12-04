@@ -338,6 +338,14 @@ impl TensorElementwise for CpuEngine {
     }
 
     fn add_read(&mut self, lhs: TensorRead<'_>, rhs: TensorRead<'_>) -> crate::Result<Tensor> {
+        // Two owned tensors need no view: borrow them and skip moving the reads
+        // through the closure and the dispatch below (#2769 D2).
+        if let (TensorRead::Tensor(l), TensorRead::Tensor(r)) = (&lhs, &rhs) {
+            let (l, r): (&Tensor, &Tensor) = (l, r);
+            return self.run_native_with_exec(|exec, buffers| {
+                elementwise::add_with_pool(buffers, l, r, exec)
+            });
+        }
         self.run_native_with_exec(|exec, buffers| {
             elementwise::add_read_with_pool(buffers, lhs, rhs, exec)
         })
@@ -517,6 +525,13 @@ impl TensorReduction for CpuEngine {
     // Reduction
 
     fn reduce_sum_read(&mut self, input: TensorRead<'_>, axes: &[usize]) -> crate::Result<Tensor> {
+        // An owned tensor with axes to reduce goes straight to `reduce_sum`, which
+        // validates the axes itself (#2769 D2).
+        if let (TensorRead::Tensor(t), false) = (&input, axes.is_empty()) {
+            let t: &Tensor = t;
+            return self
+                .run_native_with_exec(|exec, _buffers| reduction::reduce_sum(t, axes, exec));
+        }
         self.run_native_with_exec(|exec, buffers| {
             reduction::reduce_sum_read(buffers, input, axes, exec)
         })
