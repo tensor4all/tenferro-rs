@@ -4460,8 +4460,19 @@ impl PreparedDerivativeCache {
         self.stats
     }
 
-    fn get(&mut self, key: &PreparedDerivativeCacheKey) -> Option<Arc<PreparedDerivative>> {
-        match self.entries.get(key) {
+    /// Look up a prepared derivative. The 128-bit fingerprint in the key is only
+    /// a pre-filter: a hit is confirmed with exact structural equality against
+    /// the program the entry was built from, and a mismatch is a miss.
+    fn get(
+        &mut self,
+        key: &PreparedDerivativeCacheKey,
+        source_program: &SemanticProgram,
+    ) -> Option<Arc<PreparedDerivative>> {
+        match self
+            .entries
+            .get(key)
+            .filter(|entry| entry.source_program.semantic_eq(source_program))
+        {
             Some(entry) => {
                 self.stats.hits = self.stats.hits.saturating_add(1);
                 Some(Arc::clone(&entry.value))
@@ -4473,9 +4484,16 @@ impl PreparedDerivativeCache {
         }
     }
 
-    fn insert(&mut self, key: PreparedDerivativeCacheKey, value: Arc<PreparedDerivative>) {
-        let retained_bytes = prepared_derivative_cache_entry_retained_bytes(&key, value.as_ref());
+    fn insert(
+        &mut self,
+        key: PreparedDerivativeCacheKey,
+        source_program: Arc<SemanticProgram>,
+        value: Arc<PreparedDerivative>,
+    ) {
+        let retained_bytes = prepared_derivative_cache_entry_retained_bytes(&key, value.as_ref())
+            .saturating_add(semantic_program_retained_bytes(&source_program));
         let entry = PreparedDerivativeCacheEntry {
+            source_program,
             value,
             retained_bytes,
         };
@@ -4522,6 +4540,9 @@ impl Default for PreparedDerivativeCache {
 
 #[derive(Debug)]
 struct PreparedDerivativeCacheEntry {
+    /// Replayed source program the derivative was built from; confirms a
+    /// fingerprint hit with `semantic_eq`.
+    source_program: Arc<SemanticProgram>,
     value: Arc<PreparedDerivative>,
     retained_bytes: usize,
 }
@@ -4646,7 +4667,10 @@ fn semantic_eager_vjp_many(
         active_inputs: active_inputs.clone().into_boxed_slice(),
         input_metadata: source.frozen().input_metadata_with_bound_shapes(),
     };
-    let prepared = { ctx.lock_prepared_derivative_cache()?.get(&cache_key) };
+    let prepared = {
+        ctx.lock_prepared_derivative_cache()?
+            .get(&cache_key, &source.frozen().program)
+    };
     let (
         seed_input_index,
         derivative_output_indices,
@@ -4780,8 +4804,11 @@ fn semantic_eager_vjp_many(
             seed_input_index,
             derivative_output_indices: derivative_output_indices.clone(),
         });
-        ctx.lock_prepared_derivative_cache()?
-            .insert(cache_key, entry);
+        ctx.lock_prepared_derivative_cache()?.insert(
+            cache_key,
+            Arc::clone(&source.frozen().program),
+            entry,
+        );
         prepared_runtime
     };
     let mut outputs = run_prepared_on(&ctx.runtime, engine, &prepared_runtime, &input_reads)?

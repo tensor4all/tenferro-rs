@@ -113,8 +113,13 @@ against it.
 ### D3. Eager derivatives execute per-node derivative graphs, derived and optimized once per rule variant
 
 **Target.** Eager backward and eager JVP stop replaying the whole journal into a semantic program, transforming
-it and preparing it on every call. They keep no derivative cache keyed by graph structure or by shape. The
-traced/jit path (`AdContext::vjp` / `vjp_many` / `jvp`, `GraphCompiler`, `Runtime::prepare`) is unchanged.
+it and preparing it on every call. The per-node path keeps no derivative cache keyed by graph structure or by
+shape. The whole-journal fallback (`semantic_eager_vjp_many`, reached by `EagerSession::vjp` and by
+`backward_from_seed` when `backward_by_variants` is `Unsupported`) **keeps** its prepared-derivative cache
+(`PreparedDerivativeCache` in `tenferro-ad/src/eager.rs`). A hit on the 128-bit semantic fingerprint is confirmed
+with `semantic_eq` against the replayed program stored in the entry; a mismatch is a miss that recomputes and
+replaces the entry (#2787, #2899). The traced/jit path (`AdContext::vjp` / `vjp_many` / `jvp`, `GraphCompiler`,
+`Runtime::prepare`) is unchanged.
 
 **Why not cache whole derivative programs.** Measured on an Apple M2 (serial, release, `78404074`; harness in
 PR #2802):
@@ -351,5 +356,7 @@ The plan table, with phases and dependencies, is kept up to date in the tracking
 | Bump strided, close #2773 | #2792 |
 | tcontract strided routes on aarch64, per route | tensor4all/tcontract-rs#228 |
 
-#2787 (exact equality for the fingerprint-keyed derivative cache) and #2785 (the structural-hash whole-backward
-cache) were closed: eager derivatives keep no structure-keyed cache.
+#2785 (the structural-hash whole-backward cache) was closed: the per-node eager path keeps no structure-keyed
+cache. #2787 was closed on the premise that the fingerprint-keyed prepared-derivative cache would be removed; it
+was not. That cache is kept for the whole-journal fallback, and a fingerprint hit is now confirmed with
+`semantic_eq` (#2899).
