@@ -165,3 +165,6 @@ pub fn dtype_mismatch_or_disabled(op: &'static str, lhs: DType, rhs: DType) -> E
         Error::dtype_mismatch(op, lhs, rhs)
     }
 }
+
+#[cfg(test)]
+mod tests;
