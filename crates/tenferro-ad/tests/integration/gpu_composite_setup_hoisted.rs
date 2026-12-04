@@ -11,8 +11,10 @@
 //!
 //! This pins the contract with the runtime's own counters. In steady state every composite makes
 //! no host-to-device copy (counted on every upload path), launches exactly the primitives of its
-//! formulation, and every device allocation is a kernel's own result (allocations equal launches: no upload, no staging copy). The eager route costs
-//! exactly what the direct route costs and returns the same bits.
+//! formulation, and every device allocation is a kernel's own result (allocations equal launches:
+//! no upload, no staging copy). The eager route launches at most what the direct route launches,
+//! minus the borrowed affine broadcasts it reads as views instead of materializing, and returns
+//! the same bits.
 //!
 //! Run with: `cargo test -p tenferro-ad --features cuda --test integration
 //! gpu_composite_setup_hoisted -- --ignored`
@@ -226,6 +228,13 @@ fn primitive_kernels(name: &str) -> u64 {
 /// RunPod run 47216324353 measured layer_norm (weight and bias) at `[10, 10, 0]` eager against
 /// `[12, 12, 0]` direct. rms_norm (weight only) is expected to save one; the run stopped at
 /// layer_norm, so that case is bounded rather than pinned.
+///
+/// The number is the direct route's own `Materializing` broadcast-route count, which is checkable
+/// with `tenferro_runtime::composite::take_broadcast_routes` (as
+/// `crates/tenferro-runtime/tests/session_softmax_broadcast_routes.rs` does).
+///
+/// An unknown name gets no budget here (`_ => 0`) and so must match the direct route exactly; that
+/// fails loudly, unlike the `panic!` `primitive_kernels` uses for an unknown name.
 fn affine_broadcasts(name: &str) -> u64 {
     match name {
         "layer_norm" => 2,
@@ -294,8 +303,8 @@ fn composites_transfer_nothing_and_allocate_only_results_in_steady_state() {
             "eager {name}: every allocation is a kernel's result"
         );
         assert!(
-            (launches - saved..=launches).contains(&eager_launches),
-            "eager {name} costs the direct route's {launches} launches minus at most the {saved} \
+            eager_launches <= launches.saturating_sub(saved),
+            "eager {name} costs at most the direct route's {launches} launches minus the {saved} \
              materialized affine broadcasts it skips, got {eager_cost:?}"
         );
         assert_eq!(
