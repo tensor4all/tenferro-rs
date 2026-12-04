@@ -111,7 +111,7 @@ libloading = "0.8"
 # (tensor4all/faer#28). Later patch fixes need only a targeted lock update, not
 # another manifest-bump cascade. Keep the `faer` key
 # and library name: tenferro-cpu re-exports this build as `tenferro_cpu::faer`.
-faer = { package = "colmat", version = "0.34.0", default-features = false, features = ["std", "rayon", "threadteam"] }
+faer = { package = "colmat", version = "0.34.0", default-features = false, features = ["std", "threadteam"] }
 # CUDA 12.8 bindings; dynamic runtime gating keeps the baseline compatible with
 # CUDA 12.4 driver/NVRTC libraries.
 cudarc = { version = "0.19", default-features = false, features = ["driver", "runtime", "nvrtc", "dynamic-loading", "cuda-12080"] }
