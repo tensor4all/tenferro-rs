@@ -385,6 +385,47 @@ Selected deep dives:
 - [Custom operations](https://tensor4all.org/tenferro-rs/guides/custom-operations.html)
   — extension operations and AD rules from external crates.
 
+## Binary size
+
+A release binary that goes through `&mut dyn Engine` carries the whole engine vtable
+(every op for every dtype) unless the compiler can see through the trait object. The
+supported way to remove it is **fat LTO in the downstream crate's own manifest** (a
+library's `[profile]` does not apply to its consumers):
+
+```toml
+[profile.release]
+lto = "fat"
+codegen-units = 1
+```
+
+`lto = "thin"` does not help: it does not devirtualise, so the vtable stays.
+
+Measured effect (`__text` on macOS, `.text` + rodata on Linux; the full record, with
+the probes' shape, per-crate and per-dtype breakdowns, is in
+[`docs/benchmarks/2764-binary-size-and-small-blocks.md`](docs/benchmarks/2764-binary-size-and-small-blocks.md)):
+
+| probe | host, commit | stock release | `lto = "fat"`, `codegen-units = 1` |
+|---|---|---:|---:|
+| `dyn Engine` cholesky | x86_64 Linux ([#2766](https://github.com/tensor4all/tenferro-rs/issues/2766#issuecomment-7403890635)) | 46.63 MB | 5.26 MB |
+| `dyn Engine` cholesky | Apple M2, `61e0a108` | 19.5 MB | 2.5 MB |
+| SDP-like mix | Apple M2, `61e0a108` | 21.0 MB | 7.4 MB |
+
+On Linux x86_64 at `bbe33d754` the same SDP-like mix measures 38.7 MB → 8.2 MB
+(`.text` + rodata).
+
+**Cost.** Fat LTO is a release-profile setting, not a development one: on an M2
+(8 cores) an incremental rebuild after a one-line leaf change takes about 98 s instead
+of 1.9 s, and peak RSS is 2.3 GB instead of 0.9 GB.
+
+**Next step: dtype features.** What fat LTO leaves is mostly f32/c32 code. A build that
+needs only some dtypes can drop the rest with `default-features = false`; see
+[Cargo features](https://docs.rs/tenferro-cpu) of `tenferro-cpu`.
+
+**Limit.** The fat-LTO result holds only while the engine trait object does not escape,
+that is, is not stored or passed through `black_box`. A trait object that escapes keeps
+the vtable (15.0 MB in the M2 cholesky probe). It was not measured on the AD or graph
+runtime path, which takes `&mut dyn ExecutionEngine`.
+
 ## Project
 
 **Stability.** tenferro-rs is a pre-1.0 experimental research platform;
