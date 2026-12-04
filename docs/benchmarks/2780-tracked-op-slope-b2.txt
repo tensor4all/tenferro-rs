@@ -1,0 +1,60 @@
+# #2780 tracked per-op cost (the #2775 reproducer: a chain of `exp` on [2,2] f32,
+# slope from N=10 to N=100).
+# host: AMD Ryzen AI 9 HX 470, shared with other users; release; taskset -c 2
+# harness: crates/tenferro-ad/benches/eager_tracked_op_slope.rs
+#   (slope_us_per_op = (t(100) - t(10)) / 90, harness = false, hand-timed)
+# fetched with: taskset -c 2 cargo bench -p tenferro-ad --bench eager_tracked_op_slope --no-run,
+# then the binary; both binaries are the same bench source, the "before" one built from
+# 32955e6fc (this bundle's phase-1 tip) and the "after" one from this phase's commit.
+#
+# three alternating runs of each binary, same host, same pinned CPU:
+#   before 1: concrete 0.81 | untracked 1.26 | tracked 3.94
+#   after  1: concrete 0.86 | untracked 1.39 | tracked 2.22
+#   before 2: concrete 0.83 | untracked 1.42 | tracked 4.20
+#   after  2: concrete 0.86 | untracked 1.37 | tracked 2.22
+#   before 3: concrete 0.85 | untracked 1.35 | tracked 4.16
+#   after  3: concrete 0.87 | untracked 1.38 | tracked 2.30
+#
+# tracked per-op slope: 3.94-4.20 us -> 2.22-2.30 us, -46% against the phase-1 tip.
+# concrete and untracked are unchanged within host noise, as they should be: neither
+# enters the AD registry.
+run,binary,concrete_us_per_op,untracked_us_per_op,tracked_us_per_op
+1,before,0.81,1.26,3.94
+1,after,0.86,1.39,2.22
+2,before,0.83,1.42,4.20
+2,after,0.86,1.37,2.22
+3,before,0.85,1.35,4.16
+3,after,0.87,1.38,2.30
+#
+# Where the 4.07 us went, by the built-in eager-op profiler (temporary sections,
+# all removed before the commit except the pre-existing ones):
+#   before: new_tracked_result 1.58 us, exec_single_output 1.01, record_outputs 0.65,
+#           collect_input_reads 0.21, finish_residuals 0.14, context_check + scan 0.10
+#   inside new_tracked_result before: AllocationGroup::from_tensors 1.10 us (the
+#           single-binding path built a temporary group and merged it), from_parts 0.85
+#   inside record_outputs before: TensorMeta/SymDim/ShapeExtent build 0.30 us,
+#           op_with_meta 0.10, the rest the boxed inputs and the trace Vec
+#
+# Changes measured here:
+#   0. backward_from_seed selects the leaves reachable from the journal walk and
+#      looks up only their entries, under one registry lock (was: a sweep of every
+#      grad slot before picking targets). Two counters pin it:
+#      `eager_backward_slot_lookup_count` == 2 with 100 unrelated live variables
+#      (`backward_looks_up_only_the_reachable_leaves`) and
+#      `eager_registry_lock_count` == 1 per tracked op
+#      (`a_tracked_op_takes_one_registry_lock`).
+#   1. AdValueRecord::from_tensor keeps one owned tensor instead of building a
+#      one-binding allocation group and merging it: 1.10 us -> 0.09 us. The
+#      untracked path already did this; the two are now one function.
+#   2. from_parts registers the gradient slot and the value record with one lock
+#      acquisition and one map entry (was two Mutex<HashMap> inserts).
+#   3. That map uses a fingerprint hasher: ValueKey's Hash already folds a cached
+#      structural fingerprint, so SipHash was spending its setup on 8 bytes. No
+#      dependency added.
+#   4. record_outputs passes the concrete per-output metadata straight to the node
+#      instead of building TensorMeta -> SymDim -> ShapeExtent per axis and reading
+#      the constant straight back: 0.65 us -> 0.34 us.
+#
+# Still open in the tracked path: exec_single_output (1.0 us) is the backend kernel
+# itself, the same as the untracked path's exec_single_output_read; the remaining
+# tracked-only overhead is ~0.9 us over untracked, of which ~0.34 is record_outputs.

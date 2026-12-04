@@ -119,14 +119,15 @@ pub use view::{AsView, Erased, Repr, Typed};
 pub use default_scalars::{DefaultScalars, DefaultScalarsRef, DefaultScalarsView};
 
 pub use types::{
-    col_major_strides, AllocationDomainId, AllocationId, BackendStorage, BackendStorageHandle,
-    ColMajorView, ColMajorViewMut, CpuDomainId, DType, DeviceAccessError, DeviceAccessRequest,
-    DeviceId, DeviceKind, DynRank, Dynamic, Gpu, GpuBackendKind, Host, HostAccessError,
-    HostReadGuard, HostWriteGuard, MemoryKind, Placement, PreparedDeviceAccess, Rank,
-    Representation, SharedTensorAllocationDomain, StorageBuffer, StridedSliceSpec, Tensor,
-    TensorLayout, TensorRank, TensorRead, TensorScalar, TensorStorageRef, TensorStorageRefMut,
-    TensorValue, TensorView, TensorViewMut, TensorWrite, TypedTensor, TypedTensorView,
-    TypedTensorViewMut, TypedTensorViewMutSplit, TypedTensorWrite,
+    col_major_strides, reshape_layout, shape_vec, slice_layout, stride_vec, tensor_layout,
+    AllocationDomainId, AllocationId, BackendStorage, BackendStorageHandle, ColMajorView,
+    ColMajorViewMut, CpuDomainId, DType, DeviceAccessError, DeviceAccessRequest, DeviceId,
+    DeviceKind, DynRank, Dynamic, Gpu, GpuBackendKind, Host, HostAccessError, HostReadGuard,
+    HostWriteGuard, MemoryKind, Placement, PreparedDeviceAccess, Rank, Representation,
+    SharedTensorAllocationDomain, StorageBuffer, StridedSliceSpec, Tensor, TensorLayout,
+    TensorRank, TensorRead, TensorScalar, TensorStorageRef, TensorStorageRefMut, TensorValue,
+    TensorView, TensorViewMut, TensorWrite, TypedTensor, TypedTensorView, TypedTensorViewMut,
+    TypedTensorViewMutSplit, TypedTensorWrite,
 };
 
 mod storage;

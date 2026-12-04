@@ -95,6 +95,14 @@ name = "eager_tracked_copies"
 harness = false
 
 [[bench]]
+name = "eager_materialization_probe"
+harness = false
+
+[[bench]]
+name = "eager_tracked_op_slope"
+harness = false
+
+[[bench]]
 name = "prepare_hit"
 harness = false
 

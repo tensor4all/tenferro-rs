@@ -595,19 +595,30 @@ impl<'e, 'r> EngineSet<'e, 'r> {
     }
 
     fn index_of(&self, engine_id: &EngineId) -> Result<usize> {
+        // A single-target run ([`run_cached`], the per-node AD loops) resolves
+        // every command's engine without scanning the target list (#2796).
+        if let [target] = self.targets {
+            return if target.engine_id() == engine_id {
+                Ok(0)
+            } else {
+                Err(self.unknown_engine(engine_id))
+            };
+        }
         self.targets
             .iter()
             .position(|target| target.engine_id() == engine_id)
-            .ok_or_else(|| {
-                Error::runtime_state(
-                    "Runtime::run",
-                    ErrorPhase::Execution,
-                    format!(
-                        "the prepared schedule uses engine {:?}, which is not among the run's engines",
-                        engine_id.as_str()
-                    ),
-                )
-            })
+            .ok_or_else(|| self.unknown_engine(engine_id))
+    }
+
+    fn unknown_engine(&self, engine_id: &EngineId) -> Error {
+        Error::runtime_state(
+            "Runtime::run",
+            ErrorPhase::Execution,
+            format!(
+                "the prepared schedule uses engine {:?}, which is not among the run's engines",
+                engine_id.as_str()
+            ),
+        )
     }
 
     fn engine(&mut self, engine_id: &EngineId) -> Result<&mut dyn ExecutionEngine> {
@@ -1087,11 +1098,16 @@ fn execute_scheduled_slots_into<'input>(
                                 )?;
                                 if applied {
                                     region_counters.record_fused();
-                                    validate_region_outputs(
-                                        region,
-                                        location,
-                                        slots.execution_ref(),
-                                    )?;
+                                    // Same rule as a single command: a cached
+                                    // release run trusts the engine's residency
+                                    // (#2796).
+                                    if !engines.trust_outputs {
+                                        validate_region_outputs(
+                                            region,
+                                            location,
+                                            slots.execution_ref(),
+                                        )?;
+                                    }
                                     return slots.publish_region(region, location);
                                 }
                                 // The backend rejected the fusion: execute the
@@ -1114,12 +1130,14 @@ fn execute_scheduled_slots_into<'input>(
                                         operations,
                                         slots.execution(),
                                     )?;
-                                    validate_instruction_outputs(
-                                        instruction_index,
-                                        instruction,
-                                        member_location,
-                                        slots.execution_ref(),
-                                    )?;
+                                    if !engines.trust_outputs {
+                                        validate_instruction_outputs(
+                                            instruction_index,
+                                            instruction,
+                                            member_location,
+                                            slots.execution_ref(),
+                                        )?;
+                                    }
                                     slots.publish_command(instruction, member_location)?;
                                 }
                                 Ok(())

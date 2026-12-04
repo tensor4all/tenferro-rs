@@ -73,6 +73,7 @@ mod context;
 mod eager;
 mod eager_backend;
 pub(crate) mod eager_exec;
+mod eager_materialization;
 pub(crate) mod eager_ops;
 pub mod extension;
 pub mod prelude;
@@ -86,13 +87,14 @@ mod transform_cache;
 pub use context::{AdContext, AdContextBuilder, AdContextCacheStats};
 #[doc(hidden)]
 pub use eager::{
-    eager_backward_slot_lookup_count, eager_gradient_store_copy_counts,
-    eager_value_materialization_counts,
+    eager_backward_slot_lookup_count, eager_gradient_store_copy_counts, eager_registry_lock_count,
 };
 pub use eager::{
     EagerNoGradGuard, EagerRuntime, EagerRuntimeCacheStats, EagerSession, EagerTensor,
     EagerTraceCaptureGuard, GradientValue, IntoValueError, ValueGuard,
 };
+#[doc(hidden)]
+pub use eager_materialization::{eager_materialization_counts, EagerMaterializationCounts};
 pub use shape_packing::EagerSliceBuilder;
 pub(crate) use tenferro_runtime::scalar_semantics;
 pub use transform_cache::AdTransformCacheLimits;

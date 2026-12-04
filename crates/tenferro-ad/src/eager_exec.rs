@@ -110,7 +110,7 @@ impl<'a> ConcreteTensorRead<'a> {
 }
 
 fn materialize_tensor_read(exec: &mut dyn Engine, input: TensorRead<'_>) -> Result<Tensor> {
-    exec.to_contiguous_read(input).map_err(Error::from)
+    crate::eager_materialization::to_contiguous_read(exec, input).map_err(Error::from)
 }
 
 fn concrete_tensor_read<'a>(
@@ -120,7 +120,7 @@ fn concrete_tensor_read<'a>(
     match input {
         TensorRead::Tensor(tensor) => Ok(ConcreteTensorRead::Borrowed(tensor)),
         TensorRead::View(view) => Ok(ConcreteTensorRead::Owned(Box::new(
-            exec.to_contiguous_read(TensorRead::from_view(view))
+            crate::eager_materialization::to_contiguous_read(exec, TensorRead::from_view(view))
                 .map_err(Error::from)?,
         ))),
     }

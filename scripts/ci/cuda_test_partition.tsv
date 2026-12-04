@@ -17,6 +17,7 @@ host	tenferro-ad	eager::tests::availability::backward_rejects_absent_derivative_
 host	tenferro-ad	eager::tests::availability::backward_rejects_empty_gradients_but_storage_allows_empty_groups
 host	tenferro-ad	eager::tests::availability::semantic_ad_ignores_retired_switch_in_fresh_processes
 host	tenferro-ad	eager::tests::availability::semantic_ad_returns_gradients_without_an_enable_switch
+host	tenferro-ad	eager::tests::a_tracked_op_takes_one_registry_lock
 host	tenferro-ad	eager::tests::dropped_values_do_not_accumulate_in_the_runtime_registries
 host	tenferro-ad	eager::tests::eager_backward_with_accepts_vector_cotangent_seed
 host	tenferro-ad	eager::tests::eager_backward_with_rejects_mismatched_seed_shape
@@ -310,6 +311,9 @@ host	tenferro-ad::integration	eager_copy_counts::a_tracked_add_materializes_no_i
 host	tenferro-ad::integration	eager_copy_counts::a_tracked_dot_general_materializes_no_inputs
 host	tenferro-ad::integration	eager_copy_counts::backward_looks_up_only_the_reachable_leaves
 host	tenferro-ad::integration	eager_copy_counts::gradients_of_tracked_ops_are_unchanged
+host	tenferro-ad::integration	eager_copy_counts::into_value_refuses_a_structural_view_and_still_extracts_an_owner
+host	tenferro-ad::integration	eager_copy_counts::leaves_and_untracked_inputs_are_retained_without_materializing
+host	tenferro-ad::integration	eager_copy_counts::structural_ops_share_the_retained_container
 host	tenferro-ad::integration	eager_copy_counts::the_first_backward_stores_gradients_without_copying_and_the_second_accumulates
 host	tenferro-ad::integration	eager_device_placement_contract::eager_ad_seed_and_missing_tangent_zeroes_are_uploaded
 host	tenferro-ad::integration	eager_device_placement_contract::eager_generated_constant_and_shape_outputs_are_uploaded_before_backend_ops

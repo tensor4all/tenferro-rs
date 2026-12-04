@@ -4,7 +4,7 @@
 
 use std::hint::black_box;
 use std::time::Instant;
-use tenferro_ad::{eager_value_materialization_counts as counts, EagerRuntime, Tensor};
+use tenferro_ad::{eager_materialization_counts as counts, EagerRuntime, Tensor};
 use tenferro_cpu::CpuEngine;
 
 fn cpu_now() -> String {
@@ -51,11 +51,10 @@ fn main() {
     let c0 = counts();
     ctx.with_eager_session(&mut engine, |s| s.add(&a, &b))
         .unwrap();
-    let c1 = counts();
+    let add_copies = counts().since(c0).total();
     println!(
         "tracked_add_materializations calls={} bytes={}",
-        c1.0 - c0.0,
-        c1.1 - c0.1
+        add_copies.0, add_copies.1
     );
     let add_us = median_us(
         || {
@@ -79,11 +78,10 @@ fn main() {
     ctx.clear_grads().unwrap();
     ctx.with_eager_session(&mut engine, |s| s.backward(&loss))
         .unwrap();
-    let c1 = counts();
+    let backward_copies = counts().since(c0).total();
     println!(
         "first_backward_materializations calls={} bytes={}",
-        c1.0 - c0.0,
-        c1.1 - c0.1
+        backward_copies.0, backward_copies.1
     );
     let bw_us = median_us(
         || {
