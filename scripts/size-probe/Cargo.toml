@@ -23,6 +23,8 @@ tenferro-tensor = { path = "../../crates/tenferro-tensor" }
 # `linalg` adds the #2764 SDP-like mix (cholesky, eigh, svd, solve) on top of the engine ops. The nightly
 # symbol check builds with it: the linalg dispatch tables are gated like the engine's.
 linalg = ["dep:tenferro-linalg"]
+# The #2764 cholesky probe: one `cholesky` and nothing else (needs `linalg`).
+cholesky-only = ["linalg"]
 # The probe's own feature names are the library's: `--features full` is today's build, and
 # `--features dtype-f64,dtype-c64` the f64/c64-only build the nightly symbol check inspects.
 dtype-f64 = ["tenferro-cpu/dtype-f64", "tenferro-linalg?/dtype-f64"]

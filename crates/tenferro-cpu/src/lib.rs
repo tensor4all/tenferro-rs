@@ -2,9 +2,31 @@
 //!
 //! There is one CPU backend: faer-backed `tlinalg` for linalg and
 //! `cpueinsum`/`tcontract` for contraction, linked unconditionally. The crate has
-//! no backend feature; its only two features, `ledger` and `route-report`, are
-//! off by default, gate host-check hooks that are `#[doc(hidden)]`, and change no
-//! numerical path.
+//! no backend feature. `ledger` and `route-report` are off by default, gate
+//! host-check hooks that are `#[doc(hidden)]`, and change no numerical path; the
+//! kernel-selection features are listed under [Cargo features](#cargo-features).
+//!
+//! # Cargo features
+//!
+//! | Feature | Enables |
+//! |---|---|
+//! | `full` (default) | Every kernel below: the union of the `dtype-*` and op-family features. `ledger` and `route-report` are not part of it. |
+//! | `dtype-f64`, `dtype-f32` | Real kernels. |
+//! | `dtype-c64`, `dtype-c32` | Complex kernels; each turns on the real dtype of the same precision (`dtype-c64` turns on `dtype-f64`, `dtype-c32` turns on `dtype-f32`), because complex `abs`, `eigh` eigenvalues and `svd` singular values are real. |
+//! | `dtype-i32`, `dtype-i64`, `dtype-bool` | Integer and boolean kernels. |
+//! | `fused` | The fused elementwise executor (`tenferro-cpu-fused`). |
+//! | `nn` | Softmax and fused-activation kernels (`strided-nn`, `elem-simd-math`). |
+//! | `simd-math` | The vectorised `exp`/`log`/... kernels (`elem-simd-math`); off, the same op runs the scalar `libm` path, a performance trade rather than a fallback. |
+//! | `ledger`, `route-report` | Host-check hooks, off by default. |
+//!
+//! The features only choose which kernels are compiled; they never touch the CPU instruction
+//! set (SIMD is picked at run time, never at build time). Tensor types and public signatures do
+//! not depend on them: creating a `c64` tensor always succeeds. Running a kernel that was
+//! compiled out returns `Error::Unsupported` naming the missing feature; it never casts to
+//! another dtype and never falls back to a slower path. A smaller build is explicit:
+//! `default-features = false, features = ["dtype-f64"]`. `tenferro-linalg`, `tenferro-einsum`
+//! and `tenferro-fft` expose the same names and forward them here. The single-precision and
+//! complex buffer-pool slots exist in every build (storage, not kernels).
 //!
 //! A [`CpuEngine`] owns one [`Pool`] built by the caller (or none) and the
 //! workspace its operations write. Every operation takes the engine as `&mut`:

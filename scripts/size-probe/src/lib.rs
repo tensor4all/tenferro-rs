@@ -9,7 +9,9 @@ use std::hint::black_box;
 
 use tenferro_cpu::CpuEngine;
 #[cfg(feature = "linalg")]
-use tenferro_linalg::{LinalgOps, TriangularSolveOptions};
+use tenferro_linalg::LinalgOps;
+#[cfg(all(feature = "linalg", not(feature = "cholesky-only")))]
+use tenferro_linalg::TriangularSolveOptions;
 use tenferro_tensor::{DotGeneralConfig, Engine, Tensor, TensorRead};
 
 fn spd(n: usize) -> Tensor {
@@ -28,6 +30,7 @@ fn spd(n: usize) -> Tensor {
 }
 
 /// The engine ops the mix is built from, on `f64` and (when compiled in) `c64`; no `tenferro-linalg`.
+#[cfg_attr(feature = "cholesky-only", allow(dead_code))]
 fn run_engine_ops(n: usize, engine: &mut dyn Engine) -> tenferro_tensor::Result<f64> {
     let a = spd(n);
     let config = DotGeneralConfig {
@@ -63,7 +66,7 @@ fn run_engine_ops(n: usize, engine: &mut dyn Engine) -> tenferro_tensor::Result<
     Ok(total)
 }
 
-#[cfg(feature = "linalg")]
+#[cfg(all(feature = "linalg", not(feature = "cholesky-only")))]
 fn run_linalg(n: usize, engine: &mut dyn Engine) -> tenferro_tensor::Result<f64> {
     let a = spd(n);
     let b = spd(n);
@@ -93,7 +96,20 @@ fn run_linalg(n: usize, engine: &mut dyn Engine) -> tenferro_tensor::Result<f64>
     Ok(total)
 }
 
+/// The #2764 cholesky probe: a single `cholesky` through `&mut dyn Engine` and nothing else.
+#[cfg(feature = "cholesky-only")]
+#[no_mangle]
+pub extern "C" fn tenferro_size_probe_mix(n: usize) -> f64 {
+    let mut engine = CpuEngine::serial();
+    let handle: &mut dyn Engine = black_box(&mut engine);
+    spd(n)
+        .cholesky(handle)
+        .and_then(|l| Ok(l.as_slice::<f64>()?.iter().sum::<f64>()))
+        .unwrap_or(f64::NAN)
+}
+
 /// Runs the mix on an `n x n` problem and returns the checksum (NaN on error).
+#[cfg(not(feature = "cholesky-only"))]
 #[no_mangle]
 pub extern "C" fn tenferro_size_probe_mix(n: usize) -> f64 {
     let mut engine = CpuEngine::serial();
