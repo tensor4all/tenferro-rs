@@ -289,6 +289,7 @@ pub(crate) use structural::{
 pub mod linalg_interop {
     pub use crate::buffer_pool::{BufferPool, PoolScalar};
     pub use tenferro_cpu_basic::PooledUninitOutput;
+    pub use tenferro_cpu_basic::{dtype_disabled, dtype_enabled};
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -543,14 +544,23 @@ pub(crate) fn copy_tensor_read_into(
             #[allow(unreachable_patterns)]
             other => Err(tenferro_cpu_basic::dtype_disabled("read_refusal", other)),
         },
+        #[cfg(feature = "dtype-f32")]
         TensorRead::View(TensorView::F32(src)) => copy_source!(F32, src),
+        #[cfg(feature = "dtype-f64")]
         TensorRead::View(TensorView::F64(src)) => copy_source!(F64, src),
+        #[cfg(feature = "dtype-i32")]
         TensorRead::View(TensorView::I32(src)) => copy_source!(I32, src),
+        #[cfg(feature = "dtype-i64")]
         TensorRead::View(TensorView::I64(src)) => copy_source!(I64, src),
+        #[cfg(feature = "dtype-bool")]
         TensorRead::View(TensorView::Bool(src)) => copy_source!(Bool, src),
+        #[cfg(feature = "dtype-c32")]
         TensorRead::View(TensorView::C32(src)) => copy_source!(C32, src),
+        #[cfg(feature = "dtype-c64")]
         TensorRead::View(TensorView::C64(src)) => copy_source!(C64, src),
         // A caller-owned payload is opaque here, so it cannot be copied into a
+        #[allow(unreachable_patterns)]
+        TensorRead::View(other) => Err(tenferro_cpu_basic::dtype_disabled("cpu", other.dtype())),
     }
 }
 

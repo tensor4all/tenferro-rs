@@ -704,6 +704,7 @@ pub fn add_with_pool(
                 "add"
             )
         }
+        #[cfg(feature = "dtype-c32")]
         (DType::F32, DType::C32)
             if pair_operand::<f32>("add", lhs, rhs, lhs)?
                 .shape()
@@ -715,6 +716,7 @@ pub fn add_with_pool(
             let out = typed_add_with_pool(buffers, &scalar, other, exec)?;
             Ok(Tensor::from_typed::<Complex<f32>>(out))
         }
+        #[cfg(feature = "dtype-c32")]
         (DType::C32, DType::F32)
             if pair_operand::<f32>("add", lhs, rhs, rhs)?
                 .shape()
@@ -726,6 +728,7 @@ pub fn add_with_pool(
             let out = typed_add_with_pool(buffers, first, &scalar, exec)?;
             Ok(Tensor::from_typed::<Complex<f32>>(out))
         }
+        #[cfg(feature = "dtype-c64")]
         (DType::F64, DType::C64)
             if pair_operand::<f64>("add", lhs, rhs, lhs)?
                 .shape()
@@ -737,6 +740,7 @@ pub fn add_with_pool(
             let out = typed_add_with_pool(buffers, &scalar, other, exec)?;
             Ok(Tensor::from_typed::<Complex<f64>>(out))
         }
+        #[cfg(feature = "dtype-c64")]
         (DType::C64, DType::F64)
             if pair_operand::<f64>("add", lhs, rhs, rhs)?
                 .shape()
@@ -804,18 +808,27 @@ macro_rules! dispatch_read_same_variant {
 /// operation.
 macro_rules! dispatch_read_presets {
     ($buffers:expr, $exec:expr, $lhs:expr, $rhs:expr, $float:ident, $integer:ident) => {
+        #[cfg(feature = "dtype-c32")]
         dispatch_read_real_complex_scalar!($buffers, $exec, $lhs, $rhs, F32, C32, $float);
+        #[cfg(feature = "dtype-c64")]
         dispatch_read_real_complex_scalar!($buffers, $exec, $lhs, $rhs, F64, C64, $float);
 
+        #[cfg(feature = "dtype-f32")]
         dispatch_read_same_variant!($buffers, $exec, $lhs, $rhs, F32, $float);
+        #[cfg(feature = "dtype-f64")]
         dispatch_read_same_variant!($buffers, $exec, $lhs, $rhs, F64, $float);
+        #[cfg(feature = "dtype-i32")]
         dispatch_read_same_variant!($buffers, $exec, $lhs, $rhs, I32, $integer);
+        #[cfg(feature = "dtype-i64")]
         dispatch_read_same_variant!($buffers, $exec, $lhs, $rhs, I64, $integer);
+        #[cfg(feature = "dtype-c32")]
         dispatch_read_same_variant!($buffers, $exec, $lhs, $rhs, C32, $float);
+        #[cfg(feature = "dtype-c64")]
         dispatch_read_same_variant!($buffers, $exec, $lhs, $rhs, C64, $float);
     };
 }
 
+#[allow(unused_macros)]
 macro_rules! dispatch_read_real_complex_scalar {
     ($buffers:expr, $exec:expr, $lhs:expr, $rhs:expr, $real_variant:ident, $complex_variant:ident, $func:ident) => {
         match (&$lhs, &$rhs) {
@@ -995,6 +1008,7 @@ pub fn sub_with_pool(
                 "sub"
             )
         }
+        #[cfg(feature = "dtype-c32")]
         (DType::F32, DType::C32)
             if pair_operand::<f32>("sub", lhs, rhs, lhs)?
                 .shape()
@@ -1006,6 +1020,7 @@ pub fn sub_with_pool(
             let out = typed_sub_with_pool(buffers, &scalar, other, exec)?;
             Ok(Tensor::from_typed::<Complex<f32>>(out))
         }
+        #[cfg(feature = "dtype-c32")]
         (DType::C32, DType::F32)
             if pair_operand::<f32>("sub", lhs, rhs, rhs)?
                 .shape()
@@ -1017,6 +1032,7 @@ pub fn sub_with_pool(
             let out = typed_sub_with_pool(buffers, first, &scalar, exec)?;
             Ok(Tensor::from_typed::<Complex<f32>>(out))
         }
+        #[cfg(feature = "dtype-c64")]
         (DType::F64, DType::C64)
             if pair_operand::<f64>("sub", lhs, rhs, lhs)?
                 .shape()
@@ -1028,6 +1044,7 @@ pub fn sub_with_pool(
             let out = typed_sub_with_pool(buffers, &scalar, other, exec)?;
             Ok(Tensor::from_typed::<Complex<f64>>(out))
         }
+        #[cfg(feature = "dtype-c64")]
         (DType::C64, DType::F64)
             if pair_operand::<f64>("sub", lhs, rhs, rhs)?
                 .shape()
@@ -1149,6 +1166,7 @@ pub fn mul_with_pool(
                 "mul"
             )
         }
+        #[cfg(feature = "dtype-c32")]
         (DType::F32, DType::C32)
             if pair_operand::<f32>("mul", lhs, rhs, lhs)?
                 .shape()
@@ -1160,6 +1178,7 @@ pub fn mul_with_pool(
             let out = typed_mul_with_pool(buffers, &scalar, other, exec)?;
             Ok(Tensor::from_typed::<Complex<f32>>(out))
         }
+        #[cfg(feature = "dtype-c32")]
         (DType::C32, DType::F32)
             if pair_operand::<f32>("mul", lhs, rhs, rhs)?
                 .shape()
@@ -1171,6 +1190,7 @@ pub fn mul_with_pool(
             let out = typed_mul_with_pool(buffers, first, &scalar, exec)?;
             Ok(Tensor::from_typed::<Complex<f32>>(out))
         }
+        #[cfg(feature = "dtype-c64")]
         (DType::F64, DType::C64)
             if pair_operand::<f64>("mul", lhs, rhs, lhs)?
                 .shape()
@@ -1182,6 +1202,7 @@ pub fn mul_with_pool(
             let out = typed_mul_with_pool(buffers, &scalar, other, exec)?;
             Ok(Tensor::from_typed::<Complex<f64>>(out))
         }
+        #[cfg(feature = "dtype-c64")]
         (DType::C64, DType::F64)
             if pair_operand::<f64>("mul", lhs, rhs, rhs)?
                 .shape()
@@ -1282,13 +1303,25 @@ fn read_as_cpu_view(input: TensorRead<'_>) -> crate::Result<CpuReadView<'_>> {
                 other,
             )),
         },
+        #[cfg(feature = "dtype-f32")]
         TensorRead::View(TensorView::F32(view)) => Ok(CpuReadView::F32(view)),
+        #[cfg(feature = "dtype-f64")]
         TensorRead::View(TensorView::F64(view)) => Ok(CpuReadView::F64(view)),
+        #[cfg(feature = "dtype-i32")]
         TensorRead::View(TensorView::I32(view)) => Ok(CpuReadView::I32(view)),
+        #[cfg(feature = "dtype-i64")]
         TensorRead::View(TensorView::I64(view)) => Ok(CpuReadView::I64(view)),
+        #[cfg(feature = "dtype-bool")]
         TensorRead::View(TensorView::Bool(view)) => Ok(CpuReadView::Bool(view)),
+        #[cfg(feature = "dtype-c32")]
         TensorRead::View(TensorView::C32(view)) => Ok(CpuReadView::C32(view)),
+        #[cfg(feature = "dtype-c64")]
         TensorRead::View(TensorView::C64(view)) => Ok(CpuReadView::C64(view)),
+        #[allow(unreachable_patterns)]
+        TensorRead::View(other) => Err(tenferro_cpu_basic::dtype_disabled(
+            "read_as_cpu_view",
+            other.dtype(),
+        )),
     }
 }
 
@@ -1639,6 +1672,7 @@ pub fn div_with_pool(
                 "div"
             )
         }
+        #[cfg(feature = "dtype-c32")]
         (DType::F32, DType::C32)
             if pair_operand::<f32>("div", lhs, rhs, lhs)?
                 .shape()
@@ -1650,6 +1684,7 @@ pub fn div_with_pool(
             let out = typed_div_with_pool(buffers, &scalar, other, exec)?;
             Ok(Tensor::from_typed::<Complex<f32>>(out))
         }
+        #[cfg(feature = "dtype-c32")]
         (DType::C32, DType::F32)
             if pair_operand::<f32>("div", lhs, rhs, rhs)?
                 .shape()
@@ -1661,6 +1696,7 @@ pub fn div_with_pool(
             let out = typed_div_with_pool(buffers, first, &scalar, exec)?;
             Ok(Tensor::from_typed::<Complex<f32>>(out))
         }
+        #[cfg(feature = "dtype-c64")]
         (DType::F64, DType::C64)
             if pair_operand::<f64>("div", lhs, rhs, lhs)?
                 .shape()
@@ -1672,6 +1708,7 @@ pub fn div_with_pool(
             let out = typed_div_with_pool(buffers, &scalar, other, exec)?;
             Ok(Tensor::from_typed::<Complex<f64>>(out))
         }
+        #[cfg(feature = "dtype-c64")]
         (DType::C64, DType::F64)
             if pair_operand::<f64>("div", lhs, rhs, rhs)?
                 .shape()

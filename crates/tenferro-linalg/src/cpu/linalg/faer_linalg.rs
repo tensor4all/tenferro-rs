@@ -8,7 +8,9 @@
 
 use crate::cpu::linalg::HostView;
 use faer::{MatMut, MatRef};
-use num_complex::{Complex32, Complex64};
+#[cfg(feature = "dtype-c32")]
+use num_complex::Complex32;
+use num_complex::Complex64;
 use strided_view::{RawStridedMut, RawStridedRef};
 
 use tcontract_exec::Exec;
@@ -254,6 +256,7 @@ fn same_slice_mut<T>(data: &mut [T]) -> &mut [T] {
     data
 }
 
+#[allow(unused_macros)]
 macro_rules! impl_complex_faer_casts {
     ($to_faer_slice:ident, $to_faer_slice_mut:ident, $complex:ty, $faer_complex:ty) => {
         const _: () = {
@@ -281,12 +284,14 @@ macro_rules! impl_complex_faer_casts {
     };
 }
 
+#[cfg(feature = "dtype-c32")]
 impl_complex_faer_casts!(
     complex32_to_faer_slice,
     complex32_to_faer_slice_mut,
     Complex32,
     faer::c32
 );
+#[cfg(feature = "dtype-c64")]
 impl_complex_faer_casts!(
     complex64_to_faer_slice,
     complex64_to_faer_slice_mut,
@@ -294,6 +299,7 @@ impl_complex_faer_casts!(
     faer::c64
 );
 
+#[cfg(feature = "dtype-f32")]
 impl_faer_linalg!(
     f32,
     f32,
@@ -306,6 +312,7 @@ impl_faer_linalg!(
     same_slice_mut,
     Complex32
 );
+#[cfg(feature = "dtype-f64")]
 impl_faer_linalg!(
     f64,
     f64,
@@ -318,6 +325,7 @@ impl_faer_linalg!(
     same_slice_mut,
     Complex64
 );
+#[cfg(feature = "dtype-c32")]
 impl_faer_linalg!(
     Complex32,
     f32,
@@ -344,6 +352,7 @@ impl_faer_linalg!(
     complex32_to_faer_slice_mut,
     Complex32
 );
+#[cfg(feature = "dtype-c64")]
 impl_faer_linalg!(
     Complex64,
     f64,
@@ -1442,18 +1451,22 @@ where
 macro_rules! owned_dispatch {
     ($input:expr, $op:expr, |$typed:ident| $body:expr) => {
         match $input {
+            #[cfg(feature = "dtype-f32")]
             TensorView::F32(view) => {
                 let $typed = view.clone().into_dynamic();
                 $body
             }
+            #[cfg(feature = "dtype-f64")]
             TensorView::F64(view) => {
                 let $typed = view.clone().into_dynamic();
                 $body
             }
+            #[cfg(feature = "dtype-c32")]
             TensorView::C32(view) => {
                 let $typed = view.clone().into_dynamic();
                 $body
             }
+            #[cfg(feature = "dtype-c64")]
             TensorView::C64(view) => {
                 let $typed = view.clone().into_dynamic();
                 $body

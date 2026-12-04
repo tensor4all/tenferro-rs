@@ -258,13 +258,24 @@ fn read_as_analytic_view(input: TensorRead<'_>) -> crate::Result<AnalyticReadVie
                 ));
             }
         },
+        #[cfg(feature = "dtype-f32")]
         TensorRead::View(TensorView::F32(view)) => AnalyticReadView::F32(view),
+        #[cfg(feature = "dtype-f64")]
         TensorRead::View(TensorView::F64(view)) => AnalyticReadView::F64(view),
+        #[cfg(feature = "dtype-i32")]
         TensorRead::View(TensorView::I32(view)) => AnalyticReadView::I32(view),
+        #[cfg(feature = "dtype-i64")]
         TensorRead::View(TensorView::I64(view)) => AnalyticReadView::I64(view),
+        #[cfg(feature = "dtype-bool")]
         TensorRead::View(TensorView::Bool(_)) => AnalyticReadView::Bool,
+        #[cfg(feature = "dtype-c32")]
         TensorRead::View(TensorView::C32(view)) => AnalyticReadView::C32(view),
+        #[cfg(feature = "dtype-c64")]
         TensorRead::View(TensorView::C64(view)) => AnalyticReadView::C64(view),
+        #[allow(unreachable_patterns)]
+        TensorRead::View(other) => {
+            return Err(tenferro_cpu_basic::dtype_disabled("cpu", other.dtype()));
+        }
     })
 }
 
@@ -493,6 +504,114 @@ where
     Ok(unsafe { out.assume_init_recycled()? })
 }
 
+/// Typed read dispatch of the analytic kernels: the table `tenferro_tensor::with_scalar_read!`
+/// expands, with one `cfg`-gated arm per dtype so a compiled-out dtype instantiates nothing.
+/// A dtype without an arm (compiled out, or outside the operation's set) is refused.
+macro_rules! with_analytic_read {
+    ($read:expr, float_complex, $op:expr, |$view:ident| $body:block) => {{
+        let read = $read;
+        let dtype = read.dtype();
+        let refuse = || {
+            tenferro_cpu_basic::unsupported_dtype_or_disabled(
+                $op,
+                dtype,
+                "backend cpu does not support this operation/dtype",
+            )
+        };
+        match read {
+            TensorRead::Tensor(tensor) => match tensor.dtype() {
+                #[cfg(feature = "dtype-f32")]
+                DType::F32 => {
+                    tenferro_tensor::dispatch::scalar_operand::<f32>(tensor, $op, BackendId::Cpu)
+                        .and_then(|tensor| {
+                            let $view = tensor.as_view();
+                            $body
+                        })
+                }
+                #[cfg(feature = "dtype-f64")]
+                DType::F64 => {
+                    tenferro_tensor::dispatch::scalar_operand::<f64>(tensor, $op, BackendId::Cpu)
+                        .and_then(|tensor| {
+                            let $view = tensor.as_view();
+                            $body
+                        })
+                }
+                #[cfg(feature = "dtype-c32")]
+                DType::C32 => tenferro_tensor::dispatch::scalar_operand::<Complex32>(
+                    tensor,
+                    $op,
+                    BackendId::Cpu,
+                )
+                .and_then(|tensor| {
+                    let $view = tensor.as_view();
+                    $body
+                }),
+                #[cfg(feature = "dtype-c64")]
+                DType::C64 => tenferro_tensor::dispatch::scalar_operand::<Complex64>(
+                    tensor,
+                    $op,
+                    BackendId::Cpu,
+                )
+                .and_then(|tensor| {
+                    let $view = tensor.as_view();
+                    $body
+                }),
+                _ => Err(refuse()),
+            },
+            TensorRead::View(view) => match view {
+                #[cfg(feature = "dtype-f32")]
+                TensorView::F32($view) => $body,
+                #[cfg(feature = "dtype-f64")]
+                TensorView::F64($view) => $body,
+                #[cfg(feature = "dtype-c32")]
+                TensorView::C32($view) => $body,
+                #[cfg(feature = "dtype-c64")]
+                TensorView::C64($view) => $body,
+                _ => Err(refuse()),
+            },
+        }
+    }};
+    ($read:expr, float_only, $op:expr, |$view:ident| $body:block) => {{
+        let read = $read;
+        let dtype = read.dtype();
+        let refuse = || {
+            tenferro_cpu_basic::unsupported_dtype_or_disabled(
+                $op,
+                dtype,
+                "backend cpu does not support this operation/dtype",
+            )
+        };
+        match read {
+            TensorRead::Tensor(tensor) => match tensor.dtype() {
+                #[cfg(feature = "dtype-f32")]
+                DType::F32 => {
+                    tenferro_tensor::dispatch::scalar_operand::<f32>(tensor, $op, BackendId::Cpu)
+                        .and_then(|tensor| {
+                            let $view = tensor.as_view();
+                            $body
+                        })
+                }
+                #[cfg(feature = "dtype-f64")]
+                DType::F64 => {
+                    tenferro_tensor::dispatch::scalar_operand::<f64>(tensor, $op, BackendId::Cpu)
+                        .and_then(|tensor| {
+                            let $view = tensor.as_view();
+                            $body
+                        })
+                }
+                _ => Err(refuse()),
+            },
+            TensorRead::View(view) => match view {
+                #[cfg(feature = "dtype-f32")]
+                TensorView::F32($view) => $body,
+                #[cfg(feature = "dtype-f64")]
+                TensorView::F64($view) => $body,
+                _ => Err(refuse()),
+            },
+        }
+    }};
+}
+
 macro_rules! define_unary_analytic_dispatch {
     ($dispatch_fn:ident, $dispatch_read_with_pool_fn:ident, $op_kind:ident, $elem_fn:ident, $vec:expr) => {
         define_unary_analytic_dispatch!(
@@ -524,22 +643,16 @@ macro_rules! define_unary_analytic_dispatch {
                 dtype,
                 CapabilityAxis::ReadInputs,
             )?;
-            tenferro_tensor::with_scalar_read!(
-                input,
-                $dtypes,
-                backend = BackendId::Cpu,
-                op = stringify!($dispatch_fn),
-                |view| -> crate::Result<Tensor> {
-                    typed_unary_view_tensor_with_pool(
-                        stringify!($dispatch_fn),
-                        buffers,
-                        &view,
-                        $elem,
-                        $vec,
-                        exec,
-                    )
-                }
-            )
+            with_analytic_read!(input, $dtypes, stringify!($dispatch_fn), |view| {
+                typed_unary_view_tensor_with_pool(
+                    stringify!($dispatch_fn),
+                    buffers,
+                    &view,
+                    $elem,
+                    $vec,
+                    exec,
+                )
+            })
         }
     };
 }

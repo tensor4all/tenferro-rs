@@ -185,13 +185,22 @@ fn flatten_compact_read(
             #[allow(unreachable_patterns)]
             other => Err(tenferro_cpu_basic::dtype_disabled("read_refusal", other)),
         },
+        #[cfg(feature = "dtype-f32")]
         TensorRead::View(TensorView::F32(view)) => flatten!(F32, view),
+        #[cfg(feature = "dtype-f64")]
         TensorRead::View(TensorView::F64(view)) => flatten!(F64, view),
+        #[cfg(feature = "dtype-i32")]
         TensorRead::View(TensorView::I32(view)) => flatten!(I32, view),
+        #[cfg(feature = "dtype-i64")]
         TensorRead::View(TensorView::I64(view)) => flatten!(I64, view),
+        #[cfg(feature = "dtype-bool")]
         TensorRead::View(TensorView::Bool(view)) => flatten!(Bool, view),
+        #[cfg(feature = "dtype-c32")]
         TensorRead::View(TensorView::C32(view)) => flatten!(C32, view),
+        #[cfg(feature = "dtype-c64")]
         TensorRead::View(TensorView::C64(view)) => flatten!(C64, view),
+        #[allow(unreachable_patterns)]
+        TensorRead::View(other) => Err(tenferro_cpu_basic::dtype_disabled("cpu", other.dtype())),
     }
 }
 

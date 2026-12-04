@@ -835,25 +835,43 @@ pub(crate) fn dot_fresh(
 ) -> crate::Result<Tensor> {
     crate::dot_runtime::validate_dot_operands(&lhs, &rhs, config, accumulation)?;
     macro_rules! dispatch {
-        ($($variant:ident),*) => { match (crate::preset_view("dot_general", lhs)?, crate::preset_view("dot_general", rhs)?, accumulation.alpha, accumulation.beta) {
-            $((TensorView::$variant(a), TensorView::$variant(b), ContractionScalar::$variant(alpha), ContractionScalar::$variant(beta)) =>
+        ($($(#[$m:meta])* $variant:ident),*) => { match (crate::preset_view("dot_general", lhs)?, crate::preset_view("dot_general", rhs)?, accumulation.alpha, accumulation.beta) {
+            $($(#[$m])* (TensorView::$variant(a), TensorView::$variant(b), ContractionScalar::$variant(alpha), ContractionScalar::$variant(beta)) =>
                 fresh(exec, buffers, plans, slot, a, b, shape, config, accumulation, alpha, beta),)*
             _ => Err(crate::Error::runtime_state("dot_general", "operands and accumulation scalars must have matching supported dtypes")),
         } };
     }
-    dispatch!(F32, F64, C32, C64)
+    dispatch!(
+        #[cfg(feature = "dtype-f32")]
+        F32,
+        #[cfg(feature = "dtype-f64")]
+        F64,
+        #[cfg(feature = "dtype-c32")]
+        C32,
+        #[cfg(feature = "dtype-c64")]
+        C64
+    )
 }
 
 fn writable_view<'a>(out: TensorWrite<'a>, op: &'static str) -> crate::Result<TensorViewMut<'a>> {
     Ok(match out {
         TensorWrite::View(view) => view,
         TensorWrite::Tensor(tensor) => {
-            macro_rules! view { ($($variant:ident => $ty:ty),*) => { match tensor.dtype() {
-                $(tenferro_tensor::DType::$variant => TensorViewMut::$variant(tensor.as_typed_mut::<$ty>()
+            macro_rules! view { ($($(#[$m:meta])* $variant:ident => $ty:ty),*) => { match tensor.dtype() {
+                $($(#[$m])* tenferro_tensor::DType::$variant => TensorViewMut::$variant(tensor.as_typed_mut::<$ty>()
                     .ok_or_else(|| crate::Error::runtime_state(op, "incompatible typed output"))?.as_view_mut()),)*
                 dtype => return Err(tenferro_cpu_basic::unsupported_dtype_or_disabled(op, dtype, crate::cpu_contraction_unsupported_dtype_message(dtype))),
             } }; }
-            view!(F32 => f32, F64 => f64, C32 => num_complex::Complex32, C64 => num_complex::Complex64)
+            view!(
+                #[cfg(feature = "dtype-f32")]
+                F32 => f32,
+                #[cfg(feature = "dtype-f64")]
+                F64 => f64,
+                #[cfg(feature = "dtype-c32")]
+                C32 => num_complex::Complex32,
+                #[cfg(feature = "dtype-c64")]
+                C64 => num_complex::Complex64
+            )
         }
     })
 }
@@ -908,13 +926,22 @@ pub(crate) fn dot_into(
     }
     let out = writable_view(out, "dot_general")?;
     macro_rules! dispatch {
-        ($($variant:ident),*) => { match (crate::preset_view("dot_general", lhs)?, crate::preset_view("dot_general", rhs)?, out, accumulation.alpha, accumulation.beta) {
-            $((TensorView::$variant(a), TensorView::$variant(b), TensorViewMut::$variant(d), ContractionScalar::$variant(alpha), ContractionScalar::$variant(beta)) =>
+        ($($(#[$m:meta])* $variant:ident),*) => { match (crate::preset_view("dot_general", lhs)?, crate::preset_view("dot_general", rhs)?, out, accumulation.alpha, accumulation.beta) {
+            $($(#[$m])* (TensorView::$variant(a), TensorView::$variant(b), TensorViewMut::$variant(d), ContractionScalar::$variant(alpha), ContractionScalar::$variant(beta)) =>
                 initialized(exec, plans, slot, a, b, d, config, accumulation, alpha, beta),)*
             _ => Err(crate::Error::runtime_state("dot_general", "operands and accumulation scalars must have matching supported dtypes")),
         } };
     }
-    dispatch!(F32, F64, C32, C64)
+    dispatch!(
+        #[cfg(feature = "dtype-f32")]
+        F32,
+        #[cfg(feature = "dtype-f64")]
+        F64,
+        #[cfg(feature = "dtype-c32")]
+        C32,
+        #[cfg(feature = "dtype-c64")]
+        C64
+    )
 }
 
 impl crate::CpuPlanCache {

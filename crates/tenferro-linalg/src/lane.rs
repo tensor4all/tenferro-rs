@@ -88,9 +88,13 @@ macro_rules! on_lane {
                 return Err(unsupported_dtype($op, dtype));
             };
             prepared(exec, pool, $op, view, |exec, pool, view| match view {
+                #[cfg(feature = "dtype-f32")]
                 TensorView::F32(v) => $body::<f32>(exec, pool, &v, $($arg),*),
+                #[cfg(feature = "dtype-f64")]
                 TensorView::F64(v) => $body::<f64>(exec, pool, &v, $($arg),*),
+                #[cfg(feature = "dtype-c32")]
                 TensorView::C32(v) => $body::<num_complex::Complex32>(exec, pool, &v, $($arg),*),
+                #[cfg(feature = "dtype-c64")]
                 TensorView::C64(v) => $body::<num_complex::Complex64>(exec, pool, &v, $($arg),*),
                 other => Err(unsupported_dtype($op, other.dtype())),
             })
