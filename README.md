@@ -406,7 +406,6 @@ the probes' shape, per-crate and per-dtype breakdowns, is in
 
 | probe | host, commit | stock release | `lto = "fat"`, `codegen-units = 1` |
 |---|---|---:|---:|
-| `dyn Engine` cholesky | x86_64 Linux ([#2766](https://github.com/tensor4all/tenferro-rs/issues/2766#issuecomment-7403890635)) | 46.63 MB | 5.26 MB |
 | `dyn Engine` cholesky | Apple M2, `61e0a108` | 19.5 MB | 2.5 MB |
 | SDP-like mix | Apple M2, `61e0a108` | 21.0 MB | 7.4 MB |
 
@@ -423,7 +422,7 @@ needs only some dtypes can drop the rest with `default-features = false`; see
 
 **Limit.** The fat-LTO result holds only while the engine trait object does not escape,
 that is, is not stored or passed through `black_box`. A trait object that escapes keeps
-the vtable (15.0 MB in the M2 cholesky probe). It was not measured on the AD or graph
+the vtable (15.0 MB in the `black_box`ed `&mut dyn Engine` coercion probe on M2). It was not measured on the AD or graph
 runtime path, which takes `&mut dyn ExecutionEngine`.
 
 ## Project
