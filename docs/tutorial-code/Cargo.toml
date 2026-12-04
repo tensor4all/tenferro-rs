@@ -23,11 +23,11 @@ faer.workspace = true
 ndarray = "0.16"
 num-complex.workspace = true
 tenferro-ad = { path = "../../crates/tenferro-ad", default-features = false }
-tenferro-cpu = { path = "../../crates/tenferro-cpu", default-features = false }
+tenferro-cpu = { path = "../../crates/tenferro-cpu", default-features = false, features = ["full"] }
 tenferro-einsum = { path = "../../crates/tenferro-einsum", default-features = false, features = ["autodiff"] }
 tenferro-fft = { path = "../../crates/tenferro-fft", default-features = false, optional = true }
 tenferro-gpu = { path = "../../crates/tenferro-gpu", default-features = false, optional = true }
-tenferro-linalg = { path = "../../crates/tenferro-linalg", default-features = false, features = ["autodiff"] }
+tenferro-linalg = { path = "../../crates/tenferro-linalg", default-features = false, features = ["autodiff", "full"] }
 tenferro-ops = { package = "tenferro-internal-ops", path = "../../crates/tenferro-internal-ops" }
 tenferro-runtime = { path = "../../crates/tenferro-runtime", default-features = false }
 tenferro-tensor = { path = "../../crates/tenferro-tensor" }

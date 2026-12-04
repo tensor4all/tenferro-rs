@@ -125,6 +125,11 @@ pub fn unsupported_dtype_or_disabled(
 
 /// `Ok` when `dtype` is compiled in, otherwise [`dtype_disabled`].
 ///
+/// # Errors
+///
+/// Returns the [`dtype_disabled`] error (`Error::Unsupported`) when the `dtype-*` feature for
+/// `dtype` is not enabled.
+///
 /// # Examples
 ///
 /// ```rust
