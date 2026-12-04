@@ -355,3 +355,100 @@ fn requests_the_table_does_not_specialise_run_the_general_path() {
         .is_err());
     assert_eq!(engine.dot_l1.stats(), DotL1Stats::default());
 }
+
+#[test]
+fn direct_gemm_replay_is_bitwise_the_plan_replay() {
+    // Sizes below, at and above the fixed-size kernels, square and not: the
+    // direct call is only taken where the plan is one serial faer GEMM, and
+    // wherever it is taken it must equal the plan (a view operand keeps the
+    // general path, which never uses the table).
+    let mut fast = CpuEngine::serial();
+    let mut general = CpuEngine::serial();
+    let sizes = [
+        (1, 1, 1),
+        (2, 2, 2),
+        (3, 3, 3),
+        (4, 4, 4),
+        (5, 5, 5),
+        (6, 6, 6),
+        (8, 8, 8),
+        (16, 16, 16),
+        (7, 9, 5),
+        (33, 17, 29),
+        (64, 64, 64),
+    ];
+    for &(m, k, n) in &sizes {
+        let a = Tensor::from_vec_col_major(vec![m, k], f64_data(m * k, 3.0)).unwrap();
+        let b = Tensor::from_vec_col_major(vec![k, n], f64_data(k * n, 4.0)).unwrap();
+        for alpha in [1.0, 0.5, -1.25] {
+            let accumulation = DotGeneralAccumulation {
+                alpha: ContractionScalar::F64(alpha),
+                ..overwrite_f64()
+            };
+            for _ in 0..3 {
+                // NaN-filled output: an overwrite must never read it.
+                let mut got =
+                    Tensor::from_vec_col_major(vec![m, n], vec![f64::NAN; m * n]).unwrap();
+                let mut want =
+                    Tensor::from_vec_col_major(vec![m, n], vec![f64::NAN; m * n]).unwrap();
+                fast.dot_general_read_into_accum(
+                    TensorRead::from_tensor(&a),
+                    TensorRead::from_tensor(&b),
+                    &matmul_config(),
+                    accumulation,
+                    TensorWrite::from_tensor(&mut got),
+                )
+                .unwrap();
+                general_into(&mut general, &a, &b, accumulation, &mut want);
+                assert_eq!(
+                    bits_f64(&got),
+                    bits_f64(&want),
+                    "f64 {m}x{k}x{n} alpha {alpha}"
+                );
+            }
+        }
+    }
+    for &(m, k, n) in &[
+        (2, 2, 2),
+        (3, 3, 3),
+        (4, 4, 4),
+        (6, 6, 6),
+        (8, 8, 8),
+        (5, 7, 11),
+        (32, 32, 32),
+    ] {
+        let a = Tensor::from_vec_col_major(vec![m, k], c64_data(m * k, 1.0)).unwrap();
+        let b = Tensor::from_vec_col_major(vec![k, n], c64_data(k * n, 2.0)).unwrap();
+        for (lhs_conj, rhs_conj) in [(false, false), (true, false), (false, true), (true, true)] {
+            let accumulation = DotGeneralAccumulation {
+                lhs_conj,
+                rhs_conj,
+                alpha: ContractionScalar::C64(Complex64::new(0.5, -0.25)),
+                ..DotGeneralAccumulation::overwrite(tenferro_tensor::DType::C64).unwrap()
+            };
+            for _ in 0..3 {
+                let nan = vec![Complex64::new(f64::NAN, f64::NAN); m * n];
+                let mut got = Tensor::from_vec_col_major(vec![m, n], nan.clone()).unwrap();
+                let mut want = Tensor::from_vec_col_major(vec![m, n], nan).unwrap();
+                fast.dot_general_read_into_accum(
+                    TensorRead::from_tensor(&a),
+                    TensorRead::from_tensor(&b),
+                    &matmul_config(),
+                    accumulation,
+                    TensorWrite::from_tensor(&mut got),
+                )
+                .unwrap();
+                general_into(&mut general, &a, &b, accumulation, &mut want);
+                assert_eq!(
+                    bits_c64(&got),
+                    bits_c64(&want),
+                    "c64 {m}x{k}x{n} conj {lhs_conj}{rhs_conj}"
+                );
+            }
+        }
+    }
+    assert!(
+        fast.dot_l1.direct_runs() > 0,
+        "the direct GEMM path must be exercised"
+    );
+}

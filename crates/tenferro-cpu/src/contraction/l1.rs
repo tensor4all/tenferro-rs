@@ -17,6 +17,16 @@
 //! payload, a request that fails validation - returns `None` and runs the
 //! general path untouched, which also produces every error.
 //!
+//! # Direct GEMM replay
+//!
+//! When the stored plan is one serial faer GEMM (`Algorithm::Faer`,
+//! `SmallGemm::General`, thread budget 1, plain `m x k * k x n`), a `beta == 0`
+//! hit calls the GEMM with the arguments the plan would (`Accum::Replace`,
+//! `Par::Seq`, the same conjugation flags and `alpha`) and skips the plan's
+//! slice, mode and route checks. Fixed-size kernels, the packed driver, batched
+//! plans and `beta != 0` keep the plan replay, so the result is bitwise the
+//! plan's (`direct_gemm_replay_is_bitwise_the_plan_replay`).
+//!
 //! # Hit accounting and retained plans
 //!
 //! The table stores a plan only when the shared cache retained it. A plan that
@@ -71,10 +81,13 @@ struct Entry {
     dims: [usize; 6],
     config: DotGeneralConfig,
     plan: StoredPlan,
+    /// The plan is a serial, copy-free faer GEMM on this entry's compact
+    /// column-major operands, so a `beta == 0` replay may call the GEMM itself.
+    direct: bool,
 }
 
 /// A scalar the table specialises.
-trait L1Scalar: Scalar + TensorScalar + Copy {
+trait L1Scalar: Scalar + TensorScalar + Copy + Default + PartialEq {
     const TAG: DType;
     fn from_contraction(scalar: ContractionScalar) -> Option<Self>;
     fn wrap(plan: Arc<BinaryPlan<Self>>) -> StoredPlan;
@@ -124,6 +137,9 @@ impl L1Scalar for Complex64 {
 pub(crate) struct DotL1 {
     slots: Vec<Option<Entry>>,
     stats: DotL1Stats,
+    /// Hits replayed as a direct GEMM call, for tests.
+    #[cfg(test)]
+    direct_runs: u64,
 }
 
 fn dims_of(lhs: &Tensor, rhs: &Tensor, out: &Tensor) -> Option<[usize; 6]> {
@@ -165,6 +181,67 @@ fn host_slices<'a, T: L1Scalar>(
     ))
 }
 
+/// Whether `plan` is, for this standard `m x k * k x n` request at a serial
+/// budget, exactly one faer GEMM call with `Par::Seq` (no fixed-size kernel, no
+/// packed driver, no batch): the one case where replaying the plan and calling
+/// the GEMM with the same arguments run the same instructions.
+fn is_direct_gemm<T: L1Scalar>(
+    plan: &BinaryPlan<T>,
+    budget: usize,
+    dims: &[usize; 6],
+    config: &DotGeneralConfig,
+) -> bool {
+    use cpueinsum::tcontract::{Algorithm, SmallGemm};
+    let [m, k, k2, n, om, on] = *dims;
+    let report = plan.report();
+    budget == 1
+        && config.lhs_contracting_dims.as_slice() == [1]
+        && config.rhs_contracting_dims.as_slice() == [0]
+        && config.lhs_batch_dims.is_empty()
+        && config.rhs_batch_dims.is_empty()
+        && k == k2
+        && (om, on) == (m, n)
+        && m > 0
+        && n > 0
+        && k > 0
+        && report.algorithm == Algorithm::Faer
+        && report.small_gemm == SmallGemm::General
+}
+
+/// `d = alpha * op(a) * op(b)` on compact column-major operands: the call the
+/// serial faer plan makes (`Accum::Replace`, `Par::Seq`).
+#[allow(clippy::too_many_arguments)]
+fn run_direct<T: L1Scalar>(
+    dims: &[usize; 6],
+    conj: (bool, bool),
+    alpha: T,
+    a: &[T],
+    b: &[T],
+    d: &mut [T],
+) {
+    use cpueinsum::tcontract::api::FaerGemm;
+    let [m, k, _, n, _, _] = *dims;
+    // SAFETY: the tensors are compact column-major `m x k`, `k x n`, `m x n`
+    // (checked when the entry was filled), so the slices cover every element
+    // addressed; `d` is a unique borrow and cannot alias `a` or `b`.
+    unsafe {
+        <T as FaerGemm>::matmul(
+            false,
+            (m, n, k),
+            d.as_mut_ptr(),
+            (1, m as isize),
+            a.as_ptr(),
+            (1, m as isize),
+            conj.0,
+            b.as_ptr(),
+            (1, k as isize),
+            conj.1,
+            alpha,
+            faer::Par::Seq,
+        );
+    }
+}
+
 fn run_plan<T: L1Scalar>(
     plan: &BinaryPlan<T>,
     exec: &mut Exec<'_>,
@@ -202,6 +279,12 @@ impl DotL1 {
     /// Drop every stored plan.
     pub(crate) fn clear(&mut self) {
         self.slots.clear();
+    }
+
+    /// Hits that called the GEMM directly instead of replaying the plan.
+    #[cfg(test)]
+    pub(crate) fn direct_runs(&self) -> u64 {
+        self.direct_runs
     }
 
     /// The table's counters.
@@ -292,15 +375,28 @@ impl DotL1 {
                     && entry.dims == dims
                     && entry.config == *config
             })
-            .and_then(|entry| T::stored(&entry.plan))
-            .map(Arc::clone);
+            .and_then(|entry| Some((Arc::clone(T::stored(&entry.plan)?), entry.direct)));
         let plan = match hit {
-            Some(plan) => {
+            Some((plan, direct)) => {
                 let (a, b, d) = host_slices::<T>(lhs_t, rhs_t, out_t)?;
                 // Count only after every check that can still decline the
                 // request: the general path would otherwise count it again.
                 self.stats.hits += 1;
                 plans.record_l1_hit();
+                if direct && beta == T::default() {
+                    #[cfg(any(test, feature = "route-report"))]
+                    super::record_dot_route(&plan);
+                    run_direct(&dims, (lhs_conj, rhs_conj), alpha, a, b, d);
+                    #[cfg(test)]
+                    {
+                        self.direct_runs += 1;
+                    }
+                    #[cfg(test)]
+                    super::record_contraction_route(cpueinsum::ExecutionRoute::Faer);
+                    #[cfg(any(test, feature = "route-report"))]
+                    super::record_execution_route(cpueinsum::ExecutionRoute::Faer);
+                    return Some(Ok(()));
+                }
                 return Some(run_plan(&plan, exec, alpha, beta, a, b, d));
             }
             None => match self.fill::<T>(
@@ -393,6 +489,7 @@ impl DotL1 {
                 dims,
                 config: config.clone(),
                 plan: T::wrap(Arc::clone(&plan)),
+                direct: is_direct_gemm(&plan, budget, &dims, config),
             });
         }
         self.stats.fills += 1;
