@@ -1174,3 +1174,25 @@ fn owning_reinterpretation_of_a_complex_root_reads_back() {
         &reals
     );
 }
+
+/// A group-backed zero-extent owner whose descriptor carries non-canonical
+/// strides must not claim the stored compact fact: `layout()` then reports the
+/// canonical compact layout instead of tripping the debug assertion in
+/// `TensorLayout::from_stored_compact_col_major`.
+#[test]
+fn zero_extent_group_owner_with_noncanonical_strides_reports_compact_layout() {
+    let empty = crate::Tensor::from_vec_col_major(vec![0, 3], Vec::<f64>::new()).unwrap();
+    let (group, slots) = AllocationGroup::from_tensors(vec![empty]).unwrap();
+    let layout = crate::TensorLayout::<DynRank>::from_parts(
+        vec![0, 3].into_iter().collect(),
+        vec![5, 7].into_iter().collect(),
+        0,
+        0,
+    )
+    .unwrap();
+    let tensor = group.into_tensor_with_layout(slots[0], &layout).unwrap();
+    let typed = <f64 as crate::TensorScalar>::into_typed(tensor).unwrap();
+    let reported = typed.layout();
+    assert_eq!(reported.shape(), &[0, 3]);
+    assert_eq!(reported.strides(), &[1, 0]);
+}

@@ -1309,13 +1309,11 @@ pub struct TypedTensor<T, R: TensorRank = DynRank, D: Representation = Dynamic> 
     storage: D::Storage<T, R>,
 }
 
-/// Whether `strides` is the compact column-major stride vector of `shape`
-/// (an empty extent makes any strides compact, as in
-/// [`TensorLayout::is_compact_col_major`]).
+/// Whether `strides` is exactly the compact column-major stride vector of
+/// `shape`. A zero-extent shape gets no shortcut: the stored fact must agree
+/// with the `debug_assert` in `TensorLayout::from_stored_compact_col_major`,
+/// which a group-backed zero-extent owner with other strides would trip.
 fn strides_are_col_major_compact(shape: &[usize], strides: &[isize]) -> bool {
-    if shape.contains(&0) {
-        return true;
-    }
     col_major_strides(shape).is_ok_and(|expected| expected.as_slice() == strides)
 }
 
