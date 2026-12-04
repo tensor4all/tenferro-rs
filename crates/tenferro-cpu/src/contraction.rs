@@ -83,13 +83,13 @@ pub struct DotRoute {
     /// The rule that selected it.
     pub reason: cpueinsum::tcontract::Reason,
     /// `Some(n)` when the faer route runs its fixed-size `n x n` batched
-    /// kernel instead of one general GEMM per item.
-    ///
-    /// tcontract does not report this itself, so it is derived here from the
-    /// plan's `m = n = k` and the dtype with the same table tcontract uses
-    /// (`2x2`/`3x3` for every dtype, `4x4`/`5x5` for `f64`). It is a mirror of
-    /// that table: a change to it upstream must be mirrored here.
+    /// kernel instead of one general GEMM per item; read from tcontract's
+    /// `PlanReport::small_gemm`, not mirrored here.
     pub fixed_kernel: Option<usize>,
+    /// The numerical route the execution reported (`None` until it succeeds).
+    /// tcontract names no separate direct-SIMD route: a fixed-size kernel runs
+    /// under `ExecutionRoute::Faer`, so `fixed_kernel` is what tells them apart.
+    pub execution: Option<cpueinsum::ExecutionRoute>,
 }
 
 #[cfg(any(test, feature = "route-report"))]
@@ -108,48 +108,31 @@ pub fn take_last_dot_route() -> Option<DotRoute> {
 }
 
 #[cfg(any(test, feature = "route-report"))]
-fn record_dot_route<T: Scalar>(
-    plan: &BinaryPlan<T>,
-    lhs_shape: &[usize],
-    rhs_shape: &[usize],
-    config: &DotGeneralConfig,
-) {
-    use cpueinsum::tcontract::Algorithm;
+fn record_dot_route<T: Scalar>(plan: &BinaryPlan<T>) {
+    use cpueinsum::tcontract::SmallGemm;
     let report = plan.report();
-    // Free extents: the dims that are neither contracted nor batch.
-    let free = |shape: &[usize], contracting: &[usize], batch: &[usize]| {
-        (0..shape.len())
-            .filter(|d| !contracting.contains(d) && !batch.contains(d))
-            .map(|d| shape[d])
-            .product::<usize>()
+    let fixed_kernel = match report.small_gemm {
+        SmallGemm::Kernel { n } => Some(n),
+        _ => None,
     };
-    let m = free(
-        lhs_shape,
-        &config.lhs_contracting_dims,
-        &config.lhs_batch_dims,
-    );
-    let n = free(
-        rhs_shape,
-        &config.rhs_contracting_dims,
-        &config.rhs_batch_dims,
-    );
-    let k = config
-        .lhs_contracting_dims
-        .iter()
-        .map(|&d| lhs_shape[d])
-        .product::<usize>();
-    let f64_real = std::any::TypeId::of::<T>() == std::any::TypeId::of::<f64>();
-    let fixed_kernel = (report.algorithm == Algorithm::Faer
-        && m == n
-        && n == k
-        && (m == 2 || m == 3 || ((m == 4 || m == 5) && f64_real)))
-        .then_some(m);
     LAST_DOT_ROUTE.with(|last| {
         last.set(Some(DotRoute {
             algorithm: report.algorithm,
             reason: report.reason,
             fixed_kernel,
+            execution: None,
         }))
+    });
+}
+
+/// Attach the execution's route to the record written before it ran.
+#[cfg(any(test, feature = "route-report"))]
+fn record_execution_route(route: cpueinsum::ExecutionRoute) {
+    LAST_DOT_ROUTE.with(|last| {
+        if let Some(mut record) = last.get() {
+            record.execution = Some(route);
+            last.set(Some(record));
+        }
     });
 }
 
@@ -840,7 +823,7 @@ fn initialized<T: Scalar>(
     accumulation: DotGeneralAccumulation,
     alpha: T,
     beta: T,
-) -> crate::Result<()> {
+) -> crate::Result<cpueinsum::ExecutionRoute> {
     let key = key(
         lhs,
         rhs,
@@ -854,7 +837,7 @@ fn initialized<T: Scalar>(
     let d = out.host_storage_mut()?;
     let plan = plans.binary_plan::<T>(slot, key, config)?;
     #[cfg(any(test, feature = "route-report"))]
-    record_dot_route(&plan, lhs.shape(), rhs.shape(), config);
+    record_dot_route(&plan);
     let result = plan.execute_slices_accum(
         exec,
         alpha,
@@ -868,9 +851,11 @@ fn initialized<T: Scalar>(
     if let Ok(route) = &result {
         record_contraction_route(*route);
     }
-    result
-        .map(|_| ())
-        .map_err(|error| error.into_crate_error("dot_general"))
+    #[cfg(any(test, feature = "route-report"))]
+    if let Ok(route) = &result {
+        record_execution_route(*route);
+    }
+    result.map_err(|error| error.into_crate_error("dot_general"))
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -899,7 +884,7 @@ fn fresh<T: Scalar>(
     let b = rhs.host_storage()?;
     let plan = plans.binary_plan::<T>(slot, key, config)?;
     #[cfg(any(test, feature = "route-report"))]
-    record_dot_route(&plan, lhs.shape(), rhs.shape(), config);
+    record_dot_route(&plan);
     {
         {
             let mut output = PooledUninitOutput::<T>::new(buffers, shape)?;
@@ -915,6 +900,10 @@ fn fresh<T: Scalar>(
             #[cfg(test)]
             if let Ok((_, route)) = &result {
                 record_contraction_route(*route);
+            }
+            #[cfg(any(test, feature = "route-report"))]
+            if let Ok((_, route)) = &result {
+                record_execution_route(*route);
             }
             let result = result
                 .map(|_| ())
@@ -988,7 +977,7 @@ fn dispatch_initialized(
     out: &mut TensorViewMut<'_>,
     config: &DotGeneralConfig,
     accumulation: DotGeneralAccumulation,
-) -> crate::Result<()> {
+) -> crate::Result<cpueinsum::ExecutionRoute> {
     macro_rules! dispatch {
         ($($(#[$m:meta])* $variant:ident),*) => { match (lhs, rhs, out, accumulation.alpha, accumulation.beta) {
             $($(#[$m])* (TensorView::$variant(a), TensorView::$variant(b), TensorViewMut::$variant(d), ContractionScalar::$variant(alpha), ContractionScalar::$variant(beta)) =>
@@ -1008,7 +997,8 @@ fn dispatch_initialized(
     )
 }
 
-/// `out += alpha * lhs . rhs + beta * out` on borrowed operands.
+/// `out += alpha * lhs . rhs + beta * out` on borrowed operands; returns the
+/// numerical route the execution took (#2745).
 ///
 /// Public signatures take the reads by value (one move at the entry); everything
 /// below borrows them (#2769 D2). The one validation pass is
@@ -1024,7 +1014,7 @@ pub(crate) fn dot_into(
     config: &DotGeneralConfig,
     accumulation: DotGeneralAccumulation,
     out: &mut TensorWrite<'_>,
-) -> crate::Result<()> {
+) -> crate::Result<cpueinsum::ExecutionRoute> {
     let validated = crate::dot_runtime::validate_dot_general(lhs, rhs, out, config, accumulation)?;
     debug_assert_eq!(lhs.dtype(), validated.dtype());
     debug_assert_eq!(rhs.dtype(), validated.dtype());

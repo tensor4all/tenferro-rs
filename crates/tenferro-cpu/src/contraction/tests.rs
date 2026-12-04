@@ -572,7 +572,7 @@ mod faer_limit {
 mod fixed_size_batched {
     use crate::contraction::take_last_dot_route;
     use crate::test_support::{cpu_engine, with_cpu_session};
-    use tenferro_tensor::{Complex64, DotGeneralConfig, Tensor, TensorDot, TensorRead};
+    use tenferro_tensor::{Complex64, DotGeneralConfig, Tensor, TensorDot};
 
     fn config() -> DotGeneralConfig {
         DotGeneralConfig {
@@ -613,6 +613,15 @@ mod fixed_size_batched {
     /// Run twice on one engine so the second call is a plan-cache hit; the
     /// diagnostic must be recorded on both. Returns the second call's route.
     fn route_and_result(a: Tensor, b: Tensor) -> (crate::contraction::DotRoute, Tensor) {
+        route_and_result_with(a, b, &config(), false)
+    }
+
+    fn route_and_result_with(
+        a: Tensor,
+        b: Tensor,
+        config: &DotGeneralConfig,
+        rhs_conj: bool,
+    ) -> (crate::contraction::DotRoute, Tensor) {
         let mut engine = cpu_engine(1).unwrap();
         let mut last = None;
         let mut result = None;
@@ -620,11 +629,7 @@ mod fixed_size_batched {
             let _ = take_last_dot_route();
             let out = with_cpu_session(&mut engine, |session| {
                 session
-                    .dot_general_read(
-                        TensorRead::from_tensor(&a),
-                        TensorRead::from_tensor(&b),
-                        &config(),
-                    )
+                    .dot_general_with_conj(&a, &b, config, false, rhs_conj)
                     .unwrap()
             });
             let route =
@@ -694,6 +699,68 @@ mod fixed_size_batched {
                         let at = |m: &[f64], r, c| m[r + n * (c + n * t)];
                         let want: f64 = (0..n).map(|k| at(&av, i, k) * at(&bv, k, j)).sum();
                         assert!((got[i + n * (j + n * t)] - want).abs() <= 1e-12);
+                    }
+                }
+            }
+        }
+    }
+
+    /// `A . op(B)` for `op` = transpose, conjugate, conjugate transpose: the
+    /// operand reaches the kernel as a stride permutation and/or a conjugation
+    /// flag, so the fixed-size kernel must still be selected and agree with a
+    /// direct loop. Run at batch counts covering tails, twice (cache hit).
+    #[test]
+    fn c64_a_bt_a_conj_b_a_bh_take_the_fixed_size_kernel() {
+        // (name, contract rhs dim, conjugate rhs)
+        let cells = [
+            ("A.Bt", 1usize, false),
+            ("A.conj(B)", 0, true),
+            ("A.Bh", 1, true),
+        ];
+        for (name, rhs_contract, conj) in cells {
+            let cfg = DotGeneralConfig {
+                rhs_contracting_dims: [rhs_contract].as_slice().into(),
+                ..config()
+            };
+            for n in [2usize, 3] {
+                for batch in BATCHES {
+                    let (av, bv) = (data(n * n * batch, 2), data(n * n * batch, 3));
+                    let a = Tensor::from_vec_col_major(vec![n, n, batch], av.clone()).unwrap();
+                    let b = Tensor::from_vec_col_major(vec![n, n, batch], bv.clone()).unwrap();
+                    let (route, got) = route_and_result_with(a, b, &cfg, conj);
+                    assert_eq!(
+                        route.fixed_kernel,
+                        Some(n),
+                        "{name} {n}x{n} b{batch}: {route:?}"
+                    );
+                    assert_eq!(
+                        route.execution,
+                        Some(cpueinsum::ExecutionRoute::Faer),
+                        "{name} {n}x{n} b{batch}"
+                    );
+                    let got = got.as_slice::<Complex64>().unwrap();
+                    let at = |m: &[Complex64], i: usize, j: usize, t: usize| m[i + n * (j + n * t)];
+                    for t in 0..batch {
+                        for j in 0..n {
+                            for i in 0..n {
+                                let mut want = Complex64::new(0.0, 0.0);
+                                for k in 0..n {
+                                    // B element B[k,j] (plain) or B[j,k] (transposed).
+                                    let bkj = if rhs_contract == 1 {
+                                        at(&bv, j, k, t)
+                                    } else {
+                                        at(&bv, k, j, t)
+                                    };
+                                    let bkj = if conj { bkj.conj() } else { bkj };
+                                    want += at(&av, i, k, t) * bkj;
+                                }
+                                let g = got[i + n * (j + n * t)];
+                                assert!(
+                                    (g - want).norm() <= 8.0 * n as f64 * f64::EPSILON * 4.0,
+                                    "{name} {n}x{n} b{batch} [{i},{j},{t}]: {g} vs {want}"
+                                );
+                            }
+                        }
                     }
                 }
             }
