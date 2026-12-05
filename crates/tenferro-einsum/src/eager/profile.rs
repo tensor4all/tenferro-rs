@@ -22,7 +22,7 @@ thread_local! {
     static EAGER_EINSUM_PRINT_EVERY_OVERRIDE: RefCell<Option<Option<usize>>> = const { RefCell::new(None) };
 }
 
-pub(super) fn eager_einsum_profile_enabled() -> bool {
+pub(crate) fn eager_einsum_profile_enabled() -> bool {
     #[cfg(test)]
     if let Some(value) = EAGER_EINSUM_PROFILE_ENABLED_OVERRIDE.with(|state| *state.borrow()) {
         return value;
@@ -32,7 +32,7 @@ pub(super) fn eager_einsum_profile_enabled() -> bool {
     *ENABLED.get_or_init(|| env::var("TENFERRO_PROFILE_EAGER_EINSUM_AGG").is_ok())
 }
 
-pub(super) fn eager_einsum_trace_enabled() -> bool {
+pub(crate) fn eager_einsum_trace_enabled() -> bool {
     #[cfg(test)]
     if let Some(value) = EAGER_EINSUM_TRACE_ENABLED_OVERRIDE.with(|state| *state.borrow()) {
         return value;
@@ -42,7 +42,7 @@ pub(super) fn eager_einsum_trace_enabled() -> bool {
     *ENABLED.get_or_init(|| env::var("TENFERRO_PROFILE_EAGER_EINSUM").is_ok())
 }
 
-pub(super) fn record_eager_einsum_profile(section: &'static str, elapsed: Duration) {
+pub(crate) fn record_eager_einsum_profile(section: &'static str, elapsed: Duration) {
     if !eager_einsum_profile_enabled() {
         return;
     }
@@ -54,7 +54,7 @@ pub(super) fn record_eager_einsum_profile(section: &'static str, elapsed: Durati
     });
 }
 
-pub(super) fn profile_eager_einsum_section<T>(section: &'static str, f: impl FnOnce() -> T) -> T {
+pub(crate) fn profile_eager_einsum_section<T>(section: &'static str, f: impl FnOnce() -> T) -> T {
     if !eager_einsum_profile_enabled() {
         return f();
     }
@@ -64,7 +64,7 @@ pub(super) fn profile_eager_einsum_section<T>(section: &'static str, f: impl FnO
     result
 }
 
-pub(super) fn maybe_print_eager_einsum_profile() {
+pub(crate) fn maybe_print_eager_einsum_profile() {
     if !eager_einsum_profile_enabled() {
         return;
     }

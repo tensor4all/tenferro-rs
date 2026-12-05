@@ -6,10 +6,8 @@ use tenferro_tensor::{
     TensorReduction, TensorStructural, TensorView, TensorWrite, TypedTensor,
 };
 
-use crate::eager::{
-    eager_einsum, eager_einsum_owned, eager_einsum_owned_subscripts, eager_einsum_read_subscripts,
-    eager_einsum_subscripts,
-};
+use crate::concrete::{eager_einsum, eager_einsum_read_subscripts, eager_einsum_subscripts};
+use crate::eager::{eager_einsum_owned, eager_einsum_owned_subscripts};
 use crate::typed_eager::typed_eager_einsum;
 use crate::Subscripts;
 

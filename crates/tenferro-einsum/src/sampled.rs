@@ -62,8 +62,8 @@ use std::collections::HashMap;
 use tenferro_tensor::{DType, Engine, Repr, TensorRead};
 
 use crate::api::concrete::{check_mask, resolve, tensor_err};
-use crate::api::{ConjMask, EinsumInputs, EinsumOptions, EinsumSpec};
 use crate::concrete::ConcreteEinsumInputSpec;
+use crate::options::{ConjMask, EinsumInputs, EinsumOptions, EinsumSpec};
 use crate::{ConcreteEinsumPlan, EinsumOptimize, Error, Subscripts};
 
 mod exec;

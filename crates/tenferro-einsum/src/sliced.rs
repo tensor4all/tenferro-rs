@@ -35,9 +35,9 @@ use tenferro_tensor::{
 };
 
 use crate::api::concrete::{check_mask, conjugate, resolve, substituted, tensor_err};
-use crate::api::{ConjMask, EinsumInputs, EinsumOptions, EinsumSpec};
 use crate::chunked::{run_chunks, ChunkSource};
 use crate::concrete::read_input_specs;
+use crate::options::{ConjMask, EinsumInputs, EinsumOptions, EinsumSpec};
 use crate::{ConcreteEinsumPlan, ContractionTree, EinsumOptimize, Error, Subscripts};
 
 type Res<T> = tenferro_tensor::Result<T>;

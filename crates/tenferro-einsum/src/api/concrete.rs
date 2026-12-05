@@ -12,11 +12,11 @@ use tenferro_tensor::{
     AsView, Conj, Dest, DestMode, Engine, Repr, Tensor, TensorRead, TensorWrite,
 };
 
-use super::options::{ConjMask, EinsumInputs, EinsumOptions, EinsumSpec, Spec};
 use crate::concrete::{
     read_input_specs, resolve_read_notation, OwnedEinsum, OwnedEinsumInto, ReadEinsum,
     ReadEinsumInto,
 };
+use crate::options::{ConjMask, EinsumInputs, EinsumOptions, EinsumSpec, Spec};
 use crate::{parse_einsum_notation, ConcreteEinsumPlan, Error, Subscripts, TensorDotAxes};
 
 type Res<T> = tenferro_tensor::Result<T>;

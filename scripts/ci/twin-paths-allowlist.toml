@@ -1664,8 +1664,8 @@ reason = "Baseline when the check entered CI (#2943): twin present on main, not 
 
 [[allow]]
 kind = "body"
-left = "crates/tenferro-einsum/src/api/options.rs::reads"
-right = "crates/tenferro-einsum/src/api/options.rs::reads"
+left = "crates/tenferro-einsum/src/options.rs::reads"
+right = "crates/tenferro-einsum/src/options.rs::reads"
 reason = "Baseline when the check entered CI (#2943): twin present on main, not yet reviewed individually. Resolve and delete this entry; do not add new ones without review."
 
 [[allow]]

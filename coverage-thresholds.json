@@ -37,7 +37,7 @@
     "crates/tenferro-cpu/src/simd_math.rs": 60,
     "crates/tenferro-internal-cpu-kernels/src/read_into.rs": 78,
     "crates/tenferro-cpu/src/borrowed_engine.rs": 23,
-    "crates/tenferro-einsum/src/api/options.rs": 68,
+    "crates/tenferro-einsum/src/options.rs": 68,
     "crates/tenferro-einsum/src/api/traced.rs": 75,
     "crates/tenferro-internal-extension-macros/src/api_ops.rs": 57,
     "crates/tenferro-runtime/src/graph/compiler.rs": 74,
