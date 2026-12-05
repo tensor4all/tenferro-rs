@@ -652,7 +652,7 @@ fn residual_outputs(ctx: &EagerRuntime, op: &StdTensorOp, outputs: usize) -> Vec
 
 /// One planned node of a backward walk.
 struct PlannedNode<'a> {
-    value: &'a SemanticValue,
+    node: &'a WalkNode<'a>,
     fragment: FragmentRef<'a, VariantFragment>,
     active_inputs: Vec<bool>,
     active_outputs: Vec<bool>,
@@ -666,47 +666,114 @@ pub(crate) enum VariantBackward {
     Unsupported,
 }
 
-/// Post-order over the operation nodes below `root` (inputs before consumers)
-/// and, per node, whether a node of `wrt_set` is reachable from it. `None` when
-/// the graph holds a recorded program. Shared by the reverse and forward walks.
-fn post_order<'a>(
-    root: &'a SemanticValue,
-    wrt_set: &HashSet<usize>,
-) -> Option<(Vec<&'a SemanticValue>, HashMap<usize, bool>)> {
-    let mut order: Vec<&SemanticValue> = Vec::new();
-    let mut active: HashMap<usize, bool> = HashMap::new();
-    {
-        let mut stack: Vec<(&SemanticValue, usize)> = vec![(root, 0)];
-        let mut entered: HashSet<usize> = HashSet::new();
-        entered.insert(root.node_id());
-        while let Some(&mut (value, ref mut next)) = stack.last_mut() {
-            if value.is_program() {
-                return None;
-            }
-            let children = value.child_values();
-            if *next < children.len() {
-                let child = &children[*next];
-                *next += 1;
-                if entered.insert(child.node_id()) {
-                    stack.push((child, 0));
-                }
-                continue;
-            }
-            let is_active = if value.is_leaf() {
-                wrt_set.contains(&value.node_id())
-            } else {
-                children
-                    .iter()
-                    .any(|child| active.get(&child.node_id()).copied().unwrap_or(false))
-            };
-            active.insert(value.node_id(), is_active);
-            if !value.is_leaf() {
-                order.push(value);
-            }
-            stack.pop();
-        }
+/// One operation node of a [`Walk`], in post-order.
+struct WalkNode<'a> {
+    value: &'a SemanticValue,
+    /// Dense slot of this node's output 0; output `o` is at `base + o`.
+    base: usize,
+    /// Range of [`Walk::edges`] holding the dense slot of each input value.
+    edges: std::ops::Range<usize>,
+}
+
+/// Post-order over the operation nodes below a root (inputs before consumers),
+/// with every value of the walked graph numbered densely in post-order.
+///
+/// A value is a node plus one of its outputs; the values of one node occupy
+/// consecutive slots. After the walk, cotangents, tangents, primals and
+/// activity are indexed by slot in plain vectors, so the per-node reverse and
+/// forward passes do no hashing (tenferro-rs#2874 step 1). The only hashed map
+/// left is [`Walk::positions`], probed once per edge while walking and once per
+/// saved residual or requested leaf afterwards.
+struct Walk<'a> {
+    /// Operation nodes in post-order.
+    nodes: Vec<WalkNode<'a>>,
+    /// Dense slot of each input of each node, addressed by [`WalkNode::edges`].
+    edges: Vec<usize>,
+    /// Whether a node of the requested set is reachable from each value slot
+    /// (all outputs of one node share their node's activity).
+    active: Vec<bool>,
+    /// Node identity to the dense slot of its output 0.
+    positions: HashMap<usize, usize>,
+}
+
+impl<'a> Walk<'a> {
+    /// Number of value slots.
+    fn slots(&self) -> usize {
+        self.active.len()
     }
-    Some((order, active))
+
+    /// Dense slot of `value`, when its node lies below the root.
+    fn slot_of(&self, value: &SemanticValue) -> Option<usize> {
+        self.positions
+            .get(&value.node_id())
+            .map(|&base| base + value.output_index() as usize)
+    }
+
+    /// Dense input slots of `node`.
+    fn inputs(&self, node: &WalkNode<'_>) -> &[usize] {
+        &self.edges[node.edges.clone()]
+    }
+}
+
+/// Number of values a node produces: one for a leaf, its output count for an
+/// operation.
+fn value_count(value: &SemanticValue) -> usize {
+    value.op_parts().map_or(1, |parts| parts.outputs as usize)
+}
+
+/// Walk the graph below `root`; see [`Walk`]. `None` when the graph holds a
+/// recorded program. Shared by the reverse and forward walks.
+fn post_order<'a>(root: &'a SemanticValue, wrt_set: &HashSet<usize>) -> Option<Walk<'a>> {
+    const UNSET: usize = usize::MAX;
+    let mut walk = Walk {
+        nodes: Vec::new(),
+        edges: Vec::new(),
+        active: Vec::new(),
+        positions: HashMap::new(),
+    };
+    let mut stack: Vec<(&SemanticValue, usize)> = vec![(root, 0)];
+    walk.positions.insert(root.node_id(), UNSET);
+    while let Some(&mut (value, ref mut next)) = stack.last_mut() {
+        if value.is_program() {
+            return None;
+        }
+        let children = value.child_values();
+        if *next < children.len() {
+            let child = &children[*next];
+            *next += 1;
+            if let std::collections::hash_map::Entry::Vacant(entry) =
+                walk.positions.entry(child.node_id())
+            {
+                entry.insert(UNSET);
+                stack.push((child, 0));
+            }
+            continue;
+        }
+        // Every child completed before this node (the record is acyclic), so
+        // each has its slot.
+        let start = walk.edges.len();
+        let mut is_active = value.is_leaf() && wrt_set.contains(&value.node_id());
+        for child in children {
+            let base = walk.positions[&child.node_id()];
+            debug_assert_ne!(base, UNSET, "a child completes before its consumer");
+            let slot = base + child.output_index() as usize;
+            is_active |= walk.active[slot];
+            walk.edges.push(slot);
+        }
+        let base = walk.active.len();
+        walk.active
+            .extend(std::iter::repeat_n(is_active, value_count(value)));
+        walk.positions.insert(value.node_id(), base);
+        if !value.is_leaf() {
+            walk.nodes.push(WalkNode {
+                value,
+                base,
+                edges: start..walk.edges.len(),
+            });
+        }
+        stack.pop();
+    }
+    Some(walk)
 }
 
 /// Reverse pass over the recorded graph: one derived fragment per node variant.
@@ -734,22 +801,29 @@ pub(crate) fn backward_by_variants(
     };
     let wrt_set: HashSet<usize> = wrt_nodes.iter().copied().collect();
 
-    let Some((order, active)) = post_order(root, &wrt_set) else {
+    let Some(walk) = post_order(root, &wrt_set) else {
         return Ok(VariantBackward::Unsupported);
     };
-    if !active.get(&root.node_id()).copied().unwrap_or(false) {
+    let Some(root_slot) = walk.slot_of(root) else {
+        return Ok(VariantBackward::Unsupported);
+    };
+    if !walk.active[root_slot] {
         return Ok(VariantBackward::Unsupported);
     }
 
-    let saved = output
+    let saved_values = output
         .trace
         .as_ref()
         .map(super::residuals::EagerTrace::collect)
         .unwrap_or_default();
-    let saved: HashMap<(usize, u8), &SavedValue> = saved
-        .iter()
-        .map(|value| (value.semantic.identity(), value))
-        .collect();
+    // Saved residuals by dense slot; a residual of a node outside the walked
+    // graph is never read.
+    let mut saved: Vec<Option<&SavedValue>> = vec![None; walk.slots()];
+    for value in &saved_values {
+        if let Some(slot) = walk.slot_of(&value.semantic) {
+            saved[slot].get_or_insert(value);
+        }
+    }
 
     let target = ctx.ensure_engine(engine)?;
     let epoch = ctx.runtime.epoch().map_err(|source| {
@@ -761,10 +835,11 @@ pub(crate) fn backward_by_variants(
     // One table lock for the whole backward; every node probes this snapshot.
     let (snapshot, generation) = ctx.variant_table.snapshot()?;
     let mut pending = Pending::new(&ctx.variant_table, &snapshot, generation);
-    let mut has_cotangent: HashSet<(usize, u8)> = HashSet::new();
-    has_cotangent.insert(root.identity());
+    let mut has_cotangent: Vec<bool> = vec![false; walk.slots()];
+    has_cotangent[root_slot] = true;
     let mut plan: Vec<PlannedNode<'_>> = Vec::new();
-    for &value in order.iter().rev() {
+    for walk_node in walk.nodes.iter().rev() {
+        let value = walk_node.value;
         let Some(parts) = value.op_parts() else {
             return Ok(VariantBackward::Unsupported);
         };
@@ -773,17 +848,13 @@ pub(crate) fn backward_by_variants(
         if parts.meta.is_none() || inputs.len() > MAX_MASK_BITS || outputs > MAX_MASK_BITS {
             return Ok(VariantBackward::Unsupported);
         }
-        let node = value.node_id();
-        let active_outputs: Vec<bool> = (0..outputs)
-            .map(|o| has_cotangent.contains(&(node, o as u8)))
-            .collect();
-        if !active_outputs.iter().any(|&a| a) || !active.get(&node).copied().unwrap_or(false) {
+        let base = walk_node.base;
+        let input_slots = walk.inputs(walk_node);
+        let active_outputs: Vec<bool> = has_cotangent[base..base + outputs].to_vec();
+        if !active_outputs.iter().any(|&a| a) || !walk.active[base] {
             continue;
         }
-        let active_inputs: Vec<bool> = inputs
-            .iter()
-            .map(|child| active.get(&child.node_id()).copied().unwrap_or(false))
-            .collect();
+        let active_inputs: Vec<bool> = input_slots.iter().map(|&slot| walk.active[slot]).collect();
         let mut signature = Vec::with_capacity(inputs.len());
         let mut has_unit_axis = false;
         for child in inputs {
@@ -826,27 +897,27 @@ pub(crate) fn backward_by_variants(
         };
         // A cotangent flows to an input only if this fragment produces one for
         // it (an integer-valued or non-differentiable input gets none).
-        for (index, child) in inputs.iter().enumerate() {
+        for (index, &slot) in input_slots.iter().enumerate() {
             if active_inputs[index] && fragment.input_cotangents[index].is_some() {
-                has_cotangent.insert(child.identity());
+                has_cotangent[slot] = true;
             }
         }
         // Every primal value the fragment reads must be available.
         for (index, child) in inputs.iter().enumerate() {
             if fragment.input_uses[index] == InputUse::Value
                 && !child.is_leaf()
-                && !saved.contains_key(&child.identity())
+                && saved[input_slots[index]].is_none()
             {
                 return Ok(VariantBackward::Unsupported);
             }
         }
         for &(out, _) in fragment.saved_outputs.iter() {
-            if !saved.contains_key(&(node, out as u8)) {
+            if saved[base + out].is_none() {
                 return Ok(VariantBackward::Unsupported);
             }
         }
         plan.push(PlannedNode {
-            value,
+            node: walk_node,
             fragment,
             active_inputs,
             active_outputs,
@@ -862,11 +933,13 @@ pub(crate) fn backward_by_variants(
         let session: &mut dyn Engine = &mut *engine;
         session.to_contiguous_read(TensorRead::from_tensor(seed))?
     };
-    let mut cotangents: HashMap<(usize, u8), Tensor> = HashMap::new();
-    cotangents.insert(root.identity(), seed);
+    // Cotangent of each value, by dense slot.
+    let mut cotangents: Vec<Option<Tensor>> = (0..walk.slots()).map(|_| None).collect();
+    cotangents[root_slot] = Some(seed);
     for node in &plan {
-        let parts = node.value.op_parts().expect("planned operation node");
-        let node_id = node.value.node_id();
+        let parts = node.node.value.op_parts().expect("planned operation node");
+        let base = node.node.base;
+        let input_slots = walk.inputs(node.node);
         let fragment = &node.fragment;
         let program_inputs = fragment.program.program().inputs().len();
 
@@ -879,7 +952,7 @@ pub(crate) fn backward_by_variants(
         let mut slots: Vec<(usize, DType, &[usize])> = Vec::new();
         let mut placeholders: Vec<usize> = Vec::new();
         for (index, child) in parts.inputs.iter().enumerate() {
-            if child.is_leaf() || saved.contains_key(&child.identity()) {
+            if child.is_leaf() || saved[input_slots[index]].is_some() {
                 let (dtype, _) = value_signature(child).expect("planned input signature");
                 slots.push((
                     index,
@@ -921,7 +994,7 @@ pub(crate) fn backward_by_variants(
         let taken: Vec<Option<Tensor>> = (0..parts.outputs as usize)
             .map(|o| {
                 if node.active_outputs[o] {
-                    cotangents.remove(&(node_id, o as u8))
+                    cotangents[base + o].take()
                 } else {
                     None
                 }
@@ -943,9 +1016,8 @@ pub(crate) fn backward_by_variants(
                     )
                 })?
             } else {
-                let value = saved
-                    .get(&child.identity())
-                    .expect("availability was checked while planning");
+                let value =
+                    saved[input_slots[index]].expect("availability was checked while planning");
                 value.value.tensor_read()?
             };
             reads[index] = Some(read);
@@ -956,9 +1028,7 @@ pub(crate) fn backward_by_variants(
             }
         }
         for &(out, input) in fragment.saved_outputs.iter() {
-            let value = saved
-                .get(&(node_id, out as u8))
-                .expect("availability was checked while planning");
+            let value = saved[base + out].expect("availability was checked while planning");
             reads[input] = Some(value.value.tensor_read()?);
         }
         for &(index, slot) in &donors {
@@ -989,7 +1059,7 @@ pub(crate) fn backward_by_variants(
 
         let session: &mut dyn Engine = &mut *engine;
         let mut results: Vec<Option<Tensor>> = results.into_iter().map(Some).collect();
-        for (index, child) in parts.inputs.iter().enumerate() {
+        for (index, &slot) in input_slots.iter().enumerate() {
             if !node.active_inputs[index] {
                 continue;
             }
@@ -1001,20 +1071,16 @@ pub(crate) fn backward_by_variants(
                     "variant fragment output {output_index} is unavailable"
                 )));
             };
-            match cotangents.remove(&child.identity()) {
-                Some(existing) => {
-                    let sum = session
-                        .add_read(
-                            TensorRead::from_tensor(&existing),
-                            TensorRead::from_tensor(&contribution),
-                        )
-                        .map_err(Error::from)?;
-                    cotangents.insert(child.identity(), sum);
-                }
-                None => {
-                    cotangents.insert(child.identity(), contribution);
-                }
-            }
+            let accumulated = match cotangents[slot].take() {
+                Some(existing) => session
+                    .add_read(
+                        TensorRead::from_tensor(&existing),
+                        TensorRead::from_tensor(&contribution),
+                    )
+                    .map_err(Error::from)?,
+                None => contribution,
+            };
+            cotangents[slot] = Some(accumulated);
         }
     }
 
@@ -1022,7 +1088,11 @@ pub(crate) fn backward_by_variants(
     for node in wrt_nodes {
         // A leaf reached by no cotangent is an error the whole-journal path
         // reports with its own message.
-        match cotangents.remove(&(node, 0)) {
+        let gradient = walk
+            .positions
+            .get(&node)
+            .and_then(|&slot| cotangents[slot].take());
+        match gradient {
             Some(gradient) => gradients.push(gradient),
             None => return Ok(VariantBackward::Unsupported),
         }
@@ -1287,7 +1357,7 @@ fn derive_jvp_fragment_inner(ctx: &EagerRuntime, key: &VariantKey) -> Result<Jvp
 
 /// One planned node of a forward walk.
 struct PlannedJvpNode<'a> {
-    value: &'a SemanticValue,
+    node: &'a WalkNode<'a>,
     fragment: FragmentRef<'a, JvpFragment>,
     active_inputs: Vec<bool>,
 }
@@ -1322,10 +1392,13 @@ pub(crate) fn jvp_by_variants(
         return Ok(None);
     }
     let wrt_set: HashSet<usize> = std::iter::once(wrt_node.node_id()).collect();
-    let Some((order, active)) = post_order(root, &wrt_set) else {
+    let Some(walk) = post_order(root, &wrt_set) else {
         return Ok(None);
     };
-    if root.is_leaf() || !active.get(&root.node_id()).copied().unwrap_or(false) {
+    let (Some(root_slot), Some(wrt_slot)) = (walk.slot_of(root), walk.slot_of(wrt_node)) else {
+        return Ok(None);
+    };
+    if root.is_leaf() || !walk.active[root_slot] {
         return Ok(None);
     }
     let target = ctx.ensure_engine(engine)?;
@@ -1337,9 +1410,10 @@ pub(crate) fn jvp_by_variants(
     let (snapshot, generation) = ctx.variant_table.snapshot()?;
     let mut pending = Pending::new(&ctx.variant_table, &snapshot, generation);
     // Plan, in reverse: which primal outputs are read, which nodes run.
-    let mut needed: HashSet<(usize, u8)> = HashSet::new();
+    let mut needed: Vec<bool> = vec![false; walk.slots()];
     let mut plan: Vec<PlannedJvpNode<'_>> = Vec::new();
-    for &value in order.iter().rev() {
+    for walk_node in walk.nodes.iter().rev() {
+        let value = walk_node.value;
         let Some(parts) = value.op_parts() else {
             return Ok(None);
         };
@@ -1348,18 +1422,14 @@ pub(crate) fn jvp_by_variants(
         if parts.meta.is_none() || inputs.len() > MAX_MASK_BITS || outputs > MAX_MASK_BITS {
             return Ok(None);
         }
-        let node = value.node_id();
-        let wanted: Vec<bool> = (0..outputs)
-            .map(|o| needed.contains(&(node, o as u8)))
-            .collect();
-        let is_active = active.get(&node).copied().unwrap_or(false);
+        let base = walk_node.base;
+        let input_slots = walk.inputs(walk_node);
+        let wanted: Vec<bool> = needed[base..base + outputs].to_vec();
+        let is_active = walk.active[base];
         if !is_active && !wanted.iter().any(|&w| w) {
             continue;
         }
-        let active_inputs: Vec<bool> = inputs
-            .iter()
-            .map(|child| active.get(&child.node_id()).copied().unwrap_or(false))
-            .collect();
+        let active_inputs: Vec<bool> = input_slots.iter().map(|&slot| walk.active[slot]).collect();
         let mut signature = Vec::with_capacity(inputs.len());
         for child in inputs {
             let Some((dtype, rank)) = value_signature(child) else {
@@ -1396,11 +1466,11 @@ pub(crate) fn jvp_by_variants(
         };
         for (index, child) in inputs.iter().enumerate() {
             if fragment.input_uses[index] == InputUse::Value && !child.is_leaf() {
-                needed.insert(child.identity());
+                needed[input_slots[index]] = true;
             }
         }
         plan.push(PlannedJvpNode {
-            value,
+            node: walk_node,
             fragment,
             active_inputs,
         });
@@ -1415,15 +1485,17 @@ pub(crate) fn jvp_by_variants(
         let session: &mut dyn Engine = &mut *engine;
         tangent.duplicate_value_in_session(session)?
     };
-    let mut tangents: HashMap<(usize, u8), Tensor> = HashMap::new();
-    let mut primals: HashMap<(usize, u8), Tensor> = HashMap::new();
-    tangents.insert(wrt_node.identity(), seed);
+    // Tangent and primal of each value, by dense slot.
+    let mut tangents: Vec<Option<Tensor>> = (0..walk.slots()).map(|_| None).collect();
+    let mut primals: Vec<Option<Tensor>> = (0..walk.slots()).map(|_| None).collect();
+    tangents[wrt_slot] = Some(seed);
 
     for node in &plan {
-        let parts = node.value.op_parts().expect("planned operation node");
+        let parts = node.node.value.op_parts().expect("planned operation node");
         let (inputs, outputs) = (parts.inputs, parts.outputs as usize);
         let fragment = &node.fragment;
-        let node_id = node.value.node_id();
+        let base = node.node.base;
+        let input_slots = walk.inputs(node.node);
         let program_inputs = fragment.program.program().inputs().len();
 
         // A primal input the program does not read by value (and that was not
@@ -1432,10 +1504,8 @@ pub(crate) fn jvp_by_variants(
         // there is none.
         let mut dummies: Vec<Option<Tensor>> = (0..inputs.len()).map(|_| None).collect();
         for (index, child) in inputs.iter().enumerate() {
-            if child.is_leaf()
-                || primals.contains_key(&child.identity())
-                || tangents.contains_key(&child.identity())
-            {
+            let slot = input_slots[index];
+            if child.is_leaf() || primals[slot].is_some() || tangents[slot].is_some() {
                 continue;
             }
             let (Some((dtype, _)), Some(shape)) = (value_signature(child), value_shape(child))
@@ -1452,13 +1522,14 @@ pub(crate) fn jvp_by_variants(
         }
         let mut reads: Vec<Option<TensorRead<'_>>> = (0..program_inputs).map(|_| None).collect();
         for (index, child) in inputs.iter().enumerate() {
+            let slot = input_slots[index];
             let read = if let Some(data) = child.leaf_value() {
                 data.tensor_read().map_err(|error| {
                     Error::runtime_state_source("eager variant jvp", ErrorPhase::Execution, error)
                 })?
-            } else if let Some(tensor) = primals.get(&child.identity()) {
+            } else if let Some(tensor) = &primals[slot] {
                 TensorRead::from_tensor(tensor)
-            } else if let Some(tensor) = tangents.get(&child.identity()) {
+            } else if let Some(tensor) = &tangents[slot] {
                 if fragment.input_uses[index] == InputUse::Value {
                     return Ok(None);
                 }
@@ -1473,15 +1544,16 @@ pub(crate) fn jvp_by_variants(
             };
             reads[index] = Some(read);
             if node.active_inputs[index] {
-                let Some(slot) = fragment.tangent_inputs.get(index).copied().flatten() else {
+                let Some(program_slot) = fragment.tangent_inputs.get(index).copied().flatten()
+                else {
                     continue;
                 };
                 // The graph says a tangent reaches this input; a producer whose
                 // rule made none sends us to the whole-journal path.
-                let Some(t) = tangents.get(&child.identity()) else {
+                let Some(t) = &tangents[slot] else {
                     return Ok(None);
                 };
-                reads[slot] = Some(TensorRead::from_tensor(t));
+                reads[program_slot] = Some(TensorRead::from_tensor(t));
             }
         }
         let reads = reads
@@ -1515,14 +1587,14 @@ pub(crate) fn jvp_by_variants(
         };
         for out in 0..outputs {
             if let Some(index) = fragment.primal_outputs[out] {
-                primals.insert((node_id, out as u8), take(index)?);
+                primals[base + out] = Some(take(index)?);
             }
             if let Some(index) = fragment.tangent_outputs[out] {
-                tangents.insert((node_id, out as u8), take(index)?);
+                tangents[base + out] = Some(take(index)?);
             }
         }
     }
-    Ok(tangents.remove(&root.identity()))
+    Ok(tangents[root_slot].take())
 }
 
 #[cfg(test)]
@@ -1610,5 +1682,71 @@ mod pending_tests {
         ctx.clear_caches().unwrap();
         pending.finish().unwrap();
         assert_eq!(ctx.variant_table.stats().unwrap().entries, 0);
+    }
+}
+
+#[cfg(test)]
+mod walk_tests {
+    use super::*;
+    use tenferro_ops::input_key::TensorInputKey;
+    use tenferro_runtime::ad_support::RetainedValue;
+
+    fn leaf(id: u64) -> SemanticValue {
+        let data = Arc::new(RetainedValue::from_tensor(
+            Tensor::from_vec_col_major(vec![2], vec![1.0_f64, 2.0]).unwrap(),
+        ));
+        SemanticValue::leaf(TensorInputKey::User { id }, DType::F64, 1, data)
+    }
+
+    /// Every value of the walked graph gets one dense slot in post-order, the
+    /// outputs of a node are consecutive, a shared child is numbered once, and
+    /// activity follows reachability of the requested leaves.
+    #[test]
+    fn the_walk_numbers_values_densely_in_post_order() {
+        let x = leaf(1);
+        let c = leaf(2);
+        // A three-output node over `x`, then `a = out1 * out2`, `b = a + c`,
+        // `root = a * b` (`a` is shared by `b` and `root`).
+        let split = SemanticValue::op(StdTensorOp::Mul, vec![x.clone()].into_boxed_slice(), 3);
+        let a = SemanticValue::op(
+            StdTensorOp::Mul,
+            vec![split.at_output(1), split.at_output(2)].into_boxed_slice(),
+            1,
+        );
+        let b = SemanticValue::op(
+            StdTensorOp::Add,
+            vec![a.clone(), c.clone()].into_boxed_slice(),
+            1,
+        );
+        let root = SemanticValue::op(
+            StdTensorOp::Mul,
+            vec![a.clone(), b.clone()].into_boxed_slice(),
+            1,
+        );
+        let wrt: HashSet<usize> = std::iter::once(x.node_id()).collect();
+        let walk = post_order(&root, &wrt).expect("no recorded program");
+
+        // x, split (3 values), a, c, b, root.
+        assert_eq!(walk.slots(), 8);
+        let slot = |value: &SemanticValue| walk.slot_of(value).unwrap();
+        assert_eq!(slot(&x), 0);
+        assert_eq!(
+            (
+                slot(&split),
+                slot(&split.at_output(1)),
+                slot(&split.at_output(2))
+            ),
+            (1, 2, 3)
+        );
+        assert_eq!((slot(&a), slot(&c), slot(&b), slot(&root)), (4, 5, 6, 7));
+        let nodes: Vec<usize> = walk.nodes.iter().map(|node| node.base).collect();
+        assert_eq!(nodes, [1, 4, 6, 7], "operation nodes only, inputs first");
+        assert_eq!(walk.inputs(&walk.nodes[1]), &[2, 3]);
+        assert_eq!(walk.inputs(&walk.nodes[3]), &[4, 6]);
+        assert_eq!(
+            walk.active,
+            [true, true, true, true, true, false, true, true],
+            "only the constant `c` is inactive"
+        );
     }
 }
