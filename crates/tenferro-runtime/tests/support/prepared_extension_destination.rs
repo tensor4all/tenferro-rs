@@ -328,7 +328,7 @@ fn prepared_extension_rejects_an_invalid_inferred_extent() {
 }
 
 #[test]
-fn prepared_extension_panic_restores_engine_caches() {
+fn prepared_extension_panic_restores_caches_and_refuses_later_callbacks() {
     let mut engine = CpuEngine::serial();
     let runtime = runtime(&engine);
     let input = Tensor::from_vec_col_major([4], vec![1.0_f64; 4]).unwrap();
@@ -352,6 +352,36 @@ fn prepared_extension_panic_restores_engine_caches() {
     assert_eq!(caches.get::<u64>(&key), Some(&7));
     engine.restore_extension_caches(caches);
     assert_bits(dest.as_slice::<f64>().unwrap(), &[10.0, 20.0]);
+
+    // The contribution callback only reads and writes host slices, so the
+    // runtime itself must refuse the broken engine before entering it.
+    let contribution = runtime
+        .prepare_extension_destination(&engine.target(), &Stencil::Contribution, &signature)
+        .unwrap();
+    let error = runtime
+        .run_extension_into(
+            &mut engine,
+            &contribution,
+            &inputs,
+            Dest::accumulate(&mut dest),
+        )
+        .expect_err("a broken engine refuses a host-slice extension");
+    assert_eq!(error.kind(), ErrorKind::RuntimeState);
+    assert_bits(dest.as_slice::<f64>().unwrap(), &[10.0, 20.0]);
+
+    // The graph extension uses the same host-only callback and must also stop
+    // before entering it when the engine is broken.
+    let seeded = prepare_seeded(&runtime, &engine, &input, &dest);
+    let graph_inputs = [inputs[0].clone(), TensorRead::from_tensor(&dest)];
+    let error = match runtime.run(&mut [&mut engine], &seeded, &graph_inputs) {
+        Ok(_) => panic!("a broken engine refuses a graph extension callback"),
+        Err(error) => error,
+    };
+    assert_eq!(error.kind(), ErrorKind::RuntimeState);
+    assert_bits(dest.as_slice::<f64>().unwrap(), &[10.0, 20.0]);
+    let mut caches = engine.take_extension_caches();
+    assert_eq!(caches.get::<u64>(&key), Some(&7));
+    engine.restore_extension_caches(caches);
 }
 
 #[test]

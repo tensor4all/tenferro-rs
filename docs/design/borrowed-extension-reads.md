@@ -53,6 +53,14 @@ An extension error can be returned after a partial update. The caller retains
 the destination and can choose how to recover. Host accumulation uses the
 caller's engine and its extension caches.
 
+Before a graph or prepared destination call enters an extension callback, the
+runtime checks `ExecutionEngine::is_broken`. For prepared destinations, it
+checks before validating the mode. Engine implementations that track failure
+state report it through this method. If an extension callback panics, the
+runtime restores its cache store, marks the engine broken, and resumes the
+panic; later extension calls return `RuntimeState` without entering a
+host-slice callback.
+
 ## Extension fixture and instrumentation
 
 Extend the workspace-external authoring fixture from #1708 with a read-only four-input operation.

@@ -26,10 +26,10 @@ use crate::runtime::schedule::{
     ScheduledTransfer, UnsupportedScheduledNodeError,
 };
 use crate::runtime::{
-    EngineId, EngineTarget, EventDomainDriver, EventDomainError, EventDomainOperation,
-    EventDomainRun, EventToken, ExecutionEngine, InputSignature, Output, PrepareError,
-    PrepareOptions, PreparedOperationPlan, ProgramPlacementConstraint, Runtime, TransferError,
-    TransferProviderContractError, TransferRequest,
+    engine::ensure_engine_usable, EngineId, EngineTarget, EventDomainDriver, EventDomainError,
+    EventDomainOperation, EventDomainRun, EventToken, ExecutionEngine, InputSignature, Output,
+    PrepareError, PrepareOptions, PreparedOperationPlan, ProgramPlacementConstraint, Runtime,
+    TransferError, TransferProviderContractError, TransferRequest,
 };
 use crate::{Error, Result};
 
@@ -169,6 +169,7 @@ fn run_extension_callback<R>(
     engine: &mut dyn ExecutionEngine,
     callback: impl FnOnce(&mut dyn ExecutionEngine) -> Result<R>,
 ) -> Result<R> {
+    ensure_engine_usable(engine, "Runtime::run")?;
     match std::panic::catch_unwind(AssertUnwindSafe(|| callback(engine))) {
         Ok(result) => result,
         Err(payload) => {

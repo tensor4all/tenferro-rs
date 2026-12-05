@@ -7,6 +7,7 @@ use tenferro_tensor::{
     DType, Dest, DestMode, MemoryKind, Placement, ShapeMismatch, ShapeVec, TensorRead, TensorWrite,
 };
 
+use super::engine::ensure_engine_usable;
 use super::execution::validate_prepared_epoch;
 use super::preparation::prepare_extension_in_snapshot;
 use super::snapshot::ExecutableEngineSnapshot;
@@ -141,8 +142,12 @@ impl Runtime {
     /// Returns Unsupported for update modes other than Accumulate or for
     /// unsupported destination storage or layout. Returns a validation
     /// error for a mismatched engine or input signature, invalid destination
-    /// dtype, shape or placement, or overlapping storage. A foreign or stale
-    /// prepared handle returns RuntimeState. These checks precede any write.
+    /// dtype, shape or placement, or overlapping storage. An input whose
+    /// layout differs from the prepared signature returns
+    /// [`Error::Validation`] with `InvalidArgument`; a strided destination
+    /// returns [`Error::Unsupported`]. A broken engine
+    /// ([`ExecutionEngine::is_broken`]) and a foreign or stale prepared handle
+    /// return [`Error::RuntimeState`]. These checks precede any write.
     /// An error from the extension callback can leave the destination partially
     /// updated.
     pub fn run_extension_into(
@@ -152,6 +157,7 @@ impl Runtime {
         inputs: &[TensorRead<'_>],
         dest: Dest<TensorWrite<'_>>,
     ) -> Result<()> {
+        ensure_engine_usable(engine, RUN)?;
         if dest.mode() != DestMode::Accumulate {
             return Err(unsupported(
                 RUN,

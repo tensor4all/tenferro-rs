@@ -33,9 +33,10 @@
 - Seven focused runtime tests cover 222 of 244 executable lines in the new
   module (91.0%). Rejecting invalid calls leaves the destination unchanged.
   An unwinding callback restores the extension cache store and marks the
-  engine broken.
-- On a Ryzen 9 6900HX, three serial process repetitions in one
-  `ai-run measure` returned `CLEAN` after rebasing onto `1467148d2`.
+  engine broken; later graph and prepared destination calls return
+  `RuntimeState` before entering a host-slice callback.
+- On a Ryzen 9 6900HX, three serial process repetitions had 0.36% foreign CPU
+  usage on the reserved cores after rebasing onto `1467148d2`.
   Relative to the new destination path,
   the seeded owned-output graph path took 2.34×, 2.27×, 6.31×, and 3.66× as
   long at 16, 256, 4,096, and 65,536 elements respectively. Every benchmark
@@ -49,6 +50,11 @@
   the checked call. At larger sizes, the provider-only control sometimes
   took less time than the direct checked call, so the difference between
   those controls does not isolate a marginal dispatch cost there.
-- Local benchmark evidence for `da83e0385` is under
-  `target/issue-2746-benchmark/rebased/`, including the manifest, all 2,100 timed
-  samples, the control comparisons, and the `ai-run` JSON report.
+- The 2,100 timed samples and control comparisons for `da83e0385` are not
+  committed. The checked-in `extension_destination` Criterion harness reruns
+  every arm.
+- A callback that only touches host slices calls no engine method that would
+  refuse a broken engine. `run_extension_into` therefore checks the new
+  `ExecutionEngine::is_broken` before any other destination validation and
+  before graph extension callbacks. The panic test confirms that later calls
+  on the broken engine fail without entering either callback or writing.

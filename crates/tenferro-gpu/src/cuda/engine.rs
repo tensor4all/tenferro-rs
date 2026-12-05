@@ -456,6 +456,10 @@ impl tenferro_runtime::ExecutionEngine for CudaEngine {
         self.broken = true;
     }
 
+    fn is_broken(&self) -> bool {
+        self.broken
+    }
+
     fn event_domain_driver(&self) -> std::sync::Arc<dyn tenferro_runtime::EventDomainDriver> {
         std::sync::Arc::new(super::event_domain::StreamEventDomainDriver::new(
             self.runtime.clone(),
