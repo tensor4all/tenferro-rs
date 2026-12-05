@@ -178,8 +178,6 @@ pub mod backend;
 mod cpu;
 mod dtype;
 #[cfg(feature = "autodiff")]
-mod eager_composites;
-#[cfg(feature = "autodiff")]
 mod eager_ext;
 mod eig_normalize;
 pub mod error;

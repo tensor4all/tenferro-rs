@@ -64,7 +64,7 @@ fn matrix_norm_uses_singular_values_only_path() {
 
 #[test]
 fn norm_fro_and_p2_norm_use_fused_backend_hook_without_generic_pow() {
-    let eager_source = crate_source("src/eager_composites.rs");
+    let eager_source = crate_source("src/eager_ext/composites.rs");
     let eager_frobenius = source_section(&eager_source, "fn frobenius_norm(", "fn p_norm(");
     let eager_p_norm = source_section(&eager_source, "fn p_norm(", "fn default_pinv_rtol");
     assert!(
@@ -122,10 +122,10 @@ fn norm_fro_and_p2_norm_use_fused_backend_hook_without_generic_pow() {
 
 #[test]
 fn real_sum_of_squares_norm_skips_abs_materialization_before_square() {
-    let eager_source = crate_source("src/eager_composites.rs");
+    let eager_source = crate_source("src/eager_ext/composites.rs");
     let eager_norm = source_section(
         &eager_source,
-        "pub(crate) fn norm",
+        "pub(super) fn norm",
         "fn can_square_without_abs(",
     );
     assert!(

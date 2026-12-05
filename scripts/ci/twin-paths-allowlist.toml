@@ -699,7 +699,7 @@ reason = "Baseline when the check entered CI (#2943): twin present on main, not 
 [[allow]]
 kind = "body"
 left = "crates/tenferro-linalg/src/ad/rules/support.rs::matrix_multiply_config"
-right = "crates/tenferro-linalg/src/eager_composites.rs::trailing_batch_dot_config"
+right = "crates/tenferro-linalg/src/eager_ext/composites.rs::trailing_batch_dot_config"
 reason = "Baseline when the check entered CI (#2943): twin present on main, not yet reviewed individually. Resolve and delete this entry; do not add new ones without review."
 
 [[allow]]
@@ -746,7 +746,7 @@ reason = "Baseline when the check entered CI (#2943): twin present on main, not 
 
 [[allow]]
 kind = "body"
-left = "crates/tenferro-linalg/src/eager_composites.rs::default_pinv_rtol"
+left = "crates/tenferro-linalg/src/eager_ext/composites.rs::default_pinv_rtol"
 right = "crates/tenferro-linalg/src/traced.rs::default_pinv_rtol"
 reason = "Baseline when the check entered CI (#2943): twin present on main, not yet reviewed individually. Resolve and delete this entry; do not add new ones without review."
 
@@ -1010,25 +1010,25 @@ reason = "Baseline when the check entered CI (#2943): twin present on main, not 
 
 [[allow]]
 kind = "body"
-left = "crates/tenferro-linalg/src/eager_composites.rs::can_square_without_abs"
+left = "crates/tenferro-linalg/src/eager_ext/composites.rs::can_square_without_abs"
 right = "crates/tenferro-linalg/src/tensor_ext.rs::can_square_without_abs"
 reason = "Baseline when the check entered CI (#2943): twin present on main, not yet reviewed individually. Resolve and delete this entry; do not add new ones without review."
 
 [[allow]]
 kind = "body"
-left = "crates/tenferro-linalg/src/eager_composites.rs::can_square_without_abs"
+left = "crates/tenferro-linalg/src/eager_ext/composites.rs::can_square_without_abs"
 right = "crates/tenferro-linalg/src/traced.rs::can_square_without_abs"
 reason = "Baseline when the check entered CI (#2943): twin present on main, not yet reviewed individually. Resolve and delete this entry; do not add new ones without review."
 
 [[allow]]
 kind = "body"
-left = "crates/tenferro-linalg/src/eager_composites.rs::ensure_min_rank"
+left = "crates/tenferro-linalg/src/eager_ext/composites.rs::ensure_min_rank"
 right = "crates/tenferro-linalg/src/traced.rs::ensure_min_rank"
 reason = "Baseline when the check entered CI (#2943): twin present on main, not yet reviewed individually. Resolve and delete this entry; do not add new ones without review."
 
 [[allow]]
 kind = "body"
-left = "crates/tenferro-linalg/src/eager_composites.rs::ensure_min_rank"
+left = "crates/tenferro-linalg/src/eager_ext/composites.rs::ensure_min_rank"
 right = "crates/tenferro-linalg/src/validation.rs::ensure_min_rank"
 reason = "Baseline when the check entered CI (#2943): twin present on main, not yet reviewed individually. Resolve and delete this entry; do not add new ones without review."
 
@@ -1100,13 +1100,13 @@ reason = "Baseline when the check entered CI (#2943): twin present on main, not 
 
 [[allow]]
 kind = "body"
-left = "crates/tenferro-linalg/src/eager_composites.rs::signed"
+left = "crates/tenferro-linalg/src/eager_ext/composites.rs::signed"
 right = "crates/tenferro-linalg/src/traced.rs::signed"
 reason = "Baseline when the check entered CI (#2943): twin present on main, not yet reviewed individually. Resolve and delete this entry; do not add new ones without review."
 
 [[allow]]
 kind = "body"
-left = "crates/tenferro-linalg/src/eager_composites.rs::matrix_transpose_perm"
+left = "crates/tenferro-linalg/src/eager_ext/composites.rs::matrix_transpose_perm"
 right = "crates/tenferro-linalg/src/traced.rs::matrix_transpose_perm"
 reason = "Baseline when the check entered CI (#2943): twin present on main, not yet reviewed individually. Resolve and delete this entry; do not add new ones without review."
 
@@ -1575,7 +1575,7 @@ reason = "Baseline when the check entered CI (#2943): twin present on main, not 
 [[allow]]
 kind = "body"
 left = "crates/tenferro-ad/src/eager_ops.rs::validate_eager_axes"
-right = "crates/tenferro-linalg/src/eager_composites.rs::validate_axes"
+right = "crates/tenferro-linalg/src/eager_ext/composites.rs::validate_axes"
 reason = "Baseline when the check entered CI (#2943): twin present on main, not yet reviewed individually. Resolve and delete this entry; do not add new ones without review."
 
 [[allow]]
@@ -1622,7 +1622,7 @@ reason = "Baseline when the check entered CI (#2943): twin present on main, not 
 
 [[allow]]
 kind = "body"
-left = "crates/tenferro-linalg/src/eager_composites.rs::validate_axes"
+left = "crates/tenferro-linalg/src/eager_ext/composites.rs::validate_axes"
 right = "crates/tenferro-linalg/src/traced.rs::validate_axes"
 reason = "Baseline when the check entered CI (#2943): twin present on main, not yet reviewed individually. Resolve and delete this entry; do not add new ones without review."
 

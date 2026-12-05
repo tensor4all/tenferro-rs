@@ -1,11 +1,11 @@
 use tenferro_ad::{CompareDir, DType, DotGeneralConfig, EagerSession, EagerTensor, Error, Result};
 use tenferro_runtime::ErrorPhase;
 
+use super::EagerLinalg;
 use crate::dtype::real_values_dtype;
-use crate::eager_ext::EagerLinalg;
 use crate::validation::{ensure_float_or_complex, validate_lstsq, validate_square_matrix};
 
-pub(crate) fn slogdet(
+pub(super) fn slogdet(
     session: &mut EagerSession<'_>,
     a: &EagerTensor,
 ) -> Result<(EagerTensor, EagerTensor)> {
@@ -35,19 +35,19 @@ pub(crate) fn slogdet(
     Ok((sign, logabsdet))
 }
 
-pub(crate) fn det(session: &mut EagerSession<'_>, a: &EagerTensor) -> Result<EagerTensor> {
+pub(super) fn det(session: &mut EagerSession<'_>, a: &EagerTensor) -> Result<EagerTensor> {
     let (sign, logabsdet) = slogdet(session, a)?;
     let exponent = session.exp(&logabsdet)?;
     session.mul(&sign, &exponent)
 }
 
-pub(crate) fn inv(session: &mut EagerSession<'_>, a: &EagerTensor) -> Result<EagerTensor> {
+pub(super) fn inv(session: &mut EagerSession<'_>, a: &EagerTensor) -> Result<EagerTensor> {
     ensure_min_rank("inv", a.shape().len(), 2)?;
     let eye = eye_like(session, a, a.shape()[0])?;
     session.solve(a, &eye)
 }
 
-pub(crate) fn lstsq(
+pub(super) fn lstsq(
     session: &mut EagerSession<'_>,
     a: &EagerTensor,
     b: &EagerTensor,
@@ -135,7 +135,7 @@ fn has_negligible_pivot(pivots: &[f64], cols: usize, rtol: f64) -> bool {
     })
 }
 
-pub(crate) fn pinv(session: &mut EagerSession<'_>, a: &EagerTensor) -> Result<EagerTensor> {
+pub(super) fn pinv(session: &mut EagerSession<'_>, a: &EagerTensor) -> Result<EagerTensor> {
     ensure_float_or_complex("pinv", a.dtype())?;
     let max_dim = match (a.shape().first(), a.shape().get(1)) {
         (Some(&m), Some(&n)) => m.max(n),
@@ -145,7 +145,7 @@ pub(crate) fn pinv(session: &mut EagerSession<'_>, a: &EagerTensor) -> Result<Ea
     pinv_with_rtol(session, a, default_pinv_rtol(a.dtype(), max_dim))
 }
 
-pub(crate) fn pinv_with_rtol(
+pub(super) fn pinv_with_rtol(
     session: &mut EagerSession<'_>,
     a: &EagerTensor,
     rtol: f64,
@@ -179,7 +179,7 @@ pub(crate) fn pinv_with_rtol(
     matmul_preserve_trailing_batch(session, &vs, &uh)
 }
 
-pub(crate) fn norm(
+pub(super) fn norm(
     session: &mut EagerSession<'_>,
     a: &EagerTensor,
     ord: Option<f64>,

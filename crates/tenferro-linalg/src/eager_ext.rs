@@ -5,12 +5,13 @@
 use tenferro_ad::error::{Error, Result};
 use tenferro_ad::{EagerSession, EagerTensor};
 
-use crate::eager_composites;
 use crate::extension::eager::apply_linalg_eager_in_session;
 use crate::extension::LinalgOp;
 use crate::options::{validate_derivative_eps, EighOptions, QrOptions, SvdOptions};
 use crate::rank_revealing_qr::validate_rank_revealing_qr_options;
 use crate::{RankRevealingQrOptions, RankRevealingQrResult};
+
+mod composites;
 
 /// Crate-internal eager linalg bodies; the public grammar is
 /// `EagerLinalgOps` (#2552), which forwards here.
@@ -209,7 +210,7 @@ impl EagerLinalg for EagerSession<'_> {
     }
 
     fn lstsq(&mut self, matrix: &EagerTensor, rhs: &EagerTensor) -> Result<EagerTensor> {
-        eager_composites::lstsq(self, matrix, rhs)
+        composites::lstsq(self, matrix, rhs)
     }
 
     fn lu(
@@ -232,15 +233,15 @@ impl EagerLinalg for EagerSession<'_> {
     }
 
     fn slogdet(&mut self, input: &EagerTensor) -> Result<(EagerTensor, EagerTensor)> {
-        eager_composites::slogdet(self, input)
+        composites::slogdet(self, input)
     }
 
     fn det(&mut self, input: &EagerTensor) -> Result<EagerTensor> {
-        eager_composites::det(self, input)
+        composites::det(self, input)
     }
 
     fn inv(&mut self, input: &EagerTensor) -> Result<EagerTensor> {
-        eager_composites::inv(self, input)
+        composites::inv(self, input)
     }
 
     fn eigvalsh(&mut self, input: &EagerTensor) -> Result<EagerTensor> {
@@ -310,11 +311,11 @@ impl EagerLinalg for EagerSession<'_> {
     }
 
     fn pinv(&mut self, input: &EagerTensor) -> Result<EagerTensor> {
-        eager_composites::pinv(self, input)
+        composites::pinv(self, input)
     }
 
     fn pinv_with_rtol(&mut self, input: &EagerTensor, rtol: f64) -> Result<EagerTensor> {
-        eager_composites::pinv_with_rtol(self, input, rtol)
+        composites::pinv_with_rtol(self, input, rtol)
     }
 
     fn norm(
@@ -324,7 +325,7 @@ impl EagerLinalg for EagerSession<'_> {
         dim: Option<&[usize]>,
         keepdim: bool,
     ) -> Result<EagerTensor> {
-        eager_composites::norm(self, input, ord, dim, keepdim)
+        composites::norm(self, input, ord, dim, keepdim)
     }
 
     fn full_piv_lu(
