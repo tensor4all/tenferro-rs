@@ -346,7 +346,6 @@ tenferro_tensor::memory::DeviceAccessRequest
 tenferro_tensor::memory::PreparedDeviceAccess
 tenferro_tensor::storage::group::AllocationGroup::descriptor_layout
 tenferro_tensor::storage::group::AllocationGroup::from_backend_allocation
-tenferro_tensor::storage::group::AllocationGroup::into_tensor_with_layout
 tenferro_tensor::storage::identity::AllocationKey
 tenferro_tensor::storage::identity::AllocationKey::domain
 tenferro_tensor::storage::identity::AllocationKey::local
@@ -378,6 +377,7 @@ tenferro_tensor::types::DynamicStorage
 tenferro_tensor::types::GroupStorage
 tenferro_tensor::types::HostStorage
 tenferro_tensor::types::Representation::Storage
+tenferro_tensor::types::Tensor::from_group_with_layout
 tenferro_tensor::types::TensorRead::broadcast_in_dim_view
 tenferro_tensor::types::TensorRead::with_layout
 tenferro_tensor::types::TensorValue::try_into_group_parts

@@ -22,8 +22,7 @@ fn offset_slice_owner() -> TypedTensor<f64> {
     let (group, slot, _, _) = value
         .try_into_group_parts()
         .unwrap_or_else(|_| unreachable!("a pooled value enters a group"));
-    let tensor = group
-        .into_tensor(slot)
+    let tensor = Tensor::from_group(group, slot)
         .unwrap_or_else(|_| unreachable!("a compact root-spanning slice extracts"));
     <f64 as TensorScalar>::into_typed(tensor).unwrap_or_else(|_| unreachable!())
 }

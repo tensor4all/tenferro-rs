@@ -1,3 +1,4 @@
+mod allocation_group_tensor_tests;
 pub(crate) mod backend_default_read_tests;
 mod capability_tests;
 mod config_tests;
