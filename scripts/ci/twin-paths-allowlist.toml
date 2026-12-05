@@ -1,8 +1,8 @@
-# Reviewed exceptions for scripts/check-twin-paths.py.
+# Reviewed exceptions for scripts/ci/check-twin-paths.py.
 #
-# The checker reports three kinds of duplicated implementation path: `body`
+# The checker reports four kinds of duplicated implementation path: `body`
 # (two functions with the same token stream), `branches` (several functions
-# enumerating one enum), and `dead` (a definition no production caller reaches).
+# enumerating one enum), `dead` (a definition no production caller reaches) and `dtype-scalar` (a DType match building scalars outside tenferro-tensor).
 # An entry here records that the twin was read and that the two copies are
 # deliberate, so the weekly report stays actionable. Every entry needs a reason:
 # an unexplained suppression is a defect.
@@ -11,6 +11,11 @@
 #   kind = "body"     left, right = "<repository-relative-path>::<function>"
 #   kind = "branches" left = "enum:<EnumName>"
 #   kind = "dead"     left, right = "<path>::<function>" (or only left)
+#   kind = "dtype-scalar" left = "<path>::<function>"
+#
+# Ratchet: entries are only ever removed. A new finding is fixed or reviewed; the
+# entries seeded for #2943 carry a baseline reason and should disappear as the twins
+# are resolved.
 #   issue = "#<number>" is optional; add it when a tracked discussion owns the
 #   duplication.
 
@@ -33,3 +38,1650 @@ argument as `DType`: the enum is a closed representation of a value, each match
 is a total function over it, and adding a constructor fails to compile at every
 site rather than leaving one table stale.
 """
+
+[[allow]]
+kind = "body"
+left = "crates/tenferro-linalg/src/gpu/linalg.rs::eigh_typed"
+right = "crates/tenferro-linalg/src/gpu/linalg.rs::eigh_values_typed"
+reason = "Baseline when the check entered CI (#2943): twin present on main, not yet reviewed individually. Resolve and delete this entry; do not add new ones without review."
+
+[[allow]]
+kind = "dtype-scalar"
+left = "crates/tenferro-runtime/src/scale.rs::real_scale_scalar"
+reason = "Baseline when the check entered CI (#2943): per-dtype scalar table outside tenferro-tensor on main. Move it behind the tensor crate dispatch, then delete this entry."
+
+[[allow]]
+kind = "body"
+left = "crates/tenferro-internal-cpu-kernels/src/elementwise.rs::maximum_read_with_pool"
+right = "crates/tenferro-internal-cpu-kernels/src/elementwise.rs::minimum_read_with_pool"
+reason = "Baseline when the check entered CI (#2943): twin present on main, not yet reviewed individually. Resolve and delete this entry; do not add new ones without review."
+
+[[allow]]
+kind = "branches"
+left = "enum:StdTensorOp"
+reason = "Baseline when the check entered CI (#2943): operation table over this enum on main, not yet reviewed individually. Review for drift between tables, then delete this entry."
+
+[[allow]]
+kind = "dtype-scalar"
+left = "crates/tenferro-ad/src/eager_exec.rs::constant_tensor"
+reason = "Baseline when the check entered CI (#2943): per-dtype scalar table outside tenferro-tensor on main. Move it behind the tensor crate dispatch, then delete this entry."
+
+[[allow]]
+kind = "dtype-scalar"
+left = "crates/tenferro-runtime/src/exec.rs::constant_tensor"
+reason = "Baseline when the check entered CI (#2943): per-dtype scalar table outside tenferro-tensor on main. Move it behind the tensor crate dispatch, then delete this entry."
+
+[[allow]]
+kind = "branches"
+left = "enum:CoreSemanticOp"
+reason = "Baseline when the check entered CI (#2943): operation table over this enum on main, not yet reviewed individually. Review for drift between tables, then delete this entry."
+
+[[allow]]
+kind = "branches"
+left = "enum:PrimitiveOpKind"
+reason = "Baseline when the check entered CI (#2943): operation table over this enum on main, not yet reviewed individually. Review for drift between tables, then delete this entry."
+
+[[allow]]
+kind = "body"
+left = "crates/tenferro-cpu/src/runtime_adapter.rs::core_operation_name"
+right = "crates/tenferro-gpu/src/cuda/runtime_adapter.rs::core_operation_name"
+reason = "Baseline when the check entered CI (#2943): twin present on main, not yet reviewed individually. Resolve and delete this entry; do not add new ones without review."
+
+[[allow]]
+kind = "body"
+left = "crates/tenferro-tensor/src/types.rs::allocation_domain"
+right = "crates/tenferro-tensor/src/types.rs::backend_family"
+reason = "Baseline when the check entered CI (#2943): twin present on main, not yet reviewed individually. Resolve and delete this entry; do not add new ones without review."
+
+[[allow]]
+kind = "body"
+left = "crates/tenferro-cpu/src/runtime_adapter.rs::core_operation_name"
+right = "crates/tenferro-xla/src/lowering/program.rs::semantic_op_name"
+reason = "Baseline when the check entered CI (#2943): twin present on main, not yet reviewed individually. Resolve and delete this entry; do not add new ones without review."
+
+[[allow]]
+kind = "body"
+left = "crates/tenferro-gpu/src/cuda/runtime_adapter.rs::core_operation_name"
+right = "crates/tenferro-xla/src/lowering/program.rs::semantic_op_name"
+reason = "Baseline when the check entered CI (#2943): twin present on main, not yet reviewed individually. Resolve and delete this entry; do not add new ones without review."
+
+[[allow]]
+kind = "body"
+left = "crates/tenferro-tensor/src/backend.rs::validate_axpby_read_into_accum"
+right = "crates/tenferro-tensor/src/backend.rs::validate_scale_read_into"
+reason = "Baseline when the check entered CI (#2943): twin present on main, not yet reviewed individually. Resolve and delete this entry; do not add new ones without review."
+
+[[allow]]
+kind = "dead"
+left = "crates/tenferro-ad/src/extension.rs::apply_eager_with_targeted_extension_session"
+reason = "Baseline when the check entered CI (#2943): no production caller on main at that time. Wire it up or remove it, then delete this entry."
+
+[[allow]]
+kind = "dead"
+left = "crates/tenferro-einsum/src/typed_eager.rs::typed_eager_einsum"
+reason = "Baseline when the check entered CI (#2943): no production caller on main at that time. Wire it up or remove it, then delete this entry."
+
+[[allow]]
+kind = "dead"
+left = "crates/tenferro-internal-ops/src/ad/context.rs::register_scoped_global_metadata_batch"
+reason = "Baseline when the check entered CI (#2943): no production caller on main at that time. Wire it up or remove it, then delete this entry."
+
+[[allow]]
+kind = "dead"
+left = "crates/tenferro-tensor/src/backend.rs::elementwise_read_into_via_allocating_ops"
+reason = "Baseline when the check entered CI (#2943): no production caller on main at that time. Wire it up or remove it, then delete this entry."
+
+[[allow]]
+kind = "dead"
+left = "crates/tenferro-tensor/src/types.rs::flat_to_multi"
+reason = "Baseline when the check entered CI (#2943): no production caller on main at that time. Wire it up or remove it, then delete this entry."
+
+[[allow]]
+kind = "dead"
+left = "crates/tenferro-internal-extension-macros/src/lib.rs::derive_extension_family_id"
+reason = "Baseline when the check entered CI (#2943): no production caller on main at that time. Wire it up or remove it, then delete this entry."
+
+[[allow]]
+kind = "dead"
+left = "crates/tenferro-ad/src/extension.rs::apply_eager_with_extension_session"
+reason = "Baseline when the check entered CI (#2943): no production caller on main at that time. Wire it up or remove it, then delete this entry."
+
+[[allow]]
+kind = "dead"
+left = "crates/tenferro-fft/src/api/eager.rs::fft"
+right = "crates/tenferro-linalg/src/rocm_fft.rs::fft"
+reason = "Baseline when the check entered CI (#2943): no production caller on main at that time. Wire it up or remove it, then delete this entry."
+
+[[allow]]
+kind = "body"
+left = "crates/tenferro-cpu/src/runtime_adapter.rs::cpu_operation_kind"
+right = "crates/tenferro-gpu/src/cuda/runtime_adapter.rs::cuda_operation_kind"
+reason = "Baseline when the check entered CI (#2943): twin present on main, not yet reviewed individually. Resolve and delete this entry; do not add new ones without review."
+
+[[allow]]
+kind = "dead"
+left = "crates/tenferro-internal-ops/src/ad/support.rs::constant_scalar"
+reason = "Baseline when the check entered CI (#2943): no production caller on main at that time. Wire it up or remove it, then delete this entry."
+
+[[allow]]
+kind = "dead"
+left = "crates/tenferro-internal-cpu-kernels/src/elementwise.rs::broadcast_multiply_value_with_pool"
+reason = "Baseline when the check entered CI (#2943): no production caller on main at that time. Wire it up or remove it, then delete this entry."
+
+[[allow]]
+kind = "body"
+left = "crates/tenferro-linalg/src/cpu/backend.rs::eigh_values_entered"
+right = "crates/tenferro-linalg/src/cpu/backend.rs::svd_values_entered"
+reason = "Baseline when the check entered CI (#2943): twin present on main, not yet reviewed individually. Resolve and delete this entry; do not add new ones without review."
+
+[[allow]]
+kind = "dead"
+left = "crates/tenferro-internal-ops/src/ad/support.rs::conjugate_primal_if_complex"
+reason = "Baseline when the check entered CI (#2943): no production caller on main at that time. Wire it up or remove it, then delete this entry."
+
+[[allow]]
+kind = "body"
+left = "crates/tenferro-cpu/src/reduction.rs::reduce_max"
+right = "crates/tenferro-cpu/src/reduction.rs::reduce_min"
+reason = "Baseline when the check entered CI (#2943): twin present on main, not yet reviewed individually. Resolve and delete this entry; do not add new ones without review."
+
+[[allow]]
+kind = "body"
+left = "crates/tenferro-runtime/src/runtime/snapshot.rs::ensure_extension_module_for_engine"
+right = "crates/tenferro-runtime/src/runtime/snapshot.rs::replace_extension_module_for_engine"
+reason = "Baseline when the check entered CI (#2943): twin present on main, not yet reviewed individually. Resolve and delete this entry; do not add new ones without review."
+
+[[allow]]
+kind = "dead"
+left = "crates/tenferro-ad/src/eager.rs::eager_registry_lock_count"
+reason = "Baseline when the check entered CI (#2943): no production caller on main at that time. Wire it up or remove it, then delete this entry."
+
+[[allow]]
+kind = "body"
+left = "crates/tenferro-cpu/src/reduction.rs::reduce_max_read"
+right = "crates/tenferro-cpu/src/reduction.rs::reduce_min_read"
+reason = "Baseline when the check entered CI (#2943): twin present on main, not yet reviewed individually. Resolve and delete this entry; do not add new ones without review."
+
+[[allow]]
+kind = "dtype-scalar"
+left = "crates/tenferro-gpu/src/cuda/structural.rs::factor_scalar"
+reason = "Baseline when the check entered CI (#2943): per-dtype scalar table outside tenferro-tensor on main. Move it behind the tensor crate dispatch, then delete this entry."
+
+[[allow]]
+kind = "dtype-scalar"
+left = "crates/tenferro-runtime/src/scale.rs::complex_scale_scalar"
+reason = "Baseline when the check entered CI (#2943): per-dtype scalar table outside tenferro-tensor on main. Move it behind the tensor crate dispatch, then delete this entry."
+
+[[allow]]
+kind = "dtype-scalar"
+left = "crates/tenferro-runtime/src/scale.rs::contraction_scalar"
+reason = "Baseline when the check entered CI (#2943): per-dtype scalar table outside tenferro-tensor on main. Move it behind the tensor crate dispatch, then delete this entry."
+
+[[allow]]
+kind = "dtype-scalar"
+left = "crates/tenferro-runtime/src/traced.rs::scale_real"
+reason = "Baseline when the check entered CI (#2943): per-dtype scalar table outside tenferro-tensor on main. Move it behind the tensor crate dispatch, then delete this entry."
+
+[[allow]]
+kind = "body"
+left = "crates/tenferro-cpu/src/runtime_adapter.rs::merge_input_requirements"
+right = "crates/tenferro-gpu/src/cuda/runtime_adapter.rs::merge_input_requirements"
+reason = "Baseline when the check entered CI (#2943): twin present on main, not yet reviewed individually. Resolve and delete this entry; do not add new ones without review."
+
+[[allow]]
+kind = "body"
+left = "crates/tenferro-cpu/src/structural.rs::cast_from"
+right = "crates/tenferro-cpu/src/structural.rs::cast_from"
+reason = "Baseline when the check entered CI (#2943): twin present on main, not yet reviewed individually. Resolve and delete this entry; do not add new ones without review."
+
+[[allow]]
+kind = "body"
+left = "crates/tenferro-linalg/src/gpu/mod.rs::eigh_values_read_with_driver"
+right = "crates/tenferro-linalg/src/gpu/mod.rs::svd_values_read_with_driver"
+reason = "Baseline when the check entered CI (#2943): twin present on main, not yet reviewed individually. Resolve and delete this entry; do not add new ones without review."
+
+[[allow]]
+kind = "dead"
+left = "crates/tenferro-hdf5/src/read.rs::read_typed"
+right = "crates/tenferro-internal-cpu-kernels/src/elementwise.rs::read_typed"
+reason = "Baseline when the check entered CI (#2943): no production caller on main at that time. Wire it up or remove it, then delete this entry."
+
+[[allow]]
+kind = "body"
+left = "crates/tenferro-linalg/src/cpu/backend.rs::svd_entered"
+right = "crates/tenferro-linalg/src/cpu/backend.rs::svd_full_entered"
+reason = "Baseline when the check entered CI (#2943): twin present on main, not yet reviewed individually. Resolve and delete this entry; do not add new ones without review."
+
+[[allow]]
+kind = "body"
+left = "crates/tenferro-tensor/src/storage/group.rs::from_backend_allocation"
+right = "crates/tenferro-tensor/src/storage/group.rs::from_backend_buffer"
+reason = "Baseline when the check entered CI (#2943): twin present on main, not yet reviewed individually. Resolve and delete this entry; do not add new ones without review."
+
+[[allow]]
+kind = "body"
+left = "crates/tenferro-tensor/src/storage/group.rs::from_backend_allocation"
+right = "crates/tenferro-tensor/src/storage/group.rs::from_host_vec"
+reason = "Baseline when the check entered CI (#2943): twin present on main, not yet reviewed individually. Resolve and delete this entry; do not add new ones without review."
+
+[[allow]]
+kind = "body"
+left = "crates/tenferro-tensor/src/storage/group.rs::from_backend_buffer"
+right = "crates/tenferro-tensor/src/storage/group.rs::from_host_vec"
+reason = "Baseline when the check entered CI (#2943): twin present on main, not yet reviewed individually. Resolve and delete this entry; do not add new ones without review."
+
+[[allow]]
+kind = "body"
+left = "crates/tenferro-linalg/src/gpu/mod.rs::cholesky_read"
+right = "crates/tenferro-linalg/src/gpu/mod.rs::eig_read"
+reason = "Baseline when the check entered CI (#2943): twin present on main, not yet reviewed individually. Resolve and delete this entry; do not add new ones without review."
+
+[[allow]]
+kind = "body"
+left = "crates/tenferro-linalg/src/gpu/mod.rs::cholesky_read"
+right = "crates/tenferro-linalg/src/gpu/mod.rs::full_piv_lu_read"
+reason = "Baseline when the check entered CI (#2943): twin present on main, not yet reviewed individually. Resolve and delete this entry; do not add new ones without review."
+
+[[allow]]
+kind = "body"
+left = "crates/tenferro-linalg/src/gpu/mod.rs::cholesky_read"
+right = "crates/tenferro-linalg/src/gpu/mod.rs::lu_read"
+reason = "Baseline when the check entered CI (#2943): twin present on main, not yet reviewed individually. Resolve and delete this entry; do not add new ones without review."
+
+[[allow]]
+kind = "body"
+left = "crates/tenferro-linalg/src/gpu/mod.rs::eig_read"
+right = "crates/tenferro-linalg/src/gpu/mod.rs::full_piv_lu_read"
+reason = "Baseline when the check entered CI (#2943): twin present on main, not yet reviewed individually. Resolve and delete this entry; do not add new ones without review."
+
+[[allow]]
+kind = "body"
+left = "crates/tenferro-linalg/src/gpu/mod.rs::eig_read"
+right = "crates/tenferro-linalg/src/gpu/mod.rs::lu_read"
+reason = "Baseline when the check entered CI (#2943): twin present on main, not yet reviewed individually. Resolve and delete this entry; do not add new ones without review."
+
+[[allow]]
+kind = "body"
+left = "crates/tenferro-linalg/src/gpu/mod.rs::full_piv_lu_read"
+right = "crates/tenferro-linalg/src/gpu/mod.rs::lu_read"
+reason = "Baseline when the check entered CI (#2943): twin present on main, not yet reviewed individually. Resolve and delete this entry; do not add new ones without review."
+
+[[allow]]
+kind = "body"
+left = "crates/tenferro-linalg/src/gpu/mod.rs::cholesky_read"
+right = "crates/tenferro-linalg/src/gpu/mod.rs::qr_read"
+reason = "Baseline when the check entered CI (#2943): twin present on main, not yet reviewed individually. Resolve and delete this entry; do not add new ones without review."
+
+[[allow]]
+kind = "body"
+left = "crates/tenferro-linalg/src/gpu/mod.rs::eig_read"
+right = "crates/tenferro-linalg/src/gpu/mod.rs::qr_read"
+reason = "Baseline when the check entered CI (#2943): twin present on main, not yet reviewed individually. Resolve and delete this entry; do not add new ones without review."
+
+[[allow]]
+kind = "body"
+left = "crates/tenferro-linalg/src/gpu/mod.rs::full_piv_lu_read"
+right = "crates/tenferro-linalg/src/gpu/mod.rs::qr_read"
+reason = "Baseline when the check entered CI (#2943): twin present on main, not yet reviewed individually. Resolve and delete this entry; do not add new ones without review."
+
+[[allow]]
+kind = "body"
+left = "crates/tenferro-linalg/src/gpu/mod.rs::lu_read"
+right = "crates/tenferro-linalg/src/gpu/mod.rs::qr_read"
+reason = "Baseline when the check entered CI (#2943): twin present on main, not yet reviewed individually. Resolve and delete this entry; do not add new ones without review."
+
+[[allow]]
+kind = "body"
+left = "crates/tenferro-linalg/src/gpu/mod.rs::cholesky_read"
+right = "crates/tenferro-linalg/src/gpu/mod.rs::svd_full_read"
+reason = "Baseline when the check entered CI (#2943): twin present on main, not yet reviewed individually. Resolve and delete this entry; do not add new ones without review."
+
+[[allow]]
+kind = "body"
+left = "crates/tenferro-linalg/src/gpu/mod.rs::eig_read"
+right = "crates/tenferro-linalg/src/gpu/mod.rs::svd_full_read"
+reason = "Baseline when the check entered CI (#2943): twin present on main, not yet reviewed individually. Resolve and delete this entry; do not add new ones without review."
+
+[[allow]]
+kind = "body"
+left = "crates/tenferro-linalg/src/gpu/mod.rs::full_piv_lu_read"
+right = "crates/tenferro-linalg/src/gpu/mod.rs::svd_full_read"
+reason = "Baseline when the check entered CI (#2943): twin present on main, not yet reviewed individually. Resolve and delete this entry; do not add new ones without review."
+
+[[allow]]
+kind = "body"
+left = "crates/tenferro-linalg/src/gpu/mod.rs::lu_read"
+right = "crates/tenferro-linalg/src/gpu/mod.rs::svd_full_read"
+reason = "Baseline when the check entered CI (#2943): twin present on main, not yet reviewed individually. Resolve and delete this entry; do not add new ones without review."
+
+[[allow]]
+kind = "body"
+left = "crates/tenferro-linalg/src/gpu/mod.rs::qr_read"
+right = "crates/tenferro-linalg/src/gpu/mod.rs::svd_full_read"
+reason = "Baseline when the check entered CI (#2943): twin present on main, not yet reviewed individually. Resolve and delete this entry; do not add new ones without review."
+
+[[allow]]
+kind = "branches"
+left = "enum:LinalgOp"
+reason = "Baseline when the check entered CI (#2943): operation table over this enum on main, not yet reviewed individually. Review for drift between tables, then delete this entry."
+
+[[allow]]
+kind = "body"
+left = "crates/tenferro-tensor/src/types.rs::layout_linear_offset"
+right = "crates/tenferro-tensor/src/types.rs::layout_linear_offset"
+reason = "Baseline when the check entered CI (#2943): twin present on main, not yet reviewed individually. Resolve and delete this entry; do not add new ones without review."
+
+[[allow]]
+kind = "body"
+left = "crates/tenferro-tensor/src/default_scalars.rs::shape"
+right = "crates/tenferro-tensor/src/types.rs::shape"
+reason = "Baseline when the check entered CI (#2943): twin present on main, not yet reviewed individually. Resolve and delete this entry; do not add new ones without review."
+
+[[allow]]
+kind = "body"
+left = "crates/tenferro-tensor/src/types.rs::is_col_major_contiguous"
+right = "crates/tenferro-tensor/src/types.rs::is_col_major_contiguous"
+reason = "Baseline when the check entered CI (#2943): twin present on main, not yet reviewed individually. Resolve and delete this entry; do not add new ones without review."
+
+[[allow]]
+kind = "body"
+left = "crates/tenferro-tensor/src/types.rs::is_host_memory"
+right = "crates/tenferro-tensor/src/types.rs::is_host_memory"
+reason = "Baseline when the check entered CI (#2943): twin present on main, not yet reviewed individually. Resolve and delete this entry; do not add new ones without review."
+
+[[allow]]
+kind = "body"
+left = "crates/tenferro-tensor/src/types.rs::offset"
+right = "crates/tenferro-tensor/src/types.rs::offset"
+reason = "Baseline when the check entered CI (#2943): twin present on main, not yet reviewed individually. Resolve and delete this entry; do not add new ones without review."
+
+[[allow]]
+kind = "body"
+left = "crates/tenferro-tensor/src/types.rs::shape"
+right = "crates/tenferro-tensor/src/types.rs::shape"
+reason = "Baseline when the check entered CI (#2943): twin present on main, not yet reviewed individually. Resolve and delete this entry; do not add new ones without review."
+
+[[allow]]
+kind = "body"
+left = "crates/tenferro-tensor/src/types.rs::strides"
+right = "crates/tenferro-tensor/src/types.rs::strides"
+reason = "Baseline when the check entered CI (#2943): twin present on main, not yet reviewed individually. Resolve and delete this entry; do not add new ones without review."
+
+[[allow]]
+kind = "dead"
+left = "crates/tenferro-einsum/src/extension.rs::semantic_ad_rules"
+right = "crates/tenferro-fft/src/lib.rs::semantic_ad_rules"
+reason = "Baseline when the check entered CI (#2943): no production caller on main at that time. Wire it up or remove it, then delete this entry."
+
+[[allow]]
+kind = "branches"
+left = "enum:ExecOp"
+reason = "Baseline when the check entered CI (#2943): operation table over this enum on main, not yet reviewed individually. Review for drift between tables, then delete this entry."
+
+[[allow]]
+kind = "body"
+left = "crates/tenferro-ad/src/eager.rs::reduce_max"
+right = "crates/tenferro-ad/src/eager.rs::reduce_min"
+reason = "Baseline when the check entered CI (#2943): twin present on main, not yet reviewed individually. Resolve and delete this entry; do not add new ones without review."
+
+[[allow]]
+kind = "body"
+left = "crates/tenferro-ad/src/eager.rs::reduce_max"
+right = "crates/tenferro-ad/src/eager.rs::reduce_prod"
+reason = "Baseline when the check entered CI (#2943): twin present on main, not yet reviewed individually. Resolve and delete this entry; do not add new ones without review."
+
+[[allow]]
+kind = "body"
+left = "crates/tenferro-ad/src/eager.rs::reduce_min"
+right = "crates/tenferro-ad/src/eager.rs::reduce_prod"
+reason = "Baseline when the check entered CI (#2943): twin present on main, not yet reviewed individually. Resolve and delete this entry; do not add new ones without review."
+
+[[allow]]
+kind = "body"
+left = "crates/tenferro-ad/src/eager.rs::reduce_max"
+right = "crates/tenferro-ad/src/eager.rs::reduce_sum_squares"
+reason = "Baseline when the check entered CI (#2943): twin present on main, not yet reviewed individually. Resolve and delete this entry; do not add new ones without review."
+
+[[allow]]
+kind = "body"
+left = "crates/tenferro-ad/src/eager.rs::reduce_min"
+right = "crates/tenferro-ad/src/eager.rs::reduce_sum_squares"
+reason = "Baseline when the check entered CI (#2943): twin present on main, not yet reviewed individually. Resolve and delete this entry; do not add new ones without review."
+
+[[allow]]
+kind = "body"
+left = "crates/tenferro-ad/src/eager.rs::reduce_prod"
+right = "crates/tenferro-ad/src/eager.rs::reduce_sum_squares"
+reason = "Baseline when the check entered CI (#2943): twin present on main, not yet reviewed individually. Resolve and delete this entry; do not add new ones without review."
+
+[[allow]]
+kind = "body"
+left = "crates/tenferro-linalg/src/extension.rs::canonicalize_svd_gauge_c32"
+right = "crates/tenferro-linalg/src/extension.rs::canonicalize_svd_gauge_c64"
+reason = "Baseline when the check entered CI (#2943): twin present on main, not yet reviewed individually. Resolve and delete this entry; do not add new ones without review."
+
+[[allow]]
+kind = "body"
+left = "crates/tenferro-cpu/src/runtime_adapter.rs::prepare_cpu"
+right = "crates/tenferro-gpu/src/cuda/runtime_adapter.rs::prepare_cuda"
+reason = "Baseline when the check entered CI (#2943): twin present on main, not yet reviewed individually. Resolve and delete this entry; do not add new ones without review."
+
+[[allow]]
+kind = "branches"
+left = "enum:ElementwiseFusionOp"
+reason = "Baseline when the check entered CI (#2943): operation table over this enum on main, not yet reviewed individually. Review for drift between tables, then delete this entry."
+
+[[allow]]
+kind = "body"
+left = "crates/tenferro-ad/src/eager/composite.rs::layer_norm"
+right = "crates/tenferro-ad/src/eager/composite.rs::rms_norm"
+reason = "Baseline when the check entered CI (#2943): twin present on main, not yet reviewed individually. Resolve and delete this entry; do not add new ones without review."
+
+[[allow]]
+kind = "body"
+left = "crates/tenferro-linalg/src/cpu/backend.rs::eigh_values_faer_view_entered"
+right = "crates/tenferro-linalg/src/cpu/backend.rs::svd_values_faer_view_entered"
+reason = "Baseline when the check entered CI (#2943): twin present on main, not yet reviewed individually. Resolve and delete this entry; do not add new ones without review."
+
+[[allow]]
+kind = "body"
+left = "crates/tenferro-linalg/src/extension/gauge.rs::canonicalize_qr_gauge_c32"
+right = "crates/tenferro-linalg/src/extension/gauge.rs::canonicalize_qr_gauge_c64"
+reason = "Baseline when the check entered CI (#2943): twin present on main, not yet reviewed individually. Resolve and delete this entry; do not add new ones without review."
+
+[[allow]]
+kind = "body"
+left = "crates/tenferro-tensor/src/default_scalars.rs::dtype"
+right = "crates/tenferro-tensor/src/default_scalars.rs::dtype"
+reason = "Baseline when the check entered CI (#2943): twin present on main, not yet reviewed individually. Resolve and delete this entry; do not add new ones without review."
+
+[[allow]]
+kind = "body"
+left = "crates/tenferro-tensor/src/default_scalars.rs::dtype"
+right = "crates/tenferro-tensor/src/types.rs::dtype"
+reason = "Baseline when the check entered CI (#2943): twin present on main, not yet reviewed individually. Resolve and delete this entry; do not add new ones without review."
+
+[[allow]]
+kind = "body"
+left = "crates/tenferro-tensor/src/types.rs::dtype"
+right = "crates/tenferro-tensor/src/types.rs::dtype"
+reason = "Baseline when the check entered CI (#2943): twin present on main, not yet reviewed individually. Resolve and delete this entry; do not add new ones without review."
+
+[[allow]]
+kind = "body"
+left = "crates/tenferro-linalg/src/extension/gauge.rs::canonicalize_qr_gauge_f32"
+right = "crates/tenferro-linalg/src/extension/gauge.rs::canonicalize_qr_gauge_f64"
+reason = "Baseline when the check entered CI (#2943): twin present on main, not yet reviewed individually. Resolve and delete this entry; do not add new ones without review."
+
+[[allow]]
+kind = "body"
+left = "crates/tenferro-linalg/src/extension.rs::canonicalize_svd_gauge_f32"
+right = "crates/tenferro-linalg/src/extension.rs::canonicalize_svd_gauge_f64"
+reason = "Baseline when the check entered CI (#2943): twin present on main, not yet reviewed individually. Resolve and delete this entry; do not add new ones without review."
+
+[[allow]]
+kind = "body"
+left = "crates/tenferro-runtime/src/traced.rs::reduce_max"
+right = "crates/tenferro-runtime/src/traced.rs::reduce_min"
+reason = "Baseline when the check entered CI (#2943): twin present on main, not yet reviewed individually. Resolve and delete this entry; do not add new ones without review."
+
+[[allow]]
+kind = "body"
+left = "crates/tenferro-runtime/src/traced.rs::reduce_prod"
+right = "crates/tenferro-runtime/src/traced.rs::reduce_sum"
+reason = "Baseline when the check entered CI (#2943): twin present on main, not yet reviewed individually. Resolve and delete this entry; do not add new ones without review."
+
+[[allow]]
+kind = "body"
+left = "crates/tenferro-runtime/src/traced.rs::reduce_sum"
+right = "crates/tenferro-runtime/src/traced.rs::reduce_sum_squares"
+reason = "Baseline when the check entered CI (#2943): twin present on main, not yet reviewed individually. Resolve and delete this entry; do not add new ones without review."
+
+[[allow]]
+kind = "body"
+left = "crates/tenferro-runtime/src/traced.rs::reduce_prod"
+right = "crates/tenferro-runtime/src/traced.rs::reduce_sum_squares"
+reason = "Baseline when the check entered CI (#2943): twin present on main, not yet reviewed individually. Resolve and delete this entry; do not add new ones without review."
+
+[[allow]]
+kind = "body"
+left = "crates/tenferro-einsum/src/builder.rs::select_outer_product_label_order"
+right = "crates/tenferro-einsum/src/eager.rs::select_outer_product_label_order"
+reason = "Baseline when the check entered CI (#2943): twin present on main, not yet reviewed individually. Resolve and delete this entry; do not add new ones without review."
+
+[[allow]]
+kind = "body"
+left = "crates/tenferro-mpi-capi/src/lib.rs::mpi_error_text"
+right = "crates/tenferro-mpi/src/backend.rs::error_string"
+reason = "Baseline when the check entered CI (#2943): twin present on main, not yet reviewed individually. Resolve and delete this entry; do not add new ones without review."
+
+[[allow]]
+kind = "body"
+left = "crates/tenferro-tensor/src/storage/prepared.rs::new"
+right = "crates/tenferro-tensor/src/storage/prepared.rs::new"
+reason = "Baseline when the check entered CI (#2943): twin present on main, not yet reviewed individually. Resolve and delete this entry; do not add new ones without review."
+
+[[allow]]
+kind = "dtype-scalar"
+left = "crates/tenferro-cpu/src/structural.rs::cast_from"
+reason = "Baseline when the check entered CI (#2943): per-dtype scalar table outside tenferro-tensor on main. Move it behind the tensor crate dispatch, then delete this entry."
+
+[[allow]]
+kind = "dtype-scalar"
+left = "crates/tenferro-linalg/src/ad/rules/support.rs::broadcast_scalar_constant_with_dtype"
+reason = "Baseline when the check entered CI (#2943): per-dtype scalar table outside tenferro-tensor on main. Move it behind the tensor crate dispatch, then delete this entry."
+
+[[allow]]
+kind = "dtype-scalar"
+left = "crates/tenferro-xla/src/pjrt/execute.rs::download_tensor"
+reason = "Baseline when the check entered CI (#2943): per-dtype scalar table outside tenferro-tensor on main. Move it behind the tensor crate dispatch, then delete this entry."
+
+[[allow]]
+kind = "body"
+left = "crates/tenferro-linalg/src/extension/gauge.rs::canonicalize_eigh_gauge_c32"
+right = "crates/tenferro-linalg/src/extension/gauge.rs::canonicalize_eigh_gauge_c64"
+reason = "Baseline when the check entered CI (#2943): twin present on main, not yet reviewed individually. Resolve and delete this entry; do not add new ones without review."
+
+[[allow]]
+kind = "body"
+left = "crates/tenferro-tensor/src/storage/root.rs::host_slice"
+right = "crates/tenferro-tensor/src/storage/root.rs::host_slice_mut"
+reason = "Baseline when the check entered CI (#2943): twin present on main, not yet reviewed individually. Resolve and delete this entry; do not add new ones without review."
+
+[[allow]]
+kind = "body"
+left = "crates/tenferro-gpu/src/cuda/pending.rs::is_ready"
+right = "crates/tenferro-gpu/src/cuda/pending.rs::is_ready"
+reason = "Baseline when the check entered CI (#2943): twin present on main, not yet reviewed individually. Resolve and delete this entry; do not add new ones without review."
+
+[[allow]]
+kind = "body"
+left = "crates/tenferro-cpu/src/runtime_adapter.rs::checked_specialization_heap_retained_bytes"
+right = "crates/tenferro-gpu/src/cuda/runtime_adapter.rs::checked_specialization_heap_retained_bytes"
+reason = "Baseline when the check entered CI (#2943): twin present on main, not yet reviewed individually. Resolve and delete this entry; do not add new ones without review."
+
+[[allow]]
+kind = "body"
+left = "crates/tenferro-runtime/src/traced.rs::apply_binary"
+right = "crates/tenferro-runtime/src/traced.rs::try_apply_binary"
+reason = "Baseline when the check entered CI (#2943): twin present on main, not yet reviewed individually. Resolve and delete this entry; do not add new ones without review."
+
+[[allow]]
+kind = "body"
+left = "crates/tenferro-runtime/src/program/semantic.rs::dim_expr_logical_retained_bytes"
+right = "crates/tenferro-runtime/src/shape_constraint/solver.rs::dim_expr_logical_retained_bytes"
+reason = "Baseline when the check entered CI (#2943): twin present on main, not yet reviewed individually. Resolve and delete this entry; do not add new ones without review."
+
+[[allow]]
+kind = "body"
+left = "crates/tenferro-gpu/src/cuda/structural/device_scalars.rs::scalar_host_tensor"
+right = "crates/tenferro-tensor/src/backend.rs::scalar_host_tensor"
+reason = "Baseline when the check entered CI (#2943): twin present on main, not yet reviewed individually. Resolve and delete this entry; do not add new ones without review."
+
+[[allow]]
+kind = "body"
+left = "crates/tenferro-tensor/src/types.rs::layout_summary"
+right = "crates/tenferro-tensor/src/types.rs::layout_summary"
+reason = "Baseline when the check entered CI (#2943): twin present on main, not yet reviewed individually. Resolve and delete this entry; do not add new ones without review."
+
+[[allow]]
+kind = "dead"
+left = "crates/tenferro-hdf5/src/read.rs::read_tensor"
+right = "crates/tenferro-tensor/src/backend.rs::read_tensor"
+reason = "Baseline when the check entered CI (#2943): no production caller on main at that time. Wire it up or remove it, then delete this entry."
+
+[[allow]]
+kind = "body"
+left = "crates/tenferro-runtime/src/program/metadata.rs::dim_expr_logical_retained_bytes"
+right = "crates/tenferro-runtime/src/shape_constraint/solver.rs::dim_expr_logical_retained_bytes"
+reason = "Baseline when the check entered CI (#2943): twin present on main, not yet reviewed individually. Resolve and delete this entry; do not add new ones without review."
+
+[[allow]]
+kind = "body"
+left = "crates/tenferro-linalg/src/extension/gauge.rs::canonicalize_eigh_gauge_f32"
+right = "crates/tenferro-linalg/src/extension/gauge.rs::canonicalize_eigh_gauge_f64"
+reason = "Baseline when the check entered CI (#2943): twin present on main, not yet reviewed individually. Resolve and delete this entry; do not add new ones without review."
+
+[[allow]]
+kind = "body"
+left = "crates/tenferro-linalg/src/gpu/linalg.rs::apply_positive_qr_gauge_c32"
+right = "crates/tenferro-linalg/src/gpu/linalg.rs::apply_positive_qr_gauge_c64"
+reason = "Baseline when the check entered CI (#2943): twin present on main, not yet reviewed individually. Resolve and delete this entry; do not add new ones without review."
+
+[[allow]]
+kind = "body"
+left = "crates/tenferro-fft/src/lib.rs::with_fft_exec_session"
+right = "crates/tenferro-linalg/src/tensor_ext.rs::with_linalg_backend"
+reason = "Baseline when the check entered CI (#2943): twin present on main, not yet reviewed individually. Resolve and delete this entry; do not add new ones without review."
+
+[[allow]]
+kind = "body"
+left = "crates/tenferro-einsum/src/eager_ad.rs::plan_spec_retained_bytes"
+right = "crates/tenferro-einsum/src/extension.rs::plan_spec_retained_bytes"
+reason = "Baseline when the check entered CI (#2943): twin present on main, not yet reviewed individually. Resolve and delete this entry; do not add new ones without review."
+
+[[allow]]
+kind = "body"
+left = "crates/tenferro-einsum/src/extension.rs::linear_transpose"
+right = "crates/tenferro-einsum/src/extension.rs::primal_vjp"
+reason = "Baseline when the check entered CI (#2943): twin present on main, not yet reviewed individually. Resolve and delete this entry; do not add new ones without review."
+
+[[allow]]
+kind = "body"
+left = "crates/tenferro-tensor/src/default_scalars.rs::dtype"
+right = "crates/tenferro-tensor/src/default_scalars.rs::tag"
+reason = "Baseline when the check entered CI (#2943): twin present on main, not yet reviewed individually. Resolve and delete this entry; do not add new ones without review."
+
+[[allow]]
+kind = "body"
+left = "crates/tenferro-tensor/src/default_scalars.rs::tag"
+right = "crates/tenferro-tensor/src/types.rs::dtype"
+reason = "Baseline when the check entered CI (#2943): twin present on main, not yet reviewed individually. Resolve and delete this entry; do not add new ones without review."
+
+[[allow]]
+kind = "body"
+left = "crates/tenferro-gpu/src/cuda/dispatch.rs::clamp"
+right = "crates/tenferro-gpu/src/cuda/dispatch.rs::clamp_buffers"
+reason = "Baseline when the check entered CI (#2943): twin present on main, not yet reviewed individually. Resolve and delete this entry; do not add new ones without review."
+
+[[allow]]
+kind = "body"
+left = "crates/tenferro-cpu/src/runtime_adapter.rs::merge_specialization_requirements"
+right = "crates/tenferro-gpu/src/cuda/runtime_adapter.rs::merge_specialization_requirements"
+reason = "Baseline when the check entered CI (#2943): twin present on main, not yet reviewed individually. Resolve and delete this entry; do not add new ones without review."
+
+[[allow]]
+kind = "body"
+left = "crates/tenferro-ad/src/semantic_transform.rs::linearize_unary_core"
+right = "crates/tenferro-ad/src/semantic_transform/core_indexing.rs::linearize_gather"
+reason = "Baseline when the check entered CI (#2943): twin present on main, not yet reviewed individually. Resolve and delete this entry; do not add new ones without review."
+
+[[allow]]
+kind = "body"
+left = "crates/tenferro-linalg/src/extension/gauge.rs::gauge_pair_operands_mut"
+right = "crates/tenferro-linalg/src/gpu/linalg.rs::gauge_pair_mut"
+reason = "Baseline when the check entered CI (#2943): twin present on main, not yet reviewed individually. Resolve and delete this entry; do not add new ones without review."
+
+[[allow]]
+kind = "body"
+left = "crates/tenferro-tensor/src/types.rs::assert_col_major_contiguous"
+right = "crates/tenferro-tensor/src/types.rs::assert_col_major_contiguous"
+reason = "Baseline when the check entered CI (#2943): twin present on main, not yet reviewed individually. Resolve and delete this entry; do not add new ones without review."
+
+[[allow]]
+kind = "body"
+left = "crates/tenferro-linalg/src/ad/rules/support.rs::matrix_multiply_config"
+right = "crates/tenferro-linalg/src/eager_composites.rs::trailing_batch_dot_config"
+reason = "Baseline when the check entered CI (#2943): twin present on main, not yet reviewed individually. Resolve and delete this entry; do not add new ones without review."
+
+[[allow]]
+kind = "body"
+left = "crates/tenferro-cpu/src/indexing.rs::kernel_dtype"
+right = "crates/tenferro-cpu/src/reduction.rs::kernel_dtype"
+reason = "Baseline when the check entered CI (#2943): twin present on main, not yet reviewed individually. Resolve and delete this entry; do not add new ones without review."
+
+[[allow]]
+kind = "body"
+left = "crates/tenferro-tensor/src/storage/prepared.rs::next"
+right = "crates/tenferro-tensor/src/storage/prepared.rs::next"
+reason = "Baseline when the check entered CI (#2943): twin present on main, not yet reviewed individually. Resolve and delete this entry; do not add new ones without review."
+
+[[allow]]
+kind = "body"
+left = "crates/tenferro-tensor/src/types.rs::host_storage"
+right = "crates/tenferro-tensor/src/types.rs::host_storage_mut"
+reason = "Baseline when the check entered CI (#2943): twin present on main, not yet reviewed individually. Resolve and delete this entry; do not add new ones without review."
+
+[[allow]]
+kind = "body"
+left = "crates/tenferro-runtime/src/program/semantic.rs::dot_general_config_retained_bytes"
+right = "crates/tenferro-runtime/src/runtime/preparation.rs::dot_general_config_retained_bytes"
+reason = "Baseline when the check entered CI (#2943): twin present on main, not yet reviewed individually. Resolve and delete this entry; do not add new ones without review."
+
+[[allow]]
+kind = "body"
+left = "crates/tenferro-runtime/src/program/semantic.rs::gather_config_retained_bytes"
+right = "crates/tenferro-runtime/src/runtime/preparation.rs::gather_config_retained_bytes"
+reason = "Baseline when the check entered CI (#2943): twin present on main, not yet reviewed individually. Resolve and delete this entry; do not add new ones without review."
+
+[[allow]]
+kind = "body"
+left = "crates/tenferro-runtime/src/api/concrete.rs::layer_norm"
+right = "crates/tenferro-runtime/src/api/concrete.rs::rms_norm"
+reason = "Baseline when the check entered CI (#2943): twin present on main, not yet reviewed individually. Resolve and delete this entry; do not add new ones without review."
+
+[[allow]]
+kind = "body"
+left = "crates/tenferro-linalg/src/cpu/backend.rs::complex32_real_part_tensor"
+right = "crates/tenferro-linalg/src/cpu/backend.rs::complex64_real_part_tensor"
+reason = "Baseline when the check entered CI (#2943): twin present on main, not yet reviewed individually. Resolve and delete this entry; do not add new ones without review."
+
+[[allow]]
+kind = "body"
+left = "crates/tenferro-linalg/src/eager_composites.rs::default_pinv_rtol"
+right = "crates/tenferro-linalg/src/traced.rs::default_pinv_rtol"
+reason = "Baseline when the check entered CI (#2943): twin present on main, not yet reviewed individually. Resolve and delete this entry; do not add new ones without review."
+
+[[allow]]
+kind = "body"
+left = "crates/tenferro-linalg/src/extension.rs::max_abs_pivot_c32"
+right = "crates/tenferro-linalg/src/extension.rs::max_abs_pivot_c64"
+reason = "Baseline when the check entered CI (#2943): twin present on main, not yet reviewed individually. Resolve and delete this entry; do not add new ones without review."
+
+[[allow]]
+kind = "body"
+left = "crates/tenferro-linalg/src/extension.rs::max_abs_pivot_f32"
+right = "crates/tenferro-linalg/src/extension.rs::max_abs_pivot_f64"
+reason = "Baseline when the check entered CI (#2943): twin present on main, not yet reviewed individually. Resolve and delete this entry; do not add new ones without review."
+
+[[allow]]
+kind = "body"
+left = "crates/tenferro-cpu/src/runtime_adapter.rs::concrete_axes_for_rank"
+right = "crates/tenferro-gpu/src/cuda/runtime_adapter.rs::concrete_axes_for_rank"
+reason = "Baseline when the check entered CI (#2943): twin present on main, not yet reviewed individually. Resolve and delete this entry; do not add new ones without review."
+
+[[allow]]
+kind = "body"
+left = "crates/tenferro-linalg/src/extension/gauge.rs::max_abs_pivot_c32"
+right = "crates/tenferro-linalg/src/extension/gauge.rs::max_abs_pivot_c64"
+reason = "Baseline when the check entered CI (#2943): twin present on main, not yet reviewed individually. Resolve and delete this entry; do not add new ones without review."
+
+[[allow]]
+kind = "body"
+left = "crates/tenferro-linalg/src/extension/gauge.rs::max_abs_pivot_f32"
+right = "crates/tenferro-linalg/src/extension/gauge.rs::max_abs_pivot_f64"
+reason = "Baseline when the check entered CI (#2943): twin present on main, not yet reviewed individually. Resolve and delete this entry; do not add new ones without review."
+
+[[allow]]
+kind = "body"
+left = "crates/tenferro-tensor/src/types.rs::n_elements"
+right = "crates/tenferro-tensor/src/types.rs::n_elements"
+reason = "Baseline when the check entered CI (#2943): twin present on main, not yet reviewed individually. Resolve and delete this entry; do not add new ones without review."
+
+[[allow]]
+kind = "body"
+left = "crates/tenferro-fft/src/eager_ext.rs::eager_extension_module"
+right = "crates/tenferro-linalg/src/eager_ext.rs::eager_extension_module"
+reason = "Baseline when the check entered CI (#2943): twin present on main, not yet reviewed individually. Resolve and delete this entry; do not add new ones without review."
+
+[[allow]]
+kind = "body"
+left = "crates/tenferro-tensor/src/types.rs::slice_axis_view"
+right = "crates/tenferro-tensor/src/types.rs::slice_axis_view"
+reason = "Baseline when the check entered CI (#2943): twin present on main, not yet reviewed individually. Resolve and delete this entry; do not add new ones without review."
+
+[[allow]]
+kind = "body"
+left = "crates/tenferro-linalg/src/extension.rs::qr_meta"
+right = "crates/tenferro-linalg/src/extension.rs::svd_meta"
+reason = "Baseline when the check entered CI (#2943): twin present on main, not yet reviewed individually. Resolve and delete this entry; do not add new ones without review."
+
+[[allow]]
+kind = "body"
+left = "crates/tenferro-tensor/src/types.rs::try_typed_tensor_ones"
+right = "crates/tenferro-tensor/src/types.rs::try_typed_tensor_zeros"
+reason = "Baseline when the check entered CI (#2943): twin present on main, not yet reviewed individually. Resolve and delete this entry; do not add new ones without review."
+
+[[allow]]
+kind = "body"
+left = "crates/tenferro-tensor/src/types.rs::len"
+right = "crates/tenferro-tensor/src/types.rs::len"
+reason = "Baseline when the check entered CI (#2943): twin present on main, not yet reviewed individually. Resolve and delete this entry; do not add new ones without review."
+
+[[allow]]
+kind = "body"
+left = "crates/tenferro-xla/src/lowering/program.rs::lower_convert"
+right = "crates/tenferro-xla/src/lowering/program.rs::lower_reshape"
+reason = "Baseline when the check entered CI (#2943): twin present on main, not yet reviewed individually. Resolve and delete this entry; do not add new ones without review."
+
+[[allow]]
+kind = "body"
+left = "crates/tenferro-tensor/src/types.rs::from_buffer_ref"
+right = "crates/tenferro-tensor/src/types.rs::from_buffer_ref_mut"
+reason = "Baseline when the check entered CI (#2943): twin present on main, not yet reviewed individually. Resolve and delete this entry; do not add new ones without review."
+
+[[allow]]
+kind = "body"
+left = "crates/tenferro-tensor/src/dest.rs::into_target"
+right = "crates/tenferro-tensor/src/dest.rs::target"
+reason = "Baseline when the check entered CI (#2943): twin present on main, not yet reviewed individually. Resolve and delete this entry; do not add new ones without review."
+
+[[allow]]
+kind = "body"
+left = "crates/tenferro-linalg/src/gpu/linalg.rs::copy_matrix_adjoint_complex"
+right = "crates/tenferro-linalg/src/gpu/linalg.rs::copy_matrix_adjoint_real"
+reason = "Baseline when the check entered CI (#2943): twin present on main, not yet reviewed individually. Resolve and delete this entry; do not add new ones without review."
+
+[[allow]]
+kind = "body"
+left = "crates/tenferro-tensor/src/types/col_major.rs::get"
+right = "crates/tenferro-tensor/src/types/col_major.rs::get"
+reason = "Baseline when the check entered CI (#2943): twin present on main, not yet reviewed individually. Resolve and delete this entry; do not add new ones without review."
+
+[[allow]]
+kind = "body"
+left = "crates/tenferro-xla/src/lowering/program.rs::format_f32"
+right = "crates/tenferro-xla/src/lowering/program.rs::format_f64"
+reason = "Baseline when the check entered CI (#2943): twin present on main, not yet reviewed individually. Resolve and delete this entry; do not add new ones without review."
+
+[[allow]]
+kind = "body"
+left = "crates/tenferro-ad/src/semantic_transform.rs::conjugate_if_complex"
+right = "crates/tenferro-einsum/src/extension.rs::semantic_conjugate_if_complex"
+reason = "Baseline when the check entered CI (#2943): twin present on main, not yet reviewed individually. Resolve and delete this entry; do not add new ones without review."
+
+[[allow]]
+kind = "body"
+left = "crates/tenferro-fft/src/lib.rs::linear_transpose"
+right = "crates/tenferro-fft/src/lib.rs::primal_vjp"
+reason = "Baseline when the check entered CI (#2943): twin present on main, not yet reviewed individually. Resolve and delete this entry; do not add new ones without review."
+
+[[allow]]
+kind = "body"
+left = "crates/tenferro-runtime/src/program/semantic.rs::pad_config_retained_bytes"
+right = "crates/tenferro-runtime/src/runtime/preparation.rs::pad_config_retained_bytes"
+reason = "Baseline when the check entered CI (#2943): twin present on main, not yet reviewed individually. Resolve and delete this entry; do not add new ones without review."
+
+[[allow]]
+kind = "body"
+left = "crates/tenferro-runtime/src/program/semantic.rs::scatter_config_retained_bytes"
+right = "crates/tenferro-runtime/src/runtime/preparation.rs::scatter_config_retained_bytes"
+reason = "Baseline when the check entered CI (#2943): twin present on main, not yet reviewed individually. Resolve and delete this entry; do not add new ones without review."
+
+[[allow]]
+kind = "body"
+left = "crates/tenferro-runtime/src/program/semantic.rs::slice_config_retained_bytes"
+right = "crates/tenferro-runtime/src/runtime/preparation.rs::slice_config_retained_bytes"
+reason = "Baseline when the check entered CI (#2943): twin present on main, not yet reviewed individually. Resolve and delete this entry; do not add new ones without review."
+
+[[allow]]
+kind = "body"
+left = "crates/tenferro-ad/src/semantic_extension.rs::primal_input_value"
+right = "crates/tenferro-ad/src/semantic_extension.rs::primal_input_value"
+reason = "Baseline when the check entered CI (#2943): twin present on main, not yet reviewed individually. Resolve and delete this entry; do not add new ones without review."
+
+[[allow]]
+kind = "body"
+left = "crates/tenferro-ad/src/semantic_extension.rs::primal_output_value"
+right = "crates/tenferro-ad/src/semantic_extension.rs::primal_output_value"
+reason = "Baseline when the check entered CI (#2943): twin present on main, not yet reviewed individually. Resolve and delete this entry; do not add new ones without review."
+
+[[allow]]
+kind = "body"
+left = "crates/tenferro-cpu/src/runtime_adapter.rs::input_projection_retained_bytes"
+right = "crates/tenferro-gpu/src/cuda/runtime_adapter.rs::input_projection_retained_bytes"
+reason = "Baseline when the check entered CI (#2943): twin present on main, not yet reviewed individually. Resolve and delete this entry; do not add new ones without review."
+
+[[allow]]
+kind = "body"
+left = "crates/tenferro-cpu/src/exec_session.rs::download_to_host"
+right = "crates/tenferro-cpu/src/exec_session.rs::upload_host_tensor"
+reason = "Baseline when the check entered CI (#2943): twin present on main, not yet reviewed individually. Resolve and delete this entry; do not add new ones without review."
+
+[[allow]]
+kind = "body"
+left = "crates/tenferro-cpu/src/indexing.rs::checked_product"
+right = "crates/tenferro-cpu/src/structural.rs::checked_shape_product"
+reason = "Baseline when the check entered CI (#2943): twin present on main, not yet reviewed individually. Resolve and delete this entry; do not add new ones without review."
+
+[[allow]]
+kind = "body"
+left = "crates/tenferro-ad/src/shape_packing.rs::take_axis"
+right = "crates/tenferro-runtime/src/shape_packing.rs::take_axis"
+reason = "Baseline when the check entered CI (#2943): twin present on main, not yet reviewed individually. Resolve and delete this entry; do not add new ones without review."
+
+[[allow]]
+kind = "body"
+left = "crates/tenferro-tensor/src/types/col_major.rs::get_unchecked"
+right = "crates/tenferro-tensor/src/types/col_major.rs::get_unchecked"
+reason = "Baseline when the check entered CI (#2943): twin present on main, not yet reviewed individually. Resolve and delete this entry; do not add new ones without review."
+
+[[allow]]
+kind = "body"
+left = "crates/tenferro-einsum/src/error.rs::invalid_argument"
+right = "crates/tenferro-tensor/src/error.rs::invalid_argument"
+reason = "Baseline when the check entered CI (#2943): twin present on main, not yet reviewed individually. Resolve and delete this entry; do not add new ones without review."
+
+[[allow]]
+kind = "body"
+left = "crates/tenferro-ad/src/semantic_extension.rs::primal_input_meta"
+right = "crates/tenferro-ad/src/semantic_extension.rs::primal_input_meta"
+reason = "Baseline when the check entered CI (#2943): twin present on main, not yet reviewed individually. Resolve and delete this entry; do not add new ones without review."
+
+[[allow]]
+kind = "body"
+left = "crates/tenferro-ad/src/semantic_extension.rs::primal_output_meta"
+right = "crates/tenferro-ad/src/semantic_extension.rs::primal_output_meta"
+reason = "Baseline when the check entered CI (#2943): twin present on main, not yet reviewed individually. Resolve and delete this entry; do not add new ones without review."
+
+[[allow]]
+kind = "body"
+left = "crates/tenferro-ad/src/shape_packing.rs::axis"
+right = "crates/tenferro-runtime/src/shape_packing.rs::axis"
+reason = "Baseline when the check entered CI (#2943): twin present on main, not yet reviewed individually. Resolve and delete this entry; do not add new ones without review."
+
+[[allow]]
+kind = "body"
+left = "crates/tenferro-cpu/src/runtime_adapter.rs::core_capability"
+right = "crates/tenferro-gpu/src/cuda/runtime_adapter.rs::core_capability"
+reason = "Baseline when the check entered CI (#2943): twin present on main, not yet reviewed individually. Resolve and delete this entry; do not add new ones without review."
+
+[[allow]]
+kind = "body"
+left = "crates/tenferro-tensor/src/types.rs::linear_offset"
+right = "crates/tenferro-tensor/src/types.rs::linear_offset"
+reason = "Baseline when the check entered CI (#2943): twin present on main, not yet reviewed individually. Resolve and delete this entry; do not add new ones without review."
+
+[[allow]]
+kind = "body"
+left = "crates/tenferro-linalg/src/cpu/backend.rs::matrix_dims"
+right = "crates/tenferro-linalg/src/gpu/linalg.rs::matrix_dims"
+reason = "Baseline when the check entered CI (#2943): twin present on main, not yet reviewed individually. Resolve and delete this entry; do not add new ones without review."
+
+[[allow]]
+kind = "body"
+left = "crates/tenferro-einsum/src/concrete.rs::input_specs"
+right = "crates/tenferro-einsum/src/concrete.rs::read_input_specs"
+reason = "Baseline when the check entered CI (#2943): twin present on main, not yet reviewed individually. Resolve and delete this entry; do not add new ones without review."
+
+[[allow]]
+kind = "body"
+left = "crates/tenferro-linalg/src/api/eager.rs::matrix_transpose_perm"
+right = "crates/tenferro-linalg/src/api/traced.rs::matrix_transpose_perm"
+reason = "Baseline when the check entered CI (#2943): twin present on main, not yet reviewed individually. Resolve and delete this entry; do not add new ones without review."
+
+[[allow]]
+kind = "body"
+left = "crates/tenferro-ad/src/eager.rs::clear"
+right = "crates/tenferro-ad/src/transform_cache.rs::clear"
+reason = "Baseline when the check entered CI (#2943): twin present on main, not yet reviewed individually. Resolve and delete this entry; do not add new ones without review."
+
+[[allow]]
+kind = "body"
+left = "crates/tenferro-ad/src/shape_packing.rs::axis_step"
+right = "crates/tenferro-runtime/src/shape_packing.rs::axis_step"
+reason = "Baseline when the check entered CI (#2943): twin present on main, not yet reviewed individually. Resolve and delete this entry; do not add new ones without review."
+
+[[allow]]
+kind = "body"
+left = "crates/tenferro-tensor/src/types/accessors.rs::linear_offset3"
+right = "crates/tenferro-tensor/src/types/accessors.rs::linear_offset3"
+reason = "Baseline when the check entered CI (#2943): twin present on main, not yet reviewed individually. Resolve and delete this entry; do not add new ones without review."
+
+[[allow]]
+kind = "body"
+left = "crates/tenferro-internal-cpu-kernels/src/elementwise.rs::ensure_same_shape"
+right = "crates/tenferro-internal-cpu-kernels/src/scalar_ops.rs::require_same_shape"
+reason = "Baseline when the check entered CI (#2943): twin present on main, not yet reviewed individually. Resolve and delete this entry; do not add new ones without review."
+
+[[allow]]
+kind = "body"
+left = "crates/tenferro-tensor/src/storage/prepared.rs::into_device_state"
+right = "crates/tenferro-tensor/src/storage/prepared.rs::into_device_state"
+reason = "Baseline when the check entered CI (#2943): twin present on main, not yet reviewed individually. Resolve and delete this entry; do not add new ones without review."
+
+[[allow]]
+kind = "body"
+left = "crates/tenferro-linalg/src/eager_composites.rs::can_square_without_abs"
+right = "crates/tenferro-linalg/src/tensor_ext.rs::can_square_without_abs"
+reason = "Baseline when the check entered CI (#2943): twin present on main, not yet reviewed individually. Resolve and delete this entry; do not add new ones without review."
+
+[[allow]]
+kind = "body"
+left = "crates/tenferro-linalg/src/eager_composites.rs::can_square_without_abs"
+right = "crates/tenferro-linalg/src/traced.rs::can_square_without_abs"
+reason = "Baseline when the check entered CI (#2943): twin present on main, not yet reviewed individually. Resolve and delete this entry; do not add new ones without review."
+
+[[allow]]
+kind = "body"
+left = "crates/tenferro-linalg/src/eager_composites.rs::ensure_min_rank"
+right = "crates/tenferro-linalg/src/traced.rs::ensure_min_rank"
+reason = "Baseline when the check entered CI (#2943): twin present on main, not yet reviewed individually. Resolve and delete this entry; do not add new ones without review."
+
+[[allow]]
+kind = "body"
+left = "crates/tenferro-linalg/src/eager_composites.rs::ensure_min_rank"
+right = "crates/tenferro-linalg/src/validation.rs::ensure_min_rank"
+reason = "Baseline when the check entered CI (#2943): twin present on main, not yet reviewed individually. Resolve and delete this entry; do not add new ones without review."
+
+[[allow]]
+kind = "body"
+left = "crates/tenferro-linalg/src/tensor_ext.rs::can_square_without_abs"
+right = "crates/tenferro-linalg/src/traced.rs::can_square_without_abs"
+reason = "Baseline when the check entered CI (#2943): twin present on main, not yet reviewed individually. Resolve and delete this entry; do not add new ones without review."
+
+[[allow]]
+kind = "body"
+left = "crates/tenferro-linalg/src/traced.rs::ensure_min_rank"
+right = "crates/tenferro-linalg/src/validation.rs::ensure_min_rank"
+reason = "Baseline when the check entered CI (#2943): twin present on main, not yet reviewed individually. Resolve and delete this entry; do not add new ones without review."
+
+[[allow]]
+kind = "body"
+left = "crates/tenferro-tensor/src/types/accessors.rs::linear_offset2"
+right = "crates/tenferro-tensor/src/types/accessors.rs::linear_offset2"
+reason = "Baseline when the check entered CI (#2943): twin present on main, not yet reviewed individually. Resolve and delete this entry; do not add new ones without review."
+
+[[allow]]
+kind = "body"
+left = "crates/tenferro-einsum/src/concrete.rs::validate_read_inputs"
+right = "crates/tenferro-einsum/src/concrete.rs::validate_tensor_inputs"
+reason = "Baseline when the check entered CI (#2943): twin present on main, not yet reviewed individually. Resolve and delete this entry; do not add new ones without review."
+
+[[allow]]
+kind = "body"
+left = "crates/tenferro-gpu/src/cuda/raw.rs::with_ptr"
+right = "crates/tenferro-gpu/src/cuda/raw.rs::with_ptr"
+reason = "Baseline when the check entered CI (#2943): twin present on main, not yet reviewed individually. Resolve and delete this entry; do not add new ones without review."
+
+[[allow]]
+kind = "body"
+left = "crates/tenferro-cpu/src/indexing.rs::unary_operand"
+right = "crates/tenferro-cpu/src/structural.rs::cast_operand"
+reason = "Baseline when the check entered CI (#2943): twin present on main, not yet reviewed individually. Resolve and delete this entry; do not add new ones without review."
+
+[[allow]]
+kind = "body"
+left = "crates/tenferro-cpu/src/indexing.rs::unary_operand"
+right = "crates/tenferro-cpu/src/structural.rs::structural_operand"
+reason = "Baseline when the check entered CI (#2943): twin present on main, not yet reviewed individually. Resolve and delete this entry; do not add new ones without review."
+
+[[allow]]
+kind = "body"
+left = "crates/tenferro-cpu/src/structural.rs::cast_operand"
+right = "crates/tenferro-cpu/src/structural.rs::structural_operand"
+reason = "Baseline when the check entered CI (#2943): twin present on main, not yet reviewed individually. Resolve and delete this entry; do not add new ones without review."
+
+[[allow]]
+kind = "body"
+left = "crates/tenferro-runtime/src/compiler/dot_decomposer.rs::free_axes_of"
+right = "crates/tenferro-xla/src/lowering/program.rs::free_dims"
+reason = "Baseline when the check entered CI (#2943): twin present on main, not yet reviewed individually. Resolve and delete this entry; do not add new ones without review."
+
+[[allow]]
+kind = "body"
+left = "crates/tenferro-einsum/src/error.rs::rank_mismatch"
+right = "crates/tenferro-tensor/src/error.rs::rank_mismatch"
+reason = "Baseline when the check entered CI (#2943): twin present on main, not yet reviewed individually. Resolve and delete this entry; do not add new ones without review."
+
+[[allow]]
+kind = "body"
+left = "crates/tenferro-fft/src/cuda/mod.rs::allocate_cuda_output"
+right = "crates/tenferro-fft/src/cuda/mod.rs::allocate_cuda_zero_output"
+reason = "Baseline when the check entered CI (#2943): twin present on main, not yet reviewed individually. Resolve and delete this entry; do not add new ones without review."
+
+[[allow]]
+kind = "body"
+left = "crates/tenferro-linalg/src/eager_composites.rs::signed"
+right = "crates/tenferro-linalg/src/traced.rs::signed"
+reason = "Baseline when the check entered CI (#2943): twin present on main, not yet reviewed individually. Resolve and delete this entry; do not add new ones without review."
+
+[[allow]]
+kind = "body"
+left = "crates/tenferro-linalg/src/eager_composites.rs::matrix_transpose_perm"
+right = "crates/tenferro-linalg/src/traced.rs::matrix_transpose_perm"
+reason = "Baseline when the check entered CI (#2943): twin present on main, not yet reviewed individually. Resolve and delete this entry; do not add new ones without review."
+
+[[allow]]
+kind = "body"
+left = "crates/tenferro-ad/src/semantic_transform/core_structural.rs::i128_to_i64"
+right = "crates/tenferro-ad/src/semantic_transform/core_structural.rs::usize_to_i64"
+reason = "Baseline when the check entered CI (#2943): twin present on main, not yet reviewed individually. Resolve and delete this entry; do not add new ones without review."
+
+[[allow]]
+kind = "body"
+left = "crates/tenferro-cpu-fused/src/lib.rs::typed_bytes"
+right = "crates/tenferro-cpu/src/indexing.rs::typed_bytes"
+reason = "Baseline when the check entered CI (#2943): twin present on main, not yet reviewed individually. Resolve and delete this entry; do not add new ones without review."
+
+[[allow]]
+kind = "body"
+left = "crates/tenferro-cpu/src/indexing.rs::typed_bytes"
+right = "crates/tenferro-cpu/src/reduction.rs::typed_bytes"
+reason = "Baseline when the check entered CI (#2943): twin present on main, not yet reviewed individually. Resolve and delete this entry; do not add new ones without review."
+
+[[allow]]
+kind = "body"
+left = "crates/tenferro-cpu-fused/src/lib.rs::typed_bytes"
+right = "crates/tenferro-cpu/src/reduction.rs::typed_bytes"
+reason = "Baseline when the check entered CI (#2943): twin present on main, not yet reviewed individually. Resolve and delete this entry; do not add new ones without review."
+
+[[allow]]
+kind = "body"
+left = "crates/tenferro-tensor/src/types.rs::index"
+right = "crates/tenferro-tensor/src/types.rs::index"
+reason = "Baseline when the check entered CI (#2943): twin present on main, not yet reviewed individually. Resolve and delete this entry; do not add new ones without review."
+
+[[allow]]
+kind = "body"
+left = "crates/tenferro-tensor/src/types.rs::index_mut"
+right = "crates/tenferro-tensor/src/types.rs::index_mut"
+reason = "Baseline when the check entered CI (#2943): twin present on main, not yet reviewed individually. Resolve and delete this entry; do not add new ones without review."
+
+[[allow]]
+kind = "body"
+left = "crates/tenferro-tensor/src/types/col_major.rs::index"
+right = "crates/tenferro-tensor/src/types/col_major.rs::index"
+reason = "Baseline when the check entered CI (#2943): twin present on main, not yet reviewed individually. Resolve and delete this entry; do not add new ones without review."
+
+[[allow]]
+kind = "body"
+left = "crates/tenferro-einsum/src/eager_ad.rs::new"
+right = "crates/tenferro-einsum/src/extension.rs::new"
+reason = "Baseline when the check entered CI (#2943): twin present on main, not yet reviewed individually. Resolve and delete this entry; do not add new ones without review."
+
+[[allow]]
+kind = "body"
+left = "crates/tenferro-tensor/src/storage/root.rs::root_identity"
+right = "crates/tenferro-tensor/src/storage/root.rs::root_identity"
+reason = "Baseline when the check entered CI (#2943): twin present on main, not yet reviewed individually. Resolve and delete this entry; do not add new ones without review."
+
+[[allow]]
+kind = "body"
+left = "crates/tenferro-einsum/src/eager_ad.rs::matches_expanded_eager_program"
+right = "crates/tenferro-einsum/src/extension.rs::matches_runtime_tree"
+reason = "Baseline when the check entered CI (#2943): twin present on main, not yet reviewed individually. Resolve and delete this entry; do not add new ones without review."
+
+[[allow]]
+kind = "body"
+left = "crates/tenferro-ad/src/shape_packing.rs::normalize_existing_axes"
+right = "crates/tenferro-runtime/src/shape_packing.rs::normalize_existing_axes"
+reason = "Baseline when the check entered CI (#2943): twin present on main, not yet reviewed individually. Resolve and delete this entry; do not add new ones without review."
+
+[[allow]]
+kind = "body"
+left = "crates/tenferro-tensor/src/types/col_major.rs::axis0_extent"
+right = "crates/tenferro-tensor/src/types/col_major.rs::axis0_extent"
+reason = "Baseline when the check entered CI (#2943): twin present on main, not yet reviewed individually. Resolve and delete this entry; do not add new ones without review."
+
+[[allow]]
+kind = "body"
+left = "crates/tenferro-ad/src/semantic_transform.rs::abs_output_dtype"
+right = "crates/tenferro-runtime/src/shape_infer.rs::real_dtype_for_abs"
+reason = "Baseline when the check entered CI (#2943): twin present on main, not yet reviewed individually. Resolve and delete this entry; do not add new ones without review."
+
+[[allow]]
+kind = "body"
+left = "crates/tenferro-einsum/src/eager_ad.rs::plan_spec_hash"
+right = "crates/tenferro-einsum/src/extension.rs::plan_spec_hash"
+reason = "Baseline when the check entered CI (#2943): twin present on main, not yet reviewed individually. Resolve and delete this entry; do not add new ones without review."
+
+[[allow]]
+kind = "body"
+left = "crates/tenferro-linalg/src/ad/rules/mod.rs::real_values_dtype"
+right = "crates/tenferro-linalg/src/traced.rs::real_values_dtype"
+reason = "Baseline when the check entered CI (#2943): twin present on main, not yet reviewed individually. Resolve and delete this entry; do not add new ones without review."
+
+[[allow]]
+kind = "body"
+left = "crates/tenferro-linalg/src/results.rs::from_outputs"
+right = "crates/tenferro-linalg/src/results.rs::from_outputs"
+reason = "Baseline when the check entered CI (#2943): twin present on main, not yet reviewed individually. Resolve and delete this entry; do not add new ones without review."
+
+[[allow]]
+kind = "body"
+left = "crates/tenferro-tensor/src/types/col_major.rs::new"
+right = "crates/tenferro-tensor/src/types/col_major.rs::new"
+reason = "Baseline when the check entered CI (#2943): twin present on main, not yet reviewed individually. Resolve and delete this entry; do not add new ones without review."
+
+[[allow]]
+kind = "body"
+left = "crates/tenferro-cpu/src/runtime_adapter.rs::checked_sum_options"
+right = "crates/tenferro-gpu/src/cuda/runtime_adapter.rs::checked_sum_options"
+reason = "Baseline when the check entered CI (#2943): twin present on main, not yet reviewed individually. Resolve and delete this entry; do not add new ones without review."
+
+[[allow]]
+kind = "body"
+left = "crates/tenferro-cpu/src/runtime_adapter.rs::checked_sum_options"
+right = "crates/tenferro-runtime/src/program/metadata.rs::checked_sum_options"
+reason = "Baseline when the check entered CI (#2943): twin present on main, not yet reviewed individually. Resolve and delete this entry; do not add new ones without review."
+
+[[allow]]
+kind = "body"
+left = "crates/tenferro-cpu/src/runtime_adapter.rs::checked_sum_options"
+right = "crates/tenferro-runtime/src/program/semantic.rs::checked_sum_options"
+reason = "Baseline when the check entered CI (#2943): twin present on main, not yet reviewed individually. Resolve and delete this entry; do not add new ones without review."
+
+[[allow]]
+kind = "body"
+left = "crates/tenferro-cpu/src/runtime_adapter.rs::checked_sum_options"
+right = "crates/tenferro-runtime/src/runtime/preparation.rs::checked_sum_options"
+reason = "Baseline when the check entered CI (#2943): twin present on main, not yet reviewed individually. Resolve and delete this entry; do not add new ones without review."
+
+[[allow]]
+kind = "body"
+left = "crates/tenferro-cpu/src/runtime_adapter.rs::checked_sum_options"
+right = "crates/tenferro-runtime/src/runtime/signature.rs::checked_sum_options"
+reason = "Baseline when the check entered CI (#2943): twin present on main, not yet reviewed individually. Resolve and delete this entry; do not add new ones without review."
+
+[[allow]]
+kind = "body"
+left = "crates/tenferro-cpu/src/runtime_adapter.rs::wrong_family_error"
+right = "crates/tenferro-gpu/src/cuda/runtime_adapter.rs::wrong_family_error"
+reason = "Baseline when the check entered CI (#2943): twin present on main, not yet reviewed individually. Resolve and delete this entry; do not add new ones without review."
+
+[[allow]]
+kind = "body"
+left = "crates/tenferro-fft/src/cuda/error.rs::with_suppressed"
+right = "crates/tenferro-runtime/src/error.rs::with_suppressed"
+reason = "Baseline when the check entered CI (#2943): twin present on main, not yet reviewed individually. Resolve and delete this entry; do not add new ones without review."
+
+[[allow]]
+kind = "body"
+left = "crates/tenferro-gpu/src/cuda/runtime_adapter.rs::checked_sum_options"
+right = "crates/tenferro-runtime/src/program/metadata.rs::checked_sum_options"
+reason = "Baseline when the check entered CI (#2943): twin present on main, not yet reviewed individually. Resolve and delete this entry; do not add new ones without review."
+
+[[allow]]
+kind = "body"
+left = "crates/tenferro-gpu/src/cuda/runtime_adapter.rs::checked_sum_options"
+right = "crates/tenferro-runtime/src/program/semantic.rs::checked_sum_options"
+reason = "Baseline when the check entered CI (#2943): twin present on main, not yet reviewed individually. Resolve and delete this entry; do not add new ones without review."
+
+[[allow]]
+kind = "body"
+left = "crates/tenferro-gpu/src/cuda/runtime_adapter.rs::checked_sum_options"
+right = "crates/tenferro-runtime/src/runtime/preparation.rs::checked_sum_options"
+reason = "Baseline when the check entered CI (#2943): twin present on main, not yet reviewed individually. Resolve and delete this entry; do not add new ones without review."
+
+[[allow]]
+kind = "body"
+left = "crates/tenferro-gpu/src/cuda/runtime_adapter.rs::checked_sum_options"
+right = "crates/tenferro-runtime/src/runtime/signature.rs::checked_sum_options"
+reason = "Baseline when the check entered CI (#2943): twin present on main, not yet reviewed individually. Resolve and delete this entry; do not add new ones without review."
+
+[[allow]]
+kind = "body"
+left = "crates/tenferro-runtime/src/exec/dispatch.rs::for_op"
+right = "crates/tenferro-runtime/src/exec/dispatch.rs::for_op"
+reason = "Baseline when the check entered CI (#2943): twin present on main, not yet reviewed individually. Resolve and delete this entry; do not add new ones without review."
+
+[[allow]]
+kind = "body"
+left = "crates/tenferro-runtime/src/program/metadata.rs::checked_sum_options"
+right = "crates/tenferro-runtime/src/program/semantic.rs::checked_sum_options"
+reason = "Baseline when the check entered CI (#2943): twin present on main, not yet reviewed individually. Resolve and delete this entry; do not add new ones without review."
+
+[[allow]]
+kind = "body"
+left = "crates/tenferro-runtime/src/program/metadata.rs::checked_sum_options"
+right = "crates/tenferro-runtime/src/runtime/preparation.rs::checked_sum_options"
+reason = "Baseline when the check entered CI (#2943): twin present on main, not yet reviewed individually. Resolve and delete this entry; do not add new ones without review."
+
+[[allow]]
+kind = "body"
+left = "crates/tenferro-runtime/src/program/metadata.rs::checked_sum_options"
+right = "crates/tenferro-runtime/src/runtime/signature.rs::checked_sum_options"
+reason = "Baseline when the check entered CI (#2943): twin present on main, not yet reviewed individually. Resolve and delete this entry; do not add new ones without review."
+
+[[allow]]
+kind = "body"
+left = "crates/tenferro-runtime/src/program/metadata.rs::logical_retained_bytes"
+right = "crates/tenferro-runtime/src/shape_constraint/solver.rs::logical_retained_bytes"
+reason = "Baseline when the check entered CI (#2943): twin present on main, not yet reviewed individually. Resolve and delete this entry; do not add new ones without review."
+
+[[allow]]
+kind = "body"
+left = "crates/tenferro-runtime/src/program/semantic.rs::checked_sum_options"
+right = "crates/tenferro-runtime/src/runtime/preparation.rs::checked_sum_options"
+reason = "Baseline when the check entered CI (#2943): twin present on main, not yet reviewed individually. Resolve and delete this entry; do not add new ones without review."
+
+[[allow]]
+kind = "body"
+left = "crates/tenferro-runtime/src/program/semantic.rs::checked_sum_options"
+right = "crates/tenferro-runtime/src/runtime/signature.rs::checked_sum_options"
+reason = "Baseline when the check entered CI (#2943): twin present on main, not yet reviewed individually. Resolve and delete this entry; do not add new ones without review."
+
+[[allow]]
+kind = "body"
+left = "crates/tenferro-runtime/src/runtime/preparation.rs::checked_sum_options"
+right = "crates/tenferro-runtime/src/runtime/signature.rs::checked_sum_options"
+reason = "Baseline when the check entered CI (#2943): twin present on main, not yet reviewed individually. Resolve and delete this entry; do not add new ones without review."
+
+[[allow]]
+kind = "body"
+left = "crates/tenferro-runtime/src/runtime/preparation.rs::tinyvec_outer_bytes"
+right = "crates/tenferro-runtime/src/runtime/signature.rs::heap_backed_bytes"
+reason = "Baseline when the check entered CI (#2943): twin present on main, not yet reviewed individually. Resolve and delete this entry; do not add new ones without review."
+
+[[allow]]
+kind = "body"
+left = "crates/tenferro-tensor/src/types.rs::view"
+right = "crates/tenferro-tensor/src/types.rs::view_dyn"
+reason = "Baseline when the check entered CI (#2943): twin present on main, not yet reviewed individually. Resolve and delete this entry; do not add new ones without review."
+
+[[allow]]
+kind = "body"
+left = "crates/tenferro-tensor/src/types.rs::view_mut"
+right = "crates/tenferro-tensor/src/types.rs::view_mut_dyn"
+reason = "Baseline when the check entered CI (#2943): twin present on main, not yet reviewed individually. Resolve and delete this entry; do not add new ones without review."
+
+[[allow]]
+kind = "body"
+left = "crates/tenferro-ad/src/eager_exec.rs::tensor"
+right = "crates/tenferro-gpu/src/cuda/structural.rs::tensor"
+reason = "Baseline when the check entered CI (#2943): twin present on main, not yet reviewed individually. Resolve and delete this entry; do not add new ones without review."
+
+[[allow]]
+kind = "body"
+left = "crates/tenferro-cpu/src/runtime_adapter.rs::checked_sum"
+right = "crates/tenferro-gpu/src/cuda/runtime_adapter.rs::checked_sum"
+reason = "Baseline when the check entered CI (#2943): twin present on main, not yet reviewed individually. Resolve and delete this entry; do not add new ones without review."
+
+[[allow]]
+kind = "body"
+left = "crates/tenferro-cpu/src/runtime_adapter.rs::checked_sum"
+right = "crates/tenferro-runtime/src/program/metadata.rs::checked_sum"
+reason = "Baseline when the check entered CI (#2943): twin present on main, not yet reviewed individually. Resolve and delete this entry; do not add new ones without review."
+
+[[allow]]
+kind = "body"
+left = "crates/tenferro-cpu/src/runtime_adapter.rs::checked_sum"
+right = "crates/tenferro-runtime/src/program/semantic.rs::checked_sum"
+reason = "Baseline when the check entered CI (#2943): twin present on main, not yet reviewed individually. Resolve and delete this entry; do not add new ones without review."
+
+[[allow]]
+kind = "body"
+left = "crates/tenferro-cpu/src/runtime_adapter.rs::checked_sum"
+right = "crates/tenferro-runtime/src/runtime/cache.rs::checked_sum"
+reason = "Baseline when the check entered CI (#2943): twin present on main, not yet reviewed individually. Resolve and delete this entry; do not add new ones without review."
+
+[[allow]]
+kind = "body"
+left = "crates/tenferro-cpu/src/runtime_adapter.rs::checked_sum"
+right = "crates/tenferro-runtime/src/runtime/preparation.rs::checked_sum"
+reason = "Baseline when the check entered CI (#2943): twin present on main, not yet reviewed individually. Resolve and delete this entry; do not add new ones without review."
+
+[[allow]]
+kind = "body"
+left = "crates/tenferro-cpu/src/runtime_adapter.rs::checked_sum"
+right = "crates/tenferro-runtime/src/runtime/schedule.rs::checked_sum"
+reason = "Baseline when the check entered CI (#2943): twin present on main, not yet reviewed individually. Resolve and delete this entry; do not add new ones without review."
+
+[[allow]]
+kind = "body"
+left = "crates/tenferro-cpu/src/runtime_adapter.rs::checked_sum"
+right = "crates/tenferro-runtime/src/runtime/signature.rs::checked_sum"
+reason = "Baseline when the check entered CI (#2943): twin present on main, not yet reviewed individually. Resolve and delete this entry; do not add new ones without review."
+
+[[allow]]
+kind = "body"
+left = "crates/tenferro-cpu/src/runtime_adapter.rs::checked_sum"
+right = "crates/tenferro-runtime/src/shape_constraint/solver.rs::checked_sum"
+reason = "Baseline when the check entered CI (#2943): twin present on main, not yet reviewed individually. Resolve and delete this entry; do not add new ones without review."
+
+[[allow]]
+kind = "body"
+left = "crates/tenferro-gpu/src/cuda/runtime_adapter.rs::checked_sum"
+right = "crates/tenferro-runtime/src/program/metadata.rs::checked_sum"
+reason = "Baseline when the check entered CI (#2943): twin present on main, not yet reviewed individually. Resolve and delete this entry; do not add new ones without review."
+
+[[allow]]
+kind = "body"
+left = "crates/tenferro-gpu/src/cuda/runtime_adapter.rs::checked_sum"
+right = "crates/tenferro-runtime/src/program/semantic.rs::checked_sum"
+reason = "Baseline when the check entered CI (#2943): twin present on main, not yet reviewed individually. Resolve and delete this entry; do not add new ones without review."
+
+[[allow]]
+kind = "body"
+left = "crates/tenferro-gpu/src/cuda/runtime_adapter.rs::checked_sum"
+right = "crates/tenferro-runtime/src/runtime/cache.rs::checked_sum"
+reason = "Baseline when the check entered CI (#2943): twin present on main, not yet reviewed individually. Resolve and delete this entry; do not add new ones without review."
+
+[[allow]]
+kind = "body"
+left = "crates/tenferro-gpu/src/cuda/runtime_adapter.rs::checked_sum"
+right = "crates/tenferro-runtime/src/runtime/preparation.rs::checked_sum"
+reason = "Baseline when the check entered CI (#2943): twin present on main, not yet reviewed individually. Resolve and delete this entry; do not add new ones without review."
+
+[[allow]]
+kind = "body"
+left = "crates/tenferro-gpu/src/cuda/runtime_adapter.rs::checked_sum"
+right = "crates/tenferro-runtime/src/runtime/schedule.rs::checked_sum"
+reason = "Baseline when the check entered CI (#2943): twin present on main, not yet reviewed individually. Resolve and delete this entry; do not add new ones without review."
+
+[[allow]]
+kind = "body"
+left = "crates/tenferro-gpu/src/cuda/runtime_adapter.rs::checked_sum"
+right = "crates/tenferro-runtime/src/runtime/signature.rs::checked_sum"
+reason = "Baseline when the check entered CI (#2943): twin present on main, not yet reviewed individually. Resolve and delete this entry; do not add new ones without review."
+
+[[allow]]
+kind = "body"
+left = "crates/tenferro-gpu/src/cuda/runtime_adapter.rs::checked_sum"
+right = "crates/tenferro-runtime/src/shape_constraint/solver.rs::checked_sum"
+reason = "Baseline when the check entered CI (#2943): twin present on main, not yet reviewed individually. Resolve and delete this entry; do not add new ones without review."
+
+[[allow]]
+kind = "body"
+left = "crates/tenferro-runtime/src/program/metadata.rs::checked_sum"
+right = "crates/tenferro-runtime/src/program/semantic.rs::checked_sum"
+reason = "Baseline when the check entered CI (#2943): twin present on main, not yet reviewed individually. Resolve and delete this entry; do not add new ones without review."
+
+[[allow]]
+kind = "body"
+left = "crates/tenferro-runtime/src/program/metadata.rs::checked_sum"
+right = "crates/tenferro-runtime/src/runtime/cache.rs::checked_sum"
+reason = "Baseline when the check entered CI (#2943): twin present on main, not yet reviewed individually. Resolve and delete this entry; do not add new ones without review."
+
+[[allow]]
+kind = "body"
+left = "crates/tenferro-runtime/src/program/metadata.rs::checked_sum"
+right = "crates/tenferro-runtime/src/runtime/preparation.rs::checked_sum"
+reason = "Baseline when the check entered CI (#2943): twin present on main, not yet reviewed individually. Resolve and delete this entry; do not add new ones without review."
+
+[[allow]]
+kind = "body"
+left = "crates/tenferro-runtime/src/program/metadata.rs::checked_sum"
+right = "crates/tenferro-runtime/src/runtime/schedule.rs::checked_sum"
+reason = "Baseline when the check entered CI (#2943): twin present on main, not yet reviewed individually. Resolve and delete this entry; do not add new ones without review."
+
+[[allow]]
+kind = "body"
+left = "crates/tenferro-runtime/src/program/metadata.rs::checked_sum"
+right = "crates/tenferro-runtime/src/runtime/signature.rs::checked_sum"
+reason = "Baseline when the check entered CI (#2943): twin present on main, not yet reviewed individually. Resolve and delete this entry; do not add new ones without review."
+
+[[allow]]
+kind = "body"
+left = "crates/tenferro-runtime/src/program/metadata.rs::checked_sum"
+right = "crates/tenferro-runtime/src/shape_constraint/solver.rs::checked_sum"
+reason = "Baseline when the check entered CI (#2943): twin present on main, not yet reviewed individually. Resolve and delete this entry; do not add new ones without review."
+
+[[allow]]
+kind = "body"
+left = "crates/tenferro-runtime/src/program/semantic.rs::checked_sum"
+right = "crates/tenferro-runtime/src/runtime/cache.rs::checked_sum"
+reason = "Baseline when the check entered CI (#2943): twin present on main, not yet reviewed individually. Resolve and delete this entry; do not add new ones without review."
+
+[[allow]]
+kind = "body"
+left = "crates/tenferro-runtime/src/program/semantic.rs::checked_sum"
+right = "crates/tenferro-runtime/src/runtime/preparation.rs::checked_sum"
+reason = "Baseline when the check entered CI (#2943): twin present on main, not yet reviewed individually. Resolve and delete this entry; do not add new ones without review."
+
+[[allow]]
+kind = "body"
+left = "crates/tenferro-runtime/src/program/semantic.rs::checked_sum"
+right = "crates/tenferro-runtime/src/runtime/schedule.rs::checked_sum"
+reason = "Baseline when the check entered CI (#2943): twin present on main, not yet reviewed individually. Resolve and delete this entry; do not add new ones without review."
+
+[[allow]]
+kind = "body"
+left = "crates/tenferro-runtime/src/program/semantic.rs::checked_sum"
+right = "crates/tenferro-runtime/src/runtime/signature.rs::checked_sum"
+reason = "Baseline when the check entered CI (#2943): twin present on main, not yet reviewed individually. Resolve and delete this entry; do not add new ones without review."
+
+[[allow]]
+kind = "body"
+left = "crates/tenferro-runtime/src/program/semantic.rs::checked_sum"
+right = "crates/tenferro-runtime/src/shape_constraint/solver.rs::checked_sum"
+reason = "Baseline when the check entered CI (#2943): twin present on main, not yet reviewed individually. Resolve and delete this entry; do not add new ones without review."
+
+[[allow]]
+kind = "body"
+left = "crates/tenferro-runtime/src/runtime/cache.rs::checked_sum"
+right = "crates/tenferro-runtime/src/runtime/preparation.rs::checked_sum"
+reason = "Baseline when the check entered CI (#2943): twin present on main, not yet reviewed individually. Resolve and delete this entry; do not add new ones without review."
+
+[[allow]]
+kind = "body"
+left = "crates/tenferro-runtime/src/runtime/cache.rs::checked_sum"
+right = "crates/tenferro-runtime/src/runtime/schedule.rs::checked_sum"
+reason = "Baseline when the check entered CI (#2943): twin present on main, not yet reviewed individually. Resolve and delete this entry; do not add new ones without review."
+
+[[allow]]
+kind = "body"
+left = "crates/tenferro-runtime/src/runtime/cache.rs::checked_sum"
+right = "crates/tenferro-runtime/src/runtime/signature.rs::checked_sum"
+reason = "Baseline when the check entered CI (#2943): twin present on main, not yet reviewed individually. Resolve and delete this entry; do not add new ones without review."
+
+[[allow]]
+kind = "body"
+left = "crates/tenferro-runtime/src/runtime/cache.rs::checked_sum"
+right = "crates/tenferro-runtime/src/shape_constraint/solver.rs::checked_sum"
+reason = "Baseline when the check entered CI (#2943): twin present on main, not yet reviewed individually. Resolve and delete this entry; do not add new ones without review."
+
+[[allow]]
+kind = "body"
+left = "crates/tenferro-runtime/src/runtime/preparation.rs::checked_sum"
+right = "crates/tenferro-runtime/src/runtime/schedule.rs::checked_sum"
+reason = "Baseline when the check entered CI (#2943): twin present on main, not yet reviewed individually. Resolve and delete this entry; do not add new ones without review."
+
+[[allow]]
+kind = "body"
+left = "crates/tenferro-runtime/src/runtime/preparation.rs::checked_sum"
+right = "crates/tenferro-runtime/src/runtime/signature.rs::checked_sum"
+reason = "Baseline when the check entered CI (#2943): twin present on main, not yet reviewed individually. Resolve and delete this entry; do not add new ones without review."
+
+[[allow]]
+kind = "body"
+left = "crates/tenferro-runtime/src/runtime/preparation.rs::checked_sum"
+right = "crates/tenferro-runtime/src/shape_constraint/solver.rs::checked_sum"
+reason = "Baseline when the check entered CI (#2943): twin present on main, not yet reviewed individually. Resolve and delete this entry; do not add new ones without review."
+
+[[allow]]
+kind = "body"
+left = "crates/tenferro-runtime/src/runtime/schedule.rs::checked_sum"
+right = "crates/tenferro-runtime/src/runtime/signature.rs::checked_sum"
+reason = "Baseline when the check entered CI (#2943): twin present on main, not yet reviewed individually. Resolve and delete this entry; do not add new ones without review."
+
+[[allow]]
+kind = "body"
+left = "crates/tenferro-runtime/src/runtime/schedule.rs::checked_sum"
+right = "crates/tenferro-runtime/src/shape_constraint/solver.rs::checked_sum"
+reason = "Baseline when the check entered CI (#2943): twin present on main, not yet reviewed individually. Resolve and delete this entry; do not add new ones without review."
+
+[[allow]]
+kind = "body"
+left = "crates/tenferro-runtime/src/runtime/schedule.rs::retained_bytes"
+right = "crates/tenferro-runtime/src/runtime/schedule.rs::retained_bytes"
+reason = "Baseline when the check entered CI (#2943): twin present on main, not yet reviewed individually. Resolve and delete this entry; do not add new ones without review."
+
+[[allow]]
+kind = "body"
+left = "crates/tenferro-runtime/src/runtime/signature.rs::checked_sum"
+right = "crates/tenferro-runtime/src/shape_constraint/solver.rs::checked_sum"
+reason = "Baseline when the check entered CI (#2943): twin present on main, not yet reviewed individually. Resolve and delete this entry; do not add new ones without review."
+
+[[allow]]
+kind = "body"
+left = "crates/tenferro-tensor/src/storage/root.rs::prepare_device_access"
+right = "crates/tenferro-tensor/src/storage/root.rs::prepare_device_access"
+reason = "Baseline when the check entered CI (#2943): twin present on main, not yet reviewed individually. Resolve and delete this entry; do not add new ones without review."
+
+[[allow]]
+kind = "body"
+left = "crates/tenferro-ad/src/eager_ops.rs::validate_eager_axes"
+right = "crates/tenferro-linalg/src/eager_composites.rs::validate_axes"
+reason = "Baseline when the check entered CI (#2943): twin present on main, not yet reviewed individually. Resolve and delete this entry; do not add new ones without review."
+
+[[allow]]
+kind = "body"
+left = "crates/tenferro-ad/src/eager_ops.rs::validate_eager_axes"
+right = "crates/tenferro-linalg/src/traced.rs::validate_axes"
+reason = "Baseline when the check entered CI (#2943): twin present on main, not yet reviewed individually. Resolve and delete this entry; do not add new ones without review."
+
+[[allow]]
+kind = "body"
+left = "crates/tenferro-ad/src/semantic_transform.rs::is_differentiable_dtype"
+right = "crates/tenferro-linalg/src/cpu/backend/read_into.rs::linalg_dtype"
+reason = "Baseline when the check entered CI (#2943): twin present on main, not yet reviewed individually. Resolve and delete this entry; do not add new ones without review."
+
+[[allow]]
+kind = "body"
+left = "crates/tenferro-ad/src/semantic_transform.rs::is_differentiable_dtype"
+right = "crates/tenferro-runtime/src/compiler/mod.rs::dtype_supports_conj"
+reason = "Baseline when the check entered CI (#2943): twin present on main, not yet reviewed individually. Resolve and delete this entry; do not add new ones without review."
+
+[[allow]]
+kind = "body"
+left = "crates/tenferro-ad/src/semantic_transform.rs::is_differentiable_dtype"
+right = "crates/tenferro-tensor/src/capability.rs::float_or_complex_dtype"
+reason = "Baseline when the check entered CI (#2943): twin present on main, not yet reviewed individually. Resolve and delete this entry; do not add new ones without review."
+
+[[allow]]
+kind = "body"
+left = "crates/tenferro-einsum/src/cache.rs::einsum_subscripts_retained_bytes"
+right = "crates/tenferro-einsum/src/planning/tree.rs::subscripts_retained_bytes"
+reason = "Baseline when the check entered CI (#2943): twin present on main, not yet reviewed individually. Resolve and delete this entry; do not add new ones without review."
+
+[[allow]]
+kind = "body"
+left = "crates/tenferro-linalg/src/cpu/backend/read_into.rs::linalg_dtype"
+right = "crates/tenferro-runtime/src/compiler/mod.rs::dtype_supports_conj"
+reason = "Baseline when the check entered CI (#2943): twin present on main, not yet reviewed individually. Resolve and delete this entry; do not add new ones without review."
+
+[[allow]]
+kind = "body"
+left = "crates/tenferro-linalg/src/cpu/backend/read_into.rs::linalg_dtype"
+right = "crates/tenferro-tensor/src/capability.rs::float_or_complex_dtype"
+reason = "Baseline when the check entered CI (#2943): twin present on main, not yet reviewed individually. Resolve and delete this entry; do not add new ones without review."
+
+[[allow]]
+kind = "body"
+left = "crates/tenferro-linalg/src/eager_composites.rs::validate_axes"
+right = "crates/tenferro-linalg/src/traced.rs::validate_axes"
+reason = "Baseline when the check entered CI (#2943): twin present on main, not yet reviewed individually. Resolve and delete this entry; do not add new ones without review."
+
+[[allow]]
+kind = "body"
+left = "crates/tenferro-linalg/src/gpu/linalg.rs::batch_const_ptr"
+right = "crates/tenferro-linalg/src/gpu/linalg.rs::batch_ptr"
+reason = "Baseline when the check entered CI (#2943): twin present on main, not yet reviewed individually. Resolve and delete this entry; do not add new ones without review."
+
+[[allow]]
+kind = "body"
+left = "crates/tenferro-runtime/src/compiler/mod.rs::dtype_supports_conj"
+right = "crates/tenferro-tensor/src/capability.rs::float_or_complex_dtype"
+reason = "Baseline when the check entered CI (#2943): twin present on main, not yet reviewed individually. Resolve and delete this entry; do not add new ones without review."
+
+[[allow]]
+kind = "body"
+left = "crates/tenferro-linalg/src/gpu/linalg.rs::typed_host"
+right = "crates/tenferro-linalg/src/gpu/linalg/rank_revealing_qr.rs::gpu_linalg_typed"
+reason = "Baseline when the check entered CI (#2943): twin present on main, not yet reviewed individually. Resolve and delete this entry; do not add new ones without review."
+
+[[allow]]
+kind = "body"
+left = "crates/tenferro-fft/src/api/repr.rs::wrap_real"
+right = "crates/tenferro-linalg/src/api/repr.rs::wrap_real"
+reason = "Baseline when the check entered CI (#2943): twin present on main, not yet reviewed individually. Resolve and delete this entry; do not add new ones without review."
+
+[[allow]]
+kind = "body"
+left = "crates/tenferro-cpu/src/reduction.rs::typed_reduce_sum"
+right = "crates/tenferro-cpu/src/reduction.rs::typed_reduce_sum_wrapping"
+reason = "Baseline when the check entered CI (#2943): twin present on main, not yet reviewed individually. Resolve and delete this entry; do not add new ones without review."
+
+[[allow]]
+kind = "body"
+left = "crates/tenferro-einsum/src/api/options.rs::reads"
+right = "crates/tenferro-einsum/src/api/options.rs::reads"
+reason = "Baseline when the check entered CI (#2943): twin present on main, not yet reviewed individually. Resolve and delete this entry; do not add new ones without review."
+
+[[allow]]
+kind = "body"
+left = "crates/tenferro-internal-cpu-kernels/src/elementwise.rs::read_pair_error"
+right = "crates/tenferro-internal-cpu-kernels/src/elementwise.rs::tensor_pair_error"
+reason = "Baseline when the check entered CI (#2943): twin present on main, not yet reviewed individually. Resolve and delete this entry; do not add new ones without review."

@@ -63,8 +63,17 @@ COMBOS=(
     "tenferro-fft autodiff-cuda-fftw autodiff,cuda,fftw"
 )
 
-out_dir=$(mktemp -d)
-trap 'rm -rf "$out_dir"' EXIT
+# API_SNAPSHOT_OUT_DIR keeps the generated surface in that directory (the
+# `api-surface` job diffs it against the merge base, #2943);
+# API_SNAPSHOT_SKIP_CHECK=1 only generates it, for a revision whose registries
+# this revision's checker does not apply to.
+if [ -n "${API_SNAPSHOT_OUT_DIR:-}" ]; then
+    out_dir="$API_SNAPSHOT_OUT_DIR"
+    mkdir -p "$out_dir"
+else
+    out_dir=$(mktemp -d)
+    trap 'rm -rf "$out_dir"' EXIT
+fi
 
 for combo in "${COMBOS[@]}"; do
     read -r crate suffix features <<<"$combo"
@@ -80,6 +89,11 @@ for combo in "${COMBOS[@]}"; do
     echo "api-snapshot: $crate ($suffix)" >&2
     RUSTUP_TOOLCHAIN="$toolchain" cargo public-api "${args[@]}" >"$file"
 done
+
+if [ "${API_SNAPSHOT_SKIP_CHECK:-0}" = 1 ]; then
+    echo "api-snapshot: surface written to $out_dir (conformance check skipped)" >&2
+    exit 0
+fi
 
 if python3 scripts/check-api-registry-conformance.py --surface-dir "$out_dir"; then
     echo "api-snapshot: ok" >&2
