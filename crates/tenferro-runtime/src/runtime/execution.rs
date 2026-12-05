@@ -2347,7 +2347,8 @@ mod transfer_validation_tests {
 }
 
 fn input_signature_reads(inputs: &[TensorRead<'_>]) -> Result<InputSignature> {
-    InputSignature::from_reads(inputs).map_err(|source| prepare_error(Arc::new(source)))
+    InputSignature::from_reads(inputs)
+        .map_err(|source| prepare_error(Arc::new(PrepareError::InputSignature { source })))
 }
 
 /// Whether [`resolve_input_reads`] must re-validate the graph's retained inputs.

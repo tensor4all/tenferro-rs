@@ -2032,14 +2032,11 @@ fn project_requirements(
     requirements: &SpecializationRequirements,
     signature: &InputSignature,
 ) -> PreparedProgramResult<SpecializationProjection> {
-    requirements
-        .project(signature)
-        .map_err(|error| match error {
-            PrepareError::Specialization { source } => Arc::new(PrepareError::ProviderContract {
-                source: ProviderContractError::InvalidSpecialization { source },
-            }),
-            other => Arc::new(other),
+    requirements.project(signature).map_err(|source| {
+        Arc::new(PrepareError::ProviderContract {
+            source: ProviderContractError::InvalidSpecialization { source },
         })
+    })
 }
 
 /// Validate the actual run signature against a prepared program.
@@ -2055,7 +2052,11 @@ pub(crate) fn validate_execution_signature(
 ) -> PreparedProgramResult<()> {
     validate_signature_arity(frozen, signature)?;
     validate_semantic_shape_guards(&frozen.program, signature)?;
-    let actual = prepared.specialization.requirements().project(signature)?;
+    let actual = prepared
+        .specialization
+        .requirements()
+        .project(signature)
+        .map_err(|source| Arc::new(PrepareError::Specialization { source }))?;
     if actual != prepared.specialization {
         return Err(Arc::new(PrepareError::ProviderContract {
             source: ProviderContractError::ProjectionMismatch {

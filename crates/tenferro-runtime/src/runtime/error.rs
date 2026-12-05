@@ -616,9 +616,10 @@ pub enum ProviderContractError {
 /// ```
 /// use tenferro_runtime::{InputSignature, PrepareError, SpecializationRequirements};
 ///
-/// let error = SpecializationRequirements::polymorphic(1)
+/// let error: PrepareError = SpecializationRequirements::polymorphic(1)
 ///     .project(&InputSignature::new(Vec::new()))
-///     .unwrap_err();
+///     .unwrap_err()
+///     .into();
 /// assert!(matches!(error, PrepareError::Specialization { .. }));
 /// ```
 #[derive(Debug, thiserror::Error)]
@@ -885,5 +886,17 @@ impl PreparationKeySummary {
         Self {
             compact_digest: value as u128,
         }
+    }
+}
+
+impl From<InputSignatureError> for PrepareError {
+    fn from(source: InputSignatureError) -> Self {
+        Self::InputSignature { source }
+    }
+}
+
+impl From<SpecializationError> for PrepareError {
+    fn from(source: SpecializationError) -> Self {
+        Self::Specialization { source }
     }
 }

@@ -8,7 +8,7 @@ use tenferro_tensor::{
     TensorView, TypedTensor, TypedTensorView,
 };
 
-use super::{LayoutClass, PrepareError};
+use super::LayoutClass;
 
 const COMPACT_COL_MAJOR_LAYOUT: &str = "tenferro.layout.compact-col-major.v1";
 const STRIDED_LAYOUT: &str = "tenferro.layout.strided.v1";
@@ -379,21 +379,18 @@ impl InputSignature {
     ///
     /// # Errors
     ///
-    /// Returns [`PrepareError::InputSignature`] with the original typed tensor
-    /// metadata error when shape, stride, or compactness metadata cannot be read.
-    pub fn from_reads(reads: &[TensorRead<'_>]) -> Result<Self, PrepareError> {
+    /// Returns [`InputSignatureError::TensorMetadata`] with the original typed
+    /// tensor metadata error when shape, stride, or compactness metadata cannot
+    /// be read.
+    pub fn from_reads(reads: &[TensorRead<'_>]) -> Result<Self, InputSignatureError> {
         let mut entries = Vec::with_capacity(reads.len());
         for (input, read) in reads.iter().enumerate() {
             let strides = read
                 .strides()
-                .map_err(|source| PrepareError::InputSignature {
-                    source: InputSignatureError::TensorMetadata { input, source },
-                })?;
-            let compact =
-                read.is_col_major_contiguous()
-                    .map_err(|source| PrepareError::InputSignature {
-                        source: InputSignatureError::TensorMetadata { input, source },
-                    })?;
+                .map_err(|source| InputSignatureError::TensorMetadata { input, source })?;
+            let compact = read
+                .is_col_major_contiguous()
+                .map_err(|source| InputSignatureError::TensorMetadata { input, source })?;
             let shape = read.shape().iter().copied().collect();
             entries.push(InputSignatureEntry::from_validated_metadata(
                 read.dtype(),
