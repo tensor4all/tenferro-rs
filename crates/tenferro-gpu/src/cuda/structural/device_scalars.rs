@@ -45,7 +45,7 @@ fn scalar_key(scalar: ContractionScalar) -> (DType, u128) {
 }
 
 /// A rank-0 host tensor holding `scalar`.
-fn host_scalar(scalar: ContractionScalar) -> crate::Result<Tensor> {
+fn scalar_host_tensor(scalar: ContractionScalar) -> crate::Result<Tensor> {
     match scalar {
         ContractionScalar::F32(value) => Tensor::from_vec_col_major(Vec::new(), vec![value]),
         ContractionScalar::F64(value) => Tensor::from_vec_col_major(Vec::new(), vec![value]),
@@ -71,7 +71,9 @@ impl CudaEngine {
         let lent = slot.and_then(|slot| self.device_scalars.entries[slot].1.take());
         let device = match lent {
             Some(device) => device,
-            None => self.upload_host_tensor(TensorRead::from_tensor(&host_scalar(scalar)?))?,
+            None => {
+                self.upload_host_tensor(TensorRead::from_tensor(&scalar_host_tensor(scalar)?))?
+            }
         };
         let result = f(self, &device);
         match slot {

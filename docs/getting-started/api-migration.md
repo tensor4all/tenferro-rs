@@ -175,6 +175,7 @@ in range, and `Bool` only when it is `0` or `1`.
 | `tenferro_runtime::composite::scalar_tensor(dtype, value)` | `Tensor::full(dtype, [0_usize; 0], value)` |
 | A rank-0 traced literal broadcast with `broadcast_in_dim` | `trace.full(dtype, shape, value)`, or `trace.ones(x.dtype(), x.concrete_shape()?)` for a ones-like |
 | `s.constant_from_host(scalar)` then `s.broadcast_in_dim(..)` | `s.full(dtype, shape, value)` |
+| `s.composite_constant(dtype, value)` / `s.composite_filled(dtype, shape, value)` (removed) | `s.full(dtype, [0_usize; 0], value)` / `s.full(dtype, shape, value)` |
 
 ### Compiling with an input order (#2642)
 

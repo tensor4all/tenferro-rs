@@ -73,6 +73,10 @@ name = "session_softmax_broadcast_routes"
 path = "tests/session_softmax_broadcast_routes.rs"
 
 [[test]]
+name = "session_scalar_operand_routes"
+path = "tests/session_scalar_operand_routes.rs"
+
+[[test]]
 name = "degenerate_dot_shape"
 path = "tests/degenerate_dot_shape.rs"
 

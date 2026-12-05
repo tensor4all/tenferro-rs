@@ -1,7 +1,4 @@
-use num_complex::{Complex32, Complex64};
-use tenferro_ad::{
-    CompareDir, DType, DotGeneralConfig, EagerSession, EagerTensor, Error, Result, Tensor,
-};
+use tenferro_ad::{CompareDir, DType, DotGeneralConfig, EagerSession, EagerTensor, Error, Result};
 use tenferro_runtime::ErrorPhase;
 
 use crate::eager_ext::EagerLinalg;
@@ -18,8 +15,8 @@ pub(crate) fn slogdet(
         let batch_shape = &a.shape()[2..];
         // The results are fresh values of their own: a shared composite constant must never be
         // returned to the caller, whose gradient or ownership would then alias it.
-        let sign = session.composite_filled(a.dtype(), batch_shape, 1.0)?;
-        let logabsdet = session.composite_filled(real_values_dtype(a.dtype()), batch_shape, 0.0)?;
+        let sign = session.full(a.dtype(), batch_shape, 1.0)?;
+        let logabsdet = session.full(real_values_dtype(a.dtype()), batch_shape, 0.0)?;
         return Ok((sign, logabsdet));
     }
     let (_p, _l, u, parity) = session.lu(a)?;
@@ -152,12 +149,12 @@ pub(crate) fn pinv_with_rtol(
     let (u, s, vt) = session.svd(a)?;
     let abs_s = session.abs(&s)?;
     let s_max = session.reduce_max(&abs_s, Some(&[0]))?;
-    let threshold_scalar = session_scalar(session, s.dtype(), rtol.max(0.0))?;
+    let threshold_scalar = session.full(s.dtype(), [0_usize; 0], rtol.max(0.0))?;
     let threshold = session.mul(&s_max, &threshold_scalar)?;
     let threshold = broadcast_batch_scalar_to_leading_axis(session, &threshold, s.shape())?;
     let compare = session.compare(&abs_s, &threshold, CompareDir::Gt)?;
     let mask = session.convert(&compare, s.dtype())?;
-    let ones = session.composite_filled(s.dtype(), s.shape(), 1.0)?;
+    let ones = session.full(s.dtype(), s.shape(), 1.0)?;
     let neg_mask = session.neg(&mask)?;
     let denominator_offset = session.add(&ones, &neg_mask)?;
     let denom = session.add(&s, &denominator_offset)?;
@@ -219,51 +216,6 @@ pub(crate) fn norm(
     restore_keepdim(session, out, a.shape(), &axes, keepdim)
 }
 
-fn scalar_real(
-    session: &mut EagerSession<'_>,
-    anchor: &EagerTensor,
-    value: f64,
-) -> Result<EagerTensor> {
-    session_scalar(session, anchor.dtype(), value)
-}
-
-/// The rank-0 constant `value` of `dtype` on this session's engine.
-///
-/// A float or complex constant is the session's shared composite constant, uploaded once
-/// per session while gradient recording is off, so a repeated composite transfers nothing
-/// per call (#2701). Other dtypes keep their own literal conversion and are uploaded.
-fn session_scalar(session: &mut EagerSession<'_>, dtype: DType, value: f64) -> Result<EagerTensor> {
-    match dtype {
-        DType::F32 | DType::F64 | DType::C32 | DType::C64 => {
-            session.composite_constant(dtype, value)
-        }
-        _ => session.constant_from_host(scalar_real_tensor(dtype, value)?),
-    }
-}
-
-fn scalar_real_tensor(dtype: DType, value: f64) -> Result<Tensor> {
-    let tensor = match dtype {
-        DType::F64 => Tensor::from_vec_col_major(vec![], vec![value])?,
-        DType::F32 => Tensor::from_vec_col_major(vec![], vec![value as f32])?,
-        DType::I32 => Tensor::from_vec_col_major(vec![], vec![value.round() as i32])?,
-        DType::I64 => Tensor::from_vec_col_major(vec![], vec![value.round() as i64])?,
-        DType::Bool => Tensor::from_vec_col_major(vec![], vec![value != 0.0])?,
-        DType::C64 => Tensor::from_vec_col_major(vec![], vec![Complex64::new(value, 0.0)])?,
-        DType::C32 => Tensor::from_vec_col_major(vec![], vec![Complex32::new(value as f32, 0.0)])?,
-        // An externally defined scalar has no eager scalar literal.
-        DType::External(_) => {
-            return Err(tenferro_ad::Error::TensorRuntime(
-                tenferro_tensor::Error::invalid_argument(
-                    "scalar_real",
-                    "dtype",
-                    "an externally defined scalar has no eager literal",
-                ),
-            ));
-        }
-    };
-    Ok(tensor)
-}
-
 fn can_square_without_abs(dtype: DType, axes_len: usize, ord: Option<f64>) -> bool {
     matches!(dtype, DType::F32 | DType::F64)
         && (ord.is_none() || (ord == Some(2.0) && axes_len != 2))
@@ -290,7 +242,7 @@ fn eye_like(
 ) -> Result<EagerTensor> {
     let mut vector_shape = vec![size];
     vector_shape.extend_from_slice(&anchor.shape()[2..]);
-    let ones = session.composite_filled(anchor.dtype(), &vector_shape, 1.0)?;
+    let ones = session.full(anchor.dtype(), &vector_shape, 1.0)?;
     session.embed_diag(&ones, 0, 1)
 }
 
@@ -356,10 +308,10 @@ fn p_norm(
     if p == 2.0 {
         return frobenius_norm(session, abs, axes);
     }
-    let order = scalar_real(session, abs, p)?;
+    let order = session.full(abs.dtype(), [0_usize; 0], p)?;
     let powered = session.pow(abs, &order)?;
     let summed = session.reduce_sum(&powered, Some(&signed(axes)[..]))?;
-    let inverse_order = scalar_real(session, abs, 1.0 / p)?;
+    let inverse_order = session.full(abs.dtype(), [0_usize; 0], 1.0 / p)?;
     session.pow(&summed, &inverse_order)
 }
 
@@ -441,10 +393,10 @@ fn count_nonzero(
     // `ord = 0` counts `x != 0` (#2359); equality with zero, then negated,
     // keeps NaN entries because IEEE 754 makes `NaN > 0` false while
     // `NaN != 0` is true.
-    let zero = scalar_real(session, abs, 0.0)?;
+    let zero = session.full(abs.dtype(), [0_usize; 0], 0.0)?;
     let is_zero = session.compare(abs, &zero, CompareDir::Eq)?;
     let is_zero = session.convert(&is_zero, abs.dtype())?;
-    let ones = session.composite_filled(abs.dtype(), abs.shape(), 1.0)?;
+    let ones = session.full(abs.dtype(), abs.shape(), 1.0)?;
     let mask = session.sub(&ones, &is_zero)?;
     session.reduce_sum(&mask, Some(&signed(axes)[..]))
 }
