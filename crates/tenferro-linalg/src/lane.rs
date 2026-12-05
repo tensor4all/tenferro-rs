@@ -29,7 +29,7 @@ use crate::options::{
     apply_eigh_gauge, apply_svd_gauge, reject_required_batched, validate_derivative_eps,
     EighOptions, SvdOptions,
 };
-use crate::LinalgScalar;
+use crate::scalar::LinalgScalar;
 
 type Out<T> = Option<tenferro_tensor::Result<T>>;
 

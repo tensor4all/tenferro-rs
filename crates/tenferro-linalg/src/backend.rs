@@ -1,5 +1,8 @@
 use std::ops::Range;
 
+use tenferro_cpu::with_cpu_engine;
+#[cfg(feature = "cuda")]
+use tenferro_gpu::cuda::raw::with_cuda_engine;
 use tenferro_tensor::{Engine, Tensor, TensorRead, TensorWrite};
 
 /// Compact provider-neutral Householder QR payload used by backend hooks.
@@ -1647,4 +1650,37 @@ pub(crate) fn validate_solve_read_into(
     }
     let inputs = [_a.clone(), b.clone()];
     tenferro_tensor::backend::validate_read_into_destination("solve_read_into", &inputs, out)
+}
+
+/// Run a concrete linalg body against the built-in linalg execution sessions
+/// (CPU/CUDA) carried by `session`, returning a typed capability error when
+/// the session does not expose a linalg execution capability.
+///
+/// This is the built-in dispatch shared by the concrete linalg surface;
+/// callers never downcast themselves (issue #1680 Phase 3). Third-party
+/// [`LinalgBackend`] implementations remain supported through the SPI trait,
+/// but the concrete op path is built-in-session only. The composite bodies
+/// run on the borrowed `&mut dyn LinalgBackend` exactly as before.
+pub(crate) fn with_linalg_backend<X>(
+    session: &mut dyn Engine,
+    op: &'static str,
+    f: impl FnOnce(&mut dyn LinalgBackend) -> tenferro_tensor::Result<X>,
+) -> tenferro_tensor::Result<X> {
+    // The capability branches are mutually exclusive, so `f` runs exactly
+    // once. Probe the marker first, then re-extract the same exec session and
+    // run the composite body on it (FnOnce cannot be captured by several
+    // branch closures).
+    if with_cpu_engine(session, |_| ()).is_some() {
+        return with_cpu_engine(session, |exec| f(exec as &mut dyn LinalgBackend))
+            .expect("marker probe matched a CPU execution session");
+    }
+    #[cfg(feature = "cuda")]
+    if with_cuda_engine(session, |_| ()).is_some() {
+        return with_cuda_engine(session, |exec| f(exec as &mut dyn LinalgBackend))
+            .expect("marker probe matched a CUDA execution session");
+    }
+    Err(tenferro_tensor::Error::unsupported(
+        op,
+        "selected backend session does not expose a linalg execution capability",
+    ))
 }

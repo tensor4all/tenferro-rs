@@ -8,8 +8,9 @@
 use tenferro_ad::{EagerSession, EagerTensor, Error, Result};
 
 use super::concrete::triangular_flags;
+use crate::eager_ext::one_output;
 use crate::eager_ext::EagerLinalg as Old;
-use crate::eager_ext::{apply_linalg_eager_in_session, one_output};
+use crate::extension::eager::apply_linalg_eager_in_session;
 use crate::extension::LinalgOp;
 use crate::flags::{KeepDims, MatOp, Uplo};
 use crate::options::{

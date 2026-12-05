@@ -23,6 +23,8 @@ use crate::RankRevealingQrOptions;
 #[cfg(all(test, feature = "cuda"))]
 #[path = "extension/cuda_tests.rs"]
 mod cuda_tests;
+#[cfg(feature = "autodiff")]
+pub(crate) mod eager;
 #[cfg(all(test, not(feature = "cuda")))]
 mod tests;
 

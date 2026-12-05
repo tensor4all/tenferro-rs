@@ -22,6 +22,7 @@ use tenferro_ops::ad::PrimitiveRuleBuilder;
 
 use computegraph::types::{LocalValueId, OperationRole, ValueKey, ValueRef};
 
+use crate::dtype::real_values_dtype;
 use crate::extension::{LinalgExtensionOp, LinalgOp};
 use crate::flags::Uplo;
 use crate::options::{EighBatchPolicy, EighDriver, EighGauge, QrGauge, SvdDriver, SvdGauge};
@@ -1165,14 +1166,6 @@ pub(crate) fn linearize_eigh_values(
         dtype,
         values_dtype,
     ))])
-}
-
-fn real_values_dtype(dtype: DType) -> DType {
-    match dtype {
-        DType::C64 => DType::F64,
-        DType::C32 => DType::F32,
-        other => other,
-    }
 }
 
 pub(crate) fn linearize_cholesky(

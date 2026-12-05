@@ -6,6 +6,7 @@ use tenferro_runtime::{
     TracedTensor,
 };
 
+use crate::dtype::real_values_dtype;
 use crate::extension::{LinalgExtensionOp, LinalgOp};
 use crate::options::{validate_derivative_eps, EighOptions, QrOptions, SvdOptions};
 use crate::rank_revealing_qr::validate_rank_revealing_qr_options;
@@ -946,14 +947,6 @@ fn five_outputs(
             Ok((first, second, third, fourth, fifth))
         }
         _ => Err(unexpected_output_count(name, 5)),
-    }
-}
-
-pub(crate) fn real_values_dtype(dtype: DType) -> DType {
-    match dtype {
-        DType::C64 => DType::F64,
-        DType::C32 => DType::F32,
-        other => other,
     }
 }
 

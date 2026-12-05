@@ -639,7 +639,7 @@ reason = "Baseline when the check entered CI (#2943): twin present on main, not 
 [[allow]]
 kind = "body"
 left = "crates/tenferro-fft/src/lib.rs::with_fft_exec_session"
-right = "crates/tenferro-linalg/src/tensor_ext.rs::with_linalg_backend"
+right = "crates/tenferro-linalg/src/backend.rs::with_linalg_backend"
 reason = "Baseline when the check entered CI (#2943): twin present on main, not yet reviewed individually. Resolve and delete this entry; do not add new ones without review."
 
 [[allow]]
@@ -789,7 +789,7 @@ reason = "Baseline when the check entered CI (#2943): twin present on main, not 
 [[allow]]
 kind = "body"
 left = "crates/tenferro-fft/src/eager_ext.rs::eager_extension_module"
-right = "crates/tenferro-linalg/src/eager_ext.rs::eager_extension_module"
+right = "crates/tenferro-linalg/src/extension/eager.rs::eager_extension_module"
 reason = "Baseline when the check entered CI (#2943): twin present on main, not yet reviewed individually. Resolve and delete this entry; do not add new ones without review."
 
 [[allow]]
@@ -1192,12 +1192,6 @@ reason = "Baseline when the check entered CI (#2943): twin present on main, not 
 kind = "body"
 left = "crates/tenferro-einsum/src/eager_ad.rs::plan_spec_hash"
 right = "crates/tenferro-einsum/src/extension.rs::plan_spec_hash"
-reason = "Baseline when the check entered CI (#2943): twin present on main, not yet reviewed individually. Resolve and delete this entry; do not add new ones without review."
-
-[[allow]]
-kind = "body"
-left = "crates/tenferro-linalg/src/ad/rules/mod.rs::real_values_dtype"
-right = "crates/tenferro-linalg/src/traced.rs::real_values_dtype"
 reason = "Baseline when the check entered CI (#2943): twin present on main, not yet reviewed individually. Resolve and delete this entry; do not add new ones without review."
 
 [[allow]]
