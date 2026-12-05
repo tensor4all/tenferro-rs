@@ -266,7 +266,7 @@ impl CompositeOps for EagerComposite<'_, '_> {
         // signed axes, and a normalized axis round-trips unchanged.
         let axes = axes
             .iter()
-            .map(|&axis| crate::shape_packing::signed_axis(axis))
+            .map(|&axis| crate::axis::signed_axis(axis))
             .collect::<Result<Vec<_>>>()?;
         let axes = Some(axes.as_slice());
         Ok(EagerValue::Tensor(match op {
@@ -335,10 +335,10 @@ impl CompositeOps for EagerComposite<'_, '_> {
             .map(|value| self.tensor(value).map(Cow::into_owned))
             .collect::<Result<Vec<_>>>()?;
         let refs: Vec<&EagerTensor> = tensors.iter().collect();
-        Ok(EagerValue::Tensor(self.session.concatenate(
-            &refs,
-            crate::shape_packing::signed_axis(axis)?,
-        )?))
+        Ok(EagerValue::Tensor(
+            self.session
+                .concatenate(&refs, crate::axis::signed_axis(axis)?)?,
+        ))
     }
 
     fn pad(&mut self, value: &EagerValue, low: &[usize], high: &[usize]) -> Result<EagerValue> {
@@ -590,7 +590,7 @@ impl<'a> EagerSession<'a> {
     ) -> Result<EagerTensor> {
         let axes = axes
             .map(|axes| {
-                crate::shape_packing::normalize_existing_axes(
+                crate::axis::normalize_existing_axes(
                     "EagerSession::reduce_mean",
                     axes,
                     input.shape().len(),
@@ -635,7 +635,7 @@ impl<'a> EagerSession<'a> {
     /// `AxisOutOfBounds` validation error for an invalid axis,
     /// [`Error::ContextMismatch`] for a tensor from another runtime, or a backend error.
     pub fn softmax(&mut self, input: &EagerTensor, axis: isize) -> Result<EagerTensor> {
-        let axis = crate::shape_packing::normalize_existing_axis(
+        let axis = crate::axis::normalize_existing_axis(
             "EagerSession::softmax",
             axis,
             input.shape().len(),
@@ -671,7 +671,7 @@ impl<'a> EagerSession<'a> {
     /// `AxisOutOfBounds` validation error for an invalid axis,
     /// [`Error::ContextMismatch`] for a tensor from another runtime, or a backend error.
     pub fn log_softmax(&mut self, input: &EagerTensor, axis: isize) -> Result<EagerTensor> {
-        let axis = crate::shape_packing::normalize_existing_axis(
+        let axis = crate::axis::normalize_existing_axis(
             "EagerSession::log_softmax",
             axis,
             input.shape().len(),
@@ -711,7 +711,7 @@ impl<'a> EagerSession<'a> {
         mask: &EagerTensor,
         axis: isize,
     ) -> Result<EagerTensor> {
-        let axis = crate::shape_packing::normalize_existing_axis(
+        let axis = crate::axis::normalize_existing_axis(
             "EagerSession::masked_softmax",
             axis,
             input.shape().len(),
@@ -752,7 +752,7 @@ impl<'a> EagerSession<'a> {
         mask: &EagerTensor,
         axis: isize,
     ) -> Result<EagerTensor> {
-        let axis = crate::shape_packing::normalize_existing_axis(
+        let axis = crate::axis::normalize_existing_axis(
             "EagerSession::masked_log_softmax",
             axis,
             input.shape().len(),
@@ -801,7 +801,7 @@ impl<'a> EagerSession<'a> {
         bias: Option<&EagerTensor>,
         eps: f64,
     ) -> Result<EagerTensor> {
-        let axis = crate::shape_packing::normalize_existing_axis(
+        let axis = crate::axis::normalize_existing_axis(
             "EagerSession::layer_norm",
             axis,
             input.shape().len(),
@@ -852,7 +852,7 @@ impl<'a> EagerSession<'a> {
         bias: Option<&EagerTensor>,
         eps: f64,
     ) -> Result<EagerTensor> {
-        let axis = crate::shape_packing::normalize_existing_axis(
+        let axis = crate::axis::normalize_existing_axis(
             "EagerSession::rms_norm",
             axis,
             input.shape().len(),
@@ -904,7 +904,7 @@ impl<'a> EagerSession<'a> {
         indices: &EagerTensor,
         axis: isize,
     ) -> Result<EagerTensor> {
-        let axis = crate::shape_packing::normalize_existing_axis(
+        let axis = crate::axis::normalize_existing_axis(
             "EagerSession::take_along_axis",
             axis,
             input.shape().len(),

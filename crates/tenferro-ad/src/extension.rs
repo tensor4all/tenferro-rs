@@ -6,7 +6,7 @@ use computegraph::GraphOperation;
 use tenferro_ops::std_tensor_op::StdTensorOp;
 use tenferro_runtime::{
     Error, ErrorPhase, ExtensionModule, InputSignature, PrepareCapability, PrepareError,
-    PreparedOperationExecutorHandle, Result, Runtime, RuntimeConfigError,
+    PreparedOperationExecutorHandle, Result, RuntimeConfigError,
 };
 use tenferro_tensor::{Tensor, TensorRead, TensorValue};
 
@@ -16,63 +16,11 @@ use crate::eager::{
 };
 use tenferro_runtime::ExecutionEngine;
 
+pub use crate::eager_backend::{EagerExtensionBackendKind, EagerExtensionTarget};
 pub use tenferro_runtime::extension::{
     apply, ExtensionCacheKey, ExtensionCacheLimits, ExtensionCacheSelector, ExtensionCacheStore,
     ExtensionExecutionContext, ExtensionFamilyId, ExtensionOp,
 };
-
-/// Closed backend kind selected by the eager runtime owner for an extension.
-///
-/// # Examples
-///
-/// ```rust
-/// use tenferro_ad::extension::{EagerExtensionBackendKind, EagerExtensionTarget};
-/// use tenferro_runtime::EngineId;
-///
-/// let target = EagerExtensionTarget {
-///     engine_id: EngineId::new("example.engine")?,
-///     backend_kind: EagerExtensionBackendKind::Cpu,
-/// };
-/// assert!(matches!(
-///     target.backend_kind,
-///     EagerExtensionBackendKind::Cpu
-/// ));
-/// assert_eq!(target.engine_id.as_str(), "example.engine");
-/// # Ok::<(), Box<dyn std::error::Error>>(())
-/// ```
-#[doc(hidden)]
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum EagerExtensionBackendKind {
-    /// The eager runtime owns a CPU backend.
-    Cpu,
-    /// The eager runtime owns a CUDA backend.
-    #[cfg(feature = "cuda")]
-    Cuda,
-}
-
-/// Exact engine target selected by the eager runtime owner.
-///
-/// # Examples
-///
-/// ```rust
-/// use tenferro_ad::extension::{EagerExtensionBackendKind, EagerExtensionTarget};
-/// use tenferro_runtime::EngineId;
-///
-/// let target = EagerExtensionTarget {
-///     engine_id: EngineId::new("example.engine")?,
-///     backend_kind: EagerExtensionBackendKind::Cpu,
-/// };
-/// assert_eq!(target.backend_kind, EagerExtensionBackendKind::Cpu);
-/// # Ok::<(), Box<dyn std::error::Error>>(())
-/// ```
-#[doc(hidden)]
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub struct EagerExtensionTarget {
-    /// Exact runtime engine selected for this eager context.
-    pub engine_id: tenferro_runtime::EngineId,
-    /// Closed backend kind selected for this eager context.
-    pub backend_kind: EagerExtensionBackendKind,
-}
 
 #[cfg(test)]
 mod tests;
@@ -322,29 +270,6 @@ pub fn apply_eager_with_targeted_extension_in_session(
     let module = module_factory(target.clone())?;
     ctx.ensure_extension_module_for_engine(module, op.family_id(), &target.engine_id)?;
     apply_eager_in_session(session, op, inputs)
-}
-
-pub(crate) fn validate_eager_extension_target(
-    runtime: &Runtime,
-    target: &EagerExtensionTarget,
-) -> Result<()> {
-    let snapshot = runtime.snapshot().map_err(|source| {
-        Error::runtime_state_source(
-            "extension::apply_eager_with_extension_session",
-            ErrorPhase::Execution,
-            source,
-        )
-    })?;
-    if snapshot.engine(&target.engine_id).is_none() {
-        return Err(Error::runtime_state_source(
-            "extension::apply_eager_with_extension_session",
-            ErrorPhase::Execution,
-            RuntimeConfigError::MissingEngine {
-                engine_id: target.engine_id.clone(),
-            },
-        ));
-    }
-    Ok(())
 }
 
 fn validate_eager_extension_input_signature(

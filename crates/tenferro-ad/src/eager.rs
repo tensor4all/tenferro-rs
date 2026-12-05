@@ -14,10 +14,6 @@ use std::time::{Duration, Instant};
 use lru::LruCache;
 use num_complex::Complex64;
 
-use crate::extension::{
-    validate_eager_extension_target, EagerExtensionBackendKind, EagerExtensionTarget,
-};
-
 #[cfg(test)]
 use computegraph::graph::Graph;
 use computegraph::ValueKey;
@@ -30,8 +26,8 @@ use tenferro_ops::std_tensor_op::StdTensorOp;
 use tenferro_runtime::ad_support::{RetainedIntoError, RetainedValue};
 use tenferro_runtime::program::{ProgramValueMetadata, SemanticFingerprint, SemanticProgram};
 use tenferro_runtime::{
-    CompiledGraph, EngineId, EngineTarget, ErrorPhase, ExecutionContextIdentity, ExecutionEngine,
-    ExtensionModule, GraphCompiler, Prepared, Runtime, RuntimeConfigError, RuntimeEpoch,
+    CompiledGraph, EngineId, EngineTarget, ErrorPhase, ExecutionEngine, ExtensionModule,
+    GraphCompiler, Prepared, Runtime, RuntimeConfigError, RuntimeEpoch,
 };
 use tenferro_tensor::Engine;
 #[cfg(test)]
@@ -43,11 +39,14 @@ use tenferro_tensor::{
 };
 
 use crate::eager_backend::{
-    cpu_host_owned_read, engine_kind_registration, unregisterable_engine_error,
+    cpu_host_owned_read, eager_extension_backend_kind, engine_kind_registration,
+    unregisterable_engine_error, validate_eager_extension_target, EagerExtensionTarget,
 };
 #[cfg(test)]
 use crate::eager_exec::exec_standard_op_on_tensor_reads_in_session;
-use crate::eager_exec::{eager_input_promotion_plan, exec_extension_op_on_tensor_reads};
+use crate::eager_exec::{
+    eager_input_promotion_plan, exec_extension_op_on_tensor_reads, run_prepared_on,
+};
 use crate::error::{ContextId, Error, Result};
 use crate::semantic_extension::SemanticExtensionRuleSet;
 use crate::transform_cache::{AdTransformCache, AdTransformCacheLimits};
@@ -288,42 +287,6 @@ where
     Error::runtime_state_source(op, ErrorPhase::Execution, source)
 }
 
-/// Run `prepared` on `engine` and return owned compact outputs.
-pub(crate) fn run_prepared_on(
-    runtime: &Runtime,
-    engine: &mut dyn ExecutionEngine,
-    prepared: &Prepared,
-    inputs: &[TensorRead<'_>],
-) -> Result<Vec<Tensor>> {
-    let outputs = runtime.run(&mut [&mut *engine], prepared, inputs)?;
-    outputs
-        .into_iter()
-        .map(|output| output.into_tensor(&mut *engine).map_err(Error::from))
-        .collect()
-}
-
-/// [`run_prepared_on`] for a plan loop whose caller already proved the input
-/// signature (tenferro-rs#2830).
-///
-/// Goes through `Runtime::run_cached` (#2796), which skips the per-node runtime
-/// check, engine bind and signature compare. The caller must have obtained
-/// `prepared` from a signature-matched memo hit or a `prepare` against these
-/// same `inputs`. A stale epoch, a foreign runtime or a wrong input count still
-/// falls back to the full `run` and its typed error; a debug build also
-/// re-checks the signature.
-pub(crate) fn run_prepared_proved_on(
-    runtime: &Runtime,
-    engine: &mut dyn ExecutionEngine,
-    prepared: &Prepared,
-    inputs: &[TensorRead<'_>],
-) -> Result<Vec<Tensor>> {
-    let outputs = runtime.run_direct(&mut *engine, prepared, inputs)?;
-    outputs
-        .into_iter()
-        .map(|output| output.into_tensor(&mut *engine).map_err(Error::from))
-        .collect()
-}
-
 /// Run a session-capable prepared extension executor on `engine`, lending it
 /// the engine's extension caches for the call.
 pub(crate) fn execute_prepared_extension_on(
@@ -357,22 +320,6 @@ pub(crate) fn with_lent_extension_caches<R>(
             std::panic::resume_unwind(payload)
         }
     }
-}
-
-/// The eager extension backend kind of an engine target, or `None` for an
-/// engine type without eager extension support.
-pub(crate) fn eager_extension_backend_kind(
-    target: &EngineTarget,
-) -> Option<EagerExtensionBackendKind> {
-    if target.context_identity() == ExecutionContextIdentity::of::<tenferro_cpu::CpuEngine>() {
-        return Some(EagerExtensionBackendKind::Cpu);
-    }
-    #[cfg(feature = "cuda")]
-    if target.context_identity() == ExecutionContextIdentity::of::<tenferro_gpu::cuda::CudaEngine>()
-    {
-        return Some(EagerExtensionBackendKind::Cuda);
-    }
-    None
 }
 
 /// Stats for caches owned by an [`EagerRuntime`].
@@ -1181,7 +1128,7 @@ impl EagerSession<'_> {
     /// axis/backend error for an invalid permutation or copy.
     pub fn transpose(&mut self, input: &EagerTensor, perm: &[isize]) -> Result<EagerTensor> {
         self.ensure_runtime(input)?;
-        let perm = &crate::shape_packing::normalize_existing_axes(
+        let perm = &crate::axis::normalize_existing_axes(
             "EagerSession::transpose",
             perm,
             input.shape().len(),
@@ -1352,7 +1299,7 @@ impl EagerSession<'_> {
     /// Returns a typed foreign-runtime, invalid-axis, or backend error.
     pub fn reverse(&mut self, input: &EagerTensor, axes: &[isize]) -> Result<EagerTensor> {
         self.ensure_runtime(input)?;
-        let axes = &crate::shape_packing::normalize_existing_axes(
+        let axes = &crate::axis::normalize_existing_axes(
             "EagerSession::reverse",
             axes,
             input.shape().len(),
@@ -1457,7 +1404,7 @@ impl EagerSession<'_> {
         // An empty list is reported by the operation itself (as before #2552);
         // only a non-empty list has a rank to normalize the axis against.
         let axis = match inputs.first() {
-            Some(first) => crate::shape_packing::normalize_existing_axis(
+            Some(first) => crate::axis::normalize_existing_axis(
                 "EagerSession::concatenate",
                 axis,
                 first.shape().len(),
@@ -1536,16 +1483,10 @@ impl EagerSession<'_> {
     ) -> Result<EagerTensor> {
         self.ensure_runtime(input)?;
         let rank = input.shape().len();
-        let axis_a = crate::shape_packing::normalize_existing_axis(
-            "EagerSession::extract_diag",
-            axis_a,
-            rank,
-        )?;
-        let axis_b = crate::shape_packing::normalize_existing_axis(
-            "EagerSession::extract_diag",
-            axis_b,
-            rank,
-        )?;
+        let axis_a =
+            crate::axis::normalize_existing_axis("EagerSession::extract_diag", axis_a, rank)?;
+        let axis_b =
+            crate::axis::normalize_existing_axis("EagerSession::extract_diag", axis_b, rank)?;
         self.run_unary(input, StdTensorOp::ExtractDiag { axis_a, axis_b })
     }
 
@@ -1572,13 +1513,9 @@ impl EagerSession<'_> {
     ) -> Result<EagerTensor> {
         self.ensure_runtime(input)?;
         let rank = input.shape().len();
-        let axis_a = crate::shape_packing::normalize_existing_axis(
-            "EagerSession::embed_diag",
-            axis_a,
-            rank,
-        )?;
-        let axis_b =
-            crate::shape_packing::normalize_insert_axis("EagerSession::embed_diag", axis_b, rank)?;
+        let axis_a =
+            crate::axis::normalize_existing_axis("EagerSession::embed_diag", axis_a, rank)?;
+        let axis_b = crate::axis::normalize_insert_axis("EagerSession::embed_diag", axis_b, rank)?;
         self.run_unary(input, StdTensorOp::EmbedDiag { axis_a, axis_b })
     }
 
@@ -1608,7 +1545,7 @@ impl EagerSession<'_> {
         self.ensure_runtime(input)?;
         let axes = axes
             .map(|axes| {
-                crate::shape_packing::normalize_existing_axes(
+                crate::axis::normalize_existing_axes(
                     "EagerTensor::reduce_sum",
                     axes,
                     input.shape().len(),
@@ -1646,7 +1583,7 @@ impl EagerSession<'_> {
     ) -> Result<EagerTensor> {
         self.ensure_runtime(input)?;
         let axes = match axes {
-            Some(axes) => crate::shape_packing::normalize_existing_axes(
+            Some(axes) => crate::axis::normalize_existing_axes(
                 "EagerSession::reduce_sum_squares",
                 axes,
                 input.shape().len(),
@@ -1684,7 +1621,7 @@ impl EagerSession<'_> {
     ) -> Result<EagerTensor> {
         self.ensure_runtime(input)?;
         let axes = match axes {
-            Some(axes) => crate::shape_packing::normalize_existing_axes(
+            Some(axes) => crate::axis::normalize_existing_axes(
                 "EagerSession::reduce_prod",
                 axes,
                 input.shape().len(),
@@ -1722,7 +1659,7 @@ impl EagerSession<'_> {
     ) -> Result<EagerTensor> {
         self.ensure_runtime(input)?;
         let axes = match axes {
-            Some(axes) => crate::shape_packing::normalize_existing_axes(
+            Some(axes) => crate::axis::normalize_existing_axes(
                 "EagerSession::reduce_max",
                 axes,
                 input.shape().len(),
@@ -1760,7 +1697,7 @@ impl EagerSession<'_> {
     ) -> Result<EagerTensor> {
         self.ensure_runtime(input)?;
         let axes = match axes {
-            Some(axes) => crate::shape_packing::normalize_existing_axes(
+            Some(axes) => crate::axis::normalize_existing_axes(
                 "EagerSession::reduce_min",
                 axes,
                 input.shape().len(),
@@ -2085,7 +2022,7 @@ impl EagerSession<'_> {
     /// [`Self::grad_optional`] to observe that state.
     pub fn grad(&mut self, output: &EagerTensor, wrt: &EagerTensor) -> Result<EagerTensor> {
         self.grad_optional(output, wrt)?
-            .ok_or_else(|| crate::traced::inactive_wrt_error("grad", &wrt.key))
+            .ok_or_else(|| crate::error::inactive_wrt_error("grad", &wrt.key))
     }
 
     /// Gradient that returns `None` when `wrt` is inactive.
@@ -2158,7 +2095,7 @@ impl EagerSession<'_> {
         cotangent: &EagerTensor,
     ) -> Result<EagerTensor> {
         self.vjp_optional(output, wrt, cotangent)?
-            .ok_or_else(|| crate::traced::inactive_wrt_error("vjp", &wrt.key))
+            .ok_or_else(|| crate::error::inactive_wrt_error("vjp", &wrt.key))
     }
 
     /// Reverse-mode vector-Jacobian product that returns `None` for inactive inputs.
@@ -2242,7 +2179,7 @@ impl EagerSession<'_> {
         tangent: &EagerTensor,
     ) -> Result<EagerTensor> {
         self.jvp_optional(output, wrt, tangent)?
-            .ok_or_else(|| crate::traced::inactive_wrt_error("jvp", &wrt.key))
+            .ok_or_else(|| crate::error::inactive_wrt_error("jvp", &wrt.key))
     }
 
     /// Forward-mode Jacobian-vector product that returns `None` for inactive outputs.
@@ -4530,12 +4467,14 @@ fn semantic_eager_vjp_many(
     } else {
         let mut active_outputs = vec![false; source.outputs().len()];
         active_outputs[0] = true;
-        let ad = AdContext::with_rules_and_transform_cache(
-            ctx.semantic_extension_rules.clone(),
-            Arc::clone(&ctx.ad_transform_cache),
-        );
-        let derivative = ad
-            .vjp_program(source.frozen(), &active_inputs, &active_outputs)
+        let derivative = ctx
+            .ad_transform_cache
+            .vjp_program(
+                &ctx.semantic_extension_rules,
+                source.frozen(),
+                &active_inputs,
+                &active_outputs,
+            )
             .map_err(|source| {
                 Error::runtime_state_source("semantic_eager_vjp", ErrorPhase::GraphBuild, source)
             })?;
@@ -4737,12 +4676,13 @@ fn semantic_eager_jvp_optional(
             "semantic eager JVP input index is outside the source inputs".into(),
         ));
     }
-    let ad = AdContext::with_rules_and_transform_cache(
-        ctx.semantic_extension_rules.clone(),
-        Arc::clone(&ctx.ad_transform_cache),
-    );
-    let derivative = ad
-        .jvp_program(source.frozen(), &active_inputs)
+    let derivative = ctx
+        .ad_transform_cache
+        .jvp_program(
+            &ctx.semantic_extension_rules,
+            source.frozen(),
+            &active_inputs,
+        )
         .map_err(|source| {
             Error::runtime_state_source("semantic_eager_jvp", ErrorPhase::GraphBuild, source)
         })?;

@@ -1172,7 +1172,7 @@ reason = "Baseline when the check entered CI (#2943): twin present on main, not 
 
 [[allow]]
 kind = "body"
-left = "crates/tenferro-ad/src/shape_packing.rs::normalize_existing_axes"
+left = "crates/tenferro-ad/src/axis.rs::normalize_existing_axes"
 right = "crates/tenferro-runtime/src/shape_packing.rs::normalize_existing_axes"
 reason = "Baseline when the check entered CI (#2943): twin present on main, not yet reviewed individually. Resolve and delete this entry; do not add new ones without review."
 

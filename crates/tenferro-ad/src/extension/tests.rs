@@ -694,7 +694,8 @@ fn eager_extension_missing_selected_engine_retains_typed_runtime_source() {
         backend_kind: EagerExtensionBackendKind::Cpu,
     };
 
-    let error = super::validate_eager_extension_target(&runtime, &target).unwrap_err();
+    let error =
+        crate::eager_backend::validate_eager_extension_target(&runtime, &target).unwrap_err();
     assert!(matches!(error, Error::RuntimeStateSource { .. }));
     let source = std::error::Error::source(&error).unwrap();
     let source = source
@@ -719,7 +720,8 @@ fn eager_extension_target_rejects_extension_engine_without_direct_engine() {
         .unwrap();
     let runtime = builder.build().unwrap();
 
-    let error = super::validate_eager_extension_target(&runtime, &target).unwrap_err();
+    let error =
+        crate::eager_backend::validate_eager_extension_target(&runtime, &target).unwrap_err();
     let Error::RuntimeStateSource { source, .. } = error else {
         panic!("expected structured missing direct engine error");
     };

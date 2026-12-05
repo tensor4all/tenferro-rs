@@ -10,10 +10,10 @@
 tenferro_ad::eager::eager_backward_slot_lookup_count
 tenferro_ad::eager::eager_gradient_store_copy_counts
 tenferro_ad::eager::eager_registry_lock_count
+tenferro_ad::eager_backend::EagerExtensionBackendKind
+tenferro_ad::eager_backend::EagerExtensionTarget
 tenferro_ad::eager_materialization::EagerMaterializationCounts
 tenferro_ad::eager_materialization::eager_materialization_counts
-tenferro_ad::extension::EagerExtensionBackendKind
-tenferro_ad::extension::EagerExtensionTarget
 tenferro_ad::extension::apply_eager_with_extension_session
 tenferro_ad::extension::apply_eager_with_targeted_extension_in_session
 tenferro_ad::extension::apply_eager_with_targeted_extension_session
