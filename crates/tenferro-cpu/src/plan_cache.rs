@@ -11,6 +11,10 @@ use std::fmt;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 
+use cpueinsum::BinaryPlan;
+use tenferro_tensor::DotGeneralConfig;
+
+use crate::contraction::{BinaryPlanSource, KeyRef, Scalar};
 use crate::gemm::GemmAnalysisCache;
 use crate::indexed_plan_cache::{IndexedPlanCache, IndexedPlanCacheLimits, IndexedPlanKey};
 use crate::CacheStats;
@@ -104,17 +108,6 @@ impl CpuPlanCache {
             })),
             l1: Arc::new(l1),
         }
-    }
-
-    /// The generation of the contraction family; an L1 entry is valid only for
-    /// the generation it was filled under.
-    pub(crate) fn l1_epoch(&self) -> u64 {
-        self.l1.epoch.load(Ordering::Acquire)
-    }
-
-    /// Record one call served by an L1 entry as a contraction cache hit.
-    pub(crate) fn record_l1_hit(&self) {
-        self.l1.hits.fetch_add(1, Ordering::Relaxed);
     }
 
     fn invalidate_l1(&self) {
@@ -368,6 +361,30 @@ impl CpuPlanCache {
         compile: impl FnOnce() -> Result<ErasedDynamicUpdateSlicePlan, E>,
     ) -> Result<Arc<ErasedDynamicUpdateSlicePlan>, E> {
         self.lock().indexed.dynamic_update_slice(key, compile)
+    }
+}
+
+impl BinaryPlanSource for CpuPlanCache {
+    fn l1_epoch(&self) -> u64 {
+        self.l1.epoch.load(Ordering::Acquire)
+    }
+
+    fn record_l1_hit(&self) {
+        self.l1.hits.fetch_add(1, Ordering::Relaxed);
+    }
+
+    fn binary_plan_retained<T: Scalar>(
+        &self,
+        slot: Option<usize>,
+        key: KeyRef<'_>,
+        config: &DotGeneralConfig,
+    ) -> crate::Result<(Arc<BinaryPlan<T>>, bool)> {
+        let mut state = self.lock();
+        let capacity = state.gemm.capacity();
+        state
+            .gemm
+            .binary
+            .plan_retained::<T>(slot, capacity, key, config)
     }
 }
 
