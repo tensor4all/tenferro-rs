@@ -553,11 +553,12 @@ impl TensorReduction for CpuEngine {
         // validates the axes itself (#2769 D2).
         if let (TensorRead::Tensor(t), false) = (&input, axes.is_empty()) {
             let t: &Tensor = t;
-            return self
-                .run_native_with_exec(|exec, _buffers| reduction::reduce_sum(t, axes, exec));
+            return self.run_native_with_plans(|exec, _buffers, plans| {
+                reduction::reduce_sum_planned(Some(plans), t, axes, exec)
+            });
         }
-        self.run_native_with_exec(|exec, buffers| {
-            reduction::reduce_sum_read(buffers, input, axes, exec)
+        self.run_native_with_plans(|exec, buffers, plans| {
+            reduction::reduce_sum_read(Some(plans), buffers, input, axes, exec)
         })
     }
 

@@ -1,4 +1,5 @@
 use std::mem::size_of_val;
+use std::sync::Arc;
 
 use num_complex::{Complex32, Complex64};
 use strided_kernel::{col_major_strides, reduce, ErasedReducePlan, Exec, KernelDType, ReduceOp};
@@ -6,7 +7,9 @@ use strided_kernel::{col_major_strides, reduce, ErasedReducePlan, Exec, KernelDT
 use super::{typed_view, typed_view_from_view, PooledUninitOutput};
 use crate::buffer_pool::BufferPool;
 use crate::elementwise;
+use crate::indexed_plan_cache::{IndexedPlanFamily, IndexedPlanKey};
 use crate::materialize_tensor_read;
+use crate::CpuPlanCache;
 use tenferro_tensor::{
     DType, DynRank, Host, ShapeVec, Tensor, TensorRank, TensorRead, TensorScalar, TensorView,
     TypedTensor, TypedTensorView,
@@ -188,7 +191,18 @@ impl WrappingReductionElem for i64 {}
 /// `DuplicateAxis` for invalid axes, [`crate::Error::Unsupported`] for `Bool`, or a typed backend
 /// error when the input storage cannot be read. A zero-length reduced axis is the empty sum:
 /// every output element is `0`.
+#[cfg_attr(not(test), allow(dead_code))]
 pub(crate) fn reduce_sum(input: &Tensor, axes: &[usize], exec: Exec<'_>) -> crate::Result<Tensor> {
+    reduce_sum_planned(None, input, axes, exec)
+}
+
+/// [`reduce_sum`] replaying the engine's cached reduce plan when one is given.
+pub(crate) fn reduce_sum_planned(
+    plans: Option<&CpuPlanCache>,
+    input: &Tensor,
+    axes: &[usize],
+    exec: Exec<'_>,
+) -> crate::Result<Tensor> {
     if let Some(output) = reduction_empty_axes_noop("reduce_sum", input, axes)? {
         return Ok(output);
     }
@@ -197,19 +211,19 @@ pub(crate) fn reduce_sum(input: &Tensor, axes: &[usize], exec: Exec<'_>) -> crat
     match &input {
         #[cfg(feature = "dtype-f32")]
         TensorView::F32(view) => Ok(Tensor::from_typed::<f32>(typed_reduce_sum(
-            view, axes, exec,
+            plans, view, axes, exec,
         )?)),
         #[cfg(feature = "dtype-f64")]
         TensorView::F64(view) => Ok(Tensor::from_typed::<f64>(typed_reduce_sum(
-            view, axes, exec,
+            plans, view, axes, exec,
         )?)),
         #[cfg(feature = "dtype-i32")]
         TensorView::I32(view) => Ok(Tensor::from_typed::<i32>(typed_reduce_sum_wrapping(
-            view, axes, exec,
+            plans, view, axes, exec,
         )?)),
         #[cfg(feature = "dtype-i64")]
         TensorView::I64(view) => Ok(Tensor::from_typed::<i64>(typed_reduce_sum_wrapping(
-            view, axes, exec,
+            plans, view, axes, exec,
         )?)),
         #[cfg(feature = "dtype-bool")]
         TensorView::Bool(_) => Err(unsupported_dtype_with_supported(
@@ -219,11 +233,11 @@ pub(crate) fn reduce_sum(input: &Tensor, axes: &[usize], exec: Exec<'_>) -> crat
         )),
         #[cfg(feature = "dtype-c32")]
         TensorView::C32(view) => Ok(Tensor::from_typed::<Complex32>(typed_reduce_sum(
-            view, axes, exec,
+            plans, view, axes, exec,
         )?)),
         #[cfg(feature = "dtype-c64")]
         TensorView::C64(view) => Ok(Tensor::from_typed::<Complex64>(typed_reduce_sum(
-            view, axes, exec,
+            plans, view, axes, exec,
         )?)),
         #[allow(unreachable_patterns)]
         other => Err(tenferro_cpu_basic::dtype_disabled(
@@ -234,6 +248,7 @@ pub(crate) fn reduce_sum(input: &Tensor, axes: &[usize], exec: Exec<'_>) -> crat
 }
 
 pub(crate) fn reduce_sum_read(
+    plans: Option<&CpuPlanCache>,
     buffers: &mut BufferPool,
     input: TensorRead<'_>,
     axes: &[usize],
@@ -246,23 +261,55 @@ pub(crate) fn reduce_sum_read(
     }
 
     match input {
-        TensorRead::Tensor(input) => reduce_sum(input, axes, exec),
+        TensorRead::Tensor(input) => reduce_sum_planned(plans, input, axes, exec),
         #[cfg(feature = "dtype-f32")]
-        TensorRead::View(TensorView::F32(t)) => Ok(Tensor::from_typed::<f32>(
-            typed_reduce_view_erased(buffers, &t, axes, ReduceOp::Sum, "reduce_sum", exec)?,
-        )),
+        TensorRead::View(TensorView::F32(t)) => {
+            Ok(Tensor::from_typed::<f32>(typed_reduce_view_erased_with(
+                plans,
+                buffers,
+                &t,
+                axes,
+                ReduceOp::Sum,
+                "reduce_sum",
+                exec,
+            )?))
+        }
         #[cfg(feature = "dtype-f64")]
-        TensorRead::View(TensorView::F64(t)) => Ok(Tensor::from_typed::<f64>(
-            typed_reduce_view_erased(buffers, &t, axes, ReduceOp::Sum, "reduce_sum", exec)?,
-        )),
+        TensorRead::View(TensorView::F64(t)) => {
+            Ok(Tensor::from_typed::<f64>(typed_reduce_view_erased_with(
+                plans,
+                buffers,
+                &t,
+                axes,
+                ReduceOp::Sum,
+                "reduce_sum",
+                exec,
+            )?))
+        }
         #[cfg(feature = "dtype-i32")]
-        TensorRead::View(TensorView::I32(t)) => Ok(Tensor::from_typed::<i32>(
-            typed_reduce_view_erased(buffers, &t, axes, ReduceOp::Sum, "reduce_sum", exec)?,
-        )),
+        TensorRead::View(TensorView::I32(t)) => {
+            Ok(Tensor::from_typed::<i32>(typed_reduce_view_erased_with(
+                plans,
+                buffers,
+                &t,
+                axes,
+                ReduceOp::Sum,
+                "reduce_sum",
+                exec,
+            )?))
+        }
         #[cfg(feature = "dtype-i64")]
-        TensorRead::View(TensorView::I64(t)) => Ok(Tensor::from_typed::<i64>(
-            typed_reduce_view_erased(buffers, &t, axes, ReduceOp::Sum, "reduce_sum", exec)?,
-        )),
+        TensorRead::View(TensorView::I64(t)) => {
+            Ok(Tensor::from_typed::<i64>(typed_reduce_view_erased_with(
+                plans,
+                buffers,
+                &t,
+                axes,
+                ReduceOp::Sum,
+                "reduce_sum",
+                exec,
+            )?))
+        }
         #[cfg(feature = "dtype-bool")]
         TensorRead::View(TensorView::Bool(_)) => Err(unsupported_dtype_with_supported(
             "reduce_sum",
@@ -271,11 +318,27 @@ pub(crate) fn reduce_sum_read(
         )),
         #[cfg(feature = "dtype-c32")]
         TensorRead::View(TensorView::C32(t)) => Ok(Tensor::from_typed::<Complex32>(
-            typed_reduce_view_erased(buffers, &t, axes, ReduceOp::Sum, "reduce_sum", exec)?,
+            typed_reduce_view_erased_with(
+                plans,
+                buffers,
+                &t,
+                axes,
+                ReduceOp::Sum,
+                "reduce_sum",
+                exec,
+            )?,
         )),
         #[cfg(feature = "dtype-c64")]
         TensorRead::View(TensorView::C64(t)) => Ok(Tensor::from_typed::<Complex64>(
-            typed_reduce_view_erased(buffers, &t, axes, ReduceOp::Sum, "reduce_sum", exec)?,
+            typed_reduce_view_erased_with(
+                plans,
+                buffers,
+                &t,
+                axes,
+                ReduceOp::Sum,
+                "reduce_sum",
+                exec,
+            )?,
         )),
         #[allow(unreachable_patterns)]
         TensorRead::View(other) => Err(tenferro_cpu_basic::dtype_disabled("cpu", other.dtype())),
@@ -778,7 +841,71 @@ pub(crate) fn reduce_min_read(
     }
 }
 
+/// The compiled axis-reduction plan for one call-site layout.
+///
+/// With an engine plan cache the plan is compiled once per
+/// (dtype, op, layouts, axes) and replayed afterwards (#2769): compiling it
+/// dominates a small reduction. Without one, or for an op this table does not
+/// name, the plan is compiled for the call.
+#[allow(clippy::too_many_arguments)]
+fn reduce_plan(
+    plans: Option<&CpuPlanCache>,
+    dtype: KernelDType,
+    op: ReduceOp,
+    src_dims: &[usize],
+    src_strides: &[isize],
+    dest_dims: &[usize],
+    dest_strides: &[isize],
+    axes: &[usize],
+) -> Result<Arc<ErasedReducePlan>, strided_kernel::StridedError> {
+    let compile = || {
+        ErasedReducePlan::compile_axes(
+            dtype,
+            op,
+            src_dims,
+            src_strides,
+            dest_dims,
+            dest_strides,
+            axes,
+        )
+    };
+    let op_code = match op {
+        ReduceOp::Sum => Some(0usize),
+        ReduceOp::Product => Some(1),
+        ReduceOp::SumSquares => Some(2),
+        ReduceOp::Max => Some(3),
+        ReduceOp::Min => Some(4),
+        _ => None,
+    };
+    let (Some(plans), Some(op_code)) = (plans, op_code) else {
+        return compile().map(Arc::new);
+    };
+    let key = IndexedPlanKey::from_slices(
+        IndexedPlanFamily::Reduce,
+        dtype,
+        dtype,
+        &[src_dims, dest_dims],
+        &[src_strides, dest_strides],
+        &[axes, &[op_code]],
+    );
+    plans.reduce(key, compile)
+}
+
 fn typed_reduce_erased<T>(
+    input: &HostView<'_, T>,
+    axes: &[usize],
+    op: ReduceOp,
+    label: &'static str,
+    exec: Exec<'_>,
+) -> crate::Result<TypedTensor<T>>
+where
+    T: Copy + Clone + TensorScalar,
+{
+    typed_reduce_erased_with(None, input, axes, op, label, exec)
+}
+
+fn typed_reduce_erased_with<T>(
+    plans: Option<&CpuPlanCache>,
     input: &HostView<'_, T>,
     axes: &[usize],
     op: ReduceOp,
@@ -808,7 +935,8 @@ where
         input.offset(),
     )
     .map_err(|err| crate::Error::backend_source(label, err))?;
-    let plan = ErasedReducePlan::compile_axes(
+    let plan = reduce_plan(
+        plans,
         dtype,
         op,
         input_view.dims(),
@@ -880,6 +1008,22 @@ where
     T: Copy + Clone + TensorScalar + crate::buffer_pool::PoolScalar + 'static,
     TR: TensorRank,
 {
+    typed_reduce_view_erased_with(None, buffers, input, axes, op, label, exec)
+}
+
+fn typed_reduce_view_erased_with<T, TR>(
+    plans: Option<&CpuPlanCache>,
+    buffers: &mut BufferPool,
+    input: &TypedTensorView<'_, T, TR>,
+    axes: &[usize],
+    op: ReduceOp,
+    label: &'static str,
+    exec: Exec<'_>,
+) -> crate::Result<TypedTensor<T>>
+where
+    T: Copy + Clone + TensorScalar + crate::buffer_pool::PoolScalar + 'static,
+    TR: TensorRank,
+{
     validate_reduced_axes(label, input.shape(), axes, op)?;
     if axes.is_empty() {
         return Err(crate::Error::unsupported(
@@ -892,7 +1036,8 @@ where
     let output_strides = col_major_strides(&output_shape);
     let dtype = kernel_dtype(T::dtype());
     let input_view = typed_view_from_view(label, input)?;
-    let plan = ErasedReducePlan::compile_axes(
+    let plan = reduce_plan(
+        plans,
         dtype,
         op,
         input_view.dims(),
@@ -945,6 +1090,7 @@ where
 /// `DuplicateAxis` for invalid axes, or a typed backend error while materializing the result. A
 /// zero-length reduced axis is the empty sum: every output element is `0`.
 pub(crate) fn typed_reduce_sum<T>(
+    plans: Option<&CpuPlanCache>,
     input: &HostView<'_, T>,
     axes: &[usize],
     exec: Exec<'_>,
@@ -952,10 +1098,11 @@ pub(crate) fn typed_reduce_sum<T>(
 where
     T: Copy + Clone + Send + Sync + TensorScalar,
 {
-    typed_reduce_erased(input, axes, ReduceOp::Sum, "reduce_sum", exec)
+    typed_reduce_erased_with(plans, input, axes, ReduceOp::Sum, "reduce_sum", exec)
 }
 
 fn typed_reduce_sum_wrapping<T>(
+    plans: Option<&CpuPlanCache>,
     input: &HostView<'_, T>,
     axes: &[usize],
     exec: Exec<'_>,
@@ -966,7 +1113,7 @@ where
     // INVARIANT: the pinned strided-kernel `ErasedReduceScalar` implementation
     // for i32/i64 uses `wrapping_add`; the CPU overflow regression test pins
     // this delegated two's-complement contract.
-    typed_reduce_erased(input, axes, ReduceOp::Sum, "reduce_sum", exec)
+    typed_reduce_erased_with(plans, input, axes, ReduceOp::Sum, "reduce_sum", exec)
 }
 
 /// # Errors

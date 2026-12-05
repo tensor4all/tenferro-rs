@@ -3,8 +3,8 @@ use std::sync::Arc;
 
 use lru::LruCache;
 use strided_kernel::{
-    ErasedDynamicSlicePlan, ErasedDynamicUpdateSlicePlan, ErasedGatherPlan, ErasedScatterPlan,
-    KernelDType,
+    ErasedDynamicSlicePlan, ErasedDynamicUpdateSlicePlan, ErasedGatherPlan, ErasedReducePlan,
+    ErasedScatterPlan, KernelDType,
 };
 use tenferro_tensor::CacheStats;
 use tinyvec::{Array, TinyVec};
@@ -86,6 +86,8 @@ pub(crate) enum IndexedPlanFamily {
     Scatter,
     DynamicSlice,
     DynamicUpdateSlice,
+    /// Axis reduction; the reduce op is carried in the key's config.
+    Reduce,
 }
 
 #[derive(Clone, Debug, Eq, Hash, PartialEq)]
@@ -176,6 +178,7 @@ enum IndexedPlan {
     Scatter(Arc<ErasedScatterPlan>),
     DynamicSlice(Arc<ErasedDynamicSlicePlan>),
     DynamicUpdateSlice(Arc<ErasedDynamicUpdateSlicePlan>),
+    Reduce(Arc<ErasedReducePlan>),
 }
 
 #[derive(Debug)]
@@ -302,6 +305,19 @@ impl IndexedPlanCache {
         Ok(plan)
     }
 
+    pub(crate) fn reduce<E>(
+        &mut self,
+        key: IndexedPlanKey,
+        compile: impl FnOnce() -> Result<ErasedReducePlan, E>,
+    ) -> Result<Arc<ErasedReducePlan>, E> {
+        if let Some(IndexedPlan::Reduce(plan)) = self.lookup(&key) {
+            return Ok(plan);
+        }
+        let plan = Arc::new(compile()?);
+        self.insert(key, IndexedPlan::Reduce(Arc::clone(&plan)));
+        Ok(plan)
+    }
+
     fn lookup(&mut self, key: &IndexedPlanKey) -> Option<IndexedPlan> {
         let Some(entry) = self.entries.get(key) else {
             self.misses = self.misses.saturating_add(1);
@@ -349,6 +365,7 @@ fn indexed_plan_retained_bytes(key: &IndexedPlanKey, plan: &IndexedPlan) -> usiz
         IndexedPlan::Scatter(plan) => size_of_val(plan.as_ref()),
         IndexedPlan::DynamicSlice(plan) => size_of_val(plan.as_ref()),
         IndexedPlan::DynamicUpdateSlice(plan) => size_of_val(plan.as_ref()),
+        IndexedPlan::Reduce(plan) => size_of_val(plan.as_ref()),
     };
     // INVARIANT: erased indexed plans clone the key's layout/config vectors
     // and may derive additional axis vectors. Charge twice the logical key
