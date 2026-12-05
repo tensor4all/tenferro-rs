@@ -211,9 +211,6 @@ fn draw_words<R: CounterRng>(key: [u32; 2], draw: u64, words: &mut [u32]) {
 
 /// Raw bits: word `index` of the word stream.
 ///
-/// The word index is `index · 1` modulo 2^64 (the CUDA header wraps the
-/// same way), so indices at or above 2^64/1 alias lower ones.
-///
 /// # Examples
 ///
 /// ```
