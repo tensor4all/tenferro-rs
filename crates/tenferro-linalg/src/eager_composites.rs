@@ -13,10 +13,15 @@ pub(crate) fn slogdet(
     if a.shape()[0] == 0 && a.shape()[1] == 0 {
         ensure_float_or_complex("slogdet", a.dtype())?;
         let batch_shape = &a.shape()[2..];
-        // The results are fresh values of their own: a shared composite constant must never be
-        // returned to the caller, whose gradient or ownership would then alias it.
+        // The results are fresh values of their own: `full` at rank 0 returns the session's
+        // shared constant, which must never be returned to the caller, whose gradient or
+        // ownership would then alias it. Copy each into a uniquely owned leaf.
         let sign = session.full(a.dtype(), batch_shape, 1.0)?;
+        let sign = session.duplicate_value(&sign)?;
+        let sign = session.constant_from(sign)?;
         let logabsdet = session.full(real_values_dtype(a.dtype()), batch_shape, 0.0)?;
+        let logabsdet = session.duplicate_value(&logabsdet)?;
+        let logabsdet = session.constant_from(logabsdet)?;
         return Ok((sign, logabsdet));
     }
     let (_p, _l, u, parity) = session.lu(a)?;

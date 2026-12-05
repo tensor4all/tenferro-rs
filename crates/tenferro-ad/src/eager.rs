@@ -1977,6 +1977,8 @@ impl EagerSession<'_> {
         if !eager_grad_recording_enabled()
             && matches!(dtype, DType::F32 | DType::F64 | DType::C32 | DType::C64)
         {
+            // Rank 0 is the session's shared (cached) constant: not uniquely owned. A ranked fill
+            // below is the `fill_scalar` result adopted without a copy, so it is uniquely owned.
             if shape.is_empty() {
                 return self.session_constant(Tensor::full(dtype, [0_usize; 0], value)?);
             }

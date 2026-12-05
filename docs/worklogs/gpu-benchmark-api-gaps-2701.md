@@ -70,10 +70,10 @@
   bit. A cached device scalar cannot be handed out as a value: `Tensor` and `TensorValue` have one
   move-only owner, so the hook is operation-level.
 - An eager session shares its rank-0 composite constants only while gradient recording is off; with
-  recording on, every constant keeps its own value identity. A shared constant is only ever an
-  operand, never a result, and `full`/`ones`/`zeros` are not cached, so their values stay uniquely
-  owned. Composite fills (`EagerSession::full`) go through `Engine::fill_scalar` and are adopted as
-  constant leaves.
+  recording on, every constant keeps its own value identity. `EagerSession::full` at rank 0 returns
+  that shared constant (ranked fills go through `Engine::fill_scalar` and are adopted as uniquely
+  owned constant leaves), so a composite that returns a fill as its result (`slogdet` of a `0 x 0`
+  input) copies it into a fresh leaf first.
 - An untracked eager op on a GPU reads a broadcast operand as a zero-stride view instead of
   recording an eager `broadcast_in_dim`, which duplicates its base by design (an eager output cannot
   borrow another value's allocation group). With recording on, the broadcast is recorded once per
