@@ -201,11 +201,18 @@ pub fn fill_words<R: CounterRng>(key: [u32; 2], first_word: u64, out: &mut [u32]
 }
 
 /// Reads the `words.len()` words of draw `draw`.
+///
+/// The word index is `draw · words.len()` modulo 2^64 (`wrapping_mul`, with no
+/// `debug_assert`: the CUDA header wraps the same way and the two must agree),
+/// so draws at or above 2^64/`words.len()` alias lower ones.
 fn draw_words<R: CounterRng>(key: [u32; 2], draw: u64, words: &mut [u32]) {
     fill_words::<R>(key, draw.wrapping_mul(words.len() as u64), words);
 }
 
 /// Raw bits: word `index` of the word stream.
+///
+/// The word index is `index · 1` modulo 2^64 (the CUDA header wraps the
+/// same way), so indices at or above 2^64/1 alias lower ones.
 ///
 /// # Examples
 ///
@@ -231,6 +238,9 @@ pub fn bits<R: CounterRng>(key: [u32; 2], index: u64) -> u32 {
 /// mantissa of a number in `[1, 2)` and 1 is subtracted, exactly. Every value
 /// is a multiple of `2^-23` or `2^-52`.
 ///
+/// The word index is `index · w` modulo 2^64, `w` = 1 for `f32` and 2 for `f64` (the CUDA header wraps the
+/// same way), so indices at or above 2^64/w alias lower ones.
+///
 /// # Examples
 ///
 /// ```
@@ -253,9 +263,13 @@ pub fn uniform<R: CounterRng, T: RandomFloat>(key: [u32; 2], index: u64) -> T {
 /// [`uniform`], replaced by the largest value below `hi` when rounding
 /// reaches `hi`.
 ///
-/// The bounds are expected finite with `lo < hi` and `hi - lo` finite; the
-/// operations that call this validate them. Other bounds give an unspecified
-/// value (NaN bounds give NaN).
+/// The bounds are expected finite with `lo < hi` and `hi - lo` finite. This
+/// function does not validate them; tenferro's random primitives will reject
+/// them with an error (design §4.2, #2714 step 3). Other bounds give an
+/// unspecified value (NaN bounds give NaN).
+///
+/// The word index is `index · w` modulo 2^64, `w` = 1 for `f32` and 2 for `f64` (the CUDA header wraps the
+/// same way), so indices at or above 2^64/w alias lower ones.
 ///
 /// # Examples
 ///
@@ -281,6 +295,9 @@ pub fn uniform_range<R: CounterRng, T: RandomFloat>(key: [u32; 2], index: u64, l
 /// Element `index` uses words `2wi .. 2wi + 2w` of the stream, where `w` is
 /// the word count of one real uniform of `T` (1 for `f32`, 2 for `f64`): the
 /// first `w` words give the real part, the next `w` the imaginary part.
+///
+/// The word index is `index · 2w` modulo 2^64, `w` = 1 for `f32` and 2 for `f64` (the CUDA header wraps the
+/// same way), so indices at or above 2^64/2w alias lower ones.
 ///
 /// # Examples
 ///
@@ -323,6 +340,9 @@ fn box_muller_parts<R: CounterRng, T: RandomFloat>(key: [u32; 2], draw: u64) -> 
 /// `sqrt(2 log 2^23)` (about 5.64) for `f32` and `sqrt(2 log 2^52)` (about
 /// 8.49) for `f64`.
 ///
+/// The word index is `index · w` modulo 2^64, `w` = 1 for `f32` and 2 for `f64` (the CUDA header wraps the
+/// same way), so indices at or above 2^64/w alias lower ones.
+///
 /// # Examples
 ///
 /// ```
@@ -349,6 +369,9 @@ pub fn normal<R: CounterRng, T: RandomFloat>(key: [u32; 2], index: u64) -> T {
 /// Element `index` is draw `index` of [`normal`] with radius
 /// `sqrt(0 - log(1 - a))`: `[r c, r s]`.
 ///
+/// The word index is `index · 2w` modulo 2^64, `w` = 1 for `f32` and 2 for `f64` (the CUDA header wraps the
+/// same way), so indices at or above 2^64/2w alias lower ones.
+///
 /// # Examples
 ///
 /// ```
@@ -371,7 +394,11 @@ pub fn normal_complex<R: CounterRng, T: RandomFloat>(key: [u32; 2], index: u64) 
 /// returns `lo + floor(x (hi - lo) / 2^64)`. Without rejection the result is
 /// a pure function of the index; the price is a bias of at most
 /// `(hi - lo) / 2^64` in the probability of any value. `hi <= lo` returns
-/// `lo` (the operations that call this reject such bounds).
+/// `lo`. This function does not validate the bounds; tenferro's random
+/// primitives will reject them with an error (design §4.2, #2714 step 3).
+///
+/// The word index is `index · 2` modulo 2^64 (the CUDA header wraps the
+/// same way), so indices at or above 2^64/2 alias lower ones.
 ///
 /// # Examples
 ///

@@ -225,6 +225,28 @@ fn sincospi_matches_frozen_bits_within_one_ulp_of_mpmath() {
     }
 }
 
+/// f64 `sincospi` at two inputs whose result is > 1 ulp from the exact value
+/// (measured maximum about 1.04 ulp): frozen so the CUDA port reproduces them.
+#[test]
+fn sincospi_f64_above_one_ulp_frozen_bits() {
+    // (input bits, [sinpi bits, cospi bits])
+    let cases: [(u64, [u64; 2]); 2] = [
+        // 0x1.052ce02305430p-2
+        (0x3fd052ce02305430, [0x3fe6fbdb902156fd, 0x3fe643eb68026ae5]),
+        // 0x1.e94f0cf5bdf00p-3; cospi = 0x1.766b2b1bb6f8ep-1
+        (0x3fce94f0cf5bdf00, [0x3fe5d3859c6418d7, 0x3fe766b2b1bb6f8e]),
+    ];
+    for (x, frozen) in cases {
+        let (sin, cos) = sincospi(f64::from_bits(x));
+        assert_eq!(
+            [sin.to_bits(), cos.to_bits()],
+            frozen,
+            "sincospi f64 {}",
+            f64::from_bits(x)
+        );
+    }
+}
+
 #[test]
 fn log_special_values() {
     assert_eq!(log(0.0_f64), f64::NEG_INFINITY);

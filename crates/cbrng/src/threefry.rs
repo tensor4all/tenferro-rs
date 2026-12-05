@@ -26,6 +26,8 @@ const KS_PARITY: u32 = 0x1BD1_1BDA;
 /// JAX: a key that is split or folded must not also be sampled from directly.
 /// [`Philox4x32_10`](crate::Philox4x32_10) has a separate key domain.
 ///
+/// `bits::<Threefry2x32_20>` takes each word separately; `jax.random.bits(…, uint32)` XORs the two words of a block, so 32-bit draws differ from JAX's, while 64-bit draws agree.
+///
 /// # Examples
 ///
 /// ```
