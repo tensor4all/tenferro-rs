@@ -37,7 +37,17 @@ pub(crate) fn staged_semantic_program(
     program: &SemanticProgram,
     options: CompilerOptions,
 ) -> Result<Arc<ExecProgram>> {
-    let mut staged = program.staged.0.lock().map_err(|_| {
+    let memo = program
+        .derived
+        .get_or_init(StagedMemo::default)
+        .ok_or_else(|| {
+            Error::runtime_state(
+                "staged_semantic_program",
+                ErrorPhase::Compile,
+                "staging memo slot holds a foreign type",
+            )
+        })?;
+    let mut staged = memo.0.lock().map_err(|_| {
         Error::runtime_state(
             "staged_semantic_program",
             ErrorPhase::Compile,
