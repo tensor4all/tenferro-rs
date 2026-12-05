@@ -6,9 +6,8 @@ use tenferro_runtime::{
     TracedTensor,
 };
 
-use crate::extension::{
-    validate_derivative_eps, EighOptions, LinalgExtensionOp, LinalgOp, QrOptions, SvdOptions,
-};
+use crate::extension::{LinalgExtensionOp, LinalgOp};
+use crate::options::{validate_derivative_eps, EighOptions, QrOptions, SvdOptions};
 use crate::rank_revealing_qr::validate_rank_revealing_qr_options;
 use crate::validation::{ensure_float_or_complex, validate_lstsq, validate_square_matrix};
 use crate::{RankRevealingQrOptions, RankRevealingQrResult};

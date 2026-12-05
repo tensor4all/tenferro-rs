@@ -17,8 +17,8 @@ use tenferro_tensor::{
     ScalarOperandSide, Tensor, TensorRead, TensorScalar, TensorWrite,
 };
 
-use crate::extension::{EighOptions, QrOptions, SvdOptions};
 use crate::lane;
+use crate::options::{EighOptions, QrOptions, SvdOptions};
 use crate::traced::real_values_dtype;
 use crate::validation::validate_square_matrix;
 use crate::{

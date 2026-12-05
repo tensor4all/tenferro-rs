@@ -2,7 +2,7 @@ use super::{
     select_eigh_driver, select_svd_driver, CusolverEighRoutine, CusolverSvdRoutine,
     JAX_COMPATIBLE_GESVDJ_MAX_DIM,
 };
-use crate::extension::{EighBatchPolicy, EighDriver, SvdDriver};
+use crate::options::{EighBatchPolicy, EighDriver, SvdDriver};
 use tenferro_tensor::ErrorKind;
 
 /// The capability the batched divide-and-conquer eigh needs on a real batch.

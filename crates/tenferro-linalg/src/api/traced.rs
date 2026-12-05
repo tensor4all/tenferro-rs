@@ -12,15 +12,12 @@ use tenferro_runtime::{Error, Result, TracedTensor};
 use tenferro_tensor::DType;
 
 use super::concrete::triangular_flags;
-use super::options::{
-    CholeskyOptions, EigvalshOptions, NormOptions, PinvOptions, SvdvalsOptions,
-    TriangularSolveOptions,
-};
-use crate::extension::{
-    EighOptions, LinalgExtensionOp, LinalgOp, QrOptions, SvdOptions,
-    DEFAULT_DECOMPOSITION_DERIVATIVE_EPS,
-};
+use crate::extension::{LinalgExtensionOp, LinalgOp};
 use crate::flags::{KeepDims, MatOp, Uplo};
+use crate::options::{
+    CholeskyOptions, EighOptions, EigvalshOptions, NormOptions, PinvOptions, QrOptions, SvdOptions,
+    SvdvalsOptions, TriangularSolveOptions, DEFAULT_DECOMPOSITION_DERIVATIVE_EPS,
+};
 use crate::results::{Eig, Eigh, FullPivLu, Lu, Qr, Slogdet, Svd};
 use crate::traced::TracedLinalg as Old;
 use crate::validation::ensure_float_or_complex;

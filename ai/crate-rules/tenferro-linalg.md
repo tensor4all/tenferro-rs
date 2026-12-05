@@ -8,7 +8,7 @@ Template and policy: [`README.md`](README.md).
   user-derived values before a normalization or scaling step. In this crate:
   eigenvector normalization in `src/eig_normalize.rs` (already scaled, see
   below), and the pivot searches that compare `norm_sqr()` values in
-  `src/extension.rs` and `src/extension/gauge.rs`, where two entries above
+  `src/options/gauge.rs` and `src/options/gauge/svd.rs`, where two entries above
   about `1.3e154` (`f64`) both square to `inf` and compare equal. `det` is
   built from `slogdet` (`src/eager_composites.rs`), the log-domain form that
   avoids a raw diagonal product; keep it that way. `grep -rn 'norm_sqr\|re \* re + im \* im\|powi(2)'`
