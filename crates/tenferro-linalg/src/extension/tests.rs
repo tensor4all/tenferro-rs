@@ -1105,3 +1105,26 @@ fn assert_slice_close_c64(actual: &[Complex64], expected: &[Complex64], tol: f64
 fn assert_invalid_config(result: tenferro_tensor::Result<()>) {
     assert!(matches!(result, Err(Error::Validation { .. })));
 }
+
+#[cfg(feature = "dtype-c64")]
+#[test]
+fn max_abs_pivot_c64_handles_overflowing_magnitudes() {
+    let big = 2.0_f64.powi(520);
+    let column = [
+        Complex64::new(big, 0.0),
+        Complex64::new(big, big),
+        Complex64::new(0.0, big),
+    ];
+    assert_eq!(super::max_abs_pivot_c64(&column), 1);
+}
+
+#[cfg(feature = "dtype-c32")]
+#[test]
+fn max_abs_pivot_c32_handles_overflowing_magnitudes() {
+    let column = [
+        Complex32::new(1.0e30, 0.0),
+        Complex32::new(1.0e30, 1.0e30),
+        Complex32::new(0.0, 1.0e30),
+    ];
+    assert_eq!(super::max_abs_pivot_c32(&column), 1);
+}

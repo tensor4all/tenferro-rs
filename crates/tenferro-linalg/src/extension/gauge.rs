@@ -486,9 +486,9 @@ fn max_abs_pivot_f32(values: &[f32], base: usize, rows: usize, col: usize) -> us
 #[cfg(feature = "dtype-c64")]
 fn max_abs_pivot_c64(values: &[Complex64], base: usize, rows: usize, col: usize) -> usize {
     let mut pivot = 0;
-    let mut pivot_abs = values[base + rows * col].norm_sqr();
+    let mut pivot_abs = values[base + rows * col].norm();
     for row in 1..rows {
-        let candidate_abs = values[base + row + rows * col].norm_sqr();
+        let candidate_abs = values[base + row + rows * col].norm();
         if candidate_abs > pivot_abs {
             pivot = row;
             pivot_abs = candidate_abs;
@@ -500,9 +500,9 @@ fn max_abs_pivot_c64(values: &[Complex64], base: usize, rows: usize, col: usize)
 #[cfg(feature = "dtype-c32")]
 fn max_abs_pivot_c32(values: &[Complex32], base: usize, rows: usize, col: usize) -> usize {
     let mut pivot = 0;
-    let mut pivot_abs = values[base + rows * col].norm_sqr();
+    let mut pivot_abs = values[base + rows * col].norm();
     for row in 1..rows {
-        let candidate_abs = values[base + row + rows * col].norm_sqr();
+        let candidate_abs = values[base + row + rows * col].norm();
         if candidate_abs > pivot_abs {
             pivot = row;
             pivot_abs = candidate_abs;
@@ -543,4 +543,35 @@ fn checked_batch_offset(
 
 fn invalid_config(op: &'static str, message: &'static str) -> Error {
     Error::invalid_argument(op, "configuration", message)
+}
+
+#[cfg(test)]
+mod pivot_overflow_tests {
+    #[cfg(any(feature = "dtype-c64", feature = "dtype-c32"))]
+    use super::*;
+
+    #[cfg(feature = "dtype-c64")]
+    #[test]
+    fn max_abs_pivot_c64_handles_overflowing_magnitudes() {
+        // |z|^2 = 2^1040 overflows f64 to inf and would tie the entries.
+        let big = 2.0_f64.powi(520);
+        let values = [
+            Complex64::new(big, 0.0),
+            Complex64::new(big, big),
+            Complex64::new(0.0, big),
+        ];
+        assert_eq!(max_abs_pivot_c64(&values, 0, 3, 0), 1);
+    }
+
+    #[cfg(feature = "dtype-c32")]
+    #[test]
+    fn max_abs_pivot_c32_handles_overflowing_magnitudes() {
+        // |z|^2 = 1e60 overflows f32 to inf and would tie the entries.
+        let values = [
+            Complex32::new(1.0e30, 0.0),
+            Complex32::new(1.0e30, 1.0e30),
+            Complex32::new(0.0, 1.0e30),
+        ];
+        assert_eq!(max_abs_pivot_c32(&values, 0, 3, 0), 1);
+    }
 }
