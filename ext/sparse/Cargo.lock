@@ -123,9 +123,9 @@ checksum = "450efd17194c59515cc81b1eb553d98c59e407c095a918c84aefbd71bec1eecc"
 
 [[package]]
 name = "cpueinsum"
-version = "0.14.0"
+version = "0.16.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "e58c8dfb804e45db27efc263eba7638e0a35cb27b7e046ed660d147ed9e8c6aa"
+checksum = "286cb659bcb038050ffd9b1ab16093f73b4b516723067bdd9029a5eeab977efc"
 dependencies = [
  "num-complex",
  "strided-view",
@@ -741,9 +741,9 @@ dependencies = [
 
 [[package]]
 name = "strided-basic"
-version = "0.17.0"
+version = "0.18.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "9b6585edb6444648dd714aa8bced2ad7f112e81c1aef99e442a591997b7f4c5c"
+checksum = "a6719a2b3596596506a9e99febd0ee69222ff2ed4379692d277580a7bbb621df"
 dependencies = [
  "num-complex",
  "num-traits",
@@ -756,9 +756,9 @@ dependencies = [
 
 [[package]]
 name = "strided-fused"
-version = "0.17.0"
+version = "0.18.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "bf9016926ca72142e956e244c5e493eb7d72f4b64c763108c815b0be9230225b"
+checksum = "3cbdb2b4cacc4c2abe199adc441161b1abaab6341f81c663b4cce899b20332f6"
 dependencies = [
  "elem-simd-math",
  "num-complex",
@@ -768,9 +768,9 @@ dependencies = [
 
 [[package]]
 name = "strided-kernel"
-version = "0.17.0"
+version = "0.18.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "6292263b3ae8d37b9502e13315580f4387ac89d1596a827f12314df592024275"
+checksum = "115b12449b9f362274d11dc05b6697d4587220248d662f7c840c48ca404dd0c1"
 dependencies = [
  "num-complex",
  "strided-basic",
@@ -779,9 +779,9 @@ dependencies = [
 
 [[package]]
 name = "strided-nn"
-version = "0.17.0"
+version = "0.18.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "f926888526db507dd18a178bec56dca2240e70eed6c1adbf9cff92003b17752e"
+checksum = "0f42043b488297573d75670086c5fa07e8130a7e037db1913b6ae2d50b184363"
 dependencies = [
  "elem-simd-math",
  "pulp",
@@ -791,9 +791,9 @@ dependencies = [
 
 [[package]]
 name = "strided-perm"
-version = "0.17.0"
+version = "0.18.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "241880019ec477932528153a687ec37b029be240c9199a721e3d7fd080abb33b"
+checksum = "00dd4a77043965b9fb55acf9b57d9b6e31774a07829c3ab13942a16e42fddf45"
 dependencies = [
  "strided-view",
  "thiserror 1.0.69",
@@ -803,9 +803,9 @@ dependencies = [
 
 [[package]]
 name = "strided-traits"
-version = "0.17.0"
+version = "0.18.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "da2afbb710e563869bd82985e84bb2d214ffbd2f1d022b296c8cfd2438c6e67b"
+checksum = "6af60bf671a48b2a2a4943de38b3de044ccaa777bf6b37a4a73561278fd6757b"
 dependencies = [
  "num-complex",
  "num-traits",
@@ -813,9 +813,9 @@ dependencies = [
 
 [[package]]
 name = "strided-view"
-version = "0.17.0"
+version = "0.18.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "50ed517d302b6068985284c8c4aafa9f6e9c7dea5779454690711dcd1b8c79d4"
+checksum = "63805e9db8975538f2acbd133a9b8d0045c58730fa481c34c0d6fccf35e7b334"
 dependencies = [
  "num-complex",
  "num-traits",
@@ -1020,9 +1020,9 @@ dependencies = [
 
 [[package]]
 name = "tcontract"
-version = "0.15.0"
+version = "0.19.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "59545b5048703eb554466171334a1ddfb6f1f518359c2b2434d0d945c94edac0"
+checksum = "dce3619fcfd60c219518b2cbaef26d57e47715786d7703f53c71a065b67d8352"
 dependencies = [
  "colmat",
  "num-complex",
@@ -1041,9 +1041,9 @@ dependencies = [
 
 [[package]]
 name = "tcontract-exec"
-version = "0.14.0"
+version = "0.15.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "bac5bfbb7ec6427bf66f21a350d2fcbfda1d3b1b5a91c9e5184635a3b061fba2"
+checksum = "b012a81913286f9a615a46f800a25700444e51062d57e126cedc75465ba36d56"
 dependencies = [
  "colmat",
  "t4a-cost",
@@ -1053,9 +1053,9 @@ dependencies = [
 
 [[package]]
 name = "tcontract-kernel"
-version = "0.14.0"
+version = "0.17.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "09e3d4a85bc92998715e0037c9af9dbe829ca471778e8600f97bb19f3ecf83cf"
+checksum = "159f26d53c07f60fc70ed050db2ce8a849a568a5909f169fa48d09b449227a9b"
 dependencies = [
  "num-complex",
 ]

@@ -1123,6 +1123,8 @@ fn empty_square_slogdet<B: LinalgBackend + ?Sized>(
     dtype: DType,
     backend: &mut B,
 ) -> tenferro_tensor::Result<(Tensor, Tensor)> {
+    // `Tensor::full` also fills integer dtypes; the empty determinant is float or complex only.
+    ensure_float_or_complex("slogdet", dtype)?;
     let batch_shape = &shape[2..];
     let sign_scalar = resident(Tensor::full(dtype, [0_usize; 0], 1.0)?, backend)?;
     let sign = broadcast(&sign_scalar, batch_shape, &[], backend)?;
