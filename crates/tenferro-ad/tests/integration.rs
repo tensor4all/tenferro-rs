@@ -23,6 +23,8 @@ mod convenience_api;
 mod cpu_backend;
 #[path = "integration/deep_reverse_mode_prepare.rs"]
 mod deep_reverse_mode_prepare;
+#[path = "integration/direct_run_entry.rs"]
+mod direct_run_entry;
 #[path = "integration/dot_general_validation.rs"]
 mod dot_general_validation;
 #[path = "integration/dtype_propagation.rs"]
@@ -109,6 +111,8 @@ mod signed_axes;
 mod staging_surface_contract;
 #[path = "integration/sym_dim.rs"]
 mod sym_dim;
+#[path = "integration/symbolic_broadcast_fusion.rs"]
+mod symbolic_broadcast_fusion;
 #[path = "integration/symbolic_grad.rs"]
 mod symbolic_grad;
 #[path = "integration/symbolic_input.rs"]

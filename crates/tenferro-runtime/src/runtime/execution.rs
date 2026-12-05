@@ -485,6 +485,46 @@ pub(super) fn run_cached<'a>(
     result
 }
 
+/// Run `prepared` like [`run_cached`], and without the event-domain envelope
+/// when the engine completes launches inline and the schedule is flat and
+/// single-domain (#2874 stage 2). Anything else takes [`run_cached`].
+pub(super) fn run_direct<'a>(
+    runtime: &Runtime,
+    engine: &mut dyn ExecutionEngine,
+    prepared: &'a Prepared,
+    inputs: &[TensorRead<'a>],
+) -> Result<Vec<Output<'a>>> {
+    let root = prepared.prepared.root();
+    let schedule = root.schedule();
+    let eligible = engine.completes_launches_inline()
+        && schedule.coalescing_eligible()
+        && schedule.flat_location().is_some()
+        && runtime.id() == prepared.runtime_id
+        && matches!(runtime.epoch(), Ok(epoch) if epoch == prepared.epoch)
+        && prepared.targets.len() == 1
+        && engine.target() == prepared.targets[0]
+        && inputs.len() == prepared.program.program().inputs().len()
+        && !inputs.is_empty()
+        && (!cfg!(debug_assertions) || prepared.signature.matches_reads(inputs));
+    if !eligible {
+        crate::prepare_counters::count_cached_run();
+        return run_cached(runtime, engine, prepared, inputs);
+    }
+    crate::prepare_counters::count_direct_run();
+    let mut engines = [engine];
+    let mut engines = EngineSet {
+        engines: &mut engines,
+        targets: &prepared.targets,
+        caches: Vec::new(),
+        trust_outputs: !cfg!(debug_assertions),
+    };
+    engines.take_caches(root.needs_extension_caches());
+    let result =
+        execute_scheduled_direct(root, prepared.prepared.operations(), inputs, &mut engines);
+    engines.restore_caches();
+    result
+}
+
 fn validate_prepared_runtime(
     runtime: &Runtime,
     prepared: &Prepared,
@@ -754,6 +794,38 @@ fn execute_scheduled<'input>(
             }
         }
     }
+}
+
+/// Execute a flat, single-domain schedule with every launch inline.
+///
+/// The caller proved that the engine completes each launch before it returns
+/// (`ExecutionEngine::completes_launches_inline`) and that the schedule is
+/// `coalescing_eligible` and flat, so no event-domain run is opened, no
+/// completion token exists and nothing is retired.
+fn execute_scheduled_direct<'input>(
+    root: &super::preparation::PreparedProgramRoot,
+    operations: &[PreparedOperationPlan],
+    inputs: &[TensorRead<'input>],
+    engines: &mut EngineSet<'_, '_>,
+) -> Result<Vec<Output<'input>>> {
+    let program = root.staging();
+    let schedule = root.schedule();
+    validate_exec_input_count(program, inputs.len())?;
+    let flat = schedule.flat_location();
+    let mut no_domains = None;
+    let slots = execute_scheduled_slots_into(
+        program,
+        schedule,
+        flat,
+        root.regions(),
+        root.node_regions(),
+        root.region_counters(),
+        operations,
+        inputs,
+        engines,
+        &mut no_domains,
+    )?;
+    collect_outputs(program, slots, flat, root.output_duplicates(), engines)
 }
 
 /// Turn the run's output slots into [`Output`]s, in program output order.
@@ -1039,13 +1111,8 @@ fn execute_scheduled_slots_into<'input>(
     engines: &mut EngineSet<'_, '_>,
     event_domains: &mut Option<ScheduledEventDomains>,
 ) -> Result<RunSlots<'input>> {
-    let domains = event_domains.as_mut().ok_or_else(|| {
-        Error::runtime_state(
-            "Runtime::run",
-            ErrorPhase::Execution,
-            "scheduled execution has no event-domain run to submit into",
-        )
-    })?;
+    // `None` is the direct entry (`run_direct`): every launch runs inline.
+    let mut domains = event_domains.as_mut();
     let mut slots = RunSlots::new(program.n_slots, flat.is_some());
     // INVARIANT: the immutable schedule was validated during preparation;
     // driver preflight completes before input ingress or any operation launch.
@@ -1142,13 +1209,16 @@ fn execute_scheduled_slots_into<'input>(
                                 }
                                 Ok(())
                             };
-                            domains.enqueue(node_index, node, &mut launch)?;
+                            submit_launch(domains.as_deref_mut(), node_index, node, &mut launch)?;
                             region_counters.record_submission();
                             // Every covered node's completion resolves to the region's
                             // completion token, which was recorded after the region's
                             // last command.
                             let completion = EventDependency::from_completion(node.completion());
-                            if let Some(token) = domains.completions.get(&completion).cloned() {
+                            if let Some(token) = domains
+                                .as_deref()
+                                .and_then(|domains| domains.completions.get(&completion).cloned())
+                            {
                                 for &covered in &region.node_indices {
                                     if covered == node_index {
                                         continue;
@@ -1163,10 +1233,14 @@ fn execute_scheduled_slots_into<'input>(
                                                 ),
                                             )
                                         })?;
-                                    domains.completions.insert(
-                                        EventDependency::from_completion(covered_node.completion()),
-                                        Arc::clone(&token),
-                                    );
+                                    if let Some(domains) = domains.as_deref_mut() {
+                                        domains.completions.insert(
+                                            EventDependency::from_completion(
+                                                covered_node.completion(),
+                                            ),
+                                            Arc::clone(&token),
+                                        );
+                                    }
                                 }
                             }
                             continue;
@@ -1214,13 +1288,13 @@ fn execute_scheduled_slots_into<'input>(
                             }
                             slots.publish_command(instruction, location)
                         };
-                        domains.enqueue(node_index, node, &mut launch)?;
+                        submit_launch(domains.as_deref_mut(), node_index, node, &mut launch)?;
                         region_counters.record_submission();
                     }
                     ScheduledNode::Transfer(transfer) => {
                         let mut launch =
                             || execute_scheduled_transfer(transfer, slots.transfers()?);
-                        domains.enqueue(node_index, node, &mut launch)?;
+                        submit_launch(domains.as_deref_mut(), node_index, node, &mut launch)?;
                         region_counters.record_submission();
                     }
                     ScheduledNode::Collective(_) => {
@@ -1235,7 +1309,7 @@ fn execute_scheduled_slots_into<'input>(
                     }
                     ScheduledNode::Barrier(_) => {
                         let mut launch = || Ok(());
-                        domains.enqueue(node_index, node, &mut launch)?;
+                        submit_launch(domains.as_deref_mut(), node_index, node, &mut launch)?;
                         region_counters.record_submission();
                     }
                 }
@@ -1253,6 +1327,20 @@ fn execute_scheduled_slots_into<'input>(
             event_domains.take();
             std::panic::resume_unwind(payload)
         }
+    }
+}
+
+/// Submit one node's launch: through the event domains, or inline on the
+/// direct entry.
+fn submit_launch(
+    domains: Option<&mut ScheduledEventDomains>,
+    node_index: usize,
+    node: &ScheduledNode,
+    launch: &mut dyn FnMut() -> Result<()>,
+) -> Result<()> {
+    match domains {
+        Some(domains) => domains.enqueue(node_index, node, launch),
+        None => launch(),
     }
 }
 

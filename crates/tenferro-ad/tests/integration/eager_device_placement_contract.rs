@@ -123,16 +123,12 @@ fn eager_ad_seed_and_missing_tangent_zeroes_are_uploaded() {
     let eager_zero_like = source_section(
         &eager,
         "pub(crate) fn zero_like_tensor(",
-        "pub(crate) fn one_like_tensor",
+        "pub(crate) fn ones_on_engine",
     );
     assert!(eager_zero_like.contains(".upload_host_tensor(TensorRead::from_tensor(&host))"));
 
-    let eager_one_like = source_section(
-        &eager,
-        "pub(crate) fn one_like_tensor(input: &Tensor, session: &mut dyn Engine)",
-        "#[cfg(test)]",
-    );
-    assert!(eager_one_like.contains("Tensor::ones(input.dtype(), input.shape())"));
+    let eager_one_like = source_section(&eager, "pub(crate) fn ones_on_engine(", "#[cfg(test)]");
+    assert!(eager_one_like.contains("Tensor::ones(dtype, shape)"));
     assert!(eager_one_like.contains(".upload_host_tensor(TensorRead::from_tensor(&host))"));
     assert!(!eager_one_like.contains(".exp("));
 

@@ -332,3 +332,125 @@ fn into_value_refuses_a_structural_view_and_still_extracts_an_owner() {
     let extracted = owner.into_value().expect("unique owner layout extracts");
     assert_eq!(extracted.as_slice::<f32>().unwrap(), &[1.0, 2.0]);
 }
+
+fn constant(
+    ctx: &std::sync::Arc<EagerRuntime>,
+    shape: &[usize],
+    salt: f32,
+) -> tenferro_ad::EagerTensor {
+    let n: usize = shape.iter().product();
+    let data = (0..n).map(|i| ((i % 13) as f32) * 0.03 + salt).collect();
+    ctx.constant_from(Tensor::from_vec_col_major(shape.to_vec(), data).unwrap())
+        .unwrap()
+}
+
+/// tenferro-rs#2774: `backward` binds the seed, the leaves and the saved
+/// residuals to the derivative programs as borrowed reads. `exp` saves its
+/// output, so the walk reads a residual, two leaves and the seed.
+#[test]
+fn backward_binds_seed_leaves_and_residuals_without_copying() {
+    let ctx = EagerRuntime::new().unwrap();
+    let (x, w) = (var(&ctx, &[32, 16], 0.1), var(&ctx, &[32, 16], 0.2));
+    let loss = ctx
+        .with_eager_session(&mut CpuEngine::serial(), |s| {
+            let e = s.exp(&x)?;
+            let p = s.mul(&e, &w)?;
+            s.reduce_sum(&p, None)
+        })
+        .unwrap();
+    let before = counts();
+    ctx.with_eager_session(&mut CpuEngine::serial(), |s| s.backward(&loss))
+        .unwrap();
+    // Before #2774: one copy of the output to shape the unit seed, and an
+    // uncounted engine copy of the seed itself.
+    assert_eq!(counts().since(before), EagerMaterializationCounts::zero());
+    let (gx, gw) = (x.grad().unwrap().unwrap(), w.grad().unwrap().unwrap());
+    let (xv, wv) = (x.value().unwrap(), w.value().unwrap());
+    let (xv, wv) = (xv.as_slice::<f32>().unwrap(), wv.as_slice::<f32>().unwrap());
+    for i in 0..xv.len() {
+        // d/dx sum(exp(x) w) = exp(x) w, d/dw = exp(x)
+        assert_close(gx.as_slice::<f32>().unwrap()[i], xv[i].exp() * wv[i]);
+        assert_close(gw.as_slice::<f32>().unwrap()[i], xv[i].exp());
+    }
+
+    // A caller-given compact host cotangent is borrowed too.
+    let y = ctx
+        .with_eager_session(&mut CpuEngine::serial(), |s| {
+            let e = s.exp(&x)?;
+            s.mul(&e, &w)
+        })
+        .unwrap();
+    let seed = constant(&ctx, &[32, 16], 0.5);
+    let before = counts();
+    ctx.with_eager_session(&mut CpuEngine::serial(), |s| s.backward_with(&y, &seed))
+        .unwrap();
+    // Before #2774: one 2048-byte copy of the cotangent.
+    assert_eq!(counts().since(before), EagerMaterializationCounts::zero());
+}
+
+/// tenferro-rs#2774: the whole-journal path (the functional `grad`) binds
+/// leaves and residuals as borrowed reads; it keeps one copy of the seed,
+/// which the derivative result's record retains.
+#[test]
+fn whole_journal_grad_binds_leaves_and_residuals_without_copying() {
+    let ctx = EagerRuntime::new().unwrap();
+    let (x, w) = (var(&ctx, &[32, 16], 0.1), var(&ctx, &[32, 16], 0.2));
+    let loss = ctx
+        .with_eager_session(&mut CpuEngine::serial(), |s| {
+            let e = s.exp(&x)?;
+            let p = s.mul(&e, &w)?;
+            s.reduce_sum(&p, None)
+        })
+        .unwrap();
+    let before = counts();
+    let g = ctx
+        .with_eager_session(&mut CpuEngine::serial(), |s| s.grad(&loss, &x))
+        .unwrap();
+    // Before #2774: four contiguous copies (both leaves, the `exp` residual
+    // and the seed, 6148 bytes) and two duplicates of the 4-byte seed.
+    let copies = counts().since(before);
+    assert_eq!(copies.to_contiguous_read, (0, 0));
+    assert_eq!(copies.duplicate_value_in_session, (1, 4));
+    assert_eq!(copies.cpu_host_owned_read, (0, 0));
+    let (gx, xv, wv) = (g.value().unwrap(), x.value().unwrap(), w.value().unwrap());
+    let (xv, wv) = (xv.as_slice::<f32>().unwrap(), wv.as_slice::<f32>().unwrap());
+    for (i, g) in gx.as_slice::<f32>().unwrap().iter().enumerate() {
+        assert_close(*g, xv[i].exp() * wv[i]);
+    }
+}
+
+fn assert_close(got: f32, want: f32) {
+    assert!(
+        (got - want).abs() <= 1e-5 * want.abs().max(1.0),
+        "{got} vs {want}"
+    );
+}
+
+/// tenferro-rs#2774's MLP shape: `backward` copies nothing, and the
+/// whole-journal `grad` copies only its 4-byte seed (leaves, the 401 KB `x`
+/// among them, are borrowed).
+#[test]
+fn mlp_backward_copies_no_leaf_seed_or_residual() {
+    let ctx = EagerRuntime::new().unwrap();
+    let x = constant(&ctx, &[128, 784], 0.1);
+    let w1 = var(&ctx, &[784, 128], 0.1);
+    let w2 = var(&ctx, &[128, 64], 0.1);
+    let w3 = var(&ctx, &[64, 10], 0.1);
+    let loss = ctx
+        .with_eager_session(&mut CpuEngine::serial(), |s| {
+            let h1 = s.matmul(&x, &w1)?;
+            let h2 = s.matmul(&h1, &w2)?;
+            let h = s.matmul(&h2, &w3)?;
+            s.reduce_sum(&h, None)
+        })
+        .unwrap();
+    let before = counts();
+    ctx.with_eager_session(&mut CpuEngine::serial(), |s| s.backward(&loss))
+        .unwrap();
+    assert_eq!(counts().since(before), EagerMaterializationCounts::zero());
+    let before = counts();
+    ctx.with_eager_session(&mut CpuEngine::serial(), |s| s.grad(&loss, &w1))
+        .unwrap();
+    let copies = counts().since(before);
+    assert_eq!(copies.total(), (1, 4), "{copies:?}");
+}

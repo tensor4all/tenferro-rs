@@ -406,6 +406,7 @@ pub(crate) fn compile_std_to_exec_with_effects(
         shape_guards: Vec::new(),
     };
     optimizer::optimize_exec_program(&mut program, input_dtypes, input_shapes, options.optimizer)?;
+    hoist_constants(&mut program);
     // Build the final SSA index once. Provenance resolution below is then
     // O(total constraint-origin outputs), rather than rescanning all final
     // instructions for every constraint-bearing extension.
@@ -1403,6 +1404,136 @@ fn compose_transpose_perms(first: &[usize], second: &[usize]) -> Option<AxisVec>
 // reads the operand as a `TensorRead`, the transform becomes an input view on
 // that consumer's command and the instruction disappears.
 
+/// Input axes whose extents a symbolic `BroadcastInDim` of `program` reads from
+/// a program input (#2884).
+///
+/// Returns one sorted axis list per program input. These are the dimensions
+/// [`resolve_symbolic_broadcast_shapes`] bakes into the program, so a prepared
+/// program that used it must be specialized on them.
+pub(crate) fn symbolic_broadcast_input_axes(program: &ExecProgram) -> Vec<Vec<u32>> {
+    let mut axes = vec![Vec::new(); program.input_slots.len()];
+    for instruction in &program.instructions {
+        let Some(shape) = symbolic_broadcast_shape(instruction) else {
+            continue;
+        };
+        let mut references = Vec::new();
+        for dim in shape {
+            collect_input_dims(dim, &mut references);
+        }
+        // Resolvable only when every referenced slot is a program input.
+        let resolvable = references.iter().all(|&(position, _)| {
+            instruction
+                .input_slots
+                .get(position)
+                .is_some_and(|slot| program.input_slots.contains(slot))
+        });
+        if !resolvable {
+            continue;
+        }
+        for (position, axis) in references {
+            let slot = instruction.input_slots[position];
+            if let Some(input) = program.input_slots.iter().position(|&s| s == slot)
+                && let Ok(axis) = u32::try_from(axis)
+                && !axes[input].contains(&axis)
+            {
+                axes[input].push(axis);
+            }
+        }
+    }
+    for input in &mut axes {
+        input.sort_unstable();
+    }
+    axes
+}
+
+fn symbolic_broadcast_shape(instruction: &ExecInstruction) -> Option<&[DimExpr]> {
+    match &instruction.op {
+        ExecOp::BroadcastInDim { shape, .. }
+            if instruction.input_slots.len() > 1
+                && instruction.output_slots.len() == 1
+                && instruction.input_views.is_empty() =>
+        {
+            Some(shape)
+        }
+        _ => None,
+    }
+}
+
+fn collect_input_dims(expr: &DimExpr, out: &mut Vec<(usize, usize)>) {
+    match expr {
+        DimExpr::Const(_) => {}
+        DimExpr::InputDim { input_idx, axis } => out.push((*input_idx, *axis)),
+        DimExpr::Add(a, b)
+        | DimExpr::Sub(a, b)
+        | DimExpr::Mul(a, b)
+        | DimExpr::FloorDiv(a, b)
+        | DimExpr::Min(a, b)
+        | DimExpr::Max(a, b) => {
+            collect_input_dims(a, out);
+            collect_input_dims(b, out);
+        }
+    }
+}
+
+/// Resolve symbolic `BroadcastInDim` shapes against the prepare-time shapes of
+/// the program inputs (#2884).
+///
+/// `Runtime::prepare` receives concrete input reads, so an `InputDim` that names
+/// a program input has a known extent. The broadcast then carries a constant
+/// shape and the shape-source slot is no longer a data input: it is dropped, so
+/// the instruction has one input and folds into its consumer
+/// ([`fold_metadata_views`]) or joins an elementwise region. A broadcast whose
+/// shape reads an intermediate value, or cannot be evaluated, is left as it is.
+///
+/// The result is valid only for inputs of these shapes; see
+/// [`symbolic_broadcast_input_axes`].
+pub(crate) fn resolve_symbolic_broadcast_shapes(
+    program: &mut ExecProgram,
+    input_shapes: &[&[usize]],
+) {
+    if input_shapes.len() != program.input_slots.len() {
+        return;
+    }
+    let input_slots = program.input_slots.clone();
+    for instruction in &mut program.instructions {
+        let Some(shape) = symbolic_broadcast_shape(instruction) else {
+            continue;
+        };
+        // Shapes by instruction input position; an operand that is not a
+        // program input has no known shape, so referencing it fails to evaluate.
+        let operand_shapes: Vec<&[usize]> = instruction
+            .input_slots
+            .iter()
+            .map(|slot| {
+                input_slots
+                    .iter()
+                    .position(|input| input == slot)
+                    .map_or(&[][..], |position| input_shapes[position])
+            })
+            .collect();
+        let mut references = Vec::new();
+        for dim in shape {
+            collect_input_dims(dim, &mut references);
+        }
+        if references.iter().any(|&(position, _)| {
+            !instruction
+                .input_slots
+                .get(position)
+                .is_some_and(|slot| input_slots.contains(slot))
+        }) {
+            continue;
+        }
+        let Ok(resolved) = DimExpr::eval_all(shape, &operand_shapes) else {
+            continue;
+        };
+        if let ExecOp::BroadcastInDim { shape, .. } = &mut instruction.op {
+            *shape = resolved.into_iter().map(DimExpr::Const).collect();
+        }
+        instruction.input_slots.truncate(1);
+        instruction.last_use.truncate(1);
+    }
+}
+
 /// Fold metadata-only instructions into the consumer that reads their result.
 ///
 /// An instruction is folded when it is a view (`InputView::from_op`), has one
@@ -1979,3 +2110,23 @@ pub(crate) fn eliminate_dead_code(program: &mut ExecProgram) {
 
 #[cfg(test)]
 mod tests;
+
+/// Move every `Constant` (a rank-0 scalar with no inputs) to the front of the
+/// program, keeping the relative order of everything else (#2884).
+///
+/// A constant is a host instruction, so left between two elementwise
+/// instructions it ends the fused region there. Hoisted, it runs first and the
+/// region reads its slot as an ordinary external input, so one region covers the
+/// whole elementwise chain. A constant has no inputs, so moving it earlier
+/// changes no value, and its scalar slot is live a little longer.
+fn hoist_constants(program: &mut ExecProgram) {
+    let is_constant = |inst: &ExecInstruction| matches!(inst.op, ExecOp::Constant { .. });
+    if program.instructions.iter().all(|inst| !is_constant(inst)) {
+        return;
+    }
+    let (mut hoisted, rest): (Vec<_>, Vec<_>) = std::mem::take(&mut program.instructions)
+        .into_iter()
+        .partition(|inst| is_constant(inst));
+    hoisted.extend(rest);
+    program.instructions = hoisted;
+}
