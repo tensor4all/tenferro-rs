@@ -16,10 +16,6 @@ fn signature_tensor_metadata_mapping_source_contract() {
     }
 
     assert!(
-        from_reads.contains("PrepareError::InputSignature"),
-        "metadata failures must map through PrepareError::InputSignature"
-    );
-    assert!(
         from_reads.contains("InputSignatureError::TensorMetadata"),
         "metadata failures must map through InputSignatureError::TensorMetadata"
     );

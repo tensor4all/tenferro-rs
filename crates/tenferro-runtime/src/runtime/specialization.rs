@@ -1,6 +1,6 @@
 use tenferro_tensor::{DType, MemoryKind, Placement, StrideVec};
 
-use super::{InputSignature, PrepareError, StorageClass};
+use super::{InputSignature, StorageClass};
 
 /// Selects how much placement metadata enters a specialization key.
 ///
@@ -493,19 +493,17 @@ impl SpecializationRequirements {
     ///
     /// # Errors
     ///
-    /// Returns [`PrepareError::Specialization`] when the signature arity does
-    /// not match, a concrete axis is outside the actual rank, or a required
+    /// Returns [`SpecializationError`] when the signature arity does not
+    /// match, a concrete axis is outside the actual rank, or a required
     /// alignment class is unavailable.
     pub fn project(
         &self,
         signature: &InputSignature,
-    ) -> Result<SpecializationProjection, PrepareError> {
+    ) -> Result<SpecializationProjection, SpecializationError> {
         if self.inputs.len() != signature.entries().len() {
-            return Err(PrepareError::Specialization {
-                source: SpecializationError::WrongInputCount {
-                    expected: self.inputs.len(),
-                    actual: signature.entries().len(),
-                },
+            return Err(SpecializationError::WrongInputCount {
+                expected: self.inputs.len(),
+                actual: signature.entries().len(),
             });
         }
 
@@ -829,17 +827,15 @@ fn project_concrete_dimensions(
     input: usize,
     requirements: &InputSpecializationRequirements,
     shape: &[usize],
-) -> Result<Vec<(u32, usize)>, PrepareError> {
+) -> Result<Vec<(u32, usize)>, SpecializationError> {
     let mut projected = Vec::with_capacity(requirements.concrete_dimensions().len());
     for &axis in requirements.concrete_dimensions() {
         let axis_index = axis as usize;
         let Some(&dimension) = shape.get(axis_index) else {
-            return Err(PrepareError::Specialization {
-                source: SpecializationError::AxisOutOfRange {
-                    input,
-                    axis,
-                    rank: shape.len(),
-                },
+            return Err(SpecializationError::AxisOutOfRange {
+                input,
+                axis,
+                rank: shape.len(),
             });
         };
         projected.push((axis, dimension));
@@ -851,14 +847,12 @@ fn project_alignment(
     input: usize,
     requirements: &InputSpecializationRequirements,
     actual: Option<u8>,
-) -> Result<Option<u8>, PrepareError> {
+) -> Result<Option<u8>, SpecializationError> {
     match (requirements.alignment_log2(), actual) {
         (None, _) => Ok(None),
-        (Some(required_alignment_log2), None) => Err(PrepareError::Specialization {
-            source: SpecializationError::AlignmentUnavailable {
-                input,
-                required_alignment_log2,
-            },
+        (Some(required_alignment_log2), None) => Err(SpecializationError::AlignmentUnavailable {
+            input,
+            required_alignment_log2,
         }),
         (Some(required), Some(actual)) => Ok(Some(required.min(actual))),
     }
@@ -1060,7 +1054,7 @@ pub enum InputSpecializationRequirementsError {
 /// let error = SpecializationRequirements::polymorphic(1)
 ///     .project(&InputSignature::new(Vec::new()))
 ///     .unwrap_err();
-/// assert!(matches!(error, tenferro_runtime::PrepareError::Specialization { .. }));
+/// assert!(matches!(error, tenferro_runtime::SpecializationError::WrongInputCount { .. }));
 /// ```
 #[derive(Clone, Debug, Eq, PartialEq, thiserror::Error)]
 pub enum SpecializationError {
