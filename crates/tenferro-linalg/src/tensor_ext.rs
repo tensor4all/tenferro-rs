@@ -1124,32 +1124,14 @@ fn empty_square_slogdet<B: LinalgBackend + ?Sized>(
     backend: &mut B,
 ) -> tenferro_tensor::Result<(Tensor, Tensor)> {
     let batch_shape = &shape[2..];
-    let sign_scalar = resident(scalar_real(dtype, 1.0)?, backend)?;
+    let sign_scalar = resident(Tensor::full(dtype, [0_usize; 0], 1.0)?, backend)?;
     let sign = broadcast(&sign_scalar, batch_shape, &[], backend)?;
-    let log_scalar = resident(scalar_real(real_values_dtype(dtype), 0.0)?, backend)?;
+    let log_scalar = resident(
+        Tensor::full(real_values_dtype(dtype), [0_usize; 0], 0.0)?,
+        backend,
+    )?;
     let logabsdet = broadcast(&log_scalar, batch_shape, &[], backend)?;
     Ok((sign, logabsdet))
-}
-
-/// The host scalar `value` of a float or complex `dtype`, as [`scalar_real`] converts it.
-fn host_scalar(dtype: DType, value: f64) -> tenferro_tensor::Result<ContractionScalar> {
-    match dtype {
-        DType::F32 => Ok(ContractionScalar::F32(value as f32)),
-        DType::F64 => Ok(ContractionScalar::F64(value)),
-        DType::C32 => Ok(ContractionScalar::C32(Complex32::new(value as f32, 0.0))),
-        DType::C64 => Ok(ContractionScalar::C64(Complex64::new(value, 0.0))),
-        _ => Err(crate::error::unsupported_dtype("linalg_scalar", dtype)),
-    }
-}
-
-fn scalar_real(dtype: DType, value: f64) -> tenferro_tensor::Result<Tensor> {
-    match dtype {
-        DType::F32 => Tensor::from_vec_col_major(vec![], vec![value as f32]),
-        DType::F64 => Tensor::from_vec_col_major(vec![], vec![value]),
-        DType::C32 => Tensor::from_vec_col_major(vec![], vec![Complex32::new(value as f32, 0.0)]),
-        DType::C64 => Tensor::from_vec_col_major(vec![], vec![Complex64::new(value, 0.0)]),
-        _ => Err(crate::error::unsupported_dtype("linalg_scalar", dtype)),
-    }
 }
 
 /// Make a freshly built host tensor resident on `backend`.
@@ -1191,7 +1173,8 @@ fn eye_like<B: LinalgBackend + ?Sized>(
     let mut diagonal_shape = vec![shape[0]];
     diagonal_shape.extend_from_slice(&shape[2..]);
     // The ones are filled from a host scalar the engine may keep resident (#2701).
-    let diagonal = backend.fill_scalar(&diagonal_shape, host_scalar(dtype, 1.0)?)?;
+    let diagonal =
+        backend.fill_scalar(&diagonal_shape, ContractionScalar::from_f64(dtype, 1.0)?)?;
     backend.embed_diagonal(&diagonal, 0, 1)
 }
 
@@ -1237,7 +1220,7 @@ fn pinv_from_svd<B: LinalgBackend + ?Sized>(
     let threshold = backend.binary_scalar_read(
         ScalarBinaryOp::Multiply,
         TensorRead::from_tensor(&s_max),
-        host_scalar(abs_s.dtype(), rtol.max(0.0))?,
+        ContractionScalar::from_f64(abs_s.dtype(), rtol.max(0.0))?,
         ScalarOperandSide::Right,
     )?;
     let threshold = broadcast_batch_scalar_to_leading_axis(&threshold, s.shape(), backend)?;
@@ -1249,7 +1232,7 @@ fn pinv_from_svd<B: LinalgBackend + ?Sized>(
         )?;
         backend.convert(&mask, s.dtype())?
     };
-    let ones = ones_like(&s, backend)?;
+    let ones = backend.fill_scalar(s.shape(), ContractionScalar::from_f64(s.dtype(), 1.0)?)?;
     let neg_mask = backend.neg_read(TensorRead::from_tensor(&mask))?;
     let offset = binary_add(&ones, &neg_mask, backend)?;
     let denom = binary_add(&s, &offset, backend)?;
@@ -1270,13 +1253,6 @@ fn pinv_from_svd<B: LinalgBackend + ?Sized>(
     };
     let vs = scale_matrix_columns(&v, &s_inv, backend)?;
     matmul_preserve_trailing_batch(&vs, &uh, backend)
-}
-
-fn ones_like<B: LinalgBackend + ?Sized>(
-    input: &Tensor,
-    backend: &mut B,
-) -> tenferro_tensor::Result<Tensor> {
-    backend.fill_scalar(input.shape(), host_scalar(input.dtype(), 1.0)?)
 }
 
 fn binary_add<B: LinalgBackend + ?Sized>(
@@ -1475,13 +1451,13 @@ fn p_norm<B: LinalgBackend + ?Sized>(
     if p == 2.0 {
         return frobenius_norm(abs, axes, backend);
     }
-    let power = resident(scalar_real(abs.dtype(), p)?, backend)?;
+    let power = resident(Tensor::full(abs.dtype(), [0_usize; 0], p)?, backend)?;
     let powered = backend.pow_read(
         TensorRead::from_tensor(abs),
         TensorRead::from_tensor(&power),
     )?;
     let sum = reduce_sum(&powered, axes, backend)?;
-    let inverse = resident(scalar_real(abs.dtype(), 1.0 / p)?, backend)?;
+    let inverse = resident(Tensor::full(abs.dtype(), [0_usize; 0], 1.0 / p)?, backend)?;
     backend.pow_read(
         TensorRead::from_tensor(&sum),
         TensorRead::from_tensor(&inverse),
@@ -1493,7 +1469,7 @@ fn count_nonzero<B: LinalgBackend + ?Sized>(
     axes: &[usize],
     backend: &mut B,
 ) -> tenferro_tensor::Result<Tensor> {
-    let zero = backend.fill_scalar(abs.shape(), host_scalar(abs.dtype(), 0.0)?)?;
+    let zero = backend.fill_scalar(abs.shape(), ContractionScalar::from_f64(abs.dtype(), 0.0)?)?;
     // `ord = 0` counts `x != 0` (#2359). Equality with zero, then negated,
     // keeps NaN entries in the count: IEEE 754 makes `NaN > 0` false while
     // `NaN != 0` is true, so the former `Gt` mask dropped them.
@@ -1503,7 +1479,7 @@ fn count_nonzero<B: LinalgBackend + ?Sized>(
         &CompareDir::Eq,
     )?;
     let is_zero = backend.convert(&is_zero, abs.dtype())?;
-    let ones = ones_like(abs, backend)?;
+    let ones = backend.fill_scalar(abs.shape(), ContractionScalar::from_f64(abs.dtype(), 1.0)?)?;
     let mask = backend.sub_read(
         TensorRead::from_tensor(&ones),
         TensorRead::from_tensor(&is_zero),

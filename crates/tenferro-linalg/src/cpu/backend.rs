@@ -325,7 +325,7 @@ impl LinalgBackend for CpuEngine {
         ensure_supported_linalg_pair("full_piv_lu_solve", a, b)?;
         validate_square_matrix("full_piv_lu_solve", a.shape())?;
         if has_zero_dim(a.shape()) || has_zero_dim(b.shape()) {
-            return self.with_linalg_pool(|_, _| zeros_like_tensor(b.dtype(), b.shape()));
+            return self.with_linalg_pool(|_, _| Tensor::zeros(b.dtype(), b.shape()));
         }
 
         // A vector right-hand side is solved as a one-column matrix: a metadata reshape of the
@@ -730,7 +730,7 @@ impl LinalgBackend for CpuEngine {
             return Err(Error::dtype_mismatch(OP, DType::I32, pivots.dtype()));
         }
         if has_zero_dim(a.shape()) || has_zero_dim(b.shape()) {
-            return self.with_linalg_pool(|_, _| zeros_like_tensor(b.dtype(), b.shape()));
+            return self.with_linalg_pool(|_, _| Tensor::zeros(b.dtype(), b.shape()));
         }
 
         validate_lu_solve_prepared_shapes(
@@ -1249,7 +1249,7 @@ fn solve_entered(
 ) -> tenferro_tensor::Result<Tensor> {
     validate_square_matrix("solve", a.shape())?;
     if has_zero_dim(a.shape()) || has_zero_dim(b.shape()) {
-        return zeros_like_tensor(b.dtype(), b.shape());
+        return Tensor::zeros(b.dtype(), b.shape());
     }
 
     // A vector right-hand side is solved as a one-column matrix: a metadata reshape of the
@@ -2590,46 +2590,6 @@ fn batched_vector_rhs_shape_of(a_shape: &[usize], b_shape: &[usize]) -> Option<V
     let mut rhs_shape = vec![b_shape[0], 1];
     rhs_shape.extend_from_slice(&b_shape[1..]);
     Some(rhs_shape)
-}
-
-fn zeros_like_tensor(dtype: DType, shape: &[usize]) -> tenferro_tensor::Result<Tensor> {
-    Ok(match dtype {
-        // A caller-owned payload has no zero-like runtime tensor.
-        DType::External(type_id) => {
-            return Err(unsupported_dtype(
-                "zeros_like_tensor",
-                DType::External(type_id),
-            ));
-        }
-        #[cfg(feature = "dtype-f32")]
-        DType::F32 => Tensor::from_typed::<f32>(TypedTensor::zeros(shape.to_vec())?),
-        #[cfg(feature = "dtype-f64")]
-        DType::F64 => Tensor::from_typed::<f64>(TypedTensor::zeros(shape.to_vec())?),
-        DType::I32 => Tensor::from_typed::<i32>(TypedTensor::zeros(shape.to_vec())?),
-        DType::I64 => Tensor::from_typed::<i64>(TypedTensor::zeros(shape.to_vec())?),
-        DType::Bool => {
-            let len = shape
-                .iter()
-                .try_fold(1usize, |acc, &dim| acc.checked_mul(dim))
-                .ok_or_else(|| {
-                    Error::invalid_argument(
-                        "zeros_like_tensor",
-                        "shape",
-                        "element count overflows usize",
-                    )
-                })?;
-            Tensor::from_typed::<bool>(TypedTensor::from_vec_col_major(
-                shape.to_vec(),
-                vec![false; len],
-            )?)
-        }
-        #[cfg(feature = "dtype-c32")]
-        DType::C32 => Tensor::from_typed::<Complex32>(TypedTensor::zeros(shape.to_vec())?),
-        #[cfg(feature = "dtype-c64")]
-        DType::C64 => Tensor::from_typed::<Complex64>(TypedTensor::zeros(shape.to_vec())?),
-        #[allow(unreachable_patterns)]
-        other => return Err(unsupported_dtype("zeros_like_tensor", other)),
-    })
 }
 
 #[cfg(feature = "dtype-c32")]

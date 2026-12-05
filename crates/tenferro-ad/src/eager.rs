@@ -1890,91 +1890,6 @@ impl EagerSession<'_> {
         Ok(value)
     }
 
-    /// A rank-0 untracked constant of a composite, shared within this session.
-    ///
-    /// Composite formulations in other crates (the linalg eager composites) ask for
-    /// their constants here. While gradient recording is off, the constant is uploaded
-    /// once per session and value and the same value is returned afterwards, so it is not
-    /// uniquely owned; with recording on, each call uploads a fresh constant. `value`
-    /// converts as in [`Tensor::full`].
-    ///
-    /// # Examples
-    /// ```rust
-    /// use tenferro_ad::{DType, EagerRuntime};
-    /// let ctx = EagerRuntime::new()?;
-    /// let two = ctx.with_eager_session(&mut tenferro_cpu::CpuEngine::serial(), |s| {
-    ///     let c = s.composite_constant(DType::F64, 2.0)?;
-    ///     s.duplicate_value(&c)
-    /// })?;
-    /// assert_eq!(two.as_slice::<f64>()?, &[2.0]);
-    /// # Ok::<(), tenferro_ad::Error>(())
-    /// ```
-    /// # Errors
-    /// Returns [`Error::TensorRuntime`] when `value` is not representable in `dtype` or
-    /// `dtype` is an externally defined scalar, or a backend error from the upload.
-    #[doc(hidden)]
-    pub fn composite_constant(&mut self, dtype: DType, value: f64) -> Result<EagerTensor> {
-        self.session_constant(Tensor::full(dtype, [0_usize; 0], value)?)
-    }
-
-    /// An untracked compact tensor of `shape` filled with `value`, for a composite.
-    ///
-    /// While gradient recording is off, a float or complex fill runs through the engine's
-    /// [`tenferro_tensor::Engine::fill_scalar`], which a device engine serves from a scalar it
-    /// keeps resident: no host-to-device copy and no duplicated broadcast base per call (#2701).
-    /// Otherwise it is [`Self::full`] (a broadcast view of an uploaded rank-0 value).
-    ///
-    /// # Examples
-    /// ```rust
-    /// use tenferro_ad::{DType, EagerRuntime};
-    /// let ctx = EagerRuntime::new()?;
-    /// let ones = ctx.with_eager_session(&mut tenferro_cpu::CpuEngine::serial(), |s| {
-    ///     let o = s.composite_filled(DType::F64, &[3], 1.0)?;
-    ///     s.duplicate_value(&o)
-    /// })?;
-    /// assert_eq!(ones.as_slice::<f64>()?, &[1.0, 1.0, 1.0]);
-    /// # Ok::<(), tenferro_ad::Error>(())
-    /// ```
-    /// # Errors
-    /// Returns [`Error::TensorRuntime`] when `value` is not representable in `dtype`, the
-    /// shape's element count overflows, or the backend fill or upload fails.
-    #[doc(hidden)]
-    pub fn composite_filled(
-        &mut self,
-        dtype: DType,
-        shape: &[usize],
-        value: f64,
-    ) -> Result<EagerTensor> {
-        let scalar = match dtype {
-            DType::F32 => Some(tenferro_tensor::ContractionScalar::F32(value as f32)),
-            DType::F64 => Some(tenferro_tensor::ContractionScalar::F64(value)),
-            DType::C32 => Some(tenferro_tensor::ContractionScalar::C32(
-                num_complex::Complex32::new(value as f32, 0.0),
-            )),
-            DType::C64 => Some(tenferro_tensor::ContractionScalar::C64(
-                num_complex::Complex64::new(value, 0.0),
-            )),
-            _ => None,
-        };
-        match scalar {
-            Some(scalar) if !eager_grad_recording_enabled() => {
-                tenferro_tensor::validate::checked_shape_product(
-                    "EagerSession::composite_filled",
-                    "shape",
-                    shape,
-                )?;
-                let filled = self
-                    .engine
-                    .fill_scalar(shape, scalar)
-                    .map_err(Error::from)?;
-                // A constant leaf, as `full` makes, so a later gradient taken with respect to it
-                // behaves as before; the filled tensor is adopted, not copied.
-                self.constant_from(filled)
-            }
-            _ => self.full(dtype, shape.to_vec(), value),
-        }
-    }
-
     /// A zero-filled untracked tensor of `dtype` and `shape` on this session's backend.
     ///
     /// # Examples
@@ -2022,8 +1937,13 @@ impl EagerSession<'_> {
     /// An untracked tensor of `dtype` and `shape` on this session's backend with every
     /// element `value`.
     ///
-    /// Only a rank-0 value crosses the host/device boundary, and the result is a
-    /// broadcast view of it, like [`Self::broadcast_in_dim`];
+    /// While gradient recording is off and `dtype` is float or complex, a rank-0 result is
+    /// the session's cached constant (uploaded once per session and value, so a repeated
+    /// call transfers nothing and the returned value is shared, not uniquely owned), and a
+    /// result of rank > 0 is filled by the engine's [`tenferro_tensor::Engine::fill_scalar`]
+    /// with no host-to-device copy (#2701). Otherwise only a rank-0 value crosses the
+    /// host/device boundary and the result is a broadcast view of it, like
+    /// [`Self::broadcast_in_dim`]; every call then makes a distinct constant.
     /// [`Self::duplicate_value`] returns compact storage.
     /// `value` converts as in [`Tensor::full`].
     ///
@@ -2054,6 +1974,20 @@ impl EagerSession<'_> {
         // The target shape is known here, so an element count that overflows
         // `usize` must fail before the scalar is uploaded or broadcast.
         tenferro_tensor::validate::checked_shape_product("EagerSession::full", "shape", &shape)?;
+        if !eager_grad_recording_enabled()
+            && matches!(dtype, DType::F32 | DType::F64 | DType::C32 | DType::C64)
+        {
+            if shape.is_empty() {
+                return self.session_constant(Tensor::full(dtype, [0_usize; 0], value)?);
+            }
+            let scalar = tenferro_tensor::ContractionScalar::from_f64(dtype, value)?;
+            let filled = self
+                .engine
+                .fill_scalar(&shape, scalar)
+                .map_err(Error::from)?;
+            // A constant leaf, adopted without a copy.
+            return self.constant_from(filled);
+        }
         let scalar = self.constant_from_host(Tensor::full(dtype, [0_usize; 0], value)?)?;
         if shape.is_empty() {
             return Ok(scalar);
