@@ -46,19 +46,23 @@ fn typed_tensor_storage_fields_are_accessor_based() {
     let crate_dir = Path::new(env!("CARGO_MANIFEST_DIR"));
     let source = fs::read_to_string(crate_dir.join("src/types.rs"))
         .expect("tenferro-tensor types source must be readable");
+    let memory = fs::read_to_string(crate_dir.join("src/memory.rs"))
+        .expect("tenferro-tensor memory source must be readable");
 
-    assert!(
-        !source.contains("pub buffer: StorageBuffer<T>"),
-        "TypedTensor storage must not expose a public buffer field"
-    );
-    assert!(
-        !source.contains("pub placement: Placement"),
-        "TypedTensor placement must not expose a public field"
-    );
-    assert!(
-        !source.contains("pub id: u64"),
-        "BackendStorageHandle ids must remain opaque"
-    );
+    for text in [&source, &memory] {
+        assert!(
+            !text.contains("pub buffer: StorageBuffer<T>"),
+            "TypedTensor storage must not expose a public buffer field"
+        );
+        assert!(
+            !text.contains("pub placement: Placement"),
+            "TypedTensor placement must not expose a public field"
+        );
+        assert!(
+            !text.contains("pub id: u64"),
+            "BackendStorageHandle ids must remain opaque"
+        );
+    }
     assert!(
         source.contains("pub fn buffer(&self)"),
         "TypedTensor should expose read-only buffer inspection through an accessor"

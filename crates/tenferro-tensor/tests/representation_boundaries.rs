@@ -271,7 +271,8 @@ fn read_mapping_lends_a_host_view_without_copying() {
     let host = TypedTensor::<f64, DynRank, Host>::from_host_vec_col_major(vec![2], vec![1.0, 2.0])
         .unwrap();
     let guard = host.map_read();
-    let view = guard.as_view().unwrap();
+    let view = tenferro_tensor::TypedTensorView::from_slice(vec![guard.len()], vec![1], 0, &guard)
+        .unwrap();
     assert_eq!(view.shape(), &[2]);
     assert_eq!(view.strides(), &[1]);
     assert_eq!(view.get(&[1]), Some(&2.0));

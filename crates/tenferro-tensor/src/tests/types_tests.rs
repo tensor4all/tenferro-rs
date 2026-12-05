@@ -2167,7 +2167,8 @@ fn runtime_error_formats_include_op_name() {
 fn n_elements_invariant_checks_do_not_use_unsafe_unreachable() {
     let source = include_str!("../types.rs");
     assert!(
-        !source.contains("unreachable_unchecked"),
+        !source.contains("unreachable_unchecked")
+            && !include_str!("../memory.rs").contains("unreachable_unchecked"),
         "n_elements invariant checks must never use unsafe unreachable_unchecked"
     );
     assert!(

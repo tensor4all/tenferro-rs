@@ -824,7 +824,7 @@ reason = "Baseline when the check entered CI (#2943): twin present on main, not 
 
 [[allow]]
 kind = "body"
-left = "crates/tenferro-tensor/src/types.rs::len"
+left = "crates/tenferro-tensor/src/memory.rs::len"
 right = "crates/tenferro-tensor/src/types.rs::len"
 reason = "Baseline when the check entered CI (#2943): twin present on main, not yet reviewed individually. Resolve and delete this entry; do not add new ones without review."
 
