@@ -5280,7 +5280,9 @@ impl<'a, R: TensorRank> TypedTensorViewMut<'a, f64, R> {
 /// assert_eq!(tensor.as_slice::<f64>()?, [1.0, 2.0].as_slice());
 /// # Ok::<(), tenferro_tensor::Error>(())
 /// ```
-pub trait TensorScalar: Copy + Clone + Send + Sync + 'static + private::Sealed {
+pub trait TensorScalar:
+    Copy + Clone + Send + Sync + 'static + crate::storage::StorageElement
+{
     /// Real-valued counterpart of this scalar type.
     type Real: TensorScalar;
 
@@ -5541,26 +5543,14 @@ pub trait TensorScalar: Copy + Clone + Send + Sync + 'static + private::Sealed {
     ) -> std::result::Result<TypedTensor<Self>, ReinterpretError<Tensor>>;
 }
 
-mod private {
-    pub trait Sealed {}
-
-    impl Sealed for f64 {}
-    impl Sealed for f32 {}
-    impl Sealed for i32 {}
-    impl Sealed for i64 {}
-    impl Sealed for bool {}
-    impl Sealed for num_complex::Complex64 {}
-    impl Sealed for num_complex::Complex32 {}
-}
-
 macro_rules! impl_tensor_scalar {
-    ($ty:ty, $real:ty, $dtype:ident, $variant:ident) => {
+    ($ty:ty, $real:ty, $variant:ident) => {
         impl TensorScalar for $ty {
             type Real = $real;
 
             #[inline]
             fn dtype() -> DType {
-                DType::$dtype
+                <Self as crate::storage::StorageElement>::STORAGE_DTYPE
             }
 
             fn into_default_scalars(
@@ -5682,13 +5672,13 @@ macro_rules! impl_tensor_scalar {
     };
 }
 
-impl_tensor_scalar!(f64, f64, F64, F64);
-impl_tensor_scalar!(f32, f32, F32, F32);
-impl_tensor_scalar!(i64, i64, I64, I64);
-impl_tensor_scalar!(i32, i32, I32, I32);
-impl_tensor_scalar!(bool, bool, Bool, Bool);
-impl_tensor_scalar!(Complex64, f64, C64, C64);
-impl_tensor_scalar!(Complex32, f32, C32, C32);
+impl_tensor_scalar!(f64, f64, F64);
+impl_tensor_scalar!(f32, f32, F32);
+impl_tensor_scalar!(i64, i64, I64);
+impl_tensor_scalar!(i32, i32, I32);
+impl_tensor_scalar!(bool, bool, Bool);
+impl_tensor_scalar!(Complex64, f64, C64);
+impl_tensor_scalar!(Complex32, f32, C32);
 
 /// Dynamic tensor enum over the supported scalar types.
 ///

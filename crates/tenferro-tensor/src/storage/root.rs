@@ -5,8 +5,8 @@ use std::ops::{Deref, DerefMut, Range};
 use crate::BackendId;
 use tenferro_tensor_core::DType;
 
+use super::element::StorageElement;
 use crate::memory::{DeviceAccessError, DeviceAccessRequest, PreparedDeviceAccess};
-use crate::TensorScalar;
 
 use super::diagnostics::{
     RequestedIdentity, StorageOperation, StorageOperationContext, StorageOperationError,
@@ -245,12 +245,12 @@ pub(crate) enum RootResourcePin {
     Backend(Box<dyn BackendAllocation>),
 }
 
-struct HostByteReadGuard<'a, T: TensorScalar> {
+struct HostByteReadGuard<'a, T: StorageElement> {
     data: &'a [T],
     range: Range<usize>,
 }
 
-struct HostByteWriteGuard<'a, T: TensorScalar> {
+struct HostByteWriteGuard<'a, T: StorageElement> {
     data: &'a mut [T],
     range: Range<usize>,
 }
@@ -258,8 +258,8 @@ struct HostByteWriteGuard<'a, T: TensorScalar> {
 // SAFETY: the allocation is accessed through the group-owned shared/exclusive
 // capabilities. `map_write` is called only for an exclusive group child; the
 // provider trait's `&self` receiver is not itself an access capability.
-unsafe impl<T: TensorScalar> Send for HostAllocation<T> {}
-unsafe impl<T: TensorScalar> Sync for HostAllocation<T> {}
+unsafe impl<T: StorageElement> Send for HostAllocation<T> {}
+unsafe impl<T: StorageElement> Sync for HostAllocation<T> {}
 
 // SAFETY: the provider buffer is `Send + Sync` through `BackendStorage`; all
 // access to the `UnsafeCell` is bounded by the move-only root borrow supplied
@@ -267,7 +267,7 @@ unsafe impl<T: TensorScalar> Sync for HostAllocation<T> {}
 unsafe impl<T: Send + Sync + 'static> Send for BackendStorageAllocation<T> {}
 unsafe impl<T: Send + Sync + 'static> Sync for BackendStorageAllocation<T> {}
 
-fn host_bytes<T: TensorScalar>(data: &[T], range: Range<usize>) -> &[u8] {
+fn host_bytes<T: StorageElement>(data: &[T], range: Range<usize>) -> &[u8] {
     let byte_len = data
         .len()
         .checked_mul(std::mem::size_of::<T>())
@@ -283,7 +283,7 @@ fn host_bytes<T: TensorScalar>(data: &[T], range: Range<usize>) -> &[u8] {
     }
 }
 
-fn host_bytes_mut<T: TensorScalar>(data: &mut [T], range: Range<usize>) -> &mut [u8] {
+fn host_bytes_mut<T: StorageElement>(data: &mut [T], range: Range<usize>) -> &mut [u8] {
     let byte_len = data
         .len()
         .checked_mul(std::mem::size_of::<T>())
@@ -300,7 +300,7 @@ fn host_bytes_mut<T: TensorScalar>(data: &mut [T], range: Range<usize>) -> &mut 
     }
 }
 
-impl<T: TensorScalar> Deref for HostByteReadGuard<'_, T> {
+impl<T: StorageElement> Deref for HostByteReadGuard<'_, T> {
     type Target = [u8];
 
     fn deref(&self) -> &Self::Target {
@@ -308,13 +308,13 @@ impl<T: TensorScalar> Deref for HostByteReadGuard<'_, T> {
     }
 }
 
-impl<T: TensorScalar> AsRef<[u8]> for HostByteReadGuard<'_, T> {
+impl<T: StorageElement> AsRef<[u8]> for HostByteReadGuard<'_, T> {
     fn as_ref(&self) -> &[u8] {
         self
     }
 }
 
-impl<T: TensorScalar> Deref for HostByteWriteGuard<'_, T> {
+impl<T: StorageElement> Deref for HostByteWriteGuard<'_, T> {
     type Target = [u8];
 
     fn deref(&self) -> &Self::Target {
@@ -322,25 +322,25 @@ impl<T: TensorScalar> Deref for HostByteWriteGuard<'_, T> {
     }
 }
 
-impl<T: TensorScalar> DerefMut for HostByteWriteGuard<'_, T> {
+impl<T: StorageElement> DerefMut for HostByteWriteGuard<'_, T> {
     fn deref_mut(&mut self) -> &mut Self::Target {
         host_bytes_mut(self.data, self.range.clone())
     }
 }
 
-impl<T: TensorScalar> AsRef<[u8]> for HostByteWriteGuard<'_, T> {
+impl<T: StorageElement> AsRef<[u8]> for HostByteWriteGuard<'_, T> {
     fn as_ref(&self) -> &[u8] {
         self
     }
 }
 
-impl<T: TensorScalar> AsMut<[u8]> for HostByteWriteGuard<'_, T> {
+impl<T: StorageElement> AsMut<[u8]> for HostByteWriteGuard<'_, T> {
     fn as_mut(&mut self) -> &mut [u8] {
         self
     }
 }
 
-impl<T: TensorScalar> std::fmt::Debug for HostAllocation<T> {
+impl<T: StorageElement> std::fmt::Debug for HostAllocation<T> {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         formatter
             .debug_struct("HostAllocation")
@@ -355,7 +355,7 @@ impl<T: TensorScalar> std::fmt::Debug for HostAllocation<T> {
     }
 }
 
-unsafe impl<T: TensorScalar> BackendAllocation for HostAllocation<T> {
+unsafe impl<T: StorageElement> BackendAllocation for HostAllocation<T> {
     fn root_extent(&self) -> RootResourceExtent {
         self.extent
     }
@@ -381,9 +381,9 @@ unsafe impl<T: TensorScalar> BackendAllocation for HostAllocation<T> {
         span: RootBoundSpan,
         dtype: DType,
     ) -> Result<ProviderReadMapping<'_>, AccessError> {
-        if !supported_representation(T::dtype(), dtype) {
+        if !supported_representation(T::STORAGE_DTYPE, dtype) {
             return Err(AccessError::DTypeMismatch {
-                expected: T::dtype(),
+                expected: T::STORAGE_DTYPE,
                 actual: dtype,
             });
         }
@@ -411,9 +411,9 @@ unsafe impl<T: TensorScalar> BackendAllocation for HostAllocation<T> {
         span: RootBoundSpan,
         dtype: DType,
     ) -> Result<ProviderWriteMapping<'_>, AccessError> {
-        if !supported_representation(T::dtype(), dtype) {
+        if !supported_representation(T::STORAGE_DTYPE, dtype) {
             return Err(AccessError::DTypeMismatch {
-                expected: T::dtype(),
+                expected: T::STORAGE_DTYPE,
                 actual: dtype,
             });
         }
@@ -517,15 +517,15 @@ unsafe impl<T: Send + Sync + 'static> BackendAllocation for BackendStorageAlloca
     }
 }
 
-impl<T: TensorScalar> HostAllocation<T> {
-    fn host_slice_as<U: TensorScalar>(
+impl<T: StorageElement> HostAllocation<T> {
+    fn host_slice_as<U: StorageElement>(
         &self,
         span: RootBoundSpan,
         dtype: DType,
     ) -> Result<&[U], AccessError> {
-        if dtype != U::dtype() || !supported_representation(T::dtype(), dtype) {
+        if dtype != U::STORAGE_DTYPE || !supported_representation(T::STORAGE_DTYPE, dtype) {
             return Err(AccessError::DTypeMismatch {
-                expected: T::dtype(),
+                expected: T::STORAGE_DTYPE,
                 actual: dtype,
             });
         }
@@ -554,14 +554,14 @@ impl<T: TensorScalar> HostAllocation<T> {
     }
 
     #[allow(clippy::mut_from_ref)]
-    fn host_slice_as_mut<U: TensorScalar>(
+    fn host_slice_as_mut<U: StorageElement>(
         &self,
         span: RootBoundSpan,
         dtype: DType,
     ) -> Result<&mut [U], AccessError> {
-        if dtype != U::dtype() || !supported_representation(T::dtype(), dtype) {
+        if dtype != U::STORAGE_DTYPE || !supported_representation(T::STORAGE_DTYPE, dtype) {
             return Err(AccessError::DTypeMismatch {
-                expected: T::dtype(),
+                expected: T::STORAGE_DTYPE,
                 actual: dtype,
             });
         }
@@ -614,11 +614,11 @@ fn dtype_size(dtype: DType) -> usize {
     }
 }
 
-pub(crate) trait HostRoot: TensorScalar {
+pub(crate) trait HostRoot: StorageElement {
     fn into_pin(extent: RootResourceExtent, data: Vec<Self>) -> RootResourcePin;
 }
 
-fn cast_host_vec<T: TensorScalar, U: TensorScalar>(data: Vec<T>) -> Vec<U> {
+fn cast_host_vec<T: StorageElement, U: StorageElement>(data: Vec<T>) -> Vec<U> {
     assert_eq!(std::mem::size_of::<T>(), std::mem::size_of::<U>());
     assert_eq!(std::mem::align_of::<T>(), std::mem::align_of::<U>());
     let mut data = std::mem::ManuallyDrop::new(data);
@@ -627,9 +627,9 @@ fn cast_host_vec<T: TensorScalar, U: TensorScalar>(data: Vec<T>) -> Vec<U> {
     unsafe { Vec::from_raw_parts(data.as_mut_ptr().cast::<U>(), data.len(), data.capacity()) }
 }
 
-impl<T: TensorScalar> HostRoot for T {
+impl<T: StorageElement> HostRoot for T {
     fn into_pin(extent: RootResourceExtent, data: Vec<Self>) -> RootResourcePin {
-        match T::dtype() {
+        match T::STORAGE_DTYPE {
             DType::F32 => RootResourcePin::HostF32(HostAllocation {
                 recycler: None,
                 extent,
@@ -665,10 +665,10 @@ impl<T: TensorScalar> HostRoot for T {
                 extent,
                 data: UnsafeCell::new(crate::memory::StorageBuffer::Host(cast_host_vec(data))),
             }),
-            // INVARIANT: `TensorScalar` is sealed to the preset scalars, so a type
+            // INVARIANT: `StorageElement` is sealed to the preset scalars, so a type
             // parameter can never report an externally defined dtype. External
             // payloads are caller-owned and have their own root.
-            DType::External(_) => unreachable!("TensorScalar is sealed to the presets"),
+            DType::External(_) => unreachable!("StorageElement is sealed to the presets"),
         }
     }
 }
@@ -802,7 +802,7 @@ impl RootResourcePin {
         }
     }
 
-    fn host_slice<T: TensorScalar>(
+    fn host_slice<T: StorageElement>(
         &self,
         span: RootBoundSpan,
         dtype: DType,
@@ -819,7 +819,7 @@ impl RootResourcePin {
         }
     }
 
-    fn host_slice_mut<T: TensorScalar>(
+    fn host_slice_mut<T: StorageElement>(
         &self,
         span: RootBoundSpan,
         dtype: DType,
@@ -981,7 +981,7 @@ pub(crate) fn import_backend_buffer<T: Send + Sync + 'static>(
 }
 
 /// Import one host vector as the unique root for a typed tensor owner.
-pub(crate) fn import_host_vec<T: TensorScalar>(
+pub(crate) fn import_host_vec<T: StorageElement>(
     data: Vec<T>,
 ) -> Result<OwnedStorage, Box<StorageOperationError<RootImportError>>> {
     static NEXT_HOST_ALLOCATION: std::sync::atomic::AtomicU64 =
@@ -1083,7 +1083,7 @@ impl OwnedStorage {
         self.pin.backend_buffer_mut::<T>()
     }
 
-    pub(crate) fn set_host_recycler<T: TensorScalar>(
+    pub(crate) fn set_host_recycler<T: StorageElement>(
         &mut self,
         recycler: std::sync::Weak<dyn HostBufferRecycler<T>>,
     ) -> Result<(), AccessError> {
@@ -1175,7 +1175,7 @@ impl<'a> StorageRef<'a> {
         })
     }
 
-    pub(super) fn host_slice<T: TensorScalar>(
+    pub(super) fn host_slice<T: StorageElement>(
         &self,
         span: RootBoundSpan,
         dtype: DType,
@@ -1242,7 +1242,7 @@ impl<'a> StorageMut<'a> {
         })
     }
 
-    pub(super) fn host_slice_mut<T: TensorScalar>(
+    pub(super) fn host_slice_mut<T: StorageElement>(
         &self,
         span: RootBoundSpan,
         dtype: DType,

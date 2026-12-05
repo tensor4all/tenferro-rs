@@ -6,8 +6,8 @@ use std::ptr::NonNull;
 
 use tenferro_tensor_core::{DType, StrideVec, TensorLayout, TensorRank};
 
+use super::element::StorageElement;
 use crate::memory::{DeviceAccessError, DeviceAccessRequest, PreparedDeviceAccess};
-use crate::TensorScalar;
 
 use super::identity::{RootResourceId, RootResourceIdentity};
 use super::root::{StorageMut, StorageRef};
@@ -347,7 +347,7 @@ fn make_descriptor<T, R>(
     require_injective: bool,
 ) -> Result<(CheckedDescriptor<R>, Option<WriteInjectivityProof>), AccessError>
 where
-    T: TensorScalar,
+    T: StorageElement,
     R: TensorRank,
 {
     owner.validate_bound_span(&span).map_err(invalid_layout)?;
@@ -429,7 +429,7 @@ where
             span,
             layout: checked_layout,
             logical: layout,
-            dtype: T::dtype(),
+            dtype: T::STORAGE_DTYPE,
             element_size,
         },
         proof,
@@ -441,7 +441,7 @@ impl<'a, R: TensorRank> CheckedRead<'a, R> {
         Self { owner, descriptor }
     }
 
-    pub(crate) fn new<T: TensorScalar>(
+    pub(crate) fn new<T: StorageElement>(
         owner: StorageRef<'a>,
         span: RootBoundSpan,
         shape: R::Shape,
@@ -470,7 +470,7 @@ impl<'a, R: TensorRank> CheckedWrite<'a, R> {
         }
     }
 
-    pub(crate) fn new<T: TensorScalar>(
+    pub(crate) fn new<T: StorageElement>(
         owner: StorageMut<'a>,
         span: RootBoundSpan,
         shape: R::Shape,
@@ -495,7 +495,7 @@ impl<'a, R: TensorRank> CheckedWrite<'a, R> {
 }
 
 /// Build the one checked descriptor retained by an allocation-group record.
-pub(crate) fn validate_descriptor<T: TensorScalar, R: TensorRank>(
+pub(crate) fn validate_descriptor<T: StorageElement, R: TensorRank>(
     owner: RootResourceId,
     span: RootBoundSpan,
     shape: R::Shape,
@@ -506,14 +506,14 @@ pub(crate) fn validate_descriptor<T: TensorScalar, R: TensorRank>(
     make_descriptor::<T, R>(owner, span, shape, strides, offset, require_injective)
 }
 
-struct TypedReadAccess<'a, T: TensorScalar> {
+struct TypedReadAccess<'a, T: StorageElement> {
     mapping: ProviderReadMapping<'a>,
     pointer: NonNull<T>,
     len: usize,
     _borrow: PhantomData<&'a T>,
 }
 
-impl<T: TensorScalar> fmt::Debug for TypedReadAccess<'_, T> {
+impl<T: StorageElement> fmt::Debug for TypedReadAccess<'_, T> {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         formatter
             .debug_struct("TypedReadAccess")
@@ -522,7 +522,7 @@ impl<T: TensorScalar> fmt::Debug for TypedReadAccess<'_, T> {
     }
 }
 
-impl<'a, T: TensorScalar> TypedReadAccess<'a, T> {
+impl<'a, T: StorageElement> TypedReadAccess<'a, T> {
     fn new(mapping: ProviderReadMapping<'a>, expected_bytes: usize) -> Result<Self, AccessError> {
         let bytes = mapping.bytes();
         if bytes.len() != expected_bytes {
@@ -554,14 +554,14 @@ impl<'a, T: TensorScalar> TypedReadAccess<'a, T> {
     }
 }
 
-struct TypedWriteAccess<'a, T: TensorScalar> {
+struct TypedWriteAccess<'a, T: StorageElement> {
     mapping: ProviderWriteMapping<'a>,
     pointer: NonNull<T>,
     len: usize,
     _borrow: PhantomData<&'a mut T>,
 }
 
-impl<'a, T: TensorScalar> TypedWriteAccess<'a, T> {
+impl<'a, T: StorageElement> TypedWriteAccess<'a, T> {
     fn new(
         mut mapping: ProviderWriteMapping<'a>,
         expected_bytes: usize,
@@ -598,13 +598,13 @@ impl<'a, T: TensorScalar> TypedWriteAccess<'a, T> {
     }
 }
 
-pub(crate) struct PreparedContiguousRead<'a, T: TensorScalar, R: TensorRank> {
+pub(crate) struct PreparedContiguousRead<'a, T: StorageElement, R: TensorRank> {
     access: TypedReadAccess<'a, T>,
     element_range: Range<usize>,
     _rank: PhantomData<R>,
 }
 
-impl<T: TensorScalar, R: TensorRank> PreparedContiguousRead<'_, T, R> {
+impl<T: StorageElement, R: TensorRank> PreparedContiguousRead<'_, T, R> {
     pub(crate) fn as_slice(&self) -> &[T] {
         self.access.as_slice(self.element_range.clone())
     }
@@ -614,13 +614,13 @@ impl<T: TensorScalar, R: TensorRank> PreparedContiguousRead<'_, T, R> {
     }
 }
 
-pub(crate) struct PreparedContiguousWrite<'a, T: TensorScalar, R: TensorRank> {
+pub(crate) struct PreparedContiguousWrite<'a, T: StorageElement, R: TensorRank> {
     access: TypedWriteAccess<'a, T>,
     element_range: Range<usize>,
     _rank: PhantomData<R>,
 }
 
-impl<T: TensorScalar, R: TensorRank> PreparedContiguousWrite<'_, T, R> {
+impl<T: StorageElement, R: TensorRank> PreparedContiguousWrite<'_, T, R> {
     pub(crate) fn as_slice_mut(&mut self) -> &mut [T] {
         self.access.as_slice_mut(self.element_range.clone())
     }
@@ -630,17 +630,17 @@ impl<T: TensorScalar, R: TensorRank> PreparedContiguousWrite<'_, T, R> {
     }
 }
 
-pub(crate) struct PreparedStridedRead<'a, T: TensorScalar, R: TensorRank> {
+pub(crate) struct PreparedStridedRead<'a, T: StorageElement, R: TensorRank> {
     access: TypedReadAccess<'a, T>,
     plan: Box<CheckedStrided<R>>,
 }
 
-pub(crate) struct PreparedStridedWrite<'a, T: TensorScalar, R: TensorRank> {
+pub(crate) struct PreparedStridedWrite<'a, T: StorageElement, R: TensorRank> {
     access: TypedWriteAccess<'a, T>,
     plan: Box<CheckedStrided<R>>,
 }
 
-pub(crate) struct PreparedStridedIter<'i, 'a, T: TensorScalar, R: TensorRank> {
+pub(crate) struct PreparedStridedIter<'i, 'a, T: StorageElement, R: TensorRank> {
     access: &'i TypedReadAccess<'a, T>,
     plan: &'i CheckedStrided<R>,
     coordinate: Box<[usize]>,
@@ -648,7 +648,7 @@ pub(crate) struct PreparedStridedIter<'i, 'a, T: TensorScalar, R: TensorRank> {
     remaining: usize,
 }
 
-pub(crate) struct PreparedStridedIterMut<'i, 'a, T: TensorScalar, R: TensorRank> {
+pub(crate) struct PreparedStridedIterMut<'i, 'a, T: StorageElement, R: TensorRank> {
     access: &'i mut TypedWriteAccess<'a, T>,
     plan: &'i CheckedStrided<R>,
     coordinate: Box<[usize]>,
@@ -681,7 +681,7 @@ fn advance_cursor<R: TensorRank>(
     }
 }
 
-impl<'i, 'a, T: TensorScalar, R: TensorRank> Iterator for PreparedStridedIter<'i, 'a, T, R> {
+impl<'i, 'a, T: StorageElement, R: TensorRank> Iterator for PreparedStridedIter<'i, 'a, T, R> {
     type Item = &'i T;
 
     fn next(&mut self) -> Option<Self::Item> {
@@ -702,7 +702,7 @@ impl<'i, 'a, T: TensorScalar, R: TensorRank> Iterator for PreparedStridedIter<'i
     }
 }
 
-impl<'i, 'a, T: TensorScalar, R: TensorRank> Iterator for PreparedStridedIterMut<'i, 'a, T, R> {
+impl<'i, 'a, T: StorageElement, R: TensorRank> Iterator for PreparedStridedIterMut<'i, 'a, T, R> {
     type Item = &'i mut T;
 
     fn next(&mut self) -> Option<Self::Item> {
@@ -723,7 +723,7 @@ impl<'i, 'a, T: TensorScalar, R: TensorRank> Iterator for PreparedStridedIterMut
     }
 }
 
-impl<'a, T: TensorScalar, R: TensorRank> PreparedStridedRead<'a, T, R> {
+impl<'a, T: StorageElement, R: TensorRank> PreparedStridedRead<'a, T, R> {
     pub(crate) fn iter_strided(&self) -> PreparedStridedIter<'_, 'a, T, R> {
         // INVARIANT: one coordinate buffer is allocated per prepared iterator,
         // not per element; rank is bounded by the validated tensor layout.
@@ -737,7 +737,7 @@ impl<'a, T: TensorScalar, R: TensorRank> PreparedStridedRead<'a, T, R> {
     }
 }
 
-impl<'a, T: TensorScalar, R: TensorRank> PreparedStridedWrite<'a, T, R> {
+impl<'a, T: StorageElement, R: TensorRank> PreparedStridedWrite<'a, T, R> {
     pub(crate) fn iter_strided_mut<'i>(&'i mut self) -> PreparedStridedIterMut<'i, 'a, T, R> {
         // INVARIANT: one coordinate buffer is allocated per prepared iterator,
         // not per element; rank is bounded by the validated tensor layout.
@@ -751,39 +751,39 @@ impl<'a, T: TensorScalar, R: TensorRank> PreparedStridedWrite<'a, T, R> {
     }
 }
 
-pub(crate) enum PreparedHostRead<'a, T: TensorScalar, R: TensorRank> {
+pub(crate) enum PreparedHostRead<'a, T: StorageElement, R: TensorRank> {
     Contiguous(PreparedContiguousRead<'a, T, R>),
     Strided(PreparedStridedRead<'a, T, R>),
 }
 
-pub(crate) enum PreparedHostWrite<'a, T: TensorScalar, R: TensorRank> {
+pub(crate) enum PreparedHostWrite<'a, T: StorageElement, R: TensorRank> {
     Contiguous(PreparedContiguousWrite<'a, T, R>),
     Strided(PreparedStridedWrite<'a, T, R>),
 }
 
-pub(crate) struct PreparedDeviceRead<'a, T: TensorScalar, R: TensorRank> {
+pub(crate) struct PreparedDeviceRead<'a, T: StorageElement, R: TensorRank> {
     checked: CheckedRead<'a, R>,
     provider_state: Box<dyn PreparedDeviceAccess>,
     _scalar: PhantomData<T>,
 }
 
-pub(crate) struct PreparedDeviceWrite<'a, T: TensorScalar, R: TensorRank> {
+pub(crate) struct PreparedDeviceWrite<'a, T: StorageElement, R: TensorRank> {
     checked: CheckedWrite<'a, R>,
     provider_state: Box<dyn PreparedDeviceAccess>,
     _scalar: PhantomData<T>,
 }
 
-pub(crate) enum PreparedRead<'a, T: TensorScalar, R: TensorRank> {
+pub(crate) enum PreparedRead<'a, T: StorageElement, R: TensorRank> {
     Host(PreparedHostRead<'a, T, R>),
     Device(PreparedDeviceRead<'a, T, R>),
 }
 
-pub(crate) enum PreparedWrite<'a, T: TensorScalar, R: TensorRank> {
+pub(crate) enum PreparedWrite<'a, T: StorageElement, R: TensorRank> {
     Host(PreparedHostWrite<'a, T, R>),
     Device(PreparedDeviceWrite<'a, T, R>),
 }
 
-impl<'a, T: TensorScalar, R: TensorRank> PreparedRead<'a, T, R> {
+impl<'a, T: StorageElement, R: TensorRank> PreparedRead<'a, T, R> {
     pub(crate) fn into_device_state(
         self,
     ) -> Result<Box<dyn PreparedDeviceAccess + 'a>, AccessError> {
@@ -808,7 +808,7 @@ impl<'a, T: TensorScalar, R: TensorRank> PreparedRead<'a, T, R> {
     }
 }
 
-impl<'a, T: TensorScalar, R: TensorRank> PreparedWrite<'a, T, R> {
+impl<'a, T: StorageElement, R: TensorRank> PreparedWrite<'a, T, R> {
     pub(crate) fn into_device_state(
         self,
     ) -> Result<Box<dyn PreparedDeviceAccess + 'a>, AccessError> {
@@ -835,12 +835,12 @@ impl<'a, T: TensorScalar, R: TensorRank> PreparedWrite<'a, T, R> {
     }
 }
 
-fn typed_mapping_error<T: TensorScalar>(
+fn typed_mapping_error<T: StorageElement>(
     descriptor: &CheckedDescriptor<impl TensorRank>,
 ) -> Option<AccessError> {
-    (descriptor.dtype() != T::dtype()).then_some(AccessError::DTypeMismatch {
+    (descriptor.dtype() != T::STORAGE_DTYPE).then_some(AccessError::DTypeMismatch {
         expected: descriptor.dtype(),
-        actual: T::dtype(),
+        actual: T::STORAGE_DTYPE,
     })
 }
 
@@ -874,7 +874,7 @@ fn device_request<'a, R: TensorRank>(
     )
 }
 
-pub(crate) fn prepare_read<'a, T: TensorScalar, R: TensorRank>(
+pub(crate) fn prepare_read<'a, T: StorageElement, R: TensorRank>(
     checked: CheckedRead<'a, R>,
     target: AccessTarget,
 ) -> Result<PreparedRead<'a, T, R>, PreparedReadFailure<'a, R>> {
@@ -925,7 +925,7 @@ pub(crate) fn prepare_read<'a, T: TensorScalar, R: TensorRank>(
     Ok(PreparedRead::Host(host))
 }
 
-pub(crate) fn prepare_write<'a, T: TensorScalar, R: TensorRank>(
+pub(crate) fn prepare_write<'a, T: StorageElement, R: TensorRank>(
     checked: CheckedWrite<'a, R>,
     target: AccessTarget,
 ) -> Result<PreparedWrite<'a, T, R>, PreparedWriteFailure<'a, R>> {

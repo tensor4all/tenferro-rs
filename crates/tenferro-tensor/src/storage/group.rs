@@ -3,11 +3,12 @@ use std::marker::PhantomData;
 use std::mem::{align_of, size_of};
 use std::ptr::NonNull;
 
-use crate::types::{shape_vec, stride_vec, tensor_from_group, tensor_view_from_group};
+use crate::types::{tensor_from_group, tensor_view_from_group};
 use tenferro_tensor_core::{DType, DynRank, TensorLayout, TensorRank};
 
+use super::element::StorageElement;
 use crate::memory::Placement;
-use crate::{TensorRead, TensorScalar};
+use crate::TensorRead;
 use tinyvec::TinyVec;
 
 use super::identity::RootResourceId;
@@ -323,7 +324,7 @@ impl<T, R: TensorRank> std::fmt::Debug for GroupReadView<'_, T, R> {
     }
 }
 
-impl<'a, T: TensorScalar, R: TensorRank> GroupReadView<'a, T, R> {
+impl<'a, T: StorageElement, R: TensorRank> GroupReadView<'a, T, R> {
     pub(crate) fn descriptor(&self) -> &DescriptorRecord {
         &self.descriptor
     }
@@ -498,7 +499,7 @@ impl<T, R: TensorRank> std::fmt::Debug for GroupWriteView<'_, T, R> {
     }
 }
 
-impl<'a, T: TensorScalar, R: TensorRank> GroupWriteView<'a, T, R> {
+impl<'a, T: StorageElement, R: TensorRank> GroupWriteView<'a, T, R> {
     pub(crate) fn descriptor(&self) -> &DescriptorRecord {
         &self.descriptor
     }
@@ -780,7 +781,7 @@ impl AllocationGroup {
         descriptor.placement = placement;
     }
 
-    pub(crate) fn from_host_vec<T: TensorScalar, R: TensorRank>(
+    pub(crate) fn from_host_vec<T: StorageElement, R: TensorRank>(
         shape: R::Shape,
         data: Vec<T>,
     ) -> Result<(Self, DescriptorSlot), GroupError> {
@@ -816,7 +817,7 @@ impl AllocationGroup {
 
     /// Build one compact descriptor by consuming a scalar-independent provider root.
     #[doc(hidden)]
-    pub fn from_backend_allocation<T: TensorScalar, R: TensorRank>(
+    pub fn from_backend_allocation<T: StorageElement, R: TensorRank>(
         shape: R::Shape,
         allocation: Box<dyn BackendAllocation>,
     ) -> Result<(Self, DescriptorSlot), GroupError> {
@@ -851,7 +852,7 @@ impl AllocationGroup {
         Ok((group, slot))
     }
 
-    pub(crate) fn from_backend_buffer<T: TensorScalar, R: TensorRank>(
+    pub(crate) fn from_backend_buffer<T: StorageElement, R: TensorRank>(
         shape: R::Shape,
         buffer: crate::memory::StorageBuffer<T>,
     ) -> Result<(Self, DescriptorSlot), GroupError> {
@@ -909,7 +910,7 @@ impl AllocationGroup {
         Ok(AllocationSlot(slot))
     }
 
-    pub(crate) fn insert_descriptor<T: TensorScalar, R: TensorRank>(
+    pub(crate) fn insert_descriptor<T: StorageElement, R: TensorRank>(
         &mut self,
         allocation: AllocationSlot,
         input: DescriptorInput<R>,
@@ -1055,7 +1056,7 @@ impl AllocationGroup {
     // INVARIANT: returning the unchanged move-only group with validation
     // failure is required so consuming callers can recover its owner.
     #[allow(clippy::result_large_err)]
-    pub(crate) fn reinterpret_descriptor<T: TensorScalar, U: TensorScalar>(
+    pub(crate) fn reinterpret_descriptor<T: StorageElement, U: StorageElement>(
         mut self,
         slot: DescriptorSlot,
         shape: Vec<usize>,
@@ -1066,12 +1067,12 @@ impl AllocationGroup {
             Ok((index, descriptor)) => (index, descriptor.clone()),
             Err(error) => return Err((self, error)),
         };
-        if descriptor.dtype() != T::dtype() {
+        if descriptor.dtype() != T::STORAGE_DTYPE {
             return Err((
                 self,
                 GroupError::DTypeMismatch {
                     expected: descriptor.dtype(),
-                    actual: T::dtype(),
+                    actual: T::STORAGE_DTYPE,
                 },
             ));
         }
@@ -1117,8 +1118,8 @@ impl AllocationGroup {
             ));
         }
         let layout = match TensorLayout::<DynRank>::from_parts(
-            shape_vec(&shape),
-            stride_vec(&strides),
+            shape.iter().copied().collect(),
+            strides.iter().copied().collect(),
             offset,
             span.byte_len() / target_element_size,
         ) {
@@ -1171,7 +1172,7 @@ impl AllocationGroup {
         Ok(self)
     }
 
-    pub(crate) fn view<T: TensorScalar, R: TensorRank>(
+    pub(crate) fn view<T: StorageElement, R: TensorRank>(
         &self,
         slot: DescriptorSlot,
     ) -> Result<GroupReadView<'_, T, R>, GroupError> {
@@ -1217,7 +1218,7 @@ impl AllocationGroup {
         })
     }
 
-    pub(crate) fn prepare_device_read_for_layout<T: TensorScalar, R: TensorRank>(
+    pub(crate) fn prepare_device_read_for_layout<T: StorageElement, R: TensorRank>(
         &self,
         slot: DescriptorSlot,
         layout: &TensorLayout<R>,
@@ -1236,7 +1237,7 @@ impl AllocationGroup {
         Ok(self.resolve_descriptor(slot)?.1.allocation)
     }
 
-    pub(crate) fn set_host_recycler<T: TensorScalar>(
+    pub(crate) fn set_host_recycler<T: StorageElement>(
         &mut self,
         allocation_index: usize,
         recycler: std::sync::Weak<dyn super::root::HostBufferRecycler<T>>,
@@ -1261,7 +1262,7 @@ impl AllocationGroup {
             .host_buffer::<T>()
     }
 
-    pub(crate) fn host_root_metadata<T: TensorScalar>(
+    pub(crate) fn host_root_metadata<T: StorageElement>(
         &self,
         slot: DescriptorSlot,
     ) -> Option<(usize, usize)> {
@@ -1460,7 +1461,7 @@ impl AllocationGroup {
         })
     }
 
-    pub(crate) fn prepare_device_write_for_layout<T: TensorScalar, R: TensorRank>(
+    pub(crate) fn prepare_device_write_for_layout<T: StorageElement, R: TensorRank>(
         &mut self,
         slot: DescriptorSlot,
         layout: &TensorLayout<R>,
@@ -1472,7 +1473,7 @@ impl AllocationGroup {
             .prepare_device_write_for_layout(layout)
     }
 
-    pub(crate) fn view_mut<T: TensorScalar, R: TensorRank>(
+    pub(crate) fn view_mut<T: StorageElement, R: TensorRank>(
         &mut self,
         slot: DescriptorSlot,
     ) -> Result<GroupWriteView<'_, T, R>, GroupError> {
@@ -1508,7 +1509,7 @@ impl AllocationGroup {
         })
     }
 
-    pub(crate) fn split_mut<T: TensorScalar, R: TensorRank>(
+    pub(crate) fn split_mut<T: StorageElement, R: TensorRank>(
         &mut self,
         slots: &[DescriptorSlot],
     ) -> Result<Vec<GroupWriteView<'_, T, R>>, DisjointViewError> {
@@ -1923,13 +1924,13 @@ impl AllocationGroup {
     }
 }
 
-fn check_typed<T: TensorScalar, R: TensorRank>(
+fn check_typed<T: StorageElement, R: TensorRank>(
     descriptor: &DescriptorRecord,
 ) -> Result<(), GroupError> {
-    if descriptor.dtype() != T::dtype() {
+    if descriptor.dtype() != T::STORAGE_DTYPE {
         return Err(GroupError::DTypeMismatch {
             expected: descriptor.dtype(),
-            actual: T::dtype(),
+            actual: T::STORAGE_DTYPE,
         });
     }
     if let Some(expected) = R::RANK {

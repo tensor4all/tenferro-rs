@@ -3,12 +3,14 @@
 #![allow(dead_code)]
 
 mod diagnostics;
+mod element;
 mod group;
 mod identity;
 mod prepared;
 mod root;
 mod span;
 
+pub(crate) use element::StorageElement;
 pub use group::{AllocationGroup, DescriptorSlot, GroupError};
 pub(crate) use group::{AllocationSlot, GroupReadView, GroupWriteView};
 
