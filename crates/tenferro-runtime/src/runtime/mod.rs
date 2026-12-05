@@ -7,6 +7,7 @@ mod error;
 mod event_domain;
 mod execution;
 mod extension;
+mod extension_destination;
 mod extension_provider;
 mod identity;
 mod policy;
@@ -54,6 +55,7 @@ pub use event_domain::{
 };
 pub use execution::Prepared;
 pub use extension::{ExtensionModule, ExtensionModuleId, ExtensionModuleRegistrar};
+pub use extension_destination::PreparedExtensionDestination;
 pub use extension_provider::{ExtensionEngine, ExtensionPlanningConfig, ExtensionPrepareRequest};
 pub use identity::{
     EngineId, ExecutionContextIdentity, HardwareClassId, ProviderDeviceIdentity, ProviderId,

@@ -31,6 +31,8 @@ struct RuntimeArgs {
     family_id: Path,
     op_type: Path,
     execute_reads: Option<Path>,
+    execute_into: Option<Path>,
+    destination_modes: Option<Path>,
     execute_on_borrowed_engine: Option<Path>,
     borrowed_engine_supported: Option<Path>,
     backend_bound: Path,
@@ -69,6 +71,8 @@ impl Parse for RuntimeArgs {
         let mut family_id = None;
         let mut op_type = None;
         let mut execute_reads = None;
+        let mut execute_into = None;
+        let mut destination_modes = None;
         let mut execute_on_borrowed_engine = None;
         let mut borrowed_engine_supported = None;
         let mut backend_bound = None;
@@ -81,6 +85,8 @@ impl Parse for RuntimeArgs {
                 "family_id" => family_id = Some(input.parse()?),
                 "op_type" => op_type = Some(input.parse()?),
                 "execute_reads" => execute_reads = Some(input.parse()?),
+                "execute_into" => execute_into = Some(input.parse()?),
+                "destination_modes" => destination_modes = Some(input.parse()?),
                 "execute_on_borrowed_engine" => execute_on_borrowed_engine = Some(input.parse()?),
                 "borrowed_engine_supported" => borrowed_engine_supported = Some(input.parse()?),
                 "backend_bound" => backend_bound = Some(input.parse()?),
@@ -102,6 +108,8 @@ impl Parse for RuntimeArgs {
             family_id: required(family_id, "family_id")?,
             op_type: required(op_type, "op_type")?,
             execute_reads,
+            execute_into,
+            destination_modes,
             execute_on_borrowed_engine,
             borrowed_engine_supported,
             backend_bound: backend_bound
@@ -128,7 +136,7 @@ pub fn derive_extension_family_id(input: TokenStream) -> TokenStream {
 /// Generate a standard extension module, preparation engine, and prepared
 /// operation.
 ///
-/// Exactly one execution route must be supplied.
+/// Exactly one owned-output execution route must be supplied.
 ///
 /// * `execute_reads` runs the operation inside the runtime-formed context and
 ///   has this signature:
@@ -143,6 +151,13 @@ pub fn derive_extension_family_id(input: TokenStream) -> TokenStream {
 ///   `fn(&OpType, &mut dyn Engine, &mut ExtensionCacheStore, &[TensorRead<'_>])`.
 ///   With it, the generated owner entry forms the session itself and hands the
 ///   extension only a session, so no operation ever runs on the owner.
+///
+/// To also support caller-owned CPU destinations, supply both `execute_into`
+/// and `destination_modes`. The latter has signature
+/// `fn(&OpType) -> &'static [DestMode]`. The destination callback has signature
+/// `fn<B: Engine + ?Sized>(&OpType, &[TensorRead<'_>], Dest<TensorWrite<'_>>,
+/// &mut ExtensionExecutionContext<'_, B>) -> tenferro_tensor::Result<()>`.
+/// The runtime currently admits `DestMode::Accumulate` for compact host buffers.
 ///
 /// The removed legacy `execute` argument is rejected, not silently ignored.
 #[proc_macro]
@@ -273,6 +288,8 @@ fn expand_extension_runtime(args: RuntimeArgs) -> syn::Result<proc_macro2::Token
         family_id,
         op_type,
         execute_reads,
+        execute_into,
+        destination_modes,
         execute_on_borrowed_engine,
         borrowed_engine_supported,
         backend_bound,
@@ -355,6 +372,42 @@ fn expand_extension_runtime(args: RuntimeArgs) -> syn::Result<proc_macro2::Token
             path,
             "execute_on_borrowed_engine and borrowed_engine_supported must be supplied together",
         )),
+    };
+    let destination_methods = match (execute_into, destination_modes) {
+        (Some(execute_into), Some(destination_modes)) => quote! {
+            fn destination_modes(&self) -> &[tenferro_tensor::DestMode] {
+                #destination_modes(&self.op)
+            }
+
+            fn execute_into(
+                &self,
+                context: &mut tenferro_runtime::ErasedExecutionContext<'_>,
+                extension_caches: &mut tenferro_runtime::ExtensionCacheStore,
+                inputs: &[tenferro_tensor::TensorRead<'_>],
+                dest: tenferro_tensor::Dest<tenferro_tensor::TensorWrite<'_>>,
+            ) -> tenferro_runtime::Result<()> {
+                let engine = context
+                    .downcast_mut::<B>(self.binding.context_identity())
+                    .map_err(|source| tenferro_runtime::Error::runtime_state_source(
+                        "extension",
+                        tenferro_runtime::ErrorPhase::Execution,
+                        source,
+                    ))?;
+                let engine: &mut dyn tenferro_tensor::Engine = engine;
+                let mut ctx = tenferro_runtime::ExtensionExecutionContext::new(
+                    engine,
+                    extension_caches,
+                );
+                Ok(#execute_into(&self.op, inputs, dest, &mut ctx)?)
+            }
+        },
+        (None, None) => quote! {},
+        (Some(path), None) | (None, Some(path)) => {
+            return Err(syn::Error::new_spanned(
+                path,
+                "execute_into and destination_modes must be supplied together",
+            ))
+        }
     };
     Ok(quote! {
         pub(crate) struct #runtime<B: #backend_bound + 'static> {
@@ -502,6 +555,8 @@ fn expand_extension_runtime(args: RuntimeArgs) -> syn::Result<proc_macro2::Token
             #owner_execute
 
             #session_methods
+
+            #destination_methods
         }
 
         impl<B: #backend_bound + 'static> tenferro_runtime::ExtensionModule for #module<B>

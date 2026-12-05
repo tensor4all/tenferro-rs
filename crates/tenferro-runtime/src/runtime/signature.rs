@@ -52,6 +52,16 @@ struct InputPhysicalIdentity {
 }
 
 impl InputSignatureEntry {
+    pub(super) fn is_compact_host(&self) -> bool {
+        self.layout_class.as_str() == COMPACT_COL_MAJOR_LAYOUT
+            && matches!(
+                self.placement.memory_kind,
+                tenferro_tensor::MemoryKind::PinnedHost | tenferro_tensor::MemoryKind::UnpinnedHost
+            )
+            && self.backend_family.is_none()
+            && !matches!(self.dtype, DType::External(_))
+    }
+
     /// Build one value-free input signature entry.
     ///
     /// # Examples

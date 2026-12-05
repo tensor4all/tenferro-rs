@@ -31,6 +31,36 @@ It delegates to the existing `TensorView::as_slice<T>` contract without allocati
 
 An executor that requires canonical compact storage calls `Engine::to_contiguous_read` explicitly. It calls it once per selected noncompact input and reuses the returned owner. No runtime layer silently materializes, transfers, or retries on CPU.
 
+## Prepared caller-owned destinations
+
+A registered extension with one inferred output can opt into synchronous CPU
+accumulation through `Runtime::prepare_extension_destination` and
+`Runtime::run_extension_into`. The handle retains the input signature, inferred
+output dtype and shape, provider executor, and engine target. The runtime
+validates the current configuration epoch and engine target on each call.
+Inputs and the initialized `Dest::accumulate(TensorWrite)` are borrowed for
+that call.
+
+The extension declares its update modes on the prepared executor. The
+destination entry accepts accumulation and requires compact column-major
+host storage for the input and destination. It checks placement and rejects
+overlapping borrowed backing ranges before entering the callback. A compact
+view can start at a nonzero offset. The destination callback writes into the
+provided view directly and returns unit. The owned-result callback remains the
+graph execution entry.
+
+An extension error can be returned after a partial update. The caller retains
+the destination and can choose how to recover. Host accumulation uses the
+caller's engine and its extension caches.
+
+Before a graph or prepared destination call enters an extension callback, the
+runtime checks `ExecutionEngine::is_broken`. For prepared destinations, it
+checks before validating the mode. Engine implementations that track failure
+state report it through this method. If an extension callback panics, the
+runtime restores its cache store, marks the engine broken, and resumes the
+panic; later extension calls return `RuntimeState` without entering a
+host-slice callback.
+
 ## Extension fixture and instrumentation
 
 Extend the workspace-external authoring fixture from #1708 with a read-only four-input operation.
