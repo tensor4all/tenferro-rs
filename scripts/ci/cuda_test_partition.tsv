@@ -12,6 +12,7 @@ host	tenferro-ad	ad_emitter::tests::sub_vjp_negates_only_the_rhs_cotangent
 host	tenferro-ad	api::tests::api_docs_are_current
 host	tenferro-ad	api::tests::eager_ad_rows_declare_their_session_signature
 host	tenferro-ad	api::tests::exception_table_lists_exact_signatures
+host	tenferro-ad	axis::tests::axis_normalization_handles_ranks_larger_than_isize_max
 host	tenferro-ad	eager::tests::a_panicking_extension_callback_restores_the_lent_cache_and_breaks_the_engine
 host	tenferro-ad	eager::tests::availability::backward_rejects_absent_derivative_before_accumulating_any_target
 host	tenferro-ad	eager::tests::availability::backward_rejects_empty_gradients_but_storage_allows_empty_groups
@@ -190,7 +191,6 @@ host	tenferro-ad	semantic_transform::tests::clamp_jvp_emits_only_present_tangent
 host	tenferro-ad	semantic_transform::tests::extension_fallback_emits_only_active_transpose_ops
 host	tenferro-ad	semantic_transform::tests::no_active_inputs_emit_no_cotangent_ops
 host	tenferro-ad	semantic_transform::tests::single_active_input_emits_only_its_own_cotangent_ops
-host	tenferro-ad	shape_packing::tests::axis_normalization_handles_ranks_larger_than_isize_max
 host	tenferro-ad	traced::semantic_transform_error_tests::missing_semantic_rule_maps_to_public_transform_error
 host	tenferro-ad	traced::semantic_transform_error_tests::unsupported_semantic_rule_maps_to_public_transform_error
 host	tenferro-ad::integration	ad_api_naming_contract::optional_ad_apis_use_optional_suffix_without_try_aliases
