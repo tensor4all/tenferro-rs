@@ -1106,8 +1106,10 @@ fn assert_invalid_config(result: tenferro_tensor::Result<()>) {
     assert!(matches!(result, Err(Error::Validation { .. })));
 }
 
-// The complex pivot search must not square entries: above ~1.3e154 (f64) or
-// ~1.8e19 (f32) `norm_sqr` is `inf`, two such entries tie, and row 0 wins.
+// Regression tests for the canonical-pivot overflow (the four `canonical_pivot_*_picks_larger_overflow_scale_*`
+// tests below, eigh/svd x c64/c32): the complex pivot search must not square
+// entries. Above ~1.3e154 (f64) or ~1.8e19 (f32) `norm_sqr` is `inf` (squaring
+// overflows there), two such entries tie, and row 0 wins.
 // Each column below has the larger-magnitude entry in row 1.
 
 #[test]
