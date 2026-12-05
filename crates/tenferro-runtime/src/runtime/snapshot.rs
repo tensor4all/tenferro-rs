@@ -962,7 +962,7 @@ impl Runtime {
     ///     x: &TracedTensor,
     ///     target: EngineTarget,
     /// ) -> tenferro_runtime::Result<Prepared> {
-    ///     let program = GraphCompiler::new().compile(x)?;
+    ///     let program = GraphCompiler::new().compile(&[x], &[])?;
     ///     runtime.prepare(&program, &[], &[target])
     /// }
     /// ```

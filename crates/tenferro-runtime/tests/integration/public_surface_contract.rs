@@ -49,7 +49,7 @@ fn compiled_graph_exposes_only_semantic_program_structure() {
         .unwrap();
     let y = (&x + &x).unwrap();
     let mut compiler = GraphCompiler::new();
-    let program = compiler.compile(&y).unwrap();
+    let program = compiler.compile(&[&y], &[]).unwrap();
 
     let operations = program.program().operations().collect::<Vec<_>>();
 

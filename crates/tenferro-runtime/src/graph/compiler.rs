@@ -34,7 +34,7 @@ use crate::traced::TracedTensor;
 /// let x = trace.from_vec_col_major(vec![2], vec![1.0_f64, 2.0]).unwrap();
 /// let y = (&x + &x).unwrap();
 /// let mut compiler = GraphCompiler::new();
-/// let program = compiler.compile(&y).unwrap();
+/// let program = compiler.compile(&[&y], &[]).unwrap();
 /// assert_eq!(program.output_count(), 1);
 /// ```
 pub struct GraphCompiler {
@@ -180,7 +180,15 @@ impl GraphCompiler {
             .snapshot_with_inputs(&values, &declared)
             .map_err(graph_error_with_context(OP))?;
         if !declared.is_empty() {
-            if let Some((key, _)) = kept.iter().find(|(key, _)| !seen.contains(key)) {
+            // Data-bound inputs cannot be declared, so only unbound ones must be listed.
+            let omitted =
+                kept.iter().enumerate().find(|(index, (key, _))| {
+                    !seen.contains(key)
+                        && frozen.program.inputs().get(*index).is_none_or(|input| {
+                            frozen.bindings.tensor_ref_for_input(*input).is_none()
+                        })
+                });
+            if let Some((_, (key, _))) = omitted {
                 return Err(Error::invalid_argument(
                     OP,
                     ErrorPhase::Compile,

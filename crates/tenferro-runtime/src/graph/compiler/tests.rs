@@ -7,6 +7,7 @@ use tenferro_ops::{
     ext_op::{ExtensionAliasDeclaration, ExtensionEffectDeclaration, ExtensionOp},
     SymDim,
 };
+use tenferro_tensor::DType;
 
 #[test]
 fn compile_publishes_semantic_program_and_separate_default_bindings() {
@@ -16,7 +17,7 @@ fn compile_publishes_semantic_program_and_separate_default_bindings() {
         .unwrap();
     let output = input.neg().unwrap();
 
-    let program = GraphCompiler::new().compile(&output).unwrap();
+    let program = GraphCompiler::new().compile(&[&output], &[]).unwrap();
 
     assert_eq!(program.program().inputs().len(), 1);
     assert_eq!(program.program().outputs().len(), 1);
@@ -69,7 +70,7 @@ fn compile_many_refuses_outputs_from_two_contexts() {
         .unwrap();
 
     let error = GraphCompiler::new()
-        .compile_many(&[&left, &right])
+        .compile(&[&left, &right], &[])
         .unwrap_err();
     assert!(error.to_string().contains("different contexts"), "{error}");
 }
@@ -81,7 +82,7 @@ fn compile_preserves_symbolic_default_input_extent_identity() {
     let input = trace.from_tensor_symbolic_shape(tensor).unwrap();
     let output = input.neg().unwrap();
 
-    let program = GraphCompiler::new().compile(&output).unwrap();
+    let program = GraphCompiler::new().compile(&[&output], &[]).unwrap();
 
     assert!(matches!(
         program
@@ -250,7 +251,7 @@ fn compile_prunes_extension_outputs_with_replacement_op() {
     let outputs =
         crate::extension::apply(Arc::new(PrunableTestOp { pruned: false }), &[&input]).unwrap();
 
-    let program = GraphCompiler::new().compile(&outputs[1]).unwrap();
+    let program = GraphCompiler::new().compile(&[&outputs[1]], &[]).unwrap();
     let staging = stage_semantic_program(program.program(), program.compiler_options()).unwrap();
     let pruned_instruction = staging
         .instructions
@@ -292,7 +293,7 @@ fn finish_route_and_compile_many_agree_on_input_keys_and_pruning() {
     let c = b.mul(&a).unwrap();
     let _ = unused.neg().unwrap();
 
-    let many = GraphCompiler::new().compile_many(&[&c]).unwrap();
+    let many = GraphCompiler::new().compile(&[&c], &[]).unwrap();
     let graph = trace.finish(&[c.trace_value()]).unwrap();
     let finished = GraphCompiler::new().compile_traced_graph(&graph).unwrap();
 
@@ -316,7 +317,7 @@ fn compiled_graph_input_keys_preserve_order_for_binary_graph() {
     let b_key = b.input_key().expect("concrete traced tensor has input key");
     let c = a.mul(&b).unwrap();
 
-    let program = GraphCompiler::new().compile_many(&[&c]).unwrap();
+    let program = GraphCompiler::new().compile(&[&c], &[]).unwrap();
 
     assert_eq!(program.input_count(), 2);
     assert_eq!(program.input_keys().len(), 2);

@@ -156,10 +156,10 @@ fn single_input_stack_and_concatenate_compile() {
 
     let mut compiler = GraphCompiler::new();
     let stacked = compiler
-        .compile(&stacked)
+        .compile(&[&stacked], &[])
         .expect("a single-input stack must compile");
     let concatenated = compiler
-        .compile(&concatenated)
+        .compile(&[&concatenated], &[])
         .expect("a single-input concatenate must compile");
 
     let mut engine = CpuEngine::serial();
@@ -195,7 +195,7 @@ fn filled_constants_are_graph_constants_that_run_to_the_filled_value() {
     let mut engine = CpuEngine::serial();
     let runtime = cpu_runtime(&engine);
     let mut run = |value: &TracedTensor| {
-        let compiled = compiler.compile(value).unwrap();
+        let compiled = compiler.compile(&[value], &[]).unwrap();
         let prepared = runtime.prepare(&compiled, &[], &[engine.target()]).unwrap();
         let mut outputs = runtime.run(&mut [&mut engine], &prepared, &[]).unwrap();
         outputs.remove(0).into_tensor(&mut engine).unwrap()
@@ -224,7 +224,7 @@ fn compile_with_inputs_takes_the_given_inputs_first_in_the_given_order() {
     let mut engine = CpuEngine::serial();
     let runtime = cpu_runtime(&engine);
     let mut run = |outputs: &[&TracedTensor], inputs: &[&TracedTensor], values: &[&[f64]]| {
-        let compiled = compiler.compile_with_inputs(outputs, inputs).unwrap();
+        let compiled = compiler.compile(outputs, inputs).unwrap();
         let tensors: Vec<Tensor> = values
             .iter()
             .map(|v| Tensor::from_vec_col_major(vec![v.len()], v.to_vec()).unwrap())
@@ -258,11 +258,10 @@ fn compile_with_inputs_takes_the_given_inputs_first_in_the_given_order() {
         ),
         [vec![-10.0, -20.0, -30.0], vec![2.0, 4.0], vec![-0.5]]
     );
-    // Undeclared live inputs follow in context order: `b`, then `x`, then `w`.
-    assert_eq!(
-        run(&[&twice_w, &neg_b, &neg_x], &[&b], &[&b_v, &x_v, &w_v]),
-        [vec![2.0, 4.0], vec![-0.5], vec![-10.0, -20.0, -30.0]]
-    );
+    // A non-empty `inputs` must list every live input; empty takes them all.
+    assert!(GraphCompiler::new()
+        .compile(&[&twice_w, &neg_b, &neg_x], &[&b])
+        .is_err());
     // A symbolic placeholder keeps its traced declaration: other lengths run too.
     assert_eq!(
         run(&[&neg_x, &twice_w], &[&w, &x], &[&[1.0], &[4.0, 5.0]]),
@@ -284,36 +283,25 @@ fn compile_with_inputs_rejects_bad_input_lists_with_typed_errors() {
     let mut compiler = GraphCompiler::new();
 
     assert!(matches!(
-        compiler.compile_with_inputs(&[&y], &[&x, &data]),
+        compiler.compile(&[&y], &[&x, &data]),
         Err(Error::UnexpectedBinding { binding_index: 1 })
     ));
     assert!(matches!(
-        compiler.compile_with_inputs(&[&y], &[&x, &x]),
+        compiler.compile(&[&y], &[&x, &x]),
         Err(Error::DuplicateBinding { .. })
     ));
-    let error = compiler
-        .compile_with_inputs(&[&y], &[&x, &unused])
-        .unwrap_err();
-    assert!(
-        matches!(
-            &error,
-            Error::Validation {
-                source: tenferro_tensor::ValidationError::InvalidArgument {
-                    argument: "inputs",
-                    ..
-                },
-                ..
-            }
-        ),
-        "{error:?}"
+    // A declared input no output uses is kept, not an error.
+    assert_eq!(
+        compiler
+            .compile(&[&y], &[&x, &unused])
+            .unwrap()
+            .input_count(),
+        3
     );
-    assert!(error.to_string().contains("input 1"), "{error}");
     let foreign = TraceContext::new()
         .input_concrete_shape(DType::F64, &[2])
         .unwrap();
-    let error = compiler
-        .compile_with_inputs(&[&y], &[&x, &foreign])
-        .unwrap_err();
+    let error = compiler.compile(&[&y], &[&x, &foreign]).unwrap_err();
     assert!(
         matches!(
             &error,
@@ -327,7 +315,7 @@ fn compile_with_inputs_rejects_bad_input_lists_with_typed_errors() {
         ),
         "{error:?}"
     );
-    let error = compiler.compile_with_inputs(&[], &[&x]).unwrap_err();
+    let error = compiler.compile(&[], &[&x]).unwrap_err();
     assert!(error.to_string().contains("at least one output"), "{error}");
 }
 

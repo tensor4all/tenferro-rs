@@ -505,7 +505,7 @@ impl TracedTensor {
     /// .unwrap();
     /// let y = x.index_select(-1, &[2, 0]).unwrap();
     /// let mut compiler = GraphCompiler::new();
-    /// let program = compiler.compile(&y).unwrap();
+    /// let program = compiler.compile(&[&y], &[]).unwrap();
     /// let mut engine = CpuEngine::serial();
     /// let mut builder = Runtime::builder();
     /// builder
@@ -569,7 +569,7 @@ impl TracedTensor {
     /// let b = trace.from_tensor_concrete_shape(Tensor::from_vec_col_major(vec![], vec![2.0_f64]).unwrap()).unwrap();
     /// let stacked = TracedTensor::stack(&[&a, &b], -1).unwrap();
     /// let mut compiler = GraphCompiler::new();
-    /// let program = compiler.compile(&stacked).unwrap();
+    /// let program = compiler.compile(&[&stacked], &[]).unwrap();
     /// let mut engine = CpuEngine::serial();
     /// let mut builder = Runtime::builder();
     /// builder
