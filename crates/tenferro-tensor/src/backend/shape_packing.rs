@@ -1,6 +1,6 @@
-use crate::{GatherConfig, ShapeMismatch, TensorRead, ValidationError};
-
-use super::{Tensor, TypedTensor};
+use crate::{
+    Engine, GatherConfig, ShapeMismatch, Tensor, TensorRead, TypedTensor, ValidationError,
+};
 
 fn normalize_existing_axis(op: &'static str, axis: isize, rank: usize) -> crate::Result<usize> {
     let normalized = if axis >= 0 {
@@ -101,87 +101,81 @@ fn index_select_parts(
     Ok((indices, config))
 }
 
-impl Tensor {
-    /// Select entries from one axis using host-known positions.
-    ///
-    /// # Examples
-    ///
-    /// ```
-    /// use tenferro_tensor::{Engine, Tensor};
-    ///
-    /// fn select_last_axis(
-    ///     session: &mut dyn Engine,
-    ///     x: &Tensor,
-    /// ) -> tenferro_tensor::Result<Tensor> {
-    ///     x.index_select(-1, &[2, 0], session)
-    /// }
-    /// ```
-    /// # Errors
-    ///
-    /// Returns [`crate::Error::Validation`] with a typed shape, axis, or argument
-    /// source when the inputs cannot be packed without violating their metadata.
-    pub fn index_select(
-        &self,
-        axis: isize,
-        positions: &[usize],
-        session: &mut dyn crate::Engine,
-    ) -> crate::Result<Self> {
-        let (indices, config) = index_select_parts(self.shape(), axis, positions)?;
-        session.gather(self, &indices, &config)
+/// Select entries from one axis using host-known positions.
+///
+/// # Examples
+///
+/// ```
+/// use tenferro_tensor::{Engine, Tensor};
+///
+/// fn select_last_axis(
+///     session: &mut dyn Engine,
+///     x: &Tensor,
+/// ) -> tenferro_tensor::Result<Tensor> {
+///     tenferro_tensor::backend::index_select(session, x, -1, &[2, 0])
+/// }
+/// ```
+/// # Errors
+///
+/// Returns [`crate::Error::Validation`] with a typed shape, axis, or argument
+/// source when the inputs cannot be packed without violating their metadata.
+pub fn index_select(
+    engine: &mut dyn Engine,
+    tensor: &Tensor,
+    axis: isize,
+    positions: &[usize],
+) -> crate::Result<Tensor> {
+    let (indices, config) = index_select_parts(tensor.shape(), axis, positions)?;
+    engine.gather(tensor, &indices, &config)
+}
+
+/// Stack tensors along a newly inserted axis.
+///
+/// # Examples
+///
+/// ```
+/// use tenferro_tensor::{Engine, Tensor};
+///
+/// fn stack_scalars(
+///     session: &mut dyn Engine,
+///     a: &Tensor,
+///     b: &Tensor,
+/// ) -> tenferro_tensor::Result<Tensor> {
+///     tenferro_tensor::backend::stack(session, &[a, b], -1)
+/// }
+/// ```
+/// # Errors
+///
+/// Returns [`crate::Error::Validation`] with a typed shape, axis, or argument
+/// source when the inputs cannot be packed without violating their metadata.
+pub fn stack(engine: &mut dyn Engine, tensors: &[&Tensor], dim: isize) -> crate::Result<Tensor> {
+    let first = tensors.first().copied().ok_or_else(|| {
+        crate::Error::invalid_argument("stack", "tensors", "requires at least one input")
+    })?;
+    let axis = normalize_insert_axis("stack", dim, first.shape().len())?;
+
+    for tensor in tensors.iter().copied().skip(1) {
+        if tensor.shape() != first.shape() {
+            return Err(crate::Error::validation(
+                "stack",
+                ShapeMismatch::IncompatibleShapes {
+                    lhs: first.shape().iter().copied().collect(),
+                    rhs: tensor.shape().iter().copied().collect(),
+                }
+                .into(),
+            ));
+        }
     }
 
-    /// Stack tensors along a newly inserted axis.
-    ///
-    /// # Examples
-    ///
-    /// ```
-    /// use tenferro_tensor::{Engine, Tensor};
-    ///
-    /// fn stack_scalars(
-    ///     session: &mut dyn Engine,
-    ///     a: &Tensor,
-    ///     b: &Tensor,
-    /// ) -> tenferro_tensor::Result<Tensor> {
-    ///     Tensor::stack(&[a, b], -1, session)
-    /// }
-    /// ```
-    /// # Errors
-    ///
-    /// Returns [`crate::Error::Validation`] with a typed shape, axis, or argument
-    /// source when the inputs cannot be packed without violating their metadata.
-    pub fn stack(
-        tensors: &[&Self],
-        dim: isize,
-        session: &mut dyn crate::Engine,
-    ) -> crate::Result<Self> {
-        let first = tensors.first().copied().ok_or_else(|| {
-            crate::Error::invalid_argument("stack", "tensors", "requires at least one input")
-        })?;
-        let axis = normalize_insert_axis("stack", dim, first.shape().len())?;
+    let mut expanded_shape = first.shape().to_vec();
+    expanded_shape.insert(axis, 1);
 
-        for tensor in tensors.iter().copied().skip(1) {
-            if tensor.shape() != first.shape() {
-                return Err(crate::Error::validation(
-                    "stack",
-                    ShapeMismatch::IncompatibleShapes {
-                        lhs: first.shape().iter().copied().collect(),
-                        rhs: tensor.shape().iter().copied().collect(),
-                    }
-                    .into(),
-                ));
-            }
-        }
-
-        let mut expanded_shape = first.shape().to_vec();
-        expanded_shape.insert(axis, 1);
-
-        let mut expanded = Vec::with_capacity(tensors.len());
-        for tensor in tensors {
-            expanded.push(session.reshape_read(TensorRead::from_tensor(tensor), &expanded_shape)?);
-        }
-        let refs = expanded.iter().collect::<Vec<_>>();
-        session.concatenate(&refs, axis)
+    let mut expanded = Vec::with_capacity(tensors.len());
+    for tensor in tensors {
+        expanded.push(engine.reshape_read(TensorRead::from_tensor(tensor), &expanded_shape)?);
     }
+    let refs = expanded.iter().collect::<Vec<_>>();
+    engine.concatenate(&refs, axis)
 }
 
 #[cfg(test)]

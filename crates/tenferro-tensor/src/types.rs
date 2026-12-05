@@ -22,7 +22,6 @@ mod accessors;
 mod col_major;
 pub(crate) mod erased_host;
 pub(crate) mod layout;
-mod shape_packing;
 mod split_ranges;
 mod strided_view;
 #[cfg(test)]
