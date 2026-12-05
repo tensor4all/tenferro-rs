@@ -8,6 +8,7 @@ mod event_domain;
 mod execution;
 mod extension;
 mod extension_provider;
+mod handle;
 mod identity;
 mod policy;
 mod preparation;
@@ -55,6 +56,7 @@ pub use event_domain::{EventDomainDriver, EventDomainRun, EventToken, ImmediateE
 pub use execution::Prepared;
 pub use extension::{ExtensionModule, ExtensionModuleRegistrar};
 pub use extension_provider::{ExtensionEngine, ExtensionPlanningConfig, ExtensionPrepareRequest};
+pub use handle::{Runtime, RuntimeConfigBuilder};
 pub use identity::{
     EngineId, ExecutionContextIdentity, ExtensionModuleId, HardwareClassId, IdentityError,
     IdentityKind, PreparedOperationBinding, ProviderDeviceIdentity, ProviderId,
@@ -65,10 +67,7 @@ pub use policy::{
     ResolvedPlanningKey, ResolvedProgramPlacement, StorageClass, TransferEndpoint,
 };
 pub use signature::{InputSignature, InputSignatureEntry, InputSignatureError};
-pub use snapshot::{
-    EngineSnapshotView, Runtime, RuntimeConfigBuilder, RuntimeConfigSnapshot,
-    RuntimeReconfiguration,
-};
+pub use snapshot::{EngineSnapshotView, RuntimeConfigSnapshot, RuntimeReconfiguration};
 pub use specialization::{
     InputSpecializationProjection, InputSpecializationRequirements,
     InputSpecializationRequirementsBuilder, InputSpecializationRequirementsError, LayoutProjection,

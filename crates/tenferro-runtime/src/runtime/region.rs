@@ -61,9 +61,7 @@ impl ElementwiseRegion {
             .instructions
             .iter()
             .try_fold(0usize, |total, instruction| {
-                total.checked_add(super::preparation::exec_instruction_retained_bytes(
-                    instruction,
-                )?)
+                total.checked_add(crate::exec::exec_instruction_retained_bytes(instruction)?)
             })?;
         let nodes = self
             .node_indices

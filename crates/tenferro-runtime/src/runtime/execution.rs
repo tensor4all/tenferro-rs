@@ -21,15 +21,18 @@ use crate::error::ErrorPhase;
 use crate::exec::{ExecInstruction, ExecProgram, ExecSlot};
 use crate::extension_cache::ExtensionCacheStore;
 use crate::graph::CompiledGraph;
+use crate::runtime::cache::RuntimeCacheSet;
+use crate::runtime::preparation::{PreparedEntryKey, PreparedProgram};
 use crate::runtime::prepared_extension::{self, ExtensionExecutionDispatch};
 use crate::runtime::schedule::{
     EventDependency, ExecutionLocation, ScheduledGraph, ScheduledNode, ScheduledNodeKind,
     ScheduledTransfer, UnsupportedScheduledNodeError,
 };
+use crate::runtime::snapshot::RuntimeCore;
 use crate::runtime::{
     EngineId, EngineTarget, EventDomainDriver, EventDomainError, EventDomainOperation,
     EventDomainRun, EventToken, ExecutionEngine, InputSignature, Output, PrepareError,
-    PrepareOptions, PreparedOperationPlan, ProgramPlacementConstraint, Runtime, TransferError,
+    PrepareOptions, PreparedOperationPlan, ProgramPlacementConstraint, TransferError,
     TransferProviderContractError, TransferRequest,
 };
 use crate::{Error, Result};
@@ -321,7 +324,8 @@ fn execute_elementwise_fusion_slots_on_engine<'input>(
 
 /// Prepare `program` for the engines described by `targets`.
 pub(super) fn prepare(
-    runtime: &Runtime,
+    runtime: &RuntimeCore,
+    caches: &RuntimeCacheSet<PreparedEntryKey, PreparedProgram>,
     program: &CompiledGraph,
     inputs: &[TensorRead<'_>],
     targets: &[EngineTarget],
@@ -388,9 +392,9 @@ pub(super) fn prepare(
     let placement = ProgramPlacementConstraint::new(engine_ids, None)
         .map_err(|source| Error::runtime_state_source(CALLER, ErrorPhase::Execution, source))?;
     let options = PrepareOptions::new().with_placement(placement);
-    let prepared = runtime
-        .prepare_compiled_for(program, &signature, &options)
-        .map_err(prepare_error)?;
+    let prepared =
+        super::preparation::prepare_compiled_for(runtime, caches, program, &signature, &options)
+            .map_err(prepare_error)?;
     validate_prepared_epoch(runtime, prepared.root().epoch(), CALLER)?;
     Ok(Prepared {
         runtime_id: runtime.id(),
@@ -416,7 +420,7 @@ fn retained_inputs_validated(program: &CompiledGraph, input_count: usize) -> boo
 
 /// Run `prepared` on the engines the caller passes in.
 pub(super) fn run<'a>(
-    runtime: &Runtime,
+    runtime: &RuntimeCore,
     engines: &mut [&mut dyn ExecutionEngine],
     prepared: &'a Prepared,
     inputs: &[TensorRead<'a>],
@@ -455,7 +459,7 @@ pub(super) fn run<'a>(
 /// the signature and on the engine's output residency. The engine target is
 /// checked in every build.
 pub(super) fn run_cached<'a>(
-    runtime: &Runtime,
+    runtime: &RuntimeCore,
     engine: &mut dyn ExecutionEngine,
     prepared: &'a Prepared,
     inputs: &[TensorRead<'a>],
@@ -491,7 +495,7 @@ pub(super) fn run_cached<'a>(
 /// when the engine completes launches inline and the schedule is flat and
 /// single-domain (#2874 stage 2). Anything else takes [`run_cached`].
 pub(super) fn run_direct<'a>(
-    runtime: &Runtime,
+    runtime: &RuntimeCore,
     engine: &mut dyn ExecutionEngine,
     prepared: &'a Prepared,
     inputs: &[TensorRead<'a>],
@@ -528,7 +532,7 @@ pub(super) fn run_direct<'a>(
 }
 
 fn validate_prepared_runtime(
-    runtime: &Runtime,
+    runtime: &RuntimeCore,
     prepared: &Prepared,
     caller: &'static str,
 ) -> Result<()> {
@@ -543,7 +547,7 @@ fn validate_prepared_runtime(
 }
 
 fn validate_prepared_epoch(
-    runtime: &Runtime,
+    runtime: &RuntimeCore,
     prepared_epoch: super::RuntimeEpoch,
     caller: &'static str,
 ) -> Result<()> {
@@ -2224,8 +2228,11 @@ fn execute_scheduled_transfer<'input>(
         let source_read = source_value.value.as_read();
         let expected_dtype = source_read.dtype();
         let expected_shape = source_read.shape().to_vec();
-        let transferred =
-            provider.transfer_blocking(TransferRequest::new(source, destination, source_read))?;
+        let transferred = provider.transfer_blocking(TransferRequest::new(
+            source.resolved_endpoint(),
+            destination.resolved_endpoint(),
+            source_read,
+        ))?;
         validate_transfer_output(destination, expected_dtype, &expected_shape, &transferred)?;
         transferred
     };

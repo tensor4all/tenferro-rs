@@ -13,6 +13,12 @@ use tenferro_tensor::{
 use tinyvec::TinyVec;
 
 mod dispatch;
+mod retained_bytes;
+
+pub(crate) use retained_bytes::{
+    checked_sum, checked_sum_options, exec_instruction_retained_bytes, exec_program_retained_bytes,
+    vec_bytes,
+};
 
 tenferro_core_ops::define_exec_op!();
 

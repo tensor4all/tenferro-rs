@@ -4,7 +4,6 @@ use std::sync::Arc;
 
 use tenferro_tensor::{AllocationDomainId, DType, Placement, Tensor, TensorRead};
 
-use super::schedule::ExecutionLocation;
 use super::EventDomainId;
 use super::{EngineId, ProviderDeviceIdentity, StorageClass, TransferEndpoint};
 
@@ -150,15 +149,15 @@ pub trait TransferProvider: fmt::Debug + Send + Sync + 'static {
 /// Borrowed request passed to a [`TransferProvider`].
 #[derive(Debug)]
 pub struct TransferRequest<'a> {
-    source_location: &'a ExecutionLocation,
-    destination_location: &'a ExecutionLocation,
+    source_location: &'a ResolvedTransferEndpoint,
+    destination_location: &'a ResolvedTransferEndpoint,
     input: TensorRead<'a>,
 }
 
 impl<'a> TransferRequest<'a> {
     pub(crate) fn new(
-        source_location: &'a ExecutionLocation,
-        destination_location: &'a ExecutionLocation,
+        source_location: &'a ResolvedTransferEndpoint,
+        destination_location: &'a ResolvedTransferEndpoint,
         input: TensorRead<'a>,
     ) -> Self {
         Self {
@@ -181,7 +180,7 @@ impl<'a> TransferRequest<'a> {
     /// # }
     /// ```
     pub fn source_engine_id(&self) -> &'a EngineId {
-        self.source_location.engine_id()
+        self.source_location.logical().engine_id()
     }
 
     /// Return the immutable source provider/device binding used for this
@@ -218,7 +217,7 @@ impl<'a> TransferRequest<'a> {
     /// # }
     /// ```
     pub fn source_storage_class(&self) -> &'a StorageClass {
-        self.source_location.storage_class()
+        self.source_location.logical().storage_class()
     }
 
     /// Return the destination engine for this transfer.
@@ -234,7 +233,7 @@ impl<'a> TransferRequest<'a> {
     /// # }
     /// ```
     pub fn destination_engine_id(&self) -> &'a EngineId {
-        self.destination_location.engine_id()
+        self.destination_location.logical().engine_id()
     }
 
     /// Return the immutable destination provider/device binding used for this
@@ -271,7 +270,7 @@ impl<'a> TransferRequest<'a> {
     /// # }
     /// ```
     pub fn destination_storage_class(&self) -> &'a StorageClass {
-        self.destination_location.storage_class()
+        self.destination_location.logical().storage_class()
     }
 
     /// Return the tensor read that must be transferred.

@@ -1313,7 +1313,7 @@ pub(crate) struct RuntimeCacheSet<K: PreparedCacheKey, V: PreparedValue> {
     /// Front memo for `prepared`: it answers a repeat prepare of the same
     /// program without a key derivation, and holds its plans weakly
     /// (tenferro-rs#2772).
-    memo: PreparedPlanMemo,
+    memo: PreparedPlanMemo<V>,
 }
 
 impl<K: PreparedCacheKey, V: PreparedValue> RuntimeCacheSet<K, V> {
@@ -1324,7 +1324,7 @@ impl<K: PreparedCacheKey, V: PreparedValue> RuntimeCacheSet<K, V> {
         }
     }
 
-    pub(crate) fn memo(&self) -> &PreparedPlanMemo {
+    pub(crate) fn memo(&self) -> &PreparedPlanMemo<V> {
         &self.memo
     }
 
