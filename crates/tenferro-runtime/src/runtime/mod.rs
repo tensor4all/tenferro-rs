@@ -30,13 +30,12 @@ pub use cache_owner::{
     RuntimeCacheOwner, RuntimeStateError,
 };
 pub use capability::{
-    CoreCapabilityBundle, CoreCapabilityBundleBuilder, CoreCapabilityKind, CorePrepareContext,
-    DotGeneralPreparation, DotGeneralPrepareRequest, ElementwisePrepareRequest, ElementwiseRuntime,
+    CoreCapabilityBundle, CoreCapabilityBundleBuilder, CorePrepareContext, DotGeneralPreparation,
+    DotGeneralPrepareRequest, ElementwisePrepareRequest, ElementwiseRuntime,
     ErasedExecutionContext, IndexingPrepareRequest, IndexingRuntime, LayoutPrepareRequest,
-    LayoutRuntime, PreparationKeySummary, PrepareCapability, PreparedOperation,
-    PreparedOperationBinding, PreparedOperationExecutor, PreparedOperationExecutorHandle,
-    PreparedOperationHandle, PreparedOperationPlan, ReductionPrepareRequest, ReductionRuntime,
-    UnsupportedReason,
+    LayoutRuntime, PrepareCapability, PreparedOperation, PreparedOperationExecutor,
+    PreparedOperationExecutorHandle, PreparedOperationHandle, PreparedOperationPlan,
+    ReductionPrepareRequest, ReductionRuntime,
 };
 pub use engine::{EngineTarget, ExecutionEngine, Output};
 pub use engine_registration::{
@@ -47,34 +46,34 @@ pub use engine_registration::{
 };
 pub(crate) use engine_registration::{ProviderExecutableBinding, ProviderPreparationBinding};
 pub use error::{
-    EngineExecutionContractError, ExecutionContextMismatch, ExecutionPolicyError,
-    ExtensionModuleError, IdentityError, IdentityKind, InputIngressContractError,
-    InputSignatureError, InputSpecializationRequirementsError, PlacementConstraintError,
-    PrepareError, ProviderContractError, RankRequirement, RegistrationKey, RuntimeConfigError,
-    RuntimeReconfigureError, SpecializationError,
+    CoreCapabilityKind, EngineExecutionContractError, ExecutionContextMismatch,
+    ExecutionPolicyError, ExtensionModuleError, InputIngressContractError, PreparationKeySummary,
+    PrepareError, ProviderContractError, RegistrationKey, RuntimeConfigError,
+    RuntimeReconfigureError, UnsupportedReason,
 };
 pub use event_domain::{EventDomainDriver, EventDomainRun, EventToken, ImmediateEventDomainDriver};
 pub use execution::Prepared;
-pub use extension::{ExtensionModule, ExtensionModuleId, ExtensionModuleRegistrar};
+pub use extension::{ExtensionModule, ExtensionModuleRegistrar};
 pub use extension_provider::{ExtensionEngine, ExtensionPlanningConfig, ExtensionPrepareRequest};
 pub use identity::{
-    EngineId, ExecutionContextIdentity, HardwareClassId, ProviderDeviceIdentity, ProviderId,
+    EngineId, ExecutionContextIdentity, ExtensionModuleId, HardwareClassId, IdentityError,
+    IdentityKind, PreparedOperationBinding, ProviderDeviceIdentity, ProviderId,
 };
 pub use policy::{
-    CacheInFlightBehavior, Determinism, ExecutionPolicy, LayoutClass, PrepareOptions,
-    PrepareOptionsKey, ProgramPlacementConstraint, ResolvedPlanningConfig, ResolvedPlanningKey,
-    ResolvedProgramPlacement, StorageClass, TransferEndpoint,
+    CacheInFlightBehavior, Determinism, ExecutionPolicy, LayoutClass, PlacementConstraintError,
+    PrepareOptions, PrepareOptionsKey, ProgramPlacementConstraint, ResolvedPlanningConfig,
+    ResolvedPlanningKey, ResolvedProgramPlacement, StorageClass, TransferEndpoint,
 };
-pub use signature::{InputSignature, InputSignatureEntry};
+pub use signature::{InputSignature, InputSignatureEntry, InputSignatureError};
 pub use snapshot::{
     EngineSnapshotView, Runtime, RuntimeConfigBuilder, RuntimeConfigSnapshot,
     RuntimeReconfiguration,
 };
 pub use specialization::{
     InputSpecializationProjection, InputSpecializationRequirements,
-    InputSpecializationRequirementsBuilder, LayoutProjection, LayoutSpecialization,
-    PlacementProjection, PlacementSpecialization, SpecializationProjection,
-    SpecializationRequirements,
+    InputSpecializationRequirementsBuilder, InputSpecializationRequirementsError, LayoutProjection,
+    LayoutSpecialization, PlacementProjection, PlacementSpecialization, RankRequirement,
+    SpecializationError, SpecializationProjection, SpecializationRequirements,
 };
 pub(crate) use transfer::{
     FrozenTransferRegistry, ResolvedTransferEndpoint, ResolvedTransferRoute, TransferRoute,

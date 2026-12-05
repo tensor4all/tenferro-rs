@@ -3,49 +3,13 @@ use std::fmt;
 use std::hash::Hasher;
 use std::sync::Arc;
 
-use super::identity::validate_identifier;
 use super::{
-    CacheOwnerId, EngineId, ExtensionEngine, ExtensionPlanningConfig, RegistrationIdentity,
-    RuntimeCacheOwner,
+    CacheOwnerId, EngineId, ExtensionEngine, ExtensionModuleId, ExtensionPlanningConfig,
+    RegistrationIdentity, RuntimeCacheOwner,
 };
-use super::{
-    ExecutionContextIdentity, ExtensionModuleError, IdentityError, IdentityKind, RegistrationKey,
-    RuntimeConfigError,
-};
+use super::{ExecutionContextIdentity, ExtensionModuleError, RegistrationKey, RuntimeConfigError};
 
 pub(super) type ExtensionFamilyId = &'static str;
-
-/// Validated extension module identifier.
-///
-/// # Examples
-///
-/// ```
-/// # fn main() -> Result<(), Box<dyn std::error::Error>> {
-/// use tenferro_runtime::ExtensionModuleId;
-///
-/// assert_eq!(ExtensionModuleId::new("tenferro.module.test")?.as_str(), "tenferro.module.test");
-/// # Ok(())
-/// # }
-/// ```
-#[derive(Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
-pub struct ExtensionModuleId(Arc<str>);
-
-impl ExtensionModuleId {
-    /// Validate a lowercase ASCII namespaced extension module identifier.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`IdentityError`] when `value` does not match the runtime
-    /// identifier grammar.
-    pub fn new(value: impl Into<Arc<str>>) -> Result<Self, IdentityError> {
-        validate_identifier(value.into(), IdentityKind::ExtensionModule).map(Self)
-    }
-
-    /// Borrow the validated identifier text.
-    pub fn as_str(&self) -> &str {
-        &self.0
-    }
-}
 
 /// Transactional extension module.
 pub trait ExtensionModule: fmt::Debug + Send + Sync + 'static {

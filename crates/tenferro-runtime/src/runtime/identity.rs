@@ -1,7 +1,7 @@
 use std::any::TypeId;
 use std::sync::Arc;
 
-use super::{IdentityError, IdentityKind};
+use super::{RegistrationIdentity, RuntimeEpoch, RuntimeId};
 
 /// Validated namespaced identity of an execution engine.
 ///
@@ -328,5 +328,236 @@ fn valid_identifier_component(component: &str) -> bool {
                 })
         }
         [] => false,
+    }
+}
+
+/// Classifies a malformed runtime identifier without retaining its input.
+///
+/// # Examples
+///
+/// ```
+/// use tenferro_runtime::EngineId;
+///
+/// let error = EngineId::new("not namespaced").unwrap_err();
+/// assert_eq!(error.kind(), tenferro_runtime::IdentityKind::Engine);
+/// ```
+#[derive(Clone, Debug, Eq, PartialEq, thiserror::Error)]
+#[error("malformed {kind:?} identifier")]
+pub struct IdentityError {
+    kind: IdentityKind,
+}
+
+impl IdentityError {
+    /// Return the kind of identifier that failed validation.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use tenferro_runtime::{EngineId, IdentityKind};
+    ///
+    /// assert_eq!(EngineId::new("engine").unwrap_err().kind(), IdentityKind::Engine);
+    /// ```
+    pub fn kind(&self) -> IdentityKind {
+        self.kind
+    }
+
+    pub(super) const fn malformed(kind: IdentityKind) -> Self {
+        Self { kind }
+    }
+}
+
+/// Identifies the runtime namespace validated by an opaque identifier.
+///
+/// # Examples
+///
+/// ```
+/// use tenferro_runtime::IdentityKind;
+///
+/// assert_eq!(IdentityKind::CacheOwner, IdentityKind::CacheOwner);
+/// ```
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
+#[non_exhaustive]
+pub enum IdentityKind {
+    /// An execution engine identifier.
+    Engine,
+    /// A provider identifier.
+    Provider,
+    /// A provider-canonical physical target identity.
+    ProviderTarget,
+    /// A hardware-class identifier.
+    HardwareClass,
+    /// A storage-class identifier.
+    StorageClass,
+    /// A layout-class identifier.
+    LayoutClass,
+    /// A runtime cache-owner identifier.
+    CacheOwner,
+    /// An extension module identifier.
+    ExtensionModule,
+}
+
+/// Validated extension module identifier.
+///
+/// # Examples
+///
+/// ```
+/// # fn main() -> Result<(), Box<dyn std::error::Error>> {
+/// use tenferro_runtime::ExtensionModuleId;
+///
+/// assert_eq!(ExtensionModuleId::new("tenferro.module.test")?.as_str(), "tenferro.module.test");
+/// # Ok(())
+/// # }
+/// ```
+#[derive(Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
+pub struct ExtensionModuleId(Arc<str>);
+
+impl ExtensionModuleId {
+    /// Validate a lowercase ASCII namespaced extension module identifier.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`IdentityError`] when `value` does not match the runtime
+    /// identifier grammar.
+    pub fn new(value: impl Into<Arc<str>>) -> Result<Self, IdentityError> {
+        validate_identifier(value.into(), IdentityKind::ExtensionModule).map(Self)
+    }
+
+    /// Borrow the validated identifier text.
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+/// Runtime-created immutable binding for one prepared operation.
+///
+/// A1 has no public constructor. B0/C1 provide the runtime creation path.
+///
+/// # Examples
+///
+/// ```
+/// use std::fmt::Debug;
+/// use tenferro_runtime::PreparedOperationBinding;
+///
+/// fn requires_debug<T: Debug>() {}
+/// requires_debug::<PreparedOperationBinding>();
+/// ```
+#[derive(Clone, Debug, Eq, Hash, PartialEq)]
+pub struct PreparedOperationBinding {
+    runtime_id: RuntimeId,
+    epoch: RuntimeEpoch,
+    engine_id: super::EngineId,
+    registration_identity: RegistrationIdentity,
+    context_identity: ExecutionContextIdentity,
+    hardware_class: HardwareClassId,
+}
+
+impl PreparedOperationBinding {
+    #[allow(dead_code)]
+    pub(crate) fn new(
+        runtime_id: RuntimeId,
+        epoch: RuntimeEpoch,
+        engine_id: super::EngineId,
+        registration_identity: RegistrationIdentity,
+        context_identity: ExecutionContextIdentity,
+        hardware_class: HardwareClassId,
+    ) -> Self {
+        Self {
+            runtime_id,
+            epoch,
+            engine_id,
+            registration_identity,
+            context_identity,
+            hardware_class,
+        }
+    }
+
+    /// Return the runtime identity that created this binding.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use std::fmt::Debug;
+    /// use tenferro_runtime::PreparedOperationBinding;
+    ///
+    /// fn requires_debug<T: Debug>() {}
+    /// requires_debug::<PreparedOperationBinding>();
+    /// ```
+    pub fn runtime_id(&self) -> RuntimeId {
+        self.runtime_id
+    }
+
+    /// Return the immutable runtime epoch that created this binding.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use std::fmt::Debug;
+    /// use tenferro_runtime::PreparedOperationBinding;
+    ///
+    /// fn requires_debug<T: Debug>() {}
+    /// requires_debug::<PreparedOperationBinding>();
+    /// ```
+    pub fn epoch(&self) -> RuntimeEpoch {
+        self.epoch
+    }
+
+    /// Return the selected engine identifier.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use std::fmt::Debug;
+    /// use tenferro_runtime::PreparedOperationBinding;
+    ///
+    /// fn requires_debug<T: Debug>() {}
+    /// requires_debug::<PreparedOperationBinding>();
+    /// ```
+    pub fn engine_id(&self) -> &super::EngineId {
+        &self.engine_id
+    }
+
+    /// Return the runtime-local engine registration identity.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use std::fmt::Debug;
+    /// use tenferro_runtime::PreparedOperationBinding;
+    ///
+    /// fn requires_debug<T: Debug>() {}
+    /// requires_debug::<PreparedOperationBinding>();
+    /// ```
+    pub fn registration_identity(&self) -> RegistrationIdentity {
+        self.registration_identity
+    }
+
+    /// Return the execution-context type identity.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use std::fmt::Debug;
+    /// use tenferro_runtime::PreparedOperationBinding;
+    ///
+    /// fn requires_debug<T: Debug>() {}
+    /// requires_debug::<PreparedOperationBinding>();
+    /// ```
+    pub fn context_identity(&self) -> ExecutionContextIdentity {
+        self.context_identity
+    }
+
+    /// Return the selected hardware-class identifier.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use std::fmt::Debug;
+    /// use tenferro_runtime::PreparedOperationBinding;
+    ///
+    /// fn requires_debug<T: Debug>() {}
+    /// requires_debug::<PreparedOperationBinding>();
+    /// ```
+    pub fn hardware_class(&self) -> &HardwareClassId {
+        &self.hardware_class
     }
 }

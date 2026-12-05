@@ -2,12 +2,13 @@ use num_complex::{Complex32, Complex64};
 use std::mem::align_of;
 use std::mem::size_of;
 
+use tenferro_tensor::Error as TensorError;
 use tenferro_tensor::{
     AllocationDomainId, DType, Placement, ShapeVec, StrideVec, Tensor, TensorRead, TensorScalar,
     TensorView, TypedTensor, TypedTensorView,
 };
 
-use super::{InputSignatureError, LayoutClass, PrepareError};
+use super::{LayoutClass, PrepareError};
 
 const COMPACT_COL_MAJOR_LAYOUT: &str = "tenferro.layout.compact-col-major.v1";
 const STRIDED_LAYOUT: &str = "tenferro.layout.strided.v1";
@@ -639,4 +640,49 @@ fn pointer_alignment_log2<T>(pointer: *const T) -> u8 {
         .trailing_zeros()
         .min(align_of::<T>().trailing_zeros())
         .min(usize::BITS - 1) as u8
+}
+
+/// Reports failures while building value-free input signatures.
+///
+/// # Examples
+///
+/// ```
+/// use tenferro_runtime::{DType, InputSignatureEntry, LayoutClass};
+/// use tenferro_tensor::Placement;
+///
+/// let error = InputSignatureEntry::new(
+///     DType::F64,
+///     [2_usize].into_iter().collect(),
+///     Placement::default(),
+///     LayoutClass::new("tenferro.layout.strided").unwrap(),
+///     [1_isize, 2].into_iter().collect(),
+///     None,
+/// )
+/// .unwrap_err();
+/// assert!(matches!(error, tenferro_runtime::InputSignatureError::ShapeStrideRankMismatch { .. }));
+/// ```
+#[derive(Debug, thiserror::Error)]
+pub enum InputSignatureError {
+    /// Shape rank and stride rank disagree.
+    #[error("shape rank {rank} does not match stride count {stride_count}")]
+    ShapeStrideRankMismatch {
+        /// Number of shape axes.
+        rank: usize,
+        /// Number of stride axes.
+        stride_count: usize,
+    },
+    /// The alignment class is outside the finite `usize` alignment lattice.
+    #[error("alignment class {alignment_log2} is outside the usize alignment lattice")]
+    InvalidAlignmentClass {
+        /// Base-2 logarithm of the requested alignment.
+        alignment_log2: u8,
+    },
+    /// Tensor metadata could not be read for an input.
+    #[error("input {input} metadata is unavailable")]
+    TensorMetadata {
+        /// Input position in the prepare request.
+        input: usize,
+        /// Original typed tensor error.
+        source: TensorError,
+    },
 }
