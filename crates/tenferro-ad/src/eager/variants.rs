@@ -715,6 +715,56 @@ impl<'a> Walk<'a> {
     }
 }
 
+/// Values by dense [`Walk`] slot, for the few slots that receive one.
+///
+/// The slot table is a 4-byte index per value of the walked graph; a tensor
+/// is stored only for a slot that is given one, so a long chain does not
+/// allocate a tensor-sized entry per value.
+struct SlotValues<T> {
+    index: Vec<u32>,
+    values: Vec<Option<T>>,
+}
+
+impl<T> SlotValues<T> {
+    const ABSENT: u32 = u32::MAX;
+
+    fn new(slots: usize) -> Self {
+        Self {
+            index: vec![Self::ABSENT; slots],
+            values: Vec::new(),
+        }
+    }
+
+    fn get(&self, slot: usize) -> Option<&T> {
+        match self.index[slot] {
+            Self::ABSENT => None,
+            at => self.values[at as usize].as_ref(),
+        }
+    }
+
+    fn contains(&self, slot: usize) -> bool {
+        self.get(slot).is_some()
+    }
+
+    fn take(&mut self, slot: usize) -> Option<T> {
+        match self.index[slot] {
+            Self::ABSENT => None,
+            at => self.values[at as usize].take(),
+        }
+    }
+
+    fn insert(&mut self, slot: usize, value: T) {
+        match self.index[slot] {
+            Self::ABSENT => {
+                self.index[slot] = u32::try_from(self.values.len())
+                    .expect("a walk has fewer than u32::MAX values");
+                self.values.push(Some(value));
+            }
+            at => self.values[at as usize] = Some(value),
+        }
+    }
+}
+
 /// Number of values a node produces: one for a leaf, its output count for an
 /// operation.
 fn value_count(value: &SemanticValue) -> usize {
@@ -787,7 +837,7 @@ pub(crate) fn backward_by_variants(
     engine: &mut dyn ExecutionEngine,
     output: &EagerTensor,
     wrts: &[&EagerTensor],
-    seed: &Tensor,
+    seed: TensorRead<'_>,
 ) -> Result<VariantBackward> {
     let Some(root) = output.semantic.as_ref() else {
         return Ok(VariantBackward::Unsupported);
@@ -929,13 +979,11 @@ pub(crate) fn backward_by_variants(
 
     // Execute.
     let mut local_prepared = LocalPrepared::default();
-    let seed = {
-        let session: &mut dyn Engine = &mut *engine;
-        session.to_contiguous_read(TensorRead::from_tensor(seed))?
-    };
-    // Cotangent of each value, by dense slot.
-    let mut cotangents: Vec<Option<Tensor>> = (0..walk.slots()).map(|_| None).collect();
-    cotangents[root_slot] = Some(seed);
+    // Cotangent of each value, by dense slot. The root's cotangent is the
+    // caller's seed, read in place (tenferro-rs#2774): the caller hands over a
+    // read the engine can bind. Nothing accumulates into the root, which no
+    // walked node consumes.
+    let mut cotangents: SlotValues<Tensor> = SlotValues::new(walk.slots());
     for node in &plan {
         let parts = node.node.value.op_parts().expect("planned operation node");
         let base = node.node.base;
@@ -994,7 +1042,7 @@ pub(crate) fn backward_by_variants(
         let taken: Vec<Option<Tensor>> = (0..parts.outputs as usize)
             .map(|o| {
                 if node.active_outputs[o] {
-                    cotangents[base + o].take()
+                    cotangents.take(base + o)
                 } else {
                     None
                 }
@@ -1023,8 +1071,13 @@ pub(crate) fn backward_by_variants(
             reads[index] = Some(read);
         }
         for (out, input) in fragment.cotangent_inputs.iter().enumerate() {
-            if let (Some(input), Some(tensor)) = (input, taken[out].as_ref()) {
+            let Some(input) = input else {
+                continue;
+            };
+            if let Some(tensor) = taken[out].as_ref() {
                 reads[*input] = Some(TensorRead::from_tensor(tensor));
+            } else if node.active_outputs[out] && base + out == root_slot {
+                reads[*input] = Some(seed.clone());
             }
         }
         for &(out, input) in fragment.saved_outputs.iter() {
@@ -1071,7 +1124,7 @@ pub(crate) fn backward_by_variants(
                     "variant fragment output {output_index} is unavailable"
                 )));
             };
-            let accumulated = match cotangents[slot].take() {
+            let accumulated = match cotangents.take(slot) {
                 Some(existing) => session
                     .add_read(
                         TensorRead::from_tensor(&existing),
@@ -1080,7 +1133,7 @@ pub(crate) fn backward_by_variants(
                     .map_err(Error::from)?,
                 None => contribution,
             };
-            cotangents[slot] = Some(accumulated);
+            cotangents.insert(slot, accumulated);
         }
     }
 
@@ -1088,11 +1141,20 @@ pub(crate) fn backward_by_variants(
     for node in wrt_nodes {
         // A leaf reached by no cotangent is an error the whole-journal path
         // reports with its own message.
-        let gradient = walk
-            .positions
-            .get(&node)
-            .and_then(|&slot| cotangents[slot].take());
-        match gradient {
+        let Some(&slot) = walk.positions.get(&node) else {
+            return Ok(VariantBackward::Unsupported);
+        };
+        if slot == root_slot {
+            // The requested leaf is the output itself: its gradient is the
+            // seed, the one case that needs an owned copy of it.
+            let session: &mut dyn Engine = &mut *engine;
+            gradients.push(
+                crate::eager_materialization::to_contiguous_read(session, seed.clone())
+                    .map_err(Error::from)?,
+            );
+            continue;
+        }
+        match cotangents.take(slot) {
             Some(gradient) => gradients.push(gradient),
             None => return Ok(VariantBackward::Unsupported),
         }
@@ -1486,9 +1548,9 @@ pub(crate) fn jvp_by_variants(
         tangent.duplicate_value_in_session(session)?
     };
     // Tangent and primal of each value, by dense slot.
-    let mut tangents: Vec<Option<Tensor>> = (0..walk.slots()).map(|_| None).collect();
-    let mut primals: Vec<Option<Tensor>> = (0..walk.slots()).map(|_| None).collect();
-    tangents[wrt_slot] = Some(seed);
+    let mut tangents: SlotValues<Tensor> = SlotValues::new(walk.slots());
+    let mut primals: SlotValues<Tensor> = SlotValues::new(walk.slots());
+    tangents.insert(wrt_slot, seed);
 
     for node in &plan {
         let parts = node.node.value.op_parts().expect("planned operation node");
@@ -1505,7 +1567,7 @@ pub(crate) fn jvp_by_variants(
         let mut dummies: Vec<Option<Tensor>> = (0..inputs.len()).map(|_| None).collect();
         for (index, child) in inputs.iter().enumerate() {
             let slot = input_slots[index];
-            if child.is_leaf() || primals[slot].is_some() || tangents[slot].is_some() {
+            if child.is_leaf() || primals.contains(slot) || tangents.contains(slot) {
                 continue;
             }
             let (Some((dtype, _)), Some(shape)) = (value_signature(child), value_shape(child))
@@ -1527,9 +1589,9 @@ pub(crate) fn jvp_by_variants(
                 data.tensor_read().map_err(|error| {
                     Error::runtime_state_source("eager variant jvp", ErrorPhase::Execution, error)
                 })?
-            } else if let Some(tensor) = &primals[slot] {
+            } else if let Some(tensor) = primals.get(slot) {
                 TensorRead::from_tensor(tensor)
-            } else if let Some(tensor) = &tangents[slot] {
+            } else if let Some(tensor) = tangents.get(slot) {
                 if fragment.input_uses[index] == InputUse::Value {
                     return Ok(None);
                 }
@@ -1550,7 +1612,7 @@ pub(crate) fn jvp_by_variants(
                 };
                 // The graph says a tangent reaches this input; a producer whose
                 // rule made none sends us to the whole-journal path.
-                let Some(t) = &tangents[slot] else {
+                let Some(t) = tangents.get(slot) else {
                     return Ok(None);
                 };
                 reads[program_slot] = Some(TensorRead::from_tensor(t));
@@ -1587,14 +1649,14 @@ pub(crate) fn jvp_by_variants(
         };
         for out in 0..outputs {
             if let Some(index) = fragment.primal_outputs[out] {
-                primals[base + out] = Some(take(index)?);
+                primals.insert(base + out, take(index)?);
             }
             if let Some(index) = fragment.tangent_outputs[out] {
-                tangents[base + out] = Some(take(index)?);
+                tangents.insert(base + out, take(index)?);
             }
         }
     }
-    Ok(tangents[root_slot].take())
+    Ok(tangents.take(root_slot))
 }
 
 #[cfg(test)]

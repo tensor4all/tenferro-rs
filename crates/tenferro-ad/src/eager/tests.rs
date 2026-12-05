@@ -40,7 +40,7 @@ use crate::eager_exec::exec_extension_op_on_tensor_reads;
 
 use super::{
     eager_op_profile_enabled, eager_op_profile_per_call_us, eager_op_profile_start,
-    maybe_print_eager_op_profile, one_like_tensor, print_and_reset_eager_op_profile,
+    maybe_print_eager_op_profile, ones_on_engine, print_and_reset_eager_op_profile,
     profile_eager_op_section, record_eager_op_profile, zero_like_tensor, EagerOpProfileEntry,
     EagerRuntime, EagerTensor,
 };
@@ -1290,7 +1290,7 @@ fn zero_like_tensor_covers_non_f64_dtypes() {
 }
 
 #[test]
-fn one_like_tensor_covers_integer_and_bool_dtypes_without_analytic_backend_ops() {
+fn ones_on_engine_covers_integer_and_bool_dtypes_without_analytic_backend_ops() {
     let mut backend = tenferro_cpu::CpuEngine::serial();
     let cases = [
         Tensor::from_vec_col_major(vec![1], vec![1_i32]).unwrap(),
@@ -1299,7 +1299,7 @@ fn one_like_tensor_covers_integer_and_bool_dtypes_without_analytic_backend_ops()
     ];
 
     for input in cases {
-        let one = one_like_tensor(&input, &mut backend).unwrap();
+        let one = ones_on_engine(input.dtype(), input.shape(), &mut backend).unwrap();
         assert_eq!(one.shape(), input.shape());
         assert_eq!(one.dtype(), input.dtype());
     }

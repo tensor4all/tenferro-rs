@@ -2398,7 +2398,7 @@ impl EagerSession<'_> {
     pub fn backward(&mut self, output: &EagerTensor) -> Result<()> {
         self.ensure_runtime(output)?;
         let seed = self.unit_seed(output)?;
-        output.backward_from_seed(&mut *self.engine, seed)
+        output.backward_from_seed(&mut *self.engine, BackwardSeed::Unit(seed))
     }
 
     /// Run reverse-mode AD from an eager output with an explicit cotangent seed.
@@ -2440,8 +2440,7 @@ impl EagerSession<'_> {
         self.ensure_runtime(output)?;
         self.ensure_runtime(cotangent)?;
         validate_seed_tensor("backward", output, cotangent)?;
-        let seed = cotangent.duplicate_value_in_session(&mut *self.engine)?;
-        output.backward_from_seed(&mut *self.engine, seed)
+        output.backward_from_seed(&mut *self.engine, BackwardSeed::Given(cotangent))
     }
 
     /// The all-ones seed of a scalar output, after the runtime checks.
@@ -2451,8 +2450,9 @@ impl EagerSession<'_> {
                 shape: output.shape().to_vec(),
             });
         }
-        let value = output.duplicate_value_in_session(&mut *self.engine)?;
-        one_like_tensor(&value, &mut *self.engine)
+        // Only the output's dtype and shape are needed: no copy of its value
+        // (tenferro-rs#2774).
+        ones_on_engine(output.dtype(), output.shape(), &mut *self.engine)
     }
 
     /// Add eager tensors with the same broadcast and AD rules as the eager
@@ -4647,53 +4647,30 @@ fn semantic_eager_vjp_many(
     let cotangent_tensor = Arc::new(RetainedValue::from_tensor(
         cotangent.duplicate_value_in_session(&mut *engine)?,
     ));
-    let input_count = execution_program.input_count();
-    let mut owned_inputs: Vec<Option<Tensor>> = (0..input_count).map(|_| None).collect();
-    // Residuals, primal bindings and the seed are staged on the caller's engine.
+    let mut staged = StagedInputs::new(
+        "semantic eager VJP",
+        execution_program.input_count(),
+        &*engine,
+    );
+    // Residuals, primal bindings and the seed are bound on the caller's engine,
+    // borrowed when they already have the layout and placement it needs.
     (|| -> Result<()> {
         let session: &mut dyn Engine = &mut *engine;
         for (value, &index) in saved.iter().zip(&saved_input_indices) {
-            let read = value.value.tensor_read()?;
-            let Some(slot) = owned_inputs.get_mut(index) else {
-                return Err(Error::Internal(format!(
-                    "semantic eager VJP residual index {index} is outside {input_count} inputs"
-                )));
-            };
-            *slot = Some(crate::eager_materialization::to_contiguous_read(
-                session, read,
-            )?);
+            staged.stage(session, index, "residual", value.value.tensor_read()?)?;
         }
         for (source_input_index, data) in source.leaf_data().iter().enumerate() {
-            let Some(slot) = owned_inputs.get_mut(source_input_index) else {
-                return Err(Error::Internal(format!(
-                    "semantic eager VJP derivative program has no primal input slot {source_input_index}"
-                )));
-            };
-            *slot = Some(copy_value_in_session(session, data)?);
+            let read = data.tensor_read().map_err(|error| {
+                Error::runtime_state_source("semantic_eager_vjp", ErrorPhase::Execution, error)
+            })?;
+            staged.stage(session, source_input_index, "primal input", read)?;
         }
-        let Some(slot) = owned_inputs.get_mut(seed_input_index) else {
-            return Err(Error::Internal(format!(
-                "semantic eager VJP seed input index {seed_input_index} is outside {input_count} inputs"
-            )));
-        };
-        *slot = Some(copy_value_in_session(session, cotangent_tensor.as_ref())?);
-        Ok(())
+        let read = cotangent_tensor.tensor_read().map_err(|error| {
+            Error::runtime_state_source("semantic_eager_vjp", ErrorPhase::Execution, error)
+        })?;
+        staged.stage(session, seed_input_index, "seed input", read)
     })()?;
-    let input_refs = owned_inputs
-        .iter()
-        .enumerate()
-        .map(|(index, tensor)| {
-            tensor.as_ref().ok_or_else(|| {
-                Error::Internal(format!(
-                    "semantic eager VJP derivative input {index} was not populated"
-                ))
-            })
-        })
-        .collect::<Result<Vec<_>>>()?;
-    let input_reads = input_refs
-        .iter()
-        .map(|tensor| TensorRead::from_tensor(tensor))
-        .collect::<Vec<_>>();
+    let input_reads = staged.reads()?;
     let prepared_runtime = if let Some(prepared_runtime) = prepared_runtime {
         prepared_runtime
     } else {
@@ -4858,42 +4835,27 @@ fn semantic_eager_jvp_optional(
     let tangent_tensor = Arc::new(RetainedValue::from_tensor(
         tangent.duplicate_value_in_session(&mut *engine)?,
     ));
-    let input_count = derivative_program.input_count();
-    let mut owned_inputs: Vec<Option<Tensor>> = (0..input_count).map(|_| None).collect();
-    // Primal bindings and the seed are staged on the caller's engine.
+    let mut staged = StagedInputs::new(
+        "semantic eager JVP",
+        derivative_program.input_count(),
+        &*engine,
+    );
+    // Primal bindings and the seed are bound on the caller's engine, borrowed
+    // when they already have the layout and placement it needs.
     (|| -> Result<()> {
         let session: &mut dyn Engine = &mut *engine;
         for (source_input_index, data) in source.leaf_data().iter().enumerate() {
-            let Some(slot) = owned_inputs.get_mut(source_input_index) else {
-                return Err(Error::Internal(format!(
-                    "semantic eager JVP derivative program has no primal input slot {source_input_index}"
-                )));
-            };
-            *slot = Some(copy_value_in_session(session, data)?);
+            let read = data.tensor_read().map_err(|error| {
+                Error::runtime_state_source("semantic_eager_jvp", ErrorPhase::Execution, error)
+            })?;
+            staged.stage(session, source_input_index, "primal input", read)?;
         }
-        let Some(slot) = owned_inputs.get_mut(seed_input_index) else {
-            return Err(Error::Internal(format!(
-                "semantic eager JVP seed input index {seed_input_index} is outside {input_count} inputs"
-            )));
-        };
-        *slot = Some(copy_value_in_session(session, tangent_tensor.as_ref())?);
-        Ok(())
+        let read = tangent_tensor.tensor_read().map_err(|error| {
+            Error::runtime_state_source("semantic_eager_jvp", ErrorPhase::Execution, error)
+        })?;
+        staged.stage(session, seed_input_index, "seed input", read)
     })()?;
-    let input_refs = owned_inputs
-        .iter()
-        .enumerate()
-        .map(|(index, tensor)| {
-            tensor.as_ref().ok_or_else(|| {
-                Error::Internal(format!(
-                    "semantic eager JVP derivative input {index} was not populated"
-                ))
-            })
-        })
-        .collect::<Result<Vec<_>>>()?;
-    let input_reads = input_refs
-        .iter()
-        .map(|tensor| TensorRead::from_tensor(tensor))
-        .collect::<Vec<_>>();
+    let input_reads = staged.reads()?;
     let outputs = ctx.run_program(engine, &derivative_program, &input_reads)?;
     let output_count = outputs.len();
     let Some(result) = outputs.into_iter().nth(derivative_output_index) else {
@@ -4984,11 +4946,103 @@ fn derivative_semantic(
     ))
 }
 
-fn copy_value_in_session(session: &mut dyn Engine, value: &RetainedValue) -> Result<Tensor> {
-    let read = value.tensor_read().map_err(|error| {
-        Error::runtime_state_source("copy_value_for_runtime", ErrorPhase::Execution, error)
-    })?;
-    crate::eager_materialization::to_contiguous_read(session, read).map_err(Error::from)
+/// Whether `read` can be bound to a program on `engine` as it is.
+///
+/// A compact, host-resident read on an engine without its own allocation
+/// domain is exactly what the engine's contiguous copy would produce, so it is
+/// borrowed instead of copied (tenferro-rs#2774). Views, backend-family
+/// buffers, device placements, caller-owned payloads and device engines keep
+/// the engine path, which validates and materializes them.
+fn read_is_engine_ready(read: &TensorRead<'_>, engine: Option<&dyn ExecutionEngine>) -> bool {
+    matches!(read.is_col_major_contiguous(), Ok(true))
+        && !matches!(read.dtype(), DType::External(_))
+        && read.backend_family().is_none()
+        && matches!(
+            read.placement().memory_kind,
+            MemoryKind::PinnedHost | MemoryKind::UnpinnedHost
+        )
+        && engine.is_none_or(|engine| engine.target().allocation_domain().is_none())
+}
+
+/// Program inputs of a whole-journal derivative run.
+///
+/// Each input is borrowed from its retained value when that value is already
+/// what the engine would make of it ([`read_is_engine_ready`]), and is a
+/// contiguous copy on the engine otherwise. Leaves, residuals and the seed were
+/// all copied before tenferro-rs#2774.
+struct StagedInputs<'v> {
+    label: &'static str,
+    borrowed: Vec<Option<TensorRead<'v>>>,
+    owned: Vec<Option<Tensor>>,
+    can_borrow: bool,
+}
+
+impl<'v> StagedInputs<'v> {
+    fn new(label: &'static str, count: usize, engine: &dyn ExecutionEngine) -> Self {
+        Self {
+            label,
+            borrowed: (0..count).map(|_| None).collect(),
+            owned: (0..count).map(|_| None).collect(),
+            can_borrow: engine.target().allocation_domain().is_none(),
+        }
+    }
+
+    /// Bind program input `index` to `read`, borrowing it when possible.
+    fn stage(
+        &mut self,
+        session: &mut dyn Engine,
+        index: usize,
+        what: &str,
+        read: TensorRead<'v>,
+    ) -> Result<()> {
+        let count = self.owned.len();
+        if index >= count {
+            return Err(Error::Internal(format!(
+                "{} {what} index {index} is outside {count} inputs",
+                self.label
+            )));
+        }
+        if self.can_borrow && read_is_engine_ready(&read, None) {
+            self.borrowed[index] = Some(read);
+            self.owned[index] = None;
+        } else {
+            self.owned[index] = Some(
+                crate::eager_materialization::to_contiguous_read(session, read)
+                    .map_err(Error::from)?,
+            );
+            self.borrowed[index] = None;
+        }
+        Ok(())
+    }
+
+    /// The reads of every input, in program order.
+    fn reads(&self) -> Result<Vec<TensorRead<'_>>> {
+        self.borrowed
+            .iter()
+            .zip(&self.owned)
+            .enumerate()
+            .map(|(index, (borrowed, owned))| match (borrowed, owned) {
+                (Some(read), _) => Ok(read.clone()),
+                (None, Some(tensor)) => Ok(TensorRead::from_tensor(tensor)),
+                (None, None) => Err(Error::Internal(format!(
+                    "{} derivative input {index} was not populated",
+                    self.label
+                ))),
+            })
+            .collect()
+    }
+}
+
+/// The cotangent a backward pass starts from.
+///
+/// One value per `backward` call, moved once: the size difference between the
+/// variants costs nothing worth a box.
+#[allow(clippy::large_enum_variant)]
+enum BackwardSeed<'a> {
+    /// The all-ones seed of a scalar output, made on the engine.
+    Unit(Tensor),
+    /// A caller-given cotangent, already checked against the output.
+    Given(&'a EagerTensor),
 }
 
 fn validate_seed_tensor(op: &'static str, primal: &EagerTensor, seed: &EagerTensor) -> Result<()> {
@@ -5113,21 +5167,7 @@ impl fmt::Debug for EagerTensor {
 /// offset zero plus full backing length would therefore save no memory; it would
 /// only bring the extra copy back.
 fn leaf_can_move_owned_tensor(tensor: &Tensor, session: Option<&dyn ExecutionEngine>) -> bool {
-    if !matches!(tensor.is_col_major_contiguous(), Ok(true))
-        || matches!(tensor.dtype(), DType::External(_))
-    {
-        return false;
-    }
-    let read = TensorRead::from_tensor(tensor);
-    if read.backend_family().is_some()
-        || !matches!(
-            read.placement().memory_kind,
-            MemoryKind::PinnedHost | MemoryKind::UnpinnedHost
-        )
-    {
-        return false;
-    }
-    session.is_none_or(|engine| engine.target().allocation_domain().is_none())
+    read_is_engine_ready(&TensorRead::from_tensor(tensor), session)
 }
 
 impl EagerTensor {
@@ -5889,7 +5929,11 @@ impl EagerTensor {
             .collect()
     }
 
-    fn backward_from_seed(&self, engine: &mut dyn ExecutionEngine, seed: Tensor) -> Result<()> {
+    fn backward_from_seed(
+        &self,
+        engine: &mut dyn ExecutionEngine,
+        seed: BackwardSeed<'_>,
+    ) -> Result<()> {
         // Take the leaves reachable from the journal walk and look up only their
         // slots; the cost no longer grows with every unrelated live tensor.
         let owners = self
@@ -5934,8 +5978,26 @@ impl EagerTensor {
             ));
         }
         let wrts = targets.iter().map(|(_, wrt)| wrt).collect::<Vec<_>>();
-        let gradients = match variants::backward_by_variants(&self.ctx, engine, self, &wrts, &seed)?
-        {
+        let by_variants = {
+            // The per-variant path reads the seed in place: the unit seed was
+            // made on this engine, and a given cotangent is borrowed when the
+            // engine can bind it as it is (tenferro-rs#2774).
+            let owned_seed;
+            let seed_read = match &seed {
+                BackwardSeed::Unit(tensor) => TensorRead::from_tensor(tensor),
+                BackwardSeed::Given(cotangent) => {
+                    let read = cotangent.retained_record().tensor_read()?;
+                    if read_is_engine_ready(&read, Some(&*engine)) {
+                        read
+                    } else {
+                        owned_seed = cotangent.duplicate_value_in_session(&mut *engine)?;
+                        TensorRead::from_tensor(&owned_seed)
+                    }
+                }
+            };
+            variants::backward_by_variants(&self.ctx, engine, self, &wrts, seed_read)?
+        };
+        let gradients = match by_variants {
             variants::VariantBackward::Gradients(tensors) => {
                 // Gradients are plain tensors: `backward` never records.
                 let mut gradients = Vec::with_capacity(tensors.len());
@@ -5951,13 +6013,17 @@ impl EagerTensor {
                 gradients
             }
             variants::VariantBackward::Unsupported => {
-                let cotangent = EagerTensor::new_result(
-                    Arc::clone(&self.ctx),
-                    eager_val_key(),
-                    seed,
-                    false,
-                    None,
-                )?;
+                // The whole-journal path reads only the cotangent's value.
+                let cotangent = match seed {
+                    BackwardSeed::Unit(tensor) => EagerTensor::new_result(
+                        Arc::clone(&self.ctx),
+                        eager_val_key(),
+                        tensor,
+                        false,
+                        None,
+                    )?,
+                    BackwardSeed::Given(cotangent) => cotangent.clone(),
+                };
                 semantic_eager_vjp_many(&self.ctx, engine, self, &wrts, &cotangent)?
             }
         };
@@ -6361,8 +6427,13 @@ pub(crate) fn zero_like_tensor(input: &Tensor, backend: &mut dyn Engine) -> Resu
         .map_err(Error::from)
 }
 
-pub(crate) fn one_like_tensor(input: &Tensor, session: &mut dyn Engine) -> Result<Tensor> {
-    let host = Tensor::ones(input.dtype(), input.shape())?;
+/// An all-ones tensor of `dtype` and `shape`, uploaded to `session`.
+pub(crate) fn ones_on_engine(
+    dtype: DType,
+    shape: &[usize],
+    session: &mut dyn Engine,
+) -> Result<Tensor> {
+    let host = Tensor::ones(dtype, shape)?;
     session
         .upload_host_tensor(TensorRead::from_tensor(&host))
         .map_err(Error::from)
