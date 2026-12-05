@@ -5,10 +5,11 @@ use std::sync::Arc;
 use super::capability::{
     CoreCapabilityKind, PreparationKeySummary, PreparedOperationBinding, UnsupportedReason,
 };
-use super::identity::{EngineId, ProviderDeviceIdentity, RuntimeEpoch, RuntimeId};
+use super::identity::{EngineId, ProviderDeviceIdentity};
 use super::policy::{ProgramPlacementConstraint, StorageClass, TransferEndpoint};
 use super::specialization::SpecializationProjection;
 use super::{CacheOwnerId, ExtensionModuleId};
+use super::{RuntimeEpoch, RuntimeId};
 use tenferro_ops::ShapeGuardError;
 use tenferro_tensor::{AllocationDomainId, Error as TensorError, Placement};
 

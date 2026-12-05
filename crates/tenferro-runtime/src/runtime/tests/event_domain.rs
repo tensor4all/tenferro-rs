@@ -7,12 +7,13 @@ use super::super::execution::{
     EventDomainRunLifecycleError, MissingScheduledDependencyCompletionError, ScheduledEventDomains,
 };
 use super::super::schedule::{
-    EventCompletion, EventDependency, EventDomainId, EventSlotId, ExecutionLocation, ScheduledNode,
+    EventCompletion, EventDependency, EventSlotId, ExecutionLocation, ScheduledNode,
     ScheduledOperation, ScheduledTransfer,
 };
 use super::super::{
-    EngineId, EventDomainDriver, EventDomainError, EventDomainOperation, EventDomainRun,
-    EventToken, ImmediateEventDomainDriver, ProviderDeviceIdentity, ProviderId, StorageClass,
+    EngineId, EventDomainDriver, EventDomainError, EventDomainId, EventDomainOperation,
+    EventDomainRun, EventToken, ImmediateEventDomainDriver, ProviderDeviceIdentity, ProviderId,
+    StorageClass,
 };
 use crate::{Error, RegistrationIdentity, Result, RuntimeEpoch, RuntimeId};
 

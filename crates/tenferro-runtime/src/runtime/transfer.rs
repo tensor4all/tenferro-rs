@@ -4,7 +4,8 @@ use std::sync::Arc;
 
 use tenferro_tensor::{AllocationDomainId, DType, Placement, Tensor, TensorRead};
 
-use super::schedule::{EventDomainId, ExecutionLocation};
+use super::schedule::ExecutionLocation;
+use super::EventDomainId;
 use super::{EngineId, ProviderDeviceIdentity, StorageClass, TransferEndpoint};
 
 #[derive(Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]

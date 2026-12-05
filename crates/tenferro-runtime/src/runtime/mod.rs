@@ -19,6 +19,10 @@ mod snapshot;
 mod specialization;
 mod transfer;
 
+pub use crate::runtime_identity::{
+    EventDomainError, EventDomainId, EventDomainOperation, RegistrationIdentity, RuntimeEpoch,
+    RuntimeId,
+};
 pub use cache::{PreparedPlanCacheLimits, PreparedPlanCacheStats, RuntimeCacheStats};
 pub use cache_owner::{
     CacheOwnerError, CacheOwnerFailure, CacheOwnerId, CacheStats, RuntimeCacheError,
@@ -48,23 +52,18 @@ pub use error::{
     PrepareError, ProviderContractError, RankRequirement, RegistrationKey, RuntimeConfigError,
     RuntimeReconfigureError, SpecializationError,
 };
-pub use event_domain::{
-    EventDomainDriver, EventDomainError, EventDomainOperation, EventDomainRun, EventToken,
-    ImmediateEventDomainDriver,
-};
+pub use event_domain::{EventDomainDriver, EventDomainRun, EventToken, ImmediateEventDomainDriver};
 pub use execution::Prepared;
 pub use extension::{ExtensionModule, ExtensionModuleId, ExtensionModuleRegistrar};
 pub use extension_provider::{ExtensionEngine, ExtensionPlanningConfig, ExtensionPrepareRequest};
 pub use identity::{
     EngineId, ExecutionContextIdentity, HardwareClassId, ProviderDeviceIdentity, ProviderId,
-    RegistrationIdentity, RuntimeEpoch, RuntimeId,
 };
 pub use policy::{
     CacheInFlightBehavior, Determinism, ExecutionPolicy, LayoutClass, PrepareOptions,
     PrepareOptionsKey, ProgramPlacementConstraint, ResolvedPlanningConfig, ResolvedPlanningKey,
     ResolvedProgramPlacement, StorageClass, TransferEndpoint,
 };
-pub use schedule::EventDomainId;
 pub use signature::{InputSignature, InputSignatureEntry};
 pub use snapshot::{
     EngineSnapshotView, Runtime, RuntimeConfigBuilder, RuntimeConfigSnapshot,

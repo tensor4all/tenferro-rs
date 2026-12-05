@@ -5,12 +5,12 @@ use std::sync::{Arc, Mutex};
 
 use super::super::execution::ScheduledEventDomains;
 use super::super::schedule::{
-    EventCompletion, EventDependency, EventDomainId, EventSlotId, ExecutionLocation,
-    ScheduledCollective, ScheduledGraph, ScheduledNode, ScheduledNodeKind, ScheduledOperation,
-    ScheduledTransfer, UnsupportedScheduledNodeError,
+    EventCompletion, EventDependency, EventSlotId, ExecutionLocation, ScheduledCollective,
+    ScheduledGraph, ScheduledNode, ScheduledNodeKind, ScheduledOperation, ScheduledTransfer,
+    UnsupportedScheduledNodeError,
 };
 use super::super::{
-    EngineId, EventDomainDriver, EventDomainRun, EventToken, FrozenTransferRegistry,
+    EngineId, EventDomainDriver, EventDomainId, EventDomainRun, EventToken, FrozenTransferRegistry,
     ImmediateEventDomainDriver, ProviderDeviceIdentity, ProviderId, RegistrationIdentity,
     ResolvedTransferRoute, RuntimeEpoch, RuntimeId, StorageClass, TransferProvider,
     TransferRequest,
