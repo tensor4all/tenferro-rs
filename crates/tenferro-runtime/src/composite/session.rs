@@ -551,3 +551,6 @@ fn record_broadcast_route(route: BroadcastRoute) {
 pub(crate) fn take_broadcast_routes() -> Vec<BroadcastRoute> {
     BROADCAST_ROUTES.with(|routes| std::mem::take(&mut *routes.borrow_mut()))
 }
+
+#[cfg(test)]
+mod tests;
