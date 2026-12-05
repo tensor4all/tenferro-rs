@@ -5,6 +5,11 @@ Builds the f64/c64-only probe cdylib (`scripts/size-probe`) in release and asser
 `<f32>` / `Complex<f32>` instantiation coming from a tenferro crate. A forgotten `cfg` arm still
 compiles and only leaves code behind, which no `cargo check` lane can see. With `--control` the same
 scan runs on a `full` build and must find some, so a mangling change cannot turn the check vacuous.
+
+With `--strided` the scan also covers the strided and tcontract crates. That is an opt-in
+diagnostic and never fails the run: the published tcontract-rs still instantiates f32 code
+without a `dtype-*` gate, so the f64/c64-only probe carries f32 symbols from there (tenferro-rs#2910).
+It becomes blocking once tcontract-rs gates them and a release is adopted here.
 """
 
 from __future__ import annotations
@@ -20,6 +25,7 @@ ROOT = Path(__file__).resolve().parents[2]
 PROBE = ROOT / "scripts" / "size-probe"
 F32 = re.compile(r"(?:<f32>|Complex<f32>|<f32,|,\s*f32>|Complex32)")
 TENFERRO = re.compile(r"tenferro_(?:cpu|cpu_basic|cpu_fused|internal_cpu_kernels|linalg|einsum|fft)")
+STRIDED = re.compile(r"(?:strided_(?:basic|kernel|fused|perm|nn)|tcontract_\w+|tcontract::)")
 
 
 def build(features: str, target_dir: Path) -> Path:
@@ -37,10 +43,10 @@ def build(features: str, target_dir: Path) -> Path:
     return library[0]
 
 
-def offending_symbols(library: Path) -> list[str]:
+def offending_symbols(library: Path, owner: re.Pattern[str] = TENFERRO) -> list[str]:
     out = subprocess.run(["nm", "-C", "--defined-only", str(library)],
                          check=True, capture_output=True, text=True).stdout
-    return [line for line in out.splitlines() if TENFERRO.search(line) and F32.search(line)]
+    return [line for line in out.splitlines() if owner.search(line) and F32.search(line)]
 
 
 def main() -> int:
@@ -48,21 +54,35 @@ def main() -> int:
     parser.add_argument("--target-dir", type=Path, default=ROOT / "target" / "dtype-symbols")
     parser.add_argument("--control", action="store_true",
                         help="also scan a `full` build and require it to contain f32 symbols")
+    parser.add_argument("--strided", action="store_true",
+                        help="diagnostic only: also count f32 symbols from strided-* and tcontract-* "
+                             "(reported, never fails; see #2910)")
     args = parser.parse_args()
 
-    found = offending_symbols(build("dtype-f64,dtype-c64", args.target_dir / "reduced"))
+    reduced = build("dtype-f64,dtype-c64", args.target_dir / "reduced")
+    found = offending_symbols(reduced)
     for line in found[:50]:
         print(line)
+    if args.strided:
+        extra = offending_symbols(reduced, STRIDED)
+        for line in extra[:20]:
+            print(line[:200])
+        print(f"diagnostic (non-blocking): {len(extra)} f32 / Complex<f32> strided-* / tcontract-* "
+              "symbols in the f64/c64-only probe")
     if found:
         print(f"FAIL: {len(found)} f32 / Complex<f32> tenferro symbols in the f64/c64-only probe")
         return 1
     print("PASS: no f32 / Complex<f32> tenferro symbols in the f64/c64-only probe")
     if args.control:
-        control = offending_symbols(build("full", args.target_dir / "full"))
+        full = build("full", args.target_dir / "full")
+        control = offending_symbols(full)
         if not control:
             print("FAIL: the `full` control build has no f32 tenferro symbols; the scan is vacuous")
             return 1
         print(f"control: {len(control)} f32 tenferro symbols in the `full` build")
+        if args.strided:
+            print(f"control (diagnostic): {len(offending_symbols(full, STRIDED))} "
+                  "f32 strided-* / tcontract-* symbols in the `full` build")
     return 0
 
 
