@@ -125,7 +125,7 @@ impl EagerComposite<'_, '_> {
             return Ok(None);
         }
         let bases: Vec<&EagerTensor> = values.iter().map(|value| value.base()).collect();
-        if !crate::eager_ops::broadcast_views_allowed(&bases) {
+        if !super::ops::broadcast_views_allowed(&bases) {
             return Ok(None);
         }
         for base in &bases {
@@ -139,7 +139,7 @@ impl EagerComposite<'_, '_> {
         })?;
         let reads = values
             .iter()
-            .map(|value| crate::eager_ops::trailing_broadcast_view(value.read()?, &shape))
+            .map(|value| super::ops::trailing_broadcast_view(value.read()?, &shape))
             .collect::<Result<Vec<_>>>()?;
         let out = EagerTensor::untracked_op_on_reads(
             Arc::clone(&bases[0].ctx),
@@ -386,7 +386,7 @@ impl<'a> EagerSession<'a> {
         op: ActivationOp,
         input: &EagerTensor,
     ) -> Result<Option<EagerTensor>> {
-        if !crate::eager_ops::untracked_fast_path_allowed(&[input]) {
+        if !super::ops::untracked_fast_path_allowed(&[input]) {
             return Ok(None);
         }
         // The composite path refuses a tensor from another runtime; the fast path must too,
@@ -602,7 +602,7 @@ impl<'a> EagerSession<'a> {
         // invalid axis list wins over an unsupported dtype here as it does on the
         // concrete surface.
         if let Some(axes) = axes {
-            crate::eager_ops::validate_eager_axes(
+            super::ops::validate_eager_axes(
                 "EagerSession::reduce_mean",
                 input.shape().len(),
                 axes,
@@ -640,7 +640,7 @@ impl<'a> EagerSession<'a> {
             axis,
             input.shape().len(),
         )?;
-        if crate::eager_ops::untracked_fast_path_allowed(&[input])
+        if super::ops::untracked_fast_path_allowed(&[input])
             && let Some(output) = self.engine.softmax_read(input.tensor_read(), axis)?
         {
             return EagerTensor::new_untracked_result(std::sync::Arc::clone(&input.ctx), output);

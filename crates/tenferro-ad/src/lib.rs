@@ -75,13 +75,11 @@ mod eager;
 mod eager_backend;
 pub(crate) mod eager_exec;
 mod eager_materialization;
-pub(crate) mod eager_ops;
 pub mod extension;
 pub mod prelude;
 // semantic_compat removed in Unification 7.
 pub mod semantic_extension;
 pub mod semantic_transform;
-mod shape_packing;
 pub mod traced;
 mod transform_cache;
 
@@ -91,12 +89,11 @@ pub use eager::{
     eager_backward_slot_lookup_count, eager_gradient_store_copy_counts, eager_registry_lock_count,
 };
 pub use eager::{
-    EagerNoGradGuard, EagerRuntime, EagerRuntimeCacheStats, EagerSession, EagerTensor,
-    EagerTraceCaptureGuard, GradientValue, IntoValueError, ValueGuard,
+    EagerNoGradGuard, EagerRuntime, EagerRuntimeCacheStats, EagerSession, EagerSliceBuilder,
+    EagerTensor, EagerTraceCaptureGuard, GradientValue, IntoValueError, ValueGuard,
 };
 #[doc(hidden)]
 pub use eager_materialization::{eager_materialization_counts, EagerMaterializationCounts};
-pub use shape_packing::EagerSliceBuilder;
 pub(crate) use tenferro_runtime::scalar_semantics;
 pub use transform_cache::AdTransformCacheLimits;
 pub(crate) mod shape_infer {

@@ -432,24 +432,6 @@ reason = "Baseline when the check entered CI (#2943): twin present on main, not 
 
 [[allow]]
 kind = "body"
-left = "crates/tenferro-ad/src/eager.rs::reduce_max"
-right = "crates/tenferro-ad/src/eager.rs::reduce_sum_squares"
-reason = "Baseline when the check entered CI (#2943): twin present on main, not yet reviewed individually. Resolve and delete this entry; do not add new ones without review."
-
-[[allow]]
-kind = "body"
-left = "crates/tenferro-ad/src/eager.rs::reduce_min"
-right = "crates/tenferro-ad/src/eager.rs::reduce_sum_squares"
-reason = "Baseline when the check entered CI (#2943): twin present on main, not yet reviewed individually. Resolve and delete this entry; do not add new ones without review."
-
-[[allow]]
-kind = "body"
-left = "crates/tenferro-ad/src/eager.rs::reduce_prod"
-right = "crates/tenferro-ad/src/eager.rs::reduce_sum_squares"
-reason = "Baseline when the check entered CI (#2943): twin present on main, not yet reviewed individually. Resolve and delete this entry; do not add new ones without review."
-
-[[allow]]
-kind = "body"
 left = "crates/tenferro-linalg/src/options/gauge/svd.rs::canonicalize_svd_gauge_c32"
 right = "crates/tenferro-linalg/src/options/gauge/svd.rs::canonicalize_svd_gauge_c64"
 reason = "Baseline when the check entered CI (#2943): twin present on main, not yet reviewed individually. Resolve and delete this entry; do not add new ones without review."
@@ -914,7 +896,7 @@ reason = "Baseline when the check entered CI (#2943): twin present on main, not 
 
 [[allow]]
 kind = "body"
-left = "crates/tenferro-ad/src/shape_packing.rs::take_axis"
+left = "crates/tenferro-ad/src/eager/shape_packing.rs::take_axis"
 right = "crates/tenferro-runtime/src/shape_packing.rs::take_axis"
 reason = "Baseline when the check entered CI (#2943): twin present on main, not yet reviewed individually. Resolve and delete this entry; do not add new ones without review."
 
@@ -944,7 +926,7 @@ reason = "Baseline when the check entered CI (#2943): twin present on main, not 
 
 [[allow]]
 kind = "body"
-left = "crates/tenferro-ad/src/shape_packing.rs::axis"
+left = "crates/tenferro-ad/src/eager/shape_packing.rs::axis"
 right = "crates/tenferro-runtime/src/shape_packing.rs::axis"
 reason = "Baseline when the check entered CI (#2943): twin present on main, not yet reviewed individually. Resolve and delete this entry; do not add new ones without review."
 
@@ -986,7 +968,7 @@ reason = "Baseline when the check entered CI (#2943): twin present on main, not 
 
 [[allow]]
 kind = "body"
-left = "crates/tenferro-ad/src/shape_packing.rs::axis_step"
+left = "crates/tenferro-ad/src/eager/shape_packing.rs::axis_step"
 right = "crates/tenferro-runtime/src/shape_packing.rs::axis_step"
 reason = "Baseline when the check entered CI (#2943): twin present on main, not yet reviewed individually. Resolve and delete this entry; do not add new ones without review."
 
@@ -1574,13 +1556,13 @@ reason = "Baseline when the check entered CI (#2943): twin present on main, not 
 
 [[allow]]
 kind = "body"
-left = "crates/tenferro-ad/src/eager_ops.rs::validate_eager_axes"
+left = "crates/tenferro-ad/src/eager/ops.rs::validate_eager_axes"
 right = "crates/tenferro-linalg/src/eager_ext/composites.rs::validate_axes"
 reason = "Baseline when the check entered CI (#2943): twin present on main, not yet reviewed individually. Resolve and delete this entry; do not add new ones without review."
 
 [[allow]]
 kind = "body"
-left = "crates/tenferro-ad/src/eager_ops.rs::validate_eager_axes"
+left = "crates/tenferro-ad/src/eager/ops.rs::validate_eager_axes"
 right = "crates/tenferro-linalg/src/traced.rs::validate_axes"
 reason = "Baseline when the check entered CI (#2943): twin present on main, not yet reviewed individually. Resolve and delete this entry; do not add new ones without review."
 
