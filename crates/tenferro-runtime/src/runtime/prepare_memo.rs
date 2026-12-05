@@ -84,10 +84,10 @@ use std::mem::size_of;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, Weak};
 
-use super::identity::{RuntimeEpoch, RuntimeId};
 use super::policy::PrepareOptions;
 use super::preparation::PreparedProgram;
 use super::signature::InputSignature;
+use super::{RuntimeEpoch, RuntimeId};
 use crate::compiler::CompilerOptions;
 use crate::program::SemanticProgram;
 

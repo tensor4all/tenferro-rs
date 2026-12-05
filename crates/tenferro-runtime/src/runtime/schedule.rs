@@ -11,106 +11,12 @@ use std::sync::Arc;
 
 use super::snapshot::ExecutableEngineSnapshot;
 use super::{
-    FrozenTransferRegistry, RegistrationIdentity, ResolvedTransferEndpoint, ResolvedTransferRoute,
-    RuntimeEpoch, RuntimeId,
+    EventDomainId, FrozenTransferRegistry, ResolvedTransferEndpoint, ResolvedTransferRoute,
 };
+#[cfg(test)]
+use super::{RegistrationIdentity, RuntimeEpoch, RuntimeId};
 use crate::exec::ExecProgram;
 use crate::{EngineId, StorageClass, TransferEndpoint};
-
-/// Provenance-qualified identity of one frozen direct-engine event domain.
-///
-/// An event domain is identified by the runtime that owns it, the immutable
-/// configuration epoch that published it, and the frozen registration identity
-/// of the direct engine slot. It is not a reusable slot number.
-///
-/// # Examples
-///
-/// ```
-/// use tenferro_runtime::EventDomainId;
-///
-/// fn inspect(domain: EventDomainId) {
-///     let _runtime = domain.runtime_id();
-///     let _epoch = domain.epoch();
-///     let _registration = domain.registration_identity();
-/// }
-/// ```
-#[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
-pub struct EventDomainId {
-    runtime_id: RuntimeId,
-    epoch: RuntimeEpoch,
-    registration_identity: RegistrationIdentity,
-}
-
-impl EventDomainId {
-    pub(crate) const fn new(
-        runtime_id: RuntimeId,
-        epoch: RuntimeEpoch,
-        registration_identity: RegistrationIdentity,
-    ) -> Self {
-        Self {
-            runtime_id,
-            epoch,
-            registration_identity,
-        }
-    }
-
-    /// Return the runtime that owns this event domain.
-    ///
-    /// # Examples
-    ///
-    /// ```
-    /// use tenferro_runtime::EventDomainId;
-    ///
-    /// fn inspect(domain: EventDomainId) {
-    ///     let _runtime = domain.runtime_id();
-    /// }
-    /// ```
-    #[must_use]
-    pub const fn runtime_id(self) -> RuntimeId {
-        self.runtime_id
-    }
-
-    /// Return the immutable configuration epoch that published this domain.
-    ///
-    /// # Examples
-    ///
-    /// ```
-    /// use tenferro_runtime::EventDomainId;
-    ///
-    /// fn inspect(domain: EventDomainId) {
-    ///     let _epoch = domain.epoch();
-    /// }
-    /// ```
-    #[must_use]
-    pub const fn epoch(self) -> RuntimeEpoch {
-        self.epoch
-    }
-
-    /// Return the frozen direct-engine registration identity for this domain.
-    ///
-    /// # Examples
-    ///
-    /// ```
-    /// use tenferro_runtime::EventDomainId;
-    ///
-    /// fn inspect(domain: EventDomainId) {
-    ///     let _registration = domain.registration_identity();
-    /// }
-    /// ```
-    #[must_use]
-    pub const fn registration_identity(self) -> RegistrationIdentity {
-        self.registration_identity
-    }
-
-    #[cfg(test)]
-    pub(crate) const fn runtime_created_for_test(
-        runtime_id: RuntimeId,
-        epoch: RuntimeEpoch,
-        registration_identity: RegistrationIdentity,
-    ) -> Self {
-        Self::new(runtime_id, epoch, registration_identity)
-    }
-}
 
 #[derive(Clone, Debug)]
 pub(crate) struct ExecutionLocation {
