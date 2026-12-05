@@ -1055,7 +1055,7 @@ impl TracedTensorAdExt for TracedTensor {
         let data = if let Some(data) = self.attached_value() {
             Arc::clone(data)
         } else {
-            let program = compiler.compile(self)?;
+            let program = compiler.compile(&[self], &[])?;
             let target = engine.target();
             let prepared = runtime.prepare(&program, &[], std::slice::from_ref(&target))?;
             let outputs = crate::eager::run_prepared_on(runtime, engine, &prepared, &[])?;
