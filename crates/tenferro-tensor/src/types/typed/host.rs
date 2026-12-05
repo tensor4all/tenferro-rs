@@ -1,11 +1,11 @@
 //! Host-resident constructors, accessors and conversions of `TypedTensor`.
 
 use crate::memory::{HostReadGuard, HostWriteGuard};
+use crate::types::layout::{tensor_layout_error, try_checked_shape_len};
 use crate::types::{
-    host_read_guard, host_write_guard, promote_host_group, row_major_reorder, tensor_layout_error,
-    try_checked_shape_len, Dynamic, DynamicStorage, Gpu, GroupStorage, Host, HostData, HostStorage,
-    Representation, TensorScalar, TensorStorageRef, TensorStorageRefMut, TypedTensor,
-    TypedTensorView, TypedTensorViewMut,
+    host_read_guard, host_write_guard, promote_host_group, row_major_reorder, Dynamic,
+    DynamicStorage, Gpu, GroupStorage, Host, HostData, HostStorage, Representation, TensorScalar,
+    TensorStorageRef, TensorStorageRefMut, TypedTensor, TypedTensorView, TypedTensorViewMut,
 };
 use tenferro_tensor_core::{Rank, TensorRank, ValidationError};
 

@@ -6,13 +6,16 @@ use crate::memory::{
     PreparedDeviceAccess, StorageBuffer,
 };
 use crate::storage::{AllocationGroup, DescriptorSlot};
+use crate::types::layout::{
+    tensor_layout_error, try_checked_shape_len, try_compact_layout, try_shape_product,
+};
 use crate::types::typed::group_owner::{group_error, host_metadata};
 use crate::types::typed::residency::{group_logical_range, validate_placement_for_payload};
 use crate::types::{
-    promote_host_group, row_major_reorder, shape_vec, stride_vec, strides_are_col_major_compact,
-    tensor_layout_error, try_checked_shape_len, try_compact_layout, try_shape_product,
-    DynamicStorage, GroupStorage, HostData, HostStorage, OwnedTensorGroup, TensorScalar,
-    TensorStorageRef, TensorStorageRefMut, TypedTensor, TypedTensorView, TypedTensorViewMut,
+    promote_host_group, row_major_reorder, shape_vec, shape_vec_zeros, stride_vec,
+    strides_are_col_major_compact, DynamicStorage, GroupStorage, HostData, HostStorage,
+    OwnedTensorGroup, Representation, TensorScalar, TensorStorageRef, TensorStorageRefMut,
+    TypedTensor, TypedTensorView, TypedTensorViewMut,
 };
 use num_traits::{One, Zero};
 use std::marker::PhantomData;
@@ -1284,5 +1287,90 @@ impl<T: TensorScalar, R: TensorRank> TypedTensor<T, R> {
             .ok()
             .and_then(|view| view.host_slice().ok())
             .unwrap_or_default()
+    }
+}
+
+impl<'a, T: 'static, R: TensorRank, D: Representation> TypedTensorView<'a, T, R, D> {
+    /// Explicitly duplicate a compact host view into a new owner.
+    ///
+    /// Backend views require an explicit provider canonicalization or download
+    /// boundary; this method never transfers or materializes them implicitly.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use tenferro_tensor::TypedTensorView;
+    ///
+    /// let data = [1_i32, 2];
+    /// let view = TypedTensorView::from_slice(vec![2], vec![1], 0, &data)?;
+    /// let copy = view.duplicate()?;
+    /// assert_eq!(copy.as_slice()?, &[1, 2]);
+    /// # Ok::<(), tenferro_tensor::Error>(())
+    /// ```
+    ///
+    /// # Errors
+    ///
+    /// Returns [`crate::Error::HostAccess`] or
+    /// [`ValidationError::NonContiguousViewAsSlice`] when the view is backend
+    /// owned or not contiguous, and [`ValidationError::InvalidArgument`] when
+    /// the static-rank shape cannot be reconstructed.
+    pub fn duplicate(&self) -> crate::Result<TypedTensor<T, R>>
+    where
+        T: Clone,
+    {
+        let data = self.as_slice()?.to_vec();
+        let shape = R::shape_from_vec(shape_vec(self.shape()))
+            .map_err(|err| tensor_layout_error("TypedTensorView::duplicate", err))?;
+        let mut tensor = TypedTensor::from_vec_col_major(shape, data)?;
+        tensor.set_placement(self.placement.clone())?;
+        Ok(tensor)
+    }
+
+    /// Explicitly copy a host view, including strided/offset views, to a compact owner.
+    ///
+    /// # Examples
+    /// ```
+    /// use tenferro_tensor::{Rank, TypedTensorView};
+    /// let storage = [1, 4, 2, 5, 3, 6];
+    /// let view = TypedTensorView::<_, Rank<2>>::from_slice_ranked(
+    ///     [2, 3], [1, 2], 0, &storage,
+    /// )?;
+    /// let transposed = view.transpose_view([1, 0])?;
+    /// assert_eq!(transposed.to_col_major()?.as_slice()?, &[1, 2, 3, 4, 5, 6]);
+    /// # Ok::<(), tenferro_tensor::Error>(())
+    /// ```
+    /// # Errors
+    /// Backend-only storage returns [`crate::Error::RuntimeState`]; invalid
+    /// layout or rank conversion returns [`crate::Error::Validation`].
+    pub fn to_col_major(&self) -> crate::Result<TypedTensor<T, R>>
+    where
+        T: Clone,
+    {
+        let data = self.host_storage()?;
+        let mut coordinates = shape_vec_zeros(self.shape().len());
+        let element_count = self.n_elements();
+        let mut copied = Vec::with_capacity(element_count);
+        for _ in 0..element_count {
+            let offset = self.layout_linear_offset(&coordinates)?;
+            let value = data.get(offset).ok_or_else(|| {
+                crate::Error::validation(
+                    "TypedTensorView::to_col_major",
+                    ValidationError::ViewOutOfBounds,
+                )
+            })?;
+            copied.push(value.clone());
+            for axis in 0..coordinates.len() {
+                coordinates[axis] += 1;
+                if coordinates[axis] < self.shape()[axis] {
+                    break;
+                }
+                coordinates[axis] = 0;
+            }
+        }
+        let shape = R::shape_from_vec(shape_vec(self.shape()))
+            .map_err(|err| tensor_layout_error("TypedTensorView::to_col_major", err))?;
+        let mut tensor = TypedTensor::from_vec_col_major(shape, copied)?;
+        tensor.set_placement(self.placement.clone())?;
+        Ok(tensor)
     }
 }

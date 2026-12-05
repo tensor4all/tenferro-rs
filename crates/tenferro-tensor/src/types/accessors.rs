@@ -1,4 +1,5 @@
-use super::{try_linear_offset_for_shape, Tensor, TensorRank, TensorScalar, TypedTensor};
+use super::{Tensor, TensorRank, TensorScalar, TypedTensor};
+use crate::types::layout::try_linear_offset_for_shape;
 
 fn debug_assert_index_in_bounds(shape: &[usize], indices: &[usize]) {
     debug_assert_eq!(indices.len(), shape.len());
@@ -605,7 +606,8 @@ impl Tensor {
 
 #[cfg(test)]
 mod tests {
-    use super::{linear_offset_unchecked, try_linear_offset_for_shape};
+    use crate::types::accessors::linear_offset_unchecked;
+    use crate::types::layout::try_linear_offset_for_shape;
 
     #[test]
     fn linear_offset_helpers_check_overflow() {
