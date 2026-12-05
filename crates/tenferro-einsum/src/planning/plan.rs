@@ -4,7 +4,6 @@ use crate::planning::classify::classify_modes;
 pub(crate) use crate::planning::strict_binary::{
     compile_strict_binary_lowering_step_plan, StrictBinaryLoweringPlan,
 };
-use crate::planning::tree::ContractionTree;
 use crate::Result as EinsumResult;
 
 /// Pre-computed information for reducing axes unique to one operand.
@@ -375,33 +374,6 @@ fn checked_product(sizes: &[usize], label: &'static str) -> EinsumResult<usize> 
             ))
         })
     })
-}
-
-/// Compile step plans for all steps in a contraction tree.
-///
-/// Every binary pattern is decomposed as:
-///   1. Diagonal extraction (if repeated labels in operand)
-///   2. Pre-reduction (if unique-only axes)
-///   3. GEMM (always, after steps 1-2 make all labels unique)
-pub(crate) fn compile_step_plans(tree: &ContractionTree) -> EinsumResult<Vec<StepPlan>> {
-    let input_count = tree.subscripts.inputs.len();
-    let size_dict = &tree.size_dict;
-
-    tree.steps
-        .iter()
-        .enumerate()
-        .map(|(step_idx, step)| {
-            let subs_a = &tree.operand_subs[step.left];
-            let subs_b = &tree.operand_subs[step.right];
-            let is_last = step_idx == tree.steps.len() - 1;
-            let subs_c = if is_last {
-                &tree.subscripts.output
-            } else {
-                &tree.operand_subs[input_count + step_idx]
-            };
-            compile_pairwise_step_plan(subs_a, subs_b, subs_c, size_dict)
-        })
-        .collect()
 }
 
 #[cfg(test)]
