@@ -2165,7 +2165,7 @@ fn runtime_error_formats_include_op_name() {
 
 #[test]
 fn n_elements_invariant_checks_do_not_use_unsafe_unreachable() {
-    let source = include_str!("../types.rs");
+    let source = super::tensor_type_sources();
     assert!(
         !source.contains("unreachable_unchecked")
             && !include_str!("../memory.rs").contains("unreachable_unchecked"),

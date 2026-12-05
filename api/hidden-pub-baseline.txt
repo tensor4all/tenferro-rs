@@ -6,6 +6,7 @@
 # goes into api/allowlist.txt with an owner and a design-document reference.
 #
 # Regenerate (only to remove lines): python3 scripts/ci/check_hidden_pub.py --write-baseline
+# #2949: the two residency items below split the main entry tenferro_tensor::types::TypedTensor::prepare_device_read/write, which covered both the Gpu and Dynamic impls; T6 put the impls in different files.
 tenferro_ad::eager::eager_backward_slot_lookup_count
 tenferro_ad::eager::eager_gradient_store_copy_counts
 tenferro_ad::eager::eager_registry_lock_count
@@ -382,15 +383,6 @@ tenferro_tensor::types::TensorRead::broadcast_in_dim_view
 tenferro_tensor::types::TensorRead::with_layout
 tenferro_tensor::types::TensorValue::try_into_group_parts
 tenferro_tensor::types::TensorView::backing_len
-tenferro_tensor::types::TypedTensor::backend_buffer
-tenferro_tensor::types::TypedTensor::backend_buffer_mut
-tenferro_tensor::types::TypedTensor::backend_family
-tenferro_tensor::types::TypedTensor::from_backend_allocation
-tenferro_tensor::types::TypedTensor::from_vec_col_major_with_recycler
-tenferro_tensor::types::TypedTensor::prepare_device_read
-tenferro_tensor::types::TypedTensor::prepare_device_write
-tenferro_tensor::types::TypedTensor::with_host_read
-tenferro_tensor::types::TypedTensor::with_host_write
 tenferro_tensor::types::TypedTensorView::allocation_domain
 tenferro_tensor::types::TypedTensorView::allocation_id
 tenferro_tensor::types::TypedTensorView::backend_buffer
@@ -407,5 +399,16 @@ tenferro_tensor::types::shape_vec
 tenferro_tensor::types::slice_layout
 tenferro_tensor::types::stride_vec
 tenferro_tensor::types::tensor_layout
+tenferro_tensor::types::typed::construct::TypedTensor::backend_buffer
+tenferro_tensor::types::typed::construct::TypedTensor::backend_buffer_mut
+tenferro_tensor::types::typed::construct::TypedTensor::backend_family
+tenferro_tensor::types::typed::construct::TypedTensor::from_backend_allocation
+tenferro_tensor::types::typed::construct::TypedTensor::from_vec_col_major_with_recycler
+tenferro_tensor::types::typed::construct::TypedTensor::prepare_device_read
+tenferro_tensor::types::typed::construct::TypedTensor::prepare_device_write
+tenferro_tensor::types::typed::construct::TypedTensor::with_host_read
+tenferro_tensor::types::typed::construct::TypedTensor::with_host_write
+tenferro_tensor::types::typed::residency::TypedTensor::prepare_device_read
+tenferro_tensor::types::typed::residency::TypedTensor::prepare_device_write
 tenferro_tensor::use:storage::{AccessError,AllocationKey,BackendAllocation,HostBufferRecycler,ProviderCapabilities,ProviderKind,ProviderReadMapping,ProviderWriteMapping,RootBoundSpan,RootResourceExtent,RootResourceId,SpanValidationError,}
 tenferro_tensor_core::layout::TensorLayout::from_stored_compact_col_major

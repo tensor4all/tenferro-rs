@@ -17,6 +17,7 @@
   "_comment_dtype_features_2909": "The dtype-*/op-family features of #2909 move the CPU capability table and the simd-math dispatch behind cfg gates. crates/tenferro-cpu/src/capability.rs is a const table whose const fn builders run at compile time, so llvm-cov never counts those lines (the table is asserted by the doctest and the capability tests); simd_math.rs keeps unreachable guard arms and the non-simd stub, and read_into.rs keeps error-adapter lines that Rust 1.100 attributes to the never-taken error region. These thresholds record the measured baseline, rounded down; raise them only with meaningful coverage, not line-padding.",
   "_comment_issue_2949_runtime_split": "#2949 R5-R9 split crates/tenferro-runtime/src/runtime/ into contract/ and machinery/ and moved code between files without changing it. contract/error.rs keeps the former runtime/error.rs threshold lowered to its workspace llvm-cov measurement (40.7%, rounded down) because the well covered error types moved to other files; machinery/handle.rs (75.8%) and machinery/prepared_extension.rs (55.6%) are the new files that carry below-default baselines of the code they received. Values are rounded down; raise them only with meaningful tests.",
   "_comment_issue_2949_memory_split": "#2949 T1 moved the placement and backend-storage vocabulary out of crates/tenferro-tensor/src/types.rs into crates/tenferro-tensor/src/memory.rs. The memory.rs threshold records a tenferro-tensor-only llvm-cov measurement (75.8%, rounded down; the workspace run counts at least as many lines) because the code carries the types.rs baseline. Raise it only with meaningful coverage, not line-padding.",
+  "_comment_tensor_types_split": "#2949 T6-T8 split crates/tenferro-tensor/src/types.rs into src/types/typed/* and src/types/erased/* without changing code, so the new files carry the 71 baseline of types.rs. Each file below 80% records its tenferro-tensor-only llvm-cov measurement, rounded down (the workspace run counts at least as many lines). Raise them only with meaningful coverage, not line-padding.",
   "default": 80,
   "exclude": [
     "crates/tenferro-gpu/src/kernels/diagonal.rs",
@@ -74,6 +75,9 @@
     "crates/tenferro-tensor/src/storage/root.rs": 62,
     "crates/tenferro-tensor/src/types.rs": 71,
     "crates/tenferro-tensor/src/memory.rs": 75,
+    "crates/tenferro-tensor/src/types/typed/construct.rs": 77,
+    "crates/tenferro-tensor/src/types/typed/group_owner.rs": 64,
+    "crates/tenferro-tensor/src/types/typed/residency.rs": 64,
     "crates/tenferro-linalg/src/ad/rules/mod.rs": 22,
     "crates/tenferro-linalg/src/ad/rules/solve.rs": 34,
     "crates/tenferro-linalg/src/ad/rules/support.rs": 47,
