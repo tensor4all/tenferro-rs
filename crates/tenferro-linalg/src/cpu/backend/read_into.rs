@@ -12,7 +12,7 @@ use tenferro_tensor::{DType, TensorRead, TensorView, TensorViewMut, TensorWrite}
 
 use crate::backend as defaults;
 use crate::cpu::linalg::faer_linalg as faer;
-use crate::extension::{EighOptions, QrOptions, SvdOptions};
+use crate::options::{EighOptions, QrOptions, SvdOptions};
 use crate::{Eigh, Qr, Svd};
 
 fn linalg_dtype(dtype: DType) -> bool {

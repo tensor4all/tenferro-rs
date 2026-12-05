@@ -2,6 +2,10 @@
 use num_complex::{Complex32, Complex64};
 use tenferro_tensor::{Error, Tensor};
 
+mod svd;
+
+pub(crate) use svd::apply_svd_gauge;
+
 use super::{EighGauge, QrGauge};
 
 pub(crate) fn apply_eigh_gauge(
@@ -544,3 +548,6 @@ fn checked_batch_offset(
 fn invalid_config(op: &'static str, message: &'static str) -> Error {
     Error::invalid_argument(op, "configuration", message)
 }
+
+#[cfg(test)]
+mod tests;

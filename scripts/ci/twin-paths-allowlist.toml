@@ -450,8 +450,8 @@ reason = "Baseline when the check entered CI (#2943): twin present on main, not 
 
 [[allow]]
 kind = "body"
-left = "crates/tenferro-linalg/src/extension.rs::canonicalize_svd_gauge_c32"
-right = "crates/tenferro-linalg/src/extension.rs::canonicalize_svd_gauge_c64"
+left = "crates/tenferro-linalg/src/options/gauge/svd.rs::canonicalize_svd_gauge_c32"
+right = "crates/tenferro-linalg/src/options/gauge/svd.rs::canonicalize_svd_gauge_c64"
 reason = "Baseline when the check entered CI (#2943): twin present on main, not yet reviewed individually. Resolve and delete this entry; do not add new ones without review."
 
 [[allow]]
@@ -479,8 +479,8 @@ reason = "Baseline when the check entered CI (#2943): twin present on main, not 
 
 [[allow]]
 kind = "body"
-left = "crates/tenferro-linalg/src/extension/gauge.rs::canonicalize_qr_gauge_c32"
-right = "crates/tenferro-linalg/src/extension/gauge.rs::canonicalize_qr_gauge_c64"
+left = "crates/tenferro-linalg/src/options/gauge.rs::canonicalize_qr_gauge_c32"
+right = "crates/tenferro-linalg/src/options/gauge.rs::canonicalize_qr_gauge_c64"
 reason = "Baseline when the check entered CI (#2943): twin present on main, not yet reviewed individually. Resolve and delete this entry; do not add new ones without review."
 
 [[allow]]
@@ -497,14 +497,14 @@ reason = "Baseline when the check entered CI (#2943): twin present on main, not 
 
 [[allow]]
 kind = "body"
-left = "crates/tenferro-linalg/src/extension/gauge.rs::canonicalize_qr_gauge_f32"
-right = "crates/tenferro-linalg/src/extension/gauge.rs::canonicalize_qr_gauge_f64"
+left = "crates/tenferro-linalg/src/options/gauge.rs::canonicalize_qr_gauge_f32"
+right = "crates/tenferro-linalg/src/options/gauge.rs::canonicalize_qr_gauge_f64"
 reason = "Baseline when the check entered CI (#2943): twin present on main, not yet reviewed individually. Resolve and delete this entry; do not add new ones without review."
 
 [[allow]]
 kind = "body"
-left = "crates/tenferro-linalg/src/extension.rs::canonicalize_svd_gauge_f32"
-right = "crates/tenferro-linalg/src/extension.rs::canonicalize_svd_gauge_f64"
+left = "crates/tenferro-linalg/src/options/gauge/svd.rs::canonicalize_svd_gauge_f32"
+right = "crates/tenferro-linalg/src/options/gauge/svd.rs::canonicalize_svd_gauge_f64"
 reason = "Baseline when the check entered CI (#2943): twin present on main, not yet reviewed individually. Resolve and delete this entry; do not add new ones without review."
 
 [[allow]]
@@ -566,8 +566,8 @@ reason = "Baseline when the check entered CI (#2943): per-dtype scalar table out
 
 [[allow]]
 kind = "body"
-left = "crates/tenferro-linalg/src/extension/gauge.rs::canonicalize_eigh_gauge_c32"
-right = "crates/tenferro-linalg/src/extension/gauge.rs::canonicalize_eigh_gauge_c64"
+left = "crates/tenferro-linalg/src/options/gauge.rs::canonicalize_eigh_gauge_c32"
+right = "crates/tenferro-linalg/src/options/gauge.rs::canonicalize_eigh_gauge_c64"
 reason = "Baseline when the check entered CI (#2943): twin present on main, not yet reviewed individually. Resolve and delete this entry; do not add new ones without review."
 
 [[allow]]
@@ -626,8 +626,8 @@ reason = "Baseline when the check entered CI (#2943): twin present on main, not 
 
 [[allow]]
 kind = "body"
-left = "crates/tenferro-linalg/src/extension/gauge.rs::canonicalize_eigh_gauge_f32"
-right = "crates/tenferro-linalg/src/extension/gauge.rs::canonicalize_eigh_gauge_f64"
+left = "crates/tenferro-linalg/src/options/gauge.rs::canonicalize_eigh_gauge_f32"
+right = "crates/tenferro-linalg/src/options/gauge.rs::canonicalize_eigh_gauge_f64"
 reason = "Baseline when the check entered CI (#2943): twin present on main, not yet reviewed individually. Resolve and delete this entry; do not add new ones without review."
 
 [[allow]]
@@ -686,7 +686,7 @@ reason = "Baseline when the check entered CI (#2943): twin present on main, not 
 
 [[allow]]
 kind = "body"
-left = "crates/tenferro-linalg/src/extension/gauge.rs::gauge_pair_operands_mut"
+left = "crates/tenferro-linalg/src/options/gauge.rs::gauge_pair_operands_mut"
 right = "crates/tenferro-linalg/src/gpu/linalg.rs::gauge_pair_mut"
 reason = "Baseline when the check entered CI (#2943): twin present on main, not yet reviewed individually. Resolve and delete this entry; do not add new ones without review."
 
@@ -752,14 +752,14 @@ reason = "Baseline when the check entered CI (#2943): twin present on main, not 
 
 [[allow]]
 kind = "body"
-left = "crates/tenferro-linalg/src/extension.rs::max_abs_pivot_c32"
-right = "crates/tenferro-linalg/src/extension.rs::max_abs_pivot_c64"
+left = "crates/tenferro-linalg/src/options/gauge/svd.rs::max_abs_pivot_c32"
+right = "crates/tenferro-linalg/src/options/gauge/svd.rs::max_abs_pivot_c64"
 reason = "Baseline when the check entered CI (#2943): twin present on main, not yet reviewed individually. Resolve and delete this entry; do not add new ones without review."
 
 [[allow]]
 kind = "body"
-left = "crates/tenferro-linalg/src/extension.rs::max_abs_pivot_f32"
-right = "crates/tenferro-linalg/src/extension.rs::max_abs_pivot_f64"
+left = "crates/tenferro-linalg/src/options/gauge/svd.rs::max_abs_pivot_f32"
+right = "crates/tenferro-linalg/src/options/gauge/svd.rs::max_abs_pivot_f64"
 reason = "Baseline when the check entered CI (#2943): twin present on main, not yet reviewed individually. Resolve and delete this entry; do not add new ones without review."
 
 [[allow]]
@@ -770,14 +770,14 @@ reason = "Baseline when the check entered CI (#2943): twin present on main, not 
 
 [[allow]]
 kind = "body"
-left = "crates/tenferro-linalg/src/extension/gauge.rs::max_abs_pivot_c32"
-right = "crates/tenferro-linalg/src/extension/gauge.rs::max_abs_pivot_c64"
+left = "crates/tenferro-linalg/src/options/gauge.rs::max_abs_pivot_c32"
+right = "crates/tenferro-linalg/src/options/gauge.rs::max_abs_pivot_c64"
 reason = "Baseline when the check entered CI (#2943): twin present on main, not yet reviewed individually. Resolve and delete this entry; do not add new ones without review."
 
 [[allow]]
 kind = "body"
-left = "crates/tenferro-linalg/src/extension/gauge.rs::max_abs_pivot_f32"
-right = "crates/tenferro-linalg/src/extension/gauge.rs::max_abs_pivot_f64"
+left = "crates/tenferro-linalg/src/options/gauge.rs::max_abs_pivot_f32"
+right = "crates/tenferro-linalg/src/options/gauge.rs::max_abs_pivot_f64"
 reason = "Baseline when the check entered CI (#2943): twin present on main, not yet reviewed individually. Resolve and delete this entry; do not add new ones without review."
 
 [[allow]]

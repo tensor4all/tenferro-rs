@@ -15,10 +15,8 @@ use tenferro_gpu::cuda::CudaEngine;
 use tenferro_runtime::{ErrorPhase, ExtensionModule};
 
 use crate::eager_composites;
-use crate::extension::{
-    extension_module, validate_derivative_eps, EighOptions, LinalgExtensionOp, LinalgOp, QrOptions,
-    SvdOptions,
-};
+use crate::extension::{extension_module, LinalgExtensionOp, LinalgOp};
+use crate::options::{validate_derivative_eps, EighOptions, QrOptions, SvdOptions};
 use crate::rank_revealing_qr::validate_rank_revealing_qr_options;
 use crate::{RankRevealingQrOptions, RankRevealingQrResult};
 
@@ -258,7 +256,7 @@ impl EagerLinalg for EagerSession<'_> {
             apply_linalg_eager_in_session(
                 self,
                 LinalgOp::EighVals {
-                    derivative_eps: crate::extension::DEFAULT_DECOMPOSITION_DERIVATIVE_EPS,
+                    derivative_eps: crate::options::DEFAULT_DECOMPOSITION_DERIVATIVE_EPS,
                     driver: EighOptions::default().driver,
                 },
                 &[input],

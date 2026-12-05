@@ -24,11 +24,11 @@ use tenferro_cpu::{with_borrowed_cpu_engine, with_materialized_tensor_read};
 use tenferro_tensor::{Engine, Tensor, TensorRead, TensorView, TypedTensorView};
 
 use crate::error::unsupported_dtype;
-use crate::extension::{
+use crate::flags::Uplo;
+use crate::options::{
     apply_eigh_gauge, apply_svd_gauge, reject_required_batched, validate_derivative_eps,
     EighOptions, SvdOptions,
 };
-use crate::flags::Uplo;
 use crate::LinalgScalar;
 
 type Out<T> = Option<tenferro_tensor::Result<T>>;

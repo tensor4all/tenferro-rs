@@ -30,7 +30,7 @@ use tenferro_tensor::{Tensor, TensorRead, TensorView};
 
 use crate::backend::{unsupported_dtype, LinalgBackend};
 use crate::error::gpu_error;
-use crate::extension::{
+use crate::options::{
     apply_eigh_gauge, apply_svd_gauge, eigh_uplo_operand, validate_derivative_eps, EighBatchPolicy,
     EighDriver, EighOptions, SvdDriver, SvdOptions,
 };

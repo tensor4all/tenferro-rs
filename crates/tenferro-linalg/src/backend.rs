@@ -11,7 +11,7 @@ pub struct CompactQrResult {
 }
 
 pub(crate) use crate::error::unsupported_dtype;
-use crate::extension::{
+use crate::options::{
     apply_eigh_gauge, apply_qr_gauge, apply_svd_gauge, eigh_uplo_operand, reject_required_batched,
     validate_derivative_eps, EighDriver, EighOptions, QrOptions, SvdDriver, SvdOptions,
 };
