@@ -89,8 +89,8 @@ reason = "Baseline when the check entered CI (#2943): twin present on main, not 
 
 [[allow]]
 kind = "body"
-left = "crates/tenferro-tensor/src/types.rs::allocation_domain"
-right = "crates/tenferro-tensor/src/types.rs::backend_family"
+left = "crates/tenferro-tensor/src/types/erased/read_write.rs::allocation_domain"
+right = "crates/tenferro-tensor/src/types/erased/read_write.rs::backend_family"
 reason = "Baseline when the check entered CI (#2943): twin present on main, not yet reviewed individually. Resolve and delete this entry; do not add new ones without review."
 
 [[allow]]
@@ -367,44 +367,38 @@ reason = "Baseline when the check entered CI (#2943): operation table over this 
 
 [[allow]]
 kind = "body"
-left = "crates/tenferro-tensor/src/types.rs::layout_linear_offset"
-right = "crates/tenferro-tensor/src/types.rs::layout_linear_offset"
+left = "crates/tenferro-tensor/src/types/erased/view.rs::layout_linear_offset"
+right = "crates/tenferro-tensor/src/types/erased/view.rs::layout_linear_offset"
 reason = "Baseline when the check entered CI (#2943): twin present on main, not yet reviewed individually. Resolve and delete this entry; do not add new ones without review."
 
 [[allow]]
 kind = "body"
 left = "crates/tenferro-tensor/src/default_scalars.rs::shape"
-right = "crates/tenferro-tensor/src/types.rs::shape"
+right = "crates/tenferro-tensor/src/types/erased/view.rs::shape"
 reason = "Baseline when the check entered CI (#2943): twin present on main, not yet reviewed individually. Resolve and delete this entry; do not add new ones without review."
 
 [[allow]]
 kind = "body"
-left = "crates/tenferro-tensor/src/types.rs::is_col_major_contiguous"
-right = "crates/tenferro-tensor/src/types.rs::is_col_major_contiguous"
+left = "crates/tenferro-tensor/src/types/erased/view.rs::is_col_major_contiguous"
+right = "crates/tenferro-tensor/src/types/erased/view.rs::is_col_major_contiguous"
 reason = "Baseline when the check entered CI (#2943): twin present on main, not yet reviewed individually. Resolve and delete this entry; do not add new ones without review."
 
 [[allow]]
 kind = "body"
-left = "crates/tenferro-tensor/src/types.rs::is_host_memory"
-right = "crates/tenferro-tensor/src/types.rs::is_host_memory"
+left = "crates/tenferro-tensor/src/types/erased/view.rs::is_host_memory"
+right = "crates/tenferro-tensor/src/types/erased/view.rs::is_host_memory"
 reason = "Baseline when the check entered CI (#2943): twin present on main, not yet reviewed individually. Resolve and delete this entry; do not add new ones without review."
 
 [[allow]]
 kind = "body"
-left = "crates/tenferro-tensor/src/types.rs::offset"
-right = "crates/tenferro-tensor/src/types.rs::offset"
+left = "crates/tenferro-tensor/src/types/erased/view.rs::offset"
+right = "crates/tenferro-tensor/src/types/erased/view.rs::offset"
 reason = "Baseline when the check entered CI (#2943): twin present on main, not yet reviewed individually. Resolve and delete this entry; do not add new ones without review."
 
 [[allow]]
 kind = "body"
-left = "crates/tenferro-tensor/src/types.rs::shape"
-right = "crates/tenferro-tensor/src/types.rs::shape"
-reason = "Baseline when the check entered CI (#2943): twin present on main, not yet reviewed individually. Resolve and delete this entry; do not add new ones without review."
-
-[[allow]]
-kind = "body"
-left = "crates/tenferro-tensor/src/types.rs::strides"
-right = "crates/tenferro-tensor/src/types.rs::strides"
+left = "crates/tenferro-tensor/src/types/erased/view.rs::strides"
+right = "crates/tenferro-tensor/src/types/erased/view.rs::strides"
 reason = "Baseline when the check entered CI (#2943): twin present on main, not yet reviewed individually. Resolve and delete this entry; do not add new ones without review."
 
 [[allow]]
@@ -498,13 +492,7 @@ reason = "Baseline when the check entered CI (#2943): twin present on main, not 
 [[allow]]
 kind = "body"
 left = "crates/tenferro-tensor/src/default_scalars.rs::dtype"
-right = "crates/tenferro-tensor/src/types.rs::dtype"
-reason = "Baseline when the check entered CI (#2943): twin present on main, not yet reviewed individually. Resolve and delete this entry; do not add new ones without review."
-
-[[allow]]
-kind = "body"
-left = "crates/tenferro-tensor/src/types.rs::dtype"
-right = "crates/tenferro-tensor/src/types.rs::dtype"
+right = "crates/tenferro-tensor/src/types/erased/view.rs::dtype"
 reason = "Baseline when the check entered CI (#2943): twin present on main, not yet reviewed individually. Resolve and delete this entry; do not add new ones without review."
 
 [[allow]]
@@ -620,8 +608,8 @@ reason = "Baseline when the check entered CI (#2943): twin present on main, not 
 
 [[allow]]
 kind = "body"
-left = "crates/tenferro-tensor/src/types.rs::layout_summary"
-right = "crates/tenferro-tensor/src/types.rs::layout_summary"
+left = "crates/tenferro-tensor/src/types/erased/read_write.rs::layout_summary"
+right = "crates/tenferro-tensor/src/types/erased/read_write.rs::layout_summary"
 reason = "Baseline when the check entered CI (#2943): twin present on main, not yet reviewed individually. Resolve and delete this entry; do not add new ones without review."
 
 [[allow]]
@@ -675,7 +663,7 @@ reason = "Baseline when the check entered CI (#2943): twin present on main, not 
 [[allow]]
 kind = "body"
 left = "crates/tenferro-tensor/src/default_scalars.rs::tag"
-right = "crates/tenferro-tensor/src/types.rs::dtype"
+right = "crates/tenferro-tensor/src/types/erased/view.rs::dtype"
 reason = "Baseline when the check entered CI (#2943): twin present on main, not yet reviewed individually. Resolve and delete this entry; do not add new ones without review."
 
 [[allow]]
@@ -704,8 +692,8 @@ reason = "Baseline when the check entered CI (#2943): twin present on main, not 
 
 [[allow]]
 kind = "body"
-left = "crates/tenferro-tensor/src/types.rs::assert_col_major_contiguous"
-right = "crates/tenferro-tensor/src/types.rs::assert_col_major_contiguous"
+left = "crates/tenferro-tensor/src/types/erased/read_write.rs::assert_col_major_contiguous"
+right = "crates/tenferro-tensor/src/types/erased/read_write.rs::assert_col_major_contiguous"
 reason = "Baseline when the check entered CI (#2943): twin present on main, not yet reviewed individually. Resolve and delete this entry; do not add new ones without review."
 
 [[allow]]
@@ -1689,8 +1677,8 @@ reason = "Baseline when the check entered CI (#2943): twin present on main, not 
 # #2949: file-pair key split from the single main entry for `assert_col_major_contiguous` when T7/T8 moved the twins into different files.
 [[allow]]
 kind = "body"
-left = "crates/tenferro-tensor/src/types/typed/view_mut.rs::assert_col_major_contiguous"
-right = "crates/tenferro-tensor/src/types.rs::assert_col_major_contiguous"
+left = "crates/tenferro-tensor/src/types/erased/view.rs::assert_col_major_contiguous"
+right = "crates/tenferro-tensor/src/types/typed/view_mut.rs::assert_col_major_contiguous"
 issue = "#2949"
 reason = "Baseline when the check entered CI (#2943): twin present on main, not yet reviewed individually. Resolve and delete this entry; do not add new ones without review."
 
@@ -1705,8 +1693,8 @@ reason = "Baseline when the check entered CI (#2943): twin present on main, not 
 # #2949: file-pair key split from the single main entry for `assert_col_major_contiguous` when T7/T8 moved the twins into different files.
 [[allow]]
 kind = "body"
-left = "crates/tenferro-tensor/src/types/typed/view_ref.rs::assert_col_major_contiguous"
-right = "crates/tenferro-tensor/src/types.rs::assert_col_major_contiguous"
+left = "crates/tenferro-tensor/src/types/erased/view.rs::assert_col_major_contiguous"
+right = "crates/tenferro-tensor/src/types/typed/view_ref.rs::assert_col_major_contiguous"
 issue = "#2949"
 reason = "Baseline when the check entered CI (#2943): twin present on main, not yet reviewed individually. Resolve and delete this entry; do not add new ones without review."
 
@@ -1729,8 +1717,8 @@ reason = "Baseline when the check entered CI (#2943): twin present on main, not 
 # #2949: file-pair key split from the single main entry for `layout_summary` when T7/T8 moved the twins into different files.
 [[allow]]
 kind = "body"
-left = "crates/tenferro-tensor/src/types/typed/view_mut.rs::layout_summary"
-right = "crates/tenferro-tensor/src/types.rs::layout_summary"
+left = "crates/tenferro-tensor/src/types/erased/view.rs::layout_summary"
+right = "crates/tenferro-tensor/src/types/typed/view_mut.rs::layout_summary"
 issue = "#2949"
 reason = "Baseline when the check entered CI (#2943): twin present on main, not yet reviewed individually. Resolve and delete this entry; do not add new ones without review."
 
@@ -1745,7 +1733,111 @@ reason = "Baseline when the check entered CI (#2943): twin present on main, not 
 # #2949: file-pair key split from the single main entry for `layout_summary` when T7/T8 moved the twins into different files.
 [[allow]]
 kind = "body"
-left = "crates/tenferro-tensor/src/types/typed/view_ref.rs::layout_summary"
-right = "crates/tenferro-tensor/src/types.rs::layout_summary"
+left = "crates/tenferro-tensor/src/types/erased/view.rs::layout_summary"
+right = "crates/tenferro-tensor/src/types/typed/view_ref.rs::layout_summary"
+issue = "#2949"
+reason = "Baseline when the check entered CI (#2943): twin present on main, not yet reviewed individually. Resolve and delete this entry; do not add new ones without review."
+
+# #2949: file-pair key split from the single main entry for `shape` when T7/T8 moved the twins into different files.
+[[allow]]
+kind = "body"
+left = "crates/tenferro-tensor/src/types/erased/view.rs::shape"
+right = "crates/tenferro-tensor/src/types/erased/view.rs::shape"
+issue = "#2949"
+reason = "Baseline when the check entered CI (#2943): twin present on main, not yet reviewed individually. Resolve and delete this entry; do not add new ones without review."
+
+# #2949: file-pair key split from the single main entry for `dtype` when T7/T8 moved the twins into different files.
+[[allow]]
+kind = "body"
+left = "crates/tenferro-tensor/src/types/erased/view.rs::dtype"
+right = "crates/tenferro-tensor/src/types/erased/view.rs::dtype"
+issue = "#2949"
+reason = "Baseline when the check entered CI (#2943): twin present on main, not yet reviewed individually. Resolve and delete this entry; do not add new ones without review."
+
+# #2949: file-pair key split from the single main entry for `strides` when T7/T8 moved the twins into different files.
+[[allow]]
+kind = "body"
+left = "crates/tenferro-tensor/src/types/erased/read_write.rs::strides"
+right = "crates/tenferro-tensor/src/types/erased/read_write.rs::strides"
+issue = "#2949"
+reason = "Baseline when the check entered CI (#2943): twin present on main, not yet reviewed individually. Resolve and delete this entry; do not add new ones without review."
+
+# #2949: file-pair key split from the single main entry for `layout_linear_offset` when T7/T8 moved the twins into different files.
+[[allow]]
+kind = "body"
+left = "crates/tenferro-tensor/src/types/erased/read_write.rs::layout_linear_offset"
+right = "crates/tenferro-tensor/src/types/erased/read_write.rs::layout_linear_offset"
+issue = "#2949"
+reason = "Baseline when the check entered CI (#2943): twin present on main, not yet reviewed individually. Resolve and delete this entry; do not add new ones without review."
+
+# #2949: file-pair key split from the single main entry for `dtype` when T7/T8 moved the twins into different files.
+[[allow]]
+kind = "body"
+left = "crates/tenferro-tensor/src/default_scalars.rs::dtype"
+right = "crates/tenferro-tensor/src/types/erased/read_write.rs::dtype"
+issue = "#2949"
+reason = "Baseline when the check entered CI (#2943): twin present on main, not yet reviewed individually. Resolve and delete this entry; do not add new ones without review."
+
+# #2949: file-pair key split from the single main entry for `shape` when T7/T8 moved the twins into different files.
+[[allow]]
+kind = "body"
+left = "crates/tenferro-tensor/src/default_scalars.rs::shape"
+right = "crates/tenferro-tensor/src/types/erased/read_write.rs::shape"
+issue = "#2949"
+reason = "Baseline when the check entered CI (#2943): twin present on main, not yet reviewed individually. Resolve and delete this entry; do not add new ones without review."
+
+# #2949: file-pair key split from the single main entry for `dtype` when T7/T8 moved the twins into different files.
+[[allow]]
+kind = "body"
+left = "crates/tenferro-tensor/src/types/erased/read_write.rs::dtype"
+right = "crates/tenferro-tensor/src/types/erased/read_write.rs::dtype"
+issue = "#2949"
+reason = "Baseline when the check entered CI (#2943): twin present on main, not yet reviewed individually. Resolve and delete this entry; do not add new ones without review."
+
+# #2949: file-pair key split from the single main entry for `is_col_major_contiguous` when T7/T8 moved the twins into different files.
+[[allow]]
+kind = "body"
+left = "crates/tenferro-tensor/src/types/erased/read_write.rs::is_col_major_contiguous"
+right = "crates/tenferro-tensor/src/types/erased/read_write.rs::is_col_major_contiguous"
+issue = "#2949"
+reason = "Baseline when the check entered CI (#2943): twin present on main, not yet reviewed individually. Resolve and delete this entry; do not add new ones without review."
+
+# #2949: file-pair key split from the single main entry for `is_host_memory` when T7/T8 moved the twins into different files.
+[[allow]]
+kind = "body"
+left = "crates/tenferro-tensor/src/types/erased/read_write.rs::is_host_memory"
+right = "crates/tenferro-tensor/src/types/erased/read_write.rs::is_host_memory"
+issue = "#2949"
+reason = "Baseline when the check entered CI (#2943): twin present on main, not yet reviewed individually. Resolve and delete this entry; do not add new ones without review."
+
+# #2949: file-pair key split from the single main entry for `shape` when T7/T8 moved the twins into different files.
+[[allow]]
+kind = "body"
+left = "crates/tenferro-tensor/src/types/erased/read_write.rs::shape"
+right = "crates/tenferro-tensor/src/types/erased/read_write.rs::shape"
+issue = "#2949"
+reason = "Baseline when the check entered CI (#2943): twin present on main, not yet reviewed individually. Resolve and delete this entry; do not add new ones without review."
+
+# #2949: file-pair key split from the single main entry for `assert_col_major_contiguous` when T7/T8 moved the twins into different files.
+[[allow]]
+kind = "body"
+left = "crates/tenferro-tensor/src/types/erased/view.rs::assert_col_major_contiguous"
+right = "crates/tenferro-tensor/src/types/erased/view.rs::assert_col_major_contiguous"
+issue = "#2949"
+reason = "Baseline when the check entered CI (#2943): twin present on main, not yet reviewed individually. Resolve and delete this entry; do not add new ones without review."
+
+# #2949: file-pair key split from the single main entry for `offset` when T7/T8 moved the twins into different files.
+[[allow]]
+kind = "body"
+left = "crates/tenferro-tensor/src/types/erased/read_write.rs::offset"
+right = "crates/tenferro-tensor/src/types/erased/read_write.rs::offset"
+issue = "#2949"
+reason = "Baseline when the check entered CI (#2943): twin present on main, not yet reviewed individually. Resolve and delete this entry; do not add new ones without review."
+
+# #2949: file-pair key split from the single main entry for `layout_summary` when T7/T8 moved the twins into different files.
+[[allow]]
+kind = "body"
+left = "crates/tenferro-tensor/src/types/erased/view.rs::layout_summary"
+right = "crates/tenferro-tensor/src/types/erased/view.rs::layout_summary"
 issue = "#2949"
 reason = "Baseline when the check entered CI (#2943): twin present on main, not yet reviewed individually. Resolve and delete this entry; do not add new ones without review."
