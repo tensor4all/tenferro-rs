@@ -27,14 +27,14 @@ OWNER_ROLES = {"validation", "metadata", "planning", "admission", "execution", "
 ROUTE_SURFACES = {"concrete", "eager", "traced"}
 FAMILY_SPECS = {
     "core": ("crates/tenferro-core-ops/src/catalog.rs", "primitive_ops"),
-    "einsum": ("crates/tenferro-einsum/src/cache.rs", "EINSUM_EXTENSION_FAMILY_ID"),
+    "einsum": ("crates/tenferro-einsum/src/family.rs", "EINSUM_EXTENSION_FAMILY_ID"),
     "linalg": ("crates/tenferro-linalg/src/extension.rs", "LinalgOp"),
     "fft": ("crates/tenferro-fft/src/spec.rs", "FftOperation"),
     "sparse": ("ext/sparse/src/extension.rs", "FAMILY_ID"),
     "tropical": ("ext/tropical/src/extension.rs", "TROPICAL_EINSUM_FAMILY_ID"),
 }
 KNOWN_EXTENSION_DECLS = {
-    "crates/tenferro-einsum/src/cache.rs": {"EINSUM_EXTENSION_FAMILY_ID"},
+    "crates/tenferro-einsum/src/family.rs": {"EINSUM_EXTENSION_FAMILY_ID"},
     "crates/tenferro-linalg/src/extension.rs": {"LINALG_EXTENSION_FAMILY_ID"},
     "crates/tenferro-fft/src/lib.rs": {"FFT_EXTENSION_FAMILY_ID"},
     "ext/sparse/src/extension.rs": {"FAMILY_ID", "JVP_FAMILY_ID", "VJP_FAMILY_ID"},
