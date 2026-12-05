@@ -1,6 +1,6 @@
 use tenferro_tensor::{DType, MemoryKind, Placement, StrideVec};
 
-use super::{InputSignature, StorageClass};
+use crate::runtime::{InputSignature, StorageClass};
 
 /// Selects how much placement metadata enters a specialization key.
 ///
@@ -803,7 +803,7 @@ pub enum PlacementProjection {
 #[derive(Clone, Debug, Eq, Hash, PartialEq)]
 pub enum LayoutProjection {
     /// Runtime-created layout class.
-    Class(super::LayoutClass),
+    Class(crate::runtime::LayoutClass),
     /// Exact element strides.
     ExactStrides(StrideVec),
 }
@@ -873,7 +873,7 @@ fn project_placement(
 
 fn project_layout(
     requirements: &InputSpecializationRequirements,
-    layout_class: super::LayoutClass,
+    layout_class: crate::runtime::LayoutClass,
     strides: &[isize],
 ) -> Option<LayoutProjection> {
     match requirements.layout() {

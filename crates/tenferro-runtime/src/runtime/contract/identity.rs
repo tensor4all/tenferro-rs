@@ -1,7 +1,7 @@
 use std::any::TypeId;
 use std::sync::Arc;
 
-use super::{RegistrationIdentity, RuntimeEpoch, RuntimeId};
+use crate::runtime::{RegistrationIdentity, RuntimeEpoch, RuntimeId};
 
 /// Validated namespaced identity of an execution engine.
 ///
@@ -302,7 +302,7 @@ impl ExecutionContextIdentity {
     }
 }
 
-pub(super) fn validate_identifier(
+pub(in crate::runtime) fn validate_identifier(
     value: Arc<str>,
     kind: IdentityKind,
 ) -> Result<Arc<str>, IdentityError> {
@@ -361,7 +361,7 @@ impl IdentityError {
         self.kind
     }
 
-    pub(super) const fn malformed(kind: IdentityKind) -> Self {
+    pub(in crate::runtime) const fn malformed(kind: IdentityKind) -> Self {
         Self { kind }
     }
 }
@@ -445,7 +445,7 @@ impl ExtensionModuleId {
 pub struct PreparedOperationBinding {
     runtime_id: RuntimeId,
     epoch: RuntimeEpoch,
-    engine_id: super::EngineId,
+    engine_id: crate::runtime::EngineId,
     registration_identity: RegistrationIdentity,
     context_identity: ExecutionContextIdentity,
     hardware_class: HardwareClassId,
@@ -456,7 +456,7 @@ impl PreparedOperationBinding {
     pub(crate) fn new(
         runtime_id: RuntimeId,
         epoch: RuntimeEpoch,
-        engine_id: super::EngineId,
+        engine_id: crate::runtime::EngineId,
         registration_identity: RegistrationIdentity,
         context_identity: ExecutionContextIdentity,
         hardware_class: HardwareClassId,
@@ -512,7 +512,7 @@ impl PreparedOperationBinding {
     /// fn requires_debug<T: Debug>() {}
     /// requires_debug::<PreparedOperationBinding>();
     /// ```
-    pub fn engine_id(&self) -> &super::EngineId {
+    pub fn engine_id(&self) -> &crate::runtime::EngineId {
         &self.engine_id
     }
 

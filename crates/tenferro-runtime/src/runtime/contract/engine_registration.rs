@@ -1,14 +1,14 @@
 use std::fmt;
 use std::sync::Arc;
 
-use super::{
+use crate::runtime::{
     CoreCapabilityBundle, EngineId, ExecutionContextIdentity, HardwareClassId, InputSignatureEntry,
     ProviderDeviceIdentity, RuntimeConfigError, StorageClass,
 };
 use tenferro_tensor::{AllocationDomainId, Placement, TensorRead};
 
 #[derive(Debug)]
-pub(super) struct CandidateRegistrationToken;
+pub(in crate::runtime) struct CandidateRegistrationToken;
 
 type InputPlacementPredicate = dyn Fn(&Placement, &StorageClass) -> bool + Send + Sync + 'static;
 type InputSignaturePredicate = dyn Fn(&Placement, Option<&'static str>, Option<AllocationDomainId>, &StorageClass) -> bool
@@ -411,7 +411,7 @@ impl ExecutableEngineContract {
     // This constructor is intentionally limited to the runtime assembly
     // boundary. Providers use assemble_executable_engine_registration instead
     // of manufacturing a partial contract and binding independently.
-    pub(super) fn new(
+    pub(in crate::runtime) fn new(
         provider_device_identity: ProviderDeviceIdentity,
         context_identity: ExecutionContextIdentity,
         capabilities: CoreCapabilityBundle,
@@ -425,19 +425,19 @@ impl ExecutableEngineContract {
         }
     }
 
-    pub(super) fn capabilities(&self) -> &CoreCapabilityBundle {
+    pub(in crate::runtime) fn capabilities(&self) -> &CoreCapabilityBundle {
         &self.capabilities
     }
 
-    pub(super) fn provider_device_identity(&self) -> &ProviderDeviceIdentity {
+    pub(in crate::runtime) fn provider_device_identity(&self) -> &ProviderDeviceIdentity {
         &self.provider_device_identity
     }
 
-    pub(super) fn context_identity(&self) -> ExecutionContextIdentity {
+    pub(in crate::runtime) fn context_identity(&self) -> ExecutionContextIdentity {
         self.context_identity
     }
 
-    pub(super) fn accepts_input_placement(
+    pub(in crate::runtime) fn accepts_input_placement(
         &self,
         placement: &Placement,
         storage_class: &StorageClass,
@@ -445,7 +445,7 @@ impl ExecutableEngineContract {
         self.ingress.accepts_placement(placement, storage_class)
     }
 
-    pub(super) fn accepts_input_signature(
+    pub(in crate::runtime) fn accepts_input_signature(
         &self,
         input: &InputSignatureEntry,
         storage_class: &StorageClass,
@@ -453,7 +453,7 @@ impl ExecutableEngineContract {
         self.ingress.accepts_signature(input, storage_class)
     }
 
-    pub(super) fn accepts_runtime_input(
+    pub(in crate::runtime) fn accepts_runtime_input(
         &self,
         input: &TensorRead<'_>,
         storage_class: &StorageClass,
@@ -461,7 +461,7 @@ impl ExecutableEngineContract {
         self.ingress.accepts_runtime_input(input, storage_class)
     }
 
-    pub(super) fn owns_resident_tensor(
+    pub(in crate::runtime) fn owns_resident_tensor(
         &self,
         input: &TensorRead<'_>,
         storage_class: &StorageClass,
@@ -494,7 +494,7 @@ pub(crate) struct ProviderExecutableBinding {
 impl ProviderExecutableBinding {
     // Storage metadata is validated as part of the runtime-owned executable
     // assembly; this partial constructor is not a public provider API.
-    pub(super) fn new(
+    pub(in crate::runtime) fn new(
         engine_id: EngineId,
         hardware_class: HardwareClassId,
         storage_classes: Arc<[StorageClass]>,
@@ -511,23 +511,23 @@ impl ProviderExecutableBinding {
         })
     }
 
-    pub(super) fn engine_id(&self) -> &EngineId {
+    pub(in crate::runtime) fn engine_id(&self) -> &EngineId {
         &self.engine_id
     }
 
-    pub(super) fn hardware_class(&self) -> &HardwareClassId {
+    pub(in crate::runtime) fn hardware_class(&self) -> &HardwareClassId {
         &self.hardware_class
     }
 
-    pub(super) fn storage_classes(&self) -> &[StorageClass] {
+    pub(in crate::runtime) fn storage_classes(&self) -> &[StorageClass] {
         &self.storage_classes
     }
 
-    pub(super) fn default_storage_class(&self) -> &StorageClass {
+    pub(in crate::runtime) fn default_storage_class(&self) -> &StorageClass {
         &self.default_storage_class
     }
 
-    pub(super) fn contract(&self) -> &ExecutableEngineContract {
+    pub(in crate::runtime) fn contract(&self) -> &ExecutableEngineContract {
         &self.contract
     }
 }
@@ -570,7 +570,7 @@ pub(crate) struct ProviderPreparationBinding {
 impl ProviderPreparationBinding {
     // Preparation-only metadata follows the same runtime-owned assembly
     // boundary and cannot be promoted to an executable binding.
-    pub(super) fn new(
+    pub(in crate::runtime) fn new(
         engine_id: EngineId,
         provider_device_identity: ProviderDeviceIdentity,
         context_identity: ExecutionContextIdentity,
@@ -591,31 +591,31 @@ impl ProviderPreparationBinding {
         })
     }
 
-    pub(super) fn engine_id(&self) -> &EngineId {
+    pub(in crate::runtime) fn engine_id(&self) -> &EngineId {
         &self.engine_id
     }
 
-    pub(super) fn provider_device_identity(&self) -> &ProviderDeviceIdentity {
+    pub(in crate::runtime) fn provider_device_identity(&self) -> &ProviderDeviceIdentity {
         &self.provider_device_identity
     }
 
-    pub(super) fn context_identity(&self) -> ExecutionContextIdentity {
+    pub(in crate::runtime) fn context_identity(&self) -> ExecutionContextIdentity {
         self.context_identity
     }
 
-    pub(super) fn hardware_class(&self) -> &HardwareClassId {
+    pub(in crate::runtime) fn hardware_class(&self) -> &HardwareClassId {
         &self.hardware_class
     }
 
-    pub(super) fn storage_classes(&self) -> &[StorageClass] {
+    pub(in crate::runtime) fn storage_classes(&self) -> &[StorageClass] {
         &self.storage_classes
     }
 
-    pub(super) fn default_storage_class(&self) -> &StorageClass {
+    pub(in crate::runtime) fn default_storage_class(&self) -> &StorageClass {
         &self.default_storage_class
     }
 
-    pub(super) fn capabilities(&self) -> &CoreCapabilityBundle {
+    pub(in crate::runtime) fn capabilities(&self) -> &CoreCapabilityBundle {
         &self.capabilities
     }
 }
@@ -659,49 +659,49 @@ pub(crate) enum EngineRegistrationState {
 }
 
 impl EngineRegistrationState {
-    pub(super) fn capabilities(&self) -> &CoreCapabilityBundle {
+    pub(in crate::runtime) fn capabilities(&self) -> &CoreCapabilityBundle {
         match self {
             Self::PreparationOnly { binding } => binding.capabilities(),
             Self::Executable(binding) => binding.contract().capabilities(),
         }
     }
 
-    pub(super) fn engine_id(&self) -> &EngineId {
+    pub(in crate::runtime) fn engine_id(&self) -> &EngineId {
         match self {
             Self::PreparationOnly { binding } => binding.engine_id(),
             Self::Executable(binding) => binding.engine_id(),
         }
     }
 
-    pub(super) fn provider_device_identity(&self) -> &ProviderDeviceIdentity {
+    pub(in crate::runtime) fn provider_device_identity(&self) -> &ProviderDeviceIdentity {
         match self {
             Self::PreparationOnly { binding } => binding.provider_device_identity(),
             Self::Executable(binding) => binding.contract().provider_device_identity(),
         }
     }
 
-    pub(super) fn context_identity(&self) -> ExecutionContextIdentity {
+    pub(in crate::runtime) fn context_identity(&self) -> ExecutionContextIdentity {
         match self {
             Self::PreparationOnly { binding } => binding.context_identity(),
             Self::Executable(binding) => binding.contract().context_identity(),
         }
     }
 
-    pub(super) fn hardware_class(&self) -> &HardwareClassId {
+    pub(in crate::runtime) fn hardware_class(&self) -> &HardwareClassId {
         match self {
             Self::PreparationOnly { binding } => binding.hardware_class(),
             Self::Executable(binding) => binding.hardware_class(),
         }
     }
 
-    pub(super) fn storage_classes(&self) -> &[StorageClass] {
+    pub(in crate::runtime) fn storage_classes(&self) -> &[StorageClass] {
         match self {
             Self::PreparationOnly { binding } => binding.storage_classes(),
             Self::Executable(binding) => binding.storage_classes(),
         }
     }
 
-    pub(super) fn default_storage_class(&self) -> &StorageClass {
+    pub(in crate::runtime) fn default_storage_class(&self) -> &StorageClass {
         match self {
             Self::PreparationOnly { binding } => binding.default_storage_class(),
             Self::Executable(binding) => binding.default_storage_class(),
@@ -718,7 +718,7 @@ pub struct EngineRegistration {
 
 impl EngineRegistration {
     /// Consume one provider-owned preparation binding.
-    pub(super) fn preparation_only(binding: ProviderPreparationBinding) -> Self {
+    pub(in crate::runtime) fn preparation_only(binding: ProviderPreparationBinding) -> Self {
         Self {
             state: EngineRegistrationState::PreparationOnly { binding },
             candidate_token: Arc::new(CandidateRegistrationToken),
@@ -726,14 +726,14 @@ impl EngineRegistration {
     }
 
     /// Consume one provider-owned complete executable binding.
-    pub(super) fn executable(binding: ProviderExecutableBinding) -> Self {
+    pub(in crate::runtime) fn executable(binding: ProviderExecutableBinding) -> Self {
         Self {
             state: EngineRegistrationState::Executable(binding),
             candidate_token: Arc::new(CandidateRegistrationToken),
         }
     }
 
-    pub(super) fn from_state(state: EngineRegistrationState) -> Self {
+    pub(in crate::runtime) fn from_state(state: EngineRegistrationState) -> Self {
         Self {
             state,
             candidate_token: Arc::new(CandidateRegistrationToken),
@@ -771,7 +771,7 @@ impl EngineRegistration {
         self.state.storage_classes()
     }
 
-    pub(super) fn with_candidate_token(
+    pub(in crate::runtime) fn with_candidate_token(
         mut self,
         candidate_token: Arc<CandidateRegistrationToken>,
     ) -> Self {
@@ -779,7 +779,7 @@ impl EngineRegistration {
         self
     }
 
-    pub(super) fn into_state_and_token(
+    pub(in crate::runtime) fn into_state_and_token(
         self,
     ) -> (EngineRegistrationState, Arc<CandidateRegistrationToken>) {
         (self.state, self.candidate_token)
@@ -795,7 +795,7 @@ impl EngineRegistration {
         self.state.capabilities()
     }
 
-    pub(super) fn candidate_identical(&self, other: &Self) -> bool {
+    pub(in crate::runtime) fn candidate_identical(&self, other: &Self) -> bool {
         self.engine_id() == other.engine_id()
             && Arc::ptr_eq(&self.candidate_token, &other.candidate_token)
     }

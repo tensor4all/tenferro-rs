@@ -23,14 +23,14 @@ use crate::program::{
     SemanticOperationView, SemanticProgram,
 };
 
-use super::cache::{
+use crate::runtime::contract::extension::ExtensionFamilyId;
+use crate::runtime::machinery::cache::{
     CacheLookup, CacheProduced, PreparedCacheKey, PreparedValue, RuntimeCacheSet, SharedRetention,
 };
-use super::extension::ExtensionFamilyId;
-use super::prepare_memo::PreparedPlanMemoKey;
-use super::schedule::{ExecutionLocation, ScheduleBuildError, ScheduledGraph};
-use super::snapshot::RuntimeCore;
-use super::{
+use crate::runtime::machinery::prepare_memo::PreparedPlanMemoKey;
+use crate::runtime::machinery::schedule::{ExecutionLocation, ScheduleBuildError, ScheduledGraph};
+use crate::runtime::machinery::snapshot::RuntimeCore;
+use crate::runtime::{
     CoreCapabilityKind, CorePrepareContext, DotGeneralPreparation, DotGeneralPrepareRequest,
     ElementwisePrepareRequest, ElementwiseRuntime, EngineId, ExecutionContextIdentity,
     ExtensionEngine, ExtensionModuleId, ExtensionPlanningConfig, ExtensionPrepareRequest,
@@ -78,12 +78,12 @@ pub(crate) type PreparedProgramResult<T> = Result<T, Arc<PrepareError>>;
 /// Returns [`PrepareCapability::Unsupported`] when `engine_id` is not
 /// registered, is not executable, or has no extension slot for the op's
 /// family, so callers may fall back to the compiled path.
-pub(super) fn prepare_extension_immediate(
+pub(in crate::runtime) fn prepare_extension_immediate(
     runtime: &RuntimeCore,
     engine_id: &EngineId,
     op: &dyn tenferro_ops::ext_op::ExtensionOp,
     signature: &InputSignature,
-) -> PreparedProgramResult<super::PrepareCapability> {
+) -> PreparedProgramResult<crate::runtime::PrepareCapability> {
     let snapshot = runtime
         .snapshot()
         .map_err(|source| Arc::new(PrepareError::CacheState { source }))?;
@@ -95,7 +95,7 @@ pub(super) fn prepare_extension_immediate(
         .engine_views_for_preparation()
         .find(|engine| engine.engine_id() == engine_id)
     else {
-        return Ok(super::PrepareCapability::Unsupported(
+        return Ok(crate::runtime::PrepareCapability::Unsupported(
             UnsupportedReason::Operation {
                 operation: op.family_id(),
             },
@@ -104,7 +104,7 @@ pub(super) fn prepare_extension_immediate(
     // Remove non-executable engines, mirroring the compiled path's
     // `resolve_preparation_context` executable-candidate filter.
     if engine.executable_witness().is_none() {
-        return Ok(super::PrepareCapability::Unsupported(
+        return Ok(crate::runtime::PrepareCapability::Unsupported(
             UnsupportedReason::Operation {
                 operation: op.family_id(),
             },
@@ -113,7 +113,7 @@ pub(super) fn prepare_extension_immediate(
     // Capability check before planning: an engine without this family's slot
     // has no provider, so no request fields are built.
     let Some(slot) = snapshot.extension_slot_for_preparation(op.family_id(), engine_id) else {
-        return Ok(super::PrepareCapability::Unsupported(
+        return Ok(crate::runtime::PrepareCapability::Unsupported(
             UnsupportedReason::Operation {
                 operation: op.family_id(),
             },
@@ -175,7 +175,7 @@ pub(super) fn prepare_extension_immediate(
     // binding and specialization the request asked for, or the provider
     // violated its contract. `NeedsSpecialization`/`Unsupported` are returned
     // untouched so callers fall back to the compiled path.
-    if let super::PrepareCapability::Prepared(plan) = &capability {
+    if let crate::runtime::PrepareCapability::Prepared(plan) = &capability {
         validate_prepared_operation(plan.operation().as_ref(), &binding, &specialization)?;
     }
     Ok(capability)
@@ -205,8 +205,8 @@ impl fmt::Debug for ExtensionPlanningIdentity {
 struct PreparedRootIdentity {
     semantic_fingerprint: SemanticFingerprint,
     semantic: Arc<SemanticProgram>,
-    runtime_id: super::RuntimeId,
-    epoch: super::RuntimeEpoch,
+    runtime_id: crate::runtime::RuntimeId,
+    epoch: crate::runtime::RuntimeEpoch,
     resolved_placement: ResolvedProgramPlacement,
     engine_id: EngineId,
     registration_identity: RegistrationIdentity,
@@ -324,8 +324,8 @@ impl PreparedCacheKey for PreparedEntryKey {
         ])
     }
 
-    fn summary_with(&self, digest: u128) -> super::PreparationKeySummary {
-        super::PreparationKeySummary::new(digest)
+    fn summary_with(&self, digest: u128) -> crate::runtime::PreparationKeySummary {
+        crate::runtime::PreparationKeySummary::new(digest)
     }
 
     fn shared_retention(&self) -> Option<SharedRetention<Self::Shared>> {
@@ -341,11 +341,11 @@ pub(crate) struct PreparedProgramRoot {
     staging: Arc<ExecProgram>,
     schedule: Arc<ScheduledGraph>,
     /// Elementwise regions planned at prepare time; see `runtime::region`.
-    regions: Arc<[super::region::ElementwiseRegion]>,
+    regions: Arc<[crate::runtime::machinery::region::ElementwiseRegion]>,
     /// Runtime evidence for region execution; see `runtime::region`.
-    region_counters: super::region::RegionExecutionCounters,
+    region_counters: crate::runtime::machinery::region::RegionExecutionCounters,
     /// Region role of every scheduled node, computed once (#2226).
-    node_regions: Box<[super::region::NodeRegion]>,
+    node_regions: Box<[crate::runtime::machinery::region::NodeRegion]>,
     /// For every output position, the earlier position that names the same
     /// slot, so a run duplicates a repeated output instead of searching.
     output_duplicates: Box<[Option<usize>]>,
@@ -408,14 +408,14 @@ impl PreparedProgramRoot {
             operation_locations,
             transfer_registry,
         )?);
-        let regions: Arc<[super::region::ElementwiseRegion]> =
-            super::region::plan_elementwise_regions(
+        let regions: Arc<[crate::runtime::machinery::region::ElementwiseRegion]> =
+            crate::runtime::machinery::region::plan_elementwise_regions(
                 &staging,
                 &schedule,
                 root_location.witness().max_fused_region_inputs(),
             )
             .into();
-        let node_regions = super::region::node_regions(&schedule, &regions);
+        let node_regions = crate::runtime::machinery::region::node_regions(&schedule, &regions);
         let mut first_position = std::collections::HashMap::new();
         let output_duplicates = staging
             .output_slots
@@ -445,7 +445,7 @@ impl PreparedProgramRoot {
             bytes.checked_add(
                 node_regions
                     .len()
-                    .checked_mul(size_of::<super::region::NodeRegion>())?
+                    .checked_mul(size_of::<crate::runtime::machinery::region::NodeRegion>())?
                     .checked_add(
                         output_duplicates
                             .len()
@@ -459,7 +459,7 @@ impl PreparedProgramRoot {
             staging,
             schedule,
             regions,
-            region_counters: super::region::RegionExecutionCounters::default(),
+            region_counters: crate::runtime::machinery::region::RegionExecutionCounters::default(),
             node_regions,
             output_duplicates,
             needs_extension_caches,
@@ -479,15 +479,17 @@ impl PreparedProgramRoot {
         &self.staging
     }
 
-    pub(crate) fn regions(&self) -> &[super::region::ElementwiseRegion] {
+    pub(crate) fn regions(&self) -> &[crate::runtime::machinery::region::ElementwiseRegion] {
         &self.regions
     }
 
-    pub(crate) fn region_counters(&self) -> &super::region::RegionExecutionCounters {
+    pub(crate) fn region_counters(
+        &self,
+    ) -> &crate::runtime::machinery::region::RegionExecutionCounters {
         &self.region_counters
     }
 
-    pub(crate) fn node_regions(&self) -> &[super::region::NodeRegion] {
+    pub(crate) fn node_regions(&self) -> &[crate::runtime::machinery::region::NodeRegion] {
         &self.node_regions
     }
 
@@ -505,7 +507,7 @@ impl PreparedProgramRoot {
 
     /// Number of planned elementwise regions and the instructions they cover.
     pub(crate) fn region_summary(&self) -> (usize, usize) {
-        super::region::region_summary(&self.regions)
+        crate::runtime::machinery::region::region_summary(&self.regions)
     }
 
     /// Number of regions executed as one fused command, and the number that
@@ -525,7 +527,7 @@ impl PreparedProgramRoot {
     /// Plan-derived command count: scheduled operations that no region covers,
     /// plus one command per planned region.
     pub(crate) fn execution_command_count(&self) -> usize {
-        super::region::command_count(&self.schedule, &self.regions)
+        crate::runtime::machinery::region::command_count(&self.schedule, &self.regions)
     }
 
     /// Whether the schedule is flat and single-domain, so a run can skip the
@@ -534,7 +536,7 @@ impl PreparedProgramRoot {
         self.schedule.coalescing_eligible() && self.schedule.flat_location().is_some()
     }
 
-    pub(crate) fn epoch(&self) -> super::RuntimeEpoch {
+    pub(crate) fn epoch(&self) -> crate::runtime::RuntimeEpoch {
         self.identity.epoch
     }
 
@@ -861,7 +863,7 @@ fn prepare_for_with_compiler_options(
 
 fn resolve_preparation_context(
     runtime: &RuntimeCore,
-    snapshot: &Arc<super::RuntimeConfigSnapshot>,
+    snapshot: &Arc<crate::runtime::RuntimeConfigSnapshot>,
     frozen: &FrozenProgram,
     compiler_options: CompilerOptions,
     signature: &InputSignature,
@@ -955,7 +957,7 @@ fn resolve_preparation_context(
 }
 
 fn resolve_input_locations(
-    candidates: &[super::EngineSnapshotView<'_>],
+    candidates: &[crate::runtime::EngineSnapshotView<'_>],
     signature: &InputSignature,
     program: &ExecProgram,
     root_location: &ExecutionLocation,
@@ -1078,7 +1080,7 @@ fn source_reaches_all_consumers(
 }
 
 fn candidate_storage_classes(
-    candidates: &[super::EngineSnapshotView<'_>],
+    candidates: &[crate::runtime::EngineSnapshotView<'_>],
     constraint: &ProgramPlacementConstraint,
 ) -> Vec<StorageClass> {
     match constraint.storage_class() {
@@ -1113,7 +1115,7 @@ fn candidate_storage_classes(
 }
 
 fn preparation_only_capability_engine(
-    candidates: &[super::EngineSnapshotView<'_>],
+    candidates: &[crate::runtime::EngineSnapshotView<'_>],
     frozen: &FrozenProgram,
 ) -> Option<EngineId> {
     candidates
@@ -1144,7 +1146,7 @@ fn preparation_only_capability_engine(
 }
 
 pub(crate) fn execution_location(
-    candidates: &[super::EngineSnapshotView<'_>],
+    candidates: &[crate::runtime::EngineSnapshotView<'_>],
     placement: &ResolvedProgramPlacement,
 ) -> PreparedProgramResult<ExecutionLocation> {
     let engine = candidates
@@ -1172,11 +1174,11 @@ pub(crate) fn execution_location(
 #[allow(clippy::too_many_arguments)]
 fn build_operation_dispatch(
     runtime: &RuntimeCore,
-    snapshot: &Arc<super::RuntimeConfigSnapshot>,
+    snapshot: &Arc<crate::runtime::RuntimeConfigSnapshot>,
     frozen: &FrozenProgram,
     compiler_options: CompilerOptions,
     staging: &Arc<ExecProgram>,
-    candidates: &[super::EngineSnapshotView<'_>],
+    candidates: &[crate::runtime::EngineSnapshotView<'_>],
     storage_class: StorageClass,
     signature: &InputSignature,
     options: &PrepareOptions,
@@ -1244,15 +1246,15 @@ fn build_operation_dispatch(
 #[allow(clippy::too_many_arguments)]
 fn build_preparation_context(
     runtime: &RuntimeCore,
-    snapshot: &Arc<super::RuntimeConfigSnapshot>,
+    snapshot: &Arc<crate::runtime::RuntimeConfigSnapshot>,
     frozen: &FrozenProgram,
     compiler_options: CompilerOptions,
     staging: &Arc<ExecProgram>,
-    candidates: &[super::EngineSnapshotView<'_>],
+    candidates: &[crate::runtime::EngineSnapshotView<'_>],
     signature: &InputSignature,
     options: &PrepareOptions,
     selected: Vec<SelectedOperationDispatch>,
-    empty_root: Option<(&super::EngineSnapshotView<'_>, StorageClass)>,
+    empty_root: Option<(&crate::runtime::EngineSnapshotView<'_>, StorageClass)>,
 ) -> PreparedProgramResult<PreparationContext> {
     let mut dispatch = Vec::with_capacity(selected.len());
     let mut bindings = Vec::with_capacity(selected.len());
@@ -1417,11 +1419,11 @@ fn is_route_specific_prepare_error(error: &PrepareError) -> bool {
 #[allow(clippy::too_many_arguments)]
 fn build_cross_storage_operation_dispatch(
     runtime: &RuntimeCore,
-    snapshot: &Arc<super::RuntimeConfigSnapshot>,
+    snapshot: &Arc<crate::runtime::RuntimeConfigSnapshot>,
     frozen: &FrozenProgram,
     compiler_options: CompilerOptions,
     staging: &Arc<ExecProgram>,
-    candidates: &[super::EngineSnapshotView<'_>],
+    candidates: &[crate::runtime::EngineSnapshotView<'_>],
     signature: &InputSignature,
     options: &PrepareOptions,
     missing_extension_family: &mut Option<ExtensionFamilyId>,
@@ -1465,7 +1467,7 @@ fn build_cross_storage_operation_dispatch(
 
 fn search_dispatch_preferences(
     dispatch_candidates: &[Vec<SelectedOperationDispatch>],
-    engine_preferences: &[super::EngineSnapshotView<'_>],
+    engine_preferences: &[crate::runtime::EngineSnapshotView<'_>],
     mut build: impl FnMut(Vec<SelectedOperationDispatch>) -> PreparedProgramResult<PreparationContext>,
 ) -> PreparedProgramResult<PreparationContext> {
     const MAX_DISPATCH_SEARCH_ATTEMPTS: usize = 4_096;
@@ -1573,17 +1575,17 @@ fn search_dispatch_preferences(
 }
 
 #[derive(Debug)]
-pub(super) struct DispatchSearchBudget {
+pub(in crate::runtime) struct DispatchSearchBudget {
     attempts: usize,
     limit: usize,
 }
 
 impl DispatchSearchBudget {
-    pub(super) fn new(limit: usize) -> Self {
+    pub(in crate::runtime) fn new(limit: usize) -> Self {
         Self { attempts: 0, limit }
     }
 
-    pub(super) fn try_attempt(&mut self) -> bool {
+    pub(in crate::runtime) fn try_attempt(&mut self) -> bool {
         if self.attempts >= self.limit {
             return false;
         }
@@ -1591,11 +1593,11 @@ impl DispatchSearchBudget {
         true
     }
 
-    pub(super) fn attempts(&self) -> usize {
+    pub(in crate::runtime) fn attempts(&self) -> usize {
         self.attempts
     }
 
-    pub(super) fn limit(&self) -> usize {
+    pub(in crate::runtime) fn limit(&self) -> usize {
         self.limit
     }
 }
@@ -1609,8 +1611,8 @@ fn dispatch_search_budget_error(budget: &DispatchSearchBudget) -> Arc<PrepareErr
 
 fn operation_dispatch_candidates(
     runtime: &RuntimeCore,
-    snapshot: &Arc<super::RuntimeConfigSnapshot>,
-    candidates: &[super::EngineSnapshotView<'_>],
+    snapshot: &Arc<crate::runtime::RuntimeConfigSnapshot>,
+    candidates: &[crate::runtime::EngineSnapshotView<'_>],
     operation: SemanticOperationView<'_>,
     storage_class: &StorageClass,
     options: &PrepareOptions,
@@ -1698,8 +1700,8 @@ fn operation_dispatch_candidates(
 
 fn operation_dispatch_candidates_any_storage(
     runtime: &RuntimeCore,
-    snapshot: &Arc<super::RuntimeConfigSnapshot>,
-    candidates: &[super::EngineSnapshotView<'_>],
+    snapshot: &Arc<crate::runtime::RuntimeConfigSnapshot>,
+    candidates: &[crate::runtime::EngineSnapshotView<'_>],
     operation: SemanticOperationView<'_>,
     options: &PrepareOptions,
     missing_extension_family: &mut Option<ExtensionFamilyId>,
@@ -1737,8 +1739,8 @@ fn operation_dispatch_candidates_any_storage(
 }
 
 fn provider_for_operation(
-    snapshot: &Arc<super::RuntimeConfigSnapshot>,
-    engine: &super::EngineSnapshotView<'_>,
+    snapshot: &Arc<crate::runtime::RuntimeConfigSnapshot>,
+    engine: &crate::runtime::EngineSnapshotView<'_>,
     operation: SemanticOperationView<'_>,
 ) -> PreparedProgramResult<Option<OperationProvider>> {
     Ok(match operation.op() {
@@ -1876,7 +1878,7 @@ fn prepare_entry(
         .zip(context.operation_dispatch.iter())
     {
         match prepare_operation(operation, dispatch, signature, &key.specialization)? {
-            super::PrepareCapability::Prepared(operation) => {
+            crate::runtime::PrepareCapability::Prepared(operation) => {
                 validate_prepared_operation(
                     operation.operation().as_ref(),
                     &dispatch.binding,
@@ -1884,7 +1886,7 @@ fn prepare_entry(
                 )?;
                 operations.push(operation);
             }
-            super::PrepareCapability::NeedsSpecialization(next) => {
+            crate::runtime::PrepareCapability::NeedsSpecialization(next) => {
                 validate_widening(&key.requirements, &next)?;
                 project_requirements(&next, signature)?;
                 return Ok(ProducedEntry::Redirect {
@@ -1892,7 +1894,7 @@ fn prepare_entry(
                     root: Arc::clone(&root),
                 });
             }
-            super::PrepareCapability::Unsupported(reason) => {
+            crate::runtime::PrepareCapability::Unsupported(reason) => {
                 return Err(Arc::new(PrepareError::Unsupported { reason }));
             }
         }
@@ -1957,7 +1959,7 @@ fn prepare_operation(
     dispatch: &OperationDispatch,
     signature: &InputSignature,
     specialization: &SpecializationProjection,
-) -> Result<super::PrepareCapability, PrepareError> {
+) -> Result<crate::runtime::PrepareCapability, PrepareError> {
     let core_context = CorePrepareContext::new(
         &dispatch.binding,
         signature,
@@ -2022,7 +2024,7 @@ fn provider_family_name(provider: &OperationProvider) -> &'static str {
 }
 
 fn validate_prepared_operation(
-    operation: &dyn super::PreparedOperation,
+    operation: &dyn crate::runtime::PreparedOperation,
     expected_binding: &PreparedOperationBinding,
     expected_projection: &SpecializationProjection,
 ) -> PreparedProgramResult<()> {
@@ -2111,7 +2113,7 @@ fn validate_signature_arity(
         Ok(())
     } else {
         Err(Arc::new(PrepareError::Specialization {
-            source: super::SpecializationError::WrongInputCount { expected, actual },
+            source: crate::runtime::SpecializationError::WrongInputCount { expected, actual },
         }))
     }
 }
@@ -2133,7 +2135,7 @@ fn validate_signature_arity(
 /// prepares, exactly as the same numbers do concretely (#2449, #2452).
 ///
 /// Extents that stay symbolic at preparation are left alone.
-pub(super) fn validate_resolved_extension_extents(
+pub(in crate::runtime) fn validate_resolved_extension_extents(
     frozen: &FrozenProgram,
     signature: &InputSignature,
 ) -> crate::Result<()> {
@@ -2455,7 +2457,7 @@ fn prepared_program_root_retained_bytes(
     semantic: &SemanticProgram,
     staging: &ExecProgram,
     schedule: &ScheduledGraph,
-    regions: &[super::region::ElementwiseRegion],
+    regions: &[crate::runtime::machinery::region::ElementwiseRegion],
     extension_planning: &[Arc<dyn ExtensionPlanningConfig>],
 ) -> Option<usize> {
     checked_sum([
@@ -2508,7 +2510,7 @@ fn specialization_projection_retained_bytes(
         projection
             .inputs()
             .len()
-            .checked_mul(size_of::<super::InputSpecializationProjection>())?,
+            .checked_mul(size_of::<crate::runtime::InputSpecializationProjection>())?,
         checked_sum_options(
             projection
                 .inputs()
@@ -2519,7 +2521,7 @@ fn specialization_projection_retained_bytes(
 }
 
 fn input_projection_retained_bytes(
-    projection: &super::InputSpecializationProjection,
+    projection: &crate::runtime::InputSpecializationProjection,
 ) -> Option<usize> {
     checked_sum([
         projection
@@ -2601,11 +2603,11 @@ fn placement_retry_edges(value: PlacementSpecialization) -> usize {
     }
 }
 
-fn layout_retry_edges(value: super::LayoutSpecialization) -> usize {
+fn layout_retry_edges(value: crate::runtime::LayoutSpecialization) -> usize {
     match value {
-        super::LayoutSpecialization::None => 2,
-        super::LayoutSpecialization::Class => 1,
-        super::LayoutSpecialization::ExactStrides => 0,
+        crate::runtime::LayoutSpecialization::None => 2,
+        crate::runtime::LayoutSpecialization::Class => 1,
+        crate::runtime::LayoutSpecialization::ExactStrides => 0,
     }
 }
 
@@ -2639,8 +2641,10 @@ impl fmt::Display for PreparationAccountingOverflow {
 
 impl StdError for PreparationAccountingOverflow {}
 
-fn runtime_cache_error_from_snapshot(source: RuntimeStateError) -> super::RuntimeCacheError {
-    super::RuntimeCacheError::Aggregate {
+fn runtime_cache_error_from_snapshot(
+    source: RuntimeStateError,
+) -> crate::runtime::RuntimeCacheError {
+    crate::runtime::RuntimeCacheError::Aggregate {
         runtime: Some(source),
         owners: Box::new([]),
     }
@@ -2649,7 +2653,7 @@ fn runtime_cache_error_from_snapshot(source: RuntimeStateError) -> super::Runtim
 pub(crate) fn cache_stats(
     runtime: &RuntimeCore,
     caches: &RuntimeCacheSet<PreparedEntryKey, PreparedProgram>,
-) -> Result<super::RuntimeCacheStats, super::RuntimeCacheError> {
+) -> Result<crate::runtime::RuntimeCacheStats, crate::runtime::RuntimeCacheError> {
     let snapshot = runtime
         .snapshot()
         .map_err(runtime_cache_error_from_snapshot)?;
@@ -2659,7 +2663,7 @@ pub(crate) fn cache_stats(
 pub(crate) fn clear_caches(
     runtime: &RuntimeCore,
     caches: &RuntimeCacheSet<PreparedEntryKey, PreparedProgram>,
-) -> Result<(), super::RuntimeCacheError> {
+) -> Result<(), crate::runtime::RuntimeCacheError> {
     let snapshot = runtime
         .snapshot()
         .map_err(runtime_cache_error_from_snapshot)?;

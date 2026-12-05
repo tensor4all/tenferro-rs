@@ -21,14 +21,14 @@ use crate::error::ErrorPhase;
 use crate::exec::{ExecInstruction, ExecProgram, ExecSlot};
 use crate::extension_cache::ExtensionCacheStore;
 use crate::graph::CompiledGraph;
-use crate::runtime::cache::RuntimeCacheSet;
-use crate::runtime::preparation::{PreparedEntryKey, PreparedProgram};
-use crate::runtime::prepared_extension::{self, ExtensionExecutionDispatch};
-use crate::runtime::schedule::{
+use crate::runtime::machinery::cache::RuntimeCacheSet;
+use crate::runtime::machinery::preparation::{PreparedEntryKey, PreparedProgram};
+use crate::runtime::machinery::prepared_extension::{self, ExtensionExecutionDispatch};
+use crate::runtime::machinery::schedule::{
     EventDependency, ExecutionLocation, ScheduledGraph, ScheduledNode, ScheduledNodeKind,
     ScheduledTransfer, UnsupportedScheduledNodeError,
 };
-use crate::runtime::snapshot::RuntimeCore;
+use crate::runtime::machinery::snapshot::RuntimeCore;
 use crate::runtime::{
     EngineId, EngineTarget, EventDomainDriver, EventDomainError, EventDomainOperation,
     EventDomainRun, EventToken, ExecutionEngine, InputSignature, Output, PrepareError,
@@ -65,10 +65,10 @@ type RuntimeShapeScratch = TinyVec<[usize; 8]>;
 /// ```
 #[derive(Clone)]
 pub struct Prepared {
-    runtime_id: super::RuntimeId,
-    epoch: super::RuntimeEpoch,
+    runtime_id: crate::runtime::RuntimeId,
+    epoch: crate::runtime::RuntimeEpoch,
     program: CompiledGraph,
-    prepared: Arc<super::preparation::PreparedProgram>,
+    prepared: Arc<crate::runtime::machinery::preparation::PreparedProgram>,
     /// Whether this handle's preparation ran the metadata check on the graph's
     /// *retained* inputs, i.e. on the values an empty-input run would reuse.
     ///
@@ -83,7 +83,7 @@ pub struct Prepared {
     /// preparation validated: the projection, the arity, and the shape guards
     /// all passed on this signature then, so re-deriving and re-comparing the
     /// specialization per run is redundant (#2186).
-    signature: Arc<super::InputSignature>,
+    signature: Arc<crate::runtime::InputSignature>,
 }
 
 impl fmt::Debug for Prepared {
@@ -276,7 +276,7 @@ fn execute_elementwise_fusion_slots_on_engine<'input>(
         }
     }
     if !views.is_empty() {
-        if instruction_count < super::region::VIEW_COPY_MIN_INSTRUCTIONS {
+        if instruction_count < crate::runtime::machinery::region::VIEW_COPY_MIN_INSTRUCTIONS {
             return Ok(false);
         }
         for &slot in &views {
@@ -321,7 +321,7 @@ fn execute_elementwise_fusion_slots_on_engine<'input>(
 }
 
 /// Prepare `program` for the engines described by `targets`.
-pub(super) fn prepare(
+pub(in crate::runtime) fn prepare(
     runtime: &RuntimeCore,
     caches: &RuntimeCacheSet<PreparedEntryKey, PreparedProgram>,
     program: &CompiledGraph,
@@ -386,13 +386,17 @@ pub(super) fn prepare(
     // An extension whose output extent was symbolic at compile time is re-inferred
     // against the concrete signature here, so its own typed validation surfaces at
     // preparation instead of at execution (#2434).
-    super::preparation::validate_resolved_extension_extents(program.frozen(), &signature)?;
+    crate::runtime::machinery::preparation::validate_resolved_extension_extents(
+        program.frozen(),
+        &signature,
+    )?;
     let placement = ProgramPlacementConstraint::new(engine_ids, None)
         .map_err(|source| Error::runtime_state_source(CALLER, ErrorPhase::Execution, source))?;
     let options = PrepareOptions::new().with_placement(placement);
-    let prepared =
-        super::preparation::prepare_compiled_for(runtime, caches, program, &signature, &options)
-            .map_err(prepare_error)?;
+    let prepared = crate::runtime::machinery::preparation::prepare_compiled_for(
+        runtime, caches, program, &signature, &options,
+    )
+    .map_err(prepare_error)?;
     validate_prepared_epoch(runtime, prepared.root().epoch(), CALLER)?;
     Ok(Prepared {
         runtime_id: runtime.id(),
@@ -417,7 +421,7 @@ fn retained_inputs_validated(program: &CompiledGraph, input_count: usize) -> boo
 }
 
 /// Run `prepared` on the engines the caller passes in.
-pub(super) fn run<'a>(
+pub(in crate::runtime) fn run<'a>(
     runtime: &RuntimeCore,
     engines: &mut [&mut dyn ExecutionEngine],
     prepared: &'a Prepared,
@@ -432,7 +436,7 @@ pub(super) fn run<'a>(
     if !prepared.signature.matches_reads(&inputs) {
         let signature = input_signature_reads(&inputs)?;
         if *prepared.signature != signature {
-            super::preparation::validate_execution_signature(
+            crate::runtime::machinery::preparation::validate_execution_signature(
                 prepared.prepared.as_ref(),
                 prepared.program.frozen(),
                 &signature,
@@ -456,7 +460,7 @@ pub(super) fn run<'a>(
 /// signature and falls back on a mismatch; a release build trusts the caller on
 /// the signature and on the engine's output residency. The engine target is
 /// checked in every build.
-pub(super) fn run_cached<'a>(
+pub(in crate::runtime) fn run_cached<'a>(
     runtime: &RuntimeCore,
     engine: &mut dyn ExecutionEngine,
     prepared: &'a Prepared,
@@ -492,7 +496,7 @@ pub(super) fn run_cached<'a>(
 /// Run `prepared` like [`run_cached`], and without the event-domain envelope
 /// when the engine completes launches inline and the schedule is flat and
 /// single-domain (#2874 stage 2). Anything else takes [`run_cached`].
-pub(super) fn run_direct<'a>(
+pub(in crate::runtime) fn run_direct<'a>(
     runtime: &RuntimeCore,
     engine: &mut dyn ExecutionEngine,
     prepared: &'a Prepared,
@@ -544,7 +548,7 @@ fn validate_prepared_runtime(
 
 fn validate_prepared_epoch(
     runtime: &RuntimeCore,
-    prepared_epoch: super::RuntimeEpoch,
+    prepared_epoch: crate::runtime::RuntimeEpoch,
     caller: &'static str,
 ) -> Result<()> {
     let epoch = runtime
@@ -746,7 +750,7 @@ impl Drop for EngineSet<'_, '_> {
 }
 
 fn execute_scheduled<'input>(
-    root: &super::preparation::PreparedProgramRoot,
+    root: &crate::runtime::machinery::preparation::PreparedProgramRoot,
     operations: &[PreparedOperationPlan],
     inputs: &[TensorRead<'input>],
     engines: &mut EngineSet<'_, '_>,
@@ -805,7 +809,7 @@ fn execute_scheduled<'input>(
 /// `coalescing_eligible` and flat, so no event-domain run is opened, no
 /// completion token exists and nothing is retired.
 fn execute_scheduled_direct<'input>(
-    root: &super::preparation::PreparedProgramRoot,
+    root: &crate::runtime::machinery::preparation::PreparedProgramRoot,
     operations: &[PreparedOperationPlan],
     inputs: &[TensorRead<'input>],
     engines: &mut EngineSet<'_, '_>,
@@ -1031,7 +1035,7 @@ impl<'input> RunSlots<'input> {
     /// Move a region's inputs into the execution array.
     fn stage_region(
         &mut self,
-        region: &super::region::ElementwiseRegion,
+        region: &crate::runtime::machinery::region::ElementwiseRegion,
         location: &ExecutionLocation,
     ) -> Result<()> {
         let Some(located) = &mut self.located else {
@@ -1047,7 +1051,7 @@ impl<'input> RunSlots<'input> {
     /// is inside the region.
     fn publish_region(
         &mut self,
-        region: &super::region::ElementwiseRegion,
+        region: &crate::runtime::machinery::region::ElementwiseRegion,
         location: &ExecutionLocation,
     ) -> Result<()> {
         match &mut self.located {
@@ -1120,9 +1124,9 @@ fn execute_scheduled_slots_into<'input>(
     program: &ExecProgram,
     schedule: &ScheduledGraph,
     flat: Option<&ExecutionLocation>,
-    regions: &[super::region::ElementwiseRegion],
-    node_regions: &[super::region::NodeRegion],
-    region_counters: &super::region::RegionExecutionCounters,
+    regions: &[crate::runtime::machinery::region::ElementwiseRegion],
+    node_regions: &[crate::runtime::machinery::region::NodeRegion],
+    region_counters: &crate::runtime::machinery::region::RegionExecutionCounters,
     operations: &[PreparedOperationPlan],
     inputs: &[TensorRead<'input>],
     engines: &mut EngineSet<'_, '_>,
@@ -1147,8 +1151,10 @@ fn execute_scheduled_slots_into<'input>(
                         let role = node_regions
                             .get(node_index)
                             .copied()
-                            .unwrap_or(super::region::NodeRegion::Command);
-                        if let super::region::NodeRegion::Start(region_index) = role {
+                            .unwrap_or(crate::runtime::machinery::region::NodeRegion::Command);
+                        if let crate::runtime::machinery::region::NodeRegion::Start(region_index) =
+                            role
+                        {
                             let region = &regions[region_index];
                             let first_instruction = program
                                     .instructions
@@ -1260,7 +1266,7 @@ fn execute_scheduled_slots_into<'input>(
                             }
                             continue;
                         }
-                        if role == super::region::NodeRegion::Covered {
+                        if role == crate::runtime::machinery::region::NodeRegion::Covered {
                             // Executed as part of its region.
                             continue;
                         }
@@ -1405,7 +1411,7 @@ impl ScheduledEventDomains {
     #[cfg(test)]
     pub(crate) fn new_for_test(
         schedule: &ScheduledGraph,
-        drivers: &[(EngineId, Arc<dyn super::EventDomainDriver>)],
+        drivers: &[(EngineId, Arc<dyn crate::runtime::EventDomainDriver>)],
     ) -> Result<Self> {
         Self::build(schedule, |engine_id| {
             drivers
@@ -1424,7 +1430,7 @@ impl ScheduledEventDomains {
 
     fn build(
         schedule: &ScheduledGraph,
-        driver_for: impl Fn(&EngineId) -> Result<Arc<dyn super::EventDomainDriver>>,
+        driver_for: impl Fn(&EngineId) -> Result<Arc<dyn crate::runtime::EventDomainDriver>>,
     ) -> Result<Self> {
         schedule.preflight().map_err(|source| {
             Error::runtime_state_source("Runtime::run", ErrorPhase::Execution, source)
@@ -1458,9 +1464,9 @@ impl ScheduledEventDomains {
             });
         }
         fn add_domain(
-            drivers: &mut Vec<(super::EventDomainId, EngineId)>,
-            seen_domains: &mut HashSet<super::EventDomainId>,
-            domain: super::EventDomainId,
+            drivers: &mut Vec<(crate::runtime::EventDomainId, EngineId)>,
+            seen_domains: &mut HashSet<crate::runtime::EventDomainId>,
+            domain: crate::runtime::EventDomainId,
             engine_id: &EngineId,
         ) {
             if seen_domains.insert(domain) {
@@ -1501,7 +1507,10 @@ impl ScheduledEventDomains {
 
     #[cfg(test)]
     pub(crate) fn for_test(
-        drivers: Vec<(super::EventDomainId, Arc<dyn super::EventDomainDriver>)>,
+        drivers: Vec<(
+            crate::runtime::EventDomainId,
+            Arc<dyn crate::runtime::EventDomainDriver>,
+        )>,
     ) -> Result<Self> {
         let mut runs: TinyVec<[Option<RuntimeOwnedEventDomainRun>; 1]> = TinyVec::new();
         for (domain, driver) in drivers {
@@ -1590,7 +1599,7 @@ impl ScheduledEventDomains {
         &self,
         node_index: usize,
         node: &ScheduledNode,
-        destination: super::EventDomainId,
+        destination: crate::runtime::EventDomainId,
     ) -> Result<Vec<Arc<dyn EventToken>>> {
         // `Arc<dyn EventToken>` has neither `Default` nor `Copy`, so it fits no
         // inline array. This path is cold: a single-domain run coalesces and
@@ -1679,7 +1688,7 @@ impl ScheduledEventDomains {
             .expect("every scheduled run slot is populated")
     }
 
-    fn run_index(&self, domain: super::EventDomainId) -> Result<usize> {
+    fn run_index(&self, domain: crate::runtime::EventDomainId) -> Result<usize> {
         if let Some(index) = self
             .runs
             .iter()
@@ -1741,7 +1750,7 @@ impl fmt::Display for EventDomainRunTerminalState {
 
 #[derive(Debug)]
 struct RuntimeOwnedEventDomainRun {
-    requested_domain: super::EventDomainId,
+    requested_domain: crate::runtime::EventDomainId,
     /// The engine whose driver opened this run; it takes the run over once the
     /// outputs are collected.
     engine_id: EngineId,
@@ -1750,7 +1759,7 @@ struct RuntimeOwnedEventDomainRun {
 
 impl RuntimeOwnedEventDomainRun {
     fn new(
-        requested_domain: super::EventDomainId,
+        requested_domain: crate::runtime::EventDomainId,
         engine_id: EngineId,
         inner: Box<dyn EventDomainRun>,
     ) -> Self {
@@ -1771,7 +1780,7 @@ impl RuntimeOwnedEventDomainRun {
         }
     }
 
-    fn requested_domain(&self) -> super::EventDomainId {
+    fn requested_domain(&self) -> crate::runtime::EventDomainId {
         self.requested_domain
     }
 
@@ -1788,7 +1797,7 @@ impl RuntimeOwnedEventDomainRun {
         }
     }
 
-    fn domain(&self, operation: EventDomainOperation) -> Result<super::EventDomainId> {
+    fn domain(&self, operation: EventDomainOperation) -> Result<crate::runtime::EventDomainId> {
         match &self.state {
             RuntimeOwnedEventDomainRunState::Pending(run) => Ok(run.domain()),
             RuntimeOwnedEventDomainRunState::Retired => Err(event_domain_run_state_error(
@@ -1876,13 +1885,13 @@ impl RuntimeOwnedEventDomainRun {
 #[error("{operation} used event-domain run {domain:?} after it reached terminal state {state}")]
 pub(crate) struct EventDomainRunLifecycleError {
     operation: EventDomainOperation,
-    domain: super::EventDomainId,
+    domain: crate::runtime::EventDomainId,
     state: EventDomainRunTerminalState,
 }
 
 fn event_domain_run_state_error(
     operation: EventDomainOperation,
-    domain: super::EventDomainId,
+    domain: crate::runtime::EventDomainId,
     state: EventDomainRunTerminalState,
 ) -> Error {
     Error::runtime_state_source(
@@ -1911,7 +1920,7 @@ impl Drop for RuntimeOwnedEventDomainRun {
     }
 }
 
-fn missing_event_domain_driver(domain: super::EventDomainId) -> Error {
+fn missing_event_domain_driver(domain: crate::runtime::EventDomainId) -> Error {
     Error::from(EventDomainError::MissingDriver { domain })
 }
 
@@ -1978,7 +1987,7 @@ fn stage_slot_input<'input>(
 /// Validate every live-out of a fused elementwise region: present and resident
 /// on the region's location.
 fn validate_region_outputs(
-    region: &super::region::ElementwiseRegion,
+    region: &crate::runtime::machinery::region::ElementwiseRegion,
     location: &ExecutionLocation,
     staged: &[Option<ExecSlot<'_>>],
 ) -> Result<()> {
@@ -1995,7 +2004,7 @@ fn validate_region_outputs(
             return Err(Error::runtime_state_source(
                 "Runtime::run",
                 ErrorPhase::Execution,
-                super::EngineExecutionContractError::OutputResidencyMismatch {
+                crate::runtime::EngineExecutionContractError::OutputResidencyMismatch {
                     instruction_index: region.instruction_range.start,
                     output_slot,
                     engine_id: location.engine_id().clone(),
@@ -2012,7 +2021,7 @@ fn validate_region_outputs(
 /// Publish a fused region's results: release region inputs whose last use is
 /// inside the region and move every live-out into `located`.
 fn retain_region_results<'input>(
-    region: &super::region::ElementwiseRegion,
+    region: &crate::runtime::machinery::region::ElementwiseRegion,
     location: &ExecutionLocation,
     located: &mut [Vec<LocatedExecSlot<'input>>],
     staged: &mut [Option<ExecSlot<'input>>],
@@ -2059,7 +2068,7 @@ fn validate_instruction_outputs(
             return Err(Error::runtime_state_source(
                 "Runtime::run",
                 ErrorPhase::Execution,
-                super::EngineExecutionContractError::OutputResidencyMismatch {
+                crate::runtime::EngineExecutionContractError::OutputResidencyMismatch {
                     instruction_index,
                     output_slot,
                     engine_id: location.engine_id().clone(),
@@ -2132,7 +2141,7 @@ fn validate_runtime_input_ingress(
     Err(Error::runtime_state_source(
         "Runtime::run",
         ErrorPhase::Execution,
-        super::InputIngressContractError::ResidencyMismatch {
+        crate::runtime::InputIngressContractError::ResidencyMismatch {
             input_slot: slot,
             ingress_engine_id: location.engine_id().clone(),
             ingress_storage_class: location.storage_class().clone(),

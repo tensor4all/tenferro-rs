@@ -3,10 +3,10 @@ use std::num::NonZeroU64;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
-use super::super::execution::{
+use super::super::machinery::execution::{
     EventDomainRunLifecycleError, MissingScheduledDependencyCompletionError, ScheduledEventDomains,
 };
-use super::super::schedule::{
+use super::super::machinery::schedule::{
     EventCompletion, EventDependency, EventSlotId, ExecutionLocation, ScheduledNode,
     ScheduledOperation, ScheduledTransfer,
 };

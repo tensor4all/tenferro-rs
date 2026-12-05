@@ -5,23 +5,25 @@ use std::sync::Arc;
 
 use tenferro_tensor::TensorRead;
 
-use super::cache::{PreparedPlanCacheLimits, RuntimeCacheSet};
-use super::preparation::{PreparedEntryKey, PreparedProgram, PreparedProgramResult};
-use super::snapshot::{
+use crate::graph::CompiledGraph;
+use crate::program::FrozenProgram;
+use crate::runtime::machinery::cache::{PreparedPlanCacheLimits, RuntimeCacheSet};
+use crate::runtime::machinery::preparation::{
+    PreparedEntryKey, PreparedProgram, PreparedProgramResult,
+};
+use crate::runtime::machinery::snapshot::{
     install_extension_module_candidate, register_engine_candidate,
     register_transfer_provider_candidate, remove_engine_candidate,
     remove_extension_module_candidate, remove_transfer_provider_candidate,
     replace_engine_candidate, replace_extension_module_candidate, CandidateConfig, RuntimeCore,
     RuntimeReconfiguration,
 };
-use super::{
+use crate::runtime::{
     EngineId, EngineRegistration, ExecutionPolicy, ExtensionModule, ExtensionModuleId,
     InputSignature, PrepareCapability, PrepareOptions, RuntimeCacheError, RuntimeCacheStats,
     RuntimeConfigError, RuntimeConfigSnapshot, RuntimeEpoch, RuntimeId, RuntimeReconfigureError,
     RuntimeStateError, TransferEndpoint, TransferProvider,
 };
-use crate::graph::CompiledGraph;
-use crate::program::FrozenProgram;
 use crate::{Error, ErrorPhase};
 
 struct RuntimeState {
@@ -174,7 +176,7 @@ impl Runtime {
     /// Returns [`RuntimeCacheError`] when the runtime cache or a registered
     /// cache owner cannot report statistics.
     pub fn cache_stats(&self) -> Result<RuntimeCacheStats, RuntimeCacheError> {
-        super::preparation::cache_stats(&self.0.core, &self.0.caches)
+        crate::runtime::machinery::preparation::cache_stats(&self.0.core, &self.0.caches)
     }
 
     /// Clear runtime-owned prepared plans and all registered engine/extension
@@ -197,7 +199,7 @@ impl Runtime {
     /// Returns [`RuntimeCacheError`] when the runtime cache or a registered
     /// cache owner cannot be cleared.
     pub fn clear_caches(&self) -> Result<(), RuntimeCacheError> {
-        super::preparation::clear_caches(&self.0.core, &self.0.caches)
+        crate::runtime::machinery::preparation::clear_caches(&self.0.core, &self.0.caches)
     }
 
     #[allow(
@@ -210,7 +212,13 @@ impl Runtime {
         signature: &InputSignature,
         options: &PrepareOptions,
     ) -> PreparedProgramResult<Arc<PreparedProgram>> {
-        super::preparation::prepare_for(&self.0.core, &self.0.caches, frozen, signature, options)
+        crate::runtime::machinery::preparation::prepare_for(
+            &self.0.core,
+            &self.0.caches,
+            frozen,
+            signature,
+            options,
+        )
     }
 
     #[cfg(test)]
@@ -220,7 +228,7 @@ impl Runtime {
         signature: &InputSignature,
         options: &PrepareOptions,
     ) -> PreparedProgramResult<Arc<PreparedProgram>> {
-        super::preparation::prepare_compiled_for(
+        crate::runtime::machinery::preparation::prepare_compiled_for(
             &self.0.core,
             &self.0.caches,
             program,
@@ -332,21 +340,26 @@ impl Runtime {
     ///
     /// Returns [`crate::Error::RuntimeState`] when the snapshot cannot be read
     /// or an engine's preparation fails, with the typed
-    /// [`PrepareError`](super::PrepareError)/[`RuntimeStateError`] source retained.
+    /// [`PrepareError`](crate::runtime::PrepareError)/[`RuntimeStateError`] source retained.
     pub fn prepare_extension_immediate(
         &self,
         engine_id: &EngineId,
         op: &dyn tenferro_ops::ext_op::ExtensionOp,
         signature: &InputSignature,
     ) -> crate::Result<PrepareCapability> {
-        super::preparation::prepare_extension_immediate(&self.0.core, engine_id, op, signature)
-            .map_err(|source| {
-                Error::runtime_state_source(
-                    "Runtime::prepare_extension_immediate",
-                    ErrorPhase::Execution,
-                    source,
-                )
-            })
+        crate::runtime::machinery::preparation::prepare_extension_immediate(
+            &self.0.core,
+            engine_id,
+            op,
+            signature,
+        )
+        .map_err(|source| {
+            Error::runtime_state_source(
+                "Runtime::prepare_extension_immediate",
+                ErrorPhase::Execution,
+                source,
+            )
+        })
     }
 
     /// Prepare `program` to run on engines described by `targets`.
@@ -386,9 +399,15 @@ impl Runtime {
         &self,
         program: &CompiledGraph,
         inputs: &[TensorRead<'_>],
-        targets: &[super::EngineTarget],
-    ) -> crate::Result<super::Prepared> {
-        super::execution::prepare(&self.0.core, &self.0.caches, program, inputs, targets)
+        targets: &[crate::runtime::EngineTarget],
+    ) -> crate::Result<crate::runtime::Prepared> {
+        crate::runtime::machinery::execution::prepare(
+            &self.0.core,
+            &self.0.caches,
+            program,
+            inputs,
+            targets,
+        )
     }
 
     /// Run a prepared program on the engines passed in.
@@ -425,11 +444,11 @@ impl Runtime {
     /// mismatched inputs, and the engines' own execution errors.
     pub fn run<'a>(
         &self,
-        engines: &mut [&mut dyn super::ExecutionEngine],
-        prepared: &'a super::Prepared,
+        engines: &mut [&mut dyn crate::runtime::ExecutionEngine],
+        prepared: &'a crate::runtime::Prepared,
         inputs: &[TensorRead<'a>],
-    ) -> crate::Result<Vec<super::Output<'a>>> {
-        super::execution::run(&self.0.core, engines, prepared, inputs)
+    ) -> crate::Result<Vec<crate::runtime::Output<'a>>> {
+        crate::runtime::machinery::execution::run(&self.0.core, engines, prepared, inputs)
     }
 
     /// Run `prepared` on one engine without re-deriving what a cache already proved.
@@ -500,11 +519,11 @@ impl Runtime {
     /// ```
     pub fn run_cached<'a>(
         &self,
-        engine: &mut dyn super::ExecutionEngine,
-        prepared: &'a super::Prepared,
+        engine: &mut dyn crate::runtime::ExecutionEngine,
+        prepared: &'a crate::runtime::Prepared,
         inputs: &[TensorRead<'a>],
-    ) -> crate::Result<Vec<super::Output<'a>>> {
-        super::execution::run_cached(&self.0.core, engine, prepared, inputs)
+    ) -> crate::Result<Vec<crate::runtime::Output<'a>>> {
+        crate::runtime::machinery::execution::run_cached(&self.0.core, engine, prepared, inputs)
     }
 
     /// Run `prepared` like [`Self::run_cached`], skipping the event-domain
@@ -522,11 +541,11 @@ impl Runtime {
     /// unchanged.
     pub fn run_direct<'a>(
         &self,
-        engine: &mut dyn super::ExecutionEngine,
-        prepared: &'a super::Prepared,
+        engine: &mut dyn crate::runtime::ExecutionEngine,
+        prepared: &'a crate::runtime::Prepared,
         inputs: &[TensorRead<'a>],
-    ) -> crate::Result<Vec<super::Output<'a>>> {
-        super::execution::run_direct(&self.0.core, engine, prepared, inputs)
+    ) -> crate::Result<Vec<crate::runtime::Output<'a>>> {
+        crate::runtime::machinery::execution::run_direct(&self.0.core, engine, prepared, inputs)
     }
 
     /// Pay `prepared`'s first execution now: run it once and wait for it.
@@ -564,8 +583,8 @@ impl Runtime {
     /// or cannot synchronize.
     pub fn warm_up<'a>(
         &self,
-        engines: &mut [&mut dyn super::ExecutionEngine],
-        prepared: &'a super::Prepared,
+        engines: &mut [&mut dyn crate::runtime::ExecutionEngine],
+        prepared: &'a crate::runtime::Prepared,
         inputs: &[TensorRead<'a>],
     ) -> crate::Result<()> {
         let outputs = self.run(engines, prepared, inputs)?;

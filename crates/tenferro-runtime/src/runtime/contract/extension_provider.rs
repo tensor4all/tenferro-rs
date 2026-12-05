@@ -4,7 +4,7 @@ use std::hash::Hasher;
 
 use tenferro_ops::ext_op::ExtensionOp;
 
-use super::{
+use crate::runtime::{
     ExecutionContextIdentity, HardwareClassId, InputSignature, PrepareCapability, PrepareError,
     PrepareOptionsKey, PreparedOperationBinding, ResolvedPlanningConfig, ResolvedProgramPlacement,
     SpecializationProjection,
@@ -135,7 +135,7 @@ pub trait ExtensionEngine: fmt::Debug + Send + Sync + 'static {
     /// Return the extension family id handled by this engine.
     fn family_id(&self) -> &'static str;
     /// Return the runtime engine id used by this provider.
-    fn engine_id(&self) -> &super::EngineId;
+    fn engine_id(&self) -> &crate::runtime::EngineId;
     /// Return the execution-context type identity needed by this provider.
     fn context_identity(&self) -> ExecutionContextIdentity;
     /// Prepare an extension operation.

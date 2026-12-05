@@ -8,7 +8,7 @@ use tenferro_ops::ext_op::ExtensionOp;
 use tenferro_ops::SymDim;
 use tenferro_tensor::DType;
 
-use super::super::prepared_extension::{
+use super::super::machinery::prepared_extension::{
     execute_prepared_extension_instruction, execute_prepared_extension_instruction_in_session,
     MissingPreparedOperationExecutorError,
 };
