@@ -486,9 +486,9 @@ fn max_abs_pivot_f32(values: &[f32], base: usize, rows: usize, col: usize) -> us
 #[cfg(feature = "dtype-c64")]
 fn max_abs_pivot_c64(values: &[Complex64], base: usize, rows: usize, col: usize) -> usize {
     let mut pivot = 0;
-    let mut pivot_abs = values[base + rows * col].norm_sqr();
+    let mut pivot_abs = values[base + rows * col].norm();
     for row in 1..rows {
-        let candidate_abs = values[base + row + rows * col].norm_sqr();
+        let candidate_abs = values[base + row + rows * col].norm();
         if candidate_abs > pivot_abs {
             pivot = row;
             pivot_abs = candidate_abs;
@@ -500,9 +500,9 @@ fn max_abs_pivot_c64(values: &[Complex64], base: usize, rows: usize, col: usize)
 #[cfg(feature = "dtype-c32")]
 fn max_abs_pivot_c32(values: &[Complex32], base: usize, rows: usize, col: usize) -> usize {
     let mut pivot = 0;
-    let mut pivot_abs = values[base + rows * col].norm_sqr();
+    let mut pivot_abs = values[base + rows * col].norm();
     for row in 1..rows {
-        let candidate_abs = values[base + row + rows * col].norm_sqr();
+        let candidate_abs = values[base + row + rows * col].norm();
         if candidate_abs > pivot_abs {
             pivot = row;
             pivot_abs = candidate_abs;
