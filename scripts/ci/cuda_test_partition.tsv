@@ -99,6 +99,7 @@ host	tenferro-ad	eager::tests::variants::clearing_the_table_rederives_once
 host	tenferro-ad	eager::tests::variants::concatenate_with_a_promoted_operand_matches_the_functional_gradient
 host	tenferro-ad	eager::tests::variants::concurrent_backward_over_one_variant_agrees
 host	tenferro-ad	eager::tests::variants::dtype_rank_and_activity_are_part_of_the_variant
+host	tenferro-ad	eager::tests::variants::exp_chain_backward_takes_no_run_cached_envelope
 host	tenferro-ad	eager::tests::variants::fragments_do_not_grow_with_distinct_shapes
 host	tenferro-ad	eager::tests::variants::graphs_differing_in_one_variant_never_share_a_fragment
 host	tenferro-ad	eager::tests::variants::lookup_cost_report
@@ -250,6 +251,7 @@ host	tenferro-ad::integration	cpu_backend::test_faer_gemm_identity
 host	tenferro-ad::integration	cpu_backend::test_strided_input_via_transpose_and_dot_general
 host	tenferro-ad::integration	cpu_backend::test_vector_dot_product
 host	tenferro-ad::integration	deep_reverse_mode_prepare::unrolled_rk4_value_and_grad_prepares_and_runs
+host	tenferro-ad::integration	direct_run_entry::run_direct_is_bitwise_equal_to_run_cached_and_skips_the_envelope
 host	tenferro-ad::integration	dot_general_validation::dot_general_config_validate_dims_batch_count_mismatch
 host	tenferro-ad::integration	dot_general_validation::dot_general_config_validate_dims_contracting_count_mismatch
 host	tenferro-ad::integration	dot_general_validation::dot_general_config_validate_dims_duplicate_batch_dims
@@ -636,6 +638,9 @@ host	tenferro-ad::integration	sym_dim::sym_dim_sub_and_div_operators
 host	tenferro-ad::integration	sym_dim::sym_dim_sub_operator
 host	tenferro-ad::integration	sym_dim::sym_dim_usize_lhs_operators
 host	tenferro-ad::integration	sym_dim::sym_dim_usize_sub_and_div_lhs
+host	tenferro-ad::integration	symbolic_broadcast_fusion::symbolic_and_fixed_shape_tanh_vjp_plan_the_same_regions
+host	tenferro-ad::integration	symbolic_broadcast_fusion::symbolic_one_like_rules_match_fixed_shape_control
+host	tenferro-ad::integration	symbolic_broadcast_fusion::symbolic_tanh_vjp_prepared_at_two_extents_matches_fixed_shape
 host	tenferro-ad::integration	symbolic_grad::derivative_of_a_bound_symbolic_input_keeps_symbolic_extents
 host	tenferro-ad::integration	symbolic_grad::grad_embed_diag_shifted_axis_restores_input_layout
 host	tenferro-ad::integration	symbolic_grad::grad_evaluates_with_different_shapes_from_same_symbolic_graph
