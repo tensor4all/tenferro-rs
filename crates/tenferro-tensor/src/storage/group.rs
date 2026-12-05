@@ -4,7 +4,10 @@ use std::mem::{align_of, size_of};
 use std::ptr::NonNull;
 
 use crate::types::{shape_vec, stride_vec, tensor_from_group, tensor_view_from_group};
-use crate::{DType, DynRank, Placement, TensorLayout, TensorRank, TensorRead, TensorScalar};
+use tenferro_tensor_core::{DType, DynRank, TensorLayout, TensorRank};
+
+use crate::memory::Placement;
+use crate::{TensorRead, TensorScalar};
 use tinyvec::TinyVec;
 
 use super::identity::RootResourceId;
@@ -294,7 +297,7 @@ impl<'a, T, R: TensorRank> Clone for GroupReadView<'a, T, R> {
 }
 
 impl<'a, T, R: TensorRank> GroupReadView<'a, T, R> {
-    pub(crate) fn clone_dyn(&self) -> GroupReadView<'a, T, crate::DynRank> {
+    pub(crate) fn clone_dyn(&self) -> GroupReadView<'a, T, tenferro_tensor_core::DynRank> {
         GroupReadView {
             owner: self.owner,
             descriptor: self.descriptor.clone(),
@@ -302,7 +305,7 @@ impl<'a, T, R: TensorRank> GroupReadView<'a, T, R> {
         }
     }
 
-    pub(crate) fn into_dyn(self) -> GroupReadView<'a, T, crate::DynRank> {
+    pub(crate) fn into_dyn(self) -> GroupReadView<'a, T, tenferro_tensor_core::DynRank> {
         GroupReadView {
             owner: self.owner,
             descriptor: self.descriptor,
@@ -331,7 +334,10 @@ impl<'a, T: TensorScalar, R: TensorRank> GroupReadView<'a, T, R> {
 
     pub(crate) fn backend_identity(
         &self,
-    ) -> Option<(crate::AllocationDomainId, crate::AllocationId)> {
+    ) -> Option<(
+        crate::memory::AllocationDomainId,
+        crate::memory::AllocationId,
+    )> {
         if self.descriptor.provider == ProviderKind::Cpu {
             return None;
         }
@@ -339,7 +345,7 @@ impl<'a, T: TensorScalar, R: TensorRank> GroupReadView<'a, T, R> {
         Some((key.domain(), key.local()))
     }
 
-    pub(crate) fn storage_buffer(&self) -> Option<&'a crate::StorageBuffer<T>> {
+    pub(crate) fn storage_buffer(&self) -> Option<&'a crate::memory::StorageBuffer<T>> {
         // SAFETY: the owner pointer is bounded by the group borrow carried by
         // this view, and root storage never changes its concrete buffer.
         let buffer = unsafe {
@@ -349,7 +355,10 @@ impl<'a, T: TensorScalar, R: TensorRank> GroupReadView<'a, T, R> {
                 .or_else(|| self.owner.as_ref().backend_buffer::<T>())
         }?;
         Some(unsafe {
-            std::mem::transmute::<&crate::StorageBuffer<T>, &'a crate::StorageBuffer<T>>(buffer)
+            std::mem::transmute::<
+                &crate::memory::StorageBuffer<T>,
+                &'a crate::memory::StorageBuffer<T>,
+            >(buffer)
         })
     }
 
@@ -384,7 +393,7 @@ impl<'a, T: TensorScalar, R: TensorRank> GroupReadView<'a, T, R> {
     pub(crate) fn prepare_device_read_for_layout(
         &self,
         layout: &TensorLayout<R>,
-    ) -> Result<Box<dyn crate::PreparedDeviceAccess + 'a>, AccessError> {
+    ) -> Result<Box<dyn crate::memory::PreparedDeviceAccess + 'a>, AccessError> {
         self.prepare_read_for_layout(layout, AccessTarget::Device)?
             .into_device_state()
     }
@@ -454,12 +463,15 @@ impl<'a, T: 'static, R: TensorRank> GroupReadView<'a, T, R> {
         })
     }
 
-    pub(crate) fn backend_buffer(&self) -> Option<&'a crate::StorageBuffer<T>> {
+    pub(crate) fn backend_buffer(&self) -> Option<&'a crate::memory::StorageBuffer<T>> {
         // SAFETY: the owner pointer is bounded by the group borrow carried by
         // this view, and the root buffer cannot be resized after import.
         let buffer = unsafe { self.owner.as_ref().backend_buffer::<T>() }?;
         Some(unsafe {
-            std::mem::transmute::<&crate::StorageBuffer<T>, &'a crate::StorageBuffer<T>>(buffer)
+            std::mem::transmute::<
+                &crate::memory::StorageBuffer<T>,
+                &'a crate::memory::StorageBuffer<T>,
+            >(buffer)
         })
     }
 }
@@ -503,22 +515,23 @@ impl<'a, T: TensorScalar, R: TensorRank> GroupWriteView<'a, T, R> {
         }
     }
 
-    pub(crate) fn backend_buffer_mut(&mut self) -> Option<&'a mut crate::StorageBuffer<T>> {
+    pub(crate) fn backend_buffer_mut(&mut self) -> Option<&'a mut crate::memory::StorageBuffer<T>> {
         // SAFETY: this child carries the group's exclusive borrow, so the
         // mutable root projection cannot alias another owner capability.
         let owner = unsafe { &mut *self.owner.as_ptr() };
         let buffer = owner.backend_buffer_mut::<T>()?;
         Some(unsafe {
-            std::mem::transmute::<&mut crate::StorageBuffer<T>, &'a mut crate::StorageBuffer<T>>(
-                buffer,
-            )
+            std::mem::transmute::<
+                &mut crate::memory::StorageBuffer<T>,
+                &'a mut crate::memory::StorageBuffer<T>,
+            >(buffer)
         })
     }
 
     pub(crate) fn prepare_device_write_for_layout(
         &mut self,
         layout: &TensorLayout<R>,
-    ) -> Result<Box<dyn crate::PreparedDeviceAccess + 'a>, AccessError> {
+    ) -> Result<Box<dyn crate::memory::PreparedDeviceAccess + 'a>, AccessError> {
         let owner: crate::storage::root::StorageMut<'a> =
             unsafe { (&mut *self.owner.as_ptr()).as_mut() };
         let checked: CheckedWrite<'a, R> = CheckedWrite::new::<T>(
@@ -567,7 +580,7 @@ impl<'a, T: TensorScalar, R: TensorRank> GroupWriteView<'a, T, R> {
 }
 
 impl<'a, T: 'static, R: TensorRank> GroupWriteView<'a, T, R> {
-    pub(crate) fn backend_buffer(&self) -> Option<&crate::StorageBuffer<T>> {
+    pub(crate) fn backend_buffer(&self) -> Option<&crate::memory::StorageBuffer<T>> {
         // SAFETY: the owner pointer is bounded by the group's exclusive borrow;
         // this shared inspection does not expose a mutable projection.
         unsafe { self.owner.as_ref().backend_buffer::<T>() }
@@ -840,7 +853,7 @@ impl AllocationGroup {
 
     pub(crate) fn from_backend_buffer<T: TensorScalar, R: TensorRank>(
         shape: R::Shape,
-        buffer: crate::StorageBuffer<T>,
+        buffer: crate::memory::StorageBuffer<T>,
     ) -> Result<(Self, DescriptorSlot), GroupError> {
         let owner = super::root::import_backend_buffer(buffer).map_err(|error| {
             GroupError::InvalidDescriptor {
@@ -874,7 +887,7 @@ impl AllocationGroup {
     }
 
     pub(crate) fn from_backend_root<T: Send + Sync + 'static>(
-        buffer: crate::StorageBuffer<T>,
+        buffer: crate::memory::StorageBuffer<T>,
     ) -> Result<Self, GroupError> {
         let owner = super::root::import_backend_buffer(buffer).map_err(|error| {
             GroupError::InvalidDescriptor {
@@ -1208,7 +1221,7 @@ impl AllocationGroup {
         &self,
         slot: DescriptorSlot,
         layout: &TensorLayout<R>,
-    ) -> Result<Box<dyn crate::PreparedDeviceAccess + '_>, AccessError> {
+    ) -> Result<Box<dyn crate::memory::PreparedDeviceAccess + '_>, AccessError> {
         self.view_raw::<T, R>(slot)
             .map_err(|error| AccessError::InvalidLayout {
                 message: error.to_string(),
@@ -1241,7 +1254,7 @@ impl AllocationGroup {
     pub(crate) fn host_buffer_at<T: 'static>(
         &self,
         allocation_index: AllocationSlot,
-    ) -> Option<&crate::StorageBuffer<T>> {
+    ) -> Option<&crate::memory::StorageBuffer<T>> {
         self.allocations
             .get(allocation_index.index())?
             .as_ref()?
@@ -1261,7 +1274,7 @@ impl AllocationGroup {
             return None;
         }
         let (pointer, byte_len) = match owner.host_buffer::<T>() {
-            Some(crate::StorageBuffer::Host(data)) => (
+            Some(crate::memory::StorageBuffer::Host(data)) => (
                 data.as_ptr() as usize,
                 data.len().checked_mul(size_of::<T>())?,
             ),
@@ -1283,7 +1296,7 @@ impl AllocationGroup {
     pub(crate) fn backend_buffer<T: 'static>(
         &self,
         slot: DescriptorSlot,
-    ) -> Option<&crate::StorageBuffer<T>> {
+    ) -> Option<&crate::memory::StorageBuffer<T>> {
         let (_, descriptor) = self.resolve_descriptor(slot).ok()?;
         self.allocations
             .get(descriptor.allocation.index())?
@@ -1354,7 +1367,10 @@ impl AllocationGroup {
     pub(crate) fn backend_identity(
         &self,
         slot: DescriptorSlot,
-    ) -> Option<(crate::AllocationDomainId, crate::AllocationId)> {
+    ) -> Option<(
+        crate::memory::AllocationDomainId,
+        crate::memory::AllocationId,
+    )> {
         let (_, descriptor) = self.resolve_descriptor(slot).ok()?;
         if descriptor.provider == ProviderKind::Cpu {
             return None;
@@ -1392,7 +1408,9 @@ impl AllocationGroup {
         owner.backend_allocation().is_some()
     }
 
-    pub(crate) fn backend_root_buffer<T: 'static>(&self) -> Option<&crate::StorageBuffer<T>> {
+    pub(crate) fn backend_root_buffer<T: 'static>(
+        &self,
+    ) -> Option<&crate::memory::StorageBuffer<T>> {
         self.allocations
             .first()
             .and_then(|owner| owner.as_ref())
@@ -1402,7 +1420,7 @@ impl AllocationGroup {
     pub(crate) fn backend_buffer_mut<T: 'static>(
         &mut self,
         slot: DescriptorSlot,
-    ) -> Option<&mut crate::StorageBuffer<T>> {
+    ) -> Option<&mut crate::memory::StorageBuffer<T>> {
         let allocation = self.resolve_descriptor(slot).ok()?.1.allocation;
         self.allocations
             .get_mut(allocation.index())?
@@ -1412,7 +1430,7 @@ impl AllocationGroup {
 
     pub(crate) fn backend_root_buffer_mut<T: 'static>(
         &mut self,
-    ) -> Option<&mut crate::StorageBuffer<T>> {
+    ) -> Option<&mut crate::memory::StorageBuffer<T>> {
         self.allocations
             .first_mut()
             .and_then(|owner| owner.as_mut())
@@ -1446,7 +1464,7 @@ impl AllocationGroup {
         &mut self,
         slot: DescriptorSlot,
         layout: &TensorLayout<R>,
-    ) -> Result<Box<dyn crate::PreparedDeviceAccess + '_>, AccessError> {
+    ) -> Result<Box<dyn crate::memory::PreparedDeviceAccess + '_>, AccessError> {
         self.view_mut_raw::<T, R>(slot)
             .map_err(|error| AccessError::InvalidLayout {
                 message: error.to_string(),

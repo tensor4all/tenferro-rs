@@ -1,0 +1,1 @@
+- **breaking: `HostReadGuard::as_view` is removed** (#2949). The placement and backend-storage vocabulary now lives in a leaf `memory` module (same public paths), and the guard no longer returns a `TypedTensorView`. Build the same rank-1 host view with `TypedTensorView::from_slice(vec![g.len()], vec![1], 0, &g)`.

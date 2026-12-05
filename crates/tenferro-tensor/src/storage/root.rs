@@ -3,7 +3,10 @@ use std::cell::UnsafeCell;
 use std::ops::{Deref, DerefMut, Range};
 
 use crate::BackendId;
-use crate::{DType, DeviceAccessError, DeviceAccessRequest, PreparedDeviceAccess, TensorScalar};
+use tenferro_tensor_core::DType;
+
+use crate::memory::{DeviceAccessError, DeviceAccessRequest, PreparedDeviceAccess};
+use crate::TensorScalar;
 
 use super::diagnostics::{
     RequestedIdentity, StorageOperation, StorageOperationContext, StorageOperationError,
@@ -177,7 +180,7 @@ pub(crate) struct StorageMut<'a> {
 /// guard can retain the allocation for the complete prepared borrow.
 pub(crate) struct HostAllocation<T> {
     extent: RootResourceExtent,
-    data: UnsafeCell<crate::StorageBuffer<T>>,
+    data: UnsafeCell<crate::memory::StorageBuffer<T>>,
     recycler: Option<std::sync::Weak<dyn HostBufferRecycler<T>>>,
 }
 
@@ -214,7 +217,7 @@ impl<T> Drop for HostAllocation<T> {
         let Some(recycler) = self.recycler.take().and_then(|owner| owner.upgrade()) else {
             return;
         };
-        if let crate::StorageBuffer::Host(data) = self.data.get_mut() {
+        if let crate::memory::StorageBuffer::Host(data) = self.data.get_mut() {
             recycler.recycle(std::mem::take(data));
         }
     }
@@ -225,7 +228,7 @@ impl<T> Drop for HostAllocation<T> {
 /// never retained by a second tensor field.
 pub(crate) struct BackendStorageAllocation<T> {
     extent: RootResourceExtent,
-    data: UnsafeCell<crate::StorageBuffer<T>>,
+    data: UnsafeCell<crate::memory::StorageBuffer<T>>,
 }
 
 /// Lifetime-only pin for one root resource. Host roots stay inline so the
@@ -387,7 +390,7 @@ unsafe impl<T: TensorScalar> BackendAllocation for HostAllocation<T> {
         // SAFETY: shared provider mappings are retained only under a shared
         // group borrow; the vector is never resized after import.
         let data = unsafe { &*self.data.get() };
-        let crate::StorageBuffer::Host(data) = data else {
+        let crate::memory::StorageBuffer::Host(data) = data else {
             return Err(AccessError::Unsupported { backend: "host" });
         };
         let range = host_byte_range(
@@ -417,7 +420,7 @@ unsafe impl<T: TensorScalar> BackendAllocation for HostAllocation<T> {
         // SAFETY: `GroupWriteView` provides the exclusive capability before
         // calling this provider hook; the vector is never resized after import.
         let data = unsafe { &mut *self.data.get() };
-        let crate::StorageBuffer::Host(data) = data else {
+        let crate::memory::StorageBuffer::Host(data) = data else {
             return Err(AccessError::Unsupported { backend: "host" });
         };
         let range = host_byte_range(
@@ -440,7 +443,7 @@ impl<T: 'static> BackendStorageAllocation<T> {
     /// The reference is bounded by the root borrow the caller already holds, so
     /// a caller that holds `&'a dyn BackendAllocation` can keep the borrow for
     /// its own lifetime.
-    pub(crate) fn buffer(&self) -> &crate::StorageBuffer<T> {
+    pub(crate) fn buffer(&self) -> &crate::memory::StorageBuffer<T> {
         // SAFETY: provider buffers are not resized after root import, and the
         // returned reference is bounded by the shared root borrow.
         unsafe { &*self.data.get() }
@@ -458,8 +461,8 @@ impl<T: Send + Sync + 'static> std::fmt::Debug for BackendStorageAllocation<T> {
                 // borrow and its length cannot change through `&self`.
                 &unsafe {
                     match &*self.data.get() {
-                        crate::StorageBuffer::Backend(buffer) => buffer.backend_family(),
-                        crate::StorageBuffer::Host(_) => "host",
+                        crate::memory::StorageBuffer::Backend(buffer) => buffer.backend_family(),
+                        crate::memory::StorageBuffer::Host(_) => "host",
                     }
                 },
             )
@@ -478,8 +481,8 @@ unsafe impl<T: Send + Sync + 'static> BackendAllocation for BackendStorageAlloca
         // INVARIANT: the family string is a compile-time backend identifier.
         let family = unsafe {
             match &*self.data.get() {
-                crate::StorageBuffer::Backend(buffer) => buffer.backend_family(),
-                crate::StorageBuffer::Host(_) => "host",
+                crate::memory::StorageBuffer::Backend(buffer) => buffer.backend_family(),
+                crate::memory::StorageBuffer::Host(_) => "host",
             }
         };
         match family {
@@ -499,7 +502,7 @@ unsafe impl<T: Send + Sync + 'static> BackendAllocation for BackendStorageAlloca
         request: DeviceAccessRequest<'_>,
     ) -> Result<Box<dyn PreparedDeviceAccess>, DeviceAccessError> {
         let data = unsafe { &*self.data.get() };
-        let crate::StorageBuffer::Backend(buffer) = data else {
+        let crate::memory::StorageBuffer::Backend(buffer) = data else {
             return Err(DeviceAccessError::Unsupported { backend: "host" });
         };
         buffer.prepare_device_access(request)
@@ -527,7 +530,7 @@ impl<T: TensorScalar> HostAllocation<T> {
             });
         }
         let data = unsafe { &*self.data.get() };
-        let crate::StorageBuffer::Host(data) = data else {
+        let crate::memory::StorageBuffer::Host(data) = data else {
             return Err(AccessError::Unsupported { backend: "host" });
         };
         let range = host_byte_range(
@@ -563,7 +566,7 @@ impl<T: TensorScalar> HostAllocation<T> {
             });
         }
         let data = unsafe { &mut *self.data.get() };
-        let crate::StorageBuffer::Host(data) = data else {
+        let crate::memory::StorageBuffer::Host(data) = data else {
             return Err(AccessError::Unsupported { backend: "host" });
         };
         let range = host_byte_range(
@@ -630,37 +633,37 @@ impl<T: TensorScalar> HostRoot for T {
             DType::F32 => RootResourcePin::HostF32(HostAllocation {
                 recycler: None,
                 extent,
-                data: UnsafeCell::new(crate::StorageBuffer::Host(cast_host_vec(data))),
+                data: UnsafeCell::new(crate::memory::StorageBuffer::Host(cast_host_vec(data))),
             }),
             DType::F64 => RootResourcePin::HostF64(HostAllocation {
                 recycler: None,
                 extent,
-                data: UnsafeCell::new(crate::StorageBuffer::Host(cast_host_vec(data))),
+                data: UnsafeCell::new(crate::memory::StorageBuffer::Host(cast_host_vec(data))),
             }),
             DType::I32 => RootResourcePin::HostI32(HostAllocation {
                 recycler: None,
                 extent,
-                data: UnsafeCell::new(crate::StorageBuffer::Host(cast_host_vec(data))),
+                data: UnsafeCell::new(crate::memory::StorageBuffer::Host(cast_host_vec(data))),
             }),
             DType::I64 => RootResourcePin::HostI64(HostAllocation {
                 recycler: None,
                 extent,
-                data: UnsafeCell::new(crate::StorageBuffer::Host(cast_host_vec(data))),
+                data: UnsafeCell::new(crate::memory::StorageBuffer::Host(cast_host_vec(data))),
             }),
             DType::Bool => RootResourcePin::HostBool(HostAllocation {
                 recycler: None,
                 extent,
-                data: UnsafeCell::new(crate::StorageBuffer::Host(cast_host_vec(data))),
+                data: UnsafeCell::new(crate::memory::StorageBuffer::Host(cast_host_vec(data))),
             }),
             DType::C32 => RootResourcePin::HostC32(HostAllocation {
                 recycler: None,
                 extent,
-                data: UnsafeCell::new(crate::StorageBuffer::Host(cast_host_vec(data))),
+                data: UnsafeCell::new(crate::memory::StorageBuffer::Host(cast_host_vec(data))),
             }),
             DType::C64 => RootResourcePin::HostC64(HostAllocation {
                 recycler: None,
                 extent,
-                data: UnsafeCell::new(crate::StorageBuffer::Host(cast_host_vec(data))),
+                data: UnsafeCell::new(crate::memory::StorageBuffer::Host(cast_host_vec(data))),
             }),
             // INVARIANT: `TensorScalar` is sealed to the preset scalars, so a type
             // parameter can never report an externally defined dtype. External
@@ -681,7 +684,7 @@ impl RootResourcePin {
         }
     }
 
-    fn host_buffer<T: 'static>(&self) -> Option<&crate::StorageBuffer<T>> {
+    fn host_buffer<T: 'static>(&self) -> Option<&crate::memory::StorageBuffer<T>> {
         let allocation = self.as_any().downcast_ref::<HostAllocation<T>>()?;
         // SAFETY: the returned reference is bounded by the shared root borrow;
         // host buffers never resize after import.
@@ -695,7 +698,7 @@ impl RootResourcePin {
         }
     }
 
-    fn backend_buffer<T: 'static>(&self) -> Option<&crate::StorageBuffer<T>> {
+    fn backend_buffer<T: 'static>(&self) -> Option<&crate::memory::StorageBuffer<T>> {
         let allocation = self
             .as_any()
             .downcast_ref::<BackendStorageAllocation<T>>()?;
@@ -704,7 +707,7 @@ impl RootResourcePin {
         Some(unsafe { &*allocation.data.get() })
     }
 
-    fn backend_buffer_mut<T: 'static>(&mut self) -> Option<&mut crate::StorageBuffer<T>> {
+    fn backend_buffer_mut<T: 'static>(&mut self) -> Option<&mut crate::memory::StorageBuffer<T>> {
         let allocation = self
             .as_any_mut()
             .downcast_mut::<BackendStorageAllocation<T>>()?;
@@ -907,9 +910,9 @@ pub(crate) fn import_unique_root(
 
 /// Import one backend-owned buffer as the sole root owner for a typed tensor.
 pub(crate) fn import_backend_buffer<T: Send + Sync + 'static>(
-    buffer: crate::StorageBuffer<T>,
+    buffer: crate::memory::StorageBuffer<T>,
 ) -> Result<OwnedStorage, Box<StorageOperationError<RootImportError>>> {
-    let crate::StorageBuffer::Backend(provider) = &buffer else {
+    let crate::memory::StorageBuffer::Backend(provider) = &buffer else {
         return Err(Box::new(StorageOperationError::new(
             StorageOperationContext::unresolved(
                 StorageOperation::ImportUniqueRoot,
@@ -999,8 +1002,8 @@ pub(crate) fn import_host_vec<T: TensorScalar>(
         ))
     })?;
     let key = super::identity::AllocationKey::new(
-        crate::AllocationDomainId::fresh(),
-        crate::AllocationId::from_backend_id(
+        crate::memory::AllocationDomainId::fresh(),
+        crate::memory::AllocationId::from_backend_id(
             NEXT_HOST_ALLOCATION.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
         ),
     );
@@ -1062,11 +1065,11 @@ impl OwnedStorage {
         self.claim.span
     }
 
-    pub(crate) fn host_buffer<T: 'static>(&self) -> Option<&crate::StorageBuffer<T>> {
+    pub(crate) fn host_buffer<T: 'static>(&self) -> Option<&crate::memory::StorageBuffer<T>> {
         self.pin.host_buffer::<T>()
     }
 
-    pub(crate) fn backend_buffer<T: 'static>(&self) -> Option<&crate::StorageBuffer<T>> {
+    pub(crate) fn backend_buffer<T: 'static>(&self) -> Option<&crate::memory::StorageBuffer<T>> {
         self.pin.backend_buffer::<T>()
     }
 
@@ -1076,7 +1079,7 @@ impl OwnedStorage {
 
     pub(crate) fn backend_buffer_mut<T: 'static>(
         &mut self,
-    ) -> Option<&mut crate::StorageBuffer<T>> {
+    ) -> Option<&mut crate::memory::StorageBuffer<T>> {
         self.pin.backend_buffer_mut::<T>()
     }
 
@@ -1106,12 +1109,12 @@ impl OwnedStorage {
                     // owners, so taking the vector cannot race with a provider
                     // mapping.
                     match unsafe { &mut *allocation.data.get() } {
-                        crate::StorageBuffer::Host(data) => {
+                        crate::memory::StorageBuffer::Host(data) => {
                             let data = std::mem::take(data);
                             allocation.recycler = None;
                             Some(data)
                         }
-                        crate::StorageBuffer::Backend(_) => None,
+                        crate::memory::StorageBuffer::Backend(_) => None,
                     }
                 }
                 None => None,
@@ -1228,13 +1231,14 @@ impl<'a> StorageMut<'a> {
 
     pub(super) fn backend_buffer_mut<T: 'static>(
         &mut self,
-    ) -> Option<&'a mut crate::StorageBuffer<T>> {
+    ) -> Option<&'a mut crate::memory::StorageBuffer<T>> {
         let buffer = self.owner.pin.backend_buffer_mut::<T>()?;
         // SAFETY: `StorageMut` represents the exclusive root borrow for `'a`.
         Some(unsafe {
-            std::mem::transmute::<&mut crate::StorageBuffer<T>, &'a mut crate::StorageBuffer<T>>(
-                buffer,
-            )
+            std::mem::transmute::<
+                &mut crate::memory::StorageBuffer<T>,
+                &'a mut crate::memory::StorageBuffer<T>,
+            >(buffer)
         })
     }
 

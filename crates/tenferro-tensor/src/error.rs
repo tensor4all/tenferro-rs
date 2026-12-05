@@ -83,7 +83,7 @@ pub enum Error {
     HostAccess {
         op: &'static str,
         #[source]
-        source: crate::HostAccessError,
+        source: crate::memory::HostAccessError,
     },
     #[error("{op}: extension {family} failed: {source}")]
     Extension {
@@ -565,7 +565,7 @@ impl Error {
     /// );
     /// assert!(matches!(error, Error::HostAccess { .. }));
     /// ```
-    pub fn host_access(op: &'static str, source: crate::HostAccessError) -> Self {
+    pub fn host_access(op: &'static str, source: crate::memory::HostAccessError) -> Self {
         Self::HostAccess { op, source }
     }
 

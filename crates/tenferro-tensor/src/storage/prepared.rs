@@ -4,10 +4,10 @@ use std::mem::{align_of, size_of};
 use std::ops::{Deref, DerefMut, Range};
 use std::ptr::NonNull;
 
-use crate::{
-    DType, DeviceAccessError, DeviceAccessRequest, PreparedDeviceAccess, StrideVec, TensorLayout,
-    TensorRank, TensorScalar,
-};
+use tenferro_tensor_core::{DType, StrideVec, TensorLayout, TensorRank};
+
+use crate::memory::{DeviceAccessError, DeviceAccessRequest, PreparedDeviceAccess};
+use crate::TensorScalar;
 
 use super::identity::{RootResourceId, RootResourceIdentity};
 use super::root::{StorageMut, StorageRef};

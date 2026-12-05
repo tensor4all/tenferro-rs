@@ -161,6 +161,7 @@ fn traced_tensor_graph_and_attached_data_are_accessor_based() {
 fn tensor_checkpoint_and_cpu_gemm_public_paths_avoid_panic_helpers() {
     for path in [
         "crates/tenferro-tensor/src/types.rs",
+        "crates/tenferro-tensor/src/memory.rs",
         "crates/tenferro-runtime/src/ad_support.rs",
         "crates/tenferro-cpu/src/gemm/mod.rs",
     ] {

@@ -340,6 +340,10 @@ tenferro_tensor::backend::validate_dot_general_read_into
 tenferro_tensor::backend::validate_norm_squared_read
 tenferro_tensor::backend::validate_scale_read_into
 tenferro_tensor::backend::validate_vdot_read
+tenferro_tensor::memory::BackendStorage::prepare_device_access
+tenferro_tensor::memory::DeviceAccessError
+tenferro_tensor::memory::DeviceAccessRequest
+tenferro_tensor::memory::PreparedDeviceAccess
 tenferro_tensor::storage::group::AllocationGroup::descriptor_layout
 tenferro_tensor::storage::group::AllocationGroup::from_backend_allocation
 tenferro_tensor::storage::group::AllocationGroup::into_tensor_with_layout
@@ -370,13 +374,9 @@ tenferro_tensor::storage::span::RootResourceExtent::guaranteed_alignment
 tenferro_tensor::storage::span::RootResourceExtent::key
 tenferro_tensor::storage::span::RootResourceExtent::try_new
 tenferro_tensor::storage::span::SpanValidationError
-tenferro_tensor::types::BackendStorage::prepare_device_access
-tenferro_tensor::types::DeviceAccessError
-tenferro_tensor::types::DeviceAccessRequest
 tenferro_tensor::types::DynamicStorage
 tenferro_tensor::types::GroupStorage
 tenferro_tensor::types::HostStorage
-tenferro_tensor::types::PreparedDeviceAccess
 tenferro_tensor::types::Representation::Storage
 tenferro_tensor::types::TensorRead::broadcast_in_dim_view
 tenferro_tensor::types::TensorRead::with_layout
