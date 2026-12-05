@@ -1,6 +1,6 @@
 use tenferro_tensor::{Engine, Error, Result, TensorScalar, TypedTensor};
 
-use crate::eager::eager_einsum_read_subscripts;
+use crate::concrete::eager_einsum_read_subscripts;
 use crate::Subscripts;
 
 /// Execute eager einsum over typed tensors and return a typed result.
