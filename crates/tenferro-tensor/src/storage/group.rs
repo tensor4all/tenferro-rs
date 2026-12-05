@@ -3,12 +3,10 @@ use std::marker::PhantomData;
 use std::mem::{align_of, size_of};
 use std::ptr::NonNull;
 
-use crate::types::{tensor_from_group, tensor_view_from_group};
 use tenferro_tensor_core::{DType, DynRank, TensorLayout, TensorRank};
 
 use super::element::StorageElement;
 use crate::memory::Placement;
-use crate::TensorRead;
 use tinyvec::TinyVec;
 
 use super::identity::RootResourceId;
@@ -172,24 +170,6 @@ impl DescriptorRecord {
     }
 }
 
-/// Move one tensor owner into its allocation group.
-///
-/// # Errors
-///
-/// Returns [`GroupError::InvalidDescriptor`] when the tensor is caller-owned: a
-/// payload that tenferro does not define owns no pooled allocation group, so it is
-/// retained directly instead of being forced into one.
-fn into_group_parts(
-    tensor: crate::Tensor,
-) -> Result<(AllocationGroup, DescriptorSlot), GroupError> {
-    if tensor.external_payload().is_some() {
-        return Err(GroupError::InvalidDescriptor {
-            message: "a caller-owned payload has no allocation group".to_owned(),
-        });
-    }
-    Ok(tensor.into_group_parts())
-}
-
 /// Group construction and slot errors.
 ///
 /// # Examples
@@ -258,9 +238,9 @@ pub(crate) enum ExtractError {
 /// # Examples
 ///
 /// ```
-/// use tenferro_tensor::AllocationGroup;
+/// use tenferro_tensor::Tensor;
 ///
-/// let (group, bindings) = AllocationGroup::from_tensors(Vec::new())?;
+/// let (group, bindings) = Tensor::pack_into_group(Vec::new())?;
 /// assert!(bindings.is_empty());
 /// assert!(format!("{group:?}").contains("AllocationGroup"));
 /// # Ok::<(), tenferro_tensor::GroupError>(())
@@ -598,106 +578,21 @@ impl fmt::Debug for AllocationGroup {
     }
 }
 
+/// The storage-side pieces of a tensor extracted from an [`AllocationGroup`].
+///
+/// The tensor types assemble a `Tensor` from these without storage naming them.
+pub(crate) struct GroupTensorParts {
+    pub(crate) group: AllocationGroup,
+    pub(crate) slot: DescriptorSlot,
+    pub(crate) allocation: AllocationSlot,
+    pub(crate) dtype: DType,
+    pub(crate) layout: TensorLayout<DynRank>,
+    pub(crate) placement: Placement,
+}
+
 impl AllocationGroup {
     pub(crate) fn new() -> Self {
         Self::default()
-    }
-
-    /// Build one move-only group for detached runtime input ownership.
-    ///
-    /// # Examples
-    ///
-    /// ```
-    /// use tenferro_tensor::AllocationGroup;
-    ///
-    /// let (group, bindings) = AllocationGroup::from_tensors(Vec::new())?;
-    /// assert!(bindings.is_empty());
-    /// assert!(format!("{group:?}").contains("AllocationGroup"));
-    /// # Ok::<(), tenferro_tensor::GroupError>(())
-    /// ```
-    ///
-    /// # Errors
-    ///
-    /// Returns [`GroupError::IndexOverflow`] when the input count cannot be
-    /// represented by a descriptor slot, or [`GroupError::InvalidDescriptor`]
-    /// when a tensor is caller-owned and therefore has no allocation group.
-    pub fn from_tensors(
-        tensors: Vec<crate::Tensor>,
-    ) -> Result<(Self, Box<[DescriptorSlot]>), GroupError> {
-        let mut group = Self::new();
-        let mut bindings = Vec::with_capacity(tensors.len());
-        for tensor in tensors {
-            let (source, source_slot) = into_group_parts(tensor)?;
-            bindings.push(group.append_group(source, source_slot)?);
-        }
-        Ok((group, bindings.into_boxed_slice()))
-    }
-
-    /// Borrow dtype-erased read views for descriptor bindings without
-    /// materializing or cloning any owner.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`GroupError::DescriptorSlotOutOfBounds`],
-    /// [`GroupError::DescriptorSlotVacant`], or [`GroupError::InvalidDescriptor`]
-    /// when a binding does not identify a valid descriptor.
-    pub fn read_views<'a>(
-        &'a self,
-        bindings: &[DescriptorSlot],
-    ) -> Result<Vec<TensorRead<'a>>, GroupError> {
-        bindings
-            .iter()
-            .map(|&slot| self.tensor_read(slot))
-            .collect()
-    }
-
-    /// Borrow one dtype-erased read view for a descriptor without materializing
-    /// or cloning its physical owner.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`GroupError::DescriptorSlotOutOfBounds`],
-    /// [`GroupError::DescriptorSlotVacant`], or [`GroupError::InvalidDescriptor`]
-    /// when `slot` is not a valid descriptor.
-    pub fn read_view<'a>(&'a self, slot: DescriptorSlot) -> Result<TensorRead<'a>, GroupError> {
-        self.tensor_read(slot)
-    }
-
-    fn tensor_read<'a>(&'a self, slot: DescriptorSlot) -> Result<TensorRead<'a>, GroupError> {
-        let dtype = self.resolve_descriptor(slot)?.1.dtype();
-        let view = match dtype {
-            DType::F32 => tensor_view_from_group(self.view::<f32, DynRank>(slot)?),
-            DType::F64 => tensor_view_from_group(self.view::<f64, DynRank>(slot)?),
-            DType::I32 => tensor_view_from_group(self.view::<i32, DynRank>(slot)?),
-            DType::I64 => tensor_view_from_group(self.view::<i64, DynRank>(slot)?),
-            DType::Bool => tensor_view_from_group(self.view::<bool, DynRank>(slot)?),
-            DType::C32 => {
-                tensor_view_from_group(self.view::<num_complex::Complex32, DynRank>(slot)?)
-            }
-            DType::C64 => {
-                tensor_view_from_group(self.view::<num_complex::Complex64, DynRank>(slot)?)
-            }
-            // INVARIANT: descriptors are created from a sealed preset scalar, so
-            // a descriptor never describes an externally defined dtype.
-            DType::External(_) => unreachable!("descriptors are preset-typed"),
-        }
-        .map_err(|error| GroupError::InvalidDescriptor {
-            message: error.to_string(),
-        })?;
-        Ok(TensorRead::from_view(view))
-    }
-
-    /// Append a tensor owner and return its new descriptor slot without copying.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`GroupError::IndexOverflow`] when allocation or descriptor
-    /// indices cannot be represented, or [`GroupError::InvalidDescriptor`]
-    /// when the consumed tensor descriptor is invalid or the tensor is
-    /// caller-owned and therefore has no allocation group.
-    pub fn append_tensor(&mut self, tensor: crate::Tensor) -> Result<DescriptorSlot, GroupError> {
-        let (source, source_slot) = into_group_parts(tensor)?;
-        self.append_group(source, source_slot)
     }
 
     /// Append one descriptor and all of its physical owners without copying.
@@ -1612,7 +1507,7 @@ impl AllocationGroup {
     }
 
     /// Extract one uniquely-owned descriptor while retaining all other group
-    /// descriptors in place.
+    /// descriptors in place, as the parts of a standalone tensor.
     ///
     /// This is structural: aliased allocations return a typed error and the
     /// group remains unchanged.
@@ -1624,7 +1519,10 @@ impl AllocationGroup {
     /// descriptor, or [`GroupError::InvalidDescriptor`] for an invalid slot;
     /// every extraction failure leaves the group unchanged.
     #[allow(clippy::result_large_err)]
-    pub fn take_tensor(&mut self, slot: DescriptorSlot) -> Result<crate::Tensor, GroupError> {
+    pub(crate) fn take_tensor_parts(
+        &mut self,
+        slot: DescriptorSlot,
+    ) -> Result<GroupTensorParts, GroupError> {
         let (_, descriptor) = self.resolve_descriptor(slot)?;
         self.ensure_whole_compact(slot, descriptor)?;
         let descriptor = descriptor.clone();
@@ -1641,14 +1539,28 @@ impl AllocationGroup {
         let mut descriptor = descriptor.clone();
         descriptor.allocation = AllocationSlot(0);
         extracted.descriptors.push(Some(descriptor));
-        Ok(tensor_from_group(
-            extracted,
-            DescriptorSlot(0),
-            AllocationSlot(0),
+        Ok(GroupTensorParts {
+            group: extracted,
+            slot: DescriptorSlot(0),
+            allocation: AllocationSlot(0),
             dtype,
             layout,
             placement,
-        ))
+        })
+    }
+
+    /// The dtype of the descriptor at `slot`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`GroupError::DescriptorSlotOutOfBounds`],
+    /// [`GroupError::DescriptorSlotVacant`], or [`GroupError::InvalidDescriptor`]
+    /// when `slot` is not a valid descriptor.
+    pub(crate) fn checked_descriptor_dtype(
+        &self,
+        slot: DescriptorSlot,
+    ) -> Result<DType, GroupError> {
+        Ok(self.resolve_descriptor(slot)?.1.dtype())
     }
 
     // INVARIANT: extraction failure returns the unchanged group because the
@@ -1667,7 +1579,8 @@ impl AllocationGroup {
 
     // INVARIANT: returning the unchanged move-only group is the extraction
     // failure carrier required by the ownership contract.
-    /// Consume the group and extract one descriptor as a standalone tensor.
+    /// Consume the group and extract one descriptor as the parts of a
+    /// standalone tensor.
     ///
     /// Extraction is structural: it succeeds only when no other descriptor
     /// aliases the selected physical allocation. Failure returns the exact
@@ -1681,7 +1594,10 @@ impl AllocationGroup {
     /// [`GroupError::InvalidDescriptor`] for an invalid slot. Each extraction
     /// failure returns the unchanged group.
     #[allow(clippy::result_large_err)]
-    pub fn into_tensor(self, slot: DescriptorSlot) -> Result<crate::Tensor, (Self, GroupError)> {
+    pub(crate) fn into_tensor_parts(
+        self,
+        slot: DescriptorSlot,
+    ) -> Result<GroupTensorParts, (Self, GroupError)> {
         let (_, descriptor) = match self.resolve_descriptor(slot) {
             Ok(value) => value,
             Err(error) => return Err((self, error)),
@@ -1711,44 +1627,14 @@ impl AllocationGroup {
             Ok(value) => value,
             Err((group, error)) => return Err((group, error)),
         };
-        Ok(tensor_from_group(
+        Ok(GroupTensorParts {
             group,
             slot,
-            AllocationSlot(0),
+            allocation: AllocationSlot(0),
             dtype,
             layout,
             placement,
-        ))
-    }
-
-    /// Consume the group and extract one descriptor as a standalone tensor
-    /// that presents `layout` over the retained root.
-    ///
-    /// This is [`AllocationGroup::into_tensor`] for a handle whose metadata-only
-    /// view (for example a compact slice at a nonzero offset) differs from the
-    /// descriptor's recorded layout: the descriptor is re-laid out first, then
-    /// extracted with the same compactness and aliasing checks, so the whole
-    /// root is preserved and no element is copied.
-    ///
-    /// # Errors
-    ///
-    /// Returns the group and the typed error when the layout is invalid for the
-    /// root or the extraction is refused (aliased, strided or non-root-spanning).
-    /// A refused extraction leaves the descriptor presenting `layout`.
-    #[doc(hidden)]
-    #[allow(clippy::result_large_err)]
-    pub fn into_tensor_with_layout(
-        self,
-        slot: DescriptorSlot,
-        layout: &TensorLayout<DynRank>,
-    ) -> Result<crate::Tensor, (Self, GroupError)> {
-        let group = self.update_descriptor_layout(
-            slot,
-            layout.shape().to_vec(),
-            layout.strides().to_vec(),
-            layout.offset(),
-        )?;
-        group.into_tensor(slot)
+        })
     }
 
     // INVARIANT: structural extraction must return the unchanged group on

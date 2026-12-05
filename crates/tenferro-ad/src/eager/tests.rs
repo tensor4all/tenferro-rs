@@ -29,8 +29,8 @@ use tenferro_runtime::{
     ExtensionPrepareRequest, GraphCompiler, PrepareCapability, PrepareError, PreparedOperation,
     PreparedOperationExecutor, Runtime, TraceContext,
 };
+use tenferro_tensor::Tensor;
 use tenferro_tensor::TypedTensorView;
-use tenferro_tensor::{AllocationGroup, Tensor};
 use tenferro_tensor::{DType, DotGeneralConfig, Engine, TensorElementwise};
 use tenferro_tensor::{ErrorKind, ValidationKind};
 use tenferro_tensor::{TensorRead, TensorStructural, TensorView, TensorWrite};

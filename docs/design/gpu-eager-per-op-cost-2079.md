@@ -61,6 +61,10 @@ Genuine, and stated so they are not mistaken for candidates:
 - The new value's identity - its record `Arc`s and the shape `Box<[usize]>`
   (`eager.rs:919-930`) - is what the value *is*, in the streaming arm too.
 
+> Note (#2949): `AllocationGroup::read_view` and `read_views` moved to the tensor side as
+> `TensorRead::from_group` and `TensorRead::from_group_slots`; the `storage/group.rs` references
+> in this document describe the code at the time of the measurements.
+
 ## Plan, in order, each step measured
 
 1. **Delete the allocations that buy nothing** (no cache, no API change):
