@@ -35,3 +35,9 @@ What stays: the buffer pool keeps a slot for every dtype (storage, not a kernel)
 phase. The strided crates (`strided-basic`, `strided-kernel`, `strided-fused`) are phase 2 (#2766 F5).
 The nightly `scripts/ci/check_dtype_symbols.py --control` asserts that the f64/c64-only probe has
 no `<f32>` / `Complex<f32>` tenferro symbol, and that the `full` build has some (2037 here).
+
+`--strided` adds a non-blocking count of f32 symbols from `strided_(basic|kernel|fused|perm|nn)` and
+`tcontract_*` (tenferro-rs#2910, `f3e0c430baee`, stock release, no LTO): the f64/c64-only probe still
+carries 304 of them, the `full` build 12893 (the full-build figure counts every mangled
+instantiation line). The source is `tcontract::strategy::elementwise` and `tcontract_kernel`'s
+registry, which tcontract-rs does not gate yet; the scan becomes blocking after that.
