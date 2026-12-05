@@ -20,6 +20,8 @@ use crate::storage::{
 
 mod accessors;
 mod col_major;
+pub(crate) mod erased_host;
+pub(crate) mod layout;
 mod shape_packing;
 mod split_ranges;
 mod strided_view;
@@ -5298,81 +5300,6 @@ pub trait TensorScalar:
     /// ```
     fn dtype() -> DType;
 
-    /// Build the crate's default scalar set from validated column-major data.
-    ///
-    /// # Examples
-    ///
-    /// ```
-    /// use tenferro_tensor::{DType, TensorScalar};
-    ///
-    /// let set = <f64 as TensorScalar>::into_default_scalars(vec![2], vec![1.0, 2.0])?;
-    /// assert_eq!(set.dtype(), DType::F64);
-    /// # Ok::<(), tenferro_tensor::Error>(())
-    /// ```
-    ///
-    /// # Errors
-    ///
-    /// Returns a validation error carrying
-    /// [`tenferro_tensor_core::ValidationError::ShapeDataLengthMismatch`] when the shape product
-    /// differs from `data.len()`, or [`tenferro_tensor_core::ValidationError::IntegerOverflow`]
-    /// when shape arithmetic overflows.
-    fn into_default_scalars(
-        shape: Vec<usize>,
-        data: Vec<Self>,
-    ) -> crate::Result<crate::DefaultScalars>;
-
-    /// Borrow the default scalar set's values when it holds this scalar type.
-    ///
-    /// Returns `None` when the set currently holds another member.
-    ///
-    /// # Examples
-    ///
-    /// ```
-    /// use tenferro_tensor::{DefaultScalars, TensorScalar};
-    ///
-    /// let set = DefaultScalars::from_vec_col_major(vec![2], vec![1.0_f64, 2.0])?;
-    /// assert_eq!(<f64 as TensorScalar>::default_scalars_slice(&set), Some(&[1.0, 2.0][..]));
-    /// assert!(<f32 as TensorScalar>::default_scalars_slice(&set).is_none());
-    /// # Ok::<(), tenferro_tensor::Error>(())
-    /// ```
-    fn default_scalars_slice(set: &crate::DefaultScalars) -> Option<&[Self]>;
-
-    /// Exclusively borrow the default scalar set's values when it holds this scalar type.
-    ///
-    /// Returns `None` when the set currently holds another member.
-    ///
-    /// # Examples
-    ///
-    /// ```
-    /// use tenferro_tensor::{DefaultScalars, TensorScalar};
-    ///
-    /// let mut set = DefaultScalars::from_vec_col_major(vec![2], vec![1.0_f64, 2.0])?;
-    /// if let Some(values) = <f64 as TensorScalar>::default_scalars_slice_mut(&mut set) {
-    ///     values[0] = 5.0;
-    /// }
-    /// assert_eq!(set.as_slice::<f64>()?, &[5.0, 2.0]);
-    /// # Ok::<(), tenferro_tensor::Error>(())
-    /// ```
-    fn default_scalars_slice_mut(set: &mut crate::DefaultScalars) -> Option<&mut [Self]>;
-
-    /// Move the host tensor out of the default scalar set when it holds this scalar type.
-    ///
-    /// Returns `None` when the set currently holds another member.
-    ///
-    /// # Examples
-    ///
-    /// ```
-    /// use tenferro_tensor::{DefaultScalars, TensorScalar};
-    ///
-    /// let set = DefaultScalars::from_vec_col_major(vec![2], vec![1.0_f64, 2.0])?;
-    /// let host = <f64 as TensorScalar>::from_default_scalars(set);
-    /// assert_eq!(host.as_ref().map(|t| t.shape()), Some(&[2][..]));
-    /// assert_eq!(host.as_ref().map(|t| t.as_slice()), Some(&[1.0, 2.0][..]));
-    /// # Ok::<(), tenferro_tensor::Error>(())
-    /// ```
-    fn from_default_scalars(set: crate::DefaultScalars)
-        -> Option<TypedTensor<Self, DynRank, Host>>;
-
     /// Wrap typed column-major data into a [`Tensor`] enum variant.
     ///
     /// # Examples
@@ -5553,46 +5480,6 @@ macro_rules! impl_tensor_scalar {
                 <Self as crate::storage::StorageElement>::STORAGE_DTYPE
             }
 
-            fn into_default_scalars(
-                shape: Vec<usize>,
-                data: Vec<Self>,
-            ) -> crate::Result<crate::DefaultScalars> {
-                TypedTensor::<Self, DynRank, Host>::from_host_vec_col_major(shape, data).map(
-                    |tensor| {
-                        crate::DefaultScalars::from_payload(
-                            crate::default_scalars::DefaultScalarsValue::$variant(tensor),
-                        )
-                    },
-                )
-            }
-
-            fn default_scalars_slice(set: &crate::DefaultScalars) -> Option<&[Self]> {
-                match set.payload() {
-                    crate::default_scalars::DefaultScalarsValue::$variant(tensor) => {
-                        Some(tensor.as_slice())
-                    }
-                    _ => None,
-                }
-            }
-
-            fn default_scalars_slice_mut(set: &mut crate::DefaultScalars) -> Option<&mut [Self]> {
-                match set.payload_mut() {
-                    crate::default_scalars::DefaultScalarsValue::$variant(tensor) => {
-                        Some(tensor.host_data_mut())
-                    }
-                    _ => None,
-                }
-            }
-
-            fn from_default_scalars(
-                set: crate::DefaultScalars,
-            ) -> Option<TypedTensor<Self, DynRank, Host>> {
-                match set.into_payload() {
-                    crate::default_scalars::DefaultScalarsValue::$variant(tensor) => Some(tensor),
-                    _ => None,
-                }
-            }
-
             fn into_tensor(shape: Vec<usize>, data: Vec<Self>) -> crate::Result<Tensor> {
                 TypedTensor::from_vec_col_major(shape, data).map(Self::typed_tensor_into_tensor)
             }
@@ -5704,7 +5591,7 @@ impl_tensor_scalar!(Complex32, f32, C32);
 #[derive(Debug)]
 enum TensorPayload {
     Native(PresetTensor),
-    External(crate::ErasedHostTensor, Placement),
+    External(erased_host::ErasedHostTensor, Placement),
 }
 
 #[derive(Debug)]
@@ -5791,7 +5678,7 @@ impl Tensor {
     /// # Ok::<(), tenferro_tensor::Error>(())
     /// ```
     #[must_use]
-    pub fn external(payload: crate::ErasedHostTensor) -> Self {
+    pub fn external(payload: erased_host::ErasedHostTensor) -> Self {
         Self {
             payload: TensorPayload::External(payload, Placement::default()),
         }
@@ -5841,7 +5728,7 @@ impl Tensor {
     /// # Ok::<(), tenferro_tensor::Error>(())
     /// ```
     #[must_use]
-    pub fn external_payload(&self) -> Option<&crate::ErasedHostTensor> {
+    pub fn external_payload(&self) -> Option<&erased_host::ErasedHostTensor> {
         match &self.payload {
             TensorPayload::External(payload, _) => Some(payload),
             TensorPayload::Native(_) => None,
@@ -5868,7 +5755,10 @@ impl Tensor {
     /// # Ok::<(), tenferro_tensor::Error>(())
     /// ```
     #[must_use]
-    pub fn external_with_placement(payload: crate::ErasedHostTensor, placement: Placement) -> Self {
+    pub fn external_with_placement(
+        payload: erased_host::ErasedHostTensor,
+        placement: Placement,
+    ) -> Self {
         Self {
             payload: TensorPayload::External(payload, placement),
         }
@@ -5892,7 +5782,7 @@ impl Tensor {
     /// # Ok::<(), tenferro_tensor::Error>(())
     /// ```
     #[must_use]
-    pub fn external_payload_mut(&mut self) -> Option<&mut crate::ErasedHostTensor> {
+    pub fn external_payload_mut(&mut self) -> Option<&mut erased_host::ErasedHostTensor> {
         match &mut self.payload {
             TensorPayload::External(payload, _) => Some(payload),
             TensorPayload::Native(_) => None,
@@ -11918,7 +11808,7 @@ impl Tensor {
         value: f64,
     ) -> crate::Result<Self> {
         let shape = shape.into_shape_vec();
-        let len = crate::validate::checked_shape_product("Tensor::full", "shape", &shape)?;
+        let len = layout::checked_shape_product("Tensor::full", "shape", &shape)?;
         let not_representable = || {
             crate::Error::invalid_argument(
                 "Tensor::full",

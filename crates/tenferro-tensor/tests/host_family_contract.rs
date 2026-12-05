@@ -1,7 +1,6 @@
 use num_complex::{Complex32, Complex64};
 use tenferro_tensor::{
-    DefaultScalars, DefaultScalarsRef, Error, Host, StridedSliceSpec, TensorScalar, TypedTensor,
-    TypedTensorView,
+    DefaultScalars, DefaultScalarsRef, Error, Host, StridedSliceSpec, TypedTensor, TypedTensorView,
 };
 
 use tenferro_tensor_core::{
@@ -902,7 +901,7 @@ fn dynamic_tensor_and_view_report_dtype_mismatch() {
 
 #[test]
 fn tensor_scalar_into_tensor_rejects_shape_data_length_mismatch() {
-    let err = <f64 as TensorScalar>::into_default_scalars(vec![2, 3], vec![1.0, 2.0]).unwrap_err();
+    let err = DefaultScalars::from_vec_col_major(vec![2, 3], vec![1.0_f64, 2.0]).unwrap_err();
 
     assert!(matches!(
         validation(err),
