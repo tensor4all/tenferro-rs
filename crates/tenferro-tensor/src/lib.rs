@@ -78,7 +78,6 @@ pub use tenferro_tensor_core::{
 
 mod default_scalars;
 mod dest;
-mod erased_host;
 mod memory;
 mod scalar_set;
 mod view;
@@ -111,10 +110,10 @@ pub use config::{
     ScatterConfig, SliceConfig,
 };
 pub use dest::{Conj, Dest, DestMode, DotGeneralOptions};
-pub use erased_host::ErasedHostTensor;
 pub use error::{BoxError, Error, ReinterpretError, Result};
 pub use native_engine::NativeSessionRef;
 pub use scalar_set::ScalarSet;
+pub use types::erased_host::ErasedHostTensor;
 pub use view::{AsView, Erased, Repr, Typed};
 
 pub use default_scalars::{DefaultScalars, DefaultScalarsRef, DefaultScalarsView};
