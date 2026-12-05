@@ -7,7 +7,6 @@
 pub(crate) mod concrete;
 #[cfg(feature = "autodiff")]
 pub(crate) mod eager;
-mod options;
 mod registry;
 mod repr;
 pub(crate) mod traced;
@@ -16,7 +15,6 @@ pub(crate) mod traced;
 pub use registry::EagerFftOps;
 pub use registry::{FftOps, TracedFftOps};
 
-pub use options::{FftOptions, FftnOptions};
 pub use repr::{FftRepr, FftScalar};
 
 #[cfg(test)]

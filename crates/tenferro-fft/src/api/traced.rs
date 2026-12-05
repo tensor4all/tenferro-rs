@@ -5,7 +5,7 @@
 
 use tenferro_runtime::{DType, Result, TracedTensor};
 
-use super::options::{FftOptions, FftnOptions};
+use crate::options::{FftOptions, FftnOptions};
 use crate::{
     apply_unary_fftn, require_runtime_dtype, runtime_forward_fft_operation, single_axis_lengths,
     FftOperation,
