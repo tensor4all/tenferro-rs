@@ -18,9 +18,10 @@ use tenferro_tensor::{DType, Engine, Tensor, TensorRead};
 use tinyvec::TinyVec;
 
 use crate::error::ErrorPhase;
-use crate::exec::{ExecInstruction, ExecProgram, ExecSlot, ExtensionExecutionDispatch};
+use crate::exec::{ExecInstruction, ExecProgram, ExecSlot};
 use crate::extension_cache::ExtensionCacheStore;
 use crate::graph::CompiledGraph;
+use crate::runtime::prepared_extension::{self, ExtensionExecutionDispatch};
 use crate::runtime::schedule::{
     EventDependency, ExecutionLocation, ScheduledGraph, ScheduledNode, ScheduledNodeKind,
     ScheduledTransfer, UnsupportedScheduledNodeError,
@@ -201,13 +202,16 @@ fn execute_slot_instruction_on_engine<'input>(
                 "engine extension caches were not taken before an extension command",
             )
         })?;
-        let mut extension_dispatch = ExtensionExecutionDispatch { operations, caches };
-        if crate::exec::needs_owner_extension_fallback(instruction, Some(&extension_dispatch)) {
+        let mut extension_dispatch = ExtensionExecutionDispatch::new(operations, caches);
+        if prepared_extension::needs_owner_extension_fallback(
+            instruction,
+            Some(&extension_dispatch),
+        ) {
             // A prepared operation that executes against the concrete engine
             // type instead of the engine operations receives the engine itself.
             let identity = engine.target().context_identity();
             run_extension_callback(engine, |engine| {
-                crate::exec::execute_owner_extension_fallback(
+                prepared_extension::execute_owner_extension_fallback(
                     engine.as_any_mut(),
                     identity,
                     slots,
@@ -217,12 +221,11 @@ fn execute_slot_instruction_on_engine<'input>(
             })?;
         } else {
             run_extension_callback(engine, |engine| {
-                crate::exec::execute_ffi_instruction_exec(
+                prepared_extension::execute_extension_instruction_in_session(
                     engine,
                     slots,
                     instruction,
-                    Some(instruction_index),
-                    Some(&mut extension_dispatch),
+                    &mut extension_dispatch,
                 )
             })?;
         }
@@ -237,7 +240,6 @@ fn execute_slot_instruction_on_engine<'input>(
             slots,
             instruction,
             Some(instruction_index),
-            None,
         )?;
     } else if let Some(view) = crate::exec::execute_backend_view_op(slots, instruction) {
         slots[instruction.output_slots[0]] = Some(view);
