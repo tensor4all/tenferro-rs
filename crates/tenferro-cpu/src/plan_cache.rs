@@ -8,7 +8,7 @@
 //! default and may be given a shared one, so several engines plan once.
 
 use std::fmt;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 
 use crate::gemm::GemmAnalysisCache;
@@ -53,10 +53,13 @@ pub struct CpuPlanCache {
 /// cache miss (or evict) a plan the L1 table still replays. The counters then
 /// differ from the general path; the replayed plan is still correct and the L1
 /// table stores only plans the shared cache retained on the fill.
-#[derive(Default)]
 struct L1Shared {
     epoch: AtomicU64,
     hits: AtomicU64,
+    /// Mirror of the contraction family's plan capacity, so the per-call slot
+    /// computation of the eager dot path reads it without taking the cache
+    /// lock. Written only under the lock, by `set_contraction_capacity`.
+    capacity: AtomicUsize,
 }
 
 pub(crate) struct PlanCacheState {
@@ -90,12 +93,18 @@ impl CpuPlanCache {
     /// assert_eq!(plans.stats().entries, 0);
     /// ```
     pub fn new() -> Self {
+        let gemm = GemmAnalysisCache::default();
+        let l1 = L1Shared {
+            epoch: AtomicU64::new(0),
+            hits: AtomicU64::new(0),
+            capacity: AtomicUsize::new(gemm.capacity()),
+        };
         Self {
             inner: Arc::new(Mutex::new(PlanCacheState {
-                gemm: GemmAnalysisCache::default(),
+                gemm,
                 indexed: IndexedPlanCache::default(),
             })),
-            l1: Arc::default(),
+            l1: Arc::new(l1),
         }
     }
 
@@ -224,7 +233,7 @@ impl CpuPlanCache {
     /// assert_eq!(plans.contraction_capacity(), 8);
     /// ```
     pub fn contraction_capacity(&self) -> usize {
-        self.lock().gemm.capacity()
+        self.l1.capacity.load(Ordering::Relaxed)
     }
 
     /// Bound the number of retained contraction plans.
@@ -240,6 +249,7 @@ impl CpuPlanCache {
         let mut state = self.lock();
         self.invalidate_l1();
         state.gemm.set_capacity(max_plans);
+        self.l1.capacity.store(max_plans, Ordering::Relaxed);
     }
 
     /// The byte bound on the contraction plans' retained memory.
@@ -358,5 +368,32 @@ impl CpuPlanCache {
         compile: impl FnOnce() -> Result<ErasedDynamicUpdateSlicePlan, E>,
     ) -> Result<Arc<ErasedDynamicUpdateSlicePlan>, E> {
         self.lock().indexed.dynamic_update_slice(key, compile)
+    }
+}
+
+#[cfg(test)]
+mod capacity_mirror_tests {
+    use super::*;
+
+    #[test]
+    fn lock_free_capacity_tracks_the_locked_state_across_handles() {
+        let plans = CpuPlanCache::new();
+        let other = plans.clone();
+        assert_eq!(plans.contraction_capacity(), plans.lock().gemm.capacity());
+        plans.set_contraction_capacity(3);
+        assert_eq!(plans.contraction_capacity(), 3);
+        assert_eq!(other.contraction_capacity(), 3);
+        assert_eq!(other.lock().gemm.capacity(), 3);
+        other.set_contraction_capacity(0);
+        assert_eq!(plans.contraction_capacity(), 0);
+        plans.clear();
+        assert_eq!(plans.contraction_capacity(), 0);
+    }
+
+    #[test]
+    fn capacity_read_does_not_wait_for_the_cache_lock() {
+        let plans = CpuPlanCache::new();
+        let _held = plans.lock();
+        assert!(plans.contraction_capacity() > 0);
     }
 }

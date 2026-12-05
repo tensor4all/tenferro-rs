@@ -43,6 +43,13 @@ fn c64_tensor(n: usize, salt: f64) -> Tensor {
     Tensor::from_vec_col_major(vec![n, n], v).unwrap()
 }
 
+fn f32_tensor(n: usize, salt: f32) -> Tensor {
+    let v = (0..n * n)
+        .map(|i| ((i * 7 + 3) % 11) as f32 * 0.25 + salt)
+        .collect();
+    Tensor::from_vec_col_major(vec![n, n], v).unwrap()
+}
+
 fn median(mut v: Vec<f64>) -> f64 {
     v.sort_by(|a, b| a.partial_cmp(b).unwrap());
     v[v.len() / 2]
@@ -83,5 +90,13 @@ fn main() {
         let mut out =
             Tensor::from_vec_col_major(vec![n, n], vec![Complex64::default(); n * n]).unwrap();
         println!("c64,{n},{:.1}", measure(&mut engine, &a, &b, &mut out));
+    }
+    // f32 is outside the lock-free L1 table, so it measures the general path
+    // (shared plan-cache lookups).
+    for n in SIDES {
+        let mut engine = CpuEngine::serial();
+        let (a, b) = (f32_tensor(n, 0.1), f32_tensor(n, -0.2));
+        let mut out = Tensor::from_vec_col_major(vec![n, n], vec![0.0_f32; n * n]).unwrap();
+        println!("f32,{n},{:.1}", measure(&mut engine, &a, &b, &mut out));
     }
 }
