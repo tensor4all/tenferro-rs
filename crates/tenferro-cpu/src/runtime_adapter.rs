@@ -18,13 +18,13 @@ use tenferro_runtime::{
     SpecializationRequirements, StorageClass, TensorRead, UnsupportedReason,
 };
 
+use crate::engine::CPU_ENGINE_ID;
 use crate::CpuEngine;
 
 /// Stateless CPU preparation witness: CPU preparation reads no engine state.
 #[derive(Debug, Clone, Copy, Default)]
 struct CpuPreparer;
 
-const CPU_ENGINE_ID: &str = "tenferro-cpu.default.v1";
 const CPU_HARDWARE_CLASS_ID: &str = "tenferro-cpu.host.v1";
 const CPU_STORAGE_CLASS_ID: &str = "tenferro-cpu.host.v1";
 const UNKNOWN_CORE_OPERATION: &str = "unknown-core-operation";
@@ -37,14 +37,6 @@ const UNKNOWN_CORE_OPERATION: &str = "unknown-core-operation";
 /// runtime identifier validation.
 pub fn runtime_engine_id() -> Result<EngineId, RuntimeConfigError> {
     EngineId::new(CPU_ENGINE_ID).map_err(RuntimeConfigError::from)
-}
-
-/// The built-in CPU engine id, which is a valid identifier by construction.
-pub(crate) fn default_runtime_engine_id() -> EngineId {
-    match EngineId::new(CPU_ENGINE_ID) {
-        Ok(id) => id,
-        Err(_) => unreachable!("the built-in CPU engine id is a valid identifier"),
-    }
 }
 
 /// Return the canonical CPU runtime hardware class.

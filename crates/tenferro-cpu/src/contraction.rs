@@ -145,7 +145,7 @@ fn record_contraction_route(route: cpueinsum::ExecutionRoute) {
     LAST_FAER.with(|last| last.set(Some(matches!(route, cpueinsum::ExecutionRoute::Faer))));
 }
 
-trait Scalar: PoolScalar + cpueinsum::Scalar {}
+pub(crate) trait Scalar: PoolScalar + cpueinsum::Scalar {}
 impl<T: PoolScalar + cpueinsum::Scalar> Scalar for T {}
 
 /// Translate a lower numerical failure, keeping a typed route decline distinct.
@@ -444,7 +444,7 @@ impl Layout {
     }
 }
 #[derive(Clone, Debug, PartialEq, Eq)]
-struct Key {
+pub(crate) struct Key {
     dtype: cpueinsum::tcontract::api::DType,
     lhs: Layout,
     rhs: Layout,
@@ -483,7 +483,7 @@ impl LayoutRef<'_> {
     }
 }
 #[derive(Clone, Copy)]
-struct KeyRef<'a> {
+pub(crate) struct KeyRef<'a> {
     dtype: cpueinsum::tcontract::api::DType,
     lhs: LayoutRef<'a>,
     rhs: LayoutRef<'a>,
@@ -764,7 +764,7 @@ impl BinaryCache {
     /// plan in a slot. A plan that alone exceeds `limit_bytes`, or a request
     /// without a slot inside `capacity`, is handed out for its call but not
     /// retained.
-    fn plan_retained<T: Scalar>(
+    pub(crate) fn plan_retained<T: Scalar>(
         &mut self,
         slot: Option<usize>,
         capacity: usize,
@@ -906,7 +906,7 @@ fn key<'a, T: Scalar>(
 #[allow(clippy::too_many_arguments)]
 fn initialized<T: Scalar>(
     exec: &mut Exec<'_>,
-    plans: &crate::CpuPlanCache,
+    plans: &impl BinaryPlanSource,
     slot: Option<usize>,
     lhs: &TypedTensorView<'_, T>,
     rhs: &TypedTensorView<'_, T>,
@@ -958,7 +958,7 @@ fn initialized<T: Scalar>(
 fn fresh<T: Scalar>(
     exec: &mut Exec<'_>,
     buffers: &mut BufferPool,
-    plans: &crate::CpuPlanCache,
+    plans: &impl BinaryPlanSource,
     slot: Option<usize>,
     lhs: TypedTensorView<'_, T>,
     rhs: TypedTensorView<'_, T>,
@@ -1020,7 +1020,7 @@ fn fresh<T: Scalar>(
 pub(crate) fn dot_fresh(
     exec: &mut Exec<'_>,
     buffers: &mut BufferPool,
-    plans: &crate::CpuPlanCache,
+    plans: &impl BinaryPlanSource,
     slot: Option<usize>,
     lhs: TensorRead<'_>,
     rhs: TensorRead<'_>,
@@ -1070,7 +1070,7 @@ fn writable_view<'a>(tensor: &'a mut Tensor, op: &'static str) -> crate::Result<
 #[allow(clippy::too_many_arguments)]
 fn dispatch_initialized(
     exec: &mut Exec<'_>,
-    plans: &crate::CpuPlanCache,
+    plans: &impl BinaryPlanSource,
     slot: Option<usize>,
     lhs: &TensorView<'_>,
     rhs: &TensorView<'_>,
@@ -1107,7 +1107,7 @@ fn dispatch_initialized(
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn dot_into(
     exec: &mut Exec<'_>,
-    plans: &crate::CpuPlanCache,
+    plans: &impl BinaryPlanSource,
     slot: Option<usize>,
     lhs: &TensorRead<'_>,
     rhs: &TensorRead<'_>,
@@ -1135,7 +1135,17 @@ pub(crate) fn dot_into(
     }
 }
 
-impl crate::CpuPlanCache {
+/// A source of shared contraction plans, implemented by the cache that owns them.
+pub(crate) trait BinaryPlanSource {
+    /// [`BinaryPlanSource::binary_plan`], also reporting whether the shared cache
+    /// retained the returned plan (see [`BinaryCache::plan_retained`]).
+    fn binary_plan_retained<T: Scalar>(
+        &self,
+        slot: Option<usize>,
+        key: KeyRef<'_>,
+        config: &DotGeneralConfig,
+    ) -> crate::Result<(Arc<BinaryPlan<T>>, bool)>;
+
     /// The shared contraction plan for `key`, looked up under the cache lock
     /// and returned for execution after the lock is released.
     fn binary_plan<T: Scalar>(
@@ -1147,21 +1157,12 @@ impl crate::CpuPlanCache {
         Ok(self.binary_plan_retained(slot, key, config)?.0)
     }
 
-    /// [`CpuPlanCache::binary_plan`], also reporting whether the shared cache
-    /// retained the returned plan (see [`BinaryCache::plan_retained`]).
-    fn binary_plan_retained<T: Scalar>(
-        &self,
-        slot: Option<usize>,
-        key: KeyRef<'_>,
-        config: &DotGeneralConfig,
-    ) -> crate::Result<(Arc<BinaryPlan<T>>, bool)> {
-        let mut state = self.lock();
-        let capacity = state.gemm.capacity();
-        state
-            .gemm
-            .binary
-            .plan_retained::<T>(slot, capacity, key, config)
-    }
+    /// The generation of the contraction family; an L1 entry is valid only for
+    /// the generation it was filled under.
+    fn l1_epoch(&self) -> u64;
+
+    /// Record one call served by an L1 entry as a contraction cache hit.
+    fn record_l1_hit(&self);
 }
 
 #[cfg(test)]

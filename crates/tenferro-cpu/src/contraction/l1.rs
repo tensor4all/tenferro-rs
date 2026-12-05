@@ -42,7 +42,7 @@
 //! plan is still the correct one. The table's extra `Arc` also defeats #2314's
 //! in-place rebuild, so a colliding miss allocates a fresh `Arc`.
 
-use super::{Key, Layout, LowerContractionError, Scalar};
+use super::{BinaryPlanSource, Key, Layout, LowerContractionError, Scalar};
 use cpueinsum::{BinaryPlan, Exec, SliceAccumulationSource};
 use num_complex::Complex64;
 use std::sync::Arc;
@@ -304,7 +304,7 @@ impl DotL1 {
     pub(crate) fn run(
         &mut self,
         exec: &mut Exec<'_>,
-        plans: &crate::CpuPlanCache,
+        plans: &impl BinaryPlanSource,
         lhs: &TensorRead<'_>,
         rhs: &TensorRead<'_>,
         config: &DotGeneralConfig,
@@ -344,7 +344,7 @@ impl DotL1 {
     fn run_typed<T: L1Scalar>(
         &mut self,
         exec: &mut Exec<'_>,
-        plans: &crate::CpuPlanCache,
+        plans: &impl BinaryPlanSource,
         reads: (&TensorRead<'_>, &TensorRead<'_>),
         tensors: (&Tensor, &Tensor, &mut &mut Tensor),
         config: &DotGeneralConfig,
@@ -426,7 +426,7 @@ impl DotL1 {
     fn fill<T: L1Scalar>(
         &mut self,
         exec: &mut Exec<'_>,
-        plans: &crate::CpuPlanCache,
+        plans: &impl BinaryPlanSource,
         reads: (&TensorRead<'_>, &TensorRead<'_>),
         out_t: &mut &mut Tensor,
         dims: [usize; 6],
