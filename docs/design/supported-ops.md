@@ -42,8 +42,9 @@ CPU execution, and backend-parametric concrete tensor kernels.
 - Reductions: sum, product, max, min.
 - Contraction: `dot_general`.
 - Indexing: gather, scatter, slice, dynamic slice, pad, concatenate, reverse.
-- Shape packing helpers: `Tensor::stack` and `Tensor::index_select` compose
-  reshape/concatenate/gather for host-known positions.
+- Shape packing helpers: `tenferro_tensor::backend::stack` and
+  `tenferro_tensor::backend::index_select` compose reshape/concatenate/gather
+  for host-known positions.
 - Placement: explicit host/device upload and download hooks.
 - Optional backend elementwise fusion. CPU fusion declines regions containing
   `erf` (no `strided_fused` instruction); CUDA fusion emits CubeCL `Erf`.
