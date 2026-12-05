@@ -1108,7 +1108,12 @@ impl Runtime {
     ///
     /// # Errors
     ///
-    /// The errors of [`Self::run_cached`].
+    /// Returns [`crate::Error::RuntimeState`] when `prepared` belongs to another
+    /// runtime or a stale epoch, [`crate::Error::InvalidArgument`] when the engine
+    /// does not match the prepared target, metadata validation errors for
+    /// mismatched inputs, and the engine's own execution errors; these are the
+    /// errors of [`Self::run_cached`], and the direct path returns them
+    /// unchanged.
     pub fn run_direct<'a>(
         &self,
         engine: &mut dyn super::ExecutionEngine,
