@@ -13,7 +13,6 @@
 
 use std::marker::PhantomData;
 
-use num_complex::{Complex32, Complex64};
 use tenferro_ops::broadcast::{broadcast_shape, broadcast_shapes};
 use tenferro_tensor::{
     CompareDir, ContractionScalar, DType, Engine, Error, GatherConfig, Result, ScalarBinaryOp,
@@ -66,20 +65,6 @@ impl<'a> SessionValue<'a> {
             Self::Read(read) => read.tensor_read().shape().to_vec(),
             Self::Splat { shape, .. } => shape.clone(),
         }
-    }
-}
-
-/// The host scalar a splat of `dtype` holds, converted as [`Tensor::full`] converts it.
-///
-/// `None` for a dtype the scalar hooks do not carry (integers, `Bool`, external
-/// payloads); such a constant is uploaded instead.
-fn host_scalar(dtype: DType, value: f64) -> Option<ContractionScalar> {
-    match dtype {
-        DType::F32 => Some(ContractionScalar::F32(value as f32)),
-        DType::F64 => Some(ContractionScalar::F64(value)),
-        DType::C32 => Some(ContractionScalar::C32(Complex32::new(value as f32, 0.0))),
-        DType::C64 => Some(ContractionScalar::C64(Complex64::new(value, 0.0))),
-        _ => None,
     }
 }
 
@@ -299,7 +284,7 @@ impl<'a> CompositeOps for SessionComposite<'_, 'a> {
         };
         if let Some((tensor, dtype, value, shape, side)) = scalar_operand {
             let read = tensor.tensor_read();
-            if let Some(scalar) = host_scalar(dtype, value)
+            if let Some(scalar) = ContractionScalar::from_f64(dtype, value).ok()
                 && dtype == read.dtype()
                 && splat_fits(shape, read.shape())
             {
@@ -361,7 +346,7 @@ impl<'a> CompositeOps for SessionComposite<'_, 'a> {
             };
             if let Some((tensor, dtype, value, shape, side)) = scalar_branch {
                 let (predicate, read) = (predicate.tensor_read(), tensor.tensor_read());
-                if let Some(scalar) = host_scalar(dtype, value)
+                if let Some(scalar) = ContractionScalar::from_f64(dtype, value).ok()
                     && dtype == read.dtype()
                     && predicate.shape() == read.shape()
                     && splat_fits(shape, read.shape())
@@ -566,3 +551,6 @@ fn record_broadcast_route(route: BroadcastRoute) {
 pub(crate) fn take_broadcast_routes() -> Vec<BroadcastRoute> {
     BROADCAST_ROUTES.with(|routes| std::mem::take(&mut *routes.borrow_mut()))
 }
+
+#[cfg(test)]
+mod tests;
