@@ -323,7 +323,7 @@ fn eager_values_only_composites_emit_values_only_ops() {
     let values_only = source_section(
         &source,
         "    fn eigvalsh(&mut self, input: &EagerTensor) -> Result<EagerTensor> {",
-        "pub(crate) fn apply_linalg_eager_in_session",
+        "fn validate_tracked_solve_inputs",
     );
 
     assert!(

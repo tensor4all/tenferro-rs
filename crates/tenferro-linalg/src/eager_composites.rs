@@ -1,8 +1,8 @@
 use tenferro_ad::{CompareDir, DType, DotGeneralConfig, EagerSession, EagerTensor, Error, Result};
 use tenferro_runtime::ErrorPhase;
 
+use crate::dtype::real_values_dtype;
 use crate::eager_ext::EagerLinalg;
-use crate::traced::real_values_dtype;
 use crate::validation::{ensure_float_or_complex, validate_lstsq, validate_square_matrix};
 
 pub(crate) fn slogdet(

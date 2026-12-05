@@ -176,6 +176,7 @@ mod ad;
 mod api;
 pub mod backend;
 mod cpu;
+mod dtype;
 #[cfg(feature = "autodiff")]
 mod eager_composites;
 #[cfg(feature = "autodiff")]
@@ -202,6 +203,7 @@ pub mod rocm_contract;
 /// Complex FFT on ROCm through rocFFT (#2489 M5).
 #[cfg(feature = "rocm")]
 pub mod rocm_fft;
+mod scalar;
 mod tensor_ext;
 mod traced;
 mod validation;
@@ -280,5 +282,5 @@ pub use options::{
 };
 pub use rank_revealing_qr::{RankRevealingQrOptions, RankRevealingQrResult};
 pub use results::{Eig, Eigh, FullPivLu, Lu, LuFactor, LuFactorSolve, Qr, Slogdet, Svd};
-pub use tensor_ext::LinalgScalar;
+pub use scalar::LinalgScalar;
 pub(crate) use tensor_ext::{OwnedLinalg, ReadLinalg};

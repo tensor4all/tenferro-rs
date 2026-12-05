@@ -19,13 +19,13 @@ use tenferro_tensor::{
 };
 
 use super::repr::LinalgRepr;
+use crate::backend::with_linalg_backend;
 use crate::flags::{Diag, KeepDims, MatOp, Side, Uplo};
 use crate::options::{
     CholeskyOptions, EighOptions, EigvalshOptions, NormOptions, PinvOptions, QrOptions, SvdDriver,
     SvdOptions, SvdvalsOptions, TriangularSolveOptions,
 };
 use crate::results::{Eig, Eigh, FullPivLu, Lu, Qr, Slogdet, Svd};
-use crate::tensor_ext::with_linalg_backend;
 use crate::{
     lane, EighDriver, FullPivLuTruncated, FullPivLuTruncation, HouseholderQr, OwnedLinalg,
     RankRevealingQrOptions, RankRevealingQrResult, ReadLinalg, SvdShape,
