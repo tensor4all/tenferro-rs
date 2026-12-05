@@ -90,3 +90,110 @@ fn apply_declines_unsupported_kernels_and_length_mismatches() {
     let mut idst = vec![MaybeUninit::<i32>::uninit(); 2];
     assert!(!apply(VectorKernel::Exp, &isrc, &mut idst));
 }
+
+/// Runs the SIMD `log1p` over `src` and returns the widened results.
+fn simd_log1p<T: Copy + 'static>(src: &[T], widen: fn(T) -> f64) -> Vec<f64> {
+    let mut dst = vec![MaybeUninit::<T>::uninit(); src.len()];
+    assert!(apply(VectorKernel::Log1p, src, &mut dst));
+    // SAFETY: `apply` returned `true`, so every element was written.
+    dst.iter()
+        .map(|d| widen(unsafe { d.assume_init() }))
+        .collect()
+}
+
+/// Checks the edges of `log1p`'s domain at every lane position of a buffer longer than one vector.
+fn check_log1p_boundary(got: &[f64], inputs: &[f64]) {
+    for (i, (&g, &x)) in got.iter().zip(inputs).enumerate() {
+        if x == -1.0 {
+            assert!(g == f64::NEG_INFINITY, "[{i}] log1p(-1) = {g}");
+        } else if x < -1.0 || x.is_nan() {
+            assert!(g.is_nan(), "[{i}] log1p({x}) = {g}");
+        } else if x == f64::INFINITY {
+            assert!(g == f64::INFINITY, "[{i}] log1p(inf) = {g}");
+        } else if x == 0.0 {
+            assert!(
+                g == 0.0 && g.is_sign_negative() == x.is_sign_negative(),
+                "[{i}] log1p({x}) = {g}"
+            );
+        }
+    }
+}
+
+#[test]
+fn f64_log1p_boundary_values_run_the_simd_path() {
+    let edges = [
+        -1.0,
+        -1.0 - f64::EPSILON,
+        -2.0,
+        f64::NEG_INFINITY,
+        f64::NAN,
+        f64::INFINITY,
+        0.0,
+        -0.0,
+        -1.0 + f64::EPSILON / 2.0,
+    ];
+    // Rotate the edge values through every lane position, with a length that leaves a tail.
+    let src: Vec<f64> = (0..67).map(|i| edges[i % edges.len()]).collect();
+    let got = simd_log1p(&src, |v| v);
+    check_log1p_boundary(&got, &src);
+    let near = got[8];
+    assert!(
+        near.is_finite() && near < -30.0,
+        "log1p(-1 + eps/2) = {near}"
+    );
+}
+
+#[test]
+fn f32_log1p_boundary_values_run_the_simd_path() {
+    let edges = [
+        -1.0f32,
+        -1.0 - f32::EPSILON,
+        -2.0,
+        f32::NEG_INFINITY,
+        f32::NAN,
+        f32::INFINITY,
+        0.0,
+        -0.0,
+        -1.0 + f32::EPSILON / 2.0,
+    ];
+    let src: Vec<f32> = (0..67).map(|i| edges[i % edges.len()]).collect();
+    let got = simd_log1p(&src, |v| v as f64);
+    let wide: Vec<f64> = src.iter().map(|&v| v as f64).collect();
+    check_log1p_boundary(&got, &wide);
+    let near = got[8];
+    assert!(
+        near.is_finite() && near < -15.0,
+        "log1p(-1 + eps/2) = {near}"
+    );
+}
+
+#[test]
+fn f64_log1p_of_max_is_finite_on_the_simd_path() {
+    // Rotate MAX through every lane position, with a length that leaves a tail.
+    let edges = [f64::MAX, 1.0, f64::MAX / 2.0, 0.5];
+    let src: Vec<f64> = (0..67).map(|i| edges[i % edges.len()]).collect();
+    let got = simd_log1p(&src, |v| v);
+    for (i, (&g, &x)) in got.iter().zip(&src).enumerate() {
+        if x == f64::MAX {
+            assert!(
+                g.is_finite() && (g - 709.78).abs() < 0.01,
+                "[{i}] log1p(f64::MAX) = {g}"
+            );
+        }
+    }
+}
+
+#[test]
+fn f32_log1p_of_max_is_finite_on_the_simd_path() {
+    let edges = [f32::MAX, 1.0, f32::MAX / 2.0, 0.5];
+    let src: Vec<f32> = (0..67).map(|i| edges[i % edges.len()]).collect();
+    let got = simd_log1p(&src, |v| v as f64);
+    for (i, (&g, &x)) in got.iter().zip(&src).enumerate() {
+        if x == f32::MAX {
+            assert!(
+                g.is_finite() && (g - 88.72).abs() < 0.01,
+                "[{i}] log1p(f32::MAX) = {g}"
+            );
+        }
+    }
+}
