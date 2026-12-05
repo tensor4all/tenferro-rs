@@ -10,6 +10,7 @@ mod identity;
 mod matches_reads;
 mod policy;
 mod preparation;
+mod prepared_extension;
 mod schedule;
 mod signature;
 mod snapshot;

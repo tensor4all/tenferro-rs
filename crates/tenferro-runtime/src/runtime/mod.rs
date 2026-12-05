@@ -12,6 +12,7 @@ mod identity;
 mod policy;
 mod preparation;
 mod prepare_memo;
+mod prepared_extension;
 mod region;
 mod schedule;
 mod signature;
