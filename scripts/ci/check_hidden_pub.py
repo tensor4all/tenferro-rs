@@ -37,6 +37,11 @@ ROOT = Path(__file__).resolve().parents[2]
 ALLOWLIST = Path("api") / "allowlist.txt"
 BASELINE = Path("api") / "hidden-pub-baseline.txt"
 
+# A scan that matches (almost) nothing is a broken scanner, not a clean tree: the
+# check fails below these floors. Real tree at landing: 11 crates, 405 items.
+MIN_CRATES = 8
+MIN_ITEMS = 300
+
 BASELINE_HEADER = """\
 # `#[doc(hidden)] pub` items reachable outside their crate, as of the day
 # scripts/ci/check_hidden_pub.py entered CI (#2943). This file may only shrink:
@@ -295,7 +300,8 @@ def crate_name(manifest: Path) -> str | None:
     return None
 
 
-def hidden_pub_items(root: Path) -> set[str]:
+def hidden_pub_items(root: Path, scanned: list[str] | None = None) -> set[str]:
+    """All hidden pub items; crate names that were scanned are appended to `scanned`."""
     found: set[str] = set()
     for manifest in sorted((root / "crates").glob("*/Cargo.toml")):
         name = crate_name(manifest)
@@ -304,6 +310,8 @@ def hidden_pub_items(root: Path) -> set[str]:
             continue
         crate = Crate(name, src)
         crate.walk()
+        if scanned is not None and crate.found:
+            scanned.append(name)
         found |= crate.found
     return found
 
@@ -340,6 +348,8 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     modes.add_argument(
         "--write-baseline", action="store_true", help="Rewrite the baseline from the current items."
     )
+    parser.add_argument("--min-crates", type=int, default=MIN_CRATES, help="Floor: crates that must yield an item.")
+    parser.add_argument("--min-items", type=int, default=MIN_ITEMS, help="Floor: items the scan must find.")
     return parser.parse_args(argv)
 
 
@@ -349,7 +359,8 @@ def main(argv: list[str] | None = None) -> int:
     if not (root / "crates").is_dir():
         print(f"error: {root} has no crates/ directory", file=sys.stderr)
         return 2
-    items = hidden_pub_items(root)
+    scanned: list[str] = []
+    items = hidden_pub_items(root, scanned)
     if args.list:
         print("\n".join(sorted(items)))
         return 0
@@ -358,6 +369,14 @@ def main(argv: list[str] | None = None) -> int:
         body = "".join(f"{item}\n" for item in sorted(items) if not is_bridge(item, bridges))
         (root / BASELINE).write_text(BASELINE_HEADER + body, encoding="utf-8")
         return 0
+    if len(items) < args.min_items or len(scanned) < args.min_crates:
+        print(
+            f"hidden-pub check failed: the scan found {len(items)} item(s) in {len(scanned)} crate(s), "
+            f"below the floor of {args.min_items} item(s) in {args.min_crates} crate(s). "
+            "The scanner is probably broken (or the floor needs a deliberate update).",
+            file=sys.stderr,
+        )
+        return 1
     bridges = read_entries(root / ALLOWLIST)
     approved = read_entries(root / BASELINE)
     new = sorted(item for item in items - approved if not is_bridge(item, bridges))

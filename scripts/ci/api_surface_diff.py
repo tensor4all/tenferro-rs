@@ -32,6 +32,9 @@ def render(base: Path, head: Path) -> str:
     for name in profiles:
         before, after = read_items(base / name), read_items(head / name)
         lines = list(difflib.unified_diff(before, after, f"base/{name}", f"head/{name}", n=0, lineterm=""))
+        # With lineterm="" difflib still emits a bare "+"/"-" record next to each
+        # changed item; those carry no item, so they are neither counted nor shown.
+        lines = [l for l in lines if l not in {"+", "-"}]
         added = sum(1 for l in lines if l.startswith("+") and not l.startswith("+++"))
         removed = sum(1 for l in lines if l.startswith("-") and not l.startswith("---"))
         if not added and not removed:

@@ -78,7 +78,11 @@ class HiddenPubTests(unittest.TestCase):
             (root / "api" / name).write_text(text)
         return root
 
-    def run_check(self, root: Path, *arguments: str) -> int:
+    def run_check(self, root: Path, *arguments: str, floors: bool = True) -> int:
+        # The synthetic crate is tiny; its floors are set to its own size unless a
+        # test exercises the floor itself (floors=False, or explicit flags).
+        if floors and "--min-items" not in arguments:
+            arguments = (*arguments, "--min-items", "1", "--min-crates", "1")
         with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
             return self.checker.main(["--root-dir", str(root), *arguments])
 
@@ -114,6 +118,26 @@ class HiddenPubTests(unittest.TestCase):
     def test_removing_the_attribute_is_not_a_finding(self):
         root = self.tree(lib=LIB.replace("#[doc(hidden)]\npub fn hidden_free() {}", "pub fn hidden_free() {}"))
         self.assertNotIn("demo_crate::hidden_free", self.checker.hidden_pub_items(root))
+
+    def test_floor_fires_when_the_scan_finds_nothing(self):
+        root = self.tree(lib="pub fn visible() {}\n")
+        self.assertEqual(self.checker.hidden_pub_items(root), set())
+        # Default floors: an empty scan must not pass vacuously.
+        self.assertEqual(self.run_check(root, floors=False), 1)
+        # An explicit floor of zero is the only way to accept an empty tree.
+        self.assertEqual(self.run_check(root, "--min-items", "0", "--min-crates", "0"), 0)
+
+    def test_floor_counts_items_and_crates(self):
+        root = self.tree()
+        self.assertEqual(self.run_check(root, "--write-baseline"), 0)
+        self.assertEqual(self.run_check(root, "--min-items", "4", "--min-crates", "1"), 0)
+        self.assertEqual(self.run_check(root, "--min-items", "5", "--min-crates", "1"), 1)
+        self.assertEqual(self.run_check(root, "--min-items", "4", "--min-crates", "2"), 1)
+
+    def test_inline_hidden_module_is_keyed_by_its_inner_segment(self):
+        lib = "pub mod outer {\n    #[doc(hidden)]\n    pub mod inner { pub fn f() {} }\n}\n"
+        items = self.checker.hidden_pub_items(self.tree(lib=lib))
+        self.assertEqual(items, {"demo_crate::outer::inner"})
 
 
 if __name__ == "__main__":
