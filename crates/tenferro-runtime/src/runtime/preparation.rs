@@ -38,8 +38,9 @@ use super::{
     PreparedOperationBinding, PreparedOperationPlan, ProgramPlacementConstraint,
     ProviderContractError, ReductionPrepareRequest, ReductionRuntime, RegistrationIdentity,
     ResolvedPlanningConfig, ResolvedPlanningKey, ResolvedProgramPlacement,
-    ResolvedTransferEndpoint, ResolvedTransferRoute, Runtime, RuntimeStateError,
-    SpecializationProjection, SpecializationRequirements, StorageClass, UnsupportedReason,
+    ResolvedTransferEndpoint, ResolvedTransferRoute, Runtime, RuntimeConfigSnapshot,
+    RuntimeStateError, SpecializationProjection, SpecializationRequirements, StorageClass,
+    UnsupportedReason,
 };
 
 pub(crate) type PreparedProgramResult<T> = Result<T, Arc<PrepareError>>;
@@ -85,6 +86,15 @@ pub(super) fn prepare_extension_immediate(
     let snapshot = runtime
         .snapshot()
         .map_err(|source| Arc::new(PrepareError::CacheState { source }))?;
+    prepare_extension_in_snapshot(&snapshot, engine_id, op, signature)
+}
+
+pub(super) fn prepare_extension_in_snapshot(
+    snapshot: &RuntimeConfigSnapshot,
+    engine_id: &EngineId,
+    op: &dyn tenferro_ops::ext_op::ExtensionOp,
+    signature: &InputSignature,
+) -> PreparedProgramResult<super::PrepareCapability> {
     let options = PrepareOptions::new();
     // Pin provider selection to the eager runtime's exact engine. Any other
     // engine (even one that owns the family first in slot order) is not the
@@ -142,7 +152,7 @@ pub(super) fn prepare_extension_immediate(
         planning.planning_seed(),
     );
     let binding = PreparedOperationBinding::new(
-        runtime.id(),
+        snapshot.runtime_id(),
         snapshot.epoch(),
         slot.engine_id().clone(),
         slot.registration_identity(),

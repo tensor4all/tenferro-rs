@@ -540,7 +540,7 @@ fn validate_prepared_runtime(
     validate_prepared_epoch(runtime, prepared.epoch, caller)
 }
 
-fn validate_prepared_epoch(
+pub(super) fn validate_prepared_epoch(
     runtime: &Runtime,
     prepared_epoch: super::RuntimeEpoch,
     caller: &'static str,

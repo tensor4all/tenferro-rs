@@ -1435,11 +1435,10 @@ fn storage_overlaps(lhs: StorageIdentity, rhs: StorageIdentity) -> bool {
 
 /// Validate that a caller-owned destination does not overlap any read input.
 ///
-/// The check is intentionally conservative for host views: two views backed by
-/// the same host allocation are treated as overlapping because the allocation
-/// identity is the only stable boundary contract available to erased backend
-/// code. Backend allocations use their domain/allocation identity when the
-/// provider exposes it.
+/// Host checks compare the full borrowed backing ranges, including elements
+/// outside each logical view. Disjoint slices of one allocation are allowed.
+/// Backend allocations use their domain/allocation identity when the provider
+/// exposes it.
 ///
 /// # Errors
 ///
@@ -1467,7 +1466,15 @@ pub fn validate_read_into_destination(
     inputs: &[TensorRead<'_>],
     out: &TensorWrite<'_>,
 ) -> crate::Result<()> {
-    let output_identity = tensor_read_storage_identity(&out.as_read())?;
+    validate_read_destination_storage(op, inputs, &out.as_read())
+}
+
+fn validate_read_destination_storage(
+    op: &'static str,
+    inputs: &[TensorRead<'_>],
+    out: &TensorRead<'_>,
+) -> crate::Result<()> {
+    let output_identity = tensor_read_storage_identity(out)?;
     for (index, input) in inputs.iter().enumerate() {
         if storage_overlaps(tensor_read_storage_identity(input)?, output_identity) {
             return Err(Error::invalid_argument(

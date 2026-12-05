@@ -68,3 +68,28 @@ fn contraction_scalar_identity_errors_name_the_public_constructor() {
         }
     ));
 }
+
+#[test]
+fn destination_overlap_compares_borrowed_host_byte_ranges() {
+    // Shared reads cover the same address arithmetic as the read/write gate
+    // without forming overlapping Rust references with write authority.
+    let data = [1.0_f64; 8];
+    fn read(slice: &[f64]) -> TensorRead<'_> {
+        TensorRead::from_view(TensorView::F64(
+            TypedTensorView::from_slice([slice.len()], [1], 0, slice).unwrap(),
+        ))
+    }
+    let inputs = [read(&data[1..4])];
+    let error = validate_read_destination_storage("test", &inputs, &read(&data[3..6])).unwrap_err();
+    assert!(matches!(
+        error,
+        crate::Error::Validation {
+            source: tenferro_tensor_core::ValidationError::InvalidArgument {
+                argument: "out",
+                ..
+            },
+            ..
+        }
+    ));
+    validate_read_destination_storage("test", &inputs, &read(&data[4..7])).unwrap();
+}

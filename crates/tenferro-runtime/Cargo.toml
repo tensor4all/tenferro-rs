@@ -95,3 +95,7 @@ harness = false
 [[test]]
 name = "run_cached"
 path = "tests/run_cached.rs"
+
+[[bench]]
+name = "extension_destination"
+harness = false
