@@ -11,7 +11,7 @@
 //! identical to the same arithmetic on the CPU.
 //!
 //! Run with: `cargo test -p tenferro-ad --features cuda --test integration
-//! gpu_eager_chain_no_stream_drain -- --ignored --include-ignored`
+//! gpu_eager_chain_no_stream_drain -- --ignored`
 
 use tenferro_ad::EagerRuntime;
 use tenferro_gpu::cuda::{download_tensor, gpu_available, upload_tensor, CudaDeviceId, CudaEngine};

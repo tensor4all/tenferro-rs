@@ -12,7 +12,7 @@
 //!   run was dropped with it — 17 `cudaMalloc` and 3 stream creations per call.
 //!
 //! Run with: `cargo test -p tenferro-linalg --features cuda --test integration
-//! deferred_completion -- --ignored --include-ignored`
+//! deferred_completion -- --ignored`
 
 use tenferro_gpu::cuda::{
     cuda_runtime_engine_registration, download_tensor, gpu_available, upload_tensor, CudaDeviceId,
