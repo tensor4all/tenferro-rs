@@ -818,14 +818,14 @@ reason = "Baseline when the check entered CI (#2943): twin present on main, not 
 
 [[allow]]
 kind = "body"
-left = "crates/tenferro-tensor/src/types.rs::try_typed_tensor_ones"
-right = "crates/tenferro-tensor/src/types.rs::try_typed_tensor_zeros"
+left = "crates/tenferro-tensor/src/types/typed/construct.rs::try_typed_tensor_ones"
+right = "crates/tenferro-tensor/src/types/typed/construct.rs::try_typed_tensor_zeros"
 reason = "Baseline when the check entered CI (#2943): twin present on main, not yet reviewed individually. Resolve and delete this entry; do not add new ones without review."
 
 [[allow]]
 kind = "body"
 left = "crates/tenferro-tensor/src/memory.rs::len"
-right = "crates/tenferro-tensor/src/types.rs::len"
+right = "crates/tenferro-tensor/src/types/typed/common.rs::len"
 reason = "Baseline when the check entered CI (#2943): twin present on main, not yet reviewed individually. Resolve and delete this entry; do not add new ones without review."
 
 [[allow]]
@@ -1148,14 +1148,14 @@ reason = "Baseline when the check entered CI (#2943): twin present on main, not 
 
 [[allow]]
 kind = "body"
-left = "crates/tenferro-tensor/src/types.rs::index"
-right = "crates/tenferro-tensor/src/types.rs::index"
+left = "crates/tenferro-tensor/src/types/typed/host.rs::index"
+right = "crates/tenferro-tensor/src/types/typed/host.rs::index"
 reason = "Baseline when the check entered CI (#2943): twin present on main, not yet reviewed individually. Resolve and delete this entry; do not add new ones without review."
 
 [[allow]]
 kind = "body"
-left = "crates/tenferro-tensor/src/types.rs::index_mut"
-right = "crates/tenferro-tensor/src/types.rs::index_mut"
+left = "crates/tenferro-tensor/src/types/typed/host.rs::index_mut"
+right = "crates/tenferro-tensor/src/types/typed/host.rs::index_mut"
 reason = "Baseline when the check entered CI (#2943): twin present on main, not yet reviewed individually. Resolve and delete this entry; do not add new ones without review."
 
 [[allow]]
@@ -1346,14 +1346,14 @@ reason = "Baseline when the check entered CI (#2943): twin present on main, not 
 
 [[allow]]
 kind = "body"
-left = "crates/tenferro-tensor/src/types.rs::view"
-right = "crates/tenferro-tensor/src/types.rs::view_dyn"
+left = "crates/tenferro-tensor/src/types/typed/group_owner.rs::view"
+right = "crates/tenferro-tensor/src/types/typed/group_owner.rs::view_dyn"
 reason = "Baseline when the check entered CI (#2943): twin present on main, not yet reviewed individually. Resolve and delete this entry; do not add new ones without review."
 
 [[allow]]
 kind = "body"
-left = "crates/tenferro-tensor/src/types.rs::view_mut"
-right = "crates/tenferro-tensor/src/types.rs::view_mut_dyn"
+left = "crates/tenferro-tensor/src/types/typed/group_owner.rs::view_mut"
+right = "crates/tenferro-tensor/src/types/typed/group_owner.rs::view_mut_dyn"
 reason = "Baseline when the check entered CI (#2943): twin present on main, not yet reviewed individually. Resolve and delete this entry; do not add new ones without review."
 
 [[allow]]

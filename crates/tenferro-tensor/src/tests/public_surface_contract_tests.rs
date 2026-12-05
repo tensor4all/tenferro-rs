@@ -43,26 +43,20 @@ where
 
 #[test]
 fn typed_tensor_storage_fields_are_accessor_based() {
-    let crate_dir = Path::new(env!("CARGO_MANIFEST_DIR"));
-    let source = fs::read_to_string(crate_dir.join("src/types.rs"))
-        .expect("tenferro-tensor types source must be readable");
-    let memory = fs::read_to_string(crate_dir.join("src/memory.rs"))
-        .expect("tenferro-tensor memory source must be readable");
+    let source = super::tensor_type_sources();
 
-    for text in [&source, &memory] {
-        assert!(
-            !text.contains("pub buffer: StorageBuffer<T>"),
-            "TypedTensor storage must not expose a public buffer field"
-        );
-        assert!(
-            !text.contains("pub placement: Placement"),
-            "TypedTensor placement must not expose a public field"
-        );
-        assert!(
-            !text.contains("pub id: u64"),
-            "BackendStorageHandle ids must remain opaque"
-        );
-    }
+    assert!(
+        !source.contains("pub buffer: StorageBuffer<T>"),
+        "TypedTensor storage must not expose a public buffer field"
+    );
+    assert!(
+        !source.contains("pub placement: Placement"),
+        "TypedTensor placement must not expose a public field"
+    );
+    assert!(
+        !source.contains("pub id: u64"),
+        "BackendStorageHandle ids must remain opaque"
+    );
     assert!(
         source.contains("pub fn buffer(&self)"),
         "TypedTensor should expose read-only buffer inspection through an accessor"
@@ -102,9 +96,7 @@ fn typed_tensor_adopts_non_copy_non_send_host_vec() {
 
 #[test]
 fn tensor_views_do_not_expose_legacy_physical_slice_names() {
-    let crate_dir = Path::new(env!("CARGO_MANIFEST_DIR"));
-    let source = fs::read_to_string(crate_dir.join("src/types.rs"))
-        .expect("tenferro-tensor types source must be readable");
+    let source = super::tensor_type_sources();
 
     assert!(
         !source.contains("as_physical_slice"),
@@ -114,9 +106,7 @@ fn tensor_views_do_not_expose_legacy_physical_slice_names() {
 
 #[test]
 fn tensor_types_only_allow_explicit_row_major_host_import() {
-    let crate_dir = Path::new(env!("CARGO_MANIFEST_DIR"));
-    let source = fs::read_to_string(crate_dir.join("src/types.rs"))
-        .expect("tenferro-tensor types source must be readable");
+    let source = super::tensor_type_sources();
 
     assert!(
         source.contains("pub fn from_vec_row_major") && !source.contains("pub fn into_vec_row_major"),
@@ -164,9 +154,7 @@ fn elementwise_fusion_ir_is_not_top_level_raw_api() {
 
 #[test]
 fn tensor_scalar_helpers_do_not_expose_cpu_conjugation_hook() {
-    let crate_dir = Path::new(env!("CARGO_MANIFEST_DIR"));
-    let source = fs::read_to_string(crate_dir.join("src/types.rs"))
-        .expect("tenferro-tensor types source must be readable");
+    let source = super::tensor_type_sources();
 
     assert!(
         !source.contains("pub trait ConjElem"),
@@ -256,8 +244,22 @@ fn structural_runtime_materialization_is_erased_and_context_free_copies_are_remo
             && structural.contains("dst: TensorWrite<'_>"),
         "runtime copy must use erased read/write values"
     );
-    let types = fs::read_to_string(crate_dir.join("src/types.rs"))
-        .expect("tenferro-tensor types source must be readable");
+    // `ErasedHostTensor::to_contiguous` is the explicit host-only conversion;
+    // the check covers the tensor vocabulary, not that type.
+    let types = super::tensor_type_source_files()
+        .iter()
+        .filter(|path| {
+            !path
+                .components()
+                .any(|part| part.as_os_str() == "erased_host")
+        })
+        .filter(|path| {
+            path.file_name()
+                .is_some_and(|name| name != "erased_host.rs")
+        })
+        .map(|path| fs::read_to_string(path).expect("tensor type source must be readable"))
+        .collect::<Vec<_>>()
+        .join("\n");
     for removed in [
         "pub fn to_contiguous(&self)",
         "pub fn copy_from_contiguous(",

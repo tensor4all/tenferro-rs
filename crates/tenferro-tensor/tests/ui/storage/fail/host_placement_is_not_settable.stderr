@@ -5,7 +5,7 @@ error[E0599]: no method named `set_placement` found for struct `TypedTensor<f64,
   |          ^^^^^^^^^^^^^
   |
 help: there is a method `placement` with a similar name, but with different arguments
- --> src/types.rs
+ --> src/types/typed/common.rs
   |
   |     pub fn placement(&self) -> &Placement {
   |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
