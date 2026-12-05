@@ -227,6 +227,9 @@ jobs:
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v5
+        with:
+          # The merge base is needed for the public API diff (#2943).
+          fetch-depth: 0
       - name: Registry-conformance checker self-test
         run: python3 scripts/test-check-api-registry-conformance.py
       # Pinned: rustdoc JSON rendering changes between nightlies, and
@@ -243,7 +246,26 @@ jobs:
           tool: cargo-public-api@0.52.0
       - name: Compiled public API conforms to the registries
         if: needs.changes.outputs.run_workspace == 'true'
+        env:
+          API_SNAPSHOT_OUT_DIR: ${{ runner.temp }}/api-head
         run: scripts/api-snapshot.sh
+      # #2943: show what the PR added to (or removed from) the public surface.
+      # Informational: neither step fails the job.
+      - name: Public API diff against the merge base
+        if: needs.changes.outputs.run_workspace == 'true' && github.event_name == 'pull_request'
+        continue-on-error: true
+        env:
+          BASE_REF: ${{ github.base_ref }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          API_SNAPSHOT_SKIP_CHECK: "1"
+        run: |
+          base_sha=$(git merge-base "origin/${BASE_REF}" "${HEAD_SHA}")
+          git worktree add "${RUNNER_TEMP}/api-base-src" "${base_sha}"
+          # Generate the base surface with this revision's script, so the base
+          # needs neither the output-directory option nor the conformance check.
+          cp scripts/api-snapshot.sh "${RUNNER_TEMP}/api-base-src/scripts/api-snapshot.sh"
+          (cd "${RUNNER_TEMP}/api-base-src" && API_SNAPSHOT_OUT_DIR="${RUNNER_TEMP}/api-base" scripts/api-snapshot.sh)
+          python3 scripts/ci/api_surface_diff.py "${RUNNER_TEMP}/api-base" "${RUNNER_TEMP}/api-head" | tee -a "${GITHUB_STEP_SUMMARY}"
       - uses: Swatinem/rust-cache@v2
         if: needs.changes.outputs.run_workspace == 'true'
         with:

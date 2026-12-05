@@ -241,6 +241,94 @@ pub fn caller() -> u32 {
         }
         self.assertNotIn("helper", dead_names, report["findings"])
 
+    def dtype_findings(self, files):
+        root = self.tree(files)
+        report, _errors = self.checker.build_report(root, self.checker.ALLOWLIST)
+        return [f for f in report["findings"] if f["kind"] == "dtype-scalar"], root
+
+    # (d) a DType scalar table outside tenferro-tensor is reported, and --check fails
+    def test_dtype_scalar_table_outside_tensor_crate_is_reported(self):
+        table = """
+pub fn scale_scalar(dtype: DType, value: f64) -> ContractionScalar {
+    match dtype {
+        DType::F32 => ContractionScalar::F32(value as f32),
+        DType::F64 => ContractionScalar::F64(value),
+        DType::C32 => ContractionScalar::C32(Complex32::new(value as f32, 0.0)),
+        _ => ContractionScalar::F64(value),
+    }
+}
+"""
+        findings, root = self.dtype_findings({"crates/tenferro-linalg/src/scale.rs": table})
+        self.assertEqual([f["left"]["name"] for f in findings], ["scale_scalar"])
+        status, _out = self.run_checker(root, "--check")
+        self.assertEqual(status, 1)
+
+    # (e) the owner crate, single-arm matches and non-constructing matches are not findings
+    def test_dtype_scalar_negative_cases(self):
+        table = """
+pub fn scale_scalar(dtype: DType, value: f64) -> ContractionScalar {
+    match dtype {
+        DType::F32 => ContractionScalar::F32(value as f32),
+        DType::F64 => ContractionScalar::F64(value),
+    }
+}
+"""
+        one_arm = """
+pub fn only_one(dtype: DType, value: f64) -> Complex64 {
+    match dtype {
+        DType::C64 => Complex64::new(value, 0.0),
+        _ => Complex64::new(0.0, 0.0),
+    }
+}
+"""
+        dispatch = """
+pub fn name_of(dtype: DType) -> &'static str {
+    match dtype {
+        DType::F32 => "f32",
+        DType::F64 => "f64",
+        DType::C32 => "c32",
+        DType::C64 => "c64",
+    }
+}
+"""
+        findings, _root = self.dtype_findings(
+            {
+                "crates/tenferro-tensor/src/scale.rs": table,
+                "crates/tenferro-linalg/src/one.rs": one_arm,
+                "crates/tenferro-linalg/src/name.rs": dispatch,
+            }
+        )
+        self.assertEqual(findings, [])
+
+    # (f) an allowlist entry makes --check pass; a dead entry matches in either order
+    def test_dtype_scalar_allowlist_entry_passes_check(self):
+        table = """
+pub fn scale_scalar(dtype: DType, value: f64) -> ContractionScalar {
+    match dtype {
+        DType::F32 => ContractionScalar::F32(value as f32),
+        DType::F64 => ContractionScalar::F64(value),
+    }
+}
+"""
+        root = self.tree(
+            {
+                "crates/tenferro-linalg/src/scale.rs": table,
+                "crates/tenferro-linalg/src/user.rs": "pub fn a() { scale_scalar(x, 1.0); }\n"
+                "pub fn b() { scale_scalar(y, 2.0); }\n",
+            }
+        )
+        allow = root / "allow.toml"
+        allow.write_text(
+            '[[allow]]\nkind = "dtype-scalar"\n'
+            'left = "crates/tenferro-linalg/src/scale.rs::scale_scalar"\n'
+            'reason = "reviewed synthetic fixture for the allowlist path"\n'
+        )
+        report, errors = self.checker.build_report(root, allow)
+        self.assertEqual(errors, [])
+        dtype = [f for f in report["findings"] if f["kind"] == "dtype-scalar"]
+        self.assertEqual(len(dtype), 1)
+        self.assertIsNotNone(dtype[0]["allowlisted"])
+
     def test_lexer_survives_unicode_and_nested_comments(self):
         module = self.checker
         tokens, lines = module.lex(
