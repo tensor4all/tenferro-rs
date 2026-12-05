@@ -10,18 +10,10 @@ use tenferro_tensor::Tensor;
 use crate::checkpoint::RetainedValue;
 use crate::extension_cache::ExtensionCacheStore;
 use crate::program::{
-    BindingKey, CoreSemanticOp, FrozenProgram, FrozenProgram as SnapshotProgram, ProgramBindings,
-    ProgramBuildError, ProgramFinishError, ProgramInputSpec, ProgramValue, ProgramValueMetadata,
-    SemanticProgram, SemanticProgramBuilder,
+    BindingKey, CheckpointAlias, CoreSemanticOp, FrozenProgram, FrozenProgram as SnapshotProgram,
+    ProgramBindings, ProgramBuildError, ProgramFinishError, ProgramInputSpec, ProgramValue,
+    ProgramValueMetadata, SemanticProgram, SemanticProgramBuilder,
 };
-
-/// One checkpointed value: a bound input whose pre-checkpoint definition stays
-/// available to the AD snapshot.
-pub(crate) struct CheckpointAlias {
-    pub(crate) input: ProgramValue,
-    pub(crate) target: ProgramValue,
-    pub(crate) bound_shape: Vec<usize>,
-}
 
 struct TraceInner {
     builder: SemanticProgramBuilder,
@@ -381,11 +373,9 @@ impl TraceContext {
             .input(ProgramInputSpec::from_metadata(metadata))?;
         inner.builder.bind_input_retained(input, data)?;
         inner.inputs.push(TraceInput { value: input, key });
-        inner.aliases.push(CheckpointAlias {
-            input,
-            target: target.value,
-            bound_shape: shape,
-        });
+        inner
+            .aliases
+            .push(CheckpointAlias::new(input, target.value, shape));
         Ok(TraceValue { value: input })
     }
 

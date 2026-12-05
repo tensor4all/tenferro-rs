@@ -104,6 +104,7 @@ mod subprogram;
 mod value;
 
 pub use bindings::ProgramBindings;
+pub(crate) use builder::CheckpointAlias;
 pub use builder::SemanticProgramBuilder;
 pub use error::{
     EffectResourceError, ProgramBindingError, ProgramBuildError, ProgramFinishError,
