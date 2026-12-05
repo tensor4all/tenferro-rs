@@ -9,13 +9,13 @@ use std::hash::{Hash, Hasher};
 use std::num::NonZeroU64;
 use std::sync::Arc;
 
-use super::snapshot::ExecutableEngineSnapshot;
-use super::{
+use crate::exec::ExecProgram;
+use crate::runtime::machinery::snapshot::ExecutableEngineSnapshot;
+use crate::runtime::{
     EventDomainId, FrozenTransferRegistry, ResolvedTransferEndpoint, ResolvedTransferRoute,
 };
 #[cfg(test)]
-use super::{RegistrationIdentity, RuntimeEpoch, RuntimeId};
-use crate::exec::ExecProgram;
+use crate::runtime::{RegistrationIdentity, RuntimeEpoch, RuntimeId};
 use crate::{EngineId, StorageClass, TransferEndpoint};
 
 #[derive(Clone, Debug)]
@@ -25,7 +25,7 @@ pub(crate) struct ExecutionLocation {
 }
 
 impl ExecutionLocation {
-    pub(super) fn from_witness(
+    pub(in crate::runtime) fn from_witness(
         witness: Arc<ExecutableEngineSnapshot>,
         storage_class: StorageClass,
     ) -> Self {
@@ -42,12 +42,12 @@ impl ExecutionLocation {
     #[cfg(test)]
     pub(crate) fn new(
         engine_id: EngineId,
-        provider_device_identity: super::ProviderDeviceIdentity,
+        provider_device_identity: crate::runtime::ProviderDeviceIdentity,
         event_domain_id: EventDomainId,
         storage_class: StorageClass,
     ) -> Self {
         Self::from_witness(
-            super::snapshot::ExecutableEngineSnapshot::for_test(
+            crate::runtime::machinery::snapshot::ExecutableEngineSnapshot::for_test(
                 engine_id,
                 provider_device_identity,
                 event_domain_id,
@@ -77,14 +77,14 @@ impl ExecutionLocation {
         self.resolved_endpoint.logical().storage_class()
     }
 
-    pub(super) fn witness(&self) -> &Arc<ExecutableEngineSnapshot> {
+    pub(in crate::runtime) fn witness(&self) -> &Arc<ExecutableEngineSnapshot> {
         &self.witness
     }
 
     #[cfg(test)]
     fn for_test(
         domain: EventDomainId,
-        provider_device_identity: super::ProviderDeviceIdentity,
+        provider_device_identity: crate::runtime::ProviderDeviceIdentity,
     ) -> Self {
         Self::new(
             EngineId::new("tenferro-test.schedule-engine").expect("test engine id"),
@@ -196,7 +196,7 @@ impl ScheduledOperation {
     #[cfg(test)]
     pub(crate) fn for_test(
         domain: EventDomainId,
-        provider_device_identity: super::ProviderDeviceIdentity,
+        provider_device_identity: crate::runtime::ProviderDeviceIdentity,
     ) -> Self {
         Self::new(
             0,
@@ -244,7 +244,7 @@ pub(crate) struct ScheduledTransfer {
     value_slot: usize,
     source_location: ExecutionLocation,
     destination_location: ExecutionLocation,
-    provider: Arc<dyn super::TransferProvider>,
+    provider: Arc<dyn crate::runtime::TransferProvider>,
     dependencies: Box<[EventDependency]>,
     completion: EventCompletion,
 }
@@ -254,7 +254,7 @@ impl ScheduledTransfer {
         value_slot: usize,
         source_location: ExecutionLocation,
         destination_location: ExecutionLocation,
-        provider: Arc<dyn super::TransferProvider>,
+        provider: Arc<dyn crate::runtime::TransferProvider>,
         dependencies: impl Into<Box<[EventDependency]>>,
         completion: EventCompletion,
     ) -> Self {
@@ -290,8 +290,8 @@ impl ScheduledTransfer {
     pub(crate) fn for_test(
         source_event_domain: EventDomainId,
         destination_event_domain: EventDomainId,
-        source_provider_device_identity: super::ProviderDeviceIdentity,
-        destination_provider_device_identity: super::ProviderDeviceIdentity,
+        source_provider_device_identity: crate::runtime::ProviderDeviceIdentity,
+        destination_provider_device_identity: crate::runtime::ProviderDeviceIdentity,
     ) -> Self {
         let source_location =
             ExecutionLocation::for_test(source_event_domain, source_provider_device_identity);
@@ -333,7 +333,7 @@ impl ScheduledTransfer {
         &self.destination_location
     }
 
-    pub(crate) fn provider(&self) -> &Arc<dyn super::TransferProvider> {
+    pub(crate) fn provider(&self) -> &Arc<dyn crate::runtime::TransferProvider> {
         &self.provider
     }
 
@@ -385,8 +385,9 @@ impl ScheduledCollective {
         );
         let location = ExecutionLocation::new(
             EngineId::new("tenferro-test.schedule-engine").expect("test engine id"),
-            super::ProviderDeviceIdentity::new(
-                super::ProviderId::new("tenferro.test.schedule").expect("test provider id"),
+            crate::runtime::ProviderDeviceIdentity::new(
+                crate::runtime::ProviderId::new("tenferro.test.schedule")
+                    .expect("test provider id"),
                 "collective",
             )
             .expect("test provider target"),
@@ -485,7 +486,7 @@ impl ScheduledNode {
         }
     }
 
-    pub(super) fn event_domain_witness(&self) -> &Arc<ExecutableEngineSnapshot> {
+    pub(in crate::runtime) fn event_domain_witness(&self) -> &Arc<ExecutableEngineSnapshot> {
         match self {
             Self::Operation(node) => node.location().witness(),
             Self::Transfer(node) => node.destination_location().witness(),
@@ -757,8 +758,9 @@ impl ScheduledGraph {
                 ExecutionLocation::new(
                     EngineId::new("tenferro-test.schedule-fallback-engine")
                         .expect("test engine id"),
-                    super::ProviderDeviceIdentity::new(
-                        super::ProviderId::new("tenferro.test.schedule").expect("test provider id"),
+                    crate::runtime::ProviderDeviceIdentity::new(
+                        crate::runtime::ProviderId::new("tenferro.test.schedule")
+                            .expect("test provider id"),
                         "fallback",
                     )
                     .expect("test provider target"),
@@ -1074,10 +1076,10 @@ pub(crate) enum ScheduleBuildError {
 struct TestScheduledTransferProvider;
 
 #[cfg(test)]
-impl super::TransferProvider for TestScheduledTransferProvider {
+impl crate::runtime::TransferProvider for TestScheduledTransferProvider {
     fn transfer_blocking(
         &self,
-        _request: super::TransferRequest<'_>,
+        _request: crate::runtime::TransferRequest<'_>,
     ) -> crate::Result<tenferro_tensor::Tensor> {
         Err(crate::Error::Internal(
             "scheduled test transfer provider".into(),

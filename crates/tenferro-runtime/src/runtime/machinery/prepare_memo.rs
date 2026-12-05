@@ -84,11 +84,11 @@ use std::mem::size_of;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, Weak};
 
-use super::policy::PrepareOptions;
-use super::signature::InputSignature;
-use super::{RuntimeEpoch, RuntimeId};
 use crate::compiler::CompilerOptions;
 use crate::program::SemanticProgram;
+use crate::runtime::contract::policy::PrepareOptions;
+use crate::runtime::contract::signature::InputSignature;
+use crate::runtime::{RuntimeEpoch, RuntimeId};
 
 /// Everything a memo hit proves about the prepared plan it returns.
 ///
@@ -267,7 +267,7 @@ impl<P> PreparedPlanMemo<P> {
                         .entries()
                         .iter()
                         .map(|input| {
-                            size_of::<super::signature::InputSignatureEntry>()
+                            size_of::<crate::runtime::contract::signature::InputSignatureEntry>()
                                 + (input.shape().len() + input.strides().len()) * size_of::<usize>()
                         })
                         .sum::<usize>()

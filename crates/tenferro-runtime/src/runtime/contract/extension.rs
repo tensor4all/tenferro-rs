@@ -3,13 +3,15 @@ use std::fmt;
 use std::hash::Hasher;
 use std::sync::Arc;
 
-use super::{
+use crate::runtime::{
     CacheOwnerId, EngineId, ExtensionEngine, ExtensionModuleId, ExtensionPlanningConfig,
     RegistrationIdentity, RuntimeCacheOwner,
 };
-use super::{ExecutionContextIdentity, ExtensionModuleError, RegistrationKey, RuntimeConfigError};
+use crate::runtime::{
+    ExecutionContextIdentity, ExtensionModuleError, RegistrationKey, RuntimeConfigError,
+};
 
-pub(super) type ExtensionFamilyId = &'static str;
+pub(in crate::runtime) type ExtensionFamilyId = &'static str;
 
 /// Transactional extension module.
 pub trait ExtensionModule: fmt::Debug + Send + Sync + 'static {
@@ -28,11 +30,12 @@ pub trait ExtensionModule: fmt::Debug + Send + Sync + 'static {
     ) -> Result<(), ExtensionModuleError>;
 }
 
-pub(super) struct CandidateModuleRecord {
-    pub(super) module: Arc<dyn ExtensionModule>,
-    pub(super) engines: BTreeMap<(ExtensionFamilyId, EngineId), CandidateExtensionEngine>,
-    pub(super) configs: BTreeMap<EngineId, Arc<dyn ExtensionPlanningConfig>>,
-    pub(super) owners: BTreeMap<CacheOwnerId, Arc<dyn RuntimeCacheOwner>>,
+pub(in crate::runtime) struct CandidateModuleRecord {
+    pub(in crate::runtime) module: Arc<dyn ExtensionModule>,
+    pub(in crate::runtime) engines:
+        BTreeMap<(ExtensionFamilyId, EngineId), CandidateExtensionEngine>,
+    pub(in crate::runtime) configs: BTreeMap<EngineId, Arc<dyn ExtensionPlanningConfig>>,
+    pub(in crate::runtime) owners: BTreeMap<CacheOwnerId, Arc<dyn RuntimeCacheOwner>>,
 }
 
 impl fmt::Debug for CandidateModuleRecord {
@@ -59,18 +62,18 @@ impl Clone for CandidateModuleRecord {
 }
 
 impl CandidateModuleRecord {
-    pub(super) fn module_identical(&self, module: &Arc<dyn ExtensionModule>) -> bool {
+    pub(in crate::runtime) fn module_identical(&self, module: &Arc<dyn ExtensionModule>) -> bool {
         Arc::ptr_eq(&self.module, module)
     }
 }
 
-pub(super) struct CandidateExtensionEngine {
-    pub(super) engine: Arc<dyn ExtensionEngine>,
-    pub(super) identity: CandidateRegistrationIdentity,
+pub(in crate::runtime) struct CandidateExtensionEngine {
+    pub(in crate::runtime) engine: Arc<dyn ExtensionEngine>,
+    pub(in crate::runtime) identity: CandidateRegistrationIdentity,
 }
 
 #[derive(Clone, Debug)]
-pub(super) enum CandidateRegistrationIdentity {
+pub(in crate::runtime) enum CandidateRegistrationIdentity {
     New,
     Preserved(RegistrationIdentity),
 }
@@ -96,20 +99,21 @@ impl fmt::Debug for CandidateExtensionEngine {
     }
 }
 
-pub(super) struct BoundCandidateExtensionEngine {
-    pub(super) engine: Arc<dyn ExtensionEngine>,
-    pub(super) identity: RegistrationIdentity,
+pub(in crate::runtime) struct BoundCandidateExtensionEngine {
+    pub(in crate::runtime) engine: Arc<dyn ExtensionEngine>,
+    pub(in crate::runtime) identity: RegistrationIdentity,
 }
 
-pub(super) struct BoundCandidateModuleRecord {
-    pub(super) module: Arc<dyn ExtensionModule>,
-    pub(super) engines: BTreeMap<(ExtensionFamilyId, EngineId), BoundCandidateExtensionEngine>,
-    pub(super) configs: BTreeMap<EngineId, Arc<dyn ExtensionPlanningConfig>>,
-    pub(super) owners: BTreeMap<CacheOwnerId, Arc<dyn RuntimeCacheOwner>>,
+pub(in crate::runtime) struct BoundCandidateModuleRecord {
+    pub(in crate::runtime) module: Arc<dyn ExtensionModule>,
+    pub(in crate::runtime) engines:
+        BTreeMap<(ExtensionFamilyId, EngineId), BoundCandidateExtensionEngine>,
+    pub(in crate::runtime) configs: BTreeMap<EngineId, Arc<dyn ExtensionPlanningConfig>>,
+    pub(in crate::runtime) owners: BTreeMap<CacheOwnerId, Arc<dyn RuntimeCacheOwner>>,
 }
 
 #[derive(Clone)]
-pub(super) struct FrozenExtensionEngineSlot {
+pub(in crate::runtime) struct FrozenExtensionEngineSlot {
     module_id: ExtensionModuleId,
     family_id: ExtensionFamilyId,
     engine_id: EngineId,
@@ -134,49 +138,49 @@ impl fmt::Debug for FrozenExtensionEngineSlot {
 }
 
 #[derive(Clone)]
-pub(super) struct FrozenExtensionSlots {
+pub(in crate::runtime) struct FrozenExtensionSlots {
     modules: BTreeMap<ExtensionModuleId, Arc<dyn ExtensionModule>>,
     engines: Arc<[FrozenExtensionEngineSlot]>,
     by_family_engine: BTreeMap<(ExtensionFamilyId, EngineId), usize>,
     owners: BTreeMap<(ExtensionModuleId, CacheOwnerId), Arc<dyn RuntimeCacheOwner>>,
 }
 
-pub(super) struct ExtensionEngineSnapshotView<'a> {
+pub(in crate::runtime) struct ExtensionEngineSnapshotView<'a> {
     slot: &'a FrozenExtensionEngineSlot,
 }
 
 impl<'a> ExtensionEngineSnapshotView<'a> {
-    pub(super) fn module_id(&self) -> &'a ExtensionModuleId {
+    pub(in crate::runtime) fn module_id(&self) -> &'a ExtensionModuleId {
         &self.slot.module_id
     }
 
-    pub(super) fn family_id(&self) -> ExtensionFamilyId {
+    pub(in crate::runtime) fn family_id(&self) -> ExtensionFamilyId {
         self.slot.family_id
     }
 
-    pub(super) fn engine_id(&self) -> &'a EngineId {
+    pub(in crate::runtime) fn engine_id(&self) -> &'a EngineId {
         &self.slot.engine_id
     }
 
-    pub(super) fn context_identity(&self) -> ExecutionContextIdentity {
+    pub(in crate::runtime) fn context_identity(&self) -> ExecutionContextIdentity {
         self.slot.context_identity
     }
 
-    pub(super) fn registration_identity(&self) -> RegistrationIdentity {
+    pub(in crate::runtime) fn registration_identity(&self) -> RegistrationIdentity {
         self.slot.registration_identity
     }
 
-    pub(super) fn engine(&self) -> &'a Arc<dyn ExtensionEngine> {
+    pub(in crate::runtime) fn engine(&self) -> &'a Arc<dyn ExtensionEngine> {
         &self.slot.engine
     }
 
-    pub(super) fn config(&self) -> &'a Arc<dyn ExtensionPlanningConfig> {
+    pub(in crate::runtime) fn config(&self) -> &'a Arc<dyn ExtensionPlanningConfig> {
         &self.slot.config
     }
 }
 
 #[cfg(test)]
-pub(super) type ExtensionSlotFullForTest<'a> = (
+pub(in crate::runtime) type ExtensionSlotFullForTest<'a> = (
     &'a ExtensionModuleId,
     ExtensionFamilyId,
     &'a EngineId,
@@ -186,19 +190,19 @@ pub(super) type ExtensionSlotFullForTest<'a> = (
 );
 
 impl FrozenExtensionSlots {
-    pub(super) fn module_count(&self) -> usize {
+    pub(in crate::runtime) fn module_count(&self) -> usize {
         self.modules.len()
     }
 
-    pub(super) fn engine_count(&self) -> usize {
+    pub(in crate::runtime) fn engine_count(&self) -> usize {
         self.engines.len()
     }
 
-    pub(super) fn has_family(&self, family_id: ExtensionFamilyId) -> bool {
+    pub(in crate::runtime) fn has_family(&self, family_id: ExtensionFamilyId) -> bool {
         self.engines.iter().any(|slot| slot.family_id == family_id)
     }
 
-    pub(super) fn to_candidate_modules(
+    pub(in crate::runtime) fn to_candidate_modules(
         &self,
     ) -> BTreeMap<ExtensionModuleId, CandidateModuleRecord> {
         let mut modules = BTreeMap::new();
@@ -237,7 +241,7 @@ impl FrozenExtensionSlots {
         modules
     }
 
-    pub(super) fn cache_owner_records(
+    pub(in crate::runtime) fn cache_owner_records(
         &self,
     ) -> impl Iterator<Item = (CacheOwnerId, Arc<dyn RuntimeCacheOwner>)> + '_ {
         self.owners.iter().map(|((module_id, owner_id), owner)| {
@@ -249,7 +253,7 @@ impl FrozenExtensionSlots {
     }
 
     #[cfg(test)]
-    pub(super) fn slots_for_test(
+    pub(in crate::runtime) fn slots_for_test(
         &self,
     ) -> impl Iterator<
         Item = (
@@ -270,7 +274,7 @@ impl FrozenExtensionSlots {
     }
 
     #[cfg(test)]
-    pub(super) fn slot_identity_for_test(
+    pub(in crate::runtime) fn slot_identity_for_test(
         &self,
         family_id: ExtensionFamilyId,
         engine_id: &EngineId,
@@ -280,7 +284,7 @@ impl FrozenExtensionSlots {
     }
 
     #[cfg(test)]
-    pub(super) fn slot_full_for_test(
+    pub(in crate::runtime) fn slot_full_for_test(
         &self,
         family_id: ExtensionFamilyId,
         engine_id: &EngineId,
@@ -298,7 +302,7 @@ impl FrozenExtensionSlots {
             })
     }
 
-    pub(super) fn slot_for_preparation(
+    pub(in crate::runtime) fn slot_for_preparation(
         &self,
         family_id: ExtensionFamilyId,
         engine_id: &EngineId,
@@ -307,7 +311,11 @@ impl FrozenExtensionSlots {
             .map(|slot| ExtensionEngineSnapshotView { slot })
     }
 
-    pub(super) fn has_engine(&self, family_id: ExtensionFamilyId, engine_id: &EngineId) -> bool {
+    pub(in crate::runtime) fn has_engine(
+        &self,
+        family_id: ExtensionFamilyId,
+        engine_id: &EngineId,
+    ) -> bool {
         self.by_family_engine
             .contains_key(&(family_id, engine_id.clone()))
     }
@@ -317,7 +325,10 @@ impl FrozenExtensionSlots {
     /// This mirrors the `module_identical` no-op predicate of
     /// `replace_extension_module_candidate`: the same module ID and the same
     /// allocation, which is the eager direct-bridge steady-state no-op.
-    pub(super) fn has_module_identical(&self, module: &Arc<dyn ExtensionModule>) -> bool {
+    pub(in crate::runtime) fn has_module_identical(
+        &self,
+        module: &Arc<dyn ExtensionModule>,
+    ) -> bool {
         self.modules
             .get(module.module_id())
             .is_some_and(|installed| Arc::ptr_eq(installed, module))
@@ -328,7 +339,7 @@ impl FrozenExtensionSlots {
     ///
     /// This mirrors the no-op predicate of the owner-scoped
     /// `ensure_extension_module_for_engine` edit without building a candidate.
-    pub(super) fn has_module_engine(
+    pub(in crate::runtime) fn has_module_engine(
         &self,
         module_id: &ExtensionModuleId,
         family_id: ExtensionFamilyId,
@@ -361,7 +372,7 @@ impl fmt::Debug for FrozenExtensionSlots {
     }
 }
 
-pub(super) fn freeze_extension_slots(
+pub(in crate::runtime) fn freeze_extension_slots(
     modules: BTreeMap<ExtensionModuleId, BoundCandidateModuleRecord>,
 ) -> Result<FrozenExtensionSlots, RuntimeConfigError> {
     let mut frozen_modules = BTreeMap::new();
@@ -489,7 +500,7 @@ impl ExtensionRegistrationTransaction {
     }
 }
 
-pub(super) fn bind_candidate_module(
+pub(in crate::runtime) fn bind_candidate_module(
     module: CandidateModuleRecord,
     allocate_identity: &mut impl FnMut() -> Result<RegistrationIdentity, RuntimeConfigError>,
 ) -> Result<BoundCandidateModuleRecord, RuntimeConfigError> {
@@ -626,7 +637,7 @@ impl fmt::Debug for ExtensionModuleRegistrar<'_> {
     }
 }
 
-pub(super) fn configure_module(
+pub(in crate::runtime) fn configure_module(
     module: Arc<dyn ExtensionModule>,
 ) -> Result<CandidateModuleRecord, ExtensionModuleError> {
     let module_id = module.module_id().clone();
@@ -640,7 +651,7 @@ pub(super) fn configure_module(
     transaction.into_candidate(module)
 }
 
-pub(super) fn extension_cache_owner_id(
+pub(in crate::runtime) fn extension_cache_owner_id(
     module_id: &ExtensionModuleId,
     local: &CacheOwnerId,
 ) -> CacheOwnerId {

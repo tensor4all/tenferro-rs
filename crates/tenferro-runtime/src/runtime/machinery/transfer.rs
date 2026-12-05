@@ -4,8 +4,8 @@ use std::sync::Arc;
 
 use tenferro_tensor::{AllocationDomainId, DType, Placement, Tensor, TensorRead};
 
-use super::EventDomainId;
-use super::{EngineId, ProviderDeviceIdentity, StorageClass, TransferEndpoint};
+use crate::runtime::EventDomainId;
+use crate::runtime::{EngineId, ProviderDeviceIdentity, StorageClass, TransferEndpoint};
 
 #[derive(Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
 pub(crate) struct TransferRoute {

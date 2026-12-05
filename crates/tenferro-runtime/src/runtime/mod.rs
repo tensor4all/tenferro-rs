@@ -1,36 +1,15 @@
-mod cache;
-mod cache_owner;
-mod capability;
-mod engine;
-mod engine_registration;
-mod error;
-mod event_domain;
-mod execution;
-mod extension;
-mod extension_provider;
-mod handle;
-mod identity;
-mod policy;
-mod preparation;
-mod prepare_memo;
-mod prepared_extension;
-mod region;
-mod schedule;
-mod signature;
-mod snapshot;
-mod specialization;
-mod transfer;
+mod contract;
+mod machinery;
 
 pub use crate::runtime_identity::{
     EventDomainError, EventDomainId, EventDomainOperation, RegistrationIdentity, RuntimeEpoch,
     RuntimeId,
 };
-pub use cache::{PreparedPlanCacheLimits, PreparedPlanCacheStats, RuntimeCacheStats};
-pub use cache_owner::{
+pub use contract::cache_owner::{
     CacheOwnerError, CacheOwnerFailure, CacheOwnerId, CacheStats, RuntimeCacheError,
     RuntimeCacheOwner, RuntimeStateError,
 };
-pub use capability::{
+pub use contract::capability::{
     CoreCapabilityBundle, CoreCapabilityBundleBuilder, CorePrepareContext, DotGeneralPreparation,
     DotGeneralPrepareRequest, ElementwisePrepareRequest, ElementwiseRuntime,
     ErasedExecutionContext, IndexingPrepareRequest, IndexingRuntime, LayoutPrepareRequest,
@@ -38,46 +17,53 @@ pub use capability::{
     PreparedOperationExecutorHandle, PreparedOperationHandle, PreparedOperationPlan,
     ReductionPrepareRequest, ReductionRuntime,
 };
-pub use engine::{EngineTarget, ExecutionEngine, Output};
-pub use engine_registration::{
+pub use contract::engine_registration::{
     assemble_executable_engine_registration, assemble_preparation_only_engine_registration,
     EngineRegistration, EngineRegistrationMetadata, ExecutableEngineRegistrationConfig,
     InputIngressContract, InputPlacementContract, InputSignatureContract,
     PreparationOnlyEngineRegistrationConfig, ResidentOutputContract, RuntimeInputContract,
 };
-pub(crate) use engine_registration::{ProviderExecutableBinding, ProviderPreparationBinding};
-pub use error::{
+pub(crate) use contract::engine_registration::{
+    ProviderExecutableBinding, ProviderPreparationBinding,
+};
+pub use contract::error::{
     CoreCapabilityKind, EngineExecutionContractError, ExecutionContextMismatch,
     ExecutionPolicyError, ExtensionModuleError, InputIngressContractError, PreparationKeySummary,
     PrepareError, ProviderContractError, RegistrationKey, RuntimeConfigError,
     RuntimeReconfigureError, UnsupportedReason,
 };
-pub use event_domain::{EventDomainDriver, EventDomainRun, EventToken, ImmediateEventDomainDriver};
-pub use execution::Prepared;
-pub use extension::{ExtensionModule, ExtensionModuleRegistrar};
-pub use extension_provider::{ExtensionEngine, ExtensionPlanningConfig, ExtensionPrepareRequest};
-pub use handle::{Runtime, RuntimeConfigBuilder};
-pub use identity::{
+pub use contract::extension::{ExtensionModule, ExtensionModuleRegistrar};
+pub use contract::extension_provider::{
+    ExtensionEngine, ExtensionPlanningConfig, ExtensionPrepareRequest,
+};
+pub use contract::identity::{
     EngineId, ExecutionContextIdentity, ExtensionModuleId, HardwareClassId, IdentityError,
     IdentityKind, PreparedOperationBinding, ProviderDeviceIdentity, ProviderId,
 };
-pub use policy::{
+pub use contract::policy::{
     CacheInFlightBehavior, Determinism, ExecutionPolicy, LayoutClass, PlacementConstraintError,
     PrepareOptions, PrepareOptionsKey, ProgramPlacementConstraint, ResolvedPlanningConfig,
     ResolvedPlanningKey, ResolvedProgramPlacement, StorageClass, TransferEndpoint,
 };
-pub use signature::{InputSignature, InputSignatureEntry, InputSignatureError};
-pub use snapshot::{EngineSnapshotView, RuntimeConfigSnapshot, RuntimeReconfiguration};
-pub use specialization::{
+pub use contract::signature::{InputSignature, InputSignatureEntry, InputSignatureError};
+pub use contract::specialization::{
     InputSpecializationProjection, InputSpecializationRequirements,
     InputSpecializationRequirementsBuilder, InputSpecializationRequirementsError, LayoutProjection,
     LayoutSpecialization, PlacementProjection, PlacementSpecialization, RankRequirement,
     SpecializationError, SpecializationProjection, SpecializationRequirements,
 };
-pub(crate) use transfer::{
+pub use machinery::cache::{PreparedPlanCacheLimits, PreparedPlanCacheStats, RuntimeCacheStats};
+pub use machinery::engine::{EngineTarget, ExecutionEngine, Output};
+pub use machinery::event_domain::{
+    EventDomainDriver, EventDomainRun, EventToken, ImmediateEventDomainDriver,
+};
+pub use machinery::execution::Prepared;
+pub use machinery::handle::{Runtime, RuntimeConfigBuilder};
+pub use machinery::snapshot::{EngineSnapshotView, RuntimeConfigSnapshot, RuntimeReconfiguration};
+pub(crate) use machinery::transfer::{
     FrozenTransferRegistry, ResolvedTransferEndpoint, ResolvedTransferRoute, TransferRoute,
 };
-pub use transfer::{
+pub use machinery::transfer::{
     TransferError, TransferProvider, TransferProviderContractError, TransferRequest,
 };
 

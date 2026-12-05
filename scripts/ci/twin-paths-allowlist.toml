@@ -187,8 +187,8 @@ reason = "Baseline when the check entered CI (#2943): twin present on main, not 
 
 [[allow]]
 kind = "body"
-left = "crates/tenferro-runtime/src/runtime/snapshot.rs::ensure_extension_module_for_engine"
-right = "crates/tenferro-runtime/src/runtime/snapshot.rs::replace_extension_module_for_engine"
+left = "crates/tenferro-runtime/src/runtime/machinery/snapshot.rs::ensure_extension_module_for_engine"
+right = "crates/tenferro-runtime/src/runtime/machinery/snapshot.rs::replace_extension_module_for_engine"
 reason = "Baseline when the check entered CI (#2943): twin present on main, not yet reviewed individually. Resolve and delete this entry; do not add new ones without review."
 
 [[allow]]
@@ -1251,7 +1251,7 @@ reason = "Baseline when the check entered CI (#2943): twin present on main, not 
 [[allow]]
 kind = "body"
 left = "crates/tenferro-cpu/src/runtime_adapter.rs::checked_sum_options"
-right = "crates/tenferro-runtime/src/runtime/signature.rs::checked_sum_options"
+right = "crates/tenferro-runtime/src/runtime/contract/signature.rs::checked_sum_options"
 reason = "Baseline when the check entered CI (#2943): twin present on main, not yet reviewed individually. Resolve and delete this entry; do not add new ones without review."
 
 [[allow]]
@@ -1287,7 +1287,7 @@ reason = "Baseline when the check entered CI (#2943): twin present on main, not 
 [[allow]]
 kind = "body"
 left = "crates/tenferro-gpu/src/cuda/runtime_adapter.rs::checked_sum_options"
-right = "crates/tenferro-runtime/src/runtime/signature.rs::checked_sum_options"
+right = "crates/tenferro-runtime/src/runtime/contract/signature.rs::checked_sum_options"
 reason = "Baseline when the check entered CI (#2943): twin present on main, not yet reviewed individually. Resolve and delete this entry; do not add new ones without review."
 
 [[allow]]
@@ -1311,7 +1311,7 @@ reason = "Baseline when the check entered CI (#2943): twin present on main, not 
 [[allow]]
 kind = "body"
 left = "crates/tenferro-runtime/src/program/metadata.rs::checked_sum_options"
-right = "crates/tenferro-runtime/src/runtime/signature.rs::checked_sum_options"
+right = "crates/tenferro-runtime/src/runtime/contract/signature.rs::checked_sum_options"
 reason = "Baseline when the check entered CI (#2943): twin present on main, not yet reviewed individually. Resolve and delete this entry; do not add new ones without review."
 
 [[allow]]
@@ -1329,19 +1329,19 @@ reason = "Baseline when the check entered CI (#2943): twin present on main, not 
 [[allow]]
 kind = "body"
 left = "crates/tenferro-runtime/src/program/semantic.rs::checked_sum_options"
-right = "crates/tenferro-runtime/src/runtime/signature.rs::checked_sum_options"
+right = "crates/tenferro-runtime/src/runtime/contract/signature.rs::checked_sum_options"
 reason = "Baseline when the check entered CI (#2943): twin present on main, not yet reviewed individually. Resolve and delete this entry; do not add new ones without review."
 
 [[allow]]
 kind = "body"
 left = "crates/tenferro-runtime/src/exec/retained_bytes.rs::checked_sum_options"
-right = "crates/tenferro-runtime/src/runtime/signature.rs::checked_sum_options"
+right = "crates/tenferro-runtime/src/runtime/contract/signature.rs::checked_sum_options"
 reason = "Baseline when the check entered CI (#2943): twin present on main, not yet reviewed individually. Resolve and delete this entry; do not add new ones without review."
 
 [[allow]]
 kind = "body"
 left = "crates/tenferro-runtime/src/exec/retained_bytes.rs::tinyvec_outer_bytes"
-right = "crates/tenferro-runtime/src/runtime/signature.rs::heap_backed_bytes"
+right = "crates/tenferro-runtime/src/runtime/contract/signature.rs::heap_backed_bytes"
 reason = "Baseline when the check entered CI (#2943): twin present on main, not yet reviewed individually. Resolve and delete this entry; do not add new ones without review."
 
 [[allow]]
@@ -1383,7 +1383,7 @@ reason = "Baseline when the check entered CI (#2943): twin present on main, not 
 [[allow]]
 kind = "body"
 left = "crates/tenferro-cpu/src/runtime_adapter.rs::checked_sum"
-right = "crates/tenferro-runtime/src/runtime/cache.rs::checked_sum"
+right = "crates/tenferro-runtime/src/runtime/machinery/cache.rs::checked_sum"
 reason = "Baseline when the check entered CI (#2943): twin present on main, not yet reviewed individually. Resolve and delete this entry; do not add new ones without review."
 
 [[allow]]
@@ -1395,13 +1395,13 @@ reason = "Baseline when the check entered CI (#2943): twin present on main, not 
 [[allow]]
 kind = "body"
 left = "crates/tenferro-cpu/src/runtime_adapter.rs::checked_sum"
-right = "crates/tenferro-runtime/src/runtime/schedule.rs::checked_sum"
+right = "crates/tenferro-runtime/src/runtime/machinery/schedule.rs::checked_sum"
 reason = "Baseline when the check entered CI (#2943): twin present on main, not yet reviewed individually. Resolve and delete this entry; do not add new ones without review."
 
 [[allow]]
 kind = "body"
 left = "crates/tenferro-cpu/src/runtime_adapter.rs::checked_sum"
-right = "crates/tenferro-runtime/src/runtime/signature.rs::checked_sum"
+right = "crates/tenferro-runtime/src/runtime/contract/signature.rs::checked_sum"
 reason = "Baseline when the check entered CI (#2943): twin present on main, not yet reviewed individually. Resolve and delete this entry; do not add new ones without review."
 
 [[allow]]
@@ -1425,7 +1425,7 @@ reason = "Baseline when the check entered CI (#2943): twin present on main, not 
 [[allow]]
 kind = "body"
 left = "crates/tenferro-gpu/src/cuda/runtime_adapter.rs::checked_sum"
-right = "crates/tenferro-runtime/src/runtime/cache.rs::checked_sum"
+right = "crates/tenferro-runtime/src/runtime/machinery/cache.rs::checked_sum"
 reason = "Baseline when the check entered CI (#2943): twin present on main, not yet reviewed individually. Resolve and delete this entry; do not add new ones without review."
 
 [[allow]]
@@ -1437,13 +1437,13 @@ reason = "Baseline when the check entered CI (#2943): twin present on main, not 
 [[allow]]
 kind = "body"
 left = "crates/tenferro-gpu/src/cuda/runtime_adapter.rs::checked_sum"
-right = "crates/tenferro-runtime/src/runtime/schedule.rs::checked_sum"
+right = "crates/tenferro-runtime/src/runtime/machinery/schedule.rs::checked_sum"
 reason = "Baseline when the check entered CI (#2943): twin present on main, not yet reviewed individually. Resolve and delete this entry; do not add new ones without review."
 
 [[allow]]
 kind = "body"
 left = "crates/tenferro-gpu/src/cuda/runtime_adapter.rs::checked_sum"
-right = "crates/tenferro-runtime/src/runtime/signature.rs::checked_sum"
+right = "crates/tenferro-runtime/src/runtime/contract/signature.rs::checked_sum"
 reason = "Baseline when the check entered CI (#2943): twin present on main, not yet reviewed individually. Resolve and delete this entry; do not add new ones without review."
 
 [[allow]]
@@ -1461,7 +1461,7 @@ reason = "Baseline when the check entered CI (#2943): twin present on main, not 
 [[allow]]
 kind = "body"
 left = "crates/tenferro-runtime/src/program/metadata.rs::checked_sum"
-right = "crates/tenferro-runtime/src/runtime/cache.rs::checked_sum"
+right = "crates/tenferro-runtime/src/runtime/machinery/cache.rs::checked_sum"
 reason = "Baseline when the check entered CI (#2943): twin present on main, not yet reviewed individually. Resolve and delete this entry; do not add new ones without review."
 
 [[allow]]
@@ -1473,13 +1473,13 @@ reason = "Baseline when the check entered CI (#2943): twin present on main, not 
 [[allow]]
 kind = "body"
 left = "crates/tenferro-runtime/src/program/metadata.rs::checked_sum"
-right = "crates/tenferro-runtime/src/runtime/schedule.rs::checked_sum"
+right = "crates/tenferro-runtime/src/runtime/machinery/schedule.rs::checked_sum"
 reason = "Baseline when the check entered CI (#2943): twin present on main, not yet reviewed individually. Resolve and delete this entry; do not add new ones without review."
 
 [[allow]]
 kind = "body"
 left = "crates/tenferro-runtime/src/program/metadata.rs::checked_sum"
-right = "crates/tenferro-runtime/src/runtime/signature.rs::checked_sum"
+right = "crates/tenferro-runtime/src/runtime/contract/signature.rs::checked_sum"
 reason = "Baseline when the check entered CI (#2943): twin present on main, not yet reviewed individually. Resolve and delete this entry; do not add new ones without review."
 
 [[allow]]
@@ -1491,7 +1491,7 @@ reason = "Baseline when the check entered CI (#2943): twin present on main, not 
 [[allow]]
 kind = "body"
 left = "crates/tenferro-runtime/src/program/semantic.rs::checked_sum"
-right = "crates/tenferro-runtime/src/runtime/cache.rs::checked_sum"
+right = "crates/tenferro-runtime/src/runtime/machinery/cache.rs::checked_sum"
 reason = "Baseline when the check entered CI (#2943): twin present on main, not yet reviewed individually. Resolve and delete this entry; do not add new ones without review."
 
 [[allow]]
@@ -1503,13 +1503,13 @@ reason = "Baseline when the check entered CI (#2943): twin present on main, not 
 [[allow]]
 kind = "body"
 left = "crates/tenferro-runtime/src/program/semantic.rs::checked_sum"
-right = "crates/tenferro-runtime/src/runtime/schedule.rs::checked_sum"
+right = "crates/tenferro-runtime/src/runtime/machinery/schedule.rs::checked_sum"
 reason = "Baseline when the check entered CI (#2943): twin present on main, not yet reviewed individually. Resolve and delete this entry; do not add new ones without review."
 
 [[allow]]
 kind = "body"
 left = "crates/tenferro-runtime/src/program/semantic.rs::checked_sum"
-right = "crates/tenferro-runtime/src/runtime/signature.rs::checked_sum"
+right = "crates/tenferro-runtime/src/runtime/contract/signature.rs::checked_sum"
 reason = "Baseline when the check entered CI (#2943): twin present on main, not yet reviewed individually. Resolve and delete this entry; do not add new ones without review."
 
 [[allow]]
@@ -1520,38 +1520,38 @@ reason = "Baseline when the check entered CI (#2943): twin present on main, not 
 
 [[allow]]
 kind = "body"
-left = "crates/tenferro-runtime/src/runtime/cache.rs::checked_sum"
-right = "crates/tenferro-runtime/src/exec/retained_bytes.rs::checked_sum"
+left = "crates/tenferro-runtime/src/exec/retained_bytes.rs::checked_sum"
+right = "crates/tenferro-runtime/src/runtime/machinery/cache.rs::checked_sum"
 reason = "Baseline when the check entered CI (#2943): twin present on main, not yet reviewed individually. Resolve and delete this entry; do not add new ones without review."
 
 [[allow]]
 kind = "body"
-left = "crates/tenferro-runtime/src/runtime/cache.rs::checked_sum"
-right = "crates/tenferro-runtime/src/runtime/schedule.rs::checked_sum"
+left = "crates/tenferro-runtime/src/runtime/machinery/cache.rs::checked_sum"
+right = "crates/tenferro-runtime/src/runtime/machinery/schedule.rs::checked_sum"
 reason = "Baseline when the check entered CI (#2943): twin present on main, not yet reviewed individually. Resolve and delete this entry; do not add new ones without review."
 
 [[allow]]
 kind = "body"
-left = "crates/tenferro-runtime/src/runtime/cache.rs::checked_sum"
-right = "crates/tenferro-runtime/src/runtime/signature.rs::checked_sum"
+left = "crates/tenferro-runtime/src/runtime/machinery/cache.rs::checked_sum"
+right = "crates/tenferro-runtime/src/runtime/contract/signature.rs::checked_sum"
 reason = "Baseline when the check entered CI (#2943): twin present on main, not yet reviewed individually. Resolve and delete this entry; do not add new ones without review."
 
 [[allow]]
 kind = "body"
-left = "crates/tenferro-runtime/src/runtime/cache.rs::checked_sum"
+left = "crates/tenferro-runtime/src/runtime/machinery/cache.rs::checked_sum"
 right = "crates/tenferro-runtime/src/shape_constraint/solver.rs::checked_sum"
 reason = "Baseline when the check entered CI (#2943): twin present on main, not yet reviewed individually. Resolve and delete this entry; do not add new ones without review."
 
 [[allow]]
 kind = "body"
 left = "crates/tenferro-runtime/src/exec/retained_bytes.rs::checked_sum"
-right = "crates/tenferro-runtime/src/runtime/schedule.rs::checked_sum"
+right = "crates/tenferro-runtime/src/runtime/machinery/schedule.rs::checked_sum"
 reason = "Baseline when the check entered CI (#2943): twin present on main, not yet reviewed individually. Resolve and delete this entry; do not add new ones without review."
 
 [[allow]]
 kind = "body"
 left = "crates/tenferro-runtime/src/exec/retained_bytes.rs::checked_sum"
-right = "crates/tenferro-runtime/src/runtime/signature.rs::checked_sum"
+right = "crates/tenferro-runtime/src/runtime/contract/signature.rs::checked_sum"
 reason = "Baseline when the check entered CI (#2943): twin present on main, not yet reviewed individually. Resolve and delete this entry; do not add new ones without review."
 
 [[allow]]
@@ -1562,25 +1562,25 @@ reason = "Baseline when the check entered CI (#2943): twin present on main, not 
 
 [[allow]]
 kind = "body"
-left = "crates/tenferro-runtime/src/runtime/schedule.rs::checked_sum"
-right = "crates/tenferro-runtime/src/runtime/signature.rs::checked_sum"
+left = "crates/tenferro-runtime/src/runtime/machinery/schedule.rs::checked_sum"
+right = "crates/tenferro-runtime/src/runtime/contract/signature.rs::checked_sum"
 reason = "Baseline when the check entered CI (#2943): twin present on main, not yet reviewed individually. Resolve and delete this entry; do not add new ones without review."
 
 [[allow]]
 kind = "body"
-left = "crates/tenferro-runtime/src/runtime/schedule.rs::checked_sum"
+left = "crates/tenferro-runtime/src/runtime/machinery/schedule.rs::checked_sum"
 right = "crates/tenferro-runtime/src/shape_constraint/solver.rs::checked_sum"
 reason = "Baseline when the check entered CI (#2943): twin present on main, not yet reviewed individually. Resolve and delete this entry; do not add new ones without review."
 
 [[allow]]
 kind = "body"
-left = "crates/tenferro-runtime/src/runtime/schedule.rs::retained_bytes"
-right = "crates/tenferro-runtime/src/runtime/schedule.rs::retained_bytes"
+left = "crates/tenferro-runtime/src/runtime/machinery/schedule.rs::retained_bytes"
+right = "crates/tenferro-runtime/src/runtime/machinery/schedule.rs::retained_bytes"
 reason = "Baseline when the check entered CI (#2943): twin present on main, not yet reviewed individually. Resolve and delete this entry; do not add new ones without review."
 
 [[allow]]
 kind = "body"
-left = "crates/tenferro-runtime/src/runtime/signature.rs::checked_sum"
+left = "crates/tenferro-runtime/src/runtime/contract/signature.rs::checked_sum"
 right = "crates/tenferro-runtime/src/shape_constraint/solver.rs::checked_sum"
 reason = "Baseline when the check entered CI (#2943): twin present on main, not yet reviewed individually. Resolve and delete this entry; do not add new ones without review."
 

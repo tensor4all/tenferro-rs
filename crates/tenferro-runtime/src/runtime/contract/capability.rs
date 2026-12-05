@@ -6,7 +6,7 @@ use crate::program::SemanticOperationView;
 use crate::ExtensionCacheStore;
 use tenferro_tensor::{Engine, Tensor, TensorRead};
 
-use super::{
+use crate::runtime::{
     ExecutionContextIdentity, ExecutionContextMismatch, InputSignature, PrepareError,
     PrepareOptionsKey, PreparedOperationBinding, ResolvedPlanningConfig, ResolvedProgramPlacement,
     SpecializationProjection, SpecializationRequirements, UnsupportedReason,

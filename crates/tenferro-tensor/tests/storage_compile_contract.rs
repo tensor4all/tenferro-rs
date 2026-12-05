@@ -66,7 +66,7 @@ fn p9_final_surface_has_no_parallel_tensor_owner_or_vec_result_path() {
 
     let execution = fs::read_to_string(
         manifest
-            .join("../tenferro-runtime/src/runtime/execution.rs")
+            .join("../tenferro-runtime/src/runtime/machinery/execution.rs")
             .canonicalize()
             .expect("runtime execution source must be present"),
     )

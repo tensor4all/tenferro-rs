@@ -2,8 +2,8 @@ use std::error::Error;
 use std::fmt;
 use std::sync::Arc;
 
-use super::identity::validate_identifier;
-use super::{IdentityError, IdentityKind};
+use crate::runtime::contract::identity::validate_identifier;
+use crate::runtime::{IdentityError, IdentityKind};
 
 /// Validated runtime cache-owner identifier.
 ///
@@ -36,7 +36,7 @@ impl CacheOwnerId {
         &self.0
     }
 
-    pub(super) fn from_canonical_owner_id(value: Arc<str>) -> Self {
+    pub(in crate::runtime) fn from_canonical_owner_id(value: Arc<str>) -> Self {
         Self(value)
     }
 }
@@ -132,15 +132,15 @@ pub struct CacheOwnerFailure {
 }
 
 #[derive(Clone, Copy, Debug)]
-pub(super) enum FrozenCacheOwnerKind {
+pub(in crate::runtime) enum FrozenCacheOwnerKind {
     Extension,
 }
 
 #[derive(Clone)]
-pub(super) struct FrozenCacheOwner {
-    pub(super) id: CacheOwnerId,
-    pub(super) kind: FrozenCacheOwnerKind,
-    pub(super) owner: Arc<dyn RuntimeCacheOwner>,
+pub(in crate::runtime) struct FrozenCacheOwner {
+    pub(in crate::runtime) id: CacheOwnerId,
+    pub(in crate::runtime) kind: FrozenCacheOwnerKind,
+    pub(in crate::runtime) owner: Arc<dyn RuntimeCacheOwner>,
 }
 
 impl fmt::Debug for FrozenCacheOwner {

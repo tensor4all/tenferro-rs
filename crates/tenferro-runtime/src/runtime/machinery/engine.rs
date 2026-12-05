@@ -13,11 +13,11 @@ use std::sync::Arc;
 
 use tenferro_tensor::{AllocationDomainId, Engine, Tensor, TensorRead};
 
-use super::{
+use crate::extension_cache::ExtensionCacheStore;
+use crate::runtime::{
     EngineId, EventDomainDriver, EventDomainRun, ExecutionContextIdentity,
     ImmediateEventDomainDriver,
 };
-use crate::extension_cache::ExtensionCacheStore;
 
 /// Immutable description of one execution engine, used to prepare a program.
 ///

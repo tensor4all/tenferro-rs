@@ -13,9 +13,9 @@ use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 
 use lru::LruCache;
 
-use super::cache_owner::{FrozenCacheOwner, FrozenCacheOwnerKind};
-use super::prepare_memo::PreparedPlanMemo;
-use super::{
+use crate::runtime::contract::cache_owner::{FrozenCacheOwner, FrozenCacheOwnerKind};
+use crate::runtime::machinery::prepare_memo::PreparedPlanMemo;
+use crate::runtime::{
     CacheInFlightBehavior, CacheOwnerFailure, CacheStats, PreparationKeySummary, PrepareError,
     RuntimeCacheError, RuntimeStateError, SpecializationRequirements,
 };
@@ -1907,7 +1907,7 @@ fn specialization_requirements_retained_bytes(
         requirements
             .inputs()
             .len()
-            .checked_mul(size_of::<super::InputSpecializationRequirements>())?,
+            .checked_mul(size_of::<crate::runtime::InputSpecializationRequirements>())?,
     ])
 }
 

@@ -18,7 +18,7 @@ use std::ops::Range;
 use tenferro_tensor::backend::ElementwiseFusionPlan;
 
 use crate::exec::{ExecInstruction, ExecProgram};
-use crate::runtime::schedule::ScheduledGraph;
+use crate::runtime::machinery::schedule::ScheduledGraph;
 use crate::segment::{build_elementwise_fusion_plan, segment_exec_program, Segment};
 
 /// Region length from which a borrowed view input is materialized once.

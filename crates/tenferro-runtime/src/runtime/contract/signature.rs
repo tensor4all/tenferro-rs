@@ -8,7 +8,7 @@ use tenferro_tensor::{
     TensorView, TypedTensor, TypedTensorView,
 };
 
-use super::LayoutClass;
+use crate::runtime::LayoutClass;
 
 const COMPACT_COL_MAJOR_LAYOUT: &str = "tenferro.layout.compact-col-major.v1";
 const STRIDED_LAYOUT: &str = "tenferro.layout.strided.v1";
@@ -36,14 +36,14 @@ const STRIDED_LAYOUT: &str = "tenferro.layout.strided.v1";
 /// ```
 #[derive(Clone, Debug, Eq, Hash, PartialEq)]
 pub struct InputSignatureEntry {
-    pub(super) dtype: DType,
-    pub(super) shape: ShapeVec,
-    pub(super) placement: Placement,
-    pub(super) layout_class: LayoutClass,
-    pub(super) strides: StrideVec,
-    pub(super) alignment_log2: Option<u8>,
-    pub(super) backend_family: Option<&'static str>,
-    pub(super) allocation_domain: Option<AllocationDomainId>,
+    pub(in crate::runtime) dtype: DType,
+    pub(in crate::runtime) shape: ShapeVec,
+    pub(in crate::runtime) placement: Placement,
+    pub(in crate::runtime) layout_class: LayoutClass,
+    pub(in crate::runtime) strides: StrideVec,
+    pub(in crate::runtime) alignment_log2: Option<u8>,
+    pub(in crate::runtime) backend_family: Option<&'static str>,
+    pub(in crate::runtime) allocation_domain: Option<AllocationDomainId>,
 }
 
 #[derive(Clone, Copy)]
@@ -316,11 +316,11 @@ impl InputSignatureEntry {
         self.alignment_log2
     }
 
-    pub(super) fn backend_family(&self) -> Option<&'static str> {
+    pub(in crate::runtime) fn backend_family(&self) -> Option<&'static str> {
         self.backend_family
     }
 
-    pub(super) fn allocation_domain(&self) -> Option<AllocationDomainId> {
+    pub(in crate::runtime) fn allocation_domain(&self) -> Option<AllocationDomainId> {
         self.allocation_domain
     }
 
@@ -505,7 +505,7 @@ fn validate_entry(
     Ok(())
 }
 
-pub(super) fn read_placement(read: &TensorRead<'_>) -> Placement {
+pub(in crate::runtime) fn read_placement(read: &TensorRead<'_>) -> Placement {
     match read {
         TensorRead::Tensor(tensor) => tensor.placement().clone(),
         TensorRead::View(view) => view_placement(view),
@@ -539,7 +539,7 @@ fn view_placement(view: &TensorView<'_>) -> Placement {
     }
 }
 
-pub(super) fn layout_class(compact: bool) -> LayoutClass {
+pub(in crate::runtime) fn layout_class(compact: bool) -> LayoutClass {
     let value = if compact {
         COMPACT_COL_MAJOR_LAYOUT
     } else {

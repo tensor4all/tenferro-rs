@@ -37,7 +37,7 @@ fn runtime_snapshot_api_is_public_debug_and_metadata_only() {
         RuntimeConfigBuilder::new,
     );
 
-    let source = repo_file("crates/tenferro-runtime/src/runtime/snapshot.rs");
+    let source = repo_file("crates/tenferro-runtime/src/runtime/machinery/snapshot.rs");
     let snapshot_body = source
         .split_once("impl RuntimeConfigSnapshot")
         .and_then(|(_, rest)| rest.split_once("impl fmt::Debug for RuntimeConfigSnapshot"))
@@ -78,7 +78,7 @@ fn runtime_extension_module_api_is_public_debug_and_transactional() {
     );
     assert!(ExtensionModuleId::new("tenferro.module.api").is_ok());
 
-    let source = repo_file("crates/tenferro-runtime/src/runtime/extension.rs");
+    let source = repo_file("crates/tenferro-runtime/src/runtime/contract/extension.rs");
     let registrar_body = source
         .split_once("pub struct ExtensionModuleRegistrar")
         .and_then(|(_, rest)| rest.split_once("impl fmt::Debug for ExtensionModuleRegistrar"))
@@ -123,7 +123,7 @@ fn prepared_operation_has_bounded_execution_contract() {
         },
     );
 
-    let source = repo_file("crates/tenferro-runtime/src/runtime/capability.rs");
+    let source = repo_file("crates/tenferro-runtime/src/runtime/contract/capability.rs");
     let trait_body = source
         .split_once("pub trait PreparedOperation")
         .and_then(|(_, rest)| rest.split_once("#[doc(hidden)]"))

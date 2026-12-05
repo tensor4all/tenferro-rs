@@ -4,16 +4,18 @@ use std::num::NonZeroU64;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, RwLock};
 
-use super::cache_owner::{FrozenCacheOwner, FrozenCacheOwnerKind};
-use super::engine_registration::{CandidateRegistrationToken, EngineRegistrationState};
+use crate::runtime::contract::cache_owner::{FrozenCacheOwner, FrozenCacheOwnerKind};
+use crate::runtime::contract::engine_registration::{
+    CandidateRegistrationToken, EngineRegistrationState,
+};
 #[cfg(test)]
-use super::extension::ExtensionSlotFullForTest;
-use super::extension::{
+use crate::runtime::contract::extension::ExtensionSlotFullForTest;
+use crate::runtime::contract::extension::{
     bind_candidate_module, configure_module, freeze_extension_slots, BoundCandidateModuleRecord,
     CandidateModuleRecord, CandidateRegistrationIdentity, ExtensionEngineSnapshotView,
     ExtensionFamilyId, FrozenExtensionSlots,
 };
-use super::{
+use crate::runtime::{
     CoreCapabilityBundle, EngineId, EngineRegistration, EventDomainId, ExecutionContextIdentity,
     ExecutionPolicy, ExtensionModule, ExtensionModuleError, ExtensionModuleId,
     FrozenTransferRegistry, HardwareClassId, ProviderDeviceIdentity, RegistrationIdentity,
@@ -62,7 +64,7 @@ struct BoundCandidateTransferRecord {
 }
 
 #[derive(Clone, Debug)]
-pub(super) struct CandidateConfig {
+pub(in crate::runtime) struct CandidateConfig {
     policy: ExecutionPolicy,
     engines: BTreeMap<EngineId, CandidateEngineRecord>,
     modules: BTreeMap<ExtensionModuleId, CandidateModuleRecord>,
@@ -77,7 +79,7 @@ struct BoundCandidateConfig {
 }
 
 impl CandidateConfig {
-    pub(super) fn empty() -> Self {
+    pub(in crate::runtime) fn empty() -> Self {
         Self {
             policy: default_execution_policy(),
             engines: BTreeMap::new(),
@@ -86,11 +88,11 @@ impl CandidateConfig {
         }
     }
 
-    pub(super) fn set_execution_policy(&mut self, value: ExecutionPolicy) {
+    pub(in crate::runtime) fn set_execution_policy(&mut self, value: ExecutionPolicy) {
         self.policy = value;
     }
 
-    pub(super) fn debug_summary_fields(&self, out: &mut fmt::DebugStruct<'_, '_>) {
+    pub(in crate::runtime) fn debug_summary_fields(&self, out: &mut fmt::DebugStruct<'_, '_>) {
         out.field("execution_policy", &self.policy)
             .field("engine_count", &self.engines.len())
             .field("extension_module_count", &self.modules.len())
@@ -154,13 +156,13 @@ struct FrozenEngineMetadata {
 #[derive(Clone)]
 struct PreparationOnlyEngineSnapshot {
     metadata: FrozenEngineMetadata,
-    binding: super::ProviderPreparationBinding,
+    binding: crate::runtime::ProviderPreparationBinding,
 }
 
 #[derive(Clone, Debug)]
-pub(super) struct ExecutableEngineSnapshot {
+pub(in crate::runtime) struct ExecutableEngineSnapshot {
     metadata: FrozenEngineMetadata,
-    binding: super::ProviderExecutableBinding,
+    binding: crate::runtime::ProviderExecutableBinding,
 }
 
 #[derive(Clone)]
@@ -235,26 +237,26 @@ impl FrozenEngineSlot {
 }
 
 impl ExecutableEngineSnapshot {
-    pub(super) fn engine_id(&self) -> &EngineId {
+    pub(in crate::runtime) fn engine_id(&self) -> &EngineId {
         self.binding.engine_id()
     }
 
-    pub(super) fn event_domain_id(&self) -> EventDomainId {
+    pub(in crate::runtime) fn event_domain_id(&self) -> EventDomainId {
         self.metadata.event_domain_id
     }
 
-    pub(super) fn provider_device_identity(&self) -> &ProviderDeviceIdentity {
+    pub(in crate::runtime) fn provider_device_identity(&self) -> &ProviderDeviceIdentity {
         self.binding.contract().provider_device_identity()
     }
 
     #[cfg(test)]
-    pub(super) fn context_identity(&self) -> ExecutionContextIdentity {
+    pub(in crate::runtime) fn context_identity(&self) -> ExecutionContextIdentity {
         self.binding.contract().context_identity()
     }
 
     /// Fused-region input limit reported by this engine's elementwise
-    /// capability; see [`super::ElementwiseRuntime::max_fused_region_inputs`].
-    pub(super) fn max_fused_region_inputs(&self) -> Option<usize> {
+    /// capability; see [`crate::runtime::ElementwiseRuntime::max_fused_region_inputs`].
+    pub(in crate::runtime) fn max_fused_region_inputs(&self) -> Option<usize> {
         self.binding
             .contract()
             .capabilities()
@@ -263,8 +265,8 @@ impl ExecutableEngineSnapshot {
     }
 
     /// Whether this engine folds metadata-only operations into their reading
-    /// consumer; see [`super::LayoutRuntime::folds_metadata_views`].
-    pub(super) fn folds_metadata_views(&self) -> bool {
+    /// consumer; see [`crate::runtime::LayoutRuntime::folds_metadata_views`].
+    pub(in crate::runtime) fn folds_metadata_views(&self) -> bool {
         self.binding
             .contract()
             .capabilities()
@@ -272,7 +274,7 @@ impl ExecutableEngineSnapshot {
             .is_some_and(|layout| layout.folds_metadata_views())
     }
 
-    pub(super) fn accepts_input_placement(
+    pub(in crate::runtime) fn accepts_input_placement(
         &self,
         placement: &tenferro_tensor::Placement,
         storage_class: &StorageClass,
@@ -284,9 +286,9 @@ impl ExecutableEngineSnapshot {
                 .accepts_input_placement(placement, storage_class)
     }
 
-    pub(super) fn accepts_input_signature(
+    pub(in crate::runtime) fn accepts_input_signature(
         &self,
-        input: &super::InputSignatureEntry,
+        input: &crate::runtime::InputSignatureEntry,
         storage_class: &StorageClass,
     ) -> bool {
         self.binding.storage_classes().contains(storage_class)
@@ -296,7 +298,7 @@ impl ExecutableEngineSnapshot {
                 .accepts_input_signature(input, storage_class)
     }
 
-    pub(super) fn accepts_runtime_input(
+    pub(in crate::runtime) fn accepts_runtime_input(
         &self,
         input: &tenferro_tensor::TensorRead<'_>,
         storage_class: &StorageClass,
@@ -308,7 +310,7 @@ impl ExecutableEngineSnapshot {
                 .accepts_runtime_input(input, storage_class)
     }
 
-    pub(super) fn owns_resident_tensor(
+    pub(in crate::runtime) fn owns_resident_tensor(
         &self,
         input: &tenferro_tensor::TensorRead<'_>,
         storage_class: &StorageClass,
@@ -321,26 +323,26 @@ impl ExecutableEngineSnapshot {
     }
 
     #[cfg(test)]
-    pub(super) fn for_test(
+    pub(in crate::runtime) fn for_test(
         engine_id: EngineId,
         provider_device_identity: ProviderDeviceIdentity,
         event_domain_id: EventDomainId,
         storage_class: StorageClass,
     ) -> Arc<Self> {
         struct TestEngine;
-        let ingress = super::InputIngressContract::new(
-            super::InputPlacementContract::new(|_, _| true),
-            super::InputSignatureContract::new(|_, _, _, _| true),
-            super::RuntimeInputContract::new(|_, _| true),
-            super::ResidentOutputContract::new(|_, _| true),
+        let ingress = crate::runtime::InputIngressContract::new(
+            crate::runtime::InputPlacementContract::new(|_, _| true),
+            crate::runtime::InputSignatureContract::new(|_, _, _, _| true),
+            crate::runtime::RuntimeInputContract::new(|_, _| true),
+            crate::runtime::ResidentOutputContract::new(|_, _| true),
         );
-        let contract = super::engine_registration::ExecutableEngineContract::new(
+        let contract = crate::runtime::contract::engine_registration::ExecutableEngineContract::new(
             provider_device_identity,
             ExecutionContextIdentity::of::<TestEngine>(),
             CoreCapabilityBundle::default(),
             ingress,
         );
-        let binding = super::ProviderExecutableBinding::new(
+        let binding = crate::runtime::ProviderExecutableBinding::new(
             engine_id,
             HardwareClassId::new("tenferro.test.schedule.hardware").expect("test hardware class"),
             Arc::from(vec![storage_class.clone()]),
@@ -534,13 +536,13 @@ impl RuntimeConfigSnapshot {
         self.transfers.iter().map(|(route, _)| route)
     }
 
-    pub(super) fn engine_views_for_preparation(
+    pub(in crate::runtime) fn engine_views_for_preparation(
         &self,
     ) -> impl Iterator<Item = EngineSnapshotView<'_>> + '_ {
         self.engines.iter().map(|slot| EngineSnapshotView { slot })
     }
 
-    pub(super) fn extension_slot_for_preparation(
+    pub(in crate::runtime) fn extension_slot_for_preparation(
         &self,
         family_id: ExtensionFamilyId,
         engine_id: &EngineId,
@@ -548,7 +550,7 @@ impl RuntimeConfigSnapshot {
         self.extensions.slot_for_preparation(family_id, engine_id)
     }
 
-    pub(super) fn transfer_registry_for_preparation(&self) -> FrozenTransferRegistry {
+    pub(in crate::runtime) fn transfer_registry_for_preparation(&self) -> FrozenTransferRegistry {
         self.transfers.clone()
     }
 
@@ -585,11 +587,11 @@ impl RuntimeConfigSnapshot {
     }
 
     #[cfg(test)]
-    pub(super) fn cache_owners_for_test(&self) -> &[FrozenCacheOwner] {
+    pub(in crate::runtime) fn cache_owners_for_test(&self) -> &[FrozenCacheOwner] {
         &self.cache_owners
     }
 
-    pub(super) fn cache_owners_for_runtime(&self) -> &[FrozenCacheOwner] {
+    pub(in crate::runtime) fn cache_owners_for_runtime(&self) -> &[FrozenCacheOwner] {
         &self.cache_owners
     }
 }
@@ -610,7 +612,7 @@ impl fmt::Debug for RuntimeConfigSnapshot {
     }
 }
 
-pub(super) struct RuntimeCore {
+pub(in crate::runtime) struct RuntimeCore {
     runtime_id: RuntimeId,
     issuer: NonZeroU64,
     next_registration_ordinal: AtomicU64,
@@ -619,7 +621,9 @@ pub(super) struct RuntimeCore {
 }
 
 impl RuntimeCore {
-    pub(super) fn build(candidate: CandidateConfig) -> Result<Self, RuntimeConfigError> {
+    pub(in crate::runtime) fn build(
+        candidate: CandidateConfig,
+    ) -> Result<Self, RuntimeConfigError> {
         let runtime_id = RuntimeId::from_nonzero(allocate_nonzero(&NEXT_RUNTIME_ID)?);
         let issuer = allocate_nonzero(&NEXT_REGISTRATION_ISSUER)?;
         let (bound_candidate, post_ordinal) =
@@ -635,11 +639,13 @@ impl RuntimeCore {
         })
     }
 
-    pub(super) fn id(&self) -> RuntimeId {
+    pub(in crate::runtime) fn id(&self) -> RuntimeId {
         self.runtime_id
     }
 
-    pub(super) fn snapshot(&self) -> Result<Arc<RuntimeConfigSnapshot>, RuntimeStateError> {
+    pub(in crate::runtime) fn snapshot(
+        &self,
+    ) -> Result<Arc<RuntimeConfigSnapshot>, RuntimeStateError> {
         self.active
             .read()
             .map(|snapshot| Arc::clone(&snapshot))
@@ -648,7 +654,7 @@ impl RuntimeCore {
             })
     }
 
-    pub(super) fn epoch(&self) -> Result<RuntimeEpoch, RuntimeStateError> {
+    pub(in crate::runtime) fn epoch(&self) -> Result<RuntimeEpoch, RuntimeStateError> {
         match NonZeroU64::new(self.published_epoch.load(Ordering::Acquire)) {
             Some(value) => Ok(RuntimeEpoch::from_nonzero(value)),
             None => Err(RuntimeStateError::Poisoned {
@@ -657,7 +663,7 @@ impl RuntimeCore {
         }
     }
 
-    pub(super) fn reconfigure(
+    pub(in crate::runtime) fn reconfigure(
         &self,
         edit: impl FnOnce(&mut RuntimeReconfiguration<'_>) -> Result<(), RuntimeConfigError>,
     ) -> Result<RuntimeEpoch, RuntimeReconfigureError> {
@@ -1184,7 +1190,7 @@ impl<'a> EngineSnapshotView<'a> {
     /// let _ = view.provider_device_identity();
     /// # }
     /// ```
-    pub fn provider_device_identity(&self) -> &'a super::ProviderDeviceIdentity {
+    pub fn provider_device_identity(&self) -> &'a crate::runtime::ProviderDeviceIdentity {
         self.slot.provider_device_identity()
     }
 
@@ -1203,7 +1209,9 @@ impl<'a> EngineSnapshotView<'a> {
         self.slot.metadata().event_domain_id
     }
 
-    pub(super) fn executable_witness(&self) -> Option<&'a Arc<ExecutableEngineSnapshot>> {
+    pub(in crate::runtime) fn executable_witness(
+        &self,
+    ) -> Option<&'a Arc<ExecutableEngineSnapshot>> {
         self.slot.executable()
     }
 
@@ -1217,11 +1225,11 @@ impl<'a> EngineSnapshotView<'a> {
         self.slot.capabilities()
     }
 
-    pub(super) fn storage_classes(&self) -> &'a [StorageClass] {
+    pub(in crate::runtime) fn storage_classes(&self) -> &'a [StorageClass] {
         self.slot.storage_classes()
     }
 
-    pub(super) fn default_storage_class(&self) -> &'a StorageClass {
+    pub(in crate::runtime) fn default_storage_class(&self) -> &'a StorageClass {
         self.slot.default_storage_class()
     }
 
@@ -1252,16 +1260,16 @@ impl<'a> EngineSnapshotView<'a> {
     /// # Ok::<(), Box<dyn std::error::Error>>(())
     /// ```
     #[doc(hidden)]
-    pub fn accepts_input_signature(&self, input: &super::InputSignatureEntry) -> bool {
+    pub fn accepts_input_signature(&self, input: &crate::runtime::InputSignatureEntry) -> bool {
         self.slot
             .storage_classes()
             .iter()
             .any(|storage_class| self.accepts_input_signature_for_storage(input, storage_class))
     }
 
-    pub(super) fn accepts_input_signature_for_storage(
+    pub(in crate::runtime) fn accepts_input_signature_for_storage(
         &self,
-        input: &super::InputSignatureEntry,
+        input: &crate::runtime::InputSignatureEntry,
         storage_class: &StorageClass,
     ) -> bool {
         self.slot
@@ -1289,10 +1297,10 @@ impl fmt::Debug for EngineSnapshotView<'_> {
 }
 
 fn default_execution_policy() -> ExecutionPolicy {
-    ExecutionPolicy::new(super::Determinism::Fast, None, 0)
+    ExecutionPolicy::new(crate::runtime::Determinism::Fast, None, 0)
 }
 
-pub(super) fn register_engine_candidate(
+pub(in crate::runtime) fn register_engine_candidate(
     candidate: &mut CandidateConfig,
     registration: EngineRegistration,
     changed: &mut bool,
@@ -1316,7 +1324,7 @@ pub(super) fn register_engine_candidate(
     }
 }
 
-pub(super) fn replace_engine_candidate(
+pub(in crate::runtime) fn replace_engine_candidate(
     candidate: &mut CandidateConfig,
     registration: EngineRegistration,
     changed: &mut bool,
@@ -1347,7 +1355,7 @@ pub(super) fn replace_engine_candidate(
     Ok(())
 }
 
-pub(super) fn remove_engine_candidate(
+pub(in crate::runtime) fn remove_engine_candidate(
     candidate: &mut CandidateConfig,
     id: &EngineId,
     changed: &mut bool,
@@ -1363,7 +1371,7 @@ pub(super) fn remove_engine_candidate(
     }
 }
 
-pub(super) fn install_extension_module_candidate(
+pub(in crate::runtime) fn install_extension_module_candidate(
     candidate: &mut CandidateConfig,
     module: Arc<dyn ExtensionModule>,
     changed: &mut bool,
@@ -1384,7 +1392,7 @@ pub(super) fn install_extension_module_candidate(
     }
 }
 
-pub(super) fn replace_extension_module_candidate(
+pub(in crate::runtime) fn replace_extension_module_candidate(
     candidate: &mut CandidateConfig,
     module: Arc<dyn ExtensionModule>,
     changed: &mut bool,
@@ -1402,7 +1410,7 @@ pub(super) fn replace_extension_module_candidate(
     }
 }
 
-pub(super) fn remove_extension_module_candidate(
+pub(in crate::runtime) fn remove_extension_module_candidate(
     candidate: &mut CandidateConfig,
     id: &ExtensionModuleId,
     changed: &mut bool,
@@ -1413,7 +1421,7 @@ pub(super) fn remove_extension_module_candidate(
     Ok(())
 }
 
-pub(super) fn register_transfer_provider_candidate(
+pub(in crate::runtime) fn register_transfer_provider_candidate(
     candidate: &mut CandidateConfig,
     source: TransferEndpoint,
     destination: TransferEndpoint,
@@ -1443,7 +1451,7 @@ pub(super) fn register_transfer_provider_candidate(
     }
 }
 
-pub(super) fn remove_transfer_provider_candidate(
+pub(in crate::runtime) fn remove_transfer_provider_candidate(
     candidate: &mut CandidateConfig,
     source: TransferEndpoint,
     destination: TransferEndpoint,
@@ -1790,7 +1798,7 @@ mod freeze_tests {
         let storage =
             StorageClass::new("tenferro.test.freeze.storage").map_err(RuntimeConfigError::from)?;
         Ok(EngineRegistration::preparation_only(
-            super::super::ProviderPreparationBinding::new(
+            crate::runtime::ProviderPreparationBinding::new(
                 engine_id,
                 ProviderDeviceIdentity::new(
                     ProviderId::new("tenferro.test.freeze.provider")

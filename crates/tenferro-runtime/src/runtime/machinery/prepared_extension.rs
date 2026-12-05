@@ -6,13 +6,13 @@
 use tenferro_ops::ext_op::ExtensionOp;
 use tenferro_tensor::{Engine, Tensor, ValidationError};
 
-use super::{ErasedExecutionContext, PreparedOperationPlan};
 use crate::error::{Error, ErrorPhase, Result};
 use crate::exec::{
     collect_tensor_reads, is_exec_session_ffi_instruction, is_ffi_instruction, ExecInstruction,
     ExecOp, ExecSlot,
 };
 use crate::extension_cache::ExtensionCacheStore;
+use crate::runtime::{ErasedExecutionContext, PreparedOperationPlan};
 
 pub(crate) struct ExtensionExecutionDispatch<'a> {
     operations: &'a [PreparedOperationPlan],
@@ -143,7 +143,7 @@ pub(crate) fn execute_extension_instruction_in_session<'input>(
     Ok(())
 }
 
-pub(super) fn execute_prepared_extension_instruction_in_session<'input>(
+pub(in crate::runtime) fn execute_prepared_extension_instruction_in_session<'input>(
     session: &mut dyn Engine,
     slots: &[Option<ExecSlot<'input>>],
     inst: &ExecInstruction,
@@ -253,7 +253,7 @@ fn execute_extension_instruction<'input>(
     Ok(())
 }
 
-pub(super) fn execute_prepared_extension_instruction<'input>(
+pub(in crate::runtime) fn execute_prepared_extension_instruction<'input>(
     engine: &mut dyn std::any::Any,
     identity: crate::runtime::ExecutionContextIdentity,
     slots: &[Option<ExecSlot<'input>>],

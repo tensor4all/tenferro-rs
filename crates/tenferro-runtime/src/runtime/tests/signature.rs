@@ -1,6 +1,6 @@
 #[test]
 fn signature_tensor_metadata_mapping_source_contract() {
-    let source = include_str!("../signature.rs");
+    let source = include_str!("../contract/signature.rs");
     let from_reads = function_body(source, "from_reads");
 
     for metadata_call in [".strides()", ".is_col_major_contiguous()"] {

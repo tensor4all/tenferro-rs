@@ -3,8 +3,8 @@ use std::num::NonZeroU64;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
-use super::super::execution::ScheduledEventDomains;
-use super::super::schedule::{
+use super::super::machinery::execution::ScheduledEventDomains;
+use super::super::machinery::schedule::{
     EventCompletion, EventDependency, EventSlotId, ExecutionLocation, ScheduledCollective,
     ScheduledGraph, ScheduledNode, ScheduledNodeKind, ScheduledOperation, ScheduledTransfer,
     UnsupportedScheduledNodeError,
@@ -296,7 +296,11 @@ fn schedule_validation_rejects_dependency_without_prior_completion() {
         source_location,
         destination_location,
         [EventDependency::new(source, EventSlotId::new(99), 0)],
-        super::super::schedule::EventCompletion::new(destination, EventSlotId::new(0), 0),
+        super::super::machinery::schedule::EventCompletion::new(
+            destination,
+            EventSlotId::new(0),
+            0,
+        ),
     ))]);
 
     assert!(graph.validate().is_err());
@@ -318,7 +322,11 @@ fn schedule_validation_rejects_duplicate_completion_identity() {
 
     assert!(matches!(
         graph.validate(),
-        Err(super::super::schedule::ScheduleValidationError::DuplicateCompletion { index: 1 })
+        Err(
+            super::super::machinery::schedule::ScheduleValidationError::DuplicateCompletion {
+                index: 1
+            }
+        )
     ));
 }
 
@@ -426,7 +434,11 @@ fn mock_transfer_does_not_reuse_source_event_domain_as_destination_completion() 
             [],
             [],
             [EventDependency::new(destination, EventSlotId::new(0), 0)],
-            super::super::schedule::EventCompletion::new(destination, EventSlotId::new(1), 0),
+            super::super::machinery::schedule::EventCompletion::new(
+                destination,
+                EventSlotId::new(1),
+                0,
+            ),
         )),
     ]);
 

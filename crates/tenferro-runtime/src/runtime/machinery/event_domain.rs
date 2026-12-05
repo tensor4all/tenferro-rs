@@ -2,7 +2,7 @@ use std::any::Any;
 use std::fmt;
 use std::sync::Arc;
 
-use super::{EventDomainError, EventDomainId, EventDomainOperation};
+use crate::runtime::{EventDomainError, EventDomainId, EventDomainOperation};
 
 /// Opaque completion token produced by one event-domain run.
 ///

@@ -2,14 +2,16 @@ use std::error::Error;
 use std::fmt;
 use std::sync::Arc;
 
-use super::identity::{EngineId, ProviderDeviceIdentity};
-use super::policy::{ProgramPlacementConstraint, StorageClass, TransferEndpoint};
-use super::specialization::SpecializationProjection;
-use super::{
+use crate::runtime::contract::identity::{EngineId, ProviderDeviceIdentity};
+use crate::runtime::contract::policy::{
+    ProgramPlacementConstraint, StorageClass, TransferEndpoint,
+};
+use crate::runtime::contract::specialization::SpecializationProjection;
+use crate::runtime::{
     CacheOwnerId, ExtensionModuleId, IdentityError, IdentityKind, InputSignatureError,
     PreparedOperationBinding, SpecializationError,
 };
-use super::{RuntimeEpoch, RuntimeId};
+use crate::runtime::{RuntimeEpoch, RuntimeId};
 use tenferro_ops::ShapeGuardError;
 use tenferro_tensor::{AllocationDomainId, Placement};
 
@@ -410,7 +412,7 @@ pub enum RuntimeReconfigureError {
     State {
         /// Typed state source.
         #[source]
-        source: super::RuntimeStateError,
+        source: crate::runtime::RuntimeStateError,
     },
     /// The edit closure or publication validation rejected the candidate.
     #[error("runtime reconfiguration edit failed")]
@@ -539,9 +541,9 @@ pub enum ExtensionModuleError {
 #[error("execution context mismatch: expected {expected:?}, actual {actual:?}")]
 pub struct ExecutionContextMismatch {
     /// Expected execution-context type identity.
-    pub expected: super::ExecutionContextIdentity,
+    pub expected: crate::runtime::ExecutionContextIdentity,
     /// Actual stored execution-context type identity.
-    pub actual: super::ExecutionContextIdentity,
+    pub actual: crate::runtime::ExecutionContextIdentity,
 }
 
 /// Reports provider violations of runtime preparation contracts.
@@ -595,9 +597,9 @@ pub enum ProviderContractError {
     #[error("specialization did not strictly widen the current requirements")]
     NonWideningSpecialization {
         /// Previous specialization requirements.
-        previous: Box<super::SpecializationRequirements>,
+        previous: Box<crate::runtime::SpecializationRequirements>,
         /// Provider-requested specialization requirements.
-        next: Box<super::SpecializationRequirements>,
+        next: Box<crate::runtime::SpecializationRequirements>,
     },
     /// A provider exceeded the finite specialization retry bound.
     #[error("specialization retry limit exceeded after {attempts} attempts; limit was {limit}")]
@@ -770,7 +772,7 @@ pub enum PrepareError {
     CacheState {
         /// Runtime state source.
         #[source]
-        source: super::RuntimeStateError,
+        source: crate::runtime::RuntimeStateError,
     },
     /// Engine or internal preparation source failed.
     #[error("engine preparation failed: {source}")]
@@ -832,7 +834,7 @@ pub enum UnsupportedReason {
     /// The selected provider does not support the required storage class.
     StorageClass {
         /// Unsupported storage class.
-        storage_class: super::StorageClass,
+        storage_class: crate::runtime::StorageClass,
     },
 }
 

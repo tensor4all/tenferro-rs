@@ -1,7 +1,7 @@
 use std::sync::Arc;
 
-use super::identity::validate_identifier;
-use super::{EngineId, HardwareClassId, IdentityError, IdentityKind};
+use crate::runtime::contract::identity::validate_identifier;
+use crate::runtime::{EngineId, HardwareClassId, IdentityError, IdentityKind};
 
 /// Selects the planning and execution reproducibility policy.
 ///

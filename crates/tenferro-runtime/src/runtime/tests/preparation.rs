@@ -11,8 +11,8 @@ use tenferro_ops::ext_op::{ExtensionAliasDeclaration, ExtensionEffectDeclaration
 use tenferro_tensor::{DType, MemoryKind, Placement, ShapeVec, StrideVec, Tensor};
 
 use crate::program::{CoreSemanticOp, FrozenProgram, ProgramInputSpec, SemanticProgramBuilder};
-use crate::runtime::engine_registration::ExecutableEngineContract;
-use crate::runtime::prepare_memo::{PreparedPlanMemo, PreparedPlanMemoKey};
+use crate::runtime::contract::engine_registration::ExecutableEngineContract;
+use crate::runtime::machinery::prepare_memo::{PreparedPlanMemo, PreparedPlanMemoKey};
 use crate::runtime::{
     CacheInFlightBehavior, CoreCapabilityBundle, DotGeneralPreparation, DotGeneralPrepareRequest,
     ElementwisePrepareRequest, ElementwiseRuntime, EngineId, EngineRegistration,
@@ -33,7 +33,7 @@ const TEST_EXTENSION_FAMILY: &str = "tenferro.test.identity-extension.v1";
 
 #[test]
 fn dispatch_search_budget_stops_before_unbounded_cartesian_enumeration() {
-    let mut budget = crate::runtime::preparation::DispatchSearchBudget::new(3);
+    let mut budget = crate::runtime::machinery::preparation::DispatchSearchBudget::new(3);
 
     assert!(budget.try_attempt());
     assert!(budget.try_attempt());
@@ -54,7 +54,7 @@ fn missing_resolved_engine_returns_typed_prepare_error() {
     );
 
     let candidates = snapshot.engine_views_for_preparation().collect::<Vec<_>>();
-    let error = crate::runtime::preparation::execution_location(&candidates, &placement)
+    let error = crate::runtime::machinery::preparation::execution_location(&candidates, &placement)
         .expect_err("missing engine must fail");
 
     assert!(matches!(
@@ -743,7 +743,7 @@ fn prepared_program_is_binding_free_and_shares_staged_root() {
     );
     assert_eq!(frozen.bindings.len(), 1);
 
-    let source = repo_file("crates/tenferro-runtime/src/runtime/preparation.rs");
+    let source = repo_file("crates/tenferro-runtime/src/runtime/machinery/preparation.rs");
     let aggregate_region = source
         .split_once("pub(crate) struct PreparedProgramRoot")
         .and_then(|(_, rest)| rest.split_once("impl PreparedProgramRoot"))
@@ -786,7 +786,7 @@ fn prepared_schedule_keeps_direct_witness_across_reconfigure(
         .schedule_for_test()
         .nodes_for_test()[0]
     {
-        crate::runtime::schedule::ScheduledNode::Operation(operation) => {
+        crate::runtime::machinery::schedule::ScheduledNode::Operation(operation) => {
             Arc::clone(operation.location().witness())
         }
         node => panic!("expected operation node, got {node:?}"),
@@ -813,7 +813,7 @@ fn prepared_schedule_keeps_direct_witness_across_reconfigure(
         .schedule_for_test()
         .nodes_for_test()[0]
     {
-        crate::runtime::schedule::ScheduledNode::Operation(operation) => {
+        crate::runtime::machinery::schedule::ScheduledNode::Operation(operation) => {
             assert!(Arc::ptr_eq(operation.location().witness(), &old_witness));
         }
         node => panic!("expected operation node, got {node:?}"),
@@ -1113,7 +1113,7 @@ fn phase5_deletes_phase4_only_staging_adapter_name() {
 
 #[test]
 fn phase5_runtime_execution_module_is_the_only_new_execution_owner() {
-    let runtime_mod = repo_file("crates/tenferro-runtime/src/runtime/mod.rs");
+    let runtime_mod = repo_file("crates/tenferro-runtime/src/runtime/machinery/mod.rs");
     let graph_executor = repo_path("crates/tenferro-runtime/src/graph/executor.rs");
     let graph_mod = repo_file("crates/tenferro-runtime/src/graph/mod.rs");
 
