@@ -1105,3 +1105,120 @@ fn assert_slice_close_c64(actual: &[Complex64], expected: &[Complex64], tol: f64
 fn assert_invalid_config(result: tenferro_tensor::Result<()>) {
     assert!(matches!(result, Err(Error::Validation { .. })));
 }
+
+// The complex pivot search must not square entries: above ~1.3e154 (f64) or
+// ~1.8e19 (f32) `norm_sqr` is `inf`, two such entries tie, and row 0 wins.
+// Each column below has the larger-magnitude entry in row 1.
+
+#[test]
+fn canonical_pivot_eigh_gauge_picks_larger_overflow_scale_c64_entry() {
+    let a = 2.0_f64.powi(520);
+    let mut outputs = vec![
+        Tensor::from_vec_col_major(vec![2], vec![1.0_f64, 2.0]).unwrap(),
+        Tensor::from_typed::<tenferro_tensor::Complex64>(
+            TypedTensor::from_vec_col_major(
+                vec![2, 2],
+                vec![
+                    Complex64::new(a, 0.0),
+                    Complex64::new(0.0, 2.0 * a),
+                    Complex64::new(0.0, 0.0),
+                    Complex64::new(1.0, 0.0),
+                ],
+            )
+            .unwrap(),
+        ),
+    ];
+
+    apply_eigh_gauge(EighGauge::CanonicalPivot, &mut outputs).unwrap();
+
+    let vectors = outputs[1].as_slice::<Complex64>().unwrap();
+    // Row 1 (magnitude 2a) is the pivot and becomes positive-real.
+    assert_eq!(vectors[1], Complex64::new(2.0 * a, 0.0));
+    assert_eq!(vectors[0], Complex64::new(0.0, -a));
+    assert_eq!(vectors[3], Complex64::new(1.0, 0.0));
+}
+
+#[test]
+fn canonical_pivot_eigh_gauge_picks_larger_overflow_scale_c32_entry() {
+    let a = 1.0e30_f32;
+    let mut outputs = vec![
+        Tensor::from_vec_col_major(vec![2], vec![1.0_f32, 2.0]).unwrap(),
+        Tensor::from_typed::<tenferro_tensor::Complex32>(
+            TypedTensor::from_vec_col_major(
+                vec![2, 2],
+                vec![
+                    Complex32::new(a, 0.0),
+                    Complex32::new(0.0, 2.0 * a),
+                    Complex32::new(0.0, 0.0),
+                    Complex32::new(1.0, 0.0),
+                ],
+            )
+            .unwrap(),
+        ),
+    ];
+
+    apply_eigh_gauge(EighGauge::CanonicalPivot, &mut outputs).unwrap();
+
+    let vectors = outputs[1].as_slice::<Complex32>().unwrap();
+    assert!((vectors[1].re - 2.0 * a).abs() <= 1.0e-6 * a);
+    assert!(vectors[1].im.abs() <= 1.0e-6 * a);
+    assert!(vectors[0].re.abs() <= 1.0e-6 * a);
+    assert!((vectors[0].im + a).abs() <= 1.0e-6 * a);
+    assert_eq!(vectors[3], Complex32::new(1.0, 0.0));
+}
+
+#[test]
+fn canonical_pivot_svd_gauge_picks_larger_overflow_scale_c64_entry() {
+    let a = 2.0_f64.powi(520);
+    let mut outputs = vec![
+        Tensor::from_typed::<tenferro_tensor::Complex64>(
+            TypedTensor::from_vec_col_major(
+                vec![2, 1, 1],
+                vec![Complex64::new(a, 0.0), Complex64::new(0.0, 2.0 * a)],
+            )
+            .unwrap(),
+        ),
+        Tensor::from_vec_col_major(vec![1, 1], vec![1.0_f64]).unwrap(),
+        Tensor::from_typed::<tenferro_tensor::Complex64>(
+            TypedTensor::from_vec_col_major(vec![1, 1, 1], vec![Complex64::new(1.0, 0.0)]).unwrap(),
+        ),
+    ];
+
+    apply_svd_gauge(SvdGauge::CanonicalPivot, &mut outputs).unwrap();
+
+    let u = outputs[0].as_slice::<Complex64>().unwrap();
+    assert_eq!(u[1], Complex64::new(2.0 * a, 0.0));
+    assert_eq!(u[0], Complex64::new(0.0, -a));
+    // The conjugate phase is applied to the matching row of Vt.
+    let vt = outputs[2].as_slice::<Complex64>().unwrap();
+    assert_eq!(vt[0], Complex64::new(0.0, 1.0));
+}
+
+#[test]
+fn canonical_pivot_svd_gauge_picks_larger_overflow_scale_c32_entry() {
+    let a = 1.0e30_f32;
+    let mut outputs = vec![
+        Tensor::from_typed::<tenferro_tensor::Complex32>(
+            TypedTensor::from_vec_col_major(
+                vec![2, 1, 1],
+                vec![Complex32::new(a, 0.0), Complex32::new(0.0, 2.0 * a)],
+            )
+            .unwrap(),
+        ),
+        Tensor::from_vec_col_major(vec![1, 1], vec![1.0_f32]).unwrap(),
+        Tensor::from_typed::<tenferro_tensor::Complex32>(
+            TypedTensor::from_vec_col_major(vec![1, 1, 1], vec![Complex32::new(1.0, 0.0)]).unwrap(),
+        ),
+    ];
+
+    apply_svd_gauge(SvdGauge::CanonicalPivot, &mut outputs).unwrap();
+
+    let u = outputs[0].as_slice::<Complex32>().unwrap();
+    assert!((u[1].re - 2.0 * a).abs() <= 1.0e-6 * a);
+    assert!(u[1].im.abs() <= 1.0e-6 * a);
+    assert!(u[0].re.abs() <= 1.0e-6 * a);
+    assert!((u[0].im + a).abs() <= 1.0e-6 * a);
+    let vt = outputs[2].as_slice::<Complex32>().unwrap();
+    assert!(vt[0].re.abs() <= 1.0e-6);
+    assert!((vt[0].im - 1.0).abs() <= 1.0e-6);
+}
