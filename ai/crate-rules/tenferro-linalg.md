@@ -10,7 +10,7 @@ Template and policy: [`README.md`](README.md).
   below), and the pivot searches that compare `norm_sqr()` values in
   `src/options/gauge.rs` and `src/options/gauge/svd.rs`, where two entries above
   about `1.3e154` (`f64`) both square to `inf` and compare equal. `det` is
-  built from `slogdet` (`src/eager_composites.rs`), the log-domain form that
+  built from `slogdet` (`src/eager_ext/composites.rs`), the log-domain form that
   avoids a raw diagonal product; keep it that way. `grep -rn 'norm_sqr\|re \* re + im \* im\|powi(2)'`
   finds the next site. A range check on argument **ratios** does not cover
   this: equal huge arguments have ratio 1 and still overflow.
