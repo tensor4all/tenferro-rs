@@ -11,29 +11,29 @@ name = "threadteam"
 version = "0.6.0"
 [[package]]
 name = "strided-basic"
-version = "0.15.0"
+version = "0.18.0"
 [[package]]
 name = "strided-fused"
-version = "0.15.0"
+version = "0.18.0"
 [[package]]
 name = "strided-kernel"
-version = "0.15.0"
+version = "0.18.0"
 [[package]]
 name = "strided-nn"
-version = "0.15.0"
+version = "0.18.0"
 [[package]]
 name = "strided-perm"
-version = "0.15.0"
+version = "0.18.0"
 [[package]]
 name = "strided-traits"
-version = "0.7.2"
+version = "0.18.0"
 [[package]]
 name = "strided-view"
-version = "0.8.1"
+version = "0.18.0"
 """
 MIXED = CLEAN + """[[package]]
 name = "strided-view"
-version = "0.7.1"
+version = "0.17.0"
 """
 
 def run(lock_text):
@@ -65,7 +65,7 @@ def main():
     rc, out = run(dup)
     assert rc == 1 and "multiple stack versions" in out
     # Optional strided crates may be absent.
-    short = CLEAN.replace('[[package]]\nname = "strided-view"\nversion = "0.8.1"\n', '')
+    short = CLEAN.replace('[[package]]\nname = "strided-view"\nversion = "0.18.0"\n', '')
     assert run(short)[0] == 0
     print("test-check-stack-versions: ok")
     return 0

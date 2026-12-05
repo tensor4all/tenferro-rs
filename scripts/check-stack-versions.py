@@ -15,13 +15,13 @@ EXPECTED = {
     "threadteam": (0, 6),
 }
 STRIDED = {
-    "strided-basic": (0, 15),
-    "strided-fused": (0, 15),
-    "strided-kernel": (0, 15),
-    "strided-nn": (0, 15),
-    "strided-perm": (0, 15),
-    "strided-traits": (0, 7),
-    "strided-view": (0, 8),
+    "strided-basic": (0, 18),
+    "strided-fused": (0, 18),
+    "strided-kernel": (0, 18),
+    "strided-nn": (0, 18),
+    "strided-perm": (0, 18),
+    "strided-traits": (0, 18),
+    "strided-view": (0, 18),
 }
 FORBIDDEN_PREFIXES = ("t4a-faer", "faer")
 STACK_PREFIXES = ("colmat", "threadteam", "tcontract", "tlinalg", "strided", "t4a-faer")
@@ -66,7 +66,7 @@ def main() -> int:
         if name.startswith(STACK_PREFIXES) and len(entries) > 1:
             problems.append(f"{name} has multiple stack versions {[v for v, _ in entries]}")
 
-    # Any other strided-* crate must be on the 0.15 train.
+    # Any other strided-* crate must be on the 0.18 train.
     for name in versions:
         if name.startswith("strided-") and name not in wanted:
             for v, _src in versions[name]:
@@ -75,8 +75,8 @@ def main() -> int:
                 except ValueError:
                     problems.append(f"{name} has unparsable version {v}")
                     continue
-                if (major, minor) != (0, 15):
-                    problems.append(f"unlisted {name} {v} != 0.15.x")
+                if (major, minor) != (0, 18):
+                    problems.append(f"unlisted {name} {v} != 0.18.x")
     for p in problems:
         print(f"FAIL stack-version: {p}")
     print(f"check-stack-versions: {len(problems)} problem(s)")
