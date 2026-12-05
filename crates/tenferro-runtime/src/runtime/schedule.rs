@@ -69,10 +69,6 @@ impl ExecutionLocation {
         self.resolved_endpoint.event_domain_id()
     }
 
-    pub(crate) fn provider_device_identity(&self) -> &super::ProviderDeviceIdentity {
-        self.resolved_endpoint.provider_device_identity()
-    }
-
     pub(crate) fn resolved_endpoint(&self) -> &ResolvedTransferEndpoint {
         &self.resolved_endpoint
     }

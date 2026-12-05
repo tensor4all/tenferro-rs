@@ -85,7 +85,6 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, Weak};
 
 use super::policy::PrepareOptions;
-use super::preparation::PreparedProgram;
 use super::signature::InputSignature;
 use super::{RuntimeEpoch, RuntimeId};
 use crate::compiler::CompilerOptions;
@@ -109,17 +108,17 @@ pub(crate) struct PreparedPlanMemoKey<'a> {
     pub(crate) options: &'a PrepareOptions,
 }
 
-struct PreparedPlanMemoEntry {
+struct PreparedPlanMemoEntry<P> {
     program: Weak<SemanticProgram>,
     runtime_id: RuntimeId,
     epoch: RuntimeEpoch,
     compiler_options: CompilerOptions,
     signature: InputSignature,
     options: PrepareOptions,
-    plan: Weak<PreparedProgram>,
+    plan: Weak<P>,
 }
 
-impl PreparedPlanMemoEntry {
+impl<P> PreparedPlanMemoEntry<P> {
     /// Whether this entry was created for everything in `key` except the
     /// program object itself.
     fn names_without_program(&self, key: &PreparedPlanMemoKey<'_>) -> bool {
@@ -143,7 +142,7 @@ impl PreparedPlanMemoEntry {
     /// The pointer comparison comes first: it rejects every other entry of the
     /// scan in one comparison, before the signature and the options of the
     /// entry are compared.
-    fn matching_program(&self, key: &PreparedPlanMemoKey<'_>) -> Option<Arc<PreparedProgram>> {
+    fn matching_program(&self, key: &PreparedPlanMemoKey<'_>) -> Option<Arc<P>> {
         if !self.same_program(key) || !self.names_without_program(key) {
             return None;
         }
@@ -157,7 +156,7 @@ impl PreparedPlanMemoEntry {
     fn retraced_candidate(
         &self,
         key: &PreparedPlanMemoKey<'_>,
-    ) -> Option<(Arc<SemanticProgram>, Arc<PreparedProgram>)> {
+    ) -> Option<(Arc<SemanticProgram>, Arc<P>)> {
         // Cheapest rejections first: the pointer, then the 16-byte semantic
         // fingerprint, then the signature and the options.
         if self.same_program(key) {
@@ -184,20 +183,20 @@ impl PreparedPlanMemoEntry {
 /// Memo of prepared plans keyed by the inputs from before resolution.
 ///
 /// See the module documentation for the invariants a hit relies on.
-pub(crate) struct PreparedPlanMemo {
-    entries: Mutex<Vec<PreparedPlanMemoEntry>>,
+pub(crate) struct PreparedPlanMemo<P> {
+    entries: Mutex<Vec<PreparedPlanMemoEntry<P>>>,
     /// Answers served without a prepared-plan cache probe, reported as
     /// prepared-plan cache hits.
     hits: AtomicU64,
 }
 
-impl Default for PreparedPlanMemo {
+impl<P> Default for PreparedPlanMemo<P> {
     fn default() -> Self {
         Self::new()
     }
 }
 
-impl PreparedPlanMemo {
+impl<P> PreparedPlanMemo<P> {
     pub(crate) const fn new() -> Self {
         Self {
             entries: Mutex::new(Vec::new()),
@@ -216,11 +215,7 @@ impl PreparedPlanMemo {
     /// recorded against the new program (when `max_entries` allows recording),
     /// so the next prepare of that graph is a pointer-identity hit and does not
     /// compare structure again.
-    pub(crate) fn get(
-        &self,
-        key: &PreparedPlanMemoKey<'_>,
-        max_entries: usize,
-    ) -> Option<Arc<PreparedProgram>> {
+    pub(crate) fn get(&self, key: &PreparedPlanMemoKey<'_>, max_entries: usize) -> Option<Arc<P>> {
         let candidates: Vec<_> = {
             // A poisoned memo costs a miss and nothing else: the plan then comes
             // from the prepared-plan cache as it always did.
@@ -266,7 +261,7 @@ impl PreparedPlanMemo {
         entries
             .iter()
             .map(|entry| {
-                size_of::<PreparedPlanMemoEntry>()
+                size_of::<PreparedPlanMemoEntry<P>>()
                     + entry
                         .signature
                         .entries()
@@ -282,12 +277,7 @@ impl PreparedPlanMemo {
 
     /// Record `plan` as the answer for `key`, dropping entries that can never
     /// answer again and keeping at most `max_entries`.
-    pub(crate) fn insert(
-        &self,
-        key: &PreparedPlanMemoKey<'_>,
-        plan: &Arc<PreparedProgram>,
-        max_entries: usize,
-    ) {
+    pub(crate) fn insert(&self, key: &PreparedPlanMemoKey<'_>, plan: &Arc<P>, max_entries: usize) {
         if max_entries == 0 {
             return;
         }
