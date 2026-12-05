@@ -353,3 +353,58 @@ fn prepared_extension_panic_restores_engine_caches() {
     engine.restore_extension_caches(caches);
     assert_bits(dest.as_slice::<f64>().unwrap(), &[10.0, 20.0]);
 }
+
+#[test]
+fn prepared_extension_rejects_multiple_outputs() {
+    use std::{any::Any, hash::Hasher, sync::Arc};
+    use tenferro_runtime::extension::{ExtensionOp, ExtensionShapeContext};
+    use tenferro_runtime::{DType, SymDim};
+
+    #[derive(Debug, Clone)]
+    struct TwoOutputs;
+
+    impl ExtensionOp for TwoOutputs {
+        fn family_id(&self) -> &'static str {
+            Stencil::Contribution.family_id()
+        }
+
+        fn payload_hash(&self, _: &mut dyn Hasher) {}
+
+        fn payload_eq(&self, other: &dyn ExtensionOp) -> bool {
+            other.as_any().is::<Self>()
+        }
+
+        fn clone_arc(&self) -> Arc<dyn ExtensionOp> {
+            Arc::new(self.clone())
+        }
+
+        fn as_any(&self) -> &dyn Any {
+            self
+        }
+
+        fn input_count(&self) -> usize {
+            1
+        }
+
+        fn output_count(&self) -> usize {
+            2
+        }
+
+        fn infer_output_meta(
+            &self,
+            ctx: &mut ExtensionShapeContext<'_>,
+        ) -> tenferro_tensor::Result<Vec<(DType, Vec<SymDim>)>> {
+            Ok(vec![(ctx.input_dtype(0)?, ctx.input_shape(0)?.to_vec()); 2])
+        }
+    }
+
+    let engine = CpuEngine::serial();
+    let runtime = runtime(&engine);
+    let input = Tensor::from_vec_col_major([4], vec![1.0_f64; 4]).unwrap();
+    let signature = InputSignature::from_reads(&[TensorRead::from_tensor(&input)]).unwrap();
+    let error = runtime
+        .prepare_extension_destination(&engine.target(), &TwoOutputs, &signature)
+        .unwrap_err();
+    assert_eq!(error.kind(), ErrorKind::Unsupported);
+    assert!(error.to_string().contains("requires one output"));
+}
