@@ -1,0 +1,40 @@
+# label=base threads=8 rep=1 taskset=0-7 host=shinaoka-EVO-X1Pro 2026-12-05T03:57:56Z rev=303f8757e boost=0 gov=performance load=2.39
+tiny,8,backward,200,2000,18.33,17.37,18.71,621.3
+tiny,8,fwd+bwd,200,2000,24.33,23.48,24.84,24.2
+# tiny prepared_derivatives entries=0 hits=0 misses=0; ad_transforms entries=0 hits=0 misses=0
+mlp,8,backward,100,1000,234.74,215.83,241.01,1108.5
+mlp,8,fwd+bwd,100,1000,453.62,409.71,461.58,448.4
+# mlp prepared_derivatives entries=0 hits=0 misses=0; ad_transforms entries=0 hits=0 misses=0
+chain,8,backward,5,60,612.83,599.93,633.71,2406.9
+chain,8,fwd+bwd,5,60,1344.87,1325.11,1366.76,1336.0
+# chain prepared_derivatives entries=0 hits=0 misses=0; ad_transforms entries=0 hits=0 misses=0
+# churn nonfinite_cases=0 nonfinite_values=0 (of 802 replayed call indices)
+churn,8,backward,0,400,131.40,109.18,141.50,352.9
+churn,8,fwd+bwd,0,400,154.47,125.28,172.98,175.1
+# churn prepared_derivatives entries=0 hits=0 misses=0; ad_transforms entries=0 hits=0 misses=0
+tiny,8,jvp,200,2000,11.78,11.32,12.06,427.1
+tiny,8,fwd+jvp,200,2000,17.84,17.21,18.14,18.0
+# tiny variant_fragments entries=2 hits=8802 misses=2; prepared_derivatives misses=0; ad_transforms misses=0
+tiny,8,jvp_rec,200,2000,17.51,16.97,17.77,262.1
+tiny,8,fwd+jvp_rec,200,2000,23.81,22.99,24.20,24.1
+# tiny variant_fragments entries=0 hits=0 misses=0; prepared_derivatives misses=0; ad_transforms misses=1
+mlp,8,jvp,100,1000,267.79,220.54,272.28,942.5
+mlp,8,fwd+jvp,100,1000,484.02,438.36,488.80,484.9
+# mlp variant_fragments entries=3 hits=8805 misses=3; prepared_derivatives misses=0; ad_transforms misses=0
+mlp,8,jvp_rec,100,1000,786.44,311.17,793.74,1404.0
+mlp,8,fwd+jvp_rec,100,1000,1008.81,929.60,1015.46,1007.1
+# mlp variant_fragments entries=0 hits=0 misses=0; prepared_derivatives misses=0; ad_transforms misses=1
+chain,8,jvp,5,60,2287.25,2208.64,6793.55,8081.5
+chain,8,fwd+jvp,5,60,7881.01,5842.01,7968.68,3665.5
+# chain variant_fragments entries=5 hits=655 misses=5; prepared_derivatives misses=0; ad_transforms misses=0
+chain,8,jvp_rec,5,60,6310.94,6205.69,6657.00,9236.9
+chain,8,fwd+jvp_rec,5,60,7171.39,7063.35,7258.20,7139.0
+# chain variant_fragments entries=0 hits=0 misses=0; prepared_derivatives misses=0; ad_transforms misses=1
+# churn nonfinite_cases=0 nonfinite_values=0 (of 802 replayed call indices)
+churn,8,jvp,0,400,141.89,120.52,152.38,591.4
+churn,8,fwd+jvp,0,400,165.10,139.03,183.79,183.8
+# churn variant_fragments entries=5 hits=9619 misses=5; prepared_derivatives misses=0; ad_transforms misses=0
+# churn nonfinite_cases=0 nonfinite_values=0 (of 802 replayed call indices)
+churn,8,jvp_rec,0,400,993.96,780.82,1095.51,1201.2
+churn,8,fwd+jvp_rec,0,400,977.78,643.40,1166.05,1187.0
+# churn variant_fragments entries=0 hits=0 misses=0; prepared_derivatives misses=0; ad_transforms misses=802
