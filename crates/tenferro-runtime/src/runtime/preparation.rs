@@ -503,6 +503,37 @@ impl PreparedProgramRoot {
         &self.schedule
     }
 
+    /// Number of planned elementwise regions and the instructions they cover.
+    pub(crate) fn region_summary(&self) -> (usize, usize) {
+        super::region::region_summary(&self.regions)
+    }
+
+    /// Number of regions executed as one fused command, and the number that
+    /// fell back to per-instruction dispatch.
+    pub(crate) fn region_execution_counts(&self) -> (usize, usize) {
+        (
+            self.region_counters.fused(),
+            self.region_counters.fallbacks(),
+        )
+    }
+
+    /// Successful scheduled event-domain submissions observed so far.
+    pub(crate) fn execution_submission_count(&self) -> usize {
+        self.region_counters.submissions()
+    }
+
+    /// Plan-derived command count: scheduled operations that no region covers,
+    /// plus one command per planned region.
+    pub(crate) fn execution_command_count(&self) -> usize {
+        super::region::command_count(&self.schedule, &self.regions)
+    }
+
+    /// Whether the schedule is flat and single-domain, so a run can skip the
+    /// event-domain envelope when the engine completes launches inline.
+    pub(crate) fn runs_flat_single_domain(&self) -> bool {
+        self.schedule.coalescing_eligible() && self.schedule.flat_location().is_some()
+    }
+
     pub(crate) fn epoch(&self) -> super::RuntimeEpoch {
         self.identity.epoch
     }
@@ -547,7 +578,7 @@ impl fmt::Debug for PreparedProgramRoot {
                 "staging_instruction_count",
                 &self.staging.instructions.len(),
             )
-            .field("scheduled_node_count", &self.schedule.nodes().len())
+            .field("scheduled_node_count", &self.schedule.node_count())
             .field("extension_planning", &self.extension_planning.len())
             .field("logical_retained_bytes", &self.logical_retained_bytes)
             .finish()

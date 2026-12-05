@@ -859,16 +859,88 @@ impl ScheduledGraph {
         &self.nodes
     }
 
-    pub(crate) fn root_location(&self) -> &ExecutionLocation {
-        &self.root_location
+    pub(crate) fn node_count(&self) -> usize {
+        self.nodes.len()
     }
 
-    pub(crate) fn input_locations(&self) -> &[ExecutionLocation] {
-        &self.input_locations
+    /// Number of operation nodes (transfers, collectives and barriers excluded).
+    pub(crate) fn operation_count(&self) -> usize {
+        self.operation_nodes().count()
     }
 
-    pub(crate) fn operation_locations(&self) -> &[ExecutionLocation] {
-        &self.operation_locations
+    /// `(node index, instruction index)` of every operation node, in schedule
+    /// order.
+    pub(crate) fn operation_nodes(&self) -> impl Iterator<Item = (usize, usize)> + '_ {
+        self.nodes
+            .iter()
+            .enumerate()
+            .filter_map(|(node_index, node)| match node {
+                ScheduledNode::Operation(operation) => {
+                    Some((node_index, operation.instruction_index()))
+                }
+                _ => None,
+            })
+    }
+
+    pub(crate) fn completion_of(&self, node_index: usize) -> Option<EventCompletion> {
+        self.nodes.get(node_index).map(ScheduledNode::completion)
+    }
+
+    /// Pair each program input slot with the location its value is placed at.
+    ///
+    /// `Err` carries the number of input locations when it differs from the
+    /// number of input slots.
+    pub(crate) fn located_inputs<'a>(
+        &'a self,
+        input_slots: &'a [usize],
+    ) -> Result<impl Iterator<Item = (usize, &'a ExecutionLocation)> + 'a, usize> {
+        if self.input_locations.len() != input_slots.len() {
+            return Err(self.input_locations.len());
+        }
+        Ok(input_slots.iter().copied().zip(self.input_locations.iter()))
+    }
+
+    /// Location an instruction executes at: the root location without a
+    /// semantic operation, otherwise that operation's location.
+    ///
+    /// `Err` carries the number of semantic operations when the index is out
+    /// of range.
+    pub(crate) fn instruction_location(
+        &self,
+        semantic_operation_index: Option<usize>,
+    ) -> Result<&ExecutionLocation, usize> {
+        match semantic_operation_index {
+            None => Ok(&self.root_location),
+            Some(index) => self
+                .operation_locations
+                .get(index)
+                .ok_or(self.operation_locations.len()),
+        }
+    }
+
+    pub(crate) fn root_event_domain(&self) -> (EventDomainId, &EngineId) {
+        (
+            self.root_location.event_domain_id(),
+            self.root_location.engine_id(),
+        )
+    }
+
+    /// Every event domain a run must be seeded for, as `(domain, engine)`:
+    /// the root location, then the input locations, then the operation
+    /// locations, then each node's completion domain. Duplicates are possible.
+    pub(crate) fn event_domain_seeds(
+        &self,
+    ) -> impl Iterator<Item = (EventDomainId, &EngineId)> + '_ {
+        std::iter::once(&self.root_location)
+            .chain(self.input_locations.iter())
+            .chain(self.operation_locations.iter())
+            .map(|location| (location.event_domain_id(), location.engine_id()))
+            .chain(self.nodes.iter().map(|node| {
+                (
+                    node.completion().domain(),
+                    node.event_domain_witness().engine_id(),
+                )
+            }))
     }
 
     /// Reject non-executable node kinds before any provider event-domain run

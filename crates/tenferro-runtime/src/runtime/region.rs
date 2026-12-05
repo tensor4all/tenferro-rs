@@ -18,7 +18,7 @@ use std::ops::Range;
 use tenferro_tensor::backend::ElementwiseFusionPlan;
 
 use crate::exec::{ExecInstruction, ExecProgram};
-use crate::runtime::schedule::{ScheduledGraph, ScheduledNode};
+use crate::runtime::schedule::ScheduledGraph;
 use crate::segment::{build_elementwise_fusion_plan, segment_exec_program, Segment};
 
 /// Region length from which a borrowed view input is materialized once.
@@ -116,15 +116,8 @@ pub(crate) fn plan_elementwise_regions(
     max_inputs: Option<usize>,
 ) -> Vec<ElementwiseRegion> {
     let node_of_instruction: HashMap<usize, usize> = schedule
-        .nodes()
-        .iter()
-        .enumerate()
-        .filter_map(|(node_index, node)| match node {
-            ScheduledNode::Operation(operation) => {
-                Some((operation.instruction_index(), node_index))
-            }
-            _ => None,
-        })
+        .operation_nodes()
+        .map(|(node_index, instruction_index)| (instruction_index, node_index))
         .collect();
 
     let mut regions = Vec::new();
@@ -190,7 +183,7 @@ pub(crate) fn node_regions(
     schedule: &ScheduledGraph,
     regions: &[ElementwiseRegion],
 ) -> Box<[NodeRegion]> {
-    let mut roles = vec![NodeRegion::Command; schedule.nodes().len()];
+    let mut roles = vec![NodeRegion::Command; schedule.node_count()];
     for (region_index, region) in regions.iter().enumerate() {
         for (position, &node) in region.node_indices.iter().enumerate() {
             if let Some(role) = roles.get_mut(node) {
@@ -259,11 +252,7 @@ impl RegionExecutionCounters {
 /// exercised only by tests, so its segment count is not a production command
 /// count and is not compared here.
 pub(crate) fn command_count(schedule: &ScheduledGraph, regions: &[ElementwiseRegion]) -> usize {
-    let operations = schedule
-        .nodes()
-        .iter()
-        .filter(|node| matches!(node, ScheduledNode::Operation(_)))
-        .count();
+    let operations = schedule.operation_count();
     let covered: usize = regions.iter().map(|region| region.node_indices.len()).sum();
     operations
         .saturating_sub(covered)

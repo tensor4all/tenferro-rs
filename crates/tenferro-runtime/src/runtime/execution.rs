@@ -133,7 +133,7 @@ impl Prepared {
     #[doc(hidden)]
     #[must_use]
     pub fn elementwise_region_summary(&self) -> (usize, usize) {
-        super::region::region_summary(self.prepared.root().regions())
+        self.prepared.root().region_summary()
     }
 
     /// Number of planned elementwise regions executed as one fused command, and
@@ -141,8 +141,7 @@ impl Prepared {
     #[doc(hidden)]
     #[must_use]
     pub fn elementwise_region_execution_counts(&self) -> (usize, usize) {
-        let counters = self.prepared.root().region_counters();
-        (counters.fused(), counters.fallbacks())
+        self.prepared.root().region_execution_counts()
     }
 
     /// Number of successful scheduled event-domain submissions observed by this
@@ -152,7 +151,7 @@ impl Prepared {
     #[doc(hidden)]
     #[must_use]
     pub fn execution_submission_count(&self) -> usize {
-        self.prepared.root().region_counters().submissions()
+        self.prepared.root().execution_submission_count()
     }
 
     /// Plan-derived command count for the production execution path, for
@@ -163,8 +162,7 @@ impl Prepared {
     #[doc(hidden)]
     #[must_use]
     pub fn execution_command_count(&self) -> usize {
-        let root = self.prepared.root();
-        super::region::command_count(root.schedule(), root.regions())
+        self.prepared.root().execution_command_count()
     }
 }
 
@@ -501,10 +499,8 @@ pub(super) fn run_direct<'a>(
     inputs: &[TensorRead<'a>],
 ) -> Result<Vec<Output<'a>>> {
     let root = prepared.prepared.root();
-    let schedule = root.schedule();
     let eligible = engine.completes_launches_inline()
-        && schedule.coalescing_eligible()
-        && schedule.flat_location().is_some()
+        && root.runs_flat_single_domain()
         && runtime.id() == prepared.runtime_id
         && matches!(runtime.epoch(), Ok(epoch) if epoch == prepared.epoch)
         && prepared.targets.len() == 1
@@ -956,18 +952,20 @@ impl<'input> RunSlots<'input> {
             inputs.iter().cloned().map(ExecSlot::Read),
             &mut self.staged,
         )?;
-        if schedule.input_locations().len() != program.input_slots.len() {
-            return Err(Error::runtime_state(
-                "Runtime::run",
-                ErrorPhase::Execution,
-                format!(
-                    "prepared schedule has {} input locations for {} inputs",
-                    schedule.input_locations().len(),
-                    program.input_slots.len()
-                ),
-            ));
-        }
-        for (&slot, location) in program.input_slots.iter().zip(schedule.input_locations()) {
+        let located_inputs =
+            schedule
+                .located_inputs(&program.input_slots)
+                .map_err(|location_count| {
+                    Error::runtime_state(
+                        "Runtime::run",
+                        ErrorPhase::Execution,
+                        format!(
+                            "prepared schedule has {location_count} input locations for {} inputs",
+                            program.input_slots.len()
+                        ),
+                    )
+                })?;
+        for (slot, location) in located_inputs {
             match &mut self.located {
                 Some(located) => {
                     let value = self
@@ -1093,7 +1091,20 @@ fn command_location<'a>(
     if let Some(location) = flat {
         return Ok(location);
     }
-    let location = instruction_execution(schedule, instruction)?.location();
+    let location = schedule
+        .instruction_location(instruction.semantic_operation_index)
+        .map_err(|operation_count| {
+            Error::runtime_state(
+                "Runtime::run",
+                ErrorPhase::Execution,
+                format!(
+                    "instruction references semantic operation {}, but prepared schedule has {operation_count} operations",
+                    instruction
+                        .semantic_operation_index
+                        .expect("an out-of-range operation index is Some")
+                ),
+            )
+        })?;
     if location != node_location {
         return Err(Error::runtime_state(
             "Runtime::run",
@@ -1229,21 +1240,19 @@ fn execute_scheduled_slots_into<'input>(
                                     if covered == node_index {
                                         continue;
                                     }
-                                    let covered_node = schedule.nodes().get(covered).ok_or_else(|| {
+                                    let covered_completion = schedule.completion_of(covered).ok_or_else(|| {
                                             Error::runtime_state(
                                                 "Runtime::run",
                                                 ErrorPhase::Execution,
                                                 format!(
                                                     "elementwise region references schedule node {covered}, but the schedule has {} nodes",
-                                                    schedule.nodes().len()
+                                                    schedule.node_count()
                                                 ),
                                             )
                                         })?;
                                     if let Some(domains) = domains.as_deref_mut() {
                                         domains.completions.insert(
-                                            EventDependency::from_completion(
-                                                covered_node.completion(),
-                                            ),
+                                            EventDependency::from_completion(covered_completion),
                                             Arc::clone(&token),
                                         );
                                     }
@@ -1425,8 +1434,8 @@ impl ScheduledEventDomains {
         // transfer node exists. Seed that single run directly instead of
         // scanning every location into a driver table only to find one entry.
         if schedule.coalescing_eligible() {
-            let domain = schedule.root_location().event_domain_id();
-            let engine_id = schedule.root_location().engine_id().clone();
+            let (domain, engine_id) = schedule.root_event_domain();
+            let engine_id = engine_id.clone();
             let mut run = RuntimeOwnedEventDomainRun::new(
                 domain,
                 engine_id.clone(),
@@ -1465,35 +1474,8 @@ impl ScheduledEventDomains {
         // after the nodes have run, and a zero-instruction graph (an identity
         // graph) has no node to seed a run at all; without the location runs
         // there would be nothing to retire that launch.
-        add_domain(
-            &mut drivers,
-            &mut seen_domains,
-            schedule.root_location().event_domain_id(),
-            schedule.root_location().engine_id(),
-        );
-        for location in schedule.input_locations() {
-            add_domain(
-                &mut drivers,
-                &mut seen_domains,
-                location.event_domain_id(),
-                location.engine_id(),
-            );
-        }
-        for location in schedule.operation_locations() {
-            add_domain(
-                &mut drivers,
-                &mut seen_domains,
-                location.event_domain_id(),
-                location.engine_id(),
-            );
-        }
-        for node in schedule.nodes() {
-            add_domain(
-                &mut drivers,
-                &mut seen_domains,
-                node.completion().domain(),
-                node.event_domain_witness().engine_id(),
-            );
+        for (domain, engine_id) in schedule.event_domain_seeds() {
+            add_domain(&mut drivers, &mut seen_domains, domain, engine_id);
         }
         let mut runs: TinyVec<[Option<RuntimeOwnedEventDomainRun>; 1]> = TinyVec::new();
         for (domain, engine_id) in drivers {
@@ -1949,40 +1931,6 @@ fn safe_event_domain_panic_message(payload: Box<dyn std::any::Any + Send + 'stat
 
 fn scheduled_execution_cleanup_error(primary: Error, cleanup: Error) -> Error {
     Error::with_suppressed(primary, cleanup)
-}
-
-fn instruction_execution<'a>(
-    schedule: &'a ScheduledGraph,
-    instruction: &ExecInstruction,
-) -> Result<InstructionExecution<'a>> {
-    let Some(operation_index) = instruction.semantic_operation_index else {
-        let location = schedule.root_location();
-        return Ok(InstructionExecution { location });
-    };
-    let location = schedule
-        .operation_locations()
-        .get(operation_index)
-        .ok_or_else(|| {
-            Error::runtime_state(
-                "Runtime::run",
-                ErrorPhase::Execution,
-                format!(
-                    "instruction references semantic operation {operation_index}, but prepared schedule has {} operations",
-                    schedule.operation_locations().len()
-                ),
-            )
-        })?;
-    Ok(InstructionExecution { location })
-}
-
-struct InstructionExecution<'a> {
-    location: &'a ExecutionLocation,
-}
-
-impl<'a> InstructionExecution<'a> {
-    fn location(&self) -> &'a ExecutionLocation {
-        self.location
-    }
 }
 
 pub(crate) struct LocatedExecSlot<'input> {
