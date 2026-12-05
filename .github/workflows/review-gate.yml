@@ -1,10 +1,10 @@
-# Touch: re-register this workflow with the Actions service.
-# Measured on tensor4all-rs: the same file, same event, every run `startup_failure` with zero
-# jobs; re-saving it on the base branch restored the `repository rules review gate` within
-# minutes, and tensor4all-rs#1146 then reported `repository rules review gate  pass`.
-# Nothing below this header changes.
+# Required check: publishes `repository rules review gate` from a `pull_request_target` run.
 #
-# Renamed on 2026-12-03 (tenferro-rs#2877) to obtain a fresh workflow registration; nothing else changed.
+# Since 2026-12-02 GitHub blocks `pull_request_target` in public repositories unless an Actions
+# event policy allows it; a blocked run ends in `startup_failure` with zero jobs. The tensor4all
+# org policy "Allow pull_request_target for review gate" (id 22418) lists this file in its
+# `workflow_path`; keep that list in step if the file is renamed (tenferro-rs#2877).
+# Re-registering or re-saving the workflow does not help.
 name: review bot
 
 # Delta-scoped REPOSITORY_RULES and PERFORMANCE_TIPS review. This workflow runs from the trusted base
