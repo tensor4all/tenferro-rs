@@ -6,12 +6,14 @@ use crate::memory::{
     StorageBuffer,
 };
 use crate::storage::{AllocationGroup, AllocationSlot, DescriptorSlot};
+use crate::types::layout::{
+    checked_view_element_count, tensor_layout_error, try_checked_shape_len, try_compact_layout,
+};
 use crate::types::typed::group_owner::host_metadata;
 use crate::types::{
-    checked_view_element_count, col_major_strides, host_read_guard, host_write_guard, shape_vec,
-    stride_vec, strides_are_col_major_compact, tensor_layout_error, try_checked_shape_len,
-    try_compact_layout, Dynamic, DynamicStorage, Gpu, GroupStorage, Host, HostData, HostStorage,
-    OwnedTensorGroup, TensorScalar, TypedTensor,
+    col_major_strides, host_read_guard, host_write_guard, shape_vec, stride_vec,
+    strides_are_col_major_compact, Dynamic, DynamicStorage, Gpu, GroupStorage, Host, HostData,
+    HostStorage, OwnedTensorGroup, TensorScalar, TypedTensor,
 };
 use tenferro_tensor_core::{DynRank, TensorLayout, TensorRank, ValidationError};
 

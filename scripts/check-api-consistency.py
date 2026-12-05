@@ -72,12 +72,12 @@ MATRIX_EXCLUDED_CRATES = {
 ALLOWED_CANONICAL_TRY_APIS = {
     (
         "tenferro-tensor",
-        "crates/tenferro-tensor/src/types.rs",
+        "crates/tenferro-tensor/src/types/typed/view_mut.rs",
         "try_multi_slice_mut",
     ): "canonical alias-safe mutable view construction",
     (
         "tenferro-tensor",
-        "crates/tenferro-tensor/src/types.rs",
+        "crates/tenferro-tensor/src/types/typed/construct.rs",
         "try_into_rank",
     ): "canonical Rust conversion naming",
     (

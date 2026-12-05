@@ -1,10 +1,11 @@
 //! Representation-independent `TypedTensor` accessors.
 
 use crate::memory::Placement;
-use crate::types::{
+use crate::types::layout::{
     assert_layout_col_major_contiguous, layout_summary, try_linear_offset_for_shape,
-    try_shape_product, Representation, TensorStorageRef, TensorStorageRefMut, TypedTensor,
+    try_shape_product,
 };
+use crate::types::{Representation, TensorStorageRef, TensorStorageRefMut, TypedTensor};
 use tenferro_tensor_core::{TensorLayout, TensorRank};
 
 impl<T, R: TensorRank, D: Representation> std::fmt::Debug for TypedTensor<T, R, D> {
