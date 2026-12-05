@@ -58,12 +58,16 @@ pub(crate) type GradSlot = Arc<Mutex<Option<Arc<AdValueRecord>>>>;
 pub(crate) type WeakGradSlot = Weak<Mutex<Option<Arc<AdValueRecord>>>>;
 
 mod composite;
+mod ops;
 mod residual_audit;
 mod residuals;
 mod semantic;
+mod shape_packing;
 mod variants;
+
 pub(crate) use residuals::{finish_residuals, EagerTrace};
 use semantic::{replay, SemanticValue};
+pub use shape_packing::EagerSliceBuilder;
 
 #[derive(Debug, Default, Clone)]
 struct EagerOpProfileEntry {
@@ -1304,7 +1308,7 @@ impl EagerSession<'_> {
             axes,
             input.shape().len(),
         )?[..];
-        crate::eager_ops::validate_eager_axes("EagerSession::reverse", input.shape().len(), axes)?;
+        ops::validate_eager_axes("EagerSession::reverse", input.shape().len(), axes)?;
         self.run_unary(
             input,
             StdTensorOp::Reverse {
@@ -1590,7 +1594,7 @@ impl EagerSession<'_> {
             )?,
             None => (0..input.shape().len()).collect(),
         };
-        crate::eager_ops::validate_eager_axes(
+        ops::validate_eager_axes(
             "EagerSession::reduce_sum_squares",
             input.shape().len(),
             &axes,
@@ -1628,11 +1632,7 @@ impl EagerSession<'_> {
             )?,
             None => (0..input.shape().len()).collect(),
         };
-        crate::eager_ops::validate_eager_axes(
-            "EagerSession::reduce_prod",
-            input.shape().len(),
-            &axes,
-        )?;
+        ops::validate_eager_axes("EagerSession::reduce_prod", input.shape().len(), &axes)?;
         self.run_unary(input, StdTensorOp::ReduceProd { axes })
     }
 
@@ -1666,11 +1666,7 @@ impl EagerSession<'_> {
             )?,
             None => (0..input.shape().len()).collect(),
         };
-        crate::eager_ops::validate_eager_axes(
-            "EagerSession::reduce_max",
-            input.shape().len(),
-            &axes,
-        )?;
+        ops::validate_eager_axes("EagerSession::reduce_max", input.shape().len(), &axes)?;
         self.run_unary(input, StdTensorOp::ReduceMax { axes })
     }
 
@@ -1704,11 +1700,7 @@ impl EagerSession<'_> {
             )?,
             None => (0..input.shape().len()).collect(),
         };
-        crate::eager_ops::validate_eager_axes(
-            "EagerSession::reduce_min",
-            input.shape().len(),
-            &axes,
-        )?;
+        ops::validate_eager_axes("EagerSession::reduce_min", input.shape().len(), &axes)?;
         self.run_unary(input, StdTensorOp::ReduceMin { axes })
     }
 
@@ -2645,7 +2637,7 @@ impl EagerSession<'_> {
         for operand in operands {
             self.ensure_runtime(operand)?;
         }
-        if !crate::eager_ops::untracked_fast_path_allowed(operands) {
+        if !ops::untracked_fast_path_allowed(operands) {
             return Err(Error::unsupported(
                 op,
                 ErrorPhase::Execution,
@@ -3140,12 +3132,10 @@ impl EagerSession<'_> {
     ) -> Result<EagerTensor> {
         self.ensure_runtime(lhs)?;
         self.ensure_runtime(rhs)?;
-        if let Some(out) =
-            crate::eager_ops::untracked_broadcast_op(name, &[lhs, rhs], &op, &mut *self.engine)?
-        {
+        if let Some(out) = ops::untracked_broadcast_op(name, &[lhs, rhs], &op, &mut *self.engine)? {
             return Ok(out);
         }
-        let (lhs, rhs) = crate::eager_ops::broadcast_binary_in_session(name, lhs, rhs, self)?;
+        let (lhs, rhs) = ops::broadcast_binary_in_session(name, lhs, rhs, self)?;
         EagerTensor::nary_op_in_session(&[lhs.as_ref(), rhs.as_ref()], op, &mut *self.engine)
     }
 
@@ -3160,16 +3150,13 @@ impl EagerSession<'_> {
         self.ensure_runtime(first)?;
         self.ensure_runtime(second)?;
         self.ensure_runtime(third)?;
-        if let Some(out) = crate::eager_ops::untracked_broadcast_op(
-            name,
-            &[first, second, third],
-            &op,
-            &mut *self.engine,
-        )? {
+        if let Some(out) =
+            ops::untracked_broadcast_op(name, &[first, second, third], &op, &mut *self.engine)?
+        {
             return Ok(out);
         }
         let (first, second, third) =
-            crate::eager_ops::broadcast_ternary_in_session(name, first, second, third, self)?;
+            ops::broadcast_ternary_in_session(name, first, second, third, self)?;
         EagerTensor::nary_op_in_session(&[&first, &second, &third], op, &mut *self.engine)
     }
 

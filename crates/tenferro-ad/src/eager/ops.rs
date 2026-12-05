@@ -26,7 +26,7 @@ use tenferro_runtime::ad_support::RetainedValue;
 /// kernel may run directly only when no gradient or semantic-trace recording
 /// would be lost. Tracked operands, or active semantic capture, keep the
 /// recorded primitive path.
-pub(crate) fn untracked_fast_path_allowed(tensors: &[&EagerTensor]) -> bool {
+pub(super) fn untracked_fast_path_allowed(tensors: &[&EagerTensor]) -> bool {
     !eager_grad_recording_enabled()
         || (!eager_capture_active() && !tensors.iter().any(|tensor| tensor.requires_grad))
 }
@@ -41,7 +41,7 @@ fn gpu_resident(read: &tenferro_tensor::TensorRead<'_>) -> bool {
 
 /// `read` broadcast to `shape` as a zero-stride view, its axes aligned with the trailing axes of
 /// `shape` (the eager surface's implicit-broadcast rule).
-pub(crate) fn trailing_broadcast_view<'a>(
+pub(super) fn trailing_broadcast_view<'a>(
     read: tenferro_tensor::TensorRead<'a>,
     shape: &[usize],
 ) -> Result<tenferro_tensor::TensorRead<'a>> {
@@ -60,7 +60,7 @@ pub(crate) fn trailing_broadcast_view<'a>(
 /// GPU: the CUDA elementwise entries read such a view in place, so the operation runs without the
 /// explicit eager `broadcast_in_dim`, which duplicates its base (#2701). Other engines keep the
 /// recorded broadcast.
-pub(crate) fn broadcast_views_allowed(tensors: &[&EagerTensor]) -> bool {
+pub(super) fn broadcast_views_allowed(tensors: &[&EagerTensor]) -> bool {
     untracked_fast_path_allowed(tensors)
         && tensors
             .iter()
@@ -69,7 +69,7 @@ pub(crate) fn broadcast_views_allowed(tensors: &[&EagerTensor]) -> bool {
 
 impl EagerTensor {
     /// Run `op` untracked on `reads` and bind its single output to `ctx`.
-    pub(crate) fn untracked_op_on_reads(
+    pub(super) fn untracked_op_on_reads(
         ctx: Arc<crate::eager::EagerRuntime>,
         op: &StdTensorOp,
         reads: &[tenferro_tensor::TensorRead<'_>],
@@ -85,7 +85,7 @@ impl EagerTensor {
 
 /// An untracked elementwise op whose operands differ in shape, read through zero-stride views
 /// instead of explicit eager broadcasts, or `None` when the recorded path must run.
-pub(crate) fn untracked_broadcast_op(
+pub(super) fn untracked_broadcast_op(
     name: &'static str,
     tensors: &[&EagerTensor],
     op: &StdTensorOp,
@@ -111,7 +111,7 @@ pub(crate) fn untracked_broadcast_op(
     EagerTensor::untracked_op_on_reads(Arc::clone(&first.ctx), op, &reads, session).map(Some)
 }
 
-pub(crate) fn broadcast_binary_in_session<'a>(
+pub(super) fn broadcast_binary_in_session<'a>(
     op: &'static str,
     lhs: &'a EagerTensor,
     rhs: &'a EagerTensor,
@@ -133,7 +133,7 @@ pub(crate) fn broadcast_binary_in_session<'a>(
     ))
 }
 
-pub(crate) fn broadcast_ternary_in_session(
+pub(super) fn broadcast_ternary_in_session(
     op: &'static str,
     first: &EagerTensor,
     second: &EagerTensor,
@@ -185,7 +185,7 @@ fn ensure_same_context(lhs: &EagerTensor, rhs: &EagerTensor) -> Result<()> {
 }
 
 impl EagerTensor {
-    pub(crate) fn reduce_sum_in_session(
+    pub(super) fn reduce_sum_in_session(
         &self,
         axes: Option<&[usize]>,
         session: &mut dyn tenferro_tensor::Engine,
@@ -195,7 +195,7 @@ impl EagerTensor {
         Self::nary_op_in_session(&[self], StdTensorOp::ReduceSum { axes }, session)
     }
 
-    pub(crate) fn transpose_in_session(
+    pub(super) fn transpose_in_session(
         &self,
         perm: &[usize],
         session: &mut dyn tenferro_tensor::Engine,
@@ -213,7 +213,7 @@ impl EagerTensor {
         )
     }
 
-    pub(crate) fn reshape_in_session(
+    pub(super) fn reshape_in_session(
         &self,
         shape: &[usize],
         session: &mut dyn tenferro_tensor::Engine,
@@ -230,7 +230,7 @@ impl EagerTensor {
         Self::nary_op_in_session(&[self], op, session)
     }
 
-    pub(crate) fn slice_in_session(
+    pub(super) fn slice_in_session(
         &self,
         config: SliceConfig,
         session: &mut dyn tenferro_tensor::Engine,
@@ -241,7 +241,7 @@ impl EagerTensor {
         Self::nary_retained_op_in_session(&[self], StdTensorOp::Slice(config), value, session)
     }
 
-    pub(crate) fn broadcast_in_dim_in_session(
+    pub(super) fn broadcast_in_dim_in_session(
         &self,
         shape: &[usize],
         dims: &[usize],
@@ -273,7 +273,7 @@ impl EagerTensor {
         Ok(Arc::new(build(self.retained_record())?))
     }
 
-    pub(crate) fn nary_retained_op_in_session(
+    pub(super) fn nary_retained_op_in_session(
         tensors: &[&Self],
         op: StdTensorOp,
         value: Arc<AdValueRecord>,
@@ -322,7 +322,7 @@ impl EagerTensor {
         Ok(result)
     }
 
-    pub(crate) fn nary_op_in_session(
+    pub(super) fn nary_op_in_session(
         tensors: &[&Self],
         op: StdTensorOp,
         session: &mut dyn tenferro_tensor::Engine,
@@ -431,7 +431,7 @@ fn single_session_output(op: &StdTensorOp, outputs: Vec<Tensor>) -> Result<Tenso
     Ok(output)
 }
 
-pub(crate) fn validate_eager_axes(op: &'static str, rank: usize, axes: &[usize]) -> Result<()> {
+pub(super) fn validate_eager_axes(op: &'static str, rank: usize, axes: &[usize]) -> Result<()> {
     tenferro_tensor::validate::validate_unique_axes(op, "axes", rank, axes)
         .map_err(Error::TensorRuntime)
 }

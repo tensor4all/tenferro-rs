@@ -82,7 +82,7 @@ fn eager_generated_constant_and_shape_outputs_are_uploaded_before_backend_ops() 
 
 #[test]
 fn eager_index_select_imports_hidden_indices_through_borrowed_session() {
-    let shape_packing = ad_source("shape_packing.rs");
+    let shape_packing = ad_source("eager/shape_packing.rs");
     let index_select = source_section(
         &shape_packing,
         "pub fn index_select(",
