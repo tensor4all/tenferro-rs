@@ -38,13 +38,13 @@ ledger = ["threadteam/ledger"]
 # dot execution, cache hit or not.
 route-report = []
 # Dtype kernels, forwarded to the kernel crates. `dtype-c32` implies `dtype-f32`, `dtype-c64` implies `dtype-f64`.
-dtype-f64 = ["tenferro-cpu-basic/dtype-f64", "tenferro-internal-cpu-kernels/dtype-f64", "tenferro-cpu-fused?/dtype-f64"]
-dtype-f32 = ["tenferro-cpu-basic/dtype-f32", "tenferro-internal-cpu-kernels/dtype-f32", "tenferro-cpu-fused?/dtype-f32"]
-dtype-c64 = ["dtype-f64", "tenferro-cpu-basic/dtype-c64", "tenferro-internal-cpu-kernels/dtype-c64", "tenferro-cpu-fused?/dtype-c64"]
-dtype-c32 = ["dtype-f32", "tenferro-cpu-basic/dtype-c32", "tenferro-internal-cpu-kernels/dtype-c32", "tenferro-cpu-fused?/dtype-c32"]
-dtype-i32 = ["tenferro-cpu-basic/dtype-i32", "tenferro-internal-cpu-kernels/dtype-i32", "tenferro-cpu-fused?/dtype-i32"]
-dtype-i64 = ["tenferro-cpu-basic/dtype-i64", "tenferro-internal-cpu-kernels/dtype-i64", "tenferro-cpu-fused?/dtype-i64"]
-dtype-bool = ["tenferro-cpu-basic/dtype-bool", "tenferro-internal-cpu-kernels/dtype-bool", "tenferro-cpu-fused?/dtype-bool"]
+dtype-f64 = ["tenferro-cpu-basic/dtype-f64", "strided-kernel/dtype-f64", "tenferro-internal-cpu-kernels/dtype-f64", "tenferro-cpu-fused?/dtype-f64", "cpueinsum/dtype-f64"]
+dtype-f32 = ["tenferro-cpu-basic/dtype-f32", "strided-kernel/dtype-f32", "tenferro-internal-cpu-kernels/dtype-f32", "tenferro-cpu-fused?/dtype-f32", "cpueinsum/dtype-f32"]
+dtype-c64 = ["dtype-f64", "tenferro-cpu-basic/dtype-c64", "strided-kernel/dtype-c64", "tenferro-internal-cpu-kernels/dtype-c64", "tenferro-cpu-fused?/dtype-c64", "cpueinsum/dtype-c64"]
+dtype-c32 = ["dtype-f32", "tenferro-cpu-basic/dtype-c32", "strided-kernel/dtype-c32", "tenferro-internal-cpu-kernels/dtype-c32", "tenferro-cpu-fused?/dtype-c32", "cpueinsum/dtype-c32"]
+dtype-i32 = ["tenferro-cpu-basic/dtype-i32", "strided-kernel/dtype-i32", "tenferro-internal-cpu-kernels/dtype-i32", "tenferro-cpu-fused?/dtype-i32"]
+dtype-i64 = ["tenferro-cpu-basic/dtype-i64", "strided-kernel/dtype-i64", "tenferro-internal-cpu-kernels/dtype-i64", "tenferro-cpu-fused?/dtype-i64"]
+dtype-bool = ["tenferro-cpu-basic/dtype-bool", "strided-kernel/dtype-bool", "tenferro-internal-cpu-kernels/dtype-bool", "tenferro-cpu-fused?/dtype-bool"]
 # Op families. `fused` compiles the fused elementwise executor (`tenferro-cpu-fused`), `nn` the softmax
 # and fused-activation kernels (`strided-nn`, `elem-simd-math`), `simd-math` the vectorised `exp`/`log`/... kernels
 # (`elem-simd-math`); with `simd-math` off the same op runs the scalar `libm` path.

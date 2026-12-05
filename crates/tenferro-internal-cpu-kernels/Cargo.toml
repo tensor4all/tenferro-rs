@@ -23,13 +23,13 @@ name = "tenferro_internal_cpu_kernels"
 
 [features]
 # Dtype kernels, forwarded to `tenferro-cpu-basic`. `dtype-c32` implies `dtype-f32`, `dtype-c64` implies `dtype-f64`.
-dtype-f64 = ["tenferro-cpu-basic/dtype-f64"]
-dtype-f32 = ["tenferro-cpu-basic/dtype-f32"]
-dtype-c64 = ["dtype-f64", "tenferro-cpu-basic/dtype-c64"]
-dtype-c32 = ["dtype-f32", "tenferro-cpu-basic/dtype-c32"]
-dtype-i32 = ["tenferro-cpu-basic/dtype-i32"]
-dtype-i64 = ["tenferro-cpu-basic/dtype-i64"]
-dtype-bool = ["tenferro-cpu-basic/dtype-bool"]
+dtype-f64 = ["tenferro-cpu-basic/dtype-f64", "strided-kernel/dtype-f64"]
+dtype-f32 = ["tenferro-cpu-basic/dtype-f32", "strided-kernel/dtype-f32"]
+dtype-c64 = ["dtype-f64", "tenferro-cpu-basic/dtype-c64", "strided-kernel/dtype-c64"]
+dtype-c32 = ["dtype-f32", "tenferro-cpu-basic/dtype-c32", "strided-kernel/dtype-c32"]
+dtype-i32 = ["tenferro-cpu-basic/dtype-i32", "strided-kernel/dtype-i32"]
+dtype-i64 = ["tenferro-cpu-basic/dtype-i64", "strided-kernel/dtype-i64"]
+dtype-bool = ["tenferro-cpu-basic/dtype-bool", "strided-kernel/dtype-bool"]
 # Every kernel; a plain union of the `dtype-*` and op-family features above.
 full = ["dtype-f64", "dtype-f32", "dtype-c64", "dtype-c32", "dtype-i32", "dtype-i64", "dtype-bool"]
 default = ["full"]
