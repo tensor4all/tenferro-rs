@@ -6,8 +6,9 @@
 //! manipulation), evaluated in a fixed order. The same input therefore gives
 //! the same bits on every platform; no platform `log`, `sin` or `cos` is
 //! called. They are not correctly rounded functions: the accuracy target is
-//! 2 ulp, checked against mpmath in `tests/math.rs` (≤ 2 ulp (target); measured
-//! maximum about 1.04 ulp for f64 `sincospi`, below 1 ulp elsewhere).
+//! 2 ulp, checked against mpmath in `tests/math.rs` (the frozen points are
+//! within 1 ulp of the value rounded once; the worst f64 `sincospi` error
+//! found is 1.04 ulp, see `reference/samples.py`).
 //!
 //! - `log`: `x = 2^k m` with `m` in `[sqrt(1/2), sqrt(2))`, `f = m - 1`,
 //!   `s = f / (2 + f)` and `log(1 + f) = f - hfsq + s (hfsq + R(s^2))` with
@@ -223,8 +224,9 @@ reproducible_math! {
 /// The function is a fixed sequence of IEEE 754 operations that every backend
 /// rounds correctly (`+`, `-`, `*`, `/`, explicit `fma`, bit manipulation), so
 /// the same input gives the same bits everywhere; no platform `log` is called.
-/// It is not a correctly rounded logarithm: the result is within 2 ulp of the
-/// exact value (≤ 2 ulp (target); measured maximum below 1 ulp in the tests). The method is fdlibm's reduction
+/// It is not a correctly rounded logarithm: the accuracy target is 2 ulp of the
+/// exact value (the frozen points in the tests are within 1 ulp). The method is
+/// fdlibm's reduction
 /// `x = 2^k (1 + f)`, `s = f / (2 + f)`, with a truncated Taylor series of
 /// `atanh`.
 ///
@@ -252,8 +254,9 @@ pub fn log<T: crate::RandomFloat>(x: T) -> T {
 /// operations, so the same input gives the same bits on every backend; no
 /// platform `sin` or `cos` is called. The argument is reduced exactly
 /// (`x = n/2 + r`, `|r| <= 1/4`), so no rounded `pi` enters, and each result is
-/// within 2 ulp of the exact value (≤ 2 ulp (target); measured maximum about
-/// 1.04 ulp for f64 `sincospi`, below 1 ulp for f32).
+/// within the 2 ulp target (the frozen points are within 1 ulp of the value
+/// rounded once; the worst f64 error found is 1.04 ulp, see
+/// `reference/samples.py`).
 ///
 /// Following IEEE 754 `sinPi`/`cosPi`, the sine of an integer is a zero with
 /// the sign of `x` and the cosine of a half-integer is `+0`. A NaN or infinite
