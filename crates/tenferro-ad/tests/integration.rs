@@ -23,6 +23,8 @@ mod convenience_api;
 mod cpu_backend;
 #[path = "integration/deep_reverse_mode_prepare.rs"]
 mod deep_reverse_mode_prepare;
+#[path = "integration/direct_run_entry.rs"]
+mod direct_run_entry;
 #[path = "integration/dot_general_validation.rs"]
 mod dot_general_validation;
 #[path = "integration/dtype_propagation.rs"]

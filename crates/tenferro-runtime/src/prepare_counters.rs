@@ -23,6 +23,8 @@ thread_local! {
     static OPTIMIZER_RUNS: Cell<u64> = const { Cell::new(0) };
     static COMPACT_DIGESTS: Cell<u64> = const { Cell::new(0) };
     static EXACT_EQS: Cell<u64> = const { Cell::new(0) };
+    static CACHED_RUNS: Cell<u64> = const { Cell::new(0) };
+    static DIRECT_RUNS: Cell<u64> = const { Cell::new(0) };
 }
 
 fn bump(counter: &'static std::thread::LocalKey<Cell<u64>>) {
@@ -71,4 +73,24 @@ pub(crate) fn compact_digest_count() -> u64 {
 /// Structural equality checks on this thread.
 pub(crate) fn exact_eq_count() -> u64 {
     read(&EXACT_EQS)
+}
+
+/// Count one `run_cached` execution taken from `run_direct` (not eligible).
+pub(crate) fn count_cached_run() {
+    bump(&CACHED_RUNS);
+}
+
+/// Count one execution that took the direct entry.
+pub(crate) fn count_direct_run() {
+    bump(&DIRECT_RUNS);
+}
+
+/// `run_direct` calls that fell back to `run_cached` on this thread.
+pub(crate) fn cached_run_count() -> u64 {
+    read(&CACHED_RUNS)
+}
+
+/// `run_direct` calls that ran inline on this thread.
+pub(crate) fn direct_run_count() -> u64 {
+    read(&DIRECT_RUNS)
 }

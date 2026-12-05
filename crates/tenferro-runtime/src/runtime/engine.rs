@@ -180,6 +180,14 @@ pub trait ExecutionEngine: Engine {
         Arc::new(ImmediateEventDomainDriver::new())
     }
 
+    /// Whether every launch completes before it returns and submission order
+    /// alone orders the work (a synchronous host engine). The default is
+    /// `false`; [`crate::Runtime::run_direct`] uses the event-domain envelope
+    /// only when this is `false`.
+    fn completes_launches_inline(&self) -> bool {
+        false
+    }
+
     /// Take ownership of an event-domain run whose launches may still be running.
     ///
     /// The runtime calls this after a run's outputs have been collected. An

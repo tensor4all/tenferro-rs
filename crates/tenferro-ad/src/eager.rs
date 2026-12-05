@@ -317,7 +317,7 @@ pub(crate) fn run_prepared_proved_on(
     prepared: &Prepared,
     inputs: &[TensorRead<'_>],
 ) -> Result<Vec<Tensor>> {
-    let outputs = runtime.run_cached(&mut *engine, prepared, inputs)?;
+    let outputs = runtime.run_direct(&mut *engine, prepared, inputs)?;
     outputs
         .into_iter()
         .map(|output| output.into_tensor(&mut *engine).map_err(Error::from))

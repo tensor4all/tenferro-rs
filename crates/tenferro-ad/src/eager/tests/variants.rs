@@ -876,3 +876,33 @@ fn lookup_cost_report() {
         }
     }
 }
+
+/// tenferro-rs#2874 stage 2: after warm-up, no node of an `exp` chain's
+/// backward takes the `Runtime::run_cached` envelope; every one runs direct.
+#[test]
+fn exp_chain_backward_takes_no_run_cached_envelope() {
+    let ctx = EagerRuntime::new().unwrap();
+    let chain = |s: &mut crate::EagerSession<'_>, x: &EagerTensor| {
+        let mut y = s.exp(x)?;
+        for _ in 0..9 {
+            y = s.exp(&y)?;
+        }
+        Ok(y)
+    };
+    let x = vec_f32(&ctx, &[0.01, 0.02, 0.03, 0.04]);
+    backward_of(&ctx, &x, chain); // warm-up: derives and prepares
+    let (d0, f0) = (
+        tenferro_runtime::run_direct_count(),
+        tenferro_runtime::run_direct_fallback_count(),
+    );
+    backward_of(&ctx, &x, chain);
+    assert_eq!(
+        tenferro_runtime::run_direct_fallback_count() - f0,
+        0,
+        "per-node run_cached calls"
+    );
+    assert!(
+        tenferro_runtime::run_direct_count() - d0 >= 10,
+        "every exp node and the sum run direct"
+    );
+}

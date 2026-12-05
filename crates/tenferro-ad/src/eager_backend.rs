@@ -126,6 +126,10 @@ impl ExecutionEngine for RecordingEngine {
         self.inner.event_domain_driver()
     }
 
+    fn completes_launches_inline(&self) -> bool {
+        self.inner.completes_launches_inline()
+    }
+
     fn as_any_mut(&mut self) -> &mut dyn std::any::Any {
         self.inner.as_any_mut()
     }

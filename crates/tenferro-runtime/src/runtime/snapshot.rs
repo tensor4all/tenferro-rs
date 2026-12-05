@@ -1101,6 +1101,23 @@ impl Runtime {
         super::execution::run_cached(self, engine, prepared, inputs)
     }
 
+    /// Run `prepared` like [`Self::run_cached`], skipping the event-domain
+    /// envelope when the engine completes launches inline (host engines) and
+    /// the schedule is flat and single-domain; every other case is
+    /// [`Self::run_cached`].
+    ///
+    /// # Errors
+    ///
+    /// The errors of [`Self::run_cached`].
+    pub fn run_direct<'a>(
+        &self,
+        engine: &mut dyn super::ExecutionEngine,
+        prepared: &'a super::Prepared,
+        inputs: &[TensorRead<'a>],
+    ) -> crate::Result<Vec<super::Output<'a>>> {
+        super::execution::run_direct(self, engine, prepared, inputs)
+    }
+
     /// Pay `prepared`'s first execution now: run it once and wait for it.
     ///
     /// A prepared program is specialized to its input signature, so one
