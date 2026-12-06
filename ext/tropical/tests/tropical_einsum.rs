@@ -17,16 +17,10 @@ fn independent_symbolic_contract_enforces_repeated_tropical_labels() {
     let mut compiler = GraphCompiler::new();
 
     compiler
-        .compile_with_input_specs(
-            &output,
-            &[(&lhs, DType::F64, &[2, 3]), (&rhs, DType::F64, &[3, 4])],
-        )
+        .compile(&[&output], &[&lhs, &rhs])
         .expect("equal contracted axes should compile");
     let error = compiler
-        .compile_with_input_specs(
-            &output,
-            &[(&lhs, DType::F64, &[2, 3]), (&rhs, DType::F64, &[5, 4])],
-        )
+        .compile(&[&output], &[&lhs, &rhs])
         .expect_err("unequal contracted axes must fail before execution");
     assert!(matches!(
         error,

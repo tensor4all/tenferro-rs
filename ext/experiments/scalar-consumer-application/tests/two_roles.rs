@@ -106,7 +106,9 @@ fn run<S: ScalarSupport>(
 
     let (runtime, mut engine) = runtime_with_support(contribution);
     let mut compiler = GraphCompiler::new();
-    let program = compiler.compile(&gradient).expect("compiled program");
+    let program = compiler
+        .compile(&[&gradient], &[])
+        .expect("compiled program");
     let results =
         run_on_engine(&runtime, &mut engine, &program, &[]).expect("executed the program");
     assert_eq!(results.len(), 1);

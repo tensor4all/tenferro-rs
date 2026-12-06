@@ -321,7 +321,7 @@ fn a_traced_convert_of_a_program_input_view_stages_nothing() {
         .expect("traced cast");
     let mut compiler = GraphCompiler::new();
     let program = compiler
-        .compile_with_input_specs(&converted, &[(&placeholder, DType::F64, [2, 3].as_slice())])
+        .compile(&[&converted], &[&placeholder])
         .expect("compile the traced convert");
 
     // The program input as a view over the head of a larger buffer; the poison tail is never read.

@@ -67,7 +67,7 @@ let trace = TraceContext::new();
 let a_in = trace.input_concrete_shape(a.dtype(), &[2, 3])?;
 let b_in = trace.input_concrete_shape(b.dtype(), &[3, 2])?;
 let product = trace.einsum(&[&a_in, &b_in], "ij,jk->ik")?;
-let program = GraphCompiler::new().compile(&product)?;
+let program = GraphCompiler::new().compile(&[&product], &[])?;
 
 let mut engine = CpuEngine::serial();
 let mut builder = Runtime::builder();
@@ -99,7 +99,7 @@ let trace = TraceContext::new();
 let input = trace.input_concrete_shape(tenferro_runtime::DType::F64, &[2])?;
 let output = trace.einsum(&[&input], "i->i")?;
 // Compile the shape-specialized program once.
-let program = GraphCompiler::new().compile(&output)?;
+let program = GraphCompiler::new().compile(&[&output], &[])?;
 
 // Reuse one engine, extension registration, runtime and prepared program for
 // repeated inputs: `prepare` runs once, `run` replays it.

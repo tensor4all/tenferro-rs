@@ -26,10 +26,9 @@ fn run_traced_on_read(
     read: TensorRead<'_>,
 ) -> Tensor {
     let runtime: Runtime = cpu_runtime();
-    let shape = read.shape().to_vec();
     let mut compiler = GraphCompiler::new();
     let program = compiler
-        .compile_with_input_specs(output, &[(placeholder, read.dtype(), &shape)])
+        .compile(&[output], &[placeholder])
         .expect("compile the traced output");
 
     let mut engine = tenferro_cpu::CpuEngine::serial();

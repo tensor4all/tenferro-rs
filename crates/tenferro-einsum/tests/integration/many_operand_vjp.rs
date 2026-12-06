@@ -49,12 +49,14 @@ fn traced_einsum_vjp_with_65_operands_reads_every_residual() {
         .from_tensor_concrete_shape(vector([1.0, 1.0]))
         .unwrap();
 
-    let forward = support::run_one(&GraphCompiler::new().compile(&output).unwrap(), &[]).unwrap();
+    let forward =
+        support::run_one(&GraphCompiler::new().compile(&[&output], &[]).unwrap(), &[]).unwrap();
     assert_eq!(forward.as_slice::<f64>().unwrap(), &[2.0, 3.0]);
 
     for (k, expected) in [(0, [2.0, 3.0]), (OPERANDS - 1, [1.0, 1.0])] {
         let grad = ad.vjp(&output, &leaves[k], &cotangent).unwrap();
-        let grad = support::run_one(&GraphCompiler::new().compile(&grad).unwrap(), &[]).unwrap();
+        let grad =
+            support::run_one(&GraphCompiler::new().compile(&[&grad], &[]).unwrap(), &[]).unwrap();
         assert_eq!(grad.as_slice::<f64>().unwrap(), &expected, "operand {k}");
     }
 }

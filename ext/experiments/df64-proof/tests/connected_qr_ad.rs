@@ -113,7 +113,7 @@ fn the_connected_qr_program_gives_the_expected_gradient() {
     let runtime = runtime_with_module();
     let mut compiler = GraphCompiler::new();
     let program = compiler
-        .compile(gradient)
+        .compile(&[gradient], &[])
         .expect("compiled reverse program");
     let results = run_on_fresh_engine(&runtime, &program, &[]).expect("executed reverse program");
 
@@ -157,7 +157,7 @@ fn the_connected_qr_program_forward_tangent_matches_an_independent_derivative() 
     let runtime = runtime_with_module();
     let mut compiler = GraphCompiler::new();
     let program = compiler
-        .compile(&forward)
+        .compile(&[&forward], &[])
         .expect("compiled forward program");
     let results = run_on_fresh_engine(&runtime, &program, &[]).expect("executed forward program");
 
@@ -211,7 +211,7 @@ fn the_second_connected_graph_returns_a_gradient_in_the_input_dtype() {
     let runtime = runtime_with_module();
     let mut compiler = GraphCompiler::new();
     let program = compiler
-        .compile(gradient)
+        .compile(&[gradient], &[])
         .expect("compiled reverse program");
     let results = run_on_fresh_engine(&runtime, &program, &[]).expect("executed reverse program");
 

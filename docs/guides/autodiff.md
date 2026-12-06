@@ -88,7 +88,7 @@ let ad = AdContext::builder().build()?;
 let grad = ad.grad(&loss, &x)?;
 
 let mut compiler = GraphCompiler::new();
-let program = compiler.compile(&grad)?;
+let program = compiler.compile(&[&grad], &[])?;
 let mut engine = CpuEngine::serial();
 let mut builder = Runtime::builder();
 builder.register_engine(tenferro_cpu::runtime_engine_registration(&engine)?)?;
@@ -120,7 +120,7 @@ let ad = AdContext::builder()
     .build()?;
 let loss = factor.reduce_sum(Some(&[0, 1]))?;
 let grad_a = ad.grad(&loss, &a)?;
-let program = compiler.compile(&grad_a)?;
+let program = compiler.compile(&[&grad_a], &[])?;
 
 let mut engine = CpuEngine::serial();
 let mut builder = Runtime::builder();
@@ -162,7 +162,7 @@ let mut compiler = GraphCompiler::new();
 let y = a.matmul(&b)?;
 let ad = AdContext::builder().build()?;
 let ct_a = ad.vjp(&y, &a, &cotangent)?;
-let program = compiler.compile(&ct_a)?;
+let program = compiler.compile(&[&ct_a], &[])?;
 
 let mut engine = CpuEngine::serial();
 let mut builder = Runtime::builder();
@@ -206,7 +206,7 @@ let mut compiler = GraphCompiler::new();
 let y = a.matmul(&b)?;
 let ad = AdContext::builder().build()?;
 let dy = ad.jvp(&y, &a, &tangent)?;
-let program = compiler.compile(&dy)?;
+let program = compiler.compile(&[&dy], &[])?;
 
 let mut engine = CpuEngine::serial();
 let mut builder = Runtime::builder();

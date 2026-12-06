@@ -66,7 +66,7 @@ let b = trace.from_vec_col_major(vec![2, 2], vec![2.0_f64, 0.0, -1.0, 5.0])?;
 let out = tropical_dot_general_fused(&a, &b)?;
 
 let mut compiler = GraphCompiler::new();
-let program = compiler.compile(&out)?;
+let program = compiler.compile(&[&out], &[])?;
 let mut engine = CpuEngine::serial();
 let mut builder = Runtime::builder();
 builder.register_engine(runtime_engine_registration(&engine)?)?;

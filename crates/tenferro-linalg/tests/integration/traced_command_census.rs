@@ -114,7 +114,7 @@ fn evaluate(
     let a = traced(&trace, &[2, 2], data);
     let (loss, gradient) = loss_and_gradient(&a, &ad_context());
     let program = GraphCompiler::new()
-        .compile_many(&[&loss, &gradient])
+        .compile(&[&loss, &gradient], &[])
         .unwrap();
     let prepared = runtime
         .prepare(

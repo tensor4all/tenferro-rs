@@ -435,9 +435,8 @@ fn test_gpu_scale_real_and_scale_complex_match_cpu() {
             let scaled = apply(&placeholder).unwrap();
             // The binding is borrowed, not duplicated: a device-backed tensor cannot
             // be cloned through host data.
-            let specs = [(&placeholder, binding.dtype(), binding.shape())];
             let program = GraphCompiler::new()
-                .compile_with_input_specs(&scaled, &specs)
+                .compile(&[&scaled], &[&placeholder])
                 .unwrap();
             crate::support::run_on(engine, runtime, &program, &[binding])
                 .unwrap()

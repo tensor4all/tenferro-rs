@@ -251,7 +251,7 @@ fn four_input_extension_vjp_emits_one_force_node_and_executes_once() {
         .unwrap();
     let runtime = runtime_builder.build().unwrap();
     let mut compiler = GraphCompiler::new();
-    let program = compiler.compile_many(&force_outputs).unwrap();
+    let program = compiler.compile(&force_outputs, &[]).unwrap();
     let outputs = crate::support::run_on_cpu(&runtime, &program, &[]).unwrap();
 
     let expected = [120.0, 80.0, 60.0, 48.0];
@@ -268,7 +268,7 @@ fn four_input_extension_vjp_emits_one_force_node_and_executes_once() {
         .map(|value| value.unwrap())
         .collect::<Vec<_>>();
     let subset_refs = subset.iter().collect::<Vec<_>>();
-    let subset_program = compiler.compile_many(&subset_refs).unwrap();
+    let subset_program = compiler.compile(&subset_refs, &[]).unwrap();
     let subset_outputs = crate::support::run_on_cpu(&runtime, &subset_program, &[]).unwrap();
     for (output, expected) in subset_outputs.iter().zip([120.0, 60.0]) {
         assert_eq!(output.as_slice::<f64>().unwrap(), &[expected]);

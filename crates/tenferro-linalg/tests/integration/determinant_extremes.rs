@@ -10,7 +10,7 @@ fn evaluate(a: &TracedTensor, input: Tensor) -> Vec<Tensor> {
     } = a.slogdet().unwrap();
     let det = a.det().unwrap();
     let program = GraphCompiler::new()
-        .compile_many(&[&det, &sign, &logabsdet])
+        .compile(&[&det, &sign, &logabsdet], &[])
         .unwrap();
     let mut backend = tenferro_cpu::CpuEngine::serial();
     let runtime = super::support::cpu_runtime_with_linalg(&backend).unwrap();

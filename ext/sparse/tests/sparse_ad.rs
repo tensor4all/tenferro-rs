@@ -111,7 +111,9 @@ fn cpu_runtime_with_sparse(engine: &CpuEngine) -> Runtime {
 
 fn run_values(values: &TracedTensor) -> Tensor {
     let mut compiler = GraphCompiler::new();
-    let program = compiler.compile(values).expect("compile sparse graph");
+    let program = compiler
+        .compile(&[values], &[])
+        .expect("compile sparse graph");
     let mut engine = CpuEngine::serial();
     let runtime = cpu_runtime_with_sparse(&engine);
     let reads: Vec<TensorRead<'_>> = Vec::new();
@@ -205,7 +207,7 @@ fn tangent_shape_constraint_rejects_independent_sparse_tangent_mismatch() -> Tes
     let output = sparse_matmul(&lhs, &rhs)?;
     let jvp = sparse_ad().jvp(output.values(), lhs.values(), &tangent)?;
     let mut compiler = GraphCompiler::new();
-    compiler.compile(&jvp)?;
+    compiler.compile(&[&jvp], &[])?;
 
     let mismatched_tangent = symbolic_values(&trace, 4);
     let error = sparse_ad()

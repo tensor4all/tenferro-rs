@@ -270,9 +270,7 @@ fn prepared_routes(c: &mut Criterion) {
     let x = trace.input_symbolic_shape(DType::F64, 1).expect("input");
     let squared = (&x * &x).expect("square");
     let y = (&squared + &x).expect("shift");
-    let program = GraphCompiler::new()
-        .compile_with_input_specs(&y, &[(&x, DType::F64, &[256])])
-        .expect("compile");
+    let program = GraphCompiler::new().compile(&[&y], &[&x]).expect("compile");
     let host = Tensor::from_vec_col_major(
         vec![256],
         (0..256).map(|index| (index as f64) * 0.01).collect(),
@@ -347,9 +345,7 @@ fn prepared_matmul_chain(c: &mut Criterion) {
     for _ in 1..MATMULS {
         y = y.matmul(&x).expect("chained matmul");
     }
-    let program = GraphCompiler::new()
-        .compile_with_input_specs(&y, &[(&x, DType::F64, &[SIZE, SIZE])])
-        .expect("compile");
+    let program = GraphCompiler::new().compile(&[&y], &[&x]).expect("compile");
     let host = Tensor::from_vec_col_major(
         vec![SIZE, SIZE],
         (0..SIZE * SIZE)

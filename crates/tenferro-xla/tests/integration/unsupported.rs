@@ -57,9 +57,7 @@ fn rejects_i64_dtype_before_emitting_mlir() {
     let x = trace.input_symbolic_shape(DType::I64, 1).unwrap();
     let y = (&x + &x).unwrap();
     let mut compiler = GraphCompiler::new();
-    let program = compiler
-        .compile_with_input_specs(&y, &[(&x, DType::I64, &[2])])
-        .unwrap();
+    let program = compiler.compile(&[&y], &[&x]).unwrap();
 
     let err = lower_to_stablehlo(program.program()).unwrap_err();
 
@@ -79,9 +77,7 @@ fn rejects_dynamic_upper_bound_extents() {
     let size = trace.input_symbolic_shape(DType::F64, 0).unwrap();
     let y = data.dynamic_truncate(&size, 0).unwrap();
     let mut compiler = GraphCompiler::new();
-    let program = compiler
-        .compile_with_input_specs(&y, &[(&data, DType::F64, &[4]), (&size, DType::F64, &[])])
-        .unwrap();
+    let program = compiler.compile(&[&y], &[&data, &size]).unwrap();
 
     let err = lower_to_stablehlo(program.program()).unwrap_err();
 
@@ -101,9 +97,7 @@ fn rejects_unsupported_static_op() {
     let x = trace.input_symbolic_shape(DType::F64, 1).unwrap();
     let y = x.maximum(&x).unwrap();
     let mut compiler = GraphCompiler::new();
-    let program = compiler
-        .compile_with_input_specs(&y, &[(&x, DType::F64, &[2])])
-        .unwrap();
+    let program = compiler.compile(&[&y], &[&x]).unwrap();
 
     let err = lower_to_stablehlo(program.program()).unwrap_err();
 
@@ -116,9 +110,7 @@ fn rejects_erf_explicitly_instead_of_emitting_chlo() {
     let x = trace.input_symbolic_shape(DType::F64, 1).unwrap();
     let y = x.erf().unwrap();
     let mut compiler = GraphCompiler::new();
-    let program = compiler
-        .compile_with_input_specs(&y, &[(&x, DType::F64, &[2])])
-        .unwrap();
+    let program = compiler.compile(&[&y], &[&x]).unwrap();
 
     let err = lower_to_stablehlo(program.program()).unwrap_err();
 
@@ -138,9 +130,7 @@ fn rejects_extension_without_standard_op_lowering() {
     let outputs = apply(Arc::new(RuntimeOnlyExtension), &[&x]).unwrap();
     let y = outputs.into_iter().next().unwrap();
     let mut compiler = GraphCompiler::new();
-    let program = compiler
-        .compile_with_input_specs(&y, &[(&x, DType::F64, &[2])])
-        .unwrap();
+    let program = compiler.compile(&[&y], &[&x]).unwrap();
 
     let err = lower_to_stablehlo(program.program()).unwrap_err();
 

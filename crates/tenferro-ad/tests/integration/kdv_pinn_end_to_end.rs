@@ -188,12 +188,7 @@ fn kdv_residual_vanishes_on_exact_soliton() {
     let residual = kdv_residual(&trace, &u, &x, &t);
 
     let mut compiler = GraphCompiler::new();
-    let program = compiler
-        .compile_with_input_specs(
-            &residual,
-            &[(&x, DType::F64, &[n, 1]), (&t, DType::F64, &[n, 1])],
-        )
-        .unwrap();
+    let program = compiler.compile(&[&residual], &[&x, &t]).unwrap();
     let xs = vec![-2.0, -0.5, 0.0, 1.5, 3.0];
     let ts = vec![0.0, 0.25, 0.5, 0.75, 1.0];
     let out = run_compiled_one(&cpu_runtime(), &program, &[&column(xs), &column(ts)]).unwrap();
@@ -245,29 +240,17 @@ fn kdv_pinn_loss_gradients_run_and_match_finite_differences() {
         .iter()
         .map(|p| p.try_concrete_shape().unwrap())
         .collect();
-    let col: &[usize] = &[N_COL, 1];
-    let ic: &[usize] = &[N_IC, 1];
-    let bc: &[usize] = &[N_BC, 1];
-    let specs: Vec<(&TracedTensor, DType, &[usize])> = params
+    let declared: Vec<&TracedTensor> = params
         .iter()
-        .zip(&param_shapes)
-        .map(|(p, shape)| (*p, DType::F64, shape.as_slice()))
-        .chain([
-            (&x_col, DType::F64, col),
-            (&t_col, DType::F64, col),
-            (&x_ic, DType::F64, ic),
-            (&u_ic_true, DType::F64, ic),
-            (&x_bc, DType::F64, bc),
-            (&t_bc, DType::F64, bc),
-            (&u_bc_true, DType::F64, bc),
-        ])
+        .copied()
+        .chain([&x_col, &t_col, &x_ic, &u_ic_true, &x_bc, &t_bc, &u_bc_true])
         .collect();
 
     let mut compiler = GraphCompiler::new();
-    let loss_program = compiler.compile_with_input_specs(&loss, &specs).unwrap();
+    let loss_program = compiler.compile(&[&loss], &declared).unwrap();
     let grad_programs: Vec<CompiledGraph> = grads
         .iter()
-        .map(|g| compiler.compile_with_input_specs(g, &specs).unwrap())
+        .map(|g| compiler.compile(&[g], &declared).unwrap())
         .collect();
 
     let x_col_data = spread(N_COL, 0, -5.0, 5.0);

@@ -77,7 +77,7 @@ fn the_core_operations_run_in_the_mixed_configuration() {
         .expect("traced leaf");
     let total = apply(Arc::new(Df64Total), &[&input]).expect("traced total");
     let mut compiler = GraphCompiler::new();
-    let program = compiler.compile(&total[0]).expect("compiled total");
+    let program = compiler.compile(&[&total[0]], &[]).expect("compiled total");
     let produced = run_on_engine(
         &runtime,
         &mut engine,

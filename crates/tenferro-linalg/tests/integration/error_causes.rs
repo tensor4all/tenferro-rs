@@ -47,7 +47,7 @@ fn find_cause<'a, E: StdError + 'static>(err: &'a (dyn StdError + 'static)) -> O
 fn run_traced(out: &TracedTensor) -> RuntimeError {
     let mut compiler = GraphCompiler::new();
     let program = compiler
-        .compile(out)
+        .compile(&[out], &[])
         .expect("a numerical failure must not surface at compile time");
     support::run_all(&program, &[]).expect_err("the traced run must fail")
 }

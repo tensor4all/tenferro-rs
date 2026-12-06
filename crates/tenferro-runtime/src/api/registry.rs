@@ -1522,7 +1522,6 @@ assert_eq!(y.shape(), &[2, 2]);
             symbols: [
                 "tenferro_runtime::TraceContext",
                 "tenferro_runtime::GraphCompiler::compile",
-                "tenferro_runtime::GraphCompiler::compile_many",
                 "tenferro_runtime::Runtime::prepare",
                 "tenferro_runtime::Runtime::run",
                 "tenferro_runtime::TraceContext::finish"

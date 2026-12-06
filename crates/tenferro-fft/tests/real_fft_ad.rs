@@ -33,7 +33,7 @@ fn ad() -> AdContext {
 }
 
 fn run(output: &TracedTensor) -> Tensor {
-    let program = GraphCompiler::new().compile(output).unwrap();
+    let program = GraphCompiler::new().compile(&[output], &[]).unwrap();
     support::run_one(&program, &[]).unwrap()
 }
 

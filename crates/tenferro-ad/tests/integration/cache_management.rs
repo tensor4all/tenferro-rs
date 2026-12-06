@@ -14,7 +14,7 @@ fn compiler_clear_caches_clears_extension_entries() {
         .from_vec_col_major(vec![2], vec![1.0_f64, 2.0])
         .unwrap();
     let y = (&x + &x).unwrap();
-    let _ = compiler.compile(&y).expect("compile");
+    let _ = compiler.compile(&[&y], &[]).expect("compile");
 
     let before = compiler.cache_stats();
     assert_eq!(before.entries, 0);
@@ -33,7 +33,7 @@ fn executor_clear_caches_leaves_no_extension_entries_without_extensions() {
         .from_vec_col_major(vec![2], vec![1.0_f64, 2.0])
         .unwrap();
     let y = (&x + &x).unwrap();
-    let program = compiler.compile(&y).expect("compile");
+    let program = compiler.compile(&[&y], &[]).expect("compile");
     let executor = cpu_runtime();
 
     let _ = run_compiled_one(&executor, &program, &[]).expect("run");
@@ -55,7 +55,7 @@ fn executor_clear_caches_clears_executor_owned_runtime_caches() {
         .unwrap();
     let y = (&x + &x).unwrap();
     let mut compiler = GraphCompiler::new();
-    let program = compiler.compile(&y).expect("compile");
+    let program = compiler.compile(&[&y], &[]).expect("compile");
     let executor = cpu_runtime();
 
     let _ = run_compiled_one(&executor, &program, &[]).expect("run");

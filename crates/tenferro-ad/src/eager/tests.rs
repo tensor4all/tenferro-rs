@@ -663,7 +663,7 @@ fn eager_journal_replay_matches_the_traced_path() {
     let mut compiler = GraphCompiler::new();
     let eager_source = compiler.compile_frozen_program(replayed.frozen()).unwrap();
     let mut compiler = GraphCompiler::new();
-    let traced_source = compiler.compile(&traced[0]).unwrap();
+    let traced_source = compiler.compile(&[&traced[0]], &[]).unwrap();
 
     assert_eq!(
         eager_source.program().semantic_fingerprint(),

@@ -216,7 +216,7 @@ fn compile_op(
     let input = trace.input_concrete_shape(DType::F64, &[2])?;
     let output = apply(op, &[&input])?.remove(0);
     let program =
-        GraphCompiler::new().compile_with_input_specs(&output, &[(&input, DType::F64, &[2])])?;
+        GraphCompiler::new().compile(&[&output], &[&input])?;
     Ok(program)
 }
 
@@ -230,11 +230,8 @@ fn compile_borrowed_op() -> tenferro_runtime::Result<tenferro_runtime::CompiledG
         &[&inputs[0], &inputs[1], &inputs[2], &inputs[3]],
     )?
     .remove(0);
-    let specs = inputs
-        .iter()
-        .map(|input| (input, DType::F64, &[1024][..]))
-        .collect::<Vec<_>>();
-    GraphCompiler::new().compile_with_input_specs(&output, &specs)
+    let declared = inputs.iter().collect::<Vec<_>>();
+    GraphCompiler::new().compile(&[&output], &declared)
 }
 
 fn measure_allocated_bytes(call: impl FnOnce()) -> usize {

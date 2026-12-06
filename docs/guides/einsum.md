@@ -239,7 +239,7 @@ let b = Tensor::from_vec_col_major(
 let a_in = trace.input_concrete_shape(a.dtype(), &[2, 3])?;
 let b_in = trace.input_concrete_shape(b.dtype(), &[3, 2])?;
 let c = trace.einsum(&[&a_in, &b_in], "ij,jk->ik")?;
-let program = GraphCompiler::new().compile(&c)?;
+let program = GraphCompiler::new().compile(&[&c], &[])?;
 
 let mut engine = CpuEngine::serial();
 let mut builder = Runtime::builder();
@@ -340,7 +340,7 @@ let out = lhs.tensordot(&rhs, TensorDotAxes::Count(1))?;
 
 assert_eq!(out.concrete_shape()?, vec![2, 4]);
 let mut compiler = GraphCompiler::new();
-let program = compiler.compile(&out)?;
+let program = compiler.compile(&[&out], &[])?;
 let mut engine = CpuEngine::serial();
 let mut builder = Runtime::builder();
 builder.register_engine(runtime_engine_registration(&engine)?)?;

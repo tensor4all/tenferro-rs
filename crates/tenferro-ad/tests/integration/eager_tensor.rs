@@ -1066,7 +1066,7 @@ fn reduce_sum_squares_none_reduces_all_axes_on_every_surface() {
     let traced = trace.from_vec_col_major(vec![2, 2], data.clone()).unwrap();
     let total = traced.reduce_sum_squares(None).unwrap();
     assert_eq!(total.rank(), 0);
-    let program = GraphCompiler::new().compile_many(&[&total]).unwrap();
+    let program = GraphCompiler::new().compile(&[&total], &[]).unwrap();
     let cpu = tenferro_cpu::CpuEngine::serial();
     let mut builder = tenferro_runtime::Runtime::builder();
     builder

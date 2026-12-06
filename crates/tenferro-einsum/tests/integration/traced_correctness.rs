@@ -167,7 +167,7 @@ fn traced_tensor_tensordot_compatibility_still_executes() {
         .from_vec_col_major(vec![3, 2], vec![1.0_f64; 6])
         .unwrap();
     let output = lhs.tensordot(&rhs, TensorDotAxes::Count(1)).unwrap();
-    let compiled = GraphCompiler::new().compile(&output).unwrap();
+    let compiled = GraphCompiler::new().compile(&[&output], &[]).unwrap();
     let result = support::run_one(&compiled, &[]).unwrap();
 
     assert_eq!(result.shape(), &[2, 2]);

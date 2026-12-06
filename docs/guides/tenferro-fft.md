@@ -384,7 +384,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let y = x.fft()?;
 
     let mut compiler = GraphCompiler::new();
-    let program = compiler.compile(&y)?;
+    let program = compiler.compile(&[&y], &[])?;
     let mut engine = CpuEngine::serial();
     let runtime = cpu_runtime_with_fft(&engine)?;
     let prepared = runtime.prepare(&program, &[], &[engine.target()])?;

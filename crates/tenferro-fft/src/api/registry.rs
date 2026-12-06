@@ -199,7 +199,7 @@ let y = x.fft()?;
 let z = x.fft_with(&FftOptions::default().axis(0))?;
 
 // Build the graph, then run it.
-let program = GraphCompiler::new().compile_many(&[&y, &z])?;
+let program = GraphCompiler::new().compile(&[&y, &z], &[])?;
 let mut engine = CpuEngine::serial();
 let mut builder = Runtime::builder();
 builder.register_engine(tenferro_cpu::runtime_engine_registration(&engine)?)?;
@@ -282,7 +282,7 @@ let y = x.ifft()?;
 let z = x.ifft_with(&FftOptions::default().axis(0))?;
 
 // Build the graph, then run it.
-let program = GraphCompiler::new().compile_many(&[&y, &z])?;
+let program = GraphCompiler::new().compile(&[&y, &z], &[])?;
 let mut engine = CpuEngine::serial();
 let mut builder = Runtime::builder();
 builder.register_engine(tenferro_cpu::runtime_engine_registration(&engine)?)?;
@@ -365,7 +365,7 @@ let y = x.rfft()?;
 let z = x.rfft_with(&FftOptions::default().axis(0))?;
 
 // Build the graph, then run it.
-let program = GraphCompiler::new().compile_many(&[&y, &z])?;
+let program = GraphCompiler::new().compile(&[&y, &z], &[])?;
 let mut engine = CpuEngine::serial();
 let mut builder = Runtime::builder();
 builder.register_engine(tenferro_cpu::runtime_engine_registration(&engine)?)?;
@@ -448,7 +448,7 @@ let y = x.irfft()?;
 let z = x.irfft_with(&FftOptions::default().n(Some(4)))?;
 
 // Build the graph, then run it.
-let program = GraphCompiler::new().compile_many(&[&y, &z])?;
+let program = GraphCompiler::new().compile(&[&y, &z], &[])?;
 let mut engine = CpuEngine::serial();
 let mut builder = Runtime::builder();
 builder.register_engine(tenferro_cpu::runtime_engine_registration(&engine)?)?;
@@ -531,7 +531,7 @@ let y = x.fftn()?;
 let z = x.fftn_with(&FftnOptions::default().axes(vec![0, 1]))?;
 
 // Build the graph, then run it.
-let program = GraphCompiler::new().compile_many(&[&y, &z])?;
+let program = GraphCompiler::new().compile(&[&y, &z], &[])?;
 let mut engine = CpuEngine::serial();
 let mut builder = Runtime::builder();
 builder.register_engine(tenferro_cpu::runtime_engine_registration(&engine)?)?;
@@ -614,7 +614,7 @@ let y = x.ifftn()?;
 let z = x.ifftn_with(&FftnOptions::default().axes(vec![0, 1]))?;
 
 // Build the graph, then run it.
-let program = GraphCompiler::new().compile_many(&[&y, &z])?;
+let program = GraphCompiler::new().compile(&[&y, &z], &[])?;
 let mut engine = CpuEngine::serial();
 let mut builder = Runtime::builder();
 builder.register_engine(tenferro_cpu::runtime_engine_registration(&engine)?)?;
@@ -697,7 +697,7 @@ let y = x.rfftn()?;
 let z = x.rfftn_with(&FftnOptions::default().axes(vec![0, 1]))?;
 
 // Build the graph, then run it.
-let program = GraphCompiler::new().compile_many(&[&y, &z])?;
+let program = GraphCompiler::new().compile(&[&y, &z], &[])?;
 let mut engine = CpuEngine::serial();
 let mut builder = Runtime::builder();
 builder.register_engine(tenferro_cpu::runtime_engine_registration(&engine)?)?;
@@ -780,7 +780,7 @@ let y = x.irfftn()?;
 let z = x.irfftn_with(&FftnOptions::default().shape(Some(vec![2, 4])))?;
 
 // Build the graph, then run it.
-let program = GraphCompiler::new().compile_many(&[&y, &z])?;
+let program = GraphCompiler::new().compile(&[&y, &z], &[])?;
 let mut engine = CpuEngine::serial();
 let mut builder = Runtime::builder();
 builder.register_engine(tenferro_cpu::runtime_engine_registration(&engine)?)?;

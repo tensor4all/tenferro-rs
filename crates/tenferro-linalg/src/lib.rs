@@ -48,7 +48,7 @@
 //! let a = trace.from_vec_col_major(vec![2, 2], vec![4.0_f64, 2.0, 2.0, 3.0])?;
 //! let l = a.cholesky()?;
 //!
-//! let program = GraphCompiler::new().compile(&l)?;
+//! let program = GraphCompiler::new().compile(&[&l], &[])?;
 //! let mut backend = CpuEngine::serial();
 //! let engine_id = tenferro_cpu::runtime_engine_id()?;
 //! let mut builder = Runtime::builder();

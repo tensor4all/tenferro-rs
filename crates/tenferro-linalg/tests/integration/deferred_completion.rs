@@ -69,7 +69,7 @@ fn a_scheduled_run_defers_launch_completion_and_keeps_vendor_handles() {
     let scaled = (&q * &r).expect("multiply");
     let reduced = scaled.reduce_sum(None).expect("sum");
     let program = GraphCompiler::new()
-        .compile_with_input_specs(&reduced, &[(&x, DType::F64, &[n, n])])
+        .compile(&[&reduced], &[&x])
         .expect("compile");
 
     let host = well_conditioned_matrix(n);

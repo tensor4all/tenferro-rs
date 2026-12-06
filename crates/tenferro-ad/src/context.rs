@@ -507,7 +507,7 @@ impl AdContext {
     /// [`vjp_many`](Self::vjp_many): data-carrying data is bound as a fresh
     /// input, while a data-less placeholder of the output's own context (with
     /// the output's dtype and shape) is the seed itself and keeps its key, so
-    /// [`compile_with_inputs`](tenferro_runtime::GraphCompiler::compile_with_inputs)
+    /// [`compile`](tenferro_runtime::GraphCompiler::compile)
     /// can name it and the program reruns with new seed values.
     ///
     /// Complex cotangents use tenferro's Hermitian real-inner-product
@@ -603,7 +603,7 @@ impl AdContext {
     ///   has no slot a caller can name.
     /// - **A data-less placeholder** (`input_concrete_shape`, a concrete shape) of the
     ///   output's own context, with the output's dtype and shape: it is the seed
-    ///   itself and keeps its key, so `compile_with_inputs(&outs, &[.., &seed])`
+    ///   itself and keeps its key, so `compile(&outs, &[.., &seed])`
     ///   places it and the program can be rerun with new seed values.
     ///
     /// Any other cotangent is rejected. An empty request returns an empty vector.

@@ -101,7 +101,7 @@
 //! )?;
 //! let y = x.fft()?;
 //!
-//! let program = GraphCompiler::new().compile(&y)?;
+//! let program = GraphCompiler::new().compile(&[&y], &[])?;
 //! let mut engine = CpuEngine::serial();
 //! let engine_id = tenferro_cpu::runtime_engine_id()?;
 //! let mut builder = Runtime::builder();

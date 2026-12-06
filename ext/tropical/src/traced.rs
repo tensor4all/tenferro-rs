@@ -14,7 +14,7 @@
 //! let x = trace.from_vec_col_major(vec![3], vec![1.0_f64, 5.0, 2.0]).unwrap();
 //! let y = tropical_reduce_sum(&x, &[0]).unwrap();
 //! let mut compiler = GraphCompiler::new();
-//! let program = compiler.compile(&y).unwrap();
+//! let program = compiler.compile(&[&y], &[]).unwrap();
 //! let mut engine = CpuEngine::serial();
 //! let mut builder = Runtime::builder();
 //! builder
@@ -131,7 +131,7 @@ fn checked_tropical_dot_general_impl(
 /// let b = trace.from_vec_col_major(vec![2, 2], vec![10.0_f64, 20.0, 30.0, 40.0]).unwrap();
 /// let c = tropical_dot_general(&a, &b).unwrap();
 /// let mut compiler = GraphCompiler::new();
-/// let program = compiler.compile(&c).unwrap();
+/// let program = compiler.compile(&[&c], &[]).unwrap();
 /// let mut engine = CpuEngine::serial();
 /// let mut builder = Runtime::builder();
 /// builder
@@ -188,7 +188,7 @@ pub fn tropical_dot_general(a: &TracedTensor, b: &TracedTensor) -> Result<Traced
 /// let b = trace.from_vec_col_major(vec![2, 2], vec![5.0_f64, 6.0, 7.0, 8.0]).unwrap();
 /// let c = min_plus_dot_general(&a, &b).unwrap();
 /// let mut compiler = GraphCompiler::new();
-/// let program = compiler.compile(&c).unwrap();
+/// let program = compiler.compile(&[&c], &[]).unwrap();
 /// let mut engine = CpuEngine::serial();
 /// let mut builder = Runtime::builder();
 /// builder
@@ -245,7 +245,7 @@ pub fn min_plus_dot_general(a: &TracedTensor, b: &TracedTensor) -> Result<Traced
 /// let out = tropical_einsum(TropicalKind::MaxPlus, &[&a, &b], "ij,jk->ik").unwrap();
 ///
 /// let mut compiler = GraphCompiler::new();
-/// let program = compiler.compile(&out).unwrap();
+/// let program = compiler.compile(&[&out], &[]).unwrap();
 /// let mut engine = CpuEngine::serial();
 /// let engine_id = tenferro_cpu::runtime_engine_id().unwrap();
 /// let mut builder = Runtime::builder();
@@ -309,7 +309,7 @@ pub fn tropical_einsum(
 /// let out = tropical_einsum_subscripts(TropicalKind::MaxPlus, &[&a, &b], &subscripts).unwrap();
 ///
 /// let mut compiler = GraphCompiler::new();
-/// let program = compiler.compile(&out).unwrap();
+/// let program = compiler.compile(&[&out], &[]).unwrap();
 /// let mut engine = CpuEngine::serial();
 /// let engine_id = tenferro_cpu::runtime_engine_id().unwrap();
 /// let mut builder = Runtime::builder();
@@ -378,7 +378,7 @@ pub fn tropical_einsum_subscripts(
 /// let out = tropical_dot_general_fused(&a, &b).unwrap();
 ///
 /// let mut compiler = GraphCompiler::new();
-/// let program = compiler.compile(&out).unwrap();
+/// let program = compiler.compile(&[&out], &[]).unwrap();
 /// let mut engine = CpuEngine::serial();
 /// let engine_id = tenferro_cpu::runtime_engine_id().unwrap();
 /// let mut builder = Runtime::builder();
@@ -435,7 +435,7 @@ pub fn tropical_dot_general_fused(a: &TracedTensor, b: &TracedTensor) -> Result<
 /// let out = min_plus_dot_general_fused(&a, &b).unwrap();
 ///
 /// let mut compiler = GraphCompiler::new();
-/// let program = compiler.compile(&out).unwrap();
+/// let program = compiler.compile(&[&out], &[]).unwrap();
 /// let mut engine = CpuEngine::serial();
 /// let engine_id = tenferro_cpu::runtime_engine_id().unwrap();
 /// let mut builder = Runtime::builder();
@@ -622,7 +622,7 @@ fn validate_tropical_einsum_inputs(
 /// let x = trace.from_vec_col_major(vec![3], vec![1.0_f64, 5.0, 2.0]).unwrap();
 /// let y = tropical_reduce_sum(&x, &[0]).unwrap();
 /// let mut compiler = GraphCompiler::new();
-/// let program = compiler.compile(&y).unwrap();
+/// let program = compiler.compile(&[&y], &[]).unwrap();
 /// let mut engine = CpuEngine::serial();
 /// let mut builder = Runtime::builder();
 /// builder

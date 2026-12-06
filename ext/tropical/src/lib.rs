@@ -34,7 +34,7 @@
 //! let out = tropical_dot_general(&a, &b).unwrap();
 //!
 //! let mut compiler = GraphCompiler::new();
-//! let program = compiler.compile(&out).unwrap();
+//! let program = compiler.compile(&[&out], &[]).unwrap();
 //! let mut engine = CpuEngine::serial();
 //! let mut builder = Runtime::builder();
 //! builder

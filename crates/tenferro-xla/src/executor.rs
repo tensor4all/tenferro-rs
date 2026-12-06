@@ -41,7 +41,7 @@ impl fmt::Debug for XlaExecutorOptions {
 /// let x = trace.from_vec_col_major(vec![1], vec![2.0_f64]).unwrap();
 /// let mut compiler = GraphCompiler::new();
 /// let y = x.neg().unwrap();
-/// let program = compiler.compile(&y).unwrap();
+/// let program = compiler.compile(&[&y], &[]).unwrap();
 /// let module = XlaExecutor::default()
 ///     .lower_compiled_to_stablehlo(&program)
 ///     .unwrap();
@@ -194,7 +194,7 @@ impl XlaExecutor {
     /// let x = trace.from_vec_col_major(vec![1], vec![2.0_f64]).unwrap();
     /// let mut compiler = GraphCompiler::new();
     /// let y = x.neg().unwrap();
-    /// let program = compiler.compile(&y).unwrap();
+    /// let program = compiler.compile(&[&y], &[]).unwrap();
     /// let module = XlaExecutor::default().lower_to_stablehlo(program.program()).unwrap();
     /// assert!(module.as_str().contains("stablehlo.negate"));
     /// ```
@@ -224,7 +224,7 @@ impl XlaExecutor {
     /// let x = trace.from_vec_col_major(vec![1], vec![2.0_f64]).unwrap();
     /// let mut compiler = GraphCompiler::new();
     /// let y = x.neg().unwrap();
-    /// let program = compiler.compile(&y).unwrap();
+    /// let program = compiler.compile(&[&y], &[]).unwrap();
     /// let module = XlaExecutor::default()
     ///     .lower_compiled_to_stablehlo(&program)
     ///     .unwrap();
@@ -257,7 +257,7 @@ impl XlaExecutor {
     /// let x = trace.from_vec_col_major(vec![1], vec![2.0_f64]).unwrap();
     /// let mut compiler = GraphCompiler::new();
     /// let y = x.neg().unwrap();
-    /// let program = compiler.compile(&y).unwrap();
+    /// let program = compiler.compile(&[&y], &[]).unwrap();
     /// let input = Tensor::from_vec_col_major(vec![1], vec![2.0_f64]).unwrap();
     /// let err = XlaExecutor::default()
     ///     .run_many_with_inputs(program.program(), &[&input])
@@ -309,7 +309,7 @@ impl XlaExecutor {
     /// let x = trace.from_vec_col_major(vec![1], vec![2.0_f64]).unwrap();
     /// let mut compiler = GraphCompiler::new();
     /// let y = x.neg().unwrap();
-    /// let program = compiler.compile(&y).unwrap();
+    /// let program = compiler.compile(&[&y], &[]).unwrap();
     /// let input = Tensor::from_vec_col_major(vec![1], vec![2.0_f64]).unwrap();
     /// let err = XlaExecutor::default()
     ///     .run_compiled_many_with_inputs(&program, &[&input])
@@ -344,7 +344,7 @@ impl XlaExecutor {
     /// let x = trace.from_vec_col_major(vec![1], vec![2.0_f64]).unwrap();
     /// let mut compiler = GraphCompiler::new();
     /// let y = x.neg().unwrap();
-    /// let program = compiler.compile(&y).unwrap();
+    /// let program = compiler.compile(&[&y], &[]).unwrap();
     /// let input = Tensor::from_vec_col_major(vec![1], vec![2.0_f64]).unwrap();
     /// let err = XlaExecutor::default().run_with_inputs(program.program(), &[&input]).unwrap_err();
     /// assert!(matches!(err, Error::PjrtFeatureDisabled | Error::PjrtPluginNotLoaded));
@@ -372,7 +372,7 @@ impl XlaExecutor {
     /// let x = trace.from_vec_col_major(vec![1], vec![2.0_f64]).unwrap();
     /// let mut compiler = GraphCompiler::new();
     /// let y = x.neg().unwrap();
-    /// let program = compiler.compile(&y).unwrap();
+    /// let program = compiler.compile(&[&y], &[]).unwrap();
     /// let input = Tensor::from_vec_col_major(vec![1], vec![2.0_f64]).unwrap();
     /// let err = XlaExecutor::default()
     ///     .run_compiled_with_inputs(&program, &[&input])
@@ -434,7 +434,7 @@ mod tests {
         let trace = tenferro_runtime::TraceContext::new();
         let x = trace.from_vec_col_major(vec![1], vec![2.0_f64]).unwrap();
         let mut compiler = GraphCompiler::new();
-        let program = compiler.compile(&x.neg().unwrap()).unwrap();
+        let program = compiler.compile(&[&x.neg().unwrap()], &[]).unwrap();
         let input = Tensor::from_vec_col_major(vec![1], vec![2.0_f64]).unwrap();
 
         let err = XlaExecutor::default()

@@ -591,7 +591,7 @@ fn managed_traced_cholesky_preserves_domain_and_values() {
         .from_tensor_concrete_shape(Tensor::from_typed(input))
         .unwrap();
     let program = GraphCompiler::new()
-        .compile(&traced.cholesky().unwrap())
+        .compile(&[&traced.cholesky().unwrap()], &[])
         .unwrap();
     let mut builder = Runtime::builder();
     builder

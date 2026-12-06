@@ -63,7 +63,7 @@ fn preset_leaf(trace: &TraceContext, values: &[f64], shape: &[usize]) -> TracedT
 fn execute(graph: &TracedTensor) -> tenferro_runtime::Result<Vec<Tensor>> {
     let runtime = runtime_with_module();
     let mut compiler = GraphCompiler::new();
-    let program = compiler.compile(graph).expect("compiled program");
+    let program = compiler.compile(&[graph], &[]).expect("compiled program");
     run_on_fresh_engine(&runtime, &program, &[])
 }
 

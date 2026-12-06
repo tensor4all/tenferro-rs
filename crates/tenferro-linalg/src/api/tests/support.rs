@@ -187,7 +187,7 @@ struct_leaves!(RankRevealingQrResult<TracedTensor, TracedTensor> { q, r, column_
 /// requested output, in order.
 pub(super) fn run_traced(outputs: &[TracedTensor]) -> TestResult<Vec<Tensor>> {
     let refs: Vec<&TracedTensor> = outputs.iter().collect();
-    let program = GraphCompiler::new().compile_many(&refs)?;
+    let program = GraphCompiler::new().compile(&refs, &[])?;
     let mut engine = CpuEngine::serial();
     let mut builder = Runtime::builder();
     builder.register_engine(tenferro_cpu::runtime_engine_registration(&engine)?)?;

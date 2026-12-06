@@ -18,7 +18,7 @@ pub type BoxError = Box<dyn StdError + Send + Sync + 'static>;
 /// let x = trace.input_concrete_shape(DType::I64, &[2]).unwrap();
 /// let mut compiler = GraphCompiler::new();
 /// let y = x.neg().unwrap();
-/// let program = compiler.compile_with_inputs(&[&y], &[&x]).unwrap();
+/// let program = compiler.compile(&[&y], &[&x]).unwrap();
 /// let err = lower_compiled_to_stablehlo(&program).unwrap_err();
 /// assert!(matches!(err, Error::UnsupportedDType { .. }));
 /// ```

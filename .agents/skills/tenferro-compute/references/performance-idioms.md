@@ -103,7 +103,7 @@ let trace = TraceContext::new();
 let input = trace.input_concrete_shape(tenferro_runtime::DType::F64, &[2])?;
 let output = trace.einsum(&[&input], "i->i")?;
 // Compile the shape-specialized program once.
-let program = GraphCompiler::new().compile(&output)?;
+let program = GraphCompiler::new().compile(&[&output], &[])?;
 
 // Reuse one engine, extension registration, runtime and prepared program for
 // repeated inputs: `prepare` runs once, `run` replays it.

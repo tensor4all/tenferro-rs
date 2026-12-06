@@ -170,7 +170,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let refs = inputs.iter().collect::<Vec<_>>();
     let y = trace.einsum(&refs, "ij,jk,kl->il")?;
     let y = y.abs()?.sqrt()?.log1p()?.exp()?;
-    let program = GraphCompiler::new().compile(&y)?;
+    let program = GraphCompiler::new().compile(&[&y], &[])?;
 
     let module = XlaExecutor::default().lower_compiled_to_stablehlo(&program)?;
     let stablehlo = module.as_str();
