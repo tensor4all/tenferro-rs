@@ -3730,12 +3730,29 @@ fn compile_keeps_an_unused_declared_placeholder() {
     let out = y.neg().unwrap();
     let program = GraphCompiler::new().compile(&[&out], &[&y, &x]).unwrap();
     assert_eq!(program.input_count(), 2);
+    assert_eq!(program.input_key_index(&y.input_key().unwrap()), Some(0));
+    assert_eq!(program.input_key_index(&x.input_key().unwrap()), Some(1));
+
+    let mut backend = CpuEngine::serial();
+    let runtime = runtime_with_cpu(&backend).unwrap();
+    let tensors = [
+        Tensor::from_vec_col_major(vec![3], vec![1.0_f64, 2.0, 3.0]).unwrap(),
+        Tensor::from_vec_col_major(vec![3], vec![7.0_f64, 8.0, 9.0]).unwrap(),
+    ];
+    let reads: Vec<TensorRead<'_>> = tensors.iter().map(TensorRead::from_tensor).collect();
+    let prepared = runtime
+        .prepare(&program, &reads, &[backend.target()])
+        .unwrap();
+    let mut outputs = runtime.run(&mut [&mut backend], &prepared, &reads).unwrap();
+    let result = outputs.remove(0).into_tensor(&mut backend).unwrap();
+    assert_eq!(result.as_slice::<f64>().unwrap(), &[-1.0, -2.0, -3.0]);
+
     let program = GraphCompiler::new().compile(&[&out], &[&y]).unwrap();
     assert_eq!(program.input_count(), 1);
 }
 
 #[test]
-fn compile_many_rejects_an_empty_output_list() {
+fn compile_rejects_an_empty_output_list() {
     // The compiler takes the trace from the first output, so an empty list has no
     // context to snapshot and is refused instead of building a unit program.
     let outputs: [&TracedTensor; 0] = [];

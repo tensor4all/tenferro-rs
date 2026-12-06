@@ -209,7 +209,7 @@ fn filled_constants_are_graph_constants_that_run_to_the_filled_value() {
 }
 
 #[test]
-fn compile_with_inputs_takes_the_given_inputs_first_in_the_given_order() {
+fn compile_takes_the_given_inputs_first_in_the_given_order() {
     let trace = TraceContext::new();
     // Symbolic placeholders of different lengths: their extents name inputs by
     // position, so the reordering has to rewrite them, and nothing is specialized.
@@ -259,9 +259,24 @@ fn compile_with_inputs_takes_the_given_inputs_first_in_the_given_order() {
         [vec![-10.0, -20.0, -30.0], vec![2.0, 4.0], vec![-0.5]]
     );
     // A non-empty `inputs` must list every live input; empty takes them all.
-    assert!(GraphCompiler::new()
-        .compile(&[&twice_w, &neg_b, &neg_x], &[&b])
-        .is_err());
+    let error = GraphCompiler::new()
+        .compile(&[&twice_w, &neg_b], &[&b])
+        .unwrap_err();
+    let w_key = format!("{:?}", w.input_key().unwrap());
+    assert!(
+        matches!(
+            &error,
+            tenferro_runtime::Error::Validation {
+                source: tenferro_tensor::ValidationError::InvalidArgument {
+                    argument: "inputs",
+                    ..
+                },
+                ..
+            }
+        ),
+        "{error:?}"
+    );
+    assert!(error.to_string().contains(&w_key), "{error}");
     // A symbolic placeholder keeps its traced declaration: other lengths run too.
     assert_eq!(
         run(&[&neg_x, &twice_w], &[&w, &x], &[&[1.0], &[4.0, 5.0]]),
@@ -270,7 +285,7 @@ fn compile_with_inputs_takes_the_given_inputs_first_in_the_given_order() {
 }
 
 #[test]
-fn compile_with_inputs_rejects_bad_input_lists_with_typed_errors() {
+fn compile_rejects_bad_input_lists_with_typed_errors() {
     use tenferro_runtime::Error;
 
     let trace = TraceContext::new();
@@ -298,6 +313,29 @@ fn compile_with_inputs_rejects_bad_input_lists_with_typed_errors() {
             .input_count(),
         3
     );
+    // It sits at the position `inputs` gave it, and the program runs with a
+    // value bound for it without changing the output.
+    let out = x.neg().unwrap();
+    let program = compiler.compile(&[&out], &[&unused, &x]).unwrap();
+    assert_eq!(program.input_count(), 2);
+    assert_eq!(
+        program.input_key_index(&unused.input_key().unwrap()),
+        Some(0)
+    );
+    assert_eq!(program.input_key_index(&x.input_key().unwrap()), Some(1));
+    let mut engine = CpuEngine::serial();
+    let runtime = cpu_runtime(&engine);
+    let tensors = [
+        Tensor::from_vec_col_major(vec![2], vec![100.0_f64, 200.0]).unwrap(),
+        Tensor::from_vec_col_major(vec![2], vec![1.0_f64, 2.0]).unwrap(),
+    ];
+    let reads: Vec<TensorRead<'_>> = tensors.iter().map(TensorRead::from_tensor).collect();
+    let prepared = runtime
+        .prepare(&program, &reads, &[engine.target()])
+        .unwrap();
+    let mut outputs = runtime.run(&mut [&mut engine], &prepared, &reads).unwrap();
+    let result = outputs.remove(0).into_tensor(&mut engine).unwrap();
+    assert_eq!(result.as_slice::<f64>().unwrap(), &[-1.0, -2.0]);
     let foreign = TraceContext::new()
         .input_concrete_shape(DType::F64, &[2])
         .unwrap();

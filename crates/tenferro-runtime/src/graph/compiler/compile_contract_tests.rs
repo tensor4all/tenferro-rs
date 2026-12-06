@@ -164,7 +164,7 @@ fn constraint_scope_shared_unary_branches_merge_without_duplication() {
 }
 
 #[test]
-fn compile_many_clones_shared_constraint_scope_once() {
+fn compile_clones_shared_constraint_scope_once() {
     let (_, _, outputs) = symbolic_constrained(2);
     let mut compiler = GraphCompiler::new();
 
@@ -274,7 +274,7 @@ fn graph_scoped_constraint_survives_identity_transpose_elimination() {
 /// Explicit input specs define the compiled input order, independent of the
 /// order in which the context created the placeholders.
 #[test]
-fn compile_with_input_specs_reorders_inputs_by_explicit_order() {
+fn compile_reorders_inputs_by_explicit_order() {
     let trace = crate::TraceContext::new();
     let a = trace.input_symbolic_shape(crate::DType::F64, 1).unwrap();
     let b = trace.input_symbolic_shape(crate::DType::F64, 1).unwrap();

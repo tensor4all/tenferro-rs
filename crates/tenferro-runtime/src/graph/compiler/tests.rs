@@ -55,7 +55,7 @@ fn compiler_options_constructor_keeps_the_given_options() {
 }
 
 #[test]
-fn compile_many_refuses_outputs_from_two_contexts() {
+fn compile_refuses_outputs_from_two_contexts() {
     let first = crate::TraceContext::new();
     let second = crate::TraceContext::new();
     let left = first

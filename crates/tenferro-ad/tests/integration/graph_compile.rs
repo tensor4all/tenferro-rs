@@ -119,7 +119,7 @@ fn graph_compiler_compile_many_returns_multi_output_program() {
 }
 
 #[test]
-fn compile_with_inputs_puts_loss_and_gradients_in_one_program_with_parameters_first() {
+fn compile_puts_loss_and_gradients_in_one_program_with_parameters_first() {
     use tenferro_ad::TracedTensorAdExt;
     use tenferro_runtime::Tensor;
 
