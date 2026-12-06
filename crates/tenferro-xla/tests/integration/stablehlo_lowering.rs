@@ -7,12 +7,10 @@ use tenferro_xla::lower_to_stablehlo;
 #[test]
 fn lowers_elementwise_reduce_and_static_shapes() {
     let trace = tenferro_runtime::TraceContext::new();
-    let x = trace.input_symbolic_shape(DType::F64, 2).unwrap();
+    let x = trace.input_concrete_shape(DType::F64, &[2, 3]).unwrap();
     let y = (&x + &x).unwrap().reduce_sum(Some(&[0])).unwrap();
     let mut compiler = GraphCompiler::new();
-    let program = compiler
-        .compile_with_input_specs(&y, &[(&x, DType::F64, &[2, 3])])
-        .unwrap();
+    let program = compiler.compile(&[&y], &[&x]).unwrap();
 
     let module = lower_to_stablehlo(program.program()).unwrap();
     let text = module.as_str();
@@ -27,12 +25,10 @@ fn lowers_elementwise_reduce_and_static_shapes() {
 #[test]
 fn lowers_sum_squares_to_multiply_then_reduce() {
     let trace = tenferro_runtime::TraceContext::new();
-    let x = trace.input_symbolic_shape(DType::F64, 2).unwrap();
+    let x = trace.input_concrete_shape(DType::F64, &[2, 3]).unwrap();
     let y = x.reduce_sum_squares(Some(&[0])).unwrap();
     let mut compiler = GraphCompiler::new();
-    let program = compiler
-        .compile_with_input_specs(&y, &[(&x, DType::F64, &[2, 3])])
-        .unwrap();
+    let program = compiler.compile(&[&y], &[&x]).unwrap();
 
     let module = lower_to_stablehlo(program.program()).unwrap();
     let text = module.as_str();
@@ -45,7 +41,7 @@ fn lowers_sum_squares_to_multiply_then_reduce() {
 #[test]
 fn lowers_phase_one_real_elementwise_ops() {
     let trace = tenferro_runtime::TraceContext::new();
-    let x = trace.input_symbolic_shape(DType::F64, 1).unwrap();
+    let x = trace.input_concrete_shape(DType::F64, &[4]).unwrap();
     let unary = x
         .abs()
         .unwrap()
@@ -70,9 +66,7 @@ fn lowers_phase_one_real_elementwise_ops() {
     let divided = unary.div(&x).unwrap();
     let powered = divided.pow(&x).unwrap();
     let mut compiler = GraphCompiler::new();
-    let program = compiler
-        .compile_with_input_specs(&powered, &[(&x, DType::F64, &[4])])
-        .unwrap();
+    let program = compiler.compile(&[&powered], &[&x]).unwrap();
 
     let module = lower_to_stablehlo(program.program()).unwrap();
     let text = module.as_str();
@@ -95,7 +89,7 @@ fn lowers_phase_one_real_elementwise_ops() {
 #[test]
 fn lowers_structural_ops_and_convert() {
     let trace = tenferro_runtime::TraceContext::new();
-    let x = trace.input_symbolic_shape(DType::F32, 1).unwrap();
+    let x = trace.input_concrete_shape(DType::F32, &[3]).unwrap();
     let y = x
         .broadcast_in_dim(&[2, 3], &[1])
         .unwrap()
@@ -106,9 +100,7 @@ fn lowers_structural_ops_and_convert() {
         .convert(DType::F64)
         .unwrap();
     let mut compiler = GraphCompiler::new();
-    let program = compiler
-        .compile_with_input_specs(&y, &[(&x, DType::F32, &[3])])
-        .unwrap();
+    let program = compiler.compile(&[&y], &[&x]).unwrap();
 
     let module = lower_to_stablehlo(program.program()).unwrap();
     let text = module.as_str();
@@ -125,8 +117,8 @@ fn lowers_structural_ops_and_convert() {
 #[test]
 fn lowers_unbatched_dot_general() {
     let trace = tenferro_runtime::TraceContext::new();
-    let lhs = trace.input_symbolic_shape(DType::F64, 2).unwrap();
-    let rhs = trace.input_symbolic_shape(DType::F64, 2).unwrap();
+    let lhs = trace.input_concrete_shape(DType::F64, &[2, 3]).unwrap();
+    let rhs = trace.input_concrete_shape(DType::F64, &[3, 4]).unwrap();
     let product = lhs
         .dot_general(
             &rhs,
@@ -139,12 +131,7 @@ fn lowers_unbatched_dot_general() {
         )
         .unwrap();
     let mut compiler = GraphCompiler::new();
-    let program = compiler
-        .compile_with_input_specs(
-            &product,
-            &[(&lhs, DType::F64, &[2, 3]), (&rhs, DType::F64, &[3, 4])],
-        )
-        .unwrap();
+    let program = compiler.compile(&[&product], &[&lhs, &rhs]).unwrap();
 
     let module = lower_to_stablehlo(program.program()).unwrap();
     let text = module.as_str();
@@ -201,8 +188,8 @@ fn compile_nary_einsum() -> tenferro_runtime::CompiledGraph {
 #[test]
 fn batched_dot_general_transposes_stablehlo_batch_first_result() {
     let trace = tenferro_runtime::TraceContext::new();
-    let lhs = trace.input_symbolic_shape(DType::F64, 3).unwrap();
-    let rhs = trace.input_symbolic_shape(DType::F64, 3).unwrap();
+    let lhs = trace.input_concrete_shape(DType::F64, &[5, 2, 3]).unwrap();
+    let rhs = trace.input_concrete_shape(DType::F64, &[5, 3, 4]).unwrap();
     let product = lhs
         .dot_general(
             &rhs,
@@ -215,15 +202,7 @@ fn batched_dot_general_transposes_stablehlo_batch_first_result() {
         )
         .unwrap();
     let mut compiler = GraphCompiler::new();
-    let program = compiler
-        .compile_with_input_specs(
-            &product,
-            &[
-                (&lhs, DType::F64, &[5, 2, 3]),
-                (&rhs, DType::F64, &[5, 3, 4]),
-            ],
-        )
-        .unwrap();
+    let program = compiler.compile(&[&product], &[&lhs, &rhs]).unwrap();
 
     let module = lower_to_stablehlo(program.program()).unwrap();
     let text = module.as_str();
@@ -238,8 +217,8 @@ fn batched_dot_general_transposes_stablehlo_batch_first_result() {
 #[test]
 fn equal_extent_batched_dot_general_still_transposes_batch_last_result() {
     let trace = tenferro_runtime::TraceContext::new();
-    let lhs = trace.input_symbolic_shape(DType::F64, 3).unwrap();
-    let rhs = trace.input_symbolic_shape(DType::F64, 3).unwrap();
+    let lhs = trace.input_concrete_shape(DType::F64, &[2, 2, 2]).unwrap();
+    let rhs = trace.input_concrete_shape(DType::F64, &[2, 2, 2]).unwrap();
     let product = lhs
         .dot_general(
             &rhs,
@@ -252,15 +231,7 @@ fn equal_extent_batched_dot_general_still_transposes_batch_last_result() {
         )
         .unwrap();
     let mut compiler = GraphCompiler::new();
-    let program = compiler
-        .compile_with_input_specs(
-            &product,
-            &[
-                (&lhs, DType::F64, &[2, 2, 2]),
-                (&rhs, DType::F64, &[2, 2, 2]),
-            ],
-        )
-        .unwrap();
+    let program = compiler.compile(&[&product], &[&lhs, &rhs]).unwrap();
 
     let module = lower_to_stablehlo(program.program()).unwrap();
     let text = module.as_str();
@@ -281,7 +252,7 @@ fn lowers_multi_output_program_and_special_scalar_constants() {
     let scaled_pos_inf = x.scale_real(f64::INFINITY).unwrap();
     let mut compiler = GraphCompiler::new();
     let program = compiler
-        .compile_many(&[&scaled_nan, &scaled_neg_inf, &scaled_pos_inf])
+        .compile(&[&scaled_nan, &scaled_neg_inf, &scaled_pos_inf], &[])
         .unwrap();
 
     let module = lower_to_stablehlo(program.program()).unwrap();
@@ -306,7 +277,7 @@ fn lowers_f32_scalar_constant() {
         .unwrap();
     let scaled = x.scale_real(2.5).unwrap();
     let mut compiler = GraphCompiler::new();
-    let program = compiler.compile(&scaled).unwrap();
+    let program = compiler.compile(&[&scaled], &[]).unwrap();
 
     let module = lower_to_stablehlo(program.program()).unwrap();
     let text = module.as_str();
@@ -317,7 +288,7 @@ fn lowers_f32_scalar_constant() {
 
 #[test]
 fn lowers_empty_output_program_to_unit_return() {
-    // `GraphCompiler::compile_many` requires at least one output because it takes
+    // `GraphCompiler::compile` requires at least one output because it takes
     // the trace from the first value, so a zero-output program is built directly.
     let program = SemanticProgramBuilder::new().finish(&[]).unwrap();
 

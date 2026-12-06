@@ -64,7 +64,7 @@ fn inline_and_run(recorded: &RecordedProgram, arguments: Vec<Tensor>) -> Vec<f64
         .unwrap();
     let output: TracedTensor = trace.derive_tensor(roots[0]).unwrap();
 
-    let compiled = GraphCompiler::new().compile(&output).unwrap();
+    let compiled = GraphCompiler::new().compile(&[&output], &[]).unwrap();
     let staged = stage_semantic_program(compiled.program(), compiled.compiler_options()).unwrap();
     let mut engine = CpuEngine::serial();
     let tensor = crate::exec::run_exec_program_for_test(&mut engine, &staged, operands)

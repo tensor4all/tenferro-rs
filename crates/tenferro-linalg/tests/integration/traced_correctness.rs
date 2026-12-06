@@ -25,7 +25,7 @@ fn get_c64_data(tensor: &Tensor) -> &[Complex64] {
 
 fn run_many(outputs: &[&TracedTensor]) -> Vec<Tensor> {
     let mut compiler = GraphCompiler::new();
-    let program = compiler.compile_many(outputs).unwrap();
+    let program = compiler.compile(outputs, &[]).unwrap();
     support::run_all(&program, &[]).unwrap()
 }
 
@@ -378,7 +378,7 @@ fn traced_spectral_norm_preserves_signed_and_complex_input() {
     let mut backend = tenferro_cpu::CpuEngine::serial();
     assert_eq!(backend.num_threads(), 1);
     let runtime = support::cpu_runtime_with_linalg(&backend).unwrap();
-    let program = GraphCompiler::new().compile_many(&output_refs).unwrap();
+    let program = GraphCompiler::new().compile(&output_refs, &[]).unwrap();
     let results = support::run_program(&runtime, &mut backend, &program, &[]).unwrap();
 
     for result in results {
@@ -616,7 +616,7 @@ fn traced_norm_extrema_over_an_empty_axis_refuse_like_the_concrete_surface() {
             .norm_with(&options())
             .expect("the traced surface defers the fold to the reduction");
         let mut compiler = GraphCompiler::new();
-        let program = compiler.compile_many(&[&norm]).unwrap();
+        let program = compiler.compile(&[&norm], &[]).unwrap();
         let error = support::run_all(&program, &[])
             .expect_err("an extrema fold has no empty-fold identity");
         let concrete_error = concrete

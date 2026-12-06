@@ -69,7 +69,7 @@ reuses its stream, handles and caches:
     let prepared_runtime = prepared_builder.build()?;
     let x = trace.input_concrete_shape(tenferro_runtime::DType::F64, &[4])?;
     let y = (&x * &x)?;
-    let program = tenferro_runtime::GraphCompiler::new().compile_with_inputs(&[&y], &[&x])?;
+    let program = tenferro_runtime::GraphCompiler::new().compile(&[&y], &[&x])?;
     let prepared = prepared_runtime.prepare(
         &program,
         &[TensorRead::from_tensor(&seed)],

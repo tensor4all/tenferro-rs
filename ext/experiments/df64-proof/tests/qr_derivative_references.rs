@@ -103,7 +103,7 @@ fn factorize(values: &[Df64], rows: usize, columns: usize) -> (Vec<Df64>, Vec<Df
     let outputs = apply(Arc::new(Df64Qr), &[&input]).expect("traced QR");
     let mut compiler = GraphCompiler::new();
     let program = compiler
-        .compile_many(&[&outputs[0], &outputs[1]])
+        .compile(&[&outputs[0], &outputs[1]], &[])
         .expect("compiled QR");
     let results = run_on_fresh_engine(
         &runtime_with_module(),
@@ -168,13 +168,17 @@ fn the_jvp_and_vjp_satisfy_the_duality_identity() {
 
     let runtime = runtime_with_module();
     let mut compiler = GraphCompiler::new();
-    let q_dot_program = compiler.compile(&q_dot).expect("compiled factor tangent");
+    let q_dot_program = compiler
+        .compile(&[&q_dot], &[])
+        .expect("compiled factor tangent");
     let r_dot_program = compiler
-        .compile(&r_dot)
+        .compile(&[&r_dot], &[])
         .expect("compiled triangular-factor tangent");
-    let q_bar_program = compiler.compile(&q_bar).expect("compiled factor cotangent");
+    let q_bar_program = compiler
+        .compile(&[&q_bar], &[])
+        .expect("compiled factor cotangent");
     let r_bar_program = compiler
-        .compile(&r_bar)
+        .compile(&[&r_bar], &[])
         .expect("compiled triangular-factor cotangent");
 
     let input_value = external(values.clone(), vec![rows, columns]);
@@ -260,7 +264,7 @@ fn the_factor_gradient_matches_a_central_difference_of_the_loss() {
     let runtime = runtime_with_module();
     let mut compiler = GraphCompiler::new();
     let program = compiler
-        .compile(&gradient)
+        .compile(&[&gradient], &[])
         .expect("compiled input cotangent");
     let gradient_values = payload(
         &run_on_fresh_engine(

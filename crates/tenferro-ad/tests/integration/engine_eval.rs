@@ -10,10 +10,7 @@ fn graph_execution_with_borrowed_inputs_preserves_caller_tensors() {
     let sum = (&lhs_value + &rhs_value).unwrap();
     let mut compiler = GraphCompiler::new();
     let program = compiler
-        .compile_with_input_specs(
-            &sum,
-            &[(&lhs_value, DType::F64, &[]), (&rhs_value, DType::F64, &[])],
-        )
+        .compile(&[&sum], &[&lhs_value, &rhs_value])
         .unwrap();
     let lhs =
         Tensor::from_typed::<f64>(TypedTensor::from_vec_col_major(vec![], vec![2.0]).unwrap());
@@ -42,10 +39,7 @@ fn warm_up_runs_the_prepared_program_and_leaves_it_runnable() {
     let sum = (&lhs_value + &rhs_value).unwrap();
     let mut compiler = GraphCompiler::new();
     let program = compiler
-        .compile_with_input_specs(
-            &sum,
-            &[(&lhs_value, DType::F64, &[]), (&rhs_value, DType::F64, &[])],
-        )
+        .compile(&[&sum], &[&lhs_value, &rhs_value])
         .unwrap();
     let lhs =
         Tensor::from_typed::<f64>(TypedTensor::from_vec_col_major(vec![], vec![2.0]).unwrap());

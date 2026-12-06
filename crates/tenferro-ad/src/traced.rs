@@ -317,7 +317,7 @@ fn vjp_many_impl(
     }
     // A cotangent is either data-carrying (bound as a fresh input) or a data-less
     // placeholder input of the output's own context, which is the seed itself and
-    // keeps its key (#2789), so a caller can place it in `compile_with_inputs`.
+    // keeps its key (#2789), so a caller can place it in `compile`.
     let (seed, cotangent_data) = match cotangent.attached_value().cloned() {
         Some(data) => (
             seed_leaf(output, output.trace_value(), &data, transform)?,
@@ -620,7 +620,7 @@ pub trait TracedTensorAdExt {
     ///
     /// fn eval(tensor: &TracedTensor) -> tenferro_runtime::Tensor {
     ///     let mut compiler = GraphCompiler::new();
-    ///     let program = compiler.compile(tensor).unwrap();
+    ///     let program = compiler.compile(&[tensor], &[]).unwrap();
     ///     let mut engine = tenferro_cpu::CpuEngine::serial();
     ///     let mut builder = Runtime::builder();
     ///     builder
@@ -742,7 +742,7 @@ pub trait TracedTensorAdExt {
     ///
     /// fn eval(tensor: &TracedTensor) -> tenferro_runtime::Tensor {
     ///     let mut compiler = GraphCompiler::new();
-    ///     let program = compiler.compile(tensor).unwrap();
+    ///     let program = compiler.compile(&[tensor], &[]).unwrap();
     ///     let mut engine = tenferro_cpu::CpuEngine::serial();
     ///     let mut builder = Runtime::builder();
     ///     builder
@@ -830,7 +830,7 @@ pub trait TracedTensorAdExt {
     ///
     /// fn eval(tensor: &TracedTensor) -> tenferro_runtime::Tensor {
     ///     let mut compiler = GraphCompiler::new();
-    ///     let program = compiler.compile(tensor).unwrap();
+    ///     let program = compiler.compile(&[tensor], &[]).unwrap();
     ///     let mut engine = tenferro_cpu::CpuEngine::serial();
     ///     let mut builder = Runtime::builder();
     ///     builder
@@ -1030,7 +1030,7 @@ impl TracedTensorAdExt for TracedTensor {
         let data = if let Some(data) = self.attached_value() {
             Arc::clone(data)
         } else {
-            let program = compiler.compile(self)?;
+            let program = compiler.compile(&[self], &[])?;
             let target = engine.target();
             let prepared = runtime.prepare(&program, &[], std::slice::from_ref(&target))?;
             let outputs = crate::eager_exec::run_prepared_on(runtime, engine, &prepared, &[])?;

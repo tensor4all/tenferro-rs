@@ -273,7 +273,7 @@ fn report(report: Report<'_>) {
 
 fn prepare(engine: &CpuEngine, runtime: &Runtime, outputs: &[&TracedTensor]) -> Prepared {
     let mut compiler = GraphCompiler::new();
-    let program = compiler.compile_many(outputs).unwrap();
+    let program = compiler.compile(outputs, &[]).unwrap();
     runtime
         .prepare(
             &program,

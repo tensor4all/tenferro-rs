@@ -20,7 +20,7 @@ use tenferro_tensor::{
 
 fn run(output: &TracedTensor) -> Tensor {
     let mut compiler = GraphCompiler::new();
-    let program = compiler.compile(output).unwrap();
+    let program = compiler.compile(&[output], &[]).unwrap();
     support::run_one(&program, &[]).unwrap()
 }
 
@@ -207,9 +207,7 @@ fn registered_runtime_rejects_gpu_input_without_ingress() {
     let x = trace.input_concrete_shape(DType::C64, &[2]).unwrap();
     let y = x.fft().unwrap();
     let mut compiler = GraphCompiler::new();
-    let program = compiler
-        .compile_with_input_specs(&y, &[(&x, DType::C64, &[2])])
-        .unwrap();
+    let program = compiler.compile(&[&y], &[&x]).unwrap();
     let gpu_input = cuda_c64_tensor(vec![2]);
     let mut engine = CpuEngine::serial();
     let runtime = support::cpu_runtime_with_fft(&engine).unwrap();
@@ -319,7 +317,7 @@ fn graph_runs_keep_fft_plans_in_the_engine() {
         .unwrap();
     let y = x.fft().unwrap();
     let mut compiler = GraphCompiler::new();
-    let program = compiler.compile(&y).unwrap();
+    let program = compiler.compile(&[&y], &[]).unwrap();
     let mut engine = CpuEngine::serial();
     let runtime = support::cpu_runtime_with_fft(&engine).unwrap();
 
@@ -1145,7 +1143,7 @@ fn irfft_length_one_spectrum_is_rejected_at_preparation() {
     let symbolic = trace.input_symbolic_shape(DType::C64, 1).unwrap();
     let output = symbolic.irfft().unwrap();
     let mut compiler = GraphCompiler::new();
-    let program = compiler.compile(&output).unwrap();
+    let program = compiler.compile(&[&output], &[]).unwrap();
     assert_eq!(program.input_count(), 1);
 
     let engine = CpuEngine::serial();
@@ -1184,7 +1182,7 @@ fn symbolic_irfft_with_a_positive_resolved_extent_still_prepares() {
     let symbolic = trace.input_symbolic_shape(DType::C64, 1).unwrap();
     let output = symbolic.irfft().unwrap();
     let mut compiler = GraphCompiler::new();
-    let program = compiler.compile(&output).unwrap();
+    let program = compiler.compile(&[&output], &[]).unwrap();
 
     let mut engine = CpuEngine::serial();
     let runtime = support::cpu_runtime_with_fft(&engine).unwrap();
@@ -1231,7 +1229,7 @@ fn symbolic_irfft_over_an_empty_batch_prepares_and_runs() {
         "the transform keeps the batch rank"
     );
     let mut compiler = GraphCompiler::new();
-    let program = compiler.compile(&output).unwrap();
+    let program = compiler.compile(&[&output], &[]).unwrap();
 
     let mut engine = CpuEngine::serial();
     let runtime = support::cpu_runtime_with_fft(&engine).unwrap();
@@ -1264,7 +1262,7 @@ fn concrete_irfft_over_an_empty_batch_prepares_and_runs() {
     let concrete = trace.input_concrete_shape(DType::C64, &[0, 3]).unwrap();
     let output = concrete.irfft().unwrap();
     let mut compiler = GraphCompiler::new();
-    let program = compiler.compile(&output).unwrap();
+    let program = compiler.compile(&[&output], &[]).unwrap();
 
     let mut engine = CpuEngine::serial();
     let runtime = support::cpu_runtime_with_fft(&engine).unwrap();
@@ -1296,7 +1294,7 @@ fn irfft_prepared_shape(
     spectrum: &Tensor,
 ) -> Vec<usize> {
     let mut compiler = GraphCompiler::new();
-    let program = compiler.compile(output).unwrap();
+    let program = compiler.compile(&[output], &[]).unwrap();
     let runtime = support::cpu_runtime_with_fft(engine).unwrap();
     let reads = [tenferro_tensor::TensorRead::from_tensor(spectrum)];
     let prepared = runtime

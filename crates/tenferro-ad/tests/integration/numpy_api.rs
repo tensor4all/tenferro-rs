@@ -80,7 +80,7 @@ fn traced_add_uses_numpy_broadcasting_for_rank_padding_and_singletons() {
     let y = lhs.add(&rhs).unwrap();
 
     let mut compiler = GraphCompiler::new();
-    let program = compiler.compile(&y).unwrap();
+    let program = compiler.compile(&[&y], &[]).unwrap();
     let executor = cpu_runtime();
     let out = run_compiled_one(&executor, &program, &[]).unwrap();
 
@@ -130,7 +130,7 @@ fn traced_unary_methods_forward_to_distinct_primal_ops() {
     let trace = TraceContext::new();
     fn run(output: &TracedTensor) -> Tensor {
         let mut compiler = GraphCompiler::new();
-        let program = compiler.compile(output).unwrap();
+        let program = compiler.compile(&[output], &[]).unwrap();
         let executor = cpu_runtime();
         run_compiled_one(&executor, &program, &[]).unwrap()
     }
@@ -207,8 +207,8 @@ fn traced_compare_returns_bool_and_where_select_accepts_bool_condition() {
     let selected = TracedTensor::where_select(&cond, &x, &y).unwrap();
 
     let mut compiler = GraphCompiler::new();
-    let cond_program = compiler.compile(&cond).unwrap();
-    let selected_program = compiler.compile(&selected).unwrap();
+    let cond_program = compiler.compile(&[&cond], &[]).unwrap();
+    let selected_program = compiler.compile(&[&selected], &[]).unwrap();
     let executor = cpu_runtime();
     let cond_out = run_compiled_one(&executor, &cond_program, &[]).unwrap();
     let selected_out = run_compiled_one(&executor, &selected_program, &[]).unwrap();

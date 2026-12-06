@@ -65,12 +65,15 @@ fn rank_revealing_qr_traced_fixed_outputs_execute() {
         .unwrap();
     let mut compiler = GraphCompiler::new();
     let program = compiler
-        .compile_many(&[
-            &result.q,
-            &result.r,
-            &result.column_permutation,
-            &result.rank,
-        ])
+        .compile(
+            &[
+                &result.q,
+                &result.r,
+                &result.column_permutation,
+                &result.rank,
+            ],
+            &[],
+        )
         .unwrap();
     let outputs = support::run_all(&program, &[]).unwrap();
     assert_eq!(outputs.len(), 4);
@@ -92,7 +95,7 @@ fn svd_executes_after_runtime_registration() {
     let Svd { u, s, vh: vt } = a.svd().unwrap();
 
     let mut compiler = GraphCompiler::new();
-    let program = compiler.compile_many(&[&u, &s, &vt]).unwrap();
+    let program = compiler.compile(&[&u, &s, &vt], &[]).unwrap();
     let outputs = support::run_all(&program, &[]).unwrap();
 
     assert_eq!(outputs.len(), 3);
@@ -173,7 +176,7 @@ fn traced_decomposition_options_execute_through_registered_runtime() {
 
     let mut compiler = GraphCompiler::new();
     let program = compiler
-        .compile_many(&[&u, &s, &vt, &eigh_values, &eigh_vectors, &q, &r])
+        .compile(&[&u, &s, &vt, &eigh_values, &eigh_vectors, &q, &r], &[])
         .unwrap();
     let outputs = support::run_all(&program, &[]).unwrap();
 
@@ -254,7 +257,7 @@ fn check_cpu_ignores_svd_driver(trace: &TraceContext, driver: SvdDriver) {
         .unwrap();
 
     let mut compiler = GraphCompiler::new();
-    let program = compiler.compile_many(&[&u, &s, &vt, &s_only]).unwrap();
+    let program = compiler.compile(&[&u, &s, &vt, &s_only], &[]).unwrap();
     let outputs = support::run_all(&program, &[]).unwrap();
     for (traced, default) in outputs[..3].iter().zip(&default_outputs) {
         assert_eq!(
@@ -340,7 +343,7 @@ fn cpu_ignores_explicit_eigh_driver_on_concrete_and_traced_paths() {
         .unwrap();
 
     let mut compiler = GraphCompiler::new();
-    let program = compiler.compile_many(&[&w, &v, &w_only]).unwrap();
+    let program = compiler.compile(&[&w, &v, &w_only], &[]).unwrap();
     let outputs = support::run_all(&program, &[]).unwrap();
     for (traced, default) in outputs[..2].iter().zip(&default_outputs) {
         assert_eq!(
@@ -405,7 +408,7 @@ fn complex_svd_runtime_singular_values_match_traced_real_dtype() {
     let weighted = (&s * &weights).unwrap();
 
     let mut compiler = GraphCompiler::new();
-    let program = compiler.compile_many(&[&s, &weighted]).unwrap();
+    let program = compiler.compile(&[&s, &weighted], &[]).unwrap();
     let outputs = support::run_all(&program, &[]).unwrap();
 
     assert_eq!(outputs[0].dtype(), DType::F64);
@@ -431,7 +434,7 @@ fn spectral_norm_compile_prunes_residual_svd_to_values_only_op() {
         .unwrap();
 
     let mut compiler = GraphCompiler::new();
-    let program = compiler.compile(&norm).unwrap();
+    let program = compiler.compile(&[&norm], &[]).unwrap();
     let extension_ops = program
         .program()
         .operations()
@@ -466,7 +469,7 @@ fn missing_runtime_reports_linalg_family() {
     let y = a.cholesky().unwrap();
 
     let mut compiler = GraphCompiler::new();
-    let program = compiler.compile(&y).unwrap();
+    let program = compiler.compile(&[&y], &[]).unwrap();
     let mut backend = tenferro_cpu::CpuEngine::serial();
     let mut builder = Runtime::builder();
     builder
@@ -491,7 +494,7 @@ fn full_piv_lu_multi_output_slots_are_preserved() {
     let FullPivLu { p, l, u, q, parity } = a.full_piv_lu().unwrap();
 
     let mut compiler = GraphCompiler::new();
-    let program = compiler.compile_many(&[&p, &l, &u, &q, &parity]).unwrap();
+    let program = compiler.compile(&[&p, &l, &u, &q, &parity], &[]).unwrap();
     let outputs = support::run_all(&program, &[]).unwrap();
 
     assert_eq!(outputs[0].shape(), &[2, 2]);

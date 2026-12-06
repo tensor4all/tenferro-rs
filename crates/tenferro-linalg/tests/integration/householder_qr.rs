@@ -253,7 +253,7 @@ fn traced_compact_qr_preserves_known_shapes() {
     let state = a.householder_qr().unwrap().append_columns(&b).unwrap();
     let q = state.q_columns(1..3, QrOptions::default()).unwrap();
     let r = state.r(QrOptions::default()).unwrap();
-    let program = GraphCompiler::new().compile_many(&[&q, &r]).unwrap();
+    let program = GraphCompiler::new().compile(&[&q, &r], &[]).unwrap();
     let outputs = super::support::run_all(&program, &[]).unwrap();
     assert_eq!(outputs[0].shape(), &[4, 2]);
     assert_eq!(outputs[1].shape(), &[3, 3]);
@@ -279,7 +279,7 @@ fn householder_qr_r_grad_matches_finite_difference() {
         .build()
         .unwrap();
     let grad = ad.grad(&loss, &a).unwrap();
-    let program = GraphCompiler::new().compile(&grad).unwrap();
+    let program = GraphCompiler::new().compile(&[&grad], &[]).unwrap();
     let actual = super::support::run_all(&program, &[]).unwrap().remove(0);
     let actual = actual.as_slice::<f64>().unwrap();
 
@@ -352,7 +352,7 @@ fn householder_qr_two_appends_produce_all_input_gradients() {
         ad.grad(&loss, &c).unwrap(),
     ];
     let refs = gradients.iter().collect::<Vec<_>>();
-    let program = GraphCompiler::new().compile_many(&refs).unwrap();
+    let program = GraphCompiler::new().compile(&refs, &[]).unwrap();
     let outputs = super::support::run_all(&program, &[]).unwrap();
     for output in outputs {
         assert_eq!(output.shape(), &[4, 1]);
@@ -633,7 +633,7 @@ fn traced_full_q_columns_carry_the_full_width_shape() {
     let full = state.q_columns(0..4, QrOptions::default()).unwrap();
     let complement = state.q_columns(2..4, QrOptions::default()).unwrap();
     let program = GraphCompiler::new()
-        .compile_many(&[&full, &complement])
+        .compile(&[&full, &complement], &[])
         .unwrap();
     let outputs = super::support::run_all(&program, &[]).unwrap();
     assert_eq!(outputs[0].shape(), &[4, 4]);

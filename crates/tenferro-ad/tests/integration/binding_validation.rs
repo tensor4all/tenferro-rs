@@ -153,7 +153,7 @@ fn runtime_run_compiled_validates_and_uses_bound_tensors() {
 
     let mut compiler = GraphCompiler::new();
     let program = compiler
-        .compile_with_input_specs(&y, &[(&x, DType::F64, &[2])])
+        .compile(&[&y], &[&x])
         .expect("symbolic placeholder binding should compile");
     assert_eq!(program.output_count(), 1);
 
@@ -170,73 +170,28 @@ fn runtime_run_compiled_validates_and_uses_bound_tensors() {
 }
 
 #[test]
-fn compile_with_input_specs_validates_specs_without_tensor_values() {
+fn compile_validates_declared_inputs_without_tensor_values() {
     let trace = TraceContext::new();
     let x = trace.input_symbolic_shape(DType::F64, 1).unwrap();
     let y = (&x + &x).unwrap();
-    let shape = [2usize];
 
     let mut compiler = GraphCompiler::new();
     let program = compiler
-        .compile_with_input_specs(&y, &[(&x, DType::F64, shape.as_slice())])
-        .expect("symbolic placeholder spec should compile");
+        .compile(&[&y], &[&x])
+        .expect("symbolic placeholder should compile");
     assert_eq!(program.output_count(), 1);
-
-    let err = compiler
-        .compile_with_input_specs(&y, &[(&x, DType::F32, shape.as_slice())])
-        .unwrap_err();
-    assert!(matches!(
-        err,
-        Error::PlaceholderDtypeMismatch {
-            expected: DType::F64,
-            actual: DType::F32
-        }
-    ));
-
-    let wrong_rank = [2usize, 1usize];
-    let err = compiler
-        .compile_with_input_specs(&y, &[(&x, DType::F64, wrong_rank.as_slice())])
-        .unwrap_err();
-    assert!(matches!(
-        err,
-        Error::PlaceholderRankMismatch {
-            expected: 1,
-            actual: 2
-        }
-    ));
-
-    let concrete = trace.input_concrete_shape(DType::F64, &[2]).unwrap();
-    let concrete_y = concrete.clone();
-    let wrong_shape = [3usize];
-    let err = compiler
-        .compile_with_input_specs(
-            &concrete_y,
-            &[(&concrete, DType::F64, wrong_shape.as_slice())],
-        )
-        .unwrap_err();
-    assert!(matches!(err, Error::PlaceholderShapeMismatch { .. }));
 
     let data_leaf = trace
         .from_vec_col_major(vec![2], vec![1.0_f64, 2.0])
         .unwrap();
-    let err = compiler
-        .compile_with_input_specs(&data_leaf, &[(&data_leaf, DType::F64, shape.as_slice())])
-        .unwrap_err();
+    let err = compiler.compile(&[&data_leaf], &[&data_leaf]).unwrap_err();
     assert!(matches!(err, Error::UnexpectedBinding { binding_index: 0 }));
 
-    let err = compiler
-        .compile_with_input_specs(
-            &y,
-            &[
-                (&x, DType::F64, shape.as_slice()),
-                (&x, DType::F64, shape.as_slice()),
-            ],
-        )
-        .unwrap_err();
+    let err = compiler.compile(&[&y], &[&x, &x]).unwrap_err();
     assert!(matches!(err, Error::DuplicateBinding { .. }));
 
-    // A data-less placeholder without a declared spec is an explicit program
-    // input: the caller supplies it at prepare time.
-    let program = compiler.compile_with_input_specs(&y, &[]).unwrap();
+    // An empty `inputs` is automatic: the live placeholder becomes a program
+    // input that the caller supplies at prepare time.
+    let program = compiler.compile(&[&y], &[]).unwrap();
     assert_eq!(program.input_count(), 1);
 }

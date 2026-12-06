@@ -124,12 +124,7 @@ fn stablehlo_dot_add_reduce_module() -> tenferro_xla::StableHloModule {
         .unwrap();
     let y = (&dot + &dot).unwrap().reduce_sum(Some(&[0])).unwrap();
     let mut compiler = GraphCompiler::new();
-    let program = compiler
-        .compile_with_input_specs(
-            &y,
-            &[(&lhs, DType::F32, &[2, 3]), (&rhs, DType::F32, &[3, 4])],
-        )
-        .unwrap();
+    let program = compiler.compile(&[&y], &[&lhs, &rhs]).unwrap();
     lower_to_stablehlo(program.program()).unwrap()
 }
 
@@ -180,9 +175,7 @@ fn stablehlo_phase_one_elementwise_module() -> tenferro_xla::StableHloModule {
     let divided = combined.div(&positive).unwrap();
     let powered = divided.abs().unwrap().pow(&positive).unwrap();
     let mut compiler = GraphCompiler::new();
-    let program = compiler
-        .compile_with_input_specs(&powered, &[(&x, DType::F32, &[4])])
-        .unwrap();
+    let program = compiler.compile(&[&powered], &[&x]).unwrap();
     lower_to_stablehlo(program.program()).unwrap()
 }
 

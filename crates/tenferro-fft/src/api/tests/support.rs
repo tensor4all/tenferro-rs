@@ -54,7 +54,7 @@ pub(super) fn tensor_bits(t: &Tensor) -> TestResult<Vec<u64>> {
 
 /// Compiles and runs a traced graph without inputs; one tensor per output.
 pub(super) fn run_traced(outputs: &[&TracedTensor]) -> TestResult<Vec<Tensor>> {
-    let program = GraphCompiler::new().compile_many(outputs)?;
+    let program = GraphCompiler::new().compile(outputs, &[])?;
     let mut engine = CpuEngine::serial();
     let mut builder = Runtime::builder();
     builder.register_engine(tenferro_cpu::runtime_engine_registration(&engine)?)?;

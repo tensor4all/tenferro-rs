@@ -26,7 +26,7 @@ fn eager_eval(tensor: &EagerTensor) -> Tensor {
 
 fn traced_eval(tensor: &TracedTensor) -> Tensor {
     let mut compiler = GraphCompiler::new();
-    let program = compiler.compile(tensor).unwrap();
+    let program = compiler.compile(&[tensor], &[]).unwrap();
     run_compiled_one(&cpu_runtime(), &program, &[]).unwrap()
 }
 

@@ -115,7 +115,7 @@ let b = trace.from_vec_col_major(vec![2, 2], vec![1.0_f64, 0.0, 0.0, 1.0])?;
 let c = trace.einsum(&[&a, &b], "ij,jk->ik")?;
 let d = trace.einsum_with(&[&a, &b, &b], "ij,jk,kl->il", &EinsumOptions::default().optimize(EinsumOptimize::False))?;
 
-let program = GraphCompiler::new().compile_many(&[&c, &d])?;
+let program = GraphCompiler::new().compile(&[&c, &d], &[])?;
 let mut engine = CpuEngine::serial();
 let mut builder = Runtime::builder();
 builder.register_engine(tenferro_cpu::runtime_engine_registration(&engine)?)?;

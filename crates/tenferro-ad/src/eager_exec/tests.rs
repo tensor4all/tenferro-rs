@@ -999,10 +999,9 @@ fn traced_host_ops_do_not_stage_a_borrowed_operand_or_shape_reference() {
         .dynamic_truncate(&size, 0)
         .expect("traced dynamic_truncate");
     let mut engine = RecordingEngine::new(Arc::clone(&copies));
-    let shape = view.shape().to_vec();
     let mut compiler = GraphCompiler::new();
     let program = compiler
-        .compile_with_input_specs(&truncated, &[(&placeholder, DType::F64, shape.as_slice())])
+        .compile(&[&truncated], &[&placeholder])
         .expect("compile the traced dynamic_truncate");
     let runtime = cpu_runtime();
     let target = engine.target();
@@ -1028,18 +1027,11 @@ fn traced_host_ops_do_not_stage_a_borrowed_operand_or_shape_reference() {
         .input_symbolic_shape(DType::F64, 2)
         .expect("reference placeholder");
     let wider = TensorValue::from_tensor(f64t(vec![5, 4], vec![0.0; 20]));
-    let wider_shape = wider.shape().to_vec();
     let padded = placeholder
         .pad_to_match(&reference_placeholder, 0)
         .expect("traced pad_to_match");
     let program = compiler
-        .compile_with_input_specs(
-            &padded,
-            &[
-                (&placeholder, DType::F64, shape.as_slice()),
-                (&reference_placeholder, DType::F64, wider_shape.as_slice()),
-            ],
-        )
+        .compile(&[&padded], &[&placeholder, &reference_placeholder])
         .expect("compile the traced pad_to_match");
     let padded_reads = [
         view.tensor_read()
@@ -1065,18 +1057,11 @@ fn traced_host_ops_do_not_stage_a_borrowed_operand_or_shape_reference() {
     // The unpadded branch must still return a fresh owned tensor, so its one
     // output materialization proves the counter is live.
     let same = TensorValue::from_tensor(f64t(vec![3, 4], vec![0.0; 12]));
-    let same_shape = same.shape().to_vec();
     let unpadded = placeholder
         .pad_to_match(&reference_placeholder, 0)
         .expect("traced unpadded pad_to_match");
     let program = compiler
-        .compile_with_input_specs(
-            &unpadded,
-            &[
-                (&placeholder, DType::F64, shape.as_slice()),
-                (&reference_placeholder, DType::F64, same_shape.as_slice()),
-            ],
-        )
+        .compile(&[&unpadded], &[&placeholder, &reference_placeholder])
         .expect("compile the traced unpadded pad_to_match");
     let same_reads = [
         view.tensor_read()

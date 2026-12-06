@@ -48,7 +48,7 @@ fn arm(name: &str, build: impl Fn(&TraceContext, &TracedTensor) -> TracedTensor)
         .input_concrete_shape(DType::C64, &[2, 2, 2048])
         .unwrap();
     let y = build(&trace, &x);
-    let program = GraphCompiler::new().compile_many(&[&y]).unwrap();
+    let program = GraphCompiler::new().compile(&[&y], &[]).unwrap();
     let mut engine = CpuEngine::serial();
     let mut builder = Runtime::builder();
     builder

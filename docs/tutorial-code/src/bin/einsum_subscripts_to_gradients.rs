@@ -56,7 +56,7 @@ fn trace_and_run(
     let refs = values.iter().collect::<Vec<_>>();
     let options = EinsumOptions::default().optimize(optimize);
     let output = trace.einsum_with(&refs, "ij,jk,kl->il", &options)?;
-    let program = GraphCompiler::new().compile(&output)?;
+    let program = GraphCompiler::new().compile(&[&output], &[])?;
     let mut engine = CpuEngine::serial();
     let runtime = cpu_runtime_with_einsum(&engine)?;
     let prepared = runtime.prepare(&program, &[], &[engine.target()])?;

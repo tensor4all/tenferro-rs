@@ -167,7 +167,9 @@ fn traced_fft_selects_the_installed_provider() {
     let x = trace
         .from_vec_col_major([2], vec![Complex64::new(1.0, 0.0); 2])
         .unwrap();
-    let program = GraphCompiler::new().compile(&x.fft().unwrap()).unwrap();
+    let program = GraphCompiler::new()
+        .compile(&[&x.fft().unwrap()], &[])
+        .unwrap();
     let mut engine = CpuEngine::serial();
     provider.install(&mut engine);
     let mut builder = Runtime::builder();

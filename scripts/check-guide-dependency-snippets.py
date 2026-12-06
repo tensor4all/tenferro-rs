@@ -54,7 +54,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let a_in = trace.input_concrete_shape(a.dtype(), &[2, 3])?;
     let b_in = trace.input_concrete_shape(b.dtype(), &[3, 2])?;
     let c = trace.einsum(&[&a_in, &b_in], "ij,jk->ik")?;
-    let program = GraphCompiler::new().compile(&c)?;
+    let program = GraphCompiler::new().compile(&[&c], &[])?;
     let mut engine = CpuEngine::serial();
     let mut runtime_builder = Runtime::builder();
     runtime_builder.register_engine(runtime_engine_registration(&engine)?)?;
@@ -186,7 +186,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let y = x.fft()?;
 
     let mut compiler = GraphCompiler::new();
-    let program = compiler.compile(&y)?;
+    let program = compiler.compile(&[&y], &[])?;
     let mut engine = CpuEngine::serial();
     let engine_id = runtime_engine_id()?;
     let mut runtime_builder = Runtime::builder();

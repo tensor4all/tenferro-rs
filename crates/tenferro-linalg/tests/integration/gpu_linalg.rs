@@ -2077,7 +2077,7 @@ fn cuda_traced_solve_error(
         Ok(x) => x,
         Err(error) => return error,
     };
-    let program = match GraphCompiler::new().compile(&x) {
+    let program = match GraphCompiler::new().compile(&[&x], &[]) {
         Ok(program) => program,
         Err(error) => return error,
     };

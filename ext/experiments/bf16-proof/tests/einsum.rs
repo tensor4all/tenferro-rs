@@ -103,7 +103,7 @@ fn run_pattern(
     let output = apply(Arc::new(op), &[&lhs_leaf, &rhs_leaf])?;
 
     let mut compiler = GraphCompiler::new();
-    let program = compiler.compile(&output[0])?;
+    let program = compiler.compile(&[&output[0]], &[])?;
     let results = run_compiled(
         &runtime_with_module(),
         &program,

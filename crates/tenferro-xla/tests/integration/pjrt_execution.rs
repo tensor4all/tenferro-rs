@@ -35,9 +35,7 @@ fn pjrt_executes_phase_one_elementwise_from_rust_when_configured() {
     let y = divided.abs().unwrap().pow(&positive).unwrap();
 
     let mut compiler = GraphCompiler::new();
-    let program = compiler
-        .compile_with_input_specs(&y, &[(&x, DType::F32, &[4])])
-        .unwrap();
+    let program = compiler.compile(&[&y], &[&x]).unwrap();
     let input_values = vec![-1.0_f32, 0.25, 0.5, 1.25];
     let input = Tensor::from_vec_col_major(vec![4], input_values.clone()).unwrap();
     let output = executor

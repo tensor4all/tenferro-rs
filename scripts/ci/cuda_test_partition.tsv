@@ -209,7 +209,7 @@ host	tenferro-ad::integration	ad_structural_primitives::eager_maximum_and_minimu
 host	tenferro-ad::integration	ad_structural_primitives::eager_mixed_stack_vjp_and_jvp_cover_orders_and_axes
 host	tenferro-ad::integration	ad_structural_primitives::eager_mixed_stack_vjp_then_jvp_remains_composable
 host	tenferro-ad::integration	ad_structural_primitives::eager_select_gradients_match_finite_diff
-host	tenferro-ad::integration	binding_validation::compile_with_input_specs_validates_specs_without_tensor_values
+host	tenferro-ad::integration	binding_validation::compile_validates_declared_inputs_without_tensor_values
 host	tenferro-ad::integration	binding_validation::duplicate_binding
 host	tenferro-ad::integration	binding_validation::placeholder_dtype_mismatch
 host	tenferro-ad::integration	binding_validation::placeholder_rank_mismatch_for_symbolic_shape_placeholder
@@ -459,7 +459,7 @@ host	tenferro-ad::integration	graph_compile::graph_compiler_compile_many_returns
 host	tenferro-ad::integration	graph_compile::graph_compiler_compiler_options_setter_updates_options
 host	tenferro-ad::integration	graph_compile::graph_compiler_compiles_without_backend
 host	tenferro-ad::integration	graph_compile::graph_compiler_default_inputs_use_concrete_extent_identity
-host	tenferro-ad::integration	graph_compile::graph_compiler_validates_placeholder_specs
+host	tenferro-ad::integration	graph_compile::graph_compiler_keeps_the_traced_placeholder_shape
 host	tenferro-ad::integration	graph_compile::graph_program_input_accessors_report_compiled_contract
 host	tenferro-ad::integration	graph_compile::jvp_with_a_placeholder_tangent_compiles_once_and_reruns_with_new_tangents
 host	tenferro-ad::integration	graph_compile::vjp_many_with_a_placeholder_seed_compiles_once_and_reruns_with_new_seeds

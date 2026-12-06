@@ -118,8 +118,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             rhs_batch_dims: [].as_slice().into(),
         },
     )?;
-    let reconstructed_program = compiler.compile_with_inputs(&[&reconstructed], &[&x])?;
-    let singular_values_program = compiler.compile_with_inputs(&[&s_truncated], &[&x])?;
+    let reconstructed_program = compiler.compile(&[&reconstructed], &[&x])?;
+    let singular_values_program = compiler.compile(&[&s_truncated], &[&x])?;
 
     let mut engine = CpuEngine::serial();
     let runtime = cpu_runtime_with_linalg_and_einsum(&engine)?;

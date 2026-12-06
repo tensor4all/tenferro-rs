@@ -55,7 +55,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let b = trace.input_concrete_shape(b_value.dtype(), b_value.shape())?;
     let c = trace.input_concrete_shape(c_value.dtype(), c_value.shape())?;
     let product = trace.einsum(&[&a, &b, &c], "ij,jk,kl->il")?;
-    let program = GraphCompiler::new().compile(&product)?;
+    let program = GraphCompiler::new().compile(&[&product], &[])?;
 
     let mut engine = CpuEngine::serial();
     let runtime = cpu_runtime_with_einsum(&engine)?;

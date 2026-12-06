@@ -11,7 +11,7 @@ fn graph_compiler_compiles_without_backend() {
     let y = (&x + &x).unwrap();
 
     let mut compiler = GraphCompiler::new();
-    let program = compiler.compile(&y).unwrap();
+    let program = compiler.compile(&[&y], &[]).unwrap();
 
     assert_eq!(program.input_count(), 1);
     assert_eq!(program.output_count(), 1);
@@ -30,8 +30,8 @@ fn graph_compiler_default_inputs_use_concrete_extent_identity() {
     let y3 = (&x3 + &x3).unwrap();
 
     let mut compiler = GraphCompiler::new();
-    let program2 = compiler.compile(&y2).unwrap();
-    let program3 = compiler.compile(&y3).unwrap();
+    let program2 = compiler.compile(&[&y2], &[]).unwrap();
+    let program3 = compiler.compile(&[&y3], &[]).unwrap();
 
     assert_ne!(
         program2.program().semantic_fingerprint(),
@@ -50,43 +50,28 @@ fn graph_compiler_default_inputs_use_concrete_extent_identity() {
 }
 
 #[test]
-fn graph_compiler_validates_placeholder_specs() {
+fn graph_compiler_keeps_the_traced_placeholder_shape() {
     let trace = TraceContext::new();
-    let x = trace.input_symbolic_shape(DType::F64, 1).unwrap();
+    let x = trace.input_concrete_shape(DType::F64, &[3]).unwrap();
     let y = (&x + &x).unwrap();
 
     let mut compiler = GraphCompiler::new();
-    let program = compiler
-        .compile_with_input_specs(&y, &[(&x, DType::F64, &[3])])
-        .unwrap();
+    let program = compiler.compile(&[&y], &[&x]).unwrap();
 
     assert_eq!(program.input_count(), 1);
     let input = program.program().inputs()[0];
     let metadata = program.program().value_metadata(input).unwrap();
     assert_eq!(metadata.shape(), &[ShapeExtent::Exact(DimExpr::Const(3))]);
-
-    let err = compiler
-        .compile_with_input_specs(&y, &[(&x, DType::F32, &[3])])
-        .unwrap_err();
-    assert!(format!("{err}").contains("dtype"));
-
-    let z = trace.input_concrete_shape(DType::F64, &[3]).unwrap();
-    let err = compiler
-        .compile_with_input_specs(&z.neg().unwrap(), &[(&z, DType::F64, &[2])])
-        .unwrap_err();
-    assert!(format!("{err}").contains("shape"));
 }
 
 #[test]
 fn graph_program_input_accessors_report_compiled_contract() {
     let trace = TraceContext::new();
-    let x = trace.input_symbolic_shape(DType::F64, 1).unwrap();
+    let x = trace.input_concrete_shape(DType::F64, &[4]).unwrap();
     let y = x.neg().unwrap();
 
     let mut compiler = GraphCompiler::new();
-    let program = compiler
-        .compile_with_input_specs(&y, &[(&x, DType::F64, &[4])])
-        .unwrap();
+    let program = compiler.compile(&[&y], &[&x]).unwrap();
     let program = std::hint::black_box(program);
     let input = std::hint::black_box(program.program().inputs()[0]);
     let metadata = program.program().value_metadata(input).unwrap();
@@ -104,7 +89,7 @@ fn graph_compiler_compiler_options_setter_updates_options() {
     let x = trace
         .from_vec_col_major(vec![2], vec![1.0_f64, 2.0])
         .unwrap();
-    let _ = compiler.compile(&x.neg().unwrap()).unwrap();
+    let _ = compiler.compile(&[&x.neg().unwrap()], &[]).unwrap();
 
     let options = CompilerOptions {
         optimizer: OptimizerConfig {
@@ -127,14 +112,14 @@ fn graph_compiler_compile_many_returns_multi_output_program() {
     let z = x.neg().unwrap();
 
     let mut compiler = GraphCompiler::new();
-    let program = compiler.compile_many(&[&y, &z]).unwrap();
+    let program = compiler.compile(&[&y, &z], &[]).unwrap();
 
     assert_eq!(program.input_count(), 1);
     assert_eq!(program.output_count(), 2);
 }
 
 #[test]
-fn compile_with_inputs_puts_loss_and_gradients_in_one_program_with_parameters_first() {
+fn compile_puts_loss_and_gradients_in_one_program_with_parameters_first() {
     use tenferro_ad::TracedTensorAdExt;
     use tenferro_runtime::Tensor;
 
@@ -150,7 +135,7 @@ fn compile_with_inputs_puts_loss_and_gradients_in_one_program_with_parameters_fi
     let (gw, gb) = (grads[0].clone().unwrap(), grads[1].clone().unwrap());
 
     let program = GraphCompiler::new()
-        .compile_with_inputs(&[&loss, &gw, &gb], &[&w, &b, &x, &t])
+        .compile(&[&loss, &gw, &gb], &[&w, &b, &x, &t])
         .unwrap();
     let values = [[1.0, 2.0], [0.5, 0.5], [3.0, 4.0], [1.0, 1.0]]
         .map(|v| Tensor::from_vec_col_major(vec![2], v.to_vec()).unwrap());
@@ -184,7 +169,7 @@ fn vjp_many_with_a_placeholder_seed_compiles_once_and_reruns_with_new_seeds() {
     let (gx, gw) = (grads[0].clone().unwrap(), grads[1].clone().unwrap());
 
     let program = GraphCompiler::new()
-        .compile_with_inputs(&[&gx, &gw], &[&x, &w, &seed])
+        .compile(&[&gx, &gw], &[&x, &w, &seed])
         .unwrap();
     assert_eq!(
         program.input_count(),
@@ -227,7 +212,7 @@ fn jvp_with_a_placeholder_tangent_compiles_once_and_reruns_with_new_tangents() {
 
     // The output tangent is sum(tangent * w), so these two placeholders are read.
     let program = GraphCompiler::new()
-        .compile_with_inputs(&[&dx], &[&w, &tangent])
+        .compile(&[&dx], &[&w, &tangent])
         .unwrap();
     assert_eq!(
         program.input_count(),

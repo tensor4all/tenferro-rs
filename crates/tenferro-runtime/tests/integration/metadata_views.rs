@@ -33,7 +33,7 @@ fn prepare(
     outputs: &[&TracedTensor],
     inputs: &[TensorRead<'_>],
 ) -> Prepared {
-    let program = GraphCompiler::new().compile_many(outputs).expect("compile");
+    let program = GraphCompiler::new().compile(outputs, &[]).expect("compile");
     runtime
         .prepare(&program, inputs, &[engine.target()])
         .expect("prepare")
@@ -173,7 +173,7 @@ fn a_view_of_a_run_input_folds_into_its_consumer() {
     let reads = [TensorRead::from_tensor(&input)];
 
     let program = GraphCompiler::new()
-        .compile_with_input_specs(&sum, &[(&x, DType::F64, &[2, 3])])
+        .compile(&[&sum], &[&x])
         .expect("compile");
     let prepared = runtime
         .prepare(&program, &reads, &[engine.target()])
@@ -196,9 +196,7 @@ fn an_input_output_stays_borrowed_and_a_repeated_output_is_duplicated() {
     let x = trace.input_concrete_shape(DType::F64, &[2]).unwrap();
     let input = f64_tensor(&[2], vec![1.0, 2.0]);
     let reads = [TensorRead::from_tensor(&input)];
-    let program = GraphCompiler::new()
-        .compile_with_input_specs(&x, &[(&x, DType::F64, &[2])])
-        .expect("compile");
+    let program = GraphCompiler::new().compile(&[&x], &[&x]).expect("compile");
     let prepared = runtime
         .prepare(&program, &reads, &[engine.target()])
         .expect("prepare");

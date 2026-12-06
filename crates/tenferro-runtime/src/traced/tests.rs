@@ -41,7 +41,7 @@ fn traced_binary_rejects_values_from_another_context() {
     let sum = lhs
         .add(&same_context)
         .expect("same-context operands must combine");
-    let program = GraphCompiler::new().compile(&sum).unwrap();
+    let program = GraphCompiler::new().compile(&[&sum], &[]).unwrap();
     let lhs_key = lhs.input_key().unwrap();
     let rhs_key = same_context.input_key().unwrap();
     let mut ordered: [Option<Tensor>; 2] = [None, None];
@@ -340,9 +340,7 @@ fn broadcast_in_dim_sym_defers_cross_tensor_symbolic_extent_validation() {
     assert_eq!(output.try_concrete_shape(), None);
 
     let mut compiler = GraphCompiler::new();
-    let program = compiler
-        .compile_with_input_specs(&output, &[(&shape_ref, DType::F64, &[2])])
-        .unwrap();
+    let program = compiler.compile(&[&output], &[&shape_ref]).unwrap();
     let input_value = Tensor::from_vec_col_major(vec![2], vec![1.0_f64, 2.0]).unwrap();
     let matching_shape_ref = Tensor::from_vec_col_major(vec![2], vec![0.0_f64, 0.0]).unwrap();
     // The declared spec order is the compiled program's input order.
@@ -353,9 +351,7 @@ fn broadcast_in_dim_sym_defers_cross_tensor_symbolic_extent_validation() {
     assert_eq!(result.shape(), &[2]);
     assert_eq!(result.as_slice::<f64>().unwrap(), &[1.0, 2.0]);
 
-    let mismatch_program = compiler
-        .compile_with_input_specs(&output, &[(&shape_ref, DType::F64, &[3])])
-        .unwrap();
+    let mismatch_program = compiler.compile(&[&output], &[&shape_ref]).unwrap();
     let mismatched_shape_ref = Tensor::from_vec_col_major(vec![3], vec![0.0_f64; 3]).unwrap();
     let err = run_compiled(&mismatch_program, vec![mismatched_shape_ref, input_value]).unwrap_err();
     assert!(matches!(
@@ -484,7 +480,7 @@ fn concatenate_of_distinct_inputs_compiles_without_input_specs() {
         .unwrap();
 
     let joined = TracedTensor::concatenate(&[&a, &b], 1).unwrap();
-    let program = GraphCompiler::new().compile(&joined).unwrap();
+    let program = GraphCompiler::new().compile(&[&joined], &[]).unwrap();
 
     assert_eq!(program.input_count(), 2);
     let a_key = a.input_key().unwrap();
@@ -601,9 +597,7 @@ fn symbolic_reshape_of_a_computed_value_resolves_its_own_axes() {
 
     let mut compiler = GraphCompiler::new();
     for shape in [vec![2usize, 3], vec![4, 5]] {
-        let program = compiler
-            .compile_with_input_specs(&reshaped, &[(&x, DType::F64, &shape)])
-            .unwrap();
+        let program = compiler.compile(&[&reshaped], &[&x]).unwrap();
         let data: Vec<f64> = (0..shape[0] * shape[1]).map(|i| i as f64).collect();
         let input = Tensor::from_vec_col_major(shape.clone(), data.clone()).unwrap();
         let result = run_compiled_one(&program, vec![input]);
@@ -639,7 +633,7 @@ fn broadcast_in_dim_sym_keeps_computed_shape_references_distinct() {
     ];
     let output = a.broadcast_in_dim_sym(&target, &[0, 1], &[&b]).unwrap();
 
-    let program = GraphCompiler::new().compile(&output).unwrap();
+    let program = GraphCompiler::new().compile(&[&output], &[]).unwrap();
     let result = run_compiled_one(
         &program,
         vec![
@@ -715,7 +709,7 @@ fn fixed_shape_outer_product_folds_its_broadcasts_into_views() {
         )
         .unwrap();
 
-    let program = GraphCompiler::new().compile(&outer).unwrap();
+    let program = GraphCompiler::new().compile(&[&outer], &[]).unwrap();
     let mut staged = stage_semantic_program(program.program(), program.compiler_options()).unwrap();
 
     // A literal target must stay foldable. This calls the pass

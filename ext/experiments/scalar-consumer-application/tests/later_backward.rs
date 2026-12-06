@@ -79,7 +79,7 @@ fn the_factors_outlive_the_forward_runtime_and_still_serve_a_later_program() {
 
     let mut compiler = GraphCompiler::new();
     let forward = compiler
-        .compile_many(&[&outputs[0], &outputs[1]])
+        .compile(&[&outputs[0], &outputs[1]], &[])
         .expect("compiled QR");
     let mut factors = run_on_engine(&forward_runtime, &mut forward_engine, &forward, &[])
         .expect("executed QR")
@@ -120,7 +120,7 @@ fn the_factors_outlive_the_forward_runtime_and_still_serve_a_later_program() {
     let (later_runtime, mut later_engine) = runtime();
     let mut compiler = GraphCompiler::new();
     let program = compiler
-        .compile(&adjoint[0])
+        .compile(&[&adjoint[0]], &[])
         .expect("compiled the later program");
     let results = run_on_engine(&later_runtime, &mut later_engine, &program, &[])
         .expect("executed the later program");

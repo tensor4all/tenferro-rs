@@ -52,7 +52,7 @@ fn assert_traced_error(label: &str, result: tenferro_runtime::Result<Vec<TracedT
         Ok(outputs) => {
             let references: Vec<&TracedTensor> = outputs.iter().collect();
             let outcome = GraphCompiler::new()
-                .compile_many(&references)
+                .compile(&references, &[])
                 .and_then(|program| super::support::run_all(&program, &[]));
             assert!(
                 outcome.is_err(),
@@ -231,7 +231,7 @@ fn empty_square_determinant_remains_one_and_zero() {
     } = traced.slogdet().unwrap();
     let det = traced.det().unwrap();
     let program = GraphCompiler::new()
-        .compile_many(&[&sign, &logabsdet, &det])
+        .compile(&[&sign, &logabsdet, &det], &[])
         .unwrap();
     let outputs = super::support::run_all(&program, &[]).unwrap();
     assert_eq!(outputs[0].as_slice::<f64>().unwrap(), &[1.0]);
@@ -250,24 +250,18 @@ fn symbolic_determinant_records_square_constraint_for_every_output() {
     let det = input.det().unwrap();
 
     for (label, output) in [("det", &det), ("sign", &sign), ("logabsdet", &logabsdet)] {
-        for rectangular in [&[2, 3][..], &[3, 2][..]] {
-            let error = GraphCompiler::new()
-                .compile_with_input_specs(output, &[(&input, DType::F64, rectangular)])
-                .unwrap_err();
-            assert!(
-                matches!(
-                    error,
-                    Error::ShapeConstraintViolation {
-                        family: "tenferro-linalg.linalg.v1",
-                        ..
-                    }
-                ),
-                "{label} with {rectangular:?}: expected a square-shape constraint violation, got {error:?}"
-            );
-        }
         GraphCompiler::new()
-            .compile_with_input_specs(output, &[(&input, DType::F64, &[3, 3])])
-            .unwrap_or_else(|error| panic!("{label}: square binding failed: {error:?}"));
+            .compile(&[output], &[&input])
+            .unwrap_or_else(|error| panic!("{label}: symbolic square input failed: {error:?}"));
+    }
+
+    // `compile` no longer takes shape bindings: a rectangular shape is fixed
+    // when the input is traced, so the square constraint rejects it there.
+    for rectangular in [&[2, 3][..], &[3, 2][..]] {
+        let trace = tenferro_runtime::TraceContext::new();
+        let input = trace.input_concrete_shape(DType::F64, rectangular).unwrap();
+        assert!(input.det().is_err(), "det with {rectangular:?}");
+        assert!(input.slogdet().is_err(), "slogdet with {rectangular:?}");
     }
 }
 

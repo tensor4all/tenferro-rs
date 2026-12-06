@@ -3,9 +3,9 @@ use std::fmt;
 use tenferro_ops::dim_expr::{DimExpr, DimExprEvalError};
 use tenferro_ops::input_key::TensorInputKey;
 use tenferro_ops::{ShapeExtent, ShapeRelation};
+use tenferro_tensor::CacheStats;
 #[cfg(test)]
 use tenferro_tensor::Tensor;
-use tenferro_tensor::{CacheStats, DType};
 
 use super::program::CompiledGraph;
 #[cfg(test)]
@@ -18,7 +18,7 @@ use crate::program::{
     ShapeGuard as ProgramShapeGuard,
 };
 use crate::trace::TracedGraph;
-use crate::traced::{try_concrete_shape, TracedTensor};
+use crate::traced::TracedTensor;
 
 /// Compiler for traced tensor graphs.
 ///
@@ -34,7 +34,7 @@ use crate::traced::{try_concrete_shape, TracedTensor};
 /// let x = trace.from_vec_col_major(vec![2], vec![1.0_f64, 2.0]).unwrap();
 /// let y = (&x + &x).unwrap();
 /// let mut compiler = GraphCompiler::new();
-/// let program = compiler.compile(&y).unwrap();
+/// let program = compiler.compile(&[&y], &[]).unwrap();
 /// assert_eq!(program.output_count(), 1);
 /// ```
 pub struct GraphCompiler {
@@ -98,31 +98,110 @@ impl GraphCompiler {
         }
     }
 
-    /// Compile one traced output by snapshotting its context.
+    /// Compile traced outputs into one program with an exact input signature.
     ///
-    /// The output's reachable closure is frozen into one semantic program; the
-    /// compile leaves the context usable for further tracing.
+    /// The outputs' reachable closure is frozen into one semantic program; the
+    /// compile leaves the context usable for further tracing. Every output must
+    /// belong to the same trace context.
+    ///
+    /// - `inputs` empty: the program takes the live inputs the outputs use, in
+    ///   context order.
+    /// - `inputs` non-empty: `inputs` **is** the program signature, in that
+    ///   order. A declared input no output uses stays a program input that the
+    ///   program ignores. A live input the outputs use but `inputs` omits is an
+    ///   error.
+    ///
+    /// Each input keeps the dtype and shape it was traced with, so a caller who
+    /// needs static shapes, for example for an XLA lowering, declares them with
+    /// [`TraceContext::input_concrete_shape`](crate::TraceContext::input_concrete_shape).
     ///
     /// # Examples
     ///
     /// ```
-    /// use tenferro_runtime::{GraphCompiler, TraceContext};
+    /// use tenferro_runtime::{DType, GraphCompiler, TraceContext};
     ///
     /// let trace = TraceContext::new();
-    /// let x = trace.input_concrete_shape(tenferro_tensor::DType::F64, &[1])?;
-    /// let y = x.neg()?;
-    /// let mut compiler = GraphCompiler::new();
-    /// let program = compiler.compile(&y)?;
-    /// assert_eq!(program.output_count(), 1);
+    /// let x = trace.input_concrete_shape(DType::F64, &[2])?;
+    /// let w = trace.input_concrete_shape(DType::F64, &[2])?;
+    /// let y = (&x * &w)?;
+    /// let z = y.neg()?;
+    /// // Parameters first: the program's inputs are `w`, then `x`.
+    /// let program = GraphCompiler::new().compile(&[&y, &z], &[&w, &x])?;
+    /// assert_eq!(program.input_count(), 2);
+    /// assert_eq!(program.output_count(), 2);
     /// # Ok::<(), Box<dyn std::error::Error>>(())
     /// ```
     ///
     /// # Errors
     ///
-    /// Returns [`Error::Validation`] for an invalid snapshot or bound shape
-    /// guard, or [`Error::RuntimeState`] for inconsistent compiler state.
-    pub fn compile(&mut self, output: &TracedTensor) -> Result<CompiledGraph> {
-        self.compile_many(&[output])
+    /// Returns [`Error::UnexpectedBinding`] for an entry of `inputs` that carries
+    /// data or is not a context input, [`Error::DuplicateBinding`] for a repeated
+    /// one, and `Error::Validation` with `ValidationError::InvalidArgument` when
+    /// `outputs` is empty (`argument: "outputs"`), an output or an entry of
+    /// `inputs` belongs to another context (`argument: "context"`), or a live
+    /// input is missing from a non-empty `inputs` (`argument: "inputs"`). A
+    /// program that cannot be frozen returns the typed snapshot error.
+    pub fn compile(
+        &mut self,
+        outputs: &[&TracedTensor],
+        inputs: &[&TracedTensor],
+    ) -> Result<CompiledGraph> {
+        const OP: &str = "GraphCompiler::compile";
+        let Some(first) = outputs.first() else {
+            return Err(Error::invalid_argument(
+                OP,
+                ErrorPhase::Compile,
+                "outputs",
+                "at least one output is required",
+            ));
+        };
+        for output in outputs.iter().skip(1) {
+            crate::traced::ensure_same_context(first, output)?;
+        }
+        let mut seen = std::collections::HashSet::new();
+        let mut declared = Vec::with_capacity(inputs.len());
+        for (index, input) in inputs.iter().enumerate() {
+            crate::traced::ensure_same_context(first, input)?;
+            let key = input.input_key().filter(|_| input.data.is_none()).ok_or(
+                Error::UnexpectedBinding {
+                    binding_index: index,
+                },
+            )?;
+            if !seen.insert(key.clone()) {
+                return Err(Error::DuplicateBinding {
+                    input_key: format!("{key:?}"),
+                });
+            }
+            declared.push(key);
+        }
+        let values: Vec<_> = outputs.iter().map(|output| output.value).collect();
+        let (frozen, kept) = first
+            .ctx
+            .snapshot_with_inputs(&values, &declared)
+            .map_err(graph_error_with_context(OP))?;
+        if !declared.is_empty() {
+            // Data-bound inputs cannot be declared, so only unbound ones must be listed.
+            let omitted =
+                kept.iter().enumerate().find(|(index, (key, _))| {
+                    !seen.contains(key)
+                        && frozen.program.inputs().get(*index).is_none_or(|input| {
+                            frozen.bindings.tensor_ref_for_input(*input).is_none()
+                        })
+                });
+            if let Some((_, (key, _))) = omitted {
+                return Err(Error::invalid_argument(
+                    OP,
+                    ErrorPhase::Compile,
+                    "inputs",
+                    format!(
+                        "the outputs use placeholder {key:?}, which `inputs` omits; \
+                         `inputs` must list every live input"
+                    ),
+                ));
+            }
+        }
+        let input_keys = kept.into_iter().map(|(key, _)| key).collect();
+        self.compile_frozen(&frozen, input_keys)
     }
 
     /// Compile an immutable semantic trace without consulting a backend.
@@ -177,185 +256,6 @@ impl GraphCompiler {
             self.compiler_options,
             input_keys,
         ))
-    }
-
-    /// Compile multiple traced outputs into one program.
-    ///
-    /// Every output must belong to the same trace context.
-    ///
-    /// # Errors
-    ///
-    /// Returns `Error::Validation` with `ValidationError::InvalidArgument` when
-    /// the output list is empty (`argument: "outputs"`) or when an output belongs
-    /// to a different trace context, and the typed snapshot error from
-    /// [`compile`](Self::compile) when the program cannot be frozen.
-    pub fn compile_many(&mut self, outputs: &[&TracedTensor]) -> Result<CompiledGraph> {
-        self.compile_declared("GraphCompiler::compile_many", "inputs", outputs, &[])
-    }
-
-    /// Compile one traced output with concrete placeholder specs.
-    ///
-    /// Every declared placeholder must be a data-less input of the output's
-    /// context, with the declared dtype and shape. The compiled program lists the
-    /// declared placeholders first, in the order given here, followed by the
-    /// remaining live inputs in context order.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`Error::UnexpectedBinding`] for a data-carrying tensor,
-    /// [`Error::DuplicateBinding`] for repeated placeholders,
-    /// [`Error::PlaceholderDtypeMismatch`],
-    /// [`Error::PlaceholderShapeMismatch`], or
-    /// [`Error::PlaceholderRankMismatch`] for incompatible specs,
-    /// [`Error::Validation`] with `InvalidArgument` for a declared placeholder the
-    /// output does not depend on, and the snapshot failures of
-    /// [`compile`](Self::compile).
-    pub fn compile_with_input_specs(
-        &mut self,
-        output: &TracedTensor,
-        bindings: &[(&TracedTensor, DType, &[usize])],
-    ) -> Result<CompiledGraph> {
-        let mut seen = std::collections::HashSet::new();
-        let mut specs = Vec::with_capacity(bindings.len());
-        for (index, (placeholder, dtype, shape)) in bindings.iter().enumerate() {
-            validate_placeholder_spec(index, placeholder, *dtype, shape)?;
-            let key = placeholder.input_key().ok_or(Error::UnexpectedBinding {
-                binding_index: index,
-            })?;
-            if !seen.insert(key.clone()) {
-                return Err(Error::DuplicateBinding {
-                    input_key: format!("{key:?}"),
-                });
-            }
-            specs.push((
-                key,
-                Some(crate::program::ProgramInputSpec::new(
-                    *dtype,
-                    shape
-                        .iter()
-                        .map(|&size| tenferro_ops::dim_expr::DimExpr::Const(size)),
-                )),
-            ));
-        }
-        self.compile_declared(
-            "GraphCompiler::compile_with_input_specs",
-            "bindings",
-            &[output],
-            &specs,
-        )
-    }
-
-    /// Compile traced outputs into one program with a fixed input order.
-    ///
-    /// `inputs` are data-less placeholders of the outputs' context; the compiled
-    /// program takes them first, in the order given here, followed by the
-    /// remaining live inputs in context order. Each placeholder keeps the dtype
-    /// and shape it was traced with, so a caller who needs static shapes, for
-    /// example for an XLA lowering, declares them with
-    /// [`TraceContext::input_concrete_shape`](crate::TraceContext::input_concrete_shape).
-    /// With no `inputs` this is [`compile_many`](Self::compile_many).
-    ///
-    /// # Examples
-    ///
-    /// ```
-    /// use tenferro_runtime::{DType, GraphCompiler, TraceContext};
-    ///
-    /// let trace = TraceContext::new();
-    /// let x = trace.input_concrete_shape(DType::F64, &[2])?;
-    /// let w = trace.input_concrete_shape(DType::F64, &[2])?;
-    /// let y = (&x * &w)?;
-    /// let z = y.neg()?;
-    /// // Parameters first: the program's inputs are `w`, then `x`.
-    /// let program = GraphCompiler::new().compile_with_inputs(&[&y, &z], &[&w, &x])?;
-    /// assert_eq!(program.input_count(), 2);
-    /// assert_eq!(program.output_count(), 2);
-    /// # Ok::<(), Box<dyn std::error::Error>>(())
-    /// ```
-    ///
-    /// # Errors
-    ///
-    /// Returns [`Error::UnexpectedBinding`] for an entry of `inputs` that carries
-    /// data or is not a context input, [`Error::DuplicateBinding`] for a repeated
-    /// one, `Error::Validation` with `ValidationError::InvalidArgument` when
-    /// `outputs` is empty (`argument: "outputs"`), an entry of `inputs` belongs to
-    /// another context (`argument: "context"`) or is not used by the outputs
-    /// (`argument: "inputs"`), and the errors of
-    /// [`compile_many`](Self::compile_many) for outputs of different contexts or a
-    /// program that cannot be frozen.
-    pub fn compile_with_inputs(
-        &mut self,
-        outputs: &[&TracedTensor],
-        inputs: &[&TracedTensor],
-    ) -> Result<CompiledGraph> {
-        let mut seen = std::collections::HashSet::new();
-        let mut order = Vec::with_capacity(inputs.len());
-        for (index, input) in inputs.iter().enumerate() {
-            if let Some(first) = outputs.first() {
-                crate::traced::ensure_same_context(first, input)?;
-            }
-            let key = input.input_key().filter(|_| input.data.is_none()).ok_or(
-                Error::UnexpectedBinding {
-                    binding_index: index,
-                },
-            )?;
-            if !seen.insert(key.clone()) {
-                return Err(Error::DuplicateBinding {
-                    input_key: format!("{key:?}"),
-                });
-            }
-            order.push((key, None));
-        }
-        self.compile_declared(
-            "GraphCompiler::compile_with_inputs",
-            "inputs",
-            outputs,
-            &order,
-        )
-    }
-
-    /// Compile `outputs` with the `declared` inputs first, and reject a declared
-    /// input that no output uses.
-    fn compile_declared(
-        &mut self,
-        op: &'static str,
-        argument: &'static str,
-        outputs: &[&TracedTensor],
-        declared: &[(TensorInputKey, Option<crate::program::ProgramInputSpec>)],
-    ) -> Result<CompiledGraph> {
-        let Some(first) = outputs.first() else {
-            return Err(Error::invalid_argument(
-                op,
-                ErrorPhase::Compile,
-                "outputs",
-                "at least one output is required",
-            ));
-        };
-        for output in outputs.iter().skip(1) {
-            crate::traced::ensure_same_context(first, output)?;
-        }
-        let values: Vec<_> = outputs.iter().map(|output| output.value).collect();
-        let (frozen, kept) = first
-            .ctx
-            .snapshot_with_input_specs(&values, declared)
-            .map_err(graph_error_with_context(op))?;
-        let input_keys = kept.into_iter().map(|(key, _)| key).collect();
-        let program = self.compile_frozen(&frozen, input_keys)?;
-        if let Some(index) = declared
-            .iter()
-            .position(|(key, _)| program.input_key_index(key).is_none())
-        {
-            return Err(Error::invalid_argument(
-                op,
-                ErrorPhase::Compile,
-                argument,
-                format!(
-                    "{} {index} declares a placeholder no output depends on; remove it from the \
-                     {argument}",
-                    argument.trim_end_matches('s')
-                ),
-            ));
-        }
-        Ok(program)
     }
 
     /// Return the compiler options used for future lowerings.
@@ -706,52 +606,6 @@ fn graph_error_with_context(
     op: &'static str,
 ) -> impl FnOnce(crate::program::ProgramFinishError) -> Error {
     move |source| Error::runtime_state_source(op, ErrorPhase::Compile, source)
-}
-
-fn validate_placeholder_spec(
-    index: usize,
-    placeholder: &TracedTensor,
-    dtype: DType,
-    shape: &[usize],
-) -> Result<()> {
-    if placeholder.data.is_some() {
-        return Err(Error::UnexpectedBinding {
-            binding_index: index,
-        });
-    }
-    placeholder.input_key().ok_or(Error::UnexpectedBinding {
-        binding_index: index,
-    })?;
-
-    if placeholder.dtype != dtype {
-        return Err(Error::PlaceholderDtypeMismatch {
-            expected: placeholder.dtype,
-            actual: dtype,
-        });
-    }
-    validate_placeholder_shape(placeholder, shape)
-}
-
-fn validate_placeholder_shape(placeholder: &TracedTensor, shape: &[usize]) -> Result<()> {
-    match try_concrete_shape(placeholder) {
-        Some(expected_shape) => {
-            if expected_shape.as_slice() != shape {
-                return Err(Error::PlaceholderShapeMismatch {
-                    expected: expected_shape,
-                    actual: shape.to_vec(),
-                });
-            }
-        }
-        None => {
-            if placeholder.rank != shape.len() {
-                return Err(Error::PlaceholderRankMismatch {
-                    expected: placeholder.rank,
-                    actual: shape.len(),
-                });
-            }
-        }
-    }
-    Ok(())
 }
 
 #[cfg(test)]

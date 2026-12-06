@@ -126,7 +126,7 @@ let rt = r.s.clone();
 let wt = w.u.clone();
 
 // Build the graph, then run it.
-let program = GraphCompiler::new().compile_many(&[&rt, &wt])?;
+let program = GraphCompiler::new().compile(&[&rt, &wt], &[])?;
 let mut engine = CpuEngine::serial();
 let mut builder = Runtime::builder();
 builder.register_engine(tenferro_cpu::runtime_engine_registration(&engine)?)?;
@@ -214,7 +214,7 @@ let rt = r;
 let wt = w;
 
 // Build the graph, then run it.
-let program = GraphCompiler::new().compile_many(&[&rt, &wt])?;
+let program = GraphCompiler::new().compile(&[&rt, &wt], &[])?;
 let mut engine = CpuEngine::serial();
 let mut builder = Runtime::builder();
 builder.register_engine(tenferro_cpu::runtime_engine_registration(&engine)?)?;
@@ -307,7 +307,7 @@ let rt = r.r.clone();
 let wt = w.r.clone();
 
 // Build the graph, then run it.
-let program = GraphCompiler::new().compile_many(&[&rt, &wt])?;
+let program = GraphCompiler::new().compile(&[&rt, &wt], &[])?;
 let mut engine = CpuEngine::serial();
 let mut builder = Runtime::builder();
 builder.register_engine(tenferro_cpu::runtime_engine_registration(&engine)?)?;
@@ -379,7 +379,7 @@ let r = a.householder_qr()?;
 let rt = r.r(QrOptions::default())?;
 
 // Build the graph, then run it.
-let program = GraphCompiler::new().compile_many(&[&rt])?;
+let program = GraphCompiler::new().compile(&[&rt], &[])?;
 let mut engine = CpuEngine::serial();
 let mut builder = Runtime::builder();
 builder.register_engine(tenferro_cpu::runtime_engine_registration(&engine)?)?;
@@ -448,7 +448,7 @@ let rt = r.rank.clone();
 let wt = w.rank.clone();
 
 // Build the graph, then run it.
-let program = GraphCompiler::new().compile_many(&[&rt, &wt])?;
+let program = GraphCompiler::new().compile(&[&rt, &wt], &[])?;
 let mut engine = CpuEngine::serial();
 let mut builder = Runtime::builder();
 builder.register_engine(tenferro_cpu::runtime_engine_registration(&engine)?)?;
@@ -520,7 +520,7 @@ let r = a.lu()?;
 let rt = r.l.clone();
 
 // Build the graph, then run it.
-let program = GraphCompiler::new().compile_many(&[&rt])?;
+let program = GraphCompiler::new().compile(&[&rt], &[])?;
 let mut engine = CpuEngine::serial();
 let mut builder = Runtime::builder();
 builder.register_engine(tenferro_cpu::runtime_engine_registration(&engine)?)?;
@@ -592,7 +592,7 @@ let r = a.full_piv_lu()?;
 let rt = r.u.clone();
 
 // Build the graph, then run it.
-let program = GraphCompiler::new().compile_many(&[&rt])?;
+let program = GraphCompiler::new().compile(&[&rt], &[])?;
 let mut engine = CpuEngine::serial();
 let mut builder = Runtime::builder();
 builder.register_engine(tenferro_cpu::runtime_engine_registration(&engine)?)?;
@@ -689,7 +689,7 @@ let r = a.full_piv_lu_solve(&b)?;
 let rt = r;
 
 // Build the graph, then run it.
-let program = GraphCompiler::new().compile_many(&[&rt])?;
+let program = GraphCompiler::new().compile(&[&rt], &[])?;
 let mut engine = CpuEngine::serial();
 let mut builder = Runtime::builder();
 builder.register_engine(tenferro_cpu::runtime_engine_registration(&engine)?)?;
@@ -772,7 +772,7 @@ let r = a.solve(&b)?;
 let rt = r;
 
 // Build the graph, then run it.
-let program = GraphCompiler::new().compile_many(&[&rt])?;
+let program = GraphCompiler::new().compile(&[&rt], &[])?;
 let mut engine = CpuEngine::serial();
 let mut builder = Runtime::builder();
 builder.register_engine(tenferro_cpu::runtime_engine_registration(&engine)?)?;
@@ -850,7 +850,7 @@ let r = a.lstsq(&b)?;
 let rt = r;
 
 // Build the graph, then run it.
-let program = GraphCompiler::new().compile_many(&[&rt])?;
+let program = GraphCompiler::new().compile(&[&rt], &[])?;
 let mut engine = CpuEngine::serial();
 let mut builder = Runtime::builder();
 builder.register_engine(tenferro_cpu::runtime_engine_registration(&engine)?)?;
@@ -939,7 +939,7 @@ let rt = r;
 let wt = w;
 
 // Build the graph, then run it.
-let program = GraphCompiler::new().compile_many(&[&rt, &wt])?;
+let program = GraphCompiler::new().compile(&[&rt, &wt], &[])?;
 let mut engine = CpuEngine::serial();
 let mut builder = Runtime::builder();
 builder.register_engine(tenferro_cpu::runtime_engine_registration(&engine)?)?;
@@ -1037,7 +1037,7 @@ let rt = r;
 let wt = w;
 
 // Build the graph, then run it.
-let program = GraphCompiler::new().compile_many(&[&rt, &wt])?;
+let program = GraphCompiler::new().compile(&[&rt, &wt], &[])?;
 let mut engine = CpuEngine::serial();
 let mut builder = Runtime::builder();
 builder.register_engine(tenferro_cpu::runtime_engine_registration(&engine)?)?;
@@ -1114,7 +1114,7 @@ let r = a.eig()?;
 let rt = r.values.clone();
 
 // Build the graph, then run it.
-let program = GraphCompiler::new().compile_many(&[&rt])?;
+let program = GraphCompiler::new().compile(&[&rt], &[])?;
 let mut engine = CpuEngine::serial();
 let mut builder = Runtime::builder();
 builder.register_engine(tenferro_cpu::runtime_engine_registration(&engine)?)?;
@@ -1178,7 +1178,7 @@ let r = a.eigvals()?;
 let rt = r;
 
 // Build the graph, then run it.
-let program = GraphCompiler::new().compile_many(&[&rt])?;
+let program = GraphCompiler::new().compile(&[&rt], &[])?;
 let mut engine = CpuEngine::serial();
 let mut builder = Runtime::builder();
 builder.register_engine(tenferro_cpu::runtime_engine_registration(&engine)?)?;
@@ -1262,7 +1262,7 @@ let rt = r.values.clone();
 let wt = w.values.clone();
 
 // Build the graph, then run it.
-let program = GraphCompiler::new().compile_many(&[&rt, &wt])?;
+let program = GraphCompiler::new().compile(&[&rt, &wt], &[])?;
 let mut engine = CpuEngine::serial();
 let mut builder = Runtime::builder();
 builder.register_engine(tenferro_cpu::runtime_engine_registration(&engine)?)?;
@@ -1353,7 +1353,7 @@ let rt = r;
 let wt = w;
 
 // Build the graph, then run it.
-let program = GraphCompiler::new().compile_many(&[&rt, &wt])?;
+let program = GraphCompiler::new().compile(&[&rt, &wt], &[])?;
 let mut engine = CpuEngine::serial();
 let mut builder = Runtime::builder();
 builder.register_engine(tenferro_cpu::runtime_engine_registration(&engine)?)?;
@@ -1431,7 +1431,7 @@ let r = a.slogdet()?;
 let rt = r.log_abs_det.clone();
 
 // Build the graph, then run it.
-let program = GraphCompiler::new().compile_many(&[&rt])?;
+let program = GraphCompiler::new().compile(&[&rt], &[])?;
 let mut engine = CpuEngine::serial();
 let mut builder = Runtime::builder();
 builder.register_engine(tenferro_cpu::runtime_engine_registration(&engine)?)?;
@@ -1499,7 +1499,7 @@ let r = a.det()?;
 let rt = r;
 
 // Build the graph, then run it.
-let program = GraphCompiler::new().compile_many(&[&rt])?;
+let program = GraphCompiler::new().compile(&[&rt], &[])?;
 let mut engine = CpuEngine::serial();
 let mut builder = Runtime::builder();
 builder.register_engine(tenferro_cpu::runtime_engine_registration(&engine)?)?;
@@ -1568,7 +1568,7 @@ let r = a.inv()?;
 let rt = r;
 
 // Build the graph, then run it.
-let program = GraphCompiler::new().compile_many(&[&rt])?;
+let program = GraphCompiler::new().compile(&[&rt], &[])?;
 let mut engine = CpuEngine::serial();
 let mut builder = Runtime::builder();
 builder.register_engine(tenferro_cpu::runtime_engine_registration(&engine)?)?;
@@ -1648,7 +1648,7 @@ let rt = r;
 let wt = w;
 
 // Build the graph, then run it.
-let program = GraphCompiler::new().compile_many(&[&rt, &wt])?;
+let program = GraphCompiler::new().compile(&[&rt, &wt], &[])?;
 let mut engine = CpuEngine::serial();
 let mut builder = Runtime::builder();
 builder.register_engine(tenferro_cpu::runtime_engine_registration(&engine)?)?;
@@ -1732,7 +1732,7 @@ let rt = r;
 let wt = w;
 
 // Build the graph, then run it.
-let program = GraphCompiler::new().compile_many(&[&rt, &wt])?;
+let program = GraphCompiler::new().compile(&[&rt, &wt], &[])?;
 let mut engine = CpuEngine::serial();
 let mut builder = Runtime::builder();
 builder.register_engine(tenferro_cpu::runtime_engine_registration(&engine)?)?;

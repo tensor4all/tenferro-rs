@@ -30,7 +30,7 @@ fn a_single_domain_run_keeps_no_per_node_completion() {
     let scaled = (&shifted * &shifted).expect("scale");
     let summed = scaled.reduce_sum(None).expect("sum");
     let program = GraphCompiler::new()
-        .compile_with_input_specs(&summed, &[(&x, DType::F64, &[64])])
+        .compile(&[&summed], &[&x])
         .expect("compile");
 
     let values: Vec<f64> = (0..64).map(|i| i as f64 * 0.25).collect();

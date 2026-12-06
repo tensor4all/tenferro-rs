@@ -25,7 +25,9 @@ fn cpu_runtime_with_tropical(engine: &CpuEngine) -> Runtime {
 
 fn run_traced(output: &TracedTensor) -> Tensor {
     let mut compiler = GraphCompiler::new();
-    let program = compiler.compile(output).expect("compile traced graph");
+    let program = compiler
+        .compile(&[output], &[])
+        .expect("compile traced graph");
     let mut engine = CpuEngine::serial();
     let runtime = cpu_runtime_with_tropical(&engine);
     let reads: Vec<TensorRead<'_>> = Vec::new();
@@ -264,7 +266,7 @@ fn jvp_rejects_independent_tropical_tangent_shape_mismatch() {
     let jvp = tropical_ad().jvp(&output, &lhs, &tangent).unwrap();
     let mut compiler = GraphCompiler::new();
     compiler
-        .compile(&jvp)
+        .compile(&[&jvp], &[])
         .expect("matching independent tangent shape should compile");
 
     let mismatched_tangent = symbolic_matrix(vec![5, 3]);

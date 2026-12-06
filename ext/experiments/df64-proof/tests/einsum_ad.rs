@@ -99,7 +99,9 @@ fn tangent(
         .jvp(&output[0], wrt, &tangent_leaf)
         .expect("traced tangent");
     let mut compiler = GraphCompiler::new();
-    let program = compiler.compile(&forward).expect("compiled tangent");
+    let program = compiler
+        .compile(&[&forward], &[])
+        .expect("compiled tangent");
 
     // Only the tangent the transform was asked about is an input of the emitted operation, so the
     // execution must supply exactly that one.
@@ -141,7 +143,9 @@ fn contract(
     let rhs_leaf = leaf(&trace, rhs.clone(), rhs_shape.to_vec());
     let output = apply(Arc::new(op), &[&lhs_leaf, &rhs_leaf]).expect("traced contraction");
     let mut compiler = GraphCompiler::new();
-    let program = compiler.compile(&output[0]).expect("compiled contraction");
+    let program = compiler
+        .compile(&[&output[0]], &[])
+        .expect("compiled contraction");
     let results = run_on_fresh_engine(
         &runtime_with_module(),
         &program,
@@ -175,7 +179,9 @@ fn adjoint(
         .vjp(&output[0], wrt, &cotangent_leaf)
         .expect("traced adjoint");
     let mut compiler = GraphCompiler::new();
-    let program = compiler.compile(&gradient).expect("compiled adjoint");
+    let program = compiler
+        .compile(&[&gradient], &[])
+        .expect("compiled adjoint");
     let results = run_on_fresh_engine(
         &runtime_with_module(),
         &program,
@@ -399,7 +405,9 @@ fn the_adjoint_of_a_three_operand_contraction_matches_the_hand_written_products(
         .vjp(&output[0], &a, &cotangent)
         .expect("the adjoint is defined for any operand count");
     let mut compiler = GraphCompiler::new();
-    let program = compiler.compile(&gradient).expect("compiled adjoint");
+    let program = compiler
+        .compile(&[&gradient], &[])
+        .expect("compiled adjoint");
     let results = run_on_fresh_engine(
         &runtime_with_module(),
         &program,
@@ -438,7 +446,9 @@ fn nary_tangent(
         .jvp(&output[0], &leaves[tangent_at], &tangent_leaf)
         .expect("traced tangent");
     let mut compiler = GraphCompiler::new();
-    let program = compiler.compile(&forward).expect("compiled tangent");
+    let program = compiler
+        .compile(&[&forward], &[])
+        .expect("compiled tangent");
 
     let mut values: Vec<Tensor> = operands
         .iter()
@@ -495,7 +505,9 @@ fn the_three_operand_tangent_and_adjoint_satisfy_duality() {
         .vjp(&output[0], &leaves[0], &cotangent_leaf)
         .expect("traced adjoint");
     let mut compiler = GraphCompiler::new();
-    let program = compiler.compile(&gradient).expect("compiled adjoint");
+    let program = compiler
+        .compile(&[&gradient], &[])
+        .expect("compiled adjoint");
     let mut values: Vec<Tensor> = operands
         .iter()
         .map(|(values, shape)| external(values.clone(), shape.clone()))

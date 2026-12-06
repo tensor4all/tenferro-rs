@@ -73,7 +73,7 @@ fn factor(
 
     let mut compiler = GraphCompiler::new();
     let program = compiler
-        .compile_many(&[&outputs[0], &outputs[1]])
+        .compile(&[&outputs[0], &outputs[1]], &[])
         .expect("compiled QR");
     let input = external(values, vec![rows, columns]);
     let results = run_on_fresh_engine(&runtime, &program, &[&input]).expect("executed QR");
@@ -246,7 +246,9 @@ fn the_adjoint_of_the_factorization_matches_the_analytic_gradient() {
     )
     .expect("traced adjoint");
     let mut compiler = GraphCompiler::new();
-    let program = compiler.compile(&adjoint[0]).expect("compiled adjoint");
+    let program = compiler
+        .compile(&[&adjoint[0]], &[])
+        .expect("compiled adjoint");
     let results = run_on_fresh_engine(&runtime, &program, &[]).expect("executed adjoint");
     let gradient = payload(&results[0]);
     assert_eq!(gradient.len(), 2);

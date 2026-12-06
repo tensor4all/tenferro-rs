@@ -173,7 +173,7 @@ fn a_prepared_elementwise_program_runs_on_the_new_engine() {
         .expect("graph input");
     let sum = input.add(&input).expect("graph add");
     let program = GraphCompiler::new()
-        .compile_with_input_specs(&sum, &[(&input, DType::F32, &[4])])
+        .compile(&[&sum], &[&input])
         .expect("compile");
 
     let host =
@@ -227,7 +227,7 @@ fn a_prepared_comparison_runs_on_the_new_engine() {
         .compare(&input, tenferro_tensor::CompareDir::Lt)
         .expect("compare");
     let program = GraphCompiler::new()
-        .compile_with_input_specs(&compared, &[(&input, DType::F32, &[4])])
+        .compile(&[&compared], &[&input])
         .expect("compile");
 
     let host =

@@ -111,7 +111,7 @@ fn test_cuda_svd_xgesvdp_traced_and_pruned() {
         .svd_with(&SvdOptions::default().driver(SvdDriver::QrBased))
         .unwrap();
     let program = GraphCompiler::new()
-        .compile_many(&[&u, &s, &vt, &only_s, &qr_s])
+        .compile(&[&u, &s, &vt, &only_s, &qr_s], &[])
         .unwrap();
     let engine = gpu.runtime_engine_id().clone();
     let mut builder = Runtime::builder();

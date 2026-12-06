@@ -132,7 +132,7 @@ fn report_dispatch_overhead_for_a_contribution_operation() {
         .expect("traced input");
     let doubled = (&ordinary + &ordinary).expect("traced add");
     let ordinary_program = compiler
-        .compile_with_input_specs(&doubled, &[(&ordinary, DType::F64, &[2])])
+        .compile(&[&doubled], &[&ordinary])
         .expect("compiled preset program");
     let ordinary_value =
         Tensor::from_vec_col_major(vec![2], vec![1.0_f64, 2.0]).expect("shape matches data");
@@ -150,7 +150,7 @@ fn report_dispatch_overhead_for_a_contribution_operation() {
         .expect("traced leaf");
     let outputs = apply(Arc::new(Df64Total), &[&input]).expect("traced total");
     let contribution_program = compiler
-        .compile(&outputs[0])
+        .compile(&[&outputs[0]], &[])
         .expect("compiled contribution program");
     let contribution_value = external(values.clone(), vec![2]);
     let prepared_contribution = prepare_for_engine(

@@ -152,7 +152,7 @@ let trace = TraceContext::new();
 let a_in = trace.input_concrete_shape(a.dtype(), &[2, 3])?;
 let b_in = trace.input_concrete_shape(b.dtype(), &[3, 2])?;
 let product = trace.einsum(&[&a_in, &b_in], "ij,jk->ik")?;
-let program = GraphCompiler::new().compile(&product)?;
+let program = GraphCompiler::new().compile(&[&product], &[])?;
 
 let mut engine = CpuEngine::serial();
 let mut builder = Runtime::builder();
