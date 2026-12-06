@@ -7,8 +7,8 @@
 
 use tenferro_ad::{EagerSession, EagerTensor, Result};
 
-use super::options::{EinsumOptions, EinsumSpec};
 use super::traced::runtime_err;
+use crate::options::{EinsumOptions, EinsumSpec};
 use crate::{Error, TensorDotAxes};
 
 pub(crate) fn einsum(
@@ -65,12 +65,12 @@ pub(crate) fn einsum_at(
     let op = "einsum_at";
     let shapes: Vec<&[usize]> = inputs.iter().map(|t| t.shape()).collect();
     let subscripts = match spec.spec() {
-        crate::api::Spec::Text(text) => crate::subscripts::parse_einsum_notation(text)
+        crate::options::Spec::Text(text) => crate::subscripts::parse_einsum_notation(text)
             .and_then(|notation| crate::concrete::resolve_shapes_notation(&notation, &shapes)),
-        crate::api::Spec::Notation(notation) => {
+        crate::options::Spec::Notation(notation) => {
             crate::concrete::resolve_shapes_notation(notation, &shapes)
         }
-        crate::api::Spec::Subscripts(subscripts) => Ok(crate::Subscripts::from(subscripts)),
+        crate::options::Spec::Subscripts(subscripts) => Ok(crate::Subscripts::from(subscripts)),
     }
     .map_err(|e| runtime_err(e, op))?;
     let metadata = inputs

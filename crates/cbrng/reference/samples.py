@@ -176,7 +176,9 @@ SINCOSPI_POINTS = {
     "f32": ["0", "2^-22", "0.25 - 2^-25", "0.25", "0.25 + 2^-24", "0.5 - 2^-24", "0.5", "0.5 + 2^-23",
             "1", "1.5", "2 - 2^-22", "0.1", "-0.75", "12345.5"],
     "f64": ["0", "2^-51", "0.25 - 2^-54", "0.25", "0.25 + 2^-53", "0.5 - 2^-53", "0.5", "0.5 + 2^-52",
-            "1", "1.5", "2 - 2^-51", "0.1", "-0.75", "12345.5"],
+            "1", "1.5", "2 - 2^-51", "0.1", "-0.75", "12345.5",
+            # the two inputs where tenferro's f64 result is > 1 ulp from exact
+            "float.fromhex('0x1.052ce02305430p-2')", "float.fromhex('0x1.e94f0cf5bdf00p-3')"],
 }
 
 
@@ -194,3 +196,13 @@ for t in ("f32", "f64"):
         xm = mp.mpf(float(x))
         print(f"sincospi {t} x={bits_of(x, t)} ({expr}) -> "
               f"{bits_of(to_float(mp.sinpi(xm), t), t)}, {bits_of(to_float(mp.cospi(xm), t), t)}")
+
+print("== f64 sincospi error of tenferro's frozen bits, in ulp of the exact value")
+for xb, ours in ((0x3FD052CE02305430, (0x3FE6FBDB902156FD, 0x3FE643EB68026AE5)),
+                 (0x3FCE94F0CF5BDF00, (0x3FE5D3859C6418D7, 0x3FE766B2B1BB6F8E))):
+    xm = mp.mpf(struct.unpack("<d", struct.pack("<Q", xb))[0])
+    for name, fn, bits in (("sinpi", mp.sinpi, ours[0]), ("cospi", mp.cospi, ours[1])):
+        exact = fn(xm)
+        got = mp.mpf(struct.unpack("<d", struct.pack("<Q", bits))[0])
+        ulp = mp.mpf(2) ** (int(mp.floor(mp.log(abs(exact), 2))) - 52)
+        print(f"{name} x=0x{xb:016x} error {float(abs(got - exact) / ulp):.4f} ulp")

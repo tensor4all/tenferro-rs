@@ -7,7 +7,7 @@ use omeco::{
 };
 
 use crate::cache::{saturating_sum, vec_of_vec_retained_bytes, vec_retained_bytes};
-use crate::planning::plan::{compile_step_plans, DiagPlan, GemmPlan, ReducePlan, StepPlan};
+use crate::planning::plan::{compile_pairwise_step_plan, DiagPlan, GemmPlan, ReducePlan, StepPlan};
 use crate::syntax::subscripts::Subscripts;
 use crate::util::{build_size_dict, intermediate_subs};
 use crate::{Error, Result};
@@ -825,6 +825,33 @@ fn optimize_self_greedy_pairs(
     }
 
     Ok(pairs)
+}
+
+/// Compile step plans for all steps in a contraction tree.
+///
+/// Every binary pattern is decomposed as:
+///   1. Diagonal extraction (if repeated labels in operand)
+///   2. Pre-reduction (if unique-only axes)
+///   3. GEMM (always, after steps 1-2 make all labels unique)
+fn compile_step_plans(tree: &ContractionTree) -> Result<Vec<StepPlan>> {
+    let input_count = tree.subscripts.inputs.len();
+    let size_dict = &tree.size_dict;
+
+    tree.steps
+        .iter()
+        .enumerate()
+        .map(|(step_idx, step)| {
+            let subs_a = &tree.operand_subs[step.left];
+            let subs_b = &tree.operand_subs[step.right];
+            let is_last = step_idx == tree.steps.len() - 1;
+            let subs_c = if is_last {
+                &tree.subscripts.output
+            } else {
+                &tree.operand_subs[input_count + step_idx]
+            };
+            compile_pairwise_step_plan(subs_a, subs_b, subs_c, size_dict)
+        })
+        .collect()
 }
 
 #[cfg(test)]

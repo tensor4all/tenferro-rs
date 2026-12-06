@@ -11,6 +11,10 @@ use std::fmt;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 
+use cpueinsum::BinaryPlan;
+use tenferro_tensor::DotGeneralConfig;
+
+use crate::contraction::{BinaryPlanSource, KeyRef, Scalar};
 use crate::gemm::GemmAnalysisCache;
 use crate::indexed_plan_cache::{IndexedPlanCache, IndexedPlanCacheLimits, IndexedPlanKey};
 use crate::CacheStats;
@@ -57,6 +61,10 @@ pub struct CpuPlanCache {
 struct L1Shared {
     epoch: AtomicU64,
     hits: AtomicU64,
+    /// Mirror of the contraction plan capacity, written under the cache lock by
+    /// `new` and `set_contraction_capacity`, so the eager dot path reads it
+    /// without locking (#2764).
+    capacity: std::sync::atomic::AtomicUsize,
 }
 
 pub(crate) struct PlanCacheState {
@@ -90,24 +98,16 @@ impl CpuPlanCache {
     /// assert_eq!(plans.stats().entries, 0);
     /// ```
     pub fn new() -> Self {
+        let gemm = GemmAnalysisCache::default();
+        let l1 = L1Shared::default();
+        l1.capacity.store(gemm.capacity(), Ordering::Release);
         Self {
             inner: Arc::new(Mutex::new(PlanCacheState {
-                gemm: GemmAnalysisCache::default(),
+                gemm,
                 indexed: IndexedPlanCache::default(),
             })),
-            l1: Arc::default(),
+            l1: Arc::new(l1),
         }
-    }
-
-    /// The generation of the contraction family; an L1 entry is valid only for
-    /// the generation it was filled under.
-    pub(crate) fn l1_epoch(&self) -> u64 {
-        self.l1.epoch.load(Ordering::Acquire)
-    }
-
-    /// Record one call served by an L1 entry as a contraction cache hit.
-    pub(crate) fn record_l1_hit(&self) {
-        self.l1.hits.fetch_add(1, Ordering::Relaxed);
     }
 
     fn invalidate_l1(&self) {
@@ -224,7 +224,7 @@ impl CpuPlanCache {
     /// assert_eq!(plans.contraction_capacity(), 8);
     /// ```
     pub fn contraction_capacity(&self) -> usize {
-        self.lock().gemm.capacity()
+        self.l1.capacity.load(Ordering::Acquire)
     }
 
     /// Bound the number of retained contraction plans.
@@ -240,6 +240,9 @@ impl CpuPlanCache {
         let mut state = self.lock();
         self.invalidate_l1();
         state.gemm.set_capacity(max_plans);
+        self.l1
+            .capacity
+            .store(state.gemm.capacity(), Ordering::Release);
     }
 
     /// The byte bound on the contraction plans' retained memory.
@@ -360,3 +363,30 @@ impl CpuPlanCache {
         self.lock().indexed.dynamic_update_slice(key, compile)
     }
 }
+
+impl BinaryPlanSource for CpuPlanCache {
+    fn l1_epoch(&self) -> u64 {
+        self.l1.epoch.load(Ordering::Acquire)
+    }
+
+    fn record_l1_hit(&self) {
+        self.l1.hits.fetch_add(1, Ordering::Relaxed);
+    }
+
+    fn binary_plan_retained<T: Scalar>(
+        &self,
+        slot: Option<usize>,
+        key: KeyRef<'_>,
+        config: &DotGeneralConfig,
+    ) -> crate::Result<(Arc<BinaryPlan<T>>, bool)> {
+        let mut state = self.lock();
+        let capacity = state.gemm.capacity();
+        state
+            .gemm
+            .binary
+            .plan_retained::<T>(slot, capacity, key, config)
+    }
+}
+
+#[cfg(test)]
+mod tests;

@@ -4,8 +4,8 @@
 use tenferro_tensor::{Dest, Engine, Repr};
 
 use super::concrete::{plan_into_reads, plan_reads, resolve, tensor_err};
-use super::options::{EinsumInputs, EinsumOptions, EinsumSpec};
 use crate::concrete::read_input_specs;
+use crate::options::{EinsumInputs, EinsumOptions, EinsumSpec};
 use crate::ConcreteEinsumPlan;
 
 type Res<T> = tenferro_tensor::Result<T>;

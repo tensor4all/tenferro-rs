@@ -152,7 +152,7 @@
                 },
                 "validation": [
                   {
-                    "path": "crates/tenferro-ad/src/eager_ops.rs",
+                    "path": "crates/tenferro-ad/src/eager/ops.rs",
                     "symbol": "nary_op_in_session"
                   }
                 ],
@@ -174,23 +174,23 @@
               "contract": "traced route is explicitly classified; setup and execution boundaries remain separate",
               "contracts": {
                 "allocation": "source-observed allocation/materialization is explicit and is not a measured count",
-                "allocation_source": "crates/tenferro-runtime/src/runtime/snapshot.rs::run",
+                "allocation_source": "crates/tenferro-runtime/src/runtime/machinery/handle.rs::run",
                 "metadata": "traced reuses validated shape/dtype/layout/config metadata before dispatch",
                 "owner_lifetime": "traced inputs remain valid through its owning session; output reuse requires exclusive write ownership",
-                "payload_boundary": "crates/tenferro-runtime/src/runtime/snapshot.rs::run -> crates/tenferro-runtime/src/traced.rs::apply_unary",
+                "payload_boundary": "crates/tenferro-runtime/src/runtime/machinery/handle.rs::run -> crates/tenferro-runtime/src/traced.rs::apply_unary",
                 "placement": "traced placement is explicit; transfers occur only at the existing backend boundary"
               },
               "disposition": "follow-up",
               "owners": {
                 "admission": [
                   {
-                    "path": "crates/tenferro-runtime/src/runtime/snapshot.rs",
+                    "path": "crates/tenferro-runtime/src/runtime/machinery/handle.rs",
                     "symbol": "prepare"
                   }
                 ],
                 "execution": [
                   {
-                    "path": "crates/tenferro-runtime/src/runtime/snapshot.rs",
+                    "path": "crates/tenferro-runtime/src/runtime/machinery/handle.rs",
                     "symbol": "run"
                   }
                 ],
@@ -375,23 +375,23 @@
               "contract": "traced route is explicitly classified; setup and execution boundaries remain separate",
               "contracts": {
                 "allocation": "source-observed allocation/materialization is explicit and is not a measured count",
-                "allocation_source": "crates/tenferro-runtime/src/runtime/snapshot.rs::run",
+                "allocation_source": "crates/tenferro-runtime/src/runtime/machinery/handle.rs::run",
                 "metadata": "traced reuses validated shape/dtype/layout/config metadata before dispatch",
                 "owner_lifetime": "traced inputs remain valid through its owning session; output reuse requires exclusive write ownership",
-                "payload_boundary": "crates/tenferro-runtime/src/runtime/snapshot.rs::run -> crates/tenferro-runtime/src/traced.rs::apply_binary",
+                "payload_boundary": "crates/tenferro-runtime/src/runtime/machinery/handle.rs::run -> crates/tenferro-runtime/src/traced.rs::apply_binary",
                 "placement": "traced placement is explicit; transfers occur only at the existing backend boundary"
               },
               "disposition": "follow-up",
               "owners": {
                 "admission": [
                   {
-                    "path": "crates/tenferro-runtime/src/runtime/snapshot.rs",
+                    "path": "crates/tenferro-runtime/src/runtime/machinery/handle.rs",
                     "symbol": "prepare"
                   }
                 ],
                 "execution": [
                   {
-                    "path": "crates/tenferro-runtime/src/runtime/snapshot.rs",
+                    "path": "crates/tenferro-runtime/src/runtime/machinery/handle.rs",
                     "symbol": "run"
                   }
                 ],
@@ -555,7 +555,7 @@
                 },
                 "validation": [
                   {
-                    "path": "crates/tenferro-ad/src/eager_ops.rs",
+                    "path": "crates/tenferro-ad/src/eager/ops.rs",
                     "symbol": "validate_eager_axes"
                   }
                 ],
@@ -577,23 +577,23 @@
               "contract": "traced route is explicitly classified; setup and execution boundaries remain separate",
               "contracts": {
                 "allocation": "source-observed allocation/materialization is explicit and is not a measured count",
-                "allocation_source": "crates/tenferro-runtime/src/runtime/snapshot.rs::run",
+                "allocation_source": "crates/tenferro-runtime/src/runtime/machinery/handle.rs::run",
                 "metadata": "traced reuses validated shape/dtype/layout/config metadata before dispatch",
                 "owner_lifetime": "traced inputs remain valid through its owning session; output reuse requires exclusive write ownership",
-                "payload_boundary": "crates/tenferro-runtime/src/runtime/snapshot.rs::run -> crates/tenferro-runtime/src/traced.rs::apply_unary",
+                "payload_boundary": "crates/tenferro-runtime/src/runtime/machinery/handle.rs::run -> crates/tenferro-runtime/src/traced.rs::apply_unary",
                 "placement": "traced placement is explicit; transfers occur only at the existing backend boundary"
               },
               "disposition": "follow-up",
               "owners": {
                 "admission": [
                   {
-                    "path": "crates/tenferro-runtime/src/runtime/snapshot.rs",
+                    "path": "crates/tenferro-runtime/src/runtime/machinery/handle.rs",
                     "symbol": "prepare"
                   }
                 ],
                 "execution": [
                   {
-                    "path": "crates/tenferro-runtime/src/runtime/snapshot.rs",
+                    "path": "crates/tenferro-runtime/src/runtime/machinery/handle.rs",
                     "symbol": "run"
                   }
                 ],
@@ -786,7 +786,7 @@
                 },
                 "validation": [
                   {
-                    "path": "crates/tenferro-ad/src/eager_ops.rs",
+                    "path": "crates/tenferro-ad/src/eager/ops.rs",
                     "symbol": "broadcast_binary_in_session"
                   }
                 ],
@@ -808,23 +808,23 @@
               "contract": "traced route is explicitly classified; setup and execution boundaries remain separate",
               "contracts": {
                 "allocation": "source-observed allocation/materialization is explicit and is not a measured count",
-                "allocation_source": "crates/tenferro-runtime/src/runtime/snapshot.rs::run",
+                "allocation_source": "crates/tenferro-runtime/src/runtime/machinery/handle.rs::run",
                 "metadata": "traced reuses validated shape/dtype/layout/config metadata before dispatch",
                 "owner_lifetime": "traced inputs remain valid through its owning session; output reuse requires exclusive write ownership",
-                "payload_boundary": "crates/tenferro-runtime/src/runtime/snapshot.rs::run -> crates/tenferro-runtime/src/traced.rs::apply_binary",
+                "payload_boundary": "crates/tenferro-runtime/src/runtime/machinery/handle.rs::run -> crates/tenferro-runtime/src/traced.rs::apply_binary",
                 "placement": "traced placement is explicit; transfers occur only at the existing backend boundary"
               },
               "disposition": "follow-up",
               "owners": {
                 "admission": [
                   {
-                    "path": "crates/tenferro-runtime/src/runtime/snapshot.rs",
+                    "path": "crates/tenferro-runtime/src/runtime/machinery/handle.rs",
                     "symbol": "prepare"
                   }
                 ],
                 "execution": [
                   {
-                    "path": "crates/tenferro-runtime/src/runtime/snapshot.rs",
+                    "path": "crates/tenferro-runtime/src/runtime/machinery/handle.rs",
                     "symbol": "run"
                   }
                 ],
@@ -988,7 +988,7 @@
                 },
                 "validation": [
                   {
-                    "path": "crates/tenferro-ad/src/eager_ops.rs",
+                    "path": "crates/tenferro-ad/src/eager/ops.rs",
                     "symbol": "nary_op_in_session"
                   }
                 ],
@@ -1010,23 +1010,23 @@
               "contract": "traced route is explicitly classified; setup and execution boundaries remain separate",
               "contracts": {
                 "allocation": "source-observed allocation/materialization is explicit and is not a measured count",
-                "allocation_source": "crates/tenferro-runtime/src/runtime/snapshot.rs::run",
+                "allocation_source": "crates/tenferro-runtime/src/runtime/machinery/handle.rs::run",
                 "metadata": "traced reuses validated shape/dtype/layout/config metadata before dispatch",
                 "owner_lifetime": "traced inputs remain valid through its owning session; output reuse requires exclusive write ownership",
-                "payload_boundary": "crates/tenferro-runtime/src/runtime/snapshot.rs::run -> crates/tenferro-runtime/src/traced.rs::apply_unary",
+                "payload_boundary": "crates/tenferro-runtime/src/runtime/machinery/handle.rs::run -> crates/tenferro-runtime/src/traced.rs::apply_unary",
                 "placement": "traced placement is explicit; transfers occur only at the existing backend boundary"
               },
               "disposition": "follow-up",
               "owners": {
                 "admission": [
                   {
-                    "path": "crates/tenferro-runtime/src/runtime/snapshot.rs",
+                    "path": "crates/tenferro-runtime/src/runtime/machinery/handle.rs",
                     "symbol": "prepare"
                   }
                 ],
                 "execution": [
                   {
-                    "path": "crates/tenferro-runtime/src/runtime/snapshot.rs",
+                    "path": "crates/tenferro-runtime/src/runtime/machinery/handle.rs",
                     "symbol": "run"
                   }
                 ],
@@ -1197,7 +1197,7 @@
                 },
                 "validation": [
                   {
-                    "path": "crates/tenferro-ad/src/eager_ops.rs",
+                    "path": "crates/tenferro-ad/src/eager/ops.rs",
                     "symbol": "validate_eager_axes"
                   }
                 ],
@@ -1219,23 +1219,23 @@
               "contract": "traced route is explicitly classified; setup and execution boundaries remain separate",
               "contracts": {
                 "allocation": "source-observed allocation/materialization is explicit and is not a measured count",
-                "allocation_source": "crates/tenferro-runtime/src/runtime/snapshot.rs::run",
+                "allocation_source": "crates/tenferro-runtime/src/runtime/machinery/handle.rs::run",
                 "metadata": "traced reuses validated shape/dtype/layout/config metadata before dispatch",
                 "owner_lifetime": "traced inputs remain valid through its owning session; output reuse requires exclusive write ownership",
-                "payload_boundary": "crates/tenferro-runtime/src/runtime/snapshot.rs::run -> crates/tenferro-runtime/src/traced.rs::apply_unary",
+                "payload_boundary": "crates/tenferro-runtime/src/runtime/machinery/handle.rs::run -> crates/tenferro-runtime/src/traced.rs::apply_unary",
                 "placement": "traced placement is explicit; transfers occur only at the existing backend boundary"
               },
               "disposition": "follow-up",
               "owners": {
                 "admission": [
                   {
-                    "path": "crates/tenferro-runtime/src/runtime/snapshot.rs",
+                    "path": "crates/tenferro-runtime/src/runtime/machinery/handle.rs",
                     "symbol": "prepare"
                   }
                 ],
                 "execution": [
                   {
-                    "path": "crates/tenferro-runtime/src/runtime/snapshot.rs",
+                    "path": "crates/tenferro-runtime/src/runtime/machinery/handle.rs",
                     "symbol": "run"
                   }
                 ],
@@ -1402,7 +1402,7 @@
                 },
                 "validation": [
                   {
-                    "path": "crates/tenferro-ad/src/eager_ops.rs",
+                    "path": "crates/tenferro-ad/src/eager/ops.rs",
                     "symbol": "validate_eager_axes"
                   }
                 ],
@@ -1424,23 +1424,23 @@
               "contract": "traced route is explicitly classified; setup and execution boundaries remain separate",
               "contracts": {
                 "allocation": "source-observed allocation/materialization is explicit and is not a measured count",
-                "allocation_source": "crates/tenferro-runtime/src/runtime/snapshot.rs::run",
+                "allocation_source": "crates/tenferro-runtime/src/runtime/machinery/handle.rs::run",
                 "metadata": "traced reuses validated shape/dtype/layout/config metadata before dispatch",
                 "owner_lifetime": "traced inputs remain valid through its owning session; output reuse requires exclusive write ownership",
-                "payload_boundary": "crates/tenferro-runtime/src/runtime/snapshot.rs::run -> crates/tenferro-runtime/src/traced.rs::apply_unary",
+                "payload_boundary": "crates/tenferro-runtime/src/runtime/machinery/handle.rs::run -> crates/tenferro-runtime/src/traced.rs::apply_unary",
                 "placement": "traced placement is explicit; transfers occur only at the existing backend boundary"
               },
               "disposition": "follow-up",
               "owners": {
                 "admission": [
                   {
-                    "path": "crates/tenferro-runtime/src/runtime/snapshot.rs",
+                    "path": "crates/tenferro-runtime/src/runtime/machinery/handle.rs",
                     "symbol": "prepare"
                   }
                 ],
                 "execution": [
                   {
-                    "path": "crates/tenferro-runtime/src/runtime/snapshot.rs",
+                    "path": "crates/tenferro-runtime/src/runtime/machinery/handle.rs",
                     "symbol": "run"
                   }
                 ],
@@ -1610,7 +1610,7 @@
                 },
                 "validation": [
                   {
-                    "path": "crates/tenferro-ad/src/eager_ops.rs",
+                    "path": "crates/tenferro-ad/src/eager/ops.rs",
                     "symbol": "nary_op_in_session"
                   }
                 ],
@@ -1632,23 +1632,23 @@
               "contract": "traced route is explicitly classified; setup and execution boundaries remain separate",
               "contracts": {
                 "allocation": "source-observed allocation/materialization is explicit and is not a measured count",
-                "allocation_source": "crates/tenferro-runtime/src/runtime/snapshot.rs::run",
+                "allocation_source": "crates/tenferro-runtime/src/runtime/machinery/handle.rs::run",
                 "metadata": "traced reuses validated shape/dtype/layout/config metadata before dispatch",
                 "owner_lifetime": "traced inputs remain valid through its owning session; output reuse requires exclusive write ownership",
-                "payload_boundary": "crates/tenferro-runtime/src/runtime/snapshot.rs::run -> crates/tenferro-runtime/src/traced.rs::apply_unary",
+                "payload_boundary": "crates/tenferro-runtime/src/runtime/machinery/handle.rs::run -> crates/tenferro-runtime/src/traced.rs::apply_unary",
                 "placement": "traced placement is explicit; transfers occur only at the existing backend boundary"
               },
               "disposition": "follow-up",
               "owners": {
                 "admission": [
                   {
-                    "path": "crates/tenferro-runtime/src/runtime/snapshot.rs",
+                    "path": "crates/tenferro-runtime/src/runtime/machinery/handle.rs",
                     "symbol": "prepare"
                   }
                 ],
                 "execution": [
                   {
-                    "path": "crates/tenferro-runtime/src/runtime/snapshot.rs",
+                    "path": "crates/tenferro-runtime/src/runtime/machinery/handle.rs",
                     "symbol": "run"
                   }
                 ],
@@ -1690,7 +1690,7 @@
     },
     "einsum": {
       "authority": {
-        "path": "crates/tenferro-einsum/src/cache.rs",
+        "path": "crates/tenferro-einsum/src/family.rs",
         "symbol": "EINSUM_EXTENSION_FAMILY_ID"
       },
       "selectors": [
@@ -1913,23 +1913,23 @@
               "contract": "traced route is explicitly classified; setup and execution boundaries remain separate",
               "contracts": {
                 "allocation": "source-observed allocation/materialization is explicit and is not a measured count",
-                "allocation_source": "crates/tenferro-runtime/src/runtime/snapshot.rs::run",
+                "allocation_source": "crates/tenferro-runtime/src/runtime/machinery/handle.rs::run",
                 "metadata": "traced reuses validated shape/dtype/layout/config metadata before dispatch",
                 "owner_lifetime": "traced inputs remain valid through its owning session; output reuse requires exclusive write ownership",
-                "payload_boundary": "crates/tenferro-runtime/src/runtime/snapshot.rs::run -> crates/tenferro-einsum/src/typed_eager.rs::typed_eager_einsum",
+                "payload_boundary": "crates/tenferro-runtime/src/runtime/machinery/handle.rs::run -> crates/tenferro-einsum/src/typed_eager.rs::typed_eager_einsum",
                 "placement": "traced placement is explicit; transfers occur only at the existing backend boundary"
               },
               "disposition": "follow-up",
               "owners": {
                 "admission": [
                   {
-                    "path": "crates/tenferro-runtime/src/runtime/snapshot.rs",
+                    "path": "crates/tenferro-runtime/src/runtime/machinery/handle.rs",
                     "symbol": "prepare"
                   }
                 ],
                 "execution": [
                   {
-                    "path": "crates/tenferro-runtime/src/runtime/snapshot.rs",
+                    "path": "crates/tenferro-runtime/src/runtime/machinery/handle.rs",
                     "symbol": "run"
                   }
                 ],
@@ -2138,23 +2138,23 @@
               "contract": "traced route is explicitly classified; setup and execution boundaries remain separate",
               "contracts": {
                 "allocation": "source-observed allocation/materialization is explicit and is not a measured count",
-                "allocation_source": "crates/tenferro-runtime/src/runtime/snapshot.rs::run",
+                "allocation_source": "crates/tenferro-runtime/src/runtime/machinery/handle.rs::run",
                 "metadata": "traced reuses validated shape/dtype/layout/config metadata before dispatch",
                 "owner_lifetime": "traced inputs remain valid through its owning session; output reuse requires exclusive write ownership",
-                "payload_boundary": "crates/tenferro-runtime/src/runtime/snapshot.rs::run -> crates/tenferro-fft/src/eager_ext.rs::apply_eager_fft_in_session",
+                "payload_boundary": "crates/tenferro-runtime/src/runtime/machinery/handle.rs::run -> crates/tenferro-fft/src/eager_ext.rs::apply_eager_fft_in_session",
                 "placement": "traced placement is explicit; transfers occur only at the existing backend boundary"
               },
               "disposition": "follow-up",
               "owners": {
                 "admission": [
                   {
-                    "path": "crates/tenferro-runtime/src/runtime/snapshot.rs",
+                    "path": "crates/tenferro-runtime/src/runtime/machinery/handle.rs",
                     "symbol": "prepare"
                   }
                 ],
                 "execution": [
                   {
-                    "path": "crates/tenferro-runtime/src/runtime/snapshot.rs",
+                    "path": "crates/tenferro-runtime/src/runtime/machinery/handle.rs",
                     "symbol": "run"
                   }
                 ],
@@ -2283,7 +2283,7 @@
               "owners": {
                 "admission": [
                   {
-                    "path": "crates/tenferro-runtime/src/runtime/extension_provider.rs",
+                    "path": "crates/tenferro-runtime/src/runtime/contract/extension_provider.rs",
                     "symbol": "ExtensionEngine"
                   }
                 ],
@@ -2374,17 +2374,17 @@
               "contract": "traced route is explicitly classified; setup and execution boundaries remain separate",
               "contracts": {
                 "allocation": "source-observed allocation/materialization is explicit and is not a measured count",
-                "allocation_source": "crates/tenferro-runtime/src/runtime/snapshot.rs::run",
+                "allocation_source": "crates/tenferro-runtime/src/runtime/machinery/handle.rs::run",
                 "metadata": "traced reuses validated shape/dtype/layout/config metadata before dispatch",
                 "owner_lifetime": "traced inputs remain valid through its owning session; output reuse requires exclusive write ownership",
-                "payload_boundary": "crates/tenferro-runtime/src/runtime/snapshot.rs::run -> crates/tenferro-linalg/src/traced.rs::one_output",
+                "payload_boundary": "crates/tenferro-runtime/src/runtime/machinery/handle.rs::run -> crates/tenferro-linalg/src/traced.rs::one_output",
                 "placement": "traced placement is explicit; transfers occur only at the existing backend boundary"
               },
               "disposition": "follow-up",
               "owners": {
                 "admission": [
                   {
-                    "path": "crates/tenferro-runtime/src/runtime/snapshot.rs",
+                    "path": "crates/tenferro-runtime/src/runtime/machinery/handle.rs",
                     "symbol": "prepare"
                   }
                 ],
@@ -2494,7 +2494,7 @@
               "owners": {
                 "admission": [
                   {
-                    "path": "crates/tenferro-runtime/src/runtime/extension_provider.rs",
+                    "path": "crates/tenferro-runtime/src/runtime/contract/extension_provider.rs",
                     "symbol": "ExtensionEngine"
                   }
                 ],
@@ -2589,23 +2589,23 @@
               "contract": "traced route is explicitly classified; setup and execution boundaries remain separate",
               "contracts": {
                 "allocation": "source-observed allocation/materialization is explicit and is not a measured count",
-                "allocation_source": "crates/tenferro-runtime/src/runtime/snapshot.rs::run",
+                "allocation_source": "crates/tenferro-runtime/src/runtime/machinery/handle.rs::run",
                 "metadata": "traced reuses validated shape/dtype/layout/config metadata before dispatch",
                 "owner_lifetime": "traced inputs remain valid through its owning session; output reuse requires exclusive write ownership",
-                "payload_boundary": "crates/tenferro-runtime/src/runtime/snapshot.rs::run -> ext/sparse/src/sparse.rs::sparse_matmul_eager",
+                "payload_boundary": "crates/tenferro-runtime/src/runtime/machinery/handle.rs::run -> ext/sparse/src/sparse.rs::sparse_matmul_eager",
                 "placement": "traced placement is explicit; transfers occur only at the existing backend boundary"
               },
               "disposition": "follow-up",
               "owners": {
                 "admission": [
                   {
-                    "path": "crates/tenferro-runtime/src/runtime/snapshot.rs",
+                    "path": "crates/tenferro-runtime/src/runtime/machinery/handle.rs",
                     "symbol": "prepare"
                   }
                 ],
                 "execution": [
                   {
-                    "path": "crates/tenferro-runtime/src/runtime/snapshot.rs",
+                    "path": "crates/tenferro-runtime/src/runtime/machinery/handle.rs",
                     "symbol": "run"
                   }
                 ],
@@ -2709,7 +2709,7 @@
               "owners": {
                 "admission": [
                   {
-                    "path": "crates/tenferro-runtime/src/runtime/extension_provider.rs",
+                    "path": "crates/tenferro-runtime/src/runtime/contract/extension_provider.rs",
                     "symbol": "ExtensionEngine"
                   }
                 ],
@@ -2804,23 +2804,23 @@
               "contract": "traced route is explicitly classified; setup and execution boundaries remain separate",
               "contracts": {
                 "allocation": "source-observed allocation/materialization is explicit and is not a measured count",
-                "allocation_source": "crates/tenferro-runtime/src/runtime/snapshot.rs::run",
+                "allocation_source": "crates/tenferro-runtime/src/runtime/machinery/handle.rs::run",
                 "metadata": "traced reuses validated shape/dtype/layout/config metadata before dispatch",
                 "owner_lifetime": "traced inputs remain valid through its owning session; output reuse requires exclusive write ownership",
-                "payload_boundary": "crates/tenferro-runtime/src/runtime/snapshot.rs::run -> ext/tropical/src/traced.rs::tropical_einsum",
+                "payload_boundary": "crates/tenferro-runtime/src/runtime/machinery/handle.rs::run -> ext/tropical/src/traced.rs::tropical_einsum",
                 "placement": "traced placement is explicit; transfers occur only at the existing backend boundary"
               },
               "disposition": "follow-up",
               "owners": {
                 "admission": [
                   {
-                    "path": "crates/tenferro-runtime/src/runtime/snapshot.rs",
+                    "path": "crates/tenferro-runtime/src/runtime/machinery/handle.rs",
                     "symbol": "prepare"
                   }
                 ],
                 "execution": [
                   {
-                    "path": "crates/tenferro-runtime/src/runtime/snapshot.rs",
+                    "path": "crates/tenferro-runtime/src/runtime/machinery/handle.rs",
                     "symbol": "run"
                   }
                 ],

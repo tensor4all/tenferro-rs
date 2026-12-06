@@ -9,8 +9,8 @@
 use tenferro_ad::{EagerSession, EagerTensor, Result};
 use tenferro_runtime::DType;
 
-use super::options::{FftOptions, FftnOptions};
 use crate::eager_ext::{apply_eager_fft_in_session, apply_eager_fft_op_in_session};
+use crate::options::{FftOptions, FftnOptions};
 use crate::{
     graph_build_fft_error, require_runtime_dtype, runtime_forward_fft_operation, validated_fft_op,
     EagerFftInPlaceError, FftOperation,

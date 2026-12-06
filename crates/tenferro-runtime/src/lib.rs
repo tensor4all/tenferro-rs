@@ -75,12 +75,14 @@ mod exec;
 pub mod extension;
 pub mod extension_cache;
 mod extension_execution_context;
+mod failure_reason;
 pub mod graph;
 mod metadata;
 pub mod prelude;
 mod prepare_counters;
 pub mod program;
 pub mod runtime;
+mod runtime_identity;
 #[doc(hidden)]
 pub mod scalar_semantics;
 #[doc(hidden)]

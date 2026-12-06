@@ -24,6 +24,7 @@ files = [
   "crates/tenferro-runtime/tests/integration/runtime_public_api.rs",
   "crates/tenferro-runtime/tests/integration/trace_context.rs",
   "crates/tenferro-tensor/src/storage/tests/group.rs",
+  "crates/tenferro-tensor/src/tests/allocation_group_tensor_tests.rs",
   "crates/tenferro-tensor/src/tests/types_tests.rs",
 ]
 reason = """

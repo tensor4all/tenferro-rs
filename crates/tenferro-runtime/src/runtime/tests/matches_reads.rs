@@ -1,4 +1,4 @@
-use super::super::signature::layout_class;
+use super::super::contract::signature::layout_class;
 use super::super::*;
 use tenferro_tensor::{
     AllocationDomainId, DType, MemoryKind, StridedSliceSpec, Tensor, TensorRead, TensorView,

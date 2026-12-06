@@ -8,12 +8,8 @@ use tenferro_runtime::{CacheStats, Result, TracedTensor};
 // SemanticCompatDispatcher removed in Unification 7.
 // Extension AD is handled exclusively by SemanticExtensionRuleSet.
 use crate::semantic_extension::{SemanticExtensionRegistryError, SemanticExtensionRuleSet};
-use crate::semantic_transform::{
-    semantic_jvp, semantic_vjp, SemanticAdProgram, SemanticAdTransformError,
-};
-use crate::transform_cache::{
-    AdTransformCache, AdTransformCacheLimits, SemanticAdTransformCacheKey,
-};
+use crate::semantic_transform::{SemanticAdProgram, SemanticAdTransformError};
+use crate::transform_cache::{AdTransformCache, AdTransformCacheLimits};
 
 /// Stats for caches owned by an [`AdContext`].
 ///
@@ -70,16 +66,6 @@ impl AdContext {
         AdContextBuilder::default()
     }
 
-    pub(crate) fn with_rules_and_transform_cache(
-        semantic_extension_rules: SemanticExtensionRuleSet,
-        ad_transform_cache: Arc<AdTransformCache>,
-    ) -> Self {
-        Self {
-            semantic_extension_rules,
-            ad_transform_cache,
-        }
-    }
-
     /// Return semantic-program extension AD rules owned by this context.
     ///
     /// # Examples
@@ -115,22 +101,8 @@ impl AdContext {
         input: &FrozenProgram,
         active_inputs: &[bool],
     ) -> std::result::Result<SemanticAdProgram, SemanticAdTransformError> {
-        let key = SemanticAdTransformCacheKey::jvp(input, active_inputs);
-        if let Some(cached) = self
-            .ad_transform_cache
-            .get_semantic(&key, input)
-            .map_err(SemanticAdTransformError::Cache)?
-        {
-            return cached
-                .as_ref()
-                .with_input_prefix_bindings_from(input)
-                .map_err(SemanticAdTransformError::from);
-        }
-        let transformed = semantic_jvp(input, active_inputs, &self.semantic_extension_rules)?;
         self.ad_transform_cache
-            .put_semantic(key, input, Arc::new(transformed.clone()))
-            .map_err(SemanticAdTransformError::Cache)?;
-        Ok(transformed)
+            .jvp_program(&self.semantic_extension_rules, input, active_inputs)
     }
 
     /// Transform a frozen semantic program into its reverse-mode derivative.
@@ -152,27 +124,12 @@ impl AdContext {
         active_inputs: &[bool],
         active_outputs: &[bool],
     ) -> std::result::Result<SemanticAdProgram, SemanticAdTransformError> {
-        let key = SemanticAdTransformCacheKey::vjp(input, active_inputs, active_outputs);
-        if let Some(cached) = self
-            .ad_transform_cache
-            .get_semantic(&key, input)
-            .map_err(SemanticAdTransformError::Cache)?
-        {
-            return cached
-                .as_ref()
-                .with_input_prefix_bindings_from(input)
-                .map_err(SemanticAdTransformError::from);
-        }
-        let transformed = semantic_vjp(
+        self.ad_transform_cache.vjp_program(
+            &self.semantic_extension_rules,
             input,
             active_inputs,
             active_outputs,
-            &self.semantic_extension_rules,
-        )?;
-        self.ad_transform_cache
-            .put_semantic(key, input, Arc::new(transformed.clone()))
-            .map_err(SemanticAdTransformError::Cache)?;
-        Ok(transformed)
+        )
     }
 
     pub(crate) fn ad_transform_cache(&self) -> Arc<AdTransformCache> {

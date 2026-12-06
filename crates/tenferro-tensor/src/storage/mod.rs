@@ -3,14 +3,16 @@
 #![allow(dead_code)]
 
 mod diagnostics;
+mod element;
 mod group;
 mod identity;
 mod prepared;
 mod root;
 mod span;
 
+pub(crate) use element::StorageElement;
 pub use group::{AllocationGroup, DescriptorSlot, GroupError};
-pub(crate) use group::{AllocationSlot, GroupReadView, GroupWriteView};
+pub(crate) use group::{AllocationSlot, GroupReadView, GroupTensorParts, GroupWriteView};
 
 #[doc(hidden)]
 pub use identity::{AllocationKey, RootResourceId};
@@ -34,4 +36,4 @@ pub(crate) use root::import_unique_root;
 pub(crate) use span::ByteRange;
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;

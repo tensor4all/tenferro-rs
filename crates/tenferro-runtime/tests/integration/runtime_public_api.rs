@@ -215,7 +215,7 @@ fn prepared_execution_checks_retained_defaults_preparation_did_not_validate() {
 
 #[test]
 fn runtime_prepared_execution_hot_path_keeps_input_metadata_inline() {
-    let source = include_str!("../../src/runtime/execution.rs");
+    let source = include_str!("../../src/runtime/machinery/execution.rs");
 
     // `TensorRead` has no `Default`, so `tinyvec::Array` cannot hold the input
     // read list. It is one `Vec` that moves into the execution slots; a second

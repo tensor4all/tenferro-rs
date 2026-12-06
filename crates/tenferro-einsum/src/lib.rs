@@ -112,8 +112,10 @@ mod eager_ad;
 mod ellipsis;
 mod error;
 mod extension;
+mod family;
 pub mod lowering;
 mod optimize;
+mod options;
 mod planning;
 pub mod prelude;
 mod sampled;
@@ -129,17 +131,15 @@ pub(crate) mod util;
 #[cfg(feature = "autodiff")]
 #[cfg_attr(docsrs, doc(cfg(feature = "autodiff")))]
 pub use api::EagerEinsumOps;
-pub use api::{
-    ConjMask, EinsumInputs, EinsumOps, EinsumOptions, EinsumSpec, Spec, TensordotOps,
-    TracedEinsumOps, TracedTensordotOps,
-};
-pub use cache::EINSUM_EXTENSION_FAMILY_ID;
+pub use api::{EinsumOps, TensordotOps, TracedEinsumOps, TracedTensordotOps};
 pub use concrete::ConcreteEinsumPlan;
 pub use error::{Error, PlanningError, Result};
 pub use extension::extension_module;
 #[cfg(feature = "autodiff")]
 pub use extension::semantic_ad_rules;
+pub use family::EINSUM_EXTENSION_FAMILY_ID;
 pub use optimize::EinsumOptimize;
+pub use options::{ConjMask, EinsumInputs, EinsumOptions, EinsumSpec, Spec};
 pub use planning::tree::{ContractionOptimizerOptions, ContractionTree};
 pub use sampled::{
     SampleOptions, SampledEinsumPlan, SampledEinsumReport, SampledExecStats, SampledStepKind,

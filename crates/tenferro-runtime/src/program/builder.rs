@@ -23,6 +23,24 @@ use super::{
     SemanticProgram, ShapeGuard,
 };
 
+/// One checkpointed value: a bound input whose pre-checkpoint definition stays
+/// available to the AD snapshot.
+pub(crate) struct CheckpointAlias {
+    input: ProgramValue,
+    target: ProgramValue,
+    bound_shape: Vec<usize>,
+}
+
+impl CheckpointAlias {
+    pub(crate) fn new(input: ProgramValue, target: ProgramValue, bound_shape: Vec<usize>) -> Self {
+        Self {
+            input,
+            target,
+            bound_shape,
+        }
+    }
+}
+
 /// Mutable validation boundary for one semantic program.
 pub struct SemanticProgramBuilder {
     owner: ProgramBuilderNonce,
@@ -249,7 +267,7 @@ impl SemanticProgramBuilder {
     pub(crate) fn snapshot_pruned_with_aliases(
         &self,
         outputs: &[ProgramValue],
-        aliases: &[crate::trace::CheckpointAlias],
+        aliases: &[CheckpointAlias],
     ) -> Result<(FrozenProgram, Vec<ProgramValue>), ProgramFinishError> {
         self.snapshot_pruned_with_aliases_and_inputs(outputs, aliases, &[])
     }
@@ -257,7 +275,7 @@ impl SemanticProgramBuilder {
     fn snapshot_pruned_with_aliases_and_inputs(
         &self,
         outputs: &[ProgramValue],
-        aliases: &[crate::trace::CheckpointAlias],
+        aliases: &[CheckpointAlias],
         declared_inputs: &[usize],
     ) -> Result<(FrozenProgram, Vec<ProgramValue>), ProgramFinishError> {
         let value_count = self.values.len();
@@ -660,7 +678,7 @@ impl SemanticProgramBuilder {
             operations,
             shape_guards,
             identity,
-            staged: Default::default(),
+            derived: Default::default(),
         };
         Ok(FrozenProgram {
             program: Arc::new(program),

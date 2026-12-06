@@ -3,8 +3,8 @@ use std::num::NonZeroU64;
 use tenferro_tensor::{DType, Tensor};
 
 use crate::exec::{ExecInstruction, ExecOp, ExecSlot};
-use crate::runtime::execution::{retain_instruction_results, LocatedExecSlot};
-use crate::runtime::schedule::ExecutionLocation;
+use crate::runtime::machinery::execution::{retain_instruction_results, LocatedExecSlot};
+use crate::runtime::machinery::schedule::ExecutionLocation;
 use crate::runtime::{
     EngineId, EventDomainId, ProviderDeviceIdentity, ProviderId, RegistrationIdentity,
     RuntimeEpoch, RuntimeId, StorageClass,

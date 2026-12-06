@@ -3,16 +3,17 @@ use std::num::NonZeroU64;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
-use super::super::execution::{
+use super::super::machinery::execution::{
     EventDomainRunLifecycleError, MissingScheduledDependencyCompletionError, ScheduledEventDomains,
 };
-use super::super::schedule::{
-    EventCompletion, EventDependency, EventDomainId, EventSlotId, ExecutionLocation, ScheduledNode,
+use super::super::machinery::schedule::{
+    EventCompletion, EventDependency, EventSlotId, ExecutionLocation, ScheduledNode,
     ScheduledOperation, ScheduledTransfer,
 };
 use super::super::{
-    EngineId, EventDomainDriver, EventDomainError, EventDomainOperation, EventDomainRun,
-    EventToken, ImmediateEventDomainDriver, ProviderDeviceIdentity, ProviderId, StorageClass,
+    EngineId, EventDomainDriver, EventDomainError, EventDomainId, EventDomainOperation,
+    EventDomainRun, EventToken, ImmediateEventDomainDriver, ProviderDeviceIdentity, ProviderId,
+    StorageClass,
 };
 use crate::{Error, RegistrationIdentity, Result, RuntimeEpoch, RuntimeId};
 

@@ -9,7 +9,10 @@ use tenferro_runtime::program::{
 };
 use tenferro_runtime::{CacheStats, Error, ErrorPhase, Result};
 
-use crate::semantic_transform::SemanticAdProgram;
+use crate::semantic_extension::SemanticExtensionRuleSet;
+use crate::semantic_transform::{
+    semantic_jvp, semantic_vjp, SemanticAdProgram, SemanticAdTransformError,
+};
 
 const DEFAULT_AD_TRANSFORM_CACHE_ENTRIES: usize = 128;
 const DEFAULT_AD_TRANSFORM_CACHE_RETAINED_BYTES: usize = 64 * 1024 * 1024;
@@ -211,6 +214,53 @@ impl AdTransformCache {
         self.store.lock().map_err(|_| {
             Error::runtime_state("ad_transform_cache", ErrorPhase::Compile, "lock poisoned")
         })
+    }
+}
+
+impl AdTransformCache {
+    pub(crate) fn jvp_program(
+        &self,
+        rules: &SemanticExtensionRuleSet,
+        input: &FrozenProgram,
+        active_inputs: &[bool],
+    ) -> std::result::Result<SemanticAdProgram, SemanticAdTransformError> {
+        let key = SemanticAdTransformCacheKey::jvp(input, active_inputs);
+        if let Some(cached) = self
+            .get_semantic(&key, input)
+            .map_err(SemanticAdTransformError::Cache)?
+        {
+            return cached
+                .as_ref()
+                .with_input_prefix_bindings_from(input)
+                .map_err(SemanticAdTransformError::from);
+        }
+        let transformed = semantic_jvp(input, active_inputs, rules)?;
+        self.put_semantic(key, input, Arc::new(transformed.clone()))
+            .map_err(SemanticAdTransformError::Cache)?;
+        Ok(transformed)
+    }
+
+    pub(crate) fn vjp_program(
+        &self,
+        rules: &SemanticExtensionRuleSet,
+        input: &FrozenProgram,
+        active_inputs: &[bool],
+        active_outputs: &[bool],
+    ) -> std::result::Result<SemanticAdProgram, SemanticAdTransformError> {
+        let key = SemanticAdTransformCacheKey::vjp(input, active_inputs, active_outputs);
+        if let Some(cached) = self
+            .get_semantic(&key, input)
+            .map_err(SemanticAdTransformError::Cache)?
+        {
+            return cached
+                .as_ref()
+                .with_input_prefix_bindings_from(input)
+                .map_err(SemanticAdTransformError::from);
+        }
+        let transformed = semantic_vjp(input, active_inputs, active_outputs, rules)?;
+        self.put_semantic(key, input, Arc::new(transformed.clone()))
+            .map_err(SemanticAdTransformError::Cache)?;
+        Ok(transformed)
     }
 }
 

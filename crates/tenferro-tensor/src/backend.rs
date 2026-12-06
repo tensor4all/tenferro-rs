@@ -11,8 +11,11 @@ use crate::{
 };
 use num_complex::{Complex32, Complex64};
 
+mod shape_packing;
 #[cfg(test)]
 mod tests;
+
+pub use shape_packing::{index_select, stack};
 
 fn read_boundary_error(op: &'static str) -> crate::Error {
     crate::Error::unsupported(

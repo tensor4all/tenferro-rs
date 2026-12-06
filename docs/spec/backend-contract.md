@@ -459,10 +459,10 @@ The current implementation is split across:
 - `crates/tenferro-runtime/src/shape_infer.rs`
 - `crates/tenferro-runtime/src/exec.rs`
 - `crates/tenferro-runtime/src/segment.rs`
-- `crates/tenferro-runtime/src/runtime/preparation.rs`
-- `crates/tenferro-runtime/src/runtime/schedule.rs`
-- `crates/tenferro-runtime/src/runtime/execution.rs`
-- `crates/tenferro-runtime/src/runtime/snapshot.rs`
+- `crates/tenferro-runtime/src/runtime/machinery/preparation.rs`
+- `crates/tenferro-runtime/src/runtime/machinery/schedule.rs`
+- `crates/tenferro-runtime/src/runtime/machinery/execution.rs`
+- `crates/tenferro-runtime/src/runtime/machinery/snapshot.rs`
 - `crates/tenferro-runtime/src/graph/program.rs`
 - `crates/tenferro-tensor/src/backend.rs`
 

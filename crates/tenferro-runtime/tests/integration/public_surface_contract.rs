@@ -13,6 +13,26 @@ fn repo_path(path: &str) -> PathBuf {
     root
 }
 
+/// Push every non-test `*.rs` file below `dir` (repo-relative), in sorted order.
+fn collect_implementation_sources(dir: &str, out: &mut Vec<String>) {
+    let mut entries = std::fs::read_dir(repo_path(dir))
+        .expect("source directory must be readable")
+        .map(|entry| entry.expect("directory entry").file_name())
+        .collect::<Vec<_>>();
+    entries.sort();
+    for name in entries {
+        let name = name.to_string_lossy().into_owned();
+        let relative = format!("{dir}/{name}");
+        if repo_path(&relative).is_dir() {
+            if name != "tests" {
+                collect_implementation_sources(&relative, out);
+            }
+        } else if name.ends_with(".rs") && name != "tests.rs" {
+            out.push(relative);
+        }
+    }
+}
+
 fn assert_no_panic_helpers(path: &str, source: &str) {
     for (line_idx, line) in source.lines().enumerate() {
         let trimmed = line.trim_start();
@@ -159,11 +179,14 @@ fn traced_tensor_graph_and_attached_data_are_accessor_based() {
 
 #[test]
 fn tensor_checkpoint_and_cpu_gemm_public_paths_avoid_panic_helpers() {
-    for path in [
-        "crates/tenferro-tensor/src/types.rs",
-        "crates/tenferro-runtime/src/ad_support.rs",
-        "crates/tenferro-cpu/src/gemm/mod.rs",
-    ] {
+    let mut paths = vec![
+        "crates/tenferro-tensor/src/types.rs".to_string(),
+        "crates/tenferro-tensor/src/memory.rs".to_string(),
+        "crates/tenferro-runtime/src/ad_support.rs".to_string(),
+        "crates/tenferro-cpu/src/gemm/mod.rs".to_string(),
+    ];
+    collect_implementation_sources("crates/tenferro-tensor/src/types", &mut paths);
+    for path in &paths {
         let source = repo_file(path);
         assert_no_panic_helpers(path, &source);
     }

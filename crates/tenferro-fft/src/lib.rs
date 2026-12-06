@@ -194,13 +194,14 @@ mod eager_ext;
 #[cfg(feature = "autodiff")]
 mod eager_in_place;
 mod executor_into;
+mod options;
 pub mod prelude;
 mod spec;
 
 #[cfg(feature = "autodiff")]
 #[cfg_attr(docsrs, doc(cfg(feature = "autodiff")))]
 pub use api::EagerFftOps;
-pub use api::{FftOps, FftOptions, FftRepr, FftScalar, FftnOptions, TracedFftOps};
+pub use api::{FftOps, FftRepr, FftScalar, TracedFftOps};
 pub use backend::{FftBackend, FftExecutionCache};
 pub use cache::{
     fft_plan_cache_selector, FftPlanCache, DEFAULT_FFT_PLAN_CACHE_CAPACITY, FFT_PLAN_CACHE_NAME,
@@ -208,6 +209,7 @@ pub use cache::{
 #[cfg(feature = "autodiff")]
 #[cfg_attr(docsrs, doc(cfg(feature = "autodiff")))]
 pub use eager_in_place::EagerFftInPlaceError;
+pub use options::{FftOptions, FftnOptions};
 pub use spec::{FftNorm, FftOperation, FftPlanSpec};
 
 /// Extension family id used by the tenferro FFT extension.

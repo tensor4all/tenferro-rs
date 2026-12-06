@@ -145,7 +145,7 @@ fn record_contraction_route(route: cpueinsum::ExecutionRoute) {
     LAST_FAER.with(|last| last.set(Some(matches!(route, cpueinsum::ExecutionRoute::Faer))));
 }
 
-trait Scalar: PoolScalar + cpueinsum::Scalar {}
+pub(crate) trait Scalar: PoolScalar + cpueinsum::Scalar {}
 impl<T: PoolScalar + cpueinsum::Scalar> Scalar for T {}
 
 /// Translate a lower numerical failure, keeping a typed route decline distinct.
@@ -444,7 +444,7 @@ impl Layout {
     }
 }
 #[derive(Clone, Debug, PartialEq, Eq)]
-struct Key {
+pub(crate) struct Key {
     dtype: cpueinsum::tcontract::api::DType,
     lhs: Layout,
     rhs: Layout,
@@ -456,6 +456,84 @@ struct Key {
     /// Plans are not re-selected per call, and one `CpuPlanCache` may be shared
     /// by engines of different widths, so the budget is part of the key.
     budget: usize,
+}
+
+/// A borrowed [`Key`]: what a lookup compares against a stored entry without
+/// building the owned key (three `Layout`s, up to six heap-capable vectors).
+/// The owned key is built only when a miss stores a new entry.
+#[derive(Clone, Copy)]
+struct LayoutRef<'a> {
+    dims: &'a [usize],
+    strides: &'a [isize],
+    offset: isize,
+}
+impl LayoutRef<'_> {
+    fn matches(&self, layout: &Layout) -> bool {
+        self.dims == &layout.dims[..]
+            && self.strides == &layout.strides[..]
+            && self.offset == layout.offset
+    }
+    fn spec(&self) -> crate::Result<OperandSpec> {
+        LayoutSpec::new(self.dims, self.strides, self.offset)
+            .map(OperandSpec::new)
+            .map_err(|error| error.into_crate_error("dot_general"))
+    }
+    fn to_owned_layout(self) -> Layout {
+        Layout::new(self.dims, self.strides, self.offset)
+    }
+}
+#[derive(Clone, Copy)]
+pub(crate) struct KeyRef<'a> {
+    dtype: cpueinsum::tcontract::api::DType,
+    lhs: LayoutRef<'a>,
+    rhs: LayoutRef<'a>,
+    out: LayoutRef<'a>,
+    lhs_conj: bool,
+    rhs_conj: bool,
+    budget: usize,
+}
+impl KeyRef<'_> {
+    fn matches(&self, key: &Key) -> bool {
+        self.dtype == key.dtype
+            && self.lhs_conj == key.lhs_conj
+            && self.rhs_conj == key.rhs_conj
+            && self.budget == key.budget
+            && self.lhs.matches(&key.lhs)
+            && self.rhs.matches(&key.rhs)
+            && self.out.matches(&key.out)
+    }
+    fn to_key(self) -> Key {
+        Key {
+            dtype: self.dtype,
+            lhs: self.lhs.to_owned_layout(),
+            rhs: self.rhs.to_owned_layout(),
+            out: self.out.to_owned_layout(),
+            lhs_conj: self.lhs_conj,
+            rhs_conj: self.rhs_conj,
+            budget: self.budget,
+        }
+    }
+}
+impl Key {
+    #[cfg_attr(not(test), allow(dead_code))]
+    fn as_key_ref(&self) -> KeyRef<'_> {
+        fn layout(l: &Layout) -> LayoutRef<'_> {
+            LayoutRef {
+                dims: &l.dims,
+                strides: &l.strides,
+                offset: l.offset,
+            }
+        }
+        KeyRef {
+            dtype: self.dtype,
+            lhs: layout(&self.lhs),
+            rhs: layout(&self.rhs),
+            out: layout(&self.out),
+            lhs_conj: self.lhs_conj,
+            rhs_conj: self.rhs_conj,
+            budget: self.budget,
+        }
+    }
 }
 
 /// The `FaerLimit` for a thread budget.
@@ -677,18 +755,20 @@ impl BinaryCache {
         key: Key,
         config: &DotGeneralConfig,
     ) -> crate::Result<Arc<BinaryPlan<T>>> {
-        Ok(self.plan_retained(slot, capacity, key, config)?.0)
+        Ok(self
+            .plan_retained(slot, capacity, key.as_key_ref(), config)?
+            .0)
     }
 
     /// [`BinaryCache::plan`], also reporting whether the cache kept the returned
     /// plan in a slot. A plan that alone exceeds `limit_bytes`, or a request
     /// without a slot inside `capacity`, is handed out for its call but not
     /// retained.
-    fn plan_retained<T: Scalar>(
+    pub(crate) fn plan_retained<T: Scalar>(
         &mut self,
         slot: Option<usize>,
         capacity: usize,
-        key: Key,
+        key: KeyRef<'_>,
         config: &DotGeneralConfig,
     ) -> crate::Result<(Arc<BinaryPlan<T>>, bool)> {
         let prepare = || -> crate::Result<BinaryPlan<T>> {
@@ -725,7 +805,7 @@ impl BinaryCache {
             .slots
             .get(slot)
             .and_then(Option::as_ref)
-            .is_some_and(|entry| entry.key == key && entry.config == *config);
+            .is_some_and(|entry| key.matches(&entry.key) && entry.config == *config);
         if matches {
             self.hits = self.hits.saturating_add(1);
             self.tick = self.tick.wrapping_add(1);
@@ -765,12 +845,12 @@ impl BinaryCache {
                         Some(stored) => *stored = plan,
                         None => entry.plan = Arc::new(plan),
                     }
-                    entry.key = key;
+                    entry.key = key.to_key();
                     entry.config.clone_from(config);
                 }
                 None => {
                     self.slots[slot] = Some(CachedBinary {
-                        key,
+                        key: key.to_key(),
                         config: config.clone(),
                         plan: Arc::new(plan),
                         plan_bytes,
@@ -797,17 +877,25 @@ impl BinaryCache {
     }
 }
 
-fn key<T: Scalar>(
-    lhs: &TypedTensorView<'_, T>,
-    rhs: &TypedTensorView<'_, T>,
-    out: Layout,
+fn key<'a, T: Scalar>(
+    lhs: &'a TypedTensorView<'_, T>,
+    rhs: &'a TypedTensorView<'_, T>,
+    out: LayoutRef<'a>,
     accumulation: DotGeneralAccumulation,
     budget: usize,
-) -> Key {
-    Key {
+) -> KeyRef<'a> {
+    KeyRef {
         dtype: <T as cpueinsum::tcontract::api::Scalar>::STORAGE,
-        lhs: Layout::new(lhs.shape(), lhs.strides(), lhs.offset()),
-        rhs: Layout::new(rhs.shape(), rhs.strides(), rhs.offset()),
+        lhs: LayoutRef {
+            dims: lhs.shape(),
+            strides: lhs.strides(),
+            offset: lhs.offset(),
+        },
+        rhs: LayoutRef {
+            dims: rhs.shape(),
+            strides: rhs.strides(),
+            offset: rhs.offset(),
+        },
         out,
         lhs_conj: accumulation.lhs_conj,
         rhs_conj: accumulation.rhs_conj,
@@ -818,7 +906,7 @@ fn key<T: Scalar>(
 #[allow(clippy::too_many_arguments)]
 fn initialized<T: Scalar>(
     exec: &mut Exec<'_>,
-    plans: &crate::CpuPlanCache,
+    plans: &impl BinaryPlanSource,
     slot: Option<usize>,
     lhs: &TypedTensorView<'_, T>,
     rhs: &TypedTensorView<'_, T>,
@@ -831,15 +919,19 @@ fn initialized<T: Scalar>(
     let key = key(
         lhs,
         rhs,
-        Layout::new(out.shape(), out.strides(), out.offset()),
+        LayoutRef {
+            dims: out.shape(),
+            strides: out.strides(),
+            offset: out.offset(),
+        },
         accumulation,
         exec.budget(),
     );
     let output_offset = out.offset();
+    let plan = plans.binary_plan::<T>(slot, key, config)?;
     let a = lhs.host_storage()?;
     let b = rhs.host_storage()?;
     let d = out.host_storage_mut()?;
-    let plan = plans.binary_plan::<T>(slot, key, config)?;
     #[cfg(any(test, feature = "route-report"))]
     record_dot_route(&plan);
     let result = plan.execute_slices_accum(
@@ -866,7 +958,7 @@ fn initialized<T: Scalar>(
 fn fresh<T: Scalar>(
     exec: &mut Exec<'_>,
     buffers: &mut BufferPool,
-    plans: &crate::CpuPlanCache,
+    plans: &impl BinaryPlanSource,
     slot: Option<usize>,
     lhs: TypedTensorView<'_, T>,
     rhs: TypedTensorView<'_, T>,
@@ -880,7 +972,11 @@ fn fresh<T: Scalar>(
     let key = key(
         &lhs,
         &rhs,
-        Layout::new(&shape, &strides, 0),
+        LayoutRef {
+            dims: &shape,
+            strides: &strides,
+            offset: 0,
+        },
         accumulation,
         exec.budget(),
     );
@@ -924,7 +1020,7 @@ fn fresh<T: Scalar>(
 pub(crate) fn dot_fresh(
     exec: &mut Exec<'_>,
     buffers: &mut BufferPool,
-    plans: &crate::CpuPlanCache,
+    plans: &impl BinaryPlanSource,
     slot: Option<usize>,
     lhs: TensorRead<'_>,
     rhs: TensorRead<'_>,
@@ -974,7 +1070,7 @@ fn writable_view<'a>(tensor: &'a mut Tensor, op: &'static str) -> crate::Result<
 #[allow(clippy::too_many_arguments)]
 fn dispatch_initialized(
     exec: &mut Exec<'_>,
-    plans: &crate::CpuPlanCache,
+    plans: &impl BinaryPlanSource,
     slot: Option<usize>,
     lhs: &TensorView<'_>,
     rhs: &TensorView<'_>,
@@ -1011,7 +1107,7 @@ fn dispatch_initialized(
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn dot_into(
     exec: &mut Exec<'_>,
-    plans: &crate::CpuPlanCache,
+    plans: &impl BinaryPlanSource,
     slot: Option<usize>,
     lhs: &TensorRead<'_>,
     rhs: &TensorRead<'_>,
@@ -1039,33 +1135,34 @@ pub(crate) fn dot_into(
     }
 }
 
-impl crate::CpuPlanCache {
+/// A source of shared contraction plans, implemented by the cache that owns them.
+pub(crate) trait BinaryPlanSource {
+    /// [`BinaryPlanSource::binary_plan`], also reporting whether the shared cache
+    /// retained the returned plan (see [`BinaryCache::plan_retained`]).
+    fn binary_plan_retained<T: Scalar>(
+        &self,
+        slot: Option<usize>,
+        key: KeyRef<'_>,
+        config: &DotGeneralConfig,
+    ) -> crate::Result<(Arc<BinaryPlan<T>>, bool)>;
+
     /// The shared contraction plan for `key`, looked up under the cache lock
     /// and returned for execution after the lock is released.
     fn binary_plan<T: Scalar>(
         &self,
         slot: Option<usize>,
-        key: Key,
+        key: KeyRef<'_>,
         config: &DotGeneralConfig,
     ) -> crate::Result<Arc<BinaryPlan<T>>> {
         Ok(self.binary_plan_retained(slot, key, config)?.0)
     }
 
-    /// [`CpuPlanCache::binary_plan`], also reporting whether the shared cache
-    /// retained the returned plan (see [`BinaryCache::plan_retained`]).
-    fn binary_plan_retained<T: Scalar>(
-        &self,
-        slot: Option<usize>,
-        key: Key,
-        config: &DotGeneralConfig,
-    ) -> crate::Result<(Arc<BinaryPlan<T>>, bool)> {
-        let mut state = self.lock();
-        let capacity = state.gemm.capacity();
-        state
-            .gemm
-            .binary
-            .plan_retained::<T>(slot, capacity, key, config)
-    }
+    /// The generation of the contraction family; an L1 entry is valid only for
+    /// the generation it was filled under.
+    fn l1_epoch(&self) -> u64;
+
+    /// Record one call served by an L1 entry as a contraction cache hit.
+    fn record_l1_hit(&self);
 }
 
 #[cfg(test)]

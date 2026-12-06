@@ -1,6 +1,6 @@
 use tenferro_tensor::DType;
 
-use crate::extension::{
+use crate::options::{
     EighBatchPolicy, EighDriver, EighGauge, QrGauge, SvdDriver, SvdGauge,
     DEFAULT_DECOMPOSITION_DERIVATIVE_EPS,
 };

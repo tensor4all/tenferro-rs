@@ -6,7 +6,9 @@ use std::sync::{Arc, Barrier};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use super::super::*;
-use crate::runtime::engine_registration::{EngineRegistrationState, ExecutableEngineContract};
+use crate::runtime::contract::engine_registration::{
+    EngineRegistrationState, ExecutableEngineContract,
+};
 
 #[derive(Debug)]
 struct TestContext;

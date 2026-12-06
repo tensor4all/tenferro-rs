@@ -94,7 +94,7 @@ files = [
     "crates/tenferro-einsum/src/eager_ad.rs",
     "crates/tenferro-fft/src/eager_ext.rs",
     "crates/tenferro-fft/src/eager_in_place.rs",
-    "crates/tenferro-linalg/src/eager_ext.rs",
+    "crates/tenferro-linalg/src/extension/eager.rs",
 ]
 
 [[allow]]
@@ -104,7 +104,7 @@ reason = "`#[doc(hidden)]` item outside `tenferro-gpu`, not in #2694's table; fo
 files = [
     "crates/tenferro-einsum/src/eager_ad.rs",
     "crates/tenferro-fft/src/eager_ext.rs",
-    "crates/tenferro-linalg/src/eager_ext.rs",
+    "crates/tenferro-linalg/src/extension/eager.rs",
 ]
 
 [[allow]]
@@ -114,7 +114,7 @@ reason = "`#[doc(hidden)]` item outside `tenferro-gpu`, not in #2694's table; fo
 files = [
     "crates/tenferro-einsum/src/eager_ad.rs",
     "crates/tenferro-fft/src/eager_ext.rs",
-    "crates/tenferro-linalg/src/eager_ext.rs",
+    "crates/tenferro-linalg/src/extension/eager.rs",
 ]
 
 [[allow]]
@@ -171,7 +171,7 @@ files = [
     "crates/tenferro-linalg/src/cpu/tlinalg.rs",
     "crates/tenferro-linalg/src/error.rs",
     "crates/tenferro-linalg/src/lane.rs",
-    "crates/tenferro-linalg/src/tensor_ext.rs",
+    "crates/tenferro-linalg/src/scalar.rs",
     "crates/tenferro-linalg/tests/cpu_linalg_allocation.rs",
     "crates/tenferro-linalg/tests/integration/lane_entries.rs",
     "crates/tenferro-linalg/tests/lane_allocation.rs",
@@ -221,6 +221,7 @@ files = [
     "crates/tenferro-fft/src/eager_in_place.rs",
     "crates/tenferro-fft/src/lib.rs",
     "crates/tenferro-linalg/benches/householder_qr_small_appends.rs",
+    "crates/tenferro-linalg/src/backend.rs",
     "crates/tenferro-linalg/src/cpu/tests/mod.rs",
     "crates/tenferro-linalg/src/extension.rs",
     "crates/tenferro-linalg/src/extension/tests.rs",

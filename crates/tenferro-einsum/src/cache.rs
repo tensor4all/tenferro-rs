@@ -2,9 +2,6 @@ use std::mem::size_of;
 
 use crate::{EinsumAxis, EinsumNotation, EinsumSubscripts};
 
-/// Stable family identifier for the standard tenferro einsum extension.
-pub const EINSUM_EXTENSION_FAMILY_ID: &str = "tenferro.einsum.v1";
-
 /// Compiler-side subscript parse cache name.
 pub(crate) const EINSUM_PARSE_CACHE: &str = "parse";
 /// Executor-side runtime contraction-plan cache name.

@@ -6,6 +6,8 @@
 //! Host>`), so the set adds dtype erasure without a second owner or view
 //! family. `tenferro-tensor-core` keeps the scalar tags and promotion facts.
 
+use std::any::Any;
+
 use num_complex::{Complex32, Complex64};
 use tenferro_tensor_core::{promote_in_set, DType, DynRank};
 
@@ -56,6 +58,82 @@ pub(crate) enum DefaultScalarsValue {
     Bool(TypedTensor<bool, DynRank, Host>),
     C32(TypedTensor<Complex32, DynRank, Host>),
     C64(TypedTensor<Complex64, DynRank, Host>),
+}
+
+impl DefaultScalarsValue {
+    /// Wrap a host tensor of any preset scalar in its member variant.
+    fn from_host<T: TensorScalar>(tensor: TypedTensor<T, DynRank, Host>) -> Self {
+        let mut slot = Some(tensor);
+        let any: &mut dyn Any = &mut slot;
+        macro_rules! member {
+            ($ty:ty, $variant:ident) => {
+                if let Some(tensor) = any
+                    .downcast_mut::<Option<TypedTensor<$ty, DynRank, Host>>>()
+                    .and_then(Option::take)
+                {
+                    return Self::$variant(tensor);
+                }
+            };
+        }
+        member!(f32, F32);
+        member!(f64, F64);
+        member!(i32, I32);
+        member!(i64, I64);
+        member!(bool, Bool);
+        member!(Complex32, C32);
+        member!(Complex64, C64);
+        // INVARIANT: TensorScalar is sealed to exactly the seven DefaultScalars members.
+        unreachable!("TensorScalar is sealed to the DefaultScalars members")
+    }
+
+    /// Borrow the held host tensor when it has element type `T`.
+    fn host<T: 'static>(&self) -> Option<&TypedTensor<T, DynRank, Host>> {
+        let any: &dyn Any = match self {
+            Self::F32(tensor) => tensor,
+            Self::F64(tensor) => tensor,
+            Self::I32(tensor) => tensor,
+            Self::I64(tensor) => tensor,
+            Self::Bool(tensor) => tensor,
+            Self::C32(tensor) => tensor,
+            Self::C64(tensor) => tensor,
+        };
+        any.downcast_ref()
+    }
+
+    /// Exclusively borrow the held host tensor when it has element type `T`.
+    fn host_mut<T: 'static>(&mut self) -> Option<&mut TypedTensor<T, DynRank, Host>> {
+        let any: &mut dyn Any = match self {
+            Self::F32(tensor) => tensor,
+            Self::F64(tensor) => tensor,
+            Self::I32(tensor) => tensor,
+            Self::I64(tensor) => tensor,
+            Self::Bool(tensor) => tensor,
+            Self::C32(tensor) => tensor,
+            Self::C64(tensor) => tensor,
+        };
+        any.downcast_mut()
+    }
+
+    /// Move the held host tensor out when it has element type `T`.
+    fn into_host<T: 'static>(self) -> Option<TypedTensor<T, DynRank, Host>> {
+        macro_rules! take {
+            ($tensor:expr) => {{
+                let mut slot = Some($tensor);
+                let any: &mut dyn Any = &mut slot;
+                any.downcast_mut::<Option<TypedTensor<T, DynRank, Host>>>()
+                    .and_then(Option::take)
+            }};
+        }
+        match self {
+            Self::F32(tensor) => take!(tensor),
+            Self::F64(tensor) => take!(tensor),
+            Self::I32(tensor) => take!(tensor),
+            Self::I64(tensor) => take!(tensor),
+            Self::Bool(tensor) => take!(tensor),
+            Self::C32(tensor) => take!(tensor),
+            Self::C64(tensor) => take!(tensor),
+        }
+    }
 }
 
 impl ScalarSet for DefaultScalarsValue {
@@ -220,7 +298,8 @@ impl DefaultScalars {
         shape: impl Into<Vec<usize>>,
         data: Vec<T>,
     ) -> crate::Result<Self> {
-        T::into_default_scalars(shape.into(), data)
+        TypedTensor::<T, DynRank, Host>::from_host_vec_col_major(shape.into(), data)
+            .map(|tensor| Self::from_payload(DefaultScalarsValue::from_host(tensor)))
     }
 
     /// Return the tensor dtype tag.
@@ -302,7 +381,9 @@ impl DefaultScalars {
     /// does not match the tensor's runtime dtype.
     pub fn as_slice<T: TensorScalar>(&self) -> crate::Result<&[T]> {
         let actual = self.dtype();
-        T::default_scalars_slice(self)
+        self.value
+            .host::<T>()
+            .map(TypedTensor::<T, DynRank, Host>::as_slice)
             .ok_or_else(|| dtype_mismatch("DefaultScalars::as_slice", T::dtype(), actual))
     }
 
@@ -325,7 +406,9 @@ impl DefaultScalars {
     /// does not match the tensor's runtime dtype.
     pub fn as_mut_slice<T: TensorScalar>(&mut self) -> crate::Result<&mut [T]> {
         let actual = self.dtype();
-        T::default_scalars_slice_mut(self)
+        self.value
+            .host_mut::<T>()
+            .map(TypedTensor::<T, DynRank, Host>::host_data_mut)
             .ok_or_else(|| dtype_mismatch("DefaultScalars::as_mut_slice", T::dtype(), actual))
     }
 
@@ -364,25 +447,14 @@ impl DefaultScalars {
     /// does not match the tensor's runtime dtype.
     pub fn into_vec_col_major<T: TensorScalar>(self) -> crate::Result<(Vec<usize>, Vec<T>)> {
         let actual = self.dtype();
-        T::from_default_scalars(self)
+        self.value
+            .into_host::<T>()
             .map(TypedTensor::<T, DynRank, Host>::into_vec_col_major)
             .ok_or_else(|| dtype_mismatch("DefaultScalars::into_vec_col_major", T::dtype(), actual))
     }
 
     pub(crate) fn from_payload(value: DefaultScalarsValue) -> Self {
         Self { value }
-    }
-
-    pub(crate) fn payload(&self) -> &DefaultScalarsValue {
-        &self.value
-    }
-
-    pub(crate) fn payload_mut(&mut self) -> &mut DefaultScalarsValue {
-        &mut self.value
-    }
-
-    pub(crate) fn into_payload(self) -> DefaultScalarsValue {
-        self.value
     }
 }
 

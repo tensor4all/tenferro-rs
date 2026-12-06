@@ -1,12 +1,15 @@
 //! Engine-kind registration for the eager runtime and the session-free host
-//! read used by leaf construction.
+//! read used by leaf construction. It also names the engine target an eager extension runs on.
 
 #[cfg(test)]
 use std::sync::atomic::{AtomicUsize, Ordering};
 #[cfg(test)]
 use std::sync::Arc;
 use tenferro_cpu::CpuEngine;
-use tenferro_runtime::{EngineId, EngineRegistration, ExecutionEngine, RuntimeConfigError};
+use tenferro_runtime::{
+    EngineId, EngineRegistration, EngineTarget, Error, ErrorPhase, ExecutionContextIdentity,
+    ExecutionEngine, Runtime, RuntimeConfigError,
+};
 #[cfg(test)]
 use tenferro_tensor::{
     CompareDir, DotGeneralConfig, ElementwiseReadOp, Engine, GatherConfig, PadConfig,
@@ -77,6 +80,98 @@ pub(crate) fn unregisterable_engine_error(engine_id: &EngineId) -> crate::Error 
         crate::ErrorPhase::Execution,
         format!("engine id {engine_id:?} is not a registerable eager engine kind"),
     )
+}
+
+/// Closed backend kind selected by the eager runtime owner for an extension.
+///
+/// # Examples
+///
+/// ```rust
+/// use tenferro_ad::extension::{EagerExtensionBackendKind, EagerExtensionTarget};
+/// use tenferro_runtime::EngineId;
+///
+/// let target = EagerExtensionTarget {
+///     engine_id: EngineId::new("example.engine")?,
+///     backend_kind: EagerExtensionBackendKind::Cpu,
+/// };
+/// assert!(matches!(
+///     target.backend_kind,
+///     EagerExtensionBackendKind::Cpu
+/// ));
+/// assert_eq!(target.engine_id.as_str(), "example.engine");
+/// # Ok::<(), Box<dyn std::error::Error>>(())
+/// ```
+#[doc(hidden)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum EagerExtensionBackendKind {
+    /// The eager runtime owns a CPU backend.
+    Cpu,
+    /// The eager runtime owns a CUDA backend.
+    #[cfg(feature = "cuda")]
+    Cuda,
+}
+
+/// Exact engine target selected by the eager runtime owner.
+///
+/// # Examples
+///
+/// ```rust
+/// use tenferro_ad::extension::{EagerExtensionBackendKind, EagerExtensionTarget};
+/// use tenferro_runtime::EngineId;
+///
+/// let target = EagerExtensionTarget {
+///     engine_id: EngineId::new("example.engine")?,
+///     backend_kind: EagerExtensionBackendKind::Cpu,
+/// };
+/// assert_eq!(target.backend_kind, EagerExtensionBackendKind::Cpu);
+/// # Ok::<(), Box<dyn std::error::Error>>(())
+/// ```
+#[doc(hidden)]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct EagerExtensionTarget {
+    /// Exact runtime engine selected for this eager context.
+    pub engine_id: tenferro_runtime::EngineId,
+    /// Closed backend kind selected for this eager context.
+    pub backend_kind: EagerExtensionBackendKind,
+}
+
+pub(crate) fn validate_eager_extension_target(
+    runtime: &Runtime,
+    target: &EagerExtensionTarget,
+) -> tenferro_runtime::Result<()> {
+    let snapshot = runtime.snapshot().map_err(|source| {
+        Error::runtime_state_source(
+            "extension::apply_eager_with_extension_session",
+            ErrorPhase::Execution,
+            source,
+        )
+    })?;
+    if snapshot.engine(&target.engine_id).is_none() {
+        return Err(Error::runtime_state_source(
+            "extension::apply_eager_with_extension_session",
+            ErrorPhase::Execution,
+            RuntimeConfigError::MissingEngine {
+                engine_id: target.engine_id.clone(),
+            },
+        ));
+    }
+    Ok(())
+}
+
+/// The eager extension backend kind of an engine target, or `None` for an
+/// engine type without eager extension support.
+pub(crate) fn eager_extension_backend_kind(
+    target: &EngineTarget,
+) -> Option<EagerExtensionBackendKind> {
+    if target.context_identity() == ExecutionContextIdentity::of::<tenferro_cpu::CpuEngine>() {
+        return Some(EagerExtensionBackendKind::Cpu);
+    }
+    #[cfg(feature = "cuda")]
+    if target.context_identity() == ExecutionContextIdentity::of::<tenferro_gpu::cuda::CudaEngine>()
+    {
+        return Some(EagerExtensionBackendKind::Cuda);
+    }
+    None
 }
 
 #[cfg(test)]

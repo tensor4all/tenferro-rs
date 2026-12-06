@@ -64,7 +64,8 @@ use tenferro_tensor::{CacheStats, DType, Engine, Tensor, TensorRead};
 
 use super::residuals::SavedValue;
 use super::semantic::{NodeOutputMeta, SemanticValue};
-use super::{run_prepared_proved_on, EagerRuntime, EagerTensor, Error, Result};
+use super::{EagerRuntime, EagerTensor, Error, Result};
+use crate::eager_exec::run_prepared_proved_on;
 
 /// Maximum number of fragments one runtime keeps.
 pub(crate) const VARIANT_TABLE_LIMIT: usize = 4096;

@@ -10,8 +10,8 @@ struct TriangularSolveOptions {
     transpose_a: bool,
     unit_diagonal: bool,
 }
-use crate::extension::apply_qr_gauge;
 use crate::full_piv_lu::validate_full_piv_lu_truncation;
+use crate::options::apply_qr_gauge;
 use crate::rank_revealing_qr::validate_rank_revealing_qr_options;
 use crate::validation::validate_square_matrix;
 
@@ -1769,7 +1769,7 @@ fn rank_revealing_qr_entered(
 
 fn rank_revealing_qr_gauge(
     outputs: RankRevealingQrResult<Tensor, Tensor>,
-    gauge: crate::extension::QrGauge,
+    gauge: crate::options::QrGauge,
 ) -> tenferro_tensor::Result<RankRevealingQrResult<Tensor, Tensor>> {
     let RankRevealingQrResult {
         q,
