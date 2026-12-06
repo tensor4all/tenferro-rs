@@ -1170,6 +1170,12 @@ impl Engine for CpuEngine {
         })
     }
 
+    fn norm_read(&mut self, input: TensorRead<'_>) -> crate::Result<Tensor> {
+        tenferro_tensor::backend::validate_norm_read(&input)?;
+        crate::blas1::validate_cpu_read("Engine::norm_read", &input)?;
+        self.run_native_with_exec(|exec, buffers| reduction::norm_read(buffers, input, exec))
+    }
+
     fn fused_activation_read(
         &mut self,
         op: ActivationOp,

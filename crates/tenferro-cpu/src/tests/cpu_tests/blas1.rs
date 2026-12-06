@@ -29,6 +29,14 @@ fn norm_squared(backend: &mut CpuEngine, input: &Tensor) -> Tensor {
     .unwrap()
 }
 
+fn norm_read(backend: &mut CpuEngine, input: &Tensor) -> Tensor {
+    crate::test_support::on_engine(backend, |session| {
+        session.norm_read(TensorRead::from_tensor(input))
+    })
+    .unwrap()
+    .unwrap()
+}
+
 fn axpby(
     backend: &mut CpuEngine,
     alpha: ContractionScalar,
@@ -72,6 +80,10 @@ fn blas1_compact_f32_f64_c32_c64_matches_scalar_references() {
                 norm_squared(backend, &xf).as_slice::<f32>().unwrap(),
                 &[30.0]
             );
+            assert!(
+                (norm_read(backend, &xf).as_slice::<f32>().unwrap()[0] - 30.0_f32.sqrt()).abs()
+                    < 1.0e-5
+            );
             let mut out = Tensor::from_vec_col_major(vec![4], vec![10.0_f32; 4]).unwrap();
             axpby(
                 backend,
@@ -88,6 +100,10 @@ fn blas1_compact_f32_f64_c32_c64_matches_scalar_references() {
             assert_eq!(
                 norm_squared(backend, &xd).as_slice::<f64>().unwrap(),
                 &[30.0]
+            );
+            assert!(
+                (norm_read(backend, &xd).as_slice::<f64>().unwrap()[0] - 30.0_f64.sqrt()).abs()
+                    < 1.0e-14
             );
             let mut out = Tensor::from_vec_col_major(vec![4], vec![10.0_f64; 4]).unwrap();
             axpby(
@@ -121,6 +137,10 @@ fn blas1_compact_f32_f64_c32_c64_matches_scalar_references() {
             assert_eq!(
                 norm_squared(backend, &xc).as_slice::<f32>().unwrap(),
                 &[30.0]
+            );
+            assert!(
+                (norm_read(backend, &xc).as_slice::<f32>().unwrap()[0] - 30.0_f32.sqrt()).abs()
+                    < 1.0e-5
             );
             let mut out =
                 Tensor::from_vec_col_major(vec![2], vec![Complex32::new(10.0, 1.0); 2]).unwrap();
@@ -158,6 +178,10 @@ fn blas1_compact_f32_f64_c32_c64_matches_scalar_references() {
             assert_eq!(
                 norm_squared(backend, &xc).as_slice::<f64>().unwrap(),
                 &[30.0]
+            );
+            assert!(
+                (norm_read(backend, &xc).as_slice::<f64>().unwrap()[0] - 30.0_f64.sqrt()).abs()
+                    < 1.0e-14
             );
             let mut out =
                 Tensor::from_vec_col_major(vec![2], vec![Complex64::new(10.0, 1.0); 2]).unwrap();
@@ -248,6 +272,10 @@ fn blas1_rankn_and_empty_inputs_reduce_all_axes() {
         norm_squared(&mut backend, &x).as_slice::<f64>().unwrap(),
         &[204.0]
     );
+    assert!(
+        (norm_read(&mut backend, &x).as_slice::<f64>().unwrap()[0] - 204.0_f64.sqrt()).abs()
+            < 1.0e-13
+    );
 
     let empty = Tensor::from_vec_col_major(vec![0, 3, 2], Vec::<f64>::new()).unwrap();
     assert_eq!(
@@ -260,6 +288,10 @@ fn blas1_rankn_and_empty_inputs_reduce_all_axes() {
         norm_squared(&mut backend, &empty)
             .as_slice::<f64>()
             .unwrap(),
+        &[0.0]
+    );
+    assert_eq!(
+        norm_read(&mut backend, &empty).as_slice::<f64>().unwrap(),
         &[0.0]
     );
     let mut out = Tensor::from_vec_col_major(vec![0, 3, 2], Vec::<f64>::new()).unwrap();
@@ -301,6 +333,12 @@ fn blas1_strided_reads_are_supported_without_staging() {
     .unwrap()
     .unwrap();
     assert_eq!(norm.as_slice::<f64>().unwrap(), &[91.0]);
+    let euclid = crate::test_support::on_engine(&mut backend, |session| {
+        session.norm_read(TensorRead::from_view(TensorView::F64(lhs_view.clone())))
+    })
+    .unwrap()
+    .unwrap();
+    assert!((euclid.as_slice::<f64>().unwrap()[0] - 91.0_f64.sqrt()).abs() < 1.0e-14);
 
     let mut out = Tensor::from_vec_col_major(vec![3, 2], vec![10.0_f64; 6]).unwrap();
     crate::test_support::on_engine(&mut backend, |session| {
@@ -997,4 +1035,193 @@ fn blas1_scale_defensive_dtype_errors_are_reported_as_internal() {
 
     let mut empty: [f64; 0] = [];
     assert!(crate::blas1::scale_typed(&[1.0_f64], &mut empty, 2.0, Exec::serial()).is_err());
+}
+
+#[test]
+fn blas1_norm_read_avoids_overflow_and_underflow_across_dtypes() {
+    for threads in [1, 2] {
+        run_blas1(threads, |backend| {
+            let mut assert_f64 = |data: Vec<f64>, expected: f64| {
+                let len = data.len();
+                let t = Tensor::from_vec_col_major(vec![len], data).unwrap();
+                let got = norm_read(backend, &t).as_slice::<f64>().unwrap()[0];
+                assert!(
+                    got.is_finite() && (got - expected).abs() <= 1e-14 * expected,
+                    "threads={threads} f64: got {got:e}, expected {expected:e}"
+                );
+            };
+
+            assert_f64(vec![1e200], 1e200);
+            assert_f64(vec![1e200, 1e200], std::f64::consts::SQRT_2 * 1e200);
+            assert_f64(vec![1e-200], 1e-200);
+            assert_f64(vec![1e-200, 1e-200], std::f64::consts::SQRT_2 * 1e-200);
+            assert_f64(vec![1e308, 1e308], std::f64::consts::SQRT_2 * 1e308);
+            assert_f64(vec![5e-324, 5e-324], std::f64::consts::SQRT_2 * 5e-324);
+            // Mixed Blue-scaling buckets: sbig + smed, smed + ssml, and boundary crossings.
+            assert_f64(vec![3e146, 4e146], 5e146);
+            assert_f64(vec![1e140, 1e-200], 1e140);
+            assert_f64(vec![3e-155, 4e-155], 5e-155);
+            assert_f64(vec![3e-154, 4e-154], 5e-154);
+
+            // Strided/offset views at extreme scales.
+            let strided_storage = [0.0_f64, 3e200, 0.0, 4e200];
+            let strided_view = TypedTensorView::from_slice([2], [2], 1, &strided_storage).unwrap();
+            let got = crate::test_support::on_engine(backend, |session| {
+                session.norm_read(TensorRead::from_view(TensorView::F64(strided_view)))
+            })
+            .unwrap()
+            .unwrap()
+            .as_slice::<f64>()
+            .unwrap()[0];
+            assert!((got - 5e200).abs() <= 1e-14 * 5e200);
+
+            // f32 overflow and underflow (and subnormals).
+            for (data, expected) in [
+                (vec![1e30_f32], 1e30_f32),
+                (
+                    vec![1e30_f32, 1e30_f32],
+                    std::f32::consts::SQRT_2 * 1e30_f32,
+                ),
+                (vec![1e-30_f32], 1e-30_f32),
+                (
+                    vec![1e-30_f32, 1e-30_f32],
+                    std::f32::consts::SQRT_2 * 1e-30_f32,
+                ),
+                (vec![1.4e-45_f32], 1.4e-45_f32),
+            ] {
+                let t = Tensor::from_vec_col_major(vec![data.len()], data).unwrap();
+                let got = norm_read(backend, &t).as_slice::<f32>().unwrap()[0];
+                assert!(
+                    got.is_finite() && (got - expected).abs() <= 1e-6 * expected,
+                    "threads={threads} f32: got {got:e}, expected {expected:e}"
+                );
+            }
+
+            // Complex64 overflow and underflow (including strided view).
+            let c64_big =
+                Tensor::from_vec_col_major(vec![1], vec![Complex64::new(1e200, 1e200)]).unwrap();
+            let got = norm_read(backend, &c64_big).as_slice::<f64>().unwrap()[0];
+            assert!((got - std::f64::consts::SQRT_2 * 1e200).abs() <= 1e-14 * 1e200);
+
+            let c64_small = Tensor::from_vec_col_major(
+                vec![2],
+                vec![Complex64::new(3e-200, 0.0), Complex64::new(0.0, 4e-200)],
+            )
+            .unwrap();
+            let got = norm_read(backend, &c64_small).as_slice::<f64>().unwrap()[0];
+            assert!((got - 5e-200).abs() <= 1e-14 * 5e-200);
+
+            let c64_storage = [
+                Complex64::new(0.0, 0.0),
+                Complex64::new(3e-200, 4e-200),
+                Complex64::new(0.0, 0.0),
+            ];
+            let c64_view = TypedTensorView::from_slice([1], [1], 1, &c64_storage).unwrap();
+            let got = crate::test_support::on_engine(backend, |session| {
+                session.norm_read(TensorRead::from_view(TensorView::C64(c64_view)))
+            })
+            .unwrap()
+            .unwrap()
+            .as_slice::<f64>()
+            .unwrap()[0];
+            assert!((got - 5e-200).abs() <= 1e-14 * 5e-200);
+
+            // Complex32 overflow and underflow (including strided view).
+            let c32_big =
+                Tensor::from_vec_col_major(vec![1], vec![Complex32::new(1e30, 1e30)]).unwrap();
+            let got = norm_read(backend, &c32_big).as_slice::<f32>().unwrap()[0];
+            assert!((got - std::f32::consts::SQRT_2 * 1e30).abs() <= 1e-6 * 1e30);
+
+            let c32_storage = [Complex32::new(0.0, 0.0), Complex32::new(3e-30, 4e-30)];
+            let c32_view = TypedTensorView::from_slice([1], [1], 1, &c32_storage).unwrap();
+            let got = crate::test_support::on_engine(backend, |session| {
+                session.norm_read(TensorRead::from_view(TensorView::C32(c32_view)))
+            })
+            .unwrap()
+            .unwrap()
+            .as_slice::<f32>()
+            .unwrap()[0];
+            assert!((got - 5e-30_f32).abs() <= 1e-6 * 5e-30_f32);
+        });
+    }
+}
+
+#[test]
+fn blas1_norm_read_handles_rank0_empty_special_values_and_invalid_inputs() {
+    let mut backend = crate::test_support::cpu_engine(2).unwrap();
+
+    // Rank-0 scalar returns |x|.
+    let scalar = Tensor::from_vec_col_major(vec![], vec![-3.5_f64]).unwrap();
+    assert_eq!(
+        norm_read(&mut backend, &scalar).as_slice::<f64>().unwrap(),
+        &[3.5]
+    );
+
+    // Empty tensor returns 0.0 across supported dtypes.
+    let empty_f32 = Tensor::from_vec_col_major(vec![0], Vec::<f32>::new()).unwrap();
+    assert_eq!(
+        norm_read(&mut backend, &empty_f32)
+            .as_slice::<f32>()
+            .unwrap(),
+        &[0.0_f32]
+    );
+    let empty_c64 = Tensor::from_vec_col_major(vec![0, 2], Vec::<Complex64>::new()).unwrap();
+    assert_eq!(
+        norm_read(&mut backend, &empty_c64)
+            .as_slice::<f64>()
+            .unwrap(),
+        &[0.0_f64]
+    );
+
+    // True overflow returns +Inf.
+    let true_overflow = Tensor::from_vec_col_major(vec![2], vec![1.5e308_f64, 1.5e308]).unwrap();
+    let got = norm_read(&mut backend, &true_overflow)
+        .as_slice::<f64>()
+        .unwrap()[0];
+    assert!(got.is_infinite() && got.is_sign_positive());
+
+    // Inf without NaN returns +Inf, even alongside large finite elements.
+    for data in [
+        vec![1.0_f64, f64::INFINITY],
+        vec![1e200_f64, f64::INFINITY],
+        vec![f64::NEG_INFINITY, 3.0],
+    ] {
+        let t = Tensor::from_vec_col_major(vec![data.len()], data).unwrap();
+        let got = norm_read(&mut backend, &t).as_slice::<f64>().unwrap()[0];
+        assert!(got.is_infinite() && got.is_sign_positive());
+    }
+    let c64_inf =
+        Tensor::from_vec_col_major(vec![1], vec![Complex64::new(f64::NEG_INFINITY, 1.0)]).unwrap();
+    let got = norm_read(&mut backend, &c64_inf).as_slice::<f64>().unwrap()[0];
+    assert!(got.is_infinite() && got.is_sign_positive());
+
+    // NaN propagates, even alongside huge values or Inf.
+    for data in [vec![1e200_f64, f64::NAN], vec![f64::INFINITY, f64::NAN]] {
+        let t = Tensor::from_vec_col_major(vec![data.len()], data).unwrap();
+        let got = norm_read(&mut backend, &t).as_slice::<f64>().unwrap()[0];
+        assert!(got.is_nan());
+    }
+    let c64_nan =
+        Tensor::from_vec_col_major(vec![1], vec![Complex64::new(1e200, f64::NAN)]).unwrap();
+    assert!(norm_read(&mut backend, &c64_nan).as_slice::<f64>().unwrap()[0].is_nan());
+
+    let f32_nan = Tensor::from_vec_col_major(vec![2], vec![f32::INFINITY, f32::NAN]).unwrap();
+    assert!(norm_read(&mut backend, &f32_nan).as_slice::<f32>().unwrap()[0].is_nan());
+
+    // Unsupported dtypes and non-host placement fail cleanly.
+    let integer = Tensor::from_vec_col_major(vec![2], vec![1_i32, 2]).unwrap();
+    assert!(matches!(
+        crate::test_support::on_engine(&mut backend, |session| {
+            session.norm_read(TensorRead::from_tensor(&integer))
+        })
+        .unwrap(),
+        Err(tenferro_tensor::Error::Unsupported { .. })
+    ));
+
+    let device_x = Tensor::from_typed::<f64>(backend_buffer_tensor::<f64>(vec![2], 42));
+    assert!(crate::test_support::on_engine(&mut backend, |session| {
+        session.norm_read(TensorRead::from_tensor(&device_x))
+    })
+    .unwrap()
+    .is_err());
 }

@@ -1594,6 +1594,7 @@ assert_eq!(y.shape(), &[2, 2]);
                 "tenferro_tensor::TensorDot",
                 "tenferro_tensor::TensorDot::dot_general_read_into_accum",
                 "tenferro_tensor::Engine::axpby_read_into_accum",
+                "tenferro_tensor::Engine::norm_read",
                 "tenferro_tensor::Engine::scale_read_into",
                 "tenferro_linalg::LinalgBackend",
                 "tenferro_fft::FftBackend"

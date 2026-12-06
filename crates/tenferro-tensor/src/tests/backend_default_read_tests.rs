@@ -746,7 +746,8 @@ fn blas1_session_defaults_are_unsupported_without_transfer_or_fallback() {
         TensorRead::from_tensor(&input),
         TensorRead::from_tensor(&input),
     );
-    let norm = backend.norm_squared_read(TensorRead::from_tensor(&input));
+    let norm_squared = backend.norm_squared_read(TensorRead::from_tensor(&input));
+    let norm = backend.norm_read(TensorRead::from_tensor(&input));
     let axpby = backend.axpby_read_into_accum(
         ContractionScalar::F64(1.0),
         TensorRead::from_tensor(&input),
@@ -759,7 +760,13 @@ fn blas1_session_defaults_are_unsupported_without_transfer_or_fallback() {
         TensorWrite::from_tensor(&mut output),
     );
 
-    for result in [vdot.map(|_| ()), norm.map(|_| ()), axpby, scale] {
+    for result in [
+        vdot.map(|_| ()),
+        norm_squared.map(|_| ()),
+        norm.map(|_| ()),
+        axpby,
+        scale,
+    ] {
         assert!(matches!(result, Err(crate::Error::Unsupported { .. })));
     }
     assert!(backend.calls.is_empty());
