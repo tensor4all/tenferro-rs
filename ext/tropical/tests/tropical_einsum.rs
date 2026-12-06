@@ -2,7 +2,7 @@ use tenferro_einsum::Subscripts;
 use tenferro_ext_tropical::{
     einsum::tropical_einsum_with_argmax, traced::tropical_einsum_subscripts, TropicalKind,
 };
-use tenferro_runtime::{DType, GraphCompiler};
+use tenferro_runtime::GraphCompiler;
 use tenferro_tensor::{Error, ErrorKind, Tensor, ValidationError};
 
 #[test]
