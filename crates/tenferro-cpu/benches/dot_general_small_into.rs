@@ -84,4 +84,17 @@ fn main() {
             Tensor::from_vec_col_major(vec![n, n], vec![Complex64::default(); n * n]).unwrap();
         println!("c64,{n},{:.1}", measure(&mut engine, &a, &b, &mut out));
     }
+    // f32 is not an L1 dtype: it measures the general path (shared plan cache).
+    for n in SIDES {
+        let mut engine = CpuEngine::serial();
+        let f32_tensor = |salt: f32| {
+            let v = (0..n * n)
+                .map(|i| ((i * 7 + 3) % 11) as f32 * 0.25 + salt)
+                .collect();
+            Tensor::from_vec_col_major(vec![n, n], v).unwrap()
+        };
+        let (a, b) = (f32_tensor(0.1), f32_tensor(-0.2));
+        let mut out = Tensor::from_vec_col_major(vec![n, n], vec![0.0_f32; n * n]).unwrap();
+        println!("f32,{n},{:.1}", measure(&mut engine, &a, &b, &mut out));
+    }
 }

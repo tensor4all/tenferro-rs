@@ -468,7 +468,8 @@ impl DotL1 {
         };
         let budget = key.budget;
         let slot = slot_of();
-        let (plan, retained) = match plans.binary_plan_retained::<T>(slot, key, config) {
+        let (plan, retained) = match plans.binary_plan_retained::<T>(slot, key.as_key_ref(), config)
+        {
             Ok(lookup) => lookup,
             // The general path would repeat the same lookup and the same miss
             // before producing this error; hand the error out directly instead.

@@ -458,6 +458,84 @@ struct Key {
     budget: usize,
 }
 
+/// A borrowed [`Key`]: what a lookup compares against a stored entry without
+/// building the owned key (three `Layout`s, up to six heap-capable vectors).
+/// The owned key is built only when a miss stores a new entry.
+#[derive(Clone, Copy)]
+struct LayoutRef<'a> {
+    dims: &'a [usize],
+    strides: &'a [isize],
+    offset: isize,
+}
+impl LayoutRef<'_> {
+    fn matches(&self, layout: &Layout) -> bool {
+        self.dims == &layout.dims[..]
+            && self.strides == &layout.strides[..]
+            && self.offset == layout.offset
+    }
+    fn spec(&self) -> crate::Result<OperandSpec> {
+        LayoutSpec::new(self.dims, self.strides, self.offset)
+            .map(OperandSpec::new)
+            .map_err(|error| error.into_crate_error("dot_general"))
+    }
+    fn to_owned_layout(self) -> Layout {
+        Layout::new(self.dims, self.strides, self.offset)
+    }
+}
+#[derive(Clone, Copy)]
+struct KeyRef<'a> {
+    dtype: cpueinsum::tcontract::api::DType,
+    lhs: LayoutRef<'a>,
+    rhs: LayoutRef<'a>,
+    out: LayoutRef<'a>,
+    lhs_conj: bool,
+    rhs_conj: bool,
+    budget: usize,
+}
+impl KeyRef<'_> {
+    fn matches(&self, key: &Key) -> bool {
+        self.dtype == key.dtype
+            && self.lhs_conj == key.lhs_conj
+            && self.rhs_conj == key.rhs_conj
+            && self.budget == key.budget
+            && self.lhs.matches(&key.lhs)
+            && self.rhs.matches(&key.rhs)
+            && self.out.matches(&key.out)
+    }
+    fn to_key(self) -> Key {
+        Key {
+            dtype: self.dtype,
+            lhs: self.lhs.to_owned_layout(),
+            rhs: self.rhs.to_owned_layout(),
+            out: self.out.to_owned_layout(),
+            lhs_conj: self.lhs_conj,
+            rhs_conj: self.rhs_conj,
+            budget: self.budget,
+        }
+    }
+}
+impl Key {
+    #[cfg_attr(not(test), allow(dead_code))]
+    fn as_key_ref(&self) -> KeyRef<'_> {
+        fn layout(l: &Layout) -> LayoutRef<'_> {
+            LayoutRef {
+                dims: &l.dims,
+                strides: &l.strides,
+                offset: l.offset,
+            }
+        }
+        KeyRef {
+            dtype: self.dtype,
+            lhs: layout(&self.lhs),
+            rhs: layout(&self.rhs),
+            out: layout(&self.out),
+            lhs_conj: self.lhs_conj,
+            rhs_conj: self.rhs_conj,
+            budget: self.budget,
+        }
+    }
+}
+
 /// The `FaerLimit` for a thread budget.
 ///
 /// tcontract's default (`c64: Some(1 << 17)`) sends c64 to its packed driver
@@ -677,7 +755,9 @@ impl BinaryCache {
         key: Key,
         config: &DotGeneralConfig,
     ) -> crate::Result<Arc<BinaryPlan<T>>> {
-        Ok(self.plan_retained(slot, capacity, key, config)?.0)
+        Ok(self
+            .plan_retained(slot, capacity, key.as_key_ref(), config)?
+            .0)
     }
 
     /// [`BinaryCache::plan`], also reporting whether the cache kept the returned
@@ -688,7 +768,7 @@ impl BinaryCache {
         &mut self,
         slot: Option<usize>,
         capacity: usize,
-        key: Key,
+        key: KeyRef<'_>,
         config: &DotGeneralConfig,
     ) -> crate::Result<(Arc<BinaryPlan<T>>, bool)> {
         let prepare = || -> crate::Result<BinaryPlan<T>> {
@@ -725,7 +805,7 @@ impl BinaryCache {
             .slots
             .get(slot)
             .and_then(Option::as_ref)
-            .is_some_and(|entry| entry.key == key && entry.config == *config);
+            .is_some_and(|entry| key.matches(&entry.key) && entry.config == *config);
         if matches {
             self.hits = self.hits.saturating_add(1);
             self.tick = self.tick.wrapping_add(1);
@@ -765,12 +845,12 @@ impl BinaryCache {
                         Some(stored) => *stored = plan,
                         None => entry.plan = Arc::new(plan),
                     }
-                    entry.key = key;
+                    entry.key = key.to_key();
                     entry.config.clone_from(config);
                 }
                 None => {
                     self.slots[slot] = Some(CachedBinary {
-                        key,
+                        key: key.to_key(),
                         config: config.clone(),
                         plan: Arc::new(plan),
                         plan_bytes,
@@ -797,17 +877,25 @@ impl BinaryCache {
     }
 }
 
-fn key<T: Scalar>(
-    lhs: &TypedTensorView<'_, T>,
-    rhs: &TypedTensorView<'_, T>,
-    out: Layout,
+fn key<'a, T: Scalar>(
+    lhs: &'a TypedTensorView<'_, T>,
+    rhs: &'a TypedTensorView<'_, T>,
+    out: LayoutRef<'a>,
     accumulation: DotGeneralAccumulation,
     budget: usize,
-) -> Key {
-    Key {
+) -> KeyRef<'a> {
+    KeyRef {
         dtype: <T as cpueinsum::tcontract::api::Scalar>::STORAGE,
-        lhs: Layout::new(lhs.shape(), lhs.strides(), lhs.offset()),
-        rhs: Layout::new(rhs.shape(), rhs.strides(), rhs.offset()),
+        lhs: LayoutRef {
+            dims: lhs.shape(),
+            strides: lhs.strides(),
+            offset: lhs.offset(),
+        },
+        rhs: LayoutRef {
+            dims: rhs.shape(),
+            strides: rhs.strides(),
+            offset: rhs.offset(),
+        },
         out,
         lhs_conj: accumulation.lhs_conj,
         rhs_conj: accumulation.rhs_conj,
@@ -831,15 +919,19 @@ fn initialized<T: Scalar>(
     let key = key(
         lhs,
         rhs,
-        Layout::new(out.shape(), out.strides(), out.offset()),
+        LayoutRef {
+            dims: out.shape(),
+            strides: out.strides(),
+            offset: out.offset(),
+        },
         accumulation,
         exec.budget(),
     );
     let output_offset = out.offset();
+    let plan = plans.binary_plan::<T>(slot, key, config)?;
     let a = lhs.host_storage()?;
     let b = rhs.host_storage()?;
     let d = out.host_storage_mut()?;
-    let plan = plans.binary_plan::<T>(slot, key, config)?;
     #[cfg(any(test, feature = "route-report"))]
     record_dot_route(&plan);
     let result = plan.execute_slices_accum(
@@ -880,7 +972,11 @@ fn fresh<T: Scalar>(
     let key = key(
         &lhs,
         &rhs,
-        Layout::new(&shape, &strides, 0),
+        LayoutRef {
+            dims: &shape,
+            strides: &strides,
+            offset: 0,
+        },
         accumulation,
         exec.budget(),
     );
@@ -1045,7 +1141,7 @@ impl crate::CpuPlanCache {
     fn binary_plan<T: Scalar>(
         &self,
         slot: Option<usize>,
-        key: Key,
+        key: KeyRef<'_>,
         config: &DotGeneralConfig,
     ) -> crate::Result<Arc<BinaryPlan<T>>> {
         Ok(self.binary_plan_retained(slot, key, config)?.0)
@@ -1056,7 +1152,7 @@ impl crate::CpuPlanCache {
     fn binary_plan_retained<T: Scalar>(
         &self,
         slot: Option<usize>,
-        key: Key,
+        key: KeyRef<'_>,
         config: &DotGeneralConfig,
     ) -> crate::Result<(Arc<BinaryPlan<T>>, bool)> {
         let mut state = self.lock();
