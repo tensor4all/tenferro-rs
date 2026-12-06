@@ -79,6 +79,7 @@ def dispatch(
     actor: str = "maintainer",
     ref: str = "refs/heads/main",
     workflow_text: str | None = None,
+    extra_env: dict | None = None,
 ) -> tuple[subprocess.CompletedProcess, dict]:
     script = authorize_script(workflow_text or (ROOT / WORKFLOW).read_text())
     with tempfile.TemporaryDirectory() as directory:
@@ -107,7 +108,9 @@ def dispatch(
             "WORKFLOW_RUN_ACTOR": "",
             "WORKFLOW_RUN_EVENT": "",
             "WORKFLOW_RUN_PULL_REQUESTS": "[]",
-        }
+            "WORKFLOW_RUN_HEAD_BRANCH": "",
+            "WORKFLOW_RUN_HEAD_REPOSITORY": "",
+        } | (extra_env or {})
         result = subprocess.run(
             ["bash", "-c", STUB + script],
             cwd=ROOT,
@@ -120,6 +123,37 @@ def dispatch(
             line.split("=", 1) for line in output.read_text().splitlines() if "=" in line
         )
     return result, outputs
+
+
+class PushToMainTests(unittest.TestCase):
+    """A workflow_run for a push to main has no PR: conclude green, no pod."""
+
+    def run_workflow_run(self, branch: str, repository: str):
+        return dispatch(
+            approved="",
+            roles={},
+            prs=[pr()],
+            extra_env={
+                "EVENT_NAME": "workflow_run",
+                "WORKFLOW_RUN_EVENT": "pull_request",
+                "WORKFLOW_RUN_HEAD_BRANCH": branch,
+                "WORKFLOW_RUN_HEAD_REPOSITORY": repository,
+            },
+        )
+
+    def test_push_to_main_concludes_without_a_pod(self) -> None:
+        result, outputs = self.run_workflow_run("main", REPO)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual(outputs["run_gpu"], "false")
+        self.assertNotIn("target_head_sha", outputs)
+
+    def test_a_fork_branch_named_main_is_still_refused(self) -> None:
+        result, _ = self.run_workflow_run("main", "someone/tenferro-rs")
+        self.assertNotEqual(result.returncode, 0)
+
+    def test_a_pr_run_without_a_pull_request_on_another_branch_is_refused(self) -> None:
+        result, _ = self.run_workflow_run("feature", REPO)
+        self.assertNotEqual(result.returncode, 0)
 
 
 class SameRepoApprovalTests(unittest.TestCase):

@@ -182,6 +182,8 @@ jobs:
           MANUAL_APPROVED_HEAD_SHA: ${{ inputs.approved_head_sha || '' }}
           WORKFLOW_RUN_ACTOR: ${{ github.event.workflow_run.actor.login || '' }}
           WORKFLOW_RUN_EVENT: ${{ github.event.workflow_run.event || '' }}
+          WORKFLOW_RUN_HEAD_BRANCH: ${{ github.event.workflow_run.head_branch || '' }}
+          WORKFLOW_RUN_HEAD_REPOSITORY: ${{ github.event.workflow_run.head_repository.full_name || '' }}
           WORKFLOW_RUN_PULL_REQUESTS: ${{ toJson(github.event.workflow_run.pull_requests) }}
         run: |
           set -euo pipefail
@@ -263,6 +265,22 @@ jobs:
             pr_number="$(jq -r '.[0].number // empty' <<<"${WORKFLOW_RUN_PULL_REQUESTS}")"
             trigger_head_sha="$(jq -r '.[0].head.sha // empty' <<<"${WORKFLOW_RUN_PULL_REQUESTS}")"
             trigger_base_sha="$(jq -r '.[0].base.sha // empty' <<<"${WORKFLOW_RUN_PULL_REQUESTS}")"
+            if [ -z "${pr_number}" ] \
+              && [ "${WORKFLOW_RUN_HEAD_REPOSITORY}" = "${GITHUB_REPOSITORY}" ] \
+              && [ "${WORKFLOW_RUN_HEAD_BRANCH}" = "main" ]; then
+              # A push to main belongs to no pull request: there is no PR to
+              # authorize and no pod to start. Say so and conclude green instead
+              # of failing a run nobody can act on. Only this repository's own
+              # main branch qualifies; a fork PR (empty pull_requests, other
+              # head repository) still falls through to the error below.
+              echo "Push to ${GITHUB_REPOSITORY} main has no pull request; no RunPod GPU run is needed."
+              {
+                echo "fork_pr=false"
+                echo "run_gpu=false"
+                echo "reason=push to main has no pull request"
+              } >> "${GITHUB_OUTPUT}"
+              exit 0
+            fi
             if [ -z "${pr_number}" ]; then
               echo "::error::workflow_run did not include an associated pull request."
               exit 1
