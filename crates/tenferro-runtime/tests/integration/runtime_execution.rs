@@ -1669,8 +1669,7 @@ fn endpoint_pair_routes_distinguish_two_engines_sharing_a_storage_class(
             tenferro_runtime::extension::apply(Arc::new(CountingExtensionOp { family_id }), &[&x])?
                 .pop()
                 .expect("route extension has one output");
-        let program =
-            GraphCompiler::new().compile(&[&y], &[&x])?;
+        let program = GraphCompiler::new().compile(&[&y], &[&x])?;
         let input = TestAllocationDomain(source_domain).allocate(DType::F64, &[2])?;
         let output = run_compiled(
             &mut [&mut host_backend, &mut cuda0_backend, &mut cuda1_backend],

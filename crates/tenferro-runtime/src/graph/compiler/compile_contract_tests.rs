@@ -11,11 +11,11 @@ use std::hash::Hasher;
 use std::sync::Arc;
 
 use tenferro_ops::ext_op::{ExtensionAliasDeclaration, ExtensionEffectDeclaration, ExtensionOp};
-use tenferro_ops::{ShapeRelation, SymDim};
+use tenferro_ops::SymDim;
 use tenferro_tensor::{DType, Tensor};
 
 use super::GraphCompiler;
-use crate::{CompiledGraph, Error, TracedTensor};
+use crate::{Error, TracedTensor};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct ScopedConstraintExtension {
