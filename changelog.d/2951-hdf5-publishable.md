@@ -1,0 +1,1 @@
+- **`tenferro-hdf5` is now publishable** (#2951). It depends on the crates.io `hdf5-rt` 0.1 instead of a git revision, carries the publish metadata, README and licence files, and is an optional adapter in `scripts/check-publish-layout.py` like `tenferro-mpi`. Its first publication needs the release owner's per-package approval, as for `tenferro-mpi`.

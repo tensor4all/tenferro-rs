@@ -2,11 +2,30 @@
 name = "tenferro-hdf5"
 version = "0.1.0"
 edition = "2021"
-rust-version = "1.96"
+rust-version.workspace = true
 license = "MIT OR Apache-2.0"
 description = "Thin HDF5 payload adapter for tenferro tensors."
-# hdf5-rt is git-only until it is published on crates.io.
-publish = false
+publish = true
+repository = "https://github.com/tensor4all/tenferro-rs"
+homepage = "https://tensor4all.org/tenferro-rs/"
+documentation = "https://docs.rs/tenferro-hdf5"
+readme = "README.md"
+keywords = ["hdf5", "tensor", "serialization", "scientific"]
+categories = ["science", "encoding"]
+include = [
+    "src/**/*.rs",
+    "tests/**/*.rs",
+    "Cargo.toml",
+    "README.md",
+    "LICENSE-MIT",
+    "LICENSE-APACHE",
+]
+
+[package.metadata.docs.rs]
+rustdoc-args = ["--cfg", "docsrs"]
+# docs.rs otherwise builds `default = []` and would show an empty crate.
+# hdf5-rt loads libhdf5 at run time, so the docs build needs no HDF5 library.
+features = ["hdf5"]
 
 [lib]
 name = "tenferro_hdf5"
@@ -19,9 +38,9 @@ default = []
 hdf5 = ["dep:hdf5-rt", "dep:num-complex", "dep:tenferro-tensor", "dep:thiserror"]
 
 [dependencies]
-hdf5-rt = { git = "https://github.com/tensor4all/hdf5-rt", rev = "6d15b680dcf695f57ce11a9dd4c8c80e72d449e5", features = ["complex"], optional = true }
+hdf5-rt = { version = "0.1", features = ["complex"], optional = true }
 num-complex = { version = "0.4", optional = true }
-tenferro-tensor = { path = "../tenferro-tensor", default-features = false, optional = true }
+tenferro-tensor = { path = "../tenferro-tensor", version = "0.13.0", default-features = false, optional = true }
 thiserror = { version = "2", optional = true }
 
 [dev-dependencies]

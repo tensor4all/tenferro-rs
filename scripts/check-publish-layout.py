@@ -45,7 +45,7 @@ TENFERRO_CRATES = (
 # Optional adapters are members with `publish = true`, but they version and publish
 # on their own line (tenferro-mpi 0.1.x) instead of the tenferro release order, so
 # they are expected in the workspace and excluded from Phase 3.
-OPTIONAL_ADAPTER_CRATES = {"tenferro-mpi"}
+OPTIONAL_ADAPTER_CRATES = {"tenferro-hdf5", "tenferro-mpi"}
 VALID_CATEGORIES = {
     "algorithms",
     "api-bindings",

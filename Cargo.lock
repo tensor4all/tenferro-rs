@@ -670,7 +670,8 @@ dependencies = [
 [[package]]
 name = "hdf5-rt"
 version = "0.1.0"
-source = "git+https://github.com/tensor4all/hdf5-rt?rev=6d15b680dcf695f57ce11a9dd4c8c80e72d449e5#6d15b680dcf695f57ce11a9dd4c8c80e72d449e5"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "4d0760c415c228210096aeb495c47cb28525a0546cb1d59026c1c67e7faa1daf"
 dependencies = [
  "bitflags",
  "cfg-if",
@@ -679,13 +680,14 @@ dependencies = [
  "libloading 0.9.0",
  "ndarray",
  "parking_lot",
- "paste",
+ "pastey",
 ]
 
 [[package]]
 name = "hdf5-rt-types"
 version = "0.1.0"
-source = "git+https://github.com/tensor4all/hdf5-rt?rev=6d15b680dcf695f57ce11a9dd4c8c80e72d449e5#6d15b680dcf695f57ce11a9dd4c8c80e72d449e5"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "bdf7b7b3b56b4d46ca40af4880169b2e5b16526213b52691278d94c4b92772b8"
 dependencies = [
  "ascii",
  "libc",
@@ -1080,6 +1082,12 @@ name = "paste"
 version = "1.0.15"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "57c0d7b74b563b49d38dae00a0c37d4d6de9b432382b2892f0574ddcae73fd0a"
+
+[[package]]
+name = "pastey"
+version = "0.2.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "2ee67f1008b1ba2321834326597b8e186293b049a023cdef258527550b9935b4"
 
 [[package]]
 name = "pin-project-lite"
