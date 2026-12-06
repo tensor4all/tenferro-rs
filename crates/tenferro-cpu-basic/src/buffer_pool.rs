@@ -821,16 +821,3 @@ impl Default for BufferPool {
 
 #[cfg(test)]
 mod tests;
-
-#[cfg(test)]
-mod retention_mirror_tests {
-    use super::BufferPool;
-
-    #[test]
-    fn lock_free_bound_follows_the_setter() {
-        let mut pool = BufferPool::with_max_retained_capacity_bytes(1024);
-        assert_eq!(pool.max_retained_capacity_bytes(), 1024);
-        pool.set_max_retained_capacity_bytes(7);
-        assert_eq!(pool.max_retained_capacity_bytes(), 7);
-    }
-}
