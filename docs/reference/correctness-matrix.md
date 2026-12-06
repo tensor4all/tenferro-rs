@@ -34,13 +34,13 @@ oracle replay harness and a scan of the test suite. It is regenerated per releas
 
 | item | value |
 | --- | --- |
-| commit | `88b690cc191752e866a7d8beb56acf5cc040ea11` (uncommitted tracked changes: yes) |
+| commit | `fc8c4811055999b8fdbe29508b0ac94cb491437e` (uncommitted tracked changes: no) |
 | CPU | AMD RYZEN AI MAX+ 395 w/ Radeon 8060S (32 threads) |
 | OS | Linux 7.0.0-44-generic |
 | GPU / driver | none detected (the replay harness does not use a GPU) |
 | CUDA toolkit | not installed |
-| rustc | unknown |
-| cargo | unknown |
+| rustc | rustc 1.100.0 (0ef1bc386 2026-11-09) |
+| cargo | cargo 1.100.0 (3acc79c0c 2026-11-05) |
 | oracle reference | PyTorch 2.10.0; record seeds 17..448 |
 | generated | 2026-12-06 |
 
