@@ -235,7 +235,7 @@ fn primal_payload_shape_constraint_rejects_symbolic_nnz_mismatch() -> TestResult
     let output = sparse_matmul(&lhs, &rhs)?;
 
     let error = GraphCompiler::new()
-        .compile(output.values())
+        .compile(&[output.values()], &[])
         .expect_err("payload nnz mismatch must fail during compilation");
     assert!(matches!(
         error,

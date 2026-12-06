@@ -85,7 +85,7 @@ let right = SparseCooTracedTensor::from_parts(
 let out = sparse_matmul(&left, &right)?;
 
 let mut compiler = GraphCompiler::new();
-let program = compiler.compile(out.values())?;
+let program = compiler.compile(&[out.values()], &[])?;
 let mut engine = CpuEngine::serial();
 let mut builder = Runtime::builder();
 builder.register_engine(runtime_engine_registration(&engine)?)?;

@@ -7,20 +7,29 @@ use tenferro_tensor::{Error, ErrorKind, Tensor, ValidationError};
 
 #[test]
 fn independent_symbolic_contract_enforces_repeated_tropical_labels() {
-    let trace = tenferro_runtime::TraceContext::new();
-    let lhs = trace.input_symbolic_shape(DType::F64, 2).unwrap();
-    let rhs = trace.input_symbolic_shape(DType::F64, 2).unwrap();
-    assert_ne!(lhs.axis_sym_dim(1).unwrap(), rhs.axis_sym_dim(0).unwrap());
-    let subscripts = Subscripts::parse("ij,jk->ik").unwrap();
-    let output =
-        tropical_einsum_subscripts(TropicalKind::MaxPlus, &[&lhs, &rhs], &subscripts).unwrap();
+    let build = |rhs_rows: usize| {
+        let trace = tenferro_runtime::TraceContext::new();
+        let lhs = trace
+            .from_tensor_symbolic_shape(
+                Tensor::from_vec_col_major(vec![2, 3], vec![0.0_f64; 6]).unwrap(),
+            )
+            .unwrap();
+        let rhs = trace
+            .from_tensor_symbolic_shape(
+                Tensor::from_vec_col_major(vec![rhs_rows, 4], vec![0.0_f64; rhs_rows * 4]).unwrap(),
+            )
+            .unwrap();
+        assert_ne!(lhs.axis_sym_dim(1).unwrap(), rhs.axis_sym_dim(0).unwrap());
+        let subscripts = Subscripts::parse("ij,jk->ik").unwrap();
+        tropical_einsum_subscripts(TropicalKind::MaxPlus, &[&lhs, &rhs], &subscripts).unwrap()
+    };
     let mut compiler = GraphCompiler::new();
 
     compiler
-        .compile(&[&output], &[&lhs, &rhs])
+        .compile(&[&build(3)], &[])
         .expect("equal contracted axes should compile");
     let error = compiler
-        .compile(&[&output], &[&lhs, &rhs])
+        .compile(&[&build(5)], &[])
         .expect_err("unequal contracted axes must fail before execution");
     assert!(matches!(
         error,
