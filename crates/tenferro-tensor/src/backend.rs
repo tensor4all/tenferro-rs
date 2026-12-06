@@ -3878,6 +3878,13 @@ pub fn validate_vdot_read(lhs: &TensorRead<'_>, rhs: &TensorRead<'_>) -> crate::
     validate_compatible_placement(op, lhs, rhs)
 }
 
+/// Validate shared dtype and shape product for BLAS-1 norm operations.
+///
+/// # Errors
+///
+/// Returns [`Error::Unsupported`] when `input.dtype()` is not one of the
+/// supported BLAS-1 floating/complex dtypes (`F32`, `F64`, `C32`, `C64`), or
+/// [`Error::Validation`] when `input.shape()` overflows `usize`.
 fn validate_blas1_norm_input(op: &'static str, input: &TensorRead<'_>) -> crate::Result<()> {
     validate_supported_blas1_dtype(op, input.dtype())?;
     validate_shape_product(op, input.shape()).map(|_| ())
