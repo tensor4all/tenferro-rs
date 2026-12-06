@@ -1,6 +1,6 @@
 use tenferro_tensor::Error;
 
-use crate::QrGauge;
+use crate::options::QrGauge;
 
 /// Four fixed-shape outputs of a rank-revealing QR factorization.
 ///

@@ -13,7 +13,7 @@ fn tensor_view_public_surface_uses_canonical_names() {
         .parent()
         .expect("tenferro-tensor should live directly under the workspace root");
     let current_files = collect_current_text_files(repo_root);
-    let types_rs = read_repo_file(repo_root, "tenferro-tensor/src/types.rs");
+    let types_rs = super::tensor_type_sources();
 
     assert!(
         types_rs.contains("pub enum TensorView<'a, D: Representation = Dynamic>"),
@@ -47,11 +47,6 @@ fn tensor_view_public_surface_uses_canonical_names() {
             "current source/docs should not expose obsolete `{obsolete}` outside docs/plans: {offenders:?}"
         );
     }
-}
-
-fn read_repo_file(repo_root: &Path, relative_path: &str) -> String {
-    fs::read_to_string(repo_root.join(relative_path))
-        .unwrap_or_else(|err| panic!("failed to read {relative_path}: {err}"))
 }
 
 fn collect_current_text_files(repo_root: &Path) -> Vec<(PathBuf, String)> {

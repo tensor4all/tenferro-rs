@@ -290,7 +290,7 @@ fn core_prepare_requests_preserve_operation_and_context_borrows() {
 
 #[test]
 fn prepared_operation_source_contract_splits_metadata_from_execution_surface() {
-    let source = include_str!("../capability.rs");
+    let source = include_str!("../contract/capability.rs");
     let trait_body = source
         .split_once("pub trait PreparedOperation")
         .and_then(|(_, rest)| rest.split_once("#[doc(hidden)]"))

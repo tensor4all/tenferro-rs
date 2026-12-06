@@ -10,7 +10,8 @@ use std::fmt;
 
 use tenferro_tensor_core::ValidationError;
 
-use super::{checked_view_element_count, Rank, TypedTensor, TypedTensorView};
+use super::{Rank, TypedTensor, TypedTensorView};
+use crate::types::layout::checked_view_element_count;
 use crate::{Host, Representation};
 
 #[inline(always)]

@@ -38,8 +38,9 @@ use crate::broadcast::{merge_broadcast_extent, ExtentMerge};
 use crate::builder::build_einsum_graph;
 use crate::cache::{
     einsum_subscripts_retained_bytes, saturating_sum, vec_retained_bytes,
-    EINSUM_EXTENSION_FAMILY_ID, EINSUM_RUNTIME_PLANS_CACHE,
+    EINSUM_RUNTIME_PLANS_CACHE,
 };
+use crate::family::EINSUM_EXTENSION_FAMILY_ID;
 #[cfg(test)]
 use crate::optimize::default_auto_options;
 #[cfg(feature = "autodiff")]

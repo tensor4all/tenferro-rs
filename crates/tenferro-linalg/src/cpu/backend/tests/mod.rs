@@ -1,6 +1,6 @@
 //! Module-local tests for the linalg dispatch seams.
 
-use super::{host_operand, zeros_like_tensor, HostOperandExt};
+use super::{host_operand, HostOperandExt};
 use num_complex::{Complex32, Complex64};
 use tenferro_tensor::{Tensor, TypedTensor};
 
@@ -55,7 +55,7 @@ fn host_narrowing_and_zero_like_cover_every_preset_scalar() {
     for input in cases() {
         let host = host_operand("lu_factor", &input).unwrap();
         assert_eq!(host.dtype(), input.dtype());
-        let zero = zeros_like_tensor(input.dtype(), input.shape()).unwrap();
+        let zero = Tensor::zeros(input.dtype(), input.shape()).unwrap();
         assert_eq!(zero.dtype(), input.dtype());
     }
 }

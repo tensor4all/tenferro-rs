@@ -8,8 +8,8 @@ use tenferro_ad::EagerRuntime;
 use tenferro_cpu::CpuEngine;
 use tenferro_df64_proof::extension::{apply_total, Df64Total};
 use tenferro_df64_proof::Df64;
-use tenferro_tensor::{AllocationGroup, GroupError, Tensor, TensorElementwise, TensorRead};
 use tenferro_tensor::{DynRank, ErasedHostTensor, Host, TypedTensor};
+use tenferro_tensor::{GroupError, Tensor, TensorElementwise, TensorRead};
 
 mod support;
 use support::run_on_fresh_engine;
@@ -112,7 +112,7 @@ fn the_runtime_retains_and_returns_a_caller_owned_payload() {
 fn an_allocation_group_rejects_a_caller_owned_payload_with_a_typed_error() {
     // A payload tenferro does not define owns no pooled allocation group, so the
     // group reports it explicitly instead of dropping or zeroing the value.
-    let error = AllocationGroup::from_tensors(vec![external(vec![Df64::from_f64(1.0)])])
+    let error = Tensor::pack_into_group(vec![external(vec![Df64::from_f64(1.0)])])
         .expect_err("a caller-owned payload has no allocation group");
     assert!(matches!(error, GroupError::InvalidDescriptor { .. }));
 }

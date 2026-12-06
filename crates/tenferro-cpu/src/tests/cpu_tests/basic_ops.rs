@@ -1269,7 +1269,7 @@ fn tensor_index_select_trailing_axis_returns_expected_values() {
         Tensor::from_vec_col_major(vec![2, 3], vec![1.0_f64, 2.0, 3.0, 4.0, 5.0, 6.0]).unwrap();
 
     let out = crate::test_support::on_engine(&mut backend, |session| {
-        input.index_select(-1, &[2, 0, 2], session)
+        tenferro_tensor::backend::index_select(session, &input, -1, &[2, 0, 2])
     })
     .unwrap()
     .unwrap();
@@ -1289,7 +1289,7 @@ fn tensor_index_select_rejects_invalid_axis_and_position() {
     let input = Tensor::from_vec_col_major(vec![3], vec![1.0_f64, 2.0, 3.0]).unwrap();
 
     let axis_err = crate::test_support::on_engine(&mut backend, |session| {
-        input.index_select(-2, &[0], session)
+        tenferro_tensor::backend::index_select(session, &input, -2, &[0])
     })
     .unwrap()
     .unwrap_err();
@@ -1297,7 +1297,7 @@ fn tensor_index_select_rejects_invalid_axis_and_position() {
     assert!(axis_err.to_string().contains("axis"));
 
     let position_err = crate::test_support::on_engine(&mut backend, |session| {
-        input.index_select(0, &[3], session)
+        tenferro_tensor::backend::index_select(session, &input, 0, &[3])
     })
     .unwrap()
     .unwrap_err();
@@ -1312,7 +1312,7 @@ fn tensor_stack_trailing_axis_packs_scalars_vectors_and_matrices() {
     let a = Tensor::from_vec_col_major(vec![], vec![1.0_f64]).unwrap();
     let b = Tensor::from_vec_col_major(vec![], vec![2.0_f64]).unwrap();
     let scalars = crate::test_support::on_engine(&mut backend, |session| {
-        Tensor::stack(&[&a, &b], -1, session)
+        tenferro_tensor::backend::stack(session, &[&a, &b], -1)
     })
     .unwrap()
     .unwrap();
@@ -1322,7 +1322,7 @@ fn tensor_stack_trailing_axis_packs_scalars_vectors_and_matrices() {
     let v0 = Tensor::from_vec_col_major(vec![2], vec![1.0_f64, 2.0]).unwrap();
     let v1 = Tensor::from_vec_col_major(vec![2], vec![3.0_f64, 4.0]).unwrap();
     let vectors = crate::test_support::on_engine(&mut backend, |session| {
-        Tensor::stack(&[&v0, &v1], -1, session)
+        tenferro_tensor::backend::stack(session, &[&v0, &v1], -1)
     })
     .unwrap()
     .unwrap();
@@ -1335,7 +1335,7 @@ fn tensor_stack_trailing_axis_packs_scalars_vectors_and_matrices() {
     let m0 = Tensor::from_vec_col_major(vec![2, 1], vec![1.0_f64, 2.0]).unwrap();
     let m1 = Tensor::from_vec_col_major(vec![2, 1], vec![3.0_f64, 4.0]).unwrap();
     let matrices = crate::test_support::on_engine(&mut backend, |session| {
-        Tensor::stack(&[&m0, &m1], -1, session)
+        tenferro_tensor::backend::stack(session, &[&m0, &m1], -1)
     })
     .unwrap()
     .unwrap();
@@ -1356,7 +1356,7 @@ fn tensor_index_select_reuses_reclaimed_cpu_buffer() {
     let input =
         Tensor::from_vec_col_major(vec![2, 3], vec![1.0_f64, 2.0, 3.0, 4.0, 5.0, 6.0]).unwrap();
     let out = crate::test_support::on_engine(&mut backend, |session| {
-        input.index_select(-1, &[2, 0, 1], session)
+        tenferro_tensor::backend::index_select(session, &input, -1, &[2, 0, 1])
     })
     .unwrap()
     .unwrap();
@@ -1374,7 +1374,7 @@ fn tensor_stack_reuses_reclaimed_cpu_buffer() {
     let x0 = Tensor::from_vec_col_major(vec![2], vec![1.0_f64, 2.0]).unwrap();
     let x1 = Tensor::from_vec_col_major(vec![2], vec![3.0_f64, 4.0]).unwrap();
     let out = crate::test_support::on_engine(&mut backend, |session| {
-        Tensor::stack(&[&x0, &x1], -1, session)
+        tenferro_tensor::backend::stack(session, &[&x0, &x1], -1)
     })
     .unwrap()
     .unwrap();

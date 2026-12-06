@@ -1036,7 +1036,7 @@ fn extension_prepare_request_preserves_exact_borrowed_inputs() -> Result<(), Box
 fn frozen_extension_lookup_has_no_payload_hash_lock_or_downcast() {
     let source = std::fs::read_to_string(concat!(
         env!("CARGO_MANIFEST_DIR"),
-        "/src/runtime/extension.rs"
+        "/src/runtime/contract/extension.rs"
     ))
     .expect("extension source");
     let lookup = source

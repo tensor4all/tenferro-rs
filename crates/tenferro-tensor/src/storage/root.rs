@@ -3,7 +3,10 @@ use std::cell::UnsafeCell;
 use std::ops::{Deref, DerefMut, Range};
 
 use crate::BackendId;
-use crate::{DType, DeviceAccessError, DeviceAccessRequest, PreparedDeviceAccess, TensorScalar};
+use tenferro_tensor_core::DType;
+
+use super::element::StorageElement;
+use crate::memory::{DeviceAccessError, DeviceAccessRequest, PreparedDeviceAccess};
 
 use super::diagnostics::{
     RequestedIdentity, StorageOperation, StorageOperationContext, StorageOperationError,
@@ -177,7 +180,7 @@ pub(crate) struct StorageMut<'a> {
 /// guard can retain the allocation for the complete prepared borrow.
 pub(crate) struct HostAllocation<T> {
     extent: RootResourceExtent,
-    data: UnsafeCell<crate::StorageBuffer<T>>,
+    data: UnsafeCell<crate::memory::StorageBuffer<T>>,
     recycler: Option<std::sync::Weak<dyn HostBufferRecycler<T>>>,
 }
 
@@ -214,7 +217,7 @@ impl<T> Drop for HostAllocation<T> {
         let Some(recycler) = self.recycler.take().and_then(|owner| owner.upgrade()) else {
             return;
         };
-        if let crate::StorageBuffer::Host(data) = self.data.get_mut() {
+        if let crate::memory::StorageBuffer::Host(data) = self.data.get_mut() {
             recycler.recycle(std::mem::take(data));
         }
     }
@@ -225,7 +228,7 @@ impl<T> Drop for HostAllocation<T> {
 /// never retained by a second tensor field.
 pub(crate) struct BackendStorageAllocation<T> {
     extent: RootResourceExtent,
-    data: UnsafeCell<crate::StorageBuffer<T>>,
+    data: UnsafeCell<crate::memory::StorageBuffer<T>>,
 }
 
 /// Lifetime-only pin for one root resource. Host roots stay inline so the
@@ -242,12 +245,12 @@ pub(crate) enum RootResourcePin {
     Backend(Box<dyn BackendAllocation>),
 }
 
-struct HostByteReadGuard<'a, T: TensorScalar> {
+struct HostByteReadGuard<'a, T: StorageElement> {
     data: &'a [T],
     range: Range<usize>,
 }
 
-struct HostByteWriteGuard<'a, T: TensorScalar> {
+struct HostByteWriteGuard<'a, T: StorageElement> {
     data: &'a mut [T],
     range: Range<usize>,
 }
@@ -255,8 +258,8 @@ struct HostByteWriteGuard<'a, T: TensorScalar> {
 // SAFETY: the allocation is accessed through the group-owned shared/exclusive
 // capabilities. `map_write` is called only for an exclusive group child; the
 // provider trait's `&self` receiver is not itself an access capability.
-unsafe impl<T: TensorScalar> Send for HostAllocation<T> {}
-unsafe impl<T: TensorScalar> Sync for HostAllocation<T> {}
+unsafe impl<T: StorageElement> Send for HostAllocation<T> {}
+unsafe impl<T: StorageElement> Sync for HostAllocation<T> {}
 
 // SAFETY: the provider buffer is `Send + Sync` through `BackendStorage`; all
 // access to the `UnsafeCell` is bounded by the move-only root borrow supplied
@@ -264,7 +267,7 @@ unsafe impl<T: TensorScalar> Sync for HostAllocation<T> {}
 unsafe impl<T: Send + Sync + 'static> Send for BackendStorageAllocation<T> {}
 unsafe impl<T: Send + Sync + 'static> Sync for BackendStorageAllocation<T> {}
 
-fn host_bytes<T: TensorScalar>(data: &[T], range: Range<usize>) -> &[u8] {
+fn host_bytes<T: StorageElement>(data: &[T], range: Range<usize>) -> &[u8] {
     let byte_len = data
         .len()
         .checked_mul(std::mem::size_of::<T>())
@@ -280,7 +283,7 @@ fn host_bytes<T: TensorScalar>(data: &[T], range: Range<usize>) -> &[u8] {
     }
 }
 
-fn host_bytes_mut<T: TensorScalar>(data: &mut [T], range: Range<usize>) -> &mut [u8] {
+fn host_bytes_mut<T: StorageElement>(data: &mut [T], range: Range<usize>) -> &mut [u8] {
     let byte_len = data
         .len()
         .checked_mul(std::mem::size_of::<T>())
@@ -297,7 +300,7 @@ fn host_bytes_mut<T: TensorScalar>(data: &mut [T], range: Range<usize>) -> &mut 
     }
 }
 
-impl<T: TensorScalar> Deref for HostByteReadGuard<'_, T> {
+impl<T: StorageElement> Deref for HostByteReadGuard<'_, T> {
     type Target = [u8];
 
     fn deref(&self) -> &Self::Target {
@@ -305,13 +308,13 @@ impl<T: TensorScalar> Deref for HostByteReadGuard<'_, T> {
     }
 }
 
-impl<T: TensorScalar> AsRef<[u8]> for HostByteReadGuard<'_, T> {
+impl<T: StorageElement> AsRef<[u8]> for HostByteReadGuard<'_, T> {
     fn as_ref(&self) -> &[u8] {
         self
     }
 }
 
-impl<T: TensorScalar> Deref for HostByteWriteGuard<'_, T> {
+impl<T: StorageElement> Deref for HostByteWriteGuard<'_, T> {
     type Target = [u8];
 
     fn deref(&self) -> &Self::Target {
@@ -319,25 +322,25 @@ impl<T: TensorScalar> Deref for HostByteWriteGuard<'_, T> {
     }
 }
 
-impl<T: TensorScalar> DerefMut for HostByteWriteGuard<'_, T> {
+impl<T: StorageElement> DerefMut for HostByteWriteGuard<'_, T> {
     fn deref_mut(&mut self) -> &mut Self::Target {
         host_bytes_mut(self.data, self.range.clone())
     }
 }
 
-impl<T: TensorScalar> AsRef<[u8]> for HostByteWriteGuard<'_, T> {
+impl<T: StorageElement> AsRef<[u8]> for HostByteWriteGuard<'_, T> {
     fn as_ref(&self) -> &[u8] {
         self
     }
 }
 
-impl<T: TensorScalar> AsMut<[u8]> for HostByteWriteGuard<'_, T> {
+impl<T: StorageElement> AsMut<[u8]> for HostByteWriteGuard<'_, T> {
     fn as_mut(&mut self) -> &mut [u8] {
         self
     }
 }
 
-impl<T: TensorScalar> std::fmt::Debug for HostAllocation<T> {
+impl<T: StorageElement> std::fmt::Debug for HostAllocation<T> {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         formatter
             .debug_struct("HostAllocation")
@@ -352,7 +355,7 @@ impl<T: TensorScalar> std::fmt::Debug for HostAllocation<T> {
     }
 }
 
-unsafe impl<T: TensorScalar> BackendAllocation for HostAllocation<T> {
+unsafe impl<T: StorageElement> BackendAllocation for HostAllocation<T> {
     fn root_extent(&self) -> RootResourceExtent {
         self.extent
     }
@@ -378,16 +381,16 @@ unsafe impl<T: TensorScalar> BackendAllocation for HostAllocation<T> {
         span: RootBoundSpan,
         dtype: DType,
     ) -> Result<ProviderReadMapping<'_>, AccessError> {
-        if !supported_representation(T::dtype(), dtype) {
+        if !supported_representation(T::STORAGE_DTYPE, dtype) {
             return Err(AccessError::DTypeMismatch {
-                expected: T::dtype(),
+                expected: T::STORAGE_DTYPE,
                 actual: dtype,
             });
         }
         // SAFETY: shared provider mappings are retained only under a shared
         // group borrow; the vector is never resized after import.
         let data = unsafe { &*self.data.get() };
-        let crate::StorageBuffer::Host(data) = data else {
+        let crate::memory::StorageBuffer::Host(data) = data else {
             return Err(AccessError::Unsupported { backend: "host" });
         };
         let range = host_byte_range(
@@ -408,16 +411,16 @@ unsafe impl<T: TensorScalar> BackendAllocation for HostAllocation<T> {
         span: RootBoundSpan,
         dtype: DType,
     ) -> Result<ProviderWriteMapping<'_>, AccessError> {
-        if !supported_representation(T::dtype(), dtype) {
+        if !supported_representation(T::STORAGE_DTYPE, dtype) {
             return Err(AccessError::DTypeMismatch {
-                expected: T::dtype(),
+                expected: T::STORAGE_DTYPE,
                 actual: dtype,
             });
         }
         // SAFETY: `GroupWriteView` provides the exclusive capability before
         // calling this provider hook; the vector is never resized after import.
         let data = unsafe { &mut *self.data.get() };
-        let crate::StorageBuffer::Host(data) = data else {
+        let crate::memory::StorageBuffer::Host(data) = data else {
             return Err(AccessError::Unsupported { backend: "host" });
         };
         let range = host_byte_range(
@@ -440,7 +443,7 @@ impl<T: 'static> BackendStorageAllocation<T> {
     /// The reference is bounded by the root borrow the caller already holds, so
     /// a caller that holds `&'a dyn BackendAllocation` can keep the borrow for
     /// its own lifetime.
-    pub(crate) fn buffer(&self) -> &crate::StorageBuffer<T> {
+    pub(crate) fn buffer(&self) -> &crate::memory::StorageBuffer<T> {
         // SAFETY: provider buffers are not resized after root import, and the
         // returned reference is bounded by the shared root borrow.
         unsafe { &*self.data.get() }
@@ -458,8 +461,8 @@ impl<T: Send + Sync + 'static> std::fmt::Debug for BackendStorageAllocation<T> {
                 // borrow and its length cannot change through `&self`.
                 &unsafe {
                     match &*self.data.get() {
-                        crate::StorageBuffer::Backend(buffer) => buffer.backend_family(),
-                        crate::StorageBuffer::Host(_) => "host",
+                        crate::memory::StorageBuffer::Backend(buffer) => buffer.backend_family(),
+                        crate::memory::StorageBuffer::Host(_) => "host",
                     }
                 },
             )
@@ -478,8 +481,8 @@ unsafe impl<T: Send + Sync + 'static> BackendAllocation for BackendStorageAlloca
         // INVARIANT: the family string is a compile-time backend identifier.
         let family = unsafe {
             match &*self.data.get() {
-                crate::StorageBuffer::Backend(buffer) => buffer.backend_family(),
-                crate::StorageBuffer::Host(_) => "host",
+                crate::memory::StorageBuffer::Backend(buffer) => buffer.backend_family(),
+                crate::memory::StorageBuffer::Host(_) => "host",
             }
         };
         match family {
@@ -499,7 +502,7 @@ unsafe impl<T: Send + Sync + 'static> BackendAllocation for BackendStorageAlloca
         request: DeviceAccessRequest<'_>,
     ) -> Result<Box<dyn PreparedDeviceAccess>, DeviceAccessError> {
         let data = unsafe { &*self.data.get() };
-        let crate::StorageBuffer::Backend(buffer) = data else {
+        let crate::memory::StorageBuffer::Backend(buffer) = data else {
             return Err(DeviceAccessError::Unsupported { backend: "host" });
         };
         buffer.prepare_device_access(request)
@@ -514,20 +517,20 @@ unsafe impl<T: Send + Sync + 'static> BackendAllocation for BackendStorageAlloca
     }
 }
 
-impl<T: TensorScalar> HostAllocation<T> {
-    fn host_slice_as<U: TensorScalar>(
+impl<T: StorageElement> HostAllocation<T> {
+    fn host_slice_as<U: StorageElement>(
         &self,
         span: RootBoundSpan,
         dtype: DType,
     ) -> Result<&[U], AccessError> {
-        if dtype != U::dtype() || !supported_representation(T::dtype(), dtype) {
+        if dtype != U::STORAGE_DTYPE || !supported_representation(T::STORAGE_DTYPE, dtype) {
             return Err(AccessError::DTypeMismatch {
-                expected: T::dtype(),
+                expected: T::STORAGE_DTYPE,
                 actual: dtype,
             });
         }
         let data = unsafe { &*self.data.get() };
-        let crate::StorageBuffer::Host(data) = data else {
+        let crate::memory::StorageBuffer::Host(data) = data else {
             return Err(AccessError::Unsupported { backend: "host" });
         };
         let range = host_byte_range(
@@ -551,19 +554,19 @@ impl<T: TensorScalar> HostAllocation<T> {
     }
 
     #[allow(clippy::mut_from_ref)]
-    fn host_slice_as_mut<U: TensorScalar>(
+    fn host_slice_as_mut<U: StorageElement>(
         &self,
         span: RootBoundSpan,
         dtype: DType,
     ) -> Result<&mut [U], AccessError> {
-        if dtype != U::dtype() || !supported_representation(T::dtype(), dtype) {
+        if dtype != U::STORAGE_DTYPE || !supported_representation(T::STORAGE_DTYPE, dtype) {
             return Err(AccessError::DTypeMismatch {
-                expected: T::dtype(),
+                expected: T::STORAGE_DTYPE,
                 actual: dtype,
             });
         }
         let data = unsafe { &mut *self.data.get() };
-        let crate::StorageBuffer::Host(data) = data else {
+        let crate::memory::StorageBuffer::Host(data) = data else {
             return Err(AccessError::Unsupported { backend: "host" });
         };
         let range = host_byte_range(
@@ -611,11 +614,11 @@ fn dtype_size(dtype: DType) -> usize {
     }
 }
 
-pub(crate) trait HostRoot: TensorScalar {
+pub(crate) trait HostRoot: StorageElement {
     fn into_pin(extent: RootResourceExtent, data: Vec<Self>) -> RootResourcePin;
 }
 
-fn cast_host_vec<T: TensorScalar, U: TensorScalar>(data: Vec<T>) -> Vec<U> {
+fn cast_host_vec<T: StorageElement, U: StorageElement>(data: Vec<T>) -> Vec<U> {
     assert_eq!(std::mem::size_of::<T>(), std::mem::size_of::<U>());
     assert_eq!(std::mem::align_of::<T>(), std::mem::align_of::<U>());
     let mut data = std::mem::ManuallyDrop::new(data);
@@ -624,48 +627,48 @@ fn cast_host_vec<T: TensorScalar, U: TensorScalar>(data: Vec<T>) -> Vec<U> {
     unsafe { Vec::from_raw_parts(data.as_mut_ptr().cast::<U>(), data.len(), data.capacity()) }
 }
 
-impl<T: TensorScalar> HostRoot for T {
+impl<T: StorageElement> HostRoot for T {
     fn into_pin(extent: RootResourceExtent, data: Vec<Self>) -> RootResourcePin {
-        match T::dtype() {
+        match T::STORAGE_DTYPE {
             DType::F32 => RootResourcePin::HostF32(HostAllocation {
                 recycler: None,
                 extent,
-                data: UnsafeCell::new(crate::StorageBuffer::Host(cast_host_vec(data))),
+                data: UnsafeCell::new(crate::memory::StorageBuffer::Host(cast_host_vec(data))),
             }),
             DType::F64 => RootResourcePin::HostF64(HostAllocation {
                 recycler: None,
                 extent,
-                data: UnsafeCell::new(crate::StorageBuffer::Host(cast_host_vec(data))),
+                data: UnsafeCell::new(crate::memory::StorageBuffer::Host(cast_host_vec(data))),
             }),
             DType::I32 => RootResourcePin::HostI32(HostAllocation {
                 recycler: None,
                 extent,
-                data: UnsafeCell::new(crate::StorageBuffer::Host(cast_host_vec(data))),
+                data: UnsafeCell::new(crate::memory::StorageBuffer::Host(cast_host_vec(data))),
             }),
             DType::I64 => RootResourcePin::HostI64(HostAllocation {
                 recycler: None,
                 extent,
-                data: UnsafeCell::new(crate::StorageBuffer::Host(cast_host_vec(data))),
+                data: UnsafeCell::new(crate::memory::StorageBuffer::Host(cast_host_vec(data))),
             }),
             DType::Bool => RootResourcePin::HostBool(HostAllocation {
                 recycler: None,
                 extent,
-                data: UnsafeCell::new(crate::StorageBuffer::Host(cast_host_vec(data))),
+                data: UnsafeCell::new(crate::memory::StorageBuffer::Host(cast_host_vec(data))),
             }),
             DType::C32 => RootResourcePin::HostC32(HostAllocation {
                 recycler: None,
                 extent,
-                data: UnsafeCell::new(crate::StorageBuffer::Host(cast_host_vec(data))),
+                data: UnsafeCell::new(crate::memory::StorageBuffer::Host(cast_host_vec(data))),
             }),
             DType::C64 => RootResourcePin::HostC64(HostAllocation {
                 recycler: None,
                 extent,
-                data: UnsafeCell::new(crate::StorageBuffer::Host(cast_host_vec(data))),
+                data: UnsafeCell::new(crate::memory::StorageBuffer::Host(cast_host_vec(data))),
             }),
-            // INVARIANT: `TensorScalar` is sealed to the preset scalars, so a type
+            // INVARIANT: `StorageElement` is sealed to the preset scalars, so a type
             // parameter can never report an externally defined dtype. External
             // payloads are caller-owned and have their own root.
-            DType::External(_) => unreachable!("TensorScalar is sealed to the presets"),
+            DType::External(_) => unreachable!("StorageElement is sealed to the presets"),
         }
     }
 }
@@ -681,7 +684,7 @@ impl RootResourcePin {
         }
     }
 
-    fn host_buffer<T: 'static>(&self) -> Option<&crate::StorageBuffer<T>> {
+    fn host_buffer<T: 'static>(&self) -> Option<&crate::memory::StorageBuffer<T>> {
         let allocation = self.as_any().downcast_ref::<HostAllocation<T>>()?;
         // SAFETY: the returned reference is bounded by the shared root borrow;
         // host buffers never resize after import.
@@ -695,7 +698,7 @@ impl RootResourcePin {
         }
     }
 
-    fn backend_buffer<T: 'static>(&self) -> Option<&crate::StorageBuffer<T>> {
+    fn backend_buffer<T: 'static>(&self) -> Option<&crate::memory::StorageBuffer<T>> {
         let allocation = self
             .as_any()
             .downcast_ref::<BackendStorageAllocation<T>>()?;
@@ -704,7 +707,7 @@ impl RootResourcePin {
         Some(unsafe { &*allocation.data.get() })
     }
 
-    fn backend_buffer_mut<T: 'static>(&mut self) -> Option<&mut crate::StorageBuffer<T>> {
+    fn backend_buffer_mut<T: 'static>(&mut self) -> Option<&mut crate::memory::StorageBuffer<T>> {
         let allocation = self
             .as_any_mut()
             .downcast_mut::<BackendStorageAllocation<T>>()?;
@@ -799,7 +802,7 @@ impl RootResourcePin {
         }
     }
 
-    fn host_slice<T: TensorScalar>(
+    fn host_slice<T: StorageElement>(
         &self,
         span: RootBoundSpan,
         dtype: DType,
@@ -816,7 +819,7 @@ impl RootResourcePin {
         }
     }
 
-    fn host_slice_mut<T: TensorScalar>(
+    fn host_slice_mut<T: StorageElement>(
         &self,
         span: RootBoundSpan,
         dtype: DType,
@@ -907,9 +910,9 @@ pub(crate) fn import_unique_root(
 
 /// Import one backend-owned buffer as the sole root owner for a typed tensor.
 pub(crate) fn import_backend_buffer<T: Send + Sync + 'static>(
-    buffer: crate::StorageBuffer<T>,
+    buffer: crate::memory::StorageBuffer<T>,
 ) -> Result<OwnedStorage, Box<StorageOperationError<RootImportError>>> {
-    let crate::StorageBuffer::Backend(provider) = &buffer else {
+    let crate::memory::StorageBuffer::Backend(provider) = &buffer else {
         return Err(Box::new(StorageOperationError::new(
             StorageOperationContext::unresolved(
                 StorageOperation::ImportUniqueRoot,
@@ -978,7 +981,7 @@ pub(crate) fn import_backend_buffer<T: Send + Sync + 'static>(
 }
 
 /// Import one host vector as the unique root for a typed tensor owner.
-pub(crate) fn import_host_vec<T: TensorScalar>(
+pub(crate) fn import_host_vec<T: StorageElement>(
     data: Vec<T>,
 ) -> Result<OwnedStorage, Box<StorageOperationError<RootImportError>>> {
     static NEXT_HOST_ALLOCATION: std::sync::atomic::AtomicU64 =
@@ -999,8 +1002,8 @@ pub(crate) fn import_host_vec<T: TensorScalar>(
         ))
     })?;
     let key = super::identity::AllocationKey::new(
-        crate::AllocationDomainId::fresh(),
-        crate::AllocationId::from_backend_id(
+        crate::memory::AllocationDomainId::fresh(),
+        crate::memory::AllocationId::from_backend_id(
             NEXT_HOST_ALLOCATION.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
         ),
     );
@@ -1062,11 +1065,11 @@ impl OwnedStorage {
         self.claim.span
     }
 
-    pub(crate) fn host_buffer<T: 'static>(&self) -> Option<&crate::StorageBuffer<T>> {
+    pub(crate) fn host_buffer<T: 'static>(&self) -> Option<&crate::memory::StorageBuffer<T>> {
         self.pin.host_buffer::<T>()
     }
 
-    pub(crate) fn backend_buffer<T: 'static>(&self) -> Option<&crate::StorageBuffer<T>> {
+    pub(crate) fn backend_buffer<T: 'static>(&self) -> Option<&crate::memory::StorageBuffer<T>> {
         self.pin.backend_buffer::<T>()
     }
 
@@ -1076,11 +1079,11 @@ impl OwnedStorage {
 
     pub(crate) fn backend_buffer_mut<T: 'static>(
         &mut self,
-    ) -> Option<&mut crate::StorageBuffer<T>> {
+    ) -> Option<&mut crate::memory::StorageBuffer<T>> {
         self.pin.backend_buffer_mut::<T>()
     }
 
-    pub(crate) fn set_host_recycler<T: TensorScalar>(
+    pub(crate) fn set_host_recycler<T: StorageElement>(
         &mut self,
         recycler: std::sync::Weak<dyn HostBufferRecycler<T>>,
     ) -> Result<(), AccessError> {
@@ -1106,12 +1109,12 @@ impl OwnedStorage {
                     // owners, so taking the vector cannot race with a provider
                     // mapping.
                     match unsafe { &mut *allocation.data.get() } {
-                        crate::StorageBuffer::Host(data) => {
+                        crate::memory::StorageBuffer::Host(data) => {
                             let data = std::mem::take(data);
                             allocation.recycler = None;
                             Some(data)
                         }
-                        crate::StorageBuffer::Backend(_) => None,
+                        crate::memory::StorageBuffer::Backend(_) => None,
                     }
                 }
                 None => None,
@@ -1172,7 +1175,7 @@ impl<'a> StorageRef<'a> {
         })
     }
 
-    pub(super) fn host_slice<T: TensorScalar>(
+    pub(super) fn host_slice<T: StorageElement>(
         &self,
         span: RootBoundSpan,
         dtype: DType,
@@ -1228,17 +1231,18 @@ impl<'a> StorageMut<'a> {
 
     pub(super) fn backend_buffer_mut<T: 'static>(
         &mut self,
-    ) -> Option<&'a mut crate::StorageBuffer<T>> {
+    ) -> Option<&'a mut crate::memory::StorageBuffer<T>> {
         let buffer = self.owner.pin.backend_buffer_mut::<T>()?;
         // SAFETY: `StorageMut` represents the exclusive root borrow for `'a`.
         Some(unsafe {
-            std::mem::transmute::<&mut crate::StorageBuffer<T>, &'a mut crate::StorageBuffer<T>>(
-                buffer,
-            )
+            std::mem::transmute::<
+                &mut crate::memory::StorageBuffer<T>,
+                &'a mut crate::memory::StorageBuffer<T>,
+            >(buffer)
         })
     }
 
-    pub(super) fn host_slice_mut<T: TensorScalar>(
+    pub(super) fn host_slice_mut<T: StorageElement>(
         &self,
         span: RootBoundSpan,
         dtype: DType,

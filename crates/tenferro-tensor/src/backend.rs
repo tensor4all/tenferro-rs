@@ -11,8 +11,11 @@ use crate::{
 };
 use num_complex::{Complex32, Complex64};
 
+mod shape_packing;
 #[cfg(test)]
 mod tests;
+
+pub use shape_packing::{index_select, stack};
 
 fn read_boundary_error(op: &'static str) -> crate::Error {
     crate::Error::unsupported(
@@ -337,6 +340,41 @@ impl ContractionScalar {
                     actual: DType::F32,
                 },
             )),
+        }
+    }
+
+    /// Convert `value` to a scalar of `dtype`, exactly as [`crate::Tensor::full`] does.
+    ///
+    /// `value` is rounded to `f32` for `F32` and `C32` and becomes the real part of a
+    /// complex dtype. Together with `Tensor::full` this is the only `f64` to dtype
+    /// conversion.
+    ///
+    /// # Examples
+    ///
+    /// ```rust
+    /// use tenferro_tensor::{ContractionScalar, DType};
+    ///
+    /// assert_eq!(ContractionScalar::from_f64(DType::F32, 0.5).unwrap(), ContractionScalar::F32(0.5));
+    /// assert!(ContractionScalar::from_f64(DType::I64, 1.0).is_err());
+    /// ```
+    /// # Errors
+    ///
+    /// Returns [`crate::Error::Validation`] with a
+    /// [`ValidationError::InvalidArgument`] source when `dtype` is not a float or
+    /// complex dtype.
+    pub fn from_f64(dtype: DType, value: f64) -> crate::Result<Self> {
+        match dtype {
+            DType::F32 => Ok(Self::F32(value as f32)),
+            DType::F64 => Ok(Self::F64(value)),
+            DType::C32 => Ok(Self::C32(Complex32::new(value as f32, 0.0))),
+            DType::C64 => Ok(Self::C64(Complex64::new(value, 0.0))),
+            DType::I32 | DType::I64 | DType::Bool | DType::External(_) => {
+                Err(crate::Error::invalid_argument(
+                    "ContractionScalar::from_f64",
+                    "dtype",
+                    format!("{dtype:?} is not a float or complex dtype"),
+                ))
+            }
         }
     }
 

@@ -292,7 +292,7 @@ fn declared_omissions_are_unsupported() -> TestResult<()> {
     let mut pools = [tenferro_cpu::BufferPool::new()];
     let lanes = e.with_lanes(&[1], &mut pools, |_, lane| {
         sq.eigh_with(
-            &crate::extension::EighOptions::default().uplo(Uplo::Upper),
+            &crate::options::EighOptions::default().uplo(Uplo::Upper),
             lane,
         )
     })?;

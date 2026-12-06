@@ -65,7 +65,7 @@ num-traits = "0.2"
 # Scalar `erf`/`erff` for the CPU analytic kernels (`f64::erf` is unstable in std).
 libm = "0.2.16"
 # 0.1.1 adds the fused activation kernels the CPU engine routes to.
-elem-simd-math = "0.1.1"
+elem-simd-math = "0.1.3"
 thiserror = "2"
 tinyvec = { version = "1", features = ["alloc"] }
 criterion = "0.5"

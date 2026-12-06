@@ -1,6 +1,8 @@
 use std::sync::Arc;
 
-use super::super::engine_registration::{EngineRegistrationState, ExecutableEngineContract};
+use super::super::contract::engine_registration::{
+    EngineRegistrationState, ExecutableEngineContract,
+};
 use super::super::{
     CoreCapabilityBundle, EngineId, EngineRegistration, ExecutionContextIdentity, HardwareClassId,
     InputIngressContract, InputPlacementContract, InputSignatureContract, ProviderDeviceIdentity,

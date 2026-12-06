@@ -334,13 +334,14 @@ impl RetainedValue {
     /// caller-owned payload has no preset-scalar view.
     pub fn tensor_read(&self) -> Result<TensorRead<'_>> {
         match self.container.as_ref() {
-            RetentionContainer::Pooled { group, slot } => group.read_view(*slot).map_err(|error| {
-                Error::runtime_state(
-                    "RetainedValue::tensor_read",
-                    ErrorPhase::Execution,
-                    error.to_string(),
-                )
-            }),
+            RetentionContainer::Pooled { group, slot } => TensorRead::from_group(group, *slot)
+                .map_err(|error| {
+                    Error::runtime_state(
+                        "RetainedValue::tensor_read",
+                        ErrorPhase::Execution,
+                        error.to_string(),
+                    )
+                }),
             RetentionContainer::CallerOwned { tensor } | RetentionContainer::Owned { tensor } => {
                 Ok(TensorRead::from_tensor(tensor))
             }
@@ -453,7 +454,7 @@ impl RetainedValue {
                 // A view over a uniquely held compact owner: re-seat the owner as
                 // a one-descriptor group so the slice layout can be applied
                 // without copying (tenferro-rs#2023).
-                match AllocationGroup::from_tensors(vec![*tensor]) {
+                match Tensor::pack_into_group(vec![*tensor]) {
                     Ok((group, slots)) => {
                         Self::extract_group(group, slots[0], dtype, layout, false)
                     }
@@ -474,12 +475,12 @@ impl RetainedValue {
         owner_layout: bool,
     ) -> std::result::Result<Tensor, RetainedIntoError> {
         let extracted = if owner_layout {
-            group.into_tensor(slot)
+            Tensor::from_group(group, slot)
         } else {
             // A compact slice of a uniquely held root: the owner is handed back
             // presenting the slice layout, so the whole root survives and the
             // descriptor still bounds writes (tenferro-rs#2023).
-            group.into_tensor_with_layout(slot, &layout)
+            Tensor::from_group_with_layout(group, slot, &layout)
         };
         extracted.map_err(|(group, error)| RetainedIntoError::Extract {
             value: Self {

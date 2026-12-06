@@ -2,7 +2,7 @@
 """Detect duplicated implementation paths ("twin paths") from token facts only.
 
 The layering rule forbids duplicated logic, but nothing but diff review ever
-looked for *existing* twins. This checker reports three kinds, each decided from
+looked for *existing* twins. This checker reports four kinds, each decided from
 tokens rather than from a similarity model:
 
   body      Two functions whose comment- and literal-normalized token streams
@@ -13,6 +13,10 @@ tokens rather than from a similarity model:
             operation is added.
   dead      A `pub`/`pub(crate)` function with 0-1 production references. The
             definition alone, an import and a re-export are not callers.
+  dtype-scalar
+            A function outside `crates/tenferro-tensor` that `match`es on `DType`
+            and builds a scalar or tensor in two or more arms. That is a per-dtype
+            scalar table living outside the owner of dtype dispatch.
 
 Reviewed exceptions live in `scripts/ci/twin-paths-allowlist.toml`. An entry needs
 a reason, because an unexplained suppression is a defect. `--check` exits 1 when
@@ -43,6 +47,7 @@ from collections import Counter, defaultdict
 from dataclasses import dataclass, field
 from pathlib import Path
 
+KINDS = ("body", "branches", "dead", "dtype-scalar")
 ROOT = Path(__file__).resolve().parents[2]
 ALLOWLIST = Path("scripts") / "ci" / "twin-paths-allowlist.toml"
 
@@ -61,6 +66,21 @@ DEFAULT_LIMIT = 30
 # A declared surface with no caller is a contract defect, not a small one: its
 # weight is a mid-size duplicated body, so it is not ranked by token count alone.
 DEAD_ADVERTISED_WEIGHT = 250
+# `dtype-scalar`: dtype dispatch belongs to this crate; elsewhere it is a twin table.
+DTYPE_OWNER_PREFIX = "crates/tenferro-tensor/"
+DTYPE_ARM_MIN = 2
+DTYPE_ARM_WEIGHT = 60
+# Token paths that construct a scalar or tensor of a concrete dtype
+# (`None` matches any associated item).
+SCALAR_CONSTRUCTORS = frozenset(
+    {
+        ("Tensor", "from_vec_col_major"),
+        ("TypedTensor", None),
+        ("ContractionScalar", None),
+        ("Complex32", "new"),
+        ("Complex64", "new"),
+    }
+)
 
 # Trait impls whose bodies are shaped by the trait, not by a second design.
 BOILERPLATE_TRAITS = frozenset(
@@ -838,6 +858,64 @@ def branch_twins(functions: list[Function]) -> list[Finding]:
     return findings
 
 
+def constructs_scalar(segment: tuple[str, ...]) -> bool:
+    for index in range(len(segment) - 2):
+        if segment[index + 1] != "::":
+            continue
+        head, tail = segment[index], segment[index + 2]
+        if (head, tail) in SCALAR_CONSTRUCTORS or (head, None) in SCALAR_CONSTRUCTORS:
+            return True
+    return False
+
+
+def dtype_arms_with_scalars(body: tuple[str, ...]) -> int:
+    """Arms of a `DType` match that build a scalar or tensor.
+
+    An arm starts at a `DType::Variant` pattern: after any `| DType::Other`
+    alternatives, a `=>` or `if` guard follows. It runs to the next such pattern.
+    """
+    starts = []
+    for index in range(len(body) - 2):
+        if body[index] != "DType" or body[index + 1] != "::":
+            continue
+        cursor = index
+        while cursor < len(body) and (
+            body[cursor] in {"|", "::"} or is_ident(body[cursor])
+        ):
+            cursor += 1
+        if cursor < len(body) and body[cursor] in {"=>", "if"}:
+            starts.append(index)
+    count = 0
+    for position, start in enumerate(starts):
+        end = starts[position + 1] if position + 1 < len(starts) else len(body)
+        if constructs_scalar(body[start:end]):
+            count += 1
+    return count
+
+
+def dtype_scalar_tables(functions: list[Function]) -> list[Finding]:
+    findings: list[Finding] = []
+    for function in functions:
+        if function.path.startswith(DTYPE_OWNER_PREFIX) or function.boilerplate:
+            continue
+        if "match" not in function.body:
+            continue
+        arms = dtype_arms_with_scalars(function.body)
+        if arms < DTYPE_ARM_MIN:
+            continue
+        findings.append(
+            Finding(
+                kind="dtype-scalar",
+                risk=arms * DTYPE_ARM_WEIGHT * (2.0 if function.exposed else 1.0),
+                reason=f"`{function.name}` matches on `DType` and builds a scalar or tensor "
+                f"in {arms} arms outside `{DTYPE_OWNER_PREFIX.rstrip('/')}`; "
+                "per-dtype dispatch belongs to the tensor crate",
+                left=function,
+            )
+        )
+    return findings
+
+
 def dead_twins(
     functions: list[Function],
     references: Counter,
@@ -971,7 +1049,7 @@ def load_allowlist(
         reason = " ".join(str(raw.get("reason", "")).split())
         issue = str(raw.get("issue", "")).strip()
         label = f"{kind}:{left}:{right or '-'}"
-        if kind not in {"body", "branches", "dead"}:
+        if kind not in set(KINDS):
             errors.append(f"{label}: unknown kind")
             continue
         if not left or (kind == "body" and not right):
@@ -985,7 +1063,7 @@ def load_allowlist(
         if not reason or reason.lower() in PENDING_REASONS or len(reason) < 20:
             errors.append(f"{label}: needs a real reason, not {reason!r}")
             continue
-        pair = tuple(sorted((left, right))) if kind == "body" else (left, "")
+        pair = tuple(sorted((left, right))) if right else (left, "")
         entries[(kind, pair[0], pair[1])] = AllowEntry(kind, pair[0], pair[1], reason, issue)
     return entries, errors
 
@@ -1023,7 +1101,8 @@ def render_markdown(report: dict, limit: int) -> str:
         f"Findings: {report['total']} "
         f"(body {report['counts']['body']}, "
         f"branches {report['counts']['branches']}, "
-        f"dead {report['counts']['dead']}); "
+        f"dead {report['counts']['dead']}, "
+        f"dtype-scalar {report['counts']['dtype-scalar']}); "
         f"not allowlisted: {report['unallowlisted']}.",
     ]
     if report["total"] > limit:
@@ -1104,6 +1183,10 @@ def render_markdown(report: dict, limit: int) -> str:
         "A definition, an import and a re-export are not callers."
     )
     lines.append(
+        "- `dtype-scalar`: a function outside the tensor crate that matches on `DType` "
+        "and builds a scalar or tensor in two or more arms."
+    )
+    lines.append(
         "- risk = size x similarity x public reachability (branches weigh "
         f"{VARIANT_WEIGHT} per shared variant). It orders the list; it is not a score."
     )
@@ -1137,6 +1220,7 @@ def build_report(root: Path, allowlist_path: Path) -> tuple[dict, list[str]]:
     findings = [
         *body_twins(functions),
         *branch_twins(functions),
+        *dtype_scalar_tables(functions),
         *dead_twins(
             functions,
             references,
@@ -1153,7 +1237,7 @@ def build_report(root: Path, allowlist_path: Path) -> tuple[dict, list[str]]:
     report = {
         "scanned": {**stats, "functions": len(functions)},
         "total": len(findings),
-        "counts": {kind: counts.get(kind, 0) for kind in ("body", "branches", "dead")},
+        "counts": {kind: counts.get(kind, 0) for kind in KINDS},
         "unallowlisted": sum(1 for finding in findings if finding.allowlisted is None),
         "stale_allowlist": stale,
         "allowlist": allowlist_path.as_posix(),

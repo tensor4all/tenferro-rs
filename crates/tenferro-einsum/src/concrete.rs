@@ -4,16 +4,21 @@
 //! `prepare`/`execute`/`execute_into`) lives in `crate::api` and forwards to
 //! the crate-internal entries here.
 
+use std::time::Instant;
+
 use tenferro_tensor::{DType, DotGeneralAccumulation, Engine, Tensor, TensorRead, TensorWrite};
 use tinyvec::TinyVec;
 
 use crate::binary_dot::BinaryDotOperandOrder;
+use crate::eager::profile::{
+    eager_einsum_profile_enabled, eager_einsum_trace_enabled, maybe_print_eager_einsum_profile,
+    profile_eager_einsum_section, record_eager_einsum_profile,
+};
 use crate::eager::{
     binary_dot_config_for_into, binary_dot_plan_for_shapes, eager_einsum_exec,
     eager_einsum_exec_read, eager_einsum_exec_read_into, eager_einsum_exec_read_into_accum,
-    eager_einsum_read_subscripts_on_session, eager_einsum_subscripts_on_session,
     execute_binary_dot_read_into, execute_binary_dot_read_into_accum, execute_binary_dot_shortcut,
-    plan_subscripts, ConjugatedOperands,
+    plan_subscripts, try_binary_dot_shortcut, ConjugatedOperands, EAGER_EINSUM_OP,
 };
 use crate::ellipsis::resolve_einsum_notation;
 use crate::TensorDotAxes;
@@ -321,7 +326,7 @@ pub struct ConcreteEinsumPlan {
     binary_dot: Option<crate::binary_dot::BinaryDotPlan>,
     cpu_plan: crate::cpu_concrete::Cache,
     /// Per-operand conjugation chosen at preparation (#2552 `EinsumOptions::conj`).
-    conj: crate::api::ConjMask,
+    conj: crate::options::ConjMask,
 }
 
 impl ConcreteEinsumPlan {
@@ -576,7 +581,7 @@ impl ConcreteEinsumPlan {
             output_shape,
             binary_dot,
             cpu_plan: crate::cpu_concrete::Cache::default(),
-            conj: crate::api::ConjMask::default(),
+            conj: crate::options::ConjMask::default(),
         })
     }
 
@@ -588,7 +593,7 @@ impl ConcreteEinsumPlan {
         inputs: Vec<ConcreteEinsumInputSpec>,
         subscripts: &Subscripts,
         optimize: &crate::EinsumOptimize,
-        conj: crate::api::ConjMask,
+        conj: crate::options::ConjMask,
     ) -> Result<Self> {
         if conj.len() > inputs.len() {
             return Err(Error::invalid_argument(
@@ -625,7 +630,7 @@ impl ConcreteEinsumPlan {
                     output_shape,
                     binary_dot,
                     cpu_plan: crate::cpu_concrete::Cache::default(),
-                    conj: crate::api::ConjMask::default(),
+                    conj: crate::options::ConjMask::default(),
                 }
             }
         };
@@ -634,7 +639,7 @@ impl ConcreteEinsumPlan {
     }
 
     /// The conjugation chosen at preparation.
-    pub(crate) fn conj_mask(&self) -> &crate::api::ConjMask {
+    pub(crate) fn conj_mask(&self) -> &crate::options::ConjMask {
         &self.conj
     }
 
@@ -942,4 +947,137 @@ fn output_spec(
         dtype,
         shape: output_shape,
     })
+}
+
+/// Eager N-ary einsum on concrete [`Tensor`] values.
+///
+/// This applies the same contraction-tree optimization strategy used by the
+/// traced einsum path, but executes each contraction immediately against the
+/// provided backend context.
+///
+#[cfg(test)]
+pub(crate) fn eager_einsum(
+    engine: &mut dyn Engine,
+    inputs: &[&Tensor],
+    subscripts: &str,
+) -> tenferro_tensor::Result<Tensor> {
+    let subscripts =
+        Subscripts::parse(subscripts).map_err(|error| error.into_tensor_error(EAGER_EINSUM_OP))?;
+    eager_einsum_subscripts(engine, inputs, &subscripts)
+}
+
+/// Convert a prepared-plan error into the eager core's tensor error surface.
+fn into_tensor_error(error: crate::Error) -> tenferro_tensor::Error {
+    error.into_tensor_error(EAGER_EINSUM_OP)
+}
+
+/// Eager N-ary einsum on concrete [`Tensor`] values using integer labels.
+#[cfg(test)]
+pub(crate) fn eager_einsum_subscripts(
+    engine: &mut dyn Engine,
+    inputs: &[&Tensor],
+    subscripts: &Subscripts,
+) -> tenferro_tensor::Result<Tensor> {
+    eager_einsum_subscripts_on_session(engine, inputs, subscripts)
+}
+
+/// Eager N-ary einsum on concrete [`Tensor`] values inside an existing
+/// backend session.
+///
+/// The session-taking variant used by the concrete einsum traits: the caller
+/// already holds a session, so no nested session entry happens here.
+fn eager_einsum_subscripts_on_session(
+    session: &mut dyn Engine,
+    inputs: &[&Tensor],
+    subscripts: &Subscripts,
+) -> tenferro_tensor::Result<Tensor> {
+    if let [lhs, rhs] = inputs {
+        let reads = [TensorRead::from_tensor(lhs), TensorRead::from_tensor(rhs)];
+        if let Some(result) = try_binary_dot_shortcut(session, &reads, subscripts) {
+            return result;
+        }
+    }
+    if eager_einsum_profile_enabled() {
+        let total_started = Instant::now();
+        let plan = profile_eager_einsum_section("plan_subscripts", || {
+            ConcreteEinsumPlan::prepare_owned_subscripts(
+                inputs,
+                &EinsumSubscripts::from(subscripts),
+            )
+        })
+        .map_err(into_tensor_error)?;
+        let result = profile_eager_einsum_section("execute_plan", || {
+            plan.run_owned(inputs, session).map_err(into_tensor_error)
+        });
+        record_eager_einsum_profile("total", total_started.elapsed());
+        maybe_print_eager_einsum_profile();
+        return result;
+    }
+
+    if eager_einsum_trace_enabled() {
+        let total_started = Instant::now();
+        let started = Instant::now();
+        let shapes: Vec<&[usize]> = inputs.iter().map(|tensor| tensor.shape()).collect();
+        let shape_us = started.elapsed().as_secs_f64() * 1.0e6;
+
+        let started = Instant::now();
+        let plan = ConcreteEinsumPlan::prepare_owned_subscripts(
+            inputs,
+            &EinsumSubscripts::from(subscripts),
+        )
+        .map_err(into_tensor_error)?;
+        let plan_us = started.elapsed().as_secs_f64() * 1.0e6;
+
+        let started = Instant::now();
+        let result = plan.run_owned(inputs, session).map_err(into_tensor_error);
+        let exec_us = started.elapsed().as_secs_f64() * 1.0e6;
+        let total_us = total_started.elapsed().as_secs_f64() * 1.0e6;
+
+        eprintln!(
+            "tenferro_eager_einsum_profile,input_count={},shapes={:?},steps={},shape_us={shape_us:.3},plan_us={plan_us:.3},exec_us={exec_us:.3},total_us={total_us:.3}",
+            inputs.len(),
+            shapes,
+            plan.step_count(),
+        );
+        return result;
+    }
+
+    let plan =
+        ConcreteEinsumPlan::prepare_owned_subscripts(inputs, &EinsumSubscripts::from(subscripts))
+            .map_err(into_tensor_error)?;
+    plan.run_owned(inputs, session).map_err(into_tensor_error)
+}
+
+/// Eager N-ary einsum on read-only tensor inputs.
+///
+/// Owned tensors and borrowed host views share this entry point. Backends may
+/// consume views directly when their execution model supports it, or
+/// canonicalize them within the existing placement inside the execution session.
+#[cfg(test)]
+pub(crate) fn eager_einsum_read_subscripts(
+    engine: &mut dyn Engine,
+    inputs: &[TensorRead<'_>],
+    subscripts: &Subscripts,
+) -> tenferro_tensor::Result<Tensor> {
+    eager_einsum_read_subscripts_on_session(engine, inputs, subscripts)
+}
+
+/// Eager N-ary einsum on read-only tensor inputs inside an existing backend
+/// session.
+///
+/// Owned tensors and borrowed host views share this entry point. Backends may
+/// consume views directly when their execution model supports it, or
+/// canonicalize them within the existing placement inside the execution session.
+fn eager_einsum_read_subscripts_on_session(
+    session: &mut dyn Engine,
+    inputs: &[TensorRead<'_>],
+    subscripts: &Subscripts,
+) -> tenferro_tensor::Result<Tensor> {
+    if let Some(result) = try_binary_dot_shortcut(session, inputs, subscripts) {
+        return result;
+    }
+    let plan =
+        ConcreteEinsumPlan::prepare_read_subscripts(inputs, &EinsumSubscripts::from(subscripts))
+            .map_err(into_tensor_error)?;
+    plan.run_reads(inputs, session).map_err(into_tensor_error)
 }

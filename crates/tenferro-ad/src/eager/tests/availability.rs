@@ -89,7 +89,7 @@ fn backward_rejects_empty_gradients_but_storage_allows_empty_groups() {
             .with_eager_session(&mut engine, |s| s.backward_with(&output, &output)),
         Err(Error::RuntimeState { .. })
     ));
-    let (_, bindings) = AllocationGroup::from_tensors(Vec::new()).unwrap();
+    let (_, bindings) = Tensor::pack_into_group(Vec::new()).unwrap();
     assert!(bindings.is_empty());
 }
 

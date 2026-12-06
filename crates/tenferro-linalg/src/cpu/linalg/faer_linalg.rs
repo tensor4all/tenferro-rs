@@ -1496,7 +1496,7 @@ pub(crate) fn eig_values(
     input: &TensorView<'_, Host>,
 ) -> tenferro_tensor::Result<Tensor> {
     owned_dispatch!(input, "eig_values", |typed| {
-        crate::tensor_ext::private::Sealed::eig_values_on_exec(exec, buffers, &typed)
+        crate::scalar::private::Sealed::eig_values_on_exec(exec, buffers, &typed)
             .map(Tensor::from_typed)
     })
 }

@@ -796,7 +796,7 @@ mod specialization {
     fn project_alignment(
         required: Option<u8>,
         actual: Option<u8>,
-    ) -> Result<Option<u8>, PrepareError> {
+    ) -> Result<Option<u8>, SpecializationError> {
         let requirements = input_requirements(|builder| {
             builder.alignment_log2(required);
         });
@@ -972,11 +972,9 @@ mod specialization {
 
         assert!(matches!(
             error,
-            PrepareError::Specialization {
-                source: SpecializationError::WrongInputCount {
-                    expected: 2,
-                    actual: 1,
-                },
+            SpecializationError::WrongInputCount {
+                expected: 2,
+                actual: 1,
             }
         ));
     }
@@ -993,12 +991,10 @@ mod specialization {
 
         assert!(matches!(
             error,
-            PrepareError::Specialization {
-                source: SpecializationError::AxisOutOfRange {
-                    input: 0,
-                    axis: 2,
-                    rank: 2,
-                },
+            SpecializationError::AxisOutOfRange {
+                input: 0,
+                axis: 2,
+                rank: 2,
             }
         ));
     }
@@ -1009,11 +1005,9 @@ mod specialization {
 
         assert!(matches!(
             error,
-            PrepareError::Specialization {
-                source: SpecializationError::AlignmentUnavailable {
-                    input: 0,
-                    required_alignment_log2: 2,
-                },
+            SpecializationError::AlignmentUnavailable {
+                input: 0,
+                required_alignment_log2: 2,
             }
         ));
     }
@@ -1024,11 +1018,9 @@ mod specialization {
         assert_eq!(project_alignment(None, Some(5)).unwrap(), None);
         assert!(matches!(
             project_alignment(Some(3), None),
-            Err(PrepareError::Specialization {
-                source: SpecializationError::AlignmentUnavailable {
-                    input: 0,
-                    required_alignment_log2: 3,
-                },
+            Err(SpecializationError::AlignmentUnavailable {
+                input: 0,
+                required_alignment_log2: 3,
             })
         ));
         assert_eq!(project_alignment(Some(5), Some(2)).unwrap(), Some(2));
@@ -1216,9 +1208,11 @@ mod specialization {
         ));
         assert_eq!(projection.inputs()[0].alignment_log2(), Some(1));
 
-        let error = requirements
-            .project(&InputSignature::new(Vec::new()))
-            .unwrap_err();
+        let error = PrepareError::from(
+            requirements
+                .project(&InputSignature::new(Vec::new()))
+                .unwrap_err(),
+        );
         assert!(error
             .source()
             .and_then(|source| source.downcast_ref::<SpecializationError>())

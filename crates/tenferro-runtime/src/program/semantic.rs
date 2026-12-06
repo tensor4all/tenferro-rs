@@ -20,9 +20,29 @@ pub struct SemanticProgram {
     pub(crate) operations: Box<[SemanticOperation]>,
     pub(crate) shape_guards: Box<[ShapeGuard]>,
     pub(crate) identity: SemanticIdentity,
-    /// Execution staging of this program, memoized per compiler options so
+    /// Opaque slot for artifacts derived from this program by higher layers,
+    /// such as the execution staging memoized per compiler options so
     /// `prepare` lowers and optimizes a program at most once (tenferro-rs#2788).
-    pub(crate) staged: crate::compiler::StagedMemo,
+    pub(crate) derived: DerivedArtifacts,
+}
+
+/// One lazily initialized artifact derived from a program by a higher layer.
+///
+/// The slot stores the artifact type-erased, so `program` stays independent
+/// of the layers that derive from it.
+#[derive(Default)]
+pub(crate) struct DerivedArtifacts(std::sync::OnceLock<Box<dyn std::any::Any + Send + Sync>>);
+
+impl DerivedArtifacts {
+    /// Return the artifact, initializing it with `init` on first use.
+    ///
+    /// Returns `None` when the slot already holds an artifact of another type.
+    pub(crate) fn get_or_init<T: std::any::Any + Send + Sync>(
+        &self,
+        init: impl FnOnce() -> T,
+    ) -> Option<&T> {
+        self.0.get_or_init(|| Box::new(init())).downcast_ref::<T>()
+    }
 }
 
 impl SemanticProgram {

@@ -405,7 +405,7 @@ Current implementation ownership:
 - `crates/tenferro-tensor-core/src/lib.rs` for dtype, scalar and layout
   metadata
 - `crates/tenferro-tensor/src/default_scalars.rs`, `scalar_set.rs` and
-  `erased_host.rs` for the scalar-set layer and the erased external value,
+  `types/erased_host.rs` for the scalar-set layer and the erased external value,
   all built on `TypedTensor<T, DynRank, Host>`
 - `crates/tenferro-tensor/src/types.rs` for runtime dense tensor storage and
   placement metadata

@@ -94,7 +94,12 @@ pub struct BufferPool {
 }
 
 #[derive(Debug)]
-struct SharedPool(Mutex<PoolState>);
+struct SharedPool {
+    state: Mutex<PoolState>,
+    /// Mirror of `PoolState::max_retained_capacity_bytes`, written under the
+    /// lock, so reading the bound takes no lock (#2764).
+    max_retained: std::sync::atomic::AtomicUsize,
+}
 
 #[derive(Debug)]
 struct PoolState {
@@ -478,17 +483,20 @@ impl BufferPool {
     /// ```
     pub fn with_max_retained_capacity_bytes(max_retained_capacity_bytes: usize) -> Self {
         Self {
-            state: Arc::new(SharedPool(Mutex::new(PoolState {
-                f64_pool: BTreeMap::new(),
-                f32_pool: BTreeMap::new(),
-                i32_pool: BTreeMap::new(),
-                i64_pool: BTreeMap::new(),
-                bool_pool: BTreeMap::new(),
-                c64_pool: BTreeMap::new(),
-                c32_pool: BTreeMap::new(),
-                retained_capacity_bytes: 0,
-                max_retained_capacity_bytes,
-            }))),
+            state: Arc::new(SharedPool {
+                max_retained: std::sync::atomic::AtomicUsize::new(max_retained_capacity_bytes),
+                state: Mutex::new(PoolState {
+                    f64_pool: BTreeMap::new(),
+                    f32_pool: BTreeMap::new(),
+                    i32_pool: BTreeMap::new(),
+                    i64_pool: BTreeMap::new(),
+                    bool_pool: BTreeMap::new(),
+                    c64_pool: BTreeMap::new(),
+                    c32_pool: BTreeMap::new(),
+                    retained_capacity_bytes: 0,
+                    max_retained_capacity_bytes,
+                }),
+            }),
         }
     }
 
@@ -520,7 +528,9 @@ impl BufferPool {
     /// assert_eq!(pool.max_retained_capacity_bytes(), 4096);
     /// ```
     pub fn max_retained_capacity_bytes(&self) -> usize {
-        lock_pool(&self.state).max_retained_capacity_bytes
+        self.state
+            .max_retained
+            .load(std::sync::atomic::Ordering::Acquire)
     }
 
     /// Update the maximum retained typed host-buffer capacity in bytes.
@@ -543,6 +553,10 @@ impl BufferPool {
     pub fn set_max_retained_capacity_bytes(&mut self, max_retained_capacity_bytes: usize) {
         let mut state = lock_pool(&self.state);
         state.max_retained_capacity_bytes = max_retained_capacity_bytes;
+        self.state.max_retained.store(
+            max_retained_capacity_bytes,
+            std::sync::atomic::Ordering::Release,
+        );
         state.enforce_retention_limit();
     }
 
@@ -725,7 +739,7 @@ impl BufferPool {
 // protects only scalar Vec bins and their accounting, never execution admission.
 fn lock_pool(state: &SharedPool) -> MutexGuard<'_, PoolState> {
     state
-        .0
+        .state
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner)
 }

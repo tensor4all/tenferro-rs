@@ -1,7 +1,7 @@
 use std::num::NonZeroU64;
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use crate::{AllocationDomainId, AllocationId};
+use crate::memory::{AllocationDomainId, AllocationId};
 
 use super::span::{RootBoundSpan, RootResourceExtent, SpanValidationError};
 

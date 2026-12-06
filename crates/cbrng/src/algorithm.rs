@@ -50,7 +50,7 @@ pub const MAX_WORDS_PER_BLOCK: usize = 16;
 /// );
 /// ```
 pub trait CounterRng: Copy + Send + Sync + 'static {
-    /// Stable name; part of every random operation's identity.
+    /// Stable name; part of every random operation's identity (will be, once those operations exist).
     ///
     /// # Examples
     ///
@@ -145,7 +145,7 @@ pub trait CounterRng: Copy + Send + Sync + 'static {
     fn fold_in(key: [u32; 2], data: u32) -> [u32; 2];
 }
 
-/// The algorithm attribute a random operation carries: one variant per
+/// The algorithm attribute a random operation will carry: one variant per
 /// built-in [`CounterRng`], identified by its [`NAME`](CounterRng::NAME).
 ///
 /// The default is [`Philox4x32_10`].

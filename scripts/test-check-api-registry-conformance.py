@@ -27,7 +27,7 @@ SPEC.loader.exec_module(CHECKER)
 R = "tenferro_runtime::error::Result"
 ET = "tenferro_ad::EagerTensor"
 T = "tenferro_tensor::types::Tensor"
-EXEC = "&mut dyn tenferro_runtime::runtime::engine::ExecutionEngine"
+EXEC = "&mut dyn tenferro_runtime::runtime::machinery::engine::ExecutionEngine"
 ENGINE = "&mut dyn tenferro_tensor::backend::Engine"
 SESSION = "pub fn tenferro_ad::EagerSession<'_>::"
 GRAD_SIG = f"{SESSION}grad(&mut self, &{ET}, &{ET}) -> {R}<{ET}>"
@@ -51,8 +51,8 @@ REINTRODUCED = {
     "engine argument under an excepted name": f"pub fn tenferro_ad::EagerRuntime::variable_from(&alloc::sync::Arc<Self>, {EXEC}, {T}) -> {R}<{ET}>",
     "engine argument on an _optional form": f"{SESSION}grad_optional(&mut self, {EXEC}, &{ET}, &{ET}) -> {R}<core::option::Option<{ET}>>",
     "accessor returning the other engine type": f"{SESSION}engine(&mut self) -> {ENGINE}",
-    "engine as a generic bound": f"pub fn tenferro_ad::EagerTensor::reduce<E: tenferro_runtime::runtime::engine::ExecutionEngine + ?Sized>(&self, &mut E) -> {R}<{ET}>",
-    "engine in a where clause": f"pub fn tenferro_ad::EagerTensor::reduce<E>(&self, &mut E) -> {R}<{ET}> where E: tenferro_runtime::runtime::engine::ExecutionEngine",
+    "engine as a generic bound": f"pub fn tenferro_ad::EagerTensor::reduce<E: tenferro_runtime::runtime::machinery::engine::ExecutionEngine + ?Sized>(&self, &mut E) -> {R}<{ET}>",
+    "engine in a where clause": f"pub fn tenferro_ad::EagerTensor::reduce<E>(&self, &mut E) -> {R}<{ET}> where E: tenferro_runtime::runtime::machinery::engine::ExecutionEngine",
     "concrete engine type": f"pub fn tenferro_ad::EagerTensor::sum_on(&self, &mut tenferro_cpu::CpuEngine) -> {R}<{ET}>",
     "other engine trait": f"pub fn tenferro_ad::EagerTensor::sum_on(&self, &mut dyn tenferro_runtime::ExtensionEngine) -> {R}<{ET}>",
     "copy alias outside the vocabulary": f"{SESSION}copy(&mut self, &{ET}) -> {R}<{T}>",

@@ -176,8 +176,7 @@ mod ad;
 mod api;
 pub mod backend;
 mod cpu;
-#[cfg(feature = "autodiff")]
-mod eager_composites;
+mod dtype;
 #[cfg(feature = "autodiff")]
 mod eager_ext;
 mod eig_normalize;
@@ -192,6 +191,7 @@ mod gpu;
 pub mod gpu_provider;
 mod householder;
 mod lane;
+mod options;
 pub mod prelude;
 mod rank_revealing_qr;
 mod results;
@@ -201,6 +201,7 @@ pub mod rocm_contract;
 /// Complex FFT on ROCm through rocFFT (#2489 M5).
 #[cfg(feature = "rocm")]
 pub mod rocm_fft;
+mod scalar;
 mod tensor_ext;
 mod traced;
 mod validation;
@@ -215,18 +216,11 @@ pub use ad::support::{
 #[cfg(feature = "autodiff")]
 #[cfg_attr(docsrs, doc(cfg(feature = "autodiff")))]
 pub use api::EagerLinalgOps;
-pub use api::{
-    CholeskyOptions, EigvalshOptions, LinalgOps, LinalgRepr, NormOptions, NormOrd, PinvOptions,
-    SvdvalsOptions, TracedLinalgOps, TriangularSolveOptions,
-};
+pub use api::{LinalgOps, LinalgRepr, TracedLinalgOps};
 pub use backend::LinalgBackend;
 pub use eig_normalize::normalize_eig_vectors;
 pub use error::{Error, Result};
-pub use extension::{
-    extension_module, EighBatchPolicy, EighDriver, EighGauge, EighOptions, QrGauge, QrOptions,
-    SvdDriver, SvdGauge, SvdOptions, DEFAULT_DECOMPOSITION_DERIVATIVE_EPS,
-    LINALG_EXTENSION_FAMILY_ID,
-};
+pub use extension::{extension_module, LINALG_EXTENSION_FAMILY_ID};
 
 /// Whether the loaded cuSOLVER can diagonalise a whole batch of Hermitian
 /// matrices in one launch.
@@ -279,7 +273,12 @@ pub fn cuda_batched_eigh_available() -> tenferro_tensor::Result<bool> {
 pub use flags::{Diag, KeepDims, MatOp, Side, SvdShape, Uplo};
 pub use full_piv_lu::{FullPivLuTruncated, FullPivLuTruncation};
 pub use householder::HouseholderQr;
+pub use options::{
+    CholeskyOptions, EighBatchPolicy, EighDriver, EighGauge, EighOptions, EigvalshOptions,
+    NormOptions, NormOrd, PinvOptions, QrGauge, QrOptions, SvdDriver, SvdGauge, SvdOptions,
+    SvdvalsOptions, TriangularSolveOptions, DEFAULT_DECOMPOSITION_DERIVATIVE_EPS,
+};
 pub use rank_revealing_qr::{RankRevealingQrOptions, RankRevealingQrResult};
 pub use results::{Eig, Eigh, FullPivLu, Lu, LuFactor, LuFactorSolve, Qr, Slogdet, Svd};
-pub use tensor_ext::LinalgScalar;
+pub use scalar::LinalgScalar;
 pub(crate) use tensor_ext::{OwnedLinalg, ReadLinalg};

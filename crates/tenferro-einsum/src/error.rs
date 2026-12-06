@@ -17,7 +17,7 @@
 
 use tenferro_tensor::{DType, ErrorKind, ShapeMismatch, ValidationError, ValidationKind};
 
-use crate::EINSUM_EXTENSION_FAMILY_ID;
+use crate::family::EINSUM_EXTENSION_FAMILY_ID;
 
 /// Domain-specific cause of an einsum planning failure.
 ///

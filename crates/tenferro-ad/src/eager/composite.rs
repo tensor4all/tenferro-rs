@@ -125,7 +125,7 @@ impl EagerComposite<'_, '_> {
             return Ok(None);
         }
         let bases: Vec<&EagerTensor> = values.iter().map(|value| value.base()).collect();
-        if !crate::eager_ops::broadcast_views_allowed(&bases) {
+        if !super::ops::broadcast_views_allowed(&bases) {
             return Ok(None);
         }
         for base in &bases {
@@ -139,7 +139,7 @@ impl EagerComposite<'_, '_> {
         })?;
         let reads = values
             .iter()
-            .map(|value| crate::eager_ops::trailing_broadcast_view(value.read()?, &shape))
+            .map(|value| super::ops::trailing_broadcast_view(value.read()?, &shape))
             .collect::<Result<Vec<_>>>()?;
         let out = EagerTensor::untracked_op_on_reads(
             Arc::clone(&bases[0].ctx),
@@ -266,7 +266,7 @@ impl CompositeOps for EagerComposite<'_, '_> {
         // signed axes, and a normalized axis round-trips unchanged.
         let axes = axes
             .iter()
-            .map(|&axis| crate::shape_packing::signed_axis(axis))
+            .map(|&axis| crate::axis::signed_axis(axis))
             .collect::<Result<Vec<_>>>()?;
         let axes = Some(axes.as_slice());
         Ok(EagerValue::Tensor(match op {
@@ -335,10 +335,10 @@ impl CompositeOps for EagerComposite<'_, '_> {
             .map(|value| self.tensor(value).map(Cow::into_owned))
             .collect::<Result<Vec<_>>>()?;
         let refs: Vec<&EagerTensor> = tensors.iter().collect();
-        Ok(EagerValue::Tensor(self.session.concatenate(
-            &refs,
-            crate::shape_packing::signed_axis(axis)?,
-        )?))
+        Ok(EagerValue::Tensor(
+            self.session
+                .concatenate(&refs, crate::axis::signed_axis(axis)?)?,
+        ))
     }
 
     fn pad(&mut self, value: &EagerValue, low: &[usize], high: &[usize]) -> Result<EagerValue> {
@@ -386,7 +386,7 @@ impl<'a> EagerSession<'a> {
         op: ActivationOp,
         input: &EagerTensor,
     ) -> Result<Option<EagerTensor>> {
-        if !crate::eager_ops::untracked_fast_path_allowed(&[input]) {
+        if !super::ops::untracked_fast_path_allowed(&[input]) {
             return Ok(None);
         }
         // The composite path refuses a tensor from another runtime; the fast path must too,
@@ -590,7 +590,7 @@ impl<'a> EagerSession<'a> {
     ) -> Result<EagerTensor> {
         let axes = axes
             .map(|axes| {
-                crate::shape_packing::normalize_existing_axes(
+                crate::axis::normalize_existing_axes(
                     "EagerSession::reduce_mean",
                     axes,
                     input.shape().len(),
@@ -602,7 +602,7 @@ impl<'a> EagerSession<'a> {
         // invalid axis list wins over an unsupported dtype here as it does on the
         // concrete surface.
         if let Some(axes) = axes {
-            crate::eager_ops::validate_eager_axes(
+            super::ops::validate_eager_axes(
                 "EagerSession::reduce_mean",
                 input.shape().len(),
                 axes,
@@ -635,12 +635,12 @@ impl<'a> EagerSession<'a> {
     /// `AxisOutOfBounds` validation error for an invalid axis,
     /// [`Error::ContextMismatch`] for a tensor from another runtime, or a backend error.
     pub fn softmax(&mut self, input: &EagerTensor, axis: isize) -> Result<EagerTensor> {
-        let axis = crate::shape_packing::normalize_existing_axis(
+        let axis = crate::axis::normalize_existing_axis(
             "EagerSession::softmax",
             axis,
             input.shape().len(),
         )?;
-        if crate::eager_ops::untracked_fast_path_allowed(&[input])
+        if super::ops::untracked_fast_path_allowed(&[input])
             && let Some(output) = self.engine.softmax_read(input.tensor_read(), axis)?
         {
             return EagerTensor::new_untracked_result(std::sync::Arc::clone(&input.ctx), output);
@@ -671,7 +671,7 @@ impl<'a> EagerSession<'a> {
     /// `AxisOutOfBounds` validation error for an invalid axis,
     /// [`Error::ContextMismatch`] for a tensor from another runtime, or a backend error.
     pub fn log_softmax(&mut self, input: &EagerTensor, axis: isize) -> Result<EagerTensor> {
-        let axis = crate::shape_packing::normalize_existing_axis(
+        let axis = crate::axis::normalize_existing_axis(
             "EagerSession::log_softmax",
             axis,
             input.shape().len(),
@@ -711,7 +711,7 @@ impl<'a> EagerSession<'a> {
         mask: &EagerTensor,
         axis: isize,
     ) -> Result<EagerTensor> {
-        let axis = crate::shape_packing::normalize_existing_axis(
+        let axis = crate::axis::normalize_existing_axis(
             "EagerSession::masked_softmax",
             axis,
             input.shape().len(),
@@ -752,7 +752,7 @@ impl<'a> EagerSession<'a> {
         mask: &EagerTensor,
         axis: isize,
     ) -> Result<EagerTensor> {
-        let axis = crate::shape_packing::normalize_existing_axis(
+        let axis = crate::axis::normalize_existing_axis(
             "EagerSession::masked_log_softmax",
             axis,
             input.shape().len(),
@@ -801,7 +801,7 @@ impl<'a> EagerSession<'a> {
         bias: Option<&EagerTensor>,
         eps: f64,
     ) -> Result<EagerTensor> {
-        let axis = crate::shape_packing::normalize_existing_axis(
+        let axis = crate::axis::normalize_existing_axis(
             "EagerSession::layer_norm",
             axis,
             input.shape().len(),
@@ -852,7 +852,7 @@ impl<'a> EagerSession<'a> {
         bias: Option<&EagerTensor>,
         eps: f64,
     ) -> Result<EagerTensor> {
-        let axis = crate::shape_packing::normalize_existing_axis(
+        let axis = crate::axis::normalize_existing_axis(
             "EagerSession::rms_norm",
             axis,
             input.shape().len(),
@@ -904,7 +904,7 @@ impl<'a> EagerSession<'a> {
         indices: &EagerTensor,
         axis: isize,
     ) -> Result<EagerTensor> {
-        let axis = crate::shape_packing::normalize_existing_axis(
+        let axis = crate::axis::normalize_existing_axis(
             "EagerSession::take_along_axis",
             axis,
             input.shape().len(),
