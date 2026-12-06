@@ -397,3 +397,6 @@ fn canonical_fallback_contraction_does_not_copy_operands() {
          {plain} for the plain route"
     );
 }
+
+#[path = "support/prepared_extension_destination.rs"]
+mod prepared_extension_destination;

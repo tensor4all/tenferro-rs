@@ -48,6 +48,10 @@ struct RuntimeState {
 pub struct Runtime(Arc<RuntimeState>);
 
 impl Runtime {
+    pub(in crate::runtime) fn core(&self) -> &RuntimeCore {
+        &self.0.core
+    }
+
     /// Return a consuming runtime configuration builder.
     pub fn builder() -> RuntimeConfigBuilder {
         RuntimeConfigBuilder::new()

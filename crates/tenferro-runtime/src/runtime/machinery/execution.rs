@@ -22,6 +22,7 @@ use crate::exec::{ExecInstruction, ExecProgram, ExecSlot};
 use crate::extension_cache::ExtensionCacheStore;
 use crate::graph::CompiledGraph;
 use crate::runtime::machinery::cache::RuntimeCacheSet;
+use crate::runtime::machinery::engine::ensure_engine_usable;
 use crate::runtime::machinery::preparation::{PreparedEntryKey, PreparedProgram};
 use crate::runtime::machinery::prepared_extension::{self, ExtensionExecutionDispatch};
 use crate::runtime::machinery::schedule::{
@@ -171,6 +172,7 @@ fn run_extension_callback<R>(
     engine: &mut dyn ExecutionEngine,
     callback: impl FnOnce(&mut dyn ExecutionEngine) -> Result<R>,
 ) -> Result<R> {
+    ensure_engine_usable(engine, "Runtime::run")?;
     match std::panic::catch_unwind(AssertUnwindSafe(|| callback(engine))) {
         Ok(result) => result,
         Err(payload) => {
@@ -546,7 +548,7 @@ fn validate_prepared_runtime(
     validate_prepared_epoch(runtime, prepared.epoch, caller)
 }
 
-fn validate_prepared_epoch(
+pub(super) fn validate_prepared_epoch(
     runtime: &RuntimeCore,
     prepared_epoch: crate::runtime::RuntimeEpoch,
     caller: &'static str,

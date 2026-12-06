@@ -188,6 +188,11 @@ crate's root re-exports and bring its operation trait into the local module.
 
 ## Repeated CPU eager/AD and prepared trace calls
 
+For a custom CPU extension with one output and a declared `Accumulate`
+destination mode, prepare once with `Runtime::prepare_extension_destination`.
+Pass the same signature of compact host reads and an initialized
+`Dest::accumulate(&mut output)` to `Runtime::run_extension_into` on each call.
+
 Hold one engine and one runtime and reuse both: register the engine once
 (`runtime_engine_registration(&engine)`), prepare the traced program once
 (`Runtime::prepare`), and replay it with `Runtime::run` while passing

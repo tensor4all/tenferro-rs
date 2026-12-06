@@ -46,6 +46,10 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
+- **Prepared CPU extension destinations** (#2746): `Runtime::prepare_extension_destination` and
+  `Runtime::run_extension_into` let a registered single-output extension accumulate into
+  caller-owned compact host storage. `ExecutionEngine::is_broken` lets the runtime reject
+  callbacks on engines that have been marked unusable.
 - **`tenferro_linalg::rocm_fft::fft`** (#2489, M5, feature `rocm`): a complex-to-complex FFT over all axes on an AMD GPU through
   rocFFT (c32, c64), on column-major host slices, runtime-loaded and selected by `gpu_provider` (an unavailable ROCm stack is an
   error, never a reroute). Tensor-free like `rocm_contract`; no `tenferro-fft` entry dispatches to it. No real, batched or

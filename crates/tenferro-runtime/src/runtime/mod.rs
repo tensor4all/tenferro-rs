@@ -58,6 +58,7 @@ pub use machinery::event_domain::{
     EventDomainDriver, EventDomainRun, EventToken, ImmediateEventDomainDriver,
 };
 pub use machinery::execution::Prepared;
+pub use machinery::extension_destination::PreparedExtensionDestination;
 pub use machinery::handle::{Runtime, RuntimeConfigBuilder};
 pub use machinery::snapshot::{EngineSnapshotView, RuntimeConfigSnapshot, RuntimeReconfiguration};
 pub(crate) use machinery::transfer::{

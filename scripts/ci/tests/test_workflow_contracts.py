@@ -1,6 +1,7 @@
+import fnmatch
 import json
-import re
 import os
+import re
 import subprocess
 import tempfile
 import textwrap
@@ -1120,6 +1121,7 @@ class WorkflowContractTests(unittest.TestCase):
         key_line = next(
             line for line in text.splitlines() if 'key="cuda-pjrt-archive-' in line
         )
+        archive_patterns = re.findall(r"'([^']+)'", key_line)
         embeds: set[str] = set()
         for rust_file in (ROOT / "crates").rglob("*.rs"):
             source = rust_file.read_text()
@@ -1128,18 +1130,27 @@ class WorkflowContractTests(unittest.TestCase):
                 source,
             ):
                 quoted = match.group(1)
-                repo_relative = re.sub(r"^(\.\./|/)+", "", quoted)
+                embedded = (rust_file.parent / quoted).resolve()
+                try:
+                    repo_relative = embedded.relative_to(ROOT).as_posix()
+                except ValueError:
+                    self.fail(
+                        f"{rust_file}: embedded path {quoted!r} resolves outside the repository"
+                    )
                 self.assertTrue(
-                    (ROOT / repo_relative).is_file(),
+                    embedded.is_file(),
                     f"{rust_file}: cannot resolve embedded path {quoted!r}",
                 )
                 embeds.add(repo_relative)
         self.assertTrue(embeds, "expected at least one embedded markdown input")
         for path in sorted(embeds):
-            self.assertIn(
-                f"tenferro-rs/{path}",
-                key_line,
-                f"embedded compile-time input {path} missing from archive key",
+            archive_path = f"tenferro-rs/{path}"
+            self.assertTrue(
+                any(
+                    fnmatch.fnmatchcase(archive_path, pattern)
+                    for pattern in archive_patterns
+                ),
+                f"embedded compile-time input {path} missing from archive key patterns",
             )
 
     def test_finder_only_trusts_default_branch_workflow_definitions(self) -> None:

@@ -327,6 +327,10 @@ impl tenferro_runtime::ExecutionEngine for CpuEngine {
         self.broken = true;
     }
 
+    fn is_broken(&self) -> bool {
+        self.broken
+    }
+
     fn as_any_mut(&mut self) -> &mut dyn std::any::Any {
         self
     }

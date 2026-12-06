@@ -142,6 +142,22 @@ fn extension_runtime_macro_requires_paired_session_callbacks() {
 }
 
 #[test]
+fn extension_runtime_macro_requires_a_callback_and_a_destination_mode_declaration() {
+    for argument in ["execute_into", "destination_modes"] {
+        let args = syn::parse_str::<super::RuntimeArgs>(&format!(
+            "runtime = TinyRuntime, family_id = FAMILY, op_type = TinyOp, \
+             execute_reads = read, {argument} = callback"
+        ))
+        .unwrap();
+        let error = super::expand_extension_runtime(args).unwrap_err();
+        assert_eq!(
+            error.to_string(),
+            "execute_into and destination_modes must be supplied together"
+        );
+    }
+}
+
+#[test]
 fn extension_runtime_macro_rejects_legacy_register_fn_argument() {
     let err = match syn::parse_str::<super::RuntimeArgs>(
         r#"

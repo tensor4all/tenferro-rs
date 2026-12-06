@@ -4,7 +4,7 @@ use std::sync::Arc;
 
 use crate::program::SemanticOperationView;
 use crate::ExtensionCacheStore;
-use tenferro_tensor::{Engine, Tensor, TensorRead};
+use tenferro_tensor::{Dest, DestMode, Engine, Tensor, TensorRead, TensorWrite};
 
 use crate::runtime::{
     ExecutionContextIdentity, ExecutionContextMismatch, InputSignature, PrepareError,
@@ -52,6 +52,42 @@ pub trait PreparedOperationExecutor: fmt::Debug + Send + Sync + 'static {
         extension_caches: &mut ExtensionCacheStore,
         inputs: &[TensorRead<'_>],
     ) -> crate::Result<Vec<Tensor>>;
+
+    /// Declare the destination update modes for the lifetime of this plan.
+    ///
+    /// # Examples
+    ///
+    #[doc = include_str!("../machinery/extension_destination/example.md")]
+    fn destination_modes(&self) -> &[DestMode] {
+        &[]
+    }
+
+    /// Execute synchronously with a validated, exclusively borrowed destination.
+    ///
+    /// The callback writes into the supplied storage and must honor its
+    /// declared update mode. The buffer borrows expire at the end of the call.
+    ///
+    /// # Examples
+    ///
+    #[doc = include_str!("../machinery/extension_destination/example.md")]
+    ///
+    /// # Errors
+    ///
+    /// The default returns `Error::Unsupported`. An implementation may
+    /// return a typed execution error after it starts updating the destination.
+    fn execute_into(
+        &self,
+        _context: &mut ErasedExecutionContext<'_>,
+        _extension_caches: &mut ExtensionCacheStore,
+        _inputs: &[TensorRead<'_>],
+        _dest: Dest<TensorWrite<'_>>,
+    ) -> crate::Result<()> {
+        Err(crate::Error::unsupported(
+            "prepared_operation.execute_into",
+            crate::ErrorPhase::Execution,
+            "prepared operation has no destination callback",
+        ))
+    }
 
     /// Return whether this prepared operation can execute inside a borrowed
     /// backend session.
@@ -119,7 +155,7 @@ pub type PreparedOperationExecutorHandle = Arc<dyn PreparedOperationExecutor>;
 ///
 /// Core operations are metadata-only because scheduled execution dispatches
 /// them through the selected engine's core executor. Extension operations carry
-/// an executor bridge that is invoked only by the scheduled runtime loop.
+/// an executor bridge for scheduled execution and immediate extension calls.
 ///
 /// # Examples
 ///

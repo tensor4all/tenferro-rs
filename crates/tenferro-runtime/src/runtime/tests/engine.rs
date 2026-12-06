@@ -204,13 +204,14 @@ fn engine_target_accessors_expose_the_allocation_domain() {
 }
 
 #[test]
-fn execution_engine_defaults_keep_no_caches_and_drain_immediately() {
+fn execution_engine_defaults_keep_no_caches_or_broken_state_and_drain_immediately() {
     let mut engine = HookEngine::new();
 
     let caches = engine.take_extension_caches();
     assert!(caches.is_empty());
     engine.restore_extension_caches(caches);
     engine.mark_broken();
+    assert!(!engine.is_broken(), "the default keeps no broken state");
 
     let driver = engine.event_domain_driver();
     let domain = test_domain(11);

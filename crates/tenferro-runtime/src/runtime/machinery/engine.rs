@@ -13,6 +13,7 @@ use std::sync::Arc;
 
 use tenferro_tensor::{AllocationDomainId, Engine, Tensor, TensorRead};
 
+use crate::error::{Error, ErrorPhase, Result};
 use crate::extension_cache::ExtensionCacheStore;
 use crate::runtime::{
     EngineId, EventDomainDriver, EventDomainRun, ExecutionContextIdentity,
@@ -172,6 +173,30 @@ pub trait ExecutionEngine: Engine {
     /// keeps no such state.
     fn mark_broken(&mut self) {}
 
+    /// Whether this engine refuses work after [`Self::mark_broken`] or an
+    /// unrecoverable failure of its own.
+    ///
+    /// [`crate::Runtime::run`] and [`crate::Runtime::run_extension_into`]
+    /// check it before entering an extension callback, because a callback that
+    /// only touches host slices calls no engine method that would refuse. An
+    /// engine that tracks a broken state reports it here; the default keeps
+    /// none and returns `false`.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use tenferro_cpu::CpuEngine;
+    /// use tenferro_runtime::ExecutionEngine;
+    ///
+    /// let mut engine = CpuEngine::serial();
+    /// assert!(!engine.is_broken());
+    /// engine.mark_broken();
+    /// assert!(engine.is_broken());
+    /// ```
+    fn is_broken(&self) -> bool {
+        false
+    }
+
     /// The driver that opens this engine's event-domain runs.
     ///
     /// Host engines complete each launch before it returns, which the default
@@ -223,6 +248,20 @@ pub trait ExecutionEngine: Engine {
     /// Typed access for prepared operations that execute against the concrete
     /// engine type instead of the [`Engine`] operations.
     fn as_any_mut(&mut self) -> &mut dyn Any;
+}
+
+pub(super) fn ensure_engine_usable(
+    engine: &dyn ExecutionEngine,
+    caller: &'static str,
+) -> Result<()> {
+    if engine.is_broken() {
+        return Err(Error::runtime_state(
+            caller,
+            ErrorPhase::Execution,
+            "the engine is broken by an earlier panic or failure; build a new engine",
+        ));
+    }
+    Ok(())
 }
 
 /// One output of [`crate::Runtime::run`].
