@@ -54,7 +54,7 @@ impl ExtensionOp for RuntimeOnlyExtension {
 #[test]
 fn rejects_i64_dtype_before_emitting_mlir() {
     let trace = tenferro_runtime::TraceContext::new();
-    let x = trace.input_symbolic_shape(DType::I64, 1).unwrap();
+    let x = trace.input_concrete_shape(DType::I64, &[2]).unwrap();
     let y = (&x + &x).unwrap();
     let mut compiler = GraphCompiler::new();
     let program = compiler.compile(&[&y], &[&x]).unwrap();
@@ -73,8 +73,8 @@ fn rejects_i64_dtype_before_emitting_mlir() {
 #[test]
 fn rejects_dynamic_upper_bound_extents() {
     let trace = tenferro_runtime::TraceContext::new();
-    let data = trace.input_symbolic_shape(DType::F64, 1).unwrap();
-    let size = trace.input_symbolic_shape(DType::F64, 0).unwrap();
+    let data = trace.input_concrete_shape(DType::F64, &[4]).unwrap();
+    let size = trace.input_concrete_shape(DType::F64, &[]).unwrap();
     let y = data.dynamic_truncate(&size, 0).unwrap();
     let mut compiler = GraphCompiler::new();
     let program = compiler.compile(&[&y], &[&data, &size]).unwrap();
@@ -94,7 +94,7 @@ fn rejects_dynamic_upper_bound_extents() {
 #[test]
 fn rejects_unsupported_static_op() {
     let trace = tenferro_runtime::TraceContext::new();
-    let x = trace.input_symbolic_shape(DType::F64, 1).unwrap();
+    let x = trace.input_concrete_shape(DType::F64, &[2]).unwrap();
     let y = x.maximum(&x).unwrap();
     let mut compiler = GraphCompiler::new();
     let program = compiler.compile(&[&y], &[&x]).unwrap();
@@ -107,7 +107,7 @@ fn rejects_unsupported_static_op() {
 #[test]
 fn rejects_erf_explicitly_instead_of_emitting_chlo() {
     let trace = tenferro_runtime::TraceContext::new();
-    let x = trace.input_symbolic_shape(DType::F64, 1).unwrap();
+    let x = trace.input_concrete_shape(DType::F64, &[2]).unwrap();
     let y = x.erf().unwrap();
     let mut compiler = GraphCompiler::new();
     let program = compiler.compile(&[&y], &[&x]).unwrap();
@@ -126,7 +126,7 @@ fn rejects_erf_explicitly_instead_of_emitting_chlo() {
 #[test]
 fn rejects_extension_without_standard_op_lowering() {
     let trace = tenferro_runtime::TraceContext::new();
-    let x = trace.input_symbolic_shape(DType::F64, 1).unwrap();
+    let x = trace.input_concrete_shape(DType::F64, &[2]).unwrap();
     let outputs = apply(Arc::new(RuntimeOnlyExtension), &[&x]).unwrap();
     let y = outputs.into_iter().next().unwrap();
     let mut compiler = GraphCompiler::new();

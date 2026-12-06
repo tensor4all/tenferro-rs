@@ -7,7 +7,7 @@ use tenferro_xla::lower_to_stablehlo;
 #[test]
 fn lowers_elementwise_reduce_and_static_shapes() {
     let trace = tenferro_runtime::TraceContext::new();
-    let x = trace.input_symbolic_shape(DType::F64, 2).unwrap();
+    let x = trace.input_concrete_shape(DType::F64, &[2, 3]).unwrap();
     let y = (&x + &x).unwrap().reduce_sum(Some(&[0])).unwrap();
     let mut compiler = GraphCompiler::new();
     let program = compiler.compile(&[&y], &[&x]).unwrap();
@@ -25,7 +25,7 @@ fn lowers_elementwise_reduce_and_static_shapes() {
 #[test]
 fn lowers_sum_squares_to_multiply_then_reduce() {
     let trace = tenferro_runtime::TraceContext::new();
-    let x = trace.input_symbolic_shape(DType::F64, 2).unwrap();
+    let x = trace.input_concrete_shape(DType::F64, &[2, 3]).unwrap();
     let y = x.reduce_sum_squares(Some(&[0])).unwrap();
     let mut compiler = GraphCompiler::new();
     let program = compiler.compile(&[&y], &[&x]).unwrap();
@@ -41,7 +41,7 @@ fn lowers_sum_squares_to_multiply_then_reduce() {
 #[test]
 fn lowers_phase_one_real_elementwise_ops() {
     let trace = tenferro_runtime::TraceContext::new();
-    let x = trace.input_symbolic_shape(DType::F64, 1).unwrap();
+    let x = trace.input_concrete_shape(DType::F64, &[4]).unwrap();
     let unary = x
         .abs()
         .unwrap()
@@ -89,7 +89,7 @@ fn lowers_phase_one_real_elementwise_ops() {
 #[test]
 fn lowers_structural_ops_and_convert() {
     let trace = tenferro_runtime::TraceContext::new();
-    let x = trace.input_symbolic_shape(DType::F32, 1).unwrap();
+    let x = trace.input_concrete_shape(DType::F32, &[3]).unwrap();
     let y = x
         .broadcast_in_dim(&[2, 3], &[1])
         .unwrap()
@@ -117,8 +117,8 @@ fn lowers_structural_ops_and_convert() {
 #[test]
 fn lowers_unbatched_dot_general() {
     let trace = tenferro_runtime::TraceContext::new();
-    let lhs = trace.input_symbolic_shape(DType::F64, 2).unwrap();
-    let rhs = trace.input_symbolic_shape(DType::F64, 2).unwrap();
+    let lhs = trace.input_concrete_shape(DType::F64, &[2, 3]).unwrap();
+    let rhs = trace.input_concrete_shape(DType::F64, &[3, 4]).unwrap();
     let product = lhs
         .dot_general(
             &rhs,
@@ -188,8 +188,8 @@ fn compile_nary_einsum() -> tenferro_runtime::CompiledGraph {
 #[test]
 fn batched_dot_general_transposes_stablehlo_batch_first_result() {
     let trace = tenferro_runtime::TraceContext::new();
-    let lhs = trace.input_symbolic_shape(DType::F64, 3).unwrap();
-    let rhs = trace.input_symbolic_shape(DType::F64, 3).unwrap();
+    let lhs = trace.input_concrete_shape(DType::F64, &[5, 2, 3]).unwrap();
+    let rhs = trace.input_concrete_shape(DType::F64, &[5, 3, 4]).unwrap();
     let product = lhs
         .dot_general(
             &rhs,
@@ -217,8 +217,8 @@ fn batched_dot_general_transposes_stablehlo_batch_first_result() {
 #[test]
 fn equal_extent_batched_dot_general_still_transposes_batch_last_result() {
     let trace = tenferro_runtime::TraceContext::new();
-    let lhs = trace.input_symbolic_shape(DType::F64, 3).unwrap();
-    let rhs = trace.input_symbolic_shape(DType::F64, 3).unwrap();
+    let lhs = trace.input_concrete_shape(DType::F64, &[2, 2, 2]).unwrap();
+    let rhs = trace.input_concrete_shape(DType::F64, &[2, 2, 2]).unwrap();
     let product = lhs
         .dot_general(
             &rhs,
