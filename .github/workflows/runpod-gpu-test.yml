@@ -966,9 +966,13 @@ jobs:
           set -euo pipefail
 
           # A run without a PR head has no required check to publish. That is the
-          # ordinary `main` push case: the triggering CI run is a pull_request
-          # run, but the push itself belongs to no pull request, so authorize
-          # publishes no policy and this step has nothing to send. Report the
+          # case of a run that belongs to no pull request. Neither this workflow
+          # nor "CI PR workspace tests" has a `push` trigger; this workflow runs
+          # on `workflow_dispatch` and on `workflow_run` of that CI workflow,
+          # which itself runs on `pull_request`, `schedule` (nightly on main) and
+          # `workflow_dispatch`. A scheduled or dispatched upstream run, or a
+          # dispatch without a PR, has no PR head, so authorize publishes no
+          # policy and this step has nothing to send. Report the
           # reason and succeed, because a red run nobody can act on is
           # indistinguishable from a real gate failure (#2391).
           if [ -z "${TARGET_HEAD_SHA}" ]; then
