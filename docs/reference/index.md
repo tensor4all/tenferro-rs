@@ -12,3 +12,4 @@ live under [Plans](../plans/), not this active reference index.
 | [ad-graph-experiments.md](./ad-graph-experiments.md) | Earlier experiments informing fragment-based AD design |
 | [libtorch.md](./libtorch.md) | PyTorch/libtorch C++ tensor infrastructure survey |
 | [pytorch-dense-cpu-parity.md](./pytorch-dense-cpu-parity.md) | Dense CPU parity audit against PyTorch |
+| [correctness-matrix.md](./correctness-matrix.md) | Generated correctness matrix: oracle replay results by op, dtype, case class and AD kind |
