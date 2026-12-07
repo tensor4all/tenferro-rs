@@ -386,12 +386,18 @@ class WorkflowContractTests(unittest.TestCase):
         self.assertEqual(
             re.findall(r'^[ \t]+check_permission "[^\n]+$', text, re.MULTILINE),
             [
-                '            check_permission "${pr_author}" "PR author"',
-                '            check_permission "${WORKFLOW_RUN_ACTOR}" "Source workflow actor"',
                 # A manual PR dispatch never checks the PR author: the
                 # dispatching maintainer's approval of the head is the trust
                 # decision, for a fork and a same-repo PR alike.
                 '            check_permission "${GITHUB_ACTOR}" "Workflow actor"',
+            ],
+        )
+        # workflow_run authorizes through the trust classifier (#2981).
+        self.assertEqual(
+            re.findall(r'^[ \t]+check_pr_trust "[^\n]+$', text, re.MULTILINE),
+            [
+                '            check_pr_trust "${pr_author}" "PR author"',
+                '            check_pr_trust "${WORKFLOW_RUN_ACTOR}" "Source workflow actor"',
             ],
         )
         manual = text[text.index('if [ "${MANUAL_PR_NUMBER}" -gt 0 ]; then') :]
