@@ -57,6 +57,8 @@ so CI reproduces the whole supported database when the default branch moves.
 
 ## Links
 
+- Generated results page: [Correctness matrix](../reference/correctness-matrix.md)
+  (`scripts/gen-correctness-matrix.py`)
 - Test source: `crates/tenferro-linalg/tests/integration/oracle_replay.rs` (crate-local,
   nightly)
 - Oracle database: `third_party/tensor-ad-oracles/`
