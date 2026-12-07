@@ -329,18 +329,6 @@ fn plans_over_the_byte_limit_are_not_remembered_and_match_the_general_path() {
 #[test]
 fn requests_the_table_does_not_specialise_run_the_general_path() {
     let mut engine = CpuEngine::serial();
-    // f32, rank 3 and a view operand all bypass the table.
-    let a32 = Tensor::from_vec_col_major(vec![2, 2], vec![1.0_f32; 4]).unwrap();
-    let mut o32 = Tensor::from_vec_col_major(vec![2, 2], vec![0.0_f32; 4]).unwrap();
-    engine
-        .dot_general_read_into(
-            TensorRead::from_tensor(&a32),
-            TensorRead::from_tensor(&a32),
-            &matmul_config(),
-            TensorWrite::from_tensor(&mut o32),
-        )
-        .unwrap();
-    assert_eq!(o32.as_slice::<f32>().unwrap(), &[2.0; 4]);
     // A shape error is still the general path's error.
     let a = Tensor::from_vec_col_major(vec![2, 3], vec![1.0_f64; 6]).unwrap();
     let b = Tensor::from_vec_col_major(vec![2, 2], vec![1.0_f64; 4]).unwrap();
@@ -451,4 +439,87 @@ fn direct_gemm_replay_is_bitwise_the_plan_replay() {
         fast.dot_l1.direct_runs() > 0,
         "the direct GEMM path must be exercised"
     );
+}
+
+#[test]
+fn single_precision_hits_are_bitwise_the_general_path() {
+    use num_complex::Complex32;
+    use tenferro_tensor::DType;
+    let mut fast = CpuEngine::serial();
+    let mut general = CpuEngine::serial();
+    for &n in &[2_usize, 4, 7, 16] {
+        let len = n * n;
+        let a32 = Tensor::from_vec_col_major(
+            vec![n, n],
+            f64_data(len, 1.0).into_iter().map(|x| x as f32).collect(),
+        )
+        .unwrap();
+        let b32 = Tensor::from_vec_col_major(
+            vec![n, n],
+            f64_data(len, 2.0).into_iter().map(|x| x as f32).collect(),
+        )
+        .unwrap();
+        let c = |v: Vec<Complex64>| -> Vec<Complex32> {
+            v.into_iter()
+                .map(|z| Complex32::new(z.re as f32, z.im as f32))
+                .collect()
+        };
+        let a_c = Tensor::from_vec_col_major(vec![n, n], c(c64_data(len, 1.0))).unwrap();
+        let b_c = Tensor::from_vec_col_major(vec![n, n], c(c64_data(len, 2.0))).unwrap();
+        for (a, b) in [(&a32, &b32), (&a_c, &b_c)] {
+            let dtype = a.dtype();
+            let acc = || DotGeneralAccumulation::overwrite(dtype).unwrap();
+            let zeros = |n: usize| {
+                match dtype {
+                    DType::F32 => Tensor::from_vec_col_major(vec![n, n], vec![0.0_f32; n * n]),
+                    _ => Tensor::from_vec_col_major(
+                        vec![n, n],
+                        vec![Complex32::new(0.0, 0.0); n * n],
+                    ),
+                }
+                .unwrap()
+            };
+            let mut expected = zeros(n);
+            let view = match dtype {
+                DType::F32 => TensorView::F32(a.as_typed::<f32>().unwrap().as_view()),
+                _ => TensorView::C32(a.as_typed::<Complex32>().unwrap().as_view()),
+            };
+            general
+                .dot_general_read_into_accum(
+                    TensorRead::from_view(view),
+                    TensorRead::from_tensor(b),
+                    &matmul_config(),
+                    acc(),
+                    TensorWrite::from_tensor(&mut expected),
+                )
+                .unwrap();
+            let before = fast.dot_l1.stats();
+            for call in 0..3 {
+                let mut out = zeros(n);
+                fast.dot_general_read_into_accum(
+                    TensorRead::from_tensor(a),
+                    TensorRead::from_tensor(b),
+                    &matmul_config(),
+                    acc(),
+                    TensorWrite::from_tensor(&mut out),
+                )
+                .unwrap();
+                match dtype {
+                    DType::F32 => assert_eq!(
+                        out.as_slice::<f32>().unwrap(),
+                        expected.as_slice::<f32>().unwrap(),
+                        "n {n} call {call}"
+                    ),
+                    _ => assert_eq!(
+                        out.as_slice::<Complex32>().unwrap(),
+                        expected.as_slice::<Complex32>().unwrap(),
+                        "n {n} call {call}"
+                    ),
+                }
+            }
+            let after = fast.dot_l1.stats();
+            assert_eq!(after.fills - before.fills, 1);
+            assert_eq!(after.hits - before.hits, 2);
+        }
+    }
 }

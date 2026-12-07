@@ -1102,8 +1102,9 @@ fn dispatch_initialized(
 ///
 /// Public signatures take the reads by value (one move at the entry); everything
 /// below borrows them (#2769 D2). The one validation pass is
-/// [`crate::dot_runtime::validate_dot_general`]; its dtype, output-shape and
-/// scalar checks are not repeated here (#2769 D3).
+/// [`crate::dot_runtime::validate_dot_general`], run by the caller; its result
+/// is passed in and the dtype, output-shape and scalar checks are not repeated
+/// here (#2769 D3).
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn dot_into(
     exec: &mut Exec<'_>,
@@ -1113,9 +1114,9 @@ pub(crate) fn dot_into(
     rhs: &TensorRead<'_>,
     config: &DotGeneralConfig,
     accumulation: DotGeneralAccumulation,
+    validated: &crate::dot_runtime::ValidatedDotGeneral<'_>,
     out: &mut TensorWrite<'_>,
 ) -> crate::Result<cpueinsum::ExecutionRoute> {
-    let validated = crate::dot_runtime::validate_dot_general(lhs, rhs, out, config, accumulation)?;
     debug_assert_eq!(lhs.dtype(), validated.dtype());
     debug_assert_eq!(rhs.dtype(), validated.dtype());
     debug_assert_eq!(out.dtype(), validated.dtype());

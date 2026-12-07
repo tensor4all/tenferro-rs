@@ -1242,8 +1242,9 @@ fn matrix_norm<B: LinalgBackend + ?Sized>(
     ord: Option<f64>,
     backend: &mut B,
 ) -> tenferro_tensor::Result<Tensor> {
-    let matrix = move_axes_to_front(input, axes, backend)?;
+    let identity_axes = axes.iter().enumerate().all(|(index, &axis)| index == axis);
     if matches!(ord, Some(2.0) | Some(-2.0)) {
+        let matrix = move_axes_to_front(input, axes, backend)?;
         let (_, singular_values, _) = three(backend.svd(&matrix)?, "norm")?;
         return if ord == Some(2.0) {
             reduce_max(&singular_values, &[0], backend)
@@ -1252,7 +1253,13 @@ fn matrix_norm<B: LinalgBackend + ?Sized>(
         };
     }
 
-    let abs = backend.abs_read(TensorRead::from_tensor(&matrix))?;
+    // `abs_read` takes any read, so an identity axis order needs no staging copy.
+    let abs = if identity_axes {
+        backend.abs_read(input)?
+    } else {
+        let matrix = move_axes_to_front(input, axes, backend)?;
+        backend.abs_read(TensorRead::from_tensor(&matrix))?
+    };
     match ord {
         None => frobenius_norm(&abs, &[0, 1], backend),
         Some(p) if p == f64::INFINITY => row_sum_norm(&abs, true, backend),

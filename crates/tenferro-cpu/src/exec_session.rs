@@ -254,7 +254,9 @@ impl CpuEngine {
         else {
             return None;
         };
-        if !matches!(l.dtype(), DType::F64 | DType::C64) || l.shape().len() != 2 {
+        if !matches!(l.dtype(), DType::F64 | DType::C64 | DType::F32 | DType::C32)
+            || l.shape().len() != 2
+        {
             return None;
         }
         self.check_entry("dot_general").ok()?;
@@ -851,6 +853,13 @@ impl SessionCachedDot for CpuEngine {
             DType::F32 | DType::F64 | DType::C32 | DType::C64
         ) {
             return self.run_contraction(|exec, _buffers, plans| {
+                let validated = crate::dot_runtime::validate_dot_general(
+                    &lhs,
+                    &rhs,
+                    &out,
+                    config,
+                    accumulation,
+                )?;
                 crate::contraction::dot_into(
                     exec,
                     plans,
@@ -859,6 +868,7 @@ impl SessionCachedDot for CpuEngine {
                     &rhs,
                     config,
                     accumulation,
+                    &validated,
                     &mut out,
                 )
                 .map(|_route| ())
