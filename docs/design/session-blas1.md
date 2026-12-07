@@ -15,6 +15,7 @@ Add object-safe default methods directly to `Engine`:
 ```rust
 fn vdot_read(&mut self, lhs: TensorRead<'_>, rhs: TensorRead<'_>) -> Result<Tensor>;
 fn norm_squared_read(&mut self, input: TensorRead<'_>) -> Result<Tensor>;
+fn norm_read(&mut self, input: TensorRead<'_>) -> Result<Tensor>;
 fn axpby_read_into_accum(
     &mut self,
     alpha: ContractionScalar,
@@ -40,6 +41,7 @@ Shared backend-neutral validation runs before allocation or destination mutation
 
 - `vdot_read`: identical dtype, shape, element count, and compatible placement; result is a rank-0 tensor of the input dtype; computes `sum(conj(lhs) * rhs)`.
 - `norm_squared_read`: supported dtype and placement; result is rank-0 F32 for F32/C32 and F64 for F64/C64; computes the real nonnegative sum of squared magnitudes without `sqrt`.
+- `norm_read`: supported dtype and placement; result is rank-0 F32 for F32/C32 and F64 for F64/C64; computes the scaled Euclidean norm `‖x‖₂` without intermediate overflow or underflow. Empty tensors return `0.0`, `NaN` propagates as `NaN`, and `±Inf` without `NaN` yields `+Inf`.
 - `axpby_read_into_accum`: exact x/y shape, dtype, placement, scalar dtype, write-injective destination (compact, strided, or offset), and conservative x/y non-overlap. All failures occur before mutation. It computes `y <- alpha*x + beta*y` in one destination pass and deliberately reads the old destination, so `beta = 0` still propagates an old NaN.
 - `scale_read_into`: the same shape, dtype, placement, scalar dtype, write-injective destination, and conservative x/y non-overlap rules. It computes `y <- alpha*x` without reading any destination element, so a NaN/Inf-filled destination is fully overwritten. All failures occur before mutation.
 
@@ -54,6 +56,13 @@ Reuse the existing optimized dot-general provider. Contract every axis, allocate
 ### Norm squared
 
 Use `strided_kernel::reduce` directly over the input view with a squared-magnitude map and real addition identity. Dispatch dtype once. Execute under the owning `CpuExecutionContext`; no `conj(x)*x` tensor is created.
+
+### Scaled Euclidean norm
+
+Use `strided_kernel::reduce` directly over the input view with no full-size tensor temporary:
+
+- For `F32` and `C32`, widen components to `f64`, sum squared magnitudes in `f64` (covering the entire normal and subnormal `f32` range without overflow or underflow), and cast `sqrt` back to `f32`.
+- For `F64` and `C64`, reduce through Blue's three-bucket scaled accumulator (`sbig`, `smed`, `ssml`) as an associative monoid under componentwise addition, then recombine in the scaled domain so norms across the normal and subnormal `f64` range never overflow or underflow intermediate squares.
 
 ### Fused AXPBY
 
@@ -75,6 +84,7 @@ The compact path wraps `x` and the destination bytes as one-dimensional `Strided
 - Invalid dtype/shape/placement/scalar/overlap cases prove destination bytes unchanged.
 - `scale_read_into` overwrites NaN-filled F64 and C64 destinations with the exact expected values; compact and strided/offset destinations are covered, and bytes outside a destination region stay unchanged.
 - Invalid scale dtype/shape/scalar/overlap cases prove destination bytes unchanged, while AXPBY with `beta = 0` still propagates an old destination NaN.
+- Overflow/underflow and special-value regression cases for `norm_read` across `F32`/`F64`/`C32`/`C64` (`1e200`, `1e-200`, `1e30_f32`, `1e-30_f32`, subnormals, mixed buckets, `NaN`, `Inf`, empty, rank-0, strided views, and multi-thread reductions).
 - A fake unsupported session returns typed `Unsupported` and records no transfer/fallback.
 - Allocation instrumentation proves norm and fused AXPBY allocate no full-size temporary; VDOT allocates only rank-0 output plus provider-bounded bookkeeping.
 - A downstream-style CG microfixture uses `copy_read_into`, VDOT, norm-squared, and AXPBY without manual element loops.
@@ -82,7 +92,7 @@ The compact path wraps `x` and the destination bytes as one-dimensional `Strided
 
 ## Numerical order
 
-VDOT follows the selected dot provider's reduction order. Norm-squared follows strided-kernel reduction order. Results are tested with dtype-appropriate tolerances rather than bitwise equality. AXPBY and scale are elementwise and deterministic for a fixed scalar implementation.
+VDOT follows the selected dot provider's reduction order. Norm-squared and scaled Euclidean norm follow strided-kernel reduction order. Results are tested with dtype-appropriate tolerances rather than bitwise equality. AXPBY and scale are elementwise and deterministic for a fixed scalar implementation.
 
 ## Non-goals
 

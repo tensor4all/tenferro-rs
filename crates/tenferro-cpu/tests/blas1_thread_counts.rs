@@ -103,6 +103,19 @@ fn vdot_and_norm_squared_hold_across_thread_counts_and_lengths() {
                 "norm_squared(owned) threads={threads} len={len}: {norm} vs {expected_norm}"
             );
 
+            let expected_euclid = expected_norm.sqrt();
+            let euclid_tol = 1e-12 * (1.0 + expected_euclid);
+            let euclid = run(&mut backend, |session| {
+                session.norm_read(TensorRead::from_tensor(&lhs))
+            })
+            .unwrap()
+            .unwrap();
+            let euclid = euclid.as_slice::<f64>().unwrap()[0];
+            assert!(
+                (euclid - expected_euclid).abs() <= euclid_tol,
+                "norm_read(owned) threads={threads} len={len}: {euclid} vs {expected_euclid}"
+            );
+
             // The same operands as views, which is the path a backend adapter
             // takes when the buffer it holds is larger than the operand.
             let dot = run(&mut backend, |session| {
@@ -125,6 +138,17 @@ fn vdot_and_norm_squared_hold_across_thread_counts_and_lengths() {
             assert!(
                 (norm - expected_norm).abs() <= tolerance,
                 "norm_squared(view) threads={threads} len={len}: {norm} vs {expected_norm}"
+            );
+
+            let euclid = run(&mut backend, |session| {
+                session.norm_read(flat_view(&lhs, len))
+            })
+            .unwrap()
+            .unwrap();
+            let euclid = euclid.as_slice::<f64>().unwrap()[0];
+            assert!(
+                (euclid - expected_euclid).abs() <= euclid_tol,
+                "norm_read(view) threads={threads} len={len}: {euclid} vs {expected_euclid}"
             );
         }
     }

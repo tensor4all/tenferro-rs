@@ -393,12 +393,13 @@ pub(crate) fn reduce_sum_squares(
 }
 
 /// The typed tensor behind a read's tensor, or this module's refusal for one.
-fn norm_squared_operand<T: tenferro_tensor::TensorScalar>(
-    tensor: &Tensor,
-) -> crate::Result<&TypedTensor<T>> {
+fn norm_operand<'a, T: tenferro_tensor::TensorScalar>(
+    op: &'static str,
+    tensor: &'a Tensor,
+) -> crate::Result<&'a TypedTensor<T>> {
     tensor
         .as_typed::<T>()
-        .ok_or_else(|| unsupported_sum_squares_dtype("Engine::norm_squared_read", tensor.dtype()))
+        .ok_or_else(|| unsupported_sum_squares_dtype(op, tensor.dtype()))
 }
 
 pub(crate) fn norm_squared_read(
@@ -406,72 +407,324 @@ pub(crate) fn norm_squared_read(
     input: TensorRead<'_>,
     exec: Exec<'_>,
 ) -> crate::Result<Tensor> {
+    let op = "Engine::norm_squared_read";
     match input {
         TensorRead::Tensor(tensor) => match tensor.dtype() {
             #[cfg(feature = "dtype-f32")]
             DType::F32 => {
-                let input = norm_squared_operand::<f32>(tensor)?;
-                let view = typed_view("Engine::norm_squared_read", input)?;
+                let input = norm_operand::<f32>(op, tensor)?;
+                let view = typed_view(op, input)?;
                 let value = norm_squared_scalar(&view, |x| x * x, 0.0_f32, exec)?;
                 pooled_scalar_f32(buffers, value)
             }
             #[cfg(feature = "dtype-f64")]
             DType::F64 => {
-                let input = norm_squared_operand::<f64>(tensor)?;
-                let view = typed_view("Engine::norm_squared_read", input)?;
+                let input = norm_operand::<f64>(op, tensor)?;
+                let view = typed_view(op, input)?;
                 let value = norm_squared_scalar(&view, |x| x * x, 0.0_f64, exec)?;
                 pooled_scalar_f64(buffers, value)
             }
             #[cfg(feature = "dtype-c32")]
             DType::C32 => {
-                let input = norm_squared_operand::<Complex32>(tensor)?;
-                let view = typed_view("Engine::norm_squared_read", input)?;
+                let input = norm_operand::<Complex32>(op, tensor)?;
+                let view = typed_view(op, input)?;
                 let value = norm_squared_scalar(&view, |x| x.norm_sqr(), 0.0_f32, exec)?;
                 pooled_scalar_f32(buffers, value)
             }
             #[cfg(feature = "dtype-c64")]
             DType::C64 => {
-                let input = norm_squared_operand::<Complex64>(tensor)?;
-                let view = typed_view("Engine::norm_squared_read", input)?;
+                let input = norm_operand::<Complex64>(op, tensor)?;
+                let view = typed_view(op, input)?;
                 let value = norm_squared_scalar(&view, |x| x.norm_sqr(), 0.0_f64, exec)?;
                 pooled_scalar_f64(buffers, value)
             }
-            _ => Err(unsupported_sum_squares_dtype(
-                "Engine::norm_squared_read",
-                tensor.dtype(),
-            )),
+            _ => Err(unsupported_sum_squares_dtype(op, tensor.dtype())),
         },
         TensorRead::View(input) => match input {
             #[cfg(feature = "dtype-f32")]
             TensorView::F32(input) => {
-                let view = typed_view_from_view("Engine::norm_squared_read", &input)?;
+                let view = typed_view_from_view(op, &input)?;
                 let value = norm_squared_scalar(&view, |x| x * x, 0.0_f32, exec)?;
                 pooled_scalar_f32(buffers, value)
             }
             #[cfg(feature = "dtype-f64")]
             TensorView::F64(input) => {
-                let view = typed_view_from_view("Engine::norm_squared_read", &input)?;
+                let view = typed_view_from_view(op, &input)?;
                 let value = norm_squared_scalar(&view, |x| x * x, 0.0_f64, exec)?;
                 pooled_scalar_f64(buffers, value)
             }
             #[cfg(feature = "dtype-c32")]
             TensorView::C32(input) => {
-                let view = typed_view_from_view("Engine::norm_squared_read", &input)?;
+                let view = typed_view_from_view(op, &input)?;
                 let value = norm_squared_scalar(&view, |x| x.norm_sqr(), 0.0_f32, exec)?;
                 pooled_scalar_f32(buffers, value)
             }
             #[cfg(feature = "dtype-c64")]
             TensorView::C64(input) => {
-                let view = typed_view_from_view("Engine::norm_squared_read", &input)?;
+                let view = typed_view_from_view(op, &input)?;
                 let value = norm_squared_scalar(&view, |x| x.norm_sqr(), 0.0_f64, exec)?;
                 pooled_scalar_f64(buffers, value)
             }
-            _ => Err(unsupported_sum_squares_dtype(
-                "Engine::norm_squared_read",
-                input.dtype(),
-            )),
+            _ => Err(unsupported_sum_squares_dtype(op, input.dtype())),
         },
     }
+}
+
+/// Scaled Euclidean norm `‖x‖₂` avoiding intermediate overflow and underflow.
+pub(crate) fn norm_read(
+    buffers: &mut BufferPool,
+    input: TensorRead<'_>,
+    exec: Exec<'_>,
+) -> crate::Result<Tensor> {
+    let op = "Engine::norm_read";
+    match input {
+        TensorRead::Tensor(tensor) => match tensor.dtype() {
+            #[cfg(feature = "dtype-f32")]
+            DType::F32 => {
+                let input = norm_operand::<f32>(op, tensor)?;
+                let view = typed_view(op, input)?;
+                let value = norm_f32_scalar(&view, exec)?;
+                pooled_scalar_f32(buffers, value)
+            }
+            #[cfg(feature = "dtype-f64")]
+            DType::F64 => {
+                let input = norm_operand::<f64>(op, tensor)?;
+                let view = typed_view(op, input)?;
+                let value = norm_f64_scalar(&view, exec)?;
+                pooled_scalar_f64(buffers, value)
+            }
+            #[cfg(feature = "dtype-c32")]
+            DType::C32 => {
+                let input = norm_operand::<Complex32>(op, tensor)?;
+                let view = typed_view(op, input)?;
+                let value = norm_c32_scalar(&view, exec)?;
+                pooled_scalar_f32(buffers, value)
+            }
+            #[cfg(feature = "dtype-c64")]
+            DType::C64 => {
+                let input = norm_operand::<Complex64>(op, tensor)?;
+                let view = typed_view(op, input)?;
+                let value = norm_c64_scalar(&view, exec)?;
+                pooled_scalar_f64(buffers, value)
+            }
+            _ => Err(unsupported_sum_squares_dtype(op, tensor.dtype())),
+        },
+        TensorRead::View(input) => match input {
+            #[cfg(feature = "dtype-f32")]
+            TensorView::F32(input) => {
+                let view = typed_view_from_view(op, &input)?;
+                let value = norm_f32_scalar(&view, exec)?;
+                pooled_scalar_f32(buffers, value)
+            }
+            #[cfg(feature = "dtype-f64")]
+            TensorView::F64(input) => {
+                let view = typed_view_from_view(op, &input)?;
+                let value = norm_f64_scalar(&view, exec)?;
+                pooled_scalar_f64(buffers, value)
+            }
+            #[cfg(feature = "dtype-c32")]
+            TensorView::C32(input) => {
+                let view = typed_view_from_view(op, &input)?;
+                let value = norm_c32_scalar(&view, exec)?;
+                pooled_scalar_f32(buffers, value)
+            }
+            #[cfg(feature = "dtype-c64")]
+            TensorView::C64(input) => {
+                let view = typed_view_from_view(op, &input)?;
+                let value = norm_c64_scalar(&view, exec)?;
+                pooled_scalar_f64(buffers, value)
+            }
+            _ => Err(unsupported_sum_squares_dtype(op, input.dtype())),
+        },
+    }
+}
+
+#[cfg(feature = "dtype-f32")]
+fn norm_f32_scalar(
+    input: &strided_kernel::StridedView<'_, f32>,
+    exec: Exec<'_>,
+) -> crate::Result<f32> {
+    // f64 squares cover the full f32 range (including subnormals up to f32::MAX)
+    // without intermediate overflow or underflow.
+    let sum = reduce(
+        input,
+        |x| {
+            let v = f64::from(x);
+            v * v
+        },
+        |lhs, rhs| lhs + rhs,
+        0.0_f64,
+        exec,
+    )
+    .map_err(|err| crate::Error::backend_source("Engine::norm_read", err))?;
+    Ok(sum.sqrt() as f32)
+}
+
+#[cfg(feature = "dtype-c32")]
+fn norm_c32_scalar(
+    input: &strided_kernel::StridedView<'_, Complex32>,
+    exec: Exec<'_>,
+) -> crate::Result<f32> {
+    let sum = reduce(
+        input,
+        |z| {
+            let re = f64::from(z.re);
+            let im = f64::from(z.im);
+            re * re + im * im
+        },
+        |lhs, rhs| lhs + rhs,
+        0.0_f64,
+        exec,
+    )
+    .map_err(|err| crate::Error::backend_source("Engine::norm_read", err))?;
+    Ok(sum.sqrt() as f32)
+}
+
+/// Blue's three-bucket scaled Euclidean norm accumulator (`sbig`, `smed`, `ssml`)
+/// for `f64` / `Complex64`, avoiding intermediate overflow and underflow while
+/// forming an associative monoid under componentwise addition.
+#[cfg(feature = "dtype-f64")]
+#[derive(Clone, Copy)]
+struct BlueNormAccum {
+    sbig: f64,
+    smed: f64,
+    ssml: f64,
+}
+
+#[cfg(feature = "dtype-f64")]
+impl BlueNormAccum {
+    const fn pow2(exp: i32) -> f64 {
+        // INVARIANT: `exp` is one of the fixed IEEE-754 f64 Blue-scaling exponents
+        // in [-563, 563], strictly within normal biased exponent bounds [1, 2046].
+        let bits = ((1023_i32 + exp) as u64) << 52;
+        f64::from_bits(bits)
+    }
+
+    const TSML: f64 = Self::pow2(-511);
+    const TBIG: f64 = Self::pow2(486);
+    const SSML: f64 = Self::pow2(563);
+    const SBIG: f64 = Self::pow2(-563);
+
+    const ZERO: Self = Self {
+        sbig: 0.0,
+        smed: 0.0,
+        ssml: 0.0,
+    };
+
+    #[inline]
+    fn push(&mut self, x: f64) {
+        let ax = x.abs();
+        if ax.is_nan() {
+            self.smed += ax;
+        } else if ax > Self::TBIG {
+            let v = ax * Self::SBIG;
+            self.sbig += v * v;
+        } else if ax < Self::TSML {
+            let v = ax * Self::SSML;
+            self.ssml += v * v;
+        } else {
+            self.smed += ax * ax;
+        }
+    }
+
+    #[inline]
+    fn from_real(x: f64) -> Self {
+        let mut acc = Self::ZERO;
+        acc.push(x);
+        acc
+    }
+
+    #[cfg(feature = "dtype-c64")]
+    #[inline]
+    fn from_complex(z: Complex64) -> Self {
+        let mut acc = Self::ZERO;
+        acc.push(z.re);
+        acc.push(z.im);
+        acc
+    }
+
+    #[inline]
+    fn combine(self, rhs: Self) -> Self {
+        Self {
+            sbig: self.sbig + rhs.sbig,
+            smed: self.smed + rhs.smed,
+            ssml: self.ssml + rhs.ssml,
+        }
+    }
+
+    fn finish(self) -> f64 {
+        if self.sbig.is_nan() || self.smed.is_nan() || self.ssml.is_nan() {
+            return f64::NAN;
+        }
+        if self.sbig > 0.0 {
+            if self.sbig.is_infinite() {
+                return f64::INFINITY;
+            }
+            let abig = self.sbig.sqrt();
+            if self.smed > 0.0 {
+                let amed = self.smed.sqrt() * Self::SBIG;
+                let (ymax, ymin) = if abig >= amed {
+                    (abig, amed)
+                } else {
+                    (amed, abig)
+                };
+                return (ymax * (1.0 + (ymin / ymax).powi(2)).sqrt()) / Self::SBIG;
+            }
+            return abig / Self::SBIG;
+        }
+        if self.smed > 0.0 {
+            if self.smed.is_infinite() {
+                return f64::INFINITY;
+            }
+            let ymed = self.smed.sqrt();
+            if self.ssml > 0.0 {
+                let ysml = self.ssml.sqrt() / Self::SSML;
+                let (ymax, ymin) = if ymed >= ysml {
+                    (ymed, ysml)
+                } else {
+                    (ysml, ymed)
+                };
+                return ymax * (1.0 + (ymin / ymax).powi(2)).sqrt();
+            }
+            return ymed;
+        }
+        if self.ssml > 0.0 {
+            return self.ssml.sqrt() / Self::SSML;
+        }
+        0.0
+    }
+}
+
+#[cfg(feature = "dtype-f64")]
+fn norm_f64_scalar(
+    input: &strided_kernel::StridedView<'_, f64>,
+    exec: Exec<'_>,
+) -> crate::Result<f64> {
+    let acc = reduce(
+        input,
+        BlueNormAccum::from_real,
+        BlueNormAccum::combine,
+        BlueNormAccum::ZERO,
+        exec,
+    )
+    .map_err(|err| crate::Error::backend_source("Engine::norm_read", err))?;
+    Ok(acc.finish())
+}
+
+#[cfg(feature = "dtype-c64")]
+fn norm_c64_scalar(
+    input: &strided_kernel::StridedView<'_, Complex64>,
+    exec: Exec<'_>,
+) -> crate::Result<f64> {
+    let acc = reduce(
+        input,
+        BlueNormAccum::from_complex,
+        BlueNormAccum::combine,
+        BlueNormAccum::ZERO,
+        exec,
+    )
+    .map_err(|err| crate::Error::backend_source("Engine::norm_read", err))?;
+    Ok(acc.finish())
 }
 
 fn norm_squared_scalar<T, U, M>(

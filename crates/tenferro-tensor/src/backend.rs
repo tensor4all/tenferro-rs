@@ -3885,11 +3885,44 @@ pub fn validate_vdot_read(lhs: &TensorRead<'_>, rhs: &TensorRead<'_>) -> crate::
     validate_compatible_placement(op, lhs, rhs)
 }
 
+/// Validate shared dtype and shape product for BLAS-1 norm operations.
+///
+/// # Errors
+///
+/// Returns [`Error::Unsupported`] when `input.dtype()` is not one of the
+/// supported BLAS-1 floating/complex dtypes (`F32`, `F64`, `C32`, `C64`), or
+/// [`Error::Validation`] when `input.shape()` overflows `usize`.
+fn validate_blas1_norm_input(op: &'static str, input: &TensorRead<'_>) -> crate::Result<()> {
+    validate_supported_blas1_dtype(op, input.dtype())?;
+    validate_shape_product(op, input.shape()).map(|_| ())
+}
+
 /// Validate the shared input contract for [`Engine::norm_squared_read`].
 #[doc(hidden)]
 pub fn validate_norm_squared_read(input: &TensorRead<'_>) -> crate::Result<()> {
-    validate_supported_blas1_dtype("Engine::norm_squared_read", input.dtype())?;
-    validate_shape_product("Engine::norm_squared_read", input.shape()).map(|_| ())
+    validate_blas1_norm_input("Engine::norm_squared_read", input)
+}
+
+/// Validate the shared input contract for [`Engine::norm_read`].
+///
+/// # Examples
+///
+/// ```rust
+/// use tenferro_tensor::backend::validate_norm_read;
+/// use tenferro_tensor::{Tensor, TensorRead};
+///
+/// let x = Tensor::from_vec_col_major(vec![2], vec![3.0_f64, 4.0])?;
+/// validate_norm_read(&TensorRead::from_tensor(&x))?;
+/// # Ok::<(), tenferro_tensor::Error>(())
+/// ```
+///
+/// # Errors
+///
+/// Returns [`Error::Unsupported`] when `input.dtype()` is not one of the
+/// supported BLAS-1 floating/complex dtypes (`F32`, `F64`, `C32`, `C64`), or
+/// [`Error::Validation`] when `input.shape()` overflows `usize`.
+pub fn validate_norm_read(input: &TensorRead<'_>) -> crate::Result<()> {
+    validate_blas1_norm_input("Engine::norm_read", input)
 }
 
 /// Validate the shared input and destination contract for
@@ -4138,6 +4171,41 @@ pub trait Engine: TensorBackendOps + SessionCachedDot + TensorDeviceTransfer {
         Err(Error::unsupported(
             "Engine::norm_squared_read",
             "backend session does not implement norm_squared_read",
+        ))
+    }
+
+    /// Compute the scaled Euclidean norm `‖x‖₂` without overflowing or
+    /// underflowing intermediate element squares.
+    ///
+    /// The result is rank 0 on the same placement as the input and has dtype
+    /// `F32` for `F32`/`C32` or `F64` for `F64`/`C64`. Empty tensors return `0.0`,
+    /// any `NaN` propagates as `NaN`, and any `±Inf` without `NaN` yields `+Inf`.
+    /// No implicit device transfer or full-size algebra temporary is implied by
+    /// this contract.
+    ///
+    /// # Examples
+    ///
+    /// ```rust
+    /// use tenferro_tensor::{Engine, TensorRead};
+    ///
+    /// fn norm(session: &mut dyn Engine, x: TensorRead<'_>)
+    ///     -> tenferro_tensor::Result<tenferro_tensor::Tensor>
+    /// {
+    ///     session.norm_read(x)
+    /// }
+    /// ```
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::Unsupported`] when the backend does not override this
+    /// capability or the dtype is unsupported, [`Error::Validation`] on
+    /// shape-product overflow, [`Error::RuntimeState`] when backend storage is
+    /// not accessible, or [`Error::BackendSource`] when reduction execution
+    /// fails.
+    fn norm_read(&mut self, _input: TensorRead<'_>) -> crate::Result<Tensor> {
+        Err(Error::unsupported(
+            "Engine::norm_read",
+            "backend session does not implement norm_read",
         ))
     }
 

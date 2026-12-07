@@ -96,6 +96,11 @@ fn blas1_scalars_do_not_overwrite_live_session_results() {
         })
         .unwrap()
         .unwrap();
+        let _scaled_norm = run(&mut backend, |session| {
+            session.norm_read(TensorRead::from_tensor(&operand))
+        })
+        .unwrap()
+        .unwrap();
     }
 
     for (index, (tensor, expected)) in live.iter().zip(&expected).enumerate() {
