@@ -853,6 +853,13 @@ impl SessionCachedDot for CpuEngine {
             DType::F32 | DType::F64 | DType::C32 | DType::C64
         ) {
             return self.run_contraction(|exec, _buffers, plans| {
+                let validated = crate::dot_runtime::validate_dot_general(
+                    &lhs,
+                    &rhs,
+                    &out,
+                    config,
+                    accumulation,
+                )?;
                 crate::contraction::dot_into(
                     exec,
                     plans,
@@ -861,6 +868,7 @@ impl SessionCachedDot for CpuEngine {
                     &rhs,
                     config,
                     accumulation,
+                    &validated,
                     &mut out,
                 )
                 .map(|_route| ())
