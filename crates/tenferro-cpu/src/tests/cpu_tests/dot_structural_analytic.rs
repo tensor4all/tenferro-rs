@@ -1263,6 +1263,134 @@ fn test_cpu_backend_analytic_ops_complex() {
     );
 }
 
+/// Relative-error assertion for complex results dominated by a small leading
+/// term; [`assert_c64_close`]'s absolute 1e-12 tolerance cannot see 1e-20.
+fn assert_c64_close_rel(actual: Complex64, expected: Complex64, tol: f64) {
+    let scale = expected.norm().max(f64::MIN_POSITIVE);
+    let rel = (actual - expected).norm() / scale;
+    assert!(
+        rel <= tol,
+        "expected {expected:?}, got {actual:?}, relative error {rel:e} > {tol:e}"
+    );
+}
+
+fn assert_c32_close_rel(actual: Complex32, expected: Complex32, tol: f32) {
+    let scale = expected.norm().max(f32::MIN_POSITIVE);
+    let rel = (actual - expected).norm() / scale;
+    assert!(
+        rel <= tol,
+        "expected {expected:?}, got {actual:?}, relative error {rel:e} > {tol:e}"
+    );
+}
+
+#[test]
+fn test_cpu_backend_analytic_complex_expm1_log1p_small_arguments() {
+    // Regression for #2988: `exp(z) - 1` and `ln(1 + z)` round the leading
+    // term away for |z| below the spacing at 1 and returned exactly 0.0.
+    // Expected values are mpmath (60 decimal digits) results rounded to f64;
+    // the tolerance is 4 ulp of the correctly rounded result, and the measured
+    // worst case is 2.1e-16 (1 ulp).
+    let mut backend = crate::CpuEngine::serial();
+    let inputs = vec![
+        Complex64::new(1.0e-20, 0.0),
+        Complex64::new(-1.0e-20, 0.0),
+        Complex64::new(0.0, 1.0e-20),
+        Complex64::new(1.0e-20, 1.0e-20),
+        Complex64::new(1.0e-300, 0.0),
+        Complex64::new(0.0, 2.5e-8),
+        Complex64::new(1.0, 1.0),
+        Complex64::new(2.0, -0.5),
+    ];
+    let input = Tensor::from_typed::<Complex64>(
+        TypedTensor::from_vec_col_major(vec![inputs.len()], inputs).unwrap(),
+    );
+    let expm1_out = crate::test_support::on_engine(&mut backend, |__s| {
+        __s.expm1_read(TensorRead::from_tensor(&input))
+    })
+    .unwrap()
+    .unwrap();
+    let log1p_out = crate::test_support::on_engine(&mut backend, |__s| {
+        __s.log1p_read(TensorRead::from_tensor(&input))
+    })
+    .unwrap()
+    .unwrap();
+    let expected_expm1 = [
+        Complex64::new(1.0e-20, 0.0),
+        Complex64::new(-1.0e-20, 0.0),
+        Complex64::new(-5.0e-41, 1.0e-20),
+        Complex64::new(1.0e-20, 1.0e-20),
+        Complex64::new(1.0e-300, 0.0),
+        Complex64::new(-3.125e-16, 2.5e-8),
+        Complex64::new(0.46869393991588515, 2.2873552871788423),
+        Complex64::new(5.484506781251243, -3.5425022000064983),
+    ];
+    let expected_log1p = [
+        Complex64::new(1.0e-20, 0.0),
+        Complex64::new(-1.0e-20, 0.0),
+        Complex64::new(5.0e-41, 1.0e-20),
+        Complex64::new(1.0e-20, 1.0e-20),
+        Complex64::new(1.0e-300, 0.0),
+        Complex64::new(3.124999999999999e-16, 2.4999999999999996e-8),
+        Complex64::new(0.8047189562170501, 0.4636476090008061),
+        Complex64::new(1.112311775762167, -0.16514867741462683),
+    ];
+    for i in 0..expected_expm1.len() {
+        assert_c64_close_rel(
+            get_c64(&expm1_out, &[i]),
+            expected_expm1[i],
+            4.0 * f64::EPSILON,
+        );
+        assert_c64_close_rel(
+            get_c64(&log1p_out, &[i]),
+            expected_log1p[i],
+            4.0 * f64::EPSILON,
+        );
+    }
+
+    // The same collapse exists one exponent earlier for f32 (spacing at 1 is
+    // 2^-24); 1e-10 and 2.5e-4 are both below it for the real/imaginary parts.
+    let c32_inputs = vec![
+        Complex32::new(1.0e-10, 0.0),
+        Complex32::new(0.0, 1.0e-10),
+        Complex32::new(0.0, 2.5e-4),
+    ];
+    let c32_input = Tensor::from_typed::<Complex32>(
+        TypedTensor::from_vec_col_major(vec![c32_inputs.len()], c32_inputs).unwrap(),
+    );
+    let c32_expm1 = crate::test_support::on_engine(&mut backend, |__s| {
+        __s.expm1_read(TensorRead::from_tensor(&c32_input))
+    })
+    .unwrap()
+    .unwrap();
+    let c32_log1p = crate::test_support::on_engine(&mut backend, |__s| {
+        __s.log1p_read(TensorRead::from_tensor(&c32_input))
+    })
+    .unwrap()
+    .unwrap();
+    let expected_c32_expm1 = [
+        Complex32::new(1.0e-10, 0.0),
+        Complex32::new(-5.0e-21, 1.0e-10),
+        Complex32::new(-3.125e-8, 2.5e-4),
+    ];
+    let expected_c32_log1p = [
+        Complex32::new(1.0e-10, 0.0),
+        Complex32::new(5.0e-21, 1.0e-10),
+        Complex32::new(3.125e-8, 2.5e-4),
+    ];
+    for i in 0..expected_c32_expm1.len() {
+        assert_c32_close_rel(
+            get_c32(&c32_expm1, &[i]),
+            expected_c32_expm1[i],
+            4.0 * f32::EPSILON,
+        );
+        assert_c32_close_rel(
+            get_c32(&c32_log1p, &[i]),
+            expected_c32_log1p[i],
+            4.0 * f32::EPSILON,
+        );
+    }
+}
+
 #[test]
 fn test_extract_diagonal() {
     let square = Tensor::from_typed::<f64>(

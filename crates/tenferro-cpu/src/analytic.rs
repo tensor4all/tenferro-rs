@@ -136,11 +136,32 @@ macro_rules! impl_complex_analytic_elem {
             }
 
             fn expm1_elem(self) -> Self {
-                self.exp() - Self::one()
+                // exp(z) - 1 = exp(x) cos(y) - 1 + i exp(x) sin(y), written as
+                //   expm1(x) cos(y) - 2 sin^2(y/2) + i exp(x) sin(y)
+                // so the leading O(x) and O(y^2) terms survive for |z| below
+                // the spacing at 1, where `exp(z) - 1` rounds to zero.
+                let (x, y) = (self.re, self.im);
+                let exp_x_m1 = x.exp_m1();
+                let sin_half_y = (0.5 * y).sin();
+                Self::new(
+                    exp_x_m1 * y.cos() - 2.0 * sin_half_y * sin_half_y,
+                    (exp_x_m1 + 1.0) * y.sin(),
+                )
             }
 
             fn log1p_elem(self) -> Self {
-                (self + Self::one()).ln()
+                // log(1 + z) = log|1 + z| + i atan2(y, 1 + x), with
+                //   |1 + z| - 1 = (x (x + 2) + y^2) / (|1 + z| + 1)
+                // passed to ln_1p; `log(1 + x)` would collapse for sub-ulp x.
+                let (x, y) = (self.re, self.im);
+                let w_re = 1.0 + x;
+                let abs_w = w_re.hypot(y);
+                let re = if abs_w < 1.5 {
+                    ((x * (x + 2.0) + y * y) / (abs_w + 1.0)).ln_1p()
+                } else {
+                    abs_w.ln()
+                };
+                Self::new(re, y.atan2(w_re))
             }
         }
 
