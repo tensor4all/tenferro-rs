@@ -11,8 +11,9 @@
 //!
 //! `default = []`; the adapter is enabled by the `hdf5` feature, which pulls in the
 //! `hdf5-rt` binding. A default workspace build therefore contains no HDF5 edge and
-//! can run on a host without `libhdf5`. The crate is unpublished (`publish = false`)
-//! until `hdf5-rt` is on crates.io.
+//! can run on a host without `libhdf5`. docs.rs builds this crate
+//! with `hdf5` enabled; `hdf5-rt` loads `libhdf5` at run time, so that build needs
+//! no HDF5 library.
 //!
 //! # What it does not do
 //!
