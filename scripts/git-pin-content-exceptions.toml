@@ -14,5 +14,5 @@
 
 [[exception]]
 package = "t4a-cuda-kernels"
-reason = "Scoped to rev f06d61114c26c2c84a1fd1d660193423a03fa16e (tensor4all/t4a-cuda-kernels#46) only. The tiled layout-taking elementwise entries (t4a_cuda_tiled_unary/_binary, ABI 16) are on that revision but in no published release. cargo publish strips git/rev and keeps version = \"=0.5.0\", which does not exist on crates.io yet. Remove this entry, drop git/rev and keep \"=0.5.0\" once t4a-cuda-kernels 0.5.0 is published from the merged revision; do not release tenferro before that."
+reason = "Scoped to rev e85a52dcac7d889b0e1ef2034a7add74a602cbbd (tensor4all/t4a-cuda-kernels#46) only. The tiled layout-taking elementwise entries (t4a_cuda_tiled_unary/_binary, ABI 16) are on that revision but in no published release. cargo publish strips git/rev and keeps version = \"=0.5.0\", which does not exist on crates.io yet. Remove this entry, drop git/rev and keep \"=0.5.0\" once t4a-cuda-kernels 0.5.0 is published from the merged revision; do not release tenferro before that."
 issue = "https://github.com/tensor4all/tenferro-rs/issues/2973"
