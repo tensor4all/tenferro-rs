@@ -225,6 +225,49 @@ fn sincospi_matches_frozen_bits_within_one_ulp_of_mpmath() {
     }
 }
 
+/// f64 `sincospi` at two inputs where the result is 1 ulp (in bits) from the
+/// mpmath value rounded once, with a true error of about 1.02 ulp (sinpi at
+/// the first input) and 1.04 ulp (cospi at the second); see
+/// `reference/samples.py`, which prints both. Frozen so the CUDA port
+/// reproduces them; the target is <= 2 ulp.
+#[test]
+fn sincospi_f64_above_one_ulp_frozen_bits() {
+    // (input bits, frozen [sinpi, cospi] bits, mpmath rounded once)
+    let cases: [(u64, [u64; 2], [u64; 2]); 2] = [
+        // 0x1.052ce02305430p-2
+        (
+            0x3fd052ce02305430,
+            [0x3fe6fbdb902156fd, 0x3fe643eb68026ae5],
+            [0x3fe6fbdb902156fc, 0x3fe643eb68026ae5],
+        ),
+        // 0x1.e94f0cf5bdf00p-3
+        (
+            0x3fce94f0cf5bdf00,
+            [0x3fe5d3859c6418d7, 0x3fe766b2b1bb6f8e],
+            [0x3fe5d3859c6418d7, 0x3fe766b2b1bb6f8d],
+        ),
+    ];
+    for (x, frozen, exact) in cases {
+        let (sin, cos) = sincospi(f64::from_bits(x));
+        assert_eq!(
+            [sin.to_bits(), cos.to_bits()],
+            frozen,
+            "sincospi f64 {}",
+            f64::from_bits(x)
+        );
+        assert!(
+            ulps_f64(sin.to_bits(), exact[0]) <= 2,
+            "sinpi {}",
+            f64::from_bits(x)
+        );
+        assert!(
+            ulps_f64(cos.to_bits(), exact[1]) <= 2,
+            "cospi {}",
+            f64::from_bits(x)
+        );
+    }
+}
+
 #[test]
 fn log_special_values() {
     assert_eq!(log(0.0_f64), f64::NEG_INFINITY);

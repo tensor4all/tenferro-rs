@@ -1,3 +1,4 @@
+use std::cell::Cell;
 use std::collections::{BTreeMap, BTreeSet};
 use std::env;
 use std::path::Path;
@@ -32,7 +33,7 @@ struct CaseExecution {
     outputs: Vec<NamedTensor>,
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug)]
 enum DerivativeKind {
     Jvp,
     Vjp,
@@ -84,6 +85,84 @@ impl ReplayConfig {
             include_hvp: !env_flag("ORACLE_REPLAY_SKIP_HVP"),
         }
     }
+}
+
+thread_local! {
+    /// Largest absolute element difference seen by the comparison helpers on this thread
+    /// since the last reset; feeds the correctness-matrix report.
+    static MAX_ABS_DIFF: Cell<f64> = const { Cell::new(0.0) };
+    /// Per-derivative maximum error of the case being replayed on this thread:
+    /// `[jvp, vjp, hvp]`, `NaN` when that derivative was not compared.
+    static CASE_ERRORS: Cell<[f64; 3]> = const { Cell::new([f64::NAN; 3]) };
+}
+
+/// Per-case records collected for `ORACLE_REPLAY_REPORT`.
+static REPORT_RECORDS: Mutex<Vec<Value>> = Mutex::new(Vec::new());
+
+fn note_abs_diff(diff: f64) {
+    MAX_ABS_DIFF.with(|max| {
+        if diff.is_nan() || diff > max.get() {
+            max.set(diff);
+        }
+    });
+}
+
+fn derivative_slot(kind: DerivativeKind) -> usize {
+    match kind {
+        DerivativeKind::Jvp => 0,
+        DerivativeKind::Vjp => 1,
+        DerivativeKind::Hvp => 2,
+    }
+}
+
+fn json_number(value: f64) -> Value {
+    serde_json::Number::from_f64(value).map_or(Value::Null, Value::Number)
+}
+
+/// Appends one machine-readable result for `case` to the report buffer.
+fn record_report_entry(case: &CaseRecord, outcome: &Result<(), String>, errors: [f64; 3]) {
+    let first = case.comparison.first_order();
+    let second = case.comparison.second_order();
+    let tolerance = |t: Option<&ComparisonTolerance>| {
+        t.map_or(
+            Value::Null,
+            |t| serde_json::json!({"rtol": t.rtol, "atol": t.atol}),
+        )
+    };
+    let entry = serde_json::json!({
+        "case_id": case.case_id,
+        "op": case.op,
+        "family": case.family,
+        "dtype": case.dtype,
+        "status": if outcome.is_ok() { "pass" } else { "fail" },
+        "error": outcome.as_ref().err(),
+        "max_abs_diff": {
+            "jvp": json_number(errors[0]),
+            "vjp": json_number(errors[1]),
+            "hvp": json_number(errors[2]),
+        },
+        "tolerance": {"first_order": tolerance(first), "second_order": tolerance(second)},
+    });
+    if let Ok(mut records) = REPORT_RECORDS.lock() {
+        records.push(entry);
+    }
+}
+
+/// Writes the collected per-case results as JSONL to `ORACLE_REPLAY_REPORT`, if set.
+fn write_report_from_env() -> Result<(), String> {
+    let Ok(path) = env::var("ORACLE_REPLAY_REPORT") else {
+        return Ok(());
+    };
+    let mut records = REPORT_RECORDS
+        .lock()
+        .map_err(|_| "oracle replay report buffer was poisoned".to_string())?;
+    records.sort_by_key(|entry| entry["case_id"].as_str().map(str::to_owned));
+    let mut text = String::new();
+    for entry in records.iter() {
+        text.push_str(&entry.to_string());
+        text.push('\n');
+    }
+    std::fs::write(&path, text).map_err(|err| format!("write {path}: {err}"))
 }
 
 pub(super) fn replay_case_id(op: &str, family: &str, case_id: &str) -> Result<(), String> {
@@ -172,7 +251,9 @@ pub(super) fn replay_supported_cases_from_env() -> Result<Option<ReplayRunSummar
     }
 
     summary.parallel_jobs = replay_worker_count(tasks.len())?;
-    for outcome in replay_tasks(&tasks, config, summary.parallel_jobs)? {
+    let outcomes = replay_tasks(&tasks, config, summary.parallel_jobs);
+    write_report_from_env()?;
+    for outcome in outcomes? {
         match outcome {
             ReplayTaskOutcome::Supported => summary.replayed_success_records += 1,
             ReplayTaskOutcome::ExpectedError => summary.replayed_expected_error_records += 1,
@@ -258,8 +339,10 @@ impl ReplayTask {
     fn replay(&self, config: ReplayConfig) -> Result<ReplayTaskOutcome, String> {
         match self.kind {
             ReplayTaskKind::Supported => {
-                replay_case_with_config(&self.record, config)
-                    .map_err(|err| format!("{}: {err}", self.record.case_id))?;
+                CASE_ERRORS.with(|errors| errors.set([f64::NAN; 3]));
+                let outcome = replay_case_with_config(&self.record, config);
+                record_report_entry(&self.record, &outcome, CASE_ERRORS.with(Cell::get));
+                outcome.map_err(|err| format!("{}: {err}", self.record.case_id))?;
                 Ok(ReplayTaskOutcome::Supported)
             }
             ReplayTaskKind::ExpectedError => {
@@ -1289,13 +1372,13 @@ fn eval_named_tensors(runtime: &Runtime, outputs: &[NamedTensor]) -> Result<Vec<
         .map(|output| &output.tensor)
         .collect::<Vec<_>>();
     let mut compiler = GraphCompiler::new();
-    let program = compiler.compile_many(&traced).map_err(to_string)?;
+    let program = compiler.compile(&traced, &[]).map_err(to_string)?;
     run_compiled_cpu(runtime, &program, &[]).map_err(to_string)
 }
 
 fn compare_named_results(
     _case: &CaseRecord,
-    _derivative: DerivativeKind,
+    derivative: DerivativeKind,
     actual: &[Tensor],
     outputs: &[NamedTensor],
     expected: &BTreeMap<String, DbTensor>,
@@ -1320,6 +1403,8 @@ fn compare_named_results(
             outputs.len()
         ));
     }
+    MAX_ABS_DIFF.with(|max| max.set(0.0));
+    let mut result = Ok(());
     for (tensor, output) in actual.iter().zip(outputs.iter()) {
         let expected_tensor = expected.get(&output.name).ok_or_else(|| {
             format!(
@@ -1327,10 +1412,21 @@ fn compare_named_results(
                 output.name
             )
         })?;
-        compare_tensor(tensor, expected_tensor, tolerance.rtol, tolerance.atol)
-            .map_err(|err| format!("{context} output {}: {err}", output.name))?;
+        if let Err(err) = compare_tensor(tensor, expected_tensor, tolerance.rtol, tolerance.atol) {
+            result = Err(format!("{context} output {}: {err}", output.name));
+            break;
+        }
     }
-    Ok(())
+    let slot = derivative_slot(derivative);
+    let observed = MAX_ABS_DIFF.with(Cell::get);
+    CASE_ERRORS.with(|errors| {
+        let mut all = errors.get();
+        if all[slot].is_nan() || observed > all[slot] {
+            all[slot] = observed;
+        }
+        errors.set(all);
+    });
+    result
 }
 
 fn compare_tensor(
@@ -1415,6 +1511,7 @@ fn compare_real_slice<T: CompareReal + Copy>(
             continue;
         }
         let diff = (actual_value - expected_value).abs();
+        note_abs_diff(diff);
         let limit = atol + rtol * expected_value.abs();
         if diff > limit {
             return Err(format!(
@@ -1476,6 +1573,7 @@ fn compare_complex_slice<T: CompareComplex + Copy>(
             continue;
         }
         let diff = ((actual_re - expected_re).powi(2) + (actual_im - expected_im).powi(2)).sqrt();
+        note_abs_diff(diff);
         let expected_norm = (expected_re.powi(2) + expected_im.powi(2)).sqrt();
         let limit = atol + rtol * expected_norm;
         if diff > limit {

@@ -167,7 +167,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let sum = (&a + &b)?;
 
     let mut compiler = GraphCompiler::new();
-    let program = compiler.compile(&sum)?;
+    let program = compiler.compile(&[&sum], &[])?;
     let mut engine = CpuEngine::serial();
     let runtime = cpu_runtime(&engine)?;
     let prepared = runtime.prepare(&program, &[], &[engine.target()])?;

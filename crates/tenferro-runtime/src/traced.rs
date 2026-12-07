@@ -2246,7 +2246,7 @@ impl TracedTensor {
     /// let x = trace.from_vec_col_major(vec![3], vec![1.0_f64, 2.0, 3.0]).unwrap();
     /// let y = x.reverse(&[-1])?;
     /// let mut compiler = GraphCompiler::new();
-    /// let program = compiler.compile(&y).unwrap();
+    /// let program = compiler.compile(&[&y], &[]).unwrap();
     /// let mut engine = CpuEngine::serial();
     /// let mut builder = Runtime::builder();
     /// builder
@@ -2596,7 +2596,7 @@ impl TracedTensor {
     /// let x = trace.from_vec_col_major(vec![2, 3], vec![1.0_f64, 2.0, 3.0, 4.0, 5.0, 6.0]).unwrap();
     /// let cols = x.shape_of(1)?;
     /// let mut compiler = GraphCompiler::new();
-    /// let program = compiler.compile(&cols).unwrap();
+    /// let program = compiler.compile(&[&cols], &[]).unwrap();
     /// let mut engine = CpuEngine::serial();
     /// let mut builder = Runtime::builder();
     /// builder
@@ -2653,7 +2653,7 @@ impl TracedTensor {
     /// let size = trace.from_vec_col_major(vec![], vec![2.0_f64]).unwrap();
     /// let y = x.dynamic_truncate(&size, 0)?;
     /// let mut compiler = GraphCompiler::new();
-    /// let program = compiler.compile(&y).unwrap();
+    /// let program = compiler.compile(&[&y], &[]).unwrap();
     /// let mut engine = CpuEngine::serial();
     /// let mut builder = Runtime::builder();
     /// builder
@@ -2724,7 +2724,7 @@ impl TracedTensor {
     /// let reference = trace.from_vec_col_major(vec![4], vec![0.0_f64, 0.0, 0.0, 0.0]).unwrap();
     /// let y = x.pad_to_match(&reference, 0)?;
     /// let mut compiler = GraphCompiler::new();
-    /// let program = compiler.compile(&y).unwrap();
+    /// let program = compiler.compile(&[&y], &[]).unwrap();
     /// let mut engine = CpuEngine::serial();
     /// let mut builder = Runtime::builder();
     /// builder

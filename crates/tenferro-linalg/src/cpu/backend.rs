@@ -1,4 +1,8 @@
 use crate::backend::{unsupported_dtype, CompactQrResult, LinalgBackend};
+use crate::{
+    Eig, Eigh, FullPivLu, FullPivLuTruncated, Lu, LuFactor, LuFactorSolve, Qr,
+    RankRevealingQrResult, Svd,
+};
 #[derive(Clone, Copy, Debug)]
 struct TriangularSolveOptions {
     left_side: bool,
@@ -6,8 +10,8 @@ struct TriangularSolveOptions {
     transpose_a: bool,
     unit_diagonal: bool,
 }
-use crate::extension::apply_qr_gauge;
 use crate::full_piv_lu::validate_full_piv_lu_truncation;
+use crate::options::apply_qr_gauge;
 use crate::rank_revealing_qr::validate_rank_revealing_qr_options;
 use crate::validation::validate_square_matrix;
 
@@ -232,70 +236,66 @@ impl LinalgBackend for CpuEngine {
         })
     }
 
-    fn lu(&mut self, input: &Tensor) -> tenferro_tensor::Result<Vec<Tensor>> {
+    fn lu(&mut self, input: &Tensor) -> tenferro_tensor::Result<Lu<Tensor, Tensor>> {
         let input = &host_operand("lu", input)?;
         self.with_linalg_pool(|exec, buffers| lu_entered(exec, buffers, input))
     }
 
-    fn lu_factor(&mut self, input: &Tensor) -> tenferro_tensor::Result<Vec<Tensor>> {
+    fn lu_factor(&mut self, input: &Tensor) -> tenferro_tensor::Result<LuFactor<Tensor>> {
         let input = &host_operand("lu_factor", input)?;
         {
             {
                 {
                     self.with_linalg_pool(|exec, buffers| match input.dtype() {
+                        #[cfg(feature = "dtype-f32")]
                         DType::F32 => {
                             let t = input
                                 .as_typed::<f32>()
                                 .ok_or_else(|| unsupported_dtype("lu_factor", input.dtype()))?;
                             linalg::faer_linalg::lu_factor(exec, buffers, t).map(
-                                |(lu, pivots, parity)| {
-                                    vec![
-                                        Tensor::from_typed::<f32>(lu),
-                                        Tensor::from_typed::<i32>(pivots),
-                                        Tensor::from_typed::<f32>(parity),
-                                    ]
+                                |(lu, pivots, parity)| LuFactor {
+                                    packed_lu: Tensor::from_typed::<f32>(lu),
+                                    pivots: Tensor::from_typed::<i32>(pivots),
+                                    parity: Tensor::from_typed::<f32>(parity),
                                 },
                             )
                         }
+                        #[cfg(feature = "dtype-f64")]
                         DType::F64 => {
                             let t = input
                                 .as_typed::<f64>()
                                 .ok_or_else(|| unsupported_dtype("lu_factor", input.dtype()))?;
                             linalg::faer_linalg::lu_factor(exec, buffers, t).map(
-                                |(lu, pivots, parity)| {
-                                    vec![
-                                        Tensor::from_typed::<f64>(lu),
-                                        Tensor::from_typed::<i32>(pivots),
-                                        Tensor::from_typed::<f64>(parity),
-                                    ]
+                                |(lu, pivots, parity)| LuFactor {
+                                    packed_lu: Tensor::from_typed::<f64>(lu),
+                                    pivots: Tensor::from_typed::<i32>(pivots),
+                                    parity: Tensor::from_typed::<f64>(parity),
                                 },
                             )
                         }
+                        #[cfg(feature = "dtype-c32")]
                         DType::C32 => {
                             let t = input
                                 .as_typed::<Complex32>()
                                 .ok_or_else(|| unsupported_dtype("lu_factor", input.dtype()))?;
                             linalg::faer_linalg::lu_factor(exec, buffers, t).map(
-                                |(lu, pivots, parity)| {
-                                    vec![
-                                        Tensor::from_typed::<Complex32>(lu),
-                                        Tensor::from_typed::<i32>(pivots),
-                                        Tensor::from_typed::<Complex32>(parity),
-                                    ]
+                                |(lu, pivots, parity)| LuFactor {
+                                    packed_lu: Tensor::from_typed::<Complex32>(lu),
+                                    pivots: Tensor::from_typed::<i32>(pivots),
+                                    parity: Tensor::from_typed::<Complex32>(parity),
                                 },
                             )
                         }
+                        #[cfg(feature = "dtype-c64")]
                         DType::C64 => {
                             let t = input
                                 .as_typed::<Complex64>()
                                 .ok_or_else(|| unsupported_dtype("lu_factor", input.dtype()))?;
                             linalg::faer_linalg::lu_factor(exec, buffers, t).map(
-                                |(lu, pivots, parity)| {
-                                    vec![
-                                        Tensor::from_typed::<Complex64>(lu),
-                                        Tensor::from_typed::<i32>(pivots),
-                                        Tensor::from_typed::<Complex64>(parity),
-                                    ]
+                                |(lu, pivots, parity)| LuFactor {
+                                    packed_lu: Tensor::from_typed::<Complex64>(lu),
+                                    pivots: Tensor::from_typed::<i32>(pivots),
+                                    parity: Tensor::from_typed::<Complex64>(parity),
                                 },
                             )
                         }
@@ -306,7 +306,10 @@ impl LinalgBackend for CpuEngine {
         }
     }
 
-    fn full_piv_lu(&mut self, input: &Tensor) -> tenferro_tensor::Result<Vec<Tensor>> {
+    fn full_piv_lu(
+        &mut self,
+        input: &Tensor,
+    ) -> tenferro_tensor::Result<FullPivLu<Tensor, Tensor>> {
         let input = &host_operand("full_piv_lu", input)?;
         self.with_linalg_pool(|exec, buffers| full_piv_lu_entered(exec, buffers, input))
     }
@@ -322,7 +325,7 @@ impl LinalgBackend for CpuEngine {
         ensure_supported_linalg_pair("full_piv_lu_solve", a, b)?;
         validate_square_matrix("full_piv_lu_solve", a.shape())?;
         if has_zero_dim(a.shape()) || has_zero_dim(b.shape()) {
-            return self.with_linalg_pool(|_, _| zeros_like_tensor(b.dtype(), b.shape()));
+            return self.with_linalg_pool(|_, _| Tensor::zeros(b.dtype(), b.shape()));
         }
 
         // A vector right-hand side is solved as a one-column matrix: a metadata reshape of the
@@ -352,17 +355,20 @@ impl LinalgBackend for CpuEngine {
         }
     }
 
-    fn svd(&mut self, input: &Tensor) -> tenferro_tensor::Result<Vec<Tensor>> {
+    fn svd(&mut self, input: &Tensor) -> tenferro_tensor::Result<Svd<Tensor, Tensor>> {
         let input = &host_operand("svd", input)?;
         self.with_linalg_pool(|exec, buffers| svd_entered(exec, buffers, input))
     }
 
-    fn svd_full(&mut self, input: &Tensor) -> tenferro_tensor::Result<Vec<Tensor>> {
+    fn svd_full(&mut self, input: &Tensor) -> tenferro_tensor::Result<Svd<Tensor, Tensor>> {
         let input = &host_operand("svd_full", input)?;
         self.with_linalg_pool(|exec, buffers| svd_full_entered(exec, buffers, input))
     }
 
-    fn svd_full_read(&mut self, input: TensorRead<'_>) -> tenferro_tensor::Result<Vec<Tensor>> {
+    fn svd_full_read(
+        &mut self,
+        input: TensorRead<'_>,
+    ) -> tenferro_tensor::Result<Svd<Tensor, Tensor>> {
         let input = input.try_host("svd_full")?;
         ensure_supported_linalg_dtype("svd_full", input.dtype())?;
         self.with_linalg_pool(move |exec, buffers| {
@@ -380,7 +386,7 @@ impl LinalgBackend for CpuEngine {
         self.with_linalg_pool(|exec, buffers| svd_values_entered(exec, buffers, input))
     }
 
-    fn svd_read(&mut self, input: TensorRead<'_>) -> tenferro_tensor::Result<Vec<Tensor>> {
+    fn svd_read(&mut self, input: TensorRead<'_>) -> tenferro_tensor::Result<Svd<Tensor, Tensor>> {
         let input = input.try_host("svd")?;
         ensure_supported_linalg_dtype("svd", input.dtype())?;
         self.with_linalg_pool(move |exec, buffers| {
@@ -410,12 +416,12 @@ impl LinalgBackend for CpuEngine {
         })
     }
 
-    fn qr(&mut self, input: &Tensor) -> tenferro_tensor::Result<Vec<Tensor>> {
+    fn qr(&mut self, input: &Tensor) -> tenferro_tensor::Result<Qr<Tensor>> {
         let input = &host_operand("qr", input)?;
         self.with_linalg_pool(|exec, buffers| qr_entered(exec, buffers, input))
     }
 
-    fn qr_read(&mut self, input: TensorRead<'_>) -> tenferro_tensor::Result<Vec<Tensor>> {
+    fn qr_read(&mut self, input: TensorRead<'_>) -> tenferro_tensor::Result<Qr<Tensor>> {
         let input = input.try_host("qr")?;
         ensure_supported_linalg_dtype("qr", input.dtype())?;
         self.with_linalg_pool(move |exec, buffers| {
@@ -432,7 +438,7 @@ impl LinalgBackend for CpuEngine {
         &mut self,
         input: &Tensor,
         options: crate::RankRevealingQrOptions,
-    ) -> tenferro_tensor::Result<Vec<Tensor>> {
+    ) -> tenferro_tensor::Result<RankRevealingQrResult<Tensor, Tensor>> {
         validate_rank_revealing_qr_options("rank_revealing_qr", options)?;
         let input = &host_operand("rank_revealing_qr", input)?;
         ensure_supported_linalg_dtype("rank_revealing_qr", input.dtype())?;
@@ -445,7 +451,7 @@ impl LinalgBackend for CpuEngine {
         &mut self,
         input: TensorRead<'_>,
         options: crate::RankRevealingQrOptions,
-    ) -> tenferro_tensor::Result<Vec<Tensor>> {
+    ) -> tenferro_tensor::Result<RankRevealingQrResult<Tensor, Tensor>> {
         validate_rank_revealing_qr_options("rank_revealing_qr", options)?;
         let input = input.try_host("rank_revealing_qr")?;
         ensure_supported_linalg_dtype("rank_revealing_qr", input.dtype())?;
@@ -466,6 +472,24 @@ impl LinalgBackend for CpuEngine {
     fn householder_qr(&mut self, input: &Tensor) -> tenferro_tensor::Result<CompactQrResult> {
         let input = &host_operand("householder_qr", input)?;
         self.with_linalg_pool(|exec, buffers| householder_qr_entered(exec, buffers, input))
+    }
+
+    fn householder_qr_read(
+        &mut self,
+        input: TensorRead<'_>,
+    ) -> tenferro_tensor::Result<CompactQrResult> {
+        let input = input.try_host("householder_qr")?;
+        self.with_linalg_pool(move |exec, buffers| {
+            // A compact operand is copied once, into the packed state; only a non-compact
+            // operand is gathered first.
+            with_owned_layout(
+                exec,
+                buffers,
+                "householder_qr",
+                input,
+                |input, buffers, exec| householder_qr_entered(exec, buffers, input),
+            )
+        })
     }
 
     fn householder_qr_from_factors(
@@ -521,12 +545,15 @@ impl LinalgBackend for CpuEngine {
         })
     }
 
-    fn eigh(&mut self, input: &Tensor) -> tenferro_tensor::Result<Vec<Tensor>> {
+    fn eigh(&mut self, input: &Tensor) -> tenferro_tensor::Result<Eigh<Tensor, Tensor>> {
         let input = &host_operand("eigh", input)?;
         self.with_linalg_pool(|exec, buffers| eigh_entered(exec, buffers, input))
     }
 
-    fn eigh_read(&mut self, input: TensorRead<'_>) -> tenferro_tensor::Result<Vec<Tensor>> {
+    fn eigh_read(
+        &mut self,
+        input: TensorRead<'_>,
+    ) -> tenferro_tensor::Result<Eigh<Tensor, Tensor>> {
         let input = input.try_host("eigh")?;
         ensure_supported_linalg_dtype("eigh", input.dtype())?;
         self.with_linalg_pool(move |exec, buffers| {
@@ -575,7 +602,7 @@ impl LinalgBackend for CpuEngine {
         })
     }
 
-    fn lu_read(&mut self, input: TensorRead<'_>) -> tenferro_tensor::Result<Vec<Tensor>> {
+    fn lu_read(&mut self, input: TensorRead<'_>) -> tenferro_tensor::Result<Lu<Tensor, Tensor>> {
         let input = input.try_host("lu")?;
         ensure_supported_linalg_dtype("lu", input.dtype())?;
         self.with_linalg_pool(move |exec, buffers| {
@@ -588,7 +615,10 @@ impl LinalgBackend for CpuEngine {
         })
     }
 
-    fn full_piv_lu_read(&mut self, input: TensorRead<'_>) -> tenferro_tensor::Result<Vec<Tensor>> {
+    fn full_piv_lu_read(
+        &mut self,
+        input: TensorRead<'_>,
+    ) -> tenferro_tensor::Result<FullPivLu<Tensor, Tensor>> {
         let input = input.try_host("full_piv_lu")?;
         ensure_supported_linalg_dtype("full_piv_lu", input.dtype())?;
         self.with_linalg_pool(move |exec, buffers| {
@@ -609,7 +639,7 @@ impl LinalgBackend for CpuEngine {
         &mut self,
         input: TensorRead<'_>,
         truncation: crate::FullPivLuTruncation,
-    ) -> tenferro_tensor::Result<Vec<Tensor>> {
+    ) -> tenferro_tensor::Result<FullPivLuTruncated<Tensor, Tensor, Tensor>> {
         validate_full_piv_lu_truncation("full_piv_lu_truncated", truncation)?;
         let input = input.try_host("full_piv_lu_truncated")?;
         ensure_supported_linalg_dtype("full_piv_lu_truncated", input.dtype())?;
@@ -631,7 +661,7 @@ impl LinalgBackend for CpuEngine {
         })
     }
 
-    fn eig_read(&mut self, input: TensorRead<'_>) -> tenferro_tensor::Result<Vec<Tensor>> {
+    fn eig_read(&mut self, input: TensorRead<'_>) -> tenferro_tensor::Result<Eig<Tensor>> {
         let input = input.try_host("eig")?;
         ensure_supported_linalg_dtype("eig", input.dtype())?;
         self.with_linalg_pool(move |exec, buffers| {
@@ -666,7 +696,7 @@ impl LinalgBackend for CpuEngine {
         self.with_linalg_pool(|exec, buffers| eigh_values_entered(exec, buffers, input))
     }
 
-    fn eig(&mut self, input: &Tensor) -> tenferro_tensor::Result<Vec<Tensor>> {
+    fn eig(&mut self, input: &Tensor) -> tenferro_tensor::Result<Eig<Tensor>> {
         let input = &host_operand("eig", input)?;
         ensure_supported_linalg_dtype("eig", input.dtype())?;
         self.with_linalg_pool(|exec, buffers| eig_entered(exec, buffers, input))
@@ -700,7 +730,7 @@ impl LinalgBackend for CpuEngine {
             return Err(Error::dtype_mismatch(OP, DType::I32, pivots.dtype()));
         }
         if has_zero_dim(a.shape()) || has_zero_dim(b.shape()) {
-            return self.with_linalg_pool(|_, _| zeros_like_tensor(b.dtype(), b.shape()));
+            return self.with_linalg_pool(|_, _| Tensor::zeros(b.dtype(), b.shape()));
         }
 
         validate_lu_solve_prepared_shapes(
@@ -725,7 +755,11 @@ impl LinalgBackend for CpuEngine {
         })
     }
 
-    fn lu_factor_solve(&mut self, a: &Tensor, b: &Tensor) -> tenferro_tensor::Result<Vec<Tensor>> {
+    fn lu_factor_solve(
+        &mut self,
+        a: &Tensor,
+        b: &Tensor,
+    ) -> tenferro_tensor::Result<LuFactorSolve<Tensor>> {
         const OP: &str = "lu_factor_solve";
 
         let a = &host_operand(OP, a)?;
@@ -765,6 +799,83 @@ impl LinalgBackend for CpuEngine {
                 })
             }
         })
+    }
+
+    fn cholesky_read_into(
+        &mut self,
+        input: TensorRead<'_>,
+        out: TensorWrite<'_>,
+    ) -> tenferro_tensor::Result<()> {
+        read_into::cholesky(self, input, out)
+    }
+
+    fn eigh_read_into(
+        &mut self,
+        input: TensorRead<'_>,
+        options: crate::EighOptions,
+        out: Eigh<TensorWrite<'_>, TensorWrite<'_>>,
+    ) -> tenferro_tensor::Result<()> {
+        read_into::eigh(self, input, options, out)
+    }
+
+    fn eigh_values_read_into(
+        &mut self,
+        input: TensorRead<'_>,
+        driver: crate::EighDriver,
+        out: TensorWrite<'_>,
+    ) -> tenferro_tensor::Result<()> {
+        read_into::eigh_values(self, input, driver, out)
+    }
+
+    fn svd_read_into(
+        &mut self,
+        input: TensorRead<'_>,
+        options: crate::SvdOptions,
+        out: Svd<TensorWrite<'_>, TensorWrite<'_>>,
+    ) -> tenferro_tensor::Result<()> {
+        read_into::svd(self, input, options, out)
+    }
+
+    fn svd_values_read_into(
+        &mut self,
+        input: TensorRead<'_>,
+        driver: crate::SvdDriver,
+        out: TensorWrite<'_>,
+    ) -> tenferro_tensor::Result<()> {
+        read_into::svd_values(self, input, driver, out)
+    }
+
+    fn qr_read_into(
+        &mut self,
+        input: TensorRead<'_>,
+        options: crate::QrOptions,
+        out: Qr<TensorWrite<'_>>,
+    ) -> tenferro_tensor::Result<()> {
+        read_into::qr(self, input, options, out)
+    }
+
+    fn triangular_solve_read_into(
+        &mut self,
+        a: TensorRead<'_>,
+        b: TensorRead<'_>,
+        left_side: bool,
+        lower: bool,
+        transpose_a: bool,
+        unit_diagonal: bool,
+        out: TensorWrite<'_>,
+    ) -> tenferro_tensor::Result<()> {
+        read_into::triangular_solve(
+            self,
+            a,
+            b,
+            linalg::faer_linalg::TriangularFlags {
+                left_side,
+                lower,
+                transpose_a,
+                unit_diagonal,
+            },
+            out,
+        )
     }
 
     fn solve_read_into(
@@ -837,9 +948,13 @@ fn managed_cholesky(
     let dtype = input.dtype();
     ensure_supported_linalg_dtype("cholesky", dtype)?;
     match linalg_view("cholesky", input)? {
+        #[cfg(feature = "dtype-f32")]
         TensorView::F32(view) => managed_cholesky_typed(exec, buffers, &view, domain),
+        #[cfg(feature = "dtype-f64")]
         TensorView::F64(view) => managed_cholesky_typed(exec, buffers, &view, domain),
+        #[cfg(feature = "dtype-c32")]
         TensorView::C32(view) => managed_cholesky_typed(exec, buffers, &view, domain),
+        #[cfg(feature = "dtype-c64")]
         TensorView::C64(view) => managed_cholesky_typed(exec, buffers, &view, domain),
         _ => Err(unsupported_dtype("cholesky", dtype)),
     }
@@ -902,9 +1017,13 @@ macro_rules! impl_managed_cholesky_scalar {
     };
 }
 
+#[cfg(feature = "dtype-f32")]
 impl_managed_cholesky_scalar!(f32, F32, F32);
+#[cfg(feature = "dtype-f64")]
 impl_managed_cholesky_scalar!(f64, F64, F64);
+#[cfg(feature = "dtype-c32")]
 impl_managed_cholesky_scalar!(Complex32, C32, C32);
+#[cfg(feature = "dtype-c64")]
 impl_managed_cholesky_scalar!(Complex64, C64, C64);
 
 fn managed_cholesky_typed<T>(
@@ -1130,7 +1249,7 @@ fn solve_entered(
 ) -> tenferro_tensor::Result<Tensor> {
     validate_square_matrix("solve", a.shape())?;
     if has_zero_dim(a.shape()) || has_zero_dim(b.shape()) {
-        return zeros_like_tensor(b.dtype(), b.shape());
+        return Tensor::zeros(b.dtype(), b.shape());
     }
 
     // A vector right-hand side is solved as a one-column matrix: a metadata reshape of the
@@ -1175,18 +1294,22 @@ fn solve_from_views_entered(
         {
             {
                 match (a, b) {
+                    #[cfg(feature = "dtype-f32")]
                     (TensorView::F32(a), TensorView::F32(b)) => {
                         linalg::faer_linalg::solve_from_views(exec, buffers, a, b, false)
                             .map(Tensor::from_typed::<f32>)
                     }
+                    #[cfg(feature = "dtype-f64")]
                     (TensorView::F64(a), TensorView::F64(b)) => {
                         linalg::faer_linalg::solve_from_views(exec, buffers, a, b, false)
                             .map(Tensor::from_typed::<f64>)
                     }
+                    #[cfg(feature = "dtype-c32")]
                     (TensorView::C32(a), TensorView::C32(b)) => {
                         linalg::faer_linalg::solve_from_views(exec, buffers, a, b, false)
                             .map(Tensor::from_typed::<Complex32>)
                     }
+                    #[cfg(feature = "dtype-c64")]
                     (TensorView::C64(a), TensorView::C64(b)) => {
                         linalg::faer_linalg::solve_from_views(exec, buffers, a, b, false)
                             .map(Tensor::from_typed::<Complex64>)
@@ -1216,15 +1339,19 @@ fn solve_read_into_entered(
         {
             {
                 match (a, b, out) {
+                    #[cfg(feature = "dtype-f32")]
                     (TensorView::F32(a), TensorView::F32(b), TensorViewMut::F32(mut out)) => {
                         linalg::faer_linalg::solve_into(exec, buffers, a, b, &mut out, false)
                     }
+                    #[cfg(feature = "dtype-f64")]
                     (TensorView::F64(a), TensorView::F64(b), TensorViewMut::F64(mut out)) => {
                         linalg::faer_linalg::solve_into(exec, buffers, a, b, &mut out, false)
                     }
+                    #[cfg(feature = "dtype-c32")]
                     (TensorView::C32(a), TensorView::C32(b), TensorViewMut::C32(mut out)) => {
                         linalg::faer_linalg::solve_into(exec, buffers, a, b, &mut out, false)
                     }
+                    #[cfg(feature = "dtype-c64")]
                     (TensorView::C64(a), TensorView::C64(b), TensorViewMut::C64(mut out)) => {
                         linalg::faer_linalg::solve_into(exec, buffers, a, b, &mut out, false)
                     }
@@ -1248,6 +1375,7 @@ fn cholesky_entered(
         {
             {
                 match input.dtype() {
+                    #[cfg(feature = "dtype-f32")]
                     DType::F32 => linalg::faer_linalg::cholesky(
                         exec,
                         buffers,
@@ -1256,6 +1384,7 @@ fn cholesky_entered(
                             .ok_or_else(|| unsupported_dtype("cholesky", input.dtype()))?,
                     )
                     .map(Tensor::from_typed::<f32>),
+                    #[cfg(feature = "dtype-f64")]
                     DType::F64 => linalg::faer_linalg::cholesky(
                         exec,
                         buffers,
@@ -1264,6 +1393,7 @@ fn cholesky_entered(
                             .ok_or_else(|| unsupported_dtype("cholesky", input.dtype()))?,
                     )
                     .map(Tensor::from_typed::<f64>),
+                    #[cfg(feature = "dtype-c32")]
                     DType::C32 => linalg::faer_linalg::cholesky(
                         exec,
                         buffers,
@@ -1272,6 +1402,7 @@ fn cholesky_entered(
                             .ok_or_else(|| unsupported_dtype("cholesky", input.dtype()))?,
                     )
                     .map(Tensor::from_typed::<Complex32>),
+                    #[cfg(feature = "dtype-c64")]
                     DType::C64 => linalg::faer_linalg::cholesky(
                         exec,
                         buffers,
@@ -1291,57 +1422,29 @@ fn lu_entered(
     exec: &mut Exec<'_>,
     buffers: &mut BufferPool,
     input: &HostOperand<'_>,
-) -> tenferro_tensor::Result<Vec<Tensor>> {
-    {
-        {
-            {
-                match input.dtype() {
-                    DType::F32 => linalg::faer_linalg::lu(
-                        exec,
-                        buffers,
-                        input
-                            .as_typed::<f32>()
-                            .ok_or_else(|| unsupported_dtype("lu", input.dtype()))?,
-                    )
-                    .map(|outputs| outputs.into_iter().map(Tensor::from_typed::<f32>).collect()),
-                    DType::F64 => linalg::faer_linalg::lu(
-                        exec,
-                        buffers,
-                        input
-                            .as_typed::<f64>()
-                            .ok_or_else(|| unsupported_dtype("lu", input.dtype()))?,
-                    )
-                    .map(|outputs| outputs.into_iter().map(Tensor::from_typed::<f64>).collect()),
-                    DType::C32 => linalg::faer_linalg::lu(
-                        exec,
-                        buffers,
-                        input
-                            .as_typed::<Complex32>()
-                            .ok_or_else(|| unsupported_dtype("lu", input.dtype()))?,
-                    )
-                    .map(|outputs| {
-                        outputs
-                            .into_iter()
-                            .map(Tensor::from_typed::<Complex32>)
-                            .collect()
-                    }),
-                    DType::C64 => linalg::faer_linalg::lu(
-                        exec,
-                        buffers,
-                        input
-                            .as_typed::<Complex64>()
-                            .ok_or_else(|| unsupported_dtype("lu", input.dtype()))?,
-                    )
-                    .map(|outputs| {
-                        outputs
-                            .into_iter()
-                            .map(Tensor::from_typed::<Complex64>)
-                            .collect()
-                    }),
-                    _ => Err(unsupported_dtype("lu", input.dtype())),
-                }
-            }
-        }
+) -> tenferro_tensor::Result<Lu<Tensor, Tensor>> {
+    macro_rules! run {
+        ($scalar:ty) => {
+            linalg::faer_linalg::lu(
+                exec,
+                buffers,
+                input
+                    .as_typed::<$scalar>()
+                    .ok_or_else(|| unsupported_dtype("lu", input.dtype()))?,
+            )
+            .map(lu_public::<$scalar>)
+        };
+    }
+    match input.dtype() {
+        #[cfg(feature = "dtype-f32")]
+        DType::F32 => run!(f32),
+        #[cfg(feature = "dtype-f64")]
+        DType::F64 => run!(f64),
+        #[cfg(feature = "dtype-c32")]
+        DType::C32 => run!(Complex32),
+        #[cfg(feature = "dtype-c64")]
+        DType::C64 => run!(Complex64),
+        _ => Err(unsupported_dtype("lu", input.dtype())),
     }
 }
 
@@ -1349,43 +1452,31 @@ fn full_piv_lu_entered(
     exec: &mut Exec<'_>,
     buffers: &mut BufferPool,
     input: &HostOperand<'_>,
-) -> tenferro_tensor::Result<Vec<Tensor>> {
+) -> tenferro_tensor::Result<FullPivLu<Tensor, Tensor>> {
     // One complete-pivoting kernel (tlinalg, faer) serves both CPU builds: LAPACK has no
     // rank-revealing complete-pivot LU (`?getc2` errors on singular input, perturbs small
     // pivots and breaks ties toward the last maximum), and the factorization is level-2 work.
+    macro_rules! run {
+        ($scalar:ty, $public:expr) => {
+            linalg::faer_linalg::full_piv_lu(
+                exec,
+                buffers,
+                input
+                    .as_typed::<$scalar>()
+                    .ok_or_else(|| unsupported_dtype("full_piv_lu", input.dtype()))?,
+            )
+            .and_then($public)
+        };
+    }
     match input.dtype() {
-        DType::F32 => linalg::faer_linalg::full_piv_lu(
-            exec,
-            buffers,
-            input
-                .as_typed::<f32>()
-                .ok_or_else(|| unsupported_dtype("full_piv_lu", input.dtype()))?,
-        )
-        .map(|outputs| outputs.into_iter().map(Tensor::from_typed::<f32>).collect()),
-        DType::F64 => linalg::faer_linalg::full_piv_lu(
-            exec,
-            buffers,
-            input
-                .as_typed::<f64>()
-                .ok_or_else(|| unsupported_dtype("full_piv_lu", input.dtype()))?,
-        )
-        .map(|outputs| outputs.into_iter().map(Tensor::from_typed::<f64>).collect()),
-        DType::C32 => linalg::faer_linalg::full_piv_lu(
-            exec,
-            buffers,
-            input
-                .as_typed::<Complex32>()
-                .ok_or_else(|| unsupported_dtype("full_piv_lu", input.dtype()))?,
-        )
-        .and_then(full_piv_lu_c32_outputs_to_public_tensors),
-        DType::C64 => linalg::faer_linalg::full_piv_lu(
-            exec,
-            buffers,
-            input
-                .as_typed::<Complex64>()
-                .ok_or_else(|| unsupported_dtype("full_piv_lu", input.dtype()))?,
-        )
-        .and_then(full_piv_lu_c64_outputs_to_public_tensors),
+        #[cfg(feature = "dtype-f32")]
+        DType::F32 => run!(f32, |o| Ok(full_piv_lu_same_scalar_public::<f32>(o))),
+        #[cfg(feature = "dtype-f64")]
+        DType::F64 => run!(f64, |o| Ok(full_piv_lu_same_scalar_public::<f64>(o))),
+        #[cfg(feature = "dtype-c32")]
+        DType::C32 => run!(Complex32, full_piv_lu_c32_outputs_to_public_tensors),
+        #[cfg(feature = "dtype-c64")]
+        DType::C64 => run!(Complex64, full_piv_lu_c64_outputs_to_public_tensors),
         _ => Err(unsupported_dtype("full_piv_lu", input.dtype())),
     }
 }
@@ -1394,11 +1485,12 @@ fn svd_entered(
     exec: &mut Exec<'_>,
     buffers: &mut BufferPool,
     input: &HostOperand<'_>,
-) -> tenferro_tensor::Result<Vec<Tensor>> {
+) -> tenferro_tensor::Result<Svd<Tensor, Tensor>> {
     {
         {
             {
                 match input.dtype() {
+                    #[cfg(feature = "dtype-f32")]
                     DType::F32 => linalg::faer_linalg::svd(
                         exec,
                         buffers,
@@ -1407,6 +1499,7 @@ fn svd_entered(
                             .ok_or_else(|| unsupported_dtype("svd", input.dtype()))?,
                     )
                     .map(svd_erased),
+                    #[cfg(feature = "dtype-f64")]
                     DType::F64 => linalg::faer_linalg::svd(
                         exec,
                         buffers,
@@ -1415,6 +1508,7 @@ fn svd_entered(
                             .ok_or_else(|| unsupported_dtype("svd", input.dtype()))?,
                     )
                     .map(svd_erased),
+                    #[cfg(feature = "dtype-c32")]
                     DType::C32 => linalg::faer_linalg::svd(
                         exec,
                         buffers,
@@ -1423,6 +1517,7 @@ fn svd_entered(
                             .ok_or_else(|| unsupported_dtype("svd", input.dtype()))?,
                     )
                     .map(svd_erased),
+                    #[cfg(feature = "dtype-c64")]
                     DType::C64 => linalg::faer_linalg::svd(
                         exec,
                         buffers,
@@ -1442,11 +1537,12 @@ fn svd_full_entered(
     exec: &mut Exec<'_>,
     buffers: &mut BufferPool,
     input: &HostOperand<'_>,
-) -> tenferro_tensor::Result<Vec<Tensor>> {
+) -> tenferro_tensor::Result<Svd<Tensor, Tensor>> {
     {
         {
             {
                 match input.dtype() {
+                    #[cfg(feature = "dtype-f32")]
                     DType::F32 => linalg::faer_linalg::svd_full(
                         exec,
                         buffers,
@@ -1455,6 +1551,7 @@ fn svd_full_entered(
                             .ok_or_else(|| unsupported_dtype("svd_full", input.dtype()))?,
                     )
                     .map(svd_erased),
+                    #[cfg(feature = "dtype-f64")]
                     DType::F64 => linalg::faer_linalg::svd_full(
                         exec,
                         buffers,
@@ -1463,6 +1560,7 @@ fn svd_full_entered(
                             .ok_or_else(|| unsupported_dtype("svd_full", input.dtype()))?,
                     )
                     .map(svd_erased),
+                    #[cfg(feature = "dtype-c32")]
                     DType::C32 => linalg::faer_linalg::svd_full(
                         exec,
                         buffers,
@@ -1471,6 +1569,7 @@ fn svd_full_entered(
                             .ok_or_else(|| unsupported_dtype("svd_full", input.dtype()))?,
                     )
                     .map(svd_erased),
+                    #[cfg(feature = "dtype-c64")]
                     DType::C64 => linalg::faer_linalg::svd_full(
                         exec,
                         buffers,
@@ -1495,6 +1594,7 @@ fn svd_values_entered(
         {
             {
                 match input.dtype() {
+                    #[cfg(feature = "dtype-f32")]
                     DType::F32 => {
                         let t = input
                             .as_typed::<f32>()
@@ -1502,6 +1602,7 @@ fn svd_values_entered(
                         linalg::faer_linalg::svd_values(exec, buffers, t)
                             .map(Tensor::from_typed::<f32>)
                     }
+                    #[cfg(feature = "dtype-f64")]
                     DType::F64 => {
                         let t = input
                             .as_typed::<f64>()
@@ -1509,6 +1610,7 @@ fn svd_values_entered(
                         linalg::faer_linalg::svd_values(exec, buffers, t)
                             .map(Tensor::from_typed::<f64>)
                     }
+                    #[cfg(feature = "dtype-c32")]
                     DType::C32 => {
                         let t = input
                             .as_typed::<Complex32>()
@@ -1516,6 +1618,7 @@ fn svd_values_entered(
                         linalg::faer_linalg::svd_values(exec, buffers, t)
                             .map(Tensor::from_typed::<f32>)
                     }
+                    #[cfg(feature = "dtype-c64")]
                     DType::C64 => {
                         let t = input
                             .as_typed::<Complex64>()
@@ -1534,11 +1637,12 @@ fn qr_entered(
     exec: &mut Exec<'_>,
     buffers: &mut BufferPool,
     input: &HostOperand<'_>,
-) -> tenferro_tensor::Result<Vec<Tensor>> {
+) -> tenferro_tensor::Result<Qr<Tensor>> {
     {
         {
             {
                 match input.dtype() {
+                    #[cfg(feature = "dtype-f32")]
                     DType::F32 => linalg::faer_linalg::qr(
                         exec,
                         buffers,
@@ -1546,7 +1650,8 @@ fn qr_entered(
                             .as_typed::<f32>()
                             .ok_or_else(|| unsupported_dtype("qr", input.dtype()))?,
                     )
-                    .map(pair_erased),
+                    .map(qr_erased),
+                    #[cfg(feature = "dtype-f64")]
                     DType::F64 => linalg::faer_linalg::qr(
                         exec,
                         buffers,
@@ -1554,7 +1659,8 @@ fn qr_entered(
                             .as_typed::<f64>()
                             .ok_or_else(|| unsupported_dtype("qr", input.dtype()))?,
                     )
-                    .map(pair_erased),
+                    .map(qr_erased),
+                    #[cfg(feature = "dtype-c32")]
                     DType::C32 => linalg::faer_linalg::qr(
                         exec,
                         buffers,
@@ -1562,7 +1668,8 @@ fn qr_entered(
                             .as_typed::<Complex32>()
                             .ok_or_else(|| unsupported_dtype("qr", input.dtype()))?,
                     )
-                    .map(pair_erased),
+                    .map(qr_erased),
+                    #[cfg(feature = "dtype-c64")]
                     DType::C64 => linalg::faer_linalg::qr(
                         exec,
                         buffers,
@@ -1570,7 +1677,7 @@ fn qr_entered(
                             .as_typed::<Complex64>()
                             .ok_or_else(|| unsupported_dtype("qr", input.dtype()))?,
                     )
-                    .map(pair_erased),
+                    .map(qr_erased),
                     _ => Err(unsupported_dtype("qr", input.dtype())),
                 }
             }
@@ -1583,23 +1690,22 @@ fn rank_revealing_qr_entered(
     buffers: &mut BufferPool,
     input: &HostOperand<'_>,
     options: crate::RankRevealingQrOptions,
-) -> tenferro_tensor::Result<Vec<Tensor>> {
+) -> tenferro_tensor::Result<RankRevealingQrResult<Tensor, Tensor>> {
     macro_rules! map_result {
         ($result:expr, $variant:ident) => {{
-            $result.map(|result| {
-                vec![
-                    Tensor::from_typed::<preset_scalar!($variant)>(result.q),
-                    Tensor::from_typed::<preset_scalar!($variant)>(result.r),
-                    Tensor::from_typed::<i64>(result.column_permutation),
-                    Tensor::from_typed::<i64>(result.rank),
-                ]
+            $result.map(|result| RankRevealingQrResult {
+                q: Tensor::from_typed::<preset_scalar!($variant)>(result.q),
+                r: Tensor::from_typed::<preset_scalar!($variant)>(result.r),
+                column_permutation: Tensor::from_typed::<i64>(result.column_permutation),
+                rank: Tensor::from_typed::<i64>(result.rank),
             })
         }};
     }
-    let mut outputs = {
+    let outputs = {
         {
             {
                 match input.dtype() {
+                    #[cfg(feature = "dtype-f32")]
                     DType::F32 => map_result!(
                         linalg::faer_linalg::rank_revealing_qr(
                             exec,
@@ -1612,6 +1718,7 @@ fn rank_revealing_qr_entered(
                         ),
                         F32
                     ),
+                    #[cfg(feature = "dtype-f64")]
                     DType::F64 => map_result!(
                         linalg::faer_linalg::rank_revealing_qr(
                             exec,
@@ -1624,6 +1731,7 @@ fn rank_revealing_qr_entered(
                         ),
                         F64
                     ),
+                    #[cfg(feature = "dtype-c32")]
                     DType::C32 => {
                         map_result!(
                             linalg::faer_linalg::rank_revealing_qr(
@@ -1637,6 +1745,7 @@ fn rank_revealing_qr_entered(
                             C32
                         )
                     }
+                    #[cfg(feature = "dtype-c64")]
                     DType::C64 => {
                         map_result!(
                             linalg::faer_linalg::rank_revealing_qr(
@@ -1655,8 +1764,28 @@ fn rank_revealing_qr_entered(
             }
         }
     }?;
-    apply_qr_gauge(options.gauge, &mut outputs[..2])?;
-    Ok(outputs)
+    rank_revealing_qr_gauge(outputs, options.gauge)
+}
+
+fn rank_revealing_qr_gauge(
+    outputs: RankRevealingQrResult<Tensor, Tensor>,
+    gauge: crate::options::QrGauge,
+) -> tenferro_tensor::Result<RankRevealingQrResult<Tensor, Tensor>> {
+    let RankRevealingQrResult {
+        q,
+        r,
+        column_permutation,
+        rank,
+    } = outputs;
+    let mut factors = [q, r];
+    apply_qr_gauge(gauge, &mut factors)?;
+    let [q, r] = factors;
+    Ok(RankRevealingQrResult {
+        q,
+        r,
+        column_permutation,
+        rank,
+    })
 }
 
 fn householder_qr_entered(
@@ -1678,24 +1807,28 @@ fn householder_qr_entered(
                     }};
                 }
                 match input.dtype() {
+                    #[cfg(feature = "dtype-f32")]
                     DType::F32 => factor!(
                         input
                             .as_typed::<f32>()
                             .ok_or_else(|| unsupported_dtype("householder_qr", input.dtype()))?,
                         F32
                     ),
+                    #[cfg(feature = "dtype-f64")]
                     DType::F64 => factor!(
                         input
                             .as_typed::<f64>()
                             .ok_or_else(|| unsupported_dtype("householder_qr", input.dtype()))?,
                         F64
                     ),
+                    #[cfg(feature = "dtype-c32")]
                     DType::C32 => factor!(
                         input
                             .as_typed::<Complex32>()
                             .ok_or_else(|| unsupported_dtype("householder_qr", input.dtype()))?,
                         C32
                     ),
+                    #[cfg(feature = "dtype-c64")]
                     DType::C64 => factor!(
                         input
                             .as_typed::<Complex64>()
@@ -1735,18 +1868,22 @@ fn householder_qr_from_factors_entered(
                 }};
             }
             match (q.dtype(), r.dtype()) {
+                #[cfg(feature = "dtype-f32")]
                 (DType::F32, DType::F32) => {
                     let (q_t, r_t) = qr_import_operands::<f32>(q, r)?;
                     import!(q_t, r_t, F32)
                 }
+                #[cfg(feature = "dtype-f64")]
                 (DType::F64, DType::F64) => {
                     let (q_t, r_t) = qr_import_operands::<f64>(q, r)?;
                     import!(q_t, r_t, F64)
                 }
+                #[cfg(feature = "dtype-c32")]
                 (DType::C32, DType::C32) => {
                     let (q_t, r_t) = qr_import_operands::<Complex32>(q, r)?;
                     import!(q_t, r_t, C32)
                 }
+                #[cfg(feature = "dtype-c64")]
                 (DType::C64, DType::C64) => {
                     let (q_t, r_t) = qr_import_operands::<Complex64>(q, r)?;
                     import!(q_t, r_t, C64)
@@ -1784,21 +1921,25 @@ fn householder_qr_append_entered(
                 }};
             }
             match (packed.dtype(), coeff.dtype(), block.dtype()) {
+                #[cfg(feature = "dtype-f32")]
                 (DType::F32, DType::F32, DType::F32) => {
                     let (p, c, b) = append_operands::<f32>(packed, coeff, block)?;
 
                     append!(p, c, b, F32)
                 }
+                #[cfg(feature = "dtype-f64")]
                 (DType::F64, DType::F64, DType::F64) => {
                     let (p, c, b) = append_operands::<f64>(packed, coeff, block)?;
 
                     append!(p, c, b, F64)
                 }
+                #[cfg(feature = "dtype-c32")]
                 (DType::C32, DType::C32, DType::C32) => {
                     let (p, c, b) = append_operands::<Complex32>(packed, coeff, block)?;
 
                     append!(p, c, b, C32)
                 }
+                #[cfg(feature = "dtype-c64")]
                 (DType::C64, DType::C64, DType::C64) => {
                     let (p, c, b) = append_operands::<Complex64>(packed, coeff, block)?;
 
@@ -1840,6 +1981,7 @@ fn householder_qr_q_columns_entered(
 ) -> tenferro_tensor::Result<Tensor> {
     let positive = options.gauge == crate::QrGauge::PositiveDiagonal;
     match (packed.dtype(), coeff.dtype()) {
+        #[cfg(feature = "dtype-f32")]
         (DType::F32, DType::F32) => {
             let (p, c) = q_columns_operands::<f32>(packed, coeff)?;
             linalg::faer_linalg::q_columns_2d(
@@ -1853,6 +1995,7 @@ fn householder_qr_q_columns_entered(
             )
             .map(Tensor::from_typed::<f32>)
         }
+        #[cfg(feature = "dtype-f64")]
         (DType::F64, DType::F64) => {
             let (p, c) = q_columns_operands::<f64>(packed, coeff)?;
             linalg::faer_linalg::q_columns_2d(
@@ -1866,6 +2009,7 @@ fn householder_qr_q_columns_entered(
             )
             .map(Tensor::from_typed::<f64>)
         }
+        #[cfg(feature = "dtype-c32")]
         (DType::C32, DType::C32) => {
             let (p, c) = q_columns_operands::<Complex32>(packed, coeff)?;
             linalg::faer_linalg::q_columns_2d(
@@ -1879,6 +2023,7 @@ fn householder_qr_q_columns_entered(
             )
             .map(Tensor::from_typed::<Complex32>)
         }
+        #[cfg(feature = "dtype-c64")]
         (DType::C64, DType::C64) => {
             let (p, c) = q_columns_operands::<Complex64>(packed, coeff)?;
             linalg::faer_linalg::q_columns_2d(
@@ -1904,11 +2049,12 @@ fn eigh_entered(
     exec: &mut Exec<'_>,
     buffers: &mut BufferPool,
     input: &HostOperand<'_>,
-) -> tenferro_tensor::Result<Vec<Tensor>> {
+) -> tenferro_tensor::Result<Eigh<Tensor, Tensor>> {
     {
         {
             {
                 match input.dtype() {
+                    #[cfg(feature = "dtype-f32")]
                     DType::F32 => linalg::faer_linalg::eigh(
                         exec,
                         buffers,
@@ -1916,7 +2062,8 @@ fn eigh_entered(
                             .as_typed::<f32>()
                             .ok_or_else(|| unsupported_dtype("eigh", input.dtype()))?,
                     )
-                    .map(pair_erased),
+                    .map(eigh_erased),
+                    #[cfg(feature = "dtype-f64")]
                     DType::F64 => linalg::faer_linalg::eigh(
                         exec,
                         buffers,
@@ -1924,7 +2071,8 @@ fn eigh_entered(
                             .as_typed::<f64>()
                             .ok_or_else(|| unsupported_dtype("eigh", input.dtype()))?,
                     )
-                    .map(pair_erased),
+                    .map(eigh_erased),
+                    #[cfg(feature = "dtype-c32")]
                     DType::C32 => linalg::faer_linalg::eigh(
                         exec,
                         buffers,
@@ -1932,7 +2080,8 @@ fn eigh_entered(
                             .as_typed::<Complex32>()
                             .ok_or_else(|| unsupported_dtype("eigh", input.dtype()))?,
                     )
-                    .map(pair_erased),
+                    .map(eigh_erased),
+                    #[cfg(feature = "dtype-c64")]
                     DType::C64 => linalg::faer_linalg::eigh(
                         exec,
                         buffers,
@@ -1940,7 +2089,7 @@ fn eigh_entered(
                             .as_typed::<Complex64>()
                             .ok_or_else(|| unsupported_dtype("eigh", input.dtype()))?,
                     )
-                    .map(pair_erased),
+                    .map(eigh_erased),
                     _ => Err(unsupported_dtype("eigh", input.dtype())),
                 }
             }
@@ -1957,6 +2106,7 @@ fn eigh_values_entered(
         {
             {
                 match input.dtype() {
+                    #[cfg(feature = "dtype-f32")]
                     DType::F32 => {
                         let t = input
                             .as_typed::<f32>()
@@ -1964,6 +2114,7 @@ fn eigh_values_entered(
                         linalg::faer_linalg::eigh_values(exec, buffers, t)
                             .map(Tensor::from_typed::<f32>)
                     }
+                    #[cfg(feature = "dtype-f64")]
                     DType::F64 => {
                         let t = input
                             .as_typed::<f64>()
@@ -1971,6 +2122,7 @@ fn eigh_values_entered(
                         linalg::faer_linalg::eigh_values(exec, buffers, t)
                             .map(Tensor::from_typed::<f64>)
                     }
+                    #[cfg(feature = "dtype-c32")]
                     DType::C32 => {
                         let t = input
                             .as_typed::<Complex32>()
@@ -1978,6 +2130,7 @@ fn eigh_values_entered(
                         linalg::faer_linalg::eigh_values(exec, buffers, t)
                             .map(Tensor::from_typed::<f32>)
                     }
+                    #[cfg(feature = "dtype-c64")]
                     DType::C64 => {
                         let t = input
                             .as_typed::<Complex64>()
@@ -2010,7 +2163,7 @@ fn eig_entered(
     exec: &mut Exec<'_>,
     buffers: &mut BufferPool,
     input: &HostOperand<'_>,
-) -> tenferro_tensor::Result<Vec<Tensor>> {
+) -> tenferro_tensor::Result<Eig<Tensor>> {
     {
         {
             {
@@ -2022,12 +2175,16 @@ fn eig_entered(
 
 fn faer_strided_host_ok(input: &HostOperand<'_>) -> bool {
     match input {
+        #[cfg(feature = "dtype-f32")]
         TensorView::F32(view) => linalg::faer_linalg::faer_strided_ok(view),
+        #[cfg(feature = "dtype-f64")]
         TensorView::F64(view) => linalg::faer_linalg::faer_strided_ok(view),
+        #[cfg(feature = "dtype-c32")]
         TensorView::C32(view) => linalg::faer_linalg::faer_strided_ok(view),
+        #[cfg(feature = "dtype-c64")]
         TensorView::C64(view) => linalg::faer_linalg::faer_strided_ok(view),
         // faer does not compute on the integer and boolean tags here.
-        TensorView::I32(_) | TensorView::I64(_) | TensorView::Bool(_) => false,
+        _ => false,
     }
 }
 
@@ -2049,28 +2206,31 @@ fn rank_revealing_qr_faer_view_entered(
     buffers: &mut BufferPool,
     input: HostOperand<'_>,
     options: crate::RankRevealingQrOptions,
-) -> tenferro_tensor::Result<Vec<Tensor>> {
+) -> tenferro_tensor::Result<RankRevealingQrResult<Tensor, Tensor>> {
     macro_rules! factor {
         ($view:expr, $scalar:ty) => {
             linalg::faer_linalg::rank_revealing_qr(exec, buffers, &$view, options).map(|result| {
-                vec![
-                    Tensor::from_typed::<$scalar>(result.q),
-                    Tensor::from_typed::<$scalar>(result.r),
-                    Tensor::from_typed::<i64>(result.column_permutation),
-                    Tensor::from_typed::<i64>(result.rank),
-                ]
+                RankRevealingQrResult {
+                    q: Tensor::from_typed::<$scalar>(result.q),
+                    r: Tensor::from_typed::<$scalar>(result.r),
+                    column_permutation: Tensor::from_typed::<i64>(result.column_permutation),
+                    rank: Tensor::from_typed::<i64>(result.rank),
+                }
             })
         };
     }
-    let mut outputs = match input {
+    let outputs = match input {
+        #[cfg(feature = "dtype-f32")]
         TensorView::F32(view) => factor!(view, f32),
+        #[cfg(feature = "dtype-f64")]
         TensorView::F64(view) => factor!(view, f64),
+        #[cfg(feature = "dtype-c32")]
         TensorView::C32(view) => factor!(view, Complex32),
+        #[cfg(feature = "dtype-c64")]
         TensorView::C64(view) => factor!(view, Complex64),
         unsupported => Err(unsupported_dtype("rank_revealing_qr", unsupported.dtype())),
     }?;
-    apply_qr_gauge(options.gauge, &mut outputs[..2])?;
-    Ok(outputs)
+    rank_revealing_qr_gauge(outputs, options.gauge)
 }
 
 fn triangular_solve_faer_view_entered(
@@ -2102,9 +2262,13 @@ fn triangular_solve_faer_view_entered(
         };
     }
     match (a, b) {
+        #[cfg(feature = "dtype-f32")]
         (TensorView::F32(a), TensorView::F32(b)) => solve!(a, b, f32),
+        #[cfg(feature = "dtype-f64")]
         (TensorView::F64(a), TensorView::F64(b)) => solve!(a, b, f64),
+        #[cfg(feature = "dtype-c32")]
         (TensorView::C32(a), TensorView::C32(b)) => solve!(a, b, Complex32),
+        #[cfg(feature = "dtype-c64")]
         (TensorView::C64(a), TensorView::C64(b)) => solve!(a, b, Complex64),
         (a, b) => Err(Error::dtype_mismatch(
             "triangular_solve",
@@ -2118,11 +2282,15 @@ fn svd_faer_view_entered(
     exec: &mut Exec<'_>,
     buffers: &mut BufferPool,
     input: HostOperand<'_>,
-) -> tenferro_tensor::Result<Vec<Tensor>> {
+) -> tenferro_tensor::Result<Svd<Tensor, Tensor>> {
     match input {
+        #[cfg(feature = "dtype-f32")]
         TensorView::F32(view) => linalg::faer_linalg::svd(exec, buffers, &view).map(svd_erased),
+        #[cfg(feature = "dtype-f64")]
         TensorView::F64(view) => linalg::faer_linalg::svd(exec, buffers, &view).map(svd_erased),
+        #[cfg(feature = "dtype-c32")]
         TensorView::C32(view) => linalg::faer_linalg::svd(exec, buffers, &view).map(svd_erased),
+        #[cfg(feature = "dtype-c64")]
         TensorView::C64(view) => linalg::faer_linalg::svd(exec, buffers, &view).map(svd_erased),
         unsupported => Err(unsupported_dtype("svd", unsupported.dtype())),
     }
@@ -2132,17 +2300,21 @@ fn svd_full_faer_view_entered(
     exec: &mut Exec<'_>,
     buffers: &mut BufferPool,
     input: HostOperand<'_>,
-) -> tenferro_tensor::Result<Vec<Tensor>> {
+) -> tenferro_tensor::Result<Svd<Tensor, Tensor>> {
     match input {
+        #[cfg(feature = "dtype-f32")]
         TensorView::F32(view) => {
             linalg::faer_linalg::svd_full(exec, buffers, &view).map(svd_erased)
         }
+        #[cfg(feature = "dtype-f64")]
         TensorView::F64(view) => {
             linalg::faer_linalg::svd_full(exec, buffers, &view).map(svd_erased)
         }
+        #[cfg(feature = "dtype-c32")]
         TensorView::C32(view) => {
             linalg::faer_linalg::svd_full(exec, buffers, &view).map(svd_erased)
         }
+        #[cfg(feature = "dtype-c64")]
         TensorView::C64(view) => {
             linalg::faer_linalg::svd_full(exec, buffers, &view).map(svd_erased)
         }
@@ -2156,15 +2328,19 @@ fn svd_values_faer_view_entered(
     input: HostOperand<'_>,
 ) -> tenferro_tensor::Result<Tensor> {
     match input {
+        #[cfg(feature = "dtype-f32")]
         TensorView::F32(view) => {
             linalg::faer_linalg::svd_values(exec, buffers, &view).map(Tensor::from_typed::<f32>)
         }
+        #[cfg(feature = "dtype-f64")]
         TensorView::F64(view) => {
             linalg::faer_linalg::svd_values(exec, buffers, &view).map(Tensor::from_typed::<f64>)
         }
+        #[cfg(feature = "dtype-c32")]
         TensorView::C32(view) => {
             linalg::faer_linalg::svd_values(exec, buffers, &view).map(Tensor::from_typed::<f32>)
         }
+        #[cfg(feature = "dtype-c64")]
         TensorView::C64(view) => {
             linalg::faer_linalg::svd_values(exec, buffers, &view).map(Tensor::from_typed::<f64>)
         }
@@ -2176,12 +2352,16 @@ fn qr_faer_view_entered(
     exec: &mut Exec<'_>,
     buffers: &mut BufferPool,
     input: HostOperand<'_>,
-) -> tenferro_tensor::Result<Vec<Tensor>> {
+) -> tenferro_tensor::Result<Qr<Tensor>> {
     match input {
-        TensorView::F32(view) => linalg::faer_linalg::qr(exec, buffers, &view).map(pair_erased),
-        TensorView::F64(view) => linalg::faer_linalg::qr(exec, buffers, &view).map(pair_erased),
-        TensorView::C32(view) => linalg::faer_linalg::qr(exec, buffers, &view).map(pair_erased),
-        TensorView::C64(view) => linalg::faer_linalg::qr(exec, buffers, &view).map(pair_erased),
+        #[cfg(feature = "dtype-f32")]
+        TensorView::F32(view) => linalg::faer_linalg::qr(exec, buffers, &view).map(qr_erased),
+        #[cfg(feature = "dtype-f64")]
+        TensorView::F64(view) => linalg::faer_linalg::qr(exec, buffers, &view).map(qr_erased),
+        #[cfg(feature = "dtype-c32")]
+        TensorView::C32(view) => linalg::faer_linalg::qr(exec, buffers, &view).map(qr_erased),
+        #[cfg(feature = "dtype-c64")]
+        TensorView::C64(view) => linalg::faer_linalg::qr(exec, buffers, &view).map(qr_erased),
         unsupported => Err(unsupported_dtype("qr", unsupported.dtype())),
     }
 }
@@ -2190,12 +2370,16 @@ fn eigh_faer_view_entered(
     exec: &mut Exec<'_>,
     buffers: &mut BufferPool,
     input: HostOperand<'_>,
-) -> tenferro_tensor::Result<Vec<Tensor>> {
+) -> tenferro_tensor::Result<Eigh<Tensor, Tensor>> {
     match input {
-        TensorView::F32(view) => linalg::faer_linalg::eigh(exec, buffers, &view).map(pair_erased),
-        TensorView::F64(view) => linalg::faer_linalg::eigh(exec, buffers, &view).map(pair_erased),
-        TensorView::C32(view) => linalg::faer_linalg::eigh(exec, buffers, &view).map(pair_erased),
-        TensorView::C64(view) => linalg::faer_linalg::eigh(exec, buffers, &view).map(pair_erased),
+        #[cfg(feature = "dtype-f32")]
+        TensorView::F32(view) => linalg::faer_linalg::eigh(exec, buffers, &view).map(eigh_erased),
+        #[cfg(feature = "dtype-f64")]
+        TensorView::F64(view) => linalg::faer_linalg::eigh(exec, buffers, &view).map(eigh_erased),
+        #[cfg(feature = "dtype-c32")]
+        TensorView::C32(view) => linalg::faer_linalg::eigh(exec, buffers, &view).map(eigh_erased),
+        #[cfg(feature = "dtype-c64")]
+        TensorView::C64(view) => linalg::faer_linalg::eigh(exec, buffers, &view).map(eigh_erased),
         unsupported => Err(unsupported_dtype("eigh", unsupported.dtype())),
     }
 }
@@ -2206,15 +2390,19 @@ fn eigh_values_faer_view_entered(
     input: HostOperand<'_>,
 ) -> tenferro_tensor::Result<Tensor> {
     match input {
+        #[cfg(feature = "dtype-f32")]
         TensorView::F32(view) => {
             linalg::faer_linalg::eigh_values(exec, buffers, &view).map(Tensor::from_typed::<f32>)
         }
+        #[cfg(feature = "dtype-f64")]
         TensorView::F64(view) => {
             linalg::faer_linalg::eigh_values(exec, buffers, &view).map(Tensor::from_typed::<f64>)
         }
+        #[cfg(feature = "dtype-c32")]
         TensorView::C32(view) => {
             linalg::faer_linalg::eigh_values(exec, buffers, &view).map(Tensor::from_typed::<f32>)
         }
+        #[cfg(feature = "dtype-c64")]
         TensorView::C64(view) => {
             linalg::faer_linalg::eigh_values(exec, buffers, &view).map(Tensor::from_typed::<f64>)
         }
@@ -2228,15 +2416,19 @@ fn cholesky_faer_view_entered(
     input: HostOperand<'_>,
 ) -> tenferro_tensor::Result<Tensor> {
     match input {
+        #[cfg(feature = "dtype-f32")]
         TensorView::F32(view) => {
             linalg::faer_linalg::cholesky(exec, buffers, &view).map(Tensor::from_typed::<f32>)
         }
+        #[cfg(feature = "dtype-f64")]
         TensorView::F64(view) => {
             linalg::faer_linalg::cholesky(exec, buffers, &view).map(Tensor::from_typed::<f64>)
         }
+        #[cfg(feature = "dtype-c32")]
         TensorView::C32(view) => {
             linalg::faer_linalg::cholesky(exec, buffers, &view).map(Tensor::from_typed::<Complex32>)
         }
+        #[cfg(feature = "dtype-c64")]
         TensorView::C64(view) => {
             linalg::faer_linalg::cholesky(exec, buffers, &view).map(Tensor::from_typed::<Complex64>)
         }
@@ -2248,24 +2440,24 @@ fn lu_faer_view_entered(
     exec: &mut Exec<'_>,
     buffers: &mut BufferPool,
     input: HostOperand<'_>,
-) -> tenferro_tensor::Result<Vec<Tensor>> {
+) -> tenferro_tensor::Result<Lu<Tensor, Tensor>> {
     match input {
-        TensorView::F32(view) => linalg::faer_linalg::lu(exec, buffers, &view)
-            .map(|outputs| outputs.into_iter().map(Tensor::from_typed::<f32>).collect()),
-        TensorView::F64(view) => linalg::faer_linalg::lu(exec, buffers, &view)
-            .map(|outputs| outputs.into_iter().map(Tensor::from_typed::<f64>).collect()),
-        TensorView::C32(view) => linalg::faer_linalg::lu(exec, buffers, &view).map(|outputs| {
-            outputs
-                .into_iter()
-                .map(Tensor::from_typed::<Complex32>)
-                .collect()
-        }),
-        TensorView::C64(view) => linalg::faer_linalg::lu(exec, buffers, &view).map(|outputs| {
-            outputs
-                .into_iter()
-                .map(Tensor::from_typed::<Complex64>)
-                .collect()
-        }),
+        #[cfg(feature = "dtype-f32")]
+        TensorView::F32(view) => {
+            linalg::faer_linalg::lu(exec, buffers, &view).map(lu_public::<f32>)
+        }
+        #[cfg(feature = "dtype-f64")]
+        TensorView::F64(view) => {
+            linalg::faer_linalg::lu(exec, buffers, &view).map(lu_public::<f64>)
+        }
+        #[cfg(feature = "dtype-c32")]
+        TensorView::C32(view) => {
+            linalg::faer_linalg::lu(exec, buffers, &view).map(lu_public::<Complex32>)
+        }
+        #[cfg(feature = "dtype-c64")]
+        TensorView::C64(view) => {
+            linalg::faer_linalg::lu(exec, buffers, &view).map(lu_public::<Complex64>)
+        }
         unsupported => Err(unsupported_dtype("lu", unsupported.dtype())),
     }
 }
@@ -2280,122 +2472,52 @@ fn full_piv_lu_truncated_entered(
     buffers: &mut BufferPool,
     input: &HostOperand<'_>,
     truncation: crate::FullPivLuTruncation,
-) -> tenferro_tensor::Result<Vec<Tensor>> {
+) -> tenferro_tensor::Result<FullPivLuTruncated<Tensor, Tensor, Tensor>> {
     const OP: &str = "full_piv_lu_truncated";
     let unsupported = || unsupported_dtype(OP, input.dtype());
-    let (mut outputs, rank) = match input.dtype() {
-        DType::F32 => {
+    macro_rules! run {
+        ($scalar:ty, $public:expr) => {{
             let (outputs, rank) = linalg::faer_linalg::full_piv_lu_truncated(
                 exec,
                 buffers,
-                input.as_typed::<f32>().ok_or_else(unsupported)?,
+                input.as_typed::<$scalar>().ok_or_else(unsupported)?,
                 truncation,
             )?;
-            (
-                outputs
-                    .into_iter()
-                    .map(Tensor::from_typed::<f32>)
-                    .collect::<Vec<_>>(),
-                rank,
-            )
-        }
-        DType::F64 => {
-            let (outputs, rank) = linalg::faer_linalg::full_piv_lu_truncated(
-                exec,
-                buffers,
-                input.as_typed::<f64>().ok_or_else(unsupported)?,
-                truncation,
-            )?;
-            (
-                outputs
-                    .into_iter()
-                    .map(Tensor::from_typed::<f64>)
-                    .collect::<Vec<_>>(),
-                rank,
-            )
-        }
-        DType::C32 => {
-            let (outputs, rank) = linalg::faer_linalg::full_piv_lu_truncated(
-                exec,
-                buffers,
-                input.as_typed::<Complex32>().ok_or_else(unsupported)?,
-                truncation,
-            )?;
-            let mut outputs = outputs.into_iter();
-            let mut next = || {
-                outputs.next().ok_or_else(|| {
-                    Error::Internal("full_piv_lu_truncated produced too few outputs".into())
-                })
-            };
-            let (p, l, u, q, parity) = (next()?, next()?, next()?, next()?, next()?);
-            (
-                vec![
-                    Tensor::from_typed::<Complex32>(p),
-                    Tensor::from_typed::<Complex32>(l),
-                    Tensor::from_typed::<Complex32>(u),
-                    Tensor::from_typed::<Complex32>(q),
-                    Tensor::from_typed::<f32>(complex32_real_part_tensor(parity)?),
-                ],
-                rank,
-            )
-        }
-        DType::C64 => {
-            let (outputs, rank) = linalg::faer_linalg::full_piv_lu_truncated(
-                exec,
-                buffers,
-                input.as_typed::<Complex64>().ok_or_else(unsupported)?,
-                truncation,
-            )?;
-            let mut outputs = outputs.into_iter();
-            let mut next = || {
-                outputs.next().ok_or_else(|| {
-                    Error::Internal("full_piv_lu_truncated produced too few outputs".into())
-                })
-            };
-            let (p, l, u, q, parity) = (next()?, next()?, next()?, next()?, next()?);
-            (
-                vec![
-                    Tensor::from_typed::<Complex64>(p),
-                    Tensor::from_typed::<Complex64>(l),
-                    Tensor::from_typed::<Complex64>(u),
-                    Tensor::from_typed::<Complex64>(q),
-                    Tensor::from_typed::<f64>(complex64_real_part_tensor(parity)?),
-                ],
-                rank,
-            )
-        }
-        _ => return Err(unsupported()),
-    };
-    outputs.push(Tensor::from_typed::<i64>(rank));
-    Ok(outputs)
+            ($public)(outputs).map(|f| truncated_public(f, rank))
+        }};
+    }
+    match input.dtype() {
+        #[cfg(feature = "dtype-f32")]
+        DType::F32 => run!(f32, |o| Ok(full_piv_lu_same_scalar_public::<f32>(o))),
+        #[cfg(feature = "dtype-f64")]
+        DType::F64 => run!(f64, |o| Ok(full_piv_lu_same_scalar_public::<f64>(o))),
+        #[cfg(feature = "dtype-c32")]
+        DType::C32 => run!(Complex32, full_piv_lu_c32_outputs_to_public_tensors),
+        #[cfg(feature = "dtype-c64")]
+        DType::C64 => run!(Complex64, full_piv_lu_c64_outputs_to_public_tensors),
+        _ => Err(unsupported()),
+    }
 }
 
 fn full_piv_lu_faer_view_entered(
     exec: &mut Exec<'_>,
     buffers: &mut BufferPool,
     input: HostOperand<'_>,
-) -> tenferro_tensor::Result<Vec<Tensor>> {
+) -> tenferro_tensor::Result<FullPivLu<Tensor, Tensor>> {
+    // The borrowed-view route keeps every output in the input scalar, the parity included.
     match input {
+        #[cfg(feature = "dtype-f32")]
         TensorView::F32(view) => linalg::faer_linalg::full_piv_lu(exec, buffers, &view)
-            .map(|outputs| outputs.into_iter().map(Tensor::from_typed::<f32>).collect()),
+            .map(full_piv_lu_same_scalar_public::<f32>),
+        #[cfg(feature = "dtype-f64")]
         TensorView::F64(view) => linalg::faer_linalg::full_piv_lu(exec, buffers, &view)
-            .map(|outputs| outputs.into_iter().map(Tensor::from_typed::<f64>).collect()),
-        TensorView::C32(view) => {
-            linalg::faer_linalg::full_piv_lu(exec, buffers, &view).map(|outputs| {
-                outputs
-                    .into_iter()
-                    .map(Tensor::from_typed::<Complex32>)
-                    .collect()
-            })
-        }
-        TensorView::C64(view) => {
-            linalg::faer_linalg::full_piv_lu(exec, buffers, &view).map(|outputs| {
-                outputs
-                    .into_iter()
-                    .map(Tensor::from_typed::<Complex64>)
-                    .collect()
-            })
-        }
+            .map(full_piv_lu_same_scalar_public::<f64>),
+        #[cfg(feature = "dtype-c32")]
+        TensorView::C32(view) => linalg::faer_linalg::full_piv_lu(exec, buffers, &view)
+            .map(full_piv_lu_same_scalar_public::<Complex32>),
+        #[cfg(feature = "dtype-c64")]
+        TensorView::C64(view) => linalg::faer_linalg::full_piv_lu(exec, buffers, &view)
+            .map(full_piv_lu_same_scalar_public::<Complex64>),
         unsupported => Err(unsupported_dtype("full_piv_lu", unsupported.dtype())),
     }
 }
@@ -2470,40 +2592,7 @@ fn batched_vector_rhs_shape_of(a_shape: &[usize], b_shape: &[usize]) -> Option<V
     Some(rhs_shape)
 }
 
-fn zeros_like_tensor(dtype: DType, shape: &[usize]) -> tenferro_tensor::Result<Tensor> {
-    Ok(match dtype {
-        // A caller-owned payload has no zero-like runtime tensor.
-        DType::External(type_id) => {
-            return Err(unsupported_dtype(
-                "zeros_like_tensor",
-                DType::External(type_id),
-            ));
-        }
-        DType::F32 => Tensor::from_typed::<f32>(TypedTensor::zeros(shape.to_vec())?),
-        DType::F64 => Tensor::from_typed::<f64>(TypedTensor::zeros(shape.to_vec())?),
-        DType::I32 => Tensor::from_typed::<i32>(TypedTensor::zeros(shape.to_vec())?),
-        DType::I64 => Tensor::from_typed::<i64>(TypedTensor::zeros(shape.to_vec())?),
-        DType::Bool => {
-            let len = shape
-                .iter()
-                .try_fold(1usize, |acc, &dim| acc.checked_mul(dim))
-                .ok_or_else(|| {
-                    Error::invalid_argument(
-                        "zeros_like_tensor",
-                        "shape",
-                        "element count overflows usize",
-                    )
-                })?;
-            Tensor::from_typed::<bool>(TypedTensor::from_vec_col_major(
-                shape.to_vec(),
-                vec![false; len],
-            )?)
-        }
-        DType::C32 => Tensor::from_typed::<Complex32>(TypedTensor::zeros(shape.to_vec())?),
-        DType::C64 => Tensor::from_typed::<Complex64>(TypedTensor::zeros(shape.to_vec())?),
-    })
-}
-
+#[cfg(feature = "dtype-c32")]
 fn complex32_real_part_tensor(
     values: TypedTensor<Complex32>,
 ) -> tenferro_tensor::Result<TypedTensor<f32>> {
@@ -2515,6 +2604,7 @@ fn complex32_real_part_tensor(
     Ok(out)
 }
 
+#[cfg(feature = "dtype-c64")]
 fn complex64_real_part_tensor(
     values: TypedTensor<Complex64>,
 ) -> tenferro_tensor::Result<TypedTensor<f64>> {
@@ -2529,73 +2619,91 @@ fn complex64_real_part_tensor(
 /// Erase a typed `(U, S, Vᴴ)`; the spectrum is already in the real scalar.
 fn svd_erased<T: TensorScalar, R: TensorScalar>(
     (u, s, vt): (TypedTensor<T>, TypedTensor<R>, TypedTensor<T>),
-) -> Vec<Tensor> {
-    vec![
-        Tensor::from_typed(u),
-        Tensor::from_typed(s),
-        Tensor::from_typed(vt),
-    ]
+) -> Svd<Tensor, Tensor> {
+    Svd {
+        u: Tensor::from_typed(u),
+        s: Tensor::from_typed(s),
+        vh: Tensor::from_typed(vt),
+    }
 }
 
-/// Erase a typed pair of factorization outputs (`(Q, R)` or `(values, vectors)`).
-fn pair_erased<A: TensorScalar, B: TensorScalar>(
-    (first, second): (TypedTensor<A>, TypedTensor<B>),
-) -> Vec<Tensor> {
-    vec![Tensor::from_typed(first), Tensor::from_typed(second)]
+/// Erase a typed `(Q, R)`.
+fn qr_erased<A: TensorScalar>((q, r): (TypedTensor<A>, TypedTensor<A>)) -> Qr<Tensor> {
+    Qr {
+        q: Tensor::from_typed(q),
+        r: Tensor::from_typed(r),
+    }
 }
 
-fn full_piv_lu_output_count_error(count: usize) -> Error {
-    Error::Internal(format!(
-        "full_piv_lu produced an invalid output count: expected 5, got {count}"
-    ))
+/// Erase a typed `(values, vectors)`; the spectrum is already in the real scalar.
+fn eigh_erased<A: TensorScalar, B: TensorScalar>(
+    (values, vectors): (TypedTensor<A>, TypedTensor<B>),
+) -> Eigh<Tensor, Tensor> {
+    Eigh {
+        values: Tensor::from_typed(values),
+        vectors: Tensor::from_typed(vectors),
+    }
 }
 
+fn lu_public<T: TensorScalar>([p, l, u, parity]: [TypedTensor<T>; 4]) -> Lu<Tensor, Tensor> {
+    Lu {
+        p: Tensor::from_typed(p),
+        l: Tensor::from_typed(l),
+        u: Tensor::from_typed(u),
+        parity: Tensor::from_typed(parity),
+    }
+}
+
+fn full_piv_lu_same_scalar_public<T: TensorScalar>(
+    [p, l, u, q, parity]: [TypedTensor<T>; 5],
+) -> FullPivLu<Tensor, Tensor> {
+    FullPivLu {
+        p: Tensor::from_typed(p),
+        l: Tensor::from_typed(l),
+        u: Tensor::from_typed(u),
+        q: Tensor::from_typed(q),
+        parity: Tensor::from_typed(parity),
+    }
+}
+
+fn truncated_public(
+    f: FullPivLu<Tensor, Tensor>,
+    rank: TypedTensor<i64>,
+) -> FullPivLuTruncated<Tensor, Tensor, Tensor> {
+    FullPivLuTruncated {
+        p: f.p,
+        l: f.l,
+        u: f.u,
+        q: f.q,
+        parity: f.parity,
+        rank: Tensor::from_typed::<i64>(rank),
+    }
+}
+
+#[cfg(feature = "dtype-c32")]
 fn full_piv_lu_c32_outputs_to_public_tensors(
-    outputs: Vec<TypedTensor<Complex32>>,
-) -> tenferro_tensor::Result<Vec<Tensor>> {
-    let count = outputs.len();
-    let mut outputs = outputs.into_iter();
-    match (
-        outputs.next(),
-        outputs.next(),
-        outputs.next(),
-        outputs.next(),
-        outputs.next(),
-        outputs.next(),
-    ) {
-        (Some(p), Some(l), Some(u), Some(q), Some(parity), None) => Ok(vec![
-            Tensor::from_typed::<Complex32>(p),
-            Tensor::from_typed::<Complex32>(l),
-            Tensor::from_typed::<Complex32>(u),
-            Tensor::from_typed::<Complex32>(q),
-            Tensor::from_typed::<f32>(complex32_real_part_tensor(parity)?),
-        ]),
-        _ => Err(full_piv_lu_output_count_error(count)),
-    }
+    [p, l, u, q, parity]: [TypedTensor<Complex32>; 5],
+) -> tenferro_tensor::Result<FullPivLu<Tensor, Tensor>> {
+    Ok(FullPivLu {
+        p: Tensor::from_typed::<Complex32>(p),
+        l: Tensor::from_typed::<Complex32>(l),
+        u: Tensor::from_typed::<Complex32>(u),
+        q: Tensor::from_typed::<Complex32>(q),
+        parity: Tensor::from_typed::<f32>(complex32_real_part_tensor(parity)?),
+    })
 }
 
+#[cfg(feature = "dtype-c64")]
 fn full_piv_lu_c64_outputs_to_public_tensors(
-    outputs: Vec<TypedTensor<Complex64>>,
-) -> tenferro_tensor::Result<Vec<Tensor>> {
-    let count = outputs.len();
-    let mut outputs = outputs.into_iter();
-    match (
-        outputs.next(),
-        outputs.next(),
-        outputs.next(),
-        outputs.next(),
-        outputs.next(),
-        outputs.next(),
-    ) {
-        (Some(p), Some(l), Some(u), Some(q), Some(parity), None) => Ok(vec![
-            Tensor::from_typed::<Complex64>(p),
-            Tensor::from_typed::<Complex64>(l),
-            Tensor::from_typed::<Complex64>(u),
-            Tensor::from_typed::<Complex64>(q),
-            Tensor::from_typed::<f64>(complex64_real_part_tensor(parity)?),
-        ]),
-        _ => Err(full_piv_lu_output_count_error(count)),
-    }
+    [p, l, u, q, parity]: [TypedTensor<Complex64>; 5],
+) -> tenferro_tensor::Result<FullPivLu<Tensor, Tensor>> {
+    Ok(FullPivLu {
+        p: Tensor::from_typed::<Complex64>(p),
+        l: Tensor::from_typed::<Complex64>(l),
+        u: Tensor::from_typed::<Complex64>(u),
+        q: Tensor::from_typed::<Complex64>(q),
+        parity: Tensor::from_typed::<f64>(complex64_real_part_tensor(parity)?),
+    })
 }
 
 fn validate_lu_solve_prepared_shapes(
@@ -2659,6 +2767,7 @@ fn unsupported_pair(
 }
 
 mod packed_lu;
+mod read_into;
 
 #[cfg(test)]
 mod tests;

@@ -15,7 +15,7 @@ use crate::runtime::{
     RuntimeId, SpecializationProjection, SpecializationRequirements, StorageClass,
     UnsupportedReason,
 };
-use tenferro_tensor::DType;
+use tenferro_tensor::{DType, Dest, DestMode, Tensor, TensorRead, TensorWrite};
 
 #[derive(Debug, Eq, PartialEq)]
 struct ContextA(u32);
@@ -290,7 +290,7 @@ fn core_prepare_requests_preserve_operation_and_context_borrows() {
 
 #[test]
 fn prepared_operation_source_contract_splits_metadata_from_execution_surface() {
-    let source = include_str!("../capability.rs");
+    let source = include_str!("../contract/capability.rs");
     let trait_body = source
         .split_once("pub trait PreparedOperation")
         .and_then(|(_, rest)| rest.split_once("#[doc(hidden)]"))
@@ -346,4 +346,40 @@ fn prepared_operation_source_contract_splits_metadata_from_execution_surface() {
             "PreparedOperationExecutor missing required execution fragment {required}"
         );
     }
+}
+
+#[derive(Debug)]
+struct ExecuteOnlyExecutor;
+
+impl crate::runtime::PreparedOperationExecutor for ExecuteOnlyExecutor {
+    fn execute(
+        &self,
+        _context: &mut ErasedExecutionContext<'_>,
+        _extension_caches: &mut crate::ExtensionCacheStore,
+        _inputs: &[TensorRead<'_>],
+    ) -> crate::Result<Vec<Tensor>> {
+        Ok(Vec::new())
+    }
+}
+
+#[test]
+fn executor_without_destination_callback_declares_no_modes_and_rejects_execute_into() {
+    use crate::runtime::PreparedOperationExecutor;
+
+    let executor = ExecuteOnlyExecutor;
+    let modes: &[DestMode] = executor.destination_modes();
+    assert!(modes.is_empty());
+
+    let mut context = ContextA(0);
+    let mut erased = ErasedExecutionContext::new(&mut context);
+    let mut caches = crate::ExtensionCacheStore::new();
+    let mut out = Tensor::from_vec_col_major(vec![1], vec![0.0_f64])
+        .unwrap_or_else(|error| panic!("{error}"));
+    let dest: Dest<TensorWrite<'_>> = Dest::overwrite(&mut out);
+
+    let error = executor
+        .execute_into(&mut erased, &mut caches, &[], dest)
+        .expect_err("default execute_into must be unsupported");
+    assert_eq!(error.kind(), tenferro_tensor::ErrorKind::Unsupported);
+    assert_eq!(error.phase(), Some(crate::ErrorPhase::Execution));
 }

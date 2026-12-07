@@ -30,7 +30,7 @@ fn run(
     engine: &mut CpuEngine,
 ) -> Result<tenferro_runtime::Tensor, Box<dyn std::error::Error>> {
     let mut compiler = GraphCompiler::new();
-    let program = compiler.compile(tensor)?;
+    let program = compiler.compile(&[tensor], &[])?;
     let mut builder = Runtime::builder();
     builder.register_engine(tenferro_cpu::runtime_engine_registration(engine)?)?;
     let runtime = builder.build()?;

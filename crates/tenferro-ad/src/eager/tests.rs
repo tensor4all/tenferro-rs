@@ -29,8 +29,8 @@ use tenferro_runtime::{
     ExtensionPrepareRequest, GraphCompiler, PrepareCapability, PrepareError, PreparedOperation,
     PreparedOperationExecutor, Runtime, TraceContext,
 };
+use tenferro_tensor::Tensor;
 use tenferro_tensor::TypedTensorView;
-use tenferro_tensor::{AllocationGroup, Tensor};
 use tenferro_tensor::{DType, DotGeneralConfig, Engine, TensorElementwise};
 use tenferro_tensor::{ErrorKind, ValidationKind};
 use tenferro_tensor::{TensorRead, TensorStructural, TensorView, TensorWrite};
@@ -40,7 +40,7 @@ use crate::eager_exec::exec_extension_op_on_tensor_reads;
 
 use super::{
     eager_op_profile_enabled, eager_op_profile_per_call_us, eager_op_profile_start,
-    maybe_print_eager_op_profile, one_like_tensor, print_and_reset_eager_op_profile,
+    maybe_print_eager_op_profile, ones_on_engine, print_and_reset_eager_op_profile,
     profile_eager_op_section, record_eager_op_profile, zero_like_tensor, EagerOpProfileEntry,
     EagerRuntime, EagerTensor,
 };
@@ -138,7 +138,7 @@ fn untracked_standard_op_results_do_not_enter_value_record_registry() {
     let rhs = ctx
         .constant_from(Tensor::from_vec_col_major(vec![1, 1], vec![3.0_f64]).unwrap())
         .unwrap();
-    let records_before = ctx.value_records.lock().unwrap().len();
+    let records_before = ctx.values.lock().unwrap().len();
 
     let output = ctx
         .with_eager_session(&mut tenferro_cpu::CpuEngine::serial(), |s| {
@@ -156,7 +156,35 @@ fn untracked_standard_op_results_do_not_enter_value_record_registry() {
         .unwrap();
 
     assert!(!output.tracks_grad());
-    assert_eq!(ctx.value_records.lock().unwrap().len(), records_before);
+    assert_eq!(ctx.values.lock().unwrap().len(), records_before);
+}
+
+/// tenferro-rs#2780 item 2: a tracked op registers its gradient slot and its
+/// value record under one lock acquisition, not one per map.
+#[test]
+fn a_tracked_op_takes_one_registry_lock() {
+    let ctx = EagerRuntime::new().unwrap();
+    // A variable and a constant: one tracked leaf and one untracked input.
+    let x = ctx
+        .variable_from(
+            Tensor::from_vec_col_major(vec![2, 2], vec![1.0_f64, 2.0, 3.0, 4.0]).unwrap(),
+        )
+        .unwrap();
+    let w = ctx
+        .constant_from(
+            Tensor::from_vec_col_major(vec![2, 2], vec![1.0_f64, 0.5, 2.0, 0.25]).unwrap(),
+        )
+        .unwrap();
+    let before = super::eager_registry_lock_count();
+    let product = ctx
+        .with_eager_session(&mut tenferro_cpu::CpuEngine::serial(), |s| s.mul(&x, &w))
+        .unwrap();
+    assert!(product.tracks_grad());
+    assert_eq!(
+        super::eager_registry_lock_count() - before,
+        1,
+        "one tracked result, one registry lock acquisition"
+    );
 }
 
 #[test]
@@ -180,7 +208,7 @@ fn eager_runtime_gradient_helpers_do_not_unwrap_poisoned_locks() {
     .is_ok());
 
     let poisoned_registry = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        let _guard = ctx.grad_slots.lock().unwrap();
+        let _guard = ctx.values.lock().unwrap();
         panic!("poison eager gradient registry");
     }));
     assert!(poisoned_registry.is_err());
@@ -635,7 +663,7 @@ fn eager_journal_replay_matches_the_traced_path() {
     let mut compiler = GraphCompiler::new();
     let eager_source = compiler.compile_frozen_program(replayed.frozen()).unwrap();
     let mut compiler = GraphCompiler::new();
-    let traced_source = compiler.compile(&traced[0]).unwrap();
+    let traced_source = compiler.compile(&[&traced[0]], &[]).unwrap();
 
     assert_eq!(
         eager_source.program().semantic_fingerprint(),
@@ -971,6 +999,83 @@ fn eager_prepared_derivative_cache_reuses_runtime_preparation() {
     assert_eq!(after_second.preparations, after_first.preparations);
 }
 
+fn vjp_stats(ctx: &EagerRuntime) -> tenferro_runtime::CacheStats {
+    ctx.cache_stats().unwrap().prepared_derivatives
+}
+
+/// A fingerprint-key hit whose stored source program differs structurally must
+/// be a miss that recomputes the derivative. A natural 128-bit collision is
+/// unreachable, so the test forces the mismatch: after one VJP populates the
+/// cache, the entry under the real key is replaced by one holding the program of
+/// a different journal (`x + x`) and a poisoned derivative (no gradient output).
+/// Serving that entry would return no gradient; the exact check must miss.
+#[test]
+fn eager_prepared_derivative_cache_fingerprint_hit_requires_exact_equality() {
+    let ctx = EagerRuntime::new().unwrap();
+    let x = ctx
+        .variable_from(Tensor::from_vec_col_major(vec![2], vec![2.0_f64, 3.0]).unwrap())
+        .unwrap();
+    let seed = ctx
+        .constant_from(Tensor::from_vec_col_major(vec![2], vec![1.0_f64, 1.0]).unwrap())
+        .unwrap();
+    let (y, other) = ctx
+        .with_eager_session(&mut tenferro_cpu::CpuEngine::serial(), |s| {
+            Ok::<_, tenferro_runtime::Error>((s.mul(&x, &x)?, s.add(&x, &x)?))
+        })
+        .unwrap();
+    let vjp = |ctx: &Arc<EagerRuntime>| {
+        ctx.with_eager_session(&mut tenferro_cpu::CpuEngine::serial(), |s| {
+            s.vjp(&y, &x, &seed)
+        })
+        .unwrap()
+    };
+    let grad = |t: &EagerTensor| t.value().unwrap().as_slice::<f64>().unwrap().to_vec();
+
+    assert_eq!(grad(&vjp(&ctx)), [4.0, 6.0]);
+    assert_eq!(vjp_stats(&ctx).hits, 0);
+    // Untampered second call is a genuine hit.
+    assert_eq!(grad(&vjp(&ctx)), [4.0, 6.0]);
+    let before = vjp_stats(&ctx);
+    assert_eq!((before.hits, before.entries), (1, 1));
+
+    let different = crate::eager::semantic::replay(&[other.semantic.clone().unwrap()])
+        .unwrap()
+        .frozen()
+        .program
+        .clone();
+    {
+        let mut cache = ctx.lock_prepared_derivative_cache().unwrap();
+        let (key, entry) = cache
+            .entries
+            .iter()
+            .next()
+            .map(|(k, e)| (k.clone(), e))
+            .unwrap();
+        assert!(!different.semantic_eq(&entry.source_program));
+        let real = &entry.value;
+        let poisoned = Arc::new(super::PreparedDerivative {
+            program: Arc::clone(&real.program),
+            execution_program: Arc::clone(&real.execution_program),
+            saved_input_indices: real.saved_input_indices.clone(),
+            prepared: Arc::clone(&real.prepared),
+            seed_input_index: real.seed_input_index,
+            derivative_output_indices: vec![None; real.derivative_output_indices.len()]
+                .into_boxed_slice(),
+        });
+        cache.insert(key, different, poisoned);
+    }
+
+    // Same key, structurally different stored program: miss, correct gradient.
+    assert_eq!(grad(&vjp(&ctx)), [4.0, 6.0]);
+    let after = vjp_stats(&ctx);
+    assert_eq!(after.hits, before.hits);
+    assert_eq!(after.misses, before.misses + 1);
+    assert_eq!(after.entries, 1);
+    // The entry was replaced with the real program: the next call hits again.
+    assert_eq!(grad(&vjp(&ctx)), [4.0, 6.0]);
+    assert_eq!(vjp_stats(&ctx).hits, before.hits + 1);
+}
+
 #[test]
 fn eager_prepared_derivative_cache_is_visible_and_clearable() {
     let ctx = EagerRuntime::new().unwrap();
@@ -1185,7 +1290,7 @@ fn zero_like_tensor_covers_non_f64_dtypes() {
 }
 
 #[test]
-fn one_like_tensor_covers_integer_and_bool_dtypes_without_analytic_backend_ops() {
+fn ones_on_engine_covers_integer_and_bool_dtypes_without_analytic_backend_ops() {
     let mut backend = tenferro_cpu::CpuEngine::serial();
     let cases = [
         Tensor::from_vec_col_major(vec![1], vec![1_i32]).unwrap(),
@@ -1194,7 +1299,7 @@ fn one_like_tensor_covers_integer_and_bool_dtypes_without_analytic_backend_ops()
     ];
 
     for input in cases {
-        let one = one_like_tensor(&input, &mut backend).unwrap();
+        let one = ones_on_engine(input.dtype(), input.shape(), &mut backend).unwrap();
         assert_eq!(one.shape(), input.shape());
         assert_eq!(one.dtype(), input.dtype());
     }
@@ -1334,8 +1439,7 @@ fn dropped_values_do_not_accumulate_in_the_runtime_registries() {
     }
     // Dead weak entries are swept whenever an insert would grow the table, so
     // the registries track live values rather than every value ever created.
-    assert!(ctx.value_records.lock().unwrap().len() < 64);
-    assert!(ctx.grad_slots.lock().unwrap().len() < 64);
+    assert!(ctx.values.lock().unwrap().len() < 64);
     assert!(keep.tracks_grad());
 }
 
@@ -1350,10 +1454,9 @@ fn untracked_results_are_retained_without_an_allocation_group() {
         .unwrap();
 
     assert!(!y.tracks_grad());
-    assert!(matches!(
-        y._record.value.container.as_ref(),
-        super::RetentionContainer::Owned { .. }
-    ));
+    // The untracked result holds its tensor whole: the handle presents its
+    // owner's own layout, so nothing was pooled and nothing is a view.
+    assert!(y._record.value.is_owner_layout());
     // The borrowed view, a duplicate and ownership extraction all still work.
     assert_eq!(y.value().unwrap().as_slice::<f64>().unwrap(), &[-1.0, 2.0]);
     assert_eq!(

@@ -6,7 +6,7 @@ use num_complex::{Complex32, Complex64};
 use num_traits::{One, Zero};
 
 use crate::backend::CompactQrResult;
-use crate::extension::{EighBatchPolicy, EighDriver, QrGauge, QrOptions, SvdDriver};
+use crate::options::{EighBatchPolicy, EighDriver, QrGauge, QrOptions, SvdDriver};
 use crate::validation::validate_square_matrix;
 use tenferro_gpu::cuda::{download_tensor, CudaEngine};
 use tenferro_tensor::config::SliceConfig;

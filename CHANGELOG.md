@@ -46,6 +46,10 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
+- **Prepared CPU extension destinations** (#2746): `Runtime::prepare_extension_destination` and
+  `Runtime::run_extension_into` let a registered single-output extension accumulate into
+  caller-owned compact host storage. `ExecutionEngine::is_broken` lets the runtime reject
+  callbacks on engines that have been marked unusable.
 - **`tenferro_linalg::rocm_fft::fft`** (#2489, M5, feature `rocm`): a complex-to-complex FFT over all axes on an AMD GPU through
   rocFFT (c32, c64), on column-major host slices, runtime-loaded and selected by `gpu_provider` (an unavailable ROCm stack is an
   error, never a reroute). Tensor-free like `rocm_contract`; no `tenferro-fft` entry dispatches to it. No real, batched or
@@ -199,6 +203,29 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   (#2669, #2672). `MetalEngine::len`, `RuntimeCell::wrap` and
   `MetalContext::element_bytes` used a wrapping product or a saturating byte
   length; overflow is now `Error::RuntimeState`.
+
+### Dependency moves
+
+The workspace moves onto the strided 0.18 train and `threadteam` 0.6; faer is
+consumed as `colmat` from 0.34 on (it was `t4a-faer` up to 0.33).
+`scripts/check-stack-versions.py` and its test expect this train, so the publish
+preflight (`scripts/release-publish.py`) no longer stops on the old 0.15/0.7/0.8
+strided pins.
+
+| dependency | 0.12.0 | 0.13.0 |
+|---|---|---|
+| `threadteam` | 0.5.1 | 0.6.0 |
+| `strided-basic`, `-perm`, `-kernel`, `-fused`, `-nn` | 0.12.0 | 0.18.0 |
+| `strided-view`, `strided-traits` | 0.7.1 / 0.7.0 | 0.18.0 |
+| `t4a-faer` / `colmat` | `t4a-faer` 0.33.0 | `colmat` 0.34.0 |
+| `tcontract-exec` | 0.12.0 | 0.15.0 |
+| `tlinalg` | 0.11.0 | 0.14.0 |
+| `cpueinsum` | 0.12.0 | 0.16.0 |
+| `t4a-cuda-kernels` | `=0.3.0` | `=0.4.0` |
+| `tlinalg-gpu`, `tidu` | not used | `=0.1.1`, 0.3.0 |
+
+`t4a-cuda-runtime` stays the `=0.1.1` git pin (rev `147af9e`); the version is on
+crates.io and the pin passes `check-git-pin-content.py`.
 
 ### Internal
 

@@ -340,7 +340,7 @@ fn solve_accepts_tiny_nonzero_real_and_complex_pivots_on_the_cpu_backend() {
         assert!((get_f32(&read, &[0, 0]) - 3.0).abs() < 1.0e-5);
         let factors = backend.lu_factor(&a).unwrap();
         let prepared = backend
-            .lu_solve_prepared(&a, &factors[0], &factors[1], &b, false, false)
+            .lu_solve_prepared(&a, &factors.packed_lu, &factors.pivots, &b, false, false)
             .unwrap();
         assert!((get_f32(&prepared, &[1, 0]) - 5.0).abs() < 1.0e-5);
 
@@ -352,7 +352,7 @@ fn solve_accepts_tiny_nonzero_real_and_complex_pivots_on_the_cpu_backend() {
         assert_f64_close(get_f64(&direct, &[1, 0]), 5.0);
         let factors = backend.lu_factor(&a).unwrap();
         let prepared = backend
-            .lu_solve_prepared(&a, &factors[0], &factors[1], &b, false, false)
+            .lu_solve_prepared(&a, &factors.packed_lu, &factors.pivots, &b, false, false)
             .unwrap();
         assert_f64_close(get_f64(&prepared, &[1, 0]), 5.0);
 
@@ -380,7 +380,7 @@ fn solve_accepts_tiny_nonzero_real_and_complex_pivots_on_the_cpu_backend() {
         assert!((get_c32(&direct, &[0, 0]) - Complex32::new(3.0, 0.0)).norm() < 1.0e-5);
         let factors = backend.lu_factor(&a).unwrap();
         let prepared = backend
-            .lu_solve_prepared(&a, &factors[0], &factors[1], &b, false, false)
+            .lu_solve_prepared(&a, &factors.packed_lu, &factors.pivots, &b, false, false)
             .unwrap();
         assert!((get_c32(&prepared, &[1, 0]) - Complex32::new(5.0, 0.0)).norm() < 1.0e-5);
 
@@ -408,7 +408,7 @@ fn solve_accepts_tiny_nonzero_real_and_complex_pivots_on_the_cpu_backend() {
         assert_c64_close(get_c64(&direct, &[0, 0]), Complex64::new(3.0, 0.0));
         let factors = backend.lu_factor(&a).unwrap();
         let prepared = backend
-            .lu_solve_prepared(&a, &factors[0], &factors[1], &b, false, false)
+            .lu_solve_prepared(&a, &factors.packed_lu, &factors.pivots, &b, false, false)
             .unwrap();
         assert_c64_close(get_c64(&prepared, &[1, 0]), Complex64::new(5.0, 0.0));
     });
@@ -464,8 +464,7 @@ fn svd_read_accepts_an_owned_tensor_read() {
     })
     .unwrap();
 
-    assert_eq!(outputs.len(), 3);
-    assert_eq!(outputs[1].shape(), &[2]);
+    assert_eq!(outputs.s.shape(), &[2]);
 }
 
 #[test]
@@ -479,15 +478,15 @@ fn svd_canonicalizes_transposed_host_view_before_the_provider() {
     })
     .unwrap();
 
-    assert_eq!(outputs[0].shape(), &[3, 2]);
-    assert_eq!(outputs[1].shape(), &[2]);
-    assert_eq!(outputs[2].shape(), &[2, 2]);
+    assert_eq!(outputs.u.shape(), &[3, 2]);
+    assert_eq!(outputs.s.shape(), &[2]);
+    assert_eq!(outputs.vh.shape(), &[2, 2]);
 
-    let u = matrix_f64_from_tensor(&outputs[0], 3, 2);
+    let u = matrix_f64_from_tensor(&outputs.u, 3, 2);
     let s = (0..2)
-        .map(|i| get_f64(&outputs[1], &[i]))
+        .map(|i| get_f64(&outputs.s, &[i]))
         .collect::<Vec<_>>();
-    let vt = matrix_f64_from_tensor(&outputs[2], 2, 2);
+    let vt = matrix_f64_from_tensor(&outputs.vh, 2, 2);
     let recon = matmul_f64(&matmul_f64(&u, &diag_f64(&s), 3, 2, 2), &vt, 3, 2, 2);
     let expected = transpose_f64(&data, 2, 3);
 
@@ -514,12 +513,11 @@ fn qr_read_canonicalizes_transposed_host_view_before_the_provider() {
     })
     .unwrap();
 
-    assert_eq!(outputs.len(), 2);
-    assert_eq!(outputs[0].shape(), &[3, 2]);
-    assert_eq!(outputs[1].shape(), &[2, 2]);
+    assert_eq!(outputs.q.shape(), &[3, 2]);
+    assert_eq!(outputs.r.shape(), &[2, 2]);
 
-    let q = matrix_f64_from_tensor(&outputs[0], 3, 2);
-    let r = matrix_f64_from_tensor(&outputs[1], 2, 2);
+    let q = matrix_f64_from_tensor(&outputs.q, 3, 2);
+    let r = matrix_f64_from_tensor(&outputs.r, 2, 2);
     let recon = matmul_f64(&q, &r, 3, 2, 2);
     let expected = transpose_f64(&data, 2, 3);
 
@@ -546,12 +544,11 @@ fn qr_read_canonicalizes_transposed_complex_host_view_before_the_provider() {
     })
     .unwrap();
 
-    assert_eq!(outputs.len(), 2);
-    assert_eq!(outputs[0].shape(), &[3, 2]);
-    assert_eq!(outputs[1].shape(), &[2, 2]);
+    assert_eq!(outputs.q.shape(), &[3, 2]);
+    assert_eq!(outputs.r.shape(), &[2, 2]);
 
-    let q = matrix_c64_from_tensor(&outputs[0], 3, 2);
-    let r = matrix_c64_from_tensor(&outputs[1], 2, 2);
+    let q = matrix_c64_from_tensor(&outputs.q, 3, 2);
+    let r = matrix_c64_from_tensor(&outputs.r, 2, 2);
     let recon = matmul_c64(&q, &r, 3, 2, 2);
     let expected = transpose_c64(&data, 2, 3);
 
@@ -571,17 +568,17 @@ fn eigh_read_canonicalizes_transposed_host_view_before_the_provider() {
     })
     .unwrap();
 
-    assert_eq!(outputs.len(), 2);
-    assert_eq!(outputs[0].shape(), &[2]);
-    assert_eq!(outputs[1].shape(), &[2, 2]);
+    assert_eq!(outputs.values.shape(), &[2]);
+    assert_eq!(outputs.vectors.shape(), &[2, 2]);
 
-    let values = outputs[0]
+    let values = outputs
+        .values
         .as_typed::<f64>()
         .expect("expected f64 eigenvalues")
         .host_data()
         .unwrap()
         .to_vec();
-    let vectors = matrix_f64_from_tensor(&outputs[1], 2, 2);
+    let vectors = matrix_f64_from_tensor(&outputs.vectors, 2, 2);
     let recon = matmul_f64(
         &matmul_f64(&vectors, &diag_f64(&values), 2, 2, 2),
         &transpose_f64(&vectors, 2, 2),
@@ -612,14 +609,13 @@ fn eigh_read_canonicalizes_transposed_complex_host_view_before_the_provider() {
     })
     .unwrap();
 
-    assert_eq!(outputs.len(), 2);
-    assert_eq!(outputs[0].dtype(), DType::F64);
-    assert_eq!(outputs[1].dtype(), DType::C64);
-    assert_eq!(outputs[0].shape(), &[2]);
-    assert_eq!(outputs[1].shape(), &[2, 2]);
+    assert_eq!(outputs.values.dtype(), DType::F64);
+    assert_eq!(outputs.vectors.dtype(), DType::C64);
+    assert_eq!(outputs.values.shape(), &[2]);
+    assert_eq!(outputs.vectors.shape(), &[2, 2]);
 
-    let values = vector_f64_from_tensor(&outputs[0], 2);
-    let vectors = matrix_c64_from_tensor(&outputs[1], 2, 2);
+    let values = vector_f64_from_tensor(&outputs.values, 2);
+    let vectors = matrix_c64_from_tensor(&outputs.vectors, 2, 2);
     let recon = matmul_c64(
         &matmul_c64(&vectors, &diag_c64_from_real(&values), 2, 2, 2),
         &conjugate_transpose_c64(&vectors, 2, 2),
@@ -690,11 +686,10 @@ fn qr_read_accepts_all_supported_linalg_view_dtypes() {
             ),
         ] {
             let outputs = backend.qr_read(view).unwrap();
-            assert_eq!(outputs.len(), 2);
-            assert_eq!(outputs[0].dtype(), dtype);
-            assert_eq!(outputs[1].dtype(), dtype);
-            assert_eq!(outputs[0].shape(), &[2, 2]);
-            assert_eq!(outputs[1].shape(), &[2, 2]);
+            assert_eq!(outputs.q.dtype(), dtype);
+            assert_eq!(outputs.r.dtype(), dtype);
+            assert_eq!(outputs.q.shape(), &[2, 2]);
+            assert_eq!(outputs.r.shape(), &[2, 2]);
         }
     });
 }
@@ -759,19 +754,18 @@ fn eigh_read_accepts_all_supported_linalg_view_dtypes() {
             ),
         ] {
             let outputs = backend.eigh_read(view).unwrap();
-            assert_eq!(outputs.len(), 2);
-            assert_eq!(outputs[0].dtype(), value_dtype);
-            assert_eq!(outputs[1].dtype(), vector_dtype);
-            assert_eq!(outputs[0].shape(), &[2]);
-            assert_eq!(outputs[1].shape(), &[2, 2]);
+            assert_eq!(outputs.values.dtype(), value_dtype);
+            assert_eq!(outputs.vectors.dtype(), vector_dtype);
+            assert_eq!(outputs.values.shape(), &[2]);
+            assert_eq!(outputs.vectors.shape(), &[2, 2]);
         }
     });
 }
 
 #[test]
 fn linalg_read_rejects_non_float_view_dtypes() {
-    fn assert_unsupported_dtype(
-        result: tenferro_tensor::Result<Vec<Tensor>>,
+    fn assert_unsupported_dtype<T: std::fmt::Debug>(
+        result: tenferro_tensor::Result<T>,
         expected_op: &'static str,
     ) {
         let err = result.unwrap_err();
@@ -959,18 +953,17 @@ fn lu_read_canonicalizes_transposed_host_view_before_factorization() {
         backend.lu_read(TensorRead::from_view(TensorView::F64(view)))
     })
     .unwrap();
-    assert_eq!(outputs.len(), 4);
     // P has shape [2, 2], L has shape [2, 2], U has shape [2, 2], parity is scalar []
-    assert_eq!(outputs[0].shape(), &[2, 2]);
-    assert_eq!(outputs[1].shape(), &[2, 2]);
-    assert_eq!(outputs[2].shape(), &[2, 2]);
-    assert_eq!(outputs[3].shape(), &[] as &[usize]);
+    assert_eq!(outputs.p.shape(), &[2, 2]);
+    assert_eq!(outputs.l.shape(), &[2, 2]);
+    assert_eq!(outputs.u.shape(), &[2, 2]);
+    assert_eq!(outputs.parity.shape(), &[] as &[usize]);
 
     // Reconstruct P * A_view == L * U (the canonical LU convention).
     let a_view = vec![1.0_f64, 3.0, 2.0, 4.0];
-    let p = matrix_f64_from_tensor(&outputs[0], 2, 2);
-    let l = matrix_f64_from_tensor(&outputs[1], 2, 2);
-    let u = matrix_f64_from_tensor(&outputs[2], 2, 2);
+    let p = matrix_f64_from_tensor(&outputs.p, 2, 2);
+    let l = matrix_f64_from_tensor(&outputs.l, 2, 2);
+    let u = matrix_f64_from_tensor(&outputs.u, 2, 2);
     let pa = matmul_f64(&p, &a_view, 2, 2, 2);
     let lu = matmul_f64(&l, &u, 2, 2, 2);
     for (actual, expected) in lu.iter().zip(pa.iter()) {
@@ -989,20 +982,19 @@ fn full_piv_lu_read_canonicalizes_transposed_host_view_before_factorization() {
         backend.full_piv_lu_read(TensorRead::from_view(TensorView::F64(view)))
     })
     .unwrap();
-    assert_eq!(outputs.len(), 5);
     // P_row, L, U, P_col, parity
-    assert_eq!(outputs[0].shape(), &[2, 2]);
-    assert_eq!(outputs[1].shape(), &[2, 2]);
-    assert_eq!(outputs[2].shape(), &[2, 2]);
-    assert_eq!(outputs[3].shape(), &[2, 2]);
-    assert_eq!(outputs[4].shape(), &[] as &[usize]);
+    assert_eq!(outputs.p.shape(), &[2, 2]);
+    assert_eq!(outputs.l.shape(), &[2, 2]);
+    assert_eq!(outputs.u.shape(), &[2, 2]);
+    assert_eq!(outputs.q.shape(), &[2, 2]);
+    assert_eq!(outputs.parity.shape(), &[] as &[usize]);
 
     // Reconstruct P * A_view * Q^T == L * U (the complete-pivot convention).
     let a_view = vec![1.0_f64, 3.0, 2.0, 4.0];
-    let p = matrix_f64_from_tensor(&outputs[0], 2, 2);
-    let l = matrix_f64_from_tensor(&outputs[1], 2, 2);
-    let u = matrix_f64_from_tensor(&outputs[2], 2, 2);
-    let q = matrix_f64_from_tensor(&outputs[3], 2, 2);
+    let p = matrix_f64_from_tensor(&outputs.p, 2, 2);
+    let l = matrix_f64_from_tensor(&outputs.l, 2, 2);
+    let u = matrix_f64_from_tensor(&outputs.u, 2, 2);
+    let q = matrix_f64_from_tensor(&outputs.q, 2, 2);
     let pa = matmul_f64(&p, &a_view, 2, 2, 2);
     let paqt = matmul_f64(&pa, &transpose_f64(&q, 2, 2), 2, 2, 2);
     let lu = matmul_f64(&l, &u, 2, 2, 2);
@@ -1021,12 +1013,11 @@ fn eig_read_returns_correct_outputs_for_diagonal_matrix() {
         backend.eig_read(TensorRead::from_view(TensorView::F64(a.as_view())))
     })
     .unwrap();
-    assert_eq!(outputs.len(), 2);
     // eig on real returns complex outputs
-    assert!(matches!(outputs[0].dtype(), DType::C64));
-    assert!(matches!(outputs[1].dtype(), DType::C64));
-    assert_eq!(outputs[0].shape(), &[2]);
-    assert_eq!(outputs[1].shape(), &[2, 2]);
+    assert!(matches!(outputs.values.dtype(), DType::C64));
+    assert!(matches!(outputs.vectors.dtype(), DType::C64));
+    assert_eq!(outputs.values.shape(), &[2]);
+    assert_eq!(outputs.vectors.shape(), &[2, 2]);
 }
 
 macro_rules! real_rotation_eig_residual_test {
@@ -1047,9 +1038,9 @@ macro_rules! real_rotation_eig_residual_test {
             let mut vector_squared = 0.0_f64;
             let mut diagonal_squared = 0.0_f64;
             for column in 0..2 {
-                let v0 = $get_complex(&outputs[1], &[0, column]);
-                let v1 = $get_complex(&outputs[1], &[1, column]);
-                let lambda = $get_complex(&outputs[0], &[column]);
+                let v0 = $get_complex(&outputs.vectors, &[0, column]);
+                let v1 = $get_complex(&outputs.vectors, &[1, column]);
+                let lambda = $get_complex(&outputs.values, &[column]);
                 residual_squared +=
                     ((-v1 - v0 * lambda).norm_sqr() + (v0 - v1 * lambda).norm_sqr()) as f64;
                 vector_squared += (v0.norm_sqr() + v1.norm_sqr()) as f64;
@@ -1174,26 +1165,22 @@ fn lu_read_accepts_all_supported_linalg_view_dtypes() {
         let outs = backend
             .lu_read(TensorRead::from_view(TensorView::F32(mat_f32.as_view())))
             .unwrap();
-        assert_eq!(outs.len(), 4);
-        assert!(matches!(outs[0].dtype(), DType::F32));
+        assert!(matches!(outs.p.dtype(), DType::F32));
 
         let outs = backend
             .lu_read(TensorRead::from_view(TensorView::F64(mat_f64.as_view())))
             .unwrap();
-        assert_eq!(outs.len(), 4);
-        assert!(matches!(outs[0].dtype(), DType::F64));
+        assert!(matches!(outs.p.dtype(), DType::F64));
 
         let outs = backend
             .lu_read(TensorRead::from_view(TensorView::C32(mat_c32.as_view())))
             .unwrap();
-        assert_eq!(outs.len(), 4);
-        assert!(matches!(outs[0].dtype(), DType::C32));
+        assert!(matches!(outs.p.dtype(), DType::C32));
 
         let outs = backend
             .lu_read(TensorRead::from_view(TensorView::C64(mat_c64.as_view())))
             .unwrap();
-        assert_eq!(outs.len(), 4);
-        assert!(matches!(outs[0].dtype(), DType::C64));
+        assert!(matches!(outs.p.dtype(), DType::C64));
     });
 }
 
@@ -1231,26 +1218,22 @@ fn full_piv_lu_read_accepts_all_supported_linalg_view_dtypes() {
         let outs = backend
             .full_piv_lu_read(TensorRead::from_view(TensorView::F32(mat_f32.as_view())))
             .unwrap();
-        assert_eq!(outs.len(), 5);
-        assert!(matches!(outs[0].dtype(), DType::F32));
+        assert!(matches!(outs.p.dtype(), DType::F32));
 
         let outs = backend
             .full_piv_lu_read(TensorRead::from_view(TensorView::F64(mat_f64.as_view())))
             .unwrap();
-        assert_eq!(outs.len(), 5);
-        assert!(matches!(outs[0].dtype(), DType::F64));
+        assert!(matches!(outs.p.dtype(), DType::F64));
 
         let outs = backend
             .full_piv_lu_read(TensorRead::from_view(TensorView::C32(mat_c32.as_view())))
             .unwrap();
-        assert_eq!(outs.len(), 5);
-        assert!(matches!(outs[0].dtype(), DType::C32));
+        assert!(matches!(outs.p.dtype(), DType::C32));
 
         let outs = backend
             .full_piv_lu_read(TensorRead::from_view(TensorView::C64(mat_c64.as_view())))
             .unwrap();
-        assert_eq!(outs.len(), 5);
-        assert!(matches!(outs[0].dtype(), DType::C64));
+        assert!(matches!(outs.p.dtype(), DType::C64));
     });
 }
 
@@ -1290,33 +1273,29 @@ fn eig_read_accepts_all_supported_linalg_view_dtypes() {
         let outs = backend
             .eig_read(TensorRead::from_view(TensorView::F32(mat_f32.as_view())))
             .unwrap();
-        assert_eq!(outs.len(), 2);
-        assert!(matches!(outs[0].dtype(), DType::C32));
-        assert!(matches!(outs[1].dtype(), DType::C32));
+        assert!(matches!(outs.values.dtype(), DType::C32));
+        assert!(matches!(outs.vectors.dtype(), DType::C32));
 
         // f64 -> C64 outputs
         let outs = backend
             .eig_read(TensorRead::from_view(TensorView::F64(mat_f64.as_view())))
             .unwrap();
-        assert_eq!(outs.len(), 2);
-        assert!(matches!(outs[0].dtype(), DType::C64));
-        assert!(matches!(outs[1].dtype(), DType::C64));
+        assert!(matches!(outs.values.dtype(), DType::C64));
+        assert!(matches!(outs.vectors.dtype(), DType::C64));
 
         // C32 -> C32 outputs
         let outs = backend
             .eig_read(TensorRead::from_view(TensorView::C32(mat_c32.as_view())))
             .unwrap();
-        assert_eq!(outs.len(), 2);
-        assert!(matches!(outs[0].dtype(), DType::C32));
-        assert!(matches!(outs[1].dtype(), DType::C32));
+        assert!(matches!(outs.values.dtype(), DType::C32));
+        assert!(matches!(outs.vectors.dtype(), DType::C32));
 
         // C64 -> C64 outputs
         let outs = backend
             .eig_read(TensorRead::from_view(TensorView::C64(mat_c64.as_view())))
             .unwrap();
-        assert_eq!(outs.len(), 2);
-        assert!(matches!(outs[0].dtype(), DType::C64));
-        assert!(matches!(outs[1].dtype(), DType::C64));
+        assert!(matches!(outs.values.dtype(), DType::C64));
+        assert!(matches!(outs.vectors.dtype(), DType::C64));
     });
 }
 
@@ -1364,15 +1343,14 @@ fn test_batched_svd() {
     let mut backend = tenferro_cpu::CpuEngine::serial();
     let out = with_cpu_linalg(&mut backend, |backend| backend.svd(&input)).unwrap();
 
-    assert_eq!(out.len(), 3);
-    assert_eq!(out[0].shape(), &[4, 3, 2]);
-    assert_eq!(out[1].shape(), &[3, 2]);
-    assert_eq!(out[2].shape(), &[3, 3, 2]);
+    assert_eq!(out.u.shape(), &[4, 3, 2]);
+    assert_eq!(out.s.shape(), &[3, 2]);
+    assert_eq!(out.vh.shape(), &[3, 3, 2]);
 
     for batch_idx in 0..2 {
-        let u = batch_matrix_f64_from_tensor(&out[0], 4, 3, batch_idx);
-        let s = batch_vector_f64_from_tensor(&out[1], 3, batch_idx);
-        let vt = batch_matrix_f64_from_tensor(&out[2], 3, 3, batch_idx);
+        let u = batch_matrix_f64_from_tensor(&out.u, 4, 3, batch_idx);
+        let s = batch_vector_f64_from_tensor(&out.s, 3, batch_idx);
+        let vt = batch_matrix_f64_from_tensor(&out.vh, 3, 3, batch_idx);
         let recon = matmul_f64(&matmul_f64(&u, &diag_f64(&s), 4, 3, 3), &vt, 4, 3, 3);
         let expected = batch_matrix_f64_from_tensor(&input, 4, 3, batch_idx);
         for (actual, expected) in recon.iter().zip(expected.iter()) {
@@ -1395,13 +1373,12 @@ fn test_batched_qr() {
     let mut backend = tenferro_cpu::CpuEngine::serial();
     let out = with_cpu_linalg(&mut backend, |backend| backend.qr(&input)).unwrap();
 
-    assert_eq!(out.len(), 2);
-    assert_eq!(out[0].shape(), &[3, 2, 2]);
-    assert_eq!(out[1].shape(), &[2, 2, 2]);
+    assert_eq!(out.q.shape(), &[3, 2, 2]);
+    assert_eq!(out.r.shape(), &[2, 2, 2]);
 
     for batch_idx in 0..2 {
-        let q = batch_matrix_f64_from_tensor(&out[0], 3, 2, batch_idx);
-        let r = batch_matrix_f64_from_tensor(&out[1], 2, 2, batch_idx);
+        let q = batch_matrix_f64_from_tensor(&out.q, 3, 2, batch_idx);
+        let r = batch_matrix_f64_from_tensor(&out.r, 2, 2, batch_idx);
         let recon = matmul_f64(&q, &r, 3, 2, 2);
         let expected = batch_matrix_f64_from_tensor(&input, 3, 2, batch_idx);
         for (actual, expected) in recon.iter().zip(expected.iter()) {
@@ -1648,11 +1625,10 @@ fn test_real_lu_returns_permutation_factors_and_parity() {
     let mut backend = tenferro_cpu::CpuEngine::serial();
     let outputs = with_cpu_linalg(&mut backend, |backend| backend.lu(&input)).unwrap();
 
-    assert_eq!(outputs.len(), 4);
-    let p = matrix_f64_from_tensor(&outputs[0], 2, 2);
-    let l = matrix_f64_from_tensor(&outputs[1], 2, 2);
-    let u = matrix_f64_from_tensor(&outputs[2], 2, 2);
-    let parity = get_f64(&outputs[3], &[]);
+    let p = matrix_f64_from_tensor(&outputs.p, 2, 2);
+    let l = matrix_f64_from_tensor(&outputs.l, 2, 2);
+    let u = matrix_f64_from_tensor(&outputs.u, 2, 2);
+    let parity = get_f64(&outputs.parity, &[]);
 
     let pa = matmul_f64(&p, &matrix_f64_from_tensor(&input, 2, 2), 2, 2, 2);
     let lu = matmul_f64(&l, &u, 2, 2, 2);
@@ -1670,11 +1646,10 @@ fn test_real_eig_returns_complex_outputs() {
     let mut backend = tenferro_cpu::CpuEngine::serial();
     let outputs = with_cpu_linalg(&mut backend, |backend| backend.eig(&input)).unwrap();
 
-    assert_eq!(outputs.len(), 2);
-    assert_eq!(outputs[0].shape(), &[2]);
-    assert_eq!(outputs[1].shape(), &[2, 2]);
+    assert_eq!(outputs.values.shape(), &[2]);
+    assert_eq!(outputs.vectors.shape(), &[2, 2]);
 
-    let mut values = vector_c64_from_tensor(&outputs[0], 2);
+    let mut values = vector_c64_from_tensor(&outputs.values, 2);
     values.sort_by(|lhs, rhs| {
         lhs.re
             .partial_cmp(&rhs.re)
@@ -1711,15 +1686,14 @@ fn test_batched_complex_eigh() {
     let mut backend = tenferro_cpu::CpuEngine::serial();
     let out = with_cpu_linalg(&mut backend, |backend| backend.eigh(&input)).unwrap();
 
-    assert_eq!(out.len(), 2);
-    assert_eq!(out[0].dtype(), DType::F64);
-    assert_eq!(out[1].dtype(), DType::C64);
-    assert_eq!(out[0].shape(), &[2, 2]);
-    assert_eq!(out[1].shape(), &[2, 2, 2]);
+    assert_eq!(out.values.dtype(), DType::F64);
+    assert_eq!(out.vectors.dtype(), DType::C64);
+    assert_eq!(out.values.shape(), &[2, 2]);
+    assert_eq!(out.vectors.shape(), &[2, 2, 2]);
 
     for batch_idx in 0..2 {
-        let values = batch_vector_f64_from_tensor(&out[0], 2, batch_idx);
-        let vectors = batch_matrix_c64_from_tensor(&out[1], 2, 2, batch_idx);
+        let values = batch_vector_f64_from_tensor(&out.values, 2, batch_idx);
+        let vectors = batch_matrix_c64_from_tensor(&out.vectors, 2, 2, batch_idx);
         let recon = matmul_c64(
             &matmul_c64(&vectors, &diag_c64_from_real(&values), 2, 2, 2),
             &conjugate_transpose_c64(&vectors, 2, 2),
@@ -1744,17 +1718,17 @@ fn test_real_eigh() {
     let mut backend = tenferro_cpu::CpuEngine::serial();
     let out = with_cpu_linalg(&mut backend, |backend| backend.eigh(&input)).unwrap();
 
-    assert_eq!(out.len(), 2);
-    assert_eq!(out[0].shape(), &[2]);
-    assert_eq!(out[1].shape(), &[2, 2]);
+    assert_eq!(out.values.shape(), &[2]);
+    assert_eq!(out.vectors.shape(), &[2, 2]);
 
-    let values = out[0]
+    let values = out
+        .values
         .as_typed::<f64>()
         .expect("expected f64 tensor")
         .host_data()
         .unwrap()
         .to_vec();
-    let vectors = matrix_f64_from_tensor(&out[1], 2, 2);
+    let vectors = matrix_f64_from_tensor(&out.vectors, 2, 2);
     let recon = matmul_f64(
         &matmul_f64(&vectors, &diag_f64(&values), 2, 2, 2),
         &transpose_f64(&vectors, 2, 2),
@@ -1874,12 +1848,11 @@ fn test_complex_qr() {
     let mut backend = tenferro_cpu::CpuEngine::serial();
     let out = with_cpu_linalg(&mut backend, |backend| backend.qr(&input)).unwrap();
 
-    assert_eq!(out.len(), 2);
-    assert_eq!(out[0].shape(), &[3, 2]);
-    assert_eq!(out[1].shape(), &[2, 2]);
+    assert_eq!(out.q.shape(), &[3, 2]);
+    assert_eq!(out.r.shape(), &[2, 2]);
 
-    let q = matrix_c64_from_tensor(&out[0], 3, 2);
-    let r = matrix_c64_from_tensor(&out[1], 2, 2);
+    let q = matrix_c64_from_tensor(&out.q, 3, 2);
+    let r = matrix_c64_from_tensor(&out.r, 2, 2);
     let recon = matmul_c64(&q, &r, 3, 2, 2);
     for (actual, expected) in recon.iter().zip(input_data.iter()) {
         assert_c64_close_tol(*actual, *expected, 1.0e-9);
@@ -1902,17 +1875,16 @@ fn test_complex_svd() {
     let mut backend = tenferro_cpu::CpuEngine::serial();
     let out = with_cpu_linalg(&mut backend, |backend| backend.svd(&input)).unwrap();
 
-    assert_eq!(out.len(), 3);
-    assert_eq!(out[0].dtype(), DType::C64);
-    assert_eq!(out[1].dtype(), DType::F64);
-    assert_eq!(out[2].dtype(), DType::C64);
-    assert_eq!(out[0].shape(), &[3, 2]);
-    assert_eq!(out[1].shape(), &[2]);
-    assert_eq!(out[2].shape(), &[2, 2]);
+    assert_eq!(out.u.dtype(), DType::C64);
+    assert_eq!(out.s.dtype(), DType::F64);
+    assert_eq!(out.vh.dtype(), DType::C64);
+    assert_eq!(out.u.shape(), &[3, 2]);
+    assert_eq!(out.s.shape(), &[2]);
+    assert_eq!(out.vh.shape(), &[2, 2]);
 
-    let u = matrix_c64_from_tensor(&out[0], 3, 2);
-    let s = vector_f64_from_tensor(&out[1], 2);
-    let vt = matrix_c64_from_tensor(&out[2], 2, 2);
+    let u = matrix_c64_from_tensor(&out.u, 3, 2);
+    let s = vector_f64_from_tensor(&out.s, 2);
+    let vt = matrix_c64_from_tensor(&out.vh, 2, 2);
     let recon = matmul_c64(
         &matmul_c64(&u, &diag_c64_from_real(&s), 3, 2, 2),
         &vt,
@@ -2082,13 +2054,13 @@ fn svd_read_faer_strided_view_matches_contiguous() {
     })
     .unwrap();
     // For 3x2 input (m=3, n=2), thin SVD gives U:[3,2], S:[2], Vt:[2,2].
-    assert_eq!(out[0].shape(), &[3, 2]);
-    assert_eq!(out[1].shape(), &[2]);
-    assert_eq!(out[2].shape(), &[2, 2]);
+    assert_eq!(out.u.shape(), &[3, 2]);
+    assert_eq!(out.s.shape(), &[2]);
+    assert_eq!(out.vh.shape(), &[2, 2]);
 
-    let u = matrix_f64_from_tensor(&out[0], 3, 2);
-    let s = (0..2).map(|i| get_f64(&out[1], &[i])).collect::<Vec<_>>();
-    let vt = matrix_f64_from_tensor(&out[2], 2, 2);
+    let u = matrix_f64_from_tensor(&out.u, 3, 2);
+    let s = (0..2).map(|i| get_f64(&out.s, &[i])).collect::<Vec<_>>();
+    let vt = matrix_f64_from_tensor(&out.vh, 2, 2);
     let recon = matmul_f64(&matmul_f64(&u, &diag_f64(&s), 3, 2, 2), &vt, 3, 2, 2);
     let expected = transpose_f64(&data, 2, 3); // A^T is 3x2 col-major
     for (actual, expected) in recon.iter().zip(expected.iter()) {
@@ -2113,19 +2085,21 @@ fn svd_read_faer_strided_c64_view() {
         backend.svd_read(TensorRead::from_view(TensorView::C64(view)))
     })
     .unwrap();
-    assert_eq!(out[0].shape(), &[3, 2]); // U (thin, complex)
-    assert_eq!(out[1].shape(), &[2]); // S (real singular values)
-    assert_eq!(out[2].shape(), &[2, 2]); // Vt (thin, complex)
+    assert_eq!(out.u.shape(), &[3, 2]); // U (thin, complex)
+    assert_eq!(out.s.shape(), &[2]); // S (real singular values)
+    assert_eq!(out.vh.shape(), &[2, 2]); // Vt (thin, complex)
 
     // Singular values are returned as a real tensor, mirroring the materialized path.
-    let s_vals: Vec<f64> = match out[1].dtype() {
-        DType::F64 => out[1]
+    let s_vals: Vec<f64> = match out.s.dtype() {
+        DType::F64 => out
+            .s
             .as_typed::<f64>()
             .expect("f64 singular values")
             .host_data()
             .unwrap()
             .to_vec(),
-        DType::C64 => out[1]
+        DType::C64 => out
+            .s
             .as_typed::<Complex64>()
             .expect("c64 singular values")
             .host_data()
@@ -2149,12 +2123,11 @@ fn qr_read_faer_strided_view_matches_contiguous() {
         backend.qr_read(TensorRead::from_view(TensorView::F64(view)))
     })
     .unwrap();
-    assert_eq!(out.len(), 2);
-    assert_eq!(out[0].shape(), &[3, 2]);
-    assert_eq!(out[1].shape(), &[2, 2]);
+    assert_eq!(out.q.shape(), &[3, 2]);
+    assert_eq!(out.r.shape(), &[2, 2]);
 
-    let q = matrix_f64_from_tensor(&out[0], 3, 2);
-    let r = matrix_f64_from_tensor(&out[1], 2, 2);
+    let q = matrix_f64_from_tensor(&out.q, 3, 2);
+    let r = matrix_f64_from_tensor(&out.r, 2, 2);
     let recon = matmul_f64(&q, &r, 3, 2, 2);
     let expected = transpose_f64(&data, 2, 3);
     for (actual, expected) in recon.iter().zip(expected.iter()) {
@@ -2173,16 +2146,17 @@ fn eigh_read_faer_strided_view_matches_contiguous() {
         backend.eigh_read(TensorRead::from_view(TensorView::F64(view)))
     })
     .unwrap();
-    assert_eq!(out.len(), 2);
-    assert_eq!(out[0].shape(), &[2]); // eigenvalues
-    assert_eq!(out[1].shape(), &[2, 2]); // eigenvectors
+    assert_eq!(out.values.shape(), &[2]); // eigenvalues
+    assert_eq!(out.vectors.shape(), &[2, 2]); // eigenvectors
 
-    let eigenvalues = (0..2).map(|i| get_f64(&out[0], &[i])).collect::<Vec<_>>();
+    let eigenvalues = (0..2)
+        .map(|i| get_f64(&out.values, &[i]))
+        .collect::<Vec<_>>();
     assert!(eigenvalues[0].is_finite());
     assert!(eigenvalues[1].is_finite());
 
     // Reconstruct A = V diag(lambda) V^T and compare against the (symmetric) input view.
-    let vectors = matrix_f64_from_tensor(&out[1], 2, 2);
+    let vectors = matrix_f64_from_tensor(&out.vectors, 2, 2);
     let recon = matmul_f64(
         &matmul_f64(&vectors, &diag_f64(&eigenvalues), 2, 2, 2),
         &transpose_f64(&vectors, 2, 2),
@@ -2329,41 +2303,37 @@ fn svd_read_to_contiguous_fallback_rank3_all_dtypes() {
         let outs = backend
             .svd_read(TensorRead::from_view(TensorView::F32(f32_t.as_view())))
             .unwrap();
-        assert_eq!(outs.len(), 3);
-        assert_eq!(outs[0].dtype(), DType::F32);
-        assert_eq!(outs[0].shape(), &[2, 2, 2]);
-        assert_eq!(outs[1].shape(), &[2, 2]);
-        assert_eq!(outs[2].shape(), &[2, 2, 2]);
+        assert_eq!(outs.u.dtype(), DType::F32);
+        assert_eq!(outs.u.shape(), &[2, 2, 2]);
+        assert_eq!(outs.s.shape(), &[2, 2]);
+        assert_eq!(outs.vh.shape(), &[2, 2, 2]);
 
         // F64
         let outs = backend
             .svd_read(TensorRead::from_view(TensorView::F64(f64_t.as_view())))
             .unwrap();
-        assert_eq!(outs.len(), 3);
-        assert_eq!(outs[0].dtype(), DType::F64);
-        assert_eq!(outs[0].shape(), &[2, 2, 2]);
-        assert_eq!(outs[1].shape(), &[2, 2]);
-        assert_eq!(outs[2].shape(), &[2, 2, 2]);
+        assert_eq!(outs.u.dtype(), DType::F64);
+        assert_eq!(outs.u.shape(), &[2, 2, 2]);
+        assert_eq!(outs.s.shape(), &[2, 2]);
+        assert_eq!(outs.vh.shape(), &[2, 2, 2]);
 
         // C32: SVD of complex inputs returns U (C32), S (F32), Vt (C32).
         let outs = backend
             .svd_read(TensorRead::from_view(TensorView::C32(c32_t.as_view())))
             .unwrap();
-        assert_eq!(outs.len(), 3);
-        assert_eq!(outs[0].dtype(), DType::C32);
-        assert_eq!(outs[0].shape(), &[2, 2, 2]);
-        assert_eq!(outs[1].shape(), &[2, 2]);
-        assert_eq!(outs[2].shape(), &[2, 2, 2]);
+        assert_eq!(outs.u.dtype(), DType::C32);
+        assert_eq!(outs.u.shape(), &[2, 2, 2]);
+        assert_eq!(outs.s.shape(), &[2, 2]);
+        assert_eq!(outs.vh.shape(), &[2, 2, 2]);
 
         // C64: SVD of complex inputs returns U (C64), S (F64), Vt (C64).
         let outs = backend
             .svd_read(TensorRead::from_view(TensorView::C64(c64_t.as_view())))
             .unwrap();
-        assert_eq!(outs.len(), 3);
-        assert_eq!(outs[0].dtype(), DType::C64);
-        assert_eq!(outs[0].shape(), &[2, 2, 2]);
-        assert_eq!(outs[1].shape(), &[2, 2]);
-        assert_eq!(outs[2].shape(), &[2, 2, 2]);
+        assert_eq!(outs.u.dtype(), DType::C64);
+        assert_eq!(outs.u.shape(), &[2, 2, 2]);
+        assert_eq!(outs.s.shape(), &[2, 2]);
+        assert_eq!(outs.vh.shape(), &[2, 2, 2]);
     });
 }
 
@@ -2396,14 +2366,9 @@ fn qr_read_to_contiguous_fallback_rank3_all_dtypes() {
             ),
         ] {
             let outs = backend.qr_read(view).unwrap();
-            assert_eq!(
-                outs.len(),
-                2,
-                "qr_read expected 2 outputs for dtype {dtype:?}"
-            );
-            assert_eq!(outs[0].dtype(), dtype);
-            assert_eq!(outs[0].shape(), &[2, 2, 2]);
-            assert_eq!(outs[1].shape(), &[2, 2, 2]);
+            assert_eq!(outs.q.dtype(), dtype);
+            assert_eq!(outs.q.shape(), &[2, 2, 2]);
+            assert_eq!(outs.r.shape(), &[2, 2, 2]);
         }
     });
 }
@@ -2459,39 +2424,35 @@ fn eigh_read_to_contiguous_fallback_rank3_all_dtypes() {
         let outs = backend
             .eigh_read(TensorRead::from_view(TensorView::F32(sym_f32.as_view())))
             .unwrap();
-        assert_eq!(outs.len(), 2);
-        assert_eq!(outs[0].dtype(), DType::F32);
-        assert_eq!(outs[1].dtype(), DType::F32);
-        assert_eq!(outs[0].shape(), &[2, 2]);
-        assert_eq!(outs[1].shape(), &[2, 2, 2]);
+        assert_eq!(outs.values.dtype(), DType::F32);
+        assert_eq!(outs.vectors.dtype(), DType::F32);
+        assert_eq!(outs.values.shape(), &[2, 2]);
+        assert_eq!(outs.vectors.shape(), &[2, 2, 2]);
 
         let outs = backend
             .eigh_read(TensorRead::from_view(TensorView::F64(sym_f64.as_view())))
             .unwrap();
-        assert_eq!(outs.len(), 2);
-        assert_eq!(outs[0].dtype(), DType::F64);
-        assert_eq!(outs[1].dtype(), DType::F64);
-        assert_eq!(outs[0].shape(), &[2, 2]);
-        assert_eq!(outs[1].shape(), &[2, 2, 2]);
+        assert_eq!(outs.values.dtype(), DType::F64);
+        assert_eq!(outs.vectors.dtype(), DType::F64);
+        assert_eq!(outs.values.shape(), &[2, 2]);
+        assert_eq!(outs.vectors.shape(), &[2, 2, 2]);
 
         // Complex dtypes: eigenvalues are real, eigenvectors are complex.
         let outs = backend
             .eigh_read(TensorRead::from_view(TensorView::C32(sym_c32.as_view())))
             .unwrap();
-        assert_eq!(outs.len(), 2);
-        assert_eq!(outs[0].dtype(), DType::F32);
-        assert_eq!(outs[1].dtype(), DType::C32);
-        assert_eq!(outs[0].shape(), &[2, 2]);
-        assert_eq!(outs[1].shape(), &[2, 2, 2]);
+        assert_eq!(outs.values.dtype(), DType::F32);
+        assert_eq!(outs.vectors.dtype(), DType::C32);
+        assert_eq!(outs.values.shape(), &[2, 2]);
+        assert_eq!(outs.vectors.shape(), &[2, 2, 2]);
 
         let outs = backend
             .eigh_read(TensorRead::from_view(TensorView::C64(sym_c64.as_view())))
             .unwrap();
-        assert_eq!(outs.len(), 2);
-        assert_eq!(outs[0].dtype(), DType::F64);
-        assert_eq!(outs[1].dtype(), DType::C64);
-        assert_eq!(outs[0].shape(), &[2, 2]);
-        assert_eq!(outs[1].shape(), &[2, 2, 2]);
+        assert_eq!(outs.values.dtype(), DType::F64);
+        assert_eq!(outs.vectors.dtype(), DType::C64);
+        assert_eq!(outs.values.shape(), &[2, 2]);
+        assert_eq!(outs.vectors.shape(), &[2, 2, 2]);
     });
 }
 
@@ -2560,17 +2521,12 @@ fn lu_read_to_contiguous_fallback_rank3_all_dtypes() {
             ),
         ] {
             let outs = backend.lu_read(view).unwrap();
-            assert_eq!(
-                outs.len(),
-                4,
-                "lu_read expected 4 outputs for dtype {dtype:?}"
-            );
-            assert_eq!(outs[0].dtype(), dtype);
+            assert_eq!(outs.p.dtype(), dtype);
             // P, L, U have shape [2, 2, 2]; parity is [2] (one scalar per batch element).
-            assert_eq!(outs[0].shape(), &[2, 2, 2]);
-            assert_eq!(outs[1].shape(), &[2, 2, 2]);
-            assert_eq!(outs[2].shape(), &[2, 2, 2]);
-            assert_eq!(outs[3].shape(), &[2]);
+            assert_eq!(outs.p.shape(), &[2, 2, 2]);
+            assert_eq!(outs.l.shape(), &[2, 2, 2]);
+            assert_eq!(outs.u.shape(), &[2, 2, 2]);
+            assert_eq!(outs.parity.shape(), &[2]);
         }
     });
 }
@@ -2604,17 +2560,13 @@ fn full_piv_lu_read_to_contiguous_fallback_rank3_all_dtypes() {
             ),
         ] {
             let outs = backend.full_piv_lu_read(view).unwrap();
-            assert_eq!(
-                outs.len(),
-                5,
-                "full_piv_lu_read expected 5 outputs for dtype {dtype:?}"
-            );
+            assert_eq!(outs.p.dtype(), dtype);
             // P_row, L, U, P_col each [2, 2, 2]; parity is [2].
-            assert_eq!(outs[0].shape(), &[2, 2, 2]);
-            assert_eq!(outs[1].shape(), &[2, 2, 2]);
-            assert_eq!(outs[2].shape(), &[2, 2, 2]);
-            assert_eq!(outs[3].shape(), &[2, 2, 2]);
-            assert_eq!(outs[4].shape(), &[2]);
+            assert_eq!(outs.p.shape(), &[2, 2, 2]);
+            assert_eq!(outs.l.shape(), &[2, 2, 2]);
+            assert_eq!(outs.u.shape(), &[2, 2, 2]);
+            assert_eq!(outs.q.shape(), &[2, 2, 2]);
+            assert_eq!(outs.parity.shape(), &[2]);
         }
     });
 }

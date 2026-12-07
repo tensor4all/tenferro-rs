@@ -46,18 +46,21 @@
 macro_rules! same_variant_pair {
     ($lhs:expr, $rhs:expr, |$a:ident, $b:ident| $call:expr, $fallback:expr) => {
         match ($lhs.dtype(), $rhs.dtype()) {
+            #[cfg(feature = "dtype-f32")]
             ($crate::DType::F32, $crate::DType::F32) => {
                 match ($lhs.as_typed::<f32>(), $rhs.as_typed::<f32>()) {
                     (Some($a), Some($b)) => $call.map(Tensor::from_typed::<f32>),
                     _ => $fallback,
                 }
             }
+            #[cfg(feature = "dtype-f64")]
             ($crate::DType::F64, $crate::DType::F64) => {
                 match ($lhs.as_typed::<f64>(), $rhs.as_typed::<f64>()) {
                     (Some($a), Some($b)) => $call.map(Tensor::from_typed::<f64>),
                     _ => $fallback,
                 }
             }
+            #[cfg(feature = "dtype-c32")]
             ($crate::DType::C32, $crate::DType::C32) => {
                 match (
                     $lhs.as_typed::<$crate::Complex32>(),
@@ -67,6 +70,7 @@ macro_rules! same_variant_pair {
                     _ => $fallback,
                 }
             }
+            #[cfg(feature = "dtype-c64")]
             ($crate::DType::C64, $crate::DType::C64) => {
                 match (
                     $lhs.as_typed::<$crate::Complex64>(),

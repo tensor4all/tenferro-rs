@@ -44,7 +44,7 @@
 //! let x = trace.from_vec_col_major(vec![2], vec![1.0_f64, 2.0]).unwrap();
 //! let y = (&x + &x).unwrap();
 //! let mut compiler = GraphCompiler::new();
-//! let program = compiler.compile(&y).unwrap();
+//! let program = compiler.compile(&[&y], &[]).unwrap();
 //! // One caller-held engine runs every slot of the prepared program.
 //! let mut engine = CpuEngine::serial();
 //! let mut builder = Runtime::builder();
@@ -75,12 +75,14 @@ mod exec;
 pub mod extension;
 pub mod extension_cache;
 mod extension_execution_context;
+mod failure_reason;
 pub mod graph;
 mod metadata;
 pub mod prelude;
 mod prepare_counters;
 pub mod program;
 pub mod runtime;
+mod runtime_identity;
 #[doc(hidden)]
 pub mod scalar_semantics;
 #[doc(hidden)]
@@ -135,6 +137,23 @@ pub fn prepare_compact_digest_count() -> u64 {
 pub fn prepare_exact_eq_count() -> u64 {
     prepare_counters::exact_eq_count()
 }
+/// `Runtime::run_direct` calls on the current thread that fell back to
+/// `run_cached` (the envelope path). Test and benchmark instrumentation
+/// (tenferro-rs#2874); not stable API.
+#[doc(hidden)]
+#[must_use]
+pub fn run_direct_fallback_count() -> u64 {
+    prepare_counters::cached_run_count()
+}
+
+/// `Runtime::run_direct` calls on the current thread that ran without the
+/// event-domain envelope. Test and benchmark instrumentation
+/// (tenferro-rs#2874); not stable API.
+#[doc(hidden)]
+#[must_use]
+pub fn run_direct_count() -> u64 {
+    prepare_counters::direct_run_count()
+}
 pub use error::{
     ContextId, Error, ErrorPhase, Result, RuntimeFailureReasonRef, ShapeConstraintEvalError,
 };
@@ -163,18 +182,18 @@ pub use runtime::{
     LayoutRuntime, LayoutSpecialization, Output, PlacementConstraintError, PlacementProjection,
     PlacementSpecialization, PreparationKeySummary, PreparationOnlyEngineRegistrationConfig,
     PrepareCapability, PrepareError, PrepareOptions, PrepareOptionsKey, Prepared,
-    PreparedOperation, PreparedOperationBinding, PreparedOperationExecutor,
-    PreparedOperationExecutorHandle, PreparedOperationHandle, PreparedOperationPlan,
-    PreparedPlanCacheLimits, PreparedPlanCacheStats, ProgramPlacementConstraint,
-    ProviderContractError, ProviderDeviceIdentity, ProviderId, RankRequirement,
-    ReductionPrepareRequest, ReductionRuntime, RegistrationIdentity, RegistrationKey,
-    ResidentOutputContract, ResolvedPlanningConfig, ResolvedPlanningKey, ResolvedProgramPlacement,
-    Runtime, RuntimeCacheError, RuntimeCacheOwner, RuntimeCacheStats, RuntimeConfigBuilder,
-    RuntimeConfigError, RuntimeConfigSnapshot, RuntimeEpoch, RuntimeId, RuntimeInputContract,
-    RuntimeReconfiguration, RuntimeReconfigureError, RuntimeStateError, SpecializationError,
-    SpecializationProjection, SpecializationRequirements, StorageClass, TransferEndpoint,
-    TransferError, TransferProvider, TransferProviderContractError, TransferRequest,
-    UnsupportedReason,
+    PreparedExtensionDestination, PreparedOperation, PreparedOperationBinding,
+    PreparedOperationExecutor, PreparedOperationExecutorHandle, PreparedOperationHandle,
+    PreparedOperationPlan, PreparedPlanCacheLimits, PreparedPlanCacheStats,
+    ProgramPlacementConstraint, ProviderContractError, ProviderDeviceIdentity, ProviderId,
+    RankRequirement, ReductionPrepareRequest, ReductionRuntime, RegistrationIdentity,
+    RegistrationKey, ResidentOutputContract, ResolvedPlanningConfig, ResolvedPlanningKey,
+    ResolvedProgramPlacement, Runtime, RuntimeCacheError, RuntimeCacheOwner, RuntimeCacheStats,
+    RuntimeConfigBuilder, RuntimeConfigError, RuntimeConfigSnapshot, RuntimeEpoch, RuntimeId,
+    RuntimeInputContract, RuntimeReconfiguration, RuntimeReconfigureError, RuntimeStateError,
+    SpecializationError, SpecializationProjection, SpecializationRequirements, StorageClass,
+    TransferEndpoint, TransferError, TransferProvider, TransferProviderContractError,
+    TransferRequest, UnsupportedReason,
 };
 #[doc(hidden)]
 pub use shape_constraint::ShapeGuard;

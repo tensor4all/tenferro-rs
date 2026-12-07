@@ -3,8 +3,10 @@
 //! A sample is a pure function of `(algorithm, key, element index)`: there is
 //! no generator state, so the result does not depend on the thread count,
 //! the launch configuration, the device or the storage layout. This crate is
-//! the scalar Rust reference that tenferro's CPU kernels call and its CUDA
-//! kernels reproduce bit for bit; it has no dependencies. The design is
+//! the scalar Rust reference that tenferro's CPU kernels will call (step 3 of
+//! #2714) and that its CUDA kernels must reproduce bit for bit
+//! (`t4a/cbrng.cuh` already reproduces the non-normal transforms); it has no
+//! dependencies. The design is
 //! [tensor4all-meta `docs/design/random.md`](https://github.com/tensor4all/tensor4all-meta/blob/main/docs/design/random.md).
 //!
 //! # Keys

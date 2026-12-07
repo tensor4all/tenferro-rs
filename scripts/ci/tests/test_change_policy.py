@@ -787,6 +787,14 @@ class LocalGateTests(unittest.TestCase):
             "#!/usr/bin/env python3\nprint('api-registry-conformance self-test: ok (fixture stub)')\n",
             encoding="utf-8",
         )
+        # The gate runs the twin-API ratchets (#2943); they scan crates/, which this
+        # fixture does not have (and whose absence the engine audit relies on), so
+        # they are stubs that succeed.
+        for ratchet in ("check-twin-paths.py", "check_hidden_pub.py"):
+            (self.repo / "scripts" / "ci" / ratchet).write_text(
+                "#!/usr/bin/env python3\nprint('twin-API ratchet: ok (fixture stub)')\n",
+                encoding="utf-8",
+            )
         # The gate asserts one version per dependency identity on every non-docs
         # change; the fixture's stub cargo prints no tree, so it passes.
         shutil.copy2(ROOT / "scripts" / "check-single-versions.sh", self.repo / "scripts")

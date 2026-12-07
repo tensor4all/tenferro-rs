@@ -10,18 +10,10 @@ use tenferro_tensor::Tensor;
 use crate::checkpoint::RetainedValue;
 use crate::extension_cache::ExtensionCacheStore;
 use crate::program::{
-    BindingKey, CoreSemanticOp, FrozenProgram, FrozenProgram as SnapshotProgram, ProgramBindings,
-    ProgramBuildError, ProgramFinishError, ProgramInputSpec, ProgramValue, ProgramValueMetadata,
-    SemanticProgram, SemanticProgramBuilder,
+    BindingKey, CheckpointAlias, CoreSemanticOp, FrozenProgram, FrozenProgram as SnapshotProgram,
+    ProgramBindings, ProgramBuildError, ProgramFinishError, ProgramInputSpec, ProgramValue,
+    ProgramValueMetadata, SemanticProgram, SemanticProgramBuilder,
 };
-
-/// One checkpointed value: a bound input whose pre-checkpoint definition stays
-/// available to the AD snapshot.
-pub(crate) struct CheckpointAlias {
-    pub(crate) input: ProgramValue,
-    pub(crate) target: ProgramValue,
-    pub(crate) bound_shape: Vec<usize>,
-}
 
 struct TraceInner {
     builder: SemanticProgramBuilder,
@@ -381,11 +373,9 @@ impl TraceContext {
             .input(ProgramInputSpec::from_metadata(metadata))?;
         inner.builder.bind_input_retained(input, data)?;
         inner.inputs.push(TraceInput { value: input, key });
-        inner.aliases.push(CheckpointAlias {
-            input,
-            target: target.value,
-            bound_shape: shape,
-        });
+        inner
+            .aliases
+            .push(CheckpointAlias::new(input, target.value, shape));
         Ok(TraceValue { value: input })
     }
 
@@ -440,30 +430,22 @@ impl TraceContext {
             .map(|(frozen, _)| frozen)
     }
 
-    /// Freeze the forward closure with the named inputs first, in the given order.
-    ///
-    /// A named input with a spec keeps the declared dtype and extents instead of
-    /// the traced declaration.
-    pub(crate) fn snapshot_with_input_specs(
+    /// Freeze the forward closure with the named inputs first, in the given
+    /// order, keeping a named input even when no output uses it.
+    pub(crate) fn snapshot_with_inputs(
         &self,
         outputs: &[TraceValue],
-        specs: &[(TensorInputKey, Option<ProgramInputSpec>)],
+        declared_keys: &[TensorInputKey],
     ) -> Result<(FrozenProgram, Vec<(TensorInputKey, TraceValue)>), ProgramFinishError> {
         let inner = self.borrow_mut_for_finish()?;
         let values = program_values(outputs);
-        let declared: Vec<(usize, Option<ProgramInputSpec>)> = specs
+        let declared: Vec<usize> = declared_keys
             .iter()
-            .filter_map(|(key, spec)| {
-                inner
-                    .inputs
-                    .iter()
-                    .position(|input| input.key == *key)
-                    .map(|index| (index, spec.clone()))
-            })
+            .filter_map(|key| inner.inputs.iter().position(|input| input.key == *key))
             .collect();
         let (frozen, kept) = inner
             .builder
-            .snapshot_pruned_with_input_specs(&values, &declared)?;
+            .snapshot_pruned_keeping_inputs(&values, &declared)?;
         let kept = kept
             .into_iter()
             .filter_map(|value| {
@@ -488,7 +470,7 @@ impl TraceContext {
         let values = program_values(outputs);
         inner
             .builder
-            .snapshot_pruned_keeping_leading_inputs(&values, leading)
+            .snapshot_pruned_keeping_inputs(&values, &(0..leading).collect::<Vec<_>>())
             .map(|(frozen, _)| frozen)
     }
 
@@ -528,10 +510,10 @@ impl TraceContext {
     /// context is already borrowed, or a typed structural/binding finalization
     /// failure.
     pub fn finish(&self, outputs: &[TraceValue]) -> Result<TracedGraph, ProgramFinishError> {
-        // The same pruned snapshot `GraphCompiler::compile_many` takes, so a
+        // The same pruned snapshot `GraphCompiler::compile` takes, so a
         // graph compiled from `finish` keeps the kept inputs' keys and order
         // (#2552 S4).
-        let (frozen, kept) = self.snapshot_with_input_specs(outputs, &[])?;
+        let (frozen, kept) = self.snapshot_with_inputs(outputs, &[])?;
         let input_keys = kept.into_iter().map(|(key, _)| key).collect();
         Ok(TracedGraph { frozen, input_keys })
     }

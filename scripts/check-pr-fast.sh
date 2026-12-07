@@ -256,6 +256,16 @@ else
   log "engine entry audit: skipped for ${change_class} changes"
 fi
 
+# Ratchets against twin APIs (#2943): a new duplicated implementation path, a
+# DType scalar table outside tenferro-tensor, or a new `#[doc(hidden)] pub` item
+# fails unless it is reviewed into the allowlist/baseline.
+if [[ "${change_class}" == "code" ]]; then
+  run run_python scripts/ci/check-twin-paths.py --check --limit 10
+  run run_python scripts/ci/check_hidden_pub.py --check
+else
+  log "twin-API ratchets: skipped for ${change_class} changes"
+fi
+
 # The manifests use compatible ranges rather than exact pins (R-git-workflow-58),
 # so one assert that no identity-critical crate resolves twice is what keeps a
 # range from splitting a type identity.

@@ -7,7 +7,6 @@
 pub(crate) mod concrete;
 #[cfg(feature = "autodiff")]
 pub(crate) mod eager;
-mod options;
 mod registry;
 mod repr;
 pub(crate) mod traced;
@@ -16,10 +15,6 @@ pub(crate) mod traced;
 pub use registry::EagerLinalgOps;
 pub use registry::{LinalgOps, TracedLinalgOps};
 
-pub use options::{
-    CholeskyOptions, EigvalshOptions, NormOptions, NormOrd, PinvOptions, SvdvalsOptions,
-    TriangularSolveOptions,
-};
 pub use repr::LinalgRepr;
 
 #[cfg(test)]

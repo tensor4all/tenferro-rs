@@ -11,7 +11,7 @@ fn traced_tensor_col_major_constructor_preserves_shape_and_storage() {
     assert_eq!(traced.dtype(), tenferro_runtime::DType::F64);
 
     let mut compiler = GraphCompiler::new();
-    let program = compiler.compile(&traced).unwrap();
+    let program = compiler.compile(&[&traced], &[]).unwrap();
     assert_eq!(program.input_count(), 1);
     assert_eq!(program.bindings().iter().next().unwrap().1.shape(), &[2, 3]);
     let out = run_compiled_one(&cpu_runtime(), &program, &[]).unwrap();
@@ -29,7 +29,7 @@ fn traced_tensor_col_major_constructor_keeps_physical_order() {
         .unwrap();
 
     let mut compiler = GraphCompiler::new();
-    let program = compiler.compile(&traced).unwrap();
+    let program = compiler.compile(&[&traced], &[]).unwrap();
     let out = run_compiled_one(&cpu_runtime(), &program, &[]).unwrap();
     assert_eq!(
         out.into_vec_col_major::<i64>().unwrap(),

@@ -69,31 +69,31 @@
 
 pub mod ad_emitter;
 mod api;
+mod axis;
 mod context;
 mod eager;
 mod eager_backend;
 pub(crate) mod eager_exec;
-pub(crate) mod eager_ops;
+mod eager_materialization;
 pub mod extension;
 pub mod prelude;
 // semantic_compat removed in Unification 7.
 pub mod semantic_extension;
 pub mod semantic_transform;
-mod shape_packing;
 pub mod traced;
 mod transform_cache;
 
 pub use context::{AdContext, AdContextBuilder, AdContextCacheStats};
 #[doc(hidden)]
 pub use eager::{
-    eager_backward_slot_lookup_count, eager_gradient_store_copy_counts,
-    eager_value_materialization_counts,
+    eager_backward_slot_lookup_count, eager_gradient_store_copy_counts, eager_registry_lock_count,
 };
 pub use eager::{
-    EagerNoGradGuard, EagerRuntime, EagerRuntimeCacheStats, EagerSession, EagerTensor,
-    EagerTraceCaptureGuard, GradientValue, IntoValueError, ValueGuard,
+    EagerNoGradGuard, EagerRuntime, EagerRuntimeCacheStats, EagerSession, EagerSliceBuilder,
+    EagerTensor, EagerTraceCaptureGuard, GradientValue, IntoValueError, ValueGuard,
 };
-pub use shape_packing::EagerSliceBuilder;
+#[doc(hidden)]
+pub use eager_materialization::{eager_materialization_counts, EagerMaterializationCounts};
 pub(crate) use tenferro_runtime::scalar_semantics;
 pub use transform_cache::AdTransformCacheLimits;
 pub(crate) mod shape_infer {
@@ -111,6 +111,21 @@ pub use tenferro_runtime::{ContextId, Error, ErrorPhase, Result};
 
 pub mod error {
     pub use tenferro_runtime::{ContextId, Error, ErrorPhase, Result};
+
+    /// Typed error for the documented, user-reachable inactive-`wrt` state.
+    ///
+    /// The `_optional` siblings expose this state as `Ok(None)`; the strict wrapper
+    /// must not report a reachable input condition as an internal invariant.
+    pub(crate) fn inactive_wrt_error(op: &'static str, wrt_key: impl std::fmt::Debug) -> Error {
+        Error::invalid_argument(
+            op,
+            ErrorPhase::GraphBuild,
+            "wrt",
+            format!(
+                "{op} is inactive for {wrt_key:?}; use {op}_optional to observe the inactive state"
+            ),
+        )
+    }
 }
 
 pub(crate) mod metadata {}

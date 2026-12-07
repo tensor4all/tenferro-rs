@@ -18,13 +18,13 @@ use tenferro_runtime::{
     SpecializationRequirements, StorageClass, TensorRead, UnsupportedReason,
 };
 
+use crate::engine::CPU_ENGINE_ID;
 use crate::CpuEngine;
 
 /// Stateless CPU preparation witness: CPU preparation reads no engine state.
 #[derive(Debug, Clone, Copy, Default)]
 struct CpuPreparer;
 
-const CPU_ENGINE_ID: &str = "tenferro-cpu.default.v1";
 const CPU_HARDWARE_CLASS_ID: &str = "tenferro-cpu.host.v1";
 const CPU_STORAGE_CLASS_ID: &str = "tenferro-cpu.host.v1";
 const UNKNOWN_CORE_OPERATION: &str = "unknown-core-operation";
@@ -37,14 +37,6 @@ const UNKNOWN_CORE_OPERATION: &str = "unknown-core-operation";
 /// runtime identifier validation.
 pub fn runtime_engine_id() -> Result<EngineId, RuntimeConfigError> {
     EngineId::new(CPU_ENGINE_ID).map_err(RuntimeConfigError::from)
-}
-
-/// The built-in CPU engine id, which is a valid identifier by construction.
-pub(crate) fn default_runtime_engine_id() -> EngineId {
-    match EngineId::new(CPU_ENGINE_ID) {
-        Ok(id) => id,
-        Err(_) => unreachable!("the built-in CPU engine id is a valid identifier"),
-    }
 }
 
 /// Return the canonical CPU runtime hardware class.
@@ -225,7 +217,15 @@ impl ElementwiseRuntime for CpuPreparer {
     }
 
     fn max_fused_region_inputs(&self) -> Option<usize> {
-        Some(tenferro_cpu_fused::ERASED_FUSION_MAX_INPUTS)
+        #[cfg(feature = "fused")]
+        {
+            Some(tenferro_cpu_fused::ERASED_FUSION_MAX_INPUTS)
+        }
+        // Without the `fused` feature no region is fused.
+        #[cfg(not(feature = "fused"))]
+        {
+            None
+        }
     }
 }
 
@@ -299,6 +299,11 @@ impl tenferro_runtime::ExecutionEngine for CpuEngine {
         Arc::clone(&self.event_driver) as Arc<dyn tenferro_runtime::EventDomainDriver>
     }
 
+    fn completes_launches_inline(&self) -> bool {
+        // The immediate driver retires every launch before it returns.
+        true
+    }
+
     fn take_extension_caches(&mut self) -> tenferro_runtime::ExtensionCacheStore {
         let store = self.extension_caches.take();
         debug_assert!(
@@ -320,6 +325,10 @@ impl tenferro_runtime::ExecutionEngine for CpuEngine {
 
     fn mark_broken(&mut self) {
         self.broken = true;
+    }
+
+    fn is_broken(&self) -> bool {
+        self.broken
     }
 
     fn as_any_mut(&mut self) -> &mut dyn std::any::Any {

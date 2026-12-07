@@ -11,7 +11,10 @@ use super::{
 };
 use crate::cpu::linalg::HostView;
 use crate::cpu::linalg::{compact_host_data, pooled_copy, pooled_zeroed};
-use num_complex::{Complex32, Complex64};
+#[cfg(feature = "dtype-c32")]
+use num_complex::Complex32;
+#[cfg(feature = "dtype-c64")]
+use num_complex::Complex64;
 use tcontract_exec::Exec;
 use tenferro_cpu::linalg_interop::{BufferPool, PoolScalar};
 use tenferro_tensor::{Error, Tensor, TypedTensor};
@@ -188,9 +191,13 @@ pub(super) fn lu_solve_prepared_entered(
         }};
     }
     match b.dtype() {
+        #[cfg(feature = "dtype-f32")]
         tenferro_tensor::DType::F32 => solve_as!(f32),
+        #[cfg(feature = "dtype-f64")]
         tenferro_tensor::DType::F64 => solve_as!(f64),
+        #[cfg(feature = "dtype-c32")]
         tenferro_tensor::DType::C32 => solve_as!(Complex32),
+        #[cfg(feature = "dtype-c64")]
         tenferro_tensor::DType::C64 => solve_as!(Complex64),
         other => Err(crate::backend::unsupported_dtype(OP, other)),
     }
@@ -207,7 +214,7 @@ pub(super) fn lu_factor_solve_entered(
     buffers: &mut BufferPool,
     a: &HostOperand<'_>,
     b: &HostOperand<'_>,
-) -> tenferro_tensor::Result<Vec<Tensor>> {
+) -> tenferro_tensor::Result<crate::LuFactorSolve<Tensor>> {
     const OP: &str = "lu_factor_solve";
     let inconsistent = || Error::dtype_mismatch(OP, a.dtype(), b.dtype());
     macro_rules! factor_solve_as {
@@ -215,17 +222,21 @@ pub(super) fn lu_factor_solve_entered(
             let a = a.as_typed::<$scalar>().ok_or_else(inconsistent)?;
             let b = b.as_typed::<$scalar>().ok_or_else(inconsistent)?;
             let (x, lu, pivots) = lu_factor_solve_typed(exec, buffers, a, b)?;
-            Ok(vec![
-                Tensor::from_typed::<$scalar>(x),
-                Tensor::from_typed::<$scalar>(lu),
-                Tensor::from_typed::<i32>(pivots),
-            ])
+            Ok(crate::LuFactorSolve {
+                x: Tensor::from_typed::<$scalar>(x),
+                packed_lu: Tensor::from_typed::<$scalar>(lu),
+                pivots: Tensor::from_typed::<i32>(pivots),
+            })
         }};
     }
     match a.dtype() {
+        #[cfg(feature = "dtype-f32")]
         tenferro_tensor::DType::F32 => factor_solve_as!(f32),
+        #[cfg(feature = "dtype-f64")]
         tenferro_tensor::DType::F64 => factor_solve_as!(f64),
+        #[cfg(feature = "dtype-c32")]
         tenferro_tensor::DType::C32 => factor_solve_as!(Complex32),
+        #[cfg(feature = "dtype-c64")]
         tenferro_tensor::DType::C64 => factor_solve_as!(Complex64),
         other => Err(crate::backend::unsupported_dtype(OP, other)),
     }

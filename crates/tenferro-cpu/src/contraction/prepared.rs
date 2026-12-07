@@ -221,36 +221,23 @@ impl<T: cpueinsum::Scalar> PreparedDot<T> {
         self.lhs.check("lhs", lhs.len())?;
         self.rhs.check("rhs", rhs.len())?;
         self.out.check("out", out.len())?;
-        self.plan
-            .execute_slices_accum(
-                exec,
-                alpha,
-                (lhs, self.lhs.offset),
-                (rhs, self.rhs.offset),
-                beta,
-                SliceAccumulationSource::Output,
-                (out, self.out.offset),
-            )
+        #[cfg(any(test, feature = "route-report"))]
+        super::record_dot_route(&self.plan);
+        let result = self.plan.execute_slices_accum(
+            exec,
+            alpha,
+            (lhs, self.lhs.offset),
+            (rhs, self.rhs.offset),
+            beta,
+            SliceAccumulationSource::Output,
+            (out, self.out.offset),
+        );
+        #[cfg(any(test, feature = "route-report"))]
+        if let Ok(route) = &result {
+            super::record_execution_route(*route);
+        }
+        result
             .map(|_| ())
             .map_err(|error| error.into_crate_error(OP))
-    }
-
-    /// One replay through the engine's own session entry.
-    ///
-    /// # Errors
-    ///
-    /// Returns the [`tenferro_tensor::Error::RuntimeState`] failures of
-    /// [`PreparedDot::execute_in`], and the engine's entry refusal when the
-    /// engine is broken or already entered (see [`crate::CpuEngine::with_exec`]).
-    pub fn execute(
-        &self,
-        engine: &mut crate::CpuEngine,
-        alpha: T,
-        lhs: &[T],
-        rhs: &[T],
-        beta: T,
-        out: &mut [T],
-    ) -> crate::Result<()> {
-        engine.with_exec(|exec| self.execute_in(exec, alpha, lhs, rhs, beta, out))?
     }
 }

@@ -1,0 +1,1 @@
+- **`scripts/check-stack-versions.py` now expects the strided 0.18 train** (#2940). It still required `strided-*` at 0.15 / 0.7 / 0.8 while `Cargo.toml` and `Cargo.lock` resolve all of them at 0.18.0, so the `scripts/release-publish.py` preflight failed with 7 FAIL lines. The `t4a-cuda-runtime` `=0.1.1` git pin was checked and is not a blocker.

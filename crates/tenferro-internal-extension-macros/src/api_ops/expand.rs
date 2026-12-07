@@ -199,9 +199,11 @@ fn gen_layer(reg: &Registry, name: &Ident, g: &GenLayer) -> syn::Result<TokenStr
         // `Output` in a destination names this operation's resolved result type.
         let mut destination_types = g.types.clone();
         destination_types.push((format_ident!("Output"), syn::parse2(out.clone())?));
+        // An op's own `dest` replaces the layer's; a layer without `dest` has no `_into` at all.
         let dest = g
             .dest
             .as_ref()
+            .map(|d| op.dest.as_ref().unwrap_or(d))
             .map(|d| substitute(d.to_token_stream(), &destination_types, op, name))
             .transpose()?;
 

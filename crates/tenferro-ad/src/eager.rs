@@ -14,10 +14,6 @@ use std::time::{Duration, Instant};
 use lru::LruCache;
 use num_complex::Complex64;
 
-use crate::extension::{
-    validate_eager_extension_target, EagerExtensionBackendKind, EagerExtensionTarget,
-};
-
 #[cfg(test)]
 use computegraph::graph::Graph;
 use computegraph::ValueKey;
@@ -26,33 +22,35 @@ use computegraph::ValueRef;
 use tenferro_ops::dim_expr::DimExpr;
 #[cfg(test)]
 use tenferro_ops::input_key::TensorInputKey;
-use tenferro_ops::{std_tensor_op::StdTensorOp, SymDim, TensorMeta};
+use tenferro_ops::std_tensor_op::StdTensorOp;
 use tenferro_runtime::ad_support::{RetainedIntoError, RetainedValue};
 use tenferro_runtime::program::{ProgramValueMetadata, SemanticFingerprint, SemanticProgram};
 use tenferro_runtime::{
-    CompiledGraph, EngineId, EngineTarget, ErrorPhase, ExecutionContextIdentity, ExecutionEngine,
-    ExtensionModule, GraphCompiler, Prepared, Runtime, RuntimeConfigError, RuntimeEpoch,
+    CompiledGraph, EngineId, EngineTarget, ErrorPhase, ExecutionEngine, ExtensionModule,
+    GraphCompiler, Prepared, Runtime, RuntimeConfigError, RuntimeEpoch,
 };
 use tenferro_tensor::Engine;
 #[cfg(test)]
 use tenferro_tensor::TypedTensor;
 use tenferro_tensor::{
-    AllocationGroup, CacheStats, CompareDir, DType, DescriptorSlot, DotGeneralConfig, GatherConfig,
-    GroupError, IntoShapeVec, MemoryKind, PadConfig, ScatterConfig, SliceConfig, Tensor,
-    TensorRead, TensorScalar, TensorValue, TensorView,
+    AllocationGroup, CacheStats, CompareDir, DType, DescriptorSlot, DotGeneralConfig, DynRank,
+    GatherConfig, GroupError, IntoShapeVec, MemoryKind, PadConfig, ScatterConfig, SliceConfig,
+    Tensor, TensorLayout, TensorRead, TensorScalar, TensorValue, TensorView,
 };
 
 use crate::eager_backend::{
-    cpu_host_owned_read, engine_kind_registration, unregisterable_engine_error,
+    cpu_host_owned_read, eager_extension_backend_kind, engine_kind_registration,
+    unregisterable_engine_error, validate_eager_extension_target, EagerExtensionTarget,
 };
 #[cfg(test)]
 use crate::eager_exec::exec_standard_op_on_tensor_reads_in_session;
-use crate::eager_exec::{eager_input_promotion_plan, exec_extension_op_on_tensor_reads};
+use crate::eager_exec::{
+    eager_input_promotion_plan, exec_extension_op_on_tensor_reads, run_prepared_on,
+};
 use crate::error::{ContextId, Error, Result};
 use crate::semantic_extension::SemanticExtensionRuleSet;
 use crate::transform_cache::{AdTransformCache, AdTransformCacheLimits};
 use tenferro_runtime::ad_support::next_input_key;
-use tenferro_runtime::ad_support::tensor_meta_from_tensor;
 
 use crate::AdContext;
 
@@ -60,12 +58,16 @@ pub(crate) type GradSlot = Arc<Mutex<Option<Arc<AdValueRecord>>>>;
 pub(crate) type WeakGradSlot = Weak<Mutex<Option<Arc<AdValueRecord>>>>;
 
 mod composite;
+mod ops;
 mod residual_audit;
 mod residuals;
 mod semantic;
+mod shape_packing;
 mod variants;
+
 pub(crate) use residuals::{finish_residuals, EagerTrace};
 use semantic::{replay, SemanticValue};
+pub use shape_packing::EagerSliceBuilder;
 
 #[derive(Debug, Default, Clone)]
 struct EagerOpProfileEntry {
@@ -289,42 +291,6 @@ where
     Error::runtime_state_source(op, ErrorPhase::Execution, source)
 }
 
-/// Run `prepared` on `engine` and return owned compact outputs.
-pub(crate) fn run_prepared_on(
-    runtime: &Runtime,
-    engine: &mut dyn ExecutionEngine,
-    prepared: &Prepared,
-    inputs: &[TensorRead<'_>],
-) -> Result<Vec<Tensor>> {
-    let outputs = runtime.run(&mut [&mut *engine], prepared, inputs)?;
-    outputs
-        .into_iter()
-        .map(|output| output.into_tensor(&mut *engine).map_err(Error::from))
-        .collect()
-}
-
-/// [`run_prepared_on`] for a plan loop whose caller already proved the input
-/// signature (tenferro-rs#2830).
-///
-/// Goes through `Runtime::run_cached` (#2796), which skips the per-node runtime
-/// check, engine bind and signature compare. The caller must have obtained
-/// `prepared` from a signature-matched memo hit or a `prepare` against these
-/// same `inputs`. A stale epoch, a foreign runtime or a wrong input count still
-/// falls back to the full `run` and its typed error; a debug build also
-/// re-checks the signature.
-pub(crate) fn run_prepared_proved_on(
-    runtime: &Runtime,
-    engine: &mut dyn ExecutionEngine,
-    prepared: &Prepared,
-    inputs: &[TensorRead<'_>],
-) -> Result<Vec<Tensor>> {
-    let outputs = runtime.run_cached(&mut *engine, prepared, inputs)?;
-    outputs
-        .into_iter()
-        .map(|output| output.into_tensor(&mut *engine).map_err(Error::from))
-        .collect()
-}
-
 /// Run a session-capable prepared extension executor on `engine`, lending it
 /// the engine's extension caches for the call.
 pub(crate) fn execute_prepared_extension_on(
@@ -358,22 +324,6 @@ pub(crate) fn with_lent_extension_caches<R>(
             std::panic::resume_unwind(payload)
         }
     }
-}
-
-/// The eager extension backend kind of an engine target, or `None` for an
-/// engine type without eager extension support.
-pub(crate) fn eager_extension_backend_kind(
-    target: &EngineTarget,
-) -> Option<EagerExtensionBackendKind> {
-    if target.context_identity() == ExecutionContextIdentity::of::<tenferro_cpu::CpuEngine>() {
-        return Some(EagerExtensionBackendKind::Cpu);
-    }
-    #[cfg(feature = "cuda")]
-    if target.context_identity() == ExecutionContextIdentity::of::<tenferro_gpu::cuda::CudaEngine>()
-    {
-        return Some(EagerExtensionBackendKind::Cuda);
-    }
-    None
 }
 
 /// Stats for caches owned by an [`EagerRuntime`].
@@ -517,7 +467,9 @@ impl GradientValue {
     /// Returns [`Error::RuntimeState`] when the retained gradient record is
     /// unavailable or its allocation-group descriptor is invalid.
     pub fn value(&self) -> Result<ValueGuard<'_>> {
-        self.record.value("GradientValue::value")
+        Ok(ValueGuard {
+            view: self.record.tensor_view()?,
+        })
     }
 
     /// Borrow the gradient as a dtype-erased read target.
@@ -527,7 +479,7 @@ impl GradientValue {
     /// Returns [`Error::RuntimeState`] when the retained gradient record or
     /// its allocation-group descriptor is unavailable.
     pub fn tensor_read(&self) -> Result<TensorRead<'_>> {
-        self.record.tensor_read("GradientValue::tensor_read")
+        self.record.tensor_read()
     }
 
     /// Borrow a compact host slice without downloading backend storage.
@@ -540,7 +492,7 @@ impl GradientValue {
     /// when backend storage cannot be mapped as a host slice.
     pub fn as_slice<T: TensorScalar>(&self) -> tenferro_tensor::Result<&[T]> {
         self.record
-            .value("GradientValue::as_slice")
+            .tensor_view()
             .map_err(|error| {
                 tenferro_tensor::Error::runtime_state_source("GradientValue::as_slice", error)
             })?
@@ -555,21 +507,12 @@ impl GradientValue {
     /// session is unavailable, or a typed backend/host-access error when the
     /// gradient cannot be materialized as a contiguous tensor.
     pub fn to_tensor(&self, engine: &mut dyn Engine) -> Result<Tensor> {
-        let value = self
-            .record
-            .value("GradientValue::to_tensor")
-            .map_err(|error| {
-                Error::runtime_state_source(
-                    "GradientValue::to_tensor",
-                    ErrorPhase::Execution,
-                    error,
-                )
-            })?;
-        match value.duplicate_host_tensor() {
+        let value = self.record.tensor_view()?;
+        match (ValueGuard { view: value }).duplicate_host_tensor() {
             Ok(tensor) => Ok(tensor),
             Err(_) => {
-                let read = self.record.tensor_read("GradientValue::to_tensor")?;
-                engine.to_contiguous_read(read).map_err(Error::from)
+                let read = self.record.tensor_read()?;
+                crate::eager_materialization::to_contiguous_read(engine, read).map_err(Error::from)
             }
         }
     }
@@ -612,159 +555,41 @@ impl<H> std::fmt::Display for IntoValueError<H> {
 
 impl<H: std::fmt::Debug + Send + Sync + 'static> std::error::Error for IntoValueError<H> {}
 
-/// What one direct retention container holds.
-// The pooled variant owns an allocation group inline; boxing it would add an
-// allocation to every retained value on the hot path.
-#[allow(clippy::large_enum_variant)]
-#[derive(Debug)]
-enum RetentionContainer {
-    /// Pooled storage owned through an allocation group and one descriptor slot.
-    Pooled {
-        group: AllocationGroup,
-        slot: DescriptorSlot,
-    },
-    /// A caller-owned value the runtime retains without taking pool ownership.
-    ///
-    /// The value returns to its owner when the record drops, and the runtime never
-    /// substitutes it for pooled storage. A caller-owned payload has no typed
-    /// descriptor view, so only its read and consume paths are available.
-    CallerOwned {
-        /// Boxed because a tensor value is much larger than the pooled variant.
-        tensor: Box<Tensor>,
-    },
-    /// Storage shared with the semantic leaf record.
-    ///
-    /// A leaf owns exactly one retained allocation. Its concrete value and its
-    /// semantic input read the same storage instead of each retaining a copy.
-    Retained { value: Arc<RetainedValue> },
-    /// An untracked result held directly.
-    ///
-    /// No AD group, residual or gradient will share it, so it needs no
-    /// allocation group: the tensor's own storage returns to its pool when the
-    /// record drops, and a unique handle hands the tensor back unchanged.
-    Owned { tensor: Tensor },
+/// Read-only retained value used by eager handles and the AD registries.
+///
+/// The record is [`RetainedValue`] itself: one retention container shared by
+/// `Arc`, plus the layout this handle presents over it. An eager value, its
+/// semantic leaf and a residual therefore hold `Arc` clones of one container
+/// and never copy the payload (tenferro-rs#2779 item 1), and a structural view
+/// is a new layout over the same container (item 2).
+pub(crate) type AdValueRecord = RetainedValue;
+
+fn retained_record_from_tensor(tensor: Tensor) -> Arc<AdValueRecord> {
+    Arc::new(RetainedValue::from_tensor(tensor))
 }
 
-/// Read-only descriptor record used by eager handles and the AD registries.
-#[derive(Debug)]
-pub(crate) struct AdValueRecord {
-    container: Arc<RetentionContainer>,
+/// Retain the engine-session value of a leaf that could not move whole.
+///
+/// A device or non-compact tensor keeps its descriptor in a pooled allocation
+/// group, so an eager read of it is a descriptor view and an in-place or
+/// borrowed device read keeps its allocation-group path (tenferro-rs#2779).
+fn retained_record_for_session_value(tensor: Tensor) -> Arc<AdValueRecord> {
+    if matches!(tensor.dtype(), DType::External(_)) {
+        // A caller-owned payload owns no allocation group.
+        return retained_record_from_tensor(tensor);
+    }
+    match RetainedValue::from_tensor_value(TensorValue::from_tensor(tensor)) {
+        Ok(retained) => Arc::new(retained),
+        Err(error) => unreachable!("a preset tensor transfers into a group: {error}"),
+    }
+}
+
+fn retained_record_from_group(
+    group: AllocationGroup,
+    slot: DescriptorSlot,
     dtype: DType,
-    shape: Box<[usize]>,
-}
-
-impl AdValueRecord {
-    fn from_group(
-        group: AllocationGroup,
-        slot: DescriptorSlot,
-        dtype: DType,
-        shape: Vec<usize>,
-    ) -> Arc<Self> {
-        Arc::new(Self {
-            container: Arc::new(RetentionContainer::Pooled { group, slot }),
-            dtype,
-            shape: shape.into_boxed_slice(),
-        })
-    }
-
-    fn from_tensor(tensor: Tensor, op: &'static str) -> Result<Arc<Self>> {
-        let dtype = tensor.dtype();
-        let shape = tensor.shape().to_vec();
-        if matches!(dtype, DType::External(_)) {
-            // A caller-owned payload is retained directly: it owns no pooled
-            // storage, so there is no group to build and nothing to return to a
-            // pool when the record drops.
-            return Ok(Arc::new(Self {
-                container: Arc::new(RetentionContainer::CallerOwned {
-                    tensor: Box::new(tensor),
-                }),
-                dtype,
-                shape: shape.into_boxed_slice(),
-            }));
-        }
-        let (group, bindings) = AllocationGroup::from_tensors(vec![tensor])
-            .map_err(|error| Error::runtime_state_source(op, ErrorPhase::Execution, error))?;
-        let slot = bindings.first().copied().ok_or_else(|| {
-            Error::runtime_state(op, ErrorPhase::Execution, "empty allocation-group binding")
-        })?;
-        Ok(Self::from_group(group, slot, dtype, shape))
-    }
-
-    /// Retain the storage a semantic leaf already owns.
-    fn from_retained(value: Arc<RetainedValue>) -> Arc<Self> {
-        let dtype = value.dtype();
-        let shape = value.shape().to_vec().into_boxed_slice();
-        Arc::new(Self {
-            container: Arc::new(RetentionContainer::Retained { value }),
-            dtype,
-            shape,
-        })
-    }
-
-    /// Retain an untracked result without building an allocation group.
-    fn from_untracked_tensor(tensor: Tensor, op: &'static str) -> Result<Arc<Self>> {
-        if matches!(tensor.dtype(), DType::External(_)) {
-            return Self::from_tensor(tensor, op);
-        }
-        let dtype = tensor.dtype();
-        let shape = tensor.shape().to_vec().into_boxed_slice();
-        Ok(Arc::new(Self {
-            container: Arc::new(RetentionContainer::Owned { tensor }),
-            dtype,
-            shape,
-        }))
-    }
-
-    fn tensor_read(&self, op: &'static str) -> Result<TensorRead<'_>> {
-        match self.container.as_ref() {
-            RetentionContainer::Pooled { group, slot } => group.read_view(*slot).map_err(|error| {
-                // One slot, so no `Vec` and no empty-result case: the single-slot
-                // accessor is the whole request (#2079).
-                Error::runtime_state_source(op, ErrorPhase::Execution, error)
-            }),
-            RetentionContainer::CallerOwned { tensor } => Ok(TensorRead::from_tensor(tensor)),
-            RetentionContainer::Retained { value } => value
-                .tensor_read()
-                .map_err(|error| Error::runtime_state_source(op, ErrorPhase::Execution, error)),
-            RetentionContainer::Owned { tensor } => Ok(TensorRead::from_tensor(tensor)),
-        }
-    }
-
-    fn value(&self, op: &'static str) -> Result<ValueGuard<'_>> {
-        if let RetentionContainer::Owned { tensor } = self.container.as_ref() {
-            // `from_untracked_tensor` routes a caller-owned payload away from
-            // `Owned`, so this has a preset view; a missing one is reported, not
-            // asserted.
-            let view = TensorRead::from_tensor(tensor)
-                .tensor_view()
-                .ok_or_else(|| {
-                    Error::runtime_state(
-                        op,
-                        ErrorPhase::Execution,
-                        "an owned caller-owned payload has no typed borrowed view",
-                    )
-                })?;
-            return Ok(ValueGuard { view });
-        }
-        match self.tensor_read(op)? {
-            TensorRead::View(view) => Ok(ValueGuard { view }),
-            // A caller-owned payload has no typed descriptor view, so a path that
-            // needs one fails explicitly instead of borrowing the payload as bytes.
-            TensorRead::Tensor(_) => Err(Error::runtime_state(
-                op,
-                ErrorPhase::Execution,
-                "allocation-group value did not produce a borrowed descriptor view",
-            )),
-        }
-    }
-
-    fn dtype(&self) -> DType {
-        self.dtype
-    }
-
-    fn shape(&self) -> &[usize] {
-        &self.shape
-    }
+) -> Arc<AdValueRecord> {
+    Arc::new(RetainedValue::from_group_parts(group, slot, dtype))
 }
 
 /// Shared eager execution context for tensors on a backend.
@@ -785,6 +610,57 @@ impl AdValueRecord {
 /// assert_eq!(z.value().unwrap().as_slice::<f64>().unwrap(), &[3.0]);
 /// # Ok::<(), tenferro_ad::Error>(())
 /// ```
+/// One AD registry entry: the value record of a tracked value together with its
+/// gradient slot.
+///
+/// Both are registered by the same `EagerTensor::from_parts` call, so one map
+/// and one lock acquisition serve both (tenferro-rs#2780 item 2). Each side is
+/// weak: the registry never keeps a value alive, and a dead entry is pruned
+/// where it is found or when the map grows.
+#[derive(Debug, Default)]
+struct ValueRegistryEntry {
+    record: Option<Weak<EagerTensorRecord>>,
+    grad_slot: Option<WeakGradSlot>,
+}
+
+/// A hasher for `ValueKey`s, whose `Hash` already folds a cached structural
+/// fingerprint (or a sequential input id) into 8 bytes.
+///
+/// SipHash-1-3 then spends its whole per-key setup on 8 bytes that carry no
+/// structure; the identity finalizer is enough to scatter them into a growing
+/// table. This is not an identity hasher (it does not return the key's bits
+/// verbatim) but it costs one multiply instead of two rounds
+/// (tenferro-rs#2780 item 3). No dependency is added for it.
+#[derive(Clone, Copy, Default)]
+struct FingerprintHasher(u64);
+
+impl std::hash::Hasher for FingerprintHasher {
+    fn finish(&self) -> u64 {
+        // Odd multiplier: a Fibonacci-style spread, cheap and stable.
+        self.0.wrapping_mul(0x9e37_79b9_7f4a_7c15)
+    }
+
+    fn write(&mut self, bytes: &[u8]) {
+        for &byte in bytes {
+            self.0 = (self.0.rotate_left(8) ^ u64::from(byte)).wrapping_mul(0x0100_0000_01b3);
+        }
+    }
+
+    fn write_u8(&mut self, value: u8) {
+        self.write(&[value]);
+    }
+
+    fn write_u64(&mut self, value: u64) {
+        self.0 = self.0.wrapping_add(value).wrapping_mul(0x0100_0000_01b3);
+    }
+
+    fn write_usize(&mut self, value: usize) {
+        self.write_u64(value as u64);
+    }
+}
+
+type FingerprintBuildHasher = std::hash::BuildHasherDefault<FingerprintHasher>;
+
 pub struct EagerRuntime {
     id: ContextId,
     /// Prepared-program runtime. Engine kinds are registered on first use;
@@ -794,8 +670,9 @@ pub struct EagerRuntime {
     /// extension-module installation).
     extension_install_lock: Mutex<()>,
     semantic_extension_rules: SemanticExtensionRuleSet,
-    grad_slots: Mutex<HashMap<ValueKey<StdTensorOp>, WeakGradSlot>>,
-    value_records: Mutex<HashMap<ValueKey<StdTensorOp>, Weak<EagerTensorRecord>>>,
+    /// One map for both the value record and the gradient slot of a tracked
+    /// value, so a tracked op takes one lock acquisition (#2780 item 2).
+    values: Mutex<HashMap<ValueKey<StdTensorOp>, ValueRegistryEntry, FingerprintBuildHasher>>,
     ad_transform_cache: Arc<AdTransformCache>,
     /// S2: prepared derivative programs keyed by semantic structure, wrt input,
     /// and concrete bound input metadata. Avoids re-running freeze+AD
@@ -1255,7 +1132,7 @@ impl EagerSession<'_> {
     /// axis/backend error for an invalid permutation or copy.
     pub fn transpose(&mut self, input: &EagerTensor, perm: &[isize]) -> Result<EagerTensor> {
         self.ensure_runtime(input)?;
-        let perm = &crate::shape_packing::normalize_existing_axes(
+        let perm = &crate::axis::normalize_existing_axes(
             "EagerSession::transpose",
             perm,
             input.shape().len(),
@@ -1426,12 +1303,12 @@ impl EagerSession<'_> {
     /// Returns a typed foreign-runtime, invalid-axis, or backend error.
     pub fn reverse(&mut self, input: &EagerTensor, axes: &[isize]) -> Result<EagerTensor> {
         self.ensure_runtime(input)?;
-        let axes = &crate::shape_packing::normalize_existing_axes(
+        let axes = &crate::axis::normalize_existing_axes(
             "EagerSession::reverse",
             axes,
             input.shape().len(),
         )?[..];
-        crate::eager_ops::validate_eager_axes("EagerSession::reverse", input.shape().len(), axes)?;
+        ops::validate_eager_axes("EagerSession::reverse", input.shape().len(), axes)?;
         self.run_unary(
             input,
             StdTensorOp::Reverse {
@@ -1531,7 +1408,7 @@ impl EagerSession<'_> {
         // An empty list is reported by the operation itself (as before #2552);
         // only a non-empty list has a rank to normalize the axis against.
         let axis = match inputs.first() {
-            Some(first) => crate::shape_packing::normalize_existing_axis(
+            Some(first) => crate::axis::normalize_existing_axis(
                 "EagerSession::concatenate",
                 axis,
                 first.shape().len(),
@@ -1610,16 +1487,10 @@ impl EagerSession<'_> {
     ) -> Result<EagerTensor> {
         self.ensure_runtime(input)?;
         let rank = input.shape().len();
-        let axis_a = crate::shape_packing::normalize_existing_axis(
-            "EagerSession::extract_diag",
-            axis_a,
-            rank,
-        )?;
-        let axis_b = crate::shape_packing::normalize_existing_axis(
-            "EagerSession::extract_diag",
-            axis_b,
-            rank,
-        )?;
+        let axis_a =
+            crate::axis::normalize_existing_axis("EagerSession::extract_diag", axis_a, rank)?;
+        let axis_b =
+            crate::axis::normalize_existing_axis("EagerSession::extract_diag", axis_b, rank)?;
         self.run_unary(input, StdTensorOp::ExtractDiag { axis_a, axis_b })
     }
 
@@ -1646,13 +1517,9 @@ impl EagerSession<'_> {
     ) -> Result<EagerTensor> {
         self.ensure_runtime(input)?;
         let rank = input.shape().len();
-        let axis_a = crate::shape_packing::normalize_existing_axis(
-            "EagerSession::embed_diag",
-            axis_a,
-            rank,
-        )?;
-        let axis_b =
-            crate::shape_packing::normalize_insert_axis("EagerSession::embed_diag", axis_b, rank)?;
+        let axis_a =
+            crate::axis::normalize_existing_axis("EagerSession::embed_diag", axis_a, rank)?;
+        let axis_b = crate::axis::normalize_insert_axis("EagerSession::embed_diag", axis_b, rank)?;
         self.run_unary(input, StdTensorOp::EmbedDiag { axis_a, axis_b })
     }
 
@@ -1682,7 +1549,7 @@ impl EagerSession<'_> {
         self.ensure_runtime(input)?;
         let axes = axes
             .map(|axes| {
-                crate::shape_packing::normalize_existing_axes(
+                crate::axis::normalize_existing_axes(
                     "EagerTensor::reduce_sum",
                     axes,
                     input.shape().len(),
@@ -1720,14 +1587,14 @@ impl EagerSession<'_> {
     ) -> Result<EagerTensor> {
         self.ensure_runtime(input)?;
         let axes = match axes {
-            Some(axes) => crate::shape_packing::normalize_existing_axes(
+            Some(axes) => crate::axis::normalize_existing_axes(
                 "EagerSession::reduce_sum_squares",
                 axes,
                 input.shape().len(),
             )?,
             None => (0..input.shape().len()).collect(),
         };
-        crate::eager_ops::validate_eager_axes(
+        ops::validate_eager_axes(
             "EagerSession::reduce_sum_squares",
             input.shape().len(),
             &axes,
@@ -1758,18 +1625,14 @@ impl EagerSession<'_> {
     ) -> Result<EagerTensor> {
         self.ensure_runtime(input)?;
         let axes = match axes {
-            Some(axes) => crate::shape_packing::normalize_existing_axes(
+            Some(axes) => crate::axis::normalize_existing_axes(
                 "EagerSession::reduce_prod",
                 axes,
                 input.shape().len(),
             )?,
             None => (0..input.shape().len()).collect(),
         };
-        crate::eager_ops::validate_eager_axes(
-            "EagerSession::reduce_prod",
-            input.shape().len(),
-            &axes,
-        )?;
+        ops::validate_eager_axes("EagerSession::reduce_prod", input.shape().len(), &axes)?;
         self.run_unary(input, StdTensorOp::ReduceProd { axes })
     }
 
@@ -1796,18 +1659,14 @@ impl EagerSession<'_> {
     ) -> Result<EagerTensor> {
         self.ensure_runtime(input)?;
         let axes = match axes {
-            Some(axes) => crate::shape_packing::normalize_existing_axes(
+            Some(axes) => crate::axis::normalize_existing_axes(
                 "EagerSession::reduce_max",
                 axes,
                 input.shape().len(),
             )?,
             None => (0..input.shape().len()).collect(),
         };
-        crate::eager_ops::validate_eager_axes(
-            "EagerSession::reduce_max",
-            input.shape().len(),
-            &axes,
-        )?;
+        ops::validate_eager_axes("EagerSession::reduce_max", input.shape().len(), &axes)?;
         self.run_unary(input, StdTensorOp::ReduceMax { axes })
     }
 
@@ -1834,18 +1693,14 @@ impl EagerSession<'_> {
     ) -> Result<EagerTensor> {
         self.ensure_runtime(input)?;
         let axes = match axes {
-            Some(axes) => crate::shape_packing::normalize_existing_axes(
+            Some(axes) => crate::axis::normalize_existing_axes(
                 "EagerSession::reduce_min",
                 axes,
                 input.shape().len(),
             )?,
             None => (0..input.shape().len()).collect(),
         };
-        crate::eager_ops::validate_eager_axes(
-            "EagerSession::reduce_min",
-            input.shape().len(),
-            &axes,
-        )?;
+        ops::validate_eager_axes("EagerSession::reduce_min", input.shape().len(), &axes)?;
         self.run_unary(input, StdTensorOp::ReduceMin { axes })
     }
 
@@ -1964,91 +1819,6 @@ impl EagerSession<'_> {
         Ok(value)
     }
 
-    /// A rank-0 untracked constant of a composite, shared within this session.
-    ///
-    /// Composite formulations in other crates (the linalg eager composites) ask for
-    /// their constants here. While gradient recording is off, the constant is uploaded
-    /// once per session and value and the same value is returned afterwards, so it is not
-    /// uniquely owned; with recording on, each call uploads a fresh constant. `value`
-    /// converts as in [`Tensor::full`].
-    ///
-    /// # Examples
-    /// ```rust
-    /// use tenferro_ad::{DType, EagerRuntime};
-    /// let ctx = EagerRuntime::new()?;
-    /// let two = ctx.with_eager_session(&mut tenferro_cpu::CpuEngine::serial(), |s| {
-    ///     let c = s.composite_constant(DType::F64, 2.0)?;
-    ///     s.duplicate_value(&c)
-    /// })?;
-    /// assert_eq!(two.as_slice::<f64>()?, &[2.0]);
-    /// # Ok::<(), tenferro_ad::Error>(())
-    /// ```
-    /// # Errors
-    /// Returns [`Error::TensorRuntime`] when `value` is not representable in `dtype` or
-    /// `dtype` is an externally defined scalar, or a backend error from the upload.
-    #[doc(hidden)]
-    pub fn composite_constant(&mut self, dtype: DType, value: f64) -> Result<EagerTensor> {
-        self.session_constant(Tensor::full(dtype, [0_usize; 0], value)?)
-    }
-
-    /// An untracked compact tensor of `shape` filled with `value`, for a composite.
-    ///
-    /// While gradient recording is off, a float or complex fill runs through the engine's
-    /// [`tenferro_tensor::Engine::fill_scalar`], which a device engine serves from a scalar it
-    /// keeps resident: no host-to-device copy and no duplicated broadcast base per call (#2701).
-    /// Otherwise it is [`Self::full`] (a broadcast view of an uploaded rank-0 value).
-    ///
-    /// # Examples
-    /// ```rust
-    /// use tenferro_ad::{DType, EagerRuntime};
-    /// let ctx = EagerRuntime::new()?;
-    /// let ones = ctx.with_eager_session(&mut tenferro_cpu::CpuEngine::serial(), |s| {
-    ///     let o = s.composite_filled(DType::F64, &[3], 1.0)?;
-    ///     s.duplicate_value(&o)
-    /// })?;
-    /// assert_eq!(ones.as_slice::<f64>()?, &[1.0, 1.0, 1.0]);
-    /// # Ok::<(), tenferro_ad::Error>(())
-    /// ```
-    /// # Errors
-    /// Returns [`Error::TensorRuntime`] when `value` is not representable in `dtype`, the
-    /// shape's element count overflows, or the backend fill or upload fails.
-    #[doc(hidden)]
-    pub fn composite_filled(
-        &mut self,
-        dtype: DType,
-        shape: &[usize],
-        value: f64,
-    ) -> Result<EagerTensor> {
-        let scalar = match dtype {
-            DType::F32 => Some(tenferro_tensor::ContractionScalar::F32(value as f32)),
-            DType::F64 => Some(tenferro_tensor::ContractionScalar::F64(value)),
-            DType::C32 => Some(tenferro_tensor::ContractionScalar::C32(
-                num_complex::Complex32::new(value as f32, 0.0),
-            )),
-            DType::C64 => Some(tenferro_tensor::ContractionScalar::C64(
-                num_complex::Complex64::new(value, 0.0),
-            )),
-            _ => None,
-        };
-        match scalar {
-            Some(scalar) if !eager_grad_recording_enabled() => {
-                tenferro_tensor::validate::checked_shape_product(
-                    "EagerSession::composite_filled",
-                    "shape",
-                    shape,
-                )?;
-                let filled = self
-                    .engine
-                    .fill_scalar(shape, scalar)
-                    .map_err(Error::from)?;
-                // A constant leaf, as `full` makes, so a later gradient taken with respect to it
-                // behaves as before; the filled tensor is adopted, not copied.
-                self.constant_from(filled)
-            }
-            _ => self.full(dtype, shape.to_vec(), value),
-        }
-    }
-
     /// A zero-filled untracked tensor of `dtype` and `shape` on this session's backend.
     ///
     /// # Examples
@@ -2096,8 +1866,13 @@ impl EagerSession<'_> {
     /// An untracked tensor of `dtype` and `shape` on this session's backend with every
     /// element `value`.
     ///
-    /// Only a rank-0 value crosses the host/device boundary, and the result is a
-    /// broadcast view of it, like [`Self::broadcast_in_dim`];
+    /// While gradient recording is off and `dtype` is float or complex, a rank-0 result is
+    /// the session's cached constant (uploaded once per session and value, so a repeated
+    /// call transfers nothing and the returned value is shared, not uniquely owned), and a
+    /// result of rank > 0 is filled by the engine's [`tenferro_tensor::Engine::fill_scalar`]
+    /// with no host-to-device copy (#2701). Otherwise only a rank-0 value crosses the
+    /// host/device boundary and the result is a broadcast view of it, like
+    /// [`Self::broadcast_in_dim`]; every call then makes a distinct constant.
     /// [`Self::duplicate_value`] returns compact storage.
     /// `value` converts as in [`Tensor::full`].
     ///
@@ -2128,6 +1903,22 @@ impl EagerSession<'_> {
         // The target shape is known here, so an element count that overflows
         // `usize` must fail before the scalar is uploaded or broadcast.
         tenferro_tensor::validate::checked_shape_product("EagerSession::full", "shape", &shape)?;
+        if !eager_grad_recording_enabled()
+            && matches!(dtype, DType::F32 | DType::F64 | DType::C32 | DType::C64)
+        {
+            // Rank 0 is the session's shared (cached) constant: not uniquely owned. A ranked fill
+            // below is the `fill_scalar` result adopted without a copy, so it is uniquely owned.
+            if shape.is_empty() {
+                return self.session_constant(Tensor::full(dtype, [0_usize; 0], value)?);
+            }
+            let scalar = tenferro_tensor::ContractionScalar::from_f64(dtype, value)?;
+            let filled = self
+                .engine
+                .fill_scalar(&shape, scalar)
+                .map_err(Error::from)?;
+            // A constant leaf, adopted without a copy.
+            return self.constant_from(filled);
+        }
         let scalar = self.constant_from_host(Tensor::full(dtype, [0_usize; 0], value)?)?;
         if shape.is_empty() {
             return Ok(scalar);
@@ -2223,7 +2014,7 @@ impl EagerSession<'_> {
     /// [`Self::grad_optional`] to observe that state.
     pub fn grad(&mut self, output: &EagerTensor, wrt: &EagerTensor) -> Result<EagerTensor> {
         self.grad_optional(output, wrt)?
-            .ok_or_else(|| crate::traced::inactive_wrt_error("grad", &wrt.key))
+            .ok_or_else(|| crate::error::inactive_wrt_error("grad", &wrt.key))
     }
 
     /// Gradient that returns `None` when `wrt` is inactive.
@@ -2296,7 +2087,7 @@ impl EagerSession<'_> {
         cotangent: &EagerTensor,
     ) -> Result<EagerTensor> {
         self.vjp_optional(output, wrt, cotangent)?
-            .ok_or_else(|| crate::traced::inactive_wrt_error("vjp", &wrt.key))
+            .ok_or_else(|| crate::error::inactive_wrt_error("vjp", &wrt.key))
     }
 
     /// Reverse-mode vector-Jacobian product that returns `None` for inactive inputs.
@@ -2380,7 +2171,7 @@ impl EagerSession<'_> {
         tangent: &EagerTensor,
     ) -> Result<EagerTensor> {
         self.jvp_optional(output, wrt, tangent)?
-            .ok_or_else(|| crate::traced::inactive_wrt_error("jvp", &wrt.key))
+            .ok_or_else(|| crate::error::inactive_wrt_error("jvp", &wrt.key))
     }
 
     /// Forward-mode Jacobian-vector product that returns `None` for inactive outputs.
@@ -2472,7 +2263,7 @@ impl EagerSession<'_> {
     pub fn backward(&mut self, output: &EagerTensor) -> Result<()> {
         self.ensure_runtime(output)?;
         let seed = self.unit_seed(output)?;
-        output.backward_from_seed(&mut *self.engine, seed)
+        output.backward_from_seed(&mut *self.engine, BackwardSeed::Unit(seed))
     }
 
     /// Run reverse-mode AD from an eager output with an explicit cotangent seed.
@@ -2514,8 +2305,7 @@ impl EagerSession<'_> {
         self.ensure_runtime(output)?;
         self.ensure_runtime(cotangent)?;
         validate_seed_tensor("backward", output, cotangent)?;
-        let seed = cotangent.duplicate_value_in_session(&mut *self.engine)?;
-        output.backward_from_seed(&mut *self.engine, seed)
+        output.backward_from_seed(&mut *self.engine, BackwardSeed::Given(cotangent))
     }
 
     /// The all-ones seed of a scalar output, after the runtime checks.
@@ -2525,8 +2315,9 @@ impl EagerSession<'_> {
                 shape: output.shape().to_vec(),
             });
         }
-        let value = output.duplicate_value_in_session(&mut *self.engine)?;
-        one_like_tensor(&value, &mut *self.engine)
+        // Only the output's dtype and shape are needed: no copy of its value
+        // (tenferro-rs#2774).
+        ones_on_engine(output.dtype(), output.shape(), &mut *self.engine)
     }
 
     /// Add eager tensors with the same broadcast and AD rules as the eager
@@ -2846,7 +2637,7 @@ impl EagerSession<'_> {
         for operand in operands {
             self.ensure_runtime(operand)?;
         }
-        if !crate::eager_ops::untracked_fast_path_allowed(operands) {
+        if !ops::untracked_fast_path_allowed(operands) {
             return Err(Error::unsupported(
                 op,
                 ErrorPhase::Execution,
@@ -3341,12 +3132,10 @@ impl EagerSession<'_> {
     ) -> Result<EagerTensor> {
         self.ensure_runtime(lhs)?;
         self.ensure_runtime(rhs)?;
-        if let Some(out) =
-            crate::eager_ops::untracked_broadcast_op(name, &[lhs, rhs], &op, &mut *self.engine)?
-        {
+        if let Some(out) = ops::untracked_broadcast_op(name, &[lhs, rhs], &op, &mut *self.engine)? {
             return Ok(out);
         }
-        let (lhs, rhs) = crate::eager_ops::broadcast_binary_in_session(name, lhs, rhs, self)?;
+        let (lhs, rhs) = ops::broadcast_binary_in_session(name, lhs, rhs, self)?;
         EagerTensor::nary_op_in_session(&[lhs.as_ref(), rhs.as_ref()], op, &mut *self.engine)
     }
 
@@ -3361,16 +3150,13 @@ impl EagerSession<'_> {
         self.ensure_runtime(first)?;
         self.ensure_runtime(second)?;
         self.ensure_runtime(third)?;
-        if let Some(out) = crate::eager_ops::untracked_broadcast_op(
-            name,
-            &[first, second, third],
-            &op,
-            &mut *self.engine,
-        )? {
+        if let Some(out) =
+            ops::untracked_broadcast_op(name, &[first, second, third], &op, &mut *self.engine)?
+        {
             return Ok(out);
         }
         let (first, second, third) =
-            crate::eager_ops::broadcast_ternary_in_session(name, first, second, third, self)?;
+            ops::broadcast_ternary_in_session(name, first, second, third, self)?;
         EagerTensor::nary_op_in_session(&[&first, &second, &third], op, &mut *self.engine)
     }
 
@@ -3519,20 +3305,12 @@ impl fmt::Debug for EagerRuntime {
             }
         }
         debug.field("semantic_extension_rules", &self.semantic_extension_rules);
-        match self.grad_slots.try_lock() {
-            Ok(slots) => {
-                debug.field("grad_slots_len", &slots.len());
+        match self.values.try_lock() {
+            Ok(values) => {
+                debug.field("value_registry_len", &values.len());
             }
             Err(_) => {
-                debug.field("grad_slots_len", &"<locked>");
-            }
-        }
-        match self.value_records.try_lock() {
-            Ok(records) => {
-                debug.field("value_records_len", &records.len());
-            }
-            Err(_) => {
-                debug.field("value_records_len", &"<locked>");
+                debug.field("value_registry_len", &"<locked>");
             }
         }
         match self.ad_transform_cache.stats() {
@@ -3576,22 +3354,19 @@ impl EagerRuntime {
         })
     }
 
-    fn lock_grad_slots(
+    /// Take the one AD registry lock.
+    ///
+    /// Every path that touches a value record or a gradient slot goes through
+    /// here, so one call is one lock acquisition per tracked op
+    /// (tenferro-rs#2780 item 2).
+    fn lock_values(
         &self,
-    ) -> Result<MutexGuard<'_, HashMap<ValueKey<StdTensorOp>, WeakGradSlot>>> {
-        self.grad_slots.lock().map_err(|_| {
-            Error::runtime_state(
-                "eager_gradient_slots",
-                ErrorPhase::Execution,
-                "lock poisoned",
-            )
-        })
-    }
-
-    fn lock_value_records(
-        &self,
-    ) -> Result<MutexGuard<'_, HashMap<ValueKey<StdTensorOp>, Weak<EagerTensorRecord>>>> {
-        self.value_records.lock().map_err(|_| {
+    ) -> Result<
+        MutexGuard<'_, HashMap<ValueKey<StdTensorOp>, ValueRegistryEntry, FingerprintBuildHasher>>,
+    > {
+        #[cfg(test)]
+        count_eager_registry_lock();
+        self.values.lock().map_err(|_| {
             Error::runtime_state(
                 "eager_value_registry",
                 ErrorPhase::Execution,
@@ -3612,8 +3387,7 @@ impl EagerRuntime {
             runtime,
             extension_install_lock: Mutex::new(()),
             semantic_extension_rules,
-            grad_slots: Mutex::new(HashMap::new()),
-            value_records: Mutex::new(HashMap::new()),
+            values: Mutex::new(HashMap::default()),
             ad_transform_cache,
             prepared_derivative_cache: Mutex::new(PreparedDerivativeCache::default()),
             variant_table: variants::VariantTable::default(),
@@ -4184,47 +3958,26 @@ impl EagerRuntime {
         Ok(EagerGraphExecution { outputs })
     }
 
-    pub(crate) fn try_register_grad_slot(
+    /// Register a tracked value's gradient slot and value record with one lock
+    /// acquisition and one map entry (tenferro-rs#2780 item 2).
+    ///
+    /// Both halves are weak, so the registry never keeps a value alive.
+    pub(crate) fn register_tracked_value(
         &self,
         key: &ValueKey<StdTensorOp>,
-        slot: &GradSlot,
+        grad_slot: Option<&GradSlot>,
+        record: Option<&Arc<EagerTensorRecord>>,
     ) -> Result<()> {
-        insert_pruning_dead(
-            &mut *self.lock_grad_slots()?,
-            key.clone(),
-            Arc::downgrade(slot),
-        );
-        Ok(())
-    }
-
-    pub(crate) fn try_register_value_record(
-        &self,
-        key: &ValueKey<StdTensorOp>,
-        record: &Arc<EagerTensorRecord>,
-    ) -> Result<()> {
-        insert_pruning_dead(
-            &mut *self.lock_value_records()?,
-            key.clone(),
-            Arc::downgrade(record),
-        );
-        Ok(())
-    }
-
-    pub(crate) fn value_record(
-        &self,
-        key: &ValueKey<StdTensorOp>,
-    ) -> Result<Option<Arc<EagerTensorRecord>>> {
-        let mut records = self.lock_value_records()?;
-        let Some(record) = records.get(key).cloned() else {
-            return Ok(None);
-        };
-        match record.upgrade() {
-            Some(record) => Ok(Some(record)),
-            None => {
-                records.remove(key);
-                Ok(None)
-            }
+        let mut values = self.lock_values()?;
+        let entry = values.entry(key.clone()).or_default();
+        if let Some(slot) = grad_slot {
+            entry.grad_slot = Some(Arc::downgrade(slot));
         }
+        if let Some(record) = record {
+            entry.record = Some(Arc::downgrade(record));
+        }
+        prune_dead_entries(&mut values, key);
+        Ok(())
     }
 
     /// Clear all live gradient slots tracked by this context.
@@ -4260,13 +4013,18 @@ impl EagerRuntime {
     pub fn clear_grads(&self) -> Result<()> {
         let live_slots = {
             let mut live_slots = Vec::new();
-            self.lock_grad_slots()?.retain(|_, slot| {
-                if let Some(slot) = slot.upgrade() {
+            let mut values = self.lock_values()?;
+            values.retain(|_, entry| {
+                let slot = entry.grad_slot.as_ref().and_then(Weak::upgrade);
+                entry.grad_slot = slot.as_ref().map(Arc::downgrade);
+                if let Some(slot) = slot {
                     live_slots.push(slot);
-                    true
-                } else {
-                    false
                 }
+                entry
+                    .record
+                    .as_ref()
+                    .is_some_and(|record| record.strong_count() > 0)
+                    || entry.grad_slot.is_some()
             });
             live_slots
         };
@@ -4364,9 +4122,13 @@ impl EagerRuntime {
         // entries are pruned when the registry grows (`insert_pruning_dead`).
         let mut updates = Vec::with_capacity(cotangents.len());
         {
-            let slots = self.lock_grad_slots()?;
+            let values = self.lock_values()?;
             for (key, incoming) in cotangents.drain() {
-                if let Some(slot) = slots.get(&key).and_then(Weak::upgrade) {
+                let slot = values
+                    .get(&key)
+                    .and_then(|entry| entry.grad_slot.as_ref())
+                    .and_then(Weak::upgrade);
+                if let Some(slot) = slot {
                     updates.push((slot, incoming));
                 }
             }
@@ -4382,24 +4144,26 @@ impl EagerRuntime {
             })?;
             let next = match current.as_ref() {
                 Some(existing) => {
-                    let existing_read = existing.tensor_read("EagerRuntime::store_grads")?;
+                    let existing_read = existing.tensor_read()?;
                     let incoming_read = TensorRead::from_tensor(&incoming);
                     let tensor = session
                         .add_read(existing_read, incoming_read)
                         .map_err(Error::from)?;
-                    AdValueRecord::from_tensor(tensor, "EagerRuntime::store_grads")?
+                    retained_record_from_tensor(tensor)
                 }
                 // First gradient of this leaf: move the owned tensor into the
                 // slot. Copy only when it is not a compact column-major tensor.
                 None if incoming.is_col_major_contiguous().map_err(Error::from)? => {
-                    AdValueRecord::from_tensor(incoming, "EagerRuntime::store_grads")?
+                    retained_record_from_tensor(incoming)
                 }
                 None => {
-                    let compact = session
-                        .to_contiguous_read(TensorRead::from_tensor(&incoming))
-                        .map_err(Error::from)?;
+                    let compact = crate::eager_materialization::to_contiguous_read(
+                        session,
+                        TensorRead::from_tensor(&incoming),
+                    )
+                    .map_err(Error::from)?;
                     count_gradient_store_copy(&compact);
-                    AdValueRecord::from_tensor(compact, "EagerRuntime::store_grads")?
+                    retained_record_from_tensor(compact)
                 }
             };
             *current = Some(next);
@@ -4460,8 +4224,19 @@ impl PreparedDerivativeCache {
         self.stats
     }
 
-    fn get(&mut self, key: &PreparedDerivativeCacheKey) -> Option<Arc<PreparedDerivative>> {
-        match self.entries.get(key) {
+    /// Look up a prepared derivative. The 128-bit fingerprint in the key is only
+    /// a pre-filter: a hit is confirmed with exact structural equality against
+    /// the program the entry was built from, and a mismatch is a miss.
+    fn get(
+        &mut self,
+        key: &PreparedDerivativeCacheKey,
+        source_program: &SemanticProgram,
+    ) -> Option<Arc<PreparedDerivative>> {
+        match self
+            .entries
+            .get(key)
+            .filter(|entry| entry.source_program.semantic_eq(source_program))
+        {
             Some(entry) => {
                 self.stats.hits = self.stats.hits.saturating_add(1);
                 Some(Arc::clone(&entry.value))
@@ -4473,9 +4248,16 @@ impl PreparedDerivativeCache {
         }
     }
 
-    fn insert(&mut self, key: PreparedDerivativeCacheKey, value: Arc<PreparedDerivative>) {
-        let retained_bytes = prepared_derivative_cache_entry_retained_bytes(&key, value.as_ref());
+    fn insert(
+        &mut self,
+        key: PreparedDerivativeCacheKey,
+        source_program: Arc<SemanticProgram>,
+        value: Arc<PreparedDerivative>,
+    ) {
+        let retained_bytes = prepared_derivative_cache_entry_retained_bytes(&key, value.as_ref())
+            .saturating_add(semantic_program_retained_bytes(&source_program));
         let entry = PreparedDerivativeCacheEntry {
+            source_program,
             value,
             retained_bytes,
         };
@@ -4522,6 +4304,9 @@ impl Default for PreparedDerivativeCache {
 
 #[derive(Debug)]
 struct PreparedDerivativeCacheEntry {
+    /// Replayed source program the derivative was built from; confirms a
+    /// fingerprint hit with `semantic_eq`.
+    source_program: Arc<SemanticProgram>,
     value: Arc<PreparedDerivative>,
     retained_bytes: usize,
 }
@@ -4646,7 +4431,10 @@ fn semantic_eager_vjp_many(
         active_inputs: active_inputs.clone().into_boxed_slice(),
         input_metadata: source.frozen().input_metadata_with_bound_shapes(),
     };
-    let prepared = { ctx.lock_prepared_derivative_cache()?.get(&cache_key) };
+    let prepared = {
+        ctx.lock_prepared_derivative_cache()?
+            .get(&cache_key, &source.frozen().program)
+    };
     let (
         seed_input_index,
         derivative_output_indices,
@@ -4666,12 +4454,14 @@ fn semantic_eager_vjp_many(
     } else {
         let mut active_outputs = vec![false; source.outputs().len()];
         active_outputs[0] = true;
-        let ad = AdContext::with_rules_and_transform_cache(
-            ctx.semantic_extension_rules.clone(),
-            Arc::clone(&ctx.ad_transform_cache),
-        );
-        let derivative = ad
-            .vjp_program(source.frozen(), &active_inputs, &active_outputs)
+        let derivative = ctx
+            .ad_transform_cache
+            .vjp_program(
+                &ctx.semantic_extension_rules,
+                source.frozen(),
+                &active_inputs,
+                &active_outputs,
+            )
             .map_err(|source| {
                 Error::runtime_state_source("semantic_eager_vjp", ErrorPhase::GraphBuild, source)
             })?;
@@ -4719,51 +4509,30 @@ fn semantic_eager_vjp_many(
     let cotangent_tensor = Arc::new(RetainedValue::from_tensor(
         cotangent.duplicate_value_in_session(&mut *engine)?,
     ));
-    let input_count = execution_program.input_count();
-    let mut owned_inputs: Vec<Option<Tensor>> = (0..input_count).map(|_| None).collect();
-    // Residuals, primal bindings and the seed are staged on the caller's engine.
+    let mut staged = StagedInputs::new(
+        "semantic eager VJP",
+        execution_program.input_count(),
+        &*engine,
+    );
+    // Residuals, primal bindings and the seed are bound on the caller's engine,
+    // borrowed when they already have the layout and placement it needs.
     (|| -> Result<()> {
         let session: &mut dyn Engine = &mut *engine;
         for (value, &index) in saved.iter().zip(&saved_input_indices) {
-            let read = value.value.tensor_read("eager residual")?;
-            let Some(slot) = owned_inputs.get_mut(index) else {
-                return Err(Error::Internal(format!(
-                    "semantic eager VJP residual index {index} is outside {input_count} inputs"
-                )));
-            };
-            *slot = Some(session.to_contiguous_read(read)?);
+            staged.stage(session, index, "residual", value.value.tensor_read()?)?;
         }
         for (source_input_index, data) in source.leaf_data().iter().enumerate() {
-            let Some(slot) = owned_inputs.get_mut(source_input_index) else {
-                return Err(Error::Internal(format!(
-                    "semantic eager VJP derivative program has no primal input slot {source_input_index}"
-                )));
-            };
-            *slot = Some(copy_value_in_session(session, data)?);
+            let read = data.tensor_read().map_err(|error| {
+                Error::runtime_state_source("semantic_eager_vjp", ErrorPhase::Execution, error)
+            })?;
+            staged.stage(session, source_input_index, "primal input", read)?;
         }
-        let Some(slot) = owned_inputs.get_mut(seed_input_index) else {
-            return Err(Error::Internal(format!(
-                "semantic eager VJP seed input index {seed_input_index} is outside {input_count} inputs"
-            )));
-        };
-        *slot = Some(copy_value_in_session(session, cotangent_tensor.as_ref())?);
-        Ok(())
+        let read = cotangent_tensor.tensor_read().map_err(|error| {
+            Error::runtime_state_source("semantic_eager_vjp", ErrorPhase::Execution, error)
+        })?;
+        staged.stage(session, seed_input_index, "seed input", read)
     })()?;
-    let input_refs = owned_inputs
-        .iter()
-        .enumerate()
-        .map(|(index, tensor)| {
-            tensor.as_ref().ok_or_else(|| {
-                Error::Internal(format!(
-                    "semantic eager VJP derivative input {index} was not populated"
-                ))
-            })
-        })
-        .collect::<Result<Vec<_>>>()?;
-    let input_reads = input_refs
-        .iter()
-        .map(|tensor| TensorRead::from_tensor(tensor))
-        .collect::<Vec<_>>();
+    let input_reads = staged.reads()?;
     let prepared_runtime = if let Some(prepared_runtime) = prepared_runtime {
         prepared_runtime
     } else {
@@ -4780,8 +4549,11 @@ fn semantic_eager_vjp_many(
             seed_input_index,
             derivative_output_indices: derivative_output_indices.clone(),
         });
-        ctx.lock_prepared_derivative_cache()?
-            .insert(cache_key, entry);
+        ctx.lock_prepared_derivative_cache()?.insert(
+            cache_key,
+            Arc::clone(&source.frozen().program),
+            entry,
+        );
         prepared_runtime
     };
     let mut outputs = run_prepared_on(&ctx.runtime, engine, &prepared_runtime, &input_reads)?
@@ -4891,12 +4663,13 @@ fn semantic_eager_jvp_optional(
             "semantic eager JVP input index is outside the source inputs".into(),
         ));
     }
-    let ad = AdContext::with_rules_and_transform_cache(
-        ctx.semantic_extension_rules.clone(),
-        Arc::clone(&ctx.ad_transform_cache),
-    );
-    let derivative = ad
-        .jvp_program(source.frozen(), &active_inputs)
+    let derivative = ctx
+        .ad_transform_cache
+        .jvp_program(
+            &ctx.semantic_extension_rules,
+            source.frozen(),
+            &active_inputs,
+        )
         .map_err(|source| {
             Error::runtime_state_source("semantic_eager_jvp", ErrorPhase::GraphBuild, source)
         })?;
@@ -4925,42 +4698,27 @@ fn semantic_eager_jvp_optional(
     let tangent_tensor = Arc::new(RetainedValue::from_tensor(
         tangent.duplicate_value_in_session(&mut *engine)?,
     ));
-    let input_count = derivative_program.input_count();
-    let mut owned_inputs: Vec<Option<Tensor>> = (0..input_count).map(|_| None).collect();
-    // Primal bindings and the seed are staged on the caller's engine.
+    let mut staged = StagedInputs::new(
+        "semantic eager JVP",
+        derivative_program.input_count(),
+        &*engine,
+    );
+    // Primal bindings and the seed are bound on the caller's engine, borrowed
+    // when they already have the layout and placement it needs.
     (|| -> Result<()> {
         let session: &mut dyn Engine = &mut *engine;
         for (source_input_index, data) in source.leaf_data().iter().enumerate() {
-            let Some(slot) = owned_inputs.get_mut(source_input_index) else {
-                return Err(Error::Internal(format!(
-                    "semantic eager JVP derivative program has no primal input slot {source_input_index}"
-                )));
-            };
-            *slot = Some(copy_value_in_session(session, data)?);
+            let read = data.tensor_read().map_err(|error| {
+                Error::runtime_state_source("semantic_eager_jvp", ErrorPhase::Execution, error)
+            })?;
+            staged.stage(session, source_input_index, "primal input", read)?;
         }
-        let Some(slot) = owned_inputs.get_mut(seed_input_index) else {
-            return Err(Error::Internal(format!(
-                "semantic eager JVP seed input index {seed_input_index} is outside {input_count} inputs"
-            )));
-        };
-        *slot = Some(copy_value_in_session(session, tangent_tensor.as_ref())?);
-        Ok(())
+        let read = tangent_tensor.tensor_read().map_err(|error| {
+            Error::runtime_state_source("semantic_eager_jvp", ErrorPhase::Execution, error)
+        })?;
+        staged.stage(session, seed_input_index, "seed input", read)
     })()?;
-    let input_refs = owned_inputs
-        .iter()
-        .enumerate()
-        .map(|(index, tensor)| {
-            tensor.as_ref().ok_or_else(|| {
-                Error::Internal(format!(
-                    "semantic eager JVP derivative input {index} was not populated"
-                ))
-            })
-        })
-        .collect::<Result<Vec<_>>>()?;
-    let input_reads = input_refs
-        .iter()
-        .map(|tensor| TensorRead::from_tensor(tensor))
-        .collect::<Vec<_>>();
+    let input_reads = staged.reads()?;
     let outputs = ctx.run_program(engine, &derivative_program, &input_reads)?;
     let output_count = outputs.len();
     let Some(result) = outputs.into_iter().nth(derivative_output_index) else {
@@ -5051,11 +4809,103 @@ fn derivative_semantic(
     ))
 }
 
-fn copy_value_in_session(session: &mut dyn Engine, value: &RetainedValue) -> Result<Tensor> {
-    let read = value.tensor_read().map_err(|error| {
-        Error::runtime_state_source("copy_value_for_runtime", ErrorPhase::Execution, error)
-    })?;
-    session.to_contiguous_read(read).map_err(Error::from)
+/// Whether `read` can be bound to a program on `engine` as it is.
+///
+/// A compact, host-resident read on an engine without its own allocation
+/// domain is exactly what the engine's contiguous copy would produce, so it is
+/// borrowed instead of copied (tenferro-rs#2774). Views, backend-family
+/// buffers, device placements, caller-owned payloads and device engines keep
+/// the engine path, which validates and materializes them.
+fn read_is_engine_ready(read: &TensorRead<'_>, engine: Option<&dyn ExecutionEngine>) -> bool {
+    matches!(read.is_col_major_contiguous(), Ok(true))
+        && !matches!(read.dtype(), DType::External(_))
+        && read.backend_family().is_none()
+        && matches!(
+            read.placement().memory_kind,
+            MemoryKind::PinnedHost | MemoryKind::UnpinnedHost
+        )
+        && engine.is_none_or(|engine| engine.target().allocation_domain().is_none())
+}
+
+/// Program inputs of a whole-journal derivative run.
+///
+/// Each input is borrowed from its retained value when that value is already
+/// what the engine would make of it ([`read_is_engine_ready`]), and is a
+/// contiguous copy on the engine otherwise. Leaves, residuals and the seed were
+/// all copied before tenferro-rs#2774.
+struct StagedInputs<'v> {
+    label: &'static str,
+    borrowed: Vec<Option<TensorRead<'v>>>,
+    owned: Vec<Option<Tensor>>,
+    can_borrow: bool,
+}
+
+impl<'v> StagedInputs<'v> {
+    fn new(label: &'static str, count: usize, engine: &dyn ExecutionEngine) -> Self {
+        Self {
+            label,
+            borrowed: (0..count).map(|_| None).collect(),
+            owned: (0..count).map(|_| None).collect(),
+            can_borrow: engine.target().allocation_domain().is_none(),
+        }
+    }
+
+    /// Bind program input `index` to `read`, borrowing it when possible.
+    fn stage(
+        &mut self,
+        session: &mut dyn Engine,
+        index: usize,
+        what: &str,
+        read: TensorRead<'v>,
+    ) -> Result<()> {
+        let count = self.owned.len();
+        if index >= count {
+            return Err(Error::Internal(format!(
+                "{} {what} index {index} is outside {count} inputs",
+                self.label
+            )));
+        }
+        if self.can_borrow && read_is_engine_ready(&read, None) {
+            self.borrowed[index] = Some(read);
+            self.owned[index] = None;
+        } else {
+            self.owned[index] = Some(
+                crate::eager_materialization::to_contiguous_read(session, read)
+                    .map_err(Error::from)?,
+            );
+            self.borrowed[index] = None;
+        }
+        Ok(())
+    }
+
+    /// The reads of every input, in program order.
+    fn reads(&self) -> Result<Vec<TensorRead<'_>>> {
+        self.borrowed
+            .iter()
+            .zip(&self.owned)
+            .enumerate()
+            .map(|(index, (borrowed, owned))| match (borrowed, owned) {
+                (Some(read), _) => Ok(read.clone()),
+                (None, Some(tensor)) => Ok(TensorRead::from_tensor(tensor)),
+                (None, None) => Err(Error::Internal(format!(
+                    "{} derivative input {index} was not populated",
+                    self.label
+                ))),
+            })
+            .collect()
+    }
+}
+
+/// The cotangent a backward pass starts from.
+///
+/// One value per `backward` call, moved once: the size difference between the
+/// variants costs nothing worth a box.
+#[allow(clippy::large_enum_variant)]
+enum BackwardSeed<'a> {
+    /// The all-ones seed of a scalar output, made on the engine.
+    Unit(Tensor),
+    /// A caller-given cotangent, already checked against the output.
+    Given(&'a EagerTensor),
 }
 
 fn validate_seed_tensor(op: &'static str, primal: &EagerTensor, seed: &EagerTensor) -> Result<()> {
@@ -5108,6 +4958,21 @@ pub struct EagerTensor {
     grad_slot: GradSlot,
     pub(crate) ctx: Arc<EagerRuntime>,
     _record: Arc<EagerTensorRecord>,
+}
+
+impl EagerTensor {
+    /// Borrow this value's retained container record.
+    ///
+    /// Structural ops build a new layout over this record instead of copying
+    /// the payload (tenferro-rs#2779 item 2).
+    pub(crate) fn retained_record(&self) -> &AdValueRecord {
+        &self._record.value
+    }
+
+    /// Share this value's retained container record.
+    pub(crate) fn retained_record_arc(&self) -> Arc<AdValueRecord> {
+        Arc::clone(&self._record.value)
+    }
 }
 
 pub(crate) struct EagerTensorRecord {
@@ -5165,21 +5030,7 @@ impl fmt::Debug for EagerTensor {
 /// offset zero plus full backing length would therefore save no memory; it would
 /// only bring the extra copy back.
 fn leaf_can_move_owned_tensor(tensor: &Tensor, session: Option<&dyn ExecutionEngine>) -> bool {
-    if !matches!(tensor.is_col_major_contiguous(), Ok(true))
-        || matches!(tensor.dtype(), DType::External(_))
-    {
-        return false;
-    }
-    let read = TensorRead::from_tensor(tensor);
-    if read.backend_family().is_some()
-        || !matches!(
-            read.placement().memory_kind,
-            MemoryKind::PinnedHost | MemoryKind::UnpinnedHost
-        )
-    {
-        return false;
-    }
-    session.is_none_or(|engine| engine.target().allocation_domain().is_none())
+    read_is_engine_ready(&TensorRead::from_tensor(tensor), session)
 }
 
 impl EagerTensor {
@@ -5226,7 +5077,7 @@ impl EagerTensor {
                 Arc::clone(&semantic_value),
                 key.clone(),
             );
-            let value = AdValueRecord::from_retained(semantic_value);
+            let value = Arc::clone(&semantic_value);
             return Self::from_parts(EagerTensorParts {
                 ctx,
                 key,
@@ -5240,7 +5091,8 @@ impl EagerTensor {
         let read = TensorRead::from_tensor(&tensor);
         let semantic_tensor =
             match session {
-                Some(session) => session.to_contiguous_read(read).map_err(Error::from)?,
+                Some(session) => crate::eager_materialization::to_contiguous_read(session, read)
+                    .map_err(Error::from)?,
                 None => match cpu_host_owned_read(&read) {
                     Some(materialized) => materialized.map_err(Error::from)?,
                     None => return Err(Error::unsupported(
@@ -5259,7 +5111,7 @@ impl EagerTensor {
             semantic_value,
             key.clone(),
         );
-        let value = AdValueRecord::from_tensor(tensor, "EagerTensor::new_leaf")?;
+        let value = retained_record_for_session_value(tensor);
         Self::from_parts(EagerTensorParts {
             ctx,
             key,
@@ -5289,7 +5141,31 @@ impl EagerTensor {
         trace: Option<EagerTrace>,
         semantic: Option<SemanticValue>,
     ) -> Result<Self> {
-        let value = AdValueRecord::from_tensor(tensor, "EagerTensor::new_result")?;
+        let value = retained_record_from_tensor(tensor);
+        Self::from_parts(EagerTensorParts {
+            ctx,
+            key,
+            requires_grad,
+            trace,
+            semantic,
+            value,
+            register_value: true,
+        })
+    }
+
+    /// Wrap an already-retained container as this operation's tracked result.
+    ///
+    /// A structural op copies no elements, so its output shares the input's
+    /// `Arc` container; only the node identity and the trace are new
+    /// (tenferro-rs#2779 item 2).
+    pub(crate) fn new_result_retained(
+        ctx: Arc<EagerRuntime>,
+        key: ValueKey<StdTensorOp>,
+        value: Arc<AdValueRecord>,
+        requires_grad: bool,
+        trace: Option<EagerTrace>,
+        semantic: Option<SemanticValue>,
+    ) -> Result<Self> {
         Self::from_parts(EagerTensorParts {
             ctx,
             key,
@@ -5309,7 +5185,7 @@ impl EagerTensor {
         trace: Option<EagerTrace>,
         semantic: Option<SemanticValue>,
     ) -> Result<Self> {
-        let value = AdValueRecord::from_tensor(tensor, "EagerTensor::new_unregistered_result")?;
+        let value = retained_record_from_tensor(tensor);
         Self::from_parts(EagerTensorParts {
             ctx,
             key,
@@ -5318,33 +5194,6 @@ impl EagerTensor {
             semantic,
             value,
             register_value: false,
-        })
-    }
-
-    pub(crate) fn new_result_value(
-        ctx: Arc<EagerRuntime>,
-        key: ValueKey<StdTensorOp>,
-        value: TensorValue,
-        requires_grad: bool,
-        trace: Option<EagerTrace>,
-        semantic: Option<SemanticValue>,
-    ) -> Result<Self> {
-        let (group, slot, dtype, shape) = value.try_into_group_parts().map_err(|_| {
-            Error::runtime_state(
-                "EagerTensor::new_result_value",
-                ErrorPhase::Execution,
-                "a TensorValue could not be transferred into its allocation group",
-            )
-        })?;
-        let value = AdValueRecord::from_group(group, slot, dtype, shape);
-        Self::from_parts(EagerTensorParts {
-            ctx,
-            key,
-            requires_grad,
-            trace,
-            semantic,
-            value,
-            register_value: true,
         })
     }
 
@@ -5359,9 +5208,6 @@ impl EagerTensor {
             register_value,
         } = parts;
         let grad_slot = Arc::new(Mutex::new(None));
-        if requires_grad {
-            ctx.try_register_grad_slot(&key, &grad_slot)?;
-        }
         let record = Arc::new(EagerTensorRecord {
             value: Arc::clone(&value),
             key: key.clone(),
@@ -5371,9 +5217,13 @@ impl EagerTensor {
             grad_slot: Arc::clone(&grad_slot),
             ctx: Arc::clone(&ctx),
         });
-        if register_value {
-            ctx.try_register_value_record(&key, &record)?;
-        }
+        // One registration and one lock acquisition for the slot and the
+        // record of this value (tenferro-rs#2780 item 2).
+        ctx.register_tracked_value(
+            &key,
+            requires_grad.then_some(&grad_slot),
+            register_value.then_some(&record),
+        )?;
 
         Ok(Self {
             key,
@@ -5387,9 +5237,19 @@ impl EagerTensor {
     }
 
     pub(crate) fn new_untracked_result(ctx: Arc<EagerRuntime>, tensor: Tensor) -> Result<Self> {
-        let value =
-            AdValueRecord::from_untracked_tensor(tensor, "EagerTensor::new_untracked_result")?;
+        let value = retained_record_from_tensor(tensor);
         Ok(Self::new_untracked_value_record(ctx, value, None))
+    }
+
+    /// Wrap an already-retained container as an untracked result.
+    ///
+    /// Used by the structural ops, whose output shares the input's container
+    /// instead of holding a fresh allocation (tenferro-rs#2779 item 2).
+    pub(crate) fn new_untracked_retained_result(
+        ctx: Arc<EagerRuntime>,
+        value: Arc<AdValueRecord>,
+    ) -> Self {
+        Self::new_untracked_value_record(ctx, value, None)
     }
 
     pub(crate) fn new_untracked_value_result(
@@ -5404,14 +5264,14 @@ impl EagerTensor {
         value: TensorValue,
         semantic: Option<SemanticValue>,
     ) -> Result<Self> {
-        let (group, slot, dtype, shape) = value.try_into_group_parts().map_err(|_| {
+        let (group, slot, dtype, _shape) = value.try_into_group_parts().map_err(|_| {
             Error::runtime_state(
                 "EagerTensor::new_untracked_value_result",
                 ErrorPhase::Execution,
                 "a TensorValue could not be transferred into its allocation group",
             )
         })?;
-        let value = AdValueRecord::from_group(group, slot, dtype, shape);
+        let value = retained_record_from_group(group, slot, dtype);
         Ok(Self::new_untracked_value_record(ctx, value, semantic))
     }
 
@@ -5451,7 +5311,9 @@ impl EagerTensor {
     fn from_rebuilt_record(record: Arc<EagerTensorRecord>) -> Self {
         // A poisoned lock leaves `backward` unable to run anyway; the refusal
         // must still hand the value back, so the error is not propagated.
-        let _ = record.ctx.try_register_value_record(&record.key, &record);
+        let _ = record
+            .ctx
+            .register_tracked_value(&record.key, None, Some(&record));
         Self::from_record(record)
     }
 
@@ -5474,7 +5336,9 @@ impl EagerTensor {
     /// Returns [`Error::RuntimeState`] when the retained allocation-group
     /// descriptor is unavailable or invalid.
     pub fn value(&self) -> Result<ValueGuard<'_>> {
-        self._record.value.value("EagerTensor::value")
+        Ok(ValueGuard {
+            view: self._record.value.tensor_view()?,
+        })
     }
 
     fn duplicate_host_value(&self) -> Option<Tensor> {
@@ -5486,9 +5350,11 @@ impl EagerTensor {
 
     /// Detach this value from its graph: same value and runtime, a fresh
     /// untracked semantic leaf. The caller has checked the runtime.
-    fn detach_in_session(&self, session: &mut dyn Engine) -> Result<Self> {
-        let tensor = self.duplicate_value_in_session(session)?;
-        let data = Arc::new(RetainedValue::from_tensor(tensor));
+    fn detach_in_session(&self, _session: &mut dyn Engine) -> Result<Self> {
+        // Detaching only severs the graph, and eager values are immutable, so
+        // the detached handle shares the same retained container instead of
+        // copying it (tenferro-rs#2779).
+        let data = Arc::clone(&self._record.value);
         let semantic =
             SemanticValue::leaf(next_input_key(), data.dtype(), data.shape().len(), data);
         Ok(Self::new_untracked_value_record(
@@ -5500,15 +5366,12 @@ impl EagerTensor {
 
     pub(crate) fn duplicate_value_in_session(&self, session: &mut dyn Engine) -> Result<Tensor> {
         let tensor = if let Some(tensor) = self.duplicate_host_value() {
+            crate::eager_materialization::count_duplicate_value_in_session(&tensor);
             tensor
         } else {
-            let read = self
-                ._record
-                .value
-                .tensor_read("EagerTensor::duplicate_value")?;
-            session.to_contiguous_read(read).map_err(Error::from)?
+            let read = self._record.value.tensor_read()?;
+            crate::eager_materialization::to_contiguous_read(session, read)?
         };
-        count_value_materialization(&tensor);
         Ok(tensor)
     }
 
@@ -5521,11 +5384,40 @@ impl EagerTensor {
     /// Group extraction failures return the unchanged handle and typed group
     /// error; no copy or fallback materialization is attempted.
     ///
+    /// # Behaviour change (tenferro-rs#2779)
+    ///
+    /// An eager value is now a retained container plus a layout, so a structural
+    /// operation (`transpose`, a compatible `reshape`, `slice`,
+    /// `broadcast_in_dim`) presents a *view* of its input's container rather
+    /// than a copy. What `into_value` does with such a handle depends on the
+    /// layout:
+    ///
+    /// - a *compact* view (for example a compact `slice`) of a uniquely held
+    ///   root extracts with no copy; the returned tensor still presents the
+    ///   slice layout over the whole retained root;
+    /// - a strided (non-compact) view such as a `transpose`, a view over a
+    ///   caller-owned payload, is refused with [`IntoValueError::Extract`]
+    ///   wrapping [`tenferro_tensor::GroupError::NonCompactDescriptor`], because
+    ///   handing the owner back would silently drop the layout;
+    /// - a compact view whose root is still shared returns
+    ///   [`IntoValueError::NotUnique`].
+    ///
+    /// Materialize a refused value explicitly instead
+    /// ([`EagerSession::duplicate_value`], or `ValueGuard::as_slice` for a
+    /// compact view). A leaf whose layout *is* its owner's layout still extracts
+    /// with no copy.
+    ///
+    /// A tracked leaf whose recorded graph is still alive also returns
+    /// [`IntoValueError::NotUnique`], because the graph retains the same node;
+    /// this is the D2 rule of
+    /// `docs/design/tensor-session-redesign-1938.md`.
+    ///
     /// # Errors
     ///
-    /// Returns [`IntoValueError::NotUnique`] when another handle retains the
-    /// value, or [`IntoValueError::Extract`] when structural group extraction
-    /// fails because the allocation is aliased or its descriptor is invalid.
+    /// Returns [`IntoValueError::NotUnique`] when another handle or a live graph
+    /// retains the value, or [`IntoValueError::Extract`] when structural
+    /// extraction fails because the retained layout is not its owner's compact
+    /// layout.
     ///
     /// # Examples
     ///
@@ -5563,137 +5455,60 @@ impl EagerTensor {
             grad_slot,
             ctx,
         } = record;
-        let value = match Arc::try_unwrap(value) {
-            Ok(value) => value,
-            Err(value) => {
-                let record = Arc::new(EagerTensorRecord {
-                    value,
-                    key,
-                    trace,
-                    semantic,
-                    requires_grad,
-                    grad_slot,
-                    ctx,
-                });
-                return Err(IntoValueError::NotUnique(Self::from_rebuilt_record(record)));
+        // The semantic leaf holds a clone of the same retained container, so
+        // the state that forces a refusal comes first: a recorded operation
+        // holds this leaf's node, and a loss recorded before the refusal
+        // identifies its leaf by node. A rebuilt node would cut `backward` off
+        // from it.
+        if semantic.as_ref().is_some_and(SemanticValue::node_is_shared) {
+            let record = Arc::new(EagerTensorRecord {
+                value,
+                key,
+                trace,
+                semantic,
+                requires_grad,
+                grad_slot,
+                ctx,
+            });
+            return Err(IntoValueError::NotUnique(Self::from_rebuilt_record(record)));
+        }
+        // Drop the leaf's own share of the container before asking for unique
+        // ownership; the rebuilt handle keeps the same node identity.
+        let leaf_parts = semantic.as_ref().and_then(SemanticValue::leaf_parts);
+        drop(semantic);
+        let rebuild = |retained: Arc<RetainedValue>| {
+            let semantic = leaf_parts
+                .map(|parts| SemanticValue::leaf_from_parts(parts, Arc::clone(&retained)));
+            Arc::new(EagerTensorRecord {
+                value: retained,
+                key,
+                trace,
+                semantic,
+                requires_grad,
+                grad_slot,
+                ctx,
+            })
+        };
+        let retained = match Arc::try_unwrap(value) {
+            Ok(retained) => retained,
+            Err(retained) => {
+                return Err(IntoValueError::NotUnique(Self::from_rebuilt_record(
+                    rebuild(retained),
+                )));
             }
         };
-        let AdValueRecord {
-            container,
-            dtype,
-            shape,
-        } = value;
-        let container = match Arc::try_unwrap(container) {
-            Ok(container) => container,
-            Err(container) => {
-                let record = Arc::new(EagerTensorRecord {
-                    value: Arc::new(AdValueRecord {
-                        container,
-                        dtype,
-                        shape,
-                    }),
-                    key,
-                    trace,
-                    semantic,
-                    requires_grad,
-                    grad_slot,
-                    ctx,
-                });
-                return Err(IntoValueError::NotUnique(Self::from_rebuilt_record(record)));
-            }
-        };
-        let (group, slot) = match container {
-            // A leaf's value and semantic input share one retained allocation.
-            // Drop the semantic handle before extraction so it is the only other
-            // reference; a genuinely shared handle comes back as `Shared`.
-            RetentionContainer::Retained { value: retained } => {
-                // A recorded operation holds this leaf's semantic node. Keep
-                // that node on the refused handle: a loss recorded before the
-                // refusal identifies its leaf by node, so a rebuilt node would
-                // cut `backward` off from it.
-                if semantic.as_ref().is_some_and(SemanticValue::node_is_shared) {
-                    let record = Arc::new(EagerTensorRecord {
-                        value: Arc::new(AdValueRecord {
-                            container: Arc::new(RetentionContainer::Retained { value: retained }),
-                            dtype,
-                            shape,
-                        }),
-                        key,
-                        trace,
-                        semantic,
-                        requires_grad,
-                        grad_slot,
-                        ctx,
-                    });
-                    return Err(IntoValueError::NotUnique(Self::from_rebuilt_record(record)));
-                }
-                let leaf_parts = semantic.as_ref().and_then(SemanticValue::leaf_parts);
-                drop(semantic);
-                let rebuild = |retained: Arc<RetainedValue>| {
-                    let semantic = leaf_parts
-                        .map(|parts| SemanticValue::leaf_from_parts(parts, Arc::clone(&retained)));
-                    Arc::new(EagerTensorRecord {
-                        value: Arc::new(AdValueRecord {
-                            container: Arc::new(RetentionContainer::Retained { value: retained }),
-                            dtype,
-                            shape,
-                        }),
-                        key,
-                        trace,
-                        semantic,
-                        requires_grad,
-                        grad_slot,
-                        ctx,
-                    })
-                };
-                let retained = match Arc::try_unwrap(retained) {
-                    Ok(retained) => retained,
-                    Err(retained) => {
-                        return Err(IntoValueError::NotUnique(Self::from_rebuilt_record(
-                            rebuild(retained),
-                        )));
-                    }
-                };
-                return match retained.try_into_tensor() {
-                    Ok(tensor) => Ok(tensor),
-                    Err(RetainedIntoError::Shared(retained)) => Err(IntoValueError::NotUnique(
-                        Self::from_rebuilt_record(rebuild(Arc::new(retained))),
-                    )),
-                    Err(RetainedIntoError::Extract {
-                        value: retained,
-                        error,
-                    }) => Err(IntoValueError::Extract {
-                        value: Self::from_rebuilt_record(rebuild(Arc::new(retained))),
-                        error,
-                    }),
-                };
-            }
-            // A caller-owned payload is handed back to its owner unchanged.
-            RetentionContainer::CallerOwned { tensor } => return Ok(*tensor),
-            RetentionContainer::Owned { tensor } => return Ok(tensor),
-            RetentionContainer::Pooled { group, slot } => (group, slot),
-        };
-        match group.into_tensor(slot) {
+        match retained.try_into_tensor() {
             Ok(tensor) => Ok(tensor),
-            Err((group, error)) => {
-                let record = Arc::new(EagerTensorRecord {
-                    value: Arc::new(AdValueRecord {
-                        container: Arc::new(RetentionContainer::Pooled { group, slot }),
-                        dtype,
-                        shape,
-                    }),
-                    key,
-                    trace,
-                    semantic,
-                    requires_grad,
-                    grad_slot,
-                    ctx,
-                });
-                Err(IntoValueError::Extract {
-                    value: Self::from_rebuilt_record(record),
-                    error,
-                })
-            }
+            Err(RetainedIntoError::Shared(retained)) => Err(IntoValueError::NotUnique(
+                Self::from_rebuilt_record(rebuild(Arc::new(retained))),
+            )),
+            Err(RetainedIntoError::Extract {
+                value: retained,
+                error,
+            }) => Err(IntoValueError::Extract {
+                value: Self::from_rebuilt_record(rebuild(Arc::new(retained))),
+                error,
+            }),
         }
     }
 
@@ -5722,7 +5537,7 @@ impl EagerTensor {
     pub fn tensor_read(&self) -> TensorRead<'_> {
         self._record
             .value
-            .tensor_read("EagerTensor::tensor_read")
+            .tensor_read()
             .expect("validated eager value record")
     }
 
@@ -5977,7 +5792,11 @@ impl EagerTensor {
             .collect()
     }
 
-    fn backward_from_seed(&self, engine: &mut dyn ExecutionEngine, seed: Tensor) -> Result<()> {
+    fn backward_from_seed(
+        &self,
+        engine: &mut dyn ExecutionEngine,
+        seed: BackwardSeed<'_>,
+    ) -> Result<()> {
         // Take the leaves reachable from the journal walk and look up only their
         // slots; the cost no longer grows with every unrelated live tensor.
         let owners = self
@@ -5986,23 +5805,33 @@ impl EagerTensor {
             .map(crate::eager::semantic::reachable_leaf_owners)
             .unwrap_or_default();
         let mut targets = Vec::new();
-        for key in owners {
-            count_backward_slot_lookup();
-            let has_slot = self
-                .ctx
-                .lock_grad_slots()?
-                .get(&key)
-                .is_some_and(|slot| slot.upgrade().is_some());
-            if !has_slot {
-                continue;
+        // One registry lock for the whole walk, and one entry per reachable
+        // leaf: the slot and the record are the same entry, so no leaf is
+        // looked up twice and no unrelated entry is visited
+        // (tenferro-rs#2780 items 0 and 2).
+        {
+            let mut values = self.ctx.lock_values()?;
+            for key in owners {
+                count_backward_slot_lookup();
+                let Some(entry) = values.get(&key) else {
+                    continue;
+                };
+                let has_slot = entry
+                    .grad_slot
+                    .as_ref()
+                    .is_some_and(|slot| slot.upgrade().is_some());
+                if !has_slot {
+                    continue;
+                }
+                let Some(record) = entry.record.as_ref().and_then(Weak::upgrade) else {
+                    values.remove(&key);
+                    continue;
+                };
+                if !record.requires_grad {
+                    continue;
+                }
+                targets.push((key, EagerTensor::from_record(record)));
             }
-            let Some(record) = self.ctx.value_record(&key)? else {
-                continue;
-            };
-            if !record.requires_grad {
-                continue;
-            }
-            targets.push((key, EagerTensor::from_record(record)));
         }
         if targets.is_empty() {
             return Err(Error::runtime_state(
@@ -6012,8 +5841,26 @@ impl EagerTensor {
             ));
         }
         let wrts = targets.iter().map(|(_, wrt)| wrt).collect::<Vec<_>>();
-        let gradients = match variants::backward_by_variants(&self.ctx, engine, self, &wrts, &seed)?
-        {
+        let by_variants = {
+            // The per-variant path reads the seed in place: the unit seed was
+            // made on this engine, and a given cotangent is borrowed when the
+            // engine can bind it as it is (tenferro-rs#2774).
+            let owned_seed;
+            let seed_read = match &seed {
+                BackwardSeed::Unit(tensor) => TensorRead::from_tensor(tensor),
+                BackwardSeed::Given(cotangent) => {
+                    let read = cotangent.retained_record().tensor_read()?;
+                    if read_is_engine_ready(&read, Some(&*engine)) {
+                        read
+                    } else {
+                        owned_seed = cotangent.duplicate_value_in_session(&mut *engine)?;
+                        TensorRead::from_tensor(&owned_seed)
+                    }
+                }
+            };
+            variants::backward_by_variants(&self.ctx, engine, self, &wrts, seed_read)?
+        };
+        let gradients = match by_variants {
             variants::VariantBackward::Gradients(tensors) => {
                 // Gradients are plain tensors: `backward` never records.
                 let mut gradients = Vec::with_capacity(tensors.len());
@@ -6029,13 +5876,17 @@ impl EagerTensor {
                 gradients
             }
             variants::VariantBackward::Unsupported => {
-                let cotangent = EagerTensor::new_result(
-                    Arc::clone(&self.ctx),
-                    eager_val_key(),
-                    seed,
-                    false,
-                    None,
-                )?;
+                // The whole-journal path reads only the cotangent's value.
+                let cotangent = match seed {
+                    BackwardSeed::Unit(tensor) => EagerTensor::new_result(
+                        Arc::clone(&self.ctx),
+                        eager_val_key(),
+                        tensor,
+                        false,
+                        None,
+                    )?,
+                    BackwardSeed::Given(cotangent) => cotangent.clone(),
+                };
                 semantic_eager_vjp_many(&self.ctx, engine, self, &wrts, &cotangent)?
             }
         };
@@ -6074,22 +5925,33 @@ impl EagerTensor {
     }
 }
 
-/// Insert a weak registry entry, first dropping dead entries when the insert
-/// would otherwise grow the table.
+/// Drop the registry entry for `key` once neither side is alive any more, and
+/// sweep the whole map when it would otherwise grow.
 ///
-/// Dead entries are otherwise removed only when their own key is looked up, so
-/// a long-running runtime would keep one entry per value it ever created.
-/// Pruning at the growth point keeps the cost amortized O(1) per insert: a
-/// sweep runs at most once per capacity doubling.
-fn insert_pruning_dead<K: std::hash::Hash + Eq, V>(
-    map: &mut HashMap<K, Weak<V>>,
-    key: K,
-    value: Weak<V>,
+/// The sweep stays amortized O(1) per insert: it runs at most once per
+/// capacity doubling, as with `insert_pruning_dead`.
+fn prune_dead_entries(
+    values: &mut HashMap<ValueKey<StdTensorOp>, ValueRegistryEntry, FingerprintBuildHasher>,
+    key: &ValueKey<StdTensorOp>,
 ) {
-    if map.len() == map.capacity() {
-        map.retain(|_, entry| entry.strong_count() > 0);
+    if values
+        .get(key)
+        .is_some_and(|entry| entry.record.is_none() && entry.grad_slot.is_none())
+    {
+        values.remove(key);
     }
-    map.insert(key, value);
+    if values.len() == values.capacity() {
+        values.retain(|_, entry| {
+            entry
+                .record
+                .as_ref()
+                .is_some_and(|record| record.strong_count() > 0)
+                || entry
+                    .grad_slot
+                    .as_ref()
+                    .is_some_and(|slot| slot.strong_count() > 0)
+        });
+    }
 }
 
 #[cfg(test)]
@@ -6121,61 +5983,89 @@ pub(crate) fn record_eager_outputs_in_session(
     inputs: &[&EagerTensor],
     session: &mut dyn Engine,
 ) -> Result<RecordedEagerOutputs> {
-    let metadata = outputs
+    let meta = outputs
         .iter()
-        .map(|output| tensor_meta_from_tensor(output))
-        .collect();
-    record_eager_outputs_inner(op, metadata, inputs, Some(session))
+        .map(|output| semantic::NodeOutputMeta {
+            dtype: output.dtype(),
+            shape: output.shape().into(),
+        })
+        .collect::<Box<[_]>>();
+    record_eager_outputs_inner(op, meta, inputs, Some(session))
 }
 
-pub(crate) fn record_eager_value_outputs_in_session(
+/// Record one eager operation whose outputs are already retained handles.
+///
+/// A structural op copies no elements, so its output is an `Arc` over the same
+/// container as its input; only the output metadata has to be derived from the
+/// handle (tenferro-rs#2779 item 2).
+pub(crate) fn record_eager_retained_outputs_in_session(
     op: &StdTensorOp,
-    outputs: &[&TensorValue],
+    outputs: &[&TensorLayout<DynRank>],
+    dtypes: &[DType],
     inputs: &[&EagerTensor],
     session: &mut dyn Engine,
 ) -> Result<RecordedEagerOutputs> {
-    let metadata = outputs
+    let meta = outputs
         .iter()
-        .map(|output| tensor_meta_from_value(output))
-        .collect();
-    record_eager_outputs_inner(op, metadata, inputs, Some(session))
+        .zip(dtypes)
+        .map(|(layout, dtype)| semantic::NodeOutputMeta {
+            dtype: *dtype,
+            shape: layout.shape().into(),
+        })
+        .collect::<Box<[_]>>();
+    record_eager_outputs_inner(op, meta, inputs, Some(session))
 }
 
+/// Record the semantic node and the residual traces of one eager operation.
+///
+/// The caller passes the concrete output metadata directly, as one
+/// [`semantic::NodeOutputMeta`] per output: the eager outputs are always
+/// concretely shaped, so routing them through `TensorMeta` would build a
+/// symbolic extent per axis only to read the constant straight back
+/// (tenferro-rs#2780 item 4).
 fn record_eager_outputs_inner(
     op: &StdTensorOp,
-    output_metadata: Vec<TensorMeta>,
+    output_meta: Box<[semantic::NodeOutputMeta]>,
     inputs: &[&EagerTensor],
     session: Option<&mut dyn Engine>,
 ) -> Result<RecordedEagerOutputs> {
-    let semantic_values = record_semantic_eager_outputs(op, &output_metadata, inputs, session)?;
-    record_eager_outputs_from_metadata(output_metadata, semantic_values, inputs)
+    let output_count = output_meta.len();
+    let semantic_inputs = record_semantic_eager_inputs(op, inputs, session)?;
+    // One node, one output per caller-supplied metadata entry. Its metadata is
+    // the boxed slice the caller built, so no per-output `TensorMeta` and no
+    // rebuild of the shape from symbolic extents (#2780 item 4).
+    let node = SemanticValue::op_with_meta(op.clone(), semantic_inputs, output_meta, false);
+    let semantic_values = (0..output_count)
+        .map(|index| Some(node.at_output(index as u8)))
+        .collect();
+    record_eager_outputs_from_meta(output_count, semantic_values, inputs)
 }
 
-fn record_semantic_eager_outputs(
+/// Build the recorded input values of one eager operation: the semantic value
+/// each input already carries, plus a materialized constant leaf for an
+/// untracked input that lost its implicit one.
+fn record_semantic_eager_inputs(
     op: &StdTensorOp,
-    output_metadata: &[TensorMeta],
     inputs: &[&EagerTensor],
-    mut session: Option<&mut dyn Engine>,
-) -> Result<Vec<Option<SemanticValue>>> {
-    // Materialize a constant semantic leaf for any untracked input that lost its
+    // Kept in the signature: recording is engine-free now, but the eager
+    // recording entry points pass the session the kernel ran on.
+    _session: Option<&mut dyn Engine>,
+) -> Result<Box<[SemanticValue]>> {
+    // Bind a constant semantic leaf for any untracked input that lost its
     // implicit semantic value on the active-edge fast path. This keeps
     // "untracked constant feeds tracked AD" working (PyTorch-style: untracked
     // = constant leaf, no gradient flows to it) without re-recording every
-    // untracked op at creation time.
+    // untracked op at creation time, and without materializing the constant
+    // (tenferro-rs#2779 item 3).
     let mut owned_constants = Vec::<SemanticValue>::new();
     for input in inputs {
         if input.semantic.is_none() {
-            let value = match session.as_deref_mut() {
-                Some(session) => input.duplicate_value_in_session(session)?,
-                None => input.duplicate_host_value().ok_or_else(|| {
-                    Error::unsupported(
-                        "record_semantic_eager_outputs",
-                        ErrorPhase::Execution,
-                        "a non-host untracked input needs an engine to become a constant leaf",
-                    )
-                })?,
-            };
-            let data = Arc::new(RetainedValue::from_tensor(value));
+            // An untracked input of a tracked op is a constant leaf, and eager
+            // values are immutable, so the leaf shares the input's retained
+            // container instead of copying it (tenferro-rs#2779 item 3). A
+            // constant never needs to be materialized: the kernel reads the
+            // input in place and `backward` replays the same container.
+            let data = input.retained_record_arc();
             owned_constants.push(SemanticValue::leaf(
                 next_input_key(),
                 data.dtype(),
@@ -6254,35 +6144,7 @@ fn record_semantic_eager_outputs(
     } else {
         semantic_inputs
     };
-    let output_count = output_metadata.len();
-    let node = match output_node_meta(output_metadata) {
-        Some(meta) => {
-            SemanticValue::op_with_meta(op.clone(), semantic_inputs.into_boxed_slice(), meta, false)
-        }
-        None => SemanticValue::op(op.clone(), semantic_inputs.into_boxed_slice(), output_count),
-    };
-    Ok((0..output_count)
-        .map(|index| Some(node.at_output(index as u8)))
-        .collect())
-}
-
-/// Concrete per-output metadata for a recorded node, when every output shape is
-/// a constant.
-fn output_node_meta(output_metadata: &[TensorMeta]) -> Option<Box<[semantic::NodeOutputMeta]>> {
-    output_metadata
-        .iter()
-        .map(|meta| {
-            let shape = meta
-                .exact_shape()?
-                .iter()
-                .map(SymDim::constant_value)
-                .collect::<Option<Box<[usize]>>>()?;
-            Some(semantic::NodeOutputMeta {
-                dtype: meta.dtype,
-                shape,
-            })
-        })
-        .collect()
+    Ok(semantic_inputs.into_boxed_slice())
 }
 
 #[cfg(test)]
@@ -6293,8 +6155,8 @@ fn record_eager_graph_outputs(
     inputs: &[&EagerTensor],
 ) -> Result<RecordedEagerOutputs> {
     let semantic_values = record_semantic_eager_graph_outputs(graph, graph_input_keys, inputs)?;
-    let output_metadata = outputs.iter().map(tensor_meta_from_tensor);
-    record_eager_outputs_from_metadata(output_metadata, semantic_values, inputs)
+    let output_count = outputs.len();
+    record_eager_outputs_from_meta(output_count, semantic_values, inputs)
 }
 
 #[cfg(test)]
@@ -6366,24 +6228,21 @@ fn record_semantic_eager_graph_outputs(
         .collect()
 }
 
-fn record_eager_outputs_from_metadata(
-    output_metadata: impl IntoIterator<Item = TensorMeta>,
+fn record_eager_outputs_from_meta(
+    output_count: usize,
     semantic_values: Vec<Option<SemanticValue>>,
     inputs: &[&EagerTensor],
 ) -> Result<RecordedEagerOutputs> {
-    let output_metadata = output_metadata.into_iter().collect::<Vec<_>>();
-    if semantic_values.len() != output_metadata.len() {
+    if semantic_values.len() != output_count {
         return Err(Error::Internal(format!(
-            "eager recording expected {} semantic traces, got {}",
-            output_metadata.len(),
+            "eager recording expected {output_count} semantic traces, got {}",
             semantic_values.len()
         )));
     }
     let requires_grad =
         eager_grad_recording_enabled() && inputs.iter().any(|input| input.requires_grad);
-    let trace_count = output_metadata.len();
     let residual_trace = EagerTrace::new(inputs);
-    let traces = (0..trace_count)
+    let traces = (0..output_count)
         .map(|_| RecordedEagerTrace {
             key: eager_val_key(),
             trace: Some(residual_trace.clone()),
@@ -6395,13 +6254,6 @@ fn record_eager_outputs_from_metadata(
         traces,
         semantic_values,
     })
-}
-
-fn tensor_meta_from_value(value: &TensorValue) -> TensorMeta {
-    TensorMeta::exact(
-        value.dtype(),
-        value.shape().iter().copied().map(SymDim::from).collect(),
-    )
 }
 
 #[cfg(test)]
@@ -6438,8 +6290,13 @@ pub(crate) fn zero_like_tensor(input: &Tensor, backend: &mut dyn Engine) -> Resu
         .map_err(Error::from)
 }
 
-pub(crate) fn one_like_tensor(input: &Tensor, session: &mut dyn Engine) -> Result<Tensor> {
-    let host = Tensor::ones(input.dtype(), input.shape())?;
+/// An all-ones tensor of `dtype` and `shape`, uploaded to `session`.
+pub(crate) fn ones_on_engine(
+    dtype: DType,
+    shape: &[usize],
+    session: &mut dyn Engine,
+) -> Result<Tensor> {
+    let host = Tensor::ones(dtype, shape)?;
     session
         .upload_host_tensor(TensorRead::from_tensor(&host))
         .map_err(Error::from)
@@ -6447,36 +6304,6 @@ pub(crate) fn one_like_tensor(input: &Tensor, session: &mut dyn Engine) -> Resul
 
 #[cfg(test)]
 mod tests;
-
-thread_local! {
-    static VALUE_MATERIALIZATIONS: std::cell::Cell<(u64, u64)> = const { std::cell::Cell::new((0, 0)) };
-}
-
-fn count_value_materialization(tensor: &Tensor) {
-    let element_bytes = match tensor.dtype() {
-        DType::F32 | DType::I32 => 4,
-        DType::F64 | DType::I64 | DType::C32 => 8,
-        DType::C64 => 16,
-        DType::Bool => 1,
-        _ => 0,
-    };
-    let bytes = tensor.shape().iter().product::<usize>() * element_bytes;
-    VALUE_MATERIALIZATIONS.with(|cell| {
-        let (calls, total) = cell.get();
-        cell.set((calls + 1, total + bytes as u64));
-    });
-}
-
-/// Calls and bytes of eager value materializations (full copies of a retained
-/// value) made on the current thread, counted at their source.
-///
-/// Test and benchmark instrumentation (tenferro-rs#2778): take the difference
-/// around the operation under test. It is not part of the stable API.
-#[doc(hidden)]
-#[must_use]
-pub fn eager_value_materialization_counts() -> (u64, u64) {
-    VALUE_MATERIALIZATIONS.with(std::cell::Cell::get)
-}
 
 thread_local! {
     static GRADIENT_STORE_COPIES: std::cell::Cell<(u64, u64)> = const { std::cell::Cell::new((0, 0)) };
@@ -6524,4 +6351,25 @@ fn count_backward_slot_lookup() {
 #[must_use]
 pub fn eager_backward_slot_lookup_count() -> u64 {
     BACKWARD_SLOT_LOOKUPS.with(std::cell::Cell::get)
+}
+
+thread_local! {
+    static REGISTRY_LOCKS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
+#[cfg(test)]
+fn count_eager_registry_lock() {
+    REGISTRY_LOCKS.with(|cell| cell.set(cell.get() + 1));
+}
+
+/// Acquisitions of the AD registry lock on the current thread
+/// (tenferro-rs#2780): one per tracked result and one per `backward` walk, not
+/// one per map.
+///
+/// Test instrumentation, not stable API. The counter only increments under
+/// `#[cfg(test)]` of `tenferro-ad`, so it always returns 0 from any other target.
+#[doc(hidden)]
+#[must_use]
+pub fn eager_registry_lock_count() -> u64 {
+    REGISTRY_LOCKS.with(std::cell::Cell::get)
 }

@@ -85,7 +85,7 @@ fn the_total_sum_adjoint_broadcasts_the_cotangent() {
     let runtime = runtime_with_module();
     let mut compiler = GraphCompiler::new();
     let program = compiler
-        .compile(input_gradient)
+        .compile(&[input_gradient], &[])
         .expect("compiled backward program");
     let results =
         run_on_fresh_engine(&runtime, &program, &[&cotangent_input]).expect("executed adjoint");
@@ -129,7 +129,7 @@ fn the_adjoint_retains_low_order_information() {
     let runtime = runtime_with_module();
     let mut compiler = GraphCompiler::new();
     let program = compiler
-        .compile(input_gradient)
+        .compile(&[input_gradient], &[])
         .expect("compiled backward program");
     let results =
         run_on_fresh_engine(&runtime, &program, &[&cotangent_input]).expect("executed adjoint");
@@ -171,7 +171,9 @@ fn the_total_sum_linearization_sums_the_tangents() {
         .expect("the registered rule emits the linearization");
     let runtime = runtime_with_module();
     let mut compiler = GraphCompiler::new();
-    let program = compiler.compile(&jvp).expect("compiled forward program");
+    let program = compiler
+        .compile(&[&jvp], &[])
+        .expect("compiled forward program");
     let results =
         run_on_fresh_engine(&runtime, &program, &[&tangent_input]).expect("executed linearization");
     assert_eq!(results.len(), 1);

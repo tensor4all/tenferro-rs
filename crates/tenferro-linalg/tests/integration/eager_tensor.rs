@@ -40,6 +40,37 @@ fn ad_test_ctx() -> Arc<EagerRuntime> {
 }
 
 #[test]
+fn eager_empty_slogdet_results_are_uniquely_owned_under_no_grad() {
+    let ctx = test_ctx();
+    let _guard = ctx.no_grad();
+    let (sign, logabs, sign2) = ctx
+        .with_eager_session(&mut tenferro_cpu::CpuEngine::serial(), |session| {
+            let input =
+                session.constant_from(Tensor::from_vec_col_major([0, 0], Vec::<f64>::new())?)?;
+            let Slogdet {
+                sign,
+                log_abs_det: logabs,
+            } = session.slogdet(&input)?;
+            let Slogdet { sign: sign2, .. } = session.slogdet(&input)?;
+            Ok::<_, tenferro_ad::Error>((sign, logabs, sign2))
+        })
+        .unwrap();
+    // Consuming one result must neither fail with NotUnique nor disturb another call's result.
+    assert_eq!(
+        sign.into_value().unwrap().as_slice::<f64>().unwrap(),
+        &[1.0]
+    );
+    assert_eq!(
+        logabs.into_value().unwrap().as_slice::<f64>().unwrap(),
+        &[0.0]
+    );
+    assert_eq!(
+        sign2.into_value().unwrap().as_slice::<f64>().unwrap(),
+        &[1.0]
+    );
+}
+
+#[test]
 fn eager_rank_revealing_qr_keeps_metadata_in_runtime() {
     let runtime = test_ctx();
     let input = runtime

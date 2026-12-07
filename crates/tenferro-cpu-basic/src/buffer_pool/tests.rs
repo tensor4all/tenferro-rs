@@ -603,3 +603,11 @@ fn steady_cycle_keeps_one_bin_and_reuses_it() {
     assert_eq!(pool.bin_count(), 2);
     assert_eq!(pool.empty_bin_count(), 0);
 }
+
+#[test]
+fn lock_free_bound_follows_the_setter() {
+    let mut pool = BufferPool::with_max_retained_capacity_bytes(1024);
+    assert_eq!(pool.max_retained_capacity_bytes(), 1024);
+    pool.set_max_retained_capacity_bytes(7);
+    assert_eq!(pool.max_retained_capacity_bytes(), 7);
+}

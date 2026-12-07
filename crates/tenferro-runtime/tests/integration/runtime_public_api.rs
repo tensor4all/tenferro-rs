@@ -88,9 +88,7 @@ fn runtime_prepared_compiled_graph_runs_repeated_inputs() {
     let x = trace.input_concrete_shape(DType::F64, &[2]).unwrap();
     let y = (&x + &x).unwrap();
     let mut compiler = GraphCompiler::new();
-    let program = compiler
-        .compile_with_input_specs(&y, &[(&x, DType::F64, &[2])])
-        .unwrap();
+    let program = compiler.compile(&[&y], &[&x]).unwrap();
     let first = Tensor::from_vec_col_major(vec![2], vec![1.0_f64, 2.0]).unwrap();
     let second = Tensor::from_vec_col_major(vec![2], vec![3.0_f64, 4.0]).unwrap();
 
@@ -119,9 +117,7 @@ fn one_prepared_program_runs_concurrently_on_two_engines() {
     let x = trace.input_concrete_shape(DType::F64, &[4]).unwrap();
     let y = (&x + &x).unwrap();
     let mut compiler = GraphCompiler::new();
-    let program = compiler
-        .compile_with_input_specs(&y, &[(&x, DType::F64, &[4])])
-        .unwrap();
+    let program = compiler.compile(&[&y], &[&x]).unwrap();
     let input = Tensor::from_vec_col_major(vec![4], vec![1.0_f64, 2.0, 3.0, 4.0]).unwrap();
     let prepared = prepare(&engine, &runtime, &program, &[&input]).unwrap();
 
@@ -219,7 +215,7 @@ fn prepared_execution_checks_retained_defaults_preparation_did_not_validate() {
 
 #[test]
 fn runtime_prepared_execution_hot_path_keeps_input_metadata_inline() {
-    let source = include_str!("../../src/runtime/execution.rs");
+    let source = include_str!("../../src/runtime/machinery/execution.rs");
 
     // `TensorRead` has no `Default`, so `tinyvec::Array` cannot hold the input
     // read list. It is one `Vec` that moves into the execution slots; a second
@@ -249,7 +245,7 @@ fn runtime_crate_exposes_traced_graph_execution_api() {
     let y = (&x + &x).unwrap();
 
     let mut compiler = GraphCompiler::new();
-    let program = compiler.compile(&y).unwrap();
+    let program = compiler.compile(&[&y], &[]).unwrap();
     let out = run_compiled_one(&program, &[]);
 
     assert_eq!(out.as_slice::<f64>().unwrap(), &[2.0, 4.0]);
@@ -349,7 +345,7 @@ fn traced_tensor_methods_cover_structural_surface() {
     let trace = tenferro_runtime::TraceContext::new();
     fn run(output: &TracedTensor) -> Tensor {
         let mut compiler = GraphCompiler::new();
-        let program = compiler.compile(output).unwrap();
+        let program = compiler.compile(&[output], &[]).unwrap();
         run_compiled_one(&program, &[])
     }
 
@@ -535,9 +531,7 @@ fn runtime_runs_elementwise_and_reduction_with_ordered_inputs() {
     let x = trace.input_symbolic_shape(DType::F64, 1).unwrap();
     let y = (&x + &x).unwrap().reduce_sum(Some(&[0])).unwrap();
     let mut compiler = GraphCompiler::new();
-    let program = compiler
-        .compile_with_input_specs(&y, &[(&x, DType::F64, &[2])])
-        .unwrap();
+    let program = compiler.compile(&[&y], &[&x]).unwrap();
     let input = Tensor::from_vec_col_major(vec![2], vec![1.0_f64, 2.0]).unwrap();
 
     let out = run_compiled(&mut engine, &runtime, &program, &[&input]).unwrap();
@@ -559,9 +553,7 @@ fn traced_broadcast_binary_accepts_symbolic_same_rank_input() {
     let z = (&x + &y).unwrap();
 
     let mut compiler = GraphCompiler::new();
-    let program = compiler
-        .compile_with_input_specs(&z, &[(&x, DType::F64, &[2])])
-        .unwrap();
+    let program = compiler.compile(&[&z], &[&x]).unwrap();
     let input = Tensor::from_vec_col_major(vec![2], vec![3.0_f64, 4.0]).unwrap();
     let out = run_compiled_one(&program, &[&input, &y_data]);
 
@@ -599,12 +591,7 @@ fn runtime_runs_dot_general_with_ordered_inputs() {
         )
         .unwrap();
     let mut compiler = GraphCompiler::new();
-    let program = compiler
-        .compile_with_input_specs(
-            &product,
-            &[(&lhs, DType::F64, &[2, 3]), (&rhs, DType::F64, &[3, 2])],
-        )
-        .unwrap();
+    let program = compiler.compile(&[&product], &[&lhs, &rhs]).unwrap();
     let lhs_data =
         Tensor::from_vec_col_major(vec![2, 3], vec![1.0, 2.0, 3.0, 4.0, 5.0, 6.0]).unwrap();
     let rhs_data =
@@ -620,12 +607,10 @@ fn runtime_runs_dot_general_with_ordered_inputs() {
 #[test]
 fn runtime_ordered_input_errors_are_covered() {
     let trace = tenferro_runtime::TraceContext::new();
-    let x = trace.input_symbolic_shape(DType::F64, 1).unwrap();
+    let x = trace.input_concrete_shape(DType::F64, &[2]).unwrap();
     let y = (&x + &x).unwrap();
     let mut compiler = GraphCompiler::new();
-    let program = compiler
-        .compile_with_input_specs(&y, &[(&x, DType::F64, &[2])])
-        .unwrap();
+    let program = compiler.compile(&[&y], &[&x]).unwrap();
     let input = Tensor::from_vec_col_major(vec![2], vec![1.0_f64, 2.0]).unwrap();
     let mut engine = CpuEngine::serial();
     let runtime = cpu_runtime(&engine);
@@ -675,7 +660,7 @@ fn runtime_concatenate_rejects_incompatible_concrete_shapes_without_input_specs(
         .unwrap();
 
     let joined = TracedTensor::concatenate(&[&a, &b], 1).unwrap();
-    let program = GraphCompiler::new().compile(&joined).unwrap();
+    let program = GraphCompiler::new().compile(&[&joined], &[]).unwrap();
     assert_eq!(program.input_count(), 2);
 
     // Incompatible concrete non-axis extents ([2, 3] axis 0 versus [4, 4] axis 0),
@@ -729,9 +714,7 @@ fn runtime_prepared_matches_compiled_for_elementwise_chain() {
         .tanh()
         .unwrap();
     let mut compiler = GraphCompiler::new();
-    let program = compiler
-        .compile_with_input_specs(&y, &[(&x, DType::F64, &[4])])
-        .unwrap();
+    let program = compiler.compile(&[&y], &[&x]).unwrap();
     let input = Tensor::from_vec_col_major(vec![4], vec![0.5_f64, 1.0, 1.5, 2.0]).unwrap();
 
     let mut compiled = run_compiled(&mut engine, &runtime, &program, &[&input]).unwrap();
@@ -774,9 +757,7 @@ fn prepared_execution_command_count_fuses_elementwise_chains() {
         .tanh()
         .unwrap();
     let mut compiler = GraphCompiler::new();
-    let program = compiler
-        .compile_with_input_specs(&chain, &[(&x, DType::F64, &[n])])
-        .unwrap();
+    let program = compiler.compile(&[&chain], &[&x]).unwrap();
     let input = Tensor::from_vec_col_major(vec![n], vec![1.0_f64, 2.0, 3.0, 4.0]).unwrap();
     let prepared = prepare(&engine, &runtime, &program, &[&input]).unwrap();
     assert_eq!(
@@ -793,9 +774,7 @@ fn prepared_execution_command_count_fuses_elementwise_chains() {
         .reduce_sum(None)
         .unwrap();
     let mut compiler2 = GraphCompiler::new();
-    let program2 = compiler2
-        .compile_with_input_specs(&with_reduce, &[(&x2, DType::F64, &[n])])
-        .unwrap();
+    let program2 = compiler2.compile(&[&with_reduce], &[&x2]).unwrap();
     let input2 = Tensor::from_vec_col_major(vec![n], vec![1.0_f64, 2.0, 3.0, 4.0]).unwrap();
     let prepared2 = prepare(&engine, &runtime, &program2, &[&input2]).unwrap();
     assert_eq!(
@@ -824,9 +803,7 @@ fn compiled_and_prepared_submission_counts_match() {
         .tanh()
         .unwrap();
     let mut compiler = GraphCompiler::new();
-    let program = compiler
-        .compile_with_input_specs(&chain, &[(&x, DType::F64, &[n])])
-        .unwrap();
+    let program = compiler.compile(&[&chain], &[&x]).unwrap();
     let input = Tensor::from_vec_col_major(vec![n], vec![1.0_f64, 2.0, 3.0, 4.0]).unwrap();
     let prepared = prepare(&engine, &runtime, &program, &[&input]).unwrap();
     assert_eq!(prepared.execution_submission_count(), 0);
@@ -864,9 +841,7 @@ fn compiled_and_prepared_submission_counts_match_shape_matrix() {
             .tanh()
             .unwrap();
         let mut compiler = GraphCompiler::new();
-        let program = compiler
-            .compile_with_input_specs(&chain, &[(&x, DType::F64, &[n])])
-            .unwrap();
+        let program = compiler.compile(&[&chain], &[&x]).unwrap();
         let input = Tensor::from_vec_col_major(vec![n], vec![1.0_f64; n]).unwrap();
         let prepared = prepare(&engine, &runtime, &program, &[&input]).unwrap();
         let baseline = prepared.execution_submission_count();
@@ -908,9 +883,7 @@ fn prepared_elementwise_regions_are_planned_at_prepare_time() {
         .tanh()
         .unwrap();
     let mut compiler = GraphCompiler::new();
-    let program = compiler
-        .compile_with_input_specs(&chain, &[(&x, DType::F64, &[n])])
-        .unwrap();
+    let program = compiler.compile(&[&chain], &[&x]).unwrap();
     let input = Tensor::from_vec_col_major(vec![n], vec![1.0_f64, 2.0, 3.0, 4.0]).unwrap();
     let prepared = prepare(&engine, &runtime, &program, &[&input]).unwrap();
     assert_eq!(
@@ -927,9 +900,7 @@ fn prepared_elementwise_regions_are_planned_at_prepare_time() {
         .reduce_sum(None)
         .unwrap();
     let mut compiler2 = GraphCompiler::new();
-    let program2 = compiler2
-        .compile_with_input_specs(&with_reduce, &[(&x2, DType::F64, &[n])])
-        .unwrap();
+    let program2 = compiler2.compile(&[&with_reduce], &[&x2]).unwrap();
     let input2 = Tensor::from_vec_col_major(vec![n], vec![1.0_f64, 2.0, 3.0, 4.0]).unwrap();
     let prepared2 = prepare(&engine, &runtime, &program2, &[&input2]).unwrap();
     assert_eq!(
@@ -959,9 +930,7 @@ fn prepared_elementwise_region_executes_as_one_fused_command() {
         .tanh()
         .unwrap();
     let mut compiler = GraphCompiler::new();
-    let program = compiler
-        .compile_with_input_specs(&chain, &[(&x, DType::F64, &[n])])
-        .unwrap();
+    let program = compiler.compile(&[&chain], &[&x]).unwrap();
     let data: Vec<f64> = (0..n).map(|i| 0.25 + (i % 17) as f64 * 0.125).collect();
     let input = Tensor::from_vec_col_major(vec![n], data.clone()).unwrap();
     let prepared = prepare(&engine, &runtime, &program, &[&input]).unwrap();
@@ -992,9 +961,7 @@ fn prepared_elementwise_region_executes_as_one_fused_command() {
         .reduce_sum(None)
         .unwrap();
     let mut compiler2 = GraphCompiler::new();
-    let program2 = compiler2
-        .compile_with_input_specs(&with_reduce, &[(&x2, DType::F64, &[n])])
-        .unwrap();
+    let program2 = compiler2.compile(&[&with_reduce], &[&x2]).unwrap();
     let data2: Vec<f64> = (0..n).map(|i| 0.5 + (i % 11) as f64 * 0.25).collect();
     let input2 = Tensor::from_vec_col_major(vec![n], data2).unwrap();
     let prepared2 = prepare(&engine, &runtime, &program2, &[&input2]).unwrap();
@@ -1023,14 +990,7 @@ fn prepared_subtract_chain_plans_one_fused_region() {
     let difference = (&product - &z).unwrap();
     let chain = difference.mul(&y).unwrap().add(&x).unwrap();
     let program = GraphCompiler::new()
-        .compile_with_input_specs(
-            &chain,
-            &[
-                (&x, DType::F64, &[n]),
-                (&y, DType::F64, &[n]),
-                (&z, DType::F64, &[n]),
-            ],
-        )
+        .compile(&[&chain], &[&x, &y, &z])
         .unwrap();
 
     let data: Vec<f64> = (0..n)
@@ -1093,10 +1053,7 @@ fn prepared_ordered_region_fuses_and_propagates_nan() {
         let z = trace.input_concrete_shape(dtype, &[n]).unwrap();
         let out = (&x.maximum(&y).unwrap() + &z).unwrap();
         let program = GraphCompiler::new()
-            .compile_with_input_specs(
-                &out,
-                &[(&x, dtype, &[n]), (&y, dtype, &[n]), (&z, dtype, &[n])],
-            )
+            .compile(&[&out], &[&x, &y, &z])
             .unwrap();
 
         let nan_input = match dtype {
@@ -1176,9 +1133,7 @@ fn prepared_non_f32_f64_region_is_declined() {
     let x = trace.input_concrete_shape(DType::I64, &[n]).unwrap();
     let doubled = (&x + &x).unwrap();
     let chain = (&doubled * &doubled).unwrap();
-    let program = GraphCompiler::new()
-        .compile_with_input_specs(&chain, &[(&x, DType::I64, &[n])])
-        .unwrap();
+    let program = GraphCompiler::new().compile(&[&chain], &[&x]).unwrap();
     let data: Vec<i64> = (0..n).map(|i| (i % 100) as i64 + 1).collect();
     let input = Tensor::from_vec_col_major(vec![n], data.clone()).unwrap();
     let prepared = prepare(&engine, &runtime, &program, &[&input]).unwrap();
@@ -1225,9 +1180,7 @@ fn prepared_elementwise_region_falls_back_when_fusion_is_declined() {
         .tanh()
         .unwrap();
     let mut compiler = GraphCompiler::new();
-    let program = compiler
-        .compile_with_input_specs(&chain, &[(&x, DType::F64, &[n])])
-        .unwrap();
+    let program = compiler.compile(&[&chain], &[&x]).unwrap();
     let input = Tensor::from_vec_col_major(vec![n], vec![0.5_f64, 1.0, 1.5, 2.0]).unwrap();
     let prepared = prepare(&engine, &runtime, &program, &[&input]).unwrap();
 
@@ -1271,14 +1224,8 @@ fn prepared_elementwise_region_above_cpu_input_limit_is_not_planned() {
     for input in &inputs[2..] {
         sum = (&sum + input).unwrap();
     }
-    let shape = [n];
-    let specs = inputs
-        .iter()
-        .map(|input| (input, DType::F64, &shape[..]))
-        .collect::<Vec<_>>();
-    let program = GraphCompiler::new()
-        .compile_with_input_specs(&sum, &specs)
-        .unwrap();
+    let input_refs = inputs.iter().collect::<Vec<_>>();
+    let program = GraphCompiler::new().compile(&[&sum], &input_refs).unwrap();
     let data = (0..5)
         .map(|k| {
             Tensor::from_vec_col_major(
@@ -1324,7 +1271,7 @@ fn prepared_elementwise_region_publishes_multiple_live_outs() {
     let y = shared.exp().unwrap().tanh().unwrap();
     let z = (&shared * &shared).unwrap();
     let program = GraphCompiler::new()
-        .compile_many(&[&y, &z])
+        .compile(&[&y, &z], &[])
         .expect("two-output constant graph should compile");
 
     let prepared = prepare(&engine, &runtime, &program, &[]).unwrap();
@@ -1392,7 +1339,7 @@ fn prepared_elementwise_region_stays_separate_from_ffi_op() {
     let m = a.matmul(&b).unwrap();
     let chain = (&x * &x).unwrap().exp().unwrap().tanh().unwrap();
     let program = GraphCompiler::new()
-        .compile_many(&[&m, &chain])
+        .compile(&[&m, &chain], &[])
         .expect("mixed graph should compile");
 
     let prepared = prepare(&engine, &runtime, &program, &[]).unwrap();
@@ -1454,9 +1401,7 @@ fn prepared_elementwise_region_is_stable_across_repeated_runs() {
         .tanh()
         .unwrap();
     let mut compiler = GraphCompiler::new();
-    let program = compiler
-        .compile_with_input_specs(&chain, &[(&x, DType::F64, &[n])])
-        .unwrap();
+    let program = compiler.compile(&[&chain], &[&x]).unwrap();
     let data: Vec<f64> = (0..n).map(|i| 0.25 + (i % 17) as f64 * 0.125).collect();
     let input = Tensor::from_vec_col_major(vec![n], data).unwrap();
     let prepared = prepare(&engine, &runtime, &program, &[&input]).unwrap();
@@ -1522,7 +1467,7 @@ fn prepared_regions_interleave_with_ffi_work() {
         .tanh()
         .unwrap();
     let program = GraphCompiler::new()
-        .compile_many(&[&before, &after])
+        .compile(&[&before, &after], &[])
         .expect("interleaved graph should compile");
 
     let prepared = prepare(&engine, &runtime, &program, &[]).unwrap();
@@ -1584,9 +1529,7 @@ fn prepared_elementwise_fallback_is_stable_across_repeated_runs() {
         .tanh()
         .unwrap();
     let mut compiler = GraphCompiler::new();
-    let program = compiler
-        .compile_with_input_specs(&chain, &[(&x, DType::F64, &[n])])
-        .unwrap();
+    let program = compiler.compile(&[&chain], &[&x]).unwrap();
     let input = Tensor::from_vec_col_major(vec![n], vec![0.5_f64, 1.0, 1.5, 2.0]).unwrap();
     let prepared = prepare(&engine, &runtime, &program, &[&input]).unwrap();
 
@@ -1651,9 +1594,7 @@ fn prepared_identity_output_is_borrowed_and_a_computed_output_is_compact() {
     let trace = tenferro_runtime::TraceContext::new();
     let (engine, runtime) = cpu_engine_and_runtime();
     let x = trace.input_concrete_shape(DType::F64, &[2, 2]).unwrap();
-    let identity = GraphCompiler::new()
-        .compile_with_input_specs(&x, &[(&x, DType::F64, &[2, 2])])
-        .unwrap();
+    let identity = GraphCompiler::new().compile(&[&x], &[&x]).unwrap();
     let input = Tensor::from_vec_col_major(vec![2, 2], vec![1.0_f64, 2.0, 3.0, 4.0]).unwrap();
     let prepared = prepare(&engine, &runtime, &identity, &[&input]).unwrap();
     let reads = inputs_of(&[&input]);
@@ -1663,9 +1604,7 @@ fn prepared_identity_output_is_borrowed_and_a_computed_output_is_compact() {
 
     // A computed value with a non-compact program layout is materialized.
     let y = x.transpose(&[1, 0]).unwrap().neg().unwrap();
-    let program = GraphCompiler::new()
-        .compile_with_input_specs(&y, &[(&x, DType::F64, &[2, 2])])
-        .unwrap();
+    let program = GraphCompiler::new().compile(&[&y], &[&x]).unwrap();
     let prepared = prepare(&engine, &runtime, &program, &[&input]).unwrap();
     let outputs = runtime.run(&mut [&mut engine], &prepared, &reads).unwrap();
     match &outputs[0] {
@@ -1696,12 +1635,7 @@ fn run_rejects_a_replacement_input_that_changes_the_prepared_specialization() {
         )
         .unwrap();
     let mut compiler = GraphCompiler::new();
-    let program = compiler
-        .compile_with_input_specs(
-            &product,
-            &[(&lhs, DType::F64, &[2, 3]), (&rhs, DType::F64, &[3, 2])],
-        )
-        .unwrap();
+    let program = compiler.compile(&[&product], &[&lhs, &rhs]).unwrap();
     let lhs_data =
         Tensor::from_vec_col_major(vec![2, 3], vec![1.0, 2.0, 3.0, 4.0, 5.0, 6.0]).unwrap();
     let rhs_data =
@@ -1741,9 +1675,7 @@ fn prepared_transpose_and_slice_outputs_alias_their_input_without_a_copy() {
     let (mut engine, runtime) = cpu_engine_and_runtime();
     let x = trace.input_concrete_shape(DType::F64, &[1, 4]).unwrap();
     let transposed = x.transpose(&[1, 0]).unwrap();
-    let program = GraphCompiler::new()
-        .compile_with_input_specs(&transposed, &[(&x, DType::F64, &[1, 4])])
-        .unwrap();
+    let program = GraphCompiler::new().compile(&[&transposed], &[&x]).unwrap();
     let input = Tensor::from_vec_col_major(vec![1, 4], vec![1.0_f64, 2.0, 3.0, 4.0]).unwrap();
     let prepared = prepare(&engine, &runtime, &program, &[&input]).unwrap();
     let reads = inputs_of(&[&input]);
@@ -1778,9 +1710,7 @@ fn prepared_transpose_and_slice_outputs_alias_their_input_without_a_copy() {
             strides: vec![1, 1],
         })
         .unwrap();
-    let program = GraphCompiler::new()
-        .compile_with_input_specs(&sliced, &[(&x, DType::F64, &[2, 3])])
-        .unwrap();
+    let program = GraphCompiler::new().compile(&[&sliced], &[&x]).unwrap();
     let input =
         Tensor::from_vec_col_major(vec![2, 3], vec![1.0_f64, 2.0, 3.0, 4.0, 5.0, 6.0]).unwrap();
     let prepared = prepare(&engine, &runtime, &program, &[&input]).unwrap();

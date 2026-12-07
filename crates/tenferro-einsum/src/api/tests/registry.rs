@@ -84,7 +84,7 @@ fn cints(shape: &[usize], seed: i64) -> R<Tensor> {
 }
 
 fn run_traced(outputs: &[&TracedTensor]) -> R<Vec<Tensor>> {
-    let program = GraphCompiler::new().compile_many(outputs)?;
+    let program = GraphCompiler::new().compile(outputs, &[])?;
     let mut engine = CpuEngine::serial();
     let mut builder = Runtime::builder();
     builder.register_engine(tenferro_cpu::runtime_engine_registration(&engine)?)?;

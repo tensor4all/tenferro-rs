@@ -30,3 +30,6 @@ pub(crate) fn concrete_tensor_meta(dtype: DType, shape: &[usize]) -> TensorMeta 
 pub fn tensor_meta_from_tensor(tensor: &Tensor) -> TensorMeta {
     concrete_tensor_meta(tensor.dtype(), tensor.shape())
 }
+
+#[cfg(test)]
+mod tests;

@@ -173,7 +173,7 @@ let input = trace.input_concrete_shape(DType::F64, &[2])?;
 let doubled = input.scale_real(2.0)?;
 
 let mut compiler = GraphCompiler::new();
-let program = compiler.compile_with_inputs(&[&doubled], &[&input])?;
+let program = compiler.compile(&[&doubled], &[&input])?;
 
 let mut engine = CpuEngine::serial();
 let mut builder = Runtime::builder();
@@ -194,6 +194,17 @@ assert_eq!(value.as_slice::<f64>()?, &[2.0, 6.0]);
 The workspace-external fixture above uses exactly this shape, and
 [`TracedTensor`](../design/traced-over-trace-context.md) lists every constructor
 that moved.
+
+## Accumulating into a caller-owned CPU tensor
+
+For a registered extension with one output, add the `execute_into` and
+`destination_modes` hooks to `define_extension_runtime!`. Declare
+`DestMode::Accumulate` and add the operation's contribution to the initialized,
+compact host destination provided to the callback. Prepare the metadata once
+with `Runtime::prepare_extension_destination`, then pass
+`Dest::accumulate(&mut output)` to `Runtime::run_extension_into` each time.
+The [runnable API example](https://github.com/tensor4all/tenferro-rs/blob/main/crates/tenferro-runtime/src/runtime/extension_destination/example.md)
+shows one destination reused across two calls.
 
 ## Examples
 

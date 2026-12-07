@@ -266,6 +266,89 @@ fn test_dot_general_read_into_rejects_output_shape_and_dtype_mismatch() {
 }
 
 #[test]
+fn test_dot_general_read_into_accum_cached_rejects_output_shape_mismatch() {
+    let lhs =
+        Tensor::from_vec_col_major(vec![2, 3], vec![1.0_f64, 2.0, 3.0, 4.0, 5.0, 6.0]).unwrap();
+    let rhs =
+        Tensor::from_vec_col_major(vec![3, 2], vec![1.0_f64, 2.0, 3.0, 4.0, 5.0, 6.0]).unwrap();
+    let config = DotGeneralConfig {
+        lhs_contracting_dims: [1].as_slice().into(),
+        rhs_contracting_dims: [0].as_slice().into(),
+        lhs_batch_dims: [].as_slice().into(),
+        rhs_batch_dims: [].as_slice().into(),
+    };
+    let accum = DotGeneralAccumulation::add_to(lhs.dtype()).unwrap();
+    let mut backend = crate::CpuEngine::serial();
+    let mut wrong_shape = Tensor::from_vec_col_major(vec![4], vec![7.0_f64; 4]).unwrap();
+
+    let err = crate::test_support::on_engine(&mut backend, |exec| {
+        exec.dot_general_read_into_accum_cached(
+            Some(3),
+            TensorRead::from_tensor(&lhs),
+            TensorRead::from_tensor(&rhs),
+            &config,
+            accum,
+            TensorWrite::from_tensor(&mut wrong_shape),
+        )
+    })
+    .unwrap()
+    .unwrap_err();
+    assert!(matches!(
+        err,
+        Error::Validation {
+            op: "dot_general",
+            source: tenferro_tensor::ValidationError::ShapeMismatch(_),
+        }
+    ));
+    // Rejected before the output is touched.
+    assert_eq!(wrong_shape.as_slice::<f64>().unwrap(), &[7.0; 4]);
+}
+
+#[test]
+fn test_dot_general_read_into_accum_cached_rejects_accumulation_dtype_mismatch() {
+    let lhs =
+        Tensor::from_vec_col_major(vec![2, 3], vec![1.0_f64, 2.0, 3.0, 4.0, 5.0, 6.0]).unwrap();
+    let rhs =
+        Tensor::from_vec_col_major(vec![3, 2], vec![1.0_f64, 2.0, 3.0, 4.0, 5.0, 6.0]).unwrap();
+    let config = DotGeneralConfig {
+        lhs_contracting_dims: [1].as_slice().into(),
+        rhs_contracting_dims: [0].as_slice().into(),
+        lhs_batch_dims: [].as_slice().into(),
+        rhs_batch_dims: [].as_slice().into(),
+    };
+    // f32 scalars against f64 operands.
+    let accum = DotGeneralAccumulation {
+        lhs_conj: false,
+        rhs_conj: false,
+        alpha: ContractionScalar::F32(1.0),
+        beta: ContractionScalar::F32(0.0),
+    };
+    let mut backend = crate::CpuEngine::serial();
+    let mut out = Tensor::from_vec_col_major(vec![2, 2], vec![7.0_f64; 4]).unwrap();
+
+    let err = crate::test_support::on_engine(&mut backend, |exec| {
+        exec.dot_general_read_into_accum_cached(
+            Some(3),
+            TensorRead::from_tensor(&lhs),
+            TensorRead::from_tensor(&rhs),
+            &config,
+            accum,
+            TensorWrite::from_tensor(&mut out),
+        )
+    })
+    .unwrap()
+    .unwrap_err();
+    assert!(matches!(
+        err,
+        Error::Validation {
+            op: "dot_general",
+            source: tenferro_tensor::ValidationError::DTypeMismatch { .. },
+        }
+    ));
+    assert_eq!(out.as_slice::<f64>().unwrap(), &[7.0; 4]);
+}
+
+#[test]
 fn test_dot_general_read_into_accum_updates_existing_output() {
     let lhs =
         Tensor::from_vec_col_major(vec![2, 3], vec![1.0_f64, 2.0, 3.0, 4.0, 5.0, 6.0]).unwrap();

@@ -18,30 +18,15 @@ use tenferro_runtime::{
     TracedTensor,
 };
 
+use crate::error::inactive_wrt_error;
 use crate::semantic_extension::{SemanticAdError, SemanticExtensionRuleSet};
 use crate::semantic_transform::{SemanticAdProgram, SemanticAdTransformError};
 use crate::transform_cache::AdTransformCache;
-use crate::AdContext;
 
 fn error_shape_hint(tensor: &TracedTensor) -> Vec<usize> {
     tensor
         .try_concrete_shape()
         .unwrap_or_else(|| vec![0; tensor.rank()])
-}
-
-/// Typed error for the documented, user-reachable inactive-`wrt` state.
-///
-/// The `_optional` siblings expose this state as `Ok(None)`; the strict wrapper
-/// must not report a reachable input condition as an internal invariant.
-pub(crate) fn inactive_wrt_error(op: &'static str, wrt_key: impl std::fmt::Debug) -> Error {
-    Error::invalid_argument(
-        op,
-        ErrorPhase::GraphBuild,
-        "wrt",
-        format!(
-            "{op} is inactive for {wrt_key:?}; use {op}_optional to observe the inactive state"
-        ),
-    )
 }
 
 fn snapshot_error(source: tenferro_runtime::program::ProgramFinishError) -> Error {
@@ -200,7 +185,7 @@ fn tensor_meta_of(tensor: &TracedTensor) -> Result<TensorMeta> {
     let extents = match tensor.sym_shape() {
         Some(shape) => shape.to_vec(),
         None => (0..tensor.rank())
-            .map(|axis| tensor.axis_sym_dim(crate::shape_packing::signed_axis(axis)?))
+            .map(|axis| tensor.axis_sym_dim(crate::axis::signed_axis(axis)?))
             .collect::<std::result::Result<_, _>>()?,
     };
     Ok(TensorMeta::exact(tensor.dtype(), extents))
@@ -297,24 +282,14 @@ fn program_metadata_to_tensor_meta(
         };
         extents.push(match expr.eval(&[]) {
             Ok(size) => tenferro_ops::SymDim::from(size),
-            Err(_) => output.axis_sym_dim(crate::shape_packing::signed_axis(axis)?)?,
+            Err(_) => output.axis_sym_dim(crate::axis::signed_axis(axis)?)?,
         });
     }
     Ok(TensorMeta::exact(metadata.dtype(), extents))
 }
 
-fn ad_context(
-    rules: &SemanticExtensionRuleSet,
-    cache: Option<&Arc<AdTransformCache>>,
-) -> AdContext {
-    match cache {
-        Some(cache) => AdContext::with_rules_and_transform_cache(rules.clone(), Arc::clone(cache)),
-        None => AdContext::builder()
-            .with_semantic_extension_rules(rules.clone())
-            .expect("registering semantic extension rules is infallible")
-            .build()
-            .expect("building an AD context with a rule set is infallible"),
-    }
+fn transform_cache(cache: Option<&Arc<AdTransformCache>>) -> Arc<AdTransformCache> {
+    cache.map_or_else(|| Arc::new(AdTransformCache::new()), Arc::clone)
 }
 
 fn vjp_many_impl(
@@ -342,7 +317,7 @@ fn vjp_many_impl(
     }
     // A cotangent is either data-carrying (bound as a fresh input) or a data-less
     // placeholder input of the output's own context, which is the seed itself and
-    // keeps its key (#2789), so a caller can place it in `compile_with_inputs`.
+    // keeps its key (#2789), so a caller can place it in `compile`.
     let (seed, cotangent_data) = match cotangent.attached_value().cloned() {
         Some(data) => (
             seed_leaf(output, output.trace_value(), &data, transform)?,
@@ -365,8 +340,8 @@ fn vjp_many_impl(
         }
     };
     let active_outputs = vec![true; source.frozen.program.outputs().len()];
-    let derivative = ad_context(rules, cache)
-        .vjp_program(&source.frozen, &active_inputs, &active_outputs)
+    let derivative = transform_cache(cache)
+        .vjp_program(rules, &source.frozen, &active_inputs, &active_outputs)
         .map_err(semantic_transform_error(transform))?;
     let Some(seed_input_index) = derivative
         .derivative_input_indices()
@@ -473,8 +448,8 @@ fn jvp_many_impl(
     if !active_inputs.iter().any(|active| *active) {
         return Ok(None);
     }
-    let derivative = ad_context(rules, cache)
-        .jvp_program(&source.frozen, &active_inputs)
+    let derivative = transform_cache(cache)
+        .jvp_program(rules, &source.frozen, &active_inputs)
         .map_err(semantic_transform_error(transform))?;
     let Some(derivative_output_index) = derivative
         .derivative_output_indices()
@@ -645,7 +620,7 @@ pub trait TracedTensorAdExt {
     ///
     /// fn eval(tensor: &TracedTensor) -> tenferro_runtime::Tensor {
     ///     let mut compiler = GraphCompiler::new();
-    ///     let program = compiler.compile(tensor).unwrap();
+    ///     let program = compiler.compile(&[tensor], &[]).unwrap();
     ///     let mut engine = tenferro_cpu::CpuEngine::serial();
     ///     let mut builder = Runtime::builder();
     ///     builder
@@ -767,7 +742,7 @@ pub trait TracedTensorAdExt {
     ///
     /// fn eval(tensor: &TracedTensor) -> tenferro_runtime::Tensor {
     ///     let mut compiler = GraphCompiler::new();
-    ///     let program = compiler.compile(tensor).unwrap();
+    ///     let program = compiler.compile(&[tensor], &[]).unwrap();
     ///     let mut engine = tenferro_cpu::CpuEngine::serial();
     ///     let mut builder = Runtime::builder();
     ///     builder
@@ -855,7 +830,7 @@ pub trait TracedTensorAdExt {
     ///
     /// fn eval(tensor: &TracedTensor) -> tenferro_runtime::Tensor {
     ///     let mut compiler = GraphCompiler::new();
-    ///     let program = compiler.compile(tensor).unwrap();
+    ///     let program = compiler.compile(&[tensor], &[]).unwrap();
     ///     let mut engine = tenferro_cpu::CpuEngine::serial();
     ///     let mut builder = Runtime::builder();
     ///     builder
@@ -1055,10 +1030,10 @@ impl TracedTensorAdExt for TracedTensor {
         let data = if let Some(data) = self.attached_value() {
             Arc::clone(data)
         } else {
-            let program = compiler.compile(self)?;
+            let program = compiler.compile(&[self], &[])?;
             let target = engine.target();
             let prepared = runtime.prepare(&program, &[], std::slice::from_ref(&target))?;
-            let outputs = crate::eager::run_prepared_on(runtime, engine, &prepared, &[])?;
+            let outputs = crate::eager_exec::run_prepared_on(runtime, engine, &prepared, &[])?;
             Arc::new(RetainedValue::from_tensor(single_runtime_output(
                 outputs,
                 "TracedTensorAdExt::checkpoint",

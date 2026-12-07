@@ -3,7 +3,7 @@ use std::ops::Range;
 
 use tenferro_tensor::{Engine, Tensor};
 
-use crate::backend::CompactQrResult;
+use crate::backend::{with_linalg_backend, CompactQrResult};
 use crate::QrOptions;
 
 /// Opaque compact Householder QR state.
@@ -63,7 +63,7 @@ impl HouseholderQr<Tensor> {
         r: &Tensor,
         session: &mut dyn Engine,
     ) -> tenferro_tensor::Result<Self> {
-        crate::tensor_ext::with_linalg_backend(session, "householder_qr_from_factors", |backend| {
+        with_linalg_backend(session, "householder_qr_from_factors", |backend| {
             backend
                 .householder_qr_from_factors(q, r)
                 .map(Self::from_backend)
@@ -83,7 +83,7 @@ impl HouseholderQr<Tensor> {
         block: &Tensor,
         session: &mut dyn Engine,
     ) -> tenferro_tensor::Result<Self> {
-        crate::tensor_ext::with_linalg_backend(session, "householder_qr_append", |backend| {
+        with_linalg_backend(session, "householder_qr_append", |backend| {
             backend
                 .householder_qr_append(&self.packed, &self.coeff, block)
                 .map(Self::from_backend)
@@ -102,7 +102,7 @@ impl HouseholderQr<Tensor> {
         options: QrOptions,
         session: &mut dyn Engine,
     ) -> tenferro_tensor::Result<Tensor> {
-        crate::tensor_ext::with_linalg_backend(session, "householder_qr_r", |backend| {
+        with_linalg_backend(session, "householder_qr_r", |backend| {
             backend.householder_qr_r(&self.packed, &self.coeff, options)
         })
     }
@@ -128,7 +128,7 @@ impl HouseholderQr<Tensor> {
         options: QrOptions,
         session: &mut dyn Engine,
     ) -> tenferro_tensor::Result<Tensor> {
-        crate::tensor_ext::with_linalg_backend(session, "householder_qr_q_columns", |backend| {
+        with_linalg_backend(session, "householder_qr_q_columns", |backend| {
             backend.householder_qr_q_columns(&self.packed, &self.coeff, columns, options)
         })
     }
@@ -168,7 +168,7 @@ impl HouseholderQr<tenferro_ad::EagerTensor> {
         r: &tenferro_ad::EagerTensor,
         session: &mut tenferro_ad::EagerSession<'_>,
     ) -> tenferro_ad::Result<Self> {
-        eager_state(crate::eager_ext::apply_linalg_eager_in_session(
+        eager_state(crate::extension::eager::apply_linalg_eager_in_session(
             session,
             crate::extension::LinalgOp::HouseholderQrFromFactors,
             &[q, r],
@@ -200,7 +200,7 @@ impl HouseholderQr<tenferro_ad::EagerTensor> {
         block: &tenferro_ad::EagerTensor,
         session: &mut tenferro_ad::EagerSession<'_>,
     ) -> tenferro_ad::Result<Self> {
-        eager_state(crate::eager_ext::apply_linalg_eager_in_session(
+        eager_state(crate::extension::eager::apply_linalg_eager_in_session(
             session,
             crate::extension::LinalgOp::HouseholderQrAppend,
             &[&self.packed, &self.coeff, block],
@@ -232,7 +232,7 @@ impl HouseholderQr<tenferro_ad::EagerTensor> {
         session: &mut tenferro_ad::EagerSession<'_>,
     ) -> tenferro_ad::Result<tenferro_ad::EagerTensor> {
         eager_one(
-            crate::eager_ext::apply_linalg_eager_in_session(
+            crate::extension::eager::apply_linalg_eager_in_session(
                 session,
                 crate::extension::LinalgOp::HouseholderQrR {
                     gauge: options.gauge,
@@ -275,7 +275,7 @@ impl HouseholderQr<tenferro_ad::EagerTensor> {
         session: &mut tenferro_ad::EagerSession<'_>,
     ) -> tenferro_ad::Result<tenferro_ad::EagerTensor> {
         eager_one(
-            crate::eager_ext::apply_linalg_eager_in_session(
+            crate::extension::eager::apply_linalg_eager_in_session(
                 session,
                 crate::extension::LinalgOp::HouseholderQrQColumns {
                     start: columns.start,

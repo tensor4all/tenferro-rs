@@ -7,7 +7,7 @@
 
 use tenferro_runtime::{Error as RuntimeError, ErrorPhase, Result, TraceContext, TracedTensor};
 
-use super::options::{EinsumOptions, EinsumSpec};
+use crate::options::{EinsumOptions, EinsumSpec};
 use crate::{Error, TensorDotAxes, EINSUM_EXTENSION_FAMILY_ID};
 
 /// Converts an einsum-domain error into the runtime error every traced and

@@ -72,7 +72,7 @@ TRACED_REQUIRED = EAGER_REQUIRED | {
 
 EAGER_SURFACE_FILES = [
     pathlib.Path("crates/tenferro-ad/src/eager.rs"),
-    pathlib.Path("crates/tenferro-ad/src/shape_packing.rs"),
+    pathlib.Path("crates/tenferro-ad/src/eager/shape_packing.rs"),
 ]
 
 TRACED_SURFACE_FILES = [

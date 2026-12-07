@@ -13,7 +13,7 @@ fn runtime_runs_compiled_single_output_program() {
     let y = (&x + &x).unwrap();
 
     let mut compiler = GraphCompiler::new();
-    let program = compiler.compile(&y).unwrap();
+    let program = compiler.compile(&[&y], &[]).unwrap();
     let executor = cpu_runtime();
 
     let out = run_compiled_one(&executor, &program, &[]).unwrap();
@@ -31,7 +31,7 @@ fn runtime_runs_compiled_multi_output_program() {
     let product = (&x * &x).unwrap();
 
     let mut compiler = GraphCompiler::new();
-    let program = compiler.compile_many(&[&sum, &product]).unwrap();
+    let program = compiler.compile(&[&sum, &product], &[]).unwrap();
     let executor = cpu_runtime();
 
     let outputs = crate::support::run_on_cpu(&executor, &program, &[]).unwrap();
@@ -56,7 +56,7 @@ fn checkpoint_uses_explicit_compiler_and_runtime() {
     )
     .unwrap();
 
-    let program = compiler.compile(&y).unwrap();
+    let program = compiler.compile(&[&y], &[]).unwrap();
     let out = run_compiled_one(&executor, &program, &[]).unwrap();
     assert_eq!(out.as_slice::<f64>().unwrap(), &[9.0]);
 }
@@ -85,7 +85,7 @@ fn checkpoint_reuses_existing_cached_data_without_recompiling() {
     )
     .unwrap();
 
-    let program = compiler.compile(&y).unwrap();
+    let program = compiler.compile(&[&y], &[]).unwrap();
     let out = run_compiled_one(&executor, &program, &[]).unwrap();
     assert_eq!(out.as_slice::<f64>().unwrap(), &[2.0, 4.0]);
 }
@@ -107,7 +107,7 @@ fn checkpoint_gradient_runs_through_runtime() {
 
     let z = (&y * &y).unwrap();
     let grad = z.grad(&x).unwrap();
-    let program = compiler.compile(&grad).unwrap();
+    let program = compiler.compile(&[&grad], &[]).unwrap();
     let out = run_compiled_one(&executor, &program, &[]).unwrap();
 
     assert_eq!(out.as_slice::<f64>().unwrap(), &[32.0]);
@@ -116,13 +116,11 @@ fn checkpoint_gradient_runs_through_runtime() {
 #[test]
 fn runtime_validates_runtime_bindings() {
     let trace = TraceContext::new();
-    let x = trace.input_symbolic_shape(DType::F64, 1).unwrap();
+    let x = trace.input_concrete_shape(DType::F64, &[3]).unwrap();
     let y = (&x + &x).unwrap();
 
     let mut compiler = GraphCompiler::new();
-    let program = compiler
-        .compile_with_input_specs(&y, &[(&x, DType::F64, &[3])])
-        .unwrap();
+    let program = compiler.compile(&[&y], &[&x]).unwrap();
     let executor = cpu_runtime();
 
     let ok = Tensor::from_vec_col_major(vec![3], vec![1.0_f64, 2.0, 3.0]).unwrap();
@@ -141,9 +139,7 @@ fn runtime_rejects_invalid_ordered_inputs() {
     let y = (&x + &x).unwrap();
 
     let mut compiler = GraphCompiler::new();
-    let program = compiler
-        .compile_with_input_specs(&y, &[(&x, DType::F64, &[2])])
-        .unwrap();
+    let program = compiler.compile(&[&y], &[&x]).unwrap();
     let executor = cpu_runtime();
 
     let bound = Tensor::from_vec_col_major(vec![2], vec![1.0_f64, 2.0]).unwrap();
@@ -196,7 +192,7 @@ fn a_default_bound_to_one_input_never_satisfies_another_input() {
     let output = (&with_default + &needs_a_value).unwrap();
 
     let mut compiler = GraphCompiler::new();
-    let program = compiler.compile(&output).unwrap();
+    let program = compiler.compile(&[&output], &[]).unwrap();
     let executor = cpu_runtime();
 
     let err = run_compiled_one(&executor, &program, &[]).unwrap_err();
@@ -220,7 +216,7 @@ fn runtime_cache_stats_are_separate_from_compiler_stats() {
     let y = (&x + &x).unwrap();
 
     let mut compiler = GraphCompiler::new();
-    let program = compiler.compile(&y).unwrap();
+    let program = compiler.compile(&[&y], &[]).unwrap();
     let executor = cpu_runtime();
     let _ = run_compiled_one(&executor, &program, &[]).unwrap();
 

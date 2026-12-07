@@ -21,6 +21,19 @@ all-features = true
 [lib]
 name = "tenferro_cpu_basic"
 
+[features]
+# Dtype kernels (see `# Cargo features` in the crate docs). `dtype-c32` implies `dtype-f32`, `dtype-c64` implies `dtype-f64`.
+dtype-f64 = ["strided-basic/dtype-f64"]
+dtype-f32 = ["strided-basic/dtype-f32"]
+dtype-c64 = ["dtype-f64", "strided-basic/dtype-c64"]
+dtype-c32 = ["dtype-f32", "strided-basic/dtype-c32"]
+dtype-i32 = ["strided-basic/dtype-i32"]
+dtype-i64 = ["strided-basic/dtype-i64"]
+dtype-bool = ["strided-basic/dtype-bool"]
+# Every kernel; a plain union of the `dtype-*` and op-family features above.
+full = ["dtype-f64", "dtype-f32", "dtype-c64", "dtype-c32", "dtype-i32", "dtype-i64", "dtype-bool"]
+default = ["full"]
+
 [dependencies]
 tenferro-tensor = { path = "../tenferro-tensor", version = "0.13.0" }
 num-complex.workspace = true

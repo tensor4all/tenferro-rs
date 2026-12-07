@@ -331,10 +331,7 @@ fn run_session_outputs<B: BenchSession>(
             QrOptions::default().gauge(QrGauge::PositiveDiagonal),
         )
         .map_err(|error| error.to_string())?;
-    let reference_r = reference
-        .into_iter()
-        .nth(1)
-        .ok_or_else(|| "one-shot QR did not return R".to_string())?;
+    let reference_r = reference.r;
     let final_rank = config.initial_rank + blocks.len() * config.block_width;
     Ok((
         Record {
@@ -591,12 +588,8 @@ fn matmul<B: BenchSession>(session: &mut B, lhs: &Tensor, rhs: &Tensor) -> Resul
         .map_err(|error| error.to_string())
 }
 
-fn pair(outputs: Vec<Tensor>) -> Result<(Tensor, Tensor), String> {
-    let mut outputs = outputs.into_iter();
-    match (outputs.next(), outputs.next(), outputs.next()) {
-        (Some(q), Some(r), None) => Ok((q, r)),
-        _ => Err("QR returned an unexpected output count".into()),
-    }
+fn pair(outputs: tenferro_linalg::Qr<Tensor>) -> Result<(Tensor, Tensor), String> {
+    Ok((outputs.q, outputs.r))
 }
 
 fn fill_errors(

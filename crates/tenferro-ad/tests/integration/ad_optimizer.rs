@@ -10,7 +10,7 @@ fn f64_vec(trace: &TraceContext, data: Vec<f64>) -> TracedTensor {
 
 fn eval_f64(tensor: &TracedTensor) -> Vec<f64> {
     let mut compiler = GraphCompiler::new();
-    let program = compiler.compile(tensor).unwrap();
+    let program = compiler.compile(&[tensor], &[]).unwrap();
     let executor = cpu_runtime();
     run_compiled_one(&executor, &program, &[])
         .unwrap()
@@ -71,7 +71,7 @@ fn traced_jvp_optimizer_removes_identity_chain_before_compile() {
     );
 
     let mut compiler = GraphCompiler::new();
-    let program = compiler.compile(&dy).unwrap();
+    let program = compiler.compile(&[&dy], &[]).unwrap();
     assert_eq!(program.program().operations().count(), 0);
     assert_eq!(eval_f64(&dy), vec![0.25, -0.5]);
 }
@@ -93,7 +93,7 @@ fn traced_vjp_cotangent_accumulation_stays_bounded_before_compile() {
     assert_eq!(eval_f64(&dx), vec![4.0, 4.0]);
 
     let mut compiler = GraphCompiler::new();
-    let program = compiler.compile(&dx).unwrap();
+    let program = compiler.compile(&[&dx], &[]).unwrap();
     let instruction_count = program.program().operations().count();
     assert!(
         instruction_count <= 3,

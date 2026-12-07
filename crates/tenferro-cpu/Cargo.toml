@@ -33,19 +33,37 @@ ledger = ["threadteam/ledger"]
 # Host-check support, off by default: the crate reports the driver and tcontract
 # selection reason of every prepared contraction plan (`take_last_plan_route`),
 # so `examples/route_faerlimit.rs` can check which way a host and thread budget
-# route a c64 product. The record is written on plan preparation only, never per
-# contraction.
+# route a c64 product. The plan record is written on plan preparation only; the
+# dot-route record (`take_last_dot_route`/`DotRoute`) is written on every binary
+# dot execution, cache hit or not.
 route-report = []
+# Dtype kernels, forwarded to the kernel crates. `dtype-c32` implies `dtype-f32`, `dtype-c64` implies `dtype-f64`.
+dtype-f64 = ["tenferro-cpu-basic/dtype-f64", "strided-kernel/dtype-f64", "tenferro-internal-cpu-kernels/dtype-f64", "tenferro-cpu-fused?/dtype-f64", "cpueinsum/dtype-f64"]
+dtype-f32 = ["tenferro-cpu-basic/dtype-f32", "strided-kernel/dtype-f32", "tenferro-internal-cpu-kernels/dtype-f32", "tenferro-cpu-fused?/dtype-f32", "cpueinsum/dtype-f32"]
+dtype-c64 = ["dtype-f64", "tenferro-cpu-basic/dtype-c64", "strided-kernel/dtype-c64", "tenferro-internal-cpu-kernels/dtype-c64", "tenferro-cpu-fused?/dtype-c64", "cpueinsum/dtype-c64"]
+dtype-c32 = ["dtype-f32", "tenferro-cpu-basic/dtype-c32", "strided-kernel/dtype-c32", "tenferro-internal-cpu-kernels/dtype-c32", "tenferro-cpu-fused?/dtype-c32", "cpueinsum/dtype-c32"]
+dtype-i32 = ["tenferro-cpu-basic/dtype-i32", "strided-kernel/dtype-i32", "tenferro-internal-cpu-kernels/dtype-i32", "tenferro-cpu-fused?/dtype-i32"]
+dtype-i64 = ["tenferro-cpu-basic/dtype-i64", "strided-kernel/dtype-i64", "tenferro-internal-cpu-kernels/dtype-i64", "tenferro-cpu-fused?/dtype-i64"]
+dtype-bool = ["tenferro-cpu-basic/dtype-bool", "strided-kernel/dtype-bool", "tenferro-internal-cpu-kernels/dtype-bool", "tenferro-cpu-fused?/dtype-bool"]
+# Op families. `fused` compiles the fused elementwise executor (`tenferro-cpu-fused`), `nn` the softmax
+# and fused-activation kernels (`strided-nn`, `elem-simd-math`), `simd-math` the vectorised `exp`/`log`/... kernels
+# (`elem-simd-math`); with `simd-math` off the same op runs the scalar `libm` path.
+fused = ["dep:tenferro-cpu-fused"]
+nn = ["dep:strided-nn", "dep:elem-simd-math"]
+simd-math = ["dep:elem-simd-math"]
+# Every kernel; a plain union of the `dtype-*` and op-family features above.
+full = ["dtype-f64", "dtype-f32", "dtype-c64", "dtype-c32", "dtype-i32", "dtype-i64", "dtype-bool", "fused", "nn", "simd-math"]
+default = ["full"]
 
 [dependencies]
 tenferro-core-ops = { path = "../tenferro-core-ops", version = "0.13.0" }
-tenferro-internal-cpu-kernels = { path = "../tenferro-internal-cpu-kernels", version = "0.13.0" }
-tenferro-cpu-basic = { path = "../tenferro-cpu-basic", version = "0.13.0" }
-tenferro-cpu-fused = { path = "../tenferro-cpu-fused", version = "0.13.0" }
+tenferro-internal-cpu-kernels = { path = "../tenferro-internal-cpu-kernels", version = "0.13.0", default-features = false }
+tenferro-cpu-basic = { path = "../tenferro-cpu-basic", version = "0.13.0", default-features = false }
+tenferro-cpu-fused = { path = "../tenferro-cpu-fused", version = "0.13.0", default-features = false, optional = true }
 tenferro-runtime = { path = "../tenferro-runtime", version = "0.13.0", default-features = false }
 tenferro-tensor = { path = "../tenferro-tensor", version = "0.13.0" }
 cpueinsum.workspace = true
-elem-simd-math.workspace = true
+elem-simd-math = { workspace = true, optional = true }
 libm.workspace = true
 num-complex.workspace = true
 num-traits.workspace = true
@@ -53,7 +71,7 @@ tinyvec.workspace = true
 threadteam.workspace = true
 strided-kernel.workspace = true
 strided-basic = { workspace = true, features = ["parallel"] }
-strided-nn.workspace = true
+strided-nn = { workspace = true, optional = true }
 thiserror.workspace = true
 faer.workspace = true
 lru.workspace = true
@@ -67,6 +85,10 @@ harness = false
 
 [[bench]]
 name = "dot_general_overhead"
+harness = false
+
+[[bench]]
+name = "dot_general_small_into"
 harness = false
 
 [[bench]]
@@ -107,9 +129,17 @@ path = "examples/route_faerlimit.rs"
 required-features = ["route-report"]
 
 [[test]]
+name = "reduced_dtype_features"
+path = "tests/reduced_dtype_features.rs"
+
+[[test]]
 name = "prepared_dot"
 path = "tests/prepared_dot.rs"
 
 [[bench]]
 name = "prepared_dot_replay"
+harness = false
+
+[[bench]]
+name = "eager_small_ops"
 harness = false

@@ -13,9 +13,11 @@ use tenferro_tensor::{
 };
 
 use super::backend::elementwise_read_into_fallback_with_pool;
+#[cfg(feature = "nn")]
+use super::{activation, softmax};
 use super::{
-    activation, analytic, copy_tensor_read_into, elementwise, indexing,
-    materialize_tensor_read_in_domain, reduction, softmax, structural,
+    analytic, copy_tensor_read_into, elementwise, indexing, materialize_tensor_read_in_domain,
+    reduction, structural,
 };
 
 /// Native-engine marker for [`CpuEngine`]; private to this crate so no other
@@ -82,13 +84,17 @@ fn allocate_dot_output(
 ) -> crate::Result<Tensor> {
     let shape = shape.into_shape_vec();
     match dtype {
+        #[cfg(feature = "dtype-f32")]
         DType::F32 => pooled_zero_tensor(buffers, &shape).map(Tensor::from_typed::<f32>),
+        #[cfg(feature = "dtype-f64")]
         DType::F64 => pooled_zero_tensor(buffers, &shape).map(Tensor::from_typed::<f64>),
+        #[cfg(feature = "dtype-c32")]
         DType::C32 => pooled_zero_tensor(buffers, &shape)
             .map(Tensor::from_typed::<tenferro_tensor::Complex32>),
+        #[cfg(feature = "dtype-c64")]
         DType::C64 => pooled_zero_tensor(buffers, &shape)
             .map(Tensor::from_typed::<tenferro_tensor::Complex64>),
-        dtype => Err(crate::Error::unsupported_dtype(
+        dtype => Err(tenferro_cpu_basic::unsupported_dtype_or_disabled(
             "dot_general",
             dtype,
             crate::cpu_contraction_unsupported_dtype_message(dtype),
@@ -109,7 +115,7 @@ fn flatten_compact_read(
     }
     /// The typed tensor behind a read adapter's tensor, or the refusal this adapter reports.
     fn read_refusal(tensor: &Tensor) -> crate::Error {
-        crate::Error::unsupported_dtype(
+        tenferro_cpu_basic::unsupported_dtype_or_disabled(
             "flatten_compact_read",
             tensor.dtype(),
             "an externally defined payload is not a compact runtime read",
@@ -118,6 +124,7 @@ fn flatten_compact_read(
 
     match input {
         TensorRead::Tensor(tensor) => match tensor.dtype() {
+            #[cfg(feature = "dtype-f32")]
             DType::F32 => flatten!(
                 F32,
                 tensor
@@ -125,6 +132,7 @@ fn flatten_compact_read(
                     .ok_or_else(|| read_refusal(tensor))?
                     .as_view()
             ),
+            #[cfg(feature = "dtype-f64")]
             DType::F64 => flatten!(
                 F64,
                 tensor
@@ -132,6 +140,7 @@ fn flatten_compact_read(
                     .ok_or_else(|| read_refusal(tensor))?
                     .as_view()
             ),
+            #[cfg(feature = "dtype-i32")]
             DType::I32 => flatten!(
                 I32,
                 tensor
@@ -139,6 +148,7 @@ fn flatten_compact_read(
                     .ok_or_else(|| read_refusal(tensor))?
                     .as_view()
             ),
+            #[cfg(feature = "dtype-i64")]
             DType::I64 => flatten!(
                 I64,
                 tensor
@@ -146,6 +156,7 @@ fn flatten_compact_read(
                     .ok_or_else(|| read_refusal(tensor))?
                     .as_view()
             ),
+            #[cfg(feature = "dtype-bool")]
             DType::Bool => flatten!(
                 Bool,
                 tensor
@@ -153,6 +164,7 @@ fn flatten_compact_read(
                     .ok_or_else(|| read_refusal(tensor))?
                     .as_view()
             ),
+            #[cfg(feature = "dtype-c32")]
             DType::C32 => flatten!(
                 C32,
                 tensor
@@ -160,6 +172,7 @@ fn flatten_compact_read(
                     .ok_or_else(|| read_refusal(tensor))?
                     .as_view()
             ),
+            #[cfg(feature = "dtype-c64")]
             DType::C64 => flatten!(
                 C64,
                 tensor
@@ -169,14 +182,25 @@ fn flatten_compact_read(
             ),
             // A caller-owned payload has no compact runtime read.
             DType::External(_) => Err(read_refusal(tensor)),
+            #[allow(unreachable_patterns)]
+            other => Err(tenferro_cpu_basic::dtype_disabled("read_refusal", other)),
         },
+        #[cfg(feature = "dtype-f32")]
         TensorRead::View(TensorView::F32(view)) => flatten!(F32, view),
+        #[cfg(feature = "dtype-f64")]
         TensorRead::View(TensorView::F64(view)) => flatten!(F64, view),
+        #[cfg(feature = "dtype-i32")]
         TensorRead::View(TensorView::I32(view)) => flatten!(I32, view),
+        #[cfg(feature = "dtype-i64")]
         TensorRead::View(TensorView::I64(view)) => flatten!(I64, view),
+        #[cfg(feature = "dtype-bool")]
         TensorRead::View(TensorView::Bool(view)) => flatten!(Bool, view),
+        #[cfg(feature = "dtype-c32")]
         TensorRead::View(TensorView::C32(view)) => flatten!(C32, view),
+        #[cfg(feature = "dtype-c64")]
         TensorRead::View(TensorView::C64(view)) => flatten!(C64, view),
+        #[allow(unreachable_patterns)]
+        TensorRead::View(other) => Err(tenferro_cpu_basic::dtype_disabled("cpu", other.dtype())),
     }
 }
 
@@ -209,6 +233,59 @@ impl CpuEngine {
         let (exec, buffers, plans, broken) = self.parts();
         guard_unwind(buffers, broken, |buffers| {
             op(exec.into_token(), buffers, plans)
+        })
+    }
+
+    /// The compact rank-2 `f64`/`c64` fast path of `dot_general_read_into_accum`.
+    ///
+    /// `None` means the request is not one the engine's L1 table specialises (or
+    /// failed its one-time validation), and the caller runs the general path.
+    fn dot_rank2_l1(
+        &mut self,
+        lhs: &TensorRead<'_>,
+        rhs: &TensorRead<'_>,
+        config: &DotGeneralConfig,
+        accumulation: &DotGeneralAccumulation,
+        out: &mut TensorWrite<'_>,
+    ) -> Option<crate::Result<()>> {
+        // Cheap screen before the provider bundle is minted.
+        let (TensorRead::Tensor(l), TensorRead::Tensor(_), TensorWrite::Tensor(_)) =
+            (lhs, rhs, &*out)
+        else {
+            return None;
+        };
+        if !matches!(l.dtype(), DType::F64 | DType::C64 | DType::F32 | DType::C32)
+            || l.shape().len() != 2
+        {
+            return None;
+        }
+        self.check_entry("dot_general").ok()?;
+        let _retention = self
+            .resources
+            .retention_guard(self.buffers.max_retained_capacity_bytes());
+        let mut exec = self.resources.exec(self.batch_policy);
+        let plans = &self.plans;
+        let l1 = &mut self.dot_l1;
+        guard_unwind(&mut self.buffers, &mut self.broken, |_| {
+            l1.run(
+                &mut exec,
+                plans,
+                lhs,
+                rhs,
+                config,
+                accumulation,
+                out,
+                || {
+                    eager_dot_cache_slot(
+                        plans.contraction_capacity(),
+                        lhs,
+                        rhs,
+                        config,
+                        accumulation.lhs_conj,
+                        accumulation.rhs_conj,
+                    )
+                },
+            )
         })
     }
 
@@ -287,6 +364,14 @@ impl TensorElementwise for CpuEngine {
     }
 
     fn add_read(&mut self, lhs: TensorRead<'_>, rhs: TensorRead<'_>) -> crate::Result<Tensor> {
+        // Two owned tensors need no view: borrow them and skip moving the reads
+        // through the closure and the dispatch below (#2769 D2).
+        if let (TensorRead::Tensor(l), TensorRead::Tensor(r)) = (&lhs, &rhs) {
+            let (l, r): (&Tensor, &Tensor) = (l, r);
+            return self.run_native_with_exec(|exec, buffers| {
+                elementwise::add_with_pool(buffers, l, r, exec)
+            });
+        }
         self.run_native_with_exec(|exec, buffers| {
             elementwise::add_read_with_pool(buffers, lhs, rhs, exec)
         })
@@ -466,8 +551,16 @@ impl TensorReduction for CpuEngine {
     // Reduction
 
     fn reduce_sum_read(&mut self, input: TensorRead<'_>, axes: &[usize]) -> crate::Result<Tensor> {
-        self.run_native_with_exec(|exec, buffers| {
-            reduction::reduce_sum_read(buffers, input, axes, exec)
+        // An owned tensor with axes to reduce goes straight to `reduce_sum`, which
+        // validates the axes itself (#2769 D2).
+        if let (TensorRead::Tensor(t), false) = (&input, axes.is_empty()) {
+            let t: &Tensor = t;
+            return self.run_native_with_plans(|exec, _buffers, plans| {
+                reduction::reduce_sum_planned(Some(plans), t, axes, exec)
+            });
+        }
+        self.run_native_with_plans(|exec, buffers, plans| {
+            reduction::reduce_sum_read(Some(plans), buffers, input, axes, exec)
         })
     }
 
@@ -512,7 +605,7 @@ impl CpuEngine {
     ) -> crate::Result<Tensor> {
         let dtype = lhs.dtype();
         if rhs.dtype() != dtype {
-            return Err(crate::Error::dtype_mismatch(
+            return Err(tenferro_cpu_basic::dtype_mismatch_or_disabled(
                 "dot_general",
                 dtype,
                 rhs.dtype(),
@@ -645,8 +738,11 @@ impl TensorDot for CpuEngine {
         rhs: TensorRead<'_>,
         config: &DotGeneralConfig,
         accumulation: DotGeneralAccumulation,
-        out: TensorWrite<'_>,
+        mut out: TensorWrite<'_>,
     ) -> crate::Result<()> {
+        if let Some(result) = self.dot_rank2_l1(&lhs, &rhs, config, &accumulation, &mut out) {
+            return result;
+        }
         let slot = eager_dot_cache_slot(
             self.plans.contraction_capacity(),
             &lhs,
@@ -751,26 +847,36 @@ impl SessionCachedDot for CpuEngine {
         accumulation: DotGeneralAccumulation,
         out: TensorWrite<'_>,
     ) -> crate::Result<()> {
+        let mut out = out;
         if matches!(
             lhs.dtype(),
             DType::F32 | DType::F64 | DType::C32 | DType::C64
         ) {
             return self.run_contraction(|exec, _buffers, plans| {
+                let validated = crate::dot_runtime::validate_dot_general(
+                    &lhs,
+                    &rhs,
+                    &out,
+                    config,
+                    accumulation,
+                )?;
                 crate::contraction::dot_into(
                     exec,
                     plans,
                     cache_slot,
-                    lhs,
-                    rhs,
+                    &lhs,
+                    &rhs,
                     config,
                     accumulation,
-                    out,
+                    &validated,
+                    &mut out,
                 )
+                .map(|_route| ())
             });
         }
         // Only floating and complex contractions have a CPU numerical route;
         // integer and Bool operands are rejected before the output is touched.
-        Err(crate::Error::unsupported_dtype(
+        Err(tenferro_cpu_basic::unsupported_dtype_or_disabled(
             "dot_general",
             lhs.dtype(),
             crate::cpu_contraction_unsupported_dtype_message(lhs.dtype()),
@@ -967,9 +1073,19 @@ impl TensorFusion for CpuEngine {
         inputs: &[&Tensor],
         plan: &ElementwiseFusionPlan,
     ) -> crate::Result<Option<Vec<Tensor>>> {
-        self.run_native_with_exec(|exec, buffers| {
-            tenferro_cpu_fused::elementwise_fusion_with_pool(buffers, inputs, plan, exec)
-        })
+        // Without the `fused` feature this engine offers no fusion: `Ok(None)` is the trait's own
+        // answer for "not executed here", so the caller runs the unfused ops.
+        #[cfg(feature = "fused")]
+        {
+            self.run_native_with_exec(|exec, buffers| {
+                tenferro_cpu_fused::elementwise_fusion_with_pool(buffers, inputs, plan, exec)
+            })
+        }
+        #[cfg(not(feature = "fused"))]
+        {
+            let _ = (inputs, plan);
+            Ok(None)
+        }
     }
 
     fn execute_broadcast_multiply(
@@ -1070,9 +1186,19 @@ impl Engine for CpuEngine {
         input: TensorRead<'_>,
     ) -> crate::Result<Option<Tensor>> {
         crate::blas1::validate_cpu_read(op.label(), &input)?;
-        self.run_native_with_exec(|exec, buffers| {
-            activation::fused_activation_read_with_pool(buffers, op, input, exec)
-        })
+        // Without the `nn` feature there is no fused kernel: `Ok(None)` is the trait's answer for
+        // "no fused path", and the caller keeps the composite formulation.
+        #[cfg(feature = "nn")]
+        {
+            self.run_native_with_exec(|exec, buffers| {
+                activation::fused_activation_read_with_pool(buffers, op, input, exec)
+            })
+        }
+        #[cfg(not(feature = "nn"))]
+        {
+            let _ = (op, input);
+            Ok(None)
+        }
     }
 
     fn softmax_read(
@@ -1081,9 +1207,18 @@ impl Engine for CpuEngine {
         axis: usize,
     ) -> crate::Result<Option<Tensor>> {
         crate::blas1::validate_cpu_read("softmax", &input)?;
-        self.run_native_with_exec(|exec, buffers| {
-            softmax::softmax_read_with_pool(buffers, input, axis, exec)
-        })
+        // As for `fused_activation_read`: without `nn`, `Ok(None)` keeps the composite softmax.
+        #[cfg(feature = "nn")]
+        {
+            self.run_native_with_exec(|exec, buffers| {
+                softmax::softmax_read_with_pool(buffers, input, axis, exec)
+            })
+        }
+        #[cfg(not(feature = "nn"))]
+        {
+            let _ = (input, axis);
+            Ok(None)
+        }
     }
 
     fn axpby_read_into_accum(

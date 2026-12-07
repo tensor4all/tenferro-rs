@@ -2,8 +2,8 @@
 
 use tenferro_runtime::error::Result;
 use tenferro_runtime::{
-    CompiledGraph, DType, Error, ErrorPhase, ExecutionEngine, GraphCompiler, Runtime, Tensor,
-    TensorRead, TracedTensor,
+    CompiledGraph, Error, ErrorPhase, ExecutionEngine, GraphCompiler, Runtime, Tensor, TensorRead,
+    TracedTensor,
 };
 
 pub fn runtime_from_cpu_backend(backend: &tenferro_cpu::CpuEngine) -> Runtime {
@@ -149,7 +149,7 @@ pub trait RunTraced {
 impl RunTraced for TracedTensor {
     fn run_with(&self, runtime: &Runtime) -> Result<Tensor> {
         let mut compiler = GraphCompiler::new();
-        let program = compiler.compile(self)?;
+        let program = compiler.compile(&[self], &[])?;
         run_compiled_one(runtime, &program, &[])
     }
 
@@ -158,17 +158,13 @@ impl RunTraced for TracedTensor {
         runtime: &Runtime,
         bindings: &[(&TracedTensor, &Tensor)],
     ) -> Result<Tensor> {
-        let spec_storage: Vec<(&TracedTensor, DType, Vec<usize>)> = bindings
+        let declared: Vec<&TracedTensor> = bindings
             .iter()
-            .map(|(placeholder, tensor)| (*placeholder, tensor.dtype(), tensor.shape().to_vec()))
-            .collect();
-        let specs: Vec<(&TracedTensor, DType, &[usize])> = spec_storage
-            .iter()
-            .map(|(placeholder, dtype, shape)| (*placeholder, *dtype, shape.as_slice()))
+            .map(|(placeholder, _)| *placeholder)
             .collect();
 
         let mut compiler = GraphCompiler::new();
-        let program = compiler.compile_with_input_specs(self, &specs)?;
+        let program = compiler.compile(&[self], &declared)?;
         let input_refs: Vec<&Tensor> = bindings.iter().map(|(_, tensor)| *tensor).collect();
         run_compiled_one(runtime, &program, &input_refs)
     }
@@ -183,6 +179,6 @@ impl RunTraced for TracedTensor {
 /// executor state, or a typed backend error from execution.
 pub fn run_many_traced_with(runtime: &Runtime, outputs: &[&TracedTensor]) -> Result<Vec<Tensor>> {
     let mut compiler = GraphCompiler::new();
-    let program = compiler.compile_many(outputs)?;
+    let program = compiler.compile(outputs, &[])?;
     run_on_cpu(runtime, &program, &[])
 }

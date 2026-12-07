@@ -57,15 +57,19 @@ pub(crate) fn axpby_read_into_accum(
         // view, which copies nothing. The dense path below then covers the
         // both-compact case only.
         return match (x.dtype(), alpha, beta) {
+            #[cfg(feature = "dtype-f32")]
             (DType::F32, ContractionScalar::F32(alpha), ContractionScalar::F32(beta)) => {
                 axpby_strided_write_f32(x, y, alpha, beta, exec)
             }
+            #[cfg(feature = "dtype-f64")]
             (DType::F64, ContractionScalar::F64(alpha), ContractionScalar::F64(beta)) => {
                 axpby_strided_write_f64(x, y, alpha, beta, exec)
             }
+            #[cfg(feature = "dtype-c32")]
             (DType::C32, ContractionScalar::C32(alpha), ContractionScalar::C32(beta)) => {
                 axpby_strided_write_c32(x, y, alpha, beta, exec)
             }
+            #[cfg(feature = "dtype-c64")]
             (DType::C64, ContractionScalar::C64(alpha), ContractionScalar::C64(beta)) => {
                 axpby_strided_write_c64(x, y, alpha, beta, exec)
             }
@@ -77,18 +81,22 @@ pub(crate) fn axpby_read_into_accum(
         };
     }
     match (x.dtype(), alpha, beta) {
+        #[cfg(feature = "dtype-f32")]
         (DType::F32, ContractionScalar::F32(alpha), ContractionScalar::F32(beta)) => {
             let x_data = x.as_slice::<f32>()?;
             axpby_write_f32(x_data, y, alpha, beta, exec)
         }
+        #[cfg(feature = "dtype-f64")]
         (DType::F64, ContractionScalar::F64(alpha), ContractionScalar::F64(beta)) => {
             let x_data = x.as_slice::<f64>()?;
             axpby_write_f64(x_data, y, alpha, beta, exec)
         }
+        #[cfg(feature = "dtype-c32")]
         (DType::C32, ContractionScalar::C32(alpha), ContractionScalar::C32(beta)) => {
             let x_data = x.as_slice::<Complex32>()?;
             axpby_write_c32(x_data, y, alpha, beta, exec)
         }
+        #[cfg(feature = "dtype-c64")]
         (DType::C64, ContractionScalar::C64(alpha), ContractionScalar::C64(beta)) => {
             let x_data = x.as_slice::<Complex64>()?;
             axpby_write_c64(x_data, y, alpha, beta, exec)
@@ -279,15 +287,19 @@ pub(crate) fn scale_read_into(
         // A compact owned destination is exposed as its own view, which copies
         // nothing. The dense path below then covers the both-compact case only.
         return match (x.dtype(), alpha) {
+            #[cfg(feature = "dtype-f32")]
             (DType::F32, ContractionScalar::F32(alpha)) => {
                 scale_strided_write_f32(x, y, alpha, exec)
             }
+            #[cfg(feature = "dtype-f64")]
             (DType::F64, ContractionScalar::F64(alpha)) => {
                 scale_strided_write_f64(x, y, alpha, exec)
             }
+            #[cfg(feature = "dtype-c32")]
             (DType::C32, ContractionScalar::C32(alpha)) => {
                 scale_strided_write_c32(x, y, alpha, exec)
             }
+            #[cfg(feature = "dtype-c64")]
             (DType::C64, ContractionScalar::C64(alpha)) => {
                 scale_strided_write_c64(x, y, alpha, exec)
             }
@@ -299,18 +311,22 @@ pub(crate) fn scale_read_into(
         };
     }
     match (x.dtype(), alpha) {
+        #[cfg(feature = "dtype-f32")]
         (DType::F32, ContractionScalar::F32(alpha)) => {
             let x_data = x.as_slice::<f32>()?;
             scale_write_f32(x_data, y, alpha, exec)
         }
+        #[cfg(feature = "dtype-f64")]
         (DType::F64, ContractionScalar::F64(alpha)) => {
             let x_data = x.as_slice::<f64>()?;
             scale_write_f64(x_data, y, alpha, exec)
         }
+        #[cfg(feature = "dtype-c32")]
         (DType::C32, ContractionScalar::C32(alpha)) => {
             let x_data = x.as_slice::<Complex32>()?;
             scale_write_c32(x_data, y, alpha, exec)
         }
+        #[cfg(feature = "dtype-c64")]
         (DType::C64, ContractionScalar::C64(alpha)) => {
             let x_data = x.as_slice::<Complex64>()?;
             scale_write_c64(x_data, y, alpha, exec)

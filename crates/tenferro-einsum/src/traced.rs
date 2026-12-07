@@ -9,11 +9,11 @@ use tenferro_runtime::{TraceContext, TraceValue, TracedTensor};
 use tenferro_tensor::{ErrorKind, ValidationKind};
 
 use crate::cache::{
-    einsum_notation_retained_bytes, saturating_sum, ParsedEinsum, EINSUM_EXTENSION_FAMILY_ID,
-    EINSUM_PARSE_CACHE,
+    einsum_notation_retained_bytes, saturating_sum, ParsedEinsum, EINSUM_PARSE_CACHE,
 };
 use crate::ellipsis::{notation_without_ellipsis, resolve_einsum_notation};
 use crate::extension::EinsumExtensionOp;
+use crate::family::EINSUM_EXTENSION_FAMILY_ID;
 use crate::optimize::{plan_spec_from_optimize, resolve_einsum_strategy_with_spec};
 use crate::{
     parse_einsum_notation, EinsumAxis, EinsumNotation, EinsumOptimize, EinsumSubscripts, Error,

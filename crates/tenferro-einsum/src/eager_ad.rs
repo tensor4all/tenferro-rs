@@ -27,12 +27,10 @@ use tenferro_tensor::{ErrorKind, ShapeMismatch, ValidationError, ValidationKind}
 
 use crate::binary_dot::{try_build_exact_output_binary_dot_plan, BinaryDotOperandOrder};
 use crate::builder::build_einsum_graph;
-use crate::cache::{
-    saturating_sum, vec_retained_bytes, EINSUM_EAGER_EXPANDED_PROGRAMS_CACHE,
-    EINSUM_EXTENSION_FAMILY_ID,
-};
+use crate::cache::{saturating_sum, vec_retained_bytes, EINSUM_EAGER_EXPANDED_PROGRAMS_CACHE};
 use crate::ellipsis::resolve_einsum_notation;
 use crate::extension::EinsumExtensionOp;
+use crate::family::EINSUM_EXTENSION_FAMILY_ID;
 use crate::optimize::{
     default_auto_options, hash_einsum_plan_spec, plan_specs_equal, resolve_plan_spec,
     EinsumPlanSpec,

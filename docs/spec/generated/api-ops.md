@@ -36,9 +36,9 @@ suffix: it is a receiver type, an options field or a `Dest` value.
 
 | Op | concrete | traced | eager | Suffixes |
 |---|---|---|---|---|
-| `svd` | LinalgOps | TracedLinalgOps | EagerLinalgOps | `svd`, `svd_with` |
-| `svdvals` | LinalgOps | TracedLinalgOps | EagerLinalgOps | `svdvals`, `svdvals_with` |
-| `qr` | LinalgOps | TracedLinalgOps | EagerLinalgOps | `qr`, `qr_with` |
+| `svd` | LinalgOps | TracedLinalgOps | EagerLinalgOps | `svd`, `svd_with`, `svd_into` (overwrite) |
+| `svdvals` | LinalgOps | TracedLinalgOps | EagerLinalgOps | `svdvals`, `svdvals_with`, `svdvals_into` (overwrite) |
+| `qr` | LinalgOps | TracedLinalgOps | EagerLinalgOps | `qr`, `qr_with`, `qr_into` (overwrite) |
 | `householder_qr` | LinalgOps | TracedLinalgOps | EagerLinalgOps | `householder_qr` |
 | `rank_revealing_qr` | LinalgOps | TracedLinalgOps | EagerLinalgOps | `rank_revealing_qr`, `rank_revealing_qr_with` |
 | `lu` | LinalgOps | TracedLinalgOps | EagerLinalgOps | `lu` |
@@ -47,12 +47,12 @@ suffix: it is a receiver type, an options field or a `Dest` value.
 | `full_piv_lu_solve` | LinalgOps | TracedLinalgOps | EagerLinalgOps | `full_piv_lu_solve` |
 | `solve` | LinalgOps | TracedLinalgOps | EagerLinalgOps | `solve`, `solve_into` (overwrite) |
 | `lstsq` | LinalgOps | TracedLinalgOps | EagerLinalgOps | `lstsq` |
-| `triangular_solve` | LinalgOps | TracedLinalgOps | EagerLinalgOps | `triangular_solve`, `triangular_solve_with` |
-| `cholesky` | LinalgOps | TracedLinalgOps | EagerLinalgOps | `cholesky`, `cholesky_with` |
+| `triangular_solve` | LinalgOps | TracedLinalgOps | EagerLinalgOps | `triangular_solve`, `triangular_solve_with`, `triangular_solve_into` (overwrite) |
+| `cholesky` | LinalgOps | TracedLinalgOps | EagerLinalgOps | `cholesky`, `cholesky_with`, `cholesky_into` (overwrite) |
 | `eig` | LinalgOps | TracedLinalgOps | EagerLinalgOps | `eig` |
 | `eigvals` | LinalgOps | TracedLinalgOps | EagerLinalgOps | `eigvals` |
-| `eigh` | LinalgOps | TracedLinalgOps | EagerLinalgOps | `eigh`, `eigh_with` |
-| `eigvalsh` | LinalgOps | TracedLinalgOps | EagerLinalgOps | `eigvalsh`, `eigvalsh_with` |
+| `eigh` | LinalgOps | TracedLinalgOps | EagerLinalgOps | `eigh`, `eigh_with`, `eigh_into` (overwrite) |
+| `eigvalsh` | LinalgOps | TracedLinalgOps | EagerLinalgOps | `eigvalsh`, `eigvalsh_with`, `eigvalsh_into` (overwrite) |
 | `slogdet` | LinalgOps | TracedLinalgOps | EagerLinalgOps | `slogdet` |
 | `det` | LinalgOps | TracedLinalgOps | EagerLinalgOps | `det` |
 | `inv` | LinalgOps | TracedLinalgOps | EagerLinalgOps | `inv` |
@@ -61,41 +61,44 @@ suffix: it is a receiver type, an options field or a `Dest` value.
 
 ### svd
 
-Singular value decomposition `a = u diag(s) vh`; `SvdShape::Full` returns the full-matrices factors.
+Singular value decomposition `a = u diag(s) vh`; `SvdShape::Full` returns the full-matrices factors. `svd_into` overwrites one destination per output.
 
 - Options: `SvdOptions`
 - Output: `Svd<V, R>`
 - Dtypes: `a`: f32, f64, Complex32 or Complex64. `u` and `vh` have the dtype of `a`; `s` is real.
-- Layout: A rank-2 matrix with non-negative strides (compact, transposed or any strided view) is read in place; a negative stride, or a batched input (rank >= 3), is gathered once into a compact buffer of the same placement and dtype before the computation. Operands stay on their device; nothing is transferred. In a lane (`CpuEngine::with_lanes`), a negative-stride input is gathered once into the lane's pool; zero steady-state allocation is promised only for non-negative strides. A batched operand is read in place in a lane.
+- Layout: A rank-2 matrix with non-negative strides (compact, transposed or any strided view) is read in place; a negative stride, or a batched input (rank >= 3), is gathered once into a compact buffer of the same placement and dtype before the computation. Operands stay on their device; nothing is transferred. In a lane (`CpuEngine::with_lanes`), a negative-stride input is gathered once into the lane's pool; zero steady-state allocation is promised only for non-negative strides. A batched operand is read in place in a lane. `svd_into` writes straight into the destinations when all are compact column-major tensors of the output shapes and the options are the defaults (thin); otherwise it computes the decomposition and copies it in. The contents of the destinations are unspecified when the call fails.
 - Errors: `Validation`, `Unsupported`, `NumericalFailure(NonConvergence)`
 - Omissions:
   - `SvdShape::Full` combined with a non-default `gauge`, `derivative_eps` or `driver` returns `Unsupported`: the full-matrices route has no gauge or derivative regularization yet
   - `SvdShape::Full` has no derivative: differentiating through it is unsupported
   - lanes (`CpuEngine::with_lanes`): `SvdShape::Thin`, `SvdShape::Full` and the gauge are available
+  - `svd_into` accepts only `Dest::Overwrite` (for every destination); `Accumulate` and `Scaled` return `Unsupported` before any destination is touched
 
 ### svdvals
 
-Singular values only, in descending order.
+Singular values only, in descending order. `svdvals_into` overwrites a destination.
 
 - Options: `SvdvalsOptions`
 - Output: `R`
 - Dtypes: `a`: f32, f64, Complex32 or Complex64. The result is real.
-- Layout: A rank-2 matrix with non-negative strides (compact, transposed or any strided view) is read in place; a negative stride, or a batched input (rank >= 3), is gathered once into a compact buffer of the same placement and dtype before the computation. Operands stay on their device; nothing is transferred. In a lane (`CpuEngine::with_lanes`), a negative-stride input is gathered once into the lane's pool; zero steady-state allocation is promised only for non-negative strides. A batched operand is read in place in a lane.
+- Layout: A rank-2 matrix with non-negative strides (compact, transposed or any strided view) is read in place; a negative stride, or a batched input (rank >= 3), is gathered once into a compact buffer of the same placement and dtype before the computation. Operands stay on their device; nothing is transferred. In a lane (`CpuEngine::with_lanes`), a negative-stride input is gathered once into the lane's pool; zero steady-state allocation is promised only for non-negative strides. A batched operand is read in place in a lane. `svdvals_into` writes straight into `dest` when it is a compact column-major tensor of the shape of the result; otherwise it computes the singular values and copies them in. The contents of `dest` are unspecified when the call fails.
 - Errors: `Validation`, `Unsupported`, `NumericalFailure(NonConvergence)`
 - Omissions:
   - `driver` is a hint for providers that can choose a driver; the current CPU provider ignores it
+  - `svdvals_into` accepts only `Dest::Overwrite` (for every destination); `Accumulate` and `Scaled` return `Unsupported` before any destination is touched
 
 ### qr
 
-Thin QR factorization `a = q r`.
+Thin QR factorization `a = q r`. `qr_into` overwrites one destination per output.
 
 - Options: `QrOptions`
 - Output: `Qr<V>`
 - Dtypes: `a`: f32, f64, Complex32 or Complex64. `q` and `r` have the dtype of `a`.
-- Layout: A rank-2 matrix with non-negative strides (compact, transposed or any strided view) is read in place; a negative stride, or a batched input (rank >= 3), is gathered once into a compact buffer of the same placement and dtype before the computation. Operands stay on their device; nothing is transferred. In a lane (`CpuEngine::with_lanes`), a negative-stride input is gathered once into the lane's pool; zero steady-state allocation is promised only for non-negative strides. A batched operand is read in place in a lane.
+- Layout: A rank-2 matrix with non-negative strides (compact, transposed or any strided view) is read in place; a negative stride, or a batched input (rank >= 3), is gathered once into a compact buffer of the same placement and dtype before the computation. Operands stay on their device; nothing is transferred. In a lane (`CpuEngine::with_lanes`), a negative-stride input is gathered once into the lane's pool; zero steady-state allocation is promised only for non-negative strides. A batched operand is read in place in a lane. `qr_into` writes straight into the destinations when both are compact column-major tensors of the output shapes and the options are the defaults; otherwise it computes the factorization and copies it in. The contents of the destinations are unspecified when the call fails.
 - Errors: `Validation`, `Unsupported`
 - Omissions:
   - lanes (`CpuEngine::with_lanes`): only the default `QrOptions` run in a lane; a non-default gauge returns `Unsupported`
+  - `qr_into` accepts only `Dest::Overwrite` (for every destination); `Accumulate` and `Scaled` return `Unsupported` before any destination is touched
 
 ### householder_qr
 
@@ -200,27 +203,29 @@ Least-squares solution of `a x = b` for a tall or square, full-column-rank `a` (
 
 ### triangular_solve
 
-Solves a triangular system with `a` (or its transpose) on the chosen side; only the selected triangle of `a` is read.
+Solves a triangular system with `a` (or its transpose) on the chosen side; only the selected triangle of `a` is read. `triangular_solve_into` overwrites a destination.
 
 - Options: `TriangularSolveOptions`
 - Output: `V`
 - Dtypes: `a` and `b`: the same dtype, one of f32, f64, Complex32 or Complex64. `x` has that dtype.
-- Layout: A rank-2 `a` with non-negative strides is read in place and a rank-2 `b` is gathered straight into the right-hand side; any other shape or layout is gathered once into compact buffers of the same placement and dtype. Operands stay on their device; nothing is transferred.
+- Layout: A rank-2 `a` with non-negative strides is read in place and a rank-2 `b` is gathered straight into the right-hand side; any other shape or layout is gathered once into compact buffers of the same placement and dtype. Operands stay on their device; nothing is transferred. `triangular_solve_into` writes the solution straight into `dest` when `dest` is a compact column-major tensor of the shape of `b`; otherwise, and for the adjoint of a complex `a`, it computes the solution and copies it in. The contents of `dest` are unspecified when the call fails.
 - Errors: `Validation`, `Unsupported`, `NumericalFailure(Singular)`
 - Omissions:
   - lanes (`CpuEngine::with_lanes`): not available; returns `Unsupported`
+  - `triangular_solve_into` accepts only `Dest::Overwrite` (for every destination); `Accumulate` and `Scaled` return `Unsupported` before any destination is touched
 
 ### cholesky
 
-Cholesky factor of a Hermitian positive-definite matrix: `l` (lower) or `u = l^H` (upper).
+Cholesky factor of a Hermitian positive-definite matrix: `l` (lower) or `u = l^H` (upper). `cholesky_into` overwrites a destination.
 
 - Options: `CholeskyOptions`
 - Output: `V`
 - Dtypes: `a`: f32, f64, Complex32 or Complex64. `l` has the dtype of `a`.
-- Layout: A rank-2 matrix with non-negative strides (compact, transposed or any strided view) is read in place; a negative stride, or a batched input (rank >= 3), is gathered once into a compact buffer of the same placement and dtype before the computation. Operands stay on their device; nothing is transferred.
+- Layout: A rank-2 matrix with non-negative strides (compact, transposed or any strided view) is read in place; a negative stride, or a batched input (rank >= 3), is gathered once into a compact buffer of the same placement and dtype before the computation. Operands stay on their device; nothing is transferred. `cholesky_into` writes the lower factor straight into `dest` when `dest` is a compact column-major tensor of the shape of `a` (batched inputs included); otherwise, and for the upper factor, it computes the factor and copies it in. The contents of `dest` are unspecified when the call fails.
 - Errors: `Validation`, `Unsupported`, `NumericalFailure(NonConvergence)`
 - Omissions:
   - lanes (`CpuEngine::with_lanes`): not available; returns `Unsupported`
+  - `cholesky_into` accepts only `Dest::Overwrite` (for every destination); `Accumulate` and `Scaled` return `Unsupported` before any destination is touched
 
 ### eig
 
@@ -247,28 +252,30 @@ Eigenvalues of a general matrix, as complex numbers.
 
 ### eigh
 
-Eigendecomposition of a Hermitian matrix (the triangle named by `EighOptions::uplo` is read, lower by default); `values` are real and ascending.
+Eigendecomposition of a Hermitian matrix (the triangle named by `EighOptions::uplo` is read, lower by default); `values` are real and ascending. `eigh_into` overwrites one destination per output.
 
 - Options: `EighOptions`
 - Output: `Eigh<V, R>`
 - Dtypes: `a`: f32, f64, Complex32 or Complex64. `vectors` has the dtype of `a`; `values` is real.
-- Layout: A rank-2 matrix with non-negative strides (compact, transposed or any strided view) is read in place; a negative stride, or a batched input (rank >= 3), is gathered once into a compact buffer of the same placement and dtype before the computation. Operands stay on their device; nothing is transferred. In a lane (`CpuEngine::with_lanes`), a negative-stride input is gathered once into the lane's pool; zero steady-state allocation is promised only for non-negative strides. A batched operand is read in place in a lane.
+- Layout: A rank-2 matrix with non-negative strides (compact, transposed or any strided view) is read in place; a negative stride, or a batched input (rank >= 3), is gathered once into a compact buffer of the same placement and dtype before the computation. Operands stay on their device; nothing is transferred. In a lane (`CpuEngine::with_lanes`), a negative-stride input is gathered once into the lane's pool; zero steady-state allocation is promised only for non-negative strides. A batched operand is read in place in a lane. `eigh_into` writes straight into the destinations when both are compact column-major tensors of the output shapes and the options are the defaults; otherwise it computes the decomposition and copies it in. The contents of the destinations are unspecified when the call fails.
 - Errors: `Validation`, `Unsupported`, `NumericalFailure(NonConvergence)`
 - Omissions:
   - `driver` is a hint for providers that can choose a driver; the current CPU provider ignores it
   - lanes (`CpuEngine::with_lanes`): `EighOptions::uplo(Uplo::Upper)` returns `Unsupported`; the lane provider reads the lower triangle and a lane cannot conjugate and transpose the operand
+  - `eigh_into` accepts only `Dest::Overwrite` (for every destination); `Accumulate` and `Scaled` return `Unsupported` before any destination is touched
 
 ### eigvalsh
 
-Eigenvalues of a Hermitian matrix (the lower triangle is read), real and ascending.
+Eigenvalues of a Hermitian matrix (the lower triangle is read), real and ascending. `eigvalsh_into` overwrites a destination.
 
 - Options: `EigvalshOptions`
 - Output: `R`
 - Dtypes: `a`: f32, f64, Complex32 or Complex64. The result is real.
-- Layout: A rank-2 matrix with non-negative strides (compact, transposed or any strided view) is read in place; a negative stride, or a batched input (rank >= 3), is gathered once into a compact buffer of the same placement and dtype before the computation. Operands stay on their device; nothing is transferred. In a lane (`CpuEngine::with_lanes`), a negative-stride input is gathered once into the lane's pool; zero steady-state allocation is promised only for non-negative strides. A batched operand is read in place in a lane.
+- Layout: A rank-2 matrix with non-negative strides (compact, transposed or any strided view) is read in place; a negative stride, or a batched input (rank >= 3), is gathered once into a compact buffer of the same placement and dtype before the computation. Operands stay on their device; nothing is transferred. In a lane (`CpuEngine::with_lanes`), a negative-stride input is gathered once into the lane's pool; zero steady-state allocation is promised only for non-negative strides. A batched operand is read in place in a lane. `eigvalsh_into` writes straight into `dest` when it is a compact column-major tensor of the shape of the result; otherwise it computes the eigenvalues and copies them in. The contents of `dest` are unspecified when the call fails.
 - Errors: `Validation`, `Unsupported`, `NumericalFailure(NonConvergence)`
 - Omissions:
   - `driver` is a hint for providers that can choose a driver; the current CPU provider ignores it
+  - `eigvalsh_into` accepts only `Dest::Overwrite` (for every destination); `Accumulate` and `Scaled` return `Unsupported` before any destination is touched
 
 ### slogdet
 
@@ -1255,7 +1262,7 @@ Zero-pad a signed axis to the size of a reference tensor.
 | ID | Status | Symbols | Scope | Category | Owner | Reason | Verification | Exit condition |
 |---|---|---|---|---|---|---|---|---|
 | E03 | retained | `tenferro_einsum::ConcreteEinsumPlan::clear_cpu_cache`<br>`tenferro_einsum::ConcreteEinsumPlan::cpu_cache_stats` | plan-cache owner methods of the concrete einsum plan (clearing and inspecting the cache) | cache owner \| inherent method | `tenferro_einsum::concrete` | the plan owns its CPU numerical descriptor cache; a cache owner exposes its cache, and clearing or inspecting it is not a tensor operation and has no options, inputs or destination | the einsum registry tests, the cache tests and the doctests of both methods; the plan's execute/execute_into follow the grammar (inputs, exec, dest) | kept while ConcreteEinsumPlan owns a CPU cache |
-| E04 | retained | `tenferro_runtime::TraceContext`<br>`tenferro_runtime::GraphCompiler::compile`<br>`tenferro_runtime::GraphCompiler::compile_many`<br>`tenferro_runtime::Runtime::prepare`<br>`tenferro_runtime::Runtime::run`<br>`tenferro_runtime::TraceContext::finish` | trace, compile, prepare and run lifecycle | lifecycle \| builder | `tenferro_runtime::{trace, graph, runtime}` | program construction and execution are not tensor operations; their shapes are fixed by the runtime lifecycle tests | the runtime lifecycle tests; no automated signature gate (the former snapshot diff was removed in #2663) | kept |
+| E04 | retained | `tenferro_runtime::TraceContext`<br>`tenferro_runtime::GraphCompiler::compile`<br>`tenferro_runtime::Runtime::prepare`<br>`tenferro_runtime::Runtime::run`<br>`tenferro_runtime::TraceContext::finish` | trace, compile, prepare and run lifecycle | lifecycle \| builder | `tenferro_runtime::{trace, graph, runtime}` | program construction and execution are not tensor operations; their shapes are fixed by the runtime lifecycle tests | the runtime lifecycle tests; no automated signature gate (the former snapshot diff was removed in #2663) | kept |
 | E05 | retained | `tenferro_tensor::Tensor::shape`<br>`tenferro_tensor::Tensor::dtype`<br>`tenferro_tensor::TypedTensor::as_view`<br>`tenferro_tensor::TypedTensorView::transpose_view`<br>`tenferro_tensor::TypedTensorView::slice_view`<br>`tenferro_runtime::TracedTensor::rank`<br>`tenferro_runtime::TracedTensor::sym_size`<br>`tenferro_runtime::TracedTensor::axis_sym_dim`<br>`tenferro_runtime::TracedTensor::shape_of` | descriptor-only operations and metadata queries | metadata \| view | `tenferro_tensor, tenferro_runtime::traced` | they never touch element data, so they take no engine and are not operations of the grammar | tenferro-runtime `metadata_queries_and_views_do_not_copy` (pointer identity) | kept |
 | E06 | retained | `tenferro_cpu::with_borrowed_cpu_engine`<br>`tenferro_tensor::Dest::into_accumulation`<br>`num_complex::Complex` | approved external types and owner-scoped doc-hidden bridges | bridge \| external type | `tenferro_cpu, tenferro_tensor::dest` | the lane bridge lets tenferro-linalg reach the lane engine (#2552 S2b); into_accumulation maps a Dest to the backend accumulation descriptor (#2552 Q3); num_complex is the public complex scalar | listed symbol by symbol in api/allowlist.txt; the bridges are #[doc(hidden)] | kept while the owners need the bridge |
 | E09 | retained | `tenferro_einsum::Error`<br>`tenferro_einsum::PlanningError`<br>`tenferro_einsum::parse_einsum_subscripts`<br>`tenferro_einsum::parse_einsum_notation`<br>`tenferro_einsum::ContractionTree::optimize`<br>`tenferro_einsum::ContractionTree::optimize_with_options`<br>`tenferro_einsum::ContractionTree::from_pairs`<br>`tenferro_linalg::Error`<br>`tenferro_fft::EagerFftInPlaceError` | domain errors of parsers and planners (einsum parser and contraction planner), and failures that return ownership | error \| domain | `the owning family crates` | parsers and planners report einsum-domain errors; the grammar's operations wrap them (concrete: tenferro_tensor::Error::Extension, traced/eager: tenferro_runtime::Error::Extension) as the `source()` of the layer error | the error-cause tests of each family; the einsum error-cause tests reach tenferro_einsum::Error::InvalidSubscripts through source() on all three layers | kept |
@@ -1580,6 +1587,6 @@ Import a tensor the engine can read as a trainable eager leaf.
 |---|---|---|---|---|---|---|---|---|
 | E11 | retained | `pub fn tenferro_ad::EagerSession<'_>::grad_optional(&mut self, &tenferro_ad::EagerTensor, &tenferro_ad::EagerTensor) -> tenferro_runtime::error::Result<core::option::Option<tenferro_ad::EagerTensor>>`<br>`pub fn tenferro_ad::EagerSession<'_>::vjp_optional(&mut self, &tenferro_ad::EagerTensor, &tenferro_ad::EagerTensor, &tenferro_ad::EagerTensor) -> tenferro_runtime::error::Result<core::option::Option<tenferro_ad::EagerTensor>>`<br>`pub fn tenferro_ad::EagerSession<'_>::jvp_optional(&mut self, &tenferro_ad::EagerTensor, &tenferro_ad::EagerTensor, &tenferro_ad::EagerTensor) -> tenferro_runtime::error::Result<core::option::Option<tenferro_ad::EagerTensor>>`<br>`pub fn tenferro_ad::EagerSession<'_>::backward_with(&mut self, &tenferro_ad::EagerTensor, &tenferro_ad::EagerTensor) -> tenferro_runtime::error::Result<()>` | the inactive-input result form of the eager functional transforms, and the seeded form of eager backward | eager AD \| result form, seed operand | `tenferro_ad::eager` | `_optional` returns `None` for an inactive input instead of an error, an output mode the grammar does not otherwise spell as a suffix; `backward_with(&output, &cotangent)` takes the seed as an operand, not an options value, so it is not the `_with` options form (#2602) | scripts/check-api-registry-conformance.py; tenferro-ad `eager_session_ad_contract` tests (inactive inputs, seeded backward, foreign seeds) | kept while eager AD distinguishes inactive inputs and seeded backward |
 | E12 | retained | `pub fn tenferro_ad::EagerRuntime::constant_from(&alloc::sync::Arc<Self>, tenferro_tensor::types::Tensor) -> tenferro_runtime::error::Result<tenferro_ad::EagerTensor>`<br>`pub fn tenferro_ad::EagerRuntime::variable_from(&alloc::sync::Arc<Self>, tenferro_tensor::types::Tensor) -> tenferro_runtime::error::Result<tenferro_ad::EagerTensor>`<br>`pub fn tenferro_ad::EagerTensor::grad(&self) -> tenferro_runtime::error::Result<core::option::Option<tenferro_ad::GradientValue>>`<br>`pub fn tenferro_ad::EagerTensor::into_value(self) -> core::result::Result<tenferro_tensor::types::Tensor, tenferro_ad::IntoValueError<Self>>`<br>`pub fn tenferro_ad::GradientValue::to_tensor(&self, &mut dyn tenferro_tensor::backend::Engine) -> tenferro_runtime::error::Result<tenferro_tensor::types::Tensor>` | engine-free eager leaf import, gradient-slot lookup, consuming value extraction, and the stored-gradient copy | eager value \| engine-free, concrete record | `tenferro_ad::eager` | the runtime constructors import an owned host tensor without an engine and reject device or view inputs (use the session constructors); `grad()` reads a slot and `into_value` moves the allocation out, so neither needs an engine; a `GradientValue` carries no eager-runtime identity and follows the concrete grammar `recv.op(exec)` (#2602) | scripts/check-api-registry-conformance.py; tenferro-ad leaf-construction and into_value tests | kept |
-| E13 | retained | `pub fn tenferro_ad::EagerRuntime::with_eager_session<T, E: core::convert::From<tenferro_runtime::error::Error>>(&alloc::sync::Arc<Self>, &mut dyn tenferro_runtime::runtime::engine::ExecutionEngine, impl core::ops::function::FnOnce(&mut tenferro_ad::EagerSession<'_>) -> core::result::Result<T, E>) -> core::result::Result<T, E>`<br>`pub fn tenferro_ad::EagerSession<'_>::engine(&mut self) -> &mut dyn tenferro_runtime::runtime::engine::ExecutionEngine`<br>`pub fn tenferro_ad::extension::apply_eager(&mut dyn tenferro_runtime::runtime::engine::ExecutionEngine, alloc::sync::Arc<dyn tenferro_ops::ext_op::ExtensionOp>, &[&tenferro_ad::EagerTensor]) -> tenferro_runtime::error::Result<alloc::vec::Vec<tenferro_ad::EagerTensor>>` | the eager session boundary, its one engine accessor, and the extension-authoring entry | eager boundary \| lifecycle, accessor, bridge | `tenferro_ad::eager, tenferro_ad::extension` | `with_eager_session` is where the caller's engine enters; `engine()` lends that engine as `&mut dyn ExecutionEngine` (which is also an `Engine`) for AD-free tensor work inside the boundary; `apply_eager` is the extension-authoring entry that opens its own session for an extension op | scripts/check-api-registry-conformance.py; tenferro-ad session-boundary and extension tests | apply_eager moves to an EagerSession method when the extension-authoring facade is revised |
+| E13 | retained | `pub fn tenferro_ad::EagerRuntime::with_eager_session<T, E: core::convert::From<tenferro_runtime::error::Error>>(&alloc::sync::Arc<Self>, &mut dyn tenferro_runtime::runtime::machinery::engine::ExecutionEngine, impl core::ops::function::FnOnce(&mut tenferro_ad::EagerSession<'_>) -> core::result::Result<T, E>) -> core::result::Result<T, E>`<br>`pub fn tenferro_ad::EagerSession<'_>::engine(&mut self) -> &mut dyn tenferro_runtime::runtime::machinery::engine::ExecutionEngine`<br>`pub fn tenferro_ad::extension::apply_eager(&mut dyn tenferro_runtime::runtime::machinery::engine::ExecutionEngine, alloc::sync::Arc<dyn tenferro_ops::ext_op::ExtensionOp>, &[&tenferro_ad::EagerTensor]) -> tenferro_runtime::error::Result<alloc::vec::Vec<tenferro_ad::EagerTensor>>` | the eager session boundary, its one engine accessor, and the extension-authoring entry | eager boundary \| lifecycle, accessor, bridge | `tenferro_ad::eager, tenferro_ad::extension` | `with_eager_session` is where the caller's engine enters; `engine()` lends that engine as `&mut dyn ExecutionEngine` (which is also an `Engine`) for AD-free tensor work inside the boundary; `apply_eager` is the extension-authoring entry that opens its own session for an extension op | scripts/check-api-registry-conformance.py; tenferro-ad session-boundary and extension tests | apply_eager moves to an EagerSession method when the extension-authoring facade is revised |
 
 <!-- api-ops:eager_ad:end -->

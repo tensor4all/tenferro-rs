@@ -1,5 +1,8 @@
 use std::ops::Range;
 
+use tenferro_cpu::with_cpu_engine;
+#[cfg(feature = "cuda")]
+use tenferro_gpu::cuda::raw::with_cuda_engine;
 use tenferro_tensor::{Engine, Tensor, TensorRead, TensorWrite};
 
 /// Compact provider-neutral Householder QR payload used by backend hooks.
@@ -11,11 +14,15 @@ pub struct CompactQrResult {
 }
 
 pub(crate) use crate::error::unsupported_dtype;
-use crate::extension::{
+use crate::options::{
     apply_eigh_gauge, apply_qr_gauge, apply_svd_gauge, eigh_uplo_operand, reject_required_batched,
     validate_derivative_eps, EighDriver, EighOptions, QrOptions, SvdDriver, SvdOptions,
 };
-use crate::RankRevealingQrOptions;
+use crate::results::positional::GaugeInPlace;
+use crate::{
+    Eig, Eigh, FullPivLu, FullPivLuTruncated, Lu, LuFactor, LuFactorSolve, Qr,
+    RankRevealingQrOptions, RankRevealingQrResult, Svd,
+};
 
 /// Backend surface required by the linalg extension runtime.
 ///
@@ -129,10 +136,10 @@ pub trait LinalgBackend: Engine {
     /// Returns `Error::Validation` when the input is not a supported matrix or
     /// dtype, and `Error::Extension` or a typed backend source when LU
     /// execution or pivot storage fails.
-    fn lu(&mut self, input: &Tensor) -> tenferro_tensor::Result<Vec<Tensor>>;
+    fn lu(&mut self, input: &Tensor) -> tenferro_tensor::Result<Lu<Tensor, Tensor>>;
 
     #[doc(hidden)]
-    fn lu_factor(&mut self, _input: &Tensor) -> tenferro_tensor::Result<Vec<Tensor>> {
+    fn lu_factor(&mut self, _input: &Tensor) -> tenferro_tensor::Result<LuFactor<Tensor>> {
         Err(tenferro_tensor::Error::unsupported(
             "lu_factor",
             format!(
@@ -158,7 +165,8 @@ pub trait LinalgBackend: Engine {
     ///
     /// Returns `Error::Validation` for an invalid rank or dtype, and `Error::Extension` or a typed backend source
     /// when complete-pivot factorization cannot be executed.
-    fn full_piv_lu(&mut self, input: &Tensor) -> tenferro_tensor::Result<Vec<Tensor>>;
+    fn full_piv_lu(&mut self, input: &Tensor)
+        -> tenferro_tensor::Result<FullPivLu<Tensor, Tensor>>;
 
     /// Solve a linear system through the complete-pivot LU path.
     ///
@@ -183,7 +191,7 @@ pub trait LinalgBackend: Engine {
     ///
     /// Returns `Error::Validation` for an unsupported rank or dtype and a
     /// typed `Error::Extension` or backend source when the solver fails.
-    fn svd(&mut self, input: &Tensor) -> tenferro_tensor::Result<Vec<Tensor>>;
+    fn svd(&mut self, input: &Tensor) -> tenferro_tensor::Result<Svd<Tensor, Tensor>>;
 
     /// Compute public SVD outputs `(U, S, Vt)` with explicit options.
     ///
@@ -211,7 +219,7 @@ pub trait LinalgBackend: Engine {
     ///     })
     ///     .expect("CpuEngine must expose a CpuEngine")
     /// }?;
-    /// assert_eq!(outputs[1].shape(), &[2]);
+    /// assert_eq!(outputs.s.shape(), &[2]);
     /// # Ok::<(), tenferro_tensor::Error>(())
     /// ```
     ///
@@ -234,11 +242,10 @@ pub trait LinalgBackend: Engine {
         &mut self,
         input: &Tensor,
         options: SvdOptions,
-    ) -> tenferro_tensor::Result<Vec<Tensor>> {
+    ) -> tenferro_tensor::Result<Svd<Tensor, Tensor>> {
         validate_derivative_eps("svd_with_options", options.derivative_eps)?;
-        let mut outputs = self.svd(input)?;
-        apply_svd_gauge(options.gauge, &mut outputs)?;
-        Ok(outputs)
+        self.svd(input)?
+            .gauge(|outputs| apply_svd_gauge(options.gauge, outputs))
     }
 
     /// Compute public full-matrices SVD outputs `(U, S, Vt)` with `U` shaped
@@ -252,7 +259,7 @@ pub trait LinalgBackend: Engine {
     /// silently falling back to the thin decomposition. Implementing backends
     /// may additionally return `Error::Validation` for an unsupported rank or
     /// dtype and a typed backend source when the solver fails.
-    fn svd_full(&mut self, _input: &Tensor) -> tenferro_tensor::Result<Vec<Tensor>> {
+    fn svd_full(&mut self, _input: &Tensor) -> tenferro_tensor::Result<Svd<Tensor, Tensor>> {
         Err(tenferro_tensor::Error::unsupported(
             "svd_full",
             format!(
@@ -285,9 +292,9 @@ pub trait LinalgBackend: Engine {
     ///     })
     ///     .expect("CpuEngine must expose a CpuEngine")
     /// }?;
-    /// assert_eq!(outputs[0].shape(), &[1, 1]);
-    /// assert_eq!(outputs[1].shape(), &[1]);
-    /// assert_eq!(outputs[2].shape(), &[2, 2]);
+    /// assert_eq!(outputs.u.shape(), &[1, 1]);
+    /// assert_eq!(outputs.s.shape(), &[1]);
+    /// assert_eq!(outputs.vh.shape(), &[2, 2]);
     /// # Ok::<(), tenferro_tensor::Error>(())
     /// ```
     ///
@@ -298,7 +305,10 @@ pub trait LinalgBackend: Engine {
     /// implementation may instead return `Error::Validation` for an unsupported
     /// rank or dtype, `Error::Unsupported` when the selected provider has no
     /// full-matrices kernel, and a typed backend source when the solver fails.
-    fn svd_full_read(&mut self, _input: TensorRead<'_>) -> tenferro_tensor::Result<Vec<Tensor>> {
+    fn svd_full_read(
+        &mut self,
+        _input: TensorRead<'_>,
+    ) -> tenferro_tensor::Result<Svd<Tensor, Tensor>> {
         Err(tenferro_tensor::Error::unsupported(
             "svd_full",
             "backend does not accept tensor reads for full-matrices SVD at this execution boundary",
@@ -350,7 +360,7 @@ pub trait LinalgBackend: Engine {
     ///     })
     ///     .expect("CpuEngine must expose a CpuEngine")
     /// }?;
-    /// assert_eq!(outputs[1].shape(), &[2]);
+    /// assert_eq!(outputs.s.shape(), &[2]);
     /// # Ok::<(), tenferro_tensor::Error>(())
     /// ```
     ///
@@ -360,7 +370,7 @@ pub trait LinalgBackend: Engine {
     /// backend does not accept tensor read targets; an implementation may instead
     /// return validation or typed backend-source errors after canonicalizing
     /// the view.
-    fn svd_read(&mut self, _input: TensorRead<'_>) -> tenferro_tensor::Result<Vec<Tensor>> {
+    fn svd_read(&mut self, _input: TensorRead<'_>) -> tenferro_tensor::Result<Svd<Tensor, Tensor>> {
         Err(tenferro_tensor::Error::unsupported(
             "svd",
             "backend does not accept tensor reads at this execution boundary",
@@ -397,7 +407,7 @@ pub trait LinalgBackend: Engine {
     ///     })
     ///     .expect("CpuEngine must expose a CpuEngine")
     /// }?;
-    /// assert_eq!(outputs[1].shape(), &[2]);
+    /// assert_eq!(outputs.s.shape(), &[2]);
     /// # Ok::<(), tenferro_tensor::Error>(())
     /// ```
     ///
@@ -413,11 +423,10 @@ pub trait LinalgBackend: Engine {
         &mut self,
         input: TensorRead<'_>,
         options: SvdOptions,
-    ) -> tenferro_tensor::Result<Vec<Tensor>> {
+    ) -> tenferro_tensor::Result<Svd<Tensor, Tensor>> {
         validate_derivative_eps("svd_with_options_read", options.derivative_eps)?;
-        let mut outputs = self.svd_read(input)?;
-        apply_svd_gauge(options.gauge, &mut outputs)?;
-        Ok(outputs)
+        self.svd_read(input)?
+            .gauge(|outputs| apply_svd_gauge(options.gauge, outputs))
     }
 
     #[doc(hidden)]
@@ -454,7 +463,7 @@ pub trait LinalgBackend: Engine {
     /// Returns `Error::Validation` for an unsupported rank, shape, or dtype,
     /// and a typed `Error::Extension` or backend source when QR execution
     /// fails.
-    fn qr(&mut self, input: &Tensor) -> tenferro_tensor::Result<Vec<Tensor>>;
+    fn qr(&mut self, input: &Tensor) -> tenferro_tensor::Result<Qr<Tensor>>;
 
     /// Compute public QR outputs `(Q, R)` with explicit options.
     ///
@@ -483,7 +492,7 @@ pub trait LinalgBackend: Engine {
     ///     })
     ///     .expect("CpuEngine must expose a CpuEngine")
     /// }?;
-    /// assert_eq!(outputs[0].shape(), &[2, 2]);
+    /// assert_eq!(outputs.q.shape(), &[2, 2]);
     /// # Ok::<(), tenferro_tensor::Error>(())
     /// ```
     ///
@@ -504,10 +513,9 @@ pub trait LinalgBackend: Engine {
         &mut self,
         input: &Tensor,
         options: QrOptions,
-    ) -> tenferro_tensor::Result<Vec<Tensor>> {
-        let mut outputs = self.qr(input)?;
-        apply_qr_gauge(options.gauge, &mut outputs)?;
-        Ok(outputs)
+    ) -> tenferro_tensor::Result<Qr<Tensor>> {
+        self.qr(input)?
+            .gauge(|outputs| apply_qr_gauge(options.gauge, outputs))
     }
 
     /// Compute public QR outputs `(Q, R)` from a tensor read target.
@@ -533,8 +541,8 @@ pub trait LinalgBackend: Engine {
     ///     })
     ///     .expect("CpuEngine must expose a CpuEngine")
     /// }?;
-    /// assert_eq!(outputs[0].shape(), &[2, 2]);
-    /// assert_eq!(outputs[1].shape(), &[2, 2]);
+    /// assert_eq!(outputs.q.shape(), &[2, 2]);
+    /// assert_eq!(outputs.r.shape(), &[2, 2]);
     /// # Ok::<(), tenferro_tensor::Error>(())
     /// ```
     ///
@@ -543,7 +551,7 @@ pub trait LinalgBackend: Engine {
     /// The default implementation returns `Error::Unsupported` because the
     /// backend does not accept tensor read targets; implementations may return
     /// validation or typed backend-source errors.
-    fn qr_read(&mut self, _input: TensorRead<'_>) -> tenferro_tensor::Result<Vec<Tensor>> {
+    fn qr_read(&mut self, _input: TensorRead<'_>) -> tenferro_tensor::Result<Qr<Tensor>> {
         Err(tenferro_tensor::Error::unsupported(
             "qr",
             "backend does not accept tensor reads at this execution boundary",
@@ -573,7 +581,7 @@ pub trait LinalgBackend: Engine {
     ///     })
     ///     .expect("CpuEngine must expose a CpuEngine")
     /// }?;
-    /// assert_eq!(outputs[0].shape(), &[2, 2]);
+    /// assert_eq!(outputs.q.shape(), &[2, 2]);
     /// # Ok::<(), tenferro_tensor::Error>(())
     /// ```
     ///
@@ -586,10 +594,9 @@ pub trait LinalgBackend: Engine {
         &mut self,
         input: TensorRead<'_>,
         options: QrOptions,
-    ) -> tenferro_tensor::Result<Vec<Tensor>> {
-        let mut outputs = self.qr_read(input)?;
-        apply_qr_gauge(options.gauge, &mut outputs)?;
-        Ok(outputs)
+    ) -> tenferro_tensor::Result<Qr<Tensor>> {
+        self.qr_read(input)?
+            .gauge(|outputs| apply_qr_gauge(options.gauge, outputs))
     }
 
     #[doc(hidden)]
@@ -597,7 +604,7 @@ pub trait LinalgBackend: Engine {
         &mut self,
         _input: &Tensor,
         _options: RankRevealingQrOptions,
-    ) -> tenferro_tensor::Result<Vec<Tensor>> {
+    ) -> tenferro_tensor::Result<RankRevealingQrResult<Tensor, Tensor>> {
         Err(tenferro_tensor::Error::unsupported(
             "rank_revealing_qr",
             "backend does not implement rank-revealing QR",
@@ -609,7 +616,7 @@ pub trait LinalgBackend: Engine {
         &mut self,
         _input: TensorRead<'_>,
         _options: RankRevealingQrOptions,
-    ) -> tenferro_tensor::Result<Vec<Tensor>> {
+    ) -> tenferro_tensor::Result<RankRevealingQrResult<Tensor, Tensor>> {
         Err(tenferro_tensor::Error::unsupported(
             "rank_revealing_qr",
             "backend does not implement borrowed rank-revealing QR",
@@ -622,6 +629,19 @@ pub trait LinalgBackend: Engine {
             "householder_qr",
             "backend does not implement compact Householder QR",
         ))
+    }
+
+    /// Compact Householder QR of a borrowed operand.
+    ///
+    /// The default stages the operand through `to_contiguous_read`; a host backend overrides it so
+    /// a compact operand reaches the packed factorization state without that staging copy.
+    #[doc(hidden)]
+    fn householder_qr_read(
+        &mut self,
+        input: TensorRead<'_>,
+    ) -> tenferro_tensor::Result<CompactQrResult> {
+        let compact = self.to_contiguous_read(input)?;
+        self.householder_qr(&compact)
     }
 
     #[doc(hidden)]
@@ -692,7 +712,7 @@ pub trait LinalgBackend: Engine {
     /// Returns `Error::Validation` for a non-square or unsupported-dtype input
     /// and a typed `Error::Extension` or backend source when eigendecomposition
     /// fails.
-    fn eigh(&mut self, input: &Tensor) -> tenferro_tensor::Result<Vec<Tensor>>;
+    fn eigh(&mut self, input: &Tensor) -> tenferro_tensor::Result<Eigh<Tensor, Tensor>>;
 
     /// Compute public Hermitian eigendecomposition outputs with explicit options.
     ///
@@ -720,7 +740,7 @@ pub trait LinalgBackend: Engine {
     ///     })
     ///     .expect("CpuEngine must expose a CpuEngine")
     /// }?;
-    /// assert_eq!(outputs[0].shape(), &[2]);
+    /// assert_eq!(outputs.values.shape(), &[2]);
     /// # Ok::<(), tenferro_tensor::Error>(())
     /// ```
     ///
@@ -750,16 +770,15 @@ pub trait LinalgBackend: Engine {
         &mut self,
         input: &Tensor,
         options: EighOptions,
-    ) -> tenferro_tensor::Result<Vec<Tensor>> {
+    ) -> tenferro_tensor::Result<Eigh<Tensor, Tensor>> {
         validate_derivative_eps("eigh_with_options", options.derivative_eps)?;
         reject_required_batched("eigh_with_options", &options, input.shape())?;
         let transposed = eigh_uplo_operand(self, TensorRead::from_tensor(input), options.uplo)?;
-        let mut outputs = match &transposed {
+        let outputs = match &transposed {
             Some(transposed) => self.eigh(transposed)?,
             None => self.eigh(input)?,
         };
-        apply_eigh_gauge(options.gauge, &mut outputs)?;
-        Ok(outputs)
+        outputs.gauge(|outputs| apply_eigh_gauge(options.gauge, outputs))
     }
 
     /// Compute public eigh outputs `(values, vectors)` from a tensor read
@@ -792,7 +811,7 @@ pub trait LinalgBackend: Engine {
     ///     })
     ///     .expect("CpuEngine must expose a CpuEngine")
     /// }?;
-    /// assert_eq!(outputs[0].shape(), &[2]);
+    /// assert_eq!(outputs.values.shape(), &[2]);
     /// # Ok::<(), tenferro_tensor::Error>(())
     /// ```
     ///
@@ -811,15 +830,14 @@ pub trait LinalgBackend: Engine {
         &mut self,
         input: TensorRead<'_>,
         options: EighOptions,
-    ) -> tenferro_tensor::Result<Vec<Tensor>> {
+    ) -> tenferro_tensor::Result<Eigh<Tensor, Tensor>> {
         validate_derivative_eps("eigh_with_options_read", options.derivative_eps)?;
         reject_required_batched("eigh_with_options_read", &options, input.shape())?;
-        let mut outputs = match eigh_uplo_operand(self, input.clone(), options.uplo)? {
+        let outputs = match eigh_uplo_operand(self, input.clone(), options.uplo)? {
             Some(transposed) => self.eigh_read(TensorRead::from_tensor(&transposed))?,
             None => self.eigh_read(input)?,
         };
-        apply_eigh_gauge(options.gauge, &mut outputs)?;
-        Ok(outputs)
+        outputs.gauge(|outputs| apply_eigh_gauge(options.gauge, outputs))
     }
 
     /// Compute public Hermitian eigendecomposition outputs from a tensor read target.
@@ -845,8 +863,8 @@ pub trait LinalgBackend: Engine {
     ///     })
     ///     .expect("CpuEngine must expose a CpuEngine")
     /// }?;
-    /// assert_eq!(outputs[0].shape(), &[2]);
-    /// assert_eq!(outputs[1].shape(), &[2, 2]);
+    /// assert_eq!(outputs.values.shape(), &[2]);
+    /// assert_eq!(outputs.vectors.shape(), &[2, 2]);
     /// # Ok::<(), tenferro_tensor::Error>(())
     /// ```
     ///
@@ -855,7 +873,10 @@ pub trait LinalgBackend: Engine {
     /// The default implementation returns `Error::Unsupported` because the
     /// backend does not accept tensor read targets; implementations may return
     /// validation or typed backend-source errors.
-    fn eigh_read(&mut self, _input: TensorRead<'_>) -> tenferro_tensor::Result<Vec<Tensor>> {
+    fn eigh_read(
+        &mut self,
+        _input: TensorRead<'_>,
+    ) -> tenferro_tensor::Result<Eigh<Tensor, Tensor>> {
         Err(tenferro_tensor::Error::unsupported(
             "eigh",
             "backend does not accept tensor reads at this execution boundary",
@@ -924,7 +945,6 @@ pub trait LinalgBackend: Engine {
     ///     })
     ///     .expect("CpuEngine must expose a CpuEngine")
     /// }?;
-    /// assert_eq!(outputs.len(), 4);
     /// # Ok::<(), tenferro_tensor::Error>(())
     /// ```
     ///
@@ -933,7 +953,7 @@ pub trait LinalgBackend: Engine {
     /// The default implementation returns `Error::Unsupported` because the
     /// backend does not accept tensor read targets; implementations may return
     /// validation or typed backend-source errors.
-    fn lu_read(&mut self, _input: TensorRead<'_>) -> tenferro_tensor::Result<Vec<Tensor>> {
+    fn lu_read(&mut self, _input: TensorRead<'_>) -> tenferro_tensor::Result<Lu<Tensor, Tensor>> {
         Err(tenferro_tensor::Error::unsupported(
             "lu",
             "backend does not accept tensor reads at this execution boundary",
@@ -963,7 +983,6 @@ pub trait LinalgBackend: Engine {
     ///     })
     ///     .expect("CpuEngine must expose a CpuEngine")
     /// }?;
-    /// assert_eq!(outputs.len(), 5);
     /// # Ok::<(), tenferro_tensor::Error>(())
     /// ```
     ///
@@ -972,7 +991,10 @@ pub trait LinalgBackend: Engine {
     /// The default implementation returns `Error::Unsupported` because the
     /// backend does not accept tensor read targets; implementations may return
     /// validation or typed backend-source errors.
-    fn full_piv_lu_read(&mut self, _input: TensorRead<'_>) -> tenferro_tensor::Result<Vec<Tensor>> {
+    fn full_piv_lu_read(
+        &mut self,
+        _input: TensorRead<'_>,
+    ) -> tenferro_tensor::Result<FullPivLu<Tensor, Tensor>> {
         Err(tenferro_tensor::Error::unsupported(
             "full_piv_lu",
             "backend does not accept tensor reads at this execution boundary",
@@ -1003,8 +1025,7 @@ pub trait LinalgBackend: Engine {
     ///     )
     /// })
     /// .expect("CpuEngine must expose a CpuEngine")?;
-    /// assert_eq!(outputs.len(), 6);
-    /// assert_eq!(outputs[5].as_slice::<i64>()?, &[1]);
+    /// assert_eq!(outputs.rank.as_slice::<i64>()?, &[1]);
     /// # Ok::<(), tenferro_tensor::Error>(())
     /// ```
     ///
@@ -1018,7 +1039,7 @@ pub trait LinalgBackend: Engine {
         &mut self,
         _input: TensorRead<'_>,
         _truncation: crate::FullPivLuTruncation,
-    ) -> tenferro_tensor::Result<Vec<Tensor>> {
+    ) -> tenferro_tensor::Result<FullPivLuTruncated<Tensor, Tensor, Tensor>> {
         Err(tenferro_tensor::Error::unsupported(
             "full_piv_lu_truncated",
             "backend does not implement rank-truncated complete-pivoting LU",
@@ -1048,7 +1069,6 @@ pub trait LinalgBackend: Engine {
     ///     })
     ///     .expect("CpuEngine must expose a CpuEngine")
     /// }?;
-    /// assert_eq!(outputs.len(), 2);
     /// # Ok::<(), tenferro_tensor::Error>(())
     /// ```
     ///
@@ -1057,7 +1077,7 @@ pub trait LinalgBackend: Engine {
     /// The default implementation returns `Error::Unsupported` because the
     /// backend does not accept tensor read targets; implementations may return
     /// validation or typed backend-source errors.
-    fn eig_read(&mut self, _input: TensorRead<'_>) -> tenferro_tensor::Result<Vec<Tensor>> {
+    fn eig_read(&mut self, _input: TensorRead<'_>) -> tenferro_tensor::Result<Eig<Tensor>> {
         Err(tenferro_tensor::Error::unsupported(
             "eig",
             "backend does not accept tensor reads at this execution boundary",
@@ -1116,7 +1136,7 @@ pub trait LinalgBackend: Engine {
     /// Returns `Error::Validation` for a non-square, rank, or dtype mismatch,
     /// and a typed `Error::Extension` or backend source when the eigensolver
     /// fails.
-    fn eig(&mut self, input: &Tensor) -> tenferro_tensor::Result<Vec<Tensor>>;
+    fn eig(&mut self, input: &Tensor) -> tenferro_tensor::Result<Eig<Tensor>>;
 
     #[doc(hidden)]
     fn eig_values(&mut self, _input: &Tensor) -> tenferro_tensor::Result<Tensor> {
@@ -1259,6 +1279,139 @@ pub trait LinalgBackend: Engine {
         solve_read_into_default(self, a, b, out)
     }
 
+    /// Overwrite `out` with the lower Cholesky factor of `input` (`_into` form of
+    /// [`LinalgBackend::cholesky_read`]).
+    ///
+    /// The default computes the factor and copies it into `out`. A backend overrides it to write
+    /// the factor straight into a compatible `out` without a fresh output tensor. The contents of
+    /// `out` are unspecified when the call fails.
+    ///
+    /// # Errors
+    ///
+    /// Returns the errors of `cholesky_read`, plus a validation error when `out` overlaps `input`
+    /// or differs from the factor in shape, dtype or placement.
+    #[doc(hidden)]
+    fn cholesky_read_into(
+        &mut self,
+        input: TensorRead<'_>,
+        out: TensorWrite<'_>,
+    ) -> tenferro_tensor::Result<()> {
+        cholesky_read_into_default(self, input, out)
+    }
+
+    /// Overwrite `out` with the eigendecomposition of `input` (`_into` form of
+    /// [`LinalgBackend::eigh_with_options_read`]).
+    ///
+    /// The default computes the decomposition and copies each output into its destination.
+    ///
+    /// # Errors
+    ///
+    /// Returns the errors of `eigh_with_options_read`, plus a validation error when a destination
+    /// overlaps `input` or differs from its output in shape, dtype or placement.
+    #[doc(hidden)]
+    fn eigh_read_into(
+        &mut self,
+        input: TensorRead<'_>,
+        options: EighOptions,
+        out: Eigh<TensorWrite<'_>, TensorWrite<'_>>,
+    ) -> tenferro_tensor::Result<()> {
+        eigh_read_into_default(self, input, options, out)
+    }
+
+    /// Overwrite `out` with the Hermitian eigenvalues of `input` (`_into` form of
+    /// [`LinalgBackend::eigh_values_with_driver_read`]).
+    ///
+    /// # Errors
+    ///
+    /// As [`LinalgBackend::eigh_read_into`].
+    #[doc(hidden)]
+    fn eigh_values_read_into(
+        &mut self,
+        input: TensorRead<'_>,
+        driver: EighDriver,
+        out: TensorWrite<'_>,
+    ) -> tenferro_tensor::Result<()> {
+        eigh_values_read_into_default(self, input, driver, out)
+    }
+
+    /// Overwrite `out` with the singular value decomposition of `input` (`_into` form of
+    /// [`LinalgBackend::svd_with_options_read`]).
+    ///
+    /// # Errors
+    ///
+    /// As [`LinalgBackend::eigh_read_into`].
+    #[doc(hidden)]
+    fn svd_read_into(
+        &mut self,
+        input: TensorRead<'_>,
+        options: SvdOptions,
+        out: Svd<TensorWrite<'_>, TensorWrite<'_>>,
+    ) -> tenferro_tensor::Result<()> {
+        svd_read_into_default(self, input, options, out)
+    }
+
+    /// Overwrite `out` with the singular values of `input` (`_into` form of
+    /// [`LinalgBackend::svd_values_with_driver_read`]).
+    ///
+    /// # Errors
+    ///
+    /// As [`LinalgBackend::eigh_read_into`].
+    #[doc(hidden)]
+    fn svd_values_read_into(
+        &mut self,
+        input: TensorRead<'_>,
+        driver: SvdDriver,
+        out: TensorWrite<'_>,
+    ) -> tenferro_tensor::Result<()> {
+        svd_values_read_into_default(self, input, driver, out)
+    }
+
+    /// Overwrite `out` with the QR decomposition of `input` (`_into` form of
+    /// [`LinalgBackend::qr_with_options_read`]).
+    ///
+    /// # Errors
+    ///
+    /// As [`LinalgBackend::eigh_read_into`].
+    #[doc(hidden)]
+    fn qr_read_into(
+        &mut self,
+        input: TensorRead<'_>,
+        options: QrOptions,
+        out: Qr<TensorWrite<'_>>,
+    ) -> tenferro_tensor::Result<()> {
+        qr_read_into_default(self, input, options, out)
+    }
+
+    /// Overwrite `out` with the solution of a triangular system (`_into` form of
+    /// [`LinalgBackend::triangular_solve_read`]).
+    ///
+    /// # Errors
+    ///
+    /// As [`LinalgBackend::eigh_read_into`].
+    #[doc(hidden)]
+    #[allow(clippy::too_many_arguments)]
+    fn triangular_solve_read_into(
+        &mut self,
+        a: TensorRead<'_>,
+        b: TensorRead<'_>,
+        left_side: bool,
+        lower: bool,
+        transpose_a: bool,
+        unit_diagonal: bool,
+        out: TensorWrite<'_>,
+    ) -> tenferro_tensor::Result<()> {
+        triangular_solve_read_into_default(
+            self,
+            a,
+            b,
+            left_side,
+            lower,
+            transpose_a,
+            unit_diagonal,
+            out,
+        )
+    }
+
     #[doc(hidden)]
     fn lu_solve_prepared(
         &mut self,
@@ -1290,16 +1443,168 @@ pub trait LinalgBackend: Engine {
     /// Returns the errors of `lu_factor` and `lu_solve_prepared`, including
     /// `Error::Extension` for an exactly singular `a` with a nonempty `b`.
     #[doc(hidden)]
-    fn lu_factor_solve(&mut self, a: &Tensor, b: &Tensor) -> tenferro_tensor::Result<Vec<Tensor>> {
-        let mut factors = self.lu_factor(a)?.into_iter();
-        let (Some(packed_lu), Some(pivots)) = (factors.next(), factors.next()) else {
-            return Err(tenferro_tensor::Error::Internal(
-                "lu_factor_solve: lu_factor returned fewer than two outputs".into(),
-            ));
-        };
+    fn lu_factor_solve(
+        &mut self,
+        a: &Tensor,
+        b: &Tensor,
+    ) -> tenferro_tensor::Result<LuFactorSolve<Tensor>> {
+        let LuFactor {
+            packed_lu, pivots, ..
+        } = self.lu_factor(a)?;
         let x = self.lu_solve_prepared(a, &packed_lu, &pivots, b, false, false)?;
-        Ok(vec![x, packed_lu, pivots])
+        Ok(LuFactorSolve {
+            x,
+            packed_lu,
+            pivots,
+        })
     }
+}
+
+/// Copy freshly computed results into caller destinations, the default of every `*_read_into`.
+///
+/// Every destination is checked against its result (shape, dtype, placement) and against the
+/// inputs (storage overlap) before the first copy, so a rejected call leaves all of them
+/// untouched.
+pub(crate) fn copy_results_into<B: LinalgBackend + ?Sized, const N: usize>(
+    backend: &mut B,
+    op: &'static str,
+    inputs: &[TensorRead<'_>],
+    results: [(&Tensor, TensorWrite<'_>); N],
+) -> tenferro_tensor::Result<()> {
+    for (result, out) in &results {
+        if result.shape() != out.shape() {
+            return Err(tenferro_tensor::Error::shape_mismatch(
+                op,
+                result.shape().to_vec(),
+                out.shape().to_vec(),
+            ));
+        }
+        if result.dtype() != out.dtype() {
+            return Err(tenferro_tensor::Error::dtype_mismatch(
+                op,
+                result.dtype(),
+                out.dtype(),
+            ));
+        }
+        if result.placement() != out.as_read().placement() {
+            return Err(tenferro_tensor::Error::invalid_argument(
+                op,
+                "out",
+                format!(
+                    "destination placement {:?} does not match result placement {:?}",
+                    out.as_read().placement(),
+                    result.placement()
+                ),
+            ));
+        }
+        tenferro_tensor::backend::validate_read_into_destination(op, inputs, out)?;
+    }
+    for (result, out) in results {
+        backend.copy_read_into(TensorRead::from_tensor(result), out)?;
+    }
+    Ok(())
+}
+
+pub(crate) fn cholesky_read_into_default<B: LinalgBackend + ?Sized>(
+    backend: &mut B,
+    input: TensorRead<'_>,
+    out: TensorWrite<'_>,
+) -> tenferro_tensor::Result<()> {
+    let factor = backend.cholesky_read(input.clone())?;
+    copy_results_into(backend, "cholesky_read_into", &[input], [(&factor, out)])
+}
+
+pub(crate) fn eigh_read_into_default<B: LinalgBackend + ?Sized>(
+    backend: &mut B,
+    input: TensorRead<'_>,
+    options: EighOptions,
+    out: Eigh<TensorWrite<'_>, TensorWrite<'_>>,
+) -> tenferro_tensor::Result<()> {
+    let r = backend.eigh_with_options_read(input.clone(), options)?;
+    copy_results_into(
+        backend,
+        "eigh_read_into",
+        &[input],
+        [(&r.values, out.values), (&r.vectors, out.vectors)],
+    )
+}
+
+pub(crate) fn eigh_values_read_into_default<B: LinalgBackend + ?Sized>(
+    backend: &mut B,
+    input: TensorRead<'_>,
+    driver: EighDriver,
+    out: TensorWrite<'_>,
+) -> tenferro_tensor::Result<()> {
+    let values = backend.eigh_values_with_driver_read(input.clone(), driver)?;
+    copy_results_into(backend, "eigh_values_read_into", &[input], [(&values, out)])
+}
+
+pub(crate) fn svd_read_into_default<B: LinalgBackend + ?Sized>(
+    backend: &mut B,
+    input: TensorRead<'_>,
+    options: SvdOptions,
+    out: Svd<TensorWrite<'_>, TensorWrite<'_>>,
+) -> tenferro_tensor::Result<()> {
+    let r = match options.shape {
+        crate::SvdShape::Thin if options == SvdOptions::default() => {
+            backend.svd_read(input.clone())?
+        }
+        crate::SvdShape::Thin => backend.svd_with_options_read(input.clone(), options)?,
+        crate::SvdShape::Full => backend.svd_full_read(input.clone())?,
+    };
+    copy_results_into(
+        backend,
+        "svd_read_into",
+        &[input],
+        [(&r.u, out.u), (&r.s, out.s), (&r.vh, out.vh)],
+    )
+}
+
+pub(crate) fn svd_values_read_into_default<B: LinalgBackend + ?Sized>(
+    backend: &mut B,
+    input: TensorRead<'_>,
+    driver: SvdDriver,
+    out: TensorWrite<'_>,
+) -> tenferro_tensor::Result<()> {
+    let values = backend.svd_values_with_driver_read(input.clone(), driver)?;
+    copy_results_into(backend, "svd_values_read_into", &[input], [(&values, out)])
+}
+
+pub(crate) fn qr_read_into_default<B: LinalgBackend + ?Sized>(
+    backend: &mut B,
+    input: TensorRead<'_>,
+    options: QrOptions,
+    out: Qr<TensorWrite<'_>>,
+) -> tenferro_tensor::Result<()> {
+    let r = backend.qr_with_options_read(input.clone(), options)?;
+    copy_results_into(
+        backend,
+        "qr_read_into",
+        &[input],
+        [(&r.q, out.q), (&r.r, out.r)],
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn triangular_solve_read_into_default<B: LinalgBackend + ?Sized>(
+    backend: &mut B,
+    a: TensorRead<'_>,
+    b: TensorRead<'_>,
+    left_side: bool,
+    lower: bool,
+    transpose_a: bool,
+    unit_diagonal: bool,
+    out: TensorWrite<'_>,
+) -> tenferro_tensor::Result<()> {
+    let x = backend.triangular_solve_read(
+        a.clone(),
+        b.clone(),
+        left_side,
+        lower,
+        transpose_a,
+        unit_diagonal,
+    )?;
+    copy_results_into(backend, "triangular_solve_read_into", &[a, b], [(&x, out)])
 }
 
 pub(crate) fn solve_read_into_default<B: LinalgBackend + ?Sized>(
@@ -1345,4 +1650,37 @@ pub(crate) fn validate_solve_read_into(
     }
     let inputs = [_a.clone(), b.clone()];
     tenferro_tensor::backend::validate_read_into_destination("solve_read_into", &inputs, out)
+}
+
+/// Run a concrete linalg body against the built-in linalg execution sessions
+/// (CPU/CUDA) carried by `session`, returning a typed capability error when
+/// the session does not expose a linalg execution capability.
+///
+/// This is the built-in dispatch shared by the concrete linalg surface;
+/// callers never downcast themselves (issue #1680 Phase 3). Third-party
+/// [`LinalgBackend`] implementations remain supported through the SPI trait,
+/// but the concrete op path is built-in-session only. The composite bodies
+/// run on the borrowed `&mut dyn LinalgBackend` exactly as before.
+pub(crate) fn with_linalg_backend<X>(
+    session: &mut dyn Engine,
+    op: &'static str,
+    f: impl FnOnce(&mut dyn LinalgBackend) -> tenferro_tensor::Result<X>,
+) -> tenferro_tensor::Result<X> {
+    // The capability branches are mutually exclusive, so `f` runs exactly
+    // once. Probe the marker first, then re-extract the same exec session and
+    // run the composite body on it (FnOnce cannot be captured by several
+    // branch closures).
+    if with_cpu_engine(session, |_| ()).is_some() {
+        return with_cpu_engine(session, |exec| f(exec as &mut dyn LinalgBackend))
+            .expect("marker probe matched a CPU execution session");
+    }
+    #[cfg(feature = "cuda")]
+    if with_cuda_engine(session, |_| ()).is_some() {
+        return with_cuda_engine(session, |exec| f(exec as &mut dyn LinalgBackend))
+            .expect("marker probe matched a CUDA execution session");
+    }
+    Err(tenferro_tensor::Error::unsupported(
+        op,
+        "selected backend session does not expose a linalg execution capability",
+    ))
 }

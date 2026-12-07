@@ -326,9 +326,9 @@ fn accuracy_row(
     options: SvdOptions,
 ) -> tenferro_tensor::Result<AccuracyRow> {
     let outputs = backend.svd_with_options(device, options)?;
-    let u = download_tensor(runtime, &outputs[0]).expect("download U");
-    let s = download_tensor(runtime, &outputs[1]).expect("download S");
-    let vt = download_tensor(runtime, &outputs[2]).expect("download Vt");
+    let u = download_tensor(runtime, &outputs.u).expect("download U");
+    let s = download_tensor(runtime, &outputs.s).expect("download S");
+    let vt = download_tensor(runtime, &outputs.vh).expect("download Vt");
     let n = host.shape()[0];
     let a = host_values(host);
     let u = host_values(&u);

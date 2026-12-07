@@ -530,7 +530,7 @@ fn traced_fftn_family_matches_the_eager_executor() {
         .unwrap()
         .fftn_with(&FftnOptions::default().axes(vec![0, 1, 2]))
         .unwrap();
-    let program = compiler.compile(&traced).unwrap();
+    let program = compiler.compile(&[&traced], &[]).unwrap();
     let traced_full = support::run_one(&program, &[]).unwrap();
     assert_c64_close(
         traced_full.as_slice::<Complex64>().unwrap(),
@@ -554,7 +554,7 @@ fn traced_fftn_family_matches_the_eager_executor() {
         .unwrap()
         .ifftn_with(&FftnOptions::default().axes(vec![0, 1, 2]))
         .unwrap();
-    let program = compiler.compile(&traced).unwrap();
+    let program = compiler.compile(&[&traced], &[]).unwrap();
     let traced_inverse = support::run_one(&program, &[]).unwrap();
     assert_c64_close(
         traced_inverse.as_slice::<Complex64>().unwrap(),
@@ -576,7 +576,7 @@ fn traced_fftn_family_matches_the_eager_executor() {
         .unwrap()
         .rfftn_with(&FftnOptions::default().axes(vec![0, 1, 2]))
         .unwrap();
-    let program = compiler.compile(&traced).unwrap();
+    let program = compiler.compile(&[&traced], &[]).unwrap();
     let traced_rfftn = support::run_one(&program, &[]).unwrap();
     assert_c64_close(
         traced_rfftn.as_slice::<Complex64>().unwrap(),
@@ -606,7 +606,7 @@ fn traced_fftn_family_matches_the_eager_executor() {
                 .axes(vec![0, 1, 2]),
         )
         .unwrap();
-    let program = compiler.compile(&traced).unwrap();
+    let program = compiler.compile(&[&traced], &[]).unwrap();
     let traced_irfftn = support::run_one(&program, &[]).unwrap();
     let traced_irfftn = traced_irfftn.as_slice::<f64>().unwrap();
     for (index, (actual, expected)) in traced_irfftn
@@ -633,7 +633,7 @@ fn fft_ad_context() -> tenferro_ad::AdContext {
 #[cfg(feature = "autodiff")]
 fn run_traced(output: &TracedTensor) -> Tensor {
     let mut compiler = GraphCompiler::new();
-    let program = compiler.compile(output).unwrap();
+    let program = compiler.compile(&[output], &[]).unwrap();
     support::run_one(&program, &[]).unwrap()
 }
 
@@ -915,7 +915,9 @@ fn outer_product_of_a_truncated_fft_uses_the_truncated_length() {
             },
         )
         .expect("outer product");
-    let program = GraphCompiler::new().compile(&outer).expect("compile");
+    let program = GraphCompiler::new()
+        .compile(&[&outer], &[])
+        .expect("compile");
 
     let x_value = Tensor::from_vec_col_major(vec![4], vec![1.0_f64, 2.0, 3.0, 4.0]).unwrap();
     let keep_value = Tensor::from_vec_col_major(vec![], vec![2.0_f64]).unwrap();

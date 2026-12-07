@@ -72,7 +72,9 @@ fn contract(
     let output = apply(Arc::new(op), &[&lhs_leaf, &rhs_leaf]).expect("traced contraction");
 
     let mut compiler = GraphCompiler::new();
-    let program = compiler.compile(&output[0]).expect("compiled contraction");
+    let program = compiler
+        .compile(&[&output[0]], &[])
+        .expect("compiled contraction");
     let results = run_on_fresh_engine(
         &runtime_with_module(),
         &program,
@@ -157,7 +159,9 @@ fn the_body_refuses_disagreeing_contracted_dimensions() {
     let output = apply(Arc::new(op), &[&lhs, &rhs]).expect("traced contraction");
 
     let mut compiler = GraphCompiler::new();
-    let program = compiler.compile(&output[0]).expect("compiled contraction");
+    let program = compiler
+        .compile(&[&output[0]], &[])
+        .expect("compiled contraction");
     let error = run_on_fresh_engine(
         &runtime_with_module(),
         &program,
@@ -240,7 +244,9 @@ fn contract_with(
     let output =
         apply(std::sync::Arc::new(op), &[&lhs_leaf, &rhs_leaf]).expect("traced contraction");
     let mut compiler = GraphCompiler::new();
-    let program = compiler.compile(&output[0]).expect("compiled contraction");
+    let program = compiler
+        .compile(&[&output[0]], &[])
+        .expect("compiled contraction");
     let results = run_on_fresh_engine(
         &runtime_with_module(),
         &program,
@@ -341,7 +347,9 @@ fn contract_nary(
     let output = apply(std::sync::Arc::new(op), &refs).expect("traced contraction");
 
     let mut compiler = GraphCompiler::new();
-    let program = compiler.compile(&output[0]).expect("compiled contraction");
+    let program = compiler
+        .compile(&[&output[0]], &[])
+        .expect("compiled contraction");
     let values: Vec<Tensor> = operands
         .iter()
         .map(|(values, shape)| external(values.clone(), shape.clone()))

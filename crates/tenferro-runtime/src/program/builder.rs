@@ -23,6 +23,24 @@ use super::{
     SemanticProgram, ShapeGuard,
 };
 
+/// One checkpointed value: a bound input whose pre-checkpoint definition stays
+/// available to the AD snapshot.
+pub(crate) struct CheckpointAlias {
+    input: ProgramValue,
+    target: ProgramValue,
+    bound_shape: Vec<usize>,
+}
+
+impl CheckpointAlias {
+    pub(crate) fn new(input: ProgramValue, target: ProgramValue, bound_shape: Vec<usize>) -> Self {
+        Self {
+            input,
+            target,
+            bound_shape,
+        }
+    }
+}
+
 /// Mutable validation boundary for one semantic program.
 pub struct SemanticProgramBuilder {
     owner: ProgramBuilderNonce,
@@ -212,44 +230,28 @@ impl SemanticProgramBuilder {
         &self,
         outputs: &[ProgramValue],
     ) -> Result<(FrozenProgram, Vec<ProgramValue>), ProgramFinishError> {
-        self.snapshot_pruned_with_aliases_and_specs(outputs, &[], &[], 0)
+        self.snapshot_pruned_with_aliases_and_inputs(outputs, &[], &[])
     }
 
     /// Snapshot like [`snapshot_pruned`](Self::snapshot_pruned), but keep the
-    /// first `leading` inputs even when no output depends on them.
+    /// listed inputs even when no output depends on them, and put them first.
     ///
-    /// A recorded sub-program's declared parameters are its signature, so an
-    /// unused parameter must stay an input.
+    /// `declared` holds indices into this builder's inputs. The listed inputs
+    /// come first, in the listed order; every other live input follows in
+    /// creation order. A declared input is a program signature entry, so an
+    /// unused one stays an input of the snapshot. Each kept input keeps its
+    /// traced declaration.
     ///
     /// # Errors
     ///
     /// Returns the same typed failures as
     /// [`snapshot_pruned`](Self::snapshot_pruned).
-    pub(crate) fn snapshot_pruned_keeping_leading_inputs(
+    pub(crate) fn snapshot_pruned_keeping_inputs(
         &self,
         outputs: &[ProgramValue],
-        leading: usize,
+        declared: &[usize],
     ) -> Result<(FrozenProgram, Vec<ProgramValue>), ProgramFinishError> {
-        self.snapshot_pruned_with_aliases_and_specs(outputs, &[], &[], leading)
-    }
-
-    /// Snapshot with an explicit order, and optional declarations, for kept inputs.
-    ///
-    /// The listed inputs come first, in the listed order. A declared input spec
-    /// replaces the traced declaration, which is how `compile_with_input_specs`
-    /// specializes placeholder extents to the concrete shapes the caller declares;
-    /// `None` keeps the traced declaration, as `compile_with_inputs` does.
-    ///
-    /// # Errors
-    ///
-    /// Returns the same typed failures as
-    /// [`snapshot_pruned_with_aliases`](Self::snapshot_pruned_with_aliases).
-    pub(crate) fn snapshot_pruned_with_input_specs(
-        &self,
-        outputs: &[ProgramValue],
-        input_specs: &[(usize, Option<ProgramInputSpec>)],
-    ) -> Result<(FrozenProgram, Vec<ProgramValue>), ProgramFinishError> {
-        self.snapshot_pruned_with_aliases_and_specs(outputs, &[], input_specs, 0)
+        self.snapshot_pruned_with_aliases_and_inputs(outputs, &[], declared)
     }
 
     /// Snapshot the live closure of `outputs`, substituting checkpoint aliases.
@@ -265,17 +267,16 @@ impl SemanticProgramBuilder {
     pub(crate) fn snapshot_pruned_with_aliases(
         &self,
         outputs: &[ProgramValue],
-        aliases: &[crate::trace::CheckpointAlias],
+        aliases: &[CheckpointAlias],
     ) -> Result<(FrozenProgram, Vec<ProgramValue>), ProgramFinishError> {
-        self.snapshot_pruned_with_aliases_and_specs(outputs, aliases, &[], 0)
+        self.snapshot_pruned_with_aliases_and_inputs(outputs, aliases, &[])
     }
 
-    fn snapshot_pruned_with_aliases_and_specs(
+    fn snapshot_pruned_with_aliases_and_inputs(
         &self,
         outputs: &[ProgramValue],
-        aliases: &[crate::trace::CheckpointAlias],
-        input_specs: &[(usize, Option<ProgramInputSpec>)],
-        leading_inputs: usize,
+        aliases: &[CheckpointAlias],
+        declared_inputs: &[usize],
     ) -> Result<(FrozenProgram, Vec<ProgramValue>), ProgramFinishError> {
         let value_count = self.values.len();
         let mut live = vec![false; value_count];
@@ -287,7 +288,10 @@ impl SemanticProgramBuilder {
         }
         // An input has no producer, so marking it live keeps it without
         // affecting which operations are live.
-        for input in self.inputs.iter().take(leading_inputs) {
+        for input in declared_inputs
+            .iter()
+            .filter_map(|index| self.inputs.get(*index))
+        {
             live[input.slot as usize] = true;
         }
         // An effectful operation is observable even when no caller asks for its
@@ -377,26 +381,24 @@ impl SemanticProgramBuilder {
         }
 
         // Declared inputs are created first, in the declared order, so a caller's
-        // explicit input order becomes the compiled program's input order.
-        let mut creation_order: Vec<(usize, Option<ProgramInputSpec>)> =
-            Vec::with_capacity(self.inputs.len());
-        for (source_index, declared) in input_specs {
-            if self.input_specs.get(*source_index).is_some() {
-                creation_order.push((*source_index, declared.clone()));
+        // explicit input order becomes the snapshot's input order.
+        let mut creation_order: Vec<usize> = Vec::with_capacity(self.inputs.len());
+        for index in declared_inputs {
+            if *index < self.inputs.len() && !creation_order.contains(index) {
+                creation_order.push(*index);
             }
         }
         for index in 0..self.inputs.len() {
-            if input_specs.iter().any(|(declared, _)| *declared == index) {
-                continue;
+            if !creation_order.contains(&index) {
+                creation_order.push(index);
             }
-            creation_order.push((index, None));
         }
 
         // Program dimension expressions name inputs by program input position; the
         // kept inputs are renumbered into creation order, so their declarations are
         // rewritten against that order.
         let mut input_index = std::collections::HashMap::new();
-        for (source_index, _) in &creation_order {
+        for source_index in &creation_order {
             let Some(input) = self.inputs.get(*source_index) else {
                 continue;
             };
@@ -445,7 +447,7 @@ impl SemanticProgramBuilder {
         let mut rebuild = Self::new();
         let mut kept_inputs = Vec::new();
         let mut mapped: Vec<Option<ProgramValue>> = vec![None; value_count];
-        for (source_index, declared) in creation_order {
+        for source_index in creation_order {
             let (Some(input), Some(spec)) = (
                 self.inputs.get(source_index),
                 self.input_specs.get(source_index),
@@ -456,40 +458,37 @@ impl SemanticProgramBuilder {
                 continue;
             }
             kept_inputs.push(*input);
-            let built = match declared {
-                Some(declared) => declared,
-                None => {
-                    let metadata = spec.metadata();
-                    let extents: Vec<ShapeExtent<DimExpr>> = metadata
-                        .shape()
-                        .iter()
-                        .map(
-                            |extent| -> Result<ShapeExtent<DimExpr>, ProgramFinishError> {
-                                let invalid = || ProgramFinishError::SnapshotRebuild {
-                                    source: ProgramBuildError::InvalidImport {
-                                        source: ProgramStructuralError::InvalidValueReference,
-                                    },
-                                };
-                                Ok(match extent {
-                                    ShapeExtent::Exact(expr) => ShapeExtent::Exact(
-                                        remap_expr(expr, &input_index).ok_or_else(invalid)?,
-                                    ),
-                                    ShapeExtent::UpperBound(expr) => ShapeExtent::UpperBound(
-                                        remap_expr(expr, &input_index).ok_or_else(invalid)?,
-                                    ),
-                                    ShapeExtent::Unknown => ShapeExtent::Unknown,
-                                })
-                            },
-                        )
-                        .collect::<Result<_, _>>()?;
-                    let mut built = ProgramInputSpec::from_metadata(
-                        ProgramValueMetadata::from_extents(metadata.dtype(), extents),
-                    );
-                    if let Some(identity) = metadata.scalar_identity() {
-                        built = built.with_scalar_identity(identity);
-                    }
-                    built
+            let built = {
+                let metadata = spec.metadata();
+                let extents: Vec<ShapeExtent<DimExpr>> = metadata
+                    .shape()
+                    .iter()
+                    .map(
+                        |extent| -> Result<ShapeExtent<DimExpr>, ProgramFinishError> {
+                            let invalid = || ProgramFinishError::SnapshotRebuild {
+                                source: ProgramBuildError::InvalidImport {
+                                    source: ProgramStructuralError::InvalidValueReference,
+                                },
+                            };
+                            Ok(match extent {
+                                ShapeExtent::Exact(expr) => ShapeExtent::Exact(
+                                    remap_expr(expr, &input_index).ok_or_else(invalid)?,
+                                ),
+                                ShapeExtent::UpperBound(expr) => ShapeExtent::UpperBound(
+                                    remap_expr(expr, &input_index).ok_or_else(invalid)?,
+                                ),
+                                ShapeExtent::Unknown => ShapeExtent::Unknown,
+                            })
+                        },
+                    )
+                    .collect::<Result<_, _>>()?;
+                let mut built = ProgramInputSpec::from_metadata(
+                    ProgramValueMetadata::from_extents(metadata.dtype(), extents),
+                );
+                if let Some(identity) = metadata.scalar_identity() {
+                    built = built.with_scalar_identity(identity);
                 }
+                built
             };
             let rebuilt = rebuild.input(built).map_err(snapshot_rebuild)?;
             if let Some(binding) = self.bindings.iter().find(|binding| binding.input == *input) {
@@ -679,7 +678,7 @@ impl SemanticProgramBuilder {
             operations,
             shape_guards,
             identity,
-            staged: Default::default(),
+            derived: Default::default(),
         };
         Ok(FrozenProgram {
             program: Arc::new(program),

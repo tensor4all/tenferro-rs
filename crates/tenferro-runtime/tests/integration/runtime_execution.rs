@@ -1347,7 +1347,7 @@ fn execute_published_route_with_targets(
     )?
     .pop()
     .expect("published route extension has one output");
-    let program = GraphCompiler::new().compile_with_input_specs(&y, &[(&x, DType::F64, &[2])])?;
+    let program = GraphCompiler::new().compile(&[&y], &[&x])?;
     let mut input = TestAllocationDomain(fixture.source_domain).allocate(DType::F64, &[2])?;
     if let Some(input) = input.as_typed_mut::<f64>()
         && input.backend_buffer_mut().is_some()
@@ -1669,8 +1669,7 @@ fn endpoint_pair_routes_distinguish_two_engines_sharing_a_storage_class(
             tenferro_runtime::extension::apply(Arc::new(CountingExtensionOp { family_id }), &[&x])?
                 .pop()
                 .expect("route extension has one output");
-        let program =
-            GraphCompiler::new().compile_with_input_specs(&y, &[(&x, DType::F64, &[2])])?;
+        let program = GraphCompiler::new().compile(&[&y], &[&x])?;
         let input = TestAllocationDomain(source_domain).allocate(DType::F64, &[2])?;
         let output = run_compiled(
             &mut [&mut host_backend, &mut cuda0_backend, &mut cuda1_backend],
@@ -2013,7 +2012,7 @@ fn runtime_run_compiled_executes_extension_prepared_operation() -> Result<(), Bo
     .pop()
     .expect("extension has one output");
     let mut compiler = GraphCompiler::new();
-    let program = compiler.compile_with_input_specs(&y, &[(&x, DType::F64, &[2])])?;
+    let program = compiler.compile(&[&y], &[&x])?;
     let input = Tensor::from_vec_col_major(vec![2], vec![3.0_f64, 5.0])?;
 
     let first = run_compiled(&mut [&mut backend], &runtime, &program, &[&input])?;
@@ -2056,7 +2055,7 @@ fn runtime_rejects_operation_output_outside_scheduled_residency() -> Result<(), 
     .pop()
     .expect("extension has one output");
     let mut compiler = GraphCompiler::new();
-    let program = compiler.compile_with_input_specs(&y, &[(&x, DType::F64, &[2])])?;
+    let program = compiler.compile(&[&y], &[&x])?;
     let input = Tensor::from_vec_col_major(vec![2], vec![3.0_f64, 5.0])?;
 
     let error = run_compiled(&mut [&mut backend], &runtime, &program, &[&input]).unwrap_err();
@@ -2086,7 +2085,7 @@ fn runtime_run_prepared_reports_rejected_physical_input_residency() -> Result<()
     let x = TraceContext::new().input_symbolic_shape(DType::F64, 1)?;
     let y = (&x + &x)?;
     let mut compiler = GraphCompiler::new();
-    let program = compiler.compile_with_input_specs(&y, &[(&x, DType::F64, &[2])])?;
+    let program = compiler.compile(&[&y], &[&x])?;
     let host_input = Tensor::from_vec_col_major(vec![2], vec![1.0_f64, 2.0])?;
     let prepared = prepare(&[&backend], &runtime, &program, &[&host_input])?;
     let foreign_domain = AllocationDomainId::fresh();
@@ -2171,7 +2170,7 @@ fn runtime_input_ingress_tracks_allocation_domain_across_prepared_cache_reuse(
     .pop()
     .expect("extension has one output");
     let mut compiler = GraphCompiler::new();
-    let program = compiler.compile_with_input_specs(&y, &[(&x, DType::F64, &[2])])?;
+    let program = compiler.compile(&[&y], &[&x])?;
     let first_input = TestAllocationDomain(first_domain).allocate(DType::F64, &[2])?;
     let second_input = TestAllocationDomain(second_domain).allocate(DType::F64, &[2])?;
 
@@ -2263,7 +2262,7 @@ fn runtime_input_ingress_prefers_candidate_with_route_to_first_consumer(
     .pop()
     .expect("extension has one output");
     let mut compiler = GraphCompiler::new();
-    let program = compiler.compile_with_input_specs(&y, &[(&x, DType::F64, &[2])])?;
+    let program = compiler.compile(&[&y], &[&x])?;
     let input = Tensor::from_vec_col_major(vec![2], vec![3.0_f64, 5.0])?;
 
     let output = run_compiled(
@@ -2341,7 +2340,7 @@ fn runtime_operation_placement_retries_after_route_specific_ingress_failure(
     .pop()
     .expect("extension has one output");
     let mut compiler = GraphCompiler::new();
-    let program = compiler.compile_with_input_specs(&y, &[(&x, DType::F64, &[2])])?;
+    let program = compiler.compile(&[&y], &[&x])?;
     let input = second_allocation_domain.allocate(DType::F64, &[2])?;
 
     let output = run_compiled(
@@ -2417,7 +2416,7 @@ fn runtime_operation_placement_retries_reachable_later_storage() -> Result<(), B
     .pop()
     .expect("extension has one output");
     let mut compiler = GraphCompiler::new();
-    let program = compiler.compile_with_input_specs(&y, &[(&x, DType::F64, &[2])])?;
+    let program = compiler.compile(&[&y], &[&x])?;
     let input = second_allocation_domain.allocate(DType::F64, &[2])?;
 
     let output = run_compiled(
@@ -2545,7 +2544,7 @@ fn runtime_operation_placement_explores_complete_multi_op_combinations(
     .pop()
     .expect("second extension has one output");
     let mut compiler = GraphCompiler::new();
-    let program = compiler.compile_with_input_specs(&y, &[(&x, DType::F64, &[2])])?;
+    let program = compiler.compile(&[&y], &[&x])?;
     let input = b_allocation_domain.allocate(DType::F64, &[2])?;
 
     let output = run_compiled(
@@ -2610,7 +2609,7 @@ fn runtime_operation_placement_enumerates_non_default_registered_storage(
     .pop()
     .expect("extension has one output");
     let mut compiler = GraphCompiler::new();
-    let program = compiler.compile_with_input_specs(&y, &[(&x, DType::F64, &[2])])?;
+    let program = compiler.compile(&[&y], &[&x])?;
     let input = domain.allocate(DType::F64, &[2])?;
 
     let output = run_compiled(&mut [&mut backend], &runtime, &program, &[&input])?;
@@ -2676,7 +2675,7 @@ fn runtime_operation_placement_reports_typed_error_after_all_ingress_routes_fail
     .pop()
     .expect("extension has one output");
     let mut compiler = GraphCompiler::new();
-    let program = compiler.compile_with_input_specs(&y, &[(&x, DType::F64, &[2])])?;
+    let program = compiler.compile(&[&y], &[&x])?;
     let input = TestAllocationDomain(AllocationDomainId::fresh()).allocate(DType::F64, &[2])?;
 
     let error = run_compiled(
@@ -2804,7 +2803,7 @@ fn runtime_input_ingress_covers_all_split_consumers() -> Result<(), Box<dyn StdE
     )?
     .pop()
     .expect("second extension has one output");
-    let program = GraphCompiler::new().compile_many(&[&first, &second])?;
+    let program = GraphCompiler::new().compile(&[&first, &second], &[])?;
 
     let output = run_compiled(
         &mut [
@@ -2953,7 +2952,7 @@ fn runtime_input_ingress_covers_synthesized_root_instructions() -> Result<(), Bo
         TestAllocationDomain(source_domain).allocate(DType::F64, &[2, 2])?,
     )?;
     let synthesized_output = source_input.transpose(&[1, 0])?.conj()?;
-    let program = GraphCompiler::new().compile_many(&[&root_output, &synthesized_output])?;
+    let program = GraphCompiler::new().compile(&[&root_output, &synthesized_output], &[])?;
 
     let _prepared = prepare(
         &[&root_backend, &dead_backend, &routed_backend, &core_backend],
@@ -3041,7 +3040,7 @@ fn runtime_run_compiled_dispatches_same_storage_extension_on_selected_engine(
     .pop()
     .expect("extension has one output");
     let mut compiler = GraphCompiler::new();
-    let program = compiler.compile_with_input_specs(&y, &[(&x, DType::F64, &[2])])?;
+    let program = compiler.compile(&[&y], &[&x])?;
     let input = Tensor::from_vec_col_major(vec![2], vec![3.0_f64, 5.0])?;
 
     let output = run_compiled(
@@ -3171,7 +3170,7 @@ fn runtime_run_compiled_transfers_between_storage_classes_on_scheduled_path(
     .pop()
     .expect("extension has one output");
     let mut compiler = GraphCompiler::new();
-    let program = compiler.compile_with_input_specs(&y, &[(&x, DType::F64, &[2])])?;
+    let program = compiler.compile(&[&y], &[&x])?;
     let input = Tensor::from_vec_col_major(vec![2], vec![3.0_f64, 5.0])?;
 
     let output = run_compiled(
@@ -3287,7 +3286,7 @@ fn runtime_run_compiled_transfers_input_from_validated_ingress_to_first_consumer
     .pop()
     .expect("extension has one output");
     let mut compiler = GraphCompiler::new();
-    let program = compiler.compile_with_input_specs(&y, &[(&x, DType::F64, &[2])])?;
+    let program = compiler.compile(&[&y], &[&x])?;
     let input = Tensor::from_vec_col_major(vec![2], vec![3.0_f64, 5.0])?;
 
     let output = run_compiled(
@@ -3340,7 +3339,7 @@ fn runtime_rejects_faulty_transfer_provider_outputs_with_typed_contract_errors(
     .pop()
     .expect("extension has one output");
     let mut compiler = GraphCompiler::new();
-    let program = compiler.compile_with_input_specs(&y, &[(&x, DType::F64, &[2])])?;
+    let program = compiler.compile(&[&y], &[&x])?;
     let input = Tensor::from_vec_col_major(vec![2], vec![3.0_f64, 5.0])?;
 
     for fault in [
@@ -3515,7 +3514,7 @@ fn runtime_run_compiled_split_use_retains_source_and_destination_values(
     .expect("extension has one output");
     let y = (&extension + &sum)?;
     let mut compiler = GraphCompiler::new();
-    let program = compiler.compile_with_input_specs(&y, &[(&x, DType::F64, &[2])])?;
+    let program = compiler.compile(&[&y], &[&x])?;
     let input = Tensor::from_vec_col_major(vec![2], vec![3.0_f64, 5.0])?;
 
     let output = run_compiled(
@@ -3596,7 +3595,7 @@ fn runtime_run_compiled_reports_missing_transfer_provider_for_cross_storage(
     .pop()
     .expect("extension has one output");
     let mut compiler = GraphCompiler::new();
-    let program = compiler.compile_with_input_specs(&y, &[(&x, DType::F64, &[2])])?;
+    let program = compiler.compile(&[&y], &[&x])?;
     let input = Tensor::from_vec_col_major(vec![2], vec![3.0_f64, 5.0])?;
 
     let error = run_compiled(
@@ -3643,7 +3642,7 @@ fn runtime_run_compiled_uses_prepared_cache_on_second_call() -> Result<(), Box<d
     let x = TraceContext::new().input_symbolic_shape(DType::F64, 1)?;
     let y = (&x + &x)?;
     let mut compiler = GraphCompiler::new();
-    let program = compiler.compile_with_input_specs(&y, &[(&x, DType::F64, &[2])])?;
+    let program = compiler.compile(&[&y], &[&x])?;
     let input = Tensor::from_vec_col_major(vec![2], vec![1.0_f64, 2.0])?;
 
     let first = run_compiled(&mut [&mut backend], &runtime, &program, &[&input])?;
@@ -3677,7 +3676,7 @@ fn runtime_run_compiled_rejects_preparation_only_registration() -> Result<(), Bo
     let x = TraceContext::new().input_symbolic_shape(DType::F64, 1)?;
     let y = x.neg()?;
     let mut compiler = GraphCompiler::new();
-    let program = compiler.compile_with_input_specs(&y, &[(&x, DType::F64, &[2])])?;
+    let program = compiler.compile(&[&y], &[&x])?;
     let input = Tensor::from_vec_col_major(vec![2], vec![1.0_f64, 2.0])?;
 
     let error = run_compiled(&mut [&mut backend], &runtime, &program, &[&input]).unwrap_err();
@@ -3695,7 +3694,7 @@ fn runtime_run_compiled_reprepares_after_engine_reconfiguration() -> Result<(), 
     let x = TraceContext::new().input_symbolic_shape(DType::F64, 1)?;
     let y = x.neg()?;
     let mut compiler = GraphCompiler::new();
-    let program = compiler.compile_with_input_specs(&y, &[(&x, DType::F64, &[2])])?;
+    let program = compiler.compile(&[&y], &[&x])?;
     let input = Tensor::from_vec_col_major(vec![2], vec![1.0_f64, 2.0])?;
 
     let first = run_compiled(&mut [&mut backend], &runtime, &program, &[&input])?;
@@ -3721,33 +3720,43 @@ fn runtime_run_compiled_reprepares_after_engine_reconfiguration() -> Result<(), 
     Ok(())
 }
 
-/// #1968: a declared placeholder the output does not depend on is rejected at
-/// compile time instead of being silently dropped from the program inputs.
+/// A declared placeholder the output does not depend on stays a program input
+/// (the declared list is the program's input order).
 #[test]
-fn compile_with_input_specs_rejects_unused_placeholder() {
-    let x = TraceContext::new()
-        .input_concrete_shape(DType::F64, &[3])
-        .unwrap();
-    let y = TraceContext::new()
-        .input_concrete_shape(DType::F64, &[3])
-        .unwrap();
+fn compile_keeps_an_unused_declared_placeholder() {
+    let trace = TraceContext::new();
+    let x = trace.input_concrete_shape(DType::F64, &[3]).unwrap();
+    let y = trace.input_concrete_shape(DType::F64, &[3]).unwrap();
     let out = y.neg().unwrap();
-    let err = GraphCompiler::new()
-        .compile_with_input_specs(&out, &[(&y, DType::F64, &[3]), (&x, DType::F64, &[3])])
-        .unwrap_err();
-    let message = err.to_string();
-    assert!(message.contains("binding 1"), "{message}");
-    assert!(GraphCompiler::new()
-        .compile_with_input_specs(&out, &[(&y, DType::F64, &[3])])
-        .is_ok());
+    let program = GraphCompiler::new().compile(&[&out], &[&y, &x]).unwrap();
+    assert_eq!(program.input_count(), 2);
+    assert_eq!(program.input_key_index(&y.input_key().unwrap()), Some(0));
+    assert_eq!(program.input_key_index(&x.input_key().unwrap()), Some(1));
+
+    let mut backend = CpuEngine::serial();
+    let runtime = runtime_with_cpu(&backend).unwrap();
+    let tensors = [
+        Tensor::from_vec_col_major(vec![3], vec![1.0_f64, 2.0, 3.0]).unwrap(),
+        Tensor::from_vec_col_major(vec![3], vec![7.0_f64, 8.0, 9.0]).unwrap(),
+    ];
+    let reads: Vec<TensorRead<'_>> = tensors.iter().map(TensorRead::from_tensor).collect();
+    let prepared = runtime
+        .prepare(&program, &reads, &[backend.target()])
+        .unwrap();
+    let mut outputs = runtime.run(&mut [&mut backend], &prepared, &reads).unwrap();
+    let result = outputs.remove(0).into_tensor(&mut backend).unwrap();
+    assert_eq!(result.as_slice::<f64>().unwrap(), &[-1.0, -2.0, -3.0]);
+
+    let program = GraphCompiler::new().compile(&[&out], &[&y]).unwrap();
+    assert_eq!(program.input_count(), 1);
 }
 
 #[test]
-fn compile_many_rejects_an_empty_output_list() {
+fn compile_rejects_an_empty_output_list() {
     // The compiler takes the trace from the first output, so an empty list has no
     // context to snapshot and is refused instead of building a unit program.
     let outputs: [&TracedTensor; 0] = [];
-    let error = GraphCompiler::new().compile_many(&outputs).unwrap_err();
+    let error = GraphCompiler::new().compile(&outputs, &[]).unwrap_err();
     assert!(
         error
             .to_string()
@@ -3774,7 +3783,7 @@ fn an_engine_without_in_place_view_reads_keeps_metadata_commands() -> Result<(),
         vec![10.0_f64, 20.0, 30.0, 40.0, 50.0, 60.0],
     )?)?;
     let out = (&a.neg()?.transpose(&[1, 0])? + &b)?;
-    let program = GraphCompiler::new().compile_many(&[&out])?;
+    let program = GraphCompiler::new().compile(&[&out], &[])?;
 
     let prepared = prepare(&[&backend], &runtime, &program, &[])?;
     assert_eq!(
@@ -3808,7 +3817,7 @@ fn run_outer_product(
             rhs_batch_dims: Default::default(),
         },
     )?;
-    let program = GraphCompiler::new().compile(&outer)?;
+    let program = GraphCompiler::new().compile(&[&outer], &[])?;
     let mut backend = CpuEngine::serial();
     let runtime = runtime_with_production_cpu()?;
     Ok(run_compiled(
@@ -3884,7 +3893,7 @@ fn outer_product_of_a_reshaped_operand_reads_only_its_own_shape() -> Result<(), 
         },
     )?;
     let output = (&outer + &scalar)?;
-    let program = GraphCompiler::new().compile(&output)?;
+    let program = GraphCompiler::new().compile(&[&output], &[])?;
 
     let mut backend = CpuEngine::serial();
     let runtime = runtime_with_production_cpu()?;

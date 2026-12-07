@@ -98,7 +98,9 @@ fn clearing_the_accounted_cache_leaves_a_live_value_unchanged() {
 
     let (runtime, mut engine) = runtime();
     let mut compiler = GraphCompiler::new();
-    let program = compiler.compile(&adjoint[0]).expect("compiled the adjoint");
+    let program = compiler
+        .compile(&[&adjoint[0]], &[])
+        .expect("compiled the adjoint");
 
     // The first execution leaves scratch behind; the second reuses it.
     drop(

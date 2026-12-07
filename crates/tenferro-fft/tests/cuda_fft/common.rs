@@ -470,9 +470,7 @@ pub(crate) fn compiled_cuda_fft(
             .unwrap(),
     };
     let mut compiler = GraphCompiler::new();
-    let program = compiler
-        .compile_with_input_specs(&output, &[(&input, dtype, shape)])
-        .unwrap();
+    let program = compiler.compile(&[&output], &[&input]).unwrap();
     (program, input)
 }
 

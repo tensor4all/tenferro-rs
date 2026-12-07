@@ -38,6 +38,24 @@
 //! |---|---|
 //! | `autodiff` | The eager layer (`EagerEinsumOps`) and AD rules. Adds the `tenferro-ad` dependency. |
 //! | `cuda` | CUDA execution through `tenferro-gpu`. |
+//! | `full` (default) | Every kernel below: the union of the `dtype-*` and op-family features. |
+//! | `dtype-f64`, `dtype-f32` | Real kernels. |
+//! | `dtype-c64`, `dtype-c32` | Complex kernels; each turns on the real dtype of the same precision (`dtype-c64` turns on `dtype-f64`, `dtype-c32` turns on `dtype-f32`), because complex `abs`, `eigh` eigenvalues and `svd` singular values are real. |
+//! | `dtype-i32`, `dtype-i64`, `dtype-bool` | Integer and boolean kernels. |
+//! | `fused` | The fused elementwise executor (`tenferro-cpu-fused`). |
+//! | `nn` | Softmax and fused-activation kernels. |
+//! | `simd-math` | The vectorised `exp`/`log`/... kernels; off, the same op runs the scalar `libm` path (a performance trade, not a fallback). |
+//!
+//! The `dtype-*`, `fused`, `nn`, `simd-math` and `full` features have the same names as
+//! `tenferro-cpu`'s and forward to it, so a consumer names the dtype, not the crate that owns the
+//! kernel. This crate adds no kernels of its own: contraction runs in `tenferro-cpu`.
+//! The kernel features only choose which kernels are compiled; they never touch the CPU
+//! instruction set (SIMD is picked at run time). Tensor types and signatures do not depend on
+//! them: creating a `c64` tensor always succeeds. Running a kernel that was compiled out returns
+//! `Error::Unsupported` naming the missing feature; it never casts to another dtype and never
+//! falls back to a slower path. A smaller build is explicit:
+//! `default-features = false, features = ["dtype-f64"]`. `ledger` and `route-report` are not part
+//! of `full`.
 //!
 //! For contractions without AD, use the concrete [`EinsumOps`] or
 //! [`ConcreteEinsumPlan`] with an engine; they need no `autodiff`.
@@ -94,8 +112,10 @@ mod eager_ad;
 mod ellipsis;
 mod error;
 mod extension;
+mod family;
 pub mod lowering;
 mod optimize;
+mod options;
 mod planning;
 pub mod prelude;
 mod sampled;
@@ -111,17 +131,15 @@ pub(crate) mod util;
 #[cfg(feature = "autodiff")]
 #[cfg_attr(docsrs, doc(cfg(feature = "autodiff")))]
 pub use api::EagerEinsumOps;
-pub use api::{
-    ConjMask, EinsumInputs, EinsumOps, EinsumOptions, EinsumSpec, Spec, TensordotOps,
-    TracedEinsumOps, TracedTensordotOps,
-};
-pub use cache::EINSUM_EXTENSION_FAMILY_ID;
+pub use api::{EinsumOps, TensordotOps, TracedEinsumOps, TracedTensordotOps};
 pub use concrete::ConcreteEinsumPlan;
 pub use error::{Error, PlanningError, Result};
 pub use extension::extension_module;
 #[cfg(feature = "autodiff")]
 pub use extension::semantic_ad_rules;
+pub use family::EINSUM_EXTENSION_FAMILY_ID;
 pub use optimize::EinsumOptimize;
+pub use options::{ConjMask, EinsumInputs, EinsumOptions, EinsumSpec, Spec};
 pub use planning::tree::{ContractionOptimizerOptions, ContractionTree};
 pub use sampled::{
     SampleOptions, SampledEinsumPlan, SampledEinsumReport, SampledExecStats, SampledStepKind,

@@ -26,6 +26,10 @@ const KS_PARITY: u32 = 0x1BD1_1BDA;
 /// JAX: a key that is split or folded must not also be sampled from directly.
 /// [`Philox4x32_10`](crate::Philox4x32_10) has a separate key domain.
 ///
+/// `bits::<Threefry2x32_20>` returns each word of a block separately. No test
+/// compares the sample transforms (`bits`, `uniform`, ...) with JAX's
+/// `jax.random.*` functions, so this crate makes no claim that they agree.
+///
 /// # Examples
 ///
 /// ```

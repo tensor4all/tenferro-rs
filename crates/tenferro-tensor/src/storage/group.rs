@@ -3,8 +3,10 @@ use std::marker::PhantomData;
 use std::mem::{align_of, size_of};
 use std::ptr::NonNull;
 
-use crate::types::{shape_vec, stride_vec, tensor_from_group, tensor_view_from_group};
-use crate::{DType, DynRank, Placement, TensorLayout, TensorRank, TensorRead, TensorScalar};
+use tenferro_tensor_core::{DType, DynRank, TensorLayout, TensorRank};
+
+use super::element::StorageElement;
+use crate::memory::Placement;
 use tinyvec::TinyVec;
 
 use super::identity::RootResourceId;
@@ -168,24 +170,6 @@ impl DescriptorRecord {
     }
 }
 
-/// Move one tensor owner into its allocation group.
-///
-/// # Errors
-///
-/// Returns [`GroupError::InvalidDescriptor`] when the tensor is caller-owned: a
-/// payload that tenferro does not define owns no pooled allocation group, so it is
-/// retained directly instead of being forced into one.
-fn into_group_parts(
-    tensor: crate::Tensor,
-) -> Result<(AllocationGroup, DescriptorSlot), GroupError> {
-    if tensor.external_payload().is_some() {
-        return Err(GroupError::InvalidDescriptor {
-            message: "a caller-owned payload has no allocation group".to_owned(),
-        });
-    }
-    Ok(tensor.into_group_parts())
-}
-
 /// Group construction and slot errors.
 ///
 /// # Examples
@@ -254,9 +238,9 @@ pub(crate) enum ExtractError {
 /// # Examples
 ///
 /// ```
-/// use tenferro_tensor::AllocationGroup;
+/// use tenferro_tensor::Tensor;
 ///
-/// let (group, bindings) = AllocationGroup::from_tensors(Vec::new())?;
+/// let (group, bindings) = Tensor::pack_into_group(Vec::new())?;
 /// assert!(bindings.is_empty());
 /// assert!(format!("{group:?}").contains("AllocationGroup"));
 /// # Ok::<(), tenferro_tensor::GroupError>(())
@@ -294,7 +278,7 @@ impl<'a, T, R: TensorRank> Clone for GroupReadView<'a, T, R> {
 }
 
 impl<'a, T, R: TensorRank> GroupReadView<'a, T, R> {
-    pub(crate) fn clone_dyn(&self) -> GroupReadView<'a, T, crate::DynRank> {
+    pub(crate) fn clone_dyn(&self) -> GroupReadView<'a, T, tenferro_tensor_core::DynRank> {
         GroupReadView {
             owner: self.owner,
             descriptor: self.descriptor.clone(),
@@ -302,7 +286,7 @@ impl<'a, T, R: TensorRank> GroupReadView<'a, T, R> {
         }
     }
 
-    pub(crate) fn into_dyn(self) -> GroupReadView<'a, T, crate::DynRank> {
+    pub(crate) fn into_dyn(self) -> GroupReadView<'a, T, tenferro_tensor_core::DynRank> {
         GroupReadView {
             owner: self.owner,
             descriptor: self.descriptor,
@@ -320,7 +304,7 @@ impl<T, R: TensorRank> std::fmt::Debug for GroupReadView<'_, T, R> {
     }
 }
 
-impl<'a, T: TensorScalar, R: TensorRank> GroupReadView<'a, T, R> {
+impl<'a, T: StorageElement, R: TensorRank> GroupReadView<'a, T, R> {
     pub(crate) fn descriptor(&self) -> &DescriptorRecord {
         &self.descriptor
     }
@@ -331,7 +315,10 @@ impl<'a, T: TensorScalar, R: TensorRank> GroupReadView<'a, T, R> {
 
     pub(crate) fn backend_identity(
         &self,
-    ) -> Option<(crate::AllocationDomainId, crate::AllocationId)> {
+    ) -> Option<(
+        crate::memory::AllocationDomainId,
+        crate::memory::AllocationId,
+    )> {
         if self.descriptor.provider == ProviderKind::Cpu {
             return None;
         }
@@ -339,7 +326,7 @@ impl<'a, T: TensorScalar, R: TensorRank> GroupReadView<'a, T, R> {
         Some((key.domain(), key.local()))
     }
 
-    pub(crate) fn storage_buffer(&self) -> Option<&'a crate::StorageBuffer<T>> {
+    pub(crate) fn storage_buffer(&self) -> Option<&'a crate::memory::StorageBuffer<T>> {
         // SAFETY: the owner pointer is bounded by the group borrow carried by
         // this view, and root storage never changes its concrete buffer.
         let buffer = unsafe {
@@ -349,7 +336,10 @@ impl<'a, T: TensorScalar, R: TensorRank> GroupReadView<'a, T, R> {
                 .or_else(|| self.owner.as_ref().backend_buffer::<T>())
         }?;
         Some(unsafe {
-            std::mem::transmute::<&crate::StorageBuffer<T>, &'a crate::StorageBuffer<T>>(buffer)
+            std::mem::transmute::<
+                &crate::memory::StorageBuffer<T>,
+                &'a crate::memory::StorageBuffer<T>,
+            >(buffer)
         })
     }
 
@@ -384,7 +374,7 @@ impl<'a, T: TensorScalar, R: TensorRank> GroupReadView<'a, T, R> {
     pub(crate) fn prepare_device_read_for_layout(
         &self,
         layout: &TensorLayout<R>,
-    ) -> Result<Box<dyn crate::PreparedDeviceAccess + 'a>, AccessError> {
+    ) -> Result<Box<dyn crate::memory::PreparedDeviceAccess + 'a>, AccessError> {
         self.prepare_read_for_layout(layout, AccessTarget::Device)?
             .into_device_state()
     }
@@ -454,12 +444,15 @@ impl<'a, T: 'static, R: TensorRank> GroupReadView<'a, T, R> {
         })
     }
 
-    pub(crate) fn backend_buffer(&self) -> Option<&'a crate::StorageBuffer<T>> {
+    pub(crate) fn backend_buffer(&self) -> Option<&'a crate::memory::StorageBuffer<T>> {
         // SAFETY: the owner pointer is bounded by the group borrow carried by
         // this view, and the root buffer cannot be resized after import.
         let buffer = unsafe { self.owner.as_ref().backend_buffer::<T>() }?;
         Some(unsafe {
-            std::mem::transmute::<&crate::StorageBuffer<T>, &'a crate::StorageBuffer<T>>(buffer)
+            std::mem::transmute::<
+                &crate::memory::StorageBuffer<T>,
+                &'a crate::memory::StorageBuffer<T>,
+            >(buffer)
         })
     }
 }
@@ -486,7 +479,7 @@ impl<T, R: TensorRank> std::fmt::Debug for GroupWriteView<'_, T, R> {
     }
 }
 
-impl<'a, T: TensorScalar, R: TensorRank> GroupWriteView<'a, T, R> {
+impl<'a, T: StorageElement, R: TensorRank> GroupWriteView<'a, T, R> {
     pub(crate) fn descriptor(&self) -> &DescriptorRecord {
         &self.descriptor
     }
@@ -503,22 +496,23 @@ impl<'a, T: TensorScalar, R: TensorRank> GroupWriteView<'a, T, R> {
         }
     }
 
-    pub(crate) fn backend_buffer_mut(&mut self) -> Option<&'a mut crate::StorageBuffer<T>> {
+    pub(crate) fn backend_buffer_mut(&mut self) -> Option<&'a mut crate::memory::StorageBuffer<T>> {
         // SAFETY: this child carries the group's exclusive borrow, so the
         // mutable root projection cannot alias another owner capability.
         let owner = unsafe { &mut *self.owner.as_ptr() };
         let buffer = owner.backend_buffer_mut::<T>()?;
         Some(unsafe {
-            std::mem::transmute::<&mut crate::StorageBuffer<T>, &'a mut crate::StorageBuffer<T>>(
-                buffer,
-            )
+            std::mem::transmute::<
+                &mut crate::memory::StorageBuffer<T>,
+                &'a mut crate::memory::StorageBuffer<T>,
+            >(buffer)
         })
     }
 
     pub(crate) fn prepare_device_write_for_layout(
         &mut self,
         layout: &TensorLayout<R>,
-    ) -> Result<Box<dyn crate::PreparedDeviceAccess + 'a>, AccessError> {
+    ) -> Result<Box<dyn crate::memory::PreparedDeviceAccess + 'a>, AccessError> {
         let owner: crate::storage::root::StorageMut<'a> =
             unsafe { (&mut *self.owner.as_ptr()).as_mut() };
         let checked: CheckedWrite<'a, R> = CheckedWrite::new::<T>(
@@ -567,7 +561,7 @@ impl<'a, T: TensorScalar, R: TensorRank> GroupWriteView<'a, T, R> {
 }
 
 impl<'a, T: 'static, R: TensorRank> GroupWriteView<'a, T, R> {
-    pub(crate) fn backend_buffer(&self) -> Option<&crate::StorageBuffer<T>> {
+    pub(crate) fn backend_buffer(&self) -> Option<&crate::memory::StorageBuffer<T>> {
         // SAFETY: the owner pointer is bounded by the group's exclusive borrow;
         // this shared inspection does not expose a mutable projection.
         unsafe { self.owner.as_ref().backend_buffer::<T>() }
@@ -584,106 +578,21 @@ impl fmt::Debug for AllocationGroup {
     }
 }
 
+/// The storage-side pieces of a tensor extracted from an [`AllocationGroup`].
+///
+/// The tensor types assemble a `Tensor` from these without storage naming them.
+pub(crate) struct GroupTensorParts {
+    pub(crate) group: AllocationGroup,
+    pub(crate) slot: DescriptorSlot,
+    pub(crate) allocation: AllocationSlot,
+    pub(crate) dtype: DType,
+    pub(crate) layout: TensorLayout<DynRank>,
+    pub(crate) placement: Placement,
+}
+
 impl AllocationGroup {
     pub(crate) fn new() -> Self {
         Self::default()
-    }
-
-    /// Build one move-only group for detached runtime input ownership.
-    ///
-    /// # Examples
-    ///
-    /// ```
-    /// use tenferro_tensor::AllocationGroup;
-    ///
-    /// let (group, bindings) = AllocationGroup::from_tensors(Vec::new())?;
-    /// assert!(bindings.is_empty());
-    /// assert!(format!("{group:?}").contains("AllocationGroup"));
-    /// # Ok::<(), tenferro_tensor::GroupError>(())
-    /// ```
-    ///
-    /// # Errors
-    ///
-    /// Returns [`GroupError::IndexOverflow`] when the input count cannot be
-    /// represented by a descriptor slot, or [`GroupError::InvalidDescriptor`]
-    /// when a tensor is caller-owned and therefore has no allocation group.
-    pub fn from_tensors(
-        tensors: Vec<crate::Tensor>,
-    ) -> Result<(Self, Box<[DescriptorSlot]>), GroupError> {
-        let mut group = Self::new();
-        let mut bindings = Vec::with_capacity(tensors.len());
-        for tensor in tensors {
-            let (source, source_slot) = into_group_parts(tensor)?;
-            bindings.push(group.append_group(source, source_slot)?);
-        }
-        Ok((group, bindings.into_boxed_slice()))
-    }
-
-    /// Borrow dtype-erased read views for descriptor bindings without
-    /// materializing or cloning any owner.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`GroupError::DescriptorSlotOutOfBounds`],
-    /// [`GroupError::DescriptorSlotVacant`], or [`GroupError::InvalidDescriptor`]
-    /// when a binding does not identify a valid descriptor.
-    pub fn read_views<'a>(
-        &'a self,
-        bindings: &[DescriptorSlot],
-    ) -> Result<Vec<TensorRead<'a>>, GroupError> {
-        bindings
-            .iter()
-            .map(|&slot| self.tensor_read(slot))
-            .collect()
-    }
-
-    /// Borrow one dtype-erased read view for a descriptor without materializing
-    /// or cloning its physical owner.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`GroupError::DescriptorSlotOutOfBounds`],
-    /// [`GroupError::DescriptorSlotVacant`], or [`GroupError::InvalidDescriptor`]
-    /// when `slot` is not a valid descriptor.
-    pub fn read_view<'a>(&'a self, slot: DescriptorSlot) -> Result<TensorRead<'a>, GroupError> {
-        self.tensor_read(slot)
-    }
-
-    fn tensor_read<'a>(&'a self, slot: DescriptorSlot) -> Result<TensorRead<'a>, GroupError> {
-        let dtype = self.resolve_descriptor(slot)?.1.dtype();
-        let view = match dtype {
-            DType::F32 => tensor_view_from_group(self.view::<f32, DynRank>(slot)?),
-            DType::F64 => tensor_view_from_group(self.view::<f64, DynRank>(slot)?),
-            DType::I32 => tensor_view_from_group(self.view::<i32, DynRank>(slot)?),
-            DType::I64 => tensor_view_from_group(self.view::<i64, DynRank>(slot)?),
-            DType::Bool => tensor_view_from_group(self.view::<bool, DynRank>(slot)?),
-            DType::C32 => {
-                tensor_view_from_group(self.view::<num_complex::Complex32, DynRank>(slot)?)
-            }
-            DType::C64 => {
-                tensor_view_from_group(self.view::<num_complex::Complex64, DynRank>(slot)?)
-            }
-            // INVARIANT: descriptors are created from a sealed preset scalar, so
-            // a descriptor never describes an externally defined dtype.
-            DType::External(_) => unreachable!("descriptors are preset-typed"),
-        }
-        .map_err(|error| GroupError::InvalidDescriptor {
-            message: error.to_string(),
-        })?;
-        Ok(TensorRead::from_view(view))
-    }
-
-    /// Append a tensor owner and return its new descriptor slot without copying.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`GroupError::IndexOverflow`] when allocation or descriptor
-    /// indices cannot be represented, or [`GroupError::InvalidDescriptor`]
-    /// when the consumed tensor descriptor is invalid or the tensor is
-    /// caller-owned and therefore has no allocation group.
-    pub fn append_tensor(&mut self, tensor: crate::Tensor) -> Result<DescriptorSlot, GroupError> {
-        let (source, source_slot) = into_group_parts(tensor)?;
-        self.append_group(source, source_slot)
     }
 
     /// Append one descriptor and all of its physical owners without copying.
@@ -767,7 +676,7 @@ impl AllocationGroup {
         descriptor.placement = placement;
     }
 
-    pub(crate) fn from_host_vec<T: TensorScalar, R: TensorRank>(
+    pub(crate) fn from_host_vec<T: StorageElement, R: TensorRank>(
         shape: R::Shape,
         data: Vec<T>,
     ) -> Result<(Self, DescriptorSlot), GroupError> {
@@ -803,7 +712,7 @@ impl AllocationGroup {
 
     /// Build one compact descriptor by consuming a scalar-independent provider root.
     #[doc(hidden)]
-    pub fn from_backend_allocation<T: TensorScalar, R: TensorRank>(
+    pub fn from_backend_allocation<T: StorageElement, R: TensorRank>(
         shape: R::Shape,
         allocation: Box<dyn BackendAllocation>,
     ) -> Result<(Self, DescriptorSlot), GroupError> {
@@ -838,9 +747,9 @@ impl AllocationGroup {
         Ok((group, slot))
     }
 
-    pub(crate) fn from_backend_buffer<T: TensorScalar, R: TensorRank>(
+    pub(crate) fn from_backend_buffer<T: StorageElement, R: TensorRank>(
         shape: R::Shape,
-        buffer: crate::StorageBuffer<T>,
+        buffer: crate::memory::StorageBuffer<T>,
     ) -> Result<(Self, DescriptorSlot), GroupError> {
         let owner = super::root::import_backend_buffer(buffer).map_err(|error| {
             GroupError::InvalidDescriptor {
@@ -874,7 +783,7 @@ impl AllocationGroup {
     }
 
     pub(crate) fn from_backend_root<T: Send + Sync + 'static>(
-        buffer: crate::StorageBuffer<T>,
+        buffer: crate::memory::StorageBuffer<T>,
     ) -> Result<Self, GroupError> {
         let owner = super::root::import_backend_buffer(buffer).map_err(|error| {
             GroupError::InvalidDescriptor {
@@ -896,7 +805,7 @@ impl AllocationGroup {
         Ok(AllocationSlot(slot))
     }
 
-    pub(crate) fn insert_descriptor<T: TensorScalar, R: TensorRank>(
+    pub(crate) fn insert_descriptor<T: StorageElement, R: TensorRank>(
         &mut self,
         allocation: AllocationSlot,
         input: DescriptorInput<R>,
@@ -1042,7 +951,7 @@ impl AllocationGroup {
     // INVARIANT: returning the unchanged move-only group with validation
     // failure is required so consuming callers can recover its owner.
     #[allow(clippy::result_large_err)]
-    pub(crate) fn reinterpret_descriptor<T: TensorScalar, U: TensorScalar>(
+    pub(crate) fn reinterpret_descriptor<T: StorageElement, U: StorageElement>(
         mut self,
         slot: DescriptorSlot,
         shape: Vec<usize>,
@@ -1053,12 +962,12 @@ impl AllocationGroup {
             Ok((index, descriptor)) => (index, descriptor.clone()),
             Err(error) => return Err((self, error)),
         };
-        if descriptor.dtype() != T::dtype() {
+        if descriptor.dtype() != T::STORAGE_DTYPE {
             return Err((
                 self,
                 GroupError::DTypeMismatch {
                     expected: descriptor.dtype(),
-                    actual: T::dtype(),
+                    actual: T::STORAGE_DTYPE,
                 },
             ));
         }
@@ -1104,8 +1013,8 @@ impl AllocationGroup {
             ));
         }
         let layout = match TensorLayout::<DynRank>::from_parts(
-            shape_vec(&shape),
-            stride_vec(&strides),
+            shape.iter().copied().collect(),
+            strides.iter().copied().collect(),
             offset,
             span.byte_len() / target_element_size,
         ) {
@@ -1158,7 +1067,7 @@ impl AllocationGroup {
         Ok(self)
     }
 
-    pub(crate) fn view<T: TensorScalar, R: TensorRank>(
+    pub(crate) fn view<T: StorageElement, R: TensorRank>(
         &self,
         slot: DescriptorSlot,
     ) -> Result<GroupReadView<'_, T, R>, GroupError> {
@@ -1204,11 +1113,11 @@ impl AllocationGroup {
         })
     }
 
-    pub(crate) fn prepare_device_read_for_layout<T: TensorScalar, R: TensorRank>(
+    pub(crate) fn prepare_device_read_for_layout<T: StorageElement, R: TensorRank>(
         &self,
         slot: DescriptorSlot,
         layout: &TensorLayout<R>,
-    ) -> Result<Box<dyn crate::PreparedDeviceAccess + '_>, AccessError> {
+    ) -> Result<Box<dyn crate::memory::PreparedDeviceAccess + '_>, AccessError> {
         self.view_raw::<T, R>(slot)
             .map_err(|error| AccessError::InvalidLayout {
                 message: error.to_string(),
@@ -1223,7 +1132,7 @@ impl AllocationGroup {
         Ok(self.resolve_descriptor(slot)?.1.allocation)
     }
 
-    pub(crate) fn set_host_recycler<T: TensorScalar>(
+    pub(crate) fn set_host_recycler<T: StorageElement>(
         &mut self,
         allocation_index: usize,
         recycler: std::sync::Weak<dyn super::root::HostBufferRecycler<T>>,
@@ -1241,14 +1150,14 @@ impl AllocationGroup {
     pub(crate) fn host_buffer_at<T: 'static>(
         &self,
         allocation_index: AllocationSlot,
-    ) -> Option<&crate::StorageBuffer<T>> {
+    ) -> Option<&crate::memory::StorageBuffer<T>> {
         self.allocations
             .get(allocation_index.index())?
             .as_ref()?
             .host_buffer::<T>()
     }
 
-    pub(crate) fn host_root_metadata<T: TensorScalar>(
+    pub(crate) fn host_root_metadata<T: StorageElement>(
         &self,
         slot: DescriptorSlot,
     ) -> Option<(usize, usize)> {
@@ -1261,7 +1170,7 @@ impl AllocationGroup {
             return None;
         }
         let (pointer, byte_len) = match owner.host_buffer::<T>() {
-            Some(crate::StorageBuffer::Host(data)) => (
+            Some(crate::memory::StorageBuffer::Host(data)) => (
                 data.as_ptr() as usize,
                 data.len().checked_mul(size_of::<T>())?,
             ),
@@ -1283,7 +1192,7 @@ impl AllocationGroup {
     pub(crate) fn backend_buffer<T: 'static>(
         &self,
         slot: DescriptorSlot,
-    ) -> Option<&crate::StorageBuffer<T>> {
+    ) -> Option<&crate::memory::StorageBuffer<T>> {
         let (_, descriptor) = self.resolve_descriptor(slot).ok()?;
         self.allocations
             .get(descriptor.allocation.index())?
@@ -1309,7 +1218,9 @@ impl AllocationGroup {
             .map(|owner| owner.root_span().root_resource())
     }
 
-    pub(crate) fn descriptor_layout(&self, slot: DescriptorSlot) -> Option<TensorLayout<DynRank>> {
+    /// Return one descriptor's logical layout without borrowing its storage.
+    #[doc(hidden)]
+    pub fn descriptor_layout(&self, slot: DescriptorSlot) -> Option<TensorLayout<DynRank>> {
         self.resolve_descriptor(slot)
             .ok()
             .map(|(_, descriptor)| descriptor.layout().clone())
@@ -1352,7 +1263,10 @@ impl AllocationGroup {
     pub(crate) fn backend_identity(
         &self,
         slot: DescriptorSlot,
-    ) -> Option<(crate::AllocationDomainId, crate::AllocationId)> {
+    ) -> Option<(
+        crate::memory::AllocationDomainId,
+        crate::memory::AllocationId,
+    )> {
         let (_, descriptor) = self.resolve_descriptor(slot).ok()?;
         if descriptor.provider == ProviderKind::Cpu {
             return None;
@@ -1390,7 +1304,9 @@ impl AllocationGroup {
         owner.backend_allocation().is_some()
     }
 
-    pub(crate) fn backend_root_buffer<T: 'static>(&self) -> Option<&crate::StorageBuffer<T>> {
+    pub(crate) fn backend_root_buffer<T: 'static>(
+        &self,
+    ) -> Option<&crate::memory::StorageBuffer<T>> {
         self.allocations
             .first()
             .and_then(|owner| owner.as_ref())
@@ -1400,7 +1316,7 @@ impl AllocationGroup {
     pub(crate) fn backend_buffer_mut<T: 'static>(
         &mut self,
         slot: DescriptorSlot,
-    ) -> Option<&mut crate::StorageBuffer<T>> {
+    ) -> Option<&mut crate::memory::StorageBuffer<T>> {
         let allocation = self.resolve_descriptor(slot).ok()?.1.allocation;
         self.allocations
             .get_mut(allocation.index())?
@@ -1410,7 +1326,7 @@ impl AllocationGroup {
 
     pub(crate) fn backend_root_buffer_mut<T: 'static>(
         &mut self,
-    ) -> Option<&mut crate::StorageBuffer<T>> {
+    ) -> Option<&mut crate::memory::StorageBuffer<T>> {
         self.allocations
             .first_mut()
             .and_then(|owner| owner.as_mut())
@@ -1440,11 +1356,11 @@ impl AllocationGroup {
         })
     }
 
-    pub(crate) fn prepare_device_write_for_layout<T: TensorScalar, R: TensorRank>(
+    pub(crate) fn prepare_device_write_for_layout<T: StorageElement, R: TensorRank>(
         &mut self,
         slot: DescriptorSlot,
         layout: &TensorLayout<R>,
-    ) -> Result<Box<dyn crate::PreparedDeviceAccess + '_>, AccessError> {
+    ) -> Result<Box<dyn crate::memory::PreparedDeviceAccess + '_>, AccessError> {
         self.view_mut_raw::<T, R>(slot)
             .map_err(|error| AccessError::InvalidLayout {
                 message: error.to_string(),
@@ -1452,7 +1368,7 @@ impl AllocationGroup {
             .prepare_device_write_for_layout(layout)
     }
 
-    pub(crate) fn view_mut<T: TensorScalar, R: TensorRank>(
+    pub(crate) fn view_mut<T: StorageElement, R: TensorRank>(
         &mut self,
         slot: DescriptorSlot,
     ) -> Result<GroupWriteView<'_, T, R>, GroupError> {
@@ -1488,7 +1404,7 @@ impl AllocationGroup {
         })
     }
 
-    pub(crate) fn split_mut<T: TensorScalar, R: TensorRank>(
+    pub(crate) fn split_mut<T: StorageElement, R: TensorRank>(
         &mut self,
         slots: &[DescriptorSlot],
     ) -> Result<Vec<GroupWriteView<'_, T, R>>, DisjointViewError> {
@@ -1591,7 +1507,7 @@ impl AllocationGroup {
     }
 
     /// Extract one uniquely-owned descriptor while retaining all other group
-    /// descriptors in place.
+    /// descriptors in place, as the parts of a standalone tensor.
     ///
     /// This is structural: aliased allocations return a typed error and the
     /// group remains unchanged.
@@ -1603,7 +1519,10 @@ impl AllocationGroup {
     /// descriptor, or [`GroupError::InvalidDescriptor`] for an invalid slot;
     /// every extraction failure leaves the group unchanged.
     #[allow(clippy::result_large_err)]
-    pub fn take_tensor(&mut self, slot: DescriptorSlot) -> Result<crate::Tensor, GroupError> {
+    pub(crate) fn take_tensor_parts(
+        &mut self,
+        slot: DescriptorSlot,
+    ) -> Result<GroupTensorParts, GroupError> {
         let (_, descriptor) = self.resolve_descriptor(slot)?;
         self.ensure_whole_compact(slot, descriptor)?;
         let descriptor = descriptor.clone();
@@ -1620,14 +1539,28 @@ impl AllocationGroup {
         let mut descriptor = descriptor.clone();
         descriptor.allocation = AllocationSlot(0);
         extracted.descriptors.push(Some(descriptor));
-        Ok(tensor_from_group(
-            extracted,
-            DescriptorSlot(0),
-            AllocationSlot(0),
+        Ok(GroupTensorParts {
+            group: extracted,
+            slot: DescriptorSlot(0),
+            allocation: AllocationSlot(0),
             dtype,
             layout,
             placement,
-        ))
+        })
+    }
+
+    /// The dtype of the descriptor at `slot`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`GroupError::DescriptorSlotOutOfBounds`],
+    /// [`GroupError::DescriptorSlotVacant`], or [`GroupError::InvalidDescriptor`]
+    /// when `slot` is not a valid descriptor.
+    pub(crate) fn checked_descriptor_dtype(
+        &self,
+        slot: DescriptorSlot,
+    ) -> Result<DType, GroupError> {
+        Ok(self.resolve_descriptor(slot)?.1.dtype())
     }
 
     // INVARIANT: extraction failure returns the unchanged group because the
@@ -1646,7 +1579,8 @@ impl AllocationGroup {
 
     // INVARIANT: returning the unchanged move-only group is the extraction
     // failure carrier required by the ownership contract.
-    /// Consume the group and extract one descriptor as a standalone tensor.
+    /// Consume the group and extract one descriptor as the parts of a
+    /// standalone tensor.
     ///
     /// Extraction is structural: it succeeds only when no other descriptor
     /// aliases the selected physical allocation. Failure returns the exact
@@ -1660,7 +1594,10 @@ impl AllocationGroup {
     /// [`GroupError::InvalidDescriptor`] for an invalid slot. Each extraction
     /// failure returns the unchanged group.
     #[allow(clippy::result_large_err)]
-    pub fn into_tensor(self, slot: DescriptorSlot) -> Result<crate::Tensor, (Self, GroupError)> {
+    pub(crate) fn into_tensor_parts(
+        self,
+        slot: DescriptorSlot,
+    ) -> Result<GroupTensorParts, (Self, GroupError)> {
         let (_, descriptor) = match self.resolve_descriptor(slot) {
             Ok(value) => value,
             Err(error) => return Err((self, error)),
@@ -1690,14 +1627,14 @@ impl AllocationGroup {
             Ok(value) => value,
             Err((group, error)) => return Err((group, error)),
         };
-        Ok(tensor_from_group(
+        Ok(GroupTensorParts {
             group,
             slot,
-            AllocationSlot(0),
+            allocation: AllocationSlot(0),
             dtype,
             layout,
             placement,
-        ))
+        })
     }
 
     // INVARIANT: structural extraction must return the unchanged group on
@@ -1873,13 +1810,13 @@ impl AllocationGroup {
     }
 }
 
-fn check_typed<T: TensorScalar, R: TensorRank>(
+fn check_typed<T: StorageElement, R: TensorRank>(
     descriptor: &DescriptorRecord,
 ) -> Result<(), GroupError> {
-    if descriptor.dtype() != T::dtype() {
+    if descriptor.dtype() != T::STORAGE_DTYPE {
         return Err(GroupError::DTypeMismatch {
             expected: descriptor.dtype(),
-            actual: T::dtype(),
+            actual: T::STORAGE_DTYPE,
         });
     }
     if let Some(expected) = R::RANK {

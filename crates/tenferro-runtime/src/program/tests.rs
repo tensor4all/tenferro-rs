@@ -946,33 +946,57 @@ fn snapshot_remaps_declared_extents_to_the_creation_order() {
         .add_op(CoreSemanticOp::Add, &[first_sum, second_sum])
         .unwrap()[0];
 
-    // Only the second placeholder is specialized, so it is created first.
+    // The second placeholder is declared, so it is created first.
     let (frozen, _) = builder
-        .snapshot_pruned_with_input_specs(
-            &[total],
-            &[(
-                1,
-                Some(ProgramInputSpec::new(DType::F64, [DimExpr::Const(3)])),
-            )],
-        )
+        .snapshot_pruned_keeping_inputs(&[total], &[1])
         .unwrap();
     let program = frozen.program.as_ref();
     assert_eq!(program.inputs().len(), 2);
 
     let declared = program.value_metadata(program.inputs()[0]).unwrap().shape();
-    let undeclared = program.value_metadata(program.inputs()[1]).unwrap().shape();
+    let other = program.value_metadata(program.inputs()[1]).unwrap().shape();
     assert_eq!(
-        undeclared,
+        declared,
+        &[ShapeExtent::Exact(DimExpr::InputDim {
+            input_idx: 0,
+            axis: 0
+        })],
+        "the declared placeholder must name its new position"
+    );
+    assert_eq!(
+        other,
         &[ShapeExtent::Exact(DimExpr::InputDim {
             input_idx: 1,
             axis: 0
         })],
-        "the unspecialized placeholder must keep naming itself after reordering"
+        "the other placeholder must name its new position after reordering"
     );
-    assert_ne!(
-        declared, undeclared,
-        "reordering must not tie the unspecialized placeholder to the declared one"
-    );
+}
+
+#[test]
+fn snapshot_keeps_a_declared_input_no_output_uses() {
+    let mut builder = SemanticProgramBuilder::new();
+    let used = builder
+        .input(ProgramInputSpec::new(DType::F64, [DimExpr::Const(2)]))
+        .unwrap();
+    let _unused = builder
+        .input(ProgramInputSpec::new(DType::F64, [DimExpr::Const(3)]))
+        .unwrap();
+    let out = builder.add_op(CoreSemanticOp::Neg, &[used]).unwrap()[0];
+
+    let (pruned, _) = builder.snapshot_pruned_keeping_inputs(&[out], &[]).unwrap();
+    assert_eq!(pruned.program.inputs().len(), 1);
+
+    let (kept, values) = builder
+        .snapshot_pruned_keeping_inputs(&[out], &[1])
+        .unwrap();
+    assert_eq!(kept.program.inputs().len(), 2);
+    assert_eq!(values.len(), 2);
+    let first = kept
+        .program
+        .value_metadata(kept.program.inputs()[0])
+        .unwrap();
+    assert_eq!(first.shape(), &[ShapeExtent::Exact(DimExpr::Const(3))]);
 }
 
 #[test]

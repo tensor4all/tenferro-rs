@@ -8,16 +8,15 @@
 use tenferro_ad::{EagerSession, EagerTensor, Error, Result};
 
 use super::concrete::triangular_flags;
-use super::options::{
-    CholeskyOptions, EigvalshOptions, NormOptions, PinvOptions, SvdvalsOptions,
-    TriangularSolveOptions,
-};
+use crate::eager_ext::one_output;
 use crate::eager_ext::EagerLinalg as Old;
-use crate::eager_ext::{apply_linalg_eager_in_session, one_output};
-use crate::extension::{
-    EighOptions, LinalgOp, QrOptions, SvdOptions, DEFAULT_DECOMPOSITION_DERIVATIVE_EPS,
-};
+use crate::extension::eager::apply_linalg_eager_in_session;
+use crate::extension::LinalgOp;
 use crate::flags::{KeepDims, MatOp, Uplo};
+use crate::options::{
+    CholeskyOptions, EighOptions, EigvalshOptions, NormOptions, PinvOptions, QrOptions, SvdOptions,
+    SvdvalsOptions, TriangularSolveOptions, DEFAULT_DECOMPOSITION_DERIVATIVE_EPS,
+};
 use crate::results::{Eig, Eigh, FullPivLu, Lu, Qr, Slogdet, Svd};
 use crate::validation::ensure_float_or_complex;
 use crate::{EighDriver, HouseholderQr, RankRevealingQrOptions, RankRevealingQrResult, SvdShape};

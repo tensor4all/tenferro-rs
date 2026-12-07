@@ -58,7 +58,7 @@ fn full_piv_lu_reconstructs_permuted_matrix() {
 
     let outputs =
         support::with_cpu_linalg(&mut backend, |backend| backend.full_piv_lu(&a)).unwrap();
-    let [p, l, u, q, parity]: [Tensor; 5] = outputs.try_into().unwrap();
+    let tenferro_linalg::FullPivLu { p, l, u, q, parity } = outputs;
     let pa = matmul(&mut backend, &p, &a);
     let qt = backend
         .transpose_read(TensorRead::from_tensor(&q), &[1, 0])
@@ -93,13 +93,13 @@ fn full_piv_lu_complex_parity_uses_real_counterpart_dtype() {
     let outputs =
         support::with_cpu_linalg(&mut backend, |backend| backend.full_piv_lu(&a)).unwrap();
 
-    assert_eq!(outputs[0].dtype(), DType::C64);
-    assert_eq!(outputs[1].dtype(), DType::C64);
-    assert_eq!(outputs[2].dtype(), DType::C64);
-    assert_eq!(outputs[3].dtype(), DType::C64);
-    assert_eq!(outputs[4].dtype(), DType::F64);
-    assert_eq!(outputs[4].shape(), &[] as &[usize]);
-    let parity = outputs[4].as_slice::<f64>().unwrap()[0];
+    assert_eq!(outputs.p.dtype(), DType::C64);
+    assert_eq!(outputs.l.dtype(), DType::C64);
+    assert_eq!(outputs.u.dtype(), DType::C64);
+    assert_eq!(outputs.q.dtype(), DType::C64);
+    assert_eq!(outputs.parity.dtype(), DType::F64);
+    assert_eq!(outputs.parity.shape(), &[] as &[usize]);
+    let parity = outputs.parity.as_slice::<f64>().unwrap()[0];
     assert!(parity == 1.0 || parity == -1.0);
 }
 
@@ -110,7 +110,13 @@ fn full_piv_lu_uses_column_pivot_when_max_pivot_is_off_column() {
 
     let outputs =
         support::with_cpu_linalg(&mut backend, |backend| backend.full_piv_lu(&a)).unwrap();
-    let [_p, _l, u, q, _parity]: [Tensor; 5] = outputs.try_into().unwrap();
+    let tenferro_linalg::FullPivLu {
+        p: _p,
+        l: _l,
+        u,
+        q,
+        parity: _parity,
+    } = outputs;
 
     assert_close(f64_data(&q), &[0.0, 1.0, 1.0, 0.0]);
     assert_close(&f64_data(&u)[..1], &[100.0]);
@@ -121,7 +127,13 @@ fn full_piv_lu_uses_column_pivot_when_max_pivot_is_off_column() {
 fn factor_summary(a: &Tensor, n: usize) -> (Vec<f64>, Vec<f64>, usize) {
     let mut backend = tenferro_cpu::CpuEngine::serial();
     let outputs = support::with_cpu_linalg(&mut backend, |backend| backend.full_piv_lu(a)).unwrap();
-    let [p, l, u, q, _parity]: [Tensor; 5] = outputs.try_into().unwrap();
+    let tenferro_linalg::FullPivLu {
+        p,
+        l,
+        u,
+        q,
+        parity: _parity,
+    } = outputs;
     let paqt = {
         let pa = matmul(&mut backend, &p, a);
         let qt = backend
@@ -199,7 +211,7 @@ fn full_piv_lu_keeps_pivots_below_the_lapack_floor_unperturbed() {
     let mut backend = tenferro_cpu::CpuEngine::serial();
     let outputs =
         support::with_cpu_linalg(&mut backend, |backend| backend.full_piv_lu(&a)).unwrap();
-    assert_eq!(f64_data(&outputs[2]), &[1.0, 0.0, 0.0, 1.0e-17]);
+    assert_eq!(f64_data(&outputs.u), &[1.0, 0.0, 0.0, 1.0e-17]);
     assert_eq!(factor_summary(&a, 2).2, 1);
 }
 
@@ -399,7 +411,7 @@ fn check_rectangular_factorization(a: &Tensor, m: usize, n: usize) -> Vec<f64> {
     let k = m.min(n);
     let mut backend = CpuEngine::serial();
     let outputs = support::with_cpu_linalg(&mut backend, |backend| backend.full_piv_lu(a)).unwrap();
-    let [p, l, u, q, parity]: [Tensor; 5] = outputs.try_into().unwrap();
+    let tenferro_linalg::FullPivLu { p, l, u, q, parity } = outputs;
 
     assert_eq!(p.shape(), &[m, m]);
     assert_eq!(l.shape(), &[m, k]);
@@ -520,7 +532,16 @@ fn full_piv_lu_factors_a_batch_of_rectangular_matrices() {
     let mut backend = CpuEngine::serial();
     let outputs =
         support::with_cpu_linalg(&mut backend, |backend| backend.full_piv_lu(&batched)).unwrap();
-    let shapes: Vec<&[usize]> = outputs.iter().map(|t| t.shape()).collect();
+    let shapes: Vec<&[usize]> = [
+        &outputs.p,
+        &outputs.l,
+        &outputs.u,
+        &outputs.q,
+        &outputs.parity,
+    ]
+    .into_iter()
+    .map(|t| t.shape())
+    .collect();
     assert_eq!(
         shapes,
         vec![
@@ -536,7 +557,16 @@ fn full_piv_lu_factors_a_batch_of_rectangular_matrices() {
         check_rectangular_factorization(&single, 3, 2);
         let expected =
             support::with_cpu_linalg(&mut backend, |backend| backend.full_piv_lu(&single)).unwrap();
-        for (factor, (batch_out, item_out)) in outputs.iter().zip(&expected).enumerate() {
+        for (factor, (batch_out, item_out)) in [
+            (&outputs.p, &expected.p),
+            (&outputs.l, &expected.l),
+            (&outputs.u, &expected.u),
+            (&outputs.q, &expected.q),
+            (&outputs.parity, &expected.parity),
+        ]
+        .into_iter()
+        .enumerate()
+        {
             let len = item_out.shape().iter().product::<usize>();
             assert_eq!(
                 &f64_data(batch_out)[index * len..(index + 1) * len],
@@ -553,14 +583,23 @@ fn full_piv_lu_factors_rectangular_f32_and_complex_matrices() {
     let a = f32_tensor(vec![3, 2], vec![1.0, -2.0, 0.5, 4.0, 3.0, -1.0]);
     let outputs =
         support::with_cpu_linalg(&mut backend, |backend| backend.full_piv_lu(&a)).unwrap();
-    let shapes: Vec<&[usize]> = outputs.iter().map(|t| t.shape()).collect();
+    let shapes: Vec<&[usize]> = [
+        &outputs.p,
+        &outputs.l,
+        &outputs.u,
+        &outputs.q,
+        &outputs.parity,
+    ]
+    .into_iter()
+    .map(|t| t.shape())
+    .collect();
     assert_eq!(
         shapes,
         vec![&[3, 3][..], &[3, 2][..], &[2, 2][..], &[2, 2][..], &[][..]]
     );
-    let lu = matmul(&mut backend, &outputs[1], &outputs[2]);
-    let pa = matmul(&mut backend, &outputs[0], &a);
-    let qt = transpose(&mut backend, &outputs[3]);
+    let lu = matmul(&mut backend, &outputs.l, &outputs.u);
+    let pa = matmul(&mut backend, &outputs.p, &a);
+    let qt = transpose(&mut backend, &outputs.q);
     let paqt = matmul(&mut backend, &pa, &qt);
     for (x, y) in paqt
         .as_slice::<f32>()
@@ -587,15 +626,24 @@ fn full_piv_lu_factors_rectangular_f32_and_complex_matrices() {
     );
     let outputs =
         support::with_cpu_linalg(&mut backend, |backend| backend.full_piv_lu(&a)).unwrap();
-    let shapes: Vec<&[usize]> = outputs.iter().map(|t| t.shape()).collect();
+    let shapes: Vec<&[usize]> = [
+        &outputs.p,
+        &outputs.l,
+        &outputs.u,
+        &outputs.q,
+        &outputs.parity,
+    ]
+    .into_iter()
+    .map(|t| t.shape())
+    .collect();
     assert_eq!(
         shapes,
         vec![&[2, 2][..], &[2, 2][..], &[2, 3][..], &[3, 3][..], &[][..]]
     );
-    assert_eq!(outputs[4].dtype(), DType::F64);
-    let lu = matmul(&mut backend, &outputs[1], &outputs[2]);
-    let pa = matmul(&mut backend, &outputs[0], &a);
-    let qt = transpose(&mut backend, &outputs[3]);
+    assert_eq!(outputs.parity.dtype(), DType::F64);
+    let lu = matmul(&mut backend, &outputs.l, &outputs.u);
+    let pa = matmul(&mut backend, &outputs.p, &a);
+    let qt = transpose(&mut backend, &outputs.q);
     let paqt = matmul(&mut backend, &pa, &qt);
     for (x, y) in c64_data(&paqt).iter().zip(c64_data(&lu)) {
         assert!((x - y).norm() < 1.0e-12, "c64: {x} vs {y}");
@@ -619,14 +667,23 @@ fn full_piv_lu_accepts_empty_rectangular_shapes() {
         let a = f64_tensor(shape.to_vec(), vec![]);
         let outputs =
             support::with_cpu_linalg(&mut backend, |backend| backend.full_piv_lu(&a)).unwrap();
-        let shapes: Vec<&[usize]> = outputs.iter().map(|t| t.shape()).collect();
+        let shapes: Vec<&[usize]> = [
+            &outputs.p,
+            &outputs.l,
+            &outputs.u,
+            &outputs.q,
+            &outputs.parity,
+        ]
+        .into_iter()
+        .map(|t| t.shape())
+        .collect();
         assert_eq!(shapes, expected.to_vec(), "input {shape:?}");
         if shape.len() == 2 {
             // One item: the permutations are identities and the parity is +1.
             let (m, n) = (shape[0], shape[1]);
-            assert_permutation_matrix("P", f64_data(&outputs[0]), m);
-            assert_permutation_matrix("Q", f64_data(&outputs[3]), n);
-            assert_eq!(f64_data(&outputs[4]), &[1.0], "input {shape:?}");
+            assert_permutation_matrix("P", f64_data(&outputs.p), m);
+            assert_permutation_matrix("Q", f64_data(&outputs.q), n);
+            assert_eq!(f64_data(&outputs.parity), &[1.0], "input {shape:?}");
         }
     }
 }

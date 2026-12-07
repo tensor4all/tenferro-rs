@@ -152,7 +152,7 @@ let trace = TraceContext::new();
 let a_in = trace.input_concrete_shape(a.dtype(), &[2, 3])?;
 let b_in = trace.input_concrete_shape(b.dtype(), &[3, 2])?;
 let product = trace.einsum(&[&a_in, &b_in], "ij,jk->ik")?;
-let program = GraphCompiler::new().compile(&product)?;
+let program = GraphCompiler::new().compile(&[&product], &[])?;
 
 let mut engine = CpuEngine::serial();
 let mut builder = Runtime::builder();
@@ -187,6 +187,11 @@ If a method is present in the guide but Rust reports E0599, check the owning
 crate's root re-exports and bring its operation trait into the local module.
 
 ## Repeated CPU eager/AD and prepared trace calls
+
+For a custom CPU extension with one output and a declared `Accumulate`
+destination mode, prepare once with `Runtime::prepare_extension_destination`.
+Pass the same signature of compact host reads and an initialized
+`Dest::accumulate(&mut output)` to `Runtime::run_extension_into` on each call.
 
 Hold one engine and one runtime and reuse both: register the engine once
 (`runtime_engine_registration(&engine)`), prepare the traced program once

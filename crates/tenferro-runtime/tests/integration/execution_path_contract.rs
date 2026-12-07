@@ -91,7 +91,7 @@ fn planned_regions_are_the_only_prepared_fusion_entry() {
         vec!["region.rs".to_string()],
         "regions must be constructed once, found in {region_producers:?}"
     );
-    let executor = Path::new(env!("CARGO_MANIFEST_DIR")).join("src/runtime/execution.rs");
+    let executor = Path::new(env!("CARGO_MANIFEST_DIR")).join("src/runtime/machinery/execution.rs");
     let text = fs::read_to_string(&executor).expect("executor source should be readable");
     assert!(
         text.contains("execute_elementwise_fusion_slots"),

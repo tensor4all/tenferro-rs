@@ -2165,9 +2165,10 @@ fn runtime_error_formats_include_op_name() {
 
 #[test]
 fn n_elements_invariant_checks_do_not_use_unsafe_unreachable() {
-    let source = include_str!("../types.rs");
+    let source = super::tensor_type_sources();
     assert!(
-        !source.contains("unreachable_unchecked"),
+        !source.contains("unreachable_unchecked")
+            && !include_str!("../memory.rs").contains("unreachable_unchecked"),
         "n_elements invariant checks must never use unsafe unreachable_unchecked"
     );
     assert!(
@@ -2479,8 +2480,8 @@ fn reads_built_on_an_external_payload_answer_instead_of_aborting() {
 fn whole_group_tensor(values: Vec<f64>) -> Tensor {
     let source = Tensor::from_vec_col_major(vec![values.len()], values).unwrap();
     let mut group = crate::AllocationGroup::new();
-    let slot = group.append_tensor(source).unwrap();
-    group.take_tensor(slot).unwrap()
+    let slot = source.append_to_group(&mut group).unwrap();
+    Tensor::take_from_group(&mut group, slot).unwrap()
 }
 
 /// The group-backed owner of the compact `[1..3]` slice of a four-element
@@ -2498,9 +2499,7 @@ fn offset_slice_group_tensor() -> Tensor {
     let (group, slot, _, _) = value
         .try_into_group_parts()
         .expect("a pooled value enters a group");
-    group
-        .into_tensor(slot)
-        .expect("a compact root-spanning slice extracts")
+    Tensor::from_group(group, slot).expect("a compact root-spanning slice extracts")
 }
 
 /// Address and byte length of the allocation root a group-backed tensor reads.

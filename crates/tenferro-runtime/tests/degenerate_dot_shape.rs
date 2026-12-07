@@ -80,12 +80,7 @@ fn equal_shaped_operands_without_batch_dims_form_an_outer_product() {
         4,
         "the graph declares the concatenated rank"
     );
-    let program = compiler
-        .compile_with_input_specs(
-            &product,
-            &[(&lhs, DType::F64, &[N, N]), (&rhs, DType::F64, &[N, N])],
-        )
-        .unwrap();
+    let program = compiler.compile(&[&product], &[&lhs, &rhs]).unwrap();
 
     let mut engine = cpu_engine();
     let runtime = runtime(&engine);
@@ -113,12 +108,7 @@ fn fully_batched_equal_shaped_operands_form_a_hadamard() {
     let rhs = trace.input_concrete_shape(DType::F64, &[N, N]).unwrap();
     let product = lhs.dot_general(&rhs, config(&[0, 1], &[0, 1])).unwrap();
     assert_eq!(product.rank(), 2);
-    let program = compiler
-        .compile_with_input_specs(
-            &product,
-            &[(&lhs, DType::F64, &[N, N]), (&rhs, DType::F64, &[N, N])],
-        )
-        .unwrap();
+    let program = compiler.compile(&[&product], &[&lhs, &rhs]).unwrap();
 
     let mut engine = cpu_engine();
     let runtime = runtime(&engine);
@@ -146,12 +136,7 @@ fn permuted_batch_dims_are_not_an_elementwise_product() {
     let lhs = trace.input_concrete_shape(DType::F64, &[N, N]).unwrap();
     let rhs = trace.input_concrete_shape(DType::F64, &[N, N]).unwrap();
     let product = lhs.dot_general(&rhs, config(&[0, 1], &[1, 0])).unwrap();
-    let program = compiler
-        .compile_with_input_specs(
-            &product,
-            &[(&lhs, DType::F64, &[N, N]), (&rhs, DType::F64, &[N, N])],
-        )
-        .unwrap();
+    let program = compiler.compile(&[&product], &[&lhs, &rhs]).unwrap();
 
     let mut engine = cpu_engine();
     let runtime = runtime(&engine);

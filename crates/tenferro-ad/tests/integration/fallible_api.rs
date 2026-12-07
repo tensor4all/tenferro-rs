@@ -30,7 +30,7 @@ fn eager_public_tensor_accessors_are_fallible_source_contract() {
 
 #[test]
 fn eager_axis_ops_validate_before_recording_source_contract() {
-    let source = include_str!("../../src/eager_ops.rs");
+    let source = include_str!("../../src/eager/ops.rs");
 
     let sum = source
         .split_once("fn reduce_sum_in_session(")

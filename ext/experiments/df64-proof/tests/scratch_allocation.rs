@@ -139,9 +139,11 @@ fn report_scratch_allocation_per_execution() {
     let (runtime, mut engine, threads) = runtime();
     let mut compiler = GraphCompiler::new();
     let qr_program = compiler
-        .compile_many(&[&outputs[0], &outputs[1]])
+        .compile(&[&outputs[0], &outputs[1]], &[])
         .expect("compiled QR");
-    let adjoint_program = compiler.compile(&adjoint[0]).expect("compiled the adjoint");
+    let adjoint_program = compiler
+        .compile(&[&adjoint[0]], &[])
+        .expect("compiled the adjoint");
 
     // The first execution pays for the runtime's own setup as well as the body's scratch.
     let (first_qr_allocations, first_qr_bytes) = measure(|| {

@@ -96,7 +96,7 @@ fn a_narrowing_program_differentiates_and_does_not_recover_discarded_information
     let runtime = runtime_with_module();
     let mut compiler = GraphCompiler::new();
     let program = compiler
-        .compile(gradient)
+        .compile(&[gradient], &[])
         .expect("compiled reverse program");
     let results = run_on_fresh_engine(&runtime, &program, &[]).expect("executed reverse program");
     assert_eq!(results.len(), 1);
@@ -149,7 +149,7 @@ fn a_widening_program_differentiates_across_the_conversion() {
     let runtime = runtime_with_module();
     let mut compiler = GraphCompiler::new();
     let program = compiler
-        .compile(gradient)
+        .compile(&[gradient], &[])
         .expect("compiled reverse program");
     let results = run_on_fresh_engine(&runtime, &program, &[]).expect("executed reverse program");
     assert_eq!(results.len(), 1);

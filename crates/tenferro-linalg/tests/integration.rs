@@ -38,6 +38,8 @@ mod gpu_linalg;
 mod gpu_linalg_source_contract;
 #[path = "integration/householder_qr.rs"]
 mod householder_qr;
+#[path = "integration/householder_qr_borrowed.rs"]
+mod householder_qr_borrowed;
 #[path = "integration/incremental_qr_performance_contract.rs"]
 mod incremental_qr_performance_contract;
 #[path = "integration/lane_entries.rs"]

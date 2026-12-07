@@ -566,7 +566,7 @@ let a = trace.from_vec_col_major(vec![2, 2], vec![4.0_f64, 0.0, 0.0, 9.0])?;
 let factor = a.cholesky()?;
 
 let mut compiler = GraphCompiler::new();
-let program = compiler.compile(&factor)?;
+let program = compiler.compile(&[&factor], &[])?;
 let mut engine = CpuEngine::serial();
 let mut builder = Runtime::builder();
 builder
@@ -599,7 +599,7 @@ let b = trace.from_vec_col_major(vec![2, 1], vec![8.0_f64, 27.0])?;
 let x = a.solve(&b)?;
 
 let mut compiler = GraphCompiler::new();
-let program = compiler.compile(&x)?;
+let program = compiler.compile(&[&x], &[])?;
 let mut engine = CpuEngine::serial();
 let mut builder = Runtime::builder();
 builder

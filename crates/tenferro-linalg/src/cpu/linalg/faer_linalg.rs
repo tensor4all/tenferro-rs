@@ -8,7 +8,10 @@
 
 use crate::cpu::linalg::HostView;
 use faer::{MatMut, MatRef};
-use num_complex::{Complex32, Complex64};
+#[cfg(any(feature = "dtype-f32", feature = "dtype-c32"))]
+use num_complex::Complex32;
+#[cfg(any(feature = "dtype-c64", feature = "dtype-f64"))]
+use num_complex::Complex64;
 use strided_view::{RawStridedMut, RawStridedRef};
 
 use tcontract_exec::Exec;
@@ -21,9 +24,14 @@ use super::{
     reject_negative_strides,
 };
 
+mod direct;
 mod with_exec;
 use crate::cpu::tlinalg::PooledWorkspace;
 use crate::cpu::tlinalg_error::map_error;
+pub(crate) use direct::{
+    cholesky_into, eigh_into, eigh_values_into, qr_into, svd_into, svd_values_into,
+    triangular_solve_into, TriangularFlags,
+};
 pub(crate) use with_exec::{
     eig_values_typed, eigh_typed, eigh_values_typed, qr_typed, svd_typed, svd_values_typed,
 };
@@ -254,6 +262,7 @@ fn same_slice_mut<T>(data: &mut [T]) -> &mut [T] {
     data
 }
 
+#[allow(unused_macros)]
 macro_rules! impl_complex_faer_casts {
     ($to_faer_slice:ident, $to_faer_slice_mut:ident, $complex:ty, $faer_complex:ty) => {
         const _: () = {
@@ -281,12 +290,14 @@ macro_rules! impl_complex_faer_casts {
     };
 }
 
+#[cfg(feature = "dtype-c32")]
 impl_complex_faer_casts!(
     complex32_to_faer_slice,
     complex32_to_faer_slice_mut,
     Complex32,
     faer::c32
 );
+#[cfg(feature = "dtype-c64")]
 impl_complex_faer_casts!(
     complex64_to_faer_slice,
     complex64_to_faer_slice_mut,
@@ -294,6 +305,7 @@ impl_complex_faer_casts!(
     faer::c64
 );
 
+#[cfg(feature = "dtype-f32")]
 impl_faer_linalg!(
     f32,
     f32,
@@ -306,6 +318,7 @@ impl_faer_linalg!(
     same_slice_mut,
     Complex32
 );
+#[cfg(feature = "dtype-f64")]
 impl_faer_linalg!(
     f64,
     f64,
@@ -318,6 +331,7 @@ impl_faer_linalg!(
     same_slice_mut,
     Complex64
 );
+#[cfg(feature = "dtype-c32")]
 impl_faer_linalg!(
     Complex32,
     f32,
@@ -344,6 +358,7 @@ impl_faer_linalg!(
     complex32_to_faer_slice_mut,
     Complex32
 );
+#[cfg(feature = "dtype-c64")]
 impl_faer_linalg!(
     Complex64,
     f64,
@@ -608,7 +623,7 @@ fn lu_impl<T: FaerLinalg>(
     exec: &mut Exec<'_>,
     buffers: &mut BufferPool,
     view: &TypedTensorView<'_, T>,
-) -> tenferro_tensor::Result<Vec<TypedTensor<T>>> {
+) -> tenferro_tensor::Result<[TypedTensor<T>; 4]> {
     const OP: &str = "lu";
     let (m, n, batch_shape) = matrix_core_and_batch(view.shape(), OP)?;
     let k = m.min(n);
@@ -618,7 +633,7 @@ fn lu_impl<T: FaerLinalg>(
     let u_shape = matrix_with_batch_shape(k, n, batch_shape);
     let batch = checked_product(OP, "batch shape", batch_shape)?;
     if has_zero_dim(view.shape()) {
-        return Ok(vec![
+        return Ok([
             tensor_from_vec_with_template(p_shape, Vec::new(), placement)?,
             tensor_from_vec_with_template(l_shape, Vec::new(), placement)?,
             tensor_from_vec_with_template(u_shape, Vec::new(), placement)?,
@@ -648,7 +663,7 @@ fn lu_impl<T: FaerLinalg>(
         exec,
     )
     .map_err(provider(Op::Lu))?;
-    Ok(vec![
+    Ok([
         tensor_from_lease(p, placement)?,
         tensor_from_lease(l, placement)?,
         tensor_from_lease(u, placement)?,
@@ -660,7 +675,7 @@ pub(crate) fn lu<T: FaerLinalg>(
     exec: &mut Exec<'_>,
     buffers: &mut BufferPool,
     input: &HostView<'_, T>,
-) -> tenferro_tensor::Result<Vec<TypedTensor<T>>> {
+) -> tenferro_tensor::Result<[TypedTensor<T>; 4]> {
     lu_impl(exec, buffers, &input.clone().into_dynamic())
 }
 
@@ -732,7 +747,7 @@ fn full_piv_lu_impl<T: FaerLinalg>(
     exec: &mut Exec<'_>,
     buffers: &mut BufferPool,
     view: &TypedTensorView<'_, T>,
-) -> tenferro_tensor::Result<Vec<TypedTensor<T>>> {
+) -> tenferro_tensor::Result<[TypedTensor<T>; 5]> {
     const OP: &str = "full_piv_lu";
     let (m, n, batch_shape) = matrix_core_and_batch(view.shape(), OP)?;
     let k = m.min(n);
@@ -743,7 +758,7 @@ fn full_piv_lu_impl<T: FaerLinalg>(
     let q_shape = matrix_with_batch_shape(n, n, batch_shape);
     let batch = checked_product(OP, "batch shape", batch_shape)?;
     if batch == 0 {
-        return Ok(vec![
+        return Ok([
             tensor_from_vec_with_template(p_shape, Vec::new(), placement)?,
             tensor_from_vec_with_template(l_shape, Vec::new(), placement)?,
             tensor_from_vec_with_template(u_shape, Vec::new(), placement)?,
@@ -773,7 +788,7 @@ fn full_piv_lu_impl<T: FaerLinalg>(
         exec,
     )
     .map_err(provider(Op::FullPivLu))?;
-    Ok(vec![
+    Ok([
         tensor_from_lease(p, placement)?,
         tensor_from_lease(l, placement)?,
         tensor_from_lease(u, placement)?,
@@ -786,7 +801,7 @@ pub(crate) fn full_piv_lu<T: FaerLinalg>(
     exec: &mut Exec<'_>,
     buffers: &mut BufferPool,
     input: &HostView<'_, T>,
-) -> tenferro_tensor::Result<Vec<TypedTensor<T>>> {
+) -> tenferro_tensor::Result<[TypedTensor<T>; 5]> {
     full_piv_lu_impl(exec, buffers, &input.clone().into_dynamic())
 }
 
@@ -800,7 +815,7 @@ fn full_piv_lu_truncated_impl<T: FaerLinalg>(
     buffers: &mut BufferPool,
     view: &TypedTensorView<'_, T>,
     truncation: crate::FullPivLuTruncation,
-) -> tenferro_tensor::Result<(Vec<TypedTensor<T>>, TypedTensor<i64>)> {
+) -> tenferro_tensor::Result<([TypedTensor<T>; 5], TypedTensor<i64>)> {
     const OP: &str = "full_piv_lu_truncated";
     let (m, n, batch_shape) = matrix_core_and_batch(view.shape(), OP)?;
     let provider_truncation = truncation.to_provider();
@@ -813,7 +828,7 @@ fn full_piv_lu_truncated_impl<T: FaerLinalg>(
     let batch = checked_product(OP, "batch shape", batch_shape)?;
     if batch == 0 {
         return Ok((
-            vec![
+            [
                 tensor_from_vec_with_template(p_shape, Vec::new(), placement)?,
                 tensor_from_vec_with_template(l_shape, Vec::new(), placement)?,
                 tensor_from_vec_with_template(u_shape, Vec::new(), placement)?,
@@ -855,7 +870,7 @@ fn full_piv_lu_truncated_impl<T: FaerLinalg>(
         .map(|r| unsafe { r.assume_init() } as i64)
         .collect::<Vec<_>>();
     Ok((
-        vec![
+        [
             tensor_from_lease(p, placement)?,
             tensor_from_lease(l, placement)?,
             tensor_from_lease(u, placement)?,
@@ -871,7 +886,7 @@ pub(crate) fn full_piv_lu_truncated<T: FaerLinalg>(
     buffers: &mut BufferPool,
     input: &HostView<'_, T>,
     truncation: crate::FullPivLuTruncation,
-) -> tenferro_tensor::Result<(Vec<TypedTensor<T>>, TypedTensor<i64>)> {
+) -> tenferro_tensor::Result<([TypedTensor<T>; 5], TypedTensor<i64>)> {
     full_piv_lu_truncated_impl(exec, buffers, &input.clone().into_dynamic(), truncation)
 }
 
@@ -1424,7 +1439,7 @@ fn eig_erased<T: FaerLinalg>(
     exec: &mut Exec<'_>,
     buffers: &mut BufferPool,
     view: &TypedTensorView<'_, T>,
-) -> tenferro_tensor::Result<Vec<Tensor>>
+) -> tenferro_tensor::Result<crate::Eig<Tensor>>
 where
     T::ComplexScalar: tenferro_tensor::TensorScalar,
 {
@@ -1432,28 +1447,32 @@ where
     let vectors = vectors.ok_or_else(|| {
         tenferro_tensor::Error::runtime_state("eig", "eigenvector output missing")
     })?;
-    Ok(vec![
-        Tensor::from_typed(values),
-        Tensor::from_typed(vectors),
-    ])
+    Ok(crate::Eig {
+        values: Tensor::from_typed(values),
+        vectors: Tensor::from_typed(vectors),
+    })
 }
 
 /// Dispatch a host operand over the four supported dtypes as a typed view.
 macro_rules! owned_dispatch {
     ($input:expr, $op:expr, |$typed:ident| $body:expr) => {
         match $input {
+            #[cfg(feature = "dtype-f32")]
             TensorView::F32(view) => {
                 let $typed = view.clone().into_dynamic();
                 $body
             }
+            #[cfg(feature = "dtype-f64")]
             TensorView::F64(view) => {
                 let $typed = view.clone().into_dynamic();
                 $body
             }
+            #[cfg(feature = "dtype-c32")]
             TensorView::C32(view) => {
                 let $typed = view.clone().into_dynamic();
                 $body
             }
+            #[cfg(feature = "dtype-c64")]
             TensorView::C64(view) => {
                 let $typed = view.clone().into_dynamic();
                 $body
@@ -1467,7 +1486,7 @@ pub(crate) fn eig(
     exec: &mut Exec<'_>,
     buffers: &mut BufferPool,
     input: &TensorView<'_, Host>,
-) -> tenferro_tensor::Result<Vec<Tensor>> {
+) -> tenferro_tensor::Result<crate::Eig<Tensor>> {
     owned_dispatch!(input, "eig", |typed| eig_erased(exec, buffers, &typed))
 }
 
@@ -1477,7 +1496,7 @@ pub(crate) fn eig_values(
     input: &TensorView<'_, Host>,
 ) -> tenferro_tensor::Result<Tensor> {
     owned_dispatch!(input, "eig_values", |typed| {
-        crate::tensor_ext::private::Sealed::eig_values_on_exec(exec, buffers, &typed)
+        crate::scalar::private::Sealed::eig_values_on_exec(exec, buffers, &typed)
             .map(Tensor::from_typed)
     })
 }

@@ -1,6 +1,8 @@
 //! Result representations of the linalg operations: erased or statically typed.
 
-use tenferro_tensor::{Erased, Repr, Tensor, TensorScalar, Typed, TypedTensor};
+use tenferro_tensor::{
+    Erased, Repr, Tensor, TensorScalar, TensorWrite, Typed, TypedTensor, TypedTensorWrite,
+};
 
 use crate::LinalgScalar;
 
@@ -33,6 +35,25 @@ pub trait LinalgRepr: Repr {
     type Complex;
     /// The index result type (`Tensor` or `TypedTensor<i64>`).
     type Index;
+    /// The writable target of a real-valued result (`TensorWrite` or
+    /// `TypedTensorWrite<T::Real>`), the destination of `eigvalsh_into`,
+    /// `svdvals_into` and the spectrum of `eigh_into` / `svd_into`.
+    type RealWrite<'a>;
+
+    /// Erase a writable real-valued target to [`TensorWrite`]. Metadata only.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use tenferro_linalg::LinalgRepr;
+    /// use tenferro_tensor::{Erased, Tensor, TensorWrite};
+    ///
+    /// let mut s = Tensor::from_vec_col_major(vec![2], vec![1.0_f64, 2.0])?;
+    /// let write = <Erased as LinalgRepr>::erase_real_write(TensorWrite::from_tensor(&mut s));
+    /// assert_eq!(write.shape(), &[2]);
+    /// # Ok::<(), tenferro_tensor::Error>(())
+    /// ```
+    fn erase_real_write<'a>(w: Self::RealWrite<'a>) -> TensorWrite<'a>;
 
     /// Wrap an erased real-valued result. Typed representations perform a
     /// checked downcast.
@@ -104,6 +125,11 @@ impl LinalgRepr for Erased {
     type Real = Tensor;
     type Complex = Tensor;
     type Index = Tensor;
+    type RealWrite<'a> = TensorWrite<'a>;
+
+    fn erase_real_write<'a>(w: Self::RealWrite<'a>) -> TensorWrite<'a> {
+        w
+    }
 
     fn wrap_real(t: Tensor) -> tenferro_tensor::Result<Tensor> {
         Ok(t)
@@ -122,6 +148,11 @@ impl<T: LinalgScalar> LinalgRepr for Typed<T> {
     type Real = TypedTensor<<T as TensorScalar>::Real>;
     type Complex = TypedTensor<<T as LinalgScalar>::Complex>;
     type Index = TypedTensor<i64>;
+    type RealWrite<'a> = TypedTensorWrite<'a, <T as TensorScalar>::Real>;
+
+    fn erase_real_write<'a>(w: Self::RealWrite<'a>) -> TensorWrite<'a> {
+        w.into_tensor_write()
+    }
 
     fn wrap_real(t: Tensor) -> tenferro_tensor::Result<Self::Real> {
         <Typed<<T as TensorScalar>::Real> as Repr>::wrap_value(t)

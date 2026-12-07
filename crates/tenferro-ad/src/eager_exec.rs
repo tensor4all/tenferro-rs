@@ -5,7 +5,7 @@ use tenferro_ops::dim_expr::DimExpr;
 use tenferro_ops::ext_op::ExtensionOp;
 use tenferro_ops::std_tensor_op::StdTensorOp;
 use tenferro_runtime::program::{ProgramInputSpec, SemanticProgramBuilder};
-use tenferro_runtime::{ErrorPhase, ExecutionEngine, GraphCompiler, Runtime};
+use tenferro_runtime::{ErrorPhase, ExecutionEngine, GraphCompiler, Prepared, Runtime};
 use tenferro_tensor::DotGeneralConfig;
 use tenferro_tensor::{DType, Engine, PadConfig, SliceConfig, Tensor, TensorRead, TypedTensor};
 
@@ -110,7 +110,7 @@ impl<'a> ConcreteTensorRead<'a> {
 }
 
 fn materialize_tensor_read(exec: &mut dyn Engine, input: TensorRead<'_>) -> Result<Tensor> {
-    exec.to_contiguous_read(input).map_err(Error::from)
+    crate::eager_materialization::to_contiguous_read(exec, input).map_err(Error::from)
 }
 
 fn concrete_tensor_read<'a>(
@@ -120,7 +120,7 @@ fn concrete_tensor_read<'a>(
     match input {
         TensorRead::Tensor(tensor) => Ok(ConcreteTensorRead::Borrowed(tensor)),
         TensorRead::View(view) => Ok(ConcreteTensorRead::Owned(Box::new(
-            exec.to_contiguous_read(TensorRead::from_view(view))
+            crate::eager_materialization::to_contiguous_read(exec, TensorRead::from_view(view))
                 .map_err(Error::from)?,
         ))),
     }
@@ -265,7 +265,7 @@ fn execute_extension_op_via_runtime(
         .collect::<Vec<_>>();
     let target = engine.target();
     let prepared = runtime.prepare(&program, &reads, std::slice::from_ref(&target))?;
-    crate::eager::run_prepared_on(runtime, engine, &prepared, &reads)
+    run_prepared_on(runtime, engine, &prepared, &reads)
 }
 
 fn ensure_extension_module_family(op: &dyn ExtensionOp, runtime: &Runtime) -> Result<()> {
@@ -752,6 +752,42 @@ fn exact_bytes<const N: usize>(dtype: DType, bytes: &[u8]) -> Result<[u8; N]> {
     let mut out = [0u8; N];
     out.copy_from_slice(bytes);
     Ok(out)
+}
+
+/// Run `prepared` on `engine` and return owned compact outputs.
+pub(crate) fn run_prepared_on(
+    runtime: &Runtime,
+    engine: &mut dyn ExecutionEngine,
+    prepared: &Prepared,
+    inputs: &[TensorRead<'_>],
+) -> Result<Vec<Tensor>> {
+    let outputs = runtime.run(&mut [&mut *engine], prepared, inputs)?;
+    outputs
+        .into_iter()
+        .map(|output| output.into_tensor(&mut *engine).map_err(Error::from))
+        .collect()
+}
+
+/// [`run_prepared_on`] for a plan loop whose caller already proved the input
+/// signature (tenferro-rs#2830).
+///
+/// Goes through `Runtime::run_cached` (#2796), which skips the per-node runtime
+/// check, engine bind and signature compare. The caller must have obtained
+/// `prepared` from a signature-matched memo hit or a `prepare` against these
+/// same `inputs`. A stale epoch, a foreign runtime or a wrong input count still
+/// falls back to the full `run` and its typed error; a debug build also
+/// re-checks the signature.
+pub(crate) fn run_prepared_proved_on(
+    runtime: &Runtime,
+    engine: &mut dyn ExecutionEngine,
+    prepared: &Prepared,
+    inputs: &[TensorRead<'_>],
+) -> Result<Vec<Tensor>> {
+    let outputs = runtime.run_direct(&mut *engine, prepared, inputs)?;
+    outputs
+        .into_iter()
+        .map(|output| output.into_tensor(&mut *engine).map_err(Error::from))
+        .collect()
 }
 
 #[cfg(test)]

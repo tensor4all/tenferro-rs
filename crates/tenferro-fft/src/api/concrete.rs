@@ -13,8 +13,8 @@ use std::num::NonZeroUsize;
 
 use tenferro_tensor::{AsView, DType, Engine, Tensor, TensorRead};
 
-use super::options::{FftOptions, FftnOptions};
 use super::repr::FftRepr;
+use crate::options::{FftOptions, FftnOptions};
 use crate::{
     concrete_fft_operation, concrete_fft_spec, concrete_ifft_operation, concrete_irfft_operation,
     concrete_rfft_operation, execute_concrete_fft_op, execute_concrete_fft_read_op, execute_fft_op,

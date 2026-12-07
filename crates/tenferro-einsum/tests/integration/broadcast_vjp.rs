@@ -89,12 +89,16 @@ fn assert_traced_vjp(case: &BroadcastCase) {
         .from_tensor_concrete_shape(ones(case.output_shape))
         .unwrap();
 
-    let forward = support::run_one(&GraphCompiler::new().compile(&output).unwrap(), &[]).unwrap();
+    let forward =
+        support::run_one(&GraphCompiler::new().compile(&[&output], &[]).unwrap(), &[]).unwrap();
     assert_eq!(forward.shape(), case.output_shape, "traced forward shape");
 
     let lhs_grad = ad.vjp(&output, &lhs, &cotangent).unwrap();
-    let lhs_grad =
-        support::run_one(&GraphCompiler::new().compile(&lhs_grad).unwrap(), &[]).unwrap();
+    let lhs_grad = support::run_one(
+        &GraphCompiler::new().compile(&[&lhs_grad], &[]).unwrap(),
+        &[],
+    )
+    .unwrap();
     assert_filled(
         "traced lhs gradient",
         &lhs_grad,
@@ -103,8 +107,11 @@ fn assert_traced_vjp(case: &BroadcastCase) {
     );
 
     let rhs_grad = ad.vjp(&output, &rhs, &cotangent).unwrap();
-    let rhs_grad =
-        support::run_one(&GraphCompiler::new().compile(&rhs_grad).unwrap(), &[]).unwrap();
+    let rhs_grad = support::run_one(
+        &GraphCompiler::new().compile(&[&rhs_grad], &[]).unwrap(),
+        &[],
+    )
+    .unwrap();
     assert_filled(
         "traced rhs gradient",
         &rhs_grad,

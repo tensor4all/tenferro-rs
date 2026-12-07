@@ -5,7 +5,7 @@ use tenferro_runtime::{ExecutionEngine, GraphCompiler, Runtime, TraceContext, Tr
 use tenferro_tensor::Tensor;
 
 fn run(outputs: &[&TracedTensor]) -> Vec<Tensor> {
-    let program = GraphCompiler::new().compile_many(outputs).unwrap();
+    let program = GraphCompiler::new().compile(outputs, &[]).unwrap();
     let mut engine = CpuEngine::serial();
     let mut builder = Runtime::builder();
     builder

@@ -71,13 +71,16 @@ fn test_cuda_svd_xgesvdp_rectangular_batched_and_values() {
             s.svd_with_options_read(TensorRead::from_tensor(&device), options)
         })
         .unwrap();
-        let factors: Vec<_> = outputs.iter().map(|x| download(&gpu, x)).collect();
+        let factors: Vec<_> = [&outputs.u, &outputs.s, &outputs.vh]
+            .into_iter()
+            .map(|x| download(&gpu, x))
+            .collect();
         check_factors(&input, &factors);
         let baseline = with_cuda_linalg_session(&mut gpu, |s| {
             s.svd_with_options(&device, SvdOptions::default().driver(SvdDriver::QrBased))
         })
         .unwrap();
-        assert_tensor_close(&factors[1], &download(&gpu, &baseline[1]), 1e-12);
+        assert_tensor_close(&factors[1], &download(&gpu, &baseline.s), 1e-12);
         let values = with_cuda_linalg_session(&mut gpu, |s| {
             s.svd_values_with_driver_read(TensorRead::from_tensor(&device), SvdDriver::Polar)
         })
@@ -108,7 +111,7 @@ fn test_cuda_svd_xgesvdp_traced_and_pruned() {
         .svd_with(&SvdOptions::default().driver(SvdDriver::QrBased))
         .unwrap();
     let program = GraphCompiler::new()
-        .compile_many(&[&u, &s, &vt, &only_s, &qr_s])
+        .compile(&[&u, &s, &vt, &only_s, &qr_s], &[])
         .unwrap();
     let engine = gpu.runtime_engine_id().clone();
     let mut builder = Runtime::builder();
@@ -131,7 +134,10 @@ fn test_cuda_svd_xgesvdp_traced_and_pruned() {
         .collect();
     let host: Vec<_> = owned.iter().map(|x| download(&gpu, x)).collect();
     check_factors(&input, &host[..3]);
-    for (actual, expected) in host[..3].iter().zip(&expected) {
+    for (actual, expected) in host[..3]
+        .iter()
+        .zip([&expected.u, &expected.s, &expected.vh])
+    {
         assert_tensor_close(actual, &download(&gpu, expected), 0.0);
     }
     assert_tensor_close(&host[3], &host[1], 1e-12);
@@ -223,7 +229,7 @@ fn test_cuda_svd_xgesvdp_large_spectrum_agrees_with_gesvd() {
             })
             .unwrap();
             spectra.push(
-                download(&gpu, &result[1])
+                download(&gpu, &result.s)
                     .as_slice::<f64>()
                     .unwrap()
                     .to_vec(),

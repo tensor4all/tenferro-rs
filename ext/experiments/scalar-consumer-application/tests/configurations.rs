@@ -128,7 +128,9 @@ fn run<S: ScalarSupport>(
         .expect("traced seed");
     let gradient = factor_norm_gradient(ad, &input, &seed, support).expect("the program runs");
     let mut compiler = GraphCompiler::new();
-    let program = compiler.compile(&gradient).expect("compiled program");
+    let program = compiler
+        .compile(&[&gradient], &[])
+        .expect("compiled program");
     let mut results = run_on_engine(runtime, engine, &program, &[])
         .expect("executed the program")
         .into_iter();
@@ -368,7 +370,9 @@ fn a_value_from_one_owner_reaches_the_other_owner_explicitly() {
         .expect("traced input");
     let Qr { q, r: _r } = standard_input.qr().expect("traced QR");
     let mut compiler = GraphCompiler::new();
-    let program = compiler.compile(&q).expect("compiled the standard program");
+    let program = compiler
+        .compile(&[&q], &[])
+        .expect("compiled the standard program");
     let produced = run_on_engine(&runtime, &mut standard_engine, &program, &[])
         .expect("executed the standard program")
         .into_iter()
@@ -382,7 +386,7 @@ fn a_value_from_one_owner_reaches_the_other_owner_explicitly() {
         .expect("traced handoff");
     let widened = apply(Arc::new(Df64FromF64), &[&handed]).expect("traced widening");
     let program = compiler
-        .compile(&widened[0])
+        .compile(&[&widened[0]], &[])
         .expect("compiled the contribution program");
     let outcome = run_on_engine(&runtime, &mut contribution_engine, &program, &[]);
 

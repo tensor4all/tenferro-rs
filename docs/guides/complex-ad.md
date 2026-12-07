@@ -66,7 +66,7 @@ fn assert_complex_slice_close(actual: &[Complex64], expected: &[Complex64]) {
 
 fn run(tensor: &TracedTensor) -> Result<Tensor, tenferro_runtime::Error> {
     let mut compiler = GraphCompiler::new();
-    let program = compiler.compile(tensor)?;
+    let program = compiler.compile(&[tensor], &[])?;
     let mut engine = CpuEngine::serial();
     let mut builder = Runtime::builder();
     builder

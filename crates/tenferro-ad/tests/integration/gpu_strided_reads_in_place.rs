@@ -19,7 +19,7 @@
 //! compact eager value) is read in place.
 //!
 //! Run with: `cargo test -p tenferro-ad --features cuda --test integration
-//! gpu_strided_reads_in_place -- --ignored --include-ignored`
+//! gpu_strided_reads_in_place -- --ignored`
 
 use num_complex::Complex64;
 use tenferro_ad::{EagerRuntime, EagerSession, EagerTensor};

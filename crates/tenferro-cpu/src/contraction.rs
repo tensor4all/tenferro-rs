@@ -1,9 +1,11 @@
 //! Tensor-boundary adapters; numerical plans and scheduling belong to cpueinsum.
 
+mod l1;
 mod prepared;
 #[cfg(test)]
 mod tests;
 mod workspaces;
+pub(crate) use l1::DotL1;
 pub use prepared::{DotLayout, PreparedDot};
 pub use workspaces::ContractionWorkspaces;
 
@@ -67,12 +69,83 @@ pub fn take_last_plan_route() -> Option<(
     LAST_PLAN_ROUTE.with(|last| last.replace(None))
 }
 
+/// The route a contraction took on its last execution, plan-cache hit or miss.
+///
+/// `take_last_plan_route` is written when a plan is *built*, so a cached plan
+/// leaves it empty. This record is written on every execution (#2745), so a
+/// table entry that fires on the wrong side on some host stays visible.
+/// Written by `dot_general` (general and L1-table paths) and by
+/// `PreparedDot::execute_in`; the n-ary `ContractionWorkspaces` path does not
+/// write it.
+#[cfg(any(test, feature = "route-report"))]
+#[doc(hidden)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct DotRoute {
+    /// The strategy the plan selected.
+    pub algorithm: cpueinsum::tcontract::Algorithm,
+    /// The rule that selected it.
+    pub reason: cpueinsum::tcontract::Reason,
+    /// `Some(n)` when the faer route runs its fixed-size `n x n` batched
+    /// kernel instead of one general GEMM per item; read from tcontract's
+    /// `PlanReport::small_gemm`, not mirrored here.
+    pub fixed_kernel: Option<usize>,
+    /// The numerical route the execution reported (`None` until it succeeds).
+    /// tcontract names no separate direct-SIMD route: a fixed-size kernel runs
+    /// under `ExecutionRoute::Faer`, so `fixed_kernel` is what tells them apart.
+    pub execution: Option<cpueinsum::ExecutionRoute>,
+}
+
+#[cfg(any(test, feature = "route-report"))]
+thread_local! {
+    static LAST_DOT_ROUTE: std::cell::Cell<Option<DotRoute>> = const { std::cell::Cell::new(None) };
+}
+
+/// The route of the last contraction executed on this thread, and clears it.
+///
+/// Unlike [`take_last_plan_route`] this is recorded on every successful
+/// binary-dot execution, including plan-cache hits and prepared replays; the
+/// n-ary `ContractionWorkspaces` path does not record it.
+#[cfg(any(test, feature = "route-report"))]
+#[doc(hidden)]
+pub fn take_last_dot_route() -> Option<DotRoute> {
+    LAST_DOT_ROUTE.with(|last| last.replace(None))
+}
+
+#[cfg(any(test, feature = "route-report"))]
+fn record_dot_route<T: cpueinsum::Scalar>(plan: &BinaryPlan<T>) {
+    use cpueinsum::tcontract::SmallGemm;
+    let report = plan.report();
+    let fixed_kernel = match report.small_gemm {
+        SmallGemm::Kernel { n } => Some(n),
+        _ => None,
+    };
+    LAST_DOT_ROUTE.with(|last| {
+        last.set(Some(DotRoute {
+            algorithm: report.algorithm,
+            reason: report.reason,
+            fixed_kernel,
+            execution: None,
+        }))
+    });
+}
+
+/// Attach the execution's route to the record written before it ran.
+#[cfg(any(test, feature = "route-report"))]
+fn record_execution_route(route: cpueinsum::ExecutionRoute) {
+    LAST_DOT_ROUTE.with(|last| {
+        if let Some(mut record) = last.get() {
+            record.execution = Some(route);
+            last.set(Some(record));
+        }
+    });
+}
+
 #[cfg(test)]
 fn record_contraction_route(route: cpueinsum::ExecutionRoute) {
     LAST_FAER.with(|last| last.set(Some(matches!(route, cpueinsum::ExecutionRoute::Faer))));
 }
 
-trait Scalar: PoolScalar + cpueinsum::Scalar {}
+pub(crate) trait Scalar: PoolScalar + cpueinsum::Scalar {}
 impl<T: PoolScalar + cpueinsum::Scalar> Scalar for T {}
 
 /// Translate a lower numerical failure, keeping a typed route decline distinct.
@@ -371,7 +444,7 @@ impl Layout {
     }
 }
 #[derive(Clone, Debug, PartialEq, Eq)]
-struct Key {
+pub(crate) struct Key {
     dtype: cpueinsum::tcontract::api::DType,
     lhs: Layout,
     rhs: Layout,
@@ -383,6 +456,84 @@ struct Key {
     /// Plans are not re-selected per call, and one `CpuPlanCache` may be shared
     /// by engines of different widths, so the budget is part of the key.
     budget: usize,
+}
+
+/// A borrowed [`Key`]: what a lookup compares against a stored entry without
+/// building the owned key (three `Layout`s, up to six heap-capable vectors).
+/// The owned key is built only when a miss stores a new entry.
+#[derive(Clone, Copy)]
+struct LayoutRef<'a> {
+    dims: &'a [usize],
+    strides: &'a [isize],
+    offset: isize,
+}
+impl LayoutRef<'_> {
+    fn matches(&self, layout: &Layout) -> bool {
+        self.dims == &layout.dims[..]
+            && self.strides == &layout.strides[..]
+            && self.offset == layout.offset
+    }
+    fn spec(&self) -> crate::Result<OperandSpec> {
+        LayoutSpec::new(self.dims, self.strides, self.offset)
+            .map(OperandSpec::new)
+            .map_err(|error| error.into_crate_error("dot_general"))
+    }
+    fn to_owned_layout(self) -> Layout {
+        Layout::new(self.dims, self.strides, self.offset)
+    }
+}
+#[derive(Clone, Copy)]
+pub(crate) struct KeyRef<'a> {
+    dtype: cpueinsum::tcontract::api::DType,
+    lhs: LayoutRef<'a>,
+    rhs: LayoutRef<'a>,
+    out: LayoutRef<'a>,
+    lhs_conj: bool,
+    rhs_conj: bool,
+    budget: usize,
+}
+impl KeyRef<'_> {
+    fn matches(&self, key: &Key) -> bool {
+        self.dtype == key.dtype
+            && self.lhs_conj == key.lhs_conj
+            && self.rhs_conj == key.rhs_conj
+            && self.budget == key.budget
+            && self.lhs.matches(&key.lhs)
+            && self.rhs.matches(&key.rhs)
+            && self.out.matches(&key.out)
+    }
+    fn to_key(self) -> Key {
+        Key {
+            dtype: self.dtype,
+            lhs: self.lhs.to_owned_layout(),
+            rhs: self.rhs.to_owned_layout(),
+            out: self.out.to_owned_layout(),
+            lhs_conj: self.lhs_conj,
+            rhs_conj: self.rhs_conj,
+            budget: self.budget,
+        }
+    }
+}
+impl Key {
+    #[cfg_attr(not(test), allow(dead_code))]
+    fn as_key_ref(&self) -> KeyRef<'_> {
+        fn layout(l: &Layout) -> LayoutRef<'_> {
+            LayoutRef {
+                dims: &l.dims,
+                strides: &l.strides,
+                offset: l.offset,
+            }
+        }
+        KeyRef {
+            dtype: self.dtype,
+            lhs: layout(&self.lhs),
+            rhs: layout(&self.rhs),
+            out: layout(&self.out),
+            lhs_conj: self.lhs_conj,
+            rhs_conj: self.rhs_conj,
+            budget: self.budget,
+        }
+    }
 }
 
 /// The `FaerLimit` for a thread budget.
@@ -596,6 +747,7 @@ impl BinaryCache {
     /// preparation leaves the previous entry untouched. A request without a
     /// retained slot (no slot, or one beyond `capacity`) has no storage to
     /// reuse and allocates a new `Arc`.
+    #[cfg(test)]
     fn plan<T: Scalar>(
         &mut self,
         slot: Option<usize>,
@@ -603,6 +755,22 @@ impl BinaryCache {
         key: Key,
         config: &DotGeneralConfig,
     ) -> crate::Result<Arc<BinaryPlan<T>>> {
+        Ok(self
+            .plan_retained(slot, capacity, key.as_key_ref(), config)?
+            .0)
+    }
+
+    /// [`BinaryCache::plan`], also reporting whether the cache kept the returned
+    /// plan in a slot. A plan that alone exceeds `limit_bytes`, or a request
+    /// without a slot inside `capacity`, is handed out for its call but not
+    /// retained.
+    pub(crate) fn plan_retained<T: Scalar>(
+        &mut self,
+        slot: Option<usize>,
+        capacity: usize,
+        key: KeyRef<'_>,
+        config: &DotGeneralConfig,
+    ) -> crate::Result<(Arc<BinaryPlan<T>>, bool)> {
         let prepare = || -> crate::Result<BinaryPlan<T>> {
             let lhs = if key.lhs_conj {
                 key.lhs.spec()?.conj()
@@ -631,13 +799,13 @@ impl BinaryCache {
             Ok(plan)
         };
         let Some(slot) = slot.filter(|&slot| slot < capacity) else {
-            return Ok(Arc::new(prepare()?));
+            return Ok((Arc::new(prepare()?), false));
         };
         let matches = self
             .slots
             .get(slot)
             .and_then(Option::as_ref)
-            .is_some_and(|entry| entry.key == key && entry.config == *config);
+            .is_some_and(|entry| key.matches(&entry.key) && entry.config == *config);
         if matches {
             self.hits = self.hits.saturating_add(1);
             self.tick = self.tick.wrapping_add(1);
@@ -651,7 +819,7 @@ impl BinaryCache {
             if plan_bytes > self.limit_bytes {
                 // Alone over the bound: hand it out for this call and keep nothing.
                 // The slot's previous plan stays; it still fits.
-                return Ok(Arc::new(plan));
+                return Ok((Arc::new(plan), false));
             }
             self.tick = self.tick.wrapping_add(1);
             let last_used = self.tick;
@@ -677,12 +845,12 @@ impl BinaryCache {
                         Some(stored) => *stored = plan,
                         None => entry.plan = Arc::new(plan),
                     }
-                    entry.key = key;
+                    entry.key = key.to_key();
                     entry.config.clone_from(config);
                 }
                 None => {
                     self.slots[slot] = Some(CachedBinary {
-                        key,
+                        key: key.to_key(),
                         config: config.clone(),
                         plan: Arc::new(plan),
                         plan_bytes,
@@ -699,26 +867,35 @@ impl BinaryCache {
             .ok_or_else(|| {
                 crate::Error::runtime_state("dot_general", "cached numerical plan slot is empty")
             })?;
-        plan.downcast::<BinaryPlan<T>>().map_err(|_| {
+        let plan = plan.downcast::<BinaryPlan<T>>().map_err(|_| {
             crate::Error::runtime_state(
                 "dot_general",
                 "cached numerical plan has incompatible scalar type",
             )
-        })
+        })?;
+        Ok((plan, true))
     }
 }
 
-fn key<T: Scalar>(
-    lhs: &TypedTensorView<'_, T>,
-    rhs: &TypedTensorView<'_, T>,
-    out: Layout,
+fn key<'a, T: Scalar>(
+    lhs: &'a TypedTensorView<'_, T>,
+    rhs: &'a TypedTensorView<'_, T>,
+    out: LayoutRef<'a>,
     accumulation: DotGeneralAccumulation,
     budget: usize,
-) -> Key {
-    Key {
+) -> KeyRef<'a> {
+    KeyRef {
         dtype: <T as cpueinsum::tcontract::api::Scalar>::STORAGE,
-        lhs: Layout::new(lhs.shape(), lhs.strides(), lhs.offset()),
-        rhs: Layout::new(rhs.shape(), rhs.strides(), rhs.offset()),
+        lhs: LayoutRef {
+            dims: lhs.shape(),
+            strides: lhs.strides(),
+            offset: lhs.offset(),
+        },
+        rhs: LayoutRef {
+            dims: rhs.shape(),
+            strides: rhs.strides(),
+            offset: rhs.offset(),
+        },
         out,
         lhs_conj: accumulation.lhs_conj,
         rhs_conj: accumulation.rhs_conj,
@@ -729,28 +906,34 @@ fn key<T: Scalar>(
 #[allow(clippy::too_many_arguments)]
 fn initialized<T: Scalar>(
     exec: &mut Exec<'_>,
-    plans: &crate::CpuPlanCache,
+    plans: &impl BinaryPlanSource,
     slot: Option<usize>,
-    lhs: TypedTensorView<'_, T>,
-    rhs: TypedTensorView<'_, T>,
-    mut out: TypedTensorViewMut<'_, T>,
+    lhs: &TypedTensorView<'_, T>,
+    rhs: &TypedTensorView<'_, T>,
+    out: &mut TypedTensorViewMut<'_, T>,
     config: &DotGeneralConfig,
     accumulation: DotGeneralAccumulation,
     alpha: T,
     beta: T,
-) -> crate::Result<()> {
+) -> crate::Result<cpueinsum::ExecutionRoute> {
     let key = key(
-        &lhs,
-        &rhs,
-        Layout::new(out.shape(), out.strides(), out.offset()),
+        lhs,
+        rhs,
+        LayoutRef {
+            dims: out.shape(),
+            strides: out.strides(),
+            offset: out.offset(),
+        },
         accumulation,
         exec.budget(),
     );
     let output_offset = out.offset();
+    let plan = plans.binary_plan::<T>(slot, key, config)?;
     let a = lhs.host_storage()?;
     let b = rhs.host_storage()?;
     let d = out.host_storage_mut()?;
-    let plan = plans.binary_plan::<T>(slot, key, config)?;
+    #[cfg(any(test, feature = "route-report"))]
+    record_dot_route(&plan);
     let result = plan.execute_slices_accum(
         exec,
         alpha,
@@ -764,16 +947,18 @@ fn initialized<T: Scalar>(
     if let Ok(route) = &result {
         record_contraction_route(*route);
     }
-    result
-        .map(|_| ())
-        .map_err(|error| error.into_crate_error("dot_general"))
+    #[cfg(any(test, feature = "route-report"))]
+    if let Ok(route) = &result {
+        record_execution_route(*route);
+    }
+    result.map_err(|error| error.into_crate_error("dot_general"))
 }
 
 #[allow(clippy::too_many_arguments)]
 fn fresh<T: Scalar>(
     exec: &mut Exec<'_>,
     buffers: &mut BufferPool,
-    plans: &crate::CpuPlanCache,
+    plans: &impl BinaryPlanSource,
     slot: Option<usize>,
     lhs: TypedTensorView<'_, T>,
     rhs: TypedTensorView<'_, T>,
@@ -787,7 +972,11 @@ fn fresh<T: Scalar>(
     let key = key(
         &lhs,
         &rhs,
-        Layout::new(&shape, &strides, 0),
+        LayoutRef {
+            dims: &shape,
+            strides: &strides,
+            offset: 0,
+        },
         accumulation,
         exec.budget(),
     );
@@ -797,6 +986,8 @@ fn fresh<T: Scalar>(
     {
         {
             let mut output = PooledUninitOutput::<T>::new(buffers, shape)?;
+            #[cfg(any(test, feature = "route-report"))]
+            record_dot_route(&plan);
             let result = plan.execute_uninit_slices(
                 exec,
                 alpha,
@@ -809,6 +1000,10 @@ fn fresh<T: Scalar>(
             #[cfg(test)]
             if let Ok((_, route)) = &result {
                 record_contraction_route(*route);
+            }
+            #[cfg(any(test, feature = "route-report"))]
+            if let Ok((_, route)) = &result {
+                record_execution_route(*route);
             }
             let result = result
                 .map(|_| ())
@@ -825,7 +1020,7 @@ fn fresh<T: Scalar>(
 pub(crate) fn dot_fresh(
     exec: &mut Exec<'_>,
     buffers: &mut BufferPool,
-    plans: &crate::CpuPlanCache,
+    plans: &impl BinaryPlanSource,
     slot: Option<usize>,
     lhs: TensorRead<'_>,
     rhs: TensorRead<'_>,
@@ -835,101 +1030,140 @@ pub(crate) fn dot_fresh(
 ) -> crate::Result<Tensor> {
     crate::dot_runtime::validate_dot_operands(&lhs, &rhs, config, accumulation)?;
     macro_rules! dispatch {
-        ($($variant:ident),*) => { match (crate::preset_view("dot_general", lhs)?, crate::preset_view("dot_general", rhs)?, accumulation.alpha, accumulation.beta) {
-            $((TensorView::$variant(a), TensorView::$variant(b), ContractionScalar::$variant(alpha), ContractionScalar::$variant(beta)) =>
+        ($($(#[$m:meta])* $variant:ident),*) => { match (crate::preset_view("dot_general", lhs)?, crate::preset_view("dot_general", rhs)?, accumulation.alpha, accumulation.beta) {
+            $($(#[$m])* (TensorView::$variant(a), TensorView::$variant(b), ContractionScalar::$variant(alpha), ContractionScalar::$variant(beta)) =>
                 fresh(exec, buffers, plans, slot, a, b, shape, config, accumulation, alpha, beta),)*
             _ => Err(crate::Error::runtime_state("dot_general", "operands and accumulation scalars must have matching supported dtypes")),
         } };
     }
-    dispatch!(F32, F64, C32, C64)
+    dispatch!(
+        #[cfg(feature = "dtype-f32")]
+        F32,
+        #[cfg(feature = "dtype-f64")]
+        F64,
+        #[cfg(feature = "dtype-c32")]
+        C32,
+        #[cfg(feature = "dtype-c64")]
+        C64
+    )
 }
 
-fn writable_view<'a>(out: TensorWrite<'a>, op: &'static str) -> crate::Result<TensorViewMut<'a>> {
-    Ok(match out {
-        TensorWrite::View(view) => view,
-        TensorWrite::Tensor(tensor) => {
-            macro_rules! view { ($($variant:ident => $ty:ty),*) => { match tensor.dtype() {
-                $(tenferro_tensor::DType::$variant => TensorViewMut::$variant(tensor.as_typed_mut::<$ty>()
-                    .ok_or_else(|| crate::Error::runtime_state(op, "incompatible typed output"))?.as_view_mut()),)*
-                dtype => return Err(crate::Error::unsupported_dtype(op, dtype, crate::cpu_contraction_unsupported_dtype_message(dtype))),
-            } }; }
-            view!(F32 => f32, F64 => f64, C32 => num_complex::Complex32, C64 => num_complex::Complex64)
-        }
-    })
+fn writable_view<'a>(tensor: &'a mut Tensor, op: &'static str) -> crate::Result<TensorViewMut<'a>> {
+    macro_rules! view { ($($(#[$m:meta])* $variant:ident => $ty:ty),*) => { match tensor.dtype() {
+        $($(#[$m])* tenferro_tensor::DType::$variant => TensorViewMut::$variant(tensor.as_typed_mut::<$ty>()
+            .ok_or_else(|| crate::Error::runtime_state(op, "incompatible typed output"))?.as_view_mut()),)*
+        dtype => return Err(tenferro_cpu_basic::unsupported_dtype_or_disabled(op, dtype, crate::cpu_contraction_unsupported_dtype_message(dtype))),
+    } }; }
+    Ok(view!(
+        #[cfg(feature = "dtype-f32")]
+        F32 => f32,
+        #[cfg(feature = "dtype-f64")]
+        F64 => f64,
+        #[cfg(feature = "dtype-c32")]
+        C32 => num_complex::Complex32,
+        #[cfg(feature = "dtype-c64")]
+        C64 => num_complex::Complex64
+    ))
 }
 
+/// Dispatch one validated contraction on the scalar type shared by the views.
 #[allow(clippy::too_many_arguments)]
-pub(crate) fn dot_into(
+fn dispatch_initialized(
     exec: &mut Exec<'_>,
-    plans: &crate::CpuPlanCache,
+    plans: &impl BinaryPlanSource,
     slot: Option<usize>,
-    lhs: TensorRead<'_>,
-    rhs: TensorRead<'_>,
+    lhs: &TensorView<'_>,
+    rhs: &TensorView<'_>,
+    out: &mut TensorViewMut<'_>,
     config: &DotGeneralConfig,
     accumulation: DotGeneralAccumulation,
-    out: TensorWrite<'_>,
-) -> crate::Result<()> {
-    crate::dot_runtime::validate_dot_general(&lhs, &rhs, &out, config, accumulation)?;
-    if lhs.dtype() != rhs.dtype() {
-        return Err(crate::Error::dtype_mismatch(
-            "dot_general",
-            lhs.dtype(),
-            rhs.dtype(),
-        ));
-    }
-    if lhs.dtype() != out.dtype() {
-        return Err(crate::Error::dtype_mismatch(
-            "dot_general",
-            lhs.dtype(),
-            out.dtype(),
-        ));
-    }
-    let shape = tenferro_tensor::backend::dot_general_output_shape(
-        lhs.shape(),
-        rhs.shape(),
-        config,
-        "dot_general",
-    )?;
-    if shape.as_slice() != out.shape() {
-        return Err(crate::Error::shape_mismatch(
-            "dot_general",
-            shape.to_vec(),
-            out.shape().to_vec(),
-        ));
-    }
-    for scalar in [accumulation.alpha, accumulation.beta] {
-        if scalar.dtype() != lhs.dtype() {
-            return Err(crate::Error::dtype_mismatch(
-                "dot_general",
-                lhs.dtype(),
-                scalar.dtype(),
-            ));
-        }
-    }
-    let out = writable_view(out, "dot_general")?;
+) -> crate::Result<cpueinsum::ExecutionRoute> {
     macro_rules! dispatch {
-        ($($variant:ident),*) => { match (crate::preset_view("dot_general", lhs)?, crate::preset_view("dot_general", rhs)?, out, accumulation.alpha, accumulation.beta) {
-            $((TensorView::$variant(a), TensorView::$variant(b), TensorViewMut::$variant(d), ContractionScalar::$variant(alpha), ContractionScalar::$variant(beta)) =>
+        ($($(#[$m:meta])* $variant:ident),*) => { match (lhs, rhs, out, accumulation.alpha, accumulation.beta) {
+            $($(#[$m])* (TensorView::$variant(a), TensorView::$variant(b), TensorViewMut::$variant(d), ContractionScalar::$variant(alpha), ContractionScalar::$variant(beta)) =>
                 initialized(exec, plans, slot, a, b, d, config, accumulation, alpha, beta),)*
             _ => Err(crate::Error::runtime_state("dot_general", "operands and accumulation scalars must have matching supported dtypes")),
         } };
     }
-    dispatch!(F32, F64, C32, C64)
+    dispatch!(
+        #[cfg(feature = "dtype-f32")]
+        F32,
+        #[cfg(feature = "dtype-f64")]
+        F64,
+        #[cfg(feature = "dtype-c32")]
+        C32,
+        #[cfg(feature = "dtype-c64")]
+        C64
+    )
 }
 
-impl crate::CpuPlanCache {
+/// `out += alpha * lhs . rhs + beta * out` on borrowed operands; returns the
+/// numerical route the execution took (#2745).
+///
+/// Public signatures take the reads by value (one move at the entry); everything
+/// below borrows them (#2769 D2). The one validation pass is
+/// [`crate::dot_runtime::validate_dot_general`], run by the caller; its result
+/// is passed in and the dtype, output-shape and scalar checks are not repeated
+/// here (#2769 D3).
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn dot_into(
+    exec: &mut Exec<'_>,
+    plans: &impl BinaryPlanSource,
+    slot: Option<usize>,
+    lhs: &TensorRead<'_>,
+    rhs: &TensorRead<'_>,
+    config: &DotGeneralConfig,
+    accumulation: DotGeneralAccumulation,
+    validated: &crate::dot_runtime::ValidatedDotGeneral<'_>,
+    out: &mut TensorWrite<'_>,
+) -> crate::Result<cpueinsum::ExecutionRoute> {
+    debug_assert_eq!(lhs.dtype(), validated.dtype());
+    debug_assert_eq!(rhs.dtype(), validated.dtype());
+    debug_assert_eq!(out.dtype(), validated.dtype());
+    debug_assert_eq!(accumulation.alpha.dtype(), validated.dtype());
+    debug_assert_eq!(accumulation.beta.dtype(), validated.dtype());
+    let (mut lhs_slot, mut rhs_slot) = (None, None);
+    let lhs = crate::preset_view_ref("dot_general", lhs, &mut lhs_slot)?;
+    let rhs = crate::preset_view_ref("dot_general", rhs, &mut rhs_slot)?;
+    match out {
+        TensorWrite::View(view) => {
+            dispatch_initialized(exec, plans, slot, lhs, rhs, view, config, accumulation)
+        }
+        TensorWrite::Tensor(tensor) => {
+            let mut view = writable_view(tensor, "dot_general")?;
+            dispatch_initialized(exec, plans, slot, lhs, rhs, &mut view, config, accumulation)
+        }
+    }
+}
+
+/// A source of shared contraction plans, implemented by the cache that owns them.
+pub(crate) trait BinaryPlanSource {
+    /// [`BinaryPlanSource::binary_plan`], also reporting whether the shared cache
+    /// retained the returned plan (see [`BinaryCache::plan_retained`]).
+    fn binary_plan_retained<T: Scalar>(
+        &self,
+        slot: Option<usize>,
+        key: KeyRef<'_>,
+        config: &DotGeneralConfig,
+    ) -> crate::Result<(Arc<BinaryPlan<T>>, bool)>;
+
     /// The shared contraction plan for `key`, looked up under the cache lock
     /// and returned for execution after the lock is released.
     fn binary_plan<T: Scalar>(
         &self,
         slot: Option<usize>,
-        key: Key,
+        key: KeyRef<'_>,
         config: &DotGeneralConfig,
     ) -> crate::Result<Arc<BinaryPlan<T>>> {
-        let mut state = self.lock();
-        let capacity = state.gemm.capacity();
-        state.gemm.binary.plan::<T>(slot, capacity, key, config)
+        Ok(self.binary_plan_retained(slot, key, config)?.0)
     }
+
+    /// The generation of the contraction family; an L1 entry is valid only for
+    /// the generation it was filled under.
+    fn l1_epoch(&self) -> u64;
+
+    /// Record one call served by an L1 entry as a contraction cache hit.
+    fn record_l1_hit(&self);
 }
 
 #[cfg(test)]

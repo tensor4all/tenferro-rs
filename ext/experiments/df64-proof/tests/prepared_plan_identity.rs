@@ -188,10 +188,12 @@ fn prepare_separates_payloads_that_hash_the_same() {
         apply(Arc::new(Df64Expand::new(Vec::new())), &[&scalar]).expect("traced empty broadcast");
 
     let mut total_compiler = GraphCompiler::new();
-    let total_program = total_compiler.compile(&total[0]).expect("compiled total");
+    let total_program = total_compiler
+        .compile(&[&total[0]], &[])
+        .expect("compiled total");
     let mut first_compiler = GraphCompiler::new();
     let first_program = first_compiler
-        .compile(&first[0])
+        .compile(&[&first[0]], &[])
         .expect("compiled broadcast");
 
     let value = external(
@@ -259,7 +261,7 @@ fn prepare_keeps_payloads_apart_and_shares_the_plan_of_an_equal_retrace() {
         let broadcast =
             apply(Arc::new(Df64Expand::new(shape)), &[&scalar]).expect("traced broadcast");
         GraphCompiler::new()
-            .compile(&broadcast[0])
+            .compile(&[&broadcast[0]], &[])
             .expect("compiled broadcast")
     };
     let wide = trace_broadcast(vec![2, 3]);
@@ -387,11 +389,11 @@ fn two_equivalent_programs_are_served_by_one_prepared_plan() {
     // One graph, two compiler instances: the same program twice, as two distinct objects.
     let mut first_compiler = GraphCompiler::new();
     let first = first_compiler
-        .compile(&adjoint[0])
+        .compile(&[&adjoint[0]], &[])
         .expect("first compilation");
     let mut second_compiler = GraphCompiler::new();
     let second = second_compiler
-        .compile(&adjoint[0])
+        .compile(&[&adjoint[0]], &[])
         .expect("second compilation");
 
     let q_value = external(vec![Df64::from_f64(0.5); elements], vec![order, order]);

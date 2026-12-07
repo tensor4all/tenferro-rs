@@ -8,6 +8,33 @@ fn source(path: &str) -> String {
     fs::read_to_string(root.join(path)).expect("source contract file")
 }
 
+/// `src/types.rs` plus every file below `src/types/`, in sorted order.
+fn type_sources() -> String {
+    fn collect(dir: &std::path::Path, out: &mut Vec<PathBuf>) {
+        let mut entries: Vec<PathBuf> = fs::read_dir(dir)
+            .expect("types source directory")
+            .map(|entry| entry.expect("directory entry").path())
+            .collect();
+        entries.sort();
+        for path in entries {
+            if path.is_dir() {
+                collect(&path, out);
+            } else if path.extension().is_some_and(|ext| ext == "rs") {
+                out.push(path);
+            }
+        }
+    }
+
+    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    let mut files = vec![root.join("src/types.rs")];
+    collect(&root.join("src/types"), &mut files);
+    files
+        .iter()
+        .map(|path| fs::read_to_string(path).expect("source contract file"))
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
 #[test]
 fn canonical_owner_view_and_mutable_view_surface_is_available() {
     let mut owner =
@@ -65,7 +92,7 @@ fn provider_exports_and_transfer_defaults_are_normalized() {
     assert!(!transfer.contains("tensor.duplicate()"));
     assert!(transfer.contains("TensorRead<'_>"));
 
-    let types = source("src/types.rs");
+    let types = type_sources();
     // The runtime-union tensor must stay non-`Clone`: cloning it could silently
     // deep-copy or regroup a backend owner. Only the statically host-owned
     // representation implements `Clone` (D1/D4).

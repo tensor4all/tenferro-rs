@@ -7,247 +7,23 @@
 //! remain supported through the SPI trait, but the concrete op path is
 //! built-in-session only.
 
-use num_complex::{Complex32, Complex64};
-use tenferro_cpu::linalg_interop::PoolScalar;
 use tenferro_cpu::with_cpu_engine;
 #[cfg(feature = "cuda")]
 use tenferro_gpu::cuda::raw::with_cuda_engine;
 use tenferro_tensor::{
     CompareDir, ContractionScalar, DType, DotGeneralConfig, Engine, ScalarBinaryOp,
-    ScalarOperandSide, Tensor, TensorRead, TensorScalar, TensorWrite,
+    ScalarOperandSide, Tensor, TensorRead, TensorWrite,
 };
 
-use crate::extension::{EighOptions, QrOptions, SvdOptions};
+use crate::backend::with_linalg_backend;
+use crate::dtype::real_values_dtype;
 use crate::lane;
-use crate::traced::real_values_dtype;
+use crate::options::{EighOptions, QrOptions, SvdOptions};
 use crate::validation::validate_square_matrix;
 use crate::{
     FullPivLuTruncated, FullPivLuTruncation, LinalgBackend, RankRevealingQrOptions,
     RankRevealingQrResult,
 };
-
-/// Scalar types supported by statically typed linear algebra methods: `f32`, `f64`,
-/// `Complex32` and `Complex64`.
-///
-/// The trait is sealed: its supertrait lives in a private module, so no other type can implement
-/// it. It names the two output scalars a factorization of `Self` can return.
-///
-/// | `Self` | [`RealScalar`](LinalgScalar::RealScalar) | [`Complex`](LinalgScalar::Complex) |
-/// | --- | --- | --- |
-/// | `f32` | `f32` | `Complex32` |
-/// | `f64` | `f64` | `Complex64` |
-/// | `Complex32` | `f32` | `Complex32` |
-/// | `Complex64` | `f64` | `Complex64` |
-///
-/// # Examples
-///
-/// ```rust
-/// use num_complex::Complex64;
-/// use tenferro_linalg::LinalgScalar;
-///
-/// fn accepts_linalg_scalar<T: LinalgScalar>() {}
-/// accepts_linalg_scalar::<f64>();
-///
-/// fn spectrum_scalar<T: LinalgScalar>() -> &'static str {
-///     std::any::type_name::<T::RealScalar>()
-/// }
-/// assert_eq!(spectrum_scalar::<Complex64>(), "f64");
-/// ```
-pub trait LinalgScalar: TensorScalar + private::Sealed {
-    /// Complex counterpart used by general eigendecomposition.
-    type Complex: TensorScalar + PoolScalar + Default;
-    /// Real scalar of singular values and Hermitian eigenvalues.
-    type RealScalar: TensorScalar + PoolScalar + Default;
-}
-
-pub(crate) mod private {
-    use tcontract_exec::Exec;
-    use tenferro_cpu::linalg_interop::BufferPool;
-    use tenferro_tensor::{TypedTensor, TypedTensorView};
-
-    /// `(U, S, Vᴴ)` of the borrowed SVD entry.
-    pub type Svd<T> = (
-        TypedTensor<T>,
-        TypedTensor<<T as super::LinalgScalar>::RealScalar>,
-        TypedTensor<T>,
-    );
-
-    /// The sealing supertrait of [`LinalgScalar`](super::LinalgScalar).
-    ///
-    /// `pub` inside a private module: nameable as a supertrait, unreachable outside the crate.
-    /// Its methods route the public borrowed-`Exec` entries to the compiled provider route's typed
-    /// bodies per concrete type, which is what lets the public bound stay free of the provider's
-    /// own scalar traits (whose `Real`/`Complex` names would otherwise collide with
-    /// `LinalgScalar::Complex`).
-    pub trait Sealed {
-        /// The body of the public `svd_on_exec`.
-        ///
-        /// # Errors
-        ///
-        /// As the public `svd_on_exec`: `ValidationError::RankMismatch` below rank 2,
-        /// `Error::Unsupported` for a negative stride, `Error::RuntimeState` for non-host storage,
-        /// `ValidationError::InvalidArgument` for an overflowing count or out-of-range layout, and
-        /// a provider failure mapped by `map_error`.
-        fn svd_on_exec(
-            exec: &mut Exec<'_>,
-            buffers: &mut BufferPool,
-            view: &TypedTensorView<'_, Self>,
-            full: bool,
-        ) -> tenferro_tensor::Result<Svd<Self>>
-        where
-            Self: super::LinalgScalar + Sized;
-        /// The body of the public `svd_values_on_exec`.
-        ///
-        /// # Errors
-        ///
-        /// As the public `svd_values_on_exec`: `ValidationError::RankMismatch` below rank 2,
-        /// `Error::Unsupported` for a negative stride, `Error::RuntimeState` for non-host storage,
-        /// `ValidationError::InvalidArgument` for an overflowing count or out-of-range layout, and
-        /// a provider failure mapped by `map_error`.
-        fn svd_values_on_exec(
-            exec: &mut Exec<'_>,
-            buffers: &mut BufferPool,
-            view: &TypedTensorView<'_, Self>,
-        ) -> tenferro_tensor::Result<TypedTensor<<Self as super::LinalgScalar>::RealScalar>>
-        where
-            Self: super::LinalgScalar + Sized;
-        /// The body of the public `qr_on_exec`.
-        ///
-        /// # Errors
-        ///
-        /// As the public `qr_on_exec`: `ValidationError::RankMismatch` below rank 2,
-        /// `Error::Unsupported` for a negative stride, `Error::RuntimeState` for non-host storage,
-        /// `ValidationError::InvalidArgument` for an overflowing count or out-of-range layout, and
-        /// a provider failure mapped by `map_error`.
-        fn qr_on_exec(
-            exec: &mut Exec<'_>,
-            buffers: &mut BufferPool,
-            view: &TypedTensorView<'_, Self>,
-        ) -> tenferro_tensor::Result<(TypedTensor<Self>, TypedTensor<Self>)>
-        where
-            Self: super::LinalgScalar + Sized;
-        /// The body of the public `eigh_on_exec`.
-        ///
-        /// # Errors
-        ///
-        /// As the public `eigh_on_exec`: `ValidationError::RankMismatch` below rank 2, `ValidationError::ShapeMismatch` for a non-square matrix,
-        /// `Error::Unsupported` for a negative stride, `Error::RuntimeState` for non-host storage,
-        /// `ValidationError::InvalidArgument` for an overflowing count or out-of-range layout, and
-        /// a provider failure mapped by `map_error`.
-        #[allow(clippy::type_complexity)]
-        fn eigh_on_exec(
-            exec: &mut Exec<'_>,
-            buffers: &mut BufferPool,
-            view: &TypedTensorView<'_, Self>,
-        ) -> tenferro_tensor::Result<(
-            TypedTensor<<Self as super::LinalgScalar>::RealScalar>,
-            TypedTensor<Self>,
-        )>
-        where
-            Self: super::LinalgScalar + Sized;
-        /// The body of the public `eigh_values_on_exec`.
-        ///
-        /// # Errors
-        ///
-        /// As the public `eigh_values_on_exec`: `ValidationError::RankMismatch` below rank 2, `ValidationError::ShapeMismatch` for a non-square matrix,
-        /// `Error::Unsupported` for a negative stride, `Error::RuntimeState` for non-host storage,
-        /// `ValidationError::InvalidArgument` for an overflowing count or out-of-range layout, and
-        /// a provider failure mapped by `map_error`.
-        fn eigh_values_on_exec(
-            exec: &mut Exec<'_>,
-            buffers: &mut BufferPool,
-            view: &TypedTensorView<'_, Self>,
-        ) -> tenferro_tensor::Result<TypedTensor<<Self as super::LinalgScalar>::RealScalar>>
-        where
-            Self: super::LinalgScalar + Sized;
-        /// The body of the public `eig_values_on_exec`.
-        ///
-        /// # Errors
-        ///
-        /// As the public `eig_values_on_exec`: `ValidationError::RankMismatch` below rank 2, `ValidationError::ShapeMismatch` for a non-square matrix,
-        /// `Error::Unsupported` for a negative stride, `Error::RuntimeState` for non-host storage,
-        /// `ValidationError::InvalidArgument` for an overflowing count or out-of-range layout, and
-        /// a provider failure mapped by `map_error`.
-        fn eig_values_on_exec(
-            exec: &mut Exec<'_>,
-            buffers: &mut BufferPool,
-            view: &TypedTensorView<'_, Self>,
-        ) -> tenferro_tensor::Result<TypedTensor<<Self as super::LinalgScalar>::Complex>>
-        where
-            Self: super::LinalgScalar + Sized;
-    }
-
-    macro_rules! impl_sealed {
-        ($($scalar:ty),*) => {$(
-            impl Sealed for $scalar {
-                fn svd_on_exec(
-                    exec: &mut Exec<'_>,
-                    buffers: &mut BufferPool,
-                    view: &TypedTensorView<'_, Self>,
-                    full: bool,
-                ) -> tenferro_tensor::Result<Svd<Self>> {
-                    crate::cpu::linalg::faer_linalg::svd_typed(exec, buffers, view, full)
-                }
-                fn svd_values_on_exec(
-                    exec: &mut Exec<'_>,
-                    buffers: &mut BufferPool,
-                    view: &TypedTensorView<'_, Self>,
-                ) -> tenferro_tensor::Result<TypedTensor<<Self as super::LinalgScalar>::RealScalar>> {
-                    crate::cpu::linalg::faer_linalg::svd_values_typed(exec, buffers, view)
-                }
-                fn qr_on_exec(
-                    exec: &mut Exec<'_>,
-                    buffers: &mut BufferPool,
-                    view: &TypedTensorView<'_, Self>,
-                ) -> tenferro_tensor::Result<(TypedTensor<Self>, TypedTensor<Self>)> {
-                    crate::cpu::linalg::faer_linalg::qr_typed(exec, buffers, view)
-                }
-                fn eigh_on_exec(
-                    exec: &mut Exec<'_>,
-                    buffers: &mut BufferPool,
-                    view: &TypedTensorView<'_, Self>,
-                ) -> tenferro_tensor::Result<(
-                    TypedTensor<<Self as super::LinalgScalar>::RealScalar>,
-                    TypedTensor<Self>,
-                )> {
-                    crate::cpu::linalg::faer_linalg::eigh_typed(exec, buffers, view)
-                }
-                fn eigh_values_on_exec(
-                    exec: &mut Exec<'_>,
-                    buffers: &mut BufferPool,
-                    view: &TypedTensorView<'_, Self>,
-                ) -> tenferro_tensor::Result<TypedTensor<<Self as super::LinalgScalar>::RealScalar>> {
-                    crate::cpu::linalg::faer_linalg::eigh_values_typed(exec, buffers, view)
-                }
-                fn eig_values_on_exec(
-                    exec: &mut Exec<'_>,
-                    buffers: &mut BufferPool,
-                    view: &TypedTensorView<'_, Self>,
-                ) -> tenferro_tensor::Result<TypedTensor<<Self as super::LinalgScalar>::Complex>> {
-                    crate::cpu::linalg::faer_linalg::eig_values_typed(exec, buffers, view)
-                }
-            }
-        )*};
-    }
-    impl_sealed!(f32, f64, num_complex::Complex32, num_complex::Complex64);
-}
-
-impl LinalgScalar for f32 {
-    type Complex = Complex32;
-    type RealScalar = f32;
-}
-impl LinalgScalar for f64 {
-    type Complex = Complex64;
-    type RealScalar = f64;
-}
-impl LinalgScalar for Complex32 {
-    type Complex = Complex32;
-    type RealScalar = f32;
-}
-impl LinalgScalar for Complex64 {
-    type Complex = Complex64;
-    type RealScalar = f64;
-}
 
 /// Crate-internal bodies of the owned-tensor linalg entries; the public
 /// grammar is `LinalgOps` (#2552), which forwards here.
@@ -512,7 +288,7 @@ impl OwnedLinalg for Tensor {
         session: &mut dyn Engine,
     ) -> tenferro_tensor::Result<RankRevealingQrResult<Tensor>> {
         with_linalg_backend(session, "rank_revealing_qr", |backend| {
-            rank_revealing_qr_result(backend.rank_revealing_qr(self, options)?)
+            backend.rank_revealing_qr(self, options)
         })
     }
     fn lu(
@@ -718,7 +494,7 @@ impl ReadLinalg for TensorRead<'_> {
         session: &mut dyn Engine,
     ) -> tenferro_tensor::Result<RankRevealingQrResult<Tensor>> {
         with_linalg_backend(session, "rank_revealing_qr_read", |backend| {
-            rank_revealing_qr_result(backend.rank_revealing_qr_read(self, options)?)
+            backend.rank_revealing_qr_read(self, options)
         })
     }
     fn lu_read(
@@ -743,20 +519,7 @@ impl ReadLinalg for TensorRead<'_> {
         session: &mut dyn Engine,
     ) -> tenferro_tensor::Result<FullPivLuTruncated<Tensor>> {
         with_linalg_backend(session, "full_piv_lu_truncated_read", |backend| {
-            let mut outputs = backend.full_piv_lu_truncated_read(self, truncation)?;
-            if outputs.len() != 6 {
-                return Err(arity("full_piv_lu_truncated", 6, outputs.len()));
-            }
-            let rank = outputs.pop().unwrap();
-            let (p, l, u, q, parity) = five(outputs, "full_piv_lu_truncated")?;
-            Ok(FullPivLuTruncated {
-                p,
-                l,
-                u,
-                q,
-                parity,
-                rank,
-            })
+            backend.full_piv_lu_truncated_read(self, truncation)
         })
     }
     fn full_piv_lu_solve_read(
@@ -917,51 +680,6 @@ impl ReadLinalg for TensorRead<'_> {
     }
 }
 
-fn rank_revealing_qr_result(
-    outputs: Vec<Tensor>,
-) -> tenferro_tensor::Result<RankRevealingQrResult<Tensor>> {
-    let (q, r, column_permutation, rank) = four(outputs, "rank_revealing_qr")?;
-    Ok(RankRevealingQrResult {
-        q,
-        r,
-        column_permutation,
-        rank,
-    })
-}
-
-/// Run a concrete linalg body against the built-in linalg execution sessions
-/// (CPU/CUDA) carried by `session`, returning a typed capability error when
-/// the session does not expose a linalg execution capability.
-///
-/// This is the built-in dispatch shared by the concrete linalg surface;
-/// callers never downcast themselves (issue #1680 Phase 3). Third-party
-/// [`LinalgBackend`] implementations remain supported through the SPI trait,
-/// but the concrete op path is built-in-session only. The composite bodies
-/// run on the borrowed `&mut dyn LinalgBackend` exactly as before.
-pub(crate) fn with_linalg_backend<X>(
-    session: &mut dyn Engine,
-    op: &'static str,
-    f: impl FnOnce(&mut dyn LinalgBackend) -> tenferro_tensor::Result<X>,
-) -> tenferro_tensor::Result<X> {
-    // The capability branches are mutually exclusive, so `f` runs exactly
-    // once. Probe the marker first, then re-extract the same exec session and
-    // run the composite body on it (FnOnce cannot be captured by several
-    // branch closures).
-    if with_cpu_engine(session, |_| ()).is_some() {
-        return with_cpu_engine(session, |exec| f(exec as &mut dyn LinalgBackend))
-            .expect("marker probe matched a CPU execution session");
-    }
-    #[cfg(feature = "cuda")]
-    if with_cuda_engine(session, |_| ()).is_some() {
-        return with_cuda_engine(session, |exec| f(exec as &mut dyn LinalgBackend))
-            .expect("marker probe matched a CUDA execution session");
-    }
-    Err(tenferro_tensor::Error::unsupported(
-        op,
-        "selected backend session does not expose a linalg execution capability",
-    ))
-}
-
 /// The empty-determinant shortcut, taken after the backend's own input-residency boundary.
 ///
 /// An empty square input needs no factorization, but it still crosses the same boundary the LU
@@ -998,57 +716,29 @@ fn empty_square_slogdet_on(
     ))
 }
 
-fn arity(name: &'static str, expected: usize, actual: usize) -> tenferro_tensor::Error {
-    tenferro_tensor::Error::Internal(format!(
-        "{name} backend contract expected {expected} outputs, got {actual}"
-    ))
-}
-fn two(mut out: Vec<Tensor>, name: &'static str) -> tenferro_tensor::Result<(Tensor, Tensor)> {
-    if out.len() != 2 {
-        return Err(arity(name, 2, out.len()));
-    }
-    let b = out.pop().unwrap();
-    let a = out.pop().unwrap();
-    Ok((a, b))
+fn two(
+    out: impl Into<(Tensor, Tensor)>,
+    _name: &'static str,
+) -> tenferro_tensor::Result<(Tensor, Tensor)> {
+    Ok(out.into())
 }
 fn three(
-    mut out: Vec<Tensor>,
-    name: &'static str,
+    out: impl Into<(Tensor, Tensor, Tensor)>,
+    _name: &'static str,
 ) -> tenferro_tensor::Result<(Tensor, Tensor, Tensor)> {
-    if out.len() != 3 {
-        return Err(arity(name, 3, out.len()));
-    }
-    let c = out.pop().unwrap();
-    let b = out.pop().unwrap();
-    let a = out.pop().unwrap();
-    Ok((a, b, c))
-}
-fn four(
-    mut out: Vec<Tensor>,
-    name: &'static str,
-) -> tenferro_tensor::Result<(Tensor, Tensor, Tensor, Tensor)> {
-    if out.len() != 4 {
-        return Err(arity(name, 4, out.len()));
-    }
-    let d = out.pop().unwrap();
-    let c = out.pop().unwrap();
-    let b = out.pop().unwrap();
-    let a = out.pop().unwrap();
-    Ok((a, b, c, d))
+    Ok(out.into())
 }
 fn five(
-    mut out: Vec<Tensor>,
-    name: &'static str,
+    out: impl Into<(Tensor, Tensor, Tensor, Tensor, Tensor)>,
+    _name: &'static str,
 ) -> tenferro_tensor::Result<(Tensor, Tensor, Tensor, Tensor, Tensor)> {
-    if out.len() != 5 {
-        return Err(arity(name, 5, out.len()));
-    }
-    let e = out.pop().unwrap();
-    let d = out.pop().unwrap();
-    let c = out.pop().unwrap();
-    let b = out.pop().unwrap();
-    let a = out.pop().unwrap();
-    Ok((a, b, c, d, e))
+    Ok(out.into())
+}
+fn four(
+    out: impl Into<(Tensor, Tensor, Tensor, Tensor)>,
+    _name: &'static str,
+) -> tenferro_tensor::Result<(Tensor, Tensor, Tensor, Tensor)> {
+    Ok(out.into())
 }
 
 // Composite implementations are kept below the surface adapters so every
@@ -1165,33 +855,17 @@ fn empty_square_slogdet<B: LinalgBackend + ?Sized>(
     dtype: DType,
     backend: &mut B,
 ) -> tenferro_tensor::Result<(Tensor, Tensor)> {
+    // `Tensor::full` also fills integer dtypes; the empty determinant is float or complex only.
+    ensure_float_or_complex("slogdet", dtype)?;
     let batch_shape = &shape[2..];
-    let sign_scalar = resident(scalar_real(dtype, 1.0)?, backend)?;
+    let sign_scalar = resident(Tensor::full(dtype, [0_usize; 0], 1.0)?, backend)?;
     let sign = broadcast(&sign_scalar, batch_shape, &[], backend)?;
-    let log_scalar = resident(scalar_real(real_values_dtype(dtype), 0.0)?, backend)?;
+    let log_scalar = resident(
+        Tensor::full(real_values_dtype(dtype), [0_usize; 0], 0.0)?,
+        backend,
+    )?;
     let logabsdet = broadcast(&log_scalar, batch_shape, &[], backend)?;
     Ok((sign, logabsdet))
-}
-
-/// The host scalar `value` of a float or complex `dtype`, as [`scalar_real`] converts it.
-fn host_scalar(dtype: DType, value: f64) -> tenferro_tensor::Result<ContractionScalar> {
-    match dtype {
-        DType::F32 => Ok(ContractionScalar::F32(value as f32)),
-        DType::F64 => Ok(ContractionScalar::F64(value)),
-        DType::C32 => Ok(ContractionScalar::C32(Complex32::new(value as f32, 0.0))),
-        DType::C64 => Ok(ContractionScalar::C64(Complex64::new(value, 0.0))),
-        _ => Err(crate::error::unsupported_dtype("linalg_scalar", dtype)),
-    }
-}
-
-fn scalar_real(dtype: DType, value: f64) -> tenferro_tensor::Result<Tensor> {
-    match dtype {
-        DType::F32 => Tensor::from_vec_col_major(vec![], vec![value as f32]),
-        DType::F64 => Tensor::from_vec_col_major(vec![], vec![value]),
-        DType::C32 => Tensor::from_vec_col_major(vec![], vec![Complex32::new(value as f32, 0.0)]),
-        DType::C64 => Tensor::from_vec_col_major(vec![], vec![Complex64::new(value, 0.0)]),
-        _ => Err(crate::error::unsupported_dtype("linalg_scalar", dtype)),
-    }
 }
 
 /// Make a freshly built host tensor resident on `backend`.
@@ -1233,7 +907,8 @@ fn eye_like<B: LinalgBackend + ?Sized>(
     let mut diagonal_shape = vec![shape[0]];
     diagonal_shape.extend_from_slice(&shape[2..]);
     // The ones are filled from a host scalar the engine may keep resident (#2701).
-    let diagonal = backend.fill_scalar(&diagonal_shape, host_scalar(dtype, 1.0)?)?;
+    let diagonal =
+        backend.fill_scalar(&diagonal_shape, ContractionScalar::from_f64(dtype, 1.0)?)?;
     backend.embed_diagonal(&diagonal, 0, 1)
 }
 
@@ -1279,7 +954,7 @@ fn pinv_from_svd<B: LinalgBackend + ?Sized>(
     let threshold = backend.binary_scalar_read(
         ScalarBinaryOp::Multiply,
         TensorRead::from_tensor(&s_max),
-        host_scalar(abs_s.dtype(), rtol.max(0.0))?,
+        ContractionScalar::from_f64(abs_s.dtype(), rtol.max(0.0))?,
         ScalarOperandSide::Right,
     )?;
     let threshold = broadcast_batch_scalar_to_leading_axis(&threshold, s.shape(), backend)?;
@@ -1291,7 +966,7 @@ fn pinv_from_svd<B: LinalgBackend + ?Sized>(
         )?;
         backend.convert(&mask, s.dtype())?
     };
-    let ones = ones_like(&s, backend)?;
+    let ones = backend.fill_scalar(s.shape(), ContractionScalar::from_f64(s.dtype(), 1.0)?)?;
     let neg_mask = backend.neg_read(TensorRead::from_tensor(&mask))?;
     let offset = binary_add(&ones, &neg_mask, backend)?;
     let denom = binary_add(&s, &offset, backend)?;
@@ -1312,13 +987,6 @@ fn pinv_from_svd<B: LinalgBackend + ?Sized>(
     };
     let vs = scale_matrix_columns(&v, &s_inv, backend)?;
     matmul_preserve_trailing_batch(&vs, &uh, backend)
-}
-
-fn ones_like<B: LinalgBackend + ?Sized>(
-    input: &Tensor,
-    backend: &mut B,
-) -> tenferro_tensor::Result<Tensor> {
-    backend.fill_scalar(input.shape(), host_scalar(input.dtype(), 1.0)?)
 }
 
 fn binary_add<B: LinalgBackend + ?Sized>(
@@ -1434,16 +1102,15 @@ fn matmul_preserve_trailing_batch_read<B: Engine + ?Sized>(
 
 /// Compact Householder QR of a borrowed operand.
 ///
-/// The compact factorization takes an owned tensor, so a borrowed operand is
-/// first made compact (same placement and dtype) by the backend.
+/// The backend factors a compact borrowed operand straight into its packed
+/// state; only a non-compact operand is gathered first.
 pub(crate) fn householder_qr_read(
     a: TensorRead<'_>,
     session: &mut dyn Engine,
 ) -> tenferro_tensor::Result<crate::HouseholderQr<Tensor>> {
     with_linalg_backend(session, "householder_qr", |backend| {
-        let compact = backend.to_contiguous_read(a)?;
         backend
-            .householder_qr(&compact)
+            .householder_qr_read(a)
             .map(crate::HouseholderQr::from_backend)
     })
 }
@@ -1518,13 +1185,13 @@ fn p_norm<B: LinalgBackend + ?Sized>(
     if p == 2.0 {
         return frobenius_norm(abs, axes, backend);
     }
-    let power = resident(scalar_real(abs.dtype(), p)?, backend)?;
+    let power = resident(Tensor::full(abs.dtype(), [0_usize; 0], p)?, backend)?;
     let powered = backend.pow_read(
         TensorRead::from_tensor(abs),
         TensorRead::from_tensor(&power),
     )?;
     let sum = reduce_sum(&powered, axes, backend)?;
-    let inverse = resident(scalar_real(abs.dtype(), 1.0 / p)?, backend)?;
+    let inverse = resident(Tensor::full(abs.dtype(), [0_usize; 0], 1.0 / p)?, backend)?;
     backend.pow_read(
         TensorRead::from_tensor(&sum),
         TensorRead::from_tensor(&inverse),
@@ -1536,7 +1203,7 @@ fn count_nonzero<B: LinalgBackend + ?Sized>(
     axes: &[usize],
     backend: &mut B,
 ) -> tenferro_tensor::Result<Tensor> {
-    let zero = backend.fill_scalar(abs.shape(), host_scalar(abs.dtype(), 0.0)?)?;
+    let zero = backend.fill_scalar(abs.shape(), ContractionScalar::from_f64(abs.dtype(), 0.0)?)?;
     // `ord = 0` counts `x != 0` (#2359). Equality with zero, then negated,
     // keeps NaN entries in the count: IEEE 754 makes `NaN > 0` false while
     // `NaN != 0` is true, so the former `Gt` mask dropped them.
@@ -1546,7 +1213,7 @@ fn count_nonzero<B: LinalgBackend + ?Sized>(
         &CompareDir::Eq,
     )?;
     let is_zero = backend.convert(&is_zero, abs.dtype())?;
-    let ones = ones_like(abs, backend)?;
+    let ones = backend.fill_scalar(abs.shape(), ContractionScalar::from_f64(abs.dtype(), 1.0)?)?;
     let mask = backend.sub_read(
         TensorRead::from_tensor(&ones),
         TensorRead::from_tensor(&is_zero),
@@ -1575,8 +1242,9 @@ fn matrix_norm<B: LinalgBackend + ?Sized>(
     ord: Option<f64>,
     backend: &mut B,
 ) -> tenferro_tensor::Result<Tensor> {
-    let matrix = move_axes_to_front(input, axes, backend)?;
+    let identity_axes = axes.iter().enumerate().all(|(index, &axis)| index == axis);
     if matches!(ord, Some(2.0) | Some(-2.0)) {
+        let matrix = move_axes_to_front(input, axes, backend)?;
         let (_, singular_values, _) = three(backend.svd(&matrix)?, "norm")?;
         return if ord == Some(2.0) {
             reduce_max(&singular_values, &[0], backend)
@@ -1585,7 +1253,13 @@ fn matrix_norm<B: LinalgBackend + ?Sized>(
         };
     }
 
-    let abs = backend.abs_read(TensorRead::from_tensor(&matrix))?;
+    // `abs_read` takes any read, so an identity axis order needs no staging copy.
+    let abs = if identity_axes {
+        backend.abs_read(input)?
+    } else {
+        let matrix = move_axes_to_front(input, axes, backend)?;
+        backend.abs_read(TensorRead::from_tensor(&matrix))?
+    };
     match ord {
         None => frobenius_norm(&abs, &[0, 1], backend),
         Some(p) if p == f64::INFINITY => row_sum_norm(&abs, true, backend),

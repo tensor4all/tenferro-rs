@@ -17,7 +17,7 @@ use tenferro_tensor::{AllocationDomainId, SharedTensorAllocationDomain};
 
 use crate::buffer_pool::{BufferPool, BufferPoolStats};
 use crate::contraction::ExecutionResources;
-use crate::{CacheStats, CpuPlanCache};
+use crate::{CacheStats, CpuPlanCache, PreparedDot};
 
 /// Typed refusals reported by a [`CpuEngine`] before an operation runs.
 ///
@@ -133,6 +133,8 @@ pub struct CpuEngine {
     pub(crate) resources: ExecutionResources,
     pub(crate) buffers: BufferPool,
     pub(crate) plans: CpuPlanCache,
+    /// Lock-free plan slots for compact rank-2 `f64`/`c64` contractions (#2769).
+    pub(crate) dot_l1: crate::contraction::DotL1,
     pub(crate) batch_policy: crate::CpuBatchPolicy,
     pub(crate) allocation_domain: Option<Arc<dyn SharedTensorAllocationDomain>>,
     fft_provider: Option<Arc<dyn std::any::Any + Send + Sync>>,
@@ -147,6 +149,16 @@ pub struct CpuEngine {
     pub(crate) extension_caches: Option<tenferro_runtime::ExtensionCacheStore>,
     /// The engine's event-domain driver, built once; a run takes a clone (#2834).
     pub(crate) event_driver: Arc<tenferro_runtime::ImmediateEventDomainDriver>,
+}
+
+pub(crate) const CPU_ENGINE_ID: &str = "tenferro-cpu.default.v1";
+
+/// The built-in CPU engine id, which is a valid identifier by construction.
+pub(crate) fn default_runtime_engine_id() -> tenferro_runtime::EngineId {
+    match tenferro_runtime::EngineId::new(CPU_ENGINE_ID) {
+        Ok(id) => id,
+        Err(_) => unreachable!("the built-in CPU engine id is a valid identifier"),
+    }
 }
 
 impl std::fmt::Debug for CpuEngine {
@@ -197,12 +209,13 @@ impl CpuEngine {
             resources,
             buffers: BufferPool::new(),
             plans: CpuPlanCache::new(),
+            dot_l1: crate::contraction::DotL1::default(),
             batch_policy: crate::CpuBatchPolicy::default(),
             allocation_domain: None,
             fft_provider: None,
             runtime_clears: 0,
             broken: false,
-            runtime_engine_id: crate::runtime_adapter::default_runtime_engine_id(),
+            runtime_engine_id: default_runtime_engine_id(),
             extension_caches: Some(tenferro_runtime::ExtensionCacheStore::default()),
             event_driver: Arc::new(tenferro_runtime::ImmediateEventDomainDriver::new()),
         }
@@ -256,6 +269,7 @@ impl CpuEngine {
     #[must_use]
     pub fn with_plan_cache(mut self, plans: CpuPlanCache) -> Self {
         self.plans = plans;
+        self.dot_l1.clear();
         self
     }
 
@@ -984,6 +998,27 @@ impl CpuEngine {
             &self.plans,
             &mut self.broken,
         )
+    }
+}
+
+impl<T: cpueinsum::Scalar> PreparedDot<T> {
+    /// One replay through the engine's own session entry.
+    ///
+    /// # Errors
+    ///
+    /// Returns the [`tenferro_tensor::Error::RuntimeState`] failures of
+    /// [`PreparedDot::execute_in`], and the engine's entry refusal when the
+    /// engine is broken or already entered (see [`crate::CpuEngine::with_exec`]).
+    pub fn execute(
+        &self,
+        engine: &mut crate::CpuEngine,
+        alpha: T,
+        lhs: &[T],
+        rhs: &[T],
+        beta: T,
+        out: &mut [T],
+    ) -> crate::Result<()> {
+        engine.with_exec(|exec| self.execute_in(exec, alpha, lhs, rhs, beta, out))?
     }
 }
 

@@ -31,7 +31,7 @@ fn compile_add_mul(n: usize) -> CompiledGraph {
     let out = (&sum * &a).expect("multiply graph");
     let mut compiler = GraphCompiler::new();
     compiler
-        .compile_with_input_specs(&out, &[(&a, DType::F64, &[n]), (&b, DType::F64, &[n])])
+        .compile(&[&out], &[&a, &b])
         .expect("compiled add-mul graph")
 }
 
@@ -52,10 +52,7 @@ fn compile_broadcast_mul(rows: usize, cols: usize) -> CompiledGraph {
     let out = (&a_bc * &b_bc).expect("multiply graph");
     let mut compiler = GraphCompiler::new();
     compiler
-        .compile_with_input_specs(
-            &out,
-            &[(&a, DType::F64, &[rows]), (&b, DType::F64, &[cols])],
-        )
+        .compile(&[&out], &[&a, &b])
         .expect("compiled broadcast-multiply graph")
 }
 
@@ -77,10 +74,7 @@ fn compile_broadcast_mul_add(rows: usize, cols: usize) -> CompiledGraph {
     let out = (&product + &a_bc).expect("add graph");
     let mut compiler = GraphCompiler::new();
     compiler
-        .compile_with_input_specs(
-            &out,
-            &[(&a, DType::F64, &[rows]), (&b, DType::F64, &[cols])],
-        )
+        .compile(&[&out], &[&a, &b])
         .expect("compiled broadcast-multiply-add graph")
 }
 
@@ -99,7 +93,7 @@ fn compile_sub_chain(n: usize) -> CompiledGraph {
     let out = (&scaled + &a).expect("add graph");
     let mut compiler = GraphCompiler::new();
     compiler
-        .compile_with_input_specs(&out, &[(&a, DType::F64, &[n]), (&b, DType::F64, &[n])])
+        .compile(&[&out], &[&a, &b])
         .expect("compiled subtract chain")
 }
 
@@ -118,7 +112,7 @@ fn compile_add_chain(n: usize) -> CompiledGraph {
     let out = (&scaled + &a).expect("add graph");
     let mut compiler = GraphCompiler::new();
     compiler
-        .compile_with_input_specs(&out, &[(&a, DType::F64, &[n]), (&b, DType::F64, &[n])])
+        .compile(&[&out], &[&a, &b])
         .expect("compiled add chain")
 }
 

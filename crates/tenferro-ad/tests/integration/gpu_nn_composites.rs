@@ -444,13 +444,8 @@ fn run_traced(
     y: &TracedTensor,
     bindings: &[(TracedTensor, Tensor)],
 ) -> Tensor {
-    let specs: Vec<(&TracedTensor, DType, &[usize])> = bindings
-        .iter()
-        .map(|(p, t)| (p, t.dtype(), t.shape()))
-        .collect();
-    let program = GraphCompiler::new()
-        .compile_with_input_specs(y, &specs)
-        .unwrap();
+    let declared: Vec<&TracedTensor> = bindings.iter().map(|(p, _)| p).collect();
+    let program = GraphCompiler::new().compile(&[y], &declared).unwrap();
     let inputs: Vec<&Tensor> = bindings.iter().map(|(_, t)| t).collect();
     let mut outputs = crate::support::run_on(engine, runtime, &program, &inputs).unwrap();
     outputs.pop().unwrap()

@@ -39,7 +39,7 @@ fn eval(output: &TracedTensor) -> Tensor {
 
 fn eval_many(outputs: &[&TracedTensor]) -> Vec<Tensor> {
     let mut compiler = GraphCompiler::new();
-    let program = compiler.compile_many(outputs).unwrap();
+    let program = compiler.compile(outputs, &[]).unwrap();
     support::run_all(&program, &[]).unwrap()
 }
 
@@ -1279,7 +1279,7 @@ struct CompiledProgramSummary {
 
 fn compiled_program_summary(output: &TracedTensor) -> CompiledProgramSummary {
     let mut compiler = GraphCompiler::new();
-    let program = compiler.compile(output).unwrap();
+    let program = compiler.compile(&[output], &[]).unwrap();
     let mut counts = BTreeMap::new();
     for operation in program.program().operations() {
         let label = match operation.op() {
@@ -1901,7 +1901,7 @@ fn traced_primal_solve_compiles_to_one_fused_factor_solve() {
     // The compiler keeps the fused op (no LuFactor then LuSolvePrepared split)
     // even though a primal only program never reads the factors.
     let mut compiler = GraphCompiler::new();
-    let program = compiler.compile(&x).unwrap();
+    let program = compiler.compile(&[&x], &[]).unwrap();
     let extension_ops: Vec<String> = program
         .program()
         .operations()

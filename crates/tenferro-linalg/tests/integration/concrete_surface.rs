@@ -1252,3 +1252,35 @@ fn complex_triangular_solve_honours_adjoint() {
         "transpose and adjoint must not agree on a complex matrix"
     );
 }
+
+#[test]
+fn matrix_norm_with_identity_axes_reads_the_input_in_place() {
+    // Column-major [[1, -2], [3, 4]].
+    let input = Tensor::from_vec_col_major(vec![2, 2], vec![1.0_f64, 3.0, -2.0, 4.0]).unwrap();
+    let mut host = tenferro_cpu::CpuEngine::serial();
+    let axes = || Some([0, 1].into_iter().collect::<AxisVec>());
+    let scalar = |ord: NormOrd, host: &mut CpuEngine| {
+        let out = input
+            .norm_with(&NormOptions::default().ord(ord).axes(axes()), host)
+            .unwrap();
+        out.as_slice::<f64>().unwrap()[0]
+    };
+    assert_eq!(scalar(NormOrd::P(1.0), &mut host), 6.0);
+    assert_eq!(scalar(NormOrd::Inf, &mut host), 7.0);
+    assert_eq!(scalar(NormOrd::NegInf, &mut host), 3.0);
+    assert_eq!(scalar(NormOrd::Frobenius, &mut host), 30.0_f64.sqrt());
+
+    // The same matrix through a transposed view and swapped axes must agree.
+    let transposed =
+        TypedTensor::<f64>::from_vec_col_major(vec![2, 2], vec![1.0, -2.0, 3.0, 4.0]).unwrap();
+    let view = TensorRead::from_view(f64::tensor_view(
+        transposed.as_view().transpose_view([1, 0]).unwrap(),
+    ));
+    let out = view
+        .norm_with(
+            &NormOptions::default().ord(NormOrd::P(1.0)).axes(axes()),
+            &mut host,
+        )
+        .unwrap();
+    assert_eq!(out.as_slice::<f64>().unwrap()[0], 6.0);
+}

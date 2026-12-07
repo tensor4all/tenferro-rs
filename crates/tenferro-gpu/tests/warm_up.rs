@@ -33,7 +33,7 @@ fn runtime_warm_up_runs_the_program_and_leaves_it_runnable() {
     let shifted = (&squared + &x).expect("shift");
     let summed = shifted.reduce_sum(None).expect("sum all");
     let program = GraphCompiler::new()
-        .compile_with_input_specs(&summed, &[(&x, DType::F64, &[64])])
+        .compile(&[&summed], &[&x])
         .expect("compile");
 
     let values: Vec<f64> = (0..64).map(|i| i as f64).collect();

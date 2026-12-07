@@ -33,7 +33,7 @@ fn run(t: &TracedTensor) -> Result<f64, BoxError> {
         tenferro_cpu::runtime_engine_id()?,
     )?)?;
     let runtime = builder.build()?;
-    let program = GraphCompiler::new().compile(t)?;
+    let program = GraphCompiler::new().compile(&[t], &[])?;
     let prepared = runtime.prepare(&program, &[], &[engine.target()])?;
     let mut out = runtime.run(&mut [&mut engine], &prepared, &[])?;
     Ok(out.remove(0).into_tensor(&mut engine)?.as_slice::<f64>()?[0])

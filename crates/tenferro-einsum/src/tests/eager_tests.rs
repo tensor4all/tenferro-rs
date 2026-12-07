@@ -1,7 +1,8 @@
 use tenferro_cpu::CpuEngine;
 use tenferro_tensor::{Tensor, TensorRead, TensorView};
 
-use crate::eager::{eager_einsum, eager_einsum_owned, eager_einsum_read_subscripts};
+use crate::concrete::{eager_einsum, eager_einsum_read_subscripts};
+use crate::eager::eager_einsum_owned;
 use crate::Subscripts;
 
 fn assert_f64_tensor(tensor: &Tensor, shape: &[usize], expected: &[f64]) {

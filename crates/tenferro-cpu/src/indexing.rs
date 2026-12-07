@@ -132,13 +132,22 @@ fn indexed_plan_key(
 macro_rules! dispatch_tensor_view_result {
     ($view:expr, |$v:ident| $body:expr) => {
         match $view {
+            #[cfg(feature = "dtype-f32")]
             TensorView::F32($v) => Ok(Tensor::from_typed::<f32>($body?)),
+            #[cfg(feature = "dtype-f64")]
             TensorView::F64($v) => Ok(Tensor::from_typed::<f64>($body?)),
+            #[cfg(feature = "dtype-i32")]
             TensorView::I32($v) => Ok(Tensor::from_typed::<i32>($body?)),
+            #[cfg(feature = "dtype-i64")]
             TensorView::I64($v) => Ok(Tensor::from_typed::<i64>($body?)),
+            #[cfg(feature = "dtype-bool")]
             TensorView::Bool($v) => Ok(Tensor::from_typed::<bool>($body?)),
+            #[cfg(feature = "dtype-c32")]
             TensorView::C32($v) => Ok(Tensor::from_typed::<tenferro_tensor::Complex32>($body?)),
+            #[cfg(feature = "dtype-c64")]
             TensorView::C64($v) => Ok(Tensor::from_typed::<tenferro_tensor::Complex64>($body?)),
+            #[allow(unreachable_patterns)]
+            other => Err(tenferro_cpu_basic::dtype_disabled("cpu", other.dtype())),
         }
     };
 }
@@ -147,39 +156,51 @@ macro_rules! dispatch_tensor_unary_result {
     ($input:expr, |$tensor:ident| $body:expr) => {{
         let input = $input;
         match input.dtype() {
+            #[cfg(feature = "dtype-f32")]
             DType::F32 => {
                 let $tensor = unary_operand::<f32>(input)?;
                 Ok(Tensor::from_typed::<f32>($body?))
             }
+            #[cfg(feature = "dtype-f64")]
             DType::F64 => {
                 let $tensor = unary_operand::<f64>(input)?;
                 Ok(Tensor::from_typed::<f64>($body?))
             }
+            #[cfg(feature = "dtype-i32")]
             DType::I32 => {
                 let $tensor = unary_operand::<i32>(input)?;
                 Ok(Tensor::from_typed::<i32>($body?))
             }
+            #[cfg(feature = "dtype-i64")]
             DType::I64 => {
                 let $tensor = unary_operand::<i64>(input)?;
                 Ok(Tensor::from_typed::<i64>($body?))
             }
+            #[cfg(feature = "dtype-bool")]
             DType::Bool => {
                 let $tensor = unary_operand::<bool>(input)?;
                 Ok(Tensor::from_typed::<bool>($body?))
             }
+            #[cfg(feature = "dtype-c32")]
             DType::C32 => {
                 let $tensor = unary_operand::<num_complex::Complex32>(input)?;
                 Ok(Tensor::from_typed::<num_complex::Complex32>($body?))
             }
+            #[cfg(feature = "dtype-c64")]
             DType::C64 => {
                 let $tensor = unary_operand::<num_complex::Complex64>(input)?;
                 Ok(Tensor::from_typed::<num_complex::Complex64>($body?))
             }
             // A caller-owned payload has no CPU operation implementation.
-            DType::External(type_id) => Err(crate::Error::unsupported_dtype(
+            DType::External(type_id) => Err(tenferro_cpu_basic::unsupported_dtype_or_disabled(
                 "cpu",
                 tenferro_tensor::DType::External(type_id),
                 "an externally defined payload is not supported by this CPU operation",
+            )),
+            #[allow(unreachable_patterns)]
+            other => Err(tenferro_cpu_basic::dtype_disabled(
+                "indexed_plan_key",
+                other,
             )),
         }
     }};
@@ -190,7 +211,7 @@ fn unary_operand<T: tenferro_tensor::TensorScalar>(
     input: &Tensor,
 ) -> crate::Result<&TypedTensor<T>> {
     input.as_typed::<T>().ok_or_else(|| {
-        crate::Error::unsupported_dtype(
+        tenferro_cpu_basic::unsupported_dtype_or_disabled(
             "cpu",
             input.dtype(),
             "an externally defined payload is not supported by this CPU operation",
@@ -203,35 +224,46 @@ macro_rules! dispatch_same_dtype_result {
         let lhs = $lhs;
         let rhs = $rhs;
         match (lhs.dtype(), rhs.dtype()) {
+            #[cfg(feature = "dtype-f32")]
             (DType::F32, DType::F32) => {
                 let ($lhs_t, $rhs_t) = pair_operands::<f32>($op, lhs, rhs)?;
                 Ok(Tensor::from_typed::<f32>($body?))
             }
+            #[cfg(feature = "dtype-f64")]
             (DType::F64, DType::F64) => {
                 let ($lhs_t, $rhs_t) = pair_operands::<f64>($op, lhs, rhs)?;
                 Ok(Tensor::from_typed::<f64>($body?))
             }
+            #[cfg(feature = "dtype-i32")]
             (DType::I32, DType::I32) => {
                 let ($lhs_t, $rhs_t) = pair_operands::<i32>($op, lhs, rhs)?;
                 Ok(Tensor::from_typed::<i32>($body?))
             }
+            #[cfg(feature = "dtype-i64")]
             (DType::I64, DType::I64) => {
                 let ($lhs_t, $rhs_t) = pair_operands::<i64>($op, lhs, rhs)?;
                 Ok(Tensor::from_typed::<i64>($body?))
             }
+            #[cfg(feature = "dtype-bool")]
             (DType::Bool, DType::Bool) => {
                 let ($lhs_t, $rhs_t) = pair_operands::<bool>($op, lhs, rhs)?;
                 Ok(Tensor::from_typed::<bool>($body?))
             }
+            #[cfg(feature = "dtype-c32")]
             (DType::C32, DType::C32) => {
                 let ($lhs_t, $rhs_t) = pair_operands::<num_complex::Complex32>($op, lhs, rhs)?;
                 Ok(Tensor::from_typed::<num_complex::Complex32>($body?))
             }
+            #[cfg(feature = "dtype-c64")]
             (DType::C64, DType::C64) => {
                 let ($lhs_t, $rhs_t) = pair_operands::<num_complex::Complex64>($op, lhs, rhs)?;
                 Ok(Tensor::from_typed::<num_complex::Complex64>($body?))
             }
-            _ => Err(crate::Error::dtype_mismatch($op, lhs.dtype(), rhs.dtype())),
+            _ => Err(tenferro_cpu_basic::dtype_mismatch_or_disabled(
+                $op,
+                lhs.dtype(),
+                rhs.dtype(),
+            )),
         }
     }};
 }
@@ -241,33 +273,44 @@ macro_rules! dispatch_same_dtype_without_bool_result {
         let lhs = $lhs;
         let rhs = $rhs;
         match (lhs.dtype(), rhs.dtype()) {
+            #[cfg(feature = "dtype-f32")]
             (DType::F32, DType::F32) => {
                 let ($lhs_t, $rhs_t) = pair_operands::<f32>($op, lhs, rhs)?;
                 Ok(Tensor::from_typed::<f32>($body?))
             }
+            #[cfg(feature = "dtype-f64")]
             (DType::F64, DType::F64) => {
                 let ($lhs_t, $rhs_t) = pair_operands::<f64>($op, lhs, rhs)?;
                 Ok(Tensor::from_typed::<f64>($body?))
             }
+            #[cfg(feature = "dtype-i32")]
             (DType::I32, DType::I32) => {
                 let ($lhs_t, $rhs_t) = pair_operands::<i32>($op, lhs, rhs)?;
                 Ok(Tensor::from_typed::<i32>($body?))
             }
+            #[cfg(feature = "dtype-i64")]
             (DType::I64, DType::I64) => {
                 let ($lhs_t, $rhs_t) = pair_operands::<i64>($op, lhs, rhs)?;
                 Ok(Tensor::from_typed::<i64>($body?))
             }
+            #[cfg(feature = "dtype-c32")]
             (DType::C32, DType::C32) => {
                 let ($lhs_t, $rhs_t) = pair_operands::<num_complex::Complex32>($op, lhs, rhs)?;
                 Ok(Tensor::from_typed::<num_complex::Complex32>($body?))
             }
+            #[cfg(feature = "dtype-c64")]
             (DType::C64, DType::C64) => {
                 let ($lhs_t, $rhs_t) = pair_operands::<num_complex::Complex64>($op, lhs, rhs)?;
                 Ok(Tensor::from_typed::<num_complex::Complex64>($body?))
             }
+            #[cfg(feature = "dtype-bool")]
             (DType::Bool, DType::Bool) => Err(crate::Error::unsupported($op, $bool_message)),
 
-            _ => Err(crate::Error::dtype_mismatch($op, lhs.dtype(), rhs.dtype())),
+            _ => Err(tenferro_cpu_basic::dtype_mismatch_or_disabled(
+                $op,
+                lhs.dtype(),
+                rhs.dtype(),
+            )),
         }
     }};
 }
@@ -279,7 +322,8 @@ macro_rules! dispatch_same_dtype_without_bool_result {
 macro_rules! read_pair_operands {
     ($op:literal, $ty:ty, $variant:ident, $lhs:expr, $rhs:expr, |$a:ident, $b:ident| $body:expr) => {{
         let (lhs, rhs): (&TensorRead<'_>, &TensorRead<'_>) = ($lhs, $rhs);
-        let mismatch = || crate::Error::dtype_mismatch($op, lhs.dtype(), rhs.dtype());
+        let mismatch =
+            || tenferro_cpu_basic::dtype_mismatch_or_disabled($op, lhs.dtype(), rhs.dtype());
         macro_rules! descriptor {
             ($read:expr) => {
                 match $read {
@@ -307,12 +351,12 @@ fn pair_operands<'a, T: tenferro_tensor::TensorScalar>(
     lhs: &'a Tensor,
     rhs: &'a Tensor,
 ) -> crate::Result<(&'a TypedTensor<T>, &'a TypedTensor<T>)> {
-    let lhs_t = lhs
-        .as_typed::<T>()
-        .ok_or_else(|| crate::Error::dtype_mismatch(op, lhs.dtype(), rhs.dtype()))?;
-    let rhs_t = rhs
-        .as_typed::<T>()
-        .ok_or_else(|| crate::Error::dtype_mismatch(op, lhs.dtype(), rhs.dtype()))?;
+    let lhs_t = lhs.as_typed::<T>().ok_or_else(|| {
+        tenferro_cpu_basic::dtype_mismatch_or_disabled(op, lhs.dtype(), rhs.dtype())
+    })?;
+    let rhs_t = rhs.as_typed::<T>().ok_or_else(|| {
+        tenferro_cpu_basic::dtype_mismatch_or_disabled(op, lhs.dtype(), rhs.dtype())
+    })?;
     Ok((lhs_t, rhs_t))
 }
 
@@ -400,6 +444,11 @@ pub(crate) fn gather_read_with_pool(
                 exec,
             ))
         }
+        #[allow(unreachable_patterns)]
+        other => Err(tenferro_cpu_basic::dtype_disabled(
+            "gather_read_with_pool",
+            other.dtype(),
+        )),
     }
 }
 
@@ -482,17 +531,24 @@ pub(crate) fn scatter_read_with_pool(
         };
     }
     match (operand_dtype, update_dtype) {
+        #[cfg(feature = "dtype-f32")]
         (DType::F32, DType::F32) => scatter_pair!(f32, F32),
+        #[cfg(feature = "dtype-f64")]
         (DType::F64, DType::F64) => scatter_pair!(f64, F64),
+        #[cfg(feature = "dtype-i32")]
         (DType::I32, DType::I32) => scatter_pair!(i32, I32),
+        #[cfg(feature = "dtype-i64")]
         (DType::I64, DType::I64) => scatter_pair!(i64, I64),
+        #[cfg(feature = "dtype-c32")]
         (DType::C32, DType::C32) => scatter_pair!(tenferro_tensor::Complex32, C32),
+        #[cfg(feature = "dtype-c64")]
         (DType::C64, DType::C64) => scatter_pair!(tenferro_tensor::Complex64, C64),
+        #[cfg(feature = "dtype-bool")]
         (DType::Bool, DType::Bool) => Err(crate::Error::unsupported(
             "scatter",
             "Bool data tensors are not supported by additive scatter; supported data dtypes: F32/F64/I32/I64/C32/C64",
         )),
-        _ => Err(crate::Error::dtype_mismatch(
+        _ => Err(tenferro_cpu_basic::dtype_mismatch_or_disabled(
             "scatter",
             operand_dtype,
             update_dtype,
@@ -521,6 +577,11 @@ pub(crate) fn slice_read_with_pool(
         TensorRead::View(view) => {
             dispatch_tensor_view_result!(view, |v| typed_slice_view(buffers, &v, config, exec,))
         }
+        #[allow(unreachable_patterns)]
+        other => Err(tenferro_cpu_basic::dtype_disabled(
+            "slice_read_with_pool",
+            other.dtype(),
+        )),
     }
 }
 
@@ -595,6 +656,11 @@ pub(crate) fn dynamic_slice_read_with_pool(
                 exec,
             ))
         }
+        #[allow(unreachable_patterns)]
+        other => Err(tenferro_cpu_basic::dtype_disabled(
+            "dynamic_slice_read_with_pool",
+            other.dtype(),
+        )),
     }
 }
 
@@ -678,14 +744,21 @@ pub(crate) fn dynamic_update_slice_read_with_pool(
         };
     }
     match (operand.dtype(), update.dtype()) {
+        #[cfg(feature = "dtype-f32")]
         (DType::F32, DType::F32) => update_pair!(f32, F32),
+        #[cfg(feature = "dtype-f64")]
         (DType::F64, DType::F64) => update_pair!(f64, F64),
+        #[cfg(feature = "dtype-i32")]
         (DType::I32, DType::I32) => update_pair!(i32, I32),
+        #[cfg(feature = "dtype-i64")]
         (DType::I64, DType::I64) => update_pair!(i64, I64),
+        #[cfg(feature = "dtype-bool")]
         (DType::Bool, DType::Bool) => update_pair!(bool, Bool),
+        #[cfg(feature = "dtype-c32")]
         (DType::C32, DType::C32) => update_pair!(tenferro_tensor::Complex32, C32),
+        #[cfg(feature = "dtype-c64")]
         (DType::C64, DType::C64) => update_pair!(tenferro_tensor::Complex64, C64),
-        (lhs, rhs) => Err(crate::Error::dtype_mismatch(
+        (lhs, rhs) => Err(tenferro_cpu_basic::dtype_mismatch_or_disabled(
             "dynamic_update_slice",
             lhs,
             rhs,
@@ -724,6 +797,11 @@ pub(crate) fn pad_read_with_pool(
         TensorRead::View(view) => {
             dispatch_tensor_view_result!(view, |v| typed_pad_view(buffers, &v, config, exec,))
         }
+        #[allow(unreachable_patterns)]
+        other => Err(tenferro_cpu_basic::dtype_disabled(
+            "pad_read_with_pool",
+            other.dtype(),
+        )),
     }
 }
 
@@ -749,12 +827,16 @@ pub(crate) fn concatenate_read_with_pool(
                 .map(|input| match input {
                     TensorRead::Tensor(tensor) => {
                         let typed = TensorAsTyped::<$ty>::as_typed(*tensor).ok_or_else(|| {
-                            crate::Error::dtype_mismatch("concatenate", dtype, tensor.dtype())
+                            tenferro_cpu_basic::dtype_mismatch_or_disabled(
+                                "concatenate",
+                                dtype,
+                                tensor.dtype(),
+                            )
                         })?;
                         Operand::from_typed("concatenate", typed)
                     }
                     TensorRead::View(TensorView::$variant(view)) => operand_from_view(view),
-                    TensorRead::View(view) => Err(crate::Error::dtype_mismatch(
+                    TensorRead::View(view) => Err(tenferro_cpu_basic::dtype_mismatch_or_disabled(
                         "concatenate",
                         dtype,
                         view.dtype(),
@@ -767,18 +849,30 @@ pub(crate) fn concatenate_read_with_pool(
         }};
     }
     match dtype {
+        #[cfg(feature = "dtype-f32")]
         DType::F32 => concatenate_operands!(f32, F32),
+        #[cfg(feature = "dtype-f64")]
         DType::F64 => concatenate_operands!(f64, F64),
+        #[cfg(feature = "dtype-i32")]
         DType::I32 => concatenate_operands!(i32, I32),
+        #[cfg(feature = "dtype-i64")]
         DType::I64 => concatenate_operands!(i64, I64),
+        #[cfg(feature = "dtype-bool")]
         DType::Bool => concatenate_operands!(bool, Bool),
+        #[cfg(feature = "dtype-c32")]
         DType::C32 => concatenate_operands!(tenferro_tensor::Complex32, C32),
+        #[cfg(feature = "dtype-c64")]
         DType::C64 => concatenate_operands!(tenferro_tensor::Complex64, C64),
         // A caller-owned payload has no CPU operation implementation.
-        DType::External(type_id) => Err(crate::Error::unsupported_dtype(
+        DType::External(type_id) => Err(tenferro_cpu_basic::unsupported_dtype_or_disabled(
             "cpu",
             tenferro_tensor::DType::External(type_id),
             "an externally defined payload is not supported by this CPU operation",
+        )),
+        #[allow(unreachable_patterns)]
+        other => Err(tenferro_cpu_basic::dtype_disabled(
+            "concatenate_read_with_pool",
+            other,
         )),
     }
 }
@@ -822,6 +916,11 @@ pub(crate) fn reverse_read_with_pool(
         TensorRead::View(view) => {
             dispatch_tensor_view_result!(view, |v| typed_reverse_view(buffers, &v, axes, exec,))
         }
+        #[allow(unreachable_patterns)]
+        other => Err(tenferro_cpu_basic::dtype_disabled(
+            "reverse_read_with_pool",
+            other.dtype(),
+        )),
     }
 }
 
@@ -999,7 +1098,11 @@ where
         .iter()
         .map(|tensor| {
             let typed = TensorAsTyped::<T>::as_typed(*tensor).ok_or_else(|| {
-                crate::Error::dtype_mismatch("concatenate", first_dtype, tensor.dtype())
+                tenferro_cpu_basic::dtype_mismatch_or_disabled(
+                    "concatenate",
+                    first_dtype,
+                    tensor.dtype(),
+                )
             })?;
             Operand::from_typed("concatenate", typed)
         })
@@ -1312,6 +1415,7 @@ fn index_tensor_read<'a>(
 
 fn try_index_tensor(tensor: &Tensor) -> crate::Result<IndexTensor<'_>> {
     match tensor.dtype() {
+        #[cfg(feature = "dtype-i32")]
         DType::I32 => {
             let t = tensor
                 .as_typed::<i32>()
@@ -1326,6 +1430,7 @@ fn try_index_tensor(tensor: &Tensor) -> crate::Result<IndexTensor<'_>> {
                 ),
             })
         }
+        #[cfg(feature = "dtype-i64")]
         DType::I64 => {
             let t = tensor
                 .as_typed::<i64>()
@@ -1337,6 +1442,7 @@ fn try_index_tensor(tensor: &Tensor) -> crate::Result<IndexTensor<'_>> {
                 values: IndexValues::Borrowed(typed_host_data("index_tensor", t)?),
             })
         }
+        #[cfg(feature = "dtype-f32")]
         DType::F32 => {
             let t = tensor
                 .as_typed::<f32>()
@@ -1350,6 +1456,7 @@ fn try_index_tensor(tensor: &Tensor) -> crate::Result<IndexTensor<'_>> {
                 values: IndexValues::Converted(values?),
             })
         }
+        #[cfg(feature = "dtype-f64")]
         DType::F64 => {
             let t = tensor
                 .as_typed::<f64>()
@@ -1363,8 +1470,14 @@ fn try_index_tensor(tensor: &Tensor) -> crate::Result<IndexTensor<'_>> {
                 values: IndexValues::Converted(values?),
             })
         }
+        #[cfg(feature = "dtype-bool")]
         DType::Bool => Err(unsupported_index_dtype(false)),
         DType::C32 | DType::C64 | DType::External(_) => Err(unsupported_index_dtype(true)),
+        #[allow(unreachable_patterns)]
+        other => Err(tenferro_cpu_basic::dtype_disabled(
+            "try_index_tensor",
+            other,
+        )),
     }
 }
 

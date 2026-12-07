@@ -11,13 +11,15 @@ fn cpu_faer_linalg_source() -> String {
     .unwrap_or_else(|err| panic!("faer linalg source should be readable: {err}"))
 }
 
-fn linalg_extension_source() -> String {
+fn linalg_svd_gauge_source() -> String {
     fs::read_to_string(
         Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("src")
-            .join("extension.rs"),
+            .join("options")
+            .join("gauge")
+            .join("svd.rs"),
     )
-    .unwrap_or_else(|err| panic!("linalg extension source should be readable: {err}"))
+    .unwrap_or_else(|err| panic!("linalg SVD gauge source should be readable: {err}"))
 }
 
 #[test]
@@ -541,11 +543,11 @@ fn linalg_host_shapes_use_checked_products() {
 
 #[test]
 fn canonical_svd_gauge_uses_checked_layout_without_raw_batch_offsets() {
-    let source = linalg_extension_source();
+    let source = linalg_svd_gauge_source();
     let gauge = source_section(
         &source,
         "fn apply_canonical_pivot_svd_gauge",
-        "fn require_matrix_meta",
+        "#[cfg(test)]",
     );
 
     for needle in [
@@ -571,7 +573,7 @@ fn cpu_eigh_outputs_are_typed_without_count_adapters() {
     let source = cpu_backend_source();
     let eigh_impl = rust_function_section(&source, "eigh_entered");
     assert!(
-        eigh_impl.contains(".map(pair_erased)"),
+        eigh_impl.contains(".map(eigh_erased)"),
         "CPU eigh should erase the typed pair directly"
     );
     for removed in [

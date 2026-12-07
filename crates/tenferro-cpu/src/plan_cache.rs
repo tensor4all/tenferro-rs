@@ -8,13 +8,19 @@
 //! default and may be given a shared one, so several engines plan once.
 
 use std::fmt;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 
+use cpueinsum::BinaryPlan;
+use tenferro_tensor::DotGeneralConfig;
+
+use crate::contraction::{BinaryPlanSource, KeyRef, Scalar};
 use crate::gemm::GemmAnalysisCache;
 use crate::indexed_plan_cache::{IndexedPlanCache, IndexedPlanCacheLimits, IndexedPlanKey};
 use crate::CacheStats;
 use strided_kernel::{
-    ErasedDynamicSlicePlan, ErasedDynamicUpdateSlicePlan, ErasedGatherPlan, ErasedScatterPlan,
+    ErasedDynamicSlicePlan, ErasedDynamicUpdateSlicePlan, ErasedGatherPlan, ErasedReducePlan,
+    ErasedScatterPlan,
 };
 
 /// A shareable, bounded cache of immutable CPU numerical plans.
@@ -36,6 +42,29 @@ use strided_kernel::{
 #[derive(Clone)]
 pub struct CpuPlanCache {
     inner: Arc<Mutex<PlanCacheState>>,
+    /// Lock-free side of the contraction family, shared by every handle.
+    l1: Arc<L1Shared>,
+}
+
+/// What an engine's lock-free L1 contraction slot reads without taking the lock.
+///
+/// `epoch` advances whenever the contraction family drops or re-bounds its plans
+/// (`clear`, a new capacity, a new byte limit), which invalidates every L1 entry
+/// of every engine holding this cache. `hits` counts the calls an L1 entry served,
+/// so the reported contraction hit count is the same as if each one had been a
+/// locked lookup, with one qualification: an L1 hit does not touch the shared
+/// cache's recency, so a slot collision or an LRU eviction can make the shared
+/// cache miss (or evict) a plan the L1 table still replays. The counters then
+/// differ from the general path; the replayed plan is still correct and the L1
+/// table stores only plans the shared cache retained on the fill.
+#[derive(Default)]
+struct L1Shared {
+    epoch: AtomicU64,
+    hits: AtomicU64,
+    /// Mirror of the contraction plan capacity, written under the cache lock by
+    /// `new` and `set_contraction_capacity`, so the eager dot path reads it
+    /// without locking (#2764).
+    capacity: std::sync::atomic::AtomicUsize,
 }
 
 pub(crate) struct PlanCacheState {
@@ -69,12 +98,24 @@ impl CpuPlanCache {
     /// assert_eq!(plans.stats().entries, 0);
     /// ```
     pub fn new() -> Self {
+        let gemm = GemmAnalysisCache::default();
+        let l1 = L1Shared::default();
+        l1.capacity.store(gemm.capacity(), Ordering::Release);
         Self {
             inner: Arc::new(Mutex::new(PlanCacheState {
-                gemm: GemmAnalysisCache::default(),
+                gemm,
                 indexed: IndexedPlanCache::default(),
             })),
+            l1: Arc::new(l1),
         }
+    }
+
+    fn invalidate_l1(&self) {
+        self.l1.epoch.fetch_add(1, Ordering::Release);
+    }
+
+    fn contraction_hits(&self) -> u64 {
+        self.l1.hits.load(Ordering::Relaxed)
     }
 
     pub(crate) fn lock(&self) -> MutexGuard<'_, PlanCacheState> {
@@ -107,7 +148,8 @@ impl CpuPlanCache {
     /// ```
     pub fn stats(&self) -> CacheStats {
         let state = self.lock();
-        let gemm = tenferro_tensor::RuntimeCacheControl::stats(&state.gemm);
+        let mut gemm = tenferro_tensor::RuntimeCacheControl::stats(&state.gemm);
+        gemm.hits = gemm.hits.saturating_add(self.contraction_hits());
         let indexed = state.indexed.stats();
         CacheStats {
             entries: gemm.entries.saturating_add(indexed.entries),
@@ -127,7 +169,9 @@ impl CpuPlanCache {
     /// assert_eq!(tenferro_cpu::CpuPlanCache::new().contraction_stats().entries, 0);
     /// ```
     pub fn contraction_stats(&self) -> CacheStats {
-        tenferro_tensor::RuntimeCacheControl::stats(&self.lock().gemm)
+        let mut stats = tenferro_tensor::RuntimeCacheControl::stats(&self.lock().gemm);
+        stats.hits = stats.hits.saturating_add(self.contraction_hits());
+        stats
     }
 
     /// Statistics of the indexed-traversal family alone.
@@ -152,6 +196,7 @@ impl CpuPlanCache {
     /// ```
     pub fn clear(&self) {
         let mut state = self.lock();
+        self.invalidate_l1();
         tenferro_tensor::RuntimeCacheControl::clear(&mut state.gemm);
         state.indexed.clear();
     }
@@ -179,7 +224,7 @@ impl CpuPlanCache {
     /// assert_eq!(plans.contraction_capacity(), 8);
     /// ```
     pub fn contraction_capacity(&self) -> usize {
-        self.lock().gemm.capacity()
+        self.l1.capacity.load(Ordering::Acquire)
     }
 
     /// Bound the number of retained contraction plans.
@@ -192,7 +237,12 @@ impl CpuPlanCache {
     /// assert_eq!(plans.contraction_capacity(), 0);
     /// ```
     pub fn set_contraction_capacity(&self, max_plans: usize) {
-        self.lock().gemm.set_capacity(max_plans);
+        let mut state = self.lock();
+        self.invalidate_l1();
+        state.gemm.set_capacity(max_plans);
+        self.l1
+            .capacity
+            .store(state.gemm.capacity(), Ordering::Release);
     }
 
     /// The byte bound on the contraction plans' retained memory.
@@ -242,7 +292,9 @@ impl CpuPlanCache {
     /// assert_eq!(plans.contraction_limit_bytes(), 1 << 20);
     /// ```
     pub fn set_contraction_limit_bytes(&self, max_retained_bytes: usize) {
-        self.lock().gemm.set_limit_bytes(max_retained_bytes);
+        let mut state = self.lock();
+        self.invalidate_l1();
+        state.gemm.set_limit_bytes(max_retained_bytes);
     }
 
     /// Bounds of the indexed-traversal family.
@@ -279,6 +331,14 @@ impl CpuPlanCache {
         self.lock().indexed.gather(key, compile)
     }
 
+    pub(crate) fn reduce<E>(
+        &self,
+        key: IndexedPlanKey,
+        compile: impl FnOnce() -> Result<ErasedReducePlan, E>,
+    ) -> Result<Arc<ErasedReducePlan>, E> {
+        self.lock().indexed.reduce(key, compile)
+    }
+
     pub(crate) fn scatter<E>(
         &self,
         key: IndexedPlanKey,
@@ -303,3 +363,30 @@ impl CpuPlanCache {
         self.lock().indexed.dynamic_update_slice(key, compile)
     }
 }
+
+impl BinaryPlanSource for CpuPlanCache {
+    fn l1_epoch(&self) -> u64 {
+        self.l1.epoch.load(Ordering::Acquire)
+    }
+
+    fn record_l1_hit(&self) {
+        self.l1.hits.fetch_add(1, Ordering::Relaxed);
+    }
+
+    fn binary_plan_retained<T: Scalar>(
+        &self,
+        slot: Option<usize>,
+        key: KeyRef<'_>,
+        config: &DotGeneralConfig,
+    ) -> crate::Result<(Arc<BinaryPlan<T>>, bool)> {
+        let mut state = self.lock();
+        let capacity = state.gemm.capacity();
+        state
+            .gemm
+            .binary
+            .plan_retained::<T>(slot, capacity, key, config)
+    }
+}
+
+#[cfg(test)]
+mod tests;

@@ -76,14 +76,17 @@ fn batched_faer_lanes_reproduce_the_serial_batch() {
 
     let serial_factors = with_cpu_linalg(&mut serial, |s| s.lu_factor(&a())).unwrap();
     let parallel_factors = with_cpu_linalg(&mut parallel, |s| s.lu_factor(&a())).unwrap();
-    assert_eq!(data(&parallel_factors[0]), data(&serial_factors[0]));
-    assert_eq!(data(&parallel_factors[1]), data(&serial_factors[1]));
+    assert_eq!(
+        data(&parallel_factors.packed_lu),
+        data(&serial_factors.packed_lu)
+    );
+    assert_eq!(data(&parallel_factors.pivots), data(&serial_factors.pivots));
 
     let serial_x = with_cpu_linalg(&mut serial, |s| {
         s.lu_solve_prepared(
             &a(),
-            &serial_factors[0],
-            &serial_factors[1],
+            &serial_factors.packed_lu,
+            &serial_factors.pivots,
             &b(),
             false,
             false,
@@ -93,8 +96,8 @@ fn batched_faer_lanes_reproduce_the_serial_batch() {
     let parallel_x = with_cpu_linalg(&mut parallel, |s| {
         s.lu_solve_prepared(
             &a(),
-            &parallel_factors[0],
-            &parallel_factors[1],
+            &parallel_factors.packed_lu,
+            &parallel_factors.pivots,
             &b(),
             false,
             false,
@@ -105,7 +108,11 @@ fn batched_faer_lanes_reproduce_the_serial_batch() {
 
     let serial_fused = with_cpu_linalg(&mut serial, |s| s.lu_factor_solve(&a(), &b())).unwrap();
     let parallel_fused = with_cpu_linalg(&mut parallel, |s| s.lu_factor_solve(&a(), &b())).unwrap();
-    for (parallel_part, serial_part) in parallel_fused.iter().zip(&serial_fused) {
+    for (parallel_part, serial_part) in [
+        (&parallel_fused.x, &serial_fused.x),
+        (&parallel_fused.packed_lu, &serial_fused.packed_lu),
+        (&parallel_fused.pivots, &serial_fused.pivots),
+    ] {
         assert_eq!(data(parallel_part), data(serial_part));
     }
 
@@ -114,7 +121,11 @@ fn batched_faer_lanes_reproduce_the_serial_batch() {
     let serial_only = with_cpu_linalg(&mut serial, |s| s.lu_factor_solve(&a(), &empty)).unwrap();
     let parallel_only =
         with_cpu_linalg(&mut parallel, |s| s.lu_factor_solve(&a(), &empty)).unwrap();
-    for (parallel_part, serial_part) in parallel_only.iter().zip(&serial_only) {
+    for (parallel_part, serial_part) in [
+        (&parallel_only.x, &serial_only.x),
+        (&parallel_only.packed_lu, &serial_only.packed_lu),
+        (&parallel_only.pivots, &serial_only.pivots),
+    ] {
         assert_eq!(data(parallel_part), data(serial_part));
     }
 }
@@ -157,7 +168,12 @@ fn guarded_auto_batches_match_the_serial_results() {
             tenferro_cpu::CpuEngine::new(tenferro_cpu::Pool::builder().threads(4).build().unwrap());
         let reference = with_cpu_linalg(&mut serial, |s| s.lu(&a)).unwrap();
         let actual = with_cpu_linalg(&mut parallel, |s| s.lu(&a)).unwrap();
-        for (actual, reference) in actual.iter().zip(&reference) {
+        for (actual, reference) in [
+            (&actual.p, &reference.p),
+            (&actual.l, &reference.l),
+            (&actual.u, &reference.u),
+            (&actual.parity, &reference.parity),
+        ] {
             for (x, y) in data(actual).iter().zip(&data(reference)) {
                 assert!(
                     (x - y).abs() <= 1e-12 * (1.0 + y.abs()),

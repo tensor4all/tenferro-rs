@@ -1,4 +1,6 @@
 use num_complex::Complex64;
+#[cfg(feature = "autodiff")]
+use tenferro_linalg::EagerLinalgOps;
 use tenferro_linalg::TracedLinalgOps;
 use tenferro_linalg::{
     CholeskyOptions, Eig, Eigh, LinalgOps, Lu, MatOp, NormOptions, NormOrd, Qr, Slogdet, Svd,
@@ -23,7 +25,7 @@ fn get_c64_data(tensor: &Tensor) -> &[Complex64] {
 
 fn run_many(outputs: &[&TracedTensor]) -> Vec<Tensor> {
     let mut compiler = GraphCompiler::new();
-    let program = compiler.compile_many(outputs).unwrap();
+    let program = compiler.compile(outputs, &[]).unwrap();
     support::run_all(&program, &[]).unwrap()
 }
 
@@ -376,7 +378,7 @@ fn traced_spectral_norm_preserves_signed_and_complex_input() {
     let mut backend = tenferro_cpu::CpuEngine::serial();
     assert_eq!(backend.num_threads(), 1);
     let runtime = support::cpu_runtime_with_linalg(&backend).unwrap();
-    let program = GraphCompiler::new().compile_many(&output_refs).unwrap();
+    let program = GraphCompiler::new().compile(&output_refs, &[]).unwrap();
     let results = support::run_program(&runtime, &mut backend, &program, &[]).unwrap();
 
     for result in results {
@@ -589,37 +591,59 @@ fn traced_norm_over_an_empty_axis_is_a_real_zero() {
 #[test]
 fn traced_norm_extrema_over_an_empty_axis_refuse_like_the_concrete_surface() {
     // `Inf`/`NegInf` are extrema (`reduce_max`/`reduce_min`), which have no empty-fold
-    // identity. The concrete and eager surfaces refuse a zero-length reduced axis; the
-    // traced surface must reach the same refusal instead of folding the norm to 0 (#2846).
+    // identity. The concrete, eager, and traced surfaces must all refuse a zero-length
+    // reduced axis instead of folding the norm to 0 (#2846, #2923).
     let trace = tenferro_runtime::TraceContext::new();
     let concrete = Tensor::from_typed::<f64>(
         TypedTensor::from_vec_col_major(vec![0], Vec::<f64>::new()).unwrap(),
     );
     let mut engine = tenferro_cpu::CpuEngine::serial();
+    #[cfg(feature = "autodiff")]
+    let eager = tenferro_ad::EagerRuntime::new()
+        .unwrap()
+        .constant_from(Tensor::from_vec_col_major(vec![0], Vec::<f64>::new()).unwrap())
+        .unwrap();
     for ord in [NormOrd::Inf, NormOrd::NegInf] {
+        let options = || {
+            NormOptions::default()
+                .ord(ord)
+                .axes(Some([0].into_iter().collect::<AxisVec>()))
+        };
         let a = trace
             .from_vec_col_major(vec![0], Vec::<f64>::new())
             .unwrap();
         let norm = a
-            .norm_with(
-                &NormOptions::default()
-                    .ord(ord)
-                    .axes(Some([0].into_iter().collect::<AxisVec>())),
-            )
+            .norm_with(&options())
             .expect("the traced surface defers the fold to the reduction");
         let mut compiler = GraphCompiler::new();
-        let program = compiler.compile_many(&[&norm]).unwrap();
+        let program = compiler.compile(&[&norm], &[]).unwrap();
         let error = support::run_all(&program, &[])
             .expect_err("an extrema fold has no empty-fold identity");
         let concrete_error = concrete
-            .norm_with(
-                &NormOptions::default()
-                    .ord(ord)
-                    .axes(Some([0].into_iter().collect::<AxisVec>())),
-                &mut engine,
-            )
+            .norm_with(&options(), &mut engine)
             .expect_err("the concrete surface refuses the same input");
-        for message in [error.to_string(), concrete_error.to_string()] {
+        // All three surfaces must report the same validation kind, not just some error.
+        let expected_kind = tenferro_tensor::ErrorKind::Validation(
+            tenferro_tensor::ValidationKind::InvalidArgument,
+        );
+        assert_eq!(error.kind(), expected_kind);
+        assert_eq!(concrete_error.kind(), expected_kind);
+        #[cfg(feature = "autodiff")]
+        let eager_error = eager
+            .runtime()
+            .with_eager_session(&mut engine, |session| session.norm_with(&eager, &options()))
+            .expect_err("the eager surface refuses the same input");
+        #[cfg(feature = "autodiff")]
+        assert_eq!(eager_error.kind(), expected_kind);
+        #[cfg(feature = "autodiff")]
+        let messages = vec![
+            error.to_string(),
+            concrete_error.to_string(),
+            eager_error.to_string(),
+        ];
+        #[cfg(not(feature = "autodiff"))]
+        let messages = vec![error.to_string(), concrete_error.to_string()];
+        for message in messages {
             assert!(
                 message.contains("cannot reduce over zero-length axis 0"),
                 "unexpected error: {message}"

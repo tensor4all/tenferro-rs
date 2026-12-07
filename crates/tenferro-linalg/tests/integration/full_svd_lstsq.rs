@@ -30,7 +30,7 @@ fn c64_tensor(trace: &TraceContext, shape: Vec<usize>, data: Vec<Complex64>) -> 
 
 fn run_many(outputs: &[&TracedTensor]) -> Vec<Tensor> {
     let mut compiler = GraphCompiler::new();
-    let program = compiler.compile_many(outputs).unwrap();
+    let program = compiler.compile(outputs, &[]).unwrap();
     support::run_all(&program, &[]).unwrap()
 }
 

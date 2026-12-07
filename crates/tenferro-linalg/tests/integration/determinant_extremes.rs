@@ -10,7 +10,7 @@ fn evaluate(a: &TracedTensor, input: Tensor) -> Vec<Tensor> {
     } = a.slogdet().unwrap();
     let det = a.det().unwrap();
     let program = GraphCompiler::new()
-        .compile_many(&[&det, &sign, &logabsdet])
+        .compile(&[&det, &sign, &logabsdet], &[])
         .unwrap();
     let mut backend = tenferro_cpu::CpuEngine::serial();
     let runtime = super::support::cpu_runtime_with_linalg(&backend).unwrap();
@@ -77,7 +77,7 @@ fn cuda_complex_determinant_retains_existing_support() {
     let input = upload_tensor(backend.runtime(), &host).unwrap();
     let traced = trace.from_vec_col_major([2, 2], data).unwrap();
     let program = GraphCompiler::new()
-        .compile(&traced.det().unwrap())
+        .compile(&[&traced.det().unwrap()], &[])
         .unwrap();
     let engine = backend.runtime_engine_id().clone();
     let mut builder = Runtime::builder();

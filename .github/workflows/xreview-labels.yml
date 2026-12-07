@@ -1,0 +1,18 @@
+# Keep the xreview labels and the "verdict at head" check on every PR of this repository, whoever reviews: the shared
+# workflow in tensor4all/.github does it. A push makes the check red again until the new head is approved.
+name: xreview labels
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
+  pull_request_review:
+    types: [submitted, dismissed]
+  issue_comment:
+    types: [created, edited]
+permissions:
+  contents: read
+  issues: write
+  pull-requests: write
+  checks: write
+jobs:
+  labels:
+    uses: tensor4all/.github/.github/workflows/xreview-labels.yml@main

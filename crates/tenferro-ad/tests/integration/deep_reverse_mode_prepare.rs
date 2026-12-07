@@ -104,7 +104,7 @@ fn unrolled_rk4_value_and_grad_prepares_and_runs() {
     let grads: Vec<TracedTensor> = grads.into_iter().map(Option::unwrap).collect();
     let mut outputs = vec![&loss];
     outputs.extend(grads.iter());
-    let program = GraphCompiler::new().compile_many(&outputs).unwrap();
+    let program = GraphCompiler::new().compile(&outputs, &[]).unwrap();
 
     let values = [
         Tensor::from_vec_col_major(vec![2, HIDDEN], spread(2 * HIDDEN, 0)).unwrap(),

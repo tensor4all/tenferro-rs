@@ -16,7 +16,7 @@
 //! values too: their kernels need a zeroed 4-byte status word (a device memset, not an upload).
 //!
 //! Run with: `cargo test -p tenferro-ad --features cuda --test integration
-//! gpu_eager_borrowed_read_and_add_into -- --ignored --include-ignored`
+//! gpu_eager_borrowed_read_and_add_into -- --ignored`
 
 use num_complex::Complex64;
 use tenferro_ad::{EagerRuntime, EagerSession, EagerTensor};

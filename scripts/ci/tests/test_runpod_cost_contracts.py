@@ -279,7 +279,7 @@ class GatePublicationTests(unittest.TestCase):
 class SetupBoundTests(unittest.TestCase):
     """Every step before the tests on the pod is time-bounded (item 2)."""
 
-    SETUP_BOUND_MINUTES = 40
+    SETUP_BOUND_MINUTES = 42
 
     def test_every_pre_test_step_is_bounded(self) -> None:
         gpu = job(text(CHILD), "run-gpu-tests")

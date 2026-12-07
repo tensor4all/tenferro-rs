@@ -5,7 +5,7 @@ use std::sync::{Arc, Barrier, Mutex, Weak};
 use std::thread;
 use std::time::Duration;
 
-use super::super::cache::{
+use super::super::machinery::cache::{
     CacheLookup, CacheProduced, PreparedCacheKey, PreparedPlanCache, PreparedValue,
     RuntimeCacheSet, SharedRetention,
 };
@@ -283,7 +283,7 @@ fn retained_hit_path_does_not_clone_candidate_keys() {
 
 #[test]
 fn probe_path_does_not_collect_arc_cloned_candidate_keys() {
-    let source = include_str!("../cache.rs");
+    let source = include_str!("../machinery/cache.rs");
     let probe_start = source
         .find("    fn probe(")
         .expect("prepared cache probe should exist");

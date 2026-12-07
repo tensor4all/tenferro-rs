@@ -9,7 +9,6 @@
 pub(crate) mod concrete;
 #[cfg(feature = "autodiff")]
 pub(crate) mod eager;
-mod options;
 mod plan;
 mod registry;
 pub(crate) mod traced;
@@ -17,8 +16,6 @@ pub(crate) mod traced;
 #[cfg(feature = "autodiff")]
 pub use registry::EagerEinsumOps;
 pub use registry::{EinsumOps, TensordotOps, TracedEinsumOps, TracedTensordotOps};
-
-pub use options::{ConjMask, EinsumInputs, EinsumOptions, EinsumSpec, Spec};
 
 #[cfg(test)]
 mod tests;
