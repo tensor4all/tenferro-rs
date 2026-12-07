@@ -30,6 +30,12 @@ run-name: "${{ inputs.approved_head_sha && format('Fork PR GPU approval #{0} @ {
 #     main-scoped hosted jobs that build it. `authorize` refuses any other
 #     head, and the paid lane re-checks it before provisioning, so a push after
 #     the review needs a new approval.
+#   * Without that approval, an automatic `workflow_run` same-repo PR is
+#     authorized only when its author and source actor have a `write`,
+#     `maintain` or `admin` repository role or are `tensor4all` org members
+#     (scripts/ci/runpod_trust.py, workflow token only; a failed lookup is
+#     never authorization). Fork PRs are still rejected on `workflow_run`.
+#     This author check is a trust check, not an approval of the PR's code.
 #   * NEVER add `pull_request_target` to this workflow: that would combine base
 #     repository secrets with PR-controlled refs.
 #   * Top-level permissions must stay read-only. In particular, never add
@@ -42,7 +48,7 @@ run-name: "${{ inputs.approved_head_sha && format('Fork PR GPU approval #{0} @ {
 #     (`runpod-contract`, `start-runpod`, `cleanup-runpod`). Neither may ever be passed to, or
 #     become readable from, the pod itself. Automatic PR runs are started only
 #     by `workflow_run`, after `authorize` gates the run to same-repo
-#     maintainer/admin PRs; fork PRs run only on the approved dispatch above.
+#     PRs of trusted authors (above); fork PRs run only on the approved dispatch above.
 #   * Cache and artifact trust (#1403): every job in this workflow is a cache
 #     READER only (`actions/cache/restore`, rust-cache `save-if: false`).
 #     Jobs here either execute PR-controlled build code (cuda-archive) or run
@@ -204,6 +210,21 @@ jobs:
             esac
           }
 
+          # workflow_run only: the PR author and the source actor are
+          # authorized by scripts/ci/runpod_trust.py (admin/maintain/write role
+          # or tensor4all org membership, read with the workflow token). Any
+          # other login, and any failed lookup, exits non-zero and leaves the
+          # manual `--approve-head` route. Manual dispatch keeps
+          # check_permission (admin/maintain only).
+          check_pr_trust() {
+            local login="$1"
+            local role="$2"
+            if ! python3 scripts/ci/runpod_trust.py "${GITHUB_REPOSITORY}" "${login}"; then
+              echo "::error::${role} ${login} is not trusted to launch RunPod CI without manual approval (needs write/maintain/admin role or tensor4all org membership)."
+              exit 1
+            fi
+          }
+
           classify_pr_paths() {
             local pr_number="$1"
             local base_sha="${2:-}"
@@ -288,8 +309,8 @@ jobs:
               exit 1
             fi
 
-            check_permission "${pr_author}" "PR author"
-            check_permission "${WORKFLOW_RUN_ACTOR}" "Source workflow actor"
+            check_pr_trust "${pr_author}" "PR author"
+            check_pr_trust "${WORKFLOW_RUN_ACTOR}" "Source workflow actor"
 
             # A CI run that completes after the PR was merged or closed does not
             # need a paid gate: branch protection already consumed it, and the
