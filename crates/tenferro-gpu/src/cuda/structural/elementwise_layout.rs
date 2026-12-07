@@ -14,6 +14,14 @@
 //!   extents, strides and offset, a zero stride included;
 //! - only a wider view, which the by-value layout cannot carry, is still staged once.
 //!
+//! When an operand is a transposed view of the destination's order (its stride along the
+//! destination's unit-stride axis is large) and the two tile extents are at least
+//! [`t4a_cuda_kernels::TILED_MIN_EXTENT`], unary and binary operations take the tiled twins
+//! (`t4a_cuda_tiled_{unary,binary}`, #2973) instead: one launch that stages the transposed operand
+//! through shared memory, so its read and the destination's write are both coalesced. The choice is
+//! [`t4a_cuda_kernels::select_tile_axes`]; the tiled entries compute the same elements with the same
+//! value functions as the layout-taking entries, so the result does not depend on it.
+//!
 //! The layout-taking entries compute the flat entries' per-element formulas with the same device
 //! helpers, so the two routes agree bit for bit on every non-NaN result (the sign and payload of a
 //! NaN result are unspecified, as in the catalogue's ABI); the staging counter
@@ -177,6 +185,12 @@ impl CudaEngine {
         let in_buffer = self.elementwise_operand_buffer(input, name)?;
         let dst = kernel_dtype(out_dtype, name)?;
         let src = kernel_dtype(input.dtype(), name)?;
+        if let Some(axes) = t4a_cuda_kernels::select_tile_axes(out_layout, &[in_layout.as_ref()]) {
+            let mut dispatcher = self.dispatcher(&[Entry::TiledUnary])?;
+            return dispatcher.tiled_unary(
+                op, dst, src, out_layout, out_len, &in_layout, in_len, axes, out, in_buffer,
+            );
+        }
         let mut dispatcher = self.dispatcher(&[Entry::StridedUnary])?;
         dispatcher.strided_unary(
             op, dst, src, out_layout, out_len, &in_layout, in_len, out, in_buffer,
@@ -204,6 +218,27 @@ impl CudaEngine {
         let lhs = self.elementwise_operand_buffer(operands[0], name)?;
         let rhs = self.elementwise_operand_buffer(operands[1], name)?;
         let kernel = kernel_dtype(dtype, name)?;
+        if let Some(axes) = t4a_cuda_kernels::select_tile_axes(
+            out_layout,
+            &[lhs_layout.as_ref(), rhs_layout.as_ref()],
+        ) {
+            let mut dispatcher = self.dispatcher(&[Entry::TiledBinary])?;
+            return dispatcher.tiled_binary(
+                op,
+                kernel,
+                out_layout,
+                out_len,
+                &lhs_layout,
+                lhs_len,
+                &rhs_layout,
+                rhs_len,
+                axes,
+                out,
+                lhs,
+                rhs,
+                status,
+            );
+        }
         let mut dispatcher = self.dispatcher(&[Entry::StridedBinary])?;
         dispatcher.strided_binary(
             op,

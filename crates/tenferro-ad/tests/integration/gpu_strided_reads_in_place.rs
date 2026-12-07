@@ -6,7 +6,8 @@
 //! be gathered into a compact copy inside every operation, on the direct (`TensorView`) route and
 //! the eager route alike, and a compact eager value (which reads as a view of its retained
 //! allocation) was copied by every allocating operation too. The layout-taking catalogue entries
-//! (ABI 15) read such an operand through its own layout instead.
+//! (ABI 15) read such an operand through its own layout instead; a transposed operand of at least
+//! 16 x 16, as here, takes their tiled twins (ABI 16, #2973), still one launch.
 //!
 //! This pins the contract with the runtime's own counters, not timings. For every elementwise
 //! operation the GPU benchmark measures on a transposed read, the transposed operand costs exactly

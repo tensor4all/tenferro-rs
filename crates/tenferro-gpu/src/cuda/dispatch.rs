@@ -1168,6 +1168,103 @@ impl Dispatcher {
         )
     }
 
+    /// `t4a_cuda_tiled_unary`: [`Self::strided_unary`]'s operation and result, walked in 32 x 32
+    /// tiles of `axes` so a transposed input is staged through shared memory and both the read and
+    /// the write are coalesced (#2973).
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::strided_unary`].
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn tiled_unary(
+        &mut self,
+        op: UnaryOp,
+        dst_dtype: DType,
+        src_dtype: DType,
+        out: &Layout,
+        out_len: i64,
+        input: &Layout,
+        in_len: i64,
+        axes: t4a_cuda_kernels::TileAxes,
+        out_buffer: Dest<'_>,
+        in_buffer: &t4a_cuda_runtime::Buffer,
+    ) -> crate::Result<()> {
+        let launch = t4a_cuda_kernels::plan_tiled_unary(
+            op, dst_dtype, src_dtype, out, out_len, input, in_len, axes,
+        )
+        .map_err(plan_error)?;
+        let out_layout = t4a_cuda_kernels::CLayout::new(out);
+        let in_layout = t4a_cuda_kernels::CLayout::new(input);
+        self.run(
+            Entry::TiledUnary,
+            launch,
+            &[
+                out_buffer.arg(),
+                Arg::DevicePtr(in_buffer),
+                layout_arg(&out_layout),
+                layout_arg(&in_layout),
+                Arg::U32(dst_dtype.tag() as u32),
+                Arg::U32(src_dtype.tag() as u32),
+                Arg::I32(op.tag()),
+                Arg::I32(axes.x as i32),
+                Arg::I32(axes.y as i32),
+            ],
+        )
+    }
+
+    /// `t4a_cuda_tiled_binary`: [`Self::strided_binary`]'s operation, result and status word,
+    /// walked in 32 x 32 tiles of `axes` (#2973).
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::strided_binary`].
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn tiled_binary(
+        &mut self,
+        op: t4a_cuda_kernels::StridedBinaryOp,
+        dtype: DType,
+        out: &Layout,
+        out_len: i64,
+        lhs: &Layout,
+        lhs_len: i64,
+        rhs: &Layout,
+        rhs_len: i64,
+        axes: t4a_cuda_kernels::TileAxes,
+        out_buffer: Dest<'_>,
+        lhs_buffer: &t4a_cuda_runtime::Buffer,
+        rhs_buffer: &t4a_cuda_runtime::Buffer,
+        status: Option<&t4a_cuda_runtime::Buffer>,
+    ) -> crate::Result<()> {
+        let launch = t4a_cuda_kernels::plan_tiled_binary(
+            op, dtype, out, out_len, lhs, lhs_len, rhs, rhs_len, axes,
+        )
+        .map_err(plan_error)?;
+        let out_layout = t4a_cuda_kernels::CLayout::new(out);
+        let lhs_layout = t4a_cuda_kernels::CLayout::new(lhs);
+        let rhs_layout = t4a_cuda_kernels::CLayout::new(rhs);
+        let status = match status {
+            Some(buffer) => Arg::DevicePtr(buffer),
+            None => Arg::U64(0),
+        };
+        self.run(
+            Entry::TiledBinary,
+            launch,
+            &[
+                out_buffer.arg(),
+                Arg::DevicePtr(lhs_buffer),
+                Arg::DevicePtr(rhs_buffer),
+                layout_arg(&out_layout),
+                layout_arg(&lhs_layout),
+                layout_arg(&rhs_layout),
+                Arg::U32(dtype.tag() as u32),
+                Arg::I32(op.tag()),
+                Arg::I32(axes.x as i32),
+                Arg::I32(axes.y as i32),
+                status,
+            ],
+        )
+    }
+
     /// `t4a_cuda_strided_compare`: [`Self::compare`]'s predicate over operand layouts, one Bool
     /// byte per element written through the destination layout.
     ///
