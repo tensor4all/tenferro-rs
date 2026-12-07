@@ -91,13 +91,41 @@ class ClassifyTests(unittest.TestCase):
         calls = []
 
         def gh(args):
+            # Fail loudly if any lookup is reached for an invalid login.
             calls.append(args)
-            return subprocess.CompletedProcess(args, 0, "write\n", "")
+            raise AssertionError(f"gh must not be called for an invalid login: {args}")
 
         for login in ("", "null", "../../orgs/x", "a/b", "a b", "-lead", "x" * 40, "a?b=1"):
             self.assertEqual(runpod_trust.main([REPO, login], gh), 1, login)
         self.assertEqual(calls, [])
+
+    def test_valid_login_is_looked_up_on_both_endpoints(self) -> None:
+        calls = []
+        inner = fake_gh(role=("0", "write"), member=("1", "HTTP 404"))
+
+        def gh(args):
+            calls.append(args[0])
+            return inner(args)
+
         self.assertEqual(runpod_trust.main([REPO, "x" * 39], gh), 0)
+        self.assertEqual(
+            calls,
+            [f"repos/{REPO}/collaborators/{'x' * 39}/permission", f"orgs/tensor4all/members/{'x' * 39}"],
+        )
+
+    def test_classify_returns_exact_decision_and_reason(self) -> None:
+        self.assertEqual(
+            runpod_trust.classify("write", None),
+            (runpod_trust.AUTHORIZE, "has 'write' repository role"),
+        )
+        self.assertEqual(
+            runpod_trust.classify("read", True),
+            (runpod_trust.AUTHORIZE, "is a member of the tensor4all organization"),
+        )
+        self.assertEqual(
+            runpod_trust.classify("read", False),
+            (runpod_trust.MANUAL, "has 'read' repository role and is not a tensor4all member"),
+        )
 
     def test_classify_failure_is_manual(self) -> None:
         for role, member in ((None, None), (None, False), ("read", None)):
