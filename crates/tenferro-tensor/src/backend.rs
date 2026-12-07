@@ -3283,6 +3283,13 @@ pub trait SessionCachedDot: TensorDot {
     ///     )
     /// }
     /// ```
+    /// # Preconditions
+    ///
+    /// The caller must supply an `out` whose shape matches the contraction result
+    /// and whose dtype, like the `accumulation` scalars, equals the operand dtype;
+    /// the CPU implementation validates these once and returns a validation error
+    /// before touching `out`.
+    ///
     /// # Errors
     ///
     /// Returns [`crate::Error::Validation`] with a typed `ValidationError` source
