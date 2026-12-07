@@ -254,7 +254,9 @@ impl CpuEngine {
         else {
             return None;
         };
-        if !matches!(l.dtype(), DType::F64 | DType::C64) || l.shape().len() != 2 {
+        if !matches!(l.dtype(), DType::F64 | DType::C64 | DType::F32 | DType::C32)
+            || l.shape().len() != 2
+        {
             return None;
         }
         self.check_entry("dot_general").ok()?;

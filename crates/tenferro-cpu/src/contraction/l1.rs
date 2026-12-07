@@ -44,7 +44,7 @@
 
 use super::{BinaryPlanSource, Key, Layout, LowerContractionError, Scalar};
 use cpueinsum::{BinaryPlan, Exec, SliceAccumulationSource};
-use num_complex::Complex64;
+use num_complex::{Complex32, Complex64};
 use std::sync::Arc;
 use tenferro_tensor::{
     ContractionScalar, DType, DotGeneralAccumulation, DotGeneralConfig, Tensor, TensorRead,
@@ -66,7 +66,11 @@ pub(crate) struct DotL1Stats {
 }
 
 enum StoredPlan {
+    #[cfg(feature = "dtype-f32")]
+    F32(Arc<BinaryPlan<f32>>),
     F64(Arc<BinaryPlan<f64>>),
+    #[cfg(feature = "dtype-c32")]
+    C32(Arc<BinaryPlan<Complex32>>),
     C64(Arc<BinaryPlan<Complex64>>),
 }
 
@@ -108,7 +112,7 @@ impl L1Scalar for f64 {
     fn stored(plan: &StoredPlan) -> Option<&Arc<BinaryPlan<Self>>> {
         match plan {
             StoredPlan::F64(plan) => Some(plan),
-            StoredPlan::C64(_) => None,
+            _ => None,
         }
     }
 }
@@ -127,7 +131,47 @@ impl L1Scalar for Complex64 {
     fn stored(plan: &StoredPlan) -> Option<&Arc<BinaryPlan<Self>>> {
         match plan {
             StoredPlan::C64(plan) => Some(plan),
-            StoredPlan::F64(_) => None,
+            _ => None,
+        }
+    }
+}
+
+#[cfg(feature = "dtype-f32")]
+impl L1Scalar for f32 {
+    const TAG: DType = DType::F32;
+    fn from_contraction(scalar: ContractionScalar) -> Option<Self> {
+        match scalar {
+            ContractionScalar::F32(value) => Some(value),
+            _ => None,
+        }
+    }
+    fn wrap(plan: Arc<BinaryPlan<Self>>) -> StoredPlan {
+        StoredPlan::F32(plan)
+    }
+    fn stored(plan: &StoredPlan) -> Option<&Arc<BinaryPlan<Self>>> {
+        match plan {
+            StoredPlan::F32(plan) => Some(plan),
+            _ => None,
+        }
+    }
+}
+
+#[cfg(feature = "dtype-c32")]
+impl L1Scalar for Complex32 {
+    const TAG: DType = DType::C32;
+    fn from_contraction(scalar: ContractionScalar) -> Option<Self> {
+        match scalar {
+            ContractionScalar::C32(value) => Some(value),
+            _ => None,
+        }
+    }
+    fn wrap(plan: Arc<BinaryPlan<Self>>) -> StoredPlan {
+        StoredPlan::C32(plan)
+    }
+    fn stored(plan: &StoredPlan) -> Option<&Arc<BinaryPlan<Self>>> {
+        match plan {
+            StoredPlan::C32(plan) => Some(plan),
+            _ => None,
         }
     }
 }
@@ -151,7 +195,9 @@ fn dims_of(lhs: &Tensor, rhs: &Tensor, out: &Tensor) -> Option<[usize; 6]> {
 
 /// A cheap, deterministic index; only the spread matters, a collision is a miss.
 fn slot_index(dims: &[usize; 6], dtype: DType, lhs_conj: bool, rhs_conj: bool) -> usize {
-    let mut h = u64::from(dtype == DType::C64)
+    let mut h = (u64::from(dtype == DType::C64)
+        | u64::from(dtype == DType::F32) << 1
+        | u64::from(dtype == DType::C32) << 2)
         .wrapping_mul(0x9E37_79B9_7F4A_7C15)
         .wrapping_add(u64::from(lhs_conj) | u64::from(rhs_conj) << 1);
     for &d in dims {
@@ -318,6 +364,26 @@ impl DotL1 {
             return None;
         };
         match lhs_t.dtype() {
+            #[cfg(feature = "dtype-f32")]
+            DType::F32 => self.run_typed::<f32>(
+                exec,
+                plans,
+                (lhs, rhs),
+                (lhs_t, rhs_t, out_t),
+                config,
+                accumulation,
+                slot_of,
+            ),
+            #[cfg(feature = "dtype-c32")]
+            DType::C32 => self.run_typed::<Complex32>(
+                exec,
+                plans,
+                (lhs, rhs),
+                (lhs_t, rhs_t, out_t),
+                config,
+                accumulation,
+                slot_of,
+            ),
             DType::F64 => self.run_typed::<f64>(
                 exec,
                 plans,
