@@ -207,7 +207,9 @@ pub(super) fn prepare_seeded(
         .input_concrete_shape(DType::F64, seed.shape())
         .unwrap();
     let outputs = extension::apply(Arc::new(Stencil::Seeded), &[&x, &y]).unwrap();
-    let graph = GraphCompiler::new().compile(&outputs[0]).unwrap();
+    let graph = GraphCompiler::new()
+        .compile(&[&outputs[0]], &[&x, &y])
+        .unwrap();
     let reads = [
         TensorRead::from_tensor(input),
         TensorRead::from_tensor(seed),
