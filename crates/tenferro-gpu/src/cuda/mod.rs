@@ -111,6 +111,7 @@ mod runtime_adapter;
 pub use runtime_adapter::{cuda_runtime_engine_registration, cuda_runtime_hardware_class};
 mod storage;
 mod structural;
+mod tiled_route;
 mod transfer;
 pub(crate) mod vendor;
 

@@ -1174,7 +1174,9 @@ impl Dispatcher {
     ///
     /// # Errors
     ///
-    /// As [`Self::strided_unary`].
+    /// [`crate::Error::Unsupported`] when `out` or `input` has a nonzero offset, a broadcast
+    /// operand or more than two axes of extent above one (see `tiled_route`); otherwise as
+    /// [`Self::strided_unary`].
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn tiled_unary(
         &mut self,
@@ -1189,6 +1191,7 @@ impl Dispatcher {
         out_buffer: Dest<'_>,
         in_buffer: &t4a_cuda_runtime::Buffer,
     ) -> crate::Result<()> {
+        super::tiled_route::require_tiled_operands(out, &[input])?;
         let launch = t4a_cuda_kernels::plan_tiled_unary(
             op, dst_dtype, src_dtype, out, out_len, input, in_len, axes,
         )
@@ -1217,7 +1220,8 @@ impl Dispatcher {
     ///
     /// # Errors
     ///
-    /// As [`Self::strided_binary`].
+    /// [`crate::Error::Unsupported`] for the layouts [`Self::tiled_unary`] refuses; otherwise as
+    /// [`Self::strided_binary`].
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn tiled_binary(
         &mut self,
@@ -1235,6 +1239,7 @@ impl Dispatcher {
         rhs_buffer: &t4a_cuda_runtime::Buffer,
         status: Option<&t4a_cuda_runtime::Buffer>,
     ) -> crate::Result<()> {
+        super::tiled_route::require_tiled_operands(out, &[lhs, rhs])?;
         let launch = t4a_cuda_kernels::plan_tiled_binary(
             op, dtype, out, out_len, lhs, lhs_len, rhs, rhs_len, axes,
         )

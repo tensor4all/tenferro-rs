@@ -497,3 +497,75 @@ fn in_place_routes_keep_the_staged_results_on_edge_cases() {
         .expect("empty power");
     assert_eq!(out.shape(), &[0, 2]);
 }
+
+/// Rows `skip..` of an owned device matrix, transposed: a view with a nonzero offset.
+fn offset_transpose_view(input: &Tensor, skip: usize) -> TensorView<'_> {
+    TensorView::F64(
+        input
+            .as_typed::<f64>()
+            .expect("f64")
+            .as_view()
+            .slice_axis_view(
+                0,
+                tenferro_tensor::StridedSliceSpec::new(skip as isize, None, 1),
+            )
+            .expect("offset slice")
+            .transpose_view([1, 0])
+            .expect("transpose view"),
+    )
+}
+
+/// An offset operand (a row-sliced, then transposed view) is read exactly as a compact copy of
+/// the same values. The offset keeps it off the tiled entries (`tenferro-gpu`
+/// `cuda/tiled_route.rs`), so this pins the strided and tiled routes to one result on offset
+/// operands: both equal the compact reference, which takes the same device value functions.
+#[test]
+#[ignore = "requires a CUDA device"]
+fn offset_transposed_operands_match_the_compact_copy() {
+    use tenferro_tensor::TensorElementwise;
+    assert!(gpu_available(), "CUDA test requires an available device");
+    let mut gpu = CudaEngine::open(CudaDeviceId::from_ordinal(0)).expect("open CUDA engine");
+    const SKIP: usize = 5;
+    let rows = M - SKIP;
+    let lhs_values = f64_matrix(M, N, 3);
+    let rhs_values = f64_matrix(M, N, 41);
+    // Host reference: rows SKIP.. of the column-major M x N matrix, transposed to N x rows.
+    let sub = |values: &[f64]| -> Vec<f64> {
+        let kept: Vec<f64> = (0..N)
+            .flat_map(|c| (SKIP..M).map(move |r| (r, c)))
+            .map(|(r, c)| values[c * M + r])
+            .collect();
+        transposed(&kept, rows, N)
+    };
+    let up = |host: Tensor| upload_tensor(gpu.runtime(), &host).expect("upload");
+    let lhs = up(tensor([M, N], lhs_values.clone()));
+    let rhs = up(tensor([M, N], rhs_values.clone()));
+    let lhs_compact = up(tensor([N, rows], sub(&lhs_values)));
+    let rhs_compact = up(tensor([N, rows], sub(&rhs_values)));
+    let (lhs_view, rhs_view) = (
+        offset_transpose_view(&lhs, SKIP),
+        offset_transpose_view(&rhs, SKIP),
+    );
+
+    let unary = gpu
+        .exp_read(TensorRead::from_view(lhs_view.clone()))
+        .expect("exp on offset view");
+    let unary_ref = gpu
+        .exp_read(TensorRead::from_tensor(&lhs_compact))
+        .expect("exp on compact");
+    assert_eq!(host_bits(&gpu, &unary), host_bits(&gpu, &unary_ref));
+
+    let binary = gpu
+        .add_read(
+            TensorRead::from_view(lhs_view),
+            TensorRead::from_view(rhs_view),
+        )
+        .expect("add on offset views");
+    let binary_ref = gpu
+        .add_read(
+            TensorRead::from_tensor(&lhs_compact),
+            TensorRead::from_tensor(&rhs_compact),
+        )
+        .expect("add on compact");
+    assert_eq!(host_bits(&gpu, &binary), host_bits(&gpu, &binary_ref));
+}
