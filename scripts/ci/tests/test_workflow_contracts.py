@@ -400,6 +400,11 @@ class WorkflowContractTests(unittest.TestCase):
                 '            check_pr_trust "${WORKFLOW_RUN_ACTOR}" "Source workflow actor"',
             ],
         )
+        # The fork-repository rejection must match BEFORE any check_pr_trust
+        # call site, so trust is never evaluated for a fork PR.
+        fork_reject = text.index('if [ "${pr_head_repo}" != "${GITHUB_REPOSITORY}" ]; then')
+        self.assertLess(fork_reject, text.index('check_pr_trust "${pr_author}"'))
+        self.assertLess(fork_reject, text.index('check_pr_trust "${WORKFLOW_RUN_ACTOR}"'))
         manual = text[text.index('if [ "${MANUAL_PR_NUMBER}" -gt 0 ]; then') :]
         fork, same_repo = manual.split("              else\n", 1)
         same_repo = same_repo[: same_repo.index("refreshed_pr_json=")]

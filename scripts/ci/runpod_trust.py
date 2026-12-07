@@ -8,7 +8,19 @@ anything a PR controls:
 
 * repository role `admin`, `maintain` or `write`, or
 * membership of the `tensor4all` organization
-  (`GET /orgs/tensor4all/members/{login}`; 204 means member).
+  (`GET /orgs/tensor4all/members/{login}`; 204 means member, HTTP 404 means
+  not a visible member).
+
+The membership lookup has three outcomes. A 403 (or any other failure) means
+"membership not readable with this token": with the repository-scoped
+`GITHUB_TOKEN` a private membership may not be readable. That is unknown, not
+"not a member", and fails closed to `manual`. The script prints a line naming
+the membership API and the 403 so an operator reading the `authorize` log sees
+it. Whether `GITHUB_TOKEN` ever gets a 204 for a real org member is NOT proven
+by the unit tests; it is checked by the live run that #2981 requires.
+
+A LOGIN that is not a plausible GitHub login (`^[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})$`)
+is `manual` and is never looked up, since it is used inside an API path.
 
 Everything else, and every API failure, is `manual`: the caller then fails
 `authorize` and the existing route stays (a maintainer dispatches with
@@ -20,6 +32,7 @@ Usage: runpod_trust.py REPOSITORY LOGIN   (exit 0 = authorize, 1 = manual)
 
 from __future__ import annotations
 
+import re
 import subprocess
 import sys
 from collections.abc import Callable
@@ -28,6 +41,7 @@ ORG = "tensor4all"
 TRUSTED_ROLES = frozenset({"admin", "maintain", "write"})
 AUTHORIZE = "authorize"
 MANUAL = "manual"
+LOGIN_RE = re.compile(r"[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})")
 
 
 def classify(role: str | None, org_member: bool | None) -> tuple[str, str]:
@@ -43,8 +57,15 @@ def classify(role: str | None, org_member: bool | None) -> tuple[str, str]:
         return AUTHORIZE, f"has '{role}' repository role"
     if org_member is True:
         return AUTHORIZE, f"is a member of the {ORG} organization"
-    if role is None or org_member is None:
-        return MANUAL, "a permission lookup failed; falling back to manual approval"
+    if role is None and org_member is None:
+        return MANUAL, "role lookup and org-membership lookup both failed; falling back to manual approval"
+    if role is None:
+        return MANUAL, "role lookup failed (collaborator permission API); falling back to manual approval"
+    if org_member is None:
+        return MANUAL, (
+            f"org-membership lookup failed or is not readable with this token "
+            f"(orgs/{ORG}/members); falling back to manual approval"
+        )
     return MANUAL, f"has '{role}' repository role and is not a {ORG} member"
 
 
@@ -60,23 +81,33 @@ def lookup(repository: str, login: str, gh: Gh = _gh) -> tuple[str | None, bool 
 
     role_run = gh([f"repos/{repository}/collaborators/{login}/permission", "--jq", ".role_name"])
     role = role_run.stdout.strip() if role_run.returncode == 0 and role_run.stdout.strip() else None
-    # 204 = member (exit 0). 404 = not a visible member. Anything else
-    # (rate limit, 5xx, network) is unknown, not "not a member".
+    # 204 = member (exit 0). "HTTP 404" in stderr with a non-zero exit = not a
+    # visible member. Anything else (403 private membership, rate limit, 5xx,
+    # network) is unknown, not "not a member".
     member_run = gh([f"orgs/{ORG}/members/{login}", "--silent"])
     if member_run.returncode == 0:
         org_member: bool | None = True
-    elif "404" in member_run.stderr:
+    elif member_run.returncode != 0 and "HTTP 404" in member_run.stderr:
         org_member = False
     else:
         org_member = None
+        if "HTTP 403" in member_run.stderr:
+            print(
+                f"note: GET orgs/{ORG}/members/{login} returned HTTP 403: "
+                "membership not readable with this token; treating as unknown (manual)"
+            )
     return role, org_member
 
 
 def main(argv: list[str], gh: Gh = _gh) -> int:
-    if len(argv) != 2 or not argv[1]:
+    if len(argv) != 2:
         print("usage: runpod_trust.py REPOSITORY LOGIN", file=sys.stderr)
         return 2
     repository, login = argv
+    # `null` is what `jq -r` prints for a missing field; it is never a login.
+    if login == "null" or not LOGIN_RE.fullmatch(login):
+        print(f"{MANUAL}: login is not a valid GitHub login; no lookup made")
+        return 1
     decision, reason = classify(*lookup(repository, login, gh))
     print(f"{decision}: {login} {reason}")
     return 0 if decision == AUTHORIZE else 1

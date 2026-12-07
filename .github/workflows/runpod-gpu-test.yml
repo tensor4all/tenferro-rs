@@ -35,6 +35,7 @@ run-name: "${{ inputs.approved_head_sha && format('Fork PR GPU approval #{0} @ {
 #     `maintain` or `admin` repository role or are `tensor4all` org members
 #     (scripts/ci/runpod_trust.py, workflow token only; a failed lookup is
 #     never authorization). Fork PRs are still rejected on `workflow_run`.
+#     This author check is a trust check, not an approval of the PR's code.
 #   * NEVER add `pull_request_target` to this workflow: that would combine base
 #     repository secrets with PR-controlled refs.
 #   * Top-level permissions must stay read-only. In particular, never add

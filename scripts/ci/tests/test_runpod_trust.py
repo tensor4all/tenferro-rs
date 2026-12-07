@@ -16,9 +16,10 @@ def fake_gh(role=("0", "write"), member=("0", "")):
     """A gh stub: role/member are (exit code, stdout-or-stderr)."""
 
     def gh(args):
-        if "collaborators" in args[0]:
+        if args[0].startswith("repos/"):
             code, out = role
             return subprocess.CompletedProcess(args, int(code), out + "\n", "")
+        assert args[0].startswith("orgs/"), args
         code, err = member
         return subprocess.CompletedProcess(args, int(code), "", err)
 
@@ -39,9 +40,9 @@ class ClassifyTests(unittest.TestCase):
     def test_org_member_without_write_role_is_authorized(self) -> None:
         self.assertEqual(self.decide(role=("0", "read"), member=("0", "")), 0)
 
-    def test_org_member_through_a_fork_is_authorized_by_classification(self) -> None:
-        # A fork's author has no role on the base repository ("none"); the
-        # head repository plays no part in the decision, only the author does.
+    def test_org_member_with_no_repository_role_is_authorized(self) -> None:
+        # Classifier-level only; the fork boundary is covered by the workflow
+        # contract test (fork rejection precedes the trust check).
         decision, _ = runpod_trust.classify("none", True)
         self.assertEqual(decision, runpod_trust.AUTHORIZE)
         self.assertEqual(self.decide(role=("0", "none"), member=("0", "")), 0)
@@ -59,6 +60,44 @@ class ClassifyTests(unittest.TestCase):
         self.assertEqual(self.decide(role=("0", "read"), member=("1", "HTTP 403")), 1)
         # Role lookup returns nothing.
         self.assertEqual(self.decide(role=("0", ""), member=("1", "HTTP 404")), 1)
+
+    def test_membership_outcomes_are_distinct(self) -> None:
+        def run(member):
+            return runpod_trust.lookup(REPO, "someone", fake_gh(role=("0", "read"), member=member))[1]
+
+        self.assertIs(run(("0", "")), True)
+        self.assertIs(run(("1", "gh: Not Found (HTTP 404)")), False)
+        self.assertIsNone(run(("1", "gh: Forbidden (HTTP 403)")))
+        self.assertIsNone(run(("1", "HTTP 502 mentions 404 in passing")))
+        self.assertIsNone(run(("1", "")))
+
+    def test_reasons_name_the_failed_lookup(self) -> None:
+        self.assertIn("role lookup failed", runpod_trust.classify(None, False)[1])
+        self.assertIn("org-membership", runpod_trust.classify("read", None)[1])
+        self.assertIn("both", runpod_trust.classify(None, None)[1])
+
+    def test_403_is_visible_in_the_log(self) -> None:
+        import contextlib
+        import io
+
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            code = runpod_trust.main([REPO, "someone"], fake_gh(role=("0", "read"), member=("1", "HTTP 403")))
+        self.assertEqual(code, 1)
+        self.assertIn("HTTP 403", buf.getvalue())
+        self.assertIn("orgs/tensor4all/members", buf.getvalue())
+
+    def test_invalid_login_is_manual_and_never_looked_up(self) -> None:
+        calls = []
+
+        def gh(args):
+            calls.append(args)
+            return subprocess.CompletedProcess(args, 0, "write\n", "")
+
+        for login in ("", "null", "../../orgs/x", "a/b", "a b", "-lead", "x" * 40, "a?b=1"):
+            self.assertEqual(runpod_trust.main([REPO, login], gh), 1, login)
+        self.assertEqual(calls, [])
+        self.assertEqual(runpod_trust.main([REPO, "x" * 39], gh), 0)
 
     def test_classify_failure_is_manual(self) -> None:
         for role, member in ((None, None), (None, False), ("read", None)):
