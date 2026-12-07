@@ -32,8 +32,9 @@
 //! differ only in a NaN's payload and in speed. Backed by the host tests in
 //! `cuda/tiled_route.rs` (`an_offset_operand_is_refused_…`, `a_broadcast_operand_is_refused`,
 //! `a_batched_launch_is_refused`) and by the device test
-//! `offset_transposed_operands_match_the_compact_copy` in `gpu_strided_reads_in_place.rs`
-//! (offset operand, strided route, bit-identical to a compact copy; ignored without a device).
+//! `offset_transposed_operands_on_the_strided_route_match_the_compact_copy` in
+//! `gpu_strided_reads_in_place.rs` (offset operand, strided route only, bit-identical to a compact
+//! copy; ignored without a device; it does not exercise the tiled entries).
 //!
 //! The layout-taking entries compute the flat entries' per-element formulas with the same device
 //! helpers, so the two routes agree bit for bit on every non-NaN result (the sign and payload of a

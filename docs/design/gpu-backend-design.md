@@ -102,11 +102,14 @@ stanza here, are the source of truth for their revisions.
 two places. `scripts/git-pin-content-exceptions.toml` holds one
 warning-grade entry for the package, naming the pinned commit, so
 `scripts/check-git-pin-content.py` reports the unpublished content as a visible
-warning instead of failing the pin. `scripts/release-publish.py::publish_release`
-still fails, because `cargo publish` strips `git`/`rev` and crates.io has no
-`=0.5.0`; tenferro cannot be released until 0.5.0 is published from that
-commit. Then the pin returns to the crates.io exact version and the exception
-entry is removed.
+warning instead of failing the pin. The release is blocked by the preflight in
+`scripts/release-publish.py::publish_release` (`git_dependencies` loop): it calls
+`registry.version_exists(dependency.package, dependency.version)` and raises
+`ReleaseError` while crates.io has no `t4a-cuda-kernels` `=0.5.0` (`cargo publish`
+itself is never reached). `check-git-pin-content.py` fails the same way
+(`no crates.io version ... satisfies '=0.5.0'`). Once 0.5.0 is published from
+that commit, both checks clear; the pin then returns to the crates.io exact
+version (git/rev dropped, `=0.5.0` kept) and the exception entry is removed.
 
 There are no current CubeCL/CubeK dependencies to update or restore. Historical
 fork-version evaluations remain historical, not setup instructions.
@@ -219,8 +222,10 @@ layout-taking ones (NaN payload aside) and its device source starts each
 operand at `layout.offset`, as the strided walk does; the restriction is a
 conservative one because no CUDA device has compared the two entries from this
 repository. Lifting it needs such a run for the shape in question. The planners
-(`plan_tiled_*`) run the strided planner first, so validation, including the
-allocation-span check, is the kernel's and is shared.
+(`plan_tiled_*`) are documented to run the strided planner first, and at the
+pinned commit `93ca6d0b` they do (`src/lib.rs:2452` for unary, `:2480` for
+binary, before `tiled_launch`), so validation, including the allocation-span
+check, is shared.
 
 Owned dense tensors use column-major logical layout. Borrowed CUDA views carry
 shape, signed strides and offsets; a supported strided entry consumes that

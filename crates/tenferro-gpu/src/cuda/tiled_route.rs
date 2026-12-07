@@ -2,7 +2,8 @@
 //!
 //! `t4a_cuda_tiled_{unary,binary}` (ABI 16) are a faster walk of the layout-taking entries'
 //! domain. The kernels crate documents them as bit-identical to `t4a_cuda_strided_{unary,binary}`
-//! on the same arguments, and its planners (`plan_tiled_*`) run the strided planner first, so a
+//! on the same arguments, and its planners (`plan_tiled_*`) call the strided planner first
+//! (`src/lib.rs:2452`, `:2480` at the pinned `93ca6d0b`), so a
 //! layout the strided entry refuses is refused here too. Its device source treats every layout
 //! the same way: each operand base is `layout.offset` plus the batch coordinates' strides
 //! (`cuda/src/elementwise.cu`, `tiled_batch_base`), exactly the strided walk's `o = out.offset`

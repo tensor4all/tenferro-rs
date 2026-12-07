@@ -515,13 +515,14 @@ fn offset_transpose_view(input: &Tensor, skip: usize) -> TensorView<'_> {
     )
 }
 
-/// An offset operand (a row-sliced, then transposed view) is read exactly as a compact copy of
-/// the same values. The offset keeps it off the tiled entries (`tenferro-gpu`
-/// `cuda/tiled_route.rs`), so this pins the strided and tiled routes to one result on offset
-/// operands: both equal the compact reference, which takes the same device value functions.
+/// An offset operand (a row-sliced, then transposed view) stays on the layout-taking *strided*
+/// entry (`tiled_refusal` in `tenferro-gpu` `cuda/tiled_route.rs` never lets an offset reach the
+/// tiled entries) and its result is bit-identical to the flat entry on a compact copy of the same
+/// values. This runs the strided route only; it does not discharge the kernels crate's claim that
+/// the tiled entries match the strided ones on an offset operand.
 #[test]
 #[ignore = "requires a CUDA device"]
-fn offset_transposed_operands_match_the_compact_copy() {
+fn offset_transposed_operands_on_the_strided_route_match_the_compact_copy() {
     use tenferro_tensor::TensorElementwise;
     assert!(gpu_available(), "CUDA test requires an available device");
     let mut gpu = CudaEngine::open(CudaDeviceId::from_ordinal(0)).expect("open CUDA engine");

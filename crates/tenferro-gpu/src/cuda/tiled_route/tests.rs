@@ -81,3 +81,13 @@ fn extent_one_axes_are_not_batch_axes_and_stride_zero_on_them_is_not_broadcast()
     let input = layout(&[64, 48, 1], &[48, 1, 0], 0);
     assert_eq!(tiled_refusal(&out, &[&input]), None);
 }
+
+#[test]
+fn the_refusal_message_names_the_reason_and_the_strided_fallback() {
+    let (out, input) = transposed_pair(7);
+    let message = require_tiled_operands(&out, &[&input])
+        .expect_err("offset is refused")
+        .to_string();
+    assert!(message.contains("nonzero offset"), "{message}");
+    assert!(message.contains("strided entry"), "{message}");
+}
