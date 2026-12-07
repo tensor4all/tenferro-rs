@@ -306,3 +306,34 @@ fn store_limits_evict_least_recently_used_entries() {
     store.clear();
     assert!(store.is_empty());
 }
+
+#[test]
+fn empty_store_defers_lru_allocation_until_first_put() {
+    let mut store = ExtensionCacheStore::new();
+    let k = key(FAMILY_A, PLANS, 42);
+
+    assert!(store.entries.is_none());
+    assert!(store.is_empty());
+    assert_eq!(store.len(), 0);
+    assert!(store.get::<u64>(&k).is_none());
+    assert!(store.get_mut::<u64>(&k).is_none());
+    store.set_limits(limits(4));
+    store.clear_selected(ExtensionCacheSelector::Family {
+        family_id: FAMILY_A,
+    });
+    store.clear();
+    assert!(
+        store.entries.is_none(),
+        "reads, limit changes, and clears must not allocate the backing LruCache"
+    );
+
+    let before_put = store.stats(ExtensionCacheSelector::All);
+    assert_eq!(before_put.entries, 0);
+    assert_eq!(before_put.misses, 2);
+    assert_eq!(before_put.clears, 2);
+
+    store.put(k, 99_u64, 8);
+    assert!(store.entries.is_some());
+    assert_eq!(store.len(), 1);
+    assert_eq!(store.get::<u64>(&k), Some(&99));
+}

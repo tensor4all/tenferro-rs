@@ -296,7 +296,10 @@ impl tenferro_runtime::ExecutionEngine for CpuEngine {
     }
 
     fn event_domain_driver(&self) -> Arc<dyn tenferro_runtime::EventDomainDriver> {
-        Arc::clone(&self.event_driver) as Arc<dyn tenferro_runtime::EventDomainDriver>
+        let driver = self
+            .event_driver
+            .get_or_init(|| Arc::new(tenferro_runtime::ImmediateEventDomainDriver::new()));
+        Arc::clone(driver) as Arc<dyn tenferro_runtime::EventDomainDriver>
     }
 
     fn completes_launches_inline(&self) -> bool {

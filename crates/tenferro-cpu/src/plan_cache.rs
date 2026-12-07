@@ -41,9 +41,13 @@ use strided_kernel::{
 /// ```
 #[derive(Clone)]
 pub struct CpuPlanCache {
-    inner: Arc<Mutex<PlanCacheState>>,
+    shared: Arc<PlanCacheShared>,
+}
+
+struct PlanCacheShared {
+    state: Mutex<PlanCacheState>,
     /// Lock-free side of the contraction family, shared by every handle.
-    l1: Arc<L1Shared>,
+    l1: L1Shared,
 }
 
 /// What an engine's lock-free L1 contraction slot reads without taking the lock.
@@ -102,26 +106,29 @@ impl CpuPlanCache {
         let l1 = L1Shared::default();
         l1.capacity.store(gemm.capacity(), Ordering::Release);
         Self {
-            inner: Arc::new(Mutex::new(PlanCacheState {
-                gemm,
-                indexed: IndexedPlanCache::default(),
-            })),
-            l1: Arc::new(l1),
+            shared: Arc::new(PlanCacheShared {
+                state: Mutex::new(PlanCacheState {
+                    gemm,
+                    indexed: IndexedPlanCache::default(),
+                }),
+                l1,
+            }),
         }
     }
 
     fn invalidate_l1(&self) {
-        self.l1.epoch.fetch_add(1, Ordering::Release);
+        self.shared.l1.epoch.fetch_add(1, Ordering::Release);
     }
 
     fn contraction_hits(&self) -> u64 {
-        self.l1.hits.load(Ordering::Relaxed)
+        self.shared.l1.hits.load(Ordering::Relaxed)
     }
 
     pub(crate) fn lock(&self) -> MutexGuard<'_, PlanCacheState> {
         // INVARIANT: the lock guards only lookup and insertion of immutable
         // plans; a panic while it is held leaves complete entries only.
-        self.inner
+        self.shared
+            .state
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
@@ -136,7 +143,7 @@ impl CpuPlanCache {
     /// assert!(!plans.shares_with(&tenferro_cpu::CpuPlanCache::new()));
     /// ```
     pub fn shares_with(&self, other: &Self) -> bool {
-        Arc::ptr_eq(&self.inner, &other.inner)
+        Arc::ptr_eq(&self.shared, &other.shared)
     }
 
     /// Combined statistics of every plan family.
@@ -224,7 +231,7 @@ impl CpuPlanCache {
     /// assert_eq!(plans.contraction_capacity(), 8);
     /// ```
     pub fn contraction_capacity(&self) -> usize {
-        self.l1.capacity.load(Ordering::Acquire)
+        self.shared.l1.capacity.load(Ordering::Acquire)
     }
 
     /// Bound the number of retained contraction plans.
@@ -240,7 +247,8 @@ impl CpuPlanCache {
         let mut state = self.lock();
         self.invalidate_l1();
         state.gemm.set_capacity(max_plans);
-        self.l1
+        self.shared
+            .l1
             .capacity
             .store(state.gemm.capacity(), Ordering::Release);
     }
@@ -366,11 +374,11 @@ impl CpuPlanCache {
 
 impl BinaryPlanSource for CpuPlanCache {
     fn l1_epoch(&self) -> u64 {
-        self.l1.epoch.load(Ordering::Acquire)
+        self.shared.l1.epoch.load(Ordering::Acquire)
     }
 
     fn record_l1_hit(&self) {
-        self.l1.hits.fetch_add(1, Ordering::Relaxed);
+        self.shared.l1.hits.fetch_add(1, Ordering::Relaxed);
     }
 
     fn binary_plan_retained<T: Scalar>(

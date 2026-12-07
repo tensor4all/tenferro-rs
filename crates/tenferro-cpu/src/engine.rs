@@ -147,8 +147,9 @@ pub struct CpuEngine {
     /// `None` only while the store is lent out, so a take moves it instead of
     /// building a placeholder store (#2587).
     pub(crate) extension_caches: Option<tenferro_runtime::ExtensionCacheStore>,
-    /// The engine's event-domain driver, built once; a run takes a clone (#2834).
-    pub(crate) event_driver: Arc<tenferro_runtime::ImmediateEventDomainDriver>,
+    /// The engine's event-domain driver, built lazily on first runtime run (#2834, #2764).
+    pub(crate) event_driver:
+        std::sync::OnceLock<Arc<tenferro_runtime::ImmediateEventDomainDriver>>,
 }
 
 pub(crate) const CPU_ENGINE_ID: &str = "tenferro-cpu.default.v1";
@@ -217,7 +218,7 @@ impl CpuEngine {
             broken: false,
             runtime_engine_id: default_runtime_engine_id(),
             extension_caches: Some(tenferro_runtime::ExtensionCacheStore::default()),
-            event_driver: Arc::new(tenferro_runtime::ImmediateEventDomainDriver::new()),
+            event_driver: std::sync::OnceLock::new(),
         }
     }
 

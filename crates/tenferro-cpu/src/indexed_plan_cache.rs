@@ -199,7 +199,9 @@ struct IndexedPlanCacheEntry {
 /// stats methods.
 #[derive(Debug)]
 pub(crate) struct IndexedPlanCache {
-    entries: LruCache<IndexedPlanKey, IndexedPlanCacheEntry>,
+    /// Lazily allocated on first admitted insert so constructing an unused
+    /// `CpuPlanCache` / `CpuEngine` avoids `LruCache` heap allocations.
+    entries: Option<LruCache<IndexedPlanKey, IndexedPlanCacheEntry>>,
     limits: IndexedPlanCacheLimits,
     retained_bytes: usize,
     hits: u64,
@@ -217,7 +219,7 @@ impl Default for IndexedPlanCache {
 impl IndexedPlanCache {
     pub(crate) fn new(limits: IndexedPlanCacheLimits) -> Self {
         Self {
-            entries: LruCache::unbounded(),
+            entries: None,
             limits,
             retained_bytes: 0,
             hits: 0,
@@ -237,14 +239,16 @@ impl IndexedPlanCache {
     }
 
     pub(crate) fn clear(&mut self) {
-        self.entries.clear();
+        if let Some(entries) = self.entries.as_mut() {
+            entries.clear();
+        }
         self.retained_bytes = 0;
         self.clears = self.clears.saturating_add(1);
     }
 
     pub(crate) fn stats(&self) -> CacheStats {
         CacheStats {
-            entries: self.entries.len(),
+            entries: self.entries.as_ref().map_or(0, LruCache::len),
             retained_bytes: self.retained_bytes,
             hits: self.hits,
             misses: self.misses,
@@ -319,7 +323,7 @@ impl IndexedPlanCache {
     }
 
     fn lookup(&mut self, key: &IndexedPlanKey) -> Option<IndexedPlan> {
-        let Some(entry) = self.entries.get(key) else {
+        let Some(entry) = self.entries.as_mut().and_then(|map| map.get(key)) else {
             self.misses = self.misses.saturating_add(1);
             return None;
         };
@@ -339,7 +343,8 @@ impl IndexedPlanCache {
             plan,
             retained_bytes,
         };
-        if let Some(replaced) = self.entries.put(key, entry) {
+        let entries = self.entries.get_or_insert_with(LruCache::unbounded);
+        if let Some(replaced) = entries.put(key, entry) {
             self.retained_bytes = self.retained_bytes.saturating_sub(replaced.retained_bytes);
         }
         self.retained_bytes = self.retained_bytes.saturating_add(retained_bytes);
@@ -347,10 +352,13 @@ impl IndexedPlanCache {
     }
 
     fn evict_to_limits(&mut self) {
-        while self.entries.len() > self.limits.max_entries
+        let Some(entries) = self.entries.as_mut() else {
+            return;
+        };
+        while entries.len() > self.limits.max_entries
             || self.retained_bytes > self.limits.max_retained_bytes
         {
-            let Some((_key, entry)) = self.entries.pop_lru() else {
+            let Some((_key, entry)) = entries.pop_lru() else {
                 break;
             };
             self.retained_bytes = self.retained_bytes.saturating_sub(entry.retained_bytes);

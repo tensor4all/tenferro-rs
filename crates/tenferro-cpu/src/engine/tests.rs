@@ -567,3 +567,16 @@ fn with_guard_bounds_the_workspace_it_lends_on_return_and_unwind() {
         assert_eq!(after - before, retained, "unwind, limit {limit}");
     }
 }
+
+#[test]
+fn serial_engine_defers_event_driver_until_runtime_run() {
+    use tenferro_runtime::ExecutionEngine;
+
+    let engine = CpuEngine::serial();
+    assert!(engine.event_driver.get().is_none());
+
+    let first = engine.event_domain_driver();
+    let second = engine.event_domain_driver();
+    assert!(engine.event_driver.get().is_some());
+    assert!(Arc::ptr_eq(&first, &second));
+}

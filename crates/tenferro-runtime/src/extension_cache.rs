@@ -257,7 +257,9 @@ struct CacheEventStats {
 /// Bounded type-erased cache storage owned by an extension executor.
 pub struct ExtensionCacheStore {
     limits: ExtensionCacheLimits,
-    entries: LruCache<ExtensionCacheKey, ExtensionCacheEntry>,
+    /// Lazily allocated on first insertion so constructing an empty store
+    /// (for example in `CpuEngine::serial()`) pays no `LruCache` heap allocation.
+    entries: Option<LruCache<ExtensionCacheKey, ExtensionCacheEntry>>,
     events: ExtensionCacheEventStats,
     family_events: Vec<FamilyEventStats>,
     cache_events: Vec<CacheEventStats>,
@@ -290,7 +292,7 @@ impl ExtensionCacheStore {
     /// Create an empty cache store with explicit limits.
     pub fn with_limits(limits: ExtensionCacheLimits) -> Self {
         Self {
-            entries: LruCache::new(limits.max_entries()),
+            entries: None,
             limits,
             events: ExtensionCacheEventStats::default(),
             family_events: Vec::new(),
@@ -307,17 +309,19 @@ impl ExtensionCacheStore {
     pub fn set_limits(&mut self, limits: ExtensionCacheLimits) {
         self.limits = limits;
         self.evict_to_limits();
-        self.entries.resize(limits.max_entries());
+        if let Some(entries) = self.entries.as_mut() {
+            entries.resize(limits.max_entries());
+        }
     }
 
     /// Current entry count.
     pub fn len(&self) -> usize {
-        self.entries.len()
+        self.entries.as_ref().map_or(0, LruCache::len)
     }
 
     /// Return whether the store contains no entries.
     pub fn is_empty(&self) -> bool {
-        self.entries.is_empty()
+        self.entries.as_ref().is_none_or(LruCache::is_empty)
     }
 
     /// Insert or replace a typed cache entry.
@@ -393,7 +397,7 @@ impl ExtensionCacheStore {
             cache_events,
             ..
         } = self;
-        let Some(entry) = entries.get(key) else {
+        let Some(entry) = entries.as_mut().and_then(|map| map.get(key)) else {
             record_miss(events, family_events, cache_events, key);
             return None;
         };
@@ -418,7 +422,7 @@ impl ExtensionCacheStore {
             cache_events,
             ..
         } = self;
-        let Some(entry) = entries.get_mut(key) else {
+        let Some(entry) = entries.as_mut().and_then(|map| map.get_mut(key)) else {
             record_miss(events, family_events, cache_events, key);
             return None;
         };
@@ -434,47 +438,55 @@ impl ExtensionCacheStore {
     /// Clear entries selected by `selector`.
     pub fn clear_selected(&mut self, selector: ExtensionCacheSelector) {
         self.record_clear(selector);
+        let Some(entries) = self.entries.as_mut() else {
+            return;
+        };
         if selector == ExtensionCacheSelector::All {
-            self.entries.clear();
+            entries.clear();
             return;
         }
 
-        let keys: Vec<_> = self
-            .entries
+        let keys: Vec<_> = entries
             .iter()
             .map(|(key, _)| *key)
             .filter(|key| selector.matches(key))
             .collect();
         for key in keys {
-            self.entries.pop(&key);
+            entries.pop(&key);
         }
     }
 
     /// Clear every extension cache entry.
     pub fn clear(&mut self) {
         self.record_clear(ExtensionCacheSelector::All);
-        self.entries.clear();
+        if let Some(entries) = self.entries.as_mut() {
+            entries.clear();
+        }
     }
 
     /// Return cache-style stats for entries selected by `selector`.
     pub fn stats(&self, selector: ExtensionCacheSelector) -> CacheStats {
-        let entries = self
-            .entries
-            .iter()
-            .filter(|(key, _)| selector.matches(key))
-            .count();
-        let retained_bytes = self
-            .entries
-            .iter()
-            .filter(|(key, _)| selector.matches(key))
-            .map(|(_, entry)| entry.value.retained_bytes())
-            .fold(0usize, usize::saturating_add);
+        let (entries, retained_bytes) = self.entries.as_ref().map_or((0, 0), |map| {
+            let mut count = 0usize;
+            let mut bytes = 0usize;
+            for (key, entry) in map {
+                if selector.matches(key) {
+                    count += 1;
+                    bytes = bytes.saturating_add(entry.value.retained_bytes());
+                }
+            }
+            (count, bytes)
+        });
         self.event_stats(selector)
             .to_cache_stats(entries, retained_bytes)
     }
 
     fn put_entry(&mut self, key: ExtensionCacheKey, entry: ExtensionCacheEntry) {
-        if let Some((removed_key, _)) = self.entries.push(key, entry)
+        let max_entries = self.limits.max_entries();
+        let entries = self
+            .entries
+            .get_or_insert_with(|| LruCache::new(max_entries));
+        if let Some((removed_key, _)) = entries.push(key, entry)
             && removed_key != key
         {
             self.record_eviction(&removed_key);
@@ -483,10 +495,13 @@ impl ExtensionCacheStore {
     }
 
     fn evict_to_limits(&mut self) {
-        while self.entries.len() > self.limits.max_entries().get()
+        while self
+            .entries
+            .as_ref()
+            .is_some_and(|map| map.len() > self.limits.max_entries().get())
             || self.retained_bytes_exceeds_limit()
         {
-            let Some((key, _)) = self.entries.pop_lru() else {
+            let Some((key, _)) = self.entries.as_mut().and_then(LruCache::pop_lru) else {
                 break;
             };
             self.record_eviction(&key);
@@ -500,10 +515,11 @@ impl ExtensionCacheStore {
     }
 
     fn retained_bytes(&self) -> usize {
-        self.entries
-            .iter()
-            .map(|(_, entry)| entry.value.retained_bytes())
-            .fold(0usize, usize::saturating_add)
+        self.entries.as_ref().map_or(0, |map| {
+            map.iter()
+                .map(|(_, entry)| entry.value.retained_bytes())
+                .fold(0usize, usize::saturating_add)
+        })
     }
 
     fn event_stats(&self, selector: ExtensionCacheSelector) -> ExtensionCacheEventStats {
@@ -563,8 +579,10 @@ impl ExtensionCacheStore {
     }
 
     fn ensure_event_scopes_for_current_entries(&mut self, selector: ExtensionCacheSelector) {
-        let keys: Vec<_> = self
-            .entries
+        let Some(entries) = self.entries.as_ref() else {
+            return;
+        };
+        let keys: Vec<_> = entries
             .iter()
             .map(|(key, _)| *key)
             .filter(|key| selector.matches(key))

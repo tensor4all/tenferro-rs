@@ -139,3 +139,28 @@ fn retained_bytes_charge_inline_and_spilled_plan_payloads() {
         "higher-rank plans must carry a larger logical retention charge"
     );
 }
+
+#[test]
+fn unused_indexed_plan_cache_defers_lru_allocation_until_admitted_insert() {
+    let mut cache = IndexedPlanCache::new(IndexedPlanCacheLimits::new(0, usize::MAX));
+    assert!(cache.entries.is_none());
+    cache.clear();
+    assert!(cache.entries.is_none());
+    cache
+        .dynamic_slice(key(8), || Ok::<_, std::convert::Infallible>(plan(8)))
+        .expect("zero-limit dynamic_slice compiles without caching");
+    assert!(
+        cache.entries.is_none(),
+        "zero-limit insert must not allocate the backing LruCache"
+    );
+    assert_eq!(cache.stats().entries, 0);
+    assert_eq!(cache.stats().misses, 1);
+
+    cache.set_limits(IndexedPlanCacheLimits::new(4, usize::MAX));
+    assert!(cache.entries.is_none());
+    cache
+        .dynamic_slice(key(8), || Ok::<_, std::convert::Infallible>(plan(8)))
+        .expect("admitted dynamic_slice populates the LruCache");
+    assert!(cache.entries.is_some());
+    assert_eq!(cache.stats().entries, 1);
+}
