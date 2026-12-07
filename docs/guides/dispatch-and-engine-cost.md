@@ -80,11 +80,39 @@ call, a batched driver, or a fused region is the cheaper shape.
    ([ordinary and prepared execution](ordinary-and-prepared-execution.md)).
 4. **Choose a serial engine for unavoidable tiny calls.** `CpuEngine::serial()`
    cannot enter a pool at all, so it cannot oversubscribe an outer pool either.
-   It does not make validation, allocation or the numerical kernel free.
+   It does not make validation, allocation or the numerical kernel free, and it
+   runs large operations on one thread: it is not the default for production
+   code. For a loop of independent items, see the
+   [outer-loop decision guide](cpu-execution.md#outer-loops-around-tenferro-calls).
 5. **A downstream non-AD kernel may use tensor/view storage directly.** Follow
    [external linalg interop](external-linalg-interop.md) for layout, borrowing
    and provider obligations. Direct faer calls can remove tenferro dispatch, but
    they do not remove a Rayon handoff if they still enter a pool.
+
+## When to call strided-rs or cpueinsum directly
+
+The table above is a fixed cost per call. What it means for downstream code:
+
+- **Large loops and contractions: one tenferro call.** Express a loop of small
+  matrix products, a complex axpy over an index, or a chain of contractions as
+  one einsum or one GEMM (`dot_general`, `matmul`). The per-call cost is then
+  paid once, and the work runs on the tuned, threaded kernels. A hand-written
+  scalar loop gets neither.
+- **Small hot kernels: the lower library directly.** When a kernel is small
+  and called so often that validation, plan lookup and output allocation are
+  not negligible against its work (an FFT axis gather, a copy or permutation,
+  a tiny contraction), call the library tenferro itself uses:
+  [strided-rs](https://github.com/tensor4all/strided-rs) for copy, permute and
+  map, [cpueinsum](https://docs.rs/cpueinsum) for contractions. Run it inside
+  `engine.with_exec(|exec| ..)`: pass `exec` to cpueinsum and its placement
+  token `exec.token()` to strided-rs, so the kernel uses the engine's threads
+  and budget. Depend on the strided-rs and cpueinsum versions that
+  `tenferro-cpu` resolves; `cargo tree -d` must list no second `threadteam`
+  or `tcontract-exec`, or the token types do not match.
+
+Measure before and after. The direct route removes tenferro's per-call work,
+not the numerical kernel, and gives up tenferro's validation, autodiff and
+device handling for that kernel.
 
 ## Reproduce the Rayon measurements
 

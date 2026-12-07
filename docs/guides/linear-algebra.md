@@ -50,7 +50,10 @@ backend session (`LinalgOps`, for example `triangular_solve`, `solve`,
 is no separate eager-without-AD feature: `EagerSession` lives in `tenferro-ad`,
 which is all that `autodiff` adds, so such a feature would save no dependency.
 The examples below are Rust fragments; copy them into `fn main() -> Result<(),
-Box<dyn std::error::Error>>` for a standalone binary.
+Box<dyn std::error::Error>>` for a standalone binary. Most of them use
+`CpuEngine::serial()` because their matrices are tiny. Production code builds
+one pooled engine, `CpuEngine::new(Pool::builder().threads(n).build()?)`, and
+passes it to every call; see [CPU Execution and Thread Pools](cpu-execution.md).
 
 ## Layer Coverage
 
@@ -154,6 +157,81 @@ assert_eq!(x.shape(), &[2, 1]);
 assert_eq!(x.as_slice::<f64>()?, &[2.0, 3.0]);
 ```
 <!-- end-snippet-source -->
+
+## Conjugated Products
+
+`A^H B` and `A B^H` are one `dot_general_with` call each: contract the rows (or
+the columns) of both operands and set `DotGeneralOptions::lhs(Conj::Yes)` (or
+`rhs`). The CPU engine passes the conjugation to its contraction kernel as a
+flag, so no adjoint is built. Do not form `A^H` with a loop or with
+`conj` + `transpose` before `matmul`. The eager session takes the same
+options through `s.dot_general_with(&a, &b, config, &options)`:
+
+<!-- snippet-source: docs/tutorial-code/src/bin/math_snippets.rs#linear_algebra_conjugated -->
+```rust
+use num_complex::Complex64 as C;
+use tenferro_cpu::{CpuEngine, Pool};
+use tenferro_runtime::{CoreOps, DotGeneralConfig, TypedTensor};
+use tenferro_tensor::{Conj, DotGeneralOptions};
+
+let mut engine = CpuEngine::new(Pool::builder().threads(4).build()?);
+let a = TypedTensor::<C>::from_vec_col_major(
+    vec![2, 2],
+    vec![C::new(1.0, 1.0), C::new(0.0, 2.0), C::new(3.0, 0.0), C::new(1.0, -1.0)],
+)?;
+let b = TypedTensor::<C>::from_vec_col_major(
+    vec![2, 2],
+    vec![C::new(1.0, 0.0), C::new(2.0, 0.0), C::new(0.0, 1.0), C::new(0.0, 0.0)],
+)?;
+let contract = |lhs: usize, rhs: usize| DotGeneralConfig {
+    lhs_contracting_dims: [lhs].as_slice().into(),
+    rhs_contracting_dims: [rhs].as_slice().into(),
+    lhs_batch_dims: [].as_slice().into(),
+    rhs_batch_dims: [].as_slice().into(),
+};
+
+// A^H B: contract the rows of both operands, conjugate the left one.
+let ah_b = a.dot_general_with(
+    &b,
+    contract(0, 0),
+    &DotGeneralOptions::default().lhs(Conj::Yes),
+    &mut engine,
+)?;
+// A B^H: contract the columns of both operands, conjugate the right one.
+let a_bh = a.dot_general_with(
+    &b,
+    contract(1, 1),
+    &DotGeneralOptions::default().rhs(Conj::Yes),
+    &mut engine,
+)?;
+
+// The same products through an explicitly built adjoint, for comparison only:
+// this is the copy the options above avoid.
+let a_h = a.conj(&mut engine)?.transpose(&[1, 0], &mut engine)?;
+let b_h = b.conj(&mut engine)?.transpose(&[1, 0], &mut engine)?;
+assert_eq!(ah_b.host_data()?, a_h.matmul(&b, &mut engine)?.host_data()?);
+assert_eq!(a_bh.host_data()?, a.matmul(&b_h, &mut engine)?.host_data()?);
+
+// Eager tier: the session method takes the same options. Untracked operands
+// use the conjugating kernel; tracked operands record an explicit `conj` for
+// reverse-mode AD.
+let runtime = tenferro_ad::EagerRuntime::new()?;
+let (a, b) = (tenferro_ad::Tensor::from_typed(a), tenferro_ad::Tensor::from_typed(b));
+let eager_ah_b = runtime.with_eager_session(&mut engine, |s| {
+    let a = s.constant_from(a)?;
+    let b = s.constant_from(b)?;
+    s.dot_general_with(&a, &b, contract(0, 0), &DotGeneralOptions::default().lhs(Conj::Yes))
+})?;
+assert_eq!(eager_ah_b.value()?.as_slice::<C>()?, ah_b.host_data()?);
+```
+<!-- end-snippet-source -->
+
+Traced code has no `dot_general_with`; conjugate the operand with `conj()`
+first. For three-operand products such as `D diag(c) D^H`, and for preparing
+the conjugated operand once outside a loop, see
+[Conjugated Operands](einsum.md#conjugated-operands). For a Hermitian rank-k
+update that writes one triangle (HERK), see
+[#2673](https://github.com/tensor4all/tenferro-rs/issues/2673).
 
 ## Concrete Cholesky
 

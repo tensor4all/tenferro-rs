@@ -47,9 +47,11 @@ assert_eq!(compact.as_slice::<f64>()?, &[1.0, 3.0, 5.0, 2.0, 4.0, 6.0]);
     // snippet source: docs/guides/parallelism-and-caching.md:166
     fn snippet_parallelism_and_caching_3() -> Result<(), Box<dyn std::error::Error>> {
         // snippet-start:parallelism_and_caching_3
-use tenferro_cpu::{Pool, CpuEngine};
+use tenferro_cpu::CpuEngine;
 
-let engine = CpuEngine::new(Pool::builder().threads(1).build()?);
+// One serial engine per task of an outer loop that already runs on your pool:
+// it never enters a pool, so it cannot oversubscribe the outer one.
+let engine = CpuEngine::serial();
 assert_eq!(engine.num_threads(), 1);
         // snippet-end:parallelism_and_caching_3
         Ok(())

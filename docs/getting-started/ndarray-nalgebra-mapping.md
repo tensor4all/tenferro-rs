@@ -69,13 +69,31 @@ provider dispatch, the plan cache and the buffer pool.
 
 The companion idiom is **construct once, reuse**. An engine is owned state:
 
+<!-- snippet-source: docs/tutorial-code/src/bin/tenferro_compute_skill.rs#engine-reuse -->
 ```rust
-let mut engine = tenferro_cpu::CpuEngine::serial();
-// ... many operations through the same `engine` ...
-```
+use tenferro_cpu::{CpuEngine, Pool};
+use tenferro_runtime::{CoreOps, TypedTensor};
 
-Constructing an engine per call discards the buffer pool and cache each time,
-and defeats reuse of compiled programs. The same rule applies across the tiers —
+// One pooled engine for the whole computation; pass `&mut engine` down.
+let mut engine = CpuEngine::new(Pool::builder().threads(4).build()?);
+let swap = TypedTensor::<f64>::from_vec_col_major(vec![2, 2], vec![0.0, 1.0, 1.0, 0.0])?;
+let mut state = TypedTensor::<f64>::from_vec_col_major(vec![2, 2], vec![1.0, 2.0, 3.0, 4.0])?;
+// Many operations through the same `engine`.
+for _ in 0..4 {
+    state = swap.matmul(&state, &mut engine)?;
+}
+assert_eq!(state.host_data()?, &[1.0, 2.0, 3.0, 4.0]);
+```
+<!-- end-snippet-source -->
+
+Constructing an engine per call discards the pool, the buffer pool and the
+plan cache each time, and defeats reuse of compiled programs.
+`CpuEngine::serial()` has no pool: it is for a job that already runs inside a
+pool you forked, or for tiny work, not the production default. Take the pool
+type from `tenferro_cpu::Pool` rather than adding your own `threadteam`
+dependency; see
+[CPU Execution and Thread Pools](../guides/cpu-execution.md#outer-loops-around-tenferro-calls)
+for loops of independent items. The same rule applies across the tiers —
 see the [performance idioms reference](https://tensor4all.org/tenferro-rs/skill-references/performance-idioms.md).
 
 ## One CPU provider: faer
@@ -107,10 +125,13 @@ backends are pushed into method signatures. Compare with `ndarray`'s
 
 <!-- snippet-source: docs/tutorial-code/src/bin/tenferro_compute_skill.rs#concrete-operation -->
 ```rust
-use tenferro_cpu::CpuEngine;
+use tenferro_cpu::{CpuEngine, Pool};
 use tenferro_runtime::{TypedTensor, CoreOps};
 
-let mut engine = CpuEngine::serial();
+// Build one pooled engine for the whole computation and pass `&mut engine`
+// down; do not construct an engine per call. Size the pool to the cores this
+// computation owns (4 here).
+let mut engine = CpuEngine::new(Pool::builder().threads(4).build()?);
 // The leftmost dimension varies fastest: this is a 2 x 3 column-major tensor.
 let x = TypedTensor::<f64>::from_vec_col_major(
     vec![2, 3],
@@ -129,6 +150,23 @@ assert_eq!(projected.host_data()?, &[3.0, 6.0, 3.5, 11.0]);
 In the direct tier the explicit backend moves from "linked somehow" to "passed
 into a backend session per operation chain"; in the eager and traced tiers it
 is owned by the runtime and the signature matches what `ndarray` users expect.
+
+### Conjugated products
+
+An adjoint is not a view in tenferro, so do not build it before multiplying.
+Pass the conjugation as an option instead:
+
+| Your prior | Tenferro (direct tier) |
+| --- | --- |
+| nalgebra `a.adjoint() * b`, NumPy `a.conj().T @ b`, PyTorch `a.mH @ b` | `a.dot_general_with(&b, rows_of_both, &DotGeneralOptions::default().lhs(Conj::Yes), &mut engine)?`, or `[&a, &b].einsum_with("ki,kj->ij", &conj_first, &mut engine)?` |
+| nalgebra `a * b.adjoint()`, NumPy `a @ b.conj().T`, PyTorch `a @ b.mH` | `a.dot_general_with(&b, columns_of_both, &DotGeneralOptions::default().rhs(Conj::Yes), &mut engine)?`, or `einsum_with("ik,jk->ij", ..)` with the second operand conjugated |
+| `d * diag(c) * d.adjoint()` | `[&d, &c, &d].einsum_with("ik,k,jk->ij", &conj_last, &mut engine)?` |
+
+`rows_of_both` contracts axis 0 of both operands and `columns_of_both` axis 1;
+`conj_first` and `conj_last` are `EinsumOptions::default().conj(ConjMask::new(..))`
+masks. The checked examples are in
+[Conjugated Products](../guides/linear-algebra.md#conjugated-products) and
+[Conjugated Operands](../guides/einsum.md#conjugated-operands).
 
 ## Tensor vs TypedTensor
 

@@ -3,10 +3,13 @@
 #[rustfmt::skip]
 fn concrete_operation_and_column_major() -> Result<(), Box<dyn std::error::Error>> {
     // snippet-start:concrete-operation
-use tenferro_cpu::CpuEngine;
+use tenferro_cpu::{CpuEngine, Pool};
 use tenferro_runtime::{TypedTensor, CoreOps};
 
-let mut engine = CpuEngine::serial();
+// Build one pooled engine for the whole computation and pass `&mut engine`
+// down; do not construct an engine per call. Size the pool to the cores this
+// computation owns (4 here).
+let mut engine = CpuEngine::new(Pool::builder().threads(4).build()?);
 // The leftmost dimension varies fastest: this is a 2 x 3 column-major tensor.
 let x = TypedTensor::<f64>::from_vec_col_major(
     vec![2, 3],
@@ -27,10 +30,10 @@ assert_eq!(projected.host_data()?, &[3.0, 6.0, 3.5, 11.0]);
 fn eager_operation() -> Result<(), Box<dyn std::error::Error>> {
     // snippet-start:eager-operation
 use tenferro_ad::{EagerRuntime, Tensor};
-use tenferro_cpu::CpuEngine;
+use tenferro_cpu::{CpuEngine, Pool};
 
 let runtime = EagerRuntime::new()?;
-let mut engine = CpuEngine::serial();
+let mut engine = CpuEngine::new(Pool::builder().threads(4).build()?);
 let x = runtime.variable_from(Tensor::from_vec_col_major(
     vec![3],
     vec![1.0_f64, 2.0, 3.0],
@@ -51,7 +54,7 @@ assert_eq!(
 #[rustfmt::skip]
 fn traced_operation_with_extension_registration() -> Result<(), Box<dyn std::error::Error>> {
     // snippet-start:traced-extension-operation
-use tenferro_cpu::{runtime_engine_id, runtime_engine_registration, CpuEngine};
+use tenferro_cpu::{runtime_engine_id, runtime_engine_registration, CpuEngine, Pool};
 use tenferro_einsum::TracedEinsumOps;
 use tenferro_runtime::{ExecutionEngine, GraphCompiler, Runtime, Tensor, TraceContext};
 
@@ -69,7 +72,7 @@ let b_in = trace.input_concrete_shape(b.dtype(), &[3, 2])?;
 let product = trace.einsum(&[&a_in, &b_in], "ij,jk->ik")?;
 let program = GraphCompiler::new().compile(&[&product], &[])?;
 
-let mut engine = CpuEngine::serial();
+let mut engine = CpuEngine::new(Pool::builder().threads(4).build()?);
 let mut builder = Runtime::builder();
 builder.register_engine(runtime_engine_registration(&engine)?)?;
 builder.install_extension_module(tenferro_einsum::extension_module::<CpuEngine>(
@@ -91,7 +94,7 @@ assert_eq!(result.as_slice::<f64>()?, &[22.0, 28.0, 49.0, 64.0]);
 #[rustfmt::skip]
 fn compile_once_run_many() -> Result<(), Box<dyn std::error::Error>> {
     // snippet-start:compile-once-run-many
-use tenferro_cpu::{runtime_engine_id, runtime_engine_registration, CpuEngine};
+use tenferro_cpu::{runtime_engine_id, runtime_engine_registration, CpuEngine, Pool};
 use tenferro_einsum::TracedEinsumOps;
 use tenferro_runtime::{ExecutionEngine, GraphCompiler, Runtime, Tensor, TraceContext};
 
@@ -103,7 +106,7 @@ let program = GraphCompiler::new().compile(&[&output], &[])?;
 
 // Reuse one engine, extension registration, runtime and prepared program for
 // repeated inputs: `prepare` runs once, `run` replays it.
-let mut engine = CpuEngine::serial();
+let mut engine = CpuEngine::new(Pool::builder().threads(4).build()?);
 let mut builder = Runtime::builder();
 builder.register_engine(runtime_engine_registration(&engine)?)?;
 builder.install_extension_module(tenferro_einsum::extension_module::<CpuEngine>(
@@ -163,13 +166,13 @@ assert_eq!(buffer[0], 7.0);
 #[rustfmt::skip]
 fn ordinary_and_prepared_einsum() -> Result<(), Box<dyn std::error::Error>> {
     // snippet-start:ordinary-and-prepared-einsum
-use tenferro_cpu::CpuEngine;
+use tenferro_cpu::{CpuEngine, Pool};
 use tenferro_einsum::{ConcreteEinsumPlan, EinsumSubscripts, EinsumOps};
 use tenferro_tensor::Tensor;
 
 let lhs = Tensor::from_vec_col_major([2, 2], vec![1.0_f64, 2.0, 3.0, 4.0])?;
 let rhs = Tensor::from_vec_col_major([2, 2], vec![2.0_f64, 0.0, 1.0, 2.0])?;
-let mut engine = CpuEngine::serial();
+let mut engine = CpuEngine::new(Pool::builder().threads(4).build()?);
 // Ordinary execution: no explicit preparation needed.
 let ordinary = [&lhs, &rhs].einsum("ij,jk->ik", &mut engine)?;
 assert_eq!(ordinary.as_slice::<f64>()?, &[2.0, 4.0, 7.0, 10.0]);
@@ -196,7 +199,106 @@ assert_eq!(structured.as_slice::<f64>()?, &[2.0, 4.0, 7.0, 10.0]);
     Ok(())
 }
 
+#[rustfmt::skip]
+fn engine_reuse() -> Result<(), Box<dyn std::error::Error>> {
+    // snippet-start:engine-reuse
+use tenferro_cpu::{CpuEngine, Pool};
+use tenferro_runtime::{CoreOps, TypedTensor};
+
+// One pooled engine for the whole computation; pass `&mut engine` down.
+let mut engine = CpuEngine::new(Pool::builder().threads(4).build()?);
+let swap = TypedTensor::<f64>::from_vec_col_major(vec![2, 2], vec![0.0, 1.0, 1.0, 0.0])?;
+let mut state = TypedTensor::<f64>::from_vec_col_major(vec![2, 2], vec![1.0, 2.0, 3.0, 4.0])?;
+// Many operations through the same `engine`.
+for _ in 0..4 {
+    state = swap.matmul(&state, &mut engine)?;
+}
+assert_eq!(state.host_data()?, &[1.0, 2.0, 3.0, 4.0]);
+    // snippet-end:engine-reuse
+    Ok(())
+}
+
+#[rustfmt::skip]
+fn conjugated_products() -> Result<(), Box<dyn std::error::Error>> {
+    // snippet-start:conjugated-products
+use num_complex::Complex64 as C;
+use tenferro_cpu::{CpuEngine, Pool};
+use tenferro_einsum::{ConjMask, EinsumOps, EinsumOptions};
+use tenferro_runtime::{CoreOps, DotGeneralConfig, TypedTensor};
+use tenferro_tensor::{Conj, DotGeneralOptions};
+
+let mut engine = CpuEngine::new(Pool::builder().threads(4).build()?);
+let a = TypedTensor::<C>::from_vec_col_major(
+    vec![2, 2],
+    vec![C::new(1.0, 1.0), C::new(0.0, 2.0), C::new(3.0, 0.0), C::new(1.0, -1.0)],
+)?;
+let b = TypedTensor::<C>::from_vec_col_major(
+    vec![2, 2],
+    vec![C::new(1.0, 0.0), C::new(2.0, 0.0), C::new(0.0, 1.0), C::new(0.0, 0.0)],
+)?;
+// A^H B without building A^H: contract axis 0 of both operands and let the
+// kernel conjugate the left one. For A B^H contract axis 1 of both and set
+// `.rhs(Conj::Yes)`.
+let contract_rows = DotGeneralConfig {
+    lhs_contracting_dims: [0].as_slice().into(),
+    rhs_contracting_dims: [0].as_slice().into(),
+    lhs_batch_dims: [].as_slice().into(),
+    rhs_batch_dims: [].as_slice().into(),
+};
+let ah_b = a.dot_general_with(
+    &b,
+    contract_rows,
+    &DotGeneralOptions::default().lhs(Conj::Yes),
+    &mut engine,
+)?;
+// The same product as einsum: the labels carry the transpose, the mask the
+// conjugation.
+let conj_lhs = EinsumOptions::default().conj(ConjMask::new([Conj::Yes, Conj::No]));
+let ah_b_einsum = [&a, &b].einsum_with("ki,kj->ij", &conj_lhs, &mut engine)?;
+let expected = [C::new(1.0, -5.0), C::new(5.0, 2.0), C::new(1.0, 1.0), C::new(0.0, 3.0)];
+assert_eq!(ah_b.host_data()?, &expected);
+assert_eq!(ah_b_einsum.host_data()?, &expected);
+    // snippet-end:conjugated-products
+    Ok(())
+}
+
+#[rustfmt::skip]
+fn owned_matrix_interop() -> Result<(), Box<dyn std::error::Error>> {
+    // snippet-start:owned-matrix-interop
+use tenferro_cpu::{CpuEngine, Pool};
+use tenferro_einsum::{EinsumOps, EinsumOptions};
+use tenferro_runtime::TypedTensorView;
+use tenferro_tensor::{Dest, TypedTensorViewMut};
+
+// A crate's own column-major matrix type, kept across calls.
+struct Mat { rows: usize, cols: usize, data: Vec<f64> }
+
+let mut engine = CpuEngine::new(Pool::builder().threads(4).build()?);
+let a = Mat { rows: 2, cols: 2, data: vec![1.0, 2.0, 3.0, 4.0] };
+let b = Mat { rows: 2, cols: 2, data: vec![2.0, 0.0, 0.0, 2.0] };
+let mut out = Mat { rows: 2, cols: 2, data: vec![0.0; 4] };
+for _step in 0..3 {
+    // Borrow the inputs instead of `from_vec_col_major(.., data.clone())`.
+    let a_view = TypedTensorView::from_slice([a.rows, a.cols], [1, a.rows as isize], 0, &a.data)?;
+    let b_view = TypedTensorView::from_slice([b.rows, b.cols], [1, b.rows as isize], 0, &b.data)?;
+    // Write into the caller's buffer instead of `as_slice()?.to_vec()`.
+    let out_view = TypedTensorViewMut::from_slice([out.rows, out.cols], [1, out.rows as isize], 0, &mut out.data)?;
+    [&a_view, &b_view].einsum_into(
+        "ij,jk->ik",
+        &EinsumOptions::default(),
+        &mut engine,
+        Dest::overwrite(out_view),
+    )?;
+}
+assert_eq!(out.data, [2.0, 4.0, 6.0, 8.0]);
+    // snippet-end:owned-matrix-interop
+    Ok(())
+}
+
 fn main() -> Result<(), Box<dyn std::error::Error>> {
+    engine_reuse()?;
+    conjugated_products()?;
+    owned_matrix_interop()?;
     ordinary_and_prepared_einsum()?;
     concrete_operation_and_column_major()?;
     eager_operation()?;
