@@ -460,10 +460,10 @@ fn a_nonzero_beta_accumulates_into_the_addend() {
 
 #[test]
 #[ignore = "requires CUDA"]
-fn a_new_shape_grows_one_shared_workspace() {
+fn two_shapes_on_one_handle_plan_two_plans() {
     let Some(runtime) = runtime() else { return };
     let mut cutensor = Cutensor::new(&runtime).expect("cuTENSOR");
-    // Two different shapes plan two plans; the handle keeps one workspace, not one each.
+    // Two different shapes plan two plans; each call borrows its own workspace from the pool.
     for (m, n, k) in [(4usize, 3usize, 2usize), (32, 16, 8)] {
         let a = runtime
             .upload_bytes(&bytes(&vec![1.0f64; m * k]))

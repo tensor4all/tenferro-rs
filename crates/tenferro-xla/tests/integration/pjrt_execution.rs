@@ -7,35 +7,34 @@ use tenferro_ops::dim_expr::DimExpr;
 use tenferro_runtime::program::{CoreSemanticOp, ProgramInputSpec};
 use tenferro_runtime::{CompiledGraph, DType, GraphCompiler, TraceContext};
 use tenferro_tensor::Tensor;
-use tenferro_xla::{XlaExecutor, TENFERRO_PJRT_PLUGIN_ENV};
+use tenferro_xla::{lower_compiled_to_stablehlo, XlaExecutor, TENFERRO_PJRT_PLUGIN_ENV};
+
+#[test]
+fn pjrt_programs_lower_to_stablehlo_without_plugin() {
+    let phase_one = compile_phase_one_elementwise();
+    let phase_one_module = lower_compiled_to_stablehlo(&phase_one).unwrap();
+    assert!(phase_one_module
+        .as_str()
+        .contains("func.func @main(%arg0: tensor<4xf32>) -> tensor<4xf32>"));
+
+    let einsum = compile_nary_einsum(false);
+    let einsum_module = lower_compiled_to_stablehlo(&einsum).unwrap();
+    assert!(einsum_module.as_str().contains("stablehlo.dot_general"));
+
+    let einsum_post = compile_nary_einsum(true);
+    let einsum_post_module = lower_compiled_to_stablehlo(&einsum_post).unwrap();
+    assert!(einsum_post_module
+        .as_str()
+        .contains("stablehlo.exponential"));
+}
 
 #[test]
 fn pjrt_executes_phase_one_elementwise_from_rust_when_configured() {
-    let trace = tenferro_runtime::TraceContext::new();
     let Some((_guard, executor)) = configured_executor() else {
         return;
     };
 
-    let x = trace.input_symbolic_shape(DType::F32, 1).unwrap();
-    let positive = x.abs().unwrap().exp().unwrap();
-    let analytic = positive
-        .log()
-        .unwrap()
-        .sqrt()
-        .unwrap()
-        .rsqrt()
-        .unwrap()
-        .expm1()
-        .unwrap()
-        .log1p()
-        .unwrap();
-    let trig = positive.sin().unwrap().cos().unwrap().tanh().unwrap();
-    let combined = (&analytic + &trig).unwrap();
-    let divided = combined.div(&positive).unwrap();
-    let y = divided.abs().unwrap().pow(&positive).unwrap();
-
-    let mut compiler = GraphCompiler::new();
-    let program = compiler.compile(&[&y], &[&x]).unwrap();
+    let program = compile_phase_one_elementwise();
     let input_values = vec![-1.0_f32, 0.25, 0.5, 1.25];
     let input = Tensor::from_vec_col_major(vec![4], input_values.clone()).unwrap();
     let output = executor
@@ -105,6 +104,30 @@ fn pjrt_executes_nary_einsum_plus_elementwise_from_rust_when_configured() {
         .collect::<Vec<_>>();
     assert_eq!(output.shape(), &[2, 2]);
     assert_close_f32(output.as_slice::<f32>().unwrap(), &expected, 1.0e-3);
+}
+
+fn compile_phase_one_elementwise() -> CompiledGraph {
+    let trace = TraceContext::new();
+    let x = trace.input_concrete_shape(DType::F32, &[4]).unwrap();
+    let positive = x.abs().unwrap().exp().unwrap();
+    let analytic = positive
+        .log()
+        .unwrap()
+        .sqrt()
+        .unwrap()
+        .rsqrt()
+        .unwrap()
+        .expm1()
+        .unwrap()
+        .log1p()
+        .unwrap();
+    let trig = positive.sin().unwrap().cos().unwrap().tanh().unwrap();
+    let combined = (&analytic + &trig).unwrap();
+    let divided = combined.div(&positive).unwrap();
+    let y = divided.abs().unwrap().pow(&positive).unwrap();
+
+    let mut compiler = GraphCompiler::new();
+    compiler.compile(&[&y], &[&x]).unwrap()
 }
 
 fn compile_nary_einsum(postprocess: bool) -> CompiledGraph {

@@ -38,6 +38,130 @@ def job_block(text: str, job: str) -> str:
     return text[start : start + following.start()] if following else text[start:]
 
 
+# tenferro-rs#2996: a stacked PR whose base is retargeted to `main` is an
+# `edited` pull_request event. A workflow triggered without `edited` starts no
+# run at all for it, so the required contexts it publishes never exist at that
+# head. Every job that can start on a pull_request must therefore turn away the
+# `edited` events that carry no base change (title or body edits; a label change
+# is `labeled`/`unlabeled`, not `edited`).
+BASE_RETARGET_GUARD = (
+    "github.event.action != 'edited' || github.event.changes.base != null"
+)
+SAME_REPOSITORY = "tensor4all/tenferro-rs"
+FORK_REPOSITORY = "someone/tenferro-rs"
+
+
+def event_block(text: str, event: str) -> str | None:
+    """Return the indented body of one `on:` event, comment lines included."""
+
+    start = text.index("\non:\n") + len("\non:\n")
+    rest = text[start:]
+    following = re.search(r"^(?![ \n]|#)", rest, re.MULTILINE)
+    on_block = "\n" + (rest[: following.start()] if following else rest)
+    marker = f"\n  {event}:\n"
+    if marker not in on_block:
+        return None
+    body = on_block.split(marker, 1)[1]
+    lines: list[str] = []
+    for line in body.splitlines():
+        if line.strip() and not line.startswith("    "):
+            break
+        lines.append(line)
+    return "\n".join(lines)
+
+
+def job_conditions(text: str) -> dict[str, str | None]:
+    """Return every job's `if:` with folded block scalars rejoined."""
+
+    body = text[text.index("\njobs:\n") + 1 :]
+    heads = list(re.finditer(r"^  ([a-z][a-z0-9-]*):\s*$", body, re.MULTILINE))
+    conditions: dict[str, str | None] = {}
+    for index, head in enumerate(heads):
+        end = heads[index + 1].start() if index + 1 < len(heads) else len(body)
+        block = body[head.start() : end]
+        match = re.search(r"^    if:[ \t]*(.*)$", block, re.MULTILINE)
+        if match is None:
+            conditions[head.group(1)] = None
+            continue
+        value = match.group(1).strip()
+        if value in {">", ">-", ">+", "|", "|-", "|+"}:
+            folded = []
+            for line in block[match.end() :].splitlines():
+                if not line.strip():
+                    continue
+                if not line.startswith("      "):
+                    break
+                folded.append(line.strip())
+            value = " ".join(folded)
+        conditions[head.group(1)] = value
+    return conditions
+
+
+def evaluate_expression(
+    expression: str, action: str, base_changed: bool, *, fork: bool = False
+) -> object:
+    """Evaluate one `${{ }}` expression for a pull_request event.
+
+    GitHub's `&&`/`||` return an operand, as Python's `and`/`or` do, so a value
+    expression such as a concurrency group suffix evaluates to its string.
+    """
+
+    for token, value in (
+        ("github.event.pull_request.head.repo.full_name",
+         repr(FORK_REPOSITORY if fork else SAME_REPOSITORY)),
+        ("github.event.pull_request.number", repr(3006)),
+        ("github.event.changes.base", repr("0" * 40) if base_changed else "None"),
+        ("github.event.action", repr(action)),
+        ("github.event_name", repr("pull_request")),
+        ("github.repository", repr(SAME_REPOSITORY)),
+        ("github.workflow", repr("workflow")),
+        ("github.ref", repr("refs/pull/3006/merge")),
+        ("github.sha", repr("f" * 40)),
+        ("always()", "True"),
+        ("cancelled()", "False"),
+        ("null", "None"),
+    ):
+        expression = expression.replace(token, value)
+    expression = expression.replace("&&", " and ").replace("||", " or ")
+    expression = re.sub(r"!(?!=)", " not ", expression)
+    # The operands are the literals substituted above; nothing from the
+    # workflow reaches the interpreter unevaluated (an unknown identifier
+    # raises NameError and fails the test rather than passing silently).
+    return eval(expression, {"__builtins__": {}}, {})
+
+
+def evaluate_condition(
+    condition: str, action: str, base_changed: bool, *, fork: bool = False
+) -> bool:
+    """Evaluate a job `if:` for one pull_request event, GitHub expression rules."""
+
+    return bool(evaluate_expression(condition, action, base_changed, fork=fork))
+
+
+def evaluate_template(
+    template: str, action: str, base_changed: bool, *, fork: bool = False
+) -> str:
+    """Render a YAML value that interpolates `${{ }}` expressions."""
+
+    return re.sub(
+        r"\$\{\{(.*?)\}\}",
+        lambda match: str(
+            evaluate_expression(match.group(1), action, base_changed, fork=fork)
+        ),
+        template,
+    )
+
+
+def concurrency_settings(text: str) -> tuple[str, str]:
+    """Return a workflow's top-level concurrency `group` and `cancel-in-progress`."""
+
+    block = text.split("\nconcurrency:\n", 1)[1]
+    group = re.search(r"^  group: (.*)$", block, re.MULTILINE)
+    cancel = re.search(r"^  cancel-in-progress: (.*)$", block, re.MULTILINE)
+    assert group is not None and cancel is not None
+    return group.group(1).strip(), cancel.group(1).strip()
+
+
 class WorkflowContractTests(unittest.TestCase):
     # The one documented jammy exception (#2735): noble's mpich 4.2 links
     # libmpich against PMIx while its hydra `mpiexec` serves only PMI, so a
@@ -195,6 +319,230 @@ class WorkflowContractTests(unittest.TestCase):
                 self.assertIn(f"name: {name}", fast)
         self.assertIn("name: CI gate (PR workspace tests)", heavy)
         self.assertIn("name: macOS workspace tests", heavy)
+
+    # Every workflow whose `pull_request` trigger is filtered by `branches:`
+    # publishes contexts (required or not) that a PR head is expected to carry.
+    # The list is exact on purpose: a new branch-filtered trigger has to be
+    # reviewed for the base-retarget case (#2996).
+    BRANCH_FILTERED_PULL_REQUEST_WORKFLOWS = (
+        ".github/workflows/ci-pr-workspace-tests.yml",
+        ".github/workflows/CI_gpu.yml",
+    )
+    # workflow -> the job the others need, the aggregate it feeds, and the jobs
+    # that publish a required context and so must keep reporting a no-op.
+    BASE_RETARGET_JOBS = {
+        ".github/workflows/ci-pr-workspace-tests.yml": (
+            "changes",
+            "ci-gate",
+            ("ci-gate", "macos"),
+        ),
+        # `CI GPU gate` is not a branch-protection context, and waiting again for
+        # the RunPod verdict costs up to 330 minutes, so this one skips instead.
+        ".github/workflows/CI_gpu.yml": ("cuda-gate", "cuda-gate", ()),
+    }
+    # `ci-gate` and `macos` keep `always()` instead of disappearing
+    # (docs/design/change-aware-ci.md: a required check always reports). On an
+    # edit without a base change they must not report an unconditional success:
+    # branch protection reads the latest run of a context, so that would turn a
+    # failed or unfinished validation of the same head green (#3006 review).
+    # The edit branch hands the verdict to the gate that mirrors the last real
+    # run on the head and fails closed without one.
+    UNRELATED_EDIT_NOOP = (
+        'if [ "${ACTION}" = edited ] && [ "${BASE_CHANGED}" != true ]; then'
+    )
+    EDIT_GATE = 'exec python3 scripts/ci/edit_noop_gate.py --context "{name}"'
+    REQUIRED_CONTEXT_NAMES = {
+        "ci-gate": "CI gate (PR workspace tests)",
+        "macos": "macOS workspace tests",
+    }
+
+    def test_branch_filtered_pull_requests_run_on_a_base_retarget(self) -> None:
+        """`edited` without `changes.base` starts no lane; with it, everything."""
+
+        filtered = {
+            str(path.relative_to(ROOT))
+            for path in sorted((ROOT / ".github/workflows").glob("*.yml"))
+            if (block := event_block(path.read_text(), "pull_request")) is not None
+            and re.search(r"^    branches:", block, re.MULTILINE)
+        }
+        self.assertEqual(filtered, set(self.BRANCH_FILTERED_PULL_REQUEST_WORKFLOWS))
+
+        for path in self.BRANCH_FILTERED_PULL_REQUEST_WORKFLOWS:
+            text = read(path)
+            entry, aggregate, always_reports = self.BASE_RETARGET_JOBS[path]
+
+            with self.subTest(workflow=path, trigger="types"):
+                types = re.search(
+                    r"^    types: \[([^\]]*)\]",
+                    event_block(text, "pull_request") or "",
+                    re.MULTILINE,
+                )
+                self.assertIsNotNone(types, f"{path}: pull_request has no types list")
+                assert types is not None
+                self.assertEqual(
+                    [value.strip() for value in types.group(1).split(",")],
+                    ["opened", "synchronize", "reopened", "edited"],
+                )
+
+            conditions = job_conditions(text)
+
+            with self.subTest(workflow=path, guard="every lane job"):
+                guarded = 0
+                for job, condition in conditions.items():
+                    if condition is not None and (
+                        "github.event_name == 'workflow_dispatch'" in condition
+                        and "github.event_name != 'workflow_dispatch'" not in condition
+                    ):
+                        # A manual fallback never starts a pull_request run.
+                        continue
+                    if job in always_reports:
+                        # A required context keeps reporting: it runs and takes
+                        # the no-op branch there.
+                        self.assertEqual(condition, "always()", f"{path}:{job}")
+                        block = job_block(text, job)
+                        self.assertIn(self.UNRELATED_EDIT_NOOP, block, f"{path}:{job}")
+                        branch = block.split(self.UNRELATED_EDIT_NOOP, 1)[1]
+                        branch = re.split(r"^\s*fi$", branch, maxsplit=1, flags=re.MULTILINE)[0]
+                        self.assertEqual(
+                            [line.strip() for line in branch.strip().splitlines()],
+                            [self.EDIT_GATE.format(name=self.REQUIRED_CONTEXT_NAMES[job])],
+                            f"{path}:{job}: an edit must mirror a real run, not exit 0",
+                        )
+                        self.assertIn("GH_TOKEN: ${{ github.token }}", block)
+                        self.assertIn(
+                            "HEAD_SHA: ${{ github.event.pull_request.head.sha }}", block
+                        )
+                        self.assertRegex(block, r"\n    permissions:\n      actions: read\n")
+                        self.assertIn("sparse-checkout: scripts/ci/edit_noop_gate.py", block)
+                        continue
+                    guarded += 1
+                    self.assertIsNotNone(condition, f"{path}:{job} has no job condition")
+                    assert condition is not None
+                    self.assertIn(BASE_RETARGET_GUARD, condition, f"{path}:{job}")
+                self.assertGreaterEqual(guarded, 1)
+                self.assertIn(entry, conditions)
+                self.assertIn(aggregate, conditions)
+
+            for action, base_changed, expected in (
+                ("opened", False, True),
+                ("synchronize", False, True),
+                ("reopened", False, True),
+                # A required context reports on an edit; a context that is not
+                # required may skip it.
+                ("edited", False, aggregate in always_reports),
+                ("edited", True, True),
+            ):
+                with self.subTest(workflow=path, action=action, base_changed=base_changed):
+                    for job in {aggregate, *always_reports}:
+                        condition = conditions[job]
+                        assert condition is not None
+                        self.assertIs(
+                            evaluate_condition(condition, action, base_changed),
+                            expected,
+                            f"{path}:{job}",
+                        )
+
+            with self.subTest(workflow=path, direction="edit starts no lane"):
+                self.assertIs(
+                    evaluate_condition(conditions[entry], "edited", False),
+                    False,
+                    f"{path}:{entry}",
+                )
+                for job, condition in conditions.items():
+                    if condition is None or job in always_reports:
+                        continue
+                    self.assertIs(
+                        evaluate_condition(condition, "edited", False), False, job
+                    )
+
+            with self.subTest(workflow=path, direction="base retarget reruns"):
+                self.assertIs(
+                    evaluate_condition(conditions[entry], "edited", True),
+                    True,
+                    f"{path}:{entry}",
+                )
+                for job, condition in conditions.items():
+                    if condition is None:
+                        continue
+                    if job in ("ci-fork", "cuda-archive", "cuda-run", "cuda-gate-manual",
+                               "pre-gpu-gate"):
+                        # PR-independent jobs: the fork lane and manual fallbacks.
+                        continue
+                    self.assertIs(
+                        evaluate_condition(condition, "edited", True), True, job
+                    )
+
+            with self.subTest(workflow=path, direction="fork PRs"):
+                # `ci-fork` is the fork lane; it must start on a fork's real
+                # events and on a base retarget, and never on a plain edit.
+                for job, condition in conditions.items():
+                    if condition is None or job in always_reports:
+                        continue
+                    self.assertIs(
+                        evaluate_condition(condition, "edited", False, fork=True),
+                        False,
+                        f"{path}:{job} (fork)",
+                    )
+                if "ci-fork" in conditions:
+                    fork_lane = conditions["ci-fork"]
+                    assert fork_lane is not None
+                    for action, base_changed, expected in (
+                        ("synchronize", False, True),
+                        ("edited", True, True),
+                        ("edited", False, False),
+                    ):
+                        self.assertIs(
+                            evaluate_condition(fork_lane, action, base_changed, fork=True),
+                            expected,
+                            f"{path}:ci-fork fork {action} base={base_changed}",
+                        )
+                        self.assertIs(
+                            evaluate_condition(fork_lane, action, base_changed),
+                            False,
+                            f"{path}:ci-fork same-repo {action}",
+                        )
+
+            with self.subTest(workflow=path, invariant="an edit cancels no real run"):
+                # A shared group with `cancel-in-progress` let a title/body edit
+                # cancel the real run validating the same head (#3006 review).
+                group, cancel = concurrency_settings(text)
+                real_groups = {
+                    evaluate_template(group, action, base_changed)
+                    for action, base_changed in (
+                        ("opened", False),
+                        ("synchronize", False),
+                        ("reopened", False),
+                        ("edited", True),
+                    )
+                }
+                self.assertEqual(len(real_groups), 1, f"{path}: {real_groups}")
+                self.assertNotIn(
+                    evaluate_template(group, "edited", False), real_groups, path
+                )
+                for action, base_changed, expected in (
+                    ("opened", False, "true"),
+                    ("synchronize", False, "true"),
+                    ("reopened", False, "true"),
+                    ("edited", True, "true"),
+                    ("edited", False, "false"),
+                ):
+                    self.assertEqual(
+                        evaluate_template(cancel, action, base_changed).lower(),
+                        expected,
+                        f"{path}: cancel-in-progress for {action} base={base_changed}",
+                    )
+
+            with self.subTest(workflow=path, context="names unchanged"):
+                for name in (
+                    "CI gate (PR workspace tests)",
+                    "macOS workspace tests",
+                    "CI GPU gate",
+                ):
+                    if name == "CI GPU gate" and not path.endswith("CI_gpu.yml"):
+                        continue
+                    if name != "CI GPU gate" and path.endswith("CI_gpu.yml"):
+                        continue
+                    self.assertIn(f"    name: {name}\n", text)
 
     def test_gpu_gates_start_after_lint_only(self) -> None:
         for path in (".github/workflows/CI_gpu.yml", ".github/workflows/runpod-gpu-test.yml"):

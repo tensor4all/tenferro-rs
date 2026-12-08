@@ -3,9 +3,12 @@
 
 from __future__ import annotations
 
+import contextlib
 import importlib.util
+import io
 import unittest
 from pathlib import Path
+from unittest import mock
 
 SCRIPT = Path(__file__).with_name("check-git-pin-content.py")
 SPEC = importlib.util.spec_from_file_location("check_git_pin_content", SCRIPT)
@@ -40,6 +43,17 @@ def archive(files: dict[str, bytes]) -> dict[str, bytes]:
         ".cargo_vcs_info.json": VCS_INFO,
         **files,
     }
+
+
+def run_main(reports: list, exceptions: dict) -> tuple[int, list, list, str]:
+    """Run ``main()`` on fixed reports, stubbing the registry and the toml file."""
+
+    errors, warnings = CHECKER.apply_exceptions(reports, exceptions)
+    stderr = io.StringIO()
+    with mock.patch.object(CHECKER, "check", return_value=(errors, warnings)):
+        with contextlib.redirect_stderr(stderr):
+            code = CHECKER.main(["--root-dir", str(CHECKER.ROOT)])
+    return code, errors, warnings, stderr.getvalue()
 
 
 class VersionResolutionTests(unittest.TestCase):
@@ -228,13 +242,23 @@ class ExceptionTests(unittest.TestCase):
         self.assertEqual(len(errors), 1)
         self.assertEqual(warnings, [])
 
-    def test_stale_exception_warns(self) -> None:
-        exceptions = {"fixture": CHECKER.ExceptionEntry("fixture", "why", "issue")}
-        errors, warnings = CHECKER.apply_exceptions(
-            [CHECKER.Report("fixture", "0.2.0", "0.2.0", "0.2.0", ())], exceptions
-        )
-        self.assertEqual(errors, [])
-        self.assertTrue(any("stale" in warning.message for warning in warnings))
+    def test_stale_exception_errors(self) -> None:
+        # An entry whose package is published and resolves cleanly downgrades
+        # nothing, so it must fail the gate instead of sitting there silently.
+        exceptions = {
+            "fixture": CHECKER.ExceptionEntry(
+                "fixture", "why", "https://example.invalid/4"
+            )
+        }
+        report = CHECKER.Report("fixture", "0.2.0", "0.2.0", "0.2.0", ())
+        code, errors, warnings, stderr = run_main([report], exceptions)
+        self.assertEqual(len(errors), 1)
+        self.assertEqual(warnings, [])
+        self.assertEqual(code, 1)
+        self.assertIn("is stale", errors[0].message)
+        self.assertIn("https://example.invalid/4", errors[0].message)
+        self.assertIn("remove the entry", errors[0].message)
+        self.assertIn(f"git-pin-content: error: {errors[0].message}", stderr)
 
     def test_exception_for_unknown_package_is_an_error(self) -> None:
         exceptions = {"absent": CHECKER.ExceptionEntry("absent", "why", "issue")}
@@ -244,36 +268,68 @@ class ExceptionTests(unittest.TestCase):
 
 
 class UnpublishedPinTests(unittest.TestCase):
-    def test_unpublished_pin_is_an_error_without_an_exception(self) -> None:
-        report = CHECKER.Report(
+    def report(self) -> CHECKER.Report:
+        return CHECKER.Report(
             "cpueinsum",
             "0.1.0",
             "0.1.0",
             "",
             (CHECKER.unpublished_pin_finding("cpueinsum", "0.1.0", "cpueinsum"),),
         )
-        errors, warnings = CHECKER.apply_exceptions([report], {})
+
+    def test_unpublished_pin_is_an_error_without_an_exception(self) -> None:
+        # The mirror of the stale-exception rule: with no entry registered, an
+        # unpublished pin still fails the gate (one error, no warnings, exit 1).
+        code, errors, warnings, stderr = run_main([self.report()], {})
         self.assertEqual(len(errors), 1)
         self.assertEqual(warnings, [])
+        self.assertEqual(code, 1)
         self.assertIn("no crates.io release", errors[0].message)
+        self.assertIn("git-pin-content: error:", stderr)
 
     def test_unpublished_pin_with_exception_warns_with_its_issue(self) -> None:
-        report = CHECKER.Report(
-            "cpueinsum",
-            "0.1.0",
-            "0.1.0",
-            "",
-            (CHECKER.unpublished_pin_finding("cpueinsum", "0.1.0", "cpueinsum"),),
-        )
         exceptions = {
             "cpueinsum": CHECKER.ExceptionEntry(
                 "cpueinsum", "deliberately unpublished for now", "https://example.invalid/2"
             )
         }
-        errors, warnings = CHECKER.apply_exceptions([report], exceptions)
+        errors, warnings = CHECKER.apply_exceptions([self.report()], exceptions)
         self.assertEqual(errors, [])
         self.assertTrue(any("https://example.invalid/2" in w.message for w in warnings))
         self.assertTrue(any("no crates.io release" in w.message for w in warnings))
+
+
+class UnresolvedVersionTests(unittest.TestCase):
+    def report(self) -> CHECKER.Report:
+        return CHECKER.Report(
+            "fixture",
+            "=0.5.0",
+            "0.5.0",
+            "",
+            (
+                CHECKER.unresolved_pin_finding(
+                    "fixture", "=0.5.0", "fixture", ("0.4.0", "0.3.0")
+                ),
+            ),
+        )
+
+    def test_missing_pinned_version_is_an_error_without_an_exception(self) -> None:
+        errors, warnings = CHECKER.apply_exceptions([self.report()], {})
+        self.assertEqual(len(errors), 1)
+        self.assertEqual(warnings, [])
+        self.assertIn("no satisfying crates.io release", errors[0].message)
+        self.assertIn("0.4.0", errors[0].message)
+
+    def test_missing_pinned_version_with_exception_warns_with_its_issue(self) -> None:
+        exceptions = {
+            "fixture": CHECKER.ExceptionEntry(
+                "fixture", "the release is published later", "https://example.invalid/3"
+            )
+        }
+        errors, warnings = CHECKER.apply_exceptions([self.report()], exceptions)
+        self.assertEqual(errors, [])
+        self.assertTrue(any("https://example.invalid/3" in w.message for w in warnings))
+        self.assertTrue(any("no satisfying crates.io release" in w.message for w in warnings))
 
 
 class RepositoryConfigurationTests(unittest.TestCase):

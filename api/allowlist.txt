@@ -6,3 +6,10 @@
 num_complex::Complex
 tenferro_cpu::with_borrowed_cpu_engine
 tenferro_tensor::Dest::into_accumulation
+# Owner: tenferro-gpu. #2998 CUDA live-bytes instrumentation (changelog.d/2998-cuda-live-bytes-trace.md);
+# #[doc(hidden)] pub so the cuda_live_bytes example can read the cuTENSOR workspace size and feed
+# the trace. See docs/design/api-and-convention-freeze.md.
+tenferro_gpu::cuda::cutensor::Cutensor::workspace_bytes
+# Owner: tenferro-gpu. #2998 per-step high-water-mark trace consumed by the cuda_live_bytes example.
+# See docs/design/api-and-convention-freeze.md.
+tenferro_gpu::cuda::live_trace::LiveBytesTrace

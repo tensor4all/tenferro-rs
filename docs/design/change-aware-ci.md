@@ -58,6 +58,17 @@ job either runs its selected profile or publishes an explicit successful
 no-op. A classification failure is a validation failure, never a cheap
 fallback.
 
+A pull request `edited` event re-runs `CI PR workspace tests` so that a base
+retarget (`changes.base`) re-validates against the new base (#2996). A title or
+body edit carries no base change and starts no lane, but the required contexts
+still report on it, and branch protection reads the latest run of each context.
+They therefore do not publish an unconditional success there:
+`scripts/ci/edit_noop_gate.py` mirrors the conclusion of the same context in the
+latest real (non-edit) run on the head and fails closed when that run failed, is
+unfinished or does not exist; the next real run republishes the context. Such an
+edit runs in its own concurrency group without `cancel-in-progress`, so it never
+cancels the real run validating the head.
+
 ## Shared command profiles
 
 `scripts/ci/run_profile.py` owns immutable profiles for workspace-faer,
