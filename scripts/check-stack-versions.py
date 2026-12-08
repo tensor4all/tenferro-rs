@@ -9,8 +9,8 @@ chainrules, ad-tensors, computegraph and t4a-*):
   family locked at two versions, and every `strided-*` crate on the same release
   train. The train is derived from the lock, not hard-coded.
 * Lag. Every stack crate in the lock must equal its crates.io latest stable version
-  (`crate.max_stable_version`). A difference either way (behind, or ahead because the
-  locked git revision is unpublished) fails, unless `scripts/stack-version-exceptions.toml`
+  (`crate.max_stable_version`). Git-sourced crates are skipped (covered by
+  check-git-pin-content.py). A difference fails, unless `scripts/stack-version-exceptions.toml`
   names the crate with a `reason` and an `issue`. An exception never silences the
   finding: it is printed as a warning on every run. An exception that is no longer
   needed (the lock caught up, or the crate left the lock) is reported as stale.
@@ -154,7 +154,11 @@ def check_lag(
     for name in sorted(versions):
         if not name.startswith(LAG_PREFIXES):
             continue
-        for lock_version, _src in versions[name]:
+        for lock_version, src in versions[name]:
+            # Git-sourced crates are pinned deliberately and covered by
+            # check-git-pin-content.py (e.g. an unpublished revision).
+            if src.startswith("git+"):
+                continue
             current = latest.get(name)
             if current is None:
                 detail = f"{name} lock={lock_version} latest=<not published on crates.io>"

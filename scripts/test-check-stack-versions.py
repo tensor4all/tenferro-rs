@@ -99,9 +99,12 @@ def main():
     assert rc == 0 and "WARN stack-lag threadteam" in out and "issues/1" in out
     rc, out = run(CLEAN, exceptions=exc)
     assert rc == 0 and "WARN stale" in out
-    ahead = CLEAN + '[[package]]\nname = "t4a-cuda-kernels"\nversion = "0.5.0"\n'
-    rc, out = run(ahead, latest={**LATEST, "t4a-cuda-kernels": "0.4.0"})
-    assert rc == 1 and "t4a-cuda-kernels lock=0.5.0 latest=0.4.0" in out
+    ahead = CLEAN + '[[package]]\nname = "tidu"\nversion = "0.5.0"\n'
+    rc, out = run(ahead, latest={**LATEST, "tidu": "0.4.0"})
+    assert rc == 1 and "tidu lock=0.5.0 latest=0.4.0" in out
+    # Git-sourced crates are left to check-git-pin-content.py.
+    git = CLEAN + '[[package]]\nname = "t4a-cuda-kernels"\nversion = "0.5.0"\nsource = "git+https://github.com/tensor4all/t4a-cuda-kernels?rev=abc#abc"\n'
+    assert run(git, latest={**LATEST, "t4a-cuda-kernels": "0.4.0"})[0] == 0
     rc, out = run(ahead, latest=LATEST)
     assert rc == 1 and "<not published" in out
     # Non-stack crates are ignored.
