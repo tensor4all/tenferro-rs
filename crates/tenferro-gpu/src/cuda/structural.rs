@@ -3888,6 +3888,9 @@ mod elementwise_layout;
 use elementwise_layout::{any_strided, compact_destination_layout, ElementwiseOperand};
 use t4a_cuda_kernels::StridedBinaryOp;
 
+#[path = "structural/elementwise_region.rs"]
+pub(super) mod elementwise_region;
+
 #[cfg(test)]
 #[path = "structural/tests.rs"]
 mod tests;
@@ -7486,7 +7489,19 @@ impl CudaEngine {
     }
 }
 
-impl tenferro_tensor::TensorFusion for CudaEngine {}
+impl tenferro_tensor::TensorFusion for CudaEngine {
+    /// One launch for the whole region when this engine's vocabulary covers it (#2972).
+    ///
+    /// See [`Self::elementwise_region`] for the covered set and for why a region it cannot serve
+    /// is a decline (`Ok(None)`, the per-instruction fallback) and not an error.
+    fn execute_elementwise_fusion(
+        &mut self,
+        inputs: &[&Tensor],
+        plan: &tenferro_tensor::backend::ElementwiseFusionPlan,
+    ) -> crate::Result<Option<Vec<Tensor>>> {
+        self.elementwise_region(inputs, plan)
+    }
+}
 
 impl tenferro_tensor::SessionCachedDot for CudaEngine {
     /// The slot stays unused — this engine prepares its contraction from the shape it is handed —

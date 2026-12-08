@@ -121,6 +121,18 @@ declines such plans itself, which keeps the unprepared segmented path correct.
 `prepared_elementwise_region_above_cpu_input_limit_is_not_planned` guards the
 planner side.
 
+CUDA serves the same entry point since #2972. `CudaEngine` translates the runtime's
+plan into the kernel crate's fusion vocabulary and executes it with the existing
+`PreparedFusion` (`t4a_fused_elementwise`), so a covered region is one launch instead of
+one per instruction, and the emitted entry is rendered from the same `abi.cuh` helpers
+the per-operation entries use, which is what makes the two paths bit-identical for `F32`
+and `F64`. It is a translation and not a second elementwise dispatch table: the covered
+set is the vocabulary the catalogue's emitter already writes, and every region outside it
+— a non-real dtype, a `BroadcastInDim` or otherwise non-flat input view, `Remainder`,
+`Conj`, an operand that is not yet produced, or a plan above the emitter's instruction or
+parameter budget — returns `Ok(None)` before any output is allocated, so the
+per-instruction fallback runs with the inputs and slots untouched.
+
 Re-divergence is guarded from two sides. The plan census
 (`execution_command_counts`, computed in `region.rs` from the shared
 segmentation and eligibility) is asserted against the segmented executor's count
@@ -211,7 +223,9 @@ benchmark alone cannot show which path submitted what.
    `None` leaves the inputs and slots untouched and the fallback can run. The
    remaining assumption is that a backend's `execute_elementwise_fusion` returns
    `None` without partially writing outputs; the CUDA and CPU implementations
-   must be checked for that, and the prepared region executor must not reuse the
+   must be checked for that (CUDA: every decline is decided before the
+   destination allocations exist, so a declined region writes nothing), and the
+   prepared region executor must not reuse the
    segmented `last_use` reclamation, which the design already forbids.
 2. **Answered (code reading).** The CUDA event domain arms a
    `SubmissionCleanupGuard` before running the launch closure. On a launch

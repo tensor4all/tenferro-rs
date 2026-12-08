@@ -95,6 +95,39 @@ impl PreparedFusion {
         len: i64,
         operands: &[&t4a_cuda_runtime::Buffer],
     ) -> crate::Result<Launch> {
+        let args: Vec<Arg<'_>> = operands
+            .iter()
+            .map(|operand| Arg::DevicePtr(operand))
+            .collect();
+        self.launch_args(len, args)
+    }
+
+    /// Enqueue one launch over `len` elements whose destinations the launch fully overwrites.
+    ///
+    /// The first `outputs` entries of `destinations` are the destinations, the rest of the
+    /// operand list is `inputs`, in the plan's declaration order. The destinations stay
+    /// uninitialised until the caller declares them initialised, which is what the
+    /// region executor wants: the entry writes every element it visits.
+    ///
+    /// # Errors
+    ///
+    /// As [`PreparedFusion::launch`].
+    pub(crate) fn launch_overwriting(
+        &self,
+        len: i64,
+        destinations: &[&t4a_cuda_runtime::UninitBuffer],
+        inputs: &[&t4a_cuda_runtime::Buffer],
+    ) -> crate::Result<Launch> {
+        let mut args: Vec<Arg<'_>> = destinations
+            .iter()
+            .map(|destination| Arg::DevicePtrUninit(destination))
+            .collect();
+        args.extend(inputs.iter().map(|input| Arg::DevicePtr(input)));
+        self.launch_args(len, args)
+    }
+
+    /// Admit the launch with `operands` in the plan's declaration order.
+    fn launch_args(&self, len: i64, mut operands: Vec<Arg<'_>>) -> crate::Result<Launch> {
         let expected = (self.outputs + self.inputs) as usize;
         if operands.len() != expected {
             return Err(crate::Error::runtime_state(
@@ -105,9 +138,7 @@ impl PreparedFusion {
         let plan: Launch = plan_fused(len)
             .map_err(|error| crate::Error::runtime_state("cuda fusion plan", error.to_string()))?;
         let mut args: Vec<Arg<'_>> = Vec::with_capacity(expected + 1);
-        for operand in operands {
-            args.push(Arg::DevicePtr(operand));
-        }
+        args.append(&mut operands);
         args.push(Arg::U64(len as u64));
         let runtime = self.runtime.clone();
         let mut guard = runtime.submit();
