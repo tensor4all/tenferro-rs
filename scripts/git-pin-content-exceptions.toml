@@ -7,12 +7,12 @@
 # removed. Each entry therefore needs a tracked issue and a concrete reason so
 # that review sees why the deviation is accepted.
 #
-# Current exceptions: `t4a-cuda-kernels`, pinned to the unpublished ABI 16
+# Current exceptions: `t4a-cuda-kernels`, pinned to the unpublished ABI 17
 # revision (below). The former `tidu` entry was removed when tidu 0.3.0 (which
 # contains src/walk.rs) was published and the workspace moved to the registry
 # release.
 
 [[exception]]
 package = "t4a-cuda-kernels"
-reason = "Scoped to rev 1899cc3141fea25dd31be20ba6a317c18f1049a8 (the merged squash commit of tensor4all/t4a-cuda-kernels#47, on that repository's default branch) only. The constant operands and compare/select of the fusion vocabulary (FusionOperand::Const, FusionOp::Select, ABI 17) are on that commit but in no published release. cargo publish strips git/rev and keeps version = \"=0.5.0\", which does not exist on crates.io yet. Remove this entry, drop git/rev and keep \"=0.5.0\" once t4a-cuda-kernels 0.5.0 is published from the merged revision; do not release tenferro before that."
+reason = "Scoped to rev 1899cc3141fea25dd31be20ba6a317c18f1049a8 (the merged squash commit of tensor4all/t4a-cuda-kernels#47, on that repository's default branch) only. The constant operands and compare/select of the fusion vocabulary (FusionOperand::Const, FusionOp::Select, ABI 17) and the tiled layout-taking elementwise entries (ABI 16, #46) are on that commit but in no published release. cargo publish strips git/rev and keeps version = \"=0.5.0\", which does not exist on crates.io yet. Remove this entry, drop git/rev and keep \"=0.5.0\" once t4a-cuda-kernels 0.5.0 is published from the merged revision; do not release tenferro before that."
 issue = "https://github.com/tensor4all/tenferro-rs/issues/2971"

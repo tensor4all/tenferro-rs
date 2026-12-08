@@ -111,6 +111,7 @@ mod runtime_adapter;
 pub use runtime_adapter::{cuda_runtime_engine_registration, cuda_runtime_hardware_class};
 mod storage;
 mod structural;
+mod tiled_route;
 mod transfer;
 pub(crate) mod vendor;
 
@@ -129,6 +130,7 @@ pub use publication::{
 pub use runtime::{
     CudaRuntime, CudaRuntimeIdentity, PinnedStagingStats, DEFAULT_PINNED_STAGING_LIMIT_BYTES,
 };
+pub use tiled_route::TILED_MAX_SHARED_BYTES;
 pub use transfer::{download_pending, download_tensor, upload_pending, upload_tensor};
 pub use vendor::{Cublas, GemmRequest};
 

@@ -7,9 +7,14 @@ compiles and only leaves code behind, which no `cargo check` lane can see. With 
 scan runs on a `full` build and must find some, so a mangling change cannot turn the check vacuous.
 
 With `--strided` the scan also covers the strided and tcontract crates. That is an opt-in
-diagnostic and never fails the run: the published tcontract-rs still instantiates f32 code
-without a `dtype-*` gate, so the f64/c64-only probe carries f32 symbols from there (tenferro-rs#2910).
-It becomes blocking once tcontract-rs gates them and a release is adopted here.
+diagnostic and never fails the run (tenferro-rs#2910). Two counts are printed: every symbol that
+names a strided-*/tcontract-* item and an f32 type (this includes std / rayon / threadteam
+generics instantiated on those types, so it is noisy), and the "owned" subset whose demangled
+path starts in a strided-*/tcontract-* crate. On strided-* 0.18.0 / tcontract-kernel 0.17.0 the
+owned subset is not yet zero (`strided_basic::block`, `raw_ops`, `map_view`,
+`tcontract_kernel::select`), so the scan stays diagnostic. It becomes blocking once the owned
+count is zero on an adopted release (tcontract 0.20.0 / tcontract-kernel 0.18.0 need a cpueinsum
+release that depends on them).
 """
 
 from __future__ import annotations
@@ -26,6 +31,8 @@ PROBE = ROOT / "scripts" / "size-probe"
 F32 = re.compile(r"(?:<f32>|Complex<f32>|<f32,|,\s*f32>|Complex32)")
 TENFERRO = re.compile(r"tenferro_(?:cpu|cpu_basic|cpu_fused|internal_cpu_kernels|linalg|einsum|fft)")
 STRIDED = re.compile(r"(?:strided_(?:basic|kernel|fused|perm|nn)|tcontract_\w+|tcontract::)")
+OWNED = re.compile(r"^(?:<)*(?:strided_(?:basic|kernel|fused|perm|nn)|tcontract_\w+|tcontract)::"
+                   r"|<[^<>]*\bas (?:strided_|tcontract)")
 
 
 def build(features: str, target_dir: Path) -> Path:
@@ -67,8 +74,11 @@ def main() -> int:
         extra = offending_symbols(reduced, STRIDED)
         for line in extra[:20]:
             print(line[:200])
+        owned = [line for line in extra if OWNED.search(line.split(" ", 2)[-1])]
         print(f"diagnostic (non-blocking): {len(extra)} f32 / Complex<f32> strided-* / tcontract-* "
-              "symbols in the f64/c64-only probe")
+              f"symbols in the f64/c64-only probe, {len(owned)} of them owned by those crates")
+        for line in owned[:20]:
+            print("owned:", line[:200])
     if found:
         print(f"FAIL: {len(found)} f32 / Complex<f32> tenferro symbols in the f64/c64-only probe")
         return 1

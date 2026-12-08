@@ -541,6 +541,27 @@ def unpublished_pin_finding(name: str, requirement: str, package: str) -> Findin
     )
 
 
+def unresolved_pin_finding(
+    name: str, requirement: str, package: str, versions: Iterable[str]
+) -> Finding:
+    """A git pin whose requirement no crates.io release of the package satisfies.
+
+    The package is published, but the pinned version is not (or a pre-release is
+    the only match). `cargo publish` keeps the version and drops the `git`
+    source, so the released crate cannot resolve the pin. The finding is an
+    error unless a reviewed exception covers the package, which downgrades it to
+    a visible warning.
+    """
+
+    available = ", ".join(sorted(versions)) or "none"
+    return Finding(
+        "error",
+        f"{name} {requirement!r} is pinned to {package}, which has no satisfying "
+        f"crates.io release (available: {available}); cargo publish cannot "
+        "resolve it from the registry",
+    )
+
+
 def check(root: Path = ROOT, *, helper: Mapping | None = None, client=None) -> tuple[list[Finding], list[Finding]]:
     """Run the check for every git pin and return failures and warnings."""
 
@@ -568,10 +589,23 @@ def check(root: Path = ROOT, *, helper: Mapping | None = None, client=None) -> t
         versions = client.versions(dependency.package)
         resolved = effective_version(requirement.raw, versions)
         if resolved is None:
-            raise PinContentError(
-                f"no crates.io version of {dependency.package} satisfies "
-                f"{requirement.raw!r} (available: {sorted(versions)})"
+            reports.append(
+                Report(
+                    dependency.package,
+                    requirement.raw,
+                    pinned.declared_version,
+                    "",
+                    (
+                        unresolved_pin_finding(
+                            dependency.name,
+                            requirement.raw,
+                            dependency.package,
+                            versions,
+                        ),
+                    ),
+                )
             )
+            continue
         archive_files, archive_manifest = registry_archive(client, dependency.package, resolved)
         findings = compare_pin(
             pinned=pinned,
