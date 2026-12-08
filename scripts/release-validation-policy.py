@@ -61,7 +61,6 @@ RELEASE_HELPER_PATHS = frozenset(
         "scripts/check-stack-versions.py",
         "scripts/test-check-stack-versions.py",
         "scripts/git-pin-content-exceptions.toml",
-        "scripts/stack-version-exceptions.toml",
         "scripts/release-validation-policy.py",
         "scripts/ci/run_profile.py",
         "scripts/test-release-publish.py",
