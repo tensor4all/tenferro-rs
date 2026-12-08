@@ -67,6 +67,23 @@ pub(crate) fn tiled_refusal(out: &Layout, operands: &[&Layout]) -> Option<TiledR
     None
 }
 
+/// The tile axes when the launch may take the tiled entries: `select_tile_axes` picks them and
+/// [`tiled_refusal`] finds no offset, broadcast or batch axis. `None` keeps the launch on the
+/// layout-taking strided entry. This is the only gate the call sites in
+/// `structural/elementwise_layout.rs` consult.
+pub(crate) fn tiled_axes(out: &Layout, operands: &[&Layout]) -> Option<t4a_cuda_kernels::TileAxes> {
+    if tiled_refusal(out, operands).is_some() {
+        return None;
+    }
+    let refs: Vec<_> = operands.iter().map(|layout| layout.as_ref()).collect();
+    t4a_cuda_kernels::select_tile_axes(out, &refs)
+}
+
+/// The per-block shared-memory budget the kernels' tiled planner checks a launch against
+/// (`DEFAULT_SHARED_BYTES` of the pinned kernels crate): each staged tile takes
+/// `ELEMENTWISE_TILE * (ELEMENTWISE_TILE + 1)` elements per staged operand.
+pub const TILED_MAX_SHARED_BYTES: u64 = t4a_cuda_kernels::DEFAULT_SHARED_BYTES;
+
 /// The explicit refusal a tiled dispatcher method returns for a launch it does not serve.
 ///
 /// # Errors

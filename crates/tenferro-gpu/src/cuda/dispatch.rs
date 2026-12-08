@@ -1209,8 +1209,8 @@ impl Dispatcher {
                 Arg::U32(dst_dtype.tag() as u32),
                 Arg::U32(src_dtype.tag() as u32),
                 Arg::I32(op.tag()),
-                Arg::I32(axes.x as i32),
-                Arg::I32(axes.y as i32),
+                Arg::I32(tile_axis(axes.x)?),
+                Arg::I32(tile_axis(axes.y)?),
             ],
         )
     }
@@ -1263,8 +1263,8 @@ impl Dispatcher {
                 layout_arg(&rhs_layout),
                 Arg::U32(dtype.tag() as u32),
                 Arg::I32(op.tag()),
-                Arg::I32(axes.x as i32),
-                Arg::I32(axes.y as i32),
+                Arg::I32(tile_axis(axes.x)?),
+                Arg::I32(tile_axis(axes.y)?),
                 status,
             ],
         )
@@ -1463,6 +1463,16 @@ fn launch_config(plan: &t4a_cuda_kernels::Launch) -> LaunchConfig {
 }
 
 /// A planner refusal as the seam's typed cause.
+/// A tile axis index as the ABI's `i32`, refusing rather than wrapping.
+fn tile_axis(axis: impl TryInto<i32>) -> crate::Result<i32> {
+    axis.try_into().map_err(|_| {
+        crate::Error::runtime_state(
+            "cuda tiled elementwise",
+            "tile axis exceeds i32".to_string(),
+        )
+    })
+}
+
 fn plan_error(error: t4a_cuda_kernels::Error) -> crate::Error {
     match error {
         // A planner refusal about the operation or dtype is the backend not serving the

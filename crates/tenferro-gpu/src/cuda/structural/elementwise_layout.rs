@@ -31,7 +31,8 @@
 //! `Dispatcher::tiled_{unary,binary}` return `Error::Unsupported` for them. The two routes can
 //! differ only in a NaN's payload and in speed. Backed by the host tests in
 //! `cuda/tiled_route.rs` (`an_offset_operand_is_refused_…`, `a_broadcast_operand_is_refused`,
-//! `a_batched_launch_is_refused`) and by the device test
+//! `a_batched_launch_is_refused`, and `tiled_axes_keeps_a_*_on_the_strided_entry` for the gate the
+//! call sites use) and by the device test
 //! `offset_transposed_operands_on_the_strided_route_match_the_compact_copy` in
 //! `gpu_strided_reads_in_place.rs` (offset operand, strided route only, bit-identical to a compact
 //! copy; ignored without a device; it does not exercise the tiled entries).
@@ -44,21 +45,11 @@
 use t4a_cuda_kernels::{Entry, Layout};
 use tenferro_tensor::{DType, TensorRead};
 
-use super::super::tiled_route::tiled_refusal;
+use super::super::tiled_route::tiled_axes;
 use super::{
     allocation_len, catalogue_extents, catalogue_strides, compact_strides, kernel_dtype,
     region_is_flat, storage_of, CudaEngine, Region, Resolved,
 };
-
-/// The tile axes when the launch may take the tiled entries: `select_tile_axes` picks them and
-/// `tiled_refusal` finds no offset, broadcast or batch axis (see `cuda/tiled_route.rs`).
-fn tiled_axes(out: &Layout, operands: &[&Layout]) -> Option<t4a_cuda_kernels::TileAxes> {
-    if tiled_refusal(out, operands).is_some() {
-        return None;
-    }
-    let refs: Vec<_> = operands.iter().map(|layout| layout.as_ref()).collect();
-    t4a_cuda_kernels::select_tile_axes(out, &refs)
-}
 
 /// One elementwise operand, resolved for its launch.
 pub(super) enum ElementwiseOperand<'v> {
