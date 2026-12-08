@@ -65,7 +65,9 @@ still report on it, and branch protection reads the latest run of each context.
 They therefore do not publish an unconditional success there:
 `scripts/ci/edit_noop_gate.py` mirrors the conclusion of the same context in the
 latest real (non-edit) run on the head and fails closed when that run failed, is
-unfinished or does not exist; the next real run republishes the context.
+unfinished or does not exist; the next real run republishes the context. Such an
+edit runs in its own concurrency group without `cancel-in-progress`, so it never
+cancels the real run validating the head.
 
 ## Shared command profiles
 

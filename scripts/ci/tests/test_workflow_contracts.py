@@ -152,6 +152,16 @@ def evaluate_template(
     )
 
 
+def concurrency_settings(text: str) -> tuple[str, str]:
+    """Return a workflow's top-level concurrency `group` and `cancel-in-progress`."""
+
+    block = text.split("\nconcurrency:\n", 1)[1]
+    group = re.search(r"^  group: (.*)$", block, re.MULTILINE)
+    cancel = re.search(r"^  cancel-in-progress: (.*)$", block, re.MULTILINE)
+    assert group is not None and cancel is not None
+    return group.group(1).strip(), cancel.group(1).strip()
+
+
 class WorkflowContractTests(unittest.TestCase):
     # The one documented jammy exception (#2735): noble's mpich 4.2 links
     # libmpich against PMIx while its hydra `mpiexec` serves only PMI, so a
@@ -491,6 +501,36 @@ class WorkflowContractTests(unittest.TestCase):
                             False,
                             f"{path}:ci-fork same-repo {action}",
                         )
+
+            with self.subTest(workflow=path, invariant="an edit cancels no real run"):
+                # A shared group with `cancel-in-progress` let a title/body edit
+                # cancel the real run validating the same head (#3006 review).
+                group, cancel = concurrency_settings(text)
+                real_groups = {
+                    evaluate_template(group, action, base_changed)
+                    for action, base_changed in (
+                        ("opened", False),
+                        ("synchronize", False),
+                        ("reopened", False),
+                        ("edited", True),
+                    )
+                }
+                self.assertEqual(len(real_groups), 1, f"{path}: {real_groups}")
+                self.assertNotIn(
+                    evaluate_template(group, "edited", False), real_groups, path
+                )
+                for action, base_changed, expected in (
+                    ("opened", False, "true"),
+                    ("synchronize", False, "true"),
+                    ("reopened", False, "true"),
+                    ("edited", True, "true"),
+                    ("edited", False, "false"),
+                ):
+                    self.assertEqual(
+                        evaluate_template(cancel, action, base_changed).lower(),
+                        expected,
+                        f"{path}: cancel-in-progress for {action} base={base_changed}",
+                    )
 
             with self.subTest(workflow=path, context="names unchanged"):
                 for name in (

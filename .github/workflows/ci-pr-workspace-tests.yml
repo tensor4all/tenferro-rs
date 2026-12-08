@@ -23,9 +23,12 @@ on:
 permissions:
   contents: read
 
+# A title or body edit takes its own `-edit` group and never cancels: sharing the
+# group with `cancel-in-progress` let an edit cancel the real run validating the
+# same head (#3006 review). A base retarget is a real run and keeps the PR group.
 concurrency:
-  group: ci-pr-${{ github.event.pull_request.number || github.sha }}
-  cancel-in-progress: true
+  group: ci-pr-${{ github.event.pull_request.number || github.sha }}${{ github.event.action == 'edited' && github.event.changes.base == null && '-edit' || '' }}
+  cancel-in-progress: ${{ github.event.action != 'edited' || github.event.changes.base != null }}
 
 jobs:
   changes:

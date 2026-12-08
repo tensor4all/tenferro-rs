@@ -31,9 +31,12 @@ permissions:
   checks: read
   contents: read
 
+# A title or body edit takes its own `-edit` group and never cancels: sharing the
+# group with `cancel-in-progress` let an edit cancel a `cuda-gate` mid-wait
+# (#3006 review). A base retarget is a real run and keeps the ref group.
 concurrency:
-  group: ci-gpu-${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: true
+  group: ci-gpu-${{ github.workflow }}-${{ github.ref }}${{ github.event.action == 'edited' && github.event.changes.base == null && '-edit' || '' }}
+  cancel-in-progress: ${{ github.event.action != 'edited' || github.event.changes.base != null }}
 
 env:
   CARGO_TERM_COLOR: always
