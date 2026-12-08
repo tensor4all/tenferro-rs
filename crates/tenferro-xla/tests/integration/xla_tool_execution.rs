@@ -12,6 +12,28 @@ const RUN_HLO_MODULE_ENV: &str = "TENFERRO_XLA_RUN_HLO_MODULE";
 const RUN_HLO_PLATFORM_ENV: &str = "TENFERRO_XLA_RUN_HLO_PLATFORM";
 
 #[test]
+fn xla_tool_modules_lower_to_stablehlo_without_tool() {
+    let dot_add_reduce = stablehlo_dot_add_reduce_module();
+    assert!(dot_add_reduce
+        .as_str()
+        .contains("func.func @main(%arg0: tensor<2x3xf32>, %arg1: tensor<3x4xf32>)"));
+
+    let nary_einsum = stablehlo_nary_einsum_module();
+    assert_eq!(
+        nary_einsum
+            .as_str()
+            .matches("stablehlo.dot_general")
+            .count(),
+        2
+    );
+
+    let phase_one = stablehlo_phase_one_elementwise_module();
+    assert!(phase_one
+        .as_str()
+        .contains("func.func @main(%arg0: tensor<4xf32>) -> tensor<4xf32>"));
+}
+
+#[test]
 fn generated_stablehlo_executes_with_xla_run_hlo_module_when_configured() {
     let Some(config) = XlaToolConfig::from_env() else {
         return;
@@ -109,8 +131,8 @@ fn run_hlo_module(config: &XlaToolConfig, prefix: &str, module: &tenferro_xla::S
 
 fn stablehlo_dot_add_reduce_module() -> tenferro_xla::StableHloModule {
     let trace = tenferro_runtime::TraceContext::new();
-    let lhs = trace.input_symbolic_shape(DType::F32, 2).unwrap();
-    let rhs = trace.input_symbolic_shape(DType::F32, 2).unwrap();
+    let lhs = trace.input_concrete_shape(DType::F32, &[2, 3]).unwrap();
+    let rhs = trace.input_concrete_shape(DType::F32, &[3, 4]).unwrap();
     let dot = lhs
         .dot_general(
             &rhs,
@@ -157,7 +179,7 @@ fn stablehlo_nary_einsum_module() -> tenferro_xla::StableHloModule {
 
 fn stablehlo_phase_one_elementwise_module() -> tenferro_xla::StableHloModule {
     let trace = tenferro_runtime::TraceContext::new();
-    let x = trace.input_symbolic_shape(DType::F32, 1).unwrap();
+    let x = trace.input_concrete_shape(DType::F32, &[4]).unwrap();
     let positive = x.abs().unwrap().exp().unwrap();
     let analytic = positive
         .log()
