@@ -101,6 +101,7 @@ mod engine;
 mod event_domain;
 mod fusion;
 mod launch;
+mod live_trace;
 mod pending;
 mod pinned;
 mod publication;
@@ -121,6 +122,7 @@ pub use cutensor::{Contraction, Cutensor, Operand};
 pub use engine::{CudaEngine, CudaEngineError};
 pub use fusion::PreparedFusion;
 pub use launch::{device_buffer, layout_arg, KernelModules};
+pub use live_trace::LiveBytesTrace;
 pub use pending::{PendingDownload, PendingUpload, RejectedTransfer, TransferSubmitError};
 pub use pinned::PinnedHostBuffer;
 pub use publication::{

@@ -442,6 +442,38 @@ const MAX_RETIRING_PLANS: usize = SMALL_DEVICE_CACHED_PLANS;
 /// also keeps the `i32` label counter in `dot_modes` from overflowing.
 pub(crate) const MAX_TENSOR_MODES: usize = i32::MAX as usize;
 
+/// Share of the device's memory the contraction workspace may take by default: 1/16.
+const WORKSPACE_CAP_DIVISOR: u64 = 16;
+
+/// The cap on the cuTENSOR contraction workspace of a device with `total_memory_bytes`.
+///
+/// `CUTENSOR_WORKSPACE_DEFAULT` recommends scratch that can reach the size of the largest
+/// operand (a transpose-GEMM-transpose plan stages permuted copies of it); on a 2^30-element
+/// complex64 contraction that is one more 8 GiB tensor live next to the operands and the
+/// result, and the handle keeps it for its lifetime (#2998). `override_mib` is
+/// `TENFERRO_CUTENSOR_WORKSPACE_MIB`: `Some(0)` removes the cap, any other value sets it in
+/// MiB. Without it the cap is 1/16 of the device. A plan whose minimum workspace exceeds the
+/// cap still gets that minimum ([`bounded_workspace`]).
+fn workspace_cap_bytes(override_mib: Option<u64>, total_memory_bytes: u64) -> Option<u64> {
+    match override_mib {
+        Some(0) => None,
+        Some(mib) => Some(mib.saturating_mul(1 << 20)),
+        None if total_memory_bytes == 0 => None,
+        None => Some(total_memory_bytes / WORKSPACE_CAP_DIVISOR),
+    }
+}
+
+/// The workspace limit for a plan whose library estimates are `recommended` and `minimum`.
+///
+/// Never above `recommended` and never below `minimum` (a limit under the minimum would make
+/// plan creation fail); otherwise the cap.
+fn bounded_workspace(recommended: u64, minimum: u64, cap: Option<u64>) -> u64 {
+    match cap {
+        Some(cap) => cap.max(minimum).min(recommended),
+        None => recommended,
+    }
+}
+
 /// A cached plan and the workspace it was planned with.
 struct CachedPlan {
     descriptors: [ct::cutensorTensorDescriptor_t; 4],
@@ -673,6 +705,9 @@ pub struct Cutensor {
     /// A workspace per plan would keep a device allocation alive for each shape.
     workspace: Option<DeviceBuffer>,
     workspace_bytes: u64,
+    /// Upper bound on the contraction workspace, from [`workspace_cap_bytes`]; `None` is
+    /// unbounded.
+    workspace_cap: Option<u64>,
     /// How many plans this handle caches, from [`plan_cache_bound`].
     max_cached_plans: usize,
     cold_plans: u64,
@@ -719,11 +754,25 @@ impl Cutensor {
             retiring: std::collections::VecDeque::new(),
             workspace: None,
             workspace_bytes: 0,
+            workspace_cap: workspace_cap_bytes(
+                std::env::var("TENFERRO_CUTENSOR_WORKSPACE_MIB")
+                    .ok()
+                    .and_then(|value| value.trim().parse::<u64>().ok()),
+                total_memory,
+            ),
             cold_plans: 0,
             warm_hits: 0,
             library,
             vtable,
         })
+    }
+
+    /// Bytes of the handle's contraction workspace (0 before the first contraction), for
+    /// attributing device memory to the library's scratch next to
+    /// [`CudaRuntime::stats`](super::CudaRuntime::stats) (#2998).
+    #[doc(hidden)]
+    pub fn workspace_bytes(&self) -> u64 {
+        self.workspace_bytes
     }
 
     /// The number of plans this handle caches before it evicts, from the device's memory.
@@ -1239,6 +1288,7 @@ impl Cutensor {
         let data_type = data_type_of(dtype)?;
         let compute = self.compute_descriptor(dtype)?;
         let vtable = &self.vtable;
+        let workspace_cap = self.workspace_cap;
         let mut operands: [Option<Operand<'_>>; 4] =
             [Some(request.a), Some(request.b), request.c, Some(request.d)];
         let mut build = PlanBuild::new(&self.runtime, vtable);
@@ -1342,6 +1392,25 @@ impl Cutensor {
                             "contract",
                             "cutensorEstimateWorkspaceSize",
                         )?;
+                        if workspace_cap.is_some_and(|cap| workspace_bytes > cap) {
+                            // The recommended workspace is above the cap: ask what the
+                            // library needs at least, so the plan can fall back to an
+                            // algorithm that needs less scratch (#2998).
+                            let mut minimum = 0u64;
+                            check(
+                                (vtable.estimate_workspace_size)(
+                                    handle,
+                                    build.operation,
+                                    build.preference,
+                                    ct::cutensorWorksizePreference_t::CUTENSOR_WORKSPACE_MIN,
+                                    &mut minimum,
+                                ),
+                                "contract",
+                                "cutensorEstimateWorkspaceSize",
+                            )?;
+                            workspace_bytes =
+                                bounded_workspace(workspace_bytes, minimum, workspace_cap);
+                        }
                         Ok(workspace_bytes)
                     })
                     .map_err(|error| GpuError::Unavailable {
