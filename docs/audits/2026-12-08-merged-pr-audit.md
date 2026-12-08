@@ -10,6 +10,36 @@ and no audited PR or issue was commented on, labelled, edited or closed.
 hits fall inside the window; the earliest merge is #2026 at
 `2026-10-08T07:25:53Z`, the latest is #2997 at `2026-12-08T04:24:08Z`.
 
+## Premises and limits
+
+Four statements bound every number below. Each is used, not re-derived, by the
+sections that follow.
+
+- **(a) The branch protection quoted here is today's.** It was read on
+  2026-12-08 and describes the protection on `main` at that moment. GitHub's
+  branch-protection endpoint exposes only the current state and has no edit
+  history, and the organisation audit log is not readable from this session, so
+  the required set **in force at each merge is not established**. What is
+  established, per head, is which contexts actually reported and what they
+  concluded.
+- **(b) `verdict at head` postdates almost all of the window.** The context is
+  produced by `.github/workflows/xreview-labels.yml`, which enters the
+  repository on 2026-12-06 (`a514c1da8`, #2960, on top of #2959) and first
+  reports as a check run on #2964 (merged 2026-12-06T10:22:46Z). On the 503
+  heads that merged earlier it does not exist as a check at all, so its absence
+  there is not a gate that failed to report; whether it was nevertheless
+  *listed* as required before it existed cannot be read ((a)).
+- **(c) "A required context had not reported at the merge" is not the same as
+  an override.** A head merged before a context reports and a head merged with
+  an administrator bypass are indistinguishable in every readable endpoint; the
+  window has 3 such merges and 0 red required contexts at merge (detail below),
+  and this audit does not call any of them a bypass.
+- **(d) Check runs are mutable and supersession is silent.** A re-run writes a
+  new run on the same SHA and the replaced run leaves no record tied to the
+  merge instant, so "red at merge" means: the latest run per check name among
+  runs with `started_at <= mergedAt` (definition below). A run superseded before
+  the merge is invisible here, which makes the 73-row appendix a lower bound.
+
 ## Method
 
 - Enumeration: `search(query: "repo:tensor4all/tenferro-rs is:pr is:merged merged:>=2026-10-07", type: ISSUE)`
@@ -607,9 +637,15 @@ run at all before the merge and reported red afterwards.
   object at all.
 - `xreview:done` is set on 105 PRs; 13 of them have neither a review nor a
   non-bot comment naming the merged head (#2698, #2734, #2737, #2738, #2739,
-  #2744, #2747, #2753, #2755, #2833, #2836, #2839, #2906).
+  #2744, #2747, #2753, #2755, #2833, #2836, #2839, #2906). All 13 labels were
+  applied by `shinaoka` himself — a `User` account, not a bot — 25 s to 2 h 50 min
+  before the merge (detail below), so on those rows the label records the merging
+  maintainer's own sign-off, not a third-party verdict.
 - `verdict at head` had no run before the merge on 503 of 518 heads; 3 PRs were
-  merged with no required context reported at all (#2183, #2231, #2232).
+  merged with no required context reported at all (#2183, #2231, #2232). The
+  first red on those heads arrives 70 s and 74 s *after* the merge, and #2183's
+  head never gets `CI gate (PR workspace tests)` or `macOS workspace tests` at all
+  (detail below).
 - Red required check at merge: **0**. The two required reds in the window are
   #2231 and #2232, whose `macOS workspace tests` (plus `coverage` and
   `CI gate (PR workspace tests)`) first reported 296 s and 319 s *after* the
@@ -618,13 +654,125 @@ run at all before the merge and reported red afterwards.
   before the merge, 9 only after). 4 carry `ci-override` (#2992, #2994, #2978,
   #2997), so 69 of the 73 have no override record; the label is also on 2 PRs
   with no red check at merge (#2976, #2979).
-- Line-initial `Model:`: 162 of 518 (356 missing).
+- Line-initial `Model:`: 162 of 518 (356 missing). None of the 518 is
+  bot- or dependabot-authored (all ten authors are `User` accounts), so the
+  denominator does not shrink: 31.3 %, and 17 of the 42 non-maintainer PRs
+  (40 %) carry the line (detail below).
 - Closing line: 150 PRs name an issue with a line-initial `Closes|Fixes|Resolves`;
   176 references, 175 distinct issues, all closed now. 368 PRs name none.
 - Contributors: 8 of 10 authors are org members; the 2 outside collaborators
   (repo `read`) are `fredriksknese` (#2724) and `Fanerst` (#2717), both squash
   merged by `shinaoka`. Every merge was done by `shinaoka` (498) or
   `terasakisatoshi` (20).
+
+## Detail — who set `xreview:done` on the 13
+
+The label event from `repos/tensor4all/tenferro-rs/issues/<n>/timeline`
+(`event: labeled`, `label.name: xreview:done`). "Lead time" is the merge time
+minus the label time.
+
+| PR | labelled by | labelled at (UTC) | merged at (UTC) | lead time |
+|---|---|---|---|---|
+| #2698 | `shinaoka` | 2026-11-21T11:50:18Z | 2026-11-21T14:39:58Z | 2 h 49 min 40 s |
+| #2734 | `shinaoka` | 2026-11-25T21:30:52Z | 2026-11-25T22:21:51Z | 50 min 59 s |
+| #2737 | `shinaoka` | 2026-11-26T01:00:48Z | 2026-11-26T01:17:25Z | 16 min 37 s |
+| #2738 | `shinaoka` | 2026-11-26T01:45:37Z | 2026-11-26T01:48:39Z | 3 min 02 s |
+| #2739 | `shinaoka` | 2026-11-26T03:06:27Z | 2026-11-26T03:18:10Z | 11 min 43 s |
+| #2744 | `shinaoka` | 2026-11-26T09:00:44Z | 2026-11-26T09:36:11Z | 35 min 27 s |
+| #2747 | `shinaoka` | 2026-11-27T01:31:07Z | 2026-11-27T01:32:00Z | 53 s |
+| #2753 | `shinaoka` | 2026-11-27T00:52:46Z | 2026-11-27T00:53:19Z | 33 s |
+| #2755 | `shinaoka` | 2026-11-27T01:15:28Z | 2026-11-27T01:21:10Z | 5 min 42 s |
+| #2833 | `shinaoka` | 2026-12-01T02:15:35Z | 2026-12-01T02:18:00Z | 2 min 25 s |
+| #2836 | `shinaoka` | 2026-12-01T04:00:17Z | 2026-12-01T04:02:14Z | 1 min 57 s |
+| #2839 | `shinaoka` | 2026-12-01T07:45:34Z | 2026-12-01T07:47:40Z | 2 min 06 s |
+| #2906 | `shinaoka` | 2026-12-04T05:52:01Z | 2026-12-04T05:52:26Z | 25 s |
+
+`GET /users/shinaoka` returns `"type": "User"`; no label event on any of the 13
+has a bot actor, and none of the 13 has a second `xreview:done` event. The
+label is therefore a self-applied record, and the interval to the merge (25 s in
+the shortest case) is the signature of the maintainer labelling immediately
+before merging, not of a review that happened elsewhere in the record.
+
+## Detail — the 3 merges with no required context reported
+
+`mergedAt`, and every required context of today's protection ((a)) that has a
+run on the merged head, with its first `started_at` and `completed_at` relative
+to the merge. "ABSENT" = no run on that head, before or after the merge.
+
+**#2183** — merged 2026-10-17T05:54:14Z, head `78c120321017`. The head carries 8
+checks in total (`CI configuration checks`, `Classify CI change`,
+`cargo test (blas inject)`, `clippy`, `coverage`, `docs-site`, `rustfmt`,
+`tensor core dependency boundary`).
+
+| required context | at merge | first start | first conclusion |
+|---|---|---|---|
+| `rustfmt` | not reported | +7 s | success, +35 s |
+| `coverage` | not reported | +7 s | success, +305 s |
+| `docs-site` | not reported | +7 s | success, +421 s |
+| `CI gate (PR workspace tests)` | ABSENT | — | — |
+| `macOS workspace tests` | ABSENT | — | — |
+| `verdict at head` | ABSENT (did not exist, (b)) | — | — |
+
+**#2231** — merged 2026-10-21T09:47:01Z, head `fb7b5b95df7c`.
+
+| required context | at merge | first start | first conclusion |
+|---|---|---|---|
+| `rustfmt` | not reported | +9 s | success, +27 s |
+| `coverage` | not reported | +10 s | **failure, +296 s** |
+| `docs-site` | not reported | +9 s | success, +388 s |
+| `CI gate (PR workspace tests)` | not reported | +504 s | success, +508 s |
+| `macOS workspace tests` | not reported | +11 s | **failure, +70 s** |
+| `verdict at head` | ABSENT (did not exist, (b)) | — | — |
+
+**#2232** — merged 2026-10-21T10:13:29Z, head `f1d4d8d961ff`.
+
+| required context | at merge | first start | first conclusion |
+|---|---|---|---|
+| `rustfmt` | not reported | +11 s | success, +30 s |
+| `coverage` | not reported | +11 s | success, +330 s |
+| `docs-site` | not reported | +11 s | success, +445 s |
+| `CI gate (PR workspace tests)` | not reported | +315 s | **failure, +319 s** |
+| `macOS workspace tests` | not reported | +11 s | **failure, +74 s** |
+| `verdict at head` | ABSENT (did not exist, (b)) | — | — |
+
+At the three merge instants not one required context had a conclusion on the
+head: the three heads were merged between the push and the first report, and the
+first red arrives 70 s (#2231, `macOS workspace tests`), 74 s (#2232) and 296 s
+(#2231, `coverage`) after the merge. #2183 is the different case — its head never
+produced `CI gate (PR workspace tests)` or `macOS workspace tests` at all, so
+two of today's six contexts had no signal on that merge, before or after it.
+
+Whether the protection in force on those three dates listed the contexts that
+never reported, and whether the merge used the `enforce_admins: false` escape,
+**is not readable**: no endpoint carries a protection edit history ((a)), and
+GitHub keeps no bypass record for a merge whose context had not reported ((c)).
+The audit states the timeline and stops there.
+
+## Detail — `Model:` coverage without a bot in the denominator
+
+`GET /users/<login>` returns `"type": "User"` for all ten authors of the 518
+PRs. No author is a bot account and no PR in the window is dependabot's, so
+removing bots from the denominator removes nothing: **162 of 518 (31.3 %)** have
+a line-initial `Model:`, 356 do not.
+
+| author | PRs | with `Model:` | share |
+|---|---|---|---|
+| `shinaoka` | 476 | 145 | 30 % |
+| `terasakisatoshi` | 20 | 0 | 0 % |
+| `Ryo-wtnb11` | 6 | 2 | 33 % |
+| `MartinMikkelsen` | 5 | 5 | 100 % |
+| `lingrui96` | 3 | 3 | 100 % |
+| `frankebel` | 3 | 3 | 100 % |
+| `SamuelBadr` | 2 | 2 | 100 % |
+| `bschindler37` | 1 | 0 | 0 % |
+| `fredriksknese` | 1 | 1 | 100 % |
+| `Fanerst` | 1 | 1 | 100 % |
+
+Excluding the maintainer's own 476, the remaining 42 PRs carry the line 17
+times (40 %); the two outside collaborators (`fredriksknese` #2724,
+`Fanerst` #2717) both have it. The 356 missing rows are therefore concentrated
+in the maintainer's own PRs (331 of 476), which is what a line written by a
+review-gate on *other* people's PRs would look like.
 
 ## Appendix — the 73 PRs with a red non-required check at merge
 
