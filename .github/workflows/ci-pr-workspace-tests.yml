@@ -9,7 +9,8 @@ on:
     # carries `changes.base`; with the default activity types no run is created
     # and the required contexts this workflow publishes never exist at that
     # head (#2996). A title/body/label edit also arrives as `edited` without
-    # `changes.base`; the job conditions below turn that one away.
+    # `changes.base`; the job conditions below turn that one away, while the two
+    # jobs that publish a required context report an explicit no-op instead.
     types: [opened, synchronize, reopened, edited]
   # No `push` trigger: the PR head already passed these jobs. The nightly run on
   # main is the full (macOS included) validation and the run that saves the
@@ -423,11 +424,16 @@ jobs:
   ci-gate:
     name: CI gate (PR workspace tests)
     needs: [changes, ci-fork, ci-maintainer, extensions, api-surface, mpi]
-    if: always() && (github.event.action != 'edited' || github.event.changes.base != null)
+    # No base-retarget guard here: this job publishes a required context, and a
+    # required job never disappears (docs/design/change-aware-ci.md). An edit
+    # without a base change reports the successful no-op below instead.
+    if: always()
     runs-on: ubuntu-24.04
     steps:
       - name: Require selected workspace and extension tests
         env:
+          ACTION: ${{ github.event.action }}
+          BASE_CHANGED: ${{ github.event.changes.base != null }}
           CHANGE_RESULT: ${{ needs.changes.result }}
           FORK_RESULT: ${{ needs.ci-fork.result }}
           MAINTAINER_RESULT: ${{ needs.ci-maintainer.result }}
@@ -437,6 +443,10 @@ jobs:
           RUN_WORKSPACE: ${{ needs.changes.outputs.run_workspace }}
           RUN_EXTENSIONS: ${{ needs.changes.outputs.run_extensions }}
         run: |
+          if [ "${ACTION}" = edited ] && [ "${BASE_CHANGED}" != true ]; then
+            echo "Edit without a base change: no lane was selected, nothing to revalidate."
+            exit 0
+          fi
           if [ "${CHANGE_RESULT}" != success ]; then
             echo "Change classification failed: ${CHANGE_RESULT}"
             exit 1
@@ -462,7 +472,10 @@ jobs:
   macos:
     name: macOS workspace tests
     needs: changes
-    if: always() && (github.event.action != 'edited' || github.event.changes.base != null)
+    # As with `ci-gate`: a required context keeps reporting. The guard lives in
+    # the disposition step, which reports the successful no-op for an edit that
+    # carries no base change.
+    if: always()
     runs-on: ${{ needs.changes.result == 'success' && needs.changes.outputs.run_macos == 'true' && 'macos-15' || 'ubuntu-24.04' }}
     steps:
       - uses: actions/checkout@v5
@@ -482,10 +495,16 @@ jobs:
       - name: Report macOS disposition
         if: always()
         env:
+          ACTION: ${{ github.event.action }}
+          BASE_CHANGED: ${{ github.event.changes.base != null }}
           CHANGE_RESULT: ${{ needs.changes.result }}
           RUN_MACOS: ${{ needs.changes.outputs.run_macos }}
           REASON: ${{ needs.changes.outputs.reason }}
         run: |
+          if [ "${ACTION}" = edited ] && [ "${BASE_CHANGED}" != true ]; then
+            echo "Edit without a base change: macOS tests not required."
+            exit 0
+          fi
           if [ "${CHANGE_RESULT}" != success ]; then
             echo "Change classification failed: ${CHANGE_RESULT}"
             exit 1

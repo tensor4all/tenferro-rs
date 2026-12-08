@@ -284,14 +284,27 @@ class WorkflowContractTests(unittest.TestCase):
         ".github/workflows/ci-pr-workspace-tests.yml",
         ".github/workflows/CI_gpu.yml",
     )
-    # workflow -> (the job the others need, the job publishing the aggregate)
+    # workflow -> the job the others need, the aggregate it feeds, and the jobs
+    # that publish a required context and so must keep reporting a no-op.
     BASE_RETARGET_JOBS = {
-        ".github/workflows/ci-pr-workspace-tests.yml": ("changes", "ci-gate"),
-        ".github/workflows/CI_gpu.yml": ("cuda-gate", "cuda-gate"),
+        ".github/workflows/ci-pr-workspace-tests.yml": (
+            "changes",
+            "ci-gate",
+            ("ci-gate", "macos"),
+        ),
+        # `CI GPU gate` is not a branch-protection context, and waiting again for
+        # the RunPod verdict costs up to 330 minutes, so this one skips instead.
+        ".github/workflows/CI_gpu.yml": ("cuda-gate", "cuda-gate", ()),
     }
+    # `ci-gate` and `macos` keep `always()` and report this no-op instead of
+    # disappearing (docs/design/change-aware-ci.md: a required job either runs
+    # its profile or publishes an explicit successful no-op).
+    UNRELATED_EDIT_NOOP = (
+        'if [ "${ACTION}" = edited ] && [ "${BASE_CHANGED}" != true ]; then'
+    )
 
     def test_branch_filtered_pull_requests_run_on_a_base_retarget(self) -> None:
-        """`edited` without `changes.base` starts nothing; with it, everything."""
+        """`edited` without `changes.base` starts no lane; with it, everything."""
 
         filtered = {
             str(path.relative_to(ROOT))
@@ -303,7 +316,7 @@ class WorkflowContractTests(unittest.TestCase):
 
         for path in self.BRANCH_FILTERED_PULL_REQUEST_WORKFLOWS:
             text = read(path)
-            entry, aggregate = self.BASE_RETARGET_JOBS[path]
+            entry, aggregate, always_reports = self.BASE_RETARGET_JOBS[path]
 
             with self.subTest(workflow=path, trigger="types"):
                 types = re.search(
@@ -320,8 +333,8 @@ class WorkflowContractTests(unittest.TestCase):
 
             conditions = job_conditions(text)
 
-            with self.subTest(workflow=path, guard="every pull_request job"):
-                pull_request_jobs = 0
+            with self.subTest(workflow=path, guard="every lane job"):
+                guarded = 0
                 for job, condition in conditions.items():
                     if condition is not None and (
                         "github.event_name == 'workflow_dispatch'" in condition
@@ -329,11 +342,19 @@ class WorkflowContractTests(unittest.TestCase):
                     ):
                         # A manual fallback never starts a pull_request run.
                         continue
-                    pull_request_jobs += 1
+                    if job in always_reports:
+                        # A required context keeps reporting: it runs and takes
+                        # the no-op branch there.
+                        self.assertEqual(condition, "always()", f"{path}:{job}")
+                        self.assertIn(
+                            self.UNRELATED_EDIT_NOOP, job_block(text, job), f"{path}:{job}"
+                        )
+                        continue
+                    guarded += 1
                     self.assertIsNotNone(condition, f"{path}:{job} has no job condition")
                     assert condition is not None
                     self.assertIn(BASE_RETARGET_GUARD, condition, f"{path}:{job}")
-                self.assertGreaterEqual(pull_request_jobs, 1)
+                self.assertGreaterEqual(guarded, 1)
                 self.assertIn(entry, conditions)
                 self.assertIn(aggregate, conditions)
 
@@ -341,11 +362,13 @@ class WorkflowContractTests(unittest.TestCase):
                 ("opened", False, True),
                 ("synchronize", False, True),
                 ("reopened", False, True),
-                ("edited", False, False),
+                # A required context reports on an edit; a context that is not
+                # required may skip it.
+                ("edited", False, aggregate in always_reports),
                 ("edited", True, True),
             ):
                 with self.subTest(workflow=path, action=action, base_changed=base_changed):
-                    for job in (entry, aggregate):
+                    for job in {aggregate, *always_reports}:
                         condition = conditions[job]
                         assert condition is not None
                         self.assertIs(
@@ -354,21 +377,31 @@ class WorkflowContractTests(unittest.TestCase):
                             f"{path}:{job}",
                         )
 
-            with self.subTest(workflow=path, direction="edit starts no job"):
+            with self.subTest(workflow=path, direction="edit starts no lane"):
+                self.assertIs(
+                    evaluate_condition(conditions[entry], "edited", False),
+                    False,
+                    f"{path}:{entry}",
+                )
                 for job, condition in conditions.items():
-                    if condition is None:
+                    if condition is None or job in always_reports:
                         continue
                     self.assertIs(
                         evaluate_condition(condition, "edited", False), False, job
                     )
 
             with self.subTest(workflow=path, direction="base retarget reruns"):
+                self.assertIs(
+                    evaluate_condition(conditions[entry], "edited", True),
+                    True,
+                    f"{path}:{entry}",
+                )
                 for job, condition in conditions.items():
                     if condition is None:
                         continue
                     if job in ("ci-fork", "cuda-archive", "cuda-run", "cuda-gate-manual",
                                "pre-gpu-gate"):
-                        # PR-independent jobs: fork lane, and manual fallbacks.
+                        # PR-independent jobs: the fork lane and manual fallbacks.
                         continue
                     self.assertIs(
                         evaluate_condition(condition, "edited", True), True, job

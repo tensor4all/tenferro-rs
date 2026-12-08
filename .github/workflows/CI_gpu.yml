@@ -598,9 +598,10 @@ jobs:
 
   cuda-gate:
     name: CI GPU gate
-    # A title/body/label edit is not a reason to republish this gate; a base
-    # retarget is (#2996). The other jobs of this workflow are manual fallbacks
-    # and never start a pull_request run.
+    # `CI GPU gate` is not a branch-protection context, and re-waiting for the
+    # RunPod verdict would cost the whole 90/330-minute wait, so this job skips
+    # an unrelated edit instead of reporting a no-op. The other jobs of this
+    # workflow are manual fallbacks and never start a pull_request run.
     if: >-
       always() &&
       !cancelled() &&
