@@ -23,8 +23,17 @@ and cargo-generated members (`Cargo.toml`, `Cargo.toml.orig`,
 
 The check fails closed on any difference. It warns when the requirement is not
 an exact `= X.Y.Z` pin, because a caret range can resolve to content the pinned
-revision never contained, and when an entry in
-`scripts/git-pin-content-exceptions.toml` is no longer needed.
+revision never contained.
+
+`scripts/git-pin-content-exceptions.toml` holds reviewed exceptions, each with
+package, reason, and issue. The rule for them:
+
+* while an entry is in place, one error for its package (unpublished pin,
+  unsatisfiable version, or content/wiring drift) is downgraded to a warning
+  that is printed on every run, so the accepted deviation stays visible; and
+* an entry that is stale — its package is published and resolves cleanly, so it
+  downgrades nothing — is an error. A leftover entry silently weakens the gate,
+  so the check exits 1 until the entry is removed.
 
 Examples:
     $ python3 scripts/check-git-pin-content.py
@@ -515,11 +524,11 @@ def apply_exceptions(
                 Finding("error", f"{EXCEPTIONS_PATH} names unknown package {package!r}")
             )
         elif package not in excepted:
-            warnings.append(
+            errors.append(
                 Finding(
-                    "warning",
-                    f"{EXCEPTIONS_PATH} exception for {package!r} is stale; remove it "
-                    f"({exception.issue})",
+                    "error",
+                    f"{EXCEPTIONS_PATH} exception for {package!r} is stale "
+                    f"({exception.issue}); remove the entry",
                 )
             )
     return errors, warnings
