@@ -1,12 +1,13 @@
 //! cuTENSOR contraction on the runtime's own stream, with shape-keyed plans.
 //!
-//! The handle is created once per runtime. A contraction's plan and workspace depend only
-//! on its descriptor signature — dtype, modes, extents and strides — so they are cached by
-//! exactly that signature: the first call with a signature pays descriptor creation, the
+//! The handle is created once per runtime. A contraction's plan and its workspace limit depend
+//! only on its descriptor signature — dtype, modes, extents and strides — so the plan is cached
+//! by exactly that signature: the first call with a signature pays descriptor creation, the
 //! workspace estimate and the plan build (a *cold* plan), and every later call with the
-//! same signature reuses both (a *warm* hit). A warm plan runs no cuTENSOR planning work at
+//! same signature reuses it (a *warm* hit). A warm plan runs no cuTENSOR planning work at
 //! all, which is what U3's "zero compile, zero planning on the warm path" invariant needs
-//! from the vendor side.
+//! from the vendor side. The workspace buffer itself is not cached: each call borrows one
+//! from the runtime's pool and releases it in stream order (`workspace`).
 //!
 //! Executes inside the runtime's raw scope on the runtime's stream, so the four operands
 //! and the workspace are registered in that scope and the library call is ordered with the
@@ -407,7 +408,7 @@ impl Coefficient {
     }
 }
 
-/// How many plans (and the device workspaces contractions planned with them) one handle retains
+/// How many plans (host-side handles and each plan's workspace limit) one handle retains
 /// on a device of at least [`LARGE_DEVICE_BYTES`]. Measured on a 107-plan workload: 123 / 109 / 0 /
 /// 0 evictions at bounds 32 / 64 / 128 / 256, so 128 removes them (#2706, #2777).
 const MAX_CACHED_PLANS: usize = 128;
@@ -417,7 +418,8 @@ const SMALL_DEVICE_CACHED_PLANS: usize = 32;
 /// The device memory from which [`MAX_CACHED_PLANS`] applies: 64 GiB or more, the 80 GiB class.
 /// The allocation pool's 90 % default budget lets such a workload keep 51-65 GiB resident between
 /// runs (#2706); that is the pool's idle retention, not plan memory. A plan adds only host
-/// handles plus one shared device workspace, so the plan bound costs no device memory of its own.
+/// handles (a call borrows its workspace from the pool), so the plan bound costs no device memory
+/// of its own.
 /// Smaller cards, the 48 GiB A6000/A40/L40S tier included, keep the small bound.
 const LARGE_DEVICE_BYTES: u64 = 64 << 30;
 
@@ -432,8 +434,8 @@ fn plan_cache_bound(total_memory_bytes: u64) -> usize {
 }
 /// How many evicted plans may wait at once for the stream to pass their last use.
 ///
-/// An evicted plan holds only host-side cuTENSOR handles (the workspace is shared and stays), so
-/// this bounds host memory, not device memory. It is reached only when the host runs this many
+/// An evicted plan holds only host-side cuTENSOR handles (each call borrows its own workspace),
+/// so this bounds host memory, not device memory. It is reached only when the host runs this many
 /// evictions ahead of the device; the oldest is then waited for on its own event, which leaves
 /// the work queued after it running (tenferro-rs #2706).
 const MAX_RETIRING_PLANS: usize = SMALL_DEVICE_CACHED_PLANS;
@@ -442,52 +444,14 @@ const MAX_RETIRING_PLANS: usize = SMALL_DEVICE_CACHED_PLANS;
 /// also keeps the `i32` label counter in `dot_modes` from overflowing.
 pub(crate) const MAX_TENSOR_MODES: usize = i32::MAX as usize;
 
-/// The most the handle-wide cuTENSOR contraction workspace may take: 1 GiB, unless a plan's
-/// `CUTENSOR_WORKSPACE_MIN` is larger, which a limit has to honour.
-///
-/// `CUTENSOR_WORKSPACE_DEFAULT` is what the library recommends for a plan, not what the
-/// contraction needs, and a recommendation can be as large as the contraction's operand (a plan
-/// that stages permuted copies of it). The handle grows **one** workspace to the largest
-/// requirement it has ever seen and keeps it, so one such plan makes an operand-sized buffer live
-/// next to the operands and the result for the rest of the run. The A100 measurement in #2999
-/// (comment 7513668569, artensor n30m14, 2^30 complex64 elements, cuTENSOR 2) shows exactly that:
-/// 0.60-0.61 GB at the traced steps 67 / 112 / 113, then 8 657 076 992 B (8.06 GiB, one operand)
-/// at step 118, and the handle holding it to the end (live bytes of the last steps are the
-/// workspace alone). Peak live bytes were 25 837 001 376 B (24.06 GiB), of which the workspace was
-/// 8.06 GiB, on top of the 2 x 8 GiB of operand and result.
-///
-/// So a plan whose recommendation is above this budget is planned with a limit it fits instead
-/// ([`bounded_workspace`]): the library then chooses a plan within that limit, and a plan below
-/// the budget keeps exactly the recommendation it made.
-///
-/// Why 1 GiB: it is the smallest power of two above the largest recommendation measured on a plan
-/// that is not the outlier (0.61 GB, so 1.76x headroom, which keeps every ordinary plan of that
-/// workload on its own recommendation), and it is one eighth of the outlier, so that plan's
-/// scratch drops by about 7 GiB and the peak carries at most one more GiB next to the 16 GiB the
-/// operands and the result take (17.06 GiB, or 17.2 GB as the measurement counts it, instead of
-/// the measured 24.06 GiB, arithmetically).
-/// The arithmetic is asserted in
-/// `the_workspace_budget_sits_above_the_measured_plans_and_below_the_outlier`.
-const CONTRACTION_WORKSPACE_BUDGET_BYTES: u64 = 1 << 30;
-
-/// The workspace limit for a plan whose library estimates are `recommended`
-/// (`CUTENSOR_WORKSPACE_DEFAULT`) and `minimum` (`CUTENSOR_WORKSPACE_MIN`).
-///
-/// The result is at most `recommended`, and at least `minimum` whenever `recommended` is at or
-/// above it: a limit under the minimum cannot be planned with at all. Otherwise it is `budget`,
-/// which is what a plan above [`CONTRACTION_WORKSPACE_BUDGET_BYTES`] is planned with instead of
-/// its recommendation.
-fn bounded_workspace(recommended: u64, minimum: u64, budget: u64) -> u64 {
-    budget.max(minimum).min(recommended)
-}
-
 /// A cached plan and the workspace it was planned with.
 struct CachedPlan {
     descriptors: [ct::cutensorTensorDescriptor_t; 4],
     plan: ct::cutensorPlan_t,
     preference: ct::cutensorPlanPreference_t,
     operation: ct::cutensorOperationDescriptor_t,
-    /// Bytes this plan needs; the handle's single workspace is at least this large.
+    /// The workspace limit this plan was created with; each call borrows this many bytes
+    /// ([`workspace::run_with_workspace`]).
     workspace_bytes: u64,
 }
 
@@ -524,7 +488,7 @@ impl PermuteFailure {
 /// Native handles that a plan under construction owns, and that leak if the build stops.
 ///
 /// Every handle is recorded as soon as the library returned it, so a refusal at any later
-/// stage — the next descriptor, the operation, the preference, the workspace growth, the plan
+/// stage — the next descriptor, the operation, the preference, the workspace estimate, the plan
 /// itself, or a plan cache that cannot evict — destroys exactly the handles that already
 /// exist. An armed guard hands them to the plan cache instead.
 struct PlanBuild {
@@ -676,6 +640,59 @@ pub(crate) fn arm_plan_build_failure(stage: u64) {
 #[cfg(test)]
 static FAIL_AT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
+/// Make the next contraction plan build treat its `CUTENSOR_WORKSPACE_DEFAULT` estimate as
+/// refused (**crate-private**), so the no-recommendation fallback can be exercised on a device
+/// whose library always answers. The arm disarms itself once used.
+#[cfg(test)]
+pub(crate) fn arm_no_recommendation() {
+    NO_RECOMMENDATION.store(true, std::sync::atomic::Ordering::Relaxed);
+}
+
+#[cfg(test)]
+static NO_RECOMMENDATION: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Whether a test armed [`arm_no_recommendation`]; always `false` outside tests.
+fn take_no_recommendation() -> bool {
+    #[cfg(test)]
+    return NO_RECOMMENDATION.swap(false, std::sync::atomic::Ordering::Relaxed);
+    #[cfg(not(test))]
+    false
+}
+
+/// The runtime's memory pool as the source of a contraction's per-call workspace.
+struct RuntimePool<'a>(&'a CudaRuntime);
+
+impl workspace::WorkspacePool for RuntimePool<'_> {
+    type Buffer = DeviceBuffer;
+    type Error = GpuError;
+
+    fn take(&mut self, bytes: u64) -> Result<DeviceBuffer, GpuError> {
+        let bytes = usize::try_from(bytes).map_err(|_| GpuError::Unavailable {
+            detail: format!("a {bytes}-byte cuTENSOR workspace does not fit the address space"),
+        })?;
+        // Zeroed, not uninitialised: the raw scope registers only initialised buffers, and
+        // `assume_init` would claim every byte written, which a library's scratch never is.
+        let mut guard = self.0.submit();
+        guard
+            .alloc_zeroed(bytes, 256)
+            .map_err(|error| GpuError::Unavailable {
+                detail: error.to_string(),
+            })
+    }
+
+    fn len(buffer: &DeviceBuffer) -> u64 {
+        buffer.len() as u64
+    }
+
+    fn too_small(needed: u64, got: u64) -> GpuError {
+        GpuError::Unavailable {
+            detail: format!(
+                "the pool gave a {got}-byte cuTENSOR workspace to a plan created with {needed}"
+            ),
+        }
+    }
+}
+
 /// Fail this plan build if a test armed it for this stage; a no-op in a release build.
 #[allow(unused_variables)]
 fn plan_build_failure(op: &'static str, stage: u64) -> Result<(), GpuError> {
@@ -708,12 +725,9 @@ pub struct Cutensor {
     /// Evicted plans in eviction order, each waiting for its event (at most
     /// `MAX_RETIRING_PLANS`).
     retiring: std::collections::VecDeque<RetiringPlan>,
-    /// One workspace for every plan of this handle, grown to the largest requirement seen, which
-    /// [`CONTRACTION_WORKSPACE_BUDGET_BYTES`] bounds (a plan above the budget was planned with
-    /// less). A workspace per plan would keep a device allocation alive for each shape.
-    workspace: Option<DeviceBuffer>,
-    /// Bytes the workspace holds; the largest limit any cached plan was created with.
-    workspace_bytes: u64,
+    /// The contraction plans created with less than the library's recommendation, per condition
+    /// (#2998). The handle holds no workspace: each call borrows its own from the pool.
+    fallbacks: workspace::FallbackLog,
     /// The per-contraction device-pool trace of `TENFERRO_CUDA_POOL_TRACE` (#2998):
     /// `None` unless the variable is on.
     pool_trace: Option<Box<super::pool_trace::PoolTrace>>,
@@ -761,8 +775,7 @@ impl Cutensor {
             plans: HashMap::new(),
             order: std::collections::VecDeque::new(),
             retiring: std::collections::VecDeque::new(),
-            workspace: None,
-            workspace_bytes: 0,
+            fallbacks: workspace::FallbackLog::default(),
             pool_trace: super::pool_trace::PoolTrace::from_env(),
             cold_plans: 0,
             warm_hits: 0,
@@ -790,6 +803,13 @@ impl Cutensor {
     /// Number of cached plans.
     pub fn cached_plans(&self) -> usize {
         self.plans.len()
+    }
+
+    /// The contraction plans created with less than the library's workspace recommendation, per
+    /// condition (#2998).
+    #[cfg(test)]
+    pub(crate) fn workspace_fallbacks(&self) -> &workspace::FallbackLog {
+        &self.fallbacks
     }
 
     /// Evicted plans still waiting for the stream to pass their last use.
@@ -882,19 +902,9 @@ impl Cutensor {
             request.c.map(|operand| operand.buffer),
             request.d.buffer,
         );
-        let workspace = self.workspace.as_ref().expect("planned with a workspace");
         let plan = cached.plan;
         let workspace_bytes = cached.workspace_bytes;
         let handle = self.handle;
-        let mut resources = vec![
-            RawResource::Buffer(a),
-            RawResource::Buffer(b),
-            RawResource::Buffer(d),
-            RawResource::Buffer(workspace),
-        ];
-        if let Some(c) = c {
-            resources.push(RawResource::Buffer(c));
-        }
         if request.c.is_none() && request.beta != (0.0, 0.0) {
             return Err(GpuError::unsupported(
                 "contract",
@@ -904,48 +914,70 @@ impl Cutensor {
         let alpha = Contraction::coefficient(request.dtype, request.alpha)?;
         let beta = Contraction::coefficient(request.dtype, request.beta)?;
         let vtable = &self.vtable;
-        // SAFETY: the raw scope registered every operand and the workspace in this
-        // runtime, so the addresses belong to it and stay alive until the scope's
-        // completion; the coefficients are live stack values in host pointer mode.
-        unsafe {
-            self.runtime
-                .with_raw_locked(resources, |raw| {
-                    let address = |buffer: &DeviceBuffer| -> Result<*mut c_void, GpuError> {
-                        raw.device_ptr(buffer)
-                            .map(|value| value as usize as *mut c_void)
-                            .map_err(|error| GpuError::Unavailable {
-                                detail: error.to_string(),
-                            })
-                    };
-                    let (a, b, d) = (address(a)?, address(b)?, address(d)?);
-                    // Without an addend the plan's C descriptor is the destination, so the
-                    // execution passes the destination pointer too; `beta` is zero, which
-                    // cuTENSOR guarantees never reads C.
-                    let c_ptr = match c {
-                        Some(c) => address(c)?,
-                        None => d,
-                    };
-                    let workspace_ptr = address(workspace)?;
-                    let stream = raw.stream() as usize as ct::cudaStream_t;
-                    (vtable.contract)(
-                        handle,
-                        plan,
-                        alpha.as_ptr(),
-                        a,
-                        b,
-                        beta.as_ptr(),
-                        c_ptr,
-                        d,
-                        workspace_ptr,
-                        workspace_bytes,
-                        stream,
-                    )
-                    .pipe(check_vendor("contract", "cutensorContract"))
-                })
-                .map_err(|error| GpuError::Unavailable {
-                    detail: error.to_string(),
-                })?
-        }
+        let runtime = &self.runtime;
+        // The workspace is borrowed from the pool for this one call and dropped when the call
+        // has been enqueued, which enqueues its release after the contraction on the same
+        // stream (#2998): the handle keeps none between calls.
+        workspace::run_with_workspace(&mut RuntimePool(runtime), workspace_bytes, |workspace| {
+            let mut resources = vec![
+                RawResource::Buffer(a),
+                RawResource::Buffer(b),
+                RawResource::Buffer(d),
+            ];
+            if let Some(workspace) = workspace {
+                resources.push(RawResource::Buffer(workspace));
+            }
+            if let Some(c) = c {
+                resources.push(RawResource::Buffer(c));
+            }
+            // SAFETY: the raw scope registered every operand and the workspace in this
+            // runtime, so the addresses belong to it and stay alive until the scope's
+            // completion; the workspace holds at least the plan's limit
+            // (`run_with_workspace` checked it), or is null for a zero limit, which cuTENSOR
+            // accepts; the coefficients are live stack values in host pointer mode.
+            unsafe {
+                runtime
+                    .with_raw_locked(resources, |raw| {
+                        let address = |buffer: &DeviceBuffer| -> Result<*mut c_void, GpuError> {
+                            raw.device_ptr(buffer)
+                                .map(|value| value as usize as *mut c_void)
+                                .map_err(|error| GpuError::Unavailable {
+                                    detail: error.to_string(),
+                                })
+                        };
+                        let (a, b, d) = (address(a)?, address(b)?, address(d)?);
+                        // Without an addend the plan's C descriptor is the destination, so the
+                        // execution passes the destination pointer too; `beta` is zero, which
+                        // cuTENSOR guarantees never reads C.
+                        let c_ptr = match c {
+                            Some(c) => address(c)?,
+                            None => d,
+                        };
+                        let workspace_ptr = match workspace {
+                            Some(workspace) => address(workspace)?,
+                            None => std::ptr::null_mut(),
+                        };
+                        let stream = raw.stream() as usize as ct::cudaStream_t;
+                        (vtable.contract)(
+                            handle,
+                            plan,
+                            alpha.as_ptr(),
+                            a,
+                            b,
+                            beta.as_ptr(),
+                            c_ptr,
+                            d,
+                            workspace_ptr,
+                            workspace_bytes,
+                            stream,
+                        )
+                        .pipe(check_vendor("contract", "cutensorContract"))
+                    })
+                    .map_err(|error| GpuError::Unavailable {
+                        detail: error.to_string(),
+                    })?
+            }
+        })
     }
 
     /// Execute one permutation, planning it only if its signature is new.
@@ -1039,8 +1071,8 @@ impl Cutensor {
     fn insert_plan(&mut self, signature: Vec<i64>, plan: CachedPlan) -> Result<(), GpuError> {
         // Plans evicted earlier whose last use the stream has passed are destroyed now.
         self.reap_retired();
-        // A varying shape would otherwise retain one plan (and, for a contraction, one device
-        // workspace) per shape for the lifetime of the engine; the oldest retires instead.
+        // A varying shape would otherwise retain one plan per shape for the lifetime of the
+        // engine; the oldest retires instead.
         if self.order.len() >= self.max_cached_plans {
             if let Some(oldest) = self.order.pop_front() {
                 if let Some(evicted) = self.plans.remove(&oldest) {
@@ -1327,11 +1359,14 @@ impl Cutensor {
         if let Some(c) = request.c {
             resources.push(RawResource::Buffer(c.buffer));
         }
-        let workspace_bytes = {
+        // The memory the pool and the device can supply now, read before the raw scope takes the
+        // submission lock (the pool's counters need it too). It bounds the plan's workspace only
+        // when the library's recommendation does not fit it (#2998).
+        let available = workspace::available_bytes(&super::pool_trace::counters(&self.runtime));
+        let limit = {
             // SAFETY: descriptors and the operation descriptor are created from the
             // caller's signature and destroyed with the cached plan; the raw scope
-            // activates the context the handle belongs to, and the workspace allocation
-            // happens under the same guard.
+            // activates the context the handle belongs to.
             unsafe {
                 self.runtime
                     .with_raw_locked(resources, |_raw| {
@@ -1406,92 +1441,65 @@ impl Cutensor {
                             "cutensorCreatePlanPreference",
                         )?;
                         build.set_preference(preference);
-                        let mut workspace_bytes = 0u64;
-                        check(
-                            (vtable.estimate_workspace_size)(
-                                handle,
-                                build.operation,
-                                build.preference,
-                                ct::cutensorWorksizePreference_t::CUTENSOR_WORKSPACE_DEFAULT,
-                                &mut workspace_bytes,
-                            ),
-                            "contract",
-                            "cutensorEstimateWorkspaceSize",
-                        )?;
-                        if workspace_bytes > CONTRACTION_WORKSPACE_BUDGET_BYTES {
-                            // This plan recommends more scratch than the handle may keep for the
-                            // rest of the run (see the budget): ask what the library can plan with
-                            // at least, and plan with the budget instead, so the library picks a
-                            // plan that fits rather than the one operand-sized recommendation.
-                            let mut minimum = 0u64;
-                            check(
-                                (vtable.estimate_workspace_size)(
-                                    handle,
-                                    build.operation,
-                                    build.preference,
-                                    ct::cutensorWorksizePreference_t::CUTENSOR_WORKSPACE_MIN,
-                                    &mut minimum,
-                                ),
-                                "contract",
-                                "cutensorEstimateWorkspaceSize",
-                            )?;
-                            workspace_bytes = bounded_workspace(
-                                workspace_bytes,
-                                minimum,
-                                CONTRACTION_WORKSPACE_BUDGET_BYTES,
-                            );
-                        }
-                        Ok(workspace_bytes)
+                        let mut recommended = 0u64;
+                        let status = (vtable.estimate_workspace_size)(
+                            handle,
+                            build.operation,
+                            build.preference,
+                            ct::cutensorWorksizePreference_t::CUTENSOR_WORKSPACE_DEFAULT,
+                            &mut recommended,
+                        );
+                        let recommended = if take_no_recommendation() {
+                            Err("injected: no recommendation".to_owned())
+                        } else {
+                            check(status, "contract", "cutensorEstimateWorkspaceSize")
+                                .map(|()| recommended)
+                                .map_err(|error| error.to_string())
+                        };
+                        // The minimum is asked only when the plan cannot have the
+                        // recommendation: without one, or when it does not fit `available`.
+                        workspace::plan_limit(
+                            recommended,
+                            || {
+                                let mut minimum = 0u64;
+                                check(
+                                    (vtable.estimate_workspace_size)(
+                                        handle,
+                                        build.operation,
+                                        build.preference,
+                                        ct::cutensorWorksizePreference_t::CUTENSOR_WORKSPACE_MIN,
+                                        &mut minimum,
+                                    ),
+                                    "contract",
+                                    "cutensorEstimateWorkspaceSize",
+                                )
+                                .map(|()| minimum)
+                            },
+                            available,
+                        )
                     })
                     .map_err(|error| GpuError::Unavailable {
                         detail: error.to_string(),
                     })?
             }
         }?;
-        // The handle owns one workspace, grown on demand up to the budget: an allocation per plan
-        // would keep a device buffer alive for every shape ever contracted.
-        if self.workspace.is_none() || workspace_bytes > self.workspace_bytes {
-            if self.workspace.is_some() {
-                // Replacing the workspace drops the buffer earlier plans ran against, so wait
-                // for the stream first. This happens only while the requirement grows.
-                self.runtime
-                    .synchronize()
-                    .map_err(|error| GpuError::Unavailable {
-                        detail: error.to_string(),
-                    })?;
-            }
-            let workspace = if workspace_bytes == 0 {
-                self.runtime
-                    .upload_bytes(&[])
-                    .map_err(|error| GpuError::Unavailable {
-                        detail: error.to_string(),
-                    })?
-            } else {
-                let mut guard = self.runtime.submit();
-                guard
-                    .alloc_zeroed(workspace_bytes as usize, 256)
-                    .map_err(|error| GpuError::Unavailable {
-                        detail: error.to_string(),
-                    })?
-            };
-            self.workspace = Some(workspace);
-            self.workspace_bytes = workspace_bytes;
+        // A plan that did not get the recommendation says why, in the handle's counts and, with
+        // `TENFERRO_CUDA_POOL_TRACE` on, on stderr as it happens.
+        self.fallbacks.record(&limit);
+        if limit.fallback.is_some() && self.pool_trace.is_some() {
+            eprintln!("{}", workspace::trace_line(self.cold_plans, &limit));
         }
-        // The workspace was grown above whenever this plan needs more than it holds, so it is
-        // present by the time the plan is created.
-        let workspace = self
-            .workspace
-            .as_ref()
-            .expect("the workspace was grown for this plan");
+        let workspace_bytes = limit.bytes;
         let handle = self.handle;
         {
             let mut plan = std::ptr::null_mut();
             let vtable = &self.vtable;
-            // SAFETY: the handle and the operation descriptor are live, and the workspace
-            // size was estimated for exactly this descriptor and preference.
+            // SAFETY: the handle and the operation descriptor are live, and the limit is at
+            // least the library's minimum whenever it is below the recommendation. Creating a
+            // plan reads no workspace: each call borrows one of `workspace_bytes`.
             let status = unsafe {
                 self.runtime
-                    .with_raw_locked(vec![RawResource::Buffer(workspace)], |_raw| {
+                    .with_raw_locked(Vec::new(), |_raw| {
                         (vtable.create_plan)(
                             handle,
                             &mut plan,
@@ -1582,11 +1590,11 @@ impl Drop for Cutensor {
             self.destroy_event(retired.event);
             self.destroy_plan(retired.plan);
         }
-        // SAFETY: the runtime was synchronised first, so nothing still reads the workspace or the
-        // handle; the scope activates the context they belong to.
+        // SAFETY: the runtime was synchronised first, so nothing still uses the handle; the scope
+        // activates the context it belongs to. The handle holds no workspace: every call's was
+        // released in stream order when that call was enqueued.
         unsafe {
             let _ = self.runtime.with_raw_locked(Vec::new(), |_raw| {
-                drop(self.workspace.take());
                 let _ = (self.vtable.destroy)(handle);
             });
         }
@@ -1682,6 +1690,8 @@ fn load_library() -> Result<&'static libloading::Library, GpuError> {
         detail: detail.clone(),
     })
 }
+
+mod workspace;
 
 #[cfg(test)]
 mod tests;

@@ -328,22 +328,31 @@ memory above its release threshold. The next large allocation then mapped that
 memory again. A workload with more distinct shapes than the cache holds paid
 both costs on every miss.
 
-A contraction plan is created with a workspace limit, and the handle keeps one
-device buffer sized to the largest limit any of its plans was created with, so a
-workload that contracts many shapes pays one allocation and not one per shape.
-The limit is `CUTENSOR_WORKSPACE_DEFAULT`'s recommendation, bounded by
-`cuda/cutensor.rs::CONTRACTION_WORKSPACE_BUDGET_BYTES` (1 GiB): a plan that
-recommends more is planned with what fits, never under the library's
-`CUTENSOR_WORKSPACE_MIN` (`bounded_workspace`). The recommendation is not a
-requirement, and it can reach the size of the contraction's operand — cuTENSOR
-2 recommended 8.06 GiB for one six-qubit-block step of artensor's n30m14 scheme
-on the A100, about one 2^30-element complex64 operand, while every other plan of
-that run recommended 0.61 GB or less — so leaving it unbounded made one plan's
-scratch an operand-sized buffer that stayed live for the rest of the run. The
-budget is one eighth of that measurement and 1.76x the largest ordinary plan, so
-no ordinary plan loses its recommendation. Raising it is a one-line change and
-costs the peak directly; the steady cost of the bounded plan is measured by the
-A100 acceptance run, not here (#2998).
+A contraction plan is created with a workspace limit, and that limit is all the
+plan cache keeps of the workspace: each `contract` call borrows a buffer of the
+limit from the runtime's memory pool and drops it once the call is enqueued
+(`cuda/cutensor/workspace.rs::run_with_workspace`). Dropping a pool buffer
+enqueues `cuMemFreeAsync` on the runtime's one stream, after the
+`cutensorContract` that used it, so the release is in stream order and the pool
+can serve the same bytes to the next call; the handle holds no workspace between
+calls. A handle-wide workspace grown to the largest limit ever seen would keep
+one operand-sized recommendation live for the rest of the run (#2998). Each call
+pays one zero-filled pool allocation, because the raw scope can only register
+initialised buffers.
+
+The limit is decided when the plan is built, from what is known then and not
+from a constant (`workspace::plan_limit`): the plan gets
+`CUTENSOR_WORKSPACE_DEFAULT`'s recommendation unless that cannot be had. Two
+conditions fall back, and only these two. When the recommendation cannot be
+estimated, the plan is created with `CUTENSOR_WORKSPACE_MIN`. When the
+recommendation exceeds the memory the pool and the device can supply at that
+moment — the pool's idle reserved bytes plus `cuMemGetInfo`'s free bytes, the
+counters `cuda/pool_trace.rs` reads — the plan is created with that amount, but
+never under the minimum and never above the recommendation. With the device's
+free memory unreadable, nothing bounds the recommendation. Each fallback is
+counted per condition on the handle, and with `TENFERRO_CUDA_POOL_TRACE` on it
+prints one `workspace fallback` line naming its condition and numbers. A plan
+built under memory pressure keeps its smaller limit while it stays cached.
 
 Catalogue planners receive validated dtype/layout/operation metadata and
 produce the launch geometry. `cuda/dispatch.rs` calls the catalogue's `plan_*`
