@@ -2123,17 +2123,30 @@ fn vendor_permutation_routing_takes_only_a_wide_supported_view() {
             "{dtype:?} keeps the native path"
         );
     }
-    // A view at or below the rank the route was measured against keeps the provider it has
-    // today, and one axis more is the first rank the vendor serves. The floor is not the pin's
-    // by-value limit (`t4a_cuda_kernels::MAX_RANK`, 25 since 0.5.0/ABI 17): tied to that limit
-    // the band would end above [`VENDOR_PERMUTATION_MAX_RANK`] and the vendor would serve no
-    // rank at all, which is the state this row now rules out.
+    // The band the route exists for, at the literal ranks the vendor route was measured at and
+    // the benchmark rows it was added for: rank 6 (the rank `rotation_6d` keeps) and rank 8 are
+    // below the floor and keep the provider they have, rank 9 is the first the vendor serves, rank
+    // 18 (`reverse_18d_3`) and rank 23 (`reverse_23d_128x2`) are the two rows the floor exists
+    // for, rank 24 is the widest rank a device here demonstrates, and rank 25 keeps the
+    // device-geometry path. Literal ranks, not the constants: moving `VENDOR_PERMUTATION_MIN_RANK`
+    // or `_MAX_RANK` has to break this row when it moves the band away from those two reversals.
+    // Every row is a full reversal, so no two axes merge and the tiled transpose has no geometry
+    // to take — the provider the vendor competes with is the per-element decoder.
     for (rank, served) in [
-        (super::VENDOR_PERMUTATION_MIN_RANK, false),
-        (super::VENDOR_PERMUTATION_MIN_RANK + 1, true),
+        (6, false),
+        (8, false),
+        (9, true),
+        (18, true),
+        (23, true),
+        (24, true),
+        (25, false),
     ] {
         let extents = vec![2i64; rank];
         let strides: Vec<i64> = (0..rank).map(|axis| 1i64 << (rank - 1 - axis)).collect();
+        assert!(
+            super::tiled_transpose_geometry(&extents, &strides, 0).is_none(),
+            "rank {rank} of a full reversal is not a tiled geometry"
+        );
         assert_eq!(
             super::vendor_permutation_applies(DType::F64, &extents, &strides, 0, false),
             served,

@@ -2337,6 +2337,10 @@ impl CudaEngine {
             // generic materialization writes one element per logical position. A zero fill here
             // was a full extra pass over the destination (2.4 ms of a 4 GiB transpose's 8.0 ms
             // on the A100, #2528).
+            // `vendor == false` is what keeps that true now that the routing decision is taken
+            // first: a view the vendor route takes never enters this arm, and the predicate
+            // refuses every view with a tiled-transpose geometry, so no view the tiled entry
+            // would have written reaches the generic entry from here.
             let output = alloc_uninit_tensor_bytes(self.runtime(), dtype, &shape)?;
             self.materialize_by_value(
                 storage,
