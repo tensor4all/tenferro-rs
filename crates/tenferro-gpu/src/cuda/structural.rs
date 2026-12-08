@@ -3005,25 +3005,12 @@ impl CudaEngine {
             )
             .map_err(|error| crate::Error::runtime_state_source(name, error))?;
             let output = alloc_tensor(self.runtime(), dtype, &out_shape)?;
-            // Only a split reduction needs scratch, and only as much as its partials layout.
-            let split_partials = match &plan {
-                ReductionPlan::Split { split, .. } => Some(
-                    t4a_cuda_kernels::reduction_partials_layout(in_ref, axis as u32, split.splits)
-                        .map_err(|error| crate::Error::runtime_state_source(name, error))?
-                        .extents()
-                        .iter()
-                        .product::<i64>(),
-                ),
-                ReductionPlan::Direct { .. } => None,
-            };
-            let partials = match split_partials {
-                Some(count) => alloc_tensor(self.runtime(), dtype, &[count as usize])?,
-                None => alloc_tensor(self.runtime(), dtype, &[0])?,
-            };
-            let (destination, input_buffer, partials_buffer) = with_scalar!(dtype, |T| Ok((
+            // Only a split reduction needs scratch, so only its arm allocates the partials; the
+            // tensor lives until the pass's staging is released, as the output does.
+            let mut partials: Option<Tensor> = None;
+            let (destination, input_buffer) = with_scalar!(dtype, |T| Ok((
                 self.allocation_of::<T>(&output, name)?,
                 self.allocation_of::<T>(current, name)?,
-                self.allocation_of::<T>(&partials, name)?,
             )))?;
             let out_geometry = self.wide_geometry(&out_extents, &out_strides, name)?;
             let in_geometry = self.wide_geometry(&in_extents, &in_strides, name)?;
@@ -3102,7 +3089,13 @@ impl CudaEngine {
                         name,
                     )?;
                     let partials_len = partials_layout.extents().iter().product::<i64>();
-                    let _ = partials_len;
+                    let partials = partials.insert(alloc_tensor(
+                        self.runtime(),
+                        dtype,
+                        &[partials_len as usize],
+                    )?);
+                    let partials_buffer =
+                        with_scalar!(dtype, |T| self.allocation_of::<T>(partials, name))?;
                     if pass1.grid[0] != 0 {
                         let symbol = Entry::ReducePartials
                             .general()
