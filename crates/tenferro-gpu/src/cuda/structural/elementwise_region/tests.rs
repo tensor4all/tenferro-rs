@@ -340,11 +340,11 @@ fn a_covered_region_is_one_launch() {
     let lower = ramp::<f64>(&engine, len, 0.1, 0.2);
     let upper = ramp::<f64>(&engine, len, 0.8, 0.9);
 
-    // v4 = a * b; v5 = v4 + a; v6 = v5 - b; v7 = v6 / a; v8 = clamp(neg(v7), lower, upper)
+    // v4 = a * b; v5 = v4 + a; v6 = v5 - b; v7 = v6 / a; v8 = neg(v7); v9 = clamp(v8, lower, upper)
     let plan = ElementwiseFusionPlan::new(
         DType::F64,
         4,
-        vec![8],
+        vec![9],
         vec![
             inst(ElementwiseFusionOp::Multiply, vec![0, 1]),
             inst(ElementwiseFusionOp::Add, vec![4, 0]),

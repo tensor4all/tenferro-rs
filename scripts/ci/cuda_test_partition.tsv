@@ -1211,6 +1211,15 @@ host	tenferro-gpu	capability::tests::the_cpu_and_cuda_tables_cover_the_same_oper
 host	tenferro-gpu	capability::tests::the_guide_table_is_rendered_from_the_capability_table
 host	tenferro-gpu	cuda::dispatch::tests::a_launch_keeps_every_grid_and_block_axis_the_planner_chose
 host	tenferro-gpu	cuda::structural::activation::tests::softplus_plan_is_one_input_one_output_region_the_emitter_accepts
+gpu	tenferro-gpu	cuda::structural::elementwise_region::tests::a_covered_region_gives_the_per_op_bits
+gpu	tenferro-gpu	cuda::structural::elementwise_region::tests::a_covered_region_is_one_launch
+gpu	tenferro-gpu	cuda::structural::elementwise_region::tests::a_prepared_program_runs_its_elementwise_region_in_one_launch
+host	tenferro-gpu	cuda::structural::elementwise_region::tests::a_region_the_entry_cannot_address_declines
+gpu	tenferro-gpu	cuda::structural::elementwise_region::tests::an_out_of_vocabulary_region_declines_without_an_error
+host	tenferro-gpu	cuda::structural::elementwise_region::tests::region_shape_needs_every_input_to_share_it
+host	tenferro-gpu	cuda::structural::elementwise_region::tests::subtraction_is_emitted_as_a_negation_and_an_addition
+host	tenferro-gpu	cuda::structural::elementwise_region::tests::the_covered_vocabulary_is_one_instruction_per_op
+host	tenferro-gpu	cuda::structural::elementwise_region::tests::the_vocabulary_outside_the_emitter_declines
 gpu	tenferro-gpu	cuda::structural::tests::a_compact_batched_dot_reads_both_operands_in_place
 gpu	tenferro-gpu	cuda::structural::tests::an_adjacent_pair_swap_reads_through_the_tiled_transpose
 gpu	tenferro-gpu	cuda::structural::tests::an_offset_pair_swap_reads_the_view_through_the_tiled_transpose
