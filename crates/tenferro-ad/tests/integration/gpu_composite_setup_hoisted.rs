@@ -11,8 +11,9 @@
 //!
 //! This pins the contract with the runtime's own counters. In steady state every composite makes
 //! no host-to-device copy (counted on every upload path), launches exactly the primitives of its
-//! formulation (one fused launch for `gelu`, `gelu_tanh`, `sigmoid` and `silu`), and every device allocation is a kernel's own result (allocations equal launches:
-//! no upload, no staging copy). The eager route launches at most what the direct route launches,
+//! formulation (one fused launch for `gelu`, `gelu_tanh`, `sigmoid` and `silu` on a flat operand),
+//! and every device allocation is a kernel's own result (allocations equal launches: no upload,
+//! no staging copy). The eager route launches at most what the direct route launches,
 //! minus the borrowed affine broadcasts it reads as views instead of materializing, and returns
 //! the same bits.
 //!
@@ -207,7 +208,8 @@ fn cases() -> Vec<(&'static str, Direct, Eager)> {
 ///
 /// `gelu`, `gelu_tanh`, `sigmoid` and `silu` are not composites on this engine: the untracked direct
 /// route hands each to the backend's fused activation (`Engine::fused_activation_read`, #2971),
-/// which is one fused kernel launch (it was 5, 9, 7 and 8 primitives when they ran as composites).
+/// which is one fused kernel launch for a flat operand (it was 5, 9, 7 and 8 primitives when they
+/// ran as composites).
 fn primitive_kernels(name: &str) -> u64 {
     match name {
         "gelu" | "gelu_tanh" | "sigmoid" | "silu" => 1,
