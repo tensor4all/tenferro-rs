@@ -21,6 +21,13 @@ Design: [`docs/design/gpu-prepared-elementwise-fusion.md`](../design/gpu-prepare
   fused-expression emitter so a fused chain and the equivalent per-op launches use one
   definition of each operation". `Subtract` is emitted as the vocabulary's `Neg` then
   `Add`, which is the same single IEEE rounding as the per-operation `-`.
+- The fused source is compiled with `--fmad=false` (also in its artifact key). The
+  first device run's bit-identity tests could not have caught a contracted `a*b + a`:
+  their clamp saturated every element, so no upstream op reached the compared bits.
+  The tests now use mixed-sign pseudo-random inputs plus special values and assert,
+  from the per-operation intermediates, that each select passes the chain through on a
+  share of the elements and each op's output varies; one residual risk is recorded
+  under the verification conclusions.
 - Every region this path cannot serve is `Ok(None)` — the per-instruction fallback — and
   never an error, which is what the executor's decline contract requires: a region with
   a non-`F32`/`F64` dtype (every complex region), a `BroadcastInDim` input view, an op
@@ -28,7 +35,7 @@ Design: [`docs/design/gpu-prepared-elementwise-fusion.md`](../design/gpu-prepare
   that is not one flat span of this engine's allocation, or a plan above the emitter's
   instruction or parameter budget.
 - Prepared regions live on the engine (`FusedRegionKernels`, bounded at eight, evicting
-  the region prepared longest ago) beside `FusedActivationKernels`, following the same
+  the least recently used region) beside `FusedActivationKernels`, following the same
   ownership and capacity contract: one emitted module per region shape, not per call.
   A `FusionPlan` carries no tensor geometry, so one prepared region serves every element
   count and pointer set.
@@ -52,6 +59,12 @@ Design: [`docs/design/gpu-prepared-elementwise-fusion.md`](../design/gpu-prepare
   eight including `Pow`, `Maximum`, `Minimum` and `Clamp`), an out-of-vocabulary region
   declines without launching or failing, and a prepared program's three-instruction
   region runs as one launch.
+- `--fmad` is a module-wide NVVM option, so it also governs the libdevice code
+  inlined into a module. libdevice's `__nv_log`, `__nv_log1p` (f64) and `__nv_powf`
+  contain plain `fmul`→`fadd` pairs (read from `libdevice.10.bc`), which the per-operation
+  entries — compiled with the default `--fmad=true` — may contract while the fused region
+  does not. If the device test reports a `Log`, `Log1p` or `Pow` mismatch, the per-op
+  elementwise module needs the same option; that is the open question this run answers.
 - Consequently the issue's `gpu/elementwise` before/after numbers on the A100 are still
   open. The baseline in the issue (trace `elementwise_chain_f64_1m` 0.3416 ms against
   JAX 0.08105) is the per-instruction path this change replaces; no claim is made here

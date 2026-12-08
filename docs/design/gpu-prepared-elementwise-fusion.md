@@ -125,8 +125,10 @@ CUDA serves the same entry point since #2972. `CudaEngine` translates the runtim
 plan into the kernel crate's fusion vocabulary and executes it with the existing
 `PreparedFusion` (`t4a_fused_elementwise`), so a covered region is one launch instead of
 one per instruction, and the emitted entry is rendered from the same `abi.cuh` helpers
-the per-operation entries use, which is what makes the two paths bit-identical for `F32`
-and `F64`. It is a translation and not a second elementwise dispatch table: the covered
+the per-operation entries use and compiled with `--fmad=false`, which is what makes the two
+paths bit-identical for `F32` and `F64`: without that option NVRTC may contract a fused
+`Mul` and the `Add` reading it into one FMA, which the separate per-operation launches
+cannot do. It is a translation and not a second elementwise dispatch table: the covered
 set is the vocabulary the catalogue's emitter already writes, and every region outside it
 — a non-real dtype, a `BroadcastInDim` or otherwise non-flat input view, `Remainder`,
 `Conj`, an operand that is not yet produced, or a plan above the emitter's instruction or

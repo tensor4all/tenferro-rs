@@ -5,6 +5,14 @@
 //! emitted source once per runtime (the runtime's artifact cache keys it by the request,
 //! which includes the source, the options and the target architecture), binds the entry
 //! and launches it. A warm run performs no NVRTC compilation.
+//!
+//! The emitted source is compiled with [`FUSION_OPTIONS`] (`--fmad=false`). A fused region
+//! keeps every intermediate in a register, so with NVRTC's default `--fmad=true` the compiler
+//! is free to contract a `Mul` instruction and the `Add` reading it into one `fma.rn`, which
+//! rounds once where the per-operation launches round twice (each of those is its own
+//! kernel, so no contraction can cross them). The kernel crate's emitter contract
+//! (`docs/design/slice-fusion-emitter.md`, "Contraction") names this option as what a caller
+//! that needs bit parity with the separate launches passes.
 
 use std::sync::Arc;
 
@@ -15,6 +23,12 @@ use t4a_cuda_kernels::Launch;
 use t4a_cuda_runtime::{Arg, Artifact, BoundFunction, CompileRequest, LaunchConfig, OutputKind};
 
 use super::runtime::CudaRuntime;
+
+/// The NVRTC options every fused region is compiled with; see the module documentation.
+///
+/// They are part of the artifact key as well as of the compile request, so a region compiled
+/// with other options can never be served for this one.
+const FUSION_OPTIONS: &[&str] = &["--fmad=false"];
 
 /// One prepared fused region for one runtime.
 #[doc(hidden)]
@@ -46,12 +60,16 @@ impl PreparedFusion {
         let manifest = emitted.manifest();
         // The artifact key is the kernel crate's canonical identity; the runtime's cache
         // keys on the full request, which carries the same inputs plus the compiler.
-        let key = artifact_key(&emitted, "", &arch, "nvrtc");
+        let key = artifact_key(&emitted, &FUSION_OPTIONS.join(" "), &arch, "nvrtc");
         let (artifact, function) = {
             let mut guard = runtime.submit();
             let mut request = CompileRequest::new(FUSION_ENTRY, emitted.source());
             request.output = OutputKind::Cubin;
             request.arch = Some(arch.clone());
+            request.options = FUSION_OPTIONS
+                .iter()
+                .map(|option| (*option).to_owned())
+                .collect();
             let artifact = guard
                 .compile(&request)
                 .map_err(|error| crate::Error::runtime_state_source("cuda fusion", error))?;
@@ -111,13 +129,27 @@ impl PreparedFusion {
     ///
     /// # Errors
     ///
-    /// As [`PreparedFusion::launch`].
+    /// As [`PreparedFusion::launch`], and [`crate::Error::RuntimeState`] when `destinations`
+    /// or `inputs` alone does not have the plan's count: the two lists are marshalled in that
+    /// order, so a matching total with a different split would bind an input as a destination.
     pub(crate) fn launch_overwriting(
         &self,
         len: i64,
         destinations: &[&t4a_cuda_runtime::UninitBuffer],
         inputs: &[&t4a_cuda_runtime::Buffer],
     ) -> crate::Result<Launch> {
+        if destinations.len() != self.outputs as usize || inputs.len() != self.inputs as usize {
+            return Err(crate::Error::runtime_state(
+                "cuda fusion",
+                format!(
+                    "the plan needs {} destinations and {} inputs, got {} and {}",
+                    self.outputs,
+                    self.inputs,
+                    destinations.len(),
+                    inputs.len()
+                ),
+            ));
+        }
         let mut args: Vec<Arg<'_>> = destinations
             .iter()
             .map(|destination| Arg::DevicePtrUninit(destination))

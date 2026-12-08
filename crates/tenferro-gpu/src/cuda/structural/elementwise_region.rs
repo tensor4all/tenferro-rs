@@ -7,11 +7,15 @@
 //! CUDA entry (`t4a_fused_elementwise`), and the region runs as **one** launch instead of one
 //! launch per instruction.
 //!
-//! The emitted entry is built from the same `abi.cuh` helpers the per-operation entries use and
-//! compiled with the same NVRTC options, so an instruction is the same device code on the same
-//! bits either way. A covered region's outputs are therefore bit-identical to the
-//! per-instruction fallback's, for `F32` and `F64` alike, and the two paths differ only in how
-//! many launches it takes to produce them. [`activation`](super::activation) is the same
+//! The emitted entry is built from the same `abi.cuh` helpers the per-operation entries use, and
+//! it is compiled with `--fmad=false` (see [`crate::cuda::fusion`]): inside one fused kernel the
+//! compiler could otherwise contract a `Mul` and the `Add` that reads it into one FMA, rounding
+//! once where the per-operation launches — separate kernels, so nothing contracts across them —
+//! round twice. Each instruction therefore rounds where its per-operation entry does, and a
+//! covered region's outputs are meant to be bit-identical to the per-instruction fallback's, for
+//! `F32` and `F64` alike; the device tests compare them bit for bit on inputs chosen so that every
+//! instruction of each chain reaches the compared output. The two paths differ only in how many
+//! launches it takes to produce them. [`activation`](super::activation) is the same
 //! mechanism for one activation; this module is the general region.
 //!
 //! # The covered vocabulary
@@ -48,8 +52,8 @@
 //! the instruction sequence and dtype but no tensor geometry, so one prepared region serves
 //! every call with the same shape of work, whatever the element count and pointers. The
 //! prepared set lives on the engine for its lifetime, beside the prepared catalogue dispatchers
-//! and with the same policy, bounded by [`REGION_CAPACITY`] and evicting the region prepared
-//! longest ago.
+//! and with the same policy, bounded by [`REGION_CAPACITY`] and evicting the least recently
+//! used region (a hit moves its region to the back; the front is evicted).
 
 use t4a_cuda_kernels::fusion::{
     FusionInstruction, FusionOp, FusionOperand, FusionPlan, MAX_FUSION_INSTRUCTIONS,
@@ -71,8 +75,9 @@ use crate::cuda::runtime::CudaRuntime;
 ///
 /// A prepared region is a compiled and bound module, so the set is the engine's working set of
 /// region shapes and not a per-call cache: an ordinary program has a handful. Eight covers the
-/// regions a prepared program can hold live in one session with room to spare, and the oldest
-/// entry is dropped beyond it, which costs one recompilation when the program returns to it.
+/// regions a prepared program can hold live in one session with room to spare, and the least
+/// recently used entry is dropped beyond it, which costs one recompilation when the program
+/// returns to it.
 const REGION_CAPACITY: usize = 8;
 
 /// The dtype the emitter writes its entry in, or `None` for a region this path does not serve.
@@ -173,9 +178,12 @@ fn fusion_plan(plan: &ElementwiseFusionPlan) -> Option<FusionPlan> {
     if instructions.len() > MAX_FUSION_INSTRUCTIONS {
         return None;
     }
-    // One pointer per input and per output, plus the element count; the emitter measures the
-    // same way. The entry's parameters are what a launch marshals, so a region beyond the
-    // budget has to keep the per-instruction path rather than fail here.
+    // One pointer per input and per output, plus the element count: 8 bytes each, since the
+    // entry takes 64-bit device pointers and a `long long` count whatever the dtype. This is the
+    // emitter's own measure (`t4a_cuda_kernels::fusion`'s `validate` computes
+    // `(inputs + outputs + 1) * 8` against the same constant), so the check only turns the
+    // emitter's `FusionTooLarge` into a decline: a region beyond the budget keeps the
+    // per-instruction path rather than fail.
     if (input_count + outputs.len() + 1) * 8 > MAX_FUSION_PARAMETER_BYTES {
         return None;
     }

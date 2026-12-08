@@ -4,8 +4,9 @@
 //! kernel is not handwritten here: the activation is a [`FusionPlan`] over the catalogue's
 //! element-wise vocabulary, which the kernel crate's fusion emitter turns into one CUDA
 //! entry (`t4a_fused_elementwise`) built from the same `abi.cuh` helpers the
-//! per-operation entries use and compiled with the same NVRTC options, so an instruction
-//! is the same device code on the same bits either way. The fused output therefore equals
+//! per-operation entries use and compiled with `--fmad=false` (see [`crate::cuda::fusion`]),
+//! so no instruction is contracted with its neighbour and each rounds where its
+//! per-operation entry does. The fused output therefore equals
 //! the composite formulation's bit for bit for non-NaN inputs, and a NaN input gives NaN
 //! on both, possibly with a different sign or payload. See [`softplus_plan`] for why the
 //! different operations agree.
