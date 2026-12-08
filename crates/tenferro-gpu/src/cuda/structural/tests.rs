@@ -2257,6 +2257,35 @@ fn a_wide_reversal_reads_through_the_vendor_permutation() {
     );
 }
 
+/// A reversal past rank 24, the vendor route's cap before #3015, is materialized through the
+/// vendor too: the route's only rank bound is now the descriptor's own (`MAX_TENSOR_MODES`).
+///
+/// Rank 25 of extent 2 in F64 is `2^25` elements, 256 MiB per operand.
+#[test]
+#[ignore = "requires CUDA"]
+fn a_reversal_past_rank_24_reads_through_the_vendor_permutation() {
+    let Some(mut engine) = engine() else { return };
+    let extents = vec![2usize; 25];
+    let strides: Vec<isize> = (0..25).map(|axis| 1isize << (24 - axis)).collect();
+    let count: usize = extents.iter().product();
+    let data: Vec<f64> = (0..count).map(|index| index as f64).collect();
+    let source = device(&engine, vec![count], data.clone());
+
+    let before = engine.vendor_permutations();
+    let copy = engine
+        .to_contiguous_read(region(&source, extents.clone(), strides.clone(), 0))
+        .expect("materialize the rank-25 reversal");
+    assert_eq!(
+        engine.vendor_permutations(),
+        before + 1,
+        "a rank above the pre-#3015 cap takes the vendor permutation"
+    );
+    assert_eq!(
+        read(&engine, &copy),
+        host_compact(&data, &extents, &strides, 0)
+    );
+}
+
 /// The same shape of view written into a reused permuted destination, as the benchmark's
 /// destination-reuse arm does: the vendor writes the caller's buffer, so nothing past the span
 /// moves and no fresh allocation is paid.
