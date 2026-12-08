@@ -592,12 +592,23 @@ fn region_has_compact_strides(region: &Region<'_>) -> bool {
     true
 }
 
-/// The widest rank a permutation may reach before cuTENSOR is asked to serve it.
+/// The widest view a `cutensorPermute` descriptor accepts: [`super::cutensor::MAX_TENSOR_MODES`].
 ///
-/// What bounds it is not the vendor's descriptor rank but this repository's evidence: a routed
-/// view of this rank is what a device here can exercise (24 axes of extent 2 is 134 MB), and a
-/// wider one keeps the catalogue's device-geometry path, which is what it takes today.
-const VENDOR_PERMUTATION_MAX_RANK: usize = 24;
+/// This is the vendor descriptor's own hard limit (the rank is passed as a `u32` and the mode
+/// labels as `i32`), not a routing choice, and it is the only rank bound on the vendor route.
+/// cuTENSOR documents no tighter mode count; a rank it refuses when the descriptor or plan is
+/// built is a setup failure ([`vendor_missing`]), so that view still takes the catalogue's
+/// device-geometry entry and is counted in `vendor_permutation_fallbacks`.
+///
+/// Before #3015 the route was also capped at rank 24 ("what a device here can exercise": 24
+/// axes of extent 2 is 134 MB in F64). That cap was not a cost bound. The cost the A100
+/// campaign of #2528 records (`docs/worklogs/2026-11-17-cuda-permutation-vendor-route.md`) is
+/// proportional to the view's bytes on both routes: the device-geometry entries decode every
+/// axis of every element and moved 0.1-0.3 TB/s, the vendor 1.2-1.5 TB/s, on views of 3.1 GB
+/// (`reverse_18d_3`) and 4.3 GB (`reverse_23d_128x2`). No recorded size makes the
+/// device-geometry entry the cheaper route, so no byte threshold is applied: a rank above 24
+/// costs the same per byte as one below it.
+const VENDOR_PERMUTATION_MAX_RANK: usize = super::cutensor::MAX_TENSOR_MODES;
 
 /// Whether a region is one contiguous span starting at its allocation's base.
 ///
@@ -637,8 +648,8 @@ fn tiled_transpose_wide_config() -> Option<TransposeConfig> {
 /// Whether a coalesced view is one `cutensorPermute` is asked to serve.
 ///
 /// The library is the provider for exactly the layouts the catalogue's by-value entries cannot
-/// address: a rank above their by-value limit (`MAX_RANK`), within the widest rank this
-/// repository demonstrates ([`VENDOR_PERMUTATION_MAX_RANK`]). Everything narrower keeps the
+/// address: a rank above their by-value limit (`MAX_RANK`), up to the vendor descriptor's own
+/// limit ([`VENDOR_PERMUTATION_MAX_RANK`]), whatever the view's size. Everything narrower keeps the
 /// tiled transpose or the generic materialization, so a row those already serve never moves to
 /// the vendor. Of the remainder: a broadcast (zero) or negative stride is a layout cuTENSOR 2.x
 /// refuses (#1509), a dtype it does not serve here is F32, F64, C32 or C64, a base pointer that
@@ -659,14 +670,22 @@ fn vendor_permutation_applies(
         _ => return false,
     };
     !aliased
-        && extents.len() > t4a_cuda_kernels::MAX_RANK
-        && extents.len() <= VENDOR_PERMUTATION_MAX_RANK
+        && vendor_permutation_rank_applies(extents.len())
         && source_offset >= 0
         && source_offset * element % 16 == 0
         && extents
             .iter()
             .zip(strides)
             .all(|(&extent, &stride)| extent > 0 && stride > 0)
+}
+
+/// Whether a coalesced view of `rank` axes is in the vendor permutation's rank range.
+///
+/// Above the catalogue's by-value limit (narrower views keep the native entries that serve them)
+/// and within the vendor descriptor's limit ([`VENDOR_PERMUTATION_MAX_RANK`]). The view's size
+/// does not enter: see that constant for the recorded cost that decides it.
+fn vendor_permutation_rank_applies(rank: usize) -> bool {
+    rank > t4a_cuda_kernels::MAX_RANK && rank <= VENDOR_PERMUTATION_MAX_RANK
 }
 
 /// Whether a vendor failure means the library cannot serve this request at all.
