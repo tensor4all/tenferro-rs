@@ -1210,6 +1210,9 @@ host	tenferro-gpu	capability::tests::the_descriptor_helpers_set_the_axes_and_out
 host	tenferro-gpu	capability::tests::the_cpu_and_cuda_tables_cover_the_same_operations
 host	tenferro-gpu	capability::tests::the_guide_table_is_rendered_from_the_capability_table
 host	tenferro-gpu	cuda::dispatch::tests::a_launch_keeps_every_grid_and_block_axis_the_planner_chose
+host	tenferro-gpu	cuda::structural::activation::tests::every_plan_equals_the_cpu_reference_exactly_on_fixed_inputs
+host	tenferro-gpu	cuda::structural::activation::tests::every_plan_is_one_fused_region_holding_its_whole_formula
+host	tenferro-gpu	cuda::structural::activation::tests::known_values_pin_the_definitions
 host	tenferro-gpu	cuda::structural::activation::tests::softplus_plan_is_one_input_one_output_region_the_emitter_accepts
 gpu	tenferro-gpu	cuda::structural::tests::a_compact_batched_dot_reads_both_operands_in_place
 gpu	tenferro-gpu	cuda::structural::tests::an_adjacent_pair_swap_reads_through_the_tiled_transpose

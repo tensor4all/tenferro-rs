@@ -98,9 +98,10 @@ from `tensor4all/t4a-cuda-kernels`. The manifests, not a copied dependency
 stanza here, are the source of truth for their revisions.
 
 `t4a-cuda-kernels` is currently a git pin on the squash-merge commit
-`93ca6d0bc5f16da23aa14e0e56d312de20c5e6db` of `tensor4all/t4a-cuda-kernels#46`
-(on that repository's default branch), with `version = "=0.5.0"`, because ABI 16
-(the tiled entries) is in no crates.io release yet. The boundary is enforced in
+`1899cc3141fea25dd31be20ba6a317c18f1049a8` of `tensor4all/t4a-cuda-kernels#47`
+(on that repository's default branch), with `version = "=0.5.0"`, because ABI 17
+(the constant operands and compare/select of the fusion vocabulary, plus ABI 16's
+tiled entries) is in no crates.io release yet. The boundary is enforced in
 two places. `scripts/git-pin-content-exceptions.toml` holds one
 warning-grade entry for the package, naming the pinned commit, so
 `scripts/check-git-pin-content.py` reports the unpublished content as a visible
@@ -225,7 +226,7 @@ operand at `layout.offset`, as the strided walk does; the restriction is a
 conservative one because no CUDA device has compared the two entries from this
 repository. Lifting it needs such a run for the shape in question. The planners
 (`plan_tiled_*`) are documented to run the strided planner first, and at the
-pinned commit `93ca6d0b` they do (`src/lib.rs:2452` for unary, `:2480` for
+pinned commit `1899cc31` they do (`src/lib.rs:2453` for unary, `:2481` for
 binary, before `tiled_launch`), so validation, including the allocation-span
 check, is shared.
 
