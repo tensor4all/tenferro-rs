@@ -1,0 +1,1 @@
+- **A `tensor4all` org member's fork PR passes the RunPod GPU lane's `authorize` without a manual approval** (#3007). Membership is read from the org API in the trusted `main` workflow and re-checked by `runpod-gpu-execute.yml` before it provisions; outsider fork PRs still need `recover_runpod_pr.py --approve-head`.

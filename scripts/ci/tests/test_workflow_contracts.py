@@ -898,10 +898,21 @@ class WorkflowContractTests(unittest.TestCase):
         self.assertEqual(
             re.findall(r'^[ \t]+check_pr_trust "[^\n]+$', text, re.MULTILINE),
             [
-                '            check_pr_trust "${pr_author}" "PR author"',
-                '            check_pr_trust "${WORKFLOW_RUN_ACTOR}" "Source workflow actor"',
+                '              check_pr_trust "${pr_author}" "PR author"',
+                '              check_pr_trust "${WORKFLOW_RUN_ACTOR}" "Source workflow actor"',
             ],
         )
+        # A fork PR on workflow_run (#3007) is decided by org membership alone,
+        # for the author and the triggering actor, and by no repository role.
+        self.assertEqual(
+            re.findall(r'^[ \t]+check_fork_member "[^\n]+$', text, re.MULTILINE),
+            [
+                '              check_fork_member "${pr_author}" "Fork PR author"',
+                '              check_fork_member "${WORKFLOW_RUN_ACTOR}" "Source workflow actor"',
+            ],
+        )
+        self.assertIn("scripts/ci/runpod_trust.py --org-member-only", text)
+        self.assertNotIn("pull_request_target:", text)
         # The fork-repository rejection must match BEFORE any check_pr_trust
         # call site, so trust is never evaluated for a fork PR.
         fork_reject = text.index('if [ "${pr_head_repo}" != "${GITHUB_REPOSITORY}" ]; then')

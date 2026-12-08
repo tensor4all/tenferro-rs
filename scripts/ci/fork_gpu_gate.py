@@ -14,10 +14,17 @@ gate` job, which GitHub attaches to the fork PR itself, waits for the verdict
 (`wait`), and the verdict job re-runs that gate when it already gave up
 (`rerun`).
 
-Only a run of the main-branch `runpod-gpu-test.yml` started by
-`workflow_dispatch` in this repository counts. Its `authorize` job admits a fork
-PR only for an `admin`/`maintain` dispatcher and only at the approved head, so
-the job name carries a verdict nobody else can produce.
+A fork PR whose author is a `tensor4all` org member needs no such dispatch
+(#3007): the automatic `workflow_run` run of the same main workflow authorizes
+it by an org-membership lookup, and it ends in the same verdict job. Such a run
+is named `member_run_prefix(sha)` after the head SHA (a trusted event field); the
+PR title that follows is untrusted and never read as a decision.
+
+Only a run of the main-branch `runpod-gpu-test.yml` in this repository, started
+by `workflow_dispatch` or `workflow_run`, counts. Its `authorize` job admits a
+fork PR only for an `admin`/`maintain` dispatcher at the approved head, or for
+a member author at the run's own head, so the job name carries a verdict
+nobody else can produce.
 
 Polling stays cheap on the repository's shared `GITHUB_TOKEN` budget (1,000
 requests per hour on the Team plan, shared by every workflow): an approval run
@@ -74,6 +81,12 @@ def approval_run_name(pr_number: int, head_sha: str) -> str:
     return f"Fork PR GPU approval #{pr_number} @ {head_sha}"
 
 
+def member_run_prefix(head_sha: str) -> str:
+    """Return the `run-name` prefix of an automatic run that tests `head_sha`."""
+
+    return f"RunPod PR run @ {head_sha} | "
+
+
 def approval_command(pr_number: int, head_sha: str) -> str:
     """Return the command a maintainer runs to approve this head on RunPod."""
 
@@ -106,12 +119,12 @@ def _list(payload: Mapping[str, Any], key: str, url: str) -> list[Mapping[str, A
 
 
 def is_trusted_runpod_run(run: Mapping[str, Any], repository: str) -> bool:
-    """Whether `run` is a manual dispatch of the main RunPod workflow here."""
+    """Whether `run` is a dispatch or automatic run of the main RunPod workflow here."""
 
     repo = run.get("repository")
     return (
         run.get("path") == RUNPOD_WORKFLOW_PATH
-        and run.get("event") == "workflow_dispatch"
+        and run.get("event") in ("workflow_dispatch", "workflow_run")
         and run.get("head_branch") == "main"
         and isinstance(repo, Mapping)
         and repo.get("full_name") == repository
@@ -129,6 +142,13 @@ def _run_key(run: Mapping[str, Any]) -> RunKey | None:
     return (run_id, attempt)
 
 
+def _named_for_head(run: Mapping[str, Any], wanted: str, member_prefix: str) -> bool:
+    title = str(run.get("display_title") or "")
+    if run.get("event") == "workflow_run":
+        return title.startswith(member_prefix)
+    return title == wanted
+
+
 def candidate_runs(
     runs: list[Mapping[str, Any]],
     repository: str,
@@ -144,13 +164,14 @@ def candidate_runs(
     """
 
     wanted = approval_run_name(pr_number, head_sha)
+    member_prefix = member_run_prefix(head_sha)
     selected = []
     for run in runs:
         key = _run_key(run)
         if (
             key is not None
             and key not in checked
-            and run.get("display_title") == wanted
+            and _named_for_head(run, wanted, member_prefix)
             and is_trusted_runpod_run(run, repository)
         ):
             selected.append(run)
@@ -172,14 +193,16 @@ def find_verdict(
 
     if checked is None:
         checked = set()
-    query = urllib.parse.urlencode(
-        {"event": "workflow_dispatch", "branch": "main", "per_page": RECENT_RUNS}
-    )
-    url = (
-        f"https://api.github.com/repos/{repository}/actions/workflows/"
-        f"{RUNPOD_WORKFLOW}/runs?{query}"
-    )
-    runs = _list(_get_json(transport, url), "workflow_runs", url)
+    runs: list[Mapping[str, Any]] = []
+    for event in ("workflow_dispatch", "workflow_run"):
+        query = urllib.parse.urlencode(
+            {"event": event, "branch": "main", "per_page": RECENT_RUNS}
+        )
+        url = (
+            f"https://api.github.com/repos/{repository}/actions/workflows/"
+            f"{RUNPOD_WORKFLOW}/runs?{query}"
+        )
+        runs.extend(_list(_get_json(transport, url), "workflow_runs", url))
     wanted = verdict_job_name(pr_number, head_sha)
     for run in candidate_runs(runs, repository, pr_number, head_sha, checked):
         key = _run_key(run)
@@ -223,8 +246,8 @@ def wait_for_verdict(
 
     deadline = clock() + wait_minutes * 60.0
     print(
-        f"Fork PR #{pr_number}: waiting for a maintainer-approved RunPod run on "
-        f"{head_sha}. A maintainer who reviewed this head approves it with:\n"
+        f"Fork PR #{pr_number}: waiting for a RunPod run on {head_sha}: automatic for a "
+        f"tensor4all org member's PR, otherwise a maintainer who reviewed this head approves it with:\n"
         f"  {approval_command(pr_number, head_sha)}"
     )
     checked: set[RunKey] = set()

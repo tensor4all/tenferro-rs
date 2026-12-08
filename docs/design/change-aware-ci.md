@@ -212,8 +212,29 @@ rules review gate` runs on `pull_request_target`, so it is safe by construction
 instead of by approval: it checks out the base revision and treats PR content as
 data, reads no secret, and writes only the review comment.
 
-A fork PR reaches RunPod only through a maintainer's approval of its head. The
-automatic `workflow_run` path rejects every fork PR. An `admin`/`maintain` actor
+A fork PR reaches RunPod in one of two ways (#3007).
+
+*Member fork:* the automatic `workflow_run` path admits a fork PR when its
+author and the actor of the triggering run are members of the `tensor4all` org.
+Membership is read in the trusted `authorize` job (`main`'s workflow, a hosted
+runner, no checkout of the PR head) with
+`python3 scripts/ci/runpod_trust.py --org-member-only`, i.e.
+`GET /orgs/tensor4all/members/{login}` with `GITHUB_TOKEN`: 204 is a member;
+404 (not a member, or a private member), 403, a 5xx or a network error is not,
+and the run then fails and leaves the manual route. `workflow_run.pull_requests`
+is empty for a fork, so the PR is found by the run's head SHA and accepted only
+if the API reports exactly that SHA as its head; the tested ref is that head,
+not a merge ref. `runpod-gpu-execute.yml` repeats the lookup from the API
+(author membership for `workflow_run`, the dispatcher's `admin`/`maintain` role
+for a dispatch) before the first paid step. The verdict job is named
+`Fork PR GPU verdict #<pr> @ <head sha>` as for an approved fork, and
+`fork_gpu_gate.py` finds it in a `workflow_run` run named
+`RunPod PR run @ <head sha> | <title>` (the head SHA is a trusted event field;
+the title is never a decision). Nothing from the PR (files, labels, comments,
+title, branch) takes part in the decision.
+
+*Outsider fork:* membership fails, so only a maintainer's approval of its head
+admits it. An `admin`/`maintain` actor
 who has reviewed the fork's code dispatches the trusted workflow with
 `pr_number` and `approved_head_sha` (`recover_runpod_pr.py --approve-head`);
 `authorize` admits the fork only when that SHA is its current head, and the paid

@@ -1,10 +1,13 @@
 name: RunPod tenferro-rs GPU Test
 # A fork approval names its run after the PR and the approved head so that
 # scripts/ci/fork_gpu_gate.py finds it from one run listing instead of reading
-# every run's jobs (approval_run_name there must match). Other runs keep a
+# every run's jobs (approval_run_name there must match). An automatic
+# `workflow_run` run is named after the tested head SHA (a trusted event field;
+# the PR title after the bar is PR-controlled and never decides anything), so
+# the same helper finds a member fork PR's verdict. Other runs keep a
 # descriptive, never-empty title. The name only narrows the search: the helper
 # still requires a workflow_dispatch run and the successful verdict job in it.
-run-name: "${{ inputs.approved_head_sha && format('Fork PR GPU approval #{0} @ {1}', inputs.pr_number, inputs.approved_head_sha) || github.event.workflow_run.display_title || github.workflow }}"
+run-name: "${{ inputs.approved_head_sha && format('Fork PR GPU approval #{0} @ {1}', inputs.pr_number, inputs.approved_head_sha) || (github.event.workflow_run.head_sha && format('RunPod PR run @ {0} | {1}', github.event.workflow_run.head_sha, github.event.workflow_run.display_title)) || github.workflow }}"
 
 # ---------------------------------------------------------------------------
 # Security policy for this workflow (tracked in issue #1; keep this comment
@@ -30,6 +33,31 @@ run-name: "${{ inputs.approved_head_sha && format('Fork PR GPU approval #{0} @ {
 #     main-scoped hosted jobs that build it. `authorize` refuses any other
 #     head, and the paid lane re-checks it before provisioning, so a push after
 #     the review needs a new approval.
+#   * A FORK PR whose author is a member of the `tensor4all` organization
+#     passes `authorize` on the automatic `workflow_run` path without a
+#     maintainer's `--approve-head` (#3007). What is TRUSTED: this workflow
+#     file as it is on `main` (a `workflow_run` run executes the default-branch
+#     definition and checkout, never the PR's), the `GITHUB_TOKEN` of that
+#     GitHub-hosted job, and the answers of the GitHub API to it: the PR's
+#     author login and head repository/SHA (`GET repos/R/pulls/N`, also used to
+#     find the PR of a fork head, since `workflow_run.pull_requests` is empty
+#     for forks) and `GET orgs/tensor4all/members/{login}`
+#     (scripts/ci/runpod_trust.py --org-member-only: 204 = member; anything
+#     else, 404, 403, 5xx, network, is NOT a member and leaves the manual route;
+#     `GITHUB_TOKEN` is not an org member so it sees public membership only, a
+#     private member must make membership public or be approved manually).
+#     What is NOT trusted: everything the PR carries, its files, labels,
+#     comments, title, branch name, workflow files and the fork's own
+#     checkout. The membership answer cannot be influenced by PR content
+#     because the login is the PR author as GitHub reports it, the lookup is
+#     an org-level API call keyed by that login, and no PR file, label,
+#     comment or branch is ever read to reach the decision. Both the PR author
+#     and the actor of the triggering run must be members, the tested ref is
+#     the exact head SHA, and `runpod-gpu-execute.yml` repeats the membership
+#     lookup from the API right before the first paid step. An outsider fork
+#     PR is unchanged: `authorize` fails and only `--approve-head` runs it.
+#     A member's push after the lookup is a new run with a new lookup; the
+#     verdict job and the helper bind the verdict to the exact head SHA.
 #   * Without that approval, an automatic `workflow_run` same-repo PR is
 #     authorized only when its author and source actor have a `write`,
 #     `maintain` or `admin` repository role or are `tensor4all` org members
@@ -73,7 +101,8 @@ run-name: "${{ inputs.approved_head_sha && format('Fork PR GPU approval #{0} @ {
 #     eligible same-repo maintainer PRs by publishing that check to the PR head
 #     SHA from a GitHub-hosted final gate job. For a fork PR it publishes no
 #     check: the `CI GPU gate` job that `CI_gpu.yml` attaches to the fork PR
-#     reads the verdict from the `fork-pr-verdict` job of an approved run
+#     reads the verdict from the `fork-pr-verdict` job of an approved dispatch
+#     run or an authorized member `workflow_run` run
 #     (`scripts/ci/fork_gpu_gate.py`), which re-runs that gate if it gave up.
 # ---------------------------------------------------------------------------
 
@@ -189,6 +218,7 @@ jobs:
           WORKFLOW_RUN_ACTOR: ${{ github.event.workflow_run.actor.login || '' }}
           WORKFLOW_RUN_EVENT: ${{ github.event.workflow_run.event || '' }}
           WORKFLOW_RUN_PULL_REQUESTS: ${{ toJson(github.event.workflow_run.pull_requests) }}
+          WORKFLOW_RUN_HEAD_SHA: ${{ github.event.workflow_run.head_sha || '' }}
         run: |
           set -euo pipefail
 
@@ -221,6 +251,19 @@ jobs:
             local role="$2"
             if ! python3 scripts/ci/runpod_trust.py "${GITHUB_REPOSITORY}" "${login}"; then
               echo "::error::${role} ${login} is not trusted to launch RunPod CI without manual approval (needs write/maintain/admin role or tensor4all org membership)."
+              exit 1
+            fi
+          }
+
+          # Fork PR on workflow_run (#3007): only org membership of the login,
+          # asked of the API from this trusted job, authorizes. A repository
+          # role never does. Not a member, or no answer: fail, and the
+          # maintainer's `--approve-head` dispatch stays the route.
+          check_fork_member() {
+            local login="$1"
+            local role="$2"
+            if ! python3 scripts/ci/runpod_trust.py --org-member-only "${GITHUB_REPOSITORY}" "${login}"; then
+              echo "::error::${role} ${login} is not a visible ${ORG_NAME} org member; a fork PR then needs a maintainer: python3 scripts/ci/recover_runpod_pr.py PR_NUMBER --approve-head SHA"
               exit 1
             fi
           }
@@ -285,8 +328,20 @@ jobs:
             trigger_head_sha="$(jq -r '.[0].head.sha // empty' <<<"${WORKFLOW_RUN_PULL_REQUESTS}")"
             trigger_base_sha="$(jq -r '.[0].base.sha // empty' <<<"${WORKFLOW_RUN_PULL_REQUESTS}")"
             if [ -z "${pr_number}" ]; then
-              echo "::error::workflow_run did not include an associated pull request."
-              exit 1
+              # GitHub leaves `pull_requests` empty for a fork PR. Find the open
+              # PR by the run's head SHA and accept it only if the API says its
+              # head is exactly that SHA; the fork branch below then decides.
+              if ! [[ "${WORKFLOW_RUN_HEAD_SHA}" =~ ^[0-9a-f]{40}$ ]]; then
+                echo "::error::workflow_run did not include an associated pull request."
+                exit 1
+              fi
+              pr_number="$(gh api "repos/${GITHUB_REPOSITORY}/commits/${WORKFLOW_RUN_HEAD_SHA}/pulls" \
+                --jq "[.[] | select(.state == \"open\" and .head.sha == \"${WORKFLOW_RUN_HEAD_SHA}\")] | if length == 1 then .[0].number else empty end")"
+              if [ -z "${pr_number}" ]; then
+                echo "::error::workflow_run did not include an associated pull request, and no single open PR has head ${WORKFLOW_RUN_HEAD_SHA}."
+                exit 1
+              fi
+              trigger_head_sha="${WORKFLOW_RUN_HEAD_SHA}"
             fi
 
             pr_json="$(gh api "repos/${GITHUB_REPOSITORY}/pulls/${pr_number}")"
@@ -295,9 +350,17 @@ jobs:
             pr_head_sha="$(jq -r '.head.sha' <<<"${pr_json}")"
             pr_base_sha="$(jq -r '.base.sha' <<<"${pr_json}")"
 
+            # A fork PR is not refused outright: it continues only if its
+            # author AND the triggering actor are tensor4all org members
+            # (check_fork_member below). Everyone else keeps `--approve-head`.
+            fork_pr=false
             if [ "${pr_head_repo}" != "${GITHUB_REPOSITORY}" ]; then
-              echo "::error::Fork PRs are not allowed to launch RunPod CI (${pr_head_repo} -> ${GITHUB_REPOSITORY})."
-              exit 1
+              if [ "${pr_head_repo}" = "null" ] || [ -z "${pr_head_repo}" ]; then
+                echo "::error::PR #${pr_number} has no head repository (deleted fork); refusing."
+                exit 1
+              fi
+              fork_pr=true
+              echo "PR #${pr_number} is a fork PR (${pr_head_repo} -> ${GITHUB_REPOSITORY}); checking org membership."
             fi
 
             if [ -n "${trigger_head_sha}" ] && [ "${pr_head_sha}" != "${trigger_head_sha}" ]; then
@@ -309,8 +372,13 @@ jobs:
               exit 1
             fi
 
-            check_pr_trust "${pr_author}" "PR author"
-            check_pr_trust "${WORKFLOW_RUN_ACTOR}" "Source workflow actor"
+            if [ "${fork_pr}" = true ]; then
+              check_fork_member "${pr_author}" "Fork PR author"
+              check_fork_member "${WORKFLOW_RUN_ACTOR}" "Source workflow actor"
+            else
+              check_pr_trust "${pr_author}" "PR author"
+              check_pr_trust "${WORKFLOW_RUN_ACTOR}" "Source workflow actor"
+            fi
 
             # A CI run that completes after the PR was merged or closed does not
             # need a paid gate: branch protection already consumed it, and the
@@ -330,7 +398,13 @@ jobs:
               exit 0
             fi
 
-            merge_sha="$(gh api "repos/${GITHUB_REPOSITORY}/git/ref/pull/${pr_number}/merge" --jq .object.sha)"
+            if [ "${fork_pr}" = true ]; then
+              # A fork PR is tested at its exact head, like the approved
+              # dispatch, never at a moving merge ref.
+              merge_sha="${pr_head_sha}"
+            else
+              merge_sha="$(gh api "repos/${GITHUB_REPOSITORY}/git/ref/pull/${pr_number}/merge" --jq .object.sha)"
+            fi
             if [ -z "${merge_sha}" ] || [ "${merge_sha}" = "null" ]; then
               echo "::error::Failed to resolve refs/pull/${pr_number}/merge."
               exit 1
@@ -354,13 +428,13 @@ jobs:
 
             echo "Pinned PR #${pr_number} merge ref to ${merge_sha}."
             {
-              echo "fork_pr=false"
+              echo "fork_pr=${fork_pr}"
               echo "tenferro_ref=${merge_sha}"
               echo "target_head_sha=${pr_head_sha}"
               echo "target_base_sha=${pr_base_sha}"
               echo "pr_number=${pr_number}"
             } >> "${GITHUB_OUTPUT}"
-            classify_pr_paths "${pr_number}" "${pr_base_sha}" "${pr_head_sha}"
+            classify_pr_paths "${pr_number}" "${pr_base_sha}" "${pr_head_sha}" "${fork_pr}"
           else
             # Manual dispatch relies on the triggering actor check.
             if [ "${GITHUB_REF}" != "refs/heads/main" ]; then
@@ -1141,7 +1215,7 @@ jobs:
     if: >-
       always() &&
       !cancelled() &&
-      github.event_name == 'workflow_dispatch' &&
+      (github.event_name == 'workflow_dispatch' || github.event_name == 'workflow_run') &&
       needs.authorize.outputs.fork_pr == 'true' &&
       needs.ci-gpu-gate.result == 'success'
     runs-on: ubuntu-24.04

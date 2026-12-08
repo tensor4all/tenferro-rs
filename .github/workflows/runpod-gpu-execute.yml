@@ -19,8 +19,10 @@ on:
         required: true
       fork_pr:
         description: >-
-          The PR is a fork PR whose head a maintainer approved in the parent's
-          authorize job; that head is still the only one allowed to run
+          The PR is a fork PR the parent's authorize job admitted: a maintainer
+          approved its head, or its author is a tensor4all org member. Either
+          is re-checked from the API before provisioning; that head is still
+          the only one allowed to run
         type: boolean
         default: false
       archive_cache_key:
@@ -242,6 +244,51 @@ jobs:
             echo "::error::Queued PR is stale, closed, or a fork PR without approval of this head; refusing provisioning."
             exit 1
           }
+
+      # Independent re-check of the parent's fork decision (#3007). The parent's
+      # `fork_pr` input is job output; nothing is spent on it alone. Right
+      # before the first paid step the authorization is read again from the
+      # GitHub API with this job's own token, never from the inputs:
+      #   * automatic `workflow_run`: the PR author must be a member of the
+      #     tensor4all org (`GET orgs/tensor4all/members/{login}`);
+      #   * manual dispatch: the dispatching actor must still hold the
+      #     `admin`/`maintain` repository role that approves a head.
+      # Any other event, any non-member and any failed lookup refuses.
+      - name: Re-check fork PR authorization before provisioning
+        if: >-
+          steps.paid_path.outputs.run_paid_path != 'false' &&
+          inputs.pr_number != '0' &&
+          inputs.fork_pr
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR_NUMBER: ${{ inputs.pr_number }}
+          EVENT_NAME: ${{ github.event_name }}
+          DISPATCH_ACTOR: ${{ github.actor }}
+        run: |
+          set -euo pipefail
+          case "${EVENT_NAME}" in
+            workflow_run)
+              author="$(gh api "repos/${GITHUB_REPOSITORY}/pulls/${PR_NUMBER}" --jq .user.login)"
+              python3 scripts/ci/runpod_trust.py --org-member-only "${GITHUB_REPOSITORY}" "${author}" || {
+                echo "::error::Fork PR #${PR_NUMBER} author ${author} is not a visible ${ORG_NAME} org member; refusing provisioning."
+                exit 1
+              }
+              ;;
+            workflow_dispatch)
+              role="$(gh api "repos/${GITHUB_REPOSITORY}/collaborators/${DISPATCH_ACTOR}/permission" --jq .role_name)"
+              case "${role}" in
+                admin|maintain) echo "Fork PR #${PR_NUMBER} approved by ${DISPATCH_ACTOR} (${role})." ;;
+                *)
+                  echo "::error::Fork PR #${PR_NUMBER} dispatcher ${DISPATCH_ACTOR} has '${role}' role; refusing provisioning."
+                  exit 1
+                  ;;
+              esac
+              ;;
+            *)
+              echo "::error::Unexpected event ${EVENT_NAME} for a fork PR; refusing provisioning."
+              exit 1
+              ;;
+          esac
 
       - name: Resolve latest official runner image
         id: runner_image
