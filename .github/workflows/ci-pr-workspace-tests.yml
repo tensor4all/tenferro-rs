@@ -5,6 +5,12 @@ name: CI PR workspace tests
 on:
   pull_request:
     branches: [main]
+    # A stacked PR whose base is retargeted to main is an `edited` event that
+    # carries `changes.base`; with the default activity types no run is created
+    # and the required contexts this workflow publishes never exist at that
+    # head (#2996). A title/body/label edit also arrives as `edited` without
+    # `changes.base`; the job conditions below turn that one away.
+    types: [opened, synchronize, reopened, edited]
   # No `push` trigger: the PR head already passed these jobs. The nightly run on
   # main is the full (macOS included) validation and the run that saves the
   # rust-cache entries pull requests restore (tensor4all/tensor4all-meta#149).
@@ -22,6 +28,11 @@ concurrency:
 jobs:
   changes:
     name: Select validation matrix
+    # The base-retarget guard (#2996): every other job of this workflow needs
+    # this one, so an unrelated edit stops here. A base change is the one
+    # `edited` event that must re-run the whole matrix: the classification and
+    # the lanes below are computed against the new base.
+    if: github.event.action != 'edited' || github.event.changes.base != null
     runs-on: ubuntu-24.04
     outputs:
       backends: ${{ steps.select.outputs.backends }}
@@ -72,7 +83,10 @@ jobs:
   ci-fork:
     name: CI (fork PR / github-hosted)
     needs: changes
-    if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository
+    if: >-
+      (github.event.action != 'edited' || github.event.changes.base != null) &&
+      github.event_name == 'pull_request' &&
+      github.event.pull_request.head.repo.full_name != github.repository
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v5
@@ -98,7 +112,10 @@ jobs:
   ci-maintainer:
     name: CI (same-repo / heavy / ${{ matrix.cfg.backend }})
     needs: changes
-    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
+    if: >-
+      (github.event.action != 'edited' || github.event.changes.base != null) &&
+      (github.event_name != 'pull_request' ||
+      github.event.pull_request.head.repo.full_name == github.repository)
     runs-on: ubuntu-24.04
     strategy:
       fail-fast: false
@@ -191,6 +208,7 @@ jobs:
   extensions:
     name: Extension tests
     needs: changes
+    if: github.event.action != 'edited' || github.event.changes.base != null
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v5
@@ -224,6 +242,7 @@ jobs:
     # engine argument outside the session boundary fails.
     name: Public API surface and registry conformance
     needs: changes
+    if: github.event.action != 'edited' || github.event.changes.base != null
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v5
@@ -296,6 +315,7 @@ jobs:
     # no self-hosted runner.
     name: MPI two-rank (${{ matrix.arm.name }})
     needs: changes
+    if: github.event.action != 'edited' || github.event.changes.base != null
     runs-on: ${{ matrix.arm.os }}
     strategy:
       fail-fast: false
@@ -403,7 +423,7 @@ jobs:
   ci-gate:
     name: CI gate (PR workspace tests)
     needs: [changes, ci-fork, ci-maintainer, extensions, api-surface, mpi]
-    if: always()
+    if: always() && (github.event.action != 'edited' || github.event.changes.base != null)
     runs-on: ubuntu-24.04
     steps:
       - name: Require selected workspace and extension tests
@@ -442,7 +462,7 @@ jobs:
   macos:
     name: macOS workspace tests
     needs: changes
-    if: always()
+    if: always() && (github.event.action != 'edited' || github.event.changes.base != null)
     runs-on: ${{ needs.changes.result == 'success' && needs.changes.outputs.run_macos == 'true' && 'macos-15' || 'ubuntu-24.04' }}
     steps:
       - uses: actions/checkout@v5

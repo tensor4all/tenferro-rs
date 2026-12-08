@@ -38,6 +38,86 @@ def job_block(text: str, job: str) -> str:
     return text[start : start + following.start()] if following else text[start:]
 
 
+# tenferro-rs#2996: a stacked PR whose base is retargeted to `main` is an
+# `edited` pull_request event. A workflow triggered without `edited` starts no
+# run at all for it, so the required contexts it publishes never exist at that
+# head. Every job that can start on a pull_request must therefore turn away the
+# `edited` events that carry no base change (title, body, label edits).
+BASE_RETARGET_GUARD = (
+    "github.event.action != 'edited' || github.event.changes.base != null"
+)
+SAME_REPOSITORY = "tensor4all/tenferro-rs"
+
+
+def event_block(text: str, event: str) -> str | None:
+    """Return the indented body of one `on:` event, comment lines included."""
+
+    start = text.index("\non:\n") + len("\non:\n")
+    rest = text[start:]
+    following = re.search(r"^(?![ \n]|#)", rest, re.MULTILINE)
+    on_block = "\n" + (rest[: following.start()] if following else rest)
+    marker = f"\n  {event}:\n"
+    if marker not in on_block:
+        return None
+    body = on_block.split(marker, 1)[1]
+    lines: list[str] = []
+    for line in body.splitlines():
+        if line.strip() and not line.startswith("    "):
+            break
+        lines.append(line)
+    return "\n".join(lines)
+
+
+def job_conditions(text: str) -> dict[str, str | None]:
+    """Return every job's `if:` with folded block scalars rejoined."""
+
+    body = text[text.index("\njobs:\n") + 1 :]
+    heads = list(re.finditer(r"^  ([a-z][a-z0-9-]*):\s*$", body, re.MULTILINE))
+    conditions: dict[str, str | None] = {}
+    for index, head in enumerate(heads):
+        end = heads[index + 1].start() if index + 1 < len(heads) else len(body)
+        block = body[head.start() : end]
+        match = re.search(r"^    if:[ \t]*(.*)$", block, re.MULTILINE)
+        if match is None:
+            conditions[head.group(1)] = None
+            continue
+        value = match.group(1).strip()
+        if value in {">", ">-", ">+", "|", "|-", "|+"}:
+            folded = []
+            for line in block[match.end() :].splitlines():
+                if not line.strip():
+                    continue
+                if not line.startswith("      "):
+                    break
+                folded.append(line.strip())
+            value = " ".join(folded)
+        conditions[head.group(1)] = value
+    return conditions
+
+
+def evaluate_condition(condition: str, action: str, base_changed: bool) -> bool:
+    """Evaluate a job `if:` for one pull_request event, GitHub expression rules."""
+
+    expression = condition
+    for token, value in (
+        ("github.event.pull_request.head.repo.full_name", repr(SAME_REPOSITORY)),
+        ("github.event.changes.base", repr("0" * 40) if base_changed else "None"),
+        ("github.event.action", repr(action)),
+        ("github.event_name", repr("pull_request")),
+        ("github.repository", repr(SAME_REPOSITORY)),
+        ("always()", "True"),
+        ("cancelled()", "False"),
+        ("null", "None"),
+    ):
+        expression = expression.replace(token, value)
+    expression = expression.replace("&&", " and ").replace("||", " or ")
+    expression = re.sub(r"!(?!=)", " not ", expression)
+    # The operands are the literals substituted above; nothing from the
+    # workflow reaches the interpreter unevaluated (an unknown identifier
+    # raises NameError and fails the test rather than passing silently).
+    return bool(eval(expression, {"__builtins__": {}}, {}))
+
+
 class WorkflowContractTests(unittest.TestCase):
     # The one documented jammy exception (#2735): noble's mpich 4.2 links
     # libmpich against PMIx while its hydra `mpiexec` serves only PMI, so a
@@ -195,6 +275,116 @@ class WorkflowContractTests(unittest.TestCase):
                 self.assertIn(f"name: {name}", fast)
         self.assertIn("name: CI gate (PR workspace tests)", heavy)
         self.assertIn("name: macOS workspace tests", heavy)
+
+    # Every workflow whose `pull_request` trigger is filtered by `branches:`
+    # publishes contexts (required or not) that a PR head is expected to carry.
+    # The list is exact on purpose: a new branch-filtered trigger has to be
+    # reviewed for the base-retarget case (#2996).
+    BRANCH_FILTERED_PULL_REQUEST_WORKFLOWS = (
+        ".github/workflows/ci-pr-workspace-tests.yml",
+        ".github/workflows/CI_gpu.yml",
+    )
+    # workflow -> (the job the others need, the job publishing the aggregate)
+    BASE_RETARGET_JOBS = {
+        ".github/workflows/ci-pr-workspace-tests.yml": ("changes", "ci-gate"),
+        ".github/workflows/CI_gpu.yml": ("cuda-gate", "cuda-gate"),
+    }
+
+    def test_branch_filtered_pull_requests_run_on_a_base_retarget(self) -> None:
+        """`edited` without `changes.base` starts nothing; with it, everything."""
+
+        filtered = {
+            str(path.relative_to(ROOT))
+            for path in sorted((ROOT / ".github/workflows").glob("*.yml"))
+            if (block := event_block(path.read_text(), "pull_request")) is not None
+            and re.search(r"^    branches:", block, re.MULTILINE)
+        }
+        self.assertEqual(filtered, set(self.BRANCH_FILTERED_PULL_REQUEST_WORKFLOWS))
+
+        for path in self.BRANCH_FILTERED_PULL_REQUEST_WORKFLOWS:
+            text = read(path)
+            entry, aggregate = self.BASE_RETARGET_JOBS[path]
+
+            with self.subTest(workflow=path, trigger="types"):
+                types = re.search(
+                    r"^    types: \[([^\]]*)\]",
+                    event_block(text, "pull_request") or "",
+                    re.MULTILINE,
+                )
+                self.assertIsNotNone(types, f"{path}: pull_request has no types list")
+                assert types is not None
+                self.assertEqual(
+                    [value.strip() for value in types.group(1).split(",")],
+                    ["opened", "synchronize", "reopened", "edited"],
+                )
+
+            conditions = job_conditions(text)
+
+            with self.subTest(workflow=path, guard="every pull_request job"):
+                pull_request_jobs = 0
+                for job, condition in conditions.items():
+                    if condition is not None and (
+                        "github.event_name == 'workflow_dispatch'" in condition
+                        and "github.event_name != 'workflow_dispatch'" not in condition
+                    ):
+                        # A manual fallback never starts a pull_request run.
+                        continue
+                    pull_request_jobs += 1
+                    self.assertIsNotNone(condition, f"{path}:{job} has no job condition")
+                    assert condition is not None
+                    self.assertIn(BASE_RETARGET_GUARD, condition, f"{path}:{job}")
+                self.assertGreaterEqual(pull_request_jobs, 1)
+                self.assertIn(entry, conditions)
+                self.assertIn(aggregate, conditions)
+
+            for action, base_changed, expected in (
+                ("opened", False, True),
+                ("synchronize", False, True),
+                ("reopened", False, True),
+                ("edited", False, False),
+                ("edited", True, True),
+            ):
+                with self.subTest(workflow=path, action=action, base_changed=base_changed):
+                    for job in (entry, aggregate):
+                        condition = conditions[job]
+                        assert condition is not None
+                        self.assertIs(
+                            evaluate_condition(condition, action, base_changed),
+                            expected,
+                            f"{path}:{job}",
+                        )
+
+            with self.subTest(workflow=path, direction="edit starts no job"):
+                for job, condition in conditions.items():
+                    if condition is None:
+                        continue
+                    self.assertIs(
+                        evaluate_condition(condition, "edited", False), False, job
+                    )
+
+            with self.subTest(workflow=path, direction="base retarget reruns"):
+                for job, condition in conditions.items():
+                    if condition is None:
+                        continue
+                    if job in ("ci-fork", "cuda-archive", "cuda-run", "cuda-gate-manual",
+                               "pre-gpu-gate"):
+                        # PR-independent jobs: fork lane, and manual fallbacks.
+                        continue
+                    self.assertIs(
+                        evaluate_condition(condition, "edited", True), True, job
+                    )
+
+            with self.subTest(workflow=path, context="names unchanged"):
+                for name in (
+                    "CI gate (PR workspace tests)",
+                    "macOS workspace tests",
+                    "CI GPU gate",
+                ):
+                    if name == "CI GPU gate" and not path.endswith("CI_gpu.yml"):
+                        continue
+                    if name != "CI GPU gate" and path.endswith("CI_gpu.yml"):
+                        continue
+                    self.assertIn(f"    name: {name}\n", text)
 
     def test_gpu_gates_start_after_lint_only(self) -> None:
         for path in (".github/workflows/CI_gpu.yml", ".github/workflows/runpod-gpu-test.yml"):
