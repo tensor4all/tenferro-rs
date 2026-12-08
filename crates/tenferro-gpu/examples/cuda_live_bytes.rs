@@ -23,16 +23,18 @@
 //!
 //! ```text
 //! cargo run --release -p tenferro-gpu --features cuda --example cuda_live_bytes -- \
-//!     --backend cuda --dtype c64 --qubits 30 --block-qubits 6 --steps 3
+//!     --backend cuda --dtype c32 --qubits 30 --block-qubits 6 --steps 3
 //! ```
 //!
 //! `--qubits` scales the measured tensor (`2^Q` elements); the acceptance figures in #2998
-//! are for `--qubits 30 --dtype c64`, which needs 2 x 8 GiB of device memory before the
-//! workspace. Lower it to fit a smaller card, but then the peak is not the n30m14 one.
+//! are for `--qubits 30 --dtype c32` (the default; 2 x 8 GiB of device memory before the
+//! workspace). `--dtype c32` is the NumPy `complex64` of #2998, 8 bytes per element;
+//! tenferro's `--dtype c64` is double precision, 16 bytes per element, and doubles the
+//! footprint (2 x 16 GiB). `--dtype f64` is 8 bytes per element. Lower it to fit a smaller card, but then the peak is not the n30m14 one.
 
 use std::time::Instant;
 
-use num_complex::Complex64;
+use num_complex::{Complex32, Complex64};
 use t4a_cuda_kernels::DType;
 use tenferro_gpu::cuda::{
     device_buffer, gpu_available, upload_tensor, Contraction, CudaDeviceId, CudaEngine, Cutensor,
@@ -50,7 +52,7 @@ struct Config {
     backend: String,
     /// The dtype of every contraction operand and of the result.
     dtype: DType,
-    /// `--dtype` as it was written, for the record line.
+    /// `--dtype` as it was written (`c32`, `c64` or `f64`), for the record line.
     dtype_name: &'static str,
     /// `Q`: each of `A` and `D` holds `2^Q` elements, one two-dimensional mode per qubit.
     qubits: usize,
@@ -71,8 +73,7 @@ impl Config {
     /// Parse `--flag value` pairs, ignoring the `--bench` argument `cargo bench` appends.
     fn parse() -> Result<Config, String> {
         let mut backend = None;
-        let mut dtype = DType::C64;
-        let mut dtype_name = "c64";
+        let mut dtype_name: &'static str = "c32";
         let mut qubits = 30usize;
         let mut block_qubits = 6usize;
         let mut steps = 3usize;
@@ -91,10 +92,11 @@ impl Config {
             match args[index].as_str() {
                 "--backend" => backend = Some(value.clone()),
                 "--dtype" => {
-                    (dtype, dtype_name) = match value.as_str() {
-                        "c64" => (DType::C64, "c64"),
-                        "f64" => (DType::F64, "f64"),
-                        other => return Err(format!("unknown dtype {other:?} (c64 or f64)")),
+                    dtype_name = match value.as_str() {
+                        "c32" => "c32",
+                        "c64" => "c64",
+                        "f64" => "f64",
+                        other => return Err(format!("unknown dtype {other:?} (c32, c64 or f64)")),
                     }
                 }
                 "--qubits" => qubits = parse(value, "qubits")?,
@@ -126,6 +128,11 @@ impl Config {
                 "--qubits {qubits} is beyond any device: A and D hold 2^{qubits} elements each"
             ));
         }
+        let dtype = match dtype_name {
+            "c32" => DType::C32,
+            "c64" => DType::C64,
+            _ => DType::F64,
+        };
         Ok(Config {
             backend,
             dtype,
@@ -142,7 +149,7 @@ impl Config {
     /// Bytes per element of the measured dtype.
     fn element_bytes(&self) -> u64 {
         match self.dtype {
-            DType::F64 => 8,
+            DType::F64 | DType::C32 => 8,
             _ => 16,
         }
     }
@@ -151,6 +158,7 @@ impl Config {
     fn zero(&self) -> ContractionScalar {
         match self.dtype {
             DType::F64 => ContractionScalar::F64(0.0),
+            DType::C32 => ContractionScalar::C32(Complex32::new(0.0, 0.0)),
             _ => ContractionScalar::C64(Complex64::new(0.0, 0.0)),
         }
     }
@@ -171,6 +179,7 @@ fn block_tensor(dtype: DType, block_qubits: usize) -> tenferro_tensor::Result<Te
         .expect("the block size is bounded by --qubits");
     match dtype {
         DType::F64 => Tensor::from_vec_col_major(shape, vec![1.0f64; len]),
+        DType::C32 => Tensor::from_vec_col_major(shape, vec![Complex32::new(1.0, 0.0); len]),
         _ => Tensor::from_vec_col_major(shape, vec![Complex64::new(1.0, 0.0); len]),
     }
 }
@@ -236,9 +245,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         config.top,
     );
     println!(
-        "  A and D are 2^{q} elements each ({:.2} GiB each); the K-qubit block is 2^{block_elements} \
-         elements",
-        2 * tensor_bytes,
+        "  A and D are 2^{q} elements each ({:.2} GiB each, {:.2} GiB together); the K-qubit block \
+         is 2^{block_elements} elements",
+        gib(tensor_bytes as usize),
+        2.0 * gib(tensor_bytes as usize),
         block_elements = 2 * k,
     );
     if 2 * tensor_bytes > device_info.total_memory_bytes() {
