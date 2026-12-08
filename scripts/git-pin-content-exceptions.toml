@@ -3,9 +3,10 @@
 # The checker fails closed when a git-pinned dependency's pinned revision does
 # not match the crates.io release that `cargo publish` would resolve. An entry
 # here does not silence that finding: the checker still prints it as a warning
-# on every run, and warns again when an entry becomes stale and should be
-# removed. Each entry therefore needs a tracked issue and a concrete reason so
-# that review sees why the deviation is accepted.
+# on every run. An entry that has become stale (its package is published and
+# resolves cleanly, so nothing is being downgraded) is an error, and the check
+# exits 1 until the entry is removed. Each entry therefore needs a tracked issue
+# and a concrete reason so that review sees why the deviation is accepted.
 #
 # Current exceptions: `t4a-cuda-kernels`, pinned to the unpublished ABI 16
 # revision (below). The former `tidu` entry was removed when tidu 0.3.0 (which
