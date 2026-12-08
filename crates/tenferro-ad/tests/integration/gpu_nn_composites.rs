@@ -668,6 +668,96 @@ fn assert_same_bits(actual: &Tensor, expected: &Tensor, what: &str) {
     }
 }
 
+/// #2971: CUDA sigmoid, silu, gelu and gelu_tanh each take the backend's fused activation as one
+/// launch on the concrete surface and reproduce the shared composite formulation bit for bit
+/// (`gelu_tanh` is the case where a contracted multiply-add would differ).
+///
+/// The composite reference runs on the same engine through a tracked eager variable, which never
+/// takes the fused fast path.
+#[test]
+#[ignore = "requires CUDA 12.8+ GPU"]
+fn test_gpu_sigmoid_silu_gelu_are_one_fused_launch_matching_the_composite() {
+    use tenferro_tensor::{ActivationOp, Engine as _};
+    assert!(gpu_available(), "CUDA test requires an available device");
+    let mut gpu = cuda_engine();
+    let launches = |gpu: &CudaEngine| gpu.runtime().stats().retirement.launches;
+    type Eager =
+        fn(&mut tenferro_ad::EagerSession<'_>, &EagerTensor) -> tenferro_ad::Result<EagerTensor>;
+    type Direct = fn(&Tensor, &mut dyn tenferro_tensor::Engine) -> tenferro_tensor::Result<Tensor>;
+    let cases: [(&str, ActivationOp, Eager, Direct); 4] = [
+        (
+            "sigmoid",
+            ActivationOp::Sigmoid,
+            |s, x| s.sigmoid(x),
+            |x, e| x.sigmoid(e),
+        ),
+        (
+            "silu",
+            ActivationOp::Silu,
+            |s, x| s.silu(x),
+            |x, e| x.silu(e),
+        ),
+        (
+            "gelu",
+            ActivationOp::Gelu,
+            |s, x| s.gelu(x),
+            |x, e| x.gelu(e),
+        ),
+        (
+            "gelu_tanh",
+            ActivationOp::GeluTanh,
+            |s, x| s.gelu_tanh(x),
+            |x, e| x.gelu_tanh(e),
+        ),
+    ];
+    for dtype in [DType::F64, DType::F32] {
+        let host = softplus_boundary_host(dtype);
+        let x = upload_tensor(gpu.runtime(), &host).unwrap();
+        for (name, op, eager, direct) in cases {
+            let ctx = EagerRuntime::new().unwrap();
+            let composite = {
+                let operand = upload_tensor(gpu.runtime(), &host).unwrap();
+                let engine: &mut dyn ExecutionEngine = &mut gpu;
+                let tracked = ctx
+                    .with_eager_session(&mut *engine, |s| s.variable_from(operand))
+                    .unwrap();
+                let y = ctx
+                    .with_eager_session(&mut *engine, |s| eager(s, &tracked))
+                    .unwrap();
+                let y = y
+                    .runtime()
+                    .with_eager_session(&mut *engine, |s| s.duplicate_value(&y))
+                    .unwrap();
+                download(engine, &y)
+            };
+            let fused = gpu
+                .fused_activation_read(op, TensorRead::from_tensor(&x))
+                .unwrap()
+                .unwrap_or_else(|| panic!("{name} {dtype:?}: CUDA declined the fused activation"));
+            let fused = download_tensor(gpu.runtime(), &fused).unwrap();
+            assert_same_bits(&fused, &composite, &format!("{name} hook {dtype:?}"));
+
+            let (before, waits) = (launches(&gpu), gpu.runtime().stream_waits());
+            let out = {
+                let s: &mut dyn tenferro_tensor::Engine = &mut gpu;
+                direct(&x, s).unwrap()
+            };
+            assert_eq!(
+                launches(&gpu) - before,
+                1,
+                "{name} {dtype:?}: concrete activation must be one kernel launch"
+            );
+            assert_eq!(
+                gpu.runtime().stream_waits() - waits,
+                0,
+                "{name} {dtype:?}: concrete activation must not drain the stream"
+            );
+            let out = download_tensor(gpu.runtime(), &out).unwrap();
+            assert_same_bits(&out, &composite, &format!("{name} concrete {dtype:?}"));
+        }
+    }
+}
+
 /// #2530: CUDA softplus takes the backend's fused activation on the concrete
 /// and untracked-eager surfaces, as one launch, and reproduces the shared
 /// composite formulation bit for bit at the boundary values.

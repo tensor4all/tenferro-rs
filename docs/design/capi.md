@@ -97,9 +97,14 @@ pub const TFE_INTERNAL_ERROR: tfe_status_t = -3;
 The returned `DLManagedTensorVersioned` must be consumed by the host
 language, which calls the `deleter` callback when done.
 
-**Import**: takes ownership of `DLManagedTensorVersioned`. The deleter
-is called exactly once, either when the returned tensor is released or
-immediately if import validation rejects the input.
+**Import**: on success, takes ownership of `DLManagedTensorVersioned`; the
+deleter is called exactly once, when the returned tensor is released. If import
+validation rejects the input, tenferro does not call the deleter and leaves the
+`DLManagedTensorVersioned` with the caller, who owns it and must invoke its
+deleter; the entry point reports `TFE_INVALID_ARGUMENT` (or the mapped status)
+and sets no output handle. See
+[dlpack-cuda-interop.md](./dlpack-cuda-interop.md) for the rejected-import
+contract.
 
 ### Einsum
 

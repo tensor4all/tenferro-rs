@@ -30,6 +30,9 @@ pub struct PreparedFusion {
     dtype: t4a_cuda_kernels::DType,
 }
 
+/// NVRTC options of a fused region (see [`PreparedFusion::prepare`]).
+const FUSION_OPTIONS: &str = "--fmad=false";
+
 impl PreparedFusion {
     /// Emit `plan`, compile it unless this runtime already has the artifact, and bind it.
     ///
@@ -46,11 +49,15 @@ impl PreparedFusion {
         let manifest = emitted.manifest();
         // The artifact key is the kernel crate's canonical identity; the runtime's cache
         // keys on the full request, which carries the same inputs plus the compiler.
-        let key = artifact_key(&emitted, "", &arch, "nvrtc");
+        let key = artifact_key(&emitted, FUSION_OPTIONS, &arch, "nvrtc");
         let (artifact, function) = {
             let mut guard = runtime.submit();
             let mut request = CompileRequest::new(FUSION_ENTRY, emitted.source());
             request.output = OutputKind::Cubin;
+            // No contraction: NVRTC's default `--fmad=true` would fuse a multiply and its
+            // following add inside one region (gelu_tanh's `x + 0.044715 * x^3`) into an `fma`
+            // with one rounding, where the composite's separate launches round twice.
+            request.options = vec![FUSION_OPTIONS.to_string()];
             request.arch = Some(arch.clone());
             let artifact = guard
                 .compile(&request)

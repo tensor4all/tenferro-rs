@@ -1703,7 +1703,7 @@ checksum = "23ab959ae1e239250950f298b1b3634f799f37d64ea9956111b7d78e3d5146f0"
 [[package]]
 name = "t4a-cuda-kernels"
 version = "0.5.0"
-source = "git+https://github.com/tensor4all/t4a-cuda-kernels?rev=1899cc3141fea25dd31be20ba6a317c18f1049a8#1899cc3141fea25dd31be20ba6a317c18f1049a8"
+source = "git+https://github.com/tensor4all/t4a-cuda-kernels?rev=93ca6d0bc5f16da23aa14e0e56d312de20c5e6db#93ca6d0bc5f16da23aa14e0e56d312de20c5e6db"
 
 [[package]]
 name = "t4a-cuda-runtime"

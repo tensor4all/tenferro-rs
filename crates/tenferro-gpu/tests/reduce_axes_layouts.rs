@@ -338,3 +338,50 @@ fn a_repeated_fold_returns_the_same_bytes() {
 fn upload(engine: &CudaEngine, host: &Tensor) -> Tensor {
     upload_tensor(engine.runtime(), host).expect("upload")
 }
+
+/// Rank > 8 reductions take `reduce_axes_wide`, whose destination is allocated uninitialised
+/// (#2637): a pass that leaves an element unwritten returns whatever the allocator handed back.
+/// Before each fold the pool is handed NaN-filled blocks of every size the fold allocates and
+/// they are released again, so a destination that reuses one of them and is not fully written
+/// shows up as NaN against the CPU engine instead of as a plausible zero.
+#[test]
+#[ignore = "requires CUDA"]
+fn a_rank_ten_reduction_writes_every_output_against_the_cpu() {
+    let Some(mut engine) = engine() else {
+        return;
+    };
+    // A rank-10 operand with short axes (direct plans) and one with a long reduced axis (a split
+    // plan: the same lengths the rank-9 split case uses), folded over one axis, two axes and the
+    // leading and trailing axes.
+    let short = tensor(&[3, 2, 2, 1, 2, 2, 1, 2, 3, 2]);
+    let long = tensor(&[2, 1, 1, 1, 1, 1, 1, 1, 2, 8449]);
+    let cases: [(&Tensor, &[usize]); 6] = [
+        (&short, &[0]),
+        (&short, &[9]),
+        (&short, &[1, 4]),
+        (&short, &[0, 8, 9]),
+        (&long, &[9]),
+        (&long, &[0, 9]),
+    ];
+    for (source, axes) in cases {
+        assert!(source.shape().len() > 8, "the case must take the wide path");
+        for op in OPS {
+            poison_pool(&engine, source.shape().iter().product());
+            assert_matches_cpu(&mut engine, op, source, axes);
+        }
+    }
+}
+
+/// Allocate and release NaN-filled device blocks of every element count up to `len` in powers
+/// of two, so the next allocations of those sizes are likely to reuse poisoned bytes.
+fn poison_pool(engine: &CudaEngine, len: usize) {
+    let mut count = 1;
+    let mut blocks = Vec::new();
+    while count <= len.next_power_of_two() {
+        let host = Tensor::from_vec_col_major(vec![count], vec![f64::NAN; count]).expect("host");
+        blocks.push(upload(engine, &host));
+        count *= 2;
+    }
+    engine.runtime().synchronize().expect("synchronize");
+    drop(blocks);
+}

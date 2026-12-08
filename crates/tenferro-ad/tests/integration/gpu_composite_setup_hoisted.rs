@@ -11,7 +11,7 @@
 //!
 //! This pins the contract with the runtime's own counters. In steady state every composite makes
 //! no host-to-device copy (counted on every upload path), launches exactly the primitives of its
-//! formulation, and every device allocation is a kernel's own result (allocations equal launches:
+//! formulation (one fused launch for `gelu`, `gelu_tanh`, `sigmoid` and `silu`), and every device allocation is a kernel's own result (allocations equal launches:
 //! no upload, no staging copy). The eager route launches at most what the direct route launches,
 //! minus the borrowed affine broadcasts it reads as views instead of materializing, and returns
 //! the same bits.
@@ -201,16 +201,16 @@ fn cases() -> Vec<(&'static str, Direct, Eager)> {
     ]
 }
 
-/// The primitive kernels each composite formulation runs on a 64x48 input along axis 1
-/// (`tenferro_runtime::composite`): gelu is scale, erf, add one, multiply by x and halve; softmax is
-/// max, floor maximum, subtract, exp, sum, tiny maximum and divide; and so on. A staging copy, an
-/// upload or a materialized broadcast would add to it.
+/// The kernels each composite runs on a 64x48 input along axis 1 (`tenferro_runtime::composite`):
+/// softmax is max, floor maximum, subtract, exp, sum, tiny maximum and divide; and so on. A staging
+/// copy, an upload or a materialized broadcast would add to it.
+///
+/// `gelu`, `gelu_tanh`, `sigmoid` and `silu` are not composites on this engine: the untracked direct
+/// route hands each to the backend's fused activation (`Engine::fused_activation_read`, #2971),
+/// which is one fused kernel launch (it was 5, 9, 7 and 8 primitives when they ran as composites).
 fn primitive_kernels(name: &str) -> u64 {
     match name {
-        "gelu" => 5,
-        "gelu_tanh" => 9,
-        "sigmoid" => 7,
-        "silu" => 8,
+        "gelu" | "gelu_tanh" | "sigmoid" | "silu" => 1,
         "softmax" => 7,
         "log_softmax" => 8,
         "masked_softmax" => 8,

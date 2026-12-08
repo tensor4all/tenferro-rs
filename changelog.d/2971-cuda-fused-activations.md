@@ -1,1 +1,1 @@
-- **CUDA fused activations** (#2971): `sigmoid`, `silu`, `gelu` and `gelu_tanh` now run as one fused CUDA kernel each, like `softplus`, built from the kernel catalogue's constant-operand and compare/select vocabulary (`t4a-cuda-kernels` ABI 17, pinned to its merged revision until 0.5.0 is published).
+- **CUDA fused activations** (#2971): `sigmoid`, `silu`, `gelu` and `gelu_tanh` now run as one fused CUDA kernel each, like `softplus`, built from the kernel catalogue's constant-operand and compare/select vocabulary (`t4a-cuda-kernels` ABI 16, already pinned).
