@@ -1596,15 +1596,71 @@ assert_eq!(y.shape(), &[2, 2]);
                 "tenferro_tensor::Engine::axpby_read_into_accum",
                 "tenferro_tensor::Engine::norm_read",
                 "tenferro_tensor::Engine::scale_read_into",
-                "tenferro_linalg::LinalgBackend",
-                "tenferro_fft::FftBackend"
+                "tenferro_linalg::provider::LinalgBackend",
+                "tenferro_fft::provider::FftBackend"
             ];
             scope: "backend and provider traits and their read/accumulate hooks";
             category: "provider contract | trait";
-            owner_module: "tenferro_tensor::backend and the family backends";
-            reason: "a provider-facing contract, not the user grammar; `*_read` and `*_read_into_accum` name backend hooks";
-            verification: "the backend contract tests of each crate";
+            owner_module: "tenferro_tensor::backend, tenferro_linalg::provider, tenferro_fft::provider";
+            reason: "a provider-facing contract, not the user grammar (#3017 decision (a)): the family provider traits live in a `provider` module and leave the crate root and the prelude, and a new hook name must be `op` + `_read` [`_into` [`_accum`]]; existing hooks outside that grammar (`svd_full`, `*_with_options`, ...) are grandfathered and listed by `--report`";
+            verification: "the backend contract tests of each crate; scripts/check-api-added-names.py (hook grammar on added names, no provider trait but `Engine` in a prelude)";
             exit_condition: "kept";
+            status: retained;
+        }
+        E16 {
+            symbols: ["tenferro_ad::TracedTensorAdExt::checkpoint"];
+            scope: "checkpointing a traced tensor (`TracedTensor::checkpoint`, declared by `TracedTensorAdExt`): compile, prepare and run the recorded prefix now and keep its value";
+            category: "lifecycle | traced method";
+            owner_module: "tenferro_ad::traced";
+            reason: "a traced-layer method that runs the graph, so it takes the compiler, the runtime and the execution engine; it is a lifecycle step (E04), not a tensor operation of the grammar, and has no registry row (#3017 evidence row 1)";
+            verification: "tenferro-ad `tests/integration/checkpoint.rs`";
+            exit_condition: "the checkpoint moves to the runtime lifecycle (prepare/run) or to an eager session method";
+            status: retained;
+        }
+        E17 {
+            symbols: [
+                "tenferro_tensor::backend::index_select",
+                "tenferro_tensor::backend::stack"
+            ];
+            scope: "provider-side free functions over an engine: `index_select(exec, ..)` and `stack(exec, ..)`";
+            category: "provider helper | free function";
+            owner_module: "tenferro_tensor::backend";
+            reason: "helpers for backend and runtime implementors that take the engine first (the retired convention); the user spellings are `TracedTensor::index_select`/`stack` and the eager session methods (#3017 evidence row 2)";
+            verification: "tenferro-tensor `src/tests/backend_default_read_tests.rs`";
+            exit_condition: "made crate-private or moved behind the provider module when no other crate calls them";
+            status: retained;
+        }
+        E18 {
+            symbols: ["tenferro_cpu::CpuEngine::copy_into"];
+            scope: "typed strided copy on the CPU engine";
+            category: "engine method | copy";
+            owner_module: "tenferro_cpu::engine";
+            reason: "an `_into` without `Dest`: an engine-level typed view copy used by CPU kernels, not a tensor operation of the grammar (#3017 evidence row 3)";
+            verification: "tenferro-cpu `src/tests/cpu_tests/managed_copy_boundaries.rs`";
+            exit_condition: "renamed, or replaced by a `Dest` form, when the engine method surface is revised";
+            status: retained;
+        }
+        E19 {
+            symbols: [
+                "tenferro_tensor::TensorElementwise",
+                "tenferro_tensor::TensorAnalytic",
+                "tenferro_tensor::TensorStructural",
+                "tenferro_tensor::TensorReduction",
+                "tenferro_tensor::TensorDot",
+                "tenferro_tensor::SessionCachedDot",
+                "tenferro_tensor::TensorIndexing",
+                "tenferro_tensor::TensorViewCanonicalization",
+                "tenferro_tensor::TensorFusion",
+                "tenferro_tensor::TensorBuffer",
+                "tenferro_tensor::TensorDeviceTransfer",
+                "tenferro_tensor::TensorBackendOps"
+            ];
+            scope: "tracking row: the provider traits of tenferro-tensor are still re-exported at the crate root";
+            category: "provider contract | tracking";
+            owner_module: "tenferro_tensor::backend";
+            reason: "decision (a) of #3017 moves provider traits out of the user paths; tenferro-tensor's `backend` module is its provider module, and its traits are named through the crate root by every backend and family crate, so that relocation is a separate change. `Engine` stays at the root and in the preludes: it is the `exec` type of the grammar. The hook grammar already applies to these traits";
+            verification: "scripts/check-api-added-names.py treats `tenferro_tensor::backend` as a provider module";
+            exit_condition: "the root re-exports are removed and the consumers import from `tenferro_tensor::backend`";
             status: retained;
         }
     }

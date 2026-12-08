@@ -148,7 +148,10 @@ A repeated axis in a concrete reduction, `transpose`, or `reverse` is rejected
 with `DuplicateAxis`. `convert` and `cast` accept views and return a
 dtype-erased `Tensor`. Engine, backend, and provider hooks (`Engine`,
 `TensorDot`, `LinalgBackend`, `FftBackend`, and their `*_read` /
-`*_read_into_accum` methods) are provider contracts and keep their names.
+`*_read_into_accum` methods) are provider contracts and keep their names. The
+family provider traits moved out of the crate root and the prelude (#3017):
+import `tenferro_linalg::provider::LinalgBackend` and
+`tenferro_fft::provider::{FftBackend, FftExecutionCache}`.
 
 ### Output destinations
 

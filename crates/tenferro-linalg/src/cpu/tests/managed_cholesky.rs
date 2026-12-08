@@ -13,7 +13,7 @@ use tenferro_tensor::{
 };
 
 use super::with_cpu_linalg;
-use crate::LinalgBackend;
+use crate::provider::LinalgBackend;
 
 /// The Rust scalar type behind a preset variant name a macro received.
 macro_rules! preset_scalar {

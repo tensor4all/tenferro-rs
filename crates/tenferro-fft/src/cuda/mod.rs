@@ -14,7 +14,7 @@ use tenferro_tensor::{
     TensorWrite,
 };
 
-use crate::backend::FftExecutionCache;
+use crate::provider::FftExecutionCache;
 use crate::{
     expected_dtype_description, fft_op_name, output_shape_c2c, output_shape_c2r, output_shape_r2c,
     FftBackend, FftNorm, FftOperation, FftPlanSpec,

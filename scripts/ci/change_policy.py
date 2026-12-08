@@ -99,8 +99,10 @@ _CI_FILES = frozenset(
         # self-test synthesizes the compiled surface from the `api_ops!`
         # registries. Both are standard-library Python that the pod never
         # imports, so a change to either belongs to the CI lane and must not
-        # reserve the paid GPU lane (#2685, #2751).
+        # reserve the paid GPU lane (#2685, #2751). The new-name gate of the
+        # same job (#3017) is tested by the same self-test.
         "scripts/check-api-registry-conformance.py",
+        "scripts/check-api-added-names.py",
         "scripts/test-check-api-registry-conformance.py",
     }
 )

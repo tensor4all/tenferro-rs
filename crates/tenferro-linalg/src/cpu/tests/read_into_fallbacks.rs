@@ -4,7 +4,7 @@
 
 use super::*;
 
-use crate::backend::{
+use crate::provider::{
     cholesky_read_into_default, eigh_read_into_default, eigh_values_read_into_default,
     qr_read_into_default, solve_read_into_default, svd_read_into_default,
     svd_values_read_into_default, triangular_solve_read_into_default,

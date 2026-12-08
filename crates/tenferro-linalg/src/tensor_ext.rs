@@ -15,14 +15,14 @@ use tenferro_tensor::{
     ScalarOperandSide, Tensor, TensorRead, TensorWrite,
 };
 
-use crate::backend::with_linalg_backend;
 use crate::dtype::real_values_dtype;
 use crate::lane;
 use crate::options::{EighOptions, QrOptions, SvdOptions};
+use crate::provider::with_linalg_backend;
+use crate::provider::LinalgBackend;
 use crate::validation::validate_square_matrix;
 use crate::{
-    FullPivLuTruncated, FullPivLuTruncation, LinalgBackend, RankRevealingQrOptions,
-    RankRevealingQrResult,
+    FullPivLuTruncated, FullPivLuTruncation, RankRevealingQrOptions, RankRevealingQrResult,
 };
 
 /// Crate-internal bodies of the owned-tensor linalg entries; the public

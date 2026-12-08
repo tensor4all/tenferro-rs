@@ -8,10 +8,11 @@ use tenferro_gpu::{
     cuda::download_tensor, cuda::gpu_available, cuda::upload_tensor, cuda::CudaDeviceId,
     cuda::CudaEngine,
 };
+use tenferro_linalg::provider::LinalgBackend;
 use tenferro_linalg::{
     cuda_batched_eigh_available, EighBatchPolicy, EighDriver, EighOptions, HouseholderQr,
-    LinalgBackend, LinalgOps, PinvOptions, QrGauge, QrOptions, RankRevealingQrOptions, SvdDriver,
-    SvdOptions, TracedLinalgOps,
+    LinalgOps, PinvOptions, QrGauge, QrOptions, RankRevealingQrOptions, SvdDriver, SvdOptions,
+    TracedLinalgOps,
 };
 use tenferro_runtime::{ExecutionEngine, GraphCompiler, Runtime, TraceContext};
 use tenferro_tensor::{DType, Error, Tensor, TensorRead, TypedTensor};

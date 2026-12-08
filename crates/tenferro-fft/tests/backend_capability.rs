@@ -1,7 +1,8 @@
 use num_complex::{Complex32, Complex64};
 use tenferro_cpu::CpuEngine;
+use tenferro_fft::provider::FftBackend;
 use tenferro_fft::FftOptions;
-use tenferro_fft::{FftBackend, FftExecutor, FftOps};
+use tenferro_fft::{FftExecutor, FftOps};
 #[cfg(feature = "cuda")]
 use tenferro_gpu::cuda::CudaEngine;
 use tenferro_runtime::Runtime;

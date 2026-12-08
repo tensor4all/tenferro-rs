@@ -8,10 +8,11 @@ use tenferro_gpu::{
     cuda::download_tensor, cuda::gpu_available, cuda::upload_tensor, cuda::CudaDeviceId,
     cuda::CudaEngine,
 };
+use tenferro_linalg::provider::LinalgBackend;
 use tenferro_linalg::SvdShape;
 use tenferro_linalg::{
-    CholeskyOptions, EagerLinalgOps, EighGauge, EighOptions, LinalgBackend, MatOp, QrGauge,
-    QrOptions, RankRevealingQrOptions, SvdGauge, SvdOptions, Uplo,
+    CholeskyOptions, EagerLinalgOps, EighGauge, EighOptions, MatOp, QrGauge, QrOptions,
+    RankRevealingQrOptions, SvdGauge, SvdOptions, Uplo,
 };
 use tenferro_linalg::{
     Eig, Eigh, FullPivLu, KeepDims, Lu, NormOptions, NormOrd, PinvOptions, Qr, Slogdet, Svd,

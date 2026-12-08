@@ -114,8 +114,9 @@ entry states the rule per operation. A values-only backend capability
 (`svdvals`, `eigvalsh`, `eigvals`) returns only the values tensor and does not
 allocate singular/eigenvectors; unsupported providers return a typed error
 rather than computing a full decomposition and discarding its factors.
-`LinalgBackend` is the SPI provider contract used by backend implementations
-and lower-level session tests, not by ordinary callers.
+`LinalgBackend` (`tenferro_linalg::provider::LinalgBackend`, not in the crate
+root or the prelude) is the SPI provider contract used by backend
+implementations and lower-level session tests, not by ordinary callers.
 
 ## Batch And Inner Parallelism
 

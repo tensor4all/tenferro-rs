@@ -107,6 +107,7 @@ class ChangePolicyTests(unittest.TestCase):
         """
         for path in (
             "scripts/check-api-registry-conformance.py",
+            "scripts/check-api-added-names.py",
             "scripts/test-check-api-registry-conformance.py",
         ):
             with self.subTest(path=path):

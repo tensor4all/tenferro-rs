@@ -28,11 +28,11 @@ fn cpu_fft_spec_rejects_changed_dtype_and_shape_before_execution() {
         let error = {
             let session: &mut dyn tenferro_tensor::Engine = &mut backend;
             tenferro_cpu::with_cpu_engine(session, |cpu| {
-                crate::FftBackend::execute_fft(
+                crate::provider::FftBackend::execute_fft(
                     cpu,
                     &input,
                     &spec,
-                    crate::FftExecutionCache::caller_owned(&mut plans),
+                    crate::provider::FftExecutionCache::caller_owned(&mut plans),
                 )
             })
             .unwrap()
@@ -47,11 +47,11 @@ fn cpu_fft_spec_rejects_changed_dtype_and_shape_before_execution() {
     let error = {
         let session: &mut dyn tenferro_tensor::Engine = &mut backend;
         tenferro_cpu::with_cpu_engine(session, |cpu| {
-            crate::FftBackend::execute_fft_read(
+            crate::provider::FftBackend::execute_fft_read(
                 cpu,
                 view,
                 &spec,
-                crate::FftExecutionCache::caller_owned(&mut plans),
+                crate::provider::FftExecutionCache::caller_owned(&mut plans),
             )
         })
         .unwrap()

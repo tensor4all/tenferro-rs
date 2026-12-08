@@ -34,7 +34,7 @@ impl FftNorm {
     }
 }
 
-/// One-dimensional FFT operation requested from an [`FftBackend`](crate::FftBackend).
+/// One-dimensional FFT operation requested from an [`FftBackend`](crate::provider::FftBackend).
 ///
 /// # Examples
 ///

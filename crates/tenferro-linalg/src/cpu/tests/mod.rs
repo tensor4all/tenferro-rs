@@ -7,7 +7,7 @@ use std::{ffi::OsString, sync::MutexGuard};
 use num_complex::{Complex32, Complex64};
 
 use super::linalg::faer_linalg;
-use crate::LinalgBackend;
+use crate::provider::LinalgBackend;
 use tenferro_cpu::{with_cpu_engine, CpuEngine};
 use tenferro_tensor::config::{
     CompareDir, DotGeneralConfig, GatherConfig, PadConfig, ScatterConfig, SliceConfig,

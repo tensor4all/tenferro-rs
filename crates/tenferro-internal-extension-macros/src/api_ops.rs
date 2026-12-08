@@ -109,6 +109,11 @@ pub(crate) struct Exception {
     pub verification: LitStr,
     pub exit_condition: LitStr,
     pub status: Ident,
+    /// `distinct_from: "op"`: the symbols are not a second spelling of `op`,
+    /// for the row's `reason` (#3017; scripts/check-api-added-names.py).
+    pub distinct_from: Option<LitStr>,
+    /// `alias_of: "op"`: the symbols are a declared alias of `op` (#3017).
+    pub alias_of: Option<LitStr>,
 }
 
 pub(crate) struct Registry {

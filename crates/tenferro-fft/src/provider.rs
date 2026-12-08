@@ -1,3 +1,12 @@
+//! Provider hooks of the FFT family: the [`FftBackend`] trait a backend
+//! implements so the FFT operations run on it, and the [`FftExecutionCache`] its
+//! hooks receive (exception E10, #3017).
+//!
+//! A hook is a provider contract, not a user spelling: users call the grammar of
+//! [`crate::FftOps`]. The trait is reachable here and not from the crate root or
+//! the prelude, and a new hook name must be `op` + `_read` [`_into` [`_accum`]]
+//! (`scripts/check-api-added-names.py`).
+
 use std::fmt;
 
 use tenferro_runtime::ExtensionCacheStore;
@@ -30,7 +39,8 @@ pub(crate) enum FftCacheOwner {
 /// # Examples
 ///
 /// ```
-/// use tenferro_fft::{FftExecutionCache, FftPlanCache};
+/// use tenferro_fft::FftPlanCache;
+/// use tenferro_fft::provider::FftExecutionCache;
 ///
 /// let mut plans = FftPlanCache::default();
 /// let cache = FftExecutionCache::caller_owned(&mut plans);
@@ -70,7 +80,7 @@ impl<'a> FftExecutionCache<'a> {
     /// # Examples
     ///
     /// ```
-    /// use tenferro_fft::FftExecutionCache;
+    /// use tenferro_fft::provider::FftExecutionCache;
     /// use tenferro_runtime::ExtensionCacheStore;
     ///
     /// let mut store = ExtensionCacheStore::default();
@@ -90,7 +100,8 @@ impl<'a> FftExecutionCache<'a> {
     /// # Examples
     ///
     /// ```
-    /// use tenferro_fft::{FftExecutionCache, FftPlanCache};
+    /// use tenferro_fft::FftPlanCache;
+    /// use tenferro_fft::provider::FftExecutionCache;
     ///
     /// let mut plans = FftPlanCache::default();
     /// assert!(!FftExecutionCache::caller_owned(&mut plans).is_engine_owned());
@@ -146,7 +157,7 @@ impl<'a> FftExecutionCache<'a> {
 ///
 /// ```
 /// use tenferro_cpu::CpuEngine;
-/// use tenferro_fft::FftBackend;
+/// use tenferro_fft::provider::FftBackend;
 ///
 /// fn accepts_fft_backend<B: FftBackend>() {}
 ///
@@ -157,7 +168,7 @@ impl<'a> FftExecutionCache<'a> {
 ///
 /// ```compile_fail
 /// use tenferro_tensor::Engine;
-/// use tenferro_fft::FftBackend;
+/// use tenferro_fft::provider::FftBackend;
 ///
 /// fn requires_fft_backend<B: Engine>(engine: &mut B) {
 ///     let _: &mut dyn FftBackend = engine;
