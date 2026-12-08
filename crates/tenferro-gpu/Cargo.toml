@@ -81,6 +81,10 @@ required-features = ["cuda"]
 name = "cuda_session_transfer"
 required-features = ["cuda"]
 
+[[example]]
+name = "cuda_live_bytes"
+required-features = ["cuda"]
+
 [[test]]
 name = "integration"
 path = "tests/integration.rs"
