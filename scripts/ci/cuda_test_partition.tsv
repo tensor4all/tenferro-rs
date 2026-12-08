@@ -1277,6 +1277,17 @@ host	tenferro-gpu	cuda::live_trace::tests::the_step_trace_keeps_an_exact_peak_an
 host	tenferro-gpu	cuda::live_trace::tests::the_trace_attributes_the_peak_to_the_step_that_set_it
 host	tenferro-gpu	cuda::live_trace::tests::with_the_variable_set_a_process_prints_the_trace_to_stderr_at_exit
 host	tenferro-gpu	cuda::live_trace::tests::with_the_variable_unset_or_zero_a_process_prints_nothing
+host	tenferro-gpu	cuda::pool_trace::tests::a_step_that_hands_memory_back_reports_a_negative_delta
+host	tenferro-gpu	cuda::pool_trace::tests::an_empty_trace_has_no_peak_and_says_so
+host	tenferro-gpu	cuda::pool_trace::tests::an_unreadable_device_memory_shows_as_not_available_rather_than_a_number
+host	tenferro-gpu	cuda::pool_trace::tests::child_process_body
+host	tenferro-gpu	cuda::pool_trace::tests::every_step_records_the_pools_reserved_used_and_free_bytes_exactly
+host	tenferro-gpu	cuda::pool_trace::tests::the_flag_is_on_for_a_set_non_empty_non_zero_value
+host	tenferro-gpu	cuda::pool_trace::tests::the_report_names_the_variable_lists_each_step_and_ends_in_one_json_line
+host	tenferro-gpu	cuda::pool_trace::tests::the_reserved_peak_the_largest_growth_and_the_worst_ratio_keep_their_own_steps
+host	tenferro-gpu	cuda::pool_trace::tests::the_trace_keeps_an_exact_peak_and_a_bounded_ring
+host	tenferro-gpu	cuda::pool_trace::tests::with_the_variable_set_a_process_prints_the_trace_to_stderr_at_exit
+host	tenferro-gpu	cuda::pool_trace::tests::with_the_variable_unset_or_zero_a_process_prints_nothing
 host	tenferro-gpu	cuda::runtime::tests::the_environment_names_the_persistent_artifact_directory
 host	tenferro-gpu	cuda::runtime::tests::a_directory_that_cannot_be_created_falls_back_to_memory
 host	tenferro-gpu	cuda::runtime::tests::a_non_utf8_override_names_a_directory_rather_than_the_default
@@ -1475,6 +1486,7 @@ gpu	tenferro-gpu::seam_full_reduction	a_nan_anywhere_propagates_through_a_full_m
 gpu	tenferro-gpu::seam_full_reduction	full_reductions_match_the_host_at_every_plan_boundary
 gpu	tenferro-gpu::seam_full_reduction	multi_axis_reductions_squeeze_without_a_copy_or_a_stream_drain
 gpu	tenferro-gpu::seam_full_reduction	unwritten_device_memory_never_reaches_a_result
+gpu	tenferro-gpu::reduce_axes_layouts	a_rank_ten_reduction_writes_every_output_against_the_cpu
 gpu	tenferro-gpu::reduce_axes_layouts	a_repeated_fold_returns_the_same_bytes
 gpu	tenferro-gpu::reduce_axes_layouts	a_strided_view_matches_the_cpu
 gpu	tenferro-gpu::reduce_axes_layouts	a_split_axis_above_a_lower_pass_keeps_every_index_right
@@ -1730,6 +1742,7 @@ host	tenferro-linalg	api::tests::registry::undeclared_into_modes_are_unsupported
 host	tenferro-linalg::cpu_linalg_allocation	borrowed_entries_keep_their_steady_state_allocation_counts
 host	tenferro-linalg::cpu_linalg_allocation	cpu_linalg_routes_take_their_scratch_from_the_session_buffer_pool
 host	tenferro-linalg::cpu_linalg_allocation	into_entries_allocate_nothing_per_call_in_steady_state
+host	tenferro-linalg::cpu_linalg_allocation	matrix_two_norm_with_leading_axes_does_not_copy_its_input
 host	tenferro-linalg::cpu_linalg_allocation	remaining_linalg_families_keep_their_steady_state_allocation_counts
 host	tenferro-linalg::cpu_linalg_allocation	solve_into_and_complex_eigh_into_allocate_nothing_per_call
 host	tenferro-linalg::gpu_provider_system	system_selection_is_consistent_with_what_each_vendor_reports
@@ -1883,6 +1896,7 @@ gpu	tenferro-linalg::integration	gpu_linalg::cuda_full_svd_read_accepts_a_stride
 gpu	tenferro-linalg::integration	gpu_linalg::cuda_full_svd_rejects_unsupported_dtypes
 gpu	tenferro-linalg::integration	gpu_linalg::cuda_full_svd_tall_above_the_gesvdj_threshold_uses_gesvd
 gpu	tenferro-linalg::integration	gpu_linalg::cuda_full_svd_wide_above_the_gesvdj_threshold_reuses_the_adjoint_trick
+gpu	tenferro-linalg::integration	gpu_linalg::cuda_matrix_two_norm_keeps_its_placement_refusals
 gpu	tenferro-linalg::integration	gpu_linalg::cuda_q_column_ranges_past_the_full_q_width_are_rejected
 gpu	tenferro-linalg::integration	gpu_linalg::cuda_traced_empty_rectangular_solve_is_rejected
 gpu	tenferro-linalg::integration	gpu_linalg::empty_square_slogdet_keeps_input_residency_check_on_cpu_and_cuda

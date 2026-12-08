@@ -676,6 +676,9 @@ pub struct Cutensor {
     /// The per-contraction trace of `TENFERRO_CUDA_LIVE_TRACE` (#2998): `None` unless the
     /// variable was set when the process first asked, so the steady path pays one branch.
     trace: Option<Box<super::live_trace::StepTrace>>,
+    /// The per-contraction device-pool trace of `TENFERRO_CUDA_POOL_TRACE` (#2998):
+    /// `None` unless the variable is on.
+    pool_trace: Option<Box<super::pool_trace::PoolTrace>>,
     /// How many plans this handle caches, from [`plan_cache_bound`].
     max_cached_plans: usize,
     cold_plans: u64,
@@ -723,6 +726,7 @@ impl Cutensor {
             workspace: None,
             workspace_bytes: 0,
             trace: super::live_trace::StepTrace::from_env(),
+            pool_trace: super::pool_trace::PoolTrace::from_env(),
             cold_plans: 0,
             warm_hits: 0,
             library,
@@ -778,6 +782,38 @@ impl Cutensor {
     /// or whose signature is already cached with a different workspace, and the library's
     /// typed failure.
     pub fn contract(&mut self, request: &Contraction<'_>) -> Result<(), GpuError> {
+        // The one steady-path branch of the `TENFERRO_CUDA_POOL_TRACE` trace (#2998).
+        if self.pool_trace.is_none() {
+            return self.contract_live_traced(request);
+        }
+        let before = super::pool_trace::counters(&self.runtime);
+        let result = self.contract_live_traced(request);
+        if result.is_ok() {
+            let after = super::pool_trace::counters(&self.runtime);
+            if let Some(trace) = self.pool_trace.as_mut() {
+                if trace.record(&before, &after) {
+                    // A new reserved peak is rare (the peak only grows), so it is reported
+                    // at once: a process that never drops this handle still shows it.
+                    if let Some(peak) = trace.peak_reserved() {
+                        eprintln!(
+                            "tenferro-gpu: {} new reserved peak at step {}: reserved_bytes {} \
+                             used_bytes {} free_bytes {}",
+                            super::pool_trace::TRACE_ENV,
+                            peak.step,
+                            peak.reserved_bytes,
+                            peak.used_bytes,
+                            peak.free_bytes
+                        );
+                    }
+                }
+            }
+        }
+        result
+    }
+
+    /// [`Cutensor::contract`] without the `TENFERRO_CUDA_POOL_TRACE` sampling, but with the
+    /// `TENFERRO_CUDA_LIVE_TRACE` sampling.
+    fn contract_live_traced(&mut self, request: &Contraction<'_>) -> Result<(), GpuError> {
         // The one steady-path branch of the `TENFERRO_CUDA_LIVE_TRACE` trace (#2998).
         if self.trace.is_none() {
             return self.contract_untraced(request);
@@ -808,6 +844,7 @@ impl Cutensor {
         result
     }
 
+    /// [`Cutensor::contract_live_traced`] without any trace sampling.
     fn contract_untraced(&mut self, request: &Contraction<'_>) -> Result<(), GpuError> {
         for operand in [request.a, request.b, request.d]
             .into_iter()

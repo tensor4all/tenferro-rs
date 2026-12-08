@@ -1,0 +1,40 @@
+# Reviewed exceptions for scripts/check-stack-versions.py.
+#
+# The checker fails when a tensor4all stack crate in Cargo.lock is not at its
+# crates.io latest stable version. An entry here does not silence that finding:
+# the checker still prints it as a warning on every run, and warns again when an
+# entry becomes stale (the lock caught up) and should be removed. Each entry
+# therefore needs a tracked issue and a concrete reason so that review sees why
+# the lag is accepted. Do not bump a dependency to clear an entry in the PR that
+# adds it.
+#
+# Git-sourced crates (t4a-cuda-kernels from an unpublished revision) are not
+# checked here; scripts/git-pin-content-exceptions.toml covers them.
+#
+# The checker runs at release time (scripts/release-publish.py) and from the
+# weekly `stack-version-check` workflow, never per PR.
+
+[[exception]]
+package = "cpueinsum"
+reason = "Lock 0.16.0, crates.io 0.18.0. The stack moves to cpueinsum 0.18 together with tcontract/tcontract-kernel in one dependency-move PR; delete this entry when that PR raises it."
+issue = "https://github.com/tensor4all/tenferro-rs/issues/3003"
+
+[[exception]]
+package = "tcontract"
+reason = "Lock 0.19.0, crates.io 0.20.0. Raised with cpueinsum and tcontract-kernel in one stack dependency-move PR; delete this entry when that PR lands."
+issue = "https://github.com/tensor4all/tenferro-rs/issues/3003"
+
+[[exception]]
+package = "tcontract-kernel"
+reason = "Lock 0.17.0, crates.io 0.18.0. Raised with tcontract and cpueinsum in one stack dependency-move PR; delete this entry when that PR lands."
+issue = "https://github.com/tensor4all/tenferro-rs/issues/3003"
+
+[[exception]]
+package = "threadteam"
+reason = "Lock 0.6.0, crates.io 0.7.0. The 0.7 API differs from 0.6 and the CPU stack (strided, tcontract, cpueinsum) must move to it consistently, so it needs its own migration PR; delete this entry when that PR lands."
+issue = "https://github.com/tensor4all/tenferro-rs/issues/3003"
+
+[[exception]]
+package = "t4a-private-gemm-x86"
+reason = "Lock 0.1.28, crates.io 0.1.30. A lock-only update (no manifest change); delete this entry when Cargo.lock resolves 0.1.30."
+issue = "https://github.com/tensor4all/tenferro-rs/issues/3003"

@@ -1244,8 +1244,30 @@ fn matrix_norm<B: LinalgBackend + ?Sized>(
 ) -> tenferro_tensor::Result<Tensor> {
     let identity_axes = axes.iter().enumerate().all(|(index, &axis)| index == axis);
     if matches!(ord, Some(2.0) | Some(-2.0)) {
-        let matrix = move_axes_to_front(input, axes, backend)?;
-        let (_, singular_values, _) = three(backend.svd(&matrix)?, "norm")?;
+        // `svd` takes `&Tensor`. A compact owned host tensor whose axes already lead is
+        // the matrix itself, as in the eager and traced composites, so it is borrowed
+        // instead of copied (#2636). Device tensors keep the staging call: on a CPU
+        // engine that call is what refuses a backend buffer, and the engine exposes
+        // no placement to decide the borrow without changing that refusal.
+        let borrowed = match input.as_tensor() {
+            Some(tensor)
+                if identity_axes
+                    && tensor.is_host_memory()
+                    && tensor.is_col_major_contiguous()? =>
+            {
+                Some(tensor)
+            }
+            _ => None,
+        };
+        let staged;
+        let matrix = match borrowed {
+            Some(tensor) => tensor,
+            None => {
+                staged = move_axes_to_front(input, axes, backend)?;
+                &staged
+            }
+        };
+        let (_, singular_values, _) = three(backend.svd(matrix)?, "norm")?;
         return if ord == Some(2.0) {
             reduce_max(&singular_values, &[0], backend)
         } else {

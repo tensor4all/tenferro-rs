@@ -23,8 +23,17 @@ and cargo-generated members (`Cargo.toml`, `Cargo.toml.orig`,
 
 The check fails closed on any difference. It warns when the requirement is not
 an exact `= X.Y.Z` pin, because a caret range can resolve to content the pinned
-revision never contained, and when an entry in
-`scripts/git-pin-content-exceptions.toml` is no longer needed.
+revision never contained.
+
+`scripts/git-pin-content-exceptions.toml` holds reviewed exceptions, each with
+package, reason, and issue. The rule for them:
+
+* while an entry is in place, one error for its package (unpublished pin,
+  unsatisfiable version, or content/wiring drift) is downgraded to a warning
+  that is printed on every run, so the accepted deviation stays visible; and
+* an entry that is stale — its package is published and resolves cleanly, so it
+  downgrades nothing — is an error. A leftover entry silently weakens the gate,
+  so the check exits 1 until the entry is removed.
 
 Examples:
     $ python3 scripts/check-git-pin-content.py
@@ -515,11 +524,11 @@ def apply_exceptions(
                 Finding("error", f"{EXCEPTIONS_PATH} names unknown package {package!r}")
             )
         elif package not in excepted:
-            warnings.append(
+            errors.append(
                 Finding(
-                    "warning",
-                    f"{EXCEPTIONS_PATH} exception for {package!r} is stale; remove it "
-                    f"({exception.issue})",
+                    "error",
+                    f"{EXCEPTIONS_PATH} exception for {package!r} is stale "
+                    f"({exception.issue}); remove the entry",
                 )
             )
     return errors, warnings
@@ -538,6 +547,27 @@ def unpublished_pin_finding(name: str, requirement: str, package: str) -> Findin
         "error",
         f"{name} {requirement!r} is pinned to {package}, which has no crates.io "
         "release; cargo publish cannot resolve it from the registry",
+    )
+
+
+def unresolved_pin_finding(
+    name: str, requirement: str, package: str, versions: Iterable[str]
+) -> Finding:
+    """A git pin whose requirement no crates.io release of the package satisfies.
+
+    The package is published, but the pinned version is not (or a pre-release is
+    the only match). `cargo publish` keeps the version and drops the `git`
+    source, so the released crate cannot resolve the pin. The finding is an
+    error unless a reviewed exception covers the package, which downgrades it to
+    a visible warning.
+    """
+
+    available = ", ".join(sorted(versions)) or "none"
+    return Finding(
+        "error",
+        f"{name} {requirement!r} is pinned to {package}, which has no satisfying "
+        f"crates.io release (available: {available}); cargo publish cannot "
+        "resolve it from the registry",
     )
 
 
@@ -568,10 +598,23 @@ def check(root: Path = ROOT, *, helper: Mapping | None = None, client=None) -> t
         versions = client.versions(dependency.package)
         resolved = effective_version(requirement.raw, versions)
         if resolved is None:
-            raise PinContentError(
-                f"no crates.io version of {dependency.package} satisfies "
-                f"{requirement.raw!r} (available: {sorted(versions)})"
+            reports.append(
+                Report(
+                    dependency.package,
+                    requirement.raw,
+                    pinned.declared_version,
+                    "",
+                    (
+                        unresolved_pin_finding(
+                            dependency.name,
+                            requirement.raw,
+                            dependency.package,
+                            versions,
+                        ),
+                    ),
+                )
             )
+            continue
         archive_files, archive_manifest = registry_archive(client, dependency.package, resolved)
         findings = compare_pin(
             pinned=pinned,
