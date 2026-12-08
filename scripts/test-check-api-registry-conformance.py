@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import importlib.util
 import pathlib
+import re
 import sys
 import tempfile
 
@@ -286,6 +287,7 @@ BASE_SURFACE = {
         f"impl {TENSOR}",
         f"pub fn {TENSOR}::norm(&self, {ENGINE}) -> {TR}<{TENSOR}>",
         f"pub fn {TENSOR}::legacy_helper(&self) -> usize",
+        f"pub fn tenferro_tensor::types::legacy_free({ENGINE}) -> usize",
         f"impl core::clone::Clone for {TENSOR}",
         f"pub fn {TENSOR}::clone(&self) -> Self",
     ],
@@ -460,10 +462,29 @@ def test_names_near_name_fails_without_and_passes_with_declaration() -> None:
     assert name_errors({"tenferro-tensor.txt": tensor_method("norm_checked")}) == []
 
 
+def test_names_hook_stem_no_base_name_is_not_a_second_spelling() -> None:
+    # #3017 review: `try_wobble` strips to `wobble` and `zzzeta_values` to
+    # `zzzeta_vals` (synonym table), and neither is a name of the base surface,
+    # so the strip is not a second spelling of anything and the suggested
+    # `distinct_from` must not name a symbol that does not exist.
+    for name in ("try_wobble_read", "zzzeta_values_read"):
+        errors = name_errors({"tenferro-linalg.txt": hook(name)})
+        assert errors == [], (name, errors)
+    # The same strip next to a name the base does spell still fails, and names
+    # that name: `svd_values` -> `svd_vals` -> the existing `svdvals`.
+    errors = name_errors({"tenferro-linalg.txt": hook("svd_values_read")})
+    assert any(
+        "second spelling of `svdvals`" in e and 'distinct_from: "svdvals"' in e for e in errors
+    ), errors
+
+
 def test_names_existing_items_are_grandfathered() -> None:
     # A moved module path and a changed signature are not added names.
     moved = [
-        line.replace(f"{TENSOR}::legacy_helper(&self)", "tenferro_tensor::Tensor::legacy_helper(&self, u8)")
+        line.replace(
+            f"{TENSOR}::legacy_helper(&self)",
+            f"{TENSOR}::legacy_helper(&self, u8)",
+        ).replace("tenferro_tensor::types::legacy_free", "tenferro_tensor::backend::legacy_free")
         for line in BASE_SURFACE["tenferro-tensor.txt"]
     ]
     assert name_errors({}, replace={"tenferro-tensor.txt": moved}) == []
@@ -523,8 +544,54 @@ def test_names_report_mode_lists_without_failing() -> None:
         )
         out = NAMES.report(surface, names_root(tmp))
     assert "provider hook outside the grammar: 1" in out, out  # svd_full
-    assert "not generated, excepted or a hook: 2" in out, out  # norm, legacy_helper
+    assert "not generated, excepted or a hook: 3" in out, out  # norm, legacy_helper, legacy_free
     assert "second spelling: 1" in out, out  # svd_values
+
+
+# --- the snapshot profiles against the crate set (#3017 review) -------------
+
+SNAPSHOT = ROOT / "scripts/api-snapshot.sh"
+
+
+def snapshot_profiles() -> dict[str, set[str]]:
+    """crate -> feature sets of the `<crate> <suffix> <features>` COMBOS rows."""
+    text = SNAPSHOT.read_text(encoding="utf-8")
+    block = text.split("COMBOS=(", 1)[1].split("\n)", 1)[0]
+    profiles: dict[str, set[str]] = {}
+    for row in re.finditer(r'^\s*"(\S+) (\S+) (\S+)"', block, re.M):
+        crate, _suffix, features = row.groups()
+        profiles.setdefault(crate, set()).add(features)
+    return profiles
+
+
+def published_crates() -> set[str]:
+    """Root-workspace packages, less `publish = false` and the proc-macro crate."""
+    crates = set()
+    for manifest in sorted((ROOT / "crates").glob("*/Cargo.toml")):
+        text = manifest.read_text(encoding="utf-8")
+        name = re.search(r'^name = "([^"]+)"', text, re.M)
+        if name is None:
+            continue
+        if re.search(r"^publish = false", text, re.M):
+            continue
+        # rustdoc emits no JSON for a proc-macro crate (api/README.md).
+        if re.search(r"^proc-macro = true", text, re.M):
+            continue
+        crates.add(name.group(1))
+    return crates
+
+
+def test_snapshot_profiles_cover_every_published_crate() -> None:
+    # #3017 review: the gate only sees the profiles this script generates, so a
+    # published crate without a COMBOS row is silently outside it (tenferro-mpi
+    # was). The published crate set and the gate's user-facing list must both be
+    # covered, so the two cannot drift again.
+    profiles = snapshot_profiles()
+    assert profiles, "no COMBOS row parsed from scripts/api-snapshot.sh"
+    missing = sorted(published_crates() - set(profiles))
+    assert missing == [], f"scripts/api-snapshot.sh COMBOS has no row for: {missing}"
+    uncovered = sorted(c for c in NAMES.USER_CRATES if c.replace("_", "-") not in profiles)
+    assert uncovered == [], f"check-api-added-names.py lists crates without a profile: {uncovered}"
 
 
 def main() -> int:
