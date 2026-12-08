@@ -75,7 +75,8 @@ Complete this phase before changing manifests or making any other release edit.
    line, and an entry the lock has outgrown prints `WARN stale`. A failure
    aborts the release; fix the dependency set on `main` first. The same script
    runs weekly in `.github/workflows/stack-version-check.yml`, which keeps one
-   issue open while a lag or stale exception exists.
+   issue open while a lag or stale exception exists and closes it on the next
+   green run.
 8. Confirm every CUDA-touching change merged since the baseline carries its GPU
    evidence: a passing `CI GPU gate` on its head, from the hosted gate or from a
    local A100 run published by `scripts/ci/local_gpu_gate.py` (the

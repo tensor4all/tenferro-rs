@@ -5,7 +5,8 @@ name: Stack version check
 # release preflight (scripts/release-publish.py) runs the same script. Known,
 # explained lags live in scripts/stack-version-exceptions.toml. When the check
 # reports a problem or a stale exception this job opens ONE issue, or comments on
-# the existing one with the same title.
+# the existing one with the same title; when the check is clean (no problem and
+# no stale exception) it comments on and closes that issue if one is open.
 
 on:
   schedule:
@@ -55,6 +56,23 @@ jobs:
             gh issue comment "$existing" --body-file body.md
           else
             gh issue create --title "$TITLE" --body-file body.md
+          fi
+      - name: Close the stack-version issue when the check is green
+        if: success() && steps.check.outputs.status == '0' && steps.check.outputs.stale != '1'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TITLE: "Stack crate versions lag crates.io latest (weekly check)"
+        run: |
+          existing=$(gh issue list --state open --search "\"$TITLE\" in:title" --json number,title \
+            --jq "[.[] | select(.title == env.TITLE)][0].number // empty")
+          if [ -n "$existing" ]; then
+            {
+              echo "Weekly \`scripts/check-stack-versions.py\` check is green on run: ${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}"
+              echo
+              echo "Closing this issue now that no unexplained lag or stale exception remains."
+            } > close-body.md
+            gh issue comment "$existing" --body-file close-body.md
+            gh issue close "$existing" --reason completed
           fi
       - name: Fail the job when an unexplained lag exists
         if: steps.check.outputs.status != '0'
