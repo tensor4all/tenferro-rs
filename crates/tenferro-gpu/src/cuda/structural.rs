@@ -3004,32 +3004,25 @@ impl CudaEngine {
                 width,
             )
             .map_err(|error| crate::Error::runtime_state_source(name, error))?;
-            let output = alloc_tensor(self.runtime(), dtype, &out_shape)?;
-            // Only a split reduction needs scratch, and only as much as its partials layout.
-            let split_partials = match &plan {
-                ReductionPlan::Split { split, .. } => Some(
-                    t4a_cuda_kernels::reduction_partials_layout(in_ref, axis as u32, split.splits)
-                        .map_err(|error| crate::Error::runtime_state_source(name, error))?
-                        .extents()
-                        .iter()
-                        .product::<i64>(),
-                ),
-                ReductionPlan::Direct { .. } => None,
-            };
-            let partials = match split_partials {
-                Some(count) => alloc_tensor(self.runtime(), dtype, &[count as usize])?,
-                None => alloc_tensor(self.runtime(), dtype, &[0])?,
-            };
-            let (destination, input_buffer, partials_buffer) = with_scalar!(dtype, |T| Ok((
-                self.allocation_of::<T>(&output, name)?,
-                self.allocation_of::<T>(current, name)?,
-                self.allocation_of::<T>(&partials, name)?,
-            )))?;
+            // INVARIANT: uninitialised on purpose, not a missing zero fill (#2637). The direct
+            // launch, or the split plan's combining pass, writes each of the `out_len` outputs
+            // once into this compact buffer of exactly `out_len` elements, as `reduce_planned`
+            // requires of the fast path (#2406). `reduce_axes` returns before this path for an
+            // empty output or an empty reduced axis, and a skipped launch is refused below
+            // rather than read.
+            let output = alloc_uninit_tensor_bytes(self.runtime(), dtype, &out_shape)?;
+            // Only a split reduction needs scratch, so only its arm allocates the partials; the
+            // tensor lives until the pass's staging is released, as the output does.
+            let mut partials: Option<Tensor> = None;
+            let input_buffer = with_scalar!(dtype, |T| self.allocation_of::<T>(current, name))?;
             let out_geometry = self.wide_geometry(&out_extents, &out_strides, name)?;
             let in_geometry = self.wide_geometry(&in_extents, &in_strides, name)?;
             match plan {
                 ReductionPlan::Direct { strategy, launch } => {
-                    if launch.grid[0] != 0 {
+                    if launch.grid[0] == 0 {
+                        return Err(unwritten_wide_reduction(name));
+                    }
+                    {
                         let symbol = Entry::Reduce
                             .general()
                             .ok_or_else(|| {
@@ -3039,16 +3032,13 @@ impl CudaEngine {
                                 )
                             })?
                             .name();
-                        let resources = wide_reduce_resources(
-                            &out_geometry,
-                            &in_geometry,
-                            destination,
-                            input_buffer,
-                        );
+                        let resources =
+                            wide_reduce_resources(&out_geometry, &in_geometry, None, input_buffer);
                         let mut dispatcher = self.dispatcher(&[Entry::Reduce])?;
-                        // SAFETY: every address the parameters name is registered with this
-                        // scope, the planner proved the reduction, and the geometry outlives the
-                        // synchronise below.
+                        // SAFETY: every initialised address the parameters name is registered
+                        // with this scope; the uninitialised destination is checked against this
+                        // runtime by the launch itself. The planner proved the reduction, and the
+                        // geometry outlives the synchronise below.
                         unsafe {
                             dispatcher.in_scope(
                                 Entry::Reduce,
@@ -3058,7 +3048,7 @@ impl CudaEngine {
                                     let out_mirror = out_geometry.mirror(out_ref, scope, name)?;
                                     let in_mirror = in_geometry.mirror(in_ref, scope, name)?;
                                     let args = [
-                                        Arg::DevicePtr(destination),
+                                        Arg::DevicePtrUninit(&output),
                                         Arg::DevicePtr(input_buffer),
                                         Arg::U32(kernel.tag() as u32),
                                         Arg::I32(pass_op.tag()),
@@ -3102,7 +3092,13 @@ impl CudaEngine {
                         name,
                     )?;
                     let partials_len = partials_layout.extents().iter().product::<i64>();
-                    let _ = partials_len;
+                    let partials = partials.insert(alloc_tensor(
+                        self.runtime(),
+                        dtype,
+                        &[partials_len as usize],
+                    )?);
+                    let partials_buffer =
+                        with_scalar!(dtype, |T| self.allocation_of::<T>(partials, name))?;
                     if pass1.grid[0] != 0 {
                         let symbol = Entry::ReducePartials
                             .general()
@@ -3116,7 +3112,7 @@ impl CudaEngine {
                         let resources = wide_reduce_resources(
                             &partials_geometry,
                             &in_geometry,
-                            partials_buffer,
+                            Some(partials_buffer),
                             input_buffer,
                         );
                         let mut dispatcher = self.dispatcher(&[Entry::ReducePartials])?;
@@ -3155,7 +3151,10 @@ impl CudaEngine {
                             )
                         }?;
                     }
-                    if pass2.grid[0] != 0 {
+                    if pass2.grid[0] == 0 {
+                        return Err(unwritten_wide_reduction(name));
+                    }
+                    {
                         let symbol = Entry::Reduce
                             .general()
                             .ok_or_else(|| {
@@ -3168,7 +3167,7 @@ impl CudaEngine {
                         let resources = wide_reduce_resources(
                             &out_geometry,
                             &partials_geometry,
-                            destination,
+                            None,
                             partials_buffer,
                         );
                         let mut dispatcher = self.dispatcher(&[Entry::Reduce])?;
@@ -3183,7 +3182,7 @@ impl CudaEngine {
                                     let partials_mirror =
                                         partials_geometry.mirror(partials_ref, scope, name)?;
                                     let args = [
-                                        Arg::DevicePtr(destination),
+                                        Arg::DevicePtrUninit(&output),
                                         Arg::DevicePtr(partials_buffer),
                                         Arg::U32(kernel.tag() as u32),
                                         Arg::I32(combine_op.tag()),
@@ -3208,6 +3207,11 @@ impl CudaEngine {
                     }
                 }
             }
+            // SAFETY: the arm above admitted, on this buffer's stream, the launch that writes every
+            // one of its `out_len` elements (a skipped launch returned an error instead), so every
+            // later read is ordered after that write.
+            let output = unsafe { output.assume_init() };
+            let output = tensor_from_buffer(self.runtime(), dtype, &out_shape, output)?;
             self.release_completed_staging();
             drop(partials);
             shape = out_shape;
@@ -3791,20 +3795,35 @@ impl CudaEngine {
 
 /// The resource list one general-path reduction pass names: two geometries, the operands, and an
 /// optional third geometry.
+///
+/// `out_buffer` is `None` for an uninitialised destination (#2637): a raw resource names only an
+/// initialised [`t4a_cuda_runtime::Buffer`], and the launch passes such a destination as
+/// [`Arg::DevicePtrUninit`], whose allocation domain the launch checks itself.
 fn wide_reduce_resources<'a>(
     out_geometry: &'a WideGeometry,
     in_geometry: &'a WideGeometry,
-    out_buffer: &'a t4a_cuda_runtime::Buffer,
+    out_buffer: Option<&'a t4a_cuda_runtime::Buffer>,
     in_buffer: &'a t4a_cuda_runtime::Buffer,
 ) -> Vec<t4a_cuda_runtime::RawResource<'a>> {
-    vec![
+    let mut resources = vec![
         t4a_cuda_runtime::RawResource::Buffer(&out_geometry.extents),
         t4a_cuda_runtime::RawResource::Buffer(&out_geometry.strides),
         t4a_cuda_runtime::RawResource::Buffer(&in_geometry.extents),
         t4a_cuda_runtime::RawResource::Buffer(&in_geometry.strides),
-        t4a_cuda_runtime::RawResource::Buffer(out_buffer),
         t4a_cuda_runtime::RawResource::Buffer(in_buffer),
-    ]
+    ];
+    resources.extend(out_buffer.map(t4a_cuda_runtime::RawResource::Buffer));
+    resources
+}
+
+/// The wide reduction planned no launch for a pass whose output is not empty, so its
+/// uninitialised destination would be returned unwritten. `reduce_axes` routes every empty
+/// reduction elsewhere, so this is an internal invariant, refused rather than read.
+fn unwritten_wide_reduction(op: &'static str) -> crate::Error {
+    crate::Error::runtime_state(
+        op,
+        "the wide reduction planned no launch for a non-empty output",
+    )
 }
 
 /// The device-resident geometry a general-path launch reads: a layout's extents and strides.

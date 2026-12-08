@@ -440,6 +440,7 @@ gpu	tenferro-ad::integration	gpu_eager_borrowed_read_and_add_into::eager_into_re
 gpu	tenferro-ad::integration	gpu_strided_reads_in_place::transposed_reads_cost_what_compact_reads_cost_and_match_bit_for_bit
 gpu	tenferro-ad::integration	gpu_strided_reads_in_place::allocating_eager_ops_read_compact_eager_values_in_place
 gpu	tenferro-ad::integration	gpu_strided_reads_in_place::in_place_routes_keep_the_staged_results_on_edge_cases
+gpu	tenferro-ad::integration	gpu_strided_reads_in_place::offset_transposed_operands_on_the_strided_route_match_the_compact_copy
 gpu	tenferro-ad::integration	gpu_variant_fragments::backward_fragments_run_on_cuda_and_match_the_cpu
 gpu	tenferro-ad::integration	gpu_composite_setup_hoisted::composites_transfer_nothing_and_allocate_only_results_in_steady_state
 host	tenferro-ad::integration	eager_composite_constants::full_constants_keep_their_own_identity_while_gradients_are_recorded
@@ -1283,6 +1284,18 @@ host	tenferro-gpu	cuda::tests::vendor_narrowing::a_negative_value_still_narrows
 host	tenferro-gpu	cuda::tests::vendor_narrowing::one_past_the_bound_is_refused_by_name_and_value
 host	tenferro-gpu	cuda::tests::vendor_narrowing::the_descriptor_rank_bound_fits_both_narrowing_types
 host	tenferro-gpu	cuda::tests::vendor_narrowing::the_largest_representable_value_is_accepted
+host	tenferro-gpu	cuda::tiled_route::tests::a_plain_transposed_matrix_takes_the_tiled_route
+host	tenferro-gpu	cuda::tiled_route::tests::an_offset_operand_is_refused_even_though_the_planner_would_tile_it
+host	tenferro-gpu	cuda::tiled_route::tests::a_broadcast_operand_is_refused
+host	tenferro-gpu	cuda::tiled_route::tests::a_batched_launch_is_refused
+host	tenferro-gpu	cuda::tiled_route::tests::extent_one_axes_are_not_batch_axes_and_stride_zero_on_them_is_not_broadcast
+host	tenferro-gpu	cuda::tiled_route::tests::the_refusal_message_names_the_reason_and_the_strided_fallback
+host	tenferro-gpu	cuda::tiled_route::tests::tiled_axes_serves_the_plain_transposed_matrix
+host	tenferro-gpu	cuda::tiled_route::tests::tiled_axes_keeps_an_offset_operand_on_the_strided_entry
+host	tenferro-gpu	cuda::tiled_route::tests::tiled_axes_keeps_a_broadcast_operand_on_the_strided_entry
+host	tenferro-gpu	cuda::tiled_route::tests::tiled_axes_keeps_a_batched_launch_on_the_strided_entry
+host	tenferro-gpu	cuda::tiled_route::tests::the_dispatcher_guard_refuses_each_class_before_planning
+host	tenferro-gpu	cuda::tiled_route::tests::the_staged_tile_fits_the_exported_shared_memory_budget
 gpu	tenferro-gpu::blas1_cuda	cuda_axpby_accepts_a_non_contiguous_read
 gpu	tenferro-gpu::blas1_cuda	cuda_axpby_accepts_compact_views_with_offsets
 gpu	tenferro-gpu::blas1_cuda	cuda_axpby_accepts_strided_destination_regions
@@ -1453,6 +1466,7 @@ gpu	tenferro-gpu::seam_full_reduction	a_nan_anywhere_propagates_through_a_full_m
 gpu	tenferro-gpu::seam_full_reduction	full_reductions_match_the_host_at_every_plan_boundary
 gpu	tenferro-gpu::seam_full_reduction	multi_axis_reductions_squeeze_without_a_copy_or_a_stream_drain
 gpu	tenferro-gpu::seam_full_reduction	unwritten_device_memory_never_reaches_a_result
+gpu	tenferro-gpu::reduce_axes_layouts	a_rank_ten_reduction_writes_every_output_against_the_cpu
 gpu	tenferro-gpu::reduce_axes_layouts	a_repeated_fold_returns_the_same_bytes
 gpu	tenferro-gpu::reduce_axes_layouts	a_strided_view_matches_the_cpu
 gpu	tenferro-gpu::reduce_axes_layouts	a_split_axis_above_a_lower_pass_keeps_every_index_right
@@ -1708,6 +1722,7 @@ host	tenferro-linalg	api::tests::registry::undeclared_into_modes_are_unsupported
 host	tenferro-linalg::cpu_linalg_allocation	borrowed_entries_keep_their_steady_state_allocation_counts
 host	tenferro-linalg::cpu_linalg_allocation	cpu_linalg_routes_take_their_scratch_from_the_session_buffer_pool
 host	tenferro-linalg::cpu_linalg_allocation	into_entries_allocate_nothing_per_call_in_steady_state
+host	tenferro-linalg::cpu_linalg_allocation	matrix_two_norm_with_leading_axes_does_not_copy_its_input
 host	tenferro-linalg::cpu_linalg_allocation	remaining_linalg_families_keep_their_steady_state_allocation_counts
 host	tenferro-linalg::cpu_linalg_allocation	solve_into_and_complex_eigh_into_allocate_nothing_per_call
 host	tenferro-linalg::gpu_provider_system	system_selection_is_consistent_with_what_each_vendor_reports
@@ -1861,6 +1876,7 @@ gpu	tenferro-linalg::integration	gpu_linalg::cuda_full_svd_read_accepts_a_stride
 gpu	tenferro-linalg::integration	gpu_linalg::cuda_full_svd_rejects_unsupported_dtypes
 gpu	tenferro-linalg::integration	gpu_linalg::cuda_full_svd_tall_above_the_gesvdj_threshold_uses_gesvd
 gpu	tenferro-linalg::integration	gpu_linalg::cuda_full_svd_wide_above_the_gesvdj_threshold_reuses_the_adjoint_trick
+gpu	tenferro-linalg::integration	gpu_linalg::cuda_matrix_two_norm_keeps_its_placement_refusals
 gpu	tenferro-linalg::integration	gpu_linalg::cuda_q_column_ranges_past_the_full_q_width_are_rejected
 gpu	tenferro-linalg::integration	gpu_linalg::cuda_traced_empty_rectangular_solve_is_rejected
 gpu	tenferro-linalg::integration	gpu_linalg::empty_square_slogdet_keeps_input_residency_check_on_cpu_and_cuda

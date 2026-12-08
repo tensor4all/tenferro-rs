@@ -14,6 +14,29 @@
 //!   extents, strides and offset, a zero stride included;
 //! - only a wider view, which the by-value layout cannot carry, is still staged once.
 //!
+//! When an operand is a transposed view of the destination's order (its stride along the
+//! destination's unit-stride axis is large) and the two tile extents are at least
+//! [`t4a_cuda_kernels::TILED_MIN_EXTENT`], unary and binary operations take the tiled twins
+//! (`t4a_cuda_tiled_{unary,binary}`, #2973) instead: one launch that stages the transposed operand
+//! through shared memory, so its read and the destination's write are both coalesced. The choice is
+//! [`t4a_cuda_kernels::select_tile_axes`], restricted by `tiled_refusal` (`cuda/tiled_route.rs`).
+//!
+//! What holds: the kernels crate documents the tiled entries as bit-identical to the
+//! layout-taking ones on the same arguments (NaN sign and payload aside) and plans them through the
+//! same validation; its device source starts every operand at `layout.offset`, as the strided
+//! walk does, and the host passes the same bare allocation pointer to both. That is the kernels'
+//! claim; it has not been run on a CUDA device from this repository. So only one shape takes the
+//! tiled route: two axes of extent above one, no offset on any layout, no broadcast (stride 0)
+//! operand. Offset, broadcast and batched launches stay on the layout-taking entry, and
+//! `Dispatcher::tiled_{unary,binary}` return `Error::Unsupported` for them. The two routes can
+//! differ only in a NaN's payload and in speed. Backed by the host tests in
+//! `cuda/tiled_route.rs` (`an_offset_operand_is_refused_…`, `a_broadcast_operand_is_refused`,
+//! `a_batched_launch_is_refused`, and `tiled_axes_keeps_a_*_on_the_strided_entry` for the gate the
+//! call sites use) and by the device test
+//! `offset_transposed_operands_on_the_strided_route_match_the_compact_copy` in
+//! `gpu_strided_reads_in_place.rs` (offset operand, strided route only, bit-identical to a compact
+//! copy; ignored without a device; it does not exercise the tiled entries).
+//!
 //! The layout-taking entries compute the flat entries' per-element formulas with the same device
 //! helpers, so the two routes agree bit for bit on every non-NaN result (the sign and payload of a
 //! NaN result are unspecified, as in the catalogue's ABI); the staging counter
@@ -22,6 +45,7 @@
 use t4a_cuda_kernels::{Entry, Layout};
 use tenferro_tensor::{DType, TensorRead};
 
+use super::super::tiled_route::tiled_axes;
 use super::{
     allocation_len, catalogue_extents, catalogue_strides, compact_strides, kernel_dtype,
     region_is_flat, storage_of, CudaEngine, Region, Resolved,
@@ -177,6 +201,12 @@ impl CudaEngine {
         let in_buffer = self.elementwise_operand_buffer(input, name)?;
         let dst = kernel_dtype(out_dtype, name)?;
         let src = kernel_dtype(input.dtype(), name)?;
+        if let Some(axes) = tiled_axes(out_layout, &[&in_layout]) {
+            let mut dispatcher = self.dispatcher(&[Entry::TiledUnary])?;
+            return dispatcher.tiled_unary(
+                op, dst, src, out_layout, out_len, &in_layout, in_len, axes, out, in_buffer,
+            );
+        }
         let mut dispatcher = self.dispatcher(&[Entry::StridedUnary])?;
         dispatcher.strided_unary(
             op, dst, src, out_layout, out_len, &in_layout, in_len, out, in_buffer,
@@ -204,6 +234,24 @@ impl CudaEngine {
         let lhs = self.elementwise_operand_buffer(operands[0], name)?;
         let rhs = self.elementwise_operand_buffer(operands[1], name)?;
         let kernel = kernel_dtype(dtype, name)?;
+        if let Some(axes) = tiled_axes(out_layout, &[&lhs_layout, &rhs_layout]) {
+            let mut dispatcher = self.dispatcher(&[Entry::TiledBinary])?;
+            return dispatcher.tiled_binary(
+                op,
+                kernel,
+                out_layout,
+                out_len,
+                &lhs_layout,
+                lhs_len,
+                &rhs_layout,
+                rhs_len,
+                axes,
+                out,
+                lhs,
+                rhs,
+                status,
+            );
+        }
         let mut dispatcher = self.dispatcher(&[Entry::StridedBinary])?;
         dispatcher.strided_binary(
             op,

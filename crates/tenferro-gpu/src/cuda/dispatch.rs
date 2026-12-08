@@ -1168,6 +1168,108 @@ impl Dispatcher {
         )
     }
 
+    /// `t4a_cuda_tiled_unary`: [`Self::strided_unary`]'s operation and result, walked in 32 x 32
+    /// tiles of `axes` so a transposed input is staged through shared memory and both the read and
+    /// the write are coalesced (#2973).
+    ///
+    /// # Errors
+    ///
+    /// [`crate::Error::Unsupported`] when `out` or `input` has a nonzero offset, a broadcast
+    /// operand or more than two axes of extent above one (see `tiled_route`); otherwise as
+    /// [`Self::strided_unary`].
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn tiled_unary(
+        &mut self,
+        op: UnaryOp,
+        dst_dtype: DType,
+        src_dtype: DType,
+        out: &Layout,
+        out_len: i64,
+        input: &Layout,
+        in_len: i64,
+        axes: t4a_cuda_kernels::TileAxes,
+        out_buffer: Dest<'_>,
+        in_buffer: &t4a_cuda_runtime::Buffer,
+    ) -> crate::Result<()> {
+        super::tiled_route::require_tiled_operands(out, &[input])?;
+        let launch = t4a_cuda_kernels::plan_tiled_unary(
+            op, dst_dtype, src_dtype, out, out_len, input, in_len, axes,
+        )
+        .map_err(plan_error)?;
+        let out_layout = t4a_cuda_kernels::CLayout::new(out);
+        let in_layout = t4a_cuda_kernels::CLayout::new(input);
+        self.run(
+            Entry::TiledUnary,
+            launch,
+            &[
+                out_buffer.arg(),
+                Arg::DevicePtr(in_buffer),
+                layout_arg(&out_layout),
+                layout_arg(&in_layout),
+                Arg::U32(dst_dtype.tag() as u32),
+                Arg::U32(src_dtype.tag() as u32),
+                Arg::I32(op.tag()),
+                Arg::I32(tile_axis(axes.x)?),
+                Arg::I32(tile_axis(axes.y)?),
+            ],
+        )
+    }
+
+    /// `t4a_cuda_tiled_binary`: [`Self::strided_binary`]'s operation, result and status word,
+    /// walked in 32 x 32 tiles of `axes` (#2973).
+    ///
+    /// # Errors
+    ///
+    /// [`crate::Error::Unsupported`] for the layouts [`Self::tiled_unary`] refuses; otherwise as
+    /// [`Self::strided_binary`].
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn tiled_binary(
+        &mut self,
+        op: t4a_cuda_kernels::StridedBinaryOp,
+        dtype: DType,
+        out: &Layout,
+        out_len: i64,
+        lhs: &Layout,
+        lhs_len: i64,
+        rhs: &Layout,
+        rhs_len: i64,
+        axes: t4a_cuda_kernels::TileAxes,
+        out_buffer: Dest<'_>,
+        lhs_buffer: &t4a_cuda_runtime::Buffer,
+        rhs_buffer: &t4a_cuda_runtime::Buffer,
+        status: Option<&t4a_cuda_runtime::Buffer>,
+    ) -> crate::Result<()> {
+        super::tiled_route::require_tiled_operands(out, &[lhs, rhs])?;
+        let launch = t4a_cuda_kernels::plan_tiled_binary(
+            op, dtype, out, out_len, lhs, lhs_len, rhs, rhs_len, axes,
+        )
+        .map_err(plan_error)?;
+        let out_layout = t4a_cuda_kernels::CLayout::new(out);
+        let lhs_layout = t4a_cuda_kernels::CLayout::new(lhs);
+        let rhs_layout = t4a_cuda_kernels::CLayout::new(rhs);
+        let status = match status {
+            Some(buffer) => Arg::DevicePtr(buffer),
+            None => Arg::U64(0),
+        };
+        self.run(
+            Entry::TiledBinary,
+            launch,
+            &[
+                out_buffer.arg(),
+                Arg::DevicePtr(lhs_buffer),
+                Arg::DevicePtr(rhs_buffer),
+                layout_arg(&out_layout),
+                layout_arg(&lhs_layout),
+                layout_arg(&rhs_layout),
+                Arg::U32(dtype.tag() as u32),
+                Arg::I32(op.tag()),
+                Arg::I32(tile_axis(axes.x)?),
+                Arg::I32(tile_axis(axes.y)?),
+                status,
+            ],
+        )
+    }
+
     /// `t4a_cuda_strided_compare`: [`Self::compare`]'s predicate over operand layouts, one Bool
     /// byte per element written through the destination layout.
     ///
@@ -1361,6 +1463,16 @@ fn launch_config(plan: &t4a_cuda_kernels::Launch) -> LaunchConfig {
 }
 
 /// A planner refusal as the seam's typed cause.
+/// A tile axis index as the ABI's `i32`, refusing rather than wrapping.
+fn tile_axis(axis: impl TryInto<i32>) -> crate::Result<i32> {
+    axis.try_into().map_err(|_| {
+        crate::Error::runtime_state(
+            "cuda tiled elementwise",
+            "tile axis exceeds i32".to_string(),
+        )
+    })
+}
+
 fn plan_error(error: t4a_cuda_kernels::Error) -> crate::Error {
     match error {
         // A planner refusal about the operation or dtype is the backend not serving the
