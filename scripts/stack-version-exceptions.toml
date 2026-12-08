@@ -1,0 +1,17 @@
+# Reviewed exceptions for scripts/check-stack-versions.py.
+#
+# The checker fails when a tensor4all stack crate in Cargo.lock is not at its
+# crates.io latest stable version. An entry here does not silence that finding:
+# the checker still prints it as a warning on every run, and warns again when an
+# entry becomes stale (the lock caught up) and should be removed. Each entry
+# therefore needs a tracked issue and a concrete reason so that review sees why
+# the lag is accepted. Do not bump a dependency to clear an entry in the PR that
+# adds it.
+#
+# The checker runs at release time (scripts/release-publish.py) and from the
+# weekly `stack-version-check` workflow, never per PR.
+
+[[exception]]
+package = "t4a-cuda-kernels"
+reason = "Cargo.lock resolves 0.5.0 from an unpublished git revision (see scripts/git-pin-content-exceptions.toml); crates.io latest stable is 0.4.0. Remove this entry once t4a-cuda-kernels 0.5.0 is published and the workspace moves to the registry release."
+issue = "https://github.com/tensor4all/tenferro-rs/issues/2973"

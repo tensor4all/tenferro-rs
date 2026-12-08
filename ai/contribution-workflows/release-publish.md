@@ -65,11 +65,17 @@ Complete this phase before changing manifests or making any other release edit.
 5. Use a fresh worktree of the latest `origin/main`; require a clean tree and
    green CI on `origin/main`.
 6. Run `python3 scripts/check-publish-layout.py` and fix findings first.
-7. Run `python3 scripts/check-stack-versions.py`. It must print zero problems:
-   the CPU stack must be one release train (`colmat 0.34`, `threadteam 0.6`,
-   `strided-*` 0.18, all seven crates) and must contain neither the old
-   `t4a-faer` crates nor a bare upstream `faer`. A failure aborts the release;
-   fix the dependency set on `main` first.
+7. Run `python3 scripts/check-stack-versions.py` (needs the network). It must
+   print zero problems: the CPU stack must be one release train (all
+   `strided-*` crates on one minor, derived from the lock), must contain neither
+   the old `t4a-faer` crates nor a bare upstream `faer`, and every tensor4all
+   stack crate in `Cargo.lock` must equal its crates.io latest stable version.
+   A lag is accepted only through an entry (package, reason, issue) in
+   `scripts/stack-version-exceptions.toml`; excepted lags still print a `WARN`
+   line, and an entry the lock has outgrown prints `WARN stale`. A failure
+   aborts the release; fix the dependency set on `main` first. The same script
+   runs weekly in `.github/workflows/stack-version-check.yml`, which keeps one
+   issue open while a lag or stale exception exists.
 8. Confirm every CUDA-touching change merged since the baseline carries its GPU
    evidence: a passing `CI GPU gate` on its head, from the hosted gate or from a
    local A100 run published by `scripts/ci/local_gpu_gate.py` (the
