@@ -328,6 +328,23 @@ memory above its release threshold. The next large allocation then mapped that
 memory again. A workload with more distinct shapes than the cache holds paid
 both costs on every miss.
 
+A contraction plan is created with a workspace limit, and the handle keeps one
+device buffer sized to the largest limit any of its plans was created with, so a
+workload that contracts many shapes pays one allocation and not one per shape.
+The limit is `CUTENSOR_WORKSPACE_DEFAULT`'s recommendation, bounded by
+`cuda/cutensor.rs::CONTRACTION_WORKSPACE_BUDGET_BYTES` (1 GiB): a plan that
+recommends more is planned with what fits, never under the library's
+`CUTENSOR_WORKSPACE_MIN` (`bounded_workspace`). The recommendation is not a
+requirement, and it can reach the size of the contraction's operand — cuTENSOR
+2 recommended 8.06 GiB for one six-qubit-block step of artensor's n30m14 scheme
+on the A100, about one 2^30-element complex64 operand, while every other plan of
+that run recommended 0.61 GB or less — so leaving it unbounded made one plan's
+scratch an operand-sized buffer that stayed live for the rest of the run. The
+budget is one eighth of that measurement and 1.76x the largest ordinary plan, so
+no ordinary plan loses its recommendation. Raising it is a one-line change and
+costs the peak directly; the steady cost of the bounded plan is measured by the
+A100 acceptance run, not here (#2998).
+
 Catalogue planners receive validated dtype/layout/operation metadata and
 produce the launch geometry. `cuda/dispatch.rs` calls the catalogue's `plan_*`
 functions, then marshals runtime arguments in the entry's ABI order.

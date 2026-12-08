@@ -442,6 +442,45 @@ const MAX_RETIRING_PLANS: usize = SMALL_DEVICE_CACHED_PLANS;
 /// also keeps the `i32` label counter in `dot_modes` from overflowing.
 pub(crate) const MAX_TENSOR_MODES: usize = i32::MAX as usize;
 
+/// The most the handle-wide cuTENSOR contraction workspace may take: 1 GiB, unless a plan's
+/// `CUTENSOR_WORKSPACE_MIN` is larger, which a limit has to honour.
+///
+/// `CUTENSOR_WORKSPACE_DEFAULT` is what the library recommends for a plan, not what the
+/// contraction needs, and a recommendation can be as large as the contraction's operand (a plan
+/// that stages permuted copies of it). The handle grows **one** workspace to the largest
+/// requirement it has ever seen and keeps it, so one such plan makes an operand-sized buffer live
+/// next to the operands and the result for the rest of the run. The A100 measurement in #2999
+/// (comment 7513668569, artensor n30m14, 2^30 complex64 elements, cuTENSOR 2) shows exactly that:
+/// 0.60-0.61 GB at the traced steps 67 / 112 / 113, then 8 657 076 992 B (8.06 GiB, one operand)
+/// at step 118, and the handle holding it to the end (live bytes of the last steps are the
+/// workspace alone). Peak live bytes were 25 837 001 376 B (24.06 GiB), of which the workspace was
+/// 8.06 GiB, on top of the 2 x 8 GiB of operand and result.
+///
+/// So a plan whose recommendation is above this budget is planned with a limit it fits instead
+/// ([`bounded_workspace`]): the library then chooses a plan within that limit, and a plan below
+/// the budget keeps exactly the recommendation it made.
+///
+/// Why 1 GiB: it is the smallest power of two above the largest recommendation measured on a plan
+/// that is not the outlier (0.61 GB, so 1.76x headroom, which keeps every ordinary plan of that
+/// workload on its own recommendation), and it is one eighth of the outlier, so that plan's
+/// scratch drops by about 7 GiB and the peak carries at most one more GiB next to the 16 GiB the
+/// operands and the result take (17.06 GiB, or 17.2 GB as the measurement counts it, instead of
+/// the measured 24.06 GiB, arithmetically).
+/// The arithmetic is asserted in
+/// `the_workspace_budget_sits_above_the_measured_plans_and_below_the_outlier`.
+const CONTRACTION_WORKSPACE_BUDGET_BYTES: u64 = 1 << 30;
+
+/// The workspace limit for a plan whose library estimates are `recommended`
+/// (`CUTENSOR_WORKSPACE_DEFAULT`) and `minimum` (`CUTENSOR_WORKSPACE_MIN`).
+///
+/// The result is at most `recommended`, and at least `minimum` whenever `recommended` is at or
+/// above it: a limit under the minimum cannot be planned with at all. Otherwise it is `budget`,
+/// which is what a plan above [`CONTRACTION_WORKSPACE_BUDGET_BYTES`] is planned with instead of
+/// its recommendation.
+fn bounded_workspace(recommended: u64, minimum: u64, budget: u64) -> u64 {
+    budget.max(minimum).min(recommended)
+}
+
 /// A cached plan and the workspace it was planned with.
 struct CachedPlan {
     descriptors: [ct::cutensorTensorDescriptor_t; 4],
@@ -669,9 +708,11 @@ pub struct Cutensor {
     /// Evicted plans in eviction order, each waiting for its event (at most
     /// `MAX_RETIRING_PLANS`).
     retiring: std::collections::VecDeque<RetiringPlan>,
-    /// One workspace for every plan of this handle, grown to the largest requirement seen.
-    /// A workspace per plan would keep a device allocation alive for each shape.
+    /// One workspace for every plan of this handle, grown to the largest requirement seen, which
+    /// [`CONTRACTION_WORKSPACE_BUDGET_BYTES`] bounds (a plan above the budget was planned with
+    /// less). A workspace per plan would keep a device allocation alive for each shape.
     workspace: Option<DeviceBuffer>,
+    /// Bytes the workspace holds; the largest limit any cached plan was created with.
     workspace_bytes: u64,
     /// How many plans this handle caches, from [`plan_cache_bound`].
     max_cached_plans: usize,
@@ -1342,6 +1383,29 @@ impl Cutensor {
                             "contract",
                             "cutensorEstimateWorkspaceSize",
                         )?;
+                        if workspace_bytes > CONTRACTION_WORKSPACE_BUDGET_BYTES {
+                            // This plan recommends more scratch than the handle may keep for the
+                            // rest of the run (see the budget): ask what the library can plan with
+                            // at least, and plan with the budget instead, so the library picks a
+                            // plan that fits rather than the one operand-sized recommendation.
+                            let mut minimum = 0u64;
+                            check(
+                                (vtable.estimate_workspace_size)(
+                                    handle,
+                                    build.operation,
+                                    build.preference,
+                                    ct::cutensorWorksizePreference_t::CUTENSOR_WORKSPACE_MIN,
+                                    &mut minimum,
+                                ),
+                                "contract",
+                                "cutensorEstimateWorkspaceSize",
+                            )?;
+                            workspace_bytes = bounded_workspace(
+                                workspace_bytes,
+                                minimum,
+                                CONTRACTION_WORKSPACE_BUDGET_BYTES,
+                            );
+                        }
                         Ok(workspace_bytes)
                     })
                     .map_err(|error| GpuError::Unavailable {
@@ -1349,8 +1413,8 @@ impl Cutensor {
                     })?
             }
         }?;
-        // The handle owns one workspace, grown on demand: an allocation per plan would keep a
-        // device buffer alive for every shape ever contracted.
+        // The handle owns one workspace, grown on demand up to the budget: an allocation per plan
+        // would keep a device buffer alive for every shape ever contracted.
         if self.workspace.is_none() || workspace_bytes > self.workspace_bytes {
             if self.workspace.is_some() {
                 // Replacing the workspace drops the buffer earlier plans ran against, so wait
