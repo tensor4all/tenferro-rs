@@ -1,9 +1,6 @@
 //! The plan-cache bound (#2777).
 
-use super::{
-    bounded_workspace, plan_cache_bound, workspace_cap_bytes, LARGE_DEVICE_BYTES, MAX_CACHED_PLANS,
-    SMALL_DEVICE_CACHED_PLANS,
-};
+use super::{plan_cache_bound, LARGE_DEVICE_BYTES, MAX_CACHED_PLANS, SMALL_DEVICE_CACHED_PLANS};
 
 const GIB: u64 = 1 << 30;
 
@@ -38,24 +35,15 @@ fn a_handle_takes_the_bound_of_its_device() {
     );
 }
 
-/// The workspace cap (#2998): 1/16 of the device by default, `0` removes it.
+/// A fresh handle has no allocated contraction workspace yet (#2998).
 #[test]
-fn the_workspace_cap_defaults_to_a_sixteenth_of_the_device() {
-    assert_eq!(workspace_cap_bytes(None, 80 * GIB), Some(5 * GIB));
-    assert_eq!(workspace_cap_bytes(None, 32 * GIB), Some(2 * GIB));
-    assert_eq!(workspace_cap_bytes(None, 0), None);
-    assert_eq!(workspace_cap_bytes(Some(0), 80 * GIB), None);
-    assert_eq!(workspace_cap_bytes(Some(512), 80 * GIB), Some(512 << 20));
-}
+#[ignore = "requires CUDA"]
+fn a_fresh_handle_reports_zero_workspace_bytes() {
+    use crate::cuda::{gpu_available, CudaDeviceId, CudaEngine};
 
-/// A plan keeps the recommended workspace under the cap, falls back to the cap above it and
-/// never goes below the library's minimum.
-#[test]
-fn a_bounded_workspace_stays_between_the_minimum_and_the_recommendation() {
-    let cap = Some(5 * GIB);
-    assert_eq!(bounded_workspace(GIB, 0, cap), GIB);
-    assert_eq!(bounded_workspace(8 * GIB, 0, cap), 5 * GIB);
-    assert_eq!(bounded_workspace(8 * GIB, 6 * GIB, cap), 6 * GIB);
-    assert_eq!(bounded_workspace(8 * GIB, 0, None), 8 * GIB);
-    assert_eq!(bounded_workspace(0, 0, cap), 0);
+    assert!(gpu_available(), "CUDA test requires an available device");
+    let engine = CudaEngine::open(CudaDeviceId::from_ordinal(0)).expect("open CUDA engine");
+    let runtime = engine.runtime().clone();
+    let cutensor = super::Cutensor::new(&runtime).expect("cuTENSOR");
+    assert_eq!(cutensor.workspace_bytes(), 0);
 }

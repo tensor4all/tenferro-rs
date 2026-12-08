@@ -1,0 +1,1 @@
+- **CUDA per-step live-bytes trace and cuTENSOR workspace size accessor** (#2998): adds `LiveBytesTrace` (per-step live-bytes high-water marks over `CudaRuntime::stats`) and `Cutensor::workspace_bytes` for attributing device memory peaks without runtime overhead on the steady path.
