@@ -79,12 +79,16 @@ A fused activation (`Engine::fused_activation_read`) is a `FusionPlan` over the
 catalogue's element-wise vocabulary, not a tenferro-local kernel source:
 `cuda/structural/activation.rs` describes the region and the catalogue's
 emitter produces the CUDA entry from the same `abi.cuh` helpers the
-per-operation entries use, compiled with the same NVRTC options, so an instruction
-is the same device code on the same bits either way; the fused result therefore
+per-operation entries use, compiled with `--fmad=false` (no multiply-add contraction
+across instructions, which the composite's separate launches cannot do either), so an
+instruction is the same device code on the same bits either way; the fused result therefore
 matches the shared composite bit for bit for non-NaN inputs (a NaN input stays NaN,
 possibly with a different sign or payload). The engine prepares each region once and
-keeps it, one slot per (activation, real dtype). Only `softplus` has a region today;
-other activations decline and run the composite.
+keeps it, one slot per (activation, real dtype). Every activation (`sigmoid`, `silu`, `softplus`, `gelu`,
+`gelu_tanh`) has a region (#2971): the ones with a constant or a branch use the constant
+operands and compare/select of the fusion vocabulary (`t4a-cuda-kernels` ABI 16, merged in
+`t4a-cuda-kernels#44`) and follow the composite's operation order. Only a dtype other than
+`F32`/`F64` declines and runs the composite.
 
 ## Dependency Source
 

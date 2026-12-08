@@ -2111,6 +2111,7 @@ dependencies = [
  "criterion",
  "cudarc",
  "libloading 0.8.9",
+ "libm",
  "num-complex",
  "num-traits",
  "strided-perm",
