@@ -7,7 +7,12 @@
 # removed. Each entry therefore needs a tracked issue and a concrete reason so
 # that review sees why the deviation is accepted.
 #
-# Current exceptions: none. Every dependency this workspace used to pin has a
-# published release whose sources match and is used from the registry. The
-# former `tidu` entry was removed when tidu 0.3.0 (which contains src/walk.rs)
-# was published and the workspace moved to the registry release.
+# Current exceptions: `t4a-cuda-kernels`, pinned to the unpublished ABI 16
+# revision (below). The former `tidu` entry was removed when tidu 0.3.0 (which
+# contains src/walk.rs) was published and the workspace moved to the registry
+# release.
+
+[[exception]]
+package = "t4a-cuda-kernels"
+reason = "Scoped to rev 93ca6d0bc5f16da23aa14e0e56d312de20c5e6db (the merged squash commit of tensor4all/t4a-cuda-kernels#46, on that repository's default branch) only. The tiled layout-taking elementwise entries (t4a_cuda_tiled_unary/_binary, ABI 16) are on that commit but in no published release. cargo publish strips git/rev and keeps version = \"=0.5.0\", which does not exist on crates.io yet. Remove this entry, drop git/rev and keep \"=0.5.0\" once t4a-cuda-kernels 0.5.0 is published from the merged revision; do not release tenferro before that."
+issue = "https://github.com/tensor4all/tenferro-rs/issues/2973"

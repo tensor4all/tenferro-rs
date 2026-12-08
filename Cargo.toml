@@ -117,18 +117,18 @@ faer = { package = "colmat", version = "0.34.0", default-features = false, featu
 cudarc = { version = "0.19", default-features = false, features = ["driver", "runtime", "nvrtc", "dynamic-loading", "cuda-12080"] }
 # The standalone CUDA runtime (tensor4all/t4a-gpu-backend) and the kernel
 # catalogue with its NVRTC sources (tensor4all/t4a-cuda-kernels, ABI revision
-# 15) that tenferro-gpu's CUDA engine is built on (#2208), plus the Metal
+# 16) that tenferro-gpu's CUDA engine is built on (#2208), plus the Metal
 # runtime and the Metal source set the Metal engine is built on (#2402 U4).
 # The CUDA runtime keeps the git pin whose revision is the one its crates.io
 # release (0.1.1) was published from; scripts/check-git-pin-content.py checks
-# that the two agree. The kernel catalogue and the Metal runtime resolve from
-# crates.io at exact versions, so `cargo publish` keeps the same dependency;
+# that the two agree. The Metal runtime resolves from crates.io at an exact
+# version, so `cargo publish` keeps the same dependency;
 # `t4a-metal-sys` 0.1.0 comes in transitively through the Metal runtime.
 t4a-cuda-runtime = { git = "https://github.com/tensor4all/t4a-gpu-backend", rev = "147af9e03e5169ec7cef6f6d869e27ed70a43a05", version = "=0.1.1" }
-# The kernel catalogue is the published crates.io exact version (ABI 15, the
-# layout-taking elementwise entries, tenferro-rs#2701); it was pinned to
-# tensor4all/t4a-cuda-kernels#37 until 0.4.0 was published.
-t4a-cuda-kernels = "=0.4.0"
+# The kernel catalogue is pinned to the merged commit 93ca6d0 of tensor4all/t4a-cuda-kernels#46 (ABI 16, the
+# tiled layout-taking elementwise entries, tenferro-rs#2973) until 0.5.0 is
+# published; it then returns to the crates.io exact version, as after #37 / 0.4.0.
+t4a-cuda-kernels = { git = "https://github.com/tensor4all/t4a-cuda-kernels", rev = "93ca6d0bc5f16da23aa14e0e56d312de20c5e6db", version = "=0.5.0" }
 # The runtime-loaded cuSOLVER/cuBLAS/rocBLAS/rocSOLVER bindings that tenferro-linalg's GPU
 # paths call (tlinalg-rs#102, released as tlinalg-gpu 0.1.0, tracked in tenferro-rs#2835).
 # 0.1.1 adds the `rocm` feature (tlinalg-rs#128, tenferro-rs#2489 M3).

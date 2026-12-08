@@ -95,6 +95,22 @@ The runtime comes from `tensor4all/t4a-gpu-backend`; the kernel catalogue comes
 from `tensor4all/t4a-cuda-kernels`. The manifests, not a copied dependency
 stanza here, are the source of truth for their revisions.
 
+`t4a-cuda-kernels` is currently a git pin on the squash-merge commit
+`93ca6d0bc5f16da23aa14e0e56d312de20c5e6db` of `tensor4all/t4a-cuda-kernels#46`
+(on that repository's default branch), with `version = "=0.5.0"`, because ABI 16
+(the tiled entries) is in no crates.io release yet. The boundary is enforced in
+two places. `scripts/git-pin-content-exceptions.toml` holds one
+warning-grade entry for the package, naming the pinned commit, so
+`scripts/check-git-pin-content.py` reports the unpublished content as a visible
+warning instead of failing the pin. The release is blocked by the preflight in
+`scripts/release-publish.py::publish_release` (`git_dependencies` loop): it calls
+`registry.version_exists(dependency.package, dependency.version)` and raises
+`ReleaseError` while crates.io has no `t4a-cuda-kernels` `=0.5.0` (`cargo publish`
+itself is never reached). `check-git-pin-content.py` fails the same way
+(`no crates.io version ... satisfies '=0.5.0'`). Once 0.5.0 is published from
+that commit, both checks clear; the pin then returns to the crates.io exact
+version (git/rev dropped, `=0.5.0` kept) and the exception entry is removed.
+
 There are no current CubeCL/CubeK dependencies to update or restore. Historical
 fork-version evaluations remain historical, not setup instructions.
 
@@ -183,6 +199,33 @@ use `CudaEngine`, `cuda::upload_tensor`, `cuda::download_tensor`, and the
 [CUDA quickstart](../guides/devices-and-gpu.md#cuda-quickstart).
 
 ## Kernel Metadata And Launch Contract
+
+### Tiled elementwise route (#2973)
+
+`strided_unary_launch` and `strided_binary_launch`
+(`crates/tenferro-gpu/src/cuda/structural/elementwise_layout.rs`) choose between
+the layout-taking entries and their tiled twins, `Entry::TiledUnary` /
+`Entry::TiledBinary` (`t4a_cuda_tiled_{unary,binary}`, ABI 16). The tiled entry
+is taken when `t4a_cuda_kernels::select_tile_axes(out, operands)` returns axes
+(rank 2..=`MAX_RANK`, an operand transposed along the destination's unit-stride
+axis, both tile extents at least `TILED_MIN_EXTENT` = 16) **and**
+`tiled_refusal` (`crates/tenferro-gpu/src/cuda/tiled_route.rs`) finds nothing to
+refuse. It refuses, in this order: a nonzero layout offset on the destination
+or any operand, a broadcast operand (stride 0 along an axis of extent above 1),
+and a batched launch (more than two axes of extent above 1). Those launches keep
+the layout-taking entry. `Dispatcher::tiled_unary` / `tiled_binary` apply the
+same check and return `Error::Unsupported` to the caller, so a tiled call with
+such layouts is an explicit error, not a silent different read.
+
+The kernels crate documents the tiled entries as bit-identical to the
+layout-taking ones (NaN payload aside) and its device source starts each
+operand at `layout.offset`, as the strided walk does; the restriction is a
+conservative one because no CUDA device has compared the two entries from this
+repository. Lifting it needs such a run for the shape in question. The planners
+(`plan_tiled_*`) are documented to run the strided planner first, and at the
+pinned commit `93ca6d0b` they do (`src/lib.rs:2452` for unary, `:2480` for
+binary, before `tiled_launch`), so validation, including the allocation-span
+check, is shared.
 
 Owned dense tensors use column-major logical layout. Borrowed CUDA views carry
 shape, signed strides and offsets; a supported strided entry consumes that
