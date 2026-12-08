@@ -196,7 +196,15 @@ fn median(samples: &[f64]) -> f64 {
 }
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
-    let config = Config::parse().map_err(|error| format!("cuda_live_bytes: {error}"))?;
+    // A usage error is the caller's argument, not a measurement failure: report it as one line
+    // and keep `Error: "..."` (the `Box<dyn Error>` form) for the run itself.
+    let config = match Config::parse() {
+        Ok(config) => config,
+        Err(error) => {
+            eprintln!("cuda_live_bytes: {error}");
+            std::process::exit(2);
+        }
+    };
     // Probe before `CudaEngine::open`, which reaches the driver: a host without a usable
     // device reports the condition instead of failing inside `cudarc` (#2401).
     if !gpu_available() {
