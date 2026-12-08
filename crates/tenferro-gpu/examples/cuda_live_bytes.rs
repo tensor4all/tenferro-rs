@@ -13,7 +13,7 @@
 //! * `--steps` such steps run on one engine and one cuTENSOR handle, after `--warmup` untimed
 //!   ones, so the reported steady time per step is the warm plan's;
 //! * after each step the example samples [`CudaRuntime::stats`] `live_bytes` and
-//!   [`Cutensor::workspace_bytes`], feeds both to [`LiveBytesTrace`], and prints the `--top`
+//!   [`Cutensor::workspace_bytes`] (the workspace that step borrowed), feeds both to [`LiveBytesTrace`], and prints the `--top`
 //!   steps by each of the two numbers, then one JSON line with the observed peak live bytes
 //!   and the steady time per step.
 //!
@@ -61,7 +61,7 @@ struct Config {
     block_qubits: usize,
     /// Timed steps.
     steps: usize,
-    /// Untimed steps before the timed ones (the cold plan, the workspace growth).
+    /// Untimed steps before the timed ones (the cold plan).
     warmup: usize,
     /// Steps to list, highest first.
     top: usize,

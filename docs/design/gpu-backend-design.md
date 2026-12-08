@@ -328,6 +328,32 @@ memory above its release threshold. The next large allocation then mapped that
 memory again. A workload with more distinct shapes than the cache holds paid
 both costs on every miss.
 
+A contraction plan is created with a workspace limit, and that limit is all the
+plan cache keeps of the workspace: each `contract` call borrows a buffer of the
+limit from the runtime's memory pool and drops it once the call is enqueued
+(`cuda/cutensor/workspace.rs::run_with_workspace`). Dropping a pool buffer
+enqueues `cuMemFreeAsync` on the runtime's one stream, after the
+`cutensorContract` that used it, so the release is in stream order and the pool
+can serve the same bytes to the next call; the handle holds no workspace between
+calls. A handle-wide workspace grown to the largest limit ever seen would keep
+one operand-sized recommendation live for the rest of the run (#2998). Each call
+pays one zero-filled pool allocation, because the raw scope can only register
+initialised buffers.
+
+The limit is decided when the plan is built, from what is known then and not
+from a constant (`workspace::plan_limit`): the plan gets
+`CUTENSOR_WORKSPACE_DEFAULT`'s recommendation unless that cannot be had. Two
+conditions fall back, and only these two. When the recommendation cannot be
+estimated, the plan is created with `CUTENSOR_WORKSPACE_MIN`. When the
+recommendation exceeds the memory the pool and the device can supply at that
+moment — the pool's idle reserved bytes plus `cuMemGetInfo`'s free bytes, the
+counters `cuda/pool_trace.rs` reads — the plan is created with that amount, but
+never under the minimum and never above the recommendation. With the device's
+free memory unreadable, nothing bounds the recommendation. Each fallback is
+counted per condition on the handle, and with `TENFERRO_CUDA_POOL_TRACE` on it
+prints one `workspace fallback` line naming its condition and numbers. A plan
+built under memory pressure keeps its smaller limit while it stays cached.
+
 Catalogue planners receive validated dtype/layout/operation metadata and
 produce the launch geometry. `cuda/dispatch.rs` calls the catalogue's `plan_*`
 functions, then marshals runtime arguments in the entry's ABI order.
