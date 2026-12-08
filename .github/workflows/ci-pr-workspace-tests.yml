@@ -8,9 +8,10 @@ on:
     # A stacked PR whose base is retargeted to main is an `edited` event that
     # carries `changes.base`; with the default activity types no run is created
     # and the required contexts this workflow publishes never exist at that
-    # head (#2996). A title/body/label edit also arrives as `edited` without
+    # head (#2996). A title or body edit also arrives as `edited` without
     # `changes.base`; the job conditions below turn that one away, while the two
-    # jobs that publish a required context report an explicit no-op instead.
+    # jobs that publish a required context mirror the last real run's verdict on
+    # this head (scripts/ci/edit_noop_gate.py) and fail closed without one.
     types: [opened, synchronize, reopened, edited]
   # No `push` trigger: the PR head already passed these jobs. The nightly run on
   # main is the full (macOS included) validation and the run that saves the
@@ -426,14 +427,25 @@ jobs:
     needs: [changes, ci-fork, ci-maintainer, extensions, api-surface, mpi]
     # No base-retarget guard here: this job publishes a required context, and a
     # required job never disappears (docs/design/change-aware-ci.md). An edit
-    # without a base change reports the successful no-op below instead.
+    # without a base change mirrors the last real run's `ci-gate` on this head
+    # and fails closed when there is none.
     if: always()
     runs-on: ubuntu-24.04
+    permissions:
+      actions: read
+      contents: read
     steps:
+      - uses: actions/checkout@v5
+        if: github.event.action == 'edited' && github.event.changes.base == null
+        with:
+          sparse-checkout: scripts/ci/edit_noop_gate.py
+          sparse-checkout-cone-mode: false
       - name: Require selected workspace and extension tests
         env:
           ACTION: ${{ github.event.action }}
           BASE_CHANGED: ${{ github.event.changes.base != null }}
+          GH_TOKEN: ${{ github.token }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
           CHANGE_RESULT: ${{ needs.changes.result }}
           FORK_RESULT: ${{ needs.ci-fork.result }}
           MAINTAINER_RESULT: ${{ needs.ci-maintainer.result }}
@@ -444,8 +456,7 @@ jobs:
           RUN_EXTENSIONS: ${{ needs.changes.outputs.run_extensions }}
         run: |
           if [ "${ACTION}" = edited ] && [ "${BASE_CHANGED}" != true ]; then
-            echo "Edit without a base change: no lane was selected, nothing to revalidate."
-            exit 0
+            exec python3 scripts/ci/edit_noop_gate.py --context "CI gate (PR workspace tests)"
           fi
           if [ "${CHANGE_RESULT}" != success ]; then
             echo "Change classification failed: ${CHANGE_RESULT}"
@@ -473,11 +484,19 @@ jobs:
     name: macOS workspace tests
     needs: changes
     # As with `ci-gate`: a required context keeps reporting. The guard lives in
-    # the disposition step, which reports the successful no-op for an edit that
-    # carries no base change.
+    # the disposition step, which for an edit that carries no base change mirrors
+    # the last real run's `macos` on this head and fails closed without one.
     if: always()
     runs-on: ${{ needs.changes.result == 'success' && needs.changes.outputs.run_macos == 'true' && 'macos-15' || 'ubuntu-24.04' }}
+    permissions:
+      actions: read
+      contents: read
     steps:
+      - uses: actions/checkout@v5
+        if: github.event.action == 'edited' && github.event.changes.base == null
+        with:
+          sparse-checkout: scripts/ci/edit_noop_gate.py
+          sparse-checkout-cone-mode: false
       - uses: actions/checkout@v5
         if: needs.changes.result == 'success' && needs.changes.outputs.run_macos == 'true'
       - uses: dtolnay/rust-toolchain@stable
@@ -497,13 +516,14 @@ jobs:
         env:
           ACTION: ${{ github.event.action }}
           BASE_CHANGED: ${{ github.event.changes.base != null }}
+          GH_TOKEN: ${{ github.token }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
           CHANGE_RESULT: ${{ needs.changes.result }}
           RUN_MACOS: ${{ needs.changes.outputs.run_macos }}
           REASON: ${{ needs.changes.outputs.reason }}
         run: |
           if [ "${ACTION}" = edited ] && [ "${BASE_CHANGED}" != true ]; then
-            echo "Edit without a base change: macOS tests not required."
-            exit 0
+            exec python3 scripts/ci/edit_noop_gate.py --context "macOS workspace tests"
           fi
           if [ "${CHANGE_RESULT}" != success ]; then
             echo "Change classification failed: ${CHANGE_RESULT}"
