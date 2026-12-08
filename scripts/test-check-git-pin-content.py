@@ -276,6 +276,39 @@ class UnpublishedPinTests(unittest.TestCase):
         self.assertTrue(any("no crates.io release" in w.message for w in warnings))
 
 
+class UnresolvedVersionTests(unittest.TestCase):
+    def report(self) -> CHECKER.Report:
+        return CHECKER.Report(
+            "fixture",
+            "=0.5.0",
+            "0.5.0",
+            "",
+            (
+                CHECKER.unresolved_pin_finding(
+                    "fixture", "=0.5.0", "fixture", ("0.4.0", "0.3.0")
+                ),
+            ),
+        )
+
+    def test_missing_pinned_version_is_an_error_without_an_exception(self) -> None:
+        errors, warnings = CHECKER.apply_exceptions([self.report()], {})
+        self.assertEqual(len(errors), 1)
+        self.assertEqual(warnings, [])
+        self.assertIn("no satisfying crates.io release", errors[0].message)
+        self.assertIn("0.4.0", errors[0].message)
+
+    def test_missing_pinned_version_with_exception_warns_with_its_issue(self) -> None:
+        exceptions = {
+            "fixture": CHECKER.ExceptionEntry(
+                "fixture", "the release is published later", "https://example.invalid/3"
+            )
+        }
+        errors, warnings = CHECKER.apply_exceptions([self.report()], exceptions)
+        self.assertEqual(errors, [])
+        self.assertTrue(any("https://example.invalid/3" in w.message for w in warnings))
+        self.assertTrue(any("no satisfying crates.io release" in w.message for w in warnings))
+
+
 class RepositoryConfigurationTests(unittest.TestCase):
     def test_repository_exceptions_are_justified(self) -> None:
         exceptions = CHECKER.load_exceptions(CHECKER.ROOT)
