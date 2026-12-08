@@ -57,16 +57,11 @@ pub(crate) const TRACE_ENV: &str = "TENFERRO_CUDA_LIVE_TRACE";
 /// peak is exact over all samples whatever the ring holds).
 pub(crate) const RING_CAPACITY: usize = 1024;
 
-/// Whether a value of [`TRACE_ENV`] switches the trace on: set, non-empty and not `0`.
-pub(crate) fn flag_is_on(value: Option<&std::ffi::OsStr>) -> bool {
-    value.is_some_and(|v| !v.is_empty() && v != "0")
-}
-
 /// Whether the trace is on. The environment is read once per process; every later call is
 /// one atomic load.
 pub(crate) fn enabled() -> bool {
-    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ON.get_or_init(|| flag_is_on(std::env::var_os(TRACE_ENV).as_deref()))
+    static LIVE_ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    super::trace_flag::enabled_for(&LIVE_ON, TRACE_ENV)
 }
 
 /// One traced contraction.
@@ -93,12 +88,8 @@ pub(crate) struct StepTrace {
 }
 
 impl StepTrace {
-    /// A trace for the next handle, or `None` when [`TRACE_ENV`] is off.
-    pub(crate) fn from_env() -> Option<Box<Self>> {
-        enabled().then(|| Box::new(Self::new()))
-    }
-
-    fn new() -> Self {
+    /// A trace for the next handle; callers gate it on [`enabled`].
+    pub(crate) fn new() -> Self {
         static HANDLES: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
         Self {
             handle: HANDLES.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
@@ -231,17 +222,7 @@ mod tests {
         assert!(trace.top(3).is_empty());
     }
 
-    use super::{flag_is_on, StepTrace, RING_CAPACITY};
-    use std::ffi::OsStr;
-
-    #[test]
-    fn the_flag_is_on_for_a_set_non_empty_non_zero_value() {
-        assert!(!flag_is_on(None));
-        assert!(!flag_is_on(Some(OsStr::new(""))));
-        assert!(!flag_is_on(Some(OsStr::new("0"))));
-        assert!(flag_is_on(Some(OsStr::new("1"))));
-        assert!(flag_is_on(Some(OsStr::new("true"))));
-    }
+    use super::{StepTrace, RING_CAPACITY};
 
     #[test]
     fn the_step_trace_keeps_an_exact_peak_and_a_bounded_ring() {
@@ -324,7 +305,7 @@ mod tests {
         if std::env::var_os(CHILD).is_none() {
             return;
         }
-        match StepTrace::from_env() {
+        match super::enabled().then(|| Box::new(StepTrace::new())) {
             Some(mut trace) => {
                 trace.record(100, 160, 40);
                 trace.record(160, 200, 40);

@@ -725,8 +725,10 @@ impl Cutensor {
             retiring: std::collections::VecDeque::new(),
             workspace: None,
             workspace_bytes: 0,
-            trace: super::live_trace::StepTrace::from_env(),
-            pool_trace: super::pool_trace::PoolTrace::from_env(),
+            trace: super::live_trace::enabled()
+                .then(|| Box::new(super::live_trace::StepTrace::new())),
+            pool_trace: super::pool_trace::enabled()
+                .then(|| Box::new(super::pool_trace::PoolTrace::new())),
             cold_plans: 0,
             warm_hits: 0,
             library,

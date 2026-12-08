@@ -109,6 +109,7 @@ mod publication;
 pub mod raw;
 mod runtime;
 mod runtime_adapter;
+mod trace_flag;
 
 pub use runtime_adapter::{cuda_runtime_engine_registration, cuda_runtime_hardware_class};
 mod storage;
