@@ -185,3 +185,12 @@ fn with_a_recommendation_that_fits_no_plan_falls_back() {
         super::workspace::FallbackLog::default()
     );
 }
+
+/// A fresh handle has borrowed no contraction workspace yet (#2998).
+#[test]
+#[ignore = "requires CUDA"]
+fn a_fresh_handle_reports_zero_workspace_bytes() {
+    let (_engine, runtime) = device_runtime();
+    let cutensor = super::Cutensor::new(&runtime).expect("cuTENSOR");
+    assert_eq!(cutensor.workspace_bytes(), 0);
+}

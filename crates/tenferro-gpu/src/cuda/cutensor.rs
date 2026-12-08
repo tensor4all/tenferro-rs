@@ -728,6 +728,12 @@ pub struct Cutensor {
     /// The contraction plans created with less than the library's recommendation, per condition
     /// (#2998). The handle holds no workspace: each call borrows its own from the pool.
     fallbacks: workspace::FallbackLog,
+    /// The workspace bytes the most recent contraction borrowed for its call (0 before the
+    /// first), reported by the `TENFERRO_CUDA_LIVE_TRACE` trace (#2998).
+    workspace_bytes: u64,
+    /// The per-contraction trace of `TENFERRO_CUDA_LIVE_TRACE` (#2998): `None` unless the
+    /// variable was set when the process first asked, so the steady path pays one branch.
+    trace: Option<Box<super::live_trace::StepTrace>>,
     /// The per-contraction device-pool trace of `TENFERRO_CUDA_POOL_TRACE` (#2998):
     /// `None` unless the variable is on.
     pool_trace: Option<Box<super::pool_trace::PoolTrace>>,
@@ -776,12 +782,25 @@ impl Cutensor {
             order: std::collections::VecDeque::new(),
             retiring: std::collections::VecDeque::new(),
             fallbacks: workspace::FallbackLog::default(),
-            pool_trace: super::pool_trace::PoolTrace::from_env(),
+            workspace_bytes: 0,
+            trace: super::live_trace::enabled()
+                .then(|| Box::new(super::live_trace::StepTrace::new())),
+            pool_trace: super::pool_trace::enabled()
+                .then(|| Box::new(super::pool_trace::PoolTrace::new())),
             cold_plans: 0,
             warm_hits: 0,
             library,
             vtable,
         })
+    }
+
+    /// Bytes of the contraction workspace the most recent call borrowed from the pool (0 before
+    /// the first contraction), for attributing device memory to the library's scratch next to
+    /// [`CudaRuntime::stats`](super::CudaRuntime::stats) (#2998). The handle keeps no workspace
+    /// between calls: the borrowed bytes go back to the pool once the call is enqueued.
+    #[doc(hidden)]
+    pub fn workspace_bytes(&self) -> u64 {
+        self.workspace_bytes
     }
 
     /// The number of plans this handle caches before it evicts, from the device's memory.
@@ -833,10 +852,10 @@ impl Cutensor {
     pub fn contract(&mut self, request: &Contraction<'_>) -> Result<(), GpuError> {
         // The one steady-path branch of the `TENFERRO_CUDA_POOL_TRACE` trace (#2998).
         if self.pool_trace.is_none() {
-            return self.contract_untraced(request);
+            return self.contract_live_traced(request);
         }
         let before = super::pool_trace::counters(&self.runtime);
-        let result = self.contract_untraced(request);
+        let result = self.contract_live_traced(request);
         if result.is_ok() {
             let after = super::pool_trace::counters(&self.runtime);
             if let Some(trace) = self.pool_trace.as_mut() {
@@ -860,7 +879,40 @@ impl Cutensor {
         result
     }
 
-    /// [`Cutensor::contract`] without the `TENFERRO_CUDA_POOL_TRACE` sampling.
+    /// [`Cutensor::contract`] without the `TENFERRO_CUDA_POOL_TRACE` sampling, but with the
+    /// `TENFERRO_CUDA_LIVE_TRACE` sampling.
+    fn contract_live_traced(&mut self, request: &Contraction<'_>) -> Result<(), GpuError> {
+        // The one steady-path branch of the `TENFERRO_CUDA_LIVE_TRACE` trace (#2998).
+        if self.trace.is_none() {
+            return self.contract_untraced(request);
+        }
+        let before = self.runtime.stats().live_bytes as u64;
+        let result = self.contract_untraced(request);
+        if result.is_ok() {
+            let after = self.runtime.stats().live_bytes as u64;
+            let workspace = self.workspace_bytes;
+            if let Some(trace) = self.trace.as_mut() {
+                if trace.record(before, after, workspace) {
+                    // A new peak is rare (the peak only grows), so it is reported at once:
+                    // a process that never drops this handle still shows where it peaked.
+                    if let Some(peak) = trace.peak() {
+                        eprintln!(
+                            "tenferro-gpu: {} new peak at step {}: step_peak_bytes {} \
+                             live_bytes {} workspace_bytes {}",
+                            super::live_trace::TRACE_ENV,
+                            peak.step,
+                            peak.step_peak_bytes,
+                            peak.live_bytes,
+                            peak.workspace_bytes
+                        );
+                    }
+                }
+            }
+        }
+        result
+    }
+
+    /// [`Cutensor::contract_live_traced`] without any trace sampling.
     fn contract_untraced(&mut self, request: &Contraction<'_>) -> Result<(), GpuError> {
         for operand in [request.a, request.b, request.d]
             .into_iter()
@@ -904,6 +956,7 @@ impl Cutensor {
         );
         let plan = cached.plan;
         let workspace_bytes = cached.workspace_bytes;
+        self.workspace_bytes = workspace_bytes;
         let handle = self.handle;
         if request.c.is_none() && request.beta != (0.0, 0.0) {
             return Err(GpuError::unsupported(
