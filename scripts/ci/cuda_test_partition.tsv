@@ -454,6 +454,7 @@ gpu	tenferro-ad::integration	gpu_nn_composites::test_gpu_composites_concrete_ses
 gpu	tenferro-ad::integration	gpu_nn_composites::test_gpu_composites_eager_values_and_gradients_match_cpu
 gpu	tenferro-ad::integration	gpu_nn_composites::test_gpu_composites_traced_values_match_cpu
 gpu	tenferro-ad::integration	gpu_nn_composites::test_gpu_softmax_nan_and_infinity_policy_matches_cpu
+gpu	tenferro-ad::integration	gpu_nn_composites::test_gpu_sigmoid_silu_gelu_are_one_fused_launch_matching_the_composite
 gpu	tenferro-ad::integration	gpu_nn_composites::test_gpu_softplus_is_one_fused_launch_matching_the_composite
 host	tenferro-ad::integration	graph_compile::compile_puts_loss_and_gradients_in_one_program_with_parameters_first
 host	tenferro-ad::integration	graph_compile::graph_compiler_compile_many_returns_multi_output_program
@@ -1210,6 +1211,9 @@ host	tenferro-gpu	capability::tests::the_descriptor_helpers_set_the_axes_and_out
 host	tenferro-gpu	capability::tests::the_cpu_and_cuda_tables_cover_the_same_operations
 host	tenferro-gpu	capability::tests::the_guide_table_is_rendered_from_the_capability_table
 host	tenferro-gpu	cuda::dispatch::tests::a_launch_keeps_every_grid_and_block_axis_the_planner_chose
+host	tenferro-gpu	cuda::structural::activation::tests::every_plan_equals_the_cpu_reference_exactly_on_fixed_inputs
+host	tenferro-gpu	cuda::structural::activation::tests::every_plan_is_one_fused_region_holding_its_whole_formula
+host	tenferro-gpu	cuda::structural::activation::tests::known_values_pin_the_definitions
 host	tenferro-gpu	cuda::structural::activation::tests::softplus_plan_is_one_input_one_output_region_the_emitter_accepts
 gpu	tenferro-gpu	cuda::structural::tests::a_compact_batched_dot_reads_both_operands_in_place
 gpu	tenferro-gpu	cuda::structural::tests::an_adjacent_pair_swap_reads_through_the_tiled_transpose
@@ -1466,7 +1470,6 @@ gpu	tenferro-gpu::seam_full_reduction	a_nan_anywhere_propagates_through_a_full_m
 gpu	tenferro-gpu::seam_full_reduction	full_reductions_match_the_host_at_every_plan_boundary
 gpu	tenferro-gpu::seam_full_reduction	multi_axis_reductions_squeeze_without_a_copy_or_a_stream_drain
 gpu	tenferro-gpu::seam_full_reduction	unwritten_device_memory_never_reaches_a_result
-gpu	tenferro-gpu::reduce_axes_layouts	a_rank_ten_reduction_writes_every_output_against_the_cpu
 gpu	tenferro-gpu::reduce_axes_layouts	a_repeated_fold_returns_the_same_bytes
 gpu	tenferro-gpu::reduce_axes_layouts	a_strided_view_matches_the_cpu
 gpu	tenferro-gpu::reduce_axes_layouts	a_split_axis_above_a_lower_pass_keeps_every_index_right
