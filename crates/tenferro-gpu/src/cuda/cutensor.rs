@@ -673,8 +673,8 @@ impl workspace::WorkspacePool for RuntimePool<'_> {
         // Zeroed, not uninitialised: the raw scope registers only initialised buffers, and
         // `assume_init` would claim every byte written, which a library's scratch never is.
         let mut guard = self.0.submit();
-        guard
-            .alloc_zeroed(bytes, 256)
+        self.0
+            .pool_allocate(&mut guard, bytes, |pool| pool.alloc_zeroed(bytes, 256))
             .map_err(|error| GpuError::Unavailable {
                 detail: error.to_string(),
             })

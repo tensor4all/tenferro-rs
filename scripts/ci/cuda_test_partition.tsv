@@ -1302,6 +1302,17 @@ host	tenferro-gpu	cuda::cutensor::workspace::tests::a_recommendation_above_the_a
 host	tenferro-gpu	cuda::cutensor::workspace::tests::the_available_memory_is_the_pools_idle_bytes_plus_the_devices_free_bytes
 host	tenferro-gpu	cuda::cutensor::workspace::tests::each_fallback_is_counted_under_its_condition_and_a_plain_plan_is_not
 host	tenferro-gpu	cuda::cutensor::workspace::tests::the_trace_line_names_the_variable_the_condition_and_every_number
+host	tenferro-gpu	cuda::pool_reuse::tests::a_miss_whose_stranded_frees_are_outstanding_synchronizes_once
+host	tenferro-gpu	cuda::pool_reuse::tests::a_retry_that_runs_out_of_memory_again_is_not_retried_twice
+host	tenferro-gpu	cuda::pool_reuse::tests::a_served_request_and_a_growth_beyond_the_idle_bytes_trim_nothing
+host	tenferro-gpu	cuda::pool_reuse::tests::a_workspace_no_idle_block_holds_trims_the_stranded_blocks_back
+host	tenferro-gpu	cuda::pool_reuse::tests::an_error_other_than_out_of_memory_is_returned_without_a_retry
+host	tenferro-gpu	cuda::pool_reuse::tests::an_injected_failure_drives_the_retry_without_asking_the_pool_first
+host	tenferro-gpu	cuda::pool_reuse::tests::an_out_of_memory_request_is_retried_once_after_a_trim_to_zero
+host	tenferro-gpu	cuda::pool_reuse::tests::each_event_prints_one_trace_line_with_its_numbers
+gpu	tenferro-gpu	cuda::pool_reuse::tests::a_real_out_of_memory_is_retried_once_after_the_pool_trims_to_zero
+gpu	tenferro-gpu	cuda::pool_reuse::tests::a_request_the_idle_bytes_cover_does_not_leave_the_pool_larger
+gpu	tenferro-gpu	cuda::pool_reuse::tests::an_injected_out_of_memory_is_retried_against_the_real_pool
 host	tenferro-gpu	cuda::pool_trace::tests::a_step_that_hands_memory_back_reports_a_negative_delta
 host	tenferro-gpu	cuda::pool_trace::tests::an_empty_trace_has_no_peak_and_says_so
 host	tenferro-gpu	cuda::pool_trace::tests::an_unreadable_device_memory_shows_as_not_available_rather_than_a_number

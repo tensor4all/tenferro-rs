@@ -157,6 +157,8 @@ pub(crate) struct CudaRuntimeState {
     pub(crate) stream_waits: std::sync::atomic::AtomicU64,
     /// Host-to-device copies this runtime admitted, by any upload path (#2701).
     pub(crate) host_uploads: std::sync::atomic::AtomicU64,
+    /// Out-of-memory retries and reuse-miss trims of this runtime's pool allocations (#2998).
+    pub(crate) pool_reuse: super::pool_reuse::Counters,
 }
 
 /// One dropped handle retained until its completion is observed.
@@ -235,9 +237,12 @@ const POOL_RELEASE_SHARE_DEN: u128 = 10;
 /// **Memory cost (#2777).** The default is 90 % of the device's total memory. Measured on an A100
 /// 80 GB, the lower default budget idled 1.26 s of a 5.04 s run (25 %); a 90 % ceiling leaves
 /// 0.04 s. The price is resident memory: a process can hold 51–65 GiB of an 80 GiB card between
-/// runs. The budget is a retention ceiling with no trim-and-retry on allocation failure, so a caller
-/// that shares the device sets `TENFERRO_CUDA_POOL_RELEASE_MIB` lower, or calls
-/// [`CudaRuntime::trim_pool`] before a large allocation.
+/// runs. The budget is a retention ceiling that gives way under pressure (#2998,
+/// `cuda/pool_reuse.rs`): an allocation that runs out of memory synchronizes the stream, trims the
+/// pool to zero and retries once, and an allocation that grows the pool although its idle bytes
+/// covered the request trims the idle blocks it could not use. A caller that shares the device
+/// with another process, which this process's retry cannot see, still sets
+/// `TENFERRO_CUDA_POOL_RELEASE_MIB` lower or calls [`CudaRuntime::trim_pool`].
 fn pool_release_threshold_bytes(total_memory_bytes: u64) -> usize {
     let override_mib = std::env::var("TENFERRO_CUDA_POOL_RELEASE_MIB")
         .ok()
@@ -473,6 +478,7 @@ impl CudaRuntime {
                 detached: Mutex::new(Vec::new()),
                 stream_waits: std::sync::atomic::AtomicU64::new(0),
                 host_uploads: std::sync::atomic::AtomicU64::new(0),
+                pool_reuse: super::pool_reuse::Counters::default(),
                 completion_checkpoints: std::sync::atomic::AtomicU64::new(0),
                 pinned_staging: Mutex::new(None),
                 pinned_staging_accounting: crate::cuda::raw::StagingAccounting::new(
@@ -738,8 +744,7 @@ impl CudaRuntime {
     pub fn upload_bytes(&self, bytes: &[u8]) -> Result<t4a_cuda_runtime::Buffer, CudaDeviceError> {
         self.note_host_upload();
         let mut guard = self.submit();
-        guard
-            .upload(bytes)
+        self.pool_allocate(&mut guard, bytes.len(), |runtime| runtime.upload(bytes))
             .map_err(|error| CudaDeviceError::Initialization {
                 device: self.inner.device_id,
                 operation: "t4a_cuda_runtime::Runtime::upload",
@@ -751,8 +756,7 @@ impl CudaRuntime {
     /// device memset instead of a host-to-device upload (#2701).
     pub(crate) fn zeroed_status_word(&self) -> Result<t4a_cuda_runtime::Buffer, CudaDeviceError> {
         let mut guard = self.submit();
-        guard
-            .alloc_zeroed(4, 4)
+        self.pool_allocate(&mut guard, 4, |runtime| runtime.alloc_zeroed(4, 4))
             .map_err(|error| CudaDeviceError::Initialization {
                 device: self.inner.device_id,
                 operation: "t4a_cuda_runtime::Runtime::alloc_zeroed",
@@ -1092,6 +1096,44 @@ impl CudaRuntime {
             let _ = guard.synchronize();
         }
         self.retire_detached();
+    }
+
+    /// Allocate `bytes` from this runtime's pool with `alloc`, under the submission lock the
+    /// caller holds.
+    ///
+    /// An out-of-memory failure is retried once after the pool is synchronized and trimmed to
+    /// zero, and an allocation that grew the pool although its idle bytes covered the request
+    /// trims the stranded idle memory back (`cuda/pool_reuse.rs`, #2998). Both are counted on
+    /// the runtime, add to [`Self::stream_waits`] when they synchronized, and
+    /// print one line each with `TENFERRO_CUDA_POOL_TRACE` on.
+    pub(crate) fn pool_allocate<B>(
+        &self,
+        guard: &mut t4a_cuda_runtime::Runtime,
+        bytes: usize,
+        alloc: impl FnMut(&mut t4a_cuda_runtime::Runtime) -> t4a_cuda_runtime::Result<B>,
+    ) -> t4a_cuda_runtime::Result<B> {
+        let report = |event: &super::pool_reuse::Event| {
+            let synchronized = match *event {
+                super::pool_reuse::Event::Retry { .. } => true,
+                super::pool_reuse::Event::ReuseMiss { synchronized, .. } => synchronized,
+            };
+            if synchronized {
+                self.inner
+                    .stream_waits
+                    .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            }
+            if super::pool_trace::enabled() {
+                let totals = self.inner.pool_reuse.snapshot();
+                eprintln!("{}", super::pool_reuse::trace_line(event, &totals));
+            }
+        };
+        super::pool_reuse::allocate(guard, bytes, &self.inner.pool_reuse, report, alloc)
+    }
+
+    /// The pool-allocation retries and reuse-miss trims this runtime made, cumulative.
+    #[cfg(test)]
+    pub(crate) fn pool_reuse_stats(&self) -> super::pool_reuse::Snapshot {
+        self.inner.pool_reuse.snapshot()
     }
 
     /// Take the submission lock for one explicit transfer.

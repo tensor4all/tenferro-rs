@@ -45,8 +45,8 @@ fn upload_typed<T: TensorScalar + Send + Sync + 'static>(
     runtime.note_host_upload();
     let buffer = {
         let mut guard = runtime.submit();
-        guard
-            .upload(bytes)
+        runtime
+            .pool_allocate(&mut guard, bytes.len(), |pool| pool.upload(bytes))
             .map_err(|error| crate::Error::runtime_state_source("cuda upload", error))?
     };
     let storage = super::storage::fresh_storage(runtime, buffer);

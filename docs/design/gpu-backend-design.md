@@ -354,6 +354,24 @@ counted per condition on the handle, and with `TENFERRO_CUDA_POOL_TRACE` on it
 prints one `workspace fallback` line naming its condition and numbers. A plan
 built under memory pressure keeps its smaller limit while it stays cached.
 
+Every allocation the backend makes from the runtime's pool (tensor outputs, uploads,
+the per-call workspace) goes through one seam, `cuda/pool_reuse.rs::allocate`, behind
+`CudaRuntime::pool_allocate` (#2998). The driver's pool serves a request from an idle
+block that holds it and otherwise maps new memory; it reports reserved and used bytes
+but no block sizes, and it never merges two idle blocks. So a request can grow the
+pool although the idle bytes would cover it: in the #3010 A100 trace an 8 GiB + 64 MiB
+workspace fitted none of the idle 8 GiB blocks and the pool mapped 8,657,043,456 bytes
+beside them, which the 90 % retention budget then kept. The seam treats that as a
+*reuse miss* — reserved grew and the idle bytes before the request were at least the
+request — and trims idle memory back until the pool is no larger than before the
+request, synchronizing the stream only when the first trim left it larger (a stranded
+free still outstanding). An allocation that runs out of memory synchronizes, trims the
+pool to zero and retries exactly once, as PyTorch's `cudaMallocAsync` backend does.
+Both decisions use the request and the pool's counters at the call, never a size class
+or a constant; each is counted on the runtime and printed under
+`TENFERRO_CUDA_POOL_TRACE`. Raw-scope scratch (`raw::Session`) allocates inside the
+scope's lock and is not covered.
+
 Catalogue planners receive validated dtype/layout/operation metadata and
 produce the launch geometry. `cuda/dispatch.rs` calls the catalogue's `plan_*`
 functions, then marshals runtime arguments in the entry's ABI order.

@@ -98,8 +98,8 @@ pub(crate) fn alloc_tensor(
     let bytes = tensor_bytes(dtype, shape)?;
     let buffer = {
         let mut guard = runtime.submit();
-        guard
-            .alloc_zeroed(bytes, 256)
+        runtime
+            .pool_allocate(&mut guard, bytes, |pool| pool.alloc_zeroed(bytes, 256))
             .map_err(|error| crate::Error::runtime_state_source("cuda allocate", error))?
     };
     tensor_from_buffer(runtime, dtype, shape, buffer)
@@ -117,8 +117,8 @@ fn alloc_uninit_tensor_bytes(
 ) -> crate::Result<t4a_cuda_runtime::UninitBuffer> {
     let bytes = tensor_bytes(dtype, shape)?;
     let mut guard = runtime.submit();
-    guard
-        .alloc_uninit(bytes, 256)
+    runtime
+        .pool_allocate(&mut guard, bytes, |pool| pool.alloc_uninit(bytes, 256))
         .map_err(|error| crate::Error::runtime_state_source("cuda allocate", error))
 }
 

@@ -104,6 +104,7 @@ mod launch;
 mod live_trace;
 mod pending;
 mod pinned;
+mod pool_reuse;
 mod pool_trace;
 mod publication;
 pub mod raw;
