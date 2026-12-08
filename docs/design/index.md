@@ -51,6 +51,7 @@ migration notes live under [Plans](../plans/), not this active design index.
 | [incremental-householder-qr-performance-gate.md](./incremental-householder-qr-performance-gate.md) | Frozen Phase-5 CPU/CUDA benchmark protocol and acceptance thresholds (#1735) |
 | [capi.md](./capi.md) | C-API: opaque handles, DLPack, einsum + SVD + AD |
 | [capi-error-handling.md](./capi-error-handling.md) | C-API error handling policy |
+| [dlpack-cuda-interop.md](./dlpack-cuda-interop.md) | DLPack import and export of CUDA tensors: foreign buffers, read-only borrows, stream-ordered release (#2815) |
 | [testing.md](./testing.md) | Testing and performance verification strategy |
 | [nested-cargo-debug-profile.md](./nested-cargo-debug-profile.md) | Repository-owned Cargo environment defaults for debug-free guide and trybuild fixture workspaces |
 | [execution-engine-provider-architecture.md](./execution-engine-provider-architecture.md) | Authoritative runtime-owned execution-engine, provider registration, preparation, and scheduled execution architecture |

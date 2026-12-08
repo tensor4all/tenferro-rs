@@ -1,0 +1,79 @@
+name: Stack version check
+
+# Weekly (and manual) check that no tensor4all stack crate in Cargo.lock is behind
+# its crates.io latest stable version. Network-bound, so it never runs per PR; the
+# release preflight (scripts/release-publish.py) runs the same script. Known,
+# explained lags live in scripts/stack-version-exceptions.toml. When the check
+# reports a problem or a stale exception this job opens ONE issue, or comments on
+# the existing one with the same title; when the check is clean (no problem and
+# no stale exception) it comments on and closes that issue if one is open.
+
+on:
+  schedule:
+    - cron: "23 4 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  issues: write
+
+concurrency:
+  group: stack-version-check
+  cancel-in-progress: false
+
+jobs:
+  stack-version-check:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v5
+      - name: Check stack versions against crates.io
+        id: check
+        run: |
+          set +e
+          python3 scripts/check-stack-versions.py | tee stack-version-report.txt
+          echo "status=${PIPESTATUS[0]}" >> "$GITHUB_OUTPUT"
+          # Stale exceptions are warnings (exit 0) but still need a human.
+          if grep -q '^WARN stale ' stack-version-report.txt; then
+            echo "stale=1" >> "$GITHUB_OUTPUT"
+          fi
+      - name: File or update the single stack-version issue
+        if: steps.check.outputs.status != '0' || steps.check.outputs.stale == '1'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TITLE: "Stack crate versions lag crates.io latest (weekly check)"
+        run: |
+          {
+            echo "Weekly \`scripts/check-stack-versions.py\` run: ${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}"
+            echo
+            echo '```text'
+            cat stack-version-report.txt
+            echo '```'
+          } > body.md
+          existing=$(gh issue list --state open --search "\"$TITLE\" in:title" --json number,title \
+            --jq "[.[] | select(.title == env.TITLE)][0].number // empty")
+          if [ -n "$existing" ]; then
+            gh issue comment "$existing" --body-file body.md
+          else
+            gh issue create --title "$TITLE" --body-file body.md
+          fi
+      - name: Close the stack-version issue when the check is green
+        if: success() && steps.check.outputs.status == '0' && steps.check.outputs.stale != '1'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TITLE: "Stack crate versions lag crates.io latest (weekly check)"
+        run: |
+          existing=$(gh issue list --state open --search "\"$TITLE\" in:title" --json number,title \
+            --jq "[.[] | select(.title == env.TITLE)][0].number // empty")
+          if [ -n "$existing" ]; then
+            {
+              echo "Weekly \`scripts/check-stack-versions.py\` check is green on run: ${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}"
+              echo
+              echo "Closing this issue now that no unexplained lag or stale exception remains."
+            } > close-body.md
+            gh issue comment "$existing" --body-file close-body.md
+            gh issue close "$existing" --reason completed
+          fi
+      - name: Fail the job when an unexplained lag exists
+        if: steps.check.outputs.status != '0'
+        run: exit 1
