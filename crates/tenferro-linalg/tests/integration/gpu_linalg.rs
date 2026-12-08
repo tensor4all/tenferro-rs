@@ -2724,3 +2724,50 @@ fn test_cuda_direct_inv_and_pinv_with_rtol_accept_internal_scalars() {
         }
     }
 }
+
+/// The matrix 2-norm borrows only a compact host matrix (#2636), so each
+/// placement mismatch keeps the refusal the staging route gave it: a CUDA tensor
+/// on a CPU engine is refused by the CPU staging call, a host tensor on a CUDA
+/// engine by `svd`. A device matrix on its own engine still gives the norm.
+#[test]
+#[ignore = "requires a CUDA device"]
+fn cuda_matrix_two_norm_keeps_its_placement_refusals() {
+    use tenferro_linalg::{NormOptions, NormOrd};
+    use tenferro_tensor::AxisVec;
+
+    assert!(gpu_available(), "CUDA test requires an available device");
+    let mut gpu = gpu_backend();
+    let mut cpu = cpu_backend();
+    let options = NormOptions::default()
+        .ord(NormOrd::P(2.0))
+        .axes(Some([0, 1].into_iter().collect::<AxisVec>()));
+    let host = tensor_f64(
+        vec![3, 3],
+        vec![2.0, -1.0, 0.5, 0.25, 3.0, -2.0, 1.0, 0.0, 4.0],
+    );
+    let device = upload(&gpu, &host);
+
+    match device.norm_with(&options, &mut cpu) {
+        Err(Error::RuntimeState { op, .. }) => assert_eq!(op, "CpuEngine::to_contiguous_read"),
+        other => panic!("a CUDA matrix on a CPU engine must be refused by staging, got {other:?}"),
+    }
+    match host.norm_with(&options, &mut gpu) {
+        Err(Error::RuntimeState { op, .. }) => assert_eq!(op, "svd"),
+        other => panic!("a host matrix on a CUDA engine must be refused by svd, got {other:?}"),
+    }
+
+    let norm = device.norm_with(&options, &mut gpu).unwrap();
+    let on_device = download_tensor(gpu.runtime(), &norm)
+        .unwrap()
+        .as_slice::<f64>()
+        .unwrap()[0];
+    let on_host = host
+        .norm_with(&options, &mut cpu)
+        .unwrap()
+        .as_slice::<f64>()
+        .unwrap()[0];
+    assert!(
+        (on_device - on_host).abs() <= 1e-12 * on_host.abs(),
+        "CUDA 2-norm {on_device} differs from the host 2-norm {on_host}"
+    );
+}

@@ -816,3 +816,50 @@ fn solve_into_and_complex_eigh_into_allocate_nothing_per_call() {
     assert_eq!(bits_f64(&values), bits_f64(&expected.values));
     assert_eq!(bits_c64(&vectors), bits_c64(&expected.vectors));
 }
+
+/// The matrix 2-norm of a compact matrix whose axes already lead reads it in place (#2636).
+///
+/// The norm is `svd` and one `reduce_max` over the singular values, so on the same input it must
+/// not allocate more than those two calls do. A leading `to_contiguous_read` of the input would add
+/// one host copy of the whole matrix, which is the `slack` this check refuses.
+#[test]
+fn matrix_two_norm_with_leading_axes_does_not_copy_its_input() {
+    use tenferro_linalg::{NormOptions, NormOrd};
+    use tenferro_tensor::{AxisVec, TensorRead, TensorReduction};
+
+    let _serial = serial_test();
+    let mut host = faer_backend();
+    let n = 48;
+    let input = f64_matrix(n);
+    let input_bytes = n * n * std::mem::size_of::<f64>();
+    let options = NormOptions::default()
+        .ord(NormOrd::P(2.0))
+        .axes(Some([0, 1].into_iter().collect::<AxisVec>()));
+
+    let norm = steady_state(&mut host, |e| {
+        input.norm_with(&options, e).unwrap();
+    });
+    let reference = steady_state(&mut host, |e| {
+        let s = input.svd(e).unwrap().s;
+        e.reduce_max_read(TensorRead::from_tensor(&s), &[0])
+            .unwrap();
+    });
+    let slack = norm
+        .allocated_bytes
+        .saturating_sub(reference.allocated_bytes);
+    println!("matrix 2-norm/{n}: norm {norm:?}, svd + reduce_max {reference:?}");
+    assert!(
+        slack < input_bytes,
+        "norm(ord=2) allocated {slack} bytes beyond svd + reduce_max, at least one {input_bytes}-byte input copy"
+    );
+
+    let value = input.norm_with(&options, &mut host).unwrap();
+    let s = input.svd(&mut host).unwrap().s;
+    let expected = host
+        .reduce_max_read(TensorRead::from_tensor(&s), &[0])
+        .unwrap();
+    assert_eq!(
+        value.as_slice::<f64>().unwrap()[0].to_bits(),
+        expected.as_slice::<f64>().unwrap()[0].to_bits()
+    );
+}
