@@ -673,6 +673,9 @@ pub struct Cutensor {
     /// A workspace per plan would keep a device allocation alive for each shape.
     workspace: Option<DeviceBuffer>,
     workspace_bytes: u64,
+    /// The per-contraction trace of `TENFERRO_CUDA_LIVE_TRACE` (#2998): `None` unless the
+    /// variable was set when the process first asked, so the steady path pays one branch.
+    trace: Option<Box<super::live_trace::StepTrace>>,
     /// How many plans this handle caches, from [`plan_cache_bound`].
     max_cached_plans: usize,
     cold_plans: u64,
@@ -719,6 +722,7 @@ impl Cutensor {
             retiring: std::collections::VecDeque::new(),
             workspace: None,
             workspace_bytes: 0,
+            trace: super::live_trace::StepTrace::from_env(),
             cold_plans: 0,
             warm_hits: 0,
             library,
@@ -774,6 +778,37 @@ impl Cutensor {
     /// or whose signature is already cached with a different workspace, and the library's
     /// typed failure.
     pub fn contract(&mut self, request: &Contraction<'_>) -> Result<(), GpuError> {
+        // The one steady-path branch of the `TENFERRO_CUDA_LIVE_TRACE` trace (#2998).
+        if self.trace.is_none() {
+            return self.contract_untraced(request);
+        }
+        let before = self.runtime.stats().live_bytes as u64;
+        let result = self.contract_untraced(request);
+        if result.is_ok() {
+            let after = self.runtime.stats().live_bytes as u64;
+            let workspace = self.workspace_bytes;
+            if let Some(trace) = self.trace.as_mut() {
+                if trace.record(before, after, workspace) {
+                    // A new peak is rare (the peak only grows), so it is reported at once:
+                    // a process that never drops this handle still shows where it peaked.
+                    if let Some(peak) = trace.peak() {
+                        eprintln!(
+                            "tenferro-gpu: {} new peak at step {}: step_peak_bytes {} \
+                             live_bytes {} workspace_bytes {}",
+                            super::live_trace::TRACE_ENV,
+                            peak.step,
+                            peak.step_peak_bytes,
+                            peak.live_bytes,
+                            peak.workspace_bytes
+                        );
+                    }
+                }
+            }
+        }
+        result
+    }
+
+    fn contract_untraced(&mut self, request: &Contraction<'_>) -> Result<(), GpuError> {
         for operand in [request.a, request.b, request.d]
             .into_iter()
             .chain(request.c)
