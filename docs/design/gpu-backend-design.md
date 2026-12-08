@@ -267,28 +267,36 @@ at its allocation's base (`dense_destination_order`) is the same
 materialization: the source is read in the destination's stride order, and the
 copy writes the span's first `len` elements through the by-value entries above.
 A destination at a nonzero offset, with a gap, overlap, broadcast or negative
-stride, or one still above the by-value rank after merging, keeps
-`StridedToStrided`.
+stride, or one above the vendor band after merging, keeps `StridedToStrided`.
 
 The by-value materialization allocates its destination uninitialised: both
 entries write every destination element, so a zero fill would be a full extra
 pass. The wide (device-geometry) path still allocates zeroed.
 
-A view still above the by-value rank after that merge has no catalogue entry that
-addresses it: `MaterializeStrided`'s general symbol and `StridedToStrided`'s walk
-every axis per element, which is what makes a rank-18 or rank-23 reversal an order
-of magnitude slower than a bandwidth-bound copy (`gpu/permutation`'s
-`reverse_18d_3` and `reverse_23d_128x2`). Those views, and only those, are
-materialized by `cutensorPermute` (`cuda/cutensor.rs::permute`), selected by
-`cuda/structural.rs::vendor_permutation_applies`: a rank above `MAX_RANK` and
-within the widest rank a device here demonstrates, a dtype the compute descriptor
-serves, no zero or negative stride, a base pointer that keeps the 16-byte
-alignment the descriptor declares, and source and destination in different
-allocations (`cutensorPermute` is undefined for aliased operands, while the native
-element-wise copy documents that precondition instead of detecting it). This is a
-provider selection, not a fallback tier: a view the tiled or by-value entries
-serve keeps them, and the vendor route never widens to a layout the predicate
-rejects.
+A view the tiled transpose cannot take, above the rank at which the catalogue's
+per-element decoder was still the acceptable provider, has no *fast* catalogue
+entry: `MaterializeStrided` and `StridedToStrided` walk every axis per element,
+which is what makes a rank-18 or rank-23 reversal an order of magnitude slower
+than a bandwidth-bound copy (`gpu/permutation`'s `reverse_18d_3` and
+`reverse_23d_128x2`). Those views, and only those, are materialized by
+`cutensorPermute` (`cuda/cutensor.rs::permute`), selected by
+`cuda/structural.rs::vendor_permutation_applies`: a rank above
+`VENDOR_PERMUTATION_MIN_RANK` and within the widest rank a device here
+demonstrates (`VENDOR_PERMUTATION_MAX_RANK`), no tiled-transpose geometry, a
+dtype the compute descriptor serves, no zero or negative stride, a base pointer
+that keeps the 16-byte alignment the descriptor declares, and source and
+destination in different allocations (`cutensorPermute` is undefined for aliased
+operands, while the native element-wise copy documents that precondition instead
+of detecting it). The two rank bounds are independent of the pin's by-value limit
+`MAX_RANK`: it says how wide a by-value layout the catalogue accepts (25 since
+ABI 17), while these say which ranks the by-value entries serve *well*. Tying the
+floor to the pin emptied the band as soon as the pin's limit passed the cap, and
+the two reversals went back to the per-element decoder. This is a provider
+selection, not a fallback tier: a view the tiled or by-value entries serve keeps
+them, and the vendor route never widens to a layout the predicate rejects.
+Because the floor sits below the by-value limit, both call sites ask the
+predicate before the by-value branch; a by-value first branch would hide every
+routed view.
 
 Two failure classes on that route stay distinct, and only one of them is a dead
 end. Setup that cannot be planned at all — no library file, no handle, or a

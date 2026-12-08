@@ -2123,17 +2123,45 @@ fn vendor_permutation_routing_takes_only_a_wide_supported_view() {
             "{dtype:?} keeps the native path"
         );
     }
-    // A view the by-value entries address keeps the provider it has today, at every rank up to
-    // their limit.
-    let narrow_strides: Vec<i64> = (0..t4a_cuda_kernels::MAX_RANK as i64).collect();
-    let narrow_extents: Vec<i64> = vec![2; t4a_cuda_kernels::MAX_RANK];
-    assert!(!super::vendor_permutation_applies(
-        DType::F64,
-        &narrow_extents,
-        &narrow_strides,
-        0,
-        false
-    ));
+    // A view at or below the rank the route was measured against keeps the provider it has
+    // today, and one axis more is the first rank the vendor serves. The floor is not the pin's
+    // by-value limit (`t4a_cuda_kernels::MAX_RANK`, 25 since 0.5.0/ABI 17): tied to that limit
+    // the band would end above [`VENDOR_PERMUTATION_MAX_RANK`] and the vendor would serve no
+    // rank at all, which is the state this row now rules out.
+    for (rank, served) in [
+        (super::VENDOR_PERMUTATION_MIN_RANK, false),
+        (super::VENDOR_PERMUTATION_MIN_RANK + 1, true),
+    ] {
+        let extents = vec![2i64; rank];
+        let strides: Vec<i64> = (0..rank).map(|axis| 1i64 << (rank - 1 - axis)).collect();
+        assert_eq!(
+            super::vendor_permutation_applies(DType::F64, &extents, &strides, 0, false),
+            served,
+            "rank {rank} of a full reversal"
+        );
+    }
+    // A wide view the tiled transpose addresses keeps it: the band is below the by-value limit
+    // since ABI 16's layout-taking entries, so a batched transpose of that rank is a view the
+    // native tiled entry serves (and one it writes uninitialised, where the vendor needs a fill).
+    let batched_extents: Vec<i64> = [4i64, 4].into_iter().chain([2i64; 16]).collect();
+    let batched_strides: Vec<i64> = [4i64, 1]
+        .into_iter()
+        .chain((2..18).map(|axis| 16i64 << (axis - 2)))
+        .collect();
+    assert!(
+        super::tiled_transpose_geometry(&batched_extents, &batched_strides, 0).is_some(),
+        "the row is a batched pair swap"
+    );
+    assert!(
+        !super::vendor_permutation_applies(
+            DType::F64,
+            &batched_extents,
+            &batched_strides,
+            0,
+            false
+        ),
+        "a wide batched transpose keeps the tiled entry"
+    );
     // A broadcast axis and a negative stride are layouts cuTENSOR 2.x refuses.
     let mut broadcast = strides.clone();
     broadcast[3] = 0;
