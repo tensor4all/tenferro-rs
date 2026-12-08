@@ -388,7 +388,7 @@ fn cpu_backend_overrides_prepared_lu_and_values_only_paths() {
 
 #[test]
 fn backend_surface_has_hidden_hermitian_values_only_hook() {
-    let source = crate_source("src/backend.rs");
+    let source = crate_source("src/provider.rs");
 
     assert!(
         source.contains("fn svd_values_read") && source.contains("fn eigh_values_read"),
@@ -520,7 +520,7 @@ fn prepared_solve_transpose_rule_keeps_matrix_cotangent_path() {
 
 #[test]
 fn backend_surface_does_not_expose_internal_lu_solve_mode_type() {
-    let source = crate_source("src/backend.rs");
+    let source = crate_source("src/provider.rs");
 
     assert!(
         !source.contains("LuSolveMode"),

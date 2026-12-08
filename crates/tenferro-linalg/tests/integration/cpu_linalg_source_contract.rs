@@ -62,7 +62,7 @@ fn linalg_backend_trait_source() -> String {
     fs::read_to_string(
         Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("src")
-            .join("backend.rs"),
+            .join("provider.rs"),
     )
     .unwrap_or_else(|err| panic!("linalg backend trait source should be readable: {err}"))
 }
