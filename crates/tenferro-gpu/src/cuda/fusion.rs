@@ -16,6 +16,14 @@ use t4a_cuda_runtime::{Arg, Artifact, BoundFunction, CompileRequest, LaunchConfi
 
 use super::runtime::CudaRuntime;
 
+/// The NVRTC options every fused region is compiled with.
+///
+/// `--fmad=false`: NVRTC contracts `a + b * c` into one `fma.rn` by default, which rounds once
+/// where the composite (one launch per operation, each rounding its own result) rounds twice.
+/// A fused region therefore must not contract, or `gelu_tanh`'s `x + cube * 0.044715` would
+/// differ from the composite in the last bit. The options are part of the artifact key.
+const FUSION_COMPILE_OPTIONS: [&str; 1] = ["--fmad=false"];
+
 /// One prepared fused region for one runtime.
 #[doc(hidden)]
 pub struct PreparedFusion {
@@ -46,12 +54,21 @@ impl PreparedFusion {
         let manifest = emitted.manifest();
         // The artifact key is the kernel crate's canonical identity; the runtime's cache
         // keys on the full request, which carries the same inputs plus the compiler.
-        let key = artifact_key(&emitted, "", &arch, "nvrtc");
+        let key = artifact_key(
+            &emitted,
+            FUSION_COMPILE_OPTIONS.join(" ").as_str(),
+            &arch,
+            "nvrtc",
+        );
         let (artifact, function) = {
             let mut guard = runtime.submit();
             let mut request = CompileRequest::new(FUSION_ENTRY, emitted.source());
             request.output = OutputKind::Cubin;
             request.arch = Some(arch.clone());
+            request.options = FUSION_COMPILE_OPTIONS
+                .iter()
+                .map(|o| o.to_string())
+                .collect();
             let artifact = guard
                 .compile(&request)
                 .map_err(|error| crate::Error::runtime_state_source("cuda fusion", error))?;

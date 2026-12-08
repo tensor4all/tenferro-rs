@@ -4,15 +4,16 @@
 //! kernel is not handwritten here: the activation is a [`FusionPlan`] over the catalogue's
 //! element-wise vocabulary, which the kernel crate's fusion emitter turns into one CUDA
 //! entry (`t4a_fused_elementwise`) built from the same `abi.cuh` helpers the
-//! per-operation entries use and compiled with the same NVRTC options, so an instruction
-//! is the same device code on the same bits either way. The fused output therefore equals
+//! per-operation entries use and compiled with `--fmad=false` (no contraction across
+//! instructions, as in the composite where each operation rounds its own result), so an
+//! instruction is the same device code on the same bits either way. The fused output therefore equals
 //! the composite formulation's bit for bit for non-NaN inputs, and a NaN input gives NaN
 //! on both, possibly with a different sign or payload. See [`softplus_plan`] for why the
 //! different operations agree.
 //!
 //! Every [`ActivationOp`] has a fused form here: softplus (#2530), then sigmoid, silu,
 //! gelu and gelu_tanh (#2971), which need the constant operands and the compare/select of
-//! the catalogue's ABI 17 vocabulary. A non-`F32`/`F64` dtype declines with `Ok(None)` so
+//! the catalogue's fusion vocabulary (`FusionOperand::Const`, `FusionOp::Select`, in ABI 16). A non-`F32`/`F64` dtype declines with `Ok(None)` so
 //! the caller keeps the shared composite.
 
 use t4a_cuda_kernels::fusion::{FusionInstruction, FusionOp, FusionOperand, FusionPlan};
