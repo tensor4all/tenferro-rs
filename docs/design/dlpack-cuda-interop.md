@@ -387,6 +387,13 @@ Arc<t4a_cuda_runtime::Buffer>`) and `tenferro_gpu::gpu::StorageIdentity` gains
   `Arc` and keeps `ForeignLease::outstanding() > 0` until the downstream
   consumer releases it), never eligible for `export_dlpack_owned`.
 
+`Arc::strong_count` is used here only to *narrow* authority: a count above one
+refuses a write (and `export_dlpack_owned` returns `NotUnique`), and it never
+recovers ownership or grants write access. The prohibition in
+[storage-ownership-contracts.md](./storage-ownership-contracts.md) on
+recovering ownership or write authority from a reference count is therefore not
+violated.
+
 ### Import
 
 ```rust
@@ -438,7 +445,9 @@ explicit column-major `strides`.
 The `DlpackTensor` becomes the `ForeignOwner`; its `release` invokes the
 producer's `deleter`. On rejection the tensor is returned in `ImportRejected`
 and the caller retains ownership, so a rejected import never leaks and never
-calls the deleter behind the caller's back.
+calls the deleter behind the caller's back. [capi.md](./capi.md) states the same
+contract for the C entry point (no deleter call on rejection; the caller keeps
+and releases the `DLManagedTensorVersioned`), so the two documents agree.
 
 ### Export
 
