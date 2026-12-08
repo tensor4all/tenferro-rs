@@ -1,0 +1,67 @@
+name: CI ROCm device
+
+# The ROCm device tests of tenferro-linalg (`tests/rocm_fft.rs`, `tests/rocm_contract.rs`) on a
+# real AMD device, with every `#[ignore]`d test selected (issue #3014). Every other lane builds
+# them GPU-less and reports them "ignored".
+#
+# Runner: a self-hosted runner registered for this repository with the label `rocm-gfx1150`,
+#   on the AMD host evo (Radeon 890M, gfx1150, ROCm 7.2.x under /opt/rocm, rustup and git
+#   installed). No hosted runner has an AMD GPU.
+# Trigger: workflow_dispatch only. A pull_request or schedule trigger would queue forever
+#   whenever that runner is offline, so the lane is dispatched by hand instead.
+# Record: `scripts/ci/rocm_device_record.py` (through `scripts/ci/run_profile.py rocm-device`)
+#   writes target/rocm-device/record.json: head SHA, host, `rocm-smi --showproductname` and
+#   the `rocminfo` gfx targets, the ROCm/HIP/hipTensor shared objects the loader actually
+#   opened (`LD_DEBUG=files`; hipTensor develop under /opt/hiptensor-0ce76be and the ROCm
+#   copy share a soname, so only the path tells them apart), and the nextest summary line.
+#   It is printed in the log, added to the job summary and uploaded as the artifact
+#   `rocm-device-record`, even when the tests fail.
+# Release gate: a red run blocks the release. Phase 0 of
+#   ai/contribution-workflows/release-publish.md requires a successful run of this workflow
+#   on the release commit, read from its `rocm-device-record` artifact.
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-rocm-device-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  rocm-device:
+    name: ROCm device tests (gfx1150)
+    runs-on: [self-hosted, rocm-gfx1150]
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v5
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: nextest
+      - name: Show the AMD device
+        run: |
+          set -euo pipefail
+          rocminfo | grep -E '^\s*(Marketing )?Name:\s+gfx' || { echo "rocminfo lists no gfx agent"; exit 1; }
+          rocm-smi --showproductname
+      - name: Run the ROCm device tests and record the run
+        run: python3 scripts/ci/run_profile.py rocm-device
+      - name: Add the record to the job summary
+        if: always()
+        run: |
+          set -euo pipefail
+          record=target/rocm-device/record.json
+          if [ -f "${record}" ]; then
+            { echo '### ROCm device record'; echo '```json'; cat "${record}"; echo '```'; } >> "${GITHUB_STEP_SUMMARY}"
+          else
+            echo "No ROCm device record was written." >> "${GITHUB_STEP_SUMMARY}"
+          fi
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: rocm-device-record
+          path: target/rocm-device/record.json
+          if-no-files-found: error
+          retention-days: 90

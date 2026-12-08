@@ -24,6 +24,12 @@ Since M4 the same feature also has `tenferro_linalg::rocm_contract::contract`, a
 two-operand `einsum` through rocBLAS GEMM on host slices. It is the GEMM fallback, not hipTensor
 (hipTensor is installed with ROCm 7.2.1 but exits at load on gfx1150), and it is not reached from
 `tenferro-einsum`: that needs the ROCm engine of M1/M2.
+The device tests of both routes (`tenferro-linalg/tests/rocm_fft.rs`, `rocm_contract.rs`) are
+`#[ignore]`d in the GPU-less lanes and run on a real AMD device by
+`python3 scripts/ci/run_profile.py rocm-device` (workflow `CI ROCm device`, dispatched on the
+AMD host evo, gfx1150). Its `rocm-device-record` artifact (`record.json`: head SHA, device, the
+ROCm libraries the loader opened, the nextest summary) is the per-release evidence the release
+check reads (issue #3014).
 
 Probe before constructing an engine. `tenferro_gpu::cuda::gpu_available()`
 answers whether a CUDA device is usable without reaching the driver's entry
