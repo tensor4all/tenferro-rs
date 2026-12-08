@@ -13,6 +13,11 @@ name: CI_gpu
 on:
   pull_request:
     branches: [main]
+    # A stacked PR whose base is retargeted to main arrives as `edited` with
+    # `changes.base`; without that activity type no run is created and the
+    # `CI GPU gate` context this workflow publishes never exists at that head
+    # (#2996). The `cuda-gate` condition ignores every other edit.
+    types: [opened, synchronize, reopened, edited]
   workflow_dispatch:
     inputs:
       tenferro_ref:
@@ -26,9 +31,12 @@ permissions:
   checks: read
   contents: read
 
+# A title or body edit takes its own `-edit` group and never cancels: sharing the
+# group with `cancel-in-progress` let an edit cancel a `cuda-gate` mid-wait
+# (#3006 review). A base retarget is a real run and keeps the ref group.
 concurrency:
-  group: ci-gpu-${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: true
+  group: ci-gpu-${{ github.workflow }}-${{ github.ref }}${{ github.event.action == 'edited' && github.event.changes.base == null && '-edit' || '' }}
+  cancel-in-progress: ${{ github.event.action != 'edited' || github.event.changes.base != null }}
 
 env:
   CARGO_TERM_COLOR: always
@@ -593,10 +601,15 @@ jobs:
 
   cuda-gate:
     name: CI GPU gate
+    # `CI GPU gate` is not a branch-protection context, and re-waiting for the
+    # RunPod verdict would cost the whole 90/330-minute wait, so this job skips
+    # an unrelated edit instead of reporting a no-op. The other jobs of this
+    # workflow are manual fallbacks and never start a pull_request run.
     if: >-
       always() &&
       !cancelled() &&
-      github.event_name == 'pull_request'
+      github.event_name == 'pull_request' &&
+      (github.event.action != 'edited' || github.event.changes.base != null)
     runs-on: ubuntu-24.04
     # Covers the labelled PR's 330-minute wait for the local GPU gate.
     timeout-minutes: 340
