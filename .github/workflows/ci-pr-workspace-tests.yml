@@ -278,12 +278,17 @@ jobs:
       # #2943: compile the merge-base surface with this revision's script, so
       # the base needs neither the output-directory option nor the conformance
       # check. #3017: the new-name gate below needs it, so this step is blocking.
+      # The script runs with this revision's COMBOS against the merge base's
+      # manifests, so TOLERATE_MISSING skips a row that only the pull request has
+      # (a new published crate or feature); a row the merge base does have is
+      # still compiled and a build error still fails. #3017 review.
       - name: Compile the merge-base public API surface
         if: needs.changes.outputs.run_workspace == 'true' && github.event_name == 'pull_request'
         env:
           BASE_REF: ${{ github.base_ref }}
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
           API_SNAPSHOT_SKIP_CHECK: "1"
+          API_SNAPSHOT_TOLERATE_MISSING: "1"
         run: |
           base_sha=$(git merge-base "origin/${BASE_REF}" "${HEAD_SHA}")
           git worktree add "${RUNNER_TEMP}/api-base-src" "${base_sha}"

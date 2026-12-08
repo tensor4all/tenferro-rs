@@ -99,7 +99,11 @@ tombstones; the grammar of every other public name was protected only by
 `api_ops!` generating it. On a pull request the `api-surface` job therefore
 also compiles the merge-base surface and runs
 `scripts/check-api-added-names.py` on the two surfaces, and the step fails the
-job. A public function that the head adds to a user-facing crate (the crates
+job. The merge base compiles this revision's profile list against its own
+manifests, so a profile for a crate or feature only the pull request adds is
+skipped there (`API_SNAPSHOT_TOLERATE_MISSING=1`) instead of failing the job;
+a profile the merge base does have is still compiled, and its build errors
+still fail. A public function that the head adds to a user-facing crate (the crates
 listed in `docs/architecture/tenferro-crates.md`; "added" means its crate,
 owner type or trait and name are absent from the base, so a moved module path
 or a changed signature of an existing name is not new, and methods of
@@ -125,7 +129,11 @@ from its `op`. A stem equal to an existing name (underscores ignored) that is
 not the added name itself is a second spelling (`svd_full` next to `svd`,
 `svd_values` next to `svdvals`); a stem within edit distance 1 (names of 4 or 5
 characters) or 2 (6 or more), or with the same tokens in another order, is a
-near name. Both fail unless the exception row declares `distinct_from: "<op>"`
+near name. A strip that leaves a stem no base profile spells is neither: the
+synonym table and the retired tokens only recognize a second spelling, they do
+not make one, so `try_wobble` or a new `zzzeta_values` passes and the suggested
+`distinct_from` never names a symbol that does not exist. Both fail unless the
+exception row declares `distinct_from: "<op>"`
 (justified by the row's `reason`) or `alias_of: "<op>"`, as section 3 of
 [api-consolidation-policy.md](./api-consolidation-policy.md) asks: a
 duplicate is declared, not silently added. Reusing an existing name exactly
