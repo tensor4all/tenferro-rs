@@ -103,6 +103,7 @@ mod fusion;
 mod launch;
 mod pending;
 mod pinned;
+mod pool_trace;
 mod publication;
 pub mod raw;
 mod runtime;
