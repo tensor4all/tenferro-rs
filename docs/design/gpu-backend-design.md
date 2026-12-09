@@ -216,8 +216,8 @@ layout-taking ones (NaN payload aside) and its device source starts each
 operand at `layout.offset`, as the strided walk does; the restriction is a
 conservative one because no CUDA device has compared the two entries from this
 repository. Lifting it needs such a run for the shape in question. The planners
-(`plan_tiled_*`) are documented to run the strided planner first, and at the
-pinned commit `93ca6d0b` they do (`src/lib.rs:2452` for unary, `:2480` for
+(`plan_tiled_*`) are documented to run the strided planner first, and in the
+crates.io release 0.5.0 they do (`src/lib.rs:2454` for unary, `:2482` for
 binary, before `tiled_launch`), so validation, including the allocation-span
 check, is shared.
 
@@ -257,8 +257,9 @@ refuses the default, which happens when the source run exceeds the
 `copy_read_into` into a destination that is a permuted view of one compact span
 at its allocation's base (`dense_destination_order`) is the same
 materialization: the source is read in the destination's stride order, and the
-copy writes the span's first `len` elements through the by-value entries above.
-A destination at a nonzero offset, with a gap, overlap, broadcast or negative
+copy writes the span's first `len` elements through the by-value entries above
+(through `cutensorPermute` first when the merged view has rank 9 or more, see
+below). A destination at a nonzero offset, with a gap, overlap, broadcast or negative
 stride, or one still above the by-value rank after merging, keeps
 `StridedToStrided`.
 
@@ -266,20 +267,26 @@ The by-value materialization allocates its destination uninitialised: both
 entries write every destination element, so a zero fill would be a full extra
 pass. The wide (device-geometry) path still allocates zeroed.
 
-A view still above the by-value rank after that merge has no catalogue entry that
-addresses it: `MaterializeStrided`'s general symbol and `StridedToStrided`'s walk
-every axis per element, which is what makes a rank-18 or rank-23 reversal an order
-of magnitude slower than a bandwidth-bound copy (`gpu/permutation`'s
-`reverse_18d_3` and `reverse_23d_128x2`). Those views, and only those, are
-materialized by `cutensorPermute` (`cuda/cutensor.rs::permute`), selected by
-`cuda/structural.rs::vendor_permutation_applies`: a rank above `MAX_RANK` and
-within the widest rank a device here demonstrates, a dtype the compute descriptor
-serves, no zero or negative stride, a base pointer that keeps the 16-byte
+A coalesced view of rank 9 or more is materialized by `cutensorPermute`
+(`cuda/cutensor.rs::permute`). The route was introduced when 8 was the
+catalogue's by-value limit and such a view had only `MaterializeStrided`'s
+general symbol and `StridedToStrided`'s walk of every axis per element, which made
+a rank-18 or rank-23 reversal an order of magnitude slower than a
+bandwidth-bound copy (`gpu/permutation`'s `reverse_18d_3` and
+`reverse_23d_128x2`, #2528). t4a-cuda-kernels 0.5.0 (ABI 17) raises `MAX_RANK`
+to 25, so ranks 9 to 25 now also have by-value entries, but no device here has
+compared them with the vendor on those views. The route's floor is therefore its
+own constant, `cuda/structural.rs::VENDOR_PERMUTATION_MIN_RANK` (9), not
+`MAX_RANK`: a view in that range is offered to the vendor before the by-value
+entries. Moving the floor needs an A100 comparison of the two rows. The view is
+selected by `cuda/structural.rs::vendor_permutation_applies`: a rank from
+`VENDOR_PERMUTATION_MIN_RANK` up to the descriptor's own limit
+(`VENDOR_PERMUTATION_MAX_RANK`), a dtype the compute descriptor serves, no zero or negative stride, a base pointer that keeps the 16-byte
 alignment the descriptor declares, and source and destination in different
 allocations (`cutensorPermute` is undefined for aliased operands, while the native
 element-wise copy documents that precondition instead of detecting it). This is a
-provider selection, not a fallback tier: a view the tiled or by-value entries
-serve keeps them, and the vendor route never widens to a layout the predicate
+provider selection, not a fallback tier: a view below the floor keeps the tiled or
+by-value entries, and the vendor route never widens to a layout the predicate
 rejects.
 
 Two failure classes on that route stay distinct, and only one of them is a dead

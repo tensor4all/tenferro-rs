@@ -1544,21 +1544,13 @@ fn a_permuted_batched_dot_stages_the_permuted_operand() {
     assert_eq!(read(&engine, &product), expected);
 }
 
-/// The full reversal of a compact rank-`rank` source of extent 2 on every axis: the
-/// `reverse_18d_3` geometry after merging, with no two destination axes adjacent in the source,
-/// so the coalesced view keeps all `rank` axes.
-fn reversed_rank(rank: usize) -> (Vec<usize>, Vec<isize>) {
+/// The rank-18 full reversal of a compact source: the `reverse_18d_3` geometry after merging,
+/// with no two destination axes adjacent in the source.
+fn reversed_rank_18() -> (Vec<usize>, Vec<isize>) {
     (
-        vec![2; rank],
-        (0..rank).map(|axis| 1isize << (rank - 1 - axis)).collect(),
+        vec![2; 18],
+        (0..18).map(|axis| 1isize << (17 - axis)).collect(),
     )
-}
-
-/// The narrowest rank the vendor permutation is asked to serve: one past the by-value limit.
-///
-/// At `MAX_RANK` 25 an extent-2 view of this rank is `2^26` elements, 512 MiB per F64 operand.
-fn wide_vendor_rank() -> usize {
-    t4a_cuda_kernels::MAX_RANK + 1
 }
 
 /// The compact copy of one host view, in the view's logical order: the reference the generic and
@@ -1740,7 +1732,7 @@ fn a_three_axis_reversal_stays_on_the_generic_materialization() {
     assert_eq!(
         engine.vendor_permutations(),
         before_vendor,
-        "and a view at the by-value rank is not one the vendor is asked for"
+        "and a view below the vendor route's floor is not one the vendor is asked for"
     );
     assert_eq!(
         read(&engine, &copy),
@@ -2108,17 +2100,16 @@ fn copy_read_into_an_offset_permuted_destination_keeps_the_strided_copy() {
 
 /// Which views the vendor permutation is asked to serve.
 ///
-/// The predicate is the whole routing rule for the layouts the by-value entries cannot address,
-/// so it is pinned without a device: each case is a row of the rule.
+/// The predicate is the whole routing rule for the views of rank `VENDOR_PERMUTATION_MIN_RANK`
+/// and up, so it is pinned without a device: each case is a row of the rule.
 #[test]
 fn vendor_permutation_routing_takes_only_a_wide_supported_view() {
     use tenferro_tensor::DType;
 
-    // A full reversal of a compact source one rank past the by-value limit: no two axes merge,
-    // so the coalesced view keeps a rank the by-value entries cannot address.
-    let wide = t4a_cuda_kernels::MAX_RANK + 1;
-    let extents: Vec<i64> = vec![2; wide];
-    let strides: Vec<i64> = (0..wide).map(|axis| 1i64 << (wide - 1 - axis)).collect();
+    // A full reversal of a compact rank-18 source: no two axes merge, which is the shape of the
+    // benchmark's `reverse_18d_3` and `reverse_23d_128x2` rows.
+    let extents: Vec<i64> = vec![2; 18];
+    let strides: Vec<i64> = (0..18).map(|axis| 1i64 << (17 - axis)).collect();
     for dtype in [DType::F32, DType::F64, DType::C32, DType::C64] {
         assert!(
             super::vendor_permutation_applies(dtype, &extents, &strides, 0, false),
@@ -2132,10 +2123,13 @@ fn vendor_permutation_routing_takes_only_a_wide_supported_view() {
             "{dtype:?} keeps the native path"
         );
     }
-    // A view the by-value entries address keeps the provider it has today, at every rank up to
-    // their limit.
-    let narrow_strides: Vec<i64> = (0..t4a_cuda_kernels::MAX_RANK as i64).collect();
-    let narrow_extents: Vec<i64> = vec![2; t4a_cuda_kernels::MAX_RANK];
+    // A view narrower than the vendor route's floor keeps the provider it has today: the same
+    // reversal at one rank below `VENDOR_PERMUTATION_MIN_RANK`.
+    let narrow = super::VENDOR_PERMUTATION_MIN_RANK - 1;
+    let narrow_extents: Vec<i64> = vec![2; narrow];
+    let narrow_strides: Vec<i64> = (0..narrow)
+        .map(|axis| 1i64 << (narrow - 1 - axis))
+        .collect();
     assert!(!super::vendor_permutation_applies(
         DType::F64,
         &narrow_extents,
@@ -2207,10 +2201,13 @@ fn vendor_permutation_routing_takes_only_a_wide_supported_view() {
         0,
         true
     ));
-    // Any rank past the by-value limit is routed like any other wide view: the route depends on
-    // the vendor descriptor's limit, not on a rank this repository has exercised.
+    // Every rank from the floor up, including the ones the by-value entries now address
+    // (`MAX_RANK` 25 in t4a-cuda-kernels 0.5.0), and a rank past 24, the cap before #3015, is
+    // routed like any other wide view: the route depends on the vendor descriptor's limit, not on
+    // the catalogue's by-value limit or a rank this repository has exercised.
+    let floor = super::VENDOR_PERMUTATION_MIN_RANK;
     let by_value = t4a_cuda_kernels::MAX_RANK;
-    for rank in [by_value + 1, by_value + 2, 2 * by_value] {
+    for rank in [floor, 23, 24, by_value, by_value + 1, 32, 48] {
         let wide_extents: Vec<i64> = vec![2; rank];
         let wide_strides: Vec<i64> = (0..rank).map(|axis| 1i64 << (rank - 1 - axis)).collect();
         assert!(
@@ -2220,35 +2217,47 @@ fn vendor_permutation_routing_takes_only_a_wide_supported_view() {
     }
 }
 
-/// The vendor permutation's rank range ends exactly at the descriptor's own limit (#3015).
+/// The vendor permutation's rank range starts at its own floor and ends exactly at the
+/// descriptor's own limit (#3015).
 ///
-/// Below it is the catalogue's by-value limit, where the native entries keep the view; above it
-/// is the first rank `cutensorPermute`'s descriptor cannot take (`MAX_TENSOR_MODES`), which keeps
+/// Below it is `VENDOR_PERMUTATION_MIN_RANK`, where the native entries keep the view; that floor
+/// is rank 9 and does not follow the catalogue's by-value limit, so the ranks 9 to 25 that
+/// t4a-cuda-kernels 0.5.0's `MAX_RANK` now covers stay on the measured vendor route. Above it is
+/// the first rank `cutensorPermute`'s descriptor cannot take (`MAX_TENSOR_MODES`), which keeps
 /// the catalogue's device-geometry entry. Neither boundary depends on the view's size.
 #[test]
 fn vendor_permutation_rank_range_ends_at_the_descriptor_limit() {
-    let by_value = t4a_cuda_kernels::MAX_RANK;
+    let floor = super::VENDOR_PERMUTATION_MIN_RANK;
+    assert_eq!(floor, 9);
     assert!(!super::vendor_permutation_rank_applies(0));
-    assert!(!super::vendor_permutation_rank_applies(by_value));
-    assert!(!super::vendor_permutation_rank_applies(by_value - 1));
+    assert!(!super::vendor_permutation_rank_applies(floor - 1));
+    assert!(super::vendor_permutation_rank_applies(floor));
+    // The benchmark ranks and the by-value limit are inside the range, not left to the
+    // catalogue's by-value entries.
+    let by_value = t4a_cuda_kernels::MAX_RANK;
+    assert!(by_value >= floor, "MAX_RANK {by_value}");
+    assert!(super::vendor_permutation_rank_applies(18));
+    assert!(super::vendor_permutation_rank_applies(23));
+    assert!(super::vendor_permutation_rank_applies(by_value));
     assert!(super::vendor_permutation_rank_applies(by_value + 1));
-    // Ranks well past the by-value limit stay inside the range: no cap below the descriptor's.
-    assert!(super::vendor_permutation_rank_applies(by_value + 2));
-    assert!(super::vendor_permutation_rank_applies(2 * by_value));
+    // The pre-#3015 cap and the rank past it are inside the range.
+    assert!(super::vendor_permutation_rank_applies(24));
+    assert!(super::vendor_permutation_rank_applies(25));
     let descriptor = crate::cuda::cutensor::MAX_TENSOR_MODES;
     assert_eq!(super::VENDOR_PERMUTATION_MAX_RANK, descriptor);
     assert!(super::vendor_permutation_rank_applies(descriptor));
     assert!(!super::vendor_permutation_rank_applies(descriptor + 1));
 }
 
-/// A reversal wider than the by-value entries address is materialized through the vendor.
+/// A reversal at or above the vendor route's floor (`VENDOR_PERMUTATION_MIN_RANK`) is
+/// materialized through the vendor, even at a rank the by-value entries now address.
 #[test]
 #[ignore = "requires CUDA"]
 fn a_wide_reversal_reads_through_the_vendor_permutation() {
     let Some(mut engine) = engine() else { return };
-    // One rank past the by-value limit with every extent 2: `s[k + 1] = s[k] / 2`, so no two
-    // destination axes merge and the coalesced view keeps a rank only the vendor serves.
-    let (extents, strides) = reversed_rank(wide_vendor_rank());
+    // Rank 18 with every extent 2: `s[k + 1] = s[k] / 2`, so no two destination axes merge and
+    // the view keeps the rank the benchmark's `reverse_18d_3` has after coalescing.
+    let (extents, strides) = reversed_rank_18();
     let count: usize = extents.iter().product();
     let data: Vec<f64> = (0..count).map(|index| index as f64).collect();
     let source = device(&engine, vec![count], data.clone());
@@ -2260,7 +2269,7 @@ fn a_wide_reversal_reads_through_the_vendor_permutation() {
     assert_eq!(
         engine.vendor_permutations(),
         before + 1,
-        "a rank the by-value entries cannot address takes the vendor permutation"
+        "a rank at or above the vendor route's floor takes the vendor permutation"
     );
     assert_eq!(
         read(&engine, &copy),
@@ -2268,15 +2277,16 @@ fn a_wide_reversal_reads_through_the_vendor_permutation() {
     );
 }
 
-/// A reversal of exactly the by-value limit (`MAX_RANK`) keeps the catalogue's entries: the
-/// vendor route starts one rank above it, so the boundary row never moves to the vendor.
+/// A reversal past rank 24, the vendor route's cap before #3015, is materialized through the
+/// vendor too: the route's only rank bound is now the descriptor's own (`MAX_TENSOR_MODES`).
 ///
-/// At `MAX_RANK` 25, extent 2 in F64 is `2^25` elements, 256 MiB per operand.
+/// Rank 25 of extent 2 in F64 is `2^25` elements, 256 MiB per operand.
 #[test]
 #[ignore = "requires CUDA"]
-fn a_reversal_at_the_by_value_limit_keeps_the_native_entries() {
+fn a_reversal_past_rank_24_reads_through_the_vendor_permutation() {
     let Some(mut engine) = engine() else { return };
-    let (extents, strides) = reversed_rank(t4a_cuda_kernels::MAX_RANK);
+    let extents = vec![2usize; 25];
+    let strides: Vec<isize> = (0..25).map(|axis| 1isize << (24 - axis)).collect();
     let count: usize = extents.iter().product();
     let data: Vec<f64> = (0..count).map(|index| index as f64).collect();
     let source = device(&engine, vec![count], data.clone());
@@ -2284,11 +2294,11 @@ fn a_reversal_at_the_by_value_limit_keeps_the_native_entries() {
     let before = engine.vendor_permutations();
     let copy = engine
         .to_contiguous_read(region(&source, extents.clone(), strides.clone(), 0))
-        .expect("materialize the reversal at the by-value limit");
+        .expect("materialize the rank-25 reversal");
     assert_eq!(
         engine.vendor_permutations(),
-        before,
-        "a rank the by-value entries address does not take the vendor permutation"
+        before + 1,
+        "a rank above the pre-#3015 cap takes the vendor permutation"
     );
     assert_eq!(
         read(&engine, &copy),
@@ -2303,9 +2313,8 @@ fn a_reversal_at_the_by_value_limit_keeps_the_native_entries() {
 #[ignore = "requires CUDA"]
 fn a_wide_reversal_is_written_into_a_reused_destination() {
     let Some(mut engine) = engine() else { return };
-    // One rank past the by-value limit, extent 2, as the benchmark's `reverse_23d_128x2` row was
-    // before `MAX_RANK` reached 25.
-    let (extents, destination_strides) = reversed_rank(wide_vendor_rank());
+    // Rank 23 of extent 2, the benchmark's `reverse_23d_128x2` rank.
+    let extents = vec![2usize; 23];
     let count: usize = extents.iter().product();
     let values: Vec<f64> = (0..count).map(|index| 1000.0 + index as f64).collect();
     let source = device(&engine, extents.clone(), values.clone());
@@ -2313,6 +2322,7 @@ fn a_wide_reversal_is_written_into_a_reused_destination() {
     // the permutation; five sentinels past the span must keep their values.
     let sentinels: Vec<f64> = (0..count + 5).map(|index| -(index as f64)).collect();
     let mut root = device(&engine, vec![count + 5], sentinels.clone());
+    let destination_strides: Vec<isize> = (0..23).map(|axis| 1isize << (22 - axis)).collect();
 
     let before = engine.vendor_permutations();
     let observed = copy_into_region(
@@ -2340,11 +2350,10 @@ fn a_wide_reversal_is_written_into_a_reused_destination() {
 #[ignore = "requires CUDA"]
 fn a_wide_cyclic_rotation_stays_on_the_tiled_transpose() {
     let Some(mut engine) = engine() else { return };
-    // `perm = [1, …, r - 1, 0]` of a compact source of rank `r` one past the by-value limit:
-    // destination strides `[2, 4, …, 2^(r-1), 1]`, which merge to `[(2^(r-1), 2), (2, 1)]`.
-    let rank = wide_vendor_rank();
-    let extents = vec![2usize; rank];
-    let mut strides: Vec<isize> = (1..rank).map(|axis| 1isize << axis).collect();
+    // `perm = [1, …, 17, 0]` of a compact rank-18 source: destination strides
+    // `[2, 4, …, 2^17, 1]`, which merge to `[(2^17, 2), (2, 1)]`.
+    let extents = vec![2usize; 18];
+    let mut strides: Vec<isize> = (1..18).map(|axis| 1isize << axis).collect();
     strides.push(1);
     let count: usize = extents.iter().product();
     let data: Vec<f64> = (0..count).map(|index| index as f64).collect();
@@ -2382,7 +2391,7 @@ fn a_wide_cyclic_rotation_stays_on_the_tiled_transpose() {
 #[ignore = "requires CUDA"]
 fn a_refused_vendor_plan_leaks_no_native_handle() {
     let Some(mut engine) = engine() else { return };
-    let (extents, strides) = reversed_rank(wide_vendor_rank());
+    let (extents, strides) = reversed_rank_18();
     let count: usize = extents.iter().product();
     let data: Vec<f64> = (0..count).map(|index| index as f64).collect();
     let source = device(&engine, vec![count], data.clone());
@@ -2436,12 +2445,13 @@ fn a_refused_vendor_plan_leaks_no_native_handle() {
 #[ignore = "requires CUDA"]
 fn a_refused_vendor_plan_keeps_the_reused_destination_copy() {
     let Some(mut engine) = engine() else { return };
-    let (extents, destination_strides) = reversed_rank(wide_vendor_rank());
+    let extents = vec![2usize; 23];
     let count: usize = extents.iter().product();
     let values: Vec<f64> = (0..count).map(|index| 1000.0 + index as f64).collect();
     let source = device(&engine, extents.clone(), values.clone());
     let sentinels: Vec<f64> = (0..count + 5).map(|index| -(index as f64)).collect();
     let mut root = device(&engine, vec![count + 5], sentinels.clone());
+    let destination_strides: Vec<isize> = (0..23).map(|axis| 1isize << (22 - axis)).collect();
     let (created_before, retired_before) = super::super::cutensor::plan_handles();
 
     super::super::cutensor::arm_plan_build_failure(3);
