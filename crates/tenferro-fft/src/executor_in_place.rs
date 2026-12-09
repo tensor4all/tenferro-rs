@@ -148,7 +148,7 @@ fn execute(
     let normalized = validate(name, &data, axes, lengths)?;
     let shape: ShapeVec = data.shape().iter().copied().collect();
     let empty = shape.contains(&0);
-    tenferro_cpu::with_cpu_engine(engine, |cpu| {
+    crate::with_cpu_engine(engine, |cpu| {
         if empty {
             // An unselected zero extent leaves nothing to transform; the
             // engine and provider were still checked.
@@ -257,7 +257,13 @@ impl FftExecutor {
     ///
     /// # Errors
     ///
-    /// As [`fftn_in_place`](Self::fftn_in_place).
+    /// The same conditions as [`fftn_in_place`](Self::fftn_in_place):
+    /// `Unsupported` for a dtype other than `C32`/`C64`, a non-compact view,
+    /// device/managed/backend storage, or an engine that is not a
+    /// [`CpuEngine`](tenferro_cpu::CpuEngine) (CUDA included); `Validation`
+    /// for rank 0, an out-of-range or repeated axis, a selected zero extent, or
+    /// a requested length that differs from the existing extent; `RuntimeState`
+    /// for an FFT provider this build cannot run.
     ///
     /// # Examples
     ///
@@ -304,7 +310,13 @@ impl FftExecutor {
     ///
     /// # Errors
     ///
-    /// As [`fftn_in_place`](Self::fftn_in_place).
+    /// The same conditions as [`fftn_in_place`](Self::fftn_in_place):
+    /// `Unsupported` for a dtype other than `C32`/`C64`, a non-compact view,
+    /// device/managed/backend storage, or an engine that is not a
+    /// [`CpuEngine`](tenferro_cpu::CpuEngine) (CUDA included); `Validation`
+    /// for rank 0, an out-of-range or repeated axis, a selected zero extent, or
+    /// a requested length that differs from the existing extent; `RuntimeState`
+    /// for an FFT provider this build cannot run.
     ///
     /// # Examples
     ///
@@ -345,7 +357,13 @@ impl FftExecutor {
     ///
     /// # Errors
     ///
-    /// As [`fftn_in_place`](Self::fftn_in_place).
+    /// The same conditions as [`fftn_in_place`](Self::fftn_in_place):
+    /// `Unsupported` for a dtype other than `C32`/`C64`, a non-compact view,
+    /// device/managed/backend storage, or an engine that is not a
+    /// [`CpuEngine`](tenferro_cpu::CpuEngine) (CUDA included); `Validation`
+    /// for rank 0, an out-of-range or repeated axis, a selected zero extent, or
+    /// a requested length that differs from the existing extent; `RuntimeState`
+    /// for an FFT provider this build cannot run.
     ///
     /// # Examples
     ///
