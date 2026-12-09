@@ -25,20 +25,27 @@ sections that follow.
 - **(b) `verdict at head` postdates almost all of the window.** The context is
   produced by `.github/workflows/xreview-labels.yml`, which enters the
   repository on 2026-12-06 (`a514c1da8`, #2960, on top of #2959) and first
-  reports as a check run on #2964 (merged 2026-12-06T10:22:46Z). On the 503
-  heads that merged earlier it does not exist as a check at all, so its absence
-  there is not a gate that failed to report; whether it was nevertheless
-  *listed* as required before it existed cannot be read ((a)).
+  reports as a check run on #2964 (merged 2026-12-06T10:22:46Z). On the 498
+  heads that merged earlier it does not exist as a check at all (no run under
+  `filter=all`), so its absence there is not a gate that failed to report;
+  whether it was nevertheless *listed* as required before it existed cannot be
+  read ((a)). All 20 heads from #2964 to #2997 have a `verdict at head` run
+  that started and concluded `success` before the merge.
 - **(c) "A required context had not reported at the merge" is not the same as
   an override.** A head merged before a context reports and a head merged with
   an administrator bypass are indistinguishable in every readable endpoint; the
   window has 3 such merges and 0 red required contexts at merge (detail below),
   and this audit does not call any of them a bypass.
-- **(d) Check runs are mutable and supersession is silent.** A re-run writes a
-  new run on the same SHA and the replaced run leaves no record tied to the
-  merge instant, so "red at merge" means: the latest run per check name among
-  runs with `started_at <= mergedAt` (definition below). A run superseded before
-  the merge is invisible here, which makes the 73-row appendix a lower bound.
+- **(d) Check runs are re-run on the same SHA, and the default listing hides
+  the older runs.** A re-run writes a new run on the same head SHA.
+  `GET /commits/<sha>/check-runs` defaults to `filter=latest`, which returns
+  only the most recent run per check name, so a run written after the merge
+  hides every run that existed at the merge. With `filter=all` the endpoint
+  returns every run on the SHA with its own `started_at`, `completed_at` and
+  `conclusion` (e.g. #2997 has 5 `verdict at head` runs: two `failure` and one
+  `success` before the merge, two `success` after it). Every check-run number in
+  this file is taken from `filter=all`; "red at merge" means the latest run per
+  check name among runs with `started_at <= mergedAt` (definition below).
 
 ## Method
 
@@ -48,16 +55,25 @@ sections that follow.
 - Per PR: `mergeCommit.oid`, `headRefOid`, `mergedAt`, `author`, `mergedBy`,
   `body`, labels, the review list (state, author, `commit.oid`) and the PR
   comments (author + body).
-- Merge method from the merge commit itself: two parents → merge commit;
-  one parent and a subject ending in `(<PR number>)` → squash; one parent and
-  any other subject → rebase. 437 squash commits all have committer `GitHub`,
-  which is what makes the 5 remaining single-parent commits (rebases) separable.
+- Merge method from the merge commit itself (`git show -s --format='%P %cn'`
+  on `mergeCommit.oid`, cross-checked with `gh api commits/<sha>` on every
+  single-parent commit whose subject does not end in `(#<PR number>)`): two
+  parents → merge commit; one parent and `mergeCommit.oid == headRefOid` →
+  rebase (the head itself landed on `main`, #2274); one parent, a commit
+  different from the head and committer `GitHub` → squash (GitHub wrote a new
+  commit); one parent, a commit different from the head and the merging user as
+  committer → rebase (#2952, #2970: committer is the merging user, committer date
+  at the merge, author date earlier). The subject is not used: #2346 (subject
+  ends in `(#2337)`, the issue) and #2748 (no number) are squash commits with
+  committer `GitHub`.
 - **Red at merge** is reconstructed from
-  `repos/tensor4all/tenferro-rs/commits/<head>/check-runs` (all pages) plus
-  `commits/<head>/status`. Check runs are mutable: a re-run after the merge
-  writes a new run on the same SHA. "At merge" therefore means *a run that
-  already existed on the head SHA when the merge happened*
-  (`started_at <= mergedAt`), taking the latest such run per check name.
+  `repos/tensor4all/tenferro-rs/commits/<head>/check-runs?filter=all` (all
+  pages; 16 310 runs on the 517 distinct heads — #2749 and #2750 share a head)
+  plus `commits/<head>/status`. A re-run after the merge writes a new run on the
+  same SHA, and the default `filter=latest` would then return only that later
+  run ((d)). "At merge" therefore means *a run that already existed on the head
+  SHA when the merge happened* (`started_at <= mergedAt`), taking the latest
+  such run per check name (by `started_at`).
   Red = `failure`, `timed_out`, `cancelled`, `action_required`,
   `startup_failure`, `stale`.
 - **Verdict at head**: a review whose `commit_id` equals `head.sha` (state
@@ -86,9 +102,11 @@ rustfmt | coverage | docs-site | CI gate (PR workspace tests) | macOS workspace 
 `required_conversation_resolution: true`, `enforce_admins: false` (so an admin
 can merge past a missing or red context). The protection read today is not
 necessarily the protection in force at each merge: the `verdict at head` context
-first reports on #2964 (merged 2026-12-06T10:22:46Z) and had no run before the
-merge on 503 of the 518 heads, so for those merges only the other five contexts
-can be judged.
+first reports on #2964 (merged 2026-12-06T10:22:46Z) and has no run at all on
+the 498 heads merged before it, so for those merges only the other five
+contexts can be judged. On the 20 heads from #2964 on, it has a `success` run
+before the merge; on 5 of them (#2965, #2978, #2979, #2966, #2997) a later
+post-merge run is the only one `filter=latest` returns.
 
 ### What could not be read
 
@@ -96,9 +114,10 @@ can be judged.
 - The combined commit status is `pending` with an empty context list on all 518
   heads: no legacy commit-status gates are used, so the "combined status" adds
   nothing beyond the check runs.
-- A check run that was superseded (a re-run replacing an earlier red run before
-  the merge) leaves no trace that can be tied to the merge instant; the audit
-  reports the latest run existing at the merge.
+- Superseded check runs are not lost: `filter=all` lists them with their own
+  timestamps and conclusions, and the audit reports the latest run that existed
+  at the merge. A `filter=latest` read of the same heads finds fewer red runs at
+  merge, because a later run hides the earlier ones.
 - PRs merged with a required context that had not reported yet cannot be
   distinguished from PRs merged on an admin override: GitHub exposes no bypass
   record for those merges.
@@ -275,7 +294,7 @@ run at all before the merge and reported red afterwards.
 | #2347 | ci: guard against handwritten contraction kernels | `da5f4ddea484` | 2026-10-31 01:32:55 | shinaoka | squash | comment@head (shinaoka) | — | no | — | member |
 | #2344 | Remove unused XLA layout conversion helpers | `efa4d63ccd03` | 2026-10-31 01:33:05 | shinaoka | squash | comment@head (shinaoka) | — | no | #2341 (closed) | member |
 | #2345 | docs: align API, CPU threading, provider and sync statements | `1d82cc6fd3ea` | 2026-10-31 03:55:47 | shinaoka | squash | none | — | no | #2338 (closed) | member |
-| #2346 | docs: correct stale GPU backend and workspace guidance | `b4552399e122` | 2026-10-31 04:26:51 | shinaoka | rebase | none | — | no | #2337 (closed) | member |
+| #2346 | docs: correct stale GPU backend and workspace guidance | `b4552399e122` | 2026-10-31 04:26:51 | shinaoka | squash | none | — | no | #2337 (closed) | member |
 | #2352 | refactor(internal-ops): retire the graph AD emitter, keep the primitive rule vocabulary | `e04e77d63589` | 2026-10-31 06:36:33 | shinaoka | squash | none | — | no | #2339 (closed) | member |
 | #2353 | fix(cuda): accept real dot conjugation and clarify destination rank limit | `7b4297f1b76b` | 2026-10-31 09:04:03 | shinaoka | squash | comment@head (shinaoka) | — | no | #2348 (closed) | member |
 | #2354 | fix(ad): remove retired semantic switch and reject missing backward gradients | `4249dda9eec3` | 2026-10-31 09:05:41 | shinaoka | squash | comment@head (shinaoka) | — | no | #2340 (closed) | member |
@@ -498,7 +517,7 @@ run at all before the merge and reported red afterwards.
 | #2741 | ci(mpi): two-rank MPI scenarios in the required PR gate — Open MPI, MPICH, runtime (#2735) | `c7f0988ecc01` | 2026-11-26 08:01:21 | shinaoka | squash | comment@head (shinaoka) | — | yes: anthropic/claude-opus-5-5 | — | member |
 | #2743 | ci(mpi): select and verify each arm's MPI family before building (#2735) | `b96f2263f3eb` | 2026-11-26 08:30:36 | shinaoka | squash | comment@head (shinaoka) | — | yes: anthropic/claude-opus-5-5 | — | member |
 | #2744 | fix(cpu): count and bound the contraction plan cache's retained bytes (#2742) | `57403e40bef6` | 2026-11-26 09:36:11 | shinaoka | squash | none | — | no | — | member |
-| #2748 | ci: run macOS workspace tests only when the diff touches what the macOS profile exercises | `e608e7ec25ba` | 2026-11-26 14:21:25 | shinaoka | rebase | none | — | no | — | member |
+| #2748 | ci: run macOS workspace tests only when the diff touches what the macOS profile exercises | `e608e7ec25ba` | 2026-11-26 14:21:25 | shinaoka | squash | none | — | no | — | member |
 | #2749 | docs: checked-semantic-ad-residual-access design matches the code (Refs tensor4all-rs#1260) | `f02a076ba0f2` | 2026-11-26 19:21:51 | shinaoka | squash | comment@head (shinaoka) | — | no | — | member |
 | #2750 | docs: correct the checked-semantic AD record against the code (Refs #1260) | `5358cbb2a244` | 2026-11-26 20:22:50 | shinaoka | squash | none | — | no | — | member |
 | #2753 | test(einsum): distinct_rows, so the \|P_v\| check cannot agree with the planner (Refs #2675) | `7822f5dfd368` | 2026-11-27 00:53:19 | shinaoka | squash | none | — | no | — | member |
@@ -631,28 +650,34 @@ run at all before the merge and reported red afterwards.
 
 ## Findings
 
-- 518 PRs merged into `main` in the window: 437 squash, 76 merge commits, 5 rebase.
+- 518 PRs merged into `main` in the window: 439 squash, 76 merge commits, 3 rebase
+  (#2274, #2952, #2970).
 - Verdict at the merged head: 5 `APPROVED`, 36 review `COMMENTED`, 205 a non-bot
   comment naming the head, **272 `none`**; 465 of the 518 PRs have no review
   object at all.
 - `xreview:done` is set on 105 PRs; 13 of them have neither a review nor a
   non-bot comment naming the merged head (#2698, #2734, #2737, #2738, #2739,
   #2744, #2747, #2753, #2755, #2833, #2836, #2839, #2906). All 13 labels were
-  applied by `shinaoka` himself — a `User` account, not a bot — 25 s to 2 h 50 min
-  before the merge (detail below), so on those rows the label records the merging
-  maintainer's own sign-off, not a third-party verdict.
-- `verdict at head` had no run before the merge on 503 of 518 heads; 3 PRs were
+  applied by `shinaoka` (a `User` account, not a bot) 25 s to 2 h 49 min 40 s
+  before the merge. On 9 of the 13 a `shinaoka` comment written as a review was
+  posted before the merge (on 8 of them 1–3 s before the label); it names no
+  commit (7) or an earlier commit of the PR (#2698, #2747). 4 have no non-bot
+  comment before the merge (detail below). What the label records beyond that
+  is not established here.
+- `verdict at head` has no run at all on the 498 heads merged before #2964, and
+  a `success` run before the merge on all 20 from #2964 on; 3 PRs were
   merged with no required context reported at all (#2183, #2231, #2232). The
   first red on those heads arrives 70 s and 74 s *after* the merge, and #2183's
   head never gets `CI gate (PR workspace tests)` or `macOS workspace tests` at all
   (detail below).
 - Red required check at merge: **0**. The two required reds in the window are
-  #2231 and #2232, whose `macOS workspace tests` (plus `coverage` and
-  `CI gate (PR workspace tests)`) first reported 296 s and 319 s *after* the
-  merge, red.
-- Red non-required check at merge: 73 PRs (64 of them already concluded red
-  before the merge, 9 only after). 4 carry `ci-override` (#2992, #2994, #2978,
-  #2997), so 69 of the 73 have no override record; the label is also on 2 PRs
+  #2231 and #2232, both after the merge: `macOS workspace tests` concluded red
+  70 s (#2231) and 74 s (#2232) after it, then `coverage` on #2231 at +296 s and
+  `CI gate (PR workspace tests)` on #2232 at +319 s.
+- Red non-required check at merge: 75 PRs (66 of them with a red conclusion
+  already recorded before the merge, 9 with a run in progress at the merge that
+  concluded red only after it). 4 carry `ci-override` (#2992, #2994, #2978,
+  #2997), so 71 of the 75 have no override record; the label is also on 2 PRs
   with no red check at merge (#2976, #2979).
 - Line-initial `Model:`: 162 of 518 (356 missing). None of the 518 is
   bot- or dependabot-authored (all ten authors are `User` accounts), so the
@@ -669,37 +694,43 @@ run at all before the merge and reported red afterwards.
 
 The label event from `repos/tensor4all/tenferro-rs/issues/<n>/timeline`
 (`event: labeled`, `label.name: xreview:done`). "Lead time" is the merge time
-minus the label time.
+minus the label time. "Pre-merge comment" is every non-bot issue comment posted
+before the merge (`issues/<n>/comments`), with the PR commit it names, matched
+against `pulls/<n>/commits` by 7-character prefix. All 13 have 0 review objects
+(`pulls/<n>/reviews`) and 0 inline review comments (`pulls/<n>/comments`).
 
-| PR | labelled by | labelled at (UTC) | merged at (UTC) | lead time |
-|---|---|---|---|---|
-| #2698 | `shinaoka` | 2026-11-21T11:50:18Z | 2026-11-21T14:39:58Z | 2 h 49 min 40 s |
-| #2734 | `shinaoka` | 2026-11-25T21:30:52Z | 2026-11-25T22:21:51Z | 50 min 59 s |
-| #2737 | `shinaoka` | 2026-11-26T01:00:48Z | 2026-11-26T01:17:25Z | 16 min 37 s |
-| #2738 | `shinaoka` | 2026-11-26T01:45:37Z | 2026-11-26T01:48:39Z | 3 min 02 s |
-| #2739 | `shinaoka` | 2026-11-26T03:06:27Z | 2026-11-26T03:18:10Z | 11 min 43 s |
-| #2744 | `shinaoka` | 2026-11-26T09:00:44Z | 2026-11-26T09:36:11Z | 35 min 27 s |
-| #2747 | `shinaoka` | 2026-11-27T01:31:07Z | 2026-11-27T01:32:00Z | 53 s |
-| #2753 | `shinaoka` | 2026-11-27T00:52:46Z | 2026-11-27T00:53:19Z | 33 s |
-| #2755 | `shinaoka` | 2026-11-27T01:15:28Z | 2026-11-27T01:21:10Z | 5 min 42 s |
-| #2833 | `shinaoka` | 2026-12-01T02:15:35Z | 2026-12-01T02:18:00Z | 2 min 25 s |
-| #2836 | `shinaoka` | 2026-12-01T04:00:17Z | 2026-12-01T04:02:14Z | 1 min 57 s |
-| #2839 | `shinaoka` | 2026-12-01T07:45:34Z | 2026-12-01T07:47:40Z | 2 min 06 s |
-| #2906 | `shinaoka` | 2026-12-04T05:52:01Z | 2026-12-04T05:52:26Z | 25 s |
+| PR | labelled by | labelled at (UTC) | merged at (UTC) | lead time | pre-merge non-bot comment (author, time, commit named) |
+|---|---|---|---|---|---|
+| #2698 | `shinaoka` | 2026-11-21T11:50:18Z | 2026-11-21T14:39:58Z | 2 h 49 min 40 s | `shinaoka` 11:50:17Z, an `openai/gpt-6.1-sol` review naming `81048c0005a4`, an earlier commit (head `d51a343e2792`) |
+| #2734 | `shinaoka` | 2026-11-25T21:30:52Z | 2026-11-25T22:21:51Z | 50 min 59 s | `shinaoka` 21:30:50Z, `## Review:`, no commit named |
+| #2737 | `shinaoka` | 2026-11-26T01:00:48Z | 2026-11-26T01:17:25Z | 16 min 37 s | `shinaoka` 01:00:46Z, `## Review:`, no commit named |
+| #2738 | `shinaoka` | 2026-11-26T01:45:37Z | 2026-11-26T01:48:39Z | 3 min 02 s | `shinaoka` 01:45:35Z, `## Review:`, no commit named |
+| #2739 | `shinaoka` | 2026-11-26T03:06:27Z | 2026-11-26T03:18:10Z | 11 min 43 s | `shinaoka` 03:15:54Z (after the label), `## Review:`, no commit named |
+| #2744 | `shinaoka` | 2026-11-26T09:00:44Z | 2026-11-26T09:36:11Z | 35 min 27 s | `shinaoka` 09:00:41Z, `## Review:`, no commit named |
+| #2747 | `shinaoka` | 2026-11-27T01:31:07Z | 2026-11-27T01:32:00Z | 53 s | `shinaoka` 01:31:06Z, `## Review:` naming `739fa07d6ba9`, an earlier commit (head `c267029f3579`); 2 earlier status comments |
+| #2753 | `shinaoka` | 2026-11-27T00:52:46Z | 2026-11-27T00:53:19Z | 33 s | `shinaoka` 00:52:43Z, `## Review:`, no commit named |
+| #2755 | `shinaoka` | 2026-11-27T01:15:28Z | 2026-11-27T01:21:10Z | 5 min 42 s | `shinaoka` 01:15:26Z, `## Review:`, no commit named |
+| #2833 | `shinaoka` | 2026-12-01T02:15:35Z | 2026-12-01T02:18:00Z | 2 min 25 s | none (one `shinaoka` process note after the merge) |
+| #2836 | `shinaoka` | 2026-12-01T04:00:17Z | 2026-12-01T04:02:14Z | 1 min 57 s | none |
+| #2839 | `shinaoka` | 2026-12-01T07:45:34Z | 2026-12-01T07:47:40Z | 2 min 06 s | none |
+| #2906 | `shinaoka` | 2026-12-04T05:52:01Z | 2026-12-04T05:52:26Z | 25 s | none |
 
 `GET /users/shinaoka` returns `"type": "User"`; no label event on any of the 13
-has a bot actor, and none of the 13 has a second `xreview:done` event. The
-label is therefore a self-applied record, and the interval to the merge (25 s in
-the shortest case) is the signature of the maintainer labelling immediately
-before merging, not of a review that happened elsewhere in the record.
+has a bot actor, and none of the 13 has a second `xreview:done` event. What the
+audited fields establish is only this: `shinaoka` applied the label, and no
+GitHub review object and no non-bot comment on these PRs embeds the final merged
+head SHA. Whether a review covered the merged head (for instance one that
+omitted the SHA, or one on an earlier commit with no later change that
+mattered) is not decided by these fields.
 
 ## Detail — the 3 merges with no required context reported
 
 `mergedAt`, and every required context of today's protection ((a)) that has a
-run on the merged head, with its first `started_at` and `completed_at` relative
-to the merge. "ABSENT" = no run on that head, before or after the merge.
+run on the merged head (`commits/<head>/check-runs?filter=all`), with its first
+`started_at` and `completed_at` relative to the merge. "ABSENT" = no run on that head, before or after the merge.
 
-**#2183** — merged 2026-10-17T05:54:14Z, head `78c120321017`. The head carries 8
+**#2183** — merged 2026-10-17T05:54:14Z, head `fed654a9d41a` (merge commit
+`78c120321017`). The head carries 8
 checks in total (`CI configuration checks`, `Classify CI change`,
 `cargo test (blas inject)`, `clippy`, `coverage`, `docs-site`, `rustfmt`,
 `tensor core dependency boundary`).
@@ -713,7 +744,8 @@ checks in total (`CI configuration checks`, `Classify CI change`,
 | `macOS workspace tests` | ABSENT | — | — |
 | `verdict at head` | ABSENT (did not exist, (b)) | — | — |
 
-**#2231** — merged 2026-10-21T09:47:01Z, head `fb7b5b95df7c`.
+**#2231** — merged 2026-10-21T09:47:01Z, head `e3334fd4747a` (merge commit
+`fb7b5b95df7c`).
 
 | required context | at merge | first start | first conclusion |
 |---|---|---|---|
@@ -724,7 +756,8 @@ checks in total (`CI configuration checks`, `Classify CI change`,
 | `macOS workspace tests` | not reported | +11 s | **failure, +70 s** |
 | `verdict at head` | ABSENT (did not exist, (b)) | — | — |
 
-**#2232** — merged 2026-10-21T10:13:29Z, head `f1d4d8d961ff`.
+**#2232** — merged 2026-10-21T10:13:29Z, head `3d20afbbf5dd` (merge commit
+`f1d4d8d961ff`).
 
 | required context | at merge | first start | first conclusion |
 |---|---|---|---|
@@ -771,12 +804,16 @@ a line-initial `Model:`, 356 do not.
 Excluding the maintainer's own 476, the remaining 42 PRs carry the line 17
 times (40 %); the two outside collaborators (`fredriksknese` #2724,
 `Fanerst` #2717) both have it. The 356 missing rows are therefore concentrated
-in the maintainer's own PRs (331 of 476), which is what a line written by a
-review-gate on *other* people's PRs would look like.
+in the maintainer's own PRs (331 of 476), but the table also shows a temporal
+cutoff: no PR before #2610 (merged 2026-11-14) carries a line-initial `Model:`
+(0 of 316, all authors), while from #2610 on 162 of 202 do (`shinaoka` 145 of
+184, everyone else 17 of 18). Why a given PR lacks the line is not established
+here.
 
-## Appendix — the 73 PRs with a red non-required check at merge
+## Appendix — the 75 PRs with a red non-required check at merge
 
-`†` = required context that only reported (red) after the merge.
+From `filter=all` (definition in Method). No required context is red at merge on
+any of them; the `†` of the main table does not occur here.
 
 - #2045 — `CI GPU gate`
 - #2046 — `CI GPU gate`
@@ -806,6 +843,7 @@ review-gate on *other* people's PRs would look like.
 - #2159 — `CI GPU gate`
 - #2162 — `CI GPU gate`
 - #2164 — `CI GPU gate`
+- #2197 — `CI GPU gate`
 - #2210 — `CI GPU gate`
 - #2216 — `CI GPU gate`
 - #2218 — `CI GPU gate`
@@ -835,6 +873,7 @@ review-gate on *other* people's PRs would look like.
 - #2709 — `CI GPU gate`
 - #2711 — `CI GPU gate`
 - #2713 — `CI GPU gate`
+- #2852 — `body / body`
 - #2885 — `CI GPU gate`
 - #2893 — `CI GPU gate`
 - #2918 — `CI GPU gate`
