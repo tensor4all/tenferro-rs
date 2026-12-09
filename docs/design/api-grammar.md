@@ -139,6 +139,17 @@ exception row declares `distinct_from: "<op>"`
 duplicate is declared, not silently added. Reusing an existing name exactly
 (`shape` on a new type) is not a second spelling.
 
+A `pub use` re-export is a public name of the importing crate, so the check
+reads those lines too: a profile of the head that spells `pub use
+<path>::<name>` and has no such line in the base has added the name `<name>` to
+that crate when the surface does not render `<name>` as an item of its own
+(types, traits, aliases, consts and modules are items; a function is not, nor
+is a name the user-facing crate no longer publishes through a profile). Such a
+name passes only under the same rules: generated, exception symbol, hook, or a
+reuse of an existing name. A trait re-exported from another crate into a
+`prelude` is caught by the provider rule below even though it renders as
+`pub use`, not as `pub trait`.
+
 **Provider hooks (E10, decision (a) on #3017).** Provider traits live in a
 `provider` module and leave the crate root and the prelude
 (`tenferro_linalg::provider::LinalgBackend`,

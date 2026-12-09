@@ -36,8 +36,9 @@ toolchain="${API_SNAPSHOT_TOOLCHAIN:-nightly-2026-07-18}"
 # that widens the documented public surface; a crate with one row has no default
 # feature set, so its default build and its docs.rs build document the same
 # surface (tenferro-cpu's `ledger`/`route-report` only gate `#[doc(hidden)]` items).
-# tenferro-mpi has two rows: its `system` backend needs system MPI headers and
-# libclang, so only its docs.rs set (`runtime`) is compiled.
+# tenferro-mpi is built twice: its `system` backend needs system MPI headers and
+# libclang, so the docs.rs feature set (`runtime`) is the documented row and the
+# `default` row proves the crate also builds without MPI at all.
 COMBOS=(
     "tenferro-tensor-core default -"
     "tenferro-tensor default -"
