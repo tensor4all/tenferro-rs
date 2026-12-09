@@ -299,7 +299,6 @@ pub(crate) fn execute_in_place(
 ///
 /// The arms that call this match on the payload's dtype first, so the refusal reports a dtype the plan
 /// cannot write rather than a caller mistake.
-#[cfg(feature = "autodiff")]
 fn in_place_operand<T: tenferro_tensor::TensorScalar>(
     input: &mut Tensor,
 ) -> tenferro_tensor::Result<&mut TypedTensor<Complex<T>>>
@@ -323,36 +322,158 @@ fn in_place_typed<T: CachedFftPlanScalar + TensorScalar>(
 where
     Complex<T>: TensorScalar + PoolScalar,
 {
-    let shape = input.shape().to_vec();
+    let shape: tenferro_tensor::ShapeVec = input.shape().iter().copied().collect();
     let axis = spec.normalized_axis();
-    let len = shape[axis];
     // Use the descriptor-bounded write guard, not the whole root allocation:
     // compact slices may have a nonzero offset or a smaller logical extent.
     input.with_host_write(|values| {
-        // SAFETY: this is an exclusive borrow of initialized Complex<T> storage.
-        // Shape-preserving c2c with identity projection writes only valid Complex<T>
-        // values; on error or unwind unwritten values also remain initialized.
-        unsafe {
-            let output = std::slice::from_raw_parts_mut(
-                values.as_mut_ptr().cast::<MaybeUninit<Complex<T>>>(),
-                values.len(),
-            );
-            lanes::execute::<T, Complex<T>>(
-                None,
-                &shape,
-                axis,
-                len,
-                len,
-                spec.operation(),
-                spec.norm(),
-                plans,
-                buffers,
-                output,
-                |v| v,
-                exec,
-            )
-        }
+        in_place_axis(
+            values,
+            &shape,
+            axis,
+            spec.operation(),
+            spec.norm(),
+            plans,
+            buffers,
+            exec,
+        )
     })?
+}
+
+/// Transform one axis of a compact column-major complex buffer in place.
+///
+/// `values` is exactly the logical span of a compact column-major tensor of
+/// `shape`; the lanes along `axis` are gathered into per-job pool scratch,
+/// transformed and scattered back, so no full-size intermediate exists.
+#[allow(clippy::too_many_arguments)]
+// INVARIANT: these arguments are validated FFT metadata and one borrowed buffer;
+// no public configurable operation descriptor is duplicated here.
+fn in_place_axis<T: CachedFftPlanScalar>(
+    values: &mut [Complex<T>],
+    shape: &[usize],
+    axis: usize,
+    operation: FftOperation,
+    norm: FftNorm,
+    plans: &mut (impl FftPlanProvider + ?Sized),
+    buffers: &mut BufferPool,
+    exec: tenferro_cpu::threadteam::Exec<'_>,
+) -> tenferro_tensor::Result<()>
+where
+    Complex<T>: PoolScalar,
+{
+    let len = shape[axis];
+    // SAFETY: this is an exclusive borrow of initialized Complex<T> storage.
+    // Shape-preserving c2c with identity projection writes only valid Complex<T>
+    // values; on error or unwind unwritten values also remain initialized.
+    unsafe {
+        let output = std::slice::from_raw_parts_mut(
+            values.as_mut_ptr().cast::<MaybeUninit<Complex<T>>>(),
+            values.len(),
+        );
+        lanes::execute::<T, Complex<T>>(
+            None,
+            shape,
+            axis,
+            len,
+            len,
+            operation,
+            norm,
+            plans,
+            buffers,
+            output,
+            |v| v,
+            exec,
+        )
+    }
+}
+
+/// Run a validated multi-axis in-place C2C transform on a borrowed CPU buffer.
+///
+/// The caller ([`crate::executor_in_place`]) has validated dtype, placement,
+/// compactness, axes and lengths. This applies one shape-preserving
+/// transform per axis, in order, directly on `data`'s logical span
+/// (`offset..offset + n_elements` of a view; the descriptor-bounded write
+/// guard of an owned tensor). The FFT provider installed on `session` is
+/// resolved before the first write.
+pub(crate) fn execute_in_place_axes(
+    session: &mut CpuEngine,
+    data: TensorWrite<'_>,
+    shape: &[usize],
+    axes: &[usize],
+    operation: FftOperation,
+    norm: FftNorm,
+    store: &mut tenferro_runtime::ExtensionCacheStore,
+) -> tenferro_tensor::Result<()> {
+    debug_assert!(matches!(
+        operation,
+        FftOperation::C2cForward | FftOperation::C2cInverse
+    ));
+    let mut plans = ExtensionFftPlanCache::for_engine(store, session)?;
+    macro_rules! run {
+        ($values:expr) => {{
+            let values = $values;
+            session.with_linalg_pool(|exec, buffers| {
+                for &axis in axes {
+                    in_place_axis(
+                        &mut *values,
+                        shape,
+                        axis,
+                        operation,
+                        norm,
+                        &mut plans,
+                        buffers,
+                        exec.token(),
+                    )?;
+                }
+                Ok(())
+            })
+        }};
+    }
+    macro_rules! view_span {
+        ($view:expr) => {{
+            let view = $view;
+            let offset = usize::try_from(view.offset()).map_err(|_| {
+                tenferro_tensor::Error::invalid_argument(
+                    "fft_in_place",
+                    "data offset",
+                    "must be nonnegative",
+                )
+            })?;
+            let len = view.n_elements();
+            offset
+                .checked_add(len)
+                .and_then(|end| view.host_storage_mut().ok()?.get_mut(offset..end))
+                .ok_or_else(|| {
+                    tenferro_tensor::Error::invalid_argument(
+                        "fft_in_place",
+                        "data",
+                        "the compact view span lies outside its host storage",
+                    )
+                })?
+        }};
+    }
+    match data {
+        TensorWrite::Tensor(tensor) => match tensor.dtype() {
+            tenferro_tensor::DType::C64 => {
+                in_place_operand::<f64>(tensor)?.with_host_write(|values| run!(values))?
+            }
+            tenferro_tensor::DType::C32 => {
+                in_place_operand::<f32>(tensor)?.with_host_write(|values| run!(values))?
+            }
+            other => Err(crate::tensor_unsupported_dtype(
+                "fft_in_place",
+                other,
+                "C32 or C64",
+            )),
+        },
+        TensorWrite::View(TensorViewMut::C64(mut view)) => run!(view_span!(&mut view)),
+        TensorWrite::View(TensorViewMut::C32(mut view)) => run!(view_span!(&mut view)),
+        TensorWrite::View(view) => Err(crate::tensor_unsupported_dtype(
+            "fft_in_place",
+            view.dtype(),
+            "C32 or C64",
+        )),
+    }
 }
 
 fn validate_spec_input(input: &Tensor, spec: &FftPlanSpec) -> tenferro_tensor::Result<()> {

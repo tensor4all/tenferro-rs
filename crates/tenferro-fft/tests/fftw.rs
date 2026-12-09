@@ -271,3 +271,76 @@ fn threaded_provider_runs_many_lanes_in_parallel_jobs() {
         "expected single-threaded and threaded length-16 plans"
     );
 }
+
+/// `FftExecutor::{fftn,ifftn}_in_place` (#2985) under the installed provider
+/// repeat the pinned numpy values of `tests/fft_in_place.rs`. Skipped with a message when libfftw3 is absent.
+#[test]
+fn in_place_c2c_under_fftw_matches_pinned_numpy_values() {
+    use tenferro_fft::FftnOptions;
+    use tenferro_tensor::{TypedTensorViewMut, TypedTensorWrite};
+    let Some(provider) = load(FftwPlanning::Estimate, NonZeroUsize::MIN) else {
+        eprintln!("skipping: libfftw3 is not installed");
+        return;
+    };
+    let mut engine = CpuEngine::serial();
+    provider.install(&mut engine);
+    let mut executor = FftExecutor::default();
+    let c = Complex64::new;
+    // X = (re + 1j * im).reshape((3, 4), order='F')
+    let re = [
+        1.0, 2.0, 0.0, -1.0, 0.5, 3.0, -2.0, 1.0, 0.0, 1.5, -0.5, 2.0,
+    ];
+    let im = [
+        0.0, -1.0, 0.5, 2.0, 1.0, 0.0, -1.5, 0.25, 1.0, -2.0, 0.0, 0.75,
+    ];
+    let x: Vec<_> = re.iter().zip(im).map(|(&r, i)| c(r, i)).collect();
+    // numpy.fft.fftn(X).flatten(order='F')
+    let fftn = [
+        c(7.5, 1.0),
+        c(-6.232050807568877, -1.0179491924311228),
+        c(-2.767949192431123, -4.482050807568877),
+        c(8.25, 0.25),
+        c(5.725480947161671, 3.493430139592794),
+        c(7.024519052838329, 8.256569860407206),
+        c(-3.5, -2.5),
+        c(-2.6650635094610964, -7.928203230275509),
+        c(1.6650635094610964, 5.928203230275509),
+        c(-0.25, -0.75),
+        c(-2.024519052838329, -0.475480947161671),
+        c(-0.725480947161671, -1.774519052838329),
+    ];
+    // numpy.fft.ifftn(X).flatten(order='F')
+    let ifftn = [
+        c(0.625, 0.08333333333333333),
+        c(-0.23066243270259357, -0.37350423396407306),
+        c(-0.5193375672974063, -0.08482909936926022),
+        c(-0.020833333333333332, -0.0625),
+        c(-0.060456745596805916, -0.1478765877365274),
+        c(-0.16870992106986074, -0.03962341226347258),
+        c(-0.29166666666666663, -0.20833333333333331),
+        c(0.13875529245509136, 0.49401693585629236),
+        c(-0.2220886257884247, -0.660683602522959),
+        c(0.6875, 0.020833333333333332),
+        c(0.5853765877365273, 0.6880474883672671),
+        c(0.47712341226347255, 0.2911191782993995),
+    ];
+    for (inverse, expected) in [(false, &fftn), (true, &ifftn)] {
+        let mut storage = x.clone();
+        let view = TypedTensorViewMut::from_slice([3, 4], [1, 3], 0, &mut storage).unwrap();
+        let data = TypedTensorWrite::from_view(view).into_tensor_write();
+        if inverse {
+            executor
+                .ifftn_in_place(data, &FftnOptions::default(), &mut engine)
+                .unwrap();
+        } else {
+            executor
+                .fftn_in_place(data, &FftnOptions::default(), &mut engine)
+                .unwrap();
+        }
+        for (a, e) in storage.iter().zip(expected.iter()) {
+            assert!((a - e).norm() <= 1e-13 * (1.0 + e.norm()), "{a} != {e}");
+        }
+    }
+    // Two lengths (3, 4) in two directions, planned once each by the provider.
+    assert_eq!(executor.cache_stats().entries, 4);
+}

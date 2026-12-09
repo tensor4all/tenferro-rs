@@ -869,5 +869,21 @@ assert!((v - 1.0).abs() < 1e-12);
             exit_condition: "plan caches owned by the engine for every caller";
             status: retained;
         }
+        E23 {
+            symbols: [
+                "tenferro_fft::FftExecutor::fftn_in_place",
+                "tenferro_fft::FftExecutor::ifftn_in_place",
+                "tenferro_fft::FftExecutor::fft_in_place",
+                "tenferro_fft::FftExecutor::ifft_in_place"
+            ];
+            scope: "complex-to-complex FFTs that overwrite a caller's borrowed CPU buffer, axis by axis (#2985)";
+            category: "in-place | cache owner";
+            owner_module: "tenferro_fft::executor_in_place";
+            distinct_from: "fft_in_place";
+            reason: "not the consuming eager E01 `fft_in_place`: these borrow a `TensorWrite` (owned tensor or a compact view at an offset), need no autodiff, take `FftnOptions` over several axes and accept `n`/`shape` equal to the extents; `_into` reads a separate input and keeps k - 1 full-size intermediates for a k-axis request, which these never create";
+            verification: "tests/fft_in_place.rs: pinned numpy.fft values for fftn/ifftn in every norm, C32, odd length round trip, parity with fftn_into/ifftn_into on serial and parallel 3D grids, the view offset span, validation before any write; tests/in_place_allocations.rs: no grid-sized allocation cold, none at all warmed; tests/fftw.rs: the pinned values under an installed FFTW provider";
+            exit_condition: "a borrowed in-place `Dest` form in the grammar";
+            status: retained;
+        }
     }
 }

@@ -128,6 +128,33 @@ views for an out-of-place kernel. A rejected ownership acquisition must preserve
 a usable original value (boxed only on the error path); subsequent execution
 errors consume the acquired input without rollback. No r2c/c2r or resizing in-place in this contract.
 
+## Borrowed in-place C2C (#2985)
+
+`FftExecutor::{fftn,ifftn,fft,ifft}_in_place` (exception E23) overwrite a
+caller's compact column-major C32/C64 buffer in plain host storage: an owned
+`Tensor` (through its descriptor-bounded host write guard) or a borrowed view,
+of which only `offset..offset + n_elements` is touched. There is no prepare
+step; a warm-up call fills the executor's plan cache and the engine's pool.
+
+A `k`-axis request runs the single-axis in-place lane path
+(`lanes::execute(None, ..)`: gather one lane into per-job pool scratch,
+transform it with RustFFT or the installed FFTW plan, scatter it back) once per
+axis on the same buffer. It creates none of the `k - 1` full-size intermediates
+the `_into` schedule keeps, and no whole-grid pack or copy-back; scratch is
+`jobs * (fft_len + scratch_len)` per axis. Warmed calls up to rank 8 allocate
+nothing (axes and shape live in inline vectors, compactness is read through the
+allocation-free `is_col_major_contiguous`, never `strides()`).
+
+Every argument is checked on all selected axes before the first write: dtype,
+rank, out-of-range or repeated axes, a selected zero extent, `n`/`shape` other
+than the existing extents, placement (device, managed and backend storage are
+`Unsupported`), view compactness, the engine (only `CpuEngine`; CUDA and other
+engines are `Unsupported` with no transfer or `_into` fallback) and the
+installed provider. A zero extent on an unselected axis is a validated no-op.
+The one failure that can still follow a write is the FFTW planner refusing a
+later axis's plan, which the lane path cannot plan ahead; the buffer then holds
+the earlier axes' transforms.
+
 ## Binary operand preparation
 
 Share borrowed/owned broadcast preparation between dynamic and typed runtime

@@ -192,6 +192,7 @@ mod cuda;
 mod eager_ext;
 #[cfg(feature = "autodiff")]
 mod eager_in_place;
+mod executor_in_place;
 mod executor_into;
 mod options;
 pub mod prelude;
