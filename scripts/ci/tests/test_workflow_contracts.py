@@ -38,6 +38,45 @@ def job_block(text: str, job: str) -> str:
     return text[start : start + following.start()] if following else text[start:]
 
 
+def step_script(text: str, job: str, name: str) -> str:
+    """Return the dedented `run:` body of one step, so a test can execute it."""
+
+    lines = job_block(text, job).splitlines()
+    start = next(index for index, line in enumerate(lines) if line.strip() == f"- name: {name}")
+    run = next(index for index in range(start, len(lines)) if lines[index].strip() == "run: |")
+    body: list[str] = []
+    for line in lines[run + 1 :]:
+        if line.strip() and not line.startswith(" " * 10):
+            break
+        body.append(line[10:])
+    return "\n".join(body) + "\n"
+
+
+def run_step(script: str, env: dict[str, str]) -> subprocess.CompletedProcess:
+    """Run one workflow step's script the way Actions does.
+
+    GitHub executes a `run:` under `bash -e` with the step's `env:`. `python3` is
+    stubbed so a test of the workflow never reaches the network; the gate's own
+    decisions are unit-tested in test_edit_noop_gate.py.
+    """
+
+    with tempfile.TemporaryDirectory() as tmp:
+        stub = Path(tmp) / "python3"
+        stub.write_text('#!/bin/sh\necho "stub python3 $*"\n')
+        stub.chmod(0o755)
+        return subprocess.run(
+            ["bash", "-e", "-c", script],
+            cwd=ROOT,
+            env={
+                "PATH": f"{tmp}:{os.environ['PATH']}",
+                "HOME": os.environ.get("HOME", "/tmp"),
+                **env,
+            },
+            capture_output=True,
+            text=True,
+        )
+
+
 # tenferro-rs#2996: a stacked PR whose base is retargeted to `main` is an
 # `edited` pull_request event. A workflow triggered without `edited` starts no
 # run at all for it, so the required contexts it publishes never exist at that
@@ -345,12 +384,20 @@ class WorkflowContractTests(unittest.TestCase):
     # edit without a base change they must not report an unconditional success:
     # branch protection reads the latest run of a context, so that would turn a
     # failed or unfinished validation of the same head green (#3006 review).
-    # The edit branch hands the verdict to the gate that mirrors the last real
-    # run on the head and fails closed without one.
+    # They also must not conclude red on their own account: a body edit a minute
+    # after the push found the real run's gate still queued and reported a
+    # required failure while the push run was passing (#3016, #3021). The edit
+    # branch therefore hands the verdict to the gate that mirrors the last real
+    # run on the head, waiting for it while it has not published one yet.
     UNRELATED_EDIT_NOOP = (
         'if [ "${ACTION}" = edited ] && [ "${BASE_CHANGED}" != true ]; then'
     )
-    EDIT_GATE = 'exec python3 scripts/ci/edit_noop_gate.py --context "{name}"'
+    EDIT_GATE_WAIT_SECONDS = 5400
+    EDIT_GATE = (
+        "exec python3 scripts/ci/edit_noop_gate.py "
+        f"--wait-seconds {EDIT_GATE_WAIT_SECONDS} \\\n"
+        '  --context "{name}"'
+    )
     REQUIRED_CONTEXT_NAMES = {
         "ci-gate": "CI gate (PR workspace tests)",
         "macos": "macOS workspace tests",
@@ -405,9 +452,24 @@ class WorkflowContractTests(unittest.TestCase):
                         branch = re.split(r"^\s*fi$", branch, maxsplit=1, flags=re.MULTILINE)[0]
                         self.assertEqual(
                             [line.strip() for line in branch.strip().splitlines()],
-                            [self.EDIT_GATE.format(name=self.REQUIRED_CONTEXT_NAMES[job])],
+                            [
+                                line.strip()
+                                for line in self.EDIT_GATE.format(
+                                    name=self.REQUIRED_CONTEXT_NAMES[job]
+                                ).splitlines()
+                            ],
                             f"{path}:{job}: an edit must mirror a real run, not exit 0",
                         )
+                        # The gate's wait has to end inside the job's own
+                        # timeout (GitHub's 360-minute default), or a spent
+                        # budget is a cancelled job rather than the gate's message.
+                        timeout = re.search(r"^    timeout-minutes: (\d+)$", block, re.MULTILINE)
+                        if timeout is not None:
+                            self.assertGreater(
+                                int(timeout.group(1)),
+                                self.EDIT_GATE_WAIT_SECONDS // 60,
+                                f"{path}:{job}: the job timeout truncates the gate's wait",
+                            )
                         self.assertIn("GH_TOKEN: ${{ github.token }}", block)
                         self.assertIn(
                             "HEAD_SHA: ${{ github.event.pull_request.head.sha }}", block
@@ -543,6 +605,98 @@ class WorkflowContractTests(unittest.TestCase):
                     if name != "CI GPU gate" and path.endswith("CI_gpu.yml"):
                         continue
                     self.assertIn(f"    name: {name}\n", text)
+
+    # The two jobs that publish a required context, and the step that decides
+    # their disposition.
+    REQUIRED_CONTEXT_STEPS = (
+        ("ci-gate", "Require selected workspace and extension tests"),
+        ("macos", "Report macOS disposition"),
+    )
+    # The environment of a run created by a title or body edit: its entry job was
+    # skipped, so every lane result it needs is `skipped` and both contexts report
+    # through the edit gate.
+    EDIT_EVENT_ENV = {
+        "ACTION": "edited",
+        "BASE_CHANGED": "false",
+        "CHANGE_RESULT": "skipped",
+        "FORK_RESULT": "skipped",
+        "MAINTAINER_RESULT": "skipped",
+        "EXT_RESULT": "skipped",
+        "API_RESULT": "skipped",
+        "MPI_RESULT": "skipped",
+        "RUN_WORKSPACE": "",
+        "RUN_EXTENSIONS": "",
+        "RUN_MACOS": "",
+        "REASON": "no Rust change",
+        "HEAD_SHA": "0" * 40,
+    }
+
+    def required_context_scripts(self) -> list[tuple[str, str, str]]:
+        text = read(".github/workflows/ci-pr-workspace-tests.yml")
+        return [
+            (job, name, step_script(text, job, name))
+            for job, name in self.REQUIRED_CONTEXT_STEPS
+        ]
+
+    def test_a_title_or_body_edit_never_reports_a_failed_context(self) -> None:
+        """An edit run publishes the head's verdict, never a red of its own.
+
+        Run 48213440419 (PR #3016, head 24c61fe2a) and run 48211193125 (PR #3021)
+        were created by a body edit seconds into the real run for the same head;
+        both required contexts concluded FAILURE because the real run's gate job
+        had not been created yet, and both real runs then passed. The disposition
+        steps therefore hand an edit to the mirroring gate instead of failing, and
+        that gate waits for the real run rather than concluding red on a run in
+        progress. A real event keeps failing closed when its classification job
+        has no result.
+        """
+
+        steps = self.required_context_scripts()
+        self.assertEqual([job for job, _, _ in steps], ["ci-gate", "macos"])
+        for job, name, script in steps:
+            with self.subTest(job=job, step=name, event="edit without a base change"):
+                completed = run_step(script, self.EDIT_EVENT_ENV)
+                self.assertEqual(completed.returncode, 0, completed.stderr)
+                self.assertIn("edit_noop_gate.py", completed.stdout)
+                self.assertIn(self.REQUIRED_CONTEXT_NAMES[job], completed.stdout)
+
+            with self.subTest(job=job, step=name, event="base retarget"):
+                # `changes.base` is a real run: its lanes must report, and an
+                # edit gate would hide a classification that never ran.
+                completed = run_step(
+                    script, {**self.EDIT_EVENT_ENV, "BASE_CHANGED": "true"}
+                )
+                self.assertNotEqual(completed.returncode, 0, completed.stdout)
+                self.assertIn("Change classification failed", completed.stdout)
+                self.assertNotIn("edit_noop_gate.py", completed.stdout)
+
+            with self.subTest(job=job, step=name, event="synchronize, no lane result"):
+                # The reported content event keeps failing closed: a real run
+                # whose gate job has no result is a missing validation.
+                completed = run_step(
+                    script, {**self.EDIT_EVENT_ENV, "ACTION": "synchronize"}
+                )
+                self.assertNotEqual(completed.returncode, 0, completed.stdout)
+                self.assertIn("Change classification failed", completed.stdout)
+
+            with self.subTest(job=job, step=name, event="synchronize, lanes passed"):
+                completed = run_step(
+                    script,
+                    {
+                        **self.EDIT_EVENT_ENV,
+                        "ACTION": "synchronize",
+                        "CHANGE_RESULT": "success",
+                        "FORK_RESULT": "success",
+                        "MAINTAINER_RESULT": "skipped",
+                        "EXT_RESULT": "success",
+                        "API_RESULT": "success",
+                        "MPI_RESULT": "success",
+                        "RUN_WORKSPACE": "true",
+                        "RUN_EXTENSIONS": "false",
+                        "RUN_MACOS": "false",
+                    },
+                )
+                self.assertEqual(completed.returncode, 0, completed.stderr)
 
     def test_gpu_gates_start_after_lint_only(self) -> None:
         for path in (".github/workflows/CI_gpu.yml", ".github/workflows/runpod-gpu-test.yml"):
