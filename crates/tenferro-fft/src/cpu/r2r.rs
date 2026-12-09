@@ -12,9 +12,9 @@
 use std::marker::PhantomData;
 use std::mem::MaybeUninit;
 
+use super::{BufferPool, PoolScalar};
 use num_complex::Complex;
 use num_traits::{Float, FromPrimitive, Zero};
-use tenferro_cpu::linalg_interop::{BufferPool, PoolScalar};
 use tenferro_cpu::threadteam::Exec;
 
 use super::lanes::Input;
