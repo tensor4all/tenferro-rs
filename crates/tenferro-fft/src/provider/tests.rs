@@ -477,3 +477,33 @@ fn default_into_is_unsupported_without_allocating_execution() {
         &[Complex64::new(7., 0.); 2]
     );
 }
+
+#[test]
+fn in_place_fft_on_a_non_cpu_engine_is_unsupported_and_leaves_data_unchanged() {
+    use num_complex::Complex64;
+    use tenferro_tensor::{ErrorKind, TensorWrite};
+
+    let values: Vec<_> = (0..6).map(|i| Complex64::new(i as f64, -1.0)).collect();
+    let mut data = Tensor::from_vec_col_major([2, 3], values.clone()).unwrap();
+    let mut session = DefaultFftSession::default();
+    let mut executor = crate::FftExecutor::default();
+    let error = executor
+        .fftn_in_place(
+            TensorWrite::from_tensor(&mut data),
+            &crate::FftnOptions::default(),
+            &mut session,
+        )
+        .unwrap_err();
+    assert_eq!(error.kind(), ErrorKind::Unsupported, "{error}");
+    assert!(error.to_string().contains("CpuEngine only"), "{error}");
+    let error = executor
+        .ifft_in_place(
+            TensorWrite::from_tensor(&mut data),
+            &crate::FftOptions::default(),
+            &mut session,
+        )
+        .unwrap_err();
+    assert_eq!(error.kind(), ErrorKind::Unsupported, "{error}");
+    assert!(session.recorded.is_empty());
+    assert_eq!(data.as_slice::<Complex64>().unwrap(), values.as_slice());
+}

@@ -13,7 +13,7 @@ of which operation declares which output mode is
 | `op(..., exec) -> T` | Default options; the backend allocates the output. |
 | `op_with(..., &opts, exec) -> T` | Explicit `XxxOptions`; the backend allocates the output. |
 | `op_into(..., &opts, exec, dest) -> Result<()>` | Writes into a caller-provided `Dest`, only where the registry declares it. |
-| `op_in_place(...)` | Consuming destructive update (exception E01, in-place FFT). This is separate from `_into`. |
+| `op_in_place(...)` | Destructive update in place: the consuming eager FFT (exception E01) or `FftExecutor`'s C2C FFT on a borrowed CPU buffer (exception E23, no full-size intermediates). This is separate from `_into`. |
 
 Whether an input is owned, borrowed, typed, or a strided view is the receiver
 type (`Tensor`, `TensorRead`, `TypedTensor<T>`, `TypedTensorView<T>`), never a

@@ -108,7 +108,7 @@ Common import recipes:
 
 - `tenferro_einsum::EagerEinsumOps` for eager einsum and `tensordot` (`runtime.with_eager_session(&mut engine, |s| s.einsum(&[&a, &b], "ij,jk->ik"))?`).
 - `tenferro_linalg::EagerLinalgOps` for eager linear algebra (`s.svd(&x)`, `s.solve(&a, &b)`).
-- `tenferro_fft::EagerFftOps` for eager FFTs (`s.fft(&x)`); the consuming `s.fft_in_place(x, &opts)` is the one in-place exception.
+- `tenferro_fft::EagerFftOps` for eager FFTs (`s.fft(&x)`); the consuming `s.fft_in_place(x, &opts)` is the eager in-place exception (E01). `FftExecutor::fftn_in_place` / `ifftn_in_place` (E23) transform a borrowed compact complex CPU buffer in place.
 - Core operations (`s.mul`, `s.reduce_sum`, `s.dot_general_with`, ...) are inherent `EagerSession` methods; no import is needed.
 - `tenferro_ad::{EagerRuntime, Tensor}` for eager values and runtime AD.
 
