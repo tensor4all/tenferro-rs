@@ -169,14 +169,24 @@ impl FftnOptions {
         self.norm = norm;
         self
     }
-
-    /// The axes to transform for an input of `rank`: `axes` when given,
-    /// otherwise every axis (no `shape`) or the last `shape.len()` axes.
-    /// A rank-0 input yields no axis, which the shared validator rejects.
-    pub(crate) fn resolved_axes(&self, rank: usize) -> Vec<isize> {
-        resolve_nd_axes(&self.axes, self.shape.as_deref(), rank)
-    }
 }
+
+/// `resolved_axes` of the N-dimensional option types, which share the
+/// `axes`/`shape` fields and their defaulting rule.
+macro_rules! nd_resolved_axes {
+    ($($options:ty),*) => {$(
+        impl $options {
+            /// The axes to transform for an input of `rank`: `axes` when given,
+            /// otherwise every axis (no `shape`) or the last `shape.len()` axes.
+            /// A rank-0 input yields no axis, which the shared validator rejects.
+            pub(crate) fn resolved_axes(&self, rank: usize) -> Vec<isize> {
+                resolve_nd_axes(&self.axes, self.shape.as_deref(), rank)
+            }
+        }
+    )*};
+}
+
+nd_resolved_axes!(FftnOptions, R2rnOptions, DhtnOptions);
 
 pub(crate) fn resolve_nd_axes(axes: &[isize], shape: Option<&[usize]>, rank: usize) -> Vec<isize> {
     if !axes.is_empty() {
@@ -405,10 +415,6 @@ impl R2rnOptions {
         self.norm = norm;
         self
     }
-
-    pub(crate) fn resolved_axes(&self, rank: usize) -> Vec<isize> {
-        resolve_nd_axes(&self.axes, self.shape.as_deref(), rank)
-    }
 }
 
 /// Options of the one-axis discrete Hartley transform `dht`.
@@ -568,9 +574,5 @@ impl DhtnOptions {
     pub fn norm(mut self, norm: R2rNorm) -> Self {
         self.norm = norm;
         self
-    }
-
-    pub(crate) fn resolved_axes(&self, rank: usize) -> Vec<isize> {
-        resolve_nd_axes(&self.axes, self.shape.as_deref(), rank)
     }
 }

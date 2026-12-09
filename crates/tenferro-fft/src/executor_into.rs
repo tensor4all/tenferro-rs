@@ -442,10 +442,14 @@ impl Schedule {
     }
 }
 
+/// Write one transform into `dest` through a schedule cached in `plans`.
+///
+/// `operation_of` resolves (and dtype-checks) the operation after the
+/// destination mode is checked, so `Dest` errors take precedence.
 fn execute_into(
     input: TensorRead<'_>,
     name: &'static str,
-    operation_of: OperationOf,
+    operation_of: impl FnOnce(&'static str, DType) -> Result<FftOperation>,
     options: Options<'_>,
     plans: &mut FftPlanCache,
     engine: &mut dyn Engine,
@@ -552,53 +556,6 @@ fn dht_operation_for(op: &'static str, dtype: DType) -> Result<FftOperation> {
     Ok(FftOperation::Dht)
 }
 
-fn execute_r2r_or_dht_into(
-    input: TensorRead<'_>,
-    name: &'static str,
-    operation: FftOperation,
-    options: Options<'_>,
-    plans: &mut FftPlanCache,
-    engine: &mut dyn Engine,
-    dest: Dest<TensorWrite<'_>>,
-) -> Result<()> {
-    let dest = overwrite(name, dest)?;
-    crate::validate_operation_dtype(name, operation, input.dtype())?;
-    let mut hash = DefaultHasher::new();
-    operation.hash(&mut hash);
-    input.dtype().hash(&mut hash);
-    input.shape().hash(&mut hash);
-    input.placement().hash(&mut hash);
-    options.hash(&mut hash);
-    let key = ExtensionCacheKey::new(FFT_EXTENSION_FAMILY_ID, "into-schedules", hash.finish());
-    let reusable = input.placement().device.is_none()
-        && input.is_host_memory()
-        && input.allocation_domain().is_none();
-    if reusable {
-        if let Some(schedule) = plans.store_mut().get::<Arc<Mutex<Schedule>>>(&key).cloned() {
-            let mut schedule = schedule.lock().map_err(|_| {
-                tenferro_tensor::Error::runtime_state(name, "FFT schedule cache lock poisoned")
-            })?;
-            if schedule.matches(&input, operation, options) {
-                return with_fft_exec_session(engine, name, |backend| {
-                    schedule.execute(input, name, backend, plans, dest)
-                });
-            }
-        }
-    }
-    let mut schedule = Schedule::new(&input, name, operation, options)?;
-    schedule.validate_destination(name, &dest)?;
-    with_fft_exec_session(engine, name, |backend| {
-        schedule.execute(input, name, backend, plans, dest)
-    })?;
-    if reusable {
-        let bytes = schedule.retained_bytes();
-        plans
-            .store_mut()
-            .put(key, Arc::new(Mutex::new(schedule)), bytes);
-    }
-    Ok(())
-}
-
 pub(crate) fn r2r_into(
     input: TensorRead<'_>,
     name: &'static str,
@@ -607,11 +564,10 @@ pub(crate) fn r2r_into(
     engine: &mut dyn Engine,
     dest: Dest<TensorWrite<'_>>,
 ) -> Result<()> {
-    let operation = r2r_operation_for(name, options.kind, input.dtype())?;
-    execute_r2r_or_dht_into(
+    execute_into(
         input,
         name,
-        operation,
+        |name, dtype| r2r_operation_for(name, options.kind, dtype),
         Options::R2r(options),
         plans,
         engine,
@@ -632,11 +588,10 @@ pub(crate) fn r2rn_into(
         .last()
         .copied()
         .unwrap_or(crate::R2rKind::DctII);
-    let operation = r2r_operation_for(name, kind, input.dtype())?;
-    execute_r2r_or_dht_into(
+    execute_into(
         input,
         name,
-        operation,
+        |name, dtype| r2r_operation_for(name, kind, dtype),
         Options::R2rn(options),
         plans,
         engine,
@@ -652,11 +607,10 @@ pub(crate) fn dht_into(
     engine: &mut dyn Engine,
     dest: Dest<TensorWrite<'_>>,
 ) -> Result<()> {
-    let operation = dht_operation_for(name, input.dtype())?;
-    execute_r2r_or_dht_into(
+    execute_into(
         input,
         name,
-        operation,
+        dht_operation_for,
         Options::Dht(options),
         plans,
         engine,
@@ -672,11 +626,10 @@ pub(crate) fn dhtn_into(
     engine: &mut dyn Engine,
     dest: Dest<TensorWrite<'_>>,
 ) -> Result<()> {
-    let operation = dht_operation_for(name, input.dtype())?;
-    execute_r2r_or_dht_into(
+    execute_into(
         input,
         name,
-        operation,
+        dht_operation_for,
         Options::Dhtn(options),
         plans,
         engine,

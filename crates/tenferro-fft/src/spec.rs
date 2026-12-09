@@ -52,21 +52,21 @@ impl FftNorm {
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
 pub enum R2rKind {
     /// Type-I discrete cosine transform (FFTW `REDFT00`, logical DFT length `2(n - 1)`, `n >= 2`).
-    DctI,
+    DctI = 0,
     /// Type-II discrete cosine transform (FFTW `REDFT10`, logical DFT length `2n`, `n >= 1`).
-    DctII,
+    DctII = 1,
     /// Type-III discrete cosine transform (FFTW `REDFT01`, logical DFT length `2n`, `n >= 1`).
-    DctIII,
+    DctIII = 2,
     /// Type-IV discrete cosine transform (FFTW `REDFT11`, logical DFT length `2n`, `n >= 1`).
-    DctIV,
+    DctIV = 3,
     /// Type-I discrete sine transform (FFTW `RODFT00`, logical DFT length `2(n + 1)`, `n >= 1`).
-    DstI,
+    DstI = 4,
     /// Type-II discrete sine transform (FFTW `RODFT10`, logical DFT length `2n`, `n >= 1`).
-    DstII,
+    DstII = 5,
     /// Type-III discrete sine transform (FFTW `RODFT01`, logical DFT length `2n`, `n >= 1`).
-    DstIII,
+    DstIII = 6,
     /// Type-IV discrete sine transform (FFTW `RODFT11`, logical DFT length `2n`, `n >= 1`).
-    DstIV,
+    DstIV = 7,
 }
 
 impl R2rKind {
@@ -96,6 +96,23 @@ impl R2rKind {
             Self::DstII => Self::DstIII,
             Self::DstIII => Self::DstII,
             Self::DstIV => Self::DstIV,
+        }
+    }
+
+    /// Endpoints `(first, last)` of the axis that the adjoint of this kind
+    /// scales: the unnormalized matrix `A_k` equals the transpose of
+    /// `A_{k.inverse_kind()}` up to a factor 2 on exactly these rows.
+    ///
+    /// The semantic transpose rule doubles these endpoints of the cotangent,
+    /// applies `k.inverse_kind()`, then halves the endpoints of the inverse
+    /// kind.
+    #[cfg(feature = "autodiff")]
+    pub(crate) const fn adjoint_endpoints(self) -> (bool, bool) {
+        match self {
+            Self::DctI => (true, true),
+            Self::DctII => (true, false),
+            Self::DstII => (false, true),
+            Self::DctIII | Self::DctIV | Self::DstI | Self::DstIII | Self::DstIV => (false, false),
         }
     }
 

@@ -17,45 +17,13 @@ use num_complex::Complex;
 use num_traits::{Float, FromPrimitive, Zero};
 use tenferro_cpu::threadteam::Exec;
 
-use super::lanes::Input;
+#[cfg(test)]
+mod tests;
+
+use super::lanes::{Input, JobSlots, Output, MIN_PARALLEL_ELEMENTS};
 use super::{checked_mul, LaneLayout};
 use crate::cache::{cached_real_plan, CachedFftPlanScalar, FftPlanProvider, RealPlan};
 use crate::{fft_op_name, FftOperation, R2rKind, R2rNorm};
-
-const MIN_PARALLEL_ELEMENTS: usize = 32 * 1024;
-
-struct JobSlots<T>(*mut T);
-// SAFETY: `Exec::fork` assigns each job index a disjoint range of the slab and
-// joins all jobs before returning.
-unsafe impl<T: Send> Send for JobSlots<T> {}
-// SAFETY: shared access is only used to carve out disjoint per-job ranges.
-unsafe impl<T: Send> Sync for JobSlots<T> {}
-impl<T> JobSlots<T> {
-    #[allow(clippy::mut_from_ref)]
-    unsafe fn slice(&self, start: usize, len: usize) -> &mut [T] {
-        // SAFETY: caller proves bounds and exclusive ownership for this job.
-        unsafe { std::slice::from_raw_parts_mut(self.0.add(start), len) }
-    }
-}
-
-struct Output<'a, T> {
-    pointer: *mut MaybeUninit<T>,
-    _borrow: PhantomData<&'a mut [MaybeUninit<T>]>,
-}
-// SAFETY: jobs partition the lane domain into disjoint output index sets and
-// join before returning.
-unsafe impl<T: Send> Send for Output<'_, T> {}
-// SAFETY: shared access is only used for disjoint lane writes.
-unsafe impl<T: Send> Sync for Output<'_, T> {}
-impl<T> Output<'_, T> {
-    unsafe fn write(&self, index: usize, value: T) {
-        // SAFETY: caller proves `index` is in bounds and owned exclusively by
-        // the current lane.
-        unsafe {
-            self.pointer.add(index).write(MaybeUninit::new(value));
-        }
-    }
-}
 
 /// Checked real-FFT embedding length for an R2R or DHT transform of length `n`.
 pub(crate) fn embedding_len(operation: FftOperation, n: usize) -> tenferro_tensor::Result<usize> {
@@ -408,6 +376,16 @@ where
     let mut real_lanes = buffers.acquire_zeroed::<T>(real_total);
     let mut complex_lanes = buffers.acquire_zeroed::<Complex<T>>(complex_total);
 
+    let forward = |input: &mut [T], output: &mut [Complex<T>], scratch: &mut [Complex<T>]| {
+        plan.process_with_scratch(input, output, scratch)
+            .map_err(|error| {
+                tenferro_tensor::Error::runtime_state(
+                    op_name,
+                    format!("R2R/DHT real-FFT plan rejected the lane buffers: {error}"),
+                )
+            })
+    };
+
     let run = |job: usize,
                real_storage: &mut [T],
                complex_storage: &mut [Complex<T>]|
@@ -429,13 +407,7 @@ where
                     fill_embedding(operation, fft_len, copy_len, emb_buf, |j| {
                         values[input_base + j * stride]
                     });
-                    plan.process_with_scratch(emb_buf, spectrum, scratch)
-                        .map_err(|error| {
-                            tenferro_tensor::Error::runtime_state(
-                                op_name,
-                                format!("R2R/DHT real-FFT plan rejected the lane buffers: {error}"),
-                            )
-                        })?;
+                    forward(emb_buf, spectrum, scratch)?;
                     for (k, offset) in (0..fft_len).zip((output_base..).step_by(stride)) {
                         let raw = extract_from_spectrum(operation, fft_len, spectrum, k);
                         let val = if scale == T::one() { raw } else { raw * scale };
@@ -450,13 +422,7 @@ where
                     fill_embedding(operation, fft_len, copy_len, emb_buf, |j| {
                         values[input_base + j * stride].re
                     });
-                    plan.process_with_scratch(emb_buf, spectrum, scratch)
-                        .map_err(|error| {
-                            tenferro_tensor::Error::runtime_state(
-                                op_name,
-                                format!("R2R/DHT real-FFT plan rejected the lane buffers: {error}"),
-                            )
-                        })?;
+                    forward(emb_buf, spectrum, scratch)?;
                     for (k, slot) in re_stage.iter_mut().enumerate() {
                         let raw = extract_from_spectrum(operation, fft_len, spectrum, k);
                         *slot = if scale == T::one() { raw } else { raw * scale };
@@ -465,13 +431,7 @@ where
                     fill_embedding(operation, fft_len, copy_len, emb_buf, |j| {
                         values[input_base + j * stride].im
                     });
-                    plan.process_with_scratch(emb_buf, spectrum, scratch)
-                        .map_err(|error| {
-                            tenferro_tensor::Error::runtime_state(
-                                op_name,
-                                format!("R2R/DHT real-FFT plan rejected the lane buffers: {error}"),
-                            )
-                        })?;
+                    forward(emb_buf, spectrum, scratch)?;
                     for ((k, &re_val), offset) in re_stage
                         .iter()
                         .enumerate()

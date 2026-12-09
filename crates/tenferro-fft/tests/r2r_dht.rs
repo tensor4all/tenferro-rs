@@ -1016,3 +1016,128 @@ fn plan_cache_key_does_not_alias_none_and_inverse_or_distinct_kinds_and_lengths(
     );
     let _ = TensorRead::from_tensor(&x);
 }
+
+/// Bitwise equality of two tensors of the same dtype and shape.
+fn assert_same_tensor(actual: &Tensor, expected: &Tensor, ctx: &str) {
+    assert_eq!(actual.dtype(), expected.dtype(), "{ctx}");
+    assert_eq!(actual.shape(), expected.shape(), "{ctx}");
+    match expected.dtype() {
+        DType::F64 => assert_eq!(
+            actual.as_slice::<f64>().unwrap(),
+            expected.as_slice::<f64>().unwrap(),
+            "{ctx}"
+        ),
+        DType::F32 => assert_eq!(
+            actual.as_slice::<f32>().unwrap(),
+            expected.as_slice::<f32>().unwrap(),
+            "{ctx}"
+        ),
+        DType::C64 => assert_eq!(
+            actual.as_slice::<Complex64>().unwrap(),
+            expected.as_slice::<Complex64>().unwrap(),
+            "{ctx}"
+        ),
+        DType::C32 => assert_eq!(
+            actual.as_slice::<Complex32>().unwrap(),
+            expected.as_slice::<Complex32>().unwrap(),
+            "{ctx}"
+        ),
+        other => panic!("{ctx}: unexpected dtype {other:?}"),
+    }
+}
+
+/// The borrowed-view route and both `_into` routes (owned and borrowed input)
+/// of every R2R/DHT dtype return the owned allocating result bit for bit.
+#[test]
+fn r2r_and_dht_borrowed_and_into_routes_match_owned_for_every_dtype() {
+    let mut engine = CpuEngine::serial();
+    let mut executor = FftExecutor::default();
+    let shape = [3usize, 4];
+    let real_f64 = real_samples(12);
+    let real_f32: Vec<f32> = real_f64.iter().map(|&v| v as f32).collect();
+    let cx_c64 = complex_samples(12);
+    let cx_c32: Vec<Complex32> = cx_c64
+        .iter()
+        .map(|z| Complex32::new(z.re as f32, z.im as f32))
+        .collect();
+    let inputs = [
+        (
+            Tensor::from_vec_col_major(shape, real_f64.clone()).unwrap(),
+            TensorView::f64(&shape, &real_f64).unwrap(),
+        ),
+        (
+            Tensor::from_vec_col_major(shape, real_f32.clone()).unwrap(),
+            TensorView::f32(&shape, &real_f32).unwrap(),
+        ),
+        (
+            Tensor::from_vec_col_major(shape, cx_c64.clone()).unwrap(),
+            TensorView::c64(&shape, &cx_c64).unwrap(),
+        ),
+        (
+            Tensor::from_vec_col_major(shape, cx_c32.clone()).unwrap(),
+            TensorView::c32(&shape, &cx_c32).unwrap(),
+        ),
+    ];
+    let r2r_opts = R2rOptions::default()
+        .kind(R2rKind::DstIII)
+        .axis(1)
+        .norm(R2rNorm::Inverse);
+    let dht_opts = DhtOptions::default().axis(0);
+    for (owned, view) in inputs {
+        let ctx = format!("{:?}", owned.dtype());
+        let borrowed = TensorRead::View(view);
+
+        let expected = owned.r2r_with(&r2r_opts, &mut engine).unwrap();
+        let from_view = borrowed.r2r_with(&r2r_opts, &mut engine).unwrap();
+        assert_same_tensor(&from_view, &expected, &format!("{ctx} r2r view"));
+        for (input, route) in [
+            (TensorRead::from_tensor(&owned), "owned"),
+            (borrowed.clone(), "view"),
+        ] {
+            let mut dst = Tensor::full(owned.dtype(), shape, -99.0).unwrap();
+            executor
+                .r2r_into(&input, &r2r_opts, &mut engine, Dest::overwrite(&mut dst))
+                .unwrap();
+            assert_same_tensor(&dst, &expected, &format!("{ctx} r2r_into {route}"));
+        }
+
+        let expected = owned.dht_with(&dht_opts, &mut engine).unwrap();
+        let from_view = borrowed.dht_with(&dht_opts, &mut engine).unwrap();
+        assert_same_tensor(&from_view, &expected, &format!("{ctx} dht view"));
+        let mut dst = Tensor::full(owned.dtype(), shape, -99.0).unwrap();
+        executor
+            .dht_into(&borrowed, &dht_opts, &mut engine, Dest::overwrite(&mut dst))
+            .unwrap();
+        assert_same_tensor(&dst, &expected, &format!("{ctx} dht_into view"));
+    }
+}
+
+/// A transform with at least `32 * 1024` output elements splits its lanes over
+/// a threaded engine's jobs; real and complex inputs match the serial result.
+#[test]
+fn r2r_and_dht_lane_jobs_on_a_threaded_engine_match_serial() {
+    let mut serial = CpuEngine::serial();
+    let mut threaded = CpuEngine::new(tenferro_cpu::Pool::builder().threads(4).build().unwrap());
+    let shape = [8usize, 4096];
+    let count = shape.iter().product();
+    let real = Tensor::from_vec_col_major(shape, real_samples(count)).unwrap();
+    let complex = Tensor::from_vec_col_major(shape, complex_samples(count)).unwrap();
+    let r2r_opts = R2rOptions::default()
+        .kind(R2rKind::DctII)
+        .axis(0)
+        .norm(R2rNorm::Inverse);
+    let dht_opts = DhtOptions::default().axis(0);
+    for input in [&real, &complex] {
+        let ctx = format!("{:?}", input.dtype());
+        assert_same_tensor(
+            &input.r2r_with(&r2r_opts, &mut threaded).unwrap(),
+            &input.r2r_with(&r2r_opts, &mut serial).unwrap(),
+            &format!("{ctx} r2r"),
+        );
+        assert_same_tensor(
+            &input.dht_with(&dht_opts, &mut threaded).unwrap(),
+            &input.dht_with(&dht_opts, &mut serial).unwrap(),
+            &format!("{ctx} dht"),
+        );
+    }
+}
