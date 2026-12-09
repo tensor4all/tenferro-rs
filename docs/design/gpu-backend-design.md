@@ -328,9 +328,16 @@ memory above its release threshold. The next large allocation then mapped that
 memory again. A workload with more distinct shapes than the cache holds paid
 both costs on every miss.
 
-A contraction plan is created with a workspace limit, and that limit is all the
-plan cache keeps of the workspace: each `contract` call borrows a buffer of the
-limit from the runtime's memory pool and drops it once the call is enqueued
+A contraction plan is created with a workspace limit. The limit bounds what the
+plan may use; it is not what a call borrows. Once the plan exists, the plan
+cache keeps the workspace the library reports the plan actually needs
+(`cutensorPlanGetAttribute` with `CUTENSOR_PLAN_REQUIRED_WORKSPACE`, documented
+as the "exact required workspace in bytes that is needed to execute the plan"),
+and the limit only when the library refuses that query
+(`workspace::call_bytes`). The plan is never re-created with
+`CUTENSOR_WORKSPACE_MIN` to save memory: that was measured 1.9x slower on an
+A100 (#3030). Each `contract` call borrows a buffer of that size
+from the runtime's memory pool and drops it once the call is enqueued
 (`cuda/cutensor/workspace.rs::run_with_workspace`). Dropping a pool buffer
 enqueues `cuMemFreeAsync` on the runtime's one stream, after the
 `cutensorContract` that used it, so the release is in stream order and the pool
@@ -351,7 +358,9 @@ counters `cuda/pool_trace.rs` reads — the plan is created with that amount, bu
 never under the minimum and never above the recommendation. With the device's
 free memory unreadable, nothing bounds the recommendation. Each fallback is
 counted per condition on the handle, and with `TENFERRO_CUDA_POOL_TRACE` on it
-prints one `workspace fallback` line naming its condition and numbers. A plan
+prints one `workspace fallback` line naming its condition and numbers. With the
+trace on, every cold plan also prints one `workspace at plan` line with its
+limit, the library's required workspace and the bytes each call borrows. A plan
 built under memory pressure keeps its smaller limit while it stays cached.
 
 Catalogue planners receive validated dtype/layout/operation metadata and

@@ -4,8 +4,8 @@ use std::cell::RefCell;
 use std::rc::Rc;
 
 use super::{
-    available_bytes, plan_limit, run_with_workspace, trace_line, Fallback, FallbackLog, Limit,
-    WorkspacePool,
+    available_bytes, call_bytes, plan_limit, required_trace_line, run_with_workspace, trace_line,
+    Fallback, FallbackLog, Limit, WorkspacePool,
 };
 use crate::cuda::pool_trace::Counters;
 
@@ -406,4 +406,100 @@ fn the_trace_line_names_the_variable_the_condition_and_every_number() {
         fallback: None,
     };
     assert_eq!(trace_line(1, &plain), "");
+}
+
+const MIB: u64 = 1 << 20;
+
+/// A stand-in for the `CUTENSOR_PLAN_REQUIRED_WORKSPACE` query: the plan's answer, or the
+/// library's refusal.
+fn reported(required: Option<u64>) -> Result<u64, String> {
+    required
+        .ok_or_else(|| "cutensorPlanGetAttribute returned CUTENSOR_STATUS_NOT_SUPPORTED".to_owned())
+}
+
+#[test]
+fn a_call_borrows_the_plans_required_workspace_not_its_limit() {
+    // The shape #3030 saw: the DEFAULT estimate is what the kernel needs plus 64 MiB, and the
+    // plan, once created with that limit, reports the smaller amount it needs.
+    let limit = plan_limit(
+        Ok(100 * MIB + 64 * MIB),
+        || -> Result<u64, String> { panic!("the minimum is not asked") },
+        Some(80 << 30),
+    )
+    .expect("the recommendation fits");
+    assert_eq!(limit.bytes, 164 * MIB);
+    let bytes = call_bytes(limit.bytes, reported(Some(100 * MIB)));
+    assert_eq!(bytes, 100 * MIB);
+    // The pool is asked for exactly the required bytes, and the launch runs against them.
+    let mut pool = FakePool::new();
+    assert_eq!(call(&mut pool, bytes, false), Ok(100 * MIB));
+    assert_eq!(
+        pool.events()[0],
+        Event::Take {
+            id: 0,
+            bytes: 100 * MIB
+        }
+    );
+}
+
+#[test]
+fn a_required_workspace_equal_to_the_limit_is_the_limit() {
+    assert_eq!(call_bytes(4096, reported(Some(4096))), 4096);
+}
+
+#[test]
+fn a_required_workspace_of_zero_borrows_nothing() {
+    let bytes = call_bytes(64 * MIB, reported(Some(0)));
+    assert_eq!(bytes, 0);
+    let mut pool = FakePool::new();
+    assert_eq!(call(&mut pool, bytes, false), Ok(0));
+    assert_eq!(pool.reserved_blocks(), 0);
+    assert_eq!(pool.events(), vec![Event::Launch { id: None, bytes: 0 }]);
+}
+
+#[test]
+fn without_a_required_workspace_a_call_borrows_the_limit() {
+    // The query refused: the call borrows what the plan was created with, as before. In
+    // particular it does not fall back to `CUTENSOR_WORKSPACE_MIN`.
+    assert_eq!(call_bytes(164 * MIB, reported(None)), 164 * MIB);
+}
+
+#[test]
+fn a_required_workspace_above_the_limit_is_still_what_the_call_borrows() {
+    // The library documents the reported value as exactly what execution needs; borrowing less
+    // could not run, so the report wins even over the limit.
+    assert_eq!(call_bytes(1000, reported(Some(1500))), 1500);
+}
+
+#[test]
+fn a_required_workspace_below_a_fallback_limit_is_what_the_call_borrows() {
+    // A plan that fell back to the available memory still borrows only what it reports.
+    let limit = plan_limit(
+        Ok(10_000),
+        || -> Result<u64, String> { Ok(1_000) },
+        Some(6_000),
+    )
+    .expect("the minimum is known");
+    assert_eq!(limit.bytes, 6_000);
+    assert_eq!(call_bytes(limit.bytes, reported(Some(2_500))), 2_500);
+}
+
+#[test]
+fn the_required_trace_line_names_the_limit_the_answer_and_the_call_bytes() {
+    assert_eq!(
+        required_trace_line(2, 164 * MIB, &reported(Some(100 * MIB)), 100 * MIB),
+        format!(
+            "tenferro-gpu: TENFERRO_CUDA_POOL_TRACE workspace at plan 2: limit_bytes {} \
+             required_bytes {} call_bytes {}",
+            164 * MIB,
+            100 * MIB,
+            100 * MIB
+        )
+    );
+    assert_eq!(
+        required_trace_line(0, 4096, &reported(None), 4096),
+        "tenferro-gpu: TENFERRO_CUDA_POOL_TRACE workspace at plan 0: limit_bytes 4096 \
+         required_bytes refused \"cutensorPlanGetAttribute returned \
+         CUTENSOR_STATUS_NOT_SUPPORTED\" call_bytes 4096"
+    );
 }

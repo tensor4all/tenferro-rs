@@ -85,6 +85,13 @@ struct Vtable {
         u64,
     ) -> ct::cutensorStatus_t,
     destroy_plan: unsafe extern "C" fn(ct::cutensorPlan_t) -> ct::cutensorStatus_t,
+    plan_get_attribute: unsafe extern "C" fn(
+        ct::cutensorHandle_t,
+        ct::cutensorPlan_t,
+        ct::cutensorPlanAttribute_t,
+        *mut c_void,
+        usize,
+    ) -> ct::cutensorStatus_t,
     contract: unsafe extern "C" fn(
         ct::cutensorHandle_t,
         ct::cutensorPlan_t,
@@ -221,6 +228,16 @@ impl Vtable {
                 destroy_plan: bind!(
                     "cutensorDestroyPlan",
                     unsafe extern "C" fn(ct::cutensorPlan_t) -> ct::cutensorStatus_t
+                ),
+                plan_get_attribute: bind!(
+                    "cutensorPlanGetAttribute",
+                    unsafe extern "C" fn(
+                        ct::cutensorHandle_t,
+                        ct::cutensorPlan_t,
+                        ct::cutensorPlanAttribute_t,
+                        *mut c_void,
+                        usize,
+                    ) -> ct::cutensorStatus_t
                 ),
                 contract: bind!(
                     "cutensorContract",
@@ -450,8 +467,9 @@ struct CachedPlan {
     plan: ct::cutensorPlan_t,
     preference: ct::cutensorPlanPreference_t,
     operation: ct::cutensorOperationDescriptor_t,
-    /// The workspace limit this plan was created with; each call borrows this many bytes
-    /// ([`workspace::run_with_workspace`]).
+    /// The bytes each call of this plan borrows ([`workspace::run_with_workspace`]): the
+    /// plan's `CUTENSOR_PLAN_REQUIRED_WORKSPACE` for a contraction whose library reported it
+    /// ([`workspace::call_bytes`]), otherwise the limit the plan was created with.
     workspace_bytes: u64,
 }
 
@@ -655,6 +673,26 @@ static NO_RECOMMENDATION: std::sync::atomic::AtomicBool = std::sync::atomic::Ato
 fn take_no_recommendation() -> bool {
     #[cfg(test)]
     return NO_RECOMMENDATION.swap(false, std::sync::atomic::Ordering::Relaxed);
+    #[cfg(not(test))]
+    false
+}
+
+/// Make the next contraction plan build treat its `CUTENSOR_PLAN_REQUIRED_WORKSPACE` query as
+/// refused (**crate-private**), so the fallback to the plan's limit can be exercised on a device
+/// whose library always answers. The arm disarms itself once used.
+#[cfg(test)]
+pub(crate) fn arm_no_required_workspace() {
+    NO_REQUIRED_WORKSPACE.store(true, std::sync::atomic::Ordering::Relaxed);
+}
+
+#[cfg(test)]
+static NO_REQUIRED_WORKSPACE: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
+
+/// Whether a test armed [`arm_no_required_workspace`]; always `false` outside tests.
+fn take_no_required_workspace() -> bool {
+    #[cfg(test)]
+    return NO_REQUIRED_WORKSPACE.swap(false, std::sync::atomic::Ordering::Relaxed);
     #[cfg(not(test))]
     false
 }
@@ -1542,24 +1580,37 @@ impl Cutensor {
         if limit.fallback.is_some() && self.pool_trace.is_some() {
             eprintln!("{}", workspace::trace_line(self.cold_plans, &limit));
         }
-        let workspace_bytes = limit.bytes;
         let handle = self.handle;
-        {
+        let required = {
             let mut plan = std::ptr::null_mut();
             let vtable = &self.vtable;
+            let limit_bytes = limit.bytes;
             // SAFETY: the handle and the operation descriptor are live, and the limit is at
             // least the library's minimum whenever it is below the recommendation. Creating a
-            // plan reads no workspace: each call borrows one of `workspace_bytes`.
-            let status = unsafe {
+            // plan reads no workspace. The attribute query reads the plan just created (only
+            // when its creation succeeded) into a live `u64` of exactly the size passed.
+            let (status, required) = unsafe {
                 self.runtime
                     .with_raw_locked(Vec::new(), |_raw| {
-                        (vtable.create_plan)(
+                        let status = (vtable.create_plan)(
                             handle,
                             &mut plan,
                             build.operation,
                             build.preference,
-                            workspace_bytes,
-                        )
+                            limit_bytes,
+                        );
+                        if status != ct::cutensorStatus_t::CUTENSOR_STATUS_SUCCESS {
+                            return (status, None);
+                        }
+                        let mut required = 0u64;
+                        let query = (vtable.plan_get_attribute)(
+                            handle,
+                            plan,
+                            ct::cutensorPlanAttribute_t::CUTENSOR_PLAN_REQUIRED_WORKSPACE,
+                            std::ptr::from_mut(&mut required).cast::<c_void>(),
+                            std::mem::size_of::<u64>(),
+                        );
+                        (status, Some((query, required)))
                     })
                     .map_err(|error| GpuError::Unavailable {
                         detail: error.to_string(),
@@ -1567,6 +1618,28 @@ impl Cutensor {
             };
             check(status, "contract", "cutensorCreatePlan")?;
             build.set_plan(plan);
+            match required {
+                Some((query, required)) if !take_no_required_workspace() => {
+                    check(query, "contract", "cutensorPlanGetAttribute")
+                        .map(|()| required)
+                        .map_err(|error| error.to_string())
+                }
+                _ => Err("injected: no required workspace".to_owned()),
+            }
+        };
+        // Each call borrows what the plan needs, not the limit it may use (#3030 follow-up):
+        // `CUTENSOR_PLAN_REQUIRED_WORKSPACE` when the library reports it, the limit otherwise.
+        let workspace_bytes = workspace::call_bytes(limit.bytes, required.clone());
+        if self.pool_trace.is_some() {
+            eprintln!(
+                "{}",
+                workspace::required_trace_line(
+                    self.cold_plans,
+                    limit.bytes,
+                    &required,
+                    workspace_bytes
+                )
+            );
         }
         Ok(build.into_cached(workspace_bytes))
     }

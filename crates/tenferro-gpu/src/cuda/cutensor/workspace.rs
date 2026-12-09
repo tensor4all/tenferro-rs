@@ -16,6 +16,11 @@
 //! `cuMemGetInfo`'s free bytes, the counters `TENFERRO_CUDA_POOL_TRACE` reads). A plan takes
 //! less than the recommendation only when the recommendation cannot be had, and each such
 //! fallback is recorded with the condition that caused it ([`Fallback`]).
+//!
+//! **Per-call bytes.** The limit bounds the plan; it is not what a call borrows. Once the plan
+//! is created, the library reports the workspace that plan actually needs
+//! (`CUTENSOR_PLAN_REQUIRED_WORKSPACE`), and each call borrows exactly that ([`call_bytes`]).
+//! Only when the library refuses that query does a call borrow the whole limit.
 
 /// Why a plan was created with less than the library's recommendation.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -117,6 +122,42 @@ pub(crate) fn plan_limit<E>(
             }),
         },
     }
+}
+
+/// The bytes each call of a plan borrows, given the `limit` the plan was created with and the
+/// plan's `CUTENSOR_PLAN_REQUIRED_WORKSPACE` attribute as `cutensorPlanGetAttribute` answered
+/// (`Err` with the library's answer when the query was refused).
+///
+/// The limit only bounds what the plan may use: for the recommendation it is the library's
+/// `CUTENSOR_WORKSPACE_DEFAULT` estimate, which can be well above what the chosen kernel needs.
+/// Once the plan exists, the library reports the workspace it actually needs, and that is what a
+/// call borrows. Without that report the call borrows the limit, as before.
+///
+/// The reported value is used as given, even above the limit (which the library documents it
+/// is not): a call that borrows less than the plan needs cannot run, so the library's own
+/// statement of what execution needs wins over the bound the plan was created with.
+pub(crate) fn call_bytes(limit: u64, required: Result<u64, String>) -> u64 {
+    required.unwrap_or(limit)
+}
+
+/// The `TENFERRO_CUDA_POOL_TRACE` line for a cold plan's per-call workspace: the limit it was
+/// created with, the library's `CUTENSOR_PLAN_REQUIRED_WORKSPACE` answer, and what each call
+/// borrows.
+pub(crate) fn required_trace_line(
+    plan: u64,
+    limit: u64,
+    required: &Result<u64, String>,
+    call: u64,
+) -> String {
+    let required = match required {
+        Ok(bytes) => bytes.to_string(),
+        Err(detail) => format!("refused {detail:?}"),
+    };
+    format!(
+        "tenferro-gpu: {} workspace at plan {plan}: limit_bytes {limit} required_bytes \
+         {required} call_bytes {call}",
+        super::super::pool_trace::TRACE_ENV,
+    )
 }
 
 /// The `TENFERRO_CUDA_POOL_TRACE` line for a plan that fell back, numbered by the handle's

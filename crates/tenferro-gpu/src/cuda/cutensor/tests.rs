@@ -186,6 +186,31 @@ fn with_a_recommendation_that_fits_no_plan_falls_back() {
     );
 }
 
+/// A call borrows the plan's `CUTENSOR_PLAN_REQUIRED_WORKSPACE`, never more than the limit the
+/// plan was created with: with the query refused the same shape borrows the limit, and the
+/// product is exact either way.
+#[test]
+#[ignore = "requires CUDA"]
+fn a_call_borrows_the_required_workspace_and_never_more_than_the_limit() {
+    let (_engine, runtime) = device_runtime();
+    let shape = (256, 192, 128);
+    let mut limited = super::Cutensor::new(&runtime).expect("cuTENSOR");
+    super::arm_no_required_workspace();
+    contract_a_product(&runtime, &mut limited, shape);
+    let limit = limited.workspace_bytes();
+    let mut required = super::Cutensor::new(&runtime).expect("cuTENSOR");
+    contract_a_product(&runtime, &mut required, shape);
+    assert!(
+        required.workspace_bytes() <= limit,
+        "required {} above the limit {limit}",
+        required.workspace_bytes()
+    );
+    // The warm call borrows the same amount again.
+    contract_a_product(&runtime, &mut required, shape);
+    assert_eq!(required.warm_hits(), 1);
+    runtime.synchronize().expect("synchronize");
+}
+
 /// A fresh handle has borrowed no contraction workspace yet (#2998).
 #[test]
 #[ignore = "requires CUDA"]

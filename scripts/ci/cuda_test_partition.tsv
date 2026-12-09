@@ -1290,7 +1290,15 @@ host	tenferro-gpu	cuda::live_trace::tests::with_the_variable_unset_or_zero_a_pro
 gpu	tenferro-gpu	cuda::cutensor::tests::a_contraction_gives_its_workspace_back_to_the_pool_after_the_call
 gpu	tenferro-gpu	cuda::cutensor::tests::without_a_recommendation_the_plan_takes_the_minimum_and_records_why
 gpu	tenferro-gpu	cuda::cutensor::tests::with_a_recommendation_that_fits_no_plan_falls_back
+gpu	tenferro-gpu	cuda::cutensor::tests::a_call_borrows_the_required_workspace_and_never_more_than_the_limit
 host	tenferro-gpu	cuda::cutensor::workspace::tests::a_call_borrows_runs_and_releases_in_that_order_and_keeps_nothing
+host	tenferro-gpu	cuda::cutensor::workspace::tests::a_call_borrows_the_plans_required_workspace_not_its_limit
+host	tenferro-gpu	cuda::cutensor::workspace::tests::a_required_workspace_equal_to_the_limit_is_the_limit
+host	tenferro-gpu	cuda::cutensor::workspace::tests::a_required_workspace_of_zero_borrows_nothing
+host	tenferro-gpu	cuda::cutensor::workspace::tests::without_a_required_workspace_a_call_borrows_the_limit
+host	tenferro-gpu	cuda::cutensor::workspace::tests::a_required_workspace_above_the_limit_is_still_what_the_call_borrows
+host	tenferro-gpu	cuda::cutensor::workspace::tests::a_required_workspace_below_a_fallback_limit_is_what_the_call_borrows
+host	tenferro-gpu	cuda::cutensor::workspace::tests::the_required_trace_line_names_the_limit_the_answer_and_the_call_bytes
 host	tenferro-gpu	cuda::cutensor::workspace::tests::a_released_workspace_serves_the_next_call_without_a_new_reservation
 host	tenferro-gpu	cuda::cutensor::workspace::tests::a_failed_launch_still_gives_its_workspace_back
 host	tenferro-gpu	cuda::cutensor::workspace::tests::a_launch_never_runs_against_less_than_the_plans_limit
