@@ -737,16 +737,15 @@ fn device_alloc(
     runtime.pool_allocate(&mut guard, bytes, |pool| pool.alloc_zeroed(bytes, 256))
 }
 
-/// The device's free memory, read through the trace's counters.
-fn device_free(runtime: &crate::cuda::CudaRuntime) -> u64 {
-    crate::cuda::pool_trace::counters(runtime)
-        .device_free_bytes
-        .expect("cuMemGetInfo answers on the test device")
-}
-
 /// A real pool and a failed first attempt: the retry synchronizes, trims the idle block the
 /// pool kept to zero, reports it, and gets the memory. The failure is injected, so the test
 /// does not fill the device and can run beside other device tests.
+///
+/// This is the device test of the retry. A test that provoked a real driver out-of-memory
+/// (free three fifths of the device into the pool, then ask for four fifths) was removed: on
+/// the CI device the driver served that request on the first attempt, releasing the idle
+/// pooled block itself, so whether a real out-of-memory reaches the retry depends on the
+/// driver and cannot be relied on.
 #[test]
 #[ignore = "requires CUDA"]
 fn an_injected_out_of_memory_is_retried_against_the_real_pool() {
@@ -767,37 +766,6 @@ fn an_injected_out_of_memory_is_retried_against_the_real_pool() {
         "the trim returned the idle block: {after:?}"
     );
     drop(buffer);
-}
-
-/// A real out-of-memory: a block of three fifths of the free device is freed into the pool,
-/// which keeps it; a request of four fifths fits neither that block nor the rest of the
-/// device, so the driver refuses it, and the retry after the trim to zero gets it. This test
-/// takes most of the device; the CUDA device lane runs one test at a time
-/// (`scripts/ci/gpu_test_partition.py`, `-j 1`).
-#[test]
-#[ignore = "requires CUDA"]
-fn a_real_out_of_memory_is_retried_once_after_the_pool_trims_to_zero() {
-    let (_engine, runtime) = device_runtime();
-    runtime.trim_pool(0).expect("start from an empty pool");
-    let free = device_free(&runtime);
-    let held = (free / 5 * 3) as usize;
-    let asked = (free / 5 * 4) as usize;
-    drop(device_alloc(&runtime, held).expect("three fifths of the free device"));
-    runtime
-        .synchronize()
-        .expect("the held block's free completes");
-    let before = runtime.pool_reuse_stats();
-    let buffer = device_alloc(&runtime, asked).expect("the retry gets four fifths");
-    let after = runtime.pool_reuse_stats();
-    assert_eq!(
-        after.retries - before.retries,
-        1,
-        "exactly one retry: {after:?}"
-    );
-    assert_eq!(after.retry_failures, before.retry_failures);
-    assert!(after.retry_trimmed_bytes - before.retry_trimmed_bytes >= held as u64);
-    drop(buffer);
-    runtime.trim_pool(0).expect("hand the device back");
 }
 
 /// A workspace block returned to the cache serves the next workspace of more than half its

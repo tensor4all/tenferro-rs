@@ -1315,7 +1315,6 @@ host	tenferro-gpu	cuda::pool_reuse::tests::eviction_returns_the_smaller_blocks_a
 host	tenferro-gpu	cuda::pool_reuse::tests::the_cache_serves_the_smallest_block_more_than_half_used
 host	tenferro-gpu	cuda::pool_reuse::tests::the_idle_model_replays_frees_reuse_and_growth
 gpu	tenferro-gpu	cuda::pool_reuse::tests::a_cached_workspace_block_serves_the_next_workspace_without_growing_the_pool
-gpu	tenferro-gpu	cuda::pool_reuse::tests::a_real_out_of_memory_is_retried_once_after_the_pool_trims_to_zero
 gpu	tenferro-gpu	cuda::pool_reuse::tests::an_injected_out_of_memory_is_retried_against_the_real_pool
 host	tenferro-gpu	cuda::pool_trace::tests::a_step_that_hands_memory_back_reports_a_negative_delta
 host	tenferro-gpu	cuda::pool_trace::tests::an_empty_trace_has_no_peak_and_says_so

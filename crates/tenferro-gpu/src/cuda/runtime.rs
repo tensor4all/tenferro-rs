@@ -246,9 +246,13 @@ const POOL_RELEASE_SHARE_DEN: u128 = 10;
 /// 80 GB, the lower default budget idled 1.26 s of a 5.04 s run (25 %); a 90 % ceiling leaves
 /// 0.04 s. The price is resident memory: a process can hold 51–65 GiB of an 80 GiB card between
 /// runs. The budget is a retention ceiling that gives way under pressure (#2998,
-/// `cuda/pool_reuse.rs`): an allocation that runs out of memory synchronizes the stream, trims the
-/// pool to zero and retries once, and an allocation that grows the pool although its idle bytes
-/// covered the request trims the idle blocks it could not use. A caller that shares the device
+/// `cuda/pool_reuse.rs`): an allocation that runs out of memory hands the cached cuTENSOR
+/// workspace blocks back, synchronizes the stream, trims the pool to zero and retries once. That
+/// is the only trim the backend makes on its own; an allocation that grows the pool although its
+/// idle bytes covered the request is only counted and, with `TENFERRO_CUDA_POOL_TRACE` on,
+/// traced. The pool is not the only retainer: the runtime's workspace cache keeps returned
+/// cuTENSOR workspace blocks (less than twice the largest workspace), which the driver counts as
+/// used and this budget does not bound. A caller that shares the device
 /// with another process, which this process's retry cannot see, still sets
 /// `TENFERRO_CUDA_POOL_RELEASE_MIB` lower or calls [`CudaRuntime::trim_pool`].
 fn pool_release_threshold_bytes(total_memory_bytes: u64) -> usize {
@@ -1014,11 +1018,15 @@ impl CudaRuntime {
         self.inner.pool_release_threshold
     }
 
-    /// Return idle pool memory above `keep_bytes` to the driver now.
+    /// Return idle pool memory above `keep_bytes` to the driver now, after first handing every
+    /// cached cuTENSOR workspace block back to the pool.
     ///
     /// The pool trims itself at the threshold recorded by
     /// [`Self::pool_release_threshold_bytes`]; this is the explicit clear that a caller uses to
-    /// give device memory back, for example before handing the device to another library.
+    /// give device memory back, for example before handing the device to another library. It
+    /// also drains the runtime's workspace cache (`cuda/pool_reuse.rs`, #2998), whose blocks
+    /// the pool counts as used and would otherwise not trim, so the next contraction after this
+    /// call allocates its workspace from the pool again.
     ///
     /// # Errors
     ///

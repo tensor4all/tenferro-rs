@@ -1,19 +1,26 @@
 //! The contraction workspace: the limit a plan is created with, and the buffer each call
 //! borrows (#2998).
 //!
-//! **Lifetime.** A contraction borrows its workspace from the runtime's memory pool when it
-//! runs and gives it back when it has been enqueued: [`run_with_workspace`] owns the buffer for
-//! exactly one launch and drops it afterwards. Dropping a pool buffer enqueues
-//! `cuMemFreeAsync` on the runtime's one stream, after the `cutensorContract` that used it, so
-//! the release is in stream order and the pool can hand the same bytes to the next call. The
-//! handle keeps no workspace between calls; only the plan cache (host-side cuTENSOR handles
-//! and the limit each plan was created with) outlives a call.
+//! **Lifetime.** A contraction borrows its workspace when it runs and gives it back when it has
+//! been enqueued: [`run_with_workspace`] owns the buffer for exactly one launch and drops it
+//! afterwards. The buffer comes from the runtime's workspace cache (`IdleCache` in
+//! `cuda/pool_reuse.rs`) when a cached block holds it best fit, and otherwise from the memory
+//! pool. Dropping it does not free it: the block goes back to the workspace cache, and the
+//! next contraction whose workspace it fits reuses it. That reuse is in stream order, because
+//! the `cutensorContract` that used the block and every later use of it are enqueued on the
+//! runtime's one stream. A cached block returns to the driver's pool (`cuMemFreeAsync`) only
+//! when a larger workspace the cache cannot serve evicts the blocks smaller than it, when an
+//! allocation runs out of memory and its retry drains the cache, or when
+//! `CudaRuntime::trim_pool` drains it. The handle itself keeps no workspace between calls;
+//! the plan cache (host-side cuTENSOR handles and the limit each plan was created with) and
+//! the runtime's workspace cache outlive a call.
 //!
 //! **Limit.** [`plan_limit`] decides a plan's limit from what is known when the plan is built,
 //! never from a constant: the library's recommendation (`CUTENSOR_WORKSPACE_DEFAULT`), its
-//! minimum (`CUTENSOR_WORKSPACE_MIN`, asked only on a fallback), and the memory the pool and
-//! the device can still supply at that moment (the pool's idle reserved bytes plus
-//! `cuMemGetInfo`'s free bytes, the counters `TENFERRO_CUDA_POOL_TRACE` reads). A plan takes
+//! minimum (`CUTENSOR_WORKSPACE_MIN`, asked only on a fallback), and the memory the pool, the
+//! workspace cache and the device can still supply at that moment (the pool's idle reserved
+//! bytes plus `cuMemGetInfo`'s free bytes, the counters `TENFERRO_CUDA_POOL_TRACE` reads, plus
+//! the bytes of the cached workspace blocks, which the pool counts as used). A plan takes
 //! less than the recommendation only when the recommendation cannot be had, and each such
 //! fallback is recorded with the condition that caused it ([`Fallback`]).
 
@@ -27,11 +34,13 @@ pub(crate) enum Fallback {
         detail: String,
     },
     /// The recommendation is more than the pool's idle reserved bytes plus the device's free
-    /// bytes when the plan was built, so it could not be allocated then.
+    /// bytes plus the cached workspace blocks when the plan was built, so it could not be
+    /// allocated then.
     RecommendationExceedsAvailable {
         /// `CUTENSOR_WORKSPACE_DEFAULT`'s estimate.
         recommended: u64,
-        /// Pool idle reserved bytes plus device free bytes when the plan was built.
+        /// Pool idle reserved bytes plus device free bytes plus cached workspace bytes when the
+        /// plan was built.
         available: u64,
     },
 }
@@ -60,6 +69,10 @@ pub(crate) struct Limit {
 
 /// The workspace memory the pool and the device can still supply: the pool's idle reserved
 /// bytes plus the device's free bytes, or `None` when the device's free memory is unknown.
+///
+/// The caller (`cuda/cutensor.rs`) adds the bytes of the cached workspace blocks, which the
+/// pool counts as used but which serve a workspace, so the `available` a plan is built with
+/// and a fallback reports includes them.
 ///
 /// The idle reserved bytes are an upper bound for one allocation (the pool reports no largest
 /// free block), so this is the most a workspace could be served from, not a promise.
@@ -192,7 +205,8 @@ pub(crate) trait WorkspacePool {
 /// `launch` receives `None` for a zero-byte limit (the library takes a null workspace then), and
 /// otherwise a buffer of at least `bytes`, so a plan never runs against less than the limit it
 /// was created with. The buffer is dropped when `launch` returns, success or failure: in
-/// production that enqueues its `cuMemFreeAsync` after the launch on the same stream.
+/// production that returns the block to the runtime's workspace cache, where the next launch
+/// on the same stream can take it.
 ///
 /// # Errors
 ///
