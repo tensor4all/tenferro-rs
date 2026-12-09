@@ -1266,7 +1266,7 @@ host	tenferro-gpu	cuda::structural::tests::a_dense_destination_order_exists_only
 host	tenferro-gpu	cuda::structural::tests::the_benchmark_permutations_the_tiled_transpose_addresses
 host	tenferro-gpu	cuda::structural::tests::a_source_run_past_the_default_grid_plans_with_the_wide_tile
 gpu	tenferro-gpu	cuda::structural::tests::a_wide_reversal_reads_through_the_vendor_permutation
-gpu	tenferro-gpu	cuda::structural::tests::a_reversal_past_rank_24_reads_through_the_vendor_permutation
+gpu	tenferro-gpu	cuda::structural::tests::a_reversal_at_the_by_value_limit_keeps_the_native_entries
 gpu	tenferro-gpu	cuda::structural::tests::a_wide_reversal_is_written_into_a_reused_destination
 gpu	tenferro-gpu	cuda::structural::tests::a_wide_cyclic_rotation_stays_on_the_tiled_transpose
 gpu	tenferro-gpu	cuda::structural::tests::a_refused_vendor_plan_leaks_no_native_handle
