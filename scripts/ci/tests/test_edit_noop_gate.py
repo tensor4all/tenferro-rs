@@ -1,6 +1,15 @@
 import unittest
+from unittest import mock
 
-from scripts.ci.edit_noop_gate import ENTRY_JOB, decide
+from scripts.ci.edit_noop_gate import (
+    ENTRY_JOB,
+    FAILURE,
+    PENDING,
+    SUCCESS,
+    _gh_lines,
+    decide,
+    wait_for_verdict,
+)
 
 CONTEXT = "CI gate (PR workspace tests)"
 
@@ -25,46 +34,174 @@ class EditNoopGateTests(unittest.TestCase):
         return decide(runs, lambda run_id: jobs[run_id], context=CONTEXT, current_run_id=current)
 
     def test_mirrors_a_successful_real_run(self) -> None:
-        ok, reason = self.check([run(1, "t1")], {1: real("success")})
-        self.assertTrue(ok, reason)
+        state, reason = self.check([run(1, "t1")], {1: real("success")})
+        self.assertEqual(state, SUCCESS, reason)
 
-    def test_fails_closed_on_a_failed_real_run(self) -> None:
-        ok, reason = self.check([run(1, "t1")], {1: real("failure")})
-        self.assertFalse(ok)
+    def test_a_failed_real_run_is_reported(self) -> None:
+        state, reason = self.check([run(1, "t1")], {1: real("failure")})
+        self.assertEqual(state, FAILURE)
         self.assertIn("concluded failure", reason)
 
-    def test_fails_closed_while_the_real_run_is_in_progress(self) -> None:
-        ok, reason = self.check(
-            [run(1, "t1", "in_progress")], {1: real(None, status="queued")}
-        )
-        self.assertFalse(ok)
+    def test_a_cancelled_real_run_is_reported(self) -> None:
+        state, _ = self.check([run(1, "t1")], {1: real("cancelled")})
+        self.assertEqual(state, FAILURE)
+
+    def test_waits_without_concluding_on_a_run_still_running_the_context(self) -> None:
+        # The reported defect: a body edit a minute after the push found the
+        # real run's gate job queued and concluded red (#3016, #3021).
+        state, reason = self.check([run(1, "t1", "in_progress")], {1: real(None, status="queued")})
+        self.assertEqual(state, PENDING, reason)
         self.assertIn("still queued", reason)
 
-    def test_fails_closed_before_a_real_run_created_its_jobs(self) -> None:
-        ok, reason = self.check([run(1, "t1", "queued")], {1: []})
-        self.assertFalse(ok)
+    def test_waits_before_a_real_run_created_its_jobs(self) -> None:
+        # `needs` jobs only appear once their dependencies finish.
+        state, reason = self.check([run(1, "t1", "queued")], {1: []})
+        self.assertEqual(state, PENDING, reason)
         self.assertIn("not created its jobs", reason)
 
-    def test_fails_closed_without_any_real_run(self) -> None:
-        ok, reason = self.check([run(1, "t1")], {1: EDIT})
-        self.assertFalse(ok)
+    def test_waits_before_the_needs_job_of_the_context_exists(self) -> None:
+        state, reason = self.check(
+            [run(1, "t1", "in_progress")], {1: [job(ENTRY_JOB, None, status="in_progress")]}
+        )
+        self.assertEqual(state, PENDING, reason)
+        self.assertIn("has no `CI gate (PR workspace tests)` job yet", reason)
+
+    def test_waits_while_no_real_run_is_recorded_yet(self) -> None:
+        state, reason = self.check([run(1, "t1")], {1: EDIT})
+        self.assertEqual(state, PENDING, reason)
         self.assertIn("no real (non-edit) run", reason)
 
     def test_an_earlier_edit_success_is_not_a_validation(self) -> None:
         # A chain of edits must not vouch for itself: the earlier edit run's
         # success is skipped, and the real failure behind it decides.
-        ok, _ = self.check([run(1, "t1"), run(2, "t2")], {1: real("failure"), 2: EDIT})
-        self.assertFalse(ok)
+        state, _ = self.check([run(1, "t1"), run(2, "t2")], {1: real("failure"), 2: EDIT})
+        self.assertEqual(state, FAILURE)
 
     def test_the_latest_real_run_decides(self) -> None:
-        ok, _ = self.check([run(1, "t1"), run(2, "t2")], {1: real("success"), 2: real("cancelled")})
-        self.assertFalse(ok)
-        ok, _ = self.check([run(1, "t1"), run(2, "t2")], {1: real("failure"), 2: real("success")})
-        self.assertTrue(ok)
+        state, _ = self.check([run(1, "t1"), run(2, "t2")], {1: real("success"), 2: real("cancelled")})
+        self.assertEqual(state, FAILURE)
+        state, _ = self.check([run(1, "t1"), run(2, "t2")], {1: real("failure"), 2: real("success")})
+        self.assertEqual(state, SUCCESS)
 
     def test_the_current_run_is_ignored(self) -> None:
-        ok, _ = self.check([run(1, "t1"), run(99, "t9")], {1: real("success")}, current=99)
-        self.assertTrue(ok)
+        state, _ = self.check([run(1, "t1"), run(99, "t9")], {1: real("success")}, current=99)
+        self.assertEqual(state, SUCCESS)
+
+
+class WaitForVerdictTests(unittest.TestCase):
+    def loop(self, verdicts, *, wait_seconds: float = 600, poll_seconds: float = 20):
+        """Drive the wait loop over a scripted sequence of evaluations."""
+
+        pending = [verdict for verdict in verdicts if verdict[0] != PENDING]
+        self.assertLessEqual(len(pending), 1, "a scripted verdict must be the last step")
+        calls = iter(verdicts)
+        clock = {"now": 0.0}
+        slept: list[float] = []
+        logged: list[str] = []
+
+        def evaluate():
+            verdict = next(calls)
+            if verdict[0] == PENDING:
+                clock["now"] += poll_seconds
+            return verdict
+
+        state, reason = wait_for_verdict(
+            evaluate,
+            wait_seconds=wait_seconds,
+            poll_seconds=poll_seconds,
+            sleep=slept.append,
+            now=lambda: clock["now"],
+            log=logged.append,
+        )
+        return state, reason, slept, logged
+
+    def test_a_real_run_that_finishes_success_reports_success(self) -> None:
+        state, reason, slept, logged = self.loop(
+            [(PENDING, "`CI gate (PR workspace tests)` is still queued in run 48213432103"),
+             (PENDING, "run 48213432103 has no `CI gate (PR workspace tests)` job yet"),
+             (SUCCESS, "`CI gate (PR workspace tests)` concluded success in run 48213432103")]
+        )
+        self.assertEqual(state, SUCCESS, reason)
+        self.assertEqual(len(slept), 2)
+        self.assertEqual(len(logged), 2)
+        self.assertIn("still queued", logged[0])
+
+    def test_a_real_run_that_fails_is_reported_without_waiting_after_it(self) -> None:
+        state, reason, slept, _ = self.loop(
+            [(PENDING, "still running"),
+             (FAILURE, "`CI gate (PR workspace tests)` concluded failure in run 1")]
+        )
+        self.assertEqual(state, FAILURE)
+        self.assertIn("concluded failure", reason)
+        self.assertEqual(len(slept), 1)
+
+    def test_a_verdict_already_present_is_reported_immediately(self) -> None:
+        state, reason, slept, _ = self.loop(
+            [(SUCCESS, "`CI gate (PR workspace tests)` concluded success in run 1")]
+        )
+        self.assertEqual(state, SUCCESS, reason)
+        self.assertEqual(slept, [])
+
+    def test_a_spent_wait_budget_is_the_only_failure_of_a_pending_run(self) -> None:
+        state, reason, _, logged = self.loop(
+            [(PENDING, "`CI gate (PR workspace tests)` is still queued in run 1")] * 100,
+            wait_seconds=60,
+            poll_seconds=20,
+        )
+        self.assertEqual(state, FAILURE)
+        self.assertIn("still queued", reason)
+        self.assertIn("within 1 minutes", reason)
+        self.assertEqual(len(logged), 2)
+
+    def test_a_transient_lookup_failure_does_not_conclude_the_gate(self) -> None:
+        verdicts = iter(
+            [RuntimeError("502"), RuntimeError("empty body"),
+             (SUCCESS, "`CI gate (PR workspace tests)` concluded success in run 1")]
+        )
+        slept: list[float] = []
+
+        def evaluate():
+            verdict = next(verdicts)
+            if isinstance(verdict, RuntimeError):
+                raise verdict
+            return verdict
+
+        state, reason = wait_for_verdict(
+            evaluate, wait_seconds=600, sleep=slept.append, now=lambda: 0.0, log=lambda _: None
+        )
+        self.assertEqual(state, SUCCESS, reason)
+
+    def test_a_persistent_lookup_failure_ends_the_wait(self) -> None:
+        slept: list[float] = []
+
+        def evaluate():
+            raise RuntimeError("gh api failed")
+
+        state, reason = wait_for_verdict(
+            evaluate, wait_seconds=600, sleep=slept.append, now=lambda: 0.0, log=lambda _: None
+        )
+        self.assertEqual(state, FAILURE)
+        self.assertIn("lookup failed 5 times", reason)
+
+
+class GhApiRetryTests(unittest.TestCase):
+    def test_a_transient_failure_inside_a_tick_is_retried(self) -> None:
+        failed = mock.Mock(returncode=1, stdout="", stderr="502 Bad Gateway")
+        passed = mock.Mock(returncode=0, stdout='{"id": 7}\n', stderr="")
+        with mock.patch(
+            "scripts.ci.edit_noop_gate.subprocess.run", side_effect=[failed, passed]
+        ) as run_mock:
+            self.assertEqual(
+                _gh_lines("repos/o/r/actions/runs", ".workflow_runs[]", sleep=lambda _: None),
+                [{"id": 7}],
+            )
+        self.assertEqual(run_mock.call_count, 2)
+
+    def test_a_persistent_failure_raises_rather_than_reporting_a_list(self) -> None:
+        failed = mock.Mock(returncode=1, stdout="", stderr="502 Bad Gateway")
+        with mock.patch("scripts.ci.edit_noop_gate.subprocess.run", return_value=failed):
+            with self.assertRaises(RuntimeError):
+                _gh_lines("repos/o/r/actions/runs", ".workflow_runs[]", sleep=lambda _: None)
 
 
 if __name__ == "__main__":

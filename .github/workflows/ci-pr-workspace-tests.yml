@@ -11,7 +11,8 @@ on:
     # head (#2996). A title or body edit also arrives as `edited` without
     # `changes.base`; the job conditions below turn that one away, while the two
     # jobs that publish a required context mirror the last real run's verdict on
-    # this head (scripts/ci/edit_noop_gate.py) and fail closed without one.
+    # this head (scripts/ci/edit_noop_gate.py), waiting for that run while it is
+    # still validating the head rather than concluding red on their own (#3016).
     types: [opened, synchronize, reopened, edited]
   # No `push` trigger: the PR head already passed these jobs. The nightly run on
   # main is the full (macOS included) validation and the run that saves the
@@ -447,10 +448,13 @@ jobs:
     needs: [changes, ci-fork, ci-maintainer, extensions, api-surface, mpi]
     # No base-retarget guard here: this job publishes a required context, and a
     # required job never disappears (docs/design/change-aware-ci.md). An edit
-    # without a base change mirrors the last real run's `ci-gate` on this head
-    # and fails closed when there is none.
+    # without a base change mirrors the last real run's `ci-gate` on this head,
+    # waiting for it while it is still running, and fails closed only when that
+    # run concludes the context red or publishes no verdict in the wait budget.
     if: always()
     runs-on: ubuntu-24.04
+    # No job timeout: the edit gate's own 90-minute wait (below) is far inside
+    # the 360-minute default, and a real run keeps the default it always had.
     permissions:
       actions: read
       contents: read
@@ -476,7 +480,8 @@ jobs:
           RUN_EXTENSIONS: ${{ needs.changes.outputs.run_extensions }}
         run: |
           if [ "${ACTION}" = edited ] && [ "${BASE_CHANGED}" != true ]; then
-            exec python3 scripts/ci/edit_noop_gate.py --context "CI gate (PR workspace tests)"
+            exec python3 scripts/ci/edit_noop_gate.py --wait-seconds 5400 \
+              --context "CI gate (PR workspace tests)"
           fi
           if [ "${CHANGE_RESULT}" != success ]; then
             echo "Change classification failed: ${CHANGE_RESULT}"
@@ -505,7 +510,8 @@ jobs:
     needs: changes
     # As with `ci-gate`: a required context keeps reporting. The guard lives in
     # the disposition step, which for an edit that carries no base change mirrors
-    # the last real run's `macos` on this head and fails closed without one.
+    # the last real run's `macos` on this head - waiting for it while it is still
+    # running - and fails closed only without a verdict.
     if: always()
     runs-on: ${{ needs.changes.result == 'success' && needs.changes.outputs.run_macos == 'true' && 'macos-15' || 'ubuntu-24.04' }}
     permissions:
@@ -543,7 +549,8 @@ jobs:
           REASON: ${{ needs.changes.outputs.reason }}
         run: |
           if [ "${ACTION}" = edited ] && [ "${BASE_CHANGED}" != true ]; then
-            exec python3 scripts/ci/edit_noop_gate.py --context "macOS workspace tests"
+            exec python3 scripts/ci/edit_noop_gate.py --wait-seconds 5400 \
+              --context "macOS workspace tests"
           fi
           if [ "${CHANGE_RESULT}" != success ]; then
             echo "Change classification failed: ${CHANGE_RESULT}"

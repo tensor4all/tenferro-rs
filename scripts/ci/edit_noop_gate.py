@@ -1,17 +1,27 @@
 #!/usr/bin/env python3
-"""Mirror the last real validation of a required context on a PR head edit.
+"""Publish the required contexts on a pull request edit that changes no content.
 
 A pull request title or body edit is an `edited` event without `changes.base`.
 `ci-pr-workspace-tests.yml` starts no lane for it, but its required contexts
 (`CI gate (PR workspace tests)`, `macOS workspace tests`) still report, and
 branch protection reads the latest check run of each context. Reporting an
-unconditional success there would turn a failed or unfinished validation of the
-same head green (tenferro-rs#3006 review). This gate therefore succeeds only
-when the latest real run of the workflow on the head - one whose entry job
-`Select validation matrix` actually ran - already concluded the same context
-with `success`, and fails closed otherwise (failed, cancelled, in progress or
-absent), naming what is missing. A later real run republishes the context
-itself, so a closed edit gate never outlives the validation it waited for.
+unconditional success there would turn a failed validation of the same head
+green (tenferro-rs#3006 review), and reporting an unconditional failure turns a
+head that is still being validated - or that already passed - red
+(tenferro-rs#3016, #3021).
+
+This gate therefore mirrors the conclusion of the same context in the latest
+real (non-edit) run on the head: `success` when that run concluded it with
+`success`, `failure` when it concluded anything else, and *waiting* when that
+run has not concluded it yet. A validation that is still running is not a
+verdict, so the gate polls the Actions API until the run publishes one, up to
+`--wait-seconds`; jobs with `needs` are created only once their dependencies
+finish, so "no such job yet" is the normal state of a run in progress and is
+waited on, not failed. A body edit pushed a minute after the head's last push
+therefore reports the same verdict as the push run, a few minutes later,
+instead of a red context of its own. A lookup failure never concludes the gate
+red on its own: the tick is retried, and only a run of consecutive failures
+ends the wait early.
 """
 
 from __future__ import annotations
@@ -21,14 +31,28 @@ import json
 import os
 import subprocess
 import sys
+import time
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from typing import Any
 
 ENTRY_JOB = "Select validation matrix"
 WORKFLOW = "ci-pr-workspace-tests.yml"
 
+# The gate job carries `timeout-minutes: 100`, twenty minutes above this budget,
+# so the wait always ends with this script's message rather than a cancelled job.
+DEFAULT_WAIT_SECONDS = 90 * 60
+DEFAULT_POLL_SECONDS = 20.0
+# A transient `gh api` failure (a 5xx, an empty body) is not a verdict; five
+# consecutive failed ticks are, because then the wait cannot make progress.
+MAX_LOOKUP_FAILURES = 5
+
+SUCCESS = "success"
+FAILURE = "failure"
+PENDING = "pending"
+
 Run = Mapping[str, Any]
 Job = Mapping[str, Any]
+Verdict = tuple[str, str]
 
 
 def _started(run: Run) -> str:
@@ -43,8 +67,12 @@ def decide(
     context: str,
     current_run_id: int | None,
     entry_job: str = ENTRY_JOB,
-) -> tuple[bool, str]:
-    """Return whether the edit may report success, and why."""
+) -> Verdict:
+    """Return the verdict the edit may publish, and why.
+
+    `success`/`failure` mirror the latest real run on the head; `pending` means
+    that run has not published `context` yet and the caller must keep waiting.
+    """
 
     ordered = sorted(
         (run for run in runs if int(run["id"]) != current_run_id),
@@ -55,34 +83,76 @@ def decide(
         jobs = jobs_of(int(run["id"]))
         entry = next((job for job in jobs if job.get("name") == entry_job), None)
         if entry is None or entry.get("conclusion") == "skipped":
-            # Another edit run (its entry job was skipped) or a run whose jobs
-            # are not created yet; neither validated this head.
             if entry is None and run.get("status") != "completed":
-                return False, (
-                    f"run {run['id']} on this head has not created its jobs yet; "
-                    f"`{context}` is not validated"
+                # The run that validates this head has not created its `needs`
+                # jobs yet (`Select validation matrix` has no dependencies, but a
+                # run's job records appear with it). Not a verdict: wait.
+                return PENDING, (
+                    f"run {run['id']} on this head has not created its jobs yet"
                 )
+            # A run whose entry job was skipped is another edit (or a run whose
+            # lanes were turned away): it validated nothing.
             continue
-        job = next((job for job in jobs if job.get("name") == context), None)
         where = f"run {run['id']} ({run.get('html_url', 'no url')})"
+        job = next((job for job in jobs if job.get("name") == context), None)
         if job is None:
-            return False, f"{where} has no `{context}` job yet"
+            # `needs` creates a job only after its dependencies finish; the
+            # gate has not been published yet in this run.
+            return PENDING, f"{where} has no `{context}` job yet"
         if job.get("status") != "completed":
-            return False, f"`{context}` is still {job.get('status')} in {where}"
+            return PENDING, f"`{context}` is still {job.get('status')} in {where}"
         if job.get("conclusion") != "success":
-            return False, f"`{context}` concluded {job.get('conclusion')} in {where}"
-        return True, f"`{context}` concluded success in {where}"
-    return False, f"no real (non-edit) run of `{context}` exists on this head"
+            return FAILURE, f"`{context}` concluded {job.get('conclusion')} in {where}"
+        return SUCCESS, f"`{context}` concluded success in {where}"
+    return PENDING, f"no real (non-edit) run of `{context}` exists on this head yet"
 
 
-def _gh_lines(path: str, jq: str) -> list[dict[str, Any]]:
-    output = subprocess.run(
-        ["gh", "api", "--paginate", path, "--jq", jq],
-        check=True,
-        capture_output=True,
-        text=True,
-    ).stdout
-    return [json.loads(line) for line in output.splitlines() if line.strip()]
+def wait_for_verdict(
+    evaluate: Callable[[], Verdict],
+    *,
+    wait_seconds: float,
+    poll_seconds: float = DEFAULT_POLL_SECONDS,
+    sleep: Callable[[float], None] = time.sleep,
+    now: Callable[[], float] = time.monotonic,
+    log: Callable[[str], None] = print,
+) -> Verdict:
+    """Poll `evaluate` until it reports a verdict or the wait budget is spent."""
+
+    deadline = now() + wait_seconds
+    failures = 0
+    while True:
+        try:
+            state, reason = evaluate()
+            failures = 0
+        except RuntimeError as error:
+            failures += 1
+            if failures >= MAX_LOOKUP_FAILURES:
+                return FAILURE, f"the Actions API lookup failed {failures} times: {error}"
+            state, reason = PENDING, f"the Actions API lookup failed ({error})"
+        if state != PENDING:
+            return state, reason
+        if now() >= deadline:
+            minutes = int(wait_seconds // 60)
+            return FAILURE, f"{reason}, and no verdict arrived within {minutes} minutes"
+        log(f"Waiting for the real validation of this head: {reason}.")
+        sleep(poll_seconds)
+
+
+def _gh_lines(path: str, jq: str, *, attempts: int = 3, sleep=time.sleep) -> list[dict[str, Any]]:
+    """Read a paginated `gh api` list, retrying a transient failure in the tick."""
+
+    for attempt in range(1, attempts + 1):
+        completed = subprocess.run(
+            ["gh", "api", "--paginate", path, "--jq", jq],
+            capture_output=True,
+            text=True,
+        )
+        if completed.returncode == 0:
+            return [json.loads(line) for line in completed.stdout.splitlines() if line.strip()]
+        if attempt == attempts:
+            raise RuntimeError(f"`gh api {path}` failed: {completed.stderr.strip()}")
+        sleep(float(attempt) * 2)
+    raise AssertionError("unreachable")
 
 
 def main(argv: Sequence[str] | None = None) -> int:
@@ -92,25 +162,37 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser.add_argument("--head-sha", default=os.environ.get("HEAD_SHA"))
     parser.add_argument("--run-id", type=int, default=int(os.environ.get("GITHUB_RUN_ID", "0")))
     parser.add_argument("--workflow", default=WORKFLOW)
+    parser.add_argument(
+        "--wait-seconds",
+        type=float,
+        default=float(os.environ.get("EDIT_GATE_WAIT_SECONDS", DEFAULT_WAIT_SECONDS)),
+        help="how long to wait for the real run on this head to publish the context",
+    )
+    parser.add_argument("--poll-seconds", type=float, default=DEFAULT_POLL_SECONDS)
     args = parser.parse_args(argv)
     if not args.repo or not args.head_sha:
         print("edit gate: --repo and --head-sha are required", file=sys.stderr)
         return 1
 
-    runs = _gh_lines(
-        f"repos/{args.repo}/actions/workflows/{args.workflow}/runs"
-        f"?head_sha={args.head_sha}&event=pull_request&per_page=100",
-        ".workflow_runs[]",
+    def evaluate() -> Verdict:
+        runs = _gh_lines(
+            f"repos/{args.repo}/actions/workflows/{args.workflow}/runs"
+            f"?head_sha={args.head_sha}&event=pull_request&per_page=100",
+            ".workflow_runs[]",
+        )
+        return decide(
+            runs,
+            lambda run_id: _gh_lines(
+                f"repos/{args.repo}/actions/runs/{run_id}/jobs?per_page=100", ".jobs[]"
+            ),
+            context=args.context,
+            current_run_id=args.run_id,
+        )
+
+    state, reason = wait_for_verdict(
+        evaluate, wait_seconds=args.wait_seconds, poll_seconds=args.poll_seconds
     )
-    ok, reason = decide(
-        runs,
-        lambda run_id: _gh_lines(
-            f"repos/{args.repo}/actions/runs/{run_id}/jobs?per_page=100", ".jobs[]"
-        ),
-        context=args.context,
-        current_run_id=args.run_id,
-    )
-    if ok:
+    if state == SUCCESS:
         print(f"Edit without a base change: {reason}; reporting it on this head.")
         return 0
     print(

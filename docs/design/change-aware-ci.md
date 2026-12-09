@@ -64,8 +64,13 @@ body edit carries no base change and starts no lane, but the required contexts
 still report on it, and branch protection reads the latest run of each context.
 They therefore do not publish an unconditional success there:
 `scripts/ci/edit_noop_gate.py` mirrors the conclusion of the same context in the
-latest real (non-edit) run on the head and fails closed when that run failed, is
-unfinished or does not exist; the next real run republishes the context. Such an
+latest real (non-edit) run on the head and fails closed when that run concluded
+it red. A run that has not concluded the context yet - the gate job it feeds
+exists only once its `needs` finish - is waited for, up to 90 minutes, and a
+lookup failure never becomes a verdict; the wait ends with the same verdict the
+real run publishes, so a body edit a minute after a push reports what that push
+run reports instead of a red context of its own (#3016, #3021). The next real
+run republishes the context either way. Such an
 edit runs in its own concurrency group without `cancel-in-progress`, so it never
 cancels the real run validating the head.
 
