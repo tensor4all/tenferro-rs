@@ -7,7 +7,9 @@ use tenferro_runtime::TraceContext;
 use super::support::*;
 #[cfg(feature = "autodiff")]
 use crate::EagerFftOps;
-use crate::{FftOps, FftOptions, FftnOptions, TracedFftOps};
+use crate::{
+    DhtOptions, DhtnOptions, FftOps, FftOptions, FftnOptions, R2rOptions, R2rnOptions, TracedFftOps,
+};
 
 /// A forwarding case.
 pub(super) struct Case {
@@ -84,5 +86,13 @@ pub(super) fn all() -> Vec<Case> {
     push!(ifftn, ifftn_with, FftnOptions, complex);
     push!(rfftn, rfftn_with, FftnOptions, real);
     push!(irfftn, irfftn_with, FftnOptions, complex);
+    push!(r2r, r2r_with, R2rOptions, real);
+    push!(r2r, r2r_with, R2rOptions, complex);
+    push!(r2rn, r2rn_with, R2rnOptions, real);
+    push!(r2rn, r2rn_with, R2rnOptions, complex);
+    push!(dht, dht_with, DhtOptions, real);
+    push!(dht, dht_with, DhtOptions, complex);
+    push!(dhtn, dhtn_with, DhtnOptions, real);
+    push!(dhtn, dhtn_with, DhtnOptions, complex);
     cases
 }

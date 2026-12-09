@@ -1347,6 +1347,10 @@ Contract `a` with `b` over the given axis pairs (or the last/first `n` axes); fr
 | `ifftn` | FftOps | TracedFftOps | EagerFftOps | `ifftn`, `ifftn_with`, `ifftn_into` (overwrite) |
 | `rfftn` | FftOps | TracedFftOps | EagerFftOps | `rfftn`, `rfftn_with`, `rfftn_into` (overwrite) |
 | `irfftn` | FftOps | TracedFftOps | EagerFftOps | `irfftn`, `irfftn_with`, `irfftn_into` (overwrite) |
+| `r2r` | FftOps | TracedFftOps | EagerFftOps | `r2r`, `r2r_with`, `r2r_into` (overwrite) |
+| `r2rn` | FftOps | TracedFftOps | EagerFftOps | `r2rn`, `r2rn_with`, `r2rn_into` (overwrite) |
+| `dht` | FftOps | TracedFftOps | EagerFftOps | `dht`, `dht_with`, `dht_into` (overwrite) |
+| `dhtn` | FftOps | TracedFftOps | EagerFftOps | `dhtn`, `dhtn_with`, `dhtn_into` (overwrite) |
 
 ### fft
 
@@ -1444,12 +1448,66 @@ Inverse of `rfftn`.
 - Omissions:
   - lanes (`CpuEngine::with_lanes`): an FFT on a lane engine returns `Unsupported`
 
+### r2r
+
+One-axis real-to-real discrete cosine or sine transform (DCT/DST I-IV) along `axis`.
+
+- Options: `R2rOptions`
+- Output: `V`
+- Dtypes: `a`: f32, f64, Complex32 or Complex64. Complex inputs are transformed componentwise; the output dtype equals the input dtype.
+- Layout: On CPU compact column-major inputs are read directly; non-leading axes use reusable per-lane gathers, while noncompact views use one full same-placement gather. CPU destinations must be compact column-major plain host storage; managed/backend destinations return Unsupported. Warmed executor calls avoid Rust heap allocation for plain host storage through inline metadata rank 8 while plans and scratch fit cache/pool limits. An installed FFTW provider and CUDA currently return Unsupported without silent fallback. Operands stay on their device; nothing is transferred.
+- Errors: `Validation`, `Unsupported`
+- Omissions:
+  - lanes (`CpuEngine::with_lanes`): an R2R transform on a lane engine returns `Unsupported`
+  - FFTW provider and CUDA: return `Unsupported` in PR 1 until native providers are added
+
+### r2rn
+
+N-dimensional separable real-to-real transform (DCT/DST I-IV) over `axes`.
+
+- Options: `R2rnOptions`
+- Output: `V`
+- Dtypes: `a`: f32, f64, Complex32 or Complex64. Complex inputs are transformed componentwise; the output dtype equals the input dtype.
+- Layout: On CPU compact column-major inputs are read directly; non-leading axes use reusable per-lane gathers, while noncompact views use one full same-placement gather. CPU destinations must be compact column-major plain host storage; managed/backend destinations return Unsupported. Warmed executor calls avoid Rust heap allocation for plain host storage through inline metadata rank 8 while plans, scratch and multi-axis intermediates fit cache/pool limits. An installed FFTW provider and CUDA currently return Unsupported without silent fallback. The transform runs one one-axis R2R transform per axis with per-axis scaling.
+- Errors: `Validation`, `Unsupported`
+- Omissions:
+  - lanes (`CpuEngine::with_lanes`): an R2R transform on a lane engine returns `Unsupported`
+  - FFTW provider and CUDA: return `Unsupported` in PR 1 until native providers are added
+
+### dht
+
+One-axis discrete Hartley transform (FFTW `DHT`) along `axis`.
+
+- Options: `DhtOptions`
+- Output: `V`
+- Dtypes: `a`: f32, f64, Complex32 or Complex64. Complex inputs are transformed componentwise; the output dtype equals the input dtype.
+- Layout: On CPU compact column-major inputs are read directly; non-leading axes use reusable per-lane gathers, while noncompact views use one full same-placement gather. CPU destinations must be compact column-major plain host storage; managed/backend destinations return Unsupported. Warmed executor calls avoid Rust heap allocation for plain host storage through inline metadata rank 8 while plans and scratch fit cache/pool limits. An installed FFTW provider and CUDA currently return Unsupported without silent fallback. Operands stay on their device; nothing is transferred.
+- Errors: `Validation`, `Unsupported`
+- Omissions:
+  - lanes (`CpuEngine::with_lanes`): a DHT on a lane engine returns `Unsupported`
+  - FFTW provider and CUDA: return `Unsupported` in PR 1 until native providers are added
+
+### dhtn
+
+N-dimensional separable discrete Hartley transform (product of 1D DHTs) over `axes`.
+
+- Options: `DhtnOptions`
+- Output: `V`
+- Dtypes: `a`: f32, f64, Complex32 or Complex64. Complex inputs are transformed componentwise; the output dtype equals the input dtype.
+- Layout: On CPU compact column-major inputs are read directly; non-leading axes use reusable per-lane gathers, while noncompact views use one full same-placement gather. CPU destinations must be compact column-major plain host storage; managed/backend destinations return Unsupported. Warmed executor calls avoid Rust heap allocation for plain host storage through inline metadata rank 8 while plans, scratch and multi-axis intermediates fit cache/pool limits. An installed FFTW provider and CUDA currently return Unsupported without silent fallback. The transform is the separable product of 1D DHTs along each resolved axis.
+- Errors: `Validation`, `Unsupported`
+- Omissions:
+  - lanes (`CpuEngine::with_lanes`): a DHT on a lane engine returns `Unsupported`
+  - FFTW provider and CUDA: return `Unsupported` in PR 1 until native providers are added
+
 ### Exceptions
 
 | ID | Status | Symbols | Scope | Category | Owner | Reason | Verification | Exit condition |
 |---|---|---|---|---|---|---|---|---|
 | E01 | retained | `tenferro_fft::EagerFftOps::fft_in_place`<br>`tenferro_fft::EagerFftOps::ifft_in_place`<br>`tenferro_fft::EagerFftInPlaceError` | consuming eager FFTs that reuse the input storage | in-place \| consuming | `tenferro_fft::eager_in_place` | an FFT of a large compact complex tensor can reuse its storage; the grammar's `_into` writes to a separate destination and cannot express a consumed input | src/api/tests/registry.rs: a length change and a real input are Rejected with the input returned unchanged; an accepted call equals the out-of-place fft bit for bit | a consuming `Dest` form in the grammar |
-| E02 | retained | `tenferro_fft::FftExecutor::fft_with`<br>`tenferro_fft::FftExecutor::fft_into`<br>`tenferro_fft::FftExecutor::ifft_with`<br>`tenferro_fft::FftExecutor::ifft_into`<br>`tenferro_fft::FftExecutor::rfft_with`<br>`tenferro_fft::FftExecutor::rfft_into`<br>`tenferro_fft::FftExecutor::irfft_with`<br>`tenferro_fft::FftExecutor::irfft_into`<br>`tenferro_fft::FftExecutor::fftn_with`<br>`tenferro_fft::FftExecutor::fftn_into`<br>`tenferro_fft::FftExecutor::ifftn_with`<br>`tenferro_fft::FftExecutor::ifftn_into`<br>`tenferro_fft::FftExecutor::rfftn_with`<br>`tenferro_fft::FftExecutor::rfftn_into`<br>`tenferro_fft::FftExecutor::irfftn_with`<br>`tenferro_fft::FftExecutor::irfftn_into`<br>`tenferro_fft::FftExecutor::new`<br>`tenferro_fft::FftExecutor::plan_cache`<br>`tenferro_fft::FftExecutor::plan_cache_mut`<br>`tenferro_fft::FftExecutor::cache_stats`<br>`tenferro_fft::FftExecutor::clear_cache` | the caller-owned FFT plan cache and its transforms | cache owner | `tenferro_fft` | the receiver is the plan cache, not the input; the transforms take the input, the options and the engine in grammar order | src/api/tests/registry.rs: every `_with` equals the `FftOps` result bit for bit and fills the caller's plan cache, and every `AsView` input form gives the owned input's shape, dtype and bits while reusing its warmed plans | plan caches owned by the engine for every caller |
+| E02 | retained | `tenferro_fft::FftExecutor::fft_with`<br>`tenferro_fft::FftExecutor::fft_into`<br>`tenferro_fft::FftExecutor::ifft_with`<br>`tenferro_fft::FftExecutor::ifft_into`<br>`tenferro_fft::FftExecutor::rfft_with`<br>`tenferro_fft::FftExecutor::rfft_into`<br>`tenferro_fft::FftExecutor::irfft_with`<br>`tenferro_fft::FftExecutor::irfft_into`<br>`tenferro_fft::FftExecutor::fftn_with`<br>`tenferro_fft::FftExecutor::fftn_into`<br>`tenferro_fft::FftExecutor::ifftn_with`<br>`tenferro_fft::FftExecutor::ifftn_into`<br>`tenferro_fft::FftExecutor::rfftn_with`<br>`tenferro_fft::FftExecutor::rfftn_into`<br>`tenferro_fft::FftExecutor::irfftn_with`<br>`tenferro_fft::FftExecutor::irfftn_into`<br>`tenferro_fft::FftExecutor::r2r_with`<br>`tenferro_fft::FftExecutor::r2r_into`<br>`tenferro_fft::FftExecutor::r2rn_with`<br>`tenferro_fft::FftExecutor::r2rn_into`<br>`tenferro_fft::FftExecutor::dht_with`<br>`tenferro_fft::FftExecutor::dht_into`<br>`tenferro_fft::FftExecutor::dhtn_with`<br>`tenferro_fft::FftExecutor::dhtn_into`<br>`tenferro_fft::FftExecutor::new`<br>`tenferro_fft::FftExecutor::plan_cache`<br>`tenferro_fft::FftExecutor::plan_cache_mut`<br>`tenferro_fft::FftExecutor::cache_stats`<br>`tenferro_fft::FftExecutor::clear_cache` | the caller-owned FFT plan cache and its transforms | cache owner | `tenferro_fft` | the receiver is the plan cache, not the input; the transforms take the input, the options and the engine in grammar order | src/api/tests/registry.rs: every `_with` equals the `FftOps` result bit for bit and fills the caller's plan cache, and every `AsView` input form gives the owned input's shape, dtype and bits while reusing its warmed plans | plan caches owned by the engine for every caller |
+| E20 | retained | `tenferro_fft::FftPlanSpec::r2r_norm`<br>`tenferro_fft::R2rKind::inverse_kind`<br>`tenferro_fft::R2rKind::checked_logical_dft_len`<br>`tenferro_fft::R2rOptions::kind`<br>`tenferro_fft::R2rOptions::n`<br>`tenferro_fft::R2rOptions::axis`<br>`tenferro_fft::R2rOptions::norm`<br>`tenferro_fft::R2rnOptions::shape`<br>`tenferro_fft::R2rnOptions::axes`<br>`tenferro_fft::R2rnOptions::norm`<br>`tenferro_fft::DhtOptions::n`<br>`tenferro_fft::DhtOptions::axis`<br>`tenferro_fft::DhtOptions::norm`<br>`tenferro_fft::DhtnOptions::shape`<br>`tenferro_fft::DhtnOptions::axes`<br>`tenferro_fft::DhtnOptions::norm` | R2R/DHT options builders, R2rKind helpers, and FftPlanSpec::r2r_norm | options and spec helpers | `tenferro_fft::options, tenferro_fft::spec` | inherent builder setters on #[non_exhaustive] R2R/DHT options structs, R2rKind mathematical helpers, and the R2R normalization accessor on FftPlanSpec (#2651, #3017) | doctests on R2rKind, FftPlanSpec, R2rOptions, R2rnOptions, DhtOptions, DhtnOptions and tests/r2r_dht.rs | none; permanent options and spec surface |
+| E21 | retained | `tenferro_fft::R2rnOptions::kinds` | per-axis R2rKind list setter on R2rnOptions | options builder | `tenferro_fft::options` | Distinct from `kind`: sets the per-axis Vec<R2rKind> on N-dimensional R2rnOptions, distinct from single-axis R2rOptions::kind (#2651, #3017) | doctest on R2rnOptions::kinds and tests/r2r_dht.rs | none; permanent options surface |
 
 <!-- api-ops:fft:end -->
 

@@ -23,6 +23,7 @@ macro_rules! preset_scalar {
     };
 }
 mod lanes;
+pub(crate) mod r2r;
 
 use crate::cache::{CachedFftPlanScalar, ExtensionFftPlanCache, FftPlanProvider};
 use crate::provider::FftExecutionCache;
@@ -70,6 +71,7 @@ impl FftBackend for CpuEngine {
             return self.execute_fft(&owned, spec, cache);
         }
         let mut plans = ExtensionFftPlanCache::for_engine(cache.store_mut(), self)?;
+        reject_fftw_r2r_or_dht(&mut plans, spec.operation())?;
         self.with_linalg_pool(|exec, buffers| {
             macro_rules! transform {
                 ($input:expr, $kind:ident, $variant:ident, $project:expr) => {
@@ -104,6 +106,46 @@ impl FftBackend for CpuEngine {
                 (FftOperation::C2r, TensorView::C32(x)) => {
                     transform!(x, Complex, F32, |v: Complex<f32>| v.re)
                 }
+                (FftOperation::R2r(_) | FftOperation::Dht, TensorView::F64(x)) => pooled_r2r_real(
+                    x.as_slice()?,
+                    x.shape(),
+                    spec,
+                    &mut plans,
+                    buffers,
+                    exec.token(),
+                )
+                .map(Tensor::from_typed::<f64>),
+                (FftOperation::R2r(_) | FftOperation::Dht, TensorView::F32(x)) => pooled_r2r_real(
+                    x.as_slice()?,
+                    x.shape(),
+                    spec,
+                    &mut plans,
+                    buffers,
+                    exec.token(),
+                )
+                .map(Tensor::from_typed::<f32>),
+                (FftOperation::R2r(_) | FftOperation::Dht, TensorView::C64(x)) => {
+                    pooled_r2r_complex(
+                        x.as_slice()?,
+                        x.shape(),
+                        spec,
+                        &mut plans,
+                        buffers,
+                        exec.token(),
+                    )
+                    .map(Tensor::from_typed::<Complex<f64>>)
+                }
+                (FftOperation::R2r(_) | FftOperation::Dht, TensorView::C32(x)) => {
+                    pooled_r2r_complex(
+                        x.as_slice()?,
+                        x.shape(),
+                        spec,
+                        &mut plans,
+                        buffers,
+                        exec.token(),
+                    )
+                    .map(Tensor::from_typed::<Complex<f32>>)
+                }
                 (operation, other) => Err(crate::tensor_unsupported_dtype(
                     fft_op_name(operation),
                     other.dtype(),
@@ -132,7 +174,34 @@ impl FftBackend for CpuEngine {
             return self.execute_fft_read_into(TensorRead::from_tensor(&owned), spec, cache, dest);
         }
         let mut plans = ExtensionFftPlanCache::for_engine(cache.store_mut(), self)?;
+        reject_fftw_r2r_or_dht(&mut plans, spec.operation())?;
         self.with_linalg_pool(|exec, buffers| {
+            macro_rules! write_slice {
+                ($output_type:ty, $variant:ident, $execute:expr) => {{
+                    match dest {
+                        TensorWrite::Tensor(output) => {
+                            $execute(output.as_slice_mut::<$output_type>()?)
+                        }
+                        TensorWrite::View(TensorViewMut::$variant(mut output)) => {
+                            let offset = usize::try_from(output.offset()).map_err(|_| {
+                                tenferro_tensor::Error::invalid_argument(
+                                    "fft",
+                                    "destination offset",
+                                    "must be nonnegative",
+                                )
+                            })?;
+                            let len = output.n_elements();
+                            // INVARIANT: compactness plus the mutable view's checked
+                            // reachable range bounds this complete offset span.
+                            $execute(&mut output.host_storage_mut()?[offset..offset + len])
+                        }
+                        _ => Err(tenferro_tensor::Error::unsupported(
+                            "fft",
+                            "destination dtype does not match FFT output",
+                        )),
+                    }
+                }};
+            }
             macro_rules! write {
                 ($input_type:ty, $kind:ident, $output_type:ty, $variant:ident, $project:expr) => {{
                     let mut execute = |values: &mut [$output_type]| {
@@ -156,28 +225,57 @@ impl FftBackend for CpuEngine {
                             exec.token(),
                         )
                     };
-                    match dest {
-                        TensorWrite::Tensor(output) => {
-                            execute(output.as_slice_mut::<$output_type>()?)
-                        }
-                        TensorWrite::View(TensorViewMut::$variant(mut output)) => {
-                            let offset = usize::try_from(output.offset()).map_err(|_| {
-                                tenferro_tensor::Error::invalid_argument(
-                                    "fft",
-                                    "destination offset",
-                                    "must be nonnegative",
-                                )
-                            })?;
-                            let len = output.n_elements();
-                            // INVARIANT: compactness plus the mutable view's checked
-                            // reachable range bounds this complete offset span.
-                            execute(&mut output.host_storage_mut()?[offset..offset + len])
-                        }
-                        _ => Err(tenferro_tensor::Error::unsupported(
-                            "fft",
-                            "destination dtype does not match FFT output",
-                        )),
-                    }
+                    write_slice!($output_type, $variant, execute)
+                }};
+            }
+            macro_rules! write_r2r_real {
+                ($scalar:ty, $variant:ident) => {{
+                    let mut execute = |values: &mut [$scalar]| {
+                        // SAFETY: an initialized scalar span may be borrowed as
+                        // MaybeUninit; disjoint lanes overwrite every output slot.
+                        let output = unsafe {
+                            std::slice::from_raw_parts_mut(values.as_mut_ptr().cast(), values.len())
+                        };
+                        let read = match &input {
+                            TensorRead::Tensor(tensor) => tensor.as_slice::<$scalar>()?,
+                            TensorRead::View(view) => view.as_slice::<$scalar>()?,
+                        };
+                        transform_r2r_real_into(
+                            read,
+                            input.shape(),
+                            spec,
+                            &mut plans,
+                            buffers,
+                            output,
+                            exec.token(),
+                        )
+                    };
+                    write_slice!($scalar, $variant, execute)
+                }};
+            }
+            macro_rules! write_r2r_complex {
+                ($scalar:ty, $variant:ident) => {{
+                    let mut execute = |values: &mut [Complex<$scalar>]| {
+                        // SAFETY: an initialized scalar span may be borrowed as
+                        // MaybeUninit; disjoint lanes overwrite every output slot.
+                        let output = unsafe {
+                            std::slice::from_raw_parts_mut(values.as_mut_ptr().cast(), values.len())
+                        };
+                        let read = match &input {
+                            TensorRead::Tensor(tensor) => tensor.as_slice::<Complex<$scalar>>()?,
+                            TensorRead::View(view) => view.as_slice::<Complex<$scalar>>()?,
+                        };
+                        transform_r2r_complex_into(
+                            read,
+                            input.shape(),
+                            spec,
+                            &mut plans,
+                            buffers,
+                            output,
+                            exec.token(),
+                        )
+                    };
+                    write_slice!(Complex<$scalar>, $variant, execute)
                 }};
             }
             match (spec.operation(), input.dtype()) {
@@ -202,6 +300,18 @@ impl FftBackend for CpuEngine {
                 }
                 (FftOperation::C2r, tenferro_tensor::DType::C32) => {
                     write!(Complex<f32>, Complex, f32, F32, |v: Complex<f32>| v.re)
+                }
+                (FftOperation::R2r(_) | FftOperation::Dht, tenferro_tensor::DType::F64) => {
+                    write_r2r_real!(f64, F64)
+                }
+                (FftOperation::R2r(_) | FftOperation::Dht, tenferro_tensor::DType::F32) => {
+                    write_r2r_real!(f32, F32)
+                }
+                (FftOperation::R2r(_) | FftOperation::Dht, tenferro_tensor::DType::C64) => {
+                    write_r2r_complex!(f64, C64)
+                }
+                (FftOperation::R2r(_) | FftOperation::Dht, tenferro_tensor::DType::C32) => {
+                    write_r2r_complex!(f32, C32)
                 }
                 (operation, dtype) => Err(crate::tensor_unsupported_dtype(
                     fft_op_name(operation),
@@ -229,6 +339,7 @@ impl FftBackend for CpuEngine {
         if managed.is_none() {
             validate_host_fft_input(fft_op_name(spec.operation()), input)?;
         }
+        reject_fftw_r2r_or_dht(&mut plans, spec.operation())?;
         self.with_linalg_pool(|exec, buffers| {
             {
                 execute_fft_with_plans(input, spec, &mut plans, buffers, managed, exec.token())
@@ -439,12 +550,46 @@ fn execute_fft_with_plans(
             let x = fft_operand::<Complex<f32>>(input, fft_op_name(spec.operation()))?;
             transform!(x, Complex, F32, |v: Complex<f32>| v.re)
         }
+        (FftOperation::R2r(_) | FftOperation::Dht, tenferro_tensor::DType::F64) => {
+            let x = fft_operand::<f64>(input, fft_op_name(spec.operation()))?;
+            transform_r2r_managed(x, spec, plans, buffers, domain, pooled_r2r_real, exec)
+                .map(Tensor::from_typed::<f64>)
+        }
+        (FftOperation::R2r(_) | FftOperation::Dht, tenferro_tensor::DType::F32) => {
+            let x = fft_operand::<f32>(input, fft_op_name(spec.operation()))?;
+            transform_r2r_managed(x, spec, plans, buffers, domain, pooled_r2r_real, exec)
+                .map(Tensor::from_typed::<f32>)
+        }
+        (FftOperation::R2r(_) | FftOperation::Dht, tenferro_tensor::DType::C64) => {
+            let x = fft_operand::<Complex<f64>>(input, fft_op_name(spec.operation()))?;
+            transform_r2r_managed(x, spec, plans, buffers, domain, pooled_r2r_complex, exec)
+                .map(Tensor::from_typed::<Complex<f64>>)
+        }
+        (FftOperation::R2r(_) | FftOperation::Dht, tenferro_tensor::DType::C32) => {
+            let x = fft_operand::<Complex<f32>>(input, fft_op_name(spec.operation()))?;
+            transform_r2r_managed(x, spec, plans, buffers, domain, pooled_r2r_complex, exec)
+                .map(Tensor::from_typed::<Complex<f32>>)
+        }
         (operation, other) => Err(crate::tensor_unsupported_dtype(
             fft_op_name(operation),
             other,
             expected_dtype_description(operation),
         )),
     }
+}
+
+fn reject_fftw_r2r_or_dht(
+    _plans: &mut (impl FftPlanProvider + ?Sized),
+    _operation: FftOperation,
+) -> tenferro_tensor::Result<()> {
+    #[cfg(feature = "fftw")]
+    if _operation.is_r2r_or_dht() && _plans.fftw().is_some() {
+        return Err(tenferro_tensor::Error::unsupported(
+            fft_op_name(_operation),
+            "FFTW provider does not support R2R or DHT transforms yet (fftw_plan_r2r_1d is not loaded)",
+        ));
+    }
+    Ok(())
 }
 
 fn output_shape(in_shape: &[usize], spec: &FftPlanSpec) -> tenferro_tensor::Result<Vec<usize>> {
@@ -456,6 +601,195 @@ fn output_shape(in_shape: &[usize], spec: &FftPlanSpec) -> tenferro_tensor::Resu
             output_shape_r2c(in_shape, axis, n, spec.operation().is_onesided())
         }
         FftOperation::C2r => output_shape_c2r(in_shape, axis, n),
+        FftOperation::R2r(_) | FftOperation::Dht => {
+            crate::output_shape_r2r_or_dht(in_shape, axis, n, spec.operation())
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn transform_r2r_managed<S: PoolScalar, P: FftPlanProvider + ?Sized>(
+    input: &TypedTensor<S>,
+    spec: &FftPlanSpec,
+    plans: &mut P,
+    buffers: &mut BufferPool,
+    domain: Option<&dyn SharedTensorAllocationDomain>,
+    produce_fn: fn(
+        &[S],
+        &[usize],
+        &FftPlanSpec,
+        &mut P,
+        &mut BufferPool,
+        tenferro_cpu::threadteam::Exec<'_>,
+    ) -> tenferro_tensor::Result<TypedTensor<S>>,
+    exec: tenferro_cpu::threadteam::Exec<'_>,
+) -> tenferro_tensor::Result<TypedTensor<S>> {
+    let produce = |read: &[S]| produce_fn(read, input.shape(), spec, plans, buffers, exec);
+    if let Some(domain) = domain {
+        let op = fft_op_name(spec.operation());
+        with_managed_read(input, domain.id(), op, |read| {
+            let output = domain.allocate(S::dtype(), &output_shape(input.shape(), spec)?)?;
+            let mut output = S::into_typed(output).map_err(|_| {
+                tenferro_tensor::Error::runtime_state(
+                    op,
+                    "shared allocation owner returned an output with the wrong dtype",
+                )
+            })?;
+            if output.allocation_domain() != Some(domain.id()) {
+                return Err(tenferro_tensor::Error::runtime_state(
+                    op,
+                    "shared allocation owner returned an output outside its domain",
+                ));
+            }
+            if output.placement().memory_kind != MemoryKind::Managed {
+                return Err(tenferro_tensor::Error::runtime_state(
+                    op,
+                    "shared allocation owner returned a non-managed output",
+                ));
+            }
+            let staging = produce(read)?;
+            if let Some(buffer) = output.backend_buffer_mut() {
+                buffer
+                    .map_write()
+                    .map_err(|source| tenferro_tensor::Error::host_access(op, source))?
+                    .copy_from_slice(staging.host_data()?)
+                    .map_err(|source| tenferro_tensor::Error::host_access(op, source))?;
+            } else {
+                output.with_host_write(|write| {
+                    if write.len() != staging.host_data()?.len() {
+                        return Err(tenferro_tensor::Error::runtime_state(
+                            op,
+                            "shared allocation owner returned an output with the wrong length",
+                        ));
+                    }
+                    write.copy_from_slice(staging.host_data()?);
+                    Ok(())
+                })??;
+            }
+            Ok(output)
+        })
+    } else {
+        produce(input.host_data()?)
+    }
+}
+
+fn pooled_r2r_real<T: CachedFftPlanScalar + PoolScalar>(
+    input: &[T],
+    in_shape: &[usize],
+    spec: &FftPlanSpec,
+    plans: &mut (impl FftPlanProvider + ?Sized),
+    buffers: &mut BufferPool,
+    exec: tenferro_cpu::threadteam::Exec<'_>,
+) -> tenferro_tensor::Result<TypedTensor<T>>
+where
+    Complex<T>: PoolScalar,
+{
+    let shape = output_shape(in_shape, spec)?;
+    let mut output = PooledUninitOutput::<T>::new(buffers, shape)?;
+    transform_r2r_real_into(
+        input,
+        in_shape,
+        spec,
+        plans,
+        buffers,
+        output.as_uninit_slice_mut(),
+        exec,
+    )?;
+    // SAFETY: successful execution initializes every output element and joins writers.
+    unsafe { output.assume_init_recycled() }
+}
+
+fn pooled_r2r_complex<T: CachedFftPlanScalar + PoolScalar>(
+    input: &[Complex<T>],
+    in_shape: &[usize],
+    spec: &FftPlanSpec,
+    plans: &mut (impl FftPlanProvider + ?Sized),
+    buffers: &mut BufferPool,
+    exec: tenferro_cpu::threadteam::Exec<'_>,
+) -> tenferro_tensor::Result<TypedTensor<Complex<T>>>
+where
+    Complex<T>: PoolScalar,
+{
+    let shape = output_shape(in_shape, spec)?;
+    let mut output = PooledUninitOutput::<Complex<T>>::new(buffers, shape)?;
+    transform_r2r_complex_into(
+        input,
+        in_shape,
+        spec,
+        plans,
+        buffers,
+        output.as_uninit_slice_mut(),
+        exec,
+    )?;
+    // SAFETY: successful execution initializes every output element and joins writers.
+    unsafe { output.assume_init_recycled() }
+}
+
+fn transform_r2r_real_into<T: CachedFftPlanScalar + PoolScalar>(
+    input: &[T],
+    in_shape: &[usize],
+    spec: &FftPlanSpec,
+    plans: &mut (impl FftPlanProvider + ?Sized),
+    buffers: &mut BufferPool,
+    output: &mut [MaybeUninit<T>],
+    exec: tenferro_cpu::threadteam::Exec<'_>,
+) -> tenferro_tensor::Result<()>
+where
+    Complex<T>: PoolScalar,
+{
+    let axis = spec.normalized_axis();
+    let fft_len = transform_len_for_spec(spec)?;
+    let norm = spec.r2r_norm().unwrap_or_default();
+    // SAFETY: input and output are disjoint and cover the validated lane layout.
+    unsafe {
+        r2r::execute_r2r::<T, T>(
+            lanes::Input::Real(input),
+            in_shape,
+            axis,
+            fft_len,
+            spec.operation(),
+            norm,
+            plans,
+            buffers,
+            output,
+            |v| v,
+            |v| v.re,
+            exec,
+        )
+    }
+}
+
+fn transform_r2r_complex_into<T: CachedFftPlanScalar + PoolScalar>(
+    input: &[Complex<T>],
+    in_shape: &[usize],
+    spec: &FftPlanSpec,
+    plans: &mut (impl FftPlanProvider + ?Sized),
+    buffers: &mut BufferPool,
+    output: &mut [MaybeUninit<Complex<T>>],
+    exec: tenferro_cpu::threadteam::Exec<'_>,
+) -> tenferro_tensor::Result<()>
+where
+    Complex<T>: PoolScalar,
+{
+    let axis = spec.normalized_axis();
+    let fft_len = transform_len_for_spec(spec)?;
+    let norm = spec.r2r_norm().unwrap_or_default();
+    // SAFETY: input and output are disjoint and cover the validated lane layout.
+    unsafe {
+        r2r::execute_r2r::<T, Complex<T>>(
+            lanes::Input::Complex(input),
+            in_shape,
+            axis,
+            fft_len,
+            spec.operation(),
+            norm,
+            plans,
+            buffers,
+            output,
+            |v| Complex::new(v, T::zero()),
+            |v| v,
+            exec,
+        )
     }
 }
 
@@ -576,6 +910,7 @@ fn validate_into_destination(
             tenferro_tensor::DType::C32 => tenferro_tensor::DType::F32,
             _ => tenferro_tensor::DType::F64,
         },
+        FftOperation::R2r(_) | FftOperation::Dht => spec.input_dtype(),
         _ => match spec.input_dtype() {
             tenferro_tensor::DType::F32 | tenferro_tensor::DType::C32 => {
                 tenferro_tensor::DType::C32
@@ -657,6 +992,13 @@ fn transform_len_for_spec(spec: &FftPlanSpec) -> tenferro_tensor::Result<usize> 
         }
         validate_c2r_spectrum_len(input_len, len)?;
         Ok(len)
+    } else if spec.operation().is_r2r_or_dht() {
+        crate::transform_len_r2r_or_dht(
+            spec.input_shape(),
+            spec.normalized_axis(),
+            spec.requested_len(),
+            spec.operation(),
+        )
     } else {
         transform_len(
             spec.input_shape(),

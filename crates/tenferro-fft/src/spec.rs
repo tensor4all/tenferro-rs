@@ -187,12 +187,14 @@ pub enum R2rNorm {
 /// # Examples
 ///
 /// ```
-/// use tenferro_fft::FftOperation;
+/// use tenferro_fft::{FftOperation, R2rKind};
 ///
 /// assert_ne!(FftOperation::C2cForward, FftOperation::C2cInverse);
 /// assert_ne!(FftOperation::R2cFull, FftOperation::R2cOnesided);
+/// assert_ne!(FftOperation::R2r(R2rKind::DctII), FftOperation::Dht);
 /// ```
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
+#[non_exhaustive]
 pub enum FftOperation {
     /// Forward complex-to-complex FFT.
     C2cForward,
@@ -204,6 +206,10 @@ pub enum FftOperation {
     R2cOnesided,
     /// Complex-to-real FFT consuming a one-sided Hermitian spectrum.
     C2r,
+    /// Real-to-real DCT/DST transform of the specified [`R2rKind`].
+    R2r(R2rKind),
+    /// Discrete Hartley transform (FFTW `DHT`).
+    Dht,
 }
 
 impl FftOperation {
@@ -213,6 +219,22 @@ impl FftOperation {
 
     pub(crate) const fn is_onesided(self) -> bool {
         matches!(self, Self::R2cOnesided)
+    }
+
+    pub(crate) const fn is_r2r_or_dht(self) -> bool {
+        matches!(self, Self::R2r(_) | Self::Dht)
+    }
+
+    pub(crate) const fn min_len(self) -> usize {
+        match self {
+            Self::R2r(kind) => kind.min_len(),
+            Self::C2cForward
+            | Self::C2cInverse
+            | Self::R2cFull
+            | Self::R2cOnesided
+            | Self::C2r
+            | Self::Dht => 1,
+        }
     }
 
     /// Return the operation of the `index`-th declared axis of a `count`-axis request.
@@ -226,7 +248,7 @@ impl FftOperation {
             match self {
                 Self::R2cFull | Self::R2cOnesided => Self::C2cForward,
                 Self::C2r => Self::C2cInverse,
-                Self::C2cForward | Self::C2cInverse => self,
+                Self::C2cForward | Self::C2cInverse | Self::R2r(_) | Self::Dht => self,
             }
         } else {
             self
@@ -265,6 +287,7 @@ pub struct FftPlanSpec {
     axes: Vec<usize>,
     lengths: Option<Vec<usize>>,
     norm: FftNorm,
+    r2r_norm: Option<R2rNorm>,
     input_dtype: DType,
     input_shape: Vec<usize>,
     requires_compact_column_major: bool,
@@ -274,12 +297,16 @@ impl FftPlanSpec {
     /// Build a spec from already-validated axes and per-axis lengths.
     ///
     /// `axes` must be non-empty and `lengths`, when present, must match its
-    /// length. Every public constructor validates that before reaching here.
+    /// length. For `R2r(_)` and `Dht`, `r2r_norm` must be `Some(_)` and `norm`
+    /// is [`FftNorm::default()`]; for complex/real FFT operations, `r2r_norm`
+    /// must be `None`. Every public constructor validates that before reaching
+    /// here.
     pub(crate) fn new(
         operation: FftOperation,
         axes: Vec<usize>,
         lengths: Option<Vec<usize>>,
         norm: FftNorm,
+        r2r_norm: Option<R2rNorm>,
         input_dtype: DType,
         input_shape: Vec<usize>,
     ) -> Self {
@@ -290,11 +317,20 @@ impl FftPlanSpec {
                 .is_none_or(|lengths| lengths.len() == axes.len()),
             "one requested length per axis"
         );
+        debug_assert!(
+            operation.is_r2r_or_dht() == r2r_norm.is_some(),
+            "r2r_norm must be set iff operation is R2r or Dht"
+        );
+        debug_assert!(
+            !operation.is_r2r_or_dht() || norm == FftNorm::default(),
+            "norm must stay default on R2r/Dht specs"
+        );
         Self {
             operation,
             axes,
             lengths,
             norm,
+            r2r_norm,
             input_dtype,
             input_shape,
             requires_compact_column_major: true,
@@ -330,9 +366,28 @@ impl FftPlanSpec {
         self.lengths.as_ref().map(|lengths| lengths[0])
     }
 
-    /// Return the requested normalization convention.
+    /// Return the requested normalization convention for complex and real FFTs.
+    ///
+    /// On [`FftOperation::R2r`] and [`FftOperation::Dht`] plans this field is
+    /// not consulted; use [`Self::r2r_norm`] instead.
     pub const fn norm(&self) -> FftNorm {
         self.norm
+    }
+
+    /// Return the requested normalization convention for R2R and DHT plans, or
+    /// `None` for complex and real FFT plans.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use tenferro_fft::{FftPlanSpec, R2rNorm};
+    ///
+    /// fn inspect(spec: &FftPlanSpec) {
+    ///     let _: Option<R2rNorm> = spec.r2r_norm();
+    /// }
+    /// ```
+    pub const fn r2r_norm(&self) -> Option<R2rNorm> {
+        self.r2r_norm
     }
 
     /// Return the validated input dtype.
