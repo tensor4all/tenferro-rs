@@ -3044,42 +3044,69 @@ impl Rank26View {
     }
 }
 
-/// Rank-26 operands: compact at an offset, every other element (non-contiguous, but the
-/// strides still compose), and the axes reversed (the strides compose nowhere).
+/// The rank of [`reversed_rank_26_view`]: one axis past the by-value rank, which the view keeps
+/// after merging because its strides compose nowhere and none of its axes has extent one.
+const REVERSED_RANK: usize = 26;
+
+/// Rank-26 operands: compact at an offset and every other element (non-contiguous, but the
+/// strides still compose), both of [`rank_26_shape`]'s 2^18 elements; and the axes of a
+/// 2^26-element rank-26 source reversed ([`reversed_rank_26_view`]).
 fn rank_26_views(engine: &CudaEngine) -> Vec<Rank26View> {
     let shape = rank_26_shape();
     let len: usize = shape.iter().product();
     let compact = usize_strides(&shape);
-    let view = |name: &'static str, shape: Vec<usize>, strides: Vec<isize>, offset, merges| {
+    let view = |name: &'static str, strides: Vec<isize>, offset| {
         let data: Vec<f64> = (0..2 * len + 5).map(|element| element as f64).collect();
         let values = host_compact(&data, &shape, &strides, offset);
         Rank26View {
             name,
             base: device(engine, vec![data.len()], data),
-            shape,
+            shape: shape.clone(),
             strides,
             offset,
-            merges,
+            merges: true,
             values,
         }
     };
     vec![
-        view("offset", shape.clone(), compact.clone(), 5, true),
+        view("offset", compact.clone(), 5),
         view(
             "every other element",
-            shape.clone(),
             compact.iter().map(|&stride| 2 * stride).collect(),
             1,
-            true,
         ),
-        view(
-            "reversed axes",
-            shape.iter().rev().copied().collect(),
-            compact.iter().rev().copied().collect(),
-            0,
-            false,
-        ),
+        reversed_rank_26_view(engine),
     ]
+}
+
+/// The full reversal of a compact rank-26 source with extent two on every axis: no two strides
+/// compose and no axis has extent one, so the view stays at [`REVERSED_RANK`] axes after merging,
+/// above `t4a_cuda_kernels::MAX_RANK` (25 since t4a-cuda-kernels 0.5.0). The entries therefore
+/// stage it. [`rank_26_shape`]'s extent-one axes would drop to rank 18, which is within the
+/// by-value rank and is read in place, so this view cannot reuse that shape.
+///
+/// That is 2^26 elements, the fewest a rank-26 view can have without an extent-one axis. The
+/// host values are built in closed form. Logical element `i`, in column-major order, sits at
+/// source offset `sum_a bit_a(i) * 2^(25 - a)`, which is the 26-bit reversal of `i`, and the
+/// source holds its own offset as its value. The generic [`host_compact`] decodes 26 axes per
+/// element and would cost tens of seconds of the device lane's per-test budget in a debug
+/// build. A wrong reference cannot let the test pass: the device reads the real source.
+fn reversed_rank_26_view(engine: &CudaEngine) -> Rank26View {
+    let rank = REVERSED_RANK;
+    let len = 1usize << rank;
+    let data: Vec<f64> = (0..len).map(|element| element as f64).collect();
+    let values: Vec<f64> = (0..len as u32)
+        .map(|element| (element.reverse_bits() >> (u32::BITS as usize - rank)) as f64)
+        .collect();
+    Rank26View {
+        name: "reversed axes",
+        base: device(engine, vec![len], data),
+        shape: vec![2; rank],
+        strides: (0..rank).map(|axis| 1isize << (rank - 1 - axis)).collect(),
+        offset: 0,
+        merges: false,
+        values,
+    }
 }
 
 /// Rank-26 gathers and concatenations through the merged views match the CPU engine, which
@@ -3109,6 +3136,17 @@ fn rank_26_gather_and_concatenate_read_the_merged_view() {
     for view in rank_26_views(&engine) {
         let shape = view.shape.clone();
         let rank = shape.len();
+        assert_eq!(rank, 26, "{}", view.name);
+        if !view.merges {
+            // The staged route exists only above the by-value rank: a view within it is read in
+            // place, so a later rise of `MAX_RANK` must fail here, not inside the counters below.
+            assert!(
+                rank > t4a_cuda_kernels::MAX_RANK,
+                "{}: rank {rank} is within MAX_RANK {}",
+                view.name,
+                t4a_cuda_kernels::MAX_RANK
+            );
+        }
         // A select along the first, a middle and the last axis, and a gather of two axes.
         let mut configs: Vec<(String, tenferro_tensor::GatherConfig, Vec<usize>, Vec<i64>)> =
             [0usize, 13, 25]
