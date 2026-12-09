@@ -328,9 +328,12 @@ memory above its release threshold. The next large allocation then mapped that
 memory again. A workload with more distinct shapes than the cache holds paid
 both costs on every miss.
 
-A contraction plan is created with a workspace limit, and that limit is all the
-plan cache keeps of the workspace: each `contract` call borrows a buffer of the
-limit from the runtime's memory pool and drops it once the call is enqueued
+A contraction plan is created with a workspace limit. The plan cache keeps only
+the bytes each call needs: once the plan exists, the plan's own
+`CUTENSOR_PLAN_REQUIRED_WORKSPACE` ("exact required workspace in bytes that is
+needed to execute the plan"), or the limit if the library does not report it
+(`workspace::call_bytes`, #3030). Each `contract` call borrows a buffer of that
+size from the runtime's memory pool and drops it once the call is enqueued
 (`cuda/cutensor/workspace.rs::run_with_workspace`). Dropping a pool buffer
 enqueues `cuMemFreeAsync` on the runtime's one stream, after the
 `cutensorContract` that used it, so the release is in stream order and the pool
@@ -353,6 +356,10 @@ free memory unreadable, nothing bounds the recommendation. Each fallback is
 counted per condition on the handle, and with `TENFERRO_CUDA_POOL_TRACE` on it
 prints one `workspace fallback` line naming its condition and numbers. A plan
 built under memory pressure keeps its smaller limit while it stays cached.
+The limit is never lowered to `CUTENSOR_WORKSPACE_MIN` to save memory: on the
+#3030 A100 spike (n30m14 complex64), MIN made the run 1.9× slower and left the
+peak at 35.3 GB, and borrowing the requirement instead of the limit removes the
+estimate's slack (about 63 MiB on the largest plan) without changing the kernel.
 
 Catalogue planners receive validated dtype/layout/operation metadata and
 produce the launch geometry. `cuda/dispatch.rs` calls the catalogue's `plan_*`

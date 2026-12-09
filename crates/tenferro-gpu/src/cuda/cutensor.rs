@@ -85,6 +85,13 @@ struct Vtable {
         u64,
     ) -> ct::cutensorStatus_t,
     destroy_plan: unsafe extern "C" fn(ct::cutensorPlan_t) -> ct::cutensorStatus_t,
+    plan_get_attribute: unsafe extern "C" fn(
+        ct::cutensorHandle_t,
+        ct::cutensorPlan_t,
+        ct::cutensorPlanAttribute_t,
+        *mut c_void,
+        usize,
+    ) -> ct::cutensorStatus_t,
     contract: unsafe extern "C" fn(
         ct::cutensorHandle_t,
         ct::cutensorPlan_t,
@@ -221,6 +228,16 @@ impl Vtable {
                 destroy_plan: bind!(
                     "cutensorDestroyPlan",
                     unsafe extern "C" fn(ct::cutensorPlan_t) -> ct::cutensorStatus_t
+                ),
+                plan_get_attribute: bind!(
+                    "cutensorPlanGetAttribute",
+                    unsafe extern "C" fn(
+                        ct::cutensorHandle_t,
+                        ct::cutensorPlan_t,
+                        ct::cutensorPlanAttribute_t,
+                        *mut c_void,
+                        usize,
+                    ) -> ct::cutensorStatus_t
                 ),
                 contract: bind!(
                     "cutensorContract",
@@ -450,8 +467,10 @@ struct CachedPlan {
     plan: ct::cutensorPlan_t,
     preference: ct::cutensorPlanPreference_t,
     operation: ct::cutensorOperationDescriptor_t,
-    /// The workspace limit this plan was created with; each call borrows this many bytes
-    /// ([`workspace::run_with_workspace`]).
+    /// The bytes each call borrows ([`workspace::run_with_workspace`]) and passes to the library
+    /// as its workspace size: the plan's `CUTENSOR_PLAN_REQUIRED_WORKSPACE` for a contraction
+    /// whose library reported it, otherwise the limit the plan was created with
+    /// ([`workspace::call_bytes`]).
     workspace_bytes: u64,
 }
 
@@ -1542,14 +1561,14 @@ impl Cutensor {
         if limit.fallback.is_some() && self.pool_trace.is_some() {
             eprintln!("{}", workspace::trace_line(self.cold_plans, &limit));
         }
-        let workspace_bytes = limit.bytes;
+        let limit_bytes = limit.bytes;
         let handle = self.handle;
-        {
+        let workspace_bytes = {
             let mut plan = std::ptr::null_mut();
             let vtable = &self.vtable;
             // SAFETY: the handle and the operation descriptor are live, and the limit is at
             // least the library's minimum whenever it is below the recommendation. Creating a
-            // plan reads no workspace: each call borrows one of `workspace_bytes`.
+            // plan reads no workspace: each call borrows the plan's requirement afterwards.
             let status = unsafe {
                 self.runtime
                     .with_raw_locked(Vec::new(), |_raw| {
@@ -1558,7 +1577,7 @@ impl Cutensor {
                             &mut plan,
                             build.operation,
                             build.preference,
-                            workspace_bytes,
+                            limit_bytes,
                         )
                     })
                     .map_err(|error| GpuError::Unavailable {
@@ -1567,7 +1586,31 @@ impl Cutensor {
             };
             check(status, "contract", "cutensorCreatePlan")?;
             build.set_plan(plan);
-        }
+            // The limit was an estimate made before the plan chose its kernel; the created plan
+            // reports what it needs, and each call borrows that (#3030).
+            let mut required = 0u64;
+            // SAFETY: the handle and the plan are live; `CUTENSOR_PLAN_REQUIRED_WORKSPACE` is a
+            // `uint64_t`, and the buffer is one `u64` of exactly that size.
+            let required = unsafe {
+                self.runtime
+                    .with_raw_locked(Vec::new(), |_raw| {
+                        (vtable.plan_get_attribute)(
+                            handle,
+                            plan,
+                            ct::cutensorPlanAttribute_t::CUTENSOR_PLAN_REQUIRED_WORKSPACE,
+                            (&mut required as *mut u64).cast::<c_void>(),
+                            std::mem::size_of::<u64>(),
+                        )
+                    })
+                    .map_err(|error| error.to_string())
+                    .and_then(|status| {
+                        check(status, "contract", "cutensorPlanGetAttribute")
+                            .map_err(|error| error.to_string())
+                    })
+                    .map(|()| required)
+            };
+            workspace::call_bytes(limit_bytes, required)
+        };
         Ok(build.into_cached(workspace_bytes))
     }
 

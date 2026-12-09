@@ -1302,6 +1302,10 @@ host	tenferro-gpu	cuda::cutensor::workspace::tests::a_recommendation_above_the_a
 host	tenferro-gpu	cuda::cutensor::workspace::tests::the_available_memory_is_the_pools_idle_bytes_plus_the_devices_free_bytes
 host	tenferro-gpu	cuda::cutensor::workspace::tests::each_fallback_is_counted_under_its_condition_and_a_plain_plan_is_not
 host	tenferro-gpu	cuda::cutensor::workspace::tests::the_trace_line_names_the_variable_the_condition_and_every_number
+host	tenferro-gpu	cuda::cutensor::workspace::tests::a_call_borrows_the_plans_reported_requirement_instead_of_the_estimated_limit
+host	tenferro-gpu	cuda::cutensor::workspace::tests::a_reported_requirement_above_the_limit_is_not_cut_to_the_limit
+host	tenferro-gpu	cuda::cutensor::workspace::tests::without_a_reported_requirement_a_call_borrows_the_limit
+host	tenferro-gpu	cuda::cutensor::workspace::tests::the_requirement_is_what_the_launch_runs_against_and_what_the_pool_hands_out
 host	tenferro-gpu	cuda::pool_trace::tests::a_step_that_hands_memory_back_reports_a_negative_delta
 host	tenferro-gpu	cuda::pool_trace::tests::an_empty_trace_has_no_peak_and_says_so
 host	tenferro-gpu	cuda::pool_trace::tests::an_unreadable_device_memory_shows_as_not_available_rather_than_a_number

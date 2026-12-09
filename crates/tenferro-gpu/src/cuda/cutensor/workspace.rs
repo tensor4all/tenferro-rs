@@ -7,7 +7,7 @@
 //! `cuMemFreeAsync` on the runtime's one stream, after the `cutensorContract` that used it, so
 //! the release is in stream order and the pool can hand the same bytes to the next call. The
 //! handle keeps no workspace between calls; only the plan cache (host-side cuTENSOR handles
-//! and the limit each plan was created with) outlives a call.
+//! and the bytes each call of a plan borrows) outlives a call.
 //!
 //! **Limit.** [`plan_limit`] decides a plan's limit from what is known when the plan is built,
 //! never from a constant: the library's recommendation (`CUTENSOR_WORKSPACE_DEFAULT`), its
@@ -16,6 +16,10 @@
 //! `cuMemGetInfo`'s free bytes, the counters `TENFERRO_CUDA_POOL_TRACE` reads). A plan takes
 //! less than the recommendation only when the recommendation cannot be had, and each such
 //! fallback is recorded with the condition that caused it ([`Fallback`]).
+//!
+//! **Per-call bytes.** Once the plan exists, each call borrows the plan's own
+//! `CUTENSOR_PLAN_REQUIRED_WORKSPACE` rather than the limit ([`call_bytes`]); the limit stays
+//! what the plan is created with, so the library still chooses among the same kernels.
 
 /// Why a plan was created with less than the library's recommendation.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -49,8 +53,8 @@ impl Fallback {
 /// The workspace limit a plan is created with, and the fallback that set it, if any.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Limit {
-    /// Bytes passed to `cutensorCreatePlan` as the workspace limit; also what each call
-    /// borrows.
+    /// Bytes passed to `cutensorCreatePlan` as the workspace limit. Each call borrows the
+    /// created plan's requirement instead when the library reports it ([`call_bytes`]).
     pub(crate) bytes: u64,
     /// The library's minimum when it was asked (on a fallback only).
     pub(crate) minimum: Option<u64>,
@@ -117,6 +121,23 @@ pub(crate) fn plan_limit<E>(
             }),
         },
     }
+}
+
+/// The bytes each call of a created plan borrows: the plan's `CUTENSOR_PLAN_REQUIRED_WORKSPACE`
+/// when the library reports it (`required` is `Ok`), otherwise `limit`, the workspace limit the
+/// plan was created with.
+///
+/// The limit is an *estimate* made before the plan chose its kernel
+/// (`cutensorEstimateWorkspaceSize`, [`plan_limit`]); the attribute is what the created plan
+/// needs to run. On the #3030 A100 spike (n30m14 complex64) the largest plan's limit was
+/// 8 656 076 992 bytes (8 GiB + 63.1 MiB) and its requirement 8 589 967 360 bytes (8 GiB + 32 KiB),
+/// and 15 of 105 plans needed less than their limit. cuTENSOR documents the attribute as the
+/// "exact required workspace in bytes that is needed to execute the plan", so a reported value
+/// is taken as it is, even in the (undocumented) case that it exceeds the limit: running a plan
+/// with less than it needs is not something the library defines. A failed query keeps the
+/// limit, which the plan was created with and therefore can always run against.
+pub(crate) fn call_bytes(limit: u64, required: Result<u64, String>) -> u64 {
+    required.unwrap_or(limit)
 }
 
 /// The `TENFERRO_CUDA_POOL_TRACE` line for a plan that fell back, numbered by the handle's

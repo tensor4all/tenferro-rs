@@ -4,8 +4,8 @@ use std::cell::RefCell;
 use std::rc::Rc;
 
 use super::{
-    available_bytes, plan_limit, run_with_workspace, trace_line, Fallback, FallbackLog, Limit,
-    WorkspacePool,
+    available_bytes, call_bytes, plan_limit, run_with_workspace, trace_line, Fallback, FallbackLog,
+    Limit, WorkspacePool,
 };
 use crate::cuda::pool_trace::Counters;
 
@@ -406,4 +406,64 @@ fn the_trace_line_names_the_variable_the_condition_and_every_number() {
         fallback: None,
     };
     assert_eq!(trace_line(1, &plain), "");
+}
+
+/// The #3030 A100 spike's largest plan: limit (the `CUTENSOR_WORKSPACE_DEFAULT` estimate) and
+/// the created plan's `CUTENSOR_PLAN_REQUIRED_WORKSPACE`.
+const SPIKE_LIMIT: u64 = 8_656_076_992;
+const SPIKE_REQUIRED: u64 = 8_589_967_360;
+
+#[test]
+fn a_call_borrows_the_plans_reported_requirement_instead_of_the_estimated_limit() {
+    // The spike's largest plan: the call borrows 8 GiB + 32 KiB, not the estimate's ~8 GiB + 63 MiB.
+    assert_eq!(call_bytes(SPIKE_LIMIT, Ok(SPIKE_REQUIRED)), SPIKE_REQUIRED);
+    assert_eq!(
+        SPIKE_LIMIT - call_bytes(SPIKE_LIMIT, Ok(SPIKE_REQUIRED)),
+        66_109_632
+    );
+    // A requirement equal to the limit, and a plan that needs no workspace at all (the call
+    // then runs against a null workspace without borrowing).
+    assert_eq!(call_bytes(4096, Ok(4096)), 4096);
+    assert_eq!(call_bytes(4096, Ok(0)), 0);
+}
+
+#[test]
+fn a_reported_requirement_above_the_limit_is_not_cut_to_the_limit() {
+    // Not expected from the library, but a plan run against less than it needs is undefined;
+    // the reported requirement wins.
+    assert_eq!(call_bytes(4096, Ok(8192)), 8192);
+}
+
+#[test]
+fn without_a_reported_requirement_a_call_borrows_the_limit() {
+    assert_eq!(
+        call_bytes(SPIKE_LIMIT, Err("CUTENSOR_STATUS_NOT_SUPPORTED".to_owned())),
+        SPIKE_LIMIT
+    );
+    assert_eq!(call_bytes(0, Err("refused".to_owned())), 0);
+}
+
+#[test]
+fn the_requirement_is_what_the_launch_runs_against_and_what_the_pool_hands_out() {
+    // The plan limit stays the estimate; what reaches the pool and the launch is the requirement.
+    let mut pool = FakePool::new();
+    let limit = plan_limit(Ok(SPIKE_LIMIT), || Ok::<u64, String>(0), None)
+        .expect("the estimate is the limit");
+    assert_eq!(limit.bytes, SPIKE_LIMIT);
+    let bytes = call_bytes(limit.bytes, Ok(SPIKE_REQUIRED));
+    assert_eq!(call(&mut pool, bytes, false), Ok(SPIKE_REQUIRED));
+    assert_eq!(
+        pool.events(),
+        vec![
+            Event::Take {
+                id: 0,
+                bytes: SPIKE_REQUIRED
+            },
+            Event::Launch {
+                id: Some(0),
+                bytes: SPIKE_REQUIRED
+            },
+            Event::Release { id: 0 },
+        ]
+    );
 }
