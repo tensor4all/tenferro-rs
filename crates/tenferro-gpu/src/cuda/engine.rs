@@ -96,6 +96,10 @@ pub struct CudaEngine {
     /// `FusedActivationKernels` for the ownership and capacity contract.
     pub(crate) fused_activations:
         std::cell::RefCell<super::structural::activation::FusedActivationKernels>,
+    /// Fused elementwise regions already compiled and bound for this engine (#2972); see
+    /// `FusedRegionKernels` for the ownership and capacity contract.
+    pub(crate) fused_regions:
+        std::cell::RefCell<super::structural::elementwise_region::FusedRegionKernels>,
     /// Host scalars uploaded once and kept for the scalar-operand hooks (#2701); see
     /// `DeviceScalars` for the ownership and capacity contract.
     pub(crate) device_scalars: super::structural::device_scalars::DeviceScalars,
@@ -172,6 +176,7 @@ impl CudaEngine {
             vendor_resource_inits: std::cell::Cell::new(0),
             prepared: std::cell::RefCell::new(super::dispatch::PreparedDispatchers::default()),
             fused_activations: std::cell::RefCell::default(),
+            fused_regions: std::cell::RefCell::default(),
             device_scalars: Default::default(),
             pending_runs: Vec::new(),
             broken: false,
