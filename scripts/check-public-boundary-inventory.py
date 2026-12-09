@@ -97,8 +97,8 @@ def _enum(path: pathlib.Path, enum_name: str, root: pathlib.Path) -> tuple[str, 
             if line.startswith("}"):
                 in_struct_variant = False
             continue
-        variant = re.fullmatch(r"([A-Z][A-Za-z0-9_]*)\s*(,|\{)?", line)
-        if variant:
+        variant = re.fullmatch(r"([A-Z][A-Za-z0-9_]*)(?:\([^()]*\))?\s*(,|\{)?", line)
+        if variant and not (variant.group(2) == "{" and "(" in line):
             found.append(_snake(variant.group(1)))
             in_struct_variant = variant.group(2) == "{"
         else:

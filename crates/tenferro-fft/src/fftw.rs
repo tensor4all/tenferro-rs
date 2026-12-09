@@ -627,6 +627,7 @@ impl<T: crate::cache::CachedFftPlanScalar> LanePlan<T> {
                         (api.r2c)(n, r, s, runtime.flags)
                     }
                     FftOperation::C2r => (api.c2r)(n, s, r, runtime.flags),
+                    FftOperation::R2r(_) | FftOperation::Dht => std::ptr::null_mut(),
                 }
             }
         };

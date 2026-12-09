@@ -42,6 +42,7 @@ macro_rules! padding_regression {
                     vec![axis],
                     Some(vec![4]),
                     FftNorm::Backward,
+                    None,
                     input.dtype(),
                     input.shape().to_vec(),
                 );

@@ -10,9 +10,10 @@ use tenferro_ad::{EagerSession, EagerTensor, Result};
 use tenferro_runtime::DType;
 
 use crate::eager_ext::{apply_eager_fft_in_session, apply_eager_fft_op_in_session};
-use crate::options::{FftOptions, FftnOptions};
+use crate::options::{DhtOptions, DhtnOptions, FftOptions, FftnOptions, R2rOptions, R2rnOptions};
 use crate::{
-    graph_build_fft_error, require_runtime_dtype, runtime_forward_fft_operation, validated_fft_op,
+    graph_build_fft_error, require_runtime_dtype, runtime_forward_fft_operation,
+    single_axis_lengths, validated_dht_op, validated_fft_op, validated_r2r_op,
     EagerFftInPlaceError, FftOperation,
 };
 
@@ -95,6 +96,76 @@ pub(crate) fn rfftn(s: S<'_, '_>, a: &T, o: &FftnOptions) -> Result<T> {
 pub(crate) fn irfftn(s: S<'_, '_>, a: &T, o: &FftnOptions) -> Result<T> {
     require_runtime_dtype("irfftn", a.dtype(), COMPLEX, "C32 or C64")?;
     n_axes(s, "irfftn", a, FftOperation::C2r, o)
+}
+
+pub(crate) fn r2r(s: S<'_, '_>, a: &T, o: &R2rOptions) -> Result<T> {
+    require_runtime_dtype("r2r", a.dtype(), ANY, "F32, F64, C32, or C64")?;
+    let lengths = single_axis_lengths(o.n);
+    let fft_op = validated_r2r_op(
+        "r2r",
+        &[o.kind],
+        None,
+        a.shape().len(),
+        Some(a.shape()),
+        lengths.as_ref().map(<[usize; 1]>::as_slice),
+        "n",
+        &[o.axis],
+        o.norm,
+    )
+    .map_err(graph_build_fft_error)?;
+    apply_eager_fft_op_in_session(s, fft_op, a)
+}
+
+pub(crate) fn r2rn(s: S<'_, '_>, a: &T, o: &R2rnOptions) -> Result<T> {
+    require_runtime_dtype("r2rn", a.dtype(), ANY, "F32, F64, C32, or C64")?;
+    let axes = o.resolved_axes(a.shape().len());
+    let fft_op = validated_r2r_op(
+        "r2rn",
+        &o.kinds,
+        None,
+        a.shape().len(),
+        Some(a.shape()),
+        o.shape.as_deref(),
+        "shape",
+        &axes,
+        o.norm,
+    )
+    .map_err(graph_build_fft_error)?;
+    apply_eager_fft_op_in_session(s, fft_op, a)
+}
+
+pub(crate) fn dht(s: S<'_, '_>, a: &T, o: &DhtOptions) -> Result<T> {
+    require_runtime_dtype("dht", a.dtype(), ANY, "F32, F64, C32, or C64")?;
+    let lengths = single_axis_lengths(o.n);
+    let fft_op = validated_dht_op(
+        "dht",
+        None,
+        a.shape().len(),
+        Some(a.shape()),
+        lengths.as_ref().map(<[usize; 1]>::as_slice),
+        "n",
+        &[o.axis],
+        o.norm,
+    )
+    .map_err(graph_build_fft_error)?;
+    apply_eager_fft_op_in_session(s, fft_op, a)
+}
+
+pub(crate) fn dhtn(s: S<'_, '_>, a: &T, o: &DhtnOptions) -> Result<T> {
+    require_runtime_dtype("dhtn", a.dtype(), ANY, "F32, F64, C32, or C64")?;
+    let axes = o.resolved_axes(a.shape().len());
+    let fft_op = validated_dht_op(
+        "dhtn",
+        None,
+        a.shape().len(),
+        Some(a.shape()),
+        o.shape.as_deref(),
+        "shape",
+        &axes,
+        o.norm,
+    )
+    .map_err(graph_build_fft_error)?;
+    apply_eager_fft_op_in_session(s, fft_op, a)
 }
 
 /// Consuming in-place transform (E01). A length change is impossible in

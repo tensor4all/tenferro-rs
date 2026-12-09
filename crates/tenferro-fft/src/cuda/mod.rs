@@ -48,6 +48,35 @@ struct CanonicalCudaFft {
 }
 
 impl FftBackend for CudaEngine {
+    fn execute_fft_read(
+        &mut self,
+        input: TensorRead<'_>,
+        spec: &FftPlanSpec,
+        cache: FftExecutionCache<'_>,
+    ) -> tenferro_tensor::Result<Tensor> {
+        match input {
+            TensorRead::Tensor(input) => self.execute_fft(input, spec, cache),
+            input => {
+                let domain = self.runtime().allocation_domain_id();
+                validate_cuda_read_domain(&input, domain)?;
+                validate_cuda_spec_metadata(input.dtype(), input.shape(), spec)?;
+                crate::validate_operation_dtype(
+                    fft_op_name(spec.operation()),
+                    spec.operation(),
+                    input.dtype(),
+                )?;
+                if spec.operation().is_r2r_or_dht() {
+                    return Err(tenferro_tensor::Error::unsupported(
+                        fft_op_name(spec.operation()),
+                        "CUDA cuFFT does not natively support R2R (DCT/DST) or DHT transforms",
+                    ));
+                }
+                let owned = self.to_contiguous_read(input)?;
+                self.execute_fft(&owned, spec, cache)
+            }
+        }
+    }
+
     fn execute_fft(
         &mut self,
         input: &Tensor,
@@ -55,6 +84,17 @@ impl FftBackend for CudaEngine {
         mut cache: FftExecutionCache<'_>,
     ) -> tenferro_tensor::Result<Tensor> {
         validate_cuda_input(self, input, spec)?;
+        crate::validate_operation_dtype(
+            fft_op_name(spec.operation()),
+            spec.operation(),
+            input.dtype(),
+        )?;
+        if spec.operation().is_r2r_or_dht() {
+            return Err(tenferro_tensor::Error::unsupported(
+                fft_op_name(spec.operation()),
+                "CUDA cuFFT does not natively support R2R (DCT/DST) or DHT transforms",
+            ));
+        }
 
         let (transform, direction, output_dtype) =
             transform_mapping(spec.operation(), input.dtype())?;
@@ -190,7 +230,16 @@ impl FftBackend for CudaEngine {
         validate_cuda_read_domain(&input, domain)?;
         validate_cuda_read_domain(&dest.as_read(), domain)?;
         validate_cuda_spec_metadata(input.dtype(), input.shape(), spec)?;
-        let (_, _, dtype) = transform_mapping(spec.operation(), input.dtype())?;
+        crate::validate_operation_dtype(
+            fft_op_name(spec.operation()),
+            spec.operation(),
+            input.dtype(),
+        )?;
+        let dtype = if spec.operation().is_r2r_or_dht() {
+            input.dtype()
+        } else {
+            transform_mapping(spec.operation(), input.dtype())?.2
+        };
         if dest.dtype() != dtype {
             return Err(tenferro_tensor::Error::dtype_mismatch(
                 OP,
@@ -211,6 +260,12 @@ impl FftBackend for CudaEngine {
             return Err(tenferro_tensor::Error::unsupported(
                 OP,
                 "CUDA FFT destination must be compact column-major",
+            ));
+        }
+        if spec.operation().is_r2r_or_dht() {
+            return Err(tenferro_tensor::Error::unsupported(
+                fft_op_name(spec.operation()),
+                "CUDA cuFFT does not natively support R2R (DCT/DST) or DHT transforms",
             ));
         }
         // shortcut: cuFFT's canonical-axis and Hermitian paths use a device
@@ -387,6 +442,12 @@ fn output_shape_for_metadata(
             output_shape_r2c(input_shape, axis, spec.requested_len(), true)
         }
         FftOperation::C2r => output_shape_c2r(input_shape, axis, spec.requested_len()),
+        FftOperation::R2r(_) | FftOperation::Dht => crate::output_shape_r2r_or_dht(
+            input_shape,
+            axis,
+            spec.requested_len(),
+            spec.operation(),
+        ),
     }
 }
 
@@ -457,9 +518,9 @@ fn canonical_metadata(
         FftOperation::C2cForward
         | FftOperation::C2cInverse
         | FftOperation::R2cFull
-        | FftOperation::R2cOnesided => {
-            crate::transform_len(input.shape(), axis, spec.requested_len())?
-        }
+        | FftOperation::R2cOnesided
+        | FftOperation::R2r(_)
+        | FftOperation::Dht => crate::transform_len(input.shape(), axis, spec.requested_len())?,
     };
     if n == 0 {
         return Err(tenferro_tensor::Error::invalid_argument(
