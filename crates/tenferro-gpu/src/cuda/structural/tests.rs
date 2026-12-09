@@ -2106,10 +2106,11 @@ fn copy_read_into_an_offset_permuted_destination_keeps_the_strided_copy() {
 fn vendor_permutation_routing_takes_only_a_wide_supported_view() {
     use tenferro_tensor::DType;
 
-    // A full reversal of a compact rank-18 source: no two axes merge, which is the shape of the
-    // benchmark's `reverse_18d_3` and `reverse_23d_128x2` rows.
-    let extents: Vec<i64> = vec![2; 18];
-    let strides: Vec<i64> = (0..18).map(|axis| 1i64 << (17 - axis)).collect();
+    // A full reversal of a compact source one rank past the by-value limit: no two axes merge,
+    // so the coalesced view keeps a rank the by-value entries cannot address.
+    let wide = t4a_cuda_kernels::MAX_RANK + 1;
+    let extents: Vec<i64> = vec![2; wide];
+    let strides: Vec<i64> = (0..wide).map(|axis| 1i64 << (wide - 1 - axis)).collect();
     for dtype in [DType::F32, DType::F64, DType::C32, DType::C64] {
         assert!(
             super::vendor_permutation_applies(dtype, &extents, &strides, 0, false),
@@ -2198,9 +2199,10 @@ fn vendor_permutation_routing_takes_only_a_wide_supported_view() {
         0,
         true
     ));
-    // A rank past 24, the cap before #3015, is routed like any other wide view: the route
-    // depends on the vendor descriptor's limit, not on a rank this repository has exercised.
-    for rank in [24usize, 25, 32, 48] {
+    // Any rank past the by-value limit is routed like any other wide view: the route depends on
+    // the vendor descriptor's limit, not on a rank this repository has exercised.
+    let by_value = t4a_cuda_kernels::MAX_RANK;
+    for rank in [by_value + 1, by_value + 2, 2 * by_value] {
         let wide_extents: Vec<i64> = vec![2; rank];
         let wide_strides: Vec<i64> = (0..rank).map(|axis| 1i64 << (rank - 1 - axis)).collect();
         assert!(
@@ -2220,10 +2222,11 @@ fn vendor_permutation_rank_range_ends_at_the_descriptor_limit() {
     let by_value = t4a_cuda_kernels::MAX_RANK;
     assert!(!super::vendor_permutation_rank_applies(0));
     assert!(!super::vendor_permutation_rank_applies(by_value));
+    assert!(!super::vendor_permutation_rank_applies(by_value - 1));
     assert!(super::vendor_permutation_rank_applies(by_value + 1));
-    // The pre-#3015 cap and the rank past it are inside the range.
-    assert!(super::vendor_permutation_rank_applies(24));
-    assert!(super::vendor_permutation_rank_applies(25));
+    // Ranks well past the by-value limit stay inside the range: no cap below the descriptor's.
+    assert!(super::vendor_permutation_rank_applies(by_value + 2));
+    assert!(super::vendor_permutation_rank_applies(2 * by_value));
     let descriptor = crate::cuda::cutensor::MAX_TENSOR_MODES;
     assert_eq!(super::VENDOR_PERMUTATION_MAX_RANK, descriptor);
     assert!(super::vendor_permutation_rank_applies(descriptor));
