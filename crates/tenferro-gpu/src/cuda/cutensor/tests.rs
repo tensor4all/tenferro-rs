@@ -147,6 +147,45 @@ fn a_contraction_gives_its_workspace_back_to_the_pool_after_the_call() {
     assert_eq!(runtime.stats().live_bytes, before_drop);
 }
 
+/// With `TENFERRO_CUDA_ALLOCATOR=vmm` the workspace comes from the device allocator: the
+/// product is exact, the pool's live bytes do not move, and the warm call reuses the cold call's
+/// pages without creating physical memory again (#3030).
+#[test]
+#[ignore = "requires CUDA"]
+fn with_the_device_allocator_the_workspace_comes_from_it_and_is_reused() {
+    use crate::cuda::{gpu_available, CudaDeviceId, CudaRuntime};
+
+    assert!(gpu_available(), "CUDA test requires an available device");
+    let runtime = CudaRuntime::with_allocator(
+        CudaDeviceId::from_ordinal(0),
+        t4a_cuda_runtime::Config::default(),
+        crate::cuda::vmm::AllocatorChoice::Vmm,
+    )
+    .expect("open the runtime with the device allocator");
+    let mut cutensor = super::Cutensor::new(&runtime).expect("cuTENSOR");
+    let shape = (256, 192, 128);
+    contract_a_product(&runtime, &mut cutensor, shape);
+    runtime
+        .synchronize()
+        .expect("synchronize after the cold call");
+    let Some(cold) = runtime.device_alloc_stats() else {
+        // The library asked for no workspace for this shape: nothing to observe.
+        assert_eq!(cutensor.workspace_bytes(), 0);
+        return;
+    };
+    assert_eq!(cold.used_bytes, 0, "the workspace went back after the call");
+    let live = runtime.stats().live_bytes;
+    contract_a_product(&runtime, &mut cutensor, shape);
+    runtime
+        .synchronize()
+        .expect("synchronize after the warm call");
+    let warm = runtime.device_alloc_stats().expect("the allocator exists");
+    assert_eq!(warm.phys_creates, cold.phys_creates);
+    assert_eq!(warm.set_access_calls, cold.set_access_calls);
+    assert_eq!(warm.used_bytes, 0);
+    assert_eq!(runtime.stats().live_bytes, live);
+}
+
 /// With the recommendation refused, the plan is created with the library's minimum, the
 /// fallback is recorded under its condition, and the contraction is still exact (#2998).
 #[test]

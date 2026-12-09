@@ -354,6 +354,44 @@ counted per condition on the handle, and with `TENFERRO_CUDA_POOL_TRACE` on it
 prints one `workspace fallback` line naming its condition and numbers. A plan
 built under memory pressure keeps its smaller limit while it stays cached.
 
+### Coalescing VMM allocator behind `TENFERRO_CUDA_ALLOCATOR` (#3030)
+
+`src/device_alloc.rs` is a device allocator we own, independent of the backend.
+It talks to the device only through the `VmmBackend` trait: granularity,
+reserve/free VA, create/release physical memory, map/unmap, set_access, a plain
+alloc/free fallback, stream events and stream synchronization. The CUDA driver
+implements it in `cuda/vmm.rs`; HIP is meant to implement the same trait later.
+
+- Each stream gets one reserved VA range, the size of the device's memory rounded
+  up to the driver's granularity. A request that no free range holds reserves one
+  more range.
+- Physical memory is mapped on demand, one chunk per granularity page. The
+  allocator chooses no page size of its own.
+- Free ranges are kept ordered by `(stream, size, address)`. Allocation takes the
+  best fit and splits off the rest; a free coalesces the range with its free
+  neighbours.
+- A free on the owning stream makes the block reusable at once. A use on another
+  stream (`record_stream`) holds the block until that stream's event completes.
+- Out of memory: wait for pending events, synchronize every stream, unmap every
+  page that lies wholly in a free range, retry once. Only then release idle
+  chunks and fail.
+
+Two measured A100 numbers are design rules here, not tuning:
+
+- `cuMemCreate` of 8 GiB measured p50 0.24 s, while `cuMemMap` and `cuMemUnmap`
+  cost at most 0.2 ms. So unmapped chunks go to an idle list and are mapped
+  again before any new chunk is created. A free never unmaps or releases;
+  `cuMemRelease` runs only after the out-of-memory retry failed, or at teardown.
+- `cuMemSetAccess` costs about 0.84 ms from 32 MiB up. So it runs once per
+  contiguous run of newly mapped pages, never once per page or per allocation.
+
+The old pool (`t4a-cuda-runtime`'s `CUmemoryPool`) stays the default. With
+`TENFERRO_CUDA_ALLOCATOR=vmm`, cuTENSOR contraction workspaces come from the new
+allocator instead. Tensor storage still comes from the pool, because
+`t4a-cuda-runtime` allocates its buffers inside that crate. With
+`TENFERRO_CUDA_POOL_TRACE` also set, each new peak of mapped memory and the final
+counters (reserved, mapped, used, largest free, idle chunks) go to stderr.
+
 Catalogue planners receive validated dtype/layout/operation metadata and
 produce the launch geometry. `cuda/dispatch.rs` calls the catalogue's `plan_*`
 functions, then marshals runtime arguments in the entry's ABI order.

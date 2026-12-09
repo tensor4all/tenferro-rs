@@ -139,6 +139,9 @@ pub(crate) struct CudaRuntimeState {
     /// The execution owner. Explicit transfers take this lock for one admission;
     /// numerical submission borrows it mutably through the engine.
     pub(crate) runtime: Mutex<t4a_cuda_runtime::Runtime>,
+    /// The coalescing VMM allocator, `Some` when `TENFERRO_CUDA_ALLOCATOR=vmm` selected it at
+    /// open (#3030); `None` keeps the old pool. Torn down in `drop` after the stream drained.
+    pub(crate) device_alloc: Option<Mutex<crate::cuda::vmm::DeviceAlloc>>,
     pub(crate) device_id: CudaDeviceId,
     pub(crate) device_info: CudaDeviceInfo,
     pub(crate) allocation_domain: AllocationDomainId,
@@ -446,6 +449,16 @@ impl CudaRuntime {
         device_id: CudaDeviceId,
         config: t4a_cuda_runtime::Config,
     ) -> Result<CudaRuntime, CudaDeviceError> {
+        Self::with_allocator(device_id, config, crate::cuda::vmm::configured_choice())
+    }
+
+    /// [`CudaRuntime::with_config`] with the device allocator chosen explicitly instead of by
+    /// `TENFERRO_CUDA_ALLOCATOR`.
+    pub(crate) fn with_allocator(
+        device_id: CudaDeviceId,
+        config: t4a_cuda_runtime::Config,
+        allocator: crate::cuda::vmm::AllocatorChoice,
+    ) -> Result<CudaRuntime, CudaDeviceError> {
         let devices = crate::cuda::cuda_devices()?;
         let info = devices
             .iter()
@@ -465,6 +478,7 @@ impl CudaRuntime {
         Ok(CudaRuntime {
             inner: Arc::new(CudaRuntimeState {
                 runtime: Mutex::new(runtime),
+                device_alloc: crate::cuda::vmm::state_for(allocator),
                 device_id,
                 device_info: info,
                 allocation_domain: AllocationDomainId::fresh(),
@@ -1114,6 +1128,22 @@ impl Drop for CudaRuntimeState {
             .unwrap_or_else(|poison| poison.into_inner())
             .synchronize()
             .is_ok();
+        // The device allocator gives its memory back only once the stream drained; without that
+        // proof it is leaked like the detached packages below.
+        if let Some(state) = self.device_alloc.take() {
+            let state = state
+                .into_inner()
+                .unwrap_or_else(|poison| poison.into_inner());
+            if proved {
+                state.close(
+                    self.runtime
+                        .get_mut()
+                        .unwrap_or_else(|poison| poison.into_inner()),
+                );
+            } else {
+                std::mem::forget(state);
+            }
+        }
         if proved {
             let mut detached = self
                 .detached

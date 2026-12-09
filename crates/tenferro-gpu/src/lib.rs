@@ -41,6 +41,10 @@ pub mod gpu;
 #[cfg_attr(not(feature = "cuda"), allow(dead_code))]
 pub(crate) mod capability;
 
+/// The backend-independent coalescing allocator over virtual-memory management (#3030).
+#[cfg_attr(not(feature = "cuda"), allow(dead_code))]
+pub(crate) mod device_alloc;
+
 #[cfg(feature = "cuda")]
 pub mod cuda;
 
