@@ -125,10 +125,10 @@ cudarc = { version = "0.19", default-features = false, features = ["driver", "ru
 # version, so `cargo publish` keeps the same dependency;
 # `t4a-metal-sys` 0.1.0 comes in transitively through the Metal runtime.
 t4a-cuda-runtime = { git = "https://github.com/tensor4all/t4a-gpu-backend", rev = "147af9e03e5169ec7cef6f6d869e27ed70a43a05", version = "=0.1.1" }
-# The kernel catalogue is pinned to the merged commit 93ca6d0 of tensor4all/t4a-cuda-kernels#46 (ABI 16, the
-# tiled layout-taking elementwise entries, tenferro-rs#2973) until 0.5.0 is
-# published; it then returns to the crates.io exact version, as after #37 / 0.4.0.
-t4a-cuda-kernels = { git = "https://github.com/tensor4all/t4a-cuda-kernels", rev = "93ca6d0bc5f16da23aa14e0e56d312de20c5e6db", version = "=0.5.0" }
+# The kernel catalogue resolves from crates.io at an exact version: 0.5.0 is the
+# ABI 17 release, which raises the by-value rank limit to 25 and still carries the
+# ABI 16 tiled layout-taking elementwise entries (tenferro-rs#2973).
+t4a-cuda-kernels = { version = "=0.5.0" }
 # The runtime-loaded cuSOLVER/cuBLAS/rocBLAS/rocSOLVER bindings that tenferro-linalg's GPU
 # paths call (tlinalg-rs#102, released as tlinalg-gpu 0.1.0, tracked in tenferro-rs#2835).
 # 0.1.1 adds the `rocm` feature (tlinalg-rs#128, tenferro-rs#2489 M3).

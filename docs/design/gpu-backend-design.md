@@ -88,28 +88,22 @@ other activations decline and run the composite.
 
 ## Dependency Source
 
-The root workspace declares the `t4a-cuda-runtime` and `t4a-cuda-kernels` pins
-with `git`, `rev` and `version`. `crates/tenferro-gpu/Cargo.toml` makes them
-optional workspace dependencies, enabled together with `cudarc` by `cuda`.
-The runtime comes from `tensor4all/t4a-gpu-backend`; the kernel catalogue comes
-from `tensor4all/t4a-cuda-kernels`. The manifests, not a copied dependency
-stanza here, are the source of truth for their revisions.
+The root workspace declares the `t4a-cuda-runtime` and `t4a-cuda-kernels`
+dependencies in `[workspace.dependencies]`. `crates/tenferro-gpu/Cargo.toml`
+makes them optional workspace dependencies, enabled together with `cudarc` by
+`cuda`. The runtime comes from `tensor4all/t4a-gpu-backend` at a git pin whose
+revision is the one its crates.io release (0.1.1) was published from; the kernel
+catalogue comes from `tensor4all/t4a-cuda-kernels` at the crates.io exact version
+`=0.5.0`. The manifests, not a copied dependency stanza here, are the source of
+truth for these sources.
 
-`t4a-cuda-kernels` is currently a git pin on the squash-merge commit
-`93ca6d0bc5f16da23aa14e0e56d312de20c5e6db` of `tensor4all/t4a-cuda-kernels#46`
-(on that repository's default branch), with `version = "=0.5.0"`, because ABI 16
-(the tiled entries) is in no crates.io release yet. The boundary is enforced in
-two places. `scripts/git-pin-content-exceptions.toml` holds one
-warning-grade entry for the package, naming the pinned commit, so
-`scripts/check-git-pin-content.py` reports the unpublished content as a visible
-warning instead of failing the pin. The release is blocked by the preflight in
-`scripts/release-publish.py::publish_release` (`git_dependencies` loop): it calls
-`registry.version_exists(dependency.package, dependency.version)` and raises
-`ReleaseError` while crates.io has no `t4a-cuda-kernels` `=0.5.0` (`cargo publish`
-itself is never reached). `check-git-pin-content.py` fails the same way
-(`no crates.io version ... satisfies '=0.5.0'`). Once 0.5.0 is published from
-that commit, both checks clear; the pin then returns to the crates.io exact
-version (git/rev dropped, `=0.5.0` kept) and the exception entry is removed.
+`t4a-cuda-kernels` 0.5.0 (tag `t4a-cuda-kernels-v0.5.0` at `876f140`) is the
+ABI 17 release. It contains the ABI 16 tiled entries from the squash-merge
+commit `93ca6d0bc5f16da23aa14e0e56d312de20c5e6db` of
+`tensor4all/t4a-cuda-kernels#46`, and #47 raises the by-value rank limit from 8
+to 25. The workspace depends on the crates.io exact version with no
+`git`/`rev`. `scripts/git-pin-content-exceptions.toml` therefore holds no entry
+for it; the former warning-grade entry was removed in the same change.
 
 There are no current CubeCL/CubeK dependencies to update or restore. Historical
 fork-version evaluations remain historical, not setup instructions.
