@@ -607,6 +607,15 @@ fn output_shape(in_shape: &[usize], spec: &FftPlanSpec) -> tenferro_tensor::Resu
     }
 }
 
+type R2rProduceFn<S, P> = fn(
+    &[S],
+    &[usize],
+    &FftPlanSpec,
+    &mut P,
+    &mut BufferPool,
+    tenferro_cpu::threadteam::Exec<'_>,
+) -> tenferro_tensor::Result<TypedTensor<S>>;
+
 #[allow(clippy::too_many_arguments)]
 fn transform_r2r_managed<S: PoolScalar, P: FftPlanProvider + ?Sized>(
     input: &TypedTensor<S>,
@@ -614,14 +623,7 @@ fn transform_r2r_managed<S: PoolScalar, P: FftPlanProvider + ?Sized>(
     plans: &mut P,
     buffers: &mut BufferPool,
     domain: Option<&dyn SharedTensorAllocationDomain>,
-    produce_fn: fn(
-        &[S],
-        &[usize],
-        &FftPlanSpec,
-        &mut P,
-        &mut BufferPool,
-        tenferro_cpu::threadteam::Exec<'_>,
-    ) -> tenferro_tensor::Result<TypedTensor<S>>,
+    produce_fn: R2rProduceFn<S, P>,
     exec: tenferro_cpu::threadteam::Exec<'_>,
 ) -> tenferro_tensor::Result<TypedTensor<S>> {
     let produce = |read: &[S]| produce_fn(read, input.shape(), spec, plans, buffers, exec);

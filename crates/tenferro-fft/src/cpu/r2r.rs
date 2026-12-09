@@ -238,8 +238,8 @@ fn fill_embedding<T: Float + Zero>(
             }
         }
         FftOperation::Dht => {
-            for j in 0..copy_len {
-                buf[j] = sample(j);
+            for (j, slot) in buf.iter_mut().enumerate().take(copy_len) {
+                *slot = sample(j);
             }
             buf[copy_len..n].fill(T::zero());
         }
