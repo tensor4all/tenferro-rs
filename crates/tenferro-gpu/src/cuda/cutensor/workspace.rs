@@ -9,9 +9,10 @@
 //! next contraction whose workspace it fits reuses it. That reuse is in stream order, because
 //! the `cutensorContract` that used the block and every later use of it are enqueued on the
 //! runtime's one stream. A cached block returns to the driver's pool (`cuMemFreeAsync`) only
-//! when a larger workspace the cache cannot serve evicts the blocks smaller than it, when an
-//! allocation runs out of memory and its retry drains the cache, or when
-//! `CudaRuntime::trim_pool` drains it. The handle itself keeps no workspace between calls;
+//! when a larger workspace the cache cannot serve evicts the blocks smaller than it, when the
+//! cache's byte cap does not keep it, when a pooled allocation that would otherwise grow the
+//! pool takes it back, when an allocation runs out of memory and its retry drains the cache,
+//! or when `CudaRuntime::trim_pool` drains it. The handle itself keeps no workspace between calls;
 //! the plan cache (host-side cuTENSOR handles and the limit each plan was created with) and
 //! the runtime's workspace cache outlive a call.
 //!

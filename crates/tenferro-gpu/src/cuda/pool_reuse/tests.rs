@@ -6,7 +6,8 @@ use std::rc::Rc;
 use std::sync::Mutex;
 
 use super::{
-    allocate, trace_line, Counters, Event, Histogram, IdleCache, IdleModel, Ledger, Pool, Snapshot,
+    allocate, trace_line, Counters, Event, Histogram, IdleCache, IdleModel, Ledger, Pool, Release,
+    Snapshot,
 };
 
 const GIB: u64 = 1 << 30;
@@ -204,9 +205,9 @@ fn run(
         Ledger {
             counters,
             model: None,
-            cached: Histogram::default(),
+            cached: &Histogram::default,
         },
-        || {},
+        |_| 0,
         |event| events.push(event.clone()),
         |pool| pool.alloc(bytes),
     )
@@ -219,22 +220,34 @@ struct Runtime {
     model: Mutex<IdleModel>,
     cache: RefCell<IdleCache<FakeBuffer>>,
     events: RefCell<Vec<Event>>,
+    /// Keep the cached blocks when a request is about to grow the pool, as `03780193e` did,
+    /// for a comparison with the production rule.
+    keep_cache_on_growth: bool,
 }
 
 impl Runtime {
     /// An allocation through [`allocate`], with the model and the cache's histogram as the
     /// production runtime passes them (`CudaRuntime::pool_allocate`).
     fn alloc(&self, pool: &mut FakePool, bytes: u64) -> t4a_cuda_runtime::Result<FakeBuffer> {
-        let cached = self.cache.borrow().histogram();
+        let cached = || self.cache.borrow().histogram();
         allocate(
             pool,
             bytes as usize,
             Ledger {
                 counters: &self.counters,
                 model: Some(&self.model),
-                cached,
+                cached: &cached,
             },
-            || self.release(self.cache.borrow_mut().drain()),
+            |which| {
+                let released = match which {
+                    Release::Serving(_) if self.keep_cache_on_growth => Vec::new(),
+                    Release::Serving(bytes) => {
+                        self.cache.borrow_mut().take(bytes).into_iter().collect()
+                    }
+                    Release::All => self.cache.borrow_mut().drain(),
+                };
+                self.release(released)
+            },
             |event| self.events.borrow_mut().push(event.clone()),
             |pool| pool.alloc(bytes),
         )
@@ -246,12 +259,15 @@ impl Runtime {
         drop(buffer);
     }
 
-    /// Cached blocks handed back to the pool.
-    fn release(&self, blocks: Vec<(u64, FakeBuffer)>) {
+    /// Cached blocks handed back to the pool; returns their bytes.
+    fn release(&self, blocks: Vec<(u64, FakeBuffer)>) -> u64 {
+        let mut released = 0;
         for (bytes, block) in blocks {
             self.counters.note_evicted(bytes);
             self.free(block, bytes);
+            released += bytes;
         }
+        released
     }
 
     /// A workspace, as `cutensor::RuntimePool::take` borrows one: best fit from the cache, else
@@ -267,9 +283,11 @@ impl Runtime {
         (bytes, self.alloc(pool, bytes).expect("workspace"))
     }
 
-    /// The workspace's return when its call is enqueued.
+    /// The workspace's return when its call is enqueued; what the cap does not keep goes back
+    /// to the pool.
     fn give_back(&self, (bytes, block): (u64, FakeBuffer)) {
-        self.cache.borrow_mut().put(bytes, block);
+        let removed = self.cache.borrow_mut().put(bytes, block);
+        self.release(removed);
     }
 
     fn misses(&self) -> usize {
@@ -474,6 +492,160 @@ fn eviction_returns_the_smaller_blocks_and_a_drain_returns_all() {
     assert_eq!(cache.histogram(), Histogram::default());
 }
 
+/// The cache never holds more than its cap: a put beyond it hands back the blocks put longest
+/// ago, a block larger than the cap is handed back at once, and a zero cap keeps nothing.
+#[test]
+fn the_cache_keeps_at_most_its_cap_and_hands_back_the_oldest_blocks() {
+    let mut cache = IdleCache::with_cap(1000);
+    assert_eq!(cache.put(400, 'a'), vec![]);
+    assert_eq!(cache.put(300, 'b'), vec![]);
+    assert_eq!(cache.put(200, 'c'), vec![]);
+    assert_eq!(cache.bytes(), 900);
+    assert_eq!(
+        cache.put(250, 'd'),
+        vec![(400, 'a')],
+        "1150 bytes: the oldest goes"
+    );
+    assert_eq!(cache.bytes(), 750);
+    assert_eq!(
+        cache.put(700, 'e'),
+        vec![(300, 'b'), (200, 'c')],
+        "1450 bytes: oldest first until 1000 or fewer"
+    );
+    assert_eq!(cache.bytes(), 950);
+    assert_eq!(
+        cache.put(1001, 'f'),
+        vec![(1001, 'f')],
+        "larger than the cap"
+    );
+    assert_eq!(cache.put(300, 'g'), vec![(250, 'd')]);
+    assert_eq!(cache.bytes(), 1000, "exactly the cap is kept");
+    assert_eq!(cache.take(151), Some((300, 'g')));
+    assert_eq!(cache.take(351), Some((700, 'e')));
+    assert_eq!(cache.bytes(), 0);
+
+    let mut off = IdleCache::with_cap(0);
+    assert_eq!(off.put(1, 'x'), vec![(1, 'x')]);
+    assert_eq!(off.bytes(), 0);
+}
+
+/// A workspace block returned beyond the cap goes back to the pool, counted as evicted, and the
+/// pool's idle block then serves a tensor without growing.
+#[test]
+fn a_workspace_returned_beyond_the_cap_goes_back_to_the_pool() {
+    let mut pool = FakePool::new(80 * GIB);
+    let runtime = Runtime {
+        cache: RefCell::new(IdleCache::with_cap(10 * GIB)),
+        ..Runtime::default()
+    };
+    let first = runtime.workspace(&mut pool, 8 * GIB);
+    let second = runtime.workspace(&mut pool, 4 * GIB);
+    runtime.give_back(first);
+    runtime.give_back(second);
+    assert_eq!(
+        runtime.cache.borrow().histogram().sizes,
+        vec![(4 * GIB, 1)],
+        "12 GiB is over the cap: the 8 GiB block, returned first, went back"
+    );
+    assert_eq!(runtime.counters.snapshot().cache_evicted_bytes, 8 * GIB);
+    assert_eq!(pool.reserved(), 12 * GIB);
+    let tensor = runtime.alloc(&mut pool, 8 * GIB).expect("a tensor");
+    assert_eq!(pool.reserved(), 12 * GIB, "served by the returned block");
+    drop(tensor);
+}
+
+/// A request larger than the pool's idle bytes takes back the cached block a workspace of its
+/// size would take, and reuses it instead of growing the pool. A request the idle bytes cover,
+/// and a request of half a cached block or less, leave the cache alone.
+#[test]
+fn a_request_about_to_grow_the_pool_takes_back_the_cached_block_that_serves_it() {
+    let mut pool = FakePool::new(80 * GIB);
+    let runtime = Runtime::default();
+    let workspace = runtime.workspace(&mut pool, 3 * GIB);
+    runtime.give_back(workspace);
+    let idle = runtime.alloc(&mut pool, 2 * GIB).expect("a tensor");
+    // Pool: the cached 3 GiB block, and a 2 GiB block a tensor freed.
+    let cached_reserved = pool.reserved();
+    assert_eq!(runtime.counters.snapshot().cache_reclaims, 1);
+    assert_eq!(
+        cached_reserved,
+        3 * GIB,
+        "the 2 GiB tensor reused the block"
+    );
+    drop(idle);
+
+    // Idle bytes cover the request: the cache is untouched.
+    let mut pool = FakePool::new(80 * GIB);
+    let runtime = Runtime::default();
+    let workspace = runtime.workspace(&mut pool, 3 * GIB);
+    runtime.give_back(workspace);
+    let freed = runtime.alloc(&mut pool, GIB).expect("a tensor");
+    assert_eq!(
+        pool.reserved(),
+        4 * GIB,
+        "1 GiB is half of 3 GiB or less: grown"
+    );
+    runtime.free(freed, GIB);
+    let served = runtime.alloc(&mut pool, GIB).expect("idle covers it");
+    assert_eq!(pool.reserved(), 4 * GIB);
+    assert_eq!(runtime.cache.borrow().bytes(), 3 * GIB);
+    assert_eq!(runtime.counters.snapshot().cache_reclaims, 0);
+    assert!(runtime.events.borrow().is_empty());
+    drop(served);
+}
+
+/// The climb the A100 run at `03780193e` showed, replayed: each run contracts an 8 GiB input
+/// into an 8 GiB output with an 8 GiB + 64 MiB workspace, then holds two more 8 GiB tensors at
+/// once. Keeping the cached workspace while the second tensor grows the pool ends at
+/// 32 GiB + 64 MiB reserved; handing it back first ends at 24 GiB + 64 MiB, and the pool
+/// grows in neither after the first run, with no reuse miss and no trim or synchronization.
+#[test]
+fn handing_the_cache_back_before_growth_stops_reserved_from_climbing() {
+    let workspace_bytes = 8 * GIB + 64 * MIB;
+    let replay = |keep_cache_on_growth: bool| {
+        let mut pool = FakePool::new(400 * GIB);
+        let runtime = Runtime {
+            keep_cache_on_growth,
+            ..Runtime::default()
+        };
+        let mut live = runtime.alloc(&mut pool, 8 * GIB).expect("input");
+        let mut reserved_per_run = Vec::new();
+        for _ in 0..3 {
+            let output = runtime.alloc(&mut pool, 8 * GIB).expect("output");
+            let workspace = runtime.workspace(&mut pool, workspace_bytes);
+            runtime.give_back(workspace);
+            runtime.free(std::mem::replace(&mut live, output), 8 * GIB);
+            let first = runtime.alloc(&mut pool, 8 * GIB).expect("tensor");
+            let second = runtime.alloc(&mut pool, 8 * GIB).expect("tensor");
+            runtime.free(first, 8 * GIB);
+            runtime.free(second, 8 * GIB);
+            reserved_per_run.push(pool.reserved());
+        }
+        assert_eq!(runtime.misses(), 0);
+        assert_eq!((pool.trims(), pool.synchronizations()), (0, 0));
+        drop(live);
+        (reserved_per_run, runtime.counters.snapshot())
+    };
+
+    let (kept, kept_totals) = replay(true);
+    assert_eq!(kept, vec![32 * GIB + 64 * MIB; 3]);
+    assert_eq!((kept_totals.cache_hits, kept_totals.cache_misses), (2, 1));
+
+    let (handed_back, totals) = replay(false);
+    assert_eq!(handed_back, vec![24 * GIB + 64 * MIB; 3]);
+    // Each run's second tensor takes the workspace block back, and the next run's workspace
+    // takes it again from the pool's idle blocks: a cache miss, not a growth.
+    assert_eq!(
+        (
+            totals.cache_hits,
+            totals.cache_misses,
+            totals.cache_reclaims
+        ),
+        (0, 3, 3)
+    );
+    assert_eq!(totals.cache_evicted_bytes, 3 * workspace_bytes);
+}
+
 /// The model replays frees, best-fit reuse with the remainder left idle, the unused part of a
 /// growth, and a clear.
 #[test]
@@ -603,9 +775,12 @@ fn an_error_other_than_out_of_memory_is_returned_without_a_retry() {
         Ledger {
             counters: &counters,
             model: None,
-            cached: Histogram::default(),
+            cached: &Histogram::default,
         },
-        || released = true,
+        |_| {
+            released = true;
+            0
+        },
         |event| events.push(event.clone()),
         |_| {
             attempts += 1;
@@ -660,6 +835,7 @@ fn each_event_prints_one_trace_line_with_its_numbers() {
         cache_hits: 5,
         cache_misses: 6,
         cache_evicted_bytes: 7,
+        cache_reclaims: 8,
     };
     assert_eq!(
         trace_line(
@@ -674,7 +850,7 @@ fn each_event_prints_one_trace_line_with_its_numbers() {
         "tenferro-gpu: TENFERRO_CUDA_POOL_TRACE alloc retry bytes 10 retries 1 trimmed_bytes 20 \
          outcome ok total_retries 1 total_retry_failures 2 total_retry_trimmed_bytes 3 \
          total_reuse_misses 4 total_cache_hits 5 total_cache_misses 6 \
-         total_cache_evicted_bytes 7"
+         total_cache_evicted_bytes 7 total_cache_reclaims 8"
     );
     assert_eq!(
         trace_line(
@@ -689,7 +865,7 @@ fn each_event_prints_one_trace_line_with_its_numbers() {
         "tenferro-gpu: TENFERRO_CUDA_POOL_TRACE alloc retry bytes 10 retries 1 trimmed_bytes 0 \
          outcome out_of_memory total_retries 0 total_retry_failures 0 \
          total_retry_trimmed_bytes 0 total_reuse_misses 0 total_cache_hits 0 \
-         total_cache_misses 0 total_cache_evicted_bytes 0"
+         total_cache_misses 0 total_cache_evicted_bytes 0 total_cache_reclaims 0"
     );
     assert_eq!(
         trace_line(
@@ -703,15 +879,20 @@ fn each_event_prints_one_trace_line_with_its_numbers() {
                     other_blocks: 3,
                     other_bytes: 6,
                 },
-                cached_idle: Histogram::default(),
+                cached_idle: Histogram {
+                    sizes: vec![(9, 1)],
+                    other_blocks: 0,
+                    other_bytes: 0,
+                },
             },
             &Snapshot::default()
         ),
         "tenferro-gpu: TENFERRO_CUDA_POOL_TRACE reuse miss request_bytes 1 idle_before 2 \
          reserved_before 3 grown_bytes 4 modelled_idle_blocks 8x2,5x1 other_blocks 3 \
-         other_bytes 6 cached_workspace_blocks - other_blocks 0 other_bytes 0 total_retries 0 \
+         other_bytes 6 cached_workspace_blocks 9x1 other_blocks 0 other_bytes 0 total_retries 0 \
          total_retry_failures 0 total_retry_trimmed_bytes 0 total_reuse_misses 0 \
-         total_cache_hits 0 total_cache_misses 0 total_cache_evicted_bytes 0"
+         total_cache_hits 0 total_cache_misses 0 total_cache_evicted_bytes 0 \
+         total_cache_reclaims 0"
     );
 }
 

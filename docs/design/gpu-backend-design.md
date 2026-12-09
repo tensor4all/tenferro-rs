@@ -366,8 +366,17 @@ the workspace no longer goes back to the driver. A returned workspace block stay
 runtime's `IdleCache`, and the next workspace takes the smallest cached block that holds
 it, provided the request is more than half the block (no block is split, and a large
 block never stands in for a small request). A request the cache does not serve first
-hands back the cached blocks smaller than itself, so the cache holds less than twice the
-largest workspace. Trimming on a *reuse miss* (a request that grew the pool although the
+hands back the cached blocks smaller than itself. The cache is bounded: it never holds more
+than a byte cap (an eighth of the device's memory by default, about 10.6 GB on an 80 GB
+A100; `TENFERRO_CUDA_WORKSPACE_CACHE_MIB` overrides it), and a returned block beyond the
+cap goes back to the driver, oldest first. Unbounded, it held 11.5 GB after the A100 run
+at `03780193e` and pool `reserved` peaked at 39.4 GB (27.0 GB before the cache), because
+tensors grew the pool beside cached blocks they could not use. So before any pooled allocation larger than the pool's
+idle bytes, which must otherwise map new memory, the cached block that would serve a
+workspace of that size (the same factor-two rule) is handed back first; its free is
+stream-ordered on the runtime's one stream, so the request reuses it instead of growing the
+pool. A request the idle bytes cover hands nothing back, so a pool in its steady state keeps
+its cached blocks. Trimming on a *reuse miss* (a request that grew the pool although the
 idle bytes covered it) was tried and rejected: on the A100 it paid a synchronization, a
 trim and a regrow of about 8 GB four times per run, and the steady run got 25 % slower.
 A miss is now only counted and, under `TENFERRO_CUDA_POOL_TRACE`, printed with the request

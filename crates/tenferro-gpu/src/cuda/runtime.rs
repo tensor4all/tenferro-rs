@@ -251,8 +251,9 @@ const POOL_RELEASE_SHARE_DEN: u128 = 10;
 /// is the only trim the backend makes on its own; an allocation that grows the pool although its
 /// idle bytes covered the request is only counted and, with `TENFERRO_CUDA_POOL_TRACE` on,
 /// traced. The pool is not the only retainer: the runtime's workspace cache keeps returned
-/// cuTENSOR workspace blocks (less than twice the largest workspace), which the driver counts as
-/// used and this budget does not bound. A caller that shares the device
+/// cuTENSOR workspace blocks up to its own byte cap ([`workspace_cache_cap_bytes`]), which the
+/// driver counts as used and this budget does not bound; a request that would grow the pool
+/// takes back the cached block that serves it first. A caller that shares the device
 /// with another process, which this process's retry cannot see, still sets
 /// `TENFERRO_CUDA_POOL_RELEASE_MIB` lower or calls [`CudaRuntime::trim_pool`].
 fn pool_release_threshold_bytes(total_memory_bytes: u64) -> usize {
@@ -278,6 +279,31 @@ fn pool_release_threshold_from(override_mib: Option<u64>, total_memory_bytes: u6
     usize::try_from(share)
         .unwrap_or(usize::MAX)
         .max(MIN_POOL_RELEASE_BYTES)
+}
+
+/// The share of the device's memory the cuTENSOR workspace cache holds at most by default: an
+/// eighth, about 10.6 GB on an 80 GB A100.
+const WORKSPACE_CACHE_SHARE_DEN: u64 = 8;
+
+/// The byte cap of the runtime's cuTENSOR workspace cache (#2998, `cuda/pool_reuse.rs`).
+///
+/// The default is an eighth of the device's memory: on an 80 GB A100 it keeps the 8 GiB +
+/// 64 MiB workspace of the owner's benchmark, which is what keeps its reuse misses at four,
+/// and stays below the 11.5 GB the uncapped cache held after that run.
+/// `TENFERRO_CUDA_WORKSPACE_CACHE_MIB` overrides it in MiB; `0` disables the cache, and a value
+/// that is not a whole number of MiB keeps the default.
+fn workspace_cache_cap_bytes(total_memory_bytes: u64) -> u64 {
+    let override_mib = std::env::var("TENFERRO_CUDA_WORKSPACE_CACHE_MIB")
+        .ok()
+        .and_then(|value| value.trim().parse::<u64>().ok());
+    workspace_cache_cap_from(override_mib, total_memory_bytes)
+}
+
+/// [`workspace_cache_cap_bytes`] with the environment's override supplied explicitly.
+fn workspace_cache_cap_from(override_mib: Option<u64>, total_memory_bytes: u64) -> u64 {
+    override_mib.map_or(total_memory_bytes / WORKSPACE_CACHE_SHARE_DEN, |mib| {
+        mib.saturating_mul(1 << 20)
+    })
 }
 
 /// The bound on the persistent artifact directory, in bytes.
@@ -473,6 +499,9 @@ impl CudaRuntime {
                 discovered: devices.into_boxed_slice(),
             })?;
         let pool_release_threshold = config.pool_release_threshold;
+        let workspace_cache = super::pool_reuse::IdleCache::with_cap(workspace_cache_cap_bytes(
+            info.total_memory_bytes(),
+        ));
         let runtime = t4a_cuda_runtime::Runtime::open(device_id.ordinal() as usize, config)
             .map_err(|error| CudaDeviceError::Initialization {
                 device: device_id,
@@ -492,7 +521,7 @@ impl CudaRuntime {
                 host_uploads: std::sync::atomic::AtomicU64::new(0),
                 pool_reuse: super::pool_reuse::Counters::default(),
                 pool_model: Arc::default(),
-                workspace_cache: Mutex::default(),
+                workspace_cache: Mutex::new(workspace_cache),
                 completion_checkpoints: std::sync::atomic::AtomicU64::new(0),
                 pinned_staging: Mutex::new(None),
                 pinned_staging_accounting: crate::cuda::raw::StagingAccounting::new(
@@ -1126,8 +1155,10 @@ impl CudaRuntime {
     /// Allocate `bytes` from this runtime's pool with `alloc`, under the submission lock the
     /// caller holds.
     ///
-    /// An out-of-memory failure is retried once after the cached workspace blocks are handed
-    /// back and the pool is synchronized and trimmed to zero; an allocation that grew the pool
+    /// A request larger than the pool's idle bytes first takes back the cached workspace block
+    /// that would serve it, instead of growing the pool. An out-of-memory failure is retried
+    /// once after the cached workspace blocks are handed back and the pool is synchronized and
+    /// trimmed to zero; an allocation that grew the pool
     /// although its idle bytes covered the request is counted and, with
     /// `TENFERRO_CUDA_POOL_TRACE` on, printed with the idle block sizes (`cuda/pool_reuse.rs`,
     /// #2998). A retry adds to [`Self::stream_waits`].
@@ -1149,23 +1180,31 @@ impl CudaRuntime {
                 eprintln!("{}", super::pool_reuse::trace_line(event, &totals));
             }
         };
-        let ledger = super::pool_reuse::Ledger {
-            counters: &self.inner.pool_reuse,
-            model: tracing.then_some(&*self.inner.pool_model),
-            cached: if tracing {
+        let cached = || {
+            if tracing {
                 self.lock_workspace_cache().histogram()
             } else {
                 super::pool_reuse::Histogram::default()
-            },
+            }
         };
-        super::pool_reuse::allocate(
-            guard,
-            bytes,
-            ledger,
-            || self.release_cached_workspaces(),
-            report,
-            alloc,
-        )
+        let ledger = super::pool_reuse::Ledger {
+            counters: &self.inner.pool_reuse,
+            model: tracing.then_some(&*self.inner.pool_model),
+            cached: &cached,
+        };
+        let release = |which: super::pool_reuse::Release| {
+            let released = {
+                let mut cache = self.lock_workspace_cache();
+                match which {
+                    super::pool_reuse::Release::Serving(bytes) => {
+                        cache.take(bytes).into_iter().collect()
+                    }
+                    super::pool_reuse::Release::All => cache.drain(),
+                }
+            };
+            self.free_evicted(released)
+        };
+        super::pool_reuse::allocate(guard, bytes, ledger, release, report, alloc)
     }
 
     fn lock_workspace_cache(
@@ -1188,12 +1227,14 @@ impl CudaRuntime {
         block
     }
 
-    /// Keep a workspace block for the next contraction instead of freeing it. Its last use is
+    /// Keep a workspace block for the next contraction instead of freeing it, within the
+    /// cache's byte cap: the blocks the cap does not keep go back to the driver. Its last use is
     /// enqueued on this runtime's one stream, which every later use of the block is ordered
     /// after, exactly as the pool's own stream-ordered reuse would be.
     pub(crate) fn return_cached_workspace(&self, block: t4a_cuda_runtime::Buffer) {
         let bytes = block.len() as u64;
-        self.lock_workspace_cache().put(bytes, block);
+        let removed = self.lock_workspace_cache().put(bytes, block);
+        self.free_evicted(removed);
     }
 
     /// Hand the cached workspace blocks smaller than `bytes` back to the driver's pool: a
@@ -1216,10 +1257,11 @@ impl CudaRuntime {
         self.lock_workspace_cache().bytes()
     }
 
-    /// Drop evicted blocks outside the cache's lock, which enqueues their frees.
-    fn free_evicted(&self, evicted: Vec<(u64, t4a_cuda_runtime::Buffer)>) {
+    /// Drop evicted blocks outside the cache's lock, which enqueues their frees; returns their
+    /// bytes.
+    fn free_evicted(&self, evicted: Vec<(u64, t4a_cuda_runtime::Buffer)>) -> u64 {
         if evicted.is_empty() {
-            return;
+            return 0;
         }
         let bytes = evicted.iter().map(|(size, _)| size).sum();
         self.inner.pool_reuse.note_evicted(bytes);
@@ -1230,6 +1272,7 @@ impl CudaRuntime {
             }
         }
         drop(evicted);
+        bytes
     }
 
     /// The model every storage of this runtime records its free in, while the trace is on.

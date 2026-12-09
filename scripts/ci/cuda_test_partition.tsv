@@ -1277,6 +1277,7 @@ host	tenferro-gpu	cuda::structural::tests::vendor_permutation_rank_range_ends_at
 host	tenferro-gpu	cuda::device::tests::discovery_reports_an_unloadable_driver_as_a_typed_error
 host	tenferro-gpu	cuda::runtime::tests::the_default_budget_is_ninety_percent_of_the_device_without_a_clamp
 host	tenferro-gpu	cuda::runtime::tests::the_environment_overrides_the_budget_in_mib
+host	tenferro-gpu	cuda::runtime::tests::the_workspace_cache_holds_an_eighth_of_the_device_unless_overridden
 host	tenferro-gpu	cuda::cutensor::tests::a_large_device_caches_128_plans_and_a_small_one_32
 gpu	tenferro-gpu	cuda::cutensor::tests::a_handle_takes_the_bound_of_its_device
 gpu	tenferro-gpu	cuda::cutensor::tests::a_fresh_handle_reports_zero_workspace_bytes
@@ -1314,6 +1315,10 @@ host	tenferro-gpu	cuda::pool_reuse::tests::each_event_prints_one_trace_line_with
 host	tenferro-gpu	cuda::pool_reuse::tests::eviction_returns_the_smaller_blocks_and_a_drain_returns_all
 host	tenferro-gpu	cuda::pool_reuse::tests::the_cache_serves_the_smallest_block_more_than_half_used
 host	tenferro-gpu	cuda::pool_reuse::tests::the_idle_model_replays_frees_reuse_and_growth
+host	tenferro-gpu	cuda::pool_reuse::tests::a_request_about_to_grow_the_pool_takes_back_the_cached_block_that_serves_it
+host	tenferro-gpu	cuda::pool_reuse::tests::a_workspace_returned_beyond_the_cap_goes_back_to_the_pool
+host	tenferro-gpu	cuda::pool_reuse::tests::handing_the_cache_back_before_growth_stops_reserved_from_climbing
+host	tenferro-gpu	cuda::pool_reuse::tests::the_cache_keeps_at_most_its_cap_and_hands_back_the_oldest_blocks
 gpu	tenferro-gpu	cuda::pool_reuse::tests::a_cached_workspace_block_serves_the_next_workspace_without_growing_the_pool
 gpu	tenferro-gpu	cuda::pool_reuse::tests::an_injected_out_of_memory_is_retried_against_the_real_pool
 host	tenferro-gpu	cuda::pool_trace::tests::a_step_that_hands_memory_back_reports_a_negative_delta

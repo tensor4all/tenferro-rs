@@ -20,9 +20,28 @@
 //! only when the request is more than half of it, so a large block never stands in for a
 //! small request. A request no cached block serves first hands the cached blocks smaller than
 //! itself back to the driver (they could not serve it, and the new block will serve anything
-//! they could from half its size up), then allocates from the pool. Every two cached blocks
-//! therefore differ by more than a factor two, and the cache holds less than twice the
-//! largest workspace.
+//! they could from half its size up), then allocates from the pool.
+//!
+//! **The cache is bounded, and gives way before the pool grows.** On the A100 at `03780193e`
+//! (#3016, primerose job 10666) the unbounded cache held 11.5 GB after the run, counted by the
+//! driver as used, and pool `reserved` peaked at 39.4 GB, against 27.0 GB at `2f3526620`
+//! before the cache: tensors grew the pool beside cached blocks they were not allowed to use.
+//! Two rules bound it:
+//!
+//! - *Factor two*, as above: a cached block serves only a request of more than half its size.
+//! - *A byte cap* ([`IdleCache::with_cap`], `TENFERRO_CUDA_WORKSPACE_CACHE_MIB`, default an eighth
+//!   of the device's memory: about 10.6 GB on an 80 GB A100, enough for the 8 GiB + 64 MiB
+//!   workspace and less than the 11.5 GB measured). A returned block beyond the cap goes
+//!   back to the driver, oldest first; a block larger than the cap is never cached.
+//!
+//! Before any pooled allocation whose request is larger than the pool's idle bytes, so that the
+//! pool must map new memory, [`allocate`] hands back the cached block that would serve a
+//! workspace of that size ([`Release::Serving`], same factor-two rule): its free is
+//! stream-ordered on the runtime's one stream, so the request reuses it and `reserved` does not
+//! grow. The factor-two rule keeps a small tensor from taking a large workspace block, which
+//! would only move the growth to the next workspace. A request the pool's idle bytes cover
+//! hands nothing back, so the steady state, where the pool no longer grows, keeps every
+//! cached block and the reuse misses stay where the cache put them.
 //!
 //! **A reuse miss is reported, not trimmed.** A *reuse miss* is a request that grew the pool
 //! although the pool's idle bytes before it were at least the request. With the trace on it
@@ -176,35 +195,47 @@ impl IdleModel {
 }
 
 /// Idle blocks this crate keeps out of the driver's pool and reuses best fit (the cuTENSOR
-/// workspace, see the module documentation).
+/// workspace, see the module documentation), never more bytes than its cap
+/// ([`Self::with_cap`]).
 #[derive(Debug)]
 pub(crate) struct IdleCache<B> {
-    blocks: BTreeMap<u64, Vec<B>>,
+    /// Blocks by size; each with the sequence number of its [`Self::put`], oldest first.
+    blocks: BTreeMap<u64, Vec<(u64, B)>>,
     bytes: u64,
+    cap: u64,
+    next_put: u64,
 }
 
 impl<B> Default for IdleCache<B> {
+    /// A cache with no byte cap.
     fn default() -> Self {
-        IdleCache {
-            blocks: BTreeMap::new(),
-            bytes: 0,
-        }
+        IdleCache::with_cap(u64::MAX)
     }
 }
 
 impl<B> IdleCache<B> {
+    /// A cache that never holds more than `cap` bytes.
+    pub(crate) fn with_cap(cap: u64) -> Self {
+        IdleCache {
+            blocks: BTreeMap::new(),
+            bytes: 0,
+            cap,
+            next_put: 0,
+        }
+    }
+
     /// Bytes the cached blocks hold.
     pub(crate) fn bytes(&self) -> u64 {
         self.bytes
     }
 
     /// The smallest cached block that holds `bytes` and of which `bytes` is more than half,
-    /// with its length.
+    /// with its length; among blocks of one size, the one put last.
     pub(crate) fn take(&mut self, bytes: u64) -> Option<(u64, B)> {
         let ceiling = bytes.saturating_mul(2).saturating_sub(1);
         let size = *self.blocks.range(bytes..=ceiling).next()?.0;
         let list = self.blocks.get_mut(&size)?;
-        let block = list.pop()?;
+        let (_, block) = list.pop()?;
         if list.is_empty() {
             self.blocks.remove(&size);
         }
@@ -212,10 +243,41 @@ impl<B> IdleCache<B> {
         Some((size, block))
     }
 
-    /// Keep `block` of `bytes` for a later [`Self::take`].
-    pub(crate) fn put(&mut self, bytes: u64, block: B) {
-        self.blocks.entry(bytes).or_default().push(block);
+    /// Keep `block` of `bytes` for a later [`Self::take`], within the cap: a block larger than
+    /// the cap is not kept, and otherwise the blocks put longest ago are removed until the
+    /// cache fits the cap again. Returns the blocks not kept, with their lengths, for the
+    /// caller to drop outside the cache's lock.
+    pub(crate) fn put(&mut self, bytes: u64, block: B) -> Vec<(u64, B)> {
+        if bytes > self.cap {
+            return vec![(bytes, block)];
+        }
+        let order = self.next_put;
+        self.next_put += 1;
+        self.blocks.entry(bytes).or_default().push((order, block));
         self.bytes += bytes;
+        let mut removed = Vec::new();
+        while self.bytes > self.cap {
+            // The block just put is the newest and fits the cap alone, so another is older.
+            let Some(size) = self
+                .blocks
+                .iter()
+                .filter_map(|(&size, list)| list.first().map(|&(order, _)| (order, size)))
+                .min()
+                .map(|(_, size)| size)
+            else {
+                break;
+            };
+            let Some(list) = self.blocks.get_mut(&size) else {
+                break;
+            };
+            let (_, oldest) = list.remove(0);
+            if list.is_empty() {
+                self.blocks.remove(&size);
+            }
+            self.bytes -= size;
+            removed.push((size, oldest));
+        }
+        removed
     }
 
     /// Remove the blocks smaller than `bytes`, with their lengths, for the caller to drop
@@ -225,7 +287,7 @@ impl<B> IdleCache<B> {
         let evicted = std::mem::replace(&mut self.blocks, kept);
         let evicted: Vec<(u64, B)> = evicted
             .into_iter()
-            .flat_map(|(size, list)| list.into_iter().map(move |block| (size, block)))
+            .flat_map(|(size, list)| list.into_iter().map(move |(_, block)| (size, block)))
             .collect();
         self.bytes -= evicted.iter().map(|(size, _)| size).sum::<u64>();
         evicted
@@ -236,7 +298,7 @@ impl<B> IdleCache<B> {
         self.bytes = 0;
         std::mem::take(&mut self.blocks)
             .into_iter()
-            .flat_map(|(size, list)| list.into_iter().map(move |block| (size, block)))
+            .flat_map(|(size, list)| list.into_iter().map(move |(_, block)| (size, block)))
             .collect()
     }
 
@@ -294,6 +356,7 @@ pub(crate) struct Counters {
     cache_hits: AtomicU64,
     cache_misses: AtomicU64,
     cache_evicted_bytes: AtomicU64,
+    cache_reclaims: AtomicU64,
 }
 
 /// A copy of [`Counters`] at one moment.
@@ -311,9 +374,13 @@ pub(crate) struct Snapshot {
     pub(crate) cache_hits: u64,
     /// Workspaces no cached block served, allocated from the pool.
     pub(crate) cache_misses: u64,
-    /// Cached bytes handed back to the driver (smaller than a missed request, or before a
-    /// retry).
+    /// Cached bytes handed back to the driver: smaller than a missed request, beyond the
+    /// cache's cap, serving an allocation that would otherwise grow the pool, or before a
+    /// retry.
     pub(crate) cache_evicted_bytes: u64,
+    /// Allocations that would have grown the pool and were served by a cached block handed
+    /// back to it instead ([`Release::Serving`]).
+    pub(crate) cache_reclaims: u64,
 }
 
 impl Counters {
@@ -326,6 +393,7 @@ impl Counters {
             cache_hits: self.cache_hits.load(Ordering::Relaxed),
             cache_misses: self.cache_misses.load(Ordering::Relaxed),
             cache_evicted_bytes: self.cache_evicted_bytes.load(Ordering::Relaxed),
+            cache_reclaims: self.cache_reclaims.load(Ordering::Relaxed),
         }
     }
 
@@ -372,8 +440,18 @@ pub(crate) struct Ledger<'a> {
     pub(crate) counters: &'a Counters,
     /// The driver pool's modelled idle blocks; `None` with the trace off.
     pub(crate) model: Option<&'a std::sync::Mutex<IdleModel>>,
-    /// The cached workspace blocks at the call.
-    pub(crate) cached: Histogram,
+    /// The cached workspace blocks, read when a miss is reported.
+    pub(crate) cached: &'a dyn Fn() -> Histogram,
+}
+
+/// Which cached workspace blocks [`allocate`] hands back to the driver's pool.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Release {
+    /// The block [`IdleCache::take`] would serve a workspace of these bytes with, if any:
+    /// the request is about to grow the pool, and this block serves it instead.
+    Serving(u64),
+    /// Every block: the request ran out of memory.
+    All,
 }
 
 fn lock<T>(mutex: &std::sync::Mutex<T>) -> std::sync::MutexGuard<'_, T> {
@@ -385,8 +463,11 @@ fn lock<T>(mutex: &std::sync::Mutex<T>) -> std::sync::MutexGuard<'_, T> {
 ///
 /// `alloc` is the runtime's own allocation (`alloc_zeroed`, `alloc_uninit`, `upload`), so
 /// every error but out-of-memory, and an out-of-memory on the retry, is returned as it is.
-/// `release_cached` hands the cached workspace blocks back to the driver before the retry's
-/// trim. Each event is counted on the ledger's counters, and handed to `report` for the trace.
+/// `release_cached` hands cached workspace blocks back to the driver and returns their bytes:
+/// [`Release::Serving`] when the pool's idle bytes are fewer than the request, so the pool
+/// must grow unless a cached block serves it (the block is freed in stream order and the
+/// request, on the same stream, reuses it), and [`Release::All`] before the retry's trim.
+/// Each event is counted on the ledger's counters, and handed to `report` for the trace.
 ///
 /// # Errors
 ///
@@ -396,11 +477,20 @@ pub(crate) fn allocate<P: Pool, B>(
     pool: &mut P,
     bytes: usize,
     ledger: Ledger<'_>,
-    release_cached: impl FnOnce(),
+    mut release_cached: impl FnMut(Release) -> u64,
     report: impl FnOnce(&Event),
     mut alloc: impl FnMut(&mut P) -> t4a_cuda_runtime::Result<B>,
 ) -> t4a_cuda_runtime::Result<B> {
-    let (reserved_before, used_before) = pool.pool_bytes();
+    let (mut reserved_before, mut used_before) = pool.pool_bytes();
+    if reserved_before.saturating_sub(used_before) < bytes as u64
+        && release_cached(Release::Serving(bytes as u64)) > 0
+    {
+        ledger
+            .counters
+            .cache_reclaims
+            .fetch_add(1, Ordering::Relaxed);
+        (reserved_before, used_before) = pool.pool_bytes();
+    }
     #[cfg(test)]
     let first = match take_injected_failure() {
         Some(error) => Err(error),
@@ -411,7 +501,7 @@ pub(crate) fn allocate<P: Pool, B>(
     let buffer = match first {
         Ok(buffer) => buffer,
         Err(t4a_cuda_runtime::Error::OutOfMemory { .. }) => {
-            release_cached();
+            release_cached(Release::All);
             pool.synchronize()?;
             let (before_trim, _) = pool.pool_bytes();
             pool.trim_to(0)?;
@@ -457,7 +547,7 @@ pub(crate) fn allocate<P: Pool, B>(
         reserved_before,
         grown_bytes,
         modelled_idle: modelled_idle.unwrap_or_default(),
-        cached_idle: ledger.cached,
+        cached_idle: (ledger.cached)(),
     };
     ledger.counters.note(&event);
     report(&event);
@@ -496,14 +586,15 @@ pub(crate) fn trace_line(event: &Event, totals: &Snapshot) -> String {
     format!(
         "{line} total_retries {} total_retry_failures {} total_retry_trimmed_bytes {} \
          total_reuse_misses {} total_cache_hits {} total_cache_misses {} \
-         total_cache_evicted_bytes {}",
+         total_cache_evicted_bytes {} total_cache_reclaims {}",
         totals.retries,
         totals.retry_failures,
         totals.retry_trimmed_bytes,
         totals.reuse_misses,
         totals.cache_hits,
         totals.cache_misses,
-        totals.cache_evicted_bytes
+        totals.cache_evicted_bytes,
+        totals.cache_reclaims
     )
 }
 

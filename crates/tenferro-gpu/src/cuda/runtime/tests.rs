@@ -125,6 +125,30 @@ use super::{pool_release_threshold_from, MIN_POOL_RELEASE_BYTES, OVERRIDE_MIN_CE
 const GIB: u64 = 1 << 30;
 const MIB: u64 = 1 << 20;
 
+// The cuTENSOR workspace cache's byte cap (#2998).
+use super::workspace_cache_cap_from;
+
+#[test]
+fn the_workspace_cache_holds_an_eighth_of_the_device_unless_overridden() {
+    // A device of 85_097_971_712 bytes, about an 80 GB A100: the cap keeps the 8 GiB + 64 MiB
+    // workspace and stays below the 11.5 GB the uncapped cache held after the run at
+    // `03780193e`.
+    assert_eq!(
+        workspace_cache_cap_from(None, 85_097_971_712),
+        10_637_246_464
+    );
+    assert!(workspace_cache_cap_from(None, 85_097_971_712) > 8 * GIB + 64 * MIB);
+    assert_eq!(workspace_cache_cap_from(None, 40 * GIB), 5 * GIB);
+    assert_eq!(workspace_cache_cap_from(None, 0), 0);
+    assert_eq!(workspace_cache_cap_from(Some(2048), 80 * GIB), 2 * GIB);
+    assert_eq!(
+        workspace_cache_cap_from(Some(0), 80 * GIB),
+        0,
+        "0 disables the cache"
+    );
+    assert_eq!(workspace_cache_cap_from(Some(u64::MAX), 80 * GIB), u64::MAX);
+}
+
 #[test]
 fn the_default_budget_is_ninety_percent_of_the_device_without_a_clamp() {
     // #2777: 90 % of the device, no 4 GiB clamp.
