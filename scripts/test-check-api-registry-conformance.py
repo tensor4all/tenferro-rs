@@ -358,17 +358,24 @@ def write_surface(directory: pathlib.Path, profiles: dict[str, list[str]]) -> pa
     return directory
 
 
-def name_errors(added: dict[str, list[str]], replace: dict[str, list[str]] | None = None) -> list[str]:
-    head = {name: list(lines) for name, lines in BASE_SURFACE.items()}
+def name_errors(
+    added: dict[str, list[str]],
+    replace: dict[str, list[str]] | None = None,
+    grandfathered: dict[str, list[str]] | None = None,
+) -> list[str]:
+    base = {name: list(lines) for name, lines in BASE_SURFACE.items()}
+    for name, lines in (grandfathered or {}).items():
+        base.setdefault(name, []).extend(lines)
+    head = {name: list(lines) for name, lines in base.items()}
     for name, lines in (replace or {}).items():
         head[name] = list(lines)
     for name, lines in added.items():
         head.setdefault(name, []).extend(lines)
     with tempfile.TemporaryDirectory() as tmp:
         tmp = pathlib.Path(tmp)
-        base = write_surface(tmp / "base", BASE_SURFACE)
+        base_dir = write_surface(tmp / "base", base)
         head_dir = write_surface(tmp / "head", head)
-        return NAMES.check(base, head_dir, names_root(tmp))
+        return NAMES.check(base_dir, head_dir, names_root(tmp))
 
 
 def tensor_method(name: str) -> list[str]:
@@ -508,6 +515,43 @@ def test_names_internal_crates_are_out_of_scope() -> None:
     errors = name_errors(
         {"tenferro-internal-ops.txt": ["pub fn tenferro_internal_ops::frobnicate() -> usize"]}
     )
+    assert errors == [], errors
+
+
+def test_names_reexport_of_a_function_is_added() -> None:
+    # #3020 review: `cargo public-api` renders a re-export as `pub use`, which
+    # the `pub fn` prefix never matched, so a name could be added to a
+    # user-facing crate by re-export alone.
+    reexport = "pub use tenferro_tensor::normalize_all_axes"
+    errors = name_errors({"tenferro-runtime.txt": [reexport]})
+    assert any(
+        "added public re-export" in e and "`tenferro_runtime::normalize_all_axes`" in e
+        for e in errors
+    ), errors
+    # The same line in the base is grandfathered.
+    errors = name_errors(
+        {"tenferro-runtime.txt": [reexport]}, grandfathered={"tenferro-runtime.txt": [reexport]}
+    )
+    assert errors == [], errors
+    # A re-export of a type is not a name of the function grammar.
+    errors = name_errors({"tenferro-runtime.txt": ["pub use tenferro_tensor::Tensor"]})
+    assert errors == [], errors
+    # A name this surface does not declare, from a crate outside USER_CRATES
+    # (`cudarc`, `threadteam`), is that crate's name, not ours.
+    errors = name_errors({"tenferro-runtime.txt": ["pub use cudarc::driver::DeviceSlice"]})
+    assert errors == [], errors
+
+
+def test_names_cross_crate_prelude_reexport_fails() -> None:
+    # A provider trait re-exported from another crate into a prelude renders as
+    # `pub use`, so the `pub trait` rule of decision (a) used to miss it.
+    errors = name_errors(
+        {"tenferro-runtime.txt": ["pub use tenferro_linalg::prelude::LinalgBackend"]}
+    )
+    assert any(
+        "provider trait `LinalgBackend` is re-exported under a prelude" in e for e in errors
+    ), errors
+    errors = name_errors({"tenferro-runtime.txt": ["pub use tenferro_ad::prelude::Tensor"]})
     assert errors == [], errors
 
 

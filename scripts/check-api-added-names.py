@@ -18,6 +18,19 @@ crate that is none of:
    `provider` module, or under `tenferro_tensor::backend`, see PROVIDER_MODULES)
    whose name is `op` + `_read` [`_into` [`_accum`]] (E10, decision (a) on #3017).
 
+A `pub use` re-export is a public name of the importing crate, not only of the
+crate that defines it, so the check reads those lines too: a head line
+`pub use <path>::<name>` that no base profile spells adds the name `<name>` to
+the importing crate, and it passes only under the same rules (generated,
+exception symbol, hook, or a reuse of an existing name). It is checked when the
+head surface declares a function of that name, or when the path starts at a
+user-facing crate and the surface renders no item of that name (a name that
+the registry, the hidden-pub ratchet or another profile no longer shows). The
+same line is a provider trait in a prelude when its path goes through a
+`prelude` module, so a trait re-exported from another crate cannot evade the
+structural rule of decision (a). Re-exports of an item (type, trait, alias,
+const, module) and globs are not names of this grammar.
+
 Every added name that is not generated also passes the stem check against the
 merge-base vocabulary (the function names of user receivers and free functions
 of the user-facing crates). The stem of a name maps the synonyms (`values` ->
@@ -54,11 +67,14 @@ a changed signature of an existing name is not an added name. Methods of
 baseline file and no committed API list exist (#2663).
 
 Usage:
-    python3 scripts/check-api-added-names.py --base-dir BASE --head-dir HEAD
-    python3 scripts/check-api-added-names.py --report --surface-dir DIR
+    python3 scripts/check-api-added-names.py --base-dir BASE --head-dir HEAD [--root-dir ROOT]
+    python3 scripts/check-api-added-names.py --report --surface-dir DIR [--root-dir ROOT]
 
-`--report` runs the same checks over every function of one surface, with that
-surface as the vocabulary, prints the inventory and exits 0.
+`--root-dir` reads the `api_ops!` registries and exception rows of another
+checkout (default: this one); `--report` runs the same checks over every
+function of one surface, with that surface as the vocabulary, prints the
+inventory (the four buckets plus the `pub use` re-exports of a function) and
+exits 0.
 """
 
 from __future__ import annotations
@@ -303,15 +319,26 @@ def last_name(path: str) -> str:
 
 
 TRAIT_LINE = re.compile(r"^(?:#\[[^\]]*\] )*pub (?:unsafe )?(?:auto )?trait ((?:\w+::)*\w+)")
-TOP_LEVEL = re.compile(r"^(?:#\[[^\]]*\] )*pub (?:struct|enum|union|mod) ")
+TOP_LEVEL = re.compile(r"^(?:#\[[^\]]*\] )*pub (?:struct|enum|union|mod) ((?:\w+::)*\w+)")
 IMPL_LINE = re.compile(r"^(?:unsafe )?impl(?=[<\s])")
+REEXPORT_LINE = re.compile(r"^pub use ((?:\w+::)*\w+)$")
+ITEM_NAME = re.compile(
+    r"^(?:#\[[^\]]*\] )*pub (?:struct|enum|union|mod|type|trait) ((?:\w+::)*\w+)"
+)
+# `pub const Type::NAME` is an item too; `pub const fn ..` is a function.
+ITEM_VALUE = re.compile(
+    r"^(?:#\[[^\]]*\] )*pub (?:const|static) (?!fn )((?:\w+::)*\w+)"
+)
 
 
 @dataclass
 class Surface:
     fns: list[Fn] = field(default_factory=list)
+    reexports: list[Fn] = field(default_factory=list)  # `pub use` seen as a free name
     provider_traits: set[str] = field(default_factory=set)
     prelude_traits: dict[str, str] = field(default_factory=dict)  # trait -> profile
+    prelude_reexports: dict[str, str] = field(default_factory=dict)  # name -> profile
+    item_names: set[str] = field(default_factory=set)  # trait, struct, enum, union, mod
 
 
 def crate_of(profile: pathlib.Path) -> str:
@@ -334,16 +361,33 @@ def read_surface(directory: pathlib.Path) -> Surface:
                     surface.provider_traits.add(trait)
                 if "prelude" in module.split("::"):
                     surface.prelude_traits.setdefault(trait, profile.name)
+                surface.item_names.add(trait)
                 container = ("trait", trait, trait)
                 continue
             if IMPL_LINE.match(line):
                 trait, target = _split_impl(IMPL_LINE.sub("", line, count=1).strip())
                 container = ("impl", last_name(trait) if trait else None, last_name(target))
                 continue
+            if m := REEXPORT_LINE.match(line):
+                # A re-export is a public name of this crate. `cargo public-api`
+                # renders it as `pub use <path>::<name>`, which the `pub fn`
+                # prefix never matches, so it is recorded here and checked as
+                # the free name `<name>` of the importing crate.
+                path = m.group(1)
+                name = path.rsplit("::", 1)[-1]
+                surface.reexports.append(
+                    Fn((crate_of(profile), None, name), "reexport", line, profile.name)
+                )
+                if "prelude" in path.rsplit("::", 1)[0].split("::"):
+                    surface.prelude_reexports.setdefault(name, profile.name)
+                container = None
+                continue
             item = parse_fn(line)
             if item is None:
                 # A new type or module closes the container; associated types,
                 # constants and fields inside an impl or trait do not.
+                if m := ITEM_NAME.match(line) or ITEM_VALUE.match(line):
+                    surface.item_names.add(m.group(1).rsplit("::", 1)[-1])
                 if TOP_LEVEL.match(line):
                     container = None
                 continue
@@ -485,10 +529,22 @@ def classify(
 
 
 def prelude_problems(surface: Surface) -> list[str]:
-    return [
-        f"{profile}: provider trait `{trait}` is rendered under a prelude; provider traits live in their "
-        "`provider` module and leave the prelude (#3017 decision (a))"
+    declared = [
+        (trait, profile, "is rendered under a prelude")
         for trait, profile in sorted(surface.prelude_traits.items())
+    ]
+    # A provider trait re-exported from another crate into a prelude renders as
+    # `pub use <crate>::prelude::<trait>`, not as a `pub trait` line, so it
+    # would otherwise restore exactly the exposure decision (a) removes.
+    declared += [
+        (trait, profile, "is re-exported under a prelude")
+        for trait, profile in sorted(surface.prelude_reexports.items())
+        if trait not in surface.prelude_traits
+    ]
+    return [
+        f"{profile}: provider trait `{trait}` {how}; provider traits live in their "
+        "`provider` module and leave the prelude (#3017 decision (a))"
+        for trait, profile, how in declared
         if trait in surface.provider_traits and trait not in PRELUDE_ALLOWED_PROVIDER
     ]
 
@@ -508,6 +564,7 @@ def check(base_dir: pathlib.Path, head_dir: pathlib.Path, root: pathlib.Path) ->
     head = read_surface(head_dir)
     voc = parse_vocabulary(root)
     base_keys = {f.key for f in base.fns}
+    base_reexports = {f.key for f in base.reexports}
     vocabulary = vocabulary_of(base)
     errors = prelude_problems(head)
     for fn in unique(head.fns):
@@ -515,7 +572,41 @@ def check(base_dir: pathlib.Path, head_dir: pathlib.Path, root: pathlib.Path) ->
             continue
         for problem in classify(fn, head, voc, vocabulary):
             errors.append(f"{fn.profile}: added public function: {problem}\n    found: {fn.line}")
+    for fn in unique(gated_reexports(head)):
+        if fn.key in base_reexports:
+            continue
+        for problem in classify(fn, head, voc, vocabulary):
+            errors.append(f"{fn.profile}: added public re-export: {problem}\n    found: {fn.line}")
     return errors
+
+
+def gated_reexports(surface: Surface) -> list[Fn]:
+    """The re-exports that publish a name of this surface: a name the surface
+    declares as a function, or a snake_case name that a user-facing crate of the
+    path should show as an item but does not (`pub use
+    tenferro_runtime::normalize_all_axes`). A type, trait, alias, const or module
+    is an item, and a re-export from a crate outside `USER_CRATES` (`cudarc`,
+    `threadteam`, `mpi`) is that crate's name, not ours."""
+    functions = {f.key[2] for f in surface.fns}
+    out: list[Fn] = []
+    for r in surface.reexports:
+        name = r.key[2]
+        if name in surface.item_names:
+            continue
+        source = r.line[len("pub use ") :].split("::", 1)[0]
+        if name in functions or (source in USER_CRATES and name == name.lower()):
+            out.append(r)
+    return out
+    functions = {f.key[2] for f in surface.fns}
+    out: list[Fn] = []
+    for r in surface.reexports:
+        name = r.key[2]
+        if name in surface.item_names:
+            continue
+        source = r.line[len("pub use ") :].split("::", 1)[0]
+        if name in functions or source in USER_CRATES:
+            out.append(r)
+    return out
 
 
 def report(surface_dir: pathlib.Path, root: pathlib.Path) -> str:
@@ -534,6 +625,8 @@ def report(surface_dir: pathlib.Path, root: pathlib.Path) -> str:
             else:
                 bucket = "not generated, excepted or a hook"
             buckets[bucket].append(f"{fn.profile}: {problem}")
+    for fn in unique(gated_reexports(surface)):
+        buckets["public re-export of a function"].append(f"{fn.profile}: {fn.line}")
     for problem in prelude_problems(surface):
         buckets["provider trait in a prelude"].append(problem)
     out = [f"api-added-names --report over {surface_dir} (report only; nothing fails)"]
