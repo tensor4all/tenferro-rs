@@ -2198,25 +2198,36 @@ fn vendor_permutation_routing_takes_only_a_wide_supported_view() {
         0,
         true
     ));
-    // A rank past the widest one this repository demonstrates keeps the device-geometry path.
-    let mut wide_extents: Vec<i64> = vec![2; 25];
-    let mut wide_strides: Vec<i64> = (0..25).map(|axis| 1i64 << (24 - axis)).collect();
-    assert!(!super::vendor_permutation_applies(
-        DType::F64,
-        &wide_extents,
-        &wide_strides,
-        0,
-        false
-    ));
-    wide_extents.pop();
-    wide_strides.pop();
-    assert!(super::vendor_permutation_applies(
-        DType::F64,
-        &wide_extents,
-        &wide_strides,
-        0,
-        false
-    ));
+    // A rank past 24, the cap before #3015, is routed like any other wide view: the route
+    // depends on the vendor descriptor's limit, not on a rank this repository has exercised.
+    for rank in [24usize, 25, 32, 48] {
+        let wide_extents: Vec<i64> = vec![2; rank];
+        let wide_strides: Vec<i64> = (0..rank).map(|axis| 1i64 << (rank - 1 - axis)).collect();
+        assert!(
+            super::vendor_permutation_applies(DType::F64, &wide_extents, &wide_strides, 0, false),
+            "rank {rank} is routed to the vendor"
+        );
+    }
+}
+
+/// The vendor permutation's rank range ends exactly at the descriptor's own limit (#3015).
+///
+/// Below it is the catalogue's by-value limit, where the native entries keep the view; above it
+/// is the first rank `cutensorPermute`'s descriptor cannot take (`MAX_TENSOR_MODES`), which keeps
+/// the catalogue's device-geometry entry. Neither boundary depends on the view's size.
+#[test]
+fn vendor_permutation_rank_range_ends_at_the_descriptor_limit() {
+    let by_value = t4a_cuda_kernels::MAX_RANK;
+    assert!(!super::vendor_permutation_rank_applies(0));
+    assert!(!super::vendor_permutation_rank_applies(by_value));
+    assert!(super::vendor_permutation_rank_applies(by_value + 1));
+    // The pre-#3015 cap and the rank past it are inside the range.
+    assert!(super::vendor_permutation_rank_applies(24));
+    assert!(super::vendor_permutation_rank_applies(25));
+    let descriptor = crate::cuda::cutensor::MAX_TENSOR_MODES;
+    assert_eq!(super::VENDOR_PERMUTATION_MAX_RANK, descriptor);
+    assert!(super::vendor_permutation_rank_applies(descriptor));
+    assert!(!super::vendor_permutation_rank_applies(descriptor + 1));
 }
 
 /// A reversal wider than the by-value entries address is materialized through the vendor.
@@ -2239,6 +2250,35 @@ fn a_wide_reversal_reads_through_the_vendor_permutation() {
         engine.vendor_permutations(),
         before + 1,
         "a rank the by-value entries cannot address takes the vendor permutation"
+    );
+    assert_eq!(
+        read(&engine, &copy),
+        host_compact(&data, &extents, &strides, 0)
+    );
+}
+
+/// A reversal past rank 24, the vendor route's cap before #3015, is materialized through the
+/// vendor too: the route's only rank bound is now the descriptor's own (`MAX_TENSOR_MODES`).
+///
+/// Rank 25 of extent 2 in F64 is `2^25` elements, 256 MiB per operand.
+#[test]
+#[ignore = "requires CUDA"]
+fn a_reversal_past_rank_24_reads_through_the_vendor_permutation() {
+    let Some(mut engine) = engine() else { return };
+    let extents = vec![2usize; 25];
+    let strides: Vec<isize> = (0..25).map(|axis| 1isize << (24 - axis)).collect();
+    let count: usize = extents.iter().product();
+    let data: Vec<f64> = (0..count).map(|index| index as f64).collect();
+    let source = device(&engine, vec![count], data.clone());
+
+    let before = engine.vendor_permutations();
+    let copy = engine
+        .to_contiguous_read(region(&source, extents.clone(), strides.clone(), 0))
+        .expect("materialize the rank-25 reversal");
+    assert_eq!(
+        engine.vendor_permutations(),
+        before + 1,
+        "a rank above the pre-#3015 cap takes the vendor permutation"
     );
     assert_eq!(
         read(&engine, &copy),
