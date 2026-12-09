@@ -208,9 +208,9 @@ pub use cache::{
 #[cfg(feature = "autodiff")]
 #[cfg_attr(docsrs, doc(cfg(feature = "autodiff")))]
 pub use eager_in_place::EagerFftInPlaceError;
-pub use options::{FftOptions, FftnOptions};
+pub use options::{DhtOptions, DhtnOptions, FftOptions, FftnOptions, R2rOptions, R2rnOptions};
 use provider::{FftBackend, FftExecutionCache};
-pub use spec::{FftNorm, FftOperation, FftPlanSpec};
+pub use spec::{FftNorm, FftOperation, FftPlanSpec, R2rKind, R2rNorm};
 
 /// Extension family id used by the tenferro FFT extension.
 ///

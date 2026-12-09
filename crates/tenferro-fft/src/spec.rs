@@ -34,6 +34,154 @@ impl FftNorm {
     }
 }
 
+/// Real-to-real discrete cosine and sine transform kinds (FFTW `REDFT`/`RODFT`).
+///
+/// The eight variants match FFTW's unnormalized definitions:
+/// `DctI`–`DctIV` (`REDFT00`, `REDFT10`, `REDFT01`, `REDFT11`) and
+/// `DstI`–`DstIV` (`RODFT00`, `RODFT10`, `RODFT01`, `RODFT11`).
+///
+/// # Examples
+///
+/// ```
+/// use tenferro_fft::R2rKind;
+///
+/// assert_eq!(R2rKind::DctII.inverse_kind(), R2rKind::DctIII);
+/// assert_eq!(R2rKind::DctI.checked_logical_dft_len(4), Some(6));
+/// assert_eq!(R2rKind::DctI.checked_logical_dft_len(1), None);
+/// ```
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
+pub enum R2rKind {
+    /// Type-I discrete cosine transform (FFTW `REDFT00`, logical DFT length `2(n - 1)`, `n >= 2`).
+    DctI,
+    /// Type-II discrete cosine transform (FFTW `REDFT10`, logical DFT length `2n`, `n >= 1`).
+    DctII,
+    /// Type-III discrete cosine transform (FFTW `REDFT01`, logical DFT length `2n`, `n >= 1`).
+    DctIII,
+    /// Type-IV discrete cosine transform (FFTW `REDFT11`, logical DFT length `2n`, `n >= 1`).
+    DctIV,
+    /// Type-I discrete sine transform (FFTW `RODFT00`, logical DFT length `2(n + 1)`, `n >= 1`).
+    DstI,
+    /// Type-II discrete sine transform (FFTW `RODFT10`, logical DFT length `2n`, `n >= 1`).
+    DstII,
+    /// Type-III discrete sine transform (FFTW `RODFT01`, logical DFT length `2n`, `n >= 1`).
+    DstIII,
+    /// Type-IV discrete sine transform (FFTW `RODFT11`, logical DFT length `2n`, `n >= 1`).
+    DstIV,
+}
+
+impl R2rKind {
+    /// Return the paired inverse kind for this transform.
+    ///
+    /// Types II and III are paired inverses; types I and IV are self-paired.
+    /// Reconstructing an unnormalized transform of kind `k` applies
+    /// `k.inverse_kind()` with [`R2rNorm::Inverse`].
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use tenferro_fft::R2rKind;
+    ///
+    /// assert_eq!(R2rKind::DctI.inverse_kind(), R2rKind::DctI);
+    /// assert_eq!(R2rKind::DctII.inverse_kind(), R2rKind::DctIII);
+    /// assert_eq!(R2rKind::DstIII.inverse_kind(), R2rKind::DstII);
+    /// assert_eq!(R2rKind::DstIV.inverse_kind(), R2rKind::DstIV);
+    /// ```
+    pub const fn inverse_kind(self) -> Self {
+        match self {
+            Self::DctI => Self::DctI,
+            Self::DctII => Self::DctIII,
+            Self::DctIII => Self::DctII,
+            Self::DctIV => Self::DctIV,
+            Self::DstI => Self::DstI,
+            Self::DstII => Self::DstIII,
+            Self::DstIII => Self::DstII,
+            Self::DstIV => Self::DstIV,
+        }
+    }
+
+    /// Return the FFTW logical DFT length `L` for an axis of length `n`, or
+    /// `None` if `n` is below the kind's minimum length or `L` overflows `usize`.
+    ///
+    /// - `DctI`: `2(n - 1)` for `n >= 2`
+    /// - `DstI`: `2(n + 1)` for `n >= 1`
+    /// - `DctII`, `DctIII`, `DctIV`, `DstII`, `DstIII`, `DstIV`: `2n` for `n >= 1`
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use tenferro_fft::R2rKind;
+    ///
+    /// assert_eq!(R2rKind::DctI.checked_logical_dft_len(1), None);
+    /// assert_eq!(R2rKind::DctI.checked_logical_dft_len(5), Some(8));
+    /// assert_eq!(R2rKind::DstI.checked_logical_dft_len(3), Some(8));
+    /// assert_eq!(R2rKind::DctII.checked_logical_dft_len(4), Some(8));
+    /// ```
+    pub const fn checked_logical_dft_len(self, n: usize) -> Option<usize> {
+        match self {
+            Self::DctI => {
+                if n < 2 {
+                    None
+                } else {
+                    (n - 1).checked_mul(2)
+                }
+            }
+            Self::DstI => {
+                if n < 1 {
+                    None
+                } else {
+                    match n.checked_add(1) {
+                        Some(m) => m.checked_mul(2),
+                        None => None,
+                    }
+                }
+            }
+            Self::DctII | Self::DctIII | Self::DctIV | Self::DstII | Self::DstIII | Self::DstIV => {
+                if n < 1 {
+                    None
+                } else {
+                    n.checked_mul(2)
+                }
+            }
+        }
+    }
+
+    pub(crate) const fn min_len(self) -> usize {
+        match self {
+            Self::DctI => 2,
+            Self::DctII
+            | Self::DctIII
+            | Self::DctIV
+            | Self::DstI
+            | Self::DstII
+            | Self::DstIII
+            | Self::DstIV => 1,
+        }
+    }
+}
+
+/// Normalization convention for real-to-real (DCT/DST I–IV) and Hartley (DHT) transforms.
+///
+/// The transform kind always selects the exact FFTW transform matrix `A_K`;
+/// `R2rNorm` controls scaling only.
+///
+/// # Examples
+///
+/// ```
+/// use tenferro_fft::R2rNorm;
+///
+/// assert_eq!(R2rNorm::default(), R2rNorm::None);
+/// ```
+#[derive(Clone, Copy, Debug, Default, Eq, Hash, PartialEq)]
+pub enum R2rNorm {
+    /// Unnormalized FFTW definition `A_K`.
+    #[default]
+    None,
+    /// Scale each transformed axis `i` by `1 / L_i`, where `L_i` is its FFTW
+    /// logical DFT length (`2(n - 1)` for `DctI`, `2(n + 1)` for `DstI`, `2n`
+    /// for DCT/DST II–IV, and `n` for `Dht`).
+    Inverse,
+}
+
 /// One-dimensional FFT operation requested from an [`FftBackend`](crate::provider::FftBackend).
 ///
 /// # Examples
