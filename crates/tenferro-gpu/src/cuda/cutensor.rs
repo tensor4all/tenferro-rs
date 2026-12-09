@@ -660,27 +660,68 @@ fn take_no_recommendation() -> bool {
 }
 
 /// The runtime's memory pool as the source of a contraction's per-call workspace.
+///
+/// A workspace is taken best fit from the runtime's cached workspace blocks, and only
+/// allocated from the pool when no cached block serves it; it goes back to the cache, not to
+/// the driver, when the call is enqueued (`cuda/pool_reuse.rs`, #2998).
 struct RuntimePool<'a>(&'a CudaRuntime);
 
-impl workspace::WorkspacePool for RuntimePool<'_> {
-    type Buffer = DeviceBuffer;
+/// A workspace block borrowed for one call; dropping it returns it to the runtime's cache.
+struct Workspace<'a> {
+    runtime: &'a CudaRuntime,
+    block: std::mem::ManuallyDrop<DeviceBuffer>,
+}
+
+impl<'a> Workspace<'a> {
+    fn new(runtime: &'a CudaRuntime, block: DeviceBuffer) -> Self {
+        Workspace {
+            runtime,
+            block: std::mem::ManuallyDrop::new(block),
+        }
+    }
+}
+
+impl std::ops::Deref for Workspace<'_> {
+    type Target = DeviceBuffer;
+
+    fn deref(&self) -> &DeviceBuffer {
+        &self.block
+    }
+}
+
+impl Drop for Workspace<'_> {
+    fn drop(&mut self) {
+        // SAFETY: `block` is taken exactly once, here, and never used after.
+        let block = unsafe { std::mem::ManuallyDrop::take(&mut self.block) };
+        self.runtime.return_cached_workspace(block);
+    }
+}
+
+impl<'a> workspace::WorkspacePool for RuntimePool<'a> {
+    type Buffer = Workspace<'a>;
     type Error = GpuError;
 
-    fn take(&mut self, bytes: u64) -> Result<DeviceBuffer, GpuError> {
+    fn take(&mut self, bytes: u64) -> Result<Workspace<'a>, GpuError> {
+        let runtime = self.0;
+        if let Some(block) = runtime.take_cached_workspace(bytes) {
+            return Ok(Workspace::new(runtime, block));
+        }
+        runtime.evict_cached_workspaces_below(bytes);
         let bytes = usize::try_from(bytes).map_err(|_| GpuError::Unavailable {
             detail: format!("a {bytes}-byte cuTENSOR workspace does not fit the address space"),
         })?;
         // Zeroed, not uninitialised: the raw scope registers only initialised buffers, and
         // `assume_init` would claim every byte written, which a library's scratch never is.
-        let mut guard = self.0.submit();
-        self.0
+        let mut guard = runtime.submit();
+        let block = runtime
             .pool_allocate(&mut guard, bytes, |pool| pool.alloc_zeroed(bytes, 256))
             .map_err(|error| GpuError::Unavailable {
                 detail: error.to_string(),
-            })
+            })?;
+        Ok(Workspace::new(runtime, block))
     }
 
-    fn len(buffer: &DeviceBuffer) -> u64 {
+    fn len(buffer: &Workspace<'a>) -> u64 {
         buffer.len() as u64
     }
 
@@ -968,9 +1009,9 @@ impl Cutensor {
         let beta = Contraction::coefficient(request.dtype, request.beta)?;
         let vtable = &self.vtable;
         let runtime = &self.runtime;
-        // The workspace is borrowed from the pool for this one call and dropped when the call
-        // has been enqueued, which enqueues its release after the contraction on the same
-        // stream (#2998): the handle keeps none between calls.
+        // The workspace is borrowed for this one call and handed back to the runtime's
+        // workspace cache when the call has been enqueued; the next call reuses it on the same
+        // stream, ordered after this one (#2998). The handle keeps none between calls.
         workspace::run_with_workspace(&mut RuntimePool(runtime), workspace_bytes, |workspace| {
             let mut resources = vec![
                 RawResource::Buffer(a),
@@ -1415,7 +1456,10 @@ impl Cutensor {
         // The memory the pool and the device can supply now, read before the raw scope takes the
         // submission lock (the pool's counters need it too). It bounds the plan's workspace only
         // when the library's recommendation does not fit it (#2998).
-        let available = workspace::available_bytes(&super::pool_trace::counters(&self.runtime));
+        // The cached workspace blocks count as used in the pool's counters but serve a workspace
+        // (`cuda/pool_reuse.rs`), so they are available too.
+        let available = workspace::available_bytes(&super::pool_trace::counters(&self.runtime))
+            .map(|bytes| bytes.saturating_add(self.runtime.cached_workspace_bytes()));
         let limit = {
             // SAFETY: descriptors and the operation descriptor are created from the
             // caller's signature and destroyed with the cached plan; the raw scope

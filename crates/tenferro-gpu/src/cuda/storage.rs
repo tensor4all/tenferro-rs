@@ -2,6 +2,9 @@
 
 use tenferro_tensor::{AllocationDomainId, AllocationId, BackendStorage};
 
+use std::sync::{Arc, Mutex};
+
+use super::pool_reuse::IdleModel;
 use super::runtime::CudaRuntime;
 use super::CudaBackend;
 
@@ -15,6 +18,21 @@ static NEXT_ALLOCATION_ID: std::sync::atomic::AtomicU64 = std::sync::atomic::Ato
 /// allocation's life, so no relocation pin is needed.
 pub(crate) struct CudaStorage {
     pub(crate) buffer: crate::gpu::Buffer<CudaBackend>,
+    /// The runtime's model of the driver pool's idle blocks, which this allocation's free adds
+    /// to; `None` unless `TENFERRO_CUDA_POOL_TRACE` is on (`cuda/pool_reuse.rs`, #2998).
+    freed_into: Option<Arc<Mutex<IdleModel>>>,
+}
+
+impl Drop for CudaStorage {
+    fn drop(&mut self) {
+        // The allocation's own drop, right after this, enqueues its free on the runtime's stream.
+        if let Some(model) = &self.freed_into {
+            model
+                .lock()
+                .unwrap_or_else(|poison| poison.into_inner())
+                .freed(self.bytes() as u64);
+        }
+    }
 }
 
 impl CudaStorage {
@@ -93,5 +111,6 @@ pub(crate) fn fresh_storage(
             bytes,
             allocation,
         ),
+        freed_into: runtime.freed_block_model(),
     }
 }

@@ -358,18 +358,22 @@ Every allocation the backend makes from the runtime's pool (tensor outputs, uplo
 the per-call workspace) goes through one seam, `cuda/pool_reuse.rs::allocate`, behind
 `CudaRuntime::pool_allocate` (#2998). The driver's pool serves a request from an idle
 block that holds it and otherwise maps new memory; it reports reserved and used bytes
-but no block sizes, and it never merges two idle blocks. So a request can grow the
-pool although the idle bytes would cover it: in the #3010 A100 trace an 8 GiB + 64 MiB
-workspace fitted none of the idle 8 GiB blocks and the pool mapped 8,657,043,456 bytes
-beside them, which the 90 % retention budget then kept. The seam treats that as a
-*reuse miss* — reserved grew and the idle bytes before the request were at least the
-request — and trims idle memory back until the pool is no larger than before the
-request, synchronizing the stream only when the first trim left it larger (a stranded
-free still outstanding). An allocation that runs out of memory synchronizes, trims the
-pool to zero and retries exactly once, as PyTorch's `cudaMallocAsync` backend does.
-Both decisions use the request and the pool's counters at the call, never a size class
-or a constant; each is counted on the runtime and printed under
-`TENFERRO_CUDA_POOL_TRACE`. Raw-scope scratch (`raw::Session`) allocates inside the
+but no block sizes, and it never merges two idle blocks. On the A100 traces the 8 GiB
+operands and the 8 GiB + 64 MiB cuTENSOR workspace compete for the same blocks: an
+operand takes the larger block and the next workspace fits none of the idle ones. So
+the workspace no longer goes back to the driver. A returned workspace block stays in the
+runtime's `IdleCache`, and the next workspace takes the smallest cached block that holds
+it, provided the request is more than half the block (no block is split, and a large
+block never stands in for a small request). A request the cache does not serve first
+hands back the cached blocks smaller than itself, so the cache holds less than twice the
+largest workspace. Trimming on a *reuse miss* (a request that grew the pool although the
+idle bytes covered it) was tried and rejected: on the A100 it paid a synchronization, a
+trim and a regrow of about 8 GB four times per run, and the steady run got 25 % slower.
+A miss is now only counted and, under `TENFERRO_CUDA_POOL_TRACE`, printed with the request
+size, the cached workspace blocks and the driver's idle blocks as modelled from this
+crate's own allocations and frees. The only trim is on out-of-memory: hand the cached
+blocks back, synchronize, trim the pool to zero and retry exactly once, as PyTorch's
+`cudaMallocAsync` backend does. Raw-scope scratch (`raw::Session`) allocates inside the
 scope's lock and is not covered.
 
 Catalogue planners receive validated dtype/layout/operation metadata and

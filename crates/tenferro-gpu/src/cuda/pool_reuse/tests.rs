@@ -1,9 +1,13 @@
-//! The out-of-memory retry and the reuse-miss trim, against a fake pool and a device (#2998).
+//! The workspace cache, the reuse-miss report and the out-of-memory retry, against a fake pool
+//! and a device (#2998).
 
 use std::cell::RefCell;
 use std::rc::Rc;
+use std::sync::Mutex;
 
-use super::{allocate, trace_line, Counters, Event, Pool, Snapshot};
+use super::{
+    allocate, trace_line, Counters, Event, Histogram, IdleCache, IdleModel, Ledger, Pool, Snapshot,
+};
 
 const GIB: u64 = 1 << 30;
 const MIB: u64 = 1 << 20;
@@ -26,6 +30,10 @@ struct State {
     capacity: u64,
     attempts: u64,
     synchronizations: u64,
+    /// Serve a request from the *largest* idle block that holds it instead of the smallest:
+    /// the driver's choice among idle blocks is not documented, and this is the choice that
+    /// makes an 8 GiB request take the 8 GiB + 64 MiB block the next workspace needs.
+    worst_fit: bool,
     trims: Vec<usize>,
 }
 
@@ -48,8 +56,8 @@ impl State {
 }
 
 /// A pool of whole blocks, as the driver's pool behaves for blocks this large: a request is
-/// served by the smallest idle block that holds it and otherwise reserves a new block of
-/// exactly its size; blocks are never merged or split.
+/// served by an idle block that holds it (the smallest, or with `worst_fit` the largest) and
+/// otherwise reserves a new block of exactly its size; blocks are never merged or split.
 #[derive(Clone)]
 struct FakePool(Rc<RefCell<State>>);
 
@@ -96,7 +104,13 @@ impl FakePool {
             .iter()
             .enumerate()
             .filter(|(_, b)| !b.released && !b.in_use && b.bytes >= bytes)
-            .min_by_key(|(_, b)| b.bytes)
+            .min_by_key(|(_, b)| {
+                if state.worst_fit {
+                    u64::MAX - b.bytes
+                } else {
+                    b.bytes
+                }
+            })
             .map(|(id, _)| id);
         let id = match fit {
             Some(id) => id,
@@ -123,8 +137,21 @@ impl FakePool {
         })
     }
 
+    fn worst_fit(self) -> Self {
+        self.0.borrow_mut().worst_fit = true;
+        self
+    }
+
     fn reserved(&self) -> u64 {
         self.0.borrow().reserved()
+    }
+
+    fn trims(&self) -> usize {
+        self.0.borrow().trims.len()
+    }
+
+    fn synchronizations(&self) -> u64 {
+        self.0.borrow().synchronizations
     }
 
     fn attempts(&self) -> u64 {
@@ -164,7 +191,7 @@ impl Pool for FakePool {
     }
 }
 
-/// Run [`allocate`] on the fake pool, collecting the reported events.
+/// Run [`allocate`] on the fake pool with no model and no cache, collecting the events.
 fn run(
     pool: &mut FakePool,
     bytes: u64,
@@ -174,145 +201,363 @@ fn run(
     allocate(
         pool,
         bytes as usize,
-        counters,
-        |event| events.push(*event),
+        Ledger {
+            counters,
+            model: None,
+            cached: Histogram::default(),
+        },
+        || {},
+        |event| events.push(event.clone()),
         |pool| pool.alloc(bytes),
     )
 }
 
+/// What a runtime holds besides the pool: its counters, its idle model and its workspace cache.
+#[derive(Default)]
+struct Runtime {
+    counters: Counters,
+    model: Mutex<IdleModel>,
+    cache: RefCell<IdleCache<FakeBuffer>>,
+    events: RefCell<Vec<Event>>,
+}
+
+impl Runtime {
+    /// An allocation through [`allocate`], with the model and the cache's histogram as the
+    /// production runtime passes them (`CudaRuntime::pool_allocate`).
+    fn alloc(&self, pool: &mut FakePool, bytes: u64) -> t4a_cuda_runtime::Result<FakeBuffer> {
+        let cached = self.cache.borrow().histogram();
+        allocate(
+            pool,
+            bytes as usize,
+            Ledger {
+                counters: &self.counters,
+                model: Some(&self.model),
+                cached,
+            },
+            || self.release(self.cache.borrow_mut().drain()),
+            |event| self.events.borrow_mut().push(event.clone()),
+            |pool| pool.alloc(bytes),
+        )
+    }
+
+    /// A tensor's free: its block goes back to the pool, and the model records it.
+    fn free(&self, buffer: FakeBuffer, bytes: u64) {
+        self.model.lock().expect("model").freed(bytes);
+        drop(buffer);
+    }
+
+    /// Cached blocks handed back to the pool.
+    fn release(&self, blocks: Vec<(u64, FakeBuffer)>) {
+        for (bytes, block) in blocks {
+            self.counters.note_evicted(bytes);
+            self.free(block, bytes);
+        }
+    }
+
+    /// A workspace, as `cutensor::RuntimePool::take` borrows one: best fit from the cache, else
+    /// the cached blocks smaller than it go back to the pool and it is allocated.
+    fn workspace(&self, pool: &mut FakePool, bytes: u64) -> (u64, FakeBuffer) {
+        let hit = self.cache.borrow_mut().take(bytes);
+        self.counters.note_cache(hit.is_some());
+        if let Some(block) = hit {
+            return block;
+        }
+        let evicted = self.cache.borrow_mut().evict_below(bytes);
+        self.release(evicted);
+        (bytes, self.alloc(pool, bytes).expect("workspace"))
+    }
+
+    /// The workspace's return when its call is enqueued.
+    fn give_back(&self, (bytes, block): (u64, FakeBuffer)) {
+        self.cache.borrow_mut().put(bytes, block);
+    }
+
+    fn misses(&self) -> usize {
+        self.events
+            .borrow()
+            .iter()
+            .filter(|event| matches!(event, Event::ReuseMiss { .. }))
+            .count()
+    }
+}
+
 /// The #3010 A100 trace at contractions 117 and 118, replayed: three 8 GiB blocks and
-/// 1.16 GiB of small ones reserved, one 8 GiB block live. The 8 GiB output reuses an idle
-/// block; the 8 GiB + 64 MiB workspace fits no idle block although 9.4 GB is idle, so the pool
-/// grows (the miss); the trim then hands the stranded idle blocks back, and the pool ends no
-/// larger than before the step instead of 8,657,043,456 bytes larger.
+/// 1.16 GiB of small ones idle, one 8 GiB block taken by the input. The 8 GiB output reuses an
+/// idle block; the 8 GiB + 64 MiB workspace fits no idle block although 9.4 GB is idle, so the
+/// pool grows. The miss is reported with the request and the modelled idle blocks, which show
+/// the size mismatch, and nothing is trimmed or synchronized.
 #[test]
-fn a_workspace_no_idle_block_holds_trims_the_stranded_blocks_back() {
+fn a_reuse_miss_is_reported_with_the_request_and_the_idle_blocks_and_trims_nothing() {
     let small = 1_241_513_984;
     let mut pool = FakePool::new(80 * GIB)
         .with_idle(8 * GIB)
         .with_idle(8 * GIB)
         .with_idle(8 * GIB)
         .with_idle(small);
-    let input = pool.alloc(8 * GIB).expect("the input takes an idle block");
+    let runtime = Runtime::default();
+    {
+        let mut model = runtime.model.lock().expect("model");
+        for bytes in [8 * GIB, 8 * GIB, 8 * GIB, small] {
+            model.freed(bytes);
+        }
+    }
+    let input = runtime.alloc(&mut pool, 8 * GIB).expect("input");
     let reserved_before_step = pool.reserved();
     assert_eq!(
         reserved_before_step, 27_011_317_760,
         "contraction 117's reserved bytes"
     );
-    let counters = Counters::default();
-    let mut events = Vec::new();
 
-    let output = run(&mut pool, 8 * GIB, &counters, &mut events).expect("output");
-    assert!(events.is_empty(), "the output reuses an idle 8 GiB block");
+    let output = runtime.alloc(&mut pool, 8 * GIB).expect("output");
+    assert_eq!(runtime.misses(), 0, "the output reuses an idle 8 GiB block");
     let workspace_bytes = 8 * GIB + 64 * MIB;
-    let workspace = run(&mut pool, workspace_bytes, &counters, &mut events).expect("workspace");
+    let workspace = runtime
+        .alloc(&mut pool, workspace_bytes)
+        .expect("workspace");
 
     assert_eq!(
-        events,
+        *runtime.events.borrow(),
         vec![Event::ReuseMiss {
-            bytes: workspace_bytes,
+            request_bytes: workspace_bytes,
             idle_before: 8 * GIB + small,
             reserved_before: reserved_before_step,
             grown_bytes: 8_657_043_456,
-            trimmed_bytes: 8 * GIB + small,
-            synchronized: false,
+            modelled_idle: Histogram {
+                sizes: vec![(8 * GIB, 1), (small, 1)],
+                other_blocks: 0,
+                other_bytes: 0,
+            },
+            cached_idle: Histogram::default(),
         }]
     );
-    assert!(pool.reserved() <= reserved_before_step);
-    assert_eq!(pool.reserved(), 16 * GIB + workspace_bytes);
-
-    // The next step of the same shape finds a block for each request: no event, no trim.
-    drop((workspace, output));
-    let trims = pool.0.borrow().trims.len();
-    let output = run(&mut pool, 8 * GIB, &counters, &mut events).expect("output again");
-    let workspace =
-        run(&mut pool, workspace_bytes, &counters, &mut events).expect("workspace again");
-    assert_eq!(events.len(), 1);
-    assert_eq!(pool.0.borrow().trims.len(), trims);
-    assert_eq!(pool.0.borrow().synchronizations, 0);
-    drop((input, output, workspace));
+    assert_eq!(pool.trims(), 0);
+    assert_eq!(pool.synchronizations(), 0);
+    assert_eq!(pool.reserved(), reserved_before_step + workspace_bytes);
     assert_eq!(
-        counters.snapshot(),
+        runtime.counters.snapshot(),
         Snapshot {
             reuse_misses: 1,
-            reuse_trimmed_bytes: 8 * GIB + small,
             ..Snapshot::default()
         }
     );
+    drop((input, output, workspace));
 }
 
-/// A request an idle block holds, and a growth the idle bytes could not have covered, are
-/// not misses: neither trims nor synchronizes.
+/// The competition the A100 traces point at, replayed on a pool that serves an 8 GiB request
+/// from the largest idle block. A step holds an 8 GiB input, asks for an 8 GiB output and an
+/// 8 GiB + 64 MiB workspace, then frees the input. With the workspace allocated from the pool
+/// like a tensor, an output takes the workspace's block, the next workspace misses, and the
+/// pool ends at 44.4 GB for 16 GiB live. With the workspace cached, only the first workspace
+/// allocates: no step misses, trims, synchronizes or grows the pool after the first, which
+/// ends at 27.1 GB (two 8 GiB blocks, the workspace and the small blocks).
 #[test]
-fn a_served_request_and_a_growth_beyond_the_idle_bytes_trim_nothing() {
+fn a_cached_workspace_is_not_taken_by_a_tensor_so_later_steps_do_not_miss() {
+    let workspace_bytes = 8 * GIB + 64 * MIB;
+    let steps = 6;
+
+    // The trace's 1.16 GiB of small idle blocks: with them the idle bytes cover a workspace
+    // that no idle block holds, which is what makes a growth a miss.
+    let small = 1_241_513_984;
+
+    // Without the cache: the workspace goes back to the pool.
+    let mut pool = FakePool::new(400 * GIB).worst_fit().with_idle(small);
+    let runtime = Runtime::default();
+    let mut live = runtime.alloc(&mut pool, 8 * GIB).expect("first input");
+    let mut grown_steps = 0;
+    for step in 0..steps {
+        let reserved = pool.reserved();
+        let output = runtime.alloc(&mut pool, 8 * GIB).expect("output");
+        let workspace = runtime
+            .alloc(&mut pool, workspace_bytes)
+            .expect("workspace");
+        runtime.free(workspace, workspace_bytes);
+        runtime.free(std::mem::replace(&mut live, output), 8 * GIB);
+        if step > 0 && pool.reserved() > reserved {
+            grown_steps += 1;
+        }
+    }
+    // Steps 2 and 3 each miss: an output took the idle workspace block, and the workspace
+    // fitted neither the idle 8 GiB block nor the small ones. The pool keeps two 8 GiB blocks
+    // and three workspace-sized ones.
+    assert_eq!((grown_steps, runtime.misses()), (2, 2));
+    assert_eq!(
+        pool.reserved(),
+        2 * 8 * GIB + 3 * workspace_bytes + small,
+        "44.4 GB reserved for 16 GiB live"
+    );
+    drop(live);
+
+    // With the cache.
+    let mut pool = FakePool::new(400 * GIB).worst_fit().with_idle(small);
+    let runtime = Runtime::default();
+    let mut live = runtime.alloc(&mut pool, 8 * GIB).expect("first input");
+    let mut reserved_after_first = None;
+    for _ in 0..steps {
+        let output = runtime.alloc(&mut pool, 8 * GIB).expect("output");
+        let workspace = runtime.workspace(&mut pool, workspace_bytes);
+        assert!(workspace.0 >= workspace_bytes);
+        runtime.give_back(workspace);
+        runtime.free(std::mem::replace(&mut live, output), 8 * GIB);
+        reserved_after_first.get_or_insert(pool.reserved());
+    }
+    assert_eq!(runtime.misses(), 0);
+    assert_eq!(pool.trims(), 0);
+    assert_eq!(pool.synchronizations(), 0);
+    assert_eq!(Some(pool.reserved()), reserved_after_first);
+    assert_eq!(pool.reserved(), 16 * GIB + workspace_bytes + small);
+    let totals = runtime.counters.snapshot();
+    assert_eq!(
+        (totals.cache_hits, totals.cache_misses),
+        (steps as u64 - 1, 1)
+    );
+    drop(live);
+}
+
+/// A request an idle block holds, and a growth the idle bytes could not have covered, are not
+/// misses.
+#[test]
+fn a_served_request_and_a_growth_beyond_the_idle_bytes_are_not_misses() {
     let mut pool = FakePool::new(80 * GIB).with_idle(4 * GIB);
     let counters = Counters::default();
     let mut events = Vec::new();
     let served = run(&mut pool, 3 * GIB, &counters, &mut events).expect("served");
     let grown = run(&mut pool, 2 * GIB, &counters, &mut events).expect("grown");
     assert!(events.is_empty());
-    assert!(pool.0.borrow().trims.is_empty());
-    assert_eq!(pool.0.borrow().synchronizations, 0);
+    assert_eq!(pool.trims(), 0);
+    assert_eq!(pool.synchronizations(), 0);
     assert_eq!(pool.reserved(), 6 * GIB);
     drop((served, grown));
 }
 
-/// Stranded blocks whose frees are still outstanding survive the first trim; the miss then
-/// synchronizes once and trims again.
+/// The cache serves the smallest block that holds a request and of which the request is more
+/// than half; it never splits a block, and a block twice the request or larger stays cached.
 #[test]
-fn a_miss_whose_stranded_frees_are_outstanding_synchronizes_once() {
-    let mut pool = FakePool::new(80 * GIB);
-    let a = pool.alloc(4 * GIB).expect("a");
-    let b = pool.alloc(4 * GIB).expect("b");
-    drop((a, b));
-    let counters = Counters::default();
-    let mut events = Vec::new();
-    let big = run(&mut pool, 6 * GIB, &counters, &mut events).expect("big");
-    assert_eq!(
-        events,
-        vec![Event::ReuseMiss {
-            bytes: 6 * GIB,
-            idle_before: 8 * GIB,
-            reserved_before: 8 * GIB,
-            grown_bytes: 6 * GIB,
-            trimmed_bytes: 8 * GIB,
-            synchronized: true,
-        }]
-    );
-    assert_eq!(pool.0.borrow().synchronizations, 1);
-    assert_eq!(pool.0.borrow().trims, vec![(8 * GIB) as usize; 2]);
-    assert_eq!(pool.reserved(), 6 * GIB);
-    assert_eq!(counters.snapshot().synchronizations, 1);
-    drop(big);
+fn the_cache_serves_the_smallest_block_more_than_half_used() {
+    let mut cache = IdleCache::default();
+    for bytes in [100_u64, 300, 1000] {
+        cache.put(bytes, bytes);
+    }
+    assert_eq!(cache.bytes(), 1400);
+    assert_eq!(cache.take(90), Some((100, 100)));
+    assert_eq!(cache.take(150), None, "300 is twice 150: not served");
+    assert_eq!(cache.take(151), Some((300, 300)));
+    assert_eq!(cache.take(1001), None, "no block holds it");
+    assert_eq!(cache.take(501), Some((1000, 1000)));
+    assert_eq!(cache.bytes(), 0);
+    assert_eq!(cache.take(1), None);
 }
 
-/// Out of memory with idle blocks the request does not fit: synchronize, trim to zero, and
-/// the one retry gets the memory the trim returned.
+/// Eviction hands back exactly the blocks smaller than the request; a drain hands back all,
+/// and the byte total follows.
 #[test]
-fn an_out_of_memory_request_is_retried_once_after_a_trim_to_zero() {
-    let mut pool = FakePool::new(10 * GIB).with_idle(6 * GIB);
-    let counters = Counters::default();
-    let mut events = Vec::new();
-    let buffer = run(&mut pool, 8 * GIB, &counters, &mut events).expect("the retry fits");
+fn eviction_returns_the_smaller_blocks_and_a_drain_returns_all() {
+    let mut cache = IdleCache::default();
+    for bytes in [10_u64, 10, 40, 160] {
+        cache.put(bytes, bytes);
+    }
     assert_eq!(
-        events,
+        cache.histogram(),
+        Histogram {
+            sizes: vec![(160, 1), (40, 1), (10, 2)],
+            other_blocks: 0,
+            other_bytes: 0,
+        }
+    );
+    let mut evicted = cache.evict_below(40);
+    evicted.sort_unstable();
+    assert_eq!(evicted, vec![(10, 10), (10, 10)]);
+    assert_eq!(cache.bytes(), 200);
+    let mut drained = cache.drain();
+    drained.sort_unstable();
+    assert_eq!(drained, vec![(40, 40), (160, 160)]);
+    assert_eq!(cache.bytes(), 0);
+    assert_eq!(cache.histogram(), Histogram::default());
+}
+
+/// The model replays frees, best-fit reuse with the remainder left idle, the unused part of a
+/// growth, and a clear.
+#[test]
+fn the_idle_model_replays_frees_reuse_and_growth() {
+    let mut model = IdleModel::default();
+    model.freed(8 * GIB);
+    model.freed(8 * GIB + 64 * MIB);
+    model.freed(0);
+    model.served(8 * GIB, 0);
+    assert_eq!(
+        model.histogram().sizes,
+        vec![(8 * GIB + 64 * MIB, 1)],
+        "the exact fit is taken"
+    );
+    model.served(GIB, 0);
+    assert_eq!(model.histogram().sizes, vec![(7 * GIB + 64 * MIB, 1)]);
+    model.served(MIB, 2 * MIB);
+    assert_eq!(
+        model.histogram().sizes,
+        vec![(7 * GIB + 64 * MIB, 1), (MIB, 1)]
+    );
+    model.served(64 * GIB, 0);
+    assert_eq!(
+        model.histogram().sizes.len(),
+        2,
+        "no block holds it: unchanged"
+    );
+    model.clear();
+    assert_eq!(model.histogram(), Histogram::default());
+}
+
+/// A histogram lists the largest sizes one by one and folds the rest into a count and bytes.
+#[test]
+fn a_histogram_lists_the_largest_sizes_and_folds_the_rest() {
+    let mut model = IdleModel::default();
+    for bytes in 1..=(super::HISTOGRAM_SIZES as u64 + 2) {
+        model.freed(bytes);
+        model.freed(bytes);
+    }
+    let histogram = model.histogram();
+    assert_eq!(histogram.sizes.len(), super::HISTOGRAM_SIZES);
+    assert_eq!(histogram.sizes[0], (super::HISTOGRAM_SIZES as u64 + 2, 2));
+    assert_eq!(histogram.other_blocks, 4);
+    assert_eq!(histogram.other_bytes, 2 * (1 + 2));
+}
+
+/// Out of memory with a cached block and an idle block the request does not fit: the cached
+/// block goes back to the pool first, then synchronize, trim to zero, and the one retry gets
+/// the memory both returned. The model is emptied with the pool.
+#[test]
+fn an_out_of_memory_request_releases_the_cache_and_is_retried_once_after_a_trim_to_zero() {
+    let mut pool = FakePool::new(10 * GIB).with_idle(3 * GIB);
+    let runtime = Runtime::default();
+    runtime.model.lock().expect("model").freed(3 * GIB);
+    let cached = runtime.alloc(&mut pool, 3 * GIB).expect("a workspace");
+    runtime.give_back((3 * GIB, cached));
+    let idle = runtime.alloc(&mut pool, 4 * GIB).expect("a tensor");
+    runtime.free(idle, 4 * GIB);
+    runtime.events.borrow_mut().clear();
+
+    let buffer = runtime.alloc(&mut pool, 8 * GIB).expect("the retry fits");
+    assert_eq!(
+        *runtime.events.borrow(),
         vec![Event::Retry {
             bytes: 8 * GIB,
             retries: 1,
-            trimmed_bytes: 6 * GIB,
+            trimmed_bytes: 7 * GIB,
             succeeded: true,
         }]
     );
-    assert_eq!(pool.attempts(), 2);
-    assert_eq!(pool.0.borrow().synchronizations, 1);
+    assert_eq!(runtime.cache.borrow().bytes(), 0);
+    assert_eq!(pool.synchronizations(), 1);
     assert_eq!(pool.0.borrow().trims, vec![0]);
     assert_eq!(pool.reserved(), 8 * GIB);
     assert_eq!(
-        counters.snapshot(),
+        runtime.model.lock().expect("model").histogram(),
+        Histogram::default()
+    );
+    assert_eq!(
+        runtime.counters.snapshot(),
         Snapshot {
             retries: 1,
-            retry_trimmed_bytes: 6 * GIB,
-            synchronizations: 1,
+            retry_trimmed_bytes: 7 * GIB,
+            cache_evicted_bytes: 3 * GIB,
             ..Snapshot::default()
         }
     );
@@ -351,11 +596,17 @@ fn an_error_other_than_out_of_memory_is_returned_without_a_retry() {
     let counters = Counters::default();
     let mut events = Vec::new();
     let mut attempts = 0;
+    let mut released = false;
     let result: t4a_cuda_runtime::Result<()> = allocate(
         &mut pool,
         8,
-        &counters,
-        |event| events.push(*event),
+        Ledger {
+            counters: &counters,
+            model: None,
+            cached: Histogram::default(),
+        },
+        || released = true,
+        |event| events.push(event.clone()),
         |_| {
             attempts += 1;
             Err(t4a_cuda_runtime::Error::Broken {
@@ -368,8 +619,9 @@ fn an_error_other_than_out_of_memory_is_returned_without_a_retry() {
         Err(t4a_cuda_runtime::Error::Broken { .. })
     ));
     assert_eq!(attempts, 1);
+    assert!(!released);
     assert!(events.is_empty());
-    assert!(pool.0.borrow().trims.is_empty());
+    assert_eq!(pool.trims(), 0);
 }
 
 /// The injected failure stands in for the first attempt only, and counts down per call.
@@ -405,8 +657,9 @@ fn each_event_prints_one_trace_line_with_its_numbers() {
         retry_failures: 2,
         retry_trimmed_bytes: 3,
         reuse_misses: 4,
-        reuse_trimmed_bytes: 5,
-        synchronizations: 6,
+        cache_hits: 5,
+        cache_misses: 6,
+        cache_evicted_bytes: 7,
     };
     assert_eq!(
         trace_line(
@@ -420,7 +673,8 @@ fn each_event_prints_one_trace_line_with_its_numbers() {
         ),
         "tenferro-gpu: TENFERRO_CUDA_POOL_TRACE alloc retry bytes 10 retries 1 trimmed_bytes 20 \
          outcome ok total_retries 1 total_retry_failures 2 total_retry_trimmed_bytes 3 \
-         total_reuse_misses 4 total_reuse_trimmed_bytes 5 total_synchronizations 6"
+         total_reuse_misses 4 total_cache_hits 5 total_cache_misses 6 \
+         total_cache_evicted_bytes 7"
     );
     assert_eq!(
         trace_line(
@@ -434,25 +688,30 @@ fn each_event_prints_one_trace_line_with_its_numbers() {
         ),
         "tenferro-gpu: TENFERRO_CUDA_POOL_TRACE alloc retry bytes 10 retries 1 trimmed_bytes 0 \
          outcome out_of_memory total_retries 0 total_retry_failures 0 \
-         total_retry_trimmed_bytes 0 total_reuse_misses 0 total_reuse_trimmed_bytes 0 \
-         total_synchronizations 0"
+         total_retry_trimmed_bytes 0 total_reuse_misses 0 total_cache_hits 0 \
+         total_cache_misses 0 total_cache_evicted_bytes 0"
     );
     assert_eq!(
         trace_line(
             &Event::ReuseMiss {
-                bytes: 1,
+                request_bytes: 1,
                 idle_before: 2,
                 reserved_before: 3,
                 grown_bytes: 4,
-                trimmed_bytes: 5,
-                synchronized: false,
+                modelled_idle: Histogram {
+                    sizes: vec![(8, 2), (5, 1)],
+                    other_blocks: 3,
+                    other_bytes: 6,
+                },
+                cached_idle: Histogram::default(),
             },
             &Snapshot::default()
         ),
-        "tenferro-gpu: TENFERRO_CUDA_POOL_TRACE reuse miss bytes 1 idle_before 2 \
-         reserved_before 3 grown_bytes 4 trimmed_bytes 5 synchronized false total_retries 0 \
+        "tenferro-gpu: TENFERRO_CUDA_POOL_TRACE reuse miss request_bytes 1 idle_before 2 \
+         reserved_before 3 grown_bytes 4 modelled_idle_blocks 8x2,5x1 other_blocks 3 \
+         other_bytes 6 cached_workspace_blocks - other_blocks 0 other_bytes 0 total_retries 0 \
          total_retry_failures 0 total_retry_trimmed_bytes 0 total_reuse_misses 0 \
-         total_reuse_trimmed_bytes 0 total_synchronizations 0"
+         total_cache_hits 0 total_cache_misses 0 total_cache_evicted_bytes 0"
     );
 }
 
@@ -541,30 +800,32 @@ fn a_real_out_of_memory_is_retried_once_after_the_pool_trims_to_zero() {
     runtime.trim_pool(0).expect("hand the device back");
 }
 
-/// The cause on the device: two idle blocks of a fifth of the free device each, then a
-/// request of three tenths. Their idle bytes cover it and neither block holds it; the pool
-/// must end no larger than before the request, whether the driver reused the blocks or the
-/// miss trimmed them. Like the test above, it takes most of the device.
+/// A workspace block returned to the cache serves the next workspace of more than half its
+/// size without the pool growing, a request of half its size or less is not served from it,
+/// and an explicit trim hands it back to the driver.
 #[test]
 #[ignore = "requires CUDA"]
-fn a_request_the_idle_bytes_cover_does_not_leave_the_pool_larger() {
+fn a_cached_workspace_block_serves_the_next_workspace_without_growing_the_pool() {
     let (_engine, runtime) = device_runtime();
     runtime.trim_pool(0).expect("start from an empty pool");
-    let block = (device_free(&runtime) / 5) as usize;
-    let a = device_alloc(&runtime, block).expect("a");
-    let b = device_alloc(&runtime, block).expect("b");
-    drop((a, b));
-    runtime.synchronize().expect("both frees complete");
-    let reserved_before = runtime.stats().pool_reserved_bytes;
+    let block = 64 << 20;
+    runtime.return_cached_workspace(device_alloc(&runtime, block).expect("a workspace"));
+    assert_eq!(runtime.cached_workspace_bytes(), block as u64);
+    let reserved = runtime.stats().pool_reserved_bytes;
     let before = runtime.pool_reuse_stats();
-    let wide = device_alloc(&runtime, block / 2 * 3).expect("three tenths");
-    let reserved_after = runtime.stats().pool_reserved_bytes;
+
+    assert!(runtime.take_cached_workspace((block / 2) as u64).is_none());
+    let again = runtime
+        .take_cached_workspace((block / 2 + 1) as u64)
+        .expect("the cached block serves it");
+    assert_eq!(again.len(), block);
+    assert_eq!(runtime.stats().pool_reserved_bytes, reserved);
     let after = runtime.pool_reuse_stats();
-    assert!(
-        reserved_after <= reserved_before,
-        "reserved {reserved_before} -> {reserved_after}, misses {}",
-        after.reuse_misses - before.reuse_misses
-    );
-    drop(wide);
+    assert_eq!(after.cache_hits - before.cache_hits, 1);
+    assert_eq!(after.cache_misses - before.cache_misses, 1);
+
+    runtime.return_cached_workspace(again);
     runtime.trim_pool(0).expect("hand the device back");
+    assert_eq!(runtime.cached_workspace_bytes(), 0);
+    assert!(runtime.pool_reuse_stats().cache_evicted_bytes >= block as u64);
 }

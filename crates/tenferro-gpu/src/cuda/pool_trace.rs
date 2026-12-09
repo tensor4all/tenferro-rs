@@ -10,7 +10,9 @@
 //! the pinned `t4a-cuda-runtime`; [`CudaRuntime::stats`](super::CudaRuntime::stats)
 //! reports two of its attributes, `pool_reserved_bytes` (`CU_MEMPOOL_ATTR_RESERVED_MEM_CURRENT`)
 //! and `pool_used_bytes` (`CU_MEMPOOL_ATTR_USED_MEM_CURRENT`). The pool's idle reserved
-//! bytes are their difference; that is the `free_bytes` column below.
+//! bytes are their difference; that is the `free_bytes` column below. The cuTENSOR workspace
+//! blocks the runtime keeps for reuse (`cuda/pool_reuse.rs`) are allocated from the pool, so
+//! they count in `used_bytes`, not in `free_bytes`.
 //!
 //! **What it does not expose.** `CUmemPool_attribute` has no block count and no largest
 //! free block: the driver reports used and reserved mem (current and high water), the

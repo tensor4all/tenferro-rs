@@ -157,8 +157,16 @@ pub(crate) struct CudaRuntimeState {
     pub(crate) stream_waits: std::sync::atomic::AtomicU64,
     /// Host-to-device copies this runtime admitted, by any upload path (#2701).
     pub(crate) host_uploads: std::sync::atomic::AtomicU64,
-    /// Out-of-memory retries and reuse-miss trims of this runtime's pool allocations (#2998).
+    /// Out-of-memory retries, reuse misses and workspace-cache totals of this runtime's pool
+    /// allocations (#2998).
     pub(crate) pool_reuse: super::pool_reuse::Counters,
+    /// The driver pool's idle blocks as the trace models them (#2998); shared with every
+    /// storage of this runtime, which records its free, only while `TENFERRO_CUDA_POOL_TRACE`
+    /// is on.
+    pub(crate) pool_model: Arc<Mutex<super::pool_reuse::IdleModel>>,
+    /// cuTENSOR workspace blocks kept out of the driver's pool for best-fit reuse (#2998,
+    /// `cuda/pool_reuse.rs`).
+    pub(crate) workspace_cache: Mutex<super::pool_reuse::IdleCache<t4a_cuda_runtime::Buffer>>,
 }
 
 /// One dropped handle retained until its completion is observed.
@@ -479,6 +487,8 @@ impl CudaRuntime {
                 stream_waits: std::sync::atomic::AtomicU64::new(0),
                 host_uploads: std::sync::atomic::AtomicU64::new(0),
                 pool_reuse: super::pool_reuse::Counters::default(),
+                pool_model: Arc::default(),
+                workspace_cache: Mutex::default(),
                 completion_checkpoints: std::sync::atomic::AtomicU64::new(0),
                 pinned_staging: Mutex::new(None),
                 pinned_staging_accounting: crate::cuda::raw::StagingAccounting::new(
@@ -1015,13 +1025,20 @@ impl CudaRuntime {
     /// [`CudaDeviceError::Initialization`] when the driver refuses the trim.
     #[doc(hidden)]
     pub fn trim_pool(&self, keep_bytes: usize) -> Result<(), CudaDeviceError> {
-        self.submit()
-            .trim_pool(keep_bytes)
-            .map_err(|error| CudaDeviceError::Initialization {
-                device: self.inner.device_id,
-                operation: "t4a_cuda_runtime::Runtime::trim_pool",
-                source: Box::new(error),
-            })
+        self.release_cached_workspaces();
+        let mut guard = self.submit();
+        let trimmed = guard.trim_pool(keep_bytes);
+        if trimmed.is_ok() && super::pool_trace::enabled() {
+            let stats = guard.stats();
+            if stats.pool_reserved_bytes <= stats.pool_used_bytes {
+                lock_model(&self.inner.pool_model).clear();
+            }
+        }
+        trimmed.map_err(|error| CudaDeviceError::Initialization {
+            device: self.inner.device_id,
+            operation: "t4a_cuda_runtime::Runtime::trim_pool",
+            source: Box::new(error),
+        })
     }
 
     /// Detached pending handles that have not been retired yet, the compatibility
@@ -1101,36 +1118,119 @@ impl CudaRuntime {
     /// Allocate `bytes` from this runtime's pool with `alloc`, under the submission lock the
     /// caller holds.
     ///
-    /// An out-of-memory failure is retried once after the pool is synchronized and trimmed to
-    /// zero, and an allocation that grew the pool although its idle bytes covered the request
-    /// trims the stranded idle memory back (`cuda/pool_reuse.rs`, #2998). Both are counted on
-    /// the runtime, add to [`Self::stream_waits`] when they synchronized, and
-    /// print one line each with `TENFERRO_CUDA_POOL_TRACE` on.
+    /// An out-of-memory failure is retried once after the cached workspace blocks are handed
+    /// back and the pool is synchronized and trimmed to zero; an allocation that grew the pool
+    /// although its idle bytes covered the request is counted and, with
+    /// `TENFERRO_CUDA_POOL_TRACE` on, printed with the idle block sizes (`cuda/pool_reuse.rs`,
+    /// #2998). A retry adds to [`Self::stream_waits`].
     pub(crate) fn pool_allocate<B>(
         &self,
         guard: &mut t4a_cuda_runtime::Runtime,
         bytes: usize,
         alloc: impl FnMut(&mut t4a_cuda_runtime::Runtime) -> t4a_cuda_runtime::Result<B>,
     ) -> t4a_cuda_runtime::Result<B> {
+        let tracing = super::pool_trace::enabled();
         let report = |event: &super::pool_reuse::Event| {
-            let synchronized = match *event {
-                super::pool_reuse::Event::Retry { .. } => true,
-                super::pool_reuse::Event::ReuseMiss { synchronized, .. } => synchronized,
-            };
-            if synchronized {
+            if matches!(event, super::pool_reuse::Event::Retry { .. }) {
                 self.inner
                     .stream_waits
                     .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
             }
-            if super::pool_trace::enabled() {
+            if tracing {
                 let totals = self.inner.pool_reuse.snapshot();
                 eprintln!("{}", super::pool_reuse::trace_line(event, &totals));
             }
         };
-        super::pool_reuse::allocate(guard, bytes, &self.inner.pool_reuse, report, alloc)
+        let ledger = super::pool_reuse::Ledger {
+            counters: &self.inner.pool_reuse,
+            model: tracing.then_some(&*self.inner.pool_model),
+            cached: if tracing {
+                self.lock_workspace_cache().histogram()
+            } else {
+                super::pool_reuse::Histogram::default()
+            },
+        };
+        super::pool_reuse::allocate(
+            guard,
+            bytes,
+            ledger,
+            || self.release_cached_workspaces(),
+            report,
+            alloc,
+        )
     }
 
-    /// The pool-allocation retries and reuse-miss trims this runtime made, cumulative.
+    fn lock_workspace_cache(
+        &self,
+    ) -> std::sync::MutexGuard<'_, super::pool_reuse::IdleCache<t4a_cuda_runtime::Buffer>> {
+        self.inner
+            .workspace_cache
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner())
+    }
+
+    /// The smallest cached workspace block that holds `bytes` and of which `bytes` is more than
+    /// half, counted as a hit; `None` counted as a miss (`cuda/pool_reuse.rs`, #2998).
+    pub(crate) fn take_cached_workspace(&self, bytes: u64) -> Option<t4a_cuda_runtime::Buffer> {
+        let block = self
+            .lock_workspace_cache()
+            .take(bytes)
+            .map(|(_, block)| block);
+        self.inner.pool_reuse.note_cache(block.is_some());
+        block
+    }
+
+    /// Keep a workspace block for the next contraction instead of freeing it. Its last use is
+    /// enqueued on this runtime's one stream, which every later use of the block is ordered
+    /// after, exactly as the pool's own stream-ordered reuse would be.
+    pub(crate) fn return_cached_workspace(&self, block: t4a_cuda_runtime::Buffer) {
+        let bytes = block.len() as u64;
+        self.lock_workspace_cache().put(bytes, block);
+    }
+
+    /// Hand the cached workspace blocks smaller than `bytes` back to the driver's pool: a
+    /// request no cached block served needs a new block, which will serve every request they
+    /// could from half its size up.
+    pub(crate) fn evict_cached_workspaces_below(&self, bytes: u64) {
+        let evicted = self.lock_workspace_cache().evict_below(bytes);
+        self.free_evicted(evicted);
+    }
+
+    /// Hand every cached workspace block back to the driver's pool.
+    pub(crate) fn release_cached_workspaces(&self) {
+        let evicted = self.lock_workspace_cache().drain();
+        self.free_evicted(evicted);
+    }
+
+    /// Bytes the cached workspace blocks hold. The driver counts them as used, although no
+    /// tensor or call holds them.
+    pub(crate) fn cached_workspace_bytes(&self) -> u64 {
+        self.lock_workspace_cache().bytes()
+    }
+
+    /// Drop evicted blocks outside the cache's lock, which enqueues their frees.
+    fn free_evicted(&self, evicted: Vec<(u64, t4a_cuda_runtime::Buffer)>) {
+        if evicted.is_empty() {
+            return;
+        }
+        let bytes = evicted.iter().map(|(size, _)| size).sum();
+        self.inner.pool_reuse.note_evicted(bytes);
+        if super::pool_trace::enabled() {
+            let mut model = lock_model(&self.inner.pool_model);
+            for (size, _) in &evicted {
+                model.freed(*size);
+            }
+        }
+        drop(evicted);
+    }
+
+    /// The model every storage of this runtime records its free in, while the trace is on.
+    pub(crate) fn freed_block_model(&self) -> Option<Arc<Mutex<super::pool_reuse::IdleModel>>> {
+        super::pool_trace::enabled().then(|| Arc::clone(&self.inner.pool_model))
+    }
+
+    /// The pool-allocation retries, reuse misses and workspace-cache totals of this runtime,
+    /// cumulative.
     #[cfg(test)]
     pub(crate) fn pool_reuse_stats(&self) -> super::pool_reuse::Snapshot {
         self.inner.pool_reuse.snapshot()
@@ -1145,8 +1245,21 @@ impl CudaRuntime {
     }
 }
 
+fn lock_model(
+    model: &Mutex<super::pool_reuse::IdleModel>,
+) -> std::sync::MutexGuard<'_, super::pool_reuse::IdleModel> {
+    model.lock().unwrap_or_else(|poison| poison.into_inner())
+}
+
 impl Drop for CudaRuntimeState {
     fn drop(&mut self) {
+        // The cached workspace blocks go first, while the runtime is still open.
+        drop(std::mem::take(
+            &mut *self
+                .workspace_cache
+                .lock()
+                .unwrap_or_else(|poison| poison.into_inner()),
+        ));
         // Last handle: drain the stream, then release the detached packages. A failure
         // leaves their completion unproved, so the queue is leaked instead of freeing
         // pinned memory a queued copy may still read or write.
