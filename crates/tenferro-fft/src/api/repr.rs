@@ -65,7 +65,7 @@ impl FftScalar for Complex64 {
 /// assert!(<Erased as FftRepr>::wrap_real(t).is_ok());
 /// # Ok::<(), tenferro_tensor::Error>(())
 /// ```
-pub trait FftRepr: Repr {
+pub trait FftRepr: Repr<Value: AsView> {
     /// The complex result type.
     type Complex: AsView;
     /// The real result type.

@@ -38,7 +38,7 @@ def rejects(mutator, phrase: str) -> None:
 
 def test_current_inventory_is_exhaustive() -> None:
     _, auth, rows = inventory()
-    assert len(rows) == 188
+    assert len(rows) == 192
     assert [row["operation"] for row in rows if row["id"].endswith("ordinary.eager")] == ["add", "einsum"]
     new_routes = {
         row["id"]: (row["surface"], row["phase"])
@@ -223,16 +223,21 @@ def test_source_refs_require_declarations() -> None:
         checker._source_ref({"path": "source.rs", "symbol": "execute"}, root, "test")
 
 
-def test_enum_tuple_variants_are_rejected() -> None:
+def test_enum_tuple_variants_are_parsed_and_malformed_variants_rejected() -> None:
     with tempfile.TemporaryDirectory() as directory:
         path = pathlib.Path(directory) / "ops.rs"
-        path.write_text("enum Ops {\n    Good,\n    Broken(String),\n}\n", encoding="utf-8")
+        path.write_text("enum Ops {\n    Good,\n    R2r(R2rKind),\n}\n", encoding="utf-8")
+        assert checker._enum(path, "Ops", pathlib.Path(directory)) == ("good", "r2r")
+
+    with tempfile.TemporaryDirectory() as directory:
+        path = pathlib.Path(directory) / "ops.rs"
+        path.write_text("enum Ops {\n    Good,\n    Broken(String,\n}\n", encoding="utf-8")
         try:
             checker._enum(path, "Ops", pathlib.Path(directory))
         except ValueError as error:
             assert "unsupported Ops variant syntax" in str(error)
         else:
-            raise AssertionError("unsupported tuple enum variant accepted")
+            raise AssertionError("unterminated tuple enum variant accepted")
 
     with tempfile.TemporaryDirectory() as directory:
         path = pathlib.Path(directory) / "ops.rs"

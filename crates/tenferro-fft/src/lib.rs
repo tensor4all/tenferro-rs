@@ -209,9 +209,9 @@ pub use cache::{
 #[cfg(feature = "autodiff")]
 #[cfg_attr(docsrs, doc(cfg(feature = "autodiff")))]
 pub use eager_in_place::EagerFftInPlaceError;
-pub use options::{FftOptions, FftnOptions};
+pub use options::{DhtOptions, DhtnOptions, FftOptions, FftnOptions, R2rOptions, R2rnOptions};
 use provider::{FftBackend, FftExecutionCache};
-pub use spec::{FftNorm, FftOperation, FftPlanSpec};
+pub use spec::{FftNorm, FftOperation, FftPlanSpec, R2rKind, R2rNorm};
 
 /// Extension family id used by the tenferro FFT extension.
 ///
@@ -624,6 +624,203 @@ impl FftExecutor {
         )
     }
 
+    /// [`FftOps::r2r`] reusing this executor's plans.
+    ///
+    /// # Errors
+    ///
+    /// As [`FftOps::r2r`]: `Validation` for an invalid `axis`/`n` (including
+    /// `DctI` with length `< 2`), `Unsupported` for an unsupported dtype or an
+    /// engine without R2R capability, or the backend's typed error.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use tenferro_cpu::CpuEngine;
+    /// use tenferro_fft::{FftExecutor, R2rKind, R2rOptions};
+    /// use tenferro_tensor::Tensor;
+    ///
+    /// let mut executor = FftExecutor::default();
+    /// let x = Tensor::from_vec_col_major(vec![2], vec![1.0_f64, 3.0])?;
+    /// let y = executor.r2r_with(&x, &R2rOptions::default().kind(R2rKind::DctI), &mut CpuEngine::serial())?;
+    /// assert_eq!(y.as_slice::<f64>()?, &[4.0, -2.0]);
+    /// # Ok::<(), tenferro_tensor::Error>(())
+    /// ```
+    pub fn r2r_with<X: AsView + ?Sized>(
+        &mut self,
+        input: &X,
+        opts: &R2rOptions,
+        exec: &mut dyn Engine,
+    ) -> tenferro_tensor::Result<Tensor> {
+        self.real_one_axis_with(
+            "FftExecutor::r2r_with",
+            RealTransform::R2r(&[opts.kind]),
+            input.as_read(),
+            (opts.n, opts.axis, opts.norm),
+            exec,
+        )
+    }
+
+    /// [`FftOps::r2rn`] reusing this executor's plans.
+    ///
+    /// # Errors
+    ///
+    /// As [`FftOps::r2rn`]: `Validation` for invalid `kinds`/`axes`/`shape`,
+    /// `Unsupported` for an unsupported dtype or an engine without R2R
+    /// capability, or the backend's typed error.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use tenferro_cpu::CpuEngine;
+    /// use tenferro_fft::{FftExecutor, R2rKind, R2rnOptions};
+    /// use tenferro_tensor::Tensor;
+    ///
+    /// let mut executor = FftExecutor::default();
+    /// let x = Tensor::from_vec_col_major(vec![2, 2], vec![1.0_f64, 1.0, 1.0, 1.0])?;
+    /// let y = executor.r2rn_with(
+    ///     &x,
+    ///     &R2rnOptions::default().kinds(vec![R2rKind::DctI]),
+    ///     &mut CpuEngine::serial(),
+    /// )?;
+    /// assert_eq!(y.as_slice::<f64>()?, &[4.0, 0.0, 0.0, 0.0]);
+    /// # Ok::<(), tenferro_tensor::Error>(())
+    /// ```
+    pub fn r2rn_with<X: AsView + ?Sized>(
+        &mut self,
+        input: &X,
+        opts: &R2rnOptions,
+        exec: &mut dyn Engine,
+    ) -> tenferro_tensor::Result<Tensor> {
+        let request = (&opts.axes[..], opts.shape.as_deref(), opts.norm);
+        self.real_n_axes_with(
+            "FftExecutor::r2rn_with",
+            RealTransform::R2r(&opts.kinds),
+            input.as_read(),
+            request,
+            exec,
+        )
+    }
+
+    /// [`FftOps::dht`] reusing this executor's plans.
+    ///
+    /// # Errors
+    ///
+    /// As [`FftOps::dht`]: `Validation` for an invalid `axis`/`n`,
+    /// `Unsupported` for an unsupported dtype or an engine without DHT
+    /// capability, or the backend's typed error.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use tenferro_cpu::CpuEngine;
+    /// use tenferro_fft::{DhtOptions, FftExecutor};
+    /// use tenferro_tensor::Tensor;
+    ///
+    /// let mut executor = FftExecutor::default();
+    /// let x = Tensor::from_vec_col_major(vec![2], vec![1.0_f64, 3.0])?;
+    /// let y = executor.dht_with(&x, &DhtOptions::default(), &mut CpuEngine::serial())?;
+    /// assert_eq!(y.as_slice::<f64>()?, &[4.0, -2.0]);
+    /// # Ok::<(), tenferro_tensor::Error>(())
+    /// ```
+    pub fn dht_with<X: AsView + ?Sized>(
+        &mut self,
+        input: &X,
+        opts: &DhtOptions,
+        exec: &mut dyn Engine,
+    ) -> tenferro_tensor::Result<Tensor> {
+        self.real_one_axis_with(
+            "FftExecutor::dht_with",
+            RealTransform::Dht,
+            input.as_read(),
+            (opts.n, opts.axis, opts.norm),
+            exec,
+        )
+    }
+
+    /// [`FftOps::dhtn`] reusing this executor's plans.
+    ///
+    /// # Errors
+    ///
+    /// As [`FftOps::dhtn`]: `Validation` for an invalid `axes`/`shape`,
+    /// `Unsupported` for an unsupported dtype or an engine without DHT
+    /// capability, or the backend's typed error.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use tenferro_cpu::CpuEngine;
+    /// use tenferro_fft::{DhtnOptions, FftExecutor};
+    /// use tenferro_tensor::Tensor;
+    ///
+    /// let mut executor = FftExecutor::default();
+    /// let x = Tensor::from_vec_col_major(vec![2, 2], vec![1.0_f64, 1.0, 1.0, 1.0])?;
+    /// let y = executor.dhtn_with(&x, &DhtnOptions::default(), &mut CpuEngine::serial())?;
+    /// assert_eq!(y.as_slice::<f64>()?, &[4.0, 0.0, 0.0, 0.0]);
+    /// # Ok::<(), tenferro_tensor::Error>(())
+    /// ```
+    pub fn dhtn_with<X: AsView + ?Sized>(
+        &mut self,
+        input: &X,
+        opts: &DhtnOptions,
+        exec: &mut dyn Engine,
+    ) -> tenferro_tensor::Result<Tensor> {
+        let request = (&opts.axes[..], opts.shape.as_deref(), opts.norm);
+        self.real_n_axes_with(
+            "FftExecutor::dhtn_with",
+            RealTransform::Dht,
+            input.as_read(),
+            request,
+            exec,
+        )
+    }
+
+    /// Run a one-axis R2R or DHT request `(n, axis, norm)` with this executor's plans.
+    fn real_one_axis_with(
+        &mut self,
+        op_name: &'static str,
+        transform: RealTransform<'_>,
+        input: TensorRead<'_>,
+        (n, axis, norm): (Option<usize>, isize, R2rNorm),
+        exec: &mut dyn Engine,
+    ) -> tenferro_tensor::Result<Tensor> {
+        let fft_op = transform.one_axis_op(op_name, input.dtype(), input.shape(), n, axis, norm)?;
+        self.run_fft_op(op_name, &fft_op, &input, exec)
+    }
+
+    /// Run an N-axis R2R or DHT request `(axes, shape, norm)` with this executor's plans.
+    fn real_n_axes_with(
+        &mut self,
+        op_name: &'static str,
+        transform: RealTransform<'_>,
+        input: TensorRead<'_>,
+        (axes, shape, norm): (&[isize], Option<&[usize]>, R2rNorm),
+        exec: &mut dyn Engine,
+    ) -> tenferro_tensor::Result<Tensor> {
+        let axes = options::resolve_nd_axes(axes, shape, input.shape().len());
+        let fft_op =
+            transform.n_axes_op(op_name, input.dtype(), input.shape(), shape, &axes, norm)?;
+        self.run_fft_op(op_name, &fft_op, &input, exec)
+    }
+
+    /// Run a validated transform through the shared extension execution path
+    /// with this executor's plan cache.
+    fn run_fft_op(
+        &mut self,
+        op_name: &'static str,
+        fft_op: &FftOp,
+        input: &TensorRead<'_>,
+        exec: &mut dyn Engine,
+    ) -> tenferro_tensor::Result<Tensor> {
+        with_fft_exec_session(exec, op_name, |backend| {
+            execute_fft_op(
+                fft_op,
+                input,
+                backend,
+                FftExecutionCache::caller_owned(&mut self.plans),
+            )
+        })
+    }
+
     /// Validate one transform request and run it through the shared extension
     /// execution path, which owns the axis loop and the plan cache.
     #[allow(clippy::too_many_arguments)]
@@ -673,12 +870,16 @@ enum FftError {
 #[derive(Clone, Debug, PartialEq)]
 struct FftOp {
     operation: FftOperation,
+    /// Per-axis R2R kinds when `operation` is `FftOperation::R2r(_)`, empty
+    /// otherwise. When non-empty, `r2r_kinds.len() == axes.len()`.
+    r2r_kinds: Vec<R2rKind>,
     /// Validated, non-empty, duplicate-free axes. The last axis is the real
     /// transform axis of `R2cFull`/`R2cOnesided`/`C2r`, as in NumPy `rfftn`.
     axes: Vec<usize>,
     /// One requested length per axis, when the caller supplied them.
     lengths: Option<Vec<usize>>,
     norm: FftNorm,
+    r2r_norm: Option<R2rNorm>,
 }
 
 impl FftOp {
@@ -690,9 +891,47 @@ impl FftOp {
     ) -> Self {
         Self {
             operation,
+            r2r_kinds: Vec::new(),
             axes,
             lengths,
             norm,
+            r2r_norm: None,
+        }
+    }
+
+    fn new_r2r(
+        r2r_kinds: Vec<R2rKind>,
+        axes: Vec<usize>,
+        lengths: Option<Vec<usize>>,
+        norm: R2rNorm,
+    ) -> Self {
+        let operation = FftOperation::R2r(r2r_kinds.last().copied().unwrap_or(R2rKind::DctII));
+        Self {
+            operation,
+            r2r_kinds,
+            axes,
+            lengths,
+            norm: FftNorm::default(),
+            r2r_norm: Some(norm),
+        }
+    }
+
+    fn new_dht(axes: Vec<usize>, lengths: Option<Vec<usize>>, norm: R2rNorm) -> Self {
+        Self {
+            operation: FftOperation::Dht,
+            r2r_kinds: Vec::new(),
+            axes,
+            lengths,
+            norm: FftNorm::default(),
+            r2r_norm: Some(norm),
+        }
+    }
+
+    fn step_operation(&self, index: usize) -> FftOperation {
+        if !self.r2r_kinds.is_empty() {
+            FftOperation::R2r(self.r2r_kinds[index])
+        } else {
+            self.operation.step_operation(index, self.axes.len())
         }
     }
 
@@ -703,6 +942,7 @@ impl FftOp {
             self.axes.clone(),
             self.lengths.clone(),
             self.norm,
+            self.r2r_norm,
             dtype,
             shape.to_vec(),
         )
@@ -711,10 +951,11 @@ impl FftOp {
     /// Single-axis spec for the `index`-th declared axis against `shape`.
     fn step_spec(&self, index: usize, dtype: DType, shape: &[usize]) -> FftPlanSpec {
         FftPlanSpec::new(
-            self.operation.step_operation(index, self.axes.len()),
+            self.step_operation(index),
             vec![self.axes[index]],
             self.lengths.as_ref().map(|lengths| vec![lengths[index]]),
             self.norm,
+            self.r2r_norm,
             dtype,
             shape.to_vec(),
         )
@@ -722,10 +963,11 @@ impl FftOp {
 
     /// Axis application order for the successive one-dimensional transforms.
     ///
-    /// Complex transforms commute, so they keep the declared order. A real
-    /// forward transform must consume the real input first, and a complex-to-real
-    /// inverse must produce real output last; both name their real axis last, so
-    /// only the forward case needs the rotation.
+    /// Complex, R2R, and DHT transforms commute across distinct axes, so they
+    /// keep the declared order. A real forward transform must consume the real
+    /// input first, and a complex-to-real inverse must produce real output
+    /// last; both name their real axis last, so only the forward case needs the
+    /// rotation.
     fn execution_order(&self) -> Vec<usize> {
         let mut order: Vec<usize> = (0..self.axes.len()).collect();
         if matches!(
@@ -742,13 +984,19 @@ impl FftOp {
         let operation = match self.operation {
             FftOperation::C2cForward => FftOperation::C2cInverse,
             FftOperation::C2cInverse => FftOperation::C2cForward,
-            FftOperation::R2cFull | FftOperation::R2cOnesided | FftOperation::C2r => return None,
+            FftOperation::R2cFull
+            | FftOperation::R2cOnesided
+            | FftOperation::C2r
+            | FftOperation::R2r(_)
+            | FftOperation::Dht => return None,
         };
         Some(Self {
             operation,
+            r2r_kinds: Vec::new(),
             axes: self.axes.clone(),
             lengths: self.lengths.clone(),
             norm: self.norm.c2c_adjoint(),
+            r2r_norm: None,
         })
     }
 }
@@ -765,8 +1013,14 @@ impl ExtensionOp for FftOp {
             FftOperation::R2cOnesided => 2,
             FftOperation::R2cFull => 3,
             FftOperation::C2r => 4,
+            FftOperation::Dht => 5,
+            FftOperation::R2r(kind) => 6 + kind as u8,
         };
         hasher.write_u8(operation);
+        hasher.write_usize(self.r2r_kinds.len());
+        for &kind in &self.r2r_kinds {
+            hasher.write_u8(kind as u8);
+        }
         hasher.write_usize(self.axes.len());
         for axis in &self.axes {
             hasher.write_usize(*axis);
@@ -786,6 +1040,11 @@ impl ExtensionOp for FftOp {
             FftNorm::Ortho => 2,
         };
         hasher.write_u8(norm);
+        match self.r2r_norm {
+            None => hasher.write_u8(0),
+            Some(R2rNorm::None) => hasher.write_u8(1),
+            Some(R2rNorm::Inverse) => hasher.write_u8(2),
+        }
     }
 
     fn payload_eq(&self, other: &dyn ExtensionOp) -> bool {
@@ -858,9 +1117,21 @@ impl ExtensionOp for FftOp {
                     ));
                 }
             },
+            FftOperation::R2r(_) | FftOperation::Dht => {
+                if !matches!(
+                    input_dtype,
+                    DType::F32 | DType::F64 | DType::C32 | DType::C64
+                ) {
+                    return Err(tensor_unsupported_dtype(
+                        "tenferro-fft",
+                        input_dtype,
+                        "F32, F64, C32, or C64",
+                    ));
+                }
+                input_dtype
+            }
         };
 
-        let count = self.axes.len();
         let mut out_shape = input_shape.to_vec();
         for (index, &axis) in self.axes.iter().enumerate() {
             if axis >= input_shape.len() {
@@ -871,7 +1142,8 @@ impl ExtensionOp for FftOp {
                 ));
             }
             let len = self.lengths.as_ref().map(|lengths| lengths[index]);
-            out_shape[axis] = match self.operation.step_operation(index, count) {
+            let step_op = self.step_operation(index);
+            out_shape[axis] = match step_op {
                 FftOperation::C2cForward | FftOperation::C2cInverse => {
                     transform_len_dim(len, &input_shape[axis])?
                 }
@@ -884,6 +1156,9 @@ impl ExtensionOp for FftOp {
                     }
                 }
                 FftOperation::C2r => output_dim_c2r(&input_shape[axis], len)?,
+                FftOperation::R2r(_) | FftOperation::Dht => {
+                    transform_len_dim_r2r_or_dht(len, &input_shape[axis], step_op)?
+                }
             };
         }
 
@@ -1070,6 +1345,10 @@ fn validated_fft_op(
                 FftOperation::C2r => {
                     output_shape_c2r(shape, axis, len)?;
                 }
+                FftOperation::R2r(_) | FftOperation::Dht => {
+                    let step_op = operation.step_operation(index, count);
+                    output_shape_r2r_or_dht(shape, axis, len, step_op)?;
+                }
             }
         }
     }
@@ -1079,6 +1358,276 @@ fn validated_fft_op(
         lengths.map(<[usize]>::to_vec),
         norm,
     ))
+}
+
+#[allow(clippy::too_many_arguments)]
+fn validated_r2r_op(
+    op: &'static str,
+    kinds: &[R2rKind],
+    dtype: Option<DType>,
+    input_rank: usize,
+    input_shape: Option<&[usize]>,
+    lengths: Option<&[usize]>,
+    length_argument: &'static str,
+    axes: &[isize],
+    norm: R2rNorm,
+) -> tenferro_tensor::Result<FftOp> {
+    let normalized = validate_axes(op, input_rank, axes)?;
+    if kinds.is_empty() {
+        return Err(tenferro_tensor::Error::invalid_argument(
+            op,
+            "kinds",
+            "R2R transform requires at least one R2rKind",
+        ));
+    }
+    let resolved_kinds = if kinds.len() == 1 {
+        vec![kinds[0]; normalized.len()]
+    } else if kinds.len() == normalized.len() {
+        kinds.to_vec()
+    } else {
+        return Err(tenferro_tensor::Error::invalid_argument(
+            op,
+            "kinds",
+            format!(
+                "expected 1 or {} R2rKind values for {} axes, got {}",
+                normalized.len(),
+                normalized.len(),
+                kinds.len()
+            ),
+        ));
+    };
+    if let Some(dtype) = dtype {
+        validate_operation_dtype(op, FftOperation::R2r(resolved_kinds[0]), dtype)?;
+    }
+    if let Some(lengths) = lengths {
+        if lengths.len() != normalized.len() {
+            return Err(tenferro_tensor::Error::invalid_argument(
+                op,
+                length_argument,
+                format!(
+                    "expected {} requested lengths for {} axes, got {}",
+                    normalized.len(),
+                    normalized.len(),
+                    lengths.len()
+                ),
+            ));
+        }
+        for (&len, &kind) in lengths.iter().zip(&resolved_kinds) {
+            validate_r2r_or_dht_len(op, length_argument, FftOperation::R2r(kind), len)?;
+        }
+    }
+    if let Some(shape) = input_shape {
+        for (index, &axis) in normalized.iter().enumerate() {
+            let len = lengths.map(|lengths| lengths[index]);
+            let step_op = FftOperation::R2r(resolved_kinds[index]);
+            let n_eff = len.unwrap_or(shape[axis]);
+            validate_r2r_or_dht_len(op, length_argument, step_op, n_eff)?;
+        }
+    }
+    Ok(FftOp::new_r2r(
+        resolved_kinds,
+        normalized,
+        lengths.map(<[usize]>::to_vec),
+        norm,
+    ))
+}
+
+#[allow(clippy::too_many_arguments)]
+fn validated_dht_op(
+    op: &'static str,
+    dtype: Option<DType>,
+    input_rank: usize,
+    input_shape: Option<&[usize]>,
+    lengths: Option<&[usize]>,
+    length_argument: &'static str,
+    axes: &[isize],
+    norm: R2rNorm,
+) -> tenferro_tensor::Result<FftOp> {
+    let normalized = validate_axes(op, input_rank, axes)?;
+    if let Some(dtype) = dtype {
+        validate_operation_dtype(op, FftOperation::Dht, dtype)?;
+    }
+    if let Some(lengths) = lengths {
+        if lengths.len() != normalized.len() {
+            return Err(tenferro_tensor::Error::invalid_argument(
+                op,
+                length_argument,
+                format!(
+                    "expected {} requested lengths for {} axes, got {}",
+                    normalized.len(),
+                    normalized.len(),
+                    lengths.len()
+                ),
+            ));
+        }
+        for &len in lengths {
+            validate_r2r_or_dht_len(op, length_argument, FftOperation::Dht, len)?;
+        }
+    }
+    if let Some(shape) = input_shape {
+        for (index, &axis) in normalized.iter().enumerate() {
+            let len = lengths.map(|lengths| lengths[index]);
+            let n_eff = len.unwrap_or(shape[axis]);
+            validate_r2r_or_dht_len(op, length_argument, FftOperation::Dht, n_eff)?;
+        }
+    }
+    Ok(FftOp::new_dht(
+        normalized,
+        lengths.map(<[usize]>::to_vec),
+        norm,
+    ))
+}
+
+fn validate_axes(
+    op: &'static str,
+    input_rank: usize,
+    axes: &[isize],
+) -> tenferro_tensor::Result<Vec<usize>> {
+    if input_rank == 0 {
+        return Err(tenferro_tensor::Error::invalid_argument(
+            op,
+            "rank",
+            "FFT requires rank >= 1",
+        ));
+    }
+    if axes.is_empty() {
+        return Err(tenferro_tensor::Error::invalid_argument(
+            op,
+            "axes",
+            "FFT requires at least one axis",
+        ));
+    }
+    let mut normalized = Vec::with_capacity(axes.len());
+    for &axis in axes {
+        let axis = normalize_axis(op, axis, input_rank)?;
+        if normalized.contains(&axis) {
+            return Err(tenferro_tensor::Error::invalid_argument(
+                op,
+                "axes",
+                format!("axis {axis} is repeated"),
+            ));
+        }
+        normalized.push(axis);
+    }
+    Ok(normalized)
+}
+
+fn validate_r2r_or_dht_len(
+    op: &'static str,
+    argument: &'static str,
+    operation: FftOperation,
+    len: usize,
+) -> tenferro_tensor::Result<()> {
+    if len == 0 {
+        return Err(tenferro_tensor::Error::invalid_argument(
+            op,
+            argument,
+            "transform length must be positive",
+        ));
+    }
+    if len < operation.min_len() {
+        return Err(tenferro_tensor::Error::invalid_argument(
+            op,
+            argument,
+            "DctI requires transform length >= 2",
+        ));
+    }
+    cpu::r2r::logical_dft_len(operation, len)?;
+    cpu::r2r::embedding_len(operation, len)?;
+    Ok(())
+}
+
+/// The R2R family of a request: DCT/DST kinds (one per axis, or one for all
+/// axes), or the discrete Hartley transform.
+#[derive(Clone, Copy, Debug)]
+enum RealTransform<'a> {
+    R2r(&'a [R2rKind]),
+    Dht,
+}
+
+impl RealTransform<'_> {
+    /// Validate a request of this family: [`validated_r2r_op`] or [`validated_dht_op`].
+    #[allow(clippy::too_many_arguments)]
+    fn validated_op(
+        self,
+        op: &'static str,
+        dtype: Option<DType>,
+        input_rank: usize,
+        input_shape: Option<&[usize]>,
+        lengths: Option<&[usize]>,
+        length_argument: &'static str,
+        axes: &[isize],
+        norm: R2rNorm,
+    ) -> tenferro_tensor::Result<FftOp> {
+        match self {
+            Self::R2r(kinds) => validated_r2r_op(
+                op,
+                kinds,
+                dtype,
+                input_rank,
+                input_shape,
+                lengths,
+                length_argument,
+                axes,
+                norm,
+            ),
+            Self::Dht => validated_dht_op(
+                op,
+                dtype,
+                input_rank,
+                input_shape,
+                lengths,
+                length_argument,
+                axes,
+                norm,
+            ),
+        }
+    }
+
+    /// Validate a one-axis request (`n` along `axis`) for a concrete input.
+    fn one_axis_op(
+        self,
+        op: &'static str,
+        input_dtype: DType,
+        input_shape: &[usize],
+        n: Option<usize>,
+        axis: isize,
+        norm: R2rNorm,
+    ) -> tenferro_tensor::Result<FftOp> {
+        let lengths = n.map(|n| [n]);
+        self.validated_op(
+            op,
+            Some(input_dtype),
+            input_shape.len(),
+            Some(input_shape),
+            lengths.as_ref().map(<[usize; 1]>::as_slice),
+            "n",
+            &[axis],
+            norm,
+        )
+    }
+
+    /// Validate an N-axis request (`shape` over resolved `axes`) for a concrete input.
+    fn n_axes_op(
+        self,
+        op: &'static str,
+        input_dtype: DType,
+        input_shape: &[usize],
+        shape: Option<&[usize]>,
+        axes: &[isize],
+        norm: R2rNorm,
+    ) -> tenferro_tensor::Result<FftOp> {
+        self.validated_op(
+            op,
+            Some(input_dtype),
+            input_shape.len(),
+            Some(input_shape),
+            shape,
+            "shape",
+            axes,
+            norm,
+        )
+    }
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1162,6 +1711,9 @@ fn validate_operation_dtype(
         }
         FftOperation::R2cFull | FftOperation::R2cOnesided => {
             matches!(dtype, DType::F32 | DType::F64)
+        }
+        FftOperation::R2r(_) | FftOperation::Dht => {
+            matches!(dtype, DType::F32 | DType::F64 | DType::C32 | DType::C64)
         }
     };
     if supported {
@@ -1333,9 +1885,196 @@ fn semantic_fft_adjoint(
             let spectrum = builder.add_extension(Arc::new(forward), &[cotangent])?[0];
             semantic_double_mirrored_bins(builder, fft_op, spectrum, primal_input)?
         }
+        FftOperation::Dht => {
+            let r2r_norm = fft_op.r2r_norm.unwrap_or(R2rNorm::None);
+            let adjoint_op = FftOp::new_dht(fft_op.axes.clone(), None, r2r_norm);
+            builder.add_extension(Arc::new(adjoint_op), &[cotangent])?[0]
+        }
+        FftOperation::R2r(_) => semantic_r2r_adjoint(builder, fft_op, cotangent)?,
     };
     restore_semantic_adjoint_input_length(builder, adjoint, primal_input, residual_mask, fft_op)
         .map(AdValue::Value)
+}
+
+#[cfg(feature = "autodiff")]
+#[derive(Clone, Copy)]
+enum EndpointScale {
+    Double,
+    Half,
+}
+
+#[cfg(feature = "autodiff")]
+fn semantic_scale_endpoint(
+    builder: &mut SemanticProgramBuilder,
+    value: ProgramValue,
+    axis: usize,
+    index: usize,
+    scale: EndpointScale,
+    fft_op: &FftOp,
+) -> std::result::Result<ProgramValue, SemanticAdError> {
+    let rank = builder.value_metadata(value)?.shape().len();
+    let mut extents = Vec::with_capacity(rank);
+    for a in 0..rank {
+        extents.push(semantic_fft_concrete_extent(builder, value, a, fft_op)?);
+    }
+    let axis_len = extents[axis];
+    let mut starts = vec![0; rank];
+    starts[axis] = index;
+    let mut endpoint_extents = extents.clone();
+    endpoint_extents[axis] = 1;
+    let mut limits = extents;
+    limits[axis] = index + 1;
+    let endpoint = builder.add_op(
+        CoreSemanticOp::Slice(SliceConfig {
+            starts,
+            limits,
+            strides: vec![1; rank],
+        }),
+        &[value],
+    )?[0];
+    let delta = match scale {
+        EndpointScale::Double => endpoint,
+        EndpointScale::Half => {
+            let dtype = builder.value_metadata(value)?.dtype();
+            let bytes = match dtype {
+                DType::F32 => 0.5_f32.to_le_bytes().to_vec(),
+                DType::F64 => 0.5_f64.to_le_bytes().to_vec(),
+                DType::C32 => {
+                    let mut b = 0.5_f32.to_le_bytes().to_vec();
+                    b.extend_from_slice(&0.0_f32.to_le_bytes());
+                    b
+                }
+                DType::C64 => {
+                    let mut b = 0.5_f64.to_le_bytes().to_vec();
+                    b.extend_from_slice(&0.0_f64.to_le_bytes());
+                    b
+                }
+                _ => {
+                    return Err(semantic_fft_unsupported_family(
+                        fft_ad_family_id(fft_op.operation),
+                        SemanticAdRuleKind::Transpose,
+                        format!("unsupported R2R adjoint dtype {dtype:?}"),
+                    ));
+                }
+            };
+            let half_scalar = builder.add_op(CoreSemanticOp::Constant { dtype, bytes }, &[])?[0];
+            let endpoint_shape: Vec<tenferro_runtime::DimExpr> = endpoint_extents
+                .into_iter()
+                .map(tenferro_runtime::DimExpr::from)
+                .collect();
+            let half = builder.add_op(
+                CoreSemanticOp::BroadcastInDim {
+                    shape: endpoint_shape,
+                    dims: Vec::new(),
+                },
+                &[half_scalar],
+            )?[0];
+            builder.add_op(CoreSemanticOp::Mul, &[endpoint, half])?[0]
+        }
+    };
+    let low = i64::try_from(index).map_err(|_| {
+        semantic_fft_unsupported_family(
+            fft_ad_family_id(fft_op.operation),
+            SemanticAdRuleKind::Transpose,
+            "R2R endpoint index does not fit in i64",
+        )
+    })?;
+    let high = i64::try_from(axis_len - 1 - index).map_err(|_| {
+        semantic_fft_unsupported_family(
+            fft_ad_family_id(fft_op.operation),
+            SemanticAdRuleKind::Transpose,
+            "R2R endpoint padding does not fit in i64",
+        )
+    })?;
+    let mut edge_padding_low = vec![0; rank];
+    edge_padding_low[axis] = low;
+    let mut edge_padding_high = vec![0; rank];
+    edge_padding_high[axis] = high;
+    let padded = builder.add_op(
+        CoreSemanticOp::Pad(PadConfig {
+            edge_padding_low,
+            edge_padding_high,
+            interior_padding: vec![0; rank],
+        }),
+        &[delta],
+    )?[0];
+    let op = match scale {
+        EndpointScale::Double => CoreSemanticOp::Add,
+        EndpointScale::Half => CoreSemanticOp::Sub,
+    };
+    Ok(builder.add_op(op, &[value, padded])?[0])
+}
+
+/// Scale the `(first, last)` endpoints of `axis` selected by `endpoints`.
+#[cfg(feature = "autodiff")]
+fn semantic_scale_endpoints(
+    builder: &mut SemanticProgramBuilder,
+    value: ProgramValue,
+    axis: usize,
+    (first, last): (bool, bool),
+    scale: EndpointScale,
+    fft_op: &FftOp,
+) -> std::result::Result<ProgramValue, SemanticAdError> {
+    let mut cur = value;
+    if first {
+        cur = semantic_scale_endpoint(builder, cur, axis, 0, scale, fft_op)?;
+    }
+    if last {
+        let axis_len = semantic_fft_concrete_extent(builder, cur, axis, fft_op)?;
+        cur = semantic_scale_endpoint(builder, cur, axis, axis_len - 1, scale, fft_op)?;
+    }
+    Ok(cur)
+}
+
+/// Adjoint of an R2R (DCT/DST I–IV) transform under `<a, b> = Re(conj(a) * b)`.
+///
+/// Since `A_K` is real and acts componentwise on complex inputs, `A_K^H = A_K^T`:
+/// - `DctI`:   `E_{0,n-1}(1/2) * A_DctI * E_{0,n-1}(2)`
+/// - `DctII`:  `A_DctIII * E_{0}(2)`
+/// - `DstII`:  `A_DstIII * E_{n-1}(2)`
+/// - `DctIII`: `E_{0}(1/2) * A_DctII`
+/// - `DstIII`: `E_{n-1}(1/2) * A_DstII`
+/// - `DstI`, `DctIV`, `DstIV`: `A_K` (symmetric).
+#[cfg(feature = "autodiff")]
+fn semantic_r2r_adjoint(
+    builder: &mut SemanticProgramBuilder,
+    fft_op: &FftOp,
+    cotangent: ProgramValue,
+) -> std::result::Result<ProgramValue, SemanticAdError> {
+    let r2r_norm = fft_op.r2r_norm.unwrap_or(R2rNorm::None);
+    let mut cur = cotangent;
+    for index in (0..fft_op.axes.len()).rev() {
+        let axis = fft_op.axes[index];
+        let kind = match fft_op.step_operation(index) {
+            FftOperation::R2r(kind) => kind,
+            other => {
+                return Err(semantic_fft_unsupported(
+                    other,
+                    SemanticAdRuleKind::Transpose,
+                ))
+            }
+        };
+        cur = semantic_scale_endpoints(
+            builder,
+            cur,
+            axis,
+            kind.adjoint_endpoints(),
+            EndpointScale::Double,
+            fft_op,
+        )?;
+        let inverse = kind.inverse_kind();
+        let step = FftOp::new_r2r(vec![inverse], vec![axis], None, r2r_norm);
+        cur = builder.add_extension(Arc::new(step), &[cur])?[0];
+        cur = semantic_scale_endpoints(
+            builder,
+            cur,
+            axis,
+            inverse.adjoint_endpoints(),
+            EndpointScale::Half,
+            fft_op,
+        )?;
+    }
+    Ok(cur)
 }
 
 /// Adjoint of a real-to-complex transform under `<a, b> = Re(conj(a) * b)`.
@@ -1788,6 +2527,64 @@ fn fft_borrowed_engine_supported<B: Engine + 'static>(_op: &FftOp) -> bool {
     }
 }
 
+fn apply_unary_r2rn(
+    op_name: &'static str,
+    input: &TracedTensor,
+    kinds: &[R2rKind],
+    lengths: Option<&[usize]>,
+    length_argument: &'static str,
+    axes: &[isize],
+    norm: R2rNorm,
+) -> Result<TracedTensor> {
+    let concrete_shape = input.try_concrete_shape();
+    let op = Arc::new(
+        validated_r2r_op(
+            op_name,
+            kinds,
+            Some(input.dtype()),
+            input.rank(),
+            concrete_shape.as_deref(),
+            lengths,
+            length_argument,
+            axes,
+            norm,
+        )
+        .map_err(graph_build_fft_error)?,
+    );
+    let mut outputs = apply(op, &[input])?;
+    outputs
+        .pop()
+        .ok_or_else(|| Error::Internal("FFT extension declares exactly one output".into()))
+}
+
+fn apply_unary_dhtn(
+    op_name: &'static str,
+    input: &TracedTensor,
+    lengths: Option<&[usize]>,
+    length_argument: &'static str,
+    axes: &[isize],
+    norm: R2rNorm,
+) -> Result<TracedTensor> {
+    let concrete_shape = input.try_concrete_shape();
+    let op = Arc::new(
+        validated_dht_op(
+            op_name,
+            Some(input.dtype()),
+            input.rank(),
+            concrete_shape.as_deref(),
+            lengths,
+            length_argument,
+            axes,
+            norm,
+        )
+        .map_err(graph_build_fft_error)?,
+    );
+    let mut outputs = apply(op, &[input])?;
+    outputs
+        .pop()
+        .ok_or_else(|| Error::Internal("FFT extension declares exactly one output".into()))
+}
+
 fn apply_unary_fftn(
     op_name: &'static str,
     input: &TracedTensor,
@@ -1933,10 +2730,23 @@ fn transform_len_dim(n: Option<usize>, input_dim: &SymDim) -> tenferro_tensor::R
     Ok(len)
 }
 
+fn transform_len_dim_r2r_or_dht(
+    n: Option<usize>,
+    input_dim: &SymDim,
+    operation: FftOperation,
+) -> tenferro_tensor::Result<SymDim> {
+    let len = n.map(SymDim::from).unwrap_or_else(|| input_dim.clone());
+    if let Some(v) = len.constant_value() {
+        validate_r2r_or_dht_len(fft_op_name(operation), "transform length", operation, v)?;
+    }
+    Ok(len)
+}
+
 fn expected_dtype_description(operation: FftOperation) -> &'static str {
     match operation {
         FftOperation::C2cForward | FftOperation::C2cInverse | FftOperation::C2r => "C32 or C64",
         FftOperation::R2cFull | FftOperation::R2cOnesided => "F32 or F64",
+        FftOperation::R2r(_) | FftOperation::Dht => "F32, F64, C32, or C64",
     }
 }
 
@@ -1946,6 +2756,8 @@ fn fft_op_name(operation: FftOperation) -> &'static str {
         FftOperation::C2cInverse => "ifft",
         FftOperation::R2cFull | FftOperation::R2cOnesided => "rfft",
         FftOperation::C2r => "irfft",
+        FftOperation::R2r(_) => "r2r",
+        FftOperation::Dht => "dht",
     }
 }
 
@@ -1955,7 +2767,34 @@ fn fft_ad_family_id(operation: FftOperation) -> &'static str {
         FftOperation::C2cForward | FftOperation::C2cInverse => FFT_EXTENSION_FAMILY_ID,
         FftOperation::R2cFull | FftOperation::R2cOnesided => "tenferro-fft.rfft.v1",
         FftOperation::C2r => "tenferro-fft.irfft.v1",
+        FftOperation::R2r(_) => "tenferro-fft.r2r.v1",
+        FftOperation::Dht => "tenferro-fft.dht.v1",
     }
+}
+
+fn transform_len_r2r_or_dht(
+    shape: &[usize],
+    axis: usize,
+    n: Option<usize>,
+    operation: FftOperation,
+) -> tenferro_tensor::Result<usize> {
+    let op = fft_op_name(operation);
+    validate_axis(op, shape, axis)?;
+    let len = n.unwrap_or(shape[axis]);
+    validate_r2r_or_dht_len(op, "transform length", operation, len)?;
+    Ok(len)
+}
+
+fn output_shape_r2r_or_dht(
+    shape: &[usize],
+    axis: usize,
+    n: Option<usize>,
+    operation: FftOperation,
+) -> tenferro_tensor::Result<Vec<usize>> {
+    let len = transform_len_r2r_or_dht(shape, axis, n, operation)?;
+    let mut out_shape = shape.to_vec();
+    out_shape[axis] = len;
+    Ok(out_shape)
 }
 
 fn output_shape_c2c(

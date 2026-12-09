@@ -16,7 +16,7 @@ use tenferro_cpu::threadteam::Exec;
 ///
 /// `Exec::fork` runs job `i` exactly once, so job `i` is the only code that
 /// touches element `i`; that is what makes the unchecked per-job access sound.
-struct JobSlots<T>(*mut T);
+pub(super) struct JobSlots<T>(pub(super) *mut T);
 // SAFETY: each job index runs exactly once under `Exec::fork`, so jobs access
 // distinct elements; the fork joins before the owning slice is used again.
 unsafe impl<T: Send> Send for JobSlots<T> {}
@@ -27,7 +27,7 @@ impl<T> JobSlots<T> {
     /// The requested range must be in bounds and exclusive to this job.
     #[allow(clippy::mut_from_ref)]
     // INVARIANT: fork assigns each disjoint range to exactly one job.
-    unsafe fn slice(&self, start: usize, len: usize) -> &mut [T] {
+    pub(super) unsafe fn slice(&self, start: usize, len: usize) -> &mut [T] {
         // SAFETY: the caller proves range bounds and exclusive access.
         unsafe { std::slice::from_raw_parts_mut(self.0.add(start), len) }
     }
@@ -38,9 +38,9 @@ pub(super) enum Input<'a, T> {
     Real(&'a [T]),
 }
 
-struct Output<'a, T> {
-    pointer: *mut MaybeUninit<T>,
-    _borrow: PhantomData<&'a mut [MaybeUninit<T>]>,
+pub(super) struct Output<'a, T> {
+    pub(super) pointer: *mut MaybeUninit<T>,
+    pub(super) _borrow: PhantomData<&'a mut [MaybeUninit<T>]>,
 }
 // SAFETY: execute partitions the complete lane domain among jobs. Distinct lanes
 // write disjoint indices, and the scoped parallel iterator joins before return.
@@ -54,7 +54,7 @@ impl<T> Output<'_, T> {
         unsafe { self.pointer.cast::<Complex<U>>().add(index).read() }
     }
 
-    unsafe fn write(&self, index: usize, value: T) {
+    pub(super) unsafe fn write(&self, index: usize, value: T) {
         // SAFETY: the caller proves index is in the output span and uniquely
         // assigned to its lane for the duration of this scoped execution.
         unsafe {
@@ -65,7 +65,7 @@ impl<T> Output<'_, T> {
 
 // FFT work includes gather/scatter and the transform, unlike elementwise maps.
 // Below this grain spawning jobs costs more than the representative small FFTs.
-const MIN_PARALLEL_ELEMENTS: usize = 32 * 1024;
+pub(super) const MIN_PARALLEL_ELEMENTS: usize = 32 * 1024;
 
 /// Lane jobs for one transform, and whether each lane runs a threaded FFTW plan.
 ///

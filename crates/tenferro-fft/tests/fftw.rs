@@ -344,3 +344,98 @@ fn in_place_c2c_under_fftw_matches_pinned_numpy_values() {
     // Two lengths (3, 4) in two directions, planned once each by the provider.
     assert_eq!(executor.cache_stats().entries, 4);
 }
+
+#[test]
+fn fftw_provider_returns_unsupported_for_r2r_and_dht() {
+    use tenferro_fft::{
+        DhtOptions, DhtnOptions, FftOps, R2rKind, R2rOptions, R2rnOptions, TracedFftOps,
+    };
+    use tenferro_runtime::{ExecutionEngine, GraphCompiler, Runtime, TraceContext};
+    use tenferro_tensor::{Dest, Error};
+
+    let Some(provider) = load(FftwPlanning::Estimate, NonZeroUsize::MIN) else {
+        return;
+    };
+    let mut engine = CpuEngine::serial();
+    provider.install(&mut engine);
+    let mut executor = FftExecutor::default();
+
+    let x = Tensor::from_vec_col_major([4, 4], vec![1.0_f64; 16]).unwrap();
+    let sentinel = vec![77.0_f64; 16];
+    let mut dst = Tensor::from_vec_col_major([4, 4], sentinel.clone()).unwrap();
+
+    // Concrete FftOps return Error::Unsupported without silent RustFFT fallback.
+    assert!(matches!(
+        x.r2r_with(&R2rOptions::default().kind(R2rKind::DctI), &mut engine)
+            .unwrap_err(),
+        Error::Unsupported { .. }
+    ));
+    assert!(matches!(
+        x.r2rn_with(&R2rnOptions::default(), &mut engine)
+            .unwrap_err(),
+        Error::Unsupported { .. }
+    ));
+    assert!(matches!(
+        x.dht_with(&DhtOptions::default(), &mut engine).unwrap_err(),
+        Error::Unsupported { .. }
+    ));
+    assert!(matches!(
+        x.dhtn_with(&DhtnOptions::default(), &mut engine)
+            .unwrap_err(),
+        Error::Unsupported { .. }
+    ));
+
+    // FftExecutor *_with and *_into return Error::Unsupported and leave dest untouched.
+    assert!(matches!(
+        executor
+            .r2r_with(&x, &R2rOptions::default(), &mut engine)
+            .unwrap_err(),
+        Error::Unsupported { .. }
+    ));
+    assert!(matches!(
+        executor
+            .r2r_into(
+                &x,
+                &R2rOptions::default(),
+                &mut engine,
+                Dest::overwrite(&mut dst)
+            )
+            .unwrap_err(),
+        Error::Unsupported { .. }
+    ));
+    assert_eq!(dst.as_slice::<f64>().unwrap(), sentinel.as_slice());
+
+    assert!(matches!(
+        executor
+            .dhtn_into(
+                &x,
+                &DhtnOptions::default(),
+                &mut engine,
+                Dest::overwrite(&mut dst)
+            )
+            .unwrap_err(),
+        Error::Unsupported { .. }
+    ));
+    assert_eq!(dst.as_slice::<f64>().unwrap(), sentinel.as_slice());
+
+    // Traced path also returns Unsupported when FFTW is installed on the CPU engine.
+    let trace = TraceContext::new();
+    let tx = trace.from_vec_col_major([4, 4], vec![1.0_f64; 16]).unwrap();
+    let program = GraphCompiler::new()
+        .compile(&[&tx.r2r().unwrap()], &[])
+        .unwrap();
+    let mut builder = Runtime::builder();
+    builder
+        .register_engine(tenferro_cpu::runtime_engine_registration(&engine).unwrap())
+        .unwrap();
+    builder
+        .install_extension_module(
+            tenferro_fft::extension_module::<CpuEngine>(tenferro_cpu::runtime_engine_id().unwrap())
+                .unwrap(),
+        )
+        .unwrap();
+    let runtime = builder.build().unwrap();
+    let prepared = runtime.prepare(&program, &[], &[engine.target()]).unwrap();
+    let err = runtime.run(&mut [&mut engine], &prepared, &[]).unwrap_err();
+    assert_eq!(err.kind(), tenferro_tensor::ErrorKind::Unsupported);
+}

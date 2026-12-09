@@ -7,7 +7,7 @@
 
 use tenferro_extension_macros::api_ops;
 
-use crate::{FftOptions, FftnOptions};
+use crate::{DhtOptions, DhtnOptions, FftOptions, FftnOptions, R2rOptions, R2rnOptions};
 
 api_ops! {
     family: fft;
@@ -24,7 +24,8 @@ api_ops! {
         result: tenferro_tensor::Result;
         types {
             C = <Self::Repr as crate::FftRepr>::Complex,
-            R = <Self::Repr as crate::FftRepr>::Real
+            R = <Self::Repr as crate::FftRepr>::Real,
+            V = <Self::Repr as tenferro_tensor::Repr>::Value
         }
         forward: crate::api::concrete;
     }
@@ -38,7 +39,8 @@ api_ops! {
         result: tenferro_runtime::Result;
         types {
             C = tenferro_runtime::TracedTensor,
-            R = tenferro_runtime::TracedTensor
+            R = tenferro_runtime::TracedTensor,
+            V = tenferro_runtime::TracedTensor
         }
         forward: crate::api::traced;
     }
@@ -53,7 +55,8 @@ api_ops! {
         result: tenferro_ad::Result;
         types {
             C = tenferro_ad::EagerTensor,
-            R = tenferro_ad::EagerTensor
+            R = tenferro_ad::EagerTensor,
+            V = tenferro_ad::EagerTensor
         }
         forward: crate::api::eager;
         cfg: feature = "autodiff";
@@ -822,6 +825,298 @@ assert!((v - 1.0).abs() < 1e-12);
 # let _ = Complex64::new(0.0, 0.0);
 # Ok::<(), tenferro_ad::Error>(())"#;
     }
+    op r2r {
+        summary: "One-axis real-to-real discrete cosine or sine transform (DCT/DST I-IV) along `axis`.";
+        operands: (a);
+        options: R2rOptions;
+        output: V;
+        dtypes: "`a`: f32, f64, Complex32 or Complex64. Complex inputs are transformed componentwise; the output dtype equals the input dtype.";
+        layers: [concrete, traced, eager];
+        into: [overwrite];
+        layout: "On CPU compact column-major inputs are read directly; non-leading axes use reusable per-lane gathers, while noncompact views use one full same-placement gather. CPU destinations must be compact column-major plain host storage; managed/backend destinations return Unsupported. Warmed executor calls avoid Rust heap allocation for plain host storage through inline metadata rank 8 while plans and scratch fit cache/pool limits. An installed FFTW provider and CUDA currently return Unsupported without silent fallback. Operands stay on their device; nothing is transferred.";
+        errors: [Validation, Unsupported];
+        omissions: [
+            "lanes (`CpuEngine::with_lanes`): an R2R transform on a lane engine returns `Unsupported`",
+            "FFTW provider and CUDA: return `Unsupported` in PR 1 until native providers are added"
+        ];
+        example concrete: r#"use tenferro_cpu::CpuEngine;
+use tenferro_fft::{FftOps, R2rKind, R2rOptions};
+use tenferro_tensor::Tensor;
+
+let mut engine = CpuEngine::serial();
+let x = Tensor::from_vec_col_major(vec![2], vec![1.0_f64, 3.0_f64])?;
+let y = x.r2r(&mut engine)?;
+let z = x.r2r_with(&R2rOptions::default().kind(R2rKind::DctI), &mut engine)?;
+assert_eq!(y.shape(), &[2]);
+assert_eq!(z.as_slice::<f64>()?, &[4.0, -2.0]);
+
+let mut out = z.duplicate()?;
+x.r2r_into(&R2rOptions::default().kind(R2rKind::DctI), &mut engine, tenferro_tensor::Dest::overwrite(&mut out))?;
+assert_eq!(out.as_slice::<f64>()?, &[4.0, -2.0]);
+# Ok::<(), tenferro_tensor::Error>(())"#;
+        example traced: r#"use tenferro_cpu::CpuEngine;
+use tenferro_fft::{R2rKind, R2rOptions, TracedFftOps};
+use tenferro_runtime::{ExecutionEngine, GraphCompiler, Runtime, TraceContext};
+
+let trace = TraceContext::new();
+let x = trace.from_vec_col_major(vec![2], vec![1.0_f64, 3.0_f64])?;
+let y = x.r2r()?;
+let z = x.r2r_with(&R2rOptions::default().kind(R2rKind::DctI))?;
+
+let program = GraphCompiler::new().compile(&[&y, &z], &[])?;
+let mut engine = CpuEngine::serial();
+let mut builder = Runtime::builder();
+builder.register_engine(tenferro_cpu::runtime_engine_registration(&engine)?)?;
+builder.install_extension_module(tenferro_fft::extension_module::<CpuEngine>(
+    tenferro_cpu::runtime_engine_id()?,
+)?)?;
+let runtime = builder.build()?;
+let prepared = runtime.prepare(&program, &[], &[engine.target()])?;
+let outputs = {
+    let mut engines: [&mut dyn ExecutionEngine; 1] = [&mut engine];
+    runtime.run(&mut engines, &prepared, &[])?
+};
+let mut outputs = outputs.into_iter();
+let y = outputs.next().ok_or("missing first output")?.into_tensor(&mut engine)?;
+let z = outputs.next().ok_or("missing second output")?.into_tensor(&mut engine)?;
+assert_eq!(y.shape(), &[2]);
+assert_eq!(z.as_slice::<f64>()?, &[4.0, -2.0]);
+# Ok::<(), Box<dyn std::error::Error>>(())"#;
+        example eager: r#"use tenferro_ad::EagerRuntime;
+use tenferro_cpu::CpuEngine;
+use tenferro_fft::{EagerFftOps, R2rKind, R2rOptions};
+use tenferro_tensor::Tensor;
+
+let runtime = EagerRuntime::new()?;
+let (y, z) = runtime.with_eager_session(&mut CpuEngine::serial(), |s| {
+    let x = s.constant_from(Tensor::from_vec_col_major(vec![2], vec![1.0_f64, 3.0_f64])?)?;
+    let y = s.r2r(&x)?;
+    let z = s.r2r_with(&x, &R2rOptions::default().kind(R2rKind::DctI))?;
+    Ok::<_, tenferro_ad::Error>((y, z))
+})?;
+assert_eq!(y.shape(), &[2]);
+assert_eq!(z.value()?.as_slice::<f64>()?, &[4.0, -2.0]);
+# Ok::<(), tenferro_ad::Error>(())"#;
+    }
+    op r2rn {
+        summary: "N-dimensional separable real-to-real transform (DCT/DST I-IV) over `axes`.";
+        operands: (a);
+        options: R2rnOptions;
+        output: V;
+        dtypes: "`a`: f32, f64, Complex32 or Complex64. Complex inputs are transformed componentwise; the output dtype equals the input dtype.";
+        layers: [concrete, traced, eager];
+        into: [overwrite];
+        layout: "On CPU compact column-major inputs are read directly; non-leading axes use reusable per-lane gathers, while noncompact views use one full same-placement gather. CPU destinations must be compact column-major plain host storage; managed/backend destinations return Unsupported. Warmed executor calls avoid Rust heap allocation for plain host storage through inline metadata rank 8 while plans, scratch and multi-axis intermediates fit cache/pool limits. An installed FFTW provider and CUDA currently return Unsupported without silent fallback. The transform runs one one-axis R2R transform per axis with per-axis scaling.";
+        errors: [Validation, Unsupported];
+        omissions: [
+            "lanes (`CpuEngine::with_lanes`): an R2R transform on a lane engine returns `Unsupported`",
+            "FFTW provider and CUDA: return `Unsupported` in PR 1 until native providers are added"
+        ];
+        example concrete: r#"use tenferro_cpu::CpuEngine;
+use tenferro_fft::{FftOps, R2rKind, R2rnOptions};
+use tenferro_tensor::Tensor;
+
+let mut engine = CpuEngine::serial();
+let x = Tensor::from_vec_col_major(vec![2, 2], vec![1.0_f64; 4])?;
+let y = x.r2rn(&mut engine)?;
+let z = x.r2rn_with(&R2rnOptions::default().kinds(vec![R2rKind::DctI]), &mut engine)?;
+assert_eq!(y.shape(), &[2, 2]);
+assert_eq!(z.as_slice::<f64>()?, &[4.0, 0.0, 0.0, 0.0]);
+
+let mut out = z.duplicate()?;
+x.r2rn_into(&R2rnOptions::default().kinds(vec![R2rKind::DctI]), &mut engine, tenferro_tensor::Dest::overwrite(&mut out))?;
+assert_eq!(out.as_slice::<f64>()?, &[4.0, 0.0, 0.0, 0.0]);
+# Ok::<(), tenferro_tensor::Error>(())"#;
+        example traced: r#"use tenferro_cpu::CpuEngine;
+use tenferro_fft::{R2rKind, R2rnOptions, TracedFftOps};
+use tenferro_runtime::{ExecutionEngine, GraphCompiler, Runtime, TraceContext};
+
+let trace = TraceContext::new();
+let x = trace.from_vec_col_major(vec![2, 2], vec![1.0_f64; 4])?;
+let y = x.r2rn()?;
+let z = x.r2rn_with(&R2rnOptions::default().kinds(vec![R2rKind::DctI]))?;
+
+let program = GraphCompiler::new().compile(&[&y, &z], &[])?;
+let mut engine = CpuEngine::serial();
+let mut builder = Runtime::builder();
+builder.register_engine(tenferro_cpu::runtime_engine_registration(&engine)?)?;
+builder.install_extension_module(tenferro_fft::extension_module::<CpuEngine>(
+    tenferro_cpu::runtime_engine_id()?,
+)?)?;
+let runtime = builder.build()?;
+let prepared = runtime.prepare(&program, &[], &[engine.target()])?;
+let outputs = {
+    let mut engines: [&mut dyn ExecutionEngine; 1] = [&mut engine];
+    runtime.run(&mut engines, &prepared, &[])?
+};
+let mut outputs = outputs.into_iter();
+let y = outputs.next().ok_or("missing first output")?.into_tensor(&mut engine)?;
+let z = outputs.next().ok_or("missing second output")?.into_tensor(&mut engine)?;
+assert_eq!(y.shape(), &[2, 2]);
+assert_eq!(z.as_slice::<f64>()?, &[4.0, 0.0, 0.0, 0.0]);
+# Ok::<(), Box<dyn std::error::Error>>(())"#;
+        example eager: r#"use tenferro_ad::EagerRuntime;
+use tenferro_cpu::CpuEngine;
+use tenferro_fft::{EagerFftOps, R2rKind, R2rnOptions};
+use tenferro_tensor::Tensor;
+
+let runtime = EagerRuntime::new()?;
+let (y, z) = runtime.with_eager_session(&mut CpuEngine::serial(), |s| {
+    let x = s.constant_from(Tensor::from_vec_col_major(vec![2, 2], vec![1.0_f64; 4])?)?;
+    let y = s.r2rn(&x)?;
+    let z = s.r2rn_with(&x, &R2rnOptions::default().kinds(vec![R2rKind::DctI]))?;
+    Ok::<_, tenferro_ad::Error>((y, z))
+})?;
+assert_eq!(y.shape(), &[2, 2]);
+assert_eq!(z.value()?.as_slice::<f64>()?, &[4.0, 0.0, 0.0, 0.0]);
+# Ok::<(), tenferro_ad::Error>(())"#;
+    }
+    op dht {
+        summary: "One-axis discrete Hartley transform (FFTW `DHT`) along `axis`.";
+        operands: (a);
+        options: DhtOptions;
+        output: V;
+        dtypes: "`a`: f32, f64, Complex32 or Complex64. Complex inputs are transformed componentwise; the output dtype equals the input dtype.";
+        layers: [concrete, traced, eager];
+        into: [overwrite];
+        layout: "On CPU compact column-major inputs are read directly; non-leading axes use reusable per-lane gathers, while noncompact views use one full same-placement gather. CPU destinations must be compact column-major plain host storage; managed/backend destinations return Unsupported. Warmed executor calls avoid Rust heap allocation for plain host storage through inline metadata rank 8 while plans and scratch fit cache/pool limits. An installed FFTW provider and CUDA currently return Unsupported without silent fallback. Operands stay on their device; nothing is transferred.";
+        errors: [Validation, Unsupported];
+        omissions: [
+            "lanes (`CpuEngine::with_lanes`): a DHT on a lane engine returns `Unsupported`",
+            "FFTW provider and CUDA: return `Unsupported` in PR 1 until native providers are added"
+        ];
+        example concrete: r#"use tenferro_cpu::CpuEngine;
+use tenferro_fft::{DhtOptions, FftOps};
+use tenferro_tensor::Tensor;
+
+let mut engine = CpuEngine::serial();
+let x = Tensor::from_vec_col_major(vec![2], vec![1.0_f64, 3.0_f64])?;
+let y = x.dht(&mut engine)?;
+let z = x.dht_with(&DhtOptions::default().axis(0), &mut engine)?;
+assert_eq!(y.as_slice::<f64>()?, &[4.0, -2.0]);
+assert_eq!(z.as_slice::<f64>()?, &[4.0, -2.0]);
+
+let mut out = z.duplicate()?;
+x.dht_into(&DhtOptions::default().axis(0), &mut engine, tenferro_tensor::Dest::overwrite(&mut out))?;
+assert_eq!(out.as_slice::<f64>()?, &[4.0, -2.0]);
+# Ok::<(), tenferro_tensor::Error>(())"#;
+        example traced: r#"use tenferro_cpu::CpuEngine;
+use tenferro_fft::{DhtOptions, TracedFftOps};
+use tenferro_runtime::{ExecutionEngine, GraphCompiler, Runtime, TraceContext};
+
+let trace = TraceContext::new();
+let x = trace.from_vec_col_major(vec![2], vec![1.0_f64, 3.0_f64])?;
+let y = x.dht()?;
+let z = x.dht_with(&DhtOptions::default().axis(0))?;
+
+let program = GraphCompiler::new().compile(&[&y, &z], &[])?;
+let mut engine = CpuEngine::serial();
+let mut builder = Runtime::builder();
+builder.register_engine(tenferro_cpu::runtime_engine_registration(&engine)?)?;
+builder.install_extension_module(tenferro_fft::extension_module::<CpuEngine>(
+    tenferro_cpu::runtime_engine_id()?,
+)?)?;
+let runtime = builder.build()?;
+let prepared = runtime.prepare(&program, &[], &[engine.target()])?;
+let outputs = {
+    let mut engines: [&mut dyn ExecutionEngine; 1] = [&mut engine];
+    runtime.run(&mut engines, &prepared, &[])?
+};
+let mut outputs = outputs.into_iter();
+let y = outputs.next().ok_or("missing first output")?.into_tensor(&mut engine)?;
+let z = outputs.next().ok_or("missing second output")?.into_tensor(&mut engine)?;
+assert_eq!(y.as_slice::<f64>()?, &[4.0, -2.0]);
+assert_eq!(z.as_slice::<f64>()?, &[4.0, -2.0]);
+# Ok::<(), Box<dyn std::error::Error>>(())"#;
+        example eager: r#"use tenferro_ad::EagerRuntime;
+use tenferro_cpu::CpuEngine;
+use tenferro_fft::{DhtOptions, EagerFftOps};
+use tenferro_tensor::Tensor;
+
+let runtime = EagerRuntime::new()?;
+let (y, z) = runtime.with_eager_session(&mut CpuEngine::serial(), |s| {
+    let x = s.constant_from(Tensor::from_vec_col_major(vec![2], vec![1.0_f64, 3.0_f64])?)?;
+    let y = s.dht(&x)?;
+    let z = s.dht_with(&x, &DhtOptions::default().axis(0))?;
+    Ok::<_, tenferro_ad::Error>((y, z))
+})?;
+assert_eq!(y.value()?.as_slice::<f64>()?, &[4.0, -2.0]);
+assert_eq!(z.value()?.as_slice::<f64>()?, &[4.0, -2.0]);
+# Ok::<(), tenferro_ad::Error>(())"#;
+    }
+    op dhtn {
+        summary: "N-dimensional separable discrete Hartley transform (product of 1D DHTs) over `axes`.";
+        operands: (a);
+        options: DhtnOptions;
+        output: V;
+        dtypes: "`a`: f32, f64, Complex32 or Complex64. Complex inputs are transformed componentwise; the output dtype equals the input dtype.";
+        layers: [concrete, traced, eager];
+        into: [overwrite];
+        layout: "On CPU compact column-major inputs are read directly; non-leading axes use reusable per-lane gathers, while noncompact views use one full same-placement gather. CPU destinations must be compact column-major plain host storage; managed/backend destinations return Unsupported. Warmed executor calls avoid Rust heap allocation for plain host storage through inline metadata rank 8 while plans, scratch and multi-axis intermediates fit cache/pool limits. An installed FFTW provider and CUDA currently return Unsupported without silent fallback. The transform is the separable product of 1D DHTs along each resolved axis.";
+        errors: [Validation, Unsupported];
+        omissions: [
+            "lanes (`CpuEngine::with_lanes`): a DHT on a lane engine returns `Unsupported`",
+            "FFTW provider and CUDA: return `Unsupported` in PR 1 until native providers are added"
+        ];
+        example concrete: r#"use tenferro_cpu::CpuEngine;
+use tenferro_fft::{DhtnOptions, FftOps};
+use tenferro_tensor::Tensor;
+
+let mut engine = CpuEngine::serial();
+let x = Tensor::from_vec_col_major(vec![2, 2], vec![1.0_f64; 4])?;
+let y = x.dhtn(&mut engine)?;
+let z = x.dhtn_with(&DhtnOptions::default().axes(vec![0, 1]), &mut engine)?;
+assert_eq!(y.as_slice::<f64>()?, &[4.0, 0.0, 0.0, 0.0]);
+assert_eq!(z.as_slice::<f64>()?, &[4.0, 0.0, 0.0, 0.0]);
+
+let mut out = z.duplicate()?;
+x.dhtn_into(&DhtnOptions::default().axes(vec![0, 1]), &mut engine, tenferro_tensor::Dest::overwrite(&mut out))?;
+assert_eq!(out.as_slice::<f64>()?, &[4.0, 0.0, 0.0, 0.0]);
+# Ok::<(), tenferro_tensor::Error>(())"#;
+        example traced: r#"use tenferro_cpu::CpuEngine;
+use tenferro_fft::{DhtnOptions, TracedFftOps};
+use tenferro_runtime::{ExecutionEngine, GraphCompiler, Runtime, TraceContext};
+
+let trace = TraceContext::new();
+let x = trace.from_vec_col_major(vec![2, 2], vec![1.0_f64; 4])?;
+let y = x.dhtn()?;
+let z = x.dhtn_with(&DhtnOptions::default().axes(vec![0, 1]))?;
+
+let program = GraphCompiler::new().compile(&[&y, &z], &[])?;
+let mut engine = CpuEngine::serial();
+let mut builder = Runtime::builder();
+builder.register_engine(tenferro_cpu::runtime_engine_registration(&engine)?)?;
+builder.install_extension_module(tenferro_fft::extension_module::<CpuEngine>(
+    tenferro_cpu::runtime_engine_id()?,
+)?)?;
+let runtime = builder.build()?;
+let prepared = runtime.prepare(&program, &[], &[engine.target()])?;
+let outputs = {
+    let mut engines: [&mut dyn ExecutionEngine; 1] = [&mut engine];
+    runtime.run(&mut engines, &prepared, &[])?
+};
+let mut outputs = outputs.into_iter();
+let y = outputs.next().ok_or("missing first output")?.into_tensor(&mut engine)?;
+let z = outputs.next().ok_or("missing second output")?.into_tensor(&mut engine)?;
+assert_eq!(y.as_slice::<f64>()?, &[4.0, 0.0, 0.0, 0.0]);
+assert_eq!(z.as_slice::<f64>()?, &[4.0, 0.0, 0.0, 0.0]);
+# Ok::<(), Box<dyn std::error::Error>>(())"#;
+        example eager: r#"use tenferro_ad::EagerRuntime;
+use tenferro_cpu::CpuEngine;
+use tenferro_fft::{DhtnOptions, EagerFftOps};
+use tenferro_tensor::Tensor;
+
+let runtime = EagerRuntime::new()?;
+let (y, z) = runtime.with_eager_session(&mut CpuEngine::serial(), |s| {
+    let x = s.constant_from(Tensor::from_vec_col_major(vec![2, 2], vec![1.0_f64; 4])?)?;
+    let y = s.dhtn(&x)?;
+    let z = s.dhtn_with(&x, &DhtnOptions::default().axes(vec![0, 1]))?;
+    Ok::<_, tenferro_ad::Error>((y, z))
+})?;
+assert_eq!(y.value()?.as_slice::<f64>()?, &[4.0, 0.0, 0.0, 0.0]);
+assert_eq!(z.value()?.as_slice::<f64>()?, &[4.0, 0.0, 0.0, 0.0]);
+# Ok::<(), tenferro_ad::Error>(())"#;
+    }
     exceptions {
         E01 {
             symbols: [
@@ -855,6 +1150,14 @@ assert!((v - 1.0).abs() < 1e-12);
                 "tenferro_fft::FftExecutor::rfftn_into",
                 "tenferro_fft::FftExecutor::irfftn_with",
                 "tenferro_fft::FftExecutor::irfftn_into",
+                "tenferro_fft::FftExecutor::r2r_with",
+                "tenferro_fft::FftExecutor::r2r_into",
+                "tenferro_fft::FftExecutor::r2rn_with",
+                "tenferro_fft::FftExecutor::r2rn_into",
+                "tenferro_fft::FftExecutor::dht_with",
+                "tenferro_fft::FftExecutor::dht_into",
+                "tenferro_fft::FftExecutor::dhtn_with",
+                "tenferro_fft::FftExecutor::dhtn_into",
                 "tenferro_fft::FftExecutor::new",
                 "tenferro_fft::FftExecutor::plan_cache",
                 "tenferro_fft::FftExecutor::plan_cache_mut",
@@ -867,6 +1170,58 @@ assert!((v - 1.0).abs() < 1e-12);
             reason: "the receiver is the plan cache, not the input; the transforms take the input, the options and the engine in grammar order";
             verification: "src/api/tests/registry.rs: every `_with` equals the `FftOps` result bit for bit and fills the caller's plan cache, and every `AsView` input form gives the owned input's shape, dtype and bits while reusing its warmed plans";
             exit_condition: "plan caches owned by the engine for every caller";
+            status: retained;
+        }
+        E20 {
+            symbols: [
+                "tenferro_fft::R2rKind::inverse_kind",
+                "tenferro_fft::R2rKind::checked_logical_dft_len",
+                "tenferro_fft::R2rOptions::kind",
+                "tenferro_fft::R2rOptions::n",
+                "tenferro_fft::R2rOptions::axis",
+                "tenferro_fft::R2rOptions::norm",
+                "tenferro_fft::R2rnOptions::shape",
+                "tenferro_fft::R2rnOptions::axes",
+                "tenferro_fft::R2rnOptions::norm",
+                "tenferro_fft::DhtOptions::n",
+                "tenferro_fft::DhtOptions::axis",
+                "tenferro_fft::DhtOptions::norm",
+                "tenferro_fft::DhtnOptions::shape",
+                "tenferro_fft::DhtnOptions::axes",
+                "tenferro_fft::DhtnOptions::norm"
+            ];
+            scope: "R2R/DHT options builders and R2rKind helpers";
+            category: "options and spec helpers";
+            owner_module: "tenferro_fft::options, tenferro_fft::spec";
+            reason: "inherent builder setters on #[non_exhaustive] R2R/DHT options structs and R2rKind mathematical helpers (#2651, #3017)";
+            verification: "doctests on R2rKind, R2rOptions, R2rnOptions, DhtOptions, DhtnOptions and tests/r2r_dht.rs";
+            exit_condition: "none; permanent options and spec surface";
+            status: retained;
+        }
+        E21 {
+            symbols: [
+                "tenferro_fft::R2rnOptions::kinds"
+            ];
+            scope: "per-axis R2rKind list setter on R2rnOptions";
+            category: "options builder";
+            owner_module: "tenferro_fft::options";
+            reason: "sets the per-axis Vec<R2rKind> on N-dimensional R2rnOptions, distinct from single-axis R2rOptions::kind (#2651, #3017)";
+            verification: "doctest on R2rnOptions::kinds and tests/r2r_dht.rs";
+            exit_condition: "none; permanent options surface";
+            distinct_from: "kind";
+            status: retained;
+        }
+        E22 {
+            symbols: [
+                "tenferro_fft::FftPlanSpec::r2r_norm"
+            ];
+            scope: "R2R/DHT normalization accessor on FftPlanSpec";
+            category: "spec accessor";
+            owner_module: "tenferro_fft::spec";
+            reason: "returns the Option<R2rNorm> normalization convention on FftPlanSpec for R2R/DHT plans, unrelated to neural-network rms_norm (#2651, #3017)";
+            verification: "doctest on FftPlanSpec::r2r_norm and tests/r2r_dht.rs";
+            exit_condition: "none; permanent spec surface";
+            distinct_from: "rms_norm";
             status: retained;
         }
         E23 {

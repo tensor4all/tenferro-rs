@@ -11,7 +11,10 @@ use tenferro_tensor::{
 use super::cases;
 use super::support::*;
 use crate::api::registry::{api_docs_sync, API_EXCEPTIONS, API_LAYERS, API_OPS};
-use crate::{FftExecutor, FftNorm, FftOps, FftOptions, FftnOptions};
+use crate::{
+    DhtOptions, DhtnOptions, FftExecutor, FftNorm, FftOps, FftOptions, FftnOptions, R2rNorm,
+    R2rOptions, R2rnOptions,
+};
 
 // ------------------------------------------------------------ 1. forwarding
 
@@ -30,7 +33,7 @@ fn every_registry_entry_has_a_forwarding_case() {
             );
         }
     }
-    assert_eq!(API_OPS.len(), 8);
+    assert_eq!(API_OPS.len(), 12);
     assert!(API_LAYERS.iter().any(|(name, _)| *name == "concrete"));
 }
 
@@ -203,6 +206,10 @@ fn executor_with_forms_equal_fft_ops_and_fill_the_plan_cache() -> TestResult<()>
     let (r, c) = (real()?, complex()?);
     let one = FftOptions::default().norm(FftNorm::Ortho);
     let nd = FftnOptions::default().norm(FftNorm::Forward);
+    let r2r_one = R2rOptions::default().norm(R2rNorm::Inverse);
+    let r2r_nd = R2rnOptions::default().norm(R2rNorm::Inverse);
+    let dht_one = DhtOptions::default().norm(R2rNorm::Inverse);
+    let dht_nd = DhtnOptions::default().norm(R2rNorm::Inverse);
     let pairs = [
         (ex.fft_with(&r, &one, &mut e)?, r.fft_with(&one, &mut e)?),
         (ex.ifft_with(&c, &one, &mut e)?, c.ifft_with(&one, &mut e)?),
@@ -217,6 +224,22 @@ fn executor_with_forms_equal_fft_ops_and_fill_the_plan_cache() -> TestResult<()>
         (
             ex.irfftn_with(&c, &nd, &mut e)?,
             c.irfftn_with(&nd, &mut e)?,
+        ),
+        (
+            ex.r2r_with(&r, &r2r_one, &mut e)?,
+            r.r2r_with(&r2r_one, &mut e)?,
+        ),
+        (
+            ex.r2rn_with(&c, &r2r_nd, &mut e)?,
+            c.r2rn_with(&r2r_nd, &mut e)?,
+        ),
+        (
+            ex.dht_with(&r, &dht_one, &mut e)?,
+            r.dht_with(&dht_one, &mut e)?,
+        ),
+        (
+            ex.dhtn_with(&c, &dht_nd, &mut e)?,
+            c.dhtn_with(&dht_nd, &mut e)?,
         ),
     ];
     for (i, (a, b)) in pairs.iter().enumerate() {
@@ -541,7 +564,10 @@ fn options_exist_exactly_for_the_operations_that_declare_them() {
     with_options.sort_unstable();
     assert_eq!(
         with_options,
-        ["fft", "fftn", "ifft", "ifftn", "irfft", "irfftn", "rfft", "rfftn"]
+        [
+            "dht", "dhtn", "fft", "fftn", "ifft", "ifftn", "irfft", "irfftn", "r2r", "r2rn",
+            "rfft", "rfftn"
+        ]
     );
 
     // Every declared options type is non-empty: a derived `Debug` prints
@@ -552,6 +578,16 @@ fn options_exist_exactly_for_the_operations_that_declare_them() {
         (
             "FftnOptions",
             format!("{:?}", crate::FftnOptions::default()),
+        ),
+        ("R2rOptions", format!("{:?}", crate::R2rOptions::default())),
+        (
+            "R2rnOptions",
+            format!("{:?}", crate::R2rnOptions::default()),
+        ),
+        ("DhtOptions", format!("{:?}", crate::DhtOptions::default())),
+        (
+            "DhtnOptions",
+            format!("{:?}", crate::DhtnOptions::default()),
         ),
     ];
     for op in API_OPS.iter().filter(|op| op.options != "none") {

@@ -5,10 +5,10 @@
 
 use tenferro_runtime::{DType, Result, TracedTensor};
 
-use crate::options::{FftOptions, FftnOptions};
+use crate::options::{DhtOptions, DhtnOptions, FftOptions, FftnOptions, R2rOptions, R2rnOptions};
 use crate::{
-    apply_unary_fftn, require_runtime_dtype, runtime_forward_fft_operation, single_axis_lengths,
-    FftOperation,
+    apply_unary_dhtn, apply_unary_fftn, apply_unary_r2rn, require_runtime_dtype,
+    runtime_forward_fft_operation, single_axis_lengths, FftOperation,
 };
 
 type T = TracedTensor;
@@ -74,4 +74,51 @@ pub(crate) fn rfftn(a: &T, o: &FftnOptions) -> Result<T> {
 pub(crate) fn irfftn(a: &T, o: &FftnOptions) -> Result<T> {
     require_runtime_dtype("irfftn", a.dtype(), COMPLEX, "C32 or C64")?;
     n_axes("irfftn", a, FftOperation::C2r, o)
+}
+
+pub(crate) fn r2r(a: &T, o: &R2rOptions) -> Result<T> {
+    require_runtime_dtype("r2r", a.dtype(), ANY, "F32, F64, C32, or C64")?;
+    let lengths = single_axis_lengths(o.n);
+    apply_unary_r2rn(
+        "r2r",
+        a,
+        &[o.kind],
+        lengths.as_ref().map(<[usize; 1]>::as_slice),
+        "n",
+        &[o.axis],
+        o.norm,
+    )
+}
+
+pub(crate) fn r2rn(a: &T, o: &R2rnOptions) -> Result<T> {
+    require_runtime_dtype("r2rn", a.dtype(), ANY, "F32, F64, C32, or C64")?;
+    let axes = o.resolved_axes(a.rank());
+    apply_unary_r2rn(
+        "r2rn",
+        a,
+        &o.kinds,
+        o.shape.as_deref(),
+        "shape",
+        &axes,
+        o.norm,
+    )
+}
+
+pub(crate) fn dht(a: &T, o: &DhtOptions) -> Result<T> {
+    require_runtime_dtype("dht", a.dtype(), ANY, "F32, F64, C32, or C64")?;
+    let lengths = single_axis_lengths(o.n);
+    apply_unary_dhtn(
+        "dht",
+        a,
+        lengths.as_ref().map(<[usize; 1]>::as_slice),
+        "n",
+        &[o.axis],
+        o.norm,
+    )
+}
+
+pub(crate) fn dhtn(a: &T, o: &DhtnOptions) -> Result<T> {
+    require_runtime_dtype("dhtn", a.dtype(), ANY, "F32, F64, C32, or C64")?;
+    let axes = o.resolved_axes(a.rank());
+    apply_unary_dhtn("dhtn", a, o.shape.as_deref(), "shape", &axes, o.norm)
 }

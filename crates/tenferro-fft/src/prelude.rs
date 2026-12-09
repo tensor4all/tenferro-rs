@@ -1,6 +1,9 @@
 //! The FFT grammar traits, options and common transform types (#2552).
 
-pub use crate::{FftExecutor, FftNorm, FftOps, FftOptions, FftnOptions, TracedFftOps};
+pub use crate::{
+    DhtOptions, DhtnOptions, FftExecutor, FftNorm, FftOps, FftOptions, FftnOptions, R2rKind,
+    R2rNorm, R2rOptions, R2rnOptions, TracedFftOps,
+};
 pub use tenferro_runtime::{Tensor, TensorRead, TracedTensor};
 pub use tenferro_tensor::Engine;
 
