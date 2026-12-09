@@ -116,17 +116,30 @@ pool to configure.
 ## Avoid Oversubscription
 
 Do not accidentally multiply outer application parallelism by inner kernel
-parallelism. If an outer loop already runs many independent tenferro calls in
-parallel, use a smaller inner backend:
+parallelism. Before you parallelize an outer loop, decide which level gets the
+threads: when the inner operation is large (a GEMM, `inv`, `solve` or `eigh`
+of order around 1000 or more), keep the loop serial and give the pool to one
+engine instead. The
+[outer-loop decision guide](cpu-execution.md#outer-loops-around-tenferro-calls)
+covers that case, many small items, and the mixed case. If an outer loop already
+runs many independent tenferro calls in parallel, give each task a serial engine:
 
 <!-- snippet-source: docs/tutorial-code/src/bin/execution_snippets.rs#parallelism_and_caching_3 -->
 ```rust
-use tenferro_cpu::{Pool, CpuEngine};
+use tenferro_cpu::CpuEngine;
 
-let engine = CpuEngine::new(Pool::builder().threads(1).build()?);
+// One serial engine per task of an outer loop that already runs on your pool:
+// it never enters a pool, so it cannot oversubscribe the outer one.
+let engine = CpuEngine::serial();
 assert_eq!(engine.num_threads(), 1);
 ```
 <!-- end-snippet-source -->
+
+Name the pool and the token through `tenferro_cpu::Pool` and
+`tenferro_cpu::threadteam`; do not add your own `threadteam` dependency. A
+second version builds silently, and its pool cannot be handed to tenferro. If
+you must depend on it directly, pin the version that `tenferro-cpu` resolves
+(`cargo tree -d` lists no second `threadteam`).
 
 For benchmarks, pin all relevant thread counts and report them with the result.
 Bitwise-identical results are promised at a fixed thread count only, never across
@@ -136,7 +149,9 @@ When the host already partitions coarse work across caller-owned pools,
 give each partition its own `CpuEngine` over its own pool. One computation uses
 one engine at a time (every operation takes `&mut`), so a partition must admit
 at most one coarse tenferro operation per pool and account for any physical CPU
-oversubscription itself. See
+oversubscription itself. This is a static split of the host into separate
+pools, sized by you up front; it does not hand a job of one forked loop a share
+of that loop's threads. See
 [CPU Execution and Thread Pools](cpu-execution.md).
 
 ## Reuse Runtime State

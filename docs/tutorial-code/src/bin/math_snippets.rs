@@ -32,6 +32,69 @@ assert_eq!(x.as_slice::<f64>()?, &[2.0, 3.0]);
         Ok(())
     }
 
+    snippet_linear_algebra_conjugated()?;
+
+    // snippet source: docs/guides/linear-algebra.md (conjugated products)
+    fn snippet_linear_algebra_conjugated() -> Result<(), Box<dyn std::error::Error>> {
+        // snippet-start:linear_algebra_conjugated
+use num_complex::Complex64 as C;
+use tenferro_cpu::{CpuEngine, Pool};
+use tenferro_runtime::{CoreOps, DotGeneralConfig, TypedTensor};
+use tenferro_tensor::{Conj, DotGeneralOptions};
+
+let mut engine = CpuEngine::new(Pool::builder().threads(4).build()?);
+let a = TypedTensor::<C>::from_vec_col_major(
+    vec![2, 2],
+    vec![C::new(1.0, 1.0), C::new(0.0, 2.0), C::new(3.0, 0.0), C::new(1.0, -1.0)],
+)?;
+let b = TypedTensor::<C>::from_vec_col_major(
+    vec![2, 2],
+    vec![C::new(1.0, 0.0), C::new(2.0, 0.0), C::new(0.0, 1.0), C::new(0.0, 0.0)],
+)?;
+let contract = |lhs: usize, rhs: usize| DotGeneralConfig {
+    lhs_contracting_dims: [lhs].as_slice().into(),
+    rhs_contracting_dims: [rhs].as_slice().into(),
+    lhs_batch_dims: [].as_slice().into(),
+    rhs_batch_dims: [].as_slice().into(),
+};
+
+// A^H B: contract the rows of both operands, conjugate the left one.
+let ah_b = a.dot_general_with(
+    &b,
+    contract(0, 0),
+    &DotGeneralOptions::default().lhs(Conj::Yes),
+    &mut engine,
+)?;
+// A B^H: contract the columns of both operands, conjugate the right one.
+let a_bh = a.dot_general_with(
+    &b,
+    contract(1, 1),
+    &DotGeneralOptions::default().rhs(Conj::Yes),
+    &mut engine,
+)?;
+
+// The same products through an explicitly built adjoint, for comparison only:
+// this is the copy the options above avoid.
+let a_h = a.conj(&mut engine)?.transpose(&[1, 0], &mut engine)?;
+let b_h = b.conj(&mut engine)?.transpose(&[1, 0], &mut engine)?;
+assert_eq!(ah_b.host_data()?, a_h.matmul(&b, &mut engine)?.host_data()?);
+assert_eq!(a_bh.host_data()?, a.matmul(&b_h, &mut engine)?.host_data()?);
+
+// Eager tier: the session method takes the same options. Untracked operands
+// use the conjugating kernel; tracked operands record an explicit `conj` for
+// reverse-mode AD.
+let runtime = tenferro_ad::EagerRuntime::new()?;
+let (a, b) = (tenferro_ad::Tensor::from_typed(a), tenferro_ad::Tensor::from_typed(b));
+let eager_ah_b = runtime.with_eager_session(&mut engine, |s| {
+    let a = s.constant_from(a)?;
+    let b = s.constant_from(b)?;
+    s.dot_general_with(&a, &b, contract(0, 0), &DotGeneralOptions::default().lhs(Conj::Yes))
+})?;
+assert_eq!(eager_ah_b.value()?.as_slice::<C>()?, ah_b.host_data()?);
+        // snippet-end:linear_algebra_conjugated
+        Ok(())
+    }
+
     snippet_linear_algebra_2()?;
 
     // snippet source: docs/guides/linear-algebra.md:118
@@ -598,6 +661,49 @@ let inputs = [
 plan.execute_into(&inputs, &mut engine, tenferro_tensor::Dest::overwrite(TensorWrite::from_tensor(&mut planned_out)))?;
 assert_eq!(planned_out.as_slice::<f64>()?, &[140.0, 320.0]);
         // snippet-end:einsum_13
+        Ok(())
+    }
+
+    snippet_einsum_conjugated()?;
+
+    // snippet source: docs/guides/einsum.md (conjugated operands)
+    fn snippet_einsum_conjugated() -> Result<(), Box<dyn std::error::Error>> {
+        // snippet-start:einsum_conjugated
+use num_complex::Complex64 as C;
+use tenferro_cpu::{CpuEngine, Pool};
+use tenferro_einsum::{ConcreteEinsumPlan, ConjMask, EinsumOps, EinsumOptions};
+use tenferro_runtime::{CoreOps, TypedTensor};
+use tenferro_tensor::Conj;
+
+let mut engine = CpuEngine::new(Pool::builder().threads(4).build()?);
+let d = TypedTensor::<C>::from_vec_col_major(
+    vec![2, 2],
+    vec![C::new(1.0, 1.0), C::new(0.0, 2.0), C::new(3.0, 0.0), C::new(1.0, -1.0)],
+)?;
+let weights = |scale: f64| {
+    TypedTensor::<C>::from_vec_col_major(vec![2], vec![C::new(scale, 0.0), C::new(0.5 * scale, 0.0)])
+};
+
+// Unprepared: D diag(c) D^H in one call. The labels `jk` carry the transpose
+// of the third operand and the mask its conjugation.
+let conj_last = EinsumOptions::default().conj(ConjMask::new([Conj::No, Conj::No, Conj::Yes]));
+let c = weights(1.0)?;
+let chi = [&d, &c, &d].einsum_with("ik,k,jk->ij", &conj_last, &mut engine)?;
+
+// Prepared, for a loop in which only c changes: conjugate D and prepare the
+// plan once, outside the loop. Each iteration then runs the stored plan on
+// the new weights.
+let d_conj = d.conj(&mut engine)?;
+let plan = ConcreteEinsumPlan::prepare(&[&d, &c, &d_conj], "ik,k,jk->ij", &EinsumOptions::default())?;
+for scale in [1.0, 2.0] {
+    let c = weights(scale)?;
+    let chi_at = plan.execute(&[&d, &c, &d_conj], &mut engine)?;
+    assert_eq!(chi_at.shape(), &[2, 2]);
+    if scale == 1.0 {
+        assert_eq!(chi_at.host_data()?, chi.host_data()?);
+    }
+}
+        // snippet-end:einsum_conjugated
         Ok(())
     }
 

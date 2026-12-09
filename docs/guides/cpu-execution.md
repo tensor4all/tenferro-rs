@@ -18,6 +18,13 @@ stack that starts tasks; `tenferro-cpu` re-exports `Pool` and `PoolBuilder`, and
 not re-exported at the root: `CpuEngine::exec` returns the different
 `tcontract_exec::Exec` bundle.)
 
+Do not add your own `threadteam` dependency: name the pool and token through
+`tenferro_cpu::Pool` and `tenferro_cpu::threadteam`. A second `threadteam`
+version builds silently, and its `Pool` and `Exec` are different types that
+cannot be handed to tenferro. If you must depend on it directly, pin the
+version that `tenferro-cpu` resolves and check that `cargo tree -d` lists no
+second `threadteam`.
+
 For the dispatch cost of an operation once the engine exists, see
 [Dispatch and Engine Cost](dispatch-and-engine-cost.md).
 
@@ -164,6 +171,65 @@ operands of rank 8 or less. A negative-stride input is gathered once into a
 buffer taken from the lane's pool and handed back afterwards, so the zero
 steady-state allocation promise holds only for inputs without negative strides.
 The results are bit-identical to the engine entries on the same logical matrix.
+
+## Outer Loops Around tenferro Calls
+
+Programs often loop over independent items (k-points, frequencies, samples)
+and call tenferro inside the loop. Which level gets the threads depends on the
+size of the inner operation:
+
+| Inner work | Pattern |
+| --- | --- |
+| Large: a GEMM, `inv`, `solve` or `eigh` of order around 1000 or more | Keep the loop serial. Hand the pool to one `CpuEngine::new(pool)` and reuse that engine for every item; each call uses every worker. |
+| Many small items | Fork the loop on your own `Pool` and give each task one `CpuEngine::serial()`, reused for every item of that task. Share one plan cache through `CpuEngine::with_plan_cache`. |
+| Mixed: each item is large enough to want a few threads | Only the decompositions can take a share of the threads: [lanes](#lanes) run `svd`, `svdvals`, `qr`, `eigh`, `eigvalsh` and `eigvals`. There is no supported way to give a forked job a share of the threads for `matmul`, `einsum`, `inv` or `solve`; use one of the two patterns above. |
+
+The order of 1000 is a starting point, not a threshold; measure your own sizes.
+A forked job's token cannot become an engine's pool, so a serial engine inside
+a fork discards that job's share of the threads. That is right for small items
+and wrong for a large inner operation, where the loop should stay serial
+instead. Do not build a pooled engine inside each job either: every job would
+then start its own workers on top of the outer pool.
+
+The many-small-items pattern keeps the pool for the loop and forks it through
+`tenferro_cpu::threadteam::Exec`:
+
+<!-- snippet-source: docs/tutorial-code/src/bin/core_tensor_snippets.rs#cpu_execution_outer_loop -->
+```rust
+use std::num::NonZeroUsize;
+use std::sync::Mutex;
+use tenferro_cpu::threadteam::Exec;
+use tenferro_cpu::{CpuEngine, CpuPlanCache, Pool};
+use tenferro_runtime::{CoreOps, TypedTensor};
+
+// Many small, independent items: the outer loop owns the threads, so keep the
+// pool for the loop instead of handing it to an engine.
+let pool = Pool::builder().threads(2).build()?;
+let items = (0..8)
+    .map(|k| TypedTensor::<f64>::from_vec_col_major(vec![2, 2], vec![k as f64, 0.0, 0.0, 1.0]))
+    .collect::<Result<Vec<_>, _>>()?;
+let plans = CpuPlanCache::new();
+let slots: Vec<Mutex<Option<tenferro_tensor::Result<TypedTensor<f64>>>>> =
+    items.iter().map(|_| Mutex::new(None)).collect();
+Exec::new(&pool, pool.width().get())?.for_ranges(items.len(), NonZeroUsize::MIN, |range| {
+    // One serial engine per task, reused for every item of its range and
+    // sharing one plan cache. A serial engine never enters a pool, so the
+    // outer loop is not oversubscribed.
+    let mut engine = CpuEngine::serial().with_plan_cache(plans.clone());
+    for i in range {
+        let square = items[i].matmul(&items[i], &mut engine);
+        *slots[i].lock().expect("no job panicked") = Some(square);
+    }
+});
+for (k, slot) in slots.into_iter().enumerate() {
+    let square = slot.into_inner().expect("no job panicked").ok_or("every item ran")??;
+    assert_eq!(square.host_data()?, &[(k * k) as f64, 0.0, 0.0, 1.0]);
+}
+```
+<!-- end-snippet-source -->
+
+`for_ranges` hands each task one contiguous range of items, so each task
+builds one engine and reuses it for the whole range.
 
 ## Batched Operation Strategy
 

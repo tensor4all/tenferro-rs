@@ -43,10 +43,13 @@ Import the engine type and the operation trait that owns the method:
 
 <!-- snippet-source: docs/tutorial-code/src/bin/tenferro_compute_skill.rs#concrete-operation -->
 ```rust
-use tenferro_cpu::CpuEngine;
+use tenferro_cpu::{CpuEngine, Pool};
 use tenferro_runtime::{TypedTensor, CoreOps};
 
-let mut engine = CpuEngine::serial();
+// Build one pooled engine for the whole computation and pass `&mut engine`
+// down; do not construct an engine per call. Size the pool to the cores this
+// computation owns (4 here).
+let mut engine = CpuEngine::new(Pool::builder().threads(4).build()?);
 // The leftmost dimension varies fastest: this is a 2 x 3 column-major tensor.
 let x = TypedTensor::<f64>::from_vec_col_major(
     vec![2, 3],
@@ -72,6 +75,65 @@ concatenation and the triangular/diagonal ops. The dtype-changing `convert` /
 `cast` return a dtype-erased `Tensor` and read every receiver through the engine's
 read entry, so a strided or offset view is not gathered first on CPU.
 
+## Conjugated products
+
+`A^H B`, `A B^H` and `D diag(c) D^H` need no adjoint copy. `dot_general_with`
+takes `DotGeneralOptions::default().lhs(Conj::Yes)` (or `.rhs(..)`), and the CPU
+engine passes the conjugation to its contraction kernel as a flag instead of
+building a conjugated copy. `einsum_with` takes a
+per-operand `EinsumOptions::conj` mask, and the labels carry the transpose:
+
+<!-- snippet-source: docs/tutorial-code/src/bin/tenferro_compute_skill.rs#conjugated-products -->
+```rust
+use num_complex::Complex64 as C;
+use tenferro_cpu::{CpuEngine, Pool};
+use tenferro_einsum::{ConjMask, EinsumOps, EinsumOptions};
+use tenferro_runtime::{CoreOps, DotGeneralConfig, TypedTensor};
+use tenferro_tensor::{Conj, DotGeneralOptions};
+
+let mut engine = CpuEngine::new(Pool::builder().threads(4).build()?);
+let a = TypedTensor::<C>::from_vec_col_major(
+    vec![2, 2],
+    vec![C::new(1.0, 1.0), C::new(0.0, 2.0), C::new(3.0, 0.0), C::new(1.0, -1.0)],
+)?;
+let b = TypedTensor::<C>::from_vec_col_major(
+    vec![2, 2],
+    vec![C::new(1.0, 0.0), C::new(2.0, 0.0), C::new(0.0, 1.0), C::new(0.0, 0.0)],
+)?;
+// A^H B without building A^H: contract axis 0 of both operands and let the
+// kernel conjugate the left one. For A B^H contract axis 1 of both and set
+// `.rhs(Conj::Yes)`.
+let contract_rows = DotGeneralConfig {
+    lhs_contracting_dims: [0].as_slice().into(),
+    rhs_contracting_dims: [0].as_slice().into(),
+    lhs_batch_dims: [].as_slice().into(),
+    rhs_batch_dims: [].as_slice().into(),
+};
+let ah_b = a.dot_general_with(
+    &b,
+    contract_rows,
+    &DotGeneralOptions::default().lhs(Conj::Yes),
+    &mut engine,
+)?;
+// The same product as einsum: the labels carry the transpose, the mask the
+// conjugation.
+let conj_lhs = EinsumOptions::default().conj(ConjMask::new([Conj::Yes, Conj::No]));
+let ah_b_einsum = [&a, &b].einsum_with("ki,kj->ij", &conj_lhs, &mut engine)?;
+let expected = [C::new(1.0, -5.0), C::new(5.0, 2.0), C::new(1.0, 1.0), C::new(0.0, 3.0)];
+assert_eq!(ah_b.host_data()?, &expected);
+assert_eq!(ah_b_einsum.host_data()?, &expected);
+```
+<!-- end-snippet-source -->
+
+The einsum mask conjugates the selected operand into a temporary (no transpose)
+before the contraction, and a plan prepared with the mask does so on every
+execute. When the conjugated operand is fixed across a loop (a frequency or
+k-point loop), conjugate it once with `x.conj(exec)` outside the loop and
+prepare a `ConcreteEinsumPlan` without a mask once; the
+[einsum guide](../../../../docs/guides/einsum.md#conjugated-operands)
+shows `D diag(c) D^H` that way. Traced code has no `dot_general_with`;
+conjugate with `conj()` first.
+
 ## Eager tensors
 
 `EagerRuntime::with_eager_session` borrows the caller's engine for eager
@@ -84,10 +146,10 @@ methods too (`s.backward(&loss)`, `s.backward_with(&loss, &seed)`,
 <!-- snippet-source: docs/tutorial-code/src/bin/tenferro_compute_skill.rs#eager-operation -->
 ```rust
 use tenferro_ad::{EagerRuntime, Tensor};
-use tenferro_cpu::CpuEngine;
+use tenferro_cpu::{CpuEngine, Pool};
 
 let runtime = EagerRuntime::new()?;
-let mut engine = CpuEngine::serial();
+let mut engine = CpuEngine::new(Pool::builder().threads(4).build()?);
 let x = runtime.variable_from(Tensor::from_vec_col_major(
     vec![3],
     vec![1.0_f64, 2.0, 3.0],
@@ -136,7 +198,7 @@ module into the runtime that owns the registered backend engine.
 
 <!-- snippet-source: docs/tutorial-code/src/bin/tenferro_compute_skill.rs#traced-extension-operation -->
 ```rust
-use tenferro_cpu::{runtime_engine_id, runtime_engine_registration, CpuEngine};
+use tenferro_cpu::{runtime_engine_id, runtime_engine_registration, CpuEngine, Pool};
 use tenferro_einsum::TracedEinsumOps;
 use tenferro_runtime::{ExecutionEngine, GraphCompiler, Runtime, Tensor, TraceContext};
 
@@ -154,7 +216,7 @@ let b_in = trace.input_concrete_shape(b.dtype(), &[3, 2])?;
 let product = trace.einsum(&[&a_in, &b_in], "ij,jk->ik")?;
 let program = GraphCompiler::new().compile(&[&product], &[])?;
 
-let mut engine = CpuEngine::serial();
+let mut engine = CpuEngine::new(Pool::builder().threads(4).build()?);
 let mut builder = Runtime::builder();
 builder.register_engine(runtime_engine_registration(&engine)?)?;
 builder.install_extension_module(tenferro_einsum::extension_module::<CpuEngine>(

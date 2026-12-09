@@ -67,6 +67,11 @@ feature. Enable `tenferro-einsum`'s `autodiff` feature when using
 copy them into `fn main() -> Result<(), Box<dyn std::error::Error>>` when
 turning them into a standalone `src/main.rs`.
 
+Most examples on this page use `CpuEngine::serial()` because their work is
+tiny. Production code builds one pooled engine,
+`CpuEngine::new(Pool::builder().threads(n).build()?)`, and passes it to every
+call; see [CPU Execution and Thread Pools](cpu-execution.md).
+
 ## Concrete Tensor And TypedTensor
 
 Use the concrete route when you have `Tensor` or `TypedTensor` values and want
@@ -214,6 +219,70 @@ plan.execute_into(&inputs, &mut engine, tenferro_tensor::Dest::overwrite(TensorW
 assert_eq!(planned_out.as_slice::<f64>()?, &[140.0, 320.0]);
 ```
 <!-- end-snippet-source -->
+
+## Conjugated Operands
+
+`A^H B`, `A B^H` and `D diag(c) D^H` (for example a response function
+`chi0 = D diag(c) D^H`) need no adjoint copy. Do not build `A^H` with a loop
+or with `conj` + `transpose` and then call `matmul`. In einsum the labels carry
+the transpose and `EinsumOptions::conj` carries the conjugation, one entry per
+operand: `"ki,kj->ij"` with the mask `[Yes, No]` is `A^H B`, `"ik,jk->ij"` with
+`[No, Yes]` is `A B^H`. For a two-operand product, `dot_general_with` and
+`DotGeneralOptions` pass the conjugation straight to the CPU contraction kernel;
+see [Conjugated Products](linear-algebra.md#conjugated-products).
+
+The einsum mask conjugates the selected operand into a temporary before the
+contraction; it never builds a transpose. A plan prepared with
+`EinsumOptions::conj` still conjugates that operand on every execute. When the
+conjugated operand does not change across a loop, as `D` in a frequency loop,
+conjugate it once with `conj` outside the loop and prepare a plan without a
+mask; each iteration then runs the stored plan on the new weights. The same
+options reach the other tiers: `sess.einsum_with(&[&d, &c, &d], spec, &opts)`
+on an eager session and `trace.einsum_with(..)` on a trace.
+
+<!-- snippet-source: docs/tutorial-code/src/bin/math_snippets.rs#einsum_conjugated -->
+```rust
+use num_complex::Complex64 as C;
+use tenferro_cpu::{CpuEngine, Pool};
+use tenferro_einsum::{ConcreteEinsumPlan, ConjMask, EinsumOps, EinsumOptions};
+use tenferro_runtime::{CoreOps, TypedTensor};
+use tenferro_tensor::Conj;
+
+let mut engine = CpuEngine::new(Pool::builder().threads(4).build()?);
+let d = TypedTensor::<C>::from_vec_col_major(
+    vec![2, 2],
+    vec![C::new(1.0, 1.0), C::new(0.0, 2.0), C::new(3.0, 0.0), C::new(1.0, -1.0)],
+)?;
+let weights = |scale: f64| {
+    TypedTensor::<C>::from_vec_col_major(vec![2], vec![C::new(scale, 0.0), C::new(0.5 * scale, 0.0)])
+};
+
+// Unprepared: D diag(c) D^H in one call. The labels `jk` carry the transpose
+// of the third operand and the mask its conjugation.
+let conj_last = EinsumOptions::default().conj(ConjMask::new([Conj::No, Conj::No, Conj::Yes]));
+let c = weights(1.0)?;
+let chi = [&d, &c, &d].einsum_with("ik,k,jk->ij", &conj_last, &mut engine)?;
+
+// Prepared, for a loop in which only c changes: conjugate D and prepare the
+// plan once, outside the loop. Each iteration then runs the stored plan on
+// the new weights.
+let d_conj = d.conj(&mut engine)?;
+let plan = ConcreteEinsumPlan::prepare(&[&d, &c, &d_conj], "ik,k,jk->ij", &EinsumOptions::default())?;
+for scale in [1.0, 2.0] {
+    let c = weights(scale)?;
+    let chi_at = plan.execute(&[&d, &c, &d_conj], &mut engine)?;
+    assert_eq!(chi_at.shape(), &[2, 2]);
+    if scale == 1.0 {
+        assert_eq!(chi_at.host_data()?, chi.host_data()?);
+    }
+}
+```
+<!-- end-snippet-source -->
+
+When only one triangle of a Hermitian output such as `R R^H` is needed, the
+CPU rank-k update (HERK) runs through `CpuEngine::with_exec` and tcontract's
+rank-k plan; see [#2673](https://github.com/tensor4all/tenferro-rs/issues/2673)
+for the route and its version constraint.
 
 ## Traced Matrix Multiply
 

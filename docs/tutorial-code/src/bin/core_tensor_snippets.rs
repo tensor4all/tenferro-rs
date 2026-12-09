@@ -829,6 +829,44 @@ for result in results {
         Ok(())
     }
 
+    snippet_cpu_execution_outer_loop()?;
+
+    // snippet source: docs/guides/cpu-execution.md (outer loops)
+    fn snippet_cpu_execution_outer_loop() -> Result<(), Box<dyn std::error::Error>> {
+        // snippet-start:cpu_execution_outer_loop
+use std::num::NonZeroUsize;
+use std::sync::Mutex;
+use tenferro_cpu::threadteam::Exec;
+use tenferro_cpu::{CpuEngine, CpuPlanCache, Pool};
+use tenferro_runtime::{CoreOps, TypedTensor};
+
+// Many small, independent items: the outer loop owns the threads, so keep the
+// pool for the loop instead of handing it to an engine.
+let pool = Pool::builder().threads(2).build()?;
+let items = (0..8)
+    .map(|k| TypedTensor::<f64>::from_vec_col_major(vec![2, 2], vec![k as f64, 0.0, 0.0, 1.0]))
+    .collect::<Result<Vec<_>, _>>()?;
+let plans = CpuPlanCache::new();
+let slots: Vec<Mutex<Option<tenferro_tensor::Result<TypedTensor<f64>>>>> =
+    items.iter().map(|_| Mutex::new(None)).collect();
+Exec::new(&pool, pool.width().get())?.for_ranges(items.len(), NonZeroUsize::MIN, |range| {
+    // One serial engine per task, reused for every item of its range and
+    // sharing one plan cache. A serial engine never enters a pool, so the
+    // outer loop is not oversubscribed.
+    let mut engine = CpuEngine::serial().with_plan_cache(plans.clone());
+    for i in range {
+        let square = items[i].matmul(&items[i], &mut engine);
+        *slots[i].lock().expect("no job panicked") = Some(square);
+    }
+});
+for (k, slot) in slots.into_iter().enumerate() {
+    let square = slot.into_inner().expect("no job panicked").ok_or("every item ran")??;
+    assert_eq!(square.host_data()?, &[(k * k) as f64, 0.0, 0.0, 1.0]);
+}
+        // snippet-end:cpu_execution_outer_loop
+        Ok(())
+    }
+
     snippet_cpu_execution_30()?;
 
     // snippet source: docs/guides/cpu-execution.md:160

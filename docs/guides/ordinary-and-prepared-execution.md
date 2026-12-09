@@ -32,13 +32,13 @@ For a standalone program, place the fragment inside
 
 <!-- snippet-source: docs/tutorial-code/src/bin/tenferro_compute_skill.rs#ordinary-and-prepared-einsum -->
 ```rust
-use tenferro_cpu::CpuEngine;
+use tenferro_cpu::{CpuEngine, Pool};
 use tenferro_einsum::{ConcreteEinsumPlan, EinsumSubscripts, EinsumOps};
 use tenferro_tensor::Tensor;
 
 let lhs = Tensor::from_vec_col_major([2, 2], vec![1.0_f64, 2.0, 3.0, 4.0])?;
 let rhs = Tensor::from_vec_col_major([2, 2], vec![2.0_f64, 0.0, 1.0, 2.0])?;
-let mut engine = CpuEngine::serial();
+let mut engine = CpuEngine::new(Pool::builder().threads(4).build()?);
 // Ordinary execution: no explicit preparation needed.
 let ordinary = [&lhs, &rhs].einsum("ij,jk->ik", &mut engine)?;
 assert_eq!(ordinary.as_slice::<f64>()?, &[2.0, 4.0, 7.0, 10.0]);

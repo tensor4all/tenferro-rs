@@ -37,9 +37,86 @@ is in the [traced API example](api-cheatsheet.md#traced-tensors-and-extensions).
 - The CPU crates declare no backend feature: every build uses faer. A copied
   dependency line with `native` or `blas` fails with "feature does not exist".
 - Use `CpuEngine::new(Pool::builder().threads(n).build()?)` for CPU work; the
-  pool's width is the only thread control.
+  pool's width is the only thread control. `Pool` comes from `tenferro-cpu`;
+  no separate `threadteam` dependency is needed (see
+  [Threading traps](#threading-traps)).
 - CUDA is explicit: enable `tenferro-gpu`'s `cuda` feature and upload CPU
   tensors before CUDA operations. There is no implicit transfer.
+
+## Threading traps
+
+- **A serial engine everywhere.** `CpuEngine::serial()` runs every GEMM, `inv`,
+  `solve`, `eigh` and `svd` on one thread. Build one
+  `CpuEngine::new(Pool::builder().threads(n).build()?)` for the computation and
+  pass it down; keep `serial()` for a job inside a pool you already forked or
+  for tiny work. A serial engine inside a forked job discards that job's share
+  of the threads, so for a large inner operation keep the loop serial and give
+  the pool to the engine instead (see
+  [Threading](performance-idioms.md#threading)).
+- **Engines built per call.** Constructing an engine for every call discards
+  its pool, plan cache and buffer pool. Build it once per computation, or once
+  per task of a forked loop.
+- **A separate `threadteam` dependency.** Use the re-exports:
+  `tenferro_cpu::Pool`, `tenferro_cpu::PoolBuilder` and the crate itself as
+  `tenferro_cpu::threadteam` (for `threadteam::Exec`). Do not add your own
+  `threadteam` dependency. If you must, pin the version that `tenferro-cpu`
+  resolves and check that `cargo tree -d` lists no second `threadteam`. A
+  second version builds silently, and its `Pool` and `Exec` are different
+  types that cannot be handed to tenferro.
+
+## Copies and materialization
+
+- **A hand-built adjoint.** `A^H B` written as a conjugate-transpose loop
+  followed by `matmul` copies `A` on every call. Use `dot_general_with` with
+  `DotGeneralOptions::lhs`/`rhs(Conj::Yes)`, or `EinsumOptions::conj`; see
+  [Conjugated products](api-cheatsheet.md#conjugated-products).
+- **Hand-written small kernels.** Complex axpy loops that are really small
+  matrix products belong in one einsum or GEMM call; see
+  [Small hot kernels](performance-idioms.md#small-hot-kernels) for the
+  strided-rs / cpueinsum route when the per-call cost matters.
+
+### Copy round trips with your own matrix type
+
+A crate that keeps its own column-major matrix type should not copy it into
+`from_vec_col_major(.., data.clone())` and back out with `as_slice()?.to_vec()`
+around each call. Borrow inputs with `TypedTensorView::from_slice`, and keep
+results as `TypedTensor` or write them into your own buffer through an `_into`
+operation with a `TypedTensorViewMut` destination:
+
+<!-- snippet-source: docs/tutorial-code/src/bin/tenferro_compute_skill.rs#owned-matrix-interop -->
+```rust
+use tenferro_cpu::{CpuEngine, Pool};
+use tenferro_einsum::{EinsumOps, EinsumOptions};
+use tenferro_runtime::TypedTensorView;
+use tenferro_tensor::{Dest, TypedTensorViewMut};
+
+// A crate's own column-major matrix type, kept across calls.
+struct Mat { rows: usize, cols: usize, data: Vec<f64> }
+
+let mut engine = CpuEngine::new(Pool::builder().threads(4).build()?);
+let a = Mat { rows: 2, cols: 2, data: vec![1.0, 2.0, 3.0, 4.0] };
+let b = Mat { rows: 2, cols: 2, data: vec![2.0, 0.0, 0.0, 2.0] };
+let mut out = Mat { rows: 2, cols: 2, data: vec![0.0; 4] };
+for _step in 0..3 {
+    // Borrow the inputs instead of `from_vec_col_major(.., data.clone())`.
+    let a_view = TypedTensorView::from_slice([a.rows, a.cols], [1, a.rows as isize], 0, &a.data)?;
+    let b_view = TypedTensorView::from_slice([b.rows, b.cols], [1, b.rows as isize], 0, &b.data)?;
+    // Write into the caller's buffer instead of `as_slice()?.to_vec()`.
+    let out_view = TypedTensorViewMut::from_slice([out.rows, out.cols], [1, out.rows as isize], 0, &mut out.data)?;
+    [&a_view, &b_view].einsum_into(
+        "ij,jk->ik",
+        &EinsumOptions::default(),
+        &mut engine,
+        Dest::overwrite(out_view),
+    )?;
+}
+assert_eq!(out.data, [2.0, 4.0, 6.0, 8.0]);
+```
+<!-- end-snippet-source -->
+
+`matmul` has no `_into` form; `einsum_into` covers the matrix product. The
+rules behind this are in
+[Materialization And Copies](https://github.com/tensor4all/tenferro-rs/blob/main/PERFORMANCE_TIPS.md#materialization-and-copies).
 
 ## Per-origin traps
 

@@ -34,7 +34,7 @@ not when changing tenferro itself.
 | Crates, features, CPU providers, scratch crates | [crate selection](references/crate-selection.md) |
 | Call grammar, tier arities and operation-trait imports | [API cheatsheet](references/api-cheatsheet.md) |
 | Per-call dispatch cost, batching, engine reuse and compile-once/run-many | [performance idioms](references/performance-idioms.md) |
-| Column-major data, einsum syntax, registration, and setup traps | [pitfalls](references/pitfalls.md) |
+| Column-major data, einsum syntax, registration, threading, copies and setup traps | [pitfalls](references/pitfalls.md) |
 
 ## Non-negotiable defaults
 
@@ -58,7 +58,8 @@ not when changing tenferro itself.
   interop](../../../docs/guides/external-linalg-interop.md) for the storage and
   provider rules. The planned rename of the package to `colmat` is not in effect.
 - **Explicit execution owner.** Every operation takes the engine the caller
-  holds, as `&mut dyn Engine`: `let mut engine = CpuEngine::serial();` then
+  holds, as `&mut dyn Engine`:
+  `let mut engine = CpuEngine::new(Pool::builder().threads(n).build()?);` then
   `a.matmul(&b, &mut engine)?`. An eager session borrows the same value
   (`ctx.with_eager_session(&mut engine, |s| ...)`), and every eager operation
   that needs the engine is a session method: `s.grad`, `s.vjp`, `s.jvp`,
@@ -67,6 +68,18 @@ not when changing tenferro itself.
   reentry error: the borrow is the exclusion contract. Construct the engine and
   runtime once and reuse them — per-call construction discards the pool, the
   plan cache and the buffer pool.
+- **One pooled engine per computation.** Build one pooled engine for the
+  computation and pass `&mut engine` down; do not construct engines per call.
+  `CpuEngine::serial()` is not a production default: it is for a job that
+  already runs inside a pool you forked (one serial engine per task) or for
+  tiny work. For a loop of independent items around tenferro calls, follow the
+  [outer-loop decision guide](../../../docs/guides/cpu-execution.md#outer-loops-around-tenferro-calls).
+  Name the pool and token through `tenferro_cpu::Pool` and
+  `tenferro_cpu::threadteam`; do not add your own `threadteam` dependency.
+- **No hand-built adjoints.** Write `A^H B`, `A B^H` and `D diag(c) D^H` with
+  `DotGeneralOptions::lhs`/`rhs(Conj::Yes)` or `EinsumOptions::conj`, not a
+  conjugate-transpose copy followed by `matmul`; see the [API
+  cheatsheet](references/api-cheatsheet.md#conjugated-products).
 - **Representation is not reuse.** Integer einsum labels still plan. For a
   repeated compatible equation/input count/dtype/shape, prepare a
   `ConcreteEinsumPlan` once, even from a string; see
