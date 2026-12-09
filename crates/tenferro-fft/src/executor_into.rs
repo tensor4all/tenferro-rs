@@ -1112,9 +1112,10 @@ impl FftExecutor {
     ///
     /// # Errors
     ///
-    /// Returns `Unsupported` for modes other than `Dest::Overwrite`, unsupported
-    /// engines, dtypes or destination layouts; `Validation` for invalid kinds,
-    /// axes, lengths, shape, dtype or placement; and backend storage/execution errors.
+    /// Returns [`tenferro_tensor::Error::Unsupported`] for modes other than
+    /// `Dest::Overwrite`, unsupported engines, dtypes or destination layouts;
+    /// `Validation` for invalid axes, kinds, lengths, shape, dtype or placement;
+    /// and backend storage/execution errors.
     ///
     /// # Examples
     ///

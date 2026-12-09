@@ -1174,7 +1174,6 @@ assert_eq!(z.value()?.as_slice::<f64>()?, &[4.0, 0.0, 0.0, 0.0]);
         }
         E20 {
             symbols: [
-                "tenferro_fft::FftPlanSpec::r2r_norm",
                 "tenferro_fft::R2rKind::inverse_kind",
                 "tenferro_fft::R2rKind::checked_logical_dft_len",
                 "tenferro_fft::R2rOptions::kind",
@@ -1191,11 +1190,11 @@ assert_eq!(z.value()?.as_slice::<f64>()?, &[4.0, 0.0, 0.0, 0.0]);
                 "tenferro_fft::DhtnOptions::axes",
                 "tenferro_fft::DhtnOptions::norm"
             ];
-            scope: "R2R/DHT options builders, R2rKind helpers, and FftPlanSpec::r2r_norm";
+            scope: "R2R/DHT options builders and R2rKind helpers";
             category: "options and spec helpers";
             owner_module: "tenferro_fft::options, tenferro_fft::spec";
-            reason: "inherent builder setters on #[non_exhaustive] R2R/DHT options structs, R2rKind mathematical helpers, and the R2R normalization accessor on FftPlanSpec (#2651, #3017)";
-            verification: "doctests on R2rKind, FftPlanSpec, R2rOptions, R2rnOptions, DhtOptions, DhtnOptions and tests/r2r_dht.rs";
+            reason: "inherent builder setters on #[non_exhaustive] R2R/DHT options structs and R2rKind mathematical helpers (#2651, #3017)";
+            verification: "doctests on R2rKind, R2rOptions, R2rnOptions, DhtOptions, DhtnOptions and tests/r2r_dht.rs";
             exit_condition: "none; permanent options and spec surface";
             status: retained;
         }
@@ -1210,6 +1209,19 @@ assert_eq!(z.value()?.as_slice::<f64>()?, &[4.0, 0.0, 0.0, 0.0]);
             verification: "doctest on R2rnOptions::kinds and tests/r2r_dht.rs";
             exit_condition: "none; permanent options surface";
             distinct_from: "kind";
+            status: retained;
+        }
+        E22 {
+            symbols: [
+                "tenferro_fft::FftPlanSpec::r2r_norm"
+            ];
+            scope: "R2R/DHT normalization accessor on FftPlanSpec";
+            category: "spec accessor";
+            owner_module: "tenferro_fft::spec";
+            reason: "returns the Option<R2rNorm> normalization convention on FftPlanSpec for R2R/DHT plans, unrelated to neural-network rms_norm (#2651, #3017)";
+            verification: "doctest on FftPlanSpec::r2r_norm and tests/r2r_dht.rs";
+            exit_condition: "none; permanent spec surface";
+            distinct_from: "rms_norm";
             status: retained;
         }
     }

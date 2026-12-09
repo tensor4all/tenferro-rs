@@ -3,7 +3,7 @@
 
 - Baseline revision: `0457a2ed0aeea21b14f4297f7f4731e09b3a0507`
 - Generation provenance: `source-derived from the current checkout; overlay/source digest is the freshness key`
-- Overlay/source digest: `1215c5df215f01f1c50b2c132878196d7f2d5f698b0a75069758c5214809af28`
+- Overlay/source digest: `58884e52691450cbb5ae9032cb1f2520d5be4c49d93d4724e822573689b12fc8`
 
 | Family | Operation | Category | Surfaces (disposition) | Case contracts |
 |---|---|---|---|---|
@@ -123,10 +123,14 @@
 | fft | `c2c_inverse` | extension | concrete: follow-up, typed: follow-up, borrowed: follow-up, output_reuse: unsupported, eager: follow-up, traced: follow-up | fft.c2c_inverse.prepared.traced |
 | fft | `c2r` | extension | concrete: follow-up, typed: follow-up, borrowed: follow-up, output_reuse: unsupported, eager: follow-up, traced: follow-up | fft.c2r.ordinary.concrete |
 | fft | `c2r` | extension | concrete: follow-up, typed: follow-up, borrowed: follow-up, output_reuse: unsupported, eager: follow-up, traced: follow-up | fft.c2r.prepared.traced |
+| fft | `dht` | extension | concrete: follow-up, typed: follow-up, borrowed: follow-up, output_reuse: unsupported, eager: follow-up, traced: follow-up | fft.dht.ordinary.concrete |
+| fft | `dht` | extension | concrete: follow-up, typed: follow-up, borrowed: follow-up, output_reuse: unsupported, eager: follow-up, traced: follow-up | fft.dht.prepared.traced |
 | fft | `r2c_full` | extension | concrete: follow-up, typed: follow-up, borrowed: follow-up, output_reuse: unsupported, eager: follow-up, traced: follow-up | fft.r2c_full.ordinary.concrete |
 | fft | `r2c_full` | extension | concrete: follow-up, typed: follow-up, borrowed: follow-up, output_reuse: unsupported, eager: follow-up, traced: follow-up | fft.r2c_full.prepared.traced |
 | fft | `r2c_onesided` | extension | concrete: follow-up, typed: follow-up, borrowed: follow-up, output_reuse: unsupported, eager: follow-up, traced: follow-up | fft.r2c_onesided.ordinary.concrete |
 | fft | `r2c_onesided` | extension | concrete: follow-up, typed: follow-up, borrowed: follow-up, output_reuse: unsupported, eager: follow-up, traced: follow-up | fft.r2c_onesided.prepared.traced |
+| fft | `r2r` | extension | concrete: follow-up, typed: follow-up, borrowed: follow-up, output_reuse: unsupported, eager: follow-up, traced: follow-up | fft.r2r.ordinary.concrete |
+| fft | `r2r` | extension | concrete: follow-up, typed: follow-up, borrowed: follow-up, output_reuse: unsupported, eager: follow-up, traced: follow-up | fft.r2r.prepared.traced |
 | linalg | `cholesky` | extension | concrete: follow-up, typed: follow-up, borrowed: follow-up, output_reuse: follow-up, eager: follow-up, traced: follow-up | linalg.cholesky.ordinary.concrete |
 | linalg | `cholesky` | extension | concrete: follow-up, typed: follow-up, borrowed: follow-up, output_reuse: follow-up, eager: follow-up, traced: follow-up | linalg.cholesky.prepared.traced |
 | linalg | `eig` | extension | concrete: follow-up, typed: follow-up, borrowed: follow-up, output_reuse: follow-up, eager: follow-up, traced: follow-up | linalg.eig.ordinary.concrete |

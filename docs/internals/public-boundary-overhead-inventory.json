@@ -2012,8 +2012,10 @@
             "c2c_forward",
             "c2c_inverse",
             "c2r",
+            "dht",
             "r2c_full",
-            "r2c_onesided"
+            "r2c_onesided",
+            "r2r"
           ],
           "surfaces": {
             "borrowed": {
