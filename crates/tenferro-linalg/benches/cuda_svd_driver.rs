@@ -44,7 +44,8 @@ use num_complex::{Complex32, Complex64};
 use tenferro_gpu::cuda::{
     download_tensor, gpu_available, upload_tensor, CudaDeviceId, CudaEngine, CudaRuntime,
 };
-use tenferro_linalg::{LinalgBackend, SvdDriver, SvdOptions};
+use tenferro_linalg::provider::LinalgBackend;
+use tenferro_linalg::{SvdDriver, SvdOptions};
 use tenferro_tensor::{DType, ErrorKind, Tensor};
 
 /// Square orders. 64 and 256 stay under the `Auto` `gesvdj` threshold; 1024 is

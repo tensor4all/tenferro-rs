@@ -1,4 +1,4 @@
-use crate::backend::{unsupported_dtype, CompactQrResult, LinalgBackend};
+use crate::provider::{unsupported_dtype, CompactQrResult, LinalgBackend};
 use crate::{
     Eig, Eigh, FullPivLu, FullPivLuTruncated, Lu, LuFactor, LuFactorSolve, Qr,
     RankRevealingQrResult, Svd,
@@ -884,7 +884,7 @@ impl LinalgBackend for CpuEngine {
         b: TensorRead<'_>,
         out: TensorWrite<'_>,
     ) -> tenferro_tensor::Result<()> {
-        crate::backend::validate_solve_read_into(&a, &b, &out)?;
+        crate::provider::validate_solve_read_into(&a, &b, &out)?;
         let a = a.try_host("solve_read_into")?;
         let b = b.try_host("solve_read_into")?;
         let out = out.try_mut_host("solve_read_into")?;
@@ -895,7 +895,7 @@ impl LinalgBackend for CpuEngine {
             || !solve_read_into_direct_eligible(&a, &b, &out)
         {
             // The default composes the public `solve_read`, which is a boundary of its own.
-            return crate::backend::solve_read_into_default(
+            return crate::provider::solve_read_into_default(
                 self,
                 TensorRead::from_view(a.into_dynamic()),
                 TensorRead::from_view(b.into_dynamic()),

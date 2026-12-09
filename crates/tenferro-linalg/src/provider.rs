@@ -1,3 +1,11 @@
+//! Provider hooks of the linalg family: the [`LinalgBackend`] trait a backend
+//! implements so the linalg operations run on it (exception E10, #3017).
+//!
+//! A hook is a provider contract, not a user spelling: users call the grammar
+//! (`a.svd(exec)`, `a.svd_with(&opts, exec)`) of [`crate::LinalgOps`]. The trait is
+//! reachable here and not from the crate root or the prelude, and a new hook name
+//! must be `op` + `_read` [`_into` [`_accum`]] (`scripts/check-api-added-names.py`).
+
 use std::ops::Range;
 
 use tenferro_cpu::with_cpu_engine;
@@ -30,7 +38,7 @@ use crate::{
 ///
 /// ```rust
 /// use tenferro_cpu::{with_cpu_engine, CpuEngine};
-/// use tenferro_linalg::backend::LinalgBackend;
+/// use tenferro_linalg::provider::LinalgBackend;
 ///
 /// fn assert_linalg_backend<B: LinalgBackend>() {}
 ///
@@ -83,7 +91,7 @@ pub trait LinalgBackend: Engine {
     ///
     /// ```rust
     /// use tenferro_cpu::{with_cpu_engine, CpuEngine};
-    /// use tenferro_linalg::LinalgBackend;
+    /// use tenferro_linalg::provider::LinalgBackend;
     /// use tenferro_tensor::{Tensor, TensorRead};
     ///
     /// let a = Tensor::from_vec_col_major(vec![2, 2], vec![2.0_f64, 0.0, 1.0, 3.0])?;
@@ -205,7 +213,8 @@ pub trait LinalgBackend: Engine {
     ///
     /// ```rust
     /// use tenferro_cpu::{with_cpu_engine, CpuEngine};
-    /// use tenferro_linalg::{LinalgBackend, SvdGauge, SvdOptions};
+    /// use tenferro_linalg::{SvdGauge, SvdOptions};
+    /// use tenferro_linalg::provider::LinalgBackend;
     /// use tenferro_tensor::Tensor;
     ///
     /// let input = Tensor::from_vec_col_major(vec![2, 2], vec![1.0_f64, 0.0, 0.0, 2.0])?;
@@ -281,7 +290,7 @@ pub trait LinalgBackend: Engine {
     ///
     /// ```rust
     /// use tenferro_cpu::{with_cpu_engine, CpuEngine};
-    /// use tenferro_linalg::LinalgBackend;
+    /// use tenferro_linalg::provider::LinalgBackend;
     /// use tenferro_tensor::{TensorRead, TensorView, TypedTensor};
     ///
     /// let input = TypedTensor::<f64>::from_vec_col_major(vec![1, 2], vec![1.0, 1.0])?;
@@ -345,7 +354,7 @@ pub trait LinalgBackend: Engine {
     /// # Examples
     ///
     /// ```rust
-    /// use tenferro_linalg::LinalgBackend;
+    /// use tenferro_linalg::provider::LinalgBackend;
     /// use tenferro_cpu::{with_cpu_engine, CpuEngine};
     /// use tenferro_tensor::{TensorRead, TensorView, TypedTensor};
     ///
@@ -390,7 +399,8 @@ pub trait LinalgBackend: Engine {
     ///
     /// ```rust
     /// use tenferro_cpu::{with_cpu_engine, CpuEngine};
-    /// use tenferro_linalg::{LinalgBackend, SvdDriver, SvdOptions};
+    /// use tenferro_linalg::{SvdDriver, SvdOptions};
+    /// use tenferro_linalg::provider::LinalgBackend;
     /// use tenferro_tensor::{TensorRead, TensorView, TypedTensor};
     ///
     /// let input = TypedTensor::<f64>::from_vec_col_major(
@@ -478,7 +488,8 @@ pub trait LinalgBackend: Engine {
     ///
     /// ```rust
     /// use tenferro_cpu::{with_cpu_engine, CpuEngine};
-    /// use tenferro_linalg::{LinalgBackend, QrGauge, QrOptions};
+    /// use tenferro_linalg::{QrGauge, QrOptions};
+    /// use tenferro_linalg::provider::LinalgBackend;
     /// use tenferro_tensor::Tensor;
     ///
     /// let input = Tensor::from_vec_col_major(vec![2, 2], vec![1.0_f64, 0.0, 0.0, 2.0])?;
@@ -526,7 +537,7 @@ pub trait LinalgBackend: Engine {
     /// # Examples
     ///
     /// ```rust
-    /// use tenferro_linalg::LinalgBackend;
+    /// use tenferro_linalg::provider::LinalgBackend;
     /// use tenferro_cpu::{with_cpu_engine, CpuEngine};
     /// use tenferro_tensor::{TensorRead, TensorView, TypedTensor};
     ///
@@ -567,7 +578,8 @@ pub trait LinalgBackend: Engine {
     ///
     /// ```rust
     /// use tenferro_cpu::{with_cpu_engine, CpuEngine};
-    /// use tenferro_linalg::{LinalgBackend, QrGauge, QrOptions};
+    /// use tenferro_linalg::{QrGauge, QrOptions};
+    /// use tenferro_linalg::provider::LinalgBackend;
     /// use tenferro_tensor::{Tensor, TensorRead};
     ///
     /// let input = Tensor::from_vec_col_major(vec![2, 2], vec![1.0_f64, 0.0, 0.0, 2.0])?;
@@ -724,7 +736,8 @@ pub trait LinalgBackend: Engine {
     ///
     /// ```rust
     /// use tenferro_cpu::{with_cpu_engine, CpuEngine};
-    /// use tenferro_linalg::{EighGauge, EighOptions, LinalgBackend};
+    /// use tenferro_linalg::{EighGauge, EighOptions};
+    /// use tenferro_linalg::provider::LinalgBackend;
     /// use tenferro_tensor::Tensor;
     ///
     /// let input = Tensor::from_vec_col_major(vec![2, 2], vec![1.0_f64, 0.0, 0.0, 2.0])?;
@@ -794,7 +807,8 @@ pub trait LinalgBackend: Engine {
     ///
     /// ```rust
     /// use tenferro_cpu::{with_cpu_engine, CpuEngine};
-    /// use tenferro_linalg::{EighDriver, EighOptions, LinalgBackend};
+    /// use tenferro_linalg::{EighDriver, EighOptions};
+    /// use tenferro_linalg::provider::LinalgBackend;
     /// use tenferro_tensor::{TensorRead, TensorView, TypedTensor};
     ///
     /// let input = TypedTensor::<f64>::from_vec_col_major(
@@ -848,7 +862,7 @@ pub trait LinalgBackend: Engine {
     /// # Examples
     ///
     /// ```rust
-    /// use tenferro_linalg::LinalgBackend;
+    /// use tenferro_linalg::provider::LinalgBackend;
     /// use tenferro_cpu::{with_cpu_engine, CpuEngine};
     /// use tenferro_tensor::{TensorRead, TensorView, TypedTensor};
     ///
@@ -891,7 +905,7 @@ pub trait LinalgBackend: Engine {
     /// # Examples
     ///
     /// ```rust
-    /// use tenferro_linalg::LinalgBackend;
+    /// use tenferro_linalg::provider::LinalgBackend;
     /// use tenferro_cpu::{with_cpu_engine, CpuEngine};
     /// use tenferro_tensor::{TensorRead, TensorView, TypedTensor};
     ///
@@ -930,7 +944,7 @@ pub trait LinalgBackend: Engine {
     /// # Examples
     ///
     /// ```rust
-    /// use tenferro_linalg::LinalgBackend;
+    /// use tenferro_linalg::provider::LinalgBackend;
     /// use tenferro_cpu::{with_cpu_engine, CpuEngine};
     /// use tenferro_tensor::{TensorRead, TensorView, TypedTensor};
     ///
@@ -968,7 +982,7 @@ pub trait LinalgBackend: Engine {
     /// # Examples
     ///
     /// ```rust
-    /// use tenferro_linalg::LinalgBackend;
+    /// use tenferro_linalg::provider::LinalgBackend;
     /// use tenferro_cpu::{with_cpu_engine, CpuEngine};
     /// use tenferro_tensor::{TensorRead, TensorView, TypedTensor};
     ///
@@ -1012,7 +1026,8 @@ pub trait LinalgBackend: Engine {
     ///
     /// ```rust
     /// use tenferro_cpu::{with_cpu_engine, CpuEngine};
-    /// use tenferro_linalg::{FullPivLuTruncation, LinalgBackend};
+    /// use tenferro_linalg::FullPivLuTruncation;
+    /// use tenferro_linalg::provider::LinalgBackend;
     /// use tenferro_tensor::{Tensor, TensorRead};
     ///
     /// // A rank-one 2 x 2 matrix stops after one pivot.
@@ -1054,7 +1069,7 @@ pub trait LinalgBackend: Engine {
     /// # Examples
     ///
     /// ```rust
-    /// use tenferro_linalg::LinalgBackend;
+    /// use tenferro_linalg::provider::LinalgBackend;
     /// use tenferro_cpu::{with_cpu_engine, CpuEngine};
     /// use tenferro_tensor::{TensorRead, TensorView, TypedTensor};
     ///
@@ -1181,7 +1196,7 @@ pub trait LinalgBackend: Engine {
     ///
     /// ```rust
     /// use tenferro_cpu::{with_cpu_engine, CpuEngine};
-    /// use tenferro_linalg::LinalgBackend;
+    /// use tenferro_linalg::provider::LinalgBackend;
     /// use tenferro_tensor::{Tensor, TensorRead};
     ///
     /// let a = Tensor::from_vec_col_major(vec![2, 2], vec![2.0_f64, 0.0, 0.0, 3.0])?;
@@ -1250,7 +1265,7 @@ pub trait LinalgBackend: Engine {
     ///
     /// ```rust
     /// use tenferro_cpu::{with_cpu_engine, CpuEngine};
-    /// use tenferro_linalg::LinalgBackend;
+    /// use tenferro_linalg::provider::LinalgBackend;
     /// use tenferro_tensor::{Tensor, TensorRead, TensorWrite};
     ///
     /// let a = Tensor::from_vec_col_major(vec![2, 2], vec![2.0_f64, 0.0, 0.0, 4.0])?;

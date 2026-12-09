@@ -621,7 +621,7 @@ reason = "Baseline when the check entered CI (#2943): twin present on main, not 
 [[allow]]
 kind = "body"
 left = "crates/tenferro-fft/src/lib.rs::with_fft_exec_session"
-right = "crates/tenferro-linalg/src/backend.rs::with_linalg_backend"
+right = "crates/tenferro-linalg/src/provider.rs::with_linalg_backend"
 reason = "Baseline when the check entered CI (#2943): twin present on main, not yet reviewed individually. Resolve and delete this entry; do not add new ones without review."
 
 [[allow]]

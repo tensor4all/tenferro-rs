@@ -3,7 +3,7 @@ use std::ops::Range;
 
 use tenferro_tensor::{Engine, Tensor};
 
-use crate::backend::{with_linalg_backend, CompactQrResult};
+use crate::provider::{with_linalg_backend, CompactQrResult};
 use crate::QrOptions;
 
 /// Opaque compact Householder QR state.

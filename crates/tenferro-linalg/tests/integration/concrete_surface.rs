@@ -1,9 +1,10 @@
 use num_complex::Complex64;
 use tenferro_cpu::CpuEngine;
+use tenferro_linalg::provider::LinalgBackend;
 use tenferro_linalg::{
-    CholeskyOptions, Eig, EighBatchPolicy, EighOptions, KeepDims, LinalgBackend, LinalgOps, MatOp,
-    NormOptions, NormOrd, PinvOptions, Qr, QrOptions, RankRevealingQrOptions, Slogdet, Svd,
-    SvdOptions, TriangularSolveOptions, Uplo,
+    CholeskyOptions, Eig, EighBatchPolicy, EighOptions, KeepDims, LinalgOps, MatOp, NormOptions,
+    NormOrd, PinvOptions, Qr, QrOptions, RankRevealingQrOptions, Slogdet, Svd, SvdOptions,
+    TriangularSolveOptions, Uplo,
 };
 use tenferro_tensor::{AxisVec, Dest, Tensor, TensorRead, TensorScalar, TypedTensor};
 

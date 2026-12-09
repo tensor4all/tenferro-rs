@@ -424,6 +424,8 @@ fn parse_exception(input: ParseStream<'_>) -> syn::Result<Exception> {
     let mut verification = None;
     let mut exit_condition = None;
     let mut status = None;
+    let mut distinct_from = None;
+    let mut alias_of = None;
     while !input.is_empty() {
         let key: Ident = input.parse()?;
         input.parse::<Token![:]>()?;
@@ -436,6 +438,8 @@ fn parse_exception(input: ParseStream<'_>) -> syn::Result<Exception> {
             "verification" => set(&mut verification, &key, input.parse::<LitStr>()?)?,
             "exit_condition" => set(&mut exit_condition, &key, input.parse::<LitStr>()?)?,
             "status" => set(&mut status, &key, input.parse::<Ident>()?)?,
+            "distinct_from" => set(&mut distinct_from, &key, input.parse::<LitStr>()?)?,
+            "alias_of" => set(&mut alias_of, &key, input.parse::<LitStr>()?)?,
             other => {
                 return Err(syn::Error::new_spanned(
                     &key,
@@ -444,6 +448,12 @@ fn parse_exception(input: ParseStream<'_>) -> syn::Result<Exception> {
             }
         }
         end_key(input)?;
+    }
+    if let (Some(_), Some(alias)) = (&distinct_from, &alias_of) {
+        return Err(syn::Error::new_spanned(
+            alias,
+            format!("exception `{id}` declares both `distinct_from` and `alias_of`; a symbol is one or the other"),
+        ));
     }
     Ok(Exception {
         symbols: need(symbols, &id, "symbols")?,
@@ -454,6 +464,8 @@ fn parse_exception(input: ParseStream<'_>) -> syn::Result<Exception> {
         verification: need(verification, &id, "verification")?,
         exit_condition: need(exit_condition, &id, "exit_condition")?,
         status: need(status, &id, "status")?,
+        distinct_from,
+        alias_of,
         id,
     })
 }

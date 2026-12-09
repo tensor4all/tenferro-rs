@@ -3,7 +3,7 @@
 This file keeps the historical `linalg-prims.md` name, but the current
 workspace no longer has a separate `tenferro-linalg-prims` crate. The
 backend-facing tensor linalg contracts are owned by
-`tenferro-linalg::backend::LinalgBackend` and implemented by backend crates
+`tenferro-linalg::provider::LinalgBackend` and implemented by backend crates
 such as `tenferro-cpu` and `tenferro-gpu`.
 
 ## Why This Crate Exists

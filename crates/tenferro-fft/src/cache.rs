@@ -22,7 +22,7 @@ pub const DEFAULT_FFT_PLAN_CACHE_CAPACITY: usize = 64;
 
 /// Select the private CPU RustFFT plan entries in an extension runtime cache.
 ///
-/// Other [`crate::FftBackend`] implementations use distinct cache names in the
+/// Other [`crate::provider::FftBackend`] implementations use distinct cache names in the
 /// same FFT extension family.
 ///
 /// # Examples
@@ -44,7 +44,7 @@ pub const fn fft_plan_cache_selector() -> ExtensionCacheSelector {
 /// Bounded, caller-owned typed cache for backend FFT plans and workspaces.
 ///
 /// [`crate::FftExecutor`] owns one cache and passes its store to every
-/// [`crate::FftBackend`] through [`crate::FftExecutionCache`]. Backends retain
+/// [`crate::provider::FftBackend`] through [`crate::provider::FftExecutionCache`]. Backends retain
 /// private `Send + Sync + 'static` values under their own
 /// [`ExtensionCacheKey`] namespace. Entry limits, LRU eviction, clearing,
 /// aggregate entry counts, and retained-byte accounting apply uniformly to CPU

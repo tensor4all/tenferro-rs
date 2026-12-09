@@ -272,6 +272,17 @@ let _ = 1;
                 exit_condition: "v1.0";
                 status: retired;
             }
+            E09 {
+                symbols: ["dummy::Session::norm_squared"];
+                scope: "squared norm";
+                category: "metadata | method";
+                owner_module: "dummy::session";
+                reason: "returns the square without the root";
+                verification: "unit test";
+                exit_condition: "kept";
+                status: retained;
+                distinct_from: "norm";
+            }
         }
     }
 }
@@ -434,7 +445,7 @@ fn metadata_holds_declared_data() {
         API_OPS[0].errors,
         ["Validation", "NumericalFailure(NonConvergence)"]
     );
-    assert_eq!(API_EXCEPTIONS.len(), 1);
+    assert_eq!(API_EXCEPTIONS.len(), 2);
     let e = &API_EXCEPTIONS[0];
     assert_eq!(e.id, "E08");
     assert_eq!(e.status, "retired");
@@ -461,6 +472,8 @@ fn markdown_has_table_rows_and_exceptions() {
         "| ID | Status | Symbols | Scope | Category | Owner | Reason | Verification | Exit condition |"
     ));
     assert!(md.contains("| E08 | retired |"));
+    // A `distinct_from` declaration (#3017) leads the row's reason.
+    assert!(md.contains("| Distinct from `norm`: returns the square without the root |"));
     assert!(md.contains("legacy \\| wrapper"));
 }
 

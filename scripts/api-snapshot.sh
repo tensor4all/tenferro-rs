@@ -36,6 +36,9 @@ toolchain="${API_SNAPSHOT_TOOLCHAIN:-nightly-2026-07-18}"
 # that widens the documented public surface; a crate with one row has no default
 # feature set, so its default build and its docs.rs build document the same
 # surface (tenferro-cpu's `ledger`/`route-report` only gate `#[doc(hidden)]` items).
+# tenferro-mpi is built twice: its `system` backend needs system MPI headers and
+# libclang, so the docs.rs feature set (`runtime`) is the documented row and the
+# `default` row proves the crate also builds without MPI at all.
 COMBOS=(
     "tenferro-tensor-core default -"
     "tenferro-tensor default -"
@@ -61,7 +64,45 @@ COMBOS=(
     "tenferro-linalg autodiff-cuda autodiff,cuda"
     "tenferro-fft default -"
     "tenferro-fft autodiff-cuda-fftw autodiff,cuda,fftw"
+    "tenferro-mpi default -"
+    "tenferro-mpi runtime runtime"
+    "tenferro-hdf5 default -"
+    "tenferro-hdf5 hdf5 hdf5"
 )
+
+# API_SNAPSHOT_TOLERATE_MISSING=1 skips a row whose package or feature this
+# revision does not have. The `api-surface` job sets it for the merge-base
+# worktree, which runs this script with the pull request's COMBOS against the
+# merge base's manifests: a pull request that adds a published crate or a
+# feature must not fail the job on the half that cannot build what it added. A
+# row this revision does have is still compiled, so a real build error fails.
+if [ "${API_SNAPSHOT_TOLERATE_MISSING:-0}" = 1 ]; then
+    mapfile -t COMBOS < <(
+        printf '%s\n' "${COMBOS[@]}" | python3 -c '
+import json, subprocess, sys
+meta = json.loads(
+    subprocess.run(
+        ["cargo", "metadata", "--no-deps", "--format-version", "1"],
+        capture_output=True, text=True, check=True,
+    ).stdout
+)
+have = {p["name"]: set(p["features"]) for p in meta["packages"]}
+for line in sys.stdin:
+    line = line.rstrip("\n")
+    crate, suffix, features = line.split()
+    if crate not in have:
+        print(f"api-snapshot: skip {crate} ({suffix}): not in this revision", file=sys.stderr)
+        continue
+    if features != "-" and not set(features.split(",")) <= have[crate]:
+        print(
+            f"api-snapshot: skip {crate} ({suffix}): no feature {features} in this revision",
+            file=sys.stderr,
+        )
+        continue
+    sys.stdout.write(line + "\n")
+'
+    )
+fi
 
 # API_SNAPSHOT_OUT_DIR keeps the generated surface in that directory (the
 # `api-surface` job diffs it against the merge base, #2943);

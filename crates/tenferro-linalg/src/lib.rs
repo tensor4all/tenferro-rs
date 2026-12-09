@@ -174,7 +174,6 @@ compile_error!(
 #[cfg(feature = "autodiff")]
 mod ad;
 mod api;
-pub mod backend;
 mod cpu;
 mod dtype;
 #[cfg(feature = "autodiff")]
@@ -193,6 +192,7 @@ mod householder;
 mod lane;
 mod options;
 pub mod prelude;
+pub mod provider;
 mod rank_revealing_qr;
 mod results;
 /// Binary einsum contraction on ROCm through rocBLAS GEMM (#2489 M4).
@@ -217,7 +217,6 @@ pub use ad::support::{
 #[cfg_attr(docsrs, doc(cfg(feature = "autodiff")))]
 pub use api::EagerLinalgOps;
 pub use api::{LinalgOps, LinalgRepr, TracedLinalgOps};
-pub use backend::LinalgBackend;
 pub use eig_normalize::normalize_eig_vectors;
 pub use error::{Error, Result};
 pub use extension::{extension_module, LINALG_EXTENSION_FAMILY_ID};

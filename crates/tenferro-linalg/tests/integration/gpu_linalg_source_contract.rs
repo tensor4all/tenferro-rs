@@ -150,7 +150,7 @@ fn compact_householder_cuda_uses_incremental_device_native_paths() {
 
 #[test]
 fn qr_options_routes_owned_read_and_typed_surfaces_through_backend_hooks() {
-    let backend = read_workspace_source("tenferro-linalg/src/backend.rs");
+    let backend = read_workspace_source("tenferro-linalg/src/provider.rs");
     assert!(backend.contains("fn qr_with_options_read("));
     let tensor_ext = tensor_ext_source();
     assert!(tensor_ext.contains("backend.qr_with_options_read("));

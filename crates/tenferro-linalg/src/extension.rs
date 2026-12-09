@@ -11,12 +11,12 @@ use tenferro_tensor::{DType, Engine, Error, ErrorKind, Tensor, TensorRead};
 #[cfg(feature = "cuda")]
 use tenferro_gpu::cuda::raw::with_cuda_engine;
 
-use crate::backend::LinalgBackend;
 use crate::flags::Uplo;
 use crate::options::{
     EighBatchPolicy, EighDriver, EighGauge, EighOptions, QrGauge, QrOptions, SvdDriver, SvdGauge,
     SvdOptions,
 };
+use crate::provider::LinalgBackend;
 use crate::results::positional::Positional;
 use crate::RankRevealingQrOptions;
 

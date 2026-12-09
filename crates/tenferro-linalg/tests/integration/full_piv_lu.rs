@@ -1,6 +1,6 @@
 use num_complex::{Complex32, Complex64};
 use tenferro_cpu::CpuEngine;
-use tenferro_linalg::LinalgBackend;
+use tenferro_linalg::provider::LinalgBackend;
 use tenferro_tensor::{DType, DotGeneralConfig, Tensor, TensorDot, TensorStructural, TypedTensor};
 
 use super::support;

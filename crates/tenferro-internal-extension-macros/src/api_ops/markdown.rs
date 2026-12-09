@@ -92,6 +92,11 @@ pub(crate) fn render(reg: &Registry) -> String {
         );
         out.push_str("|---|---|---|---|---|---|---|---|---|\n");
         for e in &reg.exceptions {
+            let declaration = match (&e.distinct_from, &e.alias_of) {
+                (Some(op), _) => format!("Distinct from `{}`: ", op.value()),
+                (None, Some(op)) => format!("Alias of `{}`: ", op.value()),
+                (None, None) => String::new(),
+            };
             let symbols = e
                 .symbols
                 .iter()
@@ -106,7 +111,7 @@ pub(crate) fn render(reg: &Registry) -> String {
                 esc(&e.scope.value()),
                 esc(&e.category.value()),
                 esc(&e.owner_module.value()),
-                esc(&e.reason.value()),
+                esc(&format!("{declaration}{}", e.reason.value())),
                 esc(&e.verification.value()),
                 esc(&e.exit_condition.value()),
             ));

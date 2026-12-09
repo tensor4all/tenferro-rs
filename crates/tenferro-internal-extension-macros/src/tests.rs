@@ -100,13 +100,13 @@ fn extension_runtime_macro_accepts_custom_backend_bound() {
         family_id = LINALG_EXTENSION_FAMILY_ID,
         op_type = LinalgExtensionOp,
         execute_reads = execute_linalg_extension_reads,
-        backend_bound = crate::backend::LinalgBackend,
+        backend_bound = crate::provider::LinalgBackend,
     });
     let source = tokens
         .expect("custom backend bound should generate")
         .to_string();
 
-    assert!(source.contains("impl < B : crate :: backend :: LinalgBackend + 'static >"));
+    assert!(source.contains("impl < B : crate :: provider :: LinalgBackend + 'static >"));
 }
 
 #[test]

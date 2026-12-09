@@ -199,7 +199,7 @@ pub(super) fn lu_solve_prepared_entered(
         tenferro_tensor::DType::C32 => solve_as!(Complex32),
         #[cfg(feature = "dtype-c64")]
         tenferro_tensor::DType::C64 => solve_as!(Complex64),
-        other => Err(crate::backend::unsupported_dtype(OP, other)),
+        other => Err(crate::provider::unsupported_dtype(OP, other)),
     }
 }
 
@@ -238,6 +238,6 @@ pub(super) fn lu_factor_solve_entered(
         tenferro_tensor::DType::C32 => factor_solve_as!(Complex32),
         #[cfg(feature = "dtype-c64")]
         tenferro_tensor::DType::C64 => factor_solve_as!(Complex64),
-        other => Err(crate::backend::unsupported_dtype(OP, other)),
+        other => Err(crate::provider::unsupported_dtype(OP, other)),
     }
 }

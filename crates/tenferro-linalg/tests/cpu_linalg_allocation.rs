@@ -22,7 +22,8 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 use num_complex::Complex64;
 use tenferro_cpu::{with_cpu_engine, CpuEngine};
-use tenferro_linalg::{LinalgBackend, LinalgOps, RankRevealingQrOptions, TriangularSolveOptions};
+use tenferro_linalg::provider::LinalgBackend;
+use tenferro_linalg::{LinalgOps, RankRevealingQrOptions, TriangularSolveOptions};
 use tenferro_tensor::{Engine, Tensor, TypedTensor};
 
 /// Counts allocations and live bytes while armed.

@@ -326,7 +326,8 @@ continue to describe entries actually owned through `FftExecutionCache`.
 
 A new FFT backend implementation must:
 
-1. implement `FftBackend` in the crate that owns the backend integration;
+1. implement `FftBackend` (`tenferro_fft::provider::FftBackend`) in the crate
+   that owns the backend integration;
 2. validate that the input placement and layout are supported without moving
    the tensor;
 3. consume only validated request facts from `FftPlanSpec`;

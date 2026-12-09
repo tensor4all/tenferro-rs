@@ -28,12 +28,12 @@ pub(crate) use linalg::ensure_device_resident_read;
 use tenferro_gpu::cuda::CudaEngine;
 use tenferro_tensor::{Tensor, TensorRead, TensorView};
 
-use crate::backend::{unsupported_dtype, LinalgBackend};
 use crate::error::gpu_error;
 use crate::options::{
     apply_eigh_gauge, apply_svd_gauge, eigh_uplo_operand, validate_derivative_eps, EighBatchPolicy,
     EighDriver, EighOptions, SvdDriver, SvdOptions,
 };
+use crate::provider::{unsupported_dtype, LinalgBackend};
 use crate::results::positional::{GaugeInPlace, Positional};
 use crate::{
     Eig, Eigh, FullPivLu, Lu, LuFactor, Qr, QrOptions, RankRevealingQrOptions,
@@ -480,7 +480,7 @@ impl LinalgBackend for CudaEngine {
     fn householder_qr(
         &mut self,
         input: &Tensor,
-    ) -> tenferro_tensor::Result<crate::backend::CompactQrResult> {
+    ) -> tenferro_tensor::Result<crate::provider::CompactQrResult> {
         linalg::householder_qr(self, input)
     }
 
@@ -488,7 +488,7 @@ impl LinalgBackend for CudaEngine {
         &mut self,
         q: &Tensor,
         r: &Tensor,
-    ) -> tenferro_tensor::Result<crate::backend::CompactQrResult> {
+    ) -> tenferro_tensor::Result<crate::provider::CompactQrResult> {
         linalg::householder_qr_from_factors(self, q, r)
     }
 
@@ -497,7 +497,7 @@ impl LinalgBackend for CudaEngine {
         packed: &Tensor,
         coeff: &Tensor,
         block: &Tensor,
-    ) -> tenferro_tensor::Result<crate::backend::CompactQrResult> {
+    ) -> tenferro_tensor::Result<crate::provider::CompactQrResult> {
         linalg::householder_qr_append(self, packed, coeff, block)
     }
 

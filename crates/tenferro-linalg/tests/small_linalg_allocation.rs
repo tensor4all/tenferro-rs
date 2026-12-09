@@ -18,7 +18,7 @@ use std::alloc::{GlobalAlloc, Layout, System};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 use tenferro_cpu::{with_cpu_engine, CpuEngine};
-use tenferro_linalg::LinalgBackend;
+use tenferro_linalg::provider::LinalgBackend;
 use tenferro_tensor::{Engine, Tensor, TypedTensor};
 
 struct CountingAllocator;

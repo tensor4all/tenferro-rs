@@ -304,7 +304,7 @@ REPOSITORY_RULES.md「Wrapper DRY And Codegen」が求めることも守りま�
 | E07 | `TraceValue` の einsum 入口 | **退役**（§6.4）。表には履歴として残す |
 | E08 | `*_with_exec` 自由関数 6 本 | **退役**。P7 で4条件を確かめた。レーンと借用エンジンに置き換える（§5.6）。表には履歴として残す |
 | E09 | パーサーとプランナーの領域エラー、所有権を返す失敗 | 存続 |
-| E10 | **[本書で決定・追加]** バックエンド trait（`Engine`、`TensorDot`、`LinalgBackend`、`FftBackend` など）と、その `*_read_into_accum` フック | op 文法の対象外。provider 向けの契約として別に扱う |
+| E10 | **[本書で決定・追加]** バックエンド trait（`Engine`、`TensorDot`、`LinalgBackend`、`FftBackend` など）と、その `*_read_into_accum` フック | op 文法の対象外。provider 向けの契約として別に扱う。**[#3017 で決定 (a)]** ファミリーの provider trait は `provider` モジュールに置き、crate root と `prelude` から外す（`Engine` は文法の `exec` 型なので `prelude` に残す）。新しいフック名は `op` + `_read` [`_into` [`_accum`]] に従う |
 
 例外表のエントリは、モジュール単位ではなく、具体的なシンボルの名前で書きます。
 
@@ -341,7 +341,8 @@ REPOSITORY_RULES.md「Wrapper DRY And Codegen」が求めることも守りま�
 ### 5.1 消すもの
 
 - トレイト：`TensorLinalgExt`、`TensorReadLinalgExt`、`TypedTensorLinalgExt`、`TracedTensorLinalgExt`、`TraceContextLinalgExt`、`EagerSessionLinalgExt`、`EagerTensorLinalgExt`。
-- 名前：`*_read`、`svd_full`、`svd_with_options`、`qr_with_options`、`eigh_with_options`、`pinv_with_rtol`、`solve_read_into`。
+- 名前（利用者向けのトレイトと受け手から）：`*_read`、`pinv_with_rtol`、`solve_read_into`。
+- **[#3017 で決定 (a)]** provider フック（`LinalgBackend` の `svd_full`、`svd_with_options`、`qr_with_options`、`eigh_with_options` など、E10）は消さずに**移します**。`LinalgBackend` は `tenferro_linalg::provider` に置き、crate root と `prelude` からは外します。既存のフック名とシグネチャはそのまま残り（grandfather）、新しく足すフックの名前は `op` + `_read` [`_into` [`_accum`]] に従います。`scripts/check-api-added-names.py` が PR ごとに検査します。`svd_full`/`svd_with_options` を `svd_read(.., &SvdOptions)` にまとめるかは後続の判断で、この節の前提ではありません。まとめない場合は例外行の `distinct_from` として記録します。
 - タプル別名（§3.5）と `prelude` 内の旧トレイト。
 
 ### 5.2 作るもの
@@ -642,7 +643,7 @@ rg -n 'TensorLinalgExt|TensorReadLinalgExt|TypedTensorLinalgExt|TraceContextLina
   --glob '!docs/plans/**' --glob '!docs/design/api-2552-convergence/**' --glob '!docs/worklogs/**' --glob '!api/**'
 ```
 
-`docs/plans/` と `docs/worklogs/` は履歴なので、書き換えません（AGENTS.md）。
+`docs/plans/` と `docs/worklogs/` は履歴なので、書き換えません（AGENTS.md）。provider フック（E10、§5.1、#3017 の決定 (a)）として残る `svd_full` や `*_read_into_accum` と、その実装（`provider` モジュールとバックエンドの `impl`）に当たる行は、旧名の残りではありません。
 
 ---
 

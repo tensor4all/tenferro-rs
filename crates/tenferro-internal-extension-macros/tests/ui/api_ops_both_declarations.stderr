@@ -1,0 +1,5 @@
+error: exception `E01` declares both `distinct_from` and `alias_of`; a symbol is one or the other
+  --> tests/ui/api_ops_both_declarations.rs:23:23
+   |
+23 |             alias_of: "o";
+   |                       ^^^
