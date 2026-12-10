@@ -35,6 +35,14 @@ struct Fake {
     done: BTreeSet<u64>,
     /// Fallback allocations and their sizes.
     allocations: BTreeMap<u64, u64>,
+    /// One-shot injected failure: let this many `create_phys` calls through, then report
+    /// out of memory once. It makes the allocator's out-of-memory path run while the device
+    /// still has room, which is the only way to see what the recovery and its retry do.
+    fail_create_after: Option<usize>,
+    /// One-shot injected failure: let this many `map` calls through, then fail once. It makes
+    /// `map_range` roll back the pages it had mapped, so their chunks reach the idle list
+    /// while capacity is free.
+    fail_map_after: Option<usize>,
     calls: Vec<Call>,
 }
 
@@ -50,6 +58,8 @@ impl Fake {
             next_event: 1,
             done: BTreeSet::new(),
             allocations: BTreeMap::new(),
+            fail_create_after: None,
+            fail_map_after: None,
             calls: Vec::new(),
         }
     }
@@ -86,6 +96,26 @@ impl Fake {
             })
             .collect()
     }
+
+    fn maps(&self) -> Vec<(u64, u64, u64)> {
+        self.calls
+            .iter()
+            .filter_map(|c| match c {
+                Call::Map(va, bytes, phys) => Some((*va, *bytes, *phys)),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// Fail the `map` call after the next `after` ones succeeded.
+    fn fail_map_after(&mut self, after: usize) {
+        self.fail_map_after = Some(after);
+    }
+
+    /// Fail `create_phys` after the next `after` calls succeeded.
+    fn fail_create_after(&mut self, after: usize) {
+        self.fail_create_after = Some(after);
+    }
 }
 
 impl VmmBackend for Fake {
@@ -117,6 +147,16 @@ impl VmmBackend for Fake {
     }
 
     fn create_phys(&mut self, bytes: u64) -> Result<u64, BackendError> {
+        match self.fail_create_after {
+            Some(0) => {
+                self.fail_create_after = None;
+                return Err(BackendError::OutOfMemory {
+                    call: "create_phys",
+                });
+            }
+            Some(left) => self.fail_create_after = Some(left - 1),
+            None => {}
+        }
         if self.live + bytes > self.capacity {
             return Err(BackendError::OutOfMemory {
                 call: "create_phys",
@@ -136,6 +176,17 @@ impl VmmBackend for Fake {
 
     fn map(&mut self, va: u64, bytes: u64, phys: &u64) -> Result<(), BackendError> {
         self.calls.push(Call::Map(va, bytes, *phys));
+        match self.fail_map_after {
+            Some(0) => {
+                self.fail_map_after = None;
+                return Err(BackendError::Driver {
+                    call: "map",
+                    detail: "the test asked for a failure".to_string(),
+                });
+            }
+            Some(left) => self.fail_map_after = Some(left - 1),
+            None => {}
+        }
         Ok(())
     }
 
@@ -199,6 +250,34 @@ const OTHER: StreamKey = 9;
 fn allocator(capacity_pages: u64, total_pages: u64) -> Allocator<Fake> {
     Allocator::new(Fake::vmm(capacity_pages * GRAN, total_pages * GRAN))
         .expect("the fake reports its granularity")
+}
+
+/// The index of the first call matching `what`.
+fn first(calls: &[Call], what: &str, matches: impl Fn(&Call) -> bool) -> usize {
+    calls
+        .iter()
+        .position(matches)
+        .unwrap_or_else(|| panic!("no {what} call in {calls:?}"))
+}
+
+/// The index of the last call matching `what`.
+fn last(calls: &[Call], what: &str, matches: impl Fn(&Call) -> bool) -> usize {
+    calls
+        .iter()
+        .rposition(matches)
+        .unwrap_or_else(|| panic!("no {what} call in {calls:?}"))
+}
+
+/// Assert that the call at `earlier` precedes the one at `later`, naming both.
+fn before(calls: &[Call], earlier: (&str, usize), later: (&str, usize)) {
+    assert!(
+        earlier.1 < later.1,
+        "{} at {} must precede {} at {} in {calls:?}",
+        earlier.0,
+        earlier.1,
+        later.0,
+        later.1
+    );
 }
 
 #[test]
@@ -288,6 +367,60 @@ fn set_access_is_called_once_per_contiguous_run_of_new_pages() {
 }
 
 #[test]
+fn set_access_is_two_calls_when_one_request_maps_two_runs_around_a_mapped_page() {
+    // Sixteen pages of memory. Pages 0 and 1 (a's) end up unmapped, pages 2 and 3 (b's) stay
+    // mapped, and pages 4 and 5 (c's) end up unmapped, all inside the one free range the last
+    // request is served from. `e` keeps c's range apart from the tail, so that freeing c leaves
+    // it as a range of its own instead of coalescing it with the empty tail.
+    let mut alloc = allocator(16, 16);
+    let a = alloc.allocate(S, 2 * GRAN).expect("fits");
+    let b = alloc.allocate(S, 2 * GRAN).expect("fits");
+    let c = alloc.allocate(S, 2 * GRAN).expect("fits");
+    let e = alloc.allocate(S, 2 * GRAN).expect("fits");
+    alloc.free(a).expect("live");
+    alloc.free(c).expect("live");
+    // The out-of-memory path unmaps the free pages of `a` and `c` and keeps `b`'s mapped; the
+    // failure is injected so that the device keeps room for the retry and for the request
+    // below. `b` is then freed, so the three ranges coalesce into one hole-punched free range.
+    alloc.backend_mut().fail_create_after(1);
+    let d = alloc.allocate(S, 4 * GRAN).expect("the retry fits");
+    assert_eq!(d, e + 2 * GRAN);
+    assert_eq!(alloc.stats().oom_recoveries, 1);
+    assert_eq!(
+        alloc.backend().unmaps(),
+        5,
+        "the failed attempt's one page, a's two and c's two"
+    );
+    alloc.free(b).expect("live");
+
+    // Pages 2 and 3 of `a`'s range are still mapped and must not be mapped or touched again.
+    let set_access_before = alloc.backend().set_access().len();
+    let maps_before = alloc.backend().maps().len();
+    let creates_before = alloc.backend().creates();
+    assert_eq!(alloc.allocate(S, 6 * GRAN).expect("fits"), a);
+    let calls = &alloc.backend().calls;
+    assert_eq!(
+        alloc.backend().set_access()[set_access_before..],
+        [(a, 2 * GRAN), (a + 4 * GRAN, 2 * GRAN)],
+        "one set_access per run of new pages, and none across the mapped pages 2 and 3: {calls:?}"
+    );
+    assert_eq!(
+        alloc.backend().maps()[maps_before..]
+            .iter()
+            .map(|&(va, _, _)| va)
+            .collect::<Vec<_>>(),
+        vec![a, a + GRAN, a + 4 * GRAN, a + 5 * GRAN],
+        "only the unmapped pages are mapped: {calls:?}"
+    );
+    assert_eq!(
+        alloc.backend().creates(),
+        creates_before + 3,
+        "one page came from the idle list: {calls:?}"
+    );
+    assert_eq!(alloc.stats().mapped_bytes, 12 * GRAN);
+}
+
+#[test]
 fn out_of_memory_unmaps_free_pages_and_maps_them_where_the_request_fits() {
     // Six pages of memory in a sixteen-page address space.
     let mut alloc = allocator(6, 16);
@@ -312,6 +445,43 @@ fn out_of_memory_unmaps_free_pages_and_maps_them_where_the_request_fits() {
     assert_eq!(alloc.backend().releases(), 0, "the retry succeeded");
     assert_eq!(stats.mapped_bytes, 6 * GRAN);
     assert_eq!(stats.idle_chunk_bytes, 0);
+    // The order is the safety argument: a page is unmapped only after the stream that ran work
+    // on it was synchronized, and the retry maps the freed pages only after they are unmapped.
+    // The two unmaps before the synchronize are the failed attempt's own rollback.
+    let sync = first(calls, "synchronize", |c| matches!(c, Call::Sync(_)));
+    let rollback = last(
+        calls,
+        "rollback unmap",
+        |c| matches!(c, Call::Unmap(va, _) if *va == big || *va == big + GRAN),
+    );
+    before(calls, ("rollback unmap", rollback), ("synchronize", sync));
+    let recovery_unmap = first(
+        calls,
+        "recovery unmap",
+        |c| matches!(c, Call::Unmap(va, _) if *va == a || *va == a + GRAN),
+    );
+    for page in [a, a + GRAN] {
+        before(
+            calls,
+            ("synchronize", sync),
+            (
+                "recovery unmap",
+                first(
+                    calls,
+                    "recovery unmap",
+                    |c| matches!(c, Call::Unmap(va, _) if *va == page),
+                ),
+            ),
+        );
+    }
+    before(
+        calls,
+        ("recovery unmap", recovery_unmap),
+        (
+            "retry map",
+            last(calls, "retry map", |c| matches!(c, Call::Map(..))),
+        ),
+    );
 }
 
 #[test]
@@ -370,6 +540,63 @@ fn the_out_of_memory_path_waits_for_pending_events() {
     assert_eq!(b, a);
     assert_eq!(alloc.backend().count(|c| matches!(c, Call::Wait(1))), 1);
     assert_eq!(alloc.backend().creates(), 2);
+    // Waiting for the pending event comes first, the stream drain second, and the unmap of the
+    // freed pages after both.
+    let calls = &alloc.backend().calls;
+    let wait = first(calls, "event wait", |c| matches!(c, Call::Wait(_)));
+    let sync = first(calls, "synchronize", |c| matches!(c, Call::Sync(_)));
+    let recovery_unmap = first(calls, "recovery unmap", |c| matches!(c, Call::Unmap(..)));
+    let retry_map = last(calls, "retry map", |c| matches!(c, Call::Map(..)));
+    before(calls, ("event wait", wait), ("synchronize", sync));
+    before(
+        calls,
+        ("synchronize", sync),
+        ("recovery unmap", recovery_unmap),
+    );
+    before(
+        calls,
+        ("recovery unmap", recovery_unmap),
+        ("retry map", retry_map),
+    );
+}
+
+#[test]
+fn a_mapping_takes_a_chunk_from_the_idle_list_before_creating_one() {
+    // The device has room for many more chunks, so a `create_phys`-before-idle
+    // implementation would succeed here and be visible: the rollback of a failed `map` is what
+    // puts chunks on the idle list.
+    let mut alloc = allocator(16, 16);
+    alloc.backend_mut().fail_map_after(2);
+    let error = alloc
+        .allocate(S, 4 * GRAN)
+        .expect_err("the fake failed the third map");
+    assert!(
+        matches!(
+            error,
+            AllocError::Backend(BackendError::Driver { call: "map", .. })
+        ),
+        "expected the injected map failure, got {error:?}"
+    );
+    // Pages 0 and 1 were rolled back and the third page's chunk never got mapped: three chunks
+    // are idle, nothing is mapped, and no physical memory was released.
+    assert_eq!(alloc.backend().creates(), 3);
+    assert_eq!(alloc.backend().unmaps(), 2);
+    assert_eq!(alloc.backend().releases(), 0);
+    let stats = alloc.stats();
+    assert_eq!(stats.mapped_bytes, 0);
+    assert_eq!(stats.idle_chunk_bytes, 3 * GRAN);
+    // The next page takes the most recently idled chunk (3, 1, 2 pushed in that order) and
+    // creates nothing.
+    let a = alloc.allocate(S, GRAN).expect("fits");
+    let calls = &alloc.backend().calls;
+    assert_eq!(alloc.backend().creates(), 3, "no new chunk: {calls:?}");
+    assert_eq!(
+        alloc.backend().maps().last(),
+        Some(&(a, GRAN, 2)),
+        "the page was mapped from the idle list: {calls:?}"
+    );
+    assert_eq!(alloc.stats().idle_chunk_bytes, 2 * GRAN);
+    assert_eq!(alloc.stats().mapped_bytes, GRAN);
 }
 
 #[test]
@@ -444,6 +671,13 @@ fn without_vmm_plain_allocations_split_coalesce_and_are_freed_on_out_of_memory()
     assert_eq!(alloc.backend().count(|c| matches!(c, Call::Free(_))), 1);
     assert_eq!(alloc.stats().oom_recoveries, 1);
     assert_eq!(alloc.stats().reserved_bytes, 4 * GRAN);
+    // The cache is given back after the stream drain and before the retry's allocation.
+    let calls = &alloc.backend().calls;
+    let sync = first(calls, "synchronize", |c| matches!(c, Call::Sync(_)));
+    let freed = first(calls, "free", |c| matches!(c, Call::Free(_)));
+    let retry = last(calls, "retry alloc", |c| matches!(c, Call::Alloc(_)));
+    before(calls, ("synchronize", sync), ("free", freed));
+    before(calls, ("free", freed), ("retry alloc", retry));
 }
 
 #[test]

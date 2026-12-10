@@ -392,6 +392,23 @@ allocator instead. Tensor storage still comes from the pool, because
 `TENFERRO_CUDA_POOL_TRACE` also set, each new peak of mapped memory and the final
 counters (reserved, mapped, used, largest free, idle chunks) go to stderr.
 
+With the switch on, the two allocators share the device but not their caches, and
+neither gives memory back to the other:
+
+- Pages this allocator keeps mapped but free, and chunks on its idle list, are
+  invisible to the pool. `release_idle` and the out-of-memory unmap pass run
+  only when *this* allocator runs out of memory, so nothing gives those pages
+  back when a tensor allocation in the pool fails.
+- In the other direction, the out-of-memory path here does not trim the pool.
+
+So with `TENFERRO_CUDA_ALLOCATOR=vmm`, a tensor allocation can fail in the pool
+while free workspace pages are still mapped here, at a peak the default pool
+would handle. That is not evidence against this allocator, and an acceptance run
+must not read it that way. The plan limit is unaffected, because `available` in
+`cuda/cutensor.rs` adds this allocator's mapped-free and idle bytes. Giving the
+two allocators one memory budget needs either tensor storage routed through
+this allocator or a cross-pool trim, both later steps of #3030.
+
 Catalogue planners receive validated dtype/layout/operation metadata and
 produce the launch geometry. `cuda/dispatch.rs` calls the catalogue's `plan_*`
 functions, then marshals runtime arguments in the entry's ABI order.
