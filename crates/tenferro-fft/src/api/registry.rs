@@ -833,11 +833,11 @@ assert!((v - 1.0).abs() < 1e-12);
         dtypes: "`a`: f32, f64, Complex32 or Complex64. Complex inputs are transformed componentwise; the output dtype equals the input dtype.";
         layers: [concrete, traced, eager];
         into: [overwrite];
-        layout: "On CPU compact column-major inputs are read directly; non-leading axes use reusable per-lane gathers, while noncompact views use one full same-placement gather. CPU destinations must be compact column-major plain host storage; managed/backend destinations return Unsupported. Warmed executor calls avoid Rust heap allocation for plain host storage through inline metadata rank 8 while plans and scratch fit cache/pool limits. An installed FFTW provider and CUDA currently return Unsupported without silent fallback. Operands stay on their device; nothing is transferred.";
+        layout: "On CPU compact column-major inputs are read directly; non-leading axes use reusable per-lane gathers, while noncompact views use one full same-placement gather. CPU destinations must be compact column-major plain host storage; managed/backend destinations return Unsupported. Warmed executor calls avoid Rust heap allocation for plain host storage through inline metadata rank 8 while plans and scratch fit cache/pool limits. An installed FFTW provider runs each lane through its own `fftw_plan_r2r_1d` plan, with no RustFFT fallback; CUDA currently returns Unsupported. Operands stay on their device; nothing is transferred.";
         errors: [Validation, Unsupported];
         omissions: [
             "lanes (`CpuEngine::with_lanes`): an R2R transform on a lane engine returns `Unsupported`",
-            "FFTW provider and CUDA: return `Unsupported` in PR 1 until native providers are added"
+            "CUDA: returns `Unsupported` until a native provider is added (cuFFT has no DCT/DST)"
         ];
         example concrete: r#"use tenferro_cpu::CpuEngine;
 use tenferro_fft::{FftOps, R2rKind, R2rOptions};
@@ -906,11 +906,11 @@ assert_eq!(z.value()?.as_slice::<f64>()?, &[4.0, -2.0]);
         dtypes: "`a`: f32, f64, Complex32 or Complex64. Complex inputs are transformed componentwise; the output dtype equals the input dtype.";
         layers: [concrete, traced, eager];
         into: [overwrite];
-        layout: "On CPU compact column-major inputs are read directly; non-leading axes use reusable per-lane gathers, while noncompact views use one full same-placement gather. CPU destinations must be compact column-major plain host storage; managed/backend destinations return Unsupported. Warmed executor calls avoid Rust heap allocation for plain host storage through inline metadata rank 8 while plans, scratch and multi-axis intermediates fit cache/pool limits. An installed FFTW provider and CUDA currently return Unsupported without silent fallback. The transform runs one one-axis R2R transform per axis with per-axis scaling.";
+        layout: "On CPU compact column-major inputs are read directly; non-leading axes use reusable per-lane gathers, while noncompact views use one full same-placement gather. CPU destinations must be compact column-major plain host storage; managed/backend destinations return Unsupported. Warmed executor calls avoid Rust heap allocation for plain host storage through inline metadata rank 8 while plans, scratch and multi-axis intermediates fit cache/pool limits. An installed FFTW provider runs each lane through its own `fftw_plan_r2r_1d` plan, with no RustFFT fallback; CUDA currently returns Unsupported. The transform runs one one-axis R2R transform per axis with per-axis scaling.";
         errors: [Validation, Unsupported];
         omissions: [
             "lanes (`CpuEngine::with_lanes`): an R2R transform on a lane engine returns `Unsupported`",
-            "FFTW provider and CUDA: return `Unsupported` in PR 1 until native providers are added"
+            "CUDA: returns `Unsupported` until a native provider is added (cuFFT has no DCT/DST)"
         ];
         example concrete: r#"use tenferro_cpu::CpuEngine;
 use tenferro_fft::{FftOps, R2rKind, R2rnOptions};
@@ -979,11 +979,11 @@ assert_eq!(z.value()?.as_slice::<f64>()?, &[4.0, 0.0, 0.0, 0.0]);
         dtypes: "`a`: f32, f64, Complex32 or Complex64. Complex inputs are transformed componentwise; the output dtype equals the input dtype.";
         layers: [concrete, traced, eager];
         into: [overwrite];
-        layout: "On CPU compact column-major inputs are read directly; non-leading axes use reusable per-lane gathers, while noncompact views use one full same-placement gather. CPU destinations must be compact column-major plain host storage; managed/backend destinations return Unsupported. Warmed executor calls avoid Rust heap allocation for plain host storage through inline metadata rank 8 while plans and scratch fit cache/pool limits. An installed FFTW provider and CUDA currently return Unsupported without silent fallback. Operands stay on their device; nothing is transferred.";
+        layout: "On CPU compact column-major inputs are read directly; non-leading axes use reusable per-lane gathers, while noncompact views use one full same-placement gather. CPU destinations must be compact column-major plain host storage; managed/backend destinations return Unsupported. Warmed executor calls avoid Rust heap allocation for plain host storage through inline metadata rank 8 while plans and scratch fit cache/pool limits. An installed FFTW provider runs each lane through its own `fftw_plan_r2r_1d` plan, with no RustFFT fallback; CUDA currently returns Unsupported. Operands stay on their device; nothing is transferred.";
         errors: [Validation, Unsupported];
         omissions: [
             "lanes (`CpuEngine::with_lanes`): a DHT on a lane engine returns `Unsupported`",
-            "FFTW provider and CUDA: return `Unsupported` in PR 1 until native providers are added"
+            "CUDA: returns `Unsupported` until a native provider is added (cuFFT has no DCT/DST)"
         ];
         example concrete: r#"use tenferro_cpu::CpuEngine;
 use tenferro_fft::{DhtOptions, FftOps};
@@ -1052,11 +1052,11 @@ assert_eq!(z.value()?.as_slice::<f64>()?, &[4.0, -2.0]);
         dtypes: "`a`: f32, f64, Complex32 or Complex64. Complex inputs are transformed componentwise; the output dtype equals the input dtype.";
         layers: [concrete, traced, eager];
         into: [overwrite];
-        layout: "On CPU compact column-major inputs are read directly; non-leading axes use reusable per-lane gathers, while noncompact views use one full same-placement gather. CPU destinations must be compact column-major plain host storage; managed/backend destinations return Unsupported. Warmed executor calls avoid Rust heap allocation for plain host storage through inline metadata rank 8 while plans, scratch and multi-axis intermediates fit cache/pool limits. An installed FFTW provider and CUDA currently return Unsupported without silent fallback. The transform is the separable product of 1D DHTs along each resolved axis.";
+        layout: "On CPU compact column-major inputs are read directly; non-leading axes use reusable per-lane gathers, while noncompact views use one full same-placement gather. CPU destinations must be compact column-major plain host storage; managed/backend destinations return Unsupported. Warmed executor calls avoid Rust heap allocation for plain host storage through inline metadata rank 8 while plans, scratch and multi-axis intermediates fit cache/pool limits. An installed FFTW provider runs each lane through its own `fftw_plan_r2r_1d` plan, with no RustFFT fallback; CUDA currently returns Unsupported. The transform is the separable product of 1D DHTs along each resolved axis.";
         errors: [Validation, Unsupported];
         omissions: [
             "lanes (`CpuEngine::with_lanes`): a DHT on a lane engine returns `Unsupported`",
-            "FFTW provider and CUDA: return `Unsupported` in PR 1 until native providers are added"
+            "CUDA: returns `Unsupported` until a native provider is added (cuFFT has no DCT/DST)"
         ];
         example concrete: r#"use tenferro_cpu::CpuEngine;
 use tenferro_fft::{DhtnOptions, FftOps};

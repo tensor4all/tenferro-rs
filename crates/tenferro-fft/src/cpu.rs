@@ -71,7 +71,6 @@ impl FftBackend for CpuEngine {
             return self.execute_fft(&owned, spec, cache);
         }
         let mut plans = ExtensionFftPlanCache::for_engine(cache.store_mut(), self)?;
-        reject_fftw_r2r_or_dht(&mut plans, spec.operation())?;
         self.with_linalg_pool(|exec, buffers| {
             macro_rules! transform {
                 ($input:expr, $kind:ident, $variant:ident, $project:expr) => {
@@ -174,7 +173,6 @@ impl FftBackend for CpuEngine {
             return self.execute_fft_read_into(TensorRead::from_tensor(&owned), spec, cache, dest);
         }
         let mut plans = ExtensionFftPlanCache::for_engine(cache.store_mut(), self)?;
-        reject_fftw_r2r_or_dht(&mut plans, spec.operation())?;
         self.with_linalg_pool(|exec, buffers| {
             macro_rules! write_slice {
                 ($output_type:ty, $variant:ident, $execute:expr) => {{
@@ -339,7 +337,6 @@ impl FftBackend for CpuEngine {
         if managed.is_none() {
             validate_host_fft_input(fft_op_name(spec.operation()), input)?;
         }
-        reject_fftw_r2r_or_dht(&mut plans, spec.operation())?;
         self.with_linalg_pool(|exec, buffers| {
             {
                 execute_fft_with_plans(input, spec, &mut plans, buffers, managed, exec.token())
@@ -697,20 +694,6 @@ fn execute_fft_with_plans(
             expected_dtype_description(operation),
         )),
     }
-}
-
-fn reject_fftw_r2r_or_dht(
-    _plans: &mut (impl FftPlanProvider + ?Sized),
-    _operation: FftOperation,
-) -> tenferro_tensor::Result<()> {
-    #[cfg(feature = "fftw")]
-    if _operation.is_r2r_or_dht() && _plans.fftw().is_some() {
-        return Err(tenferro_tensor::Error::unsupported(
-            fft_op_name(_operation),
-            "FFTW provider does not support R2R or DHT transforms yet (fftw_plan_r2r_1d is not loaded)",
-        ));
-    }
-    Ok(())
 }
 
 fn output_shape(in_shape: &[usize], spec: &FftPlanSpec) -> tenferro_tensor::Result<Vec<usize>> {

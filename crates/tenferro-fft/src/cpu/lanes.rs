@@ -74,7 +74,7 @@ pub(super) const MIN_PARALLEL_ELEMENTS: usize = 32 * 1024;
 /// job runs threaded plans. The two kinds of threads never nest. A one-slot
 /// token of a team (a share of a forked operation) runs single-threaded plans:
 /// its budget allows no parallelism, and its thread may be placed on one CPU.
-fn lane_parallelism(
+pub(super) fn lane_parallelism(
     _plans: &mut (impl FftPlanProvider + ?Sized),
     lanes: usize,
     output_len: usize,
@@ -112,7 +112,11 @@ fn lane_parallelism(
 /// [`lane_parallelism`] gives a team's one-slot token no threaded plans.
 /// Single-threaded plans start no FFTW threads and run inline.
 #[cfg(feature = "fftw")]
-fn fftw_region<R: Send>(threaded: bool, exec: Exec<'_>, f: impl FnOnce() -> R + Send) -> R {
+pub(super) fn fftw_region<R: Send>(
+    threaded: bool,
+    exec: Exec<'_>,
+    f: impl FnOnce() -> R + Send,
+) -> R {
     if threaded {
         exec.external(|_| f())
     } else {

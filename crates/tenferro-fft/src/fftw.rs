@@ -19,7 +19,7 @@ use num_complex::Complex;
 use tenferro_cpu::CpuEngine;
 use tenferro_runtime::{ExtensionCacheKey, ExtensionCacheStore};
 
-use crate::{FftOperation, FFT_EXTENSION_FAMILY_ID};
+use crate::{FftOperation, R2rKind, FFT_EXTENSION_FAMILY_ID};
 
 // Installations that tenferro has loaded, with whether it initialized their
 // threads. After `fftw_make_planner_thread_safe` and `fftw_init_threads`, FFTW
@@ -43,6 +43,7 @@ fn planner() -> MutexGuard<'static, ()> {
 type PlanComplex =
     unsafe extern "C" fn(c_int, *mut c_void, *mut c_void, c_int, c_uint) -> *mut c_void;
 type PlanReal = unsafe extern "C" fn(c_int, *mut c_void, *mut c_void, c_uint) -> *mut c_void;
+type PlanR2r = unsafe extern "C" fn(c_int, *mut c_void, *mut c_void, c_int, c_uint) -> *mut c_void;
 type Execute = unsafe extern "C" fn(*mut c_void, *mut c_void, *mut c_void);
 type Destroy = unsafe extern "C" fn(*mut c_void);
 type InitThreads = unsafe extern "C" fn() -> c_int;
@@ -437,6 +438,9 @@ struct Api {
     execute_complex: Execute,
     execute_r2c: Execute,
     execute_c2r: Execute,
+    /// `fftw_plan_r2r_1d`, for the DCT/DST kinds and DHT.
+    r2r: PlanR2r,
+    execute_r2r: Execute,
     destroy: Destroy,
     /// `fftw_make_planner_thread_safe`, when the installation exports it.
     make_planner_thread_safe: Option<MakePlannerThreadSafe>,
@@ -596,6 +600,8 @@ impl Api {
             execute_complex: symbol(&library, &path, format!("{prefix}_execute_dft"))?,
             execute_r2c: symbol(&library, &path, format!("{prefix}_execute_dft_r2c"))?,
             execute_c2r: symbol(&library, &path, format!("{prefix}_execute_dft_c2r"))?,
+            r2r: symbol(&library, &path, format!("{prefix}_plan_r2r_1d"))?,
+            execute_r2r: symbol(&library, &path, format!("{prefix}_execute_r2r"))?,
             destroy: symbol(&library, &path, format!("{prefix}_destroy_plan"))?,
             make_planner_thread_safe,
             threads,
@@ -639,8 +645,15 @@ impl<T: crate::cache::CachedFftPlanScalar> LanePlan<T> {
             operation,
             FftOperation::C2cForward | FftOperation::C2cInverse
         );
-        let mut spectrum =
-            vec![Complex::new(T::zero(), T::zero()); if complex { len } else { len / 2 + 1 }];
+        let r2r = operation.is_r2r_or_dht();
+        let spectrum_len = if complex {
+            len
+        } else if r2r {
+            0
+        } else {
+            len / 2 + 1
+        };
+        let mut spectrum = vec![Complex::new(T::zero(), T::zero()); spectrum_len];
         let mut real = if complex {
             Vec::new()
         } else {
@@ -668,7 +681,8 @@ impl<T: crate::cache::CachedFftPlanScalar> LanePlan<T> {
                 }
             }
             // SAFETY: the pointers have FFTW's prescribed lengths and element layout.
-            // The complex plan is in place. Real plans receive disjoint input and output.
+            // The complex and R2R/DHT plans are in place. Real DFT plans receive
+            // disjoint input and output.
             // Planning may overwrite these private allocations. FFTW's lock, or
             // tenferro's without it, serializes the call with other planning.
             unsafe {
@@ -677,7 +691,8 @@ impl<T: crate::cache::CachedFftPlanScalar> LanePlan<T> {
                     FftOperation::C2cInverse => (api.complex)(n, s, s, 1, flags),
                     FftOperation::R2cFull | FftOperation::R2cOnesided => (api.r2c)(n, r, s, flags),
                     FftOperation::C2r => (api.c2r)(n, s, r, flags),
-                    FftOperation::R2r(_) | FftOperation::Dht => std::ptr::null_mut(),
+                    FftOperation::R2r(kind) => (api.r2r)(n, r, r, fftw_r2r_kind(kind), flags),
+                    FftOperation::Dht => (api.r2r)(n, r, r, FFTW_DHT, flags),
                 }
             }
         };
@@ -720,6 +735,36 @@ impl<T: crate::cache::CachedFftPlanScalar> LanePlan<T> {
                 _ => unreachable!("real FFTW execution requires a real plan"),
             }
         }
+    }
+}
+
+impl<T: crate::cache::CachedFftPlanScalar> LanePlan<T> {
+    /// Run the R2R/DHT plan in place on one gathered lane. The result is
+    /// FFTW's unnormalized transform; the caller applies any normalization.
+    pub(crate) fn r2r(&self, values: &mut [T]) {
+        assert!(self.operation.is_r2r_or_dht());
+        assert_eq!(values.len(), self.len);
+        let p = values.as_mut_ptr().cast();
+        // SAFETY: validated in-place array of the plan's exact length and
+        // precision; UNALIGNED permits a different alignment from planning.
+        unsafe { (self.runtime.api::<T>().execute_r2r)(self.handle.as_ptr(), p, p) };
+    }
+}
+
+// `fftw_r2r_kind` values from `fftw3.h`.
+const FFTW_DHT: c_int = 2;
+
+/// The FFTW `fftw_r2r_kind` of an R2R kind (`fftw3.h`: `REDFT00` = 3 to `RODFT11` = 10).
+fn fftw_r2r_kind(kind: R2rKind) -> c_int {
+    match kind {
+        R2rKind::DctI => 3,   // FFTW_REDFT00
+        R2rKind::DctIII => 4, // FFTW_REDFT01
+        R2rKind::DctII => 5,  // FFTW_REDFT10
+        R2rKind::DctIV => 6,  // FFTW_REDFT11
+        R2rKind::DstI => 7,   // FFTW_RODFT00
+        R2rKind::DstIII => 8, // FFTW_RODFT01
+        R2rKind::DstII => 9,  // FFTW_RODFT10
+        R2rKind::DstIV => 10, // FFTW_RODFT11
     }
 }
 

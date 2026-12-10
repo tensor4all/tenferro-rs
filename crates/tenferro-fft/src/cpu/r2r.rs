@@ -4,6 +4,8 @@
 //! real-FFT embeddings of length `2(n - 1)` (`DctI`), `2(n + 1)` (`DstI`),
 //! `4n` (types II and III), `8n` (types IV), and `n` (`Dht`), using cached
 //! `realfft` plans and pooled per-job scratch from `CpuEngine`'s `BufferPool`.
+//! With an installed FFTW provider, each lane runs FFTW's own `fftw_plan_r2r_1d`
+//! plan instead (`r2r/fftw.rs`), with no RustFFT fallback.
 //!
 //! Provenance: adapted from `tensor4all/pencil-rs` (`1f3f1647`,
 //! `crates/pencil-fft/src/r2r.rs` and `crates/pencil-fft/src/dht.rs`),
@@ -17,6 +19,8 @@ use num_complex::Complex;
 use num_traits::{Float, FromPrimitive, Zero};
 use tenferro_cpu::threadteam::Exec;
 
+#[cfg(feature = "fftw")]
+mod fftw;
 #[cfg(test)]
 mod tests;
 
@@ -261,7 +265,7 @@ pub(super) unsafe fn execute_r2r<T, O>(
     output: &mut [MaybeUninit<O>],
     pack_real: impl Fn(T) -> O + Sync,
     pack_complex: impl Fn(Complex<T>) -> O + Sync,
-    exec: Exec<'_>,
+    #[cfg_attr(not(feature = "fftw"), allow(unused_mut))] mut exec: Exec<'_>,
 ) -> tenferro_tensor::Result<()>
 where
     T: CachedFftPlanScalar + PoolScalar,
@@ -342,6 +346,36 @@ where
             }
         }
         return Ok(());
+    }
+
+    #[cfg(feature = "fftw")]
+    if plans.fftw().is_some() {
+        let layout = LaneLayout {
+            stride,
+            in_block,
+            out_block,
+            lanes,
+            input_len,
+            output_len,
+        };
+        // SAFETY: `out` covers the validated `output_len` lane domain, which
+        // this function's caller proved disjoint from `input`.
+        return unsafe {
+            fftw::execute(
+                &input,
+                &layout,
+                fft_len,
+                copy_len,
+                operation,
+                scale,
+                plans,
+                buffers,
+                &out,
+                &pack_real,
+                &pack_complex,
+                exec.reborrow(),
+            )
+        };
     }
 
     let plan = match cached_real_plan::<T, _>(plans, emb_len, true) {
