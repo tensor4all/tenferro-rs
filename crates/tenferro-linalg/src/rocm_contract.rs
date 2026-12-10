@@ -291,6 +291,16 @@ struct Lowering {
     batch: usize,
 }
 
+fn checked_product(
+    factors: impl IntoIterator<Item = usize>,
+    what: &str,
+) -> Result<usize, RocmContractError> {
+    factors
+        .into_iter()
+        .try_fold(1usize, |acc, f| acc.checked_mul(f))
+        .ok_or_else(|| RocmContractError::Shape(format!("{what} overflows usize")))
+}
+
 fn spec_err(spec: &str, reason: impl Into<String>) -> RocmContractError {
     RocmContractError::Spec {
         spec: spec.to_owned(),
@@ -372,16 +382,20 @@ fn lower(spec: &str, a_shape: &[usize], b_shape: &[usize]) -> Result<Lowering, R
         .copied()
         .filter(|l| in_b(l) && !out.contains(l))
         .collect();
-    let prod = |ls: &[u8]| ls.iter().map(|l| dims[l]).product::<usize>();
+    let prod = |ls: &[u8], what: &str| checked_product(ls.iter().map(|l| dims[l]), what);
+    let m = prod(&free_a, "m")?;
+    let n = prod(&free_b, "n")?;
+    let k = prod(&contracted, "k")?;
+    let batch = prod(&batch_l, "batch")?;
     let cat = |parts: [&[u8]; 3]| parts.concat();
     Ok(Lowering {
         a_order: cat([&free_a, &contracted, &batch_l]),
         b_order: cat([&contracted, &free_b, &batch_l]),
         c_order: cat([&free_a, &free_b, &batch_l]),
-        m: prod(&free_a),
-        n: prod(&free_b),
-        k: prod(&contracted),
-        batch: prod(&batch_l),
+        m,
+        n,
+        k,
+        batch,
         out,
         a_labels,
         b_labels,
@@ -390,33 +404,44 @@ fn lower(spec: &str, a_shape: &[usize], b_shape: &[usize]) -> Result<Lowering, R
 }
 
 /// Reorder a column-major array from `src` label order to `dst` label order (a permutation of it).
-fn permute<T: Copy>(data: &[T], src: &[u8], dst: &[u8], dims: &HashMap<u8, usize>) -> Vec<T> {
+fn permute<T: Copy>(
+    data: &[T],
+    src: &[u8],
+    dst: &[u8],
+    dims: &HashMap<u8, usize>,
+) -> Result<Vec<T>, RocmContractError> {
     if src == dst {
-        return data.to_vec();
+        return Ok(data.to_vec());
     }
     let mut src_stride = HashMap::new();
     let mut s = 1usize;
     for l in src {
         src_stride.insert(*l, s);
-        s *= dims[l];
+        s = checked_product([s, dims[l]], "permute stride")?;
     }
-    let steps: Vec<(usize, usize)> = dst.iter().map(|l| (dims[l], src_stride[l])).collect();
+    let mut steps = Vec::with_capacity(dst.len());
+    for l in dst {
+        let ext = dims[l];
+        let st = src_stride[l];
+        let reset = checked_product([st, ext], "permute stride")?;
+        steps.push((ext, st, reset));
+    }
     let mut out = Vec::with_capacity(data.len());
     let mut idx = vec![0usize; steps.len()];
     let mut off = 0usize;
     for _ in 0..data.len() {
         out.push(data[off]);
-        for (d, (ext, st)) in steps.iter().enumerate() {
+        for (d, &(ext, st, reset)) in steps.iter().enumerate() {
             idx[d] += 1;
             off += st;
-            if idx[d] < *ext {
+            if idx[d] < ext {
                 break;
             }
-            off -= st * ext;
+            off -= reset;
             idx[d] = 0;
         }
     }
-    out
+    Ok(out)
 }
 
 fn to_i32(v: usize, what: &str) -> Result<i32, RocmContractError> {
@@ -455,7 +480,10 @@ pub fn contract<T: RocmScalar>(
 ) -> Result<Contraction<T>, RocmContractError> {
     let low = lower(spec, a.0, b.0)?;
     for (name, (shape, data)) in [("A", a), ("B", b)] {
-        let len: usize = shape.iter().product();
+        let len = checked_product(
+            shape.iter().copied(),
+            &format!("operand {name} shape {shape:?}"),
+        )?;
         if data.len() != len {
             return Err(RocmContractError::Shape(format!(
                 "operand {name} has {} elements, shape {shape:?} needs {len}",
@@ -463,6 +491,12 @@ pub fn contract<T: RocmScalar>(
             )));
         }
     }
+    let c_len = checked_product(
+        [low.m, low.n, low.batch],
+        "output element count (m * n * batch)",
+    )?;
+    let sz = std::mem::size_of::<T>();
+    let c_bytes = checked_product([c_len, sz], "output byte length")?;
     let selection = select(&SystemProbe, Request::Vendor(Vendor::Rocm));
     if selection.chosen != Some(Vendor::Rocm) {
         return Err(RocmContractError::Unavailable(selection.to_string()));
@@ -476,7 +510,6 @@ pub fn contract<T: RocmScalar>(
         k: low.k,
         batch: low.batch,
     };
-    let c_len = low.m * low.n * low.batch;
     if c_len == 0 || low.k == 0 {
         return Ok(Contraction {
             shape: out_shape,
@@ -485,50 +518,47 @@ pub fn contract<T: RocmScalar>(
         });
     }
 
-    let a_host = permute(a.1, &low.a_labels, &low.a_order, &low.dims);
-    let b_host = permute(b.1, &low.b_labels, &low.b_order, &low.dims);
+    let a_host = permute(a.1, &low.a_labels, &low.a_order, &low.dims)?;
+    let b_host = permute(b.1, &low.b_labels, &low.b_order, &low.dims)?;
     let (m, n, k) = (
         to_i32(low.m, "m")?,
         to_i32(low.n, "n")?,
         to_i32(low.k, "k")?,
     );
+    let a_bytes = checked_product([a_host.len(), sz], "operand A byte length")?;
+    let b_bytes = checked_product([b_host.len(), sz], "operand B byte length")?;
+    let a_stride = checked_product([low.m, low.k], "operand A batch stride (m * k)")?;
+    let b_stride = checked_product([low.k, low.n], "operand B batch stride (k * n)")?;
+    let c_stride = checked_product([low.m, low.n], "output batch stride (m * n)")?;
 
     let hip = hip()?;
     let handle =
         RocblasHandle::load().map_err(|e| RocmContractError::Unavailable(e.to_string()))?;
-    let sz = std::mem::size_of::<T>();
     let (da, db, dc) = (
-        DeviceBuf::new(hip, a_host.len() * sz)?,
-        DeviceBuf::new(hip, b_host.len() * sz)?,
-        DeviceBuf::new(hip, c_len * sz)?,
+        DeviceBuf::new(hip, a_bytes)?,
+        DeviceBuf::new(hip, b_bytes)?,
+        DeviceBuf::new(hip, c_bytes)?,
     );
     // SAFETY: host slices and device buffers have the stated byte lengths.
     unsafe {
         hip_status(
             "hipMemcpy(H2D, A)",
-            (hip.memcpy)(
-                da.ptr,
-                a_host.as_ptr().cast(),
-                a_host.len() * sz,
-                HIP_MEMCPY_H2D,
-            ),
+            (hip.memcpy)(da.ptr, a_host.as_ptr().cast(), a_bytes, HIP_MEMCPY_H2D),
         )?;
         hip_status(
             "hipMemcpy(H2D, B)",
-            (hip.memcpy)(
-                db.ptr,
-                b_host.as_ptr().cast(),
-                b_host.len() * sz,
-                HIP_MEMCPY_H2D,
-            ),
+            (hip.memcpy)(db.ptr, b_host.as_ptr().cast(), b_bytes, HIP_MEMCPY_H2D),
         )?;
     }
     for t in 0..low.batch {
+        let a_off = checked_product([t, a_stride], "operand A batch offset")?;
+        let b_off = checked_product([t, b_stride], "operand B batch offset")?;
+        let c_off = checked_product([t, c_stride], "output batch offset")?;
         // SAFETY: each batch slice lies inside its buffer: A is m*k, B k*n, C m*n per entry.
         unsafe {
-            let pa = da.ptr.cast::<T>().add(t * low.m * low.k).cast_const();
-            let pb = db.ptr.cast::<T>().add(t * low.k * low.n).cast_const();
-            let pc = dc.ptr.cast::<T>().add(t * low.m * low.n);
+            let pa = da.ptr.cast::<T>().add(a_off).cast_const();
+            let pb = db.ptr.cast::<T>().add(b_off).cast_const();
+            let pc = dc.ptr.cast::<T>().add(c_off);
             T::gemm(&handle, m, n, k, pa, m, pb, k, pc, m).map_err(|e| {
                 RocmContractError::Runtime {
                     call: "rocblas gemm",
@@ -538,20 +568,15 @@ pub fn contract<T: RocmScalar>(
         }
     }
     let mut c_host = vec![T::zero(); c_len];
-    // SAFETY: `c_host` has `c_len * sz` bytes; the sync orders the GEMMs before the copy.
+    // SAFETY: `c_host` has `c_bytes` bytes; the sync orders the GEMMs before the copy.
     unsafe {
         hip_status("hipDeviceSynchronize", (hip.sync)())?;
         hip_status(
             "hipMemcpy(D2H, C)",
-            (hip.memcpy)(
-                c_host.as_mut_ptr().cast(),
-                dc.ptr,
-                c_len * sz,
-                HIP_MEMCPY_D2H,
-            ),
+            (hip.memcpy)(c_host.as_mut_ptr().cast(), dc.ptr, c_bytes, HIP_MEMCPY_D2H),
         )?;
     }
-    let data = permute(&c_host, &low.c_order, &low.out, &low.dims);
+    let data = permute(&c_host, &low.c_order, &low.out, &low.dims)?;
     Ok(Contraction {
         shape: out_shape,
         data,
@@ -586,7 +611,7 @@ mod tests {
         // 2x3 column-major with labels "ab" to "ba".
         let dims = HashMap::from([(b'a', 2), (b'b', 3)]);
         let data: Vec<i32> = (0..6).collect(); // a + 2*b
-        let out = permute(&data, b"ab", b"ba", &dims);
+        let out = permute(&data, b"ab", b"ba", &dims).unwrap();
         for a in 0..2 {
             for b in 0..3 {
                 assert_eq!(out[b + 3 * a], (a + 2 * b) as i32);
