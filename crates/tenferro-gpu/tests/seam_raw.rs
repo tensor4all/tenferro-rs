@@ -225,3 +225,197 @@ fn a_session_allocates_a_typed_output_the_extension_owns() {
     let host = download_tensor(engine.runtime(), &Tensor::from_typed(output)).expect("download");
     assert_eq!(host.as_slice::<f32>().expect("f32 payload"), &[0.0; 6]);
 }
+
+#[test]
+#[ignore = "requires CUDA"]
+fn foreign_module_persists_across_processes_via_artifact_cache() {
+    use std::ffi::c_void;
+    use tenferro_gpu::cuda::raw::ModuleOptions;
+
+    const ROLE_ENV: &str = "TENFERRO_TEST_FOREIGN_MODULE_XPROC_ROLE";
+    const TEST_NAME: &str = "foreign_module_persists_across_processes_via_artifact_cache";
+    const SOURCE: &str = r#"
+extern "C" __global__ void add_one_f32(const float* in, float* out, int n) {
+    int i = blockIdx.x * blockDim.x + threadIdx.x;
+    if (i < n) {
+        out[i] = in[i] + 1.0f;
+    }
+}
+"#;
+
+    let fmad_false = ModuleOptions {
+        fmad: false,
+        max_registers: None,
+        extra_options: Vec::new(),
+    };
+    let fmad_true = ModuleOptions {
+        fmad: true,
+        max_registers: None,
+        extra_options: Vec::new(),
+    };
+
+    let run_kernel = |engine: &mut CudaEngine, options: &ModuleOptions| -> Vec<f32> {
+        let input = device(engine, vec![1.0, 2.0, 3.0, 4.0]);
+        let output = device(engine, vec![0.0; 4]);
+        let downloaded = engine
+            .with_raw("seam_raw_foreign_module", |session| {
+                let module = session.module(SOURCE, &["add_one_f32"], options)?;
+                let in_ref = session.tensor(input.as_typed::<f32>().expect("f32 foreign input"))?;
+                let out_mut =
+                    session.tensor_mut(output.as_typed::<f32>().expect("f32 foreign output"))?;
+                let mut in_ptr = in_ref.raw_ptr();
+                let mut out_ptr = out_mut.raw_ptr();
+                let mut n: i32 = 4;
+                let mut params: [*mut c_void; 3] = [
+                    (&mut in_ptr as *mut *mut c_void).cast::<c_void>(),
+                    (&mut out_ptr as *mut *mut c_void).cast::<c_void>(),
+                    (&mut n as *mut i32).cast::<c_void>(),
+                ];
+                // SAFETY: `add_one_f32` takes `(const float*, float*, int)` and both buffers hold
+                // 4 `f32` elements on this runtime's stream.
+                unsafe {
+                    module.launch("add_one_f32", (1, 1, 1), (4, 1, 1), 0, &mut params)?;
+                }
+                session.download_tensor(
+                    output
+                        .as_typed::<f32>()
+                        .expect("f32 foreign output download"),
+                    "seam_raw_foreign_module",
+                )
+            })
+            .expect("foreign module launch session");
+        downloaded
+            .as_slice()
+            .expect("downloaded foreign output slice")
+            .to_vec()
+    };
+
+    if let Ok(role) = std::env::var(ROLE_ENV) {
+        let Some(mut engine) = engine() else { return };
+        match role.as_str() {
+            "writer" => {
+                assert_eq!(engine.runtime().compile_attempts(), 0);
+                assert_eq!(engine.runtime().module_loads(), 0);
+                let first = run_kernel(&mut engine, &fmad_false);
+                assert_eq!(first, vec![2.0, 3.0, 4.0, 5.0]);
+                assert_eq!(
+                    engine.runtime().compile_attempts(),
+                    1,
+                    "writer process should compile once on a cold artifact dir"
+                );
+                assert_eq!(engine.runtime().module_loads(), 1);
+                assert_eq!(
+                    engine
+                        .runtime()
+                        .artifact_dir_stats()
+                        .expect("writer artifact dir stats")
+                        .entries,
+                    1
+                );
+
+                // Second call in the same process hits the per-runtime in-memory module cache.
+                let second = run_kernel(&mut engine, &fmad_false);
+                assert_eq!(second, vec![2.0, 3.0, 4.0, 5.0]);
+                assert_eq!(engine.runtime().compile_attempts(), 1);
+                assert_eq!(
+                    engine.runtime().module_loads(),
+                    1,
+                    "second call in writer process must skip module load"
+                );
+            }
+            "reader" => {
+                assert_eq!(engine.runtime().compile_attempts(), 0);
+                assert_eq!(engine.runtime().module_loads(), 0);
+                let warm = run_kernel(&mut engine, &fmad_false);
+                assert_eq!(warm, vec![2.0, 3.0, 4.0, 5.0]);
+                assert_eq!(
+                    engine.runtime().compile_attempts(),
+                    0,
+                    "reader process must read back the artifact with zero NVRTC compiles"
+                );
+                assert_eq!(
+                    engine.runtime().module_loads(),
+                    1,
+                    "reader process loads the cached image once"
+                );
+
+                // Second call in the reader process skips both NVRTC and disk/module load.
+                let warm_again = run_kernel(&mut engine, &fmad_false);
+                assert_eq!(warm_again, vec![2.0, 3.0, 4.0, 5.0]);
+                assert_eq!(engine.runtime().compile_attempts(), 0);
+                assert_eq!(engine.runtime().module_loads(), 1);
+
+                // Changing fmad must miss the artifact cache and compile a distinct image.
+                let flipped = run_kernel(&mut engine, &fmad_true);
+                assert_eq!(flipped, vec![2.0, 3.0, 4.0, 5.0]);
+                assert_eq!(
+                    engine.runtime().compile_attempts(),
+                    1,
+                    "changing fmad must miss the persistent cache"
+                );
+                assert_eq!(engine.runtime().module_loads(), 2);
+                assert_eq!(
+                    engine
+                        .runtime()
+                        .artifact_dir_stats()
+                        .expect("reader artifact dir stats after fmad flip")
+                        .entries,
+                    2
+                );
+
+                // `clear_artifact_dir` removes both foreign images.
+                let removed = engine
+                    .runtime()
+                    .clear_artifact_dir()
+                    .expect("clear foreign artifact dir");
+                assert_eq!(removed.entries, 2);
+                assert_eq!(
+                    engine
+                        .runtime()
+                        .artifact_dir_stats()
+                        .expect("artifact dir empty after clear")
+                        .entries,
+                    0
+                );
+            }
+            other => panic!("unexpected foreign-module child role: {other}"),
+        }
+        return;
+    }
+
+    if !gpu_available() {
+        return;
+    }
+
+    struct Cleanup(std::path::PathBuf);
+    impl Drop for Cleanup {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    let cache_dir = std::env::temp_dir().join(format!(
+        "tenferro-foreign-module-xproc-cuda-{}",
+        std::process::id()
+    ));
+    let _ = std::fs::remove_dir_all(&cache_dir);
+    std::fs::create_dir_all(&cache_dir).expect("create cross-process CUDA cache dir");
+    let _cleanup = Cleanup(cache_dir.clone());
+
+    let exe = std::env::current_exe().expect("locate seam_raw test binary");
+    for role in ["writer", "reader"] {
+        let output = std::process::Command::new(&exe)
+            .args(["--exact", TEST_NAME, "--ignored", "--nocapture"])
+            .env(ROLE_ENV, role)
+            .env("TENFERRO_CUDA_ARTIFACT_CACHE", &cache_dir)
+            .output()
+            .expect("spawn cross-process foreign-module child");
+        assert!(
+            output.status.success(),
+            "cross-process foreign-module `{role}` child failed ({:?})\nstdout:\n{}\nstderr:\n{}",
+            output.status,
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+    }
+}
