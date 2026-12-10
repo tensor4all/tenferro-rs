@@ -278,17 +278,22 @@ class MemberForkTests(unittest.TestCase):
         self,
     ) -> None:
         cases = (
-            ("missing_head_owner", dict(head_owner="", by_head=[pr()], by_head_branch=[])),
-            ("missing_head_branch", dict(head_branch="", by_head=[pr()], by_head_branch=[])),
-            ("empty_head_branch_result", dict(by_head=[pr()], by_head_branch=[])),
-            ("head_branch_api_error", dict(by_head=[pr()], by_head_branch_fail=True)),
+            ("missing_head_owner", False, dict(head_owner="", by_head=[pr()], by_head_branch=[])),
+            ("invalid_head_owner", False, dict(head_owner="bad/owner", by_head=[pr()], by_head_branch=[])),
+            ("missing_head_branch", False, dict(head_branch="", by_head=[pr()], by_head_branch=[])),
+            ("empty_head_branch_result", True, dict(by_head=[pr()], by_head_branch=[])),
+            ("head_branch_api_error", True, dict(by_head=[pr()], by_head_branch_fail=True)),
         )
-        for name, kw in cases:
+        for name, calls_head_lookup, kw in cases:
             with self.subTest(case=name):
                 result, outputs, log = run_authorize(members={"alice": 204}, **kw)
                 self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
                 self.assertEqual(outputs["pr_number"], "3100")
                 self.assertEqual(outputs["fork_pr"], "true")
+                if calls_head_lookup:
+                    self.assertIn(f"repos/{REPO}/pulls?head=", log)
+                else:
+                    self.assertNotIn("/pulls?head=", log)
                 self.assertIn(f"repos/{REPO}/commits/{HEAD}/pulls", log)
 
     def test_outsider_fork_pr_is_still_denied(self) -> None:
