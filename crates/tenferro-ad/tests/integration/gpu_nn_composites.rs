@@ -780,3 +780,89 @@ fn test_gpu_softplus_is_one_fused_launch_matching_the_composite() {
         assert_same_bits(&eager, &composite, &format!("eager {dtype:?}"));
     }
 }
+
+/// #2971: CUDA sigmoid, silu, gelu and gelu_tanh take the backend's fused activation as one
+/// launch with no stream drain, and reproduce the shared composite bit for bit (a NaN only as a
+/// NaN) on the softplus boundary inputs. The fused regions are compiled with `--fmad=false`, so
+/// `gelu_tanh`'s `x + cube * 0.044715` is not contracted into an `fma`, which the composite
+/// (one rounded launch per operation) never does either.
+///
+/// The composite reference runs on the same engine through a tracked eager variable, which never
+/// takes the fused fast path.
+#[test]
+#[ignore = "requires CUDA 12.8+ GPU"]
+fn test_gpu_sigmoid_silu_gelu_gelu_tanh_are_one_fused_launch_matching_the_composite() {
+    use tenferro_tensor::{ActivationOp, Engine as _};
+    assert!(gpu_available(), "CUDA test requires an available device");
+    let mut gpu = cuda_engine();
+    let launches = |gpu: &CudaEngine| gpu.runtime().stats().retirement.launches;
+    for op in [
+        ActivationOp::Sigmoid,
+        ActivationOp::Silu,
+        ActivationOp::Gelu,
+        ActivationOp::GeluTanh,
+    ] {
+        for dtype in [DType::F64, DType::F32] {
+            let what = format!("{op:?} {dtype:?}");
+            let host = softplus_boundary_host(dtype);
+            let x = upload_tensor(gpu.runtime(), &host).unwrap();
+
+            let ctx = EagerRuntime::new().unwrap();
+            let composite = {
+                let operand = upload_tensor(gpu.runtime(), &host).unwrap();
+                let engine: &mut dyn ExecutionEngine = &mut gpu;
+                let tracked = ctx
+                    .with_eager_session(&mut *engine, |s| s.variable_from(operand))
+                    .unwrap();
+                let y = ctx
+                    .with_eager_session(&mut *engine, |s| match op {
+                        ActivationOp::Sigmoid => s.sigmoid(&tracked),
+                        ActivationOp::Silu => s.silu(&tracked),
+                        ActivationOp::Gelu => s.gelu(&tracked),
+                        ActivationOp::GeluTanh => s.gelu_tanh(&tracked),
+                        other => panic!("unexpected {other:?}"),
+                    })
+                    .unwrap();
+                let y = y
+                    .runtime()
+                    .with_eager_session(&mut *engine, |s| s.duplicate_value(&y))
+                    .unwrap();
+                download(engine, &y)
+            };
+
+            // The backend hook accepts the op.
+            let fused = gpu
+                .fused_activation_read(op, TensorRead::from_tensor(&x))
+                .unwrap()
+                .unwrap_or_else(|| panic!("{what}: CUDA declined the fused activation"));
+            let fused = download_tensor(gpu.runtime(), &fused).unwrap();
+            assert_same_bits(&fused, &composite, &format!("hook {what}"));
+
+            // Concrete surface: one kernel launch, no stream drain of its own.
+            let (before, waits) = (launches(&gpu), gpu.runtime().stream_waits());
+            let direct = {
+                let s: &mut dyn tenferro_tensor::Engine = &mut gpu;
+                match op {
+                    ActivationOp::Sigmoid => x.sigmoid(s),
+                    ActivationOp::Silu => x.silu(s),
+                    ActivationOp::Gelu => x.gelu(s),
+                    ActivationOp::GeluTanh => x.gelu_tanh(s),
+                    other => panic!("unexpected {other:?}"),
+                }
+                .unwrap()
+            };
+            assert_eq!(
+                launches(&gpu) - before,
+                1,
+                "{what}: concrete activation must be one kernel launch"
+            );
+            assert_eq!(
+                gpu.runtime().stream_waits() - waits,
+                0,
+                "{what}: concrete activation must not drain the stream"
+            );
+            let direct = download_tensor(gpu.runtime(), &direct).unwrap();
+            assert_same_bits(&direct, &composite, &format!("concrete {what}"));
+        }
+    }
+}

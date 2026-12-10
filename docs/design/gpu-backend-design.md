@@ -83,8 +83,13 @@ per-operation entries use, compiled with the same NVRTC options, so an instructi
 is the same device code on the same bits either way; the fused result therefore
 matches the shared composite bit for bit for non-NaN inputs (a NaN input stays NaN,
 possibly with a different sign or payload). The engine prepares each region once and
-keeps it, one slot per (activation, real dtype). Only `softplus` has a region today;
-other activations decline and run the composite.
+keeps it, one slot per (activation, real dtype). Every activation (`sigmoid`, `silu`,
+`softplus`, `gelu`, `gelu_tanh`) has a region (#2971): the ones with a constant or a
+branch use the constant operands and compare/select of the fusion vocabulary
+(`t4a-cuda-kernels#44`, in the pinned 0.5.1) and follow the composite's
+operation order. The region is compiled with `--fmad=false`, so no `a + b * c` in the
+formula is contracted into an `fma` and the bit-identity above holds for `gelu_tanh`
+too. Only a dtype other than `F32`/`F64` declines and runs the composite.
 
 ## Dependency Source
 

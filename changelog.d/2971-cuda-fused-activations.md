@@ -1,0 +1,1 @@
+- **CUDA fused activations** (#2971): `sigmoid`, `silu`, `gelu` and `gelu_tanh` now run as one fused CUDA kernel each, like `softplus`, built from the kernel catalogue's constant-operand and compare/select vocabulary (in the pinned `t4a-cuda-kernels` 0.5.1), compiled with `--fmad=false` so each stays bit-identical to the composite.
