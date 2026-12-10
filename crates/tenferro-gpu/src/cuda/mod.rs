@@ -117,6 +117,7 @@ mod structural;
 mod tiled_route;
 mod transfer;
 pub(crate) mod vendor;
+mod vmm;
 
 mod capability;
 pub use capability::cuda_capabilities;

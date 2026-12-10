@@ -678,14 +678,30 @@ fn take_no_recommendation() -> bool {
     false
 }
 
-/// The runtime's memory pool as the source of a contraction's per-call workspace.
+/// A contraction's per-call workspace: from the old pool, or from the device allocator when the
+/// runtime opened with `TENFERRO_CUDA_ALLOCATOR=vmm` (#3030). There is no workspace cache of its
+/// own in either case.
+enum Workspace {
+    /// A pool buffer, registered in the raw scope of the call.
+    Pool(DeviceBuffer),
+    /// A device-allocator block. It is not a runtime buffer, so it is not registered; it stays
+    /// valid until it is dropped after the call was enqueued, and the allocator hands its bytes
+    /// only to later work on the same stream.
+    Device(super::vmm::DeviceAllocation),
+}
+
+/// The runtime as the source of a contraction's per-call workspace.
 struct RuntimePool<'a>(&'a CudaRuntime);
 
 impl workspace::WorkspacePool for RuntimePool<'_> {
-    type Buffer = DeviceBuffer;
+    type Buffer = Workspace;
     type Error = GpuError;
 
-    fn take(&mut self, bytes: u64) -> Result<DeviceBuffer, GpuError> {
+    fn take(&mut self, bytes: u64) -> Result<Workspace, GpuError> {
+        if self.0.device_alloc_enabled() {
+            // Scratch needs no zero fill: nothing reads it before the library writes it.
+            return self.0.device_allocate(bytes).map(Workspace::Device);
+        }
         let bytes = usize::try_from(bytes).map_err(|_| GpuError::Unavailable {
             detail: format!("a {bytes}-byte cuTENSOR workspace does not fit the address space"),
         })?;
@@ -694,13 +710,17 @@ impl workspace::WorkspacePool for RuntimePool<'_> {
         let mut guard = self.0.submit();
         guard
             .alloc_zeroed(bytes, 256)
+            .map(Workspace::Pool)
             .map_err(|error| GpuError::Unavailable {
                 detail: error.to_string(),
             })
     }
 
-    fn len(buffer: &DeviceBuffer) -> u64 {
-        buffer.len() as u64
+    fn len(buffer: &Workspace) -> u64 {
+        match buffer {
+            Workspace::Pool(buffer) => buffer.len() as u64,
+            Workspace::Device(allocation) => allocation.len(),
+        }
     }
 
     fn too_small(needed: u64, got: u64) -> GpuError {
@@ -996,15 +1016,17 @@ impl Cutensor {
                 RawResource::Buffer(b),
                 RawResource::Buffer(d),
             ];
-            if let Some(workspace) = workspace {
+            if let Some(Workspace::Pool(workspace)) = workspace {
                 resources.push(RawResource::Buffer(workspace));
             }
             if let Some(c) = c {
                 resources.push(RawResource::Buffer(c));
             }
-            // SAFETY: the raw scope registered every operand and the workspace in this
+            // SAFETY: the raw scope registered every operand and a pool workspace in this
             // runtime, so the addresses belong to it and stay alive until the scope's
-            // completion; the workspace holds at least the plan's limit
+            // completion; a device-allocator workspace is mapped on this runtime's device and
+            // is reused only by later work on this stream, or unmapped only after the stream
+            // was synchronized; the workspace holds at least the plan's limit
             // (`run_with_workspace` checked it), or is null for a zero limit, which cuTENSOR
             // accepts; the coefficients are live stack values in host pointer mode.
             unsafe {
@@ -1026,7 +1048,10 @@ impl Cutensor {
                             None => d,
                         };
                         let workspace_ptr = match workspace {
-                            Some(workspace) => address(workspace)?,
+                            Some(Workspace::Pool(workspace)) => address(workspace)?,
+                            Some(Workspace::Device(allocation)) => {
+                                allocation.address() as usize as *mut c_void
+                            }
                             None => std::ptr::null_mut(),
                         };
                         let stream = raw.stream() as usize as ct::cudaStream_t;
@@ -1434,7 +1459,21 @@ impl Cutensor {
         // The memory the pool and the device can supply now, read before the raw scope takes the
         // submission lock (the pool's counters need it too). It bounds the plan's workspace only
         // when the library's recommendation does not fit it (#2998).
-        let available = workspace::available_bytes(&super::pool_trace::counters(&self.runtime));
+        // With the device allocator on, its mapped-but-free and idle chunks can serve the
+        // workspace too (#3030).
+        let available = workspace::available_bytes(&super::pool_trace::counters(&self.runtime))
+            .map(|available| {
+                self.runtime
+                    .device_alloc_stats()
+                    .map_or(available, |stats| {
+                        available.saturating_add(
+                            stats
+                                .mapped_bytes
+                                .saturating_sub(stats.used_bytes)
+                                .saturating_add(stats.idle_chunk_bytes),
+                        )
+                    })
+            });
         let limit = {
             // SAFETY: descriptors and the operation descriptor are created from the
             // caller's signature and destroyed with the cached plan; the raw scope
