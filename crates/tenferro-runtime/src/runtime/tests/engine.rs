@@ -73,6 +73,11 @@ impl TensorElementwise for HookEngine {
         unreachable!("the elementwise into hook is not used by the engine hook tests")
     }
 
+    fn neg_read(&mut self, input: TensorRead<'_>) -> TensorResult<Tensor> {
+        let data: Vec<f64> = input.as_slice::<f64>()?.iter().map(|v| -v).collect();
+        Tensor::from_vec_col_major(input.shape().to_vec(), data)
+    }
+
     unused_engine_methods! {
         fn add_read(lhs: TensorRead<'_>, rhs: TensorRead<'_>) -> TensorResult<Tensor>;
         fn sub_read(lhs: TensorRead<'_>, rhs: TensorRead<'_>) -> TensorResult<Tensor>;
@@ -80,7 +85,6 @@ impl TensorElementwise for HookEngine {
         fn div_read(lhs: TensorRead<'_>, rhs: TensorRead<'_>) -> TensorResult<Tensor>;
         fn maximum_read(lhs: TensorRead<'_>, rhs: TensorRead<'_>) -> TensorResult<Tensor>;
         fn minimum_read(lhs: TensorRead<'_>, rhs: TensorRead<'_>) -> TensorResult<Tensor>;
-        fn neg_read(input: TensorRead<'_>) -> TensorResult<Tensor>;
         fn conj_read(input: TensorRead<'_>) -> TensorResult<Tensor>;
         fn abs_read(input: TensorRead<'_>) -> TensorResult<Tensor>;
         fn sign_read(input: TensorRead<'_>) -> TensorResult<Tensor>;
@@ -331,4 +335,123 @@ fn immediate_event_domain_driver_is_the_default_driver() {
     let driver = engine.event_domain_driver();
     assert!(driver.supports_scoped_read_only());
     let _ = ImmediateEventDomainDriver::new();
+}
+
+#[test]
+fn non_inline_engine_builds_no_light_record_and_falls_back_to_run_cached() {
+    use tenferro_ops::dim_expr::DimExpr;
+
+    use crate::program::{CoreSemanticOp, ProgramInputSpec, SemanticProgramBuilder};
+    use crate::runtime::contract::engine_registration::ExecutableEngineContract;
+    use crate::runtime::{
+        CoreCapabilityBundle, ElementwisePrepareRequest, ElementwiseRuntime, EngineRegistration,
+        HardwareClassId, InputIngressContract, InputPlacementContract, InputSignatureContract,
+        PrepareCapability, PrepareError, PreparedOperation, PreparedOperationBinding,
+        PreparedOperationPlan, ProviderDeviceIdentity, ProviderExecutableBinding, ProviderId,
+        ResidentOutputContract, RuntimeInputContract, SpecializationProjection, StorageClass,
+    };
+    use crate::{GraphCompiler, Runtime};
+
+    #[derive(Debug)]
+    struct DummyPrepared {
+        binding: PreparedOperationBinding,
+        specialization: SpecializationProjection,
+    }
+
+    impl PreparedOperation for DummyPrepared {
+        fn binding(&self) -> &PreparedOperationBinding {
+            &self.binding
+        }
+
+        fn specialization(&self) -> &SpecializationProjection {
+            &self.specialization
+        }
+
+        fn retained_bytes(&self) -> usize {
+            0
+        }
+    }
+
+    #[derive(Debug)]
+    struct TestElementwise;
+
+    impl ElementwiseRuntime for TestElementwise {
+        fn prepare(
+            &self,
+            request: ElementwisePrepareRequest<'_>,
+        ) -> Result<PrepareCapability, PrepareError> {
+            Ok(PrepareCapability::Prepared(
+                PreparedOperationPlan::metadata(Arc::new(DummyPrepared {
+                    binding: request.context().binding().clone(),
+                    specialization: request.context().specialization().clone(),
+                })),
+            ))
+        }
+    }
+
+    let mut engine = HookEngine::new();
+    assert!(!engine.completes_launches_inline());
+    let target = engine.target();
+    let mut caps = CoreCapabilityBundle::builder();
+    caps.elementwise(Arc::new(TestElementwise));
+    let host = StorageClass::new("tenferro.test.host").expect("storage");
+    let ingress = InputIngressContract::new(
+        InputPlacementContract::new(|_, _| true),
+        InputSignatureContract::new(|_, _, _, _| true),
+        RuntimeInputContract::new(|_, _| true),
+        ResidentOutputContract::new(|_, _| true),
+    );
+    let registration = EngineRegistration::executable(
+        ProviderExecutableBinding::new(
+            target.engine_id().clone(),
+            HardwareClassId::new("tenferro.cpu.host").expect("hw"),
+            vec![host.clone()].into(),
+            host,
+            ExecutableEngineContract::new(
+                ProviderDeviceIdentity::new(
+                    ProviderId::new("tenferro.test.non_inline").expect("provider"),
+                    "hook:0",
+                )
+                .expect("device"),
+                target.context_identity(),
+                caps.build(),
+                ingress,
+            ),
+        )
+        .expect("binding"),
+    );
+    let mut rb = Runtime::builder();
+    rb.register_engine(registration).expect("register");
+    let rt = rb.build().expect("build runtime");
+
+    let mut b = SemanticProgramBuilder::new();
+    let x = b
+        .input(ProgramInputSpec::new(DType::F64, [DimExpr::Const(3)]))
+        .expect("input");
+    let y = b.add_op(CoreSemanticOp::Neg, &[x]).expect("neg")[0];
+    let frozen = b.finish(&[y]).expect("finish");
+    let g = GraphCompiler::new()
+        .compile_frozen_program(&frozen)
+        .expect("compile");
+
+    let input = Tensor::from_vec_col_major(vec![3], vec![1.0_f64, -2.0, 3.5]).expect("tensor");
+    let reads = [TensorRead::from_tensor(&input)];
+    let prepared = rt
+        .prepare(&g, &reads, std::slice::from_ref(&target))
+        .expect("prepare");
+
+    let (d0, f0, h0) = (
+        crate::run_direct_count(),
+        crate::run_direct_fallback_count(),
+        crate::light_kernel_count(),
+    );
+    let out = rt
+        .run_direct(&mut engine, &prepared, &reads)
+        .expect("run_direct falls back cleanly");
+    assert_eq!(crate::run_direct_count() - d0, 0);
+    assert_eq!(crate::run_direct_fallback_count() - f0, 1);
+    assert_eq!(crate::light_kernel_count() - h0, 0);
+    assert!(!prepared.has_light_program());
+    let tensor = out[0].read().as_tensor().expect("owned");
+    assert_eq!(tensor.as_slice::<f64>().expect("f64"), &[-1.0, 2.0, -3.5]);
 }

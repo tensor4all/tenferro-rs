@@ -34,7 +34,9 @@ pub use dtype_gate::{
 pub mod buffer_pool;
 pub use buffer_pool::{BufferPool, PoolScalar};
 mod pooled_uninit_output;
-pub use pooled_uninit_output::PooledUninitOutput;
+pub use pooled_uninit_output::{
+    count_injectivity_validation, injectivity_validation_count, PooledUninitOutput,
+};
 
 use num_complex::{Complex32, Complex64};
 use std::mem::MaybeUninit;

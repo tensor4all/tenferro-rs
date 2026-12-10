@@ -11,7 +11,7 @@ use std::collections::{HashMap, HashSet};
 use std::error::Error as StdError;
 use std::fmt;
 use std::panic::AssertUnwindSafe;
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
 use tenferro_ops::shape_extent::ShapeExtent;
 use tenferro_tensor::{DType, Engine, Tensor, TensorRead};
@@ -23,6 +23,7 @@ use crate::extension_cache::ExtensionCacheStore;
 use crate::graph::CompiledGraph;
 use crate::runtime::machinery::cache::RuntimeCacheSet;
 use crate::runtime::machinery::engine::ensure_engine_usable;
+use crate::runtime::machinery::light::{LightEntryKind, LightProgram};
 use crate::runtime::machinery::preparation::{PreparedEntryKey, PreparedProgram};
 use crate::runtime::machinery::prepared_extension::{self, ExtensionExecutionDispatch};
 use crate::runtime::machinery::schedule::{
@@ -85,6 +86,10 @@ pub struct Prepared {
     /// all passed on this signature then, so re-deriving and re-comparing the
     /// specialization per run is redundant (#2186).
     signature: Arc<crate::runtime::InputSignature>,
+    /// Pre-validated light program built lazily on the first eligible
+    /// [`crate::Runtime::run_direct`] call (#2874 stage 3). Shared across clones
+    /// of this `Prepared` handle so memo and local-prepared entries share one build.
+    light: Arc<OnceLock<Option<LightProgram>>>,
 }
 
 impl fmt::Debug for Prepared {
@@ -164,6 +169,22 @@ impl Prepared {
     #[must_use]
     pub fn execution_command_count(&self) -> usize {
         self.prepared.root().execution_command_count()
+    }
+
+    /// Whether a pre-validated light program has been built for this handle
+    /// (tenferro-rs#2874 stage 3).
+    #[doc(hidden)]
+    #[must_use]
+    pub fn has_light_program(&self) -> bool {
+        self.light.get().is_some_and(Option::is_some)
+    }
+
+    /// Whether `inputs` matches the input signature this handle was prepared
+    /// for, without allocating (tenferro-rs#2874 stage 3).
+    #[doc(hidden)]
+    #[must_use]
+    pub fn matches_reads(&self, inputs: &[TensorRead<'_>]) -> bool {
+        self.signature.matches_reads(inputs)
     }
 }
 
@@ -408,6 +429,7 @@ pub(in crate::runtime) fn prepare(
         defaults_validated,
         targets: targets.into(),
         signature: Arc::new(signature),
+        light: Arc::new(OnceLock::new()),
     })
 }
 
@@ -430,6 +452,7 @@ pub(in crate::runtime) fn run<'a>(
     inputs: &[TensorRead<'a>],
 ) -> Result<Vec<Output<'a>>> {
     const CALLER: &str = "Runtime::run";
+    crate::prepare_counters::count_runtime_run();
     validate_prepared_runtime(runtime, prepared, CALLER)?;
     let mut engines = EngineSet::bind(engines, &prepared.targets, CALLER)?;
     let inputs = resolve_input_reads(&prepared.program, inputs, prepared.bound_input_check())?;
@@ -497,12 +520,33 @@ pub(in crate::runtime) fn run_cached<'a>(
 
 /// Run `prepared` like [`run_cached`], and without the event-domain envelope
 /// when the engine completes launches inline and the schedule is flat and
-/// single-domain (#2874 stage 2). Anything else takes [`run_cached`].
+/// single-domain (#2874 stage 2–3). Anything else takes [`run_cached`].
 pub(in crate::runtime) fn run_direct<'a>(
     runtime: &RuntimeCore,
     engine: &mut dyn ExecutionEngine,
     prepared: &'a Prepared,
     inputs: &[TensorRead<'a>],
+) -> Result<Vec<Output<'a>>> {
+    run_direct_with_light_policy(runtime, engine, prepared, inputs, true)
+}
+
+/// [`run_direct`] without building or using a light record, for three-way
+/// bitwise differential tests (#2874 stage 3).
+pub(in crate::runtime) fn run_direct_without_light<'a>(
+    runtime: &RuntimeCore,
+    engine: &mut dyn ExecutionEngine,
+    prepared: &'a Prepared,
+    inputs: &[TensorRead<'a>],
+) -> Result<Vec<Output<'a>>> {
+    run_direct_with_light_policy(runtime, engine, prepared, inputs, false)
+}
+
+fn run_direct_with_light_policy<'a>(
+    runtime: &RuntimeCore,
+    engine: &mut dyn ExecutionEngine,
+    prepared: &'a Prepared,
+    inputs: &[TensorRead<'a>],
+    allow_light: bool,
 ) -> Result<Vec<Output<'a>>> {
     let root = prepared.prepared.root();
     let eligible = engine.completes_launches_inline()
@@ -519,6 +563,28 @@ pub(in crate::runtime) fn run_direct<'a>(
         return run_cached(runtime, engine, prepared, inputs);
     }
     crate::prepare_counters::count_direct_run();
+    if allow_light {
+        let light = prepared
+            .light
+            .get_or_init(|| LightProgram::build(root, &prepared.signature, &mut *engine));
+        if let Some(light) = light {
+            let mut engines = [engine];
+            let mut engines = EngineSet {
+                engines: &mut engines,
+                targets: &prepared.targets,
+                caches: Vec::new(),
+                trust_outputs: !cfg!(debug_assertions),
+            };
+            // Light programs contain no extension commands (`LightProgram::build` rejects them).
+            return execute_light(
+                root,
+                light,
+                prepared.prepared.operations(),
+                inputs,
+                &mut engines,
+            );
+        }
+    }
     let mut engines = [engine];
     let mut engines = EngineSet {
         engines: &mut engines,
@@ -834,6 +900,239 @@ fn execute_scheduled_direct<'input>(
         &mut no_domains,
     )?;
     collect_outputs(program, slots, flat, root.output_duplicates(), engines)
+}
+
+/// Execute a flat, single-domain inline schedule using its pre-validated
+/// [`LightProgram`] inside a single engine scope (#2874 stage 3).
+fn execute_light<'input>(
+    root: &crate::runtime::machinery::preparation::PreparedProgramRoot,
+    light: &LightProgram,
+    operations: &[PreparedOperationPlan],
+    inputs: &[TensorRead<'input>],
+    engines: &mut EngineSet<'_, '_>,
+) -> Result<Vec<Output<'input>>> {
+    let program = root.staging();
+    let schedule = root.schedule();
+    validate_exec_input_count(program, inputs.len())?;
+    let flat = schedule.flat_location().ok_or_else(|| {
+        Error::runtime_state(
+            "Runtime::run_direct",
+            ErrorPhase::Execution,
+            "light execution requires a flat single-location schedule",
+        )
+    })?;
+    let regions = root.regions();
+    let node_regions = root.node_regions();
+    let region_counters = root.region_counters();
+    let trust_outputs = engines.trust_outputs;
+    let mut slots = RunSlots::new(program.n_slots, true);
+    slots.initialize(program, inputs, schedule)?;
+
+    let engine_index = engines.index_of(flat.engine_id())?;
+    ensure_engine_usable(engines.engines[engine_index], "Runtime::run_direct")?;
+    let engine = &mut *engines.engines[engine_index];
+    let run_result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| -> Result<()> {
+        for (node_index, node) in schedule.nodes().iter().enumerate() {
+            match node {
+                ScheduledNode::Operation(operation_node) => {
+                    let role = node_regions
+                        .get(node_index)
+                        .copied()
+                        .unwrap_or(crate::runtime::machinery::region::NodeRegion::Command);
+                    if let crate::runtime::machinery::region::NodeRegion::Start(region_index) = role
+                    {
+                        let region = &regions[region_index];
+                        slots.stage_region(region, flat)?;
+                        let applied = execute_elementwise_fusion_slots_on_engine(
+                            engine,
+                            &region.input_slots,
+                            region.instructions.len(),
+                            &region.plan,
+                            slots.execution(),
+                            &region.output_slots,
+                        )?;
+                        if applied {
+                            region_counters.record_fused();
+                            if !trust_outputs {
+                                validate_region_outputs(region, flat, slots.execution_ref())?;
+                            }
+                            slots.publish_region(region, flat)?;
+                        } else {
+                            region_counters.record_fallback();
+                            for (offset, instruction) in region.instructions.iter().enumerate() {
+                                let instruction_index = region.instruction_range.start + offset;
+                                execute_light_instruction(
+                                    engine,
+                                    light,
+                                    operations,
+                                    instruction_index,
+                                    instruction,
+                                    flat,
+                                    &mut slots,
+                                    trust_outputs,
+                                )?;
+                            }
+                        }
+                        region_counters.record_submission();
+                        continue;
+                    }
+                    if role == crate::runtime::machinery::region::NodeRegion::Covered {
+                        continue;
+                    }
+                    let instruction_index = operation_node.instruction_index();
+                    let instruction =
+                        program
+                            .instructions
+                            .get(instruction_index)
+                            .ok_or_else(|| {
+                                Error::runtime_state(
+                                    "Runtime::run_direct",
+                                    ErrorPhase::Execution,
+                                    format!(
+                                        "scheduled operation references instruction {instruction_index}, but the execution program has {} instructions",
+                                        program.instructions.len()
+                                    ),
+                                )
+                            })?;
+                    execute_light_instruction(
+                        engine,
+                        light,
+                        operations,
+                        instruction_index,
+                        instruction,
+                        flat,
+                        &mut slots,
+                        trust_outputs,
+                    )?;
+                    region_counters.record_submission();
+                }
+                ScheduledNode::Barrier(_) => {
+                    region_counters.record_submission();
+                }
+                ScheduledNode::Transfer(_) => {
+                    return Err(Error::runtime_state(
+                        "Runtime::run_direct",
+                        ErrorPhase::Execution,
+                        "a single-location light run must not contain a transfer node".to_string(),
+                    ));
+                }
+                ScheduledNode::Collective(_) => {
+                    return Err(Error::runtime_state_source(
+                        "Runtime::run_direct",
+                        ErrorPhase::Execution,
+                        UnsupportedScheduledNodeError {
+                            node_index,
+                            node_kind: ScheduledNodeKind::Collective,
+                        },
+                    ));
+                }
+            }
+        }
+        Ok(())
+    }));
+    match run_result {
+        Ok(result) => result?,
+        Err(payload) => {
+            engines.engines[engine_index].mark_broken();
+            std::panic::resume_unwind(payload);
+        }
+    }
+    collect_outputs(
+        program,
+        slots,
+        Some(flat),
+        root.output_duplicates(),
+        engines,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn execute_light_instruction<'input>(
+    engine: &mut dyn ExecutionEngine,
+    light: &LightProgram,
+    operations: &[PreparedOperationPlan],
+    instruction_index: usize,
+    instruction: &ExecInstruction,
+    location: &ExecutionLocation,
+    slots: &mut RunSlots<'input>,
+    trust_outputs: bool,
+) -> Result<()> {
+    slots.stage_command(instruction, location)?;
+    let ran_light = if let Some(kernel) = light
+        .entries
+        .get(instruction_index)
+        .and_then(Option::as_ref)
+    {
+        let maybe_tensor = match instruction.input_slots.as_slice() {
+            [s0] => {
+                let r0 = light_slot_read(slots.execution_ref(), *s0)?;
+                (kernel.call)(engine.as_any_mut(), kernel, &[r0])?
+            }
+            [s0, s1] => {
+                let r0 = light_slot_read(slots.execution_ref(), *s0)?;
+                let r1 = light_slot_read(slots.execution_ref(), *s1)?;
+                (kernel.call)(engine.as_any_mut(), kernel, &[r0, r1])?
+            }
+            other => {
+                let mut reads = Vec::with_capacity(other.len());
+                for &s in other {
+                    reads.push(light_slot_read(slots.execution_ref(), s)?);
+                }
+                (kernel.call)(engine.as_any_mut(), kernel, &reads)?
+            }
+        };
+        if let Some(tensor) = maybe_tensor {
+            crate::prepare_counters::count_light_kernel();
+            slots.execution()[instruction.output_slots[0]] = Some(ExecSlot::Owned(tensor));
+            crate::exec::reclaim_last_use_inputs_exec(slots.execution(), instruction, engine);
+            true
+        } else {
+            crate::prepare_counters::count_light_fallback();
+            false
+        }
+    } else {
+        if !matches!(
+            light.kinds.get(instruction_index),
+            Some(LightEntryKind::MetadataView | LightEntryKind::InPlaceReshape)
+        ) {
+            crate::prepare_counters::count_light_fallback();
+        }
+        false
+    };
+    if !ran_light {
+        execute_slot_instruction_on_engine(
+            engine,
+            None,
+            operations,
+            instruction_index,
+            instruction,
+            slots.execution(),
+        )?;
+    }
+    if !trust_outputs {
+        validate_instruction_outputs(
+            instruction_index,
+            instruction,
+            location,
+            slots.execution_ref(),
+        )?;
+    }
+    slots.publish_command(instruction, location)
+}
+
+#[inline]
+fn light_slot_read<'slot, 'input>(
+    slots: &'slot [Option<ExecSlot<'input>>],
+    slot: usize,
+) -> Result<TensorRead<'slot>>
+where
+    'input: 'slot,
+{
+    slots
+        .get(slot)
+        .and_then(Option::as_ref)
+        .map(ExecSlot::as_read)
+        .ok_or_else(|| crate::Error::from(tenferro_tensor::Error::MissingValue { slot }))
 }
 
 /// Turn the run's output slots into [`Output`]s, in program output order.

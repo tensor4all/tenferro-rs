@@ -331,6 +331,13 @@ impl tenferro_runtime::ExecutionEngine for CpuEngine {
         self.broken
     }
 
+    fn prepare_light_kernel(
+        &mut self,
+        request: &tenferro_runtime::LightKernelRequest<'_>,
+    ) -> Option<tenferro_runtime::LightKernel> {
+        crate::light_kernel::prepare_cpu_light_kernel(self, request)
+    }
+
     fn as_any_mut(&mut self) -> &mut dyn std::any::Any {
         self
     }

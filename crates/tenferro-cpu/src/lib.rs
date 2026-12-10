@@ -115,9 +115,28 @@ pub use contraction::ContractionWorkspaces;
 #[doc(hidden)]
 pub use contraction::{take_last_dot_route, DotRoute};
 pub use contraction::{DotLayout, PreparedDot};
+
+/// CPU capability-table lookups performed by `require_cpu_capability` on the
+/// current thread. Test and benchmark instrumentation (tenferro-rs#2874 stage 3);
+/// not stable API.
+#[doc(hidden)]
+#[must_use]
+pub fn cpu_capability_lookup_count() -> u64 {
+    light_kernel::capability_lookup_count()
+}
+
+/// CPU destination-layout injectivity validation passes performed on the
+/// current thread. Test and benchmark instrumentation (tenferro-rs#2874 stage 3);
+/// not stable API.
+#[doc(hidden)]
+#[must_use]
+pub fn cpu_injectivity_validation_count() -> u64 {
+    tenferro_cpu_basic::injectivity_validation_count()
+}
 mod gemm;
 mod indexed_plan_cache;
 mod indexing;
+mod light_kernel;
 mod operand;
 mod parallel;
 mod provider;

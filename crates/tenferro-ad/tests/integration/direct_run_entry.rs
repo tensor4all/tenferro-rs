@@ -1,27 +1,251 @@
-//! tenferro-rs#2874 stage 2: `Runtime::run_direct` skips the event-domain
-//! envelope on a host engine and returns exactly what `run_cached` returns.
+//! tenferro-rs#2874 stages 2–3: `Runtime::run_direct` skips the event-domain
+//! envelope on a host engine and runs eligible CPU elementwise and structural
+//! instructions through the pre-validated light engine entry.
 //!
-//! Counted at the source: `run_direct_count` (ran inline) and
-//! `run_direct_fallback_count` (took the `run_cached` envelope).
+//! Counted at the source:
+//! - `run_direct_count` / `run_direct_fallback_count` (direct entry vs `run_cached`)
+//! - `light_kernel_count` / `light_fallback_count` (light kernel vs standard dispatch)
+//! - `cpu_capability_lookup_count` / `cpu_injectivity_validation_count` (0 on warm light runs)
 
+use std::any::Any;
+use std::hash::Hasher;
+use std::sync::Arc;
+
+use num_complex::{Complex32, Complex64};
+use tenferro_cpu::{
+    cpu_capability_lookup_count as cap_lookups, cpu_injectivity_validation_count as inj_checks,
+    CpuEngine, Pool,
+};
 use tenferro_ops::dim_expr::DimExpr;
+use tenferro_runtime::extension::{
+    define_extension_runtime, ExtensionAliasDeclaration, ExtensionEffectDeclaration, ExtensionOp,
+    ExtensionShapeContext,
+};
 use tenferro_runtime::program::{CoreSemanticOp, ProgramInputSpec, SemanticProgramBuilder};
 use tenferro_runtime::{
-    run_direct_count as direct, run_direct_fallback_count as fallback, DType, ExecutionEngine,
-    GraphCompiler, Runtime, Tensor, TensorRead,
+    light_fallback_count as light_fallbacks, light_kernel_count as light_hits,
+    run_direct_count as direct, run_direct_fallback_count as fallback, CompiledGraph, DType,
+    ExecutionEngine, GraphCompiler, Runtime, Tensor, TensorRead,
 };
+use tenferro_tensor::{Engine, SliceConfig, StridedSliceSpec, TensorView};
 
 fn runtime() -> Runtime {
     let mut rb = Runtime::builder();
-    rb.register_engine(
-        tenferro_cpu::runtime_engine_registration(&tenferro_cpu::CpuEngine::serial()).unwrap(),
-    )
-    .unwrap();
+    rb.register_engine(tenferro_cpu::runtime_engine_registration(&CpuEngine::serial()).unwrap())
+        .unwrap();
     rb.build().unwrap()
 }
 
+fn assert_tensors_bitwise_equal(a: &Tensor, b: &Tensor, label: &str) {
+    assert_eq!(a.dtype(), b.dtype(), "{label}: dtype mismatch");
+    assert_eq!(a.shape(), b.shape(), "{label}: shape mismatch");
+    match a.dtype() {
+        DType::F32 => {
+            let sa = a.as_slice::<f32>().unwrap();
+            let sb = b.as_slice::<f32>().unwrap();
+            assert_eq!(sa.len(), sb.len(), "{label}: len mismatch");
+            for (i, (&u, &v)) in sa.iter().zip(sb.iter()).enumerate() {
+                assert_eq!(
+                    u.to_bits(),
+                    v.to_bits(),
+                    "{label}: f32 bit mismatch at {i}: {u:?} ({:#x}) != {v:?} ({:#x})",
+                    u.to_bits(),
+                    v.to_bits()
+                );
+            }
+        }
+        DType::F64 => {
+            let sa = a.as_slice::<f64>().unwrap();
+            let sb = b.as_slice::<f64>().unwrap();
+            assert_eq!(sa.len(), sb.len(), "{label}: len mismatch");
+            for (i, (&u, &v)) in sa.iter().zip(sb.iter()).enumerate() {
+                assert_eq!(
+                    u.to_bits(),
+                    v.to_bits(),
+                    "{label}: f64 bit mismatch at {i}: {u:?} ({:#x}) != {v:?} ({:#x})",
+                    u.to_bits(),
+                    v.to_bits()
+                );
+            }
+        }
+        DType::I32 => {
+            assert_eq!(
+                a.as_slice::<i32>().unwrap(),
+                b.as_slice::<i32>().unwrap(),
+                "{label}: i32 mismatch"
+            );
+        }
+        DType::I64 => {
+            assert_eq!(
+                a.as_slice::<i64>().unwrap(),
+                b.as_slice::<i64>().unwrap(),
+                "{label}: i64 mismatch"
+            );
+        }
+        DType::Bool => {
+            assert_eq!(
+                a.as_slice::<bool>().unwrap(),
+                b.as_slice::<bool>().unwrap(),
+                "{label}: bool mismatch"
+            );
+        }
+        DType::C32 => {
+            let sa = a.as_slice::<Complex32>().unwrap();
+            let sb = b.as_slice::<Complex32>().unwrap();
+            assert_eq!(sa.len(), sb.len(), "{label}: len mismatch");
+            for (i, (&u, &v)) in sa.iter().zip(sb.iter()).enumerate() {
+                assert_eq!(
+                    (u.re.to_bits(), u.im.to_bits()),
+                    (v.re.to_bits(), v.im.to_bits()),
+                    "{label}: c32 bit mismatch at {i}: {u:?} != {v:?}"
+                );
+            }
+        }
+        DType::C64 => {
+            let sa = a.as_slice::<Complex64>().unwrap();
+            let sb = b.as_slice::<Complex64>().unwrap();
+            assert_eq!(sa.len(), sb.len(), "{label}: len mismatch");
+            for (i, (&u, &v)) in sa.iter().zip(sb.iter()).enumerate() {
+                assert_eq!(
+                    (u.re.to_bits(), u.im.to_bits()),
+                    (v.re.to_bits(), v.im.to_bits()),
+                    "{label}: c64 bit mismatch at {i}: {u:?} != {v:?}"
+                );
+            }
+        }
+        other => panic!("{label}: unexpected dtype {other:?}"),
+    }
+}
+
+/// Run a compiled graph three ways (`Runtime::run`, `run_direct_without_light`,
+/// `run_direct` with light record) and require bitwise-equal outputs plus
+/// zero warm capability lookups, injectivity validations, and light fallbacks.
+fn assert_three_way_bitwise_equal(
+    rt: &Runtime,
+    engine: &mut CpuEngine,
+    graph: &CompiledGraph,
+    reads: &[TensorRead<'_>],
+    expected_light_hits: u64,
+    label: &str,
+) {
+    let target = engine.target();
+    let prepared = rt
+        .prepare(graph, reads, std::slice::from_ref(&target))
+        .unwrap_or_else(|e| panic!("{label}: prepare failed: {e}"));
+
+    let via_run: Vec<Tensor> = rt
+        .run(&mut [&mut *engine], &prepared, reads)
+        .unwrap_or_else(|e| panic!("{label}: run failed: {e}"))
+        .into_iter()
+        .map(|o| o.into_tensor(&mut *engine).unwrap())
+        .collect();
+
+    let via_direct_no_light: Vec<Tensor> = rt
+        .run_direct_without_light(&mut *engine, &prepared, reads)
+        .unwrap_or_else(|e| panic!("{label}: run_direct_without_light failed: {e}"))
+        .into_iter()
+        .map(|o| o.into_tensor(&mut *engine).unwrap())
+        .collect();
+    assert!(
+        !prepared.has_light_program(),
+        "{label}: run_direct_without_light must not build a light record"
+    );
+
+    // Cold light run builds the light record on `prepared`.
+    let cold_light: Vec<Tensor> = rt
+        .run_direct(&mut *engine, &prepared, reads)
+        .unwrap_or_else(|e| panic!("{label}: cold run_direct failed: {e}"))
+        .into_iter()
+        .map(|o| o.into_tensor(&mut *engine).unwrap())
+        .collect();
+    assert!(
+        prepared.has_light_program(),
+        "{label}: expected a light record to be built"
+    );
+
+    // Warm light run: must pay zero capability lookups, zero injectivity checks,
+    // zero fallbacks, and hit the expected light kernels.
+    let (h0, lf0, cap0, inj0) = (light_hits(), light_fallbacks(), cap_lookups(), inj_checks());
+    let warm_light: Vec<Tensor> = rt
+        .run_direct(&mut *engine, &prepared, reads)
+        .unwrap_or_else(|e| panic!("{label}: warm run_direct failed: {e}"))
+        .into_iter()
+        .map(|o| o.into_tensor(&mut *engine).unwrap())
+        .collect();
+    assert_eq!(
+        light_hits() - h0,
+        expected_light_hits,
+        "{label}: unexpected light_kernel_count delta"
+    );
+    assert_eq!(
+        light_fallbacks() - lf0,
+        0,
+        "{label}: unexpected light_fallback_count delta"
+    );
+    assert_eq!(
+        cap_lookups() - cap0,
+        0,
+        "{label}: warm light run must do 0 capability lookups"
+    );
+    assert_eq!(
+        inj_checks() - inj0,
+        0,
+        "{label}: warm light run must do 0 injectivity validation passes"
+    );
+
+    assert_eq!(via_run.len(), via_direct_no_light.len());
+    assert_eq!(via_run.len(), cold_light.len());
+    assert_eq!(via_run.len(), warm_light.len());
+    for i in 0..via_run.len() {
+        assert_tensors_bitwise_equal(
+            &via_run[i],
+            &via_direct_no_light[i],
+            &format!("{label}[{i}] run vs direct-no-light"),
+        );
+        assert_tensors_bitwise_equal(
+            &via_run[i],
+            &cold_light[i],
+            &format!("{label}[{i}] run vs cold-light"),
+        );
+        assert_tensors_bitwise_equal(
+            &via_run[i],
+            &warm_light[i],
+            &format!("{label}[{i}] run vs warm-light"),
+        );
+    }
+}
+
+fn compile_unary(op: CoreSemanticOp, dtype: DType, shape: &[usize]) -> CompiledGraph {
+    let mut b = SemanticProgramBuilder::new();
+    let dims: Vec<DimExpr> = shape.iter().copied().map(DimExpr::Const).collect();
+    let x = b.input(ProgramInputSpec::new(dtype, dims)).unwrap();
+    let y = b.add_op(op, &[x]).unwrap()[0];
+    let frozen = b.finish(&[y]).unwrap();
+    GraphCompiler::new()
+        .compile_frozen_program(&frozen)
+        .unwrap()
+}
+
+fn compile_binary(
+    op: CoreSemanticOp,
+    dtype: DType,
+    lhs_shape: &[usize],
+    rhs_shape: &[usize],
+) -> CompiledGraph {
+    let mut b = SemanticProgramBuilder::new();
+    let ldims: Vec<DimExpr> = lhs_shape.iter().copied().map(DimExpr::Const).collect();
+    let rdims: Vec<DimExpr> = rhs_shape.iter().copied().map(DimExpr::Const).collect();
+    let x = b.input(ProgramInputSpec::new(dtype, ldims)).unwrap();
+    let y = b.input(ProgramInputSpec::new(dtype, rdims)).unwrap();
+    let z = b.add_op(op, &[x, y]).unwrap()[0];
+    let frozen = b.finish(&[z]).unwrap();
+    GraphCompiler::new()
+        .compile_frozen_program(&frozen)
+        .unwrap()
+}
+
 /// `tanh(x*x + x)` over 8 elements: an elementwise region plus a command.
-fn graph() -> tenferro_runtime::CompiledGraph {
+fn graph() -> CompiledGraph {
     let mut b = SemanticProgramBuilder::new();
     let x = b
         .input(ProgramInputSpec::new(DType::F64, [DimExpr::Const(8)]))
@@ -42,7 +266,7 @@ fn run_direct_is_bitwise_equal_to_run_cached_and_skips_the_envelope() {
     let x = Tensor::from_vec_col_major(vec![8], vec![0.1f64, -0.2, 0.3, 0.4, 1.5, -2.5, 0.0, 7.0])
         .unwrap();
     let reads = [TensorRead::from_tensor(&x)];
-    let mut engine = tenferro_cpu::CpuEngine::serial();
+    let mut engine = CpuEngine::serial();
     let target = engine.target();
     let prepared = rt
         .prepare(&g, &reads, std::slice::from_ref(&target))
@@ -55,16 +279,753 @@ fn run_direct_is_bitwise_equal_to_run_cached_and_skips_the_envelope() {
         (d0, f0),
         "run_cached is not counted"
     );
+    let via_direct_no_light = rt
+        .run_direct_without_light(&mut engine, &prepared, &reads)
+        .unwrap();
     let via_direct = rt.run_direct(&mut engine, &prepared, &reads).unwrap();
-    assert_eq!(direct() - d0, 1, "the host engine takes the direct entry");
-    assert_eq!(fallback() - f0, 0, "no envelope for this call");
+    assert_eq!(direct() - d0, 2, "the host engine takes the direct entry");
+    assert_eq!(fallback() - f0, 0, "no envelope for these calls");
+    assert!(prepared.has_light_program());
 
     let a = via_cached[0].read().as_tensor().unwrap();
-    let b = via_direct[0].read().as_tensor().unwrap();
-    let a = a.as_slice::<f64>().unwrap();
-    let b = b.as_slice::<f64>().unwrap();
-    assert_eq!(a.len(), 8);
-    for (u, v) in a.iter().zip(b) {
-        assert_eq!(u.to_bits(), v.to_bits());
+    let b = via_direct_no_light[0].read().as_tensor().unwrap();
+    let c = via_direct[0].read().as_tensor().unwrap();
+    assert_tensors_bitwise_equal(a, b, "cached vs direct-no-light");
+    assert_tensors_bitwise_equal(a, c, "cached vs direct-light");
+}
+
+#[test]
+fn stage3_light_entry_matches_bitwise_across_all_unary_and_binary_variants() {
+    let rt = runtime();
+    let mut engine = CpuEngine::serial();
+
+    // Positive inputs for log/sqrt/rsqrt/log1p plus general values for others.
+    let f32_pos =
+        Tensor::from_vec_col_major(vec![2, 3], vec![0.125f32, 0.5, 1.0, 1.75, 2.5, 4.25]).unwrap();
+    let f32_gen =
+        Tensor::from_vec_col_major(vec![2, 3], vec![-2.5f32, -0.0, 0.0, 0.5, 1.25, 3.0]).unwrap();
+    let f64_pos =
+        Tensor::from_vec_col_major(vec![2, 3], vec![0.125f64, 0.5, 1.0, 1.75, 2.5, 4.25]).unwrap();
+    let f64_gen =
+        Tensor::from_vec_col_major(vec![2, 3], vec![-2.5f64, -0.0, 0.0, 0.5, 1.25, 3.0]).unwrap();
+    let i32_a = Tensor::from_vec_col_major(vec![2, 3], vec![-7i32, -1, 0, 2, 5, 11]).unwrap();
+    let i32_b = Tensor::from_vec_col_major(vec![2, 3], vec![2i32, 3, 1, 2, 0, 3]).unwrap();
+    let i32_nz = Tensor::from_vec_col_major(vec![2, 3], vec![2i32, -3, 1, 2, 4, -5]).unwrap();
+    let i64_a = Tensor::from_vec_col_major(vec![2, 3], vec![-7i64, -1, 0, 2, 5, 11]).unwrap();
+    let i64_b = Tensor::from_vec_col_major(vec![2, 3], vec![2i64, 3, 1, 2, 0, 3]).unwrap();
+    let i64_nz = Tensor::from_vec_col_major(vec![2, 3], vec![2i64, -3, 1, 2, 4, -5]).unwrap();
+    let c32_a = Tensor::from_vec_col_major(
+        vec![2, 2],
+        vec![
+            Complex32::new(0.5, 0.25),
+            Complex32::new(0.0, 0.0),
+            Complex32::new(-1.5, 2.0),
+            Complex32::new(1.0, -0.75),
+        ],
+    )
+    .unwrap();
+    let c32_pos = Tensor::from_vec_col_major(
+        vec![2, 2],
+        vec![
+            Complex32::new(0.5, 0.25),
+            Complex32::new(1.25, -0.5),
+            Complex32::new(2.0, 1.0),
+            Complex32::new(0.75, 0.75),
+        ],
+    )
+    .unwrap();
+    let c64_a = Tensor::from_vec_col_major(
+        vec![2, 2],
+        vec![
+            Complex64::new(0.5, 0.25),
+            Complex64::new(0.0, 0.0),
+            Complex64::new(-1.5, 2.0),
+            Complex64::new(1.0, -0.75),
+        ],
+    )
+    .unwrap();
+    let c64_pos = Tensor::from_vec_col_major(
+        vec![2, 2],
+        vec![
+            Complex64::new(0.5, 0.25),
+            Complex64::new(1.25, -0.5),
+            Complex64::new(2.0, 1.0),
+            Complex64::new(0.75, 0.75),
+        ],
+    )
+    .unwrap();
+
+    // 1. All unary analytic ops (float + complex).
+    let analytic_ops = [
+        ("exp", CoreSemanticOp::Exp),
+        ("log", CoreSemanticOp::Log),
+        ("sin", CoreSemanticOp::Sin),
+        ("cos", CoreSemanticOp::Cos),
+        ("tanh", CoreSemanticOp::Tanh),
+        ("sqrt", CoreSemanticOp::Sqrt),
+        ("rsqrt", CoreSemanticOp::Rsqrt),
+        ("expm1", CoreSemanticOp::Expm1),
+        ("log1p", CoreSemanticOp::Log1p),
+    ];
+    for (name, op) in analytic_ops {
+        for (dtype, tensor, tag) in [
+            (DType::F32, &f32_pos, "f32"),
+            (DType::F64, &f64_pos, "f64"),
+            (DType::C32, &c32_pos, "c32"),
+            (DType::C64, &c64_pos, "c64"),
+        ] {
+            let g = compile_unary(op.clone(), dtype, tensor.shape());
+            let reads = [TensorRead::from_tensor(tensor)];
+            assert_three_way_bitwise_equal(
+                &rt,
+                &mut engine,
+                &g,
+                &reads,
+                1,
+                &format!("{name}/{tag}"),
+            );
+        }
     }
+    for (dtype, tensor, tag) in [(DType::F32, &f32_gen, "f32"), (DType::F64, &f64_gen, "f64")] {
+        let g = compile_unary(CoreSemanticOp::Erf, dtype, tensor.shape());
+        let reads = [TensorRead::from_tensor(tensor)];
+        assert_three_way_bitwise_equal(&rt, &mut engine, &g, &reads, 1, &format!("erf/{tag}"));
+    }
+
+    // 2. All unary basic ops (Neg, Conj, Abs, Sign).
+    for (name, op, skip_int) in [
+        ("neg", CoreSemanticOp::Neg, false),
+        ("conj", CoreSemanticOp::Conj, true),
+        ("abs", CoreSemanticOp::Abs, false),
+        ("sign", CoreSemanticOp::Sign, false),
+    ] {
+        for (dtype, tensor, tag) in [
+            (DType::F32, &f32_gen, "f32"),
+            (DType::F64, &f64_gen, "f64"),
+            (DType::C32, &c32_a, "c32"),
+            (DType::C64, &c64_a, "c64"),
+        ] {
+            let g = compile_unary(op.clone(), dtype, tensor.shape());
+            let reads = [TensorRead::from_tensor(tensor)];
+            assert_three_way_bitwise_equal(
+                &rt,
+                &mut engine,
+                &g,
+                &reads,
+                1,
+                &format!("{name}/{tag}"),
+            );
+        }
+        if !skip_int {
+            for (dtype, tensor, tag) in [(DType::I32, &i32_a, "i32"), (DType::I64, &i64_a, "i64")] {
+                let g = compile_unary(op.clone(), dtype, tensor.shape());
+                let reads = [TensorRead::from_tensor(tensor)];
+                assert_three_way_bitwise_equal(
+                    &rt,
+                    &mut engine,
+                    &g,
+                    &reads,
+                    1,
+                    &format!("{name}/{tag}"),
+                );
+            }
+        }
+    }
+
+    // 3. All binary ops (same-shape).
+    let binary_all = [
+        ("add", CoreSemanticOp::Add),
+        ("sub", CoreSemanticOp::Sub),
+        ("mul", CoreSemanticOp::Mul),
+        ("div", CoreSemanticOp::Div),
+        ("pow", CoreSemanticOp::Pow),
+    ];
+    for (name, op) in binary_all {
+        for (dtype, lhs, rhs, tag) in [
+            (DType::F32, &f32_pos, &f32_pos, "f32"),
+            (DType::F64, &f64_pos, &f64_pos, "f64"),
+            (DType::C32, &c32_pos, &c32_pos, "c32"),
+            (DType::C64, &c64_pos, &c64_pos, "c64"),
+        ] {
+            let g = compile_binary(op.clone(), dtype, lhs.shape(), rhs.shape());
+            let reads = [TensorRead::from_tensor(lhs), TensorRead::from_tensor(rhs)];
+            assert_three_way_bitwise_equal(
+                &rt,
+                &mut engine,
+                &g,
+                &reads,
+                1,
+                &format!("{name}/{tag}"),
+            );
+        }
+        let (rhs32, rhs64) = if matches!(op, CoreSemanticOp::Div) {
+            (&i32_nz, &i64_nz)
+        } else {
+            (&i32_b, &i64_b)
+        };
+        for (dtype, lhs, rhs, tag) in [
+            (DType::I32, &i32_a, rhs32, "i32"),
+            (DType::I64, &i64_a, rhs64, "i64"),
+        ] {
+            let g = compile_binary(op.clone(), dtype, lhs.shape(), rhs.shape());
+            let reads = [TensorRead::from_tensor(lhs), TensorRead::from_tensor(rhs)];
+            assert_three_way_bitwise_equal(
+                &rt,
+                &mut engine,
+                &g,
+                &reads,
+                1,
+                &format!("{name}/{tag}"),
+            );
+        }
+    }
+    for (name, op) in [
+        ("rem", CoreSemanticOp::Rem),
+        ("maximum", CoreSemanticOp::Maximum),
+        ("minimum", CoreSemanticOp::Minimum),
+    ] {
+        let (rhs32, rhs64) = if matches!(op, CoreSemanticOp::Rem) {
+            (&i32_nz, &i64_nz)
+        } else {
+            (&i32_b, &i64_b)
+        };
+        for (dtype, lhs, rhs, tag) in [
+            (DType::F32, &f32_gen, &f32_pos, "f32"),
+            (DType::F64, &f64_gen, &f64_pos, "f64"),
+            (DType::I32, &i32_a, rhs32, "i32"),
+            (DType::I64, &i64_a, rhs64, "i64"),
+        ] {
+            let g = compile_binary(op.clone(), dtype, lhs.shape(), rhs.shape());
+            let reads = [TensorRead::from_tensor(lhs), TensorRead::from_tensor(rhs)];
+            assert_three_way_bitwise_equal(
+                &rt,
+                &mut engine,
+                &g,
+                &reads,
+                1,
+                &format!("{name}/{tag}"),
+            );
+        }
+    }
+
+    // 4. Integer error parity (division by zero and negative exponent, including empty + rank-0 scalar).
+    for (op, rhs_scalar, label) in [
+        (CoreSemanticOp::Div, 0i32, "i32_div_zero_empty"),
+        (CoreSemanticOp::Rem, 0i32, "i32_rem_zero_empty"),
+        (CoreSemanticOp::Pow, -2i32, "i32_pow_neg_empty"),
+    ] {
+        let g = compile_binary(op, DType::I32, &[0], &[]);
+        let empty = Tensor::from_vec_col_major(vec![0], Vec::<i32>::new()).unwrap();
+        let scalar = Tensor::from_vec_col_major(vec![], vec![rhs_scalar]).unwrap();
+        let reads = [
+            TensorRead::from_tensor(&empty),
+            TensorRead::from_tensor(&scalar),
+        ];
+        let target = engine.target();
+        let prepared = rt
+            .prepare(&g, &reads, std::slice::from_ref(&target))
+            .unwrap();
+        assert!(
+            rt.run(&mut [&mut engine], &prepared, &reads).is_err(),
+            "{label}: run must error"
+        );
+        assert!(
+            rt.run_direct_without_light(&mut engine, &prepared, &reads)
+                .is_err(),
+            "{label}: direct-no-light must error"
+        );
+        assert!(
+            rt.run_direct(&mut engine, &prepared, &reads).is_err(),
+            "{label}: direct-light must error"
+        );
+        assert!(prepared.has_light_program(), "{label}: light record built");
+    }
+}
+
+#[test]
+fn stage3_light_entry_matches_bitwise_for_structural_strided_sliced_and_parallel() {
+    let rt = runtime();
+    let mut engine = CpuEngine::serial();
+
+    // 1. Owned intermediate + materializing Transpose (2D and 3D).
+    {
+        let mut b = SemanticProgramBuilder::new();
+        let x = b
+            .input(ProgramInputSpec::new(
+                DType::F64,
+                [DimExpr::Const(2), DimExpr::Const(3), DimExpr::Const(4)],
+            ))
+            .unwrap();
+        let e = b.add_op(CoreSemanticOp::Exp, &[x]).unwrap()[0];
+        let t = b
+            .add_op(
+                CoreSemanticOp::Transpose {
+                    perm: vec![2, 0, 1],
+                },
+                &[e],
+            )
+            .unwrap()[0];
+        let frozen = b.finish(&[t]).unwrap();
+        let g = GraphCompiler::new()
+            .compile_frozen_program(&frozen)
+            .unwrap();
+        let data: Vec<f64> = (0..24).map(|i| (i as f64) * 0.1 - 1.0).collect();
+        let x_t = Tensor::from_vec_col_major(vec![2, 3, 4], data).unwrap();
+        assert_three_way_bitwise_equal(
+            &rt,
+            &mut engine,
+            &g,
+            &[TensorRead::from_tensor(&x_t)],
+            2,
+            "exp+transpose_3d",
+        );
+    }
+
+    // 2. Owned intermediate + non-last-use materializing Reshape (two consumers).
+    {
+        let mut b = SemanticProgramBuilder::new();
+        let x = b
+            .input(ProgramInputSpec::new(
+                DType::F32,
+                [DimExpr::Const(2), DimExpr::Const(3)],
+            ))
+            .unwrap();
+        let e = b.add_op(CoreSemanticOp::Exp, &[x]).unwrap()[0];
+        let r = b
+            .add_op(
+                CoreSemanticOp::Reshape {
+                    to_shape: vec![DimExpr::Const(3), DimExpr::Const(2)],
+                },
+                &[e],
+            )
+            .unwrap()[0];
+        let s = b.add_op(CoreSemanticOp::Sin, &[e]).unwrap()[0];
+        let frozen = b.finish(&[r, s]).unwrap();
+        let g = GraphCompiler::new()
+            .compile_frozen_program(&frozen)
+            .unwrap();
+        let x_t =
+            Tensor::from_vec_col_major(vec![2, 3], vec![0.1f32, 0.2, 0.3, 0.4, 0.5, 0.6]).unwrap();
+        assert_three_way_bitwise_equal(
+            &rt,
+            &mut engine,
+            &g,
+            &[TensorRead::from_tensor(&x_t)],
+            3,
+            "exp+non_last_use_reshape+sin",
+        );
+    }
+
+    // 3. Owned intermediate + last-use in-place Reshape (keeps try_reshape_in_place, 0 fallbacks).
+    {
+        let mut b = SemanticProgramBuilder::new();
+        let x = b
+            .input(ProgramInputSpec::new(
+                DType::F64,
+                [DimExpr::Const(2), DimExpr::Const(3)],
+            ))
+            .unwrap();
+        let e = b.add_op(CoreSemanticOp::Exp, &[x]).unwrap()[0];
+        let r = b
+            .add_op(
+                CoreSemanticOp::Reshape {
+                    to_shape: vec![DimExpr::Const(6)],
+                },
+                &[e],
+            )
+            .unwrap()[0];
+        let frozen = b.finish(&[r]).unwrap();
+        let g = GraphCompiler::new()
+            .compile_frozen_program(&frozen)
+            .unwrap();
+        let x_t =
+            Tensor::from_vec_col_major(vec![2, 3], vec![0.1f64, 0.2, 0.3, 0.4, 0.5, 0.6]).unwrap();
+        // `Exp` runs as light (1 hit); last-use `Reshape` is `InPlaceReshape` (0 fallbacks).
+        assert_three_way_bitwise_equal(
+            &rt,
+            &mut engine,
+            &g,
+            &[TensorRead::from_tensor(&x_t)],
+            1,
+            "exp+in_place_reshape",
+        );
+    }
+
+    // 4. Owned intermediate + materializing BroadcastInDim (and rank-0 -> 2D).
+    {
+        let mut b = SemanticProgramBuilder::new();
+        let x = b
+            .input(ProgramInputSpec::new(
+                DType::F64,
+                [DimExpr::Const(2), DimExpr::Const(1)],
+            ))
+            .unwrap();
+        let e = b.add_op(CoreSemanticOp::Exp, &[x]).unwrap()[0];
+        let br = b
+            .add_op(
+                CoreSemanticOp::BroadcastInDim {
+                    shape: vec![DimExpr::Const(2), DimExpr::Const(4)],
+                    dims: vec![0, 1],
+                },
+                &[e],
+            )
+            .unwrap()[0];
+        let frozen = b.finish(&[br]).unwrap();
+        let g = GraphCompiler::new()
+            .compile_frozen_program(&frozen)
+            .unwrap();
+        let x_t = Tensor::from_vec_col_major(vec![2, 1], vec![0.25f64, -0.75]).unwrap();
+        assert_three_way_bitwise_equal(
+            &rt,
+            &mut engine,
+            &g,
+            &[TensorRead::from_tensor(&x_t)],
+            2,
+            "exp+broadcast_in_dim",
+        );
+    }
+
+    // 5. Standalone borrowed Slice (non-zero offset) -> Exp AND folded Slice -> Exp.
+    //    Verifies `MetadataView` does not double-count slice offsets!
+    {
+        let mut b = SemanticProgramBuilder::new();
+        let x = b
+            .input(ProgramInputSpec::new(DType::F64, [DimExpr::Const(6)]))
+            .unwrap();
+        let sl = b
+            .add_op(
+                CoreSemanticOp::Slice(SliceConfig {
+                    starts: vec![2],
+                    limits: vec![6],
+                    strides: vec![2],
+                }),
+                &[x],
+            )
+            .unwrap()[0];
+        let e1 = b.add_op(CoreSemanticOp::Exp, &[sl]).unwrap()[0];
+        let e2 = b.add_op(CoreSemanticOp::Sin, &[sl]).unwrap()[0];
+        let sum = b.add_op(CoreSemanticOp::Add, &[e1, e2]).unwrap()[0];
+        let frozen = b.finish(&[sum]).unwrap();
+        let g = GraphCompiler::new()
+            .compile_frozen_program(&frozen)
+            .unwrap();
+        let x_t =
+            Tensor::from_vec_col_major(vec![6], vec![0.1f64, 0.2, 0.3, 0.4, 0.5, 0.6]).unwrap();
+        assert_three_way_bitwise_equal(
+            &rt,
+            &mut engine,
+            &g,
+            &[TensorRead::from_tensor(&x_t)],
+            3,
+            "standalone_slice_two_consumers",
+        );
+    }
+    {
+        let mut b = SemanticProgramBuilder::new();
+        let x = b
+            .input(ProgramInputSpec::new(DType::F64, [DimExpr::Const(6)]))
+            .unwrap();
+        let sl = b
+            .add_op(
+                CoreSemanticOp::Slice(SliceConfig {
+                    starts: vec![1],
+                    limits: vec![6],
+                    strides: vec![2],
+                }),
+                &[x],
+            )
+            .unwrap()[0];
+        let e = b.add_op(CoreSemanticOp::Exp, &[sl]).unwrap()[0];
+        let frozen = b.finish(&[e]).unwrap();
+        let g = GraphCompiler::new()
+            .compile_frozen_program(&frozen)
+            .unwrap();
+        let x_t =
+            Tensor::from_vec_col_major(vec![6], vec![0.1f64, 0.2, 0.3, 0.4, 0.5, 0.6]).unwrap();
+        assert_three_way_bitwise_equal(
+            &rt,
+            &mut engine,
+            &g,
+            &[TensorRead::from_tensor(&x_t)],
+            1,
+            "folded_slice_exp",
+        );
+    }
+
+    // 6. Strided borrowed view input (transposed + sliced non-zero offset) into Exp, Mul, Reshape.
+    {
+        let base = Tensor::from_vec_col_major(
+            vec![4, 5],
+            (0..20).map(|i| (i as f64) * 0.05 + 0.1).collect(),
+        )
+        .unwrap();
+        let view = TensorView::F64(
+            base.as_typed::<f64>()
+                .unwrap()
+                .as_view()
+                .slice_view(&[
+                    StridedSliceSpec::new(1, Some(4), 1),
+                    StridedSliceSpec::new(1, Some(5), 2),
+                ])
+                .unwrap()
+                .transpose_view([1, 0])
+                .unwrap(),
+        );
+        assert_eq!(view.shape(), &[2, 3]);
+        let g_exp = compile_unary(CoreSemanticOp::Exp, DType::F64, &[2, 3]);
+        assert_three_way_bitwise_equal(
+            &rt,
+            &mut engine,
+            &g_exp,
+            &[TensorRead::from_view(view.clone())],
+            1,
+            "strided_view_exp",
+        );
+        let g_mul = compile_binary(CoreSemanticOp::Mul, DType::F64, &[2, 3], &[2, 3]);
+        assert_three_way_bitwise_equal(
+            &rt,
+            &mut engine,
+            &g_mul,
+            &[
+                TensorRead::from_view(view.clone()),
+                TensorRead::from_view(view.clone()),
+            ],
+            1,
+            "strided_view_mul",
+        );
+        // Non-contiguous borrowed view reshaped must materialize through light copy.
+        let mut b = SemanticProgramBuilder::new();
+        let x = b
+            .input(ProgramInputSpec::new(
+                DType::F64,
+                [DimExpr::Const(2), DimExpr::Const(3)],
+            ))
+            .unwrap();
+        let r = b
+            .add_op(
+                CoreSemanticOp::Reshape {
+                    to_shape: vec![DimExpr::Const(6)],
+                },
+                &[x],
+            )
+            .unwrap()[0];
+        let frozen = b.finish(&[r]).unwrap();
+        let g_reshape = GraphCompiler::new()
+            .compile_frozen_program(&frozen)
+            .unwrap();
+        assert_three_way_bitwise_equal(
+            &rt,
+            &mut engine,
+            &g_reshape,
+            &[TensorRead::from_view(view)],
+            1,
+            "strided_view_reshape",
+        );
+    }
+
+    // 7. Large parallel tensor on a 4-thread CpuEngine.
+    {
+        let mut par_engine = CpuEngine::new(Pool::builder().threads(4).build().unwrap());
+        let mut rb = Runtime::builder();
+        rb.register_engine(tenferro_cpu::runtime_engine_registration(&par_engine).unwrap())
+            .unwrap();
+        let par_rt = rb.build().unwrap();
+
+        let mut b = SemanticProgramBuilder::new();
+        let x = b
+            .input(ProgramInputSpec::new(
+                DType::F32,
+                [DimExpr::Const(128), DimExpr::Const(128)],
+            ))
+            .unwrap();
+        let e = b.add_op(CoreSemanticOp::Exp, &[x]).unwrap()[0];
+        let t = b
+            .add_op(CoreSemanticOp::Transpose { perm: vec![1, 0] }, &[e])
+            .unwrap()[0];
+        let sum = b.add_op(CoreSemanticOp::Add, &[t, e]).unwrap()[0];
+        let frozen = b.finish(&[t, sum]).unwrap();
+        let g = GraphCompiler::new()
+            .compile_frozen_program(&frozen)
+            .unwrap();
+        let data: Vec<f32> = (0..128 * 128)
+            .map(|i| ((i % 97) as f32) * 0.01 - 0.4)
+            .collect();
+        let x_t = Tensor::from_vec_col_major(vec![128, 128], data).unwrap();
+        assert_three_way_bitwise_equal(
+            &par_rt,
+            &mut par_engine,
+            &g,
+            &[TensorRead::from_tensor(&x_t)],
+            3,
+            "parallel_4t_exp_transpose_add",
+        );
+    }
+}
+
+#[test]
+fn stage3_light_kernel_declines_on_thread_budget_mismatch() {
+    let rt = runtime();
+    let g = compile_unary(CoreSemanticOp::Exp, DType::F64, &[16]);
+    let x = Tensor::from_vec_col_major(vec![16], (0..16).map(|i| (i as f64) * 0.1 - 0.5).collect())
+        .unwrap();
+    let reads = [TensorRead::from_tensor(&x)];
+
+    let mut serial = CpuEngine::serial();
+    let mut parallel = CpuEngine::new(Pool::builder().threads(4).build().unwrap());
+    assert_eq!(serial.target(), parallel.target());
+    let target = serial.target();
+    let prepared = rt
+        .prepare(&g, &reads, std::slice::from_ref(&target))
+        .unwrap();
+
+    // First run on serial (1T) builds the light record with budget = 1.
+    let via_serial = rt
+        .run_direct(&mut serial, &prepared, &reads)
+        .unwrap()
+        .pop()
+        .unwrap()
+        .into_tensor(&mut serial)
+        .unwrap();
+    assert!(prepared.has_light_program());
+
+    // Running the same `Prepared` on a 4T engine declines the light kernel,
+    // bumps `light_fallback_count`, and produces the exact same bits.
+    let (h0, lf0) = (light_hits(), light_fallbacks());
+    let via_parallel = rt
+        .run_direct(&mut parallel, &prepared, &reads)
+        .unwrap()
+        .pop()
+        .unwrap()
+        .into_tensor(&mut parallel)
+        .unwrap();
+    assert_eq!(light_hits() - h0, 0, "mismatched budget must decline light");
+    assert_eq!(
+        light_fallbacks() - lf0,
+        1,
+        "mismatched budget must record one fallback"
+    );
+    assert_tensors_bitwise_equal(&via_serial, &via_parallel, "budget mismatch parity");
+}
+
+const PASSTHROUGH_FAMILY: &str = "tenferro-ad.test.stage3-passthrough.v1";
+
+#[derive(Clone, Debug)]
+struct PassthroughExt;
+
+impl ExtensionOp for PassthroughExt {
+    fn family_id(&self) -> &'static str {
+        PASSTHROUGH_FAMILY
+    }
+
+    fn payload_hash(&self, hasher: &mut dyn Hasher) {
+        hasher.write_u8(1);
+    }
+
+    fn payload_eq(&self, other: &dyn ExtensionOp) -> bool {
+        other.as_any().is::<Self>()
+    }
+
+    fn clone_arc(&self) -> Arc<dyn ExtensionOp> {
+        Arc::new(self.clone())
+    }
+
+    fn as_any(&self) -> &dyn Any {
+        self
+    }
+
+    fn input_count(&self) -> usize {
+        1
+    }
+
+    fn output_count(&self) -> usize {
+        1
+    }
+
+    fn semantic_effects(&self) -> ExtensionEffectDeclaration<'_> {
+        ExtensionEffectDeclaration::Declared(&[])
+    }
+
+    fn semantic_aliases(&self) -> ExtensionAliasDeclaration<'_> {
+        ExtensionAliasDeclaration::AllFresh
+    }
+
+    fn infer_output_meta(
+        &self,
+        context: &mut ExtensionShapeContext<'_>,
+    ) -> tenferro_tensor::Result<Vec<(DType, Vec<tenferro_runtime::SymDim>)>> {
+        Ok(vec![(
+            context.input_dtype(0)?,
+            context.input_shape(0)?.to_vec(),
+        )])
+    }
+}
+
+fn exec_passthrough(
+    _op: &PassthroughExt,
+    session: &mut dyn Engine,
+    _caches: &mut tenferro_runtime::ExtensionCacheStore,
+    inputs: &[TensorRead<'_>],
+) -> tenferro_tensor::Result<Vec<Tensor>> {
+    Ok(vec![session.exp_read(inputs[0].clone())?])
+}
+
+fn passthrough_borrowed_engine_supported<B: Engine + 'static>(_op: &PassthroughExt) -> bool {
+    let _ = std::any::TypeId::of::<B>();
+    true
+}
+
+mod passthrough_runtime {
+    use super::*;
+
+    define_extension_runtime! {
+        runtime = PassthroughRuntime,
+        family_id = PASSTHROUGH_FAMILY,
+        op_type = PassthroughExt,
+        execute_on_borrowed_engine = exec_passthrough,
+        borrowed_engine_supported = passthrough_borrowed_engine_supported,
+    }
+}
+
+#[test]
+fn stage3_extension_program_builds_no_light_record() {
+    let mut engine = CpuEngine::serial();
+    let engine_id = tenferro_cpu::runtime_engine_id().unwrap();
+    let mut rb = Runtime::builder();
+    rb.register_engine(tenferro_cpu::runtime_engine_registration(&engine).unwrap())
+        .unwrap();
+    rb.install_extension_module(
+        passthrough_runtime::extension_module::<CpuEngine>(engine_id).unwrap(),
+    )
+    .unwrap();
+    let rt = rb.build().unwrap();
+
+    let mut b = SemanticProgramBuilder::new();
+    let x = b
+        .input(ProgramInputSpec::new(DType::F64, [DimExpr::Const(4)]))
+        .unwrap();
+    let y = b.add_extension(Arc::new(PassthroughExt), &[x]).unwrap()[0];
+    let frozen = b.finish(&[y]).unwrap();
+    let g = GraphCompiler::new()
+        .compile_frozen_program(&frozen)
+        .unwrap();
+
+    let x_t = Tensor::from_vec_col_major(vec![4], vec![0.1f64, 0.2, 0.3, 0.4]).unwrap();
+    let reads = [TensorRead::from_tensor(&x_t)];
+    let target = engine.target();
+    let prepared = rt
+        .prepare(&g, &reads, std::slice::from_ref(&target))
+        .unwrap();
+
+    let h0 = light_hits();
+    let out = rt.run_direct(&mut engine, &prepared, &reads).unwrap();
+    assert_eq!(
+        light_hits() - h0,
+        0,
+        "extension program uses no light kernel"
+    );
+    assert!(
+        !prepared.has_light_program(),
+        "extension program must not build a light record"
+    );
+    assert_eq!(out.len(), 1);
 }

@@ -154,6 +154,32 @@ pub fn run_direct_fallback_count() -> u64 {
 pub fn run_direct_count() -> u64 {
     prepare_counters::direct_run_count()
 }
+
+/// Full `Runtime::run` calls on the current thread. Test and benchmark
+/// instrumentation (tenferro-rs#2874); not stable API.
+#[doc(hidden)]
+#[must_use]
+pub fn runtime_run_count() -> u64 {
+    prepare_counters::runtime_run_count()
+}
+
+/// Instructions executed via a pre-validated light kernel on the current
+/// thread. Test and benchmark instrumentation (tenferro-rs#2874 stage 3); not
+/// stable API.
+#[doc(hidden)]
+#[must_use]
+pub fn light_kernel_count() -> u64 {
+    prepare_counters::light_kernel_count()
+}
+
+/// Instructions in a light program that fell back to standard dispatch on the
+/// current thread. Test and benchmark instrumentation (tenferro-rs#2874 stage 3);
+/// not stable API.
+#[doc(hidden)]
+#[must_use]
+pub fn light_fallback_count() -> u64 {
+    prepare_counters::light_fallback_count()
+}
 pub use error::{
     ContextId, Error, ErrorPhase, Result, RuntimeFailureReasonRef, ShapeConstraintEvalError,
 };
@@ -194,6 +220,10 @@ pub use runtime::{
     SpecializationError, SpecializationProjection, SpecializationRequirements, StorageClass,
     TransferEndpoint, TransferError, TransferProvider, TransferProviderContractError,
     TransferRequest, UnsupportedReason,
+};
+#[doc(hidden)]
+pub use runtime::{
+    LightInputSpec, LightKernel, LightKernelFn, LightKernelLayout, LightKernelRequest,
 };
 #[doc(hidden)]
 pub use shape_constraint::ShapeGuard;

@@ -253,6 +253,7 @@ where
     let strides = col_major_strides(shape)?;
     let mut out = PooledUninitOutput::<O>::new(buffers, shape)?;
     {
+        tenferro_cpu_basic::count_injectivity_validation();
         let mut dest = ErasedRawStridedUninitMut::from_uninit_slice(
             out.as_uninit_slice_mut(),
             shape,

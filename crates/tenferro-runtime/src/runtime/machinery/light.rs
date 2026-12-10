@@ -1,0 +1,705 @@
+//! Pre-validated light engine entry for direct-call programs (tenferro-rs#2874 stage 3).
+//!
+//! A [`LightProgram`] lives lazily inside [`crate::Prepared`] (`Arc<OnceLock<Option<LightProgram>>>`)
+//! so its key is that `Prepared`'s `(VariantKey, InputSignature, EngineTarget, RuntimeEpoch)`
+//! plus the engine's thread budget captured when each [`LightKernel`] is lowered.
+//!
+//! The runtime knows no CPU-specific type: it resolves static slot layouts from
+//! `InputSignature` plus folded `input_views`, asks [`ExecutionEngine::prepare_light_kernel`]
+//! for a pre-validated [`LightKernel`] per instruction, and invokes the returned
+//! function pointer during `run_direct`.
+
+use std::any::Any;
+use std::fmt;
+use std::sync::Arc;
+
+use tenferro_core_ops::PrimitiveOpKind;
+use tenferro_ops::dim_expr::DimExpr;
+use tenferro_tensor::{DType, Placement, ShapeVec, StrideVec, Tensor, TensorRead};
+use tinyvec::TinyVec;
+
+use crate::exec::{ExecInstruction, ExecOp, InputView};
+use crate::runtime::machinery::preparation::PreparedProgramRoot;
+use crate::runtime::machinery::schedule::ScheduledNode;
+use crate::runtime::{ExecutionEngine, InputSignature};
+use crate::Result;
+
+/// Statically resolved layout of one operand or output at light-kernel build time.
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[doc(hidden)]
+pub struct LightKernelLayout {
+    pub dims: ShapeVec,
+    pub strides: StrideVec,
+    /// Constant element offset delta added by folded views on top of the slot's
+    /// runtime base offset.
+    pub offset_delta: isize,
+}
+
+impl LightKernelLayout {
+    /// Compute the inclusive `(min, max)` element offset relative to a slot's
+    /// runtime base offset, or `Some(None)` for an empty layout (zero extent).
+    /// Returns `None` if offset arithmetic overflows `i128`.
+    #[must_use]
+    pub fn relative_span(&self) -> Option<Option<(i128, i128)>> {
+        if self.dims.len() != self.strides.len() {
+            return None;
+        }
+        if self.dims.contains(&0) {
+            return Some(None);
+        }
+        let mut lo = i128::try_from(self.offset_delta).ok()?;
+        let mut hi = lo;
+        for (&dim, &stride) in self.dims.iter().zip(self.strides.iter()) {
+            if dim > 1 {
+                let reach = i128::try_from(dim - 1)
+                    .ok()?
+                    .checked_mul(i128::try_from(stride).ok()?)?;
+                if reach < 0 {
+                    lo = lo.checked_add(reach)?;
+                } else {
+                    hi = hi.checked_add(reach)?;
+                }
+            }
+        }
+        Some(Some((lo, hi)))
+    }
+}
+
+/// Input layout and precomputed relative bounds stored in a [`LightKernel`].
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[doc(hidden)]
+pub struct LightInputSpec {
+    pub dims: ShapeVec,
+    pub strides: StrideVec,
+    pub offset_delta: isize,
+    /// Inclusive `(min, max)` offset relative to the runtime slot's base offset,
+    /// or `None` when the input layout is empty.
+    pub span: Option<(i128, i128)>,
+}
+
+/// Request passed to [`ExecutionEngine::prepare_light_kernel`] to lower one instruction.
+#[derive(Debug)]
+#[doc(hidden)]
+pub struct LightKernelRequest<'a> {
+    pub op: PrimitiveOpKind,
+    pub input_dtypes: &'a [DType],
+    pub output_dtype: DType,
+    pub inputs: &'a [LightKernelLayout],
+    pub output: &'a LightKernelLayout,
+    pub output_placement: &'a Placement,
+    pub perm: Option<&'a [usize]>,
+    pub broadcast_dims: Option<&'a [usize]>,
+}
+
+/// Monomorphized light-kernel invocation pointer chosen at lowering time.
+///
+/// Returning `Ok(Some(tensor))` completes the instruction; `Ok(None)` declines
+/// (for example on a thread-budget mismatch) so the runtime falls back to the
+/// standard instruction path; `Err(e)` propagates the typed execution error.
+#[doc(hidden)]
+pub type LightKernelFn =
+    fn(&mut dyn Any, &LightKernel, &[TensorRead<'_>]) -> Result<Option<Tensor>>;
+
+/// Pre-validated kernel entry for one instruction of a [`LightProgram`].
+#[doc(hidden)]
+pub struct LightKernel {
+    pub call: LightKernelFn,
+    pub output_dims: ShapeVec,
+    pub output_strides: StrideVec,
+    pub output_len: usize,
+    pub output_byte_len: usize,
+    pub output_placement: Placement,
+    pub inputs: TinyVec<[LightInputSpec; 2]>,
+    pub thread_budget: usize,
+    /// Engine-owned immutable prevalidated plan/token (e.g., `ValidatedDestinationLayout`,
+    /// `CopyPlan`, or fused traversal plan).
+    pub plan: Option<Arc<dyn Any + Send + Sync>>,
+}
+
+impl fmt::Debug for LightKernel {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("LightKernel")
+            .field("output_dims", &self.output_dims)
+            .field("output_strides", &self.output_strides)
+            .field("output_len", &self.output_len)
+            .field("thread_budget", &self.thread_budget)
+            .finish_non_exhaustive()
+    }
+}
+
+/// Execution classification of one instruction slot in a [`LightProgram`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum LightEntryKind {
+    /// Lowered to a pre-validated [`LightKernel`].
+    Light,
+    /// Standalone metadata-only view over a borrowed `ExecSlot::Read`
+    /// (`execute_backend_view_op`); not a missing lane.
+    MetadataView,
+    /// Last-use owned compact `Reshape` handled by zero-copy `try_reshape_in_place`
+    /// (`dispatch.rs`); not a missing lane.
+    InPlaceReshape,
+    /// Unsupported op, dtype, or layout that falls back to standard dispatch and
+    /// increments `light_fallback_count`.
+    Fallback,
+}
+
+/// Per-instruction light-kernel table cached on a [`crate::Prepared`] handle.
+#[derive(Debug)]
+pub(crate) struct LightProgram {
+    pub(crate) entries: Box<[Option<LightKernel>]>,
+    pub(crate) kinds: Box<[LightEntryKind]>,
+}
+
+#[derive(Clone, Debug)]
+struct SlotLayout {
+    dtype: DType,
+    dims: ShapeVec,
+    strides: StrideVec,
+    offset_delta: isize,
+    is_borrowed_read: bool,
+    host_only: bool,
+    placement: Placement,
+}
+
+impl SlotLayout {
+    fn to_kernel_layout(&self) -> LightKernelLayout {
+        LightKernelLayout {
+            dims: self.dims.clone(),
+            strides: self.strides.clone(),
+            offset_delta: self.offset_delta,
+        }
+    }
+}
+
+impl LightProgram {
+    /// Attempt to build a [`LightProgram`] for `root` and `signature` on `engine`.
+    ///
+    /// Returns `None` when the program is ineligible (extension instructions,
+    /// collectives, transfers, or non-flat schedules) or when no instruction
+    /// receives a light kernel.
+    pub(crate) fn build(
+        root: &PreparedProgramRoot,
+        signature: &InputSignature,
+        engine: &mut dyn ExecutionEngine,
+    ) -> Option<Self> {
+        if !root.runs_flat_single_domain() || root.needs_extension_caches() {
+            return None;
+        }
+        let schedule = root.schedule();
+        if schedule.nodes().iter().any(|node| {
+            matches!(
+                node,
+                ScheduledNode::Transfer(_) | ScheduledNode::Collective(_)
+            )
+        }) {
+            return None;
+        }
+        let program = root.staging();
+        if program.instructions.is_empty() || program.input_slots.len() != signature.entries().len()
+        {
+            return None;
+        }
+
+        let mut slot_info: Vec<Option<SlotLayout>> = vec![None; program.n_slots];
+        let mut program_input_shapes: Vec<&[usize]> = Vec::with_capacity(signature.entries().len());
+        for (&slot, entry) in program.input_slots.iter().zip(signature.entries().iter()) {
+            program_input_shapes.push(entry.shape());
+            if slot >= program.n_slots {
+                return None;
+            }
+            let host_only =
+                entry.backend_family().is_none() && !matches!(entry.dtype(), DType::External(_));
+            slot_info[slot] = Some(SlotLayout {
+                dtype: entry.dtype(),
+                dims: entry.shape().iter().copied().collect(),
+                strides: entry.strides().iter().copied().collect(),
+                offset_delta: 0,
+                is_borrowed_read: true,
+                host_only,
+                placement: entry.placement().clone(),
+            });
+        }
+
+        let mut entries = Vec::with_capacity(program.instructions.len());
+        let mut kinds = Vec::with_capacity(program.instructions.len());
+        let mut lowered_count = 0usize;
+
+        for inst in &program.instructions {
+            let (entry, kind) =
+                lower_instruction(inst, &mut slot_info, &program_input_shapes, engine);
+            if entry.is_some() {
+                lowered_count += 1;
+            }
+            entries.push(entry);
+            kinds.push(kind);
+        }
+
+        if lowered_count == 0 {
+            return None;
+        }
+        Some(Self {
+            entries: entries.into_boxed_slice(),
+            kinds: kinds.into_boxed_slice(),
+        })
+    }
+}
+
+fn lower_instruction(
+    inst: &ExecInstruction,
+    slot_info: &mut [Option<SlotLayout>],
+    program_input_shapes: &[&[usize]],
+    engine: &mut dyn ExecutionEngine,
+) -> (Option<LightKernel>, LightEntryKind) {
+    // Resolve composed inputs (slot layout + folded `input_views`).
+    let mut composed_inputs: Vec<Option<SlotLayout>> = Vec::with_capacity(inst.input_slots.len());
+    for (input_idx, &slot) in inst.input_slots.iter().enumerate() {
+        let Some(mut layout) = slot_info.get(slot).and_then(Clone::clone) else {
+            composed_inputs.push(None);
+            continue;
+        };
+        let mut ok = true;
+        for (view_input, view) in &inst.input_views {
+            if *view_input == input_idx {
+                match apply_input_view_layout(&layout, view) {
+                    Some(next) => layout = next,
+                    None => {
+                        ok = false;
+                        break;
+                    }
+                }
+            }
+        }
+        composed_inputs.push(ok.then_some(layout));
+    }
+
+    // 1. Standalone metadata-only view over a borrowed `ExecSlot::Read`
+    //    (`execute_backend_view_op` in `dispatch.rs`).
+    if inst.input_slots.len() == 1
+        && inst.output_slots.len() == 1
+        && let Some(view) = InputView::from_op(&inst.op)
+        && let Some(input_layout) = composed_inputs[0].as_ref()
+        && input_layout.is_borrowed_read
+        && let Some(mut viewed) = apply_input_view_layout(input_layout, &view)
+    {
+        // `execute_backend_view_op` materializes this view's offset directly
+        // into the `ExecSlot::Read` stored in `output_slots[0]`, so downstream
+        // instructions reading this slot start with `offset_delta == 0`.
+        viewed.offset_delta = 0;
+        slot_info[inst.output_slots[0]] = Some(viewed);
+        return (None, LightEntryKind::MetadataView);
+    }
+
+    // 2. Last-use owned compact `Reshape` (`try_reshape_in_place` in `dispatch.rs:459-485`).
+    if let ExecOp::Reshape { shape } = &inst.op
+        && let Some(&source) = inst.input_slots.first()
+        && inst.last_use.first() == Some(&true)
+        && inst.input_views.iter().all(|(input, _)| *input != 0)
+        && inst
+            .input_slots
+            .iter()
+            .filter(|&&slot| slot == source)
+            .count()
+            == 1
+        && let Some(input_layout) = composed_inputs.first().and_then(Option::as_ref)
+        && !input_layout.is_borrowed_read
+    {
+        if let Some(out_dims) = eval_inst_shape_exprs(shape, &composed_inputs)
+            && checked_element_count(&input_layout.dims) == checked_element_count(&out_dims)
+            && let Some(out_strides) = checked_compact_strides(&out_dims)
+        {
+            slot_info[inst.output_slots[0]] = Some(SlotLayout {
+                dtype: inst.dtype,
+                dims: out_dims,
+                strides: out_strides,
+                offset_delta: 0,
+                is_borrowed_read: false,
+                host_only: input_layout.host_only,
+                placement: input_layout.placement.clone(),
+            });
+        }
+        return (None, LightEntryKind::InPlaceReshape);
+    }
+
+    // 3. Eligible CPU-lowerable ops: attribute-free unary/binary elementwise +
+    //    materializing Transpose/Reshape/BroadcastInDim.
+    let lowered = try_prepare_light_kernel(inst, &composed_inputs, engine);
+
+    // 4. Propagate output slot layout (compact column-major owned result) even
+    //    when this instruction itself was not lowered, so downstream instructions
+    //    can still be lowered.
+    if let Some((kernel, out_layout)) = lowered {
+        slot_info[inst.output_slots[0]] = Some(out_layout);
+        return (Some(kernel), LightEntryKind::Light);
+    }
+
+    propagate_fallback_output_layout(inst, &composed_inputs, program_input_shapes, slot_info);
+    (None, LightEntryKind::Fallback)
+}
+
+fn try_prepare_light_kernel(
+    inst: &ExecInstruction,
+    composed_inputs: &[Option<SlotLayout>],
+    engine: &mut dyn ExecutionEngine,
+) -> Option<(LightKernel, SlotLayout)> {
+    if inst.output_slots.len() != 1 {
+        return None;
+    }
+    let op_kind = inst.op.primitive_kind()?;
+    let (
+        expected_data_inputs,
+        out_dims,
+        perm,
+        broadcast_dims,
+        preserve_placement,
+        use_inst_input_count,
+    ) = match &inst.op {
+        // Attribute-free unary elementwise & analytic ops
+        ExecOp::Negate
+        | ExecOp::Conj
+        | ExecOp::Abs
+        | ExecOp::Sign
+        | ExecOp::Exp
+        | ExecOp::Log
+        | ExecOp::Sin
+        | ExecOp::Cos
+        | ExecOp::Tanh
+        | ExecOp::Sqrt
+        | ExecOp::Rsqrt
+        | ExecOp::Expm1
+        | ExecOp::Log1p
+        | ExecOp::Erf => {
+            if composed_inputs.len() != 1 {
+                return None;
+            }
+            let inp = composed_inputs[0].as_ref()?;
+            (1usize, inp.dims.clone(), None, None, false, true)
+        }
+        // Attribute-free binary elementwise ops (same-shape or rank-0 scalar broadcast)
+        ExecOp::Add
+        | ExecOp::Subtract
+        | ExecOp::Multiply
+        | ExecOp::Divide
+        | ExecOp::Remainder
+        | ExecOp::Pow => {
+            if composed_inputs.len() != 2 {
+                return None;
+            }
+            let lhs = composed_inputs[0].as_ref()?;
+            let rhs = composed_inputs[1].as_ref()?;
+            let out_dims = if lhs.dims == rhs.dims || rhs.dims.is_empty() {
+                lhs.dims.clone()
+            } else if lhs.dims.is_empty() {
+                rhs.dims.clone()
+            } else {
+                return None;
+            };
+            (2usize, out_dims, None, None, false, true)
+        }
+        ExecOp::Maximum | ExecOp::Minimum => {
+            if composed_inputs.len() != 2 {
+                return None;
+            }
+            let lhs = composed_inputs[0].as_ref()?;
+            let rhs = composed_inputs[1].as_ref()?;
+            if lhs.dims != rhs.dims {
+                return None;
+            }
+            (2usize, lhs.dims.clone(), None, None, false, true)
+        }
+        // Materializing structural ops (owned intermediates or non-viewable borrowed reshapes)
+        ExecOp::Transpose { perm } => {
+            if composed_inputs.len() != 1 {
+                return None;
+            }
+            let inp = composed_inputs[0].as_ref()?;
+            if perm.len() != inp.dims.len() {
+                return None;
+            }
+            let mut out_dims = ShapeVec::with_capacity(perm.len());
+            let mut seen = vec![false; perm.len()];
+            for &axis in perm {
+                if axis >= inp.dims.len() || seen[axis] {
+                    return None;
+                }
+                seen[axis] = true;
+                out_dims.push(inp.dims[axis]);
+            }
+            (1usize, out_dims, Some(perm.as_slice()), None, true, true)
+        }
+        ExecOp::Reshape { shape } => {
+            if composed_inputs.is_empty() {
+                return None;
+            }
+            let out_dims = eval_inst_shape_exprs(shape, composed_inputs)?;
+            (1usize, out_dims, None, None, true, false)
+        }
+        ExecOp::BroadcastInDim { shape, dims } => {
+            if composed_inputs.is_empty() {
+                return None;
+            }
+            let out_dims = eval_inst_shape_exprs(shape, composed_inputs)?;
+            (1usize, out_dims, None, Some(dims.as_slice()), true, false)
+        }
+        _ => return None,
+    };
+
+    if use_inst_input_count && composed_inputs.len() != expected_data_inputs {
+        return None;
+    }
+
+    let mut input_dtypes = Vec::with_capacity(expected_data_inputs);
+    let mut input_layouts = Vec::with_capacity(expected_data_inputs);
+    for slot_opt in &composed_inputs[..expected_data_inputs] {
+        let slot = slot_opt.as_ref()?;
+        if !slot.host_only {
+            return None;
+        }
+        input_dtypes.push(slot.dtype);
+        input_layouts.push(slot.to_kernel_layout());
+    }
+
+    let out_strides = checked_compact_strides(&out_dims)?;
+    let output_layout = LightKernelLayout {
+        dims: out_dims.clone(),
+        strides: out_strides.clone(),
+        offset_delta: 0,
+    };
+    let output_placement = if preserve_placement {
+        composed_inputs[0].as_ref()?.placement.clone()
+    } else {
+        Placement::default()
+    };
+    let request = LightKernelRequest {
+        op: op_kind,
+        input_dtypes: &input_dtypes,
+        output_dtype: inst.dtype,
+        inputs: &input_layouts,
+        output: &output_layout,
+        output_placement: &output_placement,
+        perm,
+        broadcast_dims,
+    };
+
+    let kernel = engine.prepare_light_kernel(&request)?;
+    let out_slot_layout = SlotLayout {
+        dtype: inst.dtype,
+        dims: out_dims,
+        strides: out_strides,
+        offset_delta: 0,
+        is_borrowed_read: false,
+        host_only: true,
+        placement: output_placement,
+    };
+    Some((kernel, out_slot_layout))
+}
+
+fn propagate_fallback_output_layout(
+    inst: &ExecInstruction,
+    composed_inputs: &[Option<SlotLayout>],
+    program_input_shapes: &[&[usize]],
+    slot_info: &mut [Option<SlotLayout>],
+) {
+    if inst.output_slots.len() != 1 || inst.output_shapes.len() != 1 {
+        return;
+    }
+    let Ok(dims_vec) = DimExpr::eval_all(&inst.output_shapes[0], program_input_shapes) else {
+        return;
+    };
+    let dims: ShapeVec = dims_vec.into_iter().collect();
+    let Some(strides) = checked_compact_strides(&dims) else {
+        return;
+    };
+    let host_only = !matches!(inst.dtype, DType::External(_))
+        && composed_inputs
+            .iter()
+            .all(|slot| slot.as_ref().is_none_or(|s| s.host_only));
+    slot_info[inst.output_slots[0]] = Some(SlotLayout {
+        dtype: inst.dtype,
+        dims,
+        strides,
+        offset_delta: 0,
+        is_borrowed_read: false,
+        host_only,
+        placement: Placement::default(),
+    });
+}
+
+fn eval_inst_shape_exprs(
+    exprs: &[DimExpr],
+    composed_inputs: &[Option<SlotLayout>],
+) -> Option<ShapeVec> {
+    let mut shapes = Vec::with_capacity(composed_inputs.len());
+    for input in composed_inputs {
+        shapes.push(input.as_ref()?.dims.as_slice());
+    }
+    let dims = DimExpr::eval_all(exprs, &shapes).ok()?;
+    Some(dims.into_iter().collect())
+}
+
+fn checked_compact_strides(shape: &[usize]) -> Option<StrideVec> {
+    let empty = shape.contains(&0);
+    let mut strides = StrideVec::with_capacity(shape.len());
+    let mut stride = 1isize;
+    for &dim in shape {
+        strides.push(stride);
+        let dim = isize::try_from(dim).ok();
+        stride = match dim.and_then(|d| stride.checked_mul(d)) {
+            Some(next) => next,
+            None if empty => isize::MAX,
+            None => return None,
+        };
+    }
+    Some(strides)
+}
+
+fn checked_element_count(shape: &[usize]) -> Option<usize> {
+    if shape.contains(&0) {
+        return Some(0);
+    }
+    shape
+        .iter()
+        .try_fold(1usize, |acc, &dim| acc.checked_mul(dim))
+}
+
+fn is_col_major_reshapeable(dims: &[usize], strides: &[isize]) -> bool {
+    if dims.len() != strides.len() {
+        return false;
+    }
+    if dims.contains(&0) {
+        return true;
+    }
+    let mut expected = 1isize;
+    for (&dim, &stride) in dims.iter().zip(strides.iter()) {
+        if dim > 1 {
+            if stride != expected {
+                return false;
+            }
+            let Some(dim_i) = isize::try_from(dim).ok() else {
+                return false;
+            };
+            let Some(next) = expected.checked_mul(dim_i) else {
+                return false;
+            };
+            expected = next;
+        }
+    }
+    true
+}
+
+fn apply_input_view_layout(layout: &SlotLayout, view: &InputView) -> Option<SlotLayout> {
+    if matches!(layout.dtype, DType::External(_)) {
+        return None;
+    }
+    match view {
+        InputView::Transpose { perm } => {
+            let rank = layout.dims.len();
+            if perm.len() != rank {
+                return None;
+            }
+            let mut seen = vec![false; rank];
+            let mut dims = ShapeVec::with_capacity(rank);
+            let mut strides = StrideVec::with_capacity(rank);
+            for &axis in perm {
+                if axis >= rank || seen[axis] {
+                    return None;
+                }
+                seen[axis] = true;
+                dims.push(layout.dims[axis]);
+                strides.push(layout.strides[axis]);
+            }
+            Some(SlotLayout {
+                dims,
+                strides,
+                ..layout.clone()
+            })
+        }
+        InputView::Reshape { shape } => {
+            let dims_vec = DimExpr::eval_all(shape, &[layout.dims.as_slice()]).ok()?;
+            let new_dims: ShapeVec = dims_vec.into_iter().collect();
+            if checked_element_count(&layout.dims)? != checked_element_count(&new_dims)? {
+                return None;
+            }
+            if !is_col_major_reshapeable(&layout.dims, &layout.strides) {
+                return None;
+            }
+            let new_strides = checked_compact_strides(&new_dims)?;
+            Some(SlotLayout {
+                dims: new_dims,
+                strides: new_strides,
+                ..layout.clone()
+            })
+        }
+        InputView::BroadcastInDim { shape, dims } => {
+            let dims_vec = DimExpr::eval_all(shape, &[layout.dims.as_slice()]).ok()?;
+            let new_dims: ShapeVec = dims_vec.into_iter().collect();
+            let src_rank = layout.dims.len();
+            let dst_rank = new_dims.len();
+            if dims.len() != src_rank {
+                return None;
+            }
+            let mut seen = vec![false; dst_rank];
+            let mut new_strides = StrideVec::new();
+            new_strides.resize(dst_rank, 0isize);
+            for (src_ax, &dst_ax) in dims.iter().enumerate() {
+                if dst_ax >= dst_rank || seen[dst_ax] {
+                    return None;
+                }
+                seen[dst_ax] = true;
+                let src_dim = layout.dims[src_ax];
+                let dst_dim = new_dims[dst_ax];
+                if src_dim == dst_dim {
+                    new_strides[dst_ax] = layout.strides[src_ax];
+                } else if src_dim == 1 {
+                    new_strides[dst_ax] = 0;
+                } else {
+                    return None;
+                }
+            }
+            Some(SlotLayout {
+                dims: new_dims,
+                strides: new_strides,
+                ..layout.clone()
+            })
+        }
+        InputView::Slice(config) => {
+            let rank = layout.dims.len();
+            if config.starts.len() != rank
+                || config.limits.len() != rank
+                || config.strides.len() != rank
+            {
+                return None;
+            }
+            let mut new_dims = ShapeVec::with_capacity(rank);
+            let mut new_strides = StrideVec::with_capacity(rank);
+            let mut offset_delta = layout.offset_delta;
+            for axis in 0..rank {
+                let start = config.starts[axis];
+                let limit = config.limits[axis];
+                let step = config.strides[axis];
+                let dim = layout.dims[axis];
+                if step == 0 || start > limit || limit > dim {
+                    return None;
+                }
+                let start_i = isize::try_from(start).ok()?;
+                let step_i = isize::try_from(step).ok()?;
+                let new_dim = if start == limit {
+                    0
+                } else {
+                    (limit - start).div_ceil(step)
+                };
+                let new_stride = layout.strides[axis].checked_mul(step_i)?;
+                let delta = layout.strides[axis].checked_mul(start_i)?;
+                offset_delta = offset_delta.checked_add(delta)?;
+                new_dims.push(new_dim);
+                new_strides.push(new_stride);
+            }
+            Some(SlotLayout {
+                dims: new_dims,
+                strides: new_strides,
+                offset_delta,
+                ..layout.clone()
+            })
+        }
+    }
+}

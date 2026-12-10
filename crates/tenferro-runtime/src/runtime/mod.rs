@@ -60,6 +60,10 @@ pub use machinery::event_domain::{
 pub use machinery::execution::Prepared;
 pub use machinery::extension_destination::PreparedExtensionDestination;
 pub use machinery::handle::{Runtime, RuntimeConfigBuilder};
+#[doc(hidden)]
+pub use machinery::light::{
+    LightInputSpec, LightKernel, LightKernelFn, LightKernelLayout, LightKernelRequest,
+};
 pub use machinery::snapshot::{EngineSnapshotView, RuntimeConfigSnapshot, RuntimeReconfiguration};
 pub(crate) use machinery::transfer::{
     FrozenTransferRegistry, ResolvedTransferEndpoint, ResolvedTransferRoute, TransferRoute,

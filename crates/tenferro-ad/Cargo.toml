@@ -98,6 +98,10 @@ name = "node_cost"
 path = "tests/node_cost.rs"
 
 [[test]]
+name = "light_entry_allocs"
+path = "tests/light_entry_allocs.rs"
+
+[[test]]
 name = "prelude"
 path = "tests/prelude.rs"
 
