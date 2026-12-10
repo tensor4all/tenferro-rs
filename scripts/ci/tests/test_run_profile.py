@@ -309,6 +309,29 @@ class RunProfileTests(unittest.TestCase):
         )
         self.assertEqual(len(expanded), len(set(expanded)))
 
+    def test_rocm_device_profile_runs_every_ignored_device_test(self) -> None:
+        # #3014: the GPU-less lanes report the ROCm device tests "ignored"; this profile is the
+        # one that runs them, so it must select them and must stay out of the hosted `full`.
+        build, run = commands_for("rocm-device")
+        for command in (build, run):
+            self.assertIn("-p tenferro-linalg --features rocm --cargo-profile ci", command)
+            self.assertIn("--test rocm_fft --test rocm_contract", command)
+        self.assertTrue(build.endswith("--no-run"))
+        self.assertTrue(
+            run.startswith(
+                "python3 scripts/ci/rocm_device_record.py "
+                "--output target/rocm-device/record.json -- cargo nextest run "
+            )
+        )
+        self.assertIn("--run-ignored all --no-fail-fast", run)
+        self.assertNotIn("rocm-device", expand_profiles(["full"]))
+        workflow = (ROOT / ".github/workflows/CI_rocm.yml").read_text()
+        self.assertIn("python3 scripts/ci/run_profile.py rocm-device", workflow)
+        self.assertIn("runs-on: [self-hosted, rocm-gfx1150]", workflow)
+        self.assertIn("name: rocm-device-record", workflow)
+        triggers = workflow.split("\non:\n", 1)[1].split("\npermissions:", 1)[0]
+        self.assertEqual(triggers.strip(), "workflow_dispatch:")
+
     def test_duplicate_profile_composition_is_deduplicated(self) -> None:
         expanded = expand_profiles(["workspace-faer", "full"])
         self.assertEqual(expanded[0], "workspace-faer")

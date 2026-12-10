@@ -1,6 +1,8 @@
 self-hosted-runner:
   labels:
     - ubuntu-gpu
+    # The AMD host evo (gfx1150) for .github/workflows/CI_rocm.yml (#3014).
+    - rocm-gfx1150
 
 paths:
   .github/workflows/runpod-gpu-execute.yml:

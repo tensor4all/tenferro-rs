@@ -59,11 +59,12 @@ PROFILE_COMMANDS: dict[str, tuple[str, ...]] = {
         f"cargo test -p tenferro-linalg --features cuda,rocm {_CARGO_TEST_PROFILE} --test gpu_provider_system",
         f"cargo test -p tenferro-linalg --features cuda,rocm {_CARGO_TEST_PROFILE} --doc gpu_provider",
         # #2489 M4: the ROCm GEMM contraction route. Spec validation and the permutation need no
-        # device; the device tests are #[ignore]d and run by hand on an AMD host.
+        # device; the device tests are #[ignore]d here and run by the `rocm-device` profile.
         f"cargo test -p tenferro-linalg --features rocm {_CARGO_TEST_PROFILE} --lib rocm_contract",
         f"cargo test -p tenferro-linalg --features rocm {_CARGO_TEST_PROFILE} --test rocm_contract",
         f"cargo test -p tenferro-linalg --features cuda,rocm {_CARGO_TEST_PROFILE} --lib rocm_contract",
-        # #2489 M5: the rocFFT route. Shape validation needs no device; device tests are #[ignore]d.
+        # #2489 M5: the rocFFT route. Shape validation needs no device; device tests are #[ignore]d
+        # here and run by the `rocm-device` profile.
         f"cargo test -p tenferro-linalg --features rocm {_CARGO_TEST_PROFILE} --test rocm_fft",
         f"cargo test -p tenferro-linalg --features rocm {_CARGO_TEST_PROFILE} --doc rocm_fft",
         # Issue #1790 asks for proportionate CI for the external scalar work. The object-level
@@ -75,6 +76,18 @@ PROFILE_COMMANDS: dict[str, tuple[str, ...]] = {
         "--against-package tenferro-scalar-consumer-application "
         "--against-target contribution_reuse --against-sets 2 "
         "--set-type-names ExtendedSet,ExtendedTag,ApplicationSet,ApplicationTag",
+    ),
+    # #3014: the ROCm device tests on a real AMD device (evo, gfx1150), with every `#[ignore]`d
+    # test selected, so the run cannot be green by reporting them "ignored". Not part of `full`:
+    # no hosted runner has an AMD GPU. `.github/workflows/CI_rocm.yml` runs it on dispatch. The
+    # build is a separate step so the recorder's loader trace covers the test run, not rustc;
+    # the recorder writes the opened ROCm libraries and the nextest summary to the record.
+    "rocm-device": (
+        f"cargo nextest run -p tenferro-linalg --features rocm {_NEXTEST_PROFILE} "
+        "--test rocm_fft --test rocm_contract --no-run",
+        "python3 scripts/ci/rocm_device_record.py --output target/rocm-device/record.json -- "
+        f"cargo nextest run -p tenferro-linalg --features rocm {_NEXTEST_PROFILE} "
+        "--test rocm_fft --test rocm_contract --run-ignored all --no-fail-fast -j 1",
     ),
     "macos": (
         # The WebGPU/Metal lane retired with the CUDA cutover (#2208); macOS still runs these

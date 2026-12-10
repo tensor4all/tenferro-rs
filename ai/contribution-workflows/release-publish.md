@@ -84,6 +84,14 @@ Complete this phase before changing manifests or making any other release edit.
    describes). The release itself reuses the tagged SHA's CI results and spends
    no new GPU gate; a change with neither record is validated on the local A100
    before the tag is cut.
+9. Confirm the ROCm device tests passed on the release commit: dispatch
+   `.github/workflows/CI_rocm.yml` (`CI ROCm device`, self-hosted runner label
+   `rocm-gfx1150`, the AMD host evo) on that SHA, then read the `record.json` of its
+   `rocm-device-record` artifact
+   (`gh run download <run-id> -R tensor4all/tenferro-rs -n rocm-device-record`). It must
+   show `"head_sha"` equal to the release commit, `"passed": true` and the nextest
+   summary line; name that run ID in the release PR. A red run, a missing record or a
+   record for another SHA blocks the release (issue #3014).
 
 ## Phase 1 — Version-Bump PR To Main
 
