@@ -1455,11 +1455,11 @@ One-axis real-to-real discrete cosine or sine transform (DCT/DST I-IV) along `ax
 - Options: `R2rOptions`
 - Output: `V`
 - Dtypes: `a`: f32, f64, Complex32 or Complex64. Complex inputs are transformed componentwise; the output dtype equals the input dtype.
-- Layout: On CPU compact column-major inputs are read directly; non-leading axes use reusable per-lane gathers, while noncompact views use one full same-placement gather. CPU destinations must be compact column-major plain host storage; managed/backend destinations return Unsupported. Warmed executor calls avoid Rust heap allocation for plain host storage through inline metadata rank 8 while plans and scratch fit cache/pool limits. An installed FFTW provider and CUDA currently return Unsupported without silent fallback. Operands stay on their device; nothing is transferred.
+- Layout: On CPU compact column-major inputs are read directly; non-leading axes use reusable per-lane gathers, while noncompact views use one full same-placement gather. CPU destinations must be compact column-major plain host storage; managed/backend destinations return Unsupported. Warmed executor calls avoid Rust heap allocation for plain host storage through inline metadata rank 8 while plans and scratch fit cache/pool limits. An installed FFTW provider runs each lane through its own `fftw_plan_r2r_1d` plan, with no RustFFT fallback; CUDA currently returns Unsupported. Operands stay on their device; nothing is transferred.
 - Errors: `Validation`, `Unsupported`
 - Omissions:
   - lanes (`CpuEngine::with_lanes`): an R2R transform on a lane engine returns `Unsupported`
-  - FFTW provider and CUDA: return `Unsupported` in PR 1 until native providers are added
+  - CUDA: returns `Unsupported` until a native provider is added (cuFFT has no DCT/DST)
 
 ### r2rn
 
@@ -1468,11 +1468,11 @@ N-dimensional separable real-to-real transform (DCT/DST I-IV) over `axes`.
 - Options: `R2rnOptions`
 - Output: `V`
 - Dtypes: `a`: f32, f64, Complex32 or Complex64. Complex inputs are transformed componentwise; the output dtype equals the input dtype.
-- Layout: On CPU compact column-major inputs are read directly; non-leading axes use reusable per-lane gathers, while noncompact views use one full same-placement gather. CPU destinations must be compact column-major plain host storage; managed/backend destinations return Unsupported. Warmed executor calls avoid Rust heap allocation for plain host storage through inline metadata rank 8 while plans, scratch and multi-axis intermediates fit cache/pool limits. An installed FFTW provider and CUDA currently return Unsupported without silent fallback. The transform runs one one-axis R2R transform per axis with per-axis scaling.
+- Layout: On CPU compact column-major inputs are read directly; non-leading axes use reusable per-lane gathers, while noncompact views use one full same-placement gather. CPU destinations must be compact column-major plain host storage; managed/backend destinations return Unsupported. Warmed executor calls avoid Rust heap allocation for plain host storage through inline metadata rank 8 while plans, scratch and multi-axis intermediates fit cache/pool limits. An installed FFTW provider runs each lane through its own `fftw_plan_r2r_1d` plan, with no RustFFT fallback; CUDA currently returns Unsupported. The transform runs one one-axis R2R transform per axis with per-axis scaling.
 - Errors: `Validation`, `Unsupported`
 - Omissions:
   - lanes (`CpuEngine::with_lanes`): an R2R transform on a lane engine returns `Unsupported`
-  - FFTW provider and CUDA: return `Unsupported` in PR 1 until native providers are added
+  - CUDA: returns `Unsupported` until a native provider is added (cuFFT has no DCT/DST)
 
 ### dht
 
@@ -1481,11 +1481,11 @@ One-axis discrete Hartley transform (FFTW `DHT`) along `axis`.
 - Options: `DhtOptions`
 - Output: `V`
 - Dtypes: `a`: f32, f64, Complex32 or Complex64. Complex inputs are transformed componentwise; the output dtype equals the input dtype.
-- Layout: On CPU compact column-major inputs are read directly; non-leading axes use reusable per-lane gathers, while noncompact views use one full same-placement gather. CPU destinations must be compact column-major plain host storage; managed/backend destinations return Unsupported. Warmed executor calls avoid Rust heap allocation for plain host storage through inline metadata rank 8 while plans and scratch fit cache/pool limits. An installed FFTW provider and CUDA currently return Unsupported without silent fallback. Operands stay on their device; nothing is transferred.
+- Layout: On CPU compact column-major inputs are read directly; non-leading axes use reusable per-lane gathers, while noncompact views use one full same-placement gather. CPU destinations must be compact column-major plain host storage; managed/backend destinations return Unsupported. Warmed executor calls avoid Rust heap allocation for plain host storage through inline metadata rank 8 while plans and scratch fit cache/pool limits. An installed FFTW provider runs each lane through its own `fftw_plan_r2r_1d` plan, with no RustFFT fallback; CUDA currently returns Unsupported. Operands stay on their device; nothing is transferred.
 - Errors: `Validation`, `Unsupported`
 - Omissions:
   - lanes (`CpuEngine::with_lanes`): a DHT on a lane engine returns `Unsupported`
-  - FFTW provider and CUDA: return `Unsupported` in PR 1 until native providers are added
+  - CUDA: returns `Unsupported` until a native provider is added (cuFFT has no DCT/DST)
 
 ### dhtn
 
@@ -1494,11 +1494,11 @@ N-dimensional separable discrete Hartley transform (product of 1D DHTs) over `ax
 - Options: `DhtnOptions`
 - Output: `V`
 - Dtypes: `a`: f32, f64, Complex32 or Complex64. Complex inputs are transformed componentwise; the output dtype equals the input dtype.
-- Layout: On CPU compact column-major inputs are read directly; non-leading axes use reusable per-lane gathers, while noncompact views use one full same-placement gather. CPU destinations must be compact column-major plain host storage; managed/backend destinations return Unsupported. Warmed executor calls avoid Rust heap allocation for plain host storage through inline metadata rank 8 while plans, scratch and multi-axis intermediates fit cache/pool limits. An installed FFTW provider and CUDA currently return Unsupported without silent fallback. The transform is the separable product of 1D DHTs along each resolved axis.
+- Layout: On CPU compact column-major inputs are read directly; non-leading axes use reusable per-lane gathers, while noncompact views use one full same-placement gather. CPU destinations must be compact column-major plain host storage; managed/backend destinations return Unsupported. Warmed executor calls avoid Rust heap allocation for plain host storage through inline metadata rank 8 while plans, scratch and multi-axis intermediates fit cache/pool limits. An installed FFTW provider runs each lane through its own `fftw_plan_r2r_1d` plan, with no RustFFT fallback; CUDA currently returns Unsupported. The transform is the separable product of 1D DHTs along each resolved axis.
 - Errors: `Validation`, `Unsupported`
 - Omissions:
   - lanes (`CpuEngine::with_lanes`): a DHT on a lane engine returns `Unsupported`
-  - FFTW provider and CUDA: return `Unsupported` in PR 1 until native providers are added
+  - CUDA: returns `Unsupported` until a native provider is added (cuFFT has no DCT/DST)
 
 ### Exceptions
 

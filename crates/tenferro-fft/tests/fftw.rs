@@ -364,88 +364,361 @@ fn in_place_c2c_under_fftw_matches_pinned_numpy_values() {
     assert_eq!(executor.cache_stats().entries, 4);
 }
 
+const R2R_KINDS: [tenferro_fft::R2rKind; 8] = {
+    use tenferro_fft::R2rKind::*;
+    [DctI, DctII, DctIII, DctIV, DstI, DstII, DstIII, DstIV]
+};
+
+/// Values of `tensor` as complex numbers, for comparisons across dtypes.
+fn values(tensor: &Tensor) -> Vec<Complex64> {
+    use tenferro_tensor::DType;
+    match tensor.dtype() {
+        DType::F64 => tensor
+            .as_slice::<f64>()
+            .unwrap()
+            .iter()
+            .map(|v| Complex64::new(*v, 0.0))
+            .collect(),
+        DType::F32 => tensor
+            .as_slice::<f32>()
+            .unwrap()
+            .iter()
+            .map(|v| Complex64::new(f64::from(*v), 0.0))
+            .collect(),
+        DType::C64 => tensor.as_slice::<Complex64>().unwrap().to_vec(),
+        DType::C32 => tensor
+            .as_slice::<Complex32>()
+            .unwrap()
+            .iter()
+            .map(|v| Complex64::new(f64::from(v.re), f64::from(v.im)))
+            .collect(),
+        other => panic!("unexpected dtype {other:?}"),
+    }
+}
+
+fn assert_close(actual: &Tensor, expected: &Tensor, tol: f64, ctx: &str) {
+    assert_eq!(actual.shape(), expected.shape(), "{ctx}");
+    assert_eq!(actual.dtype(), expected.dtype(), "{ctx}");
+    for (a, e) in values(actual).iter().zip(values(expected)) {
+        assert!(
+            (a - e).norm() <= tol * (1.0 + e.norm()),
+            "{ctx}: {a} != {e}"
+        );
+    }
+}
+
+/// Every R2R kind and DHT, through FFTW, against the RustFFT path, for f32,
+/// f64, C32 and C64 input, both axes (contiguous and strided lanes), both
+/// norms, lengths from the minimum up, and cropping and zero padding.
 #[test]
-fn fftw_provider_returns_unsupported_for_r2r_and_dht() {
-    use tenferro_fft::{
-        DhtOptions, DhtnOptions, FftOps, R2rKind, R2rOptions, R2rnOptions, TracedFftOps,
+fn fftw_r2r_and_dht_match_the_rustfft_path() {
+    use tenferro_fft::{DhtOptions, FftOps, R2rKind, R2rNorm, R2rOptions};
+
+    let Some(provider) = load(FftwPlanning::Estimate, NonZeroUsize::MIN) else {
+        return;
     };
-    use tenferro_runtime::{ExecutionEngine, GraphCompiler, Runtime, TraceContext};
-    use tenferro_tensor::{Dest, Error};
+    let mut fftw = CpuEngine::serial();
+    provider.install(&mut fftw);
+    let mut rustfft = CpuEngine::serial();
+    for len in [1usize, 2, 3, 5, 8] {
+        let count = 3 * len;
+        let real: Vec<f64> = (0..count)
+            .map(|i| ((i * 7 % 11) as f64 - 4.0) / 3.0)
+            .collect();
+        let complex: Vec<Complex64> = real
+            .iter()
+            .enumerate()
+            .map(|(i, v)| Complex64::new(*v, (i % 5) as f64 / 4.0 - 0.5))
+            .collect();
+        let inputs = [
+            (
+                Tensor::from_vec_col_major([3, len], real.clone()).unwrap(),
+                1e-12,
+            ),
+            (
+                Tensor::from_vec_col_major(
+                    [3, len],
+                    real.iter().map(|v| *v as f32).collect::<Vec<_>>(),
+                )
+                .unwrap(),
+                2e-5,
+            ),
+            (
+                Tensor::from_vec_col_major([3, len], complex.clone()).unwrap(),
+                1e-12,
+            ),
+            (
+                Tensor::from_vec_col_major(
+                    [3, len],
+                    complex
+                        .iter()
+                        .map(|v| Complex32::new(v.re as f32, v.im as f32))
+                        .collect::<Vec<_>>(),
+                )
+                .unwrap(),
+                2e-5,
+            ),
+        ];
+        for (x, tol) in &inputs {
+            for axis in [0isize, 1] {
+                let axis_len = if axis == 0 { 3 } else { len };
+                for n in [None, Some(axis_len + 1), Some(axis_len.max(3) - 1)] {
+                    for norm in [R2rNorm::None, R2rNorm::Inverse] {
+                        let ctx = format!("{:?} len {len} axis {axis} n {n:?} {norm:?}", x.dtype());
+                        let transform_len = n.unwrap_or(axis_len);
+                        for kind in R2R_KINDS {
+                            if kind == R2rKind::DctI && transform_len < 2 {
+                                continue;
+                            }
+                            let options =
+                                R2rOptions::default().kind(kind).axis(axis).n(n).norm(norm);
+                            assert_close(
+                                &x.r2r_with(&options, &mut fftw).unwrap(),
+                                &x.r2r_with(&options, &mut rustfft).unwrap(),
+                                *tol,
+                                &format!("{ctx} {kind:?}"),
+                            );
+                        }
+                        let options = DhtOptions::default().axis(axis).n(n).norm(norm);
+                        assert_close(
+                            &x.dht_with(&options, &mut fftw).unwrap(),
+                            &x.dht_with(&options, &mut rustfft).unwrap(),
+                            *tol,
+                            &format!("{ctx} Dht"),
+                        );
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// FFTW's unnormalized definitions on hand-computed values, and the DCT-I
+/// length rule.
+#[test]
+fn fftw_r2r_and_dht_match_pinned_values() {
+    use tenferro_fft::{DhtOptions, FftOps, R2rKind, R2rOptions};
+    use tenferro_tensor::{ErrorKind, ValidationKind};
 
     let Some(provider) = load(FftwPlanning::Estimate, NonZeroUsize::MIN) else {
         return;
     };
     let mut engine = CpuEngine::serial();
     provider.install(&mut engine);
+    let r2r = |data: Vec<f64>, kind: R2rKind, engine: &mut CpuEngine| {
+        let len = data.len();
+        Tensor::from_vec_col_major([len], data)
+            .unwrap()
+            .r2r_with(&R2rOptions::default().kind(kind), engine)
+    };
+    let root3 = 3.0_f64.sqrt();
+    for (data, kind, expected) in [
+        // y_k = x_0 + (-1)^k x_{n-1} + 2 sum_{j=1}^{n-2} x_j cos(pi j k / (n - 1))
+        (vec![1.0, 2.0, 3.0], R2rKind::DctI, vec![8.0, -2.0, 0.0]),
+        // y_k = 2 sum_j x_j sin(pi (j + 1)(k + 1) / (n + 1))
+        (vec![1.0, 2.0], R2rKind::DstI, vec![3.0 * root3, -root3]),
+        // y_k = 2 sum_j x_j cos(pi (j + 1/2) k / n), here of a constant
+        (vec![1.0; 4], R2rKind::DctII, vec![8.0, 0.0, 0.0, 0.0]),
+        // length 1: DCT-II/III double, DCT-IV gives 2 cos(pi/4) x, DST-III x
+        (vec![1.5], R2rKind::DctII, vec![3.0]),
+        (vec![1.5], R2rKind::DctIII, vec![1.5]),
+        (
+            vec![1.5],
+            R2rKind::DctIV,
+            vec![3.0 * std::f64::consts::FRAC_1_SQRT_2],
+        ),
+        (vec![1.5], R2rKind::DstIII, vec![1.5]),
+    ] {
+        let y = r2r(data.clone(), kind, &mut engine).unwrap();
+        for (a, e) in y.as_slice::<f64>().unwrap().iter().zip(&expected) {
+            assert!(
+                (a - e).abs() <= 1e-14 * (1.0 + e.abs()),
+                "{kind:?} of {data:?}: {a} != {e}"
+            );
+        }
+    }
+    // H_k = sum_j x_j (cos + sin)(2 pi j k / n)
+    let y = Tensor::from_vec_col_major([4], vec![1.0_f64, 2.0, 3.0, 4.0])
+        .unwrap()
+        .dht_with(&DhtOptions::default(), &mut engine)
+        .unwrap();
+    for (a, e) in y
+        .as_slice::<f64>()
+        .unwrap()
+        .iter()
+        .zip([10.0, -4.0, -2.0, 0.0])
+    {
+        assert!((a - e).abs() <= 1e-14 * (1.0 + e.abs()), "DHT: {a} != {e}");
+    }
+    assert_eq!(
+        r2r(vec![1.0], R2rKind::DctI, &mut engine)
+            .unwrap_err()
+            .kind(),
+        ErrorKind::Validation(ValidationKind::InvalidArgument)
+    );
+}
+
+/// One plan per kind, length and precision in the executor's cache:
+/// `R2rNorm::None` and `Inverse` share it, repeated calls reuse it, and the
+/// input is not modified. (A one-shot `FftOps` call plans into a cache owned
+/// by that call, so it leaves nothing behind to count.)
+#[test]
+fn fftw_r2r_plans_are_cached_per_kind_and_length() {
+    use tenferro_fft::{DhtOptions, R2rKind, R2rNorm, R2rOptions};
+
+    let Some(provider) = load(FftwPlanning::Measure, NonZeroUsize::MIN) else {
+        return;
+    };
+    let mut engine = CpuEngine::serial();
+    provider.install(&mut engine);
     let mut executor = FftExecutor::default();
-
-    let x = Tensor::from_vec_col_major([4, 4], vec![1.0_f64; 16]).unwrap();
-    let sentinel = vec![77.0_f64; 16];
-    let mut dst = Tensor::from_vec_col_major([4, 4], sentinel.clone()).unwrap();
-
-    // Concrete FftOps return Error::Unsupported without silent RustFFT fallback.
-    assert!(matches!(
-        x.r2r_with(&R2rOptions::default().kind(R2rKind::DctI), &mut engine)
-            .unwrap_err(),
-        Error::Unsupported { .. }
-    ));
-    assert!(matches!(
-        x.r2rn_with(&R2rnOptions::default(), &mut engine)
-            .unwrap_err(),
-        Error::Unsupported { .. }
-    ));
-    assert!(matches!(
-        x.dht_with(&DhtOptions::default(), &mut engine).unwrap_err(),
-        Error::Unsupported { .. }
-    ));
-    assert!(matches!(
-        x.dhtn_with(&DhtnOptions::default(), &mut engine)
-            .unwrap_err(),
-        Error::Unsupported { .. }
-    ));
-
-    // FftExecutor *_with and *_into return Error::Unsupported and leave dest untouched.
-    assert!(matches!(
+    let data: Vec<f64> = (0..6).map(|i| i as f64 - 2.5).collect();
+    let x = Tensor::from_vec_col_major([6], data.clone()).unwrap();
+    let dct2 = R2rOptions::default().kind(R2rKind::DctII);
+    let first = executor.r2r_with(&x, &dct2, &mut engine).unwrap();
+    assert_eq!(executor.cache_stats().entries, 1);
+    assert_eq!(executor.cache_stats().hits, 0);
+    let scaled = executor
+        .r2r_with(&x, &dct2.norm(R2rNorm::Inverse), &mut engine)
+        .unwrap();
+    assert_eq!(executor.cache_stats().entries, 1);
+    assert_eq!(executor.cache_stats().hits, 1);
+    for (a, b) in first
+        .as_slice::<f64>()
+        .unwrap()
+        .iter()
+        .zip(scaled.as_slice::<f64>().unwrap())
+    {
+        // DCT-II's logical DFT length is 2n.
+        assert!(
+            (a / 12.0 - b).abs() <= 1e-15 * (1.0 + b.abs()),
+            "{a} / 12 != {b}"
+        );
+    }
+    assert_eq!(
         executor
-            .r2r_with(&x, &R2rOptions::default(), &mut engine)
-            .unwrap_err(),
-        Error::Unsupported { .. }
-    ));
-    assert!(matches!(
-        executor
-            .r2r_into(
-                &x,
-                &R2rOptions::default(),
-                &mut engine,
-                Dest::overwrite(&mut dst)
-            )
-            .unwrap_err(),
-        Error::Unsupported { .. }
-    ));
-    assert_eq!(dst.as_slice::<f64>().unwrap(), sentinel.as_slice());
+            .r2r_with(&x, &dct2, &mut engine)
+            .unwrap()
+            .as_slice::<f64>()
+            .unwrap(),
+        first.as_slice::<f64>().unwrap()
+    );
+    assert_eq!(x.as_slice::<f64>().unwrap(), data.as_slice());
+    assert_eq!(executor.cache_stats().entries, 1);
+    assert_eq!(executor.cache_stats().hits, 2);
+    executor
+        .r2r_with(
+            &x,
+            &R2rOptions::default().kind(R2rKind::DctIII),
+            &mut engine,
+        )
+        .unwrap();
+    assert_eq!(executor.cache_stats().entries, 2);
+    executor
+        .r2r_with(&x, &dct2.n(Some(5)), &mut engine)
+        .unwrap();
+    assert_eq!(executor.cache_stats().entries, 3);
+    executor
+        .dht_with(&x, &DhtOptions::default(), &mut engine)
+        .unwrap();
+    assert_eq!(executor.cache_stats().entries, 4);
+    let x32 = Tensor::from_vec_col_major([6], data.iter().map(|v| *v as f32).collect::<Vec<_>>())
+        .unwrap();
+    executor.r2r_with(&x32, &dct2, &mut engine).unwrap();
+    assert_eq!(executor.cache_stats().entries, 5);
+    assert_eq!(executor.cache_stats().hits, 2);
+    // Nothing went to the engine's own store.
+    assert_eq!(fftw_plan_count(&mut engine), 0);
+}
 
-    assert!(matches!(
-        executor
-            .dhtn_into(
-                &x,
-                &DhtnOptions::default(),
-                &mut engine,
-                Dest::overwrite(&mut dst)
-            )
-            .unwrap_err(),
-        Error::Unsupported { .. }
-    ));
-    assert_eq!(dst.as_slice::<f64>().unwrap(), sentinel.as_slice());
+/// Threaded FFTW plans on a serial engine, lane jobs on a team engine, the
+/// executor's `_into`, and the traced path all give the RustFFT values.
+#[test]
+fn fftw_r2r_on_every_surface_and_threading_matches_rustfft() {
+    use tenferro_fft::{
+        DhtnOptions, FftOps, R2rKind, R2rNorm, R2rOptions, R2rnOptions, TracedFftOps,
+    };
+    use tenferro_runtime::{ExecutionEngine, GraphCompiler, Runtime, TraceContext};
+    use tenferro_tensor::Dest;
 
-    // Traced path also returns Unsupported when FFTW is installed on the CPU engine.
+    let Some(threaded) = load(FftwPlanning::Estimate, NonZeroUsize::new(2).unwrap()) else {
+        return;
+    };
+    let mut rustfft = CpuEngine::serial();
+    let shape = [16usize, 4096];
+    let data: Vec<f64> = (0..shape[0] * shape[1])
+        .map(|i| ((i * 13 % 17) as f64 - 8.0) / 9.0)
+        .collect();
+    let x = Tensor::from_vec_col_major(shape, data.clone()).unwrap();
+    let options = R2rOptions::default()
+        .kind(R2rKind::DstII)
+        .axis(0)
+        .norm(R2rNorm::Inverse);
+    let expected = x.r2r_with(&options, &mut rustfft).unwrap();
+
+    // A serial engine runs threaded plans; a team engine runs lane jobs.
+    let mut serial = CpuEngine::serial();
+    threaded.install(&mut serial);
+    assert_close(
+        &x.r2r_with(&options, &mut serial).unwrap(),
+        &expected,
+        1e-12,
+        "threaded plans",
+    );
+    let mut team = CpuEngine::new(tenferro_cpu::Pool::builder().threads(4).build().unwrap());
+    threaded.install(&mut team);
+    assert_close(
+        &x.r2r_with(&options, &mut team).unwrap(),
+        &expected,
+        1e-12,
+        "lane jobs",
+    );
+
+    let mut executor = FftExecutor::default();
+    let mut dst = Tensor::from_vec_col_major(shape, vec![77.0_f64; data.len()]).unwrap();
+    executor
+        .r2r_into(&x, &options, &mut serial, Dest::overwrite(&mut dst))
+        .unwrap();
+    assert_close(&dst, &expected, 1e-12, "r2r_into");
+    let small = Tensor::from_vec_col_major([4, 4], data[..16].to_vec()).unwrap();
+    let mut dst = Tensor::from_vec_col_major([4, 4], vec![77.0_f64; 16]).unwrap();
+    executor
+        .dhtn_into(
+            &small,
+            &DhtnOptions::default(),
+            &mut serial,
+            Dest::overwrite(&mut dst),
+        )
+        .unwrap();
+    assert_close(
+        &dst,
+        &small
+            .dhtn_with(&DhtnOptions::default(), &mut rustfft)
+            .unwrap(),
+        1e-12,
+        "dhtn_into",
+    );
+    assert_close(
+        &small
+            .r2rn_with(&R2rnOptions::default(), &mut serial)
+            .unwrap(),
+        &small
+            .r2rn_with(&R2rnOptions::default(), &mut rustfft)
+            .unwrap(),
+        1e-12,
+        "r2rn",
+    );
+
     let trace = TraceContext::new();
-    let tx = trace.from_vec_col_major([4, 4], vec![1.0_f64; 16]).unwrap();
+    let tx = trace
+        .from_vec_col_major([4, 4], data[..16].to_vec())
+        .unwrap();
     let program = GraphCompiler::new()
         .compile(&[&tx.r2r().unwrap()], &[])
         .unwrap();
     let mut builder = Runtime::builder();
     builder
-        .register_engine(tenferro_cpu::runtime_engine_registration(&engine).unwrap())
+        .register_engine(tenferro_cpu::runtime_engine_registration(&serial).unwrap())
         .unwrap();
     builder
         .install_extension_module(
@@ -454,7 +727,14 @@ fn fftw_provider_returns_unsupported_for_r2r_and_dht() {
         )
         .unwrap();
     let runtime = builder.build().unwrap();
-    let prepared = runtime.prepare(&program, &[], &[engine.target()]).unwrap();
-    let err = runtime.run(&mut [&mut engine], &prepared, &[]).unwrap_err();
-    assert_eq!(err.kind(), tenferro_tensor::ErrorKind::Unsupported);
+    let prepared = runtime.prepare(&program, &[], &[serial.target()]).unwrap();
+    let traced = runtime.run(&mut [&mut serial], &prepared, &[]).unwrap();
+    assert_close(
+        &traced.into_iter().next().unwrap().into_owned().unwrap(),
+        &small
+            .r2r_with(&R2rOptions::default(), &mut rustfft)
+            .unwrap(),
+        1e-12,
+        "traced r2r",
+    );
 }
