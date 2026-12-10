@@ -501,7 +501,12 @@ fn complex_dot_conjugation_flags_preserve_conjugation() {
 #[ignore = "requires CUDA"]
 fn dot_destination_view_rank_limit_is_explicit_and_nonmutating() {
     let Some(mut engine) = engine() else { return };
-    for rank in [8, 9, 18] {
+    // The scratch-to-view copy uses the catalogue's by-value ABI, so a destination view is
+    // served up to `t4a_cuda_kernels::MAX_RANK` axes (25 in 0.5.0, ABI 17) and refused from
+    // one past it. Rank 8 (the limit before 0.5.0) and 9 stay as rows inside the limit.
+    let limit = t4a_cuda_kernels::MAX_RANK;
+    assert!(limit >= 9, "MAX_RANK {limit}");
+    for rank in [8, 9, limit, limit + 1, limit + 2] {
         let mut shape = vec![1; rank];
         shape[0] = 2;
         let mut lhs_shape = shape.clone();
@@ -509,7 +514,7 @@ fn dot_destination_view_rank_limit_is_explicit_and_nonmutating() {
         let lhs = device(&engine, lhs_shape, vec![3.0, 4.0]);
         let rhs = device(&engine, vec![1], vec![2.0]);
         let config = plain(&[rank], &[0], &[], &[]);
-        // cuTENSOR itself is not limited to the write-copy ABI's eight axes.
+        // cuTENSOR itself is not limited to the write-copy ABI's `MAX_RANK` axes.
         let mut owned = device(&engine, shape.clone(), vec![10.0, 20.0]);
         engine
             .dot_general_read_into_accum(
@@ -545,8 +550,10 @@ fn dot_destination_view_rank_limit_is_explicit_and_nonmutating() {
                     out,
                 )
             };
-            if rank == 8 {
-                result.expect("rank-eight destination");
+            if rank <= limit {
+                result.unwrap_or_else(|error| {
+                    panic!("a rank-{rank} destination view is within MAX_RANK {limit}: {error}")
+                });
                 let beta = beta.unwrap_or(0.0);
                 assert_eq!(
                     read(&engine, &root),
@@ -560,7 +567,10 @@ fn dot_destination_view_rank_limit_is_explicit_and_nonmutating() {
                     message.contains(&format!("destination view rank {rank}")),
                     "{message}"
                 );
-                assert!(message.contains("at most 8"), "{message}");
+                assert!(
+                    message.contains(&format!("at most {limit} modes")),
+                    "{message}"
+                );
                 assert!(message.contains("owned Tensor destination"), "{message}");
                 assert_eq!(read(&engine, &root), vec![100.0, 10.0, 200.0, 20.0, 300.0]);
             }

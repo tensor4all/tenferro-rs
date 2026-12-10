@@ -595,10 +595,11 @@ fn region_has_compact_strides(region: &Region<'_>) -> bool {
 /// The widest view a `cutensorPermute` descriptor accepts: [`super::cutensor::MAX_TENSOR_MODES`].
 ///
 /// This is the vendor descriptor's own hard limit (the rank is passed as a `u32` and the mode
-/// labels as `i32`), not a routing choice, and it is the only rank bound on the vendor route.
-/// cuTENSOR documents no tighter mode count; a rank it refuses when the descriptor or plan is
-/// built is a setup failure ([`vendor_missing`]), so that view still takes the catalogue's
-/// device-geometry entry and is counted in `vendor_permutation_fallbacks`.
+/// labels as `i32`), not a routing choice, and it is the only upper rank bound on the vendor
+/// route (the lower one is [`VENDOR_PERMUTATION_MIN_RANK`]). cuTENSOR documents no tighter mode
+/// count; a rank it refuses when the descriptor or plan is built is a setup failure
+/// ([`vendor_missing`]), so that view still takes the catalogue's device-geometry entry and is
+/// counted in `vendor_permutation_fallbacks`.
 ///
 /// Before #3015 the route was also capped at rank 24 ("what a device here can exercise": 24
 /// axes of extent 2 is 134 MB in F64). That cap was not a cost bound. The cost the A100
@@ -609,6 +610,20 @@ fn region_has_compact_strides(region: &Region<'_>) -> bool {
 /// device-geometry entry the cheaper route, so no byte threshold is applied: a rank above 24
 /// costs the same per byte as one below it.
 const VENDOR_PERMUTATION_MAX_RANK: usize = super::cutensor::MAX_TENSOR_MODES;
+
+/// The narrowest coalesced view `cutensorPermute` is asked to serve: rank 9.
+///
+/// This is a routing decision of this repository, deliberately not tied to the catalogue's
+/// by-value limit. The vendor route was selected and measured (#2528,
+/// `docs/worklogs/2026-11-17-cuda-permutation-vendor-route.md`) for the views above rank 8, the
+/// by-value limit of the catalogue then (ABI 16): on `reverse_18d_3` (rank 18) and
+/// `reverse_23d_128x2` (rank 23) the vendor was several times faster than the catalogue entry
+/// it replaced. t4a-cuda-kernels 0.5.0 (ABI 17, t4a-cuda-kernels#47) raises
+/// `t4a_cuda_kernels::MAX_RANK` to 25, so ranks 9 to 25 now also have a by-value entry. No device
+/// here has compared that entry with the vendor on those views, so they stay on the vendor:
+/// following `MAX_RANK` would take them off the measured route silently. A view below this rank
+/// keeps the tiled transpose or the by-value materialization.
+const VENDOR_PERMUTATION_MIN_RANK: usize = 9;
 
 /// Whether a region is one contiguous span starting at its allocation's base.
 ///
@@ -623,8 +638,8 @@ fn region_is_flat(region: &Region<'_>) -> bool {
 /// The catalogue's own default (`lib.rs`'s `TransposeConfig::DEFAULT`: tile 16, 8 block rows,
 /// padding 1, vector width 1). Its source states the reason to keep it rather than pick a tile
 /// here: the entry's `__launch_bounds__` cap exists because, without it, ptxas costs "the
-/// default 16x8 tile 8-12 % of bandwidth on the A100" (`cuda/src/movement.cu:565-570` at the
-/// pinned revision). The default has not been compared with the other members on the layouts
+/// default 16x8 tile 8-12 % of bandwidth on the A100" (`cuda/src/movement.cu:565-570` in
+/// release 0.5.1). The default has not been compared with the other members on the layouts
 /// this repository sends, so it stays the first choice. The one other member in use,
 /// [`tiled_transpose_wide_config`], is tried only for a geometry the default cannot launch. It
 /// was measured there on the A100 (`transpose_3d_1024_1024_512_201`, #2528), against the generic
@@ -647,16 +662,18 @@ fn tiled_transpose_wide_config() -> Option<TransposeConfig> {
 
 /// Whether a coalesced view is one `cutensorPermute` is asked to serve.
 ///
-/// The library is the provider for exactly the layouts the catalogue's by-value entries cannot
-/// address: a rank above their by-value limit (`MAX_RANK`), up to the vendor descriptor's own
-/// limit ([`VENDOR_PERMUTATION_MAX_RANK`]), whatever the view's size. Everything narrower keeps the
-/// tiled transpose or the generic materialization, so a row those already serve never moves to
-/// the vendor. Of the remainder: a broadcast (zero) or negative stride is a layout cuTENSOR 2.x
-/// refuses (#1509), a dtype it does not serve here is F32, F64, C32 or C64, a base pointer that
-/// loses the 16-byte alignment the descriptor declares would make that declaration a lie, and a
-/// source and destination in one allocation are undefined operands for `cutensorPermute` — the
-/// native element-wise copy documents the same precondition for its callers but cannot enforce
-/// it, so an aliased pair stays where that contract already governs it.
+/// The library is the provider for a rank from [`VENDOR_PERMUTATION_MIN_RANK`] up to the vendor
+/// descriptor's own limit ([`VENDOR_PERMUTATION_MAX_RANK`]), whatever the view's size. Such a view
+/// is offered to the vendor first, even when its rank is within the catalogue's by-value limit
+/// (`MAX_RANK`); the catalogue's entries remain the provider when the vendor's setup fails.
+/// Everything narrower keeps the tiled transpose or the by-value materialization, so a row those
+/// already serve never moves to the vendor. Of the remainder: a broadcast (zero) or negative
+/// stride is a layout cuTENSOR 2.x refuses (#1509), a dtype it does not serve here is F32, F64,
+/// C32 or C64, a base pointer that loses the 16-byte alignment the descriptor declares would make
+/// that declaration a lie, and a source and destination in one allocation are undefined operands
+/// for `cutensorPermute` — the native element-wise copy documents the same precondition for its
+/// callers but cannot enforce it, so an aliased pair stays where that contract already governs
+/// it.
 fn vendor_permutation_applies(
     dtype: DType,
     extents: &[i64],
@@ -681,11 +698,11 @@ fn vendor_permutation_applies(
 
 /// Whether a coalesced view of `rank` axes is in the vendor permutation's rank range.
 ///
-/// Above the catalogue's by-value limit (narrower views keep the native entries that serve them)
-/// and within the vendor descriptor's limit ([`VENDOR_PERMUTATION_MAX_RANK`]). The view's size
-/// does not enter: see that constant for the recorded cost that decides it.
+/// From [`VENDOR_PERMUTATION_MIN_RANK`] (narrower views keep the native entries that serve them)
+/// to the vendor descriptor's limit ([`VENDOR_PERMUTATION_MAX_RANK`]). The view's size does not
+/// enter: see those constants for the recorded cost that decides it.
 fn vendor_permutation_rank_applies(rank: usize) -> bool {
-    rank > t4a_cuda_kernels::MAX_RANK && rank <= VENDOR_PERMUTATION_MAX_RANK
+    (VENDOR_PERMUTATION_MIN_RANK..=VENDOR_PERMUTATION_MAX_RANK).contains(&rank)
 }
 
 /// Whether a vendor failure means the library cannot serve this request at all.
@@ -1610,7 +1627,16 @@ impl TensorStructural for CudaEngine {
                 let extents: Vec<i64> = order.iter().map(|&axis| source.extents[axis]).collect();
                 let strides: Vec<i64> = order.iter().map(|&axis| source.strides[axis]).collect();
                 let (extents, strides) = coalesce_compact_view(&extents, &strides);
-                if extents.len() <= t4a_cuda_kernels::MAX_RANK {
+                // A rank the vendor route takes is offered to it before the by-value entries,
+                // even within `MAX_RANK` (see `VENDOR_PERMUTATION_MIN_RANK`).
+                let vendor = vendor_permutation_applies(
+                    dtype,
+                    &extents,
+                    &strides,
+                    source.offset,
+                    source.storage.allocation_id() == destination.storage.allocation_id(),
+                );
+                if !vendor && extents.len() <= t4a_cuda_kernels::MAX_RANK {
                     let len = i64::try_from(count)
                         .map_err(|_| crate::Error::unsupported(OP, "count exceeds i64"))?;
                     return self.materialize_by_value(
@@ -1625,13 +1651,7 @@ impl TensorStructural for CudaEngine {
                         OP,
                     );
                 }
-                if vendor_permutation_applies(
-                    dtype,
-                    &extents,
-                    &strides,
-                    source.offset,
-                    source.storage.allocation_id() == destination.storage.allocation_id(),
-                ) {
+                if vendor {
                     // The vendor reads an address and a descriptor, so the view's span inside the
                     // allocation is proved here: the by-value route above gets the same proof
                     // from the planner `materialize_by_value` calls.
@@ -2321,7 +2341,10 @@ impl CudaEngine {
         // together leaves the same copy with fewer axes to decode (see `coalesce_compact_view`).
         let (extents, strides) = coalesce_compact_view(extents, strides);
         let (extents, strides) = (extents.as_slice(), strides.as_slice());
-        if extents.len() <= t4a_cuda_kernels::MAX_RANK {
+        // A rank the vendor route takes is offered to it first, even within `MAX_RANK` (see
+        // `VENDOR_PERMUTATION_MIN_RANK`); if its setup fails, the general entry below serves it.
+        let vendor = vendor_permutation_applies(dtype, extents, strides, offset, false);
+        if !vendor && extents.len() <= t4a_cuda_kernels::MAX_RANK {
             // INVARIANT: uninitialised on purpose, not a missing zero fill. Both by-value entries
             // write each of the `len` destination elements once: the tiled transpose writes the
             // `batches * M * N` it planned, which is `len` for a compact destination, and the
@@ -2354,9 +2377,7 @@ impl CudaEngine {
         // Both operands are validated before any early return: an empty general-path view still
         // has to belong to this runtime.
         let destination = with_scalar!(dtype, |T| self.allocation_of::<T>(&output, op))?;
-        if vendor_permutation_applies(dtype, extents, strides, offset, false)
-            && self.permute_into(storage, dtype, extents, strides, offset, destination, op)?
-        {
+        if vendor && self.permute_into(storage, dtype, extents, strides, offset, destination, op)? {
             // The library owns the permutation of a view this wide; the catalogue's
             // device-geometry entry below keeps every layout the predicate does not take, and
             // one the library cannot serve after all.

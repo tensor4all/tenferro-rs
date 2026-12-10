@@ -1732,7 +1732,7 @@ fn a_three_axis_reversal_stays_on_the_generic_materialization() {
     assert_eq!(
         engine.vendor_permutations(),
         before_vendor,
-        "and a view at the by-value rank is not one the vendor is asked for"
+        "and a view below the vendor route's floor is not one the vendor is asked for"
     );
     assert_eq!(
         read(&engine, &copy),
@@ -2100,8 +2100,8 @@ fn copy_read_into_an_offset_permuted_destination_keeps_the_strided_copy() {
 
 /// Which views the vendor permutation is asked to serve.
 ///
-/// The predicate is the whole routing rule for the layouts the by-value entries cannot address,
-/// so it is pinned without a device: each case is a row of the rule.
+/// The predicate is the whole routing rule for the views of rank `VENDOR_PERMUTATION_MIN_RANK`
+/// and up, so it is pinned without a device: each case is a row of the rule.
 #[test]
 fn vendor_permutation_routing_takes_only_a_wide_supported_view() {
     use tenferro_tensor::DType;
@@ -2123,10 +2123,13 @@ fn vendor_permutation_routing_takes_only_a_wide_supported_view() {
             "{dtype:?} keeps the native path"
         );
     }
-    // A view the by-value entries address keeps the provider it has today, at every rank up to
-    // their limit.
-    let narrow_strides: Vec<i64> = (0..t4a_cuda_kernels::MAX_RANK as i64).collect();
-    let narrow_extents: Vec<i64> = vec![2; t4a_cuda_kernels::MAX_RANK];
+    // A view narrower than the vendor route's floor keeps the provider it has today: the same
+    // reversal at one rank below `VENDOR_PERMUTATION_MIN_RANK`.
+    let narrow = super::VENDOR_PERMUTATION_MIN_RANK - 1;
+    let narrow_extents: Vec<i64> = vec![2; narrow];
+    let narrow_strides: Vec<i64> = (0..narrow)
+        .map(|axis| 1i64 << (narrow - 1 - axis))
+        .collect();
     assert!(!super::vendor_permutation_applies(
         DType::F64,
         &narrow_extents,
@@ -2198,9 +2201,13 @@ fn vendor_permutation_routing_takes_only_a_wide_supported_view() {
         0,
         true
     ));
-    // A rank past 24, the cap before #3015, is routed like any other wide view: the route
-    // depends on the vendor descriptor's limit, not on a rank this repository has exercised.
-    for rank in [24usize, 25, 32, 48] {
+    // Every rank from the floor up, including the ones the by-value entries now address
+    // (`MAX_RANK` 25 in t4a-cuda-kernels 0.5.0), and a rank past 24, the cap before #3015, is
+    // routed like any other wide view: the route depends on the vendor descriptor's limit, not on
+    // the catalogue's by-value limit or a rank this repository has exercised.
+    let floor = super::VENDOR_PERMUTATION_MIN_RANK;
+    let by_value = t4a_cuda_kernels::MAX_RANK;
+    for rank in [floor, 23, 24, by_value, by_value + 1, 32, 48] {
         let wide_extents: Vec<i64> = vec![2; rank];
         let wide_strides: Vec<i64> = (0..rank).map(|axis| 1i64 << (rank - 1 - axis)).collect();
         assert!(
@@ -2210,16 +2217,28 @@ fn vendor_permutation_routing_takes_only_a_wide_supported_view() {
     }
 }
 
-/// The vendor permutation's rank range ends exactly at the descriptor's own limit (#3015).
+/// The vendor permutation's rank range starts at its own floor and ends exactly at the
+/// descriptor's own limit (#3015).
 ///
-/// Below it is the catalogue's by-value limit, where the native entries keep the view; above it
-/// is the first rank `cutensorPermute`'s descriptor cannot take (`MAX_TENSOR_MODES`), which keeps
+/// Below it is `VENDOR_PERMUTATION_MIN_RANK`, where the native entries keep the view; that floor
+/// is rank 9 and does not follow the catalogue's by-value limit, so the ranks 9 to 25 that
+/// t4a-cuda-kernels 0.5.0's `MAX_RANK` now covers stay on the measured vendor route. Above it is
+/// the first rank `cutensorPermute`'s descriptor cannot take (`MAX_TENSOR_MODES`), which keeps
 /// the catalogue's device-geometry entry. Neither boundary depends on the view's size.
 #[test]
 fn vendor_permutation_rank_range_ends_at_the_descriptor_limit() {
-    let by_value = t4a_cuda_kernels::MAX_RANK;
+    let floor = super::VENDOR_PERMUTATION_MIN_RANK;
+    assert_eq!(floor, 9);
     assert!(!super::vendor_permutation_rank_applies(0));
-    assert!(!super::vendor_permutation_rank_applies(by_value));
+    assert!(!super::vendor_permutation_rank_applies(floor - 1));
+    assert!(super::vendor_permutation_rank_applies(floor));
+    // The benchmark ranks and the by-value limit are inside the range, not left to the
+    // catalogue's by-value entries.
+    let by_value = t4a_cuda_kernels::MAX_RANK;
+    assert!(by_value >= floor, "MAX_RANK {by_value}");
+    assert!(super::vendor_permutation_rank_applies(18));
+    assert!(super::vendor_permutation_rank_applies(23));
+    assert!(super::vendor_permutation_rank_applies(by_value));
     assert!(super::vendor_permutation_rank_applies(by_value + 1));
     // The pre-#3015 cap and the rank past it are inside the range.
     assert!(super::vendor_permutation_rank_applies(24));
@@ -2230,7 +2249,8 @@ fn vendor_permutation_rank_range_ends_at_the_descriptor_limit() {
     assert!(!super::vendor_permutation_rank_applies(descriptor + 1));
 }
 
-/// A reversal wider than the by-value entries address is materialized through the vendor.
+/// A reversal at or above the vendor route's floor (`VENDOR_PERMUTATION_MIN_RANK`) is
+/// materialized through the vendor, even at a rank the by-value entries now address.
 #[test]
 #[ignore = "requires CUDA"]
 fn a_wide_reversal_reads_through_the_vendor_permutation() {
@@ -2249,7 +2269,7 @@ fn a_wide_reversal_reads_through_the_vendor_permutation() {
     assert_eq!(
         engine.vendor_permutations(),
         before + 1,
-        "a rank the by-value entries cannot address takes the vendor permutation"
+        "a rank at or above the vendor route's floor takes the vendor permutation"
     );
     assert_eq!(
         read(&engine, &copy),
@@ -2997,7 +3017,22 @@ fn usize_strides(shape: &[usize]) -> Vec<isize> {
         .collect()
 }
 
-/// One borrowed rank-26 operand over a device allocation, with its host values.
+/// Closed-form mapping from a [`Rank26View`]'s logical column-major index to its element value.
+///
+/// Every view in [`rank_26_views`] is backed by a source holding its own offset
+/// (`data[k] = k as f64`), so each element's expected value is a pure function of its logical
+/// column-major index.
+#[derive(Clone, Copy)]
+enum Rank26Source {
+    /// View whose strides are `stride * compact` starting at `offset`: logical element `i` has
+    /// source offset `offset + stride * i`.
+    Affine { stride: usize, offset: usize },
+    /// Full reversal of a compact `vec![2; rank]` source: logical element `i` has source offset
+    /// `sum_a bit_a(i) * 2^(rank - 1 - a)`, the `rank`-bit reversal of `i`.
+    ReversedBits { rank: usize },
+}
+
+/// One borrowed rank-26 operand over a device allocation, with its closed-form element formula.
 struct Rank26View {
     name: &'static str,
     base: Tensor,
@@ -3006,7 +3041,7 @@ struct Rank26View {
     offset: isize,
     /// Whether the view's axes merge to the by-value rank, so the entry reads it in place.
     merges: bool,
-    values: Vec<f64>,
+    source: Rank26Source,
 }
 
 impl Rank26View {
@@ -3019,51 +3054,291 @@ impl Rank26View {
         )
     }
 
-    fn host(&self) -> Tensor {
-        Tensor::from_vec_col_major(self.shape.clone(), self.values.clone()).expect("host tensor")
+    fn len(&self) -> usize {
+        self.shape.iter().product()
     }
 }
 
-/// Rank-26 operands: compact at an offset, every other element (non-contiguous, but the
-/// strides still compose), and the axes reversed (the strides compose nowhere).
+/// The rank of [`reversed_rank_26_view`]: one axis past the by-value rank, which the view keeps
+/// after merging because its strides compose nowhere and none of its axes has extent one.
+const REVERSED_RANK: usize = 26;
+
+/// Rank-26 operands: compact at an offset and every other element (non-contiguous, but the
+/// strides still compose), both of [`rank_26_shape`]'s 2^18 elements; and the axes of a
+/// 2^26-element rank-26 source reversed ([`reversed_rank_26_view`]).
 fn rank_26_views(engine: &CudaEngine) -> Vec<Rank26View> {
     let shape = rank_26_shape();
     let len: usize = shape.iter().product();
     let compact = usize_strides(&shape);
-    let view = |name: &'static str, shape: Vec<usize>, strides: Vec<isize>, offset, merges| {
+    let view = |name: &'static str, stride: usize, offset: usize| {
         let data: Vec<f64> = (0..2 * len + 5).map(|element| element as f64).collect();
-        let values = host_compact(&data, &shape, &strides, offset);
+        let strides = compact.iter().map(|&step| stride as isize * step).collect();
         Rank26View {
             name,
             base: device(engine, vec![data.len()], data),
-            shape,
+            shape: shape.clone(),
             strides,
-            offset,
-            merges,
-            values,
+            offset: offset as isize,
+            merges: true,
+            source: Rank26Source::Affine { stride, offset },
         }
     };
     vec![
-        view("offset", shape.clone(), compact.clone(), 5, true),
-        view(
-            "every other element",
-            shape.clone(),
-            compact.iter().map(|&stride| 2 * stride).collect(),
-            1,
-            true,
-        ),
-        view(
-            "reversed axes",
-            shape.iter().rev().copied().collect(),
-            compact.iter().rev().copied().collect(),
-            0,
-            false,
-        ),
+        view("offset", 1, 5),
+        view("every other element", 2, 1),
+        reversed_rank_26_view(engine),
     ]
 }
 
-/// Rank-26 gathers and concatenations through the merged views match the CPU engine, which
-/// reads the un-merged layout, and the views that merge are read in place (#2708).
+/// The full reversal of a compact rank-26 source with extent two on every axis: no two strides
+/// compose and no axis has extent one, so the view stays at [`REVERSED_RANK`] axes after merging,
+/// above `t4a_cuda_kernels::MAX_RANK` (25 since t4a-cuda-kernels 0.5.0). The entries therefore
+/// stage it. [`rank_26_shape`]'s extent-one axes would drop to rank 18, which is within the
+/// by-value rank and is read in place, so this view cannot reuse that shape.
+///
+/// That is 2^26 elements, the fewest a rank-26 view can have without an extent-one axis. Logical
+/// element `i`, in column-major order, sits at source offset `sum_a bit_a(i) * 2^(25 - a)`,
+/// which is the 26-bit reversal of `i`, and the source holds its own offset as its value. The
+/// expected outputs are checked directly from that closed-form map instead of running a generic
+/// 26-axis CPU reference over 2^26 elements in a debug build. A wrong formula cannot let the test
+/// pass: the device reads the real source.
+fn reversed_rank_26_view(engine: &CudaEngine) -> Rank26View {
+    let rank = REVERSED_RANK;
+    let len = 1usize << rank;
+    let data: Vec<f64> = (0..len).map(|element| element as f64).collect();
+    Rank26View {
+        name: "reversed axes",
+        base: device(engine, vec![len], data),
+        shape: vec![2; rank],
+        strides: (0..rank).map(|axis| 1isize << (rank - 1 - axis)).collect(),
+        offset: 0,
+        merges: false,
+        source: Rank26Source::ReversedBits { rank },
+    }
+}
+
+/// Checks `observed[k] == source(src_start + k * src_step)` for every `k` in `0..observed.len()`,
+/// hoisting the source formula outside a plain index loop so debug builds stay fast on 2^26 runs.
+fn assert_rank_26_source_run(
+    observed: &[f64],
+    base_out_index: usize,
+    src_start: usize,
+    src_step: usize,
+    source: Rank26Source,
+    label: &str,
+) {
+    let len = observed.len();
+    match source {
+        Rank26Source::Affine { stride, offset } => {
+            let mut src_value = offset + stride * src_start;
+            let value_step = stride * src_step;
+            let mut k = 0;
+            while k < len {
+                let obs = observed[k];
+                let expected = src_value as f64;
+                if obs != expected {
+                    panic!(
+                        "{label}: mismatch at linear index {}: observed {obs}, expected {expected}",
+                        base_out_index + k
+                    );
+                }
+                src_value += value_step;
+                k += 1;
+            }
+        }
+        Rank26Source::ReversedBits { rank } => {
+            let shift = u32::BITS - rank as u32;
+            let mut src = src_start as u32;
+            let step = src_step as u32;
+            let mut k = 0;
+            while k < len {
+                let obs = observed[k];
+                let expected = (src.reverse_bits() >> shift) as f64;
+                if obs != expected {
+                    panic!(
+                        "{label}: mismatch at linear index {}: observed {obs}, expected {expected}",
+                        base_out_index + k
+                    );
+                }
+                src += step;
+                k += 1;
+            }
+        }
+    }
+}
+
+/// Closed-form verification of a single-axis select (`slice_sizes[axis] = 1`, collapsed on `axis`,
+/// batch extent `indices.len()` placed back at `axis`, starts clamped to `[0, extent - 1]`).
+fn assert_rank_26_select_values(
+    observed: &[f64],
+    shape: &[usize],
+    axis: usize,
+    indices: &[i64],
+    source: Rank26Source,
+    label: &str,
+) {
+    let inner: usize = shape[..axis].iter().product();
+    let axis_extent = shape[axis];
+    let outer: usize = shape[axis + 1..].iter().product();
+    let batch_len = indices.len();
+    assert_eq!(
+        observed.len(),
+        outer * batch_len * inner,
+        "{label}: unexpected element count"
+    );
+    let max_index = (axis_extent - 1) as i64;
+    let clamped: Vec<usize> = indices
+        .iter()
+        .map(|&raw| raw.clamp(0, max_index) as usize)
+        .collect();
+    if inner == 1 {
+        match source {
+            Rank26Source::Affine { stride, offset } => {
+                let mut out = 0;
+                let mut hi = 0;
+                while hi < outer {
+                    let hi_base = hi * axis_extent;
+                    let mut b = 0;
+                    while b < batch_len {
+                        let obs = observed[out];
+                        let expected = (offset + stride * (hi_base + clamped[b])) as f64;
+                        if obs != expected {
+                            panic!(
+                                "{label}: mismatch at linear index {out}: observed {obs}, expected {expected}"
+                            );
+                        }
+                        out += 1;
+                        b += 1;
+                    }
+                    hi += 1;
+                }
+            }
+            Rank26Source::ReversedBits { rank } => {
+                let shift = u32::BITS - rank as u32;
+                let mut out = 0;
+                let mut hi = 0;
+                while hi < outer {
+                    let hi_base = (hi * axis_extent) as u32;
+                    let mut b = 0;
+                    while b < batch_len {
+                        let obs = observed[out];
+                        let src = hi_base + clamped[b] as u32;
+                        let expected = (src.reverse_bits() >> shift) as f64;
+                        if obs != expected {
+                            panic!(
+                                "{label}: mismatch at linear index {out}: observed {obs}, expected {expected}"
+                            );
+                        }
+                        out += 1;
+                        b += 1;
+                    }
+                    hi += 1;
+                }
+            }
+        }
+        return;
+    }
+    let mut out_offset = 0;
+    for hi in 0..outer {
+        for &coord in &clamped {
+            let src_start = (coord + hi * axis_extent) * inner;
+            assert_rank_26_source_run(
+                &observed[out_offset..out_offset + inner],
+                out_offset,
+                src_start,
+                1,
+                source,
+                label,
+            );
+            out_offset += inner;
+        }
+    }
+}
+
+/// Closed-form verification of the two-axis gather collapsing axes `0` and `rank - 1` with
+/// column-major `[batch_len, 2]` start indices and trailing batch axis.
+fn assert_rank_26_two_axis_gather_values(
+    observed: &[f64],
+    shape: &[usize],
+    indices: &[i64],
+    source: Rank26Source,
+    label: &str,
+) {
+    let rank = shape.len();
+    let batch_len = indices.len() / 2;
+    let ext0 = shape[0];
+    let mid: usize = shape[1..rank - 1].iter().product();
+    let ext_last = shape[rank - 1];
+    assert_eq!(
+        observed.len(),
+        mid * batch_len,
+        "{label}: unexpected element count"
+    );
+    let max0 = (ext0 - 1) as i64;
+    let max_last = (ext_last - 1) as i64;
+    let mut out_offset = 0;
+    for batch in 0..batch_len {
+        let c0 = indices[batch].clamp(0, max0) as usize;
+        let c_last = indices[batch + batch_len].clamp(0, max_last) as usize;
+        let src_start = c0 + ext0 * mid * c_last;
+        assert_rank_26_source_run(
+            &observed[out_offset..out_offset + mid],
+            out_offset,
+            src_start,
+            ext0,
+            source,
+            label,
+        );
+        out_offset += mid;
+    }
+}
+
+/// Closed-form verification of concatenating `view` and `other[i] = -(i as f64)` along `axis`.
+fn assert_rank_26_concatenate_values(
+    observed: &[f64],
+    shape: &[usize],
+    axis: usize,
+    source: Rank26Source,
+    label: &str,
+) {
+    let slab: usize = shape[..=axis].iter().product();
+    let outer: usize = shape[axis + 1..].iter().product();
+    assert_eq!(
+        observed.len(),
+        2 * outer * slab,
+        "{label}: unexpected element count"
+    );
+    let mut out_offset = 0;
+    for hi in 0..outer {
+        let src_base = hi * slab;
+        assert_rank_26_source_run(
+            &observed[out_offset..out_offset + slab],
+            out_offset,
+            src_base,
+            1,
+            source,
+            label,
+        );
+        out_offset += slab;
+        let other_slice = &observed[out_offset..out_offset + slab];
+        let mut k = 0;
+        while k < slab {
+            let obs = other_slice[k];
+            let expected = -((src_base + k) as f64);
+            if obs != expected {
+                panic!(
+                    "{label}: mismatch at linear index {}: observed {obs}, expected {expected}",
+                    out_offset + k
+                );
+            }
+            k += 1;
+        }
+        out_offset += slab;
+    }
+}
+
+/// Rank-26 gathers and concatenations through the merged views match their closed-form
+/// index-derived expected values, and the views that merge are read in place (#2708).
 ///
 /// A view whose axes merge to the by-value rank reaches `t4a_cuda_gather` and
 /// `t4a_cuda_strided_to_strided` and reads the operand where it lives; one that still exceeds
@@ -3080,57 +3355,37 @@ fn rank_26_views(engine: &CudaEngine) -> Vec<Rank26View> {
 #[ignore = "requires CUDA"]
 fn rank_26_gather_and_concatenate_read_the_merged_view() {
     let Some(mut engine) = engine() else { return };
-    let cpu = &mut tenferro_cpu::CpuEngine::serial();
     let upload_indices = |engine: &CudaEngine, shape: Vec<usize>, values: Vec<i64>| {
         let host = Tensor::from_vec_col_major(shape, values).expect("indices");
-        let device = upload_tensor(engine.runtime(), &host).expect("upload indices");
-        (host, device)
+        upload_tensor(engine.runtime(), &host).expect("upload indices")
     };
     for view in rank_26_views(&engine) {
         let shape = view.shape.clone();
         let rank = shape.len();
-        // A select along the first, a middle and the last axis, and a gather of two axes.
-        let mut configs: Vec<(String, tenferro_tensor::GatherConfig, Vec<usize>, Vec<i64>)> =
-            [0usize, 13, 25]
-                .into_iter()
-                .map(|axis| {
-                    let mut slice_sizes = shape.clone();
-                    slice_sizes[axis] = 1;
-                    let config = tenferro_tensor::GatherConfig {
-                        offset_dims: (0..rank).filter(|&other| other != axis).collect(),
-                        collapsed_slice_dims: vec![axis],
-                        start_index_map: vec![axis],
-                        index_vector_dim: 1,
-                        slice_sizes,
-                    };
-                    (
-                        format!("select on axis {axis}"),
-                        config,
-                        vec![3, 1],
-                        vec![1, 0, 7],
-                    )
-                })
-                .collect();
-        let mut slice_sizes = shape.clone();
-        slice_sizes[0] = 1;
-        slice_sizes[rank - 1] = 1;
-        configs.push((
-            "two indexed axes".to_string(),
-            tenferro_tensor::GatherConfig {
-                offset_dims: (0..rank - 2).collect(),
-                collapsed_slice_dims: vec![0, rank - 1],
-                start_index_map: vec![0, rank - 1],
+        assert_eq!(rank, 26, "{}", view.name);
+        if !view.merges {
+            // The staged route exists only above the by-value rank: a view within it is read in
+            // place, so a later rise of `MAX_RANK` must fail here, not inside the counters below.
+            assert!(
+                rank > t4a_cuda_kernels::MAX_RANK,
+                "{}: rank {rank} is within MAX_RANK {}",
+                view.name,
+                t4a_cuda_kernels::MAX_RANK
+            );
+        }
+        // A select along the first, a middle and the last axis.
+        for axis in [0usize, 13, 25] {
+            let mut slice_sizes = shape.clone();
+            slice_sizes[axis] = 1;
+            let config = tenferro_tensor::GatherConfig {
+                offset_dims: (0..rank).filter(|&other| other != axis).collect(),
+                collapsed_slice_dims: vec![axis],
+                start_index_map: vec![axis],
                 index_vector_dim: 1,
                 slice_sizes,
-            },
-            vec![3, 2],
-            vec![0, 1, 1, 1, 0, 1],
-        ));
-        for (case, config, indices_shape, indices) in configs {
-            let (host_indices, device_indices) = upload_indices(&engine, indices_shape, indices);
-            let expected = cpu
-                .gather(&view.host(), &host_indices, &config)
-                .expect("CPU gather");
+            };
+            let indices = vec![1i64, 0, 7];
+            let device_indices = upload_indices(&engine, vec![3, 1], indices.clone());
             let staged = engine.staged_reads();
             let observed = engine
                 .gather_read(
@@ -3139,41 +3394,77 @@ fn rank_26_gather_and_concatenate_read_the_merged_view() {
                     &config,
                 )
                 .expect("rank-26 gather");
-            assert_eq!(observed.shape(), expected.shape(), "{}: {case}", view.name);
-            assert_eq!(
-                read(&engine, &observed),
-                expected.as_slice::<f64>().expect("f64 payload"),
-                "{}: {case}",
-                view.name
+            let mut expected_shape = shape.clone();
+            expected_shape[axis] = indices.len();
+            let label = format!("{}: select on axis {axis}", view.name);
+            assert_eq!(observed.shape(), expected_shape.as_slice(), "{label}");
+            let observed_values = read(&engine, &observed);
+            assert_rank_26_select_values(
+                &observed_values,
+                &shape,
+                axis,
+                &indices,
+                view.source,
+                &label,
             );
             assert_eq!(
                 engine.staged_reads() == staged,
                 view.merges,
-                "{}: {case} took the wrong entry",
-                view.name
+                "{label} took the wrong entry"
             );
         }
+        // A gather of two axes (first and last).
+        let mut slice_sizes = shape.clone();
+        slice_sizes[0] = 1;
+        slice_sizes[rank - 1] = 1;
+        let two_axis_config = tenferro_tensor::GatherConfig {
+            offset_dims: (0..rank - 2).collect(),
+            collapsed_slice_dims: vec![0, rank - 1],
+            start_index_map: vec![0, rank - 1],
+            index_vector_dim: 1,
+            slice_sizes,
+        };
+        let two_axis_indices = vec![0i64, 1, 1, 1, 0, 1];
+        let device_indices = upload_indices(&engine, vec![3, 2], two_axis_indices.clone());
+        let staged = engine.staged_reads();
+        let observed = engine
+            .gather_read(
+                view.read(),
+                TensorRead::from_tensor(&device_indices),
+                &two_axis_config,
+            )
+            .expect("rank-26 gather");
+        let mut expected_shape = shape[1..rank - 1].to_vec();
+        expected_shape.push(two_axis_indices.len() / 2);
+        let label = format!("{}: two indexed axes", view.name);
+        assert_eq!(observed.shape(), expected_shape.as_slice(), "{label}");
+        let observed_values = read(&engine, &observed);
+        assert_rank_26_two_axis_gather_values(
+            &observed_values,
+            &shape,
+            &two_axis_indices,
+            view.source,
+            &label,
+        );
+        assert_eq!(
+            engine.staged_reads() == staged,
+            view.merges,
+            "{label} took the wrong entry"
+        );
 
         // Two inputs side by side along axis 13: the view and a compact tensor.
-        let other_values: Vec<f64> = (0..view.values.len())
-            .map(|element| -(element as f64))
-            .collect();
-        let other = device(&engine, shape.clone(), other_values.clone());
-        let host_other = Tensor::from_vec_col_major(shape.clone(), other_values).expect("host");
-        let expected = cpu
-            .concatenate(&[&view.host(), &host_other], 13)
-            .expect("CPU concatenate");
+        let other_values: Vec<f64> = (0..view.len()).map(|element| -(element as f64)).collect();
+        let other = device(&engine, shape.clone(), other_values);
         let staged = engine.staged_reads();
         let observed = engine
             .concatenate_read(&[view.read(), TensorRead::from_tensor(&other)], 13)
             .expect("rank-26 concatenate");
-        assert_eq!(observed.shape(), expected.shape(), "{}", view.name);
-        assert_eq!(
-            read(&engine, &observed),
-            expected.as_slice::<f64>().expect("f64 payload"),
-            "{}: concatenate",
-            view.name
-        );
+        let mut expected_shape = shape.clone();
+        expected_shape[13] *= 2;
+        assert_eq!(observed.shape(), expected_shape.as_slice(), "{}", view.name);
+        let observed_values = read(&engine, &observed);
+        let label = format!("{}: concatenate", view.name);
+        assert_rank_26_concatenate_values(&observed_values, &shape, 13, view.source, &label);
         assert_eq!(
             engine.staged_reads() == staged,
             view.merges,

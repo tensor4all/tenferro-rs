@@ -8,8 +8,9 @@
 # the lag is accepted. Do not bump a dependency to clear an entry in the PR that
 # adds it.
 #
-# Git-sourced crates (t4a-cuda-kernels from an unpublished revision) are not
-# checked here; scripts/git-pin-content-exceptions.toml covers them.
+# Git-sourced crates (t4a-cuda-runtime from the revision its 0.1.1 release was
+# published from) are not checked here; scripts/git-pin-content-exceptions.toml
+# covers them.
 #
 # The checker runs at release time (scripts/release-publish.py) and from the
 # weekly `stack-version-check` workflow, never per PR.
