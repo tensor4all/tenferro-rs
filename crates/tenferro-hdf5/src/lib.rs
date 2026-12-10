@@ -132,3 +132,4 @@ pub const SCHEMA_TYPE: &str = "tenferro.Tensor";
 /// Schema version this adapter writes and reads.
 #[cfg(feature = "hdf5")]
 pub const SCHEMA_VERSION: i64 = 1;
+// Temporary no-op probe for p479.4 member-fork RunPod GPU route verification.
