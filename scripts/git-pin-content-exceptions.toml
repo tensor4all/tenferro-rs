@@ -9,7 +9,7 @@
 # and a concrete reason so that review sees why the deviation is accepted.
 #
 # There are currently no entries. The former `t4a-cuda-kernels` entry was
-# removed when 0.5.0 (ABI 17, which carries the ABI 16 tiled entries) was
+# removed when 0.5.1 (ABI 17, which carries the ABI 16 tiled entries) was
 # published and the workspace returned to the crates.io exact version. The
 # former `tidu` entry was removed when tidu 0.3.0 (which contains src/walk.rs)
 # was published and the workspace moved to the registry release.

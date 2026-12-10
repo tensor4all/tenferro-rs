@@ -3,7 +3,7 @@
 //! `t4a_cuda_tiled_{unary,binary}` (ABI 16) are a faster walk of the layout-taking entries'
 //! domain. The kernels crate documents them as bit-identical to `t4a_cuda_strided_{unary,binary}`
 //! on the same arguments, and its planners (`plan_tiled_*`) call the strided planner first
-//! (`src/lib.rs:2454`, `:2482` in the crates.io release 0.5.0), so a
+//! (`src/lib.rs:2454`, `:2482` in the crates.io release 0.5.1), so a
 //! layout the strided entry refuses is refused here too. Its device source treats every layout
 //! the same way: each operand base is `layout.offset` plus the batch coordinates' strides
 //! (`cuda/src/elementwise.cu`, `tiled_batch_base`), exactly the strided walk's `o = out.offset`
@@ -80,7 +80,7 @@ pub(crate) fn tiled_axes(out: &Layout, operands: &[&Layout]) -> Option<t4a_cuda_
 }
 
 /// The per-block shared-memory budget the kernels' tiled planner checks a launch against
-/// (`DEFAULT_SHARED_BYTES` of the kernels crate, 0.5.0): each staged tile takes
+/// (`DEFAULT_SHARED_BYTES` of the kernels crate, 0.5.1): each staged tile takes
 /// `ELEMENTWISE_TILE * (ELEMENTWISE_TILE + 1)` elements per staged operand.
 pub const TILED_MAX_SHARED_BYTES: u64 = t4a_cuda_kernels::DEFAULT_SHARED_BYTES;
 

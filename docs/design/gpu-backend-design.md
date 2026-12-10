@@ -94,16 +94,18 @@ makes them optional workspace dependencies, enabled together with `cudarc` by
 `cuda`. The runtime comes from `tensor4all/t4a-gpu-backend` at a git pin whose
 revision is the one its crates.io release (0.1.1) was published from; the kernel
 catalogue comes from `tensor4all/t4a-cuda-kernels` at the crates.io exact version
-`=0.5.0`. The manifests, not a copied dependency stanza here, are the source of
+`=0.5.1`. The manifests, not a copied dependency stanza here, are the source of
 truth for these sources.
 
-`t4a-cuda-kernels` 0.5.0 (tag `t4a-cuda-kernels-v0.5.0` at `876f140`) is the
-ABI 17 release. It contains the ABI 16 tiled entries from the squash-merge
-commit `93ca6d0bc5f16da23aa14e0e56d312de20c5e6db` of
-`tensor4all/t4a-cuda-kernels#46`, and #47 raises the by-value rank limit from 8
-to 25. The workspace depends on the crates.io exact version with no
-`git`/`rev`. `scripts/git-pin-content-exceptions.toml` therefore holds no entry
-for it; the former warning-grade entry was removed in the same change.
+`t4a-cuda-kernels` 0.5.1 (tag `t4a-cuda-kernels-v0.5.1` at `1adfce4`) is the
+ABI 17 patch release (`tensor4all/t4a-cuda-kernels#66`, replacing the `MAX_RANK`
+unroll in `gather_scatter.cu` with runtime axis loops) on top of 0.5.0
+(`876f140`). It contains the ABI 16 tiled entries from the squash-merge commit
+`93ca6d0bc5f16da23aa14e0e56d312de20c5e6db` of `tensor4all/t4a-cuda-kernels#46`,
+and #47 raises the by-value rank limit from 8 to 25. The workspace depends on
+the crates.io exact version with no `git`/`rev`.
+`scripts/git-pin-content-exceptions.toml` therefore holds no entry for it; the
+former warning-grade entry was removed in the same change.
 
 There are no current CubeCL/CubeK dependencies to update or restore. Historical
 fork-version evaluations remain historical, not setup instructions.
@@ -217,7 +219,7 @@ operand at `layout.offset`, as the strided walk does; the restriction is a
 conservative one because no CUDA device has compared the two entries from this
 repository. Lifting it needs such a run for the shape in question. The planners
 (`plan_tiled_*`) are documented to run the strided planner first, and in the
-crates.io release 0.5.0 they do (`src/lib.rs:2454` for unary, `:2482` for
+crates.io release 0.5.1 they do (`src/lib.rs:2454` for unary, `:2482` for
 binary, before `tiled_launch`), so validation, including the allocation-span
 check, is shared.
 
