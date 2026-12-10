@@ -2,10 +2,10 @@
 
 The real `Check actor and PR source are allowed` script runs on a `workflow_run`
 event with a stub `gh` executable on PATH (the script and `runpod_trust.py`
-both call `gh api`). The stub serves the PR, the PR lookup by head owner/branch
-(`pulls?head=<owner>:<branch>&state=all`), the `commits/<sha>/pulls` fallback,
-and `orgs/tensor4all/members/{login}` (204 member, HTTP 404 otherwise, HTTP 403
-when unreadable). Nothing here reaches the network or a pod.
+both call `gh api`). The stub serves the PR, the paginated open-PR listing
+(`pulls?state=open&per_page=100`), and `orgs/tensor4all/members/{login}` (204
+member, HTTP 404 otherwise, HTTP 403 when unreadable). Nothing here reaches the
+network or a pod.
 
 Policy under test: a fork PR passes when its author and the triggering actor
 are `tensor4all` org members; an outsider fork PR is refused and keeps the
@@ -28,8 +28,6 @@ REPO = "tensor4all/tenferro-rs"
 HEAD = "c" * 40
 BASE = "e" * 40
 FORK = "member/tenferro-rs"
-HEAD_OWNER = "member"
-HEAD_BRANCH = "ci/p479-4-member-fork-live-check"
 
 GH = r'''#!/usr/bin/env python3
 import json, os, subprocess, sys, urllib.parse
@@ -39,6 +37,7 @@ state = json.load(open(os.environ["GH_STATE"]))
 rest = args[1:]
 path = next(a for a in rest if a.startswith(("repos/", "orgs/")))
 jq = rest[rest.index("--jq") + 1] if "--jq" in rest else None
+paginate = "--paginate" in rest
 with open(os.environ["GH_LOG"], "a") as log:
     log.write(path + "\n")
 
@@ -66,17 +65,14 @@ elif "/files" in path:
     print("crates/tenferro-gpu/Cargo.toml")
 elif "/pulls?" in path:
     query = urllib.parse.parse_qs(path.split("?", 1)[1], strict_parsing=True)
-    assert set(query.keys()) <= {"head", "state", "per_page"}, query
-    assert query.get("state") == ["all"], query
-    expected_head = state.get("expected_head")
-    if expected_head is not None:
-        assert query.get("head") == [expected_head], (query, expected_head)
-    if state.get("by_head_branch_fail"):
-        sys.stderr.write("gh: HTTP 500\n")
-        sys.exit(1)
-    emit(state.get("by_head_branch", []))
+    assert query == {"state": ["open"], "per_page": ["100"]}, query
+    pages = state["open_pr_pages"]
+    if not paginate:
+        pages = pages[:1]
+    for page in pages:
+        emit(page)
 elif "/commits/" in path and path.endswith("/pulls"):
-    emit(state["by_head"])
+    sys.exit(f"retired commits/<sha>/pulls endpoint must not be called: {path}")
 elif path.endswith("/merge"):
     emit({"object": {"sha": "f" * 40}})
 elif "/pulls/" in path:
@@ -111,30 +107,18 @@ def run_authorize(
     roles=None,
     actor="alice",
     pull=None,
-    by_head=None,
-    by_head_branch=None,
-    by_head_branch_fail=False,
-    head_owner=HEAD_OWNER,
-    head_branch=HEAD_BRANCH,
+    open_prs=None,
+    open_pr_pages=None,
     pull_requests=None,
-    expected_head=None,
 ):
     pull = pull or pr()
-    # Real GitHub `commits/<sha>/pulls` returns [] for an open fork PR whose head
-    # lives only in the fork; default `by_head` to [] and serve the fork PR from
-    # `pulls?head=<owner>:<branch>&state=all` (`by_head_branch`).
+    if open_pr_pages is None:
+        open_pr_pages = [[pull] if open_prs is None else open_prs]
     state = {
         "members": members,
         "roles": roles or {},
         "pr": pull,
-        "by_head": [] if by_head is None else by_head,
-        "by_head_branch": [pull] if by_head_branch is None else by_head_branch,
-        "by_head_branch_fail": by_head_branch_fail,
-        "expected_head": (
-            f"{head_owner}:{head_branch}"
-            if expected_head is None and head_owner and head_branch
-            else expected_head
-        ),
+        "open_pr_pages": open_pr_pages,
     }
     script = authorize_script((ROOT / WORKFLOW).read_text())
     with tempfile.TemporaryDirectory() as directory:
@@ -168,8 +152,6 @@ def run_authorize(
                 [] if pull_requests is None else pull_requests
             ),
             "WORKFLOW_RUN_HEAD_SHA": HEAD,
-            "WORKFLOW_RUN_HEAD_OWNER": head_owner,
-            "WORKFLOW_RUN_HEAD_BRANCH": head_branch,
         }
         result = subprocess.run(
             ["bash", "-c", script.replace("/tmp/", f"{directory}/")],
@@ -181,27 +163,12 @@ def run_authorize(
 
 
 class MemberForkTests(unittest.TestCase):
-    def test_authorize_env_wires_workflow_run_head_owner_and_branch(self) -> None:
-        env_bindings = parse_step_env(authorize_step((ROOT / WORKFLOW).read_text()))
-        self.assertEqual(
-            env_bindings["WORKFLOW_RUN_PULL_REQUESTS"],
-            "${{ toJson(github.event.workflow_run.pull_requests) }}",
-        )
-        self.assertEqual(
-            env_bindings["WORKFLOW_RUN_HEAD_SHA"],
-            "${{ github.event.workflow_run.head_sha || '' }}",
-        )
-        self.assertEqual(
-            env_bindings["WORKFLOW_RUN_HEAD_OWNER"],
-            "${{ github.event.workflow_run.head_repository.owner.login || '' }}",
-        )
-        self.assertEqual(
-            env_bindings["WORKFLOW_RUN_HEAD_BRANCH"],
-            "${{ github.event.workflow_run.head_branch || '' }}",
-        )
-
     def test_member_fork_pr_reaches_authorize_pass_at_its_exact_head(self) -> None:
-        result, outputs, log = run_authorize(members={"alice": 204})
+        unrelated = pr(author="other", repo="other/tenferro-rs", head="1" * 40, number=3099)
+        result, outputs, log = run_authorize(
+            members={"alice": 204},
+            open_prs=[unrelated, pr()],
+        )
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertEqual(outputs["fork_pr"], "true")
         self.assertEqual(outputs["tenferro_ref"], HEAD)
@@ -210,8 +177,8 @@ class MemberForkTests(unittest.TestCase):
         self.assertEqual(outputs["pr_number"], "3100")
         self.assertEqual(outputs["run_gpu"], "true")
         self.assertIn("orgs/tensor4all/members/alice", log)
-        self.assertIn(f"repos/{REPO}/pulls?head=", log)
-        self.assertNotIn(f"/commits/{HEAD}/pulls", log)
+        self.assertIn(f"repos/{REPO}/pulls?state=open&per_page=100", log)
+        self.assertNotIn("/commits/", log)
 
     def test_payload_pull_requests_takes_precedence_for_same_repo_pr(self) -> None:
         payload_pr = {
@@ -223,10 +190,7 @@ class MemberForkTests(unittest.TestCase):
             members={},
             roles={"alice": "write"},
             pull=pr(repo=REPO),
-            by_head=[],
-            by_head_branch=[],
-            head_owner="tensor4all",
-            head_branch="feat/same-repo",
+            open_prs=[],
             pull_requests=[payload_pr],
         )
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
@@ -235,66 +199,31 @@ class MemberForkTests(unittest.TestCase):
         self.assertEqual(outputs["target_head_sha"], HEAD)
         self.assertEqual(outputs["target_base_sha"], BASE)
         self.assertEqual(outputs["pr_number"], "3100")
-        self.assertNotIn("/pulls?head=", log)
+        self.assertNotIn("/pulls?", log)
         self.assertNotIn("/commits/", log)
 
-    def test_head_branch_lookup_ignores_closed_prs_and_picks_unique_open_pr(self) -> None:
-        closed_old = pr(head="1" * 40, number=3098, state="closed")
-        closed_same = pr(head=HEAD, number=3099, state="closed")
-        open_pr = pr(head=HEAD, number=3100, state="open")
-        result, outputs, log = run_authorize(
-            members={"alice": 204},
-            pull=open_pr,
-            by_head=[],
-            by_head_branch=[closed_old, closed_same, open_pr],
-        )
-        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-        self.assertEqual(outputs["pr_number"], "3100")
-        self.assertEqual(outputs["fork_pr"], "true")
-        self.assertNotIn(f"/commits/{HEAD}/pulls", log)
-
-    def test_head_branch_lookup_url_encodes_untrusted_branch_names(self) -> None:
-        tricky_branch = "feat/a&state=open#frag?x=1"
-        result, outputs, log = run_authorize(
-            members={"alice": 204},
-            head_branch=tricky_branch,
-        )
-        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-        self.assertEqual(outputs["pr_number"], "3100")
-        self.assertIn("pulls?head=", log)
-
-    def test_ambiguous_head_branch_lookup_fails_without_commits_fallback(self) -> None:
-        result, outputs, log = run_authorize(
-            members={"alice": 204},
-            by_head=[pr()],
-            by_head_branch=[pr(number=3100), pr(number=3101)],
-        )
-        self.assertNotEqual(result.returncode, 0)
-        self.assertNotIn("tenferro_ref", outputs)
-        self.assertIn("multiple open PRs", result.stdout)
-        self.assertNotIn(f"/commits/{HEAD}/pulls", log)
-
-    def test_falls_back_to_commits_pulls_when_head_branch_lookup_unavailable_or_empty(
+    def test_multi_page_open_pr_listing_finds_unique_and_rejects_cross_page_duplicate(
         self,
     ) -> None:
-        cases = (
-            ("missing_head_owner", False, dict(head_owner="", by_head=[pr()], by_head_branch=[])),
-            ("invalid_head_owner", False, dict(head_owner="bad/owner", by_head=[pr()], by_head_branch=[])),
-            ("missing_head_branch", False, dict(head_branch="", by_head=[pr()], by_head_branch=[])),
-            ("empty_head_branch_result", True, dict(by_head=[pr()], by_head_branch=[])),
-            ("head_branch_api_error", True, dict(by_head=[pr()], by_head_branch_fail=True)),
+        unrelated = pr(author="other", repo="other/tenferro-rs", head="1" * 40, number=3099)
+        ok, outputs, _ = run_authorize(
+            members={"alice": 204},
+            open_pr_pages=[[unrelated], [pr()]],
         )
-        for name, calls_head_lookup, kw in cases:
-            with self.subTest(case=name):
-                result, outputs, log = run_authorize(members={"alice": 204}, **kw)
-                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-                self.assertEqual(outputs["pr_number"], "3100")
-                self.assertEqual(outputs["fork_pr"], "true")
-                if calls_head_lookup:
-                    self.assertIn(f"repos/{REPO}/pulls?head=", log)
-                else:
-                    self.assertNotIn("/pulls?head=", log)
-                self.assertIn(f"repos/{REPO}/commits/{HEAD}/pulls", log)
+        self.assertEqual(ok.returncode, 0, ok.stdout + ok.stderr)
+        self.assertEqual(outputs["pr_number"], "3100")
+        self.assertEqual(outputs["fork_pr"], "true")
+
+        dup, dup_outputs, _ = run_authorize(
+            members={"alice": 204},
+            open_pr_pages=[[pr(number=3100)], [pr(number=3101)]],
+        )
+        self.assertNotEqual(dup.returncode, 0)
+        self.assertIn(
+            f"workflow_run did not include an associated pull request, and no single open PR has head {HEAD}.",
+            dup.stdout,
+        )
+        self.assertNotIn("tenferro_ref", dup_outputs)
 
     def test_outsider_fork_pr_is_still_denied(self) -> None:
         for answer in (404, 403, 502):
@@ -318,15 +247,19 @@ class MemberForkTests(unittest.TestCase):
 
     def test_no_single_open_pr_for_the_head_is_denied(self) -> None:
         cases = (
-            ("head_mismatch", dict(pull=pr(head="d" * 40), by_head_branch=[pr(head="d" * 40)])),
-            ("empty_both", dict(by_head=[], by_head_branch=[])),
-            ("closed_only", dict(by_head=[], by_head_branch=[pr(state="closed")])),
-            ("two_open_prs_commits_fallback", dict(head_owner="", by_head=[pr(), pr(number=3101)])),
+            ("head_mismatch", dict(pull=pr(head="d" * 40), open_prs=[pr(head="d" * 40)])),
+            ("empty_open_prs", dict(open_prs=[])),
+            ("closed_only", dict(open_prs=[pr(state="closed")])),
+            ("two_open_prs_same_head", dict(open_prs=[pr(number=3100), pr(number=3101)])),
         )
         for name, kw in cases:
             with self.subTest(case=name):
                 result, outputs, _ = run_authorize(members={"alice": 204}, **kw)
                 self.assertNotEqual(result.returncode, 0)
+                self.assertIn(
+                    f"workflow_run did not include an associated pull request, and no single open PR has head {HEAD}.",
+                    result.stdout,
+                )
                 self.assertNotIn("tenferro_ref", outputs)
 
     def test_same_repo_pr_keeps_the_role_or_membership_route(self) -> None:
