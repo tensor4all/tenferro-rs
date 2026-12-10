@@ -15,6 +15,8 @@ use std::sync::Arc;
 
 use tenferro_core_ops::PrimitiveOpKind;
 use tenferro_ops::dim_expr::DimExpr;
+use tenferro_ops::shape_extent::ShapeExtent;
+use tenferro_ops::std_tensor_op::StdTensorOp;
 use tenferro_tensor::{DType, Placement, ShapeVec, StrideVec, Tensor, TensorRead};
 use tinyvec::TinyVec;
 
@@ -202,9 +204,7 @@ impl LightProgram {
         }
 
         let mut slot_info: Vec<Option<SlotLayout>> = vec![None; program.n_slots];
-        let mut program_input_shapes: Vec<&[usize]> = Vec::with_capacity(signature.entries().len());
         for (&slot, entry) in program.input_slots.iter().zip(signature.entries().iter()) {
-            program_input_shapes.push(entry.shape());
             if slot >= program.n_slots {
                 return None;
             }
@@ -226,8 +226,7 @@ impl LightProgram {
         let mut lowered_count = 0usize;
 
         for inst in &program.instructions {
-            let (entry, kind) =
-                lower_instruction(inst, &mut slot_info, &program_input_shapes, engine);
+            let (entry, kind) = lower_instruction(inst, &mut slot_info, engine);
             if entry.is_some() {
                 lowered_count += 1;
             }
@@ -248,7 +247,6 @@ impl LightProgram {
 fn lower_instruction(
     inst: &ExecInstruction,
     slot_info: &mut [Option<SlotLayout>],
-    program_input_shapes: &[&[usize]],
     engine: &mut dyn ExecutionEngine,
 ) -> (Option<LightKernel>, LightEntryKind) {
     // Resolve composed inputs (slot layout + folded `input_views`).
@@ -333,7 +331,7 @@ fn lower_instruction(
         return (Some(kernel), LightEntryKind::Light);
     }
 
-    propagate_fallback_output_layout(inst, &composed_inputs, program_input_shapes, slot_info);
+    propagate_fallback_output_layout(inst, &composed_inputs, slot_info);
     (None, LightEntryKind::Fallback)
 }
 
@@ -497,23 +495,27 @@ fn try_prepare_light_kernel(
 fn propagate_fallback_output_layout(
     inst: &ExecInstruction,
     composed_inputs: &[Option<SlotLayout>],
-    program_input_shapes: &[&[usize]],
     slot_info: &mut [Option<SlotLayout>],
 ) {
-    if inst.output_slots.len() != 1 || inst.output_shapes.len() != 1 {
+    if inst.output_slots.len() != 1 || inst.output_extents.len() != 1 {
         return;
     }
-    let Ok(dims_vec) = DimExpr::eval_all(&inst.output_shapes[0], program_input_shapes) else {
+    if !inst.output_extents[0]
+        .iter()
+        .all(|extent| matches!(extent, ShapeExtent::Exact(_)))
+    {
+        return;
+    }
+    let Some(dims) = infer_fallback_output_dims(inst, composed_inputs) else {
         return;
     };
-    let dims: ShapeVec = dims_vec.into_iter().collect();
     let Some(strides) = checked_compact_strides(&dims) else {
         return;
     };
     let host_only = !matches!(inst.dtype, DType::External(_))
         && composed_inputs
             .iter()
-            .all(|slot| slot.as_ref().is_none_or(|s| s.host_only));
+            .all(|slot| slot.as_ref().is_some_and(|s| s.host_only));
     slot_info[inst.output_slots[0]] = Some(SlotLayout {
         dtype: inst.dtype,
         dims,
@@ -523,6 +525,133 @@ fn propagate_fallback_output_layout(
         host_only,
         placement: Placement::default(),
     });
+}
+
+fn infer_fallback_output_dims(
+    inst: &ExecInstruction,
+    composed_inputs: &[Option<SlotLayout>],
+) -> Option<ShapeVec> {
+    let mut concrete_shapes: Vec<&[usize]> = Vec::with_capacity(composed_inputs.len());
+    for input in composed_inputs {
+        concrete_shapes.push(input.as_ref()?.dims.as_slice());
+    }
+    if matches!(&inst.op, ExecOp::Divide | ExecOp::Remainder | ExecOp::Pow)
+        && concrete_shapes.len() == 2
+        && concrete_shapes[0].is_empty()
+    {
+        return Some(concrete_shapes[1].iter().copied().collect());
+    }
+    let std_op = exec_op_to_std_for_shape(&inst.op, composed_inputs)?;
+    let const_shapes: Vec<Vec<DimExpr>> = concrete_shapes
+        .iter()
+        .map(|shape| shape.iter().copied().map(DimExpr::Const).collect())
+        .collect();
+    let const_refs: Vec<&[DimExpr]> = const_shapes.iter().map(Vec::as_slice).collect();
+    let inferred = crate::shape_infer::infer_output_shapes(&std_op, &const_refs).ok()?;
+    if inferred.len() != 1 {
+        return None;
+    }
+    let dims = DimExpr::eval_all(&inferred[0], &concrete_shapes).ok()?;
+    Some(dims.into_iter().collect())
+}
+
+fn exec_op_to_std_for_shape(
+    op: &ExecOp,
+    composed_inputs: &[Option<SlotLayout>],
+) -> Option<StdTensorOp> {
+    let std_op = match op {
+        ExecOp::Add => StdTensorOp::Add,
+        ExecOp::Subtract => StdTensorOp::Sub,
+        ExecOp::Multiply => StdTensorOp::Mul,
+        ExecOp::Negate => StdTensorOp::Neg,
+        ExecOp::Conj => StdTensorOp::Conj,
+        ExecOp::Divide => StdTensorOp::Div,
+        ExecOp::Remainder => StdTensorOp::Rem,
+        ExecOp::Abs => StdTensorOp::Abs,
+        ExecOp::Sign => StdTensorOp::Sign,
+        ExecOp::Maximum => StdTensorOp::Maximum,
+        ExecOp::Minimum => StdTensorOp::Minimum,
+        ExecOp::Compare(dir) => StdTensorOp::Compare(dir.clone()),
+        ExecOp::Select => StdTensorOp::Select,
+        ExecOp::Clamp => StdTensorOp::Clamp,
+        ExecOp::Exp => StdTensorOp::Exp,
+        ExecOp::Log => StdTensorOp::Log,
+        ExecOp::Sin => StdTensorOp::Sin,
+        ExecOp::Cos => StdTensorOp::Cos,
+        ExecOp::Tanh => StdTensorOp::Tanh,
+        ExecOp::Sqrt => StdTensorOp::Sqrt,
+        ExecOp::Rsqrt => StdTensorOp::Rsqrt,
+        ExecOp::Pow => StdTensorOp::Pow,
+        ExecOp::Expm1 => StdTensorOp::Expm1,
+        ExecOp::Log1p => StdTensorOp::Log1p,
+        ExecOp::Erf => StdTensorOp::Erf,
+        ExecOp::Transpose { perm } => StdTensorOp::Transpose { perm: perm.clone() },
+        ExecOp::Reshape { shape } => StdTensorOp::Reshape {
+            to_shape: shape.clone(),
+        },
+        ExecOp::BroadcastInDim { shape, dims } => StdTensorOp::BroadcastInDim {
+            shape: shape.clone(),
+            dims: dims.clone(),
+        },
+        ExecOp::Convert { to } => StdTensorOp::Convert {
+            from: composed_inputs.first()?.as_ref()?.dtype,
+            to: *to,
+        },
+        ExecOp::Constant { dtype, bytes } => StdTensorOp::Constant {
+            dtype: *dtype,
+            bytes: bytes.clone(),
+        },
+        ExecOp::DotGeneral(config) | ExecOp::DotGeneralWithConj { config, .. } => {
+            StdTensorOp::DotGeneral {
+                config: config.clone(),
+            }
+        }
+        ExecOp::ReduceSum { axes } => StdTensorOp::ReduceSum { axes: axes.clone() },
+        ExecOp::ReduceSumSquares { axes } => StdTensorOp::ReduceSumSquares { axes: axes.clone() },
+        ExecOp::ReduceProd { axes } => StdTensorOp::ReduceProd { axes: axes.clone() },
+        ExecOp::ReduceMax { axes } => StdTensorOp::ReduceMax { axes: axes.clone() },
+        ExecOp::ReduceMin { axes } => StdTensorOp::ReduceMin { axes: axes.clone() },
+        ExecOp::ExtractDiag { axis_a, axis_b } => StdTensorOp::ExtractDiag {
+            axis_a: *axis_a,
+            axis_b: *axis_b,
+        },
+        ExecOp::EmbedDiag { axis_a, axis_b } => StdTensorOp::EmbedDiag {
+            axis_a: *axis_a,
+            axis_b: *axis_b,
+        },
+        ExecOp::Tril { k } => StdTensorOp::Tril { k: *k },
+        ExecOp::Triu { k } => StdTensorOp::Triu { k: *k },
+        ExecOp::Gather(config) => StdTensorOp::Gather(config.clone()),
+        ExecOp::GatherDynamicSliceSizes {
+            offset_dims,
+            collapsed_slice_dims,
+            start_index_map,
+            index_vector_dim,
+            slice_sizes,
+        } => StdTensorOp::GatherDynamicSliceSizes {
+            offset_dims: offset_dims.clone(),
+            collapsed_slice_dims: collapsed_slice_dims.clone(),
+            start_index_map: start_index_map.clone(),
+            index_vector_dim: *index_vector_dim,
+            slice_sizes: slice_sizes.clone(),
+        },
+        ExecOp::Scatter(config) => StdTensorOp::Scatter(config.clone()),
+        ExecOp::Slice(config) => StdTensorOp::Slice(config.clone()),
+        ExecOp::DynamicSlice { slice_sizes } => StdTensorOp::DynamicSlice {
+            slice_sizes: slice_sizes.clone(),
+        },
+        ExecOp::DynamicUpdateSlice => StdTensorOp::DynamicUpdateSlice,
+        ExecOp::Pad(config) => StdTensorOp::Pad(config.clone()),
+        ExecOp::Concatenate { axis } => StdTensorOp::Concatenate {
+            axis: *axis,
+            input_count: composed_inputs.len(),
+        },
+        ExecOp::Reverse { axes } => StdTensorOp::Reverse { axes: axes.clone() },
+        ExecOp::ShapeOf { axis } => StdTensorOp::ShapeOf { axis: *axis },
+        ExecOp::PadToMatch { axis } => StdTensorOp::PadToMatch { axis: *axis },
+        ExecOp::DynamicTruncate { .. } | ExecOp::Extension(_) => return None,
+    };
+    Some(std_op)
 }
 
 fn eval_inst_shape_exprs(

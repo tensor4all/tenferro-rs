@@ -1322,3 +1322,117 @@ fn stage3_commit2_whole_journal_vjp_and_jvp_route_through_run_direct_light_entry
         "whole-journal s.jvp matches Runtime::run bit-for-bit",
     );
 }
+
+/// Regression test for fallback shape propagation in `LightProgram::build`:
+/// a `Reshape` whose `to_shape` references local `DimExpr::InputDim { input_idx: 0, .. }`
+/// on program input 1 (`[2, 2]`, 4 elements) while program input 0 has shape `[3, 2]`
+/// (6 elements), followed by a fallback op (`Tril`) and a downstream light op (`Neg`).
+/// Evaluating `inst.output_shapes` against program inputs would miscompute `[3, 2]`
+/// and fail the downstream light kernel's input-span check.
+#[test]
+fn stage3_fallback_after_local_dim_expr_reshape_propagates_exact_shape() {
+    let rt = runtime();
+    let mut engine = CpuEngine::serial();
+
+    let mut b = SemanticProgramBuilder::new();
+    let in0 = b
+        .input(ProgramInputSpec::new(
+            DType::F64,
+            [DimExpr::Const(3), DimExpr::Const(2)],
+        ))
+        .unwrap();
+    let in1 = b
+        .input(ProgramInputSpec::new(
+            DType::F64,
+            [DimExpr::Const(2), DimExpr::Const(2)],
+        ))
+        .unwrap();
+    let reshaped = b
+        .add_op(
+            CoreSemanticOp::Reshape {
+                to_shape: vec![
+                    DimExpr::InputDim {
+                        input_idx: 0,
+                        axis: 0,
+                    },
+                    DimExpr::InputDim {
+                        input_idx: 0,
+                        axis: 1,
+                    },
+                ],
+            },
+            &[in1],
+        )
+        .unwrap()[0];
+    let tri = b
+        .add_op(CoreSemanticOp::Tril { k: 0 }, &[reshaped])
+        .unwrap()[0];
+    let out1 = b.add_op(CoreSemanticOp::Neg, &[tri]).unwrap()[0];
+    let out0 = b.add_op(CoreSemanticOp::Neg, &[in0]).unwrap()[0];
+    let frozen = b.finish(&[out0, out1]).unwrap();
+    let graph = GraphCompiler::new()
+        .compile_frozen_program(&frozen)
+        .unwrap();
+
+    let t0 =
+        Tensor::from_vec_col_major(vec![3, 2], vec![1.0_f64, 2.0, 3.0, 4.0, 5.0, 6.0]).unwrap();
+    let t1 = Tensor::from_vec_col_major(vec![2, 2], vec![10.0_f64, 20.0, 30.0, 40.0]).unwrap();
+    let reads = [TensorRead::from_tensor(&t0), TensorRead::from_tensor(&t1)];
+
+    let target = engine.target();
+    let prepared = rt
+        .prepare(&graph, &reads, std::slice::from_ref(&target))
+        .unwrap();
+
+    let via_run: Vec<Tensor> = rt
+        .run(
+            &mut [&mut engine as &mut dyn ExecutionEngine],
+            &prepared,
+            &reads,
+        )
+        .unwrap()
+        .into_iter()
+        .map(|o| o.into_tensor(&mut engine).unwrap())
+        .collect();
+    let via_direct_no_light: Vec<Tensor> = rt
+        .run_direct_without_light(&mut engine, &prepared, &reads)
+        .unwrap()
+        .into_iter()
+        .map(|o| o.into_tensor(&mut engine).unwrap())
+        .collect();
+    let cold_light: Vec<Tensor> = rt
+        .run_direct(&mut engine, &prepared, &reads)
+        .unwrap()
+        .into_iter()
+        .map(|o| o.into_tensor(&mut engine).unwrap())
+        .collect();
+    assert!(prepared.has_light_program());
+
+    let (h0, lf0) = (light_hits(), light_fallbacks());
+    let warm_light: Vec<Tensor> = rt
+        .run_direct(&mut engine, &prepared, &reads)
+        .unwrap()
+        .into_iter()
+        .map(|o| o.into_tensor(&mut engine).unwrap())
+        .collect();
+    assert!(
+        light_hits() - h0 >= 2,
+        "both Neg ops must execute via light kernels"
+    );
+    assert_eq!(
+        light_fallbacks() - lf0,
+        1,
+        "only Tril must fall back to standard dispatch"
+    );
+
+    for (i, ((a, b), (c, d))) in via_run
+        .iter()
+        .zip(via_direct_no_light.iter())
+        .zip(cold_light.iter().zip(warm_light.iter()))
+        .enumerate()
+    {
+        assert_tensors_bitwise_equal(a, b, &format!("fallback shape prop out[{i}] run vs direct"));
+        assert_tensors_bitwise_equal(a, c, &format!("fallback shape prop out[{i}] run vs cold"));
+        assert_tensors_bitwise_equal(a, d, &format!("fallback shape prop out[{i}] run vs warm"));
+    }
+}
