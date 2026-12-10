@@ -13,3 +13,24 @@ tenferro_gpu::cuda::cutensor::Cutensor::workspace_bytes
 # Owner: tenferro-gpu. #2998 per-step high-water-mark trace consumed by the cuda_live_bytes example.
 # See docs/design/api-and-convention-freeze.md.
 tenferro_gpu::cuda::live_trace::LiveBytesTrace
+# Owner: tenferro-runtime, tenferro-cpu, tenferro-cpu-basic. #2874 stage 3 pre-validated light
+# engine entry bridge and thread-local test/benchmark counters consumed across crates
+# (tenferro-cpu lowering, tenferro-ad eager routing and differential/allocation tests).
+# See docs/design/api-and-convention-freeze.md.
+tenferro_cpu::cpu_capability_lookup_count
+tenferro_cpu::cpu_injectivity_validation_count
+tenferro_cpu_basic::count_injectivity_validation
+tenferro_cpu_basic::injectivity_validation_count
+tenferro_runtime::ExecutionEngine::prepare_light_kernel
+tenferro_runtime::Prepared::has_light_program
+tenferro_runtime::Prepared::matches_reads
+tenferro_runtime::Runtime::run_direct_without_light
+tenferro_runtime::LightInputSpec
+tenferro_runtime::LightKernel
+tenferro_runtime::LightKernelLayout
+tenferro_runtime::LightKernelRequest
+tenferro_runtime::runtime::use:machinery::light::{LightInputSpec,LightKernel,LightKernelFn,LightKernelLayout,LightKernelRequest,}
+tenferro_runtime::use:runtime::{LightInputSpec,LightKernel,LightKernelFn,LightKernelLayout,LightKernelRequest,}
+tenferro_runtime::runtime_run_count
+tenferro_runtime::light_kernel_count
+tenferro_runtime::light_fallback_count
