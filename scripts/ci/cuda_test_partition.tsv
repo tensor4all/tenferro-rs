@@ -158,6 +158,8 @@ host	tenferro-ad	eager_exec::tests::pad_to_match_noop_when_already_larger
 host	tenferro-ad	eager_exec::tests::pad_to_match_pads_with_zeros
 host	tenferro-ad	eager_exec::tests::pad_to_match_rejects_reference_axis_out_of_bounds_without_panicking
 host	tenferro-ad	eager_exec::tests::reshape_resolves_dim_exprs
+host	tenferro-ad	eager_exec::tests::run_prepared_on_preserves_typed_errors_and_signature_mismatch_fallback
+host	tenferro-ad	eager_exec::tests::run_prepared_on_routes_eligible_calls_through_run_direct_light_entry
 host	tenferro-ad	eager_exec::tests::shape_of_each_axis
 host	tenferro-ad	eager_exec::tests::traced_host_ops_do_not_stage_a_borrowed_operand_or_shape_reference
 host	tenferro-ad	extension::tests::adopt_untracked_eager_value_registers_value
@@ -252,6 +254,12 @@ host	tenferro-ad::integration	cpu_backend::test_strided_input_via_transpose_and_
 host	tenferro-ad::integration	cpu_backend::test_vector_dot_product
 host	tenferro-ad::integration	deep_reverse_mode_prepare::unrolled_rk4_value_and_grad_prepares_and_runs
 host	tenferro-ad::integration	direct_run_entry::run_direct_is_bitwise_equal_to_run_cached_and_skips_the_envelope
+host	tenferro-ad::integration	direct_run_entry::stage3_commit2_whole_journal_vjp_and_jvp_route_through_run_direct_light_entry
+host	tenferro-ad::integration	direct_run_entry::stage3_extension_program_builds_no_light_record
+host	tenferro-ad::integration	direct_run_entry::stage3_fallback_after_local_dim_expr_reshape_propagates_exact_shape
+host	tenferro-ad::integration	direct_run_entry::stage3_light_entry_matches_bitwise_across_all_unary_and_binary_variants
+host	tenferro-ad::integration	direct_run_entry::stage3_light_entry_matches_bitwise_for_structural_strided_sliced_and_parallel
+host	tenferro-ad::integration	direct_run_entry::stage3_light_kernel_declines_on_thread_budget_mismatch
 host	tenferro-ad::integration	dot_general_validation::dot_general_config_validate_dims_batch_count_mismatch
 host	tenferro-ad::integration	dot_general_validation::dot_general_config_validate_dims_contracting_count_mismatch
 host	tenferro-ad::integration	dot_general_validation::dot_general_config_validate_dims_duplicate_batch_dims
@@ -662,6 +670,7 @@ host	tenferro-ad::integration	signed_axes::negative_axes_equal_rank_minus_one_on
 host	tenferro-ad::integration	symbolic_broadcast_fusion::symbolic_and_fixed_shape_tanh_vjp_plan_the_same_regions
 host	tenferro-ad::integration	symbolic_broadcast_fusion::symbolic_one_like_rules_match_fixed_shape_control
 host	tenferro-ad::integration	symbolic_broadcast_fusion::symbolic_tanh_vjp_prepared_at_two_extents_matches_fixed_shape
+host	tenferro-ad::light_entry_allocs	warm_exp_chain_light_entry_has_zero_cap_zero_inj_and_zero_per_op_allocs
 host	tenferro-ad::node_cost	node_cost_report
 host	tenferro-ad::node_cost	warm_backward_gradient_is_deterministic
 host	tenferro-ad::prelude	prelude_calls_traced_ad_operation
