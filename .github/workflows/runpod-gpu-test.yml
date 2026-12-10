@@ -1000,6 +1000,9 @@ jobs:
       target_base_sha: ${{ needs.authorize.outputs.target_base_sha }}
       pr_number: ${{ needs.authorize.outputs.pr_number }}
       fork_pr: ${{ needs.authorize.outputs.fork_pr == 'true' }}
+      caller_event_name: ${{ github.event_name }}
+      workflow_run_actor: ${{ github.event.workflow_run.actor.login || '' }}
+      dispatch_actor: ${{ github.actor }}
       archive_cache_key: ${{ needs.cuda-archive.outputs.archive_cache_key }}
       archive_artifact_name: ${{ needs.cuda-archive.outputs.archive_artifact_name }}
       runtime_artifact_prefix: ${{ needs.gpu-runtime.outputs.artifact_prefix }}

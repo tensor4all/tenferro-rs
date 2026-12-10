@@ -189,10 +189,66 @@ class MemberForkTests(unittest.TestCase):
         self.assertEqual(outputs["target_base_sha"], BASE)
 
 
+def recheck_step(child: str) -> str:
+    step = child.split("      - name: Re-check fork PR authorization before provisioning\n", 1)[1]
+    return step.split("\n      - name:", 1)[0]
+
+
+def parse_step_env(step: str) -> dict[str, str]:
+    env_block = step.split("        env:\n", 1)[1].split("\n        run: |\n", 1)[0]
+    bindings = {}
+    for line in env_block.splitlines():
+        stripped = line.strip()
+        if not stripped or stripped.startswith("#"):
+            continue
+        key, value = stripped.split(":", 1)
+        bindings[key.strip()] = value.strip()
+    return bindings
+
+
+def resolve_workflow_call_expr(value: str, *, inputs: dict[str, str]) -> str:
+    """Resolve a GitHub Actions expression as seen inside a `workflow_call` job.
+
+    Inside a reusable workflow, `github.event_name` is `workflow_call` and
+    `github.event.workflow_run.*` is not available; only explicit `inputs.*`
+    carry the caller's trigger context.
+    """
+
+    if not (value.startswith("${{") and value.endswith("}}")):
+        return value
+    expr = value[3:-2].strip()
+    if expr == "github.token":
+        return "token"
+    if expr == "github.event_name":
+        return "workflow_call"
+    if expr == "github.actor":
+        return ""
+    if expr.startswith("github.event.workflow_run."):
+        return ""
+    if expr.startswith("inputs."):
+        name = expr.split(".", 1)[1]
+        if name in inputs:
+            return inputs[name]
+    raise AssertionError(f"unexpected expression in re-check step env: {value}")
+
+
 def run_recheck(*, event, members, roles=None, actor="maintainer", workflow_run_actor="alice"):
     child = (ROOT / ".github/workflows/runpod-gpu-execute.yml").read_text()
-    step = child.split("      - name: Re-check fork PR authorization before provisioning\n", 1)[1]
-    script = textwrap.dedent(step.split("        run: |\n", 1)[1].split("\n      - name:", 1)[0])
+    step = recheck_step(child)
+    env_bindings = parse_step_env(step)
+    script = textwrap.dedent(step.split("        run: |\n", 1)[1])
+    resolved_env = {
+        key: resolve_workflow_call_expr(
+            expr,
+            inputs={
+                "pr_number": "3100",
+                "caller_event_name": event,
+                "workflow_run_actor": workflow_run_actor,
+                "dispatch_actor": actor,
+            },
+        )
+        for key, expr in env_bindings.items()
+    }
     with tempfile.TemporaryDirectory() as directory:
         tmp = Path(directory)
         gh = tmp / "bin" / "gh"
@@ -207,12 +263,9 @@ def run_recheck(*, event, members, roles=None, actor="maintainer", workflow_run_
             "GH_STATE": str(tmp / "state.json"),
             "GH_LOG": str(tmp / "gh.log"),
             "GITHUB_REPOSITORY": REPO,
+            "GITHUB_EVENT_NAME": "workflow_call",
             "ORG_NAME": "tensor4all",
-            "PR_NUMBER": "3100",
-            "EVENT_NAME": event,
-            "DISPATCH_ACTOR": actor,
-            "WORKFLOW_RUN_ACTOR": workflow_run_actor,
-        }
+        } | resolved_env
         return subprocess.run(
             ["bash", "-c", script], cwd=ROOT, env=env, text=True, capture_output=True, check=False
         )
@@ -221,15 +274,41 @@ def run_recheck(*, event, members, roles=None, actor="maintainer", workflow_run_
 class PaidLaneRecheckTests(unittest.TestCase):
     """runpod-gpu-execute.yml repeats the decision from the API before spending."""
 
+    def test_recheck_reads_explicit_workflow_call_inputs_from_parent(self) -> None:
+        child = (ROOT / ".github/workflows/runpod-gpu-execute.yml").read_text()
+        inputs_block = child.split("\n  workflow_call:\n    inputs:\n", 1)[1].split("\n    secrets:\n", 1)[0]
+        for input_name in ("caller_event_name:", "workflow_run_actor:", "dispatch_actor:"):
+            self.assertIn(f"\n      {input_name}\n", "\n" + inputs_block)
+
+        env_bindings = parse_step_env(recheck_step(child))
+        self.assertEqual(env_bindings["EVENT_NAME"], "${{ inputs.caller_event_name }}")
+        self.assertEqual(env_bindings["WORKFLOW_RUN_ACTOR"], "${{ inputs.workflow_run_actor }}")
+        self.assertEqual(env_bindings["DISPATCH_ACTOR"], "${{ inputs.dispatch_actor }}")
+        for expr in env_bindings.values():
+            self.assertNotIn("github.event_name", expr)
+            self.assertNotIn("github.event.workflow_run", expr)
+
+        callers = [
+            path
+            for path in sorted((ROOT / ".github/workflows").glob("*.yml"))
+            if "uses: ./.github/workflows/runpod-gpu-execute.yml" in path.read_text()
+        ]
+        self.assertEqual([p.name for p in callers], ["runpod-gpu-test.yml"])
+        parent = (ROOT / WORKFLOW).read_text()
+        call_block = parent.split("uses: ./.github/workflows/runpod-gpu-execute.yml\n", 1)[1].split(
+            "\n    secrets:\n", 1
+        )[0]
+        self.assertIn("caller_event_name: ${{ github.event_name }}", call_block)
+        self.assertIn("workflow_run_actor: ${{ github.event.workflow_run.actor.login || '' }}", call_block)
+        self.assertIn("dispatch_actor: ${{ github.actor }}", call_block)
+
     def test_member_author_and_actor_pass_the_recheck_on_workflow_run(self) -> None:
-        self.assertEqual(
-            run_recheck(
-                event="workflow_run",
-                members={"alice": 204, "bob": 204},
-                workflow_run_actor="bob",
-            ).returncode,
-            0,
+        result = run_recheck(
+            event="workflow_run",
+            members={"alice": 204, "bob": 204},
+            workflow_run_actor="bob",
         )
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 
     def test_non_member_author_is_refused_on_workflow_run(self) -> None:
         for answer in (404, 403):
@@ -256,14 +335,29 @@ class PaidLaneRecheckTests(unittest.TestCase):
                 self.assertNotEqual(result.returncode, 0)
                 self.assertIn("refusing provisioning", result.stdout)
 
-    def test_a_maintainer_dispatch_passes_and_a_writer_dispatch_is_refused(self) -> None:
-        ok = run_recheck(event="workflow_dispatch", members={}, roles={"maintainer": "maintain"})
-        self.assertEqual(ok.returncode, 0, ok.stdout + ok.stderr)
+    def test_a_maintainer_dispatch_passes_and_a_writer_or_missing_actor_is_refused(self) -> None:
+        for role in ("admin", "maintain"):
+            with self.subTest(role=role):
+                ok = run_recheck(event="workflow_dispatch", members={}, roles={"maintainer": role})
+                self.assertEqual(ok.returncode, 0, ok.stdout + ok.stderr)
         bad = run_recheck(event="workflow_dispatch", members={}, roles={"maintainer": "write"})
         self.assertNotEqual(bad.returncode, 0)
+        self.assertIn("refusing provisioning", bad.stdout)
+        missing = run_recheck(event="workflow_dispatch", members={}, actor="")
+        self.assertNotEqual(missing.returncode, 0)
+        self.assertIn("refusing provisioning", missing.stdout)
 
-    def test_any_other_event_is_refused(self) -> None:
-        self.assertNotEqual(run_recheck(event="push", members={"alice": 204}).returncode, 0)
+    def test_workflow_call_and_any_other_event_are_refused(self) -> None:
+        for event in ("workflow_call", "", "push", "pull_request", "schedule"):
+            with self.subTest(event=event):
+                result = run_recheck(
+                    event=event,
+                    members={"alice": 204, "bob": 204},
+                    roles={"maintainer": "admin"},
+                    workflow_run_actor="bob",
+                )
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn("refusing provisioning", result.stdout)
 
 
 if __name__ == "__main__":

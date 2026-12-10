@@ -25,6 +25,25 @@ on:
           the only one allowed to run
         type: boolean
         default: false
+      caller_event_name:
+        description: >-
+          Caller event name (`workflow_run` or `workflow_dispatch`) forwarded
+          from the parent workflow so the fork re-check reads explicit inputs
+          instead of `github.event_name` inside `workflow_call`
+        type: string
+        default: ""
+      workflow_run_actor:
+        description: >-
+          Source `workflow_run.actor.login` forwarded from the parent workflow
+          when `caller_event_name` is `workflow_run`
+        type: string
+        default: ""
+      dispatch_actor:
+        description: >-
+          Initiating actor (`github.actor`) forwarded from the parent workflow
+          for `workflow_dispatch` maintainer re-checks
+        type: string
+        default: ""
       archive_cache_key:
         type: string
         required: true
@@ -246,26 +265,30 @@ jobs:
           }
 
       # Independent re-check of the parent's fork decision (#3007). The parent's
-      # `fork_pr` input is job output; nothing is spent on it alone. Right
-      # before the first paid step the authorization is read again from the
-      # GitHub API with this job's own token, never from the inputs:
+      # `fork_pr` input is job output; nothing is spent on it alone. The parent
+      # forwards its trigger event and actor as explicit `workflow_call` inputs
+      # (inside `workflow_call`, `github.event_name` and `github.event.workflow_run`
+      # are not the caller's trigger context), and right before the first paid
+      # step the authorization is read again from the GitHub API with this job's
+      # own token:
       #   * automatic `workflow_run`: both the PR author and the triggering
       #     workflow_run actor must be members of the tensor4all org
       #     (`GET orgs/tensor4all/members/{login}`);
       #   * manual dispatch: the dispatching actor must still hold the
       #     `admin`/`maintain` repository role that approves a head.
-      # Any other event, any non-member and any failed lookup refuses.
+      # Any other event (including `workflow_call` or empty), any non-member and
+      # any failed lookup refuses.
       - name: Re-check fork PR authorization before provisioning
         if: >-
           steps.paid_path.outputs.run_paid_path != 'false' &&
           inputs.pr_number != '0' &&
-          inputs.fork_pr
+          inputs.fork_pr == true
         env:
           GH_TOKEN: ${{ github.token }}
           PR_NUMBER: ${{ inputs.pr_number }}
-          EVENT_NAME: ${{ github.event_name }}
-          DISPATCH_ACTOR: ${{ github.actor }}
-          WORKFLOW_RUN_ACTOR: ${{ github.event.workflow_run.actor.login || '' }}
+          EVENT_NAME: ${{ inputs.caller_event_name }}
+          DISPATCH_ACTOR: ${{ inputs.dispatch_actor }}
+          WORKFLOW_RUN_ACTOR: ${{ inputs.workflow_run_actor }}
         run: |
           set -euo pipefail
           case "${EVENT_NAME}" in
@@ -281,6 +304,10 @@ jobs:
               }
               ;;
             workflow_dispatch)
+              if [ -z "${DISPATCH_ACTOR}" ]; then
+                echo "::error::Fork PR #${PR_NUMBER} missing dispatcher actor; refusing provisioning."
+                exit 1
+              fi
               role="$(gh api "repos/${GITHUB_REPOSITORY}/collaborators/${DISPATCH_ACTOR}/permission" --jq .role_name)"
               case "${role}" in
                 admin|maintain) echo "Fork PR #${PR_NUMBER} approved by ${DISPATCH_ACTOR} (${role})." ;;
