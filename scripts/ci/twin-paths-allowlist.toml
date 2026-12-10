@@ -1817,3 +1817,15 @@ left = "crates/tenferro-tensor/src/types/erased/view.rs::layout_summary"
 right = "crates/tenferro-tensor/src/types/erased/view.rs::layout_summary"
 issue = "#2949"
 reason = "Baseline when the check entered CI (#2943): twin present on main, not yet reviewed individually. Resolve and delete this entry; do not add new ones without review."
+
+[[allow]]
+kind = "branches"
+left = "enum:R2rKind"
+reason = """
+Two contracts over the eight DCT/DST kinds, not one computed twice. In
+`tenferro-fft/src/cpu/r2r.rs` each kind selects its RustFFT real-FFT embedding
+(length, fill, spectrum extraction); in `tenferro-fft/src/fftw.rs` it maps to
+FFTW's `fftw_r2r_kind` ABI constant (#3027). Every table is an exhaustive
+`match` on a closed enum, so a new kind is a compiler error in each.
+"""
+issue = "#3027"
