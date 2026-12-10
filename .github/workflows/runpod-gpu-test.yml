@@ -39,9 +39,11 @@ run-name: "${{ inputs.approved_head_sha && format('Fork PR GPU approval #{0} @ {
 #     file as it is on `main` (a `workflow_run` run executes the default-branch
 #     definition and checkout, never the PR's), the `GITHUB_TOKEN` of that
 #     GitHub-hosted job, and the answers of the GitHub API to it: the PR's
-#     author login and head repository/SHA (`GET repos/R/pulls/N`, also used to
-#     find the PR of a fork head, since `workflow_run.pull_requests` is empty
-#     for forks) and `GET orgs/tensor4all/members/{login}`
+#     author login and head repository/SHA (`GET repos/R/pulls/N`, located
+#     when `workflow_run.pull_requests` is empty via
+#     `GET repos/R/pulls?state=open&per_page=100`, accepting only a unique
+#     open PR at the exact `workflow_run.head_sha`) and
+#     `GET orgs/tensor4all/members/{login}`
 #     (scripts/ci/runpod_trust.py --org-member-only: 204 = member; anything
 #     else, 404, 403, 5xx, network, is NOT a member and leaves the manual route;
 #     `GITHUB_TOKEN` is not an org member so it sees public membership only, a
@@ -328,15 +330,18 @@ jobs:
             trigger_head_sha="$(jq -r '.[0].head.sha // empty' <<<"${WORKFLOW_RUN_PULL_REQUESTS}")"
             trigger_base_sha="$(jq -r '.[0].base.sha // empty' <<<"${WORKFLOW_RUN_PULL_REQUESTS}")"
             if [ -z "${pr_number}" ]; then
-              # GitHub leaves `pull_requests` empty for a fork PR. Find the open
-              # PR by the run's head SHA and accept it only if the API says its
-              # head is exactly that SHA; the fork branch below then decides.
+              # GitHub leaves `pull_requests` empty for a fork PR, and
+              # `commits/<sha>/pulls` returns `[]` for an open fork PR whose
+              # head commit does not live on a base-repo branch. List open PRs
+              # and accept one only if it is the unique open PR whose head is
+              # exactly WORKFLOW_RUN_HEAD_SHA; the fork branch below then decides.
               if ! [[ "${WORKFLOW_RUN_HEAD_SHA}" =~ ^[0-9a-f]{40}$ ]]; then
                 echo "::error::workflow_run did not include an associated pull request."
                 exit 1
               fi
-              pr_number="$(gh api "repos/${GITHUB_REPOSITORY}/commits/${WORKFLOW_RUN_HEAD_SHA}/pulls" \
-                --jq "[.[] | select(.state == \"open\" and .head.sha == \"${WORKFLOW_RUN_HEAD_SHA}\")] | if length == 1 then .[0].number else empty end")"
+              pr_number="$(gh api --paginate "repos/${GITHUB_REPOSITORY}/pulls?state=open&per_page=100" \
+                --jq ".[] | select(.state == \"open\" and .head.sha == \"${WORKFLOW_RUN_HEAD_SHA}\") | .number" \
+                | jq -s -r 'if length == 1 then .[0] else empty end')"
               if [ -z "${pr_number}" ]; then
                 echo "::error::workflow_run did not include an associated pull request, and no single open PR has head ${WORKFLOW_RUN_HEAD_SHA}."
                 exit 1
