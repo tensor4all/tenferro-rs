@@ -1296,12 +1296,14 @@ host	tenferro-gpu	cuda::vmm::tests::the_old_pool_stays_the_default_and_only_vmm_
 gpu	tenferro-gpu	cuda::vmm::tests::a_device_block_is_usable_and_reused_without_a_new_chunk
 host	tenferro-gpu	device_alloc::tests::a_block_used_on_another_stream_waits_for_its_event
 host	tenferro-gpu	device_alloc::tests::a_freed_and_rerequested_chunk_is_not_created_again
+host	tenferro-gpu	device_alloc::tests::a_mapping_takes_a_chunk_from_the_idle_list_before_creating_one
 host	tenferro-gpu	device_alloc::tests::a_request_larger_than_the_range_reserves_a_range_of_its_own
 host	tenferro-gpu	device_alloc::tests::best_fit_takes_the_smallest_free_range_that_holds_the_request
 host	tenferro-gpu	device_alloc::tests::freed_neighbours_coalesce_into_one_free_range
 host	tenferro-gpu	device_alloc::tests::out_of_memory_after_the_retry_releases_idle_chunks_and_reports
 host	tenferro-gpu	device_alloc::tests::out_of_memory_unmaps_free_pages_and_maps_them_where_the_request_fits
 host	tenferro-gpu	device_alloc::tests::set_access_is_called_once_per_contiguous_run_of_new_pages
+host	tenferro-gpu	device_alloc::tests::set_access_is_two_calls_when_one_request_maps_two_runs_around_a_mapped_page
 host	tenferro-gpu	device_alloc::tests::stats_display_names_every_counter
 host	tenferro-gpu	device_alloc::tests::streams_do_not_share_free_ranges
 host	tenferro-gpu	device_alloc::tests::teardown_gives_every_chunk_and_range_back

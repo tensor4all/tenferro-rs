@@ -397,8 +397,9 @@ neither gives memory back to the other:
 
 - Pages this allocator keeps mapped but free, and chunks on its idle list, are
   invisible to the pool. `release_idle` and the out-of-memory unmap pass run
-  only when *this* allocator runs out of memory, so nothing gives those pages
-  back when a tensor allocation in the pool fails.
+  only on this allocator's own out-of-memory path (and `release_idle` at
+  teardown), so nothing gives those pages back when a tensor allocation in the
+  pool fails.
 - In the other direction, the out-of-memory path here does not trim the pool.
 
 So with `TENFERRO_CUDA_ALLOCATOR=vmm`, a tensor allocation can fail in the pool

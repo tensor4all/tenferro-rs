@@ -502,6 +502,43 @@ fn out_of_memory_after_the_retry_releases_idle_chunks_and_reports() {
     assert_eq!(stats.idle_chunk_bytes, 0);
     assert_eq!(alloc.backend().releases(), 2);
     assert_eq!(alloc.backend().live, 2 * GRAN);
+    // The order is the safety argument here too: the recovery unmaps the free pages only after
+    // the stream drain, the retry consumes and gives those chunks back, and `release_idle` runs
+    // only after that retry failed, as the last backend call before the error is reported.
+    let calls = &alloc.backend().calls;
+    let sync = first(calls, "synchronize", |c| matches!(c, Call::Sync(_)));
+    let recovery_unmap = first(
+        calls,
+        "recovery unmap",
+        |c| matches!(c, Call::Unmap(va, _) if *va == a || *va == a + GRAN),
+    );
+    let retry_map = last(calls, "retry map", |c| matches!(c, Call::Map(..)));
+    let release = first(calls, "release idle chunk", |c| {
+        matches!(c, Call::Release(_))
+    });
+    before(
+        calls,
+        ("synchronize", sync),
+        ("recovery unmap", recovery_unmap),
+    );
+    before(
+        calls,
+        ("recovery unmap", recovery_unmap),
+        ("retry map", retry_map),
+    );
+    before(
+        calls,
+        ("retry map", retry_map),
+        ("release idle chunk", release),
+    );
+    assert_eq!(
+        last(calls, "release idle chunk", |c| matches!(
+            c,
+            Call::Release(_)
+        )),
+        calls.len() - 1,
+        "the release is the last backend call, so the report follows it: {calls:?}"
+    );
     // The allocator still serves what fits.
     alloc.allocate(S, 2 * GRAN).expect("two pages fit");
 }
