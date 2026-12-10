@@ -357,7 +357,7 @@ impl<'a> ExtensionFftPlanCache<'a> {
             return Ok(Self::new(entries));
         }
         #[cfg(feature = "fftw")]
-        if let Some(fftw) = engine.fft_provider().and_then(crate::Fftw::from_provider) {
+        if let Some(fftw) = crate::Fftw::installed(engine) {
             return Ok(Self {
                 entries,
                 fftw: Some(fftw),

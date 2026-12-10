@@ -5,7 +5,6 @@
 //! process. tenferro adds a private lock for the sequences that FFTW's lock
 //! cannot make atomic: initializing FFTW's threads, and setting the planner
 //! thread count together with the plan creation that uses it.
-use std::any::Any;
 use std::collections::hash_map::DefaultHasher;
 use std::ffi::{c_int, c_uint, c_void};
 use std::hash::{Hash, Hasher};
@@ -279,21 +278,16 @@ impl Fftw {
         planning: FftwPlanning,
         threads: NonZeroUsize,
     ) -> Result<Self, FftwError> {
-        let threads =
-            c_int::try_from(threads.get()).map_err(|_| FftwError::ThreadCount(threads.get()))?;
-        let flags = UNALIGNED
-            | match planning {
-                FftwPlanning::Estimate => 1 << 6,
-                FftwPlanning::Measure => 0,
-            };
-        let f64 = Arc::new(Api::load("fftw", "fftw3", directory, threads > 1)?);
-        let f32 = Arc::new(Api::load("fftwf", "fftw3f", directory, threads > 1)?);
-        f64.install(threads > 1)?;
-        f32.install(threads > 1)?;
+        let threaded =
+            c_int::try_from(threads.get()).map_err(|_| FftwError::ThreadCount(threads.get()))? > 1;
+        let f64 = Arc::new(Api::load("fftw", "fftw3", directory, threaded)?);
+        let f32 = Arc::new(Api::load("fftwf", "fftw3f", directory, threaded)?);
+        f64.install(threaded)?;
+        f32.install(threaded)?;
         Ok(Self(Arc::new(Runtime {
             f64,
             f32,
-            flags,
+            planning,
             threads,
         })))
     }
@@ -314,13 +308,61 @@ impl Fftw {
         engine.set_fft_provider(self.0.clone());
     }
 
-    /// The FFTW provider stored by [`Self::install`], or `None` for any other value.
-    pub(crate) fn from_provider(provider: &Arc<dyn Any + Send + Sync>) -> Option<Self> {
-        Arc::clone(provider).downcast::<Runtime>().ok().map(Self)
+    /// Returns the FFTW provider currently installed on `engine`.
+    /// Returns `None` if the engine has no provider or holds a different provider.
+    ///
+    /// # Examples
+    /// ```
+    /// use std::num::NonZeroUsize;
+    /// use tenferro_cpu::CpuEngine;
+    /// use tenferro_fft::{Fftw, FftwPlanning};
+    /// let mut cpu = CpuEngine::serial();
+    /// assert!(Fftw::installed(&cpu).is_none());
+    /// if let Ok(fftw) = Fftw::load(FftwPlanning::Measure, NonZeroUsize::MIN) {
+    ///     fftw.install(&mut cpu);
+    ///     let installed = Fftw::installed(&cpu).expect("the provider installed above");
+    ///     assert_eq!(installed.planning(), FftwPlanning::Measure);
+    ///     assert_eq!(installed.threads(), NonZeroUsize::MIN);
+    /// }
+    /// ```
+    pub fn installed(engine: &CpuEngine) -> Option<Self> {
+        Arc::clone(engine.fft_provider()?)
+            .downcast::<Runtime>()
+            .ok()
+            .map(Self)
+    }
+
+    /// Returns the planning mode selected when this provider was loaded.
+    ///
+    /// # Examples
+    /// ```
+    /// use std::num::NonZeroUsize;
+    /// use tenferro_fft::{Fftw, FftwPlanning};
+    /// if let Ok(fftw) = Fftw::load(FftwPlanning::Estimate, NonZeroUsize::MIN) {
+    ///     assert_eq!(fftw.planning(), FftwPlanning::Estimate);
+    /// }
+    /// ```
+    pub fn planning(&self) -> FftwPlanning {
+        self.0.planning
+    }
+
+    /// Returns the FFTW thread count selected when this provider was loaded.
+    ///
+    /// # Examples
+    /// ```
+    /// use std::num::NonZeroUsize;
+    /// use tenferro_fft::{Fftw, FftwPlanning};
+    /// let threads = NonZeroUsize::new(2).unwrap();
+    /// if let Ok(fftw) = Fftw::load(FftwPlanning::Estimate, threads) {
+    ///     assert_eq!(fftw.threads(), threads);
+    /// }
+    /// ```
+    pub fn threads(&self) -> NonZeroUsize {
+        self.0.threads
     }
 
     pub(crate) fn threaded(&self) -> bool {
-        self.0.threads > 1
+        self.0.threads.get() > 1
     }
 
     /// Cached plan for `operation` of length `len`. `threaded` plans with the
@@ -337,7 +379,12 @@ impl Fftw {
         } else {
             operation
         };
-        let threads = if threaded { self.0.threads } else { 1 };
+        // INVARIANT: load_impl checks that the configured count fits in a C int.
+        let threads = if threaded {
+            self.threads().get() as c_int
+        } else {
+            1
+        };
         let identity = (Arc::as_ptr(&self.0), len, operation, threads);
         let mut hasher = DefaultHasher::new();
         identity.hash(&mut hasher);
@@ -367,8 +414,8 @@ impl Fftw {
 struct Runtime {
     f64: Arc<Api>,
     f32: Arc<Api>,
-    flags: c_uint,
-    threads: c_int,
+    planning: FftwPlanning,
+    threads: NonZeroUsize,
 }
 
 impl Runtime {
@@ -582,6 +629,11 @@ impl<T: crate::cache::CachedFftPlanScalar> LanePlan<T> {
         plan_threads: c_int,
     ) -> Result<Self, FftwError> {
         let n = c_int::try_from(len).map_err(|_| FftwError::Length(len))?;
+        let flags = UNALIGNED
+            | match runtime.planning {
+                FftwPlanning::Estimate => 1 << 6,
+                FftwPlanning::Measure => 0,
+            };
         let api = runtime.api::<T>();
         let complex = matches!(
             operation,
@@ -621,12 +673,10 @@ impl<T: crate::cache::CachedFftPlanScalar> LanePlan<T> {
             // tenferro's without it, serializes the call with other planning.
             unsafe {
                 match operation {
-                    FftOperation::C2cForward => (api.complex)(n, s, s, -1, runtime.flags),
-                    FftOperation::C2cInverse => (api.complex)(n, s, s, 1, runtime.flags),
-                    FftOperation::R2cFull | FftOperation::R2cOnesided => {
-                        (api.r2c)(n, r, s, runtime.flags)
-                    }
-                    FftOperation::C2r => (api.c2r)(n, s, r, runtime.flags),
+                    FftOperation::C2cForward => (api.complex)(n, s, s, -1, flags),
+                    FftOperation::C2cInverse => (api.complex)(n, s, s, 1, flags),
+                    FftOperation::R2cFull | FftOperation::R2cOnesided => (api.r2c)(n, r, s, flags),
+                    FftOperation::C2r => (api.c2r)(n, s, r, flags),
                     FftOperation::R2r(_) | FftOperation::Dht => std::ptr::null_mut(),
                 }
             }

@@ -141,6 +141,25 @@ fn measure_and_threaded_plans_are_reused_and_do_not_modify_input() {
     }
 }
 
+#[test]
+fn installed_reports_the_current_provider_settings() {
+    let mut engine = CpuEngine::serial();
+    assert!(Fftw::installed(&engine).is_none());
+    engine.set_fft_provider(std::sync::Arc::new(()));
+    assert!(Fftw::installed(&engine).is_none());
+
+    for (planning, count) in [(FftwPlanning::Estimate, 1), (FftwPlanning::Measure, 2)] {
+        let threads = NonZeroUsize::new(count).unwrap();
+        let Some(provider) = load(planning, threads) else {
+            return;
+        };
+        provider.install(&mut engine);
+        let installed = Fftw::installed(&engine).unwrap();
+        assert_eq!(installed.planning(), planning);
+        assert_eq!(installed.threads(), threads);
+    }
+}
+
 fn fftw_plan_count(engine: &mut CpuEngine) -> usize {
     use tenferro_runtime::{ExecutionEngine, ExtensionCacheSelector};
 
