@@ -308,20 +308,6 @@ fn is_unit_contiguous_same_order(
     true
 }
 
-fn vector_kernel_for(op: PrimitiveOpKind) -> VectorKernel {
-    match op {
-        PrimitiveOpKind::Exp => VectorKernel::Exp,
-        PrimitiveOpKind::Log => VectorKernel::Log,
-        PrimitiveOpKind::Sin => VectorKernel::Sin,
-        PrimitiveOpKind::Cos => VectorKernel::Cos,
-        PrimitiveOpKind::Tanh => VectorKernel::Tanh,
-        PrimitiveOpKind::Expm1 => VectorKernel::Expm1,
-        PrimitiveOpKind::Log1p => VectorKernel::Log1p,
-        PrimitiveOpKind::Erf => VectorKernel::Erf,
-        _ => VectorKernel::None,
-    }
-}
-
 // ============================================================================
 // Runtime helpers shared across light kernels
 // ============================================================================
@@ -462,7 +448,7 @@ fn prepare_unary_analytic(
         ordered_strides,
         block,
         costs,
-        vector: vector_kernel_for(request.op),
+        vector: VectorKernel::from_primitive_op(request.op),
         op_kind: request.op,
         dtype,
     };
