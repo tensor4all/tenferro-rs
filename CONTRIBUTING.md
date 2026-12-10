@@ -205,9 +205,20 @@ for the durable design and trust boundaries.
 
 ### GPU validation of a fork pull request
 
-A fork PR's `CI GPU gate` waits for a maintainer's approval. After reviewing the
-code at the PR's current head, an admin or maintainer approves that exact
-commit:
+**Member forks.** A fork PR whose author is a member of the `tensor4all` GitHub
+organization needs no approval: the automatic run of `runpod-gpu-test.yml`
+reads the author's membership from the org API
+(`GET /orgs/tensor4all/members/{login}`, with the workflow's `GITHUB_TOKEN`)
+inside the trusted `main` workflow, and `runpod-gpu-execute.yml` asks again
+before it spends anything. Both the PR author and the actor that triggered the
+run must be members; a repository role does not count for a fork. The token
+sees public membership only, so a member whose membership is private must make
+it public (or be approved by hand, below). Membership is never read from the
+PR's files, labels, comments or branch.
+
+**Outsider forks.** Every other fork PR's `CI GPU gate` waits for a
+maintainer's approval (`--approve-head`). After reviewing the code at the PR's
+current head, an admin or maintainer approves that exact commit:
 
 ```bash
 python3 scripts/ci/recover_runpod_pr.py <number> --approve-head <full head SHA> --wait

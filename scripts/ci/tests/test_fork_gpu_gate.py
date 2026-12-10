@@ -20,6 +20,7 @@ from scripts.ci.fork_gpu_gate import (
     candidate_runs,
     find_verdict,
     main,
+    member_run_prefix,
     next_poll_delay,
     rerun_gate,
     verdict_job_name,
@@ -84,7 +85,10 @@ class FakeGitHub:
             self.posts.append(url)
             return self.post_status, b""
         if "/workflows/runpod-gpu-test.yml/runs" in url:
-            return 200, json.dumps({"workflow_runs": self.runs}).encode()
+            # The real listing honours its `event` filter.
+            event = url.split("event=", 1)[1].split("&", 1)[0]
+            runs = [run for run in self.runs if run.get("event") == event]
+            return 200, json.dumps({"workflow_runs": runs}).encode()
         if "/workflows/CI_gpu.yml/runs" in url:
             return 200, json.dumps({"workflow_runs": self.gate_runs}).encode()
         run_id = int(url.split("/actions/runs/", 1)[1].split("/", 1)[0])
@@ -127,6 +131,50 @@ class FindVerdictTests(unittest.TestCase):
                 self.assertIsNone(find_verdict(github, REPO, PR, HEAD))
 
 
+class MemberRunTests(unittest.TestCase):
+    """A member fork PR's automatic workflow_run verdict (#3007)."""
+
+    def member_run(self, run_id: int, head: str = HEAD, **overrides: object) -> dict:
+        return runpod_run(
+            run_id,
+            event="workflow_run",
+            display_title=member_run_prefix(head) + "any PR title",
+            **overrides,
+        )
+
+    def test_a_passed_verdict_of_a_member_run_for_this_head_is_found(self) -> None:
+        github = FakeGitHub([self.member_run(1)], {1: [job(verdict_job_name(PR, HEAD))]})
+        self.assertEqual(find_verdict(github, REPO, PR, HEAD), "https://job")
+
+    def test_a_member_run_named_for_another_head_is_not_read(self) -> None:
+        runs = [self.member_run(1, OTHER)]
+        self.assertEqual(candidate_runs(runs, REPO, PR, HEAD, set()), [])
+
+    def test_a_pr_title_cannot_pose_as_a_dispatch_approval(self) -> None:
+        # The PR title is the untrusted tail of a workflow_run run's name.
+        runs = [runpod_run(1, event="workflow_run", display_title=approval_run_name(PR, HEAD))]
+        self.assertEqual(candidate_runs(runs, REPO, PR, HEAD, set()), [])
+
+    def test_a_member_run_still_has_to_be_the_main_workflow_here(self) -> None:
+        for field, value in (
+            ("path", ".github/workflows/CI_gpu.yml"),
+            ("head_branch", "feature"),
+            ("repository", {"full_name": "someone/tenferro-rs"}),
+        ):
+            with self.subTest(field=field):
+                github = FakeGitHub(
+                    [self.member_run(1, **{field: value})],
+                    {1: [job(verdict_job_name(PR, HEAD))]},
+                )
+                self.assertIsNone(find_verdict(github, REPO, PR, HEAD))
+
+    def test_a_skipped_verdict_job_of_a_denied_outsider_run_is_no_verdict(self) -> None:
+        github = FakeGitHub(
+            [self.member_run(1)], {1: [job(verdict_job_name(PR, HEAD), "skipped")]}
+        )
+        self.assertIsNone(find_verdict(github, REPO, PR, HEAD))
+
+
 class PollBudgetTests(unittest.TestCase):
     """A waiting gate must not spend the repository's shared API budget (#2719 4a)."""
 
@@ -149,7 +197,12 @@ class PollBudgetTests(unittest.TestCase):
         runs = [runpod_run(i, display_title=approval_run_name(i, OTHER)) for i in range(1, 31)]
         github = FakeGitHub(runs, {i: [job("unrelated")] for i in range(1, 31)})
         self.assertIsNone(find_verdict(github, REPO, PR, HEAD))
-        self.assertEqual(len(github.gets), 1)
+        # One listing per accepted event (dispatch approval, member workflow_run).
+        self.assertEqual(len(github.gets), 2)
+        self.assertIn("event=workflow_dispatch", github.gets[0])
+        self.assertIn("per_page=30", github.gets[0])
+        self.assertIn("event=workflow_run", github.gets[1])
+        self.assertIn("per_page=100", github.gets[1])
 
     def test_a_completed_run_is_read_once_but_a_running_one_every_poll(self) -> None:
         github = FakeGitHub(
@@ -158,10 +211,10 @@ class PollBudgetTests(unittest.TestCase):
         )
         checked: set = set()
         self.assertIsNone(find_verdict(github, REPO, PR, HEAD, checked))
-        self.assertEqual(len(github.gets), 3)
+        self.assertEqual(len(github.gets), 4)
         self.assertEqual(checked, {(1, 1)})
         self.assertIsNone(find_verdict(github, REPO, PR, HEAD, checked))
-        self.assertEqual(len(github.gets), 5)
+        self.assertEqual(len(github.gets), 7)
         self.assertNotIn("/runs/1/jobs", github.gets[-1] + github.gets[-2])
 
     def test_a_rerun_attempt_of_a_checked_run_is_read_again(self) -> None:

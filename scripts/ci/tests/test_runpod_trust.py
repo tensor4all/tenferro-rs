@@ -26,6 +26,41 @@ def fake_gh(role=("0", "write"), member=("0", "")):
     return gh
 
 
+class OrgMemberOnlyTests(unittest.TestCase):
+    """A fork PR author is authorized by org membership alone (#3007)."""
+
+    def decide(self, **kwargs):
+        return runpod_trust.main(["--org-member-only", REPO, "someone"], fake_gh(**kwargs))
+
+    def test_member_is_authorized_whatever_the_repository_role(self) -> None:
+        self.assertEqual(self.decide(role=("0", "none"), member=("0", "")), 0)
+
+    def test_a_repository_role_never_authorizes_a_fork_author(self) -> None:
+        for role in ("write", "maintain", "admin"):
+            self.assertEqual(self.decide(role=("0", role), member=("1", "HTTP 404")), 1)
+
+    def test_unreadable_membership_is_not_authorization(self) -> None:
+        for err in ("HTTP 403", "HTTP 502", ""):
+            self.assertEqual(self.decide(role=("0", "admin"), member=("1", err)), 1)
+
+    def test_only_the_membership_endpoint_is_asked(self) -> None:
+        calls = []
+        inner = fake_gh(member=("0", ""))
+
+        def gh(args):
+            calls.append(args[0])
+            return inner(args)
+
+        self.assertEqual(runpod_trust.main(["--org-member-only", REPO, "someone"], gh), 0)
+        self.assertEqual(calls, ["orgs/tensor4all/members/someone"])
+
+    def test_invalid_login_is_never_looked_up(self) -> None:
+        def gh(args):
+            raise AssertionError(args)
+
+        self.assertEqual(runpod_trust.main(["--org-member-only", REPO, "../x"], gh), 1)
+
+
 class ClassifyTests(unittest.TestCase):
     def decide(self, **kwargs):
         return runpod_trust.main([REPO, "someone"], fake_gh(**kwargs))

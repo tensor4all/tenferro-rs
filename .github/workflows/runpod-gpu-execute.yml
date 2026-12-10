@@ -19,10 +19,31 @@ on:
         required: true
       fork_pr:
         description: >-
-          The PR is a fork PR whose head a maintainer approved in the parent's
-          authorize job; that head is still the only one allowed to run
+          The PR is a fork PR the parent's authorize job admitted: a maintainer
+          approved its head, or its author is a tensor4all org member. Either
+          is re-checked from the API before provisioning; that head is still
+          the only one allowed to run
         type: boolean
         default: false
+      caller_event_name:
+        description: >-
+          Caller event name (`workflow_run` or `workflow_dispatch`) forwarded
+          from the parent workflow so the fork re-check reads explicit inputs
+          instead of `github.event_name` inside `workflow_call`
+        type: string
+        default: ""
+      workflow_run_actor:
+        description: >-
+          Source `workflow_run.actor.login` forwarded from the parent workflow
+          when `caller_event_name` is `workflow_run`
+        type: string
+        default: ""
+      dispatch_actor:
+        description: >-
+          Initiating actor (`github.actor`) forwarded from the parent workflow
+          for `workflow_dispatch` maintainer re-checks
+        type: string
+        default: ""
       archive_cache_key:
         type: string
         required: true
@@ -242,6 +263,65 @@ jobs:
             echo "::error::Queued PR is stale, closed, or a fork PR without approval of this head; refusing provisioning."
             exit 1
           }
+
+      # Independent re-check of the parent's fork decision (#3007). The parent's
+      # `fork_pr` input is job output; nothing is spent on it alone. The parent
+      # forwards its trigger event and actor as explicit `workflow_call` inputs
+      # (inside `workflow_call`, `github.event_name` and `github.event.workflow_run`
+      # are not the caller's trigger context), and right before the first paid
+      # step the authorization is read again from the GitHub API with this job's
+      # own token:
+      #   * automatic `workflow_run`: both the PR author and the triggering
+      #     workflow_run actor must be members of the tensor4all org
+      #     (`GET orgs/tensor4all/members/{login}`);
+      #   * manual dispatch: the dispatching actor must still hold the
+      #     `admin`/`maintain` repository role that approves a head.
+      # Any other event (including `workflow_call` or empty), any non-member and
+      # any failed lookup refuses.
+      - name: Re-check fork PR authorization before provisioning
+        if: >-
+          steps.paid_path.outputs.run_paid_path != 'false' &&
+          inputs.pr_number != '0' &&
+          inputs.fork_pr == true
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR_NUMBER: ${{ inputs.pr_number }}
+          EVENT_NAME: ${{ inputs.caller_event_name }}
+          DISPATCH_ACTOR: ${{ inputs.dispatch_actor }}
+          WORKFLOW_RUN_ACTOR: ${{ inputs.workflow_run_actor }}
+        run: |
+          set -euo pipefail
+          case "${EVENT_NAME}" in
+            workflow_run)
+              author="$(gh api "repos/${GITHUB_REPOSITORY}/pulls/${PR_NUMBER}" --jq .user.login)"
+              python3 scripts/ci/runpod_trust.py --org-member-only "${GITHUB_REPOSITORY}" "${author}" || {
+                echo "::error::Fork PR #${PR_NUMBER} author ${author} is not a visible ${ORG_NAME} org member; refusing provisioning."
+                exit 1
+              }
+              python3 scripts/ci/runpod_trust.py --org-member-only "${GITHUB_REPOSITORY}" "${WORKFLOW_RUN_ACTOR}" || {
+                echo "::error::Fork PR #${PR_NUMBER} source workflow actor ${WORKFLOW_RUN_ACTOR} is not a visible ${ORG_NAME} org member; refusing provisioning."
+                exit 1
+              }
+              ;;
+            workflow_dispatch)
+              if [ -z "${DISPATCH_ACTOR}" ]; then
+                echo "::error::Fork PR #${PR_NUMBER} missing dispatcher actor; refusing provisioning."
+                exit 1
+              fi
+              role="$(gh api "repos/${GITHUB_REPOSITORY}/collaborators/${DISPATCH_ACTOR}/permission" --jq .role_name)"
+              case "${role}" in
+                admin|maintain) echo "Fork PR #${PR_NUMBER} approved by ${DISPATCH_ACTOR} (${role})." ;;
+                *)
+                  echo "::error::Fork PR #${PR_NUMBER} dispatcher ${DISPATCH_ACTOR} has '${role}' role; refusing provisioning."
+                  exit 1
+                  ;;
+              esac
+              ;;
+            *)
+              echo "::error::Unexpected event ${EVENT_NAME} for a fork PR; refusing provisioning."
+              exit 1
+              ;;
+          esac
 
       - name: Resolve latest official runner image
         id: runner_image
