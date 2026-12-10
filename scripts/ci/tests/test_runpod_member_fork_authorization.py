@@ -88,13 +88,13 @@ def pr(author="alice", repo=FORK, head=HEAD):
     }
 
 
-def run_authorize(*, members, roles=None, actor="alice", pull=None):
+def run_authorize(*, members, roles=None, actor="alice", pull=None, by_head=None):
     pull = pull or pr()
     state = {
         "members": members,
         "roles": roles or {},
         "pr": pull,
-        "by_head": [pull],
+        "by_head": [pull] if by_head is None else by_head,
     }
     script = authorize_script((ROOT / WORKFLOW).read_text())
     with tempfile.TemporaryDirectory() as directory:
@@ -143,6 +143,7 @@ class MemberForkTests(unittest.TestCase):
         self.assertEqual(outputs["fork_pr"], "true")
         self.assertEqual(outputs["tenferro_ref"], HEAD)
         self.assertEqual(outputs["target_head_sha"], HEAD)
+        self.assertNotIn("target_base_sha", outputs)
         self.assertEqual(outputs["pr_number"], "3100")
         self.assertEqual(outputs["run_gpu"], "true")
         self.assertIn("orgs/tensor4all/members/alice", log)
@@ -168,9 +169,16 @@ class MemberForkTests(unittest.TestCase):
         self.assertNotIn("tenferro_ref", outputs)
 
     def test_no_single_open_pr_for_the_head_is_denied(self) -> None:
-        result, _, _ = run_authorize(members={"alice": 204}, pull=pr(head="d" * 40))
-        # by_head is served as-is by the stub; the script must re-check the SHA.
-        self.assertNotEqual(result.returncode, 0)
+        cases = (
+            ("head_mismatch", dict(pull=pr(head="d" * 40))),
+            ("empty_by_head", dict(by_head=[])),
+            ("two_open_prs_same_head", dict(by_head=[pr(), {**pr(), "number": 3101}])),
+        )
+        for name, kw in cases:
+            with self.subTest(case=name):
+                result, outputs, _ = run_authorize(members={"alice": 204}, **kw)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertNotIn("tenferro_ref", outputs)
 
     def test_same_repo_pr_keeps_the_role_or_membership_route(self) -> None:
         result, outputs, _ = run_authorize(
@@ -178,9 +186,10 @@ class MemberForkTests(unittest.TestCase):
         )
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertEqual(outputs["fork_pr"], "false")
+        self.assertEqual(outputs["target_base_sha"], BASE)
 
 
-def run_recheck(*, event, members, roles=None, actor="maintainer"):
+def run_recheck(*, event, members, roles=None, actor="maintainer", workflow_run_actor="alice"):
     child = (ROOT / ".github/workflows/runpod-gpu-execute.yml").read_text()
     step = child.split("      - name: Re-check fork PR authorization before provisioning\n", 1)[1]
     script = textwrap.dedent(step.split("        run: |\n", 1)[1].split("\n      - name:", 1)[0])
@@ -202,6 +211,7 @@ def run_recheck(*, event, members, roles=None, actor="maintainer"):
             "PR_NUMBER": "3100",
             "EVENT_NAME": event,
             "DISPATCH_ACTOR": actor,
+            "WORKFLOW_RUN_ACTOR": workflow_run_actor,
         }
         return subprocess.run(
             ["bash", "-c", script], cwd=ROOT, env=env, text=True, capture_output=True, check=False
@@ -211,14 +221,40 @@ def run_recheck(*, event, members, roles=None, actor="maintainer"):
 class PaidLaneRecheckTests(unittest.TestCase):
     """runpod-gpu-execute.yml repeats the decision from the API before spending."""
 
-    def test_member_author_passes_the_recheck_on_workflow_run(self) -> None:
-        self.assertEqual(run_recheck(event="workflow_run", members={"alice": 204}).returncode, 0)
+    def test_member_author_and_actor_pass_the_recheck_on_workflow_run(self) -> None:
+        self.assertEqual(
+            run_recheck(
+                event="workflow_run",
+                members={"alice": 204, "bob": 204},
+                workflow_run_actor="bob",
+            ).returncode,
+            0,
+        )
 
     def test_non_member_author_is_refused_on_workflow_run(self) -> None:
         for answer in (404, 403):
-            result = run_recheck(event="workflow_run", members={"alice": answer})
+            result = run_recheck(
+                event="workflow_run",
+                members={"alice": answer, "bob": 204},
+                workflow_run_actor="bob",
+            )
             self.assertNotEqual(result.returncode, 0)
             self.assertIn("refusing provisioning", result.stdout)
+
+    def test_non_member_or_missing_workflow_run_actor_is_refused(self) -> None:
+        for workflow_run_actor, members in (
+            ("mallory", {"alice": 204, "mallory": 404}),
+            ("mallory", {"alice": 204, "mallory": 403}),
+            ("", {"alice": 204}),
+        ):
+            with self.subTest(actor=workflow_run_actor, members=members):
+                result = run_recheck(
+                    event="workflow_run",
+                    members=members,
+                    workflow_run_actor=workflow_run_actor,
+                )
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn("refusing provisioning", result.stdout)
 
     def test_a_maintainer_dispatch_passes_and_a_writer_dispatch_is_refused(self) -> None:
         ok = run_recheck(event="workflow_dispatch", members={}, roles={"maintainer": "maintain"})

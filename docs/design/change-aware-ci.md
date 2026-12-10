@@ -225,8 +225,8 @@ and the run then fails and leaves the manual route. `workflow_run.pull_requests`
 is empty for a fork, so the PR is found by the run's head SHA and accepted only
 if the API reports exactly that SHA as its head; the tested ref is that head,
 not a merge ref. `runpod-gpu-execute.yml` repeats the lookup from the API
-(author membership for `workflow_run`, the dispatcher's `admin`/`maintain` role
-for a dispatch) before the first paid step. The verdict job is named
+(author and triggering-actor membership for `workflow_run`, the dispatcher's
+`admin`/`maintain` role for a dispatch) before the first paid step. The verdict job is named
 `Fork PR GPU verdict #<pr> @ <head sha>` as for an approved fork, and
 `fork_gpu_gate.py` finds it in a `workflow_run` run named
 `RunPod PR run @ <head sha> | <title>` (the head SHA is a trusted event field;

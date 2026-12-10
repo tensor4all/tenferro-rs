@@ -6,7 +6,7 @@ name: RunPod tenferro-rs GPU Test
 # the PR title after the bar is PR-controlled and never decides anything), so
 # the same helper finds a member fork PR's verdict. Other runs keep a
 # descriptive, never-empty title. The name only narrows the search: the helper
-# still requires a workflow_dispatch run and the successful verdict job in it.
+# still requires a workflow_dispatch or workflow_run run and the successful verdict job in it.
 run-name: "${{ inputs.approved_head_sha && format('Fork PR GPU approval #{0} @ {1}', inputs.pr_number, inputs.approved_head_sha) || (github.event.workflow_run.head_sha && format('RunPod PR run @ {0} | {1}', github.event.workflow_run.head_sha, github.event.workflow_run.display_title)) || github.workflow }}"
 
 # ---------------------------------------------------------------------------
@@ -426,12 +426,18 @@ jobs:
               exit 1
             fi
 
-            echo "Pinned PR #${pr_number} merge ref to ${merge_sha}."
+            if [ "${fork_pr}" = true ]; then
+              echo "Pinned fork PR #${pr_number} to exact head ${merge_sha}."
+            else
+              echo "Pinned PR #${pr_number} merge ref to ${merge_sha}."
+            fi
             {
               echo "fork_pr=${fork_pr}"
               echo "tenferro_ref=${merge_sha}"
               echo "target_head_sha=${pr_head_sha}"
-              echo "target_base_sha=${pr_base_sha}"
+              if [ "${fork_pr}" != true ]; then
+                echo "target_base_sha=${pr_base_sha}"
+              fi
               echo "pr_number=${pr_number}"
             } >> "${GITHUB_OUTPUT}"
             classify_pr_paths "${pr_number}" "${pr_base_sha}" "${pr_head_sha}" "${fork_pr}"

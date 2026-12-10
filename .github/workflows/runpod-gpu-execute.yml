@@ -249,8 +249,9 @@ jobs:
       # `fork_pr` input is job output; nothing is spent on it alone. Right
       # before the first paid step the authorization is read again from the
       # GitHub API with this job's own token, never from the inputs:
-      #   * automatic `workflow_run`: the PR author must be a member of the
-      #     tensor4all org (`GET orgs/tensor4all/members/{login}`);
+      #   * automatic `workflow_run`: both the PR author and the triggering
+      #     workflow_run actor must be members of the tensor4all org
+      #     (`GET orgs/tensor4all/members/{login}`);
       #   * manual dispatch: the dispatching actor must still hold the
       #     `admin`/`maintain` repository role that approves a head.
       # Any other event, any non-member and any failed lookup refuses.
@@ -264,6 +265,7 @@ jobs:
           PR_NUMBER: ${{ inputs.pr_number }}
           EVENT_NAME: ${{ github.event_name }}
           DISPATCH_ACTOR: ${{ github.actor }}
+          WORKFLOW_RUN_ACTOR: ${{ github.event.workflow_run.actor.login || '' }}
         run: |
           set -euo pipefail
           case "${EVENT_NAME}" in
@@ -271,6 +273,10 @@ jobs:
               author="$(gh api "repos/${GITHUB_REPOSITORY}/pulls/${PR_NUMBER}" --jq .user.login)"
               python3 scripts/ci/runpod_trust.py --org-member-only "${GITHUB_REPOSITORY}" "${author}" || {
                 echo "::error::Fork PR #${PR_NUMBER} author ${author} is not a visible ${ORG_NAME} org member; refusing provisioning."
+                exit 1
+              }
+              python3 scripts/ci/runpod_trust.py --org-member-only "${GITHUB_REPOSITORY}" "${WORKFLOW_RUN_ACTOR}" || {
+                echo "::error::Fork PR #${PR_NUMBER} source workflow actor ${WORKFLOW_RUN_ACTOR} is not a visible ${ORG_NAME} org member; refusing provisioning."
                 exit 1
               }
               ;;

@@ -52,7 +52,7 @@ class OrgMemberOnlyTests(unittest.TestCase):
             return inner(args)
 
         self.assertEqual(runpod_trust.main(["--org-member-only", REPO, "someone"], gh), 0)
-        self.assertEqual(calls[-1], "orgs/tensor4all/members/someone")
+        self.assertEqual(calls, ["orgs/tensor4all/members/someone"])
 
     def test_invalid_login_is_never_looked_up(self) -> None:
         def gh(args):

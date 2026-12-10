@@ -199,6 +199,10 @@ class PollBudgetTests(unittest.TestCase):
         self.assertIsNone(find_verdict(github, REPO, PR, HEAD))
         # One listing per accepted event (dispatch approval, member workflow_run).
         self.assertEqual(len(github.gets), 2)
+        self.assertIn("event=workflow_dispatch", github.gets[0])
+        self.assertIn("per_page=30", github.gets[0])
+        self.assertIn("event=workflow_run", github.gets[1])
+        self.assertIn("per_page=100", github.gets[1])
 
     def test_a_completed_run_is_read_once_but_a_running_one_every_poll(self) -> None:
         github = FakeGitHub(

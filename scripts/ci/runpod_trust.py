@@ -85,27 +85,31 @@ def _gh(args: list[str]) -> subprocess.CompletedProcess:
     return subprocess.run(["gh", "api", *args], capture_output=True, text=True, check=False)
 
 
-def lookup(repository: str, login: str, gh: Gh = _gh) -> tuple[str | None, bool | None]:
-    """Read the role and org membership of `login`; `None` marks a failed lookup."""
+def lookup_org_member(login: str, gh: Gh = _gh) -> bool | None:
+    """Read the org membership of `login`; `None` marks a failed lookup."""
 
-    role_run = gh([f"repos/{repository}/collaborators/{login}/permission", "--jq", ".role_name"])
-    role = role_run.stdout.strip() if role_run.returncode == 0 and role_run.stdout.strip() else None
     # 204 = member (exit 0). "HTTP 404" in stderr with a non-zero exit = not a
     # visible member. Anything else (403 private membership, rate limit, 5xx,
     # network) is unknown, not "not a member".
     member_run = gh([f"orgs/{ORG}/members/{login}", "--silent"])
     if member_run.returncode == 0:
-        org_member: bool | None = True
-    elif member_run.returncode != 0 and "HTTP 404" in member_run.stderr:
-        org_member = False
-    else:
-        org_member = None
-        if "HTTP 403" in member_run.stderr:
-            print(
-                f"note: GET orgs/{ORG}/members/{login} returned HTTP 403: "
-                "membership not readable with this token; treating as unknown (manual)"
-            )
-    return role, org_member
+        return True
+    if member_run.returncode != 0 and "HTTP 404" in member_run.stderr:
+        return False
+    if "HTTP 403" in member_run.stderr:
+        print(
+            f"note: GET orgs/{ORG}/members/{login} returned HTTP 403: "
+            "membership not readable with this token; treating as unknown (manual)"
+        )
+    return None
+
+
+def lookup(repository: str, login: str, gh: Gh = _gh) -> tuple[str | None, bool | None]:
+    """Read the role and org membership of `login`; `None` marks a failed lookup."""
+
+    role_run = gh([f"repos/{repository}/collaborators/{login}/permission", "--jq", ".role_name"])
+    role = role_run.stdout.strip() if role_run.returncode == 0 and role_run.stdout.strip() else None
+    return role, lookup_org_member(login, gh)
 
 
 def classify_org_only(org_member: bool | None) -> tuple[str, str]:
@@ -133,7 +137,7 @@ def main(argv: list[str], gh: Gh = _gh) -> int:
         print(f"{MANUAL}: login is not a valid GitHub login; no lookup made")
         return 1
     if org_only:
-        decision, reason = classify_org_only(lookup(repository, login, gh)[1])
+        decision, reason = classify_org_only(lookup_org_member(login, gh))
     else:
         decision, reason = classify(*lookup(repository, login, gh))
     print(f"{decision}: {login} {reason}")

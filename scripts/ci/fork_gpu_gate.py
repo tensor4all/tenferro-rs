@@ -53,6 +53,7 @@ RUNPOD_WORKFLOW = "runpod-gpu-test.yml"
 RUNPOD_WORKFLOW_PATH = f".github/workflows/{RUNPOD_WORKFLOW}"
 GATE_WORKFLOW = "CI_gpu.yml"
 RECENT_RUNS = 30
+RECENT_WORKFLOW_RUNS = 100
 MAX_BACKOFF_SECONDS = 900.0
 RATE_LIMIT_STATUSES = (403, 429)
 SHA_PATTERN = re.compile(r"^[0-9a-f]{40}$")
@@ -194,9 +195,12 @@ def find_verdict(
     if checked is None:
         checked = set()
     runs: list[Mapping[str, Any]] = []
-    for event in ("workflow_dispatch", "workflow_run"):
+    for event, per_page in (
+        ("workflow_dispatch", RECENT_RUNS),
+        ("workflow_run", RECENT_WORKFLOW_RUNS),
+    ):
         query = urllib.parse.urlencode(
-            {"event": event, "branch": "main", "per_page": RECENT_RUNS}
+            {"event": event, "branch": "main", "per_page": per_page}
         )
         url = (
             f"https://api.github.com/repos/{repository}/actions/workflows/"
