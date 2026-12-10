@@ -393,14 +393,18 @@ allocator instead. Tensor storage still comes from the pool, because
 counters (reserved, mapped, used, largest free, idle chunks) go to stderr.
 
 With the switch on, the two allocators share the device but not their caches, and
-neither gives memory back to the other:
+neither gives memory back to the other. Nothing is cleared at the switch: the
+runtime still opens the pool and keeps it as the source of tensor storage, and
+the pool keeps the blocks it caches up to its release threshold; workspaces
+simply stop coming from it. So what each side retains is invisible to the other:
 
 - Pages this allocator keeps mapped but free, and chunks on its idle list, are
   invisible to the pool. `release_idle` and the out-of-memory unmap pass run
   only on this allocator's own out-of-memory path (and `release_idle` at
   teardown), so nothing gives those pages back when a tensor allocation in the
   pool fails.
-- In the other direction, the out-of-memory path here does not trim the pool.
+- In the other direction, the out-of-memory path here does not trim the pool,
+  and no run of this allocator releases the pool's cached blocks.
 
 So with `TENFERRO_CUDA_ALLOCATOR=vmm`, a tensor allocation can fail in the pool
 while free workspace pages are still mapped here, at a peak the default pool
