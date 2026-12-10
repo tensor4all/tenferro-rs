@@ -1240,5 +1240,20 @@ assert_eq!(z.value()?.as_slice::<f64>()?, &[4.0, 0.0, 0.0, 0.0]);
             exit_condition: "a borrowed in-place `Dest` form in the grammar";
             status: retained;
         }
+        E24 {
+            symbols: [
+                "tenferro_fft::Fftw::installed",
+                "tenferro_fft::Fftw::planning",
+                "tenferro_fft::Fftw::threads"
+            ];
+            scope: "FFTW provider and its configured settings (#3043)";
+            category: "provider metadata";
+            owner_module: "tenferro_fft::fftw";
+            distinct_from: "install";
+            reason: "`installed` reads the current provider without installing one; its getters return configuration, not tensor operations";
+            verification: "tests/fftw.rs: installed_reports_the_current_provider_settings";
+            exit_condition: "none; provider metadata is outside the operation grammar";
+            status: retained;
+        }
     }
 }
