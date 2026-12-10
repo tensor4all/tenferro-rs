@@ -755,13 +755,23 @@ fn exact_bytes<const N: usize>(dtype: DType, bytes: &[u8]) -> Result<[u8; N]> {
 }
 
 /// Run `prepared` on `engine` and return owned compact outputs.
+///
+/// Routes through [`Runtime::run_direct`] (and its pre-validated light engine
+/// entry when eligible) once [`Prepared::matches_reads`] proves the input
+/// signature. Any signature mismatch or ineligible call falls back to
+/// [`Runtime::run`] so all typed errors keep their exact behaviour (#2874
+/// stage 3).
 pub(crate) fn run_prepared_on(
     runtime: &Runtime,
     engine: &mut dyn ExecutionEngine,
     prepared: &Prepared,
     inputs: &[TensorRead<'_>],
 ) -> Result<Vec<Tensor>> {
-    let outputs = runtime.run(&mut [&mut *engine], prepared, inputs)?;
+    let outputs = if prepared.matches_reads(inputs) {
+        runtime.run_direct(&mut *engine, prepared, inputs)?
+    } else {
+        runtime.run(&mut [&mut *engine], prepared, inputs)?
+    };
     outputs
         .into_iter()
         .map(|output| output.into_tensor(&mut *engine).map_err(Error::from))

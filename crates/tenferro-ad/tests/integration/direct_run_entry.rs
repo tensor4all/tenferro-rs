@@ -1029,3 +1029,296 @@ fn stage3_extension_program_builds_no_light_record() {
     );
     assert_eq!(out.len(), 1);
 }
+
+#[test]
+fn stage3_commit2_whole_journal_vjp_and_jvp_route_through_run_direct_light_entry() {
+    use tenferro_ad::EagerRuntime;
+    use tenferro_runtime::runtime_run_count;
+    use tenferro_tensor::TensorAnalytic;
+
+    let ctx = EagerRuntime::new().unwrap();
+    let mut engine = CpuEngine::serial();
+
+    // Whole-journal VJP (`s.vjp`) on an N-op `exp` chain (`[2, 2]` f32):
+    // Forward computes y_1 = exp(x), ..., y_N = exp(y_{N-1}) and saves residuals.
+    // Whole-journal VJP compiles `g_{k-1} = g_k * y_k` (N binary `Mul` ops),
+    // caches `Arc<Prepared>` in `PreparedDerivativeCache`, and executes through
+    // `run_prepared_on` -> `Runtime::run_direct` -> `LightProgram`.
+    const N: usize = 8;
+    let x_data = vec![0.02f32, 0.04, 0.06, 0.08];
+    let g_data = vec![0.5f32, -0.25, 1.25, 0.75];
+
+    let run_vjp_once = |engine: &mut CpuEngine| -> Tensor {
+        let x = ctx
+            .variable_from(Tensor::from_vec_col_major(vec![2, 2], x_data.clone()).unwrap())
+            .unwrap();
+        let cotangent = ctx
+            .constant_from(Tensor::from_vec_col_major(vec![2, 2], g_data.clone()).unwrap())
+            .unwrap();
+        let grad = ctx
+            .with_eager_session(engine, |s| {
+                let mut cur = x.clone();
+                for _ in 0..N {
+                    cur = s.exp(&cur)?;
+                }
+                s.vjp(&cur, &x, &cotangent)
+            })
+            .unwrap();
+        let vals = grad.value().unwrap().as_slice::<f32>().unwrap().to_vec();
+        Tensor::from_vec_col_major(grad.shape().to_vec(), vals).unwrap()
+    };
+
+    // Cold run populates `PreparedDerivativeCache` and builds the `LightProgram`.
+    let cold_vjp = run_vjp_once(&mut engine);
+
+    // Warm run: Acceptance 2 counters on whole-journal forward+backward via `run_prepared_on`.
+    // Measure `runtime_run` / `run_direct` / `light_kernel` / `light_fallback`
+    // across the full forward+backward run, and `cap_lookups` / `inj_checks`
+    // specifically around `s.vjp` (forward `s.exp` uses eager `exp_read`).
+    let (r0, d0, df0, h0, lf0) = (
+        runtime_run_count(),
+        direct(),
+        fallback(),
+        light_hits(),
+        light_fallbacks(),
+    );
+    let mut vjp_cap = 0u64;
+    let mut vjp_inj = 0u64;
+    let warm_vjp = {
+        let x = ctx
+            .variable_from(Tensor::from_vec_col_major(vec![2, 2], x_data.clone()).unwrap())
+            .unwrap();
+        let cotangent = ctx
+            .constant_from(Tensor::from_vec_col_major(vec![2, 2], g_data.clone()).unwrap())
+            .unwrap();
+        let grad = ctx
+            .with_eager_session(&mut engine, |s| {
+                let mut cur = x.clone();
+                for _ in 0..N {
+                    cur = s.exp(&cur)?;
+                }
+                let (c0, i0) = (cap_lookups(), inj_checks());
+                let g = s.vjp(&cur, &x, &cotangent)?;
+                vjp_cap = cap_lookups() - c0;
+                vjp_inj = inj_checks() - i0;
+                Ok::<_, tenferro_ad::Error>(g)
+            })
+            .unwrap();
+        let vals = grad.value().unwrap().as_slice::<f32>().unwrap().to_vec();
+        Tensor::from_vec_col_major(grad.shape().to_vec(), vals).unwrap()
+    };
+    assert_eq!(
+        runtime_run_count() - r0,
+        0,
+        "warm whole-journal forward+backward must make 0 Runtime::run calls"
+    );
+    assert_eq!(
+        direct() - d0,
+        1,
+        "warm whole-journal forward+backward must make 1 run_direct call"
+    );
+    assert_eq!(
+        fallback() - df0,
+        0,
+        "warm whole-journal forward+backward must have 0 run_direct fallbacks"
+    );
+    assert_eq!(
+        light_hits() - h0,
+        N as u64,
+        "warm whole-journal VJP must hit light kernel exactly once per instruction"
+    );
+    assert_eq!(
+        light_fallbacks() - lf0,
+        0,
+        "warm whole-journal VJP must have 0 light fallbacks"
+    );
+    assert_eq!(
+        vjp_cap, 0,
+        "warm whole-journal VJP must make 0 capability lookups in light entry"
+    );
+    assert_eq!(
+        vjp_inj, 0,
+        "warm whole-journal VJP must make 0 injectivity checks in light entry"
+    );
+    assert_tensors_bitwise_equal(&cold_vjp, &warm_vjp, "whole-journal VJP cold vs warm");
+
+    // Three-way bitwise differential reference for the same VJP chain:
+    // compute the saved residuals and compile the exact same N-step backward
+    // `g_{k-1} = g_k * y_k` program, then compare `Runtime::run`,
+    // `run_direct_without_light`, `run_direct` (light), and `warm_vjp`.
+    let rt = runtime();
+    let x0 = Tensor::from_vec_col_major(vec![2, 2], x_data.clone()).unwrap();
+    let mut residuals: Vec<Tensor> = Vec::with_capacity(N);
+    for _ in 0..N {
+        let src = residuals.last().unwrap_or(&x0);
+        let next = engine.exp_read(TensorRead::from_tensor(src)).unwrap();
+        residuals.push(next);
+    }
+    let cot_t = Tensor::from_vec_col_major(vec![2, 2], g_data.clone()).unwrap();
+    let mut b = SemanticProgramBuilder::new();
+    let mut res_vals = Vec::with_capacity(N);
+    for _ in 0..N {
+        res_vals.push(
+            b.input(ProgramInputSpec::new(
+                DType::F32,
+                [DimExpr::Const(2), DimExpr::Const(2)],
+            ))
+            .unwrap(),
+        );
+    }
+    let seed_val = b
+        .input(ProgramInputSpec::new(
+            DType::F32,
+            [DimExpr::Const(2), DimExpr::Const(2)],
+        ))
+        .unwrap();
+    let mut g_cur = seed_val;
+    for res in res_vals.iter().rev() {
+        g_cur = b.add_op(CoreSemanticOp::Mul, &[g_cur, *res]).unwrap()[0];
+    }
+    let frozen = b.finish(&[g_cur]).unwrap();
+    let vjp_ref_graph = GraphCompiler::new()
+        .compile_frozen_program(&frozen)
+        .unwrap();
+    let mut vjp_reads: Vec<TensorRead<'_>> =
+        residuals.iter().map(TensorRead::from_tensor).collect();
+    vjp_reads.push(TensorRead::from_tensor(&cot_t));
+    assert_three_way_bitwise_equal(
+        &rt,
+        &mut engine,
+        &vjp_ref_graph,
+        &vjp_reads,
+        N as u64,
+        "whole_journal_vjp_exp_chain",
+    );
+    let target = engine.target();
+    let ref_prepared = rt
+        .prepare(&vjp_ref_graph, &vjp_reads, std::slice::from_ref(&target))
+        .unwrap();
+    let ref_out = rt
+        .run(
+            &mut [&mut engine as &mut dyn ExecutionEngine],
+            &ref_prepared,
+            &vjp_reads,
+        )
+        .unwrap()
+        .pop()
+        .unwrap()
+        .into_tensor(&mut engine)
+        .unwrap();
+    assert_tensors_bitwise_equal(
+        &ref_out,
+        &warm_vjp,
+        "whole-journal s.vjp matches Runtime::run bit-for-bit",
+    );
+
+    // Whole-journal JVP (`s.jvp`) through `EagerRuntime::run_program` -> `run_prepared_on`:
+    let run_jvp_once = |engine: &mut CpuEngine| -> Tensor {
+        let x = ctx
+            .variable_from(Tensor::from_vec_col_major(vec![2, 2], x_data.clone()).unwrap())
+            .unwrap();
+        let tangent = ctx
+            .constant_from(Tensor::from_vec_col_major(vec![2, 2], g_data.clone()).unwrap())
+            .unwrap();
+        let dy = ctx
+            .with_eager_session(engine, |s| {
+                let mut cur = x.clone();
+                for _ in 0..N {
+                    cur = s.exp(&cur)?;
+                }
+                s.jvp(&cur, &x, &tangent)
+            })
+            .unwrap();
+        let vals = dy.value().unwrap().as_slice::<f32>().unwrap().to_vec();
+        Tensor::from_vec_col_major(dy.shape().to_vec(), vals).unwrap()
+    };
+
+    let (r0, d0, df0, h0, lf0) = (
+        runtime_run_count(),
+        direct(),
+        fallback(),
+        light_hits(),
+        light_fallbacks(),
+    );
+    let jvp_out = run_jvp_once(&mut engine);
+    assert_eq!(
+        runtime_run_count() - r0,
+        0,
+        "whole-journal JVP must make 0 Runtime::run calls"
+    );
+    assert_eq!(
+        direct() - d0,
+        1,
+        "whole-journal JVP must make 1 run_direct call"
+    );
+    assert_eq!(
+        fallback() - df0,
+        0,
+        "whole-journal JVP must have 0 run_direct fallbacks"
+    );
+    // JVP of N `exp` ops executes N `exp` + N `mul` = 2*N instructions.
+    assert_eq!(
+        light_hits() - h0,
+        (2 * N) as u64,
+        "whole-journal JVP must hit light kernel once per instruction"
+    );
+    assert_eq!(
+        light_fallbacks() - lf0,
+        0,
+        "whole-journal JVP must have 0 light fallbacks"
+    );
+    // Bitwise check against the reference graph (`t_{k} = exp(y_{k-1}) * t_{k-1}`).
+    let mut b_jvp = SemanticProgramBuilder::new();
+    let x_in = b_jvp
+        .input(ProgramInputSpec::new(
+            DType::F32,
+            [DimExpr::Const(2), DimExpr::Const(2)],
+        ))
+        .unwrap();
+    let t_in = b_jvp
+        .input(ProgramInputSpec::new(
+            DType::F32,
+            [DimExpr::Const(2), DimExpr::Const(2)],
+        ))
+        .unwrap();
+    let mut y_cur = x_in;
+    let mut dy_cur = t_in;
+    for _ in 0..N {
+        y_cur = b_jvp.add_op(CoreSemanticOp::Exp, &[y_cur]).unwrap()[0];
+        dy_cur = b_jvp.add_op(CoreSemanticOp::Mul, &[y_cur, dy_cur]).unwrap()[0];
+    }
+    let frozen_jvp = b_jvp.finish(&[dy_cur]).unwrap();
+    let jvp_ref_graph = GraphCompiler::new()
+        .compile_frozen_program(&frozen_jvp)
+        .unwrap();
+    let x_t = Tensor::from_vec_col_major(vec![2, 2], x_data).unwrap();
+    let t_t = Tensor::from_vec_col_major(vec![2, 2], g_data).unwrap();
+    let jvp_reads = [TensorRead::from_tensor(&x_t), TensorRead::from_tensor(&t_t)];
+    assert_three_way_bitwise_equal(
+        &rt,
+        &mut engine,
+        &jvp_ref_graph,
+        &jvp_reads,
+        (2 * N) as u64,
+        "whole_journal_jvp_exp_chain",
+    );
+    let jvp_prepared = rt
+        .prepare(&jvp_ref_graph, &jvp_reads, std::slice::from_ref(&target))
+        .unwrap();
+    let jvp_ref_out = rt
+        .run(
+            &mut [&mut engine as &mut dyn ExecutionEngine],
+            &jvp_prepared,
+            &jvp_reads,
+        )
+        .unwrap()
+        .pop()
+        .unwrap()
+        .into_tensor(&mut engine)
+        .unwrap();
+    assert_tensors_bitwise_equal(
+        &jvp_ref_out,
+        &jvp_out,
+        "whole-journal s.jvp matches Runtime::run bit-for-bit",
+    );
+}
