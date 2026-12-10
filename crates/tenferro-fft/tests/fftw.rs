@@ -558,26 +558,31 @@ fn fftw_r2r_and_dht_match_pinned_values() {
     );
 }
 
-/// One plan per kind, length and precision: `R2rNorm::None` and `Inverse`
-/// share it, repeated calls reuse it, and the input is not modified.
+/// One plan per kind, length and precision in the executor's cache:
+/// `R2rNorm::None` and `Inverse` share it, repeated calls reuse it, and the
+/// input is not modified. (A one-shot `FftOps` call plans into a cache owned
+/// by that call, so it leaves nothing behind to count.)
 #[test]
 fn fftw_r2r_plans_are_cached_per_kind_and_length() {
-    use tenferro_fft::{DhtOptions, FftOps, R2rKind, R2rNorm, R2rOptions};
+    use tenferro_fft::{DhtOptions, R2rKind, R2rNorm, R2rOptions};
 
     let Some(provider) = load(FftwPlanning::Measure, NonZeroUsize::MIN) else {
         return;
     };
     let mut engine = CpuEngine::serial();
     provider.install(&mut engine);
+    let mut executor = FftExecutor::default();
     let data: Vec<f64> = (0..6).map(|i| i as f64 - 2.5).collect();
     let x = Tensor::from_vec_col_major([6], data.clone()).unwrap();
     let dct2 = R2rOptions::default().kind(R2rKind::DctII);
-    let first = x.r2r_with(&dct2, &mut engine).unwrap();
-    assert_eq!(fftw_plan_count(&mut engine), 1);
-    let scaled = x
-        .r2r_with(&dct2.norm(R2rNorm::Inverse), &mut engine)
+    let first = executor.r2r_with(&x, &dct2, &mut engine).unwrap();
+    assert_eq!(executor.cache_stats().entries, 1);
+    assert_eq!(executor.cache_stats().hits, 0);
+    let scaled = executor
+        .r2r_with(&x, &dct2.norm(R2rNorm::Inverse), &mut engine)
         .unwrap();
-    assert_eq!(fftw_plan_count(&mut engine), 1);
+    assert_eq!(executor.cache_stats().entries, 1);
+    assert_eq!(executor.cache_stats().hits, 1);
     for (a, b) in first
         .as_slice::<f64>()
         .unwrap()
@@ -591,26 +596,39 @@ fn fftw_r2r_plans_are_cached_per_kind_and_length() {
         );
     }
     assert_eq!(
-        x.r2r_with(&dct2, &mut engine)
+        executor
+            .r2r_with(&x, &dct2, &mut engine)
             .unwrap()
             .as_slice::<f64>()
             .unwrap(),
         first.as_slice::<f64>().unwrap()
     );
     assert_eq!(x.as_slice::<f64>().unwrap(), data.as_slice());
-    assert_eq!(fftw_plan_count(&mut engine), 1);
-    x.r2r_with(&R2rOptions::default().kind(R2rKind::DctIII), &mut engine)
+    assert_eq!(executor.cache_stats().entries, 1);
+    assert_eq!(executor.cache_stats().hits, 2);
+    executor
+        .r2r_with(
+            &x,
+            &R2rOptions::default().kind(R2rKind::DctIII),
+            &mut engine,
+        )
         .unwrap();
-    assert_eq!(fftw_plan_count(&mut engine), 2);
-    x.r2r_with(&dct2.n(Some(5)), &mut engine).unwrap();
-    assert_eq!(fftw_plan_count(&mut engine), 3);
-    x.dht_with(&DhtOptions::default(), &mut engine).unwrap();
-    assert_eq!(fftw_plan_count(&mut engine), 4);
-    Tensor::from_vec_col_major([6], data.iter().map(|v| *v as f32).collect::<Vec<_>>())
-        .unwrap()
-        .r2r_with(&dct2, &mut engine)
+    assert_eq!(executor.cache_stats().entries, 2);
+    executor
+        .r2r_with(&x, &dct2.n(Some(5)), &mut engine)
         .unwrap();
-    assert_eq!(fftw_plan_count(&mut engine), 5);
+    assert_eq!(executor.cache_stats().entries, 3);
+    executor
+        .dht_with(&x, &DhtOptions::default(), &mut engine)
+        .unwrap();
+    assert_eq!(executor.cache_stats().entries, 4);
+    let x32 = Tensor::from_vec_col_major([6], data.iter().map(|v| *v as f32).collect::<Vec<_>>())
+        .unwrap();
+    executor.r2r_with(&x32, &dct2, &mut engine).unwrap();
+    assert_eq!(executor.cache_stats().entries, 5);
+    assert_eq!(executor.cache_stats().hits, 2);
+    // Nothing went to the engine's own store.
+    assert_eq!(fftw_plan_count(&mut engine), 0);
 }
 
 /// Threaded FFTW plans on a serial engine, lane jobs on a team engine, the
