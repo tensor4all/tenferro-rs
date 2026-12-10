@@ -943,14 +943,22 @@ fn execute_light<'input>(
                     {
                         let region = &regions[region_index];
                         slots.stage_region(region, flat)?;
-                        let applied = execute_elementwise_fusion_slots_on_engine(
-                            engine,
-                            &region.input_slots,
-                            region.instructions.len(),
-                            &region.plan,
-                            slots.execution(),
-                            &region.output_slots,
-                        )?;
+                        // A region reading a borrowed strided view is not offered
+                        // to the fused entry: that entry would need a compact copy
+                        // of the view written into the slot, and the light kernels
+                        // of this region (when the engine declines fusion) and of
+                        // later readers of the same slot were validated at prepare
+                        // time against the view's strided layout. They read the
+                        // view directly instead (#2874 stage 3).
+                        let applied = !region_reads_strided_view(region, slots.execution_ref())?
+                            && execute_elementwise_fusion_slots_on_engine(
+                                engine,
+                                &region.input_slots,
+                                region.instructions.len(),
+                                &region.plan,
+                                slots.execution(),
+                                &region.output_slots,
+                            )?;
                         if applied {
                             region_counters.record_fused();
                             if !trust_outputs {
@@ -1118,6 +1126,24 @@ fn execute_light_instruction<'input>(
         )?;
     }
     slots.publish_command(instruction, location)
+}
+
+/// Whether an input of `region` is a borrowed view that is not a whole
+/// tensor, which the fused entry could only take as a compact copy.
+fn region_reads_strided_view(
+    region: &crate::runtime::machinery::region::ElementwiseRegion,
+    slots: &[Option<ExecSlot<'_>>],
+) -> Result<bool> {
+    for &slot in &region.input_slots {
+        let value = slots
+            .get(slot)
+            .and_then(Option::as_ref)
+            .ok_or_else(|| crate::Error::from(tenferro_tensor::Error::MissingValue { slot }))?;
+        if value.as_tensor("elementwise_region").is_err() {
+            return Ok(true);
+        }
+    }
+    Ok(false)
 }
 
 #[inline]

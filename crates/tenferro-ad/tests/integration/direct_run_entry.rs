@@ -27,7 +27,7 @@ use tenferro_runtime::{
     run_direct_count as direct, run_direct_fallback_count as fallback, CompiledGraph, DType,
     ExecutionEngine, GraphCompiler, Runtime, Tensor, TensorRead,
 };
-use tenferro_tensor::{Engine, SliceConfig, StridedSliceSpec, TensorView};
+use tenferro_tensor::{DotGeneralConfig, Engine, SliceConfig, StridedSliceSpec, TensorView};
 
 fn runtime() -> Runtime {
     let mut rb = Runtime::builder();
@@ -1434,5 +1434,240 @@ fn stage3_fallback_after_local_dim_expr_reshape_propagates_exact_shape() {
         assert_tensors_bitwise_equal(a, b, &format!("fallback shape prop out[{i}] run vs direct"));
         assert_tensors_bitwise_equal(a, c, &format!("fallback shape prop out[{i}] run vs cold"));
         assert_tensors_bitwise_equal(a, d, &format!("fallback shape prop out[{i}] run vs warm"));
+    }
+}
+
+/// `s = exp(x) * x + x` (a 3-instruction elementwise region whose input is the
+/// borrowed view `x`), `k = s sᵀ s`, and `u = transpose(x * k)`, which reads
+/// the same view slot again after the region (the region is not the view's
+/// last use).
+fn view_region_graph(m: usize, n: usize) -> CompiledGraph {
+    let mut b = SemanticProgramBuilder::new();
+    let x = b
+        .input(ProgramInputSpec::new(
+            DType::F64,
+            [DimExpr::Const(m), DimExpr::Const(n)],
+        ))
+        .unwrap();
+    let e = b.add_op(CoreSemanticOp::Exp, &[x]).unwrap()[0];
+    let p = b.add_op(CoreSemanticOp::Mul, &[e, x]).unwrap()[0];
+    let s = b.add_op(CoreSemanticOp::Add, &[p, x]).unwrap()[0];
+    // Two GEMM contractions close the region's segment: `gram = sᵀ s` and
+    // `k = s gram`.
+    let dot = |lhs: usize, rhs: usize| CoreSemanticOp::DotGeneral {
+        config: DotGeneralConfig {
+            lhs_contracting_dims: [lhs].as_slice().into(),
+            rhs_contracting_dims: [rhs].as_slice().into(),
+            lhs_batch_dims: [].as_slice().into(),
+            rhs_batch_dims: [].as_slice().into(),
+        },
+    };
+    let gram = b.add_op(dot(0, 0), &[s, s]).unwrap()[0];
+    let k = b.add_op(dot(1, 0), &[s, gram]).unwrap()[0];
+    // `u = transpose(x * k)` depends on `k`, so it is scheduled after the
+    // contractions and reads the view slot `x` outside the region.
+    let xk = b.add_op(CoreSemanticOp::Mul, &[x, k]).unwrap()[0];
+    let u = b
+        .add_op(CoreSemanticOp::Transpose { perm: vec![1, 0] }, &[xk])
+        .unwrap()[0];
+    let frozen = b.finish(&[s, k, u]).unwrap();
+    GraphCompiler::new()
+        .compile_frozen_program(&frozen)
+        .unwrap()
+}
+
+fn assert_close_col_major(actual: &Tensor, shape: &[usize], expected: &[f64], label: &str) {
+    assert_eq!(actual.shape(), shape, "{label}: shape mismatch");
+    let got = actual.as_slice::<f64>().unwrap();
+    assert_eq!(got.len(), expected.len(), "{label}: len mismatch");
+    // Scaled by the largest expected magnitude: the contractions sum in an
+    // order the oracle does not reproduce.
+    let scale = expected.iter().fold(1.0f64, |acc, &w| acc.max(w.abs()));
+    for (i, (&g, &w)) in got.iter().zip(expected).enumerate() {
+        assert!(
+            (g - w).abs() <= 1e-10 * scale,
+            "{label}: value mismatch at {i}: got {g}, want {w}"
+        );
+    }
+}
+
+/// tenferro-rs#2874 stage 3 review: the light entry must not replace a view
+/// input of an elementwise region with a compact copy in its slot. The light
+/// kernels of the region (when the engine declines fusion) and of later readers
+/// of the same slot were validated at prepare time against the view's strided
+/// layout, so they would read the compact buffer with the wrong strides
+/// (double transpose, stride-0 broadcast, step-2 slice span mismatch) and
+/// re-run the injectivity validation.
+#[test]
+fn stage3_light_entry_region_over_transposed_broadcast_and_sliced_views() {
+    let rt = runtime();
+    let mut engine = CpuEngine::serial();
+
+    // (m, n): 24 elements, below CpuEngine's fusion threshold, and 16384, where
+    // `Runtime::run` fuses the region (with the `fused` feature) after copying
+    // the view; the light entry runs it per instruction in both cases.
+    for (m, n) in [(4usize, 6usize), (128, 128)] {
+        let graph = view_region_graph(m, n);
+        let transposed_base: Vec<f64> = (0..m * n).map(|i| (i as f64) * 1e-3 - 0.2).collect();
+        let broadcast_base: Vec<f64> = (0..m).map(|i| (i as f64) * 1e-2 + 0.1).collect();
+        let sliced_base: Vec<f64> = (0..2 * m * n).map(|i| (i as f64) * 5e-4 - 0.3).collect();
+        let transposed_t = Tensor::from_vec_col_major(vec![n, m], transposed_base).unwrap();
+        let sliced_t = Tensor::from_vec_col_major(vec![2 * m, n], sliced_base).unwrap();
+
+        let views: Vec<(&str, TensorView<'_>)> = vec![
+            (
+                "transposed",
+                TensorView::F64(
+                    transposed_t
+                        .as_typed::<f64>()
+                        .unwrap()
+                        .as_view()
+                        .transpose_view([1, 0])
+                        .unwrap(),
+                ),
+            ),
+            (
+                "stride0_broadcast",
+                TensorView::F64(
+                    tenferro_tensor::TypedTensorView::from_slice(
+                        vec![m, n],
+                        vec![1, 0],
+                        0,
+                        &broadcast_base,
+                    )
+                    .unwrap(),
+                ),
+            ),
+            (
+                "step2_slice",
+                TensorView::F64(
+                    sliced_t
+                        .as_typed::<f64>()
+                        .unwrap()
+                        .as_view()
+                        .slice_view(&[
+                            StridedSliceSpec::new(1, Some((2 * m) as isize), 2),
+                            StridedSliceSpec::new(0, Some(n as isize), 1),
+                        ])
+                        .unwrap(),
+                ),
+            ),
+        ];
+
+        for (kind, view) in views {
+            let label = format!("{kind}_{m}x{n}");
+            assert_eq!(view.shape(), &[m, n], "{label}: view shape");
+            let TensorView::F64(typed) = &view else {
+                unreachable!()
+            };
+            // Independent oracle from the logical values of the view.
+            let mut x = vec![0.0f64; m * n];
+            for j in 0..n {
+                for i in 0..m {
+                    x[i + m * j] = *typed.get(&[i, j]).unwrap();
+                }
+            }
+            let want_s: Vec<f64> = x.iter().map(|&v| v.exp() * v + v).collect();
+            // gram = sᵀ s ([n, n]); k = s gram ([m, n]); all column-major.
+            let mut gram = vec![0.0f64; n * n];
+            for a in 0..n {
+                for c in 0..n {
+                    gram[a + n * c] = (0..m).map(|i| want_s[i + m * a] * want_s[i + m * c]).sum();
+                }
+            }
+            let mut want_k = vec![0.0f64; m * n];
+            for i in 0..m {
+                for c in 0..n {
+                    want_k[i + m * c] = (0..n).map(|a| want_s[i + m * a] * gram[a + n * c]).sum();
+                }
+            }
+            let mut want_u = vec![0.0f64; m * n];
+            for j in 0..n {
+                for i in 0..m {
+                    // u[j, i] in an [n, m] column-major result.
+                    want_u[j + n * i] = x[i + m * j] * want_k[i + m * j];
+                }
+            }
+
+            let reads = [TensorRead::from_view(view.clone())];
+            let target = engine.target();
+            let prepared = rt
+                .prepare(&graph, &reads, std::slice::from_ref(&target))
+                .unwrap_or_else(|e| panic!("{label}: prepare failed: {e}"));
+            assert!(
+                prepared.elementwise_region_summary().1 >= 3,
+                "{label}: expected a region of at least 3 instructions, got {:?}",
+                prepared.elementwise_region_summary()
+            );
+
+            let via_run: Vec<Tensor> = rt
+                .run(
+                    &mut [&mut engine as &mut dyn ExecutionEngine],
+                    &prepared,
+                    &reads,
+                )
+                .unwrap_or_else(|e| panic!("{label}: run failed: {e}"))
+                .into_iter()
+                .map(|o| o.into_tensor(&mut engine).unwrap())
+                .collect();
+            let cold_light: Vec<Tensor> = rt
+                .run_direct(&mut engine, &prepared, &reads)
+                .unwrap_or_else(|e| panic!("{label}: cold run_direct failed: {e}"))
+                .into_iter()
+                .map(|o| o.into_tensor(&mut engine).unwrap())
+                .collect();
+            assert!(prepared.has_light_program(), "{label}: no light record");
+
+            let (h0, lf0, inj0) = (light_hits(), light_fallbacks(), inj_checks());
+            let (fused0, fell0) = prepared.elementwise_region_execution_counts();
+            let warm_light: Vec<Tensor> = rt
+                .run_direct(&mut engine, &prepared, &reads)
+                .unwrap_or_else(|e| panic!("{label}: warm run_direct failed: {e}"))
+                .into_iter()
+                .map(|o| o.into_tensor(&mut engine).unwrap())
+                .collect();
+            let (fused1, fell1) = prepared.elementwise_region_execution_counts();
+            // The light entry never offers a region reading a strided view to
+            // the fused entry (which would need a compact copy in the slot); the
+            // region runs through its per-instruction light kernels instead.
+            assert_eq!(
+                (fused1 - fused0, fell1 - fell0),
+                (0, 1),
+                "{label}: the region must run once, per instruction"
+            );
+            assert!(light_hits() > h0, "{label}: expected light kernel hits");
+            assert_eq!(
+                light_fallbacks() - lf0,
+                2,
+                "{label}: only the two DotGeneral contractions must fall back to standard dispatch"
+            );
+            assert_eq!(
+                inj_checks() - inj0,
+                0,
+                "{label}: warm light run must do 0 injectivity validation passes"
+            );
+
+            for (outputs, path) in [
+                (&via_run, "run"),
+                (&cold_light, "cold-light"),
+                (&warm_light, "warm-light"),
+            ] {
+                assert_eq!(outputs.len(), 3, "{label} {path}: output count");
+                assert_close_col_major(&outputs[0], &[m, n], &want_s, &format!("{label} {path} s"));
+                assert_close_col_major(&outputs[1], &[m, n], &want_k, &format!("{label} {path} k"));
+                assert_close_col_major(&outputs[2], &[n, m], &want_u, &format!("{label} {path} u"));
+            }
+            // `Runtime::run` copies the view to a compact tensor before the
+            // region while the light entry reads the strided view directly, so
+            // the two may differ in the last bit; each matches the oracle above
+            // and the light entry is reproducible run to run.
+            for i in 0..3 {
+                assert_tensors_bitwise_equal(
+                    &cold_light[i],
+                    &warm_light[i],
+                    &format!("{label}[{i}] cold-light vs warm-light"),
+                );
+            }
+        }
     }
 }

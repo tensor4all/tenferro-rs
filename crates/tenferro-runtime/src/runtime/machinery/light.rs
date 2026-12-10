@@ -289,33 +289,8 @@ fn lower_instruction(
     }
 
     // 2. Last-use owned compact `Reshape` (`try_reshape_in_place` in `dispatch.rs:459-485`).
-    if let ExecOp::Reshape { shape } = &inst.op
-        && let Some(&source) = inst.input_slots.first()
-        && inst.last_use.first() == Some(&true)
-        && inst.input_views.iter().all(|(input, _)| *input != 0)
-        && inst
-            .input_slots
-            .iter()
-            .filter(|&&slot| slot == source)
-            .count()
-            == 1
-        && let Some(input_layout) = composed_inputs.first().and_then(Option::as_ref)
-        && !input_layout.is_borrowed_read
-    {
-        if let Some(out_dims) = eval_inst_shape_exprs(shape, &composed_inputs)
-            && checked_element_count(&input_layout.dims) == checked_element_count(&out_dims)
-            && let Some(out_strides) = checked_compact_strides(&out_dims)
-        {
-            slot_info[inst.output_slots[0]] = Some(SlotLayout {
-                dtype: inst.dtype,
-                dims: out_dims,
-                strides: out_strides,
-                offset_delta: 0,
-                is_borrowed_read: false,
-                host_only: input_layout.host_only,
-                placement: input_layout.placement.clone(),
-            });
-        }
+    if let Some(layout) = predict_in_place_reshape(inst, &composed_inputs) {
+        slot_info[inst.output_slots[0]] = Some(layout);
         return (None, LightEntryKind::InPlaceReshape);
     }
 
@@ -333,6 +308,55 @@ fn lower_instruction(
 
     propagate_fallback_output_layout(inst, &composed_inputs, slot_info);
     (None, LightEntryKind::Fallback)
+}
+
+/// Output layout of a `Reshape` that the standard path runs as a zero-copy
+/// `try_reshape_in_place` (last use of an owned compact input), or `None`.
+///
+/// Only an instruction whose in-place result is fully predicted here (output
+/// shape evaluated, element count preserved, compact strides representable)
+/// is classified [`LightEntryKind::InPlaceReshape`] and so exempt from
+/// `light_fallback_count`; anything else takes the regular lowering and
+/// fallback classification.
+fn predict_in_place_reshape(
+    inst: &ExecInstruction,
+    composed_inputs: &[Option<SlotLayout>],
+) -> Option<SlotLayout> {
+    let ExecOp::Reshape { shape } = &inst.op else {
+        return None;
+    };
+    let &source = inst.input_slots.first()?;
+    if inst.output_slots.len() != 1
+        || inst.last_use.first() != Some(&true)
+        || inst.input_views.iter().any(|(input, _)| *input == 0)
+        || inst
+            .input_slots
+            .iter()
+            .filter(|&&slot| slot == source)
+            .count()
+            != 1
+    {
+        return None;
+    }
+    let input_layout = composed_inputs.first()?.as_ref()?;
+    if input_layout.is_borrowed_read {
+        return None;
+    }
+    let out_dims = eval_inst_shape_exprs(shape, composed_inputs)?;
+    let in_count = checked_element_count(&input_layout.dims)?;
+    if checked_element_count(&out_dims)? != in_count {
+        return None;
+    }
+    let out_strides = checked_compact_strides(&out_dims)?;
+    Some(SlotLayout {
+        dtype: inst.dtype,
+        dims: out_dims,
+        strides: out_strides,
+        offset_delta: 0,
+        is_borrowed_read: false,
+        host_only: input_layout.host_only,
+        placement: input_layout.placement.clone(),
+    })
 }
 
 fn try_prepare_light_kernel(
@@ -832,3 +856,6 @@ fn apply_input_view_layout(layout: &SlotLayout, view: &InputView) -> Option<Slot
         }
     }
 }
+
+#[cfg(test)]
+mod tests;
