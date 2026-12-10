@@ -695,6 +695,16 @@ jobs:
           repository: ${{ env.TENFERRO_REPO }}
           ref: ${{ env.TENFERRO_REF }}
           path: tenferro-rs
+          # actions/checkout v7 refuses a fork PR head in a `workflow_run`
+          # workflow unless the step opts in, and this checkout pins exactly
+          # that SHA (#3053). The gate that decides whether a fork head may run
+          # is `authorize` above (org membership of the PR author and of the
+          # triggering actor, for this exact head); the checkout guard duplicates
+          # that decision with less information and only refuses the run the
+          # workflow exists to perform. This job already builds PR-controlled
+          # code, holds no secret, and keeps read-only scopes, so the opt-in
+          # grants the PR nothing it did not already have.
+          allow-unsafe-pr-checkout: true
 
       - uses: dtolnay/rust-toolchain@fa04a1451ff1842e2626ccb99004d0195b455a88 # master (2026-07-07)
         with:
