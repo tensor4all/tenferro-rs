@@ -348,7 +348,7 @@ fn exception_table_lists_concrete_symbols() {
     let ids: Vec<&str> = API_EXCEPTIONS.iter().map(|e| e.id).collect();
     assert_eq!(
         ids,
-        ["E03", "E04", "E05", "E06", "E09", "E10", "E16", "E17", "E18", "E19"]
+        ["E03", "E04", "E05", "E06", "E09", "E10", "E16", "E17", "E18", "E19", "E24"]
     );
     let allowlist = include_str!("../../../../../api/allowlist.txt");
     let e06 = API_EXCEPTIONS
