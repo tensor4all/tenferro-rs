@@ -201,16 +201,18 @@ fn cases() -> Vec<(&'static str, Direct, Eager)> {
     ]
 }
 
-/// The primitive kernels each composite formulation runs on a 64x48 input along axis 1
-/// (`tenferro_runtime::composite`): gelu is scale, erf, add one, multiply by x and halve; softmax is
-/// max, floor maximum, subtract, exp, sum, tiny maximum and divide; and so on. A staging copy, an
-/// upload or a materialized broadcast would add to it.
+/// The kernels each composite runs on a 64x48 input along axis 1 (`tenferro_runtime::composite`).
+/// The four activations are one fused launch each on CUDA (#2971: the backend's fused activation
+/// replaces the formulation's scale, erf, add one, multiply and halve for gelu, and the
+/// corresponding 9, 7 and 8 primitives of gelu_tanh, sigmoid and silu); softmax is max, floor
+/// maximum, subtract, exp, sum, tiny maximum and divide; and so on. A staging copy, an upload or a
+/// materialized broadcast would add to it.
 fn primitive_kernels(name: &str) -> u64 {
     match name {
-        "gelu" => 5,
-        "gelu_tanh" => 9,
-        "sigmoid" => 7,
-        "silu" => 8,
+        "gelu" => 1,
+        "gelu_tanh" => 1,
+        "sigmoid" => 1,
+        "silu" => 1,
         "softmax" => 7,
         "log_softmax" => 8,
         "masked_softmax" => 8,

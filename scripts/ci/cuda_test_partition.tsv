@@ -454,6 +454,7 @@ gpu	tenferro-ad::integration	gpu_nn_composites::test_gpu_composites_concrete_ses
 gpu	tenferro-ad::integration	gpu_nn_composites::test_gpu_composites_eager_values_and_gradients_match_cpu
 gpu	tenferro-ad::integration	gpu_nn_composites::test_gpu_composites_traced_values_match_cpu
 gpu	tenferro-ad::integration	gpu_nn_composites::test_gpu_softmax_nan_and_infinity_policy_matches_cpu
+gpu	tenferro-ad::integration	gpu_nn_composites::test_gpu_sigmoid_silu_gelu_gelu_tanh_are_one_fused_launch_matching_the_composite
 gpu	tenferro-ad::integration	gpu_nn_composites::test_gpu_softplus_is_one_fused_launch_matching_the_composite
 host	tenferro-ad::integration	graph_compile::compile_puts_loss_and_gradients_in_one_program_with_parameters_first
 host	tenferro-ad::integration	graph_compile::graph_compiler_compile_many_returns_multi_output_program
@@ -1210,6 +1211,10 @@ host	tenferro-gpu	capability::tests::the_descriptor_helpers_set_the_axes_and_out
 host	tenferro-gpu	capability::tests::the_cpu_and_cuda_tables_cover_the_same_operations
 host	tenferro-gpu	capability::tests::the_guide_table_is_rendered_from_the_capability_table
 host	tenferro-gpu	cuda::dispatch::tests::a_launch_keeps_every_grid_and_block_axis_the_planner_chose
+host	tenferro-gpu	cuda::structural::activation::tests::f32_plans_hold_the_same_constants_and_round_them_to_the_nearest_f32
+host	tenferro-gpu	cuda::structural::activation::tests::every_plan_equals_the_cpu_reference_exactly_on_fixed_inputs
+host	tenferro-gpu	cuda::structural::activation::tests::every_plan_is_one_fused_region_holding_its_whole_formula
+host	tenferro-gpu	cuda::structural::activation::tests::known_values_pin_the_definitions
 host	tenferro-gpu	cuda::structural::activation::tests::softplus_plan_is_one_input_one_output_region_the_emitter_accepts
 gpu	tenferro-gpu	cuda::structural::elementwise_region::tests::a_covered_region_gives_the_per_op_bits
 gpu	tenferro-gpu	cuda::structural::elementwise_region::tests::a_covered_region_is_one_launch
