@@ -626,6 +626,12 @@ jobs:
           repository: ${{ env.TENFERRO_REPO }}
           ref: ${{ env.TENFERRO_REF }}
           path: tenferro-rs
+          # Same reason as the hosted preparation jobs (#3053): this pod runs
+          # the head `authorize` admitted and `start-runpod` re-checked against
+          # the API, so actions/checkout v7's fork-PR guard in a `workflow_run`
+          # run would only refuse the execution the run was approved for. The
+          # job's scopes stay read-only and it holds no RunPod credential.
+          allow-unsafe-pr-checkout: true
 
       # Five ~216 MB parts. A healthy pull took 7-117 s, but one exceeded the
       # old four-minute cap with no output; eight minutes still leaves room in
