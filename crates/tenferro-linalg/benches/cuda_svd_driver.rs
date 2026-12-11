@@ -58,6 +58,7 @@ const DTYPES: &[DType] = &[DType::F32, DType::F64, DType::C32, DType::C64];
 /// Drivers compared. `Auto` is the default policy; the rest are explicit.
 const DRIVERS: &[SvdDriver] = &[
     SvdDriver::Auto,
+    SvdDriver::Fast,
     SvdDriver::Jacobi,
     SvdDriver::QrBased,
     SvdDriver::Polar,
@@ -115,6 +116,7 @@ fn dtype_label(dtype: DType) -> &'static str {
 fn driver_label(driver: SvdDriver) -> &'static str {
     match driver {
         SvdDriver::Auto => "Auto",
+        SvdDriver::Fast => "Fast",
         SvdDriver::Jacobi => "Jacobi",
         SvdDriver::QrBased => "QrBased",
         SvdDriver::Polar => "Polar",

@@ -104,7 +104,7 @@ pub enum QrGauge {
 /// ```
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum SvdDriver {
-    /// The provider's default policy for this input.
+    /// The provider's accuracy-preserving default policy for this input.
     ///
     /// Never selects [`Self::Polar`]: its small singular values are only
     /// accurate to about `1e-6` of the largest, which an `eps`-scale
@@ -112,11 +112,44 @@ pub enum SvdDriver {
     /// unless the caller opts in. A provider with one SVD kernel returns the
     /// same factors for every selection.
     ///
-    /// On the CUDA provider this is the accuracy-preserving, JAX-compatible
-    /// rule: [`Self::Jacobi`] when both matrix dimensions are at most 1024,
-    /// otherwise [`Self::QrBased`].
+    /// On the CUDA provider, `Auto` uses a per-dtype threshold table between
+    /// [`Self::Jacobi`] (`gesvdj`) and [`Self::QrBased`] (`gesvd`) derived from
+    /// A100 measurements (#3056). `Auto` enforces an accuracy constraint:
+    /// `gesvdj` is chosen only where it is faster *and* stays within the
+    /// relative reconstruction tolerance `||A - U S Vᴴ||_F / ||A||_F <= 1e-13`
+    /// for double precision (`f64`/`c64`, ~`500 * eps`) and `<= 1e-5` for
+    /// single precision (`f32`/`c32`, ~`100 * eps`). Reported A100 errors show
+    /// `gesvdj` reaches `1.2e-12` (`f64`) and `4.1e-12` (`c64`) at `n = 2048`
+    /// (and `~1e-12` from `n >= 1024`), versus `1.4e-14` (`f64`) and `1.3e-14`
+    /// (`c64`) for `gesvd`.
+    ///
+    /// Per-dtype CUDA `Auto` policy (`max(m, n)`):
+    /// - `f64`: [`Self::Jacobi`] for `max(m, n) <= 512`, else [`Self::QrBased`]
+    ///   (avoids `gesvdj`'s `~1e-12` error growth at `n >= 1024`).
+    /// - `f32`: [`Self::Jacobi`] for `max(m, n) <= 1024`, else [`Self::QrBased`].
+    /// - `c64`: [`Self::QrBased`] at all sizes (`gesvd` is both more accurate
+    ///   and `1.13x`–`2.03x` faster than `gesvdj` at `n = 16` and `n >= 256`).
+    /// - `c32`: [`Self::QrBased`] at all sizes (conservative accuracy-preserving
+    ///   default; complex Jacobi carries the same high rotation cost as `c64`
+    ///   and is unmeasured on A100).
+    ///
+    /// Callers who prefer `gesvdj`'s speed at larger real sizes despite its
+    /// higher reconstruction residual can opt into [`Self::Fast`].
     #[default]
     Auto,
+    /// Speed-first automatic selection between [`Self::Jacobi`] and
+    /// [`Self::QrBased`], trading `gesvdj`'s larger reconstruction residual at
+    /// large `n` (up to `~1e-12` for `f64`) for lower latency.
+    ///
+    /// Like [`Self::Auto`], this never selects [`Self::Polar`], so small
+    /// singular values do not suffer `Polar`'s `~1e-6` perturbation.
+    ///
+    /// Per-dtype CUDA `Fast` policy (`max(m, n)`):
+    /// - `f64`: [`Self::Jacobi`] for `max(m, n) <= 1536`, else [`Self::QrBased`].
+    /// - `f32`: [`Self::Jacobi`] for `max(m, n) <= 2048`, else [`Self::QrBased`].
+    /// - `c64`, `c32`: [`Self::QrBased`] at all sizes (`gesvd` is already faster
+    ///   on complex matrices).
+    Fast,
     /// One-sided Jacobi rotations: the accurate family for small and medium
     /// orders, and more work than [`Self::QrBased`] on large or wide spectra.
     /// On the CUDA provider this selects `cusolverDn<t>gesvdj`.

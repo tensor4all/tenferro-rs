@@ -1425,6 +1425,7 @@ fn hash_svd_driver(hasher: &mut dyn Hasher, driver: SvdDriver) {
         SvdDriver::Jacobi => 1,
         SvdDriver::QrBased => 2,
         SvdDriver::Polar => 3,
+        SvdDriver::Fast => 4,
     };
     hasher.write_u8(tag);
 }

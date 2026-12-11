@@ -175,7 +175,26 @@ impl LinalgScalar for Complex64 {
     }
 }
 
-const JAX_COMPATIBLE_GESVDJ_MAX_DIM: usize = 1024;
+/// Per-dtype maximum `max(m, n)` for `gesvdj` under `SvdDriver::Auto` (#3056).
+///
+/// `Auto` stays accuracy-preserving (`||A - U S Vᴴ||_F / ||A||_F <= 1e-13` for
+/// double precision, `<= 1e-5` for single precision). A100 measurements show
+/// `gesvdj` error reaches `~1.2e-12` (`f64`) / `~4.1e-12` (`c64`) at large `n`
+/// vs `~1.4e-14` / `~1.3e-14` for `gesvd`, and `gesvdj` is already slower than
+/// `gesvd` on `c64` at `n = 16` and `n >= 256`.
+const AUTO_GESVDJ_MAX_DIM_F64: usize = 512;
+const AUTO_GESVDJ_MAX_DIM_F32: usize = 1024;
+const AUTO_GESVDJ_MAX_DIM_C64: usize = 0;
+const AUTO_GESVDJ_MAX_DIM_C32: usize = 0;
+
+/// Per-dtype maximum `max(m, n)` for `gesvdj` under `SvdDriver::Fast` (#3056).
+///
+/// `Fast` trades `gesvdj`'s higher reconstruction residual at large real sizes
+/// for speed on A100 while still never selecting `Xgesvdp`.
+const FAST_GESVDJ_MAX_DIM_F64: usize = 1536;
+const FAST_GESVDJ_MAX_DIM_F32: usize = 2048;
+const FAST_GESVDJ_MAX_DIM_C64: usize = 0;
+const FAST_GESVDJ_MAX_DIM_C32: usize = 0;
 
 /// Relative `h_err_sigma` above which an explicit Xgesvdp factorization is
 /// rejected.
@@ -194,19 +213,43 @@ enum CusolverSvdRoutine {
     Xgesvdp,
 }
 
-/// `Auto` follows the JAX-compatible accurate size policy and is the default;
-/// an explicit driver always wins.
+/// Per-dtype `gesvdj` dimension ceiling for `SvdDriver::Auto` (#3056).
+fn svd_auto_gesvdj_max_dim(dtype: CudaDataType) -> usize {
+    match dtype {
+        CudaDataType::F64 => AUTO_GESVDJ_MAX_DIM_F64,
+        CudaDataType::F32 => AUTO_GESVDJ_MAX_DIM_F32,
+        CudaDataType::Complex64 => AUTO_GESVDJ_MAX_DIM_C64,
+        CudaDataType::Complex32 => AUTO_GESVDJ_MAX_DIM_C32,
+    }
+}
+
+/// Per-dtype `gesvdj` dimension ceiling for `SvdDriver::Fast` (#3056).
+fn svd_fast_gesvdj_max_dim(dtype: CudaDataType) -> usize {
+    match dtype {
+        CudaDataType::F64 => FAST_GESVDJ_MAX_DIM_F64,
+        CudaDataType::F32 => FAST_GESVDJ_MAX_DIM_F32,
+        CudaDataType::Complex64 => FAST_GESVDJ_MAX_DIM_C64,
+        CudaDataType::Complex32 => FAST_GESVDJ_MAX_DIM_C32,
+    }
+}
+
+/// `Auto` follows the per-dtype accuracy-preserving size policy (#3056) and is
+/// the default; `Fast` trades `gesvdj`'s large-`n` residual for speed; an
+/// explicit family (`Jacobi`, `QrBased`, `Polar`) always wins.
 ///
 /// This module owns the whole `SvdDriver` translation, so the public enum stays
 /// backend-neutral and carries only the one-line routine correspondence:
 ///
-/// - `Auto` is `gesvdj` when both matrix dimensions are at most 1024, otherwise
-///   `gesvd`, for every dtype (#971, #2182). It never selects the polar
-///   `Xgesvdp`: that driver's small singular values are only accurate to about
-///   `1e-6` of the largest, which an `eps`-scale truncation cannot tolerate, so
-///   it stays opt-in.
+/// - `Auto` selects `gesvdj` when `max(m, n) <= svd_auto_gesvdj_max_dim(dtype)`
+///   (`f64`: 512, `f32`: 1024, `c64`/`c32`: 0), otherwise `gesvd`. It never
+///   selects the polar `Xgesvdp`: that driver's small singular values are only
+///   accurate to about `1e-6` of the largest, which an `eps`-scale truncation
+///   cannot tolerate, so it stays opt-in.
+/// - `Fast` selects `gesvdj` when `max(m, n) <= svd_fast_gesvdj_max_dim(dtype)`
+///   (`f64`: 1536, `f32`: 2048, `c64`/`c32`: 0), otherwise `gesvd`, and also
+///   never selects `Xgesvdp`.
 /// - `Jacobi` forces `gesvdj`, `QrBased` forces `gesvd`, `Polar` forces
-///   `Xgesvdp`, all regardless of size.
+///   `Xgesvdp`, all regardless of size and dtype.
 /// - `Polar` reads cuSOLVER's `h_err_sigma`, the absolute perturbation bound on
 ///   the computed singular values, and returns a typed `BackendFailure`
 ///   (`XGESVDP_MAX_RELATIVE_ERROR`) instead of silently wrong factors. On
@@ -221,16 +264,31 @@ enum CusolverSvdRoutine {
 ///   with the same spectrum it lost about two digits against `gesvd` (#1849).
 ///   `gesvdj` was `2.7x`-`3.1x` slower than `gesvd` on that family, and about
 ///   `3x` slower on an `800x800` ten-decade matrix in #1839. Timings are in
-///   [issue #1839](https://github.com/tensor4all/tenferro-rs/issues/1839) and
+///   [issue #1839](https://github.com/tensor4all/tenferro-rs/issues/1839),
 ///   [issue #1849](https://github.com/tensor4all/tenferro-rs/issues/1849), and
+///   [issue #3056](https://github.com/tensor4all/tenferro-rs/issues/3056), and
 ///   `benches/cuda_svd_driver.rs` re-measures time and accuracy together.
-fn select_svd_driver(driver: SvdDriver, m: usize, n: usize) -> CusolverSvdRoutine {
+fn select_svd_driver(
+    driver: SvdDriver,
+    dtype: CudaDataType,
+    m: usize,
+    n: usize,
+) -> CusolverSvdRoutine {
     match driver {
         SvdDriver::Jacobi => CusolverSvdRoutine::Gesvdj,
         SvdDriver::QrBased => CusolverSvdRoutine::Gesvd,
         SvdDriver::Polar => CusolverSvdRoutine::Xgesvdp,
         SvdDriver::Auto => {
-            if m <= JAX_COMPATIBLE_GESVDJ_MAX_DIM && n <= JAX_COMPATIBLE_GESVDJ_MAX_DIM {
+            let max_dim = svd_auto_gesvdj_max_dim(dtype);
+            if max_dim > 0 && m <= max_dim && n <= max_dim {
+                CusolverSvdRoutine::Gesvdj
+            } else {
+                CusolverSvdRoutine::Gesvd
+            }
+        }
+        SvdDriver::Fast => {
+            let max_dim = svd_fast_gesvdj_max_dim(dtype);
+            if max_dim > 0 && m <= max_dim && n <= max_dim {
                 CusolverSvdRoutine::Gesvdj
             } else {
                 CusolverSvdRoutine::Gesvd
@@ -2258,7 +2316,7 @@ where
     let a_stride = checked_mul_usize(op, "svd input stride", m, n)?;
     let s_stride = k;
 
-    match select_svd_driver(driver, m, n) {
+    match select_svd_driver(driver, T::DATA_TYPE, m, n) {
         CusolverSvdRoutine::Xgesvdp => {
             let (u, s, v) = svd_polar::svd_polar_typed(backend, input, full, true, op)?;
             let vt = T::copy_matrix_adjoint(backend, &v, &vt_shape, op)?;
@@ -2740,7 +2798,7 @@ where
     let a_stride = checked_mul_usize(OP, "svd_values input stride", m, n)?;
     let s_stride = k;
 
-    match select_svd_driver(driver, m, n) {
+    match select_svd_driver(driver, T::DATA_TYPE, m, n) {
         CusolverSvdRoutine::Xgesvdp => {
             let (_, s, _) = svd_polar::svd_polar_typed(backend, input, false, false, OP)?;
             Ok(s)

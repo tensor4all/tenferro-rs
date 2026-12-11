@@ -257,17 +257,23 @@ fn cuda_svd_auto_reconstructs_dense_dtypes_and_shapes_from_min_dim_256() {
     }
 }
 
-/// `Auto` stays the accuracy-preserving JAX rule: `gesvdj` up to the 1024
-/// boundary, `gesvd` above it, and never the polar `Xgesvdp`.
+/// `Auto` follows the per-dtype accuracy-preserving policy (#3056): `gesvdj`
+/// up to `512` for `f64`, `gesvd` above that and for `c64` at all sizes, and
+/// never the polar `Xgesvdp`.
 #[test]
-#[ignore = "requires CUDA; Auto keeps the accurate driver across the 1024 boundary"]
+#[ignore = "requires CUDA; Auto keeps the accurate driver across the per-dtype boundaries"]
 fn cuda_svd_auto_keeps_the_accurate_driver_across_the_1024_boundary() {
     if !gpu_available() {
         return;
     }
     let mut gpu = gpu_backend();
-    for (order, expected) in [(256_usize, SvdDriver::Jacobi), (1025, SvdDriver::QrBased)] {
-        let input = dense_input(DType::F64, &[order, order], 0x2182_1000 + order as u64);
+    for (dtype, order, expected) in [
+        (DType::F64, 256_usize, SvdDriver::Jacobi),
+        (DType::F64, 1024, SvdDriver::QrBased),
+        (DType::F64, 1025, SvdDriver::QrBased),
+        (DType::C64, 256, SvdDriver::QrBased),
+    ] {
+        let input = dense_input(dtype, &[order, order], 0x2182_1000 + order as u64);
         let device = upload(&gpu, &input);
         let auto = with_cuda_linalg_session(&mut gpu, |session| {
             session.svd_with_options(&device, SvdOptions::default().driver(SvdDriver::Auto))

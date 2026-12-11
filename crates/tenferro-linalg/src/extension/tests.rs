@@ -311,13 +311,16 @@ fn svd_driver_is_part_of_op_identity_and_survives_pruning() {
         })
     };
     let auto = make(SvdDriver::Auto);
+    let fast = make(SvdDriver::Fast);
     let gesvd = make(SvdDriver::QrBased);
     let gesvdj = make(SvdDriver::Jacobi);
     let xgesvdp = make(SvdDriver::Polar);
-    for other in [&auto, &gesvd, &gesvdj] {
+    for other in [&auto, &fast, &gesvd, &gesvdj] {
         assert!(!xgesvdp.payload_eq(other));
         assert_ne!(payload_hash(&xgesvdp), payload_hash(other));
     }
+    assert!(!auto.payload_eq(&fast));
+    assert_ne!(payload_hash(&auto), payload_hash(&fast));
     let polar_values = xgesvdp.prune_outputs(&[false, true, false]).unwrap();
     let polar_values = polar_values
         .as_any()
@@ -330,7 +333,12 @@ fn svd_driver_is_part_of_op_identity_and_survives_pruning() {
             driver: SvdDriver::Polar,
         }
     );
-    for driver in [SvdDriver::Auto, SvdDriver::QrBased, SvdDriver::Jacobi] {
+    for driver in [
+        SvdDriver::Auto,
+        SvdDriver::Fast,
+        SvdDriver::QrBased,
+        SvdDriver::Jacobi,
+    ] {
         let other = LinalgExtensionOp::new(LinalgOp::SvdVals {
             derivative_eps: 1.0e-12,
             driver,
