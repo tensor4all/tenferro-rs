@@ -1,4 +1,4 @@
-//! Per-engine, lock-free L1 plan slots for compact rank-2 `f64`/`c64` contractions.
+//! Per-engine, lock-free L1 plan slots for compact rank-2 `f32`/`f64`/`c32`/`c64` contractions.
 //!
 //! The eager `dot_general_read_into` call pays an envelope around a ~25 ns
 //! kernel: it builds a 688-byte view per operand, validates the request three
@@ -293,13 +293,20 @@ fn host_slices<'a, T: L1Scalar>(
     ))
 }
 
-/// Whether `plan` is, for this standard `m x k * k x n` request on `exec`,
-/// one serial faer GEMM (`Par::Seq`) or one serial fixed-size `SmallGemm::Kernel`
-/// (no packed driver, no batch, no multi-thread dispatch): the cases where a
-/// `beta == 0, alpha != 0` hit can replay directly without acquiring a team token.
+/// Whether `plan` is, for this standard `m x k * k x n` request at the engine's
+/// `budget` and `has_team`, one serial faer GEMM (`Par::Seq`) or one serial
+/// fixed-size `SmallGemm::Kernel` (no packed driver, no batch, no multi-thread
+/// dispatch): the cases where a `beta == 0, alpha != 0` hit can replay directly
+/// without acquiring a team token.
+///
+/// The caller must only invoke this with a non-degraded token
+/// (`exec.budget() == budget`) so a re-entrant serial fallback token cannot
+/// misclassify a multi-threaded engine's entry.
 fn classify_direct<T: L1Scalar>(
     plan: &BinaryPlan<T>,
     exec: &Exec<'_>,
+    budget: usize,
+    has_team: bool,
     dims: &[usize; 6],
     config: &DotGeneralConfig,
 ) -> DirectReplay {
@@ -330,17 +337,22 @@ fn classify_direct<T: L1Scalar>(
             DirectReplay::SmallKernel(kn)
         }
         SmallGemm::General => {
-            if exec.budget() == 1 {
+            if budget == 1 {
                 return DirectReplay::Faer;
             }
+            // Refuse to classify a multi-thread engine entry from a degraded
+            // (re-entrant) serial token whose budget differs from the engine's.
+            if exec.budget() != budget {
+                return DirectReplay::None;
+            }
             // Mirror `tcontract::strategy::faer::FaerPlan::decision` for a
-            // single item (1 item, 1 section, item-parallel when the token
-            // carries a team). On a host class with a fitted `faer_time` row,
-            // that model is strictly more conservative than ideal division, so
-            // `item_threads == 1` here implies `Par::Seq` there as well.
+            // single item (1 item, 1 section, item-parallel when the engine
+            // holds a reserved team). On a host class with a fitted `faer_time`
+            // row, that model is strictly more conservative than ideal division,
+            // so `item_threads == 1` here implies `Par::Seq` there as well.
             let muladds = m as f64 * n as f64 * k as f64 * T::MULADD_SCALE;
             let query = BatchQuery::new(1, muladds)
-                .with_item_parallel(exec.token_ref().carries_team())
+                .with_item_parallel(has_team)
                 .with_outer_only_when_item_serial(true)
                 .with_item_sections(1);
             let decision = exec.batch_decision(&query);
@@ -522,6 +534,7 @@ impl DotL1 {
     pub(crate) fn run<'r>(
         &mut self,
         budget: usize,
+        has_team: bool,
         batch_policy: crate::CpuBatchPolicy,
         acquire_exec: impl FnOnce() -> (WorkspaceRetention<'r>, Exec<'r>),
         plans: &impl BinaryPlanSource,
@@ -541,6 +554,7 @@ impl DotL1 {
             #[cfg(feature = "dtype-f32")]
             DType::F32 => self.run_typed::<f32>(
                 budget,
+                has_team,
                 batch_policy,
                 acquire_exec,
                 plans,
@@ -553,6 +567,7 @@ impl DotL1 {
             #[cfg(feature = "dtype-c32")]
             DType::C32 => self.run_typed::<Complex32>(
                 budget,
+                has_team,
                 batch_policy,
                 acquire_exec,
                 plans,
@@ -564,6 +579,7 @@ impl DotL1 {
             ),
             DType::F64 => self.run_typed::<f64>(
                 budget,
+                has_team,
                 batch_policy,
                 acquire_exec,
                 plans,
@@ -575,6 +591,7 @@ impl DotL1 {
             ),
             DType::C64 => self.run_typed::<Complex64>(
                 budget,
+                has_team,
                 batch_policy,
                 acquire_exec,
                 plans,
@@ -592,6 +609,7 @@ impl DotL1 {
     fn run_typed<'r, T: L1Scalar>(
         &mut self,
         budget: usize,
+        has_team: bool,
         batch_policy: crate::CpuBatchPolicy,
         acquire_exec: impl FnOnce() -> (WorkspaceRetention<'r>, Exec<'r>),
         plans: &impl BinaryPlanSource,
@@ -661,8 +679,11 @@ impl DotL1 {
                     return Some(Ok(()));
                 }
                 let (_retention, mut exec) = acquire_exec();
-                if budget > 1 && entry.policy != batch_policy {
-                    entry.direct = classify_direct(plan, &exec, &dims, config);
+                // Only reclassify when the acquired token matches the engine's
+                // budget; a degraded re-entrant serial token must not overwrite
+                // `direct` or `policy` for a multi-threaded engine's entry.
+                if budget > 1 && entry.policy != batch_policy && exec.budget() == budget {
+                    entry.direct = classify_direct(plan, &exec, budget, has_team, &dims, config);
                     entry.policy = batch_policy;
                 }
                 return Some(run_plan(plan, &mut exec, alpha, beta, a, b, d));
@@ -670,6 +691,8 @@ impl DotL1 {
         }
 
         let (plan, _retention, mut exec) = match self.fill::<T>(
+            budget,
+            has_team,
             batch_policy,
             acquire_exec,
             plans,
@@ -695,6 +718,8 @@ impl DotL1 {
     #[allow(clippy::too_many_arguments, clippy::type_complexity)]
     fn fill<'r, T: L1Scalar>(
         &mut self,
+        budget: usize,
+        has_team: bool,
         batch_policy: crate::CpuBatchPolicy,
         acquire_exec: impl FnOnce() -> (WorkspaceRetention<'r>, Exec<'r>),
         plans: &impl BinaryPlanSource,
@@ -732,7 +757,7 @@ impl DotL1 {
         let rhs_layout = layout(rhs_t, [dims[2], dims[3]])?;
         let out_layout = layout(out_t, [om, on])?;
         let (retention, exec) = acquire_exec();
-        let budget = exec.budget();
+        let exec_budget = exec.budget();
         let key = Key {
             dtype: <T as cpueinsum::tcontract::api::Scalar>::STORAGE,
             lhs: lhs_layout,
@@ -740,7 +765,7 @@ impl DotL1 {
             out: out_layout,
             lhs_conj: accumulation.lhs_conj,
             rhs_conj: accumulation.rhs_conj,
-            budget,
+            budget: exec_budget,
         };
         let slot = slot_of();
         let (plan, retained) = match plans.binary_plan_retained::<T>(slot, key.as_key_ref(), config)
@@ -750,14 +775,15 @@ impl DotL1 {
             // before producing this error; hand the error out directly instead.
             Err(error) => return Some(Err(error)),
         };
-        // Only a plan the shared cache retained is worth remembering: with no
-        // slot (capacity zero) or a plan over the byte bound the cache keeps
-        // nothing and neither does the table.
-        if retained {
+        // Only a plan the shared cache retained — and prepared for the engine's
+        // full budget rather than a degraded re-entrant token — is remembered
+        // in L1: a zero capacity, an oversized plan, or a degraded token leaves
+        // the slot untouched.
+        if retained && exec_budget == budget {
             if self.slots.is_empty() {
                 self.slots.resize_with(SLOTS, || None);
             }
-            let direct = classify_direct(&plan, &exec, &dims, config);
+            let direct = classify_direct(&plan, &exec, budget, has_team, &dims, config);
             self.slots[index] = Some(Entry {
                 epoch,
                 budget,

@@ -542,7 +542,11 @@ fn small_kernel_hits_use_direct_replay_and_match_general_bitwise() {
         } else {
             pooled_engine(threads)
         };
-        let mut general = CpuEngine::serial();
+        let mut general = if threads == 1 {
+            CpuEngine::serial()
+        } else {
+            pooled_engine(threads)
+        };
 
         // f64 fixed-size kernels: n = 2, 3, 4, 5.
         for &n in &[2usize, 3, 4, 5] {
@@ -581,6 +585,42 @@ fn small_kernel_hits_use_direct_replay_and_match_general_bitwise() {
                 8,
                 "threads={threads} f64 n={n} must use direct SmallKernel replay"
             );
+
+            // Signed zeros (0.0 and -0.0, alpha = 1.0) pin the exact sign bit
+            // against tcontract::strategy::small_gemm::matmul.
+            let a_signed_zero = Tensor::from_vec_col_major(
+                vec![n, n],
+                (0..n * n)
+                    .map(|i| if i % 2 == 0 { -0.0_f64 } else { 0.0_f64 })
+                    .collect(),
+            )
+            .unwrap();
+            let b_signed_zero =
+                Tensor::from_vec_col_major(vec![n, n], vec![0.0_f64; n * n]).unwrap();
+            let mut got_sz = Tensor::from_vec_col_major(vec![n, n], vec![f64::NAN; n * n]).unwrap();
+            let mut want_sz =
+                Tensor::from_vec_col_major(vec![n, n], vec![f64::NAN; n * n]).unwrap();
+            let before_sz = fast.dot_l1.direct_runs();
+            fast.dot_general_read_into(
+                TensorRead::from_tensor(&a_signed_zero),
+                TensorRead::from_tensor(&b_signed_zero),
+                &matmul_config(),
+                TensorWrite::from_tensor(&mut got_sz),
+            )
+            .unwrap();
+            general_into(
+                &mut general,
+                &a_signed_zero,
+                &b_signed_zero,
+                overwrite_f64(),
+                &mut want_sz,
+            );
+            assert_eq!(
+                bits_f64(&got_sz),
+                bits_f64(&want_sz),
+                "threads={threads} f64 n={n} signed-zero sign bits must match small_gemm::matmul"
+            );
+            assert_eq!(fast.dot_l1.direct_runs() - before_sz, 1);
 
             // alpha == 0 with NaN inputs must take OutputOnly (never read inputs, no direct run).
             let a_nan = Tensor::from_vec_col_major(vec![n, n], vec![f64::NAN; n * n]).unwrap();
@@ -750,33 +790,62 @@ fn pooled_engine_small_rank2_direct_replay_matches_general_and_respects_policy()
     use crate::{CpuBatchPolicy, CpuBatchStrategy};
 
     let mut fast = pooled_engine(4);
-    let mut general = CpuEngine::serial();
 
-    // Small serial-threshold shapes on a 4-thread engine must hit direct replay
-    // and match serial bitwise.
-    for &n in &[4usize, 8, 13, 19, 26, 30] {
+    // Kernels (n=2..=5) and General (n=6, 8, 13, 19, 26, 30) on the same 4-thread
+    // engine: call 0 is a fill that replays the plan on the 4-thread engine; every
+    // subsequent warm hit must equal that fill output bitwise.
+    for &n in &[2usize, 3, 4, 5, 6, 8, 13, 19, 26, 30] {
         let a = Tensor::from_vec_col_major(vec![n, n], f64_data(n * n, 1.0)).unwrap();
         let b = Tensor::from_vec_col_major(vec![n, n], f64_data(n * n, 2.0)).unwrap();
-        let mut want = Tensor::from_vec_col_major(vec![n, n], vec![0.0_f64; n * n]).unwrap();
-        general_into(&mut general, &a, &b, overwrite_f64(), &mut want);
 
-        let before = fast.dot_l1.direct_runs();
-        for _ in 0..3 {
-            let mut got = Tensor::from_vec_col_major(vec![n, n], vec![f64::NAN; n * n]).unwrap();
+        let fills_before = fast.dot_l1.stats().fills;
+        let direct_before = fast.dot_l1.direct_runs();
+        let mut fill_out = Tensor::from_vec_col_major(vec![n, n], vec![f64::NAN; n * n]).unwrap();
+        fast.dot_general_read_into(
+            TensorRead::from_tensor(&a),
+            TensorRead::from_tensor(&b),
+            &matmul_config(),
+            TensorWrite::from_tensor(&mut fill_out),
+        )
+        .unwrap();
+        assert_eq!(
+            fast.dot_l1.stats().fills - fills_before,
+            1,
+            "4T f64 n={n} first call must be a plan-replaying fill"
+        );
+        assert_eq!(
+            fast.dot_l1.direct_runs(),
+            direct_before,
+            "4T f64 n={n} fill must replay the plan rather than direct"
+        );
+        let fill_bits = bits_f64(&fill_out);
+
+        for call in 1..=2 {
+            let mut hit_out =
+                Tensor::from_vec_col_major(vec![n, n], vec![f64::NAN; n * n]).unwrap();
             fast.dot_general_read_into(
                 TensorRead::from_tensor(&a),
                 TensorRead::from_tensor(&b),
                 &matmul_config(),
-                TensorWrite::from_tensor(&mut got),
+                TensorWrite::from_tensor(&mut hit_out),
             )
             .unwrap();
-            assert_eq!(bits_f64(&got), bits_f64(&want), "4T f64 n={n}");
+            assert_eq!(
+                bits_f64(&hit_out),
+                fill_bits,
+                "4T f64 n={n} hit {call} must match 4T fill bitwise"
+            );
         }
-        assert_eq!(
-            fast.dot_l1.direct_runs() - before,
-            2,
-            "4T f64 n={n} must use direct replay on warm hits"
-        );
+        // Only assert direct_runs delta on sizes that are unconditionally serial
+        // across hosts (SmallGemm::Kernel n=2..=5 and tiny General n=6, 8);
+        // larger sizes depend on host DispatchCosts/faer_time rows.
+        if n <= 8 {
+            assert_eq!(
+                fast.dot_l1.direct_runs() - direct_before,
+                2,
+                "4T f64 n={n} must use direct replay on warm hits"
+            );
+        }
     }
 
     // Forcing BatchStrategy::Inner disables direct Faer replay on a 4T engine;
@@ -862,13 +931,25 @@ fn pooled_engine_small_rank2_direct_replay_matches_general_and_respects_policy()
         "restoring Auto must resume direct replay"
     );
 
-    // A large matrix that exceeds the parallel threshold must NOT take direct replay on 4T.
+    // A large matrix that exceeds the parallel threshold must NOT take direct replay on 4T,
+    // and its warm hits must still match its 4T fill bitwise.
     let big = 128usize;
     let a_big = Tensor::from_vec_col_major(vec![big, big], f64_data(big * big, 1.0)).unwrap();
     let b_big = Tensor::from_vec_col_major(vec![big, big], f64_data(big * big, 2.0)).unwrap();
-    let mut out_big = Tensor::from_vec_col_major(vec![big, big], vec![0.0_f64; big * big]).unwrap();
+    let mut fill_big =
+        Tensor::from_vec_col_major(vec![big, big], vec![f64::NAN; big * big]).unwrap();
     let before_big = fast.dot_l1.direct_runs();
-    for _ in 0..3 {
+    fast.dot_general_read_into(
+        TensorRead::from_tensor(&a_big),
+        TensorRead::from_tensor(&b_big),
+        &matmul_config(),
+        TensorWrite::from_tensor(&mut fill_big),
+    )
+    .unwrap();
+    let fill_big_bits = bits_f64(&fill_big);
+    for _ in 0..2 {
+        let mut out_big =
+            Tensor::from_vec_col_major(vec![big, big], vec![f64::NAN; big * big]).unwrap();
         fast.dot_general_read_into(
             TensorRead::from_tensor(&a_big),
             TensorRead::from_tensor(&b_big),
@@ -876,6 +957,7 @@ fn pooled_engine_small_rank2_direct_replay_matches_general_and_respects_policy()
             TensorWrite::from_tensor(&mut out_big),
         )
         .unwrap();
+        assert_eq!(bits_f64(&out_big), fill_big_bits, "4T f64 n={big}");
     }
     assert_eq!(
         fast.dot_l1.direct_runs(),
@@ -951,7 +1033,11 @@ fn l1_direct_replay_is_bit_identical_for_n_2_to_13_f32_and_f64() {
         } else {
             pooled_engine(threads)
         };
-        let mut general = CpuEngine::serial();
+        let mut general = if threads == 1 {
+            CpuEngine::serial()
+        } else {
+            pooled_engine(threads)
+        };
 
         for n in 2usize..=13 {
             // f64
@@ -960,6 +1046,7 @@ fn l1_direct_replay_is_bit_identical_for_n_2_to_13_f32_and_f64() {
             let mut want64 = Tensor::from_vec_col_major(vec![n, n], vec![f64::NAN; n * n]).unwrap();
             general_into(&mut general, &a64, &b64, overwrite_f64(), &mut want64);
             let before = fast.dot_l1.direct_runs();
+            let mut fill_bits64 = Vec::new();
             for call in 0..3 {
                 let mut got =
                     Tensor::from_vec_col_major(vec![n, n], vec![f64::NAN; n * n]).unwrap();
@@ -970,17 +1057,28 @@ fn l1_direct_replay_is_bit_identical_for_n_2_to_13_f32_and_f64() {
                     TensorWrite::from_tensor(&mut got),
                 )
                 .unwrap();
+                let got_bits = bits_f64(&got);
+                if call == 0 {
+                    fill_bits64 = got_bits.clone();
+                } else {
+                    assert_eq!(
+                        got_bits, fill_bits64,
+                        "threads={threads} f64 n={n} call={call} vs fill"
+                    );
+                }
                 assert_eq!(
-                    bits_f64(&got),
+                    got_bits,
                     bits_f64(&want64),
                     "threads={threads} f64 n={n} call={call}"
                 );
             }
-            assert_eq!(
-                fast.dot_l1.direct_runs() - before,
-                2,
-                "threads={threads} f64 n={n} must hit direct replay on warm calls"
-            );
+            if threads == 1 || n <= 8 {
+                assert_eq!(
+                    fast.dot_l1.direct_runs() - before,
+                    2,
+                    "threads={threads} f64 n={n} must hit direct replay on warm calls"
+                );
+            }
 
             // f32
             let a32 = Tensor::from_vec_col_major(
@@ -1018,6 +1116,7 @@ fn l1_direct_replay_is_bit_identical_for_n_2_to_13_f32_and_f64() {
                 .map(|v| v.to_bits())
                 .collect();
             let before = fast.dot_l1.direct_runs();
+            let mut fill_bits32 = Vec::new();
             for call in 0..3 {
                 let mut got =
                     Tensor::from_vec_col_major(vec![n, n], vec![f32::NAN; n * n]).unwrap();
@@ -1034,16 +1133,26 @@ fn l1_direct_replay_is_bit_identical_for_n_2_to_13_f32_and_f64() {
                     .iter()
                     .map(|v| v.to_bits())
                     .collect();
+                if call == 0 {
+                    fill_bits32 = got_bits.clone();
+                } else {
+                    assert_eq!(
+                        got_bits, fill_bits32,
+                        "threads={threads} f32 n={n} call={call} vs fill"
+                    );
+                }
                 assert_eq!(
                     got_bits, want32_bits,
                     "threads={threads} f32 n={n} call={call}"
                 );
             }
-            assert_eq!(
-                fast.dot_l1.direct_runs() - before,
-                2,
-                "threads={threads} f32 n={n} must hit direct replay on warm calls"
-            );
+            if threads == 1 || n <= 8 {
+                assert_eq!(
+                    fast.dot_l1.direct_runs() - before,
+                    2,
+                    "threads={threads} f32 n={n} must hit direct replay on warm calls"
+                );
+            }
 
             // c64 and c32
             let ac64 = Tensor::from_vec_col_major(vec![n, n], c64_data(n * n, 1.25)).unwrap();
@@ -1061,6 +1170,7 @@ fn l1_direct_replay_is_bit_identical_for_n_2_to_13_f32_and_f64() {
                 &mut want_c64,
             );
             let before = fast.dot_l1.direct_runs();
+            let mut fill_bits_c64 = Vec::new();
             for call in 0..3 {
                 let mut got = Tensor::from_vec_col_major(
                     vec![n, n],
@@ -1074,17 +1184,28 @@ fn l1_direct_replay_is_bit_identical_for_n_2_to_13_f32_and_f64() {
                     TensorWrite::from_tensor(&mut got),
                 )
                 .unwrap();
+                let got_bits = bits_c64(&got);
+                if call == 0 {
+                    fill_bits_c64 = got_bits.clone();
+                } else {
+                    assert_eq!(
+                        got_bits, fill_bits_c64,
+                        "threads={threads} c64 n={n} call={call} vs fill"
+                    );
+                }
                 assert_eq!(
-                    bits_c64(&got),
+                    got_bits,
                     bits_c64(&want_c64),
                     "threads={threads} c64 n={n} call={call}"
                 );
             }
-            assert_eq!(
-                fast.dot_l1.direct_runs() - before,
-                2,
-                "threads={threads} c64 n={n} must hit direct replay on warm calls"
-            );
+            if threads == 1 || n <= 8 {
+                assert_eq!(
+                    fast.dot_l1.direct_runs() - before,
+                    2,
+                    "threads={threads} c64 n={n} must hit direct replay on warm calls"
+                );
+            }
 
             let to_c32 = |v: Vec<Complex64>| -> Vec<Complex32> {
                 v.into_iter()
@@ -1118,6 +1239,7 @@ fn l1_direct_replay_is_bit_identical_for_n_2_to_13_f32_and_f64() {
                 .map(|z| (z.re.to_bits(), z.im.to_bits()))
                 .collect();
             let before = fast.dot_l1.direct_runs();
+            let mut fill_bits_c32 = Vec::new();
             for call in 0..3 {
                 let mut got = Tensor::from_vec_col_major(
                     vec![n, n],
@@ -1137,16 +1259,26 @@ fn l1_direct_replay_is_bit_identical_for_n_2_to_13_f32_and_f64() {
                     .iter()
                     .map(|z| (z.re.to_bits(), z.im.to_bits()))
                     .collect();
+                if call == 0 {
+                    fill_bits_c32 = got_bits.clone();
+                } else {
+                    assert_eq!(
+                        got_bits, fill_bits_c32,
+                        "threads={threads} c32 n={n} call={call} vs fill"
+                    );
+                }
                 assert_eq!(
                     got_bits, want_c32_bits,
                     "threads={threads} c32 n={n} call={call}"
                 );
             }
-            assert_eq!(
-                fast.dot_l1.direct_runs() - before,
-                2,
-                "threads={threads} c32 n={n} must hit direct replay on warm calls"
-            );
+            if threads == 1 || n <= 8 {
+                assert_eq!(
+                    fast.dot_l1.direct_runs() - before,
+                    2,
+                    "threads={threads} c32 n={n} must hit direct replay on warm calls"
+                );
+            }
         }
     }
 }
