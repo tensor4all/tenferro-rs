@@ -39,21 +39,23 @@ jobs:
             // and `approved-by`, `pre-approved` or `auto-approved` are compounds; neither approves the head, so
             // neither may turn the gate green.
             const NEGATED = /\b(?:not|never|nor|without|cannot|no|none|nothing)\b|n['’]t\b/i;
-            // A clause boundary ends the scope of a negation: `Not a blocker. Approved at head <sha>.` approves.
-            const CLAUSE = /[.;:!?\n]/;
-            // A letter, a digit or any dash (ASCII hyphen, U+2010-U+2015) joins two halves of one word.
-            const WORD_OR_DASH = /[\w\u2010-\u2015-]/;
+            // A clause boundary ends the scope of a negation: `Not a blocker. Approved at head <sha>.` and
+            // `No blockers, approved at head <sha>.` approve.
+            const CLAUSE = /[,.;:!?\n\u2013\u2014]/;
+            // A letter, a digit or a hyphen joiner (ASCII `-`, U+2010, U+2011) joins two halves of one word;
+            // en/em dashes (U+2013, U+2014) are clause punctuation, not word joiners.
+            const WORD_OR_DASH = /[\w\u2010\u2011-]/;
             const isProseApproval = (text) => {
               const s = String(text || "");
               const re = /approved/gi;
               for (let m = re.exec(s); m; m = re.exec(s)) {
                 const before = s.slice(0, m.index);
                 const after = s.slice(m.index + m[0].length);
-                // A dash or a letter on either side makes a different word: `pre-approved`, `approved-by`,
-                // `pre–approved`, `approved‑by`.
+                // A hyphen joiner or a letter on either side makes a different word: `pre-approved`,
+                // `approved-by`, `pre‐approved`, `approved‑by`.
                 if (WORD_OR_DASH.test(before.slice(-1)) || WORD_OR_DASH.test(after.slice(0, 1))) continue;
                 // The negation that rejects it is one in the same clause: `not yet approved`,
-                // `cannot be approved`, but not the `Not` of a finished sentence.
+                // `cannot be approved`, but not the `Not` or `No` of an earlier clause.
                 if (NEGATED.test(before.split(CLAUSE).pop())) continue;
                 return true;
               }
