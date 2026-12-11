@@ -1,5 +1,5 @@
-# Keep the xreview labels and the "verdict at head" check on every PR of this repository, whoever reviews: the shared
-# workflow in tensor4all/.github does it. A push makes the check red again until the new head is approved.
+# Keep the xreview labels and the "verdict at head" commit status on every PR of this repository, whoever reviews.
+# A push makes the status red again until the new head is approved.
 name: xreview labels
 on:
   pull_request:
@@ -12,7 +12,49 @@ permissions:
   contents: read
   issues: write
   pull-requests: write
-  checks: write
+  statuses: write
 jobs:
   labels:
-    uses: tensor4all/.github/.github/workflows/xreview-labels.yml@main
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/github-script@v7
+        with:
+          script: |
+            const { owner, repo } = context.repo;
+            const p = context.payload;
+            const pr = p.pull_request || (p.issue && p.issue.pull_request ? p.issue : null);
+            if (!pr) { console.log("not a pull request"); return; }
+            const number = pr.number;
+            const { data: fresh } = await github.rest.pulls.get({ owner, repo, pull_number: number });
+            const head = fresh.head.sha;
+            const { data: labels } = await github.rest.issues.listLabelsOnIssue({ owner, repo, issue_number: number });
+            const names = labels.map((l) => l.name);
+            const manages = names.includes("xreview:requested") || names.includes("xreview:done");
+            const isVerdict = (text) => /\bVERDICT\s*:\s*(APPROVE|REJECT|CHANGES_REQUESTED)\b/i.exec(String(text || ""));
+            const aboutHead = (text) => {
+              const hexes = (String(text || "").match(/\b[0-9a-f]{7,40}\b/gi) || []).map((s) => s.toLowerCase());
+              // A verdict that names a head is about that head; one that names none is about the head at the time it was written.
+              return hexes.length === 0 || hexes.some((s) => head.toLowerCase().startsWith(s.slice(0, 12)));
+            };
+            // The state, not the event: what approvals exist at this head right now.
+            const comments = await github.paginate(github.rest.issues.listComments, { owner, repo, issue_number: number, per_page: 100 });
+            const reviews = await github.paginate(github.rest.pulls.listReviews, { owner, repo, pull_number: number, per_page: 100 });
+            const approvedComment = comments.some((c) => { const v = isVerdict(c.body); return v && v[1].toUpperCase() === "APPROVE" && aboutHead(c.body); });
+            const approvedReview = reviews.some((r) => r.commit_id === head && (r.state === "APPROVED" || (isVerdict(r.body) || [])[1]?.toUpperCase() === "APPROVE"));
+            const approved = approvedComment || approvedReview;
+            const lastVerdict = [...comments.map((c) => ({ at: c.created_at, v: isVerdict(c.body) })), ...reviews.map((r) => ({ at: r.submitted_at, v: isVerdict(r.body) }))]
+              .filter((x) => x.v && aboutHead(x.v.input)).sort((a, b) => String(a.at).localeCompare(String(b.at))).pop();
+            const kind = approved ? "APPROVE" : (lastVerdict ? lastVerdict.v[1].toUpperCase() : null);
+            console.log(`#${number} head ${head.slice(0, 8)}: approved=${approved} lastVerdict=${kind}`);
+            if (manages && kind) {
+              const remove = async (name) => { try { await github.rest.issues.removeLabel({ owner, repo, issue_number: number, name }); } catch (e) { if (e.status !== 404) throw e; } };
+              const add = async (name) => { try { await github.rest.issues.addLabels({ owner, repo, issue_number: number, labels: [name] }); } catch (e) { if (e.status !== 422) throw e; } };
+              await remove("xreview:requested");
+              if (approved || kind === "APPROVE") await add("xreview:done"); else await remove("xreview:done");
+            }
+            if (manages || kind) {
+              await github.rest.repos.createCommitStatus({ owner, repo, sha: head,
+                state: approved ? "success" : "failure",
+                context: "verdict at head",
+                description: (approved ? "approved at this head" : ("not approved at this head" + (kind ? ` (last verdict ${kind})` : ""))).slice(0, 140) });
+            }
