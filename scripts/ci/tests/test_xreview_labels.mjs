@@ -130,6 +130,33 @@ test("prose approval that names an older head writes nothing", async () => {
   assert.deepEqual(statuses, [], "an approval of another head must not mark this head approved");
 });
 
+// A negated or compound "approved" is not an approval: none of these may write a success status at the
+// head, and none is a verdict, so a comment writes no status at all.
+for (const body of [
+  "not approved — see the notes",
+  "not yet approved",
+  "isn't approved",
+  "never approved",
+  `not approved at head ${HEAD}`, // names this head, yet says it is not approved
+  "approved-by the reviewer",
+  "pre-approved",
+  "auto-approved",
+]) {
+  test(`no status for a non-approval: ${JSON.stringify(body)}`, async () => {
+    const { statuses } = await run(commentEvent(body), { labels: [] });
+    assert.deepEqual(statuses, [], `\`${body}\` must not write a commit status`);
+  });
+}
+
+test("a real approval still wins next to a negated one", async () => {
+  const { statuses } = await run(commentEvent(`Approved at head ${HEAD.slice(0, 11)}. Not approved by CI.`), {
+    labels: [],
+  });
+  assert.equal(statuses.length, 1, "exactly one createCommitStatus call");
+  assert.equal(statuses[0].state, "success");
+  assert.equal(statuses[0].sha, HEAD);
+});
+
 test("a label alone does not mark the head approved (push still reports failure)", async () => {
   const { statuses } = await run(
     { action: "synchronize", pull_request: { number: 3071 } },
