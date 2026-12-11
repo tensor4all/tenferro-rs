@@ -120,7 +120,7 @@ pub enum SvdDriver {
     /// It is informed by the A100-SXM4-40GB sweep in #3056 (square sizes
     /// `n = 16, 64, 256, 512, 1024, 1152, 2048` for `f64`, `c64`, and `f32`)
     /// and the `primerose` A100 80GB PCIe sweeps (Slurm job `11054` for PR
-    /// #3057, and the #3058 single-precision sweep across
+    /// #3057, and Slurm job `11061` for #3058 across
     /// `n = 16, 64, 256, 512, 1024, 2048` for `f32` and `c32`):
     /// - Double precision (`f64`/`c64`): `Auto` routes large `f64` and all
     ///   `c64` to `gesvd`, measuring `rel_recon` `1.4e-14` (`f64`) and
@@ -132,11 +132,13 @@ pub enum SvdDriver {
     ///   then rises to `6.390e-5` at `n = 256`, `1.639e-4` at `n = 512`,
     ///   `3.113e-4` at `n = 1024`, and `6.417e-4` at `n = 2048`. `c32`
     ///   `gesvdj` already reaches `2.127e-5` at `n = 64` and is slower than
-    ///   `gesvd` for `n >= 512`. Routing `f32` to `gesvd` above `64` and `c32`
-    ///   to `gesvd` at all sizes keeps `Auto` `rel_recon <= 1e-5` across every
-    ///   measured size `n = 16..=2048` (up to `9.013e-6` for `f32` and
-    ///   `9.653e-6` for `c32`). Callers wanting `~1e-6` reconstruction margin
-    ///   on small `f32` matrices can force explicit [`Self::QrBased`].
+    ///   `gesvd` only at `n = 1024` and `n = 2048`. Routing `f32` to `gesvd`
+    ///   above `64` and `c32` to `gesvd` at all sizes keeps `Auto` `rel_recon
+    ///   <= 1e-5` across every measured size `n = 16..=2048` (up to `9.013e-6`
+    ///   for `f32` and `9.653e-6` for `c32`; at `n = 256` on `f32`, the
+    ///   accurate route costs ~2.1x: `20.8 ms` vs `9.7 ms`). Callers wanting
+    ///   `~1e-6` reconstruction margin on small `f32` matrices can force
+    ///   explicit [`Self::QrBased`].
     ///
     /// Per-dtype CUDA `Auto` heuristic (`max(m, n)`):
     /// - `f64`: [`Self::Jacobi`] for `max(m, n) <= 512`, else [`Self::QrBased`].
@@ -145,9 +147,9 @@ pub enum SvdDriver {
     ///   and `1.13x`–`2.03x` faster than `gesvdj` at `n = 16` and `n >= 256`;
     ///   `gesvdj` was faster only at `n = 64` at `0.86x`).
     /// - `c32`: [`Self::QrBased`] at all sizes (`gesvdj` exceeds `1e-5`
-    ///   already at `n = 64` at `2.127e-5`, and `gesvd` is faster for
-    ///   `n >= 512`: `152.7 ms` vs `170.7 ms` at `n = 1024` and `555.4 ms` vs
-    ///   `775.0 ms` at `n = 2048`).
+    ///   already at `n = 64` at `2.127e-5`, and in job `11061` `gesvd` is
+    ///   faster at `n = 1024, 2048`: `153.7 ms` vs `170.7 ms` at `n = 1024`
+    ///   and `557.0 ms` vs `775.1 ms` at `n = 2048`).
     ///
     /// Callers who prefer `gesvdj`'s speed at larger real sizes despite its
     /// higher reconstruction residual can opt into [`Self::Fast`].
@@ -169,7 +171,7 @@ pub enum SvdDriver {
     /// - `f32`: [`Self::Jacobi`] for `max(m, n) <= 2048`, else [`Self::QrBased`].
     /// - `c64`, `c32`: [`Self::QrBased`] at all sizes (`gesvd` is faster than
     ///   `gesvdj` on `c64` at `n = 16` and `n >= 256`, with `gesvdj` faster
-    ///   only at `n = 64` at `0.86x`, and faster on `c32` for `n >= 512`).
+    ///   only at `n = 64` at `0.86x`, and faster on `c32` at `n = 1024, 2048`).
     Fast,
     /// One-sided Jacobi rotations: the accurate family for small and medium
     /// orders, and more work than [`Self::QrBased`] on large or wide spectra.
@@ -204,10 +206,10 @@ pub enum SvdDriver {
     /// dense `f32` at `n = 2048` reports `h_err_sigma = 1.409e3` against
     /// `s_max = 1.450e3`). In addition, `cusolverDnXgesvdp` requires a large
     /// device workspace that scales with matrix size and dtype; when the
-    /// queried workspace exceeds the CUDA runtime's pending-resource budget
-    /// (256 MiB by default), the call returns a typed
-    /// [`tenferro_tensor::ErrorKind::RuntimeState`] failure (for example,
-    /// dense `c64` at `n = 2048` requests `348,522,624` bytes, #3058).
+    /// queried workspace exceeds the CUDA runtime's pending-resource budget,
+    /// the call returns a typed [`tenferro_tensor::ErrorKind::RuntimeState`]
+    /// failure (for example, dense `c64` at `n = 2048` requests `348,522,624`
+    /// bytes, #3058).
     /// On the CUDA provider this selects `cusolverDnXgesvdp`.
     Polar,
 }

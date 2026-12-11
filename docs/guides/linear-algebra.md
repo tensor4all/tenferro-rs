@@ -387,8 +387,8 @@ which rejects rank-deficient `F32`/`C32` requests and can also reject large
 dense single-precision inputs (e.g. dense `f32` at `n = 2048` on A100 / CUDA
 12.6). Explicit `Polar` also returns a typed `RuntimeState` error when
 `cusolverDnXgesvdp`'s queried device workspace exceeds the CUDA runtime's
-pending-resource budget (256 MiB by default; e.g. dense `c64` at `n = 2048`
-requests `348,522,624` bytes).
+pending-resource budget (e.g. dense `c64` at `n = 2048` requests `348,522,624`
+bytes).
 
 <!-- snippet-source: docs/tutorial-code/src/bin/math_snippets.rs#linear_algebra_svd_driver -->
 ```rust

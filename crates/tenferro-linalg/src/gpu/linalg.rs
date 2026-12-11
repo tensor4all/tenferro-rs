@@ -188,7 +188,7 @@ impl LinalgScalar for Complex64 {
 ///   `n = 64` (`9.013e-6`, `2.9x` faster than `gesvd`), then rises to
 ///   `6.390e-5` at `n = 256`, `1.639e-4` at `n = 512`, `3.113e-4` at
 ///   `n = 1024`, and `6.417e-4` at `n = 2048`. `c32` `gesvdj` already reaches
-///   `2.127e-5` at `n = 64` and is slower than `gesvd` for `n >= 512`.
+///   `2.127e-5` at `n = 64` and is slower than `gesvd` for `n >= 1024`.
 ///   Lowering `f32` to `64` and keeping `c32` at `0` keeps `Auto` `rel_recon`
 ///   `<= 1e-5` across every measured single-precision size (`16..=2048`).
 const AUTO_GESVDJ_MAX_DIM_F64: usize = 512;
@@ -270,9 +270,9 @@ fn svd_fast_gesvdj_max_dim(dtype: CudaDataType) -> usize {
 ///   A100 / CUDA 12.6, dense `f32` at `n = 2048` reports `h_err_sigma =
 ///   1.409e3` against `smax = 1.450e3` and returns `BackendFailure`), and
 ///   when `Xgesvdp`'s queried device workspace exceeds the runtime's
-///   pending-resource budget (256 MiB by default), allocation returns a typed
-///   `RuntimeState` failure (e.g. dense `c64` at `n = 2048` requests
-///   348,522,624 bytes, #3058).
+///   pending-resource budget, allocation returns a typed `RuntimeState`
+///   failure (e.g. dense `c64` at `n = 2048` requests 348,522,624 bytes,
+///   #3058).
 /// - `Polar` accuracy is input-dependent, not uniformly worse. On ten-decade
 ///   spectra built as `U diag(s) Vᴴ` it was the most accurate of the three on an
 ///   A100 and `0.39x`-`0.46x` the time of `gesvd`; on a circulant-like matrix
