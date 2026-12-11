@@ -1,6 +1,6 @@
-//! CUDA SVD validation for #2182: the default `SvdDriver::Auto` path at
-//! `min(m, n) >= 256` (which stays accuracy-preserving), the default
-//! pseudoinverse cutoff on a rank-deficient spectrum, and the explicit
+//! CUDA SVD validation for #2182 and #3056: the default `SvdDriver::Auto`
+//! per-dtype heuristic at `min(m, n) >= 256` (never selecting `Xgesvdp`), the
+//! default pseudoinverse cutoff on a rank-deficient spectrum, and the explicit
 //! `Xgesvdp` `h_err_sigma` guard.
 //!
 //! These are hardware-gated (`#[ignore]`) and registered in
@@ -150,6 +150,9 @@ fn spectrum_matrix(n: usize, s: &[f64]) -> Tensor {
 
 fn dtype_tolerance(dtype: DType) -> f64 {
     match dtype {
+        // Covers shapes up to max_dim = 512 below; f32 at n = 1024 (Auto ->
+        // gesvdj) measured rel_recon = 3.113e-4 in PR #3057 job 11054 (#3058),
+        // so n = 1024 is deliberately omitted from that table.
         DType::F32 | DType::C32 => 3.0e-4,
         DType::F64 | DType::C64 => 1.0e-10,
         other => panic!("no SVD tolerance for {other:?}"),
@@ -257,17 +260,23 @@ fn cuda_svd_auto_reconstructs_dense_dtypes_and_shapes_from_min_dim_256() {
     }
 }
 
-/// `Auto` stays the accuracy-preserving JAX rule: `gesvdj` up to the 1024
-/// boundary, `gesvd` above it, and never the polar `Xgesvdp`.
+/// `Auto` follows the per-dtype accuracy-preserving policy (#3056): `gesvdj`
+/// up to `512` for `f64`, `gesvd` above that and for `c64` at all sizes, and
+/// never the polar `Xgesvdp`.
 #[test]
-#[ignore = "requires CUDA; Auto keeps the accurate driver across the 1024 boundary"]
-fn cuda_svd_auto_keeps_the_accurate_driver_across_the_1024_boundary() {
+#[ignore = "requires CUDA; Auto keeps the accurate driver across the per-dtype boundaries"]
+fn cuda_svd_auto_keeps_the_accurate_driver_across_per_dtype_boundaries() {
     if !gpu_available() {
         return;
     }
     let mut gpu = gpu_backend();
-    for (order, expected) in [(256_usize, SvdDriver::Jacobi), (1025, SvdDriver::QrBased)] {
-        let input = dense_input(DType::F64, &[order, order], 0x2182_1000 + order as u64);
+    for (dtype, order, expected) in [
+        (DType::F64, 256_usize, SvdDriver::Jacobi),
+        (DType::F64, 1024, SvdDriver::QrBased),
+        (DType::F64, 1025, SvdDriver::QrBased),
+        (DType::C64, 256, SvdDriver::QrBased),
+    ] {
+        let input = dense_input(dtype, &[order, order], 0x2182_1000 + order as u64);
         let device = upload(&gpu, &input);
         let auto = with_cuda_linalg_session(&mut gpu, |session| {
             session.svd_with_options(&device, SvdOptions::default().driver(SvdDriver::Auto))
@@ -328,8 +337,8 @@ fn cuda_svd_auto_rank_deficient_spectrum_and_pinv_residual() {
         eprintln!(
             "{dtype:?}: Auto SVD smax {smax:e} tail {tail:e} (cpu smax {cpu_smax:e} tail {cpu_tail:e})"
         );
-        // Auto is the accuracy-preserving JAX rule, so the tail is at machine
-        // precision for every dtype.
+        // Auto follows the per-dtype accuracy-preserving policy (#3056), so the
+        // tail is at machine precision for every dtype.
         let tail_tolerance = if matches!(dtype, DType::F32 | DType::C32) {
             1.0e-3
         } else {

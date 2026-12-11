@@ -468,17 +468,20 @@ has no execution implementation.
 
 ### CUDA linalg driver notes
 
-CUDA SVD follows the accuracy-preserving, JAX-compatible default driver
-selection when the caller leaves `SvdOptions::driver` at `SvdDriver::Auto`: use
-cuSOLVER Jacobi `gesvdj` when both matrix dimensions are at most 1024,
-otherwise QR-based `gesvd`. `Auto` never selects the polar `Xgesvdp` (#2182).
-`SvdDriver::Jacobi` and `SvdDriver::QrBased` force the family regardless of
-size, because the faster driver depends on the spectrum and the shape, not the
-dimensions alone. The driver is part of the traced op identity and survives
-pruning to the values-only op; CPU providers ignore it. `gesvdj` returns V, so
-the backend materializes the public `vt` output by copying V to V^H on the
-device. The singular-values-only path still passes scratch U/V buffers to
-`gesvdj` because cuSOLVER rejects null U/V pointers on that path.
+CUDA SVD follows a per-dtype accuracy-preserving default driver selection when
+the caller leaves `SvdOptions::driver` at `SvdDriver::Auto` (#3056): cuSOLVER
+Jacobi `gesvdj` when `max(m, n) <= 512` for `f64` and `<= 1024` for `f32`, and
+QR-based `gesvd` above those limits and for `c64`/`c32` at all sizes.
+`SvdDriver::Fast` opts into the speed-first thresholds (`<= 1536` for `f64`,
+`<= 2048` for `f32`, `gesvd` for `c64`/`c32`). Neither `Auto` nor `Fast` ever
+selects the polar `Xgesvdp` (#2182). `SvdDriver::Jacobi` and
+`SvdDriver::QrBased` force the family regardless of size, because the faster
+driver depends on the spectrum and the shape, not the dimensions alone. The
+driver is part of the traced op identity and survives pruning to the
+values-only op; CPU providers ignore it. `gesvdj` returns V, so the backend
+materializes the public `vt` output by copying V to V^H on the device. The
+singular-values-only path still passes scratch U/V buffers to `gesvdj` because
+cuSOLVER rejects null U/V pointers on that path.
 
 Ordinary CUDA QR (the `qr`/`qr_with_options` provider hooks) does not inspect the cuSOLVER
 `geqrf`/`orgqr` device `info` flags, so forward QR issues no host barrier.

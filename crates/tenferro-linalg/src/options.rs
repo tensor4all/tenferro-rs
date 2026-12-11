@@ -104,7 +104,7 @@ pub enum QrGauge {
 /// ```
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum SvdDriver {
-    /// The provider's default policy for this input.
+    /// The provider's accuracy-preserving default policy for this input.
     ///
     /// Never selects [`Self::Polar`]: its small singular values are only
     /// accurate to about `1e-6` of the largest, which an `eps`-scale
@@ -112,11 +112,61 @@ pub enum SvdDriver {
     /// unless the caller opts in. A provider with one SVD kernel returns the
     /// same factors for every selection.
     ///
-    /// On the CUDA provider this is the accuracy-preserving, JAX-compatible
-    /// rule: [`Self::Jacobi`] when both matrix dimensions are at most 1024,
-    /// otherwise [`Self::QrBased`].
+    /// On the CUDA provider, `Auto` is an empirical per-dtype threshold
+    /// heuristic between [`Self::Jacobi`] (`gesvdj`) and [`Self::QrBased`]
+    /// (`gesvd`), **not** a runtime-enforced accuracy contract (only explicit
+    /// [`Self::Polar`] performs a runtime check via cuSOLVER's `h_err_sigma`).
+    ///
+    /// It is informed by the A100-SXM4-40GB sweep in #3056 (square sizes
+    /// `n = 16, 64, 256, 512, 1024, 1152, 2048` for `f64`, `c64`, and `f32`)
+    /// and the `primerose` A100 80GB PCIe sweep (Slurm job `11054`,
+    /// `f64`/`c64` at `n = 16, 256, 1024, 1152, 2048` and `f32`/`c32` at
+    /// `n = 16, 1024, 2048`; see
+    /// <https://github.com/tensor4all/tenferro-rs/pull/3057#issuecomment-7605484961>):
+    /// - Double precision (`f64`/`c64`): `Auto` routes large `f64` and all
+    ///   `c64` to `gesvd`, measuring `rel_recon` `1.4e-14` (`f64`) and
+    ///   `1.3e-14` (`c64`) at `n = 2048`, versus `1.2e-12` and `4.1e-12` under
+    ///   explicit `gesvdj`.
+    /// - Single precision (`f32`/`c32`): at `n = 1024`, `f32` `Auto` selects
+    ///   `gesvdj` and measured `rel_recon = 3.113e-4` (tuning the `f32`
+    ///   ceiling is tracked in #3058). Callers needing `rel_recon <= 1e-5` in
+    ///   single precision should select explicit [`Self::QrBased`], which
+    ///   measured `rel_recon <= 1e-5` on both `f32` and `c32` across
+    ///   `n = 16, 1024, 2048` (singular-value `sigma_max_rel` vs CPU `faer`
+    ///   still exceeded `1e-5` on 3 `QrBased` cells: `f32` at `n = 1024`/`2048`
+    ///   and `c32` at `n = 2048`, up to `3.490e-5`).
+    ///
+    /// Per-dtype CUDA `Auto` heuristic (`max(m, n)`):
+    /// - `f64`: [`Self::Jacobi`] for `max(m, n) <= 512`, else [`Self::QrBased`].
+    /// - `f32`: [`Self::Jacobi`] for `max(m, n) <= 1024`, else [`Self::QrBased`].
+    /// - `c64`: [`Self::QrBased`] at all sizes (`gesvd` is both more accurate
+    ///   and `1.13x`–`2.03x` faster than `gesvdj` at `n = 16` and `n >= 256`;
+    ///   `gesvdj` was faster only at `n = 64` at `0.86x`).
+    /// - `c32`: [`Self::QrBased`] at all sizes (in job `11054`, `gesvd` was
+    ///   both faster and more accurate than `gesvdj` at `n = 1024`,
+    ///   `151.8 ms` vs `170.7 ms`, and `n = 2048`, `553.9 ms` vs `775.2 ms`).
+    ///
+    /// Callers who prefer `gesvdj`'s speed at larger real sizes despite its
+    /// higher reconstruction residual can opt into [`Self::Fast`].
     #[default]
     Auto,
+    /// Speed-first automatic selection between [`Self::Jacobi`] and
+    /// [`Self::QrBased`], trading `gesvdj`'s larger reconstruction residual at
+    /// large `n` (in Slurm job `11054`, explicit `gesvdj` measured `rel_recon`
+    /// `6.417e-4` for `f32` at `n = 2048`, and `5.521e-13` / `1.177e-12` for
+    /// `f64` at `n = 1152` / `2048`) for lower latency.
+    ///
+    /// Like [`Self::Auto`], this is an empirical heuristic with no runtime
+    /// residual check, and it never selects [`Self::Polar`], so small singular
+    /// values do not suffer `Polar`'s `~1e-6` perturbation.
+    ///
+    /// Per-dtype CUDA `Fast` heuristic (`max(m, n)`):
+    /// - `f64`: [`Self::Jacobi`] for `max(m, n) <= 1536`, else [`Self::QrBased`].
+    /// - `f32`: [`Self::Jacobi`] for `max(m, n) <= 2048`, else [`Self::QrBased`].
+    /// - `c64`, `c32`: [`Self::QrBased`] at all sizes (`gesvd` is faster than
+    ///   `gesvdj` on `c64` at `n = 16` and `n >= 256`, with `gesvdj` faster
+    ///   only at `n = 64` at `0.86x`, and faster on `c32` at `n = 1024, 2048`).
+    Fast,
     /// One-sided Jacobi rotations: the accurate family for small and medium
     /// orders, and more work than [`Self::QrBased`] on large or wide spectra.
     /// On the CUDA provider this selects `cusolverDn<t>gesvdj`.

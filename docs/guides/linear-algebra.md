@@ -365,9 +365,12 @@ assert_eq!(vt_rank2.concrete_shape()?, vec![2, 3]);
 
 `SvdOptions::driver` selects an algorithm family. A provider may ignore it and
 run its single SVD kernel, which is what the CPU providers do. `SvdDriver::Auto`
-(the default) is the accuracy-preserving family choice: on the CUDA backend it
-matches JAX, taking Jacobi `gesvdj` when both matrix dimensions are at most 1024
-and QR-based `gesvd` beyond that. `SvdDriver::QrBased` or `SvdDriver::Jacobi`
+(the default) is the per-dtype accuracy-preserving choice on the CUDA backend:
+Jacobi `gesvdj` for `f64` up to `512` and `f32` up to `1024`, and QR-based
+`gesvd` beyond those limits and for `c64`/`c32` at all sizes. `SvdDriver::Fast`
+is the speed-first opt-in that extends `gesvdj` to `1536` (`f64`) and `2048`
+(`f32`), accepting `gesvdj`'s higher reconstruction residual at large `n` while
+still never selecting `Polar`. `SvdDriver::QrBased` or `SvdDriver::Jacobi`
 forces one family regardless of size; which one is faster depends on the
 singular-value spectrum, so measure on your workload. `SvdDriver::Polar` is
 opt-in: it is the fastest family for `min(m, n) >= 256` (see the

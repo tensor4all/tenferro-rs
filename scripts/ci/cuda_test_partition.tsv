@@ -1742,7 +1742,8 @@ host	tenferro-linalg	eig_normalize::tests::a_tiny_f64_column_does_not_square_to_
 host	tenferro-linalg	eig_normalize::tests::a_zero_column_count_is_rejected
 host	tenferro-linalg	eig_normalize::tests::a_zero_column_is_the_typed_non_finite_failure
 host	tenferro-linalg	eig_normalize::tests::every_column_of_every_block_is_unit
-host	tenferro-linalg	gpu::linalg::tests::auto_driver_keeps_jax_compatible_threshold
+host	tenferro-linalg	gpu::linalg::tests::auto_driver_follows_per_dtype_accuracy_preserving_policy
+host	tenferro-linalg	gpu::linalg::tests::fast_driver_extends_gesvdj_thresholds_for_real_dtypes_without_polar
 host	tenferro-linalg	gpu::linalg::tests::eigh_batches_fall_back_to_the_syevd_loop_without_the_batched_entry_point
 host	tenferro-linalg	gpu::linalg::tests::eigh_batches_take_a_batched_routine_at_every_order
 host	tenferro-linalg	gpu::linalg::tests::eigh_route_is_recorded_in_the_solver_diagnostics
@@ -1956,7 +1957,7 @@ gpu	tenferro-linalg::integration	gpu_linalg::cuda_q_column_ranges_past_the_full_
 gpu	tenferro-linalg::integration	gpu_linalg::cuda_traced_empty_rectangular_solve_is_rejected
 gpu	tenferro-linalg::integration	gpu_linalg::empty_square_slogdet_keeps_input_residency_check_on_cpu_and_cuda
 gpu	tenferro-linalg::integration	gpu_linalg::svd_auto::cuda_svd_auto_default_pinv_rank_deficient_double_precision
-gpu	tenferro-linalg::integration	gpu_linalg::svd_auto::cuda_svd_auto_keeps_the_accurate_driver_across_the_1024_boundary
+gpu	tenferro-linalg::integration	gpu_linalg::svd_auto::cuda_svd_auto_keeps_the_accurate_driver_across_per_dtype_boundaries
 gpu	tenferro-linalg::integration	gpu_linalg::svd_auto::cuda_svd_auto_pinv_mask_matches_gesvd_near_cutoff
 gpu	tenferro-linalg::integration	gpu_linalg::svd_auto::cuda_svd_auto_rank_deficient_spectrum_and_pinv_residual
 gpu	tenferro-linalg::integration	gpu_linalg::svd_auto::cuda_svd_auto_reconstructs_dense_dtypes_and_shapes_from_min_dim_256
@@ -2028,7 +2029,7 @@ host	tenferro-linalg::integration	gpu_linalg_source_contract::gpu_solve_paths_va
 host	tenferro-linalg::integration	gpu_linalg_source_contract::gpu_solve_skips_the_singularity_scan_and_solver_status_readback
 host	tenferro-linalg::integration	gpu_linalg_source_contract::gpu_solve_uses_packed_lu_without_public_lu_materialization
 host	tenferro-linalg::integration	gpu_linalg_source_contract::gpu_solver_info_checks_are_batched_outside_kernel_loops
-host	tenferro-linalg::integration	gpu_linalg_source_contract::gpu_svd_uses_jax_compatible_default_driver_selection
+host	tenferro-linalg::integration	gpu_linalg_source_contract::gpu_svd_uses_per_dtype_default_driver_selection
 host	tenferro-linalg::integration	gpu_linalg_source_contract::gpu_triangular_solve_batched_offsets_use_checked_arithmetic
 host	tenferro-linalg::integration	gpu_linalg_source_contract::gpu_triangular_solve_uses_batched_cublas_when_batching_is_present
 host	tenferro-linalg::integration	gpu_linalg_source_contract::gpu_zero_sized_lu_factor_parity_is_filled_on_device

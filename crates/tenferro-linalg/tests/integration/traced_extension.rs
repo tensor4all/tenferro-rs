@@ -192,7 +192,12 @@ fn traced_decomposition_options_execute_through_registered_runtime() {
 #[test]
 fn cpu_ignores_explicit_svd_driver_on_concrete_and_traced_paths() {
     let trace = TraceContext::new();
-    for driver in [SvdDriver::QrBased, SvdDriver::Jacobi, SvdDriver::Polar] {
+    for driver in [
+        SvdDriver::Fast,
+        SvdDriver::QrBased,
+        SvdDriver::Jacobi,
+        SvdDriver::Polar,
+    ] {
         check_cpu_ignores_svd_driver(&trace, driver);
     }
 }

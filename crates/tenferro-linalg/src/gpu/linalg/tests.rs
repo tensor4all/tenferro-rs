@@ -1,9 +1,12 @@
 use super::{
     select_eigh_driver, select_svd_driver, CusolverEighRoutine, CusolverSvdRoutine,
-    JAX_COMPATIBLE_GESVDJ_MAX_DIM,
+    AUTO_GESVDJ_MAX_DIM_C32, AUTO_GESVDJ_MAX_DIM_C64, AUTO_GESVDJ_MAX_DIM_F32,
+    AUTO_GESVDJ_MAX_DIM_F64, FAST_GESVDJ_MAX_DIM_C32, FAST_GESVDJ_MAX_DIM_C64,
+    FAST_GESVDJ_MAX_DIM_F32, FAST_GESVDJ_MAX_DIM_F64,
 };
 use crate::options::{EighBatchPolicy, EighDriver, SvdDriver};
 use tenferro_tensor::ErrorKind;
+use tlinalg_gpu::vendor::cuda::cusolver::CudaDataType;
 
 /// The capability the batched divide-and-conquer eigh needs on a real batch.
 const BATCHED_EIGH: (i32, bool) = (12_000, true);
@@ -15,51 +18,127 @@ const MISSING_SYMBOLS: (i32, bool) = (12_000, false);
 mod xgesvdp;
 
 #[test]
-fn auto_driver_keeps_jax_compatible_threshold() {
-    let max = JAX_COMPATIBLE_GESVDJ_MAX_DIM;
-    assert_eq!(max, 1024);
-    for (m, n, expected) in [
-        (1, 1, CusolverSvdRoutine::Gesvdj),
-        (max, max, CusolverSvdRoutine::Gesvdj),
-        (max + 1, 4, CusolverSvdRoutine::Gesvd),
-        (4, max + 1, CusolverSvdRoutine::Gesvd),
-        (max + 1, max + 1, CusolverSvdRoutine::Gesvd),
+fn auto_driver_follows_per_dtype_accuracy_preserving_policy() {
+    assert_eq!(AUTO_GESVDJ_MAX_DIM_F64, 512);
+    assert_eq!(AUTO_GESVDJ_MAX_DIM_F32, 1024);
+    assert_eq!(AUTO_GESVDJ_MAX_DIM_C64, 0);
+    assert_eq!(AUTO_GESVDJ_MAX_DIM_C32, 0);
+
+    for (dtype, max) in [
+        (CudaDataType::F64, AUTO_GESVDJ_MAX_DIM_F64),
+        (CudaDataType::F32, AUTO_GESVDJ_MAX_DIM_F32),
     ] {
-        assert_eq!(
-            select_svd_driver(SvdDriver::Auto, m, n),
-            expected,
-            "Auto policy for {m}x{n}"
-        );
+        for (m, n, expected) in [
+            (1, 1, CusolverSvdRoutine::Gesvdj),
+            (max, max, CusolverSvdRoutine::Gesvdj),
+            (max + 1, 4, CusolverSvdRoutine::Gesvd),
+            (4, max + 1, CusolverSvdRoutine::Gesvd),
+            (max + 1, max + 1, CusolverSvdRoutine::Gesvd),
+        ] {
+            assert_eq!(
+                select_svd_driver(SvdDriver::Auto, dtype, m, n),
+                expected,
+                "Auto policy for {dtype:?} {m}x{n}"
+            );
+        }
+    }
+
+    // Complex dtypes always take `gesvd` under Auto (and Fast).
+    for dtype in [CudaDataType::Complex64, CudaDataType::Complex32] {
+        for (m, n) in [
+            (1, 1),
+            (16, 16),
+            (64, 64),
+            (256, 256),
+            (1024, 1024),
+            (2048, 2048),
+        ] {
+            assert_eq!(
+                select_svd_driver(SvdDriver::Auto, dtype, m, n),
+                CusolverSvdRoutine::Gesvd,
+                "Auto policy for {dtype:?} {m}x{n}"
+            );
+            assert_eq!(
+                select_svd_driver(SvdDriver::Fast, dtype, m, n),
+                CusolverSvdRoutine::Gesvd,
+                "Fast policy for {dtype:?} {m}x{n}"
+            );
+        }
+    }
+}
+
+#[test]
+fn fast_driver_extends_gesvdj_thresholds_for_real_dtypes_without_polar() {
+    assert_eq!(FAST_GESVDJ_MAX_DIM_F64, 1536);
+    assert_eq!(FAST_GESVDJ_MAX_DIM_F32, 2048);
+    assert_eq!(FAST_GESVDJ_MAX_DIM_C64, 0);
+    assert_eq!(FAST_GESVDJ_MAX_DIM_C32, 0);
+
+    for (dtype, max) in [
+        (CudaDataType::F64, FAST_GESVDJ_MAX_DIM_F64),
+        (CudaDataType::F32, FAST_GESVDJ_MAX_DIM_F32),
+    ] {
+        for (m, n, expected) in [
+            (16, 16, CusolverSvdRoutine::Gesvdj),
+            (1024, 1024, CusolverSvdRoutine::Gesvdj),
+            (max, max, CusolverSvdRoutine::Gesvdj),
+            (max + 1, 4, CusolverSvdRoutine::Gesvd),
+            (4, max + 1, CusolverSvdRoutine::Gesvd),
+            (max + 1, max + 1, CusolverSvdRoutine::Gesvd),
+        ] {
+            let selected = select_svd_driver(SvdDriver::Fast, dtype, m, n);
+            assert_eq!(selected, expected, "Fast policy for {dtype:?} {m}x{n}");
+            assert_ne!(selected, CusolverSvdRoutine::Xgesvdp);
+        }
     }
 }
 
 #[test]
 fn explicit_driver_overrides_dimension_policy() {
-    let max = JAX_COMPATIBLE_GESVDJ_MAX_DIM;
-    for (m, n) in [(64, 64), (max, max), (max + 1, 4), (4, max + 1)] {
+    let max = FAST_GESVDJ_MAX_DIM_F32;
+    for dtype in [
+        CudaDataType::F32,
+        CudaDataType::F64,
+        CudaDataType::Complex32,
+        CudaDataType::Complex64,
+    ] {
+        for (m, n) in [
+            (64, 64),
+            (1024, 1024),
+            (max, max),
+            (max + 1, 4),
+            (4, max + 1),
+        ] {
+            assert_eq!(
+                select_svd_driver(SvdDriver::Polar, dtype, m, n),
+                CusolverSvdRoutine::Xgesvdp
+            );
+            assert_ne!(
+                select_svd_driver(SvdDriver::Auto, dtype, m, n),
+                CusolverSvdRoutine::Xgesvdp
+            );
+            assert_ne!(
+                select_svd_driver(SvdDriver::Fast, dtype, m, n),
+                CusolverSvdRoutine::Xgesvdp
+            );
+        }
+        // For real dtypes 64x64 is below Auto's gesvdj ceiling; for complex
+        // dtypes Auto's ceiling is 0 (already Gesvd). Explicit QrBased must
+        // always select Gesvd.
         assert_eq!(
-            select_svd_driver(SvdDriver::Polar, m, n),
-            CusolverSvdRoutine::Xgesvdp
+            select_svd_driver(SvdDriver::QrBased, dtype, 64, 64),
+            CusolverSvdRoutine::Gesvd
         );
-        assert_ne!(
-            select_svd_driver(SvdDriver::Auto, m, n),
-            CusolverSvdRoutine::Xgesvdp
+        // Above any threshold Auto would pick gesvd; Gesvdj must still win.
+        assert_eq!(
+            select_svd_driver(SvdDriver::Jacobi, dtype, max + 1, 4),
+            CusolverSvdRoutine::Gesvdj
+        );
+        assert_eq!(
+            select_svd_driver(SvdDriver::Jacobi, dtype, 4, max + 1),
+            CusolverSvdRoutine::Gesvdj
         );
     }
-    // Below the threshold Auto would pick gesvdj; Gesvd must still win.
-    assert_eq!(
-        select_svd_driver(SvdDriver::QrBased, 64, 64),
-        CusolverSvdRoutine::Gesvd
-    );
-    // Above the threshold Auto would pick gesvd; Gesvdj must still win.
-    assert_eq!(
-        select_svd_driver(SvdDriver::Jacobi, max + 1, 4),
-        CusolverSvdRoutine::Gesvdj
-    );
-    assert_eq!(
-        select_svd_driver(SvdDriver::Jacobi, 4, max + 1),
-        CusolverSvdRoutine::Gesvdj
-    );
 }
 
 #[test]
