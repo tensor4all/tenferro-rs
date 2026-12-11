@@ -11,7 +11,10 @@ name = "tenferro_df64_proof"
 
 [dependencies]
 tenferro-tensor-core = { path = "../../../crates/tenferro-tensor-core" }
-tenferro-cpu = { path = "../../../crates/tenferro-cpu", default-features = false }
+# `cpueinsum` 0.19 (#3039's train) refuses a build with no `dtype-*` family, so this
+# proof crate names the f64 family it exercises instead of compiling an empty
+# kernel set that no contraction could use.
+tenferro-cpu = { path = "../../../crates/tenferro-cpu", default-features = false, features = ["dtype-f64"] }
 tenferro-tensor = { path = "../../../crates/tenferro-tensor" }
 tenferro-ad = { path = "../../../crates/tenferro-ad", default-features = false }
 tenferro-runtime = { path = "../../../crates/tenferro-runtime", default-features = false }
