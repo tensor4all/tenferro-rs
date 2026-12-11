@@ -6,15 +6,12 @@ Builds the f64/c64-only probe cdylib (`scripts/size-probe`) in release and asser
 compiles and only leaves code behind, which no `cargo check` lane can see. With `--control` the same
 scan runs on a `full` build and must find some, so a mangling change cannot turn the check vacuous.
 
-With `--strided` the scan also covers the strided and tcontract crates. That is an opt-in
-diagnostic and never fails the run (tenferro-rs#2910). Two counts are printed: every symbol that
-names a strided-*/tcontract-* item and an f32 type (this includes std / rayon / threadteam
-generics instantiated on those types, so it is noisy), and the "owned" subset whose demangled
-path starts in a strided-*/tcontract-* crate. On strided-* 0.18.0 / tcontract-kernel 0.17.0 the
-owned subset is not yet zero (`strided_basic::block`, `raw_ops`, `map_view`,
-`tcontract_kernel::select`), so the scan stays diagnostic. It becomes blocking once the owned
-count is zero on an adopted release (tcontract 0.20.0 / tcontract-kernel 0.18.0 need a cpueinsum
-release that depends on them).
+With `--strided` the scan also covers the strided and tcontract crates (tenferro-rs#2910). Two
+counts are printed: every symbol that names a strided-*/tcontract-* item and an f32 type (this
+includes std / alloc / threadteam generics instantiated on those types, so it is noisy and only
+reported), and the "owned" subset whose demangled path starts in a strided-*/tcontract-* crate.
+The owned count must be zero, and with `--control` the `full` build must have some. It reached zero with
+tcontract-kernel's gated `Registry::select` error path (tcontract-rs#254).
 """
 
 from __future__ import annotations
@@ -62,8 +59,8 @@ def main() -> int:
     parser.add_argument("--control", action="store_true",
                         help="also scan a `full` build and require it to contain f32 symbols")
     parser.add_argument("--strided", action="store_true",
-                        help="diagnostic only: also count f32 symbols from strided-* and tcontract-* "
-                             "(reported, never fails; see #2910)")
+                        help="also scan strided-* and tcontract-*: fail on f32 symbols owned by those "
+                             "crates, report the rest (see #2910)")
     args = parser.parse_args()
 
     reduced = build("dtype-f64,dtype-c64", args.target_dir / "reduced")
@@ -75,12 +72,17 @@ def main() -> int:
         for line in extra[:20]:
             print(line[:200])
         owned = [line for line in extra if OWNED.search(line.split(" ", 2)[-1])]
-        print(f"diagnostic (non-blocking): {len(extra)} f32 / Complex<f32> strided-* / tcontract-* "
-              f"symbols in the f64/c64-only probe, {len(owned)} of them owned by those crates")
+        print(f"strided/tcontract: {len(extra)} f32 / Complex<f32> symbols naming a strided-* / "
+              f"tcontract-* item in the f64/c64-only probe (reported), {len(owned)} owned by those "
+              "crates (must be 0)")
         for line in owned[:20]:
             print("owned:", line[:200])
     if found:
         print(f"FAIL: {len(found)} f32 / Complex<f32> tenferro symbols in the f64/c64-only probe")
+        return 1
+    if args.strided and owned:
+        print(f"FAIL: {len(owned)} f32 / Complex<f32> symbols owned by strided-* / tcontract-* "
+              "in the f64/c64-only probe")
         return 1
     print("PASS: no f32 / Complex<f32> tenferro symbols in the f64/c64-only probe")
     if args.control:
@@ -91,8 +93,14 @@ def main() -> int:
             return 1
         print(f"control: {len(control)} f32 tenferro symbols in the `full` build")
         if args.strided:
-            print(f"control (diagnostic): {len(offending_symbols(full, STRIDED))} "
-                  "f32 strided-* / tcontract-* symbols in the `full` build")
+            extra_full = offending_symbols(full, STRIDED)
+            owned_full = [line for line in extra_full if OWNED.search(line.split(" ", 2)[-1])]
+            if not owned_full:
+                print("FAIL: the `full` control build has no owned f32 strided-* / tcontract-* "
+                      "symbols; the strided scan is vacuous")
+                return 1
+            print(f"control: {len(extra_full)} f32 strided-* / tcontract-* symbols in the `full` "
+                  f"build, {len(owned_full)} owned")
     return 0
 
 

@@ -181,7 +181,7 @@ jobs:
       # `cargo check` lane can see. Too slow for PR lanes (a release cdylib build, twice).
       - name: No f32 instantiations in the f64/c64-only probe (nightly)
         if: github.event_name == 'schedule' && needs.policy.result == 'success'
-        run: python3 scripts/ci/check_dtype_symbols.py --control
+        run: python3 scripts/ci/check_dtype_symbols.py --control --strided
       - name: Report clippy disposition
         if: always()
         env:

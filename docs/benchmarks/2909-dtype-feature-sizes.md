@@ -36,8 +36,21 @@ phase. The strided crates (`strided-basic`, `strided-kernel`, `strided-fused`) a
 The nightly `scripts/ci/check_dtype_symbols.py --control` asserts that the f64/c64-only probe has
 no `<f32>` / `Complex<f32>` tenferro symbol, and that the `full` build has some (2037 here).
 
-`--strided` adds a non-blocking count of f32 symbols from `strided_(basic|kernel|fused|perm|nn)` and
-`tcontract_*` (tenferro-rs#2910, `f3e0c430baee`, stock release, no LTO): the f64/c64-only probe still
-carries 304 of them, the `full` build 12893 (the full-build figure counts every mangled
-instantiation line). The source is `tcontract::strategy::elementwise` and `tcontract_kernel`'s
-registry, which tcontract-rs does not gate yet; the scan becomes blocking after that.
+`--strided` also scans `strided_(basic|kernel|fused|perm|nn)` and `tcontract_*` (tenferro-rs#2910).
+It prints every f32 symbol that names one of those crates' items (std / alloc generics included,
+reported only) and the subset owned by those crates, which must be zero. With `--control` the
+`full` build must have some owned ones, so the scan cannot pass vacuously. The nightly lane runs
+`--control --strided`.
+
+History of the f64/c64-only probe, stock release, no LTO:
+
+| Stack | Host | Total | Owned |
+|---|---|---:|---:|
+| tcontract 0.19 / tcontract-kernel 0.17 (`f3e0c430baee`) | minisforum, Linux x86_64 | 304 | 14 |
+| tcontract 0.21 / tcontract-kernel 0.18 (`396ff108f`) | Apple M1, macOS | 33 | 3 |
+| the same with tcontract-rs#255 patched in | Apple M1, macOS | 5 | 0 |
+
+The three remaining owned symbols on tcontract-kernel 0.18.0 are `Registry::select`'s ungated
+not-found path (`list_kernels::<f32>` / `::<Complex<f32>>`, tcontract-rs#254). The five left after
+the fix are std / alloc generics over tcontract-kernel's f32 registration statics. The macOS rows are
+`nm` counts only; the Linux `.text` rows above have not been re-measured on this stack.
