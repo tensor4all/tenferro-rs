@@ -31,6 +31,12 @@ jobs:
             const names = labels.map((l) => l.name);
             const manages = names.includes("xreview:requested") || names.includes("xreview:done");
             const isVerdict = (text) => /\bVERDICT\s*:\s*(APPROVE|REJECT|CHANGES_REQUESTED)\b/i.exec(String(text || ""));
+            const isApprovedText = (text) => {
+              const s = String(text || "");
+              const v = isVerdict(s);
+              if (v) return v[1].toUpperCase() === "APPROVE";
+              return /(?<!\bnot\s+)(?<!-)\bapproved\b/i.test(s);
+            };
             const aboutHead = (text) => {
               const hexes = (String(text || "").match(/\b[0-9a-f]{7,40}\b/gi) || []).map((s) => s.toLowerCase());
               // A verdict that names a head is about that head; one that names none is about the head at the time it was written.
@@ -39,8 +45,8 @@ jobs:
             // The state, not the event: what approvals exist at this head right now.
             const comments = await github.paginate(github.rest.issues.listComments, { owner, repo, issue_number: number, per_page: 100 });
             const reviews = await github.paginate(github.rest.pulls.listReviews, { owner, repo, pull_number: number, per_page: 100 });
-            const approvedComment = comments.some((c) => { const v = isVerdict(c.body); return v && v[1].toUpperCase() === "APPROVE" && aboutHead(c.body); });
-            const approvedReview = reviews.some((r) => r.commit_id === head && (r.state === "APPROVED" || (isVerdict(r.body) || [])[1]?.toUpperCase() === "APPROVE"));
+            const approvedComment = comments.some((c) => isApprovedText(c.body) && aboutHead(c.body));
+            const approvedReview = reviews.some((r) => r.commit_id === head && (r.state === "APPROVED" || (isVerdict(r.body) || [])[1]?.toUpperCase() === "APPROVE" || (r.state === "COMMENTED" && isApprovedText(r.body))));
             const approved = approvedComment || approvedReview;
             const lastVerdict = [...comments.map((c) => ({ at: c.created_at, v: isVerdict(c.body) })), ...reviews.map((r) => ({ at: r.submitted_at, v: isVerdict(r.body) }))]
               .filter((x) => x.v && aboutHead(x.v.input)).sort((a, b) => String(a.at).localeCompare(String(b.at))).pop();
@@ -52,9 +58,7 @@ jobs:
               await remove("xreview:requested");
               if (approved || kind === "APPROVE") await add("xreview:done"); else await remove("xreview:done");
             }
-            if (manages || kind) {
-              await github.rest.repos.createCommitStatus({ owner, repo, sha: head,
-                state: approved ? "success" : "failure",
-                context: "verdict at head",
-                description: (approved ? "approved at this head" : ("not approved at this head" + (kind ? ` (last verdict ${kind})` : ""))).slice(0, 140) });
-            }
+            await github.rest.repos.createCommitStatus({ owner, repo, sha: head,
+              state: approved ? "success" : "failure",
+              context: "verdict at head",
+              description: (approved ? "approved at this head" : ("not approved at this head" + (kind ? ` (last verdict ${kind})` : ""))).slice(0, 140) });
