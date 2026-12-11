@@ -236,7 +236,7 @@ impl CpuEngine {
         })
     }
 
-    /// The compact rank-2 `f64`/`c64` fast path of `dot_general_read_into_accum`.
+    /// The compact rank-2 `f32`/`f64`/`c32`/`c64` fast path of `dot_general_read_into_accum`.
     ///
     /// `None` means the request is not one the engine's L1 table specialises (or
     /// failed its one-time validation), and the caller runs the general path.
@@ -260,15 +260,23 @@ impl CpuEngine {
             return None;
         }
         self.check_entry("dot_general").ok()?;
-        let _retention = self
-            .resources
-            .retention_guard(self.buffers.max_retained_capacity_bytes());
-        let mut exec = self.resources.exec(self.batch_policy);
+        let budget = self.resources.thread_budget().get();
+        let has_team = self.resources.has_team();
+        let batch_policy = self.batch_policy;
+        let max_retained = self.buffers.max_retained_capacity_bytes();
+        let resources = &self.resources;
         let plans = &self.plans;
         let l1 = &mut self.dot_l1;
         guard_unwind(&mut self.buffers, &mut self.broken, |_| {
             l1.run(
-                &mut exec,
+                budget,
+                has_team,
+                batch_policy,
+                || {
+                    let retention = resources.retention_guard(max_retained);
+                    let exec = resources.exec(batch_policy);
+                    (retention, exec)
+                },
                 plans,
                 lhs,
                 rhs,
