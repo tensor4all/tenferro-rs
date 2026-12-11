@@ -1544,14 +1544,26 @@ pub(crate) fn jvp_by_variants(
 
     // Execute.
     let mut local_prepared = LocalPrepared::default();
-    let seed = {
-        let session: &mut dyn Engine = &mut *engine;
-        tangent.duplicate_value_in_session(session)?
+    // Read the caller's tangent in place when the engine can bind it as it is
+    // (matching `backward_by_variants`); only copy when the engine needs a
+    // materialized host or domain buffer (strided view, device/managed
+    // placement, external payload, or a domain engine).
+    let owned_seed;
+    let seed_read = {
+        let read = tangent.retained_record().tensor_read()?;
+        if super::read_is_engine_ready(&read, Some(&*engine)) {
+            read
+        } else {
+            let session: &mut dyn Engine = &mut *engine;
+            owned_seed = tangent.duplicate_value_in_session(session)?;
+            TensorRead::from_tensor(&owned_seed)
+        }
     };
-    // Tangent and primal of each value, by dense slot.
+    // Tangent and primal of each value, by dense slot. `wrt_slot` is a leaf
+    // (checked above) and never `root_slot`, so its tangent is `seed_read`,
+    // read in place without copying.
     let mut tangents: SlotValues<Tensor> = SlotValues::new(walk.slots());
     let mut primals: SlotValues<Tensor> = SlotValues::new(walk.slots());
-    tangents.insert(wrt_slot, seed);
 
     for node in &plan {
         let parts = node.node.value.op_parts().expect("planned operation node");
@@ -1613,10 +1625,15 @@ pub(crate) fn jvp_by_variants(
                 };
                 // The graph says a tangent reaches this input; a producer whose
                 // rule made none sends us to the whole-journal path.
-                let Some(t) = tangents.get(slot) else {
-                    return Ok(None);
+                let read = if slot == wrt_slot {
+                    seed_read.clone()
+                } else {
+                    let Some(t) = tangents.get(slot) else {
+                        return Ok(None);
+                    };
+                    TensorRead::from_tensor(t)
                 };
-                reads[program_slot] = Some(TensorRead::from_tensor(t));
+                reads[program_slot] = Some(read);
             }
         }
         let reads = reads

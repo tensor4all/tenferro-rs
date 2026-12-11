@@ -1509,6 +1509,134 @@ fn test_cast_acquires_output_from_dtype_pool() {
 }
 
 #[test]
+fn test_clone_host_tensor_read_acquires_and_recycles_from_pool() {
+    let mut backend = crate::CpuEngine::serial();
+    crate::test_support::on_engine(&mut backend, |__s| {
+        __s.reclaim_buffer(Tensor::from_typed::<f32>(
+            TypedTensor::from_vec_col_major(vec![4], vec![0.0_f32; 4]).unwrap(),
+        ))
+    })
+    .unwrap();
+    assert_eq!(backend.buffer_pool_len(), 1);
+
+    let mut typed =
+        TypedTensor::<f32>::from_vec_col_major(vec![4], vec![1.25_f32, -0.0, f32::NAN, 7.5])
+            .unwrap();
+    typed
+        .set_placement(tenferro_tensor::Placement {
+            memory_kind: tenferro_tensor::MemoryKind::PinnedHost,
+            device: None,
+            cpu_affinity: None,
+        })
+        .unwrap();
+    let input = Tensor::from_typed::<f32>(typed);
+
+    let cloned = crate::test_support::on_engine(&mut backend, |__s| {
+        __s.to_contiguous_read(TensorRead::from_tensor(&input))
+    })
+    .unwrap()
+    .unwrap();
+
+    // Checked out the pre-populated 4-element f32 buffer from the pool.
+    assert_eq!(backend.buffer_pool_len(), 0);
+    assert_eq!(
+        cloned.placement().memory_kind,
+        tenferro_tensor::MemoryKind::PinnedHost
+    );
+    let in_bits: Vec<u32> = input
+        .as_slice::<f32>()
+        .unwrap()
+        .iter()
+        .map(|v| v.to_bits())
+        .collect();
+    let out_bits: Vec<u32> = cloned
+        .as_slice::<f32>()
+        .unwrap()
+        .iter()
+        .map(|v| v.to_bits())
+        .collect();
+    assert_eq!(out_bits, in_bits);
+
+    // Dropping the cloned tensor returns its pooled buffer automatically.
+    drop(cloned);
+    assert_eq!(backend.buffer_pool_len(), 1);
+
+    // Cover every remaining preset scalar plus empty and scalar shapes.
+    let mut buffers = crate::buffer_pool::BufferPool::new();
+    let cases = [
+        Tensor::from_typed::<f64>(
+            TypedTensor::from_vec_col_major(vec![2], vec![1.5_f64, -2.25]).unwrap(),
+        ),
+        Tensor::from_typed::<i32>(
+            TypedTensor::from_vec_col_major(vec![2], vec![3_i32, -4]).unwrap(),
+        ),
+        Tensor::from_typed::<i64>(
+            TypedTensor::from_vec_col_major(vec![2], vec![5_i64, -6]).unwrap(),
+        ),
+        Tensor::from_typed::<bool>(
+            TypedTensor::from_vec_col_major(vec![2], vec![true, false]).unwrap(),
+        ),
+        Tensor::from_typed::<Complex32>(
+            TypedTensor::from_vec_col_major(
+                vec![2],
+                vec![Complex32::new(1.0, -2.0), Complex32::new(-3.0, 4.0)],
+            )
+            .unwrap(),
+        ),
+        Tensor::from_typed::<Complex64>(
+            TypedTensor::from_vec_col_major(
+                vec![2],
+                vec![Complex64::new(5.0, -6.0), Complex64::new(-7.0, 8.0)],
+            )
+            .unwrap(),
+        ),
+    ];
+    for tensor in &cases {
+        let before = buffers.len();
+        let copy = crate::materialize_tensor_read(
+            &mut buffers,
+            "clone_host_pool_test",
+            TensorRead::from_tensor(tensor),
+            Exec::serial(),
+        )
+        .unwrap();
+        assert_eq!(copy.dtype(), tensor.dtype());
+        assert_eq!(copy.shape(), tensor.shape());
+        drop(copy);
+        assert_eq!(
+            buffers.len(),
+            before + 1,
+            "cloned {:?} tensor must recycle its buffer into the pool on drop",
+            tensor.dtype()
+        );
+    }
+
+    let empty =
+        Tensor::from_typed::<f32>(TypedTensor::from_vec_col_major(vec![0, 3], Vec::new()).unwrap());
+    let empty_copy = crate::materialize_tensor_read(
+        &mut buffers,
+        "clone_host_pool_test",
+        TensorRead::from_tensor(&empty),
+        Exec::serial(),
+    )
+    .unwrap();
+    assert_eq!(empty_copy.shape(), &[0, 3]);
+    assert_eq!(empty_copy.as_slice::<f32>().unwrap(), &[] as &[f32]);
+
+    let scalar =
+        Tensor::from_typed::<f64>(TypedTensor::from_vec_col_major(vec![], vec![42.5_f64]).unwrap());
+    let scalar_copy = crate::materialize_tensor_read(
+        &mut buffers,
+        "clone_host_pool_test",
+        TensorRead::from_tensor(&scalar),
+        Exec::serial(),
+    )
+    .unwrap();
+    assert_eq!(scalar_copy.shape(), &[] as &[usize]);
+    assert_eq!(scalar_copy.as_slice::<f64>().unwrap(), &[42.5_f64]);
+}
+
+#[test]
 fn test_slice_acquires_output_from_pool() {
     let mut backend = crate::CpuEngine::serial();
     crate::test_support::on_engine(&mut backend, |__s| {

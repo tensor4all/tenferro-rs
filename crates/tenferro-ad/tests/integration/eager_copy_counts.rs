@@ -454,3 +454,98 @@ fn mlp_backward_copies_no_leaf_seed_or_residual() {
     let copies = counts().since(before);
     assert_eq!(copies.total(), (1, 4), "{copies:?}");
 }
+
+/// `jvp_by_variants` borrows an engine-ready tangent seed without copying,
+/// reuses pooled buffers for pass-through tangent copies (e.g. `add(sq, c)`),
+/// and preserves bit-for-bit results on both compact and strided-view seeds.
+#[test]
+fn jvp_by_variants_borrows_seed_and_reuses_pool_buffers() {
+    let ctx = EagerRuntime::new().unwrap();
+    let mut engine = CpuEngine::serial();
+    let x = var(&ctx, &[16, 16], 0.1);
+    let c = constant(&ctx, &[16, 16], 0.2);
+    let tan = constant(&ctx, &[16, 16], 0.3);
+
+    let loss = ctx
+        .with_eager_session(&mut engine, |s| {
+            let sq = s.mul(&x, &x)?;
+            let z = s.add(&sq, &c)?;
+            let ex = s.exp(&z)?;
+            let th = s.tanh(&ex)?;
+            s.reduce_sum(&th, None)
+        })
+        .unwrap();
+
+    // Warm up the variant table and buffer pool; even the cold call borrows the
+    // compact host tangent seed without an eager materialization copy.
+    let first_bits = {
+        let _guard = ctx.no_grad();
+        let before = counts();
+        let dy = ctx
+            .with_eager_session(&mut engine, |s| s.jvp(&loss, &x, &tan))
+            .unwrap();
+        assert_eq!(counts().since(before), EagerMaterializationCounts::zero());
+        dy.value().unwrap().as_slice::<f32>().unwrap()[0].to_bits()
+    };
+
+    // Warm call: zero eager materialization copies, retained pool buffers stay
+    // bounded (the pass-through `add` tangent copy checks out and returns to
+    // the pool), and result is bit-for-bit identical.
+    let pool_after_warm = engine.buffer_pool_stats();
+    assert!(
+        pool_after_warm.buffers > 0,
+        "warm jvp_by_variants must retain recycled buffers in the CPU pool"
+    );
+    let second_bits = {
+        let _guard = ctx.no_grad();
+        let before = counts();
+        let dy = ctx
+            .with_eager_session(&mut engine, |s| s.jvp(&loss, &x, &tan))
+            .unwrap();
+        assert_eq!(counts().since(before), EagerMaterializationCounts::zero());
+        dy.value().unwrap().as_slice::<f32>().unwrap()[0].to_bits()
+    };
+    assert_eq!(second_bits, first_bits);
+    assert_eq!(
+        engine.buffer_pool_stats(),
+        pool_after_warm,
+        "warm jvp_by_variants must reuse the pool without growing retained capacity"
+    );
+
+    // Non-compact (transposed) tangent seed falls back to materializing the
+    // seed and produces the exact same bits as a compact seed with those values.
+    let tan_t = ctx
+        .with_eager_session(&mut engine, |s| s.transpose(&tan, &[1, 0]))
+        .unwrap();
+    let tan_t_compact = ctx
+        .constant_from(
+            ctx.with_eager_session(&mut engine, |s| s.duplicate_value(&tan_t))
+                .unwrap(),
+        )
+        .unwrap();
+    let (strided_bits, compact_bits) = {
+        let _guard = ctx.no_grad();
+        let before = counts();
+        let dy_strided = ctx
+            .with_eager_session(&mut engine, |s| s.jvp(&loss, &x, &tan_t))
+            .unwrap();
+        assert_eq!(
+            counts().since(before).to_contiguous_read.0,
+            1,
+            "strided tangent seed falls back to materializing once"
+        );
+        let before_compact = counts();
+        let dy_compact = ctx
+            .with_eager_session(&mut engine, |s| s.jvp(&loss, &x, &tan_t_compact))
+            .unwrap();
+        assert_eq!(
+            counts().since(before_compact),
+            EagerMaterializationCounts::zero()
+        );
+        (
+            dy_strided.value().unwrap().as_slice::<f32>().unwrap()[0].to_bits(),
+            dy_compact.value().unwrap().as_slice::<f32>().unwrap()[0].to_bits(),
+        )
+    };
+    assert_eq!(strided_bits, compact_bits);
+}
