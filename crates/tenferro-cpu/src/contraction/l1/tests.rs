@@ -939,3 +939,214 @@ fn pooled_engine_direct_l1_hit_mints_no_token() {
         );
     }
 }
+
+#[test]
+fn l1_direct_replay_is_bit_identical_for_n_2_to_13_f32_and_f64() {
+    use num_complex::Complex32;
+    use tenferro_tensor::DType;
+
+    for threads in [1usize, 4] {
+        let mut fast = if threads == 1 {
+            CpuEngine::serial()
+        } else {
+            pooled_engine(threads)
+        };
+        let mut general = CpuEngine::serial();
+
+        for n in 2usize..=13 {
+            // f64
+            let a64 = Tensor::from_vec_col_major(vec![n, n], f64_data(n * n, 1.25)).unwrap();
+            let b64 = Tensor::from_vec_col_major(vec![n, n], f64_data(n * n, 2.75)).unwrap();
+            let mut want64 = Tensor::from_vec_col_major(vec![n, n], vec![f64::NAN; n * n]).unwrap();
+            general_into(&mut general, &a64, &b64, overwrite_f64(), &mut want64);
+            let before = fast.dot_l1.direct_runs();
+            for call in 0..3 {
+                let mut got =
+                    Tensor::from_vec_col_major(vec![n, n], vec![f64::NAN; n * n]).unwrap();
+                fast.dot_general_read_into(
+                    TensorRead::from_tensor(&a64),
+                    TensorRead::from_tensor(&b64),
+                    &matmul_config(),
+                    TensorWrite::from_tensor(&mut got),
+                )
+                .unwrap();
+                assert_eq!(
+                    bits_f64(&got),
+                    bits_f64(&want64),
+                    "threads={threads} f64 n={n} call={call}"
+                );
+            }
+            assert_eq!(
+                fast.dot_l1.direct_runs() - before,
+                2,
+                "threads={threads} f64 n={n} must hit direct replay on warm calls"
+            );
+
+            // f32
+            let a32 = Tensor::from_vec_col_major(
+                vec![n, n],
+                f64_data(n * n, 1.25)
+                    .into_iter()
+                    .map(|x| x as f32)
+                    .collect(),
+            )
+            .unwrap();
+            let b32 = Tensor::from_vec_col_major(
+                vec![n, n],
+                f64_data(n * n, 2.75)
+                    .into_iter()
+                    .map(|x| x as f32)
+                    .collect(),
+            )
+            .unwrap();
+            let mut want32 = Tensor::from_vec_col_major(vec![n, n], vec![f32::NAN; n * n]).unwrap();
+            general
+                .dot_general_read_into_accum(
+                    TensorRead::from_view(TensorView::F32(
+                        a32.as_typed::<f32>().unwrap().as_view(),
+                    )),
+                    TensorRead::from_tensor(&b32),
+                    &matmul_config(),
+                    DotGeneralAccumulation::overwrite(DType::F32).unwrap(),
+                    TensorWrite::from_tensor(&mut want32),
+                )
+                .unwrap();
+            let want32_bits: Vec<u32> = want32
+                .as_slice::<f32>()
+                .unwrap()
+                .iter()
+                .map(|v| v.to_bits())
+                .collect();
+            let before = fast.dot_l1.direct_runs();
+            for call in 0..3 {
+                let mut got =
+                    Tensor::from_vec_col_major(vec![n, n], vec![f32::NAN; n * n]).unwrap();
+                fast.dot_general_read_into(
+                    TensorRead::from_tensor(&a32),
+                    TensorRead::from_tensor(&b32),
+                    &matmul_config(),
+                    TensorWrite::from_tensor(&mut got),
+                )
+                .unwrap();
+                let got_bits: Vec<u32> = got
+                    .as_slice::<f32>()
+                    .unwrap()
+                    .iter()
+                    .map(|v| v.to_bits())
+                    .collect();
+                assert_eq!(
+                    got_bits, want32_bits,
+                    "threads={threads} f32 n={n} call={call}"
+                );
+            }
+            assert_eq!(
+                fast.dot_l1.direct_runs() - before,
+                2,
+                "threads={threads} f32 n={n} must hit direct replay on warm calls"
+            );
+
+            // c64 and c32
+            let ac64 = Tensor::from_vec_col_major(vec![n, n], c64_data(n * n, 1.25)).unwrap();
+            let bc64 = Tensor::from_vec_col_major(vec![n, n], c64_data(n * n, 2.75)).unwrap();
+            let mut want_c64 = Tensor::from_vec_col_major(
+                vec![n, n],
+                vec![Complex64::new(f64::NAN, f64::NAN); n * n],
+            )
+            .unwrap();
+            general_into(
+                &mut general,
+                &ac64,
+                &bc64,
+                DotGeneralAccumulation::overwrite(DType::C64).unwrap(),
+                &mut want_c64,
+            );
+            let before = fast.dot_l1.direct_runs();
+            for call in 0..3 {
+                let mut got = Tensor::from_vec_col_major(
+                    vec![n, n],
+                    vec![Complex64::new(f64::NAN, f64::NAN); n * n],
+                )
+                .unwrap();
+                fast.dot_general_read_into(
+                    TensorRead::from_tensor(&ac64),
+                    TensorRead::from_tensor(&bc64),
+                    &matmul_config(),
+                    TensorWrite::from_tensor(&mut got),
+                )
+                .unwrap();
+                assert_eq!(
+                    bits_c64(&got),
+                    bits_c64(&want_c64),
+                    "threads={threads} c64 n={n} call={call}"
+                );
+            }
+            assert_eq!(
+                fast.dot_l1.direct_runs() - before,
+                2,
+                "threads={threads} c64 n={n} must hit direct replay on warm calls"
+            );
+
+            let to_c32 = |v: Vec<Complex64>| -> Vec<Complex32> {
+                v.into_iter()
+                    .map(|z| Complex32::new(z.re as f32, z.im as f32))
+                    .collect()
+            };
+            let ac32 =
+                Tensor::from_vec_col_major(vec![n, n], to_c32(c64_data(n * n, 1.25))).unwrap();
+            let bc32 =
+                Tensor::from_vec_col_major(vec![n, n], to_c32(c64_data(n * n, 2.75))).unwrap();
+            let mut want_c32 = Tensor::from_vec_col_major(
+                vec![n, n],
+                vec![Complex32::new(f32::NAN, f32::NAN); n * n],
+            )
+            .unwrap();
+            general
+                .dot_general_read_into_accum(
+                    TensorRead::from_view(TensorView::C32(
+                        ac32.as_typed::<Complex32>().unwrap().as_view(),
+                    )),
+                    TensorRead::from_tensor(&bc32),
+                    &matmul_config(),
+                    DotGeneralAccumulation::overwrite(DType::C32).unwrap(),
+                    TensorWrite::from_tensor(&mut want_c32),
+                )
+                .unwrap();
+            let want_c32_bits: Vec<(u32, u32)> = want_c32
+                .as_slice::<Complex32>()
+                .unwrap()
+                .iter()
+                .map(|z| (z.re.to_bits(), z.im.to_bits()))
+                .collect();
+            let before = fast.dot_l1.direct_runs();
+            for call in 0..3 {
+                let mut got = Tensor::from_vec_col_major(
+                    vec![n, n],
+                    vec![Complex32::new(f32::NAN, f32::NAN); n * n],
+                )
+                .unwrap();
+                fast.dot_general_read_into(
+                    TensorRead::from_tensor(&ac32),
+                    TensorRead::from_tensor(&bc32),
+                    &matmul_config(),
+                    TensorWrite::from_tensor(&mut got),
+                )
+                .unwrap();
+                let got_bits: Vec<(u32, u32)> = got
+                    .as_slice::<Complex32>()
+                    .unwrap()
+                    .iter()
+                    .map(|z| (z.re.to_bits(), z.im.to_bits()))
+                    .collect();
+                assert_eq!(
+                    got_bits, want_c32_bits,
+                    "threads={threads} c32 n={n} call={call}"
+                );
+            }
+            assert_eq!(
+                fast.dot_l1.direct_runs() - before,
+                2,
+                "threads={threads} c32 n={n} must hit direct replay on warm calls"
+            );
+        }
+    }
+}
