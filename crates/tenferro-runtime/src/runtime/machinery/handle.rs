@@ -552,6 +552,31 @@ impl Runtime {
         crate::runtime::machinery::execution::run_direct(&self.0.core, engine, prepared, inputs)
     }
 
+    /// Run `prepared` through the direct entry without building or invoking a
+    /// light record, for three-way bitwise differential tests (tenferro-rs#2874
+    /// stage 3).
+    ///
+    /// # Errors
+    ///
+    /// Returns the same errors as [`Self::run_direct`]: [`crate::Error::RuntimeState`]
+    /// when `prepared` belongs to another runtime or a stale epoch,
+    /// [`crate::Error::InvalidArgument`] when the engine target mismatches,
+    /// metadata validation errors, and execution errors from the engine.
+    #[doc(hidden)]
+    pub fn run_direct_without_light<'a>(
+        &self,
+        engine: &mut dyn crate::runtime::ExecutionEngine,
+        prepared: &'a crate::runtime::Prepared,
+        inputs: &[TensorRead<'a>],
+    ) -> crate::Result<Vec<crate::runtime::Output<'a>>> {
+        crate::runtime::machinery::execution::run_direct_without_light(
+            &self.0.core,
+            engine,
+            prepared,
+            inputs,
+        )
+    }
+
     /// Pay `prepared`'s first execution now: run it once and wait for it.
     ///
     /// A prepared program is specialized to its input signature, so one

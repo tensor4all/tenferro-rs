@@ -20,6 +20,7 @@ use core::mem::MaybeUninit;
 
 #[cfg(feature = "simd-math")]
 use elem_simd_math::{f32 as kernels32, f64 as kernels64};
+use tenferro_core_ops::PrimitiveOpKind;
 
 /// Which vectorized kernel an operation should try, resolved once at the dispatch boundary.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -34,6 +35,23 @@ pub(crate) enum VectorKernel {
     Expm1,
     Log1p,
     Erf,
+}
+
+impl VectorKernel {
+    /// Resolves the vectorized kernel for a primitive operation, if one exists.
+    pub(crate) fn from_primitive_op(op: PrimitiveOpKind) -> Self {
+        match op {
+            PrimitiveOpKind::Exp => Self::Exp,
+            PrimitiveOpKind::Log => Self::Log,
+            PrimitiveOpKind::Sin => Self::Sin,
+            PrimitiveOpKind::Cos => Self::Cos,
+            PrimitiveOpKind::Tanh => Self::Tanh,
+            PrimitiveOpKind::Expm1 => Self::Expm1,
+            PrimitiveOpKind::Log1p => Self::Log1p,
+            PrimitiveOpKind::Erf => Self::Erf,
+            _ => Self::None,
+        }
+    }
 }
 
 /// Applies `kernel` to `src`, writing `dst`.

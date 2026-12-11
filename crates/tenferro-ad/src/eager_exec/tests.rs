@@ -1189,3 +1189,170 @@ fn eager_convert_reaches_the_read_hook_with_a_view() {
         "the Convert must not stage its operand"
     );
 }
+
+#[test]
+fn run_prepared_on_routes_eligible_calls_through_run_direct_light_entry() {
+    use super::run_prepared_on;
+    use tenferro_cpu::{cpu_capability_lookup_count, cpu_injectivity_validation_count, CpuEngine};
+    use tenferro_runtime::program::{CoreSemanticOp, ProgramInputSpec, SemanticProgramBuilder};
+    use tenferro_runtime::{
+        light_fallback_count, light_kernel_count, run_direct_count, run_direct_fallback_count,
+        runtime_run_count, ExecutionEngine, GraphCompiler, Runtime, TensorRead,
+    };
+
+    let mut engine = CpuEngine::serial();
+    let mut rb = Runtime::builder();
+    rb.register_engine(tenferro_cpu::runtime_engine_registration(&engine).unwrap())
+        .unwrap();
+    let rt = rb.build().unwrap();
+
+    let mut b = SemanticProgramBuilder::new();
+    let x = b
+        .input(ProgramInputSpec::new(
+            DType::F64,
+            [DimExpr::Const(2), DimExpr::Const(2)],
+        ))
+        .unwrap();
+    let mut cur = x;
+    for _ in 0..5 {
+        cur = b.add_op(CoreSemanticOp::Exp, &[cur]).unwrap()[0];
+    }
+    let frozen = b.finish(&[cur]).unwrap();
+    let g = GraphCompiler::new()
+        .compile_frozen_program(&frozen)
+        .unwrap();
+
+    let input = f64t(vec![2, 2], vec![0.05, 0.1, 0.15, 0.2]);
+    let reads = [TensorRead::from_tensor(&input)];
+    let target = engine.target();
+    let prepared = rt
+        .prepare(&g, &reads, std::slice::from_ref(&target))
+        .unwrap();
+
+    // Warm-up builds the light record.
+    let warm = run_prepared_on(&rt, &mut engine, &prepared, &reads).unwrap();
+    assert!(prepared.has_light_program());
+
+    let (r0, d0, df0, h0, lf0, cap0, inj0) = (
+        runtime_run_count(),
+        run_direct_count(),
+        run_direct_fallback_count(),
+        light_kernel_count(),
+        light_fallback_count(),
+        cpu_capability_lookup_count(),
+        cpu_injectivity_validation_count(),
+    );
+    let out = run_prepared_on(&rt, &mut engine, &prepared, &reads).unwrap();
+    assert_eq!(runtime_run_count() - r0, 0, "Runtime::run must be 0");
+    assert_eq!(run_direct_count() - d0, 1, "one run_direct call");
+    assert_eq!(run_direct_fallback_count() - df0, 0, "0 direct fallbacks");
+    assert_eq!(light_kernel_count() - h0, 5, "1 light call per op");
+    assert_eq!(light_fallback_count() - lf0, 0, "0 light fallbacks");
+    assert_eq!(cpu_capability_lookup_count() - cap0, 0, "0 cap lookups");
+    assert_eq!(cpu_injectivity_validation_count() - inj0, 0, "0 inj checks");
+    assert_eq!(data(&out[0]), data(&warm[0]));
+}
+
+#[test]
+fn run_prepared_on_preserves_typed_errors_and_signature_mismatch_fallback() {
+    use super::run_prepared_on;
+    use tenferro_cpu::CpuEngine;
+    use tenferro_runtime::program::{CoreSemanticOp, ProgramInputSpec, SemanticProgramBuilder};
+    use tenferro_runtime::{
+        runtime_run_count, ExecutionEngine, GraphCompiler, Runtime, TensorRead,
+    };
+
+    let mut engine = CpuEngine::serial();
+    let mut rb = Runtime::builder();
+    rb.register_engine(tenferro_cpu::runtime_engine_registration(&engine).unwrap())
+        .unwrap();
+    let rt = rb.build().unwrap();
+
+    let mut b = SemanticProgramBuilder::new();
+    let x = b
+        .input(ProgramInputSpec::new(DType::F64, [DimExpr::Const(4)]))
+        .unwrap();
+    let y = b.add_op(CoreSemanticOp::Exp, &[x]).unwrap()[0];
+    let frozen = b.finish(&[y]).unwrap();
+    let g = GraphCompiler::new()
+        .compile_frozen_program(&frozen)
+        .unwrap();
+
+    let x4 = f64t(vec![4], vec![0.1, 0.2, 0.3, 0.4]);
+    let reads4 = [TensorRead::from_tensor(&x4)];
+    let target = engine.target();
+    let prepared = rt
+        .prepare(&g, &reads4, std::slice::from_ref(&target))
+        .unwrap();
+
+    // 1. Signature mismatch (wrong shape) falls back to Runtime::run and preserves its typed error.
+    let x3 = f64t(vec![3], vec![0.1, 0.2, 0.3]);
+    let reads3 = [TensorRead::from_tensor(&x3)];
+    let r0 = runtime_run_count();
+    let err_via_helper = run_prepared_on(&rt, &mut engine, &prepared, &reads3).unwrap_err();
+    assert_eq!(
+        runtime_run_count() - r0,
+        1,
+        "signature mismatch must fall back to Runtime::run"
+    );
+    let err_via_run = rt
+        .run(
+            &mut [&mut engine as &mut dyn ExecutionEngine],
+            &prepared,
+            &reads3,
+        )
+        .unwrap_err();
+    assert_eq!(err_via_helper.to_string(), err_via_run.to_string());
+
+    // 2. Foreign runtime falls back to Runtime::run and preserves its typed error.
+    let mut rb2 = Runtime::builder();
+    rb2.register_engine(tenferro_cpu::runtime_engine_registration(&engine).unwrap())
+        .unwrap();
+    let other_rt = rb2.build().unwrap();
+    let r0 = runtime_run_count();
+    let err_foreign = run_prepared_on(&other_rt, &mut engine, &prepared, &reads4).unwrap_err();
+    assert_eq!(runtime_run_count() - r0, 1);
+    assert!(
+        err_foreign.to_string().contains("different runtime"),
+        "expected foreign-runtime error, got: {err_foreign}"
+    );
+
+    // 3. Stale epoch falls back to Runtime::run and preserves its typed error (not swallowed).
+    let reg = tenferro_cpu::runtime_engine_registration(&engine).unwrap();
+    rt.reconfigure(|cfg| {
+        cfg.replace_engine(reg)?;
+        Ok(())
+    })
+    .unwrap();
+    let r0 = runtime_run_count();
+    let err_stale = run_prepared_on(&rt, &mut engine, &prepared, &reads4).unwrap_err();
+    assert_eq!(runtime_run_count() - r0, 1);
+    assert!(
+        err_stale
+            .to_string()
+            .contains("does not match current epoch"),
+        "expected stale-epoch error, got: {err_stale}"
+    );
+
+    // 4. Zero-input graph (like `checkpoint`) falls back to Runtime::run cleanly.
+    let mut b0 = SemanticProgramBuilder::new();
+    let c = b0
+        .add_op(
+            CoreSemanticOp::Constant {
+                dtype: DType::F64,
+                bytes: 3.5_f64.to_le_bytes().to_vec(),
+            },
+            &[],
+        )
+        .unwrap()[0];
+    let y0 = b0.add_op(CoreSemanticOp::Neg, &[c]).unwrap()[0];
+    let frozen0 = b0.finish(&[y0]).unwrap();
+    let g0 = GraphCompiler::new()
+        .compile_frozen_program(&frozen0)
+        .unwrap();
+    let prepared0 = rt.prepare(&g0, &[], std::slice::from_ref(&target)).unwrap();
+    let r0 = runtime_run_count();
+    let out0 = run_prepared_on(&rt, &mut engine, &prepared0, &[]).unwrap();
+    assert_eq!(runtime_run_count() - r0, 1);
+    assert_eq!(data(&out0[0]), vec![-3.5]);
+}

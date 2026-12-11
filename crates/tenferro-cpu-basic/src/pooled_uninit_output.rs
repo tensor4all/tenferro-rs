@@ -1,4 +1,5 @@
 use std::alloc::Layout;
+use std::cell::Cell;
 use std::mem::{ManuallyDrop, MaybeUninit};
 
 use strided_basic::StridedViewMut;
@@ -8,6 +9,25 @@ use tenferro_tensor::{
 
 use crate::buffer_pool::{BufferPool, PoolScalar, UninitCheckoutToken};
 use crate::{Error, Result};
+
+thread_local! {
+    static INJECTIVITY_VALIDATIONS: Cell<u64> = const { Cell::new(0) };
+}
+
+/// Record one destination-layout injectivity validation pass on this thread
+/// (tenferro-rs#2874 stage 3).
+#[doc(hidden)]
+pub fn count_injectivity_validation() {
+    INJECTIVITY_VALIDATIONS.with(|count| count.set(count.get() + 1));
+}
+
+/// Number of destination-layout injectivity validation passes recorded on this
+/// thread (tenferro-rs#2874 stage 3).
+#[doc(hidden)]
+#[must_use]
+pub fn injectivity_validation_count() -> u64 {
+    INJECTIVITY_VALIDATIONS.with(Cell::get)
+}
 
 fn checked_compact_strides(shape: &[usize]) -> Result<tenferro_tensor::StrideVec> {
     // Inline for common ranks: the output lease is taken on every allocated op.
@@ -105,6 +125,58 @@ impl<T: PoolScalar> PooledUninitOutput<T> {
         })
     }
 
+    /// Creates a compact, pooled full-overwrite destination from metadata that
+    /// was already validated at light-kernel build time (tenferro-rs#2874 stage 3).
+    ///
+    /// # Safety
+    ///
+    /// `shape`, `strides`, `len`, and `byte_len` must be consistent compact
+    /// column-major metadata for `T` (`len == product(shape)`,
+    /// `strides == col_major_strides(shape)`, `byte_len == len * size_of::<T>()`).
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::BackendSource`] if pool reservation fails.
+    pub unsafe fn new_prevalidated(
+        pool: &BufferPool,
+        shape: ShapeVec,
+        strides: tenferro_tensor::StrideVec,
+        len: usize,
+        byte_len: usize,
+    ) -> Result<Self> {
+        debug_assert_eq!(
+            checked_shape_product("pooled_uninit_output", "shape", &shape).ok(),
+            Some(len)
+        );
+        debug_assert_eq!(
+            checked_compact_strides(&shape).ok().as_ref(),
+            Some(&strides)
+        );
+        debug_assert_eq!(
+            Layout::array::<T>(len).ok().map(|layout| layout.size()),
+            Some(byte_len)
+        );
+        let mut pool = pool.checkout_handle();
+        let (data, checkout) =
+            <T as crate::buffer_pool::private::Sealed>::pool_acquire_uninit_tracked(
+                &mut pool, len,
+            )?;
+        debug_assert!(match checkout {
+            UninitCheckoutToken::Fresh { actual_capacity }
+            | UninitCheckoutToken::Reused { actual_capacity } => {
+                data.capacity() == actual_capacity
+            }
+        });
+        Ok(Self {
+            pool,
+            shape,
+            strides,
+            data,
+            checkout: Some(checkout),
+            byte_len,
+        })
+    }
+
     /// Borrows the destination as `MaybeUninit` elements.
     ///
     /// # Examples
@@ -135,11 +207,27 @@ impl<T: PoolScalar> PooledUninitOutput<T> {
     /// Returns `Error::BackendSource` if validated strided-view metadata is
     /// rejected.
     pub fn as_uninit_view_mut(&mut self) -> Result<StridedViewMut<'_, MaybeUninit<T>>> {
+        count_injectivity_validation();
         let shape = &self.shape;
         let strides = &self.strides;
         let data = &mut self.data;
         StridedViewMut::new(data, shape, strides, 0)
             .map_err(|err| Error::backend_source("pooled_uninit_output", err))
+    }
+
+    /// Borrows the prevalidated compact destination without re-running bounds
+    /// or injectivity checks (tenferro-rs#2874 stage 3).
+    ///
+    /// # Safety
+    ///
+    /// `self.shape` and `self.strides` must be valid compact column-major
+    /// metadata covering `self.data.len()`.
+    pub unsafe fn as_uninit_view_mut_unchecked(&mut self) -> StridedViewMut<'_, MaybeUninit<T>> {
+        let shape = &self.shape;
+        let strides = &self.strides;
+        let data = &mut self.data;
+        // SAFETY: caller proved compact metadata matches `data.len()`.
+        unsafe { StridedViewMut::new_unchecked(data, shape, strides, 0) }
     }
 
     #[cfg(test)]

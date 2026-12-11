@@ -23,8 +23,11 @@ thread_local! {
     static OPTIMIZER_RUNS: Cell<u64> = const { Cell::new(0) };
     static COMPACT_DIGESTS: Cell<u64> = const { Cell::new(0) };
     static EXACT_EQS: Cell<u64> = const { Cell::new(0) };
+    static RUNTIME_RUNS: Cell<u64> = const { Cell::new(0) };
     static CACHED_RUNS: Cell<u64> = const { Cell::new(0) };
     static DIRECT_RUNS: Cell<u64> = const { Cell::new(0) };
+    static LIGHT_KERNELS: Cell<u64> = const { Cell::new(0) };
+    static LIGHT_FALLBACKS: Cell<u64> = const { Cell::new(0) };
 }
 
 fn bump(counter: &'static std::thread::LocalKey<Cell<u64>>) {
@@ -75,6 +78,16 @@ pub(crate) fn exact_eq_count() -> u64 {
     read(&EXACT_EQS)
 }
 
+/// Count one full `Runtime::run` execution on this thread.
+pub(crate) fn count_runtime_run() {
+    bump(&RUNTIME_RUNS);
+}
+
+/// Full `Runtime::run` executions on this thread.
+pub(crate) fn runtime_run_count() -> u64 {
+    read(&RUNTIME_RUNS)
+}
+
 /// Count one `run_cached` execution taken from `run_direct` (not eligible).
 pub(crate) fn count_cached_run() {
     bump(&CACHED_RUNS);
@@ -85,6 +98,16 @@ pub(crate) fn count_direct_run() {
     bump(&DIRECT_RUNS);
 }
 
+/// Count one instruction executed through a pre-validated light kernel.
+pub(crate) fn count_light_kernel() {
+    bump(&LIGHT_KERNELS);
+}
+
+/// Count one instruction in a light program that fell back to standard dispatch.
+pub(crate) fn count_light_fallback() {
+    bump(&LIGHT_FALLBACKS);
+}
+
 /// `run_direct` calls that fell back to `run_cached` on this thread.
 pub(crate) fn cached_run_count() -> u64 {
     read(&CACHED_RUNS)
@@ -93,4 +116,14 @@ pub(crate) fn cached_run_count() -> u64 {
 /// `run_direct` calls that ran inline on this thread.
 pub(crate) fn direct_run_count() -> u64 {
     read(&DIRECT_RUNS)
+}
+
+/// Instructions executed through a pre-validated light kernel on this thread.
+pub(crate) fn light_kernel_count() -> u64 {
+    read(&LIGHT_KERNELS)
+}
+
+/// Instructions in a light program that fell back to standard dispatch on this thread.
+pub(crate) fn light_fallback_count() -> u64 {
+    read(&LIGHT_FALLBACKS)
 }

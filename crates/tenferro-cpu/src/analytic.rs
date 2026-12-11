@@ -15,7 +15,7 @@ use tenferro_tensor::{
 };
 use threadteam::Exec;
 
-trait UnaryAnalyticElem: Copy + Clone + One + Zero {
+pub(crate) trait UnaryAnalyticElem: Copy + Clone + One + Zero {
     fn exp_elem(self) -> Self;
     fn log_elem(self) -> Self;
     fn sin_elem(self) -> Self;
@@ -28,7 +28,7 @@ trait UnaryAnalyticElem: Copy + Clone + One + Zero {
 }
 
 /// Analytic functions defined only on the real floating dtypes.
-trait RealAnalyticElem: Copy + Clone {
+pub(crate) trait RealAnalyticElem: Copy + Clone {
     fn erf_elem(self) -> Self;
 }
 
@@ -47,11 +47,13 @@ impl RealAnalyticElem for f64 {
     }
 }
 
-trait PowElem: Copy + Clone + Zero {
+pub(crate) trait PowElem: Copy + Clone + Zero {
     fn pow_elem(self, exponent: Self) -> Self;
 }
 
-trait IntegerPowElem: PowElem + TensorScalar + PoolScalar + Send + Sync + 'static {
+pub(crate) trait IntegerPowElem:
+    PowElem + TensorScalar + PoolScalar + Send + Sync + 'static
+{
     fn is_negative_exponent(self) -> bool;
     fn wrapping_pow_nonnegative(self, exponent: Self) -> Self;
 }
@@ -376,12 +378,13 @@ fn unsupported_analytic_dtype_message(dtype: DType) -> String {
     )
 }
 
-fn require_cpu_capability(
+pub(crate) fn require_cpu_capability(
     op_kind: PrimitiveOpKind,
     op: &'static str,
     dtype: DType,
     axis: CapabilityAxis,
 ) -> crate::Result<()> {
+    crate::light_kernel::count_capability_lookup();
     tenferro_tensor::capability_entry(
         crate::cpu_capabilities(),
         BackendId::Cpu,

@@ -877,32 +877,60 @@ fn lookup_cost_report() {
     }
 }
 
-/// tenferro-rs#2874 stage 2: after warm-up, no node of an `exp` chain's
-/// backward takes the `Runtime::run_cached` envelope; every one runs direct.
+/// tenferro-rs#2874 stages 2–3: after warm-up, no node of an `exp` chain's
+/// backward takes the `Runtime::run_cached` envelope, every `exp` backward node
+/// hits a pre-validated light kernel with zero fallbacks, and the per-op
+/// capability-lookup and injectivity-validation counts during backward are 0.
 #[test]
 fn exp_chain_backward_takes_no_run_cached_envelope() {
     let ctx = EagerRuntime::new().unwrap();
-    let chain = |s: &mut crate::EagerSession<'_>, x: &EagerTensor| {
-        let mut y = s.exp(x)?;
-        for _ in 0..9 {
-            y = s.exp(&y)?;
-        }
-        Ok(y)
+    let run_backward = |n: usize, x: &EagerTensor| {
+        let mut engine = CpuEngine::serial();
+        let loss = ctx
+            .with_eager_session(&mut engine, |s| {
+                let mut y = s.exp(x)?;
+                for _ in 1..n {
+                    y = s.exp(&y)?;
+                }
+                s.reduce_sum(&y, None)
+            })
+            .unwrap();
+        let (d0, f0, h0, lf0, cap0, inj0) = (
+            tenferro_runtime::run_direct_count(),
+            tenferro_runtime::run_direct_fallback_count(),
+            tenferro_runtime::light_kernel_count(),
+            tenferro_runtime::light_fallback_count(),
+            tenferro_cpu::cpu_capability_lookup_count(),
+            tenferro_cpu::cpu_injectivity_validation_count(),
+        );
+        ctx.with_eager_session(&mut engine, |s| s.backward(&loss))
+            .unwrap();
+        (
+            tenferro_runtime::run_direct_count() - d0,
+            tenferro_runtime::run_direct_fallback_count() - f0,
+            tenferro_runtime::light_kernel_count() - h0,
+            tenferro_runtime::light_fallback_count() - lf0,
+            tenferro_cpu::cpu_capability_lookup_count() - cap0,
+            tenferro_cpu::cpu_injectivity_validation_count() - inj0,
+        )
     };
     let x = vec_f32(&ctx, &[0.01, 0.02, 0.03, 0.04]);
-    backward_of(&ctx, &x, chain); // warm-up: derives and prepares
-    let (d0, f0) = (
-        tenferro_runtime::run_direct_count(),
-        tenferro_runtime::run_direct_fallback_count(),
-    );
-    backward_of(&ctx, &x, chain);
+    let _ = run_backward(10, &x); // warm-up: derives, prepares, and builds light records
+    let (d10, f10, h10, lf10, cap10, inj10) = run_backward(10, &x);
+    let (d20, f20, h20, lf20, cap20, inj20) = run_backward(20, &x);
+    assert_eq!(f10, 0, "per-node run_cached calls (N=10)");
+    assert_eq!(f20, 0, "per-node run_cached calls (N=20)");
+    assert!(d10 >= 10, "every exp node and the sum run direct (N=10)");
+    assert!(d20 >= 20, "every exp node and the sum run direct (N=20)");
+    assert_eq!(h10, 10, "exact light kernel hits on 10-node exp backward");
+    assert_eq!(h20, 20, "exact light kernel hits on 20-node exp backward");
+    assert_eq!(lf10, 0, "no light fallbacks (N=10)");
+    assert_eq!(lf20, 0, "no light fallbacks (N=20)");
+    assert_eq!(cap10, 0, "0 capability lookups on warm exp backward (N=10)");
+    assert_eq!(cap20, 0, "0 capability lookups on warm exp backward (N=20)");
     assert_eq!(
-        tenferro_runtime::run_direct_fallback_count() - f0,
+        inj20 - inj10,
         0,
-        "per-node run_cached calls"
-    );
-    assert!(
-        tenferro_runtime::run_direct_count() - d0 >= 10,
-        "every exp node and the sum run direct"
+        "per-op injectivity validation passes on warm exp backward must be 0"
     );
 }

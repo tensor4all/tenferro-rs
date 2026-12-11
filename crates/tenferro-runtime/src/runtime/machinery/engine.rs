@@ -15,6 +15,7 @@ use tenferro_tensor::{AllocationDomainId, Engine, Tensor, TensorRead};
 
 use crate::error::{Error, ErrorPhase, Result};
 use crate::extension_cache::ExtensionCacheStore;
+use crate::runtime::machinery::light::{LightKernel, LightKernelRequest};
 use crate::runtime::{
     EngineId, EventDomainDriver, EventDomainRun, ExecutionContextIdentity,
     ImmediateEventDomainDriver,
@@ -243,6 +244,13 @@ pub trait ExecutionEngine: Engine {
     /// queued work failed or that the device cannot be synchronized.
     fn synchronize(&mut self) -> crate::Result<()> {
         Ok(())
+    }
+
+    /// Prepare a pre-validated light kernel for one instruction of a direct-call
+    /// program, or return `None` to keep standard dispatch (tenferro-rs#2874 stage 3).
+    #[doc(hidden)]
+    fn prepare_light_kernel(&mut self, _request: &LightKernelRequest<'_>) -> Option<LightKernel> {
+        None
     }
 
     /// Typed access for prepared operations that execute against the concrete
