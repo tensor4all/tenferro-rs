@@ -169,9 +169,9 @@ jobs:
             if cargo check -p tenferro-linalg --no-default-features --features "$features" 2> /tmp/linalg-empty.log; then
               echo "::error::tenferro-linalg with --features $features compiled; expected compile_error!"; exit 1
             fi
-            grep -qF \
-              -e 'needs at least one of the `dtype-f32` / `dtype-f64` features' \
-              -e 'cpueinsum has no `dtype-*` kernel family' \
+            grep -q \
+              -e "needs at least one of the .dtype-f32. / .dtype-f64. features" \
+              -e "cpueinsum has no .dtype-.. kernel family" \
               /tmp/linalg-empty.log || { cat /tmp/linalg-empty.log; echo "::error::--features $features failed with a different error"; exit 1; }
           done
       - name: Compiled-out dtypes report Unsupported (reduced build)
