@@ -131,8 +131,10 @@ pub enum SvdDriver {
     ///   `gesvdj` and measured `rel_recon = 3.113e-4` (tuning the `f32`
     ///   ceiling is tracked in #3058). Callers needing `rel_recon <= 1e-5` in
     ///   single precision should select explicit [`Self::QrBased`], which
-    ///   measured `<= 1e-5` on both `f32` and `c32` across
-    ///   `n = 16, 1024, 2048`.
+    ///   measured `rel_recon <= 1e-5` on both `f32` and `c32` across
+    ///   `n = 16, 1024, 2048` (singular-value `sigma_max_rel` vs CPU `faer`
+    ///   still exceeded `1e-5` on 3 `QrBased` cells: `f32` at `n = 1024`/`2048`
+    ///   and `c32` at `n = 2048`, up to `3.490e-5`).
     ///
     /// Per-dtype CUDA `Auto` heuristic (`max(m, n)`):
     /// - `f64`: [`Self::Jacobi`] for `max(m, n) <= 512`, else [`Self::QrBased`].
@@ -140,8 +142,9 @@ pub enum SvdDriver {
     /// - `c64`: [`Self::QrBased`] at all sizes (`gesvd` is both more accurate
     ///   and `1.13x`–`2.03x` faster than `gesvdj` at `n = 16` and `n >= 256`;
     ///   `gesvdj` was faster only at `n = 64` at `0.86x`).
-    /// - `c32`: [`Self::QrBased`] at all sizes (`gesvd` measured both faster
-    ///   and more accurate than `gesvdj` at `n = 1024` and `n = 2048`).
+    /// - `c32`: [`Self::QrBased`] at all sizes (in job `11054`, `gesvd` was
+    ///   both faster and more accurate than `gesvdj` at `n = 1024`,
+    ///   `151.8 ms` vs `170.7 ms`, and `n = 2048`, `553.9 ms` vs `775.2 ms`).
     ///
     /// Callers who prefer `gesvdj`'s speed at larger real sizes despite its
     /// higher reconstruction residual can opt into [`Self::Fast`].
@@ -149,8 +152,9 @@ pub enum SvdDriver {
     Auto,
     /// Speed-first automatic selection between [`Self::Jacobi`] and
     /// [`Self::QrBased`], trading `gesvdj`'s larger reconstruction residual at
-    /// large `n` (measured up to `1.2e-12` for `f64` and `6.417e-4` for `f32`
-    /// at `n = 2048`) for lower latency.
+    /// large `n` (in Slurm job `11054`, explicit `gesvdj` measured `rel_recon`
+    /// `6.417e-4` for `f32` at `n = 2048`, and `5.521e-13` / `1.177e-12` for
+    /// `f64` at `n = 1152` / `2048`) for lower latency.
     ///
     /// Like [`Self::Auto`], this is an empirical heuristic with no runtime
     /// residual check, and it never selects [`Self::Polar`], so small singular

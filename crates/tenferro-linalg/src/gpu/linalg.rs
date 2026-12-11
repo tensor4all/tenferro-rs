@@ -184,7 +184,9 @@ impl LinalgScalar for Complex64 {
 /// at `n = 16, 1024, 2048`). On `f64`/`c64` at `n = 2048`, `gesvd` measured
 /// `rel_recon` `1.4e-14`/`1.3e-14` vs `1.2e-12`/`4.1e-12` for `gesvdj`; on
 /// `f32` at `n = 1024`, `gesvdj` measured `3.113e-4` (follow-up: #3058), while
-/// explicit `QrBased` measured `<= 1e-5` on `f32`/`c32` across `16, 1024, 2048`.
+/// explicit `QrBased` measured `rel_recon <= 1e-5` on `f32`/`c32` across
+/// `16, 1024, 2048` (`sigma_max_rel` vs CPU `faer` still exceeded `1e-5` on
+/// `f32` at `1024`/`2048` and `c32` at `2048`, up to `3.490e-5`).
 const AUTO_GESVDJ_MAX_DIM_F64: usize = 512;
 const AUTO_GESVDJ_MAX_DIM_F32: usize = 1024;
 const AUTO_GESVDJ_MAX_DIM_C64: usize = 0;
@@ -260,7 +262,10 @@ fn svd_fast_gesvdj_max_dim(dtype: CudaDataType) -> usize {
 ///   comparable to the spectrum (measured `808.69` for a `256x256` `f32`
 ///   matrix of rank 64 whose `smax` is `1.42e2`, #2182), so an explicit
 ///   single-precision call there fails rather than returning the perturbed
-///   values.
+///   values. The guard also rejects large dense inputs (in PR #3057 job 11054,
+///   dense `f32` at `n = 2048` failed the `h_err_sigma` guard with
+///   `BackendFailure`, and dense `c64` at `n = 2048` hit `RuntimeState` on the
+///   workspace pending-resource budget).
 /// - `Polar` accuracy is input-dependent, not uniformly worse. On ten-decade
 ///   spectra built as `U diag(s) Vᴴ` it was the most accurate of the three on an
 ///   A100 and `0.39x`-`0.46x` the time of `gesvd`; on a circulant-like matrix

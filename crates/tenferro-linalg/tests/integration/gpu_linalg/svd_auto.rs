@@ -1,6 +1,6 @@
-//! CUDA SVD validation for #2182: the default `SvdDriver::Auto` path at
-//! `min(m, n) >= 256` (which stays accuracy-preserving), the default
-//! pseudoinverse cutoff on a rank-deficient spectrum, and the explicit
+//! CUDA SVD validation for #2182 and #3056: the default `SvdDriver::Auto`
+//! per-dtype heuristic at `min(m, n) >= 256` (never selecting `Xgesvdp`), the
+//! default pseudoinverse cutoff on a rank-deficient spectrum, and the explicit
 //! `Xgesvdp` `h_err_sigma` guard.
 //!
 //! These are hardware-gated (`#[ignore]`) and registered in
@@ -150,6 +150,9 @@ fn spectrum_matrix(n: usize, s: &[f64]) -> Tensor {
 
 fn dtype_tolerance(dtype: DType) -> f64 {
     match dtype {
+        // Covers shapes up to max_dim = 512 below; f32 at n = 1024 (Auto ->
+        // gesvdj) measured rel_recon = 3.113e-4 in PR #3057 job 11054 (#3058),
+        // so n = 1024 is deliberately omitted from that table.
         DType::F32 | DType::C32 => 3.0e-4,
         DType::F64 | DType::C64 => 1.0e-10,
         other => panic!("no SVD tolerance for {other:?}"),

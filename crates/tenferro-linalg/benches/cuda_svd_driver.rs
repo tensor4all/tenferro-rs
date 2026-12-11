@@ -34,7 +34,12 @@
 //!
 //! A `(driver, dtype)` pair the library reports as a typed
 //! [`ErrorKind::Unsupported`] is skipped with a printed line rather than a
-//! panic; any other failure is fatal.
+//! panic. For explicit [`SvdDriver::Polar`] (`Xgesvdp`), typed
+//! [`ErrorKind::BackendFailure`] (cuSOLVER `h_err_sigma` guard, e.g. dense
+//! `f32` at `n = 2048`) and [`ErrorKind::RuntimeState`] (pending-resource
+//! budget exceeded by `Xgesvdp`'s workspace, e.g. dense `c64` at `n = 2048`)
+//! are likewise skipped with a printed line so the preamble and timing groups
+//! complete for the remaining arms. Any other failure is fatal.
 //!
 //! Arms: drivers `Auto`, `Fast`, `Jacobi`, `QrBased`, `Polar`; orders 64, 256,
 //! 512, 1024, 1536, 2048; dtypes `f32`, `f64`, `c32`, `c64`. The Criterion
@@ -402,7 +407,14 @@ fn bench_svd_driver(c: &mut Criterion) {
                 &matrix.device,
                 options,
             ) {
-                Err(error) if error.kind() == ErrorKind::Unsupported => {
+                Err(error)
+                    if error.kind() == ErrorKind::Unsupported
+                        || (driver == SvdDriver::Polar
+                            && matches!(
+                                error.kind(),
+                                ErrorKind::BackendFailure | ErrorKind::RuntimeState
+                            )) =>
+                {
                     eprintln!("skip {label}: {error}");
                 }
                 Err(error) => panic!("{label}: {error}"),
