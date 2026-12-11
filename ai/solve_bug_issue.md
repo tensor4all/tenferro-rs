@@ -352,9 +352,11 @@ only when GitHub reports a conflict with its base:
 7. Resume monitoring.
 
 You are allowed to perform this conflict-resolution rebase or merge without user
-confirmation. After the merge, whoever merged watches the push CI on `main` for
-that merge commit: if it is red, fix it at once, and revert the PR if `main` is
-not green again within one hour.
+confirmation.
+
+After any merge (not only a conflict-resolution merge), whoever merged watches
+the push CI on `main` for that merge commit: if it is red, fix it at once, and
+revert the PR if `main` is not green again within one hour.
 
 ## Timeout Behavior
 
