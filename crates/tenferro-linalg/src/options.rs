@@ -114,15 +114,25 @@ pub enum SvdDriver {
     ///
     /// On the CUDA provider, `Auto` is an empirical per-dtype threshold
     /// heuristic between [`Self::Jacobi`] (`gesvdj`) and [`Self::QrBased`]
-    /// (`gesvd`) derived from the A100-SXM4-40GB measurements in #3056
-    /// (measured square sizes `n = 16, 64, 256, 512, 1024, 1152, 2048` for
-    /// `f64`, `c64`, and `f32`; `c32` unmeasured). `Auto` does **not** perform
-    /// a runtime residual check or enforce a numerical error bound on the GPU
-    /// path (only explicit [`Self::Polar`] checks cuSOLVER's `h_err_sigma`).
-    /// In #3056, `gesvdj`'s reconstruction error grew with `n`, reaching
-    /// `1.2e-12` (`f64`) and `4.1e-12` (`c64`) at `n = 2048` versus `1.4e-14`
-    /// and `1.3e-14` for `gesvd`; the ceilings below conservatively switch to
-    /// `gesvd` before large-`n` Jacobi residual growth.
+    /// (`gesvd`), **not** a runtime-enforced accuracy contract (only explicit
+    /// [`Self::Polar`] performs a runtime check via cuSOLVER's `h_err_sigma`).
+    ///
+    /// It is informed by the A100-SXM4-40GB sweep in #3056 (square sizes
+    /// `n = 16, 64, 256, 512, 1024, 1152, 2048` for `f64`, `c64`, and `f32`)
+    /// and the `primerose` A100 80GB PCIe sweep (Slurm job `11054`,
+    /// `f64`/`c64` at `n = 16, 256, 1024, 1152, 2048` and `f32`/`c32` at
+    /// `n = 16, 1024, 2048`; see
+    /// <https://github.com/tensor4all/tenferro-rs/pull/3057#issuecomment-7605484961>):
+    /// - Double precision (`f64`/`c64`): `Auto` routes large `f64` and all
+    ///   `c64` to `gesvd`, measuring `rel_recon` `1.4e-14` (`f64`) and
+    ///   `1.3e-14` (`c64`) at `n = 2048`, versus `1.2e-12` and `4.1e-12` under
+    ///   explicit `gesvdj`.
+    /// - Single precision (`f32`/`c32`): at `n = 1024`, `f32` `Auto` selects
+    ///   `gesvdj` and measured `rel_recon = 3.113e-4` (tuning the `f32`
+    ///   ceiling is tracked in #3058). Callers needing `rel_recon <= 1e-5` in
+    ///   single precision should select explicit [`Self::QrBased`], which
+    ///   measured `<= 1e-5` on both `f32` and `c32` across
+    ///   `n = 16, 1024, 2048`.
     ///
     /// Per-dtype CUDA `Auto` heuristic (`max(m, n)`):
     /// - `f64`: [`Self::Jacobi`] for `max(m, n) <= 512`, else [`Self::QrBased`].
@@ -130,8 +140,8 @@ pub enum SvdDriver {
     /// - `c64`: [`Self::QrBased`] at all sizes (`gesvd` is both more accurate
     ///   and `1.13x`–`2.03x` faster than `gesvdj` at `n = 16` and `n >= 256`;
     ///   `gesvdj` was faster only at `n = 64` at `0.86x`).
-    /// - `c32`: [`Self::QrBased`] at all sizes (conservative default; complex
-    ///   Jacobi shares `c64`'s rotation overhead and was not in #3056's sweep).
+    /// - `c32`: [`Self::QrBased`] at all sizes (`gesvd` measured both faster
+    ///   and more accurate than `gesvdj` at `n = 1024` and `n = 2048`).
     ///
     /// Callers who prefer `gesvdj`'s speed at larger real sizes despite its
     /// higher reconstruction residual can opt into [`Self::Fast`].
@@ -139,8 +149,8 @@ pub enum SvdDriver {
     Auto,
     /// Speed-first automatic selection between [`Self::Jacobi`] and
     /// [`Self::QrBased`], trading `gesvdj`'s larger reconstruction residual at
-    /// large `n` (reported up to `1.2e-12` for `f64` at `n = 2048` in #3056)
-    /// for lower latency.
+    /// large `n` (measured up to `1.2e-12` for `f64` and `6.417e-4` for `f32`
+    /// at `n = 2048`) for lower latency.
     ///
     /// Like [`Self::Auto`], this is an empirical heuristic with no runtime
     /// residual check, and it never selects [`Self::Polar`], so small singular
@@ -151,7 +161,7 @@ pub enum SvdDriver {
     /// - `f32`: [`Self::Jacobi`] for `max(m, n) <= 2048`, else [`Self::QrBased`].
     /// - `c64`, `c32`: [`Self::QrBased`] at all sizes (`gesvd` is faster than
     ///   `gesvdj` on `c64` at `n = 16` and `n >= 256`, with `gesvdj` faster
-    ///   only at `n = 64` at `0.86x`; `c32` is unmeasured).
+    ///   only at `n = 64` at `0.86x`, and faster on `c32` at `n = 1024, 2048`).
     Fast,
     /// One-sided Jacobi rotations: the accurate family for small and medium
     /// orders, and more work than [`Self::QrBased`] on large or wide spectra.

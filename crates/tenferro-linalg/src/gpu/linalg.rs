@@ -177,12 +177,14 @@ impl LinalgScalar for Complex64 {
 
 /// Per-dtype maximum `max(m, n)` for `gesvdj` under `SvdDriver::Auto` (#3056).
 ///
-/// Empirical heuristic derived from the #3056 A100-SXM4-40GB sweep (`n = 16,
-/// 64, 256, 512, 1024, 1152, 2048` for `f64`/`c64`/`f32`; `c32` unmeasured),
-/// with no runtime residual check on the `Auto` path. In #3056, `gesvdj`
-/// reconstruction error reached `1.2e-12` (`f64`) / `4.1e-12` (`c64`) at
-/// `n = 2048` vs `1.4e-14` / `1.3e-14` for `gesvd`, and `gesvd` beat `gesvdj`
-/// on `c64` at `n = 16` and `n >= 256`.
+/// Empirical heuristic (not a runtime-enforced error contract) informed by the
+/// #3056 A100-SXM4-40GB sweep (`n = 16, 64, 256, 512, 1024, 1152, 2048` for
+/// `f64`/`c64`/`f32`) and the `primerose` A100 80GB PCIe sweep (PR #3057,
+/// Slurm job 11054: `f64`/`c64` at `n = 16, 256, 1024, 1152, 2048`, `f32`/`c32`
+/// at `n = 16, 1024, 2048`). On `f64`/`c64` at `n = 2048`, `gesvd` measured
+/// `rel_recon` `1.4e-14`/`1.3e-14` vs `1.2e-12`/`4.1e-12` for `gesvdj`; on
+/// `f32` at `n = 1024`, `gesvdj` measured `3.113e-4` (follow-up: #3058), while
+/// explicit `QrBased` measured `<= 1e-5` on `f32`/`c32` across `16, 1024, 2048`.
 const AUTO_GESVDJ_MAX_DIM_F64: usize = 512;
 const AUTO_GESVDJ_MAX_DIM_F32: usize = 1024;
 const AUTO_GESVDJ_MAX_DIM_C64: usize = 0;
