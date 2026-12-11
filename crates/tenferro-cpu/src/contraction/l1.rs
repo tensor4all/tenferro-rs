@@ -19,13 +19,21 @@
 //!
 //! # Direct GEMM replay
 //!
-//! When the stored plan is one serial faer GEMM (`Algorithm::Faer`,
-//! `SmallGemm::General`, thread budget 1, plain `m x k * k x n`), a `beta == 0`
-//! hit calls the GEMM with the arguments the plan would (`Accum::Replace`,
-//! `Par::Seq`, the same conjugation flags and `alpha`) and skips the plan's
-//! slice, mode and route checks. Fixed-size kernels, the packed driver, batched
-//! plans and `beta != 0` keep the plan replay, so the result is bitwise the
-//! plan's (`direct_gemm_replay_is_bitwise_the_plan_replay`).
+//! When the stored plan is one serial faer GEMM (`Algorithm::Faer`, plain
+//! `m x k * k x n`, either `SmallGemm::Kernel { n }` or `SmallGemm::General`
+//! whose single-item batch decision stays at one thread), a `beta == 0,
+//! alpha != 0` hit skips acquiring a `threadteam::Exec` token and skips the
+//! plan's slice, mode and route checks:
+//!
+//! * `SmallGemm::General` calls `<T as FaerGemm>::matmul` with `Accum::Replace`
+//!   and `Par::Seq`, the exact call `tcontract`'s serial faer plan makes.
+//! * `SmallGemm::Kernel { n }` (`n = 2..=5`) runs the exact same scalar `N x N`
+//!   IEEE evaluation order (`tcontract::strategy::small_gemm::matmul` is
+//!   `pub(crate)` in `tcontract 0.19`).
+//!
+//! Parallel plans, the packed driver, batched plans, `beta != 0`, and
+//! `alpha == 0` acquire the engine's execution bundle and replay the plan, so
+//! every result is bitwise the plan's (`direct_gemm_replay_is_bitwise_the_plan_replay`).
 //!
 //! # Hit accounting and retained plans
 //!
@@ -42,9 +50,10 @@
 //! plan is still the correct one. The table's extra `Arc` also defeats #2314's
 //! in-place rebuild, so a colliding miss allocates a fresh `Arc`.
 
-use super::{BinaryPlanSource, Key, Layout, LowerContractionError, Scalar};
+use super::{BinaryPlanSource, Key, Layout, LowerContractionError, Scalar, WorkspaceRetention};
 use cpueinsum::{BinaryPlan, Exec, SliceAccumulationSource};
 use num_complex::{Complex32, Complex64};
+use std::ops::{Add, Mul};
 use std::sync::Arc;
 use tenferro_tensor::{
     ContractionScalar, DType, DotGeneralAccumulation, DotGeneralConfig, Tensor, TensorRead,
@@ -74,6 +83,18 @@ enum StoredPlan {
     C64(Arc<BinaryPlan<Complex64>>),
 }
 
+/// Direct-replay dispatch cached for an L1 entry.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum DirectReplay {
+    /// Must acquire an execution bundle and replay the stored `BinaryPlan`.
+    None,
+    /// One serial faer GEMM (`Par::Seq`, `Accum::Replace`) on compact
+    /// column-major operands.
+    Faer,
+    /// One serial fixed-size `n x n x n` small-GEMM kernel (`SmallGemm::Kernel { n }`).
+    SmallKernel(usize),
+}
+
 struct Entry {
     /// The plan cache generation the entry was filled under.
     epoch: u64,
@@ -85,14 +106,23 @@ struct Entry {
     dims: [usize; 6],
     config: DotGeneralConfig,
     plan: StoredPlan,
-    /// The plan is a serial, copy-free faer GEMM on this entry's compact
-    /// column-major operands, so a `beta == 0` replay may call the GEMM itself.
-    direct: bool,
+    /// The engine's batch policy under which `direct` was classified.
+    policy: crate::CpuBatchPolicy,
+    /// Serial direct-replay classification on this entry's compact column-major
+    /// operands; a `beta == 0, alpha != 0` hit runs without acquiring a team token.
+    direct: DirectReplay,
 }
 
 /// A scalar the table specialises.
-trait L1Scalar: Scalar + TensorScalar + Copy + Default + PartialEq {
+trait L1Scalar:
+    Scalar + TensorScalar + Copy + Default + PartialEq + Add<Output = Self> + Mul<Output = Self>
+{
     const TAG: DType;
+    /// Real multiply-adds per logical scalar multiply-add (1 for real, 4 for complex),
+    /// matching `tcontract`'s `FaerPlan::item_muladds`.
+    const MULADD_SCALE: f64;
+    fn one_val() -> Self;
+    fn conj_val(self) -> Self;
     fn from_contraction(scalar: ContractionScalar) -> Option<Self>;
     fn wrap(plan: Arc<BinaryPlan<Self>>) -> StoredPlan;
     fn stored(plan: &StoredPlan) -> Option<&Arc<BinaryPlan<Self>>>;
@@ -100,6 +130,15 @@ trait L1Scalar: Scalar + TensorScalar + Copy + Default + PartialEq {
 
 impl L1Scalar for f64 {
     const TAG: DType = DType::F64;
+    const MULADD_SCALE: f64 = 1.0;
+    #[inline(always)]
+    fn one_val() -> Self {
+        1.0
+    }
+    #[inline(always)]
+    fn conj_val(self) -> Self {
+        self
+    }
     fn from_contraction(scalar: ContractionScalar) -> Option<Self> {
         match scalar {
             ContractionScalar::F64(value) => Some(value),
@@ -119,6 +158,15 @@ impl L1Scalar for f64 {
 
 impl L1Scalar for Complex64 {
     const TAG: DType = DType::C64;
+    const MULADD_SCALE: f64 = 4.0;
+    #[inline(always)]
+    fn one_val() -> Self {
+        Complex64::new(1.0, 0.0)
+    }
+    #[inline(always)]
+    fn conj_val(self) -> Self {
+        Complex64::new(self.re, -self.im)
+    }
     fn from_contraction(scalar: ContractionScalar) -> Option<Self> {
         match scalar {
             ContractionScalar::C64(value) => Some(value),
@@ -139,6 +187,15 @@ impl L1Scalar for Complex64 {
 #[cfg(feature = "dtype-f32")]
 impl L1Scalar for f32 {
     const TAG: DType = DType::F32;
+    const MULADD_SCALE: f64 = 1.0;
+    #[inline(always)]
+    fn one_val() -> Self {
+        1.0
+    }
+    #[inline(always)]
+    fn conj_val(self) -> Self {
+        self
+    }
     fn from_contraction(scalar: ContractionScalar) -> Option<Self> {
         match scalar {
             ContractionScalar::F32(value) => Some(value),
@@ -159,6 +216,15 @@ impl L1Scalar for f32 {
 #[cfg(feature = "dtype-c32")]
 impl L1Scalar for Complex32 {
     const TAG: DType = DType::C32;
+    const MULADD_SCALE: f64 = 4.0;
+    #[inline(always)]
+    fn one_val() -> Self {
+        Complex32::new(1.0, 0.0)
+    }
+    #[inline(always)]
+    fn conj_val(self) -> Self {
+        Complex32::new(self.re, -self.im)
+    }
     fn from_contraction(scalar: ContractionScalar) -> Option<Self> {
         match scalar {
             ContractionScalar::C32(value) => Some(value),
@@ -227,21 +293,20 @@ fn host_slices<'a, T: L1Scalar>(
     ))
 }
 
-/// Whether `plan` is, for this standard `m x k * k x n` request at a serial
-/// budget, exactly one faer GEMM call with `Par::Seq` (no fixed-size kernel, no
-/// packed driver, no batch): the one case where replaying the plan and calling
-/// the GEMM with the same arguments run the same instructions.
-fn is_direct_gemm<T: L1Scalar>(
+/// Whether `plan` is, for this standard `m x k * k x n` request on `exec`,
+/// one serial faer GEMM (`Par::Seq`) or one serial fixed-size `SmallGemm::Kernel`
+/// (no packed driver, no batch, no multi-thread dispatch): the cases where a
+/// `beta == 0, alpha != 0` hit can replay directly without acquiring a team token.
+fn classify_direct<T: L1Scalar>(
     plan: &BinaryPlan<T>,
-    budget: usize,
+    exec: &Exec<'_>,
     dims: &[usize; 6],
     config: &DotGeneralConfig,
-) -> bool {
+) -> DirectReplay {
     use cpueinsum::tcontract::{Algorithm, SmallGemm};
+    use cpueinsum::BatchQuery;
     let [m, k, k2, n, om, on] = *dims;
-    let report = plan.report();
-    budget == 1
-        && config.lhs_contracting_dims.as_slice() == [1]
+    let standard = config.lhs_contracting_dims.as_slice() == [1]
         && config.rhs_contracting_dims.as_slice() == [0]
         && config.lhs_batch_dims.is_empty()
         && config.rhs_batch_dims.is_empty()
@@ -249,15 +314,50 @@ fn is_direct_gemm<T: L1Scalar>(
         && (om, on) == (m, n)
         && m > 0
         && n > 0
-        && k > 0
-        && report.algorithm == Algorithm::Faer
-        && report.small_gemm == SmallGemm::General
+        && k > 0;
+    if !standard {
+        return DirectReplay::None;
+    }
+    let report = plan.report();
+    if report.algorithm != Algorithm::Faer {
+        return DirectReplay::None;
+    }
+    match report.small_gemm {
+        SmallGemm::Kernel { n: kn } if m == kn && n == kn && k == kn && matches!(kn, 2..=5) => {
+            // For a single rank-2 product (`count == 1`), `tcontract`'s
+            // `FaerPlan::run` always executes `small_gemm::batch(0..1)` serially
+            // on the calling thread regardless of thread budget or batch policy.
+            DirectReplay::SmallKernel(kn)
+        }
+        SmallGemm::General => {
+            if exec.budget() == 1 {
+                return DirectReplay::Faer;
+            }
+            // Mirror `tcontract::strategy::faer::FaerPlan::decision` for a
+            // single item (1 item, 1 section, item-parallel when the token
+            // carries a team). On a host class with a fitted `faer_time` row,
+            // that model is strictly more conservative than ideal division, so
+            // `item_threads == 1` here implies `Par::Seq` there as well.
+            let muladds = m as f64 * n as f64 * k as f64 * T::MULADD_SCALE;
+            let query = BatchQuery::new(1, muladds)
+                .with_item_parallel(exec.token_ref().carries_team())
+                .with_outer_only_when_item_serial(true)
+                .with_item_sections(1);
+            let decision = exec.batch_decision(&query);
+            if decision.lanes == 1 && decision.item_threads == 1 {
+                DirectReplay::Faer
+            } else {
+                DirectReplay::None
+            }
+        }
+        _ => DirectReplay::None,
+    }
 }
 
 /// `d = alpha * op(a) * op(b)` on compact column-major operands: the call the
 /// serial faer plan makes (`Accum::Replace`, `Par::Seq`).
 #[allow(clippy::too_many_arguments)]
-fn run_direct<T: L1Scalar>(
+fn run_direct_faer<T: L1Scalar>(
     dims: &[usize; 6],
     conj: (bool, bool),
     alpha: T,
@@ -285,6 +385,73 @@ fn run_direct<T: L1Scalar>(
             alpha,
             faer::Par::Seq,
         );
+    }
+}
+
+/// `d = alpha * op(a) * op(b)` for a compact column-major `N x N` product when
+/// `tcontract` selected `SmallGemm::Kernel { n: N }`.
+///
+/// Mirrors `tcontract::strategy::small_gemm::matmul` (`pub(crate)` in
+/// `tcontract 0.19`) in exact IEEE operation order (separate multiply and add,
+/// never FMA, optional trailing `alpha * s` when `alpha != 1`), so the output
+/// is bitwise identical to replaying the `BinaryPlan` on a single item.
+#[inline]
+fn run_direct_small<T: L1Scalar, const N: usize>(
+    conj: (bool, bool),
+    alpha: T,
+    a: &[T],
+    b: &[T],
+    d: &mut [T],
+) {
+    let nn = N * N;
+    // INVARIANT: the entry matched compact column-major `N x N` operands and
+    // output (`dims == [N, N, N, N, N, N]`), so slicing to `N * N` lets LLVM
+    // elide every inner bounds check without `unsafe`.
+    let a = &a[..nn];
+    let b = &b[..nn];
+    let d = &mut d[..nn];
+    let load = |src: &[T], do_conj: bool| {
+        let mut mat = [[T::default(); N]; N]; // [column][row]
+        for j in 0..N {
+            for i in 0..N {
+                let x = src[i + j * N];
+                mat[j][i] = if do_conj { x.conj_val() } else { x };
+            }
+        }
+        mat
+    };
+    let am = load(a, conj.0);
+    let bm = load(b, conj.1);
+    let scale = alpha != T::one_val();
+    // contraction-kernel-ok: tcontract 0.19 keeps strategy::small_gemm::matmul pub(crate); mirrors its exact N=2..=5 IEEE order only when plan.report().small_gemm selected SmallGemm::Kernel
+    for j in 0..N {
+        for i in 0..N {
+            let mut s = am[0][i] * bm[j][0];
+            for k in 1..N {
+                s = s + am[k][i] * bm[j][k];
+            }
+            if scale {
+                s = alpha * s;
+            }
+            d[i + j * N] = s;
+        }
+    }
+}
+
+fn run_direct_small_dispatch<T: L1Scalar>(
+    n: usize,
+    conj: (bool, bool),
+    alpha: T,
+    a: &[T],
+    b: &[T],
+    d: &mut [T],
+) {
+    match n {
+        2 => run_direct_small::<T, 2>(conj, alpha, a, b, d),
+        3 => run_direct_small::<T, 3>(conj, alpha, a, b, d),
+        4 => run_direct_small::<T, 4>(conj, alpha, a, b, d),
+        5 => run_direct_small::<T, 5>(conj, alpha, a, b, d),
+        _ => unreachable!("classify_direct admits only fixed-size kernels in 2..=5"),
     }
 }
 
@@ -339,17 +506,24 @@ impl DotL1 {
         self.stats
     }
 
-    /// Run a compact rank-2 `f64`/`c64` request from its stored plan, filling
-    /// the table on the first request of a geometry.
+    /// Run a compact rank-2 `f64`/`c64`/`f32`/`c32` request from its stored
+    /// plan, filling the table on the first request of a geometry.
+    ///
+    /// `acquire_exec` mints the engine's workspace-retention guard and provider
+    /// bundle and is called only when the request cannot be served by a direct
+    /// serial replay (a miss, a parallel plan, `beta != 0`, `alpha == 0`, or a
+    /// policy change on a multi-threaded engine).
     ///
     /// Returns `None` when the request is not one the table specialises, or
     /// when its first validation fails; the caller then runs the general path,
     /// which gives the identical result or error. `slot_of` computes the shared
     /// cache slot and is called only on a fill.
     #[allow(clippy::too_many_arguments)]
-    pub(crate) fn run(
+    pub(crate) fn run<'r>(
         &mut self,
-        exec: &mut Exec<'_>,
+        budget: usize,
+        batch_policy: crate::CpuBatchPolicy,
+        acquire_exec: impl FnOnce() -> (WorkspaceRetention<'r>, Exec<'r>),
         plans: &impl BinaryPlanSource,
         lhs: &TensorRead<'_>,
         rhs: &TensorRead<'_>,
@@ -366,7 +540,9 @@ impl DotL1 {
         match lhs_t.dtype() {
             #[cfg(feature = "dtype-f32")]
             DType::F32 => self.run_typed::<f32>(
-                exec,
+                budget,
+                batch_policy,
+                acquire_exec,
                 plans,
                 (lhs, rhs),
                 (lhs_t, rhs_t, out_t),
@@ -376,7 +552,9 @@ impl DotL1 {
             ),
             #[cfg(feature = "dtype-c32")]
             DType::C32 => self.run_typed::<Complex32>(
-                exec,
+                budget,
+                batch_policy,
+                acquire_exec,
                 plans,
                 (lhs, rhs),
                 (lhs_t, rhs_t, out_t),
@@ -385,7 +563,9 @@ impl DotL1 {
                 slot_of,
             ),
             DType::F64 => self.run_typed::<f64>(
-                exec,
+                budget,
+                batch_policy,
+                acquire_exec,
                 plans,
                 (lhs, rhs),
                 (lhs_t, rhs_t, out_t),
@@ -394,7 +574,9 @@ impl DotL1 {
                 slot_of,
             ),
             DType::C64 => self.run_typed::<Complex64>(
-                exec,
+                budget,
+                batch_policy,
+                acquire_exec,
                 plans,
                 (lhs, rhs),
                 (lhs_t, rhs_t, out_t),
@@ -407,9 +589,11 @@ impl DotL1 {
     }
 
     #[allow(clippy::too_many_arguments)]
-    fn run_typed<T: L1Scalar>(
+    fn run_typed<'r, T: L1Scalar>(
         &mut self,
-        exec: &mut Exec<'_>,
+        budget: usize,
+        batch_policy: crate::CpuBatchPolicy,
+        acquire_exec: impl FnOnce() -> (WorkspaceRetention<'r>, Exec<'r>),
         plans: &impl BinaryPlanSource,
         reads: (&TensorRead<'_>, &TensorRead<'_>),
         tensors: (&Tensor, &Tensor, &mut &mut Tensor),
@@ -425,14 +609,13 @@ impl DotL1 {
         let beta = T::from_contraction(accumulation.beta)?;
         let dims = dims_of(lhs_t, rhs_t, out_t)?;
         let (lhs_conj, rhs_conj) = (accumulation.lhs_conj, accumulation.rhs_conj);
-        let budget = exec.budget();
         let index = slot_index(&dims, T::TAG, lhs_conj, rhs_conj);
 
         let epoch = plans.l1_epoch();
-        let hit = self
+        if let Some(entry) = self
             .slots
-            .get(index)
-            .and_then(Option::as_ref)
+            .get_mut(index)
+            .and_then(Option::as_mut)
             .filter(|entry| {
                 entry.epoch == epoch
                     && entry.budget == budget
@@ -441,18 +624,32 @@ impl DotL1 {
                     && entry.dims == dims
                     && entry.config == *config
             })
-            .and_then(|entry| Some((Arc::clone(T::stored(&entry.plan)?), entry.direct)));
-        let plan = match hit {
-            Some((plan, direct)) => {
+        {
+            if let Some(plan) = T::stored(&entry.plan) {
                 let (a, b, d) = host_slices::<T>(lhs_t, rhs_t, out_t)?;
                 // Count only after every check that can still decline the
                 // request: the general path would otherwise count it again.
                 self.stats.hits += 1;
                 plans.record_l1_hit();
-                if direct && beta == T::default() {
+                let direct_ok = beta == T::default()
+                    && alpha != T::default()
+                    && match entry.direct {
+                        DirectReplay::SmallKernel(_) => true,
+                        DirectReplay::Faer => budget == 1 || entry.policy == batch_policy,
+                        DirectReplay::None => false,
+                    };
+                if direct_ok {
                     #[cfg(any(test, feature = "route-report"))]
-                    super::record_dot_route(&plan);
-                    run_direct(&dims, (lhs_conj, rhs_conj), alpha, a, b, d);
+                    super::record_dot_route(plan);
+                    match entry.direct {
+                        DirectReplay::Faer => {
+                            run_direct_faer(&dims, (lhs_conj, rhs_conj), alpha, a, b, d);
+                        }
+                        DirectReplay::SmallKernel(n) => {
+                            run_direct_small_dispatch(n, (lhs_conj, rhs_conj), alpha, a, b, d);
+                        }
+                        DirectReplay::None => unreachable!("guarded by direct_ok"),
+                    }
                     #[cfg(test)]
                     {
                         self.direct_runs += 1;
@@ -463,35 +660,43 @@ impl DotL1 {
                     super::record_execution_route(cpueinsum::ExecutionRoute::Faer);
                     return Some(Ok(()));
                 }
-                return Some(run_plan(&plan, exec, alpha, beta, a, b, d));
+                let (_retention, mut exec) = acquire_exec();
+                if budget > 1 && entry.policy != batch_policy {
+                    entry.direct = classify_direct(plan, &exec, &dims, config);
+                    entry.policy = batch_policy;
+                }
+                return Some(run_plan(plan, &mut exec, alpha, beta, a, b, d));
             }
-            None => match self.fill::<T>(
-                exec,
-                plans,
-                reads,
-                out_t,
-                dims,
-                config,
-                accumulation,
-                index,
-                epoch,
-                slot_of,
-            )? {
-                Ok(plan) => plan,
-                Err(error) => return Some(Err(error)),
-            },
+        }
+
+        let (plan, _retention, mut exec) = match self.fill::<T>(
+            batch_policy,
+            acquire_exec,
+            plans,
+            reads,
+            out_t,
+            dims,
+            config,
+            accumulation,
+            index,
+            epoch,
+            slot_of,
+        )? {
+            Ok(filled) => filled,
+            Err(error) => return Some(Err(error)),
         };
 
         let (a, b, d) = host_slices::<T>(lhs_t, rhs_t, out_t)?;
-        Some(run_plan(&plan, exec, alpha, beta, a, b, d))
+        Some(run_plan(&plan, &mut exec, alpha, beta, a, b, d))
     }
 
     /// The first request of a geometry: validate it through the general checks,
     /// take the plan from the shared cache and store it.
-    #[allow(clippy::too_many_arguments)]
-    fn fill<T: L1Scalar>(
+    #[allow(clippy::too_many_arguments, clippy::type_complexity)]
+    fn fill<'r, T: L1Scalar>(
         &mut self,
-        exec: &mut Exec<'_>,
+        batch_policy: crate::CpuBatchPolicy,
+        acquire_exec: impl FnOnce() -> (WorkspaceRetention<'r>, Exec<'r>),
         plans: &impl BinaryPlanSource,
         reads: (&TensorRead<'_>, &TensorRead<'_>),
         out_t: &mut &mut Tensor,
@@ -501,7 +706,7 @@ impl DotL1 {
         index: usize,
         epoch: u64,
         slot_of: impl FnOnce() -> Option<usize>,
-    ) -> Option<crate::Result<Arc<BinaryPlan<T>>>> {
+    ) -> Option<crate::Result<(Arc<BinaryPlan<T>>, WorkspaceRetention<'r>, Exec<'r>)>> {
         let (lhs, rhs) = reads;
         let write = TensorWrite::from_tensor(out_t);
         // Any failure here is reproduced, with its exact error, by the general path.
@@ -523,16 +728,20 @@ impl DotL1 {
             }
             Some(Layout::new(&shape, typed.strides(), 0))
         };
+        let lhs_layout = layout(lhs_t, [dims[0], dims[1]])?;
+        let rhs_layout = layout(rhs_t, [dims[2], dims[3]])?;
+        let out_layout = layout(out_t, [om, on])?;
+        let (retention, exec) = acquire_exec();
+        let budget = exec.budget();
         let key = Key {
             dtype: <T as cpueinsum::tcontract::api::Scalar>::STORAGE,
-            lhs: layout(lhs_t, [dims[0], dims[1]])?,
-            rhs: layout(rhs_t, [dims[2], dims[3]])?,
-            out: layout(out_t, [om, on])?,
+            lhs: lhs_layout,
+            rhs: rhs_layout,
+            out: out_layout,
             lhs_conj: accumulation.lhs_conj,
             rhs_conj: accumulation.rhs_conj,
-            budget: exec.budget(),
+            budget,
         };
-        let budget = key.budget;
         let slot = slot_of();
         let (plan, retained) = match plans.binary_plan_retained::<T>(slot, key.as_key_ref(), config)
         {
@@ -548,6 +757,7 @@ impl DotL1 {
             if self.slots.is_empty() {
                 self.slots.resize_with(SLOTS, || None);
             }
+            let direct = classify_direct(&plan, &exec, &dims, config);
             self.slots[index] = Some(Entry {
                 epoch,
                 budget,
@@ -556,11 +766,12 @@ impl DotL1 {
                 dims,
                 config: config.clone(),
                 plan: T::wrap(Arc::clone(&plan)),
-                direct: is_direct_gemm(&plan, budget, &dims, config),
+                policy: batch_policy,
+                direct,
             });
         }
         self.stats.fills += 1;
-        Some(Ok(plan))
+        Some(Ok((plan, retention, exec)))
     }
 }
 

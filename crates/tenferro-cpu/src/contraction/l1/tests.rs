@@ -523,3 +523,419 @@ fn single_precision_hits_are_bitwise_the_general_path() {
         }
     }
 }
+
+fn pooled_engine(threads: usize) -> CpuEngine {
+    let pool = crate::Pool::builder().threads(threads).build().unwrap();
+    let engine = CpuEngine::new(pool);
+    assert!(engine.has_team(), "expected reserved team of {threads}");
+    engine
+}
+
+#[test]
+fn small_kernel_hits_use_direct_replay_and_match_general_bitwise() {
+    use num_complex::Complex32;
+    use tenferro_tensor::DType;
+
+    for threads in [1usize, 4] {
+        let mut fast = if threads == 1 {
+            CpuEngine::serial()
+        } else {
+            pooled_engine(threads)
+        };
+        let mut general = CpuEngine::serial();
+
+        // f64 fixed-size kernels: n = 2, 3, 4, 5.
+        for &n in &[2usize, 3, 4, 5] {
+            let a = Tensor::from_vec_col_major(vec![n, n], f64_data(n * n, 1.5)).unwrap();
+            let b = Tensor::from_vec_col_major(vec![n, n], f64_data(n * n, 2.5)).unwrap();
+            let before_direct = fast.dot_l1.direct_runs();
+            for alpha in [1.0, 0.5, -1.25] {
+                let acc = DotGeneralAccumulation {
+                    alpha: ContractionScalar::F64(alpha),
+                    ..overwrite_f64()
+                };
+                for _ in 0..3 {
+                    let mut got =
+                        Tensor::from_vec_col_major(vec![n, n], vec![f64::NAN; n * n]).unwrap();
+                    let mut want =
+                        Tensor::from_vec_col_major(vec![n, n], vec![f64::NAN; n * n]).unwrap();
+                    fast.dot_general_read_into_accum(
+                        TensorRead::from_tensor(&a),
+                        TensorRead::from_tensor(&b),
+                        &matmul_config(),
+                        acc,
+                        TensorWrite::from_tensor(&mut got),
+                    )
+                    .unwrap();
+                    general_into(&mut general, &a, &b, acc, &mut want);
+                    assert_eq!(
+                        bits_f64(&got),
+                        bits_f64(&want),
+                        "threads={threads} f64 n={n} alpha={alpha}"
+                    );
+                }
+            }
+            // First call fills; the remaining 8 calls hit direct SmallKernel replay.
+            assert_eq!(
+                fast.dot_l1.direct_runs() - before_direct,
+                8,
+                "threads={threads} f64 n={n} must use direct SmallKernel replay"
+            );
+
+            // alpha == 0 with NaN inputs must take OutputOnly (never read inputs, no direct run).
+            let a_nan = Tensor::from_vec_col_major(vec![n, n], vec![f64::NAN; n * n]).unwrap();
+            let b_nan = Tensor::from_vec_col_major(vec![n, n], vec![f64::INFINITY; n * n]).unwrap();
+            let mut got = Tensor::from_vec_col_major(vec![n, n], vec![f64::NAN; n * n]).unwrap();
+            let mut want = Tensor::from_vec_col_major(vec![n, n], vec![f64::NAN; n * n]).unwrap();
+            let acc_zero = DotGeneralAccumulation {
+                alpha: ContractionScalar::F64(0.0),
+                ..overwrite_f64()
+            };
+            let direct_before_zero = fast.dot_l1.direct_runs();
+            fast.dot_general_read_into_accum(
+                TensorRead::from_tensor(&a_nan),
+                TensorRead::from_tensor(&b_nan),
+                &matmul_config(),
+                acc_zero,
+                TensorWrite::from_tensor(&mut got),
+            )
+            .unwrap();
+            general_into(&mut general, &a_nan, &b_nan, acc_zero, &mut want);
+            assert_eq!(bits_f64(&got), bits_f64(&want));
+            assert_eq!(
+                fast.dot_l1.direct_runs(),
+                direct_before_zero,
+                "alpha == 0 must bypass direct replay"
+            );
+        }
+
+        // c64 fixed-size kernels: n = 2, 3 with all conjugation flags.
+        for &n in &[2usize, 3] {
+            let a = Tensor::from_vec_col_major(vec![n, n], c64_data(n * n, 1.0)).unwrap();
+            let b = Tensor::from_vec_col_major(vec![n, n], c64_data(n * n, 2.0)).unwrap();
+            for (lhs_conj, rhs_conj) in [(false, false), (true, false), (false, true), (true, true)]
+            {
+                let acc = DotGeneralAccumulation {
+                    lhs_conj,
+                    rhs_conj,
+                    alpha: ContractionScalar::C64(Complex64::new(0.5, -0.25)),
+                    ..DotGeneralAccumulation::overwrite(DType::C64).unwrap()
+                };
+                let before_direct = fast.dot_l1.direct_runs();
+                for _ in 0..3 {
+                    let nan = vec![Complex64::new(f64::NAN, f64::NAN); n * n];
+                    let mut got = Tensor::from_vec_col_major(vec![n, n], nan.clone()).unwrap();
+                    let mut want = Tensor::from_vec_col_major(vec![n, n], nan).unwrap();
+                    fast.dot_general_read_into_accum(
+                        TensorRead::from_tensor(&a),
+                        TensorRead::from_tensor(&b),
+                        &matmul_config(),
+                        acc,
+                        TensorWrite::from_tensor(&mut got),
+                    )
+                    .unwrap();
+                    general_into(&mut general, &a, &b, acc, &mut want);
+                    assert_eq!(
+                        bits_c64(&got),
+                        bits_c64(&want),
+                        "threads={threads} c64 n={n} conj={lhs_conj}{rhs_conj}"
+                    );
+                }
+                assert_eq!(
+                    fast.dot_l1.direct_runs() - before_direct,
+                    2,
+                    "threads={threads} c64 n={n} conj={lhs_conj}{rhs_conj} must use direct replay"
+                );
+            }
+        }
+
+        // f32 and c32 fixed-size kernels: n = 2, 3.
+        for &n in &[2usize, 3] {
+            let a32 = Tensor::from_vec_col_major(
+                vec![n, n],
+                f64_data(n * n, 1.0).into_iter().map(|x| x as f32).collect(),
+            )
+            .unwrap();
+            let b32 = Tensor::from_vec_col_major(
+                vec![n, n],
+                f64_data(n * n, 2.0).into_iter().map(|x| x as f32).collect(),
+            )
+            .unwrap();
+            let to_c32 = |v: Vec<Complex64>| -> Vec<Complex32> {
+                v.into_iter()
+                    .map(|z| Complex32::new(z.re as f32, z.im as f32))
+                    .collect()
+            };
+            let ac32 =
+                Tensor::from_vec_col_major(vec![n, n], to_c32(c64_data(n * n, 1.0))).unwrap();
+            let bc32 =
+                Tensor::from_vec_col_major(vec![n, n], to_c32(c64_data(n * n, 2.0))).unwrap();
+            for (a, b) in [(&a32, &b32), (&ac32, &bc32)] {
+                let dtype = a.dtype();
+                let acc = DotGeneralAccumulation::overwrite(dtype).unwrap();
+                let mut want = match dtype {
+                    DType::F32 => Tensor::from_vec_col_major(vec![n, n], vec![0.0_f32; n * n]),
+                    _ => Tensor::from_vec_col_major(
+                        vec![n, n],
+                        vec![Complex32::new(0.0, 0.0); n * n],
+                    ),
+                }
+                .unwrap();
+                let view = match dtype {
+                    DType::F32 => TensorView::F32(a.as_typed::<f32>().unwrap().as_view()),
+                    _ => TensorView::C32(a.as_typed::<Complex32>().unwrap().as_view()),
+                };
+                general
+                    .dot_general_read_into_accum(
+                        TensorRead::from_view(view),
+                        TensorRead::from_tensor(b),
+                        &matmul_config(),
+                        acc,
+                        TensorWrite::from_tensor(&mut want),
+                    )
+                    .unwrap();
+                let before_direct = fast.dot_l1.direct_runs();
+                for _ in 0..3 {
+                    let mut got = match dtype {
+                        DType::F32 => Tensor::from_vec_col_major(vec![n, n], vec![f32::NAN; n * n]),
+                        _ => Tensor::from_vec_col_major(
+                            vec![n, n],
+                            vec![Complex32::new(f32::NAN, f32::NAN); n * n],
+                        ),
+                    }
+                    .unwrap();
+                    fast.dot_general_read_into_accum(
+                        TensorRead::from_tensor(a),
+                        TensorRead::from_tensor(b),
+                        &matmul_config(),
+                        acc,
+                        TensorWrite::from_tensor(&mut got),
+                    )
+                    .unwrap();
+                    match dtype {
+                        DType::F32 => assert_eq!(
+                            got.as_slice::<f32>()
+                                .unwrap()
+                                .iter()
+                                .map(|v| v.to_bits())
+                                .collect::<Vec<_>>(),
+                            want.as_slice::<f32>()
+                                .unwrap()
+                                .iter()
+                                .map(|v| v.to_bits())
+                                .collect::<Vec<_>>(),
+                        ),
+                        _ => assert_eq!(
+                            got.as_slice::<Complex32>()
+                                .unwrap()
+                                .iter()
+                                .map(|z| (z.re.to_bits(), z.im.to_bits()))
+                                .collect::<Vec<_>>(),
+                            want.as_slice::<Complex32>()
+                                .unwrap()
+                                .iter()
+                                .map(|z| (z.re.to_bits(), z.im.to_bits()))
+                                .collect::<Vec<_>>(),
+                        ),
+                    }
+                }
+                assert_eq!(fast.dot_l1.direct_runs() - before_direct, 2);
+            }
+        }
+    }
+}
+
+#[test]
+fn pooled_engine_small_rank2_direct_replay_matches_general_and_respects_policy() {
+    use crate::{CpuBatchPolicy, CpuBatchStrategy};
+
+    let mut fast = pooled_engine(4);
+    let mut general = CpuEngine::serial();
+
+    // Small serial-threshold shapes on a 4-thread engine must hit direct replay
+    // and match serial bitwise.
+    for &n in &[4usize, 8, 13, 19, 26, 30] {
+        let a = Tensor::from_vec_col_major(vec![n, n], f64_data(n * n, 1.0)).unwrap();
+        let b = Tensor::from_vec_col_major(vec![n, n], f64_data(n * n, 2.0)).unwrap();
+        let mut want = Tensor::from_vec_col_major(vec![n, n], vec![0.0_f64; n * n]).unwrap();
+        general_into(&mut general, &a, &b, overwrite_f64(), &mut want);
+
+        let before = fast.dot_l1.direct_runs();
+        for _ in 0..3 {
+            let mut got = Tensor::from_vec_col_major(vec![n, n], vec![f64::NAN; n * n]).unwrap();
+            fast.dot_general_read_into(
+                TensorRead::from_tensor(&a),
+                TensorRead::from_tensor(&b),
+                &matmul_config(),
+                TensorWrite::from_tensor(&mut got),
+            )
+            .unwrap();
+            assert_eq!(bits_f64(&got), bits_f64(&want), "4T f64 n={n}");
+        }
+        assert_eq!(
+            fast.dot_l1.direct_runs() - before,
+            2,
+            "4T f64 n={n} must use direct replay on warm hits"
+        );
+    }
+
+    // Forcing BatchStrategy::Inner disables direct Faer replay on a 4T engine;
+    // restoring Auto re-classifies and re-enables direct replay.
+    let mut policy_engine = pooled_engine(4);
+    let a8 = Tensor::from_vec_col_major(vec![8, 8], f64_data(64, 1.0)).unwrap();
+    let b8 = Tensor::from_vec_col_major(vec![8, 8], f64_data(64, 2.0)).unwrap();
+    let mut out8 = Tensor::from_vec_col_major(vec![8, 8], vec![0.0_f64; 64]).unwrap();
+    // Warm n = 8 under Auto so the L1 slot starts with DirectReplay::Faer.
+    for _ in 0..2 {
+        policy_engine
+            .dot_general_read_into(
+                TensorRead::from_tensor(&a8),
+                TensorRead::from_tensor(&b8),
+                &matmul_config(),
+                TensorWrite::from_tensor(&mut out8),
+            )
+            .unwrap();
+    }
+    assert_eq!(policy_engine.dot_l1.direct_runs(), 1);
+
+    policy_engine.set_batch_policy(CpuBatchPolicy::new(CpuBatchStrategy::Inner));
+    let before_inner = policy_engine.dot_l1.direct_runs();
+    for _ in 0..2 {
+        policy_engine
+            .dot_general_read_into(
+                TensorRead::from_tensor(&a8),
+                TensorRead::from_tensor(&b8),
+                &matmul_config(),
+                TensorWrite::from_tensor(&mut out8),
+            )
+            .unwrap();
+    }
+    assert_eq!(
+        policy_engine.dot_l1.direct_runs(),
+        before_inner,
+        "forced Inner policy on 4T must not bypass the team for SmallGemm::General"
+    );
+
+    // SmallGemm::Kernel (n = 4) with 1 item is always serial even under Inner.
+    let a4 = Tensor::from_vec_col_major(vec![4, 4], f64_data(16, 1.0)).unwrap();
+    let b4 = Tensor::from_vec_col_major(vec![4, 4], f64_data(16, 2.0)).unwrap();
+    let mut out4 = Tensor::from_vec_col_major(vec![4, 4], vec![0.0_f64; 16]).unwrap();
+    let before_n4_inner = policy_engine.dot_l1.direct_runs();
+    for _ in 0..2 {
+        policy_engine
+            .dot_general_read_into(
+                TensorRead::from_tensor(&a4),
+                TensorRead::from_tensor(&b4),
+                &matmul_config(),
+                TensorWrite::from_tensor(&mut out4),
+            )
+            .unwrap();
+    }
+    assert_eq!(
+        policy_engine.dot_l1.direct_runs() - before_n4_inner,
+        1,
+        "1-item SmallGemm::Kernel stays direct even under Inner"
+    );
+
+    // Restoring Auto re-classifies n = 8 on the first call and resumes direct hits.
+    policy_engine.set_batch_policy(CpuBatchPolicy::default());
+    policy_engine
+        .dot_general_read_into(
+            TensorRead::from_tensor(&a8),
+            TensorRead::from_tensor(&b8),
+            &matmul_config(),
+            TensorWrite::from_tensor(&mut out8),
+        )
+        .unwrap();
+    let before_restored = policy_engine.dot_l1.direct_runs();
+    policy_engine
+        .dot_general_read_into(
+            TensorRead::from_tensor(&a8),
+            TensorRead::from_tensor(&b8),
+            &matmul_config(),
+            TensorWrite::from_tensor(&mut out8),
+        )
+        .unwrap();
+    assert_eq!(
+        policy_engine.dot_l1.direct_runs() - before_restored,
+        1,
+        "restoring Auto must resume direct replay"
+    );
+
+    // A large matrix that exceeds the parallel threshold must NOT take direct replay on 4T.
+    let big = 128usize;
+    let a_big = Tensor::from_vec_col_major(vec![big, big], f64_data(big * big, 1.0)).unwrap();
+    let b_big = Tensor::from_vec_col_major(vec![big, big], f64_data(big * big, 2.0)).unwrap();
+    let mut out_big = Tensor::from_vec_col_major(vec![big, big], vec![0.0_f64; big * big]).unwrap();
+    let before_big = fast.dot_l1.direct_runs();
+    for _ in 0..3 {
+        fast.dot_general_read_into(
+            TensorRead::from_tensor(&a_big),
+            TensorRead::from_tensor(&b_big),
+            &matmul_config(),
+            TensorWrite::from_tensor(&mut out_big),
+        )
+        .unwrap();
+    }
+    assert_eq!(
+        fast.dot_l1.direct_runs(),
+        before_big,
+        "large parallelizable rank-2 GEMM must keep team plan replay"
+    );
+}
+
+#[cfg(feature = "ledger")]
+#[test]
+fn pooled_engine_direct_l1_hit_mints_no_token() {
+    let mut engine = pooled_engine(4);
+    for &n in &[4usize, 8, 13] {
+        let a = Tensor::from_vec_col_major(vec![n, n], f64_data(n * n, 1.0)).unwrap();
+        let b = Tensor::from_vec_col_major(vec![n, n], f64_data(n * n, 2.0)).unwrap();
+        let mut out = Tensor::from_vec_col_major(vec![n, n], vec![0.0_f64; n * n]).unwrap();
+        // Warm fill mints one token.
+        engine
+            .dot_general_read_into(
+                TensorRead::from_tensor(&a),
+                TensorRead::from_tensor(&b),
+                &matmul_config(),
+                TensorWrite::from_tensor(&mut out),
+            )
+            .unwrap();
+        let _ = engine.take_ledger_roots();
+
+        // Warm direct hits must mint zero tokens.
+        for _ in 0..4 {
+            engine
+                .dot_general_read_into(
+                    TensorRead::from_tensor(&a),
+                    TensorRead::from_tensor(&b),
+                    &matmul_config(),
+                    TensorWrite::from_tensor(&mut out),
+                )
+                .unwrap();
+        }
+        assert!(
+            engine.take_ledger_roots().is_empty(),
+            "warm direct L1 hit at n={n} must not mint a threadteam token"
+        );
+
+        // Negative control: beta != 0 replays the plan and mints a token.
+        let acc = DotGeneralAccumulation {
+            beta: ContractionScalar::F64(1.0),
+            ..overwrite_f64()
+        };
+        engine
+            .dot_general_read_into_accum(
+                TensorRead::from_tensor(&a),
+                TensorRead::from_tensor(&b),
+                &matmul_config(),
+                acc,
+                TensorWrite::from_tensor(&mut out),
+            )
+            .unwrap();
+        assert!(
+            !engine.take_ledger_roots().is_empty(),
+            "beta != 0 replay must still mint a token"
+        );
+    }
+}

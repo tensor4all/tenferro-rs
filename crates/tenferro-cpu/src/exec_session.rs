@@ -260,15 +260,21 @@ impl CpuEngine {
             return None;
         }
         self.check_entry("dot_general").ok()?;
-        let _retention = self
-            .resources
-            .retention_guard(self.buffers.max_retained_capacity_bytes());
-        let mut exec = self.resources.exec(self.batch_policy);
+        let budget = self.resources.thread_budget().get();
+        let batch_policy = self.batch_policy;
+        let max_retained = self.buffers.max_retained_capacity_bytes();
+        let resources = &self.resources;
         let plans = &self.plans;
         let l1 = &mut self.dot_l1;
         guard_unwind(&mut self.buffers, &mut self.broken, |_| {
             l1.run(
-                &mut exec,
+                budget,
+                batch_policy,
+                || {
+                    let retention = resources.retention_guard(max_retained);
+                    let exec = resources.exec(batch_policy);
+                    (retention, exec)
+                },
                 plans,
                 lhs,
                 rhs,
