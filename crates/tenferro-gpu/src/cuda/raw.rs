@@ -351,7 +351,9 @@ impl<'s> Session<'s> {
             .map_err(|error| crate::Error::runtime_state_source(OP, error))?;
         // The returned tensor owns the allocation, so its own drop frees it — in this runtime's
         // stream order, after any vendor call the session enqueued.
-        let storage = super::storage::fresh_storage(&self.runtime, buffer);
+        // Pool storage: the session holds the runtime's submission lock, which the device
+        // allocator's own request path takes too.
+        let storage = super::storage::fresh_storage(&self.runtime, buffer.into());
         TypedTensor::<T>::from_buffer_col_major(
             shape.to_vec(),
             tenferro_tensor::StorageBuffer::Backend(Box::new(storage)),
@@ -600,10 +602,15 @@ impl<'s> Session<'s> {
                 "the tensor belongs to another runtime",
             ));
         }
-        let pointer = self
-            .scope
-            .register(storage.allocation())
-            .map_err(|error| crate::Error::runtime_state_source(op, error))?;
+        // A device-allocator block is not a runtime buffer; its address is valid for this
+        // scope's work on the runtime's stream (see `super::buffer`).
+        let pointer = match storage.allocation() {
+            super::buffer::CudaBuffer::Pool(buffer) => self
+                .scope
+                .register(buffer)
+                .map_err(|error| crate::Error::runtime_state_source(op, error))?,
+            super::buffer::CudaBuffer::Device(block) => block.address(),
+        };
         Ok((pointer, storage.bytes()))
     }
 }

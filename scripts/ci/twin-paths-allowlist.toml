@@ -1829,3 +1829,15 @@ FFTW's `fftw_r2r_kind` ABI constant (#3027). Every table is an exhaustive
 `match` on a closed enum, so a new kind is a compiler error in each.
 """
 issue = "#3027"
+
+[[allow]]
+kind = "body"
+left = "crates/tenferro-gpu/src/cuda/buffer.rs::len"
+right = "crates/tenferro-gpu/src/cuda/buffer.rs::len"
+issue = "#3030"
+reason = """
+`CudaBuffer::len` and `CudaUninitBuffer::len` read the length of two different
+enums (initialised and uninitialised storage) whose variants wrap different
+runtime types (`Buffer` and `UninitBuffer`); each forwards to its own variant's
+length. There is no shared contract to factor out: one match arm per variant.
+"""

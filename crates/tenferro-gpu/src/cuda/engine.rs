@@ -1,5 +1,6 @@
 //! The CUDA engine: one runtime, one submission owner, one module cache.
 
+use crate::cuda::buffer::CudaBuffer;
 use std::marker::PhantomData;
 
 use crate::cuda::{CudaDeviceError, CudaDeviceId};
@@ -162,8 +163,13 @@ impl CudaEngine {
     /// [`CudaEngineError::Open`] when the device is unknown or the driver cannot open
     /// it.
     pub fn open(device_id: CudaDeviceId) -> Result<CudaEngine, CudaEngineError> {
-        Ok(CudaEngine {
-            runtime: CudaRuntime::new(device_id)?,
+        Ok(Self::over(CudaRuntime::new(device_id)?))
+    }
+
+    /// An engine over `runtime`, which it owns from now on.
+    pub(crate) fn over(runtime: CudaRuntime) -> CudaEngine {
+        CudaEngine {
+            runtime,
             cutensor: None,
             cublas: None,
             runtime_engine_id: default_runtime_engine_id(),
@@ -185,7 +191,7 @@ impl CudaEngine {
             vendor_permutations: std::cell::Cell::new(0),
             vendor_permutation_fallbacks: std::cell::Cell::new(0),
             _not_sync: PhantomData,
-        })
+        }
     }
 
     /// Retained entries and logical bytes of the vendor resources this engine holds.
@@ -399,9 +405,9 @@ impl CudaEngine {
         &mut self,
         dtype: t4a_cuda_kernels::DType,
         len: i64,
-        x: &t4a_cuda_runtime::Buffer,
-        y: &t4a_cuda_runtime::Buffer,
-        result: &t4a_cuda_runtime::Buffer,
+        x: &CudaBuffer,
+        y: &CudaBuffer,
+        result: &CudaBuffer,
     ) -> Result<(), CudaEngineError> {
         self.cublas()?
             .dot(dtype, len, x, y, result)

@@ -10,6 +10,7 @@
 //! entries (issue #2208 U2).
 
 use super::{Dest, Dispatcher, IndexPointer};
+use crate::cuda::buffer::CudaUninitBuffer;
 use crate::cuda::{gpu_available, CudaDeviceId, CudaEngine, CudaRuntime};
 use t4a_cuda_kernels::{
     plan_gather, BinaryOp, CompareOp, DType, Entry, GatherPlan, Layout, ScalarSide, ScatterPlan,
@@ -49,7 +50,7 @@ fn values(len: usize) -> Vec<f64> {
 fn a_destination_is_passed_as_the_storage_it_holds() {
     let Some(runtime) = runtime() else { return };
     let init = runtime.upload_bytes(&[0u8; 8]).expect("init");
-    let uninit = runtime.submit().alloc_uninit(8, 256).expect("uninit");
+    let uninit = CudaUninitBuffer::Pool(runtime.submit().alloc_uninit(8, 256).expect("uninit"));
     assert!(matches!(Dest::Init(&init).arg(), Arg::DevicePtr(_)));
     assert!(matches!(
         Dest::Uninit(&uninit).arg(),

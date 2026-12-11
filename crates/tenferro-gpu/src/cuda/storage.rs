@@ -1,5 +1,7 @@
-//! CUDA storage: one `t4a-cuda-runtime` allocation, carried as the seam's buffer.
+//! CUDA storage: one device allocation (a pool buffer or a device-allocator block), carried as
+//! the seam's buffer.
 
+use crate::cuda::buffer::CudaBuffer;
 use tenferro_tensor::{AllocationDomainId, AllocationId, BackendStorage};
 
 use super::runtime::CudaRuntime;
@@ -11,7 +13,7 @@ static NEXT_ALLOCATION_ID: std::sync::atomic::AtomicU64 = std::sync::atomic::Ato
 /// One device allocation owned by a CUDA runtime.
 ///
 /// The seam buffer carries the runtime's domain identity, a stable allocation id and the
-/// runtime's own allocation handle. `t4a-cuda-runtime` addresses are stable for the
+/// runtime's own allocation handle. Pool and device-allocator addresses are both stable for the
 /// allocation's life, so no relocation pin is needed.
 pub(crate) struct CudaStorage {
     pub(crate) buffer: crate::gpu::Buffer<CudaBackend>,
@@ -34,7 +36,7 @@ impl CudaStorage {
     }
 
     /// The runtime allocation handle, for a launch or vendor call.
-    pub(crate) fn allocation(&self) -> &t4a_cuda_runtime::Buffer {
+    pub(crate) fn allocation(&self) -> &CudaBuffer {
         self.buffer.allocation()
     }
 
@@ -77,10 +79,7 @@ impl<T: Send + Sync + 'static> BackendStorage<T> for CudaStorage {
 
 /// Storage for a fresh allocation of `runtime`: the identity comes from `runtime`, so the
 /// handle and its identity cannot disagree.
-pub(crate) fn fresh_storage(
-    runtime: &CudaRuntime,
-    allocation: t4a_cuda_runtime::Buffer,
-) -> CudaStorage {
+pub(crate) fn fresh_storage(runtime: &CudaRuntime, allocation: CudaBuffer) -> CudaStorage {
     let id = NEXT_ALLOCATION_ID.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     let bytes = allocation.len();
     CudaStorage {

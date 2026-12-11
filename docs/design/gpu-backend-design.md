@@ -41,6 +41,7 @@ crates/tenferro-gpu/src/cuda/
     engine.rs              caller-held CudaEngine and engine-owned state
     runtime.rs             t4a-cuda-runtime adapter and submission locking
     storage.rs             CUDA allocations wrapped as tensor storage
+    buffer.rs              a tensor's device memory: pool buffer or device-allocator block
     transfer.rs            explicit upload/download and pending transfers
     pinned.rs              reusable pinned host buffers
     pending.rs             pending transfer handles
@@ -410,33 +411,44 @@ Two measured A100 numbers are design rules here, not tuning:
   contiguous run of newly mapped pages, never once per page or per allocation.
 
 The old pool (`t4a-cuda-runtime`'s `CUmemoryPool`) stays the default. With
-`TENFERRO_CUDA_ALLOCATOR=vmm`, cuTENSOR contraction workspaces come from the new
-allocator instead. Tensor storage still comes from the pool, because
-`t4a-cuda-runtime` allocates its buffers inside that crate. With
-`TENFERRO_CUDA_POOL_TRACE` also set, each new peak of mapped memory and the final
-counters (reserved, mapped, used, largest free, idle chunks) go to stderr.
+`TENFERRO_CUDA_ALLOCATOR=vmm`, tensor storage and cuTENSOR contraction workspaces
+both come from the new allocator, so idle and live blocks of either kind share
+one free set and coalesce (#3030 PR 2). With `TENFERRO_CUDA_POOL_TRACE` also set,
+each new peak of mapped memory and the final counters (reserved, mapped, used,
+largest free, idle chunks) go to stderr.
 
-With the switch on, the two allocators share the device but not their caches, and
-neither gives memory back to the other. Nothing is cleared at the switch: the
-runtime still opens the pool and keeps it as the source of tensor storage, and
-the pool keeps the blocks it caches up to its release threshold; workspaces
-simply stop coming from it. So what each side retains is invisible to the other:
+**Tensor storage over the allocator (`cuda/buffer.rs`).** `t4a-cuda-runtime`
+offers no way to wrap outside memory in its `Buffer`, but tenferro owns the seam
+a tensor's storage goes through: `CudaBackend::Allocation` is `CudaBuffer`, either
+a pool `Buffer` or a device-allocator block. Kernel launches pass a pool buffer as
+`Arg::DevicePtr` and a block as its address; raw scopes register pool buffers and
+use a block's address directly. This is sound for the same reason
+`cuMemFreeAsync` is: a runtime has one stream, every launch, copy and vendor call
+naming a tensor of that runtime runs on it (the engine refuses a tensor of another
+allocation domain before it builds a launch), and the allocator gives a freed
+block only to later work on the same stream. A block refers to its runtime weakly
+and is freed under the allocator's own lock, without the runtime's submission
+lock, so a tensor can be dropped anywhere, including inside a raw scope.
 
-- Pages this allocator keeps mapped but free, and chunks on its idle list, are
-  invisible to the pool. `release_idle` and the out-of-memory unmap pass run
-  only on this allocator's own out-of-memory path (and `release_idle` at
-  teardown), so nothing gives those pages back when a tensor allocation in the
-  pool fails.
-- In the other direction, the out-of-memory path here does not trim the pool,
-  and no run of this allocator releases the pool's cached blocks.
+Both paths stay live in every runtime. These keep using the pool:
 
-So with `TENFERRO_CUDA_ALLOCATOR=vmm`, a tensor allocation can fail in the pool
-while free workspace pages are still mapped here, at a peak the default pool
-would handle. That is not evidence against this allocator, and an acceptance run
-must not read it that way. The plan limit is unaffected, because `available` in
-`cuda/cutensor.rs` adds this allocator's mapped-free and idle bytes. Giving the
-two allocators one memory budget needs either tensor storage routed through
-this allocator or a cross-pool trim, both later steps of #3030.
+- launch geometry, plans and status words (`upload_bytes`): small and per-call;
+- the staging of an upload: the bytes go through the runtime's bounded pinned
+  staging into a pool buffer, then one device-to-device copy moves them into a
+  block, and the pool buffer is freed in stream order behind it;
+- downloads and cross-runtime copies of a block go through a pool copy made on
+  the source stream (`CudaRuntime::pool_view`), because the runtime serves those
+  transfers on pool buffers only;
+- an extension session's own allocations (`raw::Session`), because the session
+  holds the submission lock that the allocator's request path takes too;
+- the destination of a cross-runtime copy.
+
+The pool keeps what it caches up to its release threshold, and neither allocator
+gives memory back to the other: the allocator's out-of-memory path does not trim
+the pool, and a failed pool allocation does not unmap the allocator's free pages.
+With tensors on the allocator, what is left in the pool is the transient staging
+above, so this split no longer holds a tensor peak apart. The plan limit counts
+the allocator's mapped-free and idle bytes as available.
 
 Catalogue planners receive validated dtype/layout/operation metadata and
 produce the launch geometry. `cuda/dispatch.rs` calls the catalogue's `plan_*`
@@ -455,7 +467,8 @@ before unsafe launch arguments are submitted. The implementation sources are
 ## Backend Allocation Ownership And Device Transfers
 
 `StorageBuffer::Backend` owns provider storage. CUDA wraps a
-`t4a-cuda-runtime` allocation in the GPU storage seam; views borrow that owner.
+`t4a-cuda-runtime` pool allocation or a device-allocator block (`CudaBuffer`) in
+the GPU storage seam; views borrow that owner.
 The engine runtime identifies the allocation domain. A matching device ordinal
 alone does not make a foreign engine's allocation interchangeable.
 

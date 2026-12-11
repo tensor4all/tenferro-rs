@@ -98,8 +98,8 @@ fn copy_exact_reads_back_the_same_bytes() {
                 Entry::CopyExact,
                 LaunchConfig::new(grid, block),
                 &[
-                    Arg::DevicePtr(device_buffer(&destination).expect("device")),
-                    Arg::DevicePtr(device_buffer(&source).expect("device")),
+                    device_buffer(&destination).expect("device").arg(),
+                    device_buffer(&source).expect("device").arg(),
                     Arg::U32(DType::F64.tag() as u32),
                     Arg::U64(len as u64),
                 ],
@@ -139,8 +139,8 @@ fn materialize_strided_gathers_a_transposed_view() {
                 Entry::MaterializeStrided,
                 LaunchConfig::new(grid, block),
                 &[
-                    Arg::DevicePtr(device_buffer(&destination).expect("device")),
-                    Arg::DevicePtr(device_buffer(&source).expect("device")),
+                    device_buffer(&destination).expect("device").arg(),
+                    device_buffer(&source).expect("device").arg(),
                     Arg::U32(DType::F64.tag() as u32),
                     layout_arg(&layout),
                     Arg::U64(len as u64),
@@ -188,7 +188,7 @@ fn fill_zero_and_contiguous_to_view_cover_the_movement_family() {
                 Entry::FillZero,
                 LaunchConfig::new(grid, block),
                 &[
-                    Arg::DevicePtr(device_buffer(&destination).expect("device")),
+                    device_buffer(&destination).expect("device").arg(),
                     Arg::U32(DType::F64.tag() as u32),
                     Arg::U64(len as u64),
                 ],
@@ -215,8 +215,8 @@ fn fill_zero_and_contiguous_to_view_cover_the_movement_family() {
                 Entry::ContiguousToView,
                 LaunchConfig::new(grid, block),
                 &[
-                    Arg::DevicePtr(device_buffer(&out).expect("device")),
-                    Arg::DevicePtr(device_buffer(&source).expect("device")),
+                    device_buffer(&out).expect("device").arg(),
+                    device_buffer(&source).expect("device").arg(),
                     Arg::U32(DType::F64.tag() as u32),
                     layout_arg(&layout),
                     Arg::U64(len as u64),
@@ -253,7 +253,7 @@ fn fill_zero_and_contiguous_to_view_cover_the_movement_family() {
                 Entry::FillZeroView,
                 LaunchConfig::new(grid, block),
                 &[
-                    Arg::DevicePtr(device_buffer(&out).expect("device")),
+                    device_buffer(&out).expect("device").arg(),
                     Arg::U32(DType::F64.tag() as u32),
                     layout_arg(&layout),
                     Arg::U64(len as u64),

@@ -6,9 +6,9 @@
 //! registered, the addresses belong to this runtime and the library call is ordered with
 //! the kernels that produced or will consume its operands.
 
+use super::buffer::CudaBuffer as DeviceBuffer;
 use cudarc::cublas::sys as cublas;
 use t4a_cuda_kernels::DType;
-use t4a_cuda_runtime::{Buffer as DeviceBuffer, RawResource};
 
 use crate::gpu::GpuError;
 
@@ -186,41 +186,34 @@ impl Cublas {
         // library call runs on the runtime's stream.
         unsafe {
             self.runtime
-                .with_raw_locked(
-                    vec![
-                        RawResource::Buffer(a),
-                        RawResource::Buffer(b),
-                        RawResource::Buffer(c),
-                    ],
-                    |raw| {
-                        let ptr =
-                            |buffer: &DeviceBuffer| -> Result<*mut std::ffi::c_void, GpuError> {
-                                raw.device_ptr(buffer)
-                                    .map(|address| address as usize as *mut std::ffi::c_void)
-                                    .map_err(|error| GpuError::Unavailable {
-                                        detail: error.to_string(),
-                                    })
-                            };
-                        let (a, b, c) = (ptr(a)?, ptr(b)?, ptr(c)?);
-                        let status = if batches == 1 {
-                            gemm_single(
-                                handle, dtype, trans_a, trans_b, m, n, k, a, lda, b, ldb, c, ldc,
-                            )
-                        } else {
-                            gemm_batched(
-                                handle, dtype, trans_a, trans_b, m, n, k, a, lda, stride_a, b, ldb,
-                                stride_b, c, ldc, stride_c, batches,
-                            )
-                        };
-                        match status {
-                            cublas::cublasStatus_t::CUBLAS_STATUS_SUCCESS => Ok(()),
-                            other => Err(GpuError::Unsupported {
-                                op: "gemm",
-                                detail: format!("cuBLAS reported {other:?}"),
-                            }),
-                        }
-                    },
-                )
+                .with_raw_locked(crate::cuda::buffer::resources([a, b, c]), |raw| {
+                    let ptr = |buffer: &DeviceBuffer| -> Result<*mut std::ffi::c_void, GpuError> {
+                        buffer
+                            .device_ptr(&raw)
+                            .map(|address| address as usize as *mut std::ffi::c_void)
+                            .map_err(|error| GpuError::Unavailable {
+                                detail: error.to_string(),
+                            })
+                    };
+                    let (a, b, c) = (ptr(a)?, ptr(b)?, ptr(c)?);
+                    let status = if batches == 1 {
+                        gemm_single(
+                            handle, dtype, trans_a, trans_b, m, n, k, a, lda, b, ldb, c, ldc,
+                        )
+                    } else {
+                        gemm_batched(
+                            handle, dtype, trans_a, trans_b, m, n, k, a, lda, stride_a, b, ldb,
+                            stride_b, c, ldc, stride_c, batches,
+                        )
+                    };
+                    match status {
+                        cublas::cublasStatus_t::CUBLAS_STATUS_SUCCESS => Ok(()),
+                        other => Err(GpuError::Unsupported {
+                            op: "gemm",
+                            detail: format!("cuBLAS reported {other:?}"),
+                        }),
+                    }
+                })
                 .map_err(|error| GpuError::Unavailable {
                     detail: error.to_string(),
                 })?
@@ -272,61 +265,50 @@ impl Cublas {
         // call runs on the runtime's stream.
         let outcome = unsafe {
             self.runtime
-                .with_raw_locked(
-                    vec![
-                        RawResource::Buffer(x),
-                        RawResource::Buffer(y),
-                        RawResource::Buffer(result),
-                    ],
-                    |raw| {
-                        let ptr =
-                            |buffer: &DeviceBuffer| -> Result<*mut std::ffi::c_void, GpuError> {
-                                raw.device_ptr(buffer)
-                                    .map(|address| address as usize as *mut std::ffi::c_void)
-                                    .map_err(|error| GpuError::Unavailable {
-                                        detail: error.to_string(),
-                                    })
-                            };
-                        let (x, y, result) = (ptr(x)?, ptr(y)?, ptr(result)?);
-                        let status = cublas::cublasSetPointerMode_v2(
-                            handle,
-                            cublas::cublasPointerMode_t::CUBLAS_POINTER_MODE_DEVICE,
-                        );
-                        if status != cublas::cublasStatus_t::CUBLAS_STATUS_SUCCESS {
-                            mode_unproven.set(true);
-                            return Err(GpuError::Unsupported {
-                                op: "dot",
-                                detail: format!(
-                                    "the handle refused device pointer mode: {status:?}"
-                                ),
-                            });
-                        }
-                        let status = entry.call(handle, n, x, y, result);
-                        // The handle is shared with the GEMM entries, which read their
-                        // coefficients on the host, so host pointer mode comes back on every
-                        // path out of here, whatever the dot reported.
-                        let restored = cublas::cublasSetPointerMode_v2(
-                            handle,
-                            cublas::cublasPointerMode_t::CUBLAS_POINTER_MODE_HOST,
-                        );
-                        if restored != cublas::cublasStatus_t::CUBLAS_STATUS_SUCCESS {
-                            mode_unproven.set(true);
-                            return Err(GpuError::Unsupported {
-                                op: "dot",
-                                detail: format!(
-                                    "the handle refused host pointer mode: {restored:?}"
-                                ),
-                            });
-                        }
-                        if status != cublas::cublasStatus_t::CUBLAS_STATUS_SUCCESS {
-                            return Err(GpuError::Unsupported {
-                                op: "dot",
-                                detail: format!("cuBLAS reported {status:?}"),
-                            });
-                        }
-                        Ok(())
-                    },
-                )
+                .with_raw_locked(crate::cuda::buffer::resources([x, y, result]), |raw| {
+                    let ptr = |buffer: &DeviceBuffer| -> Result<*mut std::ffi::c_void, GpuError> {
+                        buffer
+                            .device_ptr(&raw)
+                            .map(|address| address as usize as *mut std::ffi::c_void)
+                            .map_err(|error| GpuError::Unavailable {
+                                detail: error.to_string(),
+                            })
+                    };
+                    let (x, y, result) = (ptr(x)?, ptr(y)?, ptr(result)?);
+                    let status = cublas::cublasSetPointerMode_v2(
+                        handle,
+                        cublas::cublasPointerMode_t::CUBLAS_POINTER_MODE_DEVICE,
+                    );
+                    if status != cublas::cublasStatus_t::CUBLAS_STATUS_SUCCESS {
+                        mode_unproven.set(true);
+                        return Err(GpuError::Unsupported {
+                            op: "dot",
+                            detail: format!("the handle refused device pointer mode: {status:?}"),
+                        });
+                    }
+                    let status = entry.call(handle, n, x, y, result);
+                    // The handle is shared with the GEMM entries, which read their
+                    // coefficients on the host, so host pointer mode comes back on every
+                    // path out of here, whatever the dot reported.
+                    let restored = cublas::cublasSetPointerMode_v2(
+                        handle,
+                        cublas::cublasPointerMode_t::CUBLAS_POINTER_MODE_HOST,
+                    );
+                    if restored != cublas::cublasStatus_t::CUBLAS_STATUS_SUCCESS {
+                        mode_unproven.set(true);
+                        return Err(GpuError::Unsupported {
+                            op: "dot",
+                            detail: format!("the handle refused host pointer mode: {restored:?}"),
+                        });
+                    }
+                    if status != cublas::cublasStatus_t::CUBLAS_STATUS_SUCCESS {
+                        return Err(GpuError::Unsupported {
+                            op: "dot",
+                            detail: format!("cuBLAS reported {status:?}"),
+                        });
+                    }
+                    Ok(())
+                })
                 .map_err(|error| GpuError::Unavailable {
                     detail: error.to_string(),
                 })?

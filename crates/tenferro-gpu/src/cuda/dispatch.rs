@@ -3,6 +3,7 @@
 //! Every plan comes from the kernel crate's `plan_*` function — this module adds no
 //! validation of its own — and every argument order follows the documented ABI.
 
+use crate::cuda::buffer::{CudaBuffer, CudaUninitBuffer};
 use t4a_cuda_kernels::{
     plan_binary, plan_clamp, plan_compare, plan_contiguous_to_view, plan_convert, plan_copy_exact,
     plan_dynamic_slice, plan_dynamic_update_slice, plan_elementwise, plan_pad, plan_reduce,
@@ -25,11 +26,11 @@ use super::launch::{layout_arg, KernelModules};
 #[derive(Clone, Copy)]
 pub(crate) enum IndexPointer<'a> {
     /// The allocation's own base pointer.
-    Direct(&'a t4a_cuda_runtime::Buffer),
+    Direct(&'a CudaBuffer),
     /// A checked span beginning `offset_bytes` into `buffer`, covering `len_bytes`.
     Rebased {
         /// The allocation the span lies in.
-        buffer: &'a t4a_cuda_runtime::Buffer,
+        buffer: &'a CudaBuffer,
         /// Byte offset of the operand's first element.
         offset_bytes: usize,
         /// Bytes the operand's compact layout covers.
@@ -46,17 +47,17 @@ pub(crate) enum IndexPointer<'a> {
 #[derive(Clone, Copy)]
 pub(crate) enum Dest<'a> {
     /// Storage whose contents are initialised: a caller-owned output, or an in-place operand.
-    Init(&'a t4a_cuda_runtime::Buffer),
+    Init(&'a CudaBuffer),
     /// Storage the launch fully overwrites, converted with `UninitBuffer::assume_init` after it.
-    Uninit(&'a t4a_cuda_runtime::UninitBuffer),
+    Uninit(&'a CudaUninitBuffer),
 }
 
 impl<'a> Dest<'a> {
     /// The ABI argument this destination is passed as.
     fn arg(self) -> Arg<'a> {
         match self {
-            Dest::Init(buffer) => Arg::DevicePtr(buffer),
-            Dest::Uninit(buffer) => Arg::DevicePtrUninit(buffer),
+            Dest::Init(buffer) => buffer.arg(),
+            Dest::Uninit(buffer) => buffer.arg(),
         }
     }
 }
@@ -219,11 +220,11 @@ impl Dispatcher {
         arguments: &mut [Arg<'args>],
         pointer_argument: usize,
         pointer: IndexPointer<'ptr>,
-        resources: &[&t4a_cuda_runtime::Buffer],
+        resources: &[&CudaBuffer],
     ) -> crate::Result<()> {
         match pointer {
             IndexPointer::Direct(buffer) => {
-                arguments[pointer_argument] = Arg::DevicePtr(buffer);
+                arguments[pointer_argument] = buffer.arg();
                 self.run(entry, plan, arguments)
             }
             IndexPointer::Rebased {
@@ -237,17 +238,13 @@ impl Dispatcher {
                 // The raw scope needs one resource per buffer the parameters name; the rebased
                 // allocation is the one the caller cannot list without the pointer.
                 let mut raw = Vec::with_capacity(resources.len() + 1);
-                raw.extend(
-                    resources
-                        .iter()
-                        .map(|buffer| t4a_cuda_runtime::RawResource::Buffer(buffer)),
-                );
-                raw.push(t4a_cuda_runtime::RawResource::Buffer(buffer));
+                raw.extend(resources.iter().filter_map(|buffer| buffer.resource()));
+                raw.extend(buffer.resource());
                 // SAFETY: forwarded to the caller's contract; the span is checked below.
                 unsafe {
                     self.in_scope(entry, entry.name(), raw, |scope, function| {
-                        let address = scope
-                            .device_ptr_range(buffer, offset_bytes, len_bytes)
+                        let address = buffer
+                            .device_ptr_range(scope, offset_bytes, len_bytes)
                             .map_err(|error| {
                                 crate::Error::runtime_state_source("cuda launch", error)
                             })?;
@@ -288,16 +285,16 @@ impl Dispatcher {
         &mut self,
         dtype: DType,
         len: i64,
-        out: &t4a_cuda_runtime::Buffer,
-        input: &t4a_cuda_runtime::Buffer,
+        out: &CudaBuffer,
+        input: &CudaBuffer,
     ) -> crate::Result<()> {
         let plan = plan_copy_exact(dtype, len).map_err(plan_error)?;
         self.run(
             Entry::CopyExact,
             plan,
             &[
-                Arg::DevicePtr(out),
-                Arg::DevicePtr(input),
+                out.arg(),
+                input.arg(),
                 Arg::U32(dtype.tag() as u32),
                 Arg::U64(len as u64),
             ],
@@ -317,8 +314,8 @@ impl Dispatcher {
         dtype: DType,
         len: i64,
         out: Dest<'_>,
-        lhs: &t4a_cuda_runtime::Buffer,
-        rhs: &t4a_cuda_runtime::Buffer,
+        lhs: &CudaBuffer,
+        rhs: &CudaBuffer,
     ) -> crate::Result<()> {
         let plan = plan_elementwise(entry, dtype, len).map_err(plan_error)?;
         self.run(
@@ -326,8 +323,8 @@ impl Dispatcher {
             plan,
             &[
                 out.arg(),
-                Arg::DevicePtr(lhs),
-                Arg::DevicePtr(rhs),
+                lhs.arg(),
+                rhs.arg(),
                 Arg::U32(dtype.tag() as u32),
                 Arg::U64(len as u64),
             ],
@@ -347,9 +344,9 @@ impl Dispatcher {
         dtype: DType,
         len: i64,
         out: Dest<'_>,
-        input: &t4a_cuda_runtime::Buffer,
-        lower: &t4a_cuda_runtime::Buffer,
-        upper: &t4a_cuda_runtime::Buffer,
+        input: &CudaBuffer,
+        lower: &CudaBuffer,
+        upper: &CudaBuffer,
     ) -> crate::Result<()> {
         let plan = plan_clamp(dtype, len).map_err(plan_error)?;
         self.run(
@@ -357,9 +354,9 @@ impl Dispatcher {
             plan,
             &[
                 out.arg(),
-                Arg::DevicePtr(input),
-                Arg::DevicePtr(lower),
-                Arg::DevicePtr(upper),
+                input.arg(),
+                lower.arg(),
+                upper.arg(),
                 Arg::U32(dtype.tag() as u32),
                 Arg::U64(len as u64),
             ],
@@ -380,7 +377,7 @@ impl Dispatcher {
         src: DType,
         len: i64,
         out: Dest<'_>,
-        input: &t4a_cuda_runtime::Buffer,
+        input: &CudaBuffer,
     ) -> crate::Result<()> {
         let plan = plan_unary(op, dst, src, len).map_err(plan_error)?;
         self.run(
@@ -388,7 +385,7 @@ impl Dispatcher {
             plan,
             &[
                 out.arg(),
-                Arg::DevicePtr(input),
+                input.arg(),
                 Arg::U32(dst.tag() as u32),
                 Arg::U32(src.tag() as u32),
                 Arg::I32(op.tag()),
@@ -415,15 +412,15 @@ impl Dispatcher {
         side: ScalarSide,
         len: i64,
         out: Dest<'_>,
-        lhs: &t4a_cuda_runtime::Buffer,
-        rhs: &t4a_cuda_runtime::Buffer,
-        status: Option<&t4a_cuda_runtime::Buffer>,
+        lhs: &CudaBuffer,
+        rhs: &CudaBuffer,
+        status: Option<&CudaBuffer>,
     ) -> crate::Result<()> {
         let plan = plan_binary(op, dtype, side, len).map_err(plan_error)?;
         // Only the checked integer operations write the status word; the others take a null
         // pointer and never touch it.
         let status = match status {
-            Some(buffer) => Arg::DevicePtr(buffer),
+            Some(buffer) => buffer.arg(),
             None => Arg::U64(0),
         };
         self.run(
@@ -431,8 +428,8 @@ impl Dispatcher {
             plan,
             &[
                 out.arg(),
-                Arg::DevicePtr(lhs),
-                Arg::DevicePtr(rhs),
+                lhs.arg(),
+                rhs.arg(),
                 Arg::U32(dtype.tag() as u32),
                 Arg::I32(op.tag()),
                 Arg::I32(side.tag()),
@@ -455,8 +452,8 @@ impl Dispatcher {
         dtype: DType,
         len: i64,
         out: Dest<'_>,
-        lhs: &t4a_cuda_runtime::Buffer,
-        rhs: &t4a_cuda_runtime::Buffer,
+        lhs: &CudaBuffer,
+        rhs: &CudaBuffer,
     ) -> crate::Result<()> {
         let plan = plan_compare(dtype, len).map_err(plan_error)?;
         self.run(
@@ -464,8 +461,8 @@ impl Dispatcher {
             plan,
             &[
                 out.arg(),
-                Arg::DevicePtr(lhs),
-                Arg::DevicePtr(rhs),
+                lhs.arg(),
+                rhs.arg(),
                 Arg::U32(dtype.tag() as u32),
                 Arg::I32(op.tag()),
                 Arg::U64(len as u64),
@@ -485,9 +482,9 @@ impl Dispatcher {
         dtype: DType,
         len: i64,
         out: Dest<'_>,
-        predicate: &t4a_cuda_runtime::Buffer,
-        on_true: &t4a_cuda_runtime::Buffer,
-        on_false: &t4a_cuda_runtime::Buffer,
+        predicate: &CudaBuffer,
+        on_true: &CudaBuffer,
+        on_false: &CudaBuffer,
     ) -> crate::Result<()> {
         let plan = plan_select(dtype, len).map_err(plan_error)?;
         self.run(
@@ -495,9 +492,9 @@ impl Dispatcher {
             plan,
             &[
                 out.arg(),
-                Arg::DevicePtr(predicate),
-                Arg::DevicePtr(on_true),
-                Arg::DevicePtr(on_false),
+                predicate.arg(),
+                on_true.arg(),
+                on_false.arg(),
                 Arg::U32(dtype.tag() as u32),
                 Arg::U64(len as u64),
             ],
@@ -518,9 +515,9 @@ impl Dispatcher {
         dtype: DType,
         len: i64,
         out: Dest<'_>,
-        input: &t4a_cuda_runtime::Buffer,
-        lower: &t4a_cuda_runtime::Buffer,
-        upper: &t4a_cuda_runtime::Buffer,
+        input: &CudaBuffer,
+        lower: &CudaBuffer,
+        upper: &CudaBuffer,
     ) -> crate::Result<()> {
         let plan = plan_clamp(dtype, len).map_err(plan_error)?;
         self.run(
@@ -528,9 +525,9 @@ impl Dispatcher {
             plan,
             &[
                 out.arg(),
-                Arg::DevicePtr(input),
-                Arg::DevicePtr(lower),
-                Arg::DevicePtr(upper),
+                input.arg(),
+                lower.arg(),
+                upper.arg(),
                 Arg::U32(dtype.tag() as u32),
                 Arg::U64(len as u64),
             ],
@@ -548,16 +545,16 @@ impl Dispatcher {
         dst: DType,
         src: DType,
         len: i64,
-        out: &t4a_cuda_runtime::Buffer,
-        input: &t4a_cuda_runtime::Buffer,
+        out: &CudaBuffer,
+        input: &CudaBuffer,
     ) -> crate::Result<()> {
         let plan = plan_convert(dst, src, len).map_err(plan_error)?;
         self.run(
             Entry::Convert,
             plan,
             &[
-                Arg::DevicePtr(out),
-                Arg::DevicePtr(input),
+                out.arg(),
+                input.arg(),
                 Arg::U32(dst.tag() as u32),
                 Arg::U32(src.tag() as u32),
                 Arg::U64(len as u64),
@@ -585,8 +582,8 @@ impl Dispatcher {
         plan: &GatherPlan,
         launch: t4a_cuda_kernels::Launch,
         output_len: i64,
-        out_buffer: &t4a_cuda_runtime::Buffer,
-        operand_buffer: &t4a_cuda_runtime::Buffer,
+        out_buffer: &CudaBuffer,
+        operand_buffer: &CudaBuffer,
         indices_buffer: IndexPointer<'_>,
     ) -> crate::Result<()> {
         let out_layout = t4a_cuda_kernels::CLayout::new(out);
@@ -594,8 +591,8 @@ impl Dispatcher {
         let indices_layout = t4a_cuda_kernels::CLayout::new(indices);
         let mirror = t4a_cuda_kernels::CGatherPlan::new(plan, out.rank()).map_err(plan_error)?;
         let mut arguments = [
-            Arg::DevicePtr(out_buffer),
-            Arg::DevicePtr(operand_buffer),
+            out_buffer.arg(),
+            operand_buffer.arg(),
             // The index operand's pointer is set by `run_compact`.
             Arg::U64(0),
             Arg::U32(dtype.tag() as u32),
@@ -639,9 +636,9 @@ impl Dispatcher {
         updates: &t4a_cuda_kernels::Layout,
         updates_len: i64,
         plan: &ScatterPlan,
-        out_buffer: &t4a_cuda_runtime::Buffer,
+        out_buffer: &CudaBuffer,
         indices_buffer: IndexPointer<'_>,
-        updates_buffer: &t4a_cuda_runtime::Buffer,
+        updates_buffer: &CudaBuffer,
     ) -> crate::Result<()> {
         let launch = plan_scatter_add(
             dtype,
@@ -662,10 +659,10 @@ impl Dispatcher {
             .map_err(plan_error)?;
         let update_len = updates.element_count().map_err(plan_error)?;
         let mut arguments = [
-            Arg::DevicePtr(out_buffer),
+            out_buffer.arg(),
             // The index operand's pointer is set by `run_compact`.
             Arg::U64(0),
-            Arg::DevicePtr(updates_buffer),
+            updates_buffer.arg(),
             Arg::U32(dtype.tag() as u32),
             Arg::U32(index_dtype.tag() as u32),
             layout_arg(&out_layout),
@@ -704,8 +701,8 @@ impl Dispatcher {
         operand_len: i64,
         starts: &[i64],
         steps: &[i64],
-        out_buffer: &t4a_cuda_runtime::Buffer,
-        operand_buffer: &t4a_cuda_runtime::Buffer,
+        out_buffer: &CudaBuffer,
+        operand_buffer: &CudaBuffer,
     ) -> crate::Result<()> {
         let launch = plan_slice(dtype, out, out_len, operand, operand_len, starts, steps)
             .map_err(plan_error)?;
@@ -717,8 +714,8 @@ impl Dispatcher {
             Entry::Slice,
             launch,
             &[
-                Arg::DevicePtr(out_buffer),
-                Arg::DevicePtr(operand_buffer),
+                out_buffer.arg(),
+                operand_buffer.arg(),
                 Arg::U32(dtype.tag() as u32),
                 layout_arg(&out_layout),
                 layout_arg(&operand_layout),
@@ -745,8 +742,8 @@ impl Dispatcher {
         operand: &t4a_cuda_kernels::Layout,
         operand_len: i64,
         starts_rank: u32,
-        out_buffer: &t4a_cuda_runtime::Buffer,
-        operand_buffer: &t4a_cuda_runtime::Buffer,
+        out_buffer: &CudaBuffer,
+        operand_buffer: &CudaBuffer,
         starts_buffer: IndexPointer<'_>,
     ) -> crate::Result<()> {
         let launch = plan_dynamic_slice(
@@ -762,8 +759,8 @@ impl Dispatcher {
         let out_layout = t4a_cuda_kernels::CLayout::new(out);
         let operand_layout = t4a_cuda_kernels::CLayout::new(operand);
         let mut arguments = [
-            Arg::DevicePtr(out_buffer),
-            Arg::DevicePtr(operand_buffer),
+            out_buffer.arg(),
+            operand_buffer.arg(),
             // The starts operand's pointer is set by `run_compact`.
             Arg::U64(0),
             Arg::U32(dtype.tag() as u32),
@@ -805,8 +802,8 @@ impl Dispatcher {
         in_layout: &t4a_cuda_kernels::Layout,
         in_len: i64,
         k: i64,
-        out_buffer: &t4a_cuda_runtime::Buffer,
-        in_buffer: &t4a_cuda_runtime::Buffer,
+        out_buffer: &CudaBuffer,
+        in_buffer: &CudaBuffer,
     ) -> crate::Result<()> {
         let launch = if entry == Entry::TrilView {
             plan_tril_view(dtype, len, in_layout, in_len)
@@ -819,8 +816,8 @@ impl Dispatcher {
             entry,
             launch,
             &[
-                Arg::DevicePtr(out_buffer),
-                Arg::DevicePtr(in_buffer),
+                out_buffer.arg(),
+                in_buffer.arg(),
                 Arg::U32(dtype.tag() as u32),
                 layout_arg(&in_layout),
                 pod_arg(&k),
@@ -851,8 +848,8 @@ impl Dispatcher {
         update: &t4a_cuda_kernels::Layout,
         update_len: i64,
         starts_rank: u32,
-        out_buffer: &t4a_cuda_runtime::Buffer,
-        update_buffer: &t4a_cuda_runtime::Buffer,
+        out_buffer: &CudaBuffer,
+        update_buffer: &CudaBuffer,
         starts_buffer: IndexPointer<'_>,
     ) -> crate::Result<()> {
         let launch = plan_dynamic_update_slice(
@@ -869,8 +866,8 @@ impl Dispatcher {
         let update_layout = t4a_cuda_kernels::CLayout::new(update);
         let len = update.element_count().map_err(plan_error)?;
         let mut arguments = [
-            Arg::DevicePtr(out_buffer),
-            Arg::DevicePtr(update_buffer),
+            out_buffer.arg(),
+            update_buffer.arg(),
             // The starts operand's pointer is set by `run_compact`.
             Arg::U64(0),
             Arg::U32(dtype.tag() as u32),
@@ -910,8 +907,8 @@ impl Dispatcher {
         edge_low: &[i64],
         edge_high: &[i64],
         interior: &[i64],
-        out_buffer: &t4a_cuda_runtime::Buffer,
-        operand_buffer: &t4a_cuda_runtime::Buffer,
+        out_buffer: &CudaBuffer,
+        operand_buffer: &CudaBuffer,
     ) -> crate::Result<()> {
         let launch = plan_pad(
             dtype,
@@ -933,8 +930,8 @@ impl Dispatcher {
             Entry::Pad,
             launch,
             &[
-                Arg::DevicePtr(out_buffer),
-                Arg::DevicePtr(operand_buffer),
+                out_buffer.arg(),
+                operand_buffer.arg(),
                 Arg::U32(dtype.tag() as u32),
                 layout_arg(&out_layout),
                 layout_arg(&operand_layout),
@@ -959,13 +956,13 @@ impl Dispatcher {
         len: i64,
         max_exact_integer: f64,
         indices: IndexPointer<'_>,
-        flag: &t4a_cuda_runtime::Buffer,
+        flag: &CudaBuffer,
     ) -> crate::Result<()> {
         let plan = plan_validate_float_indices(dtype, len).map_err(plan_error)?;
         let mut arguments = [
             // The index operand's pointer is set by `run_compact`.
             Arg::U64(0),
-            Arg::DevicePtr(flag),
+            flag.arg(),
             Arg::U32(dtype.tag() as u32),
             Arg::F64(max_exact_integer),
             Arg::U64(len as u64),
@@ -1000,16 +997,16 @@ impl Dispatcher {
         min: f64,
         max: f64,
         max_inclusive: bool,
-        input: &t4a_cuda_runtime::Buffer,
-        flag: &t4a_cuda_runtime::Buffer,
+        input: &CudaBuffer,
+        flag: &CudaBuffer,
     ) -> crate::Result<()> {
         let plan = plan_validate_real_cast(dtype, len, stride).map_err(plan_error)?;
         self.run(
             Entry::ValidateRealCast,
             plan,
             &[
-                Arg::DevicePtr(input),
-                Arg::DevicePtr(flag),
+                input.arg(),
+                flag.arg(),
                 Arg::U32(dtype.tag() as u32),
                 Arg::F64(min),
                 Arg::F64(max),
@@ -1040,10 +1037,10 @@ impl Dispatcher {
         a_len: i64,
         b: &t4a_cuda_kernels::Layout,
         b_len: i64,
-        out_buffer: &t4a_cuda_runtime::Buffer,
-        a_buffer: &t4a_cuda_runtime::Buffer,
-        b_buffer: &t4a_cuda_runtime::Buffer,
-        coefficients: &t4a_cuda_runtime::Buffer,
+        out_buffer: &CudaBuffer,
+        a_buffer: &CudaBuffer,
+        b_buffer: &CudaBuffer,
+        coefficients: &CudaBuffer,
     ) -> crate::Result<()> {
         let launch =
             t4a_cuda_kernels::plan_combined_strided(op, dtype, out, out_len, a, a_len, b, b_len)
@@ -1056,10 +1053,10 @@ impl Dispatcher {
             Entry::CombinedStrided,
             launch,
             &[
-                Arg::DevicePtr(out_buffer),
-                Arg::DevicePtr(a_buffer),
-                Arg::DevicePtr(b_buffer),
-                Arg::DevicePtr(coefficients),
+                out_buffer.arg(),
+                a_buffer.arg(),
+                b_buffer.arg(),
+                coefficients.arg(),
                 layout_arg(&out_layout),
                 layout_arg(&a_layout),
                 layout_arg(&b_layout),
@@ -1088,7 +1085,7 @@ impl Dispatcher {
         input: &Layout,
         in_len: i64,
         out_buffer: Dest<'_>,
-        in_buffer: &t4a_cuda_runtime::Buffer,
+        in_buffer: &CudaBuffer,
     ) -> crate::Result<()> {
         let launch = t4a_cuda_kernels::plan_strided_unary(
             op, dst_dtype, src_dtype, out, out_len, input, in_len,
@@ -1102,7 +1099,7 @@ impl Dispatcher {
             launch,
             &[
                 out_buffer.arg(),
-                Arg::DevicePtr(in_buffer),
+                in_buffer.arg(),
                 layout_arg(&out_layout),
                 layout_arg(&in_layout),
                 Arg::U32(dst_dtype.tag() as u32),
@@ -1134,9 +1131,9 @@ impl Dispatcher {
         rhs: &Layout,
         rhs_len: i64,
         out_buffer: Dest<'_>,
-        lhs_buffer: &t4a_cuda_runtime::Buffer,
-        rhs_buffer: &t4a_cuda_runtime::Buffer,
-        status: Option<&t4a_cuda_runtime::Buffer>,
+        lhs_buffer: &CudaBuffer,
+        rhs_buffer: &CudaBuffer,
+        status: Option<&CudaBuffer>,
     ) -> crate::Result<()> {
         let launch = t4a_cuda_kernels::plan_strided_binary(
             op, dtype, out, out_len, lhs, lhs_len, rhs, rhs_len,
@@ -1147,7 +1144,7 @@ impl Dispatcher {
         let rhs_layout = t4a_cuda_kernels::CLayout::new(rhs);
         let count = out.element_count().map_err(plan_error)?;
         let status = match status {
-            Some(buffer) => Arg::DevicePtr(buffer),
+            Some(buffer) => buffer.arg(),
             None => Arg::U64(0),
         };
         self.run(
@@ -1155,8 +1152,8 @@ impl Dispatcher {
             launch,
             &[
                 out_buffer.arg(),
-                Arg::DevicePtr(lhs_buffer),
-                Arg::DevicePtr(rhs_buffer),
+                lhs_buffer.arg(),
+                rhs_buffer.arg(),
                 layout_arg(&out_layout),
                 layout_arg(&lhs_layout),
                 layout_arg(&rhs_layout),
@@ -1189,7 +1186,7 @@ impl Dispatcher {
         in_len: i64,
         axes: t4a_cuda_kernels::TileAxes,
         out_buffer: Dest<'_>,
-        in_buffer: &t4a_cuda_runtime::Buffer,
+        in_buffer: &CudaBuffer,
     ) -> crate::Result<()> {
         super::tiled_route::require_tiled_operands(out, &[input])?;
         let launch = t4a_cuda_kernels::plan_tiled_unary(
@@ -1203,7 +1200,7 @@ impl Dispatcher {
             launch,
             &[
                 out_buffer.arg(),
-                Arg::DevicePtr(in_buffer),
+                in_buffer.arg(),
                 layout_arg(&out_layout),
                 layout_arg(&in_layout),
                 Arg::U32(dst_dtype.tag() as u32),
@@ -1235,9 +1232,9 @@ impl Dispatcher {
         rhs_len: i64,
         axes: t4a_cuda_kernels::TileAxes,
         out_buffer: Dest<'_>,
-        lhs_buffer: &t4a_cuda_runtime::Buffer,
-        rhs_buffer: &t4a_cuda_runtime::Buffer,
-        status: Option<&t4a_cuda_runtime::Buffer>,
+        lhs_buffer: &CudaBuffer,
+        rhs_buffer: &CudaBuffer,
+        status: Option<&CudaBuffer>,
     ) -> crate::Result<()> {
         super::tiled_route::require_tiled_operands(out, &[lhs, rhs])?;
         let launch = t4a_cuda_kernels::plan_tiled_binary(
@@ -1248,7 +1245,7 @@ impl Dispatcher {
         let lhs_layout = t4a_cuda_kernels::CLayout::new(lhs);
         let rhs_layout = t4a_cuda_kernels::CLayout::new(rhs);
         let status = match status {
-            Some(buffer) => Arg::DevicePtr(buffer),
+            Some(buffer) => buffer.arg(),
             None => Arg::U64(0),
         };
         self.run(
@@ -1256,8 +1253,8 @@ impl Dispatcher {
             launch,
             &[
                 out_buffer.arg(),
-                Arg::DevicePtr(lhs_buffer),
-                Arg::DevicePtr(rhs_buffer),
+                lhs_buffer.arg(),
+                rhs_buffer.arg(),
                 layout_arg(&out_layout),
                 layout_arg(&lhs_layout),
                 layout_arg(&rhs_layout),
@@ -1289,8 +1286,8 @@ impl Dispatcher {
         rhs: &Layout,
         rhs_len: i64,
         out_buffer: Dest<'_>,
-        lhs_buffer: &t4a_cuda_runtime::Buffer,
-        rhs_buffer: &t4a_cuda_runtime::Buffer,
+        lhs_buffer: &CudaBuffer,
+        rhs_buffer: &CudaBuffer,
     ) -> crate::Result<()> {
         let launch = t4a_cuda_kernels::plan_strided_compare(
             op, dtype, out, out_len, lhs, lhs_len, rhs, rhs_len,
@@ -1305,8 +1302,8 @@ impl Dispatcher {
             launch,
             &[
                 out_buffer.arg(),
-                Arg::DevicePtr(lhs_buffer),
-                Arg::DevicePtr(rhs_buffer),
+                lhs_buffer.arg(),
+                rhs_buffer.arg(),
                 layout_arg(&out_layout),
                 layout_arg(&lhs_layout),
                 layout_arg(&rhs_layout),
@@ -1329,9 +1326,9 @@ impl Dispatcher {
         dtype: DType,
         out: &Layout,
         out_len: i64,
-        predicate: (&Layout, i64, &t4a_cuda_runtime::Buffer),
-        on_true: (&Layout, i64, &t4a_cuda_runtime::Buffer),
-        on_false: (&Layout, i64, &t4a_cuda_runtime::Buffer),
+        predicate: (&Layout, i64, &CudaBuffer),
+        on_true: (&Layout, i64, &CudaBuffer),
+        on_false: (&Layout, i64, &CudaBuffer),
         out_buffer: Dest<'_>,
     ) -> crate::Result<()> {
         let launch = t4a_cuda_kernels::plan_strided_select(
@@ -1356,9 +1353,9 @@ impl Dispatcher {
             launch,
             &[
                 out_buffer.arg(),
-                Arg::DevicePtr(predicate.2),
-                Arg::DevicePtr(on_true.2),
-                Arg::DevicePtr(on_false.2),
+                predicate.2.arg(),
+                on_true.2.arg(),
+                on_false.2.arg(),
                 layout_arg(&out_layout),
                 layout_arg(&predicate_layout),
                 layout_arg(&true_layout),
@@ -1385,8 +1382,8 @@ impl Dispatcher {
         dtype: DType,
         dst: &Layout,
         dst_len: i64,
-        dst_buffer: &t4a_cuda_runtime::Buffer,
-        src_buffer: &t4a_cuda_runtime::Buffer,
+        dst_buffer: &CudaBuffer,
+        src_buffer: &CudaBuffer,
     ) -> crate::Result<()> {
         let launch = plan_contiguous_to_view(dtype, dst, dst_len).map_err(plan_error)?;
         let dst_layout = t4a_cuda_kernels::CLayout::new(dst);
@@ -1396,8 +1393,8 @@ impl Dispatcher {
             Entry::ContiguousToView,
             launch,
             &[
-                Arg::DevicePtr(dst_buffer),
-                Arg::DevicePtr(src_buffer),
+                dst_buffer.arg(),
+                src_buffer.arg(),
                 Arg::U32(dtype.tag() as u32),
                 layout_arg(&dst_layout),
                 Arg::U64(len as u64),
@@ -1424,8 +1421,8 @@ impl Dispatcher {
         src_len: i64,
         dst: &t4a_cuda_kernels::Layout,
         dst_len: i64,
-        dst_buffer: &t4a_cuda_runtime::Buffer,
-        src_buffer: &t4a_cuda_runtime::Buffer,
+        dst_buffer: &CudaBuffer,
+        src_buffer: &CudaBuffer,
     ) -> crate::Result<()> {
         let launch = t4a_cuda_kernels::plan_strided_to_strided(dtype, src, src_len, dst, dst_len)
             .map_err(plan_error)?;
@@ -1437,8 +1434,8 @@ impl Dispatcher {
             Entry::StridedToStrided,
             launch,
             &[
-                Arg::DevicePtr(dst_buffer),
-                Arg::DevicePtr(src_buffer),
+                dst_buffer.arg(),
+                src_buffer.arg(),
                 Arg::U32(dtype.tag() as u32),
                 layout_arg(&src_layout),
                 layout_arg(&dst_layout),
@@ -1525,8 +1522,8 @@ impl Dispatcher {
         in_len: i64,
         axis: u32,
         plane_width: u32,
-        out_buffer: &t4a_cuda_runtime::Buffer,
-        in_buffer: &t4a_cuda_runtime::Buffer,
+        out_buffer: &CudaBuffer,
+        in_buffer: &CudaBuffer,
     ) -> crate::Result<()> {
         let plan = plan_reduce(
             dtype,
@@ -1547,8 +1544,8 @@ impl Dispatcher {
             Entry::Reduce,
             plan,
             &[
-                Arg::DevicePtr(out_buffer),
-                Arg::DevicePtr(in_buffer),
+                out_buffer.arg(),
+                in_buffer.arg(),
                 Arg::U32(dtype.tag() as u32),
                 Arg::I32(op.tag()),
                 Arg::I32(strategy.tag()),
@@ -1584,9 +1581,9 @@ impl Dispatcher {
         out: &Layout,
         input: &Layout,
         axis: u32,
-        out_buffer: &t4a_cuda_runtime::UninitBuffer,
-        in_buffer: &t4a_cuda_runtime::Buffer,
-        partials_buffer: Option<t4a_cuda_runtime::UninitBuffer>,
+        out_buffer: &CudaUninitBuffer,
+        in_buffer: &CudaBuffer,
+        partials_buffer: Option<CudaUninitBuffer>,
     ) -> crate::Result<()> {
         // The caller reads `out_buffer` as initialised afterwards, which holds only if the
         // launches below cover all of it: exactly `out`'s elements.
@@ -1614,8 +1611,8 @@ impl Dispatcher {
                     Entry::Reduce,
                     *launch,
                     &[
-                        Arg::DevicePtrUninit(out_buffer),
-                        Arg::DevicePtr(in_buffer),
+                        out_buffer.arg(),
+                        in_buffer.arg(),
                         Arg::U32(dtype.tag() as u32),
                         Arg::I32(op.tag()),
                         Arg::I32(strategy.tag()),
@@ -1658,8 +1655,8 @@ impl Dispatcher {
                     Entry::ReducePartials,
                     *pass1,
                     &[
-                        Arg::DevicePtrUninit(&partials_buffer),
-                        Arg::DevicePtr(in_buffer),
+                        partials_buffer.arg(),
+                        in_buffer.arg(),
                         Arg::U32(dtype.tag() as u32),
                         Arg::I32(op.tag()),
                         layout_arg(&partials_layout),
@@ -1680,8 +1677,8 @@ impl Dispatcher {
                     Entry::Reduce,
                     *pass2,
                     &[
-                        Arg::DevicePtrUninit(out_buffer),
-                        Arg::DevicePtr(&partials_buffer),
+                        out_buffer.arg(),
+                        partials_buffer.arg(),
                         Arg::U32(dtype.tag() as u32),
                         Arg::I32(combine_op.tag()),
                         Arg::I32(combine_strategy.tag()),

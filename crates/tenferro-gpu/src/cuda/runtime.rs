@@ -1,6 +1,7 @@
 //! The runtime handle: one `t4a-cuda-runtime` runtime, one device, one allocation
 //! domain, one submission lock for explicit host transfers.
 
+use crate::cuda::buffer::CudaBuffer;
 use std::sync::{Arc, Mutex};
 
 use tenferro_tensor::AllocationDomainId;
@@ -731,24 +732,27 @@ impl CudaRuntime {
         // stable order (by allocation domain) so two opposing copies cannot invert them,
         // while the copy direction stays source -> destination in both branches.
         let source_is_lower = self.inner.allocation_domain < destination.inner.allocation_domain;
+        // The runtime copies pool buffers only: a device-allocator block is copied into one on
+        // this stream first (before either submission lock is taken).
+        let source = self.pool_view(storage.allocation())?;
         let (buffer, _completion) = if source_is_lower {
             let mut source_guard = self.submit();
             let mut destination_guard = destination.submit();
             let (buffer, completion, _route) = destination_guard
-                .copy_between(&mut source_guard, storage.allocation())
+                .copy_between(&mut source_guard, &source)
                 .map_err(|error| crate::Error::runtime_state_source("cuda copy", error))?;
-            (buffer, completion)
+            (CudaBuffer::Pool(buffer), completion)
         } else {
             let mut destination_guard = destination.submit();
             let mut source_guard = self.submit();
             let (buffer, completion, _route) = destination_guard
-                .copy_between(&mut source_guard, storage.allocation())
+                .copy_between(&mut source_guard, &source)
                 .map_err(|error| crate::Error::runtime_state_source("cuda copy", error))?;
-            (buffer, completion)
+            (CudaBuffer::Pool(buffer), completion)
         };
         fn rebuild<T: TensorScalar + Send + Sync + 'static>(
             value: &tenferro_tensor::Tensor,
-            buffer: t4a_cuda_runtime::Buffer,
+            buffer: CudaBuffer,
             destination: &CudaRuntime,
         ) -> crate::Result<tenferro_tensor::Tensor> {
             let typed: &TypedTensor<T> = value.as_typed::<T>().ok_or_else(|| {
@@ -784,14 +788,8 @@ impl CudaRuntime {
     /// completed.
     ///
     /// [`cuda::CudaDeviceError::Initialization`]: crate::cuda::CudaDeviceError::Initialization
-    pub fn download_bytes(&self, buffer: &t4a_cuda_runtime::Buffer) -> crate::Result<Vec<u8>> {
-        let mut guard = self.submit();
-        let mut pending = guard
-            .download(buffer)
-            .map_err(|error| crate::Error::runtime_state_source("cuda download", error))?;
-        pending
-            .wait()
-            .map_err(|error| crate::Error::runtime_state_source("cuda download", error))
+    pub fn download_bytes(&self, buffer: &CudaBuffer) -> crate::Result<Vec<u8>> {
+        self.download_storage(buffer)
     }
 
     /// Admit one raw host-to-device upload and return its allocation.
@@ -807,11 +805,12 @@ impl CudaRuntime {
     /// [`CudaDeviceError::Initialization`] when the runtime cannot allocate or enqueue
     /// the copy.
     #[doc(hidden)]
-    pub fn upload_bytes(&self, bytes: &[u8]) -> Result<t4a_cuda_runtime::Buffer, CudaDeviceError> {
+    pub fn upload_bytes(&self, bytes: &[u8]) -> Result<CudaBuffer, CudaDeviceError> {
         self.note_host_upload();
         let mut guard = self.submit();
         guard
             .upload(bytes)
+            .map(CudaBuffer::Pool)
             .map_err(|error| CudaDeviceError::Initialization {
                 device: self.inner.device_id,
                 operation: "t4a_cuda_runtime::Runtime::upload",
@@ -821,10 +820,11 @@ impl CudaRuntime {
 
     /// A zero-initialized 4-byte kernel status word, zeroed by a stream-ordered
     /// device memset instead of a host-to-device upload (#2701).
-    pub(crate) fn zeroed_status_word(&self) -> Result<t4a_cuda_runtime::Buffer, CudaDeviceError> {
+    pub(crate) fn zeroed_status_word(&self) -> Result<CudaBuffer, CudaDeviceError> {
         let mut guard = self.submit();
         guard
             .alloc_zeroed(4, 4)
+            .map(CudaBuffer::Pool)
             .map_err(|error| CudaDeviceError::Initialization {
                 device: self.inner.device_id,
                 operation: "t4a_cuda_runtime::Runtime::alloc_zeroed",

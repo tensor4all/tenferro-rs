@@ -4,6 +4,7 @@
 //! `plan_*` function, and this module only prepares the artifacts (NVRTC, once per
 //! module), binds the entries and marshals the by-value parameters the ABI documents.
 
+use crate::cuda::buffer::CudaBuffer;
 use std::collections::HashMap;
 use std::sync::Arc;
 
@@ -236,6 +237,6 @@ pub fn layout_arg<'a>(layout: &'a CLayout) -> Arg<'a> {
 /// The allocation domain is the tensor's; a launch on another runtime is refused by the
 /// runtime's own ownership checks.
 #[doc(hidden)]
-pub fn device_buffer(tensor: &tenferro_tensor::Tensor) -> Option<&t4a_cuda_runtime::Buffer> {
+pub fn device_buffer(tensor: &tenferro_tensor::Tensor) -> Option<&CudaBuffer> {
     super::pending::cuda_storage(tensor).map(|storage| storage.allocation())
 }

@@ -55,11 +55,11 @@
 //! and with the same policy, bounded by [`REGION_CAPACITY`] and evicting the least recently
 //! used region (a hit moves its region to the back; the front is evicted).
 
+use crate::cuda::buffer::CudaUninitBuffer;
 use t4a_cuda_kernels::fusion::{
     FusionInstruction, FusionOp, FusionOperand, FusionPlan, MAX_FUSION_INSTRUCTIONS,
     MAX_FUSION_PARAMETER_BYTES,
 };
-use t4a_cuda_runtime::UninitBuffer;
 use tenferro_tensor::backend::{
     ElementwiseFusionInputView, ElementwiseFusionOp, ElementwiseFusionPlan,
 };
@@ -299,7 +299,7 @@ impl CudaEngine {
         if len == 0 {
             return Ok(None);
         }
-        let mut destinations: Vec<UninitBuffer> = Vec::with_capacity(fusion.outputs.len());
+        let mut destinations: Vec<CudaUninitBuffer> = Vec::with_capacity(fusion.outputs.len());
         for _ in 0..fusion.outputs.len() {
             destinations.push(alloc_uninit_tensor_bytes(
                 self.runtime(),
@@ -311,7 +311,7 @@ impl CudaEngine {
         {
             let mut kernels = self.fused_regions.borrow_mut();
             let prepared = kernels.prepared(&runtime, &fusion)?;
-            let destinations: Vec<&UninitBuffer> = destinations.iter().collect();
+            let destinations: Vec<&CudaUninitBuffer> = destinations.iter().collect();
             prepared.launch_overwriting(len, &destinations, &sources)?;
         }
         self.release_completed_staging();

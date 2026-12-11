@@ -9,6 +9,7 @@
 //! (issue #2208 U4).
 
 use super::Dispatcher;
+use crate::cuda::buffer::CudaUninitBuffer;
 use crate::cuda::{gpu_available, CudaDeviceId, CudaEngine, CudaRuntime};
 use t4a_cuda_kernels::{
     plan_reduction, DType, Entry, Layout, ReduceOp, ReduceStrategy, ReductionPlan,
@@ -128,8 +129,8 @@ fn unit_and_plane_reductions_match_the_host() {
 }
 
 /// Uninitialised device memory of `bytes`, as a reduction destination.
-fn uninit(runtime: &CudaRuntime, bytes: usize) -> t4a_cuda_runtime::UninitBuffer {
-    runtime.submit().alloc_uninit(bytes, 256).expect("uninit")
+fn uninit(runtime: &CudaRuntime, bytes: usize) -> CudaUninitBuffer {
+    CudaUninitBuffer::Pool(runtime.submit().alloc_uninit(bytes, 256).expect("uninit"))
 }
 
 /// The crate's plan for a sum over axis 1 of a compact `[rows, axis_len]` f64 input.
@@ -249,8 +250,8 @@ fn a_destination_that_the_plan_would_not_cover_is_refused() {
     let refused = |dispatch: &mut Dispatcher,
                    plan: &ReductionPlan,
                    (rows, axis_len): (i64, i64),
-                   out: &t4a_cuda_runtime::UninitBuffer,
-                   partials: Option<t4a_cuda_runtime::UninitBuffer>| {
+                   out: &CudaUninitBuffer,
+                   partials: Option<CudaUninitBuffer>| {
         let (in_layout, out_layout) = shapes(rows, axis_len);
         dispatch
             .reduce_planned(

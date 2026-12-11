@@ -16,9 +16,9 @@
 use std::collections::HashMap;
 use std::ffi::c_void;
 
+use super::buffer::CudaBuffer as DeviceBuffer;
 use cudarc::cutensor::sys as ct;
 use t4a_cuda_kernels::DType;
-use t4a_cuda_runtime::{Buffer as DeviceBuffer, RawResource};
 
 use crate::gpu::GpuError;
 
@@ -710,7 +710,7 @@ impl workspace::WorkspacePool for RuntimePool<'_> {
         let mut guard = self.0.submit();
         guard
             .alloc_zeroed(bytes, 256)
-            .map(Workspace::Pool)
+            .map(|buffer| Workspace::Pool(buffer.into()))
             .map_err(|error| GpuError::Unavailable {
                 detail: error.to_string(),
             })
@@ -925,10 +925,10 @@ impl Cutensor {
         if self.trace.is_none() {
             return self.contract_untraced(request);
         }
-        let before = self.runtime.stats().live_bytes as u64;
+        let before = self.runtime.live_storage_bytes();
         let result = self.contract_untraced(request);
         if result.is_ok() {
-            let after = self.runtime.stats().live_bytes as u64;
+            let after = self.runtime.live_storage_bytes();
             let workspace = self.workspace_bytes;
             if let Some(trace) = self.trace.as_mut() {
                 if trace.record(before, after, workspace) {
@@ -1011,16 +1011,12 @@ impl Cutensor {
         // has been enqueued, which enqueues its release after the contraction on the same
         // stream (#2998): the handle keeps none between calls.
         workspace::run_with_workspace(&mut RuntimePool(runtime), workspace_bytes, |workspace| {
-            let mut resources = vec![
-                RawResource::Buffer(a),
-                RawResource::Buffer(b),
-                RawResource::Buffer(d),
-            ];
+            let mut resources = crate::cuda::buffer::resources([a, b, d]);
             if let Some(Workspace::Pool(workspace)) = workspace {
-                resources.push(RawResource::Buffer(workspace));
+                resources.extend(workspace.resource());
             }
             if let Some(c) = c {
-                resources.push(RawResource::Buffer(c));
+                resources.extend(c.resource());
             }
             // SAFETY: the raw scope registered every operand and a pool workspace in this
             // runtime, so the addresses belong to it and stay alive until the scope's
@@ -1033,7 +1029,8 @@ impl Cutensor {
                 runtime
                     .with_raw_locked(resources, |raw| {
                         let address = |buffer: &DeviceBuffer| -> Result<*mut c_void, GpuError> {
-                            raw.device_ptr(buffer)
+                            buffer
+                                .device_ptr(&raw)
                                 .map(|value| value as usize as *mut c_void)
                                 .map_err(|error| GpuError::Unavailable {
                                     detail: error.to_string(),
@@ -1127,10 +1124,8 @@ impl Cutensor {
             .map_err(PermuteFailure::Unusable)?;
         let offset = request.input_offset_bytes as usize;
         let vtable = &self.vtable;
-        let resources = vec![
-            RawResource::Buffer(request.input.buffer),
-            RawResource::Buffer(request.output.buffer),
-        ];
+        let resources =
+            crate::cuda::buffer::resources([request.input.buffer, request.output.buffer]);
         // SAFETY: the raw scope registered both operands in this runtime, so the addresses
         // belong to it and stay alive until the scope's completion; the coefficient is a live
         // host value and the library runs in host pointer mode.
@@ -1138,7 +1133,8 @@ impl Cutensor {
             self.runtime
                 .with_raw_locked(resources, |raw| {
                     let address = |buffer: &DeviceBuffer| -> Result<usize, GpuError> {
-                        raw.device_ptr(buffer)
+                        buffer
+                            .device_ptr(&raw)
                             .map(|value| value as usize)
                             .map_err(|error| GpuError::Unavailable {
                                 detail: error.to_string(),
@@ -1324,10 +1320,8 @@ impl Cutensor {
         let compute = self.compute_descriptor(request.dtype)?;
         let vtable = &self.vtable;
         let mut build = PlanBuild::new(&self.runtime, vtable);
-        let resources = vec![
-            RawResource::Buffer(request.input.buffer),
-            RawResource::Buffer(request.output.buffer),
-        ];
+        let resources =
+            crate::cuda::buffer::resources([request.input.buffer, request.output.buffer]);
         let workspace_bytes = {
             // SAFETY: the descriptors and the operation descriptor are created from the
             // caller's signature and destroyed by `build` (or handed to the plan cache); the
@@ -1448,13 +1442,9 @@ impl Cutensor {
             [Some(request.a), Some(request.b), request.c, Some(request.d)];
         let mut build = PlanBuild::new(&self.runtime, vtable);
         let (a_buffer, b_buffer, d_buffer) = (request.a.buffer, request.b.buffer, request.d.buffer);
-        let mut resources = vec![
-            RawResource::Buffer(a_buffer),
-            RawResource::Buffer(b_buffer),
-            RawResource::Buffer(d_buffer),
-        ];
+        let mut resources = crate::cuda::buffer::resources([a_buffer, b_buffer, d_buffer]);
         if let Some(c) = request.c {
-            resources.push(RawResource::Buffer(c.buffer));
+            resources.extend(c.buffer.resource());
         }
         // The memory the pool and the device can supply now, read before the raw scope takes the
         // submission lock (the pool's counters need it too). It bounds the plan's workspace only

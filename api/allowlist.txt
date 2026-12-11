@@ -34,3 +34,9 @@ tenferro_runtime::use:runtime::{LightInputSpec,LightKernel,LightKernelFn,LightKe
 tenferro_runtime::runtime_run_count
 tenferro_runtime::light_kernel_count
 tenferro_runtime::light_fallback_count
+# Owner: tenferro-gpu. #3030 PR 2: a CUDA tensor's device memory, a pool buffer or a device-allocator
+# block. #[doc(hidden)] pub because the doc-hidden launch, vendor and contraction seam entries take it
+# (the repository's seam tests drive them). See docs/design/gpu-backend-design.md (Coalescing VMM
+# allocator) and docs/design/api-and-convention-freeze.md.
+tenferro_gpu::cuda::buffer::CudaBuffer
+tenferro_gpu::cuda::use:buffer::CudaBuffer

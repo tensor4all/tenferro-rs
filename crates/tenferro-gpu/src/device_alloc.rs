@@ -473,6 +473,21 @@ impl<B: VmmBackend> Allocator<B> {
         Ok(())
     }
 
+    /// Whether freeing the block at `address` makes a driver call: true only for a live block
+    /// that was used on another stream ([`Allocator::record_stream`]), whose free records events.
+    ///
+    /// A caller that cannot make the device context current (a drop on any thread) frees a block
+    /// for which this is false without it: such a free only updates the free set.
+    pub(crate) fn free_needs_driver(&self, address: u64) -> bool {
+        matches!(
+            self.blocks.get(&address),
+            Some(Block {
+                state: BlockState::Used { uses },
+                ..
+            }) if !uses.is_empty()
+        )
+    }
+
     /// Free the block at `address`.
     ///
     /// A block used only on its own stream is reusable at once. A block used on other streams

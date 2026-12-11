@@ -6,6 +6,7 @@
 //! [`Unsupported`](crate::Error) until its kernel slice lands, so nothing silently falls
 //! back to a host round trip.
 
+use crate::cuda::buffer::{CudaBuffer, CudaUninitBuffer};
 use tenferro_tensor::{
     DType, MemoryKind, StorageBuffer, Tensor, TensorRead, TensorScalar, TensorStructural,
     TensorView, TensorViewMut, TensorWrite, TypedTensor,
@@ -96,12 +97,7 @@ pub(crate) fn alloc_tensor(
     shape: &[usize],
 ) -> crate::Result<Tensor> {
     let bytes = tensor_bytes(dtype, shape)?;
-    let buffer = {
-        let mut guard = runtime.submit();
-        guard
-            .alloc_zeroed(bytes, 256)
-            .map_err(|error| crate::Error::runtime_state_source("cuda allocate", error))?
-    };
+    let buffer = runtime.alloc_storage_zeroed(bytes)?;
     tensor_from_buffer(runtime, dtype, shape, buffer)
 }
 
@@ -114,12 +110,9 @@ fn alloc_uninit_tensor_bytes(
     runtime: &CudaRuntime,
     dtype: DType,
     shape: &[usize],
-) -> crate::Result<t4a_cuda_runtime::UninitBuffer> {
+) -> crate::Result<CudaUninitBuffer> {
     let bytes = tensor_bytes(dtype, shape)?;
-    let mut guard = runtime.submit();
-    guard
-        .alloc_uninit(bytes, 256)
-        .map_err(|error| crate::Error::runtime_state_source("cuda allocate", error))
+    runtime.alloc_storage_uninit(bytes)
 }
 
 /// A device tensor of `shape` over `buffer`, an allocation of `runtime`.
@@ -127,7 +120,7 @@ fn tensor_from_buffer(
     runtime: &CudaRuntime,
     dtype: DType,
     shape: &[usize],
-    buffer: t4a_cuda_runtime::Buffer,
+    buffer: CudaBuffer,
 ) -> crate::Result<Tensor> {
     let storage = super::storage::fresh_storage(runtime, buffer);
     with_scalar!(dtype, |T| Ok(Tensor::from_typed(
@@ -238,7 +231,7 @@ struct DotOperand<'v> {
 
 enum DotOperandSource<'v> {
     /// The caller's allocation, addressed at its base.
-    InPlace(&'v t4a_cuda_runtime::Buffer),
+    InPlace(&'v CudaBuffer),
     /// A staged compact copy, kept alive for the contraction's launch.
     Staged(Resolved<'v>),
 }
@@ -260,7 +253,7 @@ impl DotOperand<'_> {
         &self.strides
     }
 
-    fn buffer(&self, op: &'static str) -> crate::Result<&t4a_cuda_runtime::Buffer> {
+    fn buffer(&self, op: &'static str) -> crate::Result<&CudaBuffer> {
         match &self.source {
             DotOperandSource::InPlace(buffer) => Ok(buffer),
             DotOperandSource::Staged(staged) => device_tensor_allocation(staged.tensor(), op),
@@ -568,7 +561,7 @@ fn allocation_len(storage: &CudaStorage, dtype: DType, op: &'static str) -> crat
 fn device_tensor_allocation<'a>(
     tensor: &'a Tensor,
     op: &'static str,
-) -> crate::Result<&'a t4a_cuda_runtime::Buffer> {
+) -> crate::Result<&'a CudaBuffer> {
     super::launch::device_buffer(tensor).ok_or_else(|| {
         crate::Error::runtime_state(op, "expected a CUDA allocation of this backend")
     })
@@ -1471,7 +1464,7 @@ impl CudaEngine {
         &self,
         tensor: &'a Tensor,
         op: &'static str,
-    ) -> crate::Result<&'a t4a_cuda_runtime::Buffer> {
+    ) -> crate::Result<&'a CudaBuffer> {
         let storage = storage_of::<T>(tensor, op)?;
         if storage.domain() != self.runtime().allocation_domain_id() {
             return Err(crate::Error::runtime_state(
@@ -1647,7 +1640,7 @@ impl TensorStructural for CudaEngine {
                         &strides,
                         source.offset,
                         len,
-                        Arg::DevicePtr(destination.storage.allocation()),
+                        destination.storage.allocation().arg(),
                         OP,
                     );
                 }
@@ -1860,8 +1853,8 @@ impl TensorStructural for CudaEngine {
         )
         .map_err(|error| crate::Error::runtime_state_source("broadcast_in_dim_read", error))?;
         let (destination, source_ptr) = with_scalar!(dtype, |T| Ok((
-            self.allocation_of::<T>(&output, "broadcast_in_dim_read")? as *const _,
-            self.allocation_of::<T>(&source, "broadcast_in_dim_read")? as *const _,
+            self.allocation_of::<T>(&output, "broadcast_in_dim_read")? as *const CudaBuffer,
+            self.allocation_of::<T>(&source, "broadcast_in_dim_read")? as *const CudaBuffer,
         )))?;
         // SAFETY: both pointers name allocations of this runtime taken above; the planner
         // proved the input's span and the compact destination.
@@ -1872,8 +1865,8 @@ impl TensorStructural for CudaEngine {
             Entry::BroadcastInDim,
             plan,
             &[
-                Arg::DevicePtr(destination),
-                Arg::DevicePtr(source_ptr),
+                destination.arg(),
+                source_ptr.arg(),
                 Arg::U32(kernel.tag() as u32),
                 layout_arg(&out_cl),
                 layout_arg(&in_cl),
@@ -1954,8 +1947,8 @@ impl TensorStructural for CudaEngine {
             Entry::ExtractDiagonal,
             plan,
             &[
-                Arg::DevicePtr(destination),
-                Arg::DevicePtr(region.storage.allocation()),
+                destination.arg(),
+                region.storage.allocation().arg(),
                 Arg::U32(kernel.tag() as u32),
                 layout_arg(&out_cl),
                 layout_arg(&in_cl),
@@ -2120,8 +2113,8 @@ impl CudaEngine {
                 if lower { Entry::Tril } else { Entry::Triu },
                 plan,
                 &[
-                    Arg::DevicePtr(destination),
-                    Arg::DevicePtr(source),
+                    destination.arg(),
+                    source.arg(),
                     Arg::U32(kernel.tag() as u32),
                     pod_arg(&k),
                     Arg::U64(rows as u64),
@@ -2186,20 +2179,20 @@ impl CudaEngine {
             .name();
         let in_geometry = self.wide_geometry(&region.extents, &region.strides, op)?;
         let mut dispatcher = self.dispatcher(&[entry])?;
-        let resources = vec![
-            t4a_cuda_runtime::RawResource::Buffer(&in_geometry.extents),
-            t4a_cuda_runtime::RawResource::Buffer(&in_geometry.strides),
-            t4a_cuda_runtime::RawResource::Buffer(destination),
-            t4a_cuda_runtime::RawResource::Buffer(source),
-        ];
+        let resources = crate::cuda::buffer::resources([
+            &in_geometry.extents,
+            &in_geometry.strides,
+            destination,
+            source,
+        ]);
         // SAFETY: every address the parameters name is registered with this scope, the planner
         // proved the input span and output length, and the geometry outlives the synchronise.
         unsafe {
             dispatcher.in_scope(entry, symbol, resources, |scope, function| {
                 let mirror = in_geometry.mirror(in_ref, scope, op)?;
                 let args = [
-                    Arg::DevicePtr(destination),
-                    Arg::DevicePtr(source),
+                    destination.arg(),
+                    source.arg(),
                     Arg::U32(kernel.tag() as u32),
                     pod_arg(&mirror),
                     pod_arg(&k),
@@ -2224,7 +2217,7 @@ impl CudaEngine {
         output: &'a Tensor,
         source: &'a Tensor,
         op: &'static str,
-    ) -> crate::Result<(&'a t4a_cuda_runtime::Buffer, &'a t4a_cuda_runtime::Buffer)> {
+    ) -> crate::Result<(&'a CudaBuffer, &'a CudaBuffer)> {
         with_scalar!(output.dtype(), |T| {
             let destination = self.allocation_of::<T>(output, op)?;
             let input = self.allocation_of::<T>(source, op)?;
@@ -2360,7 +2353,7 @@ impl CudaEngine {
                 strides,
                 offset,
                 len,
-                Arg::DevicePtrUninit(&output),
+                output.arg(),
                 op,
             )?;
             // SAFETY: `materialize_by_value` admitted the launch that writes every one of the
@@ -2394,12 +2387,12 @@ impl CudaEngine {
         // The geometry travels in device memory; the uploads are ordered on the same stream
         // and stay alive until the synchronize below.
         let geometry = self.wide_geometry(extents, strides, op)?;
-        let resources = vec![
-            t4a_cuda_runtime::RawResource::Buffer(&geometry.extents),
-            t4a_cuda_runtime::RawResource::Buffer(&geometry.strides),
-            t4a_cuda_runtime::RawResource::Buffer(destination),
-            t4a_cuda_runtime::RawResource::Buffer(source),
-        ];
+        let resources = crate::cuda::buffer::resources([
+            &geometry.extents,
+            &geometry.strides,
+            destination,
+            source,
+        ]);
         let mut dispatcher = self.dispatcher(&[Entry::MaterializeStrided])?;
         // SAFETY: the pointers name allocations of this runtime taken above, the geometry is
         // registered with the scope, and the planner proved the view's span.
@@ -2411,8 +2404,8 @@ impl CudaEngine {
                 |scope, function| {
                     let mirror = geometry.mirror(reference, scope, op)?;
                     let args = [
-                        Arg::DevicePtr(destination),
-                        Arg::DevicePtr(source),
+                        destination.arg(),
+                        source.arg(),
                         Arg::U32(kernel.tag() as u32),
                         pod_arg(&mirror),
                         Arg::U64(len as u64),
@@ -2452,7 +2445,7 @@ impl CudaEngine {
         extents: &[i64],
         strides: &[i64],
         offset: i64,
-        destination: &t4a_cuda_runtime::Buffer,
+        destination: &CudaBuffer,
         op: &'static str,
     ) -> crate::Result<bool> {
         let kernel = kernel_dtype(dtype, op)?;
@@ -2538,7 +2531,7 @@ impl CudaEngine {
                     plan,
                     &[
                         destination,
-                        Arg::DevicePtr(source),
+                        source.arg(),
                         Arg::U32(kernel.tag() as u32),
                         Arg::U64(geometry.src_offset as u64),
                         Arg::U64(geometry.batch_stride() as u64),
@@ -2560,7 +2553,7 @@ impl CudaEngine {
             plan,
             &[
                 destination,
-                Arg::DevicePtr(source),
+                source.arg(),
                 Arg::U32(kernel.tag() as u32),
                 layout_arg(&layout),
                 Arg::U64(len as u64),
@@ -2599,14 +2592,14 @@ impl CudaEngine {
             self.wide_geometry(&destination.extents, &destination.strides, op)?;
         let source_buffer = source.storage.allocation();
         let destination_buffer = destination.storage.allocation();
-        let resources = vec![
-            t4a_cuda_runtime::RawResource::Buffer(source_buffer),
-            t4a_cuda_runtime::RawResource::Buffer(destination_buffer),
-            t4a_cuda_runtime::RawResource::Buffer(&source_geometry.extents),
-            t4a_cuda_runtime::RawResource::Buffer(&source_geometry.strides),
-            t4a_cuda_runtime::RawResource::Buffer(&destination_geometry.extents),
-            t4a_cuda_runtime::RawResource::Buffer(&destination_geometry.strides),
-        ];
+        let resources = crate::cuda::buffer::resources([
+            source_buffer,
+            destination_buffer,
+            &source_geometry.extents,
+            &source_geometry.strides,
+            &destination_geometry.extents,
+            &destination_geometry.strides,
+        ]);
         let symbol = Entry::StridedToStrided
             .general()
             .ok_or_else(|| crate::Error::unsupported(op, "this entry has no general-path symbol"))?
@@ -2625,8 +2618,8 @@ impl CudaEngine {
                     let destination_mirror =
                         destination_geometry.mirror(destination_layout, scope, op)?;
                     let args = [
-                        Arg::DevicePtr(destination_buffer),
-                        Arg::DevicePtr(source_buffer),
+                        destination_buffer.arg(),
+                        source_buffer.arg(),
                         Arg::U32(kernel.tag() as u32),
                         pod_arg(&source_mirror),
                         pod_arg(&destination_mirror),
@@ -2771,18 +2764,18 @@ impl CudaEngine {
             .ok_or_else(|| crate::Error::unsupported(op, "this entry has no general-path symbol"))?
             .name();
         let mut dispatcher = self.dispatcher(&[Entry::Gather])?;
-        let resources = vec![
-            t4a_cuda_runtime::RawResource::Buffer(&out_geometry.extents),
-            t4a_cuda_runtime::RawResource::Buffer(&out_geometry.strides),
-            t4a_cuda_runtime::RawResource::Buffer(&operand_geometry.extents),
-            t4a_cuda_runtime::RawResource::Buffer(&operand_geometry.strides),
-            t4a_cuda_runtime::RawResource::Buffer(&indices_geometry.extents),
-            t4a_cuda_runtime::RawResource::Buffer(&indices_geometry.strides),
-            t4a_cuda_runtime::RawResource::Buffer(&plan_buffer),
-            t4a_cuda_runtime::RawResource::Buffer(destination),
-            t4a_cuda_runtime::RawResource::Buffer(operand_buffer),
-            t4a_cuda_runtime::RawResource::Buffer(indices_buffer),
-        ];
+        let resources = crate::cuda::buffer::resources([
+            &out_geometry.extents,
+            &out_geometry.strides,
+            &operand_geometry.extents,
+            &operand_geometry.strides,
+            &indices_geometry.extents,
+            &indices_geometry.strides,
+            &plan_buffer,
+            destination,
+            operand_buffer,
+            indices_buffer,
+        ]);
         // SAFETY: every address the parameters name is registered with this scope, the planner
         // proved the map and the operand spans, and the geometry outlives the synchronise below.
         unsafe {
@@ -2790,8 +2783,8 @@ impl CudaEngine {
                 let out_mirror = out_geometry.mirror(out_ref, scope, op)?;
                 let operand_mirror = operand_geometry.mirror(operand_ref, scope, op)?;
                 let indices_mirror = indices_geometry.mirror(indices_ref, scope, op)?;
-                let base = scope
-                    .device_ptr(&plan_buffer)
+                let base = plan_buffer
+                    .device_ptr(scope)
                     .map_err(|error| crate::Error::runtime_state_source(op, error))?;
                 let window = plan.window_dims.len();
                 let offsets = plan.offset_dims.len();
@@ -2808,9 +2801,9 @@ impl CudaEngine {
                 )
                 .map_err(|error| crate::Error::runtime_state_source(op, error))?;
                 let args = [
-                    Arg::DevicePtr(destination),
-                    Arg::DevicePtr(operand_buffer),
-                    Arg::DevicePtr(indices_buffer),
+                    destination.arg(),
+                    operand_buffer.arg(),
+                    indices_buffer.arg(),
                     Arg::U32(kernel.tag() as u32),
                     Arg::U32(index_kernel.tag() as u32),
                     pod_arg(&out_mirror),
@@ -2920,26 +2913,26 @@ impl CudaEngine {
             .ok_or_else(|| crate::Error::unsupported(op, "this entry has no general-path symbol"))?
             .name();
         let mut dispatcher = self.dispatcher(&[Entry::ScatterAdd])?;
-        let resources = vec![
-            t4a_cuda_runtime::RawResource::Buffer(&operand_geometry.extents),
-            t4a_cuda_runtime::RawResource::Buffer(&operand_geometry.strides),
-            t4a_cuda_runtime::RawResource::Buffer(&indices_geometry.extents),
-            t4a_cuda_runtime::RawResource::Buffer(&indices_geometry.strides),
-            t4a_cuda_runtime::RawResource::Buffer(&updates_geometry.extents),
-            t4a_cuda_runtime::RawResource::Buffer(&updates_geometry.strides),
-            t4a_cuda_runtime::RawResource::Buffer(&plan_buffer),
-            t4a_cuda_runtime::RawResource::Buffer(destination),
-            t4a_cuda_runtime::RawResource::Buffer(indices_buffer),
-            t4a_cuda_runtime::RawResource::Buffer(updates_buffer),
-        ];
+        let resources = crate::cuda::buffer::resources([
+            &operand_geometry.extents,
+            &operand_geometry.strides,
+            &indices_geometry.extents,
+            &indices_geometry.strides,
+            &updates_geometry.extents,
+            &updates_geometry.strides,
+            &plan_buffer,
+            destination,
+            indices_buffer,
+            updates_buffer,
+        ]);
         // SAFETY: as the gather branch, for the additive scatter.
         unsafe {
             dispatcher.in_scope(Entry::ScatterAdd, symbol, resources, |scope, function| {
                 let operand_mirror = operand_geometry.mirror(operand_ref, scope, op)?;
                 let indices_mirror = indices_geometry.mirror(indices_ref, scope, op)?;
                 let updates_mirror = updates_geometry.mirror(updates_ref, scope, op)?;
-                let base = scope
-                    .device_ptr(&plan_buffer)
+                let base = plan_buffer
+                    .device_ptr(scope)
                     .map_err(|error| crate::Error::runtime_state_source(op, error))?;
                 let window = plan.window_dims.len();
                 let update_window = plan.update_window_dims.len();
@@ -2954,9 +2947,9 @@ impl CudaEngine {
                 )
                 .map_err(|error| crate::Error::runtime_state_source(op, error))?;
                 let args = [
-                    Arg::DevicePtr(destination),
-                    Arg::DevicePtr(indices_buffer),
-                    Arg::DevicePtr(updates_buffer),
+                    destination.arg(),
+                    indices_buffer.arg(),
+                    updates_buffer.arg(),
                     Arg::U32(kernel.tag() as u32),
                     Arg::U32(index_kernel.tag() as u32),
                     pod_arg(&operand_mirror),
@@ -3088,8 +3081,8 @@ impl CudaEngine {
                                     let out_mirror = out_geometry.mirror(out_ref, scope, name)?;
                                     let in_mirror = in_geometry.mirror(in_ref, scope, name)?;
                                     let args = [
-                                        Arg::DevicePtrUninit(&output),
-                                        Arg::DevicePtr(input_buffer),
+                                        output.arg(),
+                                        input_buffer.arg(),
                                         Arg::U32(kernel.tag() as u32),
                                         Arg::I32(pass_op.tag()),
                                         Arg::I32(strategy.tag()),
@@ -3167,8 +3160,8 @@ impl CudaEngine {
                                         partials_geometry.mirror(partials_ref, scope, name)?;
                                     let in_mirror = in_geometry.mirror(in_ref, scope, name)?;
                                     let args = [
-                                        Arg::DevicePtr(partials_buffer),
-                                        Arg::DevicePtr(input_buffer),
+                                        partials_buffer.arg(),
+                                        input_buffer.arg(),
                                         Arg::U32(kernel.tag() as u32),
                                         Arg::I32(pass_op.tag()),
                                         pod_arg(&partials_mirror),
@@ -3222,8 +3215,8 @@ impl CudaEngine {
                                     let partials_mirror =
                                         partials_geometry.mirror(partials_ref, scope, name)?;
                                     let args = [
-                                        Arg::DevicePtrUninit(&output),
-                                        Arg::DevicePtr(partials_buffer),
+                                        output.arg(),
+                                        partials_buffer.arg(),
                                         Arg::U32(kernel.tag() as u32),
                                         Arg::I32(combine_op.tag()),
                                         Arg::I32(combine_strategy.tag()),
@@ -3333,14 +3326,14 @@ impl CudaEngine {
         let out_geometry = self.wide_geometry(&out_extents, &out_strides, op)?;
         let in_geometry = self.wide_geometry(&in_extents, &in_strides, op)?;
         let mut dispatcher = self.dispatcher(&[entry])?;
-        let resources = vec![
-            t4a_cuda_runtime::RawResource::Buffer(&out_geometry.extents),
-            t4a_cuda_runtime::RawResource::Buffer(&out_geometry.strides),
-            t4a_cuda_runtime::RawResource::Buffer(&in_geometry.extents),
-            t4a_cuda_runtime::RawResource::Buffer(&in_geometry.strides),
-            t4a_cuda_runtime::RawResource::Buffer(destination),
-            t4a_cuda_runtime::RawResource::Buffer(source),
-        ];
+        let resources = crate::cuda::buffer::resources([
+            &out_geometry.extents,
+            &out_geometry.strides,
+            &in_geometry.extents,
+            &in_geometry.strides,
+            destination,
+            source,
+        ]);
         // SAFETY: every address the parameters name is registered with this scope, the planner
         // proved the diagonal map, and the geometry outlives the synchronise below.
         unsafe {
@@ -3355,8 +3348,8 @@ impl CudaEngine {
                     in_len
                 };
                 let args = [
-                    Arg::DevicePtr(destination),
-                    Arg::DevicePtr(source),
+                    destination.arg(),
+                    source.arg(),
                     Arg::U32(kernel.tag() as u32),
                     pod_arg(&out_mirror),
                     pod_arg(&in_mirror),
@@ -3433,15 +3426,15 @@ impl CudaEngine {
         let out_geometry = self.wide_geometry(&out_extents, &out_strides, op)?;
         let in_geometry = self.wide_geometry(&in_extents, &in_strides, op)?;
         let mut dispatcher = self.dispatcher(&[Entry::DynamicSlice])?;
-        let resources = vec![
-            t4a_cuda_runtime::RawResource::Buffer(&out_geometry.extents),
-            t4a_cuda_runtime::RawResource::Buffer(&out_geometry.strides),
-            t4a_cuda_runtime::RawResource::Buffer(&in_geometry.extents),
-            t4a_cuda_runtime::RawResource::Buffer(&in_geometry.strides),
-            t4a_cuda_runtime::RawResource::Buffer(destination),
-            t4a_cuda_runtime::RawResource::Buffer(source),
-            t4a_cuda_runtime::RawResource::Buffer(starts_buffer),
-        ];
+        let resources = crate::cuda::buffer::resources([
+            &out_geometry.extents,
+            &out_geometry.strides,
+            &in_geometry.extents,
+            &in_geometry.strides,
+            destination,
+            source,
+            starts_buffer,
+        ]);
         // SAFETY: every address the parameters name is registered with this scope, the planner
         // proved the window, and the geometry outlives the synchronise below.
         unsafe {
@@ -3449,9 +3442,9 @@ impl CudaEngine {
                 let out_mirror = out_geometry.mirror(out_ref, scope, op)?;
                 let in_mirror = in_geometry.mirror(in_ref, scope, op)?;
                 let args = [
-                    Arg::DevicePtr(destination),
-                    Arg::DevicePtr(source),
-                    Arg::DevicePtr(starts_buffer),
+                    destination.arg(),
+                    source.arg(),
+                    starts_buffer.arg(),
                     Arg::U32(kernel.tag() as u32),
                     Arg::U32(index_kernel.tag() as u32),
                     pod_arg(&out_mirror),
@@ -3543,16 +3536,16 @@ impl CudaEngine {
         let first = self.upload_i64(axes.first, op)?;
         let second = self.upload_i64(axes.second, op)?;
         let mut dispatcher = self.dispatcher(&[entry])?;
-        let resources = vec![
-            t4a_cuda_runtime::RawResource::Buffer(&out_geometry.extents),
-            t4a_cuda_runtime::RawResource::Buffer(&out_geometry.strides),
-            t4a_cuda_runtime::RawResource::Buffer(&in_geometry.extents),
-            t4a_cuda_runtime::RawResource::Buffer(&in_geometry.strides),
-            t4a_cuda_runtime::RawResource::Buffer(&first),
-            t4a_cuda_runtime::RawResource::Buffer(&second),
-            t4a_cuda_runtime::RawResource::Buffer(destination),
-            t4a_cuda_runtime::RawResource::Buffer(source),
-        ];
+        let resources = crate::cuda::buffer::resources([
+            &out_geometry.extents,
+            &out_geometry.strides,
+            &in_geometry.extents,
+            &in_geometry.strides,
+            &first,
+            &second,
+            destination,
+            source,
+        ]);
         // SAFETY: every address the parameters name is registered with this scope, the planner
         // proved the window, and the geometry outlives the synchronise below.
         unsafe {
@@ -3560,11 +3553,11 @@ impl CudaEngine {
                 let out_mirror = out_geometry.mirror(out_ref, scope, op)?;
                 let in_mirror = in_geometry.mirror(in_ref, scope, op)?;
                 let axis_mirror =
-                    |buffer: &t4a_cuda_runtime::Buffer,
+                    |buffer: &CudaBuffer,
                      len: usize|
                      -> crate::Result<t4a_cuda_kernels::CAxisValuesAny> {
-                        let pointer = scope
-                            .device_ptr(buffer)
+                        let pointer = buffer
+                            .device_ptr(scope)
                             .map_err(|error| crate::Error::runtime_state_source(op, error))?;
                         t4a_cuda_kernels::CAxisValuesAny::new(len, pointer as *const i64)
                             .map_err(|error| crate::Error::runtime_state_source(op, error))
@@ -3572,8 +3565,8 @@ impl CudaEngine {
                 let first_mirror = axis_mirror(&first, axes.first.len())?;
                 let second_mirror = axis_mirror(&second, axes.second.len())?;
                 let args = [
-                    Arg::DevicePtr(destination),
-                    Arg::DevicePtr(source),
+                    destination.arg(),
+                    source.arg(),
                     Arg::U32(kernel.tag() as u32),
                     pod_arg(&out_mirror),
                     pod_arg(&in_mirror),
@@ -3654,14 +3647,14 @@ impl CudaEngine {
             )
             .map_err(|error| crate::Error::runtime_state_source(op, error))?;
             let in_geometry = self.wide_geometry(&in_extents, &in_strides, op)?;
-            let resources = vec![
-                t4a_cuda_runtime::RawResource::Buffer(&out_geometry.extents),
-                t4a_cuda_runtime::RawResource::Buffer(&out_geometry.strides),
-                t4a_cuda_runtime::RawResource::Buffer(&in_geometry.extents),
-                t4a_cuda_runtime::RawResource::Buffer(&in_geometry.strides),
-                t4a_cuda_runtime::RawResource::Buffer(destination),
-                t4a_cuda_runtime::RawResource::Buffer(source_buffer),
-            ];
+            let resources = crate::cuda::buffer::resources([
+                &out_geometry.extents,
+                &out_geometry.strides,
+                &in_geometry.extents,
+                &in_geometry.strides,
+                destination,
+                source_buffer,
+            ]);
             // An empty input places no element; plan it for the validation, submit nothing.
             if plan.grid[0] != 0 {
                 let mut dispatcher = self.dispatcher(&[Entry::ConcatenateCopy])?;
@@ -3678,8 +3671,8 @@ impl CudaEngine {
                             let out_mirror = out_geometry.mirror(out_ref, scope, op)?;
                             let in_mirror = in_geometry.mirror(in_ref, scope, op)?;
                             let args = [
-                                Arg::DevicePtr(destination),
-                                Arg::DevicePtr(source_buffer),
+                                destination.arg(),
+                                source_buffer.arg(),
                                 Arg::U32(kernel.tag() as u32),
                                 pod_arg(&out_mirror),
                                 pod_arg(&in_mirror),
@@ -3755,15 +3748,15 @@ impl CudaEngine {
         let in_geometry = self.wide_geometry(&in_extents, &in_strides, op)?;
         let dims_buffer = self.upload_i64(&axis_values, op)?;
         let mut dispatcher = self.dispatcher(&[Entry::BroadcastInDim])?;
-        let resources = vec![
-            t4a_cuda_runtime::RawResource::Buffer(&out_geometry.extents),
-            t4a_cuda_runtime::RawResource::Buffer(&out_geometry.strides),
-            t4a_cuda_runtime::RawResource::Buffer(&in_geometry.extents),
-            t4a_cuda_runtime::RawResource::Buffer(&in_geometry.strides),
-            t4a_cuda_runtime::RawResource::Buffer(&dims_buffer),
-            t4a_cuda_runtime::RawResource::Buffer(destination),
-            t4a_cuda_runtime::RawResource::Buffer(source_buffer),
-        ];
+        let resources = crate::cuda::buffer::resources([
+            &out_geometry.extents,
+            &out_geometry.strides,
+            &in_geometry.extents,
+            &in_geometry.strides,
+            &dims_buffer,
+            destination,
+            source_buffer,
+        ]);
         // SAFETY: every address the parameters name is registered with this scope, the planner
         // proved the input's span and the compact destination, and the geometry outlives the
         // synchronise below.
@@ -3775,15 +3768,15 @@ impl CudaEngine {
                 |scope, function| {
                     let out_mirror = out_geometry.mirror(out_ref, scope, op)?;
                     let in_mirror = in_geometry.mirror(in_ref, scope, op)?;
-                    let dims_ptr = scope
-                        .device_ptr(&dims_buffer)
+                    let dims_ptr = dims_buffer
+                        .device_ptr(scope)
                         .map_err(|error| crate::Error::runtime_state_source(op, error))?;
                     let dims_mirror =
                         t4a_cuda_kernels::CAxisValuesAny::new(dims.len(), dims_ptr as *const i64)
                             .map_err(|error| crate::Error::runtime_state_source(op, error))?;
                     let args = [
-                        Arg::DevicePtr(destination),
-                        Arg::DevicePtr(source_buffer),
+                        destination.arg(),
+                        source_buffer.arg(),
                         Arg::U32(kernel.tag() as u32),
                         pod_arg(&out_mirror),
                         pod_arg(&in_mirror),
@@ -3805,11 +3798,7 @@ impl CudaEngine {
     }
 
     /// Copy `values` into a fresh device allocation.
-    fn upload_i64(
-        &self,
-        values: &[i64],
-        op: &'static str,
-    ) -> crate::Result<t4a_cuda_runtime::Buffer> {
+    fn upload_i64(&self, values: &[i64], op: &'static str) -> crate::Result<CudaBuffer> {
         let bytes: Vec<u8> = values
             .iter()
             .flat_map(|value| value.to_ne_bytes())
@@ -3837,22 +3826,22 @@ impl CudaEngine {
 /// optional third geometry.
 ///
 /// `out_buffer` is `None` for an uninitialised destination (#2637): a raw resource names only an
-/// initialised [`t4a_cuda_runtime::Buffer`], and the launch passes such a destination as
+/// initialised [`CudaBuffer`], and the launch passes such a destination as
 /// [`Arg::DevicePtrUninit`], whose allocation domain the launch checks itself.
 fn wide_reduce_resources<'a>(
     out_geometry: &'a WideGeometry,
     in_geometry: &'a WideGeometry,
-    out_buffer: Option<&'a t4a_cuda_runtime::Buffer>,
-    in_buffer: &'a t4a_cuda_runtime::Buffer,
+    out_buffer: Option<&'a CudaBuffer>,
+    in_buffer: &'a CudaBuffer,
 ) -> Vec<t4a_cuda_runtime::RawResource<'a>> {
-    let mut resources = vec![
-        t4a_cuda_runtime::RawResource::Buffer(&out_geometry.extents),
-        t4a_cuda_runtime::RawResource::Buffer(&out_geometry.strides),
-        t4a_cuda_runtime::RawResource::Buffer(&in_geometry.extents),
-        t4a_cuda_runtime::RawResource::Buffer(&in_geometry.strides),
-        t4a_cuda_runtime::RawResource::Buffer(in_buffer),
-    ];
-    resources.extend(out_buffer.map(t4a_cuda_runtime::RawResource::Buffer));
+    let mut resources = crate::cuda::buffer::resources([
+        &out_geometry.extents,
+        &out_geometry.strides,
+        &in_geometry.extents,
+        &in_geometry.strides,
+        in_buffer,
+    ]);
+    resources.extend(out_buffer.and_then(CudaBuffer::resource));
     resources
 }
 
@@ -3871,8 +3860,8 @@ fn unwritten_wide_reduction(op: &'static str) -> crate::Error {
 /// The allocations stay alive as locals until the caller synchronises, which is the barrier the
 /// tensor-surface routes leave to their caller.
 struct WideGeometry {
-    extents: t4a_cuda_runtime::Buffer,
-    strides: t4a_cuda_runtime::Buffer,
+    extents: CudaBuffer,
+    strides: CudaBuffer,
 }
 
 impl WideGeometry {
@@ -3883,11 +3872,13 @@ impl WideGeometry {
         scope: &t4a_cuda_runtime::RawScope<'_>,
         op: &'static str,
     ) -> crate::Result<t4a_cuda_kernels::CLayoutAny> {
-        let extents = scope
-            .device_ptr(&self.extents)
+        let extents = self
+            .extents
+            .device_ptr(scope)
             .map_err(|error| crate::Error::runtime_state_source(op, error))?;
-        let strides = scope
-            .device_ptr(&self.strides)
+        let strides = self
+            .strides
+            .device_ptr(scope)
             .map_err(|error| crate::Error::runtime_state_source(op, error))?;
         t4a_cuda_kernels::CLayoutAny::new(layout, extents as *const i64, strides as *const i64)
             .map_err(|error| crate::Error::runtime_state_source(op, error))
@@ -4307,7 +4298,7 @@ impl CudaEngine {
                     &[scratch],
                 )?)
             };
-            let input_buffer: &t4a_cuda_runtime::Buffer = match (&owned, &view_region, &source) {
+            let input_buffer: &CudaBuffer = match (&owned, &view_region, &source) {
                 (Some(previous), _, _) => device_tensor_allocation(previous, name)?,
                 (None, Some(region), _) => region.storage.allocation(),
                 (None, None, Some(source)) => device_tensor_allocation(source, name)?,
@@ -4545,8 +4536,8 @@ impl CudaEngine {
     #[allow(clippy::too_many_arguments)]
     fn dispatch_division(
         &mut self,
-        left: &t4a_cuda_runtime::Buffer,
-        right: &t4a_cuda_runtime::Buffer,
+        left: &CudaBuffer,
+        right: &CudaBuffer,
         destination: super::dispatch::Dest<'_>,
         kernel: t4a_cuda_kernels::DType,
         dtype: DType,
@@ -5214,7 +5205,7 @@ impl CudaEngine {
                 name,
             );
         }
-        let mut source_buffers: Vec<&t4a_cuda_runtime::Buffer> = Vec::with_capacity(inputs.len());
+        let mut source_buffers: Vec<&CudaBuffer> = Vec::with_capacity(inputs.len());
         for operand in &operands {
             source_buffers.push(self.elementwise_operand_buffer(operand, name)?);
         }
@@ -6394,15 +6385,15 @@ impl tenferro_tensor::TensorIndexing for CudaEngine {
             };
             let destination = with_scalar!(dtype, |T| self.allocation_of::<T>(&output, OP))?;
             let mut dispatcher = self.dispatcher(&[Entry::DynamicUpdateSlice])?;
-            let resources = vec![
-                t4a_cuda_runtime::RawResource::Buffer(&out_geometry.extents),
-                t4a_cuda_runtime::RawResource::Buffer(&out_geometry.strides),
-                t4a_cuda_runtime::RawResource::Buffer(&update_geometry.extents),
-                t4a_cuda_runtime::RawResource::Buffer(&update_geometry.strides),
-                t4a_cuda_runtime::RawResource::Buffer(destination),
-                t4a_cuda_runtime::RawResource::Buffer(update_region.storage.allocation()),
-                t4a_cuda_runtime::RawResource::Buffer(starts_buffer),
-            ];
+            let resources = crate::cuda::buffer::resources([
+                &out_geometry.extents,
+                &out_geometry.strides,
+                &update_geometry.extents,
+                &update_geometry.strides,
+                destination,
+                update_region.storage.allocation(),
+                starts_buffer,
+            ]);
             // SAFETY: every address the parameters name is registered with this scope, the
             // planner proved the window, and the geometry outlives the synchronise below.
             unsafe {
@@ -6414,14 +6405,14 @@ impl tenferro_tensor::TensorIndexing for CudaEngine {
                         let out_mirror = out_geometry.mirror(out_ref, scope, OP)?;
                         let update_mirror = update_geometry.mirror(update_ref, scope, OP)?;
                         let starts_arg = match starts_pointer {
-                            IndexPointer::Direct(buffer) => Arg::DevicePtr(buffer),
+                            IndexPointer::Direct(buffer) => buffer.arg(),
                             IndexPointer::Rebased {
                                 buffer,
                                 offset_bytes,
                                 len_bytes,
                             } => Arg::U64(
-                                scope
-                                    .device_ptr_range(buffer, offset_bytes, len_bytes)
+                                buffer
+                                    .device_ptr_range(scope, offset_bytes, len_bytes)
                                     .map_err(|error| {
                                         crate::Error::runtime_state_source(OP, error)
                                     })?,
@@ -6431,8 +6422,8 @@ impl tenferro_tensor::TensorIndexing for CudaEngine {
                             .element_count()
                             .map_err(|error| crate::Error::runtime_state_source(OP, error))?;
                         let args = [
-                            Arg::DevicePtr(destination),
-                            Arg::DevicePtr(update_region.storage.allocation()),
+                            destination.arg(),
+                            update_region.storage.allocation().arg(),
                             starts_arg,
                             Arg::U32(kernel.tag() as u32),
                             Arg::U32(index_kernel.tag() as u32),
@@ -7306,7 +7297,7 @@ impl CudaEngine {
             Entry::FillZero,
             plan,
             &[
-                Arg::DevicePtr(out),
+                out.arg(),
                 Arg::U32(kernel.tag() as u32),
                 Arg::U64(len as u64),
             ],
@@ -8036,8 +8027,8 @@ impl CudaEngine {
             Entry::ColumnNorms,
             plan,
             &[
-                Arg::DevicePtr(work_buffer),
-                Arg::DevicePtr(norms_buffer),
+                work_buffer.arg(),
+                norms_buffer.arg(),
                 Arg::U32(kernel.tag() as u32),
                 layout_arg(&work_cl),
                 layout_arg(&norms_cl),
@@ -8106,10 +8097,10 @@ impl CudaEngine {
             Entry::SelectPivot,
             plan,
             &[
-                Arg::DevicePtr(norms_buffer),
-                Arg::DevicePtr(permutation_buffer),
-                Arg::DevicePtr(pivots_buffer),
-                Arg::DevicePtr(status_buffer),
+                norms_buffer.arg(),
+                permutation_buffer.arg(),
+                pivots_buffer.arg(),
+                status_buffer.arg(),
                 Arg::U32(kernel.tag() as u32),
                 layout_arg(&norms_cl),
                 layout_arg(&permutation_cl),
@@ -8165,9 +8156,9 @@ impl CudaEngine {
             Entry::SwapColumns,
             plan,
             &[
-                Arg::DevicePtr(work_buffer),
-                Arg::DevicePtr(permutation_buffer),
-                Arg::DevicePtr(pivots_buffer),
+                work_buffer.arg(),
+                permutation_buffer.arg(),
+                pivots_buffer.arg(),
                 Arg::U32(kernel.tag() as u32),
                 layout_arg(&work_cl),
                 layout_arg(&permutation_cl),
@@ -8217,8 +8208,8 @@ impl CudaEngine {
             entry,
             launch,
             &[
-                Arg::DevicePtr(destination),
-                Arg::DevicePtr(source),
+                destination.arg(),
+                source.arg(),
                 Arg::U32(kernel.tag() as u32),
                 layout_arg(&out_cl),
                 layout_arg(&in_cl),
@@ -8324,9 +8315,9 @@ impl CudaEngine {
             Entry::QrApplyPhase,
             plan,
             &[
-                Arg::DevicePtr(q_buffer),
-                Arg::DevicePtr(r_buffer),
-                Arg::DevicePtr(phase_buffer),
+                q_buffer.arg(),
+                r_buffer.arg(),
+                phase_buffer.arg(),
                 Arg::U32(kernel.tag() as u32),
                 layout_arg(&q_cl),
                 layout_arg(&r_cl),
@@ -8364,7 +8355,7 @@ impl CudaEngine {
             Entry::IdentityShifted,
             plan,
             &[
-                Arg::DevicePtr(out),
+                out.arg(),
                 Arg::U32(kernel.tag() as u32),
                 layout_arg(&out_cl),
                 Arg::U64(start as u64),
@@ -8413,8 +8404,8 @@ impl CudaEngine {
             Entry::Reflector,
             plan,
             &[
-                Arg::DevicePtr(work_buffer),
-                Arg::DevicePtr(coeff_buffer),
+                work_buffer.arg(),
+                coeff_buffer.arg(),
                 Arg::U32(kernel.tag() as u32),
                 layout_arg(&work_cl),
                 layout_arg(&coeff_cl),
@@ -8477,9 +8468,9 @@ impl CudaEngine {
             Entry::ApplyReflector,
             plan,
             &[
-                Arg::DevicePtr(packed_buffer),
-                Arg::DevicePtr(target_buffer),
-                Arg::DevicePtr(coeff_buffer),
+                packed_buffer.arg(),
+                target_buffer.arg(),
+                coeff_buffer.arg(),
                 Arg::U32(kernel.tag() as u32),
                 layout_arg(&packed_cl),
                 layout_arg(&target_cl),
@@ -8524,8 +8515,8 @@ impl CudaEngine {
             Entry::ExtractR,
             plan,
             &[
-                Arg::DevicePtr(work_buffer),
-                Arg::DevicePtr(r_buffer),
+                work_buffer.arg(),
+                r_buffer.arg(),
                 Arg::U32(kernel.tag() as u32),
                 layout_arg(&work_cl),
                 layout_arg(&r_cl),
@@ -8571,9 +8562,9 @@ impl CudaEngine {
             Entry::PrefixRank,
             plan,
             &[
-                Arg::DevicePtr(r_buffer),
-                Arg::DevicePtr(rank_buffer),
-                Arg::DevicePtr(status_buffer),
+                r_buffer.arg(),
+                rank_buffer.arg(),
+                status_buffer.arg(),
                 Arg::U32(kernel.tag() as u32),
                 layout_arg(&r_cl),
                 Arg::F64(rtol),
@@ -8648,11 +8639,11 @@ impl CudaEngine {
             Entry::HouseholderAssemble,
             plan,
             &[
-                Arg::DevicePtr(out_buffer),
-                Arg::DevicePtr(coeff_out_buffer),
-                Arg::DevicePtr(packed_q_buffer),
-                Arg::DevicePtr(coeff_q_buffer),
-                Arg::DevicePtr(folded_r_buffer),
+                out_buffer.arg(),
+                coeff_out_buffer.arg(),
+                packed_q_buffer.arg(),
+                coeff_q_buffer.arg(),
+                folded_r_buffer.arg(),
                 Arg::U32(kernel.tag() as u32),
                 layout_arg(&out_cl),
                 layout_arg(&packed_q_cl),
@@ -8709,9 +8700,9 @@ impl CudaEngine {
             Entry::LuApplyPivots,
             plan,
             &[
-                Arg::DevicePtr(out_buffer),
-                Arg::DevicePtr(input_buffer),
-                Arg::DevicePtr(pivots_buffer),
+                out_buffer.arg(),
+                input_buffer.arg(),
+                pivots_buffer.arg(),
                 Arg::U32(kernel.tag() as u32),
                 layout_arg(&out_cl),
                 layout_arg(&in_cl),
@@ -8775,8 +8766,8 @@ impl CudaEngine {
             Entry::LuParity,
             plan,
             &[
-                Arg::DevicePtr(parity_buffer),
-                Arg::DevicePtr(pivots_buffer),
+                parity_buffer.arg(),
+                pivots_buffer.arg(),
                 Arg::U32(kernel.tag() as u32),
                 Arg::U64(k as u64),
                 Arg::U64(batches as u64),
@@ -8868,12 +8859,12 @@ impl CudaEngine {
             Entry::LuExtractOutputs,
             plan,
             &[
-                Arg::DevicePtr(p_buffer),
-                Arg::DevicePtr(l_buffer),
-                Arg::DevicePtr(u_buffer),
-                Arg::DevicePtr(parity_buffer),
-                Arg::DevicePtr(work_buffer),
-                Arg::DevicePtr(pivots_buffer),
+                p_buffer.arg(),
+                l_buffer.arg(),
+                u_buffer.arg(),
+                parity_buffer.arg(),
+                work_buffer.arg(),
+                pivots_buffer.arg(),
                 Arg::U32(kernel.tag() as u32),
                 layout_arg(&p_cl),
                 layout_arg(&l_cl),
@@ -8914,7 +8905,7 @@ impl CudaEngine {
             Entry::FillOne,
             plan,
             &[
-                Arg::DevicePtr(out),
+                out.arg(),
                 Arg::U32(kernel.tag() as u32),
                 layout_arg(&out_cl),
             ],
@@ -8962,8 +8953,8 @@ impl CudaEngine {
             Entry::UpperTrapezoidalViolation,
             plan,
             &[
-                Arg::DevicePtr(violation_buffer),
-                Arg::DevicePtr(input_buffer),
+                violation_buffer.arg(),
+                input_buffer.arg(),
                 Arg::U32(kernel.tag() as u32),
                 layout_arg(&violation_cl),
                 layout_arg(&input_cl),
@@ -8990,7 +8981,7 @@ pub trait DeviceOperand {
     /// # Errors
     ///
     /// [`crate::Error::Unsupported`] for an operand that is not resident on this runtime.
-    fn operand_allocation(&self) -> crate::Result<&t4a_cuda_runtime::Buffer>;
+    fn operand_allocation(&self) -> crate::Result<&CudaBuffer>;
 }
 
 impl CudaEngine {
@@ -9034,7 +9025,7 @@ impl DeviceOperand for Tensor {
         .unwrap_or(&[])
     }
 
-    fn operand_allocation(&self) -> crate::Result<&t4a_cuda_runtime::Buffer> {
+    fn operand_allocation(&self) -> crate::Result<&CudaBuffer> {
         super::pending::cuda_storage(self)
             .map(|storage| storage.allocation())
             .ok_or_else(|| {
@@ -9059,7 +9050,7 @@ impl<T: TensorScalar> DeviceOperand for tenferro_tensor::TypedTensor<T> {
         self.strides()
     }
 
-    fn operand_allocation(&self) -> crate::Result<&t4a_cuda_runtime::Buffer> {
+    fn operand_allocation(&self) -> crate::Result<&CudaBuffer> {
         match self.buffer() {
             tenferro_tensor::StorageBuffer::Backend(buffer) => buffer
                 .as_ref()
@@ -9112,11 +9103,7 @@ impl CudaEngine {
         self.launch_planned(
             Entry::InitializePermutation,
             plan,
-            &[
-                Arg::DevicePtr(buffer),
-                Arg::U64(n as u64),
-                Arg::U64(len as u64),
-            ],
+            &[buffer.arg(), Arg::U64(n as u64), Arg::U64(len as u64)],
             op,
         )
     }
@@ -9160,8 +9147,8 @@ impl CudaEngine {
             if lower { Entry::Tril } else { Entry::Triu },
             plan,
             &[
-                Arg::DevicePtr(destination),
-                Arg::DevicePtr(source),
+                destination.arg(),
+                source.arg(),
                 Arg::U32(kernel.tag() as u32),
                 pod_arg(&k),
                 Arg::U64(rows as u64),
@@ -9224,8 +9211,8 @@ impl CudaEngine {
             Entry::Slice,
             plan,
             &[
-                Arg::DevicePtr(output.operand_allocation()?),
-                Arg::DevicePtr(input.operand_allocation()?),
+                (output.operand_allocation()?).arg(),
+                (input.operand_allocation()?).arg(),
                 Arg::U32(kernel.tag() as u32),
                 layout_arg(&out_cl),
                 layout_arg(&in_cl),

@@ -42,6 +42,7 @@
 //! NaN result are unspecified, as in the catalogue's ABI); the staging counter
 //! ([`CudaEngine::staged_reads`]) stays put on both. Reductions read only flat views in place.
 
+use crate::cuda::buffer::CudaBuffer;
 use t4a_cuda_kernels::{Entry, Layout};
 use tenferro_tensor::{DType, TensorRead};
 
@@ -131,7 +132,7 @@ impl CudaEngine {
         &self,
         operand: &'o ElementwiseOperand<'_>,
         op: &'static str,
-    ) -> crate::Result<&'o t4a_cuda_runtime::Buffer> {
+    ) -> crate::Result<&'o CudaBuffer> {
         match operand {
             ElementwiseOperand::Flat(region) | ElementwiseOperand::Strided(region) => {
                 Ok(region.storage.allocation())
@@ -226,7 +227,7 @@ impl CudaEngine {
         out_len: i64,
         operands: [&ElementwiseOperand<'_>; 2],
         shape: &[usize],
-        status: Option<&t4a_cuda_runtime::Buffer>,
+        status: Option<&CudaBuffer>,
         name: &'static str,
     ) -> crate::Result<()> {
         let (lhs_layout, lhs_len) = self.elementwise_operand_layout(operands[0], shape, name)?;

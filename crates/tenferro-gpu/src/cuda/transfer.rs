@@ -43,12 +43,7 @@ fn upload_typed<T: TensorScalar + Send + Sync + 'static>(
         std::slice::from_raw_parts(host.as_ptr().cast::<u8>(), std::mem::size_of_val(host))
     };
     runtime.note_host_upload();
-    let buffer = {
-        let mut guard = runtime.submit();
-        guard
-            .upload(bytes)
-            .map_err(|error| crate::Error::runtime_state_source("cuda upload", error))?
-    };
+    let buffer = runtime.upload_storage(bytes)?;
     let storage = super::storage::fresh_storage(runtime, buffer);
     TypedTensor::from_buffer_col_major(
         typed.shape().to_vec(),
@@ -138,15 +133,7 @@ pub fn download_tensor(runtime: &CudaRuntime, tensor: &Tensor) -> crate::Result<
                 "expected a CUDA allocation of this runtime",
             ));
         }
-        let bytes = {
-            let mut guard = runtime.submit();
-            let mut pending = guard
-                .download(storage.allocation())
-                .map_err(|error| crate::Error::runtime_state_source("cuda download", error))?;
-            pending
-                .wait()
-                .map_err(|error| crate::Error::runtime_state_source("cuda download", error))?
-        };
+        let bytes = runtime.download_bytes(storage.allocation())?;
         let element_bytes = std::mem::size_of::<T>().max(1);
         let elements = bytes.len() / element_bytes;
         let mut values: Vec<T> = Vec::new();
@@ -229,9 +216,9 @@ pub fn upload_pending(
             // allocation and the host pointer addresses `bytes` pinned bytes that the
             // package keeps alive until the copy's completion is observed.
             guard.with_raw(
-                vec![t4a_cuda_runtime::RawResource::Buffer(storage.allocation())],
+                crate::cuda::buffer::resources([storage.allocation()]),
                 |raw| {
-                    let device = raw.device_ptr(storage.allocation()).map_err(|error| {
+                    let device = storage.allocation().device_ptr(&raw).map_err(|error| {
                         crate::Error::runtime_state_source("cuda transfer", error)
                     })?;
                     let stream = raw.stream() as usize as *mut cudarc::driver::sys::CUstream_st;
@@ -332,9 +319,9 @@ pub(crate) fn submit_download(
             // allocation and the host pointer addresses at least `bytes` pinned bytes
             // that the package keeps alive until the copy's completion is observed.
             guard.with_raw(
-                vec![t4a_cuda_runtime::RawResource::Buffer(storage.allocation())],
+                crate::cuda::buffer::resources([storage.allocation()]),
                 |raw| {
-                    let device = raw.device_ptr(storage.allocation()).map_err(|error| {
+                    let device = storage.allocation().device_ptr(&raw).map_err(|error| {
                         crate::Error::runtime_state_source("cuda transfer", error)
                     })?;
                     let stream = raw.stream() as usize as *mut cudarc::driver::sys::CUstream_st;

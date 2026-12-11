@@ -45,14 +45,15 @@ pub use identity::{CudaComputeCapability, CudaDeviceUuid, GpuExtensionCapability
 
 /// The CUDA backend's seam identity.
 ///
-/// Its allocation is the `t4a-cuda-runtime` buffer the runtime hands out; a
+/// Its allocation is the device memory the runtime hands out (a `t4a-cuda-runtime` pool buffer,
+/// or a block of the device allocator with `TENFERRO_CUDA_ALLOCATOR=vmm`); a
 /// [`gpu::Buffer<CudaBackend>`] owns it, so no consumer reaches into tensor storage for a
 /// device address.
 #[doc(hidden)]
 pub(crate) struct CudaBackend;
 
 impl crate::gpu::Backend for CudaBackend {
-    type Allocation = t4a_cuda_runtime::Buffer;
+    type Allocation = buffer::CudaBuffer;
 }
 
 /// Whether any CUDA device is usable, probed through the CUDA runtime.
@@ -95,6 +96,9 @@ pub fn gpu_available() -> bool {
 /// The seam this adapter implements.
 pub use crate::gpu;
 
+mod buffer;
+#[doc(hidden)]
+pub use buffer::CudaBuffer;
 mod cutensor;
 mod dispatch;
 mod engine;

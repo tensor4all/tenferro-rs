@@ -14,6 +14,7 @@
 //! (`docs/design/slice-fusion-emitter.md`, "Contraction") names this option as what a caller
 //! that needs bit parity with the separate launches passes.
 
+use crate::cuda::buffer::{CudaBuffer, CudaUninitBuffer};
 use std::sync::Arc;
 
 use t4a_cuda_kernels::fusion::{
@@ -108,15 +109,8 @@ impl PreparedFusion {
     ///
     /// [`crate::Error::RuntimeState`] when the operand count does not match the plan,
     /// and [`crate::Error::RuntimeStateSource`] when the launch cannot be admitted.
-    pub fn launch(
-        &self,
-        len: i64,
-        operands: &[&t4a_cuda_runtime::Buffer],
-    ) -> crate::Result<Launch> {
-        let args: Vec<Arg<'_>> = operands
-            .iter()
-            .map(|operand| Arg::DevicePtr(operand))
-            .collect();
+    pub fn launch(&self, len: i64, operands: &[&CudaBuffer]) -> crate::Result<Launch> {
+        let args: Vec<Arg<'_>> = operands.iter().map(|operand| operand.arg()).collect();
         self.launch_args(len, args)
     }
 
@@ -135,8 +129,8 @@ impl PreparedFusion {
     pub(crate) fn launch_overwriting(
         &self,
         len: i64,
-        destinations: &[&t4a_cuda_runtime::UninitBuffer],
-        inputs: &[&t4a_cuda_runtime::Buffer],
+        destinations: &[&CudaUninitBuffer],
+        inputs: &[&CudaBuffer],
     ) -> crate::Result<Launch> {
         if destinations.len() != self.outputs as usize || inputs.len() != self.inputs as usize {
             return Err(crate::Error::runtime_state(
@@ -152,9 +146,9 @@ impl PreparedFusion {
         }
         let mut args: Vec<Arg<'_>> = destinations
             .iter()
-            .map(|destination| Arg::DevicePtrUninit(destination))
+            .map(|destination| destination.arg())
             .collect();
-        args.extend(inputs.iter().map(|input| Arg::DevicePtr(input)));
+        args.extend(inputs.iter().map(|input| input.arg()));
         self.launch_args(len, args)
     }
 

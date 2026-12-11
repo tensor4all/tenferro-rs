@@ -564,6 +564,35 @@ fn a_block_used_on_another_stream_waits_for_its_event() {
     assert_eq!(c, a);
 }
 
+/// Only a block used on another stream needs the driver to be freed; a same-stream free makes no
+/// backend call, which is what lets a tensor drop free its block without the device context.
+#[test]
+fn only_a_block_used_on_another_stream_needs_the_driver_to_be_freed() {
+    let mut alloc = allocator(16, 16);
+    let local = alloc.allocate(S, GRAN).expect("fits");
+    let shared = alloc.allocate(S, GRAN).expect("fits");
+    alloc.record_stream(shared, OTHER).expect("live");
+    assert!(!alloc.free_needs_driver(local));
+    assert!(alloc.free_needs_driver(shared));
+    // An unknown address is not a driver free (the free itself reports it).
+    assert!(!alloc.free_needs_driver(local + 1));
+    let calls = alloc.backend().calls.len();
+    alloc.free(local).expect("live");
+    assert_eq!(
+        alloc.backend().calls.len(),
+        calls,
+        "a local free calls nothing"
+    );
+    // A freed block is no longer live, so it needs nothing either.
+    assert!(!alloc.free_needs_driver(local));
+    alloc.free(shared).expect("live");
+    assert!(
+        alloc.backend().calls.len() > calls,
+        "a shared free records an event"
+    );
+    assert!(!alloc.free_needs_driver(shared));
+}
+
 #[test]
 fn the_out_of_memory_path_waits_for_pending_events() {
     let mut alloc = allocator(2, 16);

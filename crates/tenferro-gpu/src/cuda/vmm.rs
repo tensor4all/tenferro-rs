@@ -8,9 +8,8 @@
 //! **The switch.** `TENFERRO_CUDA_ALLOCATOR=vmm` selects the new allocator when a runtime opens;
 //! unset, or any other value, keeps the old pool (the driver's stream-ordered `CUmemoryPool`
 //! owned by `t4a-cuda-runtime`), which stays the default until the A100 acceptance run (#3030
-//! plan step 3). With the switch on, cuTENSOR contraction workspaces come from the new
-//! allocator, on the runtime's stream; tensor storage still comes from the old pool, because
-//! `t4a-cuda-runtime`'s buffers are allocated inside that crate.
+//! plan step 3). With the switch on, tensor storage (see [`super::buffer`]) and cuTENSOR
+//! contraction workspaces come from the new allocator, on the runtime's stream.
 //!
 //! **Trace.** With `TENFERRO_CUDA_POOL_TRACE` on as well, each new peak of mapped memory prints
 //! one line with the allocator's counters (reserved, mapped, used, largest free, idle chunks),
@@ -28,7 +27,7 @@ use super::CudaRuntime;
 /// The environment variable that selects the device allocator when a runtime opens.
 pub(crate) const ALLOCATOR_ENV: &str = "TENFERRO_CUDA_ALLOCATOR";
 
-/// Which allocator a runtime's cuTENSOR workspaces come from.
+/// Which allocator a runtime's tensor storage and cuTENSOR workspaces come from.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum AllocatorChoice {
     /// The driver's stream-ordered pool of `t4a-cuda-runtime` (the default).
@@ -368,10 +367,15 @@ impl DeviceAlloc {
 /// Dropping it after its last use was enqueued on the runtime's stream is safe: the allocator
 /// hands the bytes only to later work on the same stream, and unmaps them only after
 /// synchronizing that stream.
+///
+/// The block refers to its runtime weakly. A tensor can be parked in the runtime's own state
+/// (a dropped pending transfer waits in its detached queue), and a strong reference there would
+/// keep the runtime alive through itself. Once the last runtime handle is gone the stream has
+/// been drained and the allocator torn down, so a block that outlives it has nothing to free.
 pub(crate) struct DeviceAllocation {
     address: u64,
     bytes: u64,
-    runtime: CudaRuntime,
+    runtime: std::sync::Weak<super::runtime::CudaRuntimeState>,
 }
 
 impl DeviceAllocation {
@@ -384,24 +388,44 @@ impl DeviceAllocation {
     pub(crate) fn len(&self) -> u64 {
         self.bytes
     }
+
+    /// The requested bytes, as a host size (the request was a `usize`, or checked against one).
+    pub(crate) fn byte_len(&self) -> usize {
+        usize::try_from(self.bytes).unwrap_or(usize::MAX)
+    }
 }
 
 impl Drop for DeviceAllocation {
     fn drop(&mut self) {
-        let Some(state) = self.runtime.inner.device_alloc.as_ref() else {
+        let Some(inner) = self.runtime.upgrade() else {
+            return;
+        };
+        let runtime = CudaRuntime { inner };
+        let Some(state) = runtime.inner.device_alloc.as_ref() else {
             return;
         };
         let address = self.address;
-        // A same-stream free makes no driver call, but a block used on another stream records
-        // events, which needs the context.
-        let _ = self
-            .runtime
-            .with_current_context("device allocator free", || {
-                let mut state = state.lock().unwrap_or_else(|poison| poison.into_inner());
-                if let Some(allocator) = state.allocator.as_mut() {
+        // A same-stream free makes no driver call, so it runs under the allocator's own lock
+        // alone: a tensor can be dropped anywhere, including inside a raw scope that already
+        // holds the runtime's submission lock. A block used on another stream records events,
+        // which needs the context.
+        {
+            let mut guard = state.lock().unwrap_or_else(|poison| poison.into_inner());
+            if let Some(allocator) = guard.allocator.as_mut() {
+                if !allocator.free_needs_driver(address) {
                     let _ = allocator.free(address);
+                    return;
                 }
-            });
+            } else {
+                return;
+            }
+        }
+        let _ = runtime.with_current_context("device allocator free", || {
+            let mut state = state.lock().unwrap_or_else(|poison| poison.into_inner());
+            if let Some(allocator) = state.allocator.as_mut() {
+                let _ = allocator.free(address);
+            }
+        });
     }
 }
 
@@ -454,7 +478,7 @@ impl CudaRuntime {
         Ok(DeviceAllocation {
             address,
             bytes,
-            runtime: self.clone(),
+            runtime: std::sync::Arc::downgrade(&self.inner),
         })
     }
 }

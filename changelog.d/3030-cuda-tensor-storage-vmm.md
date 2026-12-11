@@ -1,0 +1,1 @@
+- `tenferro-gpu` (CUDA): with `TENFERRO_CUDA_ALLOCATOR=vmm`, tensor storage now comes from the coalescing VMM device allocator too, so idle and live tensor and workspace blocks share one free set and coalesce (#3030 PR 2). The old pool stays the default and stays live for launch geometry, transfer staging and extension-session allocations.
