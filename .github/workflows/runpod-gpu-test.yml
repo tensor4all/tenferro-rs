@@ -66,6 +66,15 @@ run-name: "${{ inputs.approved_head_sha && format('Fork PR GPU approval #{0} @ {
 #     (scripts/ci/runpod_trust.py, workflow token only; a failed lookup is
 #     never authorization). Fork PRs are still rejected on `workflow_run`.
 #     This author check is a trust check, not an approval of the PR's code.
+#   * A `workflow_run` whose PR had already merged or closed when GitHub
+#     created the triggering `pull_request` run (#3076) authorizes nothing:
+#     the open-PR lookup finds none, and one closed PR at exactly
+#     `workflow_run.head_sha` (from `GET repos/R/pulls?state=all&per_page=100`)
+#     makes `authorize` report a notice and succeed with an empty `pr_number`,
+#     so every later job skips and no pod starts. That path only ever lowers
+#     what runs: a closed PR yields no `pr_number`, no policy, and no
+#     RunPod. No PR at that head, several PRs at that head, or any error
+#     still fails closed.
 #   * NEVER add `pull_request_target` to this workflow: that would combine base
 #     repository secrets with PR-controlled refs.
 #   * Top-level permissions must stay read-only. In particular, never add
@@ -343,7 +352,40 @@ jobs:
                 --jq ".[] | select(.state == \"open\" and .head.sha == \"${WORKFLOW_RUN_HEAD_SHA}\") | .number" \
                 | jq -s -r 'if length == 1 then .[0] else empty end')"
               if [ -z "${pr_number}" ]; then
-                echo "::error::workflow_run did not include an associated pull request, and no single open PR has head ${WORKFLOW_RUN_HEAD_SHA}."
+                # A pull_request run that GitHub creates AFTER its PR merged or
+                # closed (an `edited` no-op on a resolved PR) still ends in a
+                # workflow_run whose `pull_requests` is empty, and the open-PR
+                # lookup above finds nothing because that PR is no longer open.
+                # Such a run belongs to a PR branch protection has already
+                # consumed: authorize nothing (no pr_number, no run_gpu) and
+                # succeed, so `main` stops showing a red RunPod run for a PR
+                # that is already merged (#3076).
+                #
+                # The lookup lists PRs of every state instead of asking
+                # `commits/<sha>/pulls`: that endpoint answers `[]` once the
+                # head commit is unreachable (a closed-unmerged PR's deleted
+                # branch), which would keep this false red for exactly the
+                # resolved-PR case. A closed PR here never yields a pr_number
+                # and never reaches the paid path; anything other than exactly
+                # one closed PR at this head still fails closed.
+                head_prs="$(gh api --paginate "repos/${GITHUB_REPOSITORY}/pulls?state=all&per_page=100" \
+                  --jq ".[] | select(.head.sha == \"${WORKFLOW_RUN_HEAD_SHA}\") | \"\(.number) \(.state)\"")"
+                head_pr_count="$(printf '%s\n' "${head_prs}" | awk 'NF { count += 1 } END { print count + 0 }')"
+                if [ "${head_pr_count}" -eq 1 ]; then
+                  head_pr_number="${head_prs%% *}"
+                  head_pr_state="${head_prs##* }"
+                  if [ "${head_pr_state}" = "closed" ]; then
+                    echo "::notice::workflow_run did not include an associated pull request; the only PR with head ${WORKFLOW_RUN_HEAD_SHA} is #${head_pr_number}, which is already closed (merged or abandoned). Authorizing nothing and skipping every RunPod job."
+                    exit 0
+                  fi
+                  echo "::error::workflow_run did not include an associated pull request, and the only PR with head ${WORKFLOW_RUN_HEAD_SHA} is #${head_pr_number} in state '${head_pr_state}', which is not what the open-PR lookup returned; refusing to launch RunPod."
+                  exit 1
+                fi
+                if [ "${head_pr_count}" -gt 1 ]; then
+                  echo "::error::workflow_run did not include an associated pull request, and ${head_pr_count} PRs have head ${WORKFLOW_RUN_HEAD_SHA} (${head_prs//$'\n'/, }); refusing to launch RunPod."
+                  exit 1
+                fi
+                echo "::error::workflow_run did not include an associated pull request, and no PR in any state has head ${WORKFLOW_RUN_HEAD_SHA}."
                 exit 1
               fi
               trigger_head_sha="${WORKFLOW_RUN_HEAD_SHA}"

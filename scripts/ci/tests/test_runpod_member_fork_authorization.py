@@ -2,15 +2,17 @@
 
 The real `Check actor and PR source are allowed` script runs on a `workflow_run`
 event with a stub `gh` executable on PATH (the script and `runpod_trust.py`
-both call `gh api`). The stub serves the PR, the paginated open-PR listing
-(`pulls?state=open&per_page=100`), and `orgs/tensor4all/members/{login}` (204
-member, HTTP 404 otherwise, HTTP 403 when unreadable). Nothing here reaches the
-network or a pod.
+both call `gh api`). The stub serves the PR, the paginated PR listings
+(`pulls?state=open&per_page=100` and `pulls?state=all&per_page=100`), and
+`orgs/tensor4all/members/{login}` (204 member, HTTP 404 otherwise, HTTP 403
+when unreadable). Nothing here reaches the network or a pod.
 
 Policy under test: a fork PR passes when its author and the triggering actor
 are `tensor4all` org members; an outsider fork PR is refused and keeps the
 `--approve-head` route; a repository role never authorizes a fork PR; a
-same-repo PR keeps today's behaviour.
+same-repo PR keeps today's behaviour; a PR that is already merged or closed at
+the triggering head authorizes nothing and succeeds with no `pr_number`
+(#3076).
 """
 
 import json
@@ -65,8 +67,12 @@ elif "/files" in path:
     print("crates/tenferro-gpu/Cargo.toml")
 elif "/pulls?" in path:
     query = urllib.parse.parse_qs(path.split("?", 1)[1], strict_parsing=True)
-    assert query == {"state": ["open"], "per_page": ["100"]}, query
-    pages = state["open_pr_pages"]
+    listings = {
+        ("open", "100"): state["open_pr_pages"],
+        ("all", "100"): state["all_pr_pages"],
+    }
+    assert len(query) == 2 and "state" in query, query
+    pages = listings[(query["state"][0], query["per_page"][0])]
     if not paginate:
         pages = pages[:1]
     for page in pages:
@@ -109,16 +115,22 @@ def run_authorize(
     pull=None,
     open_prs=None,
     open_pr_pages=None,
+    all_pr_pages=None,
     pull_requests=None,
 ):
     pull = pull or pr()
     if open_pr_pages is None:
         open_pr_pages = [[pull] if open_prs is None else open_prs]
+    # No PR in any state is the default: the lookup including closed PRs only
+    # runs when the open-PR lookup comes back empty.
+    if all_pr_pages is None:
+        all_pr_pages = [[]]
     state = {
         "members": members,
         "roles": roles or {},
         "pr": pull,
         "open_pr_pages": open_pr_pages,
+        "all_pr_pages": all_pr_pages,
     }
     script = authorize_script((ROOT / WORKFLOW).read_text())
     with tempfile.TemporaryDirectory() as directory:
@@ -217,10 +229,11 @@ class MemberForkTests(unittest.TestCase):
         dup, dup_outputs, _ = run_authorize(
             members={"alice": 204},
             open_pr_pages=[[pr(number=3100)], [pr(number=3101)]],
+            all_pr_pages=[[pr(number=3100), pr(number=3101)]],
         )
         self.assertNotEqual(dup.returncode, 0)
         self.assertIn(
-            f"workflow_run did not include an associated pull request, and no single open PR has head {HEAD}.",
+            f"workflow_run did not include an associated pull request, and 2 PRs have head {HEAD}",
             dup.stdout,
         )
         self.assertNotIn("tenferro_ref", dup_outputs)
@@ -245,22 +258,79 @@ class MemberForkTests(unittest.TestCase):
         self.assertIn("Source workflow actor mallory", result.stdout)
         self.assertNotIn("tenferro_ref", outputs)
 
-    def test_no_single_open_pr_for_the_head_is_denied(self) -> None:
+    def test_no_single_open_pr_and_no_closed_pr_for_the_head_is_denied(self) -> None:
         cases = (
             ("head_mismatch", dict(pull=pr(head="d" * 40), open_prs=[pr(head="d" * 40)])),
             ("empty_open_prs", dict(open_prs=[])),
-            ("closed_only", dict(open_prs=[pr(state="closed")])),
-            ("two_open_prs_same_head", dict(open_prs=[pr(number=3100), pr(number=3101)])),
+            # A closed PR at a different head must not be mistaken for this one.
+            ("closed_pr_at_another_head", dict(open_prs=[], all_pr_pages=[[pr(state="closed", head="d" * 40)]])),
         )
         for name, kw in cases:
             with self.subTest(case=name):
-                result, outputs, _ = run_authorize(members={"alice": 204}, **kw)
+                result, outputs, log = run_authorize(members={"alice": 204}, **kw)
                 self.assertNotEqual(result.returncode, 0)
                 self.assertIn(
-                    f"workflow_run did not include an associated pull request, and no single open PR has head {HEAD}.",
+                    f"workflow_run did not include an associated pull request, and no PR in any state has head {HEAD}.",
                     result.stdout,
                 )
                 self.assertNotIn("tenferro_ref", outputs)
+                self.assertIn(f"repos/{REPO}/pulls?state=all&per_page=100", log)
+
+    def test_a_closed_or_merged_pr_at_the_head_skips_instead_of_failing(self) -> None:
+        # #3076: GitHub creates the triggering `pull_request` run (an `edited`
+        # no-op) after the PR merged, so `pull_requests` is empty and no open PR
+        # has that head. The closed PR at the head must end in a notice and a
+        # successful run that authorizes nothing, never a red run and never a
+        # paid pod.
+        result, outputs, log = run_authorize(
+            members={"alice": 204},
+            open_prs=[],
+            all_pr_pages=[[pr(state="closed", head="d" * 40), pr(state="closed")]],
+        )
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn(
+            f"::notice::workflow_run did not include an associated pull request; the only PR with head {HEAD} is #3100, which is already closed",
+            result.stdout,
+        )
+        # Authorizing nothing: no pr_number, no policy, no paid path.
+        self.assertEqual(outputs, {})
+        self.assertIn(f"repos/{REPO}/pulls?state=all&per_page=100", log)
+        # The closed PR is never fetched, so nothing downstream can resolve it
+        # into a ref, a policy or a pod.
+        self.assertNotIn(f"repos/{REPO}/pulls/3100", log)
+        self.assertNotIn("members/", log)
+        self.assertNotIn("collaborators/", log)
+
+    def test_an_ambiguous_head_is_denied_even_when_a_closed_pr_matches(self) -> None:
+        for name, all_pages in (
+            ("closed_and_open", [[pr(number=3100, state="closed"), pr(number=3101)]]),
+            ("two_closed_across_pages", [[pr(number=3100, state="closed")], [pr(number=3101, state="closed")]]),
+        ):
+            with self.subTest(case=name):
+                result, outputs, _ = run_authorize(
+                    members={"alice": 204}, open_prs=[], all_pr_pages=all_pages
+                )
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn(
+                    f"workflow_run did not include an associated pull request, and 2 PRs have head {HEAD}",
+                    result.stdout,
+                )
+                self.assertNotIn("tenferro_ref", outputs)
+
+    def test_one_open_pr_found_only_by_the_all_lookup_is_denied(self) -> None:
+        # A PR opened between the open-PR lookup and the lookup including
+        # closed PRs: a single open match there is not what the open lookup
+        # returned, so the run stays fail-closed rather than authorizing on the
+        # second query.
+        result, outputs, _ = run_authorize(
+            members={"alice": 204}, open_prs=[], all_pr_pages=[[pr(number=3100)]]
+        )
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn(
+            f"the only PR with head {HEAD} is #3100 in state 'open', which is not what the open-PR lookup returned",
+            result.stdout,
+        )
+        self.assertNotIn("tenferro_ref", outputs)
 
     def test_same_repo_pr_keeps_the_role_or_membership_route(self) -> None:
         result, outputs, _ = run_authorize(
