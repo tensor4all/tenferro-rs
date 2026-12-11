@@ -34,9 +34,27 @@ jobs:
             // An approval is either the literal `VERDICT: APPROVE` or plain prose ("Approved at head <sha>."),
             // which is what reviewers actually write. Any other literal verdict stays a verdict, so
             // `VERDICT: CHANGES_REQUESTED` never reads as an approval because of a stray "approved" word.
+            // A prose approval must be the affirmative word itself: `not approved`, `not yet approved`,
+            // `isn't approved` and `never approved` are negations, and `approved-by`, `pre-approved` or
+            // `auto-approved` are compounds; neither approves the head, so neither may turn the gate green.
+            const NEGATED = /\b(?:not|never|nor|without)\b|n['’]t\b/i;
+            const isProseApproval = (text) => {
+              const s = String(text || "");
+              const re = /approved/gi;
+              for (let m = re.exec(s); m; m = re.exec(s)) {
+                const before = s.slice(0, m.index);
+                const after = s.slice(m.index + m[0].length);
+                // A hyphen or a letter on either side makes a different word: `pre-approved`, `approved-by`.
+                if (/[\w-]$/.test(before) || /^[\w-]/.test(after)) continue;
+                // The negation that rejects it is the one in front of it: `not yet approved`, `never approved`.
+                if (NEGATED.test(before.trim().split(/\s+/).slice(-3).join(" "))) continue;
+                return true;
+              }
+              return false;
+            };
             const isApproval = (text) => {
               const v = isVerdict(text);
-              return v ? v[1].toUpperCase() === "APPROVE" : /\bapproved\b/i.test(String(text || ""));
+              return v ? v[1].toUpperCase() === "APPROVE" : isProseApproval(text);
             };
             const aboutHead = (text) => {
               const hexes = (String(text || "").match(/\b[0-9a-f]{7,40}\b/gi) || []).map((s) => s.toLowerCase());
