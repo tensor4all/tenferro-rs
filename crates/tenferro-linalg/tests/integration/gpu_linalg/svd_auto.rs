@@ -262,7 +262,7 @@ fn cuda_svd_auto_reconstructs_dense_dtypes_and_shapes_from_min_dim_256() {
 /// never the polar `Xgesvdp`.
 #[test]
 #[ignore = "requires CUDA; Auto keeps the accurate driver across the per-dtype boundaries"]
-fn cuda_svd_auto_keeps_the_accurate_driver_across_the_1024_boundary() {
+fn cuda_svd_auto_keeps_the_accurate_driver_across_per_dtype_boundaries() {
     if !gpu_available() {
         return;
     }
@@ -334,8 +334,8 @@ fn cuda_svd_auto_rank_deficient_spectrum_and_pinv_residual() {
         eprintln!(
             "{dtype:?}: Auto SVD smax {smax:e} tail {tail:e} (cpu smax {cpu_smax:e} tail {cpu_tail:e})"
         );
-        // Auto is the accuracy-preserving JAX rule, so the tail is at machine
-        // precision for every dtype.
+        // Auto follows the per-dtype accuracy-preserving policy (#3056), so the
+        // tail is at machine precision for every dtype.
         let tail_tolerance = if matches!(dtype, DType::F32 | DType::C32) {
             1.0e-3
         } else {

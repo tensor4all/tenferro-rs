@@ -315,12 +315,18 @@ fn svd_driver_is_part_of_op_identity_and_survives_pruning() {
     let gesvd = make(SvdDriver::QrBased);
     let gesvdj = make(SvdDriver::Jacobi);
     let xgesvdp = make(SvdDriver::Polar);
-    for other in [&auto, &fast, &gesvd, &gesvdj] {
-        assert!(!xgesvdp.payload_eq(other));
-        assert_ne!(payload_hash(&xgesvdp), payload_hash(other));
+    let all_svd = [&auto, &fast, &gesvd, &gesvdj, &xgesvdp];
+    for (i, &lhs) in all_svd.iter().enumerate() {
+        for (j, &rhs) in all_svd.iter().enumerate() {
+            if i == j {
+                assert!(lhs.payload_eq(rhs));
+                assert_eq!(payload_hash(lhs), payload_hash(rhs));
+            } else {
+                assert!(!lhs.payload_eq(rhs));
+                assert_ne!(payload_hash(lhs), payload_hash(rhs));
+            }
+        }
     }
-    assert!(!auto.payload_eq(&fast));
-    assert_ne!(payload_hash(&auto), payload_hash(&fast));
     let polar_values = xgesvdp.prune_outputs(&[false, true, false]).unwrap();
     let polar_values = polar_values
         .as_any()
@@ -333,19 +339,34 @@ fn svd_driver_is_part_of_op_identity_and_survives_pruning() {
             driver: SvdDriver::Polar,
         }
     );
-    for driver in [
+    let all_svd_vals: Vec<_> = [
         SvdDriver::Auto,
         SvdDriver::Fast,
         SvdDriver::QrBased,
         SvdDriver::Jacobi,
-    ] {
-        let other = LinalgExtensionOp::new(LinalgOp::SvdVals {
+        SvdDriver::Polar,
+    ]
+    .into_iter()
+    .map(|driver| {
+        LinalgExtensionOp::new(LinalgOp::SvdVals {
             derivative_eps: 1.0e-12,
             driver,
-        });
-        assert!(!polar_values.payload_eq(&other));
-        assert_ne!(payload_hash(polar_values), payload_hash(&other));
+        })
+    })
+    .collect();
+    for (i, lhs) in all_svd_vals.iter().enumerate() {
+        for (j, rhs) in all_svd_vals.iter().enumerate() {
+            if i == j {
+                assert!(lhs.payload_eq(rhs));
+                assert_eq!(payload_hash(lhs), payload_hash(rhs));
+            } else {
+                assert!(!lhs.payload_eq(rhs));
+                assert_ne!(payload_hash(lhs), payload_hash(rhs));
+            }
+        }
     }
+    assert!(polar_values.payload_eq(&all_svd_vals[4]));
+    assert_eq!(payload_hash(polar_values), payload_hash(&all_svd_vals[4]));
 
     // Drivers are part of the traced op identity: a forced-driver SVD must not
     // be deduplicated against the default policy op.

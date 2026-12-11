@@ -670,7 +670,7 @@ fn gpu_solve_paths_validate_residency_before_dtype_and_zero_fast_paths() {
 }
 
 #[test]
-fn gpu_svd_uses_jax_compatible_default_driver_selection() {
+fn gpu_svd_uses_per_dtype_default_driver_selection() {
     let source = linalg_source();
     let svd = source_section(&source, "fn svd_typed", "fn empty_svd_outputs");
     let svd_values = source_section(&source, "fn svd_values_typed", "fn qr_typed");
@@ -698,11 +698,11 @@ fn gpu_svd_uses_jax_compatible_default_driver_selection() {
         "const AUTO_GESVDJ_MAX_DIM_C32: usize = 0",
         "const FAST_GESVDJ_MAX_DIM_F64: usize = 1536",
         "const FAST_GESVDJ_MAX_DIM_F32: usize = 2048",
+        "const FAST_GESVDJ_MAX_DIM_C64: usize = 0",
+        "const FAST_GESVDJ_MAX_DIM_C32: usize = 0",
         "const XGESVDP_MAX_RELATIVE_ERROR: f64 = 1.0e-6",
         "enum CusolverSvdRoutine",
-        "fn select_svd_driver(",
-        "driver: SvdDriver,",
-        "dtype: CudaDataType,",
+        "fn select_svd_driver(driver: SvdDriver, dtype: CudaDataType, m: usize, n: usize,) -> CusolverSvdRoutine",
         "SvdDriver::Jacobi => CusolverSvdRoutine::Gesvdj",
         "SvdDriver::QrBased => CusolverSvdRoutine::Gesvd",
         "SvdDriver::Polar => CusolverSvdRoutine::Xgesvdp",
@@ -710,10 +710,11 @@ fn gpu_svd_uses_jax_compatible_default_driver_selection() {
         "SvdDriver::Fast => {",
         "svd_auto_gesvdj_max_dim(dtype)",
         "svd_fast_gesvdj_max_dim(dtype)",
+        "if max_dim > 0 && m <= max_dim && n <= max_dim",
     ] {
         assert!(
-            source.contains(needle),
-            "GPU SVD should encode per-dtype accuracy-preserving default driver selection: missing {needle}"
+            contains_ignoring_whitespace(&source, needle),
+            "GPU SVD should encode per-dtype default driver selection: missing {needle}"
         );
     }
 

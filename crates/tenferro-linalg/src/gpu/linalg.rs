@@ -177,11 +177,12 @@ impl LinalgScalar for Complex64 {
 
 /// Per-dtype maximum `max(m, n)` for `gesvdj` under `SvdDriver::Auto` (#3056).
 ///
-/// `Auto` stays accuracy-preserving (`||A - U S Vᴴ||_F / ||A||_F <= 1e-13` for
-/// double precision, `<= 1e-5` for single precision). A100 measurements show
-/// `gesvdj` error reaches `~1.2e-12` (`f64`) / `~4.1e-12` (`c64`) at large `n`
-/// vs `~1.4e-14` / `~1.3e-14` for `gesvd`, and `gesvdj` is already slower than
-/// `gesvd` on `c64` at `n = 16` and `n >= 256`.
+/// Empirical heuristic derived from the #3056 A100-SXM4-40GB sweep (`n = 16,
+/// 64, 256, 512, 1024, 1152, 2048` for `f64`/`c64`/`f32`; `c32` unmeasured),
+/// with no runtime residual check on the `Auto` path. In #3056, `gesvdj`
+/// reconstruction error reached `1.2e-12` (`f64`) / `4.1e-12` (`c64`) at
+/// `n = 2048` vs `1.4e-14` / `1.3e-14` for `gesvd`, and `gesvd` beat `gesvdj`
+/// on `c64` at `n = 16` and `n >= 256`.
 const AUTO_GESVDJ_MAX_DIM_F64: usize = 512;
 const AUTO_GESVDJ_MAX_DIM_F32: usize = 1024;
 const AUTO_GESVDJ_MAX_DIM_C64: usize = 0;

@@ -14,13 +14,16 @@
 //! because linalg owns `SvdOptions::driver`, and the repository rule keeps a
 //! performance case with the code it exercises.
 //!
-//! `SvdDriver::Auto` is measured but stays the accuracy-preserving,
-//! JAX-compatible policy (`gesvdj` up to the 1024 order threshold, `gesvd`
-//! beyond it - #971); `Xgesvdp` is opt-in. The harness exists so the opt-in
-//! tradeoff can be judged on per-driver time *and* per-driver accuracy:
-//! `Xgesvdp` is faster for `min(m, n) >= 256` but its small singular values are
-//! only accurate to about `1e-6` of the largest (cuSOLVER's `h_err_sigma`), so
-//! an `eps`-scale truncation below that is not reliable.
+//! `SvdDriver::Auto` is measured alongside `SvdDriver::Fast` and the explicit
+//! families (#3056): `Auto` uses the per-dtype heuristic (`gesvdj` up to
+//! `max(m, n) <= 512` for `f64` and `<= 1024` for `f32`, `gesvd` beyond those
+//! limits and for `c64`/`c32` at all sizes); `Fast` extends `gesvdj` to `1536`
+//! (`f64`) and `2048` (`f32`); neither selects `Xgesvdp`, which stays opt-in
+//! via `SvdDriver::Polar`. The harness exists so the opt-in tradeoff can be
+//! judged on per-driver time *and* per-driver accuracy: `Xgesvdp` is faster
+//! for `min(m, n) >= 256` but its small singular values are only accurate to
+//! about `1e-6` of the largest (cuSOLVER's `h_err_sigma`), so an `eps`-scale
+//! truncation below that is not reliable.
 //!
 //! An untimed accuracy table is printed to stderr before the timing groups. It
 //! reports the relative reconstruction error `||A - U diag(S) Vᴴ||_F / ||A||_F`
@@ -33,9 +36,9 @@
 //! [`ErrorKind::Unsupported`] is skipped with a printed line rather than a
 //! panic; any other failure is fatal.
 //!
-//! Arms: drivers `Auto`, `Jacobi`, `QrBased`, `Polar`; orders 64, 256, 1024;
-//! dtypes `f32`, `f64`, `c32`, `c64`. The Criterion group id is
-//! `cuda_svd_driver/<dtype>/n<n>/<driver>`.
+//! Arms: drivers `Auto`, `Fast`, `Jacobi`, `QrBased`, `Polar`; orders 64, 256,
+//! 512, 1024, 1536, 2048; dtypes `f32`, `f64`, `c32`, `c64`. The Criterion
+//! group id is `cuda_svd_driver/<dtype>/n<n>/<driver>`.
 
 use std::time::Duration;
 
@@ -48,9 +51,9 @@ use tenferro_linalg::provider::LinalgBackend;
 use tenferro_linalg::{SvdDriver, SvdOptions};
 use tenferro_tensor::{DType, ErrorKind, Tensor};
 
-/// Square orders. 64 and 256 stay under the `Auto` `gesvdj` threshold; 1024 is
-/// the JAX-compatible boundary itself, where `Auto` still chooses `gesvdj`.
-const ORDERS: &[usize] = &[64, 256, 1024];
+/// Square orders covering both `Auto` (`f64 <= 512`, `f32 <= 1024`) and `Fast`
+/// (`f64 <= 1536`, `f32 <= 2048`) per-dtype `gesvdj` boundaries (#3056).
+const ORDERS: &[usize] = &[64, 256, 512, 1024, 1536, 2048];
 
 /// dtypes the CUDA SVD path accepts.
 const DTYPES: &[DType] = &[DType::F32, DType::F64, DType::C32, DType::C64];

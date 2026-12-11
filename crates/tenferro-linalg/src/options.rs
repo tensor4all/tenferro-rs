@@ -112,26 +112,26 @@ pub enum SvdDriver {
     /// unless the caller opts in. A provider with one SVD kernel returns the
     /// same factors for every selection.
     ///
-    /// On the CUDA provider, `Auto` uses a per-dtype threshold table between
-    /// [`Self::Jacobi`] (`gesvdj`) and [`Self::QrBased`] (`gesvd`) derived from
-    /// A100 measurements (#3056). `Auto` enforces an accuracy constraint:
-    /// `gesvdj` is chosen only where it is faster *and* stays within the
-    /// relative reconstruction tolerance `||A - U S Vᴴ||_F / ||A||_F <= 1e-13`
-    /// for double precision (`f64`/`c64`, ~`500 * eps`) and `<= 1e-5` for
-    /// single precision (`f32`/`c32`, ~`100 * eps`). Reported A100 errors show
-    /// `gesvdj` reaches `1.2e-12` (`f64`) and `4.1e-12` (`c64`) at `n = 2048`
-    /// (and `~1e-12` from `n >= 1024`), versus `1.4e-14` (`f64`) and `1.3e-14`
-    /// (`c64`) for `gesvd`.
+    /// On the CUDA provider, `Auto` is an empirical per-dtype threshold
+    /// heuristic between [`Self::Jacobi`] (`gesvdj`) and [`Self::QrBased`]
+    /// (`gesvd`) derived from the A100-SXM4-40GB measurements in #3056
+    /// (measured square sizes `n = 16, 64, 256, 512, 1024, 1152, 2048` for
+    /// `f64`, `c64`, and `f32`; `c32` unmeasured). `Auto` does **not** perform
+    /// a runtime residual check or enforce a numerical error bound on the GPU
+    /// path (only explicit [`Self::Polar`] checks cuSOLVER's `h_err_sigma`).
+    /// In #3056, `gesvdj`'s reconstruction error grew with `n`, reaching
+    /// `1.2e-12` (`f64`) and `4.1e-12` (`c64`) at `n = 2048` versus `1.4e-14`
+    /// and `1.3e-14` for `gesvd`; the ceilings below conservatively switch to
+    /// `gesvd` before large-`n` Jacobi residual growth.
     ///
-    /// Per-dtype CUDA `Auto` policy (`max(m, n)`):
-    /// - `f64`: [`Self::Jacobi`] for `max(m, n) <= 512`, else [`Self::QrBased`]
-    ///   (avoids `gesvdj`'s `~1e-12` error growth at `n >= 1024`).
+    /// Per-dtype CUDA `Auto` heuristic (`max(m, n)`):
+    /// - `f64`: [`Self::Jacobi`] for `max(m, n) <= 512`, else [`Self::QrBased`].
     /// - `f32`: [`Self::Jacobi`] for `max(m, n) <= 1024`, else [`Self::QrBased`].
     /// - `c64`: [`Self::QrBased`] at all sizes (`gesvd` is both more accurate
-    ///   and `1.13x`–`2.03x` faster than `gesvdj` at `n = 16` and `n >= 256`).
-    /// - `c32`: [`Self::QrBased`] at all sizes (conservative accuracy-preserving
-    ///   default; complex Jacobi carries the same high rotation cost as `c64`
-    ///   and is unmeasured on A100).
+    ///   and `1.13x`–`2.03x` faster than `gesvdj` at `n = 16` and `n >= 256`;
+    ///   `gesvdj` was faster only at `n = 64` at `0.86x`).
+    /// - `c32`: [`Self::QrBased`] at all sizes (conservative default; complex
+    ///   Jacobi shares `c64`'s rotation overhead and was not in #3056's sweep).
     ///
     /// Callers who prefer `gesvdj`'s speed at larger real sizes despite its
     /// higher reconstruction residual can opt into [`Self::Fast`].
@@ -139,16 +139,19 @@ pub enum SvdDriver {
     Auto,
     /// Speed-first automatic selection between [`Self::Jacobi`] and
     /// [`Self::QrBased`], trading `gesvdj`'s larger reconstruction residual at
-    /// large `n` (up to `~1e-12` for `f64`) for lower latency.
+    /// large `n` (reported up to `1.2e-12` for `f64` at `n = 2048` in #3056)
+    /// for lower latency.
     ///
-    /// Like [`Self::Auto`], this never selects [`Self::Polar`], so small
-    /// singular values do not suffer `Polar`'s `~1e-6` perturbation.
+    /// Like [`Self::Auto`], this is an empirical heuristic with no runtime
+    /// residual check, and it never selects [`Self::Polar`], so small singular
+    /// values do not suffer `Polar`'s `~1e-6` perturbation.
     ///
-    /// Per-dtype CUDA `Fast` policy (`max(m, n)`):
+    /// Per-dtype CUDA `Fast` heuristic (`max(m, n)`):
     /// - `f64`: [`Self::Jacobi`] for `max(m, n) <= 1536`, else [`Self::QrBased`].
     /// - `f32`: [`Self::Jacobi`] for `max(m, n) <= 2048`, else [`Self::QrBased`].
-    /// - `c64`, `c32`: [`Self::QrBased`] at all sizes (`gesvd` is already faster
-    ///   on complex matrices).
+    /// - `c64`, `c32`: [`Self::QrBased`] at all sizes (`gesvd` is faster than
+    ///   `gesvdj` on `c64` at `n = 16` and `n >= 256`, with `gesvdj` faster
+    ///   only at `n = 64` at `0.86x`; `c32` is unmeasured).
     Fast,
     /// One-sided Jacobi rotations: the accurate family for small and medium
     /// orders, and more work than [`Self::QrBased`] on large or wide spectra.

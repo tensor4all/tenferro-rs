@@ -122,7 +122,9 @@ fn explicit_driver_overrides_dimension_policy() {
                 CusolverSvdRoutine::Xgesvdp
             );
         }
-        // Below any threshold Auto would pick gesvdj; Gesvd must still win.
+        // For real dtypes 64x64 is below Auto's gesvdj ceiling; for complex
+        // dtypes Auto's ceiling is 0 (already Gesvd). Explicit QrBased must
+        // always select Gesvd.
         assert_eq!(
             select_svd_driver(SvdDriver::QrBased, dtype, 64, 64),
             CusolverSvdRoutine::Gesvd
