@@ -338,9 +338,10 @@ CI fixes do not count toward the two core fix attempts.
 Coverage, docs, formatting, and repository policy checks are part of this CI
 follow-up work and must be handled if they fail because of your PR.
 
-## Handling A Stale PR
+## Handling Merge Conflicts
 
-If the PR becomes out of date with `origin/main` and auto-merge cannot proceed:
+Do not bring a conflict-free PR up to date with `origin/main`. Update the branch
+only when GitHub reports a conflict with its base:
 
 1. Fetch the latest `origin/main`.
 2. Rebase or merge `origin/main` into your branch autonomously.
@@ -350,7 +351,10 @@ If the PR becomes out of date with `origin/main` and auto-merge cannot proceed:
 6. Re-enable auto-merge if it was disabled.
 7. Resume monitoring.
 
-You are allowed to perform this rebase or merge without user confirmation.
+You are allowed to perform this conflict-resolution rebase or merge without user
+confirmation. After the merge, whoever merged watches the push CI on `main` for
+that merge commit: if it is red, fix it at once, and revert the PR if `main` is
+not green again within one hour.
 
 ## Timeout Behavior
 
