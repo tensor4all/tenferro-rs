@@ -386,7 +386,7 @@ pub(crate) fn materialize_tensor_read(
     exec: Exec<'_>,
 ) -> crate::Result<Tensor> {
     match input {
-        TensorRead::Tensor(tensor) => clone_host_tensor_read(op, tensor),
+        TensorRead::Tensor(tensor) => clone_host_tensor_read(buffers, op, tensor),
         TensorRead::View(view) => materialize_tensor_view(buffers, op, view, exec),
     }
 }
@@ -639,21 +639,39 @@ pub(crate) fn copy_tensor_read_into(
     }
 }
 
-/// Clone one owned host tensor into a fresh allocation.
+/// Clone one owned host tensor into a fresh pooled allocation.
 ///
 /// The accepted inputs are: host placement and a preset scalar
 /// (`validate_cpu_host_view` + `typed_host_data`). `tenferro-ad`'s eager
 /// leaf path states the same acceptance in `cpu_host_owned_read` so it can skip
 /// the session, and `host_leaf_materialization_matches_the_cpu_backend_acceptance`
 /// pins the two against each other. Change both together.
-fn clone_host_tensor_read(op: &'static str, tensor: &Tensor) -> crate::Result<Tensor> {
+fn clone_host_tensor_read(
+    buffers: &mut BufferPool,
+    op: &'static str,
+    tensor: &Tensor,
+) -> crate::Result<Tensor> {
     macro_rules! clone_host {
         ($variant:ident, $tensor:expr) => {{
             structural::validate_cpu_host_view(op, "source", &$tensor.as_view())?;
-            typed_host_data(op, $tensor)?;
-            $tensor
-                .duplicate()
-                .map(Tensor::from_typed::<preset_scalar!($variant)>)
+            let src = typed_host_data(op, $tensor)?;
+            let mut out =
+                PooledUninitOutput::<preset_scalar!($variant)>::new(buffers, $tensor.shape())?;
+            let dst = out.as_uninit_slice_mut();
+            if src.len() != dst.len() {
+                return Err(Error::validation(
+                    op,
+                    ValidationError::ShapeDataLengthMismatch {
+                        expected: dst.len(),
+                        actual: src.len(),
+                    },
+                ));
+            }
+            dst.write_copy_of_slice(src);
+            // SAFETY: `write_copy_of_slice` initializes every logical destination element.
+            let mut out = unsafe { out.assume_init_recycled()? };
+            out.set_placement($tensor.placement().clone())?;
+            Ok(Tensor::from_typed::<preset_scalar!($variant)>(out))
         }};
     }
 

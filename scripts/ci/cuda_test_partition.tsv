@@ -325,6 +325,7 @@ host	tenferro-ad::integration	eager_copy_counts::backward_binds_seed_leaves_and_
 host	tenferro-ad::integration	eager_copy_counts::backward_looks_up_only_the_reachable_leaves
 host	tenferro-ad::integration	eager_copy_counts::gradients_of_tracked_ops_are_unchanged
 host	tenferro-ad::integration	eager_copy_counts::into_value_refuses_a_structural_view_and_still_extracts_an_owner
+host	tenferro-ad::integration	eager_copy_counts::jvp_by_variants_borrows_seed_and_reuses_pool_buffers
 host	tenferro-ad::integration	eager_copy_counts::leaves_and_untracked_inputs_are_retained_without_materializing
 host	tenferro-ad::integration	eager_copy_counts::mlp_backward_copies_no_leaf_seed_or_residual
 host	tenferro-ad::integration	eager_copy_counts::structural_ops_share_the_retained_container
