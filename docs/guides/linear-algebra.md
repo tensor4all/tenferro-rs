@@ -366,7 +366,7 @@ assert_eq!(vt_rank2.concrete_shape()?, vec![2, 3]);
 `SvdOptions::driver` selects an algorithm family. A provider may ignore it and
 run its single SVD kernel, which is what the CPU providers do. `SvdDriver::Auto`
 (the default) is the per-dtype accuracy-preserving choice on the CUDA backend:
-Jacobi `gesvdj` for `f64` up to `512` and `f32` up to `1024`, and QR-based
+Jacobi `gesvdj` for `f64` up to `512` and `f32` up to `64`, and QR-based
 `gesvd` beyond those limits and for `c64`/`c32` at all sizes. `SvdDriver::Fast`
 is the speed-first opt-in that extends `gesvdj` to `1536` (`f64`) and `2048`
 (`f32`), accepting `gesvdj`'s higher reconstruction residual at large `n` while
@@ -381,9 +381,14 @@ retained rank can change. Its accuracy is also input-dependent: it was the most
 accurate of the three families on ten-decade spectra and lost about two digits
 against `QrBased` on a circulant-like matrix with the same spectrum. On the CUDA
 backend, tenferro reads cuSOLVER's `h_err_sigma` perturbation bound and returns a
-typed backend failure rather than silently wrong factors when the perturbation
-is not small relative to the largest singular value; that is what rejects a
-rank-deficient `F32`/`C32` explicit request.
+typed `BackendFailure` rather than silently wrong factors when the perturbation
+is not small relative to the largest singular value (`h_err_sigma > 1e-6 * s_max`),
+which rejects rank-deficient `F32`/`C32` requests and can also reject large
+dense single-precision inputs (e.g. dense `f32` at `n = 2048` on A100 / CUDA
+12.6). Explicit `Polar` also returns a typed `RuntimeState` error when
+`cusolverDnXgesvdp`'s queried device workspace exceeds the CUDA runtime's
+pending-resource budget (e.g. dense `c64` at `n = 2048` requests `348,522,624`
+bytes).
 
 <!-- snippet-source: docs/tutorial-code/src/bin/math_snippets.rs#linear_algebra_svd_driver -->
 ```rust

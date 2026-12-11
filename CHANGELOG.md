@@ -46,10 +46,11 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
-- **Per-dtype CUDA `SvdDriver::Auto` heuristic and explicit `SvdDriver::Fast` variant** (#3056):
-  `SvdDriver::Auto` on CUDA now selects `gesvdj` for `max(m, n) <= 512` (`f64`) and `<= 1024`
+- **Per-dtype CUDA `SvdDriver::Auto` heuristic and explicit `SvdDriver::Fast` variant** (#3056, #3058):
+  `SvdDriver::Auto` on CUDA now selects `gesvdj` for `max(m, n) <= 512` (`f64`) and `<= 64`
   (`f32`), and `gesvd` above those ceilings and for `c64`/`c32` at all sizes; `SvdDriver::Fast`
-  opts into `gesvdj` up to `1536` (`f64`) and `2048` (`f32`) while keeping `Xgesvdp` explicit-only.
+  opts into `gesvdj` up to `1536` (`f64`) and `2048` (`f32`) while keeping `Xgesvdp` explicit-only
+  (with typed `BackendFailure` / `RuntimeState` limits documented).
 - **Prepared CPU extension destinations** (#2746): `Runtime::prepare_extension_destination` and
   `Runtime::run_extension_into` let a registered single-output extension accumulate into
   caller-owned compact host storage. `ExecutionEngine::is_broken` lets the runtime reject

@@ -20,7 +20,7 @@ mod xgesvdp;
 #[test]
 fn auto_driver_follows_per_dtype_accuracy_preserving_policy() {
     assert_eq!(AUTO_GESVDJ_MAX_DIM_F64, 512);
-    assert_eq!(AUTO_GESVDJ_MAX_DIM_F32, 1024);
+    assert_eq!(AUTO_GESVDJ_MAX_DIM_F32, 64);
     assert_eq!(AUTO_GESVDJ_MAX_DIM_C64, 0);
     assert_eq!(AUTO_GESVDJ_MAX_DIM_C32, 0);
 
@@ -30,10 +30,13 @@ fn auto_driver_follows_per_dtype_accuracy_preserving_policy() {
     ] {
         for (m, n, expected) in [
             (1, 1, CusolverSvdRoutine::Gesvdj),
+            (16, 16, CusolverSvdRoutine::Gesvdj),
             (max, max, CusolverSvdRoutine::Gesvdj),
             (max + 1, 4, CusolverSvdRoutine::Gesvd),
             (4, max + 1, CusolverSvdRoutine::Gesvd),
             (max + 1, max + 1, CusolverSvdRoutine::Gesvd),
+            (1024, 1024, CusolverSvdRoutine::Gesvd),
+            (2048, 2048, CusolverSvdRoutine::Gesvd),
         ] {
             assert_eq!(
                 select_svd_driver(SvdDriver::Auto, dtype, m, n),
@@ -41,6 +44,15 @@ fn auto_driver_follows_per_dtype_accuracy_preserving_policy() {
                 "Auto policy for {dtype:?} {m}x{n}"
             );
         }
+    }
+
+    // f32 routes sizes above 64 (including 256, 512, 1024) to `gesvd` (#3058).
+    for n in [256, 512, 1024, 2048] {
+        assert_eq!(
+            select_svd_driver(SvdDriver::Auto, CudaDataType::F32, n, n),
+            CusolverSvdRoutine::Gesvd,
+            "Auto policy for F32 {n}x{n}"
+        );
     }
 
     // Complex dtypes always take `gesvd` under Auto (and Fast).

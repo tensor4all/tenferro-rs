@@ -150,9 +150,10 @@ fn spectrum_matrix(n: usize, s: &[f64]) -> Tensor {
 
 fn dtype_tolerance(dtype: DType) -> f64 {
     match dtype {
-        // Covers shapes up to max_dim = 512 below; f32 at n = 1024 (Auto ->
-        // gesvdj) measured rel_recon = 3.113e-4 in PR #3057 job 11054 (#3058),
-        // so n = 1024 is deliberately omitted from that table.
+        // Under the #3058 Auto policy (f32 <= 64, c32 = 0), shapes with
+        // max(m, n) >= 256 route to `gesvd`, which measures rel_recon <= 1e-5
+        // across dense uniform matrices up to n = 2048; keep headroom for
+        // rectangular and batched shapes.
         DType::F32 | DType::C32 => 3.0e-4,
         DType::F64 | DType::C64 => 1.0e-10,
         other => panic!("no SVD tolerance for {other:?}"),
@@ -260,9 +261,9 @@ fn cuda_svd_auto_reconstructs_dense_dtypes_and_shapes_from_min_dim_256() {
     }
 }
 
-/// `Auto` follows the per-dtype accuracy-preserving policy (#3056): `gesvdj`
-/// up to `512` for `f64`, `gesvd` above that and for `c64` at all sizes, and
-/// never the polar `Xgesvdp`.
+/// `Auto` follows the per-dtype accuracy-preserving policy (#3056, #3058):
+/// `gesvdj` up to `512` for `f64` and `64` for `f32`, `gesvd` above those
+/// ceilings and for `c64`/`c32` at all sizes, and never the polar `Xgesvdp`.
 #[test]
 #[ignore = "requires CUDA; Auto keeps the accurate driver across the per-dtype boundaries"]
 fn cuda_svd_auto_keeps_the_accurate_driver_across_per_dtype_boundaries() {
@@ -275,6 +276,10 @@ fn cuda_svd_auto_keeps_the_accurate_driver_across_per_dtype_boundaries() {
         (DType::F64, 1024, SvdDriver::QrBased),
         (DType::F64, 1025, SvdDriver::QrBased),
         (DType::C64, 256, SvdDriver::QrBased),
+        (DType::F32, 64, SvdDriver::Jacobi),
+        (DType::F32, 256, SvdDriver::QrBased),
+        (DType::F32, 1024, SvdDriver::QrBased),
+        (DType::C32, 64, SvdDriver::QrBased),
     ] {
         let input = dense_input(dtype, &[order, order], 0x2182_1000 + order as u64);
         let device = upload(&gpu, &input);

@@ -478,9 +478,9 @@ has no execution implementation.
 ### CUDA linalg driver notes
 
 CUDA SVD follows a per-dtype accuracy-preserving default driver selection when
-the caller leaves `SvdOptions::driver` at `SvdDriver::Auto` (#3056): cuSOLVER
-Jacobi `gesvdj` when `max(m, n) <= 512` for `f64` and `<= 1024` for `f32`, and
-QR-based `gesvd` above those limits and for `c64`/`c32` at all sizes.
+the caller leaves `SvdOptions::driver` at `SvdDriver::Auto` (#3056, #3058):
+cuSOLVER Jacobi `gesvdj` when `max(m, n) <= 512` for `f64` and `<= 64` for
+`f32`, and QR-based `gesvd` above those limits and for `c64`/`c32` at all sizes.
 `SvdDriver::Fast` opts into the speed-first thresholds (`<= 1536` for `f64`,
 `<= 2048` for `f32`, `gesvd` for `c64`/`c32`). Neither `Auto` nor `Fast` ever
 selects the polar `Xgesvdp` (#2182). `SvdDriver::Jacobi` and
@@ -526,11 +526,17 @@ selects `NoVector`, not a full decomposition. Host workspace and `h_err_sigma`
 storage remain live through a completion barrier, including vendor-error paths.
 `h_err_sigma` is cuSOLVER's absolute perturbation bound on the computed
 singular values; tenferro rejects the factorization with a typed backend
-failure when the bound is not small relative to the largest singular value,
-instead of returning silently wrong factors. The check pairs each batch member
-with its own spectrum and names the failing batch. That check is what makes an
-explicit rank-deficient `F32`/`C32` request fail rather than return the perturbed
-values. A full SVD (`svd_with(&SvdOptions::default().shape(SvdShape::Full), ..)`,
+failure (`ErrorKind::BackendFailure`) when the bound is not small relative to
+the largest singular value (`h_err_sigma > 1e-6 * s_max`), instead of returning
+silently wrong factors. The check pairs each batch member with its own spectrum
+and names the failing batch. That check rejects both rank-deficient `F32`/`C32`
+requests (#2182) and large dense single-precision inputs where cuSOLVER reports
+an unreliable perturbation bound (for example, dense `f32` at `n = 2048` on
+A100 / CUDA 12.6 reported `h_err_sigma = 1.409e3` against `s_max = 1.450e3`,
+#3058). Separately, `Xgesvdp`'s queried device workspace grows with matrix size
+and dtype; when it exceeds the CUDA runtime's pending-resource budget,
+workspace allocation fails with a typed `ErrorKind::RuntimeState` error (for
+example, dense `c64` at `n = 2048` requests `348,522,624` bytes, #3058). A full SVD (`svd_with(&SvdOptions::default().shape(SvdShape::Full), ..)`,
 the `LinalgBackend::svd_full` hook) accepts no driver option yet and uses
 `Auto`; full Xgesvdp factors are covered internally without extending that
 public API.
