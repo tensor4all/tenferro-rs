@@ -138,6 +138,10 @@ for (const body of [
   "isn't approved",
   "never approved",
   `not approved at head ${HEAD}`, // names this head, yet says it is not approved
+  "cannot be approved until CI passes",
+  `No one has approved at head ${HEAD}`, // names this head, yet nobody approved it
+  "None of this is approved",
+  "Nothing has been approved",
   "approved-by the reviewer",
   "pre-approved",
   "auto-approved",
@@ -148,6 +152,14 @@ for (const body of [
   });
 }
 
+test("no status for a non-approval: a non-ASCII dash makes a compound too", async () => {
+  // U+2013 EN DASH and U+2011 NON-BREAKING HYPHEN, not the ASCII hyphen the first version matched.
+  for (const body of [`pre\u2013approved at head ${HEAD}`, `approved\u2011by the reviewer at head ${HEAD}`]) {
+    const { statuses } = await run(commentEvent(body), { labels: [] });
+    assert.deepEqual(statuses, [], `\`${body}\` must not write a commit status`);
+  }
+});
+
 test("a real approval still wins next to a negated one", async () => {
   const { statuses } = await run(commentEvent(`Approved at head ${HEAD.slice(0, 11)}. Not approved by CI.`), {
     labels: [],
@@ -156,6 +168,21 @@ test("a real approval still wins next to a negated one", async () => {
   assert.equal(statuses[0].state, "success");
   assert.equal(statuses[0].sha, HEAD);
 });
+
+// The negation window ends at the clause boundary, so a negation in a finished sentence does not veto the
+// approval that follows it. Both of these are approvals and must write exactly one success status.
+for (const [what, body] of [
+  ["Not a blocker. Approved at head", `Not a blocker. Approved at head ${HEAD.slice(0, 11)}.`],
+  ["Without objections: Approved at head", `Without objections: Approved at head ${HEAD.slice(0, 11)}.`],
+]) {
+  test(`a negation in an earlier clause does not veto the approval: ${JSON.stringify(what)}`, async () => {
+    const { statuses } = await run(commentEvent(body), { labels: [] });
+    assert.equal(statuses.length, 1, "exactly one createCommitStatus call");
+    assert.equal(statuses[0].state, "success");
+    assert.equal(statuses[0].sha, HEAD);
+    assert.equal(statuses[0].description, "approved at this head");
+  });
+}
 
 test("a label alone does not mark the head approved (push still reports failure)", async () => {
   const { statuses } = await run(
