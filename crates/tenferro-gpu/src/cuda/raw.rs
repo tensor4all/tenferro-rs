@@ -49,6 +49,7 @@
 use tenferro_tensor::{StorageBuffer, TensorScalar, TypedTensor};
 
 use super::engine::CudaEngine;
+pub use super::foreign_module::{ModuleHandle, ModuleOptions};
 use super::storage::CudaStorage;
 
 /// A handle to the runtime's own stream, valid for the session's life.
@@ -469,6 +470,89 @@ impl<'s> Session<'s> {
                 .expect("the resource was stored above")
         });
         Ok(CudaResourceGuard { entry })
+    }
+
+    /// Compile `source`, resolve the named `kernels`, and return a [`ModuleHandle`] whose
+    /// launches run on this session's stream.
+    ///
+    /// Compiled images are keyed by source bytes, effective compile options (always including
+    /// `--fmad=true` or `--fmad=false` and any `--maxrregcount` / `extra_options`), the target
+    /// architecture of this runtime's device, and the observed NVRTC and CUDA driver versions.
+    ///
+    /// - **In-process reuse**: loaded modules are cached per [`CudaRuntime`](super::CudaRuntime)
+    ///   keyed by the artifact key, so repeated calls in the same process skip both NVRTC and
+    ///   disk/module loading.
+    /// - **Cross-process persistence**: compiled CUBIN images are read from and published into the
+    ///   runtime's existing `TENFERRO_CUDA_ARTIFACT_CACHE` directory under the same
+    ///   `TENFERRO_CUDA_ARTIFACT_CACHE_MIB` LRU bound, visible to
+    ///   [`CudaRuntime::artifact_dir_stats`](super::CudaRuntime::artifact_dir_stats) and cleared
+    ///   by [`CudaRuntime::clear_artifact_dir`](super::CudaRuntime::clear_artifact_dir). When
+    ///   persistence is disabled (`TENFERRO_CUDA_ARTIFACT_CACHE=none`/`off`/`memory`), only the
+    ///   per-runtime in-memory cache is used.
+    ///
+    /// # Errors
+    ///
+    /// [`crate::Error::Validation`] (`ValidationError::InvalidArgument`) when `source` is empty
+    /// or contains a NUL byte, when any entry in `kernels` is empty, contains a NUL byte, or is
+    /// missing from the compiled module, or when `options.extra_options` contains a NUL byte or a
+    /// reserved flag (`--fmad`, `--maxrregcount`, `--gpu-architecture`, `-arch`);
+    /// [`crate::Error::RuntimeState`] or [`crate::Error::RuntimeStateSource`] when NVRTC, the
+    /// CUDA driver, module loading, or raw scope retention fails.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// # fn main() -> Result<(), Box<dyn std::error::Error>> {
+    /// use tenferro_gpu::cuda::raw::ModuleOptions;
+    /// use tenferro_gpu::cuda::{gpu_available, CudaDeviceId, CudaEngine};
+    ///
+    /// if gpu_available() {
+    ///     let mut engine = CudaEngine::open(CudaDeviceId::from_ordinal(0))?;
+    ///     let options = ModuleOptions {
+    ///         fmad: false,
+    ///         max_registers: None,
+    ///         extra_options: Vec::new(),
+    ///     };
+    ///     let source = r#"extern "C" __global__ void noop() {}"#;
+    ///     engine.with_raw("session_module_example", |session| {
+    ///         let module = session.module(source, &["noop"], &options)?;
+    ///         // SAFETY: `noop` takes no parameters.
+    ///         unsafe {
+    ///             module.launch("noop", (1, 1, 1), (1, 1, 1), 0, &mut [])?;
+    ///         }
+    ///         session.synchronize()
+    ///     })?;
+    /// }
+    /// # Ok(())
+    /// # }
+    /// ```
+    pub fn module(
+        &mut self,
+        source: &str,
+        kernels: &[&str],
+        options: &ModuleOptions,
+    ) -> crate::Result<ModuleHandle<'s>> {
+        let backend = super::foreign_module::CudaForeignModuleBackend::new(&self.runtime);
+        let (artifact_key, loaded, functions) = {
+            let mut cache = self
+                .runtime
+                .inner
+                .foreign_modules
+                .lock()
+                .unwrap_or_else(|poison| poison.into_inner());
+            cache.get_or_load(&backend, source, kernels, options)?
+        };
+        // Keep the loaded `CUmodule` alive until every launch enqueued in this raw scope retires
+        // on the stream, even if the per-runtime cache later evicts or clears its own entry.
+        self.scope
+            .retain(Box::new(std::sync::Arc::clone(&loaded)), 0)
+            .map_err(|error| crate::Error::runtime_state_source("cuda raw module", error))?;
+        Ok(ModuleHandle::new(
+            self.scope.stream(),
+            artifact_key,
+            loaded,
+            functions,
+        ))
     }
 
     /// Wait for the work enqueued on this session's stream.

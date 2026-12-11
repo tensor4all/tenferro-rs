@@ -1663,5 +1663,21 @@ assert_eq!(y.shape(), &[2, 2]);
             exit_condition: "the root re-exports are removed and the consumers import from `tenferro_tensor::backend`";
             status: retained;
         }
+        E24 {
+            symbols: [
+                "tenferro_gpu::cuda::raw::Session::module",
+                "tenferro_gpu::cuda::raw::ModuleHandle::artifact_key",
+                "tenferro_gpu::cuda::raw::ModuleHandle::function",
+                "tenferro_gpu::cuda::raw::ModuleHandle::launch"
+            ];
+            scope: "foreign-source CUDA module compilation and launch inside the raw session (`Session::module` and `ModuleHandle`)";
+            category: "raw CUDA interop | module lifecycle";
+            owner_module: "tenferro_gpu::cuda::raw";
+            distinct_from: "module_id";
+            reason: "not `ExtensionModule::module_id` (runtime extension identifier): public foreign-source CUDA compilation entry point requested by #3036, #3035, and #2991 item 5 that compiles caller-owned CUDA source through the runtime's bounded persistent artifact cache (`TENFERRO_CUDA_ARTIFACT_CACHE`) with explicit `ModuleOptions::fmad`, caches loaded modules per `CudaRuntime`, and launches on the raw session stream; not a tensor operation of the three-layer grammar";
+            verification: "tenferro-gpu `src/cuda/foreign_module/tests.rs` (host fake-compiler unit tests) and `tests/seam_raw.rs::foreign_module_persists_across_processes_via_artifact_cache` (CUDA device test)";
+            exit_condition: "kept";
+            status: retained;
+        }
     }
 }

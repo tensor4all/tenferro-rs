@@ -99,6 +99,7 @@ mod cutensor;
 mod dispatch;
 mod engine;
 mod event_domain;
+mod foreign_module;
 mod fusion;
 mod launch;
 mod live_trace;

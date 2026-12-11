@@ -53,6 +53,7 @@ crates/tenferro-gpu/src/cuda/
     cutensor.rs            cuTENSOR contraction and permutation integration
     vendor.rs              cuBLAS integration (GEMM, strided-batched GEMM, BLAS-1 dot)
     raw.rs                 engine-scoped vendor stream, spans and scratch
+    foreign_module.rs      foreign-source CUDA compilation, persistent artifact cache and module handles
     runtime_adapter.rs     prepared-runtime engine registration
     event_domain.rs        prepared-runtime event integration
 ```
@@ -186,8 +187,16 @@ obey the raw method and vendor-library safety contracts. Whole-tensor
 transfers run outside the scope: it holds the runtime submission lock, so
 re-entering transfer admission from it is not supported.
 
-`cuda/raw.rs` defines the stream, tensor-span, scratch, retention and
-synchronization operations. `CudaRuntime::with_current_context` is the separate
+`cuda/raw.rs` defines the stream, tensor-span, scratch, retention,
+synchronization, and foreign-source module compilation (`Session::module`,
+`ModuleOptions`, `ModuleHandle`, backed by `cuda/foreign_module.rs`) operations.
+`Session::module` compiles caller-owned CUDA source with explicit
+`ModuleOptions::fmad` (no `Default`), caches loaded modules per `CudaRuntime`
+keyed by `(source, effective options, target arch, NVRTC version, driver
+version)`, and persists CUBIN images in the runtime's shared
+`TENFERRO_CUDA_ARTIFACT_CACHE` directory under the same
+`TENFERRO_CUDA_ARTIFACT_CACHE_MIB` LRU bound, stats, and clear controls.
+`CudaRuntime::with_current_context` is the separate
 context guard for vendor lifecycle work that only sets up state and enqueues
 nothing. `tenferro-linalg` uses `with_raw` for cuSOLVER/cuBLAS calls;
 `tenferro-fft` uses the context guard for plan lifecycle work and `with_raw`

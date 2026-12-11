@@ -1351,6 +1351,16 @@ host	tenferro-gpu	cuda::runtime::tests::the_persistent_artifact_directory_is_bou
 host	tenferro-gpu	cuda::runtime::tests::an_open_applies_the_environment_bound_to_the_runtime_cache
 host	tenferro-gpu	cuda::runtime::tests::the_environment_sets_the_artifact_directory_bound_in_mib
 host	tenferro-gpu	cuda::runtime::tests::a_warning_to_a_closed_stderr_is_dropped_not_a_panic
+host	tenferro-gpu	cuda::foreign_module::tests::artifact_key_changes_when_any_image_input_changes
+host	tenferro-gpu	cuda::foreign_module::tests::effective_options_include_explicit_fmad_and_reject_reserved_flags
+host	tenferro-gpu	cuda::foreign_module::tests::empty_corrupt_disk_entry_is_treated_as_miss_and_replaced
+host	tenferro-gpu	cuda::foreign_module::tests::invalid_source_and_kernel_names_are_rejected_before_compiling
+host	tenferro-gpu	cuda::foreign_module::tests::memory_only_mode_skips_disk_persistence_and_evicts_in_memory_lru
+host	tenferro-gpu	cuda::foreign_module::tests::module_handle_validates_launch_dimensions_and_kernel_membership
+host	tenferro-gpu	cuda::foreign_module::tests::per_runtime_cache_hits_in_memory_and_resolves_additional_kernels_without_reloading
+host	tenferro-gpu	cuda::foreign_module::tests::persistent_cache_serves_second_cache_instance_without_compiling
+host	tenferro-gpu	cuda::foreign_module::tests::persistent_cache_shares_lru_bound_with_catalogue_images
+host	tenferro-gpu	cuda::foreign_module::tests::sha256_matches_standard_fips_vectors
 host	tenferro-gpu	event_retirement::tests::explicit_retirement_then_drop_invokes_retirement_once
 host	tenferro-gpu	event_retirement::tests::implicit_drop_invokes_retirement_once
 host	tenferro-gpu	event_retirement::tests::implicit_retirement_contains_provider_panic
@@ -1519,6 +1529,7 @@ gpu	tenferro-gpu::seam_raw	a_session_allocates_a_typed_output_the_extension_owns
 gpu	tenferro-gpu::seam_raw	a_tensor_of_another_engine_is_refused
 gpu	tenferro-gpu::seam_raw	a_vendor_resource_is_created_once_per_engine
 gpu	tenferro-gpu::seam_raw	an_extension_reaches_the_concrete_engine_through_the_engine_trait
+gpu	tenferro-gpu::seam_raw	foreign_module_persists_across_processes_via_artifact_cache
 gpu	tenferro-gpu::seam_raw	the_runtime_runs_a_plan_setup_with_its_context_current
 gpu	tenferro-gpu::seam_raw	the_session_copies_uploads_and_downloads
 gpu	tenferro-gpu::seam_raw	the_session_hands_out_scratch_and_tensor_addresses

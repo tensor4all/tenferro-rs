@@ -160,6 +160,16 @@ pub(crate) struct CudaRuntimeState {
     pub(crate) stream_waits: std::sync::atomic::AtomicU64,
     /// Host-to-device copies this runtime admitted, by any upload path (#2701).
     pub(crate) host_uploads: std::sync::atomic::AtomicU64,
+    /// Per-runtime loaded-module cache for foreign CUDA sources compiled through
+    /// [`Session::module`](super::raw::Session::module), sharing this runtime's persistent
+    /// artifact directory and bound (#3036). Stored behind its own lock so a raw scope (which
+    /// holds `runtime`) can compile and load modules without deadlocking.
+    pub(crate) foreign_modules: Mutex<
+        super::foreign_module::ForeignModuleCache<
+            super::foreign_module::LoadedCuModule,
+            super::foreign_module::CachedCuFunction,
+        >,
+    >,
 }
 
 /// One dropped handle retained until its completion is observed.
@@ -301,6 +311,17 @@ impl ArtifactDirBound for t4a_cuda_runtime::Runtime {
     }
 }
 
+impl ArtifactDirBound for CudaRuntime {
+    fn set_artifact_dir_max_bytes(&mut self, max_bytes: u64) {
+        self.submit().set_artifact_dir_max_bytes(max_bytes);
+        self.inner
+            .foreign_modules
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner())
+            .set_dir_max_bytes(max_bytes);
+    }
+}
+
 /// Apply `TENFERRO_CUDA_ARTIFACT_CACHE_MIB` to `cache`, the open's only cache mutation.
 fn apply_artifact_cache_bound(
     cache: &mut dyn ArtifactDirBound,
@@ -430,8 +451,8 @@ impl CudaRuntime {
             .find(|info| info.id() == device_id)
             .map(crate::cuda::CudaDeviceInfo::total_memory_bytes)
             .unwrap_or(0);
-        let runtime = Self::with_config(device_id, default_config(total_memory))?;
-        apply_artifact_cache_bound(&mut *runtime.submit(), |name| std::env::var_os(name));
+        let mut runtime = Self::with_config(device_id, default_config(total_memory))?;
+        apply_artifact_cache_bound(&mut runtime, |name| std::env::var_os(name));
         Ok(runtime)
     }
 
@@ -469,6 +490,9 @@ impl CudaRuntime {
                 discovered: devices.into_boxed_slice(),
             })?;
         let pool_release_threshold = config.pool_release_threshold;
+        let foreign_cache_dir = config.artifact_cache_dir.clone();
+        let foreign_module_entries = config.module_cache_entries;
+        let foreign_module_bytes = config.module_cache_bytes;
         let runtime = t4a_cuda_runtime::Runtime::open(device_id.ordinal() as usize, config)
             .map_err(|error| CudaDeviceError::Initialization {
                 device: device_id,
@@ -492,6 +516,12 @@ impl CudaRuntime {
                 pinned_staging_accounting: crate::cuda::raw::StagingAccounting::new(
                     DEFAULT_PINNED_STAGING_LIMIT_BYTES,
                 ),
+                foreign_modules: Mutex::new(super::foreign_module::ForeignModuleCache::new(
+                    foreign_cache_dir,
+                    t4a_cuda_runtime::DEFAULT_ARTIFACT_DIR_BYTES,
+                    foreign_module_entries,
+                    foreign_module_bytes,
+                )),
             }),
         })
     }
@@ -526,17 +556,38 @@ impl CudaRuntime {
 
     /// NVRTC compilation attempts this runtime's artifact cache performed.
     pub fn compile_attempts(&self) -> u64 {
-        self.submit().compile_attempts()
+        let foreign = self
+            .inner
+            .foreign_modules
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner())
+            .counters()
+            .compile_attempts;
+        self.submit().compile_attempts() + foreign
     }
 
     /// Module loads this runtime performed.
     pub fn module_loads(&self) -> u64 {
-        self.submit().module_loads()
+        let foreign = self
+            .inner
+            .foreign_modules
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner())
+            .counters()
+            .module_loads;
+        self.submit().module_loads() + foreign
     }
 
     /// Artifact-cache hits this runtime served.
     pub fn artifact_cache_hits(&self) -> u64 {
-        self.submit().artifact_cache_hits()
+        let foreign = self
+            .inner
+            .foreign_modules
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner())
+            .counters()
+            .artifact_cache_hits;
+        self.submit().artifact_cache_hits() + foreign
     }
 
     /// Images and bytes in the persistent artifact directory; empty for an in-memory cache.
@@ -574,7 +625,14 @@ impl CudaRuntime {
     /// Trimming is best effort, so a removal that failed is not counted here and the directory can
     /// stay above its bound; [`CudaRuntime::artifact_dir_stats`] reports what is really there.
     pub fn artifact_dir_evictions(&self) -> u64 {
-        self.submit().artifact_dir_evictions()
+        let foreign = self
+            .inner
+            .foreign_modules
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner())
+            .counters()
+            .dir_evictions;
+        self.submit().artifact_dir_evictions() + foreign
     }
 
     /// Run `closure` inside a raw scope on this runtime's stream, under the submission
@@ -1150,6 +1208,10 @@ impl Drop for CudaRuntimeState {
                 .lock()
                 .unwrap_or_else(|poison| poison.into_inner());
             detached.clear();
+            self.foreign_modules
+                .lock()
+                .unwrap_or_else(|poison| poison.into_inner())
+                .clear_in_memory();
         } else {
             let leaked = std::mem::take(
                 &mut *self
@@ -1158,6 +1220,10 @@ impl Drop for CudaRuntimeState {
                     .unwrap_or_else(|poison| poison.into_inner()),
             );
             std::mem::forget(leaked);
+            self.foreign_modules
+                .lock()
+                .unwrap_or_else(|poison| poison.into_inner())
+                .forget_in_memory();
         }
     }
 }
