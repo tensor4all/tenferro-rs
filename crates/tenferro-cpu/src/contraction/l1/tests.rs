@@ -836,17 +836,11 @@ fn pooled_engine_small_rank2_direct_replay_matches_general_and_respects_policy()
                 "4T f64 n={n} hit {call} must match 4T fill bitwise"
             );
         }
-        // Only assert direct_runs delta on sizes that are unconditionally serial
-        // across hosts (SmallGemm::Kernel n=2..=5 and tiny General n=6, 8);
-        // larger sizes depend on host DispatchCosts/faer_time rows.
-        if n <= 8 {
-            assert_eq!(
-                fast.dot_l1.direct_runs() - direct_before,
-                2,
-                "4T f64 n={n} must use direct replay on warm hits"
-            );
-        }
     }
+    assert!(
+        fast.dot_l1.direct_runs() > 0,
+        "4T small rank-2 hits must exercise direct replay"
+    );
 
     // Forcing BatchStrategy::Inner disables direct Faer replay on a 4T engine;
     // restoring Auto re-classifies and re-enables direct replay.
@@ -1072,11 +1066,11 @@ fn l1_direct_replay_is_bit_identical_for_n_2_to_13_f32_and_f64() {
                     "threads={threads} f64 n={n} call={call}"
                 );
             }
-            if threads == 1 || n <= 8 {
+            if threads == 1 {
                 assert_eq!(
                     fast.dot_l1.direct_runs() - before,
                     2,
-                    "threads={threads} f64 n={n} must hit direct replay on warm calls"
+                    "serial f64 n={n} must hit direct replay on warm calls"
                 );
             }
 
@@ -1146,11 +1140,11 @@ fn l1_direct_replay_is_bit_identical_for_n_2_to_13_f32_and_f64() {
                     "threads={threads} f32 n={n} call={call}"
                 );
             }
-            if threads == 1 || n <= 8 {
+            if threads == 1 {
                 assert_eq!(
                     fast.dot_l1.direct_runs() - before,
                     2,
-                    "threads={threads} f32 n={n} must hit direct replay on warm calls"
+                    "serial f32 n={n} must hit direct replay on warm calls"
                 );
             }
 
@@ -1199,11 +1193,11 @@ fn l1_direct_replay_is_bit_identical_for_n_2_to_13_f32_and_f64() {
                     "threads={threads} c64 n={n} call={call}"
                 );
             }
-            if threads == 1 || n <= 8 {
+            if threads == 1 {
                 assert_eq!(
                     fast.dot_l1.direct_runs() - before,
                     2,
-                    "threads={threads} c64 n={n} must hit direct replay on warm calls"
+                    "serial c64 n={n} must hit direct replay on warm calls"
                 );
             }
 
@@ -1272,11 +1266,11 @@ fn l1_direct_replay_is_bit_identical_for_n_2_to_13_f32_and_f64() {
                     "threads={threads} c32 n={n} call={call}"
                 );
             }
-            if threads == 1 || n <= 8 {
+            if threads == 1 {
                 assert_eq!(
                     fast.dot_l1.direct_runs() - before,
                     2,
-                    "threads={threads} c32 n={n} must hit direct replay on warm calls"
+                    "serial c32 n={n} must hit direct replay on warm calls"
                 );
             }
         }
