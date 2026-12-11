@@ -41,8 +41,9 @@ run-name: "${{ inputs.approved_head_sha && format('Fork PR GPU approval #{0} @ {
 #     GitHub-hosted job, and the answers of the GitHub API to it: the PR's
 #     author login and head repository/SHA (`GET repos/R/pulls/N`, located
 #     when `workflow_run.pull_requests` is empty via
-#     `GET repos/R/pulls?state=open&per_page=100`, accepting only a unique
-#     open PR at the exact `workflow_run.head_sha`) and
+#     `GET repos/R/pulls?state=all&per_page=100`, accepting only a unique
+#     PR at the exact `workflow_run.head_sha`; a closed PR resolves there so
+#     the `pr_state != open` guard skips the paid gate, #3076) and
 #     `GET orgs/tensor4all/members/{login}`
 #     (scripts/ci/runpod_trust.py --org-member-only: 204 = member; anything
 #     else, 404, 403, 5xx, network, is NOT a member and leaves the manual route;
@@ -332,18 +333,28 @@ jobs:
             if [ -z "${pr_number}" ]; then
               # GitHub leaves `pull_requests` empty for a fork PR, and
               # `commits/<sha>/pulls` returns `[]` for an open fork PR whose
-              # head commit does not live on a base-repo branch. List open PRs
-              # and accept one only if it is the unique open PR whose head is
-              # exactly WORKFLOW_RUN_HEAD_SHA; the fork branch below then decides.
+              # head commit does not live on a base-repo branch. List PRs and
+              # accept one only if it is the unique PR whose head is exactly
+              # WORKFLOW_RUN_HEAD_SHA; the fork branch below then decides.
               if ! [[ "${WORKFLOW_RUN_HEAD_SHA}" =~ ^[0-9a-f]{40}$ ]]; then
                 echo "::error::workflow_run did not include an associated pull request."
                 exit 1
               fi
-              pr_number="$(gh api --paginate "repos/${GITHUB_REPOSITORY}/pulls?state=open&per_page=100" \
-                --jq ".[] | select(.state == \"open\" and .head.sha == \"${WORKFLOW_RUN_HEAD_SHA}\") | .number" \
+              # Every state, not `state=open` (#3076): GitHub creates a
+              # `pull_request` run (an `edited` no-op) AFTER a PR merged, and
+              # that run still ends in a workflow_run whose `pull_requests` is
+              # empty. The owning PR is closed by then, so an open-only listing
+              # found nothing and this step failed red for a PR branch
+              # protection had already consumed (run 48898482685). Resolving
+              # the closed PR instead lets the `pr_state != open` guard below
+              # skip the paid gate with `run_gpu=false`. Uniqueness and the
+              # exact head match are unchanged, so a head with no PR or with
+              # several PRs keeps the fail-closed exit.
+              pr_number="$(gh api --paginate "repos/${GITHUB_REPOSITORY}/pulls?state=all&per_page=100" \
+                --jq ".[] | select(.head.sha == \"${WORKFLOW_RUN_HEAD_SHA}\") | .number" \
                 | jq -s -r 'if length == 1 then .[0] else empty end')"
               if [ -z "${pr_number}" ]; then
-                echo "::error::workflow_run did not include an associated pull request, and no single open PR has head ${WORKFLOW_RUN_HEAD_SHA}."
+                echo "::error::workflow_run did not include an associated pull request, and no single PR in any state has head ${WORKFLOW_RUN_HEAD_SHA}."
                 exit 1
               fi
               trigger_head_sha="${WORKFLOW_RUN_HEAD_SHA}"
@@ -390,6 +401,8 @@ jobs:
             # pull ref below stops existing once the PR is gone. Publishing
             # run_gpu=false keeps the gate honest and stops the post-merge run
             # from provisioning pods (REPOSITORY_RULES.md, CI Cost Discipline).
+            # This is also where a `workflow_run` of a PR that closed before the
+            # run reached here lands, instead of a red authorize (#3076).
             pr_state="$(jq -r '.state' <<<"${pr_json}")"
             if [ "${pr_state}" != "open" ]; then
               echo "PR #${pr_number} is ${pr_state}; skipping the paid GPU gate."

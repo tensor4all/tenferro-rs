@@ -2,15 +2,17 @@
 
 The real `Check actor and PR source are allowed` script runs on a `workflow_run`
 event with a stub `gh` executable on PATH (the script and `runpod_trust.py`
-both call `gh api`). The stub serves the PR, the paginated open-PR listing
-(`pulls?state=open&per_page=100`), and `orgs/tensor4all/members/{login}` (204
+both call `gh api`). The stub serves the PR, the paginated PR listing
+(`pulls?state=all&per_page=100`), and `orgs/tensor4all/members/{login}` (204
 member, HTTP 404 otherwise, HTTP 403 when unreadable). Nothing here reaches the
 network or a pod.
 
 Policy under test: a fork PR passes when its author and the triggering actor
 are `tensor4all` org members; an outsider fork PR is refused and keeps the
 `--approve-head` route; a repository role never authorizes a fork PR; a
-same-repo PR keeps today's behaviour.
+same-repo PR keeps today's behaviour; a PR that is already merged or closed at
+the triggering head resolves and skips the paid gate instead of failing red
+(#3076).
 """
 
 import json
@@ -65,8 +67,9 @@ elif "/files" in path:
     print("crates/tenferro-gpu/Cargo.toml")
 elif "/pulls?" in path:
     query = urllib.parse.parse_qs(path.split("?", 1)[1], strict_parsing=True)
-    assert query == {"state": ["open"], "per_page": ["100"]}, query
-    pages = state["open_pr_pages"]
+    # Every state: a post-merge run must resolve its closed PR (#3076).
+    assert query == {"state": ["all"], "per_page": ["100"]}, query
+    pages = state["pr_pages"]
     if not paginate:
         pages = pages[:1]
     for page in pages:
@@ -107,18 +110,18 @@ def run_authorize(
     roles=None,
     actor="alice",
     pull=None,
-    open_prs=None,
-    open_pr_pages=None,
+    prs=None,
+    pr_pages=None,
     pull_requests=None,
 ):
     pull = pull or pr()
-    if open_pr_pages is None:
-        open_pr_pages = [[pull] if open_prs is None else open_prs]
+    if pr_pages is None:
+        pr_pages = [[pull] if prs is None else prs]
     state = {
         "members": members,
         "roles": roles or {},
         "pr": pull,
-        "open_pr_pages": open_pr_pages,
+        "pr_pages": pr_pages,
     }
     script = authorize_script((ROOT / WORKFLOW).read_text())
     with tempfile.TemporaryDirectory() as directory:
@@ -167,7 +170,7 @@ class MemberForkTests(unittest.TestCase):
         unrelated = pr(author="other", repo="other/tenferro-rs", head="1" * 40, number=3099)
         result, outputs, log = run_authorize(
             members={"alice": 204},
-            open_prs=[unrelated, pr()],
+            prs=[unrelated, pr()],
         )
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertEqual(outputs["fork_pr"], "true")
@@ -177,7 +180,7 @@ class MemberForkTests(unittest.TestCase):
         self.assertEqual(outputs["pr_number"], "3100")
         self.assertEqual(outputs["run_gpu"], "true")
         self.assertIn("orgs/tensor4all/members/alice", log)
-        self.assertIn(f"repos/{REPO}/pulls?state=open&per_page=100", log)
+        self.assertIn(f"repos/{REPO}/pulls?state=all&per_page=100", log)
         self.assertNotIn("/commits/", log)
 
     def test_payload_pull_requests_takes_precedence_for_same_repo_pr(self) -> None:
@@ -190,7 +193,7 @@ class MemberForkTests(unittest.TestCase):
             members={},
             roles={"alice": "write"},
             pull=pr(repo=REPO),
-            open_prs=[],
+            prs=[],
             pull_requests=[payload_pr],
         )
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
@@ -202,13 +205,13 @@ class MemberForkTests(unittest.TestCase):
         self.assertNotIn("/pulls?", log)
         self.assertNotIn("/commits/", log)
 
-    def test_multi_page_open_pr_listing_finds_unique_and_rejects_cross_page_duplicate(
+    def test_multi_page_pr_listing_finds_unique_and_rejects_cross_page_duplicate(
         self,
     ) -> None:
         unrelated = pr(author="other", repo="other/tenferro-rs", head="1" * 40, number=3099)
         ok, outputs, _ = run_authorize(
             members={"alice": 204},
-            open_pr_pages=[[unrelated], [pr()]],
+            pr_pages=[[unrelated], [pr()]],
         )
         self.assertEqual(ok.returncode, 0, ok.stdout + ok.stderr)
         self.assertEqual(outputs["pr_number"], "3100")
@@ -216,11 +219,11 @@ class MemberForkTests(unittest.TestCase):
 
         dup, dup_outputs, _ = run_authorize(
             members={"alice": 204},
-            open_pr_pages=[[pr(number=3100)], [pr(number=3101)]],
+            pr_pages=[[pr(number=3100)], [pr(number=3101)]],
         )
         self.assertNotEqual(dup.returncode, 0)
         self.assertIn(
-            f"workflow_run did not include an associated pull request, and no single open PR has head {HEAD}.",
+            f"workflow_run did not include an associated pull request, and no single PR in any state has head {HEAD}.",
             dup.stdout,
         )
         self.assertNotIn("tenferro_ref", dup_outputs)
@@ -245,22 +248,72 @@ class MemberForkTests(unittest.TestCase):
         self.assertIn("Source workflow actor mallory", result.stdout)
         self.assertNotIn("tenferro_ref", outputs)
 
-    def test_no_single_open_pr_for_the_head_is_denied(self) -> None:
+    def test_no_single_pr_for_the_head_is_denied(self) -> None:
         cases = (
-            ("head_mismatch", dict(pull=pr(head="d" * 40), open_prs=[pr(head="d" * 40)])),
-            ("empty_open_prs", dict(open_prs=[])),
-            ("closed_only", dict(open_prs=[pr(state="closed")])),
-            ("two_open_prs_same_head", dict(open_prs=[pr(number=3100), pr(number=3101)])),
+            ("head_mismatch", dict(pull=pr(head="d" * 40), prs=[pr(head="d" * 40)])),
+            ("empty_pr_listing", dict(prs=[])),
+            ("two_prs_same_head", dict(prs=[pr(number=3100), pr(number=3101)])),
         )
         for name, kw in cases:
             with self.subTest(case=name):
-                result, outputs, _ = run_authorize(members={"alice": 204}, **kw)
+                result, outputs, log = run_authorize(members={"alice": 204}, **kw)
                 self.assertNotEqual(result.returncode, 0)
                 self.assertIn(
-                    f"workflow_run did not include an associated pull request, and no single open PR has head {HEAD}.",
+                    f"workflow_run did not include an associated pull request, and no single PR in any state has head {HEAD}.",
                     result.stdout,
                 )
                 self.assertNotIn("tenferro_ref", outputs)
+                self.assertIn(f"repos/{REPO}/pulls?state=all&per_page=100", log)
+
+    def test_a_closed_or_merged_pr_at_the_head_reaches_the_skip_guard(self) -> None:
+        # #3076: GitHub creates the triggering `pull_request` run (an `edited`
+        # no-op) after the PR merged, so `pull_requests` is empty and the owning
+        # PR is closed. It must resolve and be skipped by the `pr_state != open`
+        # guard, not fail authorize red and not reach the merge ref or the pod.
+        result, outputs, log = run_authorize(
+            members={},
+            roles={"alice": "write"},
+            pull=pr(repo=REPO, state="closed"),
+            prs=[pr(repo=REPO, state="closed", head="d" * 40), pr(repo=REPO, state="closed")],
+        )
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("PR #3100 is closed; skipping the paid GPU gate.", result.stdout)
+        self.assertEqual(outputs["pr_number"], "3100")
+        self.assertEqual(outputs["run_gpu"], "false")
+        self.assertEqual(outputs["reason"], "pull request is closed")
+        self.assertEqual(outputs["tenferro_ref"], HEAD)
+        self.assertEqual(outputs["target_head_sha"], HEAD)
+        # The closed PR never reaches the merge ref, the label lookup, the
+        # change classification or the pod.
+        self.assertNotIn("/merge", log)
+        self.assertNotIn("/files", log)
+        self.assertNotIn("/labels", log)
+
+    def test_a_closed_member_fork_pr_at_the_head_reaches_the_skip_guard(self) -> None:
+        # The fork-author membership check still runs first (#3007); a member
+        # fork PR that was merged or closed while the run was in flight then
+        # reaches the same skip guard instead of provisioning a pod.
+        result, outputs, log = run_authorize(
+            members={"alice": 204},
+            pull=pr(state="closed"),
+            prs=[pr(state="closed")],
+        )
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("PR #3100 is closed; skipping the paid GPU gate.", result.stdout)
+        self.assertEqual(outputs["run_gpu"], "false")
+        self.assertNotIn("/merge", log)
+
+    def test_a_closed_pr_at_another_head_does_not_resolve(self) -> None:
+        result, outputs, _ = run_authorize(
+            members={"alice": 204},
+            prs=[pr(state="closed", head="d" * 40)],
+        )
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn(
+            f"workflow_run did not include an associated pull request, and no single PR in any state has head {HEAD}.",
+            result.stdout,
+        )
+        self.assertNotIn("tenferro_ref", outputs)
 
     def test_same_repo_pr_keeps_the_role_or_membership_route(self) -> None:
         result, outputs, _ = run_authorize(
