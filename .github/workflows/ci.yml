@@ -159,6 +159,9 @@ jobs:
         run: cargo check -p tenferro-cpu -p tenferro-linalg --no-default-features --features dtype-f64,dtype-c32,fused,nn,simd-math
       # A set with no f32/f64 kernel leaves tenferro-linalg nothing to dispatch to: that is an
       # explicit `compile_error!` (#2915), named up front instead of inferred-type errors from inside the dispatch code.
+      # Since #3039's train (cpueinsum 0.19) the same requirement is also enforced one layer down,
+      # in the cpueinsum build that tenferro-cpu pulls in, and Cargo compiles that dependency first;
+      # either message is an explicit, named failure, which is what this lane protects.
       - name: Linalg rejects a dtype set without f32/f64 with its own error (#2915)
         if: needs.policy.result == 'success' && needs.policy.outputs.run_rust == 'true'
         run: |
@@ -166,7 +169,10 @@ jobs:
             if cargo check -p tenferro-linalg --no-default-features --features "$features" 2> /tmp/linalg-empty.log; then
               echo "::error::tenferro-linalg with --features $features compiled; expected compile_error!"; exit 1
             fi
-            grep -q "needs at least one of the .dtype-f32. / .dtype-f64. features" /tmp/linalg-empty.log || { cat /tmp/linalg-empty.log; echo "::error::--features $features failed with a different error"; exit 1; }
+            grep -qF \
+              -e 'needs at least one of the `dtype-f32` / `dtype-f64` features' \
+              -e 'cpueinsum has no `dtype-*` kernel family' \
+              /tmp/linalg-empty.log || { cat /tmp/linalg-empty.log; echo "::error::--features $features failed with a different error"; exit 1; }
           done
       - name: Compiled-out dtypes report Unsupported (reduced build)
         if: needs.policy.result == 'success' && needs.policy.outputs.run_rust == 'true'
