@@ -15,8 +15,8 @@
 //! performance case with the code it exercises.
 //!
 //! `SvdDriver::Auto` is measured alongside `SvdDriver::Fast` and the explicit
-//! families (#3056): `Auto` uses the per-dtype heuristic (`gesvdj` up to
-//! `max(m, n) <= 512` for `f64` and `<= 1024` for `f32`, `gesvd` beyond those
+//! families (#3056, #3058): `Auto` uses the per-dtype heuristic (`gesvdj` up to
+//! `max(m, n) <= 512` for `f64` and `<= 64` for `f32`, `gesvd` beyond those
 //! limits and for `c64`/`c32` at all sizes); `Fast` extends `gesvdj` to `1536`
 //! (`f64`) and `2048` (`f32`); neither selects `Xgesvdp`, which stays opt-in
 //! via `SvdDriver::Polar`. The harness exists so the opt-in tradeoff can be
@@ -56,8 +56,8 @@ use tenferro_linalg::provider::LinalgBackend;
 use tenferro_linalg::{SvdDriver, SvdOptions};
 use tenferro_tensor::{DType, ErrorKind, Tensor};
 
-/// Square orders covering both `Auto` (`f64 <= 512`, `f32 <= 1024`) and `Fast`
-/// (`f64 <= 1536`, `f32 <= 2048`) per-dtype `gesvdj` boundaries (#3056).
+/// Square orders covering both `Auto` (`f64 <= 512`, `f32 <= 64`) and `Fast`
+/// (`f64 <= 1536`, `f32 <= 2048`) per-dtype `gesvdj` boundaries (#3056, #3058).
 const ORDERS: &[usize] = &[64, 256, 512, 1024, 1536, 2048];
 
 /// dtypes the CUDA SVD path accepts.

@@ -175,20 +175,24 @@ impl LinalgScalar for Complex64 {
     }
 }
 
-/// Per-dtype maximum `max(m, n)` for `gesvdj` under `SvdDriver::Auto` (#3056).
+/// Per-dtype maximum `max(m, n)` for `gesvdj` under `SvdDriver::Auto` (#3056, #3058).
 ///
 /// Empirical heuristic (not a runtime-enforced error contract) informed by the
 /// #3056 A100-SXM4-40GB sweep (`n = 16, 64, 256, 512, 1024, 1152, 2048` for
-/// `f64`/`c64`/`f32`) and the `primerose` A100 80GB PCIe sweep (PR #3057,
-/// Slurm job 11054: `f64`/`c64` at `n = 16, 256, 1024, 1152, 2048`, `f32`/`c32`
-/// at `n = 16, 1024, 2048`). On `f64`/`c64` at `n = 2048`, `gesvd` measured
-/// `rel_recon` `1.4e-14`/`1.3e-14` vs `1.2e-12`/`4.1e-12` for `gesvdj`; on
-/// `f32` at `n = 1024`, `gesvdj` measured `3.113e-4` (follow-up: #3058), while
-/// explicit `QrBased` measured `rel_recon <= 1e-5` on `f32`/`c32` across
-/// `16, 1024, 2048` (`sigma_max_rel` vs CPU `faer` still exceeded `1e-5` on
-/// `f32` at `1024`/`2048` and `c32` at `2048`, up to `3.490e-5`).
+/// `f64`/`c64`/`f32`) and the `primerose` A100 80GB PCIe sweeps (PR #3057
+/// Slurm job 11054 and #3058 single-precision sweep `f32`/`c32` at
+/// `n = 16, 64, 256, 512, 1024, 2048`):
+/// - Double precision (`f64`/`c64`): `gesvd` measured `rel_recon` `1.4e-14`/
+///   `1.3e-14` at `n = 2048` vs `1.2e-12`/`4.1e-12` for `gesvdj`.
+/// - Single precision (`f32`/`c32`): `f32` `gesvdj` stays `<= 1e-5` up to
+///   `n = 64` (`9.013e-6`, `2.9x` faster than `gesvd`), then rises to
+///   `6.390e-5` at `n = 256`, `1.639e-4` at `n = 512`, `3.113e-4` at
+///   `n = 1024`, and `6.417e-4` at `n = 2048`. `c32` `gesvdj` already reaches
+///   `2.127e-5` at `n = 64` and is slower than `gesvd` for `n >= 512`.
+///   Lowering `f32` to `64` and keeping `c32` at `0` keeps `Auto` `rel_recon`
+///   `<= 1e-5` across every measured single-precision size (`16..=2048`).
 const AUTO_GESVDJ_MAX_DIM_F64: usize = 512;
-const AUTO_GESVDJ_MAX_DIM_F32: usize = 1024;
+const AUTO_GESVDJ_MAX_DIM_F32: usize = 64;
 const AUTO_GESVDJ_MAX_DIM_C64: usize = 0;
 const AUTO_GESVDJ_MAX_DIM_C32: usize = 0;
 
@@ -246,7 +250,7 @@ fn svd_fast_gesvdj_max_dim(dtype: CudaDataType) -> usize {
 /// backend-neutral and carries only the one-line routine correspondence:
 ///
 /// - `Auto` selects `gesvdj` when `max(m, n) <= svd_auto_gesvdj_max_dim(dtype)`
-///   (`f64`: 512, `f32`: 1024, `c64`/`c32`: 0), otherwise `gesvd`. It never
+///   (`f64`: 512, `f32`: 64, `c64`/`c32`: 0), otherwise `gesvd`. It never
 ///   selects the polar `Xgesvdp`: that driver's small singular values are only
 ///   accurate to about `1e-6` of the largest, which an `eps`-scale truncation
 ///   cannot tolerate, so it stays opt-in.
@@ -262,10 +266,13 @@ fn svd_fast_gesvdj_max_dim(dtype: CudaDataType) -> usize {
 ///   comparable to the spectrum (measured `808.69` for a `256x256` `f32`
 ///   matrix of rank 64 whose `smax` is `1.42e2`, #2182), so an explicit
 ///   single-precision call there fails rather than returning the perturbed
-///   values. The guard also rejects large dense inputs (in PR #3057 job 11054,
-///   dense `f32` at `n = 2048` failed the `h_err_sigma` guard with
-///   `BackendFailure`, and dense `c64` at `n = 2048` hit `RuntimeState` on the
-///   workspace pending-resource budget).
+///   values. The guard also rejects large dense single-precision inputs (on
+///   A100 / CUDA 12.6, dense `f32` at `n = 2048` reports `h_err_sigma =
+///   1.409e3` against `smax = 1.450e3` and returns `BackendFailure`), and
+///   when `Xgesvdp`'s queried device workspace exceeds the runtime's
+///   pending-resource budget (256 MiB by default), allocation returns a typed
+///   `RuntimeState` failure (e.g. dense `c64` at `n = 2048` requests
+///   348,522,624 bytes, #3058).
 /// - `Polar` accuracy is input-dependent, not uniformly worse. On ten-decade
 ///   spectra built as `U diag(s) Vᴴ` it was the most accurate of the three on an
 ///   A100 and `0.39x`-`0.46x` the time of `gesvd`; on a circulant-like matrix

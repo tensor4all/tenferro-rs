@@ -693,7 +693,7 @@ fn gpu_svd_uses_per_dtype_default_driver_selection() {
 
     for needle in [
         "const AUTO_GESVDJ_MAX_DIM_F64: usize = 512",
-        "const AUTO_GESVDJ_MAX_DIM_F32: usize = 1024",
+        "const AUTO_GESVDJ_MAX_DIM_F32: usize = 64",
         "const AUTO_GESVDJ_MAX_DIM_C64: usize = 0",
         "const AUTO_GESVDJ_MAX_DIM_C32: usize = 0",
         "const FAST_GESVDJ_MAX_DIM_F64: usize = 1536",
