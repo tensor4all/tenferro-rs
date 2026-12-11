@@ -31,6 +31,13 @@ jobs:
             const names = labels.map((l) => l.name);
             const manages = names.includes("xreview:requested") || names.includes("xreview:done");
             const isVerdict = (text) => /\bVERDICT\s*:\s*(APPROVE|REJECT|CHANGES_REQUESTED)\b/i.exec(String(text || ""));
+            // An approval is either the literal `VERDICT: APPROVE` or plain prose ("Approved at head <sha>."),
+            // which is what reviewers actually write. Any other literal verdict stays a verdict, so
+            // `VERDICT: CHANGES_REQUESTED` never reads as an approval because of a stray "approved" word.
+            const isApproval = (text) => {
+              const v = isVerdict(text);
+              return v ? v[1].toUpperCase() === "APPROVE" : /\bapproved\b/i.test(String(text || ""));
+            };
             const aboutHead = (text) => {
               const hexes = (String(text || "").match(/\b[0-9a-f]{7,40}\b/gi) || []).map((s) => s.toLowerCase());
               // A verdict that names a head is about that head; one that names none is about the head at the time it was written.
@@ -39,7 +46,7 @@ jobs:
             // The state, not the event: what approvals exist at this head right now.
             const comments = await github.paginate(github.rest.issues.listComments, { owner, repo, issue_number: number, per_page: 100 });
             const reviews = await github.paginate(github.rest.pulls.listReviews, { owner, repo, pull_number: number, per_page: 100 });
-            const approvedComment = comments.some((c) => { const v = isVerdict(c.body); return v && v[1].toUpperCase() === "APPROVE" && aboutHead(c.body); });
+            const approvedComment = comments.some((c) => isApproval(c.body) && aboutHead(c.body));
             const approvedReview = reviews.some((r) => r.commit_id === head && (r.state === "APPROVED" || (isVerdict(r.body) || [])[1]?.toUpperCase() === "APPROVE"));
             const approved = approvedComment || approvedReview;
             const lastVerdict = [...comments.map((c) => ({ at: c.created_at, v: isVerdict(c.body) })), ...reviews.map((r) => ({ at: r.submitted_at, v: isVerdict(r.body) }))]
@@ -52,7 +59,13 @@ jobs:
               await remove("xreview:requested");
               if (approved || kind === "APPROVE") await add("xreview:done"); else await remove("xreview:done");
             }
-            if (manages || kind) {
+            // The status is about the head, not about who manages the PR: `manages` must not gate it, or an
+            // approval without an xreview label leaves no `verdict at head` at all (#3071). A comment that is
+            // neither an approval nor a changes request writes nothing; a push or review event still reports
+            // the head as not approved. No dedup: two comments on one head may both write the status.
+            const comment = Boolean(p.comment);
+            const verdictAtHead = approved || Boolean(kind);
+            if (verdictAtHead || !comment) {
               await github.rest.repos.createCommitStatus({ owner, repo, sha: head,
                 state: approved ? "success" : "failure",
                 context: "verdict at head",
