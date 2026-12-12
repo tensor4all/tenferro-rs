@@ -451,8 +451,9 @@ where
 /// Transform one axis of a compact column-major complex buffer in place.
 ///
 /// `values` is exactly the logical span of a compact column-major tensor of
-/// `shape`; the lanes along `axis` are gathered into per-job pool scratch,
-/// transformed and scattered back, so no full-size intermediate exists.
+/// `shape`; unit-stride (contiguous) axes execute directly on `values` in
+/// place, while strided axes gather into per-job pool scratch, transform and
+/// scatter back, so no full-size intermediate exists.
 #[allow(clippy::too_many_arguments)]
 // INVARIANT: these arguments are validated FFT metadata and one borrowed buffer;
 // no public configurable operation descriptor is duplicated here.

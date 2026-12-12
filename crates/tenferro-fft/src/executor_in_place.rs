@@ -2,8 +2,9 @@
 //!
 //! [`FftExecutor::fftn_in_place`] and its siblings transform a compact
 //! column-major `C32`/`C64` CPU buffer one axis at a time, in place, through
-//! the single-axis lane machinery (gather one lane into per-job pool scratch,
-//! transform it with RustFFT or the installed FFTW provider, scatter it back).
+//! the single-axis lane machinery (executing directly on the caller's lines
+//! when the axis has unit stride, and gathering/scattering through per-job pool
+//! scratch when strided).
 //! Unlike `fftn_into`, a `k`-axis request keeps no `k - 1` full-size
 //! intermediate tensors and stages no whole-grid copy.
 
@@ -184,8 +185,9 @@ impl FftExecutor {
     /// storage (an owned [`Tensor`](tenferro_tensor::Tensor) or a borrowed
     /// view, e.g. `TypedTensorWrite::from_view(view).into_tensor_write()`).
     /// The axes follow [`FftnOptions`]: empty `axes` with `shape: None` means
-    /// every axis. Each selected axis is transformed in turn, in place, through
-    /// per-lane pool scratch; no full-size intermediate tensor or whole-grid
+    /// every axis. Each selected axis is transformed in turn, in place (directly
+    /// on the caller's lines when unit-stride, and through per-lane pool scratch
+    /// when strided); no full-size intermediate tensor or whole-grid
     /// copy is made, and only the view's logical span
     /// (`offset..offset + n_elements`) is read or written.
     ///
