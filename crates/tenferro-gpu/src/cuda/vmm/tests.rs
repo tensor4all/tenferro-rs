@@ -103,6 +103,10 @@ fn tensor_storage_uses_the_caching_allocator_and_reuses_freed_blocks() {
     assert_eq!(second_stats.num_device_free, 0);
 
     drop(second_buf);
+    assert!(
+        runtime.trim_pool(1024).is_err(),
+        "non-zero keep_bytes must be rejected under CachingAllocator"
+    );
     runtime
         .trim_pool(0)
         .expect("empty caching allocator cache via trim_pool(0)");
@@ -113,12 +117,14 @@ fn tensor_storage_uses_the_caching_allocator_and_reuses_freed_blocks() {
     assert_eq!(trimmed.reserved_bytes, 0);
 }
 
-/// Two tensor allocations split one large expandable segment and coalesce back when freed so a
-/// combined request reuses the merged block without mapping new physical memory.
+/// Two tensor allocations split one large expandable segment across two 20 MiB pages and coalesce
+/// back when freed so a combined 24 MiB request (larger than either freed block or the 16 MiB
+/// tail) reuses the merged range in place without opening a new segment or mapping a third page.
 #[test]
 #[ignore = "requires CUDA"]
 fn tensor_blocks_split_and_coalesce_in_the_caching_allocator() {
     use crate::cuda::{gpu_available, CudaDeviceId, CudaRuntime};
+    use t4a_cuda_runtime::RawResource;
 
     assert!(gpu_available(), "CUDA test requires an available device");
     let runtime = CudaRuntime::with_allocator(
@@ -128,19 +134,44 @@ fn tensor_blocks_split_and_coalesce_in_the_caching_allocator() {
     )
     .expect("open runtime with caching allocator for split/coalesce test");
 
-    let half_bytes = 4 << 20;
+    // Large-pool expandable pages are 20 MiB: two 12 MiB blocks require two mapped pages (40 MiB
+    // total) and leave a 16 MiB remainder. Neither 12 MiB block nor the 16 MiB remainder fits a
+    // 24 MiB request on its own, so serving 24 MiB from the same segment without new mappings
+    // proves coalescing.
+    let half_bytes = 12 << 20;
     let first = runtime
         .submit()
         .alloc_zeroed(half_bytes, 256)
-        .expect("allocate first 4 MiB tensor block");
+        .expect("allocate first 12 MiB tensor block");
     let second = runtime
         .submit()
         .alloc_zeroed(half_bytes, 256)
-        .expect("allocate second 4 MiB tensor block");
+        .expect("allocate second 12 MiB tensor block");
+    // SAFETY: `with_raw_locked` only queries the registered device pointers and enqueues nothing.
+    let (first_ptr, second_ptr) = unsafe {
+        runtime
+            .with_raw_locked(
+                vec![RawResource::Buffer(&first), RawResource::Buffer(&second)],
+                |raw| {
+                    (
+                        raw.device_ptr(&first)
+                            .expect("device pointer for first 12 MiB block"),
+                        raw.device_ptr(&second)
+                            .expect("device pointer for second 12 MiB block"),
+                    )
+                },
+            )
+            .expect("query pointers of first and second 12 MiB blocks")
+    };
     let peak = runtime
         .caching_allocator_stats()
         .expect("caching allocator stats with two live blocks");
     assert!(peak.allocated_bytes >= (2 * half_bytes) as u64);
+    assert_eq!(
+        peak.segments, 1,
+        "both 12 MiB blocks on one stream should occupy one expandable segment"
+    );
+    assert_eq!(second_ptr, first_ptr + half_bytes as u64);
 
     drop(first);
     drop(second);
@@ -148,11 +179,21 @@ fn tensor_blocks_split_and_coalesce_in_the_caching_allocator() {
     let combined = runtime
         .submit()
         .alloc_zeroed(2 * half_bytes, 256)
-        .expect("allocate coalesced 8 MiB tensor block");
+        .expect("allocate coalesced 24 MiB tensor block");
+    // SAFETY: `with_raw_locked` only queries the registered device pointer and enqueues nothing.
+    let combined_ptr = unsafe {
+        runtime
+            .with_raw_locked(vec![RawResource::Buffer(&combined)], |raw| {
+                raw.device_ptr(&combined)
+                    .expect("device pointer for coalesced 24 MiB block")
+            })
+            .expect("query pointer of coalesced 24 MiB block")
+    };
     let after_coalesce = runtime
         .caching_allocator_stats()
         .expect("caching allocator stats after coalesced allocation");
-    assert_eq!(after_coalesce.num_device_alloc, peak.num_device_alloc);
+    assert_eq!(after_coalesce.segments, peak.segments);
     assert_eq!(after_coalesce.reserved_bytes, peak.reserved_bytes);
+    assert_eq!(combined_ptr, first_ptr);
     drop(combined);
 }

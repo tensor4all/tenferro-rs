@@ -351,15 +351,19 @@ the bytes each call needs: once the plan exists, the plan's own
 `CUTENSOR_PLAN_REQUIRED_WORKSPACE` ("exact required workspace in bytes that is
 needed to execute the plan"), or the limit if the library does not report it
 (`workspace::call_bytes`, #3030). Each `contract` call borrows a buffer of that
-size from the runtime's memory pool and drops it once the call is enqueued
-(`cuda/cutensor/workspace.rs::run_with_workspace`). Dropping a pool buffer
-enqueues `cuMemFreeAsync` on the runtime's one stream, after the
-`cutensorContract` that used it, so the release is in stream order and the pool
-can serve the same bytes to the next call; the handle holds no workspace between
-calls. A handle-wide workspace grown to the largest limit ever seen would keep
-one operand-sized recommendation live for the rest of the run (#2998). Each call
-pays one zero-filled pool allocation, because the raw scope can only register
-initialised buffers.
+size from the runtime's active allocator and drops it once the call is enqueued
+(`cuda/cutensor/workspace.rs::run_with_workspace`). Under the default
+`CUmemoryPool`, dropping enqueues `cuMemFreeAsync` on the runtime's one stream,
+after the `cutensorContract` that used it; under `TENFERRO_CUDA_ALLOCATOR=vmm`,
+dropping returns the block to `CachingAllocator`'s per-stream cache in stream
+order with no driver free. Either way, the release is in stream order and the
+allocator can serve the same bytes to the next call; the handle holds no
+workspace between calls. A handle-wide workspace grown to the largest limit ever
+seen would keep one operand-sized recommendation live for the rest of the run
+(#2998). Under both allocators each call pays one zero-filled allocation
+(`Runtime::alloc_zeroed`, enqueuing `cuMemsetD8Async`), because `t4a-cuda-runtime`'s
+raw scope registers only initialised `Buffer`s (`UninitBuffer::assume_init`
+requires a full overwrite, which library scratch never guarantees).
 
 The limit is decided when the plan is built, from what is known then and not
 from a constant (`workspace::plan_limit`): the plan gets
@@ -394,7 +398,12 @@ per-runtime `t4a_cuda_runtime::CachingAllocator` (ported from PyTorch's
 - `t4a-cuda-runtime` creates no `CUmemoryPool` (`Stats::pool_id == 0`). Every
   `Buffer` and `UninitBuffer` — tensor storage, host uploads, cuTENSOR
   contraction workspaces, and `RawScope::alloc_zeroed` vendor scratch — is
-  allocated from and returned to that single `CachingAllocator`.
+  allocated from and returned to that single `CachingAllocator`. Because
+  `RawScope` registers only initialised `Buffer`s, cuTENSOR contraction
+  workspaces under `vmm` use `Runtime::alloc_zeroed` (enqueuing
+  `cuMemsetD8Async` per call, matching the default pool path) rather than an
+  uninitialised scratch allocation, and dropping a workspace returns its block
+  to `CachingAllocator`'s per-stream cache in stream order with no driver free.
 - Allocations use torch's small/large expandable VMM segments (2 MiB / 20 MiB
   physical pages mapped on demand via `cuMemCreate`/`cuMemMap`/`cuMemSetAccess`),
   best-fit lookup by `(stream, size)`, block splitting, and neighbour coalescing
@@ -403,12 +412,19 @@ per-runtime `t4a_cuda_runtime::CachingAllocator` (ported from PyTorch's
   unmaps free pages (`release_cached_blocks`), and retries once before returning
   `Error::OutOfMemory`.
 - `CudaRuntime::trim_pool(0)` forwards to `CachingAllocator::empty_cache()` so
-  callers can explicitly return cached pages to the driver.
-- At teardown, `t4a-cuda-runtime`'s `Domain::drop` frees quarantined buffers
-  through the hook and calls `DeviceAllocator::close()` once the stream has
-  drained (before destroying the stream). If stream drain is unproven in
-  `CudaRuntimeState::drop`, the `CachingAllocator` handle is leaked rather than
-  torn down against unproven work.
+  callers can explicitly return cached pages to the driver; non-zero
+  `keep_bytes` is rejected with `CudaDeviceError::Initialization` (wrapping
+  `Unsupported`) because `CachingAllocator` has no partial-keep trim.
+- At teardown, `CudaRuntimeState` holds `t4a_cuda_runtime::Runtime` inside
+  `ManuallyDrop`. When `synchronize()` proves the stream drained,
+  `CudaRuntimeState::drop` drops `pinned_staging` and then explicitly drops
+  `runtime`, so `t4a-cuda-runtime`'s `Domain::drop` frees quarantined buffers
+  through the hook and calls `DeviceAllocator::close()` before destroying the
+  stream, followed by dropping the `CachingAllocator` handle. When stream drain
+  is unproven, `CudaRuntimeState::drop` leaks `runtime` (and its `Arc<Domain>`),
+  `caching_allocator`, `pinned_staging`, `detached`, and `foreign_modules`, so
+  `Domain::drop` neither invokes `DeviceAllocator::close()` nor destroys the
+  stream against unproven work.
 - Observability: `Runtime::stats()` reports `CachingAllocator::usage()`
   (`allocated_bytes`, `reserved_bytes`) as `pool_used_bytes` and
   `pool_reserved_bytes`, so `TENFERRO_CUDA_POOL_TRACE` and `cutensor.rs`'s

@@ -694,8 +694,11 @@ impl workspace::WorkspacePool for RuntimePool<'_> {
         let bytes = usize::try_from(bytes).map_err(|_| GpuError::Unavailable {
             detail: format!("a {bytes}-byte cuTENSOR workspace does not fit the address space"),
         })?;
-        // Zeroed, not uninitialised: the raw scope registers only initialised buffers, and
-        // `assume_init` would claim every byte written, which a library's scratch never is.
+        // Zeroed, not uninitialised, under both the default pool and `TENFERRO_CUDA_ALLOCATOR=vmm`:
+        // `t4a-cuda-runtime`'s raw scope registers only initialised `Buffer`s (`UninitBuffer` has no
+        // raw-scope registration, and `assume_init` would claim every byte written, which a
+        // library's scratch never is). Under `vmm` this therefore enqueues `cuMemsetD8Async` per
+        // contraction, matching the default pool path.
         let mut guard = self.0.submit();
         guard
             .alloc_zeroed(bytes, 256)
@@ -992,9 +995,11 @@ impl Cutensor {
         let beta = Contraction::coefficient(request.dtype, request.beta)?;
         let vtable = &self.vtable;
         let runtime = &self.runtime;
-        // The workspace is borrowed from the pool for this one call and dropped when the call
-        // has been enqueued, which enqueues its release after the contraction on the same
-        // stream (#2998): the handle keeps none between calls.
+        // The workspace is borrowed from the active allocator for this one call and dropped when
+        // the call has been enqueued: under the default `CUmemoryPool` that enqueues
+        // `cuMemFreeAsync` on the same stream; under `TENFERRO_CUDA_ALLOCATOR=vmm` it returns the
+        // block to `CachingAllocator`'s per-stream cache in stream order with no driver free
+        // (#2998, #3030). The handle keeps no workspace between calls.
         workspace::run_with_workspace(&mut RuntimePool(runtime), workspace_bytes, |workspace| {
             let mut resources = vec![
                 RawResource::Buffer(a),
