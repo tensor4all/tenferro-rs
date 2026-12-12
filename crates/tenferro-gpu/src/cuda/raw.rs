@@ -186,6 +186,10 @@ impl<'s> Session<'s> {
 
     /// Zero-filled scratch in this runtime's domain.
     ///
+    /// The scratch is device memory: it is kept alive as a scope keepalive and frees in this
+    /// runtime's stream order, so it charges nothing against the runtime's pending host budget and
+    /// its size is bounded by the device's free memory, not by a host accounting limit.
+    ///
     /// # Errors
     ///
     /// [`crate::Error::RuntimeStateSource`] when the allocation or its zero fill fails.
@@ -200,8 +204,16 @@ impl<'s> Session<'s> {
             .map_err(|error| crate::Error::runtime_state_source(op, error))?;
         // The allocation lives as long as this handle: it moves into the scope's keepalives so the
         // device address stays valid until the scope's completion, whatever the caller does.
+        //
+        // It is retained with `0` bytes because a device buffer frees in stream order
+        // (`t4a-cuda-runtime-0.1.2/src/memory.rs:367`, `Domain::release`, which queues
+        // `cuMemFreeAsync` on this scope's stream), so it holds no host lease. The retained byte
+        // count is charged against `Config::pending_host_budget`
+        // (`t4a-cuda-runtime-0.1.2/src/retirement.rs:762`, checked by `capacity_fits` at
+        // `retirement.rs:518`), which is what once refused every vendor workspace above 256 MiB
+        // with `Backpressure` (#3093).
         self.scope
-            .retain(Box::new(buffer), nbytes)
+            .retain(Box::new(buffer), 0)
             .map_err(|error| crate::Error::runtime_state_source(op, error))?;
         Ok(DeviceBytes {
             pointer,
@@ -252,9 +264,10 @@ impl<'s> Session<'s> {
             .register_uninit(&buffer)
             .map_err(|error| crate::Error::runtime_state_source(op, error))?;
         // The allocation lives as long as this handle: it moves into the scope's keepalives so the
-        // device address stays valid until the scope's completion, whatever the caller does.
+        // device address stays valid until the scope's completion, whatever the caller does, and it
+        // charges no pending host budget for the reason [`Session::alloc_bytes`] gives.
         self.scope
-            .retain(Box::new(buffer), nbytes)
+            .retain(Box::new(buffer), 0)
             .map_err(|error| crate::Error::runtime_state_source(op, error))?;
         Ok(DeviceBytes {
             pointer,

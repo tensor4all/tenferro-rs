@@ -385,10 +385,12 @@ typed `BackendFailure` rather than silently wrong factors when the perturbation
 is not small relative to the largest singular value (`h_err_sigma > 1e-6 * s_max`),
 which rejects rank-deficient `F32`/`C32` requests and can also reject large
 dense single-precision inputs (e.g. dense `f32` at `n = 2048` on A100 / CUDA
-12.6). Explicit `Polar` also returns a typed `RuntimeState` error when
-`cusolverDnXgesvdp`'s queried device workspace exceeds the CUDA runtime's
-pending-resource budget (e.g. dense `c64` at `n = 2048` requests `348,522,624`
-bytes).
+12.6). Explicit `Polar` also needs `cusolverDnXgesvdp`'s queried device
+workspace, which grows with matrix size and dtype (e.g. dense `c64` at
+`n = 2048` requests `348,522,624` bytes). That workspace is device memory drawn
+from the runtime's pool and freed in stream order, so the device's free memory
+is what bounds it; a request that does not fit returns a typed `RuntimeState`
+error.
 
 <!-- snippet-source: docs/tutorial-code/src/bin/math_snippets.rs#linear_algebra_svd_driver -->
 ```rust

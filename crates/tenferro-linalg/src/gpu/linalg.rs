@@ -268,11 +268,11 @@ fn svd_fast_gesvdj_max_dim(dtype: CudaDataType) -> usize {
 ///   single-precision call there fails rather than returning the perturbed
 ///   values. The guard also rejects large dense single-precision inputs (on
 ///   A100 / CUDA 12.6, dense `f32` at `n = 2048` reports `h_err_sigma =
-///   1.409e3` against `smax = 1.450e3` and returns `BackendFailure`), and
-///   when `Xgesvdp`'s queried device workspace exceeds the runtime's
-///   pending-resource budget, allocation returns a typed `RuntimeState`
-///   failure (e.g. dense `c64` at `n = 2048` requests 348,522,624 bytes,
-///   #3058).
+///   1.409e3` against `smax = 1.450e3` and returns `BackendFailure`).
+///   `Xgesvdp` also needs a large device workspace that scales with matrix size
+///   and dtype (dense `c64` at `n = 2048` requests 348,522,624 bytes, #3058);
+///   it comes from the device pool and frees in stream order, so no host-side
+///   budget bounds it (#3093).
 /// - `Polar` accuracy is input-dependent, not uniformly worse. On ten-decade
 ///   spectra built as `U diag(s) Vᴴ` it was the most accurate of the three on an
 ///   A100 and `0.39x`-`0.46x` the time of `gesvd`; on a circulant-like matrix
