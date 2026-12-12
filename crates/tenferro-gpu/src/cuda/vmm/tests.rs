@@ -74,6 +74,11 @@ fn tensor_storage_uses_the_caching_allocator_and_reuses_freed_blocks() {
     assert!(first_stats.allocated_bytes >= payload.len() as u64);
     assert!(first_stats.reserved_bytes >= first_stats.allocated_bytes);
     assert!(first_stats.num_device_alloc >= 1);
+    // Two separate snapshots (`CachingAllocator::stats()` vs `Runtime::stats()` /
+    // `DeviceAllocator::usage()`), compared only on the two usage fields the test verifies.
+    // Safe without a flake because this test owns `runtime` exclusively, `first_buf` stays live
+    // across both reads, and no other allocation, drop, or background reclamation touches this
+    // runtime's `CachingAllocator` in between.
     let runtime_stats = runtime.stats();
     assert_eq!(runtime_stats.pool_used_bytes, first_stats.allocated_bytes);
     assert_eq!(
@@ -117,9 +122,16 @@ fn tensor_storage_uses_the_caching_allocator_and_reuses_freed_blocks() {
     assert_eq!(trimmed.reserved_bytes, 0);
 }
 
-/// Two tensor allocations split one large expandable segment across two 20 MiB pages and coalesce
-/// back when freed so a combined 24 MiB request (larger than either freed block or the 16 MiB
-/// tail) reuses the merged range in place without opening a new segment or mapping a third page.
+/// Two tensor allocations split an expandable segment and coalesce back when freed so a combined
+/// 24 MiB request (larger than either 12 MiB freed block or the 16 MiB tail) reuses the merged
+/// range with no new segment and no growth in `reserved_bytes` (the property under test:
+/// `after_coalesce.segments == peak.segments` and
+/// `after_coalesce.reserved_bytes == peak.reserved_bytes`).
+///
+/// The exact segment count (`peak.segments == 1`), 20 MiB expandable-page arithmetic, and
+/// address equalities (`second_ptr == first_ptr + 12 MiB`, `combined_ptr == first_ptr`) are
+/// layout facts of the pinned `t4a-cuda-runtime` revision
+/// `aa4fbc892b657b366209231893fc6e1bfe81579a`.
 #[test]
 #[ignore = "requires CUDA"]
 fn tensor_blocks_split_and_coalesce_in_the_caching_allocator() {
