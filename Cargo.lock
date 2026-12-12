@@ -1709,8 +1709,9 @@ checksum = "8b947a0380a7caf60055faa8422479542cba52c9ad5136b64240296a2c64ca8b"
 
 [[package]]
 name = "t4a-cuda-runtime"
-version = "0.1.1"
-source = "git+https://github.com/tensor4all/t4a-gpu-backend?rev=aa4fbc892b657b366209231893fc6e1bfe81579a#aa4fbc892b657b366209231893fc6e1bfe81579a"
+version = "0.1.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "d3bcea9fef4118fb53cb5104650d91da064806bb32c919a7f255738c6ec3267f"
 dependencies = [
  "cudarc",
  "thiserror 2.0.21",
