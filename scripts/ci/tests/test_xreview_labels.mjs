@@ -55,11 +55,16 @@ async function run(payload, { labels = [], comments, reviews = [], head = HEAD, 
   if (comments === undefined) comments = payload.comment ? [payload.comment] : [];
   const statuses = [];
   const labelCalls = [];
+  // The number the script passes to `pulls.get`: it must be the payload's PR number, not another field.
+  const pullNumbers = [];
   const github = {
     paginate: async (fn, params) => (await fn(params)).data,
     rest: {
       pulls: {
-        get: async () => ({ data: { number: 3071, head: { sha: head }, base: { sha: base } } }),
+        get: async ({ pull_number }) => {
+          pullNumbers.push(pull_number);
+          return { data: { number: pull_number, head: { sha: head }, base: { sha: base } } };
+        },
         listReviews: async () => ({ data: reviews }),
       },
       issues: {
@@ -82,7 +87,7 @@ async function run(payload, { labels = [], comments, reviews = [], head = HEAD, 
   const context = {
     repo: { owner: "tensor4all", repo: "tenferro-rs" },
     payload,
-    eventName: payload.comment ? "issue_comment" : "pull_request",
+    eventName: payload.comment ? "issue_comment" : payload.review ? "pull_request_review" : "pull_request",
     // github-script exposes the run's own commit as `context.sha`: the default branch tip on
     // `issue_comment`, the merge ref on `pull_request`.
     sha: eventSha,
@@ -90,7 +95,7 @@ async function run(payload, { labels = [], comments, reviews = [], head = HEAD, 
   const logs = [];
   const scope = new Function("github", "context", "console", `return (async () => {\n${SCRIPT}\n})();`);
   await scope(github, context, { log: (...args) => logs.push(args.join(" ")) });
-  return { statuses, labelCalls, logs };
+  return { statuses, labelCalls, logs, pullNumbers };
 }
 
 /** An `issue_comment` payload: a plain comment on a PR, exactly what #3071 got. */
@@ -133,6 +138,25 @@ test("(d) changes requested keeps today's failure behaviour", async () => {
   assert.equal(statuses.length, 1);
   assert.equal(statuses[0].state, "failure");
   assert.equal(statuses[0].sha, HEAD);
+});
+
+test("(e) pull_request_review resolves the number from pull_request and writes at the reviewed head", async () => {
+  // A review event carries `review` + `pull_request` and no `issue`; the number resolution line changed,
+  // so pin it. The review approves the PR head, so exactly one success status lands there.
+  const payload = {
+    action: "submitted",
+    review: { state: "APPROVED", commit_id: HEAD, body: "" },
+    pull_request: { number: 3071 },
+  };
+  const { statuses, pullNumbers } = await run(payload, {
+    labels: [],
+    reviews: [{ commit_id: HEAD, state: "APPROVED", body: "", submitted_at: "2026-12-12T12:00:00Z" }],
+  });
+  assert.deepEqual(pullNumbers, [3071], "the number passed to pulls.get comes from pull_request.number");
+  assert.equal(statuses.length, 1, "exactly one createCommitStatus call");
+  assert.equal(statuses[0].state, "success");
+  assert.equal(statuses[0].sha, HEAD);
+  assert.equal(statuses[0].context, "verdict at head");
 });
 
 test("prose approval that names an older head writes nothing", async () => {
@@ -218,7 +242,8 @@ test("(f) issue_comment at main's SHA writes the status at the PR head, not main
   // status must land on the head the API returns for the PR number in the payload.
   const payload = commentEvent(`Verdict: APPROVE ${HEAD}`);
   payload.repository = { full_name: "tensor4all/tenferro-rs", default_branch: "main" };
-  const { statuses, logs } = await run(payload, { labels: [], eventSha: MAIN, base: BASE });
+  const { statuses, logs, pullNumbers } = await run(payload, { labels: [], eventSha: MAIN, base: BASE });
+  assert.deepEqual(pullNumbers, [3071], "the number passed to pulls.get comes from issue.number");
   assert.equal(statuses.length, 1, "exactly one createCommitStatus call");
   assert.equal(statuses[0].state, "success");
   assert.equal(statuses[0].sha, HEAD, "the status lands on the PR head");
