@@ -387,10 +387,12 @@ which rejects rank-deficient `F32`/`C32` requests and can also reject large
 dense single-precision inputs (e.g. dense `f32` at `n = 2048` on A100 / CUDA
 12.6). Explicit `Polar` also needs `cusolverDnXgesvdp`'s queried device
 workspace, which grows with matrix size and dtype (e.g. dense `c64` at
-`n = 2048` requests `348,522,624` bytes). That workspace is device memory drawn
-from the runtime's pool and freed in stream order, so the device's free memory
-is what bounds it; a request that does not fit returns a typed `RuntimeState`
-error.
+`n = 2048` requests `348,522,624` bytes). That workspace comes from the
+device pool and frees in stream order, so device free memory bounds its
+size rather than any host-side byte budget, while the scope keepalive
+remains subject to the runtime's pending-record cap
+(`max_pending_records`, 1024 by default); a request that exceeds either
+bound returns a typed `RuntimeState` error.
 
 <!-- snippet-source: docs/tutorial-code/src/bin/math_snippets.rs#linear_algebra_svd_driver -->
 ```rust

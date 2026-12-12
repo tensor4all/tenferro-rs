@@ -528,9 +528,11 @@ requests (#2182) and large dense single-precision inputs where cuSOLVER reports
 an unreliable perturbation bound (for example, dense `f32` at `n = 2048` on
 A100 / CUDA 12.6 reported `h_err_sigma = 1.409e3` against `s_max = 1.450e3`,
 #3058). Separately, `Xgesvdp`'s queried device workspace grows with matrix size
-and dtype (dense `c64` at `n = 2048` requests `348,522,624` bytes); it comes
-from the device pool and frees in stream order, so only the device's free memory
-bounds it -- no host-side budget does (#3058, #3093). A full SVD (`svd_with(&SvdOptions::default().shape(SvdShape::Full), ..)`,
+and dtype (dense `c64` at `n = 2048` requests `348,522,624` bytes, #3058).
+That workspace comes from the device pool and frees in stream order, so
+device free memory bounds its size rather than any host-side byte budget,
+while the scope keepalive remains subject to the runtime's pending-record
+cap (`max_pending_records`, 1024 by default; #3093). A full SVD (`svd_with(&SvdOptions::default().shape(SvdShape::Full), ..)`,
 the `LinalgBackend::svd_full` hook) accepts no driver option yet and uses
 `Auto`; full Xgesvdp factors are covered internally without extending that
 public API.

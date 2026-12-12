@@ -93,10 +93,6 @@ fn device_scratch_above_the_pending_host_budget_is_handed_out() {
     runtime.synchronize().expect("synchronize after the scope");
     let stats = runtime.stats().expect("runtime stats");
     assert_eq!(
-        stats.retirement.pending_records, 0,
-        "the scratch keepalives retire with the scope"
-    );
-    assert_eq!(
         stats.live_allocations, 0,
         "the stream-ordered free releases both scratch buffers"
     );

@@ -187,8 +187,10 @@ impl<'s> Session<'s> {
     /// Zero-filled scratch in this runtime's domain.
     ///
     /// The scratch is device memory: it is kept alive as a scope keepalive and frees in this
-    /// runtime's stream order, so it charges nothing against the runtime's pending host budget and
-    /// its size is bounded by the device's free memory, not by a host accounting limit.
+    /// runtime's stream order, so it charges nothing against the runtime's pending host byte
+    /// budget (`Config::pending_host_budget`). Its size is bounded by the device's free memory,
+    /// while the retained keepalive still counts against the runtime's
+    /// `Config::max_pending_records` cap (1024 by default).
     ///
     /// # Errors
     ///
@@ -205,13 +207,12 @@ impl<'s> Session<'s> {
         // The allocation lives as long as this handle: it moves into the scope's keepalives so the
         // device address stays valid until the scope's completion, whatever the caller does.
         //
-        // It is retained with `0` bytes because a device buffer frees in stream order
-        // (`t4a-cuda-runtime-0.1.2/src/memory.rs:367`, `Domain::release`, which queues
-        // `cuMemFreeAsync` on this scope's stream), so it holds no host lease. The retained byte
-        // count is charged against `Config::pending_host_budget`
-        // (`t4a-cuda-runtime-0.1.2/src/retirement.rs:762`, checked by `capacity_fits` at
-        // `retirement.rs:518`), which is what once refused every vendor workspace above 256 MiB
-        // with `Backpressure` (#3093).
+        // It is retained with `0` bytes because dropping a device buffer releases it with
+        // `cuMemFreeAsync` on this runtime's stream (see module docs), so it holds no host lease.
+        // `RawScope::retain` adds the retained byte count to the retirement tracker's pending-bytes
+        // counter (`RetirementStats::pending_bytes`), which `capacity_fits` checks against
+        // `Config::pending_host_budget`; charging `nbytes` here is what once refused every vendor
+        // workspace above 256 MiB with `Backpressure` (#3093).
         self.scope
             .retain(Box::new(buffer), 0)
             .map_err(|error| crate::Error::runtime_state_source(op, error))?;
@@ -265,7 +266,8 @@ impl<'s> Session<'s> {
             .map_err(|error| crate::Error::runtime_state_source(op, error))?;
         // The allocation lives as long as this handle: it moves into the scope's keepalives so the
         // device address stays valid until the scope's completion, whatever the caller does, and it
-        // charges no pending host budget for the reason [`Session::alloc_bytes`] gives.
+        // adds `0` bytes to `RetirementStats::pending_bytes` for the reason `Session::alloc_bytes`
+        // gives.
         self.scope
             .retain(Box::new(buffer), 0)
             .map_err(|error| crate::Error::runtime_state_source(op, error))?;
