@@ -13,8 +13,9 @@
 //!
 //! **Trace.** With `TENFERRO_CUDA_POOL_TRACE` on as well, `Runtime::stats()` surfaces the
 //! allocator's `(allocated_bytes, reserved_bytes)` through `pool_used_bytes` /
-//! `pool_reserved_bytes`, and `CudaRuntimeState::drop` prints the final
-//! [`t4a_cuda_runtime::CachingAllocatorStats`] counters when the runtime closes.
+//! `pool_reserved_bytes`, and [`crate::cuda::runtime::CudaRuntimeState::drop`] prints a
+//! [`t4a_cuda_runtime::CachingAllocatorStats`] summary at teardown, before
+//! `Domain::drop()` / `DeviceAllocator::close()` runs (nothing reads it afterwards).
 
 use std::sync::Arc;
 
@@ -100,8 +101,8 @@ pub(crate) fn open_runtime(
     }
 }
 
-/// Format [`t4a_cuda_runtime::CachingAllocatorStats`] for the `TENFERRO_CUDA_POOL_TRACE` close
-/// summary line.
+/// Format [`t4a_cuda_runtime::CachingAllocatorStats`] for the `TENFERRO_CUDA_POOL_TRACE`
+/// teardown summary line (printed before `DeviceAllocator::close()`).
 pub(crate) fn format_stats(stats: &t4a_cuda_runtime::CachingAllocatorStats) -> String {
     format!(
         "allocated_bytes {} reserved_bytes {} active_bytes {} segments {} \

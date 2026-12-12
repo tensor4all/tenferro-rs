@@ -1217,12 +1217,14 @@ impl Drop for CudaRuntimeState {
             .unwrap_or_else(|poison| poison.into_inner())
             .synchronize()
             .is_ok();
+        // Snapshot the caching allocator summary at teardown, before `Domain::drop()` /
+        // `DeviceAllocator::close()` runs (nothing reads the allocator counters afterwards).
         if let Some(allocator) = &self.caching_allocator {
             if super::pool_trace::enabled() {
                 write_best_effort_warning(
                     &mut std::io::stderr(),
                     format_args!(
-                        "tenferro-gpu: {} caching allocator at close: {}",
+                        "tenferro-gpu: {} caching allocator at teardown (before close): {}",
                         super::pool_trace::TRACE_ENV,
                         super::vmm::format_stats(&allocator.stats()),
                     ),

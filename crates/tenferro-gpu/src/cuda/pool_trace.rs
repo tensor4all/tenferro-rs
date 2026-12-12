@@ -14,19 +14,24 @@
 //!   `CU_MEMPOOL_ATTR_RESERVED_MEM_CURRENT` and `CU_MEMPOOL_ATTR_USED_MEM_CURRENT`.
 //! - Under `TENFERRO_CUDA_ALLOCATOR=vmm` (#3030), they come from
 //!   `t4a_cuda_runtime::CachingAllocator`'s `(allocated_bytes, reserved_bytes)` via
-//!   `DeviceAllocator::usage()`.
+//!   `DeviceAllocator::usage()` (matching `CachingAllocator::stats()`).
 //!
 //! In both modes the allocator's idle reserved bytes are their difference; that is the
 //! `free_bytes` column below.
 //!
-//! **What it does not expose.** `CUmemPool_attribute` has no block count and no largest
-//! free block: the driver reports used and reserved mem (current and high water), the
-//! release threshold and the two reuse flags, and nothing about the blocks inside the
-//! pool. So this trace reports neither, and says so in its own header and JSON line
-//! rather than printing a number it cannot read. The observable that answers the same
-//! question from outside the pool is `device_free_bytes` (`cuMemGetInfo`): a step that
-//! reserves more of the device while `free_bytes` was already large enough is visible as
-//! `reserved_delta_bytes > 0` next to a non-zero `free_bytes`.
+//! **What this trace does not expose.** Under the default `CUmemoryPool`,
+//! `CUmemPool_attribute` has no block count and no largest free block: the driver reports
+//! used and reserved mem (current and high water), the release threshold and the two reuse
+//! flags, and nothing about the blocks inside the pool. Under `TENFERRO_CUDA_ALLOCATOR=vmm`,
+//! the per-step trace reads only `(allocated_bytes, reserved_bytes)` through
+//! `Runtime::stats()` / `DeviceAllocator::usage()` and emits the same schema fields (extra
+//! `CachingAllocator::stats()` counters are printed only in the teardown summary line). So
+//! this trace reports neither a block count nor a largest free block in its per-step output,
+//! and says so in its own header and JSON line rather than printing a number it cannot read.
+//! The observable that answers the same question from outside the allocator is
+//! `device_free_bytes` (`cuMemGetInfo`): a step that reserves more of the device while
+//! `free_bytes` was already large enough is visible as `reserved_delta_bytes > 0` next to a
+//! non-zero `free_bytes`.
 //!
 //! Off by default: with `TENFERRO_CUDA_POOL_TRACE` unset the handle carries no trace and
 //! [`Cutensor::contract`](super::Cutensor::contract) pays one `is_none()` branch. With it
