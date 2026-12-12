@@ -6,8 +6,9 @@
 //! workspace estimate and the plan build (a *cold* plan), and every later call with the
 //! same signature reuses it (a *warm* hit). A warm plan runs no cuTENSOR planning work at
 //! all, which is what U3's "zero compile, zero planning on the warm path" invariant needs
-//! from the vendor side. The workspace buffer itself is not cached: each call borrows one
-//! from the runtime's pool and releases it in stream order (`workspace`).
+//! from the vendor side. The workspace buffer itself is not cached: each call allocates one
+//! from the runtime's active allocator (default `CUmemoryPool`, or `CachingAllocator` under
+//! `TENFERRO_CUDA_ALLOCATOR=vmm`) and releases it in stream order (`workspace`).
 //!
 //! Executes inside the runtime's raw scope on the runtime's stream, so the four operands
 //! and the workspace are registered in that scope and the library call is ordered with the
