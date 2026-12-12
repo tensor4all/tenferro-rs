@@ -137,11 +137,17 @@ pub(crate) struct CudaRuntimeState {
     pub(crate) pinned_staging_accounting: crate::cuda::raw::StagingAccounting,
 
     /// The execution owner. Explicit transfers take this lock for one admission;
-    /// numerical submission borrows it mutably through the engine.
-    pub(crate) runtime: Mutex<t4a_cuda_runtime::Runtime>,
-    /// The coalescing VMM allocator, `Some` when `TENFERRO_CUDA_ALLOCATOR=vmm` selected it at
-    /// open (#3030); `None` keeps the old pool. Torn down in `drop` after the stream drained.
-    pub(crate) device_alloc: Option<Mutex<crate::cuda::vmm::DeviceAlloc>>,
+    /// numerical submission borrows it mutably through the engine. Held in `ManuallyDrop` so
+    /// [`CudaRuntimeState::drop`] drops it (and invokes `Domain::drop` /
+    /// `DeviceAllocator::close` before destroying the stream) only after `synchronize()` proves
+    /// the stream drained, and leaks it otherwise.
+    pub(crate) runtime: std::mem::ManuallyDrop<Mutex<t4a_cuda_runtime::Runtime>>,
+    /// The coalescing VMM caching allocator (`t4a_cuda_runtime::CachingAllocator`), `Some` when
+    /// `TENFERRO_CUDA_ALLOCATOR=vmm` selected it at open (#3030); `None` keeps the old
+    /// `CUmemoryPool`. [`CudaRuntimeState::drop`] drops `runtime` on the proved-drain path
+    /// before this handle drops, and leaks both `runtime` and this handle when drain is
+    /// unproven.
+    pub(crate) caching_allocator: Option<Arc<t4a_cuda_runtime::CachingAllocator>>,
     pub(crate) device_id: CudaDeviceId,
     pub(crate) device_info: CudaDeviceInfo,
     pub(crate) allocation_domain: AllocationDomainId,
@@ -473,8 +479,9 @@ impl CudaRuntime {
         Self::with_allocator(device_id, config, crate::cuda::vmm::configured_choice())
     }
 
-    /// [`CudaRuntime::with_config`] with the device allocator chosen explicitly instead of by
-    /// `TENFERRO_CUDA_ALLOCATOR`.
+    /// [`CudaRuntime::with_config`] with the allocator choice (default `CUmemoryPool`, or
+    /// `t4a_cuda_runtime::CachingAllocator` for `AllocatorChoice::Vmm`) supplied explicitly
+    /// instead of read from `TENFERRO_CUDA_ALLOCATOR`.
     pub(crate) fn with_allocator(
         device_id: CudaDeviceId,
         config: t4a_cuda_runtime::Config,
@@ -493,16 +500,12 @@ impl CudaRuntime {
         let foreign_cache_dir = config.artifact_cache_dir.clone();
         let foreign_module_entries = config.module_cache_entries;
         let foreign_module_bytes = config.module_cache_bytes;
-        let runtime = t4a_cuda_runtime::Runtime::open(device_id.ordinal() as usize, config)
-            .map_err(|error| CudaDeviceError::Initialization {
-                device: device_id,
-                operation: "t4a_cuda_runtime::Runtime::open",
-                source: Box::new(error),
-            })?;
+        let (runtime, caching_allocator) =
+            crate::cuda::vmm::open_runtime(device_id, config, allocator)?;
         Ok(CudaRuntime {
             inner: Arc::new(CudaRuntimeState {
-                runtime: Mutex::new(runtime),
-                device_alloc: crate::cuda::vmm::state_for(allocator),
+                runtime: std::mem::ManuallyDrop::new(Mutex::new(runtime)),
+                caching_allocator,
                 device_id,
                 device_info: info,
                 allocation_domain: AllocationDomainId::fresh(),
@@ -1074,16 +1077,42 @@ impl CudaRuntime {
 
     /// Return idle pool memory above `keep_bytes` to the driver now.
     ///
-    /// The pool trims itself at the threshold recorded by
+    /// Under the default `CUmemoryPool`, the pool trims itself at the threshold recorded by
     /// [`Self::pool_release_threshold_bytes`]; this is the explicit clear that a caller uses to
     /// give device memory back, for example before handing the device to another library.
+    /// Under `TENFERRO_CUDA_ALLOCATOR=vmm`, `keep_bytes == 0` empties the caching allocator
+    /// through `CachingAllocator::empty_cache`; non-zero `keep_bytes` is rejected because
+    /// `CachingAllocator` has no partial-keep trim.
     ///
     /// # Errors
     ///
-    /// [`CudaDeviceError::Initialization`] when the driver refuses the trim.
+    /// [`CudaDeviceError::Initialization`] when the driver refuses the trim or when
+    /// `keep_bytes > 0` is requested under `TENFERRO_CUDA_ALLOCATOR=vmm`.
     #[doc(hidden)]
     pub fn trim_pool(&self, keep_bytes: usize) -> Result<(), CudaDeviceError> {
-        self.submit()
+        let mut guard = self.submit();
+        if let Some(allocator) = &self.inner.caching_allocator {
+            if keep_bytes == 0 {
+                return allocator
+                    .empty_cache()
+                    .map_err(|error| CudaDeviceError::Initialization {
+                        device: self.inner.device_id,
+                        operation: "t4a_cuda_runtime::CachingAllocator::empty_cache",
+                        source: Box::new(error),
+                    });
+            }
+            return Err(CudaDeviceError::Initialization {
+                device: self.inner.device_id,
+                operation: "t4a_cuda_runtime::CachingAllocator::empty_cache",
+                source: Box::new(t4a_cuda_runtime::Error::Unsupported {
+                    detail: format!(
+                        "CachingAllocator supports only trim_pool(0) (empty_cache); \
+                         non-zero keep_bytes ({keep_bytes}) is unsupported"
+                    ),
+                }),
+            });
+        }
+        guard
             .trim_pool(keep_bytes)
             .map_err(|error| CudaDeviceError::Initialization {
                 device: self.inner.device_id,
@@ -1177,29 +1206,29 @@ impl CudaRuntime {
 
 impl Drop for CudaRuntimeState {
     fn drop(&mut self) {
-        // Last handle: drain the stream, then release the detached packages. A failure
-        // leaves their completion unproved, so the queue is leaked instead of freeing
-        // pinned memory a queued copy may still read or write.
+        // Last handle: drain the stream, then release the detached packages, foreign modules,
+        // pinned staging, and runtime. A failure leaves completion unproved, so all of them —
+        // including the runtime (and its `Arc<Domain>` / stream / `DeviceAllocator::close` hook)
+        // and the caching allocator handle — are leaked instead of freeing memory or tearing down
+        // the stream underneath unproven work.
         let proved = self
             .runtime
             .lock()
             .unwrap_or_else(|poison| poison.into_inner())
             .synchronize()
             .is_ok();
-        // The device allocator gives its memory back only once the stream drained; without that
-        // proof it is leaked like the detached packages below.
-        if let Some(state) = self.device_alloc.take() {
-            let state = state
-                .into_inner()
-                .unwrap_or_else(|poison| poison.into_inner());
-            if proved {
-                state.close(
-                    self.runtime
-                        .get_mut()
-                        .unwrap_or_else(|poison| poison.into_inner()),
+        // Snapshot the caching allocator summary at teardown, before `Domain::drop()` /
+        // `DeviceAllocator::close()` runs (nothing reads the allocator counters afterwards).
+        if let Some(allocator) = &self.caching_allocator {
+            if super::pool_trace::enabled() {
+                write_best_effort_warning(
+                    &mut std::io::stderr(),
+                    format_args!(
+                        "tenferro-gpu: {} caching allocator at teardown (before close): {}",
+                        super::pool_trace::TRACE_ENV,
+                        super::vmm::format_stats(&allocator.stats()),
+                    ),
                 );
-            } else {
-                std::mem::forget(state);
             }
         }
         if proved {
@@ -1212,6 +1241,19 @@ impl Drop for CudaRuntimeState {
                 .lock()
                 .unwrap_or_else(|poison| poison.into_inner())
                 .clear_in_memory();
+            // Drop pinned staging while the runtime still retains the CUDA context.
+            let _ = self
+                .pinned_staging
+                .lock()
+                .unwrap_or_else(|poison| poison.into_inner())
+                .take();
+            // SAFETY: `Drop::drop` runs once, no further code reads `self.runtime`, and
+            // `synchronize()` above proved the stream drained. Dropping `runtime` here runs
+            // `Domain::drop` (which invokes `DeviceAllocator::close` before destroying the stream)
+            // before `self.caching_allocator` drops.
+            unsafe {
+                std::mem::ManuallyDrop::drop(&mut self.runtime);
+            }
         } else {
             let leaked = std::mem::take(
                 &mut *self
@@ -1224,6 +1266,20 @@ impl Drop for CudaRuntimeState {
                 .lock()
                 .unwrap_or_else(|poison| poison.into_inner())
                 .forget_in_memory();
+            if let Some(staging) = self
+                .pinned_staging
+                .lock()
+                .unwrap_or_else(|poison| poison.into_inner())
+                .take()
+            {
+                std::mem::forget(staging);
+            }
+            if let Some(allocator) = self.caching_allocator.take() {
+                std::mem::forget(allocator);
+            }
+            // `self.runtime` stays undropped (`ManuallyDrop`), leaking the runtime and its
+            // `Arc<Domain>` so `Domain::drop` neither invokes `DeviceAllocator::close` nor
+            // destroys the stream against unproven work.
         }
     }
 }

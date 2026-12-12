@@ -6,8 +6,9 @@
 //! workspace estimate and the plan build (a *cold* plan), and every later call with the
 //! same signature reuses it (a *warm* hit). A warm plan runs no cuTENSOR planning work at
 //! all, which is what U3's "zero compile, zero planning on the warm path" invariant needs
-//! from the vendor side. The workspace buffer itself is not cached: each call borrows one
-//! from the runtime's pool and releases it in stream order (`workspace`).
+//! from the vendor side. The workspace buffer itself is not cached: each call allocates one
+//! from the runtime's active allocator (default `CUmemoryPool`, or `CachingAllocator` under
+//! `TENFERRO_CUDA_ALLOCATOR=vmm`) and releases it in stream order (`workspace`).
 //!
 //! Executes inside the runtime's raw scope on the runtime's stream, so the four operands
 //! and the workspace are registered in that scope and the library call is ordered with the
@@ -678,49 +679,37 @@ fn take_no_recommendation() -> bool {
     false
 }
 
-/// A contraction's per-call workspace: from the old pool, or from the device allocator when the
-/// runtime opened with `TENFERRO_CUDA_ALLOCATOR=vmm` (#3030). There is no workspace cache of its
-/// own in either case.
-enum Workspace {
-    /// A pool buffer, registered in the raw scope of the call.
-    Pool(DeviceBuffer),
-    /// A device-allocator block. It is not a runtime buffer, so it is not registered; it stays
-    /// valid until it is dropped after the call was enqueued, and the allocator hands its bytes
-    /// only to later work on the same stream.
-    Device(super::vmm::DeviceAllocation),
-}
-
 /// The runtime as the source of a contraction's per-call workspace.
+///
+/// With the default pool, workspaces come from the runtime's `CUmemoryPool`; with
+/// `TENFERRO_CUDA_ALLOCATOR=vmm` (#3030), the runtime is opened with
+/// `t4a_cuda_runtime::CachingAllocator`, so tensor storage and contraction workspaces share one
+/// coalescing allocator with no separate workspace cache.
 struct RuntimePool<'a>(&'a CudaRuntime);
 
 impl workspace::WorkspacePool for RuntimePool<'_> {
-    type Buffer = Workspace;
+    type Buffer = DeviceBuffer;
     type Error = GpuError;
 
-    fn take(&mut self, bytes: u64) -> Result<Workspace, GpuError> {
-        if self.0.device_alloc_enabled() {
-            // Scratch needs no zero fill: nothing reads it before the library writes it.
-            return self.0.device_allocate(bytes).map(Workspace::Device);
-        }
+    fn take(&mut self, bytes: u64) -> Result<DeviceBuffer, GpuError> {
         let bytes = usize::try_from(bytes).map_err(|_| GpuError::Unavailable {
             detail: format!("a {bytes}-byte cuTENSOR workspace does not fit the address space"),
         })?;
-        // Zeroed, not uninitialised: the raw scope registers only initialised buffers, and
-        // `assume_init` would claim every byte written, which a library's scratch never is.
+        // Zeroed, not uninitialised, under both the default pool and `TENFERRO_CUDA_ALLOCATOR=vmm`:
+        // `t4a-cuda-runtime`'s raw scope registers only initialised `Buffer`s (`UninitBuffer` has no
+        // raw-scope registration, and `assume_init` would claim every byte written, which a
+        // library's scratch never is). Under `vmm` this therefore enqueues `cuMemsetD8Async` per
+        // contraction, matching the default pool path.
         let mut guard = self.0.submit();
         guard
             .alloc_zeroed(bytes, 256)
-            .map(Workspace::Pool)
             .map_err(|error| GpuError::Unavailable {
                 detail: error.to_string(),
             })
     }
 
-    fn len(buffer: &Workspace) -> u64 {
-        match buffer {
-            Workspace::Pool(buffer) => buffer.len() as u64,
-            Workspace::Device(allocation) => allocation.len(),
-        }
+    fn len(buffer: &DeviceBuffer) -> u64 {
+        buffer.len() as u64
     }
 
     fn too_small(needed: u64, got: u64) -> GpuError {
@@ -1007,26 +996,26 @@ impl Cutensor {
         let beta = Contraction::coefficient(request.dtype, request.beta)?;
         let vtable = &self.vtable;
         let runtime = &self.runtime;
-        // The workspace is borrowed from the pool for this one call and dropped when the call
-        // has been enqueued, which enqueues its release after the contraction on the same
-        // stream (#2998): the handle keeps none between calls.
+        // The workspace is borrowed from the active allocator for this one call and dropped when
+        // the call has been enqueued: under the default `CUmemoryPool` that enqueues
+        // `cuMemFreeAsync` on the same stream; under `TENFERRO_CUDA_ALLOCATOR=vmm` it returns the
+        // block to `CachingAllocator`'s per-stream cache in stream order with no driver free
+        // (#2998, #3030). The handle keeps no workspace between calls.
         workspace::run_with_workspace(&mut RuntimePool(runtime), workspace_bytes, |workspace| {
             let mut resources = vec![
                 RawResource::Buffer(a),
                 RawResource::Buffer(b),
                 RawResource::Buffer(d),
             ];
-            if let Some(Workspace::Pool(workspace)) = workspace {
+            if let Some(workspace) = workspace {
                 resources.push(RawResource::Buffer(workspace));
             }
             if let Some(c) = c {
                 resources.push(RawResource::Buffer(c));
             }
-            // SAFETY: the raw scope registered every operand and a pool workspace in this
+            // SAFETY: the raw scope registered every operand and any workspace buffer in this
             // runtime, so the addresses belong to it and stay alive until the scope's
-            // completion; a device-allocator workspace is mapped on this runtime's device and
-            // is reused only by later work on this stream, or unmapped only after the stream
-            // was synchronized; the workspace holds at least the plan's limit
+            // completion; the workspace holds at least the plan's limit
             // (`run_with_workspace` checked it), or is null for a zero limit, which cuTENSOR
             // accepts; the coefficients are live stack values in host pointer mode.
             unsafe {
@@ -1048,10 +1037,7 @@ impl Cutensor {
                             None => d,
                         };
                         let workspace_ptr = match workspace {
-                            Some(Workspace::Pool(workspace)) => address(workspace)?,
-                            Some(Workspace::Device(allocation)) => {
-                                allocation.address() as usize as *mut c_void
-                            }
+                            Some(workspace) => address(workspace)?,
                             None => std::ptr::null_mut(),
                         };
                         let stream = raw.stream() as usize as ct::cudaStream_t;
@@ -1456,24 +1442,12 @@ impl Cutensor {
         if let Some(c) = request.c {
             resources.push(RawResource::Buffer(c.buffer));
         }
-        // The memory the pool and the device can supply now, read before the raw scope takes the
-        // submission lock (the pool's counters need it too). It bounds the plan's workspace only
-        // when the library's recommendation does not fit it (#2998).
-        // With the device allocator on, its mapped-but-free and idle chunks can serve the
-        // workspace too (#3030).
-        let available = workspace::available_bytes(&super::pool_trace::counters(&self.runtime))
-            .map(|available| {
-                self.runtime
-                    .device_alloc_stats()
-                    .map_or(available, |stats| {
-                        available.saturating_add(
-                            stats
-                                .mapped_bytes
-                                .saturating_sub(stats.used_bytes)
-                                .saturating_add(stats.idle_chunk_bytes),
-                        )
-                    })
-            });
+        // The memory the runtime allocator and the device can supply now, read before the raw
+        // scope takes the submission lock (`runtime.stats()` needs it too). Under both the
+        // default `CUmemoryPool` and `TENFERRO_CUDA_ALLOCATOR=vmm` (`CachingAllocator`),
+        // `pool_trace::counters` reads `(used, reserved)` from the single active allocator. It
+        // bounds the plan's workspace only when the library's recommendation does not fit (#2998).
+        let available = workspace::available_bytes(&super::pool_trace::counters(&self.runtime));
         let limit = {
             // SAFETY: descriptors and the operation descriptor are created from the
             // caller's signature and destroyed with the cached plan; the raw scope

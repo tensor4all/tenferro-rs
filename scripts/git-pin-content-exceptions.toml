@@ -7,9 +7,8 @@
 # resolves cleanly, so nothing is being downgraded) is an error, and the check
 # exits 1 until the entry is removed. Each entry therefore needs a tracked issue
 # and a concrete reason so that review sees why the deviation is accepted.
-#
-# There are currently no entries. The former `t4a-cuda-kernels` entry was
-# removed when 0.5.1 (ABI 17, which carries the ABI 16 tiled entries) was
-# published and the workspace returned to the crates.io exact version. The
-# former `tidu` entry was removed when tidu 0.3.0 (which contains src/walk.rs)
-# was published and the workspace moved to the registry release.
+
+[[exception]]
+package = "t4a-cuda-runtime"
+reason = "Pinned to aa4fbc892b657b366209231893fc6e1bfe81579a (merge commit of tensor4all/t4a-gpu-backend#22, DeviceAllocator hook + CachingAllocator) ahead of the next crates.io release per owner decision 2026-12-12 so #3030 PR 2 and A100 acceptance can proceed; remove this entry once the matching crates.io release is published and pinned."
+issue = "https://github.com/tensor4all/tenferro-rs/issues/3030"

@@ -147,12 +147,12 @@ fn a_contraction_gives_its_workspace_back_to_the_pool_after_the_call() {
     assert_eq!(runtime.stats().live_bytes, before_drop);
 }
 
-/// With `TENFERRO_CUDA_ALLOCATOR=vmm` the workspace comes from the device allocator: the
-/// product is exact, the pool's live bytes do not move, and the warm call reuses the cold call's
-/// pages without creating physical memory again (#3030).
+/// With `TENFERRO_CUDA_ALLOCATOR=vmm` both tensor operands and contraction workspaces come from
+/// `t4a_cuda_runtime::CachingAllocator`: the product is exact, `pool_id == 0`, and the warm call
+/// reuses the cold call's mapped pages without creating physical memory again (#3030).
 #[test]
 #[ignore = "requires CUDA"]
-fn with_the_device_allocator_the_workspace_comes_from_it_and_is_reused() {
+fn with_the_caching_allocator_tensors_and_workspaces_share_it_and_are_reused() {
     use crate::cuda::{gpu_available, CudaDeviceId, CudaRuntime};
 
     assert!(gpu_available(), "CUDA test requires an available device");
@@ -161,28 +161,34 @@ fn with_the_device_allocator_the_workspace_comes_from_it_and_is_reused() {
         t4a_cuda_runtime::Config::default(),
         crate::cuda::vmm::AllocatorChoice::Vmm,
     )
-    .expect("open the runtime with the device allocator");
-    let mut cutensor = super::Cutensor::new(&runtime).expect("cuTENSOR");
+    .expect("open runtime with caching allocator for cuTENSOR contraction");
+    assert_eq!(runtime.stats().pool_id, 0);
+    let mut cutensor = super::Cutensor::new(&runtime).expect("cuTENSOR handle for vmm test");
     let shape = (256, 192, 128);
     contract_a_product(&runtime, &mut cutensor, shape);
     runtime
         .synchronize()
-        .expect("synchronize after the cold call");
-    let Some(cold) = runtime.device_alloc_stats() else {
-        // The library asked for no workspace for this shape: nothing to observe.
-        assert_eq!(cutensor.workspace_bytes(), 0);
-        return;
-    };
-    assert_eq!(cold.used_bytes, 0, "the workspace went back after the call");
+        .expect("synchronize after the cold vmm contraction");
+    let cold = runtime
+        .caching_allocator_stats()
+        .expect("caching allocator stats after cold contraction");
+    assert_eq!(
+        cold.allocated_bytes, 0,
+        "operands and workspace went back after the cold call"
+    );
+    assert!(cold.reserved_bytes > 0);
+    assert!(cold.num_device_alloc >= 1);
     let live = runtime.stats().live_bytes;
     contract_a_product(&runtime, &mut cutensor, shape);
     runtime
         .synchronize()
-        .expect("synchronize after the warm call");
-    let warm = runtime.device_alloc_stats().expect("the allocator exists");
-    assert_eq!(warm.phys_creates, cold.phys_creates);
-    assert_eq!(warm.set_access_calls, cold.set_access_calls);
-    assert_eq!(warm.used_bytes, 0);
+        .expect("synchronize after the warm vmm contraction");
+    let warm = runtime
+        .caching_allocator_stats()
+        .expect("caching allocator stats after warm contraction");
+    assert_eq!(warm.num_device_alloc, cold.num_device_alloc);
+    assert_eq!(warm.num_device_free, 0);
+    assert_eq!(warm.allocated_bytes, 0);
     assert_eq!(runtime.stats().live_bytes, live);
 }
 

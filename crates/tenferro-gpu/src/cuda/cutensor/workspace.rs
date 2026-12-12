@@ -1,13 +1,15 @@
 //! The contraction workspace: the limit a plan is created with, and the buffer each call
 //! borrows (#2998).
 //!
-//! **Lifetime.** A contraction borrows its workspace from the runtime's memory pool when it
-//! runs and gives it back when it has been enqueued: [`run_with_workspace`] owns the buffer for
-//! exactly one launch and drops it afterwards. Dropping a pool buffer enqueues
-//! `cuMemFreeAsync` on the runtime's one stream, after the `cutensorContract` that used it, so
-//! the release is in stream order and the pool can hand the same bytes to the next call. The
-//! handle keeps no workspace between calls; only the plan cache (host-side cuTENSOR handles
-//! and the bytes each call of a plan borrows) outlives a call.
+//! **Lifetime.** A contraction borrows its workspace from the runtime's active device allocator
+//! when it runs and gives it back when it has been enqueued: [`run_with_workspace`] owns the
+//! buffer for exactly one launch and drops it afterwards. Under the default `CUmemoryPool`,
+//! dropping enqueues `cuMemFreeAsync` on the runtime's one stream after the `cutensorContract`
+//! that used it; under `TENFERRO_CUDA_ALLOCATOR=vmm`, dropping returns the block to
+//! `CachingAllocator`'s per-stream cache in stream order with no driver free. Either way, the
+//! release is ordered after the launch and the active allocator can hand the bytes to the next
+//! call. The handle keeps no workspace between calls; only the plan cache (host-side cuTENSOR
+//! handles and the bytes each call of a plan borrows) outlives a call.
 //!
 //! **Limit.** [`plan_limit`] decides a plan's limit from what is known when the plan is built,
 //! never from a constant: the library's recommendation (`CUTENSOR_WORKSPACE_DEFAULT`), its
@@ -213,7 +215,9 @@ pub(crate) trait WorkspacePool {
 /// `launch` receives `None` for a zero-byte limit (the library takes a null workspace then), and
 /// otherwise a buffer of at least `bytes`, so a plan never runs against less than the limit it
 /// was created with. The buffer is dropped when `launch` returns, success or failure: in
-/// production that enqueues its `cuMemFreeAsync` after the launch on the same stream.
+/// production that enqueues `cuMemFreeAsync` after the launch on the same stream under the
+/// default `CUmemoryPool`, or returns the block to `CachingAllocator`'s per-stream cache in
+/// stream order with no driver free under `TENFERRO_CUDA_ALLOCATOR=vmm`.
 ///
 /// # Errors
 ///
