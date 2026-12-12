@@ -1306,27 +1306,12 @@ host	tenferro-gpu	cuda::live_trace::tests::with_the_variable_unset_or_zero_a_pro
 gpu	tenferro-gpu	cuda::cutensor::tests::a_contraction_gives_its_workspace_back_to_the_pool_after_the_call
 gpu	tenferro-gpu	cuda::cutensor::tests::without_a_recommendation_the_plan_takes_the_minimum_and_records_why
 gpu	tenferro-gpu	cuda::cutensor::tests::with_a_recommendation_that_fits_no_plan_falls_back
-gpu	tenferro-gpu	cuda::cutensor::tests::with_the_device_allocator_the_workspace_comes_from_it_and_is_reused
-# #3030: the device allocator core against a fake backend, the switch, and the driver backend on a device.
-host	tenferro-gpu	cuda::vmm::tests::the_old_pool_stays_the_default_and_only_vmm_selects_the_device_allocator
-gpu	tenferro-gpu	cuda::vmm::tests::a_device_block_is_usable_and_reused_without_a_new_chunk
-host	tenferro-gpu	device_alloc::tests::a_block_used_on_another_stream_waits_for_its_event
-host	tenferro-gpu	device_alloc::tests::a_freed_and_rerequested_chunk_is_not_created_again
-host	tenferro-gpu	device_alloc::tests::a_mapping_takes_a_chunk_from_the_idle_list_before_creating_one
-host	tenferro-gpu	device_alloc::tests::a_request_larger_than_the_range_reserves_a_range_of_its_own
-host	tenferro-gpu	device_alloc::tests::best_fit_takes_the_smallest_free_range_that_holds_the_request
-host	tenferro-gpu	device_alloc::tests::freed_neighbours_coalesce_into_one_free_range
-host	tenferro-gpu	device_alloc::tests::out_of_memory_after_the_retry_releases_idle_chunks_and_reports
-host	tenferro-gpu	device_alloc::tests::out_of_memory_unmaps_free_pages_and_maps_them_where_the_request_fits
-host	tenferro-gpu	device_alloc::tests::set_access_is_called_once_per_contiguous_run_of_new_pages
-host	tenferro-gpu	device_alloc::tests::set_access_is_two_calls_when_one_request_maps_two_runs_around_a_mapped_page
-host	tenferro-gpu	device_alloc::tests::stats_display_names_every_counter
-host	tenferro-gpu	device_alloc::tests::streams_do_not_share_free_ranges
-host	tenferro-gpu	device_alloc::tests::teardown_gives_every_chunk_and_range_back
-host	tenferro-gpu	device_alloc::tests::the_first_request_reserves_one_device_sized_range_and_splits_it
-host	tenferro-gpu	device_alloc::tests::the_out_of_memory_path_waits_for_pending_events
-host	tenferro-gpu	device_alloc::tests::unknown_and_double_frees_are_refused
-host	tenferro-gpu	device_alloc::tests::without_vmm_plain_allocations_split_coalesce_and_are_freed_on_out_of_memory
+gpu	tenferro-gpu	cuda::cutensor::tests::with_the_caching_allocator_tensors_and_workspaces_share_it_and_are_reused
+# #3030: the TENFERRO_CUDA_ALLOCATOR switch, trace formatting, and CachingAllocator storage tests.
+host	tenferro-gpu	cuda::vmm::tests::the_old_pool_stays_the_default_and_only_vmm_selects_the_caching_allocator
+host	tenferro-gpu	cuda::vmm::tests::caching_allocator_stats_format_names_every_counter
+gpu	tenferro-gpu	cuda::vmm::tests::tensor_storage_uses_the_caching_allocator_and_reuses_freed_blocks
+gpu	tenferro-gpu	cuda::vmm::tests::tensor_blocks_split_and_coalesce_in_the_caching_allocator
 host	tenferro-gpu	cuda::cutensor::workspace::tests::a_call_borrows_runs_and_releases_in_that_order_and_keeps_nothing
 host	tenferro-gpu	cuda::cutensor::workspace::tests::a_released_workspace_serves_the_next_call_without_a_new_reservation
 host	tenferro-gpu	cuda::cutensor::workspace::tests::a_failed_launch_still_gives_its_workspace_back

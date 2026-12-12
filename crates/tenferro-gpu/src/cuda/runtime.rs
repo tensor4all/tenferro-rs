@@ -139,9 +139,11 @@ pub(crate) struct CudaRuntimeState {
     /// The execution owner. Explicit transfers take this lock for one admission;
     /// numerical submission borrows it mutably through the engine.
     pub(crate) runtime: Mutex<t4a_cuda_runtime::Runtime>,
-    /// The coalescing VMM allocator, `Some` when `TENFERRO_CUDA_ALLOCATOR=vmm` selected it at
-    /// open (#3030); `None` keeps the old pool. Torn down in `drop` after the stream drained.
-    pub(crate) device_alloc: Option<Mutex<crate::cuda::vmm::DeviceAlloc>>,
+    /// The coalescing VMM caching allocator (`t4a_cuda_runtime::CachingAllocator`), `Some` when
+    /// `TENFERRO_CUDA_ALLOCATOR=vmm` selected it at open (#3030); `None` keeps the old
+    /// `CUmemoryPool`. Declared after `runtime` so `runtime` drops (and invokes
+    /// `DeviceAllocator::close` before destroying its stream) before this handle drops.
+    pub(crate) caching_allocator: Option<Arc<t4a_cuda_runtime::CachingAllocator>>,
     pub(crate) device_id: CudaDeviceId,
     pub(crate) device_info: CudaDeviceInfo,
     pub(crate) allocation_domain: AllocationDomainId,
@@ -493,16 +495,12 @@ impl CudaRuntime {
         let foreign_cache_dir = config.artifact_cache_dir.clone();
         let foreign_module_entries = config.module_cache_entries;
         let foreign_module_bytes = config.module_cache_bytes;
-        let runtime = t4a_cuda_runtime::Runtime::open(device_id.ordinal() as usize, config)
-            .map_err(|error| CudaDeviceError::Initialization {
-                device: device_id,
-                operation: "t4a_cuda_runtime::Runtime::open",
-                source: Box::new(error),
-            })?;
+        let (runtime, caching_allocator) =
+            crate::cuda::vmm::open_runtime(device_id, config, allocator)?;
         Ok(CudaRuntime {
             inner: Arc::new(CudaRuntimeState {
                 runtime: Mutex::new(runtime),
-                device_alloc: crate::cuda::vmm::state_for(allocator),
+                caching_allocator,
                 device_id,
                 device_info: info,
                 allocation_domain: AllocationDomainId::fresh(),
@@ -1083,7 +1081,19 @@ impl CudaRuntime {
     /// [`CudaDeviceError::Initialization`] when the driver refuses the trim.
     #[doc(hidden)]
     pub fn trim_pool(&self, keep_bytes: usize) -> Result<(), CudaDeviceError> {
-        self.submit()
+        let mut guard = self.submit();
+        if keep_bytes == 0 {
+            if let Some(allocator) = &self.inner.caching_allocator {
+                return allocator
+                    .empty_cache()
+                    .map_err(|error| CudaDeviceError::Initialization {
+                        device: self.inner.device_id,
+                        operation: "t4a_cuda_runtime::CachingAllocator::empty_cache",
+                        source: Box::new(error),
+                    });
+            }
+        }
+        guard
             .trim_pool(keep_bytes)
             .map_err(|error| CudaDeviceError::Initialization {
                 device: self.inner.device_id,
@@ -1186,20 +1196,21 @@ impl Drop for CudaRuntimeState {
             .unwrap_or_else(|poison| poison.into_inner())
             .synchronize()
             .is_ok();
-        // The device allocator gives its memory back only once the stream drained; without that
-        // proof it is leaked like the detached packages below.
-        if let Some(state) = self.device_alloc.take() {
-            let state = state
-                .into_inner()
-                .unwrap_or_else(|poison| poison.into_inner());
-            if proved {
-                state.close(
-                    self.runtime
-                        .get_mut()
-                        .unwrap_or_else(|poison| poison.into_inner()),
+        if let Some(allocator) = &self.caching_allocator {
+            if super::pool_trace::enabled() {
+                write_best_effort_warning(
+                    &mut std::io::stderr(),
+                    format_args!(
+                        "tenferro-gpu: {} caching allocator at close: {}",
+                        super::pool_trace::TRACE_ENV,
+                        super::vmm::format_stats(&allocator.stats()),
+                    ),
                 );
-            } else {
-                std::mem::forget(state);
+            }
+        }
+        if !proved {
+            if let Some(allocator) = self.caching_allocator.take() {
+                std::mem::forget(allocator);
             }
         }
         if proved {
