@@ -7,8 +7,8 @@
 //! same signature reuses it (a *warm* hit). A warm plan runs no cuTENSOR planning work at
 //! all, which is what U3's "zero compile, zero planning on the warm path" invariant needs
 //! from the vendor side. The workspace buffer itself is not cached: each call allocates one
-//! from the runtime's active allocator (default `CUmemoryPool`, or `CachingAllocator` under
-//! `TENFERRO_CUDA_ALLOCATOR=vmm`) and releases it in stream order (`workspace`).
+//! from the runtime's active allocator (default `CachingAllocator`, or `CUmemoryPool` under
+//! `TENFERRO_CUDA_ALLOCATOR=pool`) and releases it in stream order (`workspace`).
 //!
 //! Executes inside the runtime's raw scope on the runtime's stream, so the four operands
 //! and the workspace are registered in that scope and the library call is ordered with the
@@ -784,8 +784,8 @@ fn take_no_recommendation() -> bool {
 
 /// The runtime as the source of a contraction's per-call workspace.
 ///
-/// With the default pool, workspaces come from the runtime's `CUmemoryPool`; with
-/// `TENFERRO_CUDA_ALLOCATOR=vmm` (#3030), the runtime is opened with
+/// With `TENFERRO_CUDA_ALLOCATOR=pool`, workspaces come from the runtime's `CUmemoryPool`;
+/// by default (`vmm`, #3030), the runtime is opened with
 /// `t4a_cuda_runtime::CachingAllocator`, so tensor storage and contraction workspaces share one
 /// coalescing allocator with no separate workspace cache.
 struct RuntimePool<'a>(&'a CudaRuntime);
@@ -798,11 +798,11 @@ impl workspace::WorkspacePool for RuntimePool<'_> {
         let bytes = usize::try_from(bytes).map_err(|_| GpuError::Unavailable {
             detail: format!("a {bytes}-byte cuTENSOR workspace does not fit the address space"),
         })?;
-        // Zeroed, not uninitialised, under both the default pool and `TENFERRO_CUDA_ALLOCATOR=vmm`:
+        // Zeroed, not uninitialised, under both the default `vmm` and `TENFERRO_CUDA_ALLOCATOR=pool`:
         // `t4a-cuda-runtime`'s raw scope registers only initialised `Buffer`s (`UninitBuffer` has no
         // raw-scope registration, and `assume_init` would claim every byte written, which a
         // library's scratch never is). Under `vmm` this therefore enqueues `cuMemsetD8Async` per
-        // contraction, matching the default pool path.
+        // contraction, matching the `pool` path.
         let mut guard = self.0.submit();
         guard
             .alloc_zeroed(bytes, 256)
@@ -997,10 +997,10 @@ impl Cutensor {
                     request.d.buffer,
                 );
                 // The workspace is borrowed from the active allocator for this one call and dropped
-                // when the call has been enqueued: under the default `CUmemoryPool` that enqueues
-                // `cuMemFreeAsync` on the same stream; under `TENFERRO_CUDA_ALLOCATOR=vmm` it
-                // returns the block to `CachingAllocator`'s per-stream cache in stream order with
-                // no driver free (#2998, #3030). The handle keeps no workspace between calls.
+                // when the call has been enqueued: under the default `vmm` it returns the block to
+                // `CachingAllocator`'s per-stream cache in stream order with no driver free; under
+                // `TENFERRO_CUDA_ALLOCATOR=pool` it enqueues `cuMemFreeAsync` on the same stream
+                // (#2998, #3030). The handle keeps no workspace between calls.
                 workspace::run_with_workspace(
                     &mut RuntimePool(runtime),
                     prepared.workspace_bytes,
@@ -1588,7 +1588,7 @@ impl Cutensor {
         let mut build = PlanBuild::new(&self.runtime, vtable);
         // The memory the runtime allocator and the device can supply now, read before the raw
         // scope takes the submission lock (`runtime.stats()` needs it too). Under both the
-        // default `CUmemoryPool` and `TENFERRO_CUDA_ALLOCATOR=vmm` (`CachingAllocator`),
+        // default `vmm` (`CachingAllocator`) and `TENFERRO_CUDA_ALLOCATOR=pool` (`CUmemoryPool`),
         // `pool_trace::counters` reads `(used, reserved)` from the single active allocator. For
         // an allocating contraction whose destination will be allocated right after the workspace,
         // `pending_output_bytes` reserves that output's budget so the workspace limit still leaves
