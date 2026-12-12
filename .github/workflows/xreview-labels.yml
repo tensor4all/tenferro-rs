@@ -22,11 +22,17 @@ jobs:
           script: |
             const { owner, repo } = context.repo;
             const p = context.payload;
-            const pr = p.pull_request || (p.issue && p.issue.pull_request ? p.issue : null);
-            if (!pr) { console.log("not a pull request"); return; }
-            const number = pr.number;
+            // The PR number comes from the event payload: `issue.number` on issue_comment (only when
+            // `issue.pull_request` says the issue is a PR), `pull_request.number` otherwise.
+            const eventPr = p.issue && p.issue.pull_request ? p.issue : p.pull_request;
+            if (!eventPr) { console.log("not a pull request"); return; }
+            const number = eventPr.number;
+            // The status belongs to the PR head, never to the commit this run executes at. An
+            // issue_comment run uses the default branch's copy of this workflow and carries
+            // `github.sha` = the default branch tip, so `sha` below must be `fresh.head.sha` (#3089).
             const { data: fresh } = await github.rest.pulls.get({ owner, repo, pull_number: number });
             const head = fresh.head.sha;
+            if (!/^[0-9a-f]{40}$/i.test(String(head))) throw new Error(`PR #${number} head is not a 40-hex SHA: ${head}`);
             const { data: labels } = await github.rest.issues.listLabelsOnIssue({ owner, repo, issue_number: number });
             const names = labels.map((l) => l.name);
             const manages = names.includes("xreview:requested") || names.includes("xreview:done");
@@ -79,7 +85,7 @@ jobs:
             const lastVerdict = [...comments.map((c) => ({ at: c.created_at, v: isVerdict(c.body) })), ...reviews.map((r) => ({ at: r.submitted_at, v: isVerdict(r.body) }))]
               .filter((x) => x.v && aboutHead(x.v.input)).sort((a, b) => String(a.at).localeCompare(String(b.at))).pop();
             const kind = approved ? "APPROVE" : (lastVerdict ? lastVerdict.v[1].toUpperCase() : null);
-            console.log(`#${number} head ${head.slice(0, 8)}: approved=${approved} lastVerdict=${kind}`);
+            console.log(`#${number} event-sha ${String(context.sha).slice(0, 8)} head ${head.slice(0, 8)}: approved=${approved} lastVerdict=${kind}`);
             if (manages && kind) {
               const remove = async (name) => { try { await github.rest.issues.removeLabel({ owner, repo, issue_number: number, name }); } catch (e) { if (e.status !== 404) throw e; } };
               const add = async (name) => { try { await github.rest.issues.addLabels({ owner, repo, issue_number: number, labels: [name] }); } catch (e) { if (e.status !== 422) throw e; } };
