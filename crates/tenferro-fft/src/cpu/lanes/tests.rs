@@ -383,3 +383,423 @@ fn real_plan_failure_recycles_both_slabs_after_serial_and_parallel_jobs() {
         }
     }
 }
+
+struct RecordingFft<T> {
+    inner: std::sync::Arc<dyn rustfft::Fft<T>>,
+    calls: std::sync::Arc<std::sync::Mutex<Vec<(usize, usize)>>>,
+}
+
+impl<T: rustfft::FftNum> rustfft::Length for RecordingFft<T> {
+    fn len(&self) -> usize {
+        self.inner.len()
+    }
+}
+
+impl<T: rustfft::FftNum> rustfft::Direction for RecordingFft<T> {
+    fn fft_direction(&self) -> rustfft::FftDirection {
+        self.inner.fft_direction()
+    }
+}
+
+impl<T: rustfft::FftNum> rustfft::Fft<T> for RecordingFft<T> {
+    fn process_with_scratch(&self, buffer: &mut [Complex<T>], scratch: &mut [Complex<T>]) {
+        self.calls
+            .lock()
+            .unwrap()
+            .push((buffer.as_ptr() as usize, buffer.len()));
+        self.inner.process_with_scratch(buffer, scratch);
+    }
+
+    fn process_outofplace_with_scratch(
+        &self,
+        input: &mut [Complex<T>],
+        output: &mut [Complex<T>],
+        scratch: &mut [Complex<T>],
+    ) {
+        self.inner
+            .process_outofplace_with_scratch(input, output, scratch);
+    }
+
+    fn process_immutable_with_scratch(
+        &self,
+        input: &[Complex<T>],
+        output: &mut [Complex<T>],
+        scratch: &mut [Complex<T>],
+    ) {
+        self.inner
+            .process_immutable_with_scratch(input, output, scratch);
+    }
+
+    fn get_inplace_scratch_len(&self) -> usize {
+        self.inner.get_inplace_scratch_len()
+    }
+
+    fn get_outofplace_scratch_len(&self) -> usize {
+        self.inner.get_outofplace_scratch_len()
+    }
+
+    fn get_immutable_scratch_len(&self) -> usize {
+        self.inner.get_immutable_scratch_len()
+    }
+}
+
+#[derive(Default)]
+struct RecordingFftPlans {
+    inner: FftPlanCache,
+    calls: std::sync::Arc<std::sync::Mutex<Vec<(usize, usize)>>>,
+}
+
+impl RecordingFftPlans {
+    fn take_calls(&self) -> Vec<(usize, usize)> {
+        std::mem::take(&mut *self.calls.lock().unwrap())
+    }
+}
+
+impl FftPlanProvider for RecordingFftPlans {
+    fn plan_f32(&mut self, len: usize, forward: bool) -> std::sync::Arc<dyn rustfft::Fft<f32>> {
+        std::sync::Arc::new(RecordingFft {
+            inner: self.inner.plan_f32(len, forward),
+            calls: std::sync::Arc::clone(&self.calls),
+        })
+    }
+
+    fn plan_f64(&mut self, len: usize, forward: bool) -> std::sync::Arc<dyn rustfft::Fft<f64>> {
+        std::sync::Arc::new(RecordingFft {
+            inner: self.inner.plan_f64(len, forward),
+            calls: std::sync::Arc::clone(&self.calls),
+        })
+    }
+
+    fn real_plan_f32(&mut self, len: usize, forward: bool) -> RealPlan<f32> {
+        self.inner.real_plan_f32(len, forward)
+    }
+
+    fn real_plan_f64(&mut self, len: usize, forward: bool) -> RealPlan<f64> {
+        self.inner.real_plan_f64(len, forward)
+    }
+}
+
+fn assert_calls_partition_caller_buffer<T>(
+    calls: &[(usize, usize)],
+    base_ptr: *const MaybeUninit<Complex<T>>,
+    total_elems: usize,
+    fft_len: usize,
+    ctx: &str,
+) {
+    assert!(!calls.is_empty(), "{ctx}: expected at least one FFT call");
+    let elem_bytes = std::mem::size_of::<Complex<T>>();
+    let start = base_ptr as usize;
+    let end = start + total_elems * elem_bytes;
+    let mut ranges: Vec<(usize, usize)> = calls
+        .iter()
+        .map(|&(ptr, len)| {
+            assert!(
+                len >= fft_len && len.is_multiple_of(fft_len),
+                "{ctx}: unexpected slice length {len} for fft_len {fft_len}"
+            );
+            assert!(
+                ptr >= start && ptr + len * elem_bytes <= end,
+                "{ctx}: FFT executed on non-caller buffer {ptr:#x}..{:#x} (caller {start:#x}..{end:#x})",
+                ptr + len * elem_bytes
+            );
+            assert_eq!(
+                (ptr - start) % (fft_len * elem_bytes),
+                0,
+                "{ctx}: call pointer not aligned to a lane boundary"
+            );
+            (ptr, ptr + len * elem_bytes)
+        })
+        .collect();
+    ranges.sort_unstable();
+    let mut cursor = start;
+    for (lo, hi) in ranges {
+        assert_eq!(
+            lo, cursor,
+            "{ctx}: caller buffer coverage gap or overlap at {cursor:#x} vs {lo:#x}"
+        );
+        cursor = hi;
+    }
+    assert_eq!(cursor, end, "{ctx}: caller buffer not completely covered");
+}
+
+#[test]
+fn contiguous_in_place_executes_directly_on_caller_lines_without_scratch_copies() {
+    use num_complex::Complex32;
+
+    let pool = tenferro_cpu::Pool::builder().threads(4).build().unwrap();
+    let mut plans = RecordingFftPlans::default();
+
+    // f32 issue #3087 shape [1, 32, 1024] axis 1 (serial & parallel) and
+    // prime length [13, 8] axis 0, covering both directions and all norms.
+    for (shape, axis, parallel) in [
+        (&[1usize, 32, 1024][..], 1usize, false),
+        (&[1, 32, 1024], 1, true),
+        (&[13, 8], 0, false),
+    ] {
+        let fft_len = shape[axis];
+        let total: usize = shape.iter().product();
+        for operation in [FftOperation::C2cForward, FftOperation::C2cInverse] {
+            for norm in [FftNorm::Backward, FftNorm::Forward, FftNorm::Ortho] {
+                let mut output: Vec<MaybeUninit<Complex32>> = (0..total)
+                    .map(|i| {
+                        MaybeUninit::new(Complex32::new((i % 17) as f32 * 0.25, (i % 7) as f32))
+                    })
+                    .collect();
+                let mut buffers = BufferPool::new();
+                let exec = if parallel {
+                    Exec::new(&pool, 4).unwrap()
+                } else {
+                    Exec::serial()
+                };
+                // SAFETY: initialized Complex32 storage, shape-preserving C2C, identity projection.
+                unsafe {
+                    execute::<f32, Complex32>(
+                        None,
+                        shape,
+                        axis,
+                        fft_len,
+                        fft_len,
+                        operation,
+                        norm,
+                        &mut plans,
+                        &mut buffers,
+                        &mut output,
+                        std::convert::identity,
+                        exec,
+                    )
+                    .unwrap();
+                }
+                let calls = plans.take_calls();
+                let ctx = format!(
+                    "f32 shape={shape:?} axis={axis} parallel={parallel} {operation:?} {norm:?}"
+                );
+                assert_calls_partition_caller_buffer(&calls, output.as_ptr(), total, fft_len, &ctx);
+                let scratch_len = plans
+                    .plan_f32(fft_len, operation.is_forward())
+                    .get_inplace_scratch_len();
+                if scratch_len == 0 {
+                    assert!(
+                        buffers.is_empty(),
+                        "{ctx}: direct path should not acquire pool buffers when vendor scratch is 0"
+                    );
+                }
+            }
+        }
+    }
+
+    // f64 contiguous check ([1, 32, 1024] axis 1, parallel).
+    {
+        let shape = [1usize, 32, 1024];
+        let total = 32 * 1024;
+        let mut output: Vec<MaybeUninit<Complex64>> = (0..total)
+            .map(|i| MaybeUninit::new(Complex64::new((i % 13) as f64, (i % 5) as f64)))
+            .collect();
+        let mut buffers = BufferPool::new();
+        // SAFETY: initialized Complex64 storage, shape-preserving C2C, identity projection.
+        unsafe {
+            execute::<f64, Complex64>(
+                None,
+                &shape,
+                1,
+                32,
+                32,
+                FftOperation::C2cInverse,
+                FftNorm::Backward,
+                &mut plans,
+                &mut buffers,
+                &mut output,
+                std::convert::identity,
+                Exec::new(&pool, 4).unwrap(),
+            )
+            .unwrap();
+        }
+        let calls = plans.take_calls();
+        assert_calls_partition_caller_buffer(
+            &calls,
+            output.as_ptr(),
+            total,
+            32,
+            "f64 [1, 32, 1024] axis=1 parallel inverse",
+        );
+    }
+
+    // Negative control: strided axis (stride == 2) MUST still run on pooled scratch,
+    // never directly on the caller's slice.
+    {
+        let shape = [2usize, 32, 8];
+        let total: usize = shape.iter().product();
+        let mut output: Vec<MaybeUninit<Complex32>> = (0..total)
+            .map(|i| MaybeUninit::new(Complex32::new(i as f32, 0.0)))
+            .collect();
+        let mut buffers = BufferPool::new();
+        // SAFETY: initialized Complex32 storage, shape-preserving C2C, identity projection.
+        unsafe {
+            execute::<f32, Complex32>(
+                None,
+                &shape,
+                1,
+                32,
+                32,
+                FftOperation::C2cForward,
+                FftNorm::Backward,
+                &mut plans,
+                &mut buffers,
+                &mut output,
+                std::convert::identity,
+                Exec::serial(),
+            )
+            .unwrap();
+        }
+        let calls = plans.take_calls();
+        assert_eq!(calls.len(), 16, "strided control should execute 16 lanes");
+        let start = output.as_ptr() as usize;
+        let end = start + total * std::mem::size_of::<Complex32>();
+        for (ptr, len) in calls {
+            assert_eq!(len, 32);
+            assert!(
+                ptr < start || ptr >= end,
+                "strided negative control unexpectedly executed inside caller buffer"
+            );
+        }
+        assert!(
+            !buffers.is_empty(),
+            "strided path should retain its recycled pooled scratch"
+        );
+    }
+}
+
+#[test]
+fn contiguous_in_place_matches_scratch_path_across_directions_norms_and_widths() {
+    use num_complex::Complex32;
+
+    let pool = tenferro_cpu::Pool::builder().threads(4).build().unwrap();
+    let mut plans = FftPlanCache::default();
+    let mut buffers = BufferPool::new();
+
+    for (shape, axis, parallel) in [
+        (&[1usize, 8][..], 0usize, false),
+        (&[5, 8], 0, false),
+        (&[1, 13, 8], 1, false),
+        (&[1, 32, 1024], 1, false),
+        (&[1, 32, 1024], 1, true),
+        (&[37, 4], 0, false),
+    ] {
+        let fft_len = shape[axis];
+        let total: usize = shape.iter().product();
+        let input32: Vec<Complex32> = (0..total)
+            .map(|i| {
+                Complex32::new(
+                    ((i * 7) % 19) as f32 / 4.0 - 2.0,
+                    ((i * 11) % 13) as f32 / 5.0 - 1.0,
+                )
+            })
+            .collect();
+        let input64: Vec<Complex64> = input32
+            .iter()
+            .map(|v| Complex64::new(f64::from(v.re), f64::from(v.im)))
+            .collect();
+
+        for operation in [FftOperation::C2cForward, FftOperation::C2cInverse] {
+            for norm in [FftNorm::Backward, FftNorm::Forward, FftNorm::Ortho] {
+                let exec = || {
+                    if parallel {
+                        Exec::new(&pool, 4).unwrap()
+                    } else {
+                        Exec::serial()
+                    }
+                };
+                // f32 direct vs out-of-place scratch path
+                let mut direct32: Vec<MaybeUninit<Complex32>> =
+                    input32.iter().copied().map(MaybeUninit::new).collect();
+                let mut scratch32 = vec![MaybeUninit::<Complex32>::uninit(); total];
+                // SAFETY: initialized Complex32 storage for direct in-place; disjoint spans for scratch.
+                unsafe {
+                    execute::<f32, Complex32>(
+                        None,
+                        shape,
+                        axis,
+                        fft_len,
+                        fft_len,
+                        operation,
+                        norm,
+                        &mut plans,
+                        &mut buffers,
+                        &mut direct32,
+                        std::convert::identity,
+                        exec(),
+                    )
+                    .unwrap();
+                    execute::<f32, Complex32>(
+                        Some(Input::Complex(&input32)),
+                        shape,
+                        axis,
+                        fft_len,
+                        fft_len,
+                        operation,
+                        norm,
+                        &mut plans,
+                        &mut buffers,
+                        &mut scratch32,
+                        std::convert::identity,
+                        exec(),
+                    )
+                    .unwrap();
+                }
+                for (i, (a, b)) in direct32.iter().zip(&scratch32).enumerate() {
+                    // SAFETY: both transforms succeeded and wrote every element.
+                    let (a, b) = unsafe { (a.assume_init(), b.assume_init()) };
+                    assert!(
+                        (a - b).norm() <= 1e-5 * (1.0 + b.norm()),
+                        "f32 mismatch at {i} shape={shape:?} axis={axis} {operation:?} {norm:?}: {a} != {b}"
+                    );
+                }
+
+                // f64 direct vs out-of-place scratch path
+                let mut direct64: Vec<MaybeUninit<Complex64>> =
+                    input64.iter().copied().map(MaybeUninit::new).collect();
+                let mut scratch64 = vec![MaybeUninit::<Complex64>::uninit(); total];
+                // SAFETY: initialized Complex64 storage for direct in-place; disjoint spans for scratch.
+                unsafe {
+                    execute::<f64, Complex64>(
+                        None,
+                        shape,
+                        axis,
+                        fft_len,
+                        fft_len,
+                        operation,
+                        norm,
+                        &mut plans,
+                        &mut buffers,
+                        &mut direct64,
+                        std::convert::identity,
+                        exec(),
+                    )
+                    .unwrap();
+                    execute::<f64, Complex64>(
+                        Some(Input::Complex(&input64)),
+                        shape,
+                        axis,
+                        fft_len,
+                        fft_len,
+                        operation,
+                        norm,
+                        &mut plans,
+                        &mut buffers,
+                        &mut scratch64,
+                        std::convert::identity,
+                        exec(),
+                    )
+                    .unwrap();
+                }
+                for (i, (a, b)) in direct64.iter().zip(&scratch64).enumerate() {
+                    // SAFETY: both transforms succeeded and wrote every element.
+                    let (a, b) = unsafe { (a.assume_init(), b.assume_init()) };
+                    assert!(
+                        (a - b).norm() <= 1e-13 * (1.0 + b.norm()),
+                        "f64 mismatch at {i} shape={shape:?} axis={axis} {operation:?} {norm:?}: {a} != {b}"
+                    );
+                }
+            }
+        }
+    }
+}

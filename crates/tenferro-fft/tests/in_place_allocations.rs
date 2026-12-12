@@ -105,7 +105,7 @@ fn multi_axis_in_place_allocates_no_grid_sized_buffer() {
         assert!(largest >= payload, "control saw no staging ({largest} B)");
     }
     for (width, engine) in engines.iter_mut().enumerate() {
-        for axes in [vec![0, 1, 2], vec![1, 2], vec![2, 0]] {
+        for axes in [vec![0], vec![0, 1, 2], vec![1, 2], vec![2, 0]] {
             let options = FftnOptions::default().axes(axes.clone());
             let label = format!("engine {width}, axes {axes:?}");
 

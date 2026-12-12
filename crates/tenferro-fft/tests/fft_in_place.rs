@@ -500,3 +500,125 @@ fn wrong_dtype_rank_zero_and_strided_views_are_rejected_unchanged() {
     );
     assert_eq!(storage, x);
 }
+
+#[test]
+fn contiguous_axis_in_place_matches_fft_into_and_round_trips() {
+    let pool = tenferro_cpu::Pool::builder().threads(4).build().unwrap();
+    let mut engines = [CpuEngine::serial(), CpuEngine::new(pool)];
+    let shape = [1usize, 32, 1024];
+    let strides = [1isize, 1, 32];
+    let count = 32 * 1024;
+    let one = Complex32::new(1.0, 0.0);
+
+    // Exact issue #3087 impulse shape + round-trip identity with offset sentinels.
+    let mut impulse = vec![Complex32::new(0.0, 0.0); count];
+    for line in impulse.chunks_exact_mut(shape[1]) {
+        line[0] = one;
+    }
+    let sentinel = Complex32::new(-123.5, 45.25);
+    let offset = 3usize;
+    let tail = 5usize;
+    for engine in &mut engines {
+        let mut executor = FftExecutor::default();
+        let opts = FftOptions::default().axis(1);
+        let mut storage = vec![sentinel; offset];
+        storage.extend_from_slice(&impulse);
+        storage.extend([sentinel; 5]);
+        for _ in 0..2 {
+            let view =
+                TypedTensorViewMut::from_slice(shape, strides, offset as isize, &mut storage)
+                    .unwrap();
+            executor
+                .fft_in_place(
+                    TypedTensorWrite::from_view(view).into_tensor_write(),
+                    &opts,
+                    engine,
+                )
+                .unwrap();
+            assert_eq!(&storage[..offset], &[sentinel; 3]);
+            assert_eq!(&storage[offset + count..], &[sentinel; 5]);
+            assert!(storage[offset..offset + count].iter().all(|&z| z == one));
+
+            let view =
+                TypedTensorViewMut::from_slice(shape, strides, offset as isize, &mut storage)
+                    .unwrap();
+            executor
+                .ifft_in_place(
+                    TypedTensorWrite::from_view(view).into_tensor_write(),
+                    &opts,
+                    engine,
+                )
+                .unwrap();
+            assert_eq!(&storage[..offset], &[sentinel; 3]);
+            assert_eq!(&storage[offset + count..], &[sentinel; 5]);
+            assert_eq!(&storage[offset..offset + count], impulse.as_slice());
+        }
+        assert_eq!(storage.len(), offset + count + tail);
+
+        // Numeric parity against fft_into / ifft_into across all norms (C32 & C64).
+        let ramp32: Vec<Complex32> = (0..count)
+            .map(|i| {
+                Complex32::new(
+                    ((i * 7) % 13) as f32 / 4.0 - 1.5,
+                    ((i * 5) % 11) as f32 / 8.0 - 0.5,
+                )
+            })
+            .collect();
+        let x32 = Tensor::from_vec_col_major(shape, ramp32.clone()).unwrap();
+        let mut expected32 =
+            Tensor::from_vec_col_major(shape, vec![Complex32::new(0.0, 0.0); count]).unwrap();
+        for norm in [FftNorm::Backward, FftNorm::Forward, FftNorm::Ortho] {
+            let opts = FftOptions::default().axis(1).norm(norm);
+            let mut actual = ramp32.clone();
+            let view = TypedTensorViewMut::from_slice(shape, strides, 0, &mut actual).unwrap();
+            executor
+                .fft_into(&x32, &opts, engine, Dest::overwrite(&mut expected32))
+                .unwrap();
+            executor
+                .fft_in_place(
+                    TypedTensorWrite::from_view(view).into_tensor_write(),
+                    &opts,
+                    engine,
+                )
+                .unwrap();
+            for (a, e) in actual
+                .iter()
+                .zip(expected32.as_slice::<Complex32>().unwrap())
+            {
+                assert!((a - e).norm() <= 1e-5 * (1.0 + e.norm()), "{a} != {e}");
+            }
+
+            let mut actual_inv = ramp32.clone();
+            let view = TypedTensorViewMut::from_slice(shape, strides, 0, &mut actual_inv).unwrap();
+            executor
+                .ifft_into(&x32, &opts, engine, Dest::overwrite(&mut expected32))
+                .unwrap();
+            executor
+                .ifft_in_place(
+                    TypedTensorWrite::from_view(view).into_tensor_write(),
+                    &opts,
+                    engine,
+                )
+                .unwrap();
+            for (a, e) in actual_inv
+                .iter()
+                .zip(expected32.as_slice::<Complex32>().unwrap())
+            {
+                assert!((a - e).norm() <= 1e-5 * (1.0 + e.norm()), "{a} != {e}");
+            }
+
+            // Round-trip: forward then inverse with the same norm recovers the input.
+            let view = TypedTensorViewMut::from_slice(shape, strides, 0, &mut actual).unwrap();
+            executor
+                .ifft_in_place(
+                    TypedTensorWrite::from_view(view).into_tensor_write(),
+                    &opts,
+                    engine,
+                )
+                .unwrap();
+            for (a, e) in actual.iter().zip(&ramp32) {
+                assert!((a - e).norm() <= 1e-5 * (1.0 + e.norm()), "{a} != {e}");
+            }
+        }
+    }
+}

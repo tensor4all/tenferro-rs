@@ -4,7 +4,7 @@
 //!
 //! A hook is a provider contract, not a user spelling: users call the grammar of
 //! [`crate::FftOps`]. The trait is reachable here and not from the crate root or
-//! the prelude, and a new hook name must be `op` + `_read` [`_into` [`_accum`]]
+//! the prelude, and a new hook name must be `op` + `_read` \[`_into` \[`_accum`\]\]
 //! (`scripts/check-api-added-names.py`).
 
 use std::fmt;
