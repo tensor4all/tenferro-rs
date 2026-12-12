@@ -153,9 +153,9 @@ checksum = "1c133bc6a41be0d194c306b5506d15e6feeea7b1d6604bd3f8310dfb2ca96486"
 
 [[package]]
 name = "colmat"
-version = "0.35.0"
+version = "0.36.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "b84b3b371f003d4211a65ae1d092f9c6db09ca810bd7ff78e4933fb368d4f910"
+checksum = "8ac219f3025e58c5242235905a33584b763120a2f32d2f179b0977b2a90fc15c"
 dependencies = [
  "bytemuck",
  "colmat-traits",
@@ -199,9 +199,9 @@ checksum = "450efd17194c59515cc81b1eb553d98c59e407c095a918c84aefbd71bec1eecc"
 
 [[package]]
 name = "cpueinsum"
-version = "0.19.0"
+version = "0.20.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "ca45f6114c344803b00f47f5f9075c152c229860749e2e842aba2b9c28f51af0"
+checksum = "d1d79ce8f24832c3d2c0b7fc09f5bbcfc907206038d5f7894270ecba48e8a951"
 dependencies = [
  "num-complex",
  "strided-view",
@@ -1395,9 +1395,9 @@ dependencies = [
 
 [[package]]
 name = "tcontract"
-version = "0.21.0"
+version = "0.22.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "edf31c87032af13f144219552fc7951443c51f909d86e586ea3754f7f4e8900c"
+checksum = "7accab81acc273f8853d0f0bb1d2ba3063d52315b4098a1472b1967f6340e9a2"
 dependencies = [
  "colmat",
  "num-complex",
@@ -1416,9 +1416,9 @@ dependencies = [
 
 [[package]]
 name = "tcontract-exec"
-version = "0.16.0"
+version = "0.17.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "2249cc6ea25a8c72edcb8e613d99abdf0dd1cbd2a227f24558354b45949bca72"
+checksum = "8d32ff75c182ffe17049946331efa33e358c25b4846dc6e55d3114d6b4203f8d"
 dependencies = [
  "colmat",
  "t4a-cost",
