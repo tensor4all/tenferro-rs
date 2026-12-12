@@ -142,11 +142,11 @@ pub(crate) struct CudaRuntimeState {
     /// `DeviceAllocator::close` before destroying the stream) only after `synchronize()` proves
     /// the stream drained, and leaks it otherwise.
     pub(crate) runtime: std::mem::ManuallyDrop<Mutex<t4a_cuda_runtime::Runtime>>,
-    /// The coalescing VMM caching allocator (`t4a_cuda_runtime::CachingAllocator`), `Some` when
-    /// `TENFERRO_CUDA_ALLOCATOR=vmm` selected it at open (#3030); `None` keeps the old
-    /// `CUmemoryPool`. [`CudaRuntimeState::drop`] drops `runtime` on the proved-drain path
-    /// before this handle drops, and leaks both `runtime` and this handle when drain is
-    /// unproven.
+    /// The coalescing VMM caching allocator (`t4a_cuda_runtime::CachingAllocator`), `Some` under
+    /// the default `vmm` allocator when the device supports VMM (#3030); `None` under
+    /// `TENFERRO_CUDA_ALLOCATOR=pool` or when a device without VMM support fell back to
+    /// `CUmemoryPool`. [`CudaRuntimeState::drop`] drops `runtime` on the proved-drain path before
+    /// this handle drops, and leaks both `runtime` and this handle when drain is unproven.
     pub(crate) caching_allocator: Option<Arc<t4a_cuda_runtime::CachingAllocator>>,
     pub(crate) device_id: CudaDeviceId,
     pub(crate) device_info: CudaDeviceInfo,
@@ -449,15 +449,17 @@ impl CudaRuntime {
     ///
     /// # Errors
     ///
-    /// [`CudaDeviceError`] when the device is unknown or the driver cannot open it.
+    /// [`CudaDeviceError`] when `TENFERRO_CUDA_ALLOCATOR` is invalid, the device is unknown, or
+    /// the driver cannot open it.
     #[doc(hidden)]
     pub fn new(device_id: CudaDeviceId) -> Result<CudaRuntime, CudaDeviceError> {
+        let choice = crate::cuda::vmm::configured_choice(device_id)?;
         let total_memory = crate::cuda::cuda_devices()?
             .iter()
             .find(|info| info.id() == device_id)
             .map(crate::cuda::CudaDeviceInfo::total_memory_bytes)
             .unwrap_or(0);
-        let mut runtime = Self::with_config(device_id, default_config(total_memory))?;
+        let mut runtime = Self::with_allocator(device_id, default_config(total_memory), choice)?;
         apply_artifact_cache_bound(&mut runtime, |name| std::env::var_os(name));
         Ok(runtime)
     }
@@ -469,19 +471,21 @@ impl CudaRuntime {
     ///
     /// # Errors
     ///
-    /// [`CudaDeviceError`] when the device is unknown, the configuration is invalid, or
-    /// the driver cannot open the device.
+    /// [`CudaDeviceError`] when `TENFERRO_CUDA_ALLOCATOR` is invalid, the device is unknown, the
+    /// configuration is invalid, or the driver cannot open the device.
     #[doc(hidden)]
     pub fn with_config(
         device_id: CudaDeviceId,
         config: t4a_cuda_runtime::Config,
     ) -> Result<CudaRuntime, CudaDeviceError> {
-        Self::with_allocator(device_id, config, crate::cuda::vmm::configured_choice())
+        let choice = crate::cuda::vmm::configured_choice(device_id)?;
+        Self::with_allocator(device_id, config, choice)
     }
 
-    /// [`CudaRuntime::with_config`] with the allocator choice (default `CUmemoryPool`, or
-    /// `t4a_cuda_runtime::CachingAllocator` for `AllocatorChoice::Vmm`) supplied explicitly
-    /// instead of read from `TENFERRO_CUDA_ALLOCATOR`.
+    /// [`CudaRuntime::with_config`] with the allocator choice (`AllocatorChoice::Default` for the
+    /// default `vmm`-with-fallback path, `AllocatorChoice::Vmm` to require
+    /// `t4a_cuda_runtime::CachingAllocator`, or `AllocatorChoice::Pool` for `CUmemoryPool`)
+    /// supplied explicitly instead of read from `TENFERRO_CUDA_ALLOCATOR`.
     pub(crate) fn with_allocator(
         device_id: CudaDeviceId,
         config: t4a_cuda_runtime::Config,
@@ -1066,28 +1070,34 @@ impl CudaRuntime {
 
     /// Idle device memory the allocation pool keeps mapped before returning it to the driver.
     ///
-    /// Reported next to [`Self::stats`] because it is the bound the pool's retained bytes obey
-    /// (`PERFORMANCE_TIPS.md`, Cache Ownership): raise it with
+    /// Reported next to [`Self::stats`] because under `CUmemoryPool` it is the bound the pool's
+    /// retained bytes obey (`PERFORMANCE_TIPS.md`, Cache Ownership): raise it with
     /// `TENFERRO_CUDA_POOL_RELEASE_MIB` when a working set of live buffers exceeds it, which is
-    /// what made every eager 3072^3 output allocation re-map its pages (#2381).
+    /// what made every eager 3072^3 output allocation re-map its pages (#2381). Under `vmm`
+    /// (`t4a_cuda_runtime::CachingAllocator`, whether selected by default or via explicit
+    /// `TENFERRO_CUDA_ALLOCATOR=vmm`), no `CUmemoryPool` is created, so this value is stored and
+    /// inert.
     #[doc(hidden)]
     pub fn pool_release_threshold_bytes(&self) -> usize {
         self.inner.pool_release_threshold
     }
 
-    /// Return idle pool memory above `keep_bytes` to the driver now.
+    /// Return idle device memory above `keep_bytes` to the driver now.
     ///
-    /// Under the default `CUmemoryPool`, the pool trims itself at the threshold recorded by
-    /// [`Self::pool_release_threshold_bytes`]; this is the explicit clear that a caller uses to
-    /// give device memory back, for example before handing the device to another library.
-    /// Under `TENFERRO_CUDA_ALLOCATOR=vmm`, `keep_bytes == 0` empties the caching allocator
-    /// through `CachingAllocator::empty_cache`; non-zero `keep_bytes` is rejected because
-    /// `CachingAllocator` has no partial-keep trim.
+    /// Under the `vmm` caching allocator (`t4a_cuda_runtime::CachingAllocator`, whether selected by
+    /// default or via explicit `TENFERRO_CUDA_ALLOCATOR=vmm`), `keep_bytes == 0` empties the
+    /// caching allocator through `CachingAllocator::empty_cache`, and `keep_bytes > 0` returns
+    /// [`CudaDeviceError::Initialization`] (wrapping `Unsupported`) because `CachingAllocator` has
+    /// no partial-keep trim. Under `TENFERRO_CUDA_ALLOCATOR=pool` (or when a device without VMM
+    /// support falls back to `CUmemoryPool`), the pool trims itself at the threshold recorded by
+    /// [`Self::pool_release_threshold_bytes`] and this method trims idle memory down to
+    /// `keep_bytes`, for example before handing the device to another library.
     ///
     /// # Errors
     ///
-    /// [`CudaDeviceError::Initialization`] when the driver refuses the trim or when
-    /// `keep_bytes > 0` is requested under `TENFERRO_CUDA_ALLOCATOR=vmm`.
+    /// [`CudaDeviceError::Initialization`] when `keep_bytes > 0` is requested under the `vmm`
+    /// caching allocator (default or explicit `TENFERRO_CUDA_ALLOCATOR=vmm`; partial-keep trim is
+    /// unsupported), or when the driver refuses the trim.
     #[doc(hidden)]
     pub fn trim_pool(&self, keep_bytes: usize) -> Result<(), CudaDeviceError> {
         let mut guard = self.submit();

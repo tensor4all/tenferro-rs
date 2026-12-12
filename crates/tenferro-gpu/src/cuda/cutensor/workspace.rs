@@ -3,10 +3,10 @@
 //!
 //! **Lifetime.** A contraction borrows its workspace from the runtime's active device allocator
 //! when it runs and gives it back when it has been enqueued: [`run_with_workspace`] owns the
-//! buffer for exactly one launch and drops it afterwards. Under the default `CUmemoryPool`,
-//! dropping enqueues `cuMemFreeAsync` on the runtime's one stream after the `cutensorContract`
-//! that used it; under `TENFERRO_CUDA_ALLOCATOR=vmm`, dropping returns the block to
-//! `CachingAllocator`'s per-stream cache in stream order with no driver free. Either way, the
+//! buffer for exactly one launch and drops it afterwards. Under the default `vmm` allocator,
+//! dropping returns the block to `CachingAllocator`'s per-stream cache in stream order with no
+//! driver free; under `TENFERRO_CUDA_ALLOCATOR=pool`, dropping enqueues `cuMemFreeAsync` on the
+//! runtime's one stream after the `cutensorContract` that used it. Either way, the
 //! release is ordered after the launch and the active allocator can hand the bytes to the next
 //! call. The handle keeps no workspace between calls; only the plan cache (host-side cuTENSOR
 //! handles and the bytes each call of a plan borrows) outlives a call.
@@ -215,9 +215,10 @@ pub(crate) trait WorkspacePool {
 /// `launch` receives `None` for a zero-byte limit (the library takes a null workspace then), and
 /// otherwise a buffer of at least `bytes`, so a plan never runs against less than the limit it
 /// was created with. The buffer is dropped when `launch` returns, success or failure: in
-/// production that enqueues `cuMemFreeAsync` after the launch on the same stream under the
-/// default `CUmemoryPool`, or returns the block to `CachingAllocator`'s per-stream cache in
-/// stream order with no driver free under `TENFERRO_CUDA_ALLOCATOR=vmm`.
+/// production that returns the block to `CachingAllocator`'s per-stream cache in stream order
+/// with no driver free under the `vmm` allocator, or enqueues `cuMemFreeAsync` after the launch on
+/// the same stream under `TENFERRO_CUDA_ALLOCATOR=pool` or when a VMM-less device falls back to
+/// `CUmemoryPool` on the unset default path (see `RuntimePool` in `cuda/cutensor.rs`).
 ///
 /// # Errors
 ///
