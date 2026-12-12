@@ -4,8 +4,8 @@ use std::cell::RefCell;
 use std::rc::Rc;
 
 use super::{
-    available_bytes, call_bytes, plan_limit, run_with_workspace, trace_line, Fallback, FallbackLog,
-    Limit, WorkspacePool,
+    available_bytes, call_bytes, plan_limit, run_with_workspace, run_with_workspace_then_output,
+    trace_line, Fallback, FallbackLog, Limit, WorkspacePool,
 };
 use crate::cuda::pool_trace::Counters;
 
@@ -466,4 +466,620 @@ fn the_requirement_is_what_the_launch_runs_against_and_what_the_pool_hands_out()
             Event::Release { id: 0 },
         ]
     );
+}
+
+const KIB: u64 = 1 << 10;
+const MIB: u64 = 1 << 20;
+const GIB: u64 = 1 << 30;
+const TENSOR_8G: u64 = 8 * GIB;
+/// `CUTENSOR_PLAN_REQUIRED_WORKSPACE` from the #3030 n30m14 step-159 contraction: `8 GiB + 32 KiB`.
+const CUTENSOR_WS_8G: u64 = TENSOR_8G + 32 * KIB;
+const SMALL_WS: u64 = 32 * MIB;
+const LARGE_PAGE: u64 = 20 * MIB;
+const MIN_SPLIT: u64 = 512;
+const A100_RESERVE: u64 = 90 * GIB;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum AllocRole {
+    Workspace,
+    Output,
+    Auxiliary,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum OrderEvent {
+    Alloc { role: AllocRole, bytes: u64 },
+    Launch { workspace: Option<u64>, output: u64 },
+    Free { role: AllocRole, bytes: u64 },
+}
+
+#[derive(Debug, Clone, Copy)]
+struct SegmentBlock {
+    offset: u64,
+    size: u64,
+    allocated: bool,
+}
+
+struct SegmentState {
+    va_reserve: u64,
+    mapped_bytes: u64,
+    segment_expansions: usize,
+    blocks: Vec<SegmentBlock>,
+    events: Vec<OrderEvent>,
+    shortfall: u64,
+}
+
+impl SegmentState {
+    fn new(va_reserve: u64) -> Self {
+        Self {
+            va_reserve,
+            mapped_bytes: 0,
+            segment_expansions: 0,
+            blocks: Vec::new(),
+            events: Vec::new(),
+            shortfall: 0,
+        }
+    }
+
+    fn round_up(bytes: u64, align: u64) -> u64 {
+        let rem = bytes % align;
+        if rem == 0 {
+            bytes
+        } else {
+            bytes + (align - rem)
+        }
+    }
+
+    fn expandable_size(&self, index: usize) -> u64 {
+        let block = self.blocks[index];
+        if index + 1 == self.blocks.len() {
+            block.size + self.va_reserve.saturating_sub(self.mapped_bytes)
+        } else {
+            block.size
+        }
+    }
+
+    fn split_and_take(&mut self, index: usize, req: u64) -> u64 {
+        let block = self.blocks[index];
+        let remaining = block.size - req;
+        self.blocks[index].allocated = true;
+        if remaining >= MIN_SPLIT {
+            self.blocks[index].size = req;
+            self.blocks.insert(
+                index + 1,
+                SegmentBlock {
+                    offset: block.offset + req,
+                    size: remaining,
+                    allocated: false,
+                },
+            );
+        }
+        block.offset
+    }
+
+    fn alloc(&mut self, role: AllocRole, bytes: u64) -> Result<(u64, u64), String> {
+        let req = Self::round_up(bytes.max(MIN_SPLIT), MIN_SPLIT);
+        // Best-fit over free blocks with PyTorch's `expandable_size` walk: prefer a bounded block
+        // over a smaller expandable tail so the tail stays contiguous for growth.
+        let mut candidates: Vec<usize> = self
+            .blocks
+            .iter()
+            .enumerate()
+            .filter(|(_, b)| !b.allocated && b.size >= req)
+            .map(|(idx, _)| idx)
+            .collect();
+        candidates.sort_by_key(|&idx| (self.blocks[idx].size, self.blocks[idx].offset));
+        let picked = if candidates.is_empty() {
+            None
+        } else {
+            let mut cur = candidates[0];
+            for &next in &candidates[1..] {
+                if self.expandable_size(next) < self.expandable_size(cur) {
+                    cur = next;
+                } else {
+                    break;
+                }
+            }
+            Some(cur)
+        };
+        let offset = if let Some(idx) = picked {
+            self.split_and_take(idx, req)
+        } else {
+            // No existing free block fits: extend the expandable tail in 20 MiB large pages.
+            let tail_free = self
+                .blocks
+                .last()
+                .filter(|b| !b.allocated)
+                .map_or(0, |b| b.size);
+            let need = req - tail_free;
+            let add_pages = Self::round_up(need, LARGE_PAGE);
+            assert!(
+                self.mapped_bytes + add_pages <= self.va_reserve,
+                "simulated segment reserve exceeded"
+            );
+            self.mapped_bytes += add_pages;
+            self.segment_expansions += 1;
+            let idx = if self.blocks.last().is_some_and(|b| !b.allocated) {
+                let last = self.blocks.len() - 1;
+                self.blocks[last].size += add_pages;
+                last
+            } else {
+                let offset = self.mapped_bytes - add_pages;
+                self.blocks.push(SegmentBlock {
+                    offset,
+                    size: add_pages,
+                    allocated: false,
+                });
+                self.blocks.len() - 1
+            };
+            self.split_and_take(idx, req)
+        };
+        self.events.push(OrderEvent::Alloc { role, bytes });
+        Ok((offset, bytes))
+    }
+
+    fn free(&mut self, role: AllocRole, offset: u64, bytes: u64) {
+        let idx = self
+            .blocks
+            .iter()
+            .position(|b| b.offset == offset && b.allocated)
+            .expect("allocated block must exist");
+        self.blocks[idx].allocated = false;
+        self.events.push(OrderEvent::Free { role, bytes });
+        if idx + 1 < self.blocks.len() && !self.blocks[idx + 1].allocated {
+            let next_size = self.blocks.remove(idx + 1).size;
+            self.blocks[idx].size += next_size;
+        }
+        if idx > 0 && !self.blocks[idx - 1].allocated {
+            let cur_size = self.blocks.remove(idx).size;
+            self.blocks[idx - 1].size += cur_size;
+        }
+    }
+
+    fn live_allocations(&self) -> usize {
+        self.blocks.iter().filter(|b| b.allocated).count()
+    }
+}
+
+/// Host model of a single shared expandable-segment caching allocator (PyTorch /
+/// `t4a-cuda-runtime::CachingAllocator` large-pool rules) that records allocation order and sizes
+/// and implements [`WorkspacePool`] for [`run_with_workspace_then_output`].
+#[derive(Clone)]
+struct RecordingSegmentAllocator {
+    state: Rc<RefCell<SegmentState>>,
+}
+
+struct SegmentHandle {
+    role: AllocRole,
+    offset: u64,
+    bytes: u64,
+    reported_len: u64,
+    state: Rc<RefCell<SegmentState>>,
+}
+
+impl Drop for SegmentHandle {
+    fn drop(&mut self) {
+        self.state
+            .borrow_mut()
+            .free(self.role, self.offset, self.bytes);
+    }
+}
+
+impl RecordingSegmentAllocator {
+    fn new(va_reserve: u64) -> Self {
+        Self {
+            state: Rc::new(RefCell::new(SegmentState::new(va_reserve))),
+        }
+    }
+
+    fn alloc(&self, role: AllocRole, bytes: u64) -> Result<SegmentHandle, String> {
+        let (offset, allocated) = self.state.borrow_mut().alloc(role, bytes)?;
+        Ok(SegmentHandle {
+            role,
+            offset,
+            bytes: allocated,
+            reported_len: allocated,
+            state: Rc::clone(&self.state),
+        })
+    }
+
+    fn record_launch(&self, workspace: Option<&SegmentHandle>, output: &SegmentHandle) {
+        self.state.borrow_mut().events.push(OrderEvent::Launch {
+            workspace: workspace.map(|b| b.bytes),
+            output: output.bytes,
+        });
+    }
+
+    fn reserved_bytes(&self) -> u64 {
+        self.state.borrow().mapped_bytes
+    }
+
+    fn segment_expansions(&self) -> usize {
+        self.state.borrow().segment_expansions
+    }
+
+    fn live_allocations(&self) -> usize {
+        self.state.borrow().live_allocations()
+    }
+
+    fn take_events(&self) -> Vec<OrderEvent> {
+        std::mem::take(&mut self.state.borrow_mut().events)
+    }
+
+    fn set_shortfall(&self, shortfall: u64) {
+        self.state.borrow_mut().shortfall = shortfall;
+    }
+}
+
+impl WorkspacePool for RecordingSegmentAllocator {
+    type Buffer = SegmentHandle;
+    type Error = String;
+
+    fn take(&mut self, bytes: u64) -> Result<SegmentHandle, String> {
+        let mut handle = self.alloc(AllocRole::Workspace, bytes)?;
+        let shortfall = self.state.borrow().shortfall;
+        handle.reported_len = bytes.saturating_sub(shortfall);
+        Ok(handle)
+    }
+
+    fn len(buffer: &SegmentHandle) -> u64 {
+        buffer.reported_len
+    }
+
+    fn too_small(needed: u64, got: u64) -> String {
+        format!("needed {needed}, got {got}")
+    }
+}
+
+#[test]
+fn workspace_is_borrowed_before_output_allocation_and_released_on_every_exit_path() {
+    let mut alloc = RecordingSegmentAllocator::new(A100_RESERVE);
+    let output_alloc = alloc.clone();
+    let launch_alloc = alloc.clone();
+
+    let output = run_with_workspace_then_output(
+        &mut alloc,
+        CUTENSOR_WS_8G,
+        || output_alloc.alloc(AllocRole::Output, TENSOR_8G),
+        |workspace, output| {
+            launch_alloc.record_launch(workspace, output);
+            Ok(())
+        },
+        |error| error,
+    )
+    .expect("workspace-first contraction should succeed");
+
+    // Workspace (8 GiB + 32 KiB) is requested strictly before output (8 GiB), and released
+    // immediately after the launch while the output stays live.
+    assert_eq!(
+        alloc.take_events(),
+        vec![
+            OrderEvent::Alloc {
+                role: AllocRole::Workspace,
+                bytes: CUTENSOR_WS_8G,
+            },
+            OrderEvent::Alloc {
+                role: AllocRole::Output,
+                bytes: TENSOR_8G,
+            },
+            OrderEvent::Launch {
+                workspace: Some(CUTENSOR_WS_8G),
+                output: TENSOR_8G,
+            },
+            OrderEvent::Free {
+                role: AllocRole::Workspace,
+                bytes: CUTENSOR_WS_8G,
+            },
+        ]
+    );
+    assert_eq!(alloc.live_allocations(), 1);
+    drop(output);
+    assert_eq!(alloc.live_allocations(), 0);
+    alloc.take_events();
+
+    // Error exit path 1: output allocation fails -> workspace is handed back and launch never runs.
+    let err = run_with_workspace_then_output::<_, SegmentHandle, String>(
+        &mut alloc,
+        CUTENSOR_WS_8G,
+        || Err("simulated output OOM".to_owned()),
+        |_, _| unreachable!("launch must not run when output allocation fails"),
+        |error| error,
+    );
+    assert_eq!(err.err().as_deref(), Some("simulated output OOM"));
+    assert_eq!(alloc.live_allocations(), 0);
+    assert_eq!(
+        alloc.take_events(),
+        vec![
+            OrderEvent::Alloc {
+                role: AllocRole::Workspace,
+                bytes: CUTENSOR_WS_8G,
+            },
+            OrderEvent::Free {
+                role: AllocRole::Workspace,
+                bytes: CUTENSOR_WS_8G,
+            },
+        ]
+    );
+
+    // Error exit path 2: launch fails -> both output and workspace are released.
+    let output_alloc = alloc.clone();
+    let launch_alloc = alloc.clone();
+    let err = run_with_workspace_then_output(
+        &mut alloc,
+        CUTENSOR_WS_8G,
+        || output_alloc.alloc(AllocRole::Output, TENSOR_8G),
+        |workspace, output| {
+            launch_alloc.record_launch(workspace, output);
+            Err("simulated cutensorContract failure".to_owned())
+        },
+        |error| error,
+    );
+    assert_eq!(
+        err.err().as_deref(),
+        Some("simulated cutensorContract failure")
+    );
+    assert_eq!(alloc.live_allocations(), 0);
+    assert_eq!(
+        alloc.take_events(),
+        vec![
+            OrderEvent::Alloc {
+                role: AllocRole::Workspace,
+                bytes: CUTENSOR_WS_8G,
+            },
+            OrderEvent::Alloc {
+                role: AllocRole::Output,
+                bytes: TENSOR_8G,
+            },
+            OrderEvent::Launch {
+                workspace: Some(CUTENSOR_WS_8G),
+                output: TENSOR_8G,
+            },
+            OrderEvent::Free {
+                role: AllocRole::Output,
+                bytes: TENSOR_8G,
+            },
+            OrderEvent::Free {
+                role: AllocRole::Workspace,
+                bytes: CUTENSOR_WS_8G,
+            },
+        ]
+    );
+
+    // Error exit path 3: undersized workspace -> workspace released, output never allocated.
+    alloc.set_shortfall(1);
+    let err = run_with_workspace_then_output::<_, SegmentHandle, String>(
+        &mut alloc,
+        CUTENSOR_WS_8G,
+        || unreachable!("output must not be allocated when workspace is too small"),
+        |_, _| unreachable!("launch must not run when workspace is too small"),
+        |error| error,
+    );
+    assert_eq!(
+        err.err().as_deref(),
+        Some("needed 8589967360, got 8589967359")
+    );
+    assert_eq!(alloc.live_allocations(), 0);
+    alloc.set_shortfall(0);
+    alloc.take_events();
+
+    // Zero workspace skips borrowing and still allocates output + runs launch with `None`.
+    let output_alloc = alloc.clone();
+    let launch_alloc = alloc.clone();
+    let zero_out = run_with_workspace_then_output(
+        &mut alloc,
+        0,
+        || output_alloc.alloc(AllocRole::Output, TENSOR_8G),
+        |workspace, output| {
+            launch_alloc.record_launch(workspace, output);
+            Ok(())
+        },
+        |error| error,
+    )
+    .expect("zero-workspace contraction should succeed");
+    assert_eq!(
+        alloc.take_events(),
+        vec![
+            OrderEvent::Alloc {
+                role: AllocRole::Output,
+                bytes: TENSOR_8G,
+            },
+            OrderEvent::Launch {
+                workspace: None,
+                output: TENSOR_8G,
+            },
+        ]
+    );
+    drop(zero_out);
+    assert_eq!(alloc.live_allocations(), 0);
+}
+
+#[test]
+fn workspace_first_keeps_32kib_short_hole_and_step159_trace_flat() {
+    // Part 1: Direct 32 KiB-short hole scenario.
+    // Lay out an exact 24,580 MiB (1,229 x 20 MiB) segment with:
+    //   - [0 .. 4 MiB - 32 KiB]              pinned prologue
+    //   - [4 MiB - 32 KiB .. 8 GiB + 4 MiB]  8 GiB + 32 KiB bounded free hole
+    //   - [8 GiB + 4 MiB .. 16 GiB + 4 MiB]  8 GiB live input tensor
+    //   - [16 GiB + 4 MiB .. 24 GiB + 4 MiB] 8 GiB expandable tail (32 KiB short of workspace!)
+    let run_single_step_hole = |workspace_first: bool| -> (u64, usize, Vec<OrderEvent>) {
+        let mut alloc = RecordingSegmentAllocator::new(A100_RESERVE);
+        let _pin0 = alloc
+            .alloc(AllocRole::Auxiliary, 4 * MIB - 32 * KIB)
+            .unwrap();
+        let hole = alloc.alloc(AllocRole::Auxiliary, CUTENSOR_WS_8G).unwrap();
+        let _live = alloc.alloc(AllocRole::Auxiliary, TENSOR_8G).unwrap();
+        let tail = alloc.alloc(AllocRole::Auxiliary, TENSOR_8G).unwrap();
+        assert_eq!(alloc.reserved_bytes(), 24_580 * MIB);
+        drop(hole);
+        drop(tail);
+        let expansions_before = alloc.segment_expansions();
+        alloc.take_events();
+
+        let output = if workspace_first {
+            let output_alloc = alloc.clone();
+            let launch_alloc = alloc.clone();
+            run_with_workspace_then_output(
+                &mut alloc,
+                CUTENSOR_WS_8G,
+                || output_alloc.alloc(AllocRole::Output, TENSOR_8G),
+                |workspace, output| {
+                    launch_alloc.record_launch(workspace, output);
+                    Ok(())
+                },
+                |error| error,
+            )
+            .unwrap()
+        } else {
+            let output = alloc.alloc(AllocRole::Output, TENSOR_8G).unwrap();
+            let launch_alloc = alloc.clone();
+            run_with_workspace(&mut alloc, CUTENSOR_WS_8G, |workspace| {
+                launch_alloc.record_launch(workspace, &output);
+                Ok(())
+            })
+            .unwrap();
+            output
+        };
+        let events = alloc.take_events();
+        let reserved = alloc.reserved_bytes();
+        let added_expansions = alloc.segment_expansions() - expansions_before;
+        drop(output);
+        (reserved, added_expansions, events)
+    };
+
+    // Output-first steals the 8 GiB + 32 KiB bounded hole for the 8 GiB output (expandable_size
+    // walk prefers bounded over tail), leaving the 8 GiB tail 32 KiB short for the workspace and
+    // forcing a +20 MiB segment expansion.
+    let (of_reserved, of_expansions, of_events) = run_single_step_hole(false);
+    assert_eq!(of_reserved, 24_600 * MIB);
+    assert_eq!(of_expansions, 1);
+    assert_eq!(
+        &of_events[..2],
+        &[
+            OrderEvent::Alloc {
+                role: AllocRole::Output,
+                bytes: TENSOR_8G,
+            },
+            OrderEvent::Alloc {
+                role: AllocRole::Workspace,
+                bytes: CUTENSOR_WS_8G,
+            },
+        ]
+    );
+
+    // Workspace-first via `run_with_workspace_then_output` issues the workspace request first:
+    // the 8 GiB + 32 KiB workspace takes the bounded hole and the 8 GiB output exact-fits the
+    // 8 GiB tail -> zero segment growth and zero new expansions.
+    let (wf_reserved, wf_expansions, wf_events) = run_single_step_hole(true);
+    assert_eq!(wf_reserved, 24_580 * MIB);
+    assert_eq!(wf_expansions, 0);
+    assert_eq!(
+        wf_events,
+        vec![
+            OrderEvent::Alloc {
+                role: AllocRole::Workspace,
+                bytes: CUTENSOR_WS_8G,
+            },
+            OrderEvent::Alloc {
+                role: AllocRole::Output,
+                bytes: TENSOR_8G,
+            },
+            OrderEvent::Launch {
+                workspace: Some(CUTENSOR_WS_8G),
+                output: TENSOR_8G,
+            },
+            OrderEvent::Free {
+                role: AllocRole::Workspace,
+                bytes: CUTENSOR_WS_8G,
+            },
+        ]
+    );
+
+    // Part 2: Multi-step n30m14 contraction + post-contraction transpose trace (equivalent to
+    // tensor4all/t4a-gpu-backend#24's step 158 -> 159 reproduction):
+    //   - Output-first pins the live 8 GiB tensor at [16..24 GiB], so step 159's output front-splits
+    //     [0..16 GiB] into [0..8 GiB] + [8..16 GiB] and the 8 GiB + 32 KiB workspace misses by
+    //     32 KiB, growing reserved by +6.11 GiB to 32,780 MiB (32.01 GiB).
+    //   - Workspace-first via `run_with_workspace_then_output` keeps the segment completely flat
+    //     at 25,880 MiB (25.27 GiB) with zero step-159 growth.
+    let run_n30m14_trace = |workspace_first: bool| -> (u64, u64) {
+        let mut alloc = RecordingSegmentAllocator::new(A100_RESERVE);
+        let prelude = alloc.alloc(AllocRole::Auxiliary, 1_290 * MIB).unwrap();
+        let mut live = alloc.alloc(AllocRole::Auxiliary, TENSOR_8G).unwrap();
+        drop(prelude);
+
+        let step = |alloc: &mut RecordingSegmentAllocator,
+                    live: &mut SegmentHandle,
+                    ws_bytes: u64,
+                    transpose: bool| {
+            alloc.take_events();
+            let out = if workspace_first {
+                let output_alloc = alloc.clone();
+                let launch_alloc = alloc.clone();
+                run_with_workspace_then_output(
+                    alloc,
+                    ws_bytes,
+                    || output_alloc.alloc(AllocRole::Output, TENSOR_8G),
+                    |workspace, output| {
+                        launch_alloc.record_launch(workspace, output);
+                        Ok(())
+                    },
+                    |error| error,
+                )
+                .unwrap()
+            } else {
+                let output = alloc.alloc(AllocRole::Output, TENSOR_8G).unwrap();
+                let launch_alloc = alloc.clone();
+                run_with_workspace(alloc, ws_bytes, |workspace| {
+                    launch_alloc.record_launch(workspace, &output);
+                    Ok(())
+                })
+                .unwrap();
+                output
+            };
+            let events = alloc.take_events();
+            if workspace_first {
+                assert_eq!(
+                    events[0],
+                    OrderEvent::Alloc {
+                        role: AllocRole::Workspace,
+                        bytes: ws_bytes,
+                    }
+                );
+                assert_eq!(
+                    events[1],
+                    OrderEvent::Alloc {
+                        role: AllocRole::Output,
+                        bytes: TENSOR_8G,
+                    }
+                );
+            }
+            let next_live = if transpose {
+                let tr = alloc.alloc(AllocRole::Auxiliary, TENSOR_8G).unwrap();
+                drop(out);
+                tr
+            } else {
+                out
+            };
+            *live = next_live;
+        };
+
+        step(&mut alloc, &mut live, CUTENSOR_WS_8G, false); // step 118
+        step(&mut alloc, &mut live, CUTENSOR_WS_8G, false); // step 121
+        step(&mut alloc, &mut live, SMALL_WS, false); // intermediate 8 GiB contraction
+        step(&mut alloc, &mut live, CUTENSOR_WS_8G, true); // contraction + transpose_to_labels
+        let before_step159 = alloc.reserved_bytes();
+        step(&mut alloc, &mut live, CUTENSOR_WS_8G, false); // step 159
+        let after_step159 = alloc.reserved_bytes();
+        drop(live);
+        assert_eq!(alloc.live_allocations(), 0);
+        (before_step159, after_step159)
+    };
+
+    let (of_before, of_after) = run_n30m14_trace(false);
+    assert_eq!(of_before, 25_880 * MIB);
+    assert_eq!(of_after, 32_780 * MIB);
+
+    let (wf_before, wf_after) = run_n30m14_trace(true);
+    assert_eq!(wf_before, 25_880 * MIB);
+    assert_eq!(wf_after, 25_880 * MIB);
 }
