@@ -2188,6 +2188,7 @@ host	tenferro-fft::fft_in_place	invalid_requests_are_rejected_before_any_write
 host	tenferro-fft::fft_in_place	shape_option_equal_to_the_extents_is_accepted
 host	tenferro-fft::fft_in_place	unselected_zero_extent_is_a_validated_no_op
 host	tenferro-fft::fft_in_place	wrong_dtype_rank_zero_and_strided_views_are_rejected_unchanged
+host	tenferro-fft::fft_in_place	contiguous_axis_in_place_matches_fft_into_and_round_trips
 host	tenferro-fft::in_place_allocations	multi_axis_in_place_allocates_no_grid_sized_buffer
 host	tenferro-fft	provider::tests::in_place_fft_on_a_non_cpu_engine_is_unsupported_and_leaves_data_unchanged
 host	tenferro-fft::fft_into	same_device_foreign_domain_is_rejected_before_backend_dispatch
@@ -2196,6 +2197,8 @@ host	tenferro-fft	cpu::lanes::tests::complex_lane_invalid_transform_lengths_pres
 host	tenferro-fft	cpu::lanes::tests::real_lane_span_validation_preserves_destination_and_execution_resources
 host	tenferro-fft	cpu::lanes::tests::empty_real_batches_do_not_touch_storage_or_create_plans
 host	tenferro-fft	cpu::lanes::tests::real_plan_failure_recycles_both_slabs_after_serial_and_parallel_jobs
+host	tenferro-fft	cpu::lanes::tests::contiguous_in_place_executes_directly_on_caller_lines_without_scratch_copies
+host	tenferro-fft	cpu::lanes::tests::contiguous_in_place_matches_scratch_path_across_directions_norms_and_widths
 
 host	tenferro-linalg	api::tests::into_entries::typed_f64_into_entries_match_the_allocating_entries
 host	tenferro-linalg	api::tests::into_entries::typed_complex64_into_entries_match_the_allocating_entries
