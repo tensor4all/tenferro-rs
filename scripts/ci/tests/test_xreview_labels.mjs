@@ -138,6 +138,10 @@ for (const body of [
   "isn't approved",
   "never approved",
   `not approved at head ${HEAD}`, // names this head, yet says it is not approved
+  "cannot be approved until CI passes",
+  `No one has approved at head ${HEAD}`, // names this head, yet nobody approved it
+  "None of this is approved",
+  "Nothing has been approved",
   "approved-by the reviewer",
   "pre-approved",
   "auto-approved",
@@ -148,6 +152,14 @@ for (const body of [
   });
 }
 
+test("no status for a non-approval: a non-ASCII hyphen makes a compound too", async () => {
+  // U+2010 HYPHEN and U+2011 NON-BREAKING HYPHEN join a compound; U+2013/U+2014 are punctuation dashes.
+  for (const body of [`pre\u2010approved at head ${HEAD}`, `approved\u2011by the reviewer at head ${HEAD}`]) {
+    const { statuses } = await run(commentEvent(body), { labels: [] });
+    assert.deepEqual(statuses, [], `\`${body}\` must not write a commit status`);
+  }
+});
+
 test("a real approval still wins next to a negated one", async () => {
   const { statuses } = await run(commentEvent(`Approved at head ${HEAD.slice(0, 11)}. Not approved by CI.`), {
     labels: [],
@@ -156,6 +168,40 @@ test("a real approval still wins next to a negated one", async () => {
   assert.equal(statuses[0].state, "success");
   assert.equal(statuses[0].sha, HEAD);
 });
+
+// The negation window ends at the clause boundary (including `,`, U+2013 and U+2014), so a negation in an
+// earlier clause does not veto the approval that follows it. Each must write exactly one success status.
+for (const [what, body] of [
+  ["Not a blocker. Approved at head", `Not a blocker. Approved at head ${HEAD.slice(0, 11)}.`],
+  ["Without objections: Approved at head", `Without objections: Approved at head ${HEAD.slice(0, 11)}.`],
+  ["No blockers, approved at head", `No blockers, approved at head ${HEAD}.`],
+  ["Not a blocker — approved at head", `Not a blocker \u2014 approved at head ${HEAD}.`],
+  ["Not a blocker – approved at head", `Not a blocker \u2013 approved at head ${HEAD}.`],
+  ["cannot find a problem, approved at head", `cannot find a problem, approved at head ${HEAD}`],
+]) {
+  test(`a negation in an earlier clause does not veto the approval: ${JSON.stringify(what)}`, async () => {
+    const { statuses } = await run(commentEvent(body), { labels: [] });
+    assert.equal(statuses.length, 1, "exactly one createCommitStatus call");
+    assert.equal(statuses[0].state, "success");
+    assert.equal(statuses[0].sha, HEAD);
+    assert.equal(statuses[0].description, "approved at this head");
+  });
+}
+
+// En/em dashes (U+2013/U+2014) are punctuation, not hyphen joiners, so an approval glued to one still approves.
+for (const [what, body] of [
+  ["LGTM—approved at head", `LGTM\u2014approved at head ${HEAD}.`],
+  ["LGTM–approved at head", `LGTM\u2013approved at head ${HEAD}.`],
+  ["Approved—notes are minor", "Approved\u2014notes are minor."],
+]) {
+  test(`an en/em dash next to approved is punctuation, not a compound: ${JSON.stringify(what)}`, async () => {
+    const { statuses } = await run(commentEvent(body), { labels: [] });
+    assert.equal(statuses.length, 1, "exactly one createCommitStatus call");
+    assert.equal(statuses[0].state, "success");
+    assert.equal(statuses[0].sha, HEAD);
+    assert.equal(statuses[0].description, "approved at this head");
+  });
+}
 
 test("a label alone does not mark the head approved (push still reports failure)", async () => {
   const { statuses } = await run(

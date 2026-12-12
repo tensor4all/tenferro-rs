@@ -394,6 +394,9 @@ jobs:
       - name: Test the repository rules review gate
         if: needs.policy.result == 'success' && needs.policy.outputs.run_ci_config == 'true'
         run: python3 scripts/test-repository-rules-review.py
+      - name: Test the verdict-at-head status logic
+        if: needs.policy.result == 'success' && needs.policy.outputs.run_ci_config == 'true'
+        run: node --test scripts/ci/tests/test_xreview_labels.mjs
       - name: Validate CI configuration
         if: needs.policy.result == 'success' && needs.policy.outputs.run_ci_config == 'true'
         env:
