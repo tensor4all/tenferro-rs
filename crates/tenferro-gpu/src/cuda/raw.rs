@@ -17,8 +17,9 @@
 //! - [`CudaEngine::with_raw`](super::CudaEngine::with_raw) opens a [`Session`];
 //! - [`Session::stream`] is the stream every vendor call must be enqueued on;
 //! - [`Session::tensor`] / [`Session::tensor_mut`] give the device pointers of the extension's
-//!   inputs and outputs, and [`Session::alloc_output`] / [`Session::alloc_bytes`] give outputs and
-//!   scratch;
+//!   inputs and outputs, [`Session::alloc_output`] / [`Session::alloc_bytes`] give zero-filled
+//!   outputs and scratch, and [`Session::alloc_output_uninit`] / [`Session::alloc_bytes_uninit`]
+//!   give uninitialized outputs (wrapped in [`UninitOutput`]) and scratch without `cuMemsetD8Async`;
 //! - [`CudaEngine::runtime_identity`](super::CudaEngine::runtime_identity) returns a
 //!   [`CudaRuntimeIdentity`](super::CudaRuntimeIdentity): `Clone + Eq + Hash` identity equal
 //!   only for the same opened runtime, usable as part of a plan-cache key.
@@ -139,6 +140,283 @@ impl<T> TensorMut<'_, T> {
     }
 }
 
+/// Uninitialized device storage of a typed column-major output, scoped to one [`Session`].
+///
+/// Returned by [`Session::alloc_output_uninit`] without enqueuing `cuMemsetD8Async`. This wrapper
+/// exposes only the raw device pointer, shape, and byte length — it provides no read API. Convert
+/// it into an owned [`TypedTensor<T>`] via [`UninitOutput::assume_init`] only after work enqueued
+/// on the owning session's stream has written every element.
+///
+/// Dropping an `UninitOutput` without calling [`assume_init`](Self::assume_init) frees the
+/// underlying device allocation through the same stream-ordered storage path as
+/// [`Session::alloc_output`].
+///
+/// # Examples
+///
+/// ```
+/// # fn main() -> Result<(), Box<dyn std::error::Error>> {
+/// use tenferro_gpu::cuda::{
+///     download_tensor, gpu_available, upload_tensor, CudaDeviceId, CudaEngine,
+/// };
+/// use tenferro_tensor::Tensor;
+///
+/// if gpu_available() {
+///     let mut engine = CudaEngine::open(CudaDeviceId::from_ordinal(0))?;
+///     let src_host = Tensor::from_vec_col_major(vec![2, 2], vec![1.0f32, 2.0, 3.0, 4.0])?;
+///     let src = upload_tensor(engine.runtime(), &src_host)?;
+///     let output = engine.with_raw("uninit_output_example", |session| {
+///         let out = session.alloc_output_uninit::<f32>(&[2, 2])?;
+///         assert_eq!(out.shape(), &[2, 2]);
+///         let src_ref = session.tensor(src.as_typed::<f32>().ok_or_else(|| {
+///             tenferro_tensor::Error::runtime_state("uninit_output_example", "expected f32")
+///         })?)?;
+///         // SAFETY: `out` and `src_ref` are distinct allocations of this session with equal byte
+///         // lengths, and the copy writes every element of `out` on `session.stream()`.
+///         unsafe {
+///             session.copy_bytes(
+///                 out.raw_ptr(),
+///                 src_ref.raw_ptr(),
+///                 out.byte_len(),
+///                 "uninit_output_example",
+///             )?;
+///             out.assume_init()
+///         }
+///     })?;
+///     let host = download_tensor(engine.runtime(), &Tensor::from_typed(output))?;
+///     assert_eq!(host.as_slice::<f32>()?, &[1.0f32, 2.0, 3.0, 4.0]);
+/// }
+/// # Ok(())
+/// # }
+/// ```
+///
+/// An `UninitOutput` is scoped to its session and cannot escape
+/// [`CudaEngine::with_raw`](super::CudaEngine::with_raw):
+///
+/// ```compile_fail
+/// use tenferro_gpu::cuda::CudaEngine;
+///
+/// fn escape(engine: &mut CudaEngine) {
+///     let _ = engine.with_raw("escape", |session| session.alloc_output_uninit::<f32>(&[4]));
+/// }
+/// ```
+///
+/// An `UninitOutput` cannot be read as a [`TypedTensor<T>`] without calling
+/// [`assume_init`](Self::assume_init):
+///
+/// ```compile_fail
+/// use tenferro_gpu::cuda::CudaEngine;
+///
+/// fn read_uninit(engine: &mut CudaEngine) {
+///     let _ = engine.with_raw("read_uninit", |session| {
+///         let out = session.alloc_output_uninit::<f32>(&[4])?;
+///         session.download_tensor(&out, "read_uninit")
+///     });
+/// }
+/// ```
+pub struct UninitOutput<'s, T> {
+    runtime: super::CudaRuntime,
+    buffer: t4a_cuda_runtime::UninitBuffer,
+    pointer: u64,
+    shape: Vec<usize>,
+    _session: std::marker::PhantomData<&'s ()>,
+    _marker: std::marker::PhantomData<T>,
+}
+
+impl<T> std::fmt::Debug for UninitOutput<'_, T> {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("UninitOutput")
+            .field("shape", &self.shape)
+            .field("bytes", &self.buffer.len())
+            .finish_non_exhaustive()
+    }
+}
+
+impl<T> UninitOutput<'_, T> {
+    /// The output's raw device address, as a kernel launch or vendor binding takes it.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// # fn main() -> Result<(), Box<dyn std::error::Error>> {
+    /// use tenferro_gpu::cuda::{gpu_available, CudaDeviceId, CudaEngine};
+    ///
+    /// if gpu_available() {
+    ///     let mut engine = CudaEngine::open(CudaDeviceId::from_ordinal(0))?;
+    ///     engine.with_raw("uninit_raw_ptr", |session| {
+    ///         let out = session.alloc_output_uninit::<f32>(&[4])?;
+    ///         assert!(!out.raw_ptr().is_null());
+    ///         Ok(())
+    ///     })?;
+    /// }
+    /// # Ok(())
+    /// # }
+    /// ```
+    #[must_use]
+    pub fn raw_ptr(&self) -> *mut std::ffi::c_void {
+        self.pointer as usize as *mut std::ffi::c_void
+    }
+
+    /// Run `f` with the output's raw device address.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// # fn main() -> Result<(), Box<dyn std::error::Error>> {
+    /// use tenferro_gpu::cuda::{gpu_available, CudaDeviceId, CudaEngine};
+    ///
+    /// if gpu_available() {
+    ///     let mut engine = CudaEngine::open(CudaDeviceId::from_ordinal(0))?;
+    ///     engine.with_raw("uninit_with_ptr", |session| {
+    ///         let out = session.alloc_output_uninit::<f32>(&[4])?;
+    ///         let ptr = out.with_ptr(|p| p);
+    ///         assert_eq!(ptr, out.raw_ptr());
+    ///         Ok(())
+    ///     })?;
+    /// }
+    /// # Ok(())
+    /// # }
+    /// ```
+    pub fn with_ptr<R>(&self, f: impl FnOnce(*mut std::ffi::c_void) -> R) -> R {
+        f(self.raw_ptr())
+    }
+
+    /// Column-major shape of the output tensor.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// # fn main() -> Result<(), Box<dyn std::error::Error>> {
+    /// use tenferro_gpu::cuda::{gpu_available, CudaDeviceId, CudaEngine};
+    ///
+    /// if gpu_available() {
+    ///     let mut engine = CudaEngine::open(CudaDeviceId::from_ordinal(0))?;
+    ///     engine.with_raw("uninit_shape", |session| {
+    ///         let out = session.alloc_output_uninit::<f64>(&[2, 3])?;
+    ///         assert_eq!(out.shape(), &[2, 3]);
+    ///         Ok(())
+    ///     })?;
+    /// }
+    /// # Ok(())
+    /// # }
+    /// ```
+    #[must_use]
+    pub fn shape(&self) -> &[usize] {
+        &self.shape
+    }
+
+    /// Number of bytes in the device allocation.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// # fn main() -> Result<(), Box<dyn std::error::Error>> {
+    /// use tenferro_gpu::cuda::{gpu_available, CudaDeviceId, CudaEngine};
+    ///
+    /// if gpu_available() {
+    ///     let mut engine = CudaEngine::open(CudaDeviceId::from_ordinal(0))?;
+    ///     engine.with_raw("uninit_byte_len", |session| {
+    ///         let out = session.alloc_output_uninit::<f32>(&[2, 3])?;
+    ///         assert_eq!(out.byte_len(), 6 * std::mem::size_of::<f32>());
+    ///         Ok(())
+    ///     })?;
+    /// }
+    /// # Ok(())
+    /// # }
+    /// ```
+    #[must_use]
+    pub fn byte_len(&self) -> usize {
+        self.buffer.len()
+    }
+}
+
+impl<T: TensorScalar> UninitOutput<'_, T> {
+    /// Convert this uninitialized allocation into an owned [`TypedTensor<T>`].
+    ///
+    /// The returned tensor wraps the same allocation through the same storage path as
+    /// [`Session::alloc_output`], so dropping it frees the allocation in the owning session's
+    /// stream order.
+    ///
+    /// # Safety
+    ///
+    /// Every element was written by work on this session's stream before any read.
+    ///
+    /// # Errors
+    ///
+    /// [`crate::Error::Validation`] or [`crate::Error::RuntimeState`] when the column-major
+    /// tensor metadata cannot be built for `self.shape()` and the device allocation.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// # fn main() -> Result<(), Box<dyn std::error::Error>> {
+    /// use tenferro_gpu::cuda::{
+    ///     download_tensor, gpu_available, upload_tensor, CudaDeviceId, CudaEngine,
+    /// };
+    /// use tenferro_tensor::Tensor;
+    ///
+    /// if gpu_available() {
+    ///     let mut engine = CudaEngine::open(CudaDeviceId::from_ordinal(0))?;
+    ///     let src_host = Tensor::from_vec_col_major(vec![3], vec![7.0f32, 8.0, 9.0])?;
+    ///     let src = upload_tensor(engine.runtime(), &src_host)?;
+    ///     let output = engine.with_raw("assume_init_example", |session| {
+    ///         let out = session.alloc_output_uninit::<f32>(&[3])?;
+    ///         let src_ref = session.tensor(src.as_typed::<f32>().ok_or_else(|| {
+    ///             tenferro_tensor::Error::runtime_state("assume_init_example", "expected f32")
+    ///         })?)?;
+    ///         // SAFETY: `copy_bytes` writes every element of `out` on `session.stream()`
+    ///         // before any read of the returned tensor.
+    ///         unsafe {
+    ///             session.copy_bytes(
+    ///                 out.raw_ptr(),
+    ///                 src_ref.raw_ptr(),
+    ///                 out.byte_len(),
+    ///                 "assume_init_example",
+    ///             )?;
+    ///             out.assume_init()
+    ///         }
+    ///     })?;
+    ///     let host = download_tensor(engine.runtime(), &Tensor::from_typed(output))?;
+    ///     assert_eq!(host.as_slice::<f32>()?, &[7.0f32, 8.0, 9.0]);
+    /// }
+    /// # Ok(())
+    /// # }
+    /// ```
+    pub unsafe fn assume_init(self) -> crate::Result<TypedTensor<T>> {
+        // SAFETY: the caller upholds the contract that every element of this allocation was
+        // written by work on this session's stream before any read.
+        let buffer = unsafe { self.buffer.assume_init() };
+        // The returned tensor owns the allocation, so its own drop frees it — in this runtime's
+        // stream order, after any vendor call the session enqueued.
+        let storage = super::storage::fresh_storage(&self.runtime, buffer);
+        TypedTensor::<T>::from_buffer_col_major(
+            self.shape,
+            tenferro_tensor::StorageBuffer::Backend(Box::new(storage)),
+            super::transfer::placement(&self.runtime),
+        )
+    }
+}
+
+/// Validate `shape` for a compact column-major tensor of `T` and return its byte length.
+fn checked_output_bytes<T: TensorScalar>(
+    shape: &[usize],
+    op: &'static str,
+) -> crate::Result<usize> {
+    let count = shape.iter().try_fold(1usize, |product, &extent| {
+        product
+            .checked_mul(extent)
+            .ok_or_else(|| crate::Error::runtime_state(op, "the element count overflows usize"))
+    })?;
+    let bytes = count
+        .checked_mul(std::mem::size_of::<T>().max(1))
+        .ok_or_else(|| crate::Error::runtime_state(op, "the byte length overflows usize"))?;
+    tenferro_tensor::TensorLayout::<tenferro_tensor::DynRank>::compact(
+        tenferro_tensor::ShapeVec::from(shape),
+    )
+    .map_err(|error| crate::Error::runtime_state(op, error.to_string()))?;
+    Ok(bytes)
+}
+
 /// One raw scope, handed to an extension's closure.
 pub struct Session<'s> {
     runtime: super::CudaRuntime,
@@ -174,6 +452,59 @@ impl<'s> Session<'s> {
         let pointer = self
             .scope
             .register(&buffer)
+            .map_err(|error| crate::Error::runtime_state_source(op, error))?;
+        // The allocation lives as long as this handle: it moves into the scope's keepalives so the
+        // device address stays valid until the scope's completion, whatever the caller does.
+        self.scope
+            .retain(Box::new(buffer), nbytes)
+            .map_err(|error| crate::Error::runtime_state_source(op, error))?;
+        Ok(DeviceBytes {
+            pointer,
+            bytes: nbytes,
+            _session: std::marker::PhantomData,
+        })
+    }
+
+    /// Uninitialized scratch in this runtime's domain, without enqueuing `cuMemsetD8Async`.
+    ///
+    /// The returned [`DeviceBytes`] exposes only the raw device pointer and byte length; any work
+    /// on this session's stream must write bytes before reading them. The allocation stays alive
+    /// until the scope's work retires and frees in stream order, just like [`Session::alloc_bytes`].
+    ///
+    /// # Errors
+    ///
+    /// [`crate::Error::RuntimeStateSource`] when the allocation, scope registration, or keepalive
+    /// retention fails.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// # fn main() -> Result<(), Box<dyn std::error::Error>> {
+    /// use tenferro_gpu::cuda::{gpu_available, CudaDeviceId, CudaEngine};
+    ///
+    /// if gpu_available() {
+    ///     let mut engine = CudaEngine::open(CudaDeviceId::from_ordinal(0))?;
+    ///     engine.with_raw("alloc_bytes_uninit_example", |session| {
+    ///         let scratch = session.alloc_bytes_uninit(1024, "alloc_bytes_uninit_example")?;
+    ///         assert_eq!(scratch.byte_len(), 1024);
+    ///         Ok(())
+    ///     })?;
+    /// }
+    /// # Ok(())
+    /// # }
+    /// ```
+    pub fn alloc_bytes_uninit(
+        &self,
+        nbytes: usize,
+        op: &'static str,
+    ) -> crate::Result<DeviceBytes<'s>> {
+        let buffer = self
+            .scope
+            .alloc_uninit(nbytes, 256)
+            .map_err(|error| crate::Error::runtime_state_source(op, error))?;
+        let pointer = self
+            .scope
+            .register_uninit(&buffer)
             .map_err(|error| crate::Error::runtime_state_source(op, error))?;
         // The allocation lives as long as this handle: it moves into the scope's keepalives so the
         // device address stays valid until the scope's completion, whatever the caller does.
@@ -337,14 +668,7 @@ impl<'s> Session<'s> {
     /// column-major tensor of `T`.
     pub fn alloc_output<T: TensorScalar>(&self, shape: &[usize]) -> crate::Result<TypedTensor<T>> {
         const OP: &str = "cuda raw alloc_output";
-        let count = shape.iter().try_fold(1usize, |product, &extent| {
-            product
-                .checked_mul(extent)
-                .ok_or_else(|| crate::Error::runtime_state(OP, "the element count overflows usize"))
-        })?;
-        let bytes = count
-            .checked_mul(std::mem::size_of::<T>().max(1))
-            .ok_or_else(|| crate::Error::runtime_state(OP, "the byte length overflows usize"))?;
+        let bytes = checked_output_bytes::<T>(shape, OP)?;
         let buffer = self
             .scope
             .alloc_zeroed(bytes, 256)
@@ -358,6 +682,81 @@ impl<'s> Session<'s> {
             super::transfer::placement(&self.runtime),
         )
         .map_err(|error| crate::Error::runtime_state(OP, error.to_string()))
+    }
+
+    /// Uninitialized device storage of `shape` for `T`, without enqueuing `cuMemsetD8Async`.
+    ///
+    /// For outputs that a launch or vendor call on this session's stream overwrites completely
+    /// (for example a full-coverage kernel or a GEMM with `beta = 0`). The returned
+    /// [`UninitOutput`] exposes only the raw device pointer, shape, and byte length; call
+    /// [`UninitOutput::assume_init`] after every element has been written on this session's stream
+    /// to obtain an owned [`TypedTensor<T>`]. Dropping the wrapper unwritten frees the allocation
+    /// in this session's stream order.
+    ///
+    /// # Errors
+    ///
+    /// [`crate::Error::RuntimeState`] or [`crate::Error::RuntimeStateSource`] when `shape`
+    /// overflows or does not describe a valid column-major tensor of `T`, or when the device
+    /// allocation or scope registration fails.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// # fn main() -> Result<(), Box<dyn std::error::Error>> {
+    /// use tenferro_gpu::cuda::{
+    ///     download_tensor, gpu_available, upload_tensor, CudaDeviceId, CudaEngine,
+    /// };
+    /// use tenferro_tensor::Tensor;
+    ///
+    /// if gpu_available() {
+    ///     let mut engine = CudaEngine::open(CudaDeviceId::from_ordinal(0))?;
+    ///     let src_host = Tensor::from_vec_col_major(vec![2, 3], vec![1.0f32; 6])?;
+    ///     let src = upload_tensor(engine.runtime(), &src_host)?;
+    ///     let output = engine.with_raw("alloc_output_uninit_example", |session| {
+    ///         let out = session.alloc_output_uninit::<f32>(&[2, 3])?;
+    ///         let src_ref = session.tensor(src.as_typed::<f32>().ok_or_else(|| {
+    ///             tenferro_tensor::Error::runtime_state("alloc_output_uninit_example", "expected f32")
+    ///         })?)?;
+    ///         // SAFETY: `copy_bytes` writes every element of `out` on `session.stream()`
+    ///         // before any read.
+    ///         unsafe {
+    ///             session.copy_bytes(
+    ///                 out.raw_ptr(),
+    ///                 src_ref.raw_ptr(),
+    ///                 out.byte_len(),
+    ///                 "alloc_output_uninit_example",
+    ///             )?;
+    ///             out.assume_init()
+    ///         }
+    ///     })?;
+    ///     let host = download_tensor(engine.runtime(), &Tensor::from_typed(output))?;
+    ///     assert_eq!(host.as_slice::<f32>()?, &[1.0f32; 6]);
+    /// }
+    /// # Ok(())
+    /// # }
+    /// ```
+    pub fn alloc_output_uninit<T: TensorScalar>(
+        &self,
+        shape: &[usize],
+    ) -> crate::Result<UninitOutput<'s, T>> {
+        const OP: &str = "cuda raw alloc_output_uninit";
+        let bytes = checked_output_bytes::<T>(shape, OP)?;
+        let buffer = self
+            .scope
+            .alloc_uninit(bytes, 256)
+            .map_err(|error| crate::Error::runtime_state_source(OP, error))?;
+        let pointer = self
+            .scope
+            .register_uninit(&buffer)
+            .map_err(|error| crate::Error::runtime_state_source(OP, error))?;
+        Ok(UninitOutput {
+            runtime: self.runtime.clone(),
+            buffer,
+            pointer,
+            shape: shape.to_vec(),
+            _session: std::marker::PhantomData,
+            _marker: std::marker::PhantomData,
+        })
     }
 
     /// A read-only device view of `tensor`.
@@ -840,3 +1239,6 @@ impl<T: std::fmt::Debug> std::fmt::Debug for CudaResourceGuard<'_, T> {
         self.entry.fmt(formatter)
     }
 }
+
+#[cfg(test)]
+mod tests;

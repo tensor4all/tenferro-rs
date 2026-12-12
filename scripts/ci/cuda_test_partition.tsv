@@ -1357,6 +1357,7 @@ host	tenferro-gpu	cuda::foreign_module::tests::per_runtime_cache_hits_in_memory_
 host	tenferro-gpu	cuda::foreign_module::tests::persistent_cache_serves_second_cache_instance_without_compiling
 host	tenferro-gpu	cuda::foreign_module::tests::persistent_cache_shares_lru_bound_with_catalogue_images
 host	tenferro-gpu	cuda::foreign_module::tests::sha256_matches_standard_fips_vectors
+host	tenferro-gpu	cuda::raw::tests::checked_output_bytes_accepts_scalars_empty_shapes_and_rejects_overflow
 host	tenferro-gpu	event_retirement::tests::explicit_retirement_then_drop_invokes_retirement_once
 host	tenferro-gpu	event_retirement::tests::implicit_drop_invokes_retirement_once
 host	tenferro-gpu	event_retirement::tests::implicit_retirement_contains_provider_panic
@@ -1529,6 +1530,9 @@ gpu	tenferro-gpu::seam_raw	foreign_module_persists_across_processes_via_artifact
 gpu	tenferro-gpu::seam_raw	the_runtime_runs_a_plan_setup_with_its_context_current
 gpu	tenferro-gpu::seam_raw	the_session_copies_uploads_and_downloads
 gpu	tenferro-gpu::seam_raw	the_session_hands_out_scratch_and_tensor_addresses
+gpu	tenferro-gpu::seam_raw	uninit_allocations_submit_zero_memsets_and_free_when_dropped_unwritten
+gpu	tenferro-gpu::seam_raw	uninit_output_written_on_session_stream_reads_back_unchanged
+gpu	tenferro-gpu::seam_raw	zeroed_alloc_bytes_and_alloc_output_zero_fill_and_increment_counter
 gpu	tenferro-gpu::seam_runtime	a_prepared_comparison_runs_on_the_new_engine
 gpu	tenferro-gpu::seam_runtime	a_prepared_elementwise_program_runs_on_the_new_engine
 gpu	tenferro-gpu::seam_runtime	the_driver_orders_a_launch_behind_its_dependency_and_retires_it
