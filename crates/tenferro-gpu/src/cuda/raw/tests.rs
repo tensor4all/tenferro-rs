@@ -57,6 +57,7 @@ fn runtime_with_a_small_pending_budget() -> Option<crate::cuda::CudaRuntime> {
 /// The session is built here, rather than through an engine, because only a crate-internal test can
 /// open the runtime with the small `pending_host_budget` this case needs.
 #[test]
+#[ignore = "requires CUDA"]
 fn device_scratch_above_the_pending_host_budget_is_handed_out() {
     let Some(runtime) = runtime_with_a_small_pending_budget() else {
         return;
