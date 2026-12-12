@@ -1311,6 +1311,7 @@ gpu	tenferro-gpu	cuda::cutensor::tests::with_the_caching_allocator_tensors_and_w
 host	tenferro-gpu	cuda::vmm::tests::vmm_is_the_default_pool_opts_out_and_unknown_values_are_refused
 host	tenferro-gpu	cuda::vmm::tests::allocator_resolution_covers_vmm_fallback_pool_and_typo_rows
 host	tenferro-gpu	cuda::vmm::tests::caching_allocator_stats_format_names_every_counter
+gpu	tenferro-gpu	cuda::vmm::tests::default_allocator_opens_caching_allocator_when_device_supports_vmm
 gpu	tenferro-gpu	cuda::vmm::tests::tensor_storage_uses_the_caching_allocator_and_reuses_freed_blocks
 gpu	tenferro-gpu	cuda::vmm::tests::tensor_blocks_split_and_coalesce_in_the_caching_allocator
 host	tenferro-gpu	cuda::cutensor::workspace::tests::a_call_borrows_runs_and_releases_in_that_order_and_keeps_nothing

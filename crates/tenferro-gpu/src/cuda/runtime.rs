@@ -482,10 +482,10 @@ impl CudaRuntime {
         Self::with_allocator(device_id, config, choice)
     }
 
-    /// [`CudaRuntime::with_config`] with the allocator choice (default
-    /// `t4a_cuda_runtime::CachingAllocator` for `AllocatorChoice::Vmm`, or `CUmemoryPool` for
-    /// `AllocatorChoice::Pool`) supplied explicitly instead of read from
-    /// `TENFERRO_CUDA_ALLOCATOR`.
+    /// [`CudaRuntime::with_config`] with the allocator choice (`AllocatorChoice::Default` for the
+    /// default `vmm`-with-fallback path, `AllocatorChoice::Vmm` to require
+    /// `t4a_cuda_runtime::CachingAllocator`, or `AllocatorChoice::Pool` for `CUmemoryPool`)
+    /// supplied explicitly instead of read from `TENFERRO_CUDA_ALLOCATOR`.
     pub(crate) fn with_allocator(
         device_id: CudaDeviceId,
         config: t4a_cuda_runtime::Config,

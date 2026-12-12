@@ -5,21 +5,36 @@ use std::ffi::OsStr;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Once;
 
-use crate::cuda::{CudaDeviceError, CudaDeviceId};
+use crate::cuda::{CudaDeviceError, CudaDeviceId, CudaRuntime};
 
 use super::{
-    choice_from, format_stats, invalid_choice_error, resolve_allocator,
-    write_vmm_unavailable_warning, AllocatorChoice, ALLOCATOR_ENV,
+    choice_from, format_stats, invalid_choice_error, query_vmm_supported_attr, resolve_allocator,
+    write_vmm_unavailable_warning, AllocatorBackend, AllocatorChoice, ALLOCATOR_ENV,
+    VMM_UNAVAILABLE_WARNING,
 };
+
+impl CudaRuntime {
+    /// Whether this runtime opened with `t4a_cuda_runtime::CachingAllocator` (`vmm`).
+    fn caching_allocator_enabled(&self) -> bool {
+        self.inner.caching_allocator.is_some()
+    }
+}
 
 #[test]
 fn vmm_is_the_default_pool_opts_out_and_unknown_values_are_refused() {
-    assert_eq!(choice_from(None), Ok(AllocatorChoice::Vmm));
+    assert_eq!(choice_from(None), Ok(AllocatorChoice::Default));
+    for empty in ["", "   ", "\t\n"] {
+        assert_eq!(
+            choice_from(Some(OsStr::new(empty))),
+            Ok(AllocatorChoice::Default),
+            "expected empty/whitespace {empty:?} to behave like unset"
+        );
+    }
     for value in ["vmm", "VMM", " vmm\n"] {
         assert_eq!(
             choice_from(Some(OsStr::new(value))),
             Ok(AllocatorChoice::Vmm),
-            "expected vmm for {value:?}"
+            "expected explicit vmm for {value:?}"
         );
     }
     for value in ["pool", "POOL", " pool\n"] {
@@ -29,7 +44,7 @@ fn vmm_is_the_default_pool_opts_out_and_unknown_values_are_refused() {
             "expected pool for {value:?}"
         );
     }
-    for bad in ["vm", "", "   ", "0", "1", "on", "vmm2", "cuda"] {
+    for bad in ["vm", "0", "1", "on", "vmm2", "cuda"] {
         let error = choice_from(Some(OsStr::new(bad)))
             .expect_err("unknown allocator value must be refused");
         let rendered = error.to_string();
@@ -68,28 +83,38 @@ fn vmm_is_the_default_pool_opts_out_and_unknown_values_are_refused() {
 
 #[test]
 fn allocator_resolution_covers_vmm_fallback_pool_and_typo_rows() {
+    let device = CudaDeviceId::from_ordinal(0);
+    let make_query_error = || CudaDeviceError::Initialization {
+        device,
+        operation: "cuDeviceGetAttribute(CU_DEVICE_ATTRIBUTE_VIRTUAL_MEMORY_MANAGEMENT_SUPPORTED)",
+        source: Box::new(std::io::Error::other("simulated driver attribute failure")),
+    };
+
     // Row 1: unset + VMM supported -> vmm, no warning.
     let once_supported = Once::new();
     let warnings_supported = AtomicUsize::new(0);
-    let unset = choice_from(None).expect("unset selects vmm");
+    let unset = choice_from(None).expect("unset selects default");
+    assert_eq!(unset, AllocatorChoice::Default);
     assert_eq!(
-        resolve_allocator(unset, 1, &once_supported, || {
+        resolve_allocator(device, unset, Ok(1), &once_supported, || {
             warnings_supported.fetch_add(1, Ordering::Relaxed);
-        }),
-        AllocatorChoice::Vmm
+        })
+        .expect("unset with VMM supported must succeed"),
+        AllocatorBackend::Vmm
     );
     assert_eq!(warnings_supported.load(Ordering::Relaxed), 0);
 
-    // Row 2: unset + VMM unsupported (0) -> pool, warning emitted exactly once across 1000 opens.
+    // Row 2a: unset + VMM unsupported (0) -> pool, warning emitted exactly once across 1000 opens.
     let once_unsupported = Once::new();
     let warnings_unsupported = AtomicUsize::new(0);
     let mut warning_bytes = Vec::new();
     for _ in 0..1000 {
-        let chosen = resolve_allocator(unset, 0, &once_unsupported, || {
+        let chosen = resolve_allocator(device, unset, Ok(0), &once_unsupported, || {
             warnings_unsupported.fetch_add(1, Ordering::Relaxed);
-            write_vmm_unavailable_warning(&mut warning_bytes, CudaDeviceId::from_ordinal(0));
-        });
-        assert_eq!(chosen, AllocatorChoice::Pool);
+            write_vmm_unavailable_warning(&mut warning_bytes, device, None);
+        })
+        .expect("unset with VMM unsupported must fall back to pool");
+        assert_eq!(chosen, AllocatorBackend::Pool);
     }
     assert_eq!(
         warnings_unsupported.load(Ordering::Relaxed),
@@ -109,25 +134,104 @@ fn allocator_resolution_covers_vmm_fallback_pool_and_typo_rows() {
         "fallback warning must explain attribute, fallback, and opt-out: {warning_text:?}"
     );
 
-    // Row 3: explicit `pool` + VMM supported (and unsupported) -> pool, no warning.
+    // Row 2b: unset + attribute query error -> pool, warning emitted exactly once across 1000 opens.
+    let once_query_err = Once::new();
+    let warnings_query_err = AtomicUsize::new(0);
+    let mut query_warning_bytes = Vec::new();
+    for _ in 0..1000 {
+        let err = make_query_error();
+        let detail = err.to_string();
+        let chosen = resolve_allocator(device, unset, Err(err), &once_query_err, || {
+            warnings_query_err.fetch_add(1, Ordering::Relaxed);
+            write_vmm_unavailable_warning(&mut query_warning_bytes, device, Some(&detail));
+        })
+        .expect("unset with VMM query failure must fall back to pool");
+        assert_eq!(chosen, AllocatorBackend::Pool);
+    }
+    assert_eq!(
+        warnings_query_err.load(Ordering::Relaxed),
+        1,
+        "attribute-query fallback must warn exactly once per process"
+    );
+    let query_warning_text =
+        String::from_utf8(query_warning_bytes).expect("query fallback warning is valid UTF-8");
+    assert_eq!(
+        query_warning_text.lines().count(),
+        1,
+        "attribute-query fallback must emit one warning line: {query_warning_text:?}"
+    );
+    assert!(
+        query_warning_text.contains("CU_DEVICE_ATTRIBUTE_VIRTUAL_MEMORY_MANAGEMENT_SUPPORTED")
+            && query_warning_text.contains("simulated driver attribute failure")
+            && query_warning_text.contains("CUmemoryPool")
+            && query_warning_text.contains("TENFERRO_CUDA_ALLOCATOR=pool"),
+        "attribute-query fallback warning must include error, fallback, and opt-out: \
+         {query_warning_text:?}"
+    );
+
+    // Row 3: explicit `pool` + VMM supported, unsupported, or query error -> pool, no warning.
     let once_pool = Once::new();
     let warnings_pool = AtomicUsize::new(0);
     let pool = choice_from(Some(OsStr::new("pool"))).expect("pool selects CUmemoryPool");
-    assert_eq!(
-        resolve_allocator(pool, 1, &once_pool, || {
-            warnings_pool.fetch_add(1, Ordering::Relaxed);
-        }),
-        AllocatorChoice::Pool
-    );
-    assert_eq!(
-        resolve_allocator(pool, 0, &once_pool, || {
-            warnings_pool.fetch_add(1, Ordering::Relaxed);
-        }),
-        AllocatorChoice::Pool
-    );
+    for attr in [Ok(1), Ok(0), Err(make_query_error())] {
+        assert_eq!(
+            resolve_allocator(device, pool, attr, &once_pool, || {
+                warnings_pool.fetch_add(1, Ordering::Relaxed);
+            })
+            .expect("explicit pool must succeed regardless of VMM attribute"),
+            AllocatorBackend::Pool
+        );
+    }
     assert_eq!(warnings_pool.load(Ordering::Relaxed), 0);
 
-    // Row 4: typo `vm` -> refused loudly with accepted values named.
+    // Row 4: explicit `vmm` -> succeeds on VMM-capable device, errors (no downgrade) on 0 or error.
+    let once_explicit_vmm = Once::new();
+    let warnings_explicit_vmm = AtomicUsize::new(0);
+    let explicit_vmm = choice_from(Some(OsStr::new("vmm"))).expect("explicit vmm parses");
+    assert_eq!(
+        resolve_allocator(device, explicit_vmm, Ok(1), &once_explicit_vmm, || {
+            warnings_explicit_vmm.fetch_add(1, Ordering::Relaxed);
+        })
+        .expect("explicit vmm with VMM supported must succeed"),
+        AllocatorBackend::Vmm
+    );
+    let unsupported_err =
+        resolve_allocator(device, explicit_vmm, Ok(0), &once_explicit_vmm, || {
+            warnings_explicit_vmm.fetch_add(1, Ordering::Relaxed);
+        })
+        .expect_err("explicit vmm on a VMM-less device must error instead of downgrading");
+    assert!(
+        matches!(unsupported_err, CudaDeviceError::Initialization { .. }),
+        "explicit vmm on VMM-less device must return CudaDeviceError::Initialization: \
+         {unsupported_err:?}"
+    );
+    let unsupported_rendered = unsupported_err.to_string();
+    assert!(
+        unsupported_rendered.contains("CU_DEVICE_ATTRIBUTE_VIRTUAL_MEMORY_MANAGEMENT_SUPPORTED")
+            && unsupported_rendered.contains("TENFERRO_CUDA_ALLOCATOR=vmm"),
+        "explicit vmm refusal must name the env var and attribute: {unsupported_rendered}"
+    );
+    let query_err = resolve_allocator(
+        device,
+        explicit_vmm,
+        Err(make_query_error()),
+        &once_explicit_vmm,
+        || {
+            warnings_explicit_vmm.fetch_add(1, Ordering::Relaxed);
+        },
+    )
+    .expect_err("explicit vmm must propagate attribute-query failure");
+    assert!(
+        matches!(query_err, CudaDeviceError::Initialization { .. }),
+        "explicit vmm query failure must return CudaDeviceError::Initialization: {query_err:?}"
+    );
+    assert_eq!(
+        warnings_explicit_vmm.load(Ordering::Relaxed),
+        0,
+        "explicit vmm errors must not emit the default-path fallback warning"
+    );
+
+    // Row 5: typo `vm` -> refused loudly with accepted values named.
     let typo = choice_from(Some(OsStr::new("vm"))).expect_err("typo `vm` must be refused");
     let typo_rendered = typo.to_string();
     assert!(
@@ -135,6 +239,78 @@ fn allocator_resolution_covers_vmm_fallback_pool_and_typo_rows() {
             && typo_rendered.contains("vmm")
             && typo_rendered.contains("pool"),
         "typo error must name the bad value and accepted values: {typo_rendered}"
+    );
+}
+
+/// On a real VMM-capable CUDA device, (a) `query_vmm_supported_attr(0)` returns non-zero and
+/// (b) opening `CudaRuntime::new(0)` with `TENFERRO_CUDA_ALLOCATOR` unset opens the caching
+/// allocator (`caching_allocator_enabled() == true`, `stats().pool_id == 0`) with no fallback
+/// warning.
+#[test]
+#[ignore = "requires CUDA"]
+fn default_allocator_opens_caching_allocator_when_device_supports_vmm() {
+    use crate::cuda::gpu_available;
+
+    const CHILD_ENV: &str = "TENFERRO_VMM_DEFAULT_TEST_CHILD";
+    const TEST_NAME: &str =
+        "cuda::vmm::tests::default_allocator_opens_caching_allocator_when_device_supports_vmm";
+
+    assert!(gpu_available(), "CUDA test requires an available device");
+    if std::env::var_os(CHILD_ENV).is_some() {
+        let device = CudaDeviceId::from_ordinal(0);
+        let attr = query_vmm_supported_attr(device)
+            .expect("query CU_DEVICE_ATTRIBUTE_VIRTUAL_MEMORY_MANAGEMENT_SUPPORTED on device 0");
+        assert_ne!(
+            attr, 0,
+            "expected CUDA device 0 to report CU_DEVICE_ATTRIBUTE_VIRTUAL_MEMORY_MANAGEMENT_SUPPORTED != 0"
+        );
+        assert!(
+            std::env::var_os(ALLOCATOR_ENV).is_none(),
+            "child test process must run with {ALLOCATOR_ENV} unset"
+        );
+        let runtime = CudaRuntime::new(device)
+            .expect("open default CUDA runtime with TENFERRO_CUDA_ALLOCATOR unset");
+        assert!(
+            runtime.caching_allocator_enabled(),
+            "default path must open CachingAllocator when VMM is supported"
+        );
+        assert_eq!(
+            runtime.stats().pool_id,
+            0,
+            "default CachingAllocator runtime must not create a CUmemoryPool"
+        );
+        assert!(
+            !VMM_UNAVAILABLE_WARNING.is_completed(),
+            "default path on a VMM-capable device must not trigger the fallback warning"
+        );
+        return;
+    }
+
+    let exe = std::env::current_exe().expect("locate tenferro-gpu unit test binary");
+    let output = std::process::Command::new(&exe)
+        .args([
+            "--exact",
+            TEST_NAME,
+            "--ignored",
+            "--nocapture",
+            "--test-threads=1",
+        ])
+        .env(CHILD_ENV, "1")
+        .env_remove(ALLOCATOR_ENV)
+        .output()
+        .expect("spawn default-allocator verification child");
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        output.status.success(),
+        "default-allocator child failed ({:?})\nstdout:\n{}\nstderr:\n{}",
+        output.status,
+        String::from_utf8_lossy(&output.stdout),
+        stderr
+    );
+    assert!(
+        !stderr.contains("CU_DEVICE_ATTRIBUTE_VIRTUAL_MEMORY_MANAGEMENT_SUPPORTED")
+            && !stderr.contains("falling back to the stream-ordered CUmemoryPool allocator"),
+        "default path on a VMM-capable device must emit no fallback warning, got stderr:\n{stderr}"
     );
 }
 

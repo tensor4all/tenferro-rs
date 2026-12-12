@@ -385,21 +385,31 @@ estimate's slack (about 63 MiB on the largest plan) without changing the kernel.
 
 ### Coalescing VMM allocator and `TENFERRO_CUDA_ALLOCATOR` (#3030)
 
-The coalescing VMM caching allocator (`vmm`) is the default CUDA allocator
-when `TENFERRO_CUDA_ALLOCATOR` is unset or set to `vmm`. Setting
+The old pool (`t4a-cuda-runtime`'s `CUmemoryPool`, opened via
+`t4a_cuda_runtime::Runtime::open`) stays the default until the A100 acceptance
+run passes; this default flip is merged only after that run's evidence is
+attached to the PR.
+
+With the flip active, the coalescing VMM caching allocator (`vmm`) is the
+default CUDA allocator when `TENFERRO_CUDA_ALLOCATOR` is unset, empty, or
+whitespace-only, and is explicitly required when set to `vmm`. Setting
 `TENFERRO_CUDA_ALLOCATOR=pool` selects the driver's stream-ordered
 `CUmemoryPool` (`t4a_cuda_runtime::Runtime::open`). Any other value is refused
 at runtime open with `CudaDeviceError::Initialization` naming the accepted
 values (`vmm`, `pool`).
 
-When `vmm` is selected, `cuda/vmm.rs::open_runtime` queries
+On the unset/empty default path, `cuda/vmm.rs::open_runtime` queries
 `CU_DEVICE_ATTRIBUTE_VIRTUAL_MEMORY_MANAGEMENT_SUPPORTED` on the device before
-opening the allocator. If the attribute is `0` (for example on vGPU or WSL), it
-falls back to `CUmemoryPool` and emits one warning per process to stderr.
-Otherwise it creates a per-runtime `t4a_cuda_runtime::CachingAllocator` (ported
-from PyTorch's `c10/cuda/CUDACachingAllocator.cpp` with
-`expandable_segments:True` in `tensor4all/t4a-gpu-backend#22`) and opens the
-runtime via `t4a_cuda_runtime::Runtime::open_with_allocator`:
+opening the allocator: if the attribute is `0` (for example on vGPU or WSL) or
+querying the attribute fails, it falls back to `CUmemoryPool` and emits one
+warning per process to stderr. When `TENFERRO_CUDA_ALLOCATOR=vmm` is explicitly
+requested, a `0` attribute or query error fails runtime open with
+`CudaDeviceError::Initialization` rather than silently downgrading to
+`CUmemoryPool`. Otherwise it creates a per-runtime
+`t4a_cuda_runtime::CachingAllocator` (ported from PyTorch's
+`c10/cuda/CUDACachingAllocator.cpp` with `expandable_segments:True` in
+`tensor4all/t4a-gpu-backend#22`) and opens the runtime via
+`t4a_cuda_runtime::Runtime::open_with_allocator`:
 
 - `t4a-cuda-runtime` creates no `CUmemoryPool` (`Stats::pool_id == 0`). Every
   `Buffer` and `UninitBuffer` — tensor storage, host uploads, cuTENSOR
