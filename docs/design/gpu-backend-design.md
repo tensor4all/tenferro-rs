@@ -352,11 +352,11 @@ the bytes each call needs: once the plan exists, the plan's own
 needed to execute the plan"), or the limit if the library does not report it
 (`workspace::call_bytes`, #3030). Each `contract` call borrows a buffer of that
 size from the runtime's active allocator and drops it once the call is enqueued
-(`cuda/cutensor/workspace.rs::run_with_workspace`). Under the default
-`CUmemoryPool`, dropping enqueues `cuMemFreeAsync` on the runtime's one stream,
-after the `cutensorContract` that used it; under `TENFERRO_CUDA_ALLOCATOR=vmm`,
-dropping returns the block to `CachingAllocator`'s per-stream cache in stream
-order with no driver free. Either way, the release is in stream order and the
+(`cuda/cutensor/workspace.rs::run_with_workspace`). Under the default `vmm`
+allocator, dropping returns the block to `CachingAllocator`'s per-stream cache
+in stream order with no driver free; under `TENFERRO_CUDA_ALLOCATOR=pool`,
+dropping enqueues `cuMemFreeAsync` on the runtime's one stream, after the
+`cutensorContract` that used it. Either way, the release is in stream order and the
 allocator can serve the same bytes to the next call; the handle holds no
 workspace between calls. A handle-wide workspace grown to the largest limit ever
 seen would keep one operand-sized recommendation live for the rest of the run
@@ -383,17 +383,23 @@ The limit is never lowered to `CUTENSOR_WORKSPACE_MIN` to save memory: on the
 peak at 35.3 GB, and borrowing the requirement instead of the limit removes the
 estimate's slack (about 63 MiB on the largest plan) without changing the kernel.
 
-### Coalescing VMM allocator behind `TENFERRO_CUDA_ALLOCATOR` (#3030)
+### Coalescing VMM allocator and `TENFERRO_CUDA_ALLOCATOR` (#3030)
 
-The old pool (`t4a-cuda-runtime`'s `CUmemoryPool`, opened via
-`t4a_cuda_runtime::Runtime::open`) stays the default until the A100 acceptance
-run passes.
+The coalescing VMM caching allocator (`vmm`) is the default CUDA allocator
+when `TENFERRO_CUDA_ALLOCATOR` is unset or set to `vmm`. Setting
+`TENFERRO_CUDA_ALLOCATOR=pool` selects the driver's stream-ordered
+`CUmemoryPool` (`t4a_cuda_runtime::Runtime::open`). Any other value is refused
+at runtime open with `CudaDeviceError::Initialization` naming the accepted
+values (`vmm`, `pool`).
 
-With `TENFERRO_CUDA_ALLOCATOR=vmm`, `cuda/vmm.rs::open_runtime` creates a
-per-runtime `t4a_cuda_runtime::CachingAllocator` (ported from PyTorch's
-`c10/cuda/CUDACachingAllocator.cpp` with `expandable_segments:True` in
-`tensor4all/t4a-gpu-backend#22`) and opens the runtime via
-`t4a_cuda_runtime::Runtime::open_with_allocator`:
+When `vmm` is selected, `cuda/vmm.rs::open_runtime` queries
+`CU_DEVICE_ATTRIBUTE_VIRTUAL_MEMORY_MANAGEMENT_SUPPORTED` on the device before
+opening the allocator. If the attribute is `0` (for example on vGPU or WSL), it
+falls back to `CUmemoryPool` and emits one warning per process to stderr.
+Otherwise it creates a per-runtime `t4a_cuda_runtime::CachingAllocator` (ported
+from PyTorch's `c10/cuda/CUDACachingAllocator.cpp` with
+`expandable_segments:True` in `tensor4all/t4a-gpu-backend#22`) and opens the
+runtime via `t4a_cuda_runtime::Runtime::open_with_allocator`:
 
 - `t4a-cuda-runtime` creates no `CUmemoryPool` (`Stats::pool_id == 0`). Every
   `Buffer` and `UninitBuffer` — tensor storage, host uploads, cuTENSOR
@@ -401,7 +407,7 @@ per-runtime `t4a_cuda_runtime::CachingAllocator` (ported from PyTorch's
   allocated from and returned to that single `CachingAllocator`. Because
   `RawScope` registers only initialised `Buffer`s, cuTENSOR contraction
   workspaces under `vmm` use `Runtime::alloc_zeroed` (enqueuing
-  `cuMemsetD8Async` per call, matching the default pool path) rather than an
+  `cuMemsetD8Async` per call, matching the `pool` path) rather than an
   uninitialised scratch allocation, and dropping a workspace returns its block
   to `CachingAllocator`'s per-stream cache in stream order with no driver free.
 - Allocations use torch's small/large expandable VMM segments (2 MiB / 20 MiB

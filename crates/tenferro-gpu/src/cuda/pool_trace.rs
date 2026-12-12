@@ -10,19 +10,20 @@
 //! reports two counters, `pool_reserved_bytes` and `pool_used_bytes`, whose source depends on
 //! the runtime's allocator:
 //!
-//! - Under the default `CUmemoryPool` path (`t4a-cuda-runtime`), they are the driver attributes
-//!   `CU_MEMPOOL_ATTR_RESERVED_MEM_CURRENT` and `CU_MEMPOOL_ATTR_USED_MEM_CURRENT`.
-//! - Under `TENFERRO_CUDA_ALLOCATOR=vmm` (#3030), they come from
+//! - Under the default `vmm` allocator (#3030), they come from
 //!   `t4a_cuda_runtime::CachingAllocator`'s `(allocated_bytes, reserved_bytes)` via
 //!   `DeviceAllocator::usage()` (matching `CachingAllocator::stats()`).
+//! - Under `TENFERRO_CUDA_ALLOCATOR=pool` (`t4a-cuda-runtime`'s `CUmemoryPool`, or on a device
+//!   without VMM support), they are the driver attributes `CU_MEMPOOL_ATTR_RESERVED_MEM_CURRENT`
+//!   and `CU_MEMPOOL_ATTR_USED_MEM_CURRENT`.
 //!
 //! In both modes the allocator's idle reserved bytes are their difference; that is the
 //! `free_bytes` column below.
 //!
-//! **What this trace does not expose.** Under the default `CUmemoryPool`,
+//! **What this trace does not expose.** Under `TENFERRO_CUDA_ALLOCATOR=pool` (`CUmemoryPool`),
 //! `CUmemPool_attribute` has no block count and no largest free block: the driver reports
 //! used and reserved mem (current and high water), the release threshold and the two reuse
-//! flags, and nothing about the blocks inside the pool. Under `TENFERRO_CUDA_ALLOCATOR=vmm`,
+//! flags, and nothing about the blocks inside the pool. Under the default `vmm` allocator,
 //! the per-step trace reads only `(allocated_bytes, reserved_bytes)` through
 //! `Runtime::stats()` / `DeviceAllocator::usage()` and emits the same schema fields (extra
 //! `CachingAllocator::stats()` counters are printed only in the teardown summary line). So

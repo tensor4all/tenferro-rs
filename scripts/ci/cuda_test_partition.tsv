@@ -1307,8 +1307,9 @@ gpu	tenferro-gpu	cuda::cutensor::tests::a_contraction_gives_its_workspace_back_t
 gpu	tenferro-gpu	cuda::cutensor::tests::without_a_recommendation_the_plan_takes_the_minimum_and_records_why
 gpu	tenferro-gpu	cuda::cutensor::tests::with_a_recommendation_that_fits_no_plan_falls_back
 gpu	tenferro-gpu	cuda::cutensor::tests::with_the_caching_allocator_tensors_and_workspaces_share_it_and_are_reused
-# #3030: the TENFERRO_CUDA_ALLOCATOR switch, trace formatting, and CachingAllocator storage tests.
-host	tenferro-gpu	cuda::vmm::tests::the_old_pool_stays_the_default_and_only_vmm_selects_the_caching_allocator
+# #3030: the TENFERRO_CUDA_ALLOCATOR switch, VMM fallback, trace formatting, and CachingAllocator storage tests.
+host	tenferro-gpu	cuda::vmm::tests::vmm_is_the_default_pool_opts_out_and_unknown_values_are_refused
+host	tenferro-gpu	cuda::vmm::tests::allocator_resolution_covers_vmm_fallback_pool_and_typo_rows
 host	tenferro-gpu	cuda::vmm::tests::caching_allocator_stats_format_names_every_counter
 gpu	tenferro-gpu	cuda::vmm::tests::tensor_storage_uses_the_caching_allocator_and_reuses_freed_blocks
 gpu	tenferro-gpu	cuda::vmm::tests::tensor_blocks_split_and_coalesce_in_the_caching_allocator
