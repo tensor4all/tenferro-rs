@@ -322,10 +322,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         cutensor.contract(&request)?;
         // Sample before the barrier: a staged copy the library freed while finishing the step
         // is still live here, so the trace does not lose it.
-        let live_in_flight = runtime.stats().live_bytes;
+        let live_in_flight = runtime.stats()?.live_bytes;
         runtime.synchronize()?;
         let elapsed = started.elapsed().as_secs_f64();
-        let live_settled = runtime.stats().live_bytes;
+        let live_settled = runtime.stats()?.live_bytes;
         // `record` keeps the highest mark per step, so both samples feed one reading.
         live.record(step as u64, live_in_flight);
         live.record(step as u64, live_settled);

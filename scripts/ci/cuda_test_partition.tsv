@@ -1347,6 +1347,7 @@ host	tenferro-gpu	cuda::runtime::tests::the_persistent_artifact_directory_is_bou
 host	tenferro-gpu	cuda::runtime::tests::an_open_applies_the_environment_bound_to_the_runtime_cache
 host	tenferro-gpu	cuda::runtime::tests::the_environment_sets_the_artifact_directory_bound_in_mib
 host	tenferro-gpu	cuda::runtime::tests::a_warning_to_a_closed_stderr_is_dropped_not_a_panic
+host	tenferro-gpu	cuda::runtime::tests::raw_scope_reentrancy_guard_fails_fast_and_clears_on_drop_and_panic
 host	tenferro-gpu	cuda::foreign_module::tests::artifact_key_changes_when_any_image_input_changes
 host	tenferro-gpu	cuda::foreign_module::tests::effective_options_include_explicit_fmad_and_reject_reserved_flags
 host	tenferro-gpu	cuda::foreign_module::tests::empty_corrupt_disk_entry_is_treated_as_miss_and_replaced

@@ -15,10 +15,21 @@ use tenferro_tensor::{
 #[test]
 fn the_zero_fill_counter_tracks_a_zeroed_allocation() {
     let Some(engine) = engine() else { return };
-    let before = engine.runtime().stats().retirement.zero_fills;
+    let before = engine
+        .runtime()
+        .stats()
+        .expect("runtime stats")
+        .retirement
+        .zero_fills;
     drop(super::alloc_tensor(engine.runtime(), tenferro_tensor::DType::F64, &[4]).expect("alloc"));
     assert!(
-        engine.runtime().stats().retirement.zero_fills > before,
+        engine
+            .runtime()
+            .stats()
+            .expect("runtime stats")
+            .retirement
+            .zero_fills
+            > before,
         "the zeroing allocator has to be visible in the counter"
     );
 }
@@ -45,11 +56,21 @@ fn an_elementwise_launch_does_not_zero_its_destination() {
     );
     // Prepare the translation unit first: that is not the launch under test.
     drop(a.add(&b, &mut engine).expect("warm-up add"));
-    let before = engine.runtime().stats().retirement.zero_fills;
+    let before = engine
+        .runtime()
+        .stats()
+        .expect("runtime stats")
+        .retirement
+        .zero_fills;
     let sum = a.add(&b, &mut engine).expect("add");
     assert_eq!(read(&engine, &sum), vec![9.0; 8]);
     assert_eq!(
-        engine.runtime().stats().retirement.zero_fills,
+        engine
+            .runtime()
+            .stats()
+            .expect("runtime stats")
+            .retirement
+            .zero_fills,
         before,
         "the destination of an elementwise launch is fully overwritten, so zeroing it is a wasted pass"
     );
@@ -961,7 +982,7 @@ fn dynamic_update_slice_refuses_bad_metadata_before_allocating_or_staging() {
     let compact_starts = TensorRead::from_tensor(&short_starts);
 
     let before_staged = engine.staged_reads();
-    let before = engine.runtime().stats();
+    let before = engine.runtime().stats().expect("runtime stats");
     for (label, update, starts) in [
         (
             "dtype",
@@ -1003,7 +1024,7 @@ fn dynamic_update_slice_refuses_bad_metadata_before_allocating_or_staging() {
         before_staged,
         "metadata refusals must run before a starts view is staged"
     );
-    let after = engine.runtime().stats();
+    let after = engine.runtime().stats().expect("runtime stats");
     assert_eq!(
         after.live_allocations, before.live_allocations,
         "metadata refusals must run before the output is allocated"
@@ -1075,7 +1096,7 @@ fn concatenate_refuses_a_foreign_later_input_before_preparing_anything() {
     .expect("foreign upload");
 
     let before_staged = engine.staged_reads();
-    let before = engine.runtime().stats();
+    let before = engine.runtime().stats().expect("runtime stats");
     let error = engine
         .concatenate_read(
             &[
@@ -1094,7 +1115,7 @@ fn concatenate_refuses_a_foreign_later_input_before_preparing_anything() {
         before_staged,
         "a refused concatenate must not stage an operand"
     );
-    let after = engine.runtime().stats();
+    let after = engine.runtime().stats().expect("runtime stats");
     assert_eq!(
         after.module_entries, before.module_entries,
         "a refused concatenate must not prepare a dispatcher"
@@ -1250,7 +1271,7 @@ fn scatter_read_refuses_a_bad_update_axis_before_allocating_or_staging() {
         .backend_region_view(vec![2], vec![2], 0)
         .expect("region view");
     let before_staged = engine.staged_reads();
-    let before = engine.runtime().stats();
+    let before = engine.runtime().stats().expect("runtime stats");
     let error = engine
         .scatter_read(
             TensorRead::from_tensor(&operand),
@@ -1268,7 +1289,7 @@ fn scatter_read_refuses_a_bad_update_axis_before_allocating_or_staging() {
         before_staged,
         "a refused scatter must not stage the index operand"
     );
-    let after = engine.runtime().stats();
+    let after = engine.runtime().stats().expect("runtime stats");
     assert_eq!(
         after.live_allocations, before.live_allocations,
         "a refused scatter must not allocate its output"
@@ -1308,7 +1329,7 @@ fn dot_general_read_into_refuses_an_integer_dtype_before_staging_the_scratch() {
         .backend_region_view(vec![2, 2], vec![2, 1], 0)
         .expect("region view");
     let before_staged = engine.staged_reads();
-    let before = engine.runtime().stats();
+    let before = engine.runtime().stats().expect("runtime stats");
     let error = {
         let view = root
             .as_typed_mut::<i32>()
@@ -1338,7 +1359,7 @@ fn dot_general_read_into_refuses_an_integer_dtype_before_staging_the_scratch() {
         before_staged,
         "a refused contraction must not stage an operand"
     );
-    let after = engine.runtime().stats();
+    let after = engine.runtime().stats().expect("runtime stats");
     assert_eq!(
         after.live_allocations, before.live_allocations,
         "a refused contraction must not allocate the scratch"
@@ -1372,7 +1393,7 @@ fn gather_read_refuses_an_oversized_slice_before_staging_or_allocating() {
         .backend_region_view(vec![2], vec![2], 0)
         .expect("region view");
     let before_staged = engine.staged_reads();
-    let before = engine.runtime().stats();
+    let before = engine.runtime().stats().expect("runtime stats");
     let error = engine
         .gather_read(
             TensorRead::from_tensor(&operand),
@@ -1389,7 +1410,7 @@ fn gather_read_refuses_an_oversized_slice_before_staging_or_allocating() {
         before_staged,
         "a refused gather must not stage the index operand"
     );
-    let after = engine.runtime().stats();
+    let after = engine.runtime().stats().expect("runtime stats");
     assert_eq!(
         after.live_allocations, before.live_allocations,
         "a refused gather must not allocate its output"

@@ -776,8 +776,13 @@ impl CudaEngine {
     /// Every vendor call the closure makes must be enqueued on [`Session::stream`]; a buffer the
     /// caller drops afterwards is freed in that stream's order, so the call still sees it.
     ///
+    /// The scope holds this runtime's non-reentrant submission lock for the duration of `f`, so
+    /// re-entering a raw scope or calling `CudaRuntime::stats` on the same runtime and thread
+    /// fails fast with [`crate::Error::RuntimeState`] instead of deadlocking.
+    ///
     /// # Errors
     ///
+    /// [`crate::Error::RuntimeState`] when called re-entrantly on the same runtime and thread,
     /// [`crate::Error::RuntimeStateSource`] when the runtime refuses or fails to open the raw
     /// scope, and the closure's own error otherwise.
     pub fn with_raw<R>(

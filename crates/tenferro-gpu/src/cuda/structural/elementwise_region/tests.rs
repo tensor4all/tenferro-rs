@@ -39,7 +39,12 @@ fn execute(
 /// it admits, so it counts every launch of every family — the per-operation entries and the
 /// emitted fusion entry alike — and nothing else (#2972).
 fn launches(engine: &CudaEngine) -> u64 {
-    engine.runtime().stats().retirement.launches
+    engine
+        .runtime()
+        .stats()
+        .expect("runtime stats")
+        .retirement
+        .launches
 }
 
 fn engine() -> Option<CudaEngine> {

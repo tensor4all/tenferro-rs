@@ -30,6 +30,12 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Changed
 
+- **`CudaRuntime::stats` now returns `Result<t4a_cuda_runtime::Stats>` and fails fast inside a
+  raw scope** (#3065, #3084): `#[doc(hidden)] CudaRuntime::stats` and
+  `CudaRuntime::with_raw_locked` track active raw scopes per thread and runtime so calling
+  `stats()` (or re-entering `with_raw`) from inside `CudaEngine::with_raw` on the same runtime
+  and thread returns `Error::RuntimeState` instead of deadlocking on the non-reentrant submission
+  mutex.
 - **CUDA defaults: pool release threshold at 90 % of the device, plan cache bound
   128** (#2777, from #2706). The allocation pool's default idle-memory budget is
   now 90 % of the device's total memory (it was one eighth, clamped to 4 GiB);

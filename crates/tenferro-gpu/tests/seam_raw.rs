@@ -366,10 +366,19 @@ fn uninit_allocations_submit_zero_memsets_and_free_when_dropped_unwritten() {
     let source = device(&engine, vec![1.0f32, 2.0, 3.0, 4.0]);
 
     // `CudaRuntime::stats()` takes the runtime's submission lock, which `engine.with_raw` holds
-    // for the duration of the closure, so every stats snapshot happens outside `with_raw`.
-    let before_drop_scope = runtime.stats();
+    // for the duration of the closure, so calling `stats()` inside `with_raw` fails fast with
+    // `RuntimeState` and every stats snapshot happens outside `with_raw`.
+    let before_drop_scope = runtime.stats().expect("runtime stats before drop scope");
     engine
         .with_raw("seam_raw_uninit_drop_unwritten", |session| {
+            let reentrant = runtime
+                .stats()
+                .expect_err("CudaRuntime::stats inside with_raw must fail fast");
+            assert_eq!(
+                reentrant.kind(),
+                tenferro_tensor::ErrorKind::RuntimeState,
+                "re-entrant stats() must report RuntimeState, got {reentrant:?}"
+            );
             let unwritten = session.alloc_output_uninit::<f64>(&[4, 8])?;
             assert_eq!(unwritten.shape(), &[4, 8]);
             assert_eq!(unwritten.byte_len(), 256);
@@ -381,7 +390,7 @@ fn uninit_allocations_submit_zero_memsets_and_free_when_dropped_unwritten() {
         })
         .expect("unwritten drop raw session");
 
-    let after_drop_scope = runtime.stats();
+    let after_drop_scope = runtime.stats().expect("runtime stats after drop scope");
     assert_eq!(
         after_drop_scope.retirement.allocations,
         before_drop_scope.retirement.allocations + 1,
@@ -420,7 +429,7 @@ fn uninit_allocations_submit_zero_memsets_and_free_when_dropped_unwritten() {
         })
         .expect("uninit counter raw session");
 
-    let after_counter_scope = runtime.stats();
+    let after_counter_scope = runtime.stats().expect("runtime stats after counter scope");
     assert_eq!(
         after_counter_scope.retirement.allocations,
         after_drop_scope.retirement.allocations + 2,
@@ -445,7 +454,10 @@ fn uninit_allocations_submit_zero_memsets_and_free_when_dropped_unwritten() {
         .synchronize()
         .expect("retire keepalives after uninit counter test");
     assert_eq!(
-        runtime.stats().live_allocations,
+        runtime
+            .stats()
+            .expect("runtime stats after synchronize")
+            .live_allocations,
         before_drop_scope.live_allocations,
         "all temporary uninit allocations must be released after synchronize"
     );
@@ -463,7 +475,11 @@ fn zeroed_alloc_bytes_and_alloc_output_zero_fill_and_increment_counter() {
     // proof that each zeroed entry submitted `cuMemsetD8Async` (recorded synchronously on
     // enqueue in `RawScope::alloc_zeroed`).
     drop(device(&engine, vec![-42.0f32; 64]));
-    let before_bytes = runtime.stats().retirement.zero_fills;
+    let before_bytes = runtime
+        .stats()
+        .expect("runtime stats before alloc_bytes")
+        .retirement
+        .zero_fills;
 
     // Copy `alloc_bytes` into an uninit output so we observe its zeroed contents without adding
     // a second zero fill in this scope.
@@ -485,7 +501,11 @@ fn zeroed_alloc_bytes_and_alloc_output_zero_fill_and_increment_counter() {
         })
         .expect("zero fill alloc_bytes raw session");
 
-    let after_bytes = runtime.stats().retirement.zero_fills;
+    let after_bytes = runtime
+        .stats()
+        .expect("runtime stats after alloc_bytes")
+        .retirement
+        .zero_fills;
     assert_eq!(
         after_bytes,
         before_bytes + 1,
@@ -510,7 +530,11 @@ fn zeroed_alloc_bytes_and_alloc_output_zero_fill_and_increment_counter() {
         .synchronize()
         .expect("retire keepalives before alloc_output zero-fill check");
     drop(device(&engine, vec![-42.0f32; 64]));
-    let before_output = runtime.stats().retirement.zero_fills;
+    let before_output = runtime
+        .stats()
+        .expect("runtime stats before alloc_output")
+        .retirement
+        .zero_fills;
     assert_eq!(
         before_output, after_bytes,
         "uploading a non-zero tensor must not increment zero_fills"
@@ -523,7 +547,11 @@ fn zeroed_alloc_bytes_and_alloc_output_zero_fill_and_increment_counter() {
         .expect("zero fill alloc_output raw session");
 
     assert_eq!(
-        runtime.stats().retirement.zero_fills,
+        runtime
+            .stats()
+            .expect("runtime stats after alloc_output")
+            .retirement
+            .zero_fills,
         before_output + 1,
         "alloc_output must submit one cuMemsetD8Async zero fill"
     );
