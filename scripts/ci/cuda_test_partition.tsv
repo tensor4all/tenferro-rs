@@ -1294,6 +1294,7 @@ host	tenferro-gpu	cuda::device::tests::discovery_reports_an_unloadable_driver_as
 host	tenferro-gpu	cuda::runtime::tests::the_default_budget_is_ninety_percent_of_the_device_without_a_clamp
 host	tenferro-gpu	cuda::runtime::tests::the_environment_overrides_the_budget_in_mib
 host	tenferro-gpu	cuda::cutensor::tests::a_large_device_caches_128_plans_and_a_small_one_32
+host	tenferro-gpu	cuda::cutensor::tests::buffer_free_contraction_descriptor_validates_and_hashes_without_output_buffer
 gpu	tenferro-gpu	cuda::cutensor::tests::a_handle_takes_the_bound_of_its_device
 gpu	tenferro-gpu	cuda::cutensor::tests::a_fresh_handle_reports_zero_workspace_bytes
 host	tenferro-gpu	cuda::live_trace::tests::an_empty_trace_has_no_peak
@@ -1328,6 +1329,8 @@ host	tenferro-gpu	cuda::cutensor::workspace::tests::a_call_borrows_the_plans_rep
 host	tenferro-gpu	cuda::cutensor::workspace::tests::a_reported_requirement_above_the_limit_is_not_cut_to_the_limit
 host	tenferro-gpu	cuda::cutensor::workspace::tests::without_a_reported_requirement_a_call_borrows_the_limit
 host	tenferro-gpu	cuda::cutensor::workspace::tests::the_requirement_is_what_the_launch_runs_against_and_what_the_pool_hands_out
+host	tenferro-gpu	cuda::cutensor::workspace::tests::workspace_is_borrowed_before_output_allocation_and_released_on_every_exit_path
+host	tenferro-gpu	cuda::cutensor::workspace::tests::workspace_first_keeps_32kib_short_hole_and_step159_trace_flat
 host	tenferro-gpu	cuda::pool_trace::tests::a_step_that_hands_memory_back_reports_a_negative_delta
 host	tenferro-gpu	cuda::pool_trace::tests::an_empty_trace_has_no_peak_and_says_so
 host	tenferro-gpu	cuda::pool_trace::tests::an_unreadable_device_memory_shows_as_not_available_rather_than_a_number
