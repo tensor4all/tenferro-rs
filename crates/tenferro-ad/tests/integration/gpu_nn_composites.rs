@@ -682,7 +682,13 @@ fn test_gpu_softplus_is_one_fused_launch_matching_the_composite() {
     let mut gpu = cuda_engine();
     // Kernel launches the runtime admitted; the completion counter below counts waits,
     // which several launches followed by one wait would also satisfy.
-    let launches = |gpu: &CudaEngine| gpu.runtime().stats().retirement.launches;
+    let launches = |gpu: &CudaEngine| {
+        gpu.runtime()
+            .stats()
+            .expect("runtime stats")
+            .retirement
+            .launches
+    };
     for dtype in [DType::F64, DType::F32] {
         let host = softplus_boundary_host(dtype);
         let x = upload_tensor(gpu.runtime(), &host).unwrap();
@@ -795,7 +801,13 @@ fn test_gpu_sigmoid_silu_gelu_gelu_tanh_are_one_fused_launch_matching_the_compos
     use tenferro_tensor::{ActivationOp, Engine as _};
     assert!(gpu_available(), "CUDA test requires an available device");
     let mut gpu = cuda_engine();
-    let launches = |gpu: &CudaEngine| gpu.runtime().stats().retirement.launches;
+    let launches = |gpu: &CudaEngine| {
+        gpu.runtime()
+            .stats()
+            .expect("runtime stats")
+            .retirement
+            .launches
+    };
     for op in [
         ActivationOp::Sigmoid,
         ActivationOp::Silu,

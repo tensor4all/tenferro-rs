@@ -228,6 +228,346 @@ fn a_session_allocates_a_typed_output_the_extension_owns() {
 
 #[test]
 #[ignore = "requires CUDA"]
+fn uninit_output_written_on_session_stream_reads_back_unchanged() {
+    use tenferro_gpu::cuda::download_tensor;
+    let Some(mut engine) = engine() else { return };
+
+    // Drop a same-sized sentinel tensor first so pooled reuse would expose any partial write.
+    let sentinel = f32::from_bits(0x7fc0_1234);
+    drop(device(&engine, vec![sentinel; 6]));
+
+    let expected = vec![1.5f32, -2.25, 3.75, 4.0, 5.5, -6.125];
+    let source = device(&engine, expected.clone());
+    let scalar_source = device(&engine, vec![42.5f32]);
+
+    let (direct, via_scratch, scalar_out, empty_out) = engine
+        .with_raw("seam_raw_uninit_roundtrip", |session| {
+            let src_ref = session.tensor(
+                source
+                    .as_typed::<f32>()
+                    .expect("f32 source payload for uninit roundtrip"),
+            )?;
+
+            // Direct write into `alloc_output_uninit` on the session stream.
+            let out = session.alloc_output_uninit::<f32>(&[2, 3])?;
+            assert_eq!(out.shape(), &[2, 3]);
+            assert_eq!(out.byte_len(), 6 * std::mem::size_of::<f32>());
+            assert!(!out.raw_ptr().is_null());
+            assert_eq!(out.with_ptr(|ptr| ptr), out.raw_ptr());
+            let direct = unsafe {
+                session.copy_bytes(
+                    out.raw_ptr(),
+                    src_ref.raw_ptr(),
+                    out.byte_len(),
+                    "seam_raw_uninit_direct_copy",
+                )?;
+                out.assume_init()?
+            };
+
+            // Round-trip through `alloc_bytes_uninit` scratch into a second `alloc_output_uninit`.
+            let scratch = session.alloc_bytes_uninit(out_bytes_len::<f32>(6), "seam_raw_uninit")?;
+            assert_eq!(scratch.byte_len(), 6 * std::mem::size_of::<f32>());
+            let out2 = session.alloc_output_uninit::<f32>(&[2, 3])?;
+            let via_scratch = unsafe {
+                scratch.with_ptr(|scratch_ptr| {
+                    session.copy_bytes(
+                        scratch_ptr,
+                        src_ref.raw_ptr(),
+                        scratch.byte_len(),
+                        "seam_raw_uninit_to_scratch",
+                    )?;
+                    session.copy_bytes(
+                        out2.raw_ptr(),
+                        scratch_ptr,
+                        out2.byte_len(),
+                        "seam_raw_uninit_from_scratch",
+                    )
+                })?;
+                out2.assume_init()?
+            };
+
+            // Rank-0 scalar output.
+            let scalar_ref = session.tensor(
+                scalar_source
+                    .as_typed::<f32>()
+                    .expect("f32 scalar source for uninit roundtrip"),
+            )?;
+            let scalar = session.alloc_output_uninit::<f32>(&[])?;
+            assert_eq!(scalar.shape(), &[] as &[usize]);
+            assert_eq!(scalar.byte_len(), std::mem::size_of::<f32>());
+            let scalar_out = unsafe {
+                session.copy_bytes(
+                    scalar.raw_ptr(),
+                    scalar_ref.raw_ptr(),
+                    scalar.byte_len(),
+                    "seam_raw_uninit_scalar_copy",
+                )?;
+                scalar.assume_init()?
+            };
+
+            // Zero-element output needs no element writes before `assume_init`.
+            let empty = session.alloc_output_uninit::<f32>(&[0, 3])?;
+            assert_eq!(empty.shape(), &[0, 3]);
+            assert_eq!(empty.byte_len(), 0);
+            let empty_out = unsafe { empty.assume_init()? };
+
+            Ok((direct, via_scratch, scalar_out, empty_out))
+        })
+        .expect("uninit roundtrip raw session");
+
+    assert_eq!(direct.shape(), &[2, 3]);
+    let host_direct = download_tensor(engine.runtime(), &Tensor::from_typed(direct))
+        .expect("download direct uninit output");
+    assert_eq!(
+        host_direct
+            .as_slice::<f32>()
+            .expect("host direct uninit f32 slice"),
+        expected.as_slice()
+    );
+
+    assert_eq!(via_scratch.shape(), &[2, 3]);
+    let host_scratch = download_tensor(engine.runtime(), &Tensor::from_typed(via_scratch))
+        .expect("download scratch-routed uninit output");
+    assert_eq!(
+        host_scratch
+            .as_slice::<f32>()
+            .expect("host scratch-routed uninit f32 slice"),
+        expected.as_slice()
+    );
+
+    assert_eq!(scalar_out.shape(), &[] as &[usize]);
+    let host_scalar = download_tensor(engine.runtime(), &Tensor::from_typed(scalar_out))
+        .expect("download scalar uninit output");
+    assert_eq!(
+        host_scalar
+            .as_slice::<f32>()
+            .expect("host scalar uninit f32 slice"),
+        &[42.5f32]
+    );
+
+    assert_eq!(empty_out.shape(), &[0, 3]);
+    let host_empty = download_tensor(engine.runtime(), &Tensor::from_typed(empty_out))
+        .expect("download empty uninit output");
+    assert!(host_empty
+        .as_slice::<f32>()
+        .expect("host empty uninit f32 slice")
+        .is_empty());
+}
+
+fn out_bytes_len<T>(count: usize) -> usize {
+    count * std::mem::size_of::<T>()
+}
+
+#[test]
+#[ignore = "requires CUDA"]
+fn uninit_allocations_submit_zero_memsets_and_free_when_dropped_unwritten() {
+    let Some(mut engine) = engine() else { return };
+    let runtime = engine.runtime().clone();
+    let source = device(&engine, vec![1.0f32, 2.0, 3.0, 4.0]);
+
+    // `CudaRuntime::stats()` takes the runtime's submission lock, which `engine.with_raw` holds
+    // for the duration of the closure, so calling `stats()` inside `with_raw` fails fast with
+    // `RuntimeState` and every stats snapshot happens outside `with_raw`.
+    let before_drop_scope = runtime.stats().expect("runtime stats before drop scope");
+    engine
+        .with_raw("seam_raw_uninit_drop_unwritten", |session| {
+            let reentrant = runtime
+                .stats()
+                .expect_err("CudaRuntime::stats inside with_raw must fail fast");
+            assert_eq!(
+                reentrant.kind(),
+                tenferro_tensor::ErrorKind::RuntimeState,
+                "re-entrant stats() must report RuntimeState, got {reentrant:?}"
+            );
+            let unwritten = session.alloc_output_uninit::<f64>(&[4, 8])?;
+            assert_eq!(unwritten.shape(), &[4, 8]);
+            assert_eq!(unwritten.byte_len(), 256);
+            assert!(!unwritten.raw_ptr().is_null());
+            // Dropping unwritten frees through the same stream-ordered release path as
+            // `alloc_output`.
+            drop(unwritten);
+            Ok(())
+        })
+        .expect("unwritten drop raw session");
+
+    let after_drop_scope = runtime.stats().expect("runtime stats after drop scope");
+    assert_eq!(
+        after_drop_scope.retirement.allocations,
+        before_drop_scope.retirement.allocations + 1,
+        "alloc_output_uninit must perform one device allocation"
+    );
+    assert_eq!(
+        after_drop_scope.retirement.zero_fills, before_drop_scope.retirement.zero_fills,
+        "alloc_output_uninit must submit zero cuMemsetD8Async calls"
+    );
+    assert_eq!(
+        after_drop_scope.live_allocations, before_drop_scope.live_allocations,
+        "dropping an unwritten UninitOutput must release its live allocation"
+    );
+
+    let assumed = engine
+        .with_raw("seam_raw_uninit_counter", |session| {
+            let scratch = session.alloc_bytes_uninit(1024, "seam_raw_uninit_counter")?;
+            assert_eq!(scratch.byte_len(), 1024);
+            assert!(!scratch.with_ptr(|ptr| ptr).is_null());
+
+            let src_ref = session.tensor(
+                source
+                    .as_typed::<f32>()
+                    .expect("f32 source for uninit counter test"),
+            )?;
+            let out = session.alloc_output_uninit::<f32>(&[4])?;
+            unsafe {
+                session.copy_bytes(
+                    out.raw_ptr(),
+                    src_ref.raw_ptr(),
+                    out.byte_len(),
+                    "seam_raw_uninit_counter_copy",
+                )?;
+                out.assume_init()
+            }
+        })
+        .expect("uninit counter raw session");
+
+    let after_counter_scope = runtime.stats().expect("runtime stats after counter scope");
+    assert_eq!(
+        after_counter_scope.retirement.allocations,
+        after_drop_scope.retirement.allocations + 2,
+        "alloc_bytes_uninit and alloc_output_uninit must perform two device allocations"
+    );
+    assert_eq!(
+        after_counter_scope.retirement.zero_fills, before_drop_scope.retirement.zero_fills,
+        "uninitialized raw session allocations must submit zero cuMemsetD8Async calls"
+    );
+    assert!(
+        after_counter_scope.live_allocations > before_drop_scope.live_allocations,
+        "the assumed TypedTensor must keep at least one live allocation before drop"
+    );
+
+    drop(assumed);
+    // First synchronize drains the stream so the raw scope's sealed epoch event completes;
+    // second synchronize observes the completed epoch and drops its retained scratch keepalive.
+    runtime
+        .synchronize()
+        .expect("drain stream after uninit counter test");
+    runtime
+        .synchronize()
+        .expect("retire keepalives after uninit counter test");
+    assert_eq!(
+        runtime
+            .stats()
+            .expect("runtime stats after synchronize")
+            .live_allocations,
+        before_drop_scope.live_allocations,
+        "all temporary uninit allocations must be released after synchronize"
+    );
+}
+
+#[test]
+#[ignore = "requires CUDA"]
+fn zeroed_alloc_bytes_and_alloc_output_zero_fill_and_increment_counter() {
+    use tenferro_gpu::cuda::download_tensor;
+    let Some(mut engine) = engine() else { return };
+    let runtime = engine.runtime().clone();
+
+    // Drop a matching 256-byte non-zero tensor before each zeroed allocation to exercise pool
+    // reuse with non-zero bytes; the `retirement.zero_fills` counter delta below is the direct
+    // proof that each zeroed entry submitted `cuMemsetD8Async` (recorded synchronously on
+    // enqueue in `RawScope::alloc_zeroed`).
+    drop(device(&engine, vec![-42.0f32; 64]));
+    let before_bytes = runtime
+        .stats()
+        .expect("runtime stats before alloc_bytes")
+        .retirement
+        .zero_fills;
+
+    // Copy `alloc_bytes` into an uninit output so we observe its zeroed contents without adding
+    // a second zero fill in this scope.
+    let from_alloc_bytes = engine
+        .with_raw("seam_raw_zero_fill_bytes", |session| {
+            let scratch = session.alloc_bytes(256, "seam_raw_zero_fill_bytes")?;
+            let captured = session.alloc_output_uninit::<f32>(&[64])?;
+            unsafe {
+                scratch.with_ptr(|scratch_ptr| {
+                    session.copy_bytes(
+                        captured.raw_ptr(),
+                        scratch_ptr,
+                        captured.byte_len(),
+                        "seam_raw_capture_zero_bytes",
+                    )
+                })?;
+                captured.assume_init()
+            }
+        })
+        .expect("zero fill alloc_bytes raw session");
+
+    let after_bytes = runtime
+        .stats()
+        .expect("runtime stats after alloc_bytes")
+        .retirement
+        .zero_fills;
+    assert_eq!(
+        after_bytes,
+        before_bytes + 1,
+        "alloc_bytes must submit one cuMemsetD8Async zero fill and alloc_output_uninit must submit zero"
+    );
+
+    let host_bytes = download_tensor(engine.runtime(), &Tensor::from_typed(from_alloc_bytes))
+        .expect("download captured alloc_bytes");
+    assert_eq!(
+        host_bytes
+            .as_slice::<f32>()
+            .expect("host captured alloc_bytes slice"),
+        &[0.0f32; 64]
+    );
+
+    // Release the previous scope's retained scratch and drop another matching 256-byte non-zero
+    // tensor so `alloc_output` runs with no competing live 256-byte allocation in flight.
+    runtime
+        .synchronize()
+        .expect("drain stream before alloc_output zero-fill check");
+    runtime
+        .synchronize()
+        .expect("retire keepalives before alloc_output zero-fill check");
+    drop(device(&engine, vec![-42.0f32; 64]));
+    let before_output = runtime
+        .stats()
+        .expect("runtime stats before alloc_output")
+        .retirement
+        .zero_fills;
+    assert_eq!(
+        before_output, after_bytes,
+        "uploading a non-zero tensor must not increment zero_fills"
+    );
+
+    let from_alloc_output = engine
+        .with_raw("seam_raw_zero_fill_output", |session| {
+            session.alloc_output::<f32>(&[64])
+        })
+        .expect("zero fill alloc_output raw session");
+
+    assert_eq!(
+        runtime
+            .stats()
+            .expect("runtime stats after alloc_output")
+            .retirement
+            .zero_fills,
+        before_output + 1,
+        "alloc_output must submit one cuMemsetD8Async zero fill"
+    );
+
+    let host_output = download_tensor(engine.runtime(), &Tensor::from_typed(from_alloc_output))
+        .expect("download zeroed alloc_output");
+    assert_eq!(
+        host_output
+            .as_slice::<f32>()
+            .expect("host zeroed alloc_output slice"),
+        &[0.0f32; 64]
+    );
+}
+
+#[test]
+#[ignore = "requires CUDA"]
 fn foreign_module_persists_across_processes_via_artifact_cache() {
     use std::ffi::c_void;
     use tenferro_gpu::cuda::raw::ModuleOptions;

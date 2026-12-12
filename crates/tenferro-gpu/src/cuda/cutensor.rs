@@ -882,10 +882,17 @@ impl Cutensor {
         if self.pool_trace.is_none() {
             return self.contract_live_traced(request);
         }
-        let before = super::pool_trace::counters(&self.runtime);
+        let before =
+            super::pool_trace::counters(&self.runtime).map_err(|error| GpuError::Unavailable {
+                detail: error.to_string(),
+            })?;
         let result = self.contract_live_traced(request);
         if result.is_ok() {
-            let after = super::pool_trace::counters(&self.runtime);
+            let after = super::pool_trace::counters(&self.runtime).map_err(|error| {
+                GpuError::Unavailable {
+                    detail: error.to_string(),
+                }
+            })?;
             if let Some(trace) = self.pool_trace.as_mut() {
                 if trace.record(&before, &after) {
                     // A new reserved peak is rare (the peak only grows), so it is reported
@@ -914,10 +921,22 @@ impl Cutensor {
         if self.trace.is_none() {
             return self.contract_untraced(request);
         }
-        let before = self.runtime.stats().live_bytes as u64;
+        let before = self
+            .runtime
+            .stats()
+            .map_err(|error| GpuError::Unavailable {
+                detail: error.to_string(),
+            })?
+            .live_bytes as u64;
         let result = self.contract_untraced(request);
         if result.is_ok() {
-            let after = self.runtime.stats().live_bytes as u64;
+            let after = self
+                .runtime
+                .stats()
+                .map_err(|error| GpuError::Unavailable {
+                    detail: error.to_string(),
+                })?
+                .live_bytes as u64;
             let workspace = self.workspace_bytes;
             if let Some(trace) = self.trace.as_mut() {
                 if trace.record(before, after, workspace) {
@@ -1447,7 +1466,11 @@ impl Cutensor {
         // default `CUmemoryPool` and `TENFERRO_CUDA_ALLOCATOR=vmm` (`CachingAllocator`),
         // `pool_trace::counters` reads `(used, reserved)` from the single active allocator. It
         // bounds the plan's workspace only when the library's recommendation does not fit (#2998).
-        let available = workspace::available_bytes(&super::pool_trace::counters(&self.runtime));
+        let counters =
+            super::pool_trace::counters(&self.runtime).map_err(|error| GpuError::Unavailable {
+                detail: error.to_string(),
+            })?;
+        let available = workspace::available_bytes(&counters);
         let limit = {
             // SAFETY: descriptors and the operation descriptor are created from the
             // caller's signature and destroyed with the cached plan; the raw scope

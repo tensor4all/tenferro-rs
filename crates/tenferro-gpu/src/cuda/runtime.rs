@@ -87,6 +87,63 @@ impl Drop for ActivatedContext {
     }
 }
 
+std::thread_local! {
+    /// Addresses of the runtimes whose raw scope is currently active on this thread.
+    ///
+    /// [`CudaRuntime::with_raw_locked`] holds the runtime's non-reentrant submission mutex for the
+    /// duration of its closure. Re-entering a raw scope or calling [`CudaRuntime::stats`] on the
+    /// same runtime and thread checks this table first and fails fast with
+    /// [`crate::Error::RuntimeState`] instead of deadlocking silently.
+    static ACTIVE_RAW_SCOPES: std::cell::RefCell<Vec<usize>> =
+        const { std::cell::RefCell::new(Vec::new()) };
+}
+
+/// One active raw scope of a runtime on this thread.
+///
+/// Dropping this guard removes the runtime key from [`ACTIVE_RAW_SCOPES`], including while
+/// unwinding from a panic, so a panicked closure cannot leave the runtime marked active on this
+/// thread.
+pub(crate) struct ActiveRawScope {
+    key: usize,
+}
+
+impl ActiveRawScope {
+    /// Mark `key` as active in a raw scope on this thread, failing fast if already active.
+    pub(crate) fn enter(key: usize, op: &'static str) -> crate::Result<Self> {
+        check_not_in_raw_scope(key, op)?;
+        ACTIVE_RAW_SCOPES.with(|active| active.borrow_mut().push(key));
+        Ok(Self { key })
+    }
+
+    /// Whether `key` currently has an active raw scope on this thread.
+    pub(crate) fn is_active(key: usize) -> bool {
+        ACTIVE_RAW_SCOPES.with(|active| active.borrow().contains(&key))
+    }
+}
+
+impl Drop for ActiveRawScope {
+    fn drop(&mut self) {
+        ACTIVE_RAW_SCOPES.with(|active| {
+            let mut active = active.borrow_mut();
+            if let Some(position) = active.iter().rposition(|entry| *entry == self.key) {
+                active.remove(position);
+            }
+        });
+    }
+}
+
+/// Fail fast when `key` already has an active raw scope on the current thread.
+pub(crate) fn check_not_in_raw_scope(key: usize, op: &'static str) -> crate::Result<()> {
+    if ActiveRawScope::is_active(key) {
+        return Err(crate::Error::runtime_state(
+            op,
+            "called from inside a raw scope on the same thread; it would deadlock on the \
+             non-reentrant runtime lock",
+        ));
+    }
+    Ok(())
+}
+
 /// Default bound on the retained download staging: 8 MiB.
 ///
 /// Pinning costs about 1.9 ms, so the buffer is kept — but it is page-locked memory the allocator
@@ -638,7 +695,17 @@ impl CudaRuntime {
         self.submit().artifact_dir_evictions() + foreign
     }
 
+    /// Per-runtime address key shared by thread-local raw-scope tracking.
+    fn raw_scope_key(&self) -> usize {
+        Arc::as_ptr(&self.inner) as usize
+    }
+
     /// Run `closure` inside a raw scope on this runtime's stream, under the submission
+    /// lock.
+    ///
+    /// Marks this runtime as active in a raw scope on the current thread for the closure's
+    /// duration so re-entrant raw-scope entry or [`CudaRuntime::stats`] fails fast with
+    /// [`crate::Error::RuntimeState`] instead of deadlocking on the non-reentrant submission
     /// lock.
     ///
     /// # Safety
@@ -651,6 +718,7 @@ impl CudaRuntime {
         resources: Vec<t4a_cuda_runtime::RawResource<'_>>,
         closure: impl FnOnce(t4a_cuda_runtime::RawScope<'_>) -> R,
     ) -> crate::Result<R> {
+        let _active = ActiveRawScope::enter(self.raw_scope_key(), "cuda raw scope")?;
         let mut guard = self.submit();
         // SAFETY: forwarded to the caller's contract.
         unsafe { guard.with_raw(resources, closure) }
@@ -689,11 +757,18 @@ impl CudaRuntime {
     /// host/module bytes, retirement records and the transfer counters. The
     /// compatibility package adds its detached-handle count beside them
     /// ([`CudaRuntime::pending_transfer_retirements`]).
+    ///
+    /// # Errors
+    ///
+    /// [`crate::Error::RuntimeState`] when called from inside an active raw scope of this
+    /// runtime on the same thread, where acquiring the non-reentrant runtime submission lock
+    /// would deadlock.
     #[doc(hidden)]
-    pub fn stats(&self) -> t4a_cuda_runtime::Stats {
+    pub fn stats(&self) -> crate::Result<t4a_cuda_runtime::Stats> {
+        check_not_in_raw_scope(self.raw_scope_key(), "cuda stats")?;
         let stats = self.submit().stats();
         self.retire_detached();
-        stats
+        Ok(stats)
     }
 
     /// Copy `value` from `self` into a fresh allocation of `destination`.

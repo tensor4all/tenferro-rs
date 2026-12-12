@@ -273,3 +273,77 @@ fn a_warning_to_a_closed_stderr_is_dropped_not_a_panic() {
     write_best_effort_warning(&mut captured, format_args!("tenferro-gpu: {}", "kept"));
     assert_eq!(captured, b"tenferro-gpu: kept\n");
 }
+
+#[test]
+fn raw_scope_reentrancy_guard_fails_fast_and_clears_on_drop_and_panic() {
+    use super::{check_not_in_raw_scope, ActiveRawScope};
+    use tenferro_tensor::ErrorKind;
+
+    let key_a: usize = 0x1000;
+    let key_b: usize = 0x2000;
+
+    assert!(check_not_in_raw_scope(key_a, "cuda stats").is_ok());
+    assert!(!ActiveRawScope::is_active(key_a));
+
+    {
+        let _guard_a =
+            ActiveRawScope::enter(key_a, "cuda raw scope").expect("enter initial raw scope");
+        assert!(ActiveRawScope::is_active(key_a));
+        assert!(!ActiveRawScope::is_active(key_b));
+
+        // Same runtime on the same thread must fail fast with RuntimeState instead of blocking.
+        let stats_err = check_not_in_raw_scope(key_a, "cuda stats")
+            .expect_err("stats inside raw scope on same runtime/thread must fail fast");
+        assert_eq!(stats_err.kind(), ErrorKind::RuntimeState);
+        let msg = stats_err.to_string();
+        assert!(
+            msg.contains("raw scope") && msg.contains("deadlock"),
+            "unexpected re-entrancy error message: {msg}"
+        );
+
+        let nested_err = ActiveRawScope::enter(key_a, "cuda raw scope")
+            .err()
+            .expect("nested raw scope on same runtime/thread must fail fast");
+        assert_eq!(nested_err.kind(), ErrorKind::RuntimeState);
+
+        // A distinct runtime on the same thread is not blocked.
+        assert!(check_not_in_raw_scope(key_b, "cuda stats").is_ok());
+        {
+            let _guard_b = ActiveRawScope::enter(key_b, "cuda raw scope")
+                .expect("distinct runtime raw scope on same thread");
+            assert!(ActiveRawScope::is_active(key_b));
+            assert!(check_not_in_raw_scope(key_b, "cuda stats").is_err());
+        }
+        assert!(
+            !ActiveRawScope::is_active(key_b),
+            "dropping inner distinct runtime guard clears only its own key"
+        );
+        assert!(
+            ActiveRawScope::is_active(key_a),
+            "outer runtime key remains active after inner distinct runtime drops"
+        );
+
+        // Another thread sees its own thread-local state and is not blocked by this thread.
+        let other_thread_ok = std::thread::spawn(move || {
+            !ActiveRawScope::is_active(key_a) && check_not_in_raw_scope(key_a, "cuda stats").is_ok()
+        })
+        .join()
+        .expect("join peer thread");
+        assert!(other_thread_ok);
+    }
+
+    // Normal drop clears the marker.
+    assert!(!ActiveRawScope::is_active(key_a));
+    assert!(check_not_in_raw_scope(key_a, "cuda stats").is_ok());
+
+    // Unwinding from a panic also clears the marker so later calls on this thread succeed.
+    let panicked = std::panic::catch_unwind(|| {
+        let _guard =
+            ActiveRawScope::enter(key_a, "cuda raw scope").expect("enter raw scope before panic");
+        assert!(ActiveRawScope::is_active(key_a));
+        panic!("simulated closure panic inside raw scope");
+    });
+    assert!(panicked.is_err());
+    assert!(!ActiveRawScope::is_active(key_a));
+    assert!(check_not_in_raw_scope(key_a, "cuda stats").is_ok());
+}

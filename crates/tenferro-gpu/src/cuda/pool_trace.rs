@@ -82,15 +82,15 @@ pub(crate) struct Counters {
 /// Called around each contraction when the trace is on, and once per contraction plan build to
 /// bound its workspace (`cutensor::workspace::available_bytes`). `free_bytes` is derived: the
 /// pool's idle reserved memory is `reserved_bytes - used_bytes`, saturated at zero.
-pub(crate) fn counters(runtime: &CudaRuntime) -> Counters {
-    let stats = runtime.stats();
+pub(crate) fn counters(runtime: &CudaRuntime) -> crate::Result<Counters> {
+    let stats = runtime.stats()?;
     let device = device_memory(runtime);
-    Counters {
+    Ok(Counters {
         reserved_bytes: stats.pool_reserved_bytes,
         used_bytes: stats.pool_used_bytes,
         device_free_bytes: device.map(|(free, _)| free),
         device_total_bytes: device.map(|(_, total)| total),
-    }
+    })
 }
 
 /// `cuMemGetInfo` on the runtime's device, with the runtime's context current.

@@ -122,14 +122,13 @@ cudarc = { version = "0.19", default-features = false, features = ["driver", "ru
 # catalogue with its NVRTC sources (tensor4all/t4a-cuda-kernels 0.5.1, ABI
 # revision 17) that tenferro-gpu's CUDA engine is built on (#2208), plus the Metal
 # runtime and the Metal source set the Metal engine is built on (#2402 U4).
-# The CUDA runtime keeps the git pin while tensor4all/t4a-gpu-backend#22
-# (DeviceAllocator hook + CachingAllocator, tenferro-rs#3030) is validated ahead
-# of the next crates.io release; scripts/git-pin-content-exceptions.toml tracks
-# this temporary divergence from crates.io 0.1.1. The Metal runtime resolves
-# from crates.io at an exact version, so `cargo publish` keeps the same
-# dependency; `t4a-metal-sys` 0.1.0 comes in transitively through the Metal
-# runtime.
-t4a-cuda-runtime = { git = "https://github.com/tensor4all/t4a-gpu-backend", rev = "aa4fbc892b657b366209231893fc6e1bfe81579a", version = "=0.1.1" }
+# Both runtimes resolve from crates.io at an exact version, so `cargo publish`
+# keeps the same dependency: `t4a-cuda-runtime` 0.1.2 includes the
+# `DeviceAllocator` hook + `CachingAllocator` (tensor4all/t4a-gpu-backend#22,
+# tenferro-rs#3030) and the `RawScope` uninitialized allocation pair
+# (tensor4all/t4a-gpu-backend#23, tenferro-rs#3065); `t4a-metal-sys` 0.1.0 comes
+# in transitively through the Metal runtime.
+t4a-cuda-runtime = { version = "=0.1.2" }
 # The kernel catalogue resolves from crates.io at an exact version: 0.5.1 is the
 # ABI 17 patch release (t4a-cuda-kernels#66, runtime axis loops in
 # gather/scatter) on top of 0.5.0, which raised the by-value rank limit to 25

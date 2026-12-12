@@ -27,10 +27,10 @@ fn round_trip(engine: &CudaEngine, bytes: usize) -> (u64, u64) {
     let data = values(elements);
     let host = tenferro_tensor::Tensor::from_vec_col_major(vec![elements], data.clone())
         .expect("host tensor");
-    let before = runtime.stats().retirement;
+    let before = runtime.stats().expect("runtime stats").retirement;
     let device = upload_tensor(runtime, &host).expect("upload");
     let back = download_tensor(runtime, &device).expect("download");
-    let after = runtime.stats().retirement;
+    let after = runtime.stats().expect("runtime stats").retirement;
     assert_eq!(
         back.as_slice::<f64>().expect("f64 payload"),
         data.as_slice(),
@@ -77,7 +77,7 @@ fn a_small_payload_leaves_no_pending_host_bytes() {
         tenferro_tensor::Tensor::from_vec_col_major(vec![128], data.clone()).expect("host tensor");
     let device = upload_tensor(runtime, &host).expect("upload");
     let _ = download_tensor(runtime, &device).expect("download");
-    let stats = runtime.stats();
+    let stats = runtime.stats().expect("runtime stats");
     assert_eq!(
         stats.live_bytes,
         128 * 8,
@@ -107,7 +107,7 @@ fn a_small_staging_budget_forces_chunking_and_drains() {
     let host =
         tenferro_tensor::Tensor::from_vec_col_major(vec![elements], data.clone()).expect("host");
     let device = upload_tensor(&runtime, &host).expect("chunked upload");
-    let after_upload = runtime.stats();
+    let after_upload = runtime.stats().expect("runtime stats");
     assert!(
         after_upload.retirement.chunk_allocs >= 3,
         "a 3 MiB payload with 1 MiB chunks must use at least three chunks, got {}",
@@ -120,7 +120,7 @@ fn a_small_staging_budget_forces_chunking_and_drains() {
         "a chunked payload must round-trip unchanged"
     );
     runtime.synchronize().expect("synchronize");
-    let drained = runtime.stats();
+    let drained = runtime.stats().expect("runtime stats");
     assert_eq!(
         drained.retirement.pending_records, 0,
         "every retirement record is reclaimed after the payload completes"
