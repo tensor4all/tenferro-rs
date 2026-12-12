@@ -192,7 +192,7 @@ impl<T> TensorMut<'_, T> {
 /// An `UninitOutput` is scoped to its session and cannot escape
 /// [`CudaEngine::with_raw`](super::CudaEngine::with_raw):
 ///
-/// ```compile_fail
+/// ```compile_fail,E0521
 /// use tenferro_gpu::cuda::CudaEngine;
 ///
 /// fn escape(engine: &mut CudaEngine) {
@@ -203,7 +203,7 @@ impl<T> TensorMut<'_, T> {
 /// An `UninitOutput` cannot be read as a [`TypedTensor<T>`] without calling
 /// [`assume_init`](Self::assume_init):
 ///
-/// ```compile_fail
+/// ```compile_fail,E0308
 /// use tenferro_gpu::cuda::CudaEngine;
 ///
 /// fn read_uninit(engine: &mut CudaEngine) {
@@ -339,7 +339,13 @@ impl<T: TensorScalar> UninitOutput<'_, T> {
     ///
     /// # Safety
     ///
-    /// Every element was written by work on this session's stream before any read.
+    /// The caller must guarantee that:
+    ///
+    /// - every byte of the allocation has been written by work enqueued on this session's stream
+    ///   ([`Session::stream`]) ordered before any read of the returned [`TypedTensor<T>`],
+    ///   including host downloads and reads on another stream or runtime; and
+    /// - every write performed through [`UninitOutput::raw_ptr`] or [`UninitOutput::with_ptr`]
+    ///   stayed within the allocation's [`byte_len`](Self::byte_len) bytes.
     ///
     /// # Errors
     ///

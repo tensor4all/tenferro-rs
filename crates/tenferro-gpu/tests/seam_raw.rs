@@ -365,32 +365,42 @@ fn uninit_allocations_submit_zero_memsets_and_free_when_dropped_unwritten() {
     let runtime = engine.runtime().clone();
     let source = device(&engine, vec![1.0f32, 2.0, 3.0, 4.0]);
 
-    let zero_fills_before = runtime.stats().retirement.zero_fills;
-    let live_before = runtime.stats().live_allocations;
+    // `CudaRuntime::stats()` takes the runtime's submission lock, which `engine.with_raw` holds
+    // for the duration of the closure, so every stats snapshot happens outside `with_raw`.
+    let before_drop_scope = runtime.stats();
+    engine
+        .with_raw("seam_raw_uninit_drop_unwritten", |session| {
+            let unwritten = session.alloc_output_uninit::<f64>(&[4, 8])?;
+            assert_eq!(unwritten.shape(), &[4, 8]);
+            assert_eq!(unwritten.byte_len(), 256);
+            assert!(!unwritten.raw_ptr().is_null());
+            // Dropping unwritten frees through the same stream-ordered release path as
+            // `alloc_output`.
+            drop(unwritten);
+            Ok(())
+        })
+        .expect("unwritten drop raw session");
+
+    let after_drop_scope = runtime.stats();
+    assert_eq!(
+        after_drop_scope.retirement.allocations,
+        before_drop_scope.retirement.allocations + 1,
+        "alloc_output_uninit must perform one device allocation"
+    );
+    assert_eq!(
+        after_drop_scope.retirement.zero_fills, before_drop_scope.retirement.zero_fills,
+        "alloc_output_uninit must submit zero cuMemsetD8Async calls"
+    );
+    assert_eq!(
+        after_drop_scope.live_allocations, before_drop_scope.live_allocations,
+        "dropping an unwritten UninitOutput must release its live allocation"
+    );
 
     let assumed = engine
         .with_raw("seam_raw_uninit_counter", |session| {
             let scratch = session.alloc_bytes_uninit(1024, "seam_raw_uninit_counter")?;
             assert_eq!(scratch.byte_len(), 1024);
             assert!(!scratch.with_ptr(|ptr| ptr).is_null());
-
-            let live_with_scratch = runtime.stats().live_allocations;
-            let unwritten = session.alloc_output_uninit::<f64>(&[4, 8])?;
-            assert_eq!(unwritten.shape(), &[4, 8]);
-            assert_eq!(unwritten.byte_len(), 256);
-            assert_eq!(
-                runtime.stats().live_allocations,
-                live_with_scratch + 1,
-                "uninit output must own one live allocation before drop"
-            );
-            // Dropping unwritten frees through the same stream-ordered release path as
-            // `alloc_output`.
-            drop(unwritten);
-            assert_eq!(
-                runtime.stats().live_allocations,
-                live_with_scratch,
-                "dropping an unwritten UninitOutput must release its live allocation"
-            );
 
             let src_ref = session.tensor(
                 source
@@ -410,10 +420,19 @@ fn uninit_allocations_submit_zero_memsets_and_free_when_dropped_unwritten() {
         })
         .expect("uninit counter raw session");
 
+    let after_counter_scope = runtime.stats();
     assert_eq!(
-        runtime.stats().retirement.zero_fills,
-        zero_fills_before,
+        after_counter_scope.retirement.allocations,
+        after_drop_scope.retirement.allocations + 2,
+        "alloc_bytes_uninit and alloc_output_uninit must perform two device allocations"
+    );
+    assert_eq!(
+        after_counter_scope.retirement.zero_fills, before_drop_scope.retirement.zero_fills,
         "uninitialized raw session allocations must submit zero cuMemsetD8Async calls"
+    );
+    assert!(
+        after_counter_scope.live_allocations > before_drop_scope.live_allocations,
+        "the assumed TypedTensor must keep at least one live allocation before drop"
     );
 
     drop(assumed);
@@ -427,7 +446,7 @@ fn uninit_allocations_submit_zero_memsets_and_free_when_dropped_unwritten() {
         .expect("retire keepalives after uninit counter test");
     assert_eq!(
         runtime.stats().live_allocations,
-        live_before,
+        before_drop_scope.live_allocations,
         "all temporary uninit allocations must be released after synchronize"
     );
 }
@@ -439,23 +458,20 @@ fn zeroed_alloc_bytes_and_alloc_output_zero_fill_and_increment_counter() {
     let Some(mut engine) = engine() else { return };
     let runtime = engine.runtime().clone();
 
-    // Poison the pool with non-zero bytes of the same size so a missing zero fill would be visible.
+    // Drop a matching 256-byte non-zero tensor before each zeroed allocation to exercise pool
+    // reuse with non-zero bytes; the `retirement.zero_fills` counter delta below is the direct
+    // proof that each zeroed entry submitted `cuMemsetD8Async` (recorded synchronously on
+    // enqueue in `RawScope::alloc_zeroed`).
     drop(device(&engine, vec![-42.0f32; 64]));
+    let before_bytes = runtime.stats().retirement.zero_fills;
 
-    let (from_alloc_bytes, from_alloc_output) = engine
-        .with_raw("seam_raw_zero_fill_counter", |session| {
-            let before_bytes = runtime.stats().retirement.zero_fills;
+    // Copy `alloc_bytes` into an uninit output so we observe its zeroed contents without adding
+    // a second zero fill in this scope.
+    let from_alloc_bytes = engine
+        .with_raw("seam_raw_zero_fill_bytes", |session| {
             let scratch = session.alloc_bytes(256, "seam_raw_zero_fill_bytes")?;
-            assert_eq!(
-                runtime.stats().retirement.zero_fills,
-                before_bytes + 1,
-                "alloc_bytes must submit one cuMemsetD8Async zero fill"
-            );
-
-            // Copy `alloc_bytes` into an uninit output so we observe its zeroed contents without
-            // adding another zero fill.
             let captured = session.alloc_output_uninit::<f32>(&[64])?;
-            let from_bytes = unsafe {
+            unsafe {
                 scratch.with_ptr(|scratch_ptr| {
                     session.copy_bytes(
                         captured.raw_ptr(),
@@ -464,25 +480,17 @@ fn zeroed_alloc_bytes_and_alloc_output_zero_fill_and_increment_counter() {
                         "seam_raw_capture_zero_bytes",
                     )
                 })?;
-                captured.assume_init()?
-            };
-
-            let before_output = runtime.stats().retirement.zero_fills;
-            assert_eq!(
-                before_output,
-                before_bytes + 1,
-                "capturing alloc_bytes through alloc_output_uninit must add no zero fill"
-            );
-            let zeroed_out = session.alloc_output::<f32>(&[64])?;
-            assert_eq!(
-                runtime.stats().retirement.zero_fills,
-                before_output + 1,
-                "alloc_output must submit one cuMemsetD8Async zero fill"
-            );
-
-            Ok((from_bytes, zeroed_out))
+                captured.assume_init()
+            }
         })
-        .expect("zero fill counter raw session");
+        .expect("zero fill alloc_bytes raw session");
+
+    let after_bytes = runtime.stats().retirement.zero_fills;
+    assert_eq!(
+        after_bytes,
+        before_bytes + 1,
+        "alloc_bytes must submit one cuMemsetD8Async zero fill and alloc_output_uninit must submit zero"
+    );
 
     let host_bytes = download_tensor(engine.runtime(), &Tensor::from_typed(from_alloc_bytes))
         .expect("download captured alloc_bytes");
@@ -491,6 +499,33 @@ fn zeroed_alloc_bytes_and_alloc_output_zero_fill_and_increment_counter() {
             .as_slice::<f32>()
             .expect("host captured alloc_bytes slice"),
         &[0.0f32; 64]
+    );
+
+    // Release the previous scope's retained scratch and drop another matching 256-byte non-zero
+    // tensor so `alloc_output` runs with no competing live 256-byte allocation in flight.
+    runtime
+        .synchronize()
+        .expect("drain stream before alloc_output zero-fill check");
+    runtime
+        .synchronize()
+        .expect("retire keepalives before alloc_output zero-fill check");
+    drop(device(&engine, vec![-42.0f32; 64]));
+    let before_output = runtime.stats().retirement.zero_fills;
+    assert_eq!(
+        before_output, after_bytes,
+        "uploading a non-zero tensor must not increment zero_fills"
+    );
+
+    let from_alloc_output = engine
+        .with_raw("seam_raw_zero_fill_output", |session| {
+            session.alloc_output::<f32>(&[64])
+        })
+        .expect("zero fill alloc_output raw session");
+
+    assert_eq!(
+        runtime.stats().retirement.zero_fills,
+        before_output + 1,
+        "alloc_output must submit one cuMemsetD8Async zero fill"
     );
 
     let host_output = download_tensor(engine.runtime(), &Tensor::from_typed(from_alloc_output))
