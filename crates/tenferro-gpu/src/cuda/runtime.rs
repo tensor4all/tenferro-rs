@@ -479,8 +479,9 @@ impl CudaRuntime {
         Self::with_allocator(device_id, config, crate::cuda::vmm::configured_choice())
     }
 
-    /// [`CudaRuntime::with_config`] with the device allocator chosen explicitly instead of by
-    /// `TENFERRO_CUDA_ALLOCATOR`.
+    /// [`CudaRuntime::with_config`] with the allocator choice (default `CUmemoryPool`, or
+    /// `t4a_cuda_runtime::CachingAllocator` for `AllocatorChoice::Vmm`) supplied explicitly
+    /// instead of read from `TENFERRO_CUDA_ALLOCATOR`.
     pub(crate) fn with_allocator(
         device_id: CudaDeviceId,
         config: t4a_cuda_runtime::Config,

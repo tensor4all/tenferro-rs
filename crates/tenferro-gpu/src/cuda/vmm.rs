@@ -23,7 +23,8 @@ use crate::cuda::{CudaDeviceError, CudaDeviceId};
 #[cfg(test)]
 use super::CudaRuntime;
 
-/// The environment variable that selects the device allocator when a runtime opens.
+/// The environment variable that selects `t4a_cuda_runtime::CachingAllocator` when set to `vmm`
+/// (unset or any other value keeps the default `CUmemoryPool`).
 pub(crate) const ALLOCATOR_ENV: &str = "TENFERRO_CUDA_ALLOCATOR";
 
 /// Which allocator a runtime's device buffers (tensor storage and workspaces) come from.

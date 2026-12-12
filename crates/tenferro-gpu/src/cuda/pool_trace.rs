@@ -6,11 +6,18 @@
 //! still has, so a run can show which step moved the device and by how much. It is
 //! measurement only: nothing here changes how the pool allocates, reuses or releases.
 //!
-//! **What the pool exposes.** The pool is a CUDA *memory pool* (`CUmemoryPool`) owned by
-//! the pinned `t4a-cuda-runtime`; [`CudaRuntime::stats`](super::CudaRuntime::stats)
-//! reports two of its attributes, `pool_reserved_bytes` (`CU_MEMPOOL_ATTR_RESERVED_MEM_CURRENT`)
-//! and `pool_used_bytes` (`CU_MEMPOOL_ATTR_USED_MEM_CURRENT`). The pool's idle reserved
-//! bytes are their difference; that is the `free_bytes` column below.
+//! **What the active allocator exposes.** [`CudaRuntime::stats`](super::CudaRuntime::stats)
+//! reports two counters, `pool_reserved_bytes` and `pool_used_bytes`, whose source depends on
+//! the runtime's allocator:
+//!
+//! - Under the default `CUmemoryPool` path (`t4a-cuda-runtime`), they are the driver attributes
+//!   `CU_MEMPOOL_ATTR_RESERVED_MEM_CURRENT` and `CU_MEMPOOL_ATTR_USED_MEM_CURRENT`.
+//! - Under `TENFERRO_CUDA_ALLOCATOR=vmm` (#3030), they come from
+//!   `t4a_cuda_runtime::CachingAllocator`'s `(allocated_bytes, reserved_bytes)` via
+//!   `DeviceAllocator::usage()`.
+//!
+//! In both modes the allocator's idle reserved bytes are their difference; that is the
+//! `free_bytes` column below.
 //!
 //! **What it does not expose.** `CUmemPool_attribute` has no block count and no largest
 //! free block: the driver reports used and reserved mem (current and high water), the
@@ -52,9 +59,11 @@ pub(crate) fn enabled() -> bool {
 /// The pool and device counters one sample reads.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct Counters {
-    /// Device memory the pool has reserved from the driver (`RESERVED_MEM_CURRENT`).
+    /// Device memory the active allocator has reserved from the driver
+    /// (`RESERVED_MEM_CURRENT` for `CUmemoryPool`, `CachingAllocator::usage().1` for `vmm`).
     pub(crate) reserved_bytes: u64,
-    /// Device memory the pool currently has in use (`USED_MEM_CURRENT`).
+    /// Device memory the active allocator currently has in use
+    /// (`USED_MEM_CURRENT` for `CUmemoryPool`, `CachingAllocator::usage().0` for `vmm`).
     pub(crate) used_bytes: u64,
     /// Device memory free across the whole device (`cuMemGetInfo`), `None` when the
     /// driver call failed.
