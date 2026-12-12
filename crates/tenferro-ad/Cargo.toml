@@ -102,6 +102,10 @@ name = "light_entry_allocs"
 path = "tests/light_entry_allocs.rs"
 
 [[test]]
+name = "jvp_pool_allocs"
+path = "tests/jvp_pool_allocs.rs"
+
+[[test]]
 name = "prelude"
 path = "tests/prelude.rs"
 

@@ -4,10 +4,58 @@
 //! forward walk on a revision that has it, the whole-journal path before); `jvp_rec` is measured
 //! with grad recording on (the whole-journal path on every revision, kept for disclosure).
 //! Rows: jvp alone (graph built outside the timer) and tracked forward ops + jvp (inside it).
+//! Also reports per-iteration `getrusage(RUSAGE_SELF).ru_minflt` as a `# ... ru_minflt_per_iter`
+//! comment line (#3041) to detect allocator-trim page-fault bimodality.
 use std::time::Instant;
 use tenferro_ad::{AdContext, EagerRuntime, EagerTensor, Tensor};
 use tenferro_cpu::{CpuEngine, Pool};
 use tenferro_linalg::EagerLinalgOps;
+
+#[cfg(unix)]
+fn ru_minflt() -> i64 {
+    #[repr(C)]
+    struct Timeval {
+        tv_sec: std::ffi::c_long,
+        #[cfg(target_os = "macos")]
+        tv_usec: std::ffi::c_int,
+        #[cfg(not(target_os = "macos"))]
+        tv_usec: std::ffi::c_long,
+    }
+    #[repr(C)]
+    struct Rusage {
+        ru_utime: Timeval,
+        ru_stime: Timeval,
+        ru_maxrss: std::ffi::c_long,
+        ru_ixrss: std::ffi::c_long,
+        ru_idrss: std::ffi::c_long,
+        ru_isrss: std::ffi::c_long,
+        ru_minflt: std::ffi::c_long,
+        ru_majflt: std::ffi::c_long,
+        ru_nswap: std::ffi::c_long,
+        ru_inblock: std::ffi::c_long,
+        ru_oublock: std::ffi::c_long,
+        ru_msgsnd: std::ffi::c_long,
+        ru_msgrcv: std::ffi::c_long,
+        ru_nsignals: std::ffi::c_long,
+        ru_nvcsw: std::ffi::c_long,
+        ru_nivcsw: std::ffi::c_long,
+    }
+    unsafe extern "C" {
+        fn getrusage(who: std::ffi::c_int, usage: *mut Rusage) -> std::ffi::c_int;
+    }
+    const RUSAGE_SELF: std::ffi::c_int = 0;
+    let mut ru = std::mem::MaybeUninit::<Rusage>::zeroed();
+    // SAFETY: `ru` points to a valid `Rusage` struct and `RUSAGE_SELF == 0` on Unix.
+    let rc = unsafe { getrusage(RUSAGE_SELF, ru.as_mut_ptr()) };
+    assert_eq!(rc, 0, "getrusage(RUSAGE_SELF) failed");
+    // SAFETY: `getrusage` returned 0 and initialized `ru`.
+    unsafe { ru.assume_init().ru_minflt as i64 }
+}
+
+#[cfg(not(unix))]
+fn ru_minflt() -> i64 {
+    0
+}
 
 fn t32(shape: &[usize]) -> Tensor {
     let n: usize = shape.iter().product();
@@ -34,6 +82,11 @@ fn nonfinite(v: &EagerTensor) -> usize {
 fn stats(v: &mut Vec<f64>) -> (f64, f64, f64) {
     v.sort_by(|a, b| a.partial_cmp(b).unwrap());
     (v[v.len() / 2], v[0], v[v.len() * 9 / 10])
+}
+fn minflt_stats(v: &mut Vec<i64>) -> (f64, i64, i64) {
+    let mean = v.iter().sum::<i64>() as f64 / v.len() as f64;
+    v.sort_unstable();
+    (mean, v[v.len() / 2], *v.last().unwrap())
 }
 fn churn_op(s: &mut tenferro_ad::EagerSession<'_>, v: &EagerTensor, bit: bool, exp: bool) -> tenferro_ad::Result<EagerTensor> {
     if !bit { s.tanh(v) } else if exp { s.exp(v) } else { s.sin(v) }
@@ -110,33 +163,42 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         if name == "churn" { assert!(cases == 0, "churn must be finite by construction: {cases} cases, {values} non-finite values"); }
     }
     let mut last_bad = 0usize;
-    let mut run = |e: &mut CpuEngine, i: usize, fb: bool, grad: bool| -> f64 {
+    let mut run = |e: &mut CpuEngine, i: usize, fb: bool, grad: bool| -> (f64, i64) {
         let l = (c.leaves)();
         let tan = rt.constant_from(ones_like(&l[c.wrt])).unwrap();
+        let f0 = ru_minflt();
         let t0 = Instant::now();
         let loss = (c.fwd)(e, &l, i);
+        let f1 = ru_minflt();
         let t1 = Instant::now();
         let dy = {
             let _g = if grad { None } else { Some(rt.no_grad()) };
             rt.with_eager_session(e, |s| s.jvp(&loss, &l[c.wrt], &tan)).unwrap()
         };
         let t2 = Instant::now();
+        let f2 = ru_minflt();
         last_bad += nonfinite(&dy);
-        if fb { (t2 - t0).as_secs_f64() * 1e6 } else { (t2 - t1).as_secs_f64() * 1e6 }
+        if fb { ((t2 - t0).as_secs_f64() * 1e6, f2 - f0) } else { ((t2 - t1).as_secs_f64() * 1e6, f2 - f1) }
     };
     // D3_MODES=jvp|jvp_rec restricts the run to one mode (a fresh process per mode isolates allocator state).
     let only = std::env::var("D3_MODES").ok();
     for (mode, grad) in [("jvp", false), ("jvp_rec", true)] {
         if only.as_deref().is_some_and(|m| m != mode) { continue; }
-        let cold = run(&mut e, 0, false, grad);
+        let (cold, _) = run(&mut e, 0, false, grad);
         let mut va = Vec::new();
-        for i in 1..(c.warm + c.n + 1) { let x = run(&mut e, i, false, grad); if i > c.warm { va.push(x); } }
-        let cold_f = run(&mut e, 1_000_000, true, grad);
+        let mut fa = Vec::new();
+        for i in 1..(c.warm + c.n + 1) { let (x, flt) = run(&mut e, i, false, grad); if i > c.warm { va.push(x); fa.push(flt); } }
+        let (cold_f, _) = run(&mut e, 1_000_000, true, grad);
         let mut vf = Vec::new();
-        for i in 1..(c.warm + c.n + 1) { let x = run(&mut e, i + 10_000, true, grad); if i > c.warm { vf.push(x); } }
+        let mut ff = Vec::new();
+        for i in 1..(c.warm + c.n + 1) { let (x, flt) = run(&mut e, i + 10_000, true, grad); if i > c.warm { vf.push(x); ff.push(flt); } }
         let (ma, na, pa) = stats(&mut va); let (mf, nf, pf) = stats(&mut vf);
+        let (fa_mean, fa_med, fa_max) = minflt_stats(&mut fa);
+        let (ff_mean, ff_med, ff_max) = minflt_stats(&mut ff);
         println!("{name},{threads},{mode},{},{},{ma:.2},{na:.2},{pa:.2},{cold:.1}", c.warm, c.n);
         println!("{name},{threads},fwd+{mode},{},{},{mf:.2},{nf:.2},{pf:.2},{cold_f:.1}", c.warm, c.n);
+        println!("# {name},{threads},{mode} ru_minflt_per_iter mean={fa_mean:.2} median={fa_med} max={fa_max}");
+        println!("# {name},{threads},fwd+{mode} ru_minflt_per_iter mean={ff_mean:.2} median={ff_med} max={ff_max}");
     }
     if name != "churnexp" { assert!(last_bad == 0, "{name}: {last_bad} non-finite tangent entries"); }
     let p = rt.cache_stats()?;
