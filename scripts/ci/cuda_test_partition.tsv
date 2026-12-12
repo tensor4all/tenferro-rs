@@ -1359,6 +1359,7 @@ host	tenferro-gpu	cuda::foreign_module::tests::persistent_cache_serves_second_ca
 host	tenferro-gpu	cuda::foreign_module::tests::persistent_cache_shares_lru_bound_with_catalogue_images
 host	tenferro-gpu	cuda::foreign_module::tests::sha256_matches_standard_fips_vectors
 host	tenferro-gpu	cuda::raw::tests::checked_output_bytes_accepts_scalars_empty_shapes_and_rejects_overflow
+gpu	tenferro-gpu	cuda::raw::tests::device_scratch_above_the_pending_host_budget_is_handed_out
 host	tenferro-gpu	event_retirement::tests::explicit_retirement_then_drop_invokes_retirement_once
 host	tenferro-gpu	event_retirement::tests::implicit_drop_invokes_retirement_once
 host	tenferro-gpu	event_retirement::tests::implicit_retirement_contains_provider_panic

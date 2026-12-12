@@ -186,6 +186,12 @@ impl<'s> Session<'s> {
 
     /// Zero-filled scratch in this runtime's domain.
     ///
+    /// The scratch is device memory: it is kept alive as a scope keepalive and frees in this
+    /// runtime's stream order, so it charges nothing against the runtime's pending host byte
+    /// budget (`Config::pending_host_budget`). Its size is bounded by the device's free memory,
+    /// while the retained keepalive still counts against the runtime's
+    /// `Config::max_pending_records` cap (1024 by default).
+    ///
     /// # Errors
     ///
     /// [`crate::Error::RuntimeStateSource`] when the allocation or its zero fill fails.
@@ -200,8 +206,15 @@ impl<'s> Session<'s> {
             .map_err(|error| crate::Error::runtime_state_source(op, error))?;
         // The allocation lives as long as this handle: it moves into the scope's keepalives so the
         // device address stays valid until the scope's completion, whatever the caller does.
+        //
+        // It is retained with `0` bytes because dropping a device buffer releases it with
+        // `cuMemFreeAsync` on this runtime's stream (see module docs), so it holds no host lease.
+        // `RawScope::retain` adds the retained byte count to the retirement tracker's pending-bytes
+        // counter (`RetirementStats::pending_bytes`), which `capacity_fits` checks against
+        // `Config::pending_host_budget`; charging `nbytes` here is what once refused every vendor
+        // workspace above 256 MiB with `Backpressure` (#3093).
         self.scope
-            .retain(Box::new(buffer), nbytes)
+            .retain(Box::new(buffer), 0)
             .map_err(|error| crate::Error::runtime_state_source(op, error))?;
         Ok(DeviceBytes {
             pointer,
@@ -252,9 +265,11 @@ impl<'s> Session<'s> {
             .register_uninit(&buffer)
             .map_err(|error| crate::Error::runtime_state_source(op, error))?;
         // The allocation lives as long as this handle: it moves into the scope's keepalives so the
-        // device address stays valid until the scope's completion, whatever the caller does.
+        // device address stays valid until the scope's completion, whatever the caller does, and it
+        // adds `0` bytes to `RetirementStats::pending_bytes` for the reason `Session::alloc_bytes`
+        // gives.
         self.scope
-            .retain(Box::new(buffer), nbytes)
+            .retain(Box::new(buffer), 0)
             .map_err(|error| crate::Error::runtime_state_source(op, error))?;
         Ok(DeviceBytes {
             pointer,
