@@ -220,9 +220,9 @@ checksum = "1c133bc6a41be0d194c306b5506d15e6feeea7b1d6604bd3f8310dfb2ca96486"
 
 [[package]]
 name = "colmat"
-version = "0.35.0"
+version = "0.36.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "b84b3b371f003d4211a65ae1d092f9c6db09ca810bd7ff78e4933fb368d4f910"
+checksum = "8ac219f3025e58c5242235905a33584b763120a2f32d2f179b0977b2a90fc15c"
 dependencies = [
  "bytemuck",
  "colmat-traits",
@@ -275,9 +275,9 @@ dependencies = [
 
 [[package]]
 name = "cpueinsum"
-version = "0.19.0"
+version = "0.20.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "ca45f6114c344803b00f47f5f9075c152c229860749e2e842aba2b9c28f51af0"
+checksum = "d1d79ce8f24832c3d2c0b7fc09f5bbcfc907206038d5f7894270ecba48e8a951"
 dependencies = [
  "num-complex",
  "strided-view",
@@ -1886,9 +1886,9 @@ checksum = "876fef147edbcbddc8ac5cbbba92c7b86519e314e86638596c09673b2ed01e7f"
 
 [[package]]
 name = "tcontract"
-version = "0.21.0"
+version = "0.22.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "edf31c87032af13f144219552fc7951443c51f909d86e586ea3754f7f4e8900c"
+checksum = "7accab81acc273f8853d0f0bb1d2ba3063d52315b4098a1472b1967f6340e9a2"
 dependencies = [
  "colmat",
  "num-complex",
@@ -1907,9 +1907,9 @@ dependencies = [
 
 [[package]]
 name = "tcontract-exec"
-version = "0.16.0"
+version = "0.17.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "2249cc6ea25a8c72edcb8e613d99abdf0dd1cbd2a227f24558354b45949bca72"
+checksum = "8d32ff75c182ffe17049946331efa33e358c25b4846dc6e55d3114d6b4203f8d"
 dependencies = [
  "colmat",
  "t4a-cost",
@@ -2419,9 +2419,9 @@ checksum = "fd3ca314f692efd6c868f8408f53fe444634a845f96c028b97d35f6a1f79f0ee"
 
 [[package]]
 name = "tlinalg"
-version = "0.15.0"
+version = "0.16.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "f72b3115b977f2cb712eefe62eced05062bc02ad5b22713204f095fbe2cedb4b"
+checksum = "f7bdba608ac68c151f5e831ee721f8cfc68b15e11f2a00332b2e86b0ba9e8f48"
 dependencies = [
  "colmat",
  "num-complex",
