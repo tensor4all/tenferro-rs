@@ -1070,10 +1070,13 @@ impl CudaRuntime {
 
     /// Idle device memory the allocation pool keeps mapped before returning it to the driver.
     ///
-    /// Reported next to [`Self::stats`] because it is the bound the pool's retained bytes obey
-    /// (`PERFORMANCE_TIPS.md`, Cache Ownership): raise it with
+    /// Reported next to [`Self::stats`] because under `CUmemoryPool` it is the bound the pool's
+    /// retained bytes obey (`PERFORMANCE_TIPS.md`, Cache Ownership): raise it with
     /// `TENFERRO_CUDA_POOL_RELEASE_MIB` when a working set of live buffers exceeds it, which is
-    /// what made every eager 3072^3 output allocation re-map its pages (#2381).
+    /// what made every eager 3072^3 output allocation re-map its pages (#2381). Under `vmm`
+    /// (`t4a_cuda_runtime::CachingAllocator`, whether selected by default or via explicit
+    /// `TENFERRO_CUDA_ALLOCATOR=vmm`), no `CUmemoryPool` is created, so this value is stored and
+    /// inert.
     #[doc(hidden)]
     pub fn pool_release_threshold_bytes(&self) -> usize {
         self.inner.pool_release_threshold
@@ -1081,20 +1084,20 @@ impl CudaRuntime {
 
     /// Return idle device memory above `keep_bytes` to the driver now.
     ///
-    /// Under the default `vmm` caching allocator (`t4a_cuda_runtime::CachingAllocator`),
-    /// `keep_bytes == 0` empties the caching allocator through `CachingAllocator::empty_cache`,
-    /// and `keep_bytes > 0` returns [`CudaDeviceError::Initialization`] (wrapping `Unsupported`)
-    /// because `CachingAllocator` has no partial-keep trim. Under
-    /// `TENFERRO_CUDA_ALLOCATOR=pool` (or when a device without VMM support falls back to
-    /// `CUmemoryPool`), the pool trims itself at the threshold recorded by
+    /// Under the `vmm` caching allocator (`t4a_cuda_runtime::CachingAllocator`, whether selected by
+    /// default or via explicit `TENFERRO_CUDA_ALLOCATOR=vmm`), `keep_bytes == 0` empties the
+    /// caching allocator through `CachingAllocator::empty_cache`, and `keep_bytes > 0` returns
+    /// [`CudaDeviceError::Initialization`] (wrapping `Unsupported`) because `CachingAllocator` has
+    /// no partial-keep trim. Under `TENFERRO_CUDA_ALLOCATOR=pool` (or when a device without VMM
+    /// support falls back to `CUmemoryPool`), the pool trims itself at the threshold recorded by
     /// [`Self::pool_release_threshold_bytes`] and this method trims idle memory down to
     /// `keep_bytes`, for example before handing the device to another library.
     ///
     /// # Errors
     ///
-    /// [`CudaDeviceError::Initialization`] when `keep_bytes > 0` is requested under the default
-    /// `vmm` caching allocator (partial-keep trim is unsupported), or when the driver refuses the
-    /// trim.
+    /// [`CudaDeviceError::Initialization`] when `keep_bytes > 0` is requested under the `vmm`
+    /// caching allocator (default or explicit `TENFERRO_CUDA_ALLOCATOR=vmm`; partial-keep trim is
+    /// unsupported), or when the driver refuses the trim.
     #[doc(hidden)]
     pub fn trim_pool(&self, keep_bytes: usize) -> Result<(), CudaDeviceError> {
         let mut guard = self.submit();

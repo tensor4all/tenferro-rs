@@ -129,7 +129,9 @@ static VMM_UNAVAILABLE_WARNING: Once = Once::new();
 /// (`vmm_supported_attr`, `Ok(v)` with `v != 0` when the device supports CUDA virtual memory
 /// management).
 ///
-/// - [`AllocatorChoice::Pool`] always selects [`AllocatorBackend::Pool`] with no warning.
+/// - [`AllocatorChoice::Pool`] always selects [`AllocatorBackend::Pool`] with no warning
+///   (test-only seam exercised by `vmm::tests`; `open_runtime` short-circuits
+///   [`AllocatorChoice::Pool`] directly before querying VMM attributes).
 /// - [`AllocatorChoice::Default`] (unset or empty/whitespace) selects [`AllocatorBackend::Vmm`]
 ///   when `vmm_supported_attr` is `Ok(v)` with `v != 0`; when it is `Ok(0)` or `Err(_)`, it falls
 ///   back to [`AllocatorBackend::Pool`] and invokes `emit_warning` at most once through

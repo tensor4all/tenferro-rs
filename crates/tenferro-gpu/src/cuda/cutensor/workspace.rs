@@ -216,8 +216,9 @@ pub(crate) trait WorkspacePool {
 /// otherwise a buffer of at least `bytes`, so a plan never runs against less than the limit it
 /// was created with. The buffer is dropped when `launch` returns, success or failure: in
 /// production that returns the block to `CachingAllocator`'s per-stream cache in stream order
-/// with no driver free under the default `vmm` allocator, or enqueues `cuMemFreeAsync` after the
-/// launch on the same stream under `TENFERRO_CUDA_ALLOCATOR=pool`.
+/// with no driver free under the `vmm` allocator, or enqueues `cuMemFreeAsync` after the launch on
+/// the same stream under `TENFERRO_CUDA_ALLOCATOR=pool` or when a VMM-less device falls back to
+/// `CUmemoryPool` on the unset default path (see `RuntimePool` in `cuda/cutensor.rs`).
 ///
 /// # Errors
 ///
