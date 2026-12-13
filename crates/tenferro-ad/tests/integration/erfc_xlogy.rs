@@ -244,6 +244,8 @@ fn xlogy_values_broadcast_and_specials_on_all_surfaces_f64_and_f32() {
         -3.0,
         0.0,
         0.0,
+        0.0,
+        0.0,
         2.0,
         -2.0,
         2.0,
@@ -258,6 +260,8 @@ fn xlogy_values_broadcast_and_specials_on_all_surfaces_f64_and_f32() {
         std::f64::consts::E,
         2.0,
         f64::INFINITY,
+        -1.0,
+        f64::NEG_INFINITY,
         f64::NAN,
         0.0,
         0.0,
@@ -273,6 +277,8 @@ fn xlogy_values_broadcast_and_specials_on_all_surfaces_f64_and_f32() {
         2.0,
         -3.0 * 2.0_f64.ln(),
         0.0,
+        0.0, // xlogy(0, -1) = 0 (SciPy/PyTorch/JAX convention; non-NaN b)
+        0.0, // xlogy(0, -inf) = 0 (non-NaN b)
         f64::NAN,
         f64::NEG_INFINITY,
         f64::INFINITY,

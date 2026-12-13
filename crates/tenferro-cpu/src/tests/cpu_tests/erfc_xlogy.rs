@@ -162,7 +162,7 @@ fn erfc_session_path_reads_strided_views_and_rejects_non_real_dtypes() {
 fn xlogy_f64_and_f32_fixed_values_and_specials() {
     let mut backend = crate::CpuEngine::serial();
     let a = Tensor::from_vec_col_major(
-        vec![15],
+        vec![16],
         vec![
             0.0_f64,
             -0.0,
@@ -170,6 +170,7 @@ fn xlogy_f64_and_f32_fixed_values_and_specials() {
             2.0,
             2.0,
             -3.0,
+            0.0,
             0.0,
             0.0,
             0.0,
@@ -183,7 +184,7 @@ fn xlogy_f64_and_f32_fixed_values_and_specials() {
     )
     .unwrap();
     let b = Tensor::from_vec_col_major(
-        vec![15],
+        vec![16],
         vec![
             0.0_f64,
             0.0,
@@ -193,6 +194,7 @@ fn xlogy_f64_and_f32_fixed_values_and_specials() {
             2.0,
             f64::INFINITY,
             -1.0,
+            f64::NEG_INFINITY,
             f64::NAN,
             0.0,
             0.0,
@@ -216,23 +218,26 @@ fn xlogy_f64_and_f32_fixed_values_and_specials() {
     assert!((out[4] - 2.0).abs() <= 4.0 * f64::EPSILON); // xlogy(2, e) = 2
     assert!((out[5] - (-3.0 * 2.0_f64.ln())).abs() <= 4.0 * f64::EPSILON);
     assert_eq!(out[6], 0.0); // xlogy(0, +inf) = 0
-    assert_eq!(out[7], 0.0); // xlogy(0, -1) = 0
-    assert!(out[8].is_nan()); // xlogy(0, NaN) = NaN
-    assert_eq!(out[9], f64::NEG_INFINITY); // xlogy(2, 0) = -inf
-    assert_eq!(out[10], f64::INFINITY); // xlogy(-2, 0) = +inf
-    assert!(out[11].is_nan()); // xlogy(2, -1) = NaN
-    assert!(out[12].is_nan()); // xlogy(NaN, 1) = NaN
-    assert_eq!(out[13], f64::INFINITY); // xlogy(+inf, 2) = +inf
-    assert!(out[14].is_nan()); // xlogy(+inf, 1) = NaN
+    assert_eq!(out[7], 0.0); // xlogy(0, -1) = 0 (SciPy/PyTorch/JAX convention)
+    assert_eq!(out[8], 0.0); // xlogy(0, -inf) = 0
+    assert!(out[9].is_nan()); // xlogy(0, NaN) = NaN
+    assert_eq!(out[10], f64::NEG_INFINITY); // xlogy(2, 0) = -inf
+    assert_eq!(out[11], f64::INFINITY); // xlogy(-2, 0) = +inf
+    assert!(out[12].is_nan()); // xlogy(2, -1) = NaN
+    assert!(out[13].is_nan()); // xlogy(NaN, 1) = NaN
+    assert_eq!(out[14], f64::INFINITY); // xlogy(+inf, 2) = +inf
+    assert!(out[15].is_nan()); // xlogy(+inf, 1) = NaN
 
     // Same cases in f32.
     let a32 = Tensor::from_vec_col_major(
-        vec![12],
+        vec![14],
         vec![
             0.0_f32,
             0.0,
             2.0,
             2.0,
+            0.0,
+            0.0,
             0.0,
             0.0,
             2.0,
@@ -245,13 +250,15 @@ fn xlogy_f64_and_f32_fixed_values_and_specials() {
     )
     .unwrap();
     let b32 = Tensor::from_vec_col_major(
-        vec![12],
+        vec![14],
         vec![
             0.0_f32,
             2.0,
             1.0,
             std::f32::consts::E,
             f32::INFINITY,
+            -1.0,
+            f32::NEG_INFINITY,
             f32::NAN,
             0.0,
             0.0,
@@ -273,24 +280,25 @@ fn xlogy_f64_and_f32_fixed_values_and_specials() {
     assert_eq!(out32[2], 0.0_f32);
     assert!((out32[3] - 2.0_f32).abs() <= 8.0 * f32::EPSILON);
     assert_eq!(out32[4], 0.0_f32);
-    assert!(out32[5].is_nan());
-    assert_eq!(out32[6], f32::NEG_INFINITY);
-    assert_eq!(out32[7], f32::INFINITY);
-    assert!(out32[8].is_nan());
-    assert!(out32[9].is_nan());
-    assert_eq!(out32[10], f32::INFINITY);
-    assert_eq!(out32[11], f32::NEG_INFINITY);
+    assert_eq!(out32[5], 0.0_f32); // xlogy(0, -1) = 0
+    assert_eq!(out32[6], 0.0_f32); // xlogy(0, -inf) = 0
+    assert!(out32[7].is_nan());
+    assert_eq!(out32[8], f32::NEG_INFINITY);
+    assert_eq!(out32[9], f32::INFINITY);
+    assert!(out32[10].is_nan());
+    assert!(out32[11].is_nan());
+    assert_eq!(out32[12], f32::INFINITY);
+    assert_eq!(out32[13], f32::NEG_INFINITY);
 }
 
 #[test]
 fn xlogy_strided_fallback_scalar_broadcast_and_dtype_errors() {
     let mut backend = crate::CpuEngine::serial();
 
-    // Strided view exercises the scalar zip_map2_into fallback.
+    // Strided view exercises the scalar zip_map2_into fallback (including xlogy(0, -1) = 0).
     let lhs = TypedTensor::<f64>::from_vec_col_major(vec![2, 2], vec![0.0, 2.0, 3.0, 0.0]).unwrap();
     let rhs =
-        TypedTensor::<f64>::from_vec_col_major(vec![2, 2], vec![0.0, 1.0, 2.0, f64::INFINITY])
-            .unwrap();
+        TypedTensor::<f64>::from_vec_col_major(vec![2, 2], vec![0.0, 1.0, 2.0, -1.0]).unwrap();
     let lhs_t = lhs.as_view().transpose_view([1, 0]).unwrap();
     let rhs_t = rhs.as_view().transpose_view([1, 0]).unwrap();
     let out = crate::test_support::on_engine(&mut backend, |session| {

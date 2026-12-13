@@ -577,6 +577,10 @@ pub(crate) fn linearize_core<E: AdEmitter>(
             add_ad_values(builder, lhs, rhs)?
         }
         CoreSemanticOp::Xlogy => {
+            // Partials are intentionally asymmetric at (a = 0, b = 0):
+            // - d/da = log(b), evaluated via `xlogy(da, b)` so `da = 0` yields `0`, while
+            //   non-zero `da` at `b = 0` preserves `da * (-inf)`.
+            // - d/db = where(a == 0, 0, a / b), so `a = 0` overrides `0 / 0 = NaN` with `0`.
             let lhs = match tangent_inputs[0] {
                 AdValue::Value(da) => AdValue::Value(
                     builder.add_op(CoreSemanticOp::Xlogy, &[da, primal_inputs[1]])?[0],
@@ -594,6 +598,8 @@ pub(crate) fn linearize_core<E: AdEmitter>(
                     let scaled = builder.add_op(CoreSemanticOp::Mul, &[db, primal_inputs[0]])?[0];
                     let quotient =
                         builder.add_op(CoreSemanticOp::Div, &[scaled, primal_inputs[1]])?[0];
+                    // Relies on `Select` broadcasting `a_is_zero` and `zero` (shaped like
+                    // `primal_inputs[0]`) to the shape of `quotient`.
                     AdValue::Value(
                         builder.add_op(CoreSemanticOp::Select, &[a_is_zero, zero, quotient])?[0],
                     )
@@ -819,6 +825,9 @@ pub(crate) fn vjp_core<E: AdEmitter>(
             ]
         }
         CoreSemanticOp::Xlogy => {
+            // Same asymmetric zero convention as `linearize_core` at (a = 0, b = 0):
+            // `d/da = xlogy(g, b)` gives `g * (-inf)` for non-zero `g` (0 when `g = 0`),
+            // while `d/db = where(a == 0, 0, g * a / b)` returns `0` instead of `NaN`.
             let lhs = if active_inputs[0] {
                 match cotangent {
                     AdValue::Value(g) => AdValue::Value(
@@ -845,6 +854,8 @@ pub(crate) fn vjp_core<E: AdEmitter>(
                             builder.add_op(CoreSemanticOp::Mul, &[g, primal_inputs[0]])?[0];
                         let quotient =
                             builder.add_op(CoreSemanticOp::Div, &[scaled, primal_inputs[1]])?[0];
+                        // Relies on `Select` broadcasting `a_is_zero` and `zero` (shaped like
+                        // `primal_inputs[0]`) to the shape of `quotient`.
                         AdValue::Value(
                             builder.add_op(CoreSemanticOp::Select, &[a_is_zero, zero, quotient])?
                                 [0],
