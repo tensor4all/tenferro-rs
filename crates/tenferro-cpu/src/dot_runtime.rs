@@ -483,13 +483,48 @@ fn validate_write_layout(tensor: &TensorWrite<'_>, role: &'static str) -> Result
     }
 }
 
-/// Host-memory check for one read operand of the CPU einsum route.
+/// Check that a read operand's payload is host memory the CPU engine can address.
 ///
-/// `tenferro-einsum` passes the same `TensorRead` values it hands to cpueinsum,
-/// so the CPU admission contract has to be checked where they are built. This
-/// is `structural::validate_cpu_host_read` under the name the einsum boundary
-/// imports: the payload decides, never the placement label.
-#[doc(hidden)]
+/// An extension that runs its own CPU kernel on [`TensorRead`] operands calls
+/// this before it reads them, so it applies the same admission rule as the
+/// built-in CPU operations: the payload decides, never the placement label.
+/// A tensor whose storage is a backend (device) buffer is rejected with a
+/// runtime-state error naming `op` and `role`; nothing is transferred or
+/// synchronized, so the caller must download the operand to host first.
+///
+/// `op` names the operation in the error (for example `"CPU einsum"`) and
+/// `role` names the operand (for example `"input"` or `"lhs"`).
+///
+/// # Errors
+///
+/// Returns [`tenferro_tensor::Error`] when the payload of `read` is not host
+/// memory.
+///
+/// # Examples
+///
+/// ```
+/// use tenferro_cpu::validate_cpu_host_read;
+/// use tenferro_tensor::{
+///     BackendStorageHandle, MemoryKind, Placement, StorageBuffer, Tensor, TensorRead,
+///     TypedTensor,
+/// };
+///
+/// # fn main() -> Result<(), Box<dyn std::error::Error>> {
+/// let host = Tensor::from_vec_col_major(vec![2], vec![1.0_f64, 2.0])?;
+/// validate_cpu_host_read("my op", "input", &TensorRead::from_tensor(&host))?;
+///
+/// // A tensor whose payload is a backend buffer is refused, whatever it is labelled.
+/// let device = Tensor::from_typed(TypedTensor::<f64>::from_buffer_col_major(
+///     vec![2],
+///     StorageBuffer::Backend(Box::new(BackendStorageHandle::<f64>::new_with_len(1, 2))),
+///     Placement { memory_kind: MemoryKind::Device, device: None, cpu_affinity: None },
+/// )?);
+/// let err = validate_cpu_host_read("my op", "input", &TensorRead::from_tensor(&device))
+///     .unwrap_err();
+/// assert!(err.to_string().contains("host placement"));
+/// # Ok(())
+/// # }
+/// ```
 pub fn validate_cpu_host_read(
     op: &'static str,
     role: &'static str,
@@ -498,8 +533,42 @@ pub fn validate_cpu_host_read(
     crate::structural::validate_cpu_host_read(op, role, read)
 }
 
-/// Host-memory check for one write operand of the CPU einsum route.
-#[doc(hidden)]
+/// Check that a write operand's payload is host memory the CPU engine can address.
+///
+/// The write-side counterpart of [`validate_cpu_host_read`]: an extension
+/// that writes its CPU result into a caller-supplied [`TensorWrite`] calls this
+/// before writing. The same rule applies: a backend (device) payload is
+/// rejected, and nothing is transferred or synchronized.
+///
+/// # Errors
+///
+/// Returns [`tenferro_tensor::Error`] when the payload of `out` is not host
+/// memory.
+///
+/// # Examples
+///
+/// ```
+/// use tenferro_cpu::validate_cpu_host_write;
+/// use tenferro_tensor::{
+///     BackendStorageHandle, MemoryKind, Placement, StorageBuffer, Tensor, TensorWrite,
+///     TypedTensor,
+/// };
+///
+/// # fn main() -> Result<(), Box<dyn std::error::Error>> {
+/// let mut host = Tensor::from_vec_col_major(vec![2], vec![0.0_f64; 2])?;
+/// validate_cpu_host_write("my op", "output", &TensorWrite::from_tensor(&mut host))?;
+///
+/// let mut device = Tensor::from_typed(TypedTensor::<f64>::from_buffer_col_major(
+///     vec![2],
+///     StorageBuffer::Backend(Box::new(BackendStorageHandle::<f64>::new_with_len(1, 2))),
+///     Placement { memory_kind: MemoryKind::Device, device: None, cpu_affinity: None },
+/// )?);
+/// let err = validate_cpu_host_write("my op", "output", &TensorWrite::from_tensor(&mut device))
+///     .unwrap_err();
+/// assert!(err.to_string().contains("output host placement"));
+/// # Ok(())
+/// # }
+/// ```
 pub fn validate_cpu_host_write(
     op: &'static str,
     role: &'static str,
