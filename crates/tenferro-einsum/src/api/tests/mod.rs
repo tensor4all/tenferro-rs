@@ -1,1 +1,2 @@
+mod gristmill;
 mod registry;
