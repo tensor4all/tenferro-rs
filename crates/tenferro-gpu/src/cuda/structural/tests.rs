@@ -3494,3 +3494,6 @@ fn rank_26_gather_and_concatenate_read_the_merged_view() {
         );
     }
 }
+
+#[path = "tests/allocating_dot_order.rs"]
+mod allocating_dot_order;

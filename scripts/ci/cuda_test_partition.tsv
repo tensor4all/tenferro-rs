@@ -1269,6 +1269,7 @@ gpu	tenferro-gpu	cuda::structural::tests::an_elementwise_launch_does_not_zero_it
 gpu	tenferro-gpu	cuda::structural::tests::an_elementwise_result_holds_no_stale_bytes
 gpu	tenferro-gpu	cuda::structural::tests::the_zero_fill_counter_tracks_a_zeroed_allocation
 host	tenferro-gpu	cuda::structural::tests::the_element_count_checks_both_extremes
+host	tenferro-gpu	cuda::structural::tests::allocating_dot_order::dot_general_read_borrows_the_cutensor_workspace_before_allocating_its_output
 host	tenferro-gpu	cuda::structural::tests::a_fold_presentation_merges_adjacent_axes_and_splits_a_strided_one
 host	tenferro-gpu	cuda::structural::tests::a_batched_pair_swap_plans_one_grid_axis_per_batch
 host	tenferro-gpu	cuda::structural::tests::the_tiled_geometry_addresses_every_element_the_view_names
