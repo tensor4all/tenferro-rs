@@ -125,10 +125,10 @@ fn prepared_operation_has_bounded_execution_contract() {
 
     let source = repo_file("crates/tenferro-runtime/src/runtime/contract/capability.rs");
     let trait_body = source
-        .split_once("pub trait PreparedOperation")
-        .and_then(|(_, rest)| rest.split_once("#[doc(hidden)]"))
+        .split_once("pub trait PreparedOperation:")
+        .and_then(|(_, rest)| rest.split_once("\n}\n"))
         .map(|(body, _)| body)
-        .expect("PreparedOperation trait should precede executor bridge");
+        .expect("PreparedOperation trait body should end with a closing brace");
 
     for required in [
         "fn binding(&self) -> &PreparedOperationBinding",

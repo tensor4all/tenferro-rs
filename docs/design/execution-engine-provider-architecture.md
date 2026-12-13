@@ -762,10 +762,12 @@ output bindings, and event dependencies. Each prepared operation binding is
 self-contained enough for same-storage execution: it retains the resolved
 engine/provider and algorithm plan. Public `PreparedOperation` objects expose
 only immutable metadata. Runtime execution stores them inside a
-`PreparedOperationPlan`, and extension operations attach a hidden
-`PreparedOperationExecutor` bridge to that plan. This keeps the user-facing
-metadata surface small while still avoiding family-id or provider-registry
-lookup in the scheduled loop.
+`PreparedOperationPlan`, and extension operations attach a
+`PreparedOperationExecutor` bridge to that plan. The executor trait is public
+and documented so out-of-tree extensions implement it from the public API only
+(#2694); metadata stays on `PreparedOperation`, and the plan's `executor()`
+accessor stays runtime-side. This keeps the metadata surface small while still
+avoiding family-id or provider-registry lookup in the scheduled loop.
 
 Provider code receives an `ErasedExecutionContext` and performs one safe
 `TypeId` check/downcast to its typed context. Preparation validates the same

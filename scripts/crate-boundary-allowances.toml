@@ -203,15 +203,6 @@ files = [
 ]
 
 [[allow]]
-item = "tenferro_runtime::PreparedOperationExecutor"
-removed_by = "unassigned"
-reason = "`#[doc(hidden)]` item outside `tenferro-gpu`, not in #2694's table; found by this gate."
-files = [
-    "ext/sparse/src/extension.rs",
-    "ext/tropical/src/extension.rs",
-]
-
-[[allow]]
 item = "tenferro_tensor::accumulate_dot_result_into"
 removed_by = "unassigned"
 reason = "`#[doc(hidden)]` item outside `tenferro-gpu`, not in #2694's table; found by this gate."

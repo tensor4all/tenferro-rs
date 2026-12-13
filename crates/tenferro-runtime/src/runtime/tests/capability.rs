@@ -292,10 +292,10 @@ fn core_prepare_requests_preserve_operation_and_context_borrows() {
 fn prepared_operation_source_contract_splits_metadata_from_execution_surface() {
     let source = include_str!("../contract/capability.rs");
     let trait_body = source
-        .split_once("pub trait PreparedOperation")
-        .and_then(|(_, rest)| rest.split_once("#[doc(hidden)]"))
+        .split_once("pub trait PreparedOperation:")
+        .and_then(|(_, rest)| rest.split_once("\n}\n"))
         .map(|(body, _)| body)
-        .expect("PreparedOperation trait should precede handle alias");
+        .expect("PreparedOperation trait body should end with a closing brace");
 
     for required in [
         "fn binding(&self) -> &PreparedOperationBinding",

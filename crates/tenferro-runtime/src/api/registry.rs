@@ -1768,5 +1768,22 @@ assert_eq!(y.shape(), &[2, 2]);
             exit_condition: "kept while extension crates run CPU kernels on borrowed operands";
             status: retained;
         }
+        E28 {
+            symbols: [
+                "tenferro_runtime::PreparedOperationExecutor",
+                "tenferro_runtime::PreparedOperationExecutor::execute",
+                "tenferro_runtime::PreparedOperationExecutor::execute_into",
+                "tenferro_runtime::PreparedOperationExecutor::execute_on_borrowed_engine",
+                "tenferro_runtime::PreparedOperationExecutor::supports_borrowed_engine",
+                "tenferro_runtime::PreparedOperationExecutor::destination_modes"
+            ];
+            scope: "the execution bridge an extension provider attaches to a prepared operation (`PreparedOperationExecutor`, held as `PreparedOperationExecutorHandle`)";
+            category: "provider contract | trait";
+            owner_module: "tenferro_runtime::runtime::contract::capability";
+            reason: "an extension-implementor contract, not the user grammar: the runtime calls these methods when it runs a prepared plan built with `PreparedOperationPlan::executable`, and the methods are implemented by `define_extension_runtime!` or by hand (`tenferro-ext-tropical`, `tenferro-ext-sparse`); it was `#[doc(hidden)]` and becomes documented so out-of-tree extensions use only the public API (#2694); no signature changed";
+            verification: "tenferro-runtime `src/runtime/tests/capability.rs`, `tests/integration/runtime_preparation_api.rs` and the doctests of `PreparedOperationExecutor` and `PreparedOperationExecutorHandle`";
+            exit_condition: "kept while extension providers hand executable plans back to the runtime";
+            status: retained;
+        }
     }
 }
