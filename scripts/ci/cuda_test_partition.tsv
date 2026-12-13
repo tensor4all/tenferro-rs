@@ -1334,7 +1334,7 @@ host	tenferro-gpu	cuda::cutensor::workspace::tests::a_reported_requirement_above
 host	tenferro-gpu	cuda::cutensor::workspace::tests::without_a_reported_requirement_a_call_borrows_the_limit
 host	tenferro-gpu	cuda::cutensor::workspace::tests::the_requirement_is_what_the_launch_runs_against_and_what_the_pool_hands_out
 host	tenferro-gpu	cuda::cutensor::workspace::tests::workspace_is_borrowed_before_output_allocation_and_released_on_every_exit_path
-host	tenferro-gpu	cuda::cutensor::workspace::tests::workspace_first_keeps_32kib_short_hole_and_step159_trace_flat
+host	tenferro-gpu	cuda::cutensor::workspace::tests::workspace_first_keeps_32kib_short_hole_and_n30m14_reserved_comparable_to_torch
 host	tenferro-gpu	cuda::pool_trace::tests::a_step_that_hands_memory_back_reports_a_negative_delta
 host	tenferro-gpu	cuda::pool_trace::tests::an_empty_trace_has_no_peak_and_says_so
 host	tenferro-gpu	cuda::pool_trace::tests::an_unreadable_device_memory_shows_as_not_available_rather_than_a_number

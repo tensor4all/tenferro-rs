@@ -917,7 +917,7 @@ fn workspace_is_borrowed_before_output_allocation_and_released_on_every_exit_pat
 }
 
 #[test]
-fn workspace_first_keeps_32kib_short_hole_and_step159_trace_flat() {
+fn workspace_first_keeps_32kib_short_hole_and_n30m14_reserved_comparable_to_torch() {
     // Part 1: Direct 32 KiB-short hole scenario.
     // Lay out an exact 24,580 MiB (1,229 x 20 MiB) segment with:
     //   - [0 .. 4 MiB - 32 KiB]              pinned prologue
@@ -1017,92 +1017,243 @@ fn workspace_first_keeps_32kib_short_hole_and_step159_trace_flat() {
         ]
     );
 
-    // Part 2: Multi-step n30m14 contraction + post-contraction transpose trace (equivalent to
-    // tensor4all/t4a-gpu-backend#24's step 158 -> 159 reproduction):
-    //   - Output-first pins the live 8 GiB tensor at [16..24 GiB], so step 159's output front-splits
-    //     [0..16 GiB] into [0..8 GiB] + [8..16 GiB] and the 8 GiB + 32 KiB workspace misses by
-    //     32 KiB, growing reserved by +6.11 GiB to 32,780 MiB (32.01 GiB).
-    //   - Workspace-first via `run_with_workspace_then_output` keeps the segment completely flat
-    //     at 25,880 MiB (25.27 GiB) with zero step-159 growth.
-    let run_n30m14_trace = |workspace_first: bool| -> (u64, u64) {
+    // Part 2: Whole n30m14 allocation-sequence reproduction against torch's expandable-segment
+    // allocator (tensor4all/t4a-gpu-backend#24, #3030).
+    //
+    // Fixed A100 n30m14 acceptance baselines:
+    //   - peak <= 29,184 MiB (28.5 GiB)
+    //   - steady <= 0.92 s
+    //   - within 1.05x of torch (`PYTORCH_CUDA_ALLOC_CONF=expandable_segments:True`)
+    //   - fidelity match
+    //   - FAILING REFERENCE: `CUTENSOR_WORKSPACE_MIN` (27,055 MiB at 1.6 s) — fails the
+    //     `steady <= 0.92 s` / within-1.05x-of-torch speed gate and must not be treated as a
+    //     passing baseline.
+    //
+    // Acceptance condition (NOT "step 159 stays flat"): across the whole n30m14 allocation
+    // sequence, the reserved bytes at every step and the sequence-wide peak stay comparable to
+    // (within 1.05x of) what torch's expandable-segment allocator reserves on the same sequence,
+    // and remain within the fixed 29,184 MiB peak ceiling.
+    const N30M14_PEAK_CEILING_BYTES: u64 = 29_184 * MIB;
+    const TORCH_COMPARABLE_NUM: u128 = 105;
+    const TORCH_COMPARABLE_DEN: u128 = 100;
+    const TENSOR_4G: u64 = 4 * GIB;
+    const TENSOR_1G: u64 = GIB;
+    const CUTENSOR_WS_4G: u64 = TENSOR_4G + 32 * KIB;
+
+    #[derive(Clone, Copy)]
+    struct N30m14Step {
+        label: &'static str,
+        output_bytes: u64,
+        cutensor_ws_bytes: u64,
+        torch_scratch_bytes: u64,
+        transpose_after: bool,
+    }
+
+    const N30M14_SEQUENCE: &[N30m14Step] = &[
+        N30m14Step {
+            label: "step 118 (8 GiB contraction)",
+            output_bytes: TENSOR_8G,
+            cutensor_ws_bytes: CUTENSOR_WS_8G,
+            torch_scratch_bytes: TENSOR_8G,
+            transpose_after: false,
+        },
+        N30m14Step {
+            label: "step 121 (8 GiB contraction)",
+            output_bytes: TENSOR_8G,
+            cutensor_ws_bytes: CUTENSOR_WS_8G,
+            torch_scratch_bytes: TENSOR_8G,
+            transpose_after: false,
+        },
+        N30m14Step {
+            label: "intermediate 8 GiB contraction (small workspace)",
+            output_bytes: TENSOR_8G,
+            cutensor_ws_bytes: SMALL_WS,
+            torch_scratch_bytes: SMALL_WS,
+            transpose_after: false,
+        },
+        N30m14Step {
+            label: "step 158 (8 GiB contraction + transpose_to_labels)",
+            output_bytes: TENSOR_8G,
+            cutensor_ws_bytes: CUTENSOR_WS_8G,
+            torch_scratch_bytes: TENSOR_8G,
+            transpose_after: true,
+        },
+        N30m14Step {
+            label: "step 159 (8 GiB contraction after transpose)",
+            output_bytes: TENSOR_8G,
+            cutensor_ws_bytes: CUTENSOR_WS_8G,
+            torch_scratch_bytes: TENSOR_8G,
+            transpose_after: false,
+        },
+        N30m14Step {
+            label: "post-159 (8 GiB contraction + transpose_to_labels)",
+            output_bytes: TENSOR_8G,
+            cutensor_ws_bytes: CUTENSOR_WS_8G,
+            torch_scratch_bytes: TENSOR_8G,
+            transpose_after: true,
+        },
+        N30m14Step {
+            label: "post-159 (8 GiB contraction)",
+            output_bytes: TENSOR_8G,
+            cutensor_ws_bytes: CUTENSOR_WS_8G,
+            torch_scratch_bytes: TENSOR_8G,
+            transpose_after: false,
+        },
+        N30m14Step {
+            label: "ramp-down (4 GiB contraction)",
+            output_bytes: TENSOR_4G,
+            cutensor_ws_bytes: CUTENSOR_WS_4G,
+            torch_scratch_bytes: TENSOR_4G,
+            transpose_after: false,
+        },
+        N30m14Step {
+            label: "ramp-down (1 GiB contraction)",
+            output_bytes: TENSOR_1G,
+            cutensor_ws_bytes: SMALL_WS,
+            torch_scratch_bytes: SMALL_WS,
+            transpose_after: false,
+        },
+    ];
+
+    #[derive(Clone, Copy, PartialEq, Eq)]
+    enum SequenceMode {
+        /// Reference expandable-segment allocator run with torch's operand-sized scratch.
+        TorchExpandableReference,
+        /// Tenferro workspace-first (`run_with_workspace_then_output`) with cuTENSOR workspaces.
+        WorkspaceFirst,
+        /// Legacy output-first (`alloc_output` then `run_with_workspace`) with cuTENSOR workspaces.
+        OutputFirst,
+    }
+
+    let run_n30m14_sequence = |mode: SequenceMode| -> Vec<u64> {
         let mut alloc = RecordingSegmentAllocator::new(A100_RESERVE);
+        let mut reserved_by_step = Vec::with_capacity(N30M14_SEQUENCE.len() + 1);
+
         let prelude = alloc.alloc(AllocRole::Auxiliary, 1_290 * MIB).unwrap();
         let mut live = alloc.alloc(AllocRole::Auxiliary, TENSOR_8G).unwrap();
         drop(prelude);
+        reserved_by_step.push(alloc.reserved_bytes());
 
-        let step = |alloc: &mut RecordingSegmentAllocator,
-                    live: &mut SegmentHandle,
-                    ws_bytes: u64,
-                    transpose: bool| {
+        for step in N30M14_SEQUENCE {
             alloc.take_events();
-            let out = if workspace_first {
-                let output_alloc = alloc.clone();
-                let launch_alloc = alloc.clone();
-                run_with_workspace_then_output(
-                    alloc,
-                    ws_bytes,
-                    || output_alloc.alloc(AllocRole::Output, TENSOR_8G),
-                    |workspace, output| {
-                        launch_alloc.record_launch(workspace, output);
+            let ws_bytes = match mode {
+                SequenceMode::TorchExpandableReference => step.torch_scratch_bytes,
+                SequenceMode::WorkspaceFirst | SequenceMode::OutputFirst => step.cutensor_ws_bytes,
+            };
+            let out = match mode {
+                SequenceMode::WorkspaceFirst => {
+                    let output_alloc = alloc.clone();
+                    let launch_alloc = alloc.clone();
+                    run_with_workspace_then_output(
+                        &mut alloc,
+                        ws_bytes,
+                        || output_alloc.alloc(AllocRole::Output, step.output_bytes),
+                        |workspace, output| {
+                            launch_alloc.record_launch(workspace, output);
+                            Ok(())
+                        },
+                        |error| error,
+                    )
+                    .unwrap()
+                }
+                SequenceMode::TorchExpandableReference | SequenceMode::OutputFirst => {
+                    let output = alloc.alloc(AllocRole::Output, step.output_bytes).unwrap();
+                    let launch_alloc = alloc.clone();
+                    run_with_workspace(&mut alloc, ws_bytes, |workspace| {
+                        launch_alloc.record_launch(workspace, &output);
                         Ok(())
-                    },
-                    |error| error,
-                )
-                .unwrap()
-            } else {
-                let output = alloc.alloc(AllocRole::Output, TENSOR_8G).unwrap();
-                let launch_alloc = alloc.clone();
-                run_with_workspace(alloc, ws_bytes, |workspace| {
-                    launch_alloc.record_launch(workspace, &output);
-                    Ok(())
-                })
-                .unwrap();
-                output
+                    })
+                    .unwrap();
+                    output
+                }
             };
             let events = alloc.take_events();
-            if workspace_first {
+            if mode == SequenceMode::WorkspaceFirst {
                 assert_eq!(
                     events[0],
                     OrderEvent::Alloc {
                         role: AllocRole::Workspace,
                         bytes: ws_bytes,
-                    }
+                    },
+                    "{}: workspace must be borrowed before output",
+                    step.label,
                 );
                 assert_eq!(
                     events[1],
                     OrderEvent::Alloc {
                         role: AllocRole::Output,
-                        bytes: TENSOR_8G,
-                    }
+                        bytes: step.output_bytes,
+                    },
+                    "{}: output must be allocated immediately after workspace",
+                    step.label,
                 );
             }
-            let next_live = if transpose {
-                let tr = alloc.alloc(AllocRole::Auxiliary, TENSOR_8G).unwrap();
+            let next_live = if step.transpose_after {
+                let tr = alloc
+                    .alloc(AllocRole::Auxiliary, step.output_bytes)
+                    .unwrap();
                 drop(out);
                 tr
             } else {
                 out
             };
-            *live = next_live;
-        };
+            live = next_live;
+            reserved_by_step.push(alloc.reserved_bytes());
+        }
 
-        step(&mut alloc, &mut live, CUTENSOR_WS_8G, false); // step 118
-        step(&mut alloc, &mut live, CUTENSOR_WS_8G, false); // step 121
-        step(&mut alloc, &mut live, SMALL_WS, false); // intermediate 8 GiB contraction
-        step(&mut alloc, &mut live, CUTENSOR_WS_8G, true); // contraction + transpose_to_labels
-        let before_step159 = alloc.reserved_bytes();
-        step(&mut alloc, &mut live, CUTENSOR_WS_8G, false); // step 159
-        let after_step159 = alloc.reserved_bytes();
         drop(live);
         assert_eq!(alloc.live_allocations(), 0);
-        (before_step159, after_step159)
+        reserved_by_step
     };
 
-    let (of_before, of_after) = run_n30m14_trace(false);
-    assert_eq!(of_before, 25_880 * MIB);
-    assert_eq!(of_after, 32_780 * MIB);
+    let within_torch_budget = |reserved: u64, torch_ref: u64| -> bool {
+        u128::from(reserved) * TORCH_COMPARABLE_DEN <= u128::from(torch_ref) * TORCH_COMPARABLE_NUM
+    };
 
-    let (wf_before, wf_after) = run_n30m14_trace(true);
-    assert_eq!(wf_before, 25_880 * MIB);
-    assert_eq!(wf_after, 25_880 * MIB);
+    let torch_reserved = run_n30m14_sequence(SequenceMode::TorchExpandableReference);
+    let wf_reserved = run_n30m14_sequence(SequenceMode::WorkspaceFirst);
+    let of_reserved = run_n30m14_sequence(SequenceMode::OutputFirst);
+
+    assert_eq!(wf_reserved.len(), torch_reserved.len());
+    assert_eq!(of_reserved.len(), torch_reserved.len());
+
+    // Acceptance condition: at every step across the whole n30m14 allocation sequence,
+    // workspace-first reserved bytes stay comparable to (within 1.05x of) what torch's
+    // expandable-segment allocator reserves.
+    for (idx, (&wf, &torch_ref)) in wf_reserved.iter().zip(&torch_reserved).enumerate() {
+        let label = if idx == 0 {
+            "prologue (prelude + initial 8 GiB live)"
+        } else {
+            N30M14_SEQUENCE[idx - 1].label
+        };
+        assert!(
+            within_torch_budget(wf, torch_ref),
+            "{label}: workspace-first reserved {wf} B exceeds 1.05x of torch expandable-segment \
+             reference {torch_ref} B",
+        );
+    }
+
+    let torch_peak = torch_reserved.iter().copied().max().unwrap();
+    let wf_peak = wf_reserved.iter().copied().max().unwrap();
+    let of_peak = of_reserved.iter().copied().max().unwrap();
+
+    assert!(
+        within_torch_budget(wf_peak, torch_peak),
+        "workspace-first peak {wf_peak} B exceeds 1.05x of torch expandable-segment peak \
+         {torch_peak} B",
+    );
+    assert!(
+        wf_peak <= N30M14_PEAK_CEILING_BYTES,
+        "workspace-first peak {wf_peak} B exceeds fixed 29,184 MiB baseline \
+         ({N30M14_PEAK_CEILING_BYTES} B)",
+    );
+
+    // Negative control: legacy output-first fails the same whole-sequence condition, inflating
+    // reserved bytes past both 1.05x of torch's expandable-segment allocator and the 29,184 MiB
+    // ceiling.
+    assert!(
+        !within_torch_budget(of_peak, torch_peak) && of_peak > N30M14_PEAK_CEILING_BYTES,
+        "expected output-first peak ({of_peak} B) to exceed both 1.05x of torch ({torch_peak} B) \
+         and the 29,184 MiB ceiling ({N30M14_PEAK_CEILING_BYTES} B)",
+    );
 }
