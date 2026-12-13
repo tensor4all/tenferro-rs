@@ -206,6 +206,30 @@ with `Runtime::prepare_extension_destination`, then pass
 The [runnable API example](https://github.com/tensor4all/tenferro-rs/blob/main/crates/tenferro-runtime/src/runtime/extension_destination/example.md)
 shows one destination reused across two calls.
 
+## Pooled CPU outputs and the GPU window
+
+An `execute_reads` kernel is generic over its engine. A kernel that overwrites
+every element of its result can take that result from the caller's CPU engine
+pool instead of allocating a fresh host tensor: reach the engine with
+`tenferro_cpu::with_cpu_engine(context.backend_mut(), ...)`, take the output
+with `CpuEngine::uninit_output::<T>(shape)`, write every slot of
+`as_uninit_slice_mut()`, and finish it with the `unsafe` `assume_init`. The
+storage returns to that engine's pool when the result is dropped.
+`with_cpu_engine` returns `None` for any other engine, so the kernel keeps a
+portable path.
+
+A CUDA path that calls a vendor library (cuFFT, cuBLAS, cuSOLVER, ...) uses the
+public window in `tenferro_gpu::cuda::raw`: `with_cuda_engine` recognizes the
+engine, `CudaEngine::with_raw` opens a session whose `stream()` every vendor
+call is enqueued on, `Session::tensor` / `tensor_mut` / `alloc_output_uninit`
+give device pointers, and `CudaEngine::runtime_identity` keys a plan cache by
+runtime. A tensor not resident on that engine is refused, never transferred,
+and nothing synchronizes unless the kernel asks for it.
+
+The extension-authoring fixture (`tests/fixtures/extension-authoring`, run by
+`tests/run-extension-authoring-fixture.sh`) exercises both as a downstream
+crate, together with the `autodiff` and `cuda` feature forwarding above.
+
 ## Examples
 
 [FFT (extension)](tenferro-fft.md) provides Fourier transforms as tensor

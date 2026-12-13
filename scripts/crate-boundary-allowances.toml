@@ -194,28 +194,6 @@ files = [
 ]
 
 [[allow]]
-item = "tenferro_cpu::with_cpu_engine"
-removed_by = "unassigned"
-reason = "`#[doc(hidden)]` item outside `tenferro-gpu`, not in #2694's table; found by this gate."
-files = [
-    "crates/tenferro-einsum/src/cpu_concrete.rs",
-    "crates/tenferro-einsum/src/sampled/exec.rs",
-    "crates/tenferro-fft/src/provider/tests.rs",
-    "crates/tenferro-fft/src/concrete_tests.rs",
-    "crates/tenferro-fft/src/eager_in_place.rs",
-    "crates/tenferro-fft/src/lib.rs",
-    "crates/tenferro-linalg/benches/householder_qr_small_appends.rs",
-    "crates/tenferro-linalg/src/provider.rs",
-    "crates/tenferro-linalg/src/cpu/tests/mod.rs",
-    "crates/tenferro-linalg/src/extension.rs",
-    "crates/tenferro-linalg/src/extension/tests.rs",
-    "crates/tenferro-linalg/src/extension/tests/saved_solve.rs",
-    "crates/tenferro-linalg/src/tensor_ext.rs",
-    "crates/tenferro-linalg/tests/cpu_linalg_allocation.rs",
-    "crates/tenferro-linalg/tests/small_linalg_allocation.rs",
-]
-
-[[allow]]
 item = "tenferro_cpu::with_materialized_tensor_read"
 removed_by = "unassigned"
 reason = "`#[doc(hidden)]` item outside `tenferro-gpu`, not in #2694's table; found by this gate."

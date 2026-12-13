@@ -23,6 +23,7 @@ use tenferro_tensor::{
 const IDENTITY_FAMILY: &str = "fixture.identity.v1";
 const SECOND_FAMILY: &str = "fixture.second.v1";
 const BORROWED_FAMILY: &str = "fixture.borrowed.v1";
+const POOLED_FAMILY: &str = "fixture.pooled.v1";
 
 struct CountingAllocator;
 
@@ -31,6 +32,8 @@ static ALLOCATED_BYTES: AtomicUsize = AtomicUsize::new(0);
 static BORROWED_CALLBACKS: AtomicUsize = AtomicUsize::new(0);
 static MATERIALIZATION_CALLBACKS: AtomicUsize = AtomicUsize::new(0);
 static BORROWED_POINTERS: [AtomicUsize; 4] = [const { AtomicUsize::new(0) }; 4];
+static POOLED_CALLBACKS: AtomicUsize = AtomicUsize::new(0);
+static POOLED_POINTER: AtomicUsize = AtomicUsize::new(0);
 
 // SAFETY: this allocator forwards every operation to the standard allocator and
 // only records allocation sizes for the single-threaded fixture measurements.
@@ -110,6 +113,7 @@ macro_rules! identity_op {
 identity_op!(IdentityOp, IDENTITY_FAMILY, 1);
 identity_op!(SecondOp, SECOND_FAMILY, 1);
 identity_op!(BorrowedOp, BORROWED_FAMILY, 4);
+identity_op!(PooledOp, POOLED_FAMILY, 1);
 // Reuse the registered family ID with a different payload type so dispatch
 // reaches the family's engine and returns its typed WrongOperationFamily error.
 identity_op!(WrongFamilyOp, IDENTITY_FAMILY, 1);
@@ -174,6 +178,40 @@ fn execute_host_only<B: Engine + ?Sized>(
     )?])
 }
 
+/// Doubles the input into an output taken from the engine's buffer pool (#2694 step 2).
+///
+/// The kernel is generic over the engine, as `define_extension_runtime!` requires, and reaches
+/// the CPU engine through the public `tenferro_cpu::with_cpu_engine`; on any other engine it
+/// keeps the portable path that builds a fresh host tensor.
+fn execute_pooled<B: Engine + ?Sized>(
+    _op: &PooledOp,
+    inputs: &[TensorRead<'_>],
+    context: &mut ExtensionExecutionContext<'_, B>,
+) -> tenferro_tensor::Result<Vec<Tensor>> {
+    let values = inputs[0].as_slice::<f64>()?;
+    let shape = inputs[0].shape().to_vec();
+    let pooled = tenferro_cpu::with_cpu_engine(context.backend_mut(), |cpu| {
+        POOLED_CALLBACKS.fetch_add(1, Ordering::SeqCst);
+        let mut output = cpu.uninit_output::<f64>(shape.clone())?;
+        let slots = output.as_uninit_slice_mut();
+        POOLED_POINTER.store(slots.as_ptr() as usize, Ordering::SeqCst);
+        for (slot, value) in slots.iter_mut().zip(values) {
+            slot.write(2.0 * value);
+        }
+        // SAFETY: the output is compact with one slot per input element, and the loop above
+        // wrote every slot.
+        let typed = unsafe { output.assume_init() }?;
+        Ok::<_, tenferro_tensor::Error>(Tensor::from_typed(typed))
+    });
+    match pooled {
+        Some(output) => Ok(vec![output?]),
+        None => Ok(vec![Tensor::from_vec_col_major(
+            shape,
+            values.iter().map(|value| 2.0 * value).collect(),
+        )?]),
+    }
+}
+
 mod identity_runtime {
     use super::*;
 
@@ -207,6 +245,22 @@ mod borrowed_runtime {
     }
 }
 
+mod pooled_runtime {
+    use super::*;
+
+    define_extension_runtime! {
+        runtime = PooledRuntime,
+        family_id = POOLED_FAMILY,
+        op_type = PooledOp,
+        execute_reads = execute_pooled,
+    }
+}
+
+#[cfg(feature = "autodiff")]
+mod autodiff_window;
+#[cfg(feature = "cuda")]
+mod cuda_window;
+
 fn compile_op(
     op: Arc<dyn ExtensionOp>,
 ) -> tenferro_runtime::Result<tenferro_runtime::CompiledGraph> {
@@ -215,8 +269,7 @@ fn compile_op(
     let trace = TraceContext::new();
     let input = trace.input_concrete_shape(DType::F64, &[2])?;
     let output = apply(op, &[&input])?.remove(0);
-    let program =
-        GraphCompiler::new().compile(&[&output], &[&input])?;
+    let program = GraphCompiler::new().compile(&[&output], &[&input])?;
     Ok(program)
 }
 
@@ -285,14 +338,18 @@ fn run_on_engine(
 ) -> tenferro_runtime::Result<Vec<Tensor>> {
     let reads: Vec<TensorRead<'_>> = inputs
         .iter()
-        .map(|tensor| TensorRead::from_tensor(*tensor))
+        .map(|tensor| TensorRead::from_tensor(tensor))
         .collect();
     let target = engine.target();
     let prepared = runtime.prepare(program, &reads, std::slice::from_ref(&target))?;
     let outputs = runtime.run(&mut [engine], &prepared, &reads)?;
     outputs
         .into_iter()
-        .map(|output| output.into_tensor(engine).map_err(tenferro_runtime::Error::from))
+        .map(|output| {
+            output
+                .into_tensor(engine)
+                .map_err(tenferro_runtime::Error::from)
+        })
         .collect()
 }
 
@@ -307,14 +364,38 @@ fn main() -> Result<(), Box<dyn StdError>> {
     builder.install_extension_module(second_runtime::extension_module::<CpuEngine>(
         engine_id.clone(),
     )?)?;
-    builder
-        .install_extension_module(borrowed_runtime::extension_module::<CpuEngine>(engine_id)?)?;
+    builder.install_extension_module(borrowed_runtime::extension_module::<CpuEngine>(
+        engine_id.clone(),
+    )?)?;
+    builder.install_extension_module(pooled_runtime::extension_module::<CpuEngine>(engine_id)?)?;
     let runtime = builder.build()?;
 
     let program = compile_op(Arc::new(IdentityOp))?;
     let input = Tensor::from_vec_col_major(vec![2], vec![1.0_f64, 2.0])?;
     let output = run_on_engine(&runtime, &mut backend, &program, &[&input])?.remove(0);
     assert_eq!(output.as_slice::<f64>()?, &[1.0, 2.0]);
+
+    // Pooled host output through the runtime: the kernel takes its output from the caller's
+    // engine pool, and dropping the result returns the storage to that pool.
+    let pooled_program = compile_op(Arc::new(PooledOp))?;
+    let pooled_input = Tensor::from_vec_col_major(vec![2], vec![1.5_f64, -2.0])?;
+    let pooled =
+        run_on_engine(&runtime, &mut backend, &pooled_program, &[&pooled_input])?.remove(0);
+    assert_eq!(POOLED_CALLBACKS.load(Ordering::SeqCst), 1);
+    assert_eq!(pooled.as_slice::<f64>()?, &[3.0, -4.0]);
+    assert_eq!(
+        pooled.as_slice::<f64>()?.as_ptr() as usize,
+        POOLED_POINTER.load(Ordering::SeqCst),
+        "the runtime must hand back the pooled storage the kernel wrote"
+    );
+    let retained_before = backend.buffer_pool_len();
+    drop(pooled);
+    assert_eq!(backend.buffer_pool_len(), retained_before + 1);
+
+    #[cfg(feature = "autodiff")]
+    autodiff_window::check()?;
+    #[cfg(feature = "cuda")]
+    cuda_window::check()?;
 
     let borrowed_program = compile_borrowed_op()?;
     let borrowed_inputs = (0..4)
@@ -424,8 +505,8 @@ fn main() -> Result<(), Box<dyn StdError>> {
 
     let mut missing_builder = Runtime::builder();
     missing_builder.register_engine(tenferro_cpu::runtime_engine_registration(&backend)?)?;
-    let mut missing_runtime = missing_builder.build()?;
-    let missing = run_on_engine(&mut missing_runtime, &mut backend, &program, &[&input])
+    let missing_runtime = missing_builder.build()?;
+    let missing = run_on_engine(&missing_runtime, &mut backend, &program, &[&input])
         .expect_err("an unregistered extension family must fail");
     assert!(matches!(
         missing,

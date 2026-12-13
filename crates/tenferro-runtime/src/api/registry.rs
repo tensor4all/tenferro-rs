@@ -1742,6 +1742,19 @@ assert_eq!(y.shape(), &[2, 2]);
             exit_condition: "kept";
             status: retained;
         }
+        E26 {
+            symbols: [
+                "tenferro_cpu::with_cpu_engine",
+                "tenferro_cpu::CpuEngine::uninit_output"
+            ];
+            scope: "pooled host outputs for extension kernels: recognizing the CPU engine behind a generic `Engine` (`with_cpu_engine`) and taking an uninitialized output from its buffer pool (`CpuEngine::uninit_output`)";
+            category: "extension interop | allocation lifecycle";
+            owner_module: "tenferro_cpu::engine";
+            reason: "#2694 step 2: an extension kernel generic over its engine needs the CPU counterpart of `tenferro_gpu::cuda::raw::with_cuda_engine` and a pooled `UninitOutput` (the public replacement of `tenferro_cpu_basic::PooledUninitOutput`); engine downcast and buffer allocation are not tensor operations of the three-layer grammar";
+            verification: "the doctests of `with_cpu_engine` and `CpuEngine::uninit_output`, and `tests/run-extension-authoring-fixture.sh` (the `fixture.pooled.v1` family takes its output from the caller's pool through both and checks pool return)";
+            exit_condition: "kept";
+            status: retained;
+        }
         E27 {
             symbols: [
                 "tenferro_cpu::validate_cpu_host_read",
