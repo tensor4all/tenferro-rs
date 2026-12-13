@@ -358,6 +358,7 @@ Vector or matrix norm over the chosen axes, selected by `NormOrd`; `NormOrd::Zer
 | `expm1` | CoreOps | described | described | `expm1` |
 | `log1p` | CoreOps | described | described | `log1p` |
 | `erf` | CoreOps | described | described | `erf` |
+| `erfc` | CoreOps | described | described | `erfc` |
 | `sin` | CoreOps | described | described | `sin` |
 | `cos` | CoreOps | described | described | `cos` |
 | `tanh` | CoreOps | described | described | `tanh` |
@@ -374,6 +375,7 @@ Vector or matrix norm over the chosen axes, selected by `NormOrd`; `NormOrd::Zer
 | `div` | CoreOps | described | described | `div`, `div_into` (overwrite) |
 | `rem` | CoreOps | described | described | `rem` |
 | `pow` | CoreOps | described | described | `pow` |
+| `xlogy` | CoreOps | described | described | `xlogy` |
 | `maximum` | CoreOps | described | described | `maximum` |
 | `minimum` | CoreOps | described | described | `minimum` |
 | `add` | CoreOps | described | described | `add`, `add_into` (overwrite) |
@@ -511,6 +513,17 @@ Elementwise error function.
 - Options: none
 - Output: `V`
 - Dtypes: f32, f64, Complex32 or Complex64; the result has the input dtype.
+- Layout: Every operand is read through `TensorRead` by the engine's `*_read` entry: owned, borrowed, typed and strided inputs reach the same body. Implicit broadcasting is a zero-stride view, never a copy. Whether a strided or negative-stride view is read in place or gathered once (same placement and dtype) is the engine's documented choice for that kernel.
+- Errors: `Validation`, `Unsupported`
+- Omissions: none
+
+### erfc
+
+Elementwise complementary error function.
+
+- Options: none
+- Output: `V`
+- Dtypes: f32 or f64; the result has the input dtype.
 - Layout: Every operand is read through `TensorRead` by the engine's `*_read` entry: owned, borrowed, typed and strided inputs reach the same body. Implicit broadcasting is a zero-stride view, never a copy. Whether a strided or negative-stride view is read in place or gathered once (same placement and dtype) is the engine's documented choice for that kernel.
 - Errors: `Validation`, `Unsupported`
 - Omissions: none
@@ -690,6 +703,17 @@ Elementwise power with broadcasting.
 - Options: none
 - Output: `V`
 - Dtypes: Both operands share a numeric dtype; the result has that dtype.
+- Layout: Every operand is read through `TensorRead` by the engine's `*_read` entry: owned, borrowed, typed and strided inputs reach the same body. Implicit broadcasting is a zero-stride view, never a copy. Whether a strided or negative-stride view is read in place or gathered once (same placement and dtype) is the engine's documented choice for that kernel.
+- Errors: `Validation`, `Unsupported`
+- Omissions: none
+
+### xlogy
+
+Elementwise x * log(y) with xlogy(0, y) = 0 for non-NaN y, with broadcasting.
+
+- Options: none
+- Output: `V`
+- Dtypes: Both operands share a real float dtype (f32 or f64); the result has that dtype.
 - Layout: Every operand is read through `TensorRead` by the engine's `*_read` entry: owned, borrowed, typed and strided inputs reach the same body. Implicit broadcasting is a zero-stride view, never a copy. Whether a strided or negative-stride view is read in place or gathered once (same placement and dtype) is the engine's documented choice for that kernel.
 - Errors: `Validation`, `Unsupported`
 - Omissions: none

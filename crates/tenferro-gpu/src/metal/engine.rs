@@ -798,6 +798,20 @@ impl TensorAnalytic for MetalEngine {
             "MSL has no erf; the entry is refused rather than approximated",
         ))
     }
+
+    fn erfc_read(&mut self, _input: TensorRead<'_>) -> TensorResult<Tensor> {
+        Err(Self::not_yet(
+            "erfc_read",
+            "MSL has no erfc; the entry is refused rather than approximated",
+        ))
+    }
+
+    fn xlogy_read(&mut self, _lhs: TensorRead<'_>, _rhs: TensorRead<'_>) -> TensorResult<Tensor> {
+        Err(Self::not_yet(
+            "xlogy_read",
+            "Metal xlogy kernel is not implemented yet",
+        ))
+    }
 }
 
 impl TensorIndexing for MetalEngine {

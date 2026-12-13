@@ -35,8 +35,8 @@ CPU execution, and backend-parametric concrete tensor kernels.
 
 - Elementwise: add, multiply, negate, conjugate, divide, abs, sign, maximum,
   minimum, compare, select, clamp.
-- Analytic: exp, log, sin, cos, tanh, sqrt, rsqrt, pow, expm1, log1p, erf
-  (real only).
+- Analytic: exp, log, sin, cos, tanh, sqrt, rsqrt, pow, expm1, log1p, erf, erfc,
+  xlogy (erf/erfc/xlogy are real only).
 - Structural: transpose, reshape, broadcast, convert, diagonal
   extraction/embedding, triangular masks.
 - Reductions: sum, product, max, min.
@@ -47,7 +47,8 @@ CPU execution, and backend-parametric concrete tensor kernels.
   for host-known positions.
 - Placement: explicit host/device upload and download hooks.
 - Optional backend elementwise fusion. CPU fusion declines regions containing
-  `erf` (no `strided_fused` instruction); CUDA fusion emits CubeCL `Erf`.
+  `erf`, `erfc`, or `xlogy` (no `strided_fused` instruction); CUDA fusion emits
+  `Erf` and declines `erfc`/`xlogy` (not yet supported on CUDA).
 
 ### Composite Operations
 

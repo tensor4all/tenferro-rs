@@ -1050,6 +1050,30 @@ impl EagerSession<'_> {
         self.run_unary(input, StdTensorOp::Erf)
     }
 
+    /// Compute the elementwise complementary error function `erfc(x) = 1 - erf(x)`
+    /// for real `F32`/`F64` input.
+    ///
+    /// # Examples
+    /// ```rust
+    /// use tenferro_ad::{EagerRuntime, Tensor};
+    /// let ctx = EagerRuntime::new()?;
+    /// let y = ctx.with_eager_session(&mut tenferro_cpu::CpuEngine::serial(), |s| {
+    ///     let x = s.constant_from(Tensor::from_vec_col_major(vec![2], vec![0.0_f64, 1.0])?)?;
+    ///     s.erfc(&x)
+    /// })?;
+    /// let y = y.value()?;
+    /// let y = y.as_slice::<f64>()?;
+    /// assert_eq!(y[0], 1.0);
+    /// assert!((y[1] - 0.157_299_207_050_285_13).abs() < 1.0e-15);
+    /// # Ok::<(), tenferro_ad::Error>(())
+    /// ```
+    /// # Errors
+    /// Returns a typed foreign-runtime error, a typed unsupported-dtype error
+    /// for complex, integer, or `Bool` input, or a backend error.
+    pub fn erfc(&mut self, input: &EagerTensor) -> Result<EagerTensor> {
+        self.run_unary(input, StdTensorOp::Erfc)
+    }
+
     /// Convert a tensor under the checked dtype-promotion lattice.
     /// Use [`Self::cast`] for intentional lossy projection.
     ///
@@ -2763,6 +2787,31 @@ impl EagerSession<'_> {
     /// exponent).
     pub fn pow(&mut self, lhs: &EagerTensor, rhs: &EagerTensor) -> Result<EagerTensor> {
         self.run_binary("pow", lhs, rhs, StdTensorOp::Pow)
+    }
+
+    /// Compute elementwise `x * log(y)` with the convention `xlogy(0, y) = 0`
+    /// for non-NaN `y`, under broadcast rules.
+    ///
+    /// # Examples
+    /// ```rust
+    /// use tenferro_ad::{EagerRuntime, Tensor};
+    /// let ctx = EagerRuntime::new()?;
+    /// let y = ctx.with_eager_session(&mut tenferro_cpu::CpuEngine::serial(), |s| {
+    ///     let a = s.constant_from(Tensor::from_vec_col_major(vec![2], vec![0.0_f64, 2.0])?)?;
+    ///     let b = s.constant_from(Tensor::from_vec_col_major(vec![2], vec![0.0_f64, 1.0])?)?;
+    ///     s.xlogy(&a, &b)
+    /// })?;
+    /// assert_eq!(y.value()?.as_slice::<f64>()?, &[0.0, 0.0]);
+    /// # Ok::<(), tenferro_ad::Error>(())
+    /// ```
+    /// # Errors
+    /// Returns [`Error::ContextMismatch`] when an input belongs to another eager
+    /// runtime, a validation error with
+    /// `ValidationError::ShapeMismatch` when the operands cannot broadcast,
+    /// an unsupported-dtype error for non-real-float inputs, or
+    /// [`Error::TensorRuntime`] for a typed backend failure.
+    pub fn xlogy(&mut self, lhs: &EagerTensor, rhs: &EagerTensor) -> Result<EagerTensor> {
+        self.run_binary("xlogy", lhs, rhs, StdTensorOp::Xlogy)
     }
 
     /// Compute the elementwise maximum under broadcast rules.

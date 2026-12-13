@@ -1837,7 +1837,9 @@ fn required_core_capability(op: &CoreSemanticOp) -> CoreCapabilityKind {
         | CoreSemanticOp::Pow
         | CoreSemanticOp::Expm1
         | CoreSemanticOp::Log1p
-        | CoreSemanticOp::Erf => CoreCapabilityKind::Elementwise,
+        | CoreSemanticOp::Erf
+        | CoreSemanticOp::Erfc
+        | CoreSemanticOp::Xlogy => CoreCapabilityKind::Elementwise,
     }
 }
 

@@ -404,6 +404,19 @@ impl TensorAnalytic for DefaultReadBackend {
         self.calls.push("erf");
         Ok(marker())
     }
+
+    fn erfc_read(&mut self, input: TensorRead<'_>) -> crate::Result<Tensor> {
+        let _ = crate::backend::read_owned_tensor("erfc", input)?;
+        self.calls.push("erfc");
+        Ok(marker())
+    }
+
+    fn xlogy_read(&mut self, lhs: TensorRead<'_>, rhs: TensorRead<'_>) -> crate::Result<Tensor> {
+        let _ = crate::backend::read_owned_tensor("xlogy", lhs)?;
+        let _ = crate::backend::read_owned_tensor("xlogy", rhs)?;
+        self.calls.push("xlogy");
+        Ok(marker())
+    }
 }
 
 impl TensorStructural for DefaultReadBackend {

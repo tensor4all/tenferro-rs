@@ -147,6 +147,8 @@ define_backend_dispatch! {
     PrimitiveOpKind::Expm1 => execute_expm1,
     PrimitiveOpKind::Log1p => execute_log1p,
     PrimitiveOpKind::Erf => execute_erf,
+    PrimitiveOpKind::Erfc => execute_erfc,
+    PrimitiveOpKind::Xlogy => execute_xlogy,
     PrimitiveOpKind::Gather => execute_gather,
     PrimitiveOpKind::GatherDynamicSliceSizes => execute_gather_dynamic_slice_sizes,
     PrimitiveOpKind::Scatter => execute_scatter,
@@ -789,6 +791,22 @@ fn execute_erf(
     inst: &ExecInstruction,
 ) -> Result<Tensor> {
     Ok(exec.erf_read(get_read(slots, inst, 0)?)?)
+}
+
+fn execute_erfc(
+    exec: &mut dyn Engine,
+    slots: &mut [Option<ExecSlot<'_>>],
+    inst: &ExecInstruction,
+) -> Result<Tensor> {
+    Ok(exec.erfc_read(get_read(slots, inst, 0)?)?)
+}
+
+fn execute_xlogy(
+    exec: &mut dyn Engine,
+    slots: &mut [Option<ExecSlot<'_>>],
+    inst: &ExecInstruction,
+) -> Result<Tensor> {
+    Ok(exec.xlogy_read(get_read(slots, inst, 0)?, get_read(slots, inst, 1)?)?)
 }
 
 fn execute_gather(

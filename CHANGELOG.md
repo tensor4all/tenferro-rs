@@ -52,6 +52,15 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
+- **Core elementwise `erfc` and `xlogy` primitives** (#2692): added `PrimitiveOpKind::Erfc` and
+  `PrimitiveOpKind::Xlogy` across the op catalog, runtime IR, light kernels, `CoreOps` concrete
+  surface, `TracedTensor`, and `EagerSession` for real `F32`/`F64` tensors. CPU execution uses
+  vectorized `elem-simd-math` kernels on contiguous buffers with scalar fallbacks (`libm::erfc` /
+  `libm::erfcf` and `xlogy(0, y) = 0` for non-NaN `y`) for strided views, scalar broadcasts, and
+  non-SIMD builds; CPU elementwise fusion declines regions containing `erfc` or `xlogy`. JVP and
+  VJP rules close in the core catalog (`d/dx erfc(x) = -2/sqrt(pi) * exp(-x^2)`,
+  `d/da xlogy(a, b) = log(b)` via `xlogy`, and `d/db xlogy(a, b) = where(a == 0, 0, a / b)` so
+  `(0, 0)` avoids NaN). CUDA/Metal and StableHLO lowering currently report both ops as unsupported.
 - **Uninitialized raw CUDA session allocations: `Session::alloc_output_uninit`,
   `Session::alloc_bytes_uninit`, and `UninitOutput`** (#3065): `tenferro_gpu::cuda::raw::Session`
   now provides uninitialized counterparts to `alloc_output` and `alloc_bytes` backed by

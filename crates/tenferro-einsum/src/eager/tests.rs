@@ -394,6 +394,21 @@ impl TensorAnalytic for NoBroadcastMaterializationBackend {
         let _ = tenferro_tensor::backend::read_owned_tensor("erf", input)?;
         Err(unexpected("erf"))
     }
+
+    fn erfc_read(&mut self, input: tenferro_tensor::TensorRead<'_>) -> Result<Tensor> {
+        let _ = tenferro_tensor::backend::read_owned_tensor("erfc", input)?;
+        Err(unexpected("erfc"))
+    }
+
+    fn xlogy_read(
+        &mut self,
+        lhs: tenferro_tensor::TensorRead<'_>,
+        rhs: tenferro_tensor::TensorRead<'_>,
+    ) -> Result<Tensor> {
+        let _ = tenferro_tensor::backend::read_owned_tensor("xlogy", lhs)?;
+        let _ = tenferro_tensor::backend::read_owned_tensor("xlogy", rhs)?;
+        Err(unexpected("xlogy"))
+    }
 }
 
 impl TensorStructural for NoBroadcastMaterializationBackend {

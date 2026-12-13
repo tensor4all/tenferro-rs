@@ -198,7 +198,8 @@ pub(crate) fn prepare_cpu_light_kernel(
         | PrimitiveOpKind::Rsqrt
         | PrimitiveOpKind::Expm1
         | PrimitiveOpKind::Log1p
-        | PrimitiveOpKind::Erf => prepare_unary_analytic(request, thread_budget),
+        | PrimitiveOpKind::Erf
+        | PrimitiveOpKind::Erfc => prepare_unary_analytic(request, thread_budget),
         PrimitiveOpKind::Neg
         | PrimitiveOpKind::Conj
         | PrimitiveOpKind::Abs
@@ -210,7 +211,8 @@ pub(crate) fn prepare_cpu_light_kernel(
         | PrimitiveOpKind::Rem
         | PrimitiveOpKind::Maximum
         | PrimitiveOpKind::Minimum
-        | PrimitiveOpKind::Pow => prepare_binary(request, thread_budget),
+        | PrimitiveOpKind::Pow
+        | PrimitiveOpKind::Xlogy => prepare_binary(request, thread_budget),
         PrimitiveOpKind::Transpose => prepare_transpose(request, thread_budget),
         PrimitiveOpKind::Reshape => prepare_reshape(request, thread_budget),
         PrimitiveOpKind::BroadcastInDim => prepare_broadcast(request, thread_budget),
@@ -501,6 +503,13 @@ fn select_unary_analytic_fn(op: PrimitiveOpKind, dtype: DType) -> Option<LightKe
             DType::F64 => Some(exec_light_erf::<f64>),
             _ => None,
         },
+        PrimitiveOpKind::Erfc => match dtype {
+            #[cfg(feature = "dtype-f32")]
+            DType::F32 => Some(exec_light_erfc::<f32>),
+            #[cfg(feature = "dtype-f64")]
+            DType::F64 => Some(exec_light_erfc::<f64>),
+            _ => None,
+        },
         _ => None,
     }
 }
@@ -702,6 +711,11 @@ define_light_unary_analytic!(
     UnaryAnalyticElem::log1p_elem
 );
 define_light_unary_analytic!(exec_light_erf, RealAnalyticElem, RealAnalyticElem::erf_elem);
+define_light_unary_analytic!(
+    exec_light_erfc,
+    RealAnalyticElem,
+    RealAnalyticElem::erfc_elem
+);
 
 // ============================================================================
 // 2. Unary Basic Elementwise Light Kernels (Neg, Conj, Abs, Sign)
@@ -1196,6 +1210,11 @@ define_binary_tag!(PowI32, i32, |a, b| PowElem::pow_elem(a, b));
 #[cfg(feature = "dtype-i64")]
 define_binary_tag!(PowI64, i64, |a, b| PowElem::pow_elem(a, b));
 
+#[cfg(feature = "dtype-f32")]
+define_binary_tag!(XlogyF32, f32, |a, b| RealAnalyticElem::xlogy_elem(a, b));
+#[cfg(feature = "dtype-f64")]
+define_binary_tag!(XlogyF64, f64, |a, b| RealAnalyticElem::xlogy_elem(a, b));
+
 fn select_binary_fn(op: PrimitiveOpKind, dtype: DType) -> Option<LightKernelFn> {
     match (op, dtype) {
         #[cfg(feature = "dtype-f32")]
@@ -1289,6 +1308,11 @@ fn select_binary_fn(op: PrimitiveOpKind, dtype: DType) -> Option<LightKernelFn> 
         (PrimitiveOpKind::Pow, DType::I32) => Some(exec_binary_int_pow::<i32, PowI32>),
         #[cfg(feature = "dtype-i64")]
         (PrimitiveOpKind::Pow, DType::I64) => Some(exec_binary_int_pow::<i64, PowI64>),
+
+        #[cfg(feature = "dtype-f32")]
+        (PrimitiveOpKind::Xlogy, DType::F32) => Some(exec_binary_zip::<f32, XlogyF32>),
+        #[cfg(feature = "dtype-f64")]
+        (PrimitiveOpKind::Xlogy, DType::F64) => Some(exec_binary_zip::<f64, XlogyF64>),
 
         _ => None,
     }
@@ -1453,7 +1477,25 @@ where
     };
     if kernel.output_len > 0 {
         let is_par = parallel_width(&exec, KernelClass::Map, kernel.output_len).get() > 1;
-        if plan.contiguous && !is_par {
+        if plan.contiguous && plan.op_kind == PrimitiveOpKind::Xlogy && simd_math::has_xlogy::<T>()
+        {
+            let l_start = lhs_off as usize;
+            let r_start = rhs_off as usize;
+            let l_flat = &lhs_slice[l_start..l_start + kernel.output_len];
+            let r_flat = &rhs_slice[r_start..r_start + kernel.output_len];
+            let d_flat = out.as_uninit_slice_mut();
+            crate::parallel::run_chunks2(
+                d_flat,
+                l_flat,
+                r_flat,
+                2048_usize.min(kernel.output_len),
+                |dst, a, b| {
+                    let applied = simd_math::apply_xlogy(a, b, dst);
+                    debug_assert!(applied, "xlogy SIMD kernel declined equal-length chunk");
+                },
+                exec,
+            );
+        } else if plan.contiguous && !is_par {
             let l_start = lhs_off as usize;
             let r_start = rhs_off as usize;
             let l_flat = &lhs_slice[l_start..l_start + kernel.output_len];

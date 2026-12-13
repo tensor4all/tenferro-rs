@@ -2371,6 +2371,64 @@ pub trait TensorAnalytic {
     /// [`crate::Error::BackendFailure`] or [`crate::Error::BackendSource`] when
     /// backend execution or storage access cannot provide the requested result.
     fn erf_read(&mut self, input: TensorRead<'_>) -> crate::Result<Tensor>;
+
+    /// Elementwise complementary error function `erfc(x) = 1 - erf(x)`.
+    ///
+    /// Defined for real `F32` and `F64` input only; the result has the input
+    /// dtype and shape. `erfc(0) = 1`, `erfc(+inf) = 0`, `erfc(-inf) = 2`,
+    /// `erfc(-x) = 2 - erfc(x)`, and `NaN` stays `NaN`.
+    ///
+    /// # Examples
+    ///
+    /// ```rust
+    /// use tenferro_tensor::{TensorAnalytic, Tensor, TensorRead};
+    ///
+    /// fn erfc_read_in_session<B: TensorAnalytic>(
+    ///     backend: &mut B,
+    ///     input: TensorRead<'_>,
+    /// ) -> tenferro_tensor::Result<Tensor> {
+    ///     backend.erfc_read(input)
+    /// }
+    /// ```
+    ///
+    /// # Errors
+    ///
+    /// Returns [`crate::Error::UnsupportedDType`] for a complex, integer, or `Bool`
+    /// input dtype, [`crate::Error::Validation`] with a typed `ValidationError`
+    /// source for invalid shapes or output metadata, and
+    /// [`crate::Error::BackendFailure`] or [`crate::Error::BackendSource`] when
+    /// backend execution or storage access cannot provide the requested result.
+    fn erfc_read(&mut self, input: TensorRead<'_>) -> crate::Result<Tensor>;
+
+    /// Elementwise `x * log(y)` with the zero convention `xlogy(0, y) = 0` for non-NaN `y`.
+    ///
+    /// Defined for real `F32` and `F64` inputs of matching dtype; the result has
+    /// the common dtype and shape. `xlogy(0, 0) = 0`, `xlogy(0, inf) = 0`,
+    /// `xlogy(0, NaN) = NaN`, `xlogy(x > 0, 0) = -inf`, `xlogy(x < 0, 0) = +inf`,
+    /// and `xlogy(x != 0, y < 0) = NaN`.
+    ///
+    /// # Examples
+    ///
+    /// ```rust
+    /// use tenferro_tensor::{TensorAnalytic, Tensor, TensorRead};
+    ///
+    /// fn xlogy_read_in_session<B: TensorAnalytic>(
+    ///     backend: &mut B,
+    ///     lhs: TensorRead<'_>,
+    ///     rhs: TensorRead<'_>,
+    /// ) -> tenferro_tensor::Result<Tensor> {
+    ///     backend.xlogy_read(lhs, rhs)
+    /// }
+    /// ```
+    ///
+    /// # Errors
+    ///
+    /// Returns [`crate::Error::UnsupportedDType`] for a complex, integer, or `Bool`
+    /// input dtype, [`crate::Error::Validation`] with a typed `ValidationError`
+    /// source for invalid shapes, mismatched dtypes, or output metadata, and
+    /// [`crate::Error::BackendFailure`] or [`crate::Error::BackendSource`] when
+    /// backend execution or storage access cannot provide the requested result.
+    fn xlogy_read(&mut self, lhs: TensorRead<'_>, rhs: TensorRead<'_>) -> crate::Result<Tensor>;
 }
 
 /// Shape, layout, and dtype transformation operations.

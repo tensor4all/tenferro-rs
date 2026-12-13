@@ -57,6 +57,41 @@ pub(crate) fn run_chunks<T, F>(
     });
 }
 
+/// Run `kernel` on disjoint chunks of `dst`, `lhs`, and `rhs`.
+///
+/// Mirrors [`run_chunks`] for two-input contiguous slice kernels.
+pub(crate) fn run_chunks2<T, F>(
+    dst: &mut [MaybeUninit<T>],
+    lhs: &[T],
+    rhs: &[T],
+    unit: usize,
+    kernel: F,
+    exec: Exec<'_>,
+) where
+    T: Send + Sync,
+    F: Fn(&mut [MaybeUninit<T>], &[T], &[T]) + Sync,
+{
+    let len = dst.len().min(lhs.len()).min(rhs.len());
+    let unit = unit.max(1);
+    let units = len.div_ceil(unit);
+    let unit_bytes = unit.saturating_mul(size_of::<T>().max(1));
+    let grain =
+        NonZeroUsize::new((MIN_BYTES_PER_TASK / unit_bytes).max(1)).unwrap_or(NonZeroUsize::MIN);
+    let dst_ptr = SendPtr(dst.as_mut_ptr());
+    exec.for_ranges(units, grain, |range| {
+        let start = range.start * unit;
+        let end = (range.end * unit).min(len);
+        // SAFETY: `for_ranges` hands out disjoint ranges that partition
+        // `0..units`, so the element spans `start..end` partition `0..len`: this
+        // closure writes only its own output elements and reads the matching
+        // input elements.
+        unsafe {
+            let out = core::slice::from_raw_parts_mut(dst_ptr.as_ptr().add(start), end - start);
+            kernel(out, &lhs[start..end], &rhs[start..end]);
+        }
+    });
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

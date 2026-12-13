@@ -70,6 +70,8 @@ pub enum CoreSemanticOp {
     Expm1,
     Log1p,
     Erf,
+    Erfc,
+    Xlogy,
     ExtractDiag {
         axis_a: usize,
         axis_b: usize,
@@ -199,6 +201,8 @@ impl TryFrom<&StdTensorOp> for CoreSemanticOp {
             StdTensorOp::Expm1 => Self::Expm1,
             StdTensorOp::Log1p => Self::Log1p,
             StdTensorOp::Erf => Self::Erf,
+            StdTensorOp::Erfc => Self::Erfc,
+            StdTensorOp::Xlogy => Self::Xlogy,
             StdTensorOp::ExtractDiag { axis_a, axis_b } => Self::ExtractDiag {
                 axis_a: *axis_a,
                 axis_b: *axis_b,
@@ -299,6 +303,8 @@ impl From<&CoreSemanticOp> for StdTensorOp {
             CoreSemanticOp::Expm1 => Self::Expm1,
             CoreSemanticOp::Log1p => Self::Log1p,
             CoreSemanticOp::Erf => Self::Erf,
+            CoreSemanticOp::Erfc => Self::Erfc,
+            CoreSemanticOp::Xlogy => Self::Xlogy,
             CoreSemanticOp::ExtractDiag { axis_a, axis_b } => Self::ExtractDiag {
                 axis_a: *axis_a,
                 axis_b: *axis_b,

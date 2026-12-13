@@ -107,6 +107,8 @@ impl TensorAnalytic for HookEngine {
         fn expm1_read(input: TensorRead<'_>) -> TensorResult<Tensor>;
         fn log1p_read(input: TensorRead<'_>) -> TensorResult<Tensor>;
         fn erf_read(input: TensorRead<'_>) -> TensorResult<Tensor>;
+        fn erfc_read(input: TensorRead<'_>) -> TensorResult<Tensor>;
+        fn xlogy_read(lhs: TensorRead<'_>, rhs: TensorRead<'_>) -> TensorResult<Tensor>;
     }
 }
 

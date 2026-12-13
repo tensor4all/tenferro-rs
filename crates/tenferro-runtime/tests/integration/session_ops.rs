@@ -1056,6 +1056,21 @@ impl TensorAnalytic for WrongDTypeSessionBackend {
         let _ = tenferro_tensor::backend::read_owned_tensor("erf", input)?;
         panic!("erf should not be called in this test")
     }
+
+    fn erfc_read(&mut self, input: tenferro_tensor::TensorRead<'_>) -> TensorResult {
+        let _ = tenferro_tensor::backend::read_owned_tensor("erfc", input)?;
+        panic!("erfc should not be called in this test")
+    }
+
+    fn xlogy_read(
+        &mut self,
+        lhs: tenferro_tensor::TensorRead<'_>,
+        rhs: tenferro_tensor::TensorRead<'_>,
+    ) -> TensorResult {
+        let _ = tenferro_tensor::backend::read_owned_tensor("xlogy", lhs)?;
+        let _ = tenferro_tensor::backend::read_owned_tensor("xlogy", rhs)?;
+        panic!("xlogy should not be called in this test")
+    }
 }
 
 impl TensorReduction for WrongDTypeSessionBackend {

@@ -115,8 +115,8 @@ of sending the whole chain back to the per-instruction path (#2757).
 Ordered real ops (`Maximum`/`Minimum`/`Clamp`) are
 selected: `strided-fused 0.6.0` propagates NaN through the same
 `strided_basic` select the ordinary kernels use (strided-rs#315), so the fused
-route matches the per-instruction route bit for bit. `Remainder` and `Erf`
-remain declined, because they have no `strided_fused` instruction.
+route matches the per-instruction route bit for bit. `Remainder`, `Erf`, `Erfc`,
+and `Xlogy` remain declined, because they have no `strided_fused` instruction.
 
 Two more region boundaries are deliberate in the current plan, not oversights
 (#2757). First, a region carries one dtype: an `ElementwiseFusionPlan` has a

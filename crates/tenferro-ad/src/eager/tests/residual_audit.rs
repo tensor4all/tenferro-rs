@@ -47,6 +47,7 @@ fn cases() -> Vec<Case> {
         ("expm1", StdTensorOp::Expm1),
         ("log1p", StdTensorOp::Log1p),
         ("erf", StdTensorOp::Erf),
+        ("erfc", StdTensorOp::Erfc),
     ];
     let binary = [
         ("add", StdTensorOp::Add),
@@ -57,6 +58,7 @@ fn cases() -> Vec<Case> {
         ("maximum", StdTensorOp::Maximum),
         ("minimum", StdTensorOp::Minimum),
         ("pow", StdTensorOp::Pow),
+        ("xlogy", StdTensorOp::Xlogy),
     ];
     let mut cases = Vec::new();
     for (kind, op) in unary {

@@ -849,6 +849,38 @@ fn elementwise_fusion_declines_empty_outputs_unfused_ops_and_mismatched_dims() {
         "a plan with an unfused op must be declined"
     );
 
+    let erfc_plan = ElementwiseFusionPlan::new(
+        DType::F64,
+        1,
+        vec![1],
+        vec![ElementwiseFusionInst::new(
+            ElementwiseFusionOp::Erfc,
+            vec![0],
+        )],
+    );
+    assert!(
+        elementwise_fusion_with_pool(&mut buffers, &[&input], &erfc_plan, Exec::serial())
+            .unwrap()
+            .is_none(),
+        "a plan containing erfc must be declined"
+    );
+
+    let xlogy_plan = ElementwiseFusionPlan::new(
+        DType::F64,
+        2,
+        vec![2],
+        vec![ElementwiseFusionInst::new(
+            ElementwiseFusionOp::Xlogy,
+            vec![0, 1],
+        )],
+    );
+    assert!(
+        elementwise_fusion_with_pool(&mut buffers, &[&input, &rhs], &xlogy_plan, Exec::serial())
+            .unwrap()
+            .is_none(),
+        "a plan containing xlogy must be declined"
+    );
+
     // The mapped broadcast view widens the second input, so the input layouts
     // disagree and the plan is declined.
     let widened = ElementwiseFusionPlan::with_input_views(

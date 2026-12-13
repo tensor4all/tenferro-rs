@@ -55,6 +55,8 @@ mod eager_tensor;
 mod empty_fold_ad;
 #[path = "integration/engine_eval.rs"]
 mod engine_eval;
+#[path = "integration/erfc_xlogy.rs"]
+mod erfc_xlogy;
 #[path = "integration/fallible_api.rs"]
 mod fallible_api;
 #[path = "integration/gpu_ad_tests.rs"]

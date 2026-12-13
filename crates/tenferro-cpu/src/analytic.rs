@@ -30,21 +30,8 @@ pub(crate) trait UnaryAnalyticElem: Copy + Clone + One + Zero {
 /// Analytic functions defined only on the real floating dtypes.
 pub(crate) trait RealAnalyticElem: Copy + Clone {
     fn erf_elem(self) -> Self;
-}
-
-// `erf` comes from `libm` (a port of musl's correctly-rounded-within-1-ulp
-// implementation): `f64::erf` is unstable in std and no existing workspace
-// dependency provides it.
-impl RealAnalyticElem for f32 {
-    fn erf_elem(self) -> Self {
-        libm::erff(self)
-    }
-}
-
-impl RealAnalyticElem for f64 {
-    fn erf_elem(self) -> Self {
-        libm::erf(self)
-    }
+    fn erfc_elem(self) -> Self;
+    fn xlogy_elem(self, y: Self) -> Self;
 }
 
 pub(crate) trait PowElem: Copy + Clone + Zero {
@@ -59,7 +46,25 @@ pub(crate) trait IntegerPowElem:
 }
 
 macro_rules! impl_real_analytic_elem {
-    ($ty:ty) => {
+    ($ty:ty, $erf:path, $erfc:path) => {
+        impl RealAnalyticElem for $ty {
+            fn erf_elem(self) -> Self {
+                $erf(self)
+            }
+
+            fn erfc_elem(self) -> Self {
+                $erfc(self)
+            }
+
+            fn xlogy_elem(self, y: Self) -> Self {
+                if self == 0.0 && !y.is_nan() {
+                    0.0
+                } else {
+                    self * y.ln()
+                }
+            }
+        }
+
         impl UnaryAnalyticElem for $ty {
             fn exp_elem(self) -> Self {
                 self.exp()
@@ -175,8 +180,11 @@ macro_rules! impl_complex_analytic_elem {
     };
 }
 
-impl_real_analytic_elem!(f32);
-impl_real_analytic_elem!(f64);
+// `erf`/`erfc` come from `libm` (a port of musl's correctly-rounded-within-1-ulp
+// implementation): `f64::erf`/`f64::erfc` are unstable in std and no existing
+// workspace dependency provides scalar fallbacks for them.
+impl_real_analytic_elem!(f32, libm::erff, libm::erfcf);
+impl_real_analytic_elem!(f64, libm::erf, libm::erfc);
 impl_complex_analytic_elem!(Complex32);
 impl_complex_analytic_elem!(Complex64);
 
@@ -729,6 +737,131 @@ define_unary_analytic_dispatch!(
     float_only,
     VectorKernel::Erf
 );
+define_unary_analytic_dispatch!(
+    erfc,
+    erfc_read_with_pool,
+    Erfc,
+    RealAnalyticElem::erfc_elem,
+    float_only,
+    VectorKernel::Erfc
+);
+
+const XLOGY_SIMD_CHUNK: usize = 2048;
+
+fn typed_xlogy_view_with_pool<T, L, R>(
+    op: &'static str,
+    buffers: &mut BufferPool,
+    lhs: &TypedTensorView<'_, T, L>,
+    rhs: &TypedTensorView<'_, T, R>,
+    exec: Exec<'_>,
+) -> crate::Result<TypedTensor<T>>
+where
+    T: RealAnalyticElem + PoolScalar + Send + Sync + 'static,
+    L: TensorRank,
+    R: TensorRank,
+{
+    let output_shape = if lhs.shape() == rhs.shape() {
+        lhs.shape()
+    } else if lhs.shape().is_empty() {
+        rhs.shape()
+    } else if rhs.shape().is_empty() {
+        lhs.shape()
+    } else {
+        return Err(crate::Error::shape_mismatch(
+            op,
+            lhs.shape().to_vec(),
+            rhs.shape().to_vec(),
+        ));
+    };
+    let mut out = PooledUninitOutput::<T>::new(buffers, output_shape)?;
+    if lhs.shape() == rhs.shape() {
+        if simd_math::has_xlogy::<T>() {
+            if let (Ok(lhs_slice), Ok(rhs_slice)) = (lhs.as_slice(), rhs.as_slice()) {
+                let dst = out.as_uninit_slice_mut();
+                if !dst.is_empty() {
+                    crate::parallel::run_chunks2(
+                        dst,
+                        lhs_slice,
+                        rhs_slice,
+                        XLOGY_SIMD_CHUNK.min(dst.len()),
+                        |out_chunk, a, b| {
+                            let applied = simd_math::apply_xlogy(a, b, out_chunk);
+                            debug_assert!(applied, "xlogy SIMD kernel declined equal-length chunk");
+                        },
+                        exec,
+                    );
+                }
+                // SAFETY: `run_chunks2` initialized every element of `dst` when non-empty.
+                return Ok(unsafe { out.assume_init_recycled()? });
+            }
+        }
+        zip_map2_into(
+            &mut out.as_uninit_view_mut()?,
+            &typed_view_from_view(op, lhs)?,
+            &typed_view_from_view(op, rhs)?,
+            |x, y| MaybeUninit::new(x.xlogy_elem(y)),
+            exec,
+        )
+        .map_err(|err| crate::Error::backend_source(op, err))?;
+    } else if lhs.shape().is_empty() {
+        let scalar = typed_view_from_view(op, lhs)?.get(&[]);
+        map_into(
+            &mut out.as_uninit_view_mut()?,
+            &typed_view_from_view(op, rhs)?,
+            |y: T| MaybeUninit::new(scalar.xlogy_elem(y)),
+            exec,
+        )
+        .map_err(|err| crate::Error::backend_source(op, err))?;
+    } else {
+        let scalar = typed_view_from_view(op, rhs)?.get(&[]);
+        map_into(
+            &mut out.as_uninit_view_mut()?,
+            &typed_view_from_view(op, lhs)?,
+            |x: T| MaybeUninit::new(x.xlogy_elem(scalar)),
+            exec,
+        )
+        .map_err(|err| crate::Error::backend_source(op, err))?;
+    }
+    // SAFETY: the selected map kernel writes every logical destination element.
+    Ok(unsafe { out.assume_init_recycled()? })
+}
+
+pub(crate) fn xlogy_read_with_pool(
+    buffers: &mut BufferPool,
+    lhs: TensorRead<'_>,
+    rhs: TensorRead<'_>,
+    exec: Exec<'_>,
+) -> crate::Result<Tensor> {
+    let lhs_dtype = lhs.dtype();
+    let rhs_dtype = rhs.dtype();
+    if lhs_dtype != rhs_dtype {
+        return Err(tenferro_cpu_basic::dtype_mismatch_or_disabled(
+            "xlogy", lhs_dtype, rhs_dtype,
+        ));
+    }
+    require_cpu_capability(
+        PrimitiveOpKind::Xlogy,
+        "xlogy",
+        lhs_dtype,
+        CapabilityAxis::ReadInputs,
+    )?;
+    let (lhs_view, rhs_view) = (read_as_analytic_view(lhs)?, read_as_analytic_view(rhs)?);
+    match (lhs_view, rhs_view) {
+        #[cfg(feature = "dtype-f32")]
+        (AnalyticReadView::F32(a), AnalyticReadView::F32(b)) => Ok(Tensor::from_typed::<f32>(
+            typed_xlogy_view_with_pool("xlogy", buffers, &a, &b, exec)?,
+        )),
+        #[cfg(feature = "dtype-f64")]
+        (AnalyticReadView::F64(a), AnalyticReadView::F64(b)) => Ok(Tensor::from_typed::<f64>(
+            typed_xlogy_view_with_pool("xlogy", buffers, &a, &b, exec)?,
+        )),
+        _ => Err(tenferro_cpu_basic::unsupported_dtype_or_disabled(
+            "xlogy",
+            lhs_dtype,
+            "backend cpu does not support this operation/dtype",
+        )),
+    }
+}
 
 #[cfg(test)]
 pub(crate) fn pow(lhs: &Tensor, rhs: &Tensor) -> crate::Result<Tensor> {

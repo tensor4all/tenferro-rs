@@ -390,7 +390,8 @@ fn try_prepare_light_kernel(
         | ExecOp::Rsqrt
         | ExecOp::Expm1
         | ExecOp::Log1p
-        | ExecOp::Erf => {
+        | ExecOp::Erf
+        | ExecOp::Erfc => {
             if composed_inputs.len() != 1 {
                 return None;
             }
@@ -403,7 +404,8 @@ fn try_prepare_light_kernel(
         | ExecOp::Multiply
         | ExecOp::Divide
         | ExecOp::Remainder
-        | ExecOp::Pow => {
+        | ExecOp::Pow
+        | ExecOp::Xlogy => {
             if composed_inputs.len() != 2 {
                 return None;
             }
@@ -559,8 +561,10 @@ fn infer_fallback_output_dims(
     for input in composed_inputs {
         concrete_shapes.push(input.as_ref()?.dims.as_slice());
     }
-    if matches!(&inst.op, ExecOp::Divide | ExecOp::Remainder | ExecOp::Pow)
-        && concrete_shapes.len() == 2
+    if matches!(
+        &inst.op,
+        ExecOp::Divide | ExecOp::Remainder | ExecOp::Pow | ExecOp::Xlogy
+    ) && concrete_shapes.len() == 2
         && concrete_shapes[0].is_empty()
     {
         return Some(concrete_shapes[1].iter().copied().collect());
@@ -609,6 +613,8 @@ fn exec_op_to_std_for_shape(
         ExecOp::Expm1 => StdTensorOp::Expm1,
         ExecOp::Log1p => StdTensorOp::Log1p,
         ExecOp::Erf => StdTensorOp::Erf,
+        ExecOp::Erfc => StdTensorOp::Erfc,
+        ExecOp::Xlogy => StdTensorOp::Xlogy,
         ExecOp::Transpose { perm } => StdTensorOp::Transpose { perm: perm.clone() },
         ExecOp::Reshape { shape } => StdTensorOp::Reshape {
             to_shape: shape.clone(),

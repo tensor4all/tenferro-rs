@@ -339,6 +339,14 @@ const CPU_CAPABILITIES: &[OperationCapability] = &[
     #[cfg(feature = "dtype-f64")]
     same_dtype(PrimitiveOpKind::Erf, DType::F64, N),
     #[cfg(feature = "dtype-f32")]
+    same_dtype(PrimitiveOpKind::Erfc, DType::F32, N),
+    #[cfg(feature = "dtype-f64")]
+    same_dtype(PrimitiveOpKind::Erfc, DType::F64, N),
+    #[cfg(feature = "dtype-f32")]
+    same_dtype(PrimitiveOpKind::Xlogy, DType::F32, N),
+    #[cfg(feature = "dtype-f64")]
+    same_dtype(PrimitiveOpKind::Xlogy, DType::F64, N),
+    #[cfg(feature = "dtype-f32")]
     same_dtype(PrimitiveOpKind::ReduceSum, DType::F32, N),
     #[cfg(feature = "dtype-f64")]
     same_dtype(PrimitiveOpKind::ReduceSum, DType::F64, N),

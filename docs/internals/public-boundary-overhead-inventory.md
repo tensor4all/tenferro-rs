@@ -3,7 +3,7 @@
 
 - Baseline revision: `0457a2ed0aeea21b14f4297f7f4731e09b3a0507`
 - Generation provenance: `source-derived from the current checkout; overlay/source digest is the freshness key`
-- Overlay/source digest: `c050657ef2e128f2f9c2e438d08449f059f54d2e98749006a360280f35c248c5`
+- Overlay/source digest: `315c8f3ecec25227fcabbd286cb2015c9860289691e1bcea2e51dd17a37d3903`
 
 | Family | Operation | Category | Surfaces (disposition) | Case contracts |
 |---|---|---|---|---|
@@ -42,6 +42,8 @@
 | core | `embed_diag` | structural | concrete: follow-up, typed: follow-up, borrowed: follow-up, output_reuse: follow-up, eager: follow-up, traced: follow-up | core.embed_diag.prepared.traced |
 | core | `erf` | analytic | concrete: follow-up, typed: follow-up, borrowed: follow-up, output_reuse: follow-up, eager: follow-up, traced: follow-up | core.erf.ordinary.concrete |
 | core | `erf` | analytic | concrete: follow-up, typed: follow-up, borrowed: follow-up, output_reuse: follow-up, eager: follow-up, traced: follow-up | core.erf.prepared.traced |
+| core | `erfc` | analytic | concrete: follow-up, typed: follow-up, borrowed: follow-up, output_reuse: follow-up, eager: follow-up, traced: follow-up | core.erfc.ordinary.concrete |
+| core | `erfc` | analytic | concrete: follow-up, typed: follow-up, borrowed: follow-up, output_reuse: follow-up, eager: follow-up, traced: follow-up | core.erfc.prepared.traced |
 | core | `exp` | analytic | concrete: follow-up, typed: follow-up, borrowed: follow-up, output_reuse: follow-up, eager: follow-up, traced: follow-up | core.exp.ordinary.concrete |
 | core | `exp` | analytic | concrete: follow-up, typed: follow-up, borrowed: follow-up, output_reuse: follow-up, eager: follow-up, traced: follow-up | core.exp.prepared.traced |
 | core | `expm1` | analytic | concrete: follow-up, typed: follow-up, borrowed: follow-up, output_reuse: follow-up, eager: follow-up, traced: follow-up | core.expm1.ordinary.concrete |
@@ -112,6 +114,8 @@
 | core | `tril` | structural | concrete: follow-up, typed: follow-up, borrowed: follow-up, output_reuse: follow-up, eager: follow-up, traced: follow-up | core.tril.prepared.traced |
 | core | `triu` | structural | concrete: follow-up, typed: follow-up, borrowed: follow-up, output_reuse: follow-up, eager: follow-up, traced: follow-up | core.triu.ordinary.concrete |
 | core | `triu` | structural | concrete: follow-up, typed: follow-up, borrowed: follow-up, output_reuse: follow-up, eager: follow-up, traced: follow-up | core.triu.prepared.traced |
+| core | `xlogy` | analytic | concrete: follow-up, typed: follow-up, borrowed: follow-up, output_reuse: follow-up, eager: follow-up, traced: follow-up | core.xlogy.ordinary.concrete |
+| core | `xlogy` | analytic | concrete: follow-up, typed: follow-up, borrowed: follow-up, output_reuse: follow-up, eager: follow-up, traced: follow-up | core.xlogy.prepared.traced |
 | einsum | `einsum` | extension | concrete: follow-up, typed: follow-up, borrowed: follow-up, output_reuse: follow-up, eager: follow-up, traced: follow-up | einsum.einsum.ordinary.concrete |
 | einsum | `einsum` | extension | concrete: follow-up, typed: follow-up, borrowed: follow-up, output_reuse: follow-up, eager: follow-up, traced: follow-up | einsum.einsum.ordinary.eager |
 | einsum | `einsum` | extension | concrete: follow-up, typed: follow-up, borrowed: follow-up, output_reuse: follow-up, eager: follow-up, traced: follow-up | einsum.einsum.prepare.concrete |

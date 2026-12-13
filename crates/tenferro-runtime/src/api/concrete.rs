@@ -223,6 +223,13 @@ where
     val::<X>("erf", body::erf(a.as_read(), e)?)
 }
 
+pub(crate) fn erfc<X: AsView + ?Sized>(a: &X, e: &mut dyn Engine) -> Res<Val<X>>
+where
+    X::Repr: CoreRepr,
+{
+    val::<X>("erfc", body::erfc(a.as_read(), e)?)
+}
+
 pub(crate) fn sin<X: AsView + ?Sized>(a: &X, e: &mut dyn Engine) -> Res<Val<X>>
 where
     X::Repr: CoreRepr,
@@ -353,6 +360,17 @@ where
     X::Repr: CoreRepr,
 {
     val::<X>("pow", body::pow(a.as_read(), b.as_read(), e)?)
+}
+
+pub(crate) fn xlogy<X: AsView + ?Sized>(
+    a: &X,
+    b: &impl AsView<Repr = X::Repr>,
+    e: &mut dyn Engine,
+) -> Res<Val<X>>
+where
+    X::Repr: CoreRepr,
+{
+    val::<X>("xlogy", body::xlogy(a.as_read(), b.as_read(), e)?)
 }
 
 pub(crate) fn maximum<X: AsView + ?Sized>(

@@ -414,6 +414,8 @@ impl TensorAnalytic for CpuEngine {
     delegate_with_pool!(expm1_read(input: TensorRead<'_>) => analytic::expm1_read_with_pool);
     delegate_with_pool!(log1p_read(input: TensorRead<'_>) => analytic::log1p_read_with_pool);
     delegate_with_pool!(erf_read(input: TensorRead<'_>) => analytic::erf_read_with_pool);
+    delegate_with_pool!(erfc_read(input: TensorRead<'_>) => analytic::erfc_read_with_pool);
+    delegate_with_pool!(xlogy_read(lhs: TensorRead<'_>, rhs: TensorRead<'_>) => analytic::xlogy_read_with_pool);
 }
 
 impl TensorStructural for CpuEngine {

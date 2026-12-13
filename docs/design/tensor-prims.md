@@ -53,7 +53,7 @@ execution pipeline:
 | Category | Examples |
 | --- | --- |
 | Elementwise | `add`, `mul`, `neg`, `div`, `abs`, `maximum`, `minimum`, `compare`, `select`, `clamp` |
-| Analytic | `exp`, `log`, `sin`, `cos`, `tanh`, `sqrt`, `rsqrt`, `pow`, `expm1`, `log1p`, `erf` |
+| Analytic | `exp`, `log`, `sin`, `cos`, `tanh`, `sqrt`, `rsqrt`, `pow`, `expm1`, `log1p`, `erf`, `erfc`, `xlogy` |
 | Structural | `transpose`, `reshape`, `broadcast_in_dim`, `extract_diagonal`, `embed_diagonal`, `tril`, `triu` |
 | DType / value conversion | checked `convert`, explicit lossy `cast` |
 | Reductions | `reduce_sum`, `reduce_prod`, `reduce_max`, `reduce_min` |

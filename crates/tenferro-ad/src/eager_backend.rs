@@ -328,6 +328,8 @@ impl TensorAnalytic for RecordingEngine {
         fn expm1_read("expm1"; input);
         fn log1p_read("log1p"; input);
         fn erf_read("erf"; input);
+        fn erfc_read("erfc"; input);
+        fn xlogy_read("xlogy"; lhs, rhs);
     }
 }
 

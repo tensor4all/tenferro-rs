@@ -47,8 +47,11 @@ subset are rejected before PJRT is called. If an operation-family API expands
 to supported standard ops, as fixed-shape N-ary einsum can, the resulting graph
 can still lower through this path.
 
-`Erf` is rejected explicitly: StableHLO has no error function (it is the CHLO
-op `chlo.erf`), so graphs using `erf`, including the exact `gelu`, do not lower.
+`Erf` and `Erfc` are rejected explicitly: StableHLO has no error function (they
+are the CHLO ops `chlo.erf` and `chlo.erfc`), so graphs using `erf` (including
+exact `gelu`) or `erfc` do not lower. `Xlogy` is also rejected explicitly
+because StableHLO has no primitive `xlogy` and `Compare`/`Select` lowering is
+not in Phase 1.
 
 `Compare`, `Select`, `Maximum`, `Minimum`, `Clamp`, `Sign`, `Conj`, integer
 dtypes, `Bool`, and complex dtypes remain outside Phase 1. They need additional

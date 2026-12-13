@@ -1384,6 +1384,25 @@ impl TracedTensor {
         self.apply_same_shape_unary(StdTensorOp::Log1p)
     }
 
+    fn apply_real_float_unary(
+        &self,
+        method: &'static str,
+        op_name: &'static str,
+        op: StdTensorOp,
+    ) -> Result<TracedTensor> {
+        if !matches!(self.dtype, DType::F32 | DType::F64) {
+            return Err(Error::unsupported(
+                method,
+                ErrorPhase::GraphBuild,
+                format!(
+                    "{op_name} is defined for real F32/F64 tensors, got {:?}",
+                    self.dtype
+                ),
+            ));
+        }
+        self.apply_same_shape_unary(op)
+    }
+
     /// Elementwise error function `erf(x)`, for real `F32`/`F64` tensors.
     ///
     /// `erf(+-0) = +-0`, `erf(+-inf) = +-1`, and `NaN` stays `NaN`. The
@@ -1408,17 +1427,82 @@ impl TracedTensor {
     /// graph metadata registry is unavailable or poisoned while recording the
     /// unary result.
     pub fn erf(&self) -> Result<TracedTensor> {
-        if !matches!(self.dtype, DType::F32 | DType::F64) {
+        self.apply_real_float_unary("TracedTensor::erf", "erf", StdTensorOp::Erf)
+    }
+
+    /// Elementwise complementary error function `erfc(x) = 1 - erf(x)`, for real `F32`/`F64` tensors.
+    ///
+    /// `erfc(0) = 1`, `erfc(+inf) = 0`, `erfc(-inf) = 2`, `erfc(-x) = 2 - erfc(x)`,
+    /// and `NaN` stays `NaN`. The derivative is `-2/sqrt(pi) * exp(-x^2)`.
+    ///
+    /// # Examples
+    ///
+    /// ```rust
+    /// # use tenferro_runtime::{TracedTensor};
+    /// use tenferro_runtime::TraceContext;
+    /// let trace = TraceContext::new();
+    /// let x = trace.from_vec_col_major(vec![2], vec![0.0_f64, 1.0])?;
+    /// let y = x.erfc()?;
+    /// assert_eq!(y.dtype(), tenferro_runtime::DType::F64);
+    /// # Ok::<(), tenferro_runtime::Error>(())
+    /// ```
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::Unsupported`] (phase `GraphBuild`) for complex,
+    /// integer, or `Bool` input, or [`Error::RuntimeStateSource`] when the
+    /// graph metadata registry is unavailable or poisoned while recording the
+    /// unary result.
+    pub fn erfc(&self) -> Result<TracedTensor> {
+        self.apply_real_float_unary("TracedTensor::erfc", "erfc", StdTensorOp::Erfc)
+    }
+
+    /// Elementwise `x * log(y)` with `xlogy(0, y) = 0` for non-NaN `y`, for real `F32`/`F64` tensors.
+    ///
+    /// Supports broadcasting between `self` and `other`. Partials are `d/dx = log(y)`
+    /// (zeroed when the cotangent/tangent is zero) and `d/dy = x / y` (zeroed when `x == 0`,
+    /// including at `x = y = 0`).
+    ///
+    /// # Examples
+    ///
+    /// ```rust
+    /// # use tenferro_runtime::{TracedTensor};
+    /// use tenferro_runtime::TraceContext;
+    /// let trace = TraceContext::new();
+    /// let a = trace.from_vec_col_major(vec![2], vec![0.0_f64, 2.0])?;
+    /// let b = trace.from_vec_col_major(vec![2], vec![0.0_f64, 1.0])?;
+    /// let y = a.xlogy(&b)?;
+    /// assert_eq!(y.dtype(), tenferro_runtime::DType::F64);
+    /// # Ok::<(), tenferro_runtime::Error>(())
+    /// ```
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::Unsupported`] (phase `GraphBuild`) for complex,
+    /// integer, or `Bool` inputs, [`Error::Validation`] with `ShapeMismatch`
+    /// when the concrete operands cannot be broadcast, or
+    /// [`Error::RuntimeStateSource`] when result metadata cannot be registered.
+    pub fn xlogy(&self, other: &TracedTensor) -> Result<TracedTensor> {
+        if !matches!(self.dtype, DType::F32 | DType::F64)
+            || !matches!(other.dtype, DType::F32 | DType::F64)
+        {
             return Err(Error::unsupported(
-                "TracedTensor::erf",
+                "TracedTensor::xlogy",
                 ErrorPhase::GraphBuild,
                 format!(
-                    "erf is defined for real F32/F64 tensors, got {:?}",
-                    self.dtype
+                    "xlogy is defined for real F32/F64 tensors, got {:?} and {:?}",
+                    self.dtype, other.dtype
                 ),
             ));
         }
-        self.apply_same_shape_unary(StdTensorOp::Erf)
+        let (lhs, rhs) = broadcast_binary(self, other)?;
+        apply_binary(
+            StdTensorOp::Xlogy,
+            &lhs,
+            &rhs,
+            lhs.rank,
+            lhs.shape_hint.clone(),
+        )
     }
 
     /// Convert the tensor to a different dtype using checked conversion.

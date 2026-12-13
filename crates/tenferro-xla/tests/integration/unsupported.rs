@@ -124,6 +124,39 @@ fn rejects_erf_explicitly_instead_of_emitting_chlo() {
 }
 
 #[test]
+fn rejects_erfc_explicitly_instead_of_emitting_chlo() {
+    let trace = tenferro_runtime::TraceContext::new();
+    let x = trace.input_concrete_shape(DType::F64, &[2]).unwrap();
+    let y = x.erfc().unwrap();
+    let mut compiler = GraphCompiler::new();
+    let program = compiler.compile(&[&y], &[&x]).unwrap();
+
+    let err = lower_to_stablehlo(program.program()).unwrap_err();
+
+    assert!(matches!(
+        err,
+        Error::UnsupportedOp {
+            op: "Erfc",
+            reason
+        } if reason.contains("chlo.erfc")
+    ));
+}
+
+#[test]
+fn rejects_xlogy_explicitly() {
+    let trace = tenferro_runtime::TraceContext::new();
+    let a = trace.input_concrete_shape(DType::F64, &[2]).unwrap();
+    let b = trace.input_concrete_shape(DType::F64, &[2]).unwrap();
+    let y = a.xlogy(&b).unwrap();
+    let mut compiler = GraphCompiler::new();
+    let program = compiler.compile(&[&y], &[&a, &b]).unwrap();
+
+    let err = lower_to_stablehlo(program.program()).unwrap_err();
+
+    assert!(matches!(err, Error::UnsupportedOp { op: "Xlogy", .. }));
+}
+
+#[test]
 fn rejects_extension_without_standard_op_lowering() {
     let trace = tenferro_runtime::TraceContext::new();
     let x = trace.input_concrete_shape(DType::F64, &[2]).unwrap();

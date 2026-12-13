@@ -223,6 +223,21 @@ macro_rules! impl_minimal_tensor_backend {
                 panic!("erf should not be called by this test")
             }
 
+            fn erfc_read(&mut self, input: tenferro_tensor::TensorRead<'_>) -> tenferro_tensor::Result<Tensor> {
+                let _ = tenferro_tensor::backend::read_owned_tensor("erfc", input)?;
+                panic!("erfc should not be called by this test")
+            }
+
+            fn xlogy_read(
+                &mut self,
+                lhs: tenferro_tensor::TensorRead<'_>,
+                rhs: tenferro_tensor::TensorRead<'_>,
+            ) -> tenferro_tensor::Result<Tensor> {
+                let _ = tenferro_tensor::backend::read_owned_tensor("xlogy", lhs)?;
+                let _ = tenferro_tensor::backend::read_owned_tensor("xlogy", rhs)?;
+                panic!("xlogy should not be called by this test")
+            }
+
         }
 
         impl TensorStructural for $ty {

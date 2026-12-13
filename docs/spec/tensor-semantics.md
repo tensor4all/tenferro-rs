@@ -339,6 +339,28 @@ CPU elementwise fusion declines regions containing `erf` (`strided_fused` has
 no instruction for it), and the StableHLO lowering rejects it explicitly
 (`erf` is the CHLO op `chlo.erf`).
 
+**`erfc`** is defined for real `F32` and `F64` only (complex, integer and `Bool`
+input returns `UnsupportedDType` on CPU, and `Unsupported` at `GraphBuild` on
+the traced surface). `erfc(0) = 1`, `erfc(+inf) = 0`, `erfc(-inf) = 2`,
+`erfc(-x) = 2 - erfc(x)`, and `NaN` stays `NaN`. On CPU, contiguous layouts use
+`elem-simd-math` (`erfc`) with a `libm` scalar fallback for strided views and
+non-SIMD builds. The derivative is `-2/sqrt(pi) * exp(-x^2)`. CPU elementwise
+fusion declines regions containing `erfc` (`strided_fused` has no instruction
+for it), GPU backends currently report `erfc` as unsupported, and the StableHLO
+lowering rejects it explicitly (`chlo.erfc`).
+
+**`xlogy(a, b)`** computes `a * log(b)` for real `F32` and `F64` inputs with
+the convention `xlogy(0, b) = 0` for every non-NaN `b` (including `b = 0`,
+`b = +inf`, and `b < 0`), while `xlogy(0, NaN) = NaN`, `xlogy(a > 0, 0) = -inf`,
+`xlogy(a < 0, 0) = +inf`, and `xlogy(a != 0, b < 0) = NaN`. On CPU, contiguous
+same-shape inputs use `elem-simd-math` (`xlogy`) with a scalar fallback for
+strided views, rank-0 broadcasts, and non-SIMD builds. The partials are
+`d/da = log(b)` (evaluated via `xlogy(cotangent_or_tangent, b)` so a zero
+cotangent/tangent stays `0` even at `b = 0`) and `d/db = where(a == 0, 0, a / b)`
+(so `a = b = 0` yields `0` instead of `NaN`). CPU elementwise fusion declines
+regions containing `xlogy`, GPU backends currently report `xlogy` as
+unsupported, and the StableHLO lowering rejects it explicitly.
+
 **Activations** (real `F32`/`F64`; other dtypes are `UnsupportedDType`):
 
 | Operation | Formulation | Edge-case policy |

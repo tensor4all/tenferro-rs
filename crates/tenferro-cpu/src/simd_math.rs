@@ -35,6 +35,7 @@ pub(crate) enum VectorKernel {
     Expm1,
     Log1p,
     Erf,
+    Erfc,
 }
 
 impl VectorKernel {
@@ -49,6 +50,7 @@ impl VectorKernel {
             PrimitiveOpKind::Expm1 => Self::Expm1,
             PrimitiveOpKind::Log1p => Self::Log1p,
             PrimitiveOpKind::Erf => Self::Erf,
+            PrimitiveOpKind::Erfc => Self::Erfc,
             _ => Self::None,
         }
     }
@@ -96,6 +98,7 @@ pub(crate) fn apply<T: 'static>(
             VectorKernel::Expm1 => kernels64::expm1(src, dst),
             VectorKernel::Log1p => kernels64::log1p(src, dst),
             VectorKernel::Erf => kernels64::erf(src, dst),
+            VectorKernel::Erfc => kernels64::erfc(src, dst),
             VectorKernel::None => unreachable!("guarded above"),
         };
         result.is_ok()
@@ -113,9 +116,60 @@ pub(crate) fn apply<T: 'static>(
             VectorKernel::Expm1 => kernels32::expm1(src, dst),
             VectorKernel::Log1p => kernels32::log1p(src, dst),
             VectorKernel::Erf => kernels32::erf(src, dst),
+            VectorKernel::Erfc => kernels32::erfc(src, dst),
             VectorKernel::None => unreachable!("guarded above"),
         };
         result.is_ok()
+    } else {
+        false
+    }
+}
+
+/// Whether the vectorized `xlogy` slice kernel is available for `T`.
+pub(crate) fn has_xlogy<T: 'static>() -> bool {
+    #[cfg(feature = "simd-math")]
+    {
+        TypeId::of::<T>() == TypeId::of::<f64>() || TypeId::of::<T>() == TypeId::of::<f32>()
+    }
+    #[cfg(not(feature = "simd-math"))]
+    {
+        false
+    }
+}
+
+/// Applies vectorized `xlogy(lhs, rhs)` into `dst`.
+///
+/// Returns `false` when there is no vectorized kernel for `T` or lengths differ, leaving `dst`
+/// untouched. Without the `simd-math` feature there is never one, and the caller runs the scalar
+/// fallback path.
+#[cfg(not(feature = "simd-math"))]
+pub(crate) fn apply_xlogy<T: 'static>(_lhs: &[T], _rhs: &[T], _dst: &mut [MaybeUninit<T>]) -> bool {
+    false
+}
+
+/// Applies vectorized `xlogy(lhs, rhs)` into `dst`; the `simd-math` build of [`apply_xlogy`].
+#[cfg(feature = "simd-math")]
+pub(crate) fn apply_xlogy<T: 'static>(lhs: &[T], rhs: &[T], dst: &mut [MaybeUninit<T>]) -> bool {
+    if lhs.is_empty() || lhs.len() != rhs.len() || lhs.len() != dst.len() {
+        return false;
+    }
+    // SAFETY: `TypeId` is injective, so each comparison proves that `T` is that scalar; the
+    // reinterpreted slices then have the element type and length the callee expects. `dst` is a
+    // full-overwrite destination, so no element is read before it is written.
+    if TypeId::of::<T>() == TypeId::of::<f64>() {
+        let lhs = unsafe { core::slice::from_raw_parts(lhs.as_ptr().cast::<f64>(), lhs.len()) };
+        let rhs = unsafe { core::slice::from_raw_parts(rhs.as_ptr().cast::<f64>(), rhs.len()) };
+        let dst = unsafe {
+            core::slice::from_raw_parts_mut(dst.as_mut_ptr().cast::<MaybeUninit<f64>>(), dst.len())
+        };
+        kernels64::xlogy(lhs, rhs, dst).is_ok()
+    } else if TypeId::of::<T>() == TypeId::of::<f32>() {
+        let lhs = unsafe { core::slice::from_raw_parts(lhs.as_ptr().cast::<f32>(), lhs.len()) };
+        let rhs = unsafe { core::slice::from_raw_parts(rhs.as_ptr().cast::<f32>(), rhs.len()) };
+        let dst = unsafe {
+            core::slice::from_raw_parts_mut(dst.as_mut_ptr().cast::<MaybeUninit<f32>>(), dst.len())
+        };
+        kernels32::xlogy(lhs, rhs, dst).is_ok()
     } else {
         false
     }
