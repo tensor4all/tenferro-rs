@@ -189,6 +189,7 @@ fn assert_chain_jvp_stays_in_pool(shape: &[usize]) {
         dy.value().unwrap().as_slice::<f32>().unwrap()[0].to_bits()
     };
     let pool_after_strided_warm = engine.buffer_pool_stats();
+    let strided_cache_before = ctx.cache_stats().unwrap();
 
     let (dy_strided, strided_allocs) = {
         let _guard = ctx.no_grad();
@@ -200,6 +201,15 @@ fn assert_chain_jvp_stays_in_pool(shape: &[usize]) {
     let strided_bits = dy_strided.value().unwrap().as_slice::<f32>().unwrap()[0].to_bits();
     drop(dy_strided);
 
+    let strided_cache_after = ctx.cache_stats().unwrap();
+    assert!(
+        strided_cache_after.variant_fragments.hits > strided_cache_before.variant_fragments.hits,
+        "warm strided-seed jvp must execute via jvp_by_variants (shape {shape:?})"
+    );
+    assert_eq!(
+        strided_cache_after.ad_transforms.misses, strided_cache_before.ad_transforms.misses,
+        "warm strided-seed jvp must not fall back to whole-journal AD (shape {shape:?})"
+    );
     assert_eq!(strided_bits, expected_strided_bits);
     assert_eq!(
         strided_allocs.large_allocs, 0,
@@ -208,6 +218,12 @@ fn assert_chain_jvp_stays_in_pool(shape: &[usize]) {
         strided_allocs.large_allocs, strided_allocs.large_bytes, strided_allocs.max_alloc_bytes
     );
     assert_eq!(strided_allocs.large_bytes, 0);
+    assert!(
+        strided_allocs.max_alloc_bytes < LARGE_ALLOC_THRESHOLD,
+        "max single alloc {} B reached threshold {} B on strided seed (shape {shape:?})",
+        strided_allocs.max_alloc_bytes,
+        LARGE_ALLOC_THRESHOLD
+    );
     assert_eq!(
         engine.buffer_pool_stats(),
         pool_after_strided_warm,
