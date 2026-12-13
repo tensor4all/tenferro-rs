@@ -502,7 +502,7 @@ fn concatenate_returns_error_on_empty_inputs() {
     let result = catch_unwind(AssertUnwindSafe(|| {
         crate::run(&mut backend, |__s| {
             __s.concatenate_read(
-                &&inputs
+                &inputs
                     .iter()
                     .map(|t| tenferro_tensor::TensorRead::from_tensor(t))
                     .collect::<Vec<_>>(),

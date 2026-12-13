@@ -1112,15 +1112,12 @@ fn concatenate_read_follows_a_view_layout() {
                     .expect("materialize the input"),
             );
         }
-        let refs: Vec<&Tensor> = compact.iter().collect();
+        let compact_reads: Vec<_> = compact
+            .iter()
+            .map(tenferro_tensor::TensorRead::from_tensor)
+            .collect();
         let expected = engine
-            .concatenate_read(
-                &&refs
-                    .iter()
-                    .map(|t| tenferro_tensor::TensorRead::from_tensor(t))
-                    .collect::<Vec<_>>(),
-                axis,
-            )
+            .concatenate_read(&compact_reads, axis)
             .expect("concatenate");
         assert_eq!(observed.shape(), expected.shape(), "axis {axis}");
         assert_eq!(

@@ -2342,11 +2342,11 @@ pub trait TensorStructural {
     ///     fn transpose_read(&mut self, _: TensorRead<'_>, _: &[usize]) -> tenferro_tensor::Result<Tensor> { unimplemented!() }
     ///     fn reshape_read(&mut self, _: TensorRead<'_>, _: &[usize]) -> tenferro_tensor::Result<Tensor> { unimplemented!() }
     ///     fn broadcast_in_dim_read(&mut self, _: TensorRead<'_>, _: &[usize], _: &[usize]) -> tenferro_tensor::Result<Tensor> { unimplemented!() }
-    ///     fn cast(&mut self, _: &Tensor, _: DType) -> tenferro_tensor::Result<Tensor> { unimplemented!() }
-    ///     fn extract_diagonal(&mut self, _: &Tensor, _: usize, _: usize) -> tenferro_tensor::Result<Tensor> { unimplemented!() }
-    ///     fn embed_diagonal(&mut self, _: &Tensor, _: usize, _: usize) -> tenferro_tensor::Result<Tensor> { unimplemented!() }
-    ///     fn tril(&mut self, _: &Tensor, _: i64) -> tenferro_tensor::Result<Tensor> { unimplemented!() }
-    ///     fn triu(&mut self, _: &Tensor, _: i64) -> tenferro_tensor::Result<Tensor> { unimplemented!() }
+    ///     fn cast_read(&mut self, _: TensorRead<'_>, _: DType) -> tenferro_tensor::Result<Tensor> { unimplemented!() }
+    ///     fn extract_diagonal_read(&mut self, _: TensorRead<'_>, _: usize, _: usize) -> tenferro_tensor::Result<Tensor> { unimplemented!() }
+    ///     fn embed_diagonal_read(&mut self, _: TensorRead<'_>, _: usize, _: usize) -> tenferro_tensor::Result<Tensor> { unimplemented!() }
+    ///     fn tril_read(&mut self, _: TensorRead<'_>, _: i64) -> tenferro_tensor::Result<Tensor> { unimplemented!() }
+    ///     fn triu_read(&mut self, _: TensorRead<'_>, _: i64) -> tenferro_tensor::Result<Tensor> { unimplemented!() }
     /// }
     ///
     /// let input = Tensor::from_vec_col_major(vec![2], vec![1_i32, 2])?;
@@ -2424,11 +2424,11 @@ pub trait TensorStructural {
     ///     fn transpose_read(&mut self, _: TensorRead<'_>, _: &[usize]) -> tenferro_tensor::Result<Tensor> { unimplemented!() }
     ///     fn reshape_read(&mut self, _: TensorRead<'_>, _: &[usize]) -> tenferro_tensor::Result<Tensor> { unimplemented!() }
     ///     fn broadcast_in_dim_read(&mut self, _: TensorRead<'_>, _: &[usize], _: &[usize]) -> tenferro_tensor::Result<Tensor> { unimplemented!() }
-    ///     fn cast(&mut self, _: &Tensor, _: DType) -> tenferro_tensor::Result<Tensor> { unimplemented!() }
-    ///     fn extract_diagonal(&mut self, _: &Tensor, _: usize, _: usize) -> tenferro_tensor::Result<Tensor> { unimplemented!() }
-    ///     fn embed_diagonal(&mut self, _: &Tensor, _: usize, _: usize) -> tenferro_tensor::Result<Tensor> { unimplemented!() }
-    ///     fn tril(&mut self, _: &Tensor, _: i64) -> tenferro_tensor::Result<Tensor> { unimplemented!() }
-    ///     fn triu(&mut self, _: &Tensor, _: i64) -> tenferro_tensor::Result<Tensor> { unimplemented!() }
+    ///     fn cast_read(&mut self, _: TensorRead<'_>, _: DType) -> tenferro_tensor::Result<Tensor> { unimplemented!() }
+    ///     fn extract_diagonal_read(&mut self, _: TensorRead<'_>, _: usize, _: usize) -> tenferro_tensor::Result<Tensor> { unimplemented!() }
+    ///     fn embed_diagonal_read(&mut self, _: TensorRead<'_>, _: usize, _: usize) -> tenferro_tensor::Result<Tensor> { unimplemented!() }
+    ///     fn tril_read(&mut self, _: TensorRead<'_>, _: i64) -> tenferro_tensor::Result<Tensor> { unimplemented!() }
+    ///     fn triu_read(&mut self, _: TensorRead<'_>, _: i64) -> tenferro_tensor::Result<Tensor> { unimplemented!() }
     /// }
     ///
     /// let src = Tensor::from_vec_col_major(vec![2], vec![1_i32, 2])?;
