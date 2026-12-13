@@ -106,6 +106,10 @@ name = "jvp_pool_allocs"
 path = "tests/jvp_pool_allocs.rs"
 
 [[test]]
+name = "eager_percall_allocs"
+path = "tests/eager_percall_allocs.rs"
+
+[[test]]
 name = "prelude"
 path = "tests/prelude.rs"
 

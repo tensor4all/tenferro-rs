@@ -194,7 +194,7 @@ fn eager_runtime_gradient_helpers_do_not_unwrap_poisoned_locks() {
         .variable_from(Tensor::from_vec_col_major(vec![1], vec![1.0_f64]).unwrap())
         .unwrap();
     let poisoned_slot = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        let _guard = x.grad_slot.lock().unwrap();
+        let _guard = x.grad_slot.as_ref().unwrap().lock().unwrap();
         panic!("poison eager gradient slot");
     }));
     assert!(poisoned_slot.is_err());
@@ -1456,7 +1456,7 @@ fn untracked_results_are_retained_without_an_allocation_group() {
     assert!(!y.tracks_grad());
     // The untracked result holds its tensor whole: the handle presents its
     // owner's own layout, so nothing was pooled and nothing is a view.
-    assert!(y._record.value.is_owner_layout());
+    assert!(y.retained_record().is_owner_layout());
     // The borrowed view, a duplicate and ownership extraction all still work.
     assert_eq!(y.value().unwrap().as_slice::<f64>().unwrap(), &[-1.0, 2.0]);
     assert_eq!(

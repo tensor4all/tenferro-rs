@@ -1,5 +1,5 @@
 use std::fmt;
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
 use tenferro_tensor::{
     shape_vec, stride_vec, tensor_layout, AllocationGroup, DType, DescriptorSlot, DynRank,
@@ -17,14 +17,16 @@ use crate::error::{Error, ErrorPhase, Result};
 pub struct RetainedValue {
     container: Arc<RetentionContainer>,
     dtype: DType,
-    /// Logical layout this handle presents over the retained owner.
+    /// Logical layout this handle presents when it differs from the owner's
+    /// physical layout.
     ///
-    /// A handle is its container plus one layout, so a structural view (a
-    /// transpose, a compatible reshape, a slice, a stride-0 broadcast) is a new
-    /// layout over the same `Arc` and copies no elements. Only a handle whose
-    /// layout equals its owner's physical layout can hand the owner back
-    /// ([`Self::try_into_tensor`]).
-    layout: TensorLayout<DynRank>,
+    /// `None` means this handle presents the owner's own layout directly, so
+    /// `is_owner_layout`, `shape`, `tensor_read`, and `try_into_tensor` avoid
+    /// rebuilding or comparing layouts on every call (#2635). A structural view
+    /// (a transpose, a compatible reshape, a slice, a stride-0 broadcast) holds
+    /// `Some(layout)` over the same `Arc` container and copies no elements
+    /// (tenferro-rs#2779 item 2).
+    view_layout: Option<Arc<TensorLayout<DynRank>>>,
 }
 
 /// Why a retained handle could not hand its tensor back.
@@ -42,12 +44,35 @@ pub enum RetainedIntoError {
     },
 }
 
+/// Storage plus lazily cached physical layout shared behind one `Arc`.
+struct RetentionContainer {
+    kind: RetentionContainerKind,
+    owner_layout: OnceLock<Box<TensorLayout<DynRank>>>,
+}
+
+impl RetentionContainer {
+    fn new(kind: RetentionContainerKind) -> Self {
+        Self {
+            kind,
+            owner_layout: OnceLock::new(),
+        }
+    }
+
+    fn owner_layout(&self) -> &TensorLayout<DynRank> {
+        self.owner_layout
+            .get_or_init(|| Box::new(self.kind.compute_owner_layout()))
+    }
+}
+
 /// What one retained handle holds.
 // The pooled variant owns an allocation group inline; boxing it would add an
-// allocation to every retained value on the hot path.
+// allocation to every retained value on the hot path. `Tensor` is smaller than
+// `AllocationGroup`, so storing `Tensor` inline in `Owned` and `CallerOwned`
+// does not grow the enum and saves one heap allocation per retained tensor
+// (tenferro-rs#2635).
 #[allow(clippy::large_enum_variant)]
 #[derive(Debug)]
-enum RetentionContainer {
+enum RetentionContainerKind {
     /// Pooled storage owned through an allocation group and one descriptor slot.
     Pooled {
         group: AllocationGroup,
@@ -57,10 +82,7 @@ enum RetentionContainer {
     ///
     /// The value returns to its owner when the handle drops, and the runtime never
     /// substitutes it for pooled storage.
-    CallerOwned {
-        /// Boxed because a tensor value is much larger than the pooled variant.
-        tensor: Box<Tensor>,
-    },
+    CallerOwned { tensor: Tensor },
     /// A whole owned tensor held without a pooled allocation group.
     ///
     /// One retained value holds exactly one tensor, so a group of one gives it
@@ -68,19 +90,27 @@ enum RetentionContainer {
     /// (tenferro-rs#2780 item 1). The owned variant keeps the tensor whole and
     /// hands it back unchanged; a leaf's value and its semantic input share this
     /// container through `Arc` and never copy the payload (tenferro-rs#2779).
-    Owned {
-        /// Boxed because a tensor value is much larger than the pooled variant.
-        tensor: Box<Tensor>,
-    },
+    Owned { tensor: Tensor },
+}
+
+impl RetentionContainerKind {
+    fn compute_owner_layout(&self) -> TensorLayout<DynRank> {
+        match self {
+            Self::Owned { tensor } | Self::CallerOwned { tensor } => tensor_layout(tensor),
+            Self::Pooled { group, slot } => group
+                .descriptor_layout(*slot)
+                .unwrap_or_else(|| unreachable!("a live descriptor has a layout")),
+        }
+    }
 }
 
 impl fmt::Debug for RetainedValue {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         formatter
             .debug_struct("RetainedValue")
-            .field("container", &self.container)
+            .field("container", &self.container.kind)
             .field("dtype", &self.dtype)
-            .field("layout", &self.layout)
+            .field("layout", self.layout())
             .finish_non_exhaustive()
     }
 }
@@ -147,20 +177,15 @@ impl RetainedValue {
     /// Retain a whole owned tensor, choosing the container by dtype.
     fn from_owned_tensor(tensor: Tensor, caller_owned: bool) -> Self {
         let dtype = tensor.dtype();
-        let layout = tensor_layout(&tensor);
-        let container = if caller_owned || matches!(dtype, DType::External(_)) {
-            RetentionContainer::CallerOwned {
-                tensor: Box::new(tensor),
-            }
+        let kind = if caller_owned || matches!(dtype, DType::External(_)) {
+            RetentionContainerKind::CallerOwned { tensor }
         } else {
-            RetentionContainer::Owned {
-                tensor: Box::new(tensor),
-            }
+            RetentionContainerKind::Owned { tensor }
         };
         Self {
-            container: Arc::new(container),
+            container: Arc::new(RetentionContainer::new(kind)),
             dtype,
-            layout,
+            view_layout: None,
         }
     }
 
@@ -170,15 +195,19 @@ impl RetainedValue {
     /// its pool when it drops, exactly as the pooled container requires.
     #[doc(hidden)]
     pub fn from_group_parts(group: AllocationGroup, slot: DescriptorSlot, dtype: DType) -> Self {
-        // A descriptor's layout is validated when it is published, so a missing
-        // one means the caller handed over a vacant slot.
-        let layout = group
-            .descriptor_layout(slot)
-            .unwrap_or_else(|| unreachable!("a live descriptor has a layout"));
+        // Validate eagerly that the descriptor is live, matching the previous
+        // invariant that vacant slots fail at retention time.
+        debug_assert!(
+            group.descriptor_layout(slot).is_some(),
+            "a live descriptor has a layout"
+        );
         Self {
-            container: Arc::new(RetentionContainer::Pooled { group, slot }),
+            container: Arc::new(RetentionContainer::new(RetentionContainerKind::Pooled {
+                group,
+                slot,
+            })),
             dtype,
-            layout,
+            view_layout: None,
         }
     }
 
@@ -201,10 +230,15 @@ impl RetainedValue {
             self.backing_len()?,
         )
         .map_err(|error| layout_validation_error("RetainedValue::with_layout", error))?;
+        let view_layout = if &layout == self.container.owner_layout() {
+            None
+        } else {
+            Some(Arc::new(layout))
+        };
         Ok(Self {
             container: Arc::clone(&self.container),
             dtype: self.dtype,
-            layout,
+            view_layout,
         })
     }
 
@@ -216,7 +250,7 @@ impl RetainedValue {
     /// handle's rank or the result leaves the retained storage.
     pub fn transpose(&self, axes: impl AsRef<[usize]>) -> Result<Self> {
         let layout = self
-            .layout
+            .layout()
             .transpose_view(axes)
             .map_err(|error| layout_validation_error("RetainedValue::transpose", error))?;
         self.with_layout(layout)
@@ -234,7 +268,7 @@ impl RetainedValue {
     /// `shape` without a copy or the element counts differ.
     pub fn reshape(&self, shape: &[usize]) -> Result<Self> {
         let layout = tenferro_tensor::reshape_layout(
-            &self.layout,
+            self.layout(),
             shape,
             self.backing_len()?,
             "RetainedValue::reshape",
@@ -251,7 +285,7 @@ impl RetainedValue {
     /// result leaves the retained storage.
     pub fn slice(&self, config: &tenferro_tensor::SliceConfig) -> Result<Self> {
         let layout = tenferro_tensor::slice_layout(
-            &self.layout,
+            self.layout(),
             config,
             self.backing_len()?,
             "RetainedValue::slice",
@@ -271,7 +305,7 @@ impl RetainedValue {
     /// handle's axes into `shape` or an extent is incompatible.
     pub fn broadcast_in_dim(&self, shape: &[usize], dims: &[usize]) -> Result<Self> {
         let layout = self
-            .layout
+            .layout()
             .broadcast_in_dim_view::<DynRank>(shape_vec(shape), dims, self.backing_len()?)
             .map_err(|error| layout_validation_error("RetainedValue::broadcast_in_dim", error))?;
         self.with_layout(layout)
@@ -288,7 +322,9 @@ impl RetainedValue {
 
     /// Return the layout this handle presents.
     pub fn layout(&self) -> &TensorLayout<DynRank> {
-        &self.layout
+        self.view_layout
+            .as_deref()
+            .unwrap_or_else(|| self.container.owner_layout())
     }
 
     pub fn dtype(&self) -> DType {
@@ -296,29 +332,29 @@ impl RetainedValue {
     }
 
     pub fn shape(&self) -> &[usize] {
-        self.layout.shape()
+        if let Some(layout) = self.view_layout.as_deref() {
+            return layout.shape();
+        }
+        match &self.container.kind {
+            RetentionContainerKind::Owned { tensor }
+            | RetentionContainerKind::CallerOwned { tensor } => tensor.shape(),
+            RetentionContainerKind::Pooled { .. } => self.container.owner_layout().shape(),
+        }
     }
 
     /// Return the strides of the presented layout, in element units.
     pub fn strides(&self) -> &[isize] {
-        self.layout.strides()
+        self.layout().strides()
     }
 
     /// Return the element offset of the presented layout.
     pub fn offset(&self) -> isize {
-        self.layout.offset()
+        self.layout().offset()
     }
 
     /// Return whether this handle presents the owner's own physical layout.
     pub fn is_owner_layout(&self) -> bool {
-        match self.container.as_ref() {
-            RetentionContainer::Owned { tensor } | RetentionContainer::CallerOwned { tensor } => {
-                self.layout == tensor_layout(tensor)
-            }
-            RetentionContainer::Pooled { group, slot } => {
-                group.descriptor_layout(*slot).as_ref() == Some(&self.layout)
-            }
-        }
+        self.view_layout.is_none()
     }
 
     /// Borrow the retained descriptor for one read-only execution boundary.
@@ -333,20 +369,24 @@ impl RetainedValue {
     /// out of bounds, or otherwise invalid in its allocation group, or when a
     /// caller-owned payload has no preset-scalar view.
     pub fn tensor_read(&self) -> Result<TensorRead<'_>> {
-        match self.container.as_ref() {
-            RetentionContainer::Pooled { group, slot } => TensorRead::from_group(group, *slot)
+        let read = match &self.container.kind {
+            RetentionContainerKind::Pooled { group, slot } => TensorRead::from_group(group, *slot)
                 .map_err(|error| {
                     Error::runtime_state(
                         "RetainedValue::tensor_read",
                         ErrorPhase::Execution,
                         error.to_string(),
                     )
-                }),
-            RetentionContainer::CallerOwned { tensor } | RetentionContainer::Owned { tensor } => {
-                Ok(TensorRead::from_tensor(tensor))
-            }
-        }
-        .and_then(|read| self.relayout(read))
+                })?,
+            RetentionContainerKind::CallerOwned { tensor }
+            | RetentionContainerKind::Owned { tensor } => TensorRead::from_tensor(tensor),
+        };
+        let Some(layout) = self.view_layout.as_deref() else {
+            return Ok(read);
+        };
+        read.with_layout(layout.clone()).map_err(|error| {
+            Error::runtime_state_source("RetainedValue::relayout", ErrorPhase::Execution, error)
+        })
     }
 
     /// Borrow the retained elements as one dtype-erased preset view.
@@ -379,20 +419,6 @@ impl RetainedValue {
         }
     }
 
-    /// Present `read` through this handle's layout.
-    ///
-    /// A handle that presents its owner's own layout borrows the owner directly;
-    /// any other handle asks the tensor layer for one checked metadata-only view
-    /// over the same storage.
-    fn relayout<'a>(&self, read: TensorRead<'a>) -> Result<TensorRead<'a>> {
-        if self.is_owner_layout() {
-            return Ok(read);
-        }
-        read.with_layout(self.layout.clone()).map_err(|error| {
-            Error::runtime_state_source("RetainedValue::relayout", ErrorPhase::Execution, error)
-        })
-    }
-
     /// Consume this handle and extract its tensor without copying.
     ///
     /// A handle shared with another clone returns [`RetainedIntoError::Shared`]
@@ -414,25 +440,26 @@ impl RetainedValue {
         // A strided view can never be handed back as an owner, shared or not, so
         // it is refused before uniqueness is asked; only a compact view (a slice)
         // of a uniquely held root is re-seated below.
-        let compact_view = self.layout.is_compact_col_major().unwrap_or(false);
-        if !owner_layout
-            && (!compact_view
+        if let Some(view_layout) = self.view_layout.as_deref() {
+            let compact_view = view_layout.is_compact_col_major().unwrap_or(false);
+            if !compact_view
                 || matches!(
-                    self.container.as_ref(),
-                    RetentionContainer::CallerOwned { .. }
-                ))
-        {
-            // No slot index names the refusal: the handle presents a view, not
-            // one descriptor of a group.
-            return Err(RetainedIntoError::Extract {
-                value: self,
-                error: GroupError::NonCompactDescriptor { slot: 0 },
-            });
+                    self.container.kind,
+                    RetentionContainerKind::CallerOwned { .. }
+                )
+            {
+                // No slot index names the refusal: the handle presents a view, not
+                // one descriptor of a group.
+                return Err(RetainedIntoError::Extract {
+                    value: self,
+                    error: GroupError::NonCompactDescriptor { slot: 0 },
+                });
+            }
         }
         let Self {
             container,
             dtype,
-            layout,
+            view_layout,
         } = self;
         let container = match Arc::try_unwrap(container) {
             Ok(container) => container,
@@ -440,53 +467,74 @@ impl RetainedValue {
                 return Err(RetainedIntoError::Shared(Self {
                     container,
                     dtype,
-                    layout,
+                    view_layout,
                 }))
             }
         };
-        match container {
-            RetentionContainer::Pooled { group, slot } => {
-                Self::extract_group(group, slot, dtype, layout, owner_layout)
-            }
-            RetentionContainer::CallerOwned { tensor } => Ok(*tensor),
-            RetentionContainer::Owned { tensor } if owner_layout => Ok(*tensor),
-            RetentionContainer::Owned { tensor } => {
+        let RetentionContainer {
+            kind,
+            owner_layout: cached_owner_layout,
+        } = container;
+        match kind {
+            RetentionContainerKind::Pooled { group, slot } => Self::extract_group(
+                group,
+                slot,
+                dtype,
+                cached_owner_layout,
+                view_layout,
+                owner_layout,
+            ),
+            RetentionContainerKind::CallerOwned { tensor } => Ok(tensor),
+            RetentionContainerKind::Owned { tensor } if owner_layout => Ok(tensor),
+            RetentionContainerKind::Owned { tensor } => {
                 // A view over a uniquely held compact owner: re-seat the owner as
                 // a one-descriptor group so the slice layout can be applied
                 // without copying (tenferro-rs#2023).
-                match Tensor::pack_into_group(vec![*tensor]) {
-                    Ok((group, slots)) => {
-                        Self::extract_group(group, slots[0], dtype, layout, false)
-                    }
+                match Tensor::pack_into_group(vec![tensor]) {
+                    Ok((group, slots)) => Self::extract_group(
+                        group,
+                        slots[0],
+                        dtype,
+                        cached_owner_layout,
+                        view_layout,
+                        false,
+                    ),
                     Err(error) => unreachable!("an owned host tensor has a group: {error}"),
                 }
             }
         }
     }
 
-    /// Extract a uniquely held group descriptor, presenting `layout` over the
+    /// Extract a uniquely held group descriptor, presenting `view_layout` over the
     /// retained root when it differs from the descriptor's own.
     #[allow(clippy::result_large_err)]
     fn extract_group(
         group: AllocationGroup,
         slot: DescriptorSlot,
         dtype: DType,
-        layout: TensorLayout<DynRank>,
+        cached_owner_layout: OnceLock<Box<TensorLayout<DynRank>>>,
+        view_layout: Option<Arc<TensorLayout<DynRank>>>,
         owner_layout: bool,
     ) -> std::result::Result<Tensor, RetainedIntoError> {
         let extracted = if owner_layout {
             Tensor::from_group(group, slot)
         } else {
+            let layout = view_layout
+                .as_deref()
+                .expect("a non-owner layout carries its view layout");
             // A compact slice of a uniquely held root: the owner is handed back
             // presenting the slice layout, so the whole root survives and the
             // descriptor still bounds writes (tenferro-rs#2023).
-            Tensor::from_group_with_layout(group, slot, &layout)
+            Tensor::from_group_with_layout(group, slot, layout)
         };
         extracted.map_err(|(group, error)| RetainedIntoError::Extract {
             value: Self {
-                container: Arc::new(RetentionContainer::Pooled { group, slot }),
+                container: Arc::new(RetentionContainer {
+                    kind: RetentionContainerKind::Pooled { group, slot },
+                    owner_layout: cached_owner_layout,
+                }),
                 dtype,
-                layout,
+                view_layout,
             },
             error,
         })
