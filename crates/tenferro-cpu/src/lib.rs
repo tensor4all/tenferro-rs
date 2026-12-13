@@ -218,6 +218,12 @@ pub use uninit_output::UninitOutput;
 /// borrow of the engine, so the reconstructed reference stays within the
 /// caller's borrow of `engine`.
 ///
+/// It is the CPU counterpart of `tenferro_gpu::cuda::raw::with_cuda_engine`: an extension
+/// kernel written against a generic `B: Engine` (the `execute_reads` callback of
+/// `tenferro_runtime::extension::define_extension_runtime!`) uses it to reach the
+/// [`CpuEngine`] and, for example, take a pooled output with [`CpuEngine::uninit_output`].
+/// It returns `None` for any other engine, so the kernel keeps its portable path.
+///
 /// # Examples
 ///
 /// ```
@@ -227,8 +233,13 @@ pub use uninit_output::UninitOutput;
 /// let mut engine = CpuEngine::serial();
 /// let erased: &mut dyn Engine = &mut engine;
 /// assert_eq!(with_cpu_engine(erased, |cpu| cpu.num_threads()), Some(1));
+///
+/// // A pooled output through the erased engine.
+/// let out = with_cpu_engine(erased, |cpu| cpu.uninit_output::<f64>(vec![4]))
+///     .expect("a CpuEngine")?;
+/// drop(out);
+/// # Ok::<(), tenferro_tensor::Error>(())
 /// ```
-#[doc(hidden)]
 pub fn with_cpu_engine<B, R>(engine: &mut B, f: impl FnOnce(&mut CpuEngine) -> R) -> Option<R>
 where
     B: tenferro_tensor::Engine + ?Sized,
