@@ -31,13 +31,62 @@ pub trait PreparedOperation: fmt::Debug + Send + Sync + 'static {
     fn retained_bytes(&self) -> usize;
 }
 
-#[doc(hidden)]
-/// Internal execution bridge for a prepared provider operation.
+/// Execution bridge an extension provider attaches to a prepared operation.
 ///
-/// This remains a public trait only so out-of-crate extension providers can
-/// hand an executable plan back to the runtime. Public prepared-operation
-/// metadata stays on [`PreparedOperation`]; scheduled runtime execution owns
-/// when and how this bridge is invoked.
+/// An extension provider returns a [`PreparedOperationPlan::executable`] plan
+/// whose executor implements this trait. The runtime decides when and on which
+/// engine the executor runs; the provider only supplies the work. Most
+/// extensions get an implementation from `define_extension_runtime!`
+/// (re-exported as `tenferro_runtime::extension::define_extension_runtime`),
+/// and implement the trait by hand only when they need control the macro does
+/// not give, as `tenferro-ext-tropical` and `tenferro-ext-sparse` do.
+///
+/// Metadata stays on [`PreparedOperation`]; this trait carries only
+/// execution. Inputs are borrowed [`TensorRead`]s that live for the call, and
+/// the executor must not keep them or the engine past it.
+///
+/// # Examples
+///
+/// An executor that returns a copy of its single `f64` input, run directly with
+/// an erased context and a cache store:
+///
+/// ```
+/// use std::sync::Arc;
+/// use tenferro_runtime::{
+///     ErasedExecutionContext, ExtensionCacheStore, PreparedOperationExecutor,
+///     PreparedOperationExecutorHandle, Tensor, TensorRead,
+/// };
+///
+/// #[derive(Debug)]
+/// struct CopyExecutor;
+///
+/// impl PreparedOperationExecutor for CopyExecutor {
+///     fn execute(
+///         &self,
+///         _context: &mut ErasedExecutionContext<'_>,
+///         _extension_caches: &mut ExtensionCacheStore,
+///         inputs: &[TensorRead<'_>],
+///     ) -> tenferro_runtime::Result<Vec<Tensor>> {
+///         let input = &inputs[0];
+///         let values = input.as_slice::<f64>()?.to_vec();
+///         Ok(vec![Tensor::from_vec_col_major(input.shape().to_vec(), values)?])
+///     }
+/// }
+///
+/// # fn main() -> Result<(), Box<dyn std::error::Error>> {
+/// let executor: PreparedOperationExecutorHandle = Arc::new(CopyExecutor);
+/// let x = Tensor::from_vec_col_major(vec![3], vec![1.0_f64, 2.0, 3.0])?;
+/// let mut engine_state = 0_u64;
+/// let mut context = ErasedExecutionContext::new(&mut engine_state);
+/// let mut caches = ExtensionCacheStore::new();
+///
+/// let outputs = executor.execute(&mut context, &mut caches, &[TensorRead::from_tensor(&x)])?;
+/// assert_eq!(outputs[0].as_slice::<f64>()?, &[1.0, 2.0, 3.0]);
+/// assert!(executor.destination_modes().is_empty());
+/// assert!(!executor.supports_borrowed_engine());
+/// # Ok(())
+/// # }
+/// ```
 pub trait PreparedOperationExecutor: fmt::Debug + Send + Sync + 'static {
     /// Execute this prepared operation using a runtime-owned erased backend
     /// context and extension cache store.
@@ -143,11 +192,45 @@ pub trait PreparedOperationExecutor: fmt::Debug + Send + Sync + 'static {
 /// ```
 pub type PreparedOperationHandle = Arc<dyn PreparedOperation>;
 
-#[doc(hidden)]
-/// Shared prepared-operation executor handle.
+/// Shared handle to a [`PreparedOperationExecutor`].
 ///
-/// This alias is part of the runtime/provider bridge, not the user-facing
-/// prepared-operation metadata surface.
+/// [`PreparedOperationPlan::executable`] takes this handle; an extension
+/// provider builds it with `Arc::new(executor)`.
+///
+/// # Examples
+///
+/// ```
+/// use std::sync::Arc;
+/// use tenferro_runtime::{
+///     ErasedExecutionContext, ExtensionCacheStore, PreparedOperationExecutor,
+///     PreparedOperationExecutorHandle, Tensor, TensorRead,
+/// };
+///
+/// #[derive(Debug)]
+/// struct NoOutputs;
+///
+/// impl PreparedOperationExecutor for NoOutputs {
+///     fn execute(
+///         &self,
+///         _context: &mut ErasedExecutionContext<'_>,
+///         _extension_caches: &mut ExtensionCacheStore,
+///         _inputs: &[TensorRead<'_>],
+///     ) -> tenferro_runtime::Result<Vec<Tensor>> {
+///         Ok(Vec::new())
+///     }
+/// }
+///
+/// let handle: PreparedOperationExecutorHandle = Arc::new(NoOutputs);
+/// let mut state = ();
+/// let outputs = handle
+///     .execute(
+///         &mut ErasedExecutionContext::new(&mut state),
+///         &mut ExtensionCacheStore::new(),
+///         &[],
+///     )
+///     .unwrap();
+/// assert!(outputs.is_empty());
+/// ```
 pub type PreparedOperationExecutorHandle = Arc<dyn PreparedOperationExecutor>;
 
 /// Runtime-owned prepared operation plan with separated metadata and optional

@@ -278,8 +278,6 @@ tenferro_runtime::program::builder::SemanticProgramBuilder::resolved_extent
 tenferro_runtime::program::builder::SemanticProgramBuilder::resolved_extents
 tenferro_runtime::run_direct_count
 tenferro_runtime::run_direct_fallback_count
-tenferro_runtime::runtime::contract::capability::PreparedOperationExecutor
-tenferro_runtime::runtime::contract::capability::PreparedOperationExecutorHandle
 tenferro_runtime::runtime::contract::capability::PreparedOperationPlan::executor
 tenferro_runtime::runtime::machinery::execution::Prepared::elementwise_region_execution_counts
 tenferro_runtime::runtime::machinery::execution::Prepared::elementwise_region_summary
