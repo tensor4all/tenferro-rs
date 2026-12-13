@@ -1121,7 +1121,7 @@ fn into_value_refuses_a_leaf_a_recorded_op_still_holds() -> Result<(), Error> {
     let key = x.key.clone();
     let trace = x.trace.clone();
     let ctx_id = x.ctx_id();
-    let grad_slot = Arc::clone(&x.grad_slot);
+    let grad_slot = Arc::clone(x.grad_slot.as_ref().unwrap());
 
     // The recorded operation keeps the leaf's semantic handle, and with it the
     // retained allocation, alive: extraction must refuse rather than copy.
@@ -1152,7 +1152,7 @@ fn into_value_refuses_a_leaf_a_recorded_op_still_holds() -> Result<(), Error> {
         "the refused handle keeps its context"
     );
     assert!(
-        Arc::ptr_eq(&handle.grad_slot, &grad_slot),
+        Arc::ptr_eq(handle.grad_slot.as_ref().unwrap(), &grad_slot),
         "the refused handle keeps its gradient slot"
     );
 

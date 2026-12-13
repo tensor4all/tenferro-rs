@@ -100,7 +100,7 @@ pub(crate) fn finish_residuals(
         }
         saved.push(SavedValue {
             semantic: semantic.clone(),
-            value: Arc::clone(&tensor._record.value),
+            value: tensor.retained_record_arc(),
         });
     }
     trace
