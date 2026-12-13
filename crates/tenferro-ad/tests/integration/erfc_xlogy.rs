@@ -842,3 +842,268 @@ fn xlogy_zero_convention_gradients_avoid_nan_at_zero() {
     assert_eq!(ga32[2], 0.0_f32);
     assert_eq!(gb32, vec![0.0_f32, 0.0, 2.0]);
 }
+
+#[test]
+fn erfc_large_argument_and_underflow_match_fixed_references() {
+    let trace = TraceContext::new();
+    // Fixed f64 references (IEEE 754 / standard high-precision values, not computed from
+    // another code path):
+    // - erfc(10)  = 2.0884875837625447e-45
+    // - erfc(-10) = 2.0 (2 - 2.088e-45 rounds to 2.0 in f64)
+    // - erfc(26)  = 5.663192408856143e-296 (near f64 underflow boundary)
+    // - erfc(-26) = 2.0
+    // - erfc(28)  = 0.0 (underflows to exact 0.0 in IEEE f64)
+    // - erfc(-28) = 2.0
+    let points = [10.0_f64, -10.0, 26.0, -26.0, 28.0, -28.0];
+    let expected = [
+        2.088_487_583_762_544_7e-45_f64,
+        2.0,
+        5.663_192_408_856_143e-296,
+        2.0,
+        0.0,
+        2.0,
+    ];
+    let n = points.len();
+    let input = t64(&[n], points.to_vec());
+
+    let check_f64_large = |actual: &[f64], surface: &str| {
+        assert_eq!(actual.len(), expected.len(), "{surface}: length");
+        // erfc(10) against fixed reference 2.0884875837625447e-45.
+        let tol10 = 1e-12 * expected[0];
+        assert!(
+            (actual[0] - expected[0]).abs() <= tol10,
+            "{surface}: erfc(10) = {:e}, expected {:e} (tol={tol10:e})",
+            actual[0],
+            expected[0]
+        );
+        assert_eq!(actual[1], 2.0, "{surface}: erfc(-10)");
+        // erfc(26) against fixed f64 reference (~5.663e-296, near the f64 underflow boundary).
+        let tol26 = 1e-11 * expected[2];
+        assert!(
+            (actual[2] - expected[2]).abs() <= tol26,
+            "{surface}: erfc(26) = {:e}, expected {:e} (tol={tol26:e})",
+            actual[2],
+            expected[2]
+        );
+        assert_eq!(actual[3], 2.0, "{surface}: erfc(-26)");
+        assert_eq!(actual[4], 0.0, "{surface}: erfc(28) underflow");
+        assert_eq!(actual[5], 2.0, "{surface}: erfc(-28)");
+    };
+
+    let concrete = with_session(|s| input.erfc(s)).unwrap();
+    check_f64_large(&data64(&concrete), "concrete f64");
+
+    let xt = trace
+        .from_tensor_concrete_shape(input.duplicate().unwrap())
+        .unwrap();
+    let traced = traced_value(&xt.erfc().unwrap());
+    check_f64_large(&data64(&traced), "traced f64");
+
+    let eager = ctx()
+        .with_eager_session(&mut tenferro_cpu::CpuEngine::serial(), |s| {
+            let x = s.constant_from(input.duplicate()?)?;
+            s.erfc(&x)
+        })
+        .unwrap();
+    check_f64_large(&data64(&eager_value(&eager)), "eager f64");
+
+    // f32 large-argument underflow: |x| = 26 underflows to exact 0.0 for +26 and saturates to 2.0 for -26.
+    let input32 = t32(&[4], vec![26.0_f32, -26.0, 28.0, -28.0]);
+    let expected32 = [0.0_f32, 2.0, 0.0, 2.0];
+    assert_eq!(
+        data32(&with_session(|s| input32.erfc(s)).unwrap()),
+        expected32
+    );
+    let xt32 = trace
+        .from_tensor_concrete_shape(input32.duplicate().unwrap())
+        .unwrap();
+    assert_eq!(data32(&traced_value(&xt32.erfc().unwrap())), expected32);
+    let eager32 = ctx()
+        .with_eager_session(&mut tenferro_cpu::CpuEngine::serial(), |s| {
+            let x = s.constant_from(input32.duplicate()?)?;
+            s.erfc(&x)
+        })
+        .unwrap();
+    assert_eq!(data32(&eager_value(&eager32)), expected32);
+}
+
+#[test]
+fn xlogy_broadcast_with_zero_lhs_preserves_shapes_in_jvp_and_vjp() {
+    let trace = TraceContext::new();
+
+    // Case 1: input-0 has shape [2, 1] with a 0.0 entry, input-1 and output have shape [2, 3].
+    // Column-major b: col0 = (0.0, 0.5), col1 = (2.0, 2.0), col2 = (1.0, 4.0).
+    // Row 0 pairs: (0, 0), (0, 2), (0, 1) -> d/db must be 0.0 (no NaN at (0, 0)).
+    // Row 1 pairs: (2, 0.5), (2, 2), (2, 4) -> d/db = [4.0, 1.0, 0.5].
+    let a1 = t64(&[2, 1], vec![0.0, 2.0]);
+    let b1 = t64(&[2, 3], vec![0.0, 0.5, 2.0, 2.0, 1.0, 4.0]);
+    let expected_db1 = [0.0_f64, 4.0, 0.0, 1.0, 0.0, 0.5];
+    let expected_da1_row1 = 0.5_f64.ln() + 2.0_f64.ln() + 4.0_f64.ln();
+
+    let at1 = trace
+        .from_tensor_concrete_shape(a1.duplicate().unwrap())
+        .unwrap();
+    let bt1 = trace
+        .from_tensor_concrete_shape(b1.duplicate().unwrap())
+        .unwrap();
+    let yt1 = at1.xlogy(&bt1).unwrap();
+
+    // Traced JVP wrt b (tangent shape [2, 3], differs from input-0 shape [2, 1]).
+    let db1_vals = [1.5_f64, -0.5, 2.0, 3.0, -1.0, 4.0];
+    let dbt1 = trace
+        .from_tensor_concrete_shape(t64(&[2, 3], db1_vals.to_vec()))
+        .unwrap();
+    let jvp_b1_t = traced_value(&yt1.jvp(&bt1, &dbt1).unwrap());
+    assert_eq!(jvp_b1_t.shape(), &[2, 3]);
+    let expected_jvp_b1: Vec<f64> = expected_db1
+        .iter()
+        .zip(&db1_vals)
+        .map(|(&g, &t)| g * t)
+        .collect();
+    assert_close_f64(
+        &data64(&jvp_b1_t),
+        &expected_jvp_b1,
+        1e-13,
+        1e-15,
+        "broadcast [2,1]x[2,3] xlogy jvp wrt b",
+    );
+
+    // Traced JVP wrt a (tangent shape [2, 1] with 0 at row 0 -> xlogy(0, 0) = 0, no NaN).
+    let dat1 = trace
+        .from_tensor_concrete_shape(t64(&[2, 1], vec![0.0, 1.5]))
+        .unwrap();
+    let jvp_a1_t = traced_value(&yt1.jvp(&at1, &dat1).unwrap());
+    assert_eq!(jvp_a1_t.shape(), &[2, 3]);
+    assert_close_f64(
+        &data64(&jvp_a1_t),
+        &[
+            0.0,
+            1.5 * 0.5_f64.ln(),
+            0.0,
+            1.5 * 2.0_f64.ln(),
+            0.0,
+            1.5 * 4.0_f64.ln(),
+        ],
+        1e-13,
+        1e-15,
+        "broadcast [2,1]x[2,3] xlogy jvp wrt a",
+    );
+
+    // Traced VJP: grad wrt b has shape [2, 3] with 0.0 at (0, 0); grad wrt a has shape [2, 1].
+    let sum1 = yt1.reduce_sum(None).unwrap();
+    let gb1_t = traced_value(&sum1.grad(&bt1).unwrap());
+    assert_eq!(gb1_t.shape(), &[2, 3]);
+    assert_close_f64(
+        &data64(&gb1_t),
+        &expected_db1,
+        1e-13,
+        1e-15,
+        "broadcast [2,1]x[2,3] xlogy vjp wrt b",
+    );
+    let ga1_t = traced_value(&sum1.grad(&at1).unwrap());
+    assert_eq!(ga1_t.shape(), &[2, 1]);
+    let ga1 = data64(&ga1_t);
+    assert_eq!(ga1[0], f64::NEG_INFINITY);
+    assert!((ga1[1] - expected_da1_row1).abs() <= 1e-13);
+
+    // Eager VJP for the same [2, 1] x [2, 3] broadcast with zero lhs.
+    let ea1 = ctx().variable_from(a1).unwrap();
+    let eb1 = ctx().variable_from(b1).unwrap();
+    let loss1 = ctx()
+        .with_eager_session(&mut tenferro_cpu::CpuEngine::serial(), |s| {
+            let y = s.xlogy(&ea1, &eb1)?;
+            s.reduce_sum(&y, None)
+        })
+        .unwrap();
+    loss1
+        .runtime()
+        .with_eager_session(&mut tenferro_cpu::CpuEngine::serial(), |s| {
+            s.backward(&loss1)
+        })
+        .unwrap();
+    let eager_gb1 = eb1
+        .grad()
+        .unwrap()
+        .unwrap()
+        .to_tensor(&mut tenferro_cpu::CpuEngine::serial())
+        .unwrap();
+    assert_eq!(eager_gb1.shape(), &[2, 3]);
+    assert_close_f64(
+        &data64(&eager_gb1),
+        &expected_db1,
+        1e-13,
+        1e-15,
+        "eager broadcast [2,1]x[2,3] xlogy vjp wrt b",
+    );
+    let eager_ga1 = ea1
+        .grad()
+        .unwrap()
+        .unwrap()
+        .to_tensor(&mut tenferro_cpu::CpuEngine::serial())
+        .unwrap();
+    assert_eq!(eager_ga1.shape(), &[2, 1]);
+    assert_eq!(data64(&eager_ga1)[0], f64::NEG_INFINITY);
+    assert!((data64(&eager_ga1)[1] - expected_da1_row1).abs() <= 1e-13);
+
+    // Case 2: two-sided broadcast [2, 1] x [1, 3] -> [2, 3] where input-0 has a 0.0 entry.
+    let a2 = t64(&[2, 1], vec![0.0, 2.0]);
+    let b2 = t64(&[1, 3], vec![0.5, 2.0, 4.0]);
+    let at2 = trace
+        .from_tensor_concrete_shape(a2.duplicate().unwrap())
+        .unwrap();
+    let bt2 = trace
+        .from_tensor_concrete_shape(b2.duplicate().unwrap())
+        .unwrap();
+    let yt2 = at2.xlogy(&bt2).unwrap();
+    let dbt2 = trace
+        .from_tensor_concrete_shape(t64(&[1, 3], vec![1.0, 2.0, 3.0]))
+        .unwrap();
+    let jvp_b2_t = traced_value(&yt2.jvp(&bt2, &dbt2).unwrap());
+    assert_eq!(jvp_b2_t.shape(), &[2, 3]);
+    assert_close_f64(
+        &data64(&jvp_b2_t),
+        &[0.0, 4.0, 0.0, 2.0, 0.0, 1.5],
+        1e-13,
+        1e-15,
+        "broadcast [2,1]x[1,3] xlogy jvp wrt b",
+    );
+    let sum2 = yt2.reduce_sum(None).unwrap();
+    let gb2_t = traced_value(&sum2.grad(&bt2).unwrap());
+    assert_eq!(gb2_t.shape(), &[1, 3]);
+    assert_close_f64(
+        &data64(&gb2_t),
+        &[4.0, 1.0, 0.5],
+        1e-13,
+        1e-15,
+        "broadcast [2,1]x[1,3] xlogy vjp wrt b",
+    );
+    let ga2_t = traced_value(&sum2.grad(&at2).unwrap());
+    assert_eq!(ga2_t.shape(), &[2, 1]);
+    assert_close_f64(
+        &data64(&ga2_t),
+        &[expected_da1_row1, expected_da1_row1],
+        1e-13,
+        1e-15,
+        "broadcast [2,1]x[1,3] xlogy vjp wrt a",
+    );
+
+    // Case 3: rank-0 scalar input-0 = 0.0 broadcast against shape [3] containing 0.0.
+    let a3 = t64(&[], vec![0.0]);
+    let b3 = t64(&[3], vec![0.0, 2.0, 1.0]);
+    let at3 = trace
+        .from_tensor_concrete_shape(a3.duplicate().unwrap())
+        .unwrap();
+    let bt3 = trace
+        .from_tensor_concrete_shape(b3.duplicate().unwrap())
+        .unwrap();
+    let yt3 = at3.xlogy(&bt3).unwrap();
+    let ones3 = trace
+        .from_tensor_concrete_shape(t64(&[3], vec![1.0, 1.0, 1.0]))
+        .unwrap();
+    let jvp_b3 = traced_value(&yt3.jvp(&bt3, &ones3).unwrap());
+    assert_eq!(jvp_b3.shape(), &[3]);
+    assert_eq!(data64(&jvp_b3), vec![0.0, 0.0, 0.0]);
+    let gb3 = traced_value(&yt3.reduce_sum(None).unwrap().grad(&bt3).unwrap());
+    assert_eq!(gb3.shape(), &[3]);
+    assert_eq!(data64(&gb3), vec![0.0, 0.0, 0.0]);
+}
