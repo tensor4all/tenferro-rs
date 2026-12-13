@@ -6,8 +6,16 @@ publish = false
 
 [workspace]
 
+# A downstream extension crate takes its optional capabilities from the public crates
+# (tenferro-rs#2694): `autodiff` from `tenferro-ad`, `cuda` from `tenferro-gpu` (and from
+# `tenferro-ad` when both are on), never from an internal crate.
+[features]
+autodiff = ["dep:tenferro-ad", "tenferro-ad/autodiff"]
+cuda = ["dep:tenferro-gpu", "tenferro-gpu/cuda", "tenferro-ad?/cuda"]
+
 [dependencies]
 tenferro-runtime = { path = "../../../crates/tenferro-runtime", default-features = false }
 tenferro-tensor = { path = "../../../crates/tenferro-tensor", default-features = false }
 tenferro-cpu = { path = "../../../crates/tenferro-cpu", default-features = false, features = ["dtype-f64"] }
-
+tenferro-ad = { path = "../../../crates/tenferro-ad", default-features = false, features = ["dtype-f64"], optional = true }
+tenferro-gpu = { path = "../../../crates/tenferro-gpu", default-features = false, features = ["dtype-f64"], optional = true }

@@ -1744,19 +1744,15 @@ assert_eq!(y.shape(), &[2, 2]);
         }
         E26 {
             symbols: [
-                "tenferro_runtime::PreparedOperationExecutor",
-                "tenferro_runtime::PreparedOperationExecutor::execute",
-                "tenferro_runtime::PreparedOperationExecutor::execute_into",
-                "tenferro_runtime::PreparedOperationExecutor::execute_on_borrowed_engine",
-                "tenferro_runtime::PreparedOperationExecutor::supports_borrowed_engine",
-                "tenferro_runtime::PreparedOperationExecutor::destination_modes"
+                "tenferro_cpu::with_cpu_engine",
+                "tenferro_cpu::CpuEngine::uninit_output"
             ];
-            scope: "the execution bridge an extension provider attaches to a prepared operation (`PreparedOperationExecutor`, held as `PreparedOperationExecutorHandle`)";
-            category: "provider contract | trait";
-            owner_module: "tenferro_runtime::runtime::contract::capability";
-            reason: "an extension-implementor contract, not the user grammar: the runtime calls these methods when it runs a prepared plan built with `PreparedOperationPlan::executable`, and the methods are implemented by `define_extension_runtime!` or by hand (`tenferro-ext-tropical`, `tenferro-ext-sparse`); it was `#[doc(hidden)]` and becomes documented so out-of-tree extensions use only the public API (#2694); no signature changed";
-            verification: "tenferro-runtime `src/runtime/tests/capability.rs`, `tests/integration/runtime_preparation_api.rs` and the doctests of `PreparedOperationExecutor` and `PreparedOperationExecutorHandle`";
-            exit_condition: "kept while extension providers hand executable plans back to the runtime";
+            scope: "pooled host outputs for extension kernels: recognizing the CPU engine behind a generic `Engine` (`with_cpu_engine`) and taking an uninitialized output from its buffer pool (`CpuEngine::uninit_output`)";
+            category: "extension interop | allocation lifecycle";
+            owner_module: "tenferro_cpu::engine";
+            reason: "#2694 step 2: an extension kernel generic over its engine needs the CPU counterpart of `tenferro_gpu::cuda::raw::with_cuda_engine` and a pooled `UninitOutput` (the public replacement of `tenferro_cpu_basic::PooledUninitOutput`); engine downcast and buffer allocation are not tensor operations of the three-layer grammar";
+            verification: "the doctests of `with_cpu_engine` and `CpuEngine::uninit_output`, and `tests/run-extension-authoring-fixture.sh` (the `fixture.pooled.v1` family takes its output from the caller's pool through both and checks pool return)";
+            exit_condition: "kept";
             status: retained;
         }
         E27 {
@@ -1770,6 +1766,23 @@ assert_eq!(y.shape(), &[2, 2]);
             reason: "an extension that runs its own CPU kernel on `TensorRead` / `TensorWrite` operands applies the CPU admission rule (the payload must be host memory; no implicit transfer or synchronization) with the same error as the built-in CPU operations; they validate operands and are not tensor operations of the grammar. They were `#[doc(hidden)]` and become documented so `tenferro-einsum` and out-of-tree extensions use only the public API (#2694); no signature changed";
             verification: "tenferro-cpu `tests/integration/host_admission.rs` and the doctests of both functions";
             exit_condition: "kept while extension crates run CPU kernels on borrowed operands";
+            status: retained;
+        }
+        E28 {
+            symbols: [
+                "tenferro_runtime::PreparedOperationExecutor",
+                "tenferro_runtime::PreparedOperationExecutor::execute",
+                "tenferro_runtime::PreparedOperationExecutor::execute_into",
+                "tenferro_runtime::PreparedOperationExecutor::execute_on_borrowed_engine",
+                "tenferro_runtime::PreparedOperationExecutor::supports_borrowed_engine",
+                "tenferro_runtime::PreparedOperationExecutor::destination_modes"
+            ];
+            scope: "the execution bridge an extension provider attaches to a prepared operation (`PreparedOperationExecutor`, held as `PreparedOperationExecutorHandle`)";
+            category: "provider contract | trait";
+            owner_module: "tenferro_runtime::runtime::contract::capability";
+            reason: "an extension-implementor contract, not the user grammar: the runtime calls these methods when it runs a prepared plan built with `PreparedOperationPlan::executable`, and the methods are implemented by `define_extension_runtime!` or by hand (`tenferro-ext-tropical`, `tenferro-ext-sparse`); it was `#[doc(hidden)]` and becomes documented so out-of-tree extensions use only the public API (#2694); no signature changed";
+            verification: "tenferro-runtime `src/runtime/tests/capability.rs`, `tests/integration/runtime_preparation_api.rs` and the doctests of `PreparedOperationExecutor` and `PreparedOperationExecutorHandle`";
+            exit_condition: "kept while extension providers hand executable plans back to the runtime";
             status: retained;
         }
     }

@@ -892,6 +892,49 @@ impl CpuEngine {
         self.resources.trim();
     }
 
+    /// Takes a compact, uninitialized output of `shape` from this engine's buffer pool.
+    ///
+    /// This is the public way for an extension kernel that overwrites every element of its
+    /// result to get pooled storage: reach the engine with [`crate::with_cpu_engine`] (or hold
+    /// it directly), take the output here, fill it through
+    /// [`UninitOutput::as_uninit_slice_mut`](crate::UninitOutput::as_uninit_slice_mut), and
+    /// finish it with [`UninitOutput::assume_init`](crate::UninitOutput::assume_init). The
+    /// storage returns to this engine's pool when the finished tensor is dropped.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`tenferro_tensor::Error::RuntimeStateSource`] when the engine is broken (an
+    /// earlier operation unwound), and otherwise the errors of
+    /// [`UninitOutput::new`](crate::UninitOutput::new): a `ValidationError::InvalidArgument`
+    /// when the shape arithmetic overflows, or [`tenferro_tensor::Error::BackendSource`] when the
+    /// pool cannot reserve the bytes.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use tenferro_cpu::CpuEngine;
+    ///
+    /// let mut engine = CpuEngine::serial();
+    /// let mut out = engine.uninit_output::<f64>(vec![3])?;
+    /// for (index, slot) in out.as_uninit_slice_mut().iter_mut().enumerate() {
+    ///     slot.write(index as f64);
+    /// }
+    /// // SAFETY: the loop wrote every element.
+    /// let tensor = unsafe { out.assume_init() }?;
+    /// assert_eq!(tensor.as_slice()?, &[0.0, 1.0, 2.0]);
+    /// drop(tensor);
+    /// // The storage went back to this engine's pool.
+    /// assert_eq!(engine.buffer_pool_len(), 1);
+    /// # Ok::<(), tenferro_tensor::Error>(())
+    /// ```
+    pub fn uninit_output<T: crate::PoolScalar>(
+        &self,
+        shape: impl tenferro_tensor::IntoShapeVec,
+    ) -> crate::Result<crate::UninitOutput<T>> {
+        self.check_entry("CpuEngine::uninit_output")?;
+        crate::UninitOutput::new(&self.buffers, shape)
+    }
+
     /// Aggregate statistics of everything this engine retains between
     /// operations: buffers, contraction scratch, its plan cache and its
     /// extension cache store.

@@ -48,7 +48,6 @@ tenferro_cpu::use:contraction::take_last_plan_route
 tenferro_cpu::use:contraction::{take_last_dot_route,DotRoute}
 tenferro_cpu::use:gemm::GemmAnalysisCache
 tenferro_cpu::use:provider::{reshape_tensor,with_materialized_tensor_read}
-tenferro_cpu::with_cpu_engine
 tenferro_cpu_basic::ConjElem
 tenferro_cpu_basic::CpuNumericalError
 tenferro_cpu_basic::Result
