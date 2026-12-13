@@ -385,12 +385,10 @@ estimate's slack (about 63 MiB on the largest plan) without changing the kernel.
 
 ### Coalescing VMM allocator and `TENFERRO_CUDA_ALLOCATOR` (#3030)
 
-The old pool (`t4a-cuda-runtime`'s `CUmemoryPool`, opened via
-`t4a_cuda_runtime::Runtime::open`) stays the default until the A100 acceptance
-run passes; this default flip is merged only after that run's evidence is
-attached to the PR.
+Merging this default flip requires a passing A100 acceptance run with evidence
+attached to the PR; this is a merge prerequisite, not a runtime switch.
 
-With the flip active, the coalescing VMM caching allocator (`vmm`) is the
+The coalescing VMM caching allocator (`vmm`) is the
 default CUDA allocator when `TENFERRO_CUDA_ALLOCATOR` is unset, empty, or
 whitespace-only, and is explicitly required when set to `vmm`. Setting
 `TENFERRO_CUDA_ALLOCATOR=pool` selects the driver's stream-ordered

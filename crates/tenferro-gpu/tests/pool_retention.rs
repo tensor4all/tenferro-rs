@@ -43,7 +43,10 @@ fn an_opened_runtime_keeps_a_device_scaled_pool_budget() {
     let engine = CudaEngine::open(CudaDeviceId::from_ordinal(0)).expect("open CUDA engine");
     let runtime = engine.runtime();
     assert_ne!(
-        runtime.stats().pool_id,
+        runtime
+            .stats()
+            .expect("pool retention allocator stats")
+            .pool_id,
         0,
         "pool_retention test must run against CUmemoryPool (TENFERRO_CUDA_ALLOCATOR=pool)"
     );

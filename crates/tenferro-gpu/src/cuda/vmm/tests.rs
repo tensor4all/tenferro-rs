@@ -275,7 +275,7 @@ fn default_allocator_opens_caching_allocator_when_device_supports_vmm() {
             "default path must open CachingAllocator when VMM is supported"
         );
         assert_eq!(
-            runtime.stats().pool_id,
+            runtime.stats().expect("default allocator stats").pool_id,
             0,
             "default CachingAllocator runtime must not create a CUmemoryPool"
         );
