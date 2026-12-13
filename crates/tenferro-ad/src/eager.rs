@@ -3204,11 +3204,7 @@ impl EagerSession<'_> {
         }
         let (first, second, third) =
             ops::broadcast_ternary_in_session(name, first, second, third, self)?;
-        EagerTensor::nary_op_in_session(
-            &[first.as_ref(), second.as_ref(), third.as_ref()],
-            op,
-            &mut *self.engine,
-        )
+        EagerTensor::nary_op_in_session(&[&first, &second, &third], op, &mut *self.engine)
     }
 
     /// Apply one standard tensor op in this borrowed session and record it
@@ -4973,33 +4969,6 @@ fn validate_seed_tensor(op: &'static str, primal: &EagerTensor, seed: &EagerTens
     Ok(())
 }
 
-/// Eager tensor with reverse-mode autodiff over concrete tensor values.
-///
-/// This executes each primitive immediately and records a lightweight reverse
-/// DAG for `EagerSession::backward`. Gradients accumulate across repeated `EagerSession::backward`
-/// calls until they are cleared explicitly.
-///
-/// # Examples
-///
-/// ```
-/// use tenferro_ad::{EagerRuntime, EagerTensor, Tensor};
-///
-/// let ctx = EagerRuntime::new()?;
-/// let x = ctx.variable_from(Tensor::from_vec_col_major(vec![3], vec![1.0_f64, 2.0, 3.0]).unwrap())?;
-/// for _ in 0..2 {
-///     let loss = x.runtime().with_eager_session(&mut tenferro_cpu::CpuEngine::serial(), |s| {
-///         let squared = s.mul(&x, &x)?;
-///         s.reduce_sum(&squared, Some(&[0]))
-///     })?;
-///     loss.runtime().with_eager_session(&mut tenferro_cpu::CpuEngine::serial(), |s| s.backward(&loss))?;
-/// }
-///
-/// assert_eq!(x.grad()?.unwrap().as_slice::<f64>().unwrap(), &[4.0, 8.0, 12.0]);
-/// x.clear_grad()?;
-///
-/// assert!(x.grad().unwrap().is_none());
-/// # Ok::<(), tenferro_ad::Error>(())
-/// ```
 /// Retained value backing an [`EagerTensor`].
 ///
 /// `RetainedValue` already reference-counts its storage through an internal
@@ -5029,6 +4998,33 @@ impl EagerValue {
     }
 }
 
+/// Eager tensor with reverse-mode autodiff over concrete tensor values.
+///
+/// This executes each primitive immediately and records a lightweight reverse
+/// DAG for `EagerSession::backward`. Gradients accumulate across repeated `EagerSession::backward`
+/// calls until they are cleared explicitly.
+///
+/// # Examples
+///
+/// ```
+/// use tenferro_ad::{EagerRuntime, EagerTensor, Tensor};
+///
+/// let ctx = EagerRuntime::new()?;
+/// let x = ctx.variable_from(Tensor::from_vec_col_major(vec![3], vec![1.0_f64, 2.0, 3.0]).unwrap())?;
+/// for _ in 0..2 {
+///     let loss = x.runtime().with_eager_session(&mut tenferro_cpu::CpuEngine::serial(), |s| {
+///         let squared = s.mul(&x, &x)?;
+///         s.reduce_sum(&squared, Some(&[0]))
+///     })?;
+///     loss.runtime().with_eager_session(&mut tenferro_cpu::CpuEngine::serial(), |s| s.backward(&loss))?;
+/// }
+///
+/// assert_eq!(x.grad()?.unwrap().as_slice::<f64>().unwrap(), &[4.0, 8.0, 12.0]);
+/// x.clear_grad()?;
+///
+/// assert!(x.grad().unwrap().is_none());
+/// # Ok::<(), tenferro_ad::Error>(())
+/// ```
 #[derive(Clone)]
 pub struct EagerTensor {
     pub(crate) key: ValueKey<StdTensorOp>,

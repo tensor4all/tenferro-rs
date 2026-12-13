@@ -152,35 +152,21 @@ pub(super) fn broadcast_binary_in_session<'a>(
     ))
 }
 
-pub(super) fn broadcast_ternary_in_session<'a>(
+pub(super) fn broadcast_ternary_in_session(
     op: &'static str,
-    first: &'a EagerTensor,
-    second: &'a EagerTensor,
-    third: &'a EagerTensor,
+    first: &EagerTensor,
+    second: &EagerTensor,
+    third: &EagerTensor,
     session: &mut EagerSession<'_>,
-) -> Result<(
-    Cow<'a, EagerTensor>,
-    Cow<'a, EagerTensor>,
-    Cow<'a, EagerTensor>,
-)> {
+) -> Result<(EagerTensor, EagerTensor, EagerTensor)> {
     ensure_same_context(first, second)?;
     ensure_same_context(first, third)?;
-    // Match `broadcast_binary_in_session`: equal-shape ternary ops (`where_select`,
-    // `clamp`) borrow all three operands without computing a broadcast shape or
-    // cloning three eager handles (#2635).
-    if first.shape() == second.shape() && first.shape() == third.shape() {
-        return Ok((
-            Cow::Borrowed(first),
-            Cow::Borrowed(second),
-            Cow::Borrowed(third),
-        ));
-    }
     let shape = broadcast_shapes([first.shape(), second.shape(), third.shape()])
         .map_err(|err| broadcast_error(op, err))?;
     Ok((
-        Cow::Owned(broadcast_to_in_session(op, first, &shape, session)?),
-        Cow::Owned(broadcast_to_in_session(op, second, &shape, session)?),
-        Cow::Owned(broadcast_to_in_session(op, third, &shape, session)?),
+        broadcast_to_in_session(op, first, &shape, session)?,
+        broadcast_to_in_session(op, second, &shape, session)?,
+        broadcast_to_in_session(op, third, &shape, session)?,
     ))
 }
 
