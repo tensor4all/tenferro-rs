@@ -33,9 +33,9 @@ use tenferro_tensor::Engine;
 #[cfg(test)]
 use tenferro_tensor::TypedTensor;
 use tenferro_tensor::{
-    AllocationGroup, CacheStats, CompareDir, DType, DescriptorSlot, DotGeneralConfig, DynRank,
-    GatherConfig, GroupError, IntoShapeVec, MemoryKind, PadConfig, ScatterConfig, SliceConfig,
-    Tensor, TensorLayout, TensorRead, TensorScalar, TensorValue, TensorView,
+    CacheStats, CompareDir, DType, DotGeneralConfig, DynRank, GatherConfig, GroupError,
+    IntoShapeVec, MemoryKind, PadConfig, ScatterConfig, SliceConfig, Tensor, TensorLayout,
+    TensorRead, TensorScalar, TensorValue, TensorView,
 };
 
 use crate::eager_backend::{
@@ -582,14 +582,6 @@ fn retained_record_for_session_value(tensor: Tensor) -> Arc<AdValueRecord> {
         Ok(retained) => Arc::new(retained),
         Err(error) => unreachable!("a preset tensor transfers into a group: {error}"),
     }
-}
-
-fn retained_record_from_group(
-    group: AllocationGroup,
-    slot: DescriptorSlot,
-    dtype: DType,
-) -> Arc<AdValueRecord> {
-    Arc::new(RetainedValue::from_group_parts(group, slot, dtype))
 }
 
 /// Shared eager execution context for tensors on a backend.
@@ -3181,6 +3173,9 @@ impl EagerSession<'_> {
     ) -> Result<EagerTensor> {
         self.ensure_runtime(lhs)?;
         self.ensure_runtime(rhs)?;
+        if lhs.shape() == rhs.shape() {
+            return EagerTensor::nary_op_in_session(&[lhs, rhs], op, &mut *self.engine);
+        }
         if let Some(out) = ops::untracked_broadcast_op(name, &[lhs, rhs], &op, &mut *self.engine)? {
             return Ok(out);
         }
@@ -3199,6 +3194,9 @@ impl EagerSession<'_> {
         self.ensure_runtime(first)?;
         self.ensure_runtime(second)?;
         self.ensure_runtime(third)?;
+        if first.shape() == second.shape() && first.shape() == third.shape() {
+            return EagerTensor::nary_op_in_session(&[first, second, third], op, &mut *self.engine);
+        }
         if let Some(out) =
             ops::untracked_broadcast_op(name, &[first, second, third], &op, &mut *self.engine)?
         {
@@ -3206,7 +3204,11 @@ impl EagerSession<'_> {
         }
         let (first, second, third) =
             ops::broadcast_ternary_in_session(name, first, second, third, self)?;
-        EagerTensor::nary_op_in_session(&[&first, &second, &third], op, &mut *self.engine)
+        EagerTensor::nary_op_in_session(
+            &[first.as_ref(), second.as_ref(), third.as_ref()],
+            op,
+            &mut *self.engine,
+        )
     }
 
     /// Apply one standard tensor op in this borrowed session and record it
@@ -3962,11 +3964,11 @@ impl EagerRuntime {
                             .iter()
                             .map(|value| TensorRead::from_tensor(value))
                             .collect::<Vec<_>>();
-                        exec_standard_op_on_tensor_reads_in_session(
+                        vec![exec_standard_op_on_tensor_reads_in_session(
                             &op_node.operation,
                             &input_reads,
                             exec,
-                        )?
+                        )?]
                     };
 
                     if outputs.len() != op_node.outputs.len() {
@@ -4998,15 +5000,45 @@ fn validate_seed_tensor(op: &'static str, primal: &EagerTensor, seed: &EagerTens
 /// assert!(x.grad().unwrap().is_none());
 /// # Ok::<(), tenferro_ad::Error>(())
 /// ```
+/// Retained value backing an [`EagerTensor`].
+///
+/// `RetainedValue` already reference-counts its storage through an internal
+/// `Arc`. Holding it directly for untracked op results removes the outer
+/// `Arc<RetainedValue>` allocation per op (tenferro-rs#2635), while tracked
+/// values, leaves, and detached handles share an `Arc<AdValueRecord>` with the
+/// semantic graph and residuals.
+#[derive(Clone)]
+enum EagerValue {
+    Direct(AdValueRecord),
+    Shared(Arc<AdValueRecord>),
+}
+
+impl EagerValue {
+    fn as_retained(&self) -> &AdValueRecord {
+        match self {
+            Self::Direct(value) => value,
+            Self::Shared(value) => value,
+        }
+    }
+
+    fn to_arc(&self) -> Arc<AdValueRecord> {
+        match self {
+            Self::Direct(value) => Arc::new(value.clone()),
+            Self::Shared(value) => Arc::clone(value),
+        }
+    }
+}
+
 #[derive(Clone)]
 pub struct EagerTensor {
     pub(crate) key: ValueKey<StdTensorOp>,
     pub(crate) trace: Option<EagerTrace>,
     pub(crate) semantic: Option<SemanticValue>,
     pub(crate) requires_grad: bool,
-    grad_slot: GradSlot,
+    grad_slot: Option<GradSlot>,
     pub(crate) ctx: Arc<EagerRuntime>,
-    _record: Arc<EagerTensorRecord>,
+    value: EagerValue,
+    _record: Option<Arc<EagerTensorRecord>>,
 }
 
 impl EagerTensor {
@@ -5015,12 +5047,12 @@ impl EagerTensor {
     /// Structural ops build a new layout over this record instead of copying
     /// the payload (tenferro-rs#2779 item 2).
     pub(crate) fn retained_record(&self) -> &AdValueRecord {
-        &self._record.value
+        self.value.as_retained()
     }
 
     /// Share this value's retained container record.
     pub(crate) fn retained_record_arc(&self) -> Arc<AdValueRecord> {
-        Arc::clone(&self._record.value)
+        self.value.to_arc()
     }
 }
 
@@ -5030,7 +5062,7 @@ pub(crate) struct EagerTensorRecord {
     trace: Option<EagerTrace>,
     semantic: Option<SemanticValue>,
     requires_grad: bool,
-    grad_slot: GradSlot,
+    grad_slot: Option<GradSlot>,
     ctx: Arc<EagerRuntime>,
 }
 
@@ -5256,23 +5288,21 @@ impl EagerTensor {
             value,
             register_value,
         } = parts;
-        let grad_slot = Arc::new(Mutex::new(None));
-        let record = Arc::new(EagerTensorRecord {
-            value: Arc::clone(&value),
-            key: key.clone(),
-            trace: trace.clone(),
-            semantic: semantic.clone(),
-            requires_grad,
-            grad_slot: Arc::clone(&grad_slot),
-            ctx: Arc::clone(&ctx),
+        let grad_slot = requires_grad.then(|| Arc::new(Mutex::new(None)));
+        let record = register_value.then(|| {
+            Arc::new(EagerTensorRecord {
+                value: Arc::clone(&value),
+                key: key.clone(),
+                trace: trace.clone(),
+                semantic: semantic.clone(),
+                requires_grad,
+                grad_slot: grad_slot.clone(),
+                ctx: Arc::clone(&ctx),
+            })
         });
         // One registration and one lock acquisition for the slot and the
         // record of this value (tenferro-rs#2780 item 2).
-        ctx.register_tracked_value(
-            &key,
-            requires_grad.then_some(&grad_slot),
-            register_value.then_some(&record),
-        )?;
+        ctx.register_tracked_value(&key, grad_slot.as_ref(), record.as_ref())?;
 
         Ok(Self {
             key,
@@ -5281,13 +5311,17 @@ impl EagerTensor {
             requires_grad,
             grad_slot,
             ctx,
+            value: EagerValue::Shared(value),
             _record: record,
         })
     }
 
     pub(crate) fn new_untracked_result(ctx: Arc<EagerRuntime>, tensor: Tensor) -> Result<Self> {
-        let value = retained_record_from_tensor(tensor);
-        Ok(Self::new_untracked_value_record(ctx, value, None))
+        Ok(Self::new_untracked_direct_record(
+            ctx,
+            RetainedValue::from_tensor(tensor),
+            None,
+        ))
     }
 
     /// Wrap an already-retained container as an untracked result.
@@ -5296,9 +5330,9 @@ impl EagerTensor {
     /// instead of holding a fresh allocation (tenferro-rs#2779 item 2).
     pub(crate) fn new_untracked_retained_result(
         ctx: Arc<EagerRuntime>,
-        value: Arc<AdValueRecord>,
+        value: AdValueRecord,
     ) -> Self {
-        Self::new_untracked_value_record(ctx, value, None)
+        Self::new_untracked_direct_record(ctx, value, None)
     }
 
     pub(crate) fn new_untracked_value_result(
@@ -5320,8 +5354,26 @@ impl EagerTensor {
                 "a TensorValue could not be transferred into its allocation group",
             )
         })?;
-        let value = retained_record_from_group(group, slot, dtype);
-        Ok(Self::new_untracked_value_record(ctx, value, semantic))
+        let value = RetainedValue::from_group_parts(group, slot, dtype);
+        Ok(Self::new_untracked_direct_record(ctx, value, semantic))
+    }
+
+    fn new_untracked_direct_record(
+        ctx: Arc<EagerRuntime>,
+        value: AdValueRecord,
+        semantic: Option<SemanticValue>,
+    ) -> Self {
+        let key = eager_val_key();
+        Self {
+            key,
+            trace: None,
+            semantic,
+            requires_grad: false,
+            grad_slot: None,
+            ctx,
+            value: EagerValue::Direct(value),
+            _record: None,
+        }
     }
 
     fn new_untracked_value_record(
@@ -5330,24 +5382,15 @@ impl EagerTensor {
         semantic: Option<SemanticValue>,
     ) -> Self {
         let key = eager_val_key();
-        let grad_slot = Arc::new(Mutex::new(None));
-        let record = Arc::new(EagerTensorRecord {
-            value,
-            key: key.clone(),
-            trace: None,
-            semantic: semantic.clone(),
-            requires_grad: false,
-            grad_slot: Arc::clone(&grad_slot),
-            ctx: Arc::clone(&ctx),
-        });
         Self {
             key,
             trace: None,
             semantic,
             requires_grad: false,
-            grad_slot,
+            grad_slot: None,
             ctx,
-            _record: record,
+            value: EagerValue::Shared(value),
+            _record: None,
         }
     }
 
@@ -5372,9 +5415,10 @@ impl EagerTensor {
             trace: record.trace.clone(),
             semantic: record.semantic.clone(),
             requires_grad: record.requires_grad,
-            grad_slot: Arc::clone(&record.grad_slot),
+            grad_slot: record.grad_slot.clone(),
             ctx: Arc::clone(&record.ctx),
-            _record: record,
+            value: EagerValue::Shared(Arc::clone(&record.value)),
+            _record: Some(record),
         }
     }
 
@@ -5386,7 +5430,7 @@ impl EagerTensor {
     /// descriptor is unavailable or invalid.
     pub fn value(&self) -> Result<ValueGuard<'_>> {
         Ok(ValueGuard {
-            view: self._record.value.tensor_view()?,
+            view: self.retained_record().tensor_view()?,
         })
     }
 
@@ -5403,12 +5447,16 @@ impl EagerTensor {
         // Detaching only severs the graph, and eager values are immutable, so
         // the detached handle shares the same retained container instead of
         // copying it (tenferro-rs#2779).
-        let data = Arc::clone(&self._record.value);
-        let semantic =
-            SemanticValue::leaf(next_input_key(), data.dtype(), data.shape().len(), data);
+        let data = self.retained_record_arc();
+        let semantic = SemanticValue::leaf(
+            next_input_key(),
+            data.dtype(),
+            data.shape().len(),
+            Arc::clone(&data),
+        );
         Ok(Self::new_untracked_value_record(
             self.ctx.clone(),
-            Arc::clone(&self._record.value),
+            data,
             Some(semantic),
         ))
     }
@@ -5418,7 +5466,7 @@ impl EagerTensor {
             crate::eager_materialization::count_duplicate_value_in_session(&tensor);
             tensor
         } else {
-            let read = self._record.value.tensor_read()?;
+            let read = self.retained_record().tensor_read()?;
             crate::eager_materialization::to_contiguous_read(session, read)?
         };
         Ok(tensor)
@@ -5482,35 +5530,34 @@ impl EagerTensor {
     /// # Ok::<(), tenferro_ad::Error>(())
     /// ```
     pub fn into_value(self) -> std::result::Result<Tensor, IntoValueError<Self>> {
-        if Arc::strong_count(&self._record) != 1 {
+        if let Some(record) = &self._record
+            && Arc::strong_count(record) != 1
+        {
             return Err(IntoValueError::NotUnique(self));
         }
         let Self {
-            _record,
-            semantic: outer_semantic,
-            ..
-        } = self;
-        drop(outer_semantic);
-        let record = match Arc::try_unwrap(_record) {
-            Ok(record) => record,
-            Err(record) => return Err(IntoValueError::NotUnique(Self::from_record(record))),
-        };
-        let EagerTensorRecord {
-            value,
             key,
             trace,
             semantic,
             requires_grad,
             grad_slot,
             ctx,
-        } = record;
-        // The semantic leaf holds a clone of the same retained container, so
-        // the state that forces a refusal comes first: a recorded operation
-        // holds this leaf's node, and a loss recorded before the refusal
-        // identifies its leaf by node. A rebuilt node would cut `backward` off
-        // from it.
-        if semantic.as_ref().is_some_and(SemanticValue::node_is_shared) {
-            let record = Arc::new(EagerTensorRecord {
+            value,
+            _record,
+        } = self;
+
+        if let Some(record) = _record {
+            drop(value);
+            drop(semantic);
+            drop(trace);
+            drop(grad_slot);
+            drop(ctx);
+            drop(key);
+            let record = match Arc::try_unwrap(record) {
+                Ok(record) => record,
+                Err(record) => return Err(IntoValueError::NotUnique(Self::from_record(record))),
+            };
+            let EagerTensorRecord {
                 value,
                 key,
                 trace,
@@ -5518,44 +5565,118 @@ impl EagerTensor {
                 requires_grad,
                 grad_slot,
                 ctx,
-            });
-            return Err(IntoValueError::NotUnique(Self::from_rebuilt_record(record)));
+            } = record;
+            // The semantic leaf holds a clone of the same retained container, so
+            // the state that forces a refusal comes first: a recorded operation
+            // holds this leaf's node, and a loss recorded before the refusal
+            // identifies its leaf by node. A rebuilt node would cut `backward` off
+            // from it.
+            if semantic.as_ref().is_some_and(SemanticValue::node_is_shared) {
+                let record = Arc::new(EagerTensorRecord {
+                    value,
+                    key,
+                    trace,
+                    semantic,
+                    requires_grad,
+                    grad_slot,
+                    ctx,
+                });
+                return Err(IntoValueError::NotUnique(Self::from_rebuilt_record(record)));
+            }
+            // Drop the leaf's own share of the container before asking for unique
+            // ownership; the rebuilt handle keeps the same node identity.
+            let leaf_parts = semantic.as_ref().and_then(SemanticValue::leaf_parts);
+            drop(semantic);
+            let rebuild = |retained: Arc<RetainedValue>| {
+                let semantic = leaf_parts
+                    .map(|parts| SemanticValue::leaf_from_parts(parts, Arc::clone(&retained)));
+                Arc::new(EagerTensorRecord {
+                    value: retained,
+                    key,
+                    trace,
+                    semantic,
+                    requires_grad,
+                    grad_slot,
+                    ctx,
+                })
+            };
+            let retained = match Arc::try_unwrap(value) {
+                Ok(retained) => retained,
+                Err(retained) => {
+                    return Err(IntoValueError::NotUnique(Self::from_rebuilt_record(
+                        rebuild(retained),
+                    )));
+                }
+            };
+            return match retained.try_into_tensor() {
+                Ok(tensor) => Ok(tensor),
+                Err(RetainedIntoError::Shared(retained)) => Err(IntoValueError::NotUnique(
+                    Self::from_rebuilt_record(rebuild(Arc::new(retained))),
+                )),
+                Err(RetainedIntoError::Extract {
+                    value: retained,
+                    error,
+                }) => Err(IntoValueError::Extract {
+                    value: Self::from_rebuilt_record(rebuild(Arc::new(retained))),
+                    error,
+                }),
+            };
         }
-        // Drop the leaf's own share of the container before asking for unique
-        // ownership; the rebuilt handle keeps the same node identity.
-        let leaf_parts = semantic.as_ref().and_then(SemanticValue::leaf_parts);
-        drop(semantic);
-        let rebuild = |retained: Arc<RetainedValue>| {
-            let semantic = leaf_parts
-                .map(|parts| SemanticValue::leaf_from_parts(parts, Arc::clone(&retained)));
-            Arc::new(EagerTensorRecord {
-                value: retained,
+
+        if semantic.as_ref().is_some_and(SemanticValue::node_is_shared) {
+            return Err(IntoValueError::NotUnique(Self {
                 key,
                 trace,
                 semantic,
                 requires_grad,
                 grad_slot,
                 ctx,
-            })
+                value,
+                _record: None,
+            }));
+        }
+        let leaf_parts = semantic.as_ref().and_then(SemanticValue::leaf_parts);
+        drop(semantic);
+        let rebuild = |value: EagerValue| {
+            let semantic =
+                leaf_parts.map(|parts| SemanticValue::leaf_from_parts(parts, value.to_arc()));
+            Self {
+                key,
+                trace,
+                semantic,
+                requires_grad,
+                grad_slot,
+                ctx,
+                value,
+                _record: None,
+            }
         };
-        let retained = match Arc::try_unwrap(value) {
-            Ok(retained) => retained,
-            Err(retained) => {
-                return Err(IntoValueError::NotUnique(Self::from_rebuilt_record(
-                    rebuild(retained),
-                )));
+        let (retained, was_shared) = match value {
+            EagerValue::Direct(retained) => (retained, false),
+            EagerValue::Shared(arc) => match Arc::try_unwrap(arc) {
+                Ok(retained) => (retained, true),
+                Err(arc) => {
+                    return Err(IntoValueError::NotUnique(rebuild(EagerValue::Shared(arc))))
+                }
+            },
+        };
+        let wrap = |retained: RetainedValue| {
+            if was_shared {
+                EagerValue::Shared(Arc::new(retained))
+            } else {
+                EagerValue::Direct(retained)
             }
         };
         match retained.try_into_tensor() {
             Ok(tensor) => Ok(tensor),
-            Err(RetainedIntoError::Shared(retained)) => Err(IntoValueError::NotUnique(
-                Self::from_rebuilt_record(rebuild(Arc::new(retained))),
-            )),
+            Err(RetainedIntoError::Shared(retained)) => {
+                Err(IntoValueError::NotUnique(rebuild(wrap(retained))))
+            }
             Err(RetainedIntoError::Extract {
                 value: retained,
                 error,
             }) => Err(IntoValueError::Extract {
-                value: Self::from_rebuilt_record(rebuild(Arc::new(retained))),
+                value: rebuild(wrap(retained)),
                 error,
             }),
         }
@@ -5564,13 +5685,13 @@ impl EagerTensor {
     /// Return this tensor's scalar dtype without materializing through
     /// [`value`](Self::value).
     pub fn dtype(&self) -> DType {
-        self._record.value.dtype()
+        self.retained_record().dtype()
     }
 
     /// Return this tensor's logical shape without materializing through
     /// [`value`](Self::value).
     pub fn shape(&self) -> &[usize] {
-        self._record.value.shape()
+        self.retained_record().shape()
     }
 
     /// Borrow this tensor value as a [`TensorRead`].
@@ -5584,8 +5705,7 @@ impl EagerTensor {
     /// Panics if a validated eager value record becomes unavailable, which
     /// indicates an internal invariant violation.
     pub fn tensor_read(&self) -> TensorRead<'_> {
-        self._record
-            .value
+        self.retained_record()
             .tensor_read()
             .expect("validated eager value record")
     }
@@ -5622,7 +5742,10 @@ impl EagerTensor {
     /// Returns [`Error::RuntimeState`] if the gradient slot is poisoned or no
     /// longer available.
     pub fn grad(&self) -> Result<Option<GradientValue>> {
-        self.grad_slot
+        let Some(grad_slot) = self.grad_slot.as_ref() else {
+            return Ok(None);
+        };
+        grad_slot
             .lock()
             .map_err(|_| {
                 Error::runtime_state(
@@ -5669,7 +5792,10 @@ impl EagerTensor {
     ///
     /// Returns [`Error::RuntimeState`] if the gradient slot lock is poisoned.
     pub fn clear_grad(&self) -> Result<()> {
-        *self.grad_slot.lock().map_err(|_| {
+        let Some(grad_slot) = self.grad_slot.as_ref() else {
+            return Ok(());
+        };
+        *grad_slot.lock().map_err(|_| {
             Error::runtime_state(
                 "eager_gradient_slot",
                 ErrorPhase::Execution,
