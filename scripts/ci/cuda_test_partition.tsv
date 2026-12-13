@@ -1323,6 +1323,7 @@ host	tenferro-gpu	cuda::cutensor::workspace::tests::without_a_recommendation_the
 host	tenferro-gpu	cuda::cutensor::workspace::tests::without_a_recommendation_or_a_minimum_the_plan_is_refused
 host	tenferro-gpu	cuda::cutensor::workspace::tests::a_recommendation_above_the_available_memory_takes_what_is_available_but_never_under_the_minimum
 host	tenferro-gpu	cuda::cutensor::workspace::tests::the_available_memory_is_the_pools_idle_bytes_plus_the_devices_free_bytes
+host	tenferro-gpu	cuda::cutensor::workspace::tests::available_bytes_after_reserve_subtracts_deferred_output_bytes
 host	tenferro-gpu	cuda::cutensor::workspace::tests::each_fallback_is_counted_under_its_condition_and_a_plain_plan_is_not
 host	tenferro-gpu	cuda::cutensor::workspace::tests::the_trace_line_names_the_variable_the_condition_and_every_number
 host	tenferro-gpu	cuda::cutensor::workspace::tests::a_call_borrows_the_plans_reported_requirement_instead_of_the_estimated_limit

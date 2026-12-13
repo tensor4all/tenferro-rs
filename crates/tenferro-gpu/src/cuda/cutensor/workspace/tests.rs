@@ -4,8 +4,8 @@ use std::cell::RefCell;
 use std::rc::Rc;
 
 use super::{
-    available_bytes, call_bytes, plan_limit, run_with_workspace, run_with_workspace_then_output,
-    trace_line, Fallback, FallbackLog, Limit, WorkspacePool,
+    available_bytes, available_bytes_after_reserve, call_bytes, plan_limit, run_with_workspace,
+    run_with_workspace_then_output, trace_line, Fallback, FallbackLog, Limit, WorkspacePool,
 };
 use crate::cuda::pool_trace::Counters;
 
@@ -329,6 +329,29 @@ fn the_available_memory_is_the_pools_idle_bytes_plus_the_devices_free_bytes() {
     );
     // An unreadable device leaves the amount unknown.
     assert_eq!(available_bytes(&counters(1_000, 300, None)), None);
+}
+
+#[test]
+fn available_bytes_after_reserve_subtracts_deferred_output_bytes() {
+    let counters = Counters {
+        reserved_bytes: 20_000,
+        used_bytes: 8_000,
+        device_free_bytes: Some(50_000),
+        device_total_bytes: Some(80_000),
+    };
+    // idle = 12_000, device_free = 50_000 => available = 62_000.
+    assert_eq!(available_bytes_after_reserve(&counters, 0), Some(62_000));
+    assert_eq!(
+        available_bytes_after_reserve(&counters, 8_000),
+        Some(54_000)
+    );
+    assert_eq!(available_bytes_after_reserve(&counters, 100_000), Some(0));
+
+    let unknown_device = Counters {
+        device_free_bytes: None,
+        ..counters
+    };
+    assert_eq!(available_bytes_after_reserve(&unknown_device, 8_000), None);
 }
 
 #[test]

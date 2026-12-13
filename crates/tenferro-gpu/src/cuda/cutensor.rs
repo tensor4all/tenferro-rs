@@ -1597,8 +1597,7 @@ impl Cutensor {
             super::pool_trace::counters(&self.runtime).map_err(|error| GpuError::Unavailable {
                 detail: error.to_string(),
             })?;
-        let available = workspace::available_bytes(&counters)
-            .map(|bytes| bytes.saturating_sub(pending_output_bytes));
+        let available = workspace::available_bytes_after_reserve(&counters, pending_output_bytes);
         let limit = {
             // SAFETY: descriptors and the operation descriptor are created from the
             // caller's signature and destroyed with the cached plan; the raw scope

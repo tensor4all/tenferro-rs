@@ -76,6 +76,19 @@ pub(crate) fn available_bytes(counters: &super::super::pool_trace::Counters) -> 
         .map(|device_free| device_free.saturating_add(idle))
 }
 
+/// Memory available for the contraction workspace when `deferred_output_bytes` of output
+/// storage has not yet been allocated (`0` when the destination is already allocated).
+///
+/// Subtracting `deferred_output_bytes` keeps a cold plan's workspace budget aligned with
+/// planning after the destination was allocated, so the chosen workspace still leaves room
+/// for the output allocation that immediately follows (#2998, #3030).
+pub(crate) fn available_bytes_after_reserve(
+    counters: &super::super::pool_trace::Counters,
+    deferred_output_bytes: u64,
+) -> Option<u64> {
+    available_bytes(counters).map(|bytes| bytes.saturating_sub(deferred_output_bytes))
+}
+
 /// The limit for a plan whose recommendation is `recommended` (`Err` with the library's answer
 /// when it could not be estimated), whose minimum `minimum` estimates on demand, with
 /// `available` bytes the pool and the device could supply when the plan is built.
