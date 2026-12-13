@@ -26,8 +26,6 @@ tenferro_cpu::contraction::take_last_dot_route
 tenferro_cpu::contraction::take_last_plan_route
 tenferro_cpu::contraction::workspaces::ContractionWorkspaces
 tenferro_cpu::cpu_provider_id
-tenferro_cpu::dot_runtime::validate_cpu_host_read
-tenferro_cpu::dot_runtime::validate_cpu_host_write
 tenferro_cpu::engine::CpuEngine::clear_runtime_caches
 tenferro_cpu::engine::CpuEngine::fft_provider
 tenferro_cpu::engine::CpuEngine::runtime_cache_stats
@@ -48,7 +46,6 @@ tenferro_cpu::provider::with_materialized_tensor_read
 tenferro_cpu::use:contraction::ContractionWorkspaces
 tenferro_cpu::use:contraction::take_last_plan_route
 tenferro_cpu::use:contraction::{take_last_dot_route,DotRoute}
-tenferro_cpu::use:dot_runtime::{validate_cpu_host_read,validate_cpu_host_write}
 tenferro_cpu::use:gemm::GemmAnalysisCache
 tenferro_cpu::use:provider::{reshape_tensor,with_materialized_tensor_read}
 tenferro_cpu::with_cpu_engine

@@ -186,22 +186,6 @@ files = [
 ]
 
 [[allow]]
-item = "tenferro_cpu::validate_cpu_host_read"
-removed_by = "unassigned"
-reason = "`#[doc(hidden)]` item outside `tenferro-gpu`, not in #2694's table; found by this gate."
-files = [
-    "crates/tenferro-einsum/src/cpu_concrete.rs",
-]
-
-[[allow]]
-item = "tenferro_cpu::validate_cpu_host_write"
-removed_by = "unassigned"
-reason = "`#[doc(hidden)]` item outside `tenferro-gpu`, not in #2694's table; found by this gate."
-files = [
-    "crates/tenferro-einsum/src/cpu_concrete.rs",
-]
-
-[[allow]]
 item = "tenferro_cpu::with_borrowed_cpu_engine"
 removed_by = "unassigned"
 reason = "`#[doc(hidden)]` item outside `tenferro-gpu`, not in #2694's table; found by this gate."
