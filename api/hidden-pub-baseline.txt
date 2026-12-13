@@ -312,13 +312,10 @@ tenferro_tensor::backend::ElementwiseFusionInst
 tenferro_tensor::backend::ElementwiseFusionPlan
 tenferro_tensor::backend::ElementwiseReadOp::arity
 tenferro_tensor::backend::ElementwiseReadOp::label
-tenferro_tensor::backend::SessionCachedDot::dot_general_cached
 tenferro_tensor::backend::SessionCachedDot::dot_general_read_cached
-tenferro_tensor::backend::SessionCachedDot::dot_general_with_conj_cached
 tenferro_tensor::backend::SessionCachedDot::dot_general_with_conj_read_cached
 tenferro_tensor::backend::TensorBackendOps
 tenferro_tensor::backend::TensorDot::dot_general_read
-tenferro_tensor::backend::TensorDot::dot_general_with_conj
 tenferro_tensor::backend::TensorDot::dot_general_with_conj_read
 tenferro_tensor::backend::TensorFusion::execute_broadcast_multiply
 tenferro_tensor::backend::TensorFusion::execute_broadcast_multiply_value

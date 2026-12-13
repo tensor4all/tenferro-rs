@@ -731,9 +731,9 @@ fn cpu_provider_dispatch_has_no_runtime_registry_lookup_or_legacy_staging() {
         "dot_general_read",
         "dot_general_read_into",
         "dot_general_read_into_accum",
-        "dot_general_with_conj",
-        "dot_general_cached",
-        "dot_general_with_conj_cached",
+        "dot_general_with_conj_read",
+        "dot_general_read_cached",
+        "dot_general_with_conj_read_cached",
         "dot_general_read_into_accum_cached",
     ] {
         let body = rust_function_body(exec_session, function)

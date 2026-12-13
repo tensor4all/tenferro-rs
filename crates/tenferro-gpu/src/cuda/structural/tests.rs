@@ -3,9 +3,8 @@
 use super::super::structural::element_count;
 use crate::cuda::{download_tensor, gpu_available, upload_tensor, CudaDeviceId, CudaEngine};
 use tenferro_tensor::{
-    ElementwiseReadOp, Engine as _, PadConfig, SliceConfig, Tensor, TensorElementwise as _,
-    TensorIndexing, TensorRead, TensorStructural, TensorView, TensorViewMut, TensorWrite,
-    TypedTensorViewMut,
+    ElementwiseReadOp, PadConfig, SliceConfig, Tensor, TensorElementwise as _, TensorIndexing,
+    TensorRead, TensorStructural, TensorView, TensorViewMut, TensorWrite, TypedTensorViewMut,
 };
 
 /// The counter the absence test reads is live: the zeroing allocator does move it.

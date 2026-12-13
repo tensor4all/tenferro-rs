@@ -295,15 +295,26 @@ The engine uses `last_use` metadata to reclaim buffers via
 - reductions
 - `dot_general`
 - indexing ops
-- `to_contiguous_read` and the caller-output `_into` forms
+- `to_contiguous_read` and the caller-output `_read_into` forms
 - `download_to_host` / `upload_host_tensor`
 - `reclaim_buffer`
 
-Each indexing and structural operation also has a `*_read` entry that takes
-`TensorRead` operands. A backend whose kernel reads strided input overrides it so
-a borrowed view is consumed in place; the CPU engine does this for every such
-entry. A default that cannot do that passes an owned tensor straight to the
-owned-input method and stages only a borrowed view through `to_contiguous_read`.
+Each operation has one backend hook, and it takes `TensorRead` operands: an
+owned tensor reaches it through the metadata-only `TensorRead::from_tensor`.
+There are no owned-input twins (`slice`/`slice_read`, `add_into`/`add_read_into`,
+`dot_general_cached`/`dot_general_read_cached`, owned `cast`/`convert`) and no
+staging default: the indexing and structural `*_read` hooks (`gather_read`,
+which lives on `TensorIndexing`, through `reverse_read`, plus `cast_read`,
+`extract_diagonal_read`, `embed_diagonal_read`, `tril_read` and `triu_read`) are
+required, so a backend reads a borrowed view in place or documents the copy it
+makes (#2223). The CPU engine reads every such view in place. The few provided
+hooks are `rem_read`, an optional capability whose default refuses with
+`Unsupported`, `convert_read` (lattice check, then `cast_read`),
+`dot_general_with_conj_read`, which conjugates the flagged operand through
+`conj_read` and contracts through `dot_general_read`, and the `SessionCachedDot`
+read hooks, which ignore the slot and call the uncached read hook. Error op
+labels use the base operation name (`"rem"`, `"dot_general_with_conj"`), never
+the `_read` hook name.
 `tenferro_gpu::cuda::CudaEngine` overrides the entries whose catalogue kernel
 addresses the operand's own layout (offset, strided and negative-stride
 regions); the entries that still resolve a compact copy document that boundary

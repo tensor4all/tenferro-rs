@@ -112,12 +112,24 @@ fn inner_fresh_backend_cache(
     let mut env = scalar_one();
     for (bra_core, ket_core) in bra.iter().zip(ket) {
         let tmp = run(backend, |__s| {
-            __s.dot_general_with_conj(&env, bra_core, &configs.env_bra, false, true)
+            __s.dot_general_with_conj_read(
+                tenferro_tensor::TensorRead::from_tensor(&env),
+                tenferro_tensor::TensorRead::from_tensor(bra_core),
+                &configs.env_bra,
+                false,
+                true,
+            )
         })
         .unwrap()
         .expect("environment and conjugated bra contraction should succeed");
         env = run(backend, |__s| {
-            __s.dot_general_with_conj(&tmp, ket_core, &configs.tmp_ket, false, false)
+            __s.dot_general_with_conj_read(
+                tenferro_tensor::TensorRead::from_tensor(&tmp),
+                tenferro_tensor::TensorRead::from_tensor(ket_core),
+                &configs.tmp_ket,
+                false,
+                false,
+            )
         })
         .unwrap()
         .expect("normal ket contraction should succeed");
@@ -135,10 +147,10 @@ fn inner_persistent_backend_cache(
     let mut env = scalar_one();
     for (site, (bra_core, ket_core)) in bra.iter().zip(ket).enumerate() {
         let tmp = run(backend, |__s| {
-            __s.dot_general_with_conj_cached(
+            __s.dot_general_with_conj_read_cached(
                 Some(2 * site),
-                &env,
-                bra_core,
+                tenferro_tensor::TensorRead::from_tensor(&env),
+                tenferro_tensor::TensorRead::from_tensor(bra_core),
                 &configs.env_bra,
                 false,
                 true,
@@ -147,10 +159,10 @@ fn inner_persistent_backend_cache(
         .unwrap()
         .expect("environment and conjugated bra contraction should succeed");
         env = run(backend, |__s| {
-            __s.dot_general_with_conj_cached(
+            __s.dot_general_with_conj_read_cached(
                 Some(2 * site + 1),
-                &tmp,
-                ket_core,
+                tenferro_tensor::TensorRead::from_tensor(&tmp),
+                tenferro_tensor::TensorRead::from_tensor(ket_core),
                 &configs.tmp_ket,
                 false,
                 false,
@@ -172,18 +184,18 @@ fn inner_single_exec_session(
     let mut env = scalar_one();
     run(backend, |exec| {
         for (site, (bra_core, ket_core)) in bra.iter().zip(ket).enumerate() {
-            let tmp = exec.dot_general_with_conj_cached(
+            let tmp = exec.dot_general_with_conj_read_cached(
                 Some(2 * site),
-                &env,
-                bra_core,
+                tenferro_tensor::TensorRead::from_tensor(&env),
+                tenferro_tensor::TensorRead::from_tensor(bra_core),
                 &configs.env_bra,
                 false,
                 true,
             )?;
-            env = exec.dot_general_with_conj_cached(
+            env = exec.dot_general_with_conj_read_cached(
                 Some(2 * site + 1),
-                &tmp,
-                ket_core,
+                tenferro_tensor::TensorRead::from_tensor(&tmp),
+                tenferro_tensor::TensorRead::from_tensor(ket_core),
                 &configs.tmp_ket,
                 false,
                 false,

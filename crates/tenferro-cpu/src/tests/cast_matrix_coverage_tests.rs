@@ -21,7 +21,10 @@ fn cast_matrix_covers_every_preset_pair() {
         for to in dtypes {
             // A pair the matrix covers returns a tensor of the requested dtype; one it does not
             // returns a typed error. Both are outcomes this table owns.
-            match crate::test_support::on_engine(&mut backend, |__s| __s.cast(&input, to)).unwrap()
+            match crate::test_support::on_engine(&mut backend, |__s| {
+                __s.cast_read(TensorRead::from_tensor(&input), to)
+            })
+            .unwrap()
             {
                 Ok(out) => assert_eq!(out.dtype(), to),
                 Err(_) => continue,
@@ -144,7 +147,9 @@ fn cast_read_matches_cast_on_every_view_layout_without_staging() {
             // The reference is the read's own compaction followed by the owned cast: the
             // path this change replaces.
             let staged = backend.to_contiguous_read(read.clone()).unwrap();
-            let want = backend.cast(&staged, to).unwrap();
+            let want = backend
+                .cast_read(TensorRead::from_tensor(&staged), to)
+                .unwrap();
             assert_same_cast(&got, &want);
         }
     }
@@ -164,7 +169,9 @@ fn cast_read_refuses_the_values_cast_refuses() {
                 .tensor_view()
                 .expect("the scalar value always has the requested view"),
         );
-        let owned_error = backend.cast(&owned, DType::I32).unwrap_err();
+        let owned_error = backend
+            .cast_read(TensorRead::from_tensor(&owned), DType::I32)
+            .unwrap_err();
         let read_error = backend.cast_read(read, DType::I32).unwrap_err();
         assert_eq!(
             std::mem::discriminant(&owned_error),
@@ -185,7 +192,9 @@ fn a_nan_outside_the_view_does_not_refuse_the_cast() {
     );
 
     assert!(
-        backend.cast(&source, DType::I32).is_err(),
+        backend
+            .cast_read(TensorRead::from_tensor(&source), DType::I32)
+            .is_err(),
         "the owned cast reads the NaN"
     );
     let out = backend
@@ -270,7 +279,9 @@ fn convert_read_removes_the_staging_copy_of_a_view_operand() {
 
     let before = backend.resources.read_stagings();
     let staged = backend.to_contiguous_read(view.clone()).unwrap();
-    let _ = backend.cast(&staged, DType::F32).unwrap();
+    let _ = backend
+        .cast_read(TensorRead::from_tensor(&staged), DType::F32)
+        .unwrap();
     assert_eq!(
         backend.resources.read_stagings(),
         before + 1,

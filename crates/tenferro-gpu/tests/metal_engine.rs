@@ -519,7 +519,9 @@ fn a_same_dtype_cast_is_an_exact_copy() {
     let shared = context
         .upload(TensorRead::from_tensor(&host_f32(513)))
         .expect("upload");
-    let cast = engine.cast(&shared, DType::F32).expect("a same-dtype cast");
+    let cast = engine
+        .cast_read(TensorRead::from_tensor(&shared), DType::F32)
+        .expect("a same-dtype cast");
     assert_ne!(allocation(&cast), allocation(&shared), "a cast allocates");
     let back = context
         .download(TensorRead::from_tensor(&cast))
@@ -535,7 +537,7 @@ fn a_cross_dtype_cast_is_refused() {
         .upload(TensorRead::from_tensor(&host_f32(4)))
         .expect("upload");
     let error = engine
-        .cast(&shared, DType::F64)
+        .cast_read(TensorRead::from_tensor(&shared), DType::F64)
         .expect_err("a cross-dtype cast has no Metal entry");
     assert!(
         matches!(error, Error::UnsupportedDTypeConversion { .. }),
@@ -562,9 +564,9 @@ fn the_in_place_form_overwrites_a_caller_owned_output() {
         .upload(TensorRead::from_tensor(&host_f32(len)))
         .expect("upload");
     engine
-        .add_into(
-            &left,
-            &right,
+        .add_read_into(
+            TensorRead::from_tensor(&left),
+            TensorRead::from_tensor(&right),
             tenferro_tensor::TensorWrite::from_tensor(&mut output),
         )
         .expect("add into a caller-owned output");

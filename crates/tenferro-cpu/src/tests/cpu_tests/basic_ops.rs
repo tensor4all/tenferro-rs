@@ -1210,8 +1210,8 @@ fn test_slice() {
     );
     let mut backend = crate::CpuEngine::serial();
     let out = crate::test_support::on_engine(&mut backend, |__s| {
-        __s.slice(
-            &input,
+        __s.slice_read(
+            TensorRead::from_tensor(&input),
             &SliceConfig {
                 starts: vec![1, 1],
                 limits: vec![3, 3],
@@ -1235,9 +1235,11 @@ fn test_reverse_axis_zero() {
         TypedTensor::from_vec_col_major(vec![2, 3], vec![1.0, 2.0, 3.0, 4.0, 5.0, 6.0]).unwrap(),
     );
     let mut backend = crate::CpuEngine::serial();
-    let out = crate::test_support::on_engine(&mut backend, |__s| __s.reverse(&input, &[0]))
-        .unwrap()
-        .unwrap();
+    let out = crate::test_support::on_engine(&mut backend, |__s| {
+        __s.reverse_read(TensorRead::from_tensor(&input), &[0])
+    })
+    .unwrap()
+    .unwrap();
 
     assert_eq!(out.shape(), &[2, 3]);
     assert_eq!(get_f64(&out, &[0, 0]), 2.0);
@@ -1253,9 +1255,11 @@ fn test_reverse_accepts_i64_data_tensor() {
     let input = Tensor::from_vec_col_major(vec![3], vec![1_i64, 2, 3]).unwrap();
     let mut backend = crate::CpuEngine::serial();
 
-    let out = crate::test_support::on_engine(&mut backend, |__s| __s.reverse(&input, &[0]))
-        .unwrap()
-        .unwrap();
+    let out = crate::test_support::on_engine(&mut backend, |__s| {
+        __s.reverse_read(TensorRead::from_tensor(&input), &[0])
+    })
+    .unwrap()
+    .unwrap();
 
     assert_eq!(out.dtype(), DType::I64);
     assert_eq!(out.shape(), &[3]);
@@ -1389,9 +1393,11 @@ fn test_reverse_axis_out_of_bounds_returns_error() {
     );
     let mut backend = crate::CpuEngine::serial();
 
-    let err = crate::test_support::on_engine(&mut backend, |__s| __s.reverse(&input, &[1]))
-        .unwrap()
-        .unwrap_err();
+    let err = crate::test_support::on_engine(&mut backend, |__s| {
+        __s.reverse_read(TensorRead::from_tensor(&input), &[1])
+    })
+    .unwrap()
+    .unwrap_err();
 
     assert!(matches!(
         err,
@@ -1412,7 +1418,11 @@ fn test_gather_rejects_fractional_float_indices() {
     let mut backend = crate::CpuEngine::serial();
 
     let err = crate::test_support::on_engine(&mut backend, |__s| {
-        __s.gather(&operand, &start_indices, &simple_gather_config())
+        __s.gather_read(
+            TensorRead::from_tensor(&operand),
+            TensorRead::from_tensor(&start_indices),
+            &simple_gather_config(),
+        )
     })
     .unwrap()
     .unwrap_err();
@@ -1437,7 +1447,11 @@ fn test_gather_rejects_complex_indices() {
     let mut backend = crate::CpuEngine::serial();
 
     let err = crate::test_support::on_engine(&mut backend, |__s| {
-        __s.gather(&operand, &start_indices, &simple_gather_config())
+        __s.gather_read(
+            TensorRead::from_tensor(&operand),
+            TensorRead::from_tensor(&start_indices),
+            &simple_gather_config(),
+        )
     })
     .unwrap()
     .unwrap_err();
@@ -1460,7 +1474,11 @@ fn test_dynamic_slice_rejects_oversized_window() {
     let mut backend = crate::CpuEngine::serial();
 
     let err = crate::test_support::on_engine(&mut backend, |__s| {
-        __s.dynamic_slice(&input, &starts, &[3])
+        __s.dynamic_slice_read(
+            TensorRead::from_tensor(&input),
+            TensorRead::from_tensor(&starts),
+            &[3],
+        )
     })
     .unwrap()
     .unwrap_err();
@@ -1485,7 +1503,11 @@ fn test_large_float_index_outside_exact_integer_range_returns_error() {
     let mut backend = crate::CpuEngine::serial();
 
     let err = crate::test_support::on_engine(&mut backend, |__s| {
-        __s.gather(&operand, &start_indices, &simple_gather_config())
+        __s.gather_read(
+            TensorRead::from_tensor(&operand),
+            TensorRead::from_tensor(&start_indices),
+            &simple_gather_config(),
+        )
     })
     .unwrap()
     .unwrap_err();
@@ -1507,8 +1529,8 @@ fn test_invalid_slice_config_returns_error() {
     let mut backend = crate::CpuEngine::serial();
 
     let err = crate::test_support::on_engine(&mut backend, |__s| {
-        __s.slice(
-            &input,
+        __s.slice_read(
+            TensorRead::from_tensor(&input),
             &SliceConfig {
                 starts: vec![0, 0, 0],
                 limits: vec![2, 2],
@@ -1529,8 +1551,8 @@ fn test_invalid_pad_config_returns_error() {
     let mut backend = crate::CpuEngine::serial();
 
     let err = crate::test_support::on_engine(&mut backend, |__s| {
-        __s.pad(
-            &input,
+        __s.pad_read(
+            TensorRead::from_tensor(&input),
             &PadConfig {
                 edge_padding_low: vec![0],
                 edge_padding_high: vec![0, 0],
@@ -1559,7 +1581,11 @@ fn test_gather_rejects_malformed_offset_dims() {
     };
 
     let err = crate::test_support::on_engine(&mut backend, |__s| {
-        __s.gather(&operand, &start_indices, &config)
+        __s.gather_read(
+            TensorRead::from_tensor(&operand),
+            TensorRead::from_tensor(&start_indices),
+            &config,
+        )
     })
     .unwrap()
     .unwrap_err();
@@ -1583,7 +1609,12 @@ fn test_scatter_rejects_update_window_dim_out_of_bounds() {
     };
 
     let err = crate::test_support::on_engine(&mut backend, |__s| {
-        __s.scatter(&operand, &scatter_indices, &updates, &config)
+        __s.scatter_read(
+            TensorRead::from_tensor(&operand),
+            TensorRead::from_tensor(&scatter_indices),
+            TensorRead::from_tensor(&updates),
+            &config,
+        )
     })
     .unwrap()
     .unwrap_err();
@@ -1612,7 +1643,12 @@ fn test_scatter_rejects_too_many_update_window_dims() {
     };
 
     let err = crate::test_support::on_engine(&mut backend, |__s| {
-        __s.scatter(&operand, &scatter_indices, &updates, &config)
+        __s.scatter_read(
+            TensorRead::from_tensor(&operand),
+            TensorRead::from_tensor(&scatter_indices),
+            TensorRead::from_tensor(&updates),
+            &config,
+        )
     })
     .unwrap()
     .unwrap_err();
@@ -1632,9 +1668,14 @@ fn test_concatenate_axis_zero() {
         TypedTensor::from_vec_col_major(vec![2, 3], vec![7.0, 8.0, 9.0, 10.0, 11.0, 12.0]).unwrap(),
     );
     let mut backend = crate::CpuEngine::serial();
-    let out = crate::test_support::on_engine(&mut backend, |__s| __s.concatenate(&[&lhs, &rhs], 0))
-        .unwrap()
-        .unwrap();
+    let out = crate::test_support::on_engine(&mut backend, |__s| {
+        __s.concatenate_read(
+            &[TensorRead::from_tensor(&lhs), TensorRead::from_tensor(&rhs)],
+            0,
+        )
+    })
+    .unwrap()
+    .unwrap();
 
     assert_eq!(out.shape(), &[4, 3]);
     assert_eq!(get_f64(&out, &[0, 0]), 1.0);

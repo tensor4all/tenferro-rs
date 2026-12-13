@@ -32,7 +32,7 @@ mod cuda {
         let (domain, allocation) = identity(&input);
 
         let duplicate = backend
-            .run(|session| session.cast(&input, DType::F32)).unwrap()
+            .run(|session| session.cast_read(tenferro_tensor::TensorRead::from_tensor(&input), DType::F32)).unwrap()
             .unwrap();
 
         let (duplicate_domain, duplicate_allocation) = identity(&duplicate);
@@ -56,7 +56,7 @@ mod cuda {
         let (domain, allocation) = identity(&input);
 
         let converted = backend
-            .run(|session| session.cast(&input, DType::F64))
+            .run(|session| session.cast_read(tenferro_tensor::TensorRead::from_tensor(&input), DType::F64))
             .unwrap()
             .unwrap();
 
@@ -106,7 +106,7 @@ mod cuda {
 
         let (source_domain, source_allocation) = identity(&materialized);
         let duplicate = backend
-            .run(|session| session.cast(&materialized, DType::F32))
+            .run(|session| session.cast_read(tenferro_tensor::TensorRead::from_tensor(&materialized), DType::F32))
             .unwrap()
             .unwrap();
         let (duplicate_domain, duplicate_allocation) = identity(&duplicate);

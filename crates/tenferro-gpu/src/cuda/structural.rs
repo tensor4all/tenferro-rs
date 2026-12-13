@@ -1570,6 +1570,54 @@ impl CudaEngine {
     }
 }
 
+impl CudaEngine {
+    /// Cast a compact device tensor through the flat `Convert` entry.
+    ///
+    /// [`TensorStructural::cast_read`] stages a borrowed view into a compact copy
+    /// first; this is the one body both inputs reach (#2223).
+    fn cast_compact(&mut self, input: &Tensor, to: DType) -> crate::Result<Tensor> {
+        self.ensure_healthy()
+            .map_err(|error| crate::Error::runtime_state("cast", error.to_string()))?;
+        if is_host(input) {
+            return Err(crate::Error::unsupported(
+                "cast",
+                "a host tensor would need an implicit transfer",
+            ));
+        }
+        let from = input.dtype();
+        let shape = input.shape().to_vec();
+        let len = i64::try_from(element_count(&shape)?)
+            .map_err(|_| crate::Error::unsupported("cast", "the element count exceeds i64"))?;
+        if from == to {
+            // The conversion entry is defined for dtype changes only: `plan_convert` refuses equal
+            // dtypes. A same-dtype cast is the explicit duplicate the caller asked for, so it takes
+            // the copy route and still hands back fresh storage with its own identity.
+            return self.copy_to_fresh(input, shape, "cast");
+        }
+        let (kernel_from, kernel_to) = (kernel_dtype(from, "cast")?, kernel_dtype(to, "cast")?);
+        // A C++ float-to-int cast is undefined for NaN, an infinity and an out-of-range value,
+        // so the ABI requires the check below before the conversion. The complex routes read
+        // the real component of each pair, hence the stride of two.
+        self.validate_integer_cast(input, from, to, len)?;
+        let output = alloc_tensor(self.runtime(), to, &shape)?;
+        let mut dispatcher = self.dispatcher(&[Entry::Convert])?;
+        with_scalar!(from, |T| {
+            let source = self.allocation_of::<T>(input, "cast")?;
+            with_scalar!(to, |U| {
+                dispatcher.convert(
+                    kernel_to,
+                    kernel_from,
+                    len,
+                    self.allocation_of::<U>(&output, "cast")?,
+                    source,
+                )
+            })
+        })?;
+        self.release_completed_staging();
+        Ok(output)
+    }
+}
+
 impl TensorStructural for CudaEngine {
     fn to_contiguous_read(&mut self, input: TensorRead<'_>) -> crate::Result<Tensor> {
         const OP: &str = "to_contiguous_read";
@@ -1715,58 +1763,16 @@ impl TensorStructural for CudaEngine {
         Ok(())
     }
 
-    fn cast(&mut self, input: &Tensor, to: DType) -> crate::Result<Tensor> {
-        self.ensure_healthy()
-            .map_err(|error| crate::Error::runtime_state("cast", error.to_string()))?;
-        if is_host(input) {
-            return Err(crate::Error::unsupported(
-                "cast",
-                "a host tensor would need an implicit transfer",
-            ));
-        }
-        let from = input.dtype();
-        let shape = input.shape().to_vec();
-        let len = i64::try_from(element_count(&shape)?)
-            .map_err(|_| crate::Error::unsupported("cast", "the element count exceeds i64"))?;
-        if from == to {
-            // The conversion entry is defined for dtype changes only: `plan_convert` refuses equal
-            // dtypes. A same-dtype cast is the explicit duplicate the caller asked for, so it takes
-            // the copy route and still hands back fresh storage with its own identity.
-            return self.copy_to_fresh(input, shape, "cast");
-        }
-        let (kernel_from, kernel_to) = (kernel_dtype(from, "cast")?, kernel_dtype(to, "cast")?);
-        // A C++ float-to-int cast is undefined for NaN, an infinity and an out-of-range value,
-        // so the ABI requires the check below before the conversion. The complex routes read
-        // the real component of each pair, hence the stride of two.
-        self.validate_integer_cast(input, from, to, len)?;
-        let output = alloc_tensor(self.runtime(), to, &shape)?;
-        let mut dispatcher = self.dispatcher(&[Entry::Convert])?;
-        with_scalar!(from, |T| {
-            let source = self.allocation_of::<T>(input, "cast")?;
-            with_scalar!(to, |U| {
-                dispatcher.convert(
-                    kernel_to,
-                    kernel_from,
-                    len,
-                    self.allocation_of::<U>(&output, "cast")?,
-                    source,
-                )
-            })
-        })?;
-        self.release_completed_staging();
-        Ok(output)
-    }
-
     fn cast_read(&mut self, input: TensorRead<'_>, to: DType) -> crate::Result<Tensor> {
         // An owned tensor is what the flat entry already takes. A borrowed view is staged
         // once into a compact device copy of this runtime, which the engine's staging counter
         // records: the `Convert` ABI takes one flat span and no layout, so a layout-taking
         // category would be a t4a-cuda-kernels entry plus a pin bump (issue #2223, D6).
         match input {
-            TensorRead::Tensor(input) => self.cast(input, to),
+            TensorRead::Tensor(input) => self.cast_compact(input, to),
             view => {
                 let staged = self.device_read(view, "cast")?;
-                self.cast(staged.tensor(), to)
+                self.cast_compact(staged.tensor(), to)
             }
         }
     }
@@ -1891,15 +1897,6 @@ impl TensorStructural for CudaEngine {
         Ok(output)
     }
 
-    fn extract_diagonal(
-        &mut self,
-        input: &Tensor,
-        axis_a: usize,
-        axis_b: usize,
-    ) -> crate::Result<Tensor> {
-        self.extract_diagonal_read(TensorRead::from_tensor(input), axis_a, axis_b)
-    }
-
     fn extract_diagonal_read(
         &mut self,
         input: TensorRead<'_>,
@@ -1972,15 +1969,6 @@ impl TensorStructural for CudaEngine {
             OP,
         )?;
         Ok(output)
-    }
-
-    fn embed_diagonal(
-        &mut self,
-        input: &Tensor,
-        axis_a: usize,
-        axis_b: usize,
-    ) -> crate::Result<Tensor> {
-        self.embed_diagonal_read(TensorRead::from_tensor(input), axis_a, axis_b)
     }
 
     fn embed_diagonal_read(
@@ -2061,14 +2049,6 @@ impl TensorStructural for CudaEngine {
         })?;
         self.release_completed_staging();
         Ok(output)
-    }
-
-    fn tril(&mut self, input: &Tensor, k: i64) -> crate::Result<Tensor> {
-        self.tril_read(TensorRead::from_tensor(input), k)
-    }
-
-    fn triu(&mut self, input: &Tensor, k: i64) -> crate::Result<Tensor> {
-        self.triu_read(TensorRead::from_tensor(input), k)
     }
 
     fn tril_read(&mut self, input: TensorRead<'_>, k: i64) -> crate::Result<Tensor> {
@@ -5123,16 +5103,8 @@ impl tenferro_tensor::TensorElementwise for CudaEngine {
         }
     }
 
-    fn rem(&mut self, lhs: &Tensor, rhs: &Tensor) -> crate::Result<Tensor> {
-        self.remainder(
-            TensorRead::from_tensor(lhs),
-            TensorRead::from_tensor(rhs),
-            "rem",
-        )
-    }
-
     fn rem_read(&mut self, lhs: TensorRead<'_>, rhs: TensorRead<'_>) -> crate::Result<Tensor> {
-        self.remainder(lhs, rhs, "rem_read")
+        self.remainder(lhs, rhs, "rem")
     }
 }
 
@@ -5913,34 +5885,175 @@ fn scatter_plan(config: &tenferro_tensor::ScatterConfig, operand_rank: u32) -> S
 }
 
 impl tenferro_tensor::TensorIndexing for CudaEngine {
-    fn gather(
+    /// XLA-style gather over the operand's own layout.
+    ///
+    /// The index operand must be `I32`, `I64`, `F32` or `F64`; a float index is checked for an
+    /// exactly representable integer value before the launch (the same check every backend
+    /// applies), and the window starts are clamped to `[0, extent - window]` by the kernel, the
+    /// baseline's own out-of-range behaviour. The planner validates the axis lists, the index
+    /// vector size, the slice sizes against the operand extents and the output extent that
+    /// produces. A compact index view is read in place from its own allocation; see
+    /// `index_operand`.
+    fn gather_read(
         &mut self,
-        operand: &Tensor,
-        start_indices: &Tensor,
+        operand: tenferro_tensor::TensorRead<'_>,
+        start_indices: tenferro_tensor::TensorRead<'_>,
         config: &tenferro_tensor::GatherConfig,
     ) -> crate::Result<Tensor> {
-        // One read entry per operation: the owned form is the borrowed one with owned operands.
-        use tenferro_tensor::Engine as _;
-        self.gather_read(
-            TensorRead::from_tensor(operand),
-            TensorRead::from_tensor(start_indices),
-            config,
+        const OP: &str = "gather_read";
+        // The gather kernel addresses the operand's own layout. The index operand is read in
+        // place when it is a compact view and keeps one staged copy otherwise; see
+        // `index_operand` for the planner's compact-layout contract.
+        let region = self.read_region(&operand, OP)?;
+        let (operand_shape, dtype) = (region.shape.clone(), region.dtype);
+        let kernel = kernel_dtype(dtype, OP)?;
+        // The planner takes an index operand as the compact layout of its logical extents,
+        // whether the entry reads it in place or stages a copy, so the read target's own shape
+        // and dtype are everything the configuration validation below needs — and neither of
+        // those resolves or copies the operand.
+        let indices_shape = start_indices.shape();
+        let index_dtype = index_dtype_of(start_indices.dtype(), OP)?;
+        let index_kernel = kernel_dtype(index_dtype, OP)?;
+        let operand_rank = u32::try_from(operand_shape.len())
+            .map_err(|_| crate::Error::unsupported(OP, "the rank exceeds the ABI's int"))?;
+        require_axes(
+            OP,
+            "collapsed_slice_dims",
+            &config.collapsed_slice_dims,
+            operand_rank as usize,
+        )?;
+        // The output rank is not known yet; `gather_shape` checks these axes against it.
+        require_axes(OP, "offset_dims", &config.offset_dims, usize::MAX)?;
+        require_axes(
+            OP,
+            "start_index_map",
+            &config.start_index_map,
+            operand_rank as usize,
+        )?;
+        if config.slice_sizes.len() != operand_shape.len() {
+            return Err(crate::Error::rank_mismatch(
+                OP,
+                operand_shape.len(),
+                config.slice_sizes.len(),
+            ));
+        }
+        let plan = gather_plan(config, operand_rank);
+        let out_shape = gather_shape(indices_shape, &plan, config)?;
+        // The operand axes the gather reads as one run are merged before the entry is chosen, as
+        // the copy path does: the merged view names the same elements in the same output order,
+        // so a compact operand of any rank whose free window axes merge reaches the by-value
+        // entry with only the axes it has to decode (#2708). The output tensor keeps the
+        // configuration's own shape; only the launch sees the merged extents.
+        let merged = if out_shape.contains(&0) {
+            None
+        } else {
+            coalesce_gather_view(&region.extents, &region.strides, config)
+        };
+        let (launch_extents, launch_strides, launch_plan, launch_out_shape) = match merged {
+            Some((extents, strides, merged_config)) => {
+                let rank = u32::try_from(extents.len())
+                    .map_err(|_| crate::Error::unsupported(OP, "the rank exceeds the ABI's int"))?;
+                let merged_plan = gather_plan(&merged_config, rank);
+                let merged_out = gather_shape(indices_shape, &merged_plan, &merged_config)?;
+                // Drops remove extent-one axes and merges fold an extent into the run's head, so
+                // the output holds as many elements as before. The planner's span check alone
+                // would accept a smaller merged output and leave the rest of it unwritten.
+                if merged_out.iter().product::<usize>() != out_shape.iter().product::<usize>() {
+                    return Err(crate::Error::runtime_state(
+                        OP,
+                        "the merged gather view names a different element count",
+                    ));
+                }
+                (extents, strides, merged_plan, merged_out)
+            }
+            None => (
+                region.extents.clone(),
+                region.strides.clone(),
+                plan.clone(),
+                out_shape.clone(),
+            ),
+        };
+        if launch_extents.len() > t4a_cuda_kernels::MAX_RANK
+            || launch_out_shape.len() > t4a_cuda_kernels::MAX_RANK
+            || indices_shape.len() > t4a_cuda_kernels::MAX_RANK
+        {
+            // ponytail: ceiling = the catalogue's by-value layout rank. A wider operand keeps
+            // one staging copy and the device-geometry gather. It resolves the index operand
+            // and runs the float exactness check before that copy, as the by-value path does
+            // after its own plan validation.
+            let indices = self.index_operand(&start_indices, OP)?;
+            self.validate_exact_indices(&indices, OP)?;
+            let staged = self.device_read(operand, OP)?;
+            let staged_indices;
+            let indices_tensor = match &indices {
+                IndexOperand::Tensor { tensor, .. } => tensor.tensor(),
+                IndexOperand::Compact { .. } => {
+                    staged_indices = self.device_read(start_indices.clone(), OP)?;
+                    staged_indices.tensor()
+                }
+            };
+            return self.gather_wide(
+                &staged,
+                indices_tensor,
+                &plan,
+                &out_shape,
+                kernel,
+                index_kernel,
+                operand_rank,
+                OP,
+            );
+        }
+        // The three by-value layouts and the plan are validated before the index operand is
+        // resolved, the exactness check is launched or the output is allocated, so a refused
+        // configuration costs one error and nothing else. The launch uses this same plan.
+        let out_extents = catalogue_extents(&launch_out_shape, OP)?;
+        let out_layout = Layout::compact(&out_extents)
+            .map_err(|error| crate::Error::runtime_state_source(OP, error))?;
+        let out_len = count_i64(&out_shape, OP)?;
+        let operand_layout = Layout::new(&launch_extents, &launch_strides, region.offset)
+            .map_err(|error| crate::Error::runtime_state_source(OP, error))?;
+        let plan = launch_plan;
+        // The planner bounds the operand layout's reachable span by its whole allocation, which
+        // is what a region view of a larger buffer needs.
+        let operand_len = region.len(OP)?;
+        let indices_extents = catalogue_extents(indices_shape, OP)?;
+        let indices_layout = Layout::compact(&indices_extents)
+            .map_err(|error| crate::Error::runtime_state_source(OP, error))?;
+        let indices_len = count_i64(indices_shape, OP)?;
+        let (launch, output_len) = plan_gather(
+            kernel,
+            index_kernel,
+            &out_layout,
+            out_len,
+            &operand_layout,
+            operand_len,
+            &indices_layout,
+            indices_len,
+            &plan,
         )
-    }
-
-    fn scatter(
-        &mut self,
-        operand: &Tensor,
-        scatter_indices: &Tensor,
-        updates: &Tensor,
-        config: &tenferro_tensor::ScatterConfig,
-    ) -> crate::Result<Tensor> {
-        self.scatter_read(
-            TensorRead::from_tensor(operand),
-            TensorRead::from_tensor(scatter_indices),
-            TensorRead::from_tensor(updates),
-            config,
-        )
+        .map_err(|error| crate::Error::runtime_state_source(OP, error))?;
+        let indices = self.index_operand(&start_indices, OP)?;
+        self.validate_exact_indices(&indices, OP)?;
+        let output = alloc_tensor(self.runtime(), dtype, &out_shape)?;
+        let indices_pointer = indices.pointer(OP)?;
+        let mut dispatcher = self.dispatcher(&[Entry::Gather])?;
+        with_scalar!(dtype, |T| {
+            dispatcher.gather(
+                kernel,
+                index_kernel,
+                &out_layout,
+                &operand_layout,
+                &indices_layout,
+                &plan,
+                launch,
+                output_len,
+                self.allocation_of::<T>(&output, OP)?,
+                region.storage.allocation(),
+                indices_pointer,
+            )
+        })?;
+        self.release_completed_staging();
+        Ok(output)
     }
 
     /// Additive scatter over the operand's own layout.
@@ -6093,14 +6206,6 @@ impl tenferro_tensor::TensorIndexing for CudaEngine {
         Ok(output)
     }
 
-    fn slice(
-        &mut self,
-        input: &Tensor,
-        config: &tenferro_tensor::SliceConfig,
-    ) -> crate::Result<Tensor> {
-        self.slice_read(TensorRead::from_tensor(input), config)
-    }
-
     fn slice_read(
         &mut self,
         input: TensorRead<'_>,
@@ -6154,19 +6259,6 @@ impl tenferro_tensor::TensorIndexing for CudaEngine {
         })?;
         self.release_completed_staging();
         Ok(output)
-    }
-
-    fn dynamic_slice(
-        &mut self,
-        input: &Tensor,
-        starts: &Tensor,
-        slice_sizes: &[usize],
-    ) -> crate::Result<Tensor> {
-        self.dynamic_slice_read(
-            TensorRead::from_tensor(input),
-            TensorRead::from_tensor(starts),
-            slice_sizes,
-        )
     }
 
     /// Fixed-window dynamic slice whose starts are device-resident.
@@ -6273,19 +6365,6 @@ impl tenferro_tensor::TensorIndexing for CudaEngine {
         })?;
         self.release_completed_staging();
         Ok(output)
-    }
-
-    fn dynamic_update_slice(
-        &mut self,
-        operand: &Tensor,
-        update: &Tensor,
-        starts: &Tensor,
-    ) -> crate::Result<Tensor> {
-        self.dynamic_update_slice_read(
-            TensorRead::from_tensor(operand),
-            TensorRead::from_tensor(update),
-            TensorRead::from_tensor(starts),
-        )
     }
 
     /// StableHLO dynamic update slice with every operand read where it lives.
@@ -6503,14 +6582,6 @@ impl tenferro_tensor::TensorIndexing for CudaEngine {
         Ok(output)
     }
 
-    fn concatenate(&mut self, inputs: &[&Tensor], axis: usize) -> crate::Result<Tensor> {
-        let reads: Vec<TensorRead<'_>> = inputs
-            .iter()
-            .map(|input| TensorRead::from_tensor(input))
-            .collect();
-        self.concatenate_read(&reads, axis)
-    }
-
     fn concatenate_read(
         &mut self,
         inputs: &[TensorRead<'_>],
@@ -6634,10 +6705,6 @@ impl tenferro_tensor::TensorIndexing for CudaEngine {
         Ok(output)
     }
 
-    fn reverse(&mut self, input: &Tensor, axes: &[usize]) -> crate::Result<Tensor> {
-        self.reverse_read(TensorRead::from_tensor(input), axes)
-    }
-
     fn reverse_read(&mut self, input: TensorRead<'_>, axes: &[usize]) -> crate::Result<Tensor> {
         const OP: &str = "reverse_read";
         let region = self.read_region(&input, OP)?;
@@ -6695,14 +6762,6 @@ impl tenferro_tensor::TensorIndexing for CudaEngine {
             shape,
             OP,
         )
-    }
-
-    fn pad(
-        &mut self,
-        input: &Tensor,
-        config: &tenferro_tensor::PadConfig,
-    ) -> crate::Result<Tensor> {
-        self.pad_read(TensorRead::from_tensor(input), config)
     }
 
     fn pad_read(
@@ -7195,24 +7254,6 @@ impl tenferro_tensor::TensorDot for CudaEngine {
         }
     }
 
-    fn dot_general_with_conj(
-        &mut self,
-        lhs: &Tensor,
-        rhs: &Tensor,
-        config: &tenferro_tensor::DotGeneralConfig,
-        lhs_conj: bool,
-        rhs_conj: bool,
-    ) -> crate::Result<Tensor> {
-        self.dot_general_allocating(
-            TensorRead::from_tensor(lhs),
-            TensorRead::from_tensor(rhs),
-            config,
-            lhs_conj,
-            rhs_conj,
-            "dot_general_with_conj",
-        )
-    }
-
     fn dot_general_with_conj_read(
         &mut self,
         lhs: TensorRead<'_>,
@@ -7227,7 +7268,7 @@ impl tenferro_tensor::TensorDot for CudaEngine {
             config,
             lhs_conj,
             rhs_conj,
-            "dot_general_with_conj_read",
+            "dot_general_with_conj",
         )
     }
 
@@ -7764,177 +7805,6 @@ impl tenferro_tensor::Engine for CudaEngine {
         scalar: tenferro_tensor::ContractionScalar,
     ) -> crate::Result<Tensor> {
         self.fill_with_device_scalar(shape, scalar)
-    }
-
-    /// XLA-style gather over the operand's own layout.
-    ///
-    /// The index operand must be `I32`, `I64`, `F32` or `F64`; a float index is checked for an
-    /// exactly representable integer value before the launch (the same check every backend
-    /// applies), and the window starts are clamped to `[0, extent - window]` by the kernel, the
-    /// baseline's own out-of-range behaviour. The planner validates the axis lists, the index
-    /// vector size, the slice sizes against the operand extents and the output extent that
-    /// produces. A compact index view is read in place from its own allocation; see
-    /// `index_operand`.
-    fn gather_read(
-        &mut self,
-        operand: tenferro_tensor::TensorRead<'_>,
-        start_indices: tenferro_tensor::TensorRead<'_>,
-        config: &tenferro_tensor::GatherConfig,
-    ) -> crate::Result<Tensor> {
-        const OP: &str = "gather_read";
-        // The gather kernel addresses the operand's own layout. The index operand is read in
-        // place when it is a compact view and keeps one staged copy otherwise; see
-        // `index_operand` for the planner's compact-layout contract.
-        let region = self.read_region(&operand, OP)?;
-        let (operand_shape, dtype) = (region.shape.clone(), region.dtype);
-        let kernel = kernel_dtype(dtype, OP)?;
-        // The planner takes an index operand as the compact layout of its logical extents,
-        // whether the entry reads it in place or stages a copy, so the read target's own shape
-        // and dtype are everything the configuration validation below needs — and neither of
-        // those resolves or copies the operand.
-        let indices_shape = start_indices.shape();
-        let index_dtype = index_dtype_of(start_indices.dtype(), OP)?;
-        let index_kernel = kernel_dtype(index_dtype, OP)?;
-        let operand_rank = u32::try_from(operand_shape.len())
-            .map_err(|_| crate::Error::unsupported(OP, "the rank exceeds the ABI's int"))?;
-        require_axes(
-            OP,
-            "collapsed_slice_dims",
-            &config.collapsed_slice_dims,
-            operand_rank as usize,
-        )?;
-        // The output rank is not known yet; `gather_shape` checks these axes against it.
-        require_axes(OP, "offset_dims", &config.offset_dims, usize::MAX)?;
-        require_axes(
-            OP,
-            "start_index_map",
-            &config.start_index_map,
-            operand_rank as usize,
-        )?;
-        if config.slice_sizes.len() != operand_shape.len() {
-            return Err(crate::Error::rank_mismatch(
-                OP,
-                operand_shape.len(),
-                config.slice_sizes.len(),
-            ));
-        }
-        let plan = gather_plan(config, operand_rank);
-        let out_shape = gather_shape(indices_shape, &plan, config)?;
-        // The operand axes the gather reads as one run are merged before the entry is chosen, as
-        // the copy path does: the merged view names the same elements in the same output order,
-        // so a compact operand of any rank whose free window axes merge reaches the by-value
-        // entry with only the axes it has to decode (#2708). The output tensor keeps the
-        // configuration's own shape; only the launch sees the merged extents.
-        let merged = if out_shape.contains(&0) {
-            None
-        } else {
-            coalesce_gather_view(&region.extents, &region.strides, config)
-        };
-        let (launch_extents, launch_strides, launch_plan, launch_out_shape) = match merged {
-            Some((extents, strides, merged_config)) => {
-                let rank = u32::try_from(extents.len())
-                    .map_err(|_| crate::Error::unsupported(OP, "the rank exceeds the ABI's int"))?;
-                let merged_plan = gather_plan(&merged_config, rank);
-                let merged_out = gather_shape(indices_shape, &merged_plan, &merged_config)?;
-                // Drops remove extent-one axes and merges fold an extent into the run's head, so
-                // the output holds as many elements as before. The planner's span check alone
-                // would accept a smaller merged output and leave the rest of it unwritten.
-                if merged_out.iter().product::<usize>() != out_shape.iter().product::<usize>() {
-                    return Err(crate::Error::runtime_state(
-                        OP,
-                        "the merged gather view names a different element count",
-                    ));
-                }
-                (extents, strides, merged_plan, merged_out)
-            }
-            None => (
-                region.extents.clone(),
-                region.strides.clone(),
-                plan.clone(),
-                out_shape.clone(),
-            ),
-        };
-        if launch_extents.len() > t4a_cuda_kernels::MAX_RANK
-            || launch_out_shape.len() > t4a_cuda_kernels::MAX_RANK
-            || indices_shape.len() > t4a_cuda_kernels::MAX_RANK
-        {
-            // ponytail: ceiling = the catalogue's by-value layout rank. A wider operand keeps
-            // one staging copy and the device-geometry gather. It resolves the index operand
-            // and runs the float exactness check before that copy, as the by-value path does
-            // after its own plan validation.
-            let indices = self.index_operand(&start_indices, OP)?;
-            self.validate_exact_indices(&indices, OP)?;
-            let staged = self.device_read(operand, OP)?;
-            let staged_indices;
-            let indices_tensor = match &indices {
-                IndexOperand::Tensor { tensor, .. } => tensor.tensor(),
-                IndexOperand::Compact { .. } => {
-                    staged_indices = self.device_read(start_indices.clone(), OP)?;
-                    staged_indices.tensor()
-                }
-            };
-            return self.gather_wide(
-                &staged,
-                indices_tensor,
-                &plan,
-                &out_shape,
-                kernel,
-                index_kernel,
-                operand_rank,
-                OP,
-            );
-        }
-        // The three by-value layouts and the plan are validated before the index operand is
-        // resolved, the exactness check is launched or the output is allocated, so a refused
-        // configuration costs one error and nothing else. The launch uses this same plan.
-        let out_extents = catalogue_extents(&launch_out_shape, OP)?;
-        let out_layout = Layout::compact(&out_extents)
-            .map_err(|error| crate::Error::runtime_state_source(OP, error))?;
-        let out_len = count_i64(&out_shape, OP)?;
-        let operand_layout = Layout::new(&launch_extents, &launch_strides, region.offset)
-            .map_err(|error| crate::Error::runtime_state_source(OP, error))?;
-        let plan = launch_plan;
-        // The planner bounds the operand layout's reachable span by its whole allocation, which
-        // is what a region view of a larger buffer needs.
-        let operand_len = region.len(OP)?;
-        let indices_extents = catalogue_extents(indices_shape, OP)?;
-        let indices_layout = Layout::compact(&indices_extents)
-            .map_err(|error| crate::Error::runtime_state_source(OP, error))?;
-        let indices_len = count_i64(indices_shape, OP)?;
-        let (launch, output_len) = plan_gather(
-            kernel,
-            index_kernel,
-            &out_layout,
-            out_len,
-            &operand_layout,
-            operand_len,
-            &indices_layout,
-            indices_len,
-            &plan,
-        )
-        .map_err(|error| crate::Error::runtime_state_source(OP, error))?;
-        let indices = self.index_operand(&start_indices, OP)?;
-        self.validate_exact_indices(&indices, OP)?;
-        let output = alloc_tensor(self.runtime(), dtype, &out_shape)?;
-        let indices_pointer = indices.pointer(OP)?;
-        let mut dispatcher = self.dispatcher(&[Entry::Gather])?;
-        with_scalar!(dtype, |T| {
-            dispatcher.gather(
-                kernel,
-                index_kernel,
-                &out_layout,
-                &operand_layout,
-                &indices_layout,
-                &plan,
-                launch,
-                output_len,
-                self.allocation_of::<T>(&output, OP)?,
-                region.storage.allocation(),
-                indices_pointer,
-            )
-        })?;
-        self.release_completed_staging();
-        Ok(output)
     }
 
     fn native_engine(&mut self) -> Option<tenferro_tensor::NativeSessionRef<'_>> {

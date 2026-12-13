@@ -36,8 +36,8 @@ fn a_slice_window_reads_the_strided_region() {
     let source = device(&engine, vec![4, 5], matrix(4, 5));
     // rows 1..3 and columns 1, 3 — column stride 2.
     let sliced = engine
-        .slice(
-            &source,
+        .slice_read(
+            tenferro_tensor::TensorRead::from_tensor(&source),
             &SliceConfig {
                 starts: vec![1, 1],
                 limits: vec![3, 5],
@@ -52,8 +52,8 @@ fn a_slice_window_reads_the_strided_region() {
 
     // A limit past the dimension is refused before any device work.
     assert!(engine
-        .slice(
-            &source,
+        .slice_read(
+            tenferro_tensor::TensorRead::from_tensor(&source),
             &SliceConfig {
                 starts: vec![0, 0],
                 limits: vec![5, 5],
@@ -69,8 +69,8 @@ fn pad_fills_edges_and_interior_with_zero() {
     let Some(mut engine) = engine() else { return };
     let source = device(&engine, vec![2, 2], matrix(2, 2));
     let padded = engine
-        .pad(
-            &source,
+        .pad_read(
+            tenferro_tensor::TensorRead::from_tensor(&source),
             &PadConfig {
                 edge_padding_low: vec![1, 0],
                 edge_padding_high: vec![0, 1],
@@ -91,8 +91,8 @@ fn pad_fills_edges_and_interior_with_zero() {
 
     // A negative interior padding is refused.
     assert!(engine
-        .pad(
-            &source,
+        .pad_read(
+            tenferro_tensor::TensorRead::from_tensor(&source),
             &PadConfig {
                 edge_padding_low: vec![0, 0],
                 edge_padding_high: vec![0, 0],
@@ -110,7 +110,11 @@ fn a_dynamic_slice_takes_its_starts_from_the_device() {
     let starts_host = Tensor::from_vec_col_major(vec![2], vec![1i64, 2]).expect("starts");
     let starts = upload_tensor(engine.runtime(), &starts_host).expect("upload starts");
     let sliced = engine
-        .dynamic_slice(&source, &starts, &[2, 3])
+        .dynamic_slice_read(
+            tenferro_tensor::TensorRead::from_tensor(&source),
+            tenferro_tensor::TensorRead::from_tensor(&starts),
+            &[2, 3],
+        )
         .expect("dynamic_slice");
     assert_eq!(sliced.shape(), &[2, 3]);
     // Rows 1..3 of columns 2..5.
@@ -118,7 +122,13 @@ fn a_dynamic_slice_takes_its_starts_from_the_device() {
     assert_eq!(read(&engine, &sliced), expected);
 
     // A window wider than the operand is refused.
-    assert!(engine.dynamic_slice(&source, &starts, &[5, 3]).is_err());
+    assert!(engine
+        .dynamic_slice_read(
+            tenferro_tensor::TensorRead::from_tensor(&source),
+            tenferro_tensor::TensorRead::from_tensor(&starts),
+            &[5, 3]
+        )
+        .is_err());
 }
 
 #[test]
@@ -133,7 +143,11 @@ fn a_rank_zero_dynamic_slice_returns_the_scalar_for_owned_and_borrowed_starts() 
     )
     .expect("upload empty starts");
     let owned = engine
-        .dynamic_slice(&scalar, &empty, &[])
+        .dynamic_slice_read(
+            tenferro_tensor::TensorRead::from_tensor(&scalar),
+            tenferro_tensor::TensorRead::from_tensor(&empty),
+            &[],
+        )
         .expect("rank-0 dynamic_slice with owned starts");
     assert_eq!(owned.shape(), &[] as &[usize]);
     assert_eq!(read(&engine, &owned), vec![7.5]);
@@ -166,7 +180,13 @@ fn concatenate_places_each_input_along_the_axis() {
     let first = device(&engine, vec![2, 2], vec![0.0, 1.0, 2.0, 3.0]);
     let second = device(&engine, vec![1, 2], vec![4.0, 5.0]);
     let joined = engine
-        .concatenate(&[&first, &second], 0)
+        .concatenate_read(
+            &[
+                tenferro_tensor::TensorRead::from_tensor(&first),
+                tenferro_tensor::TensorRead::from_tensor(&second),
+            ],
+            0,
+        )
         .expect("concatenate");
     assert_eq!(joined.shape(), &[3, 2]);
     let expected = vec![0.0, 1.0, 4.0, 2.0, 3.0, 5.0];
@@ -174,7 +194,15 @@ fn concatenate_places_each_input_along_the_axis() {
 
     // Mismatched non-concatenated extents are refused.
     let other = device(&engine, vec![1, 3], vec![0.0; 3]);
-    assert!(engine.concatenate(&[&first, &other], 0).is_err());
+    assert!(engine
+        .concatenate_read(
+            &[
+                tenferro_tensor::TensorRead::from_tensor(&first),
+                tenferro_tensor::TensorRead::from_tensor(&other)
+            ],
+            0
+        )
+        .is_err());
 }
 
 #[test]
@@ -182,13 +210,17 @@ fn concatenate_places_each_input_along_the_axis() {
 fn reverse_negates_only_the_named_axes() {
     let Some(mut engine) = engine() else { return };
     let source = device(&engine, vec![2, 3], matrix(2, 3));
-    let reversed = engine.reverse(&source, &[0]).expect("reverse");
+    let reversed = engine
+        .reverse_read(tenferro_tensor::TensorRead::from_tensor(&source), &[0])
+        .expect("reverse");
     assert_eq!(reversed.shape(), &[2, 3]);
     let expected = vec![1.0, 0.0, 3.0, 2.0, 5.0, 4.0];
     assert_eq!(read(&engine, &reversed), expected);
 
     // A repeated axis is refused rather than silently negating twice.
-    assert!(engine.reverse(&source, &[1, 1]).is_err());
+    assert!(engine
+        .reverse_read(tenferro_tensor::TensorRead::from_tensor(&source), &[1, 1])
+        .is_err());
 }
 
 #[test]
@@ -200,9 +232,9 @@ fn gather_reads_a_window_per_index_vector() {
     let indices_host = Tensor::from_vec_col_major(vec![2, 1], vec![0i64, 1]).expect("indices");
     let indices = upload_tensor(engine.runtime(), &indices_host).expect("upload indices");
     let gathered = engine
-        .gather(
-            &operand,
-            &indices,
+        .gather_read(
+            tenferro_tensor::TensorRead::from_tensor(&operand),
+            tenferro_tensor::TensorRead::from_tensor(&indices),
             &tenferro_tensor::GatherConfig {
                 offset_dims: vec![1],
                 collapsed_slice_dims: vec![0],
@@ -227,10 +259,10 @@ fn scatter_adds_each_update_into_the_operand_copy() {
     let updates_host = Tensor::from_vec_col_major(vec![2], vec![5.0, 7.0]).expect("updates");
     let updates = upload_tensor(engine.runtime(), &updates_host).expect("upload updates");
     let scattered = engine
-        .scatter(
-            &operand,
-            &indices,
-            &updates,
+        .scatter_read(
+            tenferro_tensor::TensorRead::from_tensor(&operand),
+            tenferro_tensor::TensorRead::from_tensor(&indices),
+            tenferro_tensor::TensorRead::from_tensor(&updates),
             &tenferro_tensor::ScatterConfig {
                 update_window_dims: vec![],
                 inserted_window_dims: vec![0, 1],
@@ -253,8 +285,8 @@ fn an_empty_window_is_refused_or_produces_an_empty_result() {
     let source = device(&engine, vec![2, 2], matrix(2, 2));
     // An empty window produces an empty result without launching anything.
     let empty = engine
-        .slice(
-            &source,
+        .slice_read(
+            tenferro_tensor::TensorRead::from_tensor(&source),
             &SliceConfig {
                 starts: vec![1, 1],
                 limits: vec![1, 2],
@@ -268,8 +300,8 @@ fn an_empty_window_is_refused_or_produces_an_empty_result() {
     // Padding an empty axis keeps the zero-extent base, so the extents are low + high.
     let empty_source = device(&engine, vec![0], Vec::new());
     let padded = engine
-        .pad(
-            &empty_source,
+        .pad_read(
+            tenferro_tensor::TensorRead::from_tensor(&empty_source),
             &PadConfig {
                 edge_padding_low: vec![1],
                 edge_padding_high: vec![1],
@@ -289,15 +321,21 @@ fn mismatched_index_metadata_is_refused_before_any_device_read() {
     // One start for a rank-2 operand would make the kernel read past the allocation.
     let one_start = Tensor::from_vec_col_major(vec![1], vec![1i64]).expect("starts");
     let one_start = upload_tensor(engine.runtime(), &one_start).expect("upload starts");
-    assert!(engine.dynamic_slice(&source, &one_start, &[2, 3]).is_err());
+    assert!(engine
+        .dynamic_slice_read(
+            tenferro_tensor::TensorRead::from_tensor(&source),
+            tenferro_tensor::TensorRead::from_tensor(&one_start),
+            &[2, 3]
+        )
+        .is_err());
 
     // A degenerate gather configuration is refused instead of panicking.
     let scalar_index = Tensor::from_vec_col_major(vec![1], vec![0i64]).expect("index");
     let scalar_index = upload_tensor(engine.runtime(), &scalar_index).expect("upload index");
     assert!(engine
-        .gather(
-            &device(&engine, vec![1], vec![0.0]),
-            &scalar_index,
+        .gather_read(
+            tenferro_tensor::TensorRead::from_tensor(&device(&engine, vec![1], vec![0.0])),
+            tenferro_tensor::TensorRead::from_tensor(&scalar_index),
             &tenferro_tensor::GatherConfig {
                 offset_dims: vec![0],
                 collapsed_slice_dims: vec![0],
@@ -320,10 +358,10 @@ fn mismatched_index_metadata_is_refused_before_any_device_read() {
     )
     .expect("upload updates");
     assert!(engine
-        .scatter(
-            &source,
-            &indices,
-            &wrong_updates,
+        .scatter_read(
+            tenferro_tensor::TensorRead::from_tensor(&source),
+            tenferro_tensor::TensorRead::from_tensor(&indices),
+            tenferro_tensor::TensorRead::from_tensor(&wrong_updates),
             &tenferro_tensor::ScatterConfig {
                 update_window_dims: vec![],
                 inserted_window_dims: vec![0, 1],
@@ -354,7 +392,11 @@ fn float_indices_are_checked_for_exactness() {
     )
     .expect("upload starts");
     let sliced = engine
-        .dynamic_slice(&source, &exact, &[2, 3])
+        .dynamic_slice_read(
+            tenferro_tensor::TensorRead::from_tensor(&source),
+            tenferro_tensor::TensorRead::from_tensor(&exact),
+            &[2, 3],
+        )
         .expect("exact float starts");
     assert_eq!(sliced.shape(), &[2, 3]);
     assert_eq!(
@@ -369,7 +411,11 @@ fn float_indices_are_checked_for_exactness() {
     )
     .expect("upload starts");
     let refused = engine
-        .dynamic_slice(&source, &fractional, &[2, 3])
+        .dynamic_slice_read(
+            tenferro_tensor::TensorRead::from_tensor(&source),
+            tenferro_tensor::TensorRead::from_tensor(&fractional),
+            &[2, 3],
+        )
         .expect_err("fractional start");
     assert!(
         format!("{refused}").contains("index element 0"),
@@ -385,7 +431,13 @@ fn float_indices_are_checked_for_exactness() {
         )
         .expect("upload starts");
         assert!(
-            engine.dynamic_slice(&source, &starts, &[1, 1]).is_err(),
+            engine
+                .dynamic_slice_read(
+                    tenferro_tensor::TensorRead::from_tensor(&source),
+                    tenferro_tensor::TensorRead::from_tensor(&starts),
+                    &[1, 1]
+                )
+                .is_err(),
             "{bad} must be refused"
         );
     }
@@ -397,7 +449,13 @@ fn float_indices_are_checked_for_exactness() {
         )
         .expect("upload indices");
         assert!(
-            engine.gather(&operand, &indices, &gather_config).is_err(),
+            engine
+                .gather_read(
+                    tenferro_tensor::TensorRead::from_tensor(&operand),
+                    tenferro_tensor::TensorRead::from_tensor(&indices),
+                    &gather_config
+                )
+                .is_err(),
             "{bad} must be refused"
         );
     }
@@ -410,10 +468,10 @@ fn float_indices_are_checked_for_exactness() {
     )
     .expect("upload indices");
     assert!(engine
-        .scatter(
-            &operand,
-            &fractional_indices,
-            &updates,
+        .scatter_read(
+            tenferro_tensor::TensorRead::from_tensor(&operand),
+            tenferro_tensor::TensorRead::from_tensor(&fractional_indices),
+            tenferro_tensor::TensorRead::from_tensor(&updates),
             &tenferro_tensor::ScatterConfig {
                 update_window_dims: vec![],
                 inserted_window_dims: vec![0, 1],
@@ -440,7 +498,13 @@ fn a_rank_nine_concatenation_with_singleton_axes() {
     let first = device(&engine, first_shape.clone(), first_data.clone());
     let second = device(&engine, second_shape, second_data.clone());
     let joined = engine
-        .concatenate(&[&first, &second], 0)
+        .concatenate_read(
+            &[
+                tenferro_tensor::TensorRead::from_tensor(&first),
+                tenferro_tensor::TensorRead::from_tensor(&second),
+            ],
+            0,
+        )
         .expect("rank-9 concatenate");
     let mut out_shape = first_shape.clone();
     out_shape[0] = 3;
@@ -461,7 +525,14 @@ fn a_rank_nine_concatenation_with_singleton_axes() {
     let empty_shape = vec![0usize, 2, 1, 1, 1, 1, 1, 1, 2];
     let empty = device(&engine, empty_shape, Vec::new());
     let joined = engine
-        .concatenate(&[&empty, &first, &second], 0)
+        .concatenate_read(
+            &[
+                tenferro_tensor::TensorRead::from_tensor(&empty),
+                tenferro_tensor::TensorRead::from_tensor(&first),
+                tenferro_tensor::TensorRead::from_tensor(&second),
+            ],
+            0,
+        )
         .expect("concatenate with an empty input");
     assert_eq!(joined.shape(), &out_shape[..]);
     assert_eq!(read(&engine, &joined), expected);
@@ -477,8 +548,8 @@ fn a_rank_nine_window_uses_the_general_path() {
     let source = device(&engine, shape.clone(), data.clone());
 
     let sliced = engine
-        .slice(
-            &source,
+        .slice_read(
+            tenferro_tensor::TensorRead::from_tensor(&source),
             &SliceConfig {
                 starts: vec![1, 0, 0, 0, 0, 0, 0, 0, 1],
                 limits: vec![3, 1, 1, 1, 1, 1, 1, 1, 4],
@@ -497,8 +568,8 @@ fn a_rank_nine_window_uses_the_general_path() {
     let mut high = vec![0i64; 9];
     high[8] = 1;
     let padded = engine
-        .pad(
-            &source,
+        .pad_read(
+            tenferro_tensor::TensorRead::from_tensor(&source),
             &PadConfig {
                 edge_padding_low: vec![0; 9],
                 edge_padding_high: high,
@@ -542,7 +613,11 @@ fn a_rank_nine_dynamic_slice_uses_the_general_path() {
     sizes[0] = 2;
     sizes[8] = 3;
     let sliced = engine
-        .dynamic_slice(&source, &starts, &sizes)
+        .dynamic_slice_read(
+            tenferro_tensor::TensorRead::from_tensor(&source),
+            tenferro_tensor::TensorRead::from_tensor(&starts),
+            &sizes,
+        )
         .expect("rank-9 dynamic slice");
     assert_eq!(sliced.shape(), &sizes[..]);
     // Rows 1..3 of columns 2..5, column-major with axis 8 outermost.
@@ -574,9 +649,9 @@ fn a_rank_nine_gather_with_singleton_axes_and_scatter() {
     let indices = upload_tensor(engine.runtime(), &indices_host).expect("upload indices");
 
     let gathered = engine
-        .gather(
-            &operand,
-            &indices,
+        .gather_read(
+            tenferro_tensor::TensorRead::from_tensor(&operand),
+            tenferro_tensor::TensorRead::from_tensor(&indices),
             &tenferro_tensor::GatherConfig {
                 // The window rides operand axis 8 and lands on the second output axis.
                 offset_dims: vec![1],
@@ -602,10 +677,10 @@ fn a_rank_nine_gather_with_singleton_axes_and_scatter() {
     let updates_data = vec![1.0f64, 2.0, 3.0, 4.0];
     let updates = device(&engine, update_shape, updates_data.clone());
     let scattered = engine
-        .scatter(
-            &operand,
-            &indices,
-            &updates,
+        .scatter_read(
+            tenferro_tensor::TensorRead::from_tensor(&operand),
+            tenferro_tensor::TensorRead::from_tensor(&indices),
+            tenferro_tensor::TensorRead::from_tensor(&updates),
             &tenferro_tensor::ScatterConfig {
                 update_window_dims: vec![1],
                 inserted_window_dims: vec![0, 1, 2, 3, 4, 5, 6, 7],
@@ -673,7 +748,13 @@ fn a_rank_nine_concatenation_that_does_not_merge_uses_the_general_path() {
             .concatenate_read(&[first.read(), TensorRead::from_tensor(&second)], axis)
             .expect("rank-9 concatenate");
         let expected = cpu
-            .concatenate(&[&first.host(), &host_second], axis)
+            .concatenate_read(
+                &[
+                    tenferro_tensor::TensorRead::from_tensor(&first.host()),
+                    tenferro_tensor::TensorRead::from_tensor(&host_second),
+                ],
+                axis,
+            )
             .expect("CPU concatenate");
         assert_eq!(joined.shape(), expected.shape(), "axis {axis}");
         assert_eq!(
@@ -688,7 +769,6 @@ fn a_rank_nine_concatenation_that_does_not_merge_uses_the_general_path() {
 #[ignore = "requires CUDA"]
 fn a_rank_nine_gather_that_does_not_merge_uses_the_general_path() {
     let Some(mut engine) = engine() else { return };
-    use tenferro_tensor::Engine as _;
     let operand = RankNineReversed::new(&engine);
     let shape = operand.shape.clone();
     // Select along axis 4 with a clamped index: the plan's window, offset, start-map and
@@ -708,7 +788,11 @@ fn a_rank_nine_gather_that_does_not_merge_uses_the_general_path() {
         .gather_read(operand.read(), TensorRead::from_tensor(&indices), &config)
         .expect("rank-9 gather");
     let expected = tenferro_cpu::CpuEngine::serial()
-        .gather(&operand.host(), &host_indices, &config)
+        .gather_read(
+            tenferro_tensor::TensorRead::from_tensor(&operand.host()),
+            tenferro_tensor::TensorRead::from_tensor(&host_indices),
+            &config,
+        )
         .expect("CPU gather");
     assert_eq!(gathered.shape(), expected.shape());
     assert_eq!(
@@ -885,7 +969,6 @@ fn gather_read_follows_a_view_layout() {
     for (flavour, view) in view_flavours(&source) {
         // Two one-column windows taken at axis-0 starts 0 and 1 of the borrowed region.
         matches_the_compact_operand(&mut engine, flavour, view, |engine, operand| {
-            use tenferro_tensor::Engine as _;
             engine
                 .gather_read(operand, TensorRead::from_tensor(&indices), &config)
                 .expect("gather_read")
@@ -896,8 +979,6 @@ fn gather_read_follows_a_view_layout() {
 #[test]
 #[ignore = "requires CUDA"]
 fn gather_reads_each_per_matrix_permutation_from_an_offset_view() {
-    use tenferro_tensor::Engine as _;
-
     let Some(mut engine) = engine() else { return };
     let operand_values = vec![10.0, 20.0, 30.0, 40.0];
     let operand = device(&engine, vec![4], operand_values.clone());
@@ -934,7 +1015,11 @@ fn gather_reads_each_per_matrix_permutation_from_an_offset_view() {
             .to_contiguous_read(view)
             .expect("materialize the column");
         let reference = engine
-            .gather(&operand, &compact, &config)
+            .gather_read(
+                tenferro_tensor::TensorRead::from_tensor(&operand),
+                tenferro_tensor::TensorRead::from_tensor(&compact),
+                &config,
+            )
             .expect("owned gather");
         assert_eq!(read(&engine, &observed), read(&engine, &reference));
     }
@@ -1028,7 +1113,15 @@ fn concatenate_read_follows_a_view_layout() {
             );
         }
         let refs: Vec<&Tensor> = compact.iter().collect();
-        let expected = engine.concatenate(&refs, axis).expect("concatenate");
+        let expected = engine
+            .concatenate_read(
+                &&refs
+                    .iter()
+                    .map(|t| tenferro_tensor::TensorRead::from_tensor(t))
+                    .collect::<Vec<_>>(),
+                axis,
+            )
+            .expect("concatenate");
         assert_eq!(observed.shape(), expected.shape(), "axis {axis}");
         assert_eq!(
             read(&engine, &observed),
@@ -1150,7 +1243,9 @@ fn complex_view_reads_match_the_compact_result() {
     };
     let sliced = engine.slice_read(transpose(), &config).expect("slice_read");
     let compact = engine.to_contiguous_read(transpose()).expect("materialize");
-    let expected = engine.slice(&compact, &config).expect("slice");
+    let expected = engine
+        .slice_read(tenferro_tensor::TensorRead::from_tensor(&compact), &config)
+        .expect("slice");
     assert_eq!(sliced.shape(), expected.shape());
     assert_eq!(
         read_complex(&engine, &sliced),
@@ -1159,7 +1254,9 @@ fn complex_view_reads_match_the_compact_result() {
 
     let reversed_out = engine.reverse_read(reversed(), &[1]).expect("reverse_read");
     let compact = engine.to_contiguous_read(reversed()).expect("materialize");
-    let expected = engine.reverse(&compact, &[1]).expect("reverse");
+    let expected = engine
+        .reverse_read(tenferro_tensor::TensorRead::from_tensor(&compact), &[1])
+        .expect("reverse");
     assert_eq!(reversed_out.shape(), expected.shape());
     assert_eq!(
         read_complex(&engine, &reversed_out),
@@ -1190,7 +1287,11 @@ fn upload_host(engine: &CudaEngine, host: &Tensor) -> Tensor {
 
 fn cpu_dynamic_update_slice(operand: &Tensor, update: &Tensor, starts: &Tensor) -> Tensor {
     tenferro_cpu::CpuEngine::serial()
-        .dynamic_update_slice(operand, update, starts)
+        .dynamic_update_slice_read(
+            tenferro_tensor::TensorRead::from_tensor(operand),
+            tenferro_tensor::TensorRead::from_tensor(update),
+            tenferro_tensor::TensorRead::from_tensor(starts),
+        )
         .expect("CPU dynamic_update_slice")
 }
 
@@ -1214,7 +1315,11 @@ fn dynamic_update_slice_matches_the_cpu_engine_for_every_starts_dtype() {
             let update = upload_host(&engine, &update_host);
             let starts = upload_host(&engine, &starts_host);
             let observed = engine
-                .dynamic_update_slice(&operand, &update, &starts)
+                .dynamic_update_slice_read(
+                    tenferro_tensor::TensorRead::from_tensor(&operand),
+                    tenferro_tensor::TensorRead::from_tensor(&update),
+                    tenferro_tensor::TensorRead::from_tensor(&starts),
+                )
                 .expect("CUDA dynamic_update_slice");
             let expected = cpu_dynamic_update_slice(&operand_host, &update_host, &starts_host);
             assert_eq!(
@@ -1252,7 +1357,11 @@ fn dynamic_update_slice_matches_the_cpu_engine_for_every_data_dtype() {
             let update = upload_host(&engine, &update_host);
             let starts = upload_host(&engine, &starts_host);
             let observed = engine
-                .dynamic_update_slice(&operand, &update, &starts)
+                .dynamic_update_slice_read(
+                    tenferro_tensor::TensorRead::from_tensor(&operand),
+                    tenferro_tensor::TensorRead::from_tensor(&update),
+                    tenferro_tensor::TensorRead::from_tensor(&starts),
+                )
                 .expect("CUDA dynamic_update_slice");
             let expected = cpu_dynamic_update_slice(&operand_host, &update_host, &starts_host);
             let back = download_tensor(engine.runtime(), &observed).expect("download");
@@ -1388,10 +1497,10 @@ fn dynamic_update_slice_handles_empty_rank_zero_and_rank_nine() {
     let update_host = Tensor::from_vec_col_major(vec![0, 2], Vec::<f64>::new()).expect("update");
     let starts_host = Tensor::from_vec_col_major(vec![2], vec![1i64, 1]).expect("starts");
     let observed = engine
-        .dynamic_update_slice(
-            &upload_host(&engine, &operand_host),
-            &upload_host(&engine, &update_host),
-            &upload_host(&engine, &starts_host),
+        .dynamic_update_slice_read(
+            tenferro_tensor::TensorRead::from_tensor(&upload_host(&engine, &operand_host)),
+            tenferro_tensor::TensorRead::from_tensor(&upload_host(&engine, &update_host)),
+            tenferro_tensor::TensorRead::from_tensor(&upload_host(&engine, &starts_host)),
         )
         .expect("empty update");
     let expected = cpu_dynamic_update_slice(&operand_host, &update_host, &starts_host);
@@ -1405,10 +1514,10 @@ fn dynamic_update_slice_handles_empty_rank_zero_and_rank_nine() {
     let scalar_update = Tensor::from_vec_col_major(vec![], vec![9.0f64]).expect("update");
     let empty_starts = Tensor::from_vec_col_major(vec![0], Vec::<i64>::new()).expect("starts");
     let observed = engine
-        .dynamic_update_slice(
-            &upload_host(&engine, &scalar_operand),
-            &upload_host(&engine, &scalar_update),
-            &upload_host(&engine, &empty_starts),
+        .dynamic_update_slice_read(
+            tenferro_tensor::TensorRead::from_tensor(&upload_host(&engine, &scalar_operand)),
+            tenferro_tensor::TensorRead::from_tensor(&upload_host(&engine, &scalar_update)),
+            tenferro_tensor::TensorRead::from_tensor(&upload_host(&engine, &empty_starts)),
         )
         .expect("rank-0 update");
     assert_eq!(read(&engine, &observed), vec![9.0]);
@@ -1429,10 +1538,10 @@ fn dynamic_update_slice_handles_empty_rank_zero_and_rank_nine() {
     let starts_host =
         Tensor::from_vec_col_major(vec![9], vec![1i64, 0, 0, 0, 0, 0, 0, 0, 1]).expect("starts");
     let observed = engine
-        .dynamic_update_slice(
-            &upload_host(&engine, &operand_host),
-            &upload_host(&engine, &update_host),
-            &upload_host(&engine, &starts_host),
+        .dynamic_update_slice_read(
+            tenferro_tensor::TensorRead::from_tensor(&upload_host(&engine, &operand_host)),
+            tenferro_tensor::TensorRead::from_tensor(&upload_host(&engine, &update_host)),
+            tenferro_tensor::TensorRead::from_tensor(&upload_host(&engine, &starts_host)),
         )
         .expect("rank-9 update");
     let expected = cpu_dynamic_update_slice(&operand_host, &update_host, &starts_host);

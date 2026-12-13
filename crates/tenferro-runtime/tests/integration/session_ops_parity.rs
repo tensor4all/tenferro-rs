@@ -59,57 +59,115 @@ fn indexing_family_matches_the_session_form() {
     in_session(|s| {
         same(
             &x.gather(&idx, gather.clone(), s).unwrap(),
-            &s.gather(&x, &idx, &gather).unwrap(),
+            &s.gather_read(
+                tenferro_tensor::TensorRead::from_tensor(&x),
+                tenferro_tensor::TensorRead::from_tensor(&idx),
+                &gather,
+            )
+            .unwrap(),
         );
         same(
             &x.scatter(&idx, &updates, scatter.clone(), s).unwrap(),
-            &s.scatter(&x, &idx, &updates, &scatter).unwrap(),
+            &s.scatter_read(
+                tenferro_tensor::TensorRead::from_tensor(&x),
+                tenferro_tensor::TensorRead::from_tensor(&idx),
+                tenferro_tensor::TensorRead::from_tensor(&updates),
+                &scatter,
+            )
+            .unwrap(),
         );
         same(
             &x.slice(slice.clone(), s).unwrap(),
-            &s.slice(&x, &slice).unwrap(),
+            &s.slice_read(tenferro_tensor::TensorRead::from_tensor(&x), &slice)
+                .unwrap(),
         );
         same(
             &x.dynamic_slice(&starts, &[2], s).unwrap(),
-            &s.dynamic_slice(&x, &starts, &[2]).unwrap(),
+            &s.dynamic_slice_read(
+                tenferro_tensor::TensorRead::from_tensor(&x),
+                tenferro_tensor::TensorRead::from_tensor(&starts),
+                &[2],
+            )
+            .unwrap(),
         );
-        same(&x.pad(pad.clone(), s).unwrap(), &s.pad(&x, &pad).unwrap());
+        same(
+            &x.pad(pad.clone(), s).unwrap(),
+            &s.pad_read(tenferro_tensor::TensorRead::from_tensor(&x), &pad)
+                .unwrap(),
+        );
         same(
             &Tensor::concatenate(&[&x, &x], 0, s).unwrap(),
-            &s.concatenate(&[&x, &x], 0).unwrap(),
+            &s.concatenate_read(
+                &[
+                    tenferro_tensor::TensorRead::from_tensor(&x),
+                    tenferro_tensor::TensorRead::from_tensor(&x),
+                ],
+                0,
+            )
+            .unwrap(),
         );
-        same(&x.reverse(&[0], s).unwrap(), &s.reverse(&x, &[0]).unwrap());
+        same(
+            &x.reverse(&[0], s).unwrap(),
+            &s.reverse_read(tenferro_tensor::TensorRead::from_tensor(&x), &[0])
+                .unwrap(),
+        );
 
         // The typed receivers borrow the typed tensor and must agree too.
         let tx = TypedTensor::<f64>::from_vec_col_major(vec![4], vec![1.0, 2.0, 3.0, 4.0]).unwrap();
         let typed = |out: TypedTensor<f64>| Tensor::from_typed(out);
         same(
             &typed(tx.gather(&idx, gather.clone(), s).unwrap()),
-            &s.gather(&x, &idx, &gather).unwrap(),
+            &s.gather_read(
+                tenferro_tensor::TensorRead::from_tensor(&x),
+                tenferro_tensor::TensorRead::from_tensor(&idx),
+                &gather,
+            )
+            .unwrap(),
         );
         same(
             &typed(tx.scatter(&idx, &updates, scatter.clone(), s).unwrap()),
-            &s.scatter(&x, &idx, &updates, &scatter).unwrap(),
+            &s.scatter_read(
+                tenferro_tensor::TensorRead::from_tensor(&x),
+                tenferro_tensor::TensorRead::from_tensor(&idx),
+                tenferro_tensor::TensorRead::from_tensor(&updates),
+                &scatter,
+            )
+            .unwrap(),
         );
         same(
             &typed(tx.slice(slice.clone(), s).unwrap()),
-            &s.slice(&x, &slice).unwrap(),
+            &s.slice_read(tenferro_tensor::TensorRead::from_tensor(&x), &slice)
+                .unwrap(),
         );
         same(
             &typed(tx.dynamic_slice(&starts, &[2], s).unwrap()),
-            &s.dynamic_slice(&x, &starts, &[2]).unwrap(),
+            &s.dynamic_slice_read(
+                tenferro_tensor::TensorRead::from_tensor(&x),
+                tenferro_tensor::TensorRead::from_tensor(&starts),
+                &[2],
+            )
+            .unwrap(),
         );
         same(
             &typed(tx.pad(pad.clone(), s).unwrap()),
-            &s.pad(&x, &pad).unwrap(),
+            &s.pad_read(tenferro_tensor::TensorRead::from_tensor(&x), &pad)
+                .unwrap(),
         );
         same(
             &typed(TypedTensor::concatenate(&[&tx, &tx], 0, s).unwrap()),
-            &s.concatenate(&[&x, &x], 0).unwrap(),
+            &s.concatenate_read(
+                &[
+                    tenferro_tensor::TensorRead::from_tensor(&x),
+                    tenferro_tensor::TensorRead::from_tensor(&x),
+                ],
+                0,
+            )
+            .unwrap(),
         );
         same(
             &typed(tx.reverse(&[0], s).unwrap()),
-            &s.reverse(&x, &[0]).unwrap(),
+            &s.reverse_read(tenferro_tensor::TensorRead::from_tensor(&x), &[0])
+                .unwrap(),
         );
     });
 }
@@ -201,16 +259,26 @@ fn structural_family_matches_the_session_form() {
                 .unwrap(),
         );
         for k in [-1, 0, 1] {
-            same(&m.tril(k, s).unwrap(), &s.tril(&m, k).unwrap());
-            same(&m.triu(k, s).unwrap(), &s.triu(&m, k).unwrap());
+            same(
+                &m.tril(k, s).unwrap(),
+                &s.tril_read(tenferro_tensor::TensorRead::from_tensor(&m), k)
+                    .unwrap(),
+            );
+            same(
+                &m.triu(k, s).unwrap(),
+                &s.triu_read(tenferro_tensor::TensorRead::from_tensor(&m), k)
+                    .unwrap(),
+            );
         }
         same(
             &m.extract_diag(0, 1, s).unwrap(),
-            &s.extract_diagonal(&m, 0, 1).unwrap(),
+            &s.extract_diagonal_read(tenferro_tensor::TensorRead::from_tensor(&m), 0, 1)
+                .unwrap(),
         );
         same(
             &v.embed_diag(0, 1, s).unwrap(),
-            &s.embed_diagonal(&v, 0, 1).unwrap(),
+            &s.embed_diagonal_read(tenferro_tensor::TensorRead::from_tensor(&v), 0, 1)
+                .unwrap(),
         );
 
         let tm =
@@ -220,20 +288,24 @@ fn structural_family_matches_the_session_form() {
         for k in [-1, 0, 1] {
             same(
                 &Tensor::from_typed(tm.tril(k, s).unwrap()),
-                &s.tril(&m, k).unwrap(),
+                &s.tril_read(tenferro_tensor::TensorRead::from_tensor(&m), k)
+                    .unwrap(),
             );
             same(
                 &Tensor::from_typed(tm.triu(k, s).unwrap()),
-                &s.triu(&m, k).unwrap(),
+                &s.triu_read(tenferro_tensor::TensorRead::from_tensor(&m), k)
+                    .unwrap(),
             );
         }
         same(
             &Tensor::from_typed(tm.extract_diag(0, 1, s).unwrap()),
-            &s.extract_diagonal(&m, 0, 1).unwrap(),
+            &s.extract_diagonal_read(tenferro_tensor::TensorRead::from_tensor(&m), 0, 1)
+                .unwrap(),
         );
         same(
             &Tensor::from_typed(tv.embed_diag(0, 1, s).unwrap()),
-            &s.embed_diagonal(&v, 0, 1).unwrap(),
+            &s.embed_diagonal_read(tenferro_tensor::TensorRead::from_tensor(&v), 0, 1)
+                .unwrap(),
         );
     });
 }
@@ -276,7 +348,13 @@ fn dynamic_update_slice_matches_the_session_form() {
     in_session(|s| {
         for start in [[0_i64, 1], [2, 1], [-1, 0]] {
             let starts = Tensor::from_vec_col_major(vec![2], start.to_vec()).unwrap();
-            let expected = s.dynamic_update_slice(&x, &update, &starts).unwrap();
+            let expected = s
+                .dynamic_update_slice_read(
+                    tenferro_tensor::TensorRead::from_tensor(&x),
+                    tenferro_tensor::TensorRead::from_tensor(&update),
+                    tenferro_tensor::TensorRead::from_tensor(&starts),
+                )
+                .unwrap();
             same(
                 &x.dynamic_update_slice(&update, &starts, s).unwrap(),
                 &expected,
@@ -409,7 +487,15 @@ fn dot_family_matches_the_session_form() {
                     s,
                 )
                 .unwrap();
-            let session = s.dot_general_with_conj(&cl, &cr, &matrix, lc, rc).unwrap();
+            let session = s
+                .dot_general_with_conj_read(
+                    tenferro_tensor::TensorRead::from_tensor(&cl),
+                    tenferro_tensor::TensorRead::from_tensor(&cr),
+                    &matrix,
+                    lc,
+                    rc,
+                )
+                .unwrap();
             assert_eq!(
                 receiver.as_slice::<Complex64>().unwrap(),
                 session.as_slice::<Complex64>().unwrap()

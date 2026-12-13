@@ -830,25 +830,24 @@ impl TensorStructural for WrongDTypeSessionBackend {
     }
 
     panic_backend_methods! {
-        cast(input: &Tensor, to: DType) -> TensorResult;
-        convert(input: &Tensor, to: DType) -> TensorResult;
-        extract_diagonal(input: &Tensor, axis_a: usize, axis_b: usize) -> TensorResult;
-        embed_diagonal(input: &Tensor, axis_a: usize, axis_b: usize) -> TensorResult;
-        tril(input: &Tensor, k: i64) -> TensorResult;
-        triu(input: &Tensor, k: i64) -> TensorResult;
+        cast_read(input: TensorRead<'_>, to: DType) -> TensorResult;
+        extract_diagonal_read(input: TensorRead<'_>, axis_a: usize, axis_b: usize) -> TensorResult;
+        embed_diagonal_read(input: TensorRead<'_>, axis_a: usize, axis_b: usize) -> TensorResult;
+        tril_read(input: TensorRead<'_>, k: i64) -> TensorResult;
+        triu_read(input: TensorRead<'_>, k: i64) -> TensorResult;
     }
 }
 
 impl TensorIndexing for WrongDTypeSessionBackend {
     panic_backend_methods! {
-        gather(operand: &Tensor, start_indices: &Tensor, config: &GatherConfig) -> TensorResult;
-        scatter(operand: &Tensor, scatter_indices: &Tensor, updates: &Tensor, config: &ScatterConfig) -> TensorResult;
-        slice(input: &Tensor, config: &SliceConfig) -> TensorResult;
-        dynamic_slice(input: &Tensor, starts: &Tensor, slice_sizes: &[usize]) -> TensorResult;
-        dynamic_update_slice(operand: &Tensor, update: &Tensor, starts: &Tensor) -> TensorResult;
-        pad(input: &Tensor, config: &PadConfig) -> TensorResult;
-        concatenate(inputs: &[&Tensor], axis: usize) -> TensorResult;
-        reverse(input: &Tensor, axes: &[usize]) -> TensorResult;
+        gather_read(operand: TensorRead<'_>, start_indices: TensorRead<'_>, config: &GatherConfig) -> TensorResult;
+        scatter_read(operand: TensorRead<'_>, scatter_indices: TensorRead<'_>, updates: TensorRead<'_>, config: &ScatterConfig) -> TensorResult;
+        slice_read(input: TensorRead<'_>, config: &SliceConfig) -> TensorResult;
+        dynamic_slice_read(input: TensorRead<'_>, starts: TensorRead<'_>, slice_sizes: &[usize]) -> TensorResult;
+        dynamic_update_slice_read(operand: TensorRead<'_>, update: TensorRead<'_>, starts: TensorRead<'_>) -> TensorResult;
+        pad_read(input: TensorRead<'_>, config: &PadConfig) -> TensorResult;
+        concatenate_read(inputs: &[TensorRead<'_>], axis: usize) -> TensorResult;
+        reverse_read(input: TensorRead<'_>, axes: &[usize]) -> TensorResult;
     }
 }
 
@@ -908,7 +907,7 @@ impl TensorElementwise for WrongDTypeSessionBackend {
     }
 
     panic_backend_methods! {
-        rem(lhs: &Tensor, rhs: &Tensor) -> TensorResult;
+        rem_read(lhs: TensorRead<'_>, rhs: TensorRead<'_>) -> TensorResult;
     }
 
     fn add_read(&mut self, _lhs: TensorRead<'_>, _rhs: TensorRead<'_>) -> TensorResult {

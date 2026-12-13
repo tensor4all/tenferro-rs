@@ -70,7 +70,13 @@ fn test_dot_general_with_conj_matches_materialized_complex_matmul() {
     let mut backend = crate::CpuEngine::serial();
 
     let out = crate::test_support::on_engine(&mut backend, |__s| {
-        __s.dot_general_with_conj(&lhs, &rhs, &config, true, true)
+        __s.dot_general_with_conj_read(
+            TensorRead::from_tensor(&lhs),
+            TensorRead::from_tensor(&rhs),
+            &config,
+            true,
+            true,
+        )
     })
     .unwrap()
     .unwrap();
@@ -2306,7 +2312,7 @@ fn read_entries_consume_views_without_staging() {
 #[test]
 fn read_entries_follow_view_strides_and_offsets() {
     use tenferro_tensor::{
-        Engine, SliceConfig, TensorIndexing, TensorStructural, TensorView, TypedTensorView,
+        SliceConfig, TensorIndexing, TensorStructural, TensorView, TypedTensorView,
     };
 
     struct Layout<'a> {
@@ -2413,12 +2419,21 @@ fn read_entries_follow_view_strides_and_offsets() {
         same!(
             "gather",
             engine.gather_read(view(), idx(), &gather),
-            engine.gather(&owned, &indices, &gather)
+            engine.gather_read(
+                TensorRead::from_tensor(&owned),
+                TensorRead::from_tensor(&indices),
+                &gather
+            )
         );
         same!(
             "scatter",
             engine.scatter_read(view(), idx(), update_view(), &scatter),
-            engine.scatter(&owned, &indices, &updates, &scatter)
+            engine.scatter_read(
+                TensorRead::from_tensor(&owned),
+                TensorRead::from_tensor(&indices),
+                TensorRead::from_tensor(&updates),
+                &scatter
+            )
         );
         same!(
             "dynamic_update_slice",
@@ -2427,48 +2442,66 @@ fn read_entries_follow_view_strides_and_offsets() {
                 update_view(),
                 TensorRead::from_tensor(&update_starts)
             ),
-            engine.dynamic_update_slice(&owned, &updates, &update_starts)
+            engine.dynamic_update_slice_read(
+                TensorRead::from_tensor(&owned),
+                TensorRead::from_tensor(&updates),
+                TensorRead::from_tensor(&update_starts)
+            )
         );
         same!(
             "slice",
             engine.slice_read(view(), &slice),
-            engine.slice(&owned, &slice)
+            engine.slice_read(TensorRead::from_tensor(&owned), &slice)
         );
         same!(
             "dynamic_slice",
             engine.dynamic_slice_read(view(), TensorRead::from_tensor(&starts), &[2, 1]),
-            engine.dynamic_slice(&owned, &starts, &[2, 1])
+            engine.dynamic_slice_read(
+                TensorRead::from_tensor(&owned),
+                TensorRead::from_tensor(&starts),
+                &[2, 1]
+            )
         );
         same!(
             "pad",
             engine.pad_read(view(), &pad),
-            engine.pad(&owned, &pad)
+            engine.pad_read(TensorRead::from_tensor(&owned), &pad)
         );
         same!(
             "concatenate",
             engine.concatenate_read(&[view(), TensorRead::from_tensor(&owned)], 1),
-            engine.concatenate(&[&owned, &owned], 1)
+            engine.concatenate_read(
+                &[
+                    TensorRead::from_tensor(&owned),
+                    TensorRead::from_tensor(&owned)
+                ],
+                1
+            )
         );
         same!(
             "reverse",
             engine.reverse_read(view(), &[0, 1]),
-            engine.reverse(&owned, &[0, 1])
+            engine.reverse_read(TensorRead::from_tensor(&owned), &[0, 1])
         );
         same!(
             "tril",
             engine.tril_read(view(), -1),
-            engine.tril(&owned, -1)
+            engine.tril_read(TensorRead::from_tensor(&owned), -1)
         );
-        same!("triu", engine.triu_read(view(), 1), engine.triu(&owned, 1));
+        same!(
+            "triu",
+            engine.triu_read(view(), 1),
+            engine.triu_read(TensorRead::from_tensor(&owned), 1)
+        );
         same!(
             "extract_diagonal",
             engine.extract_diagonal_read(view(), 0, 1),
-            engine.extract_diagonal(&owned, 0, 1)
+            engine.extract_diagonal_read(TensorRead::from_tensor(&owned), 0, 1)
         );
         same!(
             "embed_diagonal",
             engine.embed_diagonal_read(view(), 0, 1),
-            engine.embed_diagonal(&owned, 0, 1)
+            engine.embed_diagonal_read(TensorRead::from_tensor(&owned), 0, 1)
         );
         assert_eq!(engine.resources.read_stagings(), before, "{label} staged");
     }
@@ -2501,10 +2534,10 @@ fn dynamic_update_slice_read_matches_the_owned_dispatch() {
 
     let real = Tensor::from_vec_col_major(vec![3], vec![0.0_f64; 3]).unwrap();
     let owned_err = engine
-        .dynamic_update_slice(
-            &real,
-            &update,
-            &Tensor::from_vec_col_major(vec![1], vec![1_i64]).unwrap(),
+        .dynamic_update_slice_read(
+            TensorRead::from_tensor(&real),
+            TensorRead::from_tensor(&update),
+            TensorRead::from_tensor(&Tensor::from_vec_col_major(vec![1], vec![1_i64]).unwrap()),
         )
         .unwrap_err();
     let read_err = engine

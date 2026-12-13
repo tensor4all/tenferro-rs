@@ -412,33 +412,33 @@ impl TensorAnalytic for NoBroadcastMaterializationBackend {
 }
 
 impl TensorStructural for NoBroadcastMaterializationBackend {
-    fn cast(&mut self, _input: &Tensor, _to: tenferro_tensor::DType) -> Result<Tensor> {
+    fn cast_read(&mut self, _input: TensorRead<'_>, _to: tenferro_tensor::DType) -> Result<Tensor> {
         Err(unexpected("cast"))
     }
 
-    fn extract_diagonal(
+    fn extract_diagonal_read(
         &mut self,
-        _input: &Tensor,
+        _input: TensorRead<'_>,
         _axis_a: usize,
         _axis_b: usize,
     ) -> Result<Tensor> {
         Err(unexpected("extract_diagonal"))
     }
 
-    fn embed_diagonal(
+    fn embed_diagonal_read(
         &mut self,
-        _input: &Tensor,
+        _input: TensorRead<'_>,
         _axis_a: usize,
         _axis_b: usize,
     ) -> Result<Tensor> {
         Err(unexpected("embed_diagonal"))
     }
 
-    fn tril(&mut self, _input: &Tensor, _k: i64) -> Result<Tensor> {
+    fn tril_read(&mut self, _input: TensorRead<'_>, _k: i64) -> Result<Tensor> {
         Err(unexpected("tril"))
     }
 
-    fn triu(&mut self, _input: &Tensor, _k: i64) -> Result<Tensor> {
+    fn triu_read(&mut self, _input: TensorRead<'_>, _k: i64) -> Result<Tensor> {
         Err(unexpected("triu"))
     }
 
@@ -510,56 +510,56 @@ impl TensorReduction for NoBroadcastMaterializationBackend {
 }
 
 impl TensorIndexing for NoBroadcastMaterializationBackend {
-    fn gather(
+    fn gather_read(
         &mut self,
-        _operand: &Tensor,
-        _start_indices: &Tensor,
+        _operand: TensorRead<'_>,
+        _start_indices: TensorRead<'_>,
         _config: &GatherConfig,
     ) -> Result<Tensor> {
         Err(unexpected("gather"))
     }
 
-    fn scatter(
+    fn scatter_read(
         &mut self,
-        _operand: &Tensor,
-        _scatter_indices: &Tensor,
-        _updates: &Tensor,
+        _operand: TensorRead<'_>,
+        _scatter_indices: TensorRead<'_>,
+        _updates: TensorRead<'_>,
         _config: &ScatterConfig,
     ) -> Result<Tensor> {
         Err(unexpected("scatter"))
     }
 
-    fn slice(&mut self, _input: &Tensor, _config: &SliceConfig) -> Result<Tensor> {
+    fn slice_read(&mut self, _input: TensorRead<'_>, _config: &SliceConfig) -> Result<Tensor> {
         Err(unexpected("slice"))
     }
 
-    fn dynamic_slice(
+    fn dynamic_slice_read(
         &mut self,
-        _input: &Tensor,
-        _starts: &Tensor,
+        _input: TensorRead<'_>,
+        _starts: TensorRead<'_>,
         _slice_sizes: &[usize],
     ) -> Result<Tensor> {
         Err(unexpected("dynamic_slice"))
     }
 
-    fn dynamic_update_slice(
+    fn dynamic_update_slice_read(
         &mut self,
-        _operand: &Tensor,
-        _update: &Tensor,
-        _starts: &Tensor,
+        _operand: TensorRead<'_>,
+        _update: TensorRead<'_>,
+        _starts: TensorRead<'_>,
     ) -> Result<Tensor> {
         Err(unexpected("dynamic_update_slice"))
     }
 
-    fn pad(&mut self, _input: &Tensor, _config: &PadConfig) -> Result<Tensor> {
+    fn pad_read(&mut self, _input: TensorRead<'_>, _config: &PadConfig) -> Result<Tensor> {
         Err(unexpected("pad"))
     }
 
-    fn concatenate(&mut self, _inputs: &[&Tensor], _axis: usize) -> Result<Tensor> {
+    fn concatenate_read(&mut self, _inputs: &[TensorRead<'_>], _axis: usize) -> Result<Tensor> {
         Err(unexpected("concatenate"))
     }
 
-    fn reverse(&mut self, _input: &Tensor, _axes: &[usize]) -> Result<Tensor> {
+    fn reverse_read(&mut self, _input: TensorRead<'_>, _axes: &[usize]) -> Result<Tensor> {
         Err(unexpected("reverse"))
     }
 }

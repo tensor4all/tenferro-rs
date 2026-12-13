@@ -569,7 +569,13 @@ fn execute_linalg_extension_reads_in_session<S: LinalgBackend>(
     if op.op() == LinalgOp::HouseholderQrAppendTangent {
         let left = session.to_contiguous_read(inputs[0].clone())?;
         let right = session.to_contiguous_read(inputs[1].clone())?;
-        return Ok(vec![session.concatenate(&[&left, &right], 1)?]);
+        return Ok(vec![session.concatenate_read(
+            &[
+                TensorRead::from_tensor(&left),
+                TensorRead::from_tensor(&right),
+            ],
+            1,
+        )?]);
     }
     if let LinalgOp::HouseholderQrSplitTangent { right } = op.op() {
         let cotangent_shape = inputs[0].shape().to_vec();
@@ -578,7 +584,9 @@ fn execute_linalg_extension_reads_in_session<S: LinalgBackend>(
         let config =
             householder_qr_split_config(&cotangent_shape, &left_shape, &right_shape, right)?;
         let cotangent = session.to_contiguous_read(inputs[0].clone())?;
-        return Ok(vec![session.slice(&cotangent, &config)?]);
+        return Ok(vec![
+            session.slice_read(TensorRead::from_tensor(&cotangent), &config)?
+        ]);
     }
     // Preserve borrowed layouts through the same provider hooks used by the
     // concrete read API. In particular, CPU Faer can consume strided views;
@@ -846,9 +854,13 @@ fn execute_linalg<B: LinalgBackend>(
                 QrOptions { gauge },
             )?])
         }
-        LinalgOp::HouseholderQrAppendTangent => {
-            Ok(vec![backend.concatenate(&[inputs[0], inputs[1]], 1)?])
-        }
+        LinalgOp::HouseholderQrAppendTangent => Ok(vec![backend.concatenate_read(
+            &[
+                TensorRead::from_tensor(inputs[0]),
+                TensorRead::from_tensor(inputs[1]),
+            ],
+            1,
+        )?]),
         LinalgOp::HouseholderQrSplitTangent { right } => {
             let config = householder_qr_split_config(
                 inputs[0].shape(),
@@ -856,7 +868,9 @@ fn execute_linalg<B: LinalgBackend>(
                 inputs[2].shape(),
                 right,
             )?;
-            Ok(vec![backend.slice(inputs[0], &config)?])
+            Ok(vec![
+                backend.slice_read(TensorRead::from_tensor(inputs[0]), &config)?
+            ])
         }
         LinalgOp::Eigh {
             derivative_eps,
@@ -909,7 +923,7 @@ fn signdet_from_lu_factor<B: LinalgBackend + ?Sized>(
     parity: &Tensor,
     backend: &mut B,
 ) -> tenferro_tensor::Result<Tensor> {
-    let diag = backend.extract_diagonal(packed_lu, 0, 1)?;
+    let diag = backend.extract_diagonal_read(TensorRead::from_tensor(packed_lu), 0, 1)?;
     let sign_diag = backend.sign_read(TensorRead::from_tensor(&diag))?;
     let sign_u = backend.reduce_prod_read(TensorRead::from_tensor(&sign_diag), &[0])?;
     backend.mul_read(
@@ -922,7 +936,7 @@ fn logabsdet_from_lu_factor<B: LinalgBackend + ?Sized>(
     packed_lu: &Tensor,
     backend: &mut B,
 ) -> tenferro_tensor::Result<Tensor> {
-    let diag = backend.extract_diagonal(packed_lu, 0, 1)?;
+    let diag = backend.extract_diagonal_read(TensorRead::from_tensor(packed_lu), 0, 1)?;
     let abs = backend.abs_read(TensorRead::from_tensor(&diag))?;
     let log = backend.log_read(TensorRead::from_tensor(&abs))?;
     backend.reduce_sum_read(TensorRead::from_tensor(&log), &[0])

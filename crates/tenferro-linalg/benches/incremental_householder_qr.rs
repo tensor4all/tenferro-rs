@@ -459,7 +459,13 @@ fn append_sequence<B: BenchSession>(
         (Algorithm::FullQr, Prepared::Full { mut accumulated }) => {
             for block in blocks {
                 accumulated = session
-                    .concatenate(&[&accumulated, black_box(block)], 1)
+                    .concatenate_read(
+                        &[
+                            tenferro_tensor::TensorRead::from_tensor(&accumulated),
+                            tenferro_tensor::TensorRead::from_tensor(black_box(block)),
+                        ],
+                        1,
+                    )
                     .map_err(|error| error.to_string())?;
                 let _ = session
                     .qr(&accumulated)
@@ -544,7 +550,13 @@ fn bcgs2_append<B: BenchSession>(
         .map_err(|error| error.to_string())?;
     let (appended_q, appended_r) = pair(session.qr(&residual).map_err(|error| error.to_string())?)?;
     let new_q = session
-        .concatenate(&[q, &appended_q], 1)
+        .concatenate_read(
+            &[
+                tenferro_tensor::TensorRead::from_tensor(q),
+                tenferro_tensor::TensorRead::from_tensor(&appended_q),
+            ],
+            1,
+        )
         .map_err(|error| error.to_string())?;
     let scalar = session
         .reduce_sum_read(TensorRead::from_tensor(&projection), &[0, 1])
@@ -563,13 +575,31 @@ fn bcgs2_append<B: BenchSession>(
         )
         .map_err(|error| error.to_string())?;
     let top = session
-        .concatenate(&[r, &projection], 1)
+        .concatenate_read(
+            &[
+                tenferro_tensor::TensorRead::from_tensor(r),
+                tenferro_tensor::TensorRead::from_tensor(&projection),
+            ],
+            1,
+        )
         .map_err(|error| error.to_string())?;
     let bottom = session
-        .concatenate(&[&bottom_left, &appended_r], 1)
+        .concatenate_read(
+            &[
+                tenferro_tensor::TensorRead::from_tensor(&bottom_left),
+                tenferro_tensor::TensorRead::from_tensor(&appended_r),
+            ],
+            1,
+        )
         .map_err(|error| error.to_string())?;
     let new_r = session
-        .concatenate(&[&top, &bottom], 0)
+        .concatenate_read(
+            &[
+                tenferro_tensor::TensorRead::from_tensor(&top),
+                tenferro_tensor::TensorRead::from_tensor(&bottom),
+            ],
+            0,
+        )
         .map_err(|error| error.to_string())?;
     Ok((new_q, new_r))
 }

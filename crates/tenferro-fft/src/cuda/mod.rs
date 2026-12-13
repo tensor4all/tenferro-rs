@@ -578,8 +578,8 @@ fn canonicalize_input(
                 let mut limits = current_shape.clone();
                 limits[last] = canonical.n;
                 let current = owner.as_ref().map_or(input, |tensor| tensor);
-                session.slice(
-                    current,
+                session.slice_read(
+                    tenferro_tensor::TensorRead::from_tensor(current),
                     &SliceConfig {
                         starts: vec![0; current_shape.len()],
                         limits,
@@ -594,7 +594,13 @@ fn canonicalize_input(
                 // input may contain NaN or infinity, and `current - current`
                 // would turn those values into NaN instead of producing zero.
                 let zero_tail = allocate_cuda_zero_output(session, current.dtype(), &tail_shape)?;
-                session.concatenate(&[current, &zero_tail], last)?
+                session.concatenate_read(
+                    &[
+                        tenferro_tensor::TensorRead::from_tensor(current),
+                        tenferro_tensor::TensorRead::from_tensor(&zero_tail),
+                    ],
+                    last,
+                )?
             };
             owner = Some(transformed);
         }

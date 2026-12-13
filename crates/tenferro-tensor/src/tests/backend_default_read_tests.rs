@@ -19,7 +19,6 @@ pub(crate) struct DefaultReadBackend {
     reshape_shapes: Vec<Vec<usize>>,
     concatenate_axis: Option<usize>,
     structural_runtime_enabled: bool,
-    contiguous_reads: usize,
 }
 
 impl Default for DefaultReadBackend {
@@ -32,7 +31,6 @@ impl Default for DefaultReadBackend {
             reshape_shapes: Vec::new(),
             concatenate_axis: None,
             structural_runtime_enabled: true,
-            contiguous_reads: 0,
         }
     }
 }
@@ -421,7 +419,6 @@ impl TensorAnalytic for DefaultReadBackend {
 
 impl TensorStructural for DefaultReadBackend {
     fn to_contiguous_read(&mut self, input: TensorRead<'_>) -> crate::Result<Tensor> {
-        self.contiguous_reads += 1;
         if !self.structural_runtime_enabled {
             let TensorRead::Tensor(tensor) = input else {
                 return Err(crate::Error::unsupported(
@@ -547,14 +544,14 @@ impl TensorStructural for DefaultReadBackend {
         Ok(marker())
     }
 
-    fn cast(&mut self, _input: &Tensor, _to: DType) -> crate::Result<Tensor> {
+    fn cast_read(&mut self, _input: TensorRead<'_>, _to: DType) -> crate::Result<Tensor> {
         self.calls.push("cast");
         Ok(marker())
     }
 
-    fn extract_diagonal(
+    fn extract_diagonal_read(
         &mut self,
-        _input: &Tensor,
+        _input: TensorRead<'_>,
         _axis_a: usize,
         _axis_b: usize,
     ) -> crate::Result<Tensor> {
@@ -562,9 +559,9 @@ impl TensorStructural for DefaultReadBackend {
         Ok(marker())
     }
 
-    fn embed_diagonal(
+    fn embed_diagonal_read(
         &mut self,
-        _input: &Tensor,
+        _input: TensorRead<'_>,
         _axis_a: usize,
         _axis_b: usize,
     ) -> crate::Result<Tensor> {
@@ -572,12 +569,12 @@ impl TensorStructural for DefaultReadBackend {
         Ok(marker())
     }
 
-    fn tril(&mut self, _input: &Tensor, _k: i64) -> crate::Result<Tensor> {
+    fn tril_read(&mut self, _input: TensorRead<'_>, _k: i64) -> crate::Result<Tensor> {
         self.calls.push("tril");
         Ok(marker())
     }
 
-    fn triu(&mut self, _input: &Tensor, _k: i64) -> crate::Result<Tensor> {
+    fn triu_read(&mut self, _input: TensorRead<'_>, _k: i64) -> crate::Result<Tensor> {
         self.calls.push("triu");
         Ok(marker())
     }
@@ -633,62 +630,70 @@ fn reduce_sum_squares_default_requires_an_explicit_backend_override() {
 }
 
 impl TensorIndexing for DefaultReadBackend {
-    fn gather(
+    fn gather_read(
         &mut self,
-        operand: &Tensor,
-        start_indices: &Tensor,
+        operand: TensorRead<'_>,
+        start_indices: TensorRead<'_>,
         config: &GatherConfig,
     ) -> crate::Result<Tensor> {
         let _ = operand;
         self.calls.push("gather");
-        self.gather_indices = Some(start_indices.duplicate().unwrap());
+        self.gather_indices = Some(start_indices.as_tensor().unwrap().duplicate().unwrap());
         self.gather_config = Some(config.clone());
         Ok(marker())
     }
 
-    fn scatter(
+    fn scatter_read(
         &mut self,
-        _operand: &Tensor,
-        _scatter_indices: &Tensor,
-        _updates: &Tensor,
+        _operand: TensorRead<'_>,
+        _scatter_indices: TensorRead<'_>,
+        _updates: TensorRead<'_>,
         _config: &ScatterConfig,
     ) -> crate::Result<Tensor> {
         Ok(marker())
     }
 
-    fn slice(&mut self, _input: &Tensor, _config: &SliceConfig) -> crate::Result<Tensor> {
+    fn slice_read(
+        &mut self,
+        _input: TensorRead<'_>,
+        _config: &SliceConfig,
+    ) -> crate::Result<Tensor> {
         Ok(marker())
     }
 
-    fn dynamic_slice(
+    fn dynamic_slice_read(
         &mut self,
-        _input: &Tensor,
-        _starts: &Tensor,
+        _input: TensorRead<'_>,
+        _starts: TensorRead<'_>,
         _slice_sizes: &[usize],
     ) -> crate::Result<Tensor> {
         Ok(marker())
     }
 
-    fn dynamic_update_slice(
+    fn dynamic_update_slice_read(
         &mut self,
-        _operand: &Tensor,
-        _update: &Tensor,
-        _starts: &Tensor,
+        _operand: TensorRead<'_>,
+        _update: TensorRead<'_>,
+        _starts: TensorRead<'_>,
     ) -> crate::Result<Tensor> {
         Ok(marker())
     }
 
-    fn pad(&mut self, _input: &Tensor, _config: &PadConfig) -> crate::Result<Tensor> {
+    fn pad_read(&mut self, _input: TensorRead<'_>, _config: &PadConfig) -> crate::Result<Tensor> {
         Ok(marker())
     }
 
-    fn concatenate(&mut self, _inputs: &[&Tensor], axis: usize) -> crate::Result<Tensor> {
+    fn concatenate_read(
+        &mut self,
+        _inputs: &[TensorRead<'_>],
+        axis: usize,
+    ) -> crate::Result<Tensor> {
         self.calls.push("concatenate");
         self.concatenate_axis = Some(axis);
         Ok(marker())
     }
 
-    fn reverse(&mut self, _input: &Tensor, _axes: &[usize]) -> crate::Result<Tensor> {
+    fn reverse_read(&mut self, _input: TensorRead<'_>, _axes: &[usize]) -> crate::Result<Tensor> {
         Ok(marker())
     }
 }
@@ -858,77 +863,6 @@ fn blas1_axpby_rejects_backend_alias_before_execution() {
     ));
 }
 
-/// #2214: a materializing `*_read` default passes an owned tensor straight to
-/// the owned-input method and stages only a borrowed view.
-#[test]
-fn materializing_read_defaults_stage_views_only() {
-    let owned = Tensor::from_vec_col_major(vec![2, 2], vec![1.0_f64, 2.0, 3.0, 4.0]).unwrap();
-    let index = Tensor::from_vec_col_major(vec![1, 1], vec![0_i64]).unwrap();
-    let data = [1.0_f64, 2.0, 3.0, 4.0];
-    let view = || {
-        TensorRead::from_view(TensorView::F64(
-            TypedTensorView::from_slice(vec![2, 2], vec![2, 1], 0, &data).unwrap(),
-        ))
-    };
-    let gather = GatherConfig {
-        offset_dims: vec![1],
-        collapsed_slice_dims: vec![0],
-        start_index_map: vec![0],
-        index_vector_dim: 1,
-        slice_sizes: vec![1, 2],
-    };
-    let scatter = ScatterConfig {
-        update_window_dims: vec![1],
-        inserted_window_dims: vec![0],
-        scatter_dims_to_operand_dims: vec![0],
-        index_vector_dim: 1,
-    };
-    let slice = SliceConfig {
-        starts: vec![0, 0],
-        limits: vec![1, 2],
-        strides: vec![1, 1],
-    };
-    let pad = PadConfig {
-        edge_padding_low: vec![1, 0],
-        edge_padding_high: vec![0, 0],
-        interior_padding: vec![0, 0],
-    };
-    // Every default with each tensor argument given as `$read`; evaluates to
-    // how many arguments were passed.
-    macro_rules! run_all {
-        ($backend:expr, $read:expr) => {{
-            let backend: &mut DefaultReadBackend = $backend;
-            let idx = || TensorRead::from_tensor(&index);
-            backend.gather_read($read, idx(), &gather).unwrap();
-            backend.scatter_read($read, idx(), $read, &scatter).unwrap();
-            backend.slice_read($read, &slice).unwrap();
-            backend.dynamic_slice_read($read, idx(), &[1, 2]).unwrap();
-            backend
-                .dynamic_update_slice_read($read, $read, idx())
-                .unwrap();
-            backend.pad_read($read, &pad).unwrap();
-            backend.concatenate_read(&[$read, $read], 0).unwrap();
-            backend.reverse_read($read, &[0]).unwrap();
-            backend.tril_read($read, 0).unwrap();
-            backend.triu_read($read, 0).unwrap();
-            backend.extract_diagonal_read($read, 0, 1).unwrap();
-            backend.embed_diagonal_read($read, 0, 1).unwrap();
-            15
-        }};
-    }
-
-    let mut backend = DefaultReadBackend::default();
-    run_all!(&mut backend, TensorRead::from_tensor(&owned));
-    assert_eq!(
-        backend.contiguous_reads, 0,
-        "an owned tensor is never staged"
-    );
-
-    let mut backend = DefaultReadBackend::default();
-    let views = run_all!(&mut backend, view());
-    assert_eq!(backend.contiguous_reads, views, "each view is staged once");
-}
-
 #[test]
 fn default_read_methods_delegate_owned_tensors_and_reject_views() {
     let a = Tensor::from_vec_col_major(vec![1], vec![1.0_f64]).unwrap();
@@ -1031,7 +965,13 @@ fn default_read_methods_delegate_owned_tensors_and_reject_views() {
         )
         .unwrap();
     backend
-        .dot_general_with_conj(&a, &b, &config, true, false)
+        .dot_general_with_conj_read(
+            TensorRead::from_tensor(&a),
+            TensorRead::from_tensor(&b),
+            &config,
+            true,
+            false,
+        )
         .unwrap();
     backend
         .dot_general_read_cached(
@@ -1080,31 +1020,49 @@ fn elementwise_into_defaults_overwrite_outputs_and_validate_output() {
 
     let mut out = Tensor::from_vec_col_major(vec![1], vec![0.0_f64]).unwrap();
     backend
-        .add_into(&a, &b, TensorWrite::from_tensor(&mut out))
+        .add_read_into(
+            TensorRead::from_tensor(&a),
+            TensorRead::from_tensor(&b),
+            TensorWrite::from_tensor(&mut out),
+        )
         .unwrap();
     assert_eq!(out.as_slice::<f64>().unwrap(), &[3.0]);
 
     let mut out = Tensor::from_vec_col_major(vec![1], vec![0.0_f64]).unwrap();
     backend
-        .sub_into(&a, &b, TensorWrite::from_tensor(&mut out))
+        .sub_read_into(
+            TensorRead::from_tensor(&a),
+            TensorRead::from_tensor(&b),
+            TensorWrite::from_tensor(&mut out),
+        )
         .unwrap();
     assert_eq!(out.as_slice::<f64>().unwrap(), &[-1.0]);
 
     let mut out = Tensor::from_vec_col_major(vec![1], vec![0.0_f64]).unwrap();
     backend
-        .mul_into(&a, &b, TensorWrite::from_tensor(&mut out))
+        .mul_read_into(
+            TensorRead::from_tensor(&a),
+            TensorRead::from_tensor(&b),
+            TensorWrite::from_tensor(&mut out),
+        )
         .unwrap();
     assert_eq!(out.as_slice::<f64>().unwrap(), &[2.0]);
 
     let mut out = Tensor::from_vec_col_major(vec![1], vec![0.0_f64]).unwrap();
     backend
-        .neg_into(&a, TensorWrite::from_tensor(&mut out))
+        .neg_read_into(
+            TensorRead::from_tensor(&a),
+            TensorWrite::from_tensor(&mut out),
+        )
         .unwrap();
     assert_eq!(out.as_slice::<f64>().unwrap(), &[-1.0]);
 
     let mut out = Tensor::from_vec_col_major(vec![1], vec![0.0_f64]).unwrap();
     backend
-        .conj_into(&a, TensorWrite::from_tensor(&mut out))
+        .conj_read_into(
+            TensorRead::from_tensor(&a),
+            TensorWrite::from_tensor(&mut out),
+        )
         .unwrap();
     assert_eq!(out.as_slice::<f64>().unwrap(), &[1.0]);
 
@@ -1124,7 +1082,11 @@ fn elementwise_into_defaults_overwrite_outputs_and_validate_output() {
 
     let mut wrong_shape = Tensor::from_vec_col_major(vec![2], vec![0.0_f64, 0.0]).unwrap();
     let err = backend
-        .add_into(&a, &b, TensorWrite::from_tensor(&mut wrong_shape))
+        .add_read_into(
+            TensorRead::from_tensor(&a),
+            TensorRead::from_tensor(&b),
+            TensorWrite::from_tensor(&mut wrong_shape),
+        )
         .unwrap_err();
     assert!(matches!(
         err,
@@ -1136,7 +1098,11 @@ fn elementwise_into_defaults_overwrite_outputs_and_validate_output() {
 
     let mut wrong_dtype = Tensor::from_vec_col_major(vec![1], vec![0_i32]).unwrap();
     let err = backend
-        .add_into(&a, &b, TensorWrite::from_tensor(&mut wrong_dtype))
+        .add_read_into(
+            TensorRead::from_tensor(&a),
+            TensorRead::from_tensor(&b),
+            TensorWrite::from_tensor(&mut wrong_dtype),
+        )
         .unwrap_err();
     assert!(matches!(
         err,
@@ -1180,7 +1146,11 @@ fn elementwise_into_accepts_independent_backend_destinations() {
     );
 
     DefaultReadBackend::default()
-        .add_into(&lhs, &rhs, TensorWrite::from_tensor(&mut out))
+        .add_read_into(
+            TensorRead::from_tensor(&lhs),
+            TensorRead::from_tensor(&rhs),
+            TensorWrite::from_tensor(&mut out),
+        )
         .unwrap();
 }
 
@@ -1193,7 +1163,11 @@ fn elementwise_into_updates_caller_view_storage_after_handoff() {
     {
         let view = TypedTensorViewMut::from_slice(vec![2], vec![1], 1, &mut storage).unwrap();
         DefaultReadBackend::default()
-            .add_into(&lhs, &rhs, TensorWrite::from_view(TensorViewMut::F64(view)))
+            .add_read_into(
+                TensorRead::from_tensor(&lhs),
+                TensorRead::from_tensor(&rhs),
+                TensorWrite::from_view(TensorViewMut::F64(view)),
+            )
             .unwrap();
     }
 

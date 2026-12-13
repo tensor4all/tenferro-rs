@@ -105,6 +105,91 @@ fn files_containing(files: &[(PathBuf, String)], needle: &str) -> Vec<PathBuf> {
         .collect()
 }
 
+/// #2223: each backend operation has one `TensorRead` hook. An owned twin or a
+/// staging default that re-materializes views must not grow back.
+#[test]
+fn backend_traits_declare_one_read_hook_per_operation() {
+    let source = include_str!("../backend.rs");
+    // Split the file into trait bodies: `pub trait Name ... {` up to the closing `}` at column 0.
+    let mut traits: Vec<(&str, Vec<&str>)> = Vec::new();
+    let mut current: Option<(&str, Vec<&str>)> = None;
+    for line in source.lines() {
+        if let Some(rest) = line.strip_prefix("pub trait ") {
+            let name = rest
+                .split(|c: char| !(c.is_alphanumeric() || c == '_'))
+                .next()
+                .unwrap_or_default();
+            current = Some((name, Vec::new()));
+            continue;
+        }
+        if line == "}" {
+            if let Some(done) = current.take() {
+                traits.push(done);
+            }
+            continue;
+        }
+        if let (Some((_, methods)), Some(rest)) = (current.as_mut(), line.strip_prefix("    fn ")) {
+            let name = rest
+                .split(|c: char| !(c.is_alphanumeric() || c == '_'))
+                .next()
+                .unwrap_or_default();
+            methods.push(name);
+        }
+    }
+    assert!(
+        traits.iter().any(|(name, _)| *name == "TensorIndexing"),
+        "the audit must see the backend traits"
+    );
+
+    // `TensorViewCanonicalization` is the typed view trait, not an `Engine` sub-trait: its
+    // `to_contiguous` is a typed entry, not a twin of `TensorStructural::to_contiguous_read`.
+    traits.retain(|(name, _)| *name != "TensorViewCanonicalization");
+    let all_methods: HashSet<&str> = traits
+        .iter()
+        .flat_map(|(_, methods)| methods.iter().copied())
+        .collect();
+    for (trait_name, methods) in &traits {
+        let declared: HashSet<&str> = methods.iter().copied().collect();
+        for method in methods {
+            let twins = [
+                format!("{method}_read"),
+                method
+                    .strip_suffix("_into")
+                    .map(|base| format!("{base}_read_into"))
+                    .unwrap_or_default(),
+                method
+                    .strip_suffix("_cached")
+                    .map(|base| format!("{base}_read_cached"))
+                    .unwrap_or_default(),
+            ];
+            for twin in twins.iter().filter(|twin| !twin.is_empty()) {
+                assert!(
+                    !all_methods.contains(twin.as_str()),
+                    "{trait_name}::{method} is an owned twin of `{twin}`; take a TensorRead instead"
+                );
+            }
+        }
+        if *trait_name != "TensorIndexing" {
+            assert!(
+                !declared.contains("gather_read"),
+                "gather_read belongs to TensorIndexing, not {trait_name}"
+            );
+        }
+    }
+    for owned_only in ["cast", "convert"] {
+        assert!(
+            !all_methods.contains(owned_only),
+            "owned `{owned_only}` is replaced by `{owned_only}_read`"
+        );
+    }
+    for staging in ["stage_view", "StagedRead"] {
+        assert!(
+            !source.contains(staging),
+            "`{staging}` was the staging default removed by #2223"
+        );
+    }
+}
+
 #[test]
 fn elementwise_fusion_ops_round_trip_through_catalog_kinds() {
     let fusion_kinds: HashSet<_> = ElementwiseFusionOp::iter()

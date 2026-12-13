@@ -442,8 +442,9 @@ fn diagonalize_repeated<'a>(
             return Ok(operand);
         };
 
-        let operand_tensor = operand.tensor_owned(exec)?;
-        let tensor = exec.extract_diagonal(&operand_tensor, axis_a, axis_b)?;
+        // The read hook addresses the operand's own layout, so no compact copy is
+        // staged first (#2223).
+        let tensor = exec.extract_diagonal_read(operand.tensor_read(), axis_a, axis_b)?;
         let mut labels = operand.labels.clone();
         labels.remove(axis_b);
         operand.reclaim_if_owned(exec);
@@ -474,8 +475,7 @@ fn embed_repeated<'a>(
             if output_count > current_count {
                 let axis_a = find_label_axis(&operand.labels, label)?;
                 let axis_b = axis_a + 1;
-                let operand_tensor = operand.tensor_owned(exec)?;
-                let tensor = exec.embed_diagonal(&operand_tensor, axis_a, axis_b)?;
+                let tensor = exec.embed_diagonal_read(operand.tensor_read(), axis_a, axis_b)?;
                 let mut labels = operand.labels.clone();
                 labels.insert(axis_b, label);
                 operand.reclaim_if_owned(exec);
