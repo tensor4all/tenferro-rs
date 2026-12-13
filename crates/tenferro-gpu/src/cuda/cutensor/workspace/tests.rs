@@ -4,8 +4,8 @@ use std::cell::RefCell;
 use std::rc::Rc;
 
 use super::{
-    available_bytes, call_bytes, plan_limit, run_with_workspace, trace_line, Fallback, FallbackLog,
-    Limit, WorkspacePool,
+    available_bytes, available_bytes_after_reserve, call_bytes, plan_limit, run_with_workspace,
+    run_with_workspace_before_output, trace_line, Fallback, FallbackLog, Limit, WorkspacePool,
 };
 use crate::cuda::pool_trace::Counters;
 
@@ -466,4 +466,167 @@ fn the_requirement_is_what_the_launch_runs_against_and_what_the_pool_hands_out()
             Event::Release { id: 0 },
         ]
     );
+}
+
+#[test]
+fn an_allocating_call_borrows_workspace_before_output_and_releases_workspace_after_launch() {
+    let mut pool = FakePool::new();
+    let events = Rc::clone(&pool.events);
+    let output = run_with_workspace_before_output(
+        &mut pool,
+        8192,
+        |pool| pool.take(4096),
+        |workspace, output| {
+            let ws = workspace.expect("nonzero workspace must be borrowed");
+            assert_eq!(ws.id, 0, "workspace is borrowed first");
+            assert_eq!(output.id, 1, "output is allocated second");
+            assert_eq!(output.bytes, 4096);
+            events.borrow_mut().push(Event::Launch {
+                id: Some(ws.id),
+                bytes: ws.bytes,
+            });
+            Ok(())
+        },
+    )
+    .expect("allocating call succeeds");
+    assert_eq!(
+        pool.events(),
+        vec![
+            Event::Take { id: 0, bytes: 8192 },
+            Event::Take { id: 1, bytes: 4096 },
+            Event::Launch {
+                id: Some(0),
+                bytes: 8192,
+            },
+            Event::Release { id: 0 },
+        ]
+    );
+    assert_eq!(
+        pool.blocks_in_use(),
+        1,
+        "only the surviving output stays live after workspace release"
+    );
+    drop(output);
+    assert_eq!(pool.events().last(), Some(&Event::Release { id: 1 }));
+    assert_eq!(pool.blocks_in_use(), 0);
+}
+
+#[test]
+fn a_failed_output_allocation_still_releases_the_borrowed_workspace() {
+    let mut pool = FakePool::new();
+    let result: Result<FakeBuffer, String> = run_with_workspace_before_output(
+        &mut pool,
+        8192,
+        |_pool| Err("output allocation refused".to_owned()),
+        |_workspace, _output| unreachable!("launch must not run when output allocation fails"),
+    );
+    assert_eq!(result.err(), Some("output allocation refused".to_owned()));
+    assert_eq!(
+        pool.events(),
+        vec![Event::Take { id: 0, bytes: 8192 }, Event::Release { id: 0 }]
+    );
+    assert_eq!(pool.blocks_in_use(), 0);
+}
+
+#[test]
+fn a_failed_allocating_launch_releases_both_workspace_and_output() {
+    let mut pool = FakePool::new();
+    let events = Rc::clone(&pool.events);
+    let result = run_with_workspace_before_output(
+        &mut pool,
+        8192,
+        |pool| pool.take(4096),
+        |workspace, _output| {
+            let (id, bytes) = workspace.map_or((None, 0), |buffer| (Some(buffer.id), buffer.bytes));
+            events.borrow_mut().push(Event::Launch { id, bytes });
+            Err("allocating launch refused".to_owned())
+        },
+    );
+    assert_eq!(result.err(), Some("allocating launch refused".to_owned()));
+    assert_eq!(
+        pool.events(),
+        vec![
+            Event::Take { id: 0, bytes: 8192 },
+            Event::Take { id: 1, bytes: 4096 },
+            Event::Launch {
+                id: Some(0),
+                bytes: 8192,
+            },
+            Event::Release { id: 0 },
+            Event::Release { id: 1 },
+        ]
+    );
+    assert_eq!(pool.blocks_in_use(), 0);
+}
+
+#[test]
+fn a_zero_workspace_allocating_call_allocates_only_output_and_launches_with_null_workspace() {
+    let mut pool = FakePool::new();
+    let events = Rc::clone(&pool.events);
+    let output = run_with_workspace_before_output(
+        &mut pool,
+        0,
+        |pool| pool.take(4096),
+        |workspace, output| {
+            assert!(workspace.is_none(), "zero workspace must not borrow");
+            assert_eq!(output.id, 0);
+            events
+                .borrow_mut()
+                .push(Event::Launch { id: None, bytes: 0 });
+            Ok(())
+        },
+    )
+    .expect("zero-workspace allocating call succeeds");
+    assert_eq!(
+        pool.events(),
+        vec![
+            Event::Take { id: 0, bytes: 4096 },
+            Event::Launch { id: None, bytes: 0 },
+        ]
+    );
+    assert_eq!(pool.reserved_blocks(), 1);
+    assert_eq!(pool.blocks_in_use(), 1);
+    drop(output);
+    assert_eq!(pool.blocks_in_use(), 0);
+}
+
+#[test]
+fn an_undersized_workspace_is_rejected_before_allocating_output() {
+    let mut pool = FakePool::new();
+    pool.shortfall = 1;
+    let result: Result<FakeBuffer, String> = run_with_workspace_before_output(
+        &mut pool,
+        8192,
+        |_pool| unreachable!("output must not be allocated after an undersized workspace"),
+        |_workspace, _output| unreachable!("launch must not run after an undersized workspace"),
+    );
+    assert_eq!(result.err(), Some("needed 8192, got 8191".to_owned()));
+    assert_eq!(
+        pool.events(),
+        vec![Event::Take { id: 0, bytes: 8192 }, Event::Release { id: 0 }]
+    );
+    assert_eq!(pool.blocks_in_use(), 0);
+}
+
+#[test]
+fn available_bytes_after_reserve_subtracts_deferred_output_bytes() {
+    let counters = Counters {
+        reserved_bytes: 20_000,
+        used_bytes: 8_000,
+        device_free_bytes: Some(50_000),
+        device_total_bytes: Some(80_000),
+    };
+    // idle = 12_000, device_free = 50_000 => available = 62_000.
+    assert_eq!(available_bytes_after_reserve(&counters, 0), Some(62_000));
+    assert_eq!(
+        available_bytes_after_reserve(&counters, 8_000),
+        Some(54_000)
+    );
+    assert_eq!(available_bytes_after_reserve(&counters, 100_000), Some(0));
+
+    let unknown_device = Counters {
+        device_free_bytes: None,
+        ..counters
+    };
+    assert_eq!(available_bytes_after_reserve(&unknown_device, 8_000), None);
 }

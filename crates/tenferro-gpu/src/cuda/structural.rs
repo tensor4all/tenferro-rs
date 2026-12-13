@@ -25,7 +25,7 @@ use t4a_cuda_kernels::{
 };
 use t4a_cuda_runtime::{Arg, LaunchConfig};
 
-use super::cutensor::{Contraction, Operand, Permutation};
+use super::cutensor::{Contraction, ContractionLayout, Operand, OperandLayout, Permutation};
 use super::dispatch::{pod_arg, IndexPointer};
 use super::engine::CudaEngine;
 use super::launch::layout_arg;
@@ -7016,7 +7016,83 @@ impl CudaEngine {
         Ok(())
     }
 
-    /// Allocate the destination of one dot-general, submit it and return it.
+    /// Plan one dot-general, borrow its cuTENSOR workspace before allocating the destination
+    /// tensor, submit the contraction, and return the newly allocated destination (#3030).
+    ///
+    /// Borrowing the transient workspace first lets a large workspace (such as the 8 GiB
+    /// cuTENSOR workspace on n30m14) take an existing contiguous idle run instead of letting
+    /// the long-lived output split it first and force allocator growth. The workspace is
+    /// released deterministically in stream order as soon as the contraction is enqueued.
+    #[allow(clippy::too_many_arguments)]
+    fn submit_dot_allocating(
+        &mut self,
+        lhs: &DotOperand<'_>,
+        rhs: &DotOperand<'_>,
+        config: &tenferro_tensor::DotGeneralConfig,
+        conj_a: bool,
+        conj_b: bool,
+        alpha: (f64, f64),
+        op: &'static str,
+    ) -> crate::Result<Tensor> {
+        let dtype = lhs.dtype();
+        if rhs.dtype() != dtype {
+            return Err(crate::Error::dtype_mismatch(op, dtype, rhs.dtype()));
+        }
+        let out_shape = tenferro_tensor::backend::dot_general_output_shape(
+            lhs.shape(),
+            rhs.shape(),
+            config,
+            op,
+        )?;
+        let kernel = contraction_dtype(dtype, op)?;
+        if empty_contraction(lhs.shape(), config) || out_shape.contains(&0) {
+            // `alloc_tensor` already zero-fills the destination; an empty contraction or
+            // zero-sized output needs no cuTENSOR plan or workspace.
+            let output = alloc_tensor(self.runtime(), dtype, &out_shape)?;
+            self.release_completed_staging();
+            return Ok(output);
+        }
+        let modes = dot_modes(lhs.shape(), rhs.shape(), config);
+        let out_extents = catalogue_extents(&out_shape, op)?;
+        let out_strides_isize = tenferro_tensor::col_major_strides(&out_shape)?;
+        let out_strides = catalogue_strides(&out_strides_isize, op)?;
+        let out_bytes = tensor_bytes(dtype, &out_shape)?;
+        let (a, b) = (lhs.buffer(op)?, rhs.buffer(op)?);
+        let layout = ContractionLayout {
+            dtype: kernel,
+            a: OperandLayout {
+                modes: &modes.lhs_modes,
+                extents: lhs.extents(),
+                strides: lhs.strides(),
+            },
+            b: OperandLayout {
+                modes: &modes.rhs_modes,
+                extents: rhs.extents(),
+                strides: rhs.strides(),
+            },
+            c: None,
+            d: OperandLayout {
+                modes: &modes.out_modes,
+                extents: &out_extents,
+                strides: &out_strides,
+            },
+            alpha,
+            beta: (0.0, 0.0),
+            conj_a,
+            conj_b,
+        };
+        let cutensor = self
+            .cutensor()
+            .map_err(|error| engine_vendor_error(op, error))?;
+        let d_buffer = cutensor
+            .contract_allocating(&layout, a, b, None, out_bytes)
+            .map_err(|error| seam_error(op, error))?;
+        self.release_completed_staging();
+        tensor_from_buffer(self.runtime(), dtype, &out_shape, d_buffer)
+    }
+
+    /// Borrow the cuTENSOR workspace, allocate the destination of one dot-general, submit it and
+    /// return it.
     fn dot_general_allocating(
         &mut self,
         lhs: TensorRead<'_>,
@@ -7028,30 +7104,7 @@ impl CudaEngine {
     ) -> crate::Result<Tensor> {
         let left = self.dot_operand(&lhs, op)?;
         let right = self.dot_operand(&rhs, op)?;
-        let dtype = left.dtype();
-        if right.dtype() != dtype {
-            return Err(crate::Error::dtype_mismatch(op, dtype, right.dtype()));
-        }
-        let out_shape = tenferro_tensor::backend::dot_general_output_shape(
-            left.shape(),
-            right.shape(),
-            config,
-            op,
-        )?;
-        let output = alloc_tensor(self.runtime(), dtype, &out_shape)?;
-        self.submit_dot(
-            &left,
-            &right,
-            config,
-            conj_a,
-            conj_b,
-            (1.0, 0.0),
-            (0.0, 0.0),
-            None,
-            &output,
-            op,
-        )?;
-        Ok(output)
+        self.submit_dot_allocating(&left, &right, config, conj_a, conj_b, (1.0, 0.0), op)
     }
 }
 
@@ -7097,23 +7150,19 @@ impl tenferro_tensor::TensorDot for CudaEngine {
                 // contraction dtype is refused before either operand is staged or the scratch is
                 // allocated: cuTENSOR serves four dtypes and nothing else.
                 let destination = self.dot_write_region(&view, op)?;
-                let out_shape = tenferro_tensor::backend::validate_dot_general_read_into(
+                let _out_shape = tenferro_tensor::backend::validate_dot_general_read_into(
                     &lhs, &rhs, config, &view, op,
                 )?;
                 contraction_dtype(lhs.dtype(), op)?;
                 let left = self.dot_operand(&lhs, op)?;
                 let right = self.dot_operand(&rhs, op)?;
-                let scratch = alloc_tensor(self.runtime(), left.dtype(), &out_shape)?;
-                self.submit_dot(
+                let scratch = self.submit_dot_allocating(
                     &left,
                     &right,
                     config,
                     false,
                     false,
                     (1.0, 0.0),
-                    (0.0, 0.0),
-                    None,
-                    &scratch,
                     op,
                 )?;
                 self.contiguous_into_write(&scratch, &destination, op)
@@ -7166,7 +7215,7 @@ impl tenferro_tensor::TensorDot for CudaEngine {
         out: TensorWrite<'_>,
     ) -> crate::Result<()> {
         let op = "dot_general_read_into_accum";
-        let out_shape = tenferro_tensor::backend::validate_dot_general_accumulation(
+        let _out_shape = tenferro_tensor::backend::validate_dot_general_accumulation(
             &lhs,
             &rhs,
             config,
@@ -7195,18 +7244,26 @@ impl tenferro_tensor::TensorDot for CudaEngine {
                 let destination = self.dot_write_region(&view, op)?;
                 let left = self.dot_operand(&lhs, op)?;
                 let right = self.dot_operand(&rhs, op)?;
+                let alpha = scalar_pair(accumulation.alpha);
                 let beta = scalar_pair(accumulation.beta);
                 // The scratch is the accumulation destination. A nonzero beta reads the old
                 // destination, so the region is materialized into the scratch first; a zero beta
                 // follows BLAS semantics and must not read it at all (a NaN there would survive
-                // `beta * NaN`), so the allocation's zero fill is never read either — the
-                // contraction overwrites it. An empty contraction keeps the same beta semantics
-                // inside `submit_dot`, which scales the scratch or zeroes it as it does for an
-                // owned destination.
+                // `beta * NaN`), so the scratch is allocated after the cuTENSOR workspace is
+                // borrowed (#3030) and overwritten by the contraction (or zeroed on an empty
+                // contraction).
                 let scratch = if beta == (0.0, 0.0) {
-                    alloc_tensor(self.runtime(), left.dtype(), &out_shape)?
+                    self.submit_dot_allocating(
+                        &left,
+                        &right,
+                        config,
+                        accumulation.lhs_conj,
+                        accumulation.rhs_conj,
+                        alpha,
+                        op,
+                    )?
                 } else {
-                    self.materialize_storage(
+                    let scratch = self.materialize_storage(
                         destination.storage,
                         destination.len(op)?,
                         destination.dtype,
@@ -7215,20 +7272,21 @@ impl tenferro_tensor::TensorDot for CudaEngine {
                         destination.offset,
                         destination.shape.clone(),
                         op,
-                    )?
+                    )?;
+                    self.submit_dot(
+                        &left,
+                        &right,
+                        config,
+                        accumulation.lhs_conj,
+                        accumulation.rhs_conj,
+                        alpha,
+                        beta,
+                        Some(&scratch),
+                        &scratch,
+                        op,
+                    )?;
+                    scratch
                 };
-                self.submit_dot(
-                    &left,
-                    &right,
-                    config,
-                    accumulation.lhs_conj,
-                    accumulation.rhs_conj,
-                    scalar_pair(accumulation.alpha),
-                    beta,
-                    Some(&scratch),
-                    &scratch,
-                    op,
-                )?;
                 self.contiguous_into_write(&scratch, &destination, op)
             }
         }
