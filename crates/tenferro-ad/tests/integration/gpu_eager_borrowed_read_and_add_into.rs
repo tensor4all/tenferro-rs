@@ -48,7 +48,7 @@ fn c64_matrix(rows: usize, cols: usize) -> Tensor {
 
 /// The runtime's cumulative device allocations and kernel launches.
 fn counters(gpu: &CudaEngine) -> (u64, u64) {
-    let stats = gpu.runtime().stats().retirement;
+    let stats = gpu.runtime().stats().expect("runtime stats").retirement;
     (stats.allocations, stats.launches)
 }
 

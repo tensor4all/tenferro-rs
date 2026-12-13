@@ -30,6 +30,12 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Changed
 
+- **`CudaRuntime::stats` now returns `Result<t4a_cuda_runtime::Stats>` and fails fast inside a
+  raw scope** (#3065, #3084): `#[doc(hidden)] CudaRuntime::stats` and
+  `CudaRuntime::with_raw_locked` track active raw scopes per thread and runtime so calling
+  `stats()` (or re-entering `with_raw`) from inside `CudaEngine::with_raw` on the same runtime
+  and thread returns `Error::RuntimeState` instead of deadlocking on the non-reentrant submission
+  mutex.
 - **CUDA defaults: pool release threshold at 90 % of the device, plan cache bound
   128** (#2777, from #2706). The allocation pool's default idle-memory budget is
   now 90 % of the device's total memory (it was one eighth, clamped to 4 GiB);
@@ -46,6 +52,16 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
+- **Uninitialized raw CUDA session allocations: `Session::alloc_output_uninit`,
+  `Session::alloc_bytes_uninit`, and `UninitOutput`** (#3065): `tenferro_gpu::cuda::raw::Session`
+  now provides uninitialized counterparts to `alloc_output` and `alloc_bytes` backed by
+  `t4a-cuda-runtime =0.1.2` (pinned from crates.io, replacing the temporary git rev) via
+  `RawScope::alloc_uninit` / `RawScope::register_uninit` so callers that fully overwrite outputs
+  avoid `cuMemsetD8Async`. `alloc_output_uninit` returns `UninitOutput<'s, T>` (exposing only raw
+  pointer, shape, and byte length, with no read API); converting to an owned `TypedTensor<T>`
+  requires `unsafe fn UninitOutput::assume_init(self)`, and dropping an unwritten `UninitOutput`
+  releases storage through the same stream-ordered path as `alloc_output`. `alloc_bytes`,
+  `alloc_output`, and `#[doc(hidden)] CudaEngine::alloc_output` are unchanged.
 - **Per-dtype CUDA `SvdDriver::Auto` heuristic and explicit `SvdDriver::Fast` variant** (#3056, #3058):
   `SvdDriver::Auto` on CUDA now selects `gesvdj` for `max(m, n) <= 512` (`f64`) and `<= 64`
   (`f32`), and `gesvd` above those ceilings and for `c64`/`c32` at all sizes; `SvdDriver::Fast`

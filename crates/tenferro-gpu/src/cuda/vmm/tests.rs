@@ -275,7 +275,7 @@ fn default_allocator_opens_caching_allocator_when_device_supports_vmm() {
             "default path must open CachingAllocator when VMM is supported"
         );
         assert_eq!(
-            runtime.stats().pool_id,
+            runtime.stats().expect("runtime stats").pool_id,
             0,
             "default CachingAllocator runtime must not create a CUmemoryPool"
         );
@@ -352,7 +352,7 @@ fn tensor_storage_uses_the_caching_allocator_and_reuses_freed_blocks() {
     )
     .expect("open runtime with caching allocator for storage reuse test");
     assert!(runtime.caching_allocator_enabled());
-    assert_eq!(runtime.stats().pool_id, 0);
+    assert_eq!(runtime.stats().expect("runtime stats").pool_id, 0);
 
     let payload = vec![0x5au8; 3 << 20];
     let first_buf = runtime
@@ -369,7 +369,7 @@ fn tensor_storage_uses_the_caching_allocator_and_reuses_freed_blocks() {
     // Safe without a flake because this test owns `runtime` exclusively, `first_buf` stays live
     // across both reads, and no other allocation, drop, or background reclamation touches this
     // runtime's `CachingAllocator` in between.
-    let runtime_stats = runtime.stats();
+    let runtime_stats = runtime.stats().expect("runtime stats");
     assert_eq!(runtime_stats.pool_used_bytes, first_stats.allocated_bytes);
     assert_eq!(
         runtime_stats.pool_reserved_bytes,

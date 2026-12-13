@@ -67,6 +67,11 @@ impl<T> Output<'_, T> {
 // Below this grain spawning jobs costs more than the representative small FFTs.
 pub(super) const MIN_PARALLEL_ELEMENTS: usize = 32 * 1024;
 
+// L1-friendly block size (in complex elements) used when scaling contiguous
+// in-place RustFFT batches (`scale != 1`): keeps each transformed block hot in
+// cache for the normalization pass while amortizing per-call dispatch overhead.
+const DIRECT_SCALE_BLOCK_ELEMENTS: usize = 2048;
+
 /// Lane jobs for one transform, and whether each lane runs a threaded FFTW plan.
 ///
 /// A threaded FFTW provider parallelizes within one lane. Lane jobs take
@@ -217,13 +222,50 @@ where
     ));
     let scale = scale_for::<T>(norm, operation.is_forward(), fft_len)?;
     let per_job = lanes.div_ceil(jobs);
+    let scratch_len = plan
+        .as_ref()
+        .map_or(0, |plan| plan.get_inplace_scratch_len());
+    if input.is_none()
+        && stride == 1
+        && in_len == fft_len
+        && out_axis_len == fft_len
+        && matches!(
+            operation,
+            FftOperation::C2cForward | FftOperation::C2cInverse
+        )
+    {
+        debug_assert_eq!(std::mem::size_of::<O>(), std::mem::size_of::<Complex<T>>());
+        debug_assert_eq!(
+            std::mem::align_of::<O>(),
+            std::mem::align_of::<Complex<T>>()
+        );
+        // SAFETY: `input.is_none()` upholds `execute`'s in-place precondition:
+        // `O` is `Complex<T>`, `output` is an exclusive borrow of initialized
+        // `Complex<T>` storage, and `project` is the identity on shape-preserving C2C.
+        let values = unsafe {
+            std::slice::from_raw_parts_mut(output.as_mut_ptr().cast::<Complex<T>>(), output.len())
+        };
+        return execute_in_place_contiguous(
+            values,
+            lanes,
+            fft_len,
+            scale,
+            jobs,
+            per_job,
+            scratch_len,
+            plan.as_deref(),
+            #[cfg(feature = "fftw")]
+            fftw.as_deref(),
+            #[cfg(feature = "fftw")]
+            fftw_threads,
+            buffers,
+            exec,
+        );
+    }
     let out = Output {
         pointer: output.as_mut_ptr(),
         _borrow: PhantomData,
     };
-    let scratch_len = plan
-        .as_ref()
-        .map_or(0, |plan| plan.get_inplace_scratch_len());
     let job_len = fft_len.checked_add(scratch_len).ok_or_else(|| {
         tenferro_tensor::Error::invalid_argument("fft", "scratch length", "overflows usize")
     })?;
@@ -368,6 +410,128 @@ where
         });
     }
     Complex::<T>::pool_release(buffers, storage);
+    Ok(())
+}
+
+/// Execute a shape-preserving in-place C2C transform directly on contiguous
+/// (unit-stride) caller lines without per-lane gather/scatter scratch copies.
+#[allow(clippy::too_many_arguments)]
+// INVARIANT: validated contiguous in-place C2C metadata and borrowed execution
+// resources already split out by `execute`.
+fn execute_in_place_contiguous<T>(
+    values: &mut [Complex<T>],
+    lanes: usize,
+    fft_len: usize,
+    scale: T,
+    jobs: usize,
+    per_job: usize,
+    scratch_len: usize,
+    plan: Option<&dyn rustfft::Fft<T>>,
+    #[cfg(feature = "fftw")] fftw: Option<&crate::fftw::LanePlan<T>>,
+    #[cfg(feature = "fftw")] fftw_threads: bool,
+    buffers: &mut BufferPool,
+    exec: Exec<'_>,
+) -> tenferro_tensor::Result<()>
+where
+    T: CachedFftPlanScalar,
+    Complex<T>: PoolScalar,
+{
+    debug_assert_eq!(values.len(), lanes * fft_len);
+    let total_scratch = super::checked_mul("fft", "parallel scratch", jobs, scratch_len)?;
+    let mut storage =
+        (total_scratch > 0).then(|| buffers.acquire_with_capacity::<Complex<T>>(total_scratch));
+    let run_slice = |job_values: &mut [Complex<T>], scratch: &mut [Complex<T>]| {
+        debug_assert!(!job_values.is_empty() && job_values.len().is_multiple_of(fft_len));
+        if let Some(plan) = plan {
+            if scale == T::one() {
+                plan.process_with_scratch(job_values, scratch);
+            } else {
+                let block_len = (DIRECT_SCALE_BLOCK_ELEMENTS / fft_len).max(1) * fft_len;
+                for block in job_values.chunks_mut(block_len) {
+                    plan.process_with_scratch(block, scratch);
+                    for value in block.iter_mut() {
+                        *value = *value * scale;
+                    }
+                }
+            }
+        }
+        #[cfg(feature = "fftw")]
+        if let Some(plan) = fftw {
+            for lane in job_values.chunks_exact_mut(fft_len) {
+                plan.complex(lane);
+                if scale != T::one() {
+                    for value in lane.iter_mut() {
+                        *value = *value * scale;
+                    }
+                }
+            }
+        }
+    };
+    if jobs == 1 {
+        let mut run_serial = |values: &mut [Complex<T>]| {
+            if let Some(storage) = storage.as_mut() {
+                // SAFETY: capacity covers scratch_len; MaybeUninit exposes no
+                // uninitialized Complex values, and the owning Vec stays length
+                // zero until recycled.
+                let scratch_storage = unsafe {
+                    std::slice::from_raw_parts_mut(
+                        storage.as_mut_ptr().cast::<MaybeUninit<Complex<T>>>(),
+                        scratch_len,
+                    )
+                };
+                scratch_storage.fill(MaybeUninit::new(Complex::zero()));
+                // SAFETY: every vendor scratch element was initialized immediately above.
+                let scratch = unsafe {
+                    std::slice::from_raw_parts_mut(
+                        scratch_storage.as_mut_ptr().cast::<Complex<T>>(),
+                        scratch_len,
+                    )
+                };
+                run_slice(values, scratch);
+            } else {
+                run_slice(values, &mut []);
+            }
+        };
+        #[cfg(feature = "fftw")]
+        fftw_region(fftw_threads, exec, || run_serial(values));
+        #[cfg(not(feature = "fftw"))]
+        run_serial(values);
+    } else {
+        let value_slots = JobSlots(values.as_mut_ptr());
+        let scratch_slots = storage
+            .as_mut()
+            .map(|s| JobSlots(s.as_mut_ptr().cast::<MaybeUninit<Complex<T>>>()));
+        exec.fork(jobs, |job, _child| {
+            let start = job * per_job;
+            let end = start.saturating_add(per_job).min(lanes);
+            if start >= end {
+                return;
+            }
+            // SAFETY: distinct jobs own disjoint lane ranges
+            // `[start * fft_len .. end * fft_len)` inside `values`, and
+            // `Exec::fork` joins before `values` is used again.
+            let job_values = unsafe { value_slots.slice(start * fft_len, (end - start) * fft_len) };
+            if let Some(scratch_slots) = &scratch_slots {
+                // SAFETY: job < jobs, and the checked slab has jobs disjoint scratch_len ranges.
+                let scratch_storage =
+                    unsafe { scratch_slots.slice(job * scratch_len, scratch_len) };
+                scratch_storage.fill(MaybeUninit::new(Complex::zero()));
+                // SAFETY: every vendor scratch element was initialized immediately above.
+                let scratch = unsafe {
+                    std::slice::from_raw_parts_mut(
+                        scratch_storage.as_mut_ptr().cast::<Complex<T>>(),
+                        scratch_len,
+                    )
+                };
+                run_slice(job_values, scratch);
+            } else {
+                run_slice(job_values, &mut []);
+            }
+        });
+    }
+    if let Some(storage) = storage {
+        Complex::<T>::pool_release(buffers, storage);
+    }
     Ok(())
 }
 

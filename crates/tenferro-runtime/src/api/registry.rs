@@ -1679,5 +1679,23 @@ assert_eq!(y.shape(), &[2, 2]);
             exit_condition: "kept";
             status: retained;
         }
+        E25 {
+            symbols: [
+                "tenferro_gpu::cuda::raw::Session::alloc_bytes_uninit",
+                "tenferro_gpu::cuda::raw::Session::alloc_output_uninit",
+                "tenferro_gpu::cuda::raw::UninitOutput::raw_ptr",
+                "tenferro_gpu::cuda::raw::UninitOutput::with_ptr",
+                "tenferro_gpu::cuda::raw::UninitOutput::shape",
+                "tenferro_gpu::cuda::raw::UninitOutput::byte_len",
+                "tenferro_gpu::cuda::raw::UninitOutput::assume_init"
+            ];
+            scope: "uninitialized raw CUDA session allocations (`Session::alloc_bytes_uninit`, `Session::alloc_output_uninit`, and `UninitOutput`)";
+            category: "raw CUDA interop | allocation lifecycle";
+            owner_module: "tenferro_gpu::cuda::raw";
+            reason: "public uninitialized device allocation entries requested by #3065 next to `Session::alloc_bytes` and `Session::alloc_output`, backed by `t4a_cuda_runtime::RawScope::alloc_uninit` without enqueuing `cuMemsetD8Async`; `UninitOutput` exposes only the raw device pointer, shape, and byte length and converts to `TypedTensor` exclusively through `unsafe fn assume_init(self)` (`MaybeUninit`-style); not a tensor operation of the three-layer grammar";
+            verification: "tenferro-gpu `src/cuda/raw/tests.rs` (host boundary validation), `UninitOutput` doctests (`compile_fail,E0521` and `compile_fail,E0308`), and `tests/seam_raw.rs` (`uninit_output_written_on_session_stream_reads_back_unchanged`, `uninit_allocations_submit_zero_memsets_and_free_when_dropped_unwritten`, `zeroed_alloc_bytes_and_alloc_output_zero_fill_and_increment_counter`)";
+            exit_condition: "kept";
+            status: retained;
+        }
     }
 }

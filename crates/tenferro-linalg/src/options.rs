@@ -205,11 +205,14 @@ pub enum SvdDriver {
     /// also fire on large dense single-precision inputs (on A100 / CUDA 12.6,
     /// dense `f32` at `n = 2048` reports `h_err_sigma = 1.409e3` against
     /// `s_max = 1.450e3`). In addition, `cusolverDnXgesvdp` requires a large
-    /// device workspace that scales with matrix size and dtype; when the
-    /// queried workspace exceeds the CUDA runtime's pending-resource budget,
-    /// the call returns a typed [`tenferro_tensor::ErrorKind::RuntimeState`]
-    /// failure (for example, dense `c64` at `n = 2048` requests `348,522,624`
-    /// bytes, #3058).
+    /// device workspace that scales with matrix size and dtype (dense `c64` at
+    /// `n = 2048` requests `348,522,624` bytes). That workspace comes from the
+    /// device pool and frees in stream order, so device free memory bounds its
+    /// size rather than any host-side byte budget, while the scope keepalive
+    /// remains subject to the runtime's pending-record cap
+    /// (`max_pending_records`, 1024 by default); a request that exceeds either
+    /// bound returns a typed [`tenferro_tensor::ErrorKind::RuntimeState`]
+    /// failure.
     /// On the CUDA provider this selects `cusolverDnXgesvdp`.
     Polar,
 }

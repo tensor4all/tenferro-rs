@@ -78,7 +78,7 @@ fn vector(salt: usize) -> Tensor {
 
 /// Cumulative device allocations, launches and host-to-device copies.
 fn counters(runtime: &CudaRuntime) -> [u64; 3] {
-    let stats = runtime.stats().retirement;
+    let stats = runtime.stats().expect("runtime stats").retirement;
     [stats.allocations, stats.launches, runtime.host_uploads()]
 }
 

@@ -76,6 +76,19 @@ pub(crate) fn available_bytes(counters: &super::super::pool_trace::Counters) -> 
         .map(|device_free| device_free.saturating_add(idle))
 }
 
+/// Memory available for the contraction workspace when `deferred_output_bytes` of output
+/// storage has not yet been allocated (`0` when the destination is already allocated).
+///
+/// Subtracting `deferred_output_bytes` keeps a cold plan's workspace budget aligned with
+/// planning after the destination was allocated, so the chosen workspace still leaves room
+/// for the output allocation that immediately follows (#2998, #3030).
+pub(crate) fn available_bytes_after_reserve(
+    counters: &super::super::pool_trace::Counters,
+    deferred_output_bytes: u64,
+) -> Option<u64> {
+    available_bytes(counters).map(|bytes| bytes.saturating_sub(deferred_output_bytes))
+}
+
 /// The limit for a plan whose recommendation is `recommended` (`Err` with the library's answer
 /// when it could not be estimated), whose minimum `minimum` estimates on demand, with
 /// `available` bytes the pool and the device could supply when the plan is built.
@@ -239,6 +252,39 @@ pub(crate) fn run_with_workspace<P: WorkspacePool, R>(
     let result = launch(Some(&buffer));
     drop(buffer);
     result
+}
+
+/// Borrow `workspace_bytes` from `pool` first, allocate the contraction destination via
+/// `alloc_output`, run `launch` against `(workspace, &output)`, release the workspace on every
+/// exit path (including errors), and return `output` (#2998, #3030).
+///
+/// Borrowing the transient workspace before allocating the long-lived output prevents a
+/// slightly-larger workspace (e.g. `8 GiB + 32 KiB` alongside an `8 GiB` output) from missing a
+/// front-split hole left by the output and forcing the caching allocator to extend a segment.
+///
+/// # Errors
+///
+/// `map_pool_error` on a workspace borrow refusal, an undersized workspace, or a `launch`
+/// failure, and `alloc_output`'s own error if allocating the destination fails. In every error
+/// case any borrowed workspace is dropped before returning.
+pub(crate) fn run_with_workspace_then_output<P: WorkspacePool, Out, E>(
+    pool: &mut P,
+    workspace_bytes: u64,
+    alloc_output: impl FnOnce() -> Result<Out, E>,
+    launch: impl FnOnce(Option<&P::Buffer>, &Out) -> Result<(), P::Error>,
+    map_pool_error: impl FnOnce(P::Error) -> E,
+) -> Result<Out, E> {
+    match run_with_workspace(pool, workspace_bytes, |workspace| {
+        let output = match alloc_output() {
+            Ok(output) => output,
+            Err(error) => return Ok(Err(error)),
+        };
+        launch(workspace, &output)?;
+        Ok(Ok(output))
+    }) {
+        Ok(result) => result,
+        Err(error) => Err(map_pool_error(error)),
+    }
 }
 
 #[cfg(test)]

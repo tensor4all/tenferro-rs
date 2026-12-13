@@ -34,7 +34,7 @@ fn out_of_memory_bytes(error: &tenferro_tensor::Error) -> Option<usize> {
 #[ignore = "requires a CUDA device"]
 fn a_refused_device_allocation_returns_out_of_memory_without_a_buffer() {
     let engine = backend();
-    let before = engine.runtime().stats();
+    let before = engine.runtime().stats().expect("runtime stats");
 
     let refused = engine
         .alloc_output(DType::F64, &[REFUSED_ELEMENTS])
@@ -45,7 +45,7 @@ fn a_refused_device_allocation_returns_out_of_memory_without_a_buffer() {
         "expected the runtime's typed out-of-memory cause, got {refused:?}"
     );
 
-    let after = engine.runtime().stats();
+    let after = engine.runtime().stats().expect("runtime stats");
     assert_eq!(
         after.live_allocations, before.live_allocations,
         "a refused allocation must not leave a device buffer behind"

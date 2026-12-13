@@ -362,6 +362,109 @@ pub struct Contraction<'a> {
     pub conj_b: bool,
 }
 
+/// One contraction operand's layout without its device buffer: modes, extents and element strides.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct OperandLayout<'a> {
+    /// Mode label per dimension, as cuTENSOR indexes them.
+    pub(crate) modes: &'a [i32],
+    /// Extent per dimension.
+    pub(crate) extents: &'a [i64],
+    /// Element stride per dimension.
+    pub(crate) strides: &'a [i64],
+}
+
+impl<'a> Operand<'a> {
+    /// The buffer-independent layout of this operand.
+    fn layout(self) -> OperandLayout<'a> {
+        OperandLayout {
+            modes: self.modes,
+            extents: self.extents,
+            strides: self.strides,
+        }
+    }
+}
+
+/// The buffer-independent geometry of a contraction: everything plan validation, signature
+/// hashing, and cuTENSOR plan construction read.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct ContractionDescriptor<'a> {
+    pub(crate) dtype: DType,
+    pub(crate) a: OperandLayout<'a>,
+    pub(crate) b: OperandLayout<'a>,
+    pub(crate) c: Option<OperandLayout<'a>>,
+    pub(crate) d: OperandLayout<'a>,
+    pub(crate) conj_a: bool,
+    pub(crate) conj_b: bool,
+}
+
+/// An allocating contraction `d = alpha * a * b + beta * c`: the destination layout is known up
+/// front, while its device buffer is allocated only after the plan's workspace has been borrowed
+/// (#2998, #3030).
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct AllocatingContraction<'a> {
+    /// Dtype of all operands.
+    pub(crate) dtype: DType,
+    /// Left operand.
+    pub(crate) a: Operand<'a>,
+    /// Right operand.
+    pub(crate) b: Operand<'a>,
+    /// Whether the cuTENSOR plan carries a C descriptor matching `d` (used by accumulation paths
+    /// with `beta == 0` so the plan signature matches a pre-allocated addend).
+    pub(crate) c_is_d: bool,
+    /// Destination layout; the destination buffer itself is allocated inside `contract_allocating`
+    /// after borrowing the workspace.
+    pub(crate) d: OperandLayout<'a>,
+    /// Byte size of the destination buffer to allocate after borrowing the workspace; subtracted
+    /// from `available_bytes` when estimating a cold plan's workspace limit.
+    pub(crate) output_bytes: u64,
+    /// Scale of the product, as `(re, im)`.
+    pub(crate) alpha: (f64, f64),
+    /// Scale of the addend, as `(re, im)`; non-zero requires `c_is_d`.
+    pub(crate) beta: (f64, f64),
+    /// Whether the left operand is conjugated.
+    pub(crate) conj_a: bool,
+    /// Whether the right operand is conjugated.
+    pub(crate) conj_b: bool,
+}
+
+impl<'a> Contraction<'a> {
+    /// The buffer-independent descriptor of this contraction.
+    pub(crate) fn descriptor(&self) -> ContractionDescriptor<'a> {
+        ContractionDescriptor {
+            dtype: self.dtype,
+            a: self.a.layout(),
+            b: self.b.layout(),
+            c: self.c.map(Operand::layout),
+            d: self.d.layout(),
+            conj_a: self.conj_a,
+            conj_b: self.conj_b,
+        }
+    }
+}
+
+impl<'a> AllocatingContraction<'a> {
+    /// The buffer-independent descriptor of this allocating contraction.
+    pub(crate) fn descriptor(&self) -> ContractionDescriptor<'a> {
+        ContractionDescriptor {
+            dtype: self.dtype,
+            a: self.a.layout(),
+            b: self.b.layout(),
+            c: self.c_is_d.then_some(self.d),
+            d: self.d,
+            conj_a: self.conj_a,
+            conj_b: self.conj_b,
+        }
+    }
+}
+
+/// Everything resolved before borrowing the workspace and launching `cutensorContract`.
+struct PreparedContraction {
+    plan: ct::cutensorPlan_t,
+    workspace_bytes: u64,
+    alpha: Coefficient,
+    beta: Coefficient,
+}
+
 impl Contraction<'_> {
     /// The coefficient pair the library reads, at the width the compute type expects.
     ///
@@ -879,14 +982,124 @@ impl Cutensor {
     /// or whose signature is already cached with a different workspace, and the library's
     /// typed failure.
     pub fn contract(&mut self, request: &Contraction<'_>) -> Result<(), GpuError> {
+        self.with_contraction_traces(
+            |error| error,
+            |this| {
+                let descriptor = request.descriptor();
+                let prepared =
+                    this.prepare_contraction(&descriptor, 0, request.alpha, request.beta)?;
+                let handle = this.handle;
+                let vtable = &this.vtable;
+                let runtime = &this.runtime;
+                let (a, b, c, d) = (
+                    request.a.buffer,
+                    request.b.buffer,
+                    request.c.map(|operand| operand.buffer),
+                    request.d.buffer,
+                );
+                // The workspace is borrowed from the active allocator for this one call and dropped
+                // when the call has been enqueued: under the default `vmm` allocator it returns
+                // the block to `CachingAllocator`'s per-stream cache in stream order with no
+                // driver free; under `TENFERRO_CUDA_ALLOCATOR=pool` that enqueues `cuMemFreeAsync`
+                // on the same stream (#2998, #3030). The handle keeps no workspace between calls.
+                workspace::run_with_workspace(
+                    &mut RuntimePool(runtime),
+                    prepared.workspace_bytes,
+                    |workspace| {
+                        launch_contraction(
+                            runtime, vtable, handle, &prepared, a, b, c, d, workspace,
+                        )
+                    },
+                )
+            },
+        )
+    }
+
+    /// Execute one allocating contraction, borrowing the plan's workspace **before** invoking
+    /// `alloc_output` to allocate the destination buffer (#2998, #3030).
+    ///
+    /// Reordering workspace borrow ahead of destination allocation avoids leaving a front-split
+    /// hole just shy of a slightly-larger cuTENSOR workspace (such as an `8 GiB` output next to
+    /// an `8 GiB + 32 KiB` workspace), which would otherwise force the caching allocator to
+    /// extend a segment. The borrowed workspace is released on every exit path (success or error),
+    /// while the allocated destination buffer is returned on success.
+    ///
+    /// # Panics
+    ///
+    /// Only if the plan cache and the workspace it just stored disagree, which is an internal
+    /// invariant: the plan is inserted before it is read back.
+    ///
+    /// # Errors
+    ///
+    /// `map_gpu_error` for invalid operand descriptors, plan creation, workspace borrowing, or
+    /// `cutensorContract` failures, and `alloc_output`'s own error if allocating the destination
+    /// fails.
+    pub(crate) fn contract_allocating<E>(
+        &mut self,
+        request: &AllocatingContraction<'_>,
+        alloc_output: impl FnOnce(&CudaRuntime) -> Result<DeviceBuffer, E>,
+        map_gpu_error: impl Fn(GpuError) -> E,
+    ) -> Result<DeviceBuffer, E> {
+        self.with_contraction_traces(&map_gpu_error, |this| {
+            let descriptor = request.descriptor();
+            let prepared = this
+                .prepare_contraction(
+                    &descriptor,
+                    request.output_bytes,
+                    request.alpha,
+                    request.beta,
+                )
+                .map_err(&map_gpu_error)?;
+            let handle = this.handle;
+            let vtable = &this.vtable;
+            let runtime = &this.runtime;
+            let (a, b) = (request.a.buffer, request.b.buffer);
+            let c_is_d = request.c_is_d;
+            workspace::run_with_workspace_then_output(
+                &mut RuntimePool(runtime),
+                prepared.workspace_bytes,
+                || alloc_output(runtime),
+                |workspace, output| {
+                    launch_contraction(
+                        runtime,
+                        vtable,
+                        handle,
+                        &prepared,
+                        a,
+                        b,
+                        c_is_d.then_some(output),
+                        output,
+                        workspace,
+                    )
+                },
+                &map_gpu_error,
+            )
+        })
+    }
+
+    /// Wrap one contraction body with the `TENFERRO_CUDA_POOL_TRACE` and
+    /// `TENFERRO_CUDA_LIVE_TRACE` samplers when enabled.
+    fn with_contraction_traces<R, E>(
+        &mut self,
+        map_gpu_error: impl Fn(GpuError) -> E,
+        run: impl FnOnce(&mut Self) -> Result<R, E>,
+    ) -> Result<R, E> {
         // The one steady-path branch of the `TENFERRO_CUDA_POOL_TRACE` trace (#2998).
         if self.pool_trace.is_none() {
-            return self.contract_live_traced(request);
+            return self.with_live_trace(map_gpu_error, run);
         }
-        let before = super::pool_trace::counters(&self.runtime);
-        let result = self.contract_live_traced(request);
+        let before = super::pool_trace::counters(&self.runtime).map_err(|error| {
+            map_gpu_error(GpuError::Unavailable {
+                detail: error.to_string(),
+            })
+        })?;
+        let result = self.with_live_trace(&map_gpu_error, run);
         if result.is_ok() {
-            let after = super::pool_trace::counters(&self.runtime);
+            let after = super::pool_trace::counters(&self.runtime).map_err(|error| {
+                map_gpu_error(GpuError::Unavailable {
+                    detail: error.to_string(),
+                })
+            })?;
             if let Some(trace) = self.pool_trace.as_mut() {
                 if trace.record(&before, &after) {
                     // A new reserved peak is rare (the peak only grows), so it is reported
@@ -908,17 +1121,36 @@ impl Cutensor {
         result
     }
 
-    /// [`Cutensor::contract`] without the `TENFERRO_CUDA_POOL_TRACE` sampling, but with the
-    /// `TENFERRO_CUDA_LIVE_TRACE` sampling.
-    fn contract_live_traced(&mut self, request: &Contraction<'_>) -> Result<(), GpuError> {
+    /// Wrap one contraction body with the `TENFERRO_CUDA_LIVE_TRACE` sampler when enabled.
+    fn with_live_trace<R, E>(
+        &mut self,
+        map_gpu_error: impl Fn(GpuError) -> E,
+        run: impl FnOnce(&mut Self) -> Result<R, E>,
+    ) -> Result<R, E> {
         // The one steady-path branch of the `TENFERRO_CUDA_LIVE_TRACE` trace (#2998).
         if self.trace.is_none() {
-            return self.contract_untraced(request);
+            return run(self);
         }
-        let before = self.runtime.stats().live_bytes as u64;
-        let result = self.contract_untraced(request);
+        let before = self
+            .runtime
+            .stats()
+            .map_err(|error| {
+                map_gpu_error(GpuError::Unavailable {
+                    detail: error.to_string(),
+                })
+            })?
+            .live_bytes as u64;
+        let result = run(self);
         if result.is_ok() {
-            let after = self.runtime.stats().live_bytes as u64;
+            let after = self
+                .runtime
+                .stats()
+                .map_err(|error| {
+                    map_gpu_error(GpuError::Unavailable {
+                        detail: error.to_string(),
+                    })
+                })?
+                .live_bytes as u64;
             let workspace = self.workspace_bytes;
             if let Some(trace) = self.trace.as_mut() {
                 if trace.record(before, after, workspace) {
@@ -941,126 +1173,39 @@ impl Cutensor {
         result
     }
 
-    /// [`Cutensor::contract_live_traced`] without any trace sampling.
-    fn contract_untraced(&mut self, request: &Contraction<'_>) -> Result<(), GpuError> {
-        for operand in [request.a, request.b, request.d]
-            .into_iter()
-            .chain(request.c)
-        {
-            if operand.modes.len() != operand.extents.len()
-                || operand.modes.len() != operand.strides.len()
-            {
-                return Err(GpuError::unsupported(
-                    "contract",
-                    "an operand's mode, extent and stride lists disagree",
-                ));
-            }
-            // cuTENSOR takes the descriptor rank as a `u32`, and the mode labels the caller
-            // builds are `i32`: both must be able to hold this operand's axis count
-            // (tenferro-rs #2424). A rank beyond either is refused here rather than truncated.
-            if operand.modes.len() > MAX_TENSOR_MODES {
-                return Err(GpuError::unsupported(
-                    "contract",
-                    format!(
-                        "a contraction operand has {} modes; the cuTENSOR descriptor rank \
-                         supports at most {MAX_TENSOR_MODES}",
-                        operand.modes.len()
-                    ),
-                ));
-            }
-        }
-        let signature = signature_of(request);
+    /// Validate operand descriptors, look up or build the cached plan, and encode coefficients.
+    fn prepare_contraction(
+        &mut self,
+        descriptor: &ContractionDescriptor<'_>,
+        pending_output_bytes: u64,
+        alpha: (f64, f64),
+        beta: (f64, f64),
+    ) -> Result<PreparedContraction, GpuError> {
+        validate_contraction_operands(descriptor)?;
+        let signature = signature_of(descriptor);
         if self.plans.contains_key(&signature) {
             self.warm_hits += 1;
         } else {
-            let plan = self.build_plan(request)?;
+            let plan = self.build_plan(descriptor, pending_output_bytes)?;
             self.insert_plan(signature.clone(), plan)?;
         }
         let cached = self.plans.get(&signature).expect("plan inserted above");
-        let (a, b, c, d) = (
-            request.a.buffer,
-            request.b.buffer,
-            request.c.map(|operand| operand.buffer),
-            request.d.buffer,
-        );
         let plan = cached.plan;
         let workspace_bytes = cached.workspace_bytes;
         self.workspace_bytes = workspace_bytes;
-        let handle = self.handle;
-        if request.c.is_none() && request.beta != (0.0, 0.0) {
+        if descriptor.c.is_none() && beta != (0.0, 0.0) {
             return Err(GpuError::unsupported(
                 "contract",
                 "a non-zero beta needs an addend operand",
             ));
         }
-        let alpha = Contraction::coefficient(request.dtype, request.alpha)?;
-        let beta = Contraction::coefficient(request.dtype, request.beta)?;
-        let vtable = &self.vtable;
-        let runtime = &self.runtime;
-        // The workspace is borrowed from the active allocator for this one call and dropped when
-        // the call has been enqueued: under the default `vmm` allocator it returns the block to
-        // `CachingAllocator`'s per-stream cache in stream order with no driver free; under
-        // `TENFERRO_CUDA_ALLOCATOR=pool` that enqueues `cuMemFreeAsync` on the same stream
-        // (#2998, #3030). The handle keeps no workspace between calls.
-        workspace::run_with_workspace(&mut RuntimePool(runtime), workspace_bytes, |workspace| {
-            let mut resources = vec![
-                RawResource::Buffer(a),
-                RawResource::Buffer(b),
-                RawResource::Buffer(d),
-            ];
-            if let Some(workspace) = workspace {
-                resources.push(RawResource::Buffer(workspace));
-            }
-            if let Some(c) = c {
-                resources.push(RawResource::Buffer(c));
-            }
-            // SAFETY: the raw scope registered every operand and any workspace buffer in this
-            // runtime, so the addresses belong to it and stay alive until the scope's
-            // completion; the workspace holds at least the plan's limit
-            // (`run_with_workspace` checked it), or is null for a zero limit, which cuTENSOR
-            // accepts; the coefficients are live stack values in host pointer mode.
-            unsafe {
-                runtime
-                    .with_raw_locked(resources, |raw| {
-                        let address = |buffer: &DeviceBuffer| -> Result<*mut c_void, GpuError> {
-                            raw.device_ptr(buffer)
-                                .map(|value| value as usize as *mut c_void)
-                                .map_err(|error| GpuError::Unavailable {
-                                    detail: error.to_string(),
-                                })
-                        };
-                        let (a, b, d) = (address(a)?, address(b)?, address(d)?);
-                        // Without an addend the plan's C descriptor is the destination, so the
-                        // execution passes the destination pointer too; `beta` is zero, which
-                        // cuTENSOR guarantees never reads C.
-                        let c_ptr = match c {
-                            Some(c) => address(c)?,
-                            None => d,
-                        };
-                        let workspace_ptr = match workspace {
-                            Some(workspace) => address(workspace)?,
-                            None => std::ptr::null_mut(),
-                        };
-                        let stream = raw.stream() as usize as ct::cudaStream_t;
-                        (vtable.contract)(
-                            handle,
-                            plan,
-                            alpha.as_ptr(),
-                            a,
-                            b,
-                            beta.as_ptr(),
-                            c_ptr,
-                            d,
-                            workspace_ptr,
-                            workspace_bytes,
-                            stream,
-                        )
-                        .pipe(check_vendor("contract", "cutensorContract"))
-                    })
-                    .map_err(|error| GpuError::Unavailable {
-                        detail: error.to_string(),
-                    })?
-            }
+        let alpha = Contraction::coefficient(descriptor.dtype, alpha)?;
+        let beta = Contraction::coefficient(descriptor.dtype, beta)?;
+        Ok(PreparedContraction {
+            plan,
+            workspace_bytes,
+            alpha,
+            beta,
         })
     }
 
@@ -1423,40 +1568,45 @@ impl Cutensor {
         Ok(build.into_cached(workspace_bytes))
     }
 
-    fn build_plan(&mut self, request: &Contraction<'_>) -> Result<CachedPlan, GpuError> {
+    fn build_plan(
+        &mut self,
+        descriptor: &ContractionDescriptor<'_>,
+        pending_output_bytes: u64,
+    ) -> Result<CachedPlan, GpuError> {
         let handle = self.handle;
-        let dtype = request.dtype;
+        let dtype = descriptor.dtype;
         // cuTENSOR rejects CONJ for real scalars, whose conjugation is the identity.
         let is_complex = matches!(dtype, DType::C32 | DType::C64);
         let data_type = data_type_of(dtype)?;
         let compute = self.compute_descriptor(dtype)?;
         let vtable = &self.vtable;
-        let mut operands: [Option<Operand<'_>>; 4] =
-            [Some(request.a), Some(request.b), request.c, Some(request.d)];
-        let mut build = PlanBuild::new(&self.runtime, vtable);
-        let (a_buffer, b_buffer, d_buffer) = (request.a.buffer, request.b.buffer, request.d.buffer);
-        let mut resources = vec![
-            RawResource::Buffer(a_buffer),
-            RawResource::Buffer(b_buffer),
-            RawResource::Buffer(d_buffer),
+        let operands: [Option<OperandLayout<'_>>; 4] = [
+            Some(descriptor.a),
+            Some(descriptor.b),
+            descriptor.c,
+            Some(descriptor.d),
         ];
-        if let Some(c) = request.c {
-            resources.push(RawResource::Buffer(c.buffer));
-        }
+        let mut build = PlanBuild::new(&self.runtime, vtable);
         // The memory the runtime allocator and the device can supply now, read before the raw
         // scope takes the submission lock (`runtime.stats()` needs it too). Under both the
         // default `vmm` (`CachingAllocator`) and `TENFERRO_CUDA_ALLOCATOR=pool` (`CUmemoryPool`),
-        // `pool_trace::counters` reads `(used, reserved)` from the single active allocator. It
-        // bounds the plan's workspace only when the library's recommendation does not fit (#2998).
-        let available = workspace::available_bytes(&super::pool_trace::counters(&self.runtime));
+        // `pool_trace::counters` reads `(used, reserved)` from the single active allocator. For
+        // an allocating contraction whose destination will be allocated right after the workspace,
+        // `pending_output_bytes` reserves that output's budget so the workspace limit still leaves
+        // room for it (#2998, #3030).
+        let counters =
+            super::pool_trace::counters(&self.runtime).map_err(|error| GpuError::Unavailable {
+                detail: error.to_string(),
+            })?;
+        let available = workspace::available_bytes_after_reserve(&counters, pending_output_bytes);
         let limit = {
             // SAFETY: descriptors and the operation descriptor are created from the
             // caller's signature and destroyed with the cached plan; the raw scope
-            // activates the context the handle belongs to.
+            // activates the context the handle belongs to without touching any device buffer.
             unsafe {
                 self.runtime
-                    .with_raw_locked(resources, |_raw| {
-                        for (index, operand) in operands.iter_mut().enumerate() {
+                    .with_raw_locked(Vec::new(), |_raw| {
+                        for (index, operand) in operands.iter().enumerate() {
                             let Some(operand) = operand else { continue };
                             let mut descriptor = std::ptr::null_mut();
                             check(
@@ -1477,13 +1627,13 @@ impl Cutensor {
                             build.set_descriptor(index, descriptor);
                         }
                         let [desc_a, desc_b, desc_c, desc_d] = build.descriptors;
-                        let mode = |operand: &Operand<'_>| operand.modes.as_ptr();
+                        let mode = |operand: &OperandLayout<'_>| operand.modes.as_ptr();
                         // A contraction without an addend passes the destination as C: both
                         // cuTENSOR and the BLAS family guarantee that a zero `beta` never reads
                         // C, and this version rejects a null C descriptor outright.
-                        let (c_modes, c_desc) = match request.c {
+                        let (c_modes, c_desc) = match descriptor.c {
                             Some(c) => (mode(&c), desc_c),
-                            None => (mode(&request.d), desc_d),
+                            None => (mode(&descriptor.d), desc_d),
                         };
                         let mut operation = std::ptr::null_mut();
                         check(
@@ -1491,15 +1641,15 @@ impl Cutensor {
                                 handle,
                                 &mut operation,
                                 desc_a,
-                                mode(&request.a),
-                                if request.conj_a && is_complex {
+                                mode(&descriptor.a),
+                                if descriptor.conj_a && is_complex {
                                     ct::cutensorOperator_t::CUTENSOR_OP_CONJ
                                 } else {
                                     ct::cutensorOperator_t::CUTENSOR_OP_IDENTITY
                                 },
                                 desc_b,
-                                mode(&request.b),
-                                if request.conj_b && is_complex {
+                                mode(&descriptor.b),
+                                if descriptor.conj_b && is_complex {
                                     ct::cutensorOperator_t::CUTENSOR_OP_CONJ
                                 } else {
                                     ct::cutensorOperator_t::CUTENSOR_OP_IDENTITY
@@ -1508,7 +1658,7 @@ impl Cutensor {
                                 c_modes,
                                 ct::cutensorOperator_t::CUTENSOR_OP_IDENTITY,
                                 desc_d,
-                                mode(&request.d),
+                                mode(&descriptor.d),
                                 compute,
                             ),
                             "contract",
@@ -1727,13 +1877,124 @@ fn data_type_of(dtype: DType) -> Result<ct::cudaDataType_t, GpuError> {
     })
 }
 
+/// Validate every operand's mode, extent and stride list lengths against cuTENSOR's rank bound.
+pub(crate) fn validate_contraction_operands(
+    descriptor: &ContractionDescriptor<'_>,
+) -> Result<(), GpuError> {
+    for operand in [descriptor.a, descriptor.b, descriptor.d]
+        .into_iter()
+        .chain(descriptor.c)
+    {
+        if operand.modes.len() != operand.extents.len()
+            || operand.modes.len() != operand.strides.len()
+        {
+            return Err(GpuError::unsupported(
+                "contract",
+                "an operand's mode, extent and stride lists disagree",
+            ));
+        }
+        // cuTENSOR takes the descriptor rank as a `u32`, and the mode labels the caller
+        // builds are `i32`: both must be able to hold this operand's axis count
+        // (tenferro-rs #2424). A rank beyond either is refused here rather than truncated.
+        if operand.modes.len() > MAX_TENSOR_MODES {
+            return Err(GpuError::unsupported(
+                "contract",
+                format!(
+                    "a contraction operand has {} modes; the cuTENSOR descriptor rank \
+                     supports at most {MAX_TENSOR_MODES}",
+                    operand.modes.len()
+                ),
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// Register every operand and any borrowed workspace in a raw scope and enqueue `cutensorContract`.
+#[allow(clippy::too_many_arguments)]
+fn launch_contraction(
+    runtime: &CudaRuntime,
+    vtable: &Vtable,
+    handle: ct::cutensorHandle_t,
+    prepared: &PreparedContraction,
+    a: &DeviceBuffer,
+    b: &DeviceBuffer,
+    c: Option<&DeviceBuffer>,
+    d: &DeviceBuffer,
+    workspace: Option<&DeviceBuffer>,
+) -> Result<(), GpuError> {
+    let mut resources = vec![
+        RawResource::Buffer(a),
+        RawResource::Buffer(b),
+        RawResource::Buffer(d),
+    ];
+    if let Some(workspace) = workspace {
+        resources.push(RawResource::Buffer(workspace));
+    }
+    if let Some(c) = c {
+        resources.push(RawResource::Buffer(c));
+    }
+    // SAFETY: the raw scope registered every operand and any workspace buffer in this
+    // runtime, so the addresses belong to it and stay alive until the scope's
+    // completion; the workspace holds at least the plan's limit
+    // (`run_with_workspace` checked it), or is null for a zero limit, which cuTENSOR
+    // accepts; the coefficients are live stack values in host pointer mode.
+    unsafe {
+        runtime
+            .with_raw_locked(resources, |raw| {
+                let address = |buffer: &DeviceBuffer| -> Result<*mut c_void, GpuError> {
+                    raw.device_ptr(buffer)
+                        .map(|value| value as usize as *mut c_void)
+                        .map_err(|error| GpuError::Unavailable {
+                            detail: error.to_string(),
+                        })
+                };
+                let (a, b, d) = (address(a)?, address(b)?, address(d)?);
+                // Without an addend the plan's C descriptor is the destination, so the
+                // execution passes the destination pointer too; `beta` is zero, which
+                // cuTENSOR guarantees never reads C.
+                let c_ptr = match c {
+                    Some(c) => address(c)?,
+                    None => d,
+                };
+                let workspace_ptr = match workspace {
+                    Some(workspace) => address(workspace)?,
+                    None => std::ptr::null_mut(),
+                };
+                let stream = raw.stream() as usize as ct::cudaStream_t;
+                (vtable.contract)(
+                    handle,
+                    prepared.plan,
+                    prepared.alpha.as_ptr(),
+                    a,
+                    b,
+                    prepared.beta.as_ptr(),
+                    c_ptr,
+                    d,
+                    workspace_ptr,
+                    prepared.workspace_bytes,
+                    stream,
+                )
+                .pipe(check_vendor("contract", "cutensorContract"))
+            })
+            .map_err(|error| GpuError::Unavailable {
+                detail: error.to_string(),
+            })?
+    }
+}
+
 /// The plan cache key: dtype, then every operand's modes, extents and strides.
-fn signature_of(request: &Contraction<'_>) -> Vec<i64> {
+pub(crate) fn signature_of(descriptor: &ContractionDescriptor<'_>) -> Vec<i64> {
     let mut key = Vec::with_capacity(64);
-    key.push(dtype_tag(request.dtype));
-    key.push(i64::from(request.conj_a));
-    key.push(i64::from(request.conj_b));
-    for operand in [Some(request.a), Some(request.b), request.c, Some(request.d)] {
+    key.push(dtype_tag(descriptor.dtype));
+    key.push(i64::from(descriptor.conj_a));
+    key.push(i64::from(descriptor.conj_b));
+    for operand in [
+        Some(descriptor.a),
+        Some(descriptor.b),
+        descriptor.c,
+        Some(descriptor.d),
+    ] {
         let Some(operand) = operand else {
             key.push(-1);
             continue;

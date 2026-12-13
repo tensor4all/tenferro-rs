@@ -1269,6 +1269,7 @@ gpu	tenferro-gpu	cuda::structural::tests::an_elementwise_launch_does_not_zero_it
 gpu	tenferro-gpu	cuda::structural::tests::an_elementwise_result_holds_no_stale_bytes
 gpu	tenferro-gpu	cuda::structural::tests::the_zero_fill_counter_tracks_a_zeroed_allocation
 host	tenferro-gpu	cuda::structural::tests::the_element_count_checks_both_extremes
+host	tenferro-gpu	cuda::structural::tests::allocating_dot_order::dot_general_read_borrows_the_cutensor_workspace_before_allocating_its_output
 host	tenferro-gpu	cuda::structural::tests::a_fold_presentation_merges_adjacent_axes_and_splits_a_strided_one
 host	tenferro-gpu	cuda::structural::tests::a_batched_pair_swap_plans_one_grid_axis_per_batch
 host	tenferro-gpu	cuda::structural::tests::the_tiled_geometry_addresses_every_element_the_view_names
@@ -1294,6 +1295,7 @@ host	tenferro-gpu	cuda::device::tests::discovery_reports_an_unloadable_driver_as
 host	tenferro-gpu	cuda::runtime::tests::the_default_budget_is_ninety_percent_of_the_device_without_a_clamp
 host	tenferro-gpu	cuda::runtime::tests::the_environment_overrides_the_budget_in_mib
 host	tenferro-gpu	cuda::cutensor::tests::a_large_device_caches_128_plans_and_a_small_one_32
+host	tenferro-gpu	cuda::cutensor::tests::buffer_free_contraction_descriptor_validates_and_hashes_without_output_buffer
 gpu	tenferro-gpu	cuda::cutensor::tests::a_handle_takes_the_bound_of_its_device
 gpu	tenferro-gpu	cuda::cutensor::tests::a_fresh_handle_reports_zero_workspace_bytes
 host	tenferro-gpu	cuda::live_trace::tests::an_empty_trace_has_no_peak
@@ -1324,12 +1326,15 @@ host	tenferro-gpu	cuda::cutensor::workspace::tests::without_a_recommendation_the
 host	tenferro-gpu	cuda::cutensor::workspace::tests::without_a_recommendation_or_a_minimum_the_plan_is_refused
 host	tenferro-gpu	cuda::cutensor::workspace::tests::a_recommendation_above_the_available_memory_takes_what_is_available_but_never_under_the_minimum
 host	tenferro-gpu	cuda::cutensor::workspace::tests::the_available_memory_is_the_pools_idle_bytes_plus_the_devices_free_bytes
+host	tenferro-gpu	cuda::cutensor::workspace::tests::available_bytes_after_reserve_subtracts_deferred_output_bytes
 host	tenferro-gpu	cuda::cutensor::workspace::tests::each_fallback_is_counted_under_its_condition_and_a_plain_plan_is_not
 host	tenferro-gpu	cuda::cutensor::workspace::tests::the_trace_line_names_the_variable_the_condition_and_every_number
 host	tenferro-gpu	cuda::cutensor::workspace::tests::a_call_borrows_the_plans_reported_requirement_instead_of_the_estimated_limit
 host	tenferro-gpu	cuda::cutensor::workspace::tests::a_reported_requirement_above_the_limit_is_not_cut_to_the_limit
 host	tenferro-gpu	cuda::cutensor::workspace::tests::without_a_reported_requirement_a_call_borrows_the_limit
 host	tenferro-gpu	cuda::cutensor::workspace::tests::the_requirement_is_what_the_launch_runs_against_and_what_the_pool_hands_out
+host	tenferro-gpu	cuda::cutensor::workspace::tests::workspace_is_borrowed_before_output_allocation_and_released_on_every_exit_path
+host	tenferro-gpu	cuda::cutensor::workspace::tests::workspace_first_keeps_32kib_short_hole_and_step159_trace_flat
 host	tenferro-gpu	cuda::pool_trace::tests::a_step_that_hands_memory_back_reports_a_negative_delta
 host	tenferro-gpu	cuda::pool_trace::tests::an_empty_trace_has_no_peak_and_says_so
 host	tenferro-gpu	cuda::pool_trace::tests::an_unreadable_device_memory_shows_as_not_available_rather_than_a_number
@@ -1349,6 +1354,7 @@ host	tenferro-gpu	cuda::runtime::tests::the_persistent_artifact_directory_is_bou
 host	tenferro-gpu	cuda::runtime::tests::an_open_applies_the_environment_bound_to_the_runtime_cache
 host	tenferro-gpu	cuda::runtime::tests::the_environment_sets_the_artifact_directory_bound_in_mib
 host	tenferro-gpu	cuda::runtime::tests::a_warning_to_a_closed_stderr_is_dropped_not_a_panic
+host	tenferro-gpu	cuda::runtime::tests::raw_scope_reentrancy_guard_fails_fast_and_clears_on_drop_and_panic
 host	tenferro-gpu	cuda::foreign_module::tests::artifact_key_changes_when_any_image_input_changes
 host	tenferro-gpu	cuda::foreign_module::tests::effective_options_include_explicit_fmad_and_reject_reserved_flags
 host	tenferro-gpu	cuda::foreign_module::tests::empty_corrupt_disk_entry_is_treated_as_miss_and_replaced
@@ -1359,6 +1365,8 @@ host	tenferro-gpu	cuda::foreign_module::tests::per_runtime_cache_hits_in_memory_
 host	tenferro-gpu	cuda::foreign_module::tests::persistent_cache_serves_second_cache_instance_without_compiling
 host	tenferro-gpu	cuda::foreign_module::tests::persistent_cache_shares_lru_bound_with_catalogue_images
 host	tenferro-gpu	cuda::foreign_module::tests::sha256_matches_standard_fips_vectors
+host	tenferro-gpu	cuda::raw::tests::checked_output_bytes_accepts_scalars_empty_shapes_and_rejects_overflow
+gpu	tenferro-gpu	cuda::raw::tests::device_scratch_above_the_pending_host_budget_is_handed_out
 host	tenferro-gpu	event_retirement::tests::explicit_retirement_then_drop_invokes_retirement_once
 host	tenferro-gpu	event_retirement::tests::implicit_drop_invokes_retirement_once
 host	tenferro-gpu	event_retirement::tests::implicit_retirement_contains_provider_panic
@@ -1531,6 +1539,9 @@ gpu	tenferro-gpu::seam_raw	foreign_module_persists_across_processes_via_artifact
 gpu	tenferro-gpu::seam_raw	the_runtime_runs_a_plan_setup_with_its_context_current
 gpu	tenferro-gpu::seam_raw	the_session_copies_uploads_and_downloads
 gpu	tenferro-gpu::seam_raw	the_session_hands_out_scratch_and_tensor_addresses
+gpu	tenferro-gpu::seam_raw	uninit_allocations_submit_zero_memsets_and_free_when_dropped_unwritten
+gpu	tenferro-gpu::seam_raw	uninit_output_written_on_session_stream_reads_back_unchanged
+gpu	tenferro-gpu::seam_raw	zeroed_alloc_bytes_and_alloc_output_zero_fill_and_increment_counter
 gpu	tenferro-gpu::seam_runtime	a_prepared_comparison_runs_on_the_new_engine
 gpu	tenferro-gpu::seam_runtime	a_prepared_elementwise_program_runs_on_the_new_engine
 gpu	tenferro-gpu::seam_runtime	the_driver_orders_a_launch_behind_its_dependency_and_retires_it
@@ -2185,6 +2196,7 @@ host	tenferro-fft::fft_in_place	invalid_requests_are_rejected_before_any_write
 host	tenferro-fft::fft_in_place	shape_option_equal_to_the_extents_is_accepted
 host	tenferro-fft::fft_in_place	unselected_zero_extent_is_a_validated_no_op
 host	tenferro-fft::fft_in_place	wrong_dtype_rank_zero_and_strided_views_are_rejected_unchanged
+host	tenferro-fft::fft_in_place	contiguous_axis_in_place_matches_fft_into_and_round_trips
 host	tenferro-fft::in_place_allocations	multi_axis_in_place_allocates_no_grid_sized_buffer
 host	tenferro-fft	provider::tests::in_place_fft_on_a_non_cpu_engine_is_unsupported_and_leaves_data_unchanged
 host	tenferro-fft::fft_into	same_device_foreign_domain_is_rejected_before_backend_dispatch
@@ -2193,6 +2205,8 @@ host	tenferro-fft	cpu::lanes::tests::complex_lane_invalid_transform_lengths_pres
 host	tenferro-fft	cpu::lanes::tests::real_lane_span_validation_preserves_destination_and_execution_resources
 host	tenferro-fft	cpu::lanes::tests::empty_real_batches_do_not_touch_storage_or_create_plans
 host	tenferro-fft	cpu::lanes::tests::real_plan_failure_recycles_both_slabs_after_serial_and_parallel_jobs
+host	tenferro-fft	cpu::lanes::tests::contiguous_in_place_executes_directly_on_caller_lines_without_scratch_copies
+host	tenferro-fft	cpu::lanes::tests::contiguous_in_place_matches_scratch_path_across_directions_norms_and_widths
 
 host	tenferro-linalg	api::tests::into_entries::typed_f64_into_entries_match_the_allocating_entries
 host	tenferro-linalg	api::tests::into_entries::typed_complex64_into_entries_match_the_allocating_entries

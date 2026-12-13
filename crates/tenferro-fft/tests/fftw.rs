@@ -364,6 +364,114 @@ fn in_place_c2c_under_fftw_matches_pinned_numpy_values() {
     assert_eq!(executor.cache_stats().entries, 4);
 }
 
+/// Contiguous (unit-stride) in-place C2C FFTs under FFTW match out-of-place
+/// FFTW `_into`, RustFFT in-place, and the round-trip identity across serial,
+/// threaded-plan and parallel-lane execution.
+#[test]
+fn contiguous_in_place_c2c_under_fftw_matches_scratch_and_rustfft() {
+    use tenferro_tensor::{Dest, TypedTensorViewMut, TypedTensorWrite};
+
+    let Some(serial_provider) = load(FftwPlanning::Estimate, NonZeroUsize::MIN) else {
+        eprintln!("skipping: libfftw3 is not installed");
+        return;
+    };
+    let Some(threaded_provider) = load(FftwPlanning::Estimate, NonZeroUsize::new(2).unwrap())
+    else {
+        return;
+    };
+
+    let mut fftw_serial = CpuEngine::serial();
+    serial_provider.install(&mut fftw_serial);
+    let mut fftw_threaded = CpuEngine::serial();
+    threaded_provider.install(&mut fftw_threaded);
+    let mut fftw_team = CpuEngine::new(tenferro_cpu::Pool::builder().threads(4).build().unwrap());
+    threaded_provider.install(&mut fftw_team);
+    let mut rustfft = CpuEngine::serial();
+
+    let shape = [1usize, 32, 1024];
+    let strides = [1isize, 1, 32];
+    let count = 32 * 1024;
+    let ramp32: Vec<Complex32> = (0..count)
+        .map(|i| {
+            Complex32::new(
+                ((i * 7) % 13) as f32 / 4.0 - 1.5,
+                ((i * 5) % 11) as f32 / 8.0 - 0.5,
+            )
+        })
+        .collect();
+    let x32 = Tensor::from_vec_col_major(shape, ramp32.clone()).unwrap();
+    let sentinel = Complex32::new(-77.5, 33.25);
+
+    for fftw_engine in [&mut fftw_serial, &mut fftw_threaded, &mut fftw_team] {
+        let mut fftw_exec = FftExecutor::default();
+        let mut rustfft_exec = FftExecutor::default();
+        for norm in [FftNorm::Backward, FftNorm::Forward, FftNorm::Ortho] {
+            let opts = FftOptions::default().axis(1).norm(norm);
+            let mut into_out =
+                Tensor::from_vec_col_major(shape, vec![Complex32::new(0.0, 0.0); count]).unwrap();
+            fftw_exec
+                .fft_into(&x32, &opts, fftw_engine, Dest::overwrite(&mut into_out))
+                .unwrap();
+
+            let mut rustfft_buf = ramp32.clone();
+            let view = TypedTensorViewMut::from_slice(shape, strides, 0, &mut rustfft_buf).unwrap();
+            rustfft_exec
+                .fft_in_place(
+                    TypedTensorWrite::from_view(view).into_tensor_write(),
+                    &opts,
+                    &mut rustfft,
+                )
+                .unwrap();
+
+            let mut storage = vec![sentinel; 2];
+            storage.extend_from_slice(&ramp32);
+            storage.extend([sentinel; 2]);
+            let view = TypedTensorViewMut::from_slice(shape, strides, 2, &mut storage).unwrap();
+            fftw_exec
+                .fft_in_place(
+                    TypedTensorWrite::from_view(view).into_tensor_write(),
+                    &opts,
+                    fftw_engine,
+                )
+                .unwrap();
+            assert_eq!(&storage[..2], &[sentinel; 2]);
+            assert_eq!(&storage[2 + count..], &[sentinel; 2]);
+            let actual = &storage[2..2 + count];
+            for ((a, e_into), e_rustfft) in actual
+                .iter()
+                .zip(into_out.as_slice::<Complex32>().unwrap())
+                .zip(&rustfft_buf)
+            {
+                assert!(
+                    (a - e_into).norm() <= 1e-5 * (1.0 + e_into.norm()),
+                    "fftw direct vs fftw into ({norm:?}): {a} != {e_into}"
+                );
+                assert!(
+                    (a - e_rustfft).norm() <= 2e-5 * (1.0 + e_rustfft.norm()),
+                    "fftw direct vs rustfft direct ({norm:?}): {a} != {e_rustfft}"
+                );
+            }
+
+            let view = TypedTensorViewMut::from_slice(shape, strides, 2, &mut storage).unwrap();
+            fftw_exec
+                .ifft_in_place(
+                    TypedTensorWrite::from_view(view).into_tensor_write(),
+                    &opts,
+                    fftw_engine,
+                )
+                .unwrap();
+            assert_eq!(&storage[..2], &[sentinel; 2]);
+            assert_eq!(&storage[2 + count..], &[sentinel; 2]);
+            for (a, orig) in storage[2..2 + count].iter().zip(&ramp32) {
+                assert!(
+                    (a - orig).norm() <= 1e-5 * (1.0 + orig.norm()),
+                    "fftw round-trip ({norm:?}): {a} != {orig}"
+                );
+            }
+        }
+    }
+}
+
 const R2R_KINDS: [tenferro_fft::R2rKind; 8] = {
     use tenferro_fft::R2rKind::*;
     [DctI, DctII, DctIII, DctIV, DstI, DstII, DstIII, DstIV]

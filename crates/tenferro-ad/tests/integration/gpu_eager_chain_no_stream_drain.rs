@@ -61,7 +61,11 @@ fn an_eager_chain_counts_no_stream_barrier_and_matches_the_cpu() {
     // launch count is asserted too, so a chain that stopped submitting work cannot pass this by
     // having nothing to wait for.
     let (launches_before, waits_before) = (
-        gpu.runtime().stats().retirement.launches,
+        gpu.runtime()
+            .stats()
+            .expect("runtime stats")
+            .retirement
+            .launches,
         gpu.runtime().stream_waits(),
     );
     let chained = ctx
@@ -76,7 +80,12 @@ fn an_eager_chain_counts_no_stream_barrier_and_matches_the_cpu() {
         })
         .expect("eager chain");
     assert!(
-        gpu.runtime().stats().retirement.launches > launches_before,
+        gpu.runtime()
+            .stats()
+            .expect("runtime stats")
+            .retirement
+            .launches
+            > launches_before,
         "the chain has to submit launches for this test to mean anything"
     );
     assert_eq!(

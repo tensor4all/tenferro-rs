@@ -19,6 +19,59 @@ fn a_large_device_caches_128_plans_and_a_small_one_32() {
     assert_eq!(plan_cache_bound(0), 32);
 }
 
+#[test]
+fn buffer_free_contraction_descriptor_validates_and_hashes_without_output_buffer() {
+    use super::{
+        signature_of, validate_contraction_operands, ContractionDescriptor, OperandLayout,
+    };
+    use t4a_cuda_kernels::DType;
+
+    let a = OperandLayout {
+        modes: &[0, 2],
+        extents: &[16, 8],
+        strides: &[1, 16],
+    };
+    let b = OperandLayout {
+        modes: &[2, 1],
+        extents: &[8, 32],
+        strides: &[1, 8],
+    };
+    let d = OperandLayout {
+        modes: &[0, 1],
+        extents: &[16, 32],
+        strides: &[1, 16],
+    };
+    let overwrite = ContractionDescriptor {
+        dtype: DType::C32,
+        a,
+        b,
+        c: None,
+        d,
+        conj_a: false,
+        conj_b: true,
+    };
+    assert!(validate_contraction_operands(&overwrite).is_ok());
+
+    let accum_on_d = ContractionDescriptor {
+        c: Some(d),
+        ..overwrite
+    };
+    assert!(validate_contraction_operands(&accum_on_d).is_ok());
+    // Presence of an explicit C descriptor distinguishes the plan key from an overwrite.
+    assert_ne!(signature_of(&overwrite), signature_of(&accum_on_d));
+
+    // A mismatched operand layout is refused before any device buffer or workspace is touched.
+    let bad = ContractionDescriptor {
+        d: OperandLayout {
+            modes: &[0, 1],
+            extents: &[16],
+            strides: &[1, 16],
+        },
+        ..overwrite
+    };
+    assert!(validate_contraction_operands(&bad).is_err());
+}
+
 /// The handle takes the bound of the device it was opened on (#2777).
 #[test]
 #[ignore = "requires CUDA"]
@@ -130,7 +183,7 @@ fn a_contraction_gives_its_workspace_back_to_the_pool_after_the_call() {
     runtime
         .synchronize()
         .expect("synchronize after the cold call");
-    let live_after_cold = runtime.stats().live_bytes;
+    let live_after_cold = runtime.stats().expect("runtime stats").live_bytes;
     contract_a_product(&runtime, &mut cutensor, shape);
     runtime
         .synchronize()
@@ -139,12 +192,18 @@ fn a_contraction_gives_its_workspace_back_to_the_pool_after_the_call() {
     assert_eq!(cutensor.warm_hits(), 1);
     // The operands of both calls were dropped, and the handle keeps no workspace, so nothing
     // the calls borrowed is still live.
-    assert_eq!(runtime.stats().live_bytes, live_after_cold);
-    let before_drop = runtime.stats().live_bytes;
+    assert_eq!(
+        runtime.stats().expect("runtime stats").live_bytes,
+        live_after_cold
+    );
+    let before_drop = runtime.stats().expect("runtime stats").live_bytes;
     drop(cutensor);
     runtime.synchronize().expect("synchronize after the handle");
     // Dropping the handle frees no device workspace: there is none left to free.
-    assert_eq!(runtime.stats().live_bytes, before_drop);
+    assert_eq!(
+        runtime.stats().expect("runtime stats").live_bytes,
+        before_drop
+    );
 }
 
 /// With `TENFERRO_CUDA_ALLOCATOR=vmm` both tensor operands and contraction workspaces come from
@@ -162,7 +221,7 @@ fn with_the_caching_allocator_tensors_and_workspaces_share_it_and_are_reused() {
         crate::cuda::vmm::AllocatorChoice::Vmm,
     )
     .expect("open runtime with caching allocator for cuTENSOR contraction");
-    assert_eq!(runtime.stats().pool_id, 0);
+    assert_eq!(runtime.stats().expect("runtime stats").pool_id, 0);
     let mut cutensor = super::Cutensor::new(&runtime).expect("cuTENSOR handle for vmm test");
     let shape = (256, 192, 128);
     contract_a_product(&runtime, &mut cutensor, shape);
@@ -178,7 +237,7 @@ fn with_the_caching_allocator_tensors_and_workspaces_share_it_and_are_reused() {
     );
     assert!(cold.reserved_bytes > 0);
     assert!(cold.num_device_alloc >= 1);
-    let live = runtime.stats().live_bytes;
+    let live = runtime.stats().expect("runtime stats").live_bytes;
     contract_a_product(&runtime, &mut cutensor, shape);
     runtime
         .synchronize()
@@ -189,7 +248,7 @@ fn with_the_caching_allocator_tensors_and_workspaces_share_it_and_are_reused() {
     assert_eq!(warm.num_device_alloc, cold.num_device_alloc);
     assert_eq!(warm.num_device_free, 0);
     assert_eq!(warm.allocated_bytes, 0);
-    assert_eq!(runtime.stats().live_bytes, live);
+    assert_eq!(runtime.stats().expect("runtime stats").live_bytes, live);
 }
 
 /// With the recommendation refused, the plan is created with the library's minimum, the

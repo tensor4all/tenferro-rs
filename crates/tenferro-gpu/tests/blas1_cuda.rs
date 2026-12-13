@@ -1086,7 +1086,13 @@ fn cuda_vdot_over_compact_operands_admits_no_catalogue_launch() {
     let lhs = upload_tensor(cuda.runtime(), &host_lhs).unwrap();
     let rhs = upload_tensor(cuda.runtime(), &host_rhs).unwrap();
 
-    let launches = |cuda: &CudaEngine| cuda.runtime().stats().retirement.launches;
+    let launches = |cuda: &CudaEngine| {
+        cuda.runtime()
+            .stats()
+            .expect("runtime stats")
+            .retirement
+            .launches
+    };
     let (before, waits) = (launches(&cuda), cuda.runtime().stream_waits());
     let dot = cuda
         .run(|__s| __s.vdot_read(TensorRead::from_tensor(&lhs), TensorRead::from_tensor(&rhs)))
