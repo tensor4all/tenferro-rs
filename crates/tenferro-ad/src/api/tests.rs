@@ -16,7 +16,9 @@ fn eager_ad_rows_declare_their_session_signature() {
             "duplicate_value",
             "constant_from",
             "constant_from_host",
-            "variable_from"
+            "variable_from",
+            "erfc",
+            "xlogy"
         ]
     );
     for op in API_OPS {

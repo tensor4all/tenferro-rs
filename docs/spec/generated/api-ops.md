@@ -524,7 +524,6 @@ Elementwise complementary error function.
 - Options: none
 - Output: `V`
 - Signature (traced): `pub fn tenferro_runtime::traced::TracedTensor::erfc(&self) -> tenferro_runtime::error::Result<tenferro_runtime::traced::TracedTensor>`
-- Signature (eager): `pub fn tenferro_ad::EagerSession<'_>::erfc(&mut self, &tenferro_ad::EagerTensor) -> tenferro_runtime::error::Result<tenferro_ad::EagerTensor>`
 - Dtypes: f32 or f64; the result has the input dtype.
 - Layout: Every operand is read through `TensorRead` by the engine's `*_read` entry: owned, borrowed, typed and strided inputs reach the same body. Implicit broadcasting is a zero-stride view, never a copy. Whether a strided or negative-stride view is read in place or gathered once (same placement and dtype) is the engine's documented choice for that kernel.
 - Errors: `Validation`, `Unsupported`
@@ -716,7 +715,6 @@ Elementwise x * log(y) with xlogy(0, y) = 0 for non-NaN y, with broadcasting.
 - Options: none
 - Output: `V`
 - Signature (traced): `pub fn tenferro_runtime::traced::TracedTensor::xlogy(&self, &tenferro_runtime::traced::TracedTensor) -> tenferro_runtime::error::Result<tenferro_runtime::traced::TracedTensor>`
-- Signature (eager): `pub fn tenferro_ad::EagerSession<'_>::xlogy(&mut self, &tenferro_ad::EagerTensor, &tenferro_ad::EagerTensor) -> tenferro_runtime::error::Result<tenferro_ad::EagerTensor>`
 - Dtypes: Both operands share a real float dtype (f32 or f64); the result has that dtype.
 - Layout: Every operand is read through `TensorRead` by the engine's `*_read` entry: owned, borrowed, typed and strided inputs reach the same body. Implicit broadcasting is a zero-stride view, never a copy. Whether a strided or negative-stride view is read in place or gathered once (same placement and dtype) is the engine's documented choice for that kernel.
 - Errors: `Validation`, `Unsupported`
@@ -1558,6 +1556,8 @@ N-dimensional separable discrete Hartley transform (product of 1D DHTs) over `ax
 | `constant_from` | described | `constant_from` |
 | `constant_from_host` | described | `constant_from_host` |
 | `variable_from` | described | `variable_from` |
+| `erfc` | described | `erfc` |
+| `xlogy` | described | `xlogy` |
 
 ### grad
 
@@ -1675,6 +1675,32 @@ Import a tensor the engine can read as a trainable eager leaf.
 - Errors: `TensorRuntime`, `RuntimeState`
 - Omissions:
   - concrete and traced: not available; `EagerRuntime::variable_from` is the engine-free form for owned host tensors (E12)
+
+### erfc
+
+Elementwise complementary error function on an eager tensor.
+
+- Options: none
+- Output: `EagerTensor`
+- Signature (eager): `pub fn tenferro_ad::EagerSession<'_>::erfc(&mut self, &tenferro_ad::EagerTensor) -> tenferro_runtime::error::Result<tenferro_ad::EagerTensor>`
+- Dtypes: f32 or f64; the result has the input dtype.
+- Layout: Executes on the session's engine through `TensorAnalytic::erfc_read` and records the input on the reverse tape when tracked.
+- Errors: `ContextMismatch`, `Validation`, `Unsupported`
+- Omissions:
+  - concrete (`CoreOps::erfc`) and traced (`TracedTensor::erfc`) are registered in the `core` registry
+
+### xlogy
+
+Elementwise x * log(y) with xlogy(0, y) = 0 for non-NaN y on eager tensors, with broadcasting.
+
+- Options: none
+- Output: `EagerTensor`
+- Signature (eager): `pub fn tenferro_ad::EagerSession<'_>::xlogy(&mut self, &tenferro_ad::EagerTensor, &tenferro_ad::EagerTensor) -> tenferro_runtime::error::Result<tenferro_ad::EagerTensor>`
+- Dtypes: Both operands share a real float dtype (f32 or f64); the result has that dtype.
+- Layout: Executes on the session's engine through `TensorAnalytic::xlogy_read` and records both inputs on the reverse tape when tracked.
+- Errors: `ContextMismatch`, `Validation`, `Unsupported`
+- Omissions:
+  - concrete (`CoreOps::xlogy`) and traced (`TracedTensor::xlogy`) are registered in the `core` registry
 
 ### Exceptions
 
