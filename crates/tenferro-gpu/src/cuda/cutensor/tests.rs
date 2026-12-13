@@ -19,6 +19,59 @@ fn a_large_device_caches_128_plans_and_a_small_one_32() {
     assert_eq!(plan_cache_bound(0), 32);
 }
 
+#[test]
+fn buffer_free_contraction_descriptor_validates_and_hashes_without_output_buffer() {
+    use super::{
+        signature_of, validate_contraction_operands, ContractionDescriptor, OperandLayout,
+    };
+    use t4a_cuda_kernels::DType;
+
+    let a = OperandLayout {
+        modes: &[0, 2],
+        extents: &[16, 8],
+        strides: &[1, 16],
+    };
+    let b = OperandLayout {
+        modes: &[2, 1],
+        extents: &[8, 32],
+        strides: &[1, 8],
+    };
+    let d = OperandLayout {
+        modes: &[0, 1],
+        extents: &[16, 32],
+        strides: &[1, 16],
+    };
+    let overwrite = ContractionDescriptor {
+        dtype: DType::C32,
+        a,
+        b,
+        c: None,
+        d,
+        conj_a: false,
+        conj_b: true,
+    };
+    assert!(validate_contraction_operands(&overwrite).is_ok());
+
+    let accum_on_d = ContractionDescriptor {
+        c: Some(d),
+        ..overwrite
+    };
+    assert!(validate_contraction_operands(&accum_on_d).is_ok());
+    // Presence of an explicit C descriptor distinguishes the plan key from an overwrite.
+    assert_ne!(signature_of(&overwrite), signature_of(&accum_on_d));
+
+    // A mismatched operand layout is refused before any device buffer or workspace is touched.
+    let bad = ContractionDescriptor {
+        d: OperandLayout {
+            modes: &[0, 1],
+            extents: &[16],
+            strides: &[1, 16],
+        },
+        ..overwrite
+    };
+    assert!(validate_contraction_operands(&bad).is_err());
+}
+
 /// The handle takes the bound of the device it was opened on (#2777).
 #[test]
 #[ignore = "requires CUDA"]
