@@ -409,6 +409,8 @@ fn backend_dispatch_cases() -> Vec<(ExecOp, PrimitiveOpKind)> {
         (ExecOp::Expm1, PrimitiveOpKind::Expm1),
         (ExecOp::Log1p, PrimitiveOpKind::Log1p),
         (ExecOp::Erf, PrimitiveOpKind::Erf),
+        (ExecOp::Erfc, PrimitiveOpKind::Erfc),
+        (ExecOp::Xlogy, PrimitiveOpKind::Xlogy),
         (ExecOp::Gather(gather_config()), PrimitiveOpKind::Gather),
         (
             ExecOp::GatherDynamicSliceSizes {

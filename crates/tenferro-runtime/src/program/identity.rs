@@ -442,6 +442,8 @@ fn encode_core_op(encoder: &mut CanonicalEncoder, op: &CoreSemanticOp) {
         CoreSemanticOp::Log1p => encoder.u8(30),
         // Appended after the last tag; existing tags are cache-key stable.
         CoreSemanticOp::Erf => encoder.u8(51),
+        CoreSemanticOp::Erfc => encoder.u8(52),
+        CoreSemanticOp::Xlogy => encoder.u8(53),
         CoreSemanticOp::ExtractDiag { axis_a, axis_b } => {
             encoder.u8(31);
             encoder.usize(*axis_a);

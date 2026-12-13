@@ -1,7 +1,7 @@
 use super::*;
 
 /// Every kernel the module offers, so that each `match` arm in `apply` is exercised.
-const KERNELS: [VectorKernel; 8] = [
+const KERNELS: [VectorKernel; 9] = [
     VectorKernel::Exp,
     VectorKernel::Log,
     VectorKernel::Sin,
@@ -10,6 +10,7 @@ const KERNELS: [VectorKernel; 8] = [
     VectorKernel::Expm1,
     VectorKernel::Log1p,
     VectorKernel::Erf,
+    VectorKernel::Erfc,
 ];
 
 /// `src` is positive, so `log` and `log1p` are defined over all of it.
@@ -31,7 +32,7 @@ fn check<T: Copy>(kernel: VectorKernel, got: T, want: f64, eps: f64, widen: fn(T
 #[test]
 fn f64_kernels_match_the_scalar_definition_over_a_compact_buffer() {
     let src: Vec<f64> = samples(|x| x);
-    let scalar: [fn(f64) -> f64; 8] = [
+    let scalar: [fn(f64) -> f64; 9] = [
         f64::exp,
         f64::ln,
         f64::sin,
@@ -40,6 +41,7 @@ fn f64_kernels_match_the_scalar_definition_over_a_compact_buffer() {
         f64::exp_m1,
         f64::ln_1p,
         libm::erf,
+        libm::erfc,
     ];
     for (&kernel, &f) in KERNELS.iter().zip(scalar.iter()) {
         let mut dst = vec![MaybeUninit::<f64>::uninit(); src.len()];
@@ -55,7 +57,7 @@ fn f64_kernels_match_the_scalar_definition_over_a_compact_buffer() {
 #[test]
 fn f32_kernels_match_the_scalar_definition_over_a_compact_buffer() {
     let src: Vec<f32> = samples(|x| x as f32);
-    let scalar: [fn(f32) -> f32; 8] = [
+    let scalar: [fn(f32) -> f32; 9] = [
         f32::exp,
         f32::ln,
         f32::sin,
@@ -64,6 +66,7 @@ fn f32_kernels_match_the_scalar_definition_over_a_compact_buffer() {
         f32::exp_m1,
         f32::ln_1p,
         libm::erff,
+        libm::erfcf,
     ];
     for (&kernel, &f) in KERNELS.iter().zip(scalar.iter()) {
         let mut dst = vec![MaybeUninit::<f32>::uninit(); src.len()];
@@ -89,6 +92,48 @@ fn apply_declines_unsupported_kernels_and_length_mismatches() {
     let isrc = vec![1i32, 2];
     let mut idst = vec![MaybeUninit::<i32>::uninit(); 2];
     assert!(!apply(VectorKernel::Exp, &isrc, &mut idst));
+}
+
+#[test]
+fn xlogy_simd_matches_scalar_and_declines_invalid_inputs() {
+    let lhs64: Vec<f64> = samples(|x| x - 0.5);
+    let rhs64: Vec<f64> = samples(|x| x);
+    let mut dst64 = vec![MaybeUninit::<f64>::uninit(); lhs64.len()];
+    assert!(apply_xlogy(&lhs64, &rhs64, &mut dst64));
+    for ((&x, &y), slot) in lhs64.iter().zip(&rhs64).zip(&dst64) {
+        // SAFETY: `apply_xlogy` returned `true`.
+        let got = unsafe { slot.assume_init() };
+        let want = if x == 0.0 && !y.is_nan() {
+            0.0
+        } else {
+            x * y.ln()
+        };
+        assert!((got - want).abs() <= 4.0 * f64::EPSILON * want.abs().max(1.0));
+    }
+
+    let lhs32: Vec<f32> = samples(|x| (x - 0.5) as f32);
+    let rhs32: Vec<f32> = samples(|x| x as f32);
+    let mut dst32 = vec![MaybeUninit::<f32>::uninit(); lhs32.len()];
+    assert!(apply_xlogy(&lhs32, &rhs32, &mut dst32));
+    for ((&x, &y), slot) in lhs32.iter().zip(&rhs32).zip(&dst32) {
+        // SAFETY: `apply_xlogy` returned `true`.
+        let got = unsafe { slot.assume_init() };
+        let want = if x == 0.0 && !y.is_nan() {
+            0.0
+        } else {
+            x * y.ln()
+        };
+        assert!((got - want).abs() <= 4.0 * f32::EPSILON * want.abs().max(1.0));
+    }
+
+    let mut short = vec![MaybeUninit::<f64>::uninit(); 1];
+    assert!(!apply_xlogy(&lhs64, &rhs64, &mut short));
+    assert!(!apply_xlogy(&lhs64[..1], &rhs64, &mut dst64));
+    let mut empty = Vec::<MaybeUninit<f64>>::new();
+    assert!(!apply_xlogy(&[], &[], &mut empty));
+    let isrc = vec![1i32, 2];
+    let mut idst = vec![MaybeUninit::<i32>::uninit(); 2];
+    assert!(!apply_xlogy(&isrc, &isrc, &mut idst));
 }
 
 /// Runs the SIMD `log1p` over `src` and returns the widened results.

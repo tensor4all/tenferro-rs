@@ -145,6 +145,11 @@ where
         PrimitiveOpKind::Expm1 => engine.expm1_read(TensorRead::from_tensor(&left)),
         PrimitiveOpKind::Log1p => engine.log1p_read(TensorRead::from_tensor(&left)),
         PrimitiveOpKind::Erf => engine.erf_read(TensorRead::from_tensor(&left)),
+        PrimitiveOpKind::Erfc => engine.erfc_read(TensorRead::from_tensor(&left)),
+        PrimitiveOpKind::Xlogy => engine.xlogy_read(
+            TensorRead::from_tensor(&left),
+            TensorRead::from_tensor(&left),
+        ),
         PrimitiveOpKind::Compare => engine.compare_read(
             TensorRead::from_tensor(&left),
             TensorRead::from_tensor(&left),

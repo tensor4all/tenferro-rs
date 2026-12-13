@@ -106,6 +106,8 @@ macro_rules! primitive_ops {
             Expm1, "expm1", Analytic, SameFloatOrComplex, 1, 1, false;
             Log1p, "log1p", Analytic, SameFloatOrComplex, 1, 1, false;
             Erf, "erf", Analytic, SameFloat, 1, 1, false;
+            Erfc, "erfc", Analytic, SameFloat, 1, 1, false;
+            Xlogy, "xlogy", Analytic, SameFloat, 2, 2, false;
             DotGeneral, "dot_general", Contraction, SameFloatOrComplex, 2, 2, false;
             ReduceSum, "reduce_sum", Reduction, SameNumeric, 1, 1, false;
             ReduceSumSquares, "reduce_sum_squares", Reduction, SameFloat, 1, 1, false;
@@ -298,6 +300,8 @@ macro_rules! define_std_tensor_op {
             Expm1,
             Log1p,
             Erf,
+            Erfc,
+            Xlogy,
 
             // Diagonal extraction / embedding (AD-closed pair)
             ExtractDiag {
@@ -416,6 +420,8 @@ macro_rules! define_std_tensor_op {
                     Self::Expm1 => $crate::PrimitiveOpKind::Expm1,
                     Self::Log1p => $crate::PrimitiveOpKind::Log1p,
                     Self::Erf => $crate::PrimitiveOpKind::Erf,
+                    Self::Erfc => $crate::PrimitiveOpKind::Erfc,
+                    Self::Xlogy => $crate::PrimitiveOpKind::Xlogy,
                     Self::ExtractDiag { .. } => $crate::PrimitiveOpKind::ExtractDiag,
                     Self::EmbedDiag { .. } => $crate::PrimitiveOpKind::EmbedDiag,
                     Self::Tril { .. } => $crate::PrimitiveOpKind::Tril,
@@ -498,6 +504,8 @@ macro_rules! define_std_tensor_op {
                     $crate::PrimitiveOpKind::Expm1 => Self::Expm1,
                     $crate::PrimitiveOpKind::Log1p => Self::Log1p,
                     $crate::PrimitiveOpKind::Erf => Self::Erf,
+                    $crate::PrimitiveOpKind::Erfc => Self::Erfc,
+                    $crate::PrimitiveOpKind::Xlogy => Self::Xlogy,
                     $crate::PrimitiveOpKind::ExtractDiag => Self::ExtractDiag {
                         axis_a: 0,
                         axis_b: 1,
@@ -591,6 +599,8 @@ macro_rules! define_elementwise_fusion_op {
             Expm1,
             Log1p,
             Erf,
+            Erfc,
+            Xlogy,
         }
 
         #[cfg(test)]
@@ -619,6 +629,8 @@ macro_rules! define_elementwise_fusion_op {
                     Self::Expm1,
                     Self::Log1p,
                     Self::Erf,
+                    Self::Erfc,
+                    Self::Xlogy,
                 ]
                 .into_iter()
             }
@@ -647,6 +659,8 @@ macro_rules! define_elementwise_fusion_op {
                     $crate::PrimitiveOpKind::Expm1 => Some(Self::Expm1),
                     $crate::PrimitiveOpKind::Log1p => Some(Self::Log1p),
                     $crate::PrimitiveOpKind::Erf => Some(Self::Erf),
+                    $crate::PrimitiveOpKind::Erfc => Some(Self::Erfc),
+                    $crate::PrimitiveOpKind::Xlogy => Some(Self::Xlogy),
                     _ => None,
                 }
             }
@@ -675,6 +689,8 @@ macro_rules! define_elementwise_fusion_op {
                     Self::Expm1 => $crate::PrimitiveOpKind::Expm1,
                     Self::Log1p => $crate::PrimitiveOpKind::Log1p,
                     Self::Erf => $crate::PrimitiveOpKind::Erf,
+                    Self::Erfc => $crate::PrimitiveOpKind::Erfc,
+                    Self::Xlogy => $crate::PrimitiveOpKind::Xlogy,
                 }
             }
         }
@@ -755,6 +771,8 @@ macro_rules! define_exec_op {
             Expm1,
             Log1p,
             Erf,
+            Erfc,
+            Xlogy,
             Gather(GatherConfig),
             GatherDynamicSliceSizes {
                 offset_dims: Vec<usize>,
@@ -845,6 +863,8 @@ macro_rules! define_exec_op {
                     Self::Expm1 => $crate::PrimitiveOpKind::Expm1,
                     Self::Log1p => $crate::PrimitiveOpKind::Log1p,
                     Self::Erf => $crate::PrimitiveOpKind::Erf,
+                    Self::Erfc => $crate::PrimitiveOpKind::Erfc,
+                    Self::Xlogy => $crate::PrimitiveOpKind::Xlogy,
                     Self::Gather(_) => $crate::PrimitiveOpKind::Gather,
                     Self::GatherDynamicSliceSizes { .. } => {
                         $crate::PrimitiveOpKind::GatherDynamicSliceSizes
@@ -898,6 +918,8 @@ macro_rules! define_exec_op {
                     tenferro_ops::std_tensor_op::StdTensorOp::Expm1 => Self::Expm1,
                     tenferro_ops::std_tensor_op::StdTensorOp::Log1p => Self::Log1p,
                     tenferro_ops::std_tensor_op::StdTensorOp::Erf => Self::Erf,
+                    tenferro_ops::std_tensor_op::StdTensorOp::Erfc => Self::Erfc,
+                    tenferro_ops::std_tensor_op::StdTensorOp::Xlogy => Self::Xlogy,
                     tenferro_ops::std_tensor_op::StdTensorOp::Transpose { perm } => {
                         Self::Transpose { perm: perm.clone() }
                     }
@@ -1030,6 +1052,8 @@ macro_rules! define_exec_op {
                     Self::Expm1 => Some(ElementwiseFusionOp::Expm1),
                     Self::Log1p => Some(ElementwiseFusionOp::Log1p),
                     Self::Erf => Some(ElementwiseFusionOp::Erf),
+                    Self::Erfc => Some(ElementwiseFusionOp::Erfc),
+                    Self::Xlogy => Some(ElementwiseFusionOp::Xlogy),
                     _ => None,
                 }
             }
@@ -1103,6 +1127,8 @@ macro_rules! define_exec_op {
                     $crate::PrimitiveOpKind::Expm1 => Self::Expm1,
                     $crate::PrimitiveOpKind::Log1p => Self::Log1p,
                     $crate::PrimitiveOpKind::Erf => Self::Erf,
+                    $crate::PrimitiveOpKind::Erfc => Self::Erfc,
+                    $crate::PrimitiveOpKind::Xlogy => Self::Xlogy,
                     $crate::PrimitiveOpKind::Gather => Self::Gather(GatherConfig {
                         offset_dims: vec![],
                         collapsed_slice_dims: vec![0],

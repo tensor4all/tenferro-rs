@@ -48,6 +48,8 @@ pub(super) fn residual_spec_for_kind(kind: PrimitiveOpKind) -> ResidualSpec {
         PrimitiveOpKind::Expm1 => ResidualSpec::input(0),
         PrimitiveOpKind::Log1p => ResidualSpec::input(0),
         PrimitiveOpKind::Erf => ResidualSpec::input(0),
+        PrimitiveOpKind::Erfc => ResidualSpec::input(0),
+        PrimitiveOpKind::Xlogy => ResidualSpec::all_inputs(),
         PrimitiveOpKind::DotGeneral => ResidualSpec::all_inputs(),
         PrimitiveOpKind::ReduceSum => ResidualSpec::none(),
         PrimitiveOpKind::ReduceSumSquares => ResidualSpec::input(0),

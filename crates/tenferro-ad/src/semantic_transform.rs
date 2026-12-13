@@ -576,6 +576,38 @@ pub(crate) fn linearize_core<E: AdEmitter>(
             };
             add_ad_values(builder, lhs, rhs)?
         }
+        CoreSemanticOp::Xlogy => {
+            // Partials are intentionally asymmetric at (a = 0, b = 0):
+            // - d/da = log(b), evaluated via `xlogy(da, b)` so `da = 0` yields `0`, while
+            //   non-zero `da` at `b = 0` preserves `da * (-inf)`.
+            // - d/db = where(a == 0, 0, a / b), so `a = 0` overrides `0 / 0 = NaN` with `0`.
+            let lhs = match tangent_inputs[0] {
+                AdValue::Value(da) => AdValue::Value(
+                    builder.add_op(CoreSemanticOp::Xlogy, &[da, primal_inputs[1]])?[0],
+                ),
+                AdValue::Absent => AdValue::Absent,
+            };
+            let rhs = match tangent_inputs[1] {
+                AdValue::Value(db) => {
+                    let zero =
+                        zero_constant_like(builder, primal_inputs[0], SemanticTransformRole::Jvp)?;
+                    let a_is_zero = builder.add_op(
+                        CoreSemanticOp::Compare(CompareDir::Eq),
+                        &[primal_inputs[0], zero],
+                    )?[0];
+                    let scaled = builder.add_op(CoreSemanticOp::Mul, &[db, primal_inputs[0]])?[0];
+                    let quotient =
+                        builder.add_op(CoreSemanticOp::Div, &[scaled, primal_inputs[1]])?[0];
+                    // Relies on `Select` broadcasting `a_is_zero` and `zero` (shaped like
+                    // `primal_inputs[0]`) to the shape of `quotient`.
+                    AdValue::Value(
+                        builder.add_op(CoreSemanticOp::Select, &[a_is_zero, zero, quotient])?[0],
+                    )
+                }
+                AdValue::Absent => AdValue::Absent,
+            };
+            add_ad_values(builder, lhs, rhs)?
+        }
         CoreSemanticOp::DotGeneral { config } => {
             linearize_dot_general(builder, primal_inputs, tangent_inputs, config)?
         }
@@ -613,7 +645,8 @@ pub(crate) fn linearize_core<E: AdEmitter>(
         | CoreSemanticOp::Rsqrt
         | CoreSemanticOp::Expm1
         | CoreSemanticOp::Log1p
-        | CoreSemanticOp::Erf => linearize_analytic_unary(
+        | CoreSemanticOp::Erf
+        | CoreSemanticOp::Erfc => linearize_analytic_unary(
             builder,
             op,
             primal_inputs[0],
@@ -791,6 +824,53 @@ pub(crate) fn vjp_core<E: AdEmitter>(
                 normalize_ad_value(builder, rhs, active_inputs[1], primal_inputs[1])?,
             ]
         }
+        CoreSemanticOp::Xlogy => {
+            // Same asymmetric zero convention as `linearize_core` at (a = 0, b = 0):
+            // `d/da = xlogy(g, b)` gives `g * (-inf)` for non-zero `g` (0 when `g = 0`),
+            // while `d/db = where(a == 0, 0, g * a / b)` returns `0` instead of `NaN`.
+            let lhs = if active_inputs[0] {
+                match cotangent {
+                    AdValue::Value(g) => AdValue::Value(
+                        builder.add_op(CoreSemanticOp::Xlogy, &[g, primal_inputs[1]])?[0],
+                    ),
+                    AdValue::Absent => AdValue::Absent,
+                }
+            } else {
+                AdValue::Absent
+            };
+            let rhs = if active_inputs[1] {
+                match cotangent {
+                    AdValue::Value(g) => {
+                        let zero = zero_constant_like(
+                            builder,
+                            primal_inputs[0],
+                            SemanticTransformRole::Vjp,
+                        )?;
+                        let a_is_zero = builder.add_op(
+                            CoreSemanticOp::Compare(CompareDir::Eq),
+                            &[primal_inputs[0], zero],
+                        )?[0];
+                        let scaled =
+                            builder.add_op(CoreSemanticOp::Mul, &[g, primal_inputs[0]])?[0];
+                        let quotient =
+                            builder.add_op(CoreSemanticOp::Div, &[scaled, primal_inputs[1]])?[0];
+                        // Relies on `Select` broadcasting `a_is_zero` and `zero` (shaped like
+                        // `primal_inputs[0]`) to the shape of `quotient`.
+                        AdValue::Value(
+                            builder.add_op(CoreSemanticOp::Select, &[a_is_zero, zero, quotient])?
+                                [0],
+                        )
+                    }
+                    AdValue::Absent => AdValue::Absent,
+                }
+            } else {
+                AdValue::Absent
+            };
+            vec![
+                normalize_ad_value(builder, lhs, active_inputs[0], primal_inputs[0])?,
+                normalize_ad_value(builder, rhs, active_inputs[1], primal_inputs[1])?,
+            ]
+        }
         CoreSemanticOp::DotGeneral { config } => {
             dot_general_vjp(builder, primal_inputs, cotangent, active_inputs, config)?
         }
@@ -857,7 +937,8 @@ pub(crate) fn vjp_core<E: AdEmitter>(
         | CoreSemanticOp::Rsqrt
         | CoreSemanticOp::Expm1
         | CoreSemanticOp::Log1p
-        | CoreSemanticOp::Erf => {
+        | CoreSemanticOp::Erf
+        | CoreSemanticOp::Erfc => {
             let coefficient = match op {
                 CoreSemanticOp::Exp => primal_outputs[0],
                 CoreSemanticOp::Tanh => {
@@ -2071,6 +2152,19 @@ fn analytic_unary_coefficient<E: AdEmitter>(
                 builder,
                 primal_input,
                 std::f64::consts::FRAC_2_SQRT_PI,
+                role,
+            )?;
+            builder.add_op(CoreSemanticOp::Mul, &[scale, gaussian])?[0]
+        }
+        CoreSemanticOp::Erfc => {
+            // d erfc(x) = -2/sqrt(pi) * exp(-x^2)
+            let square = builder.add_op(CoreSemanticOp::Mul, &[primal_input, primal_input])?[0];
+            let negated = builder.add_op(CoreSemanticOp::Neg, &[square])?[0];
+            let gaussian = builder.add_op(CoreSemanticOp::Exp, &[negated])?[0];
+            let scale = real_float_constant_like(
+                builder,
+                primal_input,
+                -std::f64::consts::FRAC_2_SQRT_PI,
                 role,
             )?;
             builder.add_op(CoreSemanticOp::Mul, &[scale, gaussian])?[0]

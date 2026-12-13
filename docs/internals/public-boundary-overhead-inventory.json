@@ -53,6 +53,7 @@
           "operations": [
             "cos",
             "erf",
+            "erfc",
             "exp",
             "expm1",
             "log",
@@ -61,7 +62,8 @@
             "rsqrt",
             "sin",
             "sqrt",
-            "tanh"
+            "tanh",
+            "xlogy"
           ],
           "surfaces": {
             "borrowed": {

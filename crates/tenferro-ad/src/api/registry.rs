@@ -132,6 +132,32 @@ api_ops! {
         omissions: ["concrete and traced: not available; `EagerRuntime::variable_from` is the engine-free form for owned host tensors (E12)"];
         signature eager: "pub fn tenferro_ad::EagerSession<'_>::variable_from(&mut self, tenferro_tensor::types::Tensor) -> tenferro_runtime::error::Result<tenferro_ad::EagerTensor>";
     }
+    op erfc {
+        summary: "Elementwise complementary error function on an eager tensor.";
+        operands: (a);
+        options: none;
+        output: EagerTensor;
+        dtypes: "f32 or f64; the result has the input dtype.";
+        layers: [eager];
+        into: [];
+        layout: "Executes on the session's engine through `TensorAnalytic::erfc_read` and records the input on the reverse tape when tracked.";
+        errors: [ContextMismatch, Validation, Unsupported];
+        omissions: ["concrete (`CoreOps::erfc`) and traced (`TracedTensor::erfc`) are registered in the `core` registry"];
+        signature eager: "pub fn tenferro_ad::EagerSession<'_>::erfc(&mut self, &tenferro_ad::EagerTensor) -> tenferro_runtime::error::Result<tenferro_ad::EagerTensor>";
+    }
+    op xlogy {
+        summary: "Elementwise x * log(y) with xlogy(0, y) = 0 for non-NaN y on eager tensors, with broadcasting.";
+        operands: (a, b);
+        options: none;
+        output: EagerTensor;
+        dtypes: "Both operands share a real float dtype (f32 or f64); the result has that dtype.";
+        layers: [eager];
+        into: [];
+        layout: "Executes on the session's engine through `TensorAnalytic::xlogy_read` and records both inputs on the reverse tape when tracked.";
+        errors: [ContextMismatch, Validation, Unsupported];
+        omissions: ["concrete (`CoreOps::xlogy`) and traced (`TracedTensor::xlogy`) are registered in the `core` registry"];
+        signature eager: "pub fn tenferro_ad::EagerSession<'_>::xlogy(&mut self, &tenferro_ad::EagerTensor, &tenferro_ad::EagerTensor) -> tenferro_runtime::error::Result<tenferro_ad::EagerTensor>";
+    }
 
     exceptions {
         E11 {

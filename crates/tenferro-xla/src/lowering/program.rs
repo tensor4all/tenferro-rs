@@ -232,6 +232,22 @@ fn lower_semantic_operation(
                     "erf is a CHLO operation (chlo.erf); the StableHLO lowering does not emit CHLO",
             });
         }
+        SemanticOpRef::Core(CoreSemanticOp::Erfc) => {
+            // StableHLO has no erfc; it lives in the CHLO dialect, which this
+            // StableHLO-only emitter does not produce.
+            return Err(Error::UnsupportedOp {
+                op: op_name,
+                reason:
+                    "erfc is a CHLO operation (chlo.erfc); the StableHLO lowering does not emit CHLO",
+            });
+        }
+        SemanticOpRef::Core(CoreSemanticOp::Xlogy) => {
+            return Err(Error::UnsupportedOp {
+                op: op_name,
+                reason:
+                    "xlogy is outside the initial StableHLO lowering subset (requires compare/select lowering)",
+            });
+        }
         SemanticOpRef::Core(CoreSemanticOp::Convert { to, .. }) => {
             lower_convert(*to, &input_values, &output_ty, emitter)?
         }
@@ -614,6 +630,8 @@ fn semantic_op_name(op: SemanticOpRef<'_>) -> &'static str {
             CoreSemanticOp::Expm1 => "Expm1",
             CoreSemanticOp::Log1p => "Log1p",
             CoreSemanticOp::Erf => "Erf",
+            CoreSemanticOp::Erfc => "Erfc",
+            CoreSemanticOp::Xlogy => "Xlogy",
             CoreSemanticOp::ExtractDiag { .. } => "ExtractDiag",
             CoreSemanticOp::EmbedDiag { .. } => "EmbedDiag",
             CoreSemanticOp::Tril { .. } => "Tril",

@@ -158,6 +158,7 @@ pub(crate) fn infer_output_dtype_at(
         | StdTensorOp::Rem
         | StdTensorOp::Maximum
         | StdTensorOp::Minimum
+        | StdTensorOp::Xlogy
         | StdTensorOp::DotGeneral { .. } => promote_dtype(
             dtype_input(op, input_dtypes, 0, phase)?,
             dtype_input(op, input_dtypes, 1, phase)?,
@@ -188,6 +189,7 @@ pub(crate) fn infer_output_dtype_at(
         | StdTensorOp::Expm1
         | StdTensorOp::Log1p
         | StdTensorOp::Erf
+        | StdTensorOp::Erfc
         | StdTensorOp::Transpose { .. }
         | StdTensorOp::Reshape { .. }
         | StdTensorOp::BroadcastInDim { .. }
@@ -291,6 +293,8 @@ pub fn infer_output_shapes(
         | StdTensorOp::Expm1
         | StdTensorOp::Log1p
         | StdTensorOp::Erf
+        | StdTensorOp::Erfc
+        | StdTensorOp::Xlogy
         | StdTensorOp::Convert { .. }
         | StdTensorOp::Tril { .. }
         | StdTensorOp::Triu { .. }

@@ -115,7 +115,10 @@ fn fusion_op(op: ElementwiseFusionOp) -> Option<FusionOp> {
         ElementwiseFusionOp::Subtract => return None,
         // No instruction in the vocabulary, and a real region's conjugation is its identity but
         // a complex one's is not — either way the per-operation entries are the answer.
-        ElementwiseFusionOp::Remainder | ElementwiseFusionOp::Conj => return None,
+        ElementwiseFusionOp::Remainder
+        | ElementwiseFusionOp::Conj
+        | ElementwiseFusionOp::Erfc
+        | ElementwiseFusionOp::Xlogy => return None,
     })
 }
 

@@ -61,6 +61,7 @@ pub(crate) fn eager_input_promotion_plan(
         | StdTensorOp::Div
         | StdTensorOp::Rem
         | StdTensorOp::Pow
+        | StdTensorOp::Xlogy
         | StdTensorOp::Maximum
         | StdTensorOp::Minimum
         | StdTensorOp::Compare(_)
@@ -413,6 +414,10 @@ pub(crate) fn exec_standard_op_on_tensor_reads_in_session(
             let (a, b) = promote_binary_reads(exec, inputs[0].clone(), inputs[1].clone(), op)?;
             vec![exec.pow_read(a.tensor_read(), b.tensor_read())?]
         }
+        StdTensorOp::Xlogy => {
+            let (a, b) = promote_binary_reads(exec, inputs[0].clone(), inputs[1].clone(), op)?;
+            vec![exec.xlogy_read(a.tensor_read(), b.tensor_read())?]
+        }
         StdTensorOp::Abs => vec![exec.abs_read(inputs[0].clone())?],
         StdTensorOp::Sign => vec![exec.sign_read(inputs[0].clone())?],
         StdTensorOp::Conj => vec![exec.conj_read(inputs[0].clone())?],
@@ -502,6 +507,7 @@ pub(crate) fn exec_standard_op_on_tensor_reads_in_session(
         StdTensorOp::Expm1 => vec![exec.expm1_read(inputs[0].clone())?],
         StdTensorOp::Log1p => vec![exec.log1p_read(inputs[0].clone())?],
         StdTensorOp::Erf => vec![exec.erf_read(inputs[0].clone())?],
+        StdTensorOp::Erfc => vec![exec.erfc_read(inputs[0].clone())?],
         StdTensorOp::Convert { to, .. } => {
             vec![exec.cast_read(inputs[0].clone(), *to)?]
         }

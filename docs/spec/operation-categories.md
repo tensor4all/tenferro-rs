@@ -90,10 +90,10 @@ surfaces — see Section 10.
 | `exp` `log` `sin` `cos` `tanh` `sqrt` `rsqrt` | ✅ | ✅ |
 | `expm1` (`expm`) | ✅ | ✅ |
 | `log1p` | ✅ | ✅ |
-| `erf` | ✅ | ✅ |
+| `erf` `erfc` `xlogy` | ✅ | ✅ |
 | `sigmoid` `silu` `softplus` `gelu` `gelu_tanh` | ✅ | ✅ |
 
-`erf` is real-only. The activations are composites (also on the concrete-session
+`erf`, `erfc`, and `xlogy` are real-only (`F32`/`F64`). The activations are composites (also on the concrete-session
 surface); their formulation and edge-case policy are specified in
 [`tensor-semantics.md`](tensor-semantics.md) Section VIII.
 

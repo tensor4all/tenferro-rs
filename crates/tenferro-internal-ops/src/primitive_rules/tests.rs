@@ -140,6 +140,8 @@ fn all_residual_masks_match_the_pre_retirement_registry() {
         (PrimitiveOpKind::Expm1, 1u64, 0u64),
         (PrimitiveOpKind::Log1p, 1u64, 0u64),
         (PrimitiveOpKind::Erf, 1u64, 0u64),
+        (PrimitiveOpKind::Erfc, 1u64, 0u64),
+        (PrimitiveOpKind::Xlogy, 18446744073709551615u64, 0u64),
         (PrimitiveOpKind::DotGeneral, 18446744073709551615u64, 0u64),
         (PrimitiveOpKind::ReduceSum, 0u64, 0u64),
         (PrimitiveOpKind::ReduceSumSquares, 1u64, 0u64),

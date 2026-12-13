@@ -150,6 +150,8 @@ impl PartialEq for StdTensorOp {
             | (Self::Expm1, Self::Expm1)
             | (Self::Log1p, Self::Log1p)
             | (Self::Erf, Self::Erf)
+            | (Self::Erfc, Self::Erfc)
+            | (Self::Xlogy, Self::Xlogy)
             | (Self::DynamicUpdateSlice, Self::DynamicUpdateSlice) => true,
             (Self::DotGeneral { config: a }, Self::DotGeneral { config: b }) => a == b,
             (Self::Transpose { perm: a }, Self::Transpose { perm: b }) => a == b,
@@ -277,7 +279,9 @@ impl Hash for StdTensorOp {
             | Self::Pow
             | Self::Expm1
             | Self::Log1p
-            | Self::Erf => {}
+            | Self::Erf
+            | Self::Erfc
+            | Self::Xlogy => {}
             Self::DotGeneral { config } => {
                 config.hash(state);
             }
@@ -389,6 +393,7 @@ impl GraphOperation for StdTensorOp {
             | Self::Maximum
             | Self::Minimum
             | Self::Pow
+            | Self::Xlogy
             | Self::DynamicSlice { .. } => 2,
             Self::Constant { .. } => 0,
             Self::Scatter(_) | Self::DynamicUpdateSlice => 3,
@@ -404,7 +409,8 @@ impl GraphOperation for StdTensorOp {
             | Self::Rsqrt
             | Self::Expm1
             | Self::Log1p
-            | Self::Erf => 1,
+            | Self::Erf
+            | Self::Erfc => 1,
             Self::Select | Self::Clamp => 3,
             Self::Compare(_) => 2,
             Self::Extension(op) => ExtensionOp::input_count(op.as_ref()),
@@ -446,6 +452,8 @@ impl GraphOperation for StdTensorOp {
             | Self::Expm1
             | Self::Log1p
             | Self::Erf
+            | Self::Erfc
+            | Self::Xlogy
             | Self::ExtractDiag { .. }
             | Self::EmbedDiag { .. }
             | Self::Tril { .. }

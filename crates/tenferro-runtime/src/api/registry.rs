@@ -200,6 +200,28 @@ let y = a.erf(&mut engine)?;
 assert_eq!(y.shape(), &[2, 2]);
 # Ok::<(), Box<dyn std::error::Error>>(())"#;
     }
+    op erfc {
+        summary: "Elementwise complementary error function.";
+        operands: (a);
+        options: none;
+        output: V;
+        dtypes: "f32 or f64; the result has the input dtype.";
+        layers: [concrete, traced, eager];
+        into: [];
+        layout: "Every operand is read through `TensorRead` by the engine's `*_read` entry: owned, borrowed, typed and strided inputs reach the same body. Implicit broadcasting is a zero-stride view, never a copy. Whether a strided or negative-stride view is read in place or gathered once (same placement and dtype) is the engine's documented choice for that kernel.";
+        errors: [Validation, Unsupported];
+        omissions: [];
+        signature traced: "pub fn tenferro_runtime::traced::TracedTensor::erfc(&self) -> tenferro_runtime::error::Result<tenferro_runtime::traced::TracedTensor>";
+        example concrete: r#"use tenferro_cpu::CpuEngine;
+use tenferro_runtime::CoreOps;
+use tenferro_tensor::{Tensor};
+
+let mut engine = CpuEngine::serial();
+let a = Tensor::from_vec_col_major(vec![2, 2], vec![0.0_f64, 1.0, -1.0, 2.0])?;
+let y = a.erfc(&mut engine)?;
+assert_eq!(y.shape(), &[2, 2]);
+# Ok::<(), Box<dyn std::error::Error>>(())"#;
+    }
     op sin {
         summary: "Elementwise sine.";
         operands: (a);
@@ -533,6 +555,29 @@ use tenferro_tensor::{Tensor};
 let mut engine = CpuEngine::serial();
 let a = Tensor::from_vec_col_major(vec![2, 2], vec![1.0_f64, 2.0, 3.0, 4.0])?;
 let y = a.pow(&a, &mut engine)?;
+assert_eq!(y.shape(), &[2, 2]);
+# Ok::<(), Box<dyn std::error::Error>>(())"#;
+    }
+    op xlogy {
+        summary: "Elementwise x * log(y) with xlogy(0, y) = 0 for non-NaN y, with broadcasting.";
+        operands: (a, b);
+        options: none;
+        output: V;
+        dtypes: "Both operands share a real float dtype (f32 or f64); the result has that dtype.";
+        layers: [concrete, traced, eager];
+        into: [];
+        layout: "Every operand is read through `TensorRead` by the engine's `*_read` entry: owned, borrowed, typed and strided inputs reach the same body. Implicit broadcasting is a zero-stride view, never a copy. Whether a strided or negative-stride view is read in place or gathered once (same placement and dtype) is the engine's documented choice for that kernel.";
+        errors: [Validation, Unsupported];
+        omissions: [];
+        signature traced: "pub fn tenferro_runtime::traced::TracedTensor::xlogy(&self, &tenferro_runtime::traced::TracedTensor) -> tenferro_runtime::error::Result<tenferro_runtime::traced::TracedTensor>";
+        example concrete: r#"use tenferro_cpu::CpuEngine;
+use tenferro_runtime::CoreOps;
+use tenferro_tensor::{Tensor};
+
+let mut engine = CpuEngine::serial();
+let a = Tensor::from_vec_col_major(vec![2, 2], vec![0.0_f64, 2.0, 3.0, 4.0])?;
+let b = Tensor::from_vec_col_major(vec![2, 2], vec![0.0_f64, 1.0, 2.0, 3.0])?;
+let y = a.xlogy(&b, &mut engine)?;
 assert_eq!(y.shape(), &[2, 2]);
 # Ok::<(), Box<dyn std::error::Error>>(())"#;
     }

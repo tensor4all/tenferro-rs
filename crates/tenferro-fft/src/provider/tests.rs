@@ -144,7 +144,9 @@ mod default_session_impls {
             expm1_read(input: TensorRead<'_>) -> Result<Tensor>;
             log1p_read(input: TensorRead<'_>) -> Result<Tensor>;
             erf_read(input: TensorRead<'_>) -> Result<Tensor>;
+            erfc_read(input: TensorRead<'_>) -> Result<Tensor>;
             pow_read(lhs: TensorRead<'_>, rhs: TensorRead<'_>) -> Result<Tensor>;
+            xlogy_read(lhs: TensorRead<'_>, rhs: TensorRead<'_>) -> Result<Tensor>;
         }
     }
 

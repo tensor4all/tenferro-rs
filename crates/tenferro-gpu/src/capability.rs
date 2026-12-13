@@ -182,6 +182,10 @@ const CUDA_CAPABILITIES: &[OperationCapability] = &[
     same_dtype(PrimitiveOpKind::Log1p, DType::C64, U),
     same_dtype(PrimitiveOpKind::Erf, DType::F32, N),
     same_dtype(PrimitiveOpKind::Erf, DType::F64, N),
+    same_dtype(PrimitiveOpKind::Erfc, DType::F32, U),
+    same_dtype(PrimitiveOpKind::Erfc, DType::F64, U),
+    same_dtype(PrimitiveOpKind::Xlogy, DType::F32, U),
+    same_dtype(PrimitiveOpKind::Xlogy, DType::F64, U),
     dot_native(DType::F32),
     dot_native(DType::F64),
     dot_native(DType::C32),
@@ -269,36 +273,42 @@ fn render_capability_markdown() -> String {
             .filter(|entry| !entry.result.is_supported())
             .collect();
 
-        let output_dtype = if native.iter().all(|entry| entry.output_dtype == entry.dtype) {
-            "same as input".to_string()
-        } else if let Some(first) = native.first() {
-            if native
-                .iter()
-                .all(|entry| entry.output_dtype == first.output_dtype)
-            {
-                format!("`{:?}`", first.output_dtype)
+        let output_dtype =
+            if !native.is_empty() && native.iter().all(|entry| entry.output_dtype == entry.dtype) {
+                "same as input".to_string()
+            } else if let Some(first) = native.first() {
+                if native
+                    .iter()
+                    .all(|entry| entry.output_dtype == first.output_dtype)
+                {
+                    format!("`{:?}`", first.output_dtype)
+                } else {
+                    native
+                        .iter()
+                        .map(|entry| format!("`{:?}->{:?}`", entry.dtype, entry.output_dtype))
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                }
             } else {
+                "none".to_string()
+            };
+
+        let axis_summary = if let Some(first_native) = native.first() {
+            assert!(
                 native
                     .iter()
-                    .map(|entry| format!("`{:?}->{:?}`", entry.dtype, entry.output_dtype))
-                    .collect::<Vec<_>>()
-                    .join(", ")
-            }
+                    .all(|entry| axis_levels(entry) == axis_levels(first_native)),
+                "{} declares different axis levels per dtype; the guide row states one line, so \
+                 the renderer must group the dtypes before this table can be regenerated",
+                tenferro_core_ops::descriptor(op).name
+            );
+            axis_levels(first_native)
         } else {
-            "none".to_string()
+            let first_row = rows
+                .first()
+                .expect("every catalogued operation has at least one capability row");
+            axis_levels(first_row)
         };
-
-        let first_native = native
-            .first()
-            .expect("every catalogued operation has at least one native dtype");
-        assert!(
-            native
-                .iter()
-                .all(|entry| axis_levels(entry) == axis_levels(first_native)),
-            "{} declares different axis levels per dtype; the guide row states one line, so \
-             the renderer must group the dtypes before this table can be regenerated",
-            tenferro_core_ops::descriptor(op).name
-        );
 
         out.push_str(&format!(
             "| `{}` | {} | {} | {} | {} |\n",
@@ -306,7 +316,7 @@ fn render_capability_markdown() -> String {
             dtypes(&native),
             dtypes(&refused),
             output_dtype,
-            axis_levels(first_native)
+            axis_summary
         ));
     }
     out

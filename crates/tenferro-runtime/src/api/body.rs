@@ -76,6 +76,7 @@ unary! {
     expm1 => expm1_read;
     log1p => log1p_read;
     erf => erf_read;
+    erfc => erfc_read;
     sin => sin_read;
     cos => cos_read;
     tanh => tanh_read;
@@ -99,6 +100,7 @@ binary! {
     div => div_read;
     rem => rem_read;
     pow => pow_read;
+    xlogy => xlogy_read;
     maximum => maximum_read;
     minimum => minimum_read;
 }

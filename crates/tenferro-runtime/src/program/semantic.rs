@@ -246,6 +246,8 @@ fn core_semantic_op_retained_bytes(op: &CoreSemanticOp) -> Option<usize> {
         | CoreSemanticOp::Expm1
         | CoreSemanticOp::Log1p
         | CoreSemanticOp::Erf
+        | CoreSemanticOp::Erfc
+        | CoreSemanticOp::Xlogy
         | CoreSemanticOp::ExtractDiag { .. }
         | CoreSemanticOp::EmbedDiag { .. }
         | CoreSemanticOp::Tril { .. }
