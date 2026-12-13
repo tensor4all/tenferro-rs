@@ -497,8 +497,10 @@ fn validate_write_layout(tensor: &TensorWrite<'_>, role: &'static str) -> Result
 ///
 /// # Errors
 ///
-/// Returns [`tenferro_tensor::Error`] when the payload of `read` is not host
-/// memory.
+/// Returns [`tenferro_tensor::Error::RuntimeState`] with `op` set to `op`
+/// when the payload of `read` is not host memory (a backend buffer); the
+/// message names `role` and asks for a download to host. A host payload
+/// (owned tensor or host view) never fails.
 ///
 /// # Examples
 ///
@@ -542,8 +544,10 @@ pub fn validate_cpu_host_read(
 ///
 /// # Errors
 ///
-/// Returns [`tenferro_tensor::Error`] when the payload of `out` is not host
-/// memory.
+/// Returns [`tenferro_tensor::Error::RuntimeState`] with `op` set to `op`
+/// when the payload of `out` is not host memory (a backend buffer); the
+/// message names `role` and asks for a download to host. A host payload
+/// (owned tensor or host view) never fails.
 ///
 /// # Examples
 ///
