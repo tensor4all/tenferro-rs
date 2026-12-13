@@ -116,3 +116,25 @@ fn a_compact_slice_of_a_shared_root_stays_shared() {
         RetainedIntoError::Shared(_)
     ));
 }
+
+#[test]
+fn restoring_owner_layout_marks_retained_value_as_owner_layout_again() {
+    let tensor = Tensor::from_vec_col_major(vec![2, 3], vec![1.0_f64; 6]).unwrap();
+    let retained = RetainedValue::from_tensor(tensor);
+    assert!(retained.is_owner_layout());
+
+    let transposed = retained.transpose([1, 0]).unwrap();
+    assert!(!transposed.is_owner_layout());
+    assert_eq!(transposed.shape(), &[3, 2]);
+
+    let restored = transposed.transpose([1, 0]).unwrap();
+    assert!(restored.is_owner_layout());
+    assert_eq!(restored.shape(), &[2, 3]);
+
+    drop(retained);
+    drop(transposed);
+    let owned = restored
+        .try_into_tensor()
+        .expect("restored owner layout extracts without copying");
+    assert_eq!(owned.shape(), &[2, 3]);
+}

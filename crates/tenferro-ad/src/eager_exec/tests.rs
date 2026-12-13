@@ -61,7 +61,7 @@ fn eager_read_dispatch_only_materializes_when_the_operation_requires_it() {
         execute(&StdTensorOp::Mul, &[read.clone(), read.clone()], session)
     }
     .unwrap();
-    assert_eq!(data(&result[0]), vec![1., 9., 25., 4., 16., 36.]);
+    assert_eq!(data(&result), vec![1., 9., 25., 4., 16., 36.]);
     assert_eq!(
         copies.load(Ordering::Relaxed),
         0,
@@ -80,7 +80,7 @@ fn eager_read_dispatch_only_materializes_when_the_operation_requires_it() {
         execute(&StdTensorOp::Mul, &[read.clone(), rhs], session)
     }
     .unwrap();
-    assert_eq!(data(&result[0]), vec![2., 6., 10., 4., 8., 12.]);
+    assert_eq!(data(&result), vec![2., 6., 10., 4., 8., 12.]);
     assert_eq!(
         copies.swap(0, Ordering::Relaxed),
         0,
@@ -98,7 +98,7 @@ fn eager_read_dispatch_only_materializes_when_the_operation_requires_it() {
         )
     }
     .unwrap();
-    assert_eq!(data(&result[0]), vec![1., 3., 5., 0., 4., 6.]);
+    assert_eq!(data(&result), vec![1., 3., 5., 0., 4., 6.]);
     assert_eq!(
         copies.load(Ordering::Relaxed),
         0,
@@ -119,7 +119,7 @@ fn eager_read_dispatch_only_materializes_when_the_operation_requires_it() {
         )
     }
     .unwrap();
-    assert_eq!(result[0].dtype(), DType::F32);
+    assert_eq!(result.dtype(), DType::F32);
     assert_eq!(
         copies.swap(0, Ordering::Relaxed),
         0,
@@ -147,8 +147,8 @@ fn eager_read_dispatch_only_materializes_when_the_operation_requires_it() {
         execute(&StdTensorOp::Mul, &[read.clone(), read], session)
     }
     .unwrap();
-    assert_eq!(result[0].shape(), &[0, 3]);
-    assert!(data(&result[0]).is_empty());
+    assert_eq!(result.shape(), &[0, 3]);
+    assert!(data(&result).is_empty());
     assert_eq!(copies.load(Ordering::Relaxed), 0);
 }
 
@@ -491,12 +491,12 @@ fn generated_outputs_use_the_callers_borrowed_session() {
             dtype: DType::F64,
             bytes: 3.125_f64.to_le_bytes().to_vec(),
         };
-        let values = exec_standard_op_on_tensor_reads_with_session(&constant, &[], session)?;
-        assert_eq!(data(&values[0]), vec![3.125]);
+        let value = exec_standard_op_on_tensor_reads_with_session(&constant, &[], session)?;
+        assert_eq!(data(&value), vec![3.125]);
         let shape = StdTensorOp::ShapeOf { axis: 1 };
         let reads = [TensorRead::from_tensor(&input)];
-        let values = exec_standard_op_on_tensor_reads_with_session(&shape, &reads, session)?;
-        assert_eq!(data(&values[0]), vec![3.0]);
+        let value = exec_standard_op_on_tensor_reads_with_session(&shape, &reads, session)?;
+        assert_eq!(data(&value), vec![3.0]);
         let values = exec_standard_op_on_tensors_with_session(&shape, &[&input], session)?;
         assert_eq!(data(&values[0]), vec![3.0]);
         Ok::<_, tenferro_runtime::Error>(())
@@ -550,8 +550,11 @@ fn eager_read_entries_consume_borrowed_views_without_staging() {
             })
             .collect();
         let owned_reads: Vec<TensorRead<'_>> = owned.iter().map(TensorRead::from_tensor).collect();
-        let expected = exec_standard_op_on_tensor_reads_in_session(op, &owned_reads, &mut backend)
-            .unwrap_or_else(|error| panic!("{op:?} on owned copies: {error}"));
+        let expected =
+            vec![
+                exec_standard_op_on_tensor_reads_in_session(op, &owned_reads, &mut backend)
+                    .unwrap_or_else(|error| panic!("{op:?} on owned copies: {error}")),
+            ];
         assert_eq!(
             copies.swap(0, Ordering::Relaxed),
             0,
@@ -576,8 +579,10 @@ fn eager_read_entries_consume_borrowed_views_without_staging() {
             })
             .collect();
         let from_compact =
-            exec_standard_op_on_tensor_reads_in_session(op, &compact_reads, &mut backend)
-                .unwrap_or_else(|error| panic!("{op:?} on compact borrowed reads: {error}"));
+            vec![
+                exec_standard_op_on_tensor_reads_in_session(op, &compact_reads, &mut backend)
+                    .unwrap_or_else(|error| panic!("{op:?} on compact borrowed reads: {error}")),
+            ];
         assert_eq!(
             copies.swap(0, Ordering::Relaxed),
             0,
@@ -585,8 +590,10 @@ fn eager_read_entries_consume_borrowed_views_without_staging() {
         );
         assert_outputs_match(&from_compact, &expected, op, "on compact borrowed reads");
 
-        let actual = exec_standard_op_on_tensor_reads_in_session(op, views, &mut backend)
-            .unwrap_or_else(|error| panic!("{op:?} on borrowed views: {error}"));
+        let actual = vec![
+            exec_standard_op_on_tensor_reads_in_session(op, views, &mut backend)
+                .unwrap_or_else(|error| panic!("{op:?} on borrowed views: {error}")),
+        ];
         assert_eq!(
             copies.load(Ordering::Relaxed),
             0,
@@ -804,15 +811,19 @@ fn eager_promoting_read_entries_convert_only_the_mismatched_operand() {
     fn expected(op: &StdTensorOp, inputs: &[&Tensor]) -> Vec<Tensor> {
         let reads: Vec<TensorRead<'_>> =
             inputs.iter().map(|t| TensorRead::from_tensor(t)).collect();
-        exec_standard_op_on_tensor_reads_in_session(op, &reads, &mut CpuEngine::serial())
-            .expect("the promoted owned baseline")
+        vec![
+            exec_standard_op_on_tensor_reads_in_session(op, &reads, &mut CpuEngine::serial())
+                .expect("the promoted owned baseline"),
+        ]
     }
 
     fn promoted(op: &StdTensorOp, inputs: &[TensorRead<'_>]) -> (Vec<Tensor>, usize) {
         let copies = Arc::new(AtomicUsize::new(0));
         let mut backend = RecordingEngine::new(Arc::clone(&copies));
-        let outputs = exec_standard_op_on_tensor_reads_in_session(op, inputs, &mut backend)
-            .expect("the borrowed mixed-dtype run");
+        let outputs = vec![
+            exec_standard_op_on_tensor_reads_in_session(op, inputs, &mut backend)
+                .expect("the borrowed mixed-dtype run"),
+        ];
         (outputs, copies.load(Ordering::Relaxed))
     }
 
@@ -1167,7 +1178,7 @@ fn eager_convert_reaches_the_read_hook_with_a_view() {
     let mut backend =
         RecordingEngine::new_counting(Arc::clone(&materializations), Arc::clone(&cast_read_views));
 
-    let outputs = exec_standard_op_on_tensor_reads_in_session(
+    let output = exec_standard_op_on_tensor_reads_in_session(
         &StdTensorOp::Convert {
             from: DType::F64,
             to: DType::F32,
@@ -1177,7 +1188,7 @@ fn eager_convert_reaches_the_read_hook_with_a_view() {
     )
     .expect("the eager Convert consumes a view");
 
-    assert_eq!(outputs[0].as_slice::<f32>().unwrap(), &[1.5, 2.5]);
+    assert_eq!(output.as_slice::<f32>().unwrap(), &[1.5, 2.5]);
     assert_eq!(
         cast_read_views.load(Ordering::Relaxed),
         1,

@@ -1755,5 +1755,18 @@ assert_eq!(y.shape(), &[2, 2]);
             exit_condition: "kept";
             status: retained;
         }
+        E27 {
+            symbols: [
+                "tenferro_cpu::validate_cpu_host_read",
+                "tenferro_cpu::validate_cpu_host_write"
+            ];
+            scope: "CPU host-admission checks for extension kernels (`validate_cpu_host_read`, `validate_cpu_host_write`)";
+            category: "provider helper | free function";
+            owner_module: "tenferro_cpu::dot_runtime";
+            reason: "an extension that runs its own CPU kernel on `TensorRead` / `TensorWrite` operands applies the CPU admission rule (the payload must be host memory; no implicit transfer or synchronization) with the same error as the built-in CPU operations; they validate operands and are not tensor operations of the grammar. They were `#[doc(hidden)]` and become documented so `tenferro-einsum` and out-of-tree extensions use only the public API (#2694); no signature changed";
+            verification: "tenferro-cpu `tests/integration/host_admission.rs` and the doctests of both functions";
+            exit_condition: "kept while extension crates run CPU kernels on borrowed operands";
+            status: retained;
+        }
     }
 }

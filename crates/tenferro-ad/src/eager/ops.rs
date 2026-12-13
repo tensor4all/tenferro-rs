@@ -1,5 +1,6 @@
 use std::borrow::Cow;
 use std::sync::Arc;
+use std::time::Instant;
 
 use computegraph::GraphOperation;
 use tenferro_ops::broadcast::{
@@ -8,13 +9,12 @@ use tenferro_ops::broadcast::{
 };
 use tenferro_ops::dim_expr::DimExpr;
 use tenferro_ops::std_tensor_op::StdTensorOp;
-use tenferro_tensor::{SliceConfig, Tensor};
+use tenferro_tensor::{SliceConfig, TensorRead};
 
 use crate::eager::{
     eager_capture_active, eager_grad_recording_enabled, eager_op_profile_start,
-    maybe_print_eager_op_profile, profile_eager_op_section, record_eager_op_profile,
-    record_eager_outputs_in_session, record_eager_retained_outputs_in_session, AdValueRecord,
-    EagerSession, EagerTensor,
+    maybe_print_eager_op_profile, record_eager_op_profile, record_eager_outputs_in_session,
+    record_eager_retained_outputs_in_session, AdValueRecord, EagerSession, EagerTensor,
 };
 use crate::eager_exec::exec_standard_op_on_tensor_reads_with_session;
 use crate::error::{Error, Result};
@@ -72,13 +72,10 @@ impl EagerTensor {
     pub(super) fn untracked_op_on_reads(
         ctx: Arc<crate::eager::EagerRuntime>,
         op: &StdTensorOp,
-        reads: &[tenferro_tensor::TensorRead<'_>],
+        reads: &[TensorRead<'_>],
         session: &mut dyn tenferro_tensor::Engine,
     ) -> Result<Self> {
-        let output = single_session_output(
-            op,
-            exec_standard_op_on_tensor_reads_with_session(op, reads, session)?,
-        )?;
+        let output = exec_standard_op_on_tensor_reads_with_session(op, reads, session)?;
         Self::new_untracked_result(ctx, output)
     }
 }
@@ -104,11 +101,33 @@ pub(super) fn untracked_broadcast_op(
     }
     let shape = broadcast_shapes(tensors.iter().map(|tensor| tensor.shape()))
         .map_err(|err| broadcast_error(name, err))?;
-    let reads = tensors
-        .iter()
-        .map(|tensor| trailing_broadcast_view(tensor.tensor_read(), &shape))
-        .collect::<Result<Vec<_>>>()?;
-    EagerTensor::untracked_op_on_reads(Arc::clone(&first.ctx), op, &reads, session).map(Some)
+    match tensors {
+        [a, b] => {
+            let reads = [
+                trailing_broadcast_view(a.tensor_read(), &shape)?,
+                trailing_broadcast_view(b.tensor_read(), &shape)?,
+            ];
+            EagerTensor::untracked_op_on_reads(Arc::clone(&first.ctx), op, &reads, session)
+                .map(Some)
+        }
+        [a, b, c] => {
+            let reads = [
+                trailing_broadcast_view(a.tensor_read(), &shape)?,
+                trailing_broadcast_view(b.tensor_read(), &shape)?,
+                trailing_broadcast_view(c.tensor_read(), &shape)?,
+            ];
+            EagerTensor::untracked_op_on_reads(Arc::clone(&first.ctx), op, &reads, session)
+                .map(Some)
+        }
+        _ => {
+            let reads = tensors
+                .iter()
+                .map(|tensor| trailing_broadcast_view(tensor.tensor_read(), &shape))
+                .collect::<Result<Vec<_>>>()?;
+            EagerTensor::untracked_op_on_reads(Arc::clone(&first.ctx), op, &reads, session)
+                .map(Some)
+        }
+    }
 }
 
 pub(super) fn broadcast_binary_in_session<'a>(
@@ -262,21 +281,21 @@ impl EagerTensor {
 
     /// Present this value's retained container through one structural layout.
     ///
-    /// The result is a new `Arc` handle over the same container, so no elements
-    /// are copied (tenferro-rs#2779 item 2). `build` receives the record and
-    /// returns the shared view, or the typed refusal when the retained layout
-    /// cannot express it.
+    /// The result shares the same retained container, so no elements are copied
+    /// (tenferro-rs#2779 item 2). `build` receives the record and returns the
+    /// shared view, or the typed refusal when the retained layout cannot express
+    /// it.
     fn shared_view(
         &self,
         build: impl FnOnce(&AdValueRecord) -> Result<RetainedValue>,
-    ) -> Result<Arc<AdValueRecord>> {
-        Ok(Arc::new(build(self.retained_record())?))
+    ) -> Result<RetainedValue> {
+        build(self.retained_record())
     }
 
     pub(super) fn nary_retained_op_in_session(
         tensors: &[&Self],
         op: StdTensorOp,
-        value: Arc<AdValueRecord>,
+        value: RetainedValue,
         session: &mut dyn tenferro_tensor::Engine,
     ) -> Result<Self> {
         let Some(first) = tensors.first() else {
@@ -298,6 +317,7 @@ impl EagerTensor {
             return Ok(Self::new_untracked_retained_result(ctx, value));
         }
 
+        let value = Arc::new(value);
         let mut recorded = record_eager_retained_outputs_in_session(
             &op,
             &[value.layout()],
@@ -328,6 +348,7 @@ impl EagerTensor {
         session: &mut dyn tenferro_tensor::Engine,
     ) -> Result<Self> {
         let total_started = eager_op_profile_start();
+        let profile = total_started.is_some();
         let Some(first) = tensors.first() else {
             return Err(empty_nary_input_error(&op));
         };
@@ -337,7 +358,7 @@ impl EagerTensor {
         }
 
         let ctx = Arc::clone(&first.ctx);
-        profile_eager_op_section("nary_op.context_check", || -> Result<()> {
+        profile_section_if(profile, "nary_op.context_check", || -> Result<()> {
             for tensor in tensors.iter().skip(1) {
                 if !first.same_context(tensor) {
                     return Err(Error::ContextMismatch {
@@ -349,24 +370,20 @@ impl EagerTensor {
             Ok(())
         })?;
 
-        let any_requires_grad = profile_eager_op_section("nary_op.requires_grad_scan", || {
+        let any_requires_grad = profile_section_if(profile, "nary_op.requires_grad_scan", || {
             eager_grad_recording_enabled()
                 && (eager_capture_active() || tensors.iter().any(|tensor| tensor.requires_grad))
         });
         if !any_requires_grad {
-            let input_reads = profile_eager_op_section("nary_op.collect_input_reads", || {
-                tensors
-                    .iter()
-                    .map(|tensor| tensor.tensor_read())
-                    .collect::<Vec<_>>()
-            });
-            let output = profile_eager_op_section("nary_op.exec_single_output_read", || {
-                single_session_output(
-                    &op,
-                    exec_standard_op_on_tensor_reads_with_session(&op, &input_reads, session)?,
-                )
-            })?;
-            let result = profile_eager_op_section("nary_op.new_untracked_result", || {
+            let output = with_collected_reads(
+                tensors,
+                profile,
+                "nary_op.exec_single_output_read",
+                |input_reads| {
+                    exec_standard_op_on_tensor_reads_with_session(&op, input_reads, session)
+                },
+            )?;
+            let result = profile_section_if(profile, "nary_op.new_untracked_result", || {
                 Self::new_untracked_result(ctx, output)
             });
             if let Some(total_started) = total_started {
@@ -379,21 +396,15 @@ impl EagerTensor {
         // Tracked ops read their inputs in place, like the untracked path: eager
         // values are immutable, residuals retain `Arc<AdValueRecord>` and never
         // these borrows, so a copy would guard nothing (tenferro-rs#2778).
-        let input_reads = profile_eager_op_section("nary_op.collect_input_reads", || {
-            tensors
-                .iter()
-                .map(|tensor| tensor.tensor_read())
-                .collect::<Vec<_>>()
-        });
-        let output = profile_eager_op_section("nary_op.exec_single_output", || {
-            single_session_output(
-                &op,
-                exec_standard_op_on_tensor_reads_with_session(&op, &input_reads, session)?,
-            )
-        })?;
+        let output = with_collected_reads(
+            tensors,
+            profile,
+            "nary_op.exec_single_output",
+            |input_reads| exec_standard_op_on_tensor_reads_with_session(&op, input_reads, session),
+        )?;
 
-        let outputs = vec![&output];
-        let mut recorded = profile_eager_op_section("nary_op.record_outputs", || {
+        let outputs = [&output];
+        let mut recorded = profile_section_if(profile, "nary_op.record_outputs", || {
             record_eager_outputs_in_session(&op, &outputs, tensors, session)
         })?;
         let trace = recorded.traces.pop().ok_or_else(|| {
@@ -401,7 +412,7 @@ impl EagerTensor {
         })?;
         let semantic = recorded.semantic_values.pop().flatten();
 
-        let result = profile_eager_op_section("nary_op.new_tracked_result", || {
+        let result = profile_section_if(profile, "nary_op.new_tracked_result", || {
             Self::new_result_with_semantic(
                 ctx,
                 trace.key,
@@ -420,15 +431,58 @@ impl EagerTensor {
     }
 }
 
-fn single_session_output(op: &StdTensorOp, outputs: Vec<Tensor>) -> Result<Tensor> {
-    let [output] = outputs.try_into().map_err(|outputs: Vec<Tensor>| {
-        Error::Internal(format!(
-            "expected one eager output for {:?}, got {}",
-            op,
-            outputs.len()
-        ))
-    })?;
-    Ok(output)
+#[inline]
+fn profile_section_if<T>(profile: bool, section: &'static str, f: impl FnOnce() -> T) -> T {
+    if !profile {
+        return f();
+    }
+    let started = Instant::now();
+    let result = f();
+    record_eager_op_profile(section, started.elapsed());
+    result
+}
+
+/// Collect `TensorRead` handles on the stack for arity 1–3, falling back to a
+/// `Vec` only for wider variadic ops (`Concatenate` with >3 inputs).
+#[inline]
+fn with_collected_reads<'a, R>(
+    tensors: &'a [&'a EagerTensor],
+    profile: bool,
+    exec_section: &'static str,
+    f: impl FnOnce(&[TensorRead<'a>]) -> R,
+) -> R {
+    let collect_started = profile.then(Instant::now);
+    match tensors {
+        [a] => {
+            let reads = [a.tensor_read()];
+            if let Some(started) = collect_started {
+                record_eager_op_profile("nary_op.collect_input_reads", started.elapsed());
+            }
+            profile_section_if(profile, exec_section, || f(&reads))
+        }
+        [a, b] => {
+            let reads = [a.tensor_read(), b.tensor_read()];
+            if let Some(started) = collect_started {
+                record_eager_op_profile("nary_op.collect_input_reads", started.elapsed());
+            }
+            profile_section_if(profile, exec_section, || f(&reads))
+        }
+        [a, b, c] => {
+            let reads = [a.tensor_read(), b.tensor_read(), c.tensor_read()];
+            if let Some(started) = collect_started {
+                record_eager_op_profile("nary_op.collect_input_reads", started.elapsed());
+            }
+            profile_section_if(profile, exec_section, || f(&reads))
+        }
+        _ => {
+            let reads: Vec<TensorRead<'a>> =
+                tensors.iter().map(|tensor| tensor.tensor_read()).collect();
+            if let Some(started) = collect_started {
+                record_eager_op_profile("nary_op.collect_input_reads", started.elapsed());
+            }
+            profile_section_if(profile, exec_section, || f(&reads))
+        }
+    }
 }
 
 pub(super) fn validate_eager_axes(op: &'static str, rank: usize, axes: &[usize]) -> Result<()> {

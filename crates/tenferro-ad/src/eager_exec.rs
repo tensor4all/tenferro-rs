@@ -13,8 +13,8 @@ use crate::error::{Error, Result};
 use crate::scalar_semantics::dynamic_truncate_size;
 use crate::shape_infer::{promote_dtype, promote_dtype_for_binary_op, promote_dtypes};
 
-enum PromotedTensorRead<'a> {
-    Borrowed(Box<TensorRead<'a>>),
+enum PromotedTensorRead<'a, 'b> {
+    Borrowed(&'b TensorRead<'a>),
     Owned(Box<Tensor>),
 }
 
@@ -92,10 +92,10 @@ pub(crate) fn eager_input_promotion_plan(
     }
 }
 
-impl PromotedTensorRead<'_> {
+impl PromotedTensorRead<'_, '_> {
     fn tensor_read(&self) -> TensorRead<'_> {
         match self {
-            Self::Borrowed(read) => read.as_ref().clone(),
+            Self::Borrowed(read) => (*read).clone(),
             Self::Owned(tensor) => TensorRead::from_tensor(tensor.as_ref()),
         }
     }
@@ -138,42 +138,32 @@ fn concrete_tensor_reads<'a>(
         .collect()
 }
 
-fn promote_read_to_dtype<'a>(
+fn promote_read_to_dtype<'a, 'b>(
     exec: &mut dyn Engine,
-    input: TensorRead<'a>,
+    input: &'b TensorRead<'a>,
     promoted: DType,
-) -> Result<PromotedTensorRead<'a>> {
+) -> Result<PromotedTensorRead<'a, 'b>> {
     if input.dtype() == promoted {
-        Ok(PromotedTensorRead::Borrowed(Box::new(input)))
+        Ok(PromotedTensorRead::Borrowed(input))
     } else {
         // The checked read entry consumes the operand where it lies, so a promotion
         // costs no staging copy (#2223).
         Ok(PromotedTensorRead::Owned(Box::new(
-            exec.convert_read(input, promoted).map_err(Error::from)?,
+            exec.convert_read(input.clone(), promoted)
+                .map_err(Error::from)?,
         )))
     }
 }
 
-fn promote_binary_reads_to_dtype<'a>(
+fn promote_binary_reads_to_dtype<'a, 'b>(
     exec: &mut dyn Engine,
-    a: TensorRead<'a>,
-    b: TensorRead<'a>,
+    a: &'b TensorRead<'a>,
+    b: &'b TensorRead<'a>,
     promoted: DType,
-) -> Result<(PromotedTensorRead<'a>, PromotedTensorRead<'a>)> {
+) -> Result<(PromotedTensorRead<'a, 'b>, PromotedTensorRead<'a, 'b>)> {
     let a = promote_read_to_dtype(exec, a, promoted)?;
     let b = promote_read_to_dtype(exec, b, promoted)?;
     Ok((a, b))
-}
-
-fn promote_binary_reads<'a>(
-    exec: &mut dyn Engine,
-    a: TensorRead<'a>,
-    b: TensorRead<'a>,
-    op: &StdTensorOp,
-) -> Result<(PromotedTensorRead<'a>, PromotedTensorRead<'a>)> {
-    let plan = eager_input_promotion_plan(op, 2, |index| [a.dtype(), b.dtype()][index]);
-    let promoted = plan.target_dtype(0, a.dtype());
-    promote_binary_reads_to_dtype(exec, a, b, promoted)
 }
 
 pub(crate) fn exec_dot_general_with_conj_on_tensor_reads_in_session(
@@ -189,7 +179,7 @@ pub(crate) fn exec_dot_general_with_conj_on_tensor_reads_in_session(
     };
     let plan = eager_input_promotion_plan(&op, 2, |index| [lhs.dtype(), rhs.dtype()][index]);
     let promoted = plan.target_dtype(0, lhs.dtype());
-    let (lhs, rhs) = promote_binary_reads_to_dtype(exec, lhs, rhs, promoted)?;
+    let (lhs, rhs) = promote_binary_reads_to_dtype(exec, &lhs, &rhs, promoted)?;
     exec.dot_general_with_conj_read(
         lhs.tensor_read(),
         rhs.tensor_read(),
@@ -344,11 +334,10 @@ pub(crate) fn exec_standard_op_on_tensor_reads_with_session(
     op: &StdTensorOp,
     inputs: &[TensorRead<'_>],
     exec: &mut dyn Engine,
-) -> Result<Vec<Tensor>> {
+) -> Result<Tensor> {
     if let Some(host) = generated_host_output(op, inputs.first().map(TensorRead::shape))? {
         return exec
             .upload_host_tensor(TensorRead::from_tensor(&host))
-            .map(|output| vec![output])
             .map_err(Error::from);
     }
     exec_standard_op_on_tensor_reads_in_session(op, inputs, exec)
@@ -373,7 +362,7 @@ pub(crate) fn exec_standard_op_on_tensor_reads_in_session(
     op: &StdTensorOp,
     inputs: &[TensorRead<'_>],
     exec: &mut dyn Engine,
-) -> Result<Vec<Tensor>> {
+) -> Result<Tensor> {
     // `_read` hooks own layout handling, including backend-specific fallback.
     // Materialize only where the value itself is needed (`Convert`, the
     // dynamic-truncate size, and an operation that must return a fresh owned
@@ -383,65 +372,74 @@ pub(crate) fn exec_standard_op_on_tensor_reads_in_session(
     let target_dtype = |index| promotion_plan.target_dtype(index, inputs[index].dtype());
     let result = match op {
         StdTensorOp::Add => {
-            let (a, b) = promote_binary_reads(exec, inputs[0].clone(), inputs[1].clone(), op)?;
-            vec![exec.add_read(a.tensor_read(), b.tensor_read())?]
+            let (a, b) =
+                promote_binary_reads_to_dtype(exec, &inputs[0], &inputs[1], target_dtype(0))?;
+            exec.add_read(a.tensor_read(), b.tensor_read())?
         }
         StdTensorOp::Sub => {
-            let (a, b) = promote_binary_reads(exec, inputs[0].clone(), inputs[1].clone(), op)?;
-            vec![exec.sub_read(a.tensor_read(), b.tensor_read())?]
+            let (a, b) =
+                promote_binary_reads_to_dtype(exec, &inputs[0], &inputs[1], target_dtype(0))?;
+            exec.sub_read(a.tensor_read(), b.tensor_read())?
         }
         StdTensorOp::Mul => {
-            let (a, b) = promote_binary_reads(exec, inputs[0].clone(), inputs[1].clone(), op)?;
-            vec![exec.mul_read(a.tensor_read(), b.tensor_read())?]
+            let (a, b) =
+                promote_binary_reads_to_dtype(exec, &inputs[0], &inputs[1], target_dtype(0))?;
+            exec.mul_read(a.tensor_read(), b.tensor_read())?
         }
-        StdTensorOp::Neg => vec![exec.neg_read(inputs[0].clone())?],
+        StdTensorOp::Neg => exec.neg_read(inputs[0].clone())?,
         StdTensorOp::Div => {
-            let (a, b) = promote_binary_reads(exec, inputs[0].clone(), inputs[1].clone(), op)?;
-            vec![exec.div_read(a.tensor_read(), b.tensor_read())?]
+            let (a, b) =
+                promote_binary_reads_to_dtype(exec, &inputs[0], &inputs[1], target_dtype(0))?;
+            exec.div_read(a.tensor_read(), b.tensor_read())?
         }
         StdTensorOp::Rem => {
-            let (a, b) = promote_binary_reads(exec, inputs[0].clone(), inputs[1].clone(), op)?;
-            vec![exec.rem_read(a.tensor_read(), b.tensor_read())?]
+            let (a, b) =
+                promote_binary_reads_to_dtype(exec, &inputs[0], &inputs[1], target_dtype(0))?;
+            exec.rem_read(a.tensor_read(), b.tensor_read())?
         }
-        StdTensorOp::Exp => vec![exec.exp_read(inputs[0].clone())?],
-        StdTensorOp::Log => vec![exec.log_read(inputs[0].clone())?],
-        StdTensorOp::Sin => vec![exec.sin_read(inputs[0].clone())?],
-        StdTensorOp::Cos => vec![exec.cos_read(inputs[0].clone())?],
-        StdTensorOp::Tanh => vec![exec.tanh_read(inputs[0].clone())?],
-        StdTensorOp::Sqrt => vec![exec.sqrt_read(inputs[0].clone())?],
-        StdTensorOp::Rsqrt => vec![exec.rsqrt_read(inputs[0].clone())?],
+        StdTensorOp::Exp => exec.exp_read(inputs[0].clone())?,
+        StdTensorOp::Log => exec.log_read(inputs[0].clone())?,
+        StdTensorOp::Sin => exec.sin_read(inputs[0].clone())?,
+        StdTensorOp::Cos => exec.cos_read(inputs[0].clone())?,
+        StdTensorOp::Tanh => exec.tanh_read(inputs[0].clone())?,
+        StdTensorOp::Sqrt => exec.sqrt_read(inputs[0].clone())?,
+        StdTensorOp::Rsqrt => exec.rsqrt_read(inputs[0].clone())?,
         StdTensorOp::Pow => {
-            let (a, b) = promote_binary_reads(exec, inputs[0].clone(), inputs[1].clone(), op)?;
-            vec![exec.pow_read(a.tensor_read(), b.tensor_read())?]
+            let (a, b) =
+                promote_binary_reads_to_dtype(exec, &inputs[0], &inputs[1], target_dtype(0))?;
+            exec.pow_read(a.tensor_read(), b.tensor_read())?
         }
         StdTensorOp::Xlogy => {
-            let (a, b) = promote_binary_reads(exec, inputs[0].clone(), inputs[1].clone(), op)?;
-            vec![exec.xlogy_read(a.tensor_read(), b.tensor_read())?]
+            let (a, b) =
+                promote_binary_reads_to_dtype(exec, &inputs[0], &inputs[1], target_dtype(0))?;
+            exec.xlogy_read(a.tensor_read(), b.tensor_read())?
         }
-        StdTensorOp::Abs => vec![exec.abs_read(inputs[0].clone())?],
-        StdTensorOp::Sign => vec![exec.sign_read(inputs[0].clone())?],
-        StdTensorOp::Conj => vec![exec.conj_read(inputs[0].clone())?],
+        StdTensorOp::Abs => exec.abs_read(inputs[0].clone())?,
+        StdTensorOp::Sign => exec.sign_read(inputs[0].clone())?,
+        StdTensorOp::Conj => exec.conj_read(inputs[0].clone())?,
         StdTensorOp::Maximum => {
-            let (a, b) = promote_binary_reads(exec, inputs[0].clone(), inputs[1].clone(), op)?;
-            vec![exec.maximum_read(a.tensor_read(), b.tensor_read())?]
+            let (a, b) =
+                promote_binary_reads_to_dtype(exec, &inputs[0], &inputs[1], target_dtype(0))?;
+            exec.maximum_read(a.tensor_read(), b.tensor_read())?
         }
         StdTensorOp::Minimum => {
-            let (a, b) = promote_binary_reads(exec, inputs[0].clone(), inputs[1].clone(), op)?;
-            vec![exec.minimum_read(a.tensor_read(), b.tensor_read())?]
+            let (a, b) =
+                promote_binary_reads_to_dtype(exec, &inputs[0], &inputs[1], target_dtype(0))?;
+            exec.minimum_read(a.tensor_read(), b.tensor_read())?
         }
         StdTensorOp::Compare(dir) => {
-            let (a, b) = promote_binary_reads(exec, inputs[0].clone(), inputs[1].clone(), op)?;
-            vec![exec.compare_read(a.tensor_read(), b.tensor_read(), dir)?]
+            let (a, b) =
+                promote_binary_reads_to_dtype(exec, &inputs[0], &inputs[1], target_dtype(0))?;
+            exec.compare_read(a.tensor_read(), b.tensor_read(), dir)?
         }
-        StdTensorOp::Transpose { perm } => vec![exec.transpose_read(inputs[0].clone(), perm)?],
-        StdTensorOp::ReduceSum { axes, .. } => {
-            vec![exec.reduce_sum_read(inputs[0].clone(), axes)?]
-        }
+        StdTensorOp::Transpose { perm } => exec.transpose_read(inputs[0].clone(), perm)?,
+        StdTensorOp::ReduceSum { axes, .. } => exec.reduce_sum_read(inputs[0].clone(), axes)?,
         StdTensorOp::ReduceSumSquares { axes, .. } => {
-            vec![exec.reduce_sum_squares_read(inputs[0].clone(), axes)?]
+            exec.reduce_sum_squares_read(inputs[0].clone(), axes)?
         }
         StdTensorOp::DotGeneral { config, .. } => {
-            let (a, b) = promote_binary_reads(exec, inputs[0].clone(), inputs[1].clone(), op)?;
+            let (a, b) =
+                promote_binary_reads_to_dtype(exec, &inputs[0], &inputs[1], target_dtype(0))?;
             // One rule, shared with the compiler pass: a degenerate form is the
             // elementary op it actually is, not a contraction (invariant I4), so
             // the eager path does not pay the backend's contraction machinery
@@ -452,105 +450,83 @@ pub(crate) fn exec_standard_op_on_tensor_reads_in_session(
                 b.tensor_read().shape(),
             ) {
                 Some(tenferro_tensor::DegenerateDotKind::Hadamard) => {
-                    vec![exec.mul_read(a.tensor_read(), b.tensor_read())?]
+                    exec.mul_read(a.tensor_read(), b.tensor_read())?
                 }
                 Some(tenferro_tensor::DegenerateDotKind::FullContraction) => {
                     let product = exec.mul_read(a.tensor_read(), b.tensor_read())?;
                     let axes: Vec<usize> = (0..product.shape().len()).collect();
-                    vec![exec.reduce_sum_read(TensorRead::from_tensor(&product), &axes)?]
+                    exec.reduce_sum_read(TensorRead::from_tensor(&product), &axes)?
                 }
-                _ => vec![exec.dot_general_read(a.tensor_read(), b.tensor_read(), config)?],
+                _ => exec.dot_general_read(a.tensor_read(), b.tensor_read(), config)?,
             }
         }
         StdTensorOp::Reshape { to_shape, .. } => {
             let shape = resolve_tensor_read_shape_exprs(inputs, to_shape)?;
-            vec![exec.reshape_read(inputs[0].clone(), &shape)?]
+            exec.reshape_read(inputs[0].clone(), &shape)?
         }
         StdTensorOp::BroadcastInDim { shape, dims } => {
             let shape = resolve_tensor_read_shape_exprs(inputs, shape)?;
-            vec![exec.broadcast_in_dim_read(inputs[0].clone(), &shape, dims)?]
+            exec.broadcast_in_dim_read(inputs[0].clone(), &shape, dims)?
         }
         // Structural and indexing operands stay reads: the backend reads the
         // operand's own layout when it can, and its `_read` default stages the
         // view when it cannot. Pre-materializing here would take that decision
         // away from the backend (#2223).
         StdTensorOp::ExtractDiag { axis_a, axis_b } => {
-            vec![exec.extract_diagonal_read(inputs[0].clone(), *axis_a, *axis_b)?]
+            exec.extract_diagonal_read(inputs[0].clone(), *axis_a, *axis_b)?
         }
         StdTensorOp::EmbedDiag { axis_a, axis_b } => {
-            vec![exec.embed_diagonal_read(inputs[0].clone(), *axis_a, *axis_b)?]
+            exec.embed_diagonal_read(inputs[0].clone(), *axis_a, *axis_b)?
         }
-        StdTensorOp::Tril { k } => {
-            vec![exec.tril_read(inputs[0].clone(), *k)?]
-        }
-        StdTensorOp::Triu { k } => {
-            vec![exec.triu_read(inputs[0].clone(), *k)?]
-        }
-        StdTensorOp::Slice(config) => {
-            vec![exec.slice_read(inputs[0].clone(), config)?]
-        }
-        StdTensorOp::Pad(config) => {
-            vec![exec.pad_read(inputs[0].clone(), config)?]
-        }
-        StdTensorOp::Reverse { axes } => {
-            vec![exec.reverse_read(inputs[0].clone(), axes)?]
-        }
-        StdTensorOp::ReduceProd { axes, .. } => {
-            vec![exec.reduce_prod_read(inputs[0].clone(), axes)?]
-        }
-        StdTensorOp::ReduceMax { axes, .. } => {
-            vec![exec.reduce_max_read(inputs[0].clone(), axes)?]
-        }
-        StdTensorOp::ReduceMin { axes, .. } => {
-            vec![exec.reduce_min_read(inputs[0].clone(), axes)?]
-        }
-        StdTensorOp::Expm1 => vec![exec.expm1_read(inputs[0].clone())?],
-        StdTensorOp::Log1p => vec![exec.log1p_read(inputs[0].clone())?],
-        StdTensorOp::Erf => vec![exec.erf_read(inputs[0].clone())?],
-        StdTensorOp::Erfc => vec![exec.erfc_read(inputs[0].clone())?],
-        StdTensorOp::Convert { to, .. } => {
-            vec![exec.cast_read(inputs[0].clone(), *to)?]
-        }
+        StdTensorOp::Tril { k } => exec.tril_read(inputs[0].clone(), *k)?,
+        StdTensorOp::Triu { k } => exec.triu_read(inputs[0].clone(), *k)?,
+        StdTensorOp::Slice(config) => exec.slice_read(inputs[0].clone(), config)?,
+        StdTensorOp::Pad(config) => exec.pad_read(inputs[0].clone(), config)?,
+        StdTensorOp::Reverse { axes } => exec.reverse_read(inputs[0].clone(), axes)?,
+        StdTensorOp::ReduceProd { axes, .. } => exec.reduce_prod_read(inputs[0].clone(), axes)?,
+        StdTensorOp::ReduceMax { axes, .. } => exec.reduce_max_read(inputs[0].clone(), axes)?,
+        StdTensorOp::ReduceMin { axes, .. } => exec.reduce_min_read(inputs[0].clone(), axes)?,
+        StdTensorOp::Expm1 => exec.expm1_read(inputs[0].clone())?,
+        StdTensorOp::Log1p => exec.log1p_read(inputs[0].clone())?,
+        StdTensorOp::Erf => exec.erf_read(inputs[0].clone())?,
+        StdTensorOp::Erfc => exec.erfc_read(inputs[0].clone())?,
+        StdTensorOp::Convert { to, .. } => exec.cast_read(inputs[0].clone(), *to)?,
         StdTensorOp::Constant { .. } => {
             return Err(Error::Internal(
-                    "standard graph eager execution does not support Constant inside an existing backend session"
-                        .into(),
-                ));
+                "standard graph eager execution does not support Constant inside an existing backend session"
+                    .into(),
+            ));
         }
         StdTensorOp::Select => {
-            let b = promote_read_to_dtype(exec, inputs[1].clone(), target_dtype(1))?;
-            let c = promote_read_to_dtype(exec, inputs[2].clone(), target_dtype(2))?;
-            vec![exec.select_read(inputs[0].clone(), b.tensor_read(), c.tensor_read())?]
+            let b = promote_read_to_dtype(exec, &inputs[1], target_dtype(1))?;
+            let c = promote_read_to_dtype(exec, &inputs[2], target_dtype(2))?;
+            exec.select_read(inputs[0].clone(), b.tensor_read(), c.tensor_read())?
         }
         StdTensorOp::Clamp => {
-            let input = promote_read_to_dtype(exec, inputs[0].clone(), target_dtype(0))?;
-            let lower = promote_read_to_dtype(exec, inputs[1].clone(), target_dtype(1))?;
-            let upper = promote_read_to_dtype(exec, inputs[2].clone(), target_dtype(2))?;
-            vec![exec.clamp_read(
+            let input = promote_read_to_dtype(exec, &inputs[0], target_dtype(0))?;
+            let lower = promote_read_to_dtype(exec, &inputs[1], target_dtype(1))?;
+            let upper = promote_read_to_dtype(exec, &inputs[2], target_dtype(2))?;
+            exec.clamp_read(
                 input.tensor_read(),
                 lower.tensor_read(),
                 upper.tensor_read(),
-            )?]
+            )?
         }
         StdTensorOp::Concatenate { axis, .. } => {
             let mut promoted = Vec::with_capacity(inputs.len());
             for (index, input) in inputs.iter().enumerate() {
-                promoted.push(promote_read_to_dtype(
-                    exec,
-                    input.clone(),
-                    target_dtype(index),
-                )?);
+                promoted.push(promote_read_to_dtype(exec, input, target_dtype(index))?);
             }
             let reads: Vec<TensorRead<'_>> = promoted
                 .iter()
                 .map(PromotedTensorRead::tensor_read)
                 .collect();
-            vec![exec.concatenate_read(&reads, *axis)?]
+            exec.concatenate_read(&reads, *axis)?
         }
         StdTensorOp::Gather(config) => {
             // Both operands stay reads: the backend decides whether it can
             // consume them in place (invariant I1).
-            vec![exec.gather_read(inputs[0].clone(), inputs[1].clone(), config)?]
+            exec.gather_read(inputs[0].clone(), inputs[1].clone(), config)?
         }
         StdTensorOp::GatherDynamicSliceSizes {
             offset_dims,
@@ -567,35 +543,35 @@ pub(crate) fn exec_standard_op_on_tensor_reads_in_session(
                 index_vector_dim: *index_vector_dim,
                 slice_sizes,
             };
-            vec![exec.gather_read(inputs[0].clone(), inputs[1].clone(), &config)?]
+            exec.gather_read(inputs[0].clone(), inputs[1].clone(), &config)?
         }
         StdTensorOp::Scatter(config) => {
-            let operand = promote_read_to_dtype(exec, inputs[0].clone(), target_dtype(0))?;
-            let updates = promote_read_to_dtype(exec, inputs[2].clone(), target_dtype(2))?;
-            vec![exec.scatter_read(
+            let operand = promote_read_to_dtype(exec, &inputs[0], target_dtype(0))?;
+            let updates = promote_read_to_dtype(exec, &inputs[2], target_dtype(2))?;
+            exec.scatter_read(
                 operand.tensor_read(),
                 inputs[1].clone(),
                 updates.tensor_read(),
                 config,
-            )?]
+            )?
         }
         StdTensorOp::DynamicSlice { slice_sizes } => {
-            vec![exec.dynamic_slice_read(inputs[0].clone(), inputs[1].clone(), slice_sizes)?]
+            exec.dynamic_slice_read(inputs[0].clone(), inputs[1].clone(), slice_sizes)?
         }
         StdTensorOp::DynamicUpdateSlice => {
-            let operand = promote_read_to_dtype(exec, inputs[0].clone(), target_dtype(0))?;
-            let update = promote_read_to_dtype(exec, inputs[1].clone(), target_dtype(1))?;
-            vec![exec.dynamic_update_slice_read(
+            let operand = promote_read_to_dtype(exec, &inputs[0], target_dtype(0))?;
+            let update = promote_read_to_dtype(exec, &inputs[1], target_dtype(1))?;
+            exec.dynamic_update_slice_read(
                 operand.tensor_read(),
                 update.tensor_read(),
                 inputs[2].clone(),
-            )?]
+            )?
         }
         StdTensorOp::ShapeOf { .. } => {
             return Err(Error::Internal(
-                    "standard graph eager execution does not support ShapeOf inside an existing backend session"
-                        .into(),
-                ));
+                "standard graph eager execution does not support ShapeOf inside an existing backend session"
+                    .into(),
+            ));
         }
         StdTensorOp::DynamicTruncate { axis } => {
             let input = &inputs[0];
@@ -617,7 +593,7 @@ pub(crate) fn exec_standard_op_on_tensor_reads_in_session(
                 limits,
                 strides: vec![1; rank],
             };
-            vec![exec.slice_read(inputs[0].clone(), &config)?]
+            exec.slice_read(inputs[0].clone(), &config)?
         }
         StdTensorOp::PadToMatch { axis } => {
             let input = &inputs[0];
@@ -635,7 +611,7 @@ pub(crate) fn exec_standard_op_on_tensor_reads_in_session(
             let target_size = reference.shape()[*axis];
             let current_size = input.shape()[*axis];
             if current_size >= target_size {
-                vec![materialize_tensor_read(exec, inputs[0].clone())?]
+                materialize_tensor_read(exec, inputs[0].clone())?
             } else {
                 let rank = input.shape().len();
                 let mut high = vec![0i64; rank];
@@ -645,7 +621,7 @@ pub(crate) fn exec_standard_op_on_tensor_reads_in_session(
                     edge_padding_high: high,
                     interior_padding: vec![0i64; rank],
                 };
-                vec![exec.pad_read(inputs[0].clone(), &config)?]
+                exec.pad_read(inputs[0].clone(), &config)?
             }
         }
         StdTensorOp::Extension(ext) => {
@@ -667,7 +643,7 @@ pub(crate) fn exec_standard_op_on_tensors_in_session(
         .iter()
         .map(|tensor| TensorRead::from_tensor(tensor))
         .collect();
-    exec_standard_op_on_tensor_reads_in_session(op, &reads, exec)
+    exec_standard_op_on_tensor_reads_in_session(op, &reads, exec).map(|output| vec![output])
 }
 
 fn resolve_tensor_read_shape_exprs(
