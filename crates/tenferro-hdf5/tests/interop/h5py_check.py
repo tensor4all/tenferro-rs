@@ -47,6 +47,9 @@ CASES = {
     "i64_2x2": ((2, 2), "i64"),
     "c64_2x2": ((2, 2), "c64"),
     "bool_5": ((5,), "bool"),
+    # Assembled on the Rust side by hyperslab writes into a chunked, shuffled,
+    # deflated dataset: 6 x 5 in boxes of 4 x 2, partial last boxes included.
+    "f64_slab_6x5": ((6, 5), "f64"),
 }
 
 NUMPY_KIND = {
@@ -81,6 +84,13 @@ def assert_rust_written(group):
         elif dtype_name == "bool":
             # h5py recognises the int8 enum {FALSE, TRUE} as its own bool dtype.
             assert dataset.dtype == np.dtype(np.bool_), dataset.dtype
+
+        if name == "f64_slab_6x5":
+            # Chunk shapes are stored reversed, like the extents.
+            assert dataset.chunks == (2, 4), dataset.chunks
+            assert dataset.compression == "gzip", dataset.compression
+            assert dataset.compression_opts == 4, dataset.compression_opts
+            assert dataset.shuffle, "shuffle filter missing"
 
         if name == "empty_f64":
             assert dataset.size == 0

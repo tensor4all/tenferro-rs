@@ -447,3 +447,249 @@ fn missing_dataset_reports_the_hdf5_error() {
     let error = read_info(&group, "absent").unwrap_err();
     assert!(matches!(error, Error::Hdf5 { .. }), "{error:?}");
 }
+
+mod hyperslab {
+    use super::*;
+    use tenferro_hdf5::{
+        create_dataset, create_dataset_dtype, read_hyperslab, read_hyperslab_into,
+        read_hyperslab_tensor, write_hyperslab, write_hyperslab_tensor, CreateOptions,
+    };
+    use tenferro_tensor::{DType, TypedTensorViewMut};
+
+    const BEFORE: [f64; 6] = [0.5, 1.5, 2.5, 3.5, 4.5, 5.5];
+
+    /// A 3 x 2 f64 dataset holding `BEFORE`, created through `create_dataset`.
+    fn seeded(group: &Group) {
+        create_dataset::<f64>(group, "a", &[3, 2], &CreateOptions::default()).unwrap();
+        let whole =
+            TypedTensor::<f64, DynRank, Host>::from_host_vec_col_major(vec![3, 2], BEFORE.to_vec())
+                .unwrap();
+        write_hyperslab(group, "a", &[0, 0], whole.as_view()).unwrap();
+    }
+
+    fn assert_unchanged(group: &Group) {
+        let whole: TypedTensor<f64, DynRank, Host> = read_typed(group, "a").unwrap();
+        assert_eq!(whole.as_slice(), &BEFORE);
+    }
+
+    fn write_box(group: &Group, offset: &[usize], shape: Vec<usize>) -> Error {
+        let len = shape.iter().product();
+        write_hyperslab(group, "a", offset, f64_tensor(shape, len).as_view()).unwrap_err()
+    }
+
+    #[test]
+    fn out_of_range_and_overflowing_boxes_are_rejected() {
+        let (_dir, _file, group) = fixture();
+        seeded(&group);
+        for (offset, shape) in [
+            (vec![2, 0], vec![2, 1]),
+            (vec![0, 2], vec![1, 1]),
+            (vec![3, 0], vec![1, 1]),
+            (vec![usize::MAX, 0], vec![1, 1]),
+        ] {
+            let error = write_box(&group, &offset, shape.clone());
+            assert!(
+                matches!(&error, Error::HyperslabOutOfBounds { offset: o, count, shape: s }
+                    if *o == offset && *count == shape && *s == vec![3, 2]),
+                "{error:?}"
+            );
+            let error = read_hyperslab::<f64, DynRank>(
+                &group,
+                "a",
+                &offset,
+                &shape,
+                &ReadOptions::default(),
+            )
+            .unwrap_err();
+            assert!(
+                matches!(error, Error::HyperslabOutOfBounds { .. }),
+                "{error:?}"
+            );
+        }
+        // `usize::MAX` in the count overflows `offset + count`.
+        let error = read_hyperslab_tensor(
+            &group,
+            "a",
+            &[1, 0],
+            &[usize::MAX, 1],
+            &ReadOptions::default(),
+        )
+        .unwrap_err();
+        assert!(
+            matches!(error, Error::HyperslabOutOfBounds { .. }),
+            "{error:?}"
+        );
+        assert_unchanged(&group);
+    }
+
+    #[test]
+    fn rank_mismatches_are_rejected() {
+        let (_dir, _file, group) = fixture();
+        seeded(&group);
+        let error = write_box(&group, &[0], vec![1, 1]);
+        assert!(
+            matches!(
+                error,
+                Error::HyperslabRankMismatch {
+                    expected: 2,
+                    actual: 1
+                }
+            ),
+            "{error:?}"
+        );
+        let error = write_box(&group, &[0, 0], vec![1, 1, 1]);
+        assert!(
+            matches!(
+                error,
+                Error::HyperslabRankMismatch {
+                    expected: 2,
+                    actual: 3
+                }
+            ),
+            "{error:?}"
+        );
+        let error =
+            read_hyperslab::<f64, DynRank>(&group, "a", &[0, 0], &[1], &ReadOptions::default())
+                .unwrap_err();
+        assert!(
+            matches!(error, Error::HyperslabRankMismatch { actual: 1, .. }),
+            "{error:?}"
+        );
+        assert_unchanged(&group);
+    }
+
+    #[test]
+    fn dtype_mismatches_are_rejected() {
+        let (_dir, _file, group) = fixture();
+        seeded(&group);
+        let ints = TypedTensor::<i64, DynRank, Host>::from_host_vec_col_major(vec![1, 1], vec![9])
+            .unwrap();
+        let error = write_hyperslab(&group, "a", &[0, 0], ints.as_view()).unwrap_err();
+        assert!(
+            matches!(
+                error,
+                Error::DTypeMismatch {
+                    expected: DType::I64,
+                    found: DType::F64
+                }
+            ),
+            "{error:?}"
+        );
+        let erased = Tensor::from_vec_col_major(vec![1, 1], vec![9_i32]).unwrap();
+        let error = write_hyperslab_tensor(&group, "a", &[0, 0], &erased).unwrap_err();
+        assert!(matches!(error, Error::DTypeMismatch { .. }), "{error:?}");
+        let error =
+            read_hyperslab::<f32, DynRank>(&group, "a", &[0, 0], &[1, 1], &ReadOptions::default())
+                .unwrap_err();
+        assert!(matches!(error, Error::DTypeMismatch { .. }), "{error:?}");
+        let mut storage = [0_i64; 1];
+        let mut destination = TypedTensorViewMut::from_col_major(&[1, 1], &mut storage).unwrap();
+        let error = read_hyperslab_into(&group, "a", &[0, 0], &mut destination).unwrap_err();
+        assert!(matches!(error, Error::DTypeMismatch { .. }), "{error:?}");
+        assert_unchanged(&group);
+    }
+
+    #[test]
+    fn non_compact_source_and_destination_are_rejected() {
+        let (_dir, _file, group) = fixture();
+        seeded(&group);
+        let storage: Vec<f64> = (0..6).map(f64::from).collect();
+        let view: TypedTensorView<'_, f64, DynRank, Dynamic> =
+            TypedTensorView::from_slice(vec![3, 2], vec![2, 1], 0, &storage).unwrap();
+        let error = write_hyperslab(&group, "a", &[0, 0], view).unwrap_err();
+        assert!(matches!(error, Error::NotCompact { .. }), "{error:?}");
+        assert_unchanged(&group);
+
+        let mut storage = [-1.0_f64; 6];
+        let mut destination =
+            TypedTensorViewMut::from_slice(vec![3, 2], vec![2, 1], 0, &mut storage).unwrap();
+        let error = read_hyperslab_into(&group, "a", &[0, 0], &mut destination).unwrap_err();
+        assert!(matches!(error, Error::NotCompact { .. }), "{error:?}");
+        assert_eq!(storage, [-1.0; 6], "a rejected read wrote the destination");
+    }
+
+    #[test]
+    fn backend_resident_source_and_destination_are_rejected() {
+        let (_dir, _file, group) = fixture();
+        seeded(&group);
+        let device = || {
+            let handle = BackendStorageHandle::<f64>::new_with_len(1, 2);
+            TypedTensor::<f64, DynRank, Gpu>::from_backend_buffer_col_major(
+                vec![2, 1],
+                StorageBuffer::Backend(Box::new(handle)),
+                Placement::default(),
+            )
+            .unwrap()
+            .into_dynamic()
+        };
+        let source: TypedTensor<f64, DynRank, Dynamic> = device();
+        let error = write_hyperslab(&group, "a", &[0, 0], source.as_view()).unwrap_err();
+        assert!(matches!(error, Error::NotHostResident { .. }), "{error:?}");
+        assert_unchanged(&group);
+
+        let mut destination: TypedTensor<f64, DynRank, Dynamic> = device();
+        let error =
+            read_hyperslab_into(&group, "a", &[0, 0], &mut destination.as_view_mut()).unwrap_err();
+        assert!(matches!(error, Error::NotHostResident { .. }), "{error:?}");
+    }
+
+    #[test]
+    fn hyperslab_on_a_non_tenferro_dataset_is_rejected() {
+        let (_dir, _file, group) = fixture();
+        fake_dataset(&group, "a", "something.else", "f64", 1);
+        let error = write_box(&group, &[0], vec![1]);
+        assert!(
+            matches!(
+                error,
+                Error::Schema {
+                    violation: SchemaViolation::NotTenferroTensor { .. },
+                    ..
+                }
+            ),
+            "{error:?}"
+        );
+    }
+
+    #[test]
+    fn create_dataset_refusals_leave_no_link() {
+        let (_dir, _file, group) = fixture();
+        seeded(&group);
+        let error =
+            create_dataset::<f64>(&group, "a", &[1], &CreateOptions::default()).unwrap_err();
+        assert!(matches!(error, Error::AlreadyExists { .. }), "{error:?}");
+        assert_unchanged(&group);
+
+        let error =
+            create_dataset::<f64>(&group, "x/y", &[1], &CreateOptions::default()).unwrap_err();
+        assert!(matches!(error, Error::InvalidName { .. }), "{error:?}");
+
+        let error =
+            create_dataset::<f64>(&group, "b", &[1; 33], &CreateOptions::default()).unwrap_err();
+        assert!(
+            matches!(error, Error::RankTooLarge { rank: 33 }),
+            "{error:?}"
+        );
+
+        let error = create_dataset::<f64>(&group, "b", &[usize::MAX, 2], &CreateOptions::default())
+            .unwrap_err();
+        assert!(matches!(error, Error::ShapeOverflow { .. }), "{error:?}");
+
+        let typed =
+            TypedTensor::<f64, DynRank, Host>::from_host_vec_col_major(vec![1], vec![0.0]).unwrap();
+        let external = Tensor::external(ErasedHostTensor::new(typed)).dtype();
+        let error = create_dataset_dtype(&group, "b", external, &[1], &CreateOptions::default())
+            .unwrap_err();
+        assert!(matches!(error, Error::UnsupportedDType { .. }), "{error:?}");
+
+        // HDF5 refuses a chunk shape of another rank; nothing is left behind.
+        let error = create_dataset::<f64>(
+            &group,
+            "b",
+            &[4, 4],
+            &CreateOptions::default().chunk(vec![2]),
+        )
+        .unwrap_err();
+        assert!(matches!(error, Error::Hdf5 { .. }), "{error:?}");
+        assert!(!group.link_exists("b"));
+    }
+}
