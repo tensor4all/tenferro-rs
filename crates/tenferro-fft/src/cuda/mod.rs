@@ -642,9 +642,7 @@ fn allocate_cuda_output(
     dtype: DType,
     shape: &[usize],
 ) -> tenferro_tensor::Result<Tensor> {
-    session.alloc_output(dtype, shape).map_err(|source| {
-        tenferro_tensor::Error::runtime_state_source(OP, CudaFftPlacementError { source })
-    })
+    session.alloc_output(dtype, shape)
 }
 
 fn allocate_cuda_zero_output(
@@ -654,9 +652,7 @@ fn allocate_cuda_zero_output(
 ) -> tenferro_tensor::Result<Tensor> {
     // The allocation is zero-filled for every dtype it serves, complex included, so the
     // former real-then-cast workaround is gone.
-    session.alloc_output(dtype, shape).map_err(|source| {
-        tenferro_tensor::Error::runtime_state_source(OP, CudaFftPlacementError { source })
-    })
+    session.alloc_output(dtype, shape)
 }
 
 fn checked_shape_product(

@@ -50,3 +50,28 @@ fn a_non_t4a_source_stays_runtime_state() {
     assert_eq!(error.kind(), ErrorKind::RuntimeState);
     assert_eq!(error.requested_bytes(), None);
 }
+
+#[test]
+fn cutensor_workspace_out_of_memory_takes_the_oom_path() {
+    let gpu_error =
+        crate::cuda::cutensor::map_pool_alloc_error(t4a_cuda_runtime::Error::OutOfMemory {
+            bytes: 2 << 30,
+        });
+    assert_eq!(gpu_error.kind(), crate::gpu::SeamError::OutOfMemory);
+    let error = runtime_source("dot_general_read", gpu_error);
+    assert_eq!(error.kind(), ErrorKind::OutOfMemory);
+    assert_eq!(error.requested_bytes(), Some(2 << 30));
+    assert!(error
+        .source()
+        .and_then(|source| source.downcast_ref::<crate::gpu::GpuError>())
+        .is_some());
+
+    let backpressure =
+        crate::cuda::cutensor::map_pool_alloc_error(t4a_cuda_runtime::Error::Backpressure {
+            bytes: 1024,
+        });
+    assert_eq!(backpressure.kind(), crate::gpu::SeamError::Unavailable);
+    let non_oom = runtime_source("dot_general_read", backpressure);
+    assert_eq!(non_oom.kind(), ErrorKind::RuntimeState);
+    assert_eq!(non_oom.requested_bytes(), None);
+}

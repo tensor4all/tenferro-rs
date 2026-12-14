@@ -38,6 +38,34 @@ fn into_placement_rejects_host_before_cuda_work() {
 }
 
 #[test]
+fn interop_out_of_memory_preserves_kind_and_requested_bytes() {
+    use std::error::Error as _;
+
+    let oom = tenferro_tensor::Error::out_of_memory(
+        "cuda allocate",
+        Some(4 << 30),
+        std::io::Error::other("pool exhausted"),
+    );
+    let wrapped = super::error::into_tensor_error(
+        "fft",
+        super::error::CudaFftError::interop("cuda_fft_output_allocate", oom),
+    );
+    assert_eq!(wrapped.kind(), tenferro_tensor::ErrorKind::OutOfMemory);
+    assert_eq!(wrapped.requested_bytes(), Some(4 << 30));
+    assert!(wrapped.source().is_some());
+
+    let non_oom = super::error::into_tensor_error(
+        "fft",
+        super::error::CudaFftError::interop(
+            "cuda_fft_output_allocate",
+            tenferro_tensor::Error::runtime_state("cuda allocate", "closed"),
+        ),
+    );
+    assert_eq!(non_oom.kind(), tenferro_tensor::ErrorKind::BackendFailure);
+    assert_eq!(non_oom.requested_bytes(), None);
+}
+
+#[test]
 #[ignore = "requires CUDA cuFFT hardware and library"]
 fn into_device_destinations_match_cpu_without_host_transfers() {
     use crate::{FftOps, FftOptions, FftnOptions};
