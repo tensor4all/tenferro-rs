@@ -50,24 +50,21 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   `trim_pool(keep_bytes > 0)` returns `CudaDeviceError::Initialization`. When
   sharing a process with PyTorch, drop unused buffers and call
   `engine.runtime().trim_pool(0)?` or opt out with
-  `TENFERRO_CUDA_ALLOCATOR=pool`. Owner-recorded A100 figures (quoted as
-  recorded): peak 27,073 MiB / steady 0.719 s.
-- **Largest-first cuTENSOR workspace/output allocation** (#3085, #3096, #3030):
-  allocating contractions (`workspace::run_with_workspace_and_output`) allocate
-  the output before borrowing the transient workspace when
-  `workspace_bytes <= output_bytes` — preventing a small 32 MiB transient
-  workspace from landing at offset 0 of a large free gap and shifting an 8 GiB
-  output 32 MiB to the right (which left the remainder 32 MiB short of the next
-  8 GiB allocation once the workspace was freed) — and borrow the workspace
-  first when `workspace_bytes > output_bytes`.
+  `TENFERRO_CUDA_ALLOCATOR=pool`.
+  - A100 acceptance at `f586b9efa` (Slurm job 11598, `n30m14` `complex64`): peak 27,073 MiB (14 MiB idle; gate 29,184 MiB), steady runs 2/3 0.719/0.715 s (gate 0.92 s), 0.81× torch native, fidelity within 1e-12.
+- **Largest-first cuTENSOR workspace/output allocation order** (#3085, #3096,
+  #3030; `968134436`): `workspace::run_with_workspace_and_output` allocates
+  largest-first — output first when `workspace_bytes <= output_bytes`, workspace
+  first otherwise — fixing the allocation-order defect where borrowing a small
+  transient workspace ahead of a larger long-lived output fragmented the free
+  gap before the output was placed.
 - **Swapped exact-output binary dot shortcut avoids post-contraction
-  `transpose_read`** (#3085, #3030): `BinaryDotOperandOrder::Swapped` is now
-  enabled in `binary_dot_shortcut_plan`, `ConcreteEinsumPlan::binary_dot_shortcut`,
-  and `binary_contract` (passing `(rhs, lhs)` to `dot_general_read`) when output
-  labels equal `[rhs_free..., lhs_free..., batch...]` with matching dtypes,
-  eliminating full-size post-dot `transpose_read` copies on swapped-order
-  contractions (`transpose_read` itself remains for general/interleaved
-  transposes).
+  `transpose_read`** (#3085, #3030; `f586b9efa`): `BinaryDotOperandOrder::Swapped`
+  is accepted in `binary_dot_shortcut_plan`,
+  `ConcreteEinsumPlan::binary_dot_shortcut`, and `binary_contract` when the
+  output labels are `[rhs_free..., lhs_free..., batch...]` with matching dtypes,
+  so swapped-order contractions no longer go through a full-size
+  `transpose_read`.
 - **Drop per-call locks and key builds from eager `dot_general_read_into`** (#2964).
 - **L1 contraction plan table for `f32`/`c32` and zero-copy `matrix_norm` on
   identity axes** (#2979).
