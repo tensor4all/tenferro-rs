@@ -88,30 +88,31 @@ jobs:
                   // SHA loses the binding. Only a single-backtick SHA immediately after the verdict qualifies.
                   // Paired backslashes leave ticks unescaped; an odd backslash escapes only the first tick.
                   const prefix = para.slice(para.lastIndexOf("\n", offset - 1) + 1, offset) + escapedPrefix;
-                  const binding = /^ {0,3}(?:(?:\*\*|__)?VERDICT(?:\*\*|__)?[ \t]*:[ \t]*(?:\*\*|__)?(?:APPROVE|REJECT|CHANGES_REQUESTED)(?:\*\*|__)?[ \t]+|Approved at head[ \t]+)$/i.test(prefix);
+                  const binding = /^ {0,3}(?:(?:\*\*|__)?VERDICT(?:\*\*|__)?[ \t]*:[ \t]*(?:\*\*|__)?(?:APPROVE|REJECT|CHANGES_REQUESTED)(?:(?:\*\*|__)(?!\w)|\b)[ \t]+(?:at[ \t]+)?|Approved at head[ \t]+)$/i.test(prefix);
                   return escapedPrefix + (ticks === "`" && /^[0-9a-f]{40}$/i.test(code) && binding ? code : "[code]");
                 }))
                 .join("\n\n");
             };
-            const verdictRe = /^ {0,3}(?:\*\*|__)?VERDICT(?:\*\*|__)?[ \t]*:[ \t]*(?:\*\*|__)?(APPROVE|REJECT|CHANGES_REQUESTED)\b[^\n]*/gim;
-            const verdictsOf = (text) => {
+            // Match each CRLF/LF-split line without the multiline flag so U+2028/U+2029 cannot open a verdict.
+            const verdictRe = /^ {0,3}(?:\*\*|__)?VERDICT(?:\*\*|__)?[ \t]*:[ \t]*(?:\*\*|__)?(APPROVE|REJECT|CHANGES_REQUESTED)(?:(?:\*\*|__)(?!\w)|\b)([^\n]*)$/i;
+            const verdictsOf = (text) => stripFencedBlocks(text).split(/\r?\n/)
               // This prose form must name the full current head, including in commit-bound review bodies.
-              const normalized = stripFencedBlocks(text).split(/\r?\n/)
-                .map((line) => line.replace(/^ {0,3}Approved at head ([0-9a-f]{40})\.[ \t]*$/i,
-                  (_, sha) => sha.toLowerCase() === head.toLowerCase() ? `Verdict: APPROVE ${sha}` : ""))
-                .join("\n");
-              return [...normalized.matchAll(verdictRe)];
-            };
-            // Only the verdict line can name its head, never unrelated prose, examples, or an ambiguous multi-SHA line.
-            const aboutHead = (text) => {
-              const hexes = String(text || "").match(/\b[0-9a-f]{40}\b/gi) || [];
-              return hexes.length > 0 && hexes.every((s) => s.toLowerCase() === head.toLowerCase());
+              .map((line) => line.replace(/^ {0,3}Approved at head ([0-9a-f]{40})\.[ \t]*$/i,
+                (_, sha) => sha.toLowerCase() === head.toLowerCase() ? `Verdict: APPROVE ${sha}` : ""))
+              .map((line) => verdictRe.exec(line))
+              .filter(Boolean);
+            // The bound head SHA must immediately follow the verdict prefix and be the line's sole 40-hex token.
+            const aboutHead = (m) => {
+              const tail = String(m[2] || "");
+              const bound = /^[ \t]+(?:at[ \t]+)?([0-9a-f]{40})\b/i.exec(tail);
+              const hexes = tail.match(/\b[0-9a-f]{40}\b/gi) || [];
+              return Boolean(bound) && hexes.length === 1 && bound[1].toLowerCase() === head.toLowerCase();
             };
             // The state, not the event: what approvals exist at this head right now.
             const comments = await github.paginate(github.rest.issues.listComments, { owner, repo, issue_number: number, per_page: 100 });
             const reviews = await github.paginate(github.rest.pulls.listReviews, { owner, repo, pull_number: number, per_page: 100 });
             const commentVerdicts = comments.map((c) => {
-              const v = verdictsOf(c.body).filter((m) => aboutHead(m[0])).pop();
+              const v = verdictsOf(c.body).filter((m) => aboutHead(m)).pop();
               return v ? { at: c.created_at, kind: v[1].toUpperCase() } : null;
             }).filter(Boolean);
             const reviewVerdicts = reviews.filter((r) => r.commit_id === head && r.state !== "DISMISSED" && r.state !== "PENDING").map((r) => {
