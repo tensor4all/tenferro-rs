@@ -57,6 +57,38 @@ fn the_runtime_lends_and_takes_back_its_extension_caches() {
     assert!(engine.as_any_mut().is::<CudaEngine>());
 }
 
+#[test]
+#[ignore = "requires CUDA"]
+fn memory_info_reports_the_device_and_counts_a_live_allocation() {
+    use tenferro_gpu::cuda::upload_tensor;
+    use tenferro_tensor::Tensor;
+
+    let Some(engine) = engine() else { return };
+    let runtime = engine.runtime();
+    let before = runtime.memory_info().expect("memory info before");
+    assert!(before.device_total_bytes > 0);
+    assert!(before.device_free_bytes <= before.device_total_bytes);
+    assert!(before.pool_used_bytes <= before.pool_reserved_bytes);
+
+    let elements = 1 << 20;
+    let host =
+        Tensor::from_vec_col_major(vec![elements], vec![0.0_f64; elements]).expect("host tensor");
+    let device = upload_tensor(runtime, &host).expect("upload");
+    let during = runtime
+        .memory_info()
+        .expect("memory info with a live allocation");
+    let bytes = (elements * std::mem::size_of::<f64>()) as u64;
+    assert!(
+        during.live_bytes >= before.live_bytes + bytes,
+        "live bytes {} -> {} after allocating {bytes}",
+        before.live_bytes,
+        during.live_bytes
+    );
+    assert!(during.device_free_bytes <= during.device_total_bytes);
+    assert_eq!(during.device_total_bytes, before.device_total_bytes);
+    drop(device);
+}
+
 /// A preparation-only registration mints an event domain without any CUDA machinery, which is
 /// enough to exercise the new engine's driver: ordering, the dependency wait and retirement.
 fn event_domain(suffix: &str) -> tenferro_runtime::EventDomainId {

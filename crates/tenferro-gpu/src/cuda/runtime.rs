@@ -1378,5 +1378,8 @@ impl std::fmt::Debug for CudaRuntime {
     }
 }
 
+mod memory_info;
+pub use memory_info::CudaMemoryInfo;
+
 #[cfg(test)]
 mod tests;
