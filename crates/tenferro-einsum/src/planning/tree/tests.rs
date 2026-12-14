@@ -17,7 +17,7 @@ use crate::Error;
 
 use super::{
     build_needed_label_counts, collect_candidate_intermediate_subs, nested_to_pairs,
-    optimize_self_greedy_pairs, ContractionOptimizerOptions, ContractionTree,
+    optimize_self_greedy_pairs, ContractionOptimizerOptions, ContractionTree, FastHashSet,
 };
 
 #[test]
@@ -482,7 +482,7 @@ fn self_greedy_precomputed_needed_counts_match_rebuilt_needed_sets() {
     let operand_subs = [vec![0, 1, 1], vec![1, 2], vec![2, 3], vec![3, 4]];
     let output_subs = vec![0, 4];
     let available = vec![0, 1, 2, 3];
-    let operand_label_sets: Vec<HashSet<u32>> = operand_subs
+    let operand_label_sets: Vec<FastHashSet<u32>> = operand_subs
         .iter()
         .map(|labels| labels.iter().copied().collect())
         .collect();

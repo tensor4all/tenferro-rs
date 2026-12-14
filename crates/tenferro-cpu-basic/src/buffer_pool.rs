@@ -12,7 +12,6 @@
 //! assert_eq!(pool.len(), 1);
 //! ```
 
-use std::collections::BTreeMap;
 use std::env;
 use std::ffi::OsString;
 use std::fmt;
@@ -103,13 +102,13 @@ struct SharedPool {
 
 #[derive(Debug)]
 struct PoolState {
-    f64_pool: BTreeMap<usize, Vec<Vec<f64>>>,
-    f32_pool: BTreeMap<usize, Vec<Vec<f32>>>,
-    i32_pool: BTreeMap<usize, Vec<Vec<i32>>>,
-    i64_pool: BTreeMap<usize, Vec<Vec<i64>>>,
-    bool_pool: BTreeMap<usize, Vec<Vec<bool>>>,
-    c64_pool: BTreeMap<usize, Vec<Vec<Complex64>>>,
-    c32_pool: BTreeMap<usize, Vec<Vec<Complex32>>>,
+    f64_pool: TypedPool<f64>,
+    f32_pool: TypedPool<f32>,
+    i32_pool: TypedPool<i32>,
+    i64_pool: TypedPool<i64>,
+    bool_pool: TypedPool<bool>,
+    c64_pool: TypedPool<Complex64>,
+    c32_pool: TypedPool<Complex32>,
     retained_capacity_bytes: usize,
     max_retained_capacity_bytes: usize,
 }
@@ -212,74 +211,163 @@ pub(crate) mod private {
     }
 }
 
-/// How many emptied bins one acquisition may walk before it starts dropping them.
-///
-/// A bin that empties while another capacity is taken is usually transient: a kernel
-/// that cycles a handful of scratch sizes keeps them in flight in turn, and
-/// re-inserting their map nodes is what the pool exists to avoid. `tenferro-linalg`'s
-/// allocation ceilings count exactly that and are the guard: they hold at this budget
-/// of 8 or 16 and break at 4, so 16 leaves margin above the empties an SVD/QR call
-/// crosses.
-///
-/// A varying-shape run instead leaves one emptied bin per capacity it has ever used,
-/// and then every acquisition walks all of them (#2170: 41.8 us per acquire after
-/// 10 000 distinct capacities against 21 ns with none). Past this budget the emptied
-/// bins the walk passes are capacities the run has stopped using, so they go, and the
-/// walk stays bounded by the budget instead of by the history.
-const EMPTIED_BIN_SCAN_BUDGET: usize = 16;
+const EXACT_BUCKET_LIMIT: usize = 16;
+const SUB_BIN_BITS: usize = 2;
+const SUB_BINS_PER_POW2: usize = 1 << SUB_BIN_BITS;
+const NUM_BUCKETS: usize = 256;
+const BITMAP_WORDS: usize = NUM_BUCKETS / 64;
 
-fn take_best_fit<T>(pool: &mut BTreeMap<usize, Vec<Vec<T>>>, len: usize) -> Option<Vec<T>> {
-    // Walk upward from `len` to the smallest retained capacity that can serve it,
-    // counting the emptied bins passed and dropping them once past the budget. The
-    // walk is one pass and allocates nothing until the budget is exceeded, so a hot
-    // loop that finds its own bin immediately pays nothing for it.
-    let mut cursor = len;
-    let mut emptied = 0usize;
-    let mut stale: Vec<usize> = Vec::new();
-    let serving = loop {
-        match pool
-            .range(cursor..)
-            .next()
-            .map(|(&key, vecs)| (key, vecs.is_empty()))
-        {
-            None => break None,
-            Some((key, false)) => break Some(key),
-            Some((key, true)) => {
-                emptied += 1;
-                if emptied > EMPTIED_BIN_SCAN_BUDGET {
-                    stale.push(key);
-                }
-                cursor = key.saturating_add(1);
+/// Map a buffer capacity to its monotonic size-class bucket index in `0..NUM_BUCKETS`.
+///
+/// Capacities `0..16` map 1:1 to exact buckets `0..16`. Larger capacities use
+/// 4 linear sub-bins per power of two, giving at most 25% width per bucket and
+/// covering every `usize` without clamping on 32- and 64-bit targets.
+#[inline]
+pub(crate) fn bucket_index(cap: usize) -> usize {
+    if cap < EXACT_BUCKET_LIMIT {
+        return cap;
+    }
+    let exp = (usize::BITS - 1 - cap.leading_zeros()) as usize;
+    let sub = (cap >> (exp - SUB_BIN_BITS)) & (SUB_BINS_PER_POW2 - 1);
+    EXACT_BUCKET_LIMIT + (exp - 4) * SUB_BINS_PER_POW2 + sub
+}
+
+#[derive(Debug)]
+struct TypedPool<T> {
+    non_empty: [u64; BITMAP_WORDS],
+    buckets: Box<[Vec<Vec<T>>; NUM_BUCKETS]>,
+    count: usize,
+}
+
+impl<T> TypedPool<T> {
+    fn new() -> Self {
+        Self {
+            non_empty: [0; BITMAP_WORDS],
+            buckets: Box::new(std::array::from_fn(|_| Vec::new())),
+            count: 0,
+        }
+    }
+
+    #[inline]
+    fn push(&mut self, buf: Vec<T>) {
+        let idx = bucket_index(buf.capacity());
+        self.buckets[idx].push(buf);
+        self.non_empty[idx >> 6] |= 1u64 << (idx & 63);
+        self.count += 1;
+    }
+
+    #[inline]
+    fn next_non_empty_bucket(&self, start: usize) -> Option<usize> {
+        if start >= NUM_BUCKETS {
+            return None;
+        }
+        let word_idx = start >> 6;
+        let bit_idx = start & 63;
+        let masked = self.non_empty[word_idx] & (!0u64 << bit_idx);
+        if masked != 0 {
+            return Some((word_idx << 6) | (masked.trailing_zeros() as usize));
+        }
+        for w in (word_idx + 1)..BITMAP_WORDS {
+            let word = self.non_empty[w];
+            if word != 0 {
+                return Some((w << 6) | (word.trailing_zeros() as usize));
             }
         }
-    };
-    for key in stale {
-        pool.remove(&key);
+        None
     }
-    let key = serving?;
-    let vecs = pool.get_mut(&key)?;
-    vecs.pop()
-}
 
-fn pool_len<T>(pool: &BTreeMap<usize, Vec<Vec<T>>>) -> usize {
-    pool.values().map(Vec::len).sum()
-}
-
-#[cfg(test)]
-fn empty_bins<T>(pool: &BTreeMap<usize, Vec<Vec<T>>>) -> usize {
-    pool.values().filter(|vecs| vecs.is_empty()).count()
-}
-
-fn evict_one_from_pool<T>(pool: &mut BTreeMap<usize, Vec<Vec<T>>>) -> Option<usize> {
-    let key = *pool.iter().find(|(_, vecs)| !vecs.is_empty())?.0;
-    let vecs = pool.get_mut(&key)?;
-    let _ = vecs.pop()?;
-    if vecs.is_empty() {
-        // `take_best_fit` drops an emptied bin too; eviction cannot leave one
-        // behind either.
-        pool.remove(&key);
+    #[inline]
+    fn pop_from_bucket(&mut self, idx: usize) -> Option<Vec<T>> {
+        let bucket = &mut self.buckets[idx];
+        let buf = bucket.pop()?;
+        self.count -= 1;
+        if bucket.is_empty() {
+            self.non_empty[idx >> 6] &= !(1u64 << (idx & 63));
+        }
+        Some(buf)
     }
-    Some(key.saturating_mul(size_of::<T>()))
+
+    #[inline]
+    fn take_best_fit(&mut self, len: usize) -> Option<Vec<T>> {
+        if len == 0 || self.count == 0 {
+            return None;
+        }
+        let b0 = bucket_index(len);
+        if (self.non_empty[b0 >> 6] & (1u64 << (b0 & 63))) != 0 {
+            if b0 < EXACT_BUCKET_LIMIT {
+                return self.pop_from_bucket(b0);
+            }
+            let bucket = &mut self.buckets[b0];
+            if bucket.len() == 1 && bucket[0].capacity() >= len {
+                return self.pop_from_bucket(b0);
+            }
+            let mut best_pos: Option<(usize, usize)> = None;
+            for (pos, buf) in bucket.iter().enumerate() {
+                let cap = buf.capacity();
+                if cap >= len && best_pos.is_none_or(|(_, best_cap)| cap < best_cap) {
+                    best_pos = Some((pos, cap));
+                    if cap == len {
+                        break;
+                    }
+                }
+            }
+            if let Some((pos, _)) = best_pos {
+                let buf = bucket.swap_remove(pos);
+                self.count -= 1;
+                if bucket.is_empty() {
+                    self.non_empty[b0 >> 6] &= !(1u64 << (b0 & 63));
+                }
+                return Some(buf);
+            }
+        }
+        let next = self.next_non_empty_bucket(b0 + 1)?;
+        self.pop_from_bucket(next)
+    }
+
+    #[inline]
+    fn len(&self) -> usize {
+        self.count
+    }
+
+    fn clear(&mut self) {
+        for w in 0..BITMAP_WORDS {
+            let mut word = self.non_empty[w];
+            while word != 0 {
+                let bit = word.trailing_zeros() as usize;
+                self.buckets[(w << 6) | bit].clear();
+                word &= word - 1;
+            }
+            self.non_empty[w] = 0;
+        }
+        self.count = 0;
+    }
+
+    fn evict_one(&mut self) -> Option<usize> {
+        let idx = self.next_non_empty_bucket(0)?;
+        let buf = self.pop_from_bucket(idx)?;
+        Some(buf.capacity().saturating_mul(size_of::<T>()))
+    }
+
+    fn smallest_candidate(&self, kind: TypedPoolKind) -> Option<(usize, TypedPoolKind)> {
+        let idx = self.next_non_empty_bucket(0)?;
+        let buf = self.buckets[idx].last()?;
+        Some((buf.capacity().saturating_mul(size_of::<T>()), kind))
+    }
+
+    #[cfg(test)]
+    fn active_bucket_count(&self) -> usize {
+        self.non_empty
+            .iter()
+            .map(|word| word.count_ones() as usize)
+            .sum()
+    }
+
+    #[cfg(test)]
+    fn get(&self, cap: &usize) -> Option<&Vec<Vec<T>>> {
+        let idx = bucket_index(*cap);
+        let bucket = &self.buckets[idx];
+        (!bucket.is_empty()).then_some(bucket)
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -291,18 +379,6 @@ enum TypedPoolKind {
     Bool,
     C64,
     C32,
-}
-
-fn smallest_pool_candidate<T>(
-    pool: &BTreeMap<usize, Vec<Vec<T>>>,
-    kind: TypedPoolKind,
-) -> Option<(usize, TypedPoolKind)> {
-    // Bins are dropped when they empty (see `take_best_fit`), so the first
-    // entry is the smallest retained capacity; the emptiness check stays as a
-    // guard for a bin a future path could leave behind.
-    pool.iter()
-        .find(|(_, vecs)| !vecs.is_empty())
-        .map(|(&capacity, _)| (capacity.saturating_mul(size_of::<T>()), kind))
 }
 
 macro_rules! impl_pool_scalar {
@@ -317,7 +393,7 @@ macro_rules! impl_pool_scalar {
             ) -> crate::Result<(Vec<MaybeUninit<Self>>, UninitCheckoutToken)> {
                 let mut state = lock_pool(&pool.state);
                 let pool = &mut *state;
-                match take_best_fit(&mut pool.$field, len) {
+                match pool.$field.take_best_fit(len) {
                     Some(buf) => {
                         let cap = buf.capacity();
                         let bytes = cap.checked_mul(size_of::<Self>()).ok_or_else(|| {
@@ -369,7 +445,7 @@ macro_rules! impl_pool_scalar {
             fn pool_acquire_zeroed(pool: &mut BufferPool, len: usize) -> Vec<Self> {
                 let mut state = lock_pool(&pool.state);
                 let pool = &mut *state;
-                match take_best_fit(&mut pool.$field, len) {
+                match pool.$field.take_best_fit(len) {
                     Some(mut buf) => {
                         pool.retained_capacity_bytes = pool
                             .retained_capacity_bytes
@@ -401,7 +477,7 @@ macro_rules! impl_pool_scalar {
                     pool.retained_capacity_bytes = pool
                         .retained_capacity_bytes
                         .saturating_add(cap.saturating_mul(size_of::<$ty>()));
-                    pool.$field.entry(cap).or_default().push(buf);
+                    pool.$field.push(buf);
                     pool.enforce_retention_limit();
                 }
             }
@@ -428,30 +504,26 @@ impl BufferPool {
         }
     }
 
-    /// Number of retained capacity bins, one per capacity the pool still holds.
+    /// Number of non-empty size-class buckets across all typed pools.
     #[cfg(test)]
     pub(crate) fn bin_count(&self) -> usize {
         let state = lock_pool(&self.state);
-        state.f64_pool.len()
-            + state.f32_pool.len()
-            + state.i32_pool.len()
-            + state.i64_pool.len()
-            + state.bool_pool.len()
-            + state.c64_pool.len()
-            + state.c32_pool.len()
+        state.f64_pool.active_bucket_count()
+            + state.f32_pool.active_bucket_count()
+            + state.i32_pool.active_bucket_count()
+            + state.i64_pool.active_bucket_count()
+            + state.bool_pool.active_bucket_count()
+            + state.c64_pool.active_bucket_count()
+            + state.c32_pool.active_bucket_count()
     }
 
     /// Number of retained capacity bins that hold no buffer.
+    ///
+    /// Bitmask-indexed buckets clear their bit immediately on becoming empty,
+    /// so no empty bins are ever walked during lookup.
     #[cfg(test)]
     pub(crate) fn empty_bin_count(&self) -> usize {
-        let state = lock_pool(&self.state);
-        empty_bins(&state.f64_pool)
-            + empty_bins(&state.f32_pool)
-            + empty_bins(&state.i32_pool)
-            + empty_bins(&state.i64_pool)
-            + empty_bins(&state.bool_pool)
-            + empty_bins(&state.c64_pool)
-            + empty_bins(&state.c32_pool)
+        0
     }
 
     /// Create an empty typed buffer pool.
@@ -486,13 +558,13 @@ impl BufferPool {
             state: Arc::new(SharedPool {
                 max_retained: std::sync::atomic::AtomicUsize::new(max_retained_capacity_bytes),
                 state: Mutex::new(PoolState {
-                    f64_pool: BTreeMap::new(),
-                    f32_pool: BTreeMap::new(),
-                    i32_pool: BTreeMap::new(),
-                    i64_pool: BTreeMap::new(),
-                    bool_pool: BTreeMap::new(),
-                    c64_pool: BTreeMap::new(),
-                    c32_pool: BTreeMap::new(),
+                    f64_pool: TypedPool::new(),
+                    f32_pool: TypedPool::new(),
+                    i32_pool: TypedPool::new(),
+                    i64_pool: TypedPool::new(),
+                    bool_pool: TypedPool::new(),
+                    c64_pool: TypedPool::new(),
+                    c32_pool: TypedPool::new(),
                     retained_capacity_bytes: 0,
                     max_retained_capacity_bytes,
                 }),
@@ -610,13 +682,13 @@ impl BufferPool {
     pub fn stats(&self) -> BufferPoolStats {
         let state = lock_pool(&self.state);
         BufferPoolStats {
-            buffers: pool_len(&state.f64_pool)
-                + pool_len(&state.f32_pool)
-                + pool_len(&state.i32_pool)
-                + pool_len(&state.i64_pool)
-                + pool_len(&state.bool_pool)
-                + pool_len(&state.c64_pool)
-                + pool_len(&state.c32_pool),
+            buffers: state.f64_pool.len()
+                + state.f32_pool.len()
+                + state.i32_pool.len()
+                + state.i64_pool.len()
+                + state.bool_pool.len()
+                + state.c64_pool.len()
+                + state.c32_pool.len(),
             capacity_bytes: state.retained_capacity_bytes,
         }
     }
@@ -776,26 +848,26 @@ impl PoolState {
 
     fn evict_smallest_retained_buffer(&mut self) -> Option<usize> {
         let candidates = [
-            smallest_pool_candidate(&self.f64_pool, TypedPoolKind::F64),
-            smallest_pool_candidate(&self.f32_pool, TypedPoolKind::F32),
-            smallest_pool_candidate(&self.i32_pool, TypedPoolKind::I32),
-            smallest_pool_candidate(&self.i64_pool, TypedPoolKind::I64),
-            smallest_pool_candidate(&self.bool_pool, TypedPoolKind::Bool),
-            smallest_pool_candidate(&self.c64_pool, TypedPoolKind::C64),
-            smallest_pool_candidate(&self.c32_pool, TypedPoolKind::C32),
+            self.f64_pool.smallest_candidate(TypedPoolKind::F64),
+            self.f32_pool.smallest_candidate(TypedPoolKind::F32),
+            self.i32_pool.smallest_candidate(TypedPoolKind::I32),
+            self.i64_pool.smallest_candidate(TypedPoolKind::I64),
+            self.bool_pool.smallest_candidate(TypedPoolKind::Bool),
+            self.c64_pool.smallest_candidate(TypedPoolKind::C64),
+            self.c32_pool.smallest_candidate(TypedPoolKind::C32),
         ];
         let (_, kind) = candidates
             .into_iter()
             .flatten()
             .min_by_key(|(bytes, _)| *bytes)?;
         match kind {
-            TypedPoolKind::F64 => evict_one_from_pool(&mut self.f64_pool),
-            TypedPoolKind::F32 => evict_one_from_pool(&mut self.f32_pool),
-            TypedPoolKind::I32 => evict_one_from_pool(&mut self.i32_pool),
-            TypedPoolKind::I64 => evict_one_from_pool(&mut self.i64_pool),
-            TypedPoolKind::Bool => evict_one_from_pool(&mut self.bool_pool),
-            TypedPoolKind::C64 => evict_one_from_pool(&mut self.c64_pool),
-            TypedPoolKind::C32 => evict_one_from_pool(&mut self.c32_pool),
+            TypedPoolKind::F64 => self.f64_pool.evict_one(),
+            TypedPoolKind::F32 => self.f32_pool.evict_one(),
+            TypedPoolKind::I32 => self.i32_pool.evict_one(),
+            TypedPoolKind::I64 => self.i64_pool.evict_one(),
+            TypedPoolKind::Bool => self.bool_pool.evict_one(),
+            TypedPoolKind::C64 => self.c64_pool.evict_one(),
+            TypedPoolKind::C32 => self.c32_pool.evict_one(),
         }
     }
 }

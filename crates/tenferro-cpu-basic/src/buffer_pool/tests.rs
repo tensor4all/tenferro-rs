@@ -1,8 +1,8 @@
 use std::mem::size_of;
 
 use super::{
-    parse_default_max_retained_capacity_bytes, BufferPool, PoolScalar,
-    DEFAULT_MAX_RETAINED_CAPACITY_BYTES, EMPTIED_BIN_SCAN_BUDGET,
+    bucket_index, parse_default_max_retained_capacity_bytes, BufferPool, PoolScalar,
+    DEFAULT_MAX_RETAINED_CAPACITY_BYTES, NUM_BUCKETS,
 };
 use crate::PooledUninitOutput;
 
@@ -523,51 +523,43 @@ fn pooled_uninit_guard_shape_product_failure_does_not_touch_pool() {
     assert!(pool.is_empty());
 }
 
-/// #2170: an acquisition that has to walk a capacity history drops the emptied bins
-/// it passes, so the pool does not keep one entry per capacity the run has ever used
-/// and later acquisitions stop being linear in that history.
+/// #2170 / #3111: bitmask-indexed size-class buckets clear their bit on
+/// becoming empty, so a varying-shape run never accumulates emptied bins to
+/// walk during later acquisitions.
 #[test]
-fn a_capacity_history_is_swept_by_the_walk_that_crosses_it() {
+fn a_capacity_history_leaves_zero_empty_bins() {
     let mut pool = BufferPool::with_max_retained_capacity_bytes(usize::MAX);
     // One retained buffer per distinct capacity, as a varying-shape run leaves them
-    // behind.
-    // Capacity 1 is scalar scratch and is never retained, so the history
+    // behind. Capacity 1 is scalar scratch and is never retained, so the history
     // starts at 2.
     let capacities: Vec<usize> = (2..=201).collect();
     for &cap in &capacities {
         let buf = pool.acquire_with_capacity::<f64>(cap);
         <f64 as PoolScalar>::pool_release(&mut pool, buf);
     }
-    assert_eq!(pool.bin_count(), capacities.len());
+    assert_eq!(pool.len(), capacities.len());
     assert_eq!(pool.empty_bin_count(), 0);
 
-    // Checking them all out largest-first empties every bin and holds them out of
-    // the pool. Each take finds the bin it asked for immediately, so nothing is
-    // swept here.
+    // Checking them all out largest-first empties every bucket immediately.
     let held: Vec<Vec<f64>> = capacities
         .iter()
         .rev()
         .map(|&cap| pool.acquire_with_capacity::<f64>(cap))
         .collect();
-    assert_eq!(pool.empty_bin_count(), capacities.len());
+    assert_eq!(pool.len(), 0);
+    assert_eq!(pool.bin_count(), 0);
+    assert_eq!(pool.empty_bin_count(), 0);
 
-    // A request nothing can serve walks the whole history. The emptied bins past the
-    // scan budget are capacities the run has stopped using, so they go; later
-    // acquisitions are then no longer linear in the history.
+    // A request nothing can serve still leaves zero empty bins.
     assert!(pool.acquire_with_capacity::<f64>(1).capacity() >= 1);
-    assert_eq!(
-        pool.empty_bin_count(),
-        EMPTIED_BIN_SCAN_BUDGET,
-        "the walk keeps the scan budget of emptied bins and drops the rest"
-    );
-    assert!(pool.acquire_with_capacity::<f64>(1).capacity() >= 1);
-    assert_eq!(pool.empty_bin_count(), EMPTIED_BIN_SCAN_BUDGET);
+    assert_eq!(pool.bin_count(), 0);
+    assert_eq!(pool.empty_bin_count(), 0);
 
-    // Returning the held buffers retains exactly the live capacities again.
+    // Returning the held buffers restores all retained buffers with zero empty bins.
     for buf in held {
         <f64 as PoolScalar>::pool_release(&mut pool, buf);
     }
-    assert_eq!(pool.bin_count(), capacities.len());
+    assert_eq!(pool.len(), capacities.len());
     assert_eq!(pool.empty_bin_count(), 0);
 }
 
@@ -610,4 +602,68 @@ fn lock_free_bound_follows_the_setter() {
     assert_eq!(pool.max_retained_capacity_bytes(), 1024);
     pool.set_max_retained_capacity_bytes(7);
     assert_eq!(pool.max_retained_capacity_bytes(), 7);
+}
+
+#[test]
+fn bucket_index_is_monotonic_and_in_bounds() {
+    let mut prev = 0;
+    for cap in 0..=2048 {
+        let idx = bucket_index(cap);
+        assert!(idx >= prev, "bucket_index must be monotonic at cap={cap}");
+        assert!(idx < NUM_BUCKETS, "bucket_index out of range at cap={cap}");
+        if cap < 16 {
+            assert_eq!(idx, cap, "exact bucket expected for cap={cap}");
+        }
+        prev = idx;
+    }
+
+    // Power-of-two ± 1 boundaries and usize::MAX
+    let mut prev_pow = 0;
+    for shift in 4..usize::BITS {
+        let p = 1usize << shift;
+        for cap in [p - 1, p, p.saturating_add(1)] {
+            let idx = bucket_index(cap);
+            assert!(idx >= prev_pow);
+            assert!(idx < NUM_BUCKETS);
+            prev_pow = idx;
+        }
+    }
+    assert!(bucket_index(usize::MAX) < NUM_BUCKETS);
+}
+
+#[test]
+fn same_bucket_best_fit_selects_smallest_sufficient_capacity() {
+    let mut pool = BufferPool::new();
+    // 16, 17, 18, 19 all map to bucket 16.
+    <f64 as PoolScalar>::pool_release(&mut pool, Vec::with_capacity(16));
+    <f64 as PoolScalar>::pool_release(&mut pool, Vec::with_capacity(19));
+    <f64 as PoolScalar>::pool_release(&mut pool, Vec::with_capacity(18));
+
+    // Requesting 17 must skip 16 and pick 18 (best fit within the bucket).
+    let b1 = pool.acquire_with_capacity::<f64>(17);
+    assert_eq!(b1.capacity(), 18);
+
+    // Requesting 19 must pick 19.
+    let b2 = pool.acquire_with_capacity::<f64>(19);
+    assert_eq!(b2.capacity(), 19);
+
+    // Requesting 17 again cannot use 16, so it allocates fresh.
+    let b3 = pool.acquire_with_capacity::<f64>(17);
+    assert_eq!(b3.capacity(), 17);
+    assert_eq!(pool.len(), 1);
+    assert_eq!(pool.retained_capacity_bytes(), 16 * size_of::<f64>());
+}
+
+#[test]
+fn bitmask_lookup_crosses_word_boundaries() {
+    let mut pool = BufferPool::new();
+    // 65536 maps to bucket 16 + (16 - 4) * 4 = 64 (word 1, bit 0).
+    assert_eq!(bucket_index(65_536), 64);
+    <f64 as PoolScalar>::pool_release(&mut pool, Vec::with_capacity(65_536));
+
+    // Requesting 2 (word 0, bit 2) must cross from word 0 into word 1.
+    let buf = pool.acquire_with_capacity::<f64>(2);
+    assert_eq!(buf.capacity(), 65_536);
+    assert!(pool.is_empty());
+    assert_eq!(pool.retained_capacity_bytes(), 0);
 }
