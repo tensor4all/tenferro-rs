@@ -83,13 +83,13 @@ jobs:
               }
               // Inline code spans may cross line boundaries within a paragraph, not across blank lines.
               return out.join("\n").split(/\n(?:[ \t]*\n)+/)
-                .map((para) => para.replace(/(?<![\\`])((?:\\\\)*)(`+)(?!`)([\s\S]*?)(?<!`)\2(?!`)/g, (span, slashes, ticks, code, offset) => {
+                .map((para) => para.replace(/(?<![\\`])((?:\\\\)*(?:\\`)?)(`+)(?!`)([\s\S]*?)(?<!`)\2(?!`)/g, (span, escapedPrefix, ticks, code, offset) => {
                   // Exclude quoted examples, not the head binding in a real approval: stripping that
                   // SHA loses the binding. Only a single-backtick SHA immediately after the verdict qualifies.
-                  // Only an even number of backslashes leaves an opening tick unescaped.
-                  const prefix = para.slice(para.lastIndexOf("\n", offset - 1) + 1, offset) + slashes;
+                  // Paired backslashes leave ticks unescaped; an odd backslash escapes only the first tick.
+                  const prefix = para.slice(para.lastIndexOf("\n", offset - 1) + 1, offset) + escapedPrefix;
                   const binding = /^ {0,3}(?:(?:\*\*|__)?VERDICT(?:\*\*|__)?[ \t]*:[ \t]*(?:\*\*|__)?(?:APPROVE|REJECT|CHANGES_REQUESTED)(?:\*\*|__)?[ \t]+|Approved at head[ \t]+)$/i.test(prefix);
-                  return slashes + (ticks === "`" && /^[0-9a-f]{40}$/i.test(code) && binding ? code : "[code]");
+                  return escapedPrefix + (ticks === "`" && /^[0-9a-f]{40}$/i.test(code) && binding ? code : "[code]");
                 }))
                 .join("\n\n");
             };
