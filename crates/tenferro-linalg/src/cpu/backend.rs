@@ -324,6 +324,10 @@ impl LinalgBackend for CpuEngine {
         let b = &host_operand("full_piv_lu_solve", b)?;
         ensure_supported_linalg_pair("full_piv_lu_solve", a, b)?;
         validate_square_matrix("full_piv_lu_solve", a.shape())?;
+        // Validate the RHS against `a` before the zero-size return: a zero-extent
+        // `b` with the wrong row or batch extent is invalid input, not an empty solve.
+        let rhs_shape = batched_vector_rhs_shape(a, b).unwrap_or_else(|| b.shape().to_vec());
+        linalg::faer_linalg::solve_shapes("full_piv_lu_solve", a.shape(), &rhs_shape, true)?;
         if has_zero_dim(a.shape()) || has_zero_dim(b.shape()) {
             return self.with_linalg_pool(|_, _| Tensor::zeros(b.dtype(), b.shape()));
         }
@@ -729,16 +733,18 @@ impl LinalgBackend for CpuEngine {
         if !matches!(pivots.dtype(), DType::I32) {
             return Err(Error::dtype_mismatch(OP, DType::I32, pivots.dtype()));
         }
-        if has_zero_dim(a.shape()) || has_zero_dim(b.shape()) {
-            return self.with_linalg_pool(|_, _| Tensor::zeros(b.dtype(), b.shape()));
-        }
-
+        // Validate the factor, pivots, and RHS before the zero-size return; the
+        // CUDA path already validates before its zero-dimension shortcut.
         validate_lu_solve_prepared_shapes(
             packed_lu.shape(),
             pivots.shape(),
             &packed_lu::rhs_matrix_shape(a.shape(), b.shape()),
         )?;
         validate_nonsingular_u(packed_lu_tensor)?;
+        if has_zero_dim(a.shape()) || has_zero_dim(b.shape()) {
+            return self.with_linalg_pool(|_, _| Tensor::zeros(b.dtype(), b.shape()));
+        }
+
         // One pooled RHS copy becomes the output; the provider kernel applies
         // the stored pivots and both triangular solves per matrix in place.
         self.with_linalg_pool(|exec, buffers| {
@@ -1248,6 +1254,10 @@ fn solve_entered(
     b: &HostOperand<'_>,
 ) -> tenferro_tensor::Result<Tensor> {
     validate_square_matrix("solve", a.shape())?;
+    // Validate the RHS before the zero-size return: a zero-extent `b` with the
+    // wrong row or batch extent is invalid input, not an empty solve.
+    let rhs_shape = batched_vector_rhs_shape(a, b).unwrap_or_else(|| b.shape().to_vec());
+    linalg::faer_linalg::solve_shapes("solve", a.shape(), &rhs_shape, true)?;
     if has_zero_dim(a.shape()) || has_zero_dim(b.shape()) {
         return Tensor::zeros(b.dtype(), b.shape());
     }

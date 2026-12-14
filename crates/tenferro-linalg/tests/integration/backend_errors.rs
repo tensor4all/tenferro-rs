@@ -1559,6 +1559,53 @@ fn cpu_lu_solve_prepared_restores_vector_rhs_and_validates_inputs() {
 }
 
 #[test]
+fn cpu_lu_solve_prepared_validates_before_zero_dim_fast_path() {
+    let mut backend = tenferro_cpu::CpuEngine::serial();
+    support::with_cpu_linalg(&mut backend, |backend| {
+        let a = f64_tensor(vec![2, 2], vec![2.0, 0.0, 0.0, 4.0]);
+        let factors = backend.lu_factor(&a).unwrap();
+
+        // RHS rows 3 != n = 2, but the zero-extent second dimension used to
+        // take the empty-solve shortcut before the shape check.
+        let b = f64_tensor(vec![3, 0], Vec::new());
+        let err = backend
+            .lu_solve_prepared(&a, &factors.packed_lu, &factors.pivots, &b, false, false)
+            .unwrap_err();
+        assert!(matches!(
+            err,
+            Error::Validation {
+                op: "lu_solve_prepared",
+                source: ValidationError::InvalidArgument { .. },
+            }
+        ));
+
+        // A singular packed factor is rejected even when the RHS is zero-extent.
+        let singular = f64_tensor(vec![2, 2], vec![0.0, 0.0, 0.0, 4.0]);
+        let zero_b = f64_tensor(vec![2, 0], Vec::new());
+        assert!(backend
+            .lu_solve_prepared(&a, &singular, &factors.pivots, &zero_b, false, false)
+            .is_err());
+    });
+}
+
+#[test]
+fn full_piv_lu_solve_validates_rhs_before_zero_dim_fast_path() {
+    let mut backend = tenferro_cpu::CpuEngine::serial();
+    support::with_cpu_linalg(&mut backend, |backend| {
+        let a = f64_tensor(vec![2, 2], vec![2.0, 0.0, 0.0, 4.0]);
+        let b = f64_tensor(vec![3, 0], Vec::new());
+        let err = backend.full_piv_lu_solve(&a, &b, false).unwrap_err();
+        assert!(matches!(
+            err,
+            Error::Validation {
+                op: "full_piv_lu_solve",
+                source: ValidationError::ShapeMismatch { .. },
+            }
+        ));
+    });
+}
+
+#[test]
 fn cpu_lu_solve_prepared_rejects_rank_less_than_two() {
     let mut backend = tenferro_cpu::CpuEngine::serial();
     support::with_cpu_linalg(&mut backend, |backend| {

@@ -893,7 +893,7 @@ pub(crate) fn full_piv_lu_truncated<T: FaerLinalg>(
 /// Validate a batched binary solve: square `A`, an `n`-row matrix RHS, and equal batch shapes.
 ///
 /// Returns `(n, nrhs, batch shape)`.
-fn solve_shapes<'s>(
+pub(crate) fn solve_shapes<'s>(
     op: &'static str,
     a_shape: &'s [usize],
     b_shape: &'s [usize],

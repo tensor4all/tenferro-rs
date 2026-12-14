@@ -136,14 +136,19 @@ fn test_linalg_returns_errors_for_unsupported_dtypes() {
 }
 
 #[test]
-fn test_solve_zero_dim_rhs_returns_zeros() {
+fn test_solve_rejects_zero_dim_rhs_with_mismatched_rows() {
     let mut backend = tenferro_cpu::CpuEngine::serial();
     let a = Tensor::from_typed::<f64>(
         TypedTensor::from_vec_col_major(vec![2, 2], vec![1.0, 0.0, 0.0, 1.0]).unwrap(),
     );
+    // A zero-extent RHS with rows 0 != n = 2 is invalid input; the zero-size
+    // return must not accept it silently.
     let b = Tensor::from_typed::<f64>(TypedTensor::from_vec_col_major(vec![0], vec![]).unwrap());
-    let x = with_cpu_linalg(&mut backend, |backend| backend.solve(&a, &b)).unwrap();
-    assert_eq!(x.shape(), &[0]);
+    let err = with_cpu_linalg(&mut backend, |backend| backend.solve(&a, &b)).unwrap_err();
+    assert!(
+        matches!(err, tenferro_tensor::Error::Validation { .. }),
+        "got {err:?}"
+    );
 }
 
 #[test]
