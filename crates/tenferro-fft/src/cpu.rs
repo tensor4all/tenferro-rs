@@ -35,8 +35,8 @@ use crate::{
 use num_complex::Complex;
 use num_traits::{Float, FromPrimitive};
 use std::mem::MaybeUninit;
-use tenferro_cpu::linalg_interop::{BufferPool, PoolScalar, PooledUninitOutput};
 use tenferro_cpu::CpuEngine;
+use tenferro_cpu::{BufferPool, PoolScalar, UninitOutput};
 use tenferro_tensor::{
     AllocationDomainId, DeviceKind, HostAccessError, MemoryKind, Placement,
     SharedTensorAllocationDomain, Tensor, TensorRead, TensorScalar, TensorStructural, TensorView,
@@ -900,7 +900,7 @@ where
     Complex<T>: PoolScalar,
 {
     let shape = output_shape(in_shape, spec)?;
-    let mut output = PooledUninitOutput::<T>::new(buffers, shape)?;
+    let mut output = UninitOutput::<T>::new(buffers, shape)?;
     transform_r2r_real_into(
         input,
         in_shape,
@@ -911,7 +911,7 @@ where
         exec,
     )?;
     // SAFETY: successful execution initializes every output element and joins writers.
-    unsafe { output.assume_init_recycled() }
+    unsafe { output.assume_init() }
 }
 
 fn pooled_r2r_complex<T: CachedFftPlanScalar + PoolScalar>(
@@ -926,7 +926,7 @@ where
     Complex<T>: PoolScalar,
 {
     let shape = output_shape(in_shape, spec)?;
-    let mut output = PooledUninitOutput::<Complex<T>>::new(buffers, shape)?;
+    let mut output = UninitOutput::<Complex<T>>::new(buffers, shape)?;
     transform_r2r_complex_into(
         input,
         in_shape,
@@ -937,7 +937,7 @@ where
         exec,
     )?;
     // SAFETY: successful execution initializes every output element and joins writers.
-    unsafe { output.assume_init_recycled() }
+    unsafe { output.assume_init() }
 }
 
 fn transform_r2r_real_into<T: CachedFftPlanScalar + PoolScalar>(
@@ -1100,7 +1100,7 @@ where
     Complex<T>: PoolScalar,
 {
     let shape = output_shape(in_shape, spec)?;
-    let mut output = PooledUninitOutput::<O>::new(buffers, shape)?;
+    let mut output = UninitOutput::<O>::new(buffers, shape)?;
     transform_into(
         input,
         in_shape,
@@ -1112,7 +1112,7 @@ where
         exec,
     )?;
     // SAFETY: successful execution initializes the complete output and joins writers.
-    unsafe { output.assume_init_recycled() }
+    unsafe { output.assume_init() }
 }
 
 fn validate_into_destination(

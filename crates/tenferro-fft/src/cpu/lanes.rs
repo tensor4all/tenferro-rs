@@ -9,8 +9,8 @@ use crate::{FftNorm, FftOperation};
 use num_complex::Complex;
 use num_traits::Zero;
 use std::{marker::PhantomData, mem::MaybeUninit};
-use tenferro_cpu::linalg_interop::{BufferPool, PoolScalar};
 use tenferro_cpu::threadteam::Exec;
+use tenferro_cpu::{BufferPool, PoolScalar};
 
 /// Disjoint per-job lane buffers, shared by the forked jobs.
 ///

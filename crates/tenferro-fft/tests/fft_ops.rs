@@ -246,7 +246,7 @@ fn fft_cpu_output_buffers_avoid_zero_fill_but_keep_lane_padding() {
         "FFT CPU real output buffers are fully overwritten and should not be zero-filled"
     );
     let lanes = include_str!("../src/cpu/lanes.rs");
-    assert!(source.contains("PooledUninitOutput::<O>::new"));
+    assert!(source.contains("UninitOutput::<O>::new"));
     assert!(
         lanes.contains("lane_storage[copy_len..].fill(MaybeUninit::new(Complex::zero()))")
             && lanes.contains("// INVARIANT: only missing input positions are padding"),

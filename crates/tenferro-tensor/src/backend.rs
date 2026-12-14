@@ -59,20 +59,35 @@ fn read_tensor<'a>(op: &'static str, input: TensorRead<'a>) -> crate::Result<&'a
 
 /// Return the owned tensor behind `input`, or the read-boundary error for a borrowed view.
 ///
-/// This is the read-half default a backend receives when it implements only the
-/// one-shot form of an operation: an owned tensor is delegated to the one-shot
-/// method, and a borrowed view is rejected with [`Error::Unsupported`] instead
-/// of being silently materialized.
+/// This is the read-half helper a backend or extension receives when it
+/// implements only the owned-tensor form of an operation: an owned tensor is
+/// returned directly, and a borrowed view is rejected with
+/// [`Error::Unsupported`] instead of being silently materialized.
 ///
-/// Issue #1926 makes the `_read` halves required, so an implementor that relied
-/// on the previous default reproduces it by calling this function:
+/// # Errors
 ///
-/// ```text
-/// fn reduce_sum_read(&mut self, input: TensorRead<'_>, axes: &[usize]) -> Result<Tensor> {
-///     self.reduce_sum(read_owned_tensor("reduce_sum", input)?, axes)
-/// }
+/// Returns [`Error::Unsupported`] naming `op` when `input` is a borrowed
+/// [`TensorView`] rather than an owned [`Tensor`].
+///
+/// # Examples
+///
+/// ```rust
+/// use tenferro_tensor::backend::read_owned_tensor;
+/// use tenferro_tensor::{ErrorKind, Tensor, TensorRead, TensorView, TypedTensor};
+///
+/// let owned = Tensor::from_vec_col_major(vec![2], vec![1.0_f64, 2.0])?;
+/// let borrowed = read_owned_tensor("reduce_sum", TensorRead::from_tensor(&owned))?;
+/// assert_eq!(borrowed.shape(), &[2]);
+///
+/// let typed = TypedTensor::from_vec_col_major(vec![2], vec![1.0_f64, 2.0])?;
+/// let err = read_owned_tensor(
+///     "reduce_sum",
+///     TensorRead::from_view(TensorView::F64(typed.as_view())),
+/// )
+/// .unwrap_err();
+/// assert_eq!(err.kind(), ErrorKind::Unsupported);
+/// # Ok::<(), tenferro_tensor::Error>(())
 /// ```
-#[doc(hidden)]
 pub fn read_owned_tensor<'a>(op: &'static str, input: TensorRead<'a>) -> crate::Result<&'a Tensor> {
     read_tensor(op, input)
 }
@@ -588,12 +603,69 @@ pub fn dot_general_accum_via_temp<B: TensorDot + ?Sized>(
     accumulate_dot_result_into(&dot, accumulation, &mut out)
 }
 
-#[doc(hidden)]
+/// Accumulate a host contraction result `dot` into `out` as `out = alpha * dot + beta * out`.
+///
+/// Backends and extension crates implementing destination-taking contraction
+/// operations (`dot_general_read_into_accum`, `einsum_into`) use this helper
+/// to apply BLAS-style `alpha`/`beta` scaling on compact or strided host
+/// destinations. When `beta == 0`, existing values in `out` are overwritten
+/// without reading them (so `NaN` values in `out` do not propagate).
+///
+/// # Errors
+///
+/// Returns [`Error::Validation`] with [`ValidationError::ShapeMismatch`] when
+/// `dot` and `out` have different shapes, [`ValidationError::DTypeMismatch`]
+/// when `dot`, `out`, or `accumulation` scalars disagree or use a dtype
+/// outside `F32`/`F64`/`C32`/`C64`, [`Error::RuntimeState`] when `dot` is not
+/// host-accessible, or [`Error::Validation`] with
+/// [`ValidationError::InvalidArgument`] when `out` cannot be written on host.
+///
+/// # Examples
+///
+/// ```rust
+/// use tenferro_tensor::backend::accumulate_dot_result_into;
+/// use tenferro_tensor::{ContractionScalar, DotGeneralAccumulation, Tensor, TensorWrite};
+///
+/// let dot = Tensor::from_vec_col_major(vec![2], vec![2.0_f64, 3.0])?;
+/// let mut out = Tensor::from_vec_col_major(vec![2], vec![10.0_f64, 20.0])?;
+/// let mut write = TensorWrite::from_tensor(&mut out);
+/// accumulate_dot_result_into(
+///     &dot,
+///     DotGeneralAccumulation {
+///         lhs_conj: false,
+///         rhs_conj: false,
+///         alpha: ContractionScalar::F64(2.0),
+///         beta: ContractionScalar::F64(0.5),
+///     },
+///     &mut write,
+/// )?;
+/// assert_eq!(out.as_slice::<f64>()?, &[9.0, 16.0]);
+/// # Ok::<(), tenferro_tensor::Error>(())
+/// ```
 pub fn accumulate_dot_result_into(
     dot: &Tensor,
     accumulation: DotGeneralAccumulation,
     out: &mut TensorWrite<'_>,
 ) -> crate::Result<()> {
+    if out.shape() != dot.shape() {
+        return Err(validation(
+            "dot_general",
+            ShapeMismatch::ExpectedActual {
+                expected: dot.shape().iter().copied().collect(),
+                actual: out.shape().iter().copied().collect(),
+            }
+            .into(),
+        ));
+    }
+    if out.dtype() != dot.dtype() {
+        return Err(validation(
+            "dot_general",
+            ValidationError::DTypeMismatch {
+                expected: dot.dtype(),
+                actual: out.dtype(),
+            },
+        ));
+    }
     macro_rules! dispatch {
         ($variant:ident, $ty:ty) => {
             if dot.dtype() == <$ty as crate::TensorScalar>::dtype() {
@@ -604,18 +676,35 @@ pub fn accumulate_dot_result_into(
                         "dot_general",
                         ValidationError::DTypeMismatch {
                             expected: dot.dtype(),
-                            actual: accumulation.alpha.dtype(),
+                            actual: if accumulation.alpha.dtype() != dot.dtype() {
+                                accumulation.alpha.dtype()
+                            } else {
+                                accumulation.beta.dtype()
+                            },
                         },
                     ));
                 };
-                let dot = dot
-                    .as_typed::<$ty>()
-                    .expect("the dtype guard selects this arm");
+                let dot = dot.as_typed::<$ty>().ok_or_else(|| {
+                    validation(
+                        "dot_general",
+                        ValidationError::DTypeMismatch {
+                            expected: <$ty as crate::TensorScalar>::dtype(),
+                            actual: dot.dtype(),
+                        },
+                    )
+                })?;
                 match out {
                     TensorWrite::Tensor(out) => {
-                        let out = out
-                            .as_typed_mut::<$ty>()
-                            .expect("the dtype guard selects this arm");
+                        let actual_dtype = out.dtype();
+                        let out = out.as_typed_mut::<$ty>().ok_or_else(|| {
+                            validation(
+                                "dot_general",
+                                ValidationError::DTypeMismatch {
+                                    expected: <$ty as crate::TensorScalar>::dtype(),
+                                    actual: actual_dtype,
+                                },
+                            )
+                        })?;
                         let mut out = out.as_view_mut();
                         accumulate_typed(dot.as_slice()?, alpha, beta, &mut out)?;
                         return Ok(());

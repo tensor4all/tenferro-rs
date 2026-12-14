@@ -1,7 +1,7 @@
 //! Sealed scalar trait of the statically typed linear algebra methods.
 
 use num_complex::{Complex32, Complex64};
-use tenferro_cpu::linalg_interop::PoolScalar;
+use tenferro_cpu::PoolScalar;
 use tenferro_tensor::TensorScalar;
 
 /// Scalar types supported by statically typed linear algebra methods: `f32`, `f64`,
@@ -40,7 +40,7 @@ pub trait LinalgScalar: TensorScalar + private::Sealed {
 
 pub(crate) mod private {
     use tcontract_exec::Exec;
-    use tenferro_cpu::linalg_interop::BufferPool;
+    use tenferro_cpu::BufferPool;
     use tenferro_tensor::{TypedTensor, TypedTensorView};
 
     /// `(U, S, Vᴴ)` of the borrowed SVD entry.

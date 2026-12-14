@@ -16,7 +16,7 @@ use num_complex::Complex32;
 #[cfg(feature = "dtype-c64")]
 use num_complex::Complex64;
 use tcontract_exec::Exec;
-use tenferro_cpu::linalg_interop::{BufferPool, PoolScalar};
+use tenferro_cpu::{BufferPool, PoolScalar};
 use tenferro_tensor::{Error, Tensor, TypedTensor};
 
 /// A pooled compact copy of `source` carrying `source`'s placement.
