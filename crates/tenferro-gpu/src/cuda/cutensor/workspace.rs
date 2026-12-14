@@ -3,10 +3,10 @@
 //!
 //! **Lifetime.** A contraction borrows its workspace from the runtime's active device allocator
 //! when it runs and gives it back when it has been enqueued: [`run_with_workspace`] owns the
-//! buffer for exactly one launch and drops it afterwards. Under the default `CUmemoryPool`,
-//! dropping enqueues `cuMemFreeAsync` on the runtime's one stream after the `cutensorContract`
-//! that used it; under `TENFERRO_CUDA_ALLOCATOR=vmm`, dropping returns the block to
-//! `CachingAllocator`'s per-stream cache in stream order with no driver free. Either way, the
+//! buffer for exactly one launch and drops it afterwards. Under the default `vmm` allocator,
+//! dropping returns the block to `CachingAllocator`'s per-stream cache in stream order with no
+//! driver free; under `TENFERRO_CUDA_ALLOCATOR=pool`, dropping enqueues `cuMemFreeAsync` on the
+//! runtime's one stream after the `cutensorContract` that used it. Either way, the
 //! release is ordered after the launch and the active allocator can hand the bytes to the next
 //! call. The handle keeps no workspace between calls; only the plan cache (host-side cuTENSOR
 //! handles and the bytes each call of a plan borrows) outlives a call.
@@ -228,9 +228,10 @@ pub(crate) trait WorkspacePool {
 /// `launch` receives `None` for a zero-byte limit (the library takes a null workspace then), and
 /// otherwise a buffer of at least `bytes`, so a plan never runs against less than the limit it
 /// was created with. The buffer is dropped when `launch` returns, success or failure: in
-/// production that enqueues `cuMemFreeAsync` after the launch on the same stream under the
-/// default `CUmemoryPool`, or returns the block to `CachingAllocator`'s per-stream cache in
-/// stream order with no driver free under `TENFERRO_CUDA_ALLOCATOR=vmm`.
+/// production that returns the block to `CachingAllocator`'s per-stream cache in stream order
+/// with no driver free under the `vmm` allocator, or enqueues `cuMemFreeAsync` after the launch on
+/// the same stream under `TENFERRO_CUDA_ALLOCATOR=pool` or when a VMM-less device falls back to
+/// `CUmemoryPool` on the unset default path (see `RuntimePool` in `cuda/cutensor.rs`).
 ///
 /// # Errors
 ///
@@ -253,36 +254,52 @@ pub(crate) fn run_with_workspace<P: WorkspacePool, R>(
     result
 }
 
-/// Borrow `workspace_bytes` from `pool` first, allocate the contraction destination via
-/// `alloc_output`, run `launch` against `(workspace, &output)`, release the workspace on every
-/// exit path (including errors), and return `output` (#2998, #3030).
+/// Allocate the contraction's workspace and destination in largest-first order, run `launch`
+/// against `(workspace, &output)`, release the workspace on every exit path (including errors),
+/// and return `output` (#2998, #3030).
 ///
-/// Borrowing the transient workspace before allocating the long-lived output prevents a
-/// slightly-larger workspace (e.g. `8 GiB + 32 KiB` alongside an `8 GiB` output) from missing a
-/// front-split hole left by the output and forcing the caching allocator to extend a segment.
+/// - When `workspace_bytes > output_bytes` (e.g. `8 GiB + 32 KiB` workspace alongside an `8 GiB`
+///   output), borrowing the transient workspace before allocating the long-lived output prevents
+///   the smaller output from front-splitting a bounded hole just shy of the workspace and forcing
+///   the caching allocator to extend a segment.
+/// - When `workspace_bytes <= output_bytes` (e.g. `32 MiB` workspace alongside an `8 GiB`
+///   output), allocating the long-lived output before borrowing the transient workspace prevents
+///   the small workspace from landing at the head of a large free gap, shifting the long-lived
+///   output by `32 MiB`, and leaving the remainder `32 MiB` short of the next `8 GiB` allocation
+///   after the workspace is freed.
 ///
 /// # Errors
 ///
 /// `map_pool_error` on a workspace borrow refusal, an undersized workspace, or a `launch`
 /// failure, and `alloc_output`'s own error if allocating the destination fails. In every error
-/// case any borrowed workspace is dropped before returning.
-pub(crate) fn run_with_workspace_then_output<P: WorkspacePool, Out, E>(
+/// case any borrowed workspace and allocated output are dropped before returning.
+pub(crate) fn run_with_workspace_and_output<P: WorkspacePool, Out, E>(
     pool: &mut P,
     workspace_bytes: u64,
+    output_bytes: u64,
     alloc_output: impl FnOnce() -> Result<Out, E>,
     launch: impl FnOnce(Option<&P::Buffer>, &Out) -> Result<(), P::Error>,
     map_pool_error: impl FnOnce(P::Error) -> E,
 ) -> Result<Out, E> {
-    match run_with_workspace(pool, workspace_bytes, |workspace| {
-        let output = match alloc_output() {
-            Ok(output) => output,
-            Err(error) => return Ok(Err(error)),
-        };
-        launch(workspace, &output)?;
-        Ok(Ok(output))
-    }) {
-        Ok(result) => result,
-        Err(error) => Err(map_pool_error(error)),
+    if workspace_bytes > output_bytes {
+        match run_with_workspace(pool, workspace_bytes, |workspace| {
+            let output = match alloc_output() {
+                Ok(output) => output,
+                Err(error) => return Ok(Err(error)),
+            };
+            launch(workspace, &output)?;
+            Ok(Ok(output))
+        }) {
+            Ok(result) => result,
+            Err(error) => Err(map_pool_error(error)),
+        }
+    } else {
+        let output = alloc_output()?;
+        run_with_workspace(pool, workspace_bytes, |workspace| {
+            launch(workspace, &output)
+        })
+        .map_err(map_pool_error)?;
+        Ok(output)
     }
 }
 
