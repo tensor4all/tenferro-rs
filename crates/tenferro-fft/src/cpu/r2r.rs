@@ -530,3 +530,218 @@ where
     Complex::<T>::pool_release(buffers, complex_lanes);
     result
 }
+
+/// Exclusive mutable lane storage for an in-place R2R or DHT transform.
+pub(super) enum InPlaceBuffer<'a, T> {
+    Real(&'a mut [T]),
+    Complex(&'a mut [Complex<T>]),
+}
+
+enum InPlaceSlots<T> {
+    Real(JobSlots<T>),
+    Complex(JobSlots<Complex<T>>),
+}
+
+#[allow(clippy::too_many_arguments)]
+/// Execute a validated shape-preserving 1D R2R (DCT/DST I–IV) or DHT in place
+/// along `axis`.
+pub(super) fn execute_r2r_in_place<T>(
+    data: InPlaceBuffer<'_, T>,
+    shape: &[usize],
+    axis: usize,
+    operation: FftOperation,
+    norm: R2rNorm,
+    plans: &mut (impl FftPlanProvider + ?Sized),
+    buffers: &mut BufferPool,
+    #[cfg_attr(not(feature = "fftw"), allow(unused_mut))] mut exec: Exec<'_>,
+) -> tenferro_tensor::Result<()>
+where
+    T: CachedFftPlanScalar + PoolScalar,
+    Complex<T>: PoolScalar,
+{
+    let op_name = fft_op_name(operation);
+    let fft_len = shape[axis];
+    let emb_len = embedding_len(operation, fft_len)?;
+    let scale = r2r_scale::<T>(operation, norm, fft_len)?;
+
+    let layout = LaneLayout::new(shape, axis, fft_len)?;
+    let actual_len = match &data {
+        InPlaceBuffer::Real(values) => values.len(),
+        InPlaceBuffer::Complex(values) => values.len(),
+    };
+    if actual_len != layout.output_len {
+        return Err(tenferro_tensor::Error::invalid_argument(
+            op_name,
+            "buffer length",
+            "FFT buffer does not match validated lane coverage",
+        ));
+    }
+    if layout.lanes == 0 {
+        return Ok(());
+    }
+
+    // Exact bit-preserving fast path for length-1 DHT (preserves -0.0 and NaN bits).
+    if operation == FftOperation::Dht && fft_len == 1 {
+        return Ok(());
+    }
+
+    #[cfg(feature = "fftw")]
+    if plans.fftw().is_some() {
+        return fftw::execute_in_place(
+            data,
+            &layout,
+            fft_len,
+            operation,
+            scale,
+            plans,
+            buffers,
+            exec.reborrow(),
+        );
+    }
+
+    let plan = match cached_real_plan::<T, _>(plans, emb_len, true) {
+        RealPlan::Forward(plan) => plan,
+        RealPlan::Inverse(_) => {
+            return Err(tenferro_tensor::Error::Internal(
+                "forward real FFT plan cache returned an inverse plan".into(),
+            ));
+        }
+    };
+
+    let (stride, block, lanes, output_len) = (
+        layout.stride,
+        layout.in_block,
+        layout.lanes,
+        layout.output_len,
+    );
+    let budget = exec.budget().get();
+    let jobs = if output_len < MIN_PARALLEL_ELEMENTS {
+        1
+    } else {
+        budget.min(lanes)
+    };
+    let per_job = lanes.div_ceil(jobs);
+
+    let spectrum_len = emb_len / 2 + 1;
+    let scratch_len = plan.get_scratch_len();
+    let complex_job_len = spectrum_len.checked_add(scratch_len).ok_or_else(|| {
+        tenferro_tensor::Error::invalid_argument(op_name, "scratch length", "overflows usize")
+    })?;
+    let real_total = checked_mul(op_name, "parallel real lanes", jobs, emb_len)?;
+    let complex_total = checked_mul(op_name, "parallel complex lanes", jobs, complex_job_len)?;
+
+    let mut real_lanes = buffers.acquire_zeroed::<T>(real_total);
+    let mut complex_lanes = buffers.acquire_zeroed::<Complex<T>>(complex_total);
+
+    let data_slots = match data {
+        InPlaceBuffer::Real(values) => InPlaceSlots::Real(JobSlots(values.as_mut_ptr())),
+        InPlaceBuffer::Complex(values) => InPlaceSlots::Complex(JobSlots(values.as_mut_ptr())),
+    };
+
+    let forward = |input: &mut [T], output: &mut [Complex<T>], scratch: &mut [Complex<T>]| {
+        plan.process_with_scratch(input, output, scratch)
+            .map_err(|error| {
+                tenferro_tensor::Error::runtime_state(
+                    op_name,
+                    format!("R2R/DHT real-FFT plan rejected the lane buffers: {error}"),
+                )
+            })
+    };
+
+    let run = |job: usize,
+               emb_buf: &mut [T],
+               complex_storage: &mut [Complex<T>]|
+     -> tenferro_tensor::Result<()> {
+        let (spectrum, scratch) = complex_storage.split_at_mut(spectrum_len);
+        let start = job * per_job;
+        let end = start.saturating_add(per_job).min(lanes);
+        if start >= end {
+            return Ok(());
+        }
+        let mut outer_index = start / stride;
+        let mut inner = start % stride;
+        let mut base = outer_index * block + inner;
+        for _ in start..end {
+            match &data_slots {
+                InPlaceSlots::Real(slots) => {
+                    fill_embedding(operation, fft_len, fft_len, emb_buf, |j| {
+                        // SAFETY: each lane owns indices `base + j * stride`; all lanes are disjoint.
+                        unsafe { *slots.at(base + j * stride) }
+                    });
+                    forward(emb_buf, spectrum, scratch)?;
+                    for (k, offset) in (0..fft_len).zip((base..).step_by(stride)) {
+                        let raw = extract_from_spectrum(operation, fft_len, spectrum, k);
+                        let val = if scale == T::one() { raw } else { raw * scale };
+                        // SAFETY: each lane owns indices `base + k * stride`; all lanes are disjoint.
+                        unsafe { *slots.at(offset) = val };
+                    }
+                }
+                InPlaceSlots::Complex(slots) => {
+                    fill_embedding(operation, fft_len, fft_len, emb_buf, |j| {
+                        // SAFETY: each lane owns indices `base + j * stride`; all lanes are disjoint.
+                        unsafe { (*slots.at(base + j * stride)).re }
+                    });
+                    forward(emb_buf, spectrum, scratch)?;
+                    for (k, offset) in (0..fft_len).zip((base..).step_by(stride)) {
+                        let raw = extract_from_spectrum(operation, fft_len, spectrum, k);
+                        let val = if scale == T::one() { raw } else { raw * scale };
+                        // SAFETY: each lane owns indices `base + k * stride`; all lanes are disjoint.
+                        unsafe { (*slots.at(offset)).re = val };
+                    }
+                    fill_embedding(operation, fft_len, fft_len, emb_buf, |j| {
+                        // SAFETY: each lane owns indices `base + j * stride`; all lanes are disjoint.
+                        unsafe { (*slots.at(base + j * stride)).im }
+                    });
+                    forward(emb_buf, spectrum, scratch)?;
+                    for (k, offset) in (0..fft_len).zip((base..).step_by(stride)) {
+                        let raw = extract_from_spectrum(operation, fft_len, spectrum, k);
+                        let val = if scale == T::one() { raw } else { raw * scale };
+                        // SAFETY: each lane owns indices `base + k * stride`; all lanes are disjoint.
+                        unsafe { (*slots.at(offset)).im = val };
+                    }
+                }
+            }
+            inner += 1;
+            if inner == stride {
+                inner = 0;
+                outer_index += 1;
+                base = outer_index * block;
+            } else {
+                base += 1;
+            }
+        }
+        Ok(())
+    };
+
+    let result = if jobs == 1 {
+        run(0, &mut real_lanes, &mut complex_lanes)
+    } else {
+        let real_slots = JobSlots(real_lanes.as_mut_ptr());
+        let complex_slots = JobSlots(complex_lanes.as_mut_ptr());
+        let first_error = std::sync::Mutex::new(None);
+        exec.fork(jobs, |job, _child| {
+            // SAFETY: each job owns a disjoint range of each pooled slab.
+            let outcome = run(
+                job,
+                unsafe { real_slots.slice(job * emb_len, emb_len) },
+                unsafe { complex_slots.slice(job * complex_job_len, complex_job_len) },
+            );
+            if let Err(error) = outcome {
+                first_error
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .get_or_insert(error);
+            }
+        });
+        match first_error
+            .into_inner()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+        {
+            Some(error) => Err(error),
+            None => Ok(()),
+        }
+    };
+    T::pool_release(buffers, real_lanes);
+    Complex::<T>::pool_release(buffers, complex_lanes);
+    result
+}

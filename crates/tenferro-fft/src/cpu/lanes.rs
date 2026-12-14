@@ -9,8 +9,8 @@ use crate::{FftNorm, FftOperation};
 use num_complex::Complex;
 use num_traits::Zero;
 use std::{marker::PhantomData, mem::MaybeUninit};
-use tenferro_cpu::linalg_interop::{BufferPool, PoolScalar};
 use tenferro_cpu::threadteam::Exec;
+use tenferro_cpu::{BufferPool, PoolScalar};
 
 /// Disjoint per-job lane buffers, shared by the forked jobs.
 ///
@@ -30,6 +30,13 @@ impl<T> JobSlots<T> {
     pub(super) unsafe fn slice(&self, start: usize, len: usize) -> &mut [T] {
         // SAFETY: the caller proves range bounds and exclusive access.
         unsafe { std::slice::from_raw_parts_mut(self.0.add(start), len) }
+    }
+
+    /// # Safety
+    /// `index` must be in bounds and exclusive to this job.
+    pub(super) unsafe fn at(&self, index: usize) -> *mut T {
+        // SAFETY: the caller proves index bounds and exclusive access.
+        unsafe { self.0.add(index) }
     }
 }
 

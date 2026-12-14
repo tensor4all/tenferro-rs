@@ -5,7 +5,7 @@
 //! the transient spectrum of a complex input are leased from the caller's `buffers`.
 
 use tcontract_exec::Exec;
-use tenferro_cpu::linalg_interop::BufferPool;
+use tenferro_cpu::BufferPool;
 use tenferro_tensor::{TypedTensor, TypedTensorView};
 use tlinalg::Op;
 

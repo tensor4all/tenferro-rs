@@ -555,7 +555,7 @@ impl ConcreteEinsumPlan {
     }
 
     /// The prepared binary-dot plan when `execute*` may skip the contraction
-    /// tree: operands in written order, same dtype (see
+    /// tree: operands in written or swapped order, same dtype (see
     /// `binary_dot_shortcut_plan`). The input count and metadata are validated
     /// by the caller before this is used.
     fn binary_dot_shortcut(&self) -> Option<&crate::binary_dot::BinaryDotPlan> {
@@ -563,8 +563,7 @@ impl ConcreteEinsumPlan {
         let [lhs, rhs] = self.inputs.as_slice() else {
             return None;
         };
-        (plan.operand_order == BinaryDotOperandOrder::Original && lhs.dtype == rhs.dtype)
-            .then_some(plan)
+        (lhs.dtype == rhs.dtype).then_some(plan)
     }
 
     fn prepare_subscripts_internal(

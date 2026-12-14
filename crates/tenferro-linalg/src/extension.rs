@@ -3,9 +3,10 @@ use std::hash::{Hash, Hasher};
 use std::sync::Arc;
 
 use tenferro_cpu::with_cpu_engine;
-use tenferro_extension_macros::define_extension_runtime;
-use tenferro_ops::SymDim;
-use tenferro_runtime::extension::ExtensionOp;
+use tenferro_runtime::extension::{
+    define_extension_runtime, ExtensionAliasDeclaration, ExtensionEffectDeclaration, ExtensionOp,
+    ExtensionShapeContext, SymDim,
+};
 use tenferro_tensor::{DType, Engine, Error, ErrorKind, Tensor, TensorRead};
 
 #[cfg(feature = "cuda")]
@@ -353,12 +354,12 @@ impl ExtensionOp for LinalgExtensionOp {
         self.op.output_count()
     }
 
-    fn semantic_effects(&self) -> tenferro_ops::ext_op::ExtensionEffectDeclaration<'_> {
-        tenferro_ops::ext_op::ExtensionEffectDeclaration::Declared(&[])
+    fn semantic_effects(&self) -> ExtensionEffectDeclaration<'_> {
+        ExtensionEffectDeclaration::Declared(&[])
     }
 
-    fn semantic_aliases(&self) -> tenferro_ops::ext_op::ExtensionAliasDeclaration<'_> {
-        tenferro_ops::ext_op::ExtensionAliasDeclaration::AllFresh
+    fn semantic_aliases(&self) -> ExtensionAliasDeclaration<'_> {
+        ExtensionAliasDeclaration::AllFresh
     }
 
     fn prune_outputs(&self, live_outputs: &[bool]) -> Option<Arc<dyn ExtensionOp>> {
@@ -398,7 +399,7 @@ impl ExtensionOp for LinalgExtensionOp {
 
     fn infer_output_meta(
         &self,
-        ctx: &mut tenferro_ops::ExtensionShapeContext<'_>,
+        ctx: &mut ExtensionShapeContext<'_>,
     ) -> tenferro_tensor::Result<Vec<(DType, Vec<SymDim>)>> {
         let input_dtypes = (0..self.input_count())
             .map(|input| ctx.input_dtype(input))

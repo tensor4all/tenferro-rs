@@ -889,6 +889,7 @@ host	tenferro-einsum	tensordot::tests::validate_traced_contract_dims_allows_symb
 host	tenferro-einsum	tests::binary_dot_shortcut_tests::shortcut_declines_mixed_dtypes_and_agrees_with_tree_path
 host	tenferro-einsum	tests::binary_dot_shortcut_tests::shortcut_matches_tree_path_bitwise_f64_and_c64
 host	tenferro-einsum	tests::binary_dot_shortcut_tests::shortcut_typed_entry_matches_tree_path_bitwise
+host	tenferro-einsum	tests::binary_dot_shortcut_tests::swapped_binary_dot_avoids_transpose_read_and_matches_reference
 host	tenferro-einsum	tests::builder_tests::builder_axis_vec_stays_inline_for_common_rank
 host	tenferro-einsum	tests::builder_tests::builder_reports_missing_output_label_instead_of_panicking
 host	tenferro-einsum	tests::builder_tests::graph_batched_chain_avoids_intermediate_transpose
@@ -936,7 +937,11 @@ host	tenferro-einsum	typed_eager_tests::typed_einsum_preserves_typed_parser_sour
 host	tenferro-einsum	typed_eager_tests::typed_einsum_reports_dtype_mismatch_from_backend_result
 host	tenferro-einsum	util::tests::label_occurrence_mapping_uses_each_target_axis_once
 host	tenferro-einsum	api::tests::gristmill::mp3_default_and_explicit_replay
+host	tenferro-einsum	api::tests::gristmill::mp3_default_and_explicit_replay_f32
 host	tenferro-einsum	api::tests::gristmill::mp3_default_is_stable_across_processes
+host	tenferro-einsum	api::tests::gristmill::mp3_explicit_replay_reproduces_order_on_non_dyadic_inputs
+host	tenferro-einsum	api::tests::gristmill::mp3_thread_scheduling_invariance
+host	tenferro-einsum	api::tests::gristmill::nary_operand_permutation_invariance
 host	tenferro-einsum	api::tests::registry::a_traced_input_from_another_trace_is_refused
 host	tenferro-einsum	api::tests::registry::an_invalid_spec_has_one_kind_and_cause_on_every_layer
 host	tenferro-einsum	api::tests::registry::api_docs_are_current
@@ -1323,9 +1328,11 @@ gpu	tenferro-gpu	cuda::cutensor::tests::a_contraction_gives_its_workspace_back_t
 gpu	tenferro-gpu	cuda::cutensor::tests::without_a_recommendation_the_plan_takes_the_minimum_and_records_why
 gpu	tenferro-gpu	cuda::cutensor::tests::with_a_recommendation_that_fits_no_plan_falls_back
 gpu	tenferro-gpu	cuda::cutensor::tests::with_the_caching_allocator_tensors_and_workspaces_share_it_and_are_reused
-# #3030: the TENFERRO_CUDA_ALLOCATOR switch, trace formatting, and CachingAllocator storage tests.
-host	tenferro-gpu	cuda::vmm::tests::the_old_pool_stays_the_default_and_only_vmm_selects_the_caching_allocator
+# #3030: the TENFERRO_CUDA_ALLOCATOR switch, VMM fallback, trace formatting, and CachingAllocator storage tests.
+host	tenferro-gpu	cuda::vmm::tests::vmm_is_the_default_pool_opts_out_and_unknown_values_are_refused
+host	tenferro-gpu	cuda::vmm::tests::allocator_resolution_covers_vmm_fallback_pool_and_typo_rows
 host	tenferro-gpu	cuda::vmm::tests::caching_allocator_stats_format_names_every_counter
+gpu	tenferro-gpu	cuda::vmm::tests::default_allocator_opens_caching_allocator_when_device_supports_vmm
 gpu	tenferro-gpu	cuda::vmm::tests::tensor_storage_uses_the_caching_allocator_and_reuses_freed_blocks
 gpu	tenferro-gpu	cuda::vmm::tests::tensor_blocks_split_and_coalesce_in_the_caching_allocator
 host	tenferro-gpu	cuda::cutensor::workspace::tests::a_call_borrows_runs_and_releases_in_that_order_and_keeps_nothing
@@ -1347,6 +1354,7 @@ host	tenferro-gpu	cuda::cutensor::workspace::tests::without_a_reported_requireme
 host	tenferro-gpu	cuda::cutensor::workspace::tests::the_requirement_is_what_the_launch_runs_against_and_what_the_pool_hands_out
 host	tenferro-gpu	cuda::cutensor::workspace::tests::workspace_is_borrowed_before_output_allocation_and_released_on_every_exit_path
 host	tenferro-gpu	cuda::cutensor::workspace::tests::workspace_first_keeps_32kib_short_hole_and_step159_trace_flat
+host	tenferro-gpu	cuda::cutensor::workspace::tests::small_workspace_reserves_large_output_first_avoiding_gap_offset
 host	tenferro-gpu	cuda::pool_trace::tests::a_step_that_hands_memory_back_reports_a_negative_delta
 host	tenferro-gpu	cuda::pool_trace::tests::an_empty_trace_has_no_peak_and_says_so
 host	tenferro-gpu	cuda::pool_trace::tests::an_unreadable_device_memory_shows_as_not_available_rather_than_a_number
@@ -2209,6 +2217,10 @@ host	tenferro-fft::fft_in_place	shape_option_equal_to_the_extents_is_accepted
 host	tenferro-fft::fft_in_place	unselected_zero_extent_is_a_validated_no_op
 host	tenferro-fft::fft_in_place	wrong_dtype_rank_zero_and_strided_views_are_rejected_unchanged
 host	tenferro-fft::fft_in_place	contiguous_axis_in_place_matches_fft_into_and_round_trips
+host	tenferro-fft::fft_in_place	r2r_and_dht_in_place_match_direct_formulas_and_into_across_dtypes_and_axes
+host	tenferro-fft::fft_in_place	r2r_and_dht_in_place_offset_views_with_sentinels_and_parallel_jobs
+host	tenferro-fft::fft_in_place	r2r_and_dht_in_place_length_one_and_empty_batches
+host	tenferro-fft::fft_in_place	r2r_and_dht_in_place_validation_and_unsupported_leave_data_unchanged
 host	tenferro-fft::in_place_allocations	multi_axis_in_place_allocates_no_grid_sized_buffer
 host	tenferro-fft	provider::tests::in_place_fft_on_a_non_cpu_engine_is_unsupported_and_leaves_data_unchanged
 host	tenferro-fft::fft_into	same_device_foreign_domain_is_rejected_before_backend_dispatch

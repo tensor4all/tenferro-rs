@@ -1,10 +1,7 @@
 mod saved_solve;
 
-use tenferro_ops::ext_op::invoke_extension_shape_inference;
-
-use tenferro_ops::SymDim;
-
-use tenferro_runtime::extension::ExtensionOp;
+use tenferro_runtime::extension::{infer_extension_output_meta, ExtensionOp};
+use tenferro_runtime::{DimExpr, Error as RuntimeError};
 
 use tenferro_tensor::{DType, Error, Tensor};
 
@@ -201,62 +198,57 @@ fn read_capable_extension_ops_dispatch_before_owned_fallback() {
 fn infer_output_meta_returns_error_on_input_count_mismatch() {
     let op = LinalgExtensionOp::new(LinalgOp::Cholesky);
 
-    let err = invoke_extension_shape_inference(&op, &[], &[]).unwrap_err();
+    let err = infer_extension_output_meta(&op, &[], &[]).unwrap_err();
 
     assert!(matches!(
         err,
-        Error::Validation {
+        RuntimeError::TensorRuntime(Error::Validation {
             op: "extension",
             source,
-        } if source.to_string().contains(LINALG_EXTENSION_FAMILY_ID)
+        }) if source.to_string().contains(LINALG_EXTENSION_FAMILY_ID)
     ));
 }
 
 #[test]
 fn compact_qr_metadata_enforces_state_and_factor_invariants() {
-    let packed = [SymDim::from(4), SymDim::from(3)];
-    let coeff = [SymDim::from(3)];
+    let packed = [DimExpr::Const(4), DimExpr::Const(3)];
+    let coeff = [DimExpr::Const(3)];
     let thin_q = LinalgExtensionOp::new(LinalgOp::HouseholderQrThinQ {
         gauge: QrGauge::PositiveDiagonal,
     });
     let inferred =
-        invoke_extension_shape_inference(&thin_q, &[DType::F64, DType::F64], &[&packed, &coeff])
+        infer_extension_output_meta(&thin_q, &[DType::F64, DType::F64], &[&packed, &coeff])
             .unwrap();
-    assert_eq!(
-        inferred.output_metas[0].1,
-        vec![SymDim::from(4), SymDim::from(3)]
-    );
+    assert_eq!(inferred[0].1, vec![DimExpr::Const(4), DimExpr::Const(3)]);
 
-    let bad_coeff = [SymDim::from(2)];
-    assert!(invoke_extension_shape_inference(
+    let bad_coeff = [DimExpr::Const(2)];
+    assert!(infer_extension_output_meta(
         &thin_q,
         &[DType::F64, DType::F64],
         &[&packed, &bad_coeff],
     )
     .is_err());
 
-    let q = [SymDim::from(4), SymDim::from(2)];
-    let bad_r = [SymDim::from(3), SymDim::from(3)];
+    let q = [DimExpr::Const(4), DimExpr::Const(2)];
+    let bad_r = [DimExpr::Const(3), DimExpr::Const(3)];
     let from_factors = LinalgExtensionOp::new(LinalgOp::HouseholderQrFromFactors);
-    assert!(invoke_extension_shape_inference(
-        &from_factors,
-        &[DType::F64, DType::F64],
-        &[&q, &bad_r],
-    )
-    .is_err());
+    assert!(
+        infer_extension_output_meta(&from_factors, &[DType::F64, DType::F64], &[&q, &bad_r],)
+            .is_err()
+    );
 
-    let bad_block = [SymDim::from(3), SymDim::from(1)];
+    let bad_block = [DimExpr::Const(3), DimExpr::Const(1)];
     let append = LinalgExtensionOp::new(LinalgOp::HouseholderQrAppend);
-    assert!(invoke_extension_shape_inference(
+    assert!(infer_extension_output_meta(
         &append,
         &[DType::F64, DType::F64, DType::F64],
-        &[&q, &[SymDim::from(2)], &bad_block],
+        &[&q, &[DimExpr::Const(2)], &bad_block],
     )
     .is_err());
 
-    let block_tangent = [SymDim::from(4), SymDim::from(1)];
+    let block_tangent = [DimExpr::Const(4), DimExpr::Const(1)];
     let append_tangent = LinalgExtensionOp::new(LinalgOp::HouseholderQrAppendTangent);
-    assert!(invoke_extension_shape_inference(
+    assert!(infer_extension_output_meta(
         &append_tangent,
         &[DType::F64; 4],
         &[&q, &block_tangent, &q, &bad_block],

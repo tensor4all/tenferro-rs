@@ -12,7 +12,7 @@
 use core::mem::MaybeUninit;
 
 use tcontract_exec::Exec;
-use tenferro_cpu::linalg_interop::BufferPool;
+use tenferro_cpu::BufferPool;
 use tenferro_tensor::{TypedTensorView, TypedTensorViewMut};
 use tlinalg::Op;
 

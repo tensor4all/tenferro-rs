@@ -21,7 +21,7 @@ use tenferro_cpu::same_variant_pair;
 use super::linalg::HostView;
 use num_complex::{Complex32, Complex64};
 use tcontract_exec::Exec;
-use tenferro_cpu::linalg_interop::BufferPool;
+use tenferro_cpu::BufferPool;
 use tenferro_cpu::CpuEngine;
 use tenferro_tensor::{
     validate::validate_nonsingular_u, AllocationDomainId, DType, Error, Host, HostAccessError,

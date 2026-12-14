@@ -1,7 +1,7 @@
 use super::*;
 use crate::FftPlanCache;
 use num_complex::Complex64;
-use tenferro_cpu::linalg_interop::BufferPool;
+use tenferro_cpu::BufferPool;
 
 #[test]
 fn impulse_reference_covers_borrowed_and_consuming_lane_modes() {

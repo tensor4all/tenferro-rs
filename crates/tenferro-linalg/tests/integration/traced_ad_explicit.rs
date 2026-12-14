@@ -9,8 +9,9 @@ use tenferro_tensor::AxisVec;
 
 use tenferro_ad::AdContext;
 use tenferro_linalg::TracedLinalgOps;
-use tenferro_ops::std_tensor_op::StdTensorOp;
-use tenferro_runtime::{DType, Error, GraphCompiler, Tensor, TraceContext, TracedTensor};
+use tenferro_runtime::{
+    DType, Error, GraphCompiler, StdTensorOp, Tensor, TraceContext, TracedTensor,
+};
 use tenferro_tensor::{Error as TensorError, TypedTensor};
 
 use super::support;

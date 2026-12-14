@@ -135,7 +135,7 @@
 //!
 //! ```rust
 //! # fn main() -> Result<(), Box<dyn std::error::Error>> {
-//! use tenferro_cpu::{linalg_interop::BufferPool, CpuEngine, Pool};
+//! use tenferro_cpu::{BufferPool, CpuEngine, Pool};
 //! use tenferro_linalg::LinalgOps;
 //! use tenferro_tensor::TypedTensor;
 //!

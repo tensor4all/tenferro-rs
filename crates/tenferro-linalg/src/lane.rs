@@ -19,7 +19,7 @@
 //! engine route applies, to the same erased outputs, so the results are identical to it.
 
 use tcontract_exec::Exec;
-use tenferro_cpu::linalg_interop::BufferPool;
+use tenferro_cpu::BufferPool;
 use tenferro_cpu::{with_borrowed_cpu_engine, with_materialized_tensor_read};
 use tenferro_tensor::{Engine, Tensor, TensorRead, TensorView, TypedTensorView};
 

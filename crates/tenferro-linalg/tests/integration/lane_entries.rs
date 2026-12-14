@@ -12,7 +12,7 @@
 use std::error::Error as _;
 
 use num_complex::{Complex32, Complex64};
-use tenferro_cpu::{linalg_interop::BufferPool, CpuEngine};
+use tenferro_cpu::{BufferPool, CpuEngine};
 use tenferro_linalg::{
     EighBatchPolicy, EighGauge, EighOptions, LinalgOps, LinalgScalar, Svd, SvdGauge, SvdOptions,
     SvdShape,

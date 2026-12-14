@@ -512,7 +512,7 @@ const BORROWED_ENTRY_CEILINGS: &[(&str, usize)] = &[
 
 #[test]
 fn borrowed_entries_keep_their_steady_state_allocation_counts() {
-    use tenferro_cpu::linalg_interop::BufferPool;
+    use tenferro_cpu::BufferPool;
     use tenferro_linalg::{SvdOptions, SvdShape};
     use tenferro_tensor::TensorRead;
 

@@ -67,8 +67,7 @@ impl std::fmt::Debug for BorrowedCpuEngine<'_, '_> {
 /// # Examples
 ///
 /// ```
-/// use tenferro_cpu::linalg_interop::BufferPool;
-/// use tenferro_cpu::{with_borrowed_cpu_engine, CpuEngine};
+/// use tenferro_cpu::{with_borrowed_cpu_engine, BufferPool, CpuEngine};
 /// use tenferro_tensor::Engine;
 ///
 /// let mut engine = CpuEngine::serial();
@@ -576,8 +575,7 @@ impl CpuEngine {
     /// # Examples
     ///
     /// ```
-    /// use tenferro_cpu::linalg_interop::BufferPool;
-    /// use tenferro_cpu::{CpuEngine, Pool};
+    /// use tenferro_cpu::{BufferPool, CpuEngine, Pool};
     ///
     /// let pool = Pool::builder().threads(2).build()?;
     /// let mut engine = CpuEngine::new(pool);
@@ -596,8 +594,7 @@ impl CpuEngine {
     /// stored in a captured variable.
     ///
     /// ```compile_fail
-    /// use tenferro_cpu::linalg_interop::BufferPool;
-    /// use tenferro_cpu::CpuEngine;
+    /// use tenferro_cpu::{BufferPool, CpuEngine};
     /// use tenferro_tensor::Engine;
     ///
     /// // `Send` is asserted by hand so that the only remaining error is the lifetime: the lane
@@ -614,8 +611,7 @@ impl CpuEngine {
     /// the lanes run.
     ///
     /// ```compile_fail,E0505
-    /// use tenferro_cpu::linalg_interop::BufferPool;
-    /// use tenferro_cpu::CpuEngine;
+    /// use tenferro_cpu::{BufferPool, CpuEngine};
     ///
     /// let mut engine = CpuEngine::serial();
     /// let mut pools = [BufferPool::new()];

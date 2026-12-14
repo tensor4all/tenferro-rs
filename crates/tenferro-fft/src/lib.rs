@@ -162,11 +162,11 @@ use tenferro_ad::semantic_extension::{
     SemanticPrimalVjpRequest, SemanticPrimalVjpRule,
 };
 use tenferro_cpu::with_cpu_engine;
-use tenferro_extension_macros::define_extension_runtime;
 #[cfg(feature = "cuda")]
 use tenferro_gpu::cuda::raw::with_cuda_engine;
 #[cfg(feature = "cuda")]
 use tenferro_gpu::cuda::CudaEngine;
+use tenferro_runtime::extension::define_extension_runtime;
 use tenferro_runtime::extension::{
     apply, ExtensionCacheStore, ExtensionExecutionContext, ExtensionOp,
 };
