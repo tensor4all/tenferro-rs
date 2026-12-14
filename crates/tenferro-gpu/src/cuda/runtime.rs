@@ -726,7 +726,7 @@ impl CudaRuntime {
         let mut guard = self.submit();
         // SAFETY: forwarded to the caller's contract.
         unsafe { guard.with_raw(resources, closure) }
-            .map_err(|error| crate::Error::runtime_state_source("cuda raw scope", error))
+            .map_err(|error| crate::cuda::error::runtime_source("cuda raw scope", error))
     }
 
     /// Run `f` with this runtime's CUDA context current, for a vendor call that only sets up state
@@ -752,7 +752,7 @@ impl CudaRuntime {
         // SAFETY: the scope activates this runtime's context for the closure's duration; it declares
         // no resources, so nothing is registered against the closure's work.
         unsafe { self.with_raw_locked(Vec::new(), |_scope| f()) }
-            .map_err(|error| crate::Error::runtime_state_source(op, error))
+            .map_err(|error| crate::cuda::error::runtime_source(op, error))
     }
 
     /// Resource counters of this runtime.
@@ -818,14 +818,14 @@ impl CudaRuntime {
             let mut destination_guard = destination.submit();
             let (buffer, completion, _route) = destination_guard
                 .copy_between(&mut source_guard, storage.allocation())
-                .map_err(|error| crate::Error::runtime_state_source("cuda copy", error))?;
+                .map_err(|error| crate::cuda::error::runtime_source("cuda copy", error))?;
             (buffer, completion)
         } else {
             let mut destination_guard = destination.submit();
             let mut source_guard = self.submit();
             let (buffer, completion, _route) = destination_guard
                 .copy_between(&mut source_guard, storage.allocation())
-                .map_err(|error| crate::Error::runtime_state_source("cuda copy", error))?;
+                .map_err(|error| crate::cuda::error::runtime_source("cuda copy", error))?;
             (buffer, completion)
         };
         fn rebuild<T: TensorScalar + Send + Sync + 'static>(
@@ -870,10 +870,10 @@ impl CudaRuntime {
         let mut guard = self.submit();
         let mut pending = guard
             .download(buffer)
-            .map_err(|error| crate::Error::runtime_state_source("cuda download", error))?;
+            .map_err(|error| crate::cuda::error::runtime_source("cuda download", error))?;
         pending
             .wait()
-            .map_err(|error| crate::Error::runtime_state_source("cuda download", error))
+            .map_err(|error| crate::cuda::error::runtime_source("cuda download", error))
     }
 
     /// Admit one raw host-to-device upload and return its allocation.

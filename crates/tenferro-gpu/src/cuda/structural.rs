@@ -97,7 +97,7 @@ fn alloc_zeroed_buffer(
     let mut guard = runtime.submit();
     guard
         .alloc_zeroed(bytes, 256)
-        .map_err(|error| crate::Error::runtime_state_source("cuda allocate", error))
+        .map_err(|error| crate::cuda::error::runtime_source("cuda allocate", error))
 }
 
 /// Allocate a zeroed device tensor of `shape` in the runtime's placement.
@@ -125,7 +125,7 @@ fn alloc_uninit_tensor_bytes(
     let mut guard = runtime.submit();
     guard
         .alloc_uninit(bytes, 256)
-        .map_err(|error| crate::Error::runtime_state_source("cuda allocate", error))
+        .map_err(|error| crate::cuda::error::runtime_source("cuda allocate", error))
 }
 
 /// A device tensor of `shape` over `buffer`, an allocation of `runtime`.
@@ -278,7 +278,7 @@ impl Region<'_> {
     /// The catalogue's layout for this region.
     fn layout(&self, op: &'static str) -> crate::Result<Layout> {
         Layout::new(&self.extents, &self.strides, self.offset)
-            .map_err(|error| crate::Error::runtime_state_source(op, error))
+            .map_err(|error| crate::cuda::error::runtime_source(op, error))
     }
 
     /// The element capacity of the whole allocation the region reads.
@@ -1662,9 +1662,9 @@ impl TensorStructural for CudaEngine {
                     // allocation is proved here: the by-value route above gets the same proof
                     // from the planner `materialize_by_value` calls.
                     let reference = LayoutRef::new(&extents, &strides, source.offset)
-                        .map_err(|error| crate::Error::runtime_state_source(OP, error))?;
+                        .map_err(|error| crate::cuda::error::runtime_source(OP, error))?;
                     plan_materialize_strided(kernel, reference, source.len(OP)?)
-                        .map_err(|error| crate::Error::runtime_state_source(OP, error))?;
+                        .map_err(|error| crate::cuda::error::runtime_source(OP, error))?;
                     if self.permute_into(
                         source.storage,
                         dtype,
@@ -1849,12 +1849,12 @@ impl TensorStructural for CudaEngine {
         let in_len = i64::try_from(element_count(&in_shape)?)
             .map_err(|_| crate::Error::unsupported("broadcast_in_dim_read", "count exceeds i64"))?;
         let out_layout = Layout::compact(&out_extents)
-            .map_err(|error| crate::Error::runtime_state_source("broadcast_in_dim_read", error))?;
+            .map_err(|error| crate::cuda::error::runtime_source("broadcast_in_dim_read", error))?;
         let in_layout = Layout::new(&in_extents, &in_strides, 0)
-            .map_err(|error| crate::Error::runtime_state_source("broadcast_in_dim_read", error))?;
+            .map_err(|error| crate::cuda::error::runtime_source("broadcast_in_dim_read", error))?;
         let axis_values: Vec<i64> = dims.iter().map(|&axis| axis as i64).collect();
         let axes = CAxisValues::new(&axis_values)
-            .map_err(|error| crate::Error::runtime_state_source("broadcast_in_dim_read", error))?;
+            .map_err(|error| crate::cuda::error::runtime_source("broadcast_in_dim_read", error))?;
         let output = alloc_tensor(self.runtime(), dtype, shape)?;
         let plan = plan_broadcast_in_dim(
             kernel,
@@ -1864,7 +1864,7 @@ impl TensorStructural for CudaEngine {
             in_len,
             &axis_values,
         )
-        .map_err(|error| crate::Error::runtime_state_source("broadcast_in_dim_read", error))?;
+        .map_err(|error| crate::cuda::error::runtime_source("broadcast_in_dim_read", error))?;
         let (destination, source_ptr) = with_scalar!(dtype, |T| Ok((
             self.allocation_of::<T>(&output, "broadcast_in_dim_read")? as *const _,
             self.allocation_of::<T>(&source, "broadcast_in_dim_read")? as *const _,
@@ -1953,7 +1953,7 @@ impl TensorStructural for CudaEngine {
             axis_a as u32,
             axis_b as u32,
         )
-        .map_err(|error| crate::Error::runtime_state_source(OP, error))?;
+        .map_err(|error| crate::cuda::error::runtime_source(OP, error))?;
         let destination = with_scalar!(dtype, |T| self.allocation_of::<T>(&output, OP))?;
         let (in_cl, out_cl) = (CLayout::new(&in_layout), CLayout::new(&out_layout));
         self.launch_planned(
@@ -2043,7 +2043,7 @@ impl TensorStructural for CudaEngine {
             diag_strides.push(stride);
         }
         let diagonal = Layout::new(&region.extents, &diag_strides, 0)
-            .map_err(|error| crate::Error::runtime_state_source(OP, error))?;
+            .map_err(|error| crate::cuda::error::runtime_source(OP, error))?;
         let out_len = count_i64(&out_shape, OP)?;
         let in_layout = region.layout(OP)?;
         let in_len = region.len(OP)?;
@@ -2114,7 +2114,7 @@ impl CudaEngine {
             } else {
                 plan_triu(kernel, rows, cols, len)
             }
-            .map_err(|error| crate::Error::runtime_state_source(op, error))?;
+            .map_err(|error| crate::cuda::error::runtime_source(op, error))?;
             let output = alloc_tensor(self.runtime(), dtype, &shape)?;
             let (destination, source) = with_scalar!(dtype, |T| {
                 Ok((
@@ -2152,7 +2152,7 @@ impl CudaEngine {
             } else {
                 plan_triu_view(kernel, len, &in_layout, in_len)
             }
-            .map_err(|error| crate::Error::runtime_state_source(op, error))?;
+            .map_err(|error| crate::cuda::error::runtime_source(op, error))?;
             let output = alloc_tensor(self.runtime(), dtype, &shape)?;
             let destination = with_scalar!(dtype, |T| self.allocation_of::<T>(&output, op))?;
             let mut dispatcher = self.dispatcher(&[entry])?;
@@ -2172,14 +2172,14 @@ impl CudaEngine {
         // A region wider than the by-value layout has no `CLayout` parameter, so its geometry
         // travels in device memory and the launch goes through the entry's `_any` twin.
         let in_ref = LayoutRef::new(&region.extents, &region.strides, region.offset)
-            .map_err(|error| crate::Error::runtime_state_source(op, error))?;
+            .map_err(|error| crate::cuda::error::runtime_source(op, error))?;
         let in_len = region.len(op)?;
         let plan = if lower {
             plan_tril_view(kernel, len, in_ref, in_len)
         } else {
             plan_triu_view(kernel, len, in_ref, in_len)
         }
-        .map_err(|error| crate::Error::runtime_state_source(op, error))?;
+        .map_err(|error| crate::cuda::error::runtime_source(op, error))?;
         let output = alloc_tensor(self.runtime(), dtype, &shape)?;
         if plan.grid[0] == 0 {
             // An empty region has no element to visit, and the runtime rejects a zero grid.
@@ -2217,7 +2217,7 @@ impl CudaEngine {
                         LaunchConfig::new(plan.grid[0], plan.block[0]),
                         &args,
                     )
-                    .map_err(|error| crate::Error::runtime_state_source(op, error))
+                    .map_err(|error| crate::cuda::error::runtime_source(op, error))
             })
         }?;
         self.release_completed_staging();
@@ -2377,9 +2377,9 @@ impl CudaEngine {
         }
         let output = alloc_tensor(self.runtime(), dtype, &shape)?;
         let reference = LayoutRef::new(extents, strides, offset)
-            .map_err(|error| crate::Error::runtime_state_source(op, error))?;
+            .map_err(|error| crate::cuda::error::runtime_source(op, error))?;
         let plan = plan_materialize_strided(kernel, reference, source_len)
-            .map_err(|error| crate::Error::runtime_state_source(op, error))?;
+            .map_err(|error| crate::cuda::error::runtime_source(op, error))?;
         // Both operands are validated before any early return: an empty general-path view still
         // has to belong to this runtime.
         let destination = with_scalar!(dtype, |T| self.allocation_of::<T>(&output, op))?;
@@ -2429,7 +2429,7 @@ impl CudaEngine {
                             LaunchConfig::new(plan.grid[0], plan.block[0]),
                             &args,
                         )
-                        .map_err(|error| crate::Error::runtime_state_source(op, error))
+                        .map_err(|error| crate::cuda::error::runtime_source(op, error))
                 },
             )
         }?;
@@ -2557,9 +2557,9 @@ impl CudaEngine {
             }
         }
         let view = Layout::new(extents, strides, offset)
-            .map_err(|error| crate::Error::runtime_state_source(op, error))?;
+            .map_err(|error| crate::cuda::error::runtime_source(op, error))?;
         let plan = plan_materialize_strided(kernel, &view, source_len)
-            .map_err(|error| crate::Error::runtime_state_source(op, error))?;
+            .map_err(|error| crate::cuda::error::runtime_source(op, error))?;
         let layout = CLayout::new(&view);
         self.launch_planned(
             Entry::MaterializeStrided,
@@ -2584,13 +2584,13 @@ impl CudaEngine {
     ) -> crate::Result<()> {
         let kernel = kernel_dtype(source.dtype, op)?;
         let source_layout = LayoutRef::new(&source.extents, &source.strides, source.offset)
-            .map_err(|error| crate::Error::runtime_state_source(op, error))?;
+            .map_err(|error| crate::cuda::error::runtime_source(op, error))?;
         let destination_layout = LayoutRef::new(
             &destination.extents,
             &destination.strides,
             destination.offset,
         )
-        .map_err(|error| crate::Error::runtime_state_source(op, error))?;
+        .map_err(|error| crate::cuda::error::runtime_source(op, error))?;
         let plan = t4a_cuda_kernels::plan_strided_to_strided(
             kernel,
             source_layout,
@@ -2598,7 +2598,7 @@ impl CudaEngine {
             destination_layout,
             destination.len(op)?,
         )
-        .map_err(|error| crate::Error::runtime_state_source(op, error))?;
+        .map_err(|error| crate::cuda::error::runtime_source(op, error))?;
         let len = count_i64(&source.shape, op)?;
         let source_geometry = self.wide_geometry(&source.extents, &source.strides, op)?;
         let destination_geometry =
@@ -2644,7 +2644,7 @@ impl CudaEngine {
                             LaunchConfig::new(plan.grid[0], plan.block[0]),
                             &args,
                         )
-                        .map_err(|error| crate::Error::runtime_state_source(op, error))
+                        .map_err(|error| crate::cuda::error::runtime_source(op, error))
                 },
             )
         }?;
@@ -2741,11 +2741,11 @@ impl CudaEngine {
         let operand_len = count_i64(operand.shape(), op)?;
         let indices_len = count_i64(start_indices.shape(), op)?;
         let out_ref = LayoutRef::new(&out_extents, &out_strides, 0)
-            .map_err(|error| crate::Error::runtime_state_source(op, error))?;
+            .map_err(|error| crate::cuda::error::runtime_source(op, error))?;
         let operand_ref = LayoutRef::new(&operand_extents, &operand_strides, 0)
-            .map_err(|error| crate::Error::runtime_state_source(op, error))?;
+            .map_err(|error| crate::cuda::error::runtime_source(op, error))?;
         let indices_ref = LayoutRef::new(&indices_extents, &indices_strides, 0)
-            .map_err(|error| crate::Error::runtime_state_source(op, error))?;
+            .map_err(|error| crate::cuda::error::runtime_source(op, error))?;
         let (launch, output_len) = plan_gather(
             kernel,
             index_kernel,
@@ -2757,7 +2757,7 @@ impl CudaEngine {
             indices_len,
             plan,
         )
-        .map_err(|error| crate::Error::runtime_state_source(op, error))?;
+        .map_err(|error| crate::cuda::error::runtime_source(op, error))?;
         let out_rank = u32::try_from(out_shape.len())
             .map_err(|_| crate::Error::unsupported(op, "the rank exceeds the ABI's int"))?;
         let output = alloc_tensor(self.runtime(), dtype, out_shape)?;
@@ -2798,7 +2798,7 @@ impl CudaEngine {
                 let indices_mirror = indices_geometry.mirror(indices_ref, scope, op)?;
                 let base = scope
                     .device_ptr(&plan_buffer)
-                    .map_err(|error| crate::Error::runtime_state_source(op, error))?;
+                    .map_err(|error| crate::cuda::error::runtime_source(op, error))?;
                 let window = plan.window_dims.len();
                 let offsets = plan.offset_dims.len();
                 let starts = plan.start_index_map.len();
@@ -2812,7 +2812,7 @@ impl CudaEngine {
                     at(window + offsets),
                     at(window + offsets + starts),
                 )
-                .map_err(|error| crate::Error::runtime_state_source(op, error))?;
+                .map_err(|error| crate::cuda::error::runtime_source(op, error))?;
                 let args = [
                     Arg::DevicePtr(destination),
                     Arg::DevicePtr(operand_buffer),
@@ -2831,7 +2831,7 @@ impl CudaEngine {
                         LaunchConfig::new(launch.grid[0], launch.block[0]),
                         &args,
                     )
-                    .map_err(|error| crate::Error::runtime_state_source(op, error))
+                    .map_err(|error| crate::cuda::error::runtime_source(op, error))
             })
         }?;
         self.release_completed_staging();
@@ -2886,11 +2886,11 @@ impl CudaEngine {
         let indices_len = count_i64(scatter_indices.shape(), op)?;
         let updates_len = count_i64(updates.shape(), op)?;
         let operand_ref = LayoutRef::new(&operand_extents, &operand_strides, 0)
-            .map_err(|error| crate::Error::runtime_state_source(op, error))?;
+            .map_err(|error| crate::cuda::error::runtime_source(op, error))?;
         let indices_ref = LayoutRef::new(&indices_extents, &indices_strides, 0)
-            .map_err(|error| crate::Error::runtime_state_source(op, error))?;
+            .map_err(|error| crate::cuda::error::runtime_source(op, error))?;
         let updates_ref = LayoutRef::new(&updates_extents, &updates_strides, 0)
-            .map_err(|error| crate::Error::runtime_state_source(op, error))?;
+            .map_err(|error| crate::cuda::error::runtime_source(op, error))?;
         let launch = plan_scatter_add(
             kernel,
             index_kernel,
@@ -2902,7 +2902,7 @@ impl CudaEngine {
             updates_len,
             plan,
         )
-        .map_err(|error| crate::Error::runtime_state_source(op, error))?;
+        .map_err(|error| crate::cuda::error::runtime_source(op, error))?;
         let updates_rank = u32::try_from(updates.shape().len())
             .map_err(|_| crate::Error::unsupported(op, "the rank exceeds the ABI's int"))?;
         // Additive scatter accumulates into the operand copy, which stream order already covers.
@@ -2946,7 +2946,7 @@ impl CudaEngine {
                 let updates_mirror = updates_geometry.mirror(updates_ref, scope, op)?;
                 let base = scope
                     .device_ptr(&plan_buffer)
-                    .map_err(|error| crate::Error::runtime_state_source(op, error))?;
+                    .map_err(|error| crate::cuda::error::runtime_source(op, error))?;
                 let window = plan.window_dims.len();
                 let update_window = plan.update_window_dims.len();
                 let at = |element: usize| (base + (element * 8) as u64) as *const i64;
@@ -2958,7 +2958,7 @@ impl CudaEngine {
                     at(window),
                     at(window + update_window),
                 )
-                .map_err(|error| crate::Error::runtime_state_source(op, error))?;
+                .map_err(|error| crate::cuda::error::runtime_source(op, error))?;
                 let args = [
                     Arg::DevicePtr(destination),
                     Arg::DevicePtr(indices_buffer),
@@ -2977,7 +2977,7 @@ impl CudaEngine {
                         LaunchConfig::new(launch.grid[0], launch.block[0]),
                         &args,
                     )
-                    .map_err(|error| crate::Error::runtime_state_source(op, error))
+                    .map_err(|error| crate::cuda::error::runtime_source(op, error))
             })
         }?;
         self.release_completed_staging();
@@ -3036,9 +3036,9 @@ impl CudaEngine {
             let in_len = count_i64(&shape, name)?;
             let out_len = count_i64(&out_shape, name)?;
             let out_ref = LayoutRef::new(&out_extents, &out_strides, 0)
-                .map_err(|error| crate::Error::runtime_state_source(name, error))?;
+                .map_err(|error| crate::cuda::error::runtime_source(name, error))?;
             let in_ref = LayoutRef::new(&in_extents, &in_strides, 0)
-                .map_err(|error| crate::Error::runtime_state_source(name, error))?;
+                .map_err(|error| crate::cuda::error::runtime_source(name, error))?;
             let plan = plan_reduction(
                 kernel,
                 pass_op,
@@ -3049,7 +3049,7 @@ impl CudaEngine {
                 axis as u32,
                 width,
             )
-            .map_err(|error| crate::Error::runtime_state_source(name, error))?;
+            .map_err(|error| crate::cuda::error::runtime_source(name, error))?;
             // INVARIANT: uninitialised on purpose, not a missing zero fill (#2637). The direct
             // launch, or the split plan's combining pass, writes each of the `out_len` outputs
             // once into this compact buffer of exactly `out_len` elements, as `reduce_planned`
@@ -3111,7 +3111,7 @@ impl CudaEngine {
                                             &args,
                                         )
                                         .map_err(|error| {
-                                            crate::Error::runtime_state_source(name, error)
+                                            crate::cuda::error::runtime_source(name, error)
                                         })
                                 },
                             )
@@ -3130,7 +3130,7 @@ impl CudaEngine {
                         axis as u32,
                         split.splits,
                     )
-                    .map_err(|error| crate::Error::runtime_state_source(name, error))?;
+                    .map_err(|error| crate::cuda::error::runtime_source(name, error))?;
                     let partials_ref = partials_layout.as_ref();
                     let partials_geometry = self.wide_geometry(
                         partials_layout.extents(),
@@ -3191,7 +3191,7 @@ impl CudaEngine {
                                             &args,
                                         )
                                         .map_err(|error| {
-                                            crate::Error::runtime_state_source(name, error)
+                                            crate::cuda::error::runtime_source(name, error)
                                         })
                                 },
                             )
@@ -3245,7 +3245,7 @@ impl CudaEngine {
                                             &args,
                                         )
                                         .map_err(|error| {
-                                            crate::Error::runtime_state_source(name, error)
+                                            crate::cuda::error::runtime_source(name, error)
                                         })
                                 },
                             )
@@ -3302,9 +3302,9 @@ impl CudaEngine {
         let out_len = count_i64(out_shape, op)?;
         let in_len = count_i64(in_shape, op)?;
         let out_ref = LayoutRef::new(&out_extents, &out_strides, 0)
-            .map_err(|error| crate::Error::runtime_state_source(op, error))?;
+            .map_err(|error| crate::cuda::error::runtime_source(op, error))?;
         let in_ref = LayoutRef::new(&in_extents, &in_strides, 0)
-            .map_err(|error| crate::Error::runtime_state_source(op, error))?;
+            .map_err(|error| crate::cuda::error::runtime_source(op, error))?;
         let planned = if entry == Entry::ExtractDiagonal {
             plan_extract_diagonal(
                 kernel,
@@ -3326,7 +3326,7 @@ impl CudaEngine {
                 axis_b as u32,
             )
         };
-        let plan = planned.map_err(|error| crate::Error::runtime_state_source(op, error))?;
+        let plan = planned.map_err(|error| crate::cuda::error::runtime_source(op, error))?;
         let output = alloc_tensor(self.runtime(), dtype, out_shape)?;
         let (destination, source) = self.two_allocations(&output, input, op)?;
         if plan.grid[0] == 0 {
@@ -3376,7 +3376,7 @@ impl CudaEngine {
                         LaunchConfig::new(plan.grid[0], plan.block[0]),
                         &args,
                     )
-                    .map_err(|error| crate::Error::runtime_state_source(op, error))
+                    .map_err(|error| crate::cuda::error::runtime_source(op, error))
             })
         }?;
         self.release_completed_staging();
@@ -3413,9 +3413,9 @@ impl CudaEngine {
         let starts_rank = u32::try_from(out_shape.len())
             .map_err(|_| crate::Error::unsupported(op, "the rank exceeds the ABI's int"))?;
         let out_ref = LayoutRef::new(&out_extents, &out_strides, 0)
-            .map_err(|error| crate::Error::runtime_state_source(op, error))?;
+            .map_err(|error| crate::cuda::error::runtime_source(op, error))?;
         let in_ref = LayoutRef::new(&in_extents, &in_strides, 0)
-            .map_err(|error| crate::Error::runtime_state_source(op, error))?;
+            .map_err(|error| crate::cuda::error::runtime_source(op, error))?;
         let plan = plan_dynamic_slice(
             kernel,
             index_kernel,
@@ -3425,7 +3425,7 @@ impl CudaEngine {
             in_len,
             starts_rank,
         )
-        .map_err(|error| crate::Error::runtime_state_source(op, error))?;
+        .map_err(|error| crate::cuda::error::runtime_source(op, error))?;
         let output = alloc_tensor(self.runtime(), dtype, out_shape)?;
         let (destination, source) = self.two_allocations(&output, input, op)?;
         let starts_buffer = with_scalar!(starts.dtype(), |I| self.allocation_of::<I>(starts, op))?;
@@ -3470,7 +3470,7 @@ impl CudaEngine {
                         LaunchConfig::new(plan.grid[0], plan.block[0]),
                         &args,
                     )
-                    .map_err(|error| crate::Error::runtime_state_source(op, error))
+                    .map_err(|error| crate::cuda::error::runtime_source(op, error))
             })
         }?;
         self.release_completed_staging();
@@ -3506,9 +3506,9 @@ impl CudaEngine {
         let out_len = count_i64(out_shape, op)?;
         let in_len = count_i64(in_shape, op)?;
         let out_ref = LayoutRef::new(&out_extents, &out_strides, 0)
-            .map_err(|error| crate::Error::runtime_state_source(op, error))?;
+            .map_err(|error| crate::cuda::error::runtime_source(op, error))?;
         let in_ref = LayoutRef::new(&in_extents, &in_strides, 0)
-            .map_err(|error| crate::Error::runtime_state_source(op, error))?;
+            .map_err(|error| crate::cuda::error::runtime_source(op, error))?;
         let planned = if is_slice {
             plan_slice(
                 kernel,
@@ -3531,7 +3531,7 @@ impl CudaEngine {
                 axes.second,
             )
         };
-        let plan = planned.map_err(|error| crate::Error::runtime_state_source(op, error))?;
+        let plan = planned.map_err(|error| crate::cuda::error::runtime_source(op, error))?;
         // A window over an empty operand is all padding, which the zeroed allocation already is.
         let output = alloc_tensor(self.runtime(), dtype, out_shape)?;
         // Both operands are validated before any early return: an empty window still has to
@@ -3571,9 +3571,9 @@ impl CudaEngine {
                      -> crate::Result<t4a_cuda_kernels::CAxisValuesAny> {
                         let pointer = scope
                             .device_ptr(buffer)
-                            .map_err(|error| crate::Error::runtime_state_source(op, error))?;
+                            .map_err(|error| crate::cuda::error::runtime_source(op, error))?;
                         t4a_cuda_kernels::CAxisValuesAny::new(len, pointer as *const i64)
-                            .map_err(|error| crate::Error::runtime_state_source(op, error))
+                            .map_err(|error| crate::cuda::error::runtime_source(op, error))
                     };
                 let first_mirror = axis_mirror(&first, axes.first.len())?;
                 let second_mirror = axis_mirror(&second, axes.second.len())?;
@@ -3593,7 +3593,7 @@ impl CudaEngine {
                         LaunchConfig::new(plan.grid[0], plan.block[0]),
                         &args,
                     )
-                    .map_err(|error| crate::Error::runtime_state_source(op, error))
+                    .map_err(|error| crate::cuda::error::runtime_source(op, error))
             })
         }?;
         self.release_completed_staging();
@@ -3618,7 +3618,7 @@ impl CudaEngine {
             .map(|&stride| stride as i64)
             .collect();
         let out_ref = LayoutRef::new(&out_extents, &out_strides, 0)
-            .map_err(|error| crate::Error::runtime_state_source(op, error))?;
+            .map_err(|error| crate::cuda::error::runtime_source(op, error))?;
         let out_geometry = self.wide_geometry(&out_extents, &out_strides, op)?;
         let destination = with_scalar!(dtype, |T| self.allocation_of::<T>(&output, op))?;
         let symbol = Entry::ConcatenateCopy
@@ -3640,7 +3640,7 @@ impl CudaEngine {
                 .collect();
             let in_len = count_i64(&in_shape, op)?;
             let in_ref = LayoutRef::new(&in_extents, &in_strides, 0)
-                .map_err(|error| crate::Error::runtime_state_source(op, error))?;
+                .map_err(|error| crate::cuda::error::runtime_source(op, error))?;
             let source_buffer = with_scalar!(dtype, |T| self.allocation_of::<T>(input, op))?;
             let axis_offset = i64::try_from(offset).map_err(|_| {
                 crate::Error::invalid_argument(
@@ -3658,7 +3658,7 @@ impl CudaEngine {
                 axis_u32,
                 axis_offset,
             )
-            .map_err(|error| crate::Error::runtime_state_source(op, error))?;
+            .map_err(|error| crate::cuda::error::runtime_source(op, error))?;
             let in_geometry = self.wide_geometry(&in_extents, &in_strides, op)?;
             let resources = vec![
                 t4a_cuda_runtime::RawResource::Buffer(&out_geometry.extents),
@@ -3699,7 +3699,7 @@ impl CudaEngine {
                                     LaunchConfig::new(plan.grid[0], plan.block[0]),
                                     &args,
                                 )
-                                .map_err(|error| crate::Error::runtime_state_source(op, error))
+                                .map_err(|error| crate::cuda::error::runtime_source(op, error))
                         },
                     )
                 }?;
@@ -3739,13 +3739,13 @@ impl CudaEngine {
         let out_len = count_i64(shape, op)?;
         let in_len = count_i64(&in_shape, op)?;
         let out_ref = LayoutRef::new(&out_extents, &out_strides, 0)
-            .map_err(|error| crate::Error::runtime_state_source(op, error))?;
+            .map_err(|error| crate::cuda::error::runtime_source(op, error))?;
         let in_ref = LayoutRef::new(&in_extents, &in_strides, 0)
-            .map_err(|error| crate::Error::runtime_state_source(op, error))?;
+            .map_err(|error| crate::cuda::error::runtime_source(op, error))?;
         // The planner validates the dimension map; the destination is only allocated once it
         // has accepted, so a malformed map cannot cost a large allocation first.
         let plan = plan_broadcast_in_dim(kernel, out_ref, out_len, in_ref, in_len, &axis_values)
-            .map_err(|error| crate::Error::runtime_state_source(op, error))?;
+            .map_err(|error| crate::cuda::error::runtime_source(op, error))?;
         // The source is still validated for residency and domain before any early return.
         let source_buffer = with_scalar!(dtype, |T| self.allocation_of::<T>(source, op))?;
         let output = alloc_tensor(self.runtime(), dtype, shape)?;
@@ -3783,10 +3783,10 @@ impl CudaEngine {
                     let in_mirror = in_geometry.mirror(in_ref, scope, op)?;
                     let dims_ptr = scope
                         .device_ptr(&dims_buffer)
-                        .map_err(|error| crate::Error::runtime_state_source(op, error))?;
+                        .map_err(|error| crate::cuda::error::runtime_source(op, error))?;
                     let dims_mirror =
                         t4a_cuda_kernels::CAxisValuesAny::new(dims.len(), dims_ptr as *const i64)
-                            .map_err(|error| crate::Error::runtime_state_source(op, error))?;
+                            .map_err(|error| crate::cuda::error::runtime_source(op, error))?;
                     let args = [
                         Arg::DevicePtr(destination),
                         Arg::DevicePtr(source_buffer),
@@ -3802,7 +3802,7 @@ impl CudaEngine {
                             LaunchConfig::new(plan.grid[0], plan.block[0]),
                             &args,
                         )
-                        .map_err(|error| crate::Error::runtime_state_source(op, error))
+                        .map_err(|error| crate::cuda::error::runtime_source(op, error))
                 },
             )
         }?;
@@ -3822,7 +3822,7 @@ impl CudaEngine {
             .collect();
         self.runtime()
             .upload_bytes(&bytes)
-            .map_err(|error| crate::Error::runtime_state_source(op, error))
+            .map_err(|error| crate::cuda::error::runtime_source(op, error))
     }
 
     /// Upload the geometry of a general-path layout.
@@ -3891,12 +3891,12 @@ impl WideGeometry {
     ) -> crate::Result<t4a_cuda_kernels::CLayoutAny> {
         let extents = scope
             .device_ptr(&self.extents)
-            .map_err(|error| crate::Error::runtime_state_source(op, error))?;
+            .map_err(|error| crate::cuda::error::runtime_source(op, error))?;
         let strides = scope
             .device_ptr(&self.strides)
-            .map_err(|error| crate::Error::runtime_state_source(op, error))?;
+            .map_err(|error| crate::cuda::error::runtime_source(op, error))?;
         t4a_cuda_kernels::CLayoutAny::new(layout, extents as *const i64, strides as *const i64)
-            .map_err(|error| crate::Error::runtime_state_source(op, error))
+            .map_err(|error| crate::cuda::error::runtime_source(op, error))
     }
 }
 
@@ -3934,7 +3934,7 @@ fn compact_layout(shape: &[usize], strides: &[isize], op: &'static str) -> crate
     let extents: Vec<i64> = shape.iter().map(|&extent| extent as i64).collect();
     let strides: Vec<i64> = strides.iter().map(|&stride| stride as i64).collect();
     Layout::new(&extents, &strides, 0)
-        .map_err(|error| crate::Error::runtime_state_source(op, error))
+        .map_err(|error| crate::cuda::error::runtime_source(op, error))
 }
 
 fn count_i64(shape: &[usize], op: &'static str) -> crate::Result<i64> {
@@ -4287,14 +4287,14 @@ impl CudaEngine {
                 axis as u32,
                 REDUCTION_PLANE_WIDTH,
             )
-            .map_err(|error| crate::Error::runtime_state_source(name, error))?;
+            .map_err(|error| crate::cuda::error::runtime_source(name, error))?;
             let scratch = match &planned {
                 ReductionPlan::Split { split, .. } => t4a_cuda_kernels::reduction_partials_layout(
                     &in_layout,
                     axis as u32,
                     split.splits,
                 )
-                .map_err(|error| crate::Error::runtime_state_source(name, error))?
+                .map_err(|error| crate::cuda::error::runtime_source(name, error))?
                 .extents()
                 .iter()
                 .product::<i64>() as usize,
@@ -4511,7 +4511,7 @@ impl CudaEngine {
             Some(
                 self.runtime()
                     .zeroed_status_word()
-                    .map_err(|error| crate::Error::runtime_state_source(name, error))?,
+                    .map_err(|error| crate::cuda::error::runtime_source(name, error))?,
             )
         } else {
             None
@@ -4532,7 +4532,7 @@ impl CudaEngine {
             let flag = self
                 .runtime()
                 .download_bytes(&status)
-                .map_err(|error| crate::Error::runtime_state_source(name, error))?;
+                .map_err(|error| crate::cuda::error::runtime_source(name, error))?;
             if flag.iter().any(|byte| *byte != 0) {
                 return Err(failure(name));
             }
@@ -4575,7 +4575,7 @@ impl CudaEngine {
             Some(
                 self.runtime()
                     .zeroed_status_word()
-                    .map_err(|error| crate::Error::runtime_state_source(name, error))?,
+                    .map_err(|error| crate::cuda::error::runtime_source(name, error))?,
             )
         } else {
             None
@@ -4596,7 +4596,7 @@ impl CudaEngine {
             let flag = self
                 .runtime()
                 .download_bytes(&status)
-                .map_err(|error| crate::Error::runtime_state_source(name, error))?;
+                .map_err(|error| crate::cuda::error::runtime_source(name, error))?;
             if flag.iter().any(|byte| *byte != 0) {
                 return Err(numerical_failure(
                     name,
@@ -4793,7 +4793,7 @@ impl CudaEngine {
             Some(
                 self.runtime()
                     .zeroed_status_word()
-                    .map_err(|error| crate::Error::runtime_state_source(name, error))?,
+                    .map_err(|error| crate::cuda::error::runtime_source(name, error))?,
             )
         } else {
             None
@@ -4819,7 +4819,7 @@ impl CudaEngine {
             let flag = self
                 .runtime()
                 .download_bytes(&status)
-                .map_err(|error| crate::Error::runtime_state_source(name, error))?;
+                .map_err(|error| crate::cuda::error::runtime_source(name, error))?;
             if flag.iter().any(|byte| *byte != 0) {
                 return Err(crate::Error::unsupported(
                     name,
@@ -5446,7 +5446,7 @@ impl CudaEngine {
         let destination_len = destination.len(op)?;
         let zero_strides = vec![0i64; destination.extents.len()];
         let broadcast = Layout::new(&destination.extents, &zero_strides, 0)
-            .map_err(|error| crate::Error::runtime_state_source(op, error))?;
+            .map_err(|error| crate::cuda::error::runtime_source(op, error))?;
         let scalar = self.factor_scalar(dtype, factor, op)?;
         let scalar_len = count_i64(scalar.shape(), op)?;
         let mut dispatcher = self.dispatcher(&[Entry::CombinedStrided])?;
@@ -5550,7 +5550,7 @@ impl CudaEngine {
         let runtime = self.runtime().clone();
         let flag = runtime
             .upload_bytes(&u32::MAX.to_ne_bytes())
-            .map_err(|error| crate::Error::runtime_state_source(CAST, error))?;
+            .map_err(|error| crate::cuda::error::runtime_source(CAST, error))?;
         let mut dispatcher = self.dispatcher(&[Entry::ValidateRealCast])?;
         with_scalar!(from, |T| {
             dispatcher.validate_real_cast(
@@ -5567,7 +5567,7 @@ impl CudaEngine {
         let word = self
             .runtime()
             .download_bytes(&flag)
-            .map_err(|error| crate::Error::runtime_state_source(CAST, error))?;
+            .map_err(|error| crate::cuda::error::runtime_source(CAST, error))?;
         let position = u32::from_ne_bytes(word[..4].try_into().expect("4 bytes"));
         if position != u32::MAX {
             // The flag holds a sampling position, one per source element.
@@ -5595,7 +5595,7 @@ impl CudaEngine {
             .map(|&stride| stride as i64)
             .collect();
         Layout::new(&extents, &strides, 0)
-            .map_err(|error| crate::Error::runtime_state_source(op, error))
+            .map_err(|error| crate::cuda::error::runtime_source(op, error))
     }
 }
 
@@ -5765,7 +5765,7 @@ impl CudaEngine {
         let runtime = self.runtime().clone();
         let flag = runtime
             .upload_bytes(&u32::MAX.to_ne_bytes())
-            .map_err(|error| crate::Error::runtime_state_source(op, error))?;
+            .map_err(|error| crate::cuda::error::runtime_source(op, error))?;
         let pointer = indices.pointer(op)?;
         let mut dispatcher = self.dispatcher(&[Entry::ValidateFloatIndices])?;
         dispatcher.validate_float_indices(kernel, len, max_exact_integer(dtype), pointer, &flag)?;
@@ -5773,7 +5773,7 @@ impl CudaEngine {
         let word = self
             .runtime()
             .download_bytes(&flag)
-            .map_err(|error| crate::Error::runtime_state_source(op, error))?;
+            .map_err(|error| crate::cuda::error::runtime_source(op, error))?;
         let position = u32::from_ne_bytes(word[..4].try_into().expect("4 bytes"));
         if position != u32::MAX {
             return Err(crate::Error::invalid_argument(
@@ -6030,11 +6030,11 @@ impl tenferro_tensor::TensorIndexing for CudaEngine {
         // else; the planner's own refusals reach the caller here.
         let out_extents = catalogue_extents(&operand_shape, OP)?;
         let out_layout = Layout::compact(&out_extents)
-            .map_err(|error| crate::Error::runtime_state_source(OP, error))?;
+            .map_err(|error| crate::cuda::error::runtime_source(OP, error))?;
         let out_len = count_i64(&operand_shape, OP)?;
         let indices_extents = catalogue_extents(index_shape, OP)?;
         let indices_layout = Layout::compact(&indices_extents)
-            .map_err(|error| crate::Error::runtime_state_source(OP, error))?;
+            .map_err(|error| crate::cuda::error::runtime_source(OP, error))?;
         let indices_len = count_i64(index_shape, OP)?;
         let updates_layout = update_region.layout(OP)?;
         let updates_len = update_region.len(OP)?;
@@ -6049,7 +6049,7 @@ impl tenferro_tensor::TensorIndexing for CudaEngine {
             updates_len,
             &plan,
         )
-        .map_err(|error| crate::Error::runtime_state_source(OP, error))?;
+        .map_err(|error| crate::cuda::error::runtime_source(OP, error))?;
         let indices = self.index_operand(&scatter_indices, OP)?;
         self.validate_exact_indices(&indices, OP)?;
         let output = alloc_tensor(self.runtime(), dtype, &operand_shape)?;
@@ -6360,13 +6360,13 @@ impl tenferro_tensor::TensorIndexing for CudaEngine {
         if rank > t4a_cuda_kernels::MAX_RANK {
             let out_strides: Vec<i64> = catalogue_strides(&compact_strides(&shape, OP)?, OP)?;
             let out_ref = LayoutRef::new(&out_extents, &out_strides, 0)
-                .map_err(|error| crate::Error::runtime_state_source(OP, error))?;
+                .map_err(|error| crate::cuda::error::runtime_source(OP, error))?;
             let update_ref = LayoutRef::new(
                 &update_region.extents,
                 &update_region.strides,
                 update_region.offset,
             )
-            .map_err(|error| crate::Error::runtime_state_source(OP, error))?;
+            .map_err(|error| crate::cuda::error::runtime_source(OP, error))?;
             let update_len = update_region.len(OP)?;
             let plan = plan_dynamic_update_slice(
                 kernel,
@@ -6377,7 +6377,7 @@ impl tenferro_tensor::TensorIndexing for CudaEngine {
                 update_len,
                 starts_rank,
             )
-            .map_err(|error| crate::Error::runtime_state_source(OP, error))?;
+            .map_err(|error| crate::cuda::error::runtime_source(OP, error))?;
             let starts_operand = self.index_operand(&starts, OP)?;
             self.validate_exact_indices(&starts_operand, OP)?;
             let output = self.copy_region_to_compact(&region, OP)?;
@@ -6429,13 +6429,13 @@ impl tenferro_tensor::TensorIndexing for CudaEngine {
                                 scope
                                     .device_ptr_range(buffer, offset_bytes, len_bytes)
                                     .map_err(|error| {
-                                        crate::Error::runtime_state_source(OP, error)
+                                        crate::cuda::error::runtime_source(OP, error)
                                     })?,
                             ),
                         };
                         let len = update_ref
                             .element_count()
-                            .map_err(|error| crate::Error::runtime_state_source(OP, error))?;
+                            .map_err(|error| crate::cuda::error::runtime_source(OP, error))?;
                         let args = [
                             Arg::DevicePtr(destination),
                             Arg::DevicePtr(update_region.storage.allocation()),
@@ -6452,7 +6452,7 @@ impl tenferro_tensor::TensorIndexing for CudaEngine {
                                 LaunchConfig::new(plan.grid[0], plan.block[0]),
                                 &args,
                             )
-                            .map_err(|error| crate::Error::runtime_state_source(OP, error))
+                            .map_err(|error| crate::cuda::error::runtime_source(OP, error))
                     },
                 )
             }?;
@@ -6460,7 +6460,7 @@ impl tenferro_tensor::TensorIndexing for CudaEngine {
             return Ok(output);
         }
         let out_layout = Layout::compact(&out_extents)
-            .map_err(|error| crate::Error::runtime_state_source(OP, error))?;
+            .map_err(|error| crate::cuda::error::runtime_source(OP, error))?;
         let update_layout = update_region.layout(OP)?;
         let update_len = update_region.len(OP)?;
         plan_dynamic_update_slice(
@@ -6472,7 +6472,7 @@ impl tenferro_tensor::TensorIndexing for CudaEngine {
             update_len,
             starts_rank,
         )
-        .map_err(|error| crate::Error::runtime_state_source(OP, error))?;
+        .map_err(|error| crate::cuda::error::runtime_source(OP, error))?;
         let starts_operand = self.index_operand(&starts, OP)?;
         self.validate_exact_indices(&starts_operand, OP)?;
         if rank == 0 {
@@ -6611,9 +6611,9 @@ impl tenferro_tensor::TensorIndexing for CudaEngine {
                     )
                 })?;
             let slab = Layout::new(extents, slab_strides, axis_offset)
-                .map_err(|error| crate::Error::runtime_state_source(op, error))?;
+                .map_err(|error| crate::cuda::error::runtime_source(op, error))?;
             let in_layout = Layout::new(extents, in_strides, region.offset)
-                .map_err(|error| crate::Error::runtime_state_source(op, error))?;
+                .map_err(|error| crate::cuda::error::runtime_source(op, error))?;
             let in_len = region.len(op)?;
             with_scalar!(dtype, |T| {
                 dispatcher.strided_to_strided(
@@ -6856,7 +6856,7 @@ fn numerical_failure(op: &'static str, detail: &'static str) -> crate::Error {
 fn seam_error(op: &'static str, error: crate::gpu::GpuError) -> crate::Error {
     match error.kind() {
         crate::gpu::SeamError::Unsupported => crate::Error::unsupported(op, error.to_string()),
-        _ => crate::Error::runtime_state_source(op, error),
+        _ => crate::cuda::error::runtime_source(op, error),
     }
 }
 
@@ -7379,7 +7379,7 @@ impl CudaEngine {
         let kernel = kernel_dtype(dtype, op)?;
         let mut dispatcher = self.dispatcher(&[Entry::FillZero])?;
         let plan = t4a_cuda_kernels::plan_fill_zero(kernel, len)
-            .map_err(|error| crate::Error::runtime_state_source(op, error))?;
+            .map_err(|error| crate::cuda::error::runtime_source(op, error))?;
         let out = with_scalar!(dtype, |T| self.allocation_of::<T>(tensor, op))?;
         if plan.grid[0] == 0 {
             return Ok(());
@@ -7594,7 +7594,7 @@ impl CudaEngine {
             Some(
                 self.runtime()
                     .zeroed_status_word()
-                    .map_err(|error| crate::Error::runtime_state_source(name, error))?,
+                    .map_err(|error| crate::cuda::error::runtime_source(name, error))?,
             )
         } else {
             None
@@ -7621,7 +7621,7 @@ impl CudaEngine {
             let flag = self
                 .runtime()
                 .download_bytes(&status)
-                .map_err(|error| crate::Error::runtime_state_source(name, error))?;
+                .map_err(|error| crate::cuda::error::runtime_source(name, error))?;
             if flag.iter().any(|byte| *byte != 0) {
                 return Err(failure(name));
             }
@@ -7889,17 +7889,17 @@ impl tenferro_tensor::Engine for CudaEngine {
         // configuration costs one error and nothing else. The launch uses this same plan.
         let out_extents = catalogue_extents(&launch_out_shape, OP)?;
         let out_layout = Layout::compact(&out_extents)
-            .map_err(|error| crate::Error::runtime_state_source(OP, error))?;
+            .map_err(|error| crate::cuda::error::runtime_source(OP, error))?;
         let out_len = count_i64(&out_shape, OP)?;
         let operand_layout = Layout::new(&launch_extents, &launch_strides, region.offset)
-            .map_err(|error| crate::Error::runtime_state_source(OP, error))?;
+            .map_err(|error| crate::cuda::error::runtime_source(OP, error))?;
         let plan = launch_plan;
         // The planner bounds the operand layout's reachable span by its whole allocation, which
         // is what a region view of a larger buffer needs.
         let operand_len = region.len(OP)?;
         let indices_extents = catalogue_extents(indices_shape, OP)?;
         let indices_layout = Layout::compact(&indices_extents)
-            .map_err(|error| crate::Error::runtime_state_source(OP, error))?;
+            .map_err(|error| crate::cuda::error::runtime_source(OP, error))?;
         let indices_len = count_i64(indices_shape, OP)?;
         let (launch, output_len) = plan_gather(
             kernel,
@@ -7912,7 +7912,7 @@ impl tenferro_tensor::Engine for CudaEngine {
             indices_len,
             &plan,
         )
-        .map_err(|error| crate::Error::runtime_state_source(OP, error))?;
+        .map_err(|error| crate::cuda::error::runtime_source(OP, error))?;
         let indices = self.index_operand(&start_indices, OP)?;
         self.validate_exact_indices(&indices, OP)?;
         let output = alloc_tensor(self.runtime(), dtype, &out_shape)?;
@@ -8044,7 +8044,7 @@ impl tenferro_tensor::Engine for CudaEngine {
         let coefficients = self
             .runtime()
             .upload_bytes(&coefficient_bytes(alpha, beta, dtype)?)
-            .map_err(|error| crate::Error::runtime_state_source(OP, error))?;
+            .map_err(|error| crate::cuda::error::runtime_source(OP, error))?;
         let mut dispatcher = self.dispatcher(&[Entry::CombinedStrided])?;
         dispatcher.combined_strided(
             t4a_cuda_kernels::StridedOp::Axpby,
@@ -8126,7 +8126,7 @@ impl CudaEngine {
             norms_len,
             step,
         )
-        .map_err(|error| crate::Error::runtime_state_source(op, error))?;
+        .map_err(|error| crate::cuda::error::runtime_source(op, error))?;
         let (work_buffer, norms_buffer) = (work.operand_allocation()?, norms.operand_allocation()?);
         let work_cl = CLayout::new(&work_layout);
         let norms_cl = CLayout::new(&norms_layout);
@@ -8191,7 +8191,7 @@ impl CudaEngine {
             status_len,
             step,
         )
-        .map_err(|error| crate::Error::runtime_state_source(op, error))?;
+        .map_err(|error| crate::cuda::error::runtime_source(op, error))?;
         // The norms carry the data dtype; the permutation, the pivots and the status word are the
         // ABI's `long long` arrays.
         let norms_buffer = norms.operand_allocation()?;
@@ -8253,7 +8253,7 @@ impl CudaEngine {
             pivots_len,
             step,
         )
-        .map_err(|error| crate::Error::runtime_state_source(op, error))?;
+        .map_err(|error| crate::cuda::error::runtime_source(op, error))?;
         let work_buffer = work.operand_allocation()?;
         let permutation_buffer = permutation.operand_allocation()?;
         let pivots_buffer = pivots.operand_allocation()?;
@@ -8307,7 +8307,7 @@ impl CudaEngine {
         let out_len = count_i64(output.operand_shape(), op)?;
         let in_len = count_i64(input.operand_shape(), op)?;
         let launch = plan(kernel, &out_layout, out_len, &in_layout, in_len)
-            .map_err(|error| crate::Error::runtime_state_source(plan_name, error))?;
+            .map_err(|error| crate::cuda::error::runtime_source(plan_name, error))?;
         let (destination, source) = (output.operand_allocation()?, input.operand_allocation()?);
         let out_cl = CLayout::new(&out_layout);
         let in_cl = CLayout::new(&in_layout);
@@ -8409,7 +8409,7 @@ impl CudaEngine {
             phase_len,
             q_start,
         )
-        .map_err(|error| crate::Error::runtime_state_source(op, error))?;
+        .map_err(|error| crate::cuda::error::runtime_source(op, error))?;
         let (q_buffer, r_buffer, phase_buffer) = (
             q.operand_allocation()?,
             r.operand_allocation()?,
@@ -8455,7 +8455,7 @@ impl CudaEngine {
         let layout = self.operand_layout(output, op)?;
         let len = count_i64(output.operand_shape(), op)?;
         let plan = plan_identity_shifted(kernel, &layout, len, start)
-            .map_err(|error| crate::Error::runtime_state_source(op, error))?;
+            .map_err(|error| crate::cuda::error::runtime_source(op, error))?;
         let out = output.operand_allocation()?;
         let out_cl = CLayout::new(&layout);
         self.launch_planned(
@@ -8503,7 +8503,7 @@ impl CudaEngine {
             coeff_len,
             step,
         )
-        .map_err(|error| crate::Error::runtime_state_source(op, error))?;
+        .map_err(|error| crate::cuda::error::runtime_source(op, error))?;
         let (work_buffer, coeff_buffer) = (work.operand_allocation()?, coeff.operand_allocation()?);
         let work_cl = CLayout::new(&work_layout);
         let coeff_cl = CLayout::new(&coeff_layout);
@@ -8562,7 +8562,7 @@ impl CudaEngine {
             first_column,
             column_count,
         )
-        .map_err(|error| crate::Error::runtime_state_source(op, error))?;
+        .map_err(|error| crate::cuda::error::runtime_source(op, error))?;
         let (packed_buffer, target_buffer, coeff_buffer) = (
             packed.operand_allocation()?,
             target.operand_allocation()?,
@@ -8614,7 +8614,7 @@ impl CudaEngine {
         let work_len = count_i64(work.operand_shape(), op)?;
         let r_len = count_i64(r.operand_shape(), op)?;
         let plan = plan_extract_r(kernel, &work_layout, work_len, &r_layout, r_len)
-            .map_err(|error| crate::Error::runtime_state_source(op, error))?;
+            .map_err(|error| crate::cuda::error::runtime_source(op, error))?;
         let (work_buffer, r_buffer) = (work.operand_allocation()?, r.operand_allocation()?);
         let work_cl = CLayout::new(&work_layout);
         let r_cl = CLayout::new(&r_layout);
@@ -8659,7 +8659,7 @@ impl CudaEngine {
         let rank_len = count_i64(rank.operand_shape(), op)?;
         let status_len = count_i64(status.operand_shape(), op)?;
         let plan = plan_prefix_rank(kernel, &r_layout, r_len, rank_len, status_len, rtol, atol)
-            .map_err(|error| crate::Error::runtime_state_source(op, error))?;
+            .map_err(|error| crate::cuda::error::runtime_source(op, error))?;
         let r_buffer = r.operand_allocation()?;
         // The result words are the ABI's `long long` arrays.
         let rank_buffer = rank.operand_allocation()?;
@@ -8731,7 +8731,7 @@ impl CudaEngine {
             coeff_q_len,
             factor_width,
         )
-        .map_err(|error| crate::Error::runtime_state_source(op, error))?;
+        .map_err(|error| crate::cuda::error::runtime_source(op, error))?;
         let (out_buffer, coeff_out_buffer, packed_q_buffer, coeff_q_buffer, folded_r_buffer) = (
             packed_out.operand_allocation()?,
             coeff_out.operand_allocation()?,
@@ -8798,7 +8798,7 @@ impl CudaEngine {
             pivots_len,
             k,
         )
-        .map_err(|error| crate::Error::runtime_state_source(op, error))?;
+        .map_err(|error| crate::cuda::error::runtime_source(op, error))?;
         let (out_buffer, input_buffer) = (out.operand_allocation()?, input.operand_allocation()?);
         let pivots_buffer = pivots.operand_allocation()?;
         let out_cl = CLayout::new(&out_layout);
@@ -8866,7 +8866,7 @@ impl CudaEngine {
         let pivots_len = i64::try_from(column_pivot_len(pivots, op)?)
             .map_err(|_| crate::Error::unsupported(op, "the pivot array exceeds i64"))?;
         let plan = plan_lu_parity(kernel, pivots_len, batches, k)
-            .map_err(|error| crate::Error::runtime_state_source(op, error))?;
+            .map_err(|error| crate::cuda::error::runtime_source(op, error))?;
         let parity_buffer = parity.operand_allocation()?;
         let pivots_buffer = pivots.operand_allocation()?;
         self.launch_planned(
@@ -8949,7 +8949,7 @@ impl CudaEngine {
             batches,
             parity_len,
         )
-        .map_err(|error| crate::Error::runtime_state_source(op, error))?;
+        .map_err(|error| crate::cuda::error::runtime_source(op, error))?;
         let (p_buffer, l_buffer, u_buffer, parity_buffer, work_buffer) = (
             p.operand_allocation()?,
             l.operand_allocation()?,
@@ -9005,7 +9005,7 @@ impl CudaEngine {
         let layout = self.operand_layout(output, op)?;
         let len = count_i64(output.operand_shape(), op)?;
         let plan = plan_fill_one(kernel, &layout, len)
-            .map_err(|error| crate::Error::runtime_state_source(op, error))?;
+            .map_err(|error| crate::cuda::error::runtime_source(op, error))?;
         let out = output.operand_allocation()?;
         let out_cl = CLayout::new(&layout);
         self.launch_planned(
@@ -9051,7 +9051,7 @@ impl CudaEngine {
             &input_layout,
             input_len,
         )
-        .map_err(|error| crate::Error::runtime_state_source(op, error))?;
+        .map_err(|error| crate::cuda::error::runtime_source(op, error))?;
         let violation_buffer = violation.operand_allocation()?;
         let input_buffer = input.operand_allocation()?;
         let violation_cl = CLayout::new(&violation_layout);
@@ -9109,7 +9109,7 @@ impl CudaEngine {
             .map(|&stride| stride as i64)
             .collect();
         Layout::new(&extents, &strides, 0)
-            .map_err(|error| crate::Error::runtime_state_source(op, error))
+            .map_err(|error| crate::cuda::error::runtime_source(op, error))
     }
 }
 
@@ -9205,7 +9205,7 @@ impl CudaEngine {
             return Ok(());
         }
         let plan = plan_initialize_permutation(n, len)
-            .map_err(|error| crate::Error::runtime_state_source(op, error))?;
+            .map_err(|error| crate::cuda::error::runtime_source(op, error))?;
         let buffer = permutation.operand_allocation()?;
         self.launch_planned(
             Entry::InitializePermutation,
@@ -9251,7 +9251,7 @@ impl CudaEngine {
         } else {
             plan_triu(kernel, rows, cols, len)
         }
-        .map_err(|error| crate::Error::runtime_state_source(op, error))?;
+        .map_err(|error| crate::cuda::error::runtime_source(op, error))?;
         let destination = output.operand_allocation()?;
         let source = input.operand_allocation()?;
         self.launch_planned(
@@ -9297,7 +9297,7 @@ impl CudaEngine {
             .map(|&stride| stride as i64)
             .collect();
         let in_layout = Layout::new(&in_extents, &in_strides, 0)
-            .map_err(|error| crate::Error::runtime_state_source(op, error))?;
+            .map_err(|error| crate::cuda::error::runtime_source(op, error))?;
         let out_len = count_i64(&out_shape, op)?;
         let in_len = count_i64(&shape, op)?;
         let starts: Vec<i64> = config.starts.iter().map(|&value| value as i64).collect();
@@ -9311,13 +9311,13 @@ impl CudaEngine {
             &starts,
             &steps,
         )
-        .map_err(|error| crate::Error::runtime_state_source(op, error))?;
+        .map_err(|error| crate::cuda::error::runtime_source(op, error))?;
         let out_cl = CLayout::new(&out_layout);
         let in_cl = CLayout::new(&in_layout);
         let starts = CAxisValues::new(&starts)
-            .map_err(|error| crate::Error::runtime_state_source(op, error))?;
+            .map_err(|error| crate::cuda::error::runtime_source(op, error))?;
         let steps = CAxisValues::new(&steps)
-            .map_err(|error| crate::Error::runtime_state_source(op, error))?;
+            .map_err(|error| crate::cuda::error::runtime_source(op, error))?;
         self.launch_planned(
             Entry::Slice,
             plan,

@@ -424,7 +424,12 @@ requested, a `0` attribute or query error fails runtime open with
   on free (`try_merge_blocks`), with no hand-tuned caps or thresholds.
 - On out-of-memory, `CachingAllocator` synchronizes pending cross-stream events,
   unmaps free pages (`release_cached_blocks`), and retries once before returning
-  `Error::OutOfMemory`.
+  `Error::OutOfMemory`. tenferro-gpu maps that error, wherever it wraps a
+  `t4a-cuda-runtime` failure (`cuda::error::runtime_source`), to
+  `tenferro_tensor::Error::OutOfMemory` with `kind() == ErrorKind::OutOfMemory`
+  and `requested_bytes()`, keeping the t4a error as its source (#3126). Callers
+  can recover from OOM without depending on `t4a-cuda-runtime`; `Backpressure`
+  and every other t4a failure stay `ErrorKind::RuntimeState`.
 - `CudaRuntime::trim_pool(0)` forwards to `CachingAllocator::empty_cache()` so
   callers can explicitly return cached pages to the driver; non-zero
   `keep_bytes` is rejected with `CudaDeviceError::Initialization` (wrapping

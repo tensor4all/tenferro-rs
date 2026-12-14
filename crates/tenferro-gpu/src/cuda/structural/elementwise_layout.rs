@@ -99,7 +99,7 @@ pub(super) fn compact_destination_layout(
     let padded: Vec<usize> = shape.iter().map(|&extent| extent.max(1)).collect();
     let strides = catalogue_strides(&compact_strides(&padded, op)?, op)?;
     Layout::new(&extents, &strides, 0)
-        .map_err(|error| crate::Error::runtime_state_source(op, error))
+        .map_err(|error| crate::cuda::error::runtime_source(op, error))
 }
 
 impl CudaEngine {
@@ -173,7 +173,7 @@ impl CudaEngine {
             let extents = catalogue_extents(shape, op)?;
             let zero = vec![0i64; extents.len()];
             let broadcast = Layout::new(&extents, &zero, offset)
-                .map_err(|error| crate::Error::runtime_state_source(op, error))?;
+                .map_err(|error| crate::cuda::error::runtime_source(op, error))?;
             return Ok((broadcast, len));
         }
         Err(crate::Error::shape_mismatch(
