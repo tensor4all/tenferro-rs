@@ -1,5 +1,5 @@
 # Keep the xreview labels and the "verdict at head" commit status on every PR of this repository, whoever reviews.
-# A push makes the status red again until the new head is approved.
+# Push and review events publish the approval state found in the current head's verdict history.
 name: xreview labels
 on:
   pull_request:
@@ -36,55 +36,94 @@ jobs:
             const { data: labels } = await github.rest.issues.listLabelsOnIssue({ owner, repo, issue_number: number });
             const names = labels.map((l) => l.name);
             const manages = names.includes("xreview:requested") || names.includes("xreview:done");
-            const isVerdict = (text) => /\bVERDICT\s*:\s*(APPROVE|REJECT|CHANGES_REQUESTED)\b/i.exec(String(text || ""));
-            // An approval is either the literal `VERDICT: APPROVE` or plain prose ("Approved at head <sha>."),
-            // which is what reviewers actually write. Any other literal verdict stays a verdict, so
-            // `VERDICT: CHANGES_REQUESTED` never reads as an approval because of a stray "approved" word.
-            // A prose approval must be the affirmative word itself: `not approved`, `not yet approved`,
-            // `isn't approved`, `never approved`, `cannot be approved` and `no one has approved` are negations,
-            // and `approved-by`, `pre-approved` or `auto-approved` are compounds; neither approves the head, so
-            // neither may turn the gate green.
-            const NEGATED = /\b(?:not|never|nor|without|cannot|no|none|nothing)\b|n['’]t\b/i;
-            // A clause boundary ends the scope of a negation: `Not a blocker. Approved at head <sha>.` and
-            // `No blockers, approved at head <sha>.` approve.
-            const CLAUSE = /[,.;:!?\n\u2013\u2014]/;
-            // A letter, a digit or a hyphen joiner (ASCII `-`, U+2010, U+2011) joins two halves of one word;
-            // en/em dashes (U+2013, U+2014) are clause punctuation, not word joiners.
-            const WORD_OR_DASH = /[\w\u2010\u2011-]/;
-            const isProseApproval = (text) => {
-              const s = String(text || "");
-              const re = /approved/gi;
-              for (let m = re.exec(s); m; m = re.exec(s)) {
-                const before = s.slice(0, m.index);
-                const after = s.slice(m.index + m[0].length);
-                // A hyphen joiner or a letter on either side makes a different word: `pre-approved`,
-                // `approved-by`, `pre‐approved`, `approved‑by`.
-                if (WORD_OR_DASH.test(before.slice(-1)) || WORD_OR_DASH.test(after.slice(0, 1))) continue;
-                // The negation that rejects it is one in the same clause: `not yet approved`,
-                // `cannot be approved`, but not the `Not` or `No` of an earlier clause.
-                if (NEGATED.test(before.split(CLAUSE).pop())) continue;
-                return true;
+            // Parser and verdict state adapted from tensor4all/.github .github/workflows/xreview-labels.yml
+            // at #10 (1bf242c5f5babe17a66aed041200b09e00d0b9ee); fence/verdict parsing adapted from
+            // tensor4all/rsmpi-rt ci/xreview/gate.js under its MIT license:
+            // Copyright (c) 2015 The rsmpi Developers
+            //
+            // Permission is hereby granted, free of charge, to any person obtaining a copy
+            // of this software and associated documentation files (the "Software"), to deal
+            // in the Software without restriction, including without limitation the rights
+            // to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+            // copies of the Software, and to permit persons to whom the Software is
+            // furnished to do so, subject to the following conditions:
+            //
+            // The above copyright notice and this permission notice shall be included in all
+            // copies or substantial portions of the Software.
+            //
+            // THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+            // IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+            // FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+            // AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+            // LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+            // OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+            // SOFTWARE.
+            const stripFencedBlocks = (text) => {
+              const out = [];
+              let fence = null;
+              let quote = false;
+              for (const line of String(text || "").split(/\r?\n/)) {
+                if (fence) {
+                  const close = /^ {0,3}(`{3,}|~{3,})[ \t]*$/.exec(line);
+                  if (close && close[1][0] === fence.char && close[1].length >= fence.len) fence = null;
+                  continue;
+                }
+                // A block quote's paragraph can continue without another > marker, but a fence interrupts it.
+                if (/^\s*>/.test(line)) { if (!quote) out.push(""); quote = true; continue; }
+                if (!line.trim()) { quote = false; out.push(line); continue; }
+                const open = /^ {0,3}(?:(?:[-*+]|\d+[.)])[ \t]+)?(`{3,}|~{3,})(.*)$/.exec(line);
+                if (open && !(open[1][0] === "`" && open[2].includes("`"))) {
+                  quote = false;
+                  fence = { char: open[1][0], len: open[1].length };
+                  out.push("");
+                  continue;
+                }
+                if (quote) continue;
+                out.push(line);
               }
-              return false;
+              // Inline code spans may cross line boundaries within a paragraph, not across blank lines.
+              return out.join("\n").split(/\n(?:[ \t]*\n)+/)
+                .map((para) => para.replace(/(?<![\\`])((?:\\\\)*(?:\\`)?)(`+)(?!`)([\s\S]*?)(?<!`)\2(?!`)/g, (span, escapedPrefix, ticks, code, offset) => {
+                  // Exclude quoted examples, not the head binding in a real approval: stripping that
+                  // SHA loses the binding. Only a single-backtick SHA immediately after the verdict qualifies.
+                  // Paired backslashes leave ticks unescaped; an odd backslash escapes only the first tick.
+                  const prefix = para.slice(para.lastIndexOf("\n", offset - 1) + 1, offset) + escapedPrefix;
+                  const binding = /^ {0,3}(?:(?:\*\*|__)?VERDICT(?:\*\*|__)?[ \t]*:[ \t]*(?:\*\*|__)?(?:APPROVE|REJECT|CHANGES_REQUESTED)(?:(?:\*\*|__)(?!\w)|\b)[ \t]+(?:at[ \t]+)?|Approved at head[ \t]+)$/i.test(prefix);
+                  return escapedPrefix + (ticks === "`" && /^[0-9a-f]{40}$/i.test(code) && binding ? code : "[code]");
+                }))
+                .join("\n\n");
             };
-            const isApproval = (text) => {
-              const v = isVerdict(text);
-              return v ? v[1].toUpperCase() === "APPROVE" : isProseApproval(text);
-            };
-            const aboutHead = (text) => {
-              const hexes = (String(text || "").match(/\b[0-9a-f]{7,40}\b/gi) || []).map((s) => s.toLowerCase());
-              // A verdict that names a head is about that head; one that names none is about the head at the time it was written.
-              return hexes.length === 0 || hexes.some((s) => head.toLowerCase().startsWith(s.slice(0, 12)));
+            // Match each CRLF/LF-split line without the multiline flag so U+2028/U+2029 cannot open a verdict.
+            const verdictRe = /^ {0,3}(?:\*\*|__)?VERDICT(?:\*\*|__)?[ \t]*:[ \t]*(?:\*\*|__)?(APPROVE|REJECT|CHANGES_REQUESTED)(?:(?:\*\*|__)(?!\w)|\b)([^\n]*)$/i;
+            const verdictsOf = (text) => stripFencedBlocks(text).split(/\r?\n/)
+              // This prose form must name the full current head, including in commit-bound review bodies.
+              .map((line) => line.replace(/^ {0,3}Approved at head ([0-9a-f]{40})\.[ \t]*$/i,
+                (_, sha) => sha.toLowerCase() === head.toLowerCase() ? `Verdict: APPROVE ${sha}` : ""))
+              .map((line) => verdictRe.exec(line))
+              .filter(Boolean);
+            // The bound head SHA must immediately follow the verdict prefix and be the line's sole 40-hex token.
+            const aboutHead = (m) => {
+              const tail = String(m[2] || "");
+              const bound = /^[ \t]+(?:at[ \t]+)?([0-9a-f]{40})\b/i.exec(tail);
+              const hexes = tail.match(/\b[0-9a-f]{40}\b/gi) || [];
+              return Boolean(bound) && hexes.length === 1 && bound[1].toLowerCase() === head.toLowerCase();
             };
             // The state, not the event: what approvals exist at this head right now.
             const comments = await github.paginate(github.rest.issues.listComments, { owner, repo, issue_number: number, per_page: 100 });
             const reviews = await github.paginate(github.rest.pulls.listReviews, { owner, repo, pull_number: number, per_page: 100 });
-            const approvedComment = comments.some((c) => isApproval(c.body) && aboutHead(c.body));
-            const approvedReview = reviews.some((r) => r.commit_id === head && (r.state === "APPROVED" || (isVerdict(r.body) || [])[1]?.toUpperCase() === "APPROVE"));
-            const approved = approvedComment || approvedReview;
-            const lastVerdict = [...comments.map((c) => ({ at: c.created_at, v: isVerdict(c.body) })), ...reviews.map((r) => ({ at: r.submitted_at, v: isVerdict(r.body) }))]
-              .filter((x) => x.v && aboutHead(x.v.input)).sort((a, b) => String(a.at).localeCompare(String(b.at))).pop();
-            const kind = approved ? "APPROVE" : (lastVerdict ? lastVerdict.v[1].toUpperCase() : null);
+            const commentVerdicts = comments.map((c) => {
+              const v = verdictsOf(c.body).filter((m) => aboutHead(m)).pop();
+              return v ? { at: c.created_at, kind: v[1].toUpperCase() } : null;
+            }).filter(Boolean);
+            const reviewVerdicts = reviews.filter((r) => r.commit_id === head && r.state !== "DISMISSED" && r.state !== "PENDING").map((r) => {
+              const bodyKind = verdictsOf(r.body).pop()?.[1].toUpperCase() || null;
+              const k = r.state === "APPROVED" ? "APPROVE" : (r.state === "CHANGES_REQUESTED" ? "CHANGES_REQUESTED" : bodyKind);
+              return k ? { at: r.submitted_at, kind: k } : null;
+            }).filter(Boolean);
+            const allVerdicts = [...commentVerdicts, ...reviewVerdicts];
+            const approved = allVerdicts.some((x) => x.kind === "APPROVE");
+            const lastVerdict = allVerdicts.sort((a, b) => String(a.at).localeCompare(String(b.at))).pop();
+            const kind = approved ? "APPROVE" : (lastVerdict ? lastVerdict.kind : null);
             console.log(`#${number} event-sha ${String(context.sha).slice(0, 8)} head ${head.slice(0, 8)}: approved=${approved} lastVerdict=${kind}`);
             if (manages && kind) {
               const remove = async (name) => { try { await github.rest.issues.removeLabel({ owner, repo, issue_number: number, name }); } catch (e) { if (e.status !== 404) throw e; } };
@@ -93,9 +132,9 @@ jobs:
               if (approved || kind === "APPROVE") await add("xreview:done"); else await remove("xreview:done");
             }
             // The status is about the head, not about who manages the PR: `manages` must not gate it, or an
-            // approval without an xreview label leaves no `verdict at head` at all (#3071). A comment that is
-            // neither an approval nor a changes request writes nothing; a push or review event still reports
-            // the head as not approved. No dedup: two comments on one head may both write the status.
+            // approval without an xreview label leaves no `verdict at head` at all (#3071). When the fetched
+            // history has no verdict at this head, a comment event writes nothing; a push or review event
+            // reports failure. No dedup: two comments on one head may both write the status.
             const comment = Boolean(p.comment);
             const verdictAtHead = approved || Boolean(kind);
             if (verdictAtHead || !comment) {
