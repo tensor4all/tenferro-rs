@@ -258,13 +258,7 @@ macro_rules! delegate_owned_read_methods {
 }
 
 #[cfg(test)]
-impl Engine for RecordingEngine {
-    // The gather read entry belongs to `Engine`; it forwards the reads so the
-    // `to_contiguous_read` count stays a caller-staging count (#2223).
-    delegate_recording_backend_methods! {
-        fn gather_read(operand: TensorRead<'_>, start_indices: TensorRead<'_>, config: &GatherConfig) -> TensorResult<Tensor>;
-    }
-}
+impl Engine for RecordingEngine {}
 
 #[cfg(test)]
 impl TensorElementwise for RecordingEngine {
@@ -354,11 +348,6 @@ impl TensorStructural for RecordingEngine {
     }
 
     delegate_recording_backend_methods! {
-        fn cast(input: &Tensor, to: DType) -> TensorResult<Tensor>;
-        fn extract_diagonal(input: &Tensor, axis_a: usize, axis_b: usize) -> TensorResult<Tensor>;
-        fn embed_diagonal(input: &Tensor, axis_a: usize, axis_b: usize) -> TensorResult<Tensor>;
-        fn tril(input: &Tensor, k: i64) -> TensorResult<Tensor>;
-        fn triu(input: &Tensor, k: i64) -> TensorResult<Tensor>;
         fn transpose_read(input: TensorRead<'_>, perm: &[usize]) -> TensorResult<Tensor>;
         // The read entries that consume a borrowed operand's own layout. Forwarding the
         // read as-is is what the CPU engine itself does, so a caller that stages the view
@@ -411,16 +400,9 @@ impl TensorReduction for RecordingEngine {
 #[cfg(test)]
 impl TensorIndexing for RecordingEngine {
     delegate_recording_backend_methods! {
-        fn gather(operand: &Tensor, start_indices: &Tensor, config: &GatherConfig) -> TensorResult<Tensor>;
-        fn scatter(operand: &Tensor, scatter_indices: &Tensor, updates: &Tensor, config: &ScatterConfig) -> TensorResult<Tensor>;
-        fn slice(input: &Tensor, config: &SliceConfig) -> TensorResult<Tensor>;
-        fn dynamic_slice(input: &Tensor, starts: &Tensor, slice_sizes: &[usize]) -> TensorResult<Tensor>;
-        fn dynamic_update_slice(operand: &Tensor, update: &Tensor, starts: &Tensor) -> TensorResult<Tensor>;
-        fn pad(input: &Tensor, config: &PadConfig) -> TensorResult<Tensor>;
-        fn concatenate(inputs: &[&Tensor], axis: usize) -> TensorResult<Tensor>;
-        fn reverse(input: &Tensor, axes: &[usize]) -> TensorResult<Tensor>;
         // The read entries that consume a borrowed operand's own layout; see the
         // structural block above for why they forward the read unchanged (#2223).
+        fn gather_read(operand: TensorRead<'_>, start_indices: TensorRead<'_>, config: &GatherConfig) -> TensorResult<Tensor>;
         fn scatter_read(operand: TensorRead<'_>, scatter_indices: TensorRead<'_>, updates: TensorRead<'_>, config: &ScatterConfig) -> TensorResult<Tensor>;
         fn slice_read(input: TensorRead<'_>, config: &SliceConfig) -> TensorResult<Tensor>;
         fn dynamic_slice_read(input: TensorRead<'_>, starts: TensorRead<'_>, slice_sizes: &[usize]) -> TensorResult<Tensor>;

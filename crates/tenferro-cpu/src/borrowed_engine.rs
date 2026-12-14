@@ -152,46 +152,46 @@ impl TensorStructural for BorrowedCpuEngine<'_, '_> {
         refused("broadcast_in_dim_read")
     }
 
-    fn cast(
+    fn cast_read(
         &mut self,
-        _a0: &tenferro_tensor::Tensor,
+        _a0: TensorRead<'_>,
         _a1: DType,
     ) -> Result<tenferro_tensor::Tensor, tenferro_tensor::Error> {
-        refused("cast")
+        refused("cast_read")
     }
 
-    fn extract_diagonal(
+    fn extract_diagonal_read(
         &mut self,
-        _a0: &tenferro_tensor::Tensor,
+        _a0: TensorRead<'_>,
         _a1: usize,
         _a2: usize,
     ) -> Result<tenferro_tensor::Tensor, tenferro_tensor::Error> {
-        refused("extract_diagonal")
+        refused("extract_diagonal_read")
     }
 
-    fn embed_diagonal(
+    fn embed_diagonal_read(
         &mut self,
-        _a0: &tenferro_tensor::Tensor,
+        _a0: TensorRead<'_>,
         _a1: usize,
         _a2: usize,
     ) -> Result<tenferro_tensor::Tensor, tenferro_tensor::Error> {
-        refused("embed_diagonal")
+        refused("embed_diagonal_read")
     }
 
-    fn tril(
+    fn tril_read(
         &mut self,
-        _a0: &tenferro_tensor::Tensor,
+        _a0: TensorRead<'_>,
         _a1: i64,
     ) -> Result<tenferro_tensor::Tensor, tenferro_tensor::Error> {
-        refused("tril")
+        refused("tril_read")
     }
 
-    fn triu(
+    fn triu_read(
         &mut self,
-        _a0: &tenferro_tensor::Tensor,
+        _a0: TensorRead<'_>,
         _a1: i64,
     ) -> Result<tenferro_tensor::Tensor, tenferro_tensor::Error> {
-        refused("triu")
+        refused("triu_read")
     }
 }
 
@@ -439,73 +439,73 @@ impl TensorReduction for BorrowedCpuEngine<'_, '_> {
 }
 
 impl TensorIndexing for BorrowedCpuEngine<'_, '_> {
-    fn gather(
+    fn gather_read(
         &mut self,
-        _a0: &tenferro_tensor::Tensor,
-        _a1: &tenferro_tensor::Tensor,
+        _a0: TensorRead<'_>,
+        _a1: TensorRead<'_>,
         _a2: &GatherConfig,
     ) -> Result<tenferro_tensor::Tensor, tenferro_tensor::Error> {
-        refused("gather")
+        refused("gather_read")
     }
 
-    fn scatter(
+    fn scatter_read(
         &mut self,
-        _a0: &tenferro_tensor::Tensor,
-        _a1: &tenferro_tensor::Tensor,
-        _a2: &tenferro_tensor::Tensor,
+        _a0: TensorRead<'_>,
+        _a1: TensorRead<'_>,
+        _a2: TensorRead<'_>,
         _a3: &ScatterConfig,
     ) -> Result<tenferro_tensor::Tensor, tenferro_tensor::Error> {
-        refused("scatter")
+        refused("scatter_read")
     }
 
-    fn slice(
+    fn slice_read(
         &mut self,
-        _a0: &tenferro_tensor::Tensor,
+        _a0: TensorRead<'_>,
         _a1: &SliceConfig,
     ) -> Result<tenferro_tensor::Tensor, tenferro_tensor::Error> {
-        refused("slice")
+        refused("slice_read")
     }
 
-    fn dynamic_slice(
+    fn dynamic_slice_read(
         &mut self,
-        _a0: &tenferro_tensor::Tensor,
-        _a1: &tenferro_tensor::Tensor,
+        _a0: TensorRead<'_>,
+        _a1: TensorRead<'_>,
         _a2: &[usize],
     ) -> Result<tenferro_tensor::Tensor, tenferro_tensor::Error> {
-        refused("dynamic_slice")
+        refused("dynamic_slice_read")
     }
 
-    fn dynamic_update_slice(
+    fn dynamic_update_slice_read(
         &mut self,
-        _a0: &tenferro_tensor::Tensor,
-        _a1: &tenferro_tensor::Tensor,
-        _a2: &tenferro_tensor::Tensor,
+        _a0: TensorRead<'_>,
+        _a1: TensorRead<'_>,
+        _a2: TensorRead<'_>,
     ) -> Result<tenferro_tensor::Tensor, tenferro_tensor::Error> {
-        refused("dynamic_update_slice")
+        refused("dynamic_update_slice_read")
     }
 
-    fn pad(
+    fn pad_read(
         &mut self,
-        _a0: &tenferro_tensor::Tensor,
+        _a0: TensorRead<'_>,
         _a1: &PadConfig,
     ) -> Result<tenferro_tensor::Tensor, tenferro_tensor::Error> {
-        refused("pad")
+        refused("pad_read")
     }
 
-    fn concatenate(
+    fn concatenate_read(
         &mut self,
-        _a0: &[&tenferro_tensor::Tensor],
+        _a0: &[TensorRead<'_>],
         _a1: usize,
     ) -> Result<tenferro_tensor::Tensor, tenferro_tensor::Error> {
-        refused("concatenate")
+        refused("concatenate_read")
     }
 
-    fn reverse(
+    fn reverse_read(
         &mut self,
-        _a0: &tenferro_tensor::Tensor,
+        _a0: TensorRead<'_>,
         _a1: &[usize],
     ) -> Result<tenferro_tensor::Tensor, tenferro_tensor::Error> {
-        refused("reverse")
+        refused("reverse_read")
     }
 }
 

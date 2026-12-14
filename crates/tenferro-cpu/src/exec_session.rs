@@ -390,7 +390,6 @@ impl TensorElementwise for CpuEngine {
     delegate_with_pool!(neg_read(input: TensorRead<'_>) => elementwise::neg_read_with_pool);
     delegate_with_pool!(conj_read(input: TensorRead<'_>) => elementwise::conj_read_with_pool);
     delegate_with_pool!(div_read(lhs: TensorRead<'_>, rhs: TensorRead<'_>) => elementwise::div_read_with_pool);
-    delegate_with_pool!(rem(lhs: &Tensor, rhs: &Tensor) => elementwise::rem_with_pool);
     delegate_with_pool!(rem_read(lhs: TensorRead<'_>, rhs: TensorRead<'_>) => elementwise::rem_read_with_pool);
     delegate_with_pool!(abs_read(input: TensorRead<'_>) => elementwise::abs_read_with_pool);
     delegate_with_pool!(sign_read(input: TensorRead<'_>) => elementwise::sign_read_with_pool);
@@ -549,12 +548,7 @@ impl TensorStructural for CpuEngine {
         })
     }
 
-    delegate_with_pool!(cast(input: &Tensor, to: crate::DType) => structural::cast_with_pool);
     delegate_with_pool!(cast_read(input: tenferro_tensor::TensorRead<'_>, to: crate::DType) => structural::cast_read_with_pool);
-    delegate_with_pool!(extract_diagonal(input: &Tensor, axis_a: usize, axis_b: usize) => structural::extract_diagonal_with_pool);
-    delegate_with_pool!(embed_diagonal(input: &Tensor, axis_a: usize, axis_b: usize) => structural::embed_diagonal_with_pool);
-    delegate_with_pool!(tril(input: &Tensor, k: i64) => structural::tril_with_pool);
-    delegate_with_pool!(triu(input: &Tensor, k: i64) => structural::triu_with_pool);
 }
 
 impl TensorReduction for CpuEngine {
@@ -763,47 +757,9 @@ impl TensorDot for CpuEngine {
         );
         self.dot_general_read_into_accum_cached(slot, lhs, rhs, config, accumulation, out)
     }
-
-    fn dot_general_with_conj(
-        &mut self,
-        lhs: &Tensor,
-        rhs: &Tensor,
-        config: &DotGeneralConfig,
-        lhs_conj: bool,
-        rhs_conj: bool,
-    ) -> crate::Result<Tensor> {
-        let lhs = TensorRead::from_tensor(lhs);
-        let rhs = TensorRead::from_tensor(rhs);
-        let slot = eager_dot_cache_slot(
-            self.plans.contraction_capacity(),
-            &lhs,
-            &rhs,
-            config,
-            lhs_conj,
-            rhs_conj,
-        );
-        self.execute_dot_allocated(slot, lhs, rhs, config, lhs_conj, rhs_conj)
-    }
 }
 
 impl SessionCachedDot for CpuEngine {
-    fn dot_general_cached(
-        &mut self,
-        cache_slot: Option<usize>,
-        lhs: &Tensor,
-        rhs: &Tensor,
-        config: &DotGeneralConfig,
-    ) -> crate::Result<Tensor> {
-        self.execute_dot_allocated(
-            cache_slot,
-            TensorRead::from_tensor(lhs),
-            TensorRead::from_tensor(rhs),
-            config,
-            false,
-            false,
-        )
-    }
-
     fn dot_general_read_cached(
         &mut self,
         cache_slot: Option<usize>,
@@ -815,25 +771,6 @@ impl SessionCachedDot for CpuEngine {
         // and conjugation), so a view operand is consumed instead of staged
         // (#2214). Do not copy CUDA's policy of ignoring the slot.
         self.execute_dot_allocated(cache_slot, lhs, rhs, config, false, false)
-    }
-
-    fn dot_general_with_conj_cached(
-        &mut self,
-        cache_slot: Option<usize>,
-        lhs: &Tensor,
-        rhs: &Tensor,
-        config: &DotGeneralConfig,
-        lhs_conj: bool,
-        rhs_conj: bool,
-    ) -> crate::Result<Tensor> {
-        self.execute_dot_allocated(
-            cache_slot,
-            TensorRead::from_tensor(lhs),
-            TensorRead::from_tensor(rhs),
-            config,
-            lhs_conj,
-            rhs_conj,
-        )
     }
 
     fn dot_general_with_conj_read_cached(
@@ -896,25 +833,14 @@ impl SessionCachedDot for CpuEngine {
 
 impl TensorIndexing for CpuEngine {
     // Indexing
-    fn gather(
+    fn gather_read(
         &mut self,
-        operand: &Tensor,
-        start_indices: &Tensor,
+        operand: tenferro_tensor::TensorRead<'_>,
+        start_indices: tenferro_tensor::TensorRead<'_>,
         config: &GatherConfig,
     ) -> crate::Result<Tensor> {
         self.run_native_with_plans(|exec, buffers, cache| {
-            indexing::gather_with_pool(buffers, cache, operand, start_indices, config, exec)
-        })
-    }
-    fn scatter(
-        &mut self,
-        operand: &Tensor,
-        indices: &Tensor,
-        updates: &Tensor,
-        config: &ScatterConfig,
-    ) -> crate::Result<Tensor> {
-        self.run_native_with_plans(|exec, buffers, cache| {
-            indexing::scatter_with_pool(buffers, cache, operand, indices, updates, config, exec)
+            indexing::gather_read_with_pool(buffers, cache, operand, start_indices, config, exec)
         })
     }
     fn dynamic_update_slice_read(
@@ -942,11 +868,6 @@ impl TensorIndexing for CpuEngine {
             )
         })
     }
-    fn slice(&mut self, input: &Tensor, config: &SliceConfig) -> crate::Result<Tensor> {
-        self.run_native_with_exec(|exec, buffers| {
-            indexing::try_slice_with_pool(buffers, input, config, exec)
-        })
-    }
     fn slice_read(
         &mut self,
         input: tenferro_tensor::TensorRead<'_>,
@@ -966,31 +887,6 @@ impl TensorIndexing for CpuEngine {
             indexing::dynamic_slice_read_with_pool(buffers, cache, input, starts, slice_sizes, exec)
         })
     }
-    fn dynamic_slice(
-        &mut self,
-        input: &Tensor,
-        starts: &Tensor,
-        slice_sizes: &[usize],
-    ) -> crate::Result<Tensor> {
-        self.run_native_with_plans(|exec, buffers, cache| {
-            indexing::dynamic_slice_with_pool(buffers, cache, input, starts, slice_sizes, exec)
-        })
-    }
-    fn dynamic_update_slice(
-        &mut self,
-        operand: &Tensor,
-        update: &Tensor,
-        starts: &Tensor,
-    ) -> crate::Result<Tensor> {
-        self.run_native_with_plans(|exec, buffers, cache| {
-            indexing::dynamic_update_slice_with_pool(buffers, cache, operand, update, starts, exec)
-        })
-    }
-    fn pad(&mut self, input: &Tensor, config: &PadConfig) -> crate::Result<Tensor> {
-        self.run_native_with_exec(|exec, buffers| {
-            indexing::try_pad_with_pool(buffers, input, config, exec)
-        })
-    }
     fn pad_read(
         &mut self,
         input: tenferro_tensor::TensorRead<'_>,
@@ -1000,11 +896,6 @@ impl TensorIndexing for CpuEngine {
             indexing::pad_read_with_pool(buffers, input, config, exec)
         })
     }
-    fn concatenate(&mut self, inputs: &[&Tensor], axis: usize) -> crate::Result<Tensor> {
-        self.run_native_with_exec(|exec, buffers| {
-            indexing::try_concatenate_with_pool(buffers, inputs, axis, exec)
-        })
-    }
     fn concatenate_read(
         &mut self,
         inputs: &[tenferro_tensor::TensorRead<'_>],
@@ -1012,11 +903,6 @@ impl TensorIndexing for CpuEngine {
     ) -> crate::Result<Tensor> {
         self.run_native_with_exec(|exec, buffers| {
             indexing::concatenate_read_with_pool(buffers, inputs, axis, exec)
-        })
-    }
-    fn reverse(&mut self, input: &Tensor, axes: &[usize]) -> crate::Result<Tensor> {
-        self.run_native_with_exec(|exec, buffers| {
-            indexing::reverse_with_pool(buffers, input, axes, exec)
         })
     }
     fn reverse_read(
@@ -1140,16 +1026,6 @@ impl TensorFusion for CpuEngine {
 }
 
 impl Engine for CpuEngine {
-    fn gather_read(
-        &mut self,
-        operand: tenferro_tensor::TensorRead<'_>,
-        start_indices: tenferro_tensor::TensorRead<'_>,
-        config: &GatherConfig,
-    ) -> crate::Result<Tensor> {
-        self.run_native_with_plans(|exec, buffers, cache| {
-            indexing::gather_read_with_pool(buffers, cache, operand, start_indices, config, exec)
-        })
-    }
     fn vdot_read(&mut self, lhs: TensorRead<'_>, rhs: TensorRead<'_>) -> crate::Result<Tensor> {
         tenferro_tensor::backend::validate_vdot_read(&lhs, &rhs)?;
         crate::blas1::validate_cpu_read("Engine::vdot_read", &lhs)?;

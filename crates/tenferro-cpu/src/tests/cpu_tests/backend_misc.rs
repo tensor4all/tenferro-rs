@@ -1497,9 +1497,11 @@ fn test_cast_acquires_output_from_dtype_pool() {
     let input = Tensor::from_typed::<f64>(
         TypedTensor::from_vec_col_major(vec![4], vec![1.25, 2.5, 3.75, 4.0]).unwrap(),
     );
-    let out = crate::test_support::on_engine(&mut backend, |__s| __s.cast(&input, DType::F32))
-        .unwrap()
-        .unwrap();
+    let out = crate::test_support::on_engine(&mut backend, |__s| {
+        __s.cast_read(TensorRead::from_tensor(&input), DType::F32)
+    })
+    .unwrap()
+    .unwrap();
 
     assert_eq!(backend.buffer_pool_len(), 0);
     assert_eq!(get_f32(&out, &[0]), 1.25);
@@ -1655,9 +1657,11 @@ fn test_slice_acquires_output_from_pool() {
         limits: vec![3],
         strides: vec![1],
     };
-    let out = crate::test_support::on_engine(&mut backend, |__s| __s.slice(&input, &config))
-        .unwrap()
-        .unwrap();
+    let out = crate::test_support::on_engine(&mut backend, |__s| {
+        __s.slice_read(TensorRead::from_tensor(&input), &config)
+    })
+    .unwrap()
+    .unwrap();
 
     assert_eq!(backend.buffer_pool_len(), 0);
     assert_eq!(get_f64(&out, &[0]), 2.0);
@@ -1685,9 +1689,11 @@ fn test_pad_acquires_and_zeroes_output_from_pool() {
         edge_padding_high: vec![1],
         interior_padding: vec![0],
     };
-    let out = crate::test_support::on_engine(&mut backend, |__s| __s.pad(&input, &config))
-        .unwrap()
-        .unwrap();
+    let out = crate::test_support::on_engine(&mut backend, |__s| {
+        __s.pad_read(TensorRead::from_tensor(&input), &config)
+    })
+    .unwrap()
+    .unwrap();
 
     assert_eq!(backend.buffer_pool_len(), 0);
     assert_eq!(get_f64(&out, &[0]), 0.0);
@@ -1718,7 +1724,11 @@ fn test_dynamic_update_slice_acquires_clone_from_pool() {
     let starts =
         Tensor::from_typed::<i64>(TypedTensor::from_vec_col_major(vec![1], vec![1]).unwrap());
     let out = crate::test_support::on_engine(&mut backend, |__s| {
-        __s.dynamic_update_slice(&operand, &update, &starts)
+        __s.dynamic_update_slice_read(
+            TensorRead::from_tensor(&operand),
+            TensorRead::from_tensor(&update),
+            TensorRead::from_tensor(&starts),
+        )
     })
     .unwrap()
     .unwrap();
@@ -2143,22 +2153,29 @@ fn test_pool_backed_structural_public_paths_cover_dispatch_and_helpers() {
 
     let mut backend = crate::CpuEngine::serial();
     let i64_matrix = Tensor::from_vec_col_major(vec![2, 2], vec![1_i64, 2, 3, 4]).unwrap();
-    let as_c64 =
-        crate::test_support::on_engine(&mut backend, |__s| __s.cast(&i64_matrix, DType::C64))
-            .unwrap()
-            .unwrap();
+    let as_c64 = crate::test_support::on_engine(&mut backend, |__s| {
+        __s.cast_read(TensorRead::from_tensor(&i64_matrix), DType::C64)
+    })
+    .unwrap()
+    .unwrap();
     assert_eq!(as_c64.dtype(), DType::C64);
-    let as_f32 = crate::test_support::on_engine(&mut backend, |__s| __s.cast(&as_c64, DType::F32))
-        .unwrap()
-        .unwrap();
+    let as_f32 = crate::test_support::on_engine(&mut backend, |__s| {
+        __s.cast_read(TensorRead::from_tensor(&as_c64), DType::F32)
+    })
+    .unwrap()
+    .unwrap();
     assert_eq!(as_f32.dtype(), DType::F32);
-    let as_c32 = crate::test_support::on_engine(&mut backend, |__s| __s.cast(&matrix, DType::C32))
-        .unwrap()
-        .unwrap();
+    let as_c32 = crate::test_support::on_engine(&mut backend, |__s| {
+        __s.cast_read(TensorRead::from_tensor(&matrix), DType::C32)
+    })
+    .unwrap()
+    .unwrap();
     assert_eq!(as_c32.dtype(), DType::C32);
-    let as_i64 = crate::test_support::on_engine(&mut backend, |__s| __s.cast(&as_c32, DType::I64))
-        .unwrap()
-        .unwrap();
+    let as_i64 = crate::test_support::on_engine(&mut backend, |__s| {
+        __s.cast_read(TensorRead::from_tensor(&as_c32), DType::I64)
+    })
+    .unwrap()
+    .unwrap();
     assert_eq!(as_i64.as_slice::<i64>().unwrap(), &[1, 2, 3, 4]);
 
     let diag = extract_diagonal(&matrix, 0, 1).unwrap();

@@ -609,9 +609,9 @@ impl TensorElementwise for MetalEngine {
 }
 
 impl TensorStructural for MetalEngine {
-    fn cast(&mut self, input: &Tensor, to: DType) -> TensorResult<Tensor> {
+    fn cast_read(&mut self, input: TensorRead<'_>, to: DType) -> TensorResult<Tensor> {
         const OP: &str = "cast";
-        let source = self.operand(TensorRead::from_tensor(input), OP)?;
+        let source = self.operand(input, OP)?;
         if source.dtype() != to {
             return Err(Error::unsupported_dtype_conversion(
                 OP,
@@ -654,9 +654,9 @@ impl TensorStructural for MetalEngine {
         ))
     }
 
-    fn extract_diagonal(
+    fn extract_diagonal_read(
         &mut self,
-        _input: &Tensor,
+        _input: TensorRead<'_>,
         _axis_a: usize,
         _axis_b: usize,
     ) -> TensorResult<Tensor> {
@@ -666,9 +666,9 @@ impl TensorStructural for MetalEngine {
         ))
     }
 
-    fn embed_diagonal(
+    fn embed_diagonal_read(
         &mut self,
-        _input: &Tensor,
+        _input: TensorRead<'_>,
         _axis_a: usize,
         _axis_b: usize,
     ) -> TensorResult<Tensor> {
@@ -678,11 +678,11 @@ impl TensorStructural for MetalEngine {
         ))
     }
 
-    fn tril(&mut self, _input: &Tensor, _k: i64) -> TensorResult<Tensor> {
+    fn tril_read(&mut self, _input: TensorRead<'_>, _k: i64) -> TensorResult<Tensor> {
         Err(Self::not_yet("tril", "the triangular entries (U4 slice 2)"))
     }
 
-    fn triu(&mut self, _input: &Tensor, _k: i64) -> TensorResult<Tensor> {
+    fn triu_read(&mut self, _input: TensorRead<'_>, _k: i64) -> TensorResult<Tensor> {
         Err(Self::not_yet("triu", "the triangular entries (U4 slice 2)"))
     }
 }
@@ -815,10 +815,10 @@ impl TensorAnalytic for MetalEngine {
 }
 
 impl TensorIndexing for MetalEngine {
-    fn gather(
+    fn gather_read(
         &mut self,
-        _operand: &Tensor,
-        _start_indices: &Tensor,
+        _operand: TensorRead<'_>,
+        _start_indices: TensorRead<'_>,
         _config: &tenferro_tensor::GatherConfig,
     ) -> TensorResult<Tensor> {
         Err(Self::not_yet(
@@ -827,11 +827,11 @@ impl TensorIndexing for MetalEngine {
         ))
     }
 
-    fn scatter(
+    fn scatter_read(
         &mut self,
-        _operand: &Tensor,
-        _scatter_indices: &Tensor,
-        _updates: &Tensor,
+        _operand: TensorRead<'_>,
+        _scatter_indices: TensorRead<'_>,
+        _updates: TensorRead<'_>,
         _config: &tenferro_tensor::ScatterConfig,
     ) -> TensorResult<Tensor> {
         Err(Self::not_yet(
@@ -840,9 +840,9 @@ impl TensorIndexing for MetalEngine {
         ))
     }
 
-    fn slice(
+    fn slice_read(
         &mut self,
-        _input: &Tensor,
+        _input: TensorRead<'_>,
         _config: &tenferro_tensor::SliceConfig,
     ) -> TensorResult<Tensor> {
         Err(Self::not_yet(
@@ -851,10 +851,10 @@ impl TensorIndexing for MetalEngine {
         ))
     }
 
-    fn dynamic_slice(
+    fn dynamic_slice_read(
         &mut self,
-        _input: &Tensor,
-        _starts: &Tensor,
+        _input: TensorRead<'_>,
+        _starts: TensorRead<'_>,
         _slice_sizes: &[usize],
     ) -> TensorResult<Tensor> {
         Err(Self::not_yet(
@@ -863,11 +863,11 @@ impl TensorIndexing for MetalEngine {
         ))
     }
 
-    fn dynamic_update_slice(
+    fn dynamic_update_slice_read(
         &mut self,
-        _operand: &Tensor,
-        _update: &Tensor,
-        _starts: &Tensor,
+        _operand: TensorRead<'_>,
+        _update: TensorRead<'_>,
+        _starts: TensorRead<'_>,
     ) -> TensorResult<Tensor> {
         Err(Self::not_yet(
             "dynamic_update_slice",
@@ -875,9 +875,9 @@ impl TensorIndexing for MetalEngine {
         ))
     }
 
-    fn pad(
+    fn pad_read(
         &mut self,
-        _input: &Tensor,
+        _input: TensorRead<'_>,
         _config: &tenferro_tensor::PadConfig,
     ) -> TensorResult<Tensor> {
         Err(Self::not_yet(
@@ -886,14 +886,18 @@ impl TensorIndexing for MetalEngine {
         ))
     }
 
-    fn concatenate(&mut self, _inputs: &[&Tensor], _axis: usize) -> TensorResult<Tensor> {
+    fn concatenate_read(
+        &mut self,
+        _inputs: &[TensorRead<'_>],
+        _axis: usize,
+    ) -> TensorResult<Tensor> {
         Err(Self::not_yet(
             "concatenate",
             "the indexing family, which is not a U4 slice",
         ))
     }
 
-    fn reverse(&mut self, _input: &Tensor, _axes: &[usize]) -> TensorResult<Tensor> {
+    fn reverse_read(&mut self, _input: TensorRead<'_>, _axes: &[usize]) -> TensorResult<Tensor> {
         Err(Self::not_yet(
             "reverse",
             "the indexing family, which is not a U4 slice",

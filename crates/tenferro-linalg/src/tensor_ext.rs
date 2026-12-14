@@ -747,7 +747,7 @@ fn slogdet_from_lu<B: LinalgBackend + ?Sized>(
     (_p, _l, u, parity): (Tensor, Tensor, Tensor, Tensor),
     backend: &mut B,
 ) -> tenferro_tensor::Result<(Tensor, Tensor)> {
-    let diag = backend.extract_diagonal(&u, 0, 1)?;
+    let diag = backend.extract_diagonal_read(TensorRead::from_tensor(&u), 0, 1)?;
     let sign = backend.sign_read(TensorRead::from_tensor(&diag))?;
     let sign_u = backend.reduce_prod_read(TensorRead::from_tensor(&sign), &[0])?;
     let sign = backend.mul_read(
@@ -909,7 +909,7 @@ fn eye_like<B: LinalgBackend + ?Sized>(
     // The ones are filled from a host scalar the engine may keep resident (#2701).
     let diagonal =
         backend.fill_scalar(&diagonal_shape, ContractionScalar::from_f64(dtype, 1.0)?)?;
-    backend.embed_diagonal(&diagonal, 0, 1)
+    backend.embed_diagonal_read(TensorRead::from_tensor(&diagonal), 0, 1)
 }
 
 fn ensure_float_or_complex(op: &'static str, dtype: DType) -> tenferro_tensor::Result<()> {
@@ -964,7 +964,7 @@ fn pinv_from_svd<B: LinalgBackend + ?Sized>(
             TensorRead::from_tensor(&threshold),
             &CompareDir::Gt,
         )?;
-        backend.convert(&mask, s.dtype())?
+        backend.convert_read(TensorRead::from_tensor(&mask), s.dtype())?
     };
     let ones = backend.fill_scalar(s.shape(), ContractionScalar::from_f64(s.dtype(), 1.0)?)?;
     let neg_mask = backend.neg_read(TensorRead::from_tensor(&mask))?;
@@ -983,7 +983,7 @@ fn pinv_from_svd<B: LinalgBackend + ?Sized>(
     let s_inv = if s_inv.dtype() == v.dtype() {
         s_inv
     } else {
-        backend.convert(&s_inv, v.dtype())?
+        backend.convert_read(TensorRead::from_tensor(&s_inv), v.dtype())?
     };
     let vs = scale_matrix_columns(&v, &s_inv, backend)?;
     matmul_preserve_trailing_batch(&vs, &uh, backend)
@@ -1212,7 +1212,7 @@ fn count_nonzero<B: LinalgBackend + ?Sized>(
         TensorRead::from_tensor(&zero),
         &CompareDir::Eq,
     )?;
-    let is_zero = backend.convert(&is_zero, abs.dtype())?;
+    let is_zero = backend.convert_read(TensorRead::from_tensor(&is_zero), abs.dtype())?;
     let ones = backend.fill_scalar(abs.shape(), ContractionScalar::from_f64(abs.dtype(), 1.0)?)?;
     let mask = backend.sub_read(
         TensorRead::from_tensor(&ones),

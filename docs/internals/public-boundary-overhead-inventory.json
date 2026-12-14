@@ -442,7 +442,7 @@
               "tests": [
                 {
                   "path": "crates/tenferro-tensor/src/tests/backend_default_read_tests.rs",
-                  "symbol": "dynamic_slice"
+                  "symbol": "dynamic_slice_read"
                 }
               ],
               "workflow": "validate -> metadata -> optional plan -> session/provider -> result/AD wrapping"

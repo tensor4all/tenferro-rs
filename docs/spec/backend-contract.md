@@ -299,18 +299,29 @@ The engine uses `last_use` metadata to reclaim buffers via
 - `download_to_host` / `upload_host_tensor`
 - `reclaim_buffer`
 
-Each indexing and structural operation also has a `*_read` entry that takes
-`TensorRead` operands. A backend whose kernel reads strided input overrides it so
-a borrowed view is consumed in place; the CPU engine does this for every such
-entry. A default that cannot do that passes an owned tensor straight to the
-owned-input method and stages only a borrowed view through `to_contiguous_read`.
-`tenferro_gpu::cuda::CudaEngine` overrides the entries whose catalogue kernel
-addresses the operand's own layout (offset, strided and negative-stride
-regions); the entries that still resolve a compact copy document that boundary
-where they are defined. In particular, `tril_read` and `triu_read` keep the flat
-catalogue entry only for a compact offset-zero operand and otherwise use the
-revision-11 view entry, so a triangular mask of a strided view needs no staging
-copy.
+Each backend operation exposes a single `*_read` entry taking `TensorRead`
+operands; callers with an owned `Tensor` pass `TensorRead::from_tensor(&t)`
+(metadata-only, zero copies). Every structural and indexing read hook
+(`cast_read`, `extract_diagonal_read`, `embed_diagonal_read`, `tril_read`,
+`triu_read` on `TensorStructural`, and `gather_read`, `scatter_read`,
+`slice_read`, `dynamic_slice_read`, `dynamic_update_slice_read`, `pad_read`,
+`concatenate_read`, `reverse_read` on `TensorIndexing`) is **required** and has
+no staging default: the owned `&Tensor` twins and `stage_view` pass-through
+adapters do not exist. Optional or composite defaults never stage views
+silently: `rem_read` defaults to an explicit `Error::Unsupported` (`"rem"`),
+`convert_read` is a provided lattice check over `cast_read`,
+`dot_general_with_conj_read` defaults to `conj_read` followed by
+`dot_general_read`, and `SessionCachedDot` read hooks default to the uncached
+read hooks.
+
+The CPU engine consumes borrowed views in place for every read entry.
+`tenferro_gpu::cuda::CudaEngine` consumes borrowed views directly for every
+entry whose catalogue kernel addresses the operand's own layout (offset, strided
+and negative-stride regions); the entries that still resolve a compact copy
+document and count that boundary where they are defined. In particular,
+`tril_read` and `triu_read` keep the flat catalogue entry only for a compact
+offset-zero operand and otherwise use the revision-11 view entry, so a
+triangular mask of a strided view needs no staging copy.
 
 `cast_read` is the read form of the explicit dtype projection, and `convert_read`
 is the checked form: it validates the pair against the promotion lattice and
