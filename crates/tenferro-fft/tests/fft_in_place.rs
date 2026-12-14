@@ -11,7 +11,9 @@
 
 use num_complex::{Complex32, Complex64};
 use tenferro_cpu::CpuEngine;
-use tenferro_fft::{FftExecutor, FftNorm, FftOptions, FftnOptions};
+use tenferro_fft::{
+    DhtOptions, FftExecutor, FftNorm, FftOptions, FftnOptions, R2rKind, R2rNorm, R2rOptions,
+};
 use tenferro_tensor::{Dest, ErrorKind, Tensor, TensorWrite, TypedTensorViewMut, TypedTensorWrite};
 
 fn c(re: f64, im: f64) -> Complex64 {
@@ -621,4 +623,857 @@ fn contiguous_axis_in_place_matches_fft_into_and_round_trips() {
             }
         }
     }
+}
+
+const ALL_R2R_KINDS: [R2rKind; 8] = [
+    R2rKind::DctI,
+    R2rKind::DctII,
+    R2rKind::DctIII,
+    R2rKind::DctIV,
+    R2rKind::DstI,
+    R2rKind::DstII,
+    R2rKind::DstIII,
+    R2rKind::DstIV,
+];
+
+fn direct_r2r_1d(x: &[f64], kind: R2rKind, norm: R2rNorm) -> Vec<f64> {
+    use std::f64::consts::PI;
+    let n = x.len();
+    let nf = n as f64;
+    let mut y = vec![0.0_f64; n];
+    match kind {
+        R2rKind::DctI => {
+            let denom = (n - 1) as f64;
+            for (k, out) in y.iter_mut().enumerate() {
+                let sign = if k % 2 == 0 { 1.0 } else { -1.0 };
+                let mut sum = x[0] + sign * x[n - 1];
+                for (j, &xj) in x.iter().enumerate().take(n - 1).skip(1) {
+                    sum += 2.0 * xj * (PI * (j * k) as f64 / denom).cos();
+                }
+                *out = sum;
+            }
+        }
+        R2rKind::DctII => {
+            for (k, out) in y.iter_mut().enumerate() {
+                let mut sum = 0.0;
+                for (j, &xj) in x.iter().enumerate() {
+                    sum += 2.0 * xj * (PI * (j as f64 + 0.5) * k as f64 / nf).cos();
+                }
+                *out = sum;
+            }
+        }
+        R2rKind::DctIII => {
+            for (k, out) in y.iter_mut().enumerate() {
+                let mut sum = x[0];
+                for (j, &xj) in x.iter().enumerate().skip(1) {
+                    sum += 2.0 * xj * (PI * j as f64 * (k as f64 + 0.5) / nf).cos();
+                }
+                *out = sum;
+            }
+        }
+        R2rKind::DctIV => {
+            for (k, out) in y.iter_mut().enumerate() {
+                let mut sum = 0.0;
+                for (j, &xj) in x.iter().enumerate() {
+                    sum += 2.0 * xj * (PI * (j as f64 + 0.5) * (k as f64 + 0.5) / nf).cos();
+                }
+                *out = sum;
+            }
+        }
+        R2rKind::DstI => {
+            let denom = (n + 1) as f64;
+            for (k, out) in y.iter_mut().enumerate() {
+                let mut sum = 0.0;
+                for (j, &xj) in x.iter().enumerate() {
+                    sum += 2.0 * xj * (PI * ((j + 1) * (k + 1)) as f64 / denom).sin();
+                }
+                *out = sum;
+            }
+        }
+        R2rKind::DstII => {
+            for (k, out) in y.iter_mut().enumerate() {
+                let mut sum = 0.0;
+                for (j, &xj) in x.iter().enumerate() {
+                    sum += 2.0 * xj * (PI * (j as f64 + 0.5) * (k + 1) as f64 / nf).sin();
+                }
+                *out = sum;
+            }
+        }
+        R2rKind::DstIII => {
+            for (k, out) in y.iter_mut().enumerate() {
+                let sign = if k % 2 == 0 { 1.0 } else { -1.0 };
+                let mut sum = sign * x[n - 1];
+                for (j, &xj) in x.iter().enumerate().take(n - 1) {
+                    sum += 2.0 * xj * (PI * (j + 1) as f64 * (k as f64 + 0.5) / nf).sin();
+                }
+                *out = sum;
+            }
+        }
+        R2rKind::DstIV => {
+            for (k, out) in y.iter_mut().enumerate() {
+                let mut sum = 0.0;
+                for (j, &xj) in x.iter().enumerate() {
+                    sum += 2.0 * xj * (PI * (j as f64 + 0.5) * (k as f64 + 0.5) / nf).sin();
+                }
+                *out = sum;
+            }
+        }
+    }
+    if norm == R2rNorm::Inverse {
+        let logical = kind.checked_logical_dft_len(n).unwrap() as f64;
+        for out in &mut y {
+            *out /= logical;
+        }
+    }
+    y
+}
+
+fn direct_dht_1d(x: &[f64], norm: R2rNorm) -> Vec<f64> {
+    use std::f64::consts::TAU;
+    let n = x.len();
+    let nf = n as f64;
+    let mut y = vec![0.0_f64; n];
+    for (k, out) in y.iter_mut().enumerate() {
+        let mut sum = 0.0;
+        for (j, &xj) in x.iter().enumerate() {
+            let angle = TAU * (j * k) as f64 / nf;
+            sum += xj * (angle.cos() + angle.sin());
+        }
+        *out = if norm == R2rNorm::Inverse {
+            sum / nf
+        } else {
+            sum
+        };
+    }
+    y
+}
+
+fn direct_along_axis_real(
+    input: &[f64],
+    shape: &[usize],
+    axis: usize,
+    f: impl Fn(&[f64]) -> Vec<f64>,
+) -> Vec<f64> {
+    let n = shape[axis];
+    let stride: usize = shape[..axis].iter().product();
+    let block = stride * n;
+    let mut output = vec![0.0_f64; input.len()];
+    let mut lane = vec![0.0_f64; n];
+    for outer in 0..input.len() / block {
+        for inner in 0..stride {
+            let base = outer * block + inner;
+            for (j, slot) in lane.iter_mut().enumerate() {
+                *slot = input[base + j * stride];
+            }
+            let transformed = f(&lane);
+            for (k, &val) in transformed.iter().enumerate() {
+                output[base + k * stride] = val;
+            }
+        }
+    }
+    output
+}
+
+fn real_ramp(count: usize) -> Vec<f64> {
+    (0..count)
+        .map(|i| ((i * 11) % 19) as f64 / 4.0 - 2.25)
+        .collect()
+}
+
+#[track_caller]
+fn assert_real_close(actual: &[f64], expected: &[f64], tol: f64, ctx: &str) {
+    assert_eq!(actual.len(), expected.len(), "{ctx}");
+    for (idx, (&a, &e)) in actual.iter().zip(expected).enumerate() {
+        assert!(
+            (a - e).abs() <= tol * (1.0 + e.abs()),
+            "{ctx}: element {idx}: {a} != {e}"
+        );
+    }
+}
+
+#[test]
+fn r2r_and_dht_in_place_match_direct_formulas_and_into_across_dtypes_and_axes() {
+    let mut serial = CpuEngine::serial();
+    let mut executor = FftExecutor::default();
+
+    // Cover odd & even lengths on both leading (unit-stride) and non-leading (strided) axes.
+    for (shape, axis) in [
+        (&[6usize, 5][..], 0isize),
+        (&[7, 4][..], 0),
+        (&[3, 6, 4][..], 1),
+        (&[3, 7, 2][..], -2),
+        (&[3, 4, 5][..], -1),
+    ] {
+        let norm_axis = if axis < 0 {
+            (shape.len() as isize + axis) as usize
+        } else {
+            axis as usize
+        };
+        let axis_len = shape[norm_axis];
+        let count: usize = shape.iter().product();
+        let x64 = real_ramp(count);
+        let x32: Vec<f32> = x64.iter().map(|&v| v as f32).collect();
+        let z64 = ramp(count);
+        let z32: Vec<Complex32> = z64
+            .iter()
+            .map(|v| Complex32::new(v.re as f32, v.im as f32))
+            .collect();
+
+        let t_f64 = Tensor::from_vec_col_major(shape.to_vec(), x64.clone()).unwrap();
+        let t_f32 = Tensor::from_vec_col_major(shape.to_vec(), x32.clone()).unwrap();
+        let t_c64 = Tensor::from_vec_col_major(shape.to_vec(), z64.clone()).unwrap();
+        let t_c32 = Tensor::from_vec_col_major(shape.to_vec(), z32.clone()).unwrap();
+
+        for norm in [R2rNorm::None, R2rNorm::Inverse] {
+            for kind in ALL_R2R_KINDS {
+                let opts = R2rOptions::default()
+                    .kind(kind)
+                    .axis(axis)
+                    .n(Some(axis_len))
+                    .norm(norm);
+                let direct_real = direct_along_axis_real(&x64, shape, norm_axis, |lane| {
+                    direct_r2r_1d(lane, kind, norm)
+                });
+                let direct_c_re = direct_along_axis_real(
+                    &z64.iter().map(|v| v.re).collect::<Vec<_>>(),
+                    shape,
+                    norm_axis,
+                    |lane| direct_r2r_1d(lane, kind, norm),
+                );
+                let direct_c_im = direct_along_axis_real(
+                    &z64.iter().map(|v| v.im).collect::<Vec<_>>(),
+                    shape,
+                    norm_axis,
+                    |lane| direct_r2r_1d(lane, kind, norm),
+                );
+                let direct_c64: Vec<Complex64> = direct_c_re
+                    .into_iter()
+                    .zip(direct_c_im)
+                    .map(|(re, im)| c(re, im))
+                    .collect();
+
+                // F64
+                let mut out_f64 =
+                    Tensor::from_vec_col_major(shape.to_vec(), vec![0.0_f64; count]).unwrap();
+                executor
+                    .r2r_into(&t_f64, &opts, &mut serial, Dest::overwrite(&mut out_f64))
+                    .unwrap();
+                let mut ip_f64 = t_f64.duplicate().unwrap();
+                executor
+                    .r2r_in_place(TensorWrite::from_tensor(&mut ip_f64), &opts, &mut serial)
+                    .unwrap();
+                let ctx = format!("F64 {kind:?} {norm:?} shape={shape:?} axis={axis}");
+                assert_real_close(
+                    ip_f64.as_slice::<f64>().unwrap(),
+                    out_f64.as_slice::<f64>().unwrap(),
+                    1e-13,
+                    &format!("{ctx} vs into"),
+                );
+                assert_real_close(
+                    ip_f64.as_slice::<f64>().unwrap(),
+                    &direct_real,
+                    1e-12,
+                    &format!("{ctx} vs direct"),
+                );
+
+                // Paired inverse round-trip when starting from unscaled forward.
+                if norm == R2rNorm::None {
+                    let inv_opts = R2rOptions::default()
+                        .kind(kind.inverse_kind())
+                        .axis(axis)
+                        .norm(R2rNorm::Inverse);
+                    executor
+                        .r2r_in_place(
+                            TensorWrite::from_tensor(&mut ip_f64),
+                            &inv_opts,
+                            &mut serial,
+                        )
+                        .unwrap();
+                    assert_real_close(
+                        ip_f64.as_slice::<f64>().unwrap(),
+                        &x64,
+                        1e-12,
+                        &format!("{ctx} round-trip"),
+                    );
+                }
+
+                // F32
+                let mut out_f32 =
+                    Tensor::from_vec_col_major(shape.to_vec(), vec![0.0_f32; count]).unwrap();
+                executor
+                    .r2r_into(&t_f32, &opts, &mut serial, Dest::overwrite(&mut out_f32))
+                    .unwrap();
+                let mut ip_f32 = t_f32.duplicate().unwrap();
+                executor
+                    .r2r_in_place(TensorWrite::from_tensor(&mut ip_f32), &opts, &mut serial)
+                    .unwrap();
+                let ip32_as64: Vec<f64> = ip_f32
+                    .as_slice::<f32>()
+                    .unwrap()
+                    .iter()
+                    .map(|&v| f64::from(v))
+                    .collect();
+                let out32_as64: Vec<f64> = out_f32
+                    .as_slice::<f32>()
+                    .unwrap()
+                    .iter()
+                    .map(|&v| f64::from(v))
+                    .collect();
+                assert_real_close(&ip32_as64, &out32_as64, 1e-6, &format!("F32 {ctx} vs into"));
+                assert_real_close(
+                    &ip32_as64,
+                    &direct_real,
+                    2e-5,
+                    &format!("F32 {ctx} vs direct"),
+                );
+
+                // C64
+                let mut out_c64 =
+                    Tensor::from_vec_col_major(shape.to_vec(), vec![c(0.0, 0.0); count]).unwrap();
+                executor
+                    .r2r_into(&t_c64, &opts, &mut serial, Dest::overwrite(&mut out_c64))
+                    .unwrap();
+                let mut ip_c64 = t_c64.duplicate().unwrap();
+                executor
+                    .r2r_in_place(TensorWrite::from_tensor(&mut ip_c64), &opts, &mut serial)
+                    .unwrap();
+                assert_close(
+                    ip_c64.as_slice::<Complex64>().unwrap(),
+                    out_c64.as_slice::<Complex64>().unwrap(),
+                    1e-13,
+                );
+                assert_close(ip_c64.as_slice::<Complex64>().unwrap(), &direct_c64, 1e-12);
+
+                // C32
+                let mut out_c32 = Tensor::from_vec_col_major(
+                    shape.to_vec(),
+                    vec![Complex32::new(0.0, 0.0); count],
+                )
+                .unwrap();
+                executor
+                    .r2r_into(&t_c32, &opts, &mut serial, Dest::overwrite(&mut out_c32))
+                    .unwrap();
+                let mut ip_c32 = t_c32.duplicate().unwrap();
+                executor
+                    .r2r_in_place(TensorWrite::from_tensor(&mut ip_c32), &opts, &mut serial)
+                    .unwrap();
+                let ip_c32_as64: Vec<Complex64> = ip_c32
+                    .as_slice::<Complex32>()
+                    .unwrap()
+                    .iter()
+                    .map(|v| c(f64::from(v.re), f64::from(v.im)))
+                    .collect();
+                let out_c32_as64: Vec<Complex64> = out_c32
+                    .as_slice::<Complex32>()
+                    .unwrap()
+                    .iter()
+                    .map(|v| c(f64::from(v.re), f64::from(v.im)))
+                    .collect();
+                assert_close(&ip_c32_as64, &out_c32_as64, 1e-6);
+                assert_close(&ip_c32_as64, &direct_c64, 2e-5);
+            }
+
+            // DHT: exact equality for f64 vs dht_into, plus direct formula & round-trip.
+            let dht_opts = DhtOptions::default()
+                .axis(axis)
+                .n(Some(axis_len))
+                .norm(norm);
+            let direct_dht =
+                direct_along_axis_real(&x64, shape, norm_axis, |lane| direct_dht_1d(lane, norm));
+
+            let mut out_f64 =
+                Tensor::from_vec_col_major(shape.to_vec(), vec![0.0_f64; count]).unwrap();
+            executor
+                .dht_into(
+                    &t_f64,
+                    &dht_opts,
+                    &mut serial,
+                    Dest::overwrite(&mut out_f64),
+                )
+                .unwrap();
+            let mut ip_f64 = t_f64.duplicate().unwrap();
+            executor
+                .dht_in_place(
+                    TensorWrite::from_tensor(&mut ip_f64),
+                    &dht_opts,
+                    &mut serial,
+                )
+                .unwrap();
+            // Exact equality for f64 Hartley in-place vs out-of-place.
+            assert_eq!(
+                ip_f64.as_slice::<f64>().unwrap(),
+                out_f64.as_slice::<f64>().unwrap(),
+                "f64 DHT in-place != dht_into for shape={shape:?} axis={axis} {norm:?}"
+            );
+            assert_real_close(
+                ip_f64.as_slice::<f64>().unwrap(),
+                &direct_dht,
+                1e-12,
+                &format!("F64 DHT direct shape={shape:?} axis={axis} {norm:?}"),
+            );
+            if norm == R2rNorm::None {
+                let inv = DhtOptions::default().axis(axis).norm(R2rNorm::Inverse);
+                executor
+                    .dht_in_place(TensorWrite::from_tensor(&mut ip_f64), &inv, &mut serial)
+                    .unwrap();
+                assert_real_close(
+                    ip_f64.as_slice::<f64>().unwrap(),
+                    &x64,
+                    1e-12,
+                    "F64 DHT round-trip",
+                );
+            }
+
+            // F32, C64, C32 DHT vs dht_into
+            let mut out_f32 =
+                Tensor::from_vec_col_major(shape.to_vec(), vec![0.0_f32; count]).unwrap();
+            executor
+                .dht_into(
+                    &t_f32,
+                    &dht_opts,
+                    &mut serial,
+                    Dest::overwrite(&mut out_f32),
+                )
+                .unwrap();
+            let mut ip_f32 = t_f32.duplicate().unwrap();
+            executor
+                .dht_in_place(
+                    TensorWrite::from_tensor(&mut ip_f32),
+                    &dht_opts,
+                    &mut serial,
+                )
+                .unwrap();
+            assert_eq!(
+                ip_f32.as_slice::<f32>().unwrap(),
+                out_f32.as_slice::<f32>().unwrap(),
+                "f32 DHT in-place != dht_into"
+            );
+
+            let mut out_c64 =
+                Tensor::from_vec_col_major(shape.to_vec(), vec![c(0.0, 0.0); count]).unwrap();
+            executor
+                .dht_into(
+                    &t_c64,
+                    &dht_opts,
+                    &mut serial,
+                    Dest::overwrite(&mut out_c64),
+                )
+                .unwrap();
+            let mut ip_c64 = t_c64.duplicate().unwrap();
+            executor
+                .dht_in_place(
+                    TensorWrite::from_tensor(&mut ip_c64),
+                    &dht_opts,
+                    &mut serial,
+                )
+                .unwrap();
+            assert_eq!(
+                ip_c64.as_slice::<Complex64>().unwrap(),
+                out_c64.as_slice::<Complex64>().unwrap(),
+                "c64 DHT in-place != dht_into"
+            );
+
+            let mut out_c32 =
+                Tensor::from_vec_col_major(shape.to_vec(), vec![Complex32::new(0.0, 0.0); count])
+                    .unwrap();
+            executor
+                .dht_into(
+                    &t_c32,
+                    &dht_opts,
+                    &mut serial,
+                    Dest::overwrite(&mut out_c32),
+                )
+                .unwrap();
+            let mut ip_c32 = t_c32.duplicate().unwrap();
+            executor
+                .dht_in_place(
+                    TensorWrite::from_tensor(&mut ip_c32),
+                    &dht_opts,
+                    &mut serial,
+                )
+                .unwrap();
+            assert_eq!(
+                ip_c32.as_slice::<Complex32>().unwrap(),
+                out_c32.as_slice::<Complex32>().unwrap(),
+                "c32 DHT in-place != dht_into"
+            );
+        }
+    }
+}
+
+#[test]
+fn r2r_and_dht_in_place_offset_views_with_sentinels_and_parallel_jobs() {
+    let pool = tenferro_cpu::Pool::builder().threads(4).build().unwrap();
+    let mut engines = [CpuEngine::serial(), CpuEngine::new(pool)];
+    let sentinel = -999.25_f64;
+
+    // Leading axis `[32, 9]` axis 0 (unit-stride), non-leading `[3, 32, 5]` axis 1 (strided),
+    // and parallel multi-job `[32, 2048]` axis 0 and `[128, 32, 16]` axis 1 (> MIN_PARALLEL_ELEMENTS).
+    let cases: &[(&[usize], &[isize], isize)] = &[
+        (&[32, 9], &[1, 32], 0),
+        (&[3, 32, 5], &[1, 3, 96], 1),
+        (&[32, 2048], &[1, 32], 0),
+        (&[128, 32, 16], &[1, 128, 4096], 1),
+    ];
+
+    for (shape, strides, axis) in cases {
+        let count: usize = shape.iter().product();
+        let data = real_ramp(count);
+        let input = Tensor::from_vec_col_major(shape.to_vec(), data.clone()).unwrap();
+        let offset = 3usize;
+        let tail = 4usize;
+
+        for engine in &mut engines {
+            let mut executor = FftExecutor::default();
+            for kind in [
+                R2rKind::DctII,
+                R2rKind::DctIII,
+                R2rKind::DstII,
+                R2rKind::DstIII,
+            ] {
+                for norm in [R2rNorm::None, R2rNorm::Inverse] {
+                    let opts = R2rOptions::default().kind(kind).axis(*axis).norm(norm);
+                    let mut expected =
+                        Tensor::from_vec_col_major(shape.to_vec(), vec![0.0_f64; count]).unwrap();
+                    executor
+                        .r2r_into(&input, &opts, engine, Dest::overwrite(&mut expected))
+                        .unwrap();
+
+                    let mut storage = vec![sentinel; offset];
+                    storage.extend_from_slice(&data);
+                    storage.extend(std::iter::repeat_n(sentinel, tail));
+                    let view = TypedTensorViewMut::from_slice(
+                        *shape,
+                        *strides,
+                        offset as isize,
+                        &mut storage,
+                    )
+                    .unwrap();
+                    executor
+                        .r2r_in_place(
+                            TypedTensorWrite::from_view(view).into_tensor_write(),
+                            &opts,
+                            engine,
+                        )
+                        .unwrap();
+                    assert_eq!(&storage[..offset], &[sentinel; 3]);
+                    assert_eq!(&storage[offset + count..], &[sentinel; 4]);
+                    assert_real_close(
+                        &storage[offset..offset + count],
+                        expected.as_slice::<f64>().unwrap(),
+                        1e-13,
+                        &format!("r2r {kind:?} {norm:?} shape={shape:?} axis={axis}"),
+                    );
+                }
+            }
+
+            for norm in [R2rNorm::None, R2rNorm::Inverse] {
+                let opts = DhtOptions::default().axis(*axis).norm(norm);
+                let mut expected =
+                    Tensor::from_vec_col_major(shape.to_vec(), vec![0.0_f64; count]).unwrap();
+                executor
+                    .dht_into(&input, &opts, engine, Dest::overwrite(&mut expected))
+                    .unwrap();
+
+                let mut storage = vec![sentinel; offset];
+                storage.extend_from_slice(&data);
+                storage.extend(std::iter::repeat_n(sentinel, tail));
+                let view =
+                    TypedTensorViewMut::from_slice(*shape, *strides, offset as isize, &mut storage)
+                        .unwrap();
+                executor
+                    .dht_in_place(
+                        TypedTensorWrite::from_view(view).into_tensor_write(),
+                        &opts,
+                        engine,
+                    )
+                    .unwrap();
+                assert_eq!(&storage[..offset], &[sentinel; 3]);
+                assert_eq!(&storage[offset + count..], &[sentinel; 4]);
+                assert_eq!(
+                    &storage[offset..offset + count],
+                    expected.as_slice::<f64>().unwrap(),
+                    "f64 DHT exact equality failed for shape={shape:?} axis={axis} {norm:?}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn r2r_and_dht_in_place_length_one_and_empty_batches() {
+    let mut engine = CpuEngine::serial();
+    let mut executor = FftExecutor::default();
+
+    // Length-1 R2R (all kinds except DctI) on unit-stride [1, 4] axis 0 and strided [3, 1, 5] axis 1.
+    for (shape, axis) in [(&[1usize, 4][..], 0isize), (&[3, 1, 5][..], 1)] {
+        let count: usize = shape.iter().product();
+        let data = real_ramp(count);
+        let input = Tensor::from_vec_col_major(shape.to_vec(), data.clone()).unwrap();
+        let z_data = ramp(count);
+        let z_input = Tensor::from_vec_col_major(shape.to_vec(), z_data.clone()).unwrap();
+        for kind in ALL_R2R_KINDS {
+            if kind == R2rKind::DctI {
+                let mut untouched = input.duplicate().unwrap();
+                let err = executor
+                    .r2r_in_place(
+                        TensorWrite::from_tensor(&mut untouched),
+                        &R2rOptions::default().kind(R2rKind::DctI).axis(axis),
+                        &mut engine,
+                    )
+                    .unwrap_err();
+                assert!(matches!(err.kind(), ErrorKind::Validation(_)), "{err}");
+                assert_eq!(untouched.as_slice::<f64>().unwrap(), data.as_slice());
+                continue;
+            }
+            for norm in [R2rNorm::None, R2rNorm::Inverse] {
+                let opts = R2rOptions::default().kind(kind).axis(axis).norm(norm);
+                let mut expected =
+                    Tensor::from_vec_col_major(shape.to_vec(), vec![0.0_f64; count]).unwrap();
+                executor
+                    .r2r_into(&input, &opts, &mut engine, Dest::overwrite(&mut expected))
+                    .unwrap();
+                let mut actual = input.duplicate().unwrap();
+                executor
+                    .r2r_in_place(TensorWrite::from_tensor(&mut actual), &opts, &mut engine)
+                    .unwrap();
+                assert_real_close(
+                    actual.as_slice::<f64>().unwrap(),
+                    expected.as_slice::<f64>().unwrap(),
+                    1e-13,
+                    &format!("len-1 real {kind:?} {norm:?} shape={shape:?}"),
+                );
+
+                let mut z_expected =
+                    Tensor::from_vec_col_major(shape.to_vec(), vec![c(0.0, 0.0); count]).unwrap();
+                executor
+                    .r2r_into(
+                        &z_input,
+                        &opts,
+                        &mut engine,
+                        Dest::overwrite(&mut z_expected),
+                    )
+                    .unwrap();
+                let mut z_actual = z_input.duplicate().unwrap();
+                executor
+                    .r2r_in_place(TensorWrite::from_tensor(&mut z_actual), &opts, &mut engine)
+                    .unwrap();
+                assert_close(
+                    z_actual.as_slice::<Complex64>().unwrap(),
+                    z_expected.as_slice::<Complex64>().unwrap(),
+                    1e-13,
+                );
+            }
+        }
+    }
+
+    // Length-1 DHT preserves -0.0 and NaN payload bits bit-for-bit.
+    let nan64 = f64::from_bits(0x7ff8_0000_0000_002a);
+    let special64 = vec![-0.0_f64, nan64, 3.5, -1.25];
+    for (shape, axis) in [(&[1usize, 4][..], 0isize), (&[2, 1, 2][..], 1)] {
+        for norm in [R2rNorm::None, R2rNorm::Inverse] {
+            let mut t = Tensor::from_vec_col_major(shape.to_vec(), special64.clone()).unwrap();
+            executor
+                .dht_in_place(
+                    TensorWrite::from_tensor(&mut t),
+                    &DhtOptions::default().axis(axis).norm(norm),
+                    &mut engine,
+                )
+                .unwrap();
+            let got: Vec<u64> = t
+                .as_slice::<f64>()
+                .unwrap()
+                .iter()
+                .map(|v| v.to_bits())
+                .collect();
+            let want: Vec<u64> = special64.iter().map(|v| v.to_bits()).collect();
+            assert_eq!(got, want, "len-1 DHT altered special f64 bits");
+        }
+    }
+    let nan32 = f32::from_bits(0x7fc0_0015);
+    let special_c32 = vec![Complex32::new(-0.0, nan32), Complex32::new(nan32, -0.0)];
+    let mut tc = Tensor::from_vec_col_major([1, 2], special_c32.clone()).unwrap();
+    executor
+        .dht_in_place(
+            TensorWrite::from_tensor(&mut tc),
+            &DhtOptions::default().axis(0).norm(R2rNorm::Inverse),
+            &mut engine,
+        )
+        .unwrap();
+    for (a, b) in tc.as_slice::<Complex32>().unwrap().iter().zip(&special_c32) {
+        assert_eq!(a.re.to_bits(), b.re.to_bits());
+        assert_eq!(a.im.to_bits(), b.im.to_bits());
+    }
+
+    // Empty batches: valid unselected zero extent is a no-op; invalid requests still fail.
+    let mut empty = Tensor::from_vec_col_major([0, 4], Vec::<f64>::new()).unwrap();
+    executor
+        .r2r_in_place(
+            TensorWrite::from_tensor(&mut empty),
+            &R2rOptions::default().kind(R2rKind::DctII).axis(1),
+            &mut engine,
+        )
+        .unwrap();
+    executor
+        .dht_in_place(
+            TensorWrite::from_tensor(&mut empty),
+            &DhtOptions::default().axis(1).n(Some(4)),
+            &mut engine,
+        )
+        .unwrap();
+    assert_eq!(empty.shape(), &[0, 4]);
+
+    // Invalid requests on empty batches must still return Validation.
+    let err = executor
+        .r2r_in_place(
+            TensorWrite::from_tensor(&mut empty),
+            &R2rOptions::default().axis(0),
+            &mut engine,
+        )
+        .unwrap_err();
+    assert!(matches!(err.kind(), ErrorKind::Validation(_)), "{err}");
+
+    let err = executor
+        .dht_in_place(
+            TensorWrite::from_tensor(&mut empty),
+            &DhtOptions::default().axis(1).n(Some(5)),
+            &mut engine,
+        )
+        .unwrap_err();
+    assert!(matches!(err.kind(), ErrorKind::Validation(_)), "{err}");
+
+    let mut empty_len1 = Tensor::from_vec_col_major([0, 1], Vec::<f64>::new()).unwrap();
+    let err = executor
+        .r2r_in_place(
+            TensorWrite::from_tensor(&mut empty_len1),
+            &R2rOptions::default().kind(R2rKind::DctI).axis(1),
+            &mut engine,
+        )
+        .unwrap_err();
+    assert!(matches!(err.kind(), ErrorKind::Validation(_)), "{err}");
+}
+
+#[test]
+fn r2r_and_dht_in_place_validation_and_unsupported_leave_data_unchanged() {
+    let mut engine = CpuEngine::serial();
+    let mut executor = FftExecutor::default();
+
+    // Rank 0
+    let mut scalar = Tensor::from_vec_col_major(Vec::<usize>::new(), vec![2.5_f64]).unwrap();
+    for res in [
+        executor.r2r_in_place(
+            TensorWrite::from_tensor(&mut scalar),
+            &R2rOptions::default(),
+            &mut engine,
+        ),
+        executor.dht_in_place(
+            TensorWrite::from_tensor(&mut scalar),
+            &DhtOptions::default(),
+            &mut engine,
+        ),
+    ] {
+        assert!(matches!(res.unwrap_err().kind(), ErrorKind::Validation(_)));
+        assert_eq!(scalar.as_slice::<f64>().unwrap(), &[2.5]);
+    }
+
+    // Invalid axis and resizing `n`
+    let orig = vec![1.0_f64, -2.0, 3.5, 4.25, -5.0, 6.0];
+    let mut mat = Tensor::from_vec_col_major([2, 3], orig.clone()).unwrap();
+    for res in [
+        executor.r2r_in_place(
+            TensorWrite::from_tensor(&mut mat),
+            &R2rOptions::default().axis(2),
+            &mut engine,
+        ),
+        executor.r2r_in_place(
+            TensorWrite::from_tensor(&mut mat),
+            &R2rOptions::default().axis(-3),
+            &mut engine,
+        ),
+        executor.r2r_in_place(
+            TensorWrite::from_tensor(&mut mat),
+            &R2rOptions::default().axis(1).n(Some(4)),
+            &mut engine,
+        ),
+        executor.dht_in_place(
+            TensorWrite::from_tensor(&mut mat),
+            &DhtOptions::default().axis(0).n(Some(3)),
+            &mut engine,
+        ),
+    ] {
+        assert!(matches!(res.unwrap_err().kind(), ErrorKind::Validation(_)));
+        assert_eq!(mat.as_slice::<f64>().unwrap(), orig.as_slice());
+    }
+
+    // Unsupported dtype (I32)
+    let mut ints = Tensor::from_vec_col_major([4], vec![1_i32, 2, 3, 4]).unwrap();
+    for res in [
+        executor.r2r_in_place(
+            TensorWrite::from_tensor(&mut ints),
+            &R2rOptions::default(),
+            &mut engine,
+        ),
+        executor.dht_in_place(
+            TensorWrite::from_tensor(&mut ints),
+            &DhtOptions::default(),
+            &mut engine,
+        ),
+    ] {
+        assert_eq!(res.unwrap_err().kind(), ErrorKind::Unsupported);
+        assert_eq!(ints.as_slice::<i32>().unwrap(), &[1, 2, 3, 4]);
+    }
+
+    // Noncompact (row-major) view
+    let mut storage = orig[..4].to_vec();
+    let view = TypedTensorViewMut::from_slice([2, 2], [2, 1], 0, &mut storage).unwrap();
+    let err = executor
+        .r2r_in_place(
+            TypedTensorWrite::from_view(view).into_tensor_write(),
+            &R2rOptions::default(),
+            &mut engine,
+        )
+        .unwrap_err();
+    assert_eq!(err.kind(), ErrorKind::Unsupported, "{err}");
+    assert_eq!(storage, orig[..4]);
+
+    let view = TypedTensorViewMut::from_slice([2, 2], [2, 1], 0, &mut storage).unwrap();
+    let err = executor
+        .dht_in_place(
+            TypedTensorWrite::from_view(view).into_tensor_write(),
+            &DhtOptions::default(),
+            &mut engine,
+        )
+        .unwrap_err();
+    assert_eq!(err.kind(), ErrorKind::Unsupported, "{err}");
+    assert_eq!(storage, orig[..4]);
+
+    // Unknown installed FFT provider returns RuntimeState even on an empty batch.
+    let mut bad_provider_engine = CpuEngine::serial();
+    bad_provider_engine.set_fft_provider(std::sync::Arc::new(()));
+    let mut empty = Tensor::from_vec_col_major([0, 4], Vec::<f64>::new()).unwrap();
+    for res in [
+        executor.r2r_in_place(
+            TensorWrite::from_tensor(&mut mat),
+            &R2rOptions::default(),
+            &mut bad_provider_engine,
+        ),
+        executor.dht_in_place(
+            TensorWrite::from_tensor(&mut mat),
+            &DhtOptions::default(),
+            &mut bad_provider_engine,
+        ),
+        executor.r2r_in_place(
+            TensorWrite::from_tensor(&mut empty),
+            &R2rOptions::default().axis(1),
+            &mut bad_provider_engine,
+        ),
+        executor.dht_in_place(
+            TensorWrite::from_tensor(&mut empty),
+            &DhtOptions::default().axis(1),
+            &mut bad_provider_engine,
+        ),
+    ] {
+        assert_eq!(res.unwrap_err().kind(), ErrorKind::RuntimeState);
+    }
+    assert_eq!(mat.as_slice::<f64>().unwrap(), orig.as_slice());
 }

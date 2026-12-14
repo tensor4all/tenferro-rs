@@ -1,16 +1,22 @@
-//! In-place complex-to-complex FFTs on a caller's borrowed buffer (#2985).
+//! In-place FFTs, real-to-real transforms (DCT/DST I–IV), and discrete
+//! Hartley transforms (DHT) on a caller's borrowed CPU buffer (#2985, #3100).
 //!
 //! [`FftExecutor::fftn_in_place`] and its siblings transform a compact
 //! column-major `C32`/`C64` CPU buffer one axis at a time, in place, through
 //! the single-axis lane machinery (executing directly on the caller's lines
 //! when the axis has unit stride, and gathering/scattering through per-job pool
 //! scratch when strided).
-//! Unlike `fftn_into`, a `k`-axis request keeps no `k - 1` full-size
-//! intermediate tensors and stages no whole-grid copy.
+//! [`FftExecutor::r2r_in_place`] and [`FftExecutor::dht_in_place`] transform a
+//! compact column-major `F32`/`F64`/`C32`/`C64` CPU buffer in place along one
+//! selected axis without caller-side staging buffers.
+//! Unlike `_into`, no full-size intermediate tensor or whole-grid copy is
+//! staged.
 
 use tenferro_tensor::{AxisVec, DType, Engine, MemoryKind, ShapeVec, TensorWrite};
 
-use crate::{FftExecutor, FftNorm, FftOperation, FftOptions, FftnOptions};
+use crate::{
+    DhtOptions, FftExecutor, FftNorm, FftOperation, FftOptions, FftnOptions, R2rNorm, R2rOptions,
+};
 
 type Result<T> = tenferro_tensor::Result<T>;
 
@@ -26,8 +32,36 @@ fn resolved_axes(options: &FftnOptions, rank: usize) -> AxisVec {
         .collect()
 }
 
-/// Validate every argument of an in-place request before any byte is written,
-/// returning the normalized axes.
+fn validate_host_compact(name: &'static str, data: &TensorWrite<'_>) -> Result<()> {
+    let read = data.as_read();
+    let placement = read.placement();
+    let backend_buffer = !data.is_host_memory();
+    if matches!(
+        placement.memory_kind,
+        MemoryKind::Device | MemoryKind::Managed
+    ) || backend_buffer
+        || read.allocation_domain().is_some()
+    {
+        return Err(tenferro_tensor::Error::unsupported(
+            name,
+            "in-place FFT requires plain host storage; device, managed and backend \
+             buffers are not transformed in place and nothing is transferred",
+        ));
+    }
+    // INVARIANT: an owned Tensor is compact column-major by construction; only a
+    // borrowed view is inspected, through the allocation-free compactness query
+    // (never `strides()`, which builds a Vec).
+    if matches!(data, TensorWrite::View(_)) && !data.is_col_major_contiguous()? {
+        return Err(tenferro_tensor::Error::unsupported(
+            name,
+            "in-place FFT requires a compact column-major buffer",
+        ));
+    }
+    Ok(())
+}
+
+/// Validate every argument of an in-place C2C request before any byte is
+/// written, returning the normalized axes.
 ///
 /// `axes` are the requested (signed) axes after the `FftnOptions` defaulting
 /// rule; `lengths` are the requested transform lengths, which may only repeat
@@ -105,31 +139,98 @@ fn validate(
             format!("transform length must be positive (axis {axis} has extent 0)"),
         ));
     }
-    let read = data.as_read();
-    let placement = read.placement();
-    let backend_buffer = !data.is_host_memory();
-    if matches!(
-        placement.memory_kind,
-        MemoryKind::Device | MemoryKind::Managed
-    ) || backend_buffer
-        || read.allocation_domain().is_some()
-    {
-        return Err(tenferro_tensor::Error::unsupported(
-            name,
-            "in-place FFT requires plain host storage; device, managed and backend \
-             buffers are not transformed in place and nothing is transferred",
-        ));
-    }
-    // INVARIANT: an owned Tensor is compact column-major by construction; only a
-    // borrowed view is inspected, through the allocation-free compactness query
-    // (never `strides()`, which builds a Vec).
-    if matches!(data, TensorWrite::View(_)) && !data.is_col_major_contiguous()? {
-        return Err(tenferro_tensor::Error::unsupported(
-            name,
-            "in-place FFT requires a compact column-major buffer",
-        ));
-    }
+    validate_host_compact(name, data)?;
     Ok(normalized)
+}
+
+/// Validate every argument of a single-axis in-place R2R or DHT request before
+/// any byte is written, returning the normalized axis.
+fn validate_r2r(
+    name: &'static str,
+    data: &TensorWrite<'_>,
+    axis: isize,
+    requested_len: Option<usize>,
+    operation: FftOperation,
+) -> Result<usize> {
+    let dtype = data.dtype();
+    if !matches!(dtype, DType::F32 | DType::F64 | DType::C32 | DType::C64) {
+        return Err(crate::tensor_unsupported_dtype(
+            name,
+            dtype,
+            crate::expected_dtype_description(operation),
+        ));
+    }
+    let shape = data.shape();
+    let rank = shape.len();
+    if rank == 0 {
+        return Err(tenferro_tensor::Error::invalid_argument(
+            name,
+            "rank",
+            "FFT requires rank >= 1",
+        ));
+    }
+    let axis = crate::normalize_axis(name, axis, rank)?;
+    let axis_len = shape[axis];
+    if let Some(len) = requested_len {
+        if len != axis_len {
+            return Err(tenferro_tensor::Error::invalid_argument(
+                name,
+                "n",
+                format!(
+                    "an in-place FFT cannot change a length: requested {len} on axis {axis} of extent {axis_len}"
+                ),
+            ));
+        }
+    }
+    crate::validate_r2r_or_dht_len(name, "shape", operation, axis_len)?;
+    validate_host_compact(name, data)?;
+    Ok(axis)
+}
+
+/// Validate, then run a single-axis in-place R2R or DHT transform on a CPU engine.
+#[allow(clippy::too_many_arguments)]
+// INVARIANT: the arguments are one borrowed buffer, its validated request and
+// the caller-held resources; no public descriptor is duplicated.
+fn execute_r2r(
+    name: &'static str,
+    data: TensorWrite<'_>,
+    axis: isize,
+    requested_len: Option<usize>,
+    operation: FftOperation,
+    norm: R2rNorm,
+    executor: &mut FftExecutor,
+    engine: &mut dyn Engine,
+) -> Result<()> {
+    let normalized = validate_r2r(name, &data, axis, requested_len, operation)?;
+    let shape: ShapeVec = data.shape().iter().copied().collect();
+    let empty = shape.contains(&0);
+    crate::with_cpu_engine(engine, |cpu| {
+        if empty {
+            // An unselected zero extent leaves nothing to transform; the
+            // engine and provider were still checked.
+            return crate::cache::ExtensionFftPlanCache::for_engine(
+                executor.plans.store_mut(),
+                cpu,
+            )
+            .map(drop);
+        }
+        crate::cpu::execute_in_place_r2r(
+            cpu,
+            data,
+            &shape,
+            normalized,
+            operation,
+            norm,
+            executor.plans.store_mut(),
+        )
+    })
+    .unwrap_or_else(|| {
+        Err(tenferro_tensor::Error::unsupported(
+            name,
+            "in-place FFT runs on a CpuEngine only; other engines (including CUDA) are \
+             not supported and no host transfer or `_into` fallback is made",
+        ))
+    })
 }
 
 /// Validate, then run the per-axis in-place transforms on a CPU engine.
@@ -394,6 +495,137 @@ impl FftExecutor {
             &[options.axis],
             options.n.as_ref().map(std::slice::from_ref),
             FftOperation::C2cInverse,
+            options.norm,
+            self,
+            engine,
+        )
+    }
+
+    /// Real-to-real transform (DCT/DST I–IV) of `data` along `options.axis`
+    /// (default the last axis), in place.
+    ///
+    /// `data` is a compact column-major `F32`, `F64`, `C32`, or `C64` buffer in
+    /// plain host storage (an owned [`Tensor`](tenferro_tensor::Tensor) or a
+    /// borrowed view, e.g.
+    /// `TypedTensorWrite::from_view(view).into_tensor_write()`). Complex inputs
+    /// are transformed componentwise (real and imaginary parts separately),
+    /// matching [`r2r_into`](Self::r2r_into). Only the view's logical span
+    /// (`offset..offset + n_elements`) is read or written; no whole-batch
+    /// staging buffer is allocated.
+    ///
+    /// Normalization follows FFTW's logical DFT length `L`: `2(n - 1)` for
+    /// DCT-I, `2(n + 1)` for DST-I, and `2n` for DCT/DST II–IV.
+    /// [`R2rNorm::Inverse`] divides by `L` and does not switch kinds; to invert
+    /// an unscaled transform, run `options.kind.inverse_kind()` with
+    /// [`R2rNorm::Inverse`]. `options.n` may only be `None` or the existing
+    /// extent of the axis.
+    ///
+    /// Validation and FFTW planning complete before any element is written; a
+    /// rejected call leaves `data` unchanged. A zero extent on an unselected
+    /// axis is a validated no-op after engine and provider checks.
+    ///
+    /// # Errors
+    ///
+    /// `Unsupported` for a dtype other than `F32`/`F64`/`C32`/`C64`, a
+    /// non-compact view, device/managed/backend storage, or an engine that is
+    /// not a [`CpuEngine`](tenferro_cpu::CpuEngine) (CUDA included);
+    /// `Validation` for rank 0, an out-of-range axis, a selected zero extent,
+    /// length-1 [`R2rKind::DctI`](crate::R2rKind::DctI), or `options.n` that
+    /// differs from the existing extent; `RuntimeState` for an FFT provider
+    /// this build cannot run or an FFTW planning failure.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use tenferro_cpu::CpuEngine;
+    /// use tenferro_fft::{FftExecutor, R2rKind, R2rOptions};
+    /// use tenferro_tensor::{Tensor, TensorWrite};
+    ///
+    /// let mut engine = CpuEngine::serial();
+    /// let mut executor = FftExecutor::default();
+    /// let mut x = Tensor::from_vec_col_major([2], vec![1.0_f64, 3.0])?;
+    /// executor.r2r_in_place(
+    ///     TensorWrite::from_tensor(&mut x),
+    ///     &R2rOptions::default().kind(R2rKind::DctI),
+    ///     &mut engine,
+    /// )?;
+    /// assert_eq!(x.as_slice::<f64>()?, &[4.0, -2.0]);
+    /// # Ok::<(), tenferro_tensor::Error>(())
+    /// ```
+    pub fn r2r_in_place(
+        &mut self,
+        data: TensorWrite<'_>,
+        options: &R2rOptions,
+        engine: &mut dyn Engine,
+    ) -> Result<()> {
+        execute_r2r(
+            "FftExecutor::r2r_in_place",
+            data,
+            options.axis,
+            options.n,
+            FftOperation::R2r(options.kind),
+            options.norm,
+            self,
+            engine,
+        )
+    }
+
+    /// Discrete Hartley transform (DHT) of `data` along `options.axis`
+    /// (default the last axis), in place.
+    ///
+    /// `data` is a compact column-major `F32`, `F64`, `C32`, or `C64` buffer in
+    /// plain host storage (an owned [`Tensor`](tenferro_tensor::Tensor) or a
+    /// borrowed view). Complex inputs are transformed componentwise, matching
+    /// [`dht_into`](Self::dht_into). Only the view's logical span
+    /// (`offset..offset + n_elements`) is read or written; no whole-batch
+    /// staging buffer is allocated.
+    ///
+    /// Definition (FFTW `FFTW_DHT`): `H[k] = s * sum_j x[j] (cos + sin)(2 pi j k / n)`,
+    /// with `s = 1` for [`R2rNorm::None`] and `s = 1 / n` for
+    /// [`R2rNorm::Inverse`]. Applying `dht_in_place` again with
+    /// [`R2rNorm::Inverse`] recovers the original input. Length-1 DHT preserves
+    /// input values bit for bit (including `-0.0` and NaN payloads).
+    /// `options.n` may only be `None` or the existing extent of the axis.
+    ///
+    /// Validation and FFTW planning complete before any element is written; a
+    /// rejected call leaves `data` unchanged. A zero extent on an unselected
+    /// axis is a validated no-op after engine and provider checks.
+    ///
+    /// # Errors
+    ///
+    /// `Unsupported` for a dtype other than `F32`/`F64`/`C32`/`C64`, a
+    /// non-compact view, device/managed/backend storage, or an engine that is
+    /// not a [`CpuEngine`](tenferro_cpu::CpuEngine) (CUDA included);
+    /// `Validation` for rank 0, an out-of-range axis, a selected zero extent,
+    /// or `options.n` that differs from the existing extent; `RuntimeState`
+    /// for an FFT provider this build cannot run or an FFTW planning failure.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use tenferro_cpu::CpuEngine;
+    /// use tenferro_fft::{DhtOptions, FftExecutor};
+    /// use tenferro_tensor::{Tensor, TensorWrite};
+    ///
+    /// let mut engine = CpuEngine::serial();
+    /// let mut executor = FftExecutor::default();
+    /// let mut x = Tensor::from_vec_col_major([2], vec![1.0_f64, 3.0])?;
+    /// executor.dht_in_place(TensorWrite::from_tensor(&mut x), &DhtOptions::default(), &mut engine)?;
+    /// assert_eq!(x.as_slice::<f64>()?, &[4.0, -2.0]);
+    /// # Ok::<(), tenferro_tensor::Error>(())
+    /// ```
+    pub fn dht_in_place(
+        &mut self,
+        data: TensorWrite<'_>,
+        options: &DhtOptions,
+        engine: &mut dyn Engine,
+    ) -> Result<()> {
+        execute_r2r(
+            "FftExecutor::dht_in_place",
+            data,
+            options.axis,
+            options.n,
+            FftOperation::Dht,
             options.norm,
             self,
             engine,

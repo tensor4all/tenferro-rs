@@ -846,3 +846,232 @@ fn fftw_r2r_on_every_surface_and_threading_matches_rustfft() {
         "traced r2r",
     );
 }
+
+/// Borrowed in-place R2R (all 8 DCT/DST kinds) and DHT under serial FFTW,
+/// threaded FFTW, and parallel-lane team engines: matches `_into` and RustFFT
+/// across F32/F64/C32/C64, leading and strided axes, offset views with
+/// sentinels, length-1 (including DHT bit preservation), and populates the
+/// executor's `fftw-plans` cache without touching `rustfft-plans`.
+#[test]
+fn fftw_r2r_and_dht_in_place_match_into_rustfft_and_use_native_plans() {
+    use tenferro_fft::{DhtOptions, R2rKind, R2rNorm, R2rOptions};
+    use tenferro_tensor::{Dest, TensorWrite, TypedTensorViewMut, TypedTensorWrite};
+
+    let Some(serial_provider) = load(FftwPlanning::Estimate, NonZeroUsize::MIN) else {
+        return;
+    };
+    let Some(threaded_provider) = load(FftwPlanning::Estimate, NonZeroUsize::new(2).unwrap())
+    else {
+        return;
+    };
+
+    let mut fftw_serial = CpuEngine::serial();
+    serial_provider.install(&mut fftw_serial);
+    let mut fftw_threaded = CpuEngine::serial();
+    threaded_provider.install(&mut fftw_threaded);
+    let mut fftw_team = CpuEngine::new(tenferro_cpu::Pool::builder().threads(4).build().unwrap());
+    threaded_provider.install(&mut fftw_team);
+    let mut rustfft = CpuEngine::serial();
+
+    // 1. All 8 R2R kinds + DHT across F64, F32, C64, C32, lengths 1, 5, 8, unit-stride & strided.
+    let mut fftw_exec = FftExecutor::default();
+    let mut rustfft_exec = FftExecutor::default();
+    for len in [1usize, 5, 8] {
+        let count = 3 * len;
+        let real64: Vec<f64> = (0..count)
+            .map(|i| ((i * 7 % 11) as f64 - 4.0) / 3.0)
+            .collect();
+        let real32: Vec<f32> = real64.iter().map(|&v| v as f32).collect();
+        let comp64: Vec<Complex64> = real64
+            .iter()
+            .enumerate()
+            .map(|(i, &v)| Complex64::new(v, (i % 5) as f64 / 4.0 - 0.5))
+            .collect();
+        let comp32: Vec<Complex32> = comp64
+            .iter()
+            .map(|v| Complex32::new(v.re as f32, v.im as f32))
+            .collect();
+        let inputs = [
+            (Tensor::from_vec_col_major([3, len], real64).unwrap(), 1e-12),
+            (Tensor::from_vec_col_major([3, len], real32).unwrap(), 2e-5),
+            (Tensor::from_vec_col_major([3, len], comp64).unwrap(), 1e-12),
+            (Tensor::from_vec_col_major([3, len], comp32).unwrap(), 2e-5),
+        ];
+        for (x, tol) in &inputs {
+            for axis in [0isize, 1] {
+                let axis_len = if axis == 0 { 3 } else { len };
+                for norm in [R2rNorm::None, R2rNorm::Inverse] {
+                    for kind in R2R_KINDS {
+                        if kind == R2rKind::DctI && axis_len < 2 {
+                            continue;
+                        }
+                        let opts = R2rOptions::default().kind(kind).axis(axis).norm(norm);
+                        let mut fftw_ip = x.duplicate().unwrap();
+                        fftw_exec
+                            .r2r_in_place(
+                                TensorWrite::from_tensor(&mut fftw_ip),
+                                &opts,
+                                &mut fftw_serial,
+                            )
+                            .unwrap();
+                        let mut rust_ip = x.duplicate().unwrap();
+                        rustfft_exec
+                            .r2r_in_place(
+                                TensorWrite::from_tensor(&mut rust_ip),
+                                &opts,
+                                &mut rustfft,
+                            )
+                            .unwrap();
+                        assert_close(
+                            &fftw_ip,
+                            &rust_ip,
+                            *tol,
+                            &format!(
+                                "fftw in-place {:?} {kind:?} len={len} axis={axis} {norm:?}",
+                                x.dtype()
+                            ),
+                        );
+                    }
+                    let dht_opts = DhtOptions::default().axis(axis).norm(norm);
+                    let mut fftw_ip = x.duplicate().unwrap();
+                    fftw_exec
+                        .dht_in_place(
+                            TensorWrite::from_tensor(&mut fftw_ip),
+                            &dht_opts,
+                            &mut fftw_serial,
+                        )
+                        .unwrap();
+                    let mut rust_ip = x.duplicate().unwrap();
+                    rustfft_exec
+                        .dht_in_place(
+                            TensorWrite::from_tensor(&mut rust_ip),
+                            &dht_opts,
+                            &mut rustfft,
+                        )
+                        .unwrap();
+                    assert_close(
+                        &fftw_ip,
+                        &rust_ip,
+                        *tol,
+                        &format!(
+                            "fftw in-place {:?} DHT len={len} axis={axis} {norm:?}",
+                            x.dtype()
+                        ),
+                    );
+                }
+            }
+        }
+    }
+
+    // 2. Native FFTW plan caching: fresh executor records plans in `fftw-plans` and
+    //    reuses one plan across `R2rNorm::None` and `R2rNorm::Inverse`.
+    let mut cache_exec = FftExecutor::default();
+    let mut buf64 = Tensor::from_vec_col_major([16], vec![1.0_f64; 16]).unwrap();
+    let mut buf32 = Tensor::from_vec_col_major([16], vec![1.0_f32; 16]).unwrap();
+    let dct2 = R2rOptions::default().kind(R2rKind::DctII);
+    cache_exec
+        .r2r_in_place(
+            TensorWrite::from_tensor(&mut buf64),
+            &dct2,
+            &mut fftw_serial,
+        )
+        .unwrap();
+    assert_eq!(cache_exec.cache_stats().entries, 1);
+    assert_eq!(cache_exec.cache_stats().hits, 0);
+    cache_exec
+        .r2r_in_place(
+            TensorWrite::from_tensor(&mut buf64),
+            &dct2.norm(R2rNorm::Inverse),
+            &mut fftw_serial,
+        )
+        .unwrap();
+    assert_eq!(cache_exec.cache_stats().entries, 1);
+    assert_eq!(cache_exec.cache_stats().hits, 1);
+    cache_exec
+        .r2r_in_place(
+            TensorWrite::from_tensor(&mut buf32),
+            &dct2,
+            &mut fftw_serial,
+        )
+        .unwrap();
+    assert_eq!(cache_exec.cache_stats().entries, 2);
+    cache_exec
+        .dht_in_place(
+            TensorWrite::from_tensor(&mut buf64),
+            &DhtOptions::default(),
+            &mut fftw_serial,
+        )
+        .unwrap();
+    assert_eq!(cache_exec.cache_stats().entries, 3);
+    // Nothing went to the engine's own store.
+    assert_eq!(fftw_plan_count(&mut fftw_serial), 0);
+
+    // 3. Length-1 DHT preserves -0.0 and NaN payload bits under FFTW too.
+    let nan = f64::from_bits(0x7ff8_0000_0000_0077);
+    let special = vec![-0.0_f64, nan, 2.5];
+    let mut t_special = Tensor::from_vec_col_major([1, 3], special.clone()).unwrap();
+    cache_exec
+        .dht_in_place(
+            TensorWrite::from_tensor(&mut t_special),
+            &DhtOptions::default().axis(0).norm(R2rNorm::Inverse),
+            &mut fftw_serial,
+        )
+        .unwrap();
+    assert_eq!(
+        t_special
+            .as_slice::<f64>()
+            .unwrap()
+            .iter()
+            .map(|v| v.to_bits())
+            .collect::<Vec<_>>(),
+        special.iter().map(|v| v.to_bits()).collect::<Vec<_>>()
+    );
+
+    // 4. Parallel multi-job & threaded FFTW on leading [32, 2048] axis 0 and
+    //    strided [128, 32, 16] axis 1 with offset views and sentinels.
+    let sentinel = -88.25_f64;
+    for (shape, strides, axis) in [
+        (&[32usize, 2048][..], &[1isize, 32][..], 0isize),
+        (&[128, 32, 16][..], &[1, 128, 4096][..], 1isize),
+    ] {
+        let count: usize = shape.iter().product();
+        let data: Vec<f64> = (0..count)
+            .map(|i| ((i * 13 % 17) as f64 - 8.0) / 9.0)
+            .collect();
+        let x = Tensor::from_vec_col_major(shape.to_vec(), data.clone()).unwrap();
+        let opts = R2rOptions::default()
+            .kind(R2rKind::DstII)
+            .axis(axis)
+            .norm(R2rNorm::Inverse);
+        let mut expected =
+            Tensor::from_vec_col_major(shape.to_vec(), vec![0.0_f64; count]).unwrap();
+        rustfft_exec
+            .r2r_into(&x, &opts, &mut rustfft, Dest::overwrite(&mut expected))
+            .unwrap();
+
+        for engine in [&mut fftw_serial, &mut fftw_threaded, &mut fftw_team] {
+            let mut exec = FftExecutor::default();
+            let mut storage = vec![sentinel; 2];
+            storage.extend_from_slice(&data);
+            storage.extend([sentinel; 3]);
+            let view = TypedTensorViewMut::from_slice(shape, strides, 2, &mut storage).unwrap();
+            exec.r2r_in_place(
+                TypedTensorWrite::from_view(view).into_tensor_write(),
+                &opts,
+                engine,
+            )
+            .unwrap();
+            assert_eq!(&storage[..2], &[sentinel; 2]);
+            assert_eq!(&storage[2 + count..], &[sentinel; 3]);
+            for (&a, &e) in storage[2..2 + count]
+                .iter()
+                .zip(expected.as_slice::<f64>().unwrap())
+            {
+                assert!(
+                    (a - e).abs() <= 1e-12 * (1.0 + e.abs()),
+                    "fftw parallel/threaded r2r_in_place shape={shape:?} axis={axis}: {a} != {e}"
+                );
+            }
+        }
+    }
+}

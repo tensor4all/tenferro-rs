@@ -31,6 +31,13 @@ impl<T> JobSlots<T> {
         // SAFETY: the caller proves range bounds and exclusive access.
         unsafe { std::slice::from_raw_parts_mut(self.0.add(start), len) }
     }
+
+    /// # Safety
+    /// `index` must be in bounds and exclusive to this job.
+    pub(super) unsafe fn at(&self, index: usize) -> *mut T {
+        // SAFETY: the caller proves index bounds and exclusive access.
+        unsafe { self.0.add(index) }
+    }
 }
 
 pub(super) enum Input<'a, T> {
