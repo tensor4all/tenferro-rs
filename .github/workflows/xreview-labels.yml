@@ -83,20 +83,23 @@ jobs:
               }
               // Inline code spans may cross line boundaries within a paragraph, not across blank lines.
               return out.join("\n").split(/\n(?:[ \t]*\n)+/)
-                .map((para) => para.replace(/(?<!`)(`+)(?!`)([\s\S]*?)(?<!`)\1(?!`)/g, (span, ticks, code, offset) => {
+                .map((para) => para.replace(/(?<![\\`])((?:\\\\)*)(`+)(?!`)([\s\S]*?)(?<!`)\2(?!`)/g, (span, slashes, ticks, code, offset) => {
                   // Exclude quoted examples, not the head binding in a real approval: stripping that
                   // SHA loses the binding. Only a single-backtick SHA immediately after the verdict qualifies.
-                  const prefix = para.slice(0, offset).split("\n").pop();
+                  // Only an even number of backslashes leaves an opening tick unescaped.
+                  const prefix = para.slice(para.lastIndexOf("\n", offset - 1) + 1, offset) + slashes;
                   const binding = /^ {0,3}(?:(?:\*\*|__)?VERDICT(?:\*\*|__)?[ \t]*:[ \t]*(?:\*\*|__)?(?:APPROVE|REJECT|CHANGES_REQUESTED)(?:\*\*|__)?[ \t]+|Approved at head[ \t]+)$/i.test(prefix);
-                  return ticks === "`" && /^[0-9a-f]{40}$/i.test(code) && binding ? code : "[code]";
+                  return slashes + (ticks === "`" && /^[0-9a-f]{40}$/i.test(code) && binding ? code : "[code]");
                 }))
                 .join("\n\n");
             };
             const verdictRe = /^ {0,3}(?:\*\*|__)?VERDICT(?:\*\*|__)?[ \t]*:[ \t]*(?:\*\*|__)?(APPROVE|REJECT|CHANGES_REQUESTED)\b[^\n]*/gim;
             const verdictsOf = (text) => {
               // This prose form must name the full current head, including in commit-bound review bodies.
-              const normalized = stripFencedBlocks(text).replace(/^ {0,3}Approved at head ([0-9a-f]{40})\.[ \t]*$/gim,
-                (_, sha) => sha.toLowerCase() === head.toLowerCase() ? `Verdict: APPROVE ${sha}` : "");
+              const normalized = stripFencedBlocks(text).split(/\r?\n/)
+                .map((line) => line.replace(/^ {0,3}Approved at head ([0-9a-f]{40})\.[ \t]*$/i,
+                  (_, sha) => sha.toLowerCase() === head.toLowerCase() ? `Verdict: APPROVE ${sha}` : ""))
+                .join("\n");
               return [...normalized.matchAll(verdictRe)];
             };
             // Only the verdict line can name its head, never unrelated prose, examples, or an ambiguous multi-SHA line.
