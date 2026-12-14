@@ -1,4 +1,5 @@
 use super::*;
+use faer::{Mat, MatRef};
 
 fn sample_f64_data(m: usize, n: usize, seed: usize) -> Vec<f64> {
     let mut values = Vec::with_capacity(m * n);
@@ -54,6 +55,56 @@ fn host_to_c64(tensor: &Tensor) -> Vec<Complex64> {
             .collect(),
         DType::C64 => tensor.as_slice::<Complex64>().unwrap().to_vec(),
         other => panic!("unexpected linalg dtype in compact QR GPU test: {other:?}"),
+    }
+}
+
+fn col_major_to_mat_c64(values: &[Complex64], rows: usize, cols: usize) -> Mat<Complex64> {
+    assert_eq!(values.len(), rows.checked_mul(cols).unwrap());
+    Mat::from_fn(rows, cols, |row, col| {
+        values[col_major_index(rows, row, col)]
+    })
+}
+
+fn assert_unitary_c64(q: MatRef<'_, Complex64>, tol: f64, label: &str) {
+    let cols = q.ncols();
+    let gram = q.adjoint() * q;
+    for col in 0..cols {
+        for row in 0..cols {
+            let expected = if row == col {
+                Complex64::new(1.0, 0.0)
+            } else {
+                Complex64::new(0.0, 0.0)
+            };
+            let diff = (gram[(row, col)] - expected).norm();
+            assert!(
+                diff.is_finite() && diff < tol,
+                "{label}: Gram entry ({row}, {col}) = {} differs from {expected} by {diff}",
+                gram[(row, col)]
+            );
+        }
+    }
+}
+
+fn assert_qr_reconstruction_c64(
+    q_thin: MatRef<'_, Complex64>,
+    r: MatRef<'_, Complex64>,
+    expected: MatRef<'_, Complex64>,
+    tol: f64,
+    label: &str,
+) {
+    let recon = q_thin * r;
+    assert_eq!(recon.nrows(), expected.nrows());
+    assert_eq!(recon.ncols(), expected.ncols());
+    for col in 0..expected.ncols() {
+        for row in 0..expected.nrows() {
+            let got = recon[(row, col)];
+            let want = expected[(row, col)];
+            let diff = (got - want).norm();
+            assert!(
+                diff.is_finite() && diff <= tol,
+                "{label}: reconstruction diff at ({row}, {col}): got {got}, want {want} (diff {diff})"
+            );
+        }
     }
 }
 
@@ -125,9 +176,15 @@ fn verify_compact_qr_case(gpu: &mut CudaEngine, host_input: &Tensor, tol: f64, l
         let r_vals = host_to_c64(&r);
         let input_vals = host_to_c64(host_input);
 
+        let full_q_mat = col_major_to_mat_c64(&full_q_vals, m, m);
+
         // Full Q is unitary (`Q^H Q = I_m`).
         if m > 0 {
-            assert_isometric(&full_q_vals, m, m, tol, &format!("{label} {gauge:?} Q^H Q"));
+            assert_unitary_c64(
+                full_q_mat.as_ref(),
+                tol,
+                &format!("{label} {gauge:?} Q^H Q"),
+            );
         }
 
         // Strict lower triangle of R is exact zero.
@@ -170,13 +227,15 @@ fn verify_compact_qr_case(gpu: &mut CudaEngine, host_input: &Tensor, tol: f64, l
 
         // Reconstruction: `Q[:, 0..k] * R == A`.
         if m > 0 && n > 0 {
-            let recon = matmul_c64(&full_q_vals[..m * k], &r_vals, m, k, n);
-            for (idx, (got, want)) in recon.iter().zip(&input_vals).enumerate() {
-                assert!(
-                    (*got - *want).norm() <= tol,
-                    "{label} {gauge:?}: reconstruction diff at {idx}: got {got}, want {want}"
-                );
-            }
+            let r_mat = col_major_to_mat_c64(&r_vals, k, n);
+            let input_mat = col_major_to_mat_c64(&input_vals, m, n);
+            assert_qr_reconstruction_c64(
+                full_q_mat.as_ref().subcols(0, k),
+                r_mat.as_ref(),
+                input_mat.as_ref(),
+                tol,
+                &format!("{label} {gauge:?}"),
+            );
         }
 
         // Every requested column range matches the corresponding columns of full Q.
@@ -312,20 +371,21 @@ fn cuda_compact_householder_qr_append_keeps_all_adjoint_reflectors_and_projects_
         let complement = host_to_c64(&download(&gpu, &complement_dev));
         let r = host_to_c64(&download(&gpu, &r_dev));
 
-        assert_isometric(
-            &full_q,
-            m,
-            m,
+        let full_q_mat = col_major_to_mat_c64(&full_q, m, m);
+        let r_mat = col_major_to_mat_c64(&r, 5, 5);
+        let combined_mat = col_major_to_mat_c64(&combined, m, 5);
+        assert_unitary_c64(
+            full_q_mat.as_ref(),
             1.0e-10,
             &format!("append c64 {gauge:?} Q^H Q"),
         );
-        let recon = matmul_c64(&full_q[..m * 5], &r, m, 5, 5);
-        for (idx, (got, want)) in recon.iter().zip(&combined).enumerate() {
-            assert!(
-                (*got - *want).norm() <= 1.0e-10,
-                "append c64 {gauge:?}: recon diff at {idx}: got {got}, want {want}"
-            );
-        }
+        assert_qr_reconstruction_c64(
+            full_q_mat.as_ref().subcols(0, 5),
+            r_mat.as_ref(),
+            combined_mat.as_ref(),
+            1.0e-10,
+            &format!("append c64 {gauge:?}"),
+        );
         for (name, got, start, end) in [
             ("prefix", &prefix, 0, 2),
             ("interior", &interior, 1, 4),
