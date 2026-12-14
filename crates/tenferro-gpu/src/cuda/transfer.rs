@@ -59,11 +59,38 @@ fn upload_typed<T: TensorScalar + Send + Sync + 'static>(
 
 /// Upload a host tensor into a fresh device allocation of `runtime`.
 ///
+/// The upload borrows `tensor` and runs on `runtime`'s stream under its
+/// submission lock, returning a compact CUDA-resident tensor. No implicit
+/// transfer happens anywhere else in tenferro: callers and extension authors
+/// upload host inputs explicitly before invoking CUDA operations.
+///
 /// # Errors
 ///
-/// [`CudaDeviceError::Unavailable`] when the source is not host-resident, the dtype
-/// is not a preset scalar, or the runtime cannot allocate or enqueue the copy.
-#[doc(hidden)]
+/// Returns [`crate::Error::RuntimeState`] when `tensor` is not host-resident
+/// or its preset scalar payload cannot be accessed,
+/// [`crate::Error::RuntimeStateSource`] when the CUDA runtime cannot allocate
+/// or enqueue the copy, and [`crate::Error::Unsupported`] for
+/// [`DType::External`].
+///
+/// # Examples
+///
+/// ```rust
+/// # fn main() -> Result<(), Box<dyn std::error::Error>> {
+/// use tenferro_gpu::cuda::{
+///     download_tensor, gpu_available, upload_tensor, CudaDeviceId, CudaEngine,
+/// };
+/// use tenferro_tensor::Tensor;
+///
+/// if gpu_available() {
+///     let engine = CudaEngine::open(CudaDeviceId::from_ordinal(0))?;
+///     let host = Tensor::from_vec_col_major(vec![2], vec![1.0_f64, 2.0])?;
+///     let device = upload_tensor(engine.runtime(), &host)?;
+///     let back = download_tensor(engine.runtime(), &device)?;
+///     assert_eq!(back.as_slice::<f64>()?, &[1.0, 2.0]);
+/// }
+/// # Ok(())
+/// # }
+/// ```
 pub fn upload_tensor(runtime: &CudaRuntime, tensor: &Tensor) -> crate::Result<Tensor> {
     match tensor.dtype() {
         DType::F64 => Ok(Tensor::from_typed(upload_typed(
@@ -101,13 +128,37 @@ pub fn upload_tensor(runtime: &CudaRuntime, tensor: &Tensor) -> crate::Result<Te
     }
 }
 
-/// Download a device tensor into host storage.
+/// Download a CUDA-resident tensor of `runtime` into host storage.
+///
+/// The copy runs on `runtime`'s stream under its submission lock and waits for
+/// completion before returning the newly allocated host tensor.
 ///
 /// # Errors
 ///
-/// [`CudaDeviceError::Unavailable`] when the source is not a CUDA allocation of this
-/// runtime, the dtype is not a preset scalar, or the copy cannot be completed.
-#[doc(hidden)]
+/// Returns [`crate::Error::RuntimeState`] when `tensor` is not a CUDA
+/// allocation owned by `runtime`, [`crate::Error::RuntimeStateSource`] when
+/// the driver copy fails, [`crate::Error::BackendSource`] when host allocation
+/// fails, and [`crate::Error::Unsupported`] for [`DType::External`].
+///
+/// # Examples
+///
+/// ```rust
+/// # fn main() -> Result<(), Box<dyn std::error::Error>> {
+/// use tenferro_gpu::cuda::{
+///     download_tensor, gpu_available, upload_tensor, CudaDeviceId, CudaEngine,
+/// };
+/// use tenferro_tensor::Tensor;
+///
+/// if gpu_available() {
+///     let engine = CudaEngine::open(CudaDeviceId::from_ordinal(0))?;
+///     let host = Tensor::from_vec_col_major(vec![2], vec![3.0_f64, 4.0])?;
+///     let device = upload_tensor(engine.runtime(), &host)?;
+///     let back = download_tensor(engine.runtime(), &device)?;
+///     assert_eq!(back.as_slice::<f64>()?, &[3.0, 4.0]);
+/// }
+/// # Ok(())
+/// # }
+/// ```
 pub fn download_tensor(runtime: &CudaRuntime, tensor: &Tensor) -> crate::Result<Tensor> {
     fn take<T: TensorScalar + Send + Sync + 'static>(
         runtime: &CudaRuntime,

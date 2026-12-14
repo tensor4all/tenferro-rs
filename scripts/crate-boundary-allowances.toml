@@ -14,60 +14,16 @@ files = [
 ]
 
 [[allow]]
-item = "tenferro_gpu::download_tensor"
-removed_by = "#2694 step 3"
-reason = "`#[doc(hidden)]` CUDA item of `tenferro-gpu`; replaced by the public GPU window."
-files = [
-    "crates/tenferro-einsum/tests/integration/cuda_eager_tensor.rs",
-    "crates/tenferro-einsum/tests/integration/cuda_sampled_einsum.rs",
-    "crates/tenferro-fft/src/cuda/tests.rs",
-    "crates/tenferro-fft/src/cuda/tests/canonicalization.rs",
-    "crates/tenferro-fft/tests/cuda_fft/support.rs",
-    "crates/tenferro-linalg/benches/cuda_svd_driver.rs",
-    "crates/tenferro-linalg/benches/incremental_householder_qr.rs",
-    "crates/tenferro-linalg/src/gpu/linalg.rs",
-    "crates/tenferro-linalg/src/gpu/linalg/tests/xgesvdp.rs",
-    "crates/tenferro-linalg/tests/integration/deferred_completion.rs",
-    "crates/tenferro-linalg/tests/integration/determinant_extremes.rs",
-    "crates/tenferro-linalg/tests/integration/eager_tensor.rs",
-    "crates/tenferro-linalg/tests/integration/gpu_linalg.rs",
-]
-
-[[allow]]
-item = "tenferro_gpu::upload_tensor"
-removed_by = "#2694 step 3"
-reason = "`#[doc(hidden)]` CUDA item of `tenferro-gpu`; replaced by the public GPU window."
-files = [
-    "crates/tenferro-einsum/tests/integration/cuda_eager_tensor.rs",
-    "crates/tenferro-einsum/tests/integration/cuda_sampled_einsum.rs",
-    "crates/tenferro-fft/src/cuda/tests.rs",
-    "crates/tenferro-fft/src/cuda/tests/canonicalization.rs",
-    "crates/tenferro-fft/tests/cuda_fft/support.rs",
-    "crates/tenferro-linalg/benches/cuda_svd_driver.rs",
-    "crates/tenferro-linalg/benches/incremental_householder_qr.rs",
-    "crates/tenferro-linalg/src/gpu/linalg/tests/xgesvdp.rs",
-    "crates/tenferro-linalg/tests/gpu_linalg_setup_hoisted.rs",
-    "crates/tenferro-linalg/tests/integration/deferred_completion.rs",
-    "crates/tenferro-linalg/tests/integration/determinant_extremes.rs",
-    "crates/tenferro-linalg/tests/integration/eager_tensor.rs",
-    "crates/tenferro-linalg/tests/integration/gpu_linalg.rs",
-]
-
-
-[[allow]]
 item = "tenferro-internal-extension-macros"
 removed_by = "unassigned"
 reason = "internal proc-macro crate; `tenferro_runtime` re-exports `define_extension_runtime` publicly, `api_ops!` has no public path. Not in #2694's table."
 files = [
     "crates/tenferro-einsum/Cargo.toml",
     "crates/tenferro-einsum/src/api/registry.rs",
-    "crates/tenferro-einsum/src/extension.rs",
     "crates/tenferro-fft/Cargo.toml",
     "crates/tenferro-fft/src/api/registry.rs",
-    "crates/tenferro-fft/src/lib.rs",
     "crates/tenferro-linalg/Cargo.toml",
     "crates/tenferro-linalg/src/api/registry.rs",
-    "crates/tenferro-linalg/src/extension.rs",
 ]
 
 [[allow]]
@@ -81,9 +37,6 @@ files = [
     "crates/tenferro-linalg/src/ad/rules/support.rs",
     "crates/tenferro-linalg/src/ad/rules/support/tests.rs",
     "crates/tenferro-linalg/src/ad/semantic.rs",
-    "crates/tenferro-linalg/src/extension.rs",
-    "crates/tenferro-linalg/src/extension/tests.rs",
-    "crates/tenferro-linalg/tests/integration/traced_ad_explicit.rs",
 ]
 
 [[allow]]
@@ -154,30 +107,6 @@ files = [
 ]
 
 [[allow]]
-item = "tenferro_cpu::linalg_interop"
-removed_by = "unassigned"
-reason = "`#[doc(hidden)]` item outside `tenferro-gpu`, not in #2694's table; found by this gate."
-files = [
-    "crates/tenferro-einsum/src/api/tests/registry.rs",
-    "crates/tenferro-fft/src/cpu.rs",
-    "crates/tenferro-fft/src/cpu/lanes.rs",
-    "crates/tenferro-fft/src/cpu/lanes/tests.rs",
-    "crates/tenferro-linalg/src/cpu/backend.rs",
-    "crates/tenferro-linalg/src/cpu/backend/packed_lu.rs",
-    "crates/tenferro-linalg/src/cpu/linalg/faer_linalg.rs",
-    "crates/tenferro-linalg/src/cpu/linalg/faer_linalg/direct.rs",
-    "crates/tenferro-linalg/src/cpu/linalg/faer_linalg/with_exec.rs",
-    "crates/tenferro-linalg/src/cpu/linalg/mod.rs",
-    "crates/tenferro-linalg/src/cpu/tlinalg.rs",
-    "crates/tenferro-linalg/src/error.rs",
-    "crates/tenferro-linalg/src/lane.rs",
-    "crates/tenferro-linalg/src/scalar.rs",
-    "crates/tenferro-linalg/tests/cpu_linalg_allocation.rs",
-    "crates/tenferro-linalg/tests/integration/lane_entries.rs",
-    "crates/tenferro-linalg/tests/lane_allocation.rs",
-]
-
-[[allow]]
 item = "tenferro_cpu::reshape_tensor"
 removed_by = "unassigned"
 reason = "`#[doc(hidden)]` item outside `tenferro-gpu`, not in #2694's table; found by this gate."
@@ -200,25 +129,4 @@ reason = "`#[doc(hidden)]` item outside `tenferro-gpu`, not in #2694's table; fo
 files = [
     "crates/tenferro-linalg/src/cpu/backend.rs",
     "crates/tenferro-linalg/src/lane.rs",
-]
-
-[[allow]]
-item = "tenferro_tensor::accumulate_dot_result_into"
-removed_by = "unassigned"
-reason = "`#[doc(hidden)]` item outside `tenferro-gpu`, not in #2694's table; found by this gate."
-files = [
-    "crates/tenferro-einsum/src/concrete.rs",
-    "crates/tenferro-einsum/src/eager.rs",
-]
-
-[[allow]]
-item = "tenferro_tensor::read_owned_tensor"
-removed_by = "unassigned"
-reason = "`#[doc(hidden)]` item outside `tenferro-gpu`, not in #2694's table; found by this gate."
-files = [
-    "crates/tenferro-einsum/src/eager/tests.rs",
-    "crates/tenferro-einsum/src/typed_eager_tests.rs",
-    "crates/tenferro-einsum/tests/integration/session_plan.rs",
-    "crates/tenferro-fft/tests/backend_capability.rs",
-    "crates/tenferro-linalg/tests/integration/backend_errors.rs",
 ]

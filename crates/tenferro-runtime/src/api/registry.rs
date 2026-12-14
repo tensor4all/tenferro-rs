@@ -1785,5 +1785,31 @@ assert_eq!(y.shape(), &[2, 2]);
             exit_condition: "kept while extension providers hand executable plans back to the runtime";
             status: retained;
         }
+        E29 {
+            symbols: [
+                "tenferro_gpu::cuda::upload_tensor",
+                "tenferro_gpu::cuda::download_tensor"
+            ];
+            scope: "explicit CUDA host-device tensor transfer entry points (`upload_tensor`, `download_tensor`)";
+            category: "device transfer | free function";
+            owner_module: "tenferro_gpu::cuda::transfer";
+            reason: "explicit host-to-device and device-to-host transfer functions on a `CudaRuntime` (no implicit transfer in tenferro); already documented in the CUDA guides and raw-session examples, previously `#[doc(hidden)]` and now documented as public API so extension crates, tests, and benchmarks use only the public API (#2694 step 3); no signature changed";
+            verification: "tenferro-gpu `src/cuda/transfer.rs` doctests and CUDA transfer integration tests";
+            exit_condition: "kept while explicit CUDA runtime transfers are exposed as free functions";
+            status: retained;
+        }
+        E30 {
+            symbols: [
+                "tenferro_tensor::backend::read_owned_tensor",
+                "tenferro_tensor::backend::accumulate_dot_result_into"
+            ];
+            scope: "backend and extension implementor helpers (`read_owned_tensor`, `accumulate_dot_result_into`)";
+            category: "provider helper | free function";
+            owner_module: "tenferro_tensor::backend";
+            reason: "implementor helpers for backends and extension crates: `read_owned_tensor` rejects borrowed views consistently when an operation only supports owned tensors, and `accumulate_dot_result_into` applies BLAS-style `alpha * dot + beta * out` accumulation into a host `TensorWrite`; they are provider utilities, not tensor operations of the three-layer grammar, and were `#[doc(hidden)]` before #2694";
+            verification: "tenferro-tensor `tests/backend_extension_helpers.rs` and the doctests of both functions";
+            exit_condition: "kept while backends and extension crates share these helper contracts";
+            status: retained;
+        }
     }
 }

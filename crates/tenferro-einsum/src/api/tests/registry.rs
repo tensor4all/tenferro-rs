@@ -395,7 +395,7 @@ fn refusals_happen_before_any_write() -> R<()> {
 
 #[test]
 fn einsum_in_a_lane_is_unsupported_and_leaves_the_destination() -> R<()> {
-    use tenferro_cpu::linalg_interop::BufferPool;
+    use tenferro_cpu::BufferPool;
     let (a, b) = (ints(&[2, 3], 1)?, ints(&[3, 2], 2)?);
     let mut engine = CpuEngine::serial();
     let mut pools = [BufferPool::new()];

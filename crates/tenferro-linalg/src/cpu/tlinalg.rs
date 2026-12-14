@@ -15,7 +15,7 @@ use core::mem::MaybeUninit;
 
 use strided_view::RawStridedRef;
 use tcontract_exec::Exec;
-use tenferro_cpu::linalg_interop::{BufferPool, PoolScalar, PooledUninitOutput};
+use tenferro_cpu::{BufferPool, PoolScalar, UninitOutput};
 use tlinalg::packed_lu::{
     factor_into, factor_solve_into, factor_solve_workspace, factor_workspace, solve_prepared_into,
     validate_pivots,
@@ -34,7 +34,7 @@ use super::tlinalg_error::map_error;
 pub(crate) struct PooledWorkspace<T: PoolScalar> {
     /// `None` when the query reported no scratch: a zero-length checkout would still take a pooled
     /// buffer out of its bin and return it, which is exactly the churn the pool exists to avoid.
-    lease: Option<PooledUninitOutput<T>>,
+    lease: Option<UninitOutput<T>>,
 }
 
 impl<T: PoolScalar> PooledWorkspace<T> {
@@ -46,14 +46,24 @@ impl<T: PoolScalar> PooledWorkspace<T> {
         // INVARIANT: a pooled scalar's size is nonzero, and the region is byte-addressed above.
         let elements = bytes.div_ceil(core::mem::size_of::<T>());
         Ok(Self {
-            lease: Some(PooledUninitOutput::<T>::new(pool, [elements])?),
+            lease: Some(UninitOutput::<T>::new(pool, [elements])?),
         })
     }
 
     /// The region as the provider's byte-addressed scratch.
     pub(crate) fn bytes_mut(&mut self) -> &mut [MaybeUninit<u8>] {
         match self.lease.as_mut() {
-            Some(lease) => lease.as_uninit_bytes_mut(),
+            Some(lease) => {
+                let data = lease.as_uninit_slice_mut();
+                // SAFETY: `MaybeUninit<u8>` has alignment 1 and no validity invariant;
+                // `data` is valid for `size_of_val(data)` bytes for the borrow of `lease`.
+                unsafe {
+                    core::slice::from_raw_parts_mut(
+                        data.as_mut_ptr().cast::<MaybeUninit<u8>>(),
+                        core::mem::size_of_val(data),
+                    )
+                }
+            }
             None => &mut [],
         }
     }

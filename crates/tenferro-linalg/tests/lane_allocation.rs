@@ -18,7 +18,7 @@ use std::alloc::{GlobalAlloc, Layout, System};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 use num_complex::Complex64;
-use tenferro_cpu::linalg_interop::BufferPool;
+use tenferro_cpu::BufferPool;
 use tenferro_cpu::CpuEngine;
 use tenferro_linalg::{LinalgOps, SvdOptions, SvdShape};
 use tenferro_tensor::{Engine, TensorRead, TensorView, TypedTensor};

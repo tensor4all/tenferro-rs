@@ -136,8 +136,33 @@ pub(crate) fn into_tensor_error(op: &'static str, source: Error) -> tenferro_ten
 /// A dtype whose `dtype-*` kernels were compiled out reports `Error::Unsupported` naming the
 /// missing feature instead.
 pub(crate) fn unsupported_dtype(op: &'static str, dtype: DType) -> tenferro_tensor::Error {
-    if !tenferro_cpu::linalg_interop::dtype_enabled(dtype) {
-        return tenferro_cpu::linalg_interop::dtype_disabled(op, dtype);
+    #[cfg(not(all(
+        feature = "dtype-f64",
+        feature = "dtype-f32",
+        feature = "dtype-c64",
+        feature = "dtype-c32"
+    )))]
+    {
+        let disabled_feature = match dtype {
+            #[cfg(not(feature = "dtype-f64"))]
+            DType::F64 => Some("dtype-f64"),
+            #[cfg(not(feature = "dtype-f32"))]
+            DType::F32 => Some("dtype-f32"),
+            #[cfg(not(feature = "dtype-c64"))]
+            DType::C64 => Some("dtype-c64"),
+            #[cfg(not(feature = "dtype-c32"))]
+            DType::C32 => Some("dtype-c32"),
+            _ => None,
+        };
+        if let Some(feature) = disabled_feature {
+            return tenferro_tensor::Error::unsupported(
+                op,
+                format!(
+                    "{dtype:?} kernels are not compiled in: `{feature}` is not enabled on tenferro-linalg \
+                     (enable the feature; the operation never casts or falls back to another dtype)"
+                ),
+            );
+        }
     }
     into_tensor_error(op, Error::UnsupportedDType { op, dtype })
 }
