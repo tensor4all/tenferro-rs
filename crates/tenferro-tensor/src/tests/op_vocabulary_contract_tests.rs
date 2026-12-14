@@ -140,3 +140,126 @@ fn elementwise_fusion_ops_round_trip_through_catalog_kinds() {
         "ElementwiseFusionOp::iter should list each variant exactly once"
     );
 }
+
+#[test]
+fn backend_traits_have_no_owned_read_twins_or_staging_helpers() {
+    use std::collections::BTreeMap;
+
+    let backend_rs = include_str!("../backend.rs");
+
+    for forbidden in ["stage_view", "StagedRead"] {
+        assert!(
+            !backend_rs.contains(forbidden),
+            "crates/tenferro-tensor/src/backend.rs must not contain `{forbidden}`"
+        );
+    }
+
+    let mut trait_methods: BTreeMap<String, Vec<String>> = BTreeMap::new();
+    let mut current_trait: Option<String> = None;
+    let mut brace_depth: usize = 0;
+
+    for raw_line in backend_rs.lines() {
+        let trimmed = raw_line.trim();
+        if trimmed.starts_with("//") {
+            continue;
+        }
+        let code = trimmed.split("//").next().unwrap_or("");
+
+        if current_trait.is_none() {
+            if let Some(rest) = code.strip_prefix("pub trait ") {
+                let name: String = rest
+                    .chars()
+                    .take_while(|c| c.is_ascii_alphanumeric() || *c == '_')
+                    .collect();
+                if !name.is_empty() {
+                    current_trait = Some(name.clone());
+                    trait_methods.entry(name).or_default();
+                    brace_depth = code
+                        .matches('{')
+                        .count()
+                        .saturating_sub(code.matches('}').count());
+                    if brace_depth == 0 && code.contains('}') {
+                        current_trait = None;
+                    }
+                    continue;
+                }
+            }
+            continue;
+        }
+
+        if brace_depth == 1
+            && let Some(rest) = code.strip_prefix("fn ")
+        {
+            let method: String = rest
+                .chars()
+                .take_while(|c| c.is_ascii_alphanumeric() || *c == '_')
+                .collect();
+            if !method.is_empty()
+                && let Some(trait_name) = current_trait.as_ref()
+            {
+                trait_methods
+                    .entry(trait_name.clone())
+                    .or_default()
+                    .push(method);
+            }
+        }
+
+        let opens = code.matches('{').count();
+        let closes = code.matches('}').count();
+        brace_depth = brace_depth + opens - closes;
+        if brace_depth == 0 && (opens > 0 || closes > 0) {
+            current_trait = None;
+        }
+    }
+
+    for expected_trait in [
+        "TensorElementwise",
+        "TensorStructural",
+        "TensorIndexing",
+        "TensorDot",
+        "SessionCachedDot",
+        "Engine",
+    ] {
+        assert!(
+            trait_methods.contains_key(expected_trait),
+            "backend.rs parser should find trait `{expected_trait}`"
+        );
+    }
+
+    for (trait_name, methods) in &trait_methods {
+        let method_set: HashSet<&str> = methods.iter().map(String::as_str).collect();
+        for method in methods {
+            if let Some(base) = method.strip_suffix("_read") {
+                assert!(
+                    !method_set.contains(base),
+                    "trait `{trait_name}` must not declare both `{base}` and `{method}`"
+                );
+            }
+            if let Some(base) = method.strip_suffix("_read_into") {
+                let owned_into = format!("{base}_into");
+                assert!(
+                    !method_set.contains(owned_into.as_str()),
+                    "trait `{trait_name}` must not declare both `{owned_into}` and `{method}`"
+                );
+            }
+            if let Some(base) = method.strip_suffix("_read_cached") {
+                let owned_cached = format!("{base}_cached");
+                assert!(
+                    !method_set.contains(owned_cached.as_str()),
+                    "trait `{trait_name}` must not declare both `{owned_cached}` and `{method}`"
+                );
+            }
+        }
+    }
+
+    let gather_read_owners: Vec<&str> = trait_methods
+        .iter()
+        .filter(|(_, methods)| methods.iter().any(|m| m == "gather_read"))
+        .map(|(name, _)| name.as_str())
+        .collect();
+    assert_eq!(
+        gather_read_owners,
+        vec!["TensorIndexing"],
+        "`gather_read` must be declared only on `TensorIndexing`"
+    );
+}

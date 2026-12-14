@@ -3,7 +3,7 @@
 
 - Baseline revision: `0457a2ed0aeea21b14f4297f7f4731e09b3a0507`
 - Generation provenance: `source-derived from the current checkout; overlay/source digest is the freshness key`
-- Overlay/source digest: `ffd40cc008c7bfff57fa07642aa784aef20b74c2f97a1f1c017bb7f74fec5f93`
+- Overlay/source digest: `04ff8e6a3f9b6e739741d0ba4b2e7ff488c2260c4f96b78d0f2fb05c6eba662b`
 
 | Family | Operation | Category | Surfaces (disposition) | Case contracts |
 |---|---|---|---|---|

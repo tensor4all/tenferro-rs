@@ -374,14 +374,18 @@ fn allocating_elementwise_fallback_rejects_wrong_arity_before_running() {
 }
 
 #[test]
-fn div_into_default_overwrites_the_output_through_read_into() {
+fn div_read_into_default_overwrites_the_output_through_elementwise_read_into() {
     let lhs = f64_tensor(vec![2], vec![3.0, 8.0]);
     let rhs = f64_tensor(vec![2], vec![2.0, 4.0]);
     let mut out = f64_tensor(vec![2], vec![0.0, 0.0]);
     let mut backend = DefaultReadBackend::default();
 
     backend
-        .div_into(&lhs, &rhs, TensorWrite::from_tensor(&mut out))
+        .div_read_into(
+            TensorRead::from_tensor(&lhs),
+            TensorRead::from_tensor(&rhs),
+            TensorWrite::from_tensor(&mut out),
+        )
         .unwrap();
 
     assert_eq!(out.as_slice::<f64>().unwrap(), &[1.5, 2.0]);
@@ -393,13 +397,6 @@ fn rem_defaults_are_explicitly_unsupported() {
     let rhs = Tensor::from_vec_col_major(vec![1], vec![2_i32]).unwrap();
     let mut backend = DefaultReadBackend::default();
 
-    match backend.rem(&lhs, &rhs).unwrap_err() {
-        Error::Unsupported { op, message } => {
-            assert_eq!(op, "rem");
-            assert!(message.contains("I32"), "{message}");
-        }
-        other => panic!("expected unsupported rem, got {other:?}"),
-    }
     match backend
         .rem_read(TensorRead::from_tensor(&lhs), TensorRead::from_tensor(&rhs))
         .unwrap_err()
@@ -421,9 +418,9 @@ fn rem_defaults_are_explicitly_unsupported() {
     {
         Error::Unsupported { op, message } => {
             assert_eq!(op, "rem");
-            assert!(message.contains("borrowed tensor views"), "{message}");
+            assert!(message.contains("I32"), "{message}");
         }
-        other => panic!("expected read-boundary error, got {other:?}"),
+        other => panic!("expected unsupported rem for view, got {other:?}"),
     }
 }
 
@@ -445,19 +442,29 @@ impl TensorStructural for StructuralDefaults {
     ) -> crate::Result<Tensor> {
         unimplemented!("not used by the default-method tests")
     }
-    fn cast(&mut self, _: &Tensor, _: DType) -> crate::Result<Tensor> {
+    fn cast_read(&mut self, _: TensorRead<'_>, _: DType) -> crate::Result<Tensor> {
         unimplemented!("not used by the default-method tests")
     }
-    fn extract_diagonal(&mut self, _: &Tensor, _: usize, _: usize) -> crate::Result<Tensor> {
+    fn extract_diagonal_read(
+        &mut self,
+        _: TensorRead<'_>,
+        _: usize,
+        _: usize,
+    ) -> crate::Result<Tensor> {
         unimplemented!("not used by the default-method tests")
     }
-    fn embed_diagonal(&mut self, _: &Tensor, _: usize, _: usize) -> crate::Result<Tensor> {
+    fn embed_diagonal_read(
+        &mut self,
+        _: TensorRead<'_>,
+        _: usize,
+        _: usize,
+    ) -> crate::Result<Tensor> {
         unimplemented!("not used by the default-method tests")
     }
-    fn tril(&mut self, _: &Tensor, _: i64) -> crate::Result<Tensor> {
+    fn tril_read(&mut self, _: TensorRead<'_>, _: i64) -> crate::Result<Tensor> {
         unimplemented!("not used by the default-method tests")
     }
-    fn triu(&mut self, _: &Tensor, _: i64) -> crate::Result<Tensor> {
+    fn triu_read(&mut self, _: TensorRead<'_>, _: i64) -> crate::Result<Tensor> {
         unimplemented!("not used by the default-method tests")
     }
 }

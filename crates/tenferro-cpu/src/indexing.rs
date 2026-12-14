@@ -219,102 +219,6 @@ fn unary_operand<T: tenferro_tensor::TensorScalar>(
     })
 }
 
-macro_rules! dispatch_same_dtype_result {
-    ($op:literal, $lhs:expr, $rhs:expr, |$lhs_t:ident, $rhs_t:ident| $body:expr) => {{
-        let lhs = $lhs;
-        let rhs = $rhs;
-        match (lhs.dtype(), rhs.dtype()) {
-            #[cfg(feature = "dtype-f32")]
-            (DType::F32, DType::F32) => {
-                let ($lhs_t, $rhs_t) = pair_operands::<f32>($op, lhs, rhs)?;
-                Ok(Tensor::from_typed::<f32>($body?))
-            }
-            #[cfg(feature = "dtype-f64")]
-            (DType::F64, DType::F64) => {
-                let ($lhs_t, $rhs_t) = pair_operands::<f64>($op, lhs, rhs)?;
-                Ok(Tensor::from_typed::<f64>($body?))
-            }
-            #[cfg(feature = "dtype-i32")]
-            (DType::I32, DType::I32) => {
-                let ($lhs_t, $rhs_t) = pair_operands::<i32>($op, lhs, rhs)?;
-                Ok(Tensor::from_typed::<i32>($body?))
-            }
-            #[cfg(feature = "dtype-i64")]
-            (DType::I64, DType::I64) => {
-                let ($lhs_t, $rhs_t) = pair_operands::<i64>($op, lhs, rhs)?;
-                Ok(Tensor::from_typed::<i64>($body?))
-            }
-            #[cfg(feature = "dtype-bool")]
-            (DType::Bool, DType::Bool) => {
-                let ($lhs_t, $rhs_t) = pair_operands::<bool>($op, lhs, rhs)?;
-                Ok(Tensor::from_typed::<bool>($body?))
-            }
-            #[cfg(feature = "dtype-c32")]
-            (DType::C32, DType::C32) => {
-                let ($lhs_t, $rhs_t) = pair_operands::<num_complex::Complex32>($op, lhs, rhs)?;
-                Ok(Tensor::from_typed::<num_complex::Complex32>($body?))
-            }
-            #[cfg(feature = "dtype-c64")]
-            (DType::C64, DType::C64) => {
-                let ($lhs_t, $rhs_t) = pair_operands::<num_complex::Complex64>($op, lhs, rhs)?;
-                Ok(Tensor::from_typed::<num_complex::Complex64>($body?))
-            }
-            _ => Err(tenferro_cpu_basic::dtype_mismatch_or_disabled(
-                $op,
-                lhs.dtype(),
-                rhs.dtype(),
-            )),
-        }
-    }};
-}
-
-macro_rules! dispatch_same_dtype_without_bool_result {
-    ($op:literal, $lhs:expr, $rhs:expr, $bool_message:literal, |$lhs_t:ident, $rhs_t:ident| $body:expr) => {{
-        let lhs = $lhs;
-        let rhs = $rhs;
-        match (lhs.dtype(), rhs.dtype()) {
-            #[cfg(feature = "dtype-f32")]
-            (DType::F32, DType::F32) => {
-                let ($lhs_t, $rhs_t) = pair_operands::<f32>($op, lhs, rhs)?;
-                Ok(Tensor::from_typed::<f32>($body?))
-            }
-            #[cfg(feature = "dtype-f64")]
-            (DType::F64, DType::F64) => {
-                let ($lhs_t, $rhs_t) = pair_operands::<f64>($op, lhs, rhs)?;
-                Ok(Tensor::from_typed::<f64>($body?))
-            }
-            #[cfg(feature = "dtype-i32")]
-            (DType::I32, DType::I32) => {
-                let ($lhs_t, $rhs_t) = pair_operands::<i32>($op, lhs, rhs)?;
-                Ok(Tensor::from_typed::<i32>($body?))
-            }
-            #[cfg(feature = "dtype-i64")]
-            (DType::I64, DType::I64) => {
-                let ($lhs_t, $rhs_t) = pair_operands::<i64>($op, lhs, rhs)?;
-                Ok(Tensor::from_typed::<i64>($body?))
-            }
-            #[cfg(feature = "dtype-c32")]
-            (DType::C32, DType::C32) => {
-                let ($lhs_t, $rhs_t) = pair_operands::<num_complex::Complex32>($op, lhs, rhs)?;
-                Ok(Tensor::from_typed::<num_complex::Complex32>($body?))
-            }
-            #[cfg(feature = "dtype-c64")]
-            (DType::C64, DType::C64) => {
-                let ($lhs_t, $rhs_t) = pair_operands::<num_complex::Complex64>($op, lhs, rhs)?;
-                Ok(Tensor::from_typed::<num_complex::Complex64>($body?))
-            }
-            #[cfg(feature = "dtype-bool")]
-            (DType::Bool, DType::Bool) => Err(crate::Error::unsupported($op, $bool_message)),
-
-            _ => Err(tenferro_cpu_basic::dtype_mismatch_or_disabled(
-                $op,
-                lhs.dtype(),
-                rhs.dtype(),
-            )),
-        }
-    }};
-}
-
 /// Descriptors for a same-dtype pair of reads, passed to `$body` as typed operands.
 ///
 /// The caller has already matched both dtypes to `$ty`, so a mismatch here is a
@@ -342,24 +246,6 @@ macro_rules! read_pair_operands {
     }};
 }
 
-/// The typed operands behind a same-dtype pair, or the refusal a mismatched pair reports.
-///
-/// Callers reach this from a match on the pair of dtypes, so `None` means the tags and the runtime
-/// dtypes disagree rather than a caller mistake.
-fn pair_operands<'a, T: tenferro_tensor::TensorScalar>(
-    op: &'static str,
-    lhs: &'a Tensor,
-    rhs: &'a Tensor,
-) -> crate::Result<(&'a TypedTensor<T>, &'a TypedTensor<T>)> {
-    let lhs_t = lhs.as_typed::<T>().ok_or_else(|| {
-        tenferro_cpu_basic::dtype_mismatch_or_disabled(op, lhs.dtype(), rhs.dtype())
-    })?;
-    let rhs_t = rhs.as_typed::<T>().ok_or_else(|| {
-        tenferro_cpu_basic::dtype_mismatch_or_disabled(op, lhs.dtype(), rhs.dtype())
-    })?;
-    Ok((lhs_t, rhs_t))
-}
-
 #[cfg(test)]
 fn with_test_pool<T>(f: impl FnOnce(&mut BufferPool) -> T) -> T {
     let mut buffers = BufferPool::new();
@@ -374,34 +260,15 @@ pub(crate) fn gather(
 ) -> crate::Result<Tensor> {
     with_test_pool(|buffers| {
         let cache = CpuPlanCache::default();
-        gather_with_pool(
+        gather_read_with_pool(
             buffers,
             &cache,
-            operand,
-            start_indices,
+            TensorRead::from_tensor(operand),
+            TensorRead::from_tensor(start_indices),
             config,
             Exec::serial(),
         )
     })
-}
-
-pub(crate) fn gather_with_pool(
-    buffers: &mut BufferPool,
-    cache: &CpuPlanCache,
-    operand: &Tensor,
-    start_indices: &Tensor,
-    config: &GatherConfig,
-    exec: Exec<'_>,
-) -> crate::Result<Tensor> {
-    let start_indices = try_index_tensor(start_indices)?;
-    dispatch_tensor_unary_result!(operand, |t| typed_gather(
-        buffers,
-        cache,
-        t,
-        &start_indices,
-        config,
-        exec,
-    ))
 }
 
 /// Gather a read, keeping a borrowed operand view's layout instead of staging it.
@@ -461,43 +328,16 @@ pub(crate) fn scatter(
 ) -> crate::Result<Tensor> {
     with_test_pool(|buffers| {
         let cache = CpuPlanCache::default();
-        scatter_with_pool(
+        scatter_read_with_pool(
             buffers,
             &cache,
-            operand,
-            scatter_indices,
-            updates,
+            TensorRead::from_tensor(operand),
+            TensorRead::from_tensor(scatter_indices),
+            TensorRead::from_tensor(updates),
             config,
             Exec::serial(),
         )
     })
-}
-
-pub(crate) fn scatter_with_pool(
-    buffers: &mut BufferPool,
-    cache: &CpuPlanCache,
-    operand: &Tensor,
-    scatter_indices: &Tensor,
-    updates: &Tensor,
-    config: &ScatterConfig,
-    exec: Exec<'_>,
-) -> crate::Result<Tensor> {
-    let scatter_indices = try_index_tensor(scatter_indices)?;
-    dispatch_same_dtype_without_bool_result!(
-        "scatter",
-        operand,
-        updates,
-        "Bool data tensors are not supported by additive scatter; supported data dtypes: F32/F64/I32/I64/C32/C64",
-        |op, upd| typed_scatter(
-            buffers,
-            cache,
-            op,
-            &scatter_indices,
-            upd,
-            config,
-            exec,
-        )
-    )
 }
 
 /// Scatter reads, keeping borrowed operand and update views instead of staging them.
@@ -593,27 +433,15 @@ pub(crate) fn dynamic_slice(
 ) -> crate::Result<Tensor> {
     with_test_pool(|buffers| {
         let cache = CpuPlanCache::default();
-        dynamic_slice_with_pool(buffers, &cache, input, starts, slice_sizes, Exec::serial())
+        dynamic_slice_read_with_pool(
+            buffers,
+            &cache,
+            TensorRead::from_tensor(input),
+            TensorRead::from_tensor(starts),
+            slice_sizes,
+            Exec::serial(),
+        )
     })
-}
-
-pub(crate) fn dynamic_slice_with_pool(
-    buffers: &mut BufferPool,
-    cache: &CpuPlanCache,
-    input: &Tensor,
-    starts: &Tensor,
-    slice_sizes: &[usize],
-    exec: Exec<'_>,
-) -> crate::Result<Tensor> {
-    let starts = try_index_tensor(starts)?;
-    dispatch_tensor_unary_result!(input, |t| typed_dynamic_slice(
-        buffers,
-        cache,
-        t,
-        &starts,
-        slice_sizes,
-        exec,
-    ))
 }
 
 /// Dynamic-slice a read, keeping a borrowed operand view instead of staging it.
@@ -691,21 +519,14 @@ pub(crate) fn dynamic_update_slice(
 ) -> crate::Result<Tensor> {
     with_test_pool(|buffers| {
         let cache = CpuPlanCache::default();
-        dynamic_update_slice_with_pool(buffers, &cache, operand, update, starts, Exec::serial())
-    })
-}
-
-pub(crate) fn dynamic_update_slice_with_pool(
-    buffers: &mut BufferPool,
-    cache: &CpuPlanCache,
-    operand: &Tensor,
-    update: &Tensor,
-    starts: &Tensor,
-    exec: Exec<'_>,
-) -> crate::Result<Tensor> {
-    let starts = try_index_tensor(starts)?;
-    dispatch_same_dtype_result!("dynamic_update_slice", operand, update, |op, upd| {
-        typed_dynamic_update_slice(buffers, cache, op, upd, &starts, exec)
+        dynamic_update_slice_read_with_pool(
+            buffers,
+            &cache,
+            TensorRead::from_tensor(operand),
+            TensorRead::from_tensor(update),
+            TensorRead::from_tensor(starts),
+            Exec::serial(),
+        )
     })
 }
 
@@ -875,24 +696,6 @@ pub(crate) fn concatenate_read_with_pool(
             other,
         )),
     }
-}
-
-pub(crate) fn try_concatenate_with_pool(
-    buffers: &mut BufferPool,
-    inputs: &[&Tensor],
-    axis: usize,
-    exec: Exec<'_>,
-) -> crate::Result<Tensor> {
-    let first = inputs.first().copied().ok_or_else(|| {
-        crate::Error::invalid_argument(
-            "concatenate",
-            "configuration",
-            "concatenate requires at least one input",
-        )
-    })?;
-    dispatch_tensor_unary_result!(first, |t| typed_concatenate_from_dyn_inputs(
-        buffers, t, inputs, axis, exec,
-    ))
 }
 
 pub(crate) fn reverse_with_pool(
@@ -1069,45 +872,6 @@ fn typed_slice_at<T: Copy + Clone + PoolScalar + TensorScalar>(
     // static-slice replay initializes every element.
     // SAFETY: every element contains a valid T after successful replay.
     unsafe { out.assume_init_recycled() }
-}
-
-fn typed_concatenate_from_dyn_inputs<T>(
-    buffers: &mut BufferPool,
-    _first: &TypedTensor<T>,
-    inputs: &[&Tensor],
-    axis: usize,
-    exec: Exec<'_>,
-) -> crate::Result<TypedTensor<T>>
-where
-    T: Copy + Clone + PoolScalar + TensorScalar,
-    Tensor: TensorAsTyped<T>,
-{
-    let first_dtype = inputs
-        .first()
-        .ok_or_else(|| {
-            crate::Error::invalid_argument(
-                "concatenate",
-                "configuration",
-                "concatenate requires at least one input",
-            )
-        })?
-        .dtype();
-    // Each input is resolved to its typed operand descriptor in one pass, so
-    // the only list is the inline operand list.
-    let operands: TinyVec<[Operand<'_, T>; 4]> = inputs
-        .iter()
-        .map(|tensor| {
-            let typed = TensorAsTyped::<T>::as_typed(*tensor).ok_or_else(|| {
-                tenferro_cpu_basic::dtype_mismatch_or_disabled(
-                    "concatenate",
-                    first_dtype,
-                    tensor.dtype(),
-                )
-            })?;
-            Operand::from_typed("concatenate", typed)
-        })
-        .collect::<crate::Result<_>>()?;
-    typed_concatenate_operands(buffers, &operands, axis, exec)
 }
 
 fn typed_concatenate_operands<T: Copy + Clone + PoolScalar + TensorScalar>(
@@ -1833,29 +1597,6 @@ fn typed_gather_at<T: Copy + Clone + PoolScalar + TensorScalar>(
     unsafe { out.assume_init_recycled() }
 }
 
-fn typed_scatter<T>(
-    buffers: &mut BufferPool,
-    cache: &CpuPlanCache,
-    operand: &TypedTensor<T>,
-    scatter_indices: &IndexTensor,
-    updates: &TypedTensor<T>,
-    config: &ScatterConfig,
-    exec: Exec<'_>,
-) -> crate::Result<TypedTensor<T>>
-where
-    T: Copy + Clone + PoolScalar + TensorScalar,
-{
-    typed_scatter_at(
-        buffers,
-        cache,
-        Operand::from_typed("scatter", operand)?,
-        scatter_indices,
-        Operand::from_typed("scatter", updates)?,
-        config,
-        exec,
-    )
-}
-
 fn typed_scatter_at<T>(
     buffers: &mut BufferPool,
     cache: &CpuPlanCache,
@@ -2320,24 +2061,6 @@ fn typed_dynamic_slice_at<T: Copy + Clone + PoolScalar + TensorScalar>(
 
     // SAFETY: the dynamic-slice plan writes every logical output element.
     unsafe { out.assume_init_recycled() }
-}
-
-fn typed_dynamic_update_slice<T: Copy + Clone + PoolScalar + TensorScalar>(
-    buffers: &mut BufferPool,
-    cache: &CpuPlanCache,
-    operand: &TypedTensor<T>,
-    update: &TypedTensor<T>,
-    starts: &IndexTensor,
-    exec: Exec<'_>,
-) -> crate::Result<TypedTensor<T>> {
-    typed_dynamic_update_slice_at(
-        buffers,
-        cache,
-        Operand::from_typed("dynamic_update_slice", operand)?,
-        Operand::from_typed("dynamic_update_slice", update)?,
-        starts,
-        exec,
-    )
 }
 
 fn typed_dynamic_update_slice_at<T: Copy + Clone + PoolScalar + TensorScalar>(

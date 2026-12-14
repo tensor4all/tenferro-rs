@@ -126,7 +126,11 @@ pub fn index_select(
     positions: &[usize],
 ) -> crate::Result<Tensor> {
     let (indices, config) = index_select_parts(tensor.shape(), axis, positions)?;
-    engine.gather(tensor, &indices, &config)
+    engine.gather_read(
+        TensorRead::from_tensor(tensor),
+        TensorRead::from_tensor(&indices),
+        &config,
+    )
 }
 
 /// Stack tensors along a newly inserted axis.
@@ -174,8 +178,11 @@ pub fn stack(engine: &mut dyn Engine, tensors: &[&Tensor], dim: isize) -> crate:
     for tensor in tensors {
         expanded.push(engine.reshape_read(TensorRead::from_tensor(tensor), &expanded_shape)?);
     }
-    let refs = expanded.iter().collect::<Vec<_>>();
-    engine.concatenate(&refs, axis)
+    let reads = expanded
+        .iter()
+        .map(TensorRead::from_tensor)
+        .collect::<Vec<_>>();
+    engine.concatenate_read(&reads, axis)
 }
 
 #[cfg(test)]
