@@ -222,7 +222,8 @@ A CUDA path that calls a vendor library (cuFFT, cuBLAS, cuSOLVER, ...) uses the
 public window in `tenferro_gpu::cuda::raw`: `with_cuda_engine` recognizes the
 engine, `CudaEngine::with_raw` opens a session whose `stream()` every vendor
 call is enqueued on, `Session::tensor` / `tensor_mut` / `alloc_output_uninit`
-give device pointers, and `CudaEngine::runtime_identity` keys a plan cache by
+give device pointers, `Session::tensor_write` gives the span of a borrowed
+`TensorWrite` (an owned tensor or a compact view), and `CudaEngine::runtime_identity` keys a plan cache by
 runtime. A tensor not resident on that engine is refused, never transferred,
 and nothing synchronizes unless the kernel asks for it.
 

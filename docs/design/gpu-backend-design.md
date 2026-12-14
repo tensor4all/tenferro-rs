@@ -211,6 +211,18 @@ nothing. `tenferro-linalg` uses `with_raw` for cuSOLVER/cuBLAS calls;
 for execution. There are no CubeCL sub-sessions or CubeCL bindings in this
 contract.
 
+`Session::tensor_write` (exception E32, #3025) is the bridge from a caller's
+borrowed `TensorWrite` to a vendor call that writes through it.
+`Session::tensor_mut` covers only a whole owned tensor; `tensor_write` also
+takes a compact view and returns the address of its first logical element with
+the byte length of its logical span. The returned `TensorMut` borrows the
+`TensorWrite` mutably, so the destination can neither be used nor handed out
+again while the span is alive. Host storage and another runtime's
+allocation are `RuntimeState` errors, a dtype other than the requested one is a
+`Validation` error that names both, and a noncompact view is `Unsupported`.
+The method neither copies, transfers nor synchronizes. The in-place C2C FFT in
+`tenferro-fft` is its first user.
+
 For a checked downstream example, see
 `docs/tutorial-code/src/bin/cuda_vendor_interop.rs`. For ordinary tensor calls,
 use `CudaEngine`, `cuda::upload_tensor`, `cuda::download_tensor`, and the

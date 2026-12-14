@@ -17,9 +17,10 @@
 //! - [`CudaEngine::with_raw`](super::CudaEngine::with_raw) opens a [`Session`];
 //! - [`Session::stream`] is the stream every vendor call must be enqueued on;
 //! - [`Session::tensor`] / [`Session::tensor_mut`] give the device pointers of the extension's
-//!   inputs and outputs, [`Session::alloc_output`] / [`Session::alloc_bytes`] give zero-filled
-//!   outputs and scratch, and [`Session::alloc_output_uninit`] / [`Session::alloc_bytes_uninit`]
-//!   give uninitialized outputs (wrapped in [`UninitOutput`]) and scratch without `cuMemsetD8Async`;
+//!   inputs and outputs, [`Session::tensor_write`] gives the span of a caller's borrowed
+//!   destination (an owned tensor or a compact view), [`Session::alloc_output`] /
+//!   [`Session::alloc_bytes`] give zero-filled outputs and scratch, and
+//!   [`Session::alloc_output_uninit`] / [`Session::alloc_bytes_uninit`] give uninitialized outputs (wrapped in [`UninitOutput`]) and scratch without `cuMemsetD8Async`;
 //! - [`CudaEngine::runtime_identity`](super::CudaEngine::runtime_identity) returns a
 //!   [`CudaRuntimeIdentity`](super::CudaRuntimeIdentity): `Clone + Eq + Hash` identity equal
 //!   only for the same opened runtime, usable as part of a plan-cache key.
@@ -47,7 +48,7 @@
 //! # }
 //! ```
 
-use tenferro_tensor::{StorageBuffer, TensorScalar, TypedTensor};
+use tenferro_tensor::{StorageBuffer, TensorScalar, TensorWrite, TypedTensor};
 
 use super::engine::CudaEngine;
 pub use super::foreign_module::{ModuleHandle, ModuleOptions};
@@ -553,6 +554,141 @@ impl<'s> Session<'s> {
         tensor: &TypedTensor<T>,
     ) -> crate::Result<TensorMut<'_, T>> {
         let (pointer, bytes) = self.address(tensor, "cuda raw tensor mut")?;
+        Ok(TensorMut {
+            pointer,
+            bytes,
+            _tensor: std::marker::PhantomData,
+        })
+    }
+
+    /// The writable device span of a compact `TensorWrite`, an owned tensor or a borrowed view.
+    ///
+    /// This is the address of a destination the caller borrows: the first logical element and the
+    /// `n_elements * size_of::<T>()` bytes that follow it. A view that starts at a nonzero element
+    /// offset yields the address of that element, so a vendor call that stays inside
+    /// [`TensorMut::byte_len`] never reaches the rest of the allocation. Nothing is copied,
+    /// transferred or synchronized.
+    ///
+    /// The returned span borrows `data` mutably (and this session), so the same destination cannot
+    /// be read, written or handed out again while the span is alive.
+    ///
+    /// # Errors
+    ///
+    /// - [`crate::Error::RuntimeState`] when `data` is host storage or belongs to another runtime,
+    ///   and [`crate::Error::RuntimeStateSource`] when the scope refuses the span.
+    /// - [`crate::Error::Validation`] naming the expected (`T`) and the actual dtype when they
+    ///   differ.
+    /// - [`crate::Error::Unsupported`] when `data` is a view that is not compact column-major.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// # fn main() -> Result<(), Box<dyn std::error::Error>> {
+    /// use tenferro_gpu::cuda::{
+    ///     download_tensor, gpu_available, upload_tensor, CudaDeviceId, CudaEngine,
+    /// };
+    /// use tenferro_tensor::{Tensor, TensorWrite, TypedTensorWrite};
+    ///
+    /// if gpu_available() {
+    ///     let mut engine = CudaEngine::open(CudaDeviceId::from_ordinal(0))?;
+    ///     let source = upload_tensor(
+    ///         engine.runtime(),
+    ///         &Tensor::from_vec_col_major(vec![2], vec![5.0f32, 6.0])?,
+    ///     )?;
+    ///     let mut grid = upload_tensor(
+    ///         engine.runtime(),
+    ///         &Tensor::from_vec_col_major(vec![4], vec![0.0f32; 4])?,
+    ///     )?;
+    ///     // The two middle elements of `grid`.
+    ///     let view = grid
+    ///         .as_typed_mut::<f32>()
+    ///         .ok_or("expected f32")?
+    ///         .backend_region_view_mut(vec![2], vec![1], 1)?;
+    ///     let mut data: TensorWrite<'_> = TypedTensorWrite::from_view(view).into_tensor_write();
+    ///     engine.with_raw("tensor_write_example", |session| {
+    ///         let from = session.tensor(source.as_typed::<f32>().ok_or_else(|| {
+    ///             tenferro_tensor::Error::runtime_state("tensor_write_example", "expected f32")
+    ///         })?)?;
+    ///         let to = session.tensor_write::<f32>(&mut data, "tensor_write_example")?;
+    ///         assert_eq!(to.byte_len(), from.byte_len());
+    ///         // SAFETY: both spans are live, distinct allocations of this engine and hold
+    ///         // `byte_len` bytes.
+    ///         unsafe {
+    ///             session.copy_bytes(
+    ///                 to.raw_ptr(),
+    ///                 from.raw_ptr(),
+    ///                 to.byte_len(),
+    ///                 "tensor_write_example",
+    ///             )
+    ///         }
+    ///     })?;
+    ///     let host = download_tensor(engine.runtime(), &grid)?;
+    ///     assert_eq!(host.as_slice::<f32>()?, &[0.0, 5.0, 6.0, 0.0]);
+    /// }
+    /// # Ok(())
+    /// # }
+    /// ```
+    ///
+    /// A second span of the same destination is refused at compile time:
+    ///
+    /// ```compile_fail,E0499
+    /// use tenferro_gpu::cuda::raw::Session;
+    /// use tenferro_tensor::TensorWrite;
+    ///
+    /// fn two_spans(session: &Session<'_>, data: &mut TensorWrite<'_>) -> tenferro_tensor::Result<()> {
+    ///     let first = session.tensor_write::<f32>(data, "two_spans")?;
+    ///     let second = session.tensor_write::<f32>(data, "two_spans")?;
+    ///     assert_eq!(first.raw_ptr(), second.raw_ptr());
+    ///     Ok(())
+    /// }
+    /// ```
+    pub fn tensor_write<'a, T: TensorScalar>(
+        &'a self,
+        data: &'a mut TensorWrite<'_>,
+        op: &'static str,
+    ) -> crate::Result<TensorMut<'a, T>> {
+        if data.is_host_memory() {
+            return Err(crate::Error::runtime_state(
+                op,
+                "expected a device tensor, not host storage; upload it with upload_tensor() first",
+            ));
+        }
+        if data.dtype() != T::dtype() {
+            return Err(crate::Error::dtype_mismatch(op, T::dtype(), data.dtype()));
+        }
+        let storage = match &*data {
+            TensorWrite::Tensor(tensor) => {
+                super::pending::cuda_storage(tensor).ok_or_else(|| {
+                    crate::Error::runtime_state(op, "expected a CUDA allocation of this backend")
+                })?
+            }
+            TensorWrite::View(view) => super::structural::write_region_of(view, op)?.storage,
+        };
+        if storage.domain() != self.runtime.allocation_domain_id() {
+            return Err(crate::Error::runtime_state(
+                op,
+                "the tensor belongs to another runtime",
+            ));
+        }
+        if !data.is_col_major_contiguous()? {
+            return Err(crate::Error::unsupported(
+                op,
+                "a device write span needs a compact column-major tensor or view",
+            ));
+        }
+        let bytes = checked_output_bytes::<T>(data.shape(), op)?;
+        // An empty view may carry any offset; its span is the allocation's base and zero bytes.
+        let offset = if bytes == 0 { 0 } else { data.offset() };
+        let offset = usize::try_from(offset)
+            .ok()
+            .and_then(|offset| offset.checked_mul(std::mem::size_of::<T>()))
+            .ok_or_else(|| crate::Error::runtime_state(op, "the view offset overflows usize"))?;
+        let buffer = storage.allocation();
+        let pointer = self
+            .scope
+            .register(buffer)
+            .and_then(|_| self.scope.device_ptr_range(buffer, offset, bytes))
+            .map_err(|error| crate::Error::runtime_state_source(op, error))?;
         Ok(TensorMut {
             pointer,
             bytes,
