@@ -1,6 +1,7 @@
-// The `verdict at head` status must be written for an approval that carries no literal `VERDICT:` token,
-// even when the PR has no xreview label (#3071). `issue_comment` runs use the default branch's copy of the
-// workflow, so this PR cannot exercise itself; these tests run the *real* decision logic instead.
+// Comment verdicts must name the exact current head outside quoted/code examples, following
+// tensor4all/.github#10 (1bf242c5), scripts/test_xreview_labels.js. Native reviews bind via commit_id.
+// Keep tenferro's standalone commit-status transport: issue_comment runs use the default branch's
+// workflow, so these tests execute the real inline decision logic with fake API responses.
 //
 // The logic lives inline in `.github/workflows/xreview-labels.yml` (github-script cannot import a repo module
 // without adding another file to the workflow job), so the script is extracted from the workflow and executed
@@ -17,7 +18,7 @@ import { fileURLToPath } from "node:url";
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), "..", "..", "..");
 const WORKFLOW = join(ROOT, ".github", "workflows", "xreview-labels.yml");
 
-// The 40-hex head reviewers name in prose; `aboutHead` matches its first 12 characters.
+// Comment verdicts must name this entire 40-hex head.
 const HEAD = "8427ffed081" + "0123456789abcdef0123456789abcdef".slice(0, 29);
 assert.match(HEAD, /^[0-9a-f]{40}$/);
 // The commit an `issue_comment` run executes at: the default branch tip, i.e. `github.sha`/`context.sha`.
@@ -107,14 +108,52 @@ function commentEvent(body) {
   };
 }
 
-test("(a) prose approval, no VERDICT token, no xreview label: one success status at head", async () => {
-  // The measured body from #3071: hexes.length > 0, so it is about this head only.
-  const { statuses } = await run(commentEvent(`Approved at head ${HEAD.slice(0, 11)}.`), { labels: [] });
-  assert.equal(statuses.length, 1, "exactly one createCommitStatus call");
-  assert.equal(statuses[0].state, "success");
-  assert.equal(statuses[0].sha, HEAD);
-  assert.equal(statuses[0].context, "verdict at head");
-  assert.equal(statuses[0].description, "approved at this head");
+test("merged #10 comment-verdict fixtures", async (t) => {
+  const other = HEAD.slice(0, -1) + (HEAD.endsWith("0") ? "1" : "0");
+  const verdict = `Verdict: APPROVE ${HEAD}`;
+  for (const [name, body, state = null] of [
+    ["exact current head", verdict, "success"],
+    ["old head sharing the first 39 hexes", `Verdict: APPROVE ${other}`],
+    ["missing SHA", "Verdict: APPROVE"],
+    ["abbreviated SHA", `Verdict: APPROVE ${HEAD.slice(0, 12)}`],
+    ["SHA on unrelated line", `Verdict: APPROVE\nHead: ${HEAD}`],
+    ["stale verdict with current head in prose", `Context: ${HEAD}\nVerdict: APPROVE ${other}`],
+    ["ambiguous multi-SHA line", `Verdict: APPROVE ${other} (not ${HEAD})`],
+    ["backtick fence", `\`\`\`js\n${verdict}\n\`\`\``],
+    ["tilde fence", `~~~text\n${verdict}\n~~~`],
+    ["indented fence", `   \`\`\`\n${verdict}`],
+    ["block quote", `> ${verdict}`],
+    ["lazy block quote", `> Example:\n${verdict}`],
+    ["quote reply fence", `> \`\`\`\n> ${verdict}\n> \`\`\``],
+    ["quote followed by fence", `> Example:\n\`\`\`\nexample\n\n${verdict}\n\`\`\``],
+    ["inline code", `\`${verdict}\``],
+    ["multiline inline code", `\`example\n${verdict}\n\``],
+    ["inline-code prefix", `\`example\`${verdict}`],
+    ["code-formatted SHA", `Verdict: APPROVE \`${HEAD}\``],
+    ["affirmative prose", `Approved at head ${HEAD}.`],
+    ["negated prose", `not yet approved at head ${HEAD}`],
+    ["inline verdict prose", `Example: ${verdict}`],
+    ["bold verdict", `**Verdict**: **APPROVE** ${HEAD}`, "success"],
+    ["uppercase SHA", `Verdict: APPROVE ${HEAD.toUpperCase()}`, "success"],
+    ["real verdict after quote", `> Example\n\n${verdict}`, "success"],
+    ["longer closing fence", `~~~\nexample\n~~~~\n${verdict}`, "success"],
+    ["mismatched fence", `~~~\n\`\`\`\n${verdict}`],
+    ["shorter closing fence", `~~~~\n~~~\n${verdict}`],
+    ["unpaired tick in earlier paragraph", `Note \`typo\n\n${verdict}\n\nSee \`foo\``, "success"],
+    ["later line names current head", `Verdict: CHANGES_REQUESTED ${other}\n${verdict}`, "success"],
+    ["last current-head verdict in one comment wins", `${verdict}\nVerdict: REJECT ${HEAD}`, "failure"],
+    ["changes request", `Verdict: CHANGES_REQUESTED ${HEAD}; blocking: 1`, "failure"],
+  ]) {
+    await t.test(name, async () => {
+      const { statuses, labelCalls } = await run(commentEvent(body));
+      assert.deepEqual(statuses.map((s) => s.state), state ? [state] : [], name);
+      assert.deepEqual(labelCalls, [], "unmanaged PR labels remain untouched");
+      for (const status of statuses) {
+        assert.equal(status.sha, HEAD);
+        assert.equal(status.context, "verdict at head");
+      }
+    });
+  }
 });
 
 test("(b) literal `Verdict: APPROVE <sha>` with a label present: still one success status", async () => {
@@ -134,7 +173,7 @@ test("(c) a comment that is no verdict: no status write", async () => {
 });
 
 test("(d) changes requested keeps today's failure behaviour", async () => {
-  const { statuses } = await run(commentEvent("VERDICT: CHANGES_REQUESTED"), { labels: [] });
+  const { statuses } = await run(commentEvent(`VERDICT: CHANGES_REQUESTED ${HEAD}`), { labels: [] });
   assert.equal(statuses.length, 1);
   assert.equal(statuses[0].state, "failure");
   assert.equal(statuses[0].sha, HEAD);
@@ -194,48 +233,40 @@ test("no status for a non-approval: a non-ASCII hyphen makes a compound too", as
   }
 });
 
-test("a real approval still wins next to a negated one", async () => {
-  const { statuses } = await run(commentEvent(`Approved at head ${HEAD.slice(0, 11)}. Not approved by CI.`), {
-    labels: [],
-  });
-  assert.equal(statuses.length, 1, "exactly one createCommitStatus call");
-  assert.equal(statuses[0].state, "success");
-  assert.equal(statuses[0].sha, HEAD);
+test("merged #10 commit-bound review fixtures", async (t) => {
+  for (const [name, review, expected] of [
+    ["native approval", { state: "APPROVED" }, "success"],
+    ["review-body verdict", { state: "COMMENTED", body: "Verdict: APPROVE" }, "success"],
+    ["native changes request", { state: "CHANGES_REQUESTED" }, "failure"],
+    ["review-body changes request", { state: "COMMENTED", body: "Verdict: CHANGES_REQUESTED" }, "failure"],
+    ["stale native approval", { state: "APPROVED", commit_id: BASE }, "failure"],
+    ["dismissed approval text", { state: "DISMISSED", body: "Verdict: APPROVE" }, "failure"],
+    ["pending approval text", { state: "PENDING", body: "Verdict: APPROVE" }, "failure"],
+    ["quoted approval text", { state: "COMMENTED", body: "> Verdict: APPROVE" }, "failure"],
+    ["prose approval", { state: "COMMENTED", body: "Approved" }, "failure"],
+  ]) {
+    await t.test(name, async () => {
+      const { statuses, labelCalls } = await run(
+        { pull_request: { number: 3071 }, review },
+        { labels: ["xreview:requested", "xreview:done"], reviews: [{ commit_id: HEAD, ...review }] },
+      );
+      assert.deepEqual(statuses.map((s) => s.state), [expected]);
+      assert.equal(statuses[0].sha, HEAD);
+      const isChanges = review.state === "CHANGES_REQUESTED" || review.body === "Verdict: CHANGES_REQUESTED";
+      assert.deepEqual(labelCalls, expected === "success"
+        ? ["remove:xreview:requested", "add:xreview:done"]
+        : isChanges ? ["remove:xreview:requested", "remove:xreview:done"] : []);
+    });
+  }
 });
 
-// The negation window ends at the clause boundary (including `,`, U+2013 and U+2014), so a negation in an
-// earlier clause does not veto the approval that follows it. Each must write exactly one success status.
-for (const [what, body] of [
-  ["Not a blocker. Approved at head", `Not a blocker. Approved at head ${HEAD.slice(0, 11)}.`],
-  ["Without objections: Approved at head", `Without objections: Approved at head ${HEAD.slice(0, 11)}.`],
-  ["No blockers, approved at head", `No blockers, approved at head ${HEAD}.`],
-  ["Not a blocker — approved at head", `Not a blocker \u2014 approved at head ${HEAD}.`],
-  ["Not a blocker – approved at head", `Not a blocker \u2013 approved at head ${HEAD}.`],
-  ["cannot find a problem, approved at head", `cannot find a problem, approved at head ${HEAD}`],
-]) {
-  test(`a negation in an earlier clause does not veto the approval: ${JSON.stringify(what)}`, async () => {
-    const { statuses } = await run(commentEvent(body), { labels: [] });
-    assert.equal(statuses.length, 1, "exactly one createCommitStatus call");
-    assert.equal(statuses[0].state, "success");
-    assert.equal(statuses[0].sha, HEAD);
-    assert.equal(statuses[0].description, "approved at this head");
-  });
-}
-
-// En/em dashes (U+2013/U+2014) are punctuation, not hyphen joiners, so an approval glued to one still approves.
-for (const [what, body] of [
-  ["LGTM—approved at head", `LGTM\u2014approved at head ${HEAD}.`],
-  ["LGTM–approved at head", `LGTM\u2013approved at head ${HEAD}.`],
-  ["Approved—notes are minor", "Approved\u2014notes are minor."],
-]) {
-  test(`an en/em dash next to approved is punctuation, not a compound: ${JSON.stringify(what)}`, async () => {
-    const { statuses } = await run(commentEvent(body), { labels: [] });
-    assert.equal(statuses.length, 1, "exactly one createCommitStatus call");
-    assert.equal(statuses[0].state, "success");
-    assert.equal(statuses[0].sha, HEAD);
-    assert.equal(statuses[0].description, "approved at this head");
-  });
-}
+test("existing approval in another comment keeps upstream precedence", async () => {
+  const { statuses } = await run(commentEvent("thanks"), { comments: [
+    { body: `Verdict: APPROVE ${HEAD}`, created_at: "2026-01-01T00:00:00Z" },
+    { body: `Verdict: REJECT ${HEAD}`, created_at: "2026-01-02T00:00:00Z" },
+  ] });
+  assert.deepEqual(statuses.map((s) => s.state), ["success"]);
+});
 
 test("(f) issue_comment at main's SHA writes the status at the PR head, not main or the base", async () => {
   // The run's own commit is main (`context.sha`) and the PR's base is another main commit, yet the
