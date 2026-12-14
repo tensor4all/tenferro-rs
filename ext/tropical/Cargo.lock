@@ -1437,7 +1437,7 @@ dependencies = [
 
 [[package]]
 name = "tenferro-ad"
-version = "0.13.0"
+version = "0.14.0"
 dependencies = [
  "computegraph",
  "lru",
@@ -1454,11 +1454,11 @@ dependencies = [
 
 [[package]]
 name = "tenferro-core-ops"
-version = "0.13.0"
+version = "0.14.0"
 
 [[package]]
 name = "tenferro-cpu"
-version = "0.13.0"
+version = "0.14.0"
 dependencies = [
  "colmat",
  "cpueinsum",
@@ -1483,7 +1483,7 @@ dependencies = [
 
 [[package]]
 name = "tenferro-cpu-basic"
-version = "0.13.0"
+version = "0.14.0"
 dependencies = [
  "num-complex",
  "num-traits",
@@ -1494,7 +1494,7 @@ dependencies = [
 
 [[package]]
 name = "tenferro-cpu-fused"
-version = "0.13.0"
+version = "0.14.0"
 dependencies = [
  "num-complex",
  "num-traits",
@@ -1507,7 +1507,7 @@ dependencies = [
 
 [[package]]
 name = "tenferro-einsum"
-version = "0.13.0"
+version = "0.14.0"
 dependencies = [
  "computegraph",
  "cpueinsum",
@@ -1541,7 +1541,7 @@ dependencies = [
 
 [[package]]
 name = "tenferro-gpu"
-version = "0.13.0"
+version = "0.14.0"
 dependencies = [
  "num-complex",
  "num-traits",
@@ -1556,7 +1556,7 @@ dependencies = [
 
 [[package]]
 name = "tenferro-internal-cpu-kernels"
-version = "0.13.0"
+version = "0.14.0"
 dependencies = [
  "num-complex",
  "num-traits",
@@ -1570,7 +1570,7 @@ dependencies = [
 
 [[package]]
 name = "tenferro-internal-extension-macros"
-version = "0.13.0"
+version = "0.14.0"
 dependencies = [
  "proc-macro2",
  "quote",
@@ -1579,7 +1579,7 @@ dependencies = [
 
 [[package]]
 name = "tenferro-internal-ops"
-version = "0.13.0"
+version = "0.14.0"
 dependencies = [
  "computegraph",
  "num-complex",
@@ -1591,7 +1591,7 @@ dependencies = [
 
 [[package]]
 name = "tenferro-runtime"
-version = "0.13.0"
+version = "0.14.0"
 dependencies = [
  "computegraph",
  "lru",
@@ -1607,7 +1607,7 @@ dependencies = [
 
 [[package]]
 name = "tenferro-tensor"
-version = "0.13.0"
+version = "0.14.0"
 dependencies = [
  "num-complex",
  "num-traits",
@@ -1619,7 +1619,7 @@ dependencies = [
 
 [[package]]
 name = "tenferro-tensor-core"
-version = "0.13.0"
+version = "0.14.0"
 dependencies = [
  "num-complex",
  "strided-view",
