@@ -253,7 +253,8 @@ fn fft_cpu_output_buffers_avoid_zero_fill_but_keep_lane_padding() {
         "FFT padding must explicitly initialize only missing input positions"
     );
     assert!(
-        lanes.contains("buffers.acquire_with_capacity::<Complex<T>>(total_len)")
+        lanes.contains("lane_scratch::<Complex<T>>(buffers, total_len)")
+            && source.contains("buffers.acquire_with_capacity(len.max(MIN_LANE_SCRATCH_LEN))")
             && lanes.contains("Complex::<T>::pool_release(buffers, storage)"),
         "the FFT lane must come from the session buffer pool instead of a zero-filled allocation"
     );
