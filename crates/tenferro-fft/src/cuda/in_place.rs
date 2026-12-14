@@ -11,7 +11,7 @@ use std::sync::Arc;
 use num_complex::{Complex32, Complex64};
 use tenferro_gpu::cuda::raw::{Session, TensorMut};
 use tenferro_gpu::cuda::CudaEngine;
-use tenferro_runtime::{ExecutionEngine, ExtensionCacheStore};
+use tenferro_runtime::{ExecutionEngine, ExtensionCacheKey, ExtensionCacheStore};
 use tenferro_tensor::{TensorScalar, TensorViewMut, TensorWrite};
 
 use super::descriptor::{CufftDirection, CufftPlanDescriptor, CufftPlanKey, CufftTransformKind};
@@ -100,7 +100,7 @@ struct AxisPass {
 /// positive. Nothing is written until every plan and the work area exist.
 pub(crate) fn execute_c2c(
     engine: &mut CudaEngine,
-    data: TensorWrite<'_>,
+    data: &mut TensorWrite<'_>,
     axes: &[usize],
     operation: FftOperation,
     norm: FftNorm,
@@ -121,7 +121,7 @@ pub(crate) fn execute_c2c(
 /// split a small batch.
 pub(crate) fn execute_c2c_with_limit(
     engine: &mut CudaEngine,
-    mut data: TensorWrite<'_>,
+    data: &mut TensorWrite<'_>,
     axes: &[usize],
     operation: FftOperation,
     norm: FftNorm,
@@ -163,14 +163,10 @@ pub(crate) fn execute_c2c_with_limit(
 
     match kind {
         CufftTransformKind::C2c32 => {
-            run::<Complex32>(engine, &mut data, &passes, "cufftExecC2C", |api| {
-                api.exec_c2c
-            })
+            run::<Complex32>(engine, data, &passes, "cufftExecC2C", |api| api.exec_c2c)
         }
         CufftTransformKind::C2c64 => {
-            run::<Complex64>(engine, &mut data, &passes, "cufftExecZ2Z", |api| {
-                api.exec_z2z
-            })
+            run::<Complex64>(engine, data, &passes, "cufftExecZ2Z", |api| api.exec_z2z)
         }
         _ => Err(CudaFftError::internal(
             "an in-place C2C request mapped to a real transform",
@@ -187,7 +183,7 @@ pub(crate) fn execute_c2c_with_limit(
     }
     // A view is scaled as one line: the strided kernel has a rank ceiling that
     // a compact view need not respect.
-    let flat = match &mut data {
+    let flat = match data {
         TensorWrite::Tensor(tensor) => TensorWrite::from_tensor(tensor),
         TensorWrite::View(TensorViewMut::C32(view)) => {
             TensorWrite::from_view(TensorViewMut::C32(view.reshape_view(&[elements])?))
@@ -275,8 +271,24 @@ fn cached_plan(
         }
     }
     let entry = Arc::new(CufftPlanEntry::create(engine, key, descriptor)?);
-    store.put(cache_key, Arc::clone(&entry), entry.retained_bytes());
+    retain_within_limit(store, cache_key, &entry, entry.retained_bytes());
     Ok(entry)
+}
+
+/// Cache `value` unless it alone exceeds the store's byte limit.
+///
+/// The store would evict every other entry before dropping an oversized one.
+/// Such a plan serves the current call only and is destroyed after it.
+pub(crate) fn retain_within_limit<T: Send + Sync + 'static>(
+    store: &mut ExtensionCacheStore,
+    key: ExtensionCacheKey,
+    value: &Arc<T>,
+    retained_bytes: usize,
+) {
+    let limit = store.limits().max_retained_bytes();
+    if limit.is_none_or(|limit| retained_bytes <= limit.get()) {
+        store.put(key, Arc::clone(value), retained_bytes);
+    }
 }
 
 /// Enqueue every planned execution, in order, and wait for the last one.

@@ -1109,6 +1109,7 @@ host	tenferro-fft	cuda::tests::ffi::representative_cufft_failures_preserve_funct
 host	tenferro-fft	cuda::tests::ffi::symbol_load_failures_are_io_errors_with_a_typed_source_chain
 host	tenferro-fft	cuda::tests::ffi::vendor_status_and_interop_failures_are_backend_errors_with_typed_sources
 gpu	tenferro-fft	cuda::tests::in_place::a_split_batch_matches_the_cpu_and_an_oversized_line_writes_nothing
+host	tenferro-fft	cuda::tests::in_place::a_plan_above_the_byte_limit_is_not_cached_and_evicts_nothing
 host	tenferro-fft	cuda::tests::in_place::a_work_area_refusal_is_unsupported_and_names_both_sizes
 host	tenferro-fft	cuda::tests::in_place::axis_lines_visit_every_element_once_for_first_middle_and_last_axes
 host	tenferro-fft	cuda::tests::interop_out_of_memory_preserves_kind_and_requested_bytes
@@ -1116,7 +1117,8 @@ host	tenferro-fft	cuda::tests::placement_error_explains_explicit_transfer_and_ru
 host	tenferro-fft	cuda::tests::plan::a_failed_size_query_destroys_the_handle
 host	tenferro-fft	cuda::tests::plan::a_limited_plan_shrinks_its_batch_before_it_is_made
 host	tenferro-fft	cuda::tests::plan::a_line_above_the_limit_is_refused_before_a_plan_is_made
-host	tenferro-fft	cuda::tests::plan::a_plan_larger_than_its_query_is_destroyed_and_refused
+host	tenferro-fft	cuda::tests::plan::a_one_line_plan_above_the_limit_is_refused_with_its_own_size
+host	tenferro-fft	cuda::tests::plan::a_plan_larger_than_its_query_is_made_again_with_fewer_lines
 host	tenferro-fft	cuda::tests::plan::construction_drop_defers_resources_when_the_context_cannot_be_activated
 host	tenferro-fft	cuda::tests::plan::construction_rolls_back_every_completed_stage_without_double_destroy
 host	tenferro-fft	cuda::tests::plan::exact_plan_key_match_rejects_collisions_and_runtime_identity_mismatch
@@ -1129,7 +1131,8 @@ host	tenferro-fft	cuda::tests::plan::merge_execution_errors_returns_synchronizat
 host	tenferro-fft	cuda::tests::plan::nonzero_batch_plan_gate_loads_and_creates_once
 host	tenferro-fft	cuda::tests::plan::plan_many_failure_returns_error_and_rolls_back_handle
 host	tenferro-fft	cuda::tests::plan::plan_retirement_destroys_under_the_context_without_waiting_on_the_stream
-host	tenferro-fft	cuda::tests::plan::retained_entry_bytes_charge_host_metadata_only
+host	tenferro-fft	cuda::tests::plan::in_place_plans_are_charged_at_least_the_device_memory_measured_for_them
+host	tenferro-fft	cuda::tests::plan::out_of_place_plans_are_charged_for_host_metadata_only
 host	tenferro-fft	cuda::tests::plan::retirement_errors_are_reported_without_panicking
 host	tenferro-fft	cuda::tests::plan::retirement_failure_leaks_complete_lifetime_witness_bundle
 host	tenferro-fft	cuda::tests::plan::retirement_retains_resources_when_the_context_cannot_be_activated
@@ -1199,6 +1202,7 @@ gpu	tenferro-fft::cuda_fft	concrete::cuda_zero_padding_matches_explicit_padding_
 gpu	tenferro-fft::cuda_fft	concrete::cuda_zero_transform_axis_with_nonzero_batch_is_padded_on_device
 gpu	tenferro-fft::cuda_fft	in_place::cuda_in_place_matches_cpu_and_into_for_every_axis_selection
 gpu	tenferro-fft::cuda_fft	in_place::cuda_in_place_plans_are_reused_and_separate_from_out_of_place_plans
+gpu	tenferro-fft::cuda_fft	in_place::cuda_in_place_plans_with_large_device_tables_are_not_retained
 gpu	tenferro-fft::cuda_fft	in_place::cuda_in_place_refusals_leave_data_unchanged_and_plan_nothing
 gpu	tenferro-fft::cuda_fft	in_place::cuda_in_place_reserves_no_grid_sized_scratch
 gpu	tenferro-fft::cuda_fft	in_place::cuda_in_place_view_leaves_the_rest_of_its_allocation_unchanged
@@ -2270,6 +2274,7 @@ host	tenferro-fft::fft_in_place	r2r_and_dht_in_place_offset_views_with_sentinels
 host	tenferro-fft::fft_in_place	r2r_and_dht_in_place_length_one_and_empty_batches
 host	tenferro-fft::fft_in_place	r2r_and_dht_in_place_validation_and_unsupported_leave_data_unchanged
 host	tenferro-fft::in_place_allocations	multi_axis_in_place_allocates_no_grid_sized_buffer
+gpu	tenferro-fft	provider::tests::in_place_fft_visits_the_cuda_capability_once
 host	tenferro-fft	provider::tests::in_place_fft_on_a_non_cpu_engine_is_unsupported_and_leaves_data_unchanged
 host	tenferro-fft::fft_into	same_device_foreign_domain_is_rejected_before_backend_dispatch
 host	tenferro-fft	cpu::lanes::tests::complex_lane_inverse_rejects_an_incomplete_initialized_spectrum

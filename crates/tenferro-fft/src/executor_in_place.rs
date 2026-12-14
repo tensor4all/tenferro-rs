@@ -250,13 +250,15 @@ fn execute(
 ) -> Result<()> {
     let normalized = validate(name, &data, axes, lengths)?;
     #[cfg(feature = "cuda")]
-    if crate::with_cuda_engine(engine, |_| ()).is_some() {
-        // cuFFT plans are device-bound, so they go into the engine's own store
-        // and never into this executor's cache (#2206).
-        return crate::with_cuda_engine(engine, |cuda| {
-            crate::cuda::in_place::execute_c2c(cuda, data, &normalized, operation, norm, name)
-        })
-        .expect("marker probe matched a CUDA execution session");
+    let mut data = data;
+    // One visit decides and runs: an engine need not expose the same capability
+    // twice. cuFFT plans are device-bound, so they go into the engine's own
+    // store and never into this executor's cache (#2206).
+    #[cfg(feature = "cuda")]
+    if let Some(result) = crate::with_cuda_engine(engine, |cuda| {
+        crate::cuda::in_place::execute_c2c(cuda, &mut data, &normalized, operation, norm, name)
+    }) {
+        return result;
     }
     validate_host_compact(name, &data)?;
     let shape: ShapeVec = data.shape().iter().copied().collect();
@@ -309,7 +311,10 @@ impl FftExecutor {
     /// On CUDA the scratch is cuFFT's work area. Batched transforms are split so
     /// that it stays within 256 MiB. A single transform that covers the whole
     /// buffer cannot be split: its work area can be as large as the buffer, or
-    /// several times larger when the length has a large prime factor.
+    /// several times larger when the length has a large prime factor. cuFFT also
+    /// keeps tables inside each plan. The engine's plan cache counts an estimate
+    /// of them, and a plan that alone exceeds the cache's byte limit is made
+    /// again on every call.
     ///
     /// Definition (FFTW `FFTW_FORWARD`): `y[k] = s * sum_n x[n] exp(-2 pi i n k / N)`
     /// per axis, with `s = 1` for [`FftNorm::Backward`] (the default),

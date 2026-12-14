@@ -89,6 +89,12 @@ struct RecordedFft {
 #[derive(Debug, Default)]
 struct DefaultFftSession {
     recorded: Vec<RecordedFft>,
+    /// A CUDA delegate whose native capability is forwarded by the first
+    /// `native_engine` call only.
+    #[cfg(feature = "cuda")]
+    cuda: Option<tenferro_gpu::cuda::CudaEngine>,
+    #[cfg(feature = "cuda")]
+    native_visits: usize,
 }
 
 macro_rules! unreachable_methods {
@@ -201,7 +207,16 @@ mod default_session_impls {
     }
 
     impl SessionCachedDot for DefaultFftSession {}
-    impl Engine for DefaultFftSession {}
+    impl Engine for DefaultFftSession {
+        #[cfg(feature = "cuda")]
+        fn native_engine(&mut self) -> Option<tenferro_tensor::NativeSessionRef<'_>> {
+            self.native_visits += 1;
+            match self.native_visits {
+                1 => self.cuda.as_mut()?.native_engine(),
+                _ => None,
+            }
+        }
+    }
 }
 
 impl FftBackend for DefaultFftSession {
@@ -545,4 +560,37 @@ fn in_place_fft_on_a_non_cpu_engine_is_unsupported_and_leaves_data_unchanged() {
     }
     assert!(session.recorded.is_empty());
     assert_eq!(real.as_slice::<f64>().unwrap(), real_values.as_slice());
+}
+
+/// `Engine::native_engine` does not promise the same answer twice, so the
+/// in-place dispatch must decide and run within one visit.
+#[cfg(feature = "cuda")]
+#[test]
+#[ignore = "requires CUDA cuFFT hardware and library"]
+fn in_place_fft_visits_the_cuda_capability_once() {
+    use num_complex::Complex64;
+    use tenferro_gpu::cuda::{download_tensor, upload_tensor, CudaDeviceId, CudaEngine};
+    let engine = CudaEngine::open(CudaDeviceId::from_ordinal(0)).unwrap();
+    let runtime = engine.runtime().clone();
+    let host =
+        Tensor::from_vec_col_major([2], vec![Complex64::new(3., 0.), Complex64::new(1., 0.)])
+            .unwrap();
+    let mut data = upload_tensor(&runtime, &host).unwrap();
+    let mut session = DefaultFftSession {
+        cuda: Some(engine),
+        ..DefaultFftSession::default()
+    };
+    crate::FftExecutor::default()
+        .fft_in_place(
+            tenferro_tensor::TensorWrite::from_tensor(&mut data),
+            &crate::FftOptions::default(),
+            &mut session,
+        )
+        .unwrap();
+    assert_eq!(session.native_visits, 1);
+    let output = download_tensor(&runtime, &data).unwrap();
+    assert_eq!(
+        output.as_slice::<Complex64>().unwrap(),
+        [Complex64::new(4., 0.), Complex64::new(2., 0.)]
+    );
 }

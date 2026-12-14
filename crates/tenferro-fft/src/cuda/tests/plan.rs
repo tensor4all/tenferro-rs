@@ -433,19 +433,66 @@ fn a_line_above_the_limit_is_refused_before_a_plan_is_made() {
 }
 
 #[test]
-fn a_plan_larger_than_its_query_is_destroyed_and_refused() {
+fn a_plan_larger_than_its_query_is_made_again_with_fewer_lines() {
     let _lock = test_lock();
     reset_state(0, None);
+    // Two lines are queried at 200 bytes but planned at 202; one line fits.
     report_line_bytes(100, 101);
     let library = super::super::ffi::CufftLibrary::from_api_for_tests(fake_api());
 
-    let error = build_plan(library, FakeRuntime, limited_descriptor(2, 200))
-        .expect_err("the plan's own size decides");
-    assert!(
-        matches!(error, CudaFftError::WorkAreaLimit { required: 202, .. }),
-        "{error}"
+    let (_, workspace_bytes, batch) = build_plan(library, FakeRuntime, limited_descriptor(2, 200))
+        .unwrap_or_else(|error| panic!("a smaller batch should build: {error}"));
+    assert_eq!((workspace_bytes, batch), (101, 1));
+    // The oversized plan is gone before the next handle exists.
+    assert_eq!(
+        calls(),
+        vec![
+            "create",
+            "set_auto_allocation",
+            "get_size_many_64",
+            "make_plan_many_64",
+            "set_current",
+            "destroy",
+            "create",
+            "set_auto_allocation",
+            "get_size_many_64",
+            "make_plan_many_64",
+        ]
     );
-    assert_eq!(calls().last(), Some(&"destroy"));
+}
+
+#[test]
+fn a_one_line_plan_above_the_limit_is_refused_with_its_own_size() {
+    let _lock = test_lock();
+    let library = super::super::ffi::CufftLibrary::from_api_for_tests(fake_api());
+    // The query always fits. With one line the plan does not, whether the
+    // request had one line or was reduced to it.
+    for (lines, plans) in [(1, 1), (2, 2)] {
+        reset_state(0, None);
+        report_line_bytes(100, 201);
+        let error = build_plan(
+            Arc::clone(&library),
+            FakeRuntime,
+            limited_descriptor(lines, 200),
+        )
+        .expect_err("one oversized line cannot be split");
+        assert!(
+            matches!(
+                error,
+                CudaFftError::WorkAreaLimit {
+                    n: 8,
+                    required: 201,
+                    limit: 200,
+                }
+            ),
+            "{error}"
+        );
+        let calls = calls();
+        let count = |name| calls.iter().filter(|&&call| call == name).count();
+        assert_eq!(count("make_plan_many_64"), plans, "{calls:?}");
+        assert_eq!(count("destroy"), plans, "{calls:?}");
+        assert_eq!(calls.last(), Some(&"destroy"));
+    }
 }
 
 #[test]
@@ -763,17 +810,59 @@ fn constant_hash<T: std::hash::Hash>(value: &T) -> u64 {
 }
 
 #[test]
-fn retained_entry_bytes_charge_host_metadata_only() {
-    let expected = size_of::<Arc<CufftLibrary>>()
+fn out_of_place_plans_are_charged_for_host_metadata_only() {
+    assert_eq!(
+        retained_entry_bytes(CufftPlanUse::OutOfPlace, 10_000_019, 1, 644_972_544),
+        host_metadata_bytes()
+    );
+    assert!(size_of::<CufftPlanEntry>() >= size_of::<usize>());
+}
+
+fn host_metadata_bytes() -> usize {
+    size_of::<Arc<CufftLibrary>>()
         + size_of::<CudaRuntime>()
         + size_of::<usize>()
         + size_of::<usize>()
         + size_of::<CufftPlanKey>()
         + size_of::<CufftHandle>()
-        + size_of::<std::sync::atomic::AtomicBool>();
+        + size_of::<std::sync::atomic::AtomicBool>()
+}
 
-    assert_eq!(retained_entry_bytes(), expected);
-    assert!(size_of::<CufftPlanEntry>() >= size_of::<usize>());
+/// Device memory taken by `cufftMakePlanMany64` with auto-allocation off, from
+/// `cudaMemGetInfo` before and after, on an A100 with cuFFT 11300.
+#[test]
+fn in_place_plans_are_charged_at_least_the_device_memory_measured_for_them() {
+    // (n, batch, work area, device memory)
+    let measured = [
+        (8, 1, 8, 2_097_152),
+        (1 << 20, 1, 8_388_608, 2_097_152),
+        (1 << 27, 1, 2_147_483_648, 2_097_152),
+        (100_000_000, 1, 1_600_000_000, 2_097_152),
+        (127, 33_026, 264_208, 2_097_152),
+        (65_537, 1, 2_101_248, 6_291_456),
+        (65_537, 63, 132_270_080, 6_291_456),
+        (65_537, 1, 4_200_448, 10_485_760),
+        (65_537, 63, 264_540_160, 10_485_760),
+        (1_000_003, 1, 32_401_408, 35_651_584),
+        (1_000_003, 4, 259_201_024, 69_206_016),
+        (10_000_019, 1, 322_486_272, 325_058_560),
+        (10_000_019, 1, 644_972_544, 648_019_968),
+    ];
+    let usage = CufftPlanUse::InPlace {
+        work_area_limit: None,
+    };
+    for (n, batch, workspace_bytes, device_bytes) in measured {
+        let charged = retained_entry_bytes(usage, n, batch, workspace_bytes);
+        assert!(
+            charged >= host_metadata_bytes() + device_bytes,
+            "length {n} batch {batch}: {charged} bytes for {device_bytes}"
+        );
+        // Not so high that a cacheable plan is turned away.
+        assert!(
+            charged <= host_metadata_bytes() + 2 * device_bytes + 1024,
+            "length {n} batch {batch}: {charged} bytes for {device_bytes}"
+        );
+    }
 }
 
 #[test]

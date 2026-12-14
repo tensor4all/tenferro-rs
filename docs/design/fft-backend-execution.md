@@ -210,10 +210,12 @@ use (out of place, or in place with its work-area limit); embed extents are deri
 and checks full equality before reuse, so a cache-discriminator hash collision
 cannot reuse a plan for a different request. The cuFFT work area is **not**
 cached: it is a session-scoped CubeCL allocation created fresh inside each raw
-execution session, so logical retained bytes charge only the entry's host-side
-metadata (key, plan handle, runtime and library witnesses, workspace-size
-requirement). Opaque cuFFT internal allocations and library-owned state are
-excluded.
+execution session, so it is not charged. Every entry is charged for its
+host-side metadata (key, plan handle, runtime and library witnesses,
+workspace-size requirement). An in-place entry is also charged for
+[the tables cuFFT keeps on the device](#cuda-in-place-c2c-3025); for an
+out-of-place entry those tables, like other library-owned state, are not
+counted.
 
 The cuFFT adapter creates plans under `CudaRuntime::with_current_context`, a
 scoped guard that activates the tenferro primary context and restores the
@@ -268,15 +270,26 @@ The only device scratch tenferro allocates is the cuFFT work area, one
 uninitialized allocation of the largest size any pass needs. A batched pass may
 use at most 256 MiB (`WORK_AREA_LIMIT_BYTES`). Before a plan is made, its
 created handle, with auto-allocation off, is asked through
-`cufftGetSizeMany64`. NVIDIA documents that answer as an estimate, so the size
-the plan then reports is checked as well. A batch above the limit is shrunk and
-asked again, and the lines left over get their own plan. If one line alone
-exceeds the limit, the call is refused as `Unsupported`. The exception is one
+`cufftGetSizeMany64`. A batch above the limit is shrunk and asked again, and
+the lines left over get their own plan. NVIDIA documents that answer as an
+estimate, so the size the plan then reports is checked as well: a plan above the
+limit is destroyed and made again on a new handle with fewer lines. If one line
+alone exceeds the limit, the call is refused as `Unsupported`. The exception is one
 transform that covers the whole buffer: it cannot be split, so its work area is
 unlimited, and it equals the buffer for large smooth lengths and is several
 times larger for large primes. The tables cuFFT keeps inside a plan are not part
 of either figure. They grow with the transform length, not with the batch, and
 are released with the plan.
+
+cuFFT does not report the size of those tables, so the cache charges an estimate
+that errs high. It is 2 MiB per plan, plus twice one line's work area when the
+length has a prime factor above 7 and cuFFT may use Bluestein's algorithm. This
+covers all 234 C2C layouts measured on an A100 (cuFFT 11300), where a plan kept
+2 MiB for every length made of 2, 3, 5 and 7, and 618 MiB for the C64 prime
+length 10000019. The default 64 MiB store therefore holds about 30 in-place
+plans. A plan whose charge alone exceeds the store's byte limit is not cached:
+it serves its call, is destroyed afterwards, and evicts nothing. Raise the limit
+of the engine's extension caches to keep such plans.
 
 Validation, every plan of every pass and the work area come before the first
 execution, so a failure there leaves the buffer unchanged. A vendor, stream or

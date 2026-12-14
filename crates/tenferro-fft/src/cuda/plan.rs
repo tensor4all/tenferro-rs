@@ -5,7 +5,8 @@
 //! `cufftMakePlanMany64`, and a session-scoped workspace allocation combined
 //! with `cufftSetWorkArea` inside the raw execution session. A plan with a
 //! work-area limit asks `cufftGetSizeMany64` on the created handle first and
-//! shrinks its batch until the answer fits. The plan entry
+//! shrinks its batch until the answer fits, and is made again with a smaller
+//! batch if the finished plan still exceeds the limit. The plan entry
 //! retains only the required workspace byte size; each execution allocates a
 //! fresh device workspace on the public raw session so no session-independent
 //! device allocation must survive across `ExtensionCacheStore` lifetimes.
@@ -266,6 +267,8 @@ where
 ///
 /// Returns the handle, its work-area bytes and the batch it covers, which is
 /// below the descriptor's only when the descriptor carries a work-area limit.
+/// A plan that turns out larger than the limit is destroyed and made again on
+/// a new handle with fewer lines, until one line alone does not fit.
 pub(crate) fn build_plan<R>(
     library: Arc<CufftLibrary>,
     runtime: R,
@@ -274,7 +277,38 @@ pub(crate) fn build_plan<R>(
 where
     R: CufftCleanup + Clone,
 {
-    let mut guard = CufftConstructionGuard::<R>::new(Arc::clone(&library), runtime);
+    let limit = match descriptor.usage {
+        CufftPlanUse::InPlace { work_area_limit } => work_area_limit,
+        CufftPlanUse::OutOfPlace => None,
+    };
+    loop {
+        let (guard, workspace_size) = make_plan(&library, &runtime, &mut descriptor, limit)?;
+        // The query is exact in every size measured, but cuFFT documents it as
+        // an estimate; the plan's own figure decides.
+        if let Some(limit) = limit.filter(|&limit| workspace_size > limit) {
+            // Two plans must not hold device memory at once.
+            drop(guard);
+            shrink_batch(&mut descriptor, workspace_size, limit)?;
+            continue;
+        }
+        let batch = usize::try_from(descriptor.batch)
+            .map_err(|_| CudaFftError::InvalidConfiguration { field: "batch" })?;
+        return Ok((guard.disarm()?, workspace_size, batch));
+    }
+}
+
+/// Create one handle and make its plan, after shrinking the batch to `limit`
+/// by cuFFT's size query. Returns the guarded handle and its work-area bytes.
+fn make_plan<R>(
+    library: &Arc<CufftLibrary>,
+    runtime: &R,
+    descriptor: &mut CufftPlanDescriptor,
+    limit: Option<usize>,
+) -> Result<(CufftConstructionGuard<R>, usize), CudaFftError>
+where
+    R: CufftCleanup + Clone,
+{
+    let mut guard = CufftConstructionGuard::<R>::new(Arc::clone(library), runtime.clone());
     let mut handle = 0;
     // SAFETY: `handle` is a valid output slot and `library` retains the exact
     // cuFFT shared object from which this function pointer was loaded.
@@ -287,34 +321,17 @@ where
     let status = unsafe { (library.api.set_auto_allocation)(handle, 0) };
     map_cufft_status("cufftSetAutoAllocation", status)?;
 
-    let limit = match descriptor.usage {
-        CufftPlanUse::InPlace { work_area_limit } => work_area_limit,
-        CufftPlanUse::OutOfPlace => None,
-    };
     if let Some(limit) = limit {
-        fit_batch_to_work_area(&library.api, handle, &mut descriptor, limit)?;
+        fit_batch_to_work_area(&library.api, handle, descriptor, limit)?;
     }
     // SAFETY: the descriptor owns rank-one arrays whose checked i64 values are
     // valid for `cufftMakePlanMany64`; the library handle remains alive.
-    let workspace_size = unsafe { many_64(library.api.make_plan_many_64, handle, &mut descriptor) }
+    let workspace_size = unsafe { many_64(library.api.make_plan_many_64, handle, descriptor) }
         .map_err(|status| CudaFftError::CufftStatus {
             function: "cufftMakePlanMany64",
             status,
         })?;
-    // The query is exact in every size measured, but cuFFT documents it as an
-    // estimate; the plan's own figure decides. The guard destroys the plan.
-    if let Some(limit) = limit.filter(|&limit| workspace_size > limit) {
-        return Err(CudaFftError::WorkAreaLimit {
-            n: descriptor.n[0],
-            required: workspace_size,
-            limit,
-        });
-    }
-    let batch = usize::try_from(descriptor.batch)
-        .map_err(|_| CudaFftError::InvalidConfiguration { field: "batch" })?;
-
-    let plan = guard.disarm()?;
-    Ok((plan, workspace_size, batch))
+    Ok((guard, workspace_size))
 }
 
 /// Shrink `descriptor.batch` until cuFFT reports a work area within `limit`.
@@ -340,18 +357,29 @@ fn fit_batch_to_work_area(
         if required <= limit {
             return Ok(());
         }
-        if descriptor.batch == 1 {
-            return Err(CudaFftError::WorkAreaLimit {
-                n: descriptor.n[0],
-                required,
-                limit,
-            });
-        }
-        // `required > limit`, so the quotient is below the current batch and
-        // the loop ends.
-        let fitted = descriptor.batch as i128 * limit as i128 / required as i128;
-        descriptor.batch = i64::try_from(fitted).unwrap_or(1).max(1);
+        shrink_batch(descriptor, required, limit)?;
     }
+}
+
+/// Lower `descriptor.batch` in proportion after it needed `required` bytes,
+/// which is more than `limit`. One line cannot be split, so it is refused.
+///
+/// The quotient is below the current batch, so repeated calls reach one line.
+fn shrink_batch(
+    descriptor: &mut CufftPlanDescriptor,
+    required: usize,
+    limit: usize,
+) -> Result<(), CudaFftError> {
+    if descriptor.batch == 1 {
+        return Err(CudaFftError::WorkAreaLimit {
+            n: descriptor.n[0],
+            required,
+            limit,
+        });
+    }
+    let fitted = descriptor.batch as i128 * limit as i128 / required as i128;
+    descriptor.batch = i64::try_from(fitted).unwrap_or(1).max(1);
+    Ok(())
 }
 
 /// Call `cufftMakePlanMany64` or `cufftGetSizeMany64`, which share one
@@ -500,18 +528,60 @@ unsafe impl Send for CufftPlanEntry {}
 // in-place path shares an entry through an `Arc`, under that same borrow.
 unsafe impl Sync for CufftPlanEntry {}
 
-pub(crate) fn retained_entry_bytes() -> usize {
-    // The cached entry owns only host-side metadata: the library and runtime
-    // witnesses, the plan handle, the workspace-size requirement, the covered
-    // batch, the key, and the retirement witness. The device workspace
-    // allocation itself is session-scoped and created fresh inside each raw
-    // execution session, so it is not charged here.
-    size_of::<Arc<CufftLibrary>>()
+/// Device memory one cuFFT plan keeps for a length that factors into 2, 3, 5
+/// and 7, and the least any plan keeps.
+const PLAN_TABLE_BYTES: usize = 2 << 20;
+
+/// The logical bytes one cached plan is charged with.
+///
+/// Every entry owns host-side metadata: the library and runtime witnesses, the
+/// plan handle, the workspace-size requirement, the covered batch, the key, and
+/// the retirement witness. The work area is session-scoped and created fresh
+/// inside each raw execution session, so it is not charged.
+///
+/// An in-place plan is also charged for the tables cuFFT keeps on the device.
+/// cuFFT does not report them, so this is an estimate that errs high. Measured
+/// on an A100 (cuFFT 11300, 234 C2C layouts), they depend on the length and not
+/// on the batch: 2 MiB for every length made of the primes 2, 3, 5 and 7, up to
+/// 2^27. Other lengths may use Bluestein's algorithm, whose tables have the
+/// padded length that one line's work area has too; they stayed below 2 MiB
+/// plus twice that work area, and reached 618 MiB for the prime 10000019.
+pub(crate) fn retained_entry_bytes(
+    usage: CufftPlanUse,
+    n: usize,
+    batch: usize,
+    workspace_bytes: usize,
+) -> usize {
+    let metadata = size_of::<Arc<CufftLibrary>>()
         .saturating_add(size_of::<CudaRuntime>())
         .saturating_add(2 * size_of::<usize>())
         .saturating_add(size_of::<CufftPlanKey>())
         .saturating_add(size_of::<CufftHandle>())
-        .saturating_add(size_of::<AtomicBool>())
+        .saturating_add(size_of::<AtomicBool>());
+    if usage == CufftPlanUse::OutOfPlace {
+        return metadata;
+    }
+    let length_tables = if is_7_smooth(n) {
+        0
+    } else {
+        workspace_bytes.div_ceil(batch.max(1)).saturating_mul(2)
+    };
+    metadata
+        .saturating_add(PLAN_TABLE_BYTES)
+        .saturating_add(length_tables)
+}
+
+/// True when `n` is a product of the primes 2, 3, 5 and 7.
+fn is_7_smooth(mut n: usize) -> bool {
+    if n == 0 {
+        return false;
+    }
+    for prime in [2, 3, 5, 7] {
+        while n.is_multiple_of(prime) {
+            n /= prime;
+        }
+    }
+    n == 1
 }
 
 /// Run cuFFT library loading and plan creation only for a non-empty batch.
@@ -576,7 +646,7 @@ impl CufftPlanEntry {
             .map_err(|source| CudaFftError::interop("cufft_plan_context", source))?;
         let (plan, workspace_size, batch) = build_result?;
         let workspace_bytes = workspace_size;
-        let retained_bytes = retained_entry_bytes();
+        let retained_bytes = retained_entry_bytes(key.usage, key.n, batch, workspace_bytes);
         Ok(Self {
             library,
             plan,

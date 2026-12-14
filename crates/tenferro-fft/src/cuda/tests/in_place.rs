@@ -1,11 +1,17 @@
+use std::num::NonZeroUsize;
+use std::sync::Arc;
+
 use num_complex::Complex64;
 use tenferro_cpu::CpuEngine;
 use tenferro_gpu::cuda::{download_tensor, upload_tensor, CudaDeviceId, CudaEngine};
-use tenferro_runtime::{ExecutionEngine, ExtensionCacheSelector};
+use tenferro_runtime::{
+    ExecutionEngine, ExtensionCacheKey, ExtensionCacheLimits, ExtensionCacheSelector,
+    ExtensionCacheStore,
+};
 use tenferro_tensor::{ErrorKind, Tensor, TensorWrite};
 
 use super::super::error::{into_tensor_error, CudaFftError};
-use super::super::in_place::{execute_c2c_with_limit, AxisLines};
+use super::super::in_place::{execute_c2c_with_limit, retain_within_limit, AxisLines};
 use crate::{FftExecutor, FftNorm, FftOperation, FftnOptions};
 
 #[test]
@@ -57,6 +63,32 @@ fn a_work_area_refusal_is_unsupported_and_names_both_sizes() {
     }
 }
 
+#[test]
+fn a_plan_above_the_byte_limit_is_not_cached_and_evicts_nothing() {
+    let limit = NonZeroUsize::new(100).unwrap();
+    let mut store = ExtensionCacheStore::with_limits(
+        ExtensionCacheLimits::default().with_max_retained_bytes(limit),
+    );
+    let key = |discriminator| ExtensionCacheKey::new("test.fft", "plans", discriminator);
+    retain_within_limit(&mut store, key(0), &Arc::new(0_u8), 40);
+    retain_within_limit(&mut store, key(1), &Arc::new(1_u8), 101);
+    let stats = store.stats(ExtensionCacheSelector::All);
+    assert_eq!(
+        (stats.entries, stats.retained_bytes, stats.evictions),
+        (1, 40, 0)
+    );
+    assert!(store.get::<Arc<u8>>(&key(0)).is_some());
+
+    // A plan that fits on its own competes by recency, as before.
+    retain_within_limit(&mut store, key(2), &Arc::new(2_u8), 100);
+    let stats = store.stats(ExtensionCacheSelector::All);
+    assert_eq!(
+        (stats.entries, stats.retained_bytes, stats.evictions),
+        (1, 100, 1)
+    );
+    assert!(store.get::<Arc<u8>>(&key(2)).is_some());
+}
+
 fn grid(shape: &[usize]) -> Tensor {
     let elements: usize = shape.iter().product();
     let values = (0..elements)
@@ -84,7 +116,7 @@ fn a_split_batch_matches_the_cpu_and_an_oversized_line_writes_nothing() {
         let mut data = upload_tensor(engine.runtime(), &host).unwrap();
         execute_c2c_with_limit(
             &mut engine,
-            TensorWrite::from_tensor(&mut data),
+            &mut TensorWrite::from_tensor(&mut data),
             &[axis],
             FftOperation::C2cForward,
             FftNorm::Backward,
@@ -123,7 +155,7 @@ fn a_split_batch_matches_the_cpu_and_an_oversized_line_writes_nothing() {
     let mut data = upload_tensor(engine.runtime(), &host).unwrap();
     let error = execute_c2c_with_limit(
         &mut engine,
-        TensorWrite::from_tensor(&mut data),
+        &mut TensorWrite::from_tensor(&mut data),
         &[0, 1],
         FftOperation::C2cForward,
         FftNorm::Backward,

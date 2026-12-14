@@ -286,6 +286,33 @@ fn cuda_in_place_plans_are_reused_and_separate_from_out_of_place_plans() {
     assert_eq!((stats.entries, stats.hits, stats.misses), (2, 1, 2));
 }
 
+/// The tables of a large prime length exceed the engine's byte limit, so the
+/// plan serves its call only and leaves the cached plans alone.
+#[test]
+#[ignore = "requires CUDA cuFFT hardware and library"]
+fn cuda_in_place_plans_with_large_device_tables_are_not_retained() {
+    let mut cuda = support::cuda_engine();
+    let mut executor = FftExecutor::default();
+    let options = FftOptions::default();
+    let mut transform = |cuda: &mut CudaEngine, length: usize| {
+        let mut data = support::upload_cuda(cuda, &complex_f64(&[length], 0.5));
+        executor
+            .fft_in_place(TensorWrite::from_tensor(&mut data), &options, cuda)
+            .unwrap();
+    };
+    transform(&mut cuda, 1024);
+    let before = support::engine_cache_stats(&mut cuda);
+    assert_eq!(before.entries, 1);
+    assert!(before.retained_bytes >= 2 << 20, "{before:?}");
+
+    transform(&mut cuda, 1_000_003);
+    let after = support::engine_cache_stats(&mut cuda);
+    assert_eq!(
+        (after.entries, after.retained_bytes, after.evictions),
+        (1, before.retained_bytes, 0)
+    );
+}
+
 /// The allocator keeps what it has reserved, so the growth of the reservation
 /// bounds every device allocation a call made, scratch included.
 #[test]
