@@ -207,6 +207,10 @@ pub(crate) fn resolve_nd_axes(axes: &[isize], shape: Option<&[usize]>, rank: usi
 ///   default is `-1`, the last axis.
 /// - `norm`: the scaling convention; the default is [`R2rNorm::None`].
 ///
+/// [`FftExecutor::r2r_in_place`](crate::FftExecutor::r2r_in_place) cannot
+/// change the length, so it accepts `n: None` or `n: Some(extent)` equal to
+/// the axis extent and rejects any other length with a validation error.
+///
 /// # Examples
 ///
 /// ```
@@ -424,6 +428,10 @@ impl R2rnOptions {
 /// - `axis`: the transformed axis; negative values count from the end. The
 ///   default is `-1`, the last axis.
 /// - `norm`: the scaling convention; the default is [`R2rNorm::None`].
+///
+/// [`FftExecutor::dht_in_place`](crate::FftExecutor::dht_in_place) cannot
+/// change the length, so it accepts `n: None` or `n: Some(extent)` equal to
+/// the axis extent and rejects any other length with a validation error.
 ///
 /// # Examples
 ///

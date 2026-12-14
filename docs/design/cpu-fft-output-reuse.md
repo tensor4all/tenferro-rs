@@ -155,6 +155,27 @@ The one failure that can still follow a write is the FFTW planner refusing a
 later axis's plan, which the lane path cannot plan ahead; the buffer then holds
 the earlier axes' transforms.
 
+## Borrowed in-place R2R and DHT (#3100)
+
+`FftExecutor::r2r_in_place` and `FftExecutor::dht_in_place` extend exception
+E23 to single-axis real-to-real (DCT/DST I–IV) and discrete Hartley transforms
+on compact column-major `F32`/`F64`/`C32`/`C64` plain host buffers (complex
+inputs transform real and imaginary components separately). They reuse the same
+validation, offset-view span, non-CPU rejection, empty-batch provider checks,
+plan cache and `BufferPool` contract as the C2C in-place methods, with `DctI`
+additionally rejecting length 1 and length-1 DHT preserving bits (including
+`-0.0` and NaN) as a no-op.
+
+Under RustFFT/RealFFT, each job acquires per-job embedding, spectrum and
+scratch buffers (`jobs * emb_len` real and `jobs * (spectrum_len + scratch_len)`
+complex); no whole-batch staging is ever allocated. Under an installed FFTW
+provider, contiguous real lanes (`stride == 1`) and length-1 real lanes run
+`fftw_execute_r2r` directly on caller lines with zero pooled scratch, length-1
+complex lanes use a 1-element stack buffer (avoiding `BufferPool`'s capacity-1
+discard), and strided real or length >= 2 complex lanes use `jobs * fft_len`
+pooled scratch. FFTW planning runs before the first write, so planning failures
+leave the caller's buffer unchanged.
+
 ## Binary operand preparation
 
 Share borrowed/owned broadcast preparation between dynamic and typed runtime

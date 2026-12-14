@@ -30,6 +30,7 @@ use crate::provider::FftExecutionCache;
 use crate::{
     expected_dtype_description, fft_op_name, output_shape_c2c, output_shape_c2r, output_shape_r2c,
     transform_len, validate_c2r_spectrum_len, FftBackend, FftNorm, FftOperation, FftPlanSpec,
+    R2rNorm,
 };
 use num_complex::Complex;
 use num_traits::{Float, FromPrimitive};
@@ -39,7 +40,7 @@ use tenferro_cpu::CpuEngine;
 use tenferro_tensor::{
     AllocationDomainId, DeviceKind, HostAccessError, MemoryKind, Placement,
     SharedTensorAllocationDomain, Tensor, TensorRead, TensorScalar, TensorStructural, TensorView,
-    TensorViewMut, TensorWrite, TypedTensor,
+    TensorViewMut, TensorWrite, TypedTensor, TypedTensorViewMut,
 };
 
 impl FftBackend for CpuEngine {
@@ -496,6 +497,26 @@ where
     }
 }
 
+fn in_place_view_span<'a, S: TensorScalar>(
+    view: &'a mut TypedTensorViewMut<'_, S>,
+    op: &'static str,
+) -> tenferro_tensor::Result<&'a mut [S]> {
+    let offset = usize::try_from(view.offset()).map_err(|_| {
+        tenferro_tensor::Error::invalid_argument(op, "data offset", "must be nonnegative")
+    })?;
+    let len = view.n_elements();
+    offset
+        .checked_add(len)
+        .and_then(|end| view.host_storage_mut().ok()?.get_mut(offset..end))
+        .ok_or_else(|| {
+            tenferro_tensor::Error::invalid_argument(
+                op,
+                "data",
+                "the compact view span lies outside its host storage",
+            )
+        })
+}
+
 /// Run a validated multi-axis in-place C2C transform on a borrowed CPU buffer.
 ///
 /// The caller ([`crate::executor_in_place`]) has validated dtype, placement,
@@ -538,29 +559,6 @@ pub(crate) fn execute_in_place_axes(
             })
         }};
     }
-    macro_rules! view_span {
-        ($view:expr) => {{
-            let view = $view;
-            let offset = usize::try_from(view.offset()).map_err(|_| {
-                tenferro_tensor::Error::invalid_argument(
-                    "fft_in_place",
-                    "data offset",
-                    "must be nonnegative",
-                )
-            })?;
-            let len = view.n_elements();
-            offset
-                .checked_add(len)
-                .and_then(|end| view.host_storage_mut().ok()?.get_mut(offset..end))
-                .ok_or_else(|| {
-                    tenferro_tensor::Error::invalid_argument(
-                        "fft_in_place",
-                        "data",
-                        "the compact view span lies outside its host storage",
-                    )
-                })?
-        }};
-    }
     match data {
         TensorWrite::Tensor(tensor) => match tensor.dtype() {
             tenferro_tensor::DType::C64 => {
@@ -575,12 +573,122 @@ pub(crate) fn execute_in_place_axes(
                 "C32 or C64",
             )),
         },
-        TensorWrite::View(TensorViewMut::C64(mut view)) => run!(view_span!(&mut view)),
-        TensorWrite::View(TensorViewMut::C32(mut view)) => run!(view_span!(&mut view)),
+        TensorWrite::View(TensorViewMut::C64(mut view)) => {
+            run!(in_place_view_span(&mut view, "fft_in_place")?)
+        }
+        TensorWrite::View(TensorViewMut::C32(mut view)) => {
+            run!(in_place_view_span(&mut view, "fft_in_place")?)
+        }
         TensorWrite::View(view) => Err(crate::tensor_unsupported_dtype(
             "fft_in_place",
             view.dtype(),
             "C32 or C64",
+        )),
+    }
+}
+
+/// Run a validated single-axis in-place R2R (DCT/DST I–IV) or DHT transform on
+/// a borrowed CPU buffer.
+///
+/// The caller ([`crate::executor_in_place`]) has validated dtype, placement,
+/// compactness, axis and length. This transforms `data`'s logical span
+/// (`offset..offset + n_elements` of a view; the descriptor-bounded write guard
+/// of an owned tensor) directly in place, resolving the installed FFT provider
+/// before the first write.
+#[allow(clippy::too_many_arguments)]
+// INVARIANT: validated in-place R2R/DHT metadata and borrowed execution
+// resources; no public descriptor is duplicated.
+pub(crate) fn execute_in_place_r2r(
+    session: &mut CpuEngine,
+    data: TensorWrite<'_>,
+    shape: &[usize],
+    axis: usize,
+    operation: FftOperation,
+    norm: R2rNorm,
+    store: &mut tenferro_runtime::ExtensionCacheStore,
+) -> tenferro_tensor::Result<()> {
+    debug_assert!(operation.is_r2r_or_dht());
+    let op_name = fft_op_name(operation);
+    let mut plans = ExtensionFftPlanCache::for_engine(store, session)?;
+    macro_rules! run_real {
+        ($values:expr) => {{
+            let values = $values;
+            session.with_linalg_pool(|exec, buffers| {
+                r2r::execute_r2r_in_place(
+                    r2r::InPlaceBuffer::Real(&mut *values),
+                    shape,
+                    axis,
+                    operation,
+                    norm,
+                    &mut plans,
+                    buffers,
+                    exec.token(),
+                )
+            })
+        }};
+    }
+    macro_rules! run_complex {
+        ($values:expr) => {{
+            let values = $values;
+            session.with_linalg_pool(|exec, buffers| {
+                r2r::execute_r2r_in_place(
+                    r2r::InPlaceBuffer::Complex(&mut *values),
+                    shape,
+                    axis,
+                    operation,
+                    norm,
+                    &mut plans,
+                    buffers,
+                    exec.token(),
+                )
+            })
+        }};
+    }
+    let expected = expected_dtype_description(operation);
+    match data {
+        TensorWrite::Tensor(tensor) => match tensor.dtype() {
+            tenferro_tensor::DType::F64 => tensor
+                .as_typed_mut::<f64>()
+                .ok_or_else(|| {
+                    crate::tensor_unsupported_dtype(op_name, tenferro_tensor::DType::F64, expected)
+                })?
+                .with_host_write(|values| run_real!(values))?,
+            tenferro_tensor::DType::F32 => tensor
+                .as_typed_mut::<f32>()
+                .ok_or_else(|| {
+                    crate::tensor_unsupported_dtype(op_name, tenferro_tensor::DType::F32, expected)
+                })?
+                .with_host_write(|values| run_real!(values))?,
+            tenferro_tensor::DType::C64 => tensor
+                .as_typed_mut::<Complex<f64>>()
+                .ok_or_else(|| {
+                    crate::tensor_unsupported_dtype(op_name, tenferro_tensor::DType::C64, expected)
+                })?
+                .with_host_write(|values| run_complex!(values))?,
+            tenferro_tensor::DType::C32 => tensor
+                .as_typed_mut::<Complex<f32>>()
+                .ok_or_else(|| {
+                    crate::tensor_unsupported_dtype(op_name, tenferro_tensor::DType::C32, expected)
+                })?
+                .with_host_write(|values| run_complex!(values))?,
+            other => Err(crate::tensor_unsupported_dtype(op_name, other, expected)),
+        },
+        TensorWrite::View(TensorViewMut::F64(mut view)) => {
+            run_real!(in_place_view_span(&mut view, op_name)?)
+        }
+        TensorWrite::View(TensorViewMut::F32(mut view)) => {
+            run_real!(in_place_view_span(&mut view, op_name)?)
+        }
+        TensorWrite::View(TensorViewMut::C64(mut view)) => {
+            run_complex!(in_place_view_span(&mut view, op_name)?)
+        }
+        TensorWrite::View(TensorViewMut::C32(mut view)) => {
+            run_complex!(in_place_view_span(&mut view, op_name)?)
+        }
+        TensorWrite::View(view) => Err(crate::tensor_unsupported_dtype(
+            op_name,
+            view.dtype(),
+            expected,
         )),
     }
 }

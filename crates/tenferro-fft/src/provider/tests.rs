@@ -508,4 +508,36 @@ fn in_place_fft_on_a_non_cpu_engine_is_unsupported_and_leaves_data_unchanged() {
     assert_eq!(error.kind(), ErrorKind::Unsupported, "{error}");
     assert!(session.recorded.is_empty());
     assert_eq!(data.as_slice::<Complex64>().unwrap(), values.as_slice());
+
+    let real_values = vec![1.0_f64, 2.0, 3.0, 4.0, 5.0, 6.0];
+    let mut real = Tensor::from_vec_col_major([2, 3], real_values.clone()).unwrap();
+    let mut empty = Tensor::from_vec_col_major([0, 3], Vec::<f64>::new()).unwrap();
+    for res in [
+        executor.r2r_in_place(
+            TensorWrite::from_tensor(&mut real),
+            &crate::R2rOptions::default(),
+            &mut session,
+        ),
+        executor.dht_in_place(
+            TensorWrite::from_tensor(&mut real),
+            &crate::DhtOptions::default(),
+            &mut session,
+        ),
+        executor.r2r_in_place(
+            TensorWrite::from_tensor(&mut empty),
+            &crate::R2rOptions::default().axis(1),
+            &mut session,
+        ),
+        executor.dht_in_place(
+            TensorWrite::from_tensor(&mut empty),
+            &crate::DhtOptions::default().axis(1),
+            &mut session,
+        ),
+    ] {
+        let err = res.unwrap_err();
+        assert_eq!(err.kind(), ErrorKind::Unsupported, "{err}");
+        assert!(err.to_string().contains("CpuEngine only"), "{err}");
+    }
+    assert!(session.recorded.is_empty());
+    assert_eq!(real.as_slice::<f64>().unwrap(), real_values.as_slice());
 }
