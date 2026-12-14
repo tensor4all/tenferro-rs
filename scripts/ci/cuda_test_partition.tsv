@@ -1791,6 +1791,8 @@ host	tenferro-linalg	gpu::linalg::tests::allow_per_matrix_fallback_keeps_todays_
 host	tenferro-linalg	gpu::linalg::tests::require_batched_is_satisfied_by_the_jacobi_batch_route
 host	tenferro-linalg	gpu::linalg::tests::require_batched_refuses_the_per_matrix_loop_and_names_the_capability
 host	tenferro-linalg	gpu::linalg::tests::explicit_driver_overrides_dimension_policy
+host	tenferro-linalg	gpu::linalg::tests::householder_qr::forward_q_reflector_count_covers_prefix_interior_complement_empty_and_zero_rank
+host	tenferro-linalg	gpu::linalg::tests::householder_qr::householder_prefix_truncation_algebra_matches_full_product_f64_and_complex
 gpu	tenferro-linalg	gpu::linalg::tests::xgesvdp::test_cuda_svd_xgesvdp_full_and_economy
 host	tenferro-linalg	gpu_provider::tests::any_falls_through_to_rocm_and_says_why_cuda_was_skipped
 host	tenferro-linalg	gpu_provider::tests::any_with_both_available_states_the_fixed_order
@@ -1995,6 +1997,9 @@ gpu	tenferro-linalg::integration	gpu_linalg::cuda_matrix_two_norm_keeps_its_plac
 gpu	tenferro-linalg::integration	gpu_linalg::cuda_q_column_ranges_past_the_full_q_width_are_rejected
 gpu	tenferro-linalg::integration	gpu_linalg::cuda_traced_empty_rectangular_solve_is_rejected
 gpu	tenferro-linalg::integration	gpu_linalg::empty_square_slogdet_keeps_input_residency_check_on_cpu_and_cuda
+gpu	tenferro-linalg::integration	gpu_linalg::householder_qr::cuda_compact_householder_qr_append_keeps_all_adjoint_reflectors_and_projects_ranges
+gpu	tenferro-linalg::integration	gpu_linalg::householder_qr::cuda_compact_householder_qr_prefix_interior_complement_and_r_f64
+gpu	tenferro-linalg::integration	gpu_linalg::householder_qr::cuda_compact_householder_qr_prefix_interior_complement_and_r_generic_dtypes
 gpu	tenferro-linalg::integration	gpu_linalg::svd_auto::cuda_svd_auto_default_pinv_rank_deficient_double_precision
 gpu	tenferro-linalg::integration	gpu_linalg::svd_auto::cuda_svd_auto_keeps_the_accurate_driver_across_per_dtype_boundaries
 gpu	tenferro-linalg::integration	gpu_linalg::svd_auto::cuda_svd_auto_pinv_mask_matches_gesvd_near_cutoff
@@ -2049,6 +2054,7 @@ gpu	tenferro-linalg::integration	gpu_linalg::xgesvdp::test_cuda_svd_xgesvdp_larg
 gpu	tenferro-linalg::integration	gpu_linalg::xgesvdp::test_cuda_svd_xgesvdp_rectangular_batched_and_values
 gpu	tenferro-linalg::integration	gpu_linalg::xgesvdp::test_cuda_svd_xgesvdp_traced_and_pruned
 host	tenferro-linalg::integration	gpu_linalg_source_contract::compact_householder_cuda_uses_incremental_device_native_paths
+host	tenferro-linalg::integration	gpu_linalg_source_contract::compact_householder_forward_q_truncates_reflectors_while_append_keeps_all
 host	tenferro-linalg::integration	gpu_linalg_source_contract::cuda_linalg_overrides_cholesky_read_with_backend_canonicalization
 host	tenferro-linalg::integration	gpu_linalg_source_contract::cuda_linalg_overrides_eig_read_with_backend_canonicalization
 host	tenferro-linalg::integration	gpu_linalg_source_contract::cuda_linalg_overrides_eigh_read_with_backend_canonicalization

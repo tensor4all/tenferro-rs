@@ -53,10 +53,24 @@ where
         .map_err(|_| Error::Internal("explicit Householder vector changed dtype".into()))
 }
 
+/// Number of leading Householder reflectors that affect forward `Q[:, start..end]`.
+///
+/// Forward application evaluates `H_0 H_1 ... H_{k-1} E_{start..end}` from right to
+/// left, where `E_{start..end}` holds the standard basis columns `e_p` for
+/// `start <= p < end`. In LAPACK / cuSOLVER Forward/Columnwise storage, reflector
+/// vector `v_j` has zeros in rows `0..j`, so for every `j >= end` and `p < end <= j`,
+/// `v_j^H e_p = 0` and `H_j e_p = e_p`. Reflectors `end..k` therefore act first and
+/// leave `E_{start..end}` unchanged, so only the first `min(k, end)` reflectors
+/// contribute.
+pub(super) fn forward_q_reflector_count(k: usize, end: usize) -> usize {
+    k.min(end)
+}
+
 fn apply_householder_reflectors_typed<T>(
     backend: &mut CudaEngine,
     packed: &TypedTensor<T>,
     coeff: &TypedTensor<T>,
+    reflector_count: usize,
     target: &mut TypedTensor<T>,
     adjoint: bool,
     op: &'static str,
@@ -73,20 +87,29 @@ where
             target.shape().to_vec(),
         ));
     }
+    if reflector_count > k {
+        return Err(Error::invalid_argument(
+            op,
+            "reflector_count",
+            format!("reflector count {reflector_count} exceeds compact state rank {k}"),
+        ));
+    }
     let columns = target.shape()[1];
-    if k == 0 || columns == 0 {
+    if reflector_count == 0 || columns == 0 {
         return Ok(());
     }
     // The explicit reflector vectors are device-local function scratch, not Q.
+    // Only the leading `reflector_count <= k <= n` columns of `packed` are
+    // materialized into `V` (`m x reflector_count`, leading dimension `m`).
     // `with_raw` flushes queued runtime work before the vendor calls below.
-    let v = build_explicit_v(backend, packed, k, op)?;
+    let v = build_explicit_v(backend, packed, reflector_count, op)?;
     let m_i32 = as_i32(m, op, "m")?;
-    let k_i32 = as_i32(k, op, "k")?;
+    let r_i32 = as_i32(reflector_count, op, "reflector_count")?;
     let columns_i32 = as_i32(columns, op, "columns")?;
     let m_i64 =
         i64::try_from(m).map_err(|_| Error::invalid_argument(op, "m", "dimension exceeds i64"))?;
-    let k_i64 =
-        i64::try_from(k).map_err(|_| Error::invalid_argument(op, "k", "dimension exceeds i64"))?;
+    let r_i64 = i64::try_from(reflector_count)
+        .map_err(|_| Error::invalid_argument(op, "reflector_count", "dimension exceeds i64"))?;
     // CUDA's complex scalars are 16-byte aligned (`double2`) while `num_complex`
     // values are 8-aligned, and cuBLAS >= 12.9 faults on a misaligned host scalar
     // (#1870), so each one lives in 16-byte-aligned storage.
@@ -114,15 +137,19 @@ where
         let zero_ptr = zero.as_ptr();
         let minus_one_ptr = minus_one.as_ptr();
 
-        let t = raw.alloc_output::<T>(&[k, k])?;
-        let w = raw.alloc_output::<T>(&[k, columns])?;
-        let w2 = raw.alloc_output::<T>(&[k, columns])?;
+        let t = raw.alloc_output::<T>(&[reflector_count, reflector_count])?;
+        let w = raw.alloc_output::<T>(&[reflector_count, columns])?;
+        let w2 = raw.alloc_output::<T>(&[reflector_count, columns])?;
         let coeff_ref = raw.tensor(coeff)?;
         let target_ref = raw.tensor_mut(target)?;
         let v_ref = raw.tensor(&v)?;
         let t_ref = raw.tensor_mut(&t)?;
         let w_ref = raw.tensor_mut(&w)?;
         let w2_ref = raw.tensor_mut(&w2)?;
+        // INVARIANT: `coeff` is a compact 1D device tensor of length `k >= reflector_count`,
+        // so `coeff_ptr` addresses the contiguous prefix `coeff[0..reflector_count]` required
+        // by Forward/Columnwise `Xlarft`, while `v` has shape `[m, reflector_count]` (`ldv = m`)
+        // and `t` has shape `[reflector_count, reflector_count]` (`ldt = reflector_count`).
         // SAFETY: every handle is a validated live device span in this raw
         // session; pointers are retained only for stream-ordered calls below.
         let (coeff_ptr, target_ptr, v_ptr, t_ptr, w_ptr, w2_ptr) = (
@@ -138,12 +165,12 @@ where
             .larft_buffer_size(
                 T::DATA_TYPE,
                 m_i64,
-                k_i64,
+                r_i64,
                 v_ptr,
                 m_i64,
                 coeff_ptr,
                 t_ptr,
-                k_i64,
+                r_i64,
                 op,
             )
             .map_err(crate::error::gpu_error)?;
@@ -164,7 +191,8 @@ where
         } else {
             host_workspace.as_mut_ptr().cast::<c_void>()
         };
-        // SAFETY: V, tau, T, and both workspaces are live and match the sizes
+        // SAFETY: V (`m x r`, `ldv = m`), tau prefix (`coeff[0..r]` within `k >= r`),
+        // T (`r x r`, `ldt = r`), and both workspaces are live and match the sizes
         // accepted by the preceding Xlarft workspace query.
         unsafe {
             handles
@@ -172,12 +200,12 @@ where
                 .larft(
                     T::DATA_TYPE,
                     m_i64,
-                    k_i64,
+                    r_i64,
                     v_ptr,
                     m_i64,
                     coeff_ptr,
                     t_ptr,
-                    k_i64,
+                    r_i64,
                     device_workspace_ptr,
                     device_workspace_bytes,
                     host_workspace_ptr,
@@ -200,14 +228,15 @@ where
                 CublasOperation::N
             };
             // SAFETY: dimensions and leading dimensions describe live
-            // column-major V, T, W, W2, and target device allocations.
+            // column-major V (`m x r`), T (`r x r`), W (`r x columns`),
+            // W2 (`r x columns`), and target (`m x columns`) device allocations.
             handles
                 .cublas()
                 .gemm(
                     T::DATA_TYPE,
                     adjoint_v,
                     CublasOperation::N,
-                    k_i32,
+                    r_i32,
                     columns_i32,
                     m_i32,
                     one_ptr,
@@ -217,7 +246,7 @@ where
                     m_i32,
                     zero_ptr,
                     w_ptr,
-                    k_i32,
+                    r_i32,
                     op,
                 )
                 .map_err(crate::error::gpu_error)?;
@@ -227,17 +256,17 @@ where
                     T::DATA_TYPE,
                     apply_t,
                     CublasOperation::N,
-                    k_i32,
+                    r_i32,
                     columns_i32,
-                    k_i32,
+                    r_i32,
                     one_ptr,
                     t_ptr.cast_const(),
-                    k_i32,
+                    r_i32,
                     w_ptr.cast_const(),
-                    k_i32,
+                    r_i32,
                     zero_ptr,
                     w2_ptr,
-                    k_i32,
+                    r_i32,
                     op,
                 )
                 .map_err(crate::error::gpu_error)?;
@@ -249,12 +278,12 @@ where
                     CublasOperation::N,
                     m_i32,
                     columns_i32,
-                    k_i32,
+                    r_i32,
                     minus_one_ptr,
                     v_ptr,
                     m_i32,
                     w2_ptr.cast_const(),
-                    k_i32,
+                    r_i32,
                     one_ptr,
                     target_ptr,
                     m_i32,
@@ -587,7 +616,8 @@ where
         ));
     }
     let mut transformed = clone_device_tensor(backend, block, op)?;
-    apply_householder_reflectors_typed(backend, packed, coeff, &mut transformed, true, op)?;
+    // Adjoint application on a general block (`Q^H * block`) requires all `k` reflectors.
+    apply_householder_reflectors_typed(backend, packed, coeff, k, &mut transformed, true, op)?;
     let trailing_coeff = geqrf_trailing_typed(backend, &mut transformed, k, op)?;
     concatenate_compact_typed(backend, packed, &transformed, coeff, &trailing_coeff, op)
 }
@@ -629,7 +659,7 @@ pub(super) fn compact_qr_q_columns_typed<T>(
 where
     T: LinalgScalar + TensorScalar,
 {
-    let (m, _, _k) = compact_qr_state_dims(packed, coeff, op)?;
+    let (m, _, k) = compact_qr_state_dims(packed, coeff, op)?;
     // Full-Q width: columns `k..m` span the orthogonal complement of the
     // input's column space, reached by applying the same compact reflectors to
     // the matching identity columns.
@@ -641,8 +671,9 @@ where
         ));
     }
     let mut q = initialize_q_columns_typed::<T>(backend, m, start, end, op)?;
-    apply_householder_reflectors_typed(backend, packed, coeff, &mut q, false, op)?;
-    if options.gauge == QrGauge::PositiveDiagonal {
+    let reflector_count = forward_q_reflector_count(k, end);
+    apply_householder_reflectors_typed(backend, packed, coeff, reflector_count, &mut q, false, op)?;
+    if options.gauge == QrGauge::PositiveDiagonal && start < k && start < end {
         let mut r = compact_qr_r_typed(backend, packed, coeff, QrOptions::default(), op)?;
         T::apply_positive_qr_gauge(backend, &mut q, &mut r, start, op)?;
     }

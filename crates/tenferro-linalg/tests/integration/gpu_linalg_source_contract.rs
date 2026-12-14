@@ -149,6 +149,63 @@ fn compact_householder_cuda_uses_incremental_device_native_paths() {
 }
 
 #[test]
+fn compact_householder_forward_q_truncates_reflectors_while_append_keeps_all() {
+    let source = linalg_source();
+
+    let q_cols = source_section(
+        &source,
+        "fn compact_qr_q_columns_typed",
+        "fn compact_qr_r_typed",
+    );
+    for needle in [
+        "let reflector_count = forward_q_reflector_count(k, end);",
+        "apply_householder_reflectors_typed(backend, packed, coeff, reflector_count, &mut q, false, op)?;",
+        "if options.gauge == QrGauge::PositiveDiagonal && start < k && start < end",
+        "compact_qr_r_typed(backend, packed, coeff, QrOptions::default(), op)?",
+        "T::apply_positive_qr_gauge(backend, &mut q, &mut r, start, op)?;",
+    ] {
+        assert!(
+            contains_ignoring_whitespace(q_cols, needle),
+            "compact_qr_q_columns_typed must truncate forward reflectors and preserve gauge: missing {needle}"
+        );
+    }
+
+    let append = source_section(
+        &source,
+        "fn compact_qr_append_typed",
+        "fn compact_qr_state_dims",
+    );
+    assert!(
+        contains_ignoring_whitespace(
+            append,
+            "apply_householder_reflectors_typed(backend, packed, coeff, k, &mut transformed, true, op)?;"
+        ),
+        "compact_qr_append_typed must keep all k reflectors for the adjoint path"
+    );
+
+    let apply = source_section(
+        &source,
+        "fn apply_householder_reflectors_typed",
+        "fn geqrf_trailing_typed",
+    );
+    for needle in [
+        "if reflector_count > k",
+        "if reflector_count == 0 || columns == 0",
+        "let v = build_explicit_v(backend, packed, reflector_count, op)?;",
+        "let t = raw.alloc_output::<T>(&[reflector_count, reflector_count])?;",
+        "let w = raw.alloc_output::<T>(&[reflector_count, columns])?;",
+        "let w2 = raw.alloc_output::<T>(&[reflector_count, columns])?;",
+        ".larft_buffer_size(T::DATA_TYPE, m_i64, r_i64, v_ptr, m_i64, coeff_ptr, t_ptr, r_i64, op,)",
+        ".larft(T::DATA_TYPE, m_i64, r_i64, v_ptr, m_i64, coeff_ptr, t_ptr, r_i64,",
+    ] {
+        assert!(
+            contains_ignoring_whitespace(apply, needle),
+            "apply_householder_reflectors_typed must size V/T/W/LARFT to reflector_count: missing {needle}"
+        );
+    }
+}
+
+#[test]
 fn qr_options_routes_owned_read_and_typed_surfaces_through_backend_hooks() {
     let backend = read_workspace_source("tenferro-linalg/src/provider.rs");
     assert!(backend.contains("fn qr_with_options_read("));
