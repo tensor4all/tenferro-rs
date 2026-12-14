@@ -101,20 +101,24 @@ What a family keeps between its passes, and what it hands to the backward pass:
   the row statistic in the pass that needs them.
 
 **Across forward and backward (residuals).** A family never saves a full-size intermediate other than
-its output. The residuals are those of issue Step 4:
+its output; every forward input read by backward (`mask`, `x`, and `weight` when present) is declared
+in the op's `ResidualSpec` so `tenferro-ad`'s `residual_audit` accepts the derived fragment. The
+residuals are those of issue Step 4:
 
 | Op | Saved | Recomputed in backward |
 |---|---|---|
-| softmax, masked_softmax | `y` | nothing: `dx = y * (dy - sum(y * dy))` |
-| log_softmax, masked_log_softmax | `y` | `exp(y)` per element, in the same pass: `dx = dy - exp(y) * sum(dy)` |
-| layer_norm | `x`, `mean`, `inv_std` (the last two are `rows` long) | `xhat = (x - mean) * inv_std` per element |
-| rms_norm | `x`, `inv_rms` | `xhat = x * inv_rms` per element |
+| softmax | `y` | nothing: `dx = y * (dy - sum(y * dy))` |
+| masked_softmax | `y`, `mask` | nothing: `dx = y * (dy - sum(y * dy))` (masked entries per §1.5 / D2e) |
+| log_softmax | `y` | `exp(y)` per element, in the same pass: `dx = dy - exp(y) * sum(dy)` |
+| masked_log_softmax | `y`, `mask` | `exp(y)` per element, in the same pass: `dx = dy - exp(y) * sum(dy)` (masked entries per §1.5 / D2e) |
+| layer_norm | `x`, `weight` (when present), `mean`, `inv_std` (the last two are `rows` long) | `xhat = (x - mean) * inv_std` per element |
+| rms_norm | `x`, `weight` (when present), `inv_rms` | `xhat = x * inv_rms` per element |
 
 `NormRow { emit_stats: true }` writes `mean` / `inv_std` / `inv_rms` as extra outputs of the forward call.
 They are row-sized (`inner * outer` elements), so emitting them costs nothing measurable; standalone
 untracked calls pass `emit_stats: false`. The log-softmax backward deliberately does not save
 `logsumexp`: `exp(y)` is one transcendental per element in a pass that is bandwidth-bound, and saving
-`y` alone keeps the residual set identical to softmax's.
+`y` (plus `mask` when masked) keeps the residual set identical to softmax's.
 
 ### 1.4 Long-row policy
 
@@ -125,7 +129,7 @@ the device's SM count, so the summation order of a given shape is fixed (§1.6).
 | | Short row | Long row |
 |---|---|---|
 | CPU threshold | `axis_len * size_of::<T>()` fits the per-task cache budget (`GROUP_BYTES` = 32 KiB for the contiguous kernel today; `BLOCK_BYTES` = 2 MiB per column block for the tiled one) | above it |
-| CPU passes | one read of `x`, one write of `y` from memory; inner passes hit cache | exact multi-pass: R1 reads `x`, E1+R2 reads `x` and writes `exp` into `y`, E2 rescales `y` in place. Three memory passes, reported as such. No online recurrence on CPU (it would change rounding against the existing `strided-nn` guarantees) |
+| CPU passes | one read of `x`, one write of `y` from memory; inner passes hit cache | exact multi-pass, reported as such: for `SoftmaxRow { log: false }`, R1 reads `x`, E1+R2 reads `x` and writes `exp` into `y`, E2 rescales `y` in place (three memory passes); for `SoftmaxRow { log: true }`, R1 reads `x`, E1+R2 reads `x` to sum `exp(s[j])`, and E2 writes `s[j] - log(sum')` by staging `s[j]` in `y` or re-reading `x`; `NormRow` has no `exp` pass (`layer_norm` runs R1, R2, E2; `rms_norm` runs R2, E2). No online recurrence on CPU (it would change rounding against the existing `strided-nn` guarantees) |
 | CUDA threshold | contiguous: row fits one warp's registers (indicative: `axis_len <= 1024`) or one block's registers + shared memory (indicative: `axis_len * size <= 32 KiB`). Tiled: always "short" along `inner`, because each thread owns a column | contiguous rows above the block budget |
 | CUDA passes | one read, one write | online recurrence: one read computing `(m, sum)` with Milakov–Gimelshein rescaling (softmax) or Welford/Chan merges (layer_norm; rms_norm needs only a sum of squares), then one read + one write for E2 |
 
@@ -145,9 +149,16 @@ it.
 
 ### 1.5 Masks
 
-- Contract (unchanged, `composite.rs:701-711`): `masked_*` reads a masked-out entry as `-inf` — its
-  forward is `0` / `-inf`, its gradient exactly `0`, even when `x` or `dy` is `NaN` or infinite there. A
-  fully masked row gives `0` / `-inf` and a zero gradient.
+- Contract and current `composite.rs` behaviour (`composite.rs:701-711`, `:777-781`, `:785`): `masked_*`
+  reads a masked-out entry as `-inf` — its forward is `0` / `-inf`, and its gradient is exactly `0` even
+  when the masked input `x` itself is `NaN` or infinite; a fully masked row gives `0` / `-inf` and a zero
+  gradient. That policy names only the masked input `x`, not `dy`. Because `composite.rs` does not re-mask
+  its output (`masked_log_softmax` at `:777-781`, `masked_softmax` at `:785`), AD differs when `dy` is
+  nonzero or non-finite at a masked entry: for `masked_log_softmax`, AD computes `d_log_sum = -sum(dy)`
+  over *all* entries (causing an `O(1)` difference on unmasked entries relative to summing unmasked
+  entries only for any nonzero masked `dy`); for `masked_softmax`, an `Inf`/`NaN` `dy` at a masked entry
+  produces `dy * exp = NaN` and poisons the whole row. How the masked VJP and `composite.rs` align on
+  masked `dy` is an open owner decision (**D2e**).
 - Representation: the mask is the caller's `Bool` buffer (one byte per element, `0` = masked out) plus
   layout metadata; it is never materialized to `x`'s shape. Right-aligned broadcasting maps to
   `offset(i, j, o) = inner_map(i) + j * axis_stride + outer_map(o)`, where each map is either `Linear(stride)`
@@ -155,9 +166,10 @@ it.
   dimensions inside it; the adapter builds the table once per call in pooled scratch, `inner` or `outer`
   entries). `axis_stride` is `0` when the mask broadcasts along the axis.
 - Forward: R1 reads `x'[j] = mask ? x[j] : -inf`, so a masked `NaN` never reaches `max`.
-- Backward: `dx[j] = mask ? f(y[j], dy[j], dot) : 0`, and `dot` sums only over unmasked entries. The zero is
-  written by the select, not computed as `0 * dy` (which is `NaN` for an infinite `dy`). This is
-  `strided-nn` divergence 5.
+- Backward: under **D2e(a)** (C re-masks outputs), `dx[j] = mask ? f(y[j], dy[j], dot) : 0` with `dot`
+  summed only over unmasked entries and the zero written by the select rather than `0 * dy` (which is
+  `NaN` for an infinite `dy`). Under **D2e(b)** (C stays as-is), the masked VJP and parity contract are
+  narrowed to match `composite.rs`'s current AD on masked `dy`. This is `strided-nn` divergence 9.
 - The mask is a kernel input, not a fused value: on CUDA it is a byte pointer of the row plan (§3.2), so the
   `t4a-cuda-kernels` invariant that a fusion mask is never a live-out is untouched.
 - Target: each masked variant within 1.2x of its unmasked variant at the same shape (issue Goal). The mask
@@ -167,9 +179,12 @@ it.
 ### 1.6 Numerical contract
 
 Closed by issue Decision 2: folded elementwise stages are bit-identical to the per-instruction path; the
-CPU families keep `strided-nn`'s bitwise invariance across thread counts and SIMD levels and so satisfy
-`Determinism::Reproducible`; documented dtype tolerances apply only to the CUDA online recurrences, and
-`Reproducible` there selects a fixed reduction order. Special values are preserved exactly everywhere.
+CPU families keep `strided-nn`'s bitwise invariance across thread counts (and across SIMD levels for
+`NormRow`, which uses eight fixed lane accumulators; `SoftmaxRow` reduces across the runtime SIMD width in
+`softmax_axis0_f32` and contiguous `softmax_vjp_axis_{f32,f64}` and is therefore thread-count invariant
+but not SIMD-level invariant) and so satisfy `Determinism::Reproducible` on a given SIMD target;
+documented dtype tolerances apply only to the CUDA online recurrences, and `Reproducible` there selects a
+fixed reduction order. Special values are preserved exactly everywhere.
 
 What this section adds is the list of places where `strided-nn` 0.18.0 and `composite.rs` disagree today,
 and which side moves. One line each; "SN" is `strided-nn`, "C" is `composite.rs`, "A" is the tenferro CPU
@@ -185,18 +200,19 @@ adapter.
 | 6 | SN `rms_norm` has no `bias` | SN: `NormRow { has_bias }` for both norms |
 | 7 | SN `norm` returns `EmptyWidth` for `axis_len == 0`; C returns an empty tensor | SN: a zero-element call is an `Ok` no-op (as `softmax_axis` already treats it); A also short-circuits |
 | 8 | SN `max` (`simd.rs`, `softmax_axis/lanes.rs`) uses `f64::max` / `vmaxps`, which can drop a `NaN` | SN: NaN-propagating max |
-| 9 | Masked VJP: C gives exact `0` at masked entries with `NaN`/`Inf` in `x` or `dy`; SN has no masked VJP | SN: masked family implements C's rule (§1.5) |
+| 9 | Masked VJP: C gives exact `0` at masked entries for `NaN`/`Inf` in `x`, but does not re-mask outputs (`masked_log_softmax` AD sums `dy` over all entries; `masked_softmax` AD poisons the row on `NaN`/`Inf` `dy` at a masked entry); SN has no masked VJP | **Open (D2e)**: under D2e(a), C (re-mask outputs of `masked_softmax` / `masked_log_softmax`) and SN (implement §1.5 unmasked-only `dot` + select-zero VJP) both move; under D2e(b), C stays and only SN moves (narrowed masked VJP and parity contract matching C's AD) |
 | 10 | SN has no `log_softmax`; C computes `s - log(sum')` | SN: `log` flag in C's order |
 | 11 | Norm scaling: C multiplies by `1/n` (`scale_by`, `composite.rs:1010`, `:1074`); SN divides by `n`; `reduce_mean` in C divides (`:671`). Differs by up to 1 ulp when `1/n` is inexact | **Open (D2b)**; recommendation: C moves to division |
-| 12 | Summation order: C uses the backend's `Sum` order; SN uses eight fixed lane accumulators (norms), source order (f64 softmax, tiled softmax) or SIMD lane order (f32 contiguous softmax) | Neither: CPU outputs are compared with C under a tolerance for finite values (**D2a**) |
+| 12 | Summation order: C uses the backend's `Sum` order; SN uses eight fixed lane accumulators (norms), source order (f64 forward softmax, tiled softmax) or runtime SIMD lane order (f32 contiguous forward softmax and contiguous `f32`/`f64` softmax VJP) | Neither: CPU outputs are compared with C under a tolerance for finite values (**D2a**); `SoftmaxRow` stays thread-count invariant rather than SIMD-level invariant |
 | 13 | `rsqrt`: C's CPU `Rsqrt` is `1 / sqrt(x)` (as SN); C's CUDA `Rsqrt` is the device `rsqrt()` (`t4a_cuda_rsqrt`), not correctly rounded | Neither: the CUDA family evaluates `inv` through the same `t4a_cuda_rsqrt` helper |
 | 14 | Affine order: both compute `((x - mean) * inv) * w + b` without contraction | Neither; the CUDA families compile with `--fmad=false` to keep it |
 
 Backward numerics: the families' VJPs are the closed forms of §1.3. They cannot be bit-identical to the AD
 graph of the composite (which, for instance, sends a rounding-level gradient through `max`, whose exact
 derivative contribution is zero), so gradients are compared with C's AD under the same tolerance as
-forward values, with exact agreement on special values: masked entries, all-masked rows, all-`-inf` rows,
-participating `NaN` / `+inf`, empty axes (issue Step 3 test list). One case to pin with a test before
+forward values, with exact agreement on special values: masked entries (exact `0` for `NaN`/`Inf` in `x`;
+masked `dy` scope per **D2e**), all-masked rows, all-`-inf` rows, participating `NaN` / `+inf`, empty
+axes (issue Step 3 test list). One case to pin with a test before
 implementation: for an unmasked all-`-inf` softmax row, the family returns `dx = 0`, while C's AD
 computes `exp * (dy / min_positive)` with `exp = 0`, which by static reading becomes `NaN` once
 `dy / min_positive` overflows (`|dy|` above about 4 in f64). C's documentation promises a finite gradient
@@ -204,9 +220,11 @@ there; see D2c.
 
 ### 1.7 AD, including reductions over other axes
 
-- **Node identity.** Each op is one semantic op (Decision 1) with a `ResidualSpec` from §1.3 and a
-  `linearize` / transpose rule. Tracked eager records that node; `backward_by_variants` derives one
-  fragment per op that calls the family's backward entries.
+- **Node identity.** Each op is one semantic op (Decision 1) with a `ResidualSpec` from §1.3 — declaring
+  every forward output and input that backward reads (`y`, plus `mask` for `masked_*`; `x`, `weight` when
+  present, and the emitted row stats for the norms) so `tenferro-ad`'s `residual_audit` accepts the
+  derived fragment — and a `linearize` / transpose rule. Tracked eager records that node;
+  `backward_by_variants` derives one fragment per op that calls the family's backward entries.
 - **First order.** The VJP of `SoftmaxRow` is one row reduction on the forward axis (`dot` or `sum(dy)`)
   followed by an elementwise pass: the same two schedules, the same long-row policy. `NormRow::vjp_input`
   is two row reductions on the forward axis (`mean(g)`, `mean(g * xhat)`; RMSNorm needs only the second).
@@ -342,9 +360,12 @@ decision made here.
     units but never below 512 bytes of a row (today's `softmax_axis` rule);
   - long rows: fixed `ROW_CHUNK` chunks (§1.4), whose partials combine in ascending order;
   - `vjp_params`: fixed 128-row (or 128-`o`) chunks, combined in ascending order.
-- **Determinism.** A row's reduction order depends on the shape only; the budget changes how many units
-  run at once, never what a unit sums. Results are bitwise identical across thread counts and SIMD
-  levels (the 0.18.0 guarantee, extended to the new entries and tested the same way).
+- **Determinism.** A row's reduction order depends on the shape (and, for contiguous `SoftmaxRow`
+  reductions that fold across the runtime SIMD width, the active SIMD level), never on the thread budget:
+  the budget changes how many units run at once, never what a unit sums. Results are bitwise identical
+  across thread counts for both families (matching the `strided-nn` 0.18.0 README guarantee, extended to
+  the new entries and tested the same way), and also across SIMD levels for `NormRow` (eight fixed lane
+  accumulators); `SoftmaxRow` is thread-count invariant but not SIMD-level invariant.
 - Evidence that this matters: the published CPU rows are flat between 4 and 8 threads while PyTorch
   improves (issue Evidence). The first `strided-nn` milestone reports its thread scaling at the Step 1
   shapes.
@@ -360,10 +381,11 @@ trace executor instruction┘        (CPU)          (view → AxisShape, mask ma
 
 - Validation happens before the hook, in one order on all three paths: `ensure_runtime`, dtype, axis,
   mask / affine / `eps` (issue Step 4; #3140 for the softmax gap).
-- The hook replaces `softmax_read` and `fused_activation_read` for the row ops: one backend method per
-  family (taking the op descriptor, inputs and optional stats outputs), so a call from any entry point
-  reaches the same adapter function. The trace instruction passes stages when the planner folded them;
-  direct and eager pass none.
+- The hook replaces `softmax_read` for the row ops (`fused_activation_read` serves the five
+  `ActivationOp` activations, not row ops, and is retired separately by Step 4's semantic activation
+  ops): one backend method per family (taking the op descriptor, inputs and optional stats outputs), so
+  a call from any entry point reaches the same adapter function. The trace instruction passes stages
+  when the planner folded them; direct and eager pass none.
 - The adapter is the only CPU code that knows both tenferro and `strided-nn` types. It resolves the view
   (compact or permuted-compact → `AxisShape` with a remapped axis; anything else materialized once),
   builds mask maps, allocates the pooled output and scratch, and calls the family with the operation's
@@ -431,9 +453,9 @@ only composes catalogue sources, and the 0.5.1 catalogue has no softmax or norm 
   the launch geometry.
 - **Byte-mask operand.** The external `Bool` mask is a `u8` input of the row plan with its map
   descriptors, separate from `FusionOp`'s internal masks.
-- **Helpers.** `t4a_cuda_rsqrt`, `t4a_cuda_exp`, `t4a_cuda_log` and `t4a_cuda_max` are reused so the
-  per-element arithmetic matches the per-op entries; a NaN-propagating max helper is added if the
-  existing one is not (to be checked against `abi.cuh` in that PR).
+- **Helpers.** `t4a_cuda_rsqrt`, `t4a_cuda_exp`, `t4a_cuda_log` and `t4a_cuda_max` (which already
+  NaN-propagates in 0.5.1 by delegating to `t4a_cuda_nan_max`) are reused so the per-element arithmetic
+  matches the per-op entries.
 - **ABI and release.** New entries and a new emitter change the C ABI: revision 17 → 18, released as a
   new minor version (indicatively 0.6.0). Here, the exact pin `t4a-cuda-kernels = { version = "=0.5.1" }`
   in the root `Cargo.toml` moves to the new exact version in one PR that also updates the pin comment
@@ -466,8 +488,9 @@ per-call planning cost on the eager hot path.
 - (a) CPU comparison against `composite.rs`: bitwise, or tolerance for finite values with exact special
   values? Summation orders differ today (§1.6 row 12), so bitwise would mean changing C's `Sum` order or
   SN's. *Recommendation: tolerance for finite values (dtype-specific, fixed in Step 1 together with the
-  activation tolerance), exact special values, and bitwise invariance across thread counts and SIMD
-  levels within the family.*
+  activation tolerance), exact special values, and bitwise invariance within each family across thread
+  counts (and across SIMD levels for `NormRow`; `SoftmaxRow` is thread-count invariant but not SIMD-level
+  invariant).*
 - (b) Norm scaling (§1.6 row 11): `composite.rs` moves from `* (1/n)` to `/ n`, or `strided-nn` moves to
   `* (1/n)`? *Recommendation: `composite.rs` moves to division — it matches `reduce_mean`, `strided-nn`
   and the more accurate rounding; the change is up to 1 ulp in the composite's own outputs.*
@@ -477,6 +500,18 @@ per-call planning cost on the eager hot path.
 - (d) CUDA tolerance and `Reproducible`: are fixed split counts from the shape (§1.4) the meaning of
   `Determinism::Reproducible` for the CUDA families, with `Fast` allowed to size splits from the SM count?
   *Recommendation: yes; the tolerance values are set in Step 1.*
+- (e) Masked VJP and `dy` at masked entries (§1.5, §1.6 row 9): `composite.rs`'s policy (`:701-711`)
+  covers `NaN`/`Inf` in the masked input `x` only, not in `dy`. Because `composite.rs` does not re-mask
+  the outputs of `masked_log_softmax` (`:777-781`) or `masked_softmax` (`:785`), AD differs from §1.5's
+  unmasked-only reduction whenever `dy` is nonzero (for `masked_log_softmax`, `d_log_sum = -sum(dy)` over
+  all entries shifts unmasked gradients by `O(1)`) or `NaN`/`Inf` (for `masked_softmax`, `dy * exp = NaN`
+  poisons the row) at a masked entry. This AD divergence is a contract decision rather than a bug in
+  `composite.rs`. Owner decision between two options:
+  - *Option (a) — C moves*: `composite.rs` re-masks the outputs of `masked_softmax` and
+    `masked_log_softmax` so AD zeroes masked `dy` before reducing and agrees with §1.5's unmasked-only
+    `dot` and select-zero VJP (both C and SN move in row 9).
+  - *Option (b) — `composite.rs` stays*: `composite.rs` is unchanged, and §1.5, row 9 and the parity
+    contract are narrowed to match C's current AD on masked `dy` (only SN moves in row 9).
 
 **D3. Form of the CUDA families in `t4a-cuda-kernels`.** (a) A row-plan emitter with prologue/epilogue
 slots (§3.2), or (b) a fixed set of catalogued entries per flag combination, with trace folding added
