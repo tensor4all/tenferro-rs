@@ -770,6 +770,7 @@ host	tenferro-einsum	cpu_concrete::tests::nary_delegation_covers_four_scalar_typ
 host	tenferro-einsum	eager::profile::tests::disabled_profile_bypasses_recording
 host	tenferro-einsum	eager::profile::tests::enabled_profile_records_sections_and_print_reset_clears_state
 host	tenferro-einsum	eager::profile::tests::print_every_zero_keeps_recorded_state
+host	tenferro-einsum	eager::tests::eager_einsum_repeated_label_diagonal_reads_without_to_contiguous_staging
 host	tenferro-einsum	eager::tests::generic_binary_contract_reduces_then_builds_dot_config
 host	tenferro-einsum	eager::tests::generic_outer_product_uses_broadcast_views_without_materialized_broadcast_ops
 host	tenferro-einsum	eager::tests::generic_outer_product_uses_target_order_without_final_transpose
