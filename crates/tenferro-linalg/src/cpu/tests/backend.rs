@@ -1,4 +1,5 @@
 use super::*;
+use tenferro_tensor::AsView;
 
 #[test]
 fn test_solve_zero_dim_returns_zeros() {
@@ -141,9 +142,84 @@ fn test_solve_zero_dim_rhs_returns_zeros() {
     let a = Tensor::from_typed::<f64>(
         TypedTensor::from_vec_col_major(vec![2, 2], vec![1.0, 0.0, 0.0, 1.0]).unwrap(),
     );
-    let b = Tensor::from_typed::<f64>(TypedTensor::from_vec_col_major(vec![0], vec![]).unwrap());
+    let b = Tensor::from_typed::<f64>(TypedTensor::from_vec_col_major(vec![2, 0], vec![]).unwrap());
     let x = with_cpu_linalg(&mut backend, |backend| backend.solve(&a, &b)).unwrap();
-    assert_eq!(x.shape(), &[0]);
+    assert_eq!(x.shape(), &[2, 0]);
+}
+
+#[test]
+fn test_solve_zero_dim_rejects_incompatible_rhs() {
+    let mut engine = tenferro_cpu::CpuEngine::serial();
+    let a = Tensor::from_vec_col_major([2, 2], vec![1.0_f64, 0.0, 0.0, 1.0]).unwrap();
+    for shape in [vec![3, 0], vec![0], vec![2, 0, 1]] {
+        let b = Tensor::zeros(tenferro_tensor::DType::F64, &shape).unwrap();
+        with_cpu_linalg(&mut engine, |backend| {
+            for (op, result) in [
+                ("solve", backend.solve(&a, &b)),
+                ("solve", backend.solve_read(a.as_read(), b.as_read())),
+                (
+                    "full_piv_lu_solve",
+                    backend.full_piv_lu_solve(&a, &b, false),
+                ),
+            ] {
+                assert!(
+                    matches!(result, Err(tenferro_tensor::Error::Validation {
+                    op: actual,
+                    source: tenferro_tensor::ValidationError::ShapeMismatch { .. },
+                }) if actual == op),
+                    "{op}: {shape:?}"
+                );
+            }
+        });
+    }
+}
+
+#[test]
+fn test_prepared_lu_zero_dim_validates_shapes_and_singularity() {
+    let mut engine = tenferro_cpu::CpuEngine::serial();
+    let a = Tensor::from_vec_col_major([2, 2], vec![1.0_f64, 0.0, 0.0, 1.0]).unwrap();
+    let pivots = Tensor::from_vec_col_major([2], vec![1_i32, 2]).unwrap();
+    let b = Tensor::zeros(tenferro_tensor::DType::F64, [2, 0]).unwrap();
+    let bad_rhs = Tensor::zeros(tenferro_tensor::DType::F64, [3, 0]).unwrap();
+    let bad_lu = Tensor::zeros(tenferro_tensor::DType::F64, [2, 3]).unwrap();
+    let bad_pivots = Tensor::from_vec_col_major([1], vec![0_i32]).unwrap();
+    with_cpu_linalg(&mut engine, |backend| {
+        assert!(matches!(
+            backend.lu_solve_prepared(&a, &a, &pivots, &bad_rhs, false, false),
+            Err(tenferro_tensor::Error::Validation {
+                source: tenferro_tensor::ValidationError::InvalidArgument { .. },
+                ..
+            })
+        ));
+        for (lu, pivots, rhs) in [(&bad_lu, &pivots, &b), (&a, &bad_pivots, &b)] {
+            assert!(matches!(
+                backend.lu_solve_prepared(&a, lu, pivots, rhs, false, false),
+                Err(tenferro_tensor::Error::Validation {
+                    source: tenferro_tensor::ValidationError::ShapeMismatch { .. },
+                    ..
+                })
+            ));
+        }
+        let singular = Tensor::from_vec_col_major([2, 2], vec![1.0_f64, 0.0, 0.0, 0.0]).unwrap();
+        assert!(matches!(
+            backend.lu_solve_prepared(&a, &singular, &pivots, &b, false, false),
+            Err(tenferro_tensor::Error::Extension {
+                kind: tenferro_tensor::ErrorKind::NumericalFailure,
+                ..
+            })
+        ));
+        assert_eq!(
+            backend
+                .lu_solve_prepared(&a, &a, &pivots, &b, false, false)
+                .unwrap()
+                .shape(),
+            &[2, 0]
+        );
+        assert_eq!(
+            backend.full_piv_lu_solve(&a, &b, false).unwrap().shape(),
+            &[2, 0]
+        );
+    });
 }
 
 #[test]
