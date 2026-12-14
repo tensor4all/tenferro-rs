@@ -268,7 +268,11 @@ fn execute_binary_dot_fast_plan<'a>(
     reorder_result: bool,
 ) -> Result<LabeledTensor<'a>> {
     let tensor = profile_eager_einsum_section("binary.fast_dot_general", || {
-        exec.dot_general_read(lhs.tensor_read(), rhs.tensor_read(), &plan.config)
+        let (dot_lhs, dot_rhs) = match plan.operand_order {
+            BinaryDotOperandOrder::Original => (lhs.tensor_read(), rhs.tensor_read()),
+            BinaryDotOperandOrder::Swapped => (rhs.tensor_read(), lhs.tensor_read()),
+        };
+        exec.dot_general_read(dot_lhs, dot_rhs, &plan.config)
     })?;
     lhs.reclaim_if_owned(exec);
     rhs.reclaim_if_owned(exec);
@@ -612,7 +616,13 @@ fn binary_contract<'a>(
     survive_labels: &[u32],
     reorder_result: bool,
 ) -> Result<LabeledTensor<'a>> {
-    if let Some(plan) = try_build_binary_dot_plan(&lhs.labels, &rhs.labels, survive_labels) {
+    let plan = if reorder_result && lhs.tensor_read().dtype() == rhs.tensor_read().dtype() {
+        try_build_exact_output_binary_dot_plan(&lhs.labels, &rhs.labels, survive_labels)
+            .or_else(|| try_build_binary_dot_plan(&lhs.labels, &rhs.labels, survive_labels))
+    } else {
+        try_build_binary_dot_plan(&lhs.labels, &rhs.labels, survive_labels)
+    };
+    if let Some(plan) = plan {
         return profile_eager_einsum_section("binary.fast_path", || {
             execute_binary_dot_fast_plan(exec, lhs, rhs, plan, reorder_result)
         });
@@ -1005,18 +1015,17 @@ pub(crate) fn binary_dot_plan_for_shapes(
 }
 
 /// Plan the two-operand shortcut for `inputs`: one `dot_general` whose result
-/// axes already equal the einsum output, with the operands in their written
-/// order.
+/// axes already equal the einsum output, in either written or swapped operand
+/// order (avoiding a full-size post-contraction `transpose_read` copy when
+/// `output == [rhs_free..., lhs_free..., batch...]`).
 ///
 /// Returns `None` (the caller takes the contraction-tree path) for anything the
 /// labelled path treats differently from a bare `dot_general`: repeated labels
 /// (diagonals), labels summed in only one operand, no contracted label (outer
-/// product), an output order other than lhs-free, rhs-free, batch (the tree
-/// path transposes), size mismatches on contracted/batch labels (broadcasting
-/// of size-1 axes), and operands of different dtypes (promotion). A plan that
-/// needs the operands swapped is also declined: the tree path issues the
-/// original-order `dot_general` and then transposes, so swapping would change
-/// the kernel call and could change the bits.
+/// product), an output order other than `[lhs_free, rhs_free, batch]` or
+/// `[rhs_free, lhs_free, batch]` (the tree path transposes), size mismatches on
+/// contracted/batch labels (broadcasting of size-1 axes), and operands of
+/// different dtypes (promotion).
 pub(crate) fn binary_dot_shortcut_plan(
     inputs: &[TensorRead<'_>],
     subscripts: &Subscripts,
@@ -1027,8 +1036,7 @@ pub(crate) fn binary_dot_shortcut_plan(
     if lhs.dtype() != rhs.dtype() {
         return None;
     }
-    let plan = binary_dot_plan_for_shapes(&[lhs.shape(), rhs.shape()], subscripts)?;
-    (plan.operand_order == BinaryDotOperandOrder::Original).then_some(plan)
+    binary_dot_plan_for_shapes(&[lhs.shape(), rhs.shape()], subscripts)
 }
 
 /// Execute a plan from [`binary_dot_shortcut_plan`].
@@ -1037,7 +1045,11 @@ pub(crate) fn execute_binary_dot_shortcut(
     inputs: &[TensorRead<'_>],
     plan: &BinaryDotPlan,
 ) -> Result<Tensor> {
-    exec.dot_general_read(inputs[0].clone(), inputs[1].clone(), &plan.config)
+    let (lhs, rhs) = match plan.operand_order {
+        BinaryDotOperandOrder::Original => (inputs[0].clone(), inputs[1].clone()),
+        BinaryDotOperandOrder::Swapped => (inputs[1].clone(), inputs[0].clone()),
+    };
+    exec.dot_general_read(lhs, rhs, &plan.config)
 }
 
 /// Run the two-operand shortcut when it applies, skipping contraction-tree

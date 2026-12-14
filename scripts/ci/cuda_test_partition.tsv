@@ -888,6 +888,7 @@ host	tenferro-einsum	tensordot::tests::validate_traced_contract_dims_allows_symb
 host	tenferro-einsum	tests::binary_dot_shortcut_tests::shortcut_declines_mixed_dtypes_and_agrees_with_tree_path
 host	tenferro-einsum	tests::binary_dot_shortcut_tests::shortcut_matches_tree_path_bitwise_f64_and_c64
 host	tenferro-einsum	tests::binary_dot_shortcut_tests::shortcut_typed_entry_matches_tree_path_bitwise
+host	tenferro-einsum	tests::binary_dot_shortcut_tests::swapped_binary_dot_avoids_transpose_read_and_matches_reference
 host	tenferro-einsum	tests::builder_tests::builder_axis_vec_stays_inline_for_common_rank
 host	tenferro-einsum	tests::builder_tests::builder_reports_missing_output_label_instead_of_panicking
 host	tenferro-einsum	tests::builder_tests::graph_batched_chain_avoids_intermediate_transpose
