@@ -2,17 +2,23 @@
 //!
 //! Measures steady-state host API call plus device synchronization with matched
 //! `ops_per_sample` per case, reporting per-operation median, Q1, Q3, IQR,
-//! min, and max in microseconds alongside untimed correctness residuals against
-//! full Q (`0..m`) and R.
+//! min, and max in microseconds alongside untimed correctness residuals:
+//! - exact shape and finiteness checks on all outputs,
+//! - full gauge-matched `||Q_thin * R - A||_max` reconstruction and
+//!   `||Q_thin^H * Q_thin - I||_max` orthogonality checks via `faer::Mat`,
+//! - strictly lower `R` zeroing and `PositiveDiagonal` diagonal positivity, and
+//! - exact column-range equality against full `Q` (`0..m`) for `q_columns` cases.
 //!
 //! Setup (deterministic input generation, upload, compact QR state construction,
 //! and untimed numerical checks) is outside the timed loop.
 
 use std::env;
+use std::fs;
 use std::hint::black_box;
 use std::ops::Range;
 use std::time::Instant;
 
+use faer::Mat;
 use num_complex::Complex64;
 use serde::Serialize;
 use tenferro_gpu::cuda::{download_tensor, gpu_available, upload_tensor, CudaDeviceId, CudaEngine};
@@ -23,6 +29,7 @@ const DEFAULT_Q_OPS_PER_SAMPLE: usize = 64;
 const DEFAULT_R_OPS_PER_SAMPLE: usize = 128;
 const DEFAULT_WARMUPS: usize = 5;
 const DEFAULT_SAMPLES: usize = 40;
+const NUMERICAL_TOL: f64 = 1.0e-10;
 
 #[derive(Clone, Copy)]
 enum CaseKind {
@@ -136,12 +143,16 @@ struct CaseRecord {
     ops_per_sample: usize,
     warmups: usize,
     samples: usize,
+    cpu_affinity: Option<String>,
     median_us: f64,
     q1_us: f64,
     q3_us: f64,
     iqr_us: f64,
     min_us: f64,
     max_us: f64,
+    recon_err: f64,
+    ortho_err: f64,
+    structure_or_slice_err: f64,
     max_abs_err: f64,
     per_op_samples_us: Vec<f64>,
 }
@@ -167,19 +178,27 @@ impl SplitMix64 {
     }
 }
 
+fn process_affinity() -> Option<String> {
+    fs::read_to_string("/proc/self/status")
+        .ok()?
+        .lines()
+        .find_map(|line| line.strip_prefix("Cpus_allowed_list:\t"))
+        .map(str::to_owned)
+}
+
 fn host_matrix(dtype: DType, rows: usize, cols: usize) -> Tensor {
     let mut rng = SplitMix64::new(0x5EED_3110_0000_0001);
     let count = rows * cols;
     match dtype {
         DType::F64 => {
             let data: Vec<f64> = (0..count).map(|_| rng.next_uniform()).collect();
-            Tensor::from_vec_col_major(vec![rows, cols], data).expect("host f64 matrix")
+            Tensor::from_vec_col_major(vec![rows, cols], data).expect("host f64 benchmark matrix")
         }
         DType::C64 => {
             let data: Vec<Complex64> = (0..count)
                 .map(|_| Complex64::new(rng.next_uniform(), rng.next_uniform()))
                 .collect();
-            Tensor::from_vec_col_major(vec![rows, cols], data).expect("host c64 matrix")
+            Tensor::from_vec_col_major(vec![rows, cols], data).expect("host c64 benchmark matrix")
         }
         other => panic!("unsupported benchmark dtype {other:?}"),
     }
@@ -264,37 +283,129 @@ fn quantile(sorted: &[f64], p: f64) -> f64 {
     sorted[lo] * (1.0 - frac) + sorted[hi] * frac
 }
 
+fn assert_shape_and_finite(label: &str, dtype: DType, tensor: &Tensor, expected_shape: &[usize]) {
+    assert_eq!(
+        tensor.dtype(),
+        dtype,
+        "{label}: dtype mismatch ({:?} vs {dtype:?})",
+        tensor.dtype()
+    );
+    assert_eq!(
+        tensor.shape(),
+        expected_shape,
+        "{label}: shape mismatch ({:?} vs {expected_shape:?})",
+        tensor.shape()
+    );
+    match dtype {
+        DType::F64 => {
+            let slice = tensor.as_slice::<f64>().expect("f64 tensor data");
+            assert_eq!(
+                slice.len(),
+                expected_shape.iter().product::<usize>(),
+                "{label}: element count mismatch"
+            );
+            for (idx, &v) in slice.iter().enumerate() {
+                assert!(v.is_finite(), "{label}: non-finite f64 entry at {idx}: {v}");
+            }
+        }
+        DType::C64 => {
+            let slice = tensor.as_slice::<Complex64>().expect("c64 tensor data");
+            assert_eq!(
+                slice.len(),
+                expected_shape.iter().product::<usize>(),
+                "{label}: element count mismatch"
+            );
+            for (idx, &v) in slice.iter().enumerate() {
+                assert!(
+                    v.re.is_finite() && v.im.is_finite(),
+                    "{label}: non-finite c64 entry at {idx}: {v}"
+                );
+            }
+        }
+        other => panic!("unsupported dtype {other:?}"),
+    }
+}
+
+fn tensor_to_mat_c64(dtype: DType, tensor: &Tensor) -> Mat<Complex64> {
+    let rows = tensor.shape()[0];
+    let cols = tensor.shape()[1];
+    match dtype {
+        DType::F64 => {
+            let slice = tensor.as_slice::<f64>().expect("f64 matrix slice");
+            Mat::from_fn(rows, cols, |r, c| Complex64::new(slice[r + c * rows], 0.0))
+        }
+        DType::C64 => {
+            let slice = tensor.as_slice::<Complex64>().expect("c64 matrix slice");
+            Mat::from_fn(rows, cols, |r, c| slice[r + c * rows])
+        }
+        other => panic!("unsupported dtype {other:?}"),
+    }
+}
+
+fn max_mat_diff(label: &str, lhs: &Mat<Complex64>, rhs: &Mat<Complex64>) -> f64 {
+    assert_eq!(lhs.nrows(), rhs.nrows(), "{label}: row count mismatch");
+    assert_eq!(lhs.ncols(), rhs.ncols(), "{label}: col count mismatch");
+    let mut max_err = 0.0_f64;
+    for col in 0..lhs.ncols() {
+        for row in 0..lhs.nrows() {
+            let diff = (lhs[(row, col)] - rhs[(row, col)]).norm();
+            assert!(
+                diff.is_finite(),
+                "{label}: non-finite difference at ({row}, {col})"
+            );
+            max_err = max_err.max(diff);
+        }
+    }
+    max_err
+}
+
 fn max_slice_diff(
+    label: &str,
     dtype: DType,
     actual: &Tensor,
     full: &Tensor,
     range: Range<usize>,
     m: usize,
 ) -> f64 {
+    let width = range.end - range.start;
+    assert_shape_and_finite(label, dtype, actual, &[m, width]);
+    assert_shape_and_finite(label, dtype, full, &[m, m]);
+    let mut max_err = 0.0_f64;
     match dtype {
         DType::F64 => {
-            let a = actual.as_slice::<f64>().expect("f64 slice");
+            let a = actual.as_slice::<f64>().expect("f64 sub-Q slice");
             let f =
-                &full.as_slice::<f64>().expect("f64 full slice")[range.start * m..range.end * m];
-            a.iter()
-                .zip(f)
-                .map(|(x, y)| (x - y).abs())
-                .fold(0.0_f64, f64::max)
+                &full.as_slice::<f64>().expect("f64 full-Q slice")[range.start * m..range.end * m];
+            assert_eq!(a.len(), f.len(), "{label}: sub-Q length mismatch");
+            for (idx, (&x, &y)) in a.iter().zip(f).enumerate() {
+                let diff = (x - y).abs();
+                assert!(
+                    diff.is_finite(),
+                    "{label}: non-finite f64 diff at {idx}: {x} vs {y}"
+                );
+                max_err = max_err.max(diff);
+            }
         }
         DType::C64 => {
-            let a = actual.as_slice::<Complex64>().expect("c64 slice");
-            let f = &full.as_slice::<Complex64>().expect("c64 full slice")
+            let a = actual.as_slice::<Complex64>().expect("c64 sub-Q slice");
+            let f = &full.as_slice::<Complex64>().expect("c64 full-Q slice")
                 [range.start * m..range.end * m];
-            a.iter()
-                .zip(f)
-                .map(|(x, y)| (*x - *y).norm())
-                .fold(0.0_f64, f64::max)
+            assert_eq!(a.len(), f.len(), "{label}: sub-Q length mismatch");
+            for (idx, (&x, &y)) in a.iter().zip(f).enumerate() {
+                let diff = (x - y).norm();
+                assert!(
+                    diff.is_finite(),
+                    "{label}: non-finite c64 diff at {idx}: {x} vs {y}"
+                );
+                max_err = max_err.max(diff);
+            }
         }
         other => panic!("unsupported dtype {other:?}"),
     }
+    max_err
 }
 
-fn max_r_lower_and_diag_err(dtype: DType, r: &Tensor, gauge: QrGauge) -> f64 {
+fn max_r_structure_err(label: &str, dtype: DType, r: &Tensor, gauge: QrGauge) -> f64 {
     let k = r.shape()[0];
     let n = r.shape()[1];
     let mut max_err = 0.0_f64;
@@ -303,12 +414,15 @@ fn max_r_lower_and_diag_err(dtype: DType, r: &Tensor, gauge: QrGauge) -> f64 {
             let vals = r.as_slice::<f64>().expect("f64 r slice");
             for col in 0..n {
                 for row in (col + 1)..k {
-                    max_err = max_err.max(vals[row + col * k].abs());
+                    let v = vals[row + col * k].abs();
+                    assert!(v.is_finite(), "{label}: non-finite lower R({row}, {col})");
+                    max_err = max_err.max(v);
                 }
             }
             if gauge == QrGauge::PositiveDiagonal {
                 for i in 0..k {
                     let diag = vals[i + i * k];
+                    assert!(diag.is_finite(), "{label}: non-finite R({i}, {i})");
                     if diag < 0.0 {
                         max_err = max_err.max(-diag);
                     }
@@ -319,12 +433,18 @@ fn max_r_lower_and_diag_err(dtype: DType, r: &Tensor, gauge: QrGauge) -> f64 {
             let vals = r.as_slice::<Complex64>().expect("c64 r slice");
             for col in 0..n {
                 for row in (col + 1)..k {
-                    max_err = max_err.max(vals[row + col * k].norm());
+                    let v = vals[row + col * k].norm();
+                    assert!(v.is_finite(), "{label}: non-finite lower R({row}, {col})");
+                    max_err = max_err.max(v);
                 }
             }
             if gauge == QrGauge::PositiveDiagonal {
                 for i in 0..k {
                     let diag = vals[i + i * k];
+                    assert!(
+                        diag.re.is_finite() && diag.im.is_finite(),
+                        "{label}: non-finite R({i}, {i})"
+                    );
                     max_err = max_err.max(diag.im.abs());
                     if diag.re < 0.0 {
                         max_err = max_err.max(-diag.re);
@@ -337,6 +457,73 @@ fn max_r_lower_and_diag_err(dtype: DType, r: &Tensor, gauge: QrGauge) -> f64 {
     max_err
 }
 
+fn verify_case_numerics(
+    backend: &mut CudaEngine,
+    spec: CaseSpec,
+    host_a: &Tensor,
+    state: &HouseholderQr<Tensor>,
+    options: QrOptions,
+) -> (f64, f64, f64) {
+    let m = spec.rows;
+    let n = spec.cols;
+    let k = m.min(n);
+
+    // Every case verifies gauge-matched `Q_thin * R == A`, `Q_thin^H * Q_thin == I_k`,
+    // and R's upper-trapezoidal / gauge structure outside timing so an all-zero or
+    // malformed factor can never pass.
+    let q_thin_dev = state
+        .q_columns(0..k, options, backend)
+        .expect("untimed Q_thin");
+    let r_dev = state.r(options, backend).expect("untimed R");
+    let q_thin_host = download_tensor(backend.runtime(), &q_thin_dev).expect("download Q_thin");
+    let r_host = download_tensor(backend.runtime(), &r_dev).expect("download R");
+    assert_shape_and_finite(spec.name, spec.dtype, &q_thin_host, &[m, k]);
+    assert_shape_and_finite(spec.name, spec.dtype, &r_host, &[k, n]);
+
+    let a_mat = tensor_to_mat_c64(spec.dtype, host_a);
+    let q_thin_mat = tensor_to_mat_c64(spec.dtype, &q_thin_host);
+    let r_mat = tensor_to_mat_c64(spec.dtype, &r_host);
+    let recon_mat = q_thin_mat.as_ref() * r_mat.as_ref();
+    let recon_err = max_mat_diff(spec.name, &recon_mat, &a_mat);
+
+    let eye_k = Mat::from_fn(k, k, |r, c| {
+        if r == c {
+            Complex64::new(1.0, 0.0)
+        } else {
+            Complex64::new(0.0, 0.0)
+        }
+    });
+    let gram_k = q_thin_mat.as_ref().adjoint() * q_thin_mat.as_ref();
+    let mut ortho_err = max_mat_diff(spec.name, &gram_k, &eye_k);
+    let mut structure_or_slice_err =
+        max_r_structure_err(spec.name, spec.dtype, &r_host, spec.gauge);
+
+    if let CaseKind::QColumns { start, end } = spec.kind {
+        let full_dev = state
+            .q_columns(0..m, options, backend)
+            .expect("untimed full Q");
+        let sub_dev = state
+            .q_columns(start..end, options, backend)
+            .expect("untimed sub Q");
+        let full_host = download_tensor(backend.runtime(), &full_dev).expect("download full Q");
+        let sub_host = download_tensor(backend.runtime(), &sub_dev).expect("download sub Q");
+        let slice_err = max_slice_diff(spec.name, spec.dtype, &sub_host, &full_host, start..end, m);
+        let full_mat = tensor_to_mat_c64(spec.dtype, &full_host);
+        let eye_m = Mat::from_fn(m, m, |r, c| {
+            if r == c {
+                Complex64::new(1.0, 0.0)
+            } else {
+                Complex64::new(0.0, 0.0)
+            }
+        });
+        let gram_m = full_mat.as_ref().adjoint() * full_mat.as_ref();
+        ortho_err = ortho_err.max(max_mat_diff(spec.name, &gram_m, &eye_m));
+        structure_or_slice_err = structure_or_slice_err.max(slice_err);
+    }
+
+    (recon_err, ortho_err, structure_or_slice_err)
+}
+
 fn run_case(backend: &mut CudaEngine, spec: CaseSpec, config: &Config) -> CaseRecord {
     let host_a = host_matrix(spec.dtype, spec.rows, spec.cols);
     let device_a = upload_tensor(backend.runtime(), &host_a).expect("upload benchmark matrix");
@@ -345,28 +532,12 @@ fn run_case(backend: &mut CudaEngine, spec: CaseSpec, config: &Config) -> CaseRe
         .expect("build compact QR state");
     let options = QrOptions::default().gauge(spec.gauge);
 
-    // Untimed numerical check against full Q or R structural invariants.
-    let max_abs_err = match spec.kind {
-        CaseKind::QColumns { start, end } => {
-            let full_dev = state
-                .q_columns(0..spec.rows, options, backend)
-                .expect("untimed full Q");
-            let sub_dev = state
-                .q_columns(start..end, options, backend)
-                .expect("untimed sub Q");
-            let full_host = download_tensor(backend.runtime(), &full_dev).expect("download full Q");
-            let sub_host = download_tensor(backend.runtime(), &sub_dev).expect("download sub Q");
-            max_slice_diff(spec.dtype, &sub_host, &full_host, start..end, spec.rows)
-        }
-        CaseKind::R => {
-            let r_dev = state.r(options, backend).expect("untimed R");
-            let r_host = download_tensor(backend.runtime(), &r_dev).expect("download R");
-            max_r_lower_and_diag_err(spec.dtype, &r_host, spec.gauge)
-        }
-    };
+    let (recon_err, ortho_err, structure_or_slice_err) =
+        verify_case_numerics(backend, spec, &host_a, &state, options);
+    let max_abs_err = recon_err.max(ortho_err).max(structure_or_slice_err);
     assert!(
-        max_abs_err < 1.0e-10,
-        "{}: untimed correctness check failed (max_abs_err={max_abs_err:.3e})",
+        max_abs_err.is_finite() && max_abs_err < NUMERICAL_TOL,
+        "{}: untimed correctness check failed (recon={recon_err:.3e}, ortho={ortho_err:.3e}, struct_or_slice={structure_or_slice_err:.3e})",
         spec.name
     );
 
@@ -413,12 +584,16 @@ fn run_case(backend: &mut CudaEngine, spec: CaseSpec, config: &Config) -> CaseRe
         ops_per_sample,
         warmups: config.warmups,
         samples: config.samples,
+        cpu_affinity: process_affinity(),
         median_us,
         q1_us,
         q3_us,
         iqr_us,
         min_us,
         max_us,
+        recon_err,
+        ortho_err,
+        structure_or_slice_err,
         max_abs_err,
         per_op_samples_us,
     }

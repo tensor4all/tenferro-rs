@@ -2,34 +2,13 @@
 //! reflector truncation.
 //!
 //! The reference checks below verify the Forward/Columnwise Householder algebra on
-//! the CPU (`f64` and `Complex64`), not the CUDA execution path.
+//! the CPU (`f64` and `Complex64`) using explicit unitary reflector fixtures and
+//! `faer::Mat` matrix operations (no handwritten scalar contraction loops), not
+//! the CUDA execution path.
 
 use super::super::forward_q_reflector_count;
 use faer::Mat;
 use num_complex::Complex64;
-
-fn f64_matrix(m: usize, n: usize, seed: usize) -> Mat<f64> {
-    Mat::from_fn(m, n, |row, col| {
-        let r = (row + seed) as f64;
-        let c = (col + 3 * seed) as f64;
-        let sign = if (row + col + seed).is_multiple_of(2) {
-            1.0
-        } else {
-            -1.0
-        };
-        sign * (1.25 + 0.7 * r - 0.45 * c + 0.13 * r * c) + if row == col { -0.35 } else { 0.0 }
-    })
-}
-
-fn c64_matrix(m: usize, n: usize, seed: usize) -> Mat<Complex64> {
-    Mat::from_fn(m, n, |row, col| {
-        let r = (row + seed) as f64;
-        let c = (col + 3 * seed) as f64;
-        let re = (0.71 * r - 0.53 * c + 0.2).cos() + if row == col { -1.1 } else { 0.0 };
-        let im = (0.43 * r + 0.89 * c - 0.1).sin() + if row == col { 0.6 } else { 0.0 };
-        Complex64::new(re, im)
-    })
-}
 
 fn shifted_identity_f64(m: usize, start: usize, end: usize) -> Mat<f64> {
     Mat::from_fn(
@@ -55,84 +34,28 @@ fn shifted_identity_c64(m: usize, start: usize, end: usize) -> Mat<Complex64> {
     })
 }
 
-/// LAPACK/cuSOLVER Forward/Columnwise `geqrf` reference for `f64`:
-/// `A = H_0 H_1 ... H_{k-1} R` with `H_j = I - tau_j v_j v_j^T`.
-fn cpu_geqrf_f64(a: &Mat<f64>) -> (Mat<f64>, Vec<f64>) {
-    let m = a.nrows();
-    let n = a.ncols();
-    let k = m.min(n);
-    let mut packed = a.clone();
-    let mut tau = vec![0.0_f64; k];
-    for j in 0..k {
-        let tail_norm_sq: f64 = ((j + 1)..m).map(|i| packed[(i, j)].powi(2)).sum();
-        if tail_norm_sq == 0.0 {
-            tau[j] = 0.0;
-            continue;
-        }
-        let alpha = packed[(j, j)];
-        let norm = (alpha * alpha + tail_norm_sq).sqrt();
-        let beta = if alpha >= 0.0 { -norm } else { norm };
-        let denom = alpha - beta;
-        tau[j] = (beta - alpha) / beta;
-        packed[(j, j)] = beta;
-        for i in (j + 1)..m {
-            packed[(i, j)] /= denom;
-        }
-        for col in (j + 1)..n {
-            let mut dot = packed[(j, col)];
-            for i in (j + 1)..m {
-                dot += packed[(i, j)] * packed[(i, col)];
-            }
-            let factor = tau[j] * dot;
-            packed[(j, col)] -= factor;
-            for i in (j + 1)..m {
-                let v_ij = packed[(i, j)];
-                packed[(i, col)] -= factor * v_ij;
-            }
-        }
-    }
-    (packed, tau)
+fn general_block_f64(m: usize, cols: usize) -> Mat<f64> {
+    Mat::from_fn(m, cols, |row, col| {
+        let r = (row + 17) as f64;
+        let c = (col + 51) as f64;
+        let sign = if (row + col).is_multiple_of(2) {
+            1.0
+        } else {
+            -1.0
+        };
+        sign * (1.25 + 0.7 * r - 0.45 * c + 0.13 * r * c)
+    })
 }
 
-/// LAPACK/cuSOLVER Forward/Columnwise `geqrf` reference for `Complex64`:
-/// `A = H_0 H_1 ... H_{k-1} R` with `H_j = I - tau_j v_j v_j^H`.
-fn cpu_geqrf_c64(a: &Mat<Complex64>) -> (Mat<Complex64>, Vec<Complex64>) {
-    let m = a.nrows();
-    let n = a.ncols();
-    let k = m.min(n);
-    let mut packed = a.clone();
-    let mut tau = vec![Complex64::new(0.0, 0.0); k];
-    for j in 0..k {
-        let tail_norm_sq: f64 = ((j + 1)..m).map(|i| packed[(i, j)].norm_sqr()).sum();
-        let alpha = packed[(j, j)];
-        if tail_norm_sq == 0.0 && alpha.im == 0.0 {
-            tau[j] = Complex64::new(0.0, 0.0);
-            continue;
-        }
-        let norm = (alpha.norm_sqr() + tail_norm_sq).sqrt();
-        let beta = if alpha.re >= 0.0 { -norm } else { norm };
-        let beta_c = Complex64::new(beta, 0.0);
-        let denom = alpha - beta_c;
-        tau[j] = (beta_c - alpha) / beta;
-        packed[(j, j)] = beta_c;
-        for i in (j + 1)..m {
-            packed[(i, j)] /= denom;
-        }
-        let tau_conj = tau[j].conj();
-        for col in (j + 1)..n {
-            let mut dot = packed[(j, col)];
-            for i in (j + 1)..m {
-                dot += packed[(i, j)].conj() * packed[(i, col)];
-            }
-            let factor = tau_conj * dot;
-            packed[(j, col)] -= factor;
-            for i in (j + 1)..m {
-                let v_ij = packed[(i, j)];
-                packed[(i, col)] -= factor * v_ij;
-            }
-        }
-    }
-    (packed, tau)
+fn general_block_c64(m: usize, cols: usize) -> Mat<Complex64> {
+    Mat::from_fn(m, cols, |row, col| {
+        let r = (row + 17) as f64;
+        let c = (col + 51) as f64;
+        Complex64::new(
+            (0.71 * r - 0.53 * c + 0.2).cos(),
+            (0.43 * r + 0.89 * c - 0.1).sin(),
+        )
+    })
 }
 
 fn explicit_v_f64(packed: &Mat<f64>, reflectors: usize) -> Mat<f64> {
@@ -157,6 +80,81 @@ fn explicit_v_c64(packed: &Mat<Complex64>, reflectors: usize) -> Mat<Complex64> 
             packed[(row, col)]
         }
     })
+}
+
+/// Build a valid LAPACK/cuSOLVER Forward/Columnwise `(packed, tau)` fixture for `f64`.
+///
+/// The upper trapezoid of `packed` holds a general `R` with both positive and negative
+/// diagonal entries (exercising `PositiveDiagonal` gauge). Each reflector column `v_j`
+/// has `tau[j] = 2 / ||v_j||_2^2` when `j + 1 < m` (and `0.0` on a length-1 final real
+/// column), making every `H_j = I - tau_j v_j v_j^T` exactly orthogonal.
+fn reflector_fixture_f64(m: usize, n: usize) -> (Mat<f64>, Vec<f64>) {
+    let k = m.min(n);
+    let packed = Mat::from_fn(m, n, |row, col| {
+        let r = (row + 1) as f64;
+        let c = (col + 1) as f64;
+        if row == col {
+            let sign = if row.is_multiple_of(2) { -1.0 } else { 1.0 };
+            sign * (1.5 + 0.35 * r)
+        } else if row < col {
+            0.6 * r - 0.4 * c + 0.11 * r * c
+        } else {
+            let sign = if (row + col).is_multiple_of(2) {
+                1.0
+            } else {
+                -1.0
+            };
+            sign * (0.25 + 0.17 * r - 0.09 * c)
+        }
+    });
+    let v_full = explicit_v_f64(&packed, k);
+    let tau = (0..k)
+        .map(|j| {
+            if j + 1 >= m {
+                0.0
+            } else {
+                let norm_sq = v_full.as_ref().col(j).squared_norm_l2();
+                2.0 / norm_sq
+            }
+        })
+        .collect();
+    (packed, tau)
+}
+
+/// Build a valid LAPACK/cuSOLVER Forward/Columnwise `(packed, tau)` fixture for `Complex64`.
+///
+/// The upper trapezoid of `packed` holds a general complex `R` with non-real diagonal
+/// entries (exercising complex `PositiveDiagonal` phasing). Each reflector scalar
+/// `tau[j] = (2 cos(theta_j) / ||v_j||_2^2) * exp(i theta_j)` satisfies the exact
+/// unitarity condition `tau_j + conj(tau_j) = |tau_j|^2 ||v_j||_2^2` with nonzero
+/// imaginary part, making every `H_j = I - tau_j v_j v_j^H` exactly unitary.
+fn reflector_fixture_c64(m: usize, n: usize) -> (Mat<Complex64>, Vec<Complex64>) {
+    let k = m.min(n);
+    let packed = Mat::from_fn(m, n, |row, col| {
+        let r = (row + 1) as f64;
+        let c = (col + 1) as f64;
+        if row == col {
+            let sign = if row.is_multiple_of(2) { -1.0 } else { 1.0 };
+            Complex64::new(sign * (1.3 + 0.25 * r), 0.7 - 0.15 * r)
+        } else if row < col {
+            Complex64::new((0.5 * r - 0.3 * c).cos(), (0.4 * r + 0.6 * c).sin())
+        } else {
+            Complex64::new(
+                0.2 * (0.7 * r - 0.4 * c).cos(),
+                0.2 * (0.3 * r + 0.8 * c).sin(),
+            )
+        }
+    });
+    let v_full = explicit_v_c64(&packed, k);
+    let tau = (0..k)
+        .map(|j| {
+            let norm_sq = v_full.as_ref().col(j).squared_norm_l2();
+            let theta = 0.27 * ((j + 1) as f64);
+            let scale = 2.0 * theta.cos() / norm_sq;
+            Complex64::new(scale * theta.cos(), scale * theta.sin())
+        })
+        .collect();
+    (packed, tau)
 }
 
 /// Forward/Columnwise `larft` triangular factor `T` (`r x r`) for `f64`.
@@ -258,12 +256,8 @@ fn apply_sequential_forward_f64(
     for j in (0..reflectors).rev() {
         let v_j = v.as_ref().subcols(j, 1);
         let proj = v_j.transpose() * out.as_ref();
-        let update = v_j * proj.as_ref();
-        for col in 0..out.ncols() {
-            for row in 0..out.nrows() {
-                out[(row, col)] -= tau[j] * update[(row, col)];
-            }
-        }
+        let update = (v_j * proj.as_ref()) * faer::Scale(tau[j]);
+        out = &out - &update;
     }
     out
 }
@@ -283,12 +277,8 @@ fn apply_sequential_forward_c64(
     for j in (0..reflectors).rev() {
         let v_j = v.as_ref().subcols(j, 1);
         let proj = v_j.adjoint() * out.as_ref();
-        let update = v_j * proj.as_ref();
-        for col in 0..out.ncols() {
-            for row in 0..out.nrows() {
-                out[(row, col)] -= tau[j] * update[(row, col)];
-            }
-        }
+        let update = (v_j * proj.as_ref()) * faer::Scale(tau[j]);
+        out = &out - &update;
     }
     out
 }
@@ -329,6 +319,18 @@ fn apply_positive_gauge_q_f64(q: &Mat<f64>, r: &Mat<f64>, start: usize) -> Mat<f
     out
 }
 
+fn apply_positive_gauge_r_f64(r: &Mat<f64>) -> Mat<f64> {
+    let mut out = r.clone();
+    for row in 0..out.nrows() {
+        if out[(row, row)] < 0.0 {
+            for col in 0..out.ncols() {
+                out[(row, col)] = -out[(row, col)];
+            }
+        }
+    }
+    out
+}
+
 fn apply_positive_gauge_q_c64(
     q: &Mat<Complex64>,
     r: &Mat<Complex64>,
@@ -352,13 +354,30 @@ fn apply_positive_gauge_q_c64(
     out
 }
 
+fn apply_positive_gauge_r_c64(r: &Mat<Complex64>) -> Mat<Complex64> {
+    let mut out = r.clone();
+    for row in 0..out.nrows() {
+        let d = out[(row, row)];
+        let norm = d.norm();
+        if norm != 0.0 {
+            let phase_conj = (d / norm).conj();
+            for col in 0..out.ncols() {
+                out[(row, col)] *= phase_conj;
+            }
+        }
+    }
+    out
+}
+
 fn max_diff_f64(lhs: &Mat<f64>, rhs: &Mat<f64>) -> f64 {
     assert_eq!(lhs.nrows(), rhs.nrows());
     assert_eq!(lhs.ncols(), rhs.ncols());
     let mut max_err = 0.0_f64;
     for col in 0..lhs.ncols() {
         for row in 0..lhs.nrows() {
-            max_err = max_err.max((lhs[(row, col)] - rhs[(row, col)]).abs());
+            let diff = (lhs[(row, col)] - rhs[(row, col)]).abs();
+            assert!(diff.is_finite(), "non-finite f64 diff at ({row}, {col})");
+            max_err = max_err.max(diff);
         }
     }
     max_err
@@ -370,7 +389,9 @@ fn max_diff_c64(lhs: &Mat<Complex64>, rhs: &Mat<Complex64>) -> f64 {
     let mut max_err = 0.0_f64;
     for col in 0..lhs.ncols() {
         for row in 0..lhs.nrows() {
-            max_err = max_err.max((lhs[(row, col)] - rhs[(row, col)]).norm());
+            let diff = (lhs[(row, col)] - rhs[(row, col)]).norm();
+            assert!(diff.is_finite(), "non-finite c64 diff at ({row}, {col})");
+            max_err = max_err.max(diff);
         }
     }
     max_err
@@ -412,8 +433,7 @@ fn householder_prefix_truncation_algebra_matches_full_product_f64_and_complex() 
         let k = m.min(n);
 
         // --- f64 ---
-        let a = f64_matrix(m, n, 0);
-        let (packed, tau) = cpu_geqrf_f64(&a);
+        let (packed, tau) = reflector_fixture_f64(m, n);
         let r_mat = extract_r_f64(&packed);
         let eye_m = shifted_identity_f64(m, 0, m);
         let full_q_blocked = apply_blocked_f64(&packed, &tau, k, &eye_m, false);
@@ -427,14 +447,18 @@ fn householder_prefix_truncation_algebra_matches_full_product_f64_and_complex() 
             max_diff_f64(&gram, &eye_m) < 1e-12,
             "f64 ({m}x{n}): full Q must be orthonormal"
         );
-        let q_thin = full_q_blocked.as_ref().subcols(0, k);
-        let recon = q_thin * r_mat.as_ref();
-        assert!(
-            max_diff_f64(&recon, &a) < 1e-12,
-            "f64 ({m}x{n}): Q_thin * R must reconstruct A"
-        );
-
         let full_q_gauged = apply_positive_gauge_q_f64(&full_q_blocked, &r_mat, 0);
+        let r_gauged = apply_positive_gauge_r_f64(&r_mat);
+        let prod_raw = full_q_blocked.as_ref().subcols(0, k) * r_mat.as_ref();
+        let prod_gauged = full_q_gauged.as_ref().subcols(0, k) * r_gauged.as_ref();
+        assert!(
+            max_diff_f64(&prod_raw, &prod_gauged) < 1e-12,
+            "f64 ({m}x{n}): PositiveDiagonal gauge must preserve Q_thin * R"
+        );
+        for i in 0..k {
+            assert!(r_gauged[(i, i)] >= 0.0);
+        }
+
         for start in 0..=m {
             for end in start..=m {
                 let seed = shifted_identity_f64(m, start, end);
@@ -465,11 +489,8 @@ fn householder_prefix_truncation_algebra_matches_full_product_f64_and_complex() 
             }
         }
         // Negative control: the adjoint path on a general block MUST keep all `k` reflectors.
-        // Use `r = 1` so at least one nontrivial reflector (`H_1`, acting on rows `1..m`) is
-        // dropped even for real square/wide matrices where the final `m - 1` real reflector
-        // has `tau == 0`.
         if m >= 3 && k >= 2 {
-            let block = f64_matrix(m, 2, 17);
+            let block = general_block_f64(m, 2);
             let adj_full = apply_blocked_f64(&packed, &tau, k, &block, true);
             let adj_trunc = apply_blocked_f64(&packed, &tau, 1, &block, true);
             assert!(
@@ -479,8 +500,7 @@ fn householder_prefix_truncation_algebra_matches_full_product_f64_and_complex() 
         }
 
         // --- Complex64 ---
-        let ac = c64_matrix(m, n, 0);
-        let (packed_c, tau_c) = cpu_geqrf_c64(&ac);
+        let (packed_c, tau_c) = reflector_fixture_c64(m, n);
         let r_mat_c = extract_r_c64(&packed_c);
         let eye_mc = shifted_identity_c64(m, 0, m);
         let full_qc_blocked = apply_blocked_c64(&packed_c, &tau_c, k, &eye_mc, false);
@@ -494,14 +514,18 @@ fn householder_prefix_truncation_algebra_matches_full_product_f64_and_complex() 
             max_diff_c64(&gram_c, &eye_mc) < 1e-12,
             "c64 ({m}x{n}): full Q must be unitary"
         );
-        let qc_thin = full_qc_blocked.as_ref().subcols(0, k);
-        let recon_c = qc_thin * r_mat_c.as_ref();
-        assert!(
-            max_diff_c64(&recon_c, &ac) < 1e-12,
-            "c64 ({m}x{n}): Q_thin * R must reconstruct A"
-        );
-
         let full_qc_gauged = apply_positive_gauge_q_c64(&full_qc_blocked, &r_mat_c, 0);
+        let r_gauged_c = apply_positive_gauge_r_c64(&r_mat_c);
+        let prod_raw_c = full_qc_blocked.as_ref().subcols(0, k) * r_mat_c.as_ref();
+        let prod_gauged_c = full_qc_gauged.as_ref().subcols(0, k) * r_gauged_c.as_ref();
+        assert!(
+            max_diff_c64(&prod_raw_c, &prod_gauged_c) < 1e-12,
+            "c64 ({m}x{n}): PositiveDiagonal gauge must preserve Q_thin * R"
+        );
+        for i in 0..k {
+            assert!(r_gauged_c[(i, i)].re >= -1e-12 && r_gauged_c[(i, i)].im.abs() < 1e-12);
+        }
+
         for start in 0..=m {
             for end in start..=m {
                 let seed = shifted_identity_c64(m, start, end);
@@ -533,7 +557,7 @@ fn householder_prefix_truncation_algebra_matches_full_product_f64_and_complex() 
         }
         // Negative control: the adjoint path on a general block MUST keep all `k` reflectors.
         if m >= 3 && k >= 2 {
-            let block = c64_matrix(m, 2, 17);
+            let block = general_block_c64(m, 2);
             let adj_full = apply_blocked_c64(&packed_c, &tau_c, k, &block, true);
             let adj_trunc = apply_blocked_c64(&packed_c, &tau_c, 1, &block, true);
             assert!(
