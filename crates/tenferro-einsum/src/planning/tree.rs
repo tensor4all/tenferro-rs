@@ -7,17 +7,14 @@ use std::mem::{size_of, size_of_val};
 /// contraction planning (avoids SipHash `RandomState` overhead).
 #[derive(Default)]
 pub(crate) struct LabelHasher {
-    hash: usize,
+    hash: u64,
 }
 
-#[cfg(target_pointer_width = "64")]
-const LABEL_HASH_K: usize = 0x517c_c1b7_2722_0a95;
-#[cfg(target_pointer_width = "32")]
-const LABEL_HASH_K: usize = 0x9e37_79b9;
+const LABEL_HASH_K: u64 = 0x517c_c1b7_2722_0a95;
 
 impl LabelHasher {
     #[inline]
-    fn add_to_hash(&mut self, word: usize) {
+    fn add_to_hash(&mut self, word: u64) {
         self.hash = (self.hash.rotate_left(5) ^ word).wrapping_mul(LABEL_HASH_K);
     }
 }
@@ -25,24 +22,25 @@ impl LabelHasher {
 impl Hasher for LabelHasher {
     #[inline]
     fn finish(&self) -> u64 {
-        self.hash as u64
+        let h = self.hash;
+        (h ^ (h >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9) ^ (h >> 32)
     }
 
     #[inline]
     fn write(&mut self, bytes: &[u8]) {
         for &byte in bytes {
-            self.add_to_hash(byte as usize);
+            self.add_to_hash(byte as u64);
         }
     }
 
     #[inline]
     fn write_u32(&mut self, i: u32) {
-        self.add_to_hash(i as usize);
+        self.add_to_hash(i as u64);
     }
 
     #[inline]
     fn write_usize(&mut self, i: usize) {
-        self.add_to_hash(i);
+        self.add_to_hash(i as u64);
     }
 }
 

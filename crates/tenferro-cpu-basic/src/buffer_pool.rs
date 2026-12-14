@@ -267,8 +267,7 @@ impl<T> TypedPool<T> {
         if masked != 0 {
             return Some((word_idx << 6) | (masked.trailing_zeros() as usize));
         }
-        for w in (word_idx + 1)..BITMAP_WORDS {
-            let word = self.non_empty[w];
+        for (w, &word) in self.non_empty.iter().enumerate().skip(word_idx + 1) {
             if word != 0 {
                 return Some((w << 6) | (word.trailing_zeros() as usize));
             }
@@ -288,40 +287,59 @@ impl<T> TypedPool<T> {
     }
 
     #[inline]
+    fn take_min_at_least(&mut self, idx: usize, min_cap: usize) -> Option<Vec<T>> {
+        if idx < EXACT_BUCKET_LIMIT {
+            return self.pop_from_bucket(idx);
+        }
+        let bucket = &mut self.buckets[idx];
+        if bucket.is_empty() {
+            return None;
+        }
+        if bucket.len() == 1 {
+            return if bucket[0].capacity() >= min_cap {
+                self.pop_from_bucket(idx)
+            } else {
+                None
+            };
+        }
+        // Scan from the back so equal-capacity ties reuse the most recently
+        // released buffer (LIFO hot-buffer discipline).
+        let mut best_pos: Option<(usize, usize)> = None;
+        for (pos, buf) in bucket.iter().enumerate().rev() {
+            let cap = buf.capacity();
+            if cap >= min_cap && best_pos.is_none_or(|(_, best_cap)| cap < best_cap) {
+                best_pos = Some((pos, cap));
+                if cap == min_cap {
+                    break;
+                }
+            }
+        }
+        let (pos, _) = best_pos?;
+        let buf = if pos + 1 == bucket.len() {
+            bucket.pop()?
+        } else {
+            bucket.swap_remove(pos)
+        };
+        self.count -= 1;
+        if bucket.is_empty() {
+            self.non_empty[idx >> 6] &= !(1u64 << (idx & 63));
+        }
+        Some(buf)
+    }
+
+    #[inline]
     fn take_best_fit(&mut self, len: usize) -> Option<Vec<T>> {
         if len == 0 || self.count == 0 {
             return None;
         }
         let b0 = bucket_index(len);
         if (self.non_empty[b0 >> 6] & (1u64 << (b0 & 63))) != 0 {
-            if b0 < EXACT_BUCKET_LIMIT {
-                return self.pop_from_bucket(b0);
-            }
-            let bucket = &mut self.buckets[b0];
-            if bucket.len() == 1 && bucket[0].capacity() >= len {
-                return self.pop_from_bucket(b0);
-            }
-            let mut best_pos: Option<(usize, usize)> = None;
-            for (pos, buf) in bucket.iter().enumerate() {
-                let cap = buf.capacity();
-                if cap >= len && best_pos.is_none_or(|(_, best_cap)| cap < best_cap) {
-                    best_pos = Some((pos, cap));
-                    if cap == len {
-                        break;
-                    }
-                }
-            }
-            if let Some((pos, _)) = best_pos {
-                let buf = bucket.swap_remove(pos);
-                self.count -= 1;
-                if bucket.is_empty() {
-                    self.non_empty[b0 >> 6] &= !(1u64 << (b0 & 63));
-                }
+            if let Some(buf) = self.take_min_at_least(b0, len) {
                 return Some(buf);
             }
         }
         let next = self.next_non_empty_bucket(b0 + 1)?;
-        self.pop_from_bucket(next)
+        self.take_min_at_least(next, 0)
     }
 
     #[inline]
@@ -330,28 +348,41 @@ impl<T> TypedPool<T> {
     }
 
     fn clear(&mut self) {
-        for w in 0..BITMAP_WORDS {
-            let mut word = self.non_empty[w];
+        for (w, slot) in self.non_empty.iter_mut().enumerate() {
+            let mut word = *slot;
             while word != 0 {
                 let bit = word.trailing_zeros() as usize;
                 self.buckets[(w << 6) | bit].clear();
                 word &= word - 1;
             }
-            self.non_empty[w] = 0;
+            *slot = 0;
         }
         self.count = 0;
     }
 
     fn evict_one(&mut self) -> Option<usize> {
         let idx = self.next_non_empty_bucket(0)?;
-        let buf = self.pop_from_bucket(idx)?;
+        let bucket = &mut self.buckets[idx];
+        let (pos, _) = bucket
+            .iter()
+            .enumerate()
+            .min_by_key(|(_, buf)| buf.capacity())?;
+        let buf = if pos + 1 == bucket.len() {
+            bucket.pop()?
+        } else {
+            bucket.swap_remove(pos)
+        };
+        self.count -= 1;
+        if bucket.is_empty() {
+            self.non_empty[idx >> 6] &= !(1u64 << (idx & 63));
+        }
         Some(buf.capacity().saturating_mul(size_of::<T>()))
     }
 
     fn smallest_candidate(&self, kind: TypedPoolKind) -> Option<(usize, TypedPoolKind)> {
         let idx = self.next_non_empty_bucket(0)?;
-        let buf = self.buckets[idx].last()?;
-        Some((buf.capacity().saturating_mul(size_of::<T>()), kind))
+        let min_cap = self.buckets[idx].iter().map(Vec::capacity).min()?;
+        Some((min_cap.saturating_mul(size_of::<T>()), kind))
     }
 
     #[cfg(test)]
@@ -360,6 +391,18 @@ impl<T> TypedPool<T> {
             .iter()
             .map(|word| word.count_ones() as usize)
             .sum()
+    }
+
+    #[cfg(test)]
+    fn bitmap_mismatch_count(&self) -> usize {
+        let mut mismatches = 0;
+        for (i, bucket) in self.buckets.iter().enumerate() {
+            let bit_set = ((self.non_empty[i >> 6] >> (i & 63)) & 1) != 0;
+            if bit_set != !bucket.is_empty() {
+                mismatches += 1;
+            }
+        }
+        mismatches
     }
 
     #[cfg(test)]
@@ -517,13 +560,20 @@ impl BufferPool {
             + state.c32_pool.active_bucket_count()
     }
 
-    /// Number of retained capacity bins that hold no buffer.
+    /// Number of buckets whose `non_empty` bit disagrees with `!bucket.is_empty()`.
     ///
     /// Bitmask-indexed buckets clear their bit immediately on becoming empty,
-    /// so no empty bins are ever walked during lookup.
+    /// so this is always zero when the bitmask invariant holds.
     #[cfg(test)]
     pub(crate) fn empty_bin_count(&self) -> usize {
-        0
+        let state = lock_pool(&self.state);
+        state.f64_pool.bitmap_mismatch_count()
+            + state.f32_pool.bitmap_mismatch_count()
+            + state.i32_pool.bitmap_mismatch_count()
+            + state.i64_pool.bitmap_mismatch_count()
+            + state.bool_pool.bitmap_mismatch_count()
+            + state.c64_pool.bitmap_mismatch_count()
+            + state.c32_pool.bitmap_mismatch_count()
     }
 
     /// Create an empty typed buffer pool.

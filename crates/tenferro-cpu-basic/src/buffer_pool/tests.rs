@@ -231,6 +231,7 @@ fn zero_retention_limit_drops_released_buffers() {
 
     assert!(pool.is_empty());
     assert_eq!(pool.retained_capacity_bytes(), 0);
+    assert_eq!(pool.empty_bin_count(), 0);
 }
 
 #[test]
@@ -629,6 +630,92 @@ fn bucket_index_is_monotonic_and_in_bounds() {
         }
     }
     assert!(bucket_index(usize::MAX) < NUM_BUCKETS);
+    // Exact sub-bin boundary checks (4 linear sub-bins per power of two for cap >= 16).
+    assert_eq!(bucket_index(15), 15);
+    assert_eq!(bucket_index(16), 16);
+    assert_eq!(bucket_index(19), 16);
+    assert_eq!(bucket_index(20), 17);
+    assert_eq!(bucket_index(23), 17);
+    assert_eq!(bucket_index(24), 18);
+    assert_eq!(bucket_index(28), 19);
+    assert_eq!(bucket_index(31), 19);
+    assert_eq!(bucket_index(32), 20);
+    #[cfg(target_pointer_width = "64")]
+    assert_eq!(bucket_index(usize::MAX), 255);
+    #[cfg(target_pointer_width = "32")]
+    assert_eq!(bucket_index(usize::MAX), 127);
+}
+
+#[test]
+fn lifo_hot_reuse_within_multi_buffer_bucket() {
+    let mut pool = BufferPool::new();
+    let a = Vec::<f64>::with_capacity(64);
+    let b = Vec::<f64>::with_capacity(64);
+    let ptr_b = b.as_ptr();
+    <f64 as PoolScalar>::pool_release(&mut pool, a);
+    <f64 as PoolScalar>::pool_release(&mut pool, b);
+
+    // Most recently released buffer (`b`) must be reused first (LIFO).
+    let first = pool.acquire_with_capacity::<f64>(64);
+    assert_eq!(first.as_ptr(), ptr_b);
+    <f64 as PoolScalar>::pool_release(&mut pool, first);
+
+    let second = pool.acquire_with_capacity::<f64>(64);
+    assert_eq!(second.as_ptr(), ptr_b);
+}
+
+#[test]
+fn cross_bucket_mixed_capacity_best_fit_selects_smallest_adequate() {
+    let mut pool = BufferPool::new();
+    // 20 and 23 both map to bucket 17.
+    <f64 as PoolScalar>::pool_release(&mut pool, Vec::with_capacity(20));
+    <f64 as PoolScalar>::pool_release(&mut pool, Vec::with_capacity(23));
+
+    // Requesting 19 (bucket 16, empty) must pick 20 (smallest in bucket 17), not 23.
+    let b1 = pool.acquire_with_capacity::<f64>(19);
+    assert_eq!(b1.capacity(), 20);
+
+    // Requesting 22 then reuses the remaining 23-element buffer.
+    let b2 = pool.acquire_with_capacity::<f64>(22);
+    assert_eq!(b2.capacity(), 23);
+    assert!(pool.is_empty());
+    assert_eq!(pool.empty_bin_count(), 0);
+}
+
+#[test]
+fn within_sub_bin_eviction_drops_smallest_and_retains_larger() {
+    // 16 * 8 = 128 B, 19 * 8 = 152 B; both map to bucket 16.
+    // Under a 200 B cap, releasing 16 then 19 must evict 16 and retain 19.
+    let mut pool = BufferPool::with_max_retained_capacity_bytes(200);
+    <f64 as PoolScalar>::pool_release(&mut pool, Vec::with_capacity(16));
+    <f64 as PoolScalar>::pool_release(&mut pool, Vec::with_capacity(19));
+
+    assert_eq!(pool.len(), 1);
+    assert_eq!(pool.retained_capacity_bytes(), 19 * size_of::<f64>());
+    let reused = pool.acquire_with_capacity::<f64>(19);
+    assert_eq!(reused.capacity(), 19);
+    assert!(pool.is_empty());
+    assert_eq!(pool.empty_bin_count(), 0);
+}
+
+#[test]
+fn concurrent_checkout_and_recycle_preserves_accounting() {
+    let pool = BufferPool::new();
+    std::thread::scope(|scope| {
+        for t in 0..4usize {
+            let mut handle = pool.checkout_handle();
+            scope.spawn(move || {
+                for iter in 0..64usize {
+                    let cap = 16 + ((t * 17 + iter * 7) % 128);
+                    let mut buf = handle.acquire_with_capacity::<f64>(cap);
+                    buf.push(cap as f64);
+                    <f64 as PoolScalar>::pool_release(&mut handle, buf);
+                }
+            });
+        }
+    });
+    assert_eq!(pool.empty_bin_count(), 0);
+    assert!(pool.retained_capacity_bytes() <= pool.max_retained_capacity_bytes());
 }
 
 #[test]

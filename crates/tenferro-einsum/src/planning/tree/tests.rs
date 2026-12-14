@@ -946,3 +946,46 @@ fn self_greedy_prefers_connected_pairs_and_breaks_ties_by_index() {
     let pairs = optimize_self_greedy_pairs(&split, &sizes).unwrap();
     assert_eq!(pairs, vec![(0, 1), (2, 3), (4, 5)]);
 }
+
+#[test]
+fn self_greedy_handles_sparse_and_repeated_u32_labels_deterministically() {
+    use crate::EinsumOps;
+    use tenferro_cpu::CpuEngine;
+    use tenferro_tensor::Tensor;
+
+    // Sparse high-bit u32 labels (including u32::MAX and k << 16) plus repeated
+    // diagonal label in operand 0.
+    let a_lbl = 1u32 << 16;
+    let b_lbl = 2u32 << 16;
+    let c_lbl = 3u32 << 16;
+    let d_lbl = u32::MAX;
+    let subs = Subscripts::new(
+        &[&[a_lbl, a_lbl, b_lbl], &[b_lbl, c_lbl], &[c_lbl, d_lbl]],
+        &[a_lbl, d_lbl],
+    );
+    let shapes: [&[usize]; 3] = [&[2, 2, 3], &[3, 4], &[4, 2]];
+    let tree1 = ContractionTree::optimize(&subs, &shapes).unwrap();
+    let tree2 = ContractionTree::optimize(&subs, &shapes).unwrap();
+    assert_eq!(tree1.step_count(), 2);
+    for step in 0..tree1.step_count() {
+        assert_eq!(tree1.step_pair(step), tree2.step_pair(step));
+    }
+
+    // Verify numerical parity with dense 0..4 labels.
+    let sparse_spec = crate::EinsumSubscripts::new(
+        &[&[a_lbl, a_lbl, b_lbl], &[b_lbl, c_lbl], &[c_lbl, d_lbl]],
+        &[a_lbl, d_lbl],
+    );
+    let dense_spec = crate::EinsumSubscripts::new(&[&[0, 0, 1], &[1, 2], &[2, 3]], &[0, 3]);
+    let t0 =
+        Tensor::from_vec_col_major(vec![2, 2, 3], (1..=12).map(|v| v as f64).collect()).unwrap();
+    let t1 = Tensor::from_vec_col_major(vec![3, 4], (1..=12).map(|v| v as f64).collect()).unwrap();
+    let t2 = Tensor::from_vec_col_major(vec![4, 2], (1..=8).map(|v| v as f64).collect()).unwrap();
+    let mut backend = CpuEngine::new(tenferro_cpu::Pool::builder().threads(1).build().unwrap());
+    let sparse_out = [&t0, &t1, &t2].einsum(&sparse_spec, &mut backend).unwrap();
+    let dense_out = [&t0, &t1, &t2].einsum(&dense_spec, &mut backend).unwrap();
+    assert_eq!(
+        sparse_out.as_slice::<f64>().unwrap(),
+        dense_out.as_slice::<f64>().unwrap()
+    );
+}
