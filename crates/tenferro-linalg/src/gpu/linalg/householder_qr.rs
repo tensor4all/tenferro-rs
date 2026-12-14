@@ -691,16 +691,14 @@ where
     T: LinalgScalar + TensorScalar,
 {
     let (m, n, k) = compact_qr_state_dims(packed, coeff, op)?;
-    let input = backend.linalg_slice(
-        packed,
-        &matrix_slice_config(packed.shape(), k, n),
-        "compact QR R",
-    )?;
-    let mut r = backend
-        .linalg_triangular(&input, 0, false, "compact QR R")?
+    // Extract the `k x n` upper-trapezoidal factor directly from `packed`
+    // (`m x n`) in one device pass rather than materializing a sliced copy first.
+    let r = backend.alloc_output(T::dtype(), &[k, n])?;
+    backend.linalg_extract_r(packed, &r, op)?;
+    let mut r = r
         .into_typed::<T>()
         .map_err(|_| Error::Internal("compact QR R changed dtype".into()))?;
-    if options.gauge == QrGauge::PositiveDiagonal {
+    if options.gauge == QrGauge::PositiveDiagonal && k > 0 {
         // One throwaway column keeps both bindings addressable: the phase kernel writes Q and R in
         // one launch, and only R is returned here.
         let q = backend.alloc_output(T::dtype(), &[m, 1])?;

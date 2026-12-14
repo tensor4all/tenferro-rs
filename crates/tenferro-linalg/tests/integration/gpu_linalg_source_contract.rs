@@ -206,6 +206,24 @@ fn compact_householder_forward_q_truncates_reflectors_while_append_keeps_all() {
 }
 
 #[test]
+fn compact_householder_r_extracts_directly_from_packed_without_slicing() {
+    let source = linalg_source();
+    let r_fn = source_section(&source, "fn compact_qr_r_typed", "fn compact_qr_typed");
+    assert!(
+        contains_ignoring_whitespace(r_fn, "backend.linalg_extract_r(packed, &r, op)?;"),
+        "compact_qr_r_typed must extract R directly via linalg_extract_r"
+    );
+    assert!(
+        !r_fn.contains("linalg_slice"),
+        "compact_qr_r_typed must not materialize a sliced intermediate copy"
+    );
+    assert!(
+        !r_fn.contains("linalg_triangular"),
+        "compact_qr_r_typed must not run a second triangular pass after slicing"
+    );
+}
+
+#[test]
 fn qr_options_routes_owned_read_and_typed_surfaces_through_backend_hooks() {
     let backend = read_workspace_source("tenferro-linalg/src/provider.rs");
     assert!(backend.contains("fn qr_with_options_read("));
