@@ -1791,6 +1791,7 @@ host	tenferro-linalg	gpu::linalg::tests::allow_per_matrix_fallback_keeps_todays_
 host	tenferro-linalg	gpu::linalg::tests::require_batched_is_satisfied_by_the_jacobi_batch_route
 host	tenferro-linalg	gpu::linalg::tests::require_batched_refuses_the_per_matrix_loop_and_names_the_capability
 host	tenferro-linalg	gpu::linalg::tests::explicit_driver_overrides_dimension_policy
+host	tenferro-linalg	gpu::linalg::tests::householder_qr::cuda_domain_metadata_check_rejects_foreign_domain_wrong_family_and_host
 host	tenferro-linalg	gpu::linalg::tests::householder_qr::forward_q_reflector_count_covers_prefix_interior_complement_empty_and_zero_rank
 host	tenferro-linalg	gpu::linalg::tests::householder_qr::householder_prefix_truncation_algebra_matches_full_product_f64_and_complex
 gpu	tenferro-linalg	gpu::linalg::tests::xgesvdp::test_cuda_svd_xgesvdp_full_and_economy
@@ -2000,6 +2001,7 @@ gpu	tenferro-linalg::integration	gpu_linalg::empty_square_slogdet_keeps_input_re
 gpu	tenferro-linalg::integration	gpu_linalg::householder_qr::cuda_compact_householder_qr_append_keeps_all_adjoint_reflectors_and_projects_ranges
 gpu	tenferro-linalg::integration	gpu_linalg::householder_qr::cuda_compact_householder_qr_prefix_interior_complement_and_r_f64
 gpu	tenferro-linalg::integration	gpu_linalg::householder_qr::cuda_compact_householder_qr_prefix_interior_complement_and_r_generic_dtypes
+gpu	tenferro-linalg::integration	gpu_linalg::householder_qr::cuda_compact_householder_qr_rejects_foreign_engine_for_empty_and_gauged_q_columns
 gpu	tenferro-linalg::integration	gpu_linalg::svd_auto::cuda_svd_auto_default_pinv_rank_deficient_double_precision
 gpu	tenferro-linalg::integration	gpu_linalg::svd_auto::cuda_svd_auto_keeps_the_accurate_driver_across_per_dtype_boundaries
 gpu	tenferro-linalg::integration	gpu_linalg::svd_auto::cuda_svd_auto_pinv_mask_matches_gesvd_near_cutoff

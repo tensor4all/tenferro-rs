@@ -78,8 +78,8 @@ fn apply_householder_reflectors_typed<T>(
 where
     T: LinalgScalar + TensorScalar,
 {
-    let (m, _, k) = compact_qr_state_dims(packed, coeff, op)?;
-    ensure_device_resident_typed(op, target)?;
+    let (m, _, k) = compact_qr_state_dims(backend, packed, coeff, op)?;
+    ensure_cuda_domain_typed(backend, op, target)?;
     if target.shape().len() != 2 || target.shape()[0] != m {
         return Err(Error::shape_mismatch(
             op,
@@ -606,8 +606,8 @@ pub(super) fn compact_qr_append_typed<T>(
 where
     T: LinalgScalar + TensorScalar,
 {
-    let (m, _, k) = compact_qr_state_dims(packed, coeff, op)?;
-    ensure_device_resident_typed(op, block)?;
+    let (m, _, k) = compact_qr_state_dims(backend, packed, coeff, op)?;
+    ensure_cuda_domain_typed(backend, op, block)?;
     if block.shape().len() != 2 || block.shape()[0] != m {
         return Err(Error::shape_mismatch(
             op,
@@ -622,7 +622,46 @@ where
     concatenate_compact_typed(backend, packed, &transformed, coeff, &trailing_coeff, op)
 }
 
+pub(super) fn ensure_cuda_domain_metadata<T: 'static>(
+    expected_domain: tenferro_tensor::AllocationDomainId,
+    op: &'static str,
+    input: &TypedTensor<T>,
+) -> Result<()> {
+    match input.buffer() {
+        StorageBuffer::Host(_) => Err(Error::runtime_state(
+            op,
+            "expected a CUDA tensor, got a host tensor. \
+             Use upload_tensor() to transfer to GPU before calling GPU ops.",
+        )),
+        StorageBuffer::Backend(buffer) if buffer.backend_family() != "cuda" => {
+            Err(Error::runtime_state(
+                op,
+                format!(
+                    "expected a CUDA tensor, got backend buffer family `{}`",
+                    buffer.backend_family()
+                ),
+            ))
+        }
+        StorageBuffer::Backend(buffer) if buffer.allocation_domain() != Some(expected_domain) => {
+            Err(Error::runtime_state(
+                op,
+                "the tensor belongs to another runtime",
+            ))
+        }
+        StorageBuffer::Backend(_) => Ok(()),
+    }
+}
+
+fn ensure_cuda_domain_typed<T: 'static>(
+    backend: &CudaEngine,
+    op: &'static str,
+    input: &TypedTensor<T>,
+) -> Result<()> {
+    ensure_cuda_domain_metadata(backend.runtime().allocation_domain_id(), op, input)
+}
+
 fn compact_qr_state_dims<T>(
+    backend: &CudaEngine,
     packed: &TypedTensor<T>,
     coeff: &TypedTensor<T>,
     op: &'static str,
@@ -630,8 +669,8 @@ fn compact_qr_state_dims<T>(
 where
     T: LinalgScalar + TensorScalar,
 {
-    ensure_device_resident_typed(op, packed)?;
-    ensure_device_resident_typed(op, coeff)?;
+    ensure_cuda_domain_typed(backend, op, packed)?;
+    ensure_cuda_domain_typed(backend, op, coeff)?;
     if packed.shape().len() != 2 {
         return Err(Error::rank_mismatch(op, 2, packed.shape().len()));
     }
@@ -659,7 +698,7 @@ pub(super) fn compact_qr_q_columns_typed<T>(
 where
     T: LinalgScalar + TensorScalar,
 {
-    let (m, _, k) = compact_qr_state_dims(packed, coeff, op)?;
+    let (m, _, k) = compact_qr_state_dims(backend, packed, coeff, op)?;
     // Full-Q width: columns `k..m` span the orthogonal complement of the
     // input's column space, reached by applying the same compact reflectors to
     // the matching identity columns.
@@ -690,7 +729,7 @@ pub(super) fn compact_qr_r_typed<T>(
 where
     T: LinalgScalar + TensorScalar,
 {
-    let (m, n, k) = compact_qr_state_dims(packed, coeff, op)?;
+    let (m, n, k) = compact_qr_state_dims(backend, packed, coeff, op)?;
     // Extract the `k x n` upper-trapezoidal factor directly from `packed`
     // (`m x n`) in one device pass rather than materializing a sliced copy first.
     let r = backend.alloc_output(T::dtype(), &[k, n])?;

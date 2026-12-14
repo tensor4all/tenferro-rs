@@ -401,3 +401,71 @@ fn cuda_compact_householder_qr_append_keeps_all_adjoint_reflectors_and_projects_
         }
     }
 }
+
+#[test]
+#[ignore = "requires a CUDA GPU"]
+fn cuda_compact_householder_qr_rejects_foreign_engine_for_empty_and_gauged_q_columns() {
+    assert!(gpu_available(), "CUDA test requires an available device");
+    let mut engine_a = gpu_backend();
+    let mut engine_b = gpu_backend();
+    assert_ne!(
+        engine_a.runtime().allocation_domain_id(),
+        engine_b.runtime().allocation_domain_id(),
+        "two opened CudaEngine instances must own distinct allocation domains"
+    );
+
+    let nonempty_a = upload(
+        &engine_a,
+        &tensor_f64(vec![6, 4], sample_f64_data(6, 4, 23)),
+    );
+    let state_a = nonempty_a.householder_qr(&mut engine_a).unwrap();
+
+    for (range, gauge) in [
+        (1..1, QrGauge::PositiveDiagonal),
+        (0..0, QrGauge::PositiveDiagonal),
+        (1..1, QrGauge::Raw),
+        (4..6, QrGauge::PositiveDiagonal),
+    ] {
+        let options = QrOptions::default().gauge(gauge);
+        let err = state_a
+            .q_columns(range.clone(), options, &mut engine_b)
+            .expect_err("foreign engine must be rejected before empty/gauged shortcuts");
+        assert!(
+            matches!(err, Error::RuntimeState { .. }),
+            "expected RuntimeState for foreign q_columns({range:?}, {gauge:?}), got {err:?}"
+        );
+        // Same request on the owning engine still succeeds.
+        let ok = state_a
+            .q_columns(range.clone(), options, &mut engine_a)
+            .unwrap();
+        assert_eq!(ok.shape(), &[6, range.end - range.start]);
+    }
+
+    let err_r = state_a
+        .r(
+            QrOptions::default().gauge(QrGauge::PositiveDiagonal),
+            &mut engine_b,
+        )
+        .expect_err("foreign engine must be rejected by r()");
+    assert!(
+        matches!(err_r, Error::RuntimeState { .. }),
+        "expected RuntimeState for foreign r(), got {err_r:?}"
+    );
+
+    // Zero-rank (k == 0) compact state must also reject a foreign engine.
+    let zero_col_a = upload(&engine_a, &tensor_f64(vec![3, 0], vec![]));
+    let zero_state_a = zero_col_a.householder_qr(&mut engine_a).unwrap();
+    for options in [
+        QrOptions::default(),
+        QrOptions::default().gauge(QrGauge::PositiveDiagonal),
+    ] {
+        let err_q = zero_state_a
+            .q_columns(0..2, options, &mut engine_b)
+            .expect_err("foreign engine must be rejected for k == 0 q_columns");
+        assert!(matches!(err_q, Error::RuntimeState { .. }));
+        let err_r = zero_state_a
+            .r(options, &mut engine_b)
+            .expect_err("foreign engine must be rejected for k == 0 r");
+        assert!(matches!(err_r, Error::RuntimeState { .. }));
+    }
+}

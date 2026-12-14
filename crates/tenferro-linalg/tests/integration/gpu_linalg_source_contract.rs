@@ -158,6 +158,7 @@ fn compact_householder_forward_q_truncates_reflectors_while_append_keeps_all() {
         "fn compact_qr_r_typed",
     );
     for needle in [
+        "let (m, _, k) = compact_qr_state_dims(backend, packed, coeff, op)?;",
         "let reflector_count = forward_q_reflector_count(k, end);",
         "apply_householder_reflectors_typed(backend, packed, coeff, reflector_count, &mut q, false, op)?;",
         "if options.gauge == QrGauge::PositiveDiagonal && start < k && start < end",
@@ -167,6 +168,27 @@ fn compact_householder_forward_q_truncates_reflectors_while_append_keeps_all() {
         assert!(
             contains_ignoring_whitespace(q_cols, needle),
             "compact_qr_q_columns_typed must truncate forward reflectors and preserve gauge: missing {needle}"
+        );
+    }
+    assert_before(
+        q_cols,
+        "compact_qr_state_dims(backend, packed, coeff, op)?;",
+        "initialize_q_columns_typed",
+    );
+
+    let state_dims = source_section(
+        &source,
+        "fn ensure_cuda_domain_metadata",
+        "fn compact_qr_q_columns_typed",
+    );
+    for needle in [
+        "buffer.allocation_domain() != Some(expected_domain)",
+        "ensure_cuda_domain_typed(backend, op, packed)?;",
+        "ensure_cuda_domain_typed(backend, op, coeff)?;",
+    ] {
+        assert!(
+            contains_ignoring_whitespace(state_dims, needle),
+            "compact_qr_state_dims must validate CUDA allocation domain metadata: missing {needle}"
         );
     }
 

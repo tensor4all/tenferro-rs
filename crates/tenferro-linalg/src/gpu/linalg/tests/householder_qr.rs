@@ -6,7 +6,7 @@
 //! `faer::Mat` matrix operations (no handwritten scalar contraction loops), not
 //! the CUDA execution path.
 
-use super::super::forward_q_reflector_count;
+use super::super::{ensure_cuda_domain_metadata, forward_q_reflector_count};
 use faer::Mat;
 use num_complex::Complex64;
 
@@ -566,4 +566,86 @@ fn householder_prefix_truncation_algebra_matches_full_product_f64_and_complex() 
             );
         }
     }
+}
+
+#[derive(Debug)]
+struct StubBackendStorage {
+    family: &'static str,
+    len: usize,
+    domain: Option<tenferro_tensor::AllocationDomainId>,
+    allocation_id: Option<tenferro_tensor::AllocationId>,
+}
+
+impl tenferro_tensor::BackendStorage<f64> for StubBackendStorage {
+    fn backend_family(&self) -> &'static str {
+        self.family
+    }
+
+    fn len(&self) -> usize {
+        self.len
+    }
+
+    fn allocation_domain(&self) -> Option<tenferro_tensor::AllocationDomainId> {
+        self.domain
+    }
+
+    fn allocation_id(&self) -> Option<tenferro_tensor::AllocationId> {
+        self.allocation_id
+    }
+
+    fn as_any(&self) -> &dyn std::any::Any {
+        self
+    }
+}
+
+fn stub_backend_tensor(
+    family: &'static str,
+    domain: Option<tenferro_tensor::AllocationDomainId>,
+) -> tenferro_tensor::TypedTensor<f64> {
+    let storage = StubBackendStorage {
+        family,
+        len: 4,
+        domain,
+        allocation_id: Some(tenferro_tensor::AllocationId::from_backend_id(1)),
+    };
+    tenferro_tensor::TypedTensor::<f64, tenferro_tensor::DynRank, tenferro_tensor::Gpu>::from_backend_buffer_col_major(
+        vec![2, 2],
+        tenferro_tensor::StorageBuffer::Backend(Box::new(storage)),
+        tenferro_tensor::Placement::default(),
+    )
+    .expect("stub backend tensor")
+    .into_dynamic()
+}
+
+#[test]
+fn cuda_domain_metadata_check_rejects_foreign_domain_wrong_family_and_host() {
+    let domain_a = tenferro_tensor::AllocationDomainId::fresh();
+    let domain_b = tenferro_tensor::AllocationDomainId::fresh();
+    assert_ne!(domain_a, domain_b);
+
+    let matching = stub_backend_tensor("cuda", Some(domain_a));
+    ensure_cuda_domain_metadata(domain_a, "householder_qr_q_columns", &matching)
+        .expect("matching CUDA allocation domain should pass");
+
+    let foreign = stub_backend_tensor("cuda", Some(domain_a));
+    let err = ensure_cuda_domain_metadata(domain_b, "householder_qr_q_columns", &foreign)
+        .expect_err("foreign CUDA allocation domain must be rejected");
+    assert!(
+        matches!(err, tenferro_tensor::Error::RuntimeState { .. }),
+        "expected RuntimeState for foreign domain, got {err:?}"
+    );
+    assert!(
+        err.to_string().contains("another runtime"),
+        "unexpected foreign-domain error message: {err}"
+    );
+
+    let wrong_family = stub_backend_tensor("metal", Some(domain_a));
+    let err = ensure_cuda_domain_metadata(domain_a, "householder_qr_q_columns", &wrong_family)
+        .expect_err("non-CUDA backend family must be rejected");
+    assert!(matches!(err, tenferro_tensor::Error::RuntimeState { .. }));
+
+    let host = tenferro_tensor::TypedTensor::from_vec_col_major(vec![2, 2], vec![1.0; 4]).unwrap();
+    let err = ensure_cuda_domain_metadata(domain_a, "householder_qr_q_columns", &host)
+        .expect_err("host tensor must be rejected");
+    assert!(matches!(err, tenferro_tensor::Error::RuntimeState { .. }));
 }
