@@ -128,7 +128,7 @@ checksum = "37b2a672a2cb129a2e41c10b1224bb368f9f37a2b16b612598138befd7b37eb5"
 
 [[package]]
 name = "cbrng"
-version = "0.13.0"
+version = "0.14.0"
 
 [[package]]
 name = "cc"
@@ -1942,7 +1942,7 @@ dependencies = [
 
 [[package]]
 name = "tenferro-ad"
-version = "0.13.0"
+version = "0.14.0"
 dependencies = [
  "computegraph",
  "criterion",
@@ -1977,11 +1977,11 @@ dependencies = [
 
 [[package]]
 name = "tenferro-core-ops"
-version = "0.13.0"
+version = "0.14.0"
 
 [[package]]
 name = "tenferro-cpu"
-version = "0.13.0"
+version = "0.14.0"
 dependencies = [
  "colmat",
  "cpueinsum",
@@ -2007,7 +2007,7 @@ dependencies = [
 
 [[package]]
 name = "tenferro-cpu-basic"
-version = "0.13.0"
+version = "0.14.0"
 dependencies = [
  "num-complex",
  "num-traits",
@@ -2018,7 +2018,7 @@ dependencies = [
 
 [[package]]
 name = "tenferro-cpu-fused"
-version = "0.13.0"
+version = "0.14.0"
 dependencies = [
  "criterion",
  "num-complex",
@@ -2044,7 +2044,7 @@ dependencies = [
 
 [[package]]
 name = "tenferro-einsum"
-version = "0.13.0"
+version = "0.14.0"
 dependencies = [
  "computegraph",
  "cpueinsum",
@@ -2088,7 +2088,7 @@ dependencies = [
 
 [[package]]
 name = "tenferro-fft"
-version = "0.13.0"
+version = "0.14.0"
 dependencies = [
  "computegraph",
  "criterion",
@@ -2109,7 +2109,7 @@ dependencies = [
 
 [[package]]
 name = "tenferro-gpu"
-version = "0.13.0"
+version = "0.14.0"
 dependencies = [
  "criterion",
  "cudarc",
@@ -2143,7 +2143,7 @@ dependencies = [
 
 [[package]]
 name = "tenferro-internal-cpu-kernels"
-version = "0.13.0"
+version = "0.14.0"
 dependencies = [
  "num-complex",
  "num-traits",
@@ -2157,7 +2157,7 @@ dependencies = [
 
 [[package]]
 name = "tenferro-internal-extension-macros"
-version = "0.13.0"
+version = "0.14.0"
 dependencies = [
  "proc-macro2",
  "quote",
@@ -2167,7 +2167,7 @@ dependencies = [
 
 [[package]]
 name = "tenferro-internal-ops"
-version = "0.13.0"
+version = "0.14.0"
 dependencies = [
  "computegraph",
  "num-complex",
@@ -2179,7 +2179,7 @@ dependencies = [
 
 [[package]]
 name = "tenferro-linalg"
-version = "0.13.0"
+version = "0.14.0"
 dependencies = [
  "colmat",
  "computegraph",
@@ -2225,7 +2225,7 @@ dependencies = [
 
 [[package]]
 name = "tenferro-runtime"
-version = "0.13.0"
+version = "0.14.0"
 dependencies = [
  "computegraph",
  "criterion",
@@ -2266,7 +2266,7 @@ dependencies = [
 
 [[package]]
 name = "tenferro-tensor"
-version = "0.13.0"
+version = "0.14.0"
 dependencies = [
  "criterion",
  "num-complex",
@@ -2280,7 +2280,7 @@ dependencies = [
 
 [[package]]
 name = "tenferro-tensor-core"
-version = "0.13.0"
+version = "0.14.0"
 dependencies = [
  "num-complex",
  "strided-view",
@@ -2290,7 +2290,7 @@ dependencies = [
 
 [[package]]
 name = "tenferro-tutorial-code"
-version = "0.13.0"
+version = "0.14.0"
 dependencies = [
  "colmat",
  "ndarray",
@@ -2311,7 +2311,7 @@ dependencies = [
 
 [[package]]
 name = "tenferro-xla"
-version = "0.13.0"
+version = "0.14.0"
 dependencies = [
  "computegraph",
  "libloading 0.8.9",

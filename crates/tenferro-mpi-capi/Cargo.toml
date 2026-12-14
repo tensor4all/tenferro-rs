@@ -26,7 +26,7 @@ test-hooks = ["runtime"]
 
 [dependencies]
 tenferro-mpi = { path = "../tenferro-mpi", version = "0.1.0", features = ["runtime"], optional = true }
-tenferro-tensor = { path = "../tenferro-tensor", version = "0.13.0", default-features = false, optional = true }
+tenferro-tensor = { path = "../tenferro-tensor", version = "0.14.0", default-features = false, optional = true }
 
 [[test]]
 name = "capi_two_rank"
