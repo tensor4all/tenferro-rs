@@ -1014,14 +1014,16 @@ impl Cutensor {
         )
     }
 
-    /// Execute one allocating contraction, borrowing the plan's workspace **before** invoking
-    /// `alloc_output` to allocate the destination buffer (#2998, #3030).
+    /// Execute one allocating contraction, ordering workspace borrow and `alloc_output`
+    /// largest-first (#2998, #3030).
     ///
-    /// Reordering workspace borrow ahead of destination allocation avoids leaving a front-split
-    /// hole just shy of a slightly-larger cuTENSOR workspace (such as an `8 GiB` output next to
-    /// an `8 GiB + 32 KiB` workspace), which would otherwise force the caching allocator to
-    /// extend a segment. The borrowed workspace is released on every exit path (success or error),
-    /// while the allocated destination buffer is returned on success.
+    /// When `workspace_bytes > output_bytes` (e.g. `8 GiB + 32 KiB` workspace next to an `8 GiB`
+    /// output), borrowing the workspace first avoids front-splitting a bounded hole just shy of
+    /// the workspace. When `workspace_bytes <= output_bytes` (e.g. `32 MiB` workspace next to an
+    /// `8 GiB` output), allocating the destination first prevents the small transient workspace
+    /// from landing at the head of a large free gap and shifting the long-lived output off offset
+    /// zero. The borrowed workspace is released on every exit path (success or error), while the
+    /// allocated destination buffer is returned on success.
     ///
     /// # Panics
     ///
@@ -1054,9 +1056,10 @@ impl Cutensor {
             let runtime = &this.runtime;
             let (a, b) = (request.a.buffer, request.b.buffer);
             let c_is_d = request.c_is_d;
-            workspace::run_with_workspace_then_output(
+            workspace::run_with_workspace_and_output(
                 &mut RuntimePool(runtime),
                 prepared.workspace_bytes,
+                request.output_bytes,
                 || alloc_output(runtime),
                 |workspace, output| {
                     launch_contraction(

@@ -5,16 +5,19 @@
 //! -> `tenferro-einsum` `einsum_read_subscripts` / `einsum_subscripts` -> the binary shortcut or
 //! the tree's `binary_contract` -> [`tenferro_tensor::TensorDot::dot_general_read`]). Its chain is
 //! `CudaEngine::dot_general_read` -> `dot_general_allocating` -> `submit_dot_allocating` ->
-//! `Cutensor::contract_allocating` -> `workspace::run_with_workspace_then_output` ->
-//! `run_with_workspace`, and the output must be allocated only inside the workspace scope.
+//! `Cutensor::contract_allocating` -> `workspace::run_with_workspace_and_output` ->
+//! `run_with_workspace`, and `run_with_workspace_and_output` allocates whichever of workspace or
+//! output is larger first (workspace first when `workspace_bytes > output_bytes`, output first
+//! otherwise).
 //!
 //! A host cannot open a CUDA engine, so the test reads the chain where it is written: each link
-//! must call the next one, and no link may allocate the destination before the workspace is
-//! taken. Reverting any link to output-first fails it: a pre-allocated output handed to
-//! `submit_dot`, an `alloc_tensor` before `contract_allocating`, `alloc_output` before
-//! `run_with_workspace_then_output`, or `alloc_output` before `pool.take`. The helper's run-time
-//! order is asserted separately by `cuda::cutensor::workspace::tests::
-//! workspace_is_borrowed_before_output_allocation_and_released_on_every_exit_path`.
+//! must call the next one, and no link outside `run_with_workspace_and_output` may allocate the
+//! destination before the helper chooses the largest-first order. Reverting any link fails it: a
+//! pre-allocated output handed to `submit_dot`, an `alloc_tensor` before `contract_allocating`,
+//! `alloc_output` before `run_with_workspace_and_output`, or missing the largest-first branch.
+//! The helper's run-time order is asserted separately by `cuda::cutensor::workspace::tests::
+//! workspace_is_borrowed_before_output_allocation_and_released_on_every_exit_path` and
+//! `small_workspace_reserves_large_output_first_avoiding_gap_offset`.
 
 const STRUCTURAL: &str = include_str!("../../structural.rs");
 const CUTENSOR: &str = include_str!("../../cutensor.rs");
@@ -73,7 +76,7 @@ fn dot_general_read_borrows_the_cutensor_workspace_before_allocating_its_output(
     for allocation in ALLOCATIONS {
         assert!(
             !read.contains(allocation),
-            "`dot_general_read` allocates (`{allocation}`) before the workspace is taken"
+            "`dot_general_read` allocates (`{allocation}`) before `contract_allocating`"
         );
     }
 
@@ -87,7 +90,7 @@ fn dot_general_read_borrows_the_cutensor_workspace_before_allocating_its_output(
     for allocation in ALLOCATIONS {
         assert!(
             !allocating.contains(allocation),
-            "`dot_general_allocating` allocates (`{allocation}`) before the workspace is taken"
+            "`dot_general_allocating` allocates (`{allocation}`) before `contract_allocating`"
         );
     }
 
@@ -107,7 +110,7 @@ fn dot_general_read_borrows_the_cutensor_workspace_before_allocating_its_output(
             assert!(
                 before[line_start..at].trim_start().starts_with("return "),
                 "`submit_dot_allocating` allocates (`{allocation}`) before \
-                 `contract_allocating` takes the workspace"
+                 `contract_allocating` orders workspace and output"
             );
         }
     }
@@ -119,11 +122,11 @@ fn dot_general_read_borrows_the_cutensor_workspace_before_allocating_its_output(
     );
 
     // 4. `contract_allocating` calls its `alloc_output` only from inside
-    //    `run_with_workspace_then_output`.
+    //    `run_with_workspace_and_output`.
     let cutensor = body_of(CUTENSOR, "    pub(crate) fn contract_allocating<E>(\n");
     let scope = position(
         &cutensor,
-        "workspace::run_with_workspace_then_output(",
+        "workspace::run_with_workspace_and_output(",
         "`Cutensor::contract_allocating`",
     );
     let calls: Vec<usize> = cutensor
@@ -133,29 +136,48 @@ fn dot_general_read_borrows_the_cutensor_workspace_before_allocating_its_output(
     assert_eq!(
         calls.len(),
         1,
-        "`contract_allocating` calls `alloc_output` outside the workspace scope"
+        "`contract_allocating` calls `alloc_output` outside the largest-first helper"
     );
     assert!(
         calls[0] > scope,
-        "`contract_allocating` allocates the output before borrowing the workspace"
+        "`contract_allocating` allocates the output before calling `run_with_workspace_and_output`"
     );
 
-    // 5. The helper takes the workspace, then allocates the output inside the borrowed scope,
-    //    and `run_with_workspace` takes from the pool before it runs that scope.
-    let then_output = body_of(WORKSPACE, "pub(crate) fn run_with_workspace_then_output<");
+    // 5. The helper chooses largest-first: `if workspace_bytes > output_bytes` borrows the
+    //    workspace before `alloc_output()`, while the `else` branch allocates the output before
+    //    borrowing the smaller workspace.
+    let helper = body_of(WORKSPACE, "pub(crate) fn run_with_workspace_and_output<");
+    let branch = position(
+        &helper,
+        "if workspace_bytes > output_bytes",
+        "`run_with_workspace_and_output`",
+    );
+    let else_pos = position(&helper, "} else {", "`run_with_workspace_and_output`");
+    assert!(
+        branch < else_pos,
+        "`run_with_workspace_and_output` must branch on `workspace_bytes > output_bytes`"
+    );
+    let ws_first = &helper[branch..else_pos];
     let borrow = position(
-        &then_output,
+        ws_first,
         "run_with_workspace(pool, workspace_bytes,",
-        "`run_with_workspace_then_output`",
+        "workspace-first branch",
     );
-    let output = position(
-        &then_output,
-        "alloc_output()",
-        "`run_with_workspace_then_output`",
-    );
+    let output = position(ws_first, "alloc_output()", "workspace-first branch");
     assert!(
         borrow < output,
-        "`run_with_workspace_then_output` allocates the output before borrowing the workspace"
+        "workspace-first branch allocates the output before borrowing the workspace"
+    );
+    let out_first = &helper[else_pos..];
+    let out_alloc = position(out_first, "alloc_output()", "output-first branch");
+    let out_borrow = position(
+        out_first,
+        "run_with_workspace(pool, workspace_bytes,",
+        "output-first branch",
+    );
+    assert!(
+        out_alloc < out_borrow,
+        "output-first branch borrows the workspace before allocating the output"
     );
     let with_workspace = body_of(WORKSPACE, "pub(crate) fn run_with_workspace<");
     let take = position(&with_workspace, "pool.take(bytes)?", "`run_with_workspace`");
