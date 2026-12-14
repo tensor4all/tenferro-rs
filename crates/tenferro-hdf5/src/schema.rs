@@ -125,28 +125,33 @@ fn text_value(value: &str) -> Result<VarLenUnicode, Error> {
         })
 }
 
-fn write_text(ds: &Dataset, name: &'static str, value: &str) -> Result<(), Error> {
+fn write_text(
+    ds: &Dataset,
+    name: &'static str,
+    value: &str,
+    op: &'static str,
+) -> Result<(), Error> {
     let attr = ds
         .new_attr::<VarLenUnicode>()
         .shape(())
         .create(name)
-        .map_err(hdf5_err("write_typed"))?;
-    attr.write_scalar(&text_value(value)?)
-        .map_err(hdf5_err("write_typed"))
+        .map_err(hdf5_err(op))?;
+    attr.write_scalar(&text_value(value)?).map_err(hdf5_err(op))
 }
 
-/// Write the three schema attributes of a freshly created dataset.
-pub(crate) fn write_attributes(ds: &Dataset, dtype: DType) -> Result<(), Error> {
-    write_text(ds, TYPE_ATTR, SCHEMA_TYPE)?;
+/// Write the three schema attributes of a freshly created dataset; HDF5
+/// errors are tagged with the caller's `op`.
+pub(crate) fn write_attributes(ds: &Dataset, dtype: DType, op: &'static str) -> Result<(), Error> {
+    write_text(ds, TYPE_ATTR, SCHEMA_TYPE, op)?;
     let version = ds
         .new_attr::<i64>()
         .shape(())
         .create(VERSION_ATTR)
-        .map_err(hdf5_err("write_typed"))?;
+        .map_err(hdf5_err(op))?;
     version
         .write_scalar(&SCHEMA_VERSION)
-        .map_err(hdf5_err("write_typed"))?;
-    write_text(ds, DTYPE_ATTR, dtype_name(dtype)?)
+        .map_err(hdf5_err(op))?;
+    write_text(ds, DTYPE_ATTR, dtype_name(dtype)?, op)
 }
 
 /// Reject an attribute whose dataspace is not one scalar element.

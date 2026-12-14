@@ -559,6 +559,168 @@ mod hyperslab {
     }
 
     #[test]
+    fn read_into_refuses_out_of_range_and_rank_mismatched_boxes() {
+        let (_dir, _file, group) = fixture();
+        seeded(&group);
+        let mut storage = [-1.0_f64; 4];
+        let mut destination = TypedTensorViewMut::from_col_major(&[2, 2], &mut storage).unwrap();
+        for offset in [vec![2, 0], vec![0, 1], vec![usize::MAX, 0]] {
+            let error = read_hyperslab_into(&group, "a", &offset, &mut destination).unwrap_err();
+            assert!(
+                matches!(&error, Error::HyperslabOutOfBounds { offset: o, count, shape }
+                    if *o == offset && *count == vec![2, 2] && *shape == vec![3, 2]),
+                "{error:?}"
+            );
+        }
+        let error = read_hyperslab_into(&group, "a", &[0], &mut destination).unwrap_err();
+        assert!(
+            matches!(
+                error,
+                Error::HyperslabRankMismatch {
+                    expected: 2,
+                    actual: 1
+                }
+            ),
+            "{error:?}"
+        );
+        let mut storage3 = [-1.0_f64; 1];
+        let mut rank3 = TypedTensorViewMut::from_col_major(&[1, 1, 1], &mut storage3).unwrap();
+        let error = read_hyperslab_into(&group, "a", &[0, 0], &mut rank3).unwrap_err();
+        assert!(
+            matches!(
+                error,
+                Error::HyperslabRankMismatch {
+                    expected: 2,
+                    actual: 3
+                }
+            ),
+            "{error:?}"
+        );
+        assert_eq!(storage, [-1.0; 4], "a rejected read wrote the destination");
+        assert_eq!(storage3, [-1.0; 1], "a rejected read wrote the destination");
+    }
+
+    #[test]
+    fn rank_zero_boxes_take_an_empty_offset_only() {
+        let (_dir, _file, group) = fixture();
+        create_dataset::<f64>(&group, "s", &[], &CreateOptions::default()).unwrap();
+        let scalar =
+            TypedTensor::<f64, DynRank, Host>::from_host_vec_col_major(vec![], vec![7.5]).unwrap();
+        write_hyperslab(&group, "s", &[], scalar.as_view()).unwrap();
+
+        let mut storage = [0.0_f64; 1];
+        let mut destination = TypedTensorViewMut::from_col_major(&[], &mut storage).unwrap();
+        read_hyperslab_into(&group, "s", &[], &mut destination).unwrap();
+        assert_eq!(storage, [7.5]);
+
+        let mut storage = [0.0_f64; 1];
+        let mut destination = TypedTensorViewMut::from_col_major(&[], &mut storage).unwrap();
+        let error = read_hyperslab_into(&group, "s", &[0], &mut destination).unwrap_err();
+        assert!(
+            matches!(
+                error,
+                Error::HyperslabRankMismatch {
+                    expected: 0,
+                    actual: 1
+                }
+            ),
+            "{error:?}"
+        );
+        assert_eq!(storage, [0.0]);
+        let error = write_hyperslab(&group, "s", &[0], scalar.as_view()).unwrap_err();
+        assert!(
+            matches!(error, Error::HyperslabRankMismatch { expected: 0, .. }),
+            "{error:?}"
+        );
+    }
+
+    #[test]
+    fn empty_boxes_may_touch_the_edge_but_not_pass_it() {
+        let (_dir, _file, group) = fixture();
+        seeded(&group);
+        // Inside: an empty box whose offset equals the extent, and one with a
+        // zero count in only one axis.
+        for (offset, count) in [(vec![3, 0], vec![0, 0]), (vec![0, 2], vec![1, 0])] {
+            write_hyperslab(&group, "a", &offset, f64_tensor(count.clone(), 0).as_view()).unwrap();
+            let read: TypedTensor<f64, DynRank, Host> =
+                read_hyperslab(&group, "a", &offset, &count, &ReadOptions::default()).unwrap();
+            assert_eq!(read.shape(), count.as_slice());
+            let mut storage: [f64; 0] = [];
+            let mut destination = TypedTensorViewMut::from_col_major(&count, &mut storage).unwrap();
+            read_hyperslab_into(&group, "a", &offset, &mut destination).unwrap();
+        }
+        // Past the edge: still refused although nothing would be transferred.
+        for (offset, count) in [(vec![4, 0], vec![0, 0]), (vec![0, 3], vec![1, 0])] {
+            let error = write_box(&group, &offset, count.clone());
+            assert!(
+                matches!(&error, Error::HyperslabOutOfBounds { offset: o, .. } if *o == offset),
+                "{error:?}"
+            );
+            let error = read_hyperslab::<f64, DynRank>(
+                &group,
+                "a",
+                &offset,
+                &count,
+                &ReadOptions::default(),
+            )
+            .unwrap_err();
+            assert!(
+                matches!(error, Error::HyperslabOutOfBounds { .. }),
+                "{error:?}"
+            );
+            let mut storage: [f64; 0] = [];
+            let mut destination = TypedTensorViewMut::from_col_major(&count, &mut storage).unwrap();
+            let error = read_hyperslab_into(&group, "a", &offset, &mut destination).unwrap_err();
+            assert!(
+                matches!(error, Error::HyperslabOutOfBounds { .. }),
+                "{error:?}"
+            );
+        }
+        assert_unchanged(&group);
+    }
+
+    /// An HDF5 failure part-way through a `bool` read must not leave the bytes of
+    /// the chunks read before it in the caller's storage: the whole region is
+    /// reset to `false`, as for a rejected byte.
+    #[test]
+    fn a_bool_read_failing_part_way_resets_the_destination() {
+        use std::io::{Seek, SeekFrom, Write};
+
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("tensors.h5");
+        let addr = {
+            let file = hdf5::File::create(&path).unwrap();
+            let group = file.create_group("tensors").unwrap();
+            let options = CreateOptions::default().chunk(vec![4]).deflate(6);
+            let dataset = create_dataset::<bool>(&group, "b", &[8], &options).unwrap();
+            let ones =
+                TypedTensor::<bool, DynRank, Host>::from_host_vec_col_major(vec![8], vec![true; 8])
+                    .unwrap();
+            write_hyperslab(&group, "b", &[0], ones.as_view()).unwrap();
+            let chunks = dataset.num_chunks().unwrap();
+            let last = (0..chunks)
+                .map(|index| dataset.chunk_info(index).unwrap())
+                .find(|info| info.offset == [4])
+                .unwrap();
+            (last.addr, last.size)
+        };
+        // Overwrite the compressed second chunk, so inflating it fails after
+        // the first chunk has already been delivered.
+        let mut raw = std::fs::OpenOptions::new().write(true).open(&path).unwrap();
+        raw.seek(SeekFrom::Start(addr.0)).unwrap();
+        raw.write_all(&vec![0xFF; addr.1 as usize]).unwrap();
+        drop(raw);
+
+        let file = hdf5::File::open(&path).unwrap();
+        let group = file.group("tensors").unwrap();
+        let mut storage = [false; 8];
+        let mut destination = TypedTensorViewMut::from_col_major(&[8], &mut storage).unwrap();
+        let error = read_hyperslab_into(&group, "b", &[0], &mut destination).unwrap_err();
+        assert!(matches!(error, Error::Hdf5 { .. }), "{error:?}");
+        assert_eq!(storage, [false; 8], "bytes of the failed read survived");
+    }
+
+    #[test]
     fn dtype_mismatches_are_rejected() {
         let (_dir, _file, group) = fixture();
         seeded(&group);

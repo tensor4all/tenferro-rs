@@ -164,7 +164,7 @@ where
         .shape(schema::file_extents(shape))
         .create(name)
         .map_err(schema::hdf5_err(OP))?;
-    if let Err(error) = schema::write_attributes(&dataset, dtype) {
+    if let Err(error) = schema::write_attributes(&dataset, dtype, OP) {
         let _ = group.unlink(name);
         return Err(error);
     }
@@ -502,7 +502,10 @@ where
     if elements == 0 {
         return Ok(());
     }
-    let Some(region) = storage.get_mut(start..start + elements) else {
+    let Some(region) = start
+        .checked_add(elements)
+        .and_then(|end| storage.get_mut(start..end))
+    else {
         return Err(Error::NotCompact {
             shape: count,
             strides: destination.strides().to_vec(),
@@ -512,25 +515,52 @@ where
     let reader = dataset.as_reader();
     if TypeId::of::<T>() == TypeId::of::<bool>() {
         // SAFETY: `T` is `bool` (checked above), which has the size and
-        // alignment of `i8`. The `i8` view is the only access to `region` until
-        // every byte has been validated as 0 or 1, or the whole region has been
-        // reset to 0 (`false`), so no invalid `bool` is ever read.
+        // alignment of `i8`. The `i8` view, held by `guard`, is the only access
+        // to `region` until every byte has been validated as 0 or 1. On every
+        // other exit (an HDF5 error part-way through the read, a rejected byte,
+        // or an unwind) the guard resets the whole region to 0 (`false`) when
+        // it drops, so no invalid `bool` is ever read.
         let bytes = unsafe {
             core::slice::from_raw_parts_mut(region.as_mut_ptr().cast::<i8>(), region.len())
         };
+        let mut guard = ZeroOnDrop(Some(bytes));
+        let bytes = guard.bytes();
         reader
             .read_slice_into_raw::<i8, _>(selection, bytes)
             .map_err(schema::hdf5_err(OP))?;
-        if let Err(error) = validate_bools(bytes) {
-            bytes.fill(0);
-            return Err(error);
-        }
+        validate_bools(bytes)?;
+        guard.disarm();
         return Ok(());
     }
     reader
         .read_slice_into_raw::<T, _>(selection, region)
         .map_err(schema::hdf5_err(OP))?;
     Ok(())
+}
+
+/// Resets bytes read into a caller's `bool` storage to 0 (`false`) when it drops
+/// still armed, so an early return or an unwind before validation cannot leave a
+/// byte other than 0 or 1 behind.
+struct ZeroOnDrop<'a>(Option<&'a mut [i8]>);
+
+impl ZeroOnDrop<'_> {
+    /// The guarded bytes; only `None` after `disarm`, which consumes the guard.
+    fn bytes(&mut self) -> &mut [i8] {
+        self.0.as_deref_mut().unwrap_or_default()
+    }
+
+    /// Keep the bytes: every one has been validated as 0 or 1.
+    fn disarm(mut self) {
+        self.0 = None;
+    }
+}
+
+impl Drop for ZeroOnDrop<'_> {
+    fn drop(&mut self) {
+        if let Some(bytes) = self.0.as_deref_mut() {
+            bytes.fill(0);
+        }
+    }
 }
 
 /// Checks and payload read shared by the typed and the dtype-erased new-tensor reads.

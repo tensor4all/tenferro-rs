@@ -219,19 +219,18 @@ fn chunking_and_filters_are_stored_reversed_and_round_trip() {
         .deflate(4);
     let dataset = create_dataset::<f64>(&group, "a", &[6, 5], &options).unwrap();
     assert_eq!(dataset.chunk(), Some(vec![2, 4]));
+    // Shuffle must run before deflate: it groups the bytes that deflate then
+    // compresses, so the pipeline order is part of the contract.
     let filters = dataset.filters();
-    assert!(
+    let position = |wanted: fn(&hdf5::filters::Filter) -> bool| {
         filters
             .iter()
-            .any(|filter| matches!(filter, hdf5::filters::Filter::Shuffle)),
-        "{filters:?}"
-    );
-    assert!(
-        filters
-            .iter()
-            .any(|filter| matches!(filter, hdf5::filters::Filter::Deflate(4))),
-        "{filters:?}"
-    );
+            .position(wanted)
+            .unwrap_or_else(|| panic!("{filters:?}"))
+    };
+    let shuffle = position(|filter| matches!(filter, hdf5::filters::Filter::Shuffle));
+    let deflate = position(|filter| matches!(filter, hdf5::filters::Filter::Deflate(4)));
+    assert!(shuffle < deflate, "{filters:?}");
 
     let values: Vec<f64> = (0..30).map(|i| i as f64 * 0.5).collect();
     for (offset, count) in tiles(&[6, 5], &[4, 2]) {
