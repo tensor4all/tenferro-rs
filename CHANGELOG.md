@@ -4,7 +4,7 @@ All notable changes to the `tenferro-*` crates are recorded here. The format
 follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project
 follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [0.14.0] - Unreleased
+## [0.14.0] - 2026-12-14
 
 ### Breaking changes
 
@@ -51,7 +51,7 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   sharing a process with PyTorch, drop unused buffers and call
   `engine.runtime().trim_pool(0)?` or opt out with
   `TENFERRO_CUDA_ALLOCATOR=pool`.
-  - A100 acceptance at `f586b9efa` (Slurm job 11598, `n30m14` `complex64`): peak 27,073 MiB (14 MiB idle; gate 29,184 MiB), steady runs 2/3 0.719/0.715 s (gate 0.92 s), 0.81× torch native, fidelity within 1e-12.
+  - A100 acceptance at `f586b9efa` (`n30m14` `complex64`): peak 27,073 MiB (14 MiB idle; gate 29,184 MiB), steady runs 2/3 0.719/0.715 s (gate 0.92 s), 0.81× torch native, fidelity within 1e-12.
 - **Largest-first cuTENSOR workspace/output allocation order** (#3085, #3096,
   #3030; `968134436`): `workspace::run_with_workspace_and_output` allocates
   largest-first — output first when `workspace_bytes <= output_bytes`, workspace
