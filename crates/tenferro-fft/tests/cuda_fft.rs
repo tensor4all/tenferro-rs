@@ -9,6 +9,8 @@ mod concrete;
 #[cfg(feature = "autodiff")]
 #[path = "cuda_fft/eager.rs"]
 mod eager;
+#[path = "cuda_fft/in_place.rs"]
+mod in_place;
 #[path = "cuda_fft/traced.rs"]
 mod traced;
 #[path = "cuda_fft/validation.rs"]

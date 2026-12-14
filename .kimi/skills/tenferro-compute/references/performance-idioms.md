@@ -20,12 +20,14 @@ a full same-placement gather and are outside this guarantee. See the
 for cache limits, layout and CUDA behavior. Eager and traced calls retain their
 existing allocation behavior.
 
-To transform a compact complex CPU buffer you own (a grid or a slice of a
+To transform a compact complex CPU or CUDA buffer you own (a grid or a slice of a
 larger allocation), use `FftExecutor::fftn_in_place` / `ifftn_in_place` (or the
 one-axis `fft_in_place` / `ifft_in_place`) on a `TensorWrite`. They keep no
-full-size intermediate per axis, unlike `fftn_into`, and warmed calls allocate
-nothing. See the
-[borrowed in-place contract](../../../../docs/design/cpu-fft-output-reuse.md#borrowed-in-place-c2c-2985).
+full-size intermediate per axis, unlike `fftn_into`, and warmed CPU calls
+allocate nothing. See the
+[borrowed in-place contract](../../../../docs/design/cpu-fft-output-reuse.md#borrowed-in-place-c2c-2985)
+and, for CUDA, its
+[work-area limit](../../../../docs/design/fft-backend-execution.md#cuda-in-place-c2c-3025).
 
 ## Ordinary versus prepared einsum
 

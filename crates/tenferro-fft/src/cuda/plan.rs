@@ -3,7 +3,9 @@
 //! Plan creation follows NVIDIA's documented manual-work-area sequence:
 //! `cufftCreate`, `cufftSetAutoAllocation(plan, 0)`,
 //! `cufftMakePlanMany64`, and a session-scoped workspace allocation combined
-//! with `cufftSetWorkArea` inside the raw execution session. The plan entry
+//! with `cufftSetWorkArea` inside the raw execution session. A plan with a
+//! work-area limit asks `cufftGetSizeMany64` on the created handle first and
+//! shrinks its batch until the answer fits. The plan entry
 //! retains only the required workspace byte size; each execution allocates a
 //! fresh device workspace on the public raw session so no session-independent
 //! device allocation must survive across `ExtensionCacheStore` lifetimes.
@@ -27,11 +29,14 @@ use tenferro_gpu::cuda::{CudaEngine, CudaRuntime};
 use tenferro_runtime::ExtensionCacheKey;
 use tenferro_tensor::{Tensor, TensorScalar, TypedTensor};
 
-use super::descriptor::{CufftDirection, CufftPlanDescriptor, CufftPlanKey, CufftTransformKind};
+use super::descriptor::{
+    CufftDirection, CufftPlanDescriptor, CufftPlanKey, CufftPlanUse, CufftTransformKind,
+};
 use super::error::CudaFftError;
 use super::ffi::{
-    map_cufft_status, CufftApi, CufftHandle, CufftLibrary, CufftStatus, CUFFT_C2C, CUFFT_C2R,
-    CUFFT_D2Z, CUFFT_FORWARD, CUFFT_INVERSE, CUFFT_R2C, CUFFT_Z2D, CUFFT_Z2Z,
+    map_cufft_status, CufftApi, CufftHandle, CufftLibrary, CufftMakePlanMany64Fn, CufftStatus,
+    CUFFT_C2C, CUFFT_C2R, CUFFT_D2Z, CUFFT_FORWARD, CUFFT_INVERSE, CUFFT_R2C, CUFFT_SUCCESS,
+    CUFFT_Z2D, CUFFT_Z2Z,
 };
 use crate::FFT_EXTENSION_FAMILY_ID;
 
@@ -258,11 +263,14 @@ where
 
 /// Build a plan with the manual create/auto-allocation/make-plan sequence and
 /// rollback guard, leaving work-area binding to each raw execution session.
+///
+/// Returns the handle, its work-area bytes and the batch it covers, which is
+/// below the descriptor's only when the descriptor carries a work-area limit.
 pub(crate) fn build_plan<R>(
     library: Arc<CufftLibrary>,
     runtime: R,
     mut descriptor: CufftPlanDescriptor,
-) -> Result<(CufftHandle, usize), CudaFftError>
+) -> Result<(CufftHandle, usize, usize), CudaFftError>
 where
     R: CufftCleanup + Clone,
 {
@@ -279,11 +287,89 @@ where
     let status = unsafe { (library.api.set_auto_allocation)(handle, 0) };
     map_cufft_status("cufftSetAutoAllocation", status)?;
 
-    let mut workspace_size = 0usize;
+    let limit = match descriptor.usage {
+        CufftPlanUse::InPlace { work_area_limit } => work_area_limit,
+        CufftPlanUse::OutOfPlace => None,
+    };
+    if let Some(limit) = limit {
+        fit_batch_to_work_area(&library.api, handle, &mut descriptor, limit)?;
+    }
     // SAFETY: the descriptor owns rank-one arrays whose checked i64 values are
     // valid for `cufftMakePlanMany64`; the library handle remains alive.
+    let workspace_size = unsafe { many_64(library.api.make_plan_many_64, handle, &mut descriptor) }
+        .map_err(|status| CudaFftError::CufftStatus {
+            function: "cufftMakePlanMany64",
+            status,
+        })?;
+    // The query is exact in every size measured, but cuFFT documents it as an
+    // estimate; the plan's own figure decides. The guard destroys the plan.
+    if let Some(limit) = limit.filter(|&limit| workspace_size > limit) {
+        return Err(CudaFftError::WorkAreaLimit {
+            n: descriptor.n[0],
+            required: workspace_size,
+            limit,
+        });
+    }
+    let batch = usize::try_from(descriptor.batch)
+        .map_err(|_| CudaFftError::InvalidConfiguration { field: "batch" })?;
+
+    let plan = guard.disarm()?;
+    Ok((plan, workspace_size, batch))
+}
+
+/// Shrink `descriptor.batch` until cuFFT reports a work area within `limit`.
+///
+/// `cufftGetSizeMany64` runs on the created, still unplanned handle and
+/// allocates no device memory, so an oversized request is seen before a plan
+/// exists. One line that is still too large is refused.
+fn fit_batch_to_work_area(
+    api: &CufftApi,
+    handle: CufftHandle,
+    descriptor: &mut CufftPlanDescriptor,
+    limit: usize,
+) -> Result<(), CudaFftError> {
+    loop {
+        // SAFETY: as for the `cufftMakePlanMany64` call in `build_plan`.
+        let required =
+            unsafe { many_64(api.get_size_many_64, handle, descriptor) }.map_err(|status| {
+                CudaFftError::CufftStatus {
+                    function: "cufftGetSizeMany64",
+                    status,
+                }
+            })?;
+        if required <= limit {
+            return Ok(());
+        }
+        if descriptor.batch == 1 {
+            return Err(CudaFftError::WorkAreaLimit {
+                n: descriptor.n[0],
+                required,
+                limit,
+            });
+        }
+        // `required > limit`, so the quotient is below the current batch and
+        // the loop ends.
+        let fitted = descriptor.batch as i128 * limit as i128 / required as i128;
+        descriptor.batch = i64::try_from(fitted).unwrap_or(1).max(1);
+    }
+}
+
+/// Call `cufftMakePlanMany64` or `cufftGetSizeMany64`, which share one
+/// signature, and return the work-area bytes or the failing status.
+///
+/// # Safety
+///
+/// `handle` must be a live, unplanned handle of the library `call` came from.
+unsafe fn many_64(
+    call: CufftMakePlanMany64Fn,
+    handle: CufftHandle,
+    descriptor: &mut CufftPlanDescriptor,
+) -> Result<usize, CufftStatus> {
+    let mut work_size = 0usize;
+    // SAFETY: the caller vouches for `handle`; every pointer names a live
+    // rank-one array of the descriptor or the local output slot.
     let status = unsafe {
-        (library.api.make_plan_many_64)(
+        call(
             handle,
             descriptor.rank,
             descriptor.n.as_mut_ptr(),
@@ -295,13 +381,14 @@ where
             descriptor.odist,
             cufft_type(descriptor.kind),
             descriptor.batch,
-            &mut workspace_size,
+            &mut work_size,
         )
     };
-    map_cufft_status("cufftMakePlanMany64", status)?;
-
-    let plan = guard.disarm()?;
-    Ok((plan, workspace_size))
+    if status == CUFFT_SUCCESS {
+        Ok(work_size)
+    } else {
+        Err(status)
+    }
 }
 
 fn cufft_type(kind: CufftTransformKind) -> i32 {
@@ -315,7 +402,7 @@ fn cufft_type(kind: CufftTransformKind) -> i32 {
     }
 }
 
-fn direction(direction: CufftDirection) -> i32 {
+pub(crate) fn direction(direction: CufftDirection) -> i32 {
     match direction {
         CufftDirection::Forward => CUFFT_FORWARD,
         CufftDirection::Inverse => CUFFT_INVERSE,
@@ -338,7 +425,7 @@ pub(crate) fn bind_plan_to_stream(
 }
 
 /// Bind a plan to a fresh session-scoped work area for the next execution.
-fn bind_workspace_to_plan(
+pub(crate) fn bind_workspace_to_plan(
     library: &CufftLibrary,
     plan: CufftHandle,
     workspace: &DeviceBytes<'_>,
@@ -392,6 +479,9 @@ pub(crate) struct CufftPlanEntry {
     pub(crate) library: Arc<CufftLibrary>,
     pub(crate) plan: CufftHandle,
     pub(crate) workspace_bytes: usize,
+    /// The lines one execution covers: the key's batch, or fewer when an
+    /// in-place plan was shrunk to its work-area limit.
+    pub(crate) batch: usize,
     pub(crate) runtime: CudaRuntime,
     pub(crate) key: CufftPlanKey,
     retained_bytes: usize,
@@ -405,19 +495,20 @@ pub(crate) struct CufftPlanEntry {
 // mutable execution and retirement are entered through one borrowed session
 // and the cache's mutable typed-entry access.
 unsafe impl Send for CufftPlanEntry {}
-// SAFETY: callers cannot execute through a shared reference, and the retained
-// plan is only accessed through the owning mutable session boundary.
+// SAFETY: every vendor call on the retained plan runs inside a raw scope opened
+// through `&mut CudaEngine`, the one engine whose store holds the plan. The
+// in-place path shares an entry through an `Arc`, under that same borrow.
 unsafe impl Sync for CufftPlanEntry {}
 
 pub(crate) fn retained_entry_bytes() -> usize {
     // The cached entry owns only host-side metadata: the library and runtime
-    // witnesses, the plan handle, the workspace-size requirement, the key, and
-    // the retirement witness. The device workspace allocation itself is
-    // session-scoped and created fresh inside each raw execution session, so it
-    // is not charged here.
+    // witnesses, the plan handle, the workspace-size requirement, the covered
+    // batch, the key, and the retirement witness. The device workspace
+    // allocation itself is session-scoped and created fresh inside each raw
+    // execution session, so it is not charged here.
     size_of::<Arc<CufftLibrary>>()
         .saturating_add(size_of::<CudaRuntime>())
-        .saturating_add(size_of::<usize>())
+        .saturating_add(2 * size_of::<usize>())
         .saturating_add(size_of::<CufftPlanKey>())
         .saturating_add(size_of::<CufftHandle>())
         .saturating_add(size_of::<AtomicBool>())
@@ -483,13 +574,14 @@ impl CufftPlanEntry {
                 build_plan(Arc::clone(&library), runtime_for_cleanup, descriptor)
             })
             .map_err(|source| CudaFftError::interop("cufft_plan_context", source))?;
-        let (plan, workspace_size) = build_result?;
+        let (plan, workspace_size, batch) = build_result?;
         let workspace_bytes = workspace_size;
         let retained_bytes = retained_entry_bytes();
         Ok(Self {
             library,
             plan,
             workspace_bytes,
+            batch,
             runtime,
             key,
             retained_bytes,

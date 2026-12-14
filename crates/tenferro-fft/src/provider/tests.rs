@@ -497,7 +497,12 @@ fn in_place_fft_on_a_non_cpu_engine_is_unsupported_and_leaves_data_unchanged() {
         )
         .unwrap_err();
     assert_eq!(error.kind(), ErrorKind::Unsupported, "{error}");
-    assert!(error.to_string().contains("CpuEngine only"), "{error}");
+    assert!(
+        error
+            .to_string()
+            .contains("runs on a CpuEngine, or on a CudaEngine"),
+        "{error}"
+    );
     let error = executor
         .ifft_in_place(
             TensorWrite::from_tensor(&mut data),

@@ -2,7 +2,7 @@
 //!
 //! The function signatures and status values follow NVIDIA's cuFFT API
 //! reference and the installed `cufft.h` ABI (`cufftCreate`,
-//! `cufftMakePlanMany64`, `cufftSetWorkArea`, `cufftSetStream`, and the six
+//! `cufftGetSizeMany64`, `cufftMakePlanMany64`, `cufftSetWorkArea`, `cufftSetStream`, and the six
 //! execution entry points). The dynamic library is retained next to the
 //! copied function table so no symbol can outlive its library handle.
 
@@ -63,6 +63,7 @@ pub(crate) type CufftMakePlanMany64Fn = unsafe extern "C" fn(
     i64,
     *mut usize,
 ) -> CufftStatus;
+pub(crate) type CufftGetSizeMany64Fn = CufftMakePlanMany64Fn;
 pub(crate) type CufftSetWorkAreaFn = unsafe extern "C" fn(CufftHandle, *mut c_void) -> CufftStatus;
 pub(crate) type CufftSetStreamFn = unsafe extern "C" fn(CufftHandle, *mut c_void) -> CufftStatus;
 pub(crate) type CufftExecC2cFn =
@@ -84,6 +85,7 @@ pub(crate) type CufftDestroyFn = unsafe extern "C" fn(CufftHandle) -> CufftStatu
 pub(crate) struct CufftApi {
     pub(crate) create: CufftCreateFn,
     pub(crate) set_auto_allocation: CufftSetAutoAllocationFn,
+    pub(crate) get_size_many_64: CufftGetSizeMany64Fn,
     pub(crate) make_plan_many_64: CufftMakePlanMany64Fn,
     pub(crate) set_work_area: CufftSetWorkAreaFn,
     pub(crate) set_stream: CufftSetStreamFn,
@@ -101,6 +103,7 @@ impl CufftApi {
         Ok(Self {
             create: load_symbol(library, b"cufftCreate\0")?,
             set_auto_allocation: load_symbol(library, b"cufftSetAutoAllocation\0")?,
+            get_size_many_64: load_symbol(library, b"cufftGetSizeMany64\0")?,
             make_plan_many_64: load_symbol(library, b"cufftMakePlanMany64\0")?,
             set_work_area: load_symbol(library, b"cufftSetWorkArea\0")?,
             set_stream: load_symbol(library, b"cufftSetStream\0")?,

@@ -219,6 +219,7 @@ fn cuda_sources_do_not_cross_the_explicit_transfer_boundary() {
         ("error.rs", include_str!("../error.rs")),
         ("ffi.rs", include_str!("../ffi.rs")),
         ("hermitian.rs", include_str!("../hermitian.rs")),
+        ("in_place.rs", include_str!("../in_place.rs")),
         ("plan.rs", include_str!("../plan.rs")),
     ];
     let forbidden_transfers = [

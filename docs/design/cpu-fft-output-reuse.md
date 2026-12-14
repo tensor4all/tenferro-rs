@@ -150,8 +150,10 @@ allocation-free `is_col_major_contiguous`, never `strides()`).
 Every argument is checked on all selected axes before the first write: dtype,
 rank, out-of-range or repeated axes, a selected zero extent, `n`/`shape` other
 than the existing extents, placement (device, managed and backend storage are
-`Unsupported`), view compactness, the engine (only `CpuEngine`; CUDA and other
-engines are `Unsupported` with no transfer or `_into` fallback) and the
+`Unsupported` on a `CpuEngine`), view compactness, the engine (a `CpuEngine`
+here; a `CudaEngine` takes
+[its own in-place path](fft-backend-execution.md#cuda-in-place-c2c-3025), and
+other engines are `Unsupported` with no transfer or `_into` fallback) and the
 installed provider. A zero extent on an unselected axis is a validated no-op.
 The one failure that can still follow a write is the FFTW planner refusing a
 later axis's plan, which the lane path cannot plan ahead; the buffer then holds

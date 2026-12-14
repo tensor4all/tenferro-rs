@@ -1,7 +1,7 @@
 use std::hash::{Hash, Hasher};
 
 use super::super::descriptor::{
-    CufftDirection, CufftPlanDescriptor, CufftPlanStructuralKey, CufftTransformKind,
+    CufftDirection, CufftPlanDescriptor, CufftPlanStructuralKey, CufftPlanUse, CufftTransformKind,
 };
 use super::super::error::{into_tensor_error, CudaFftError};
 
@@ -67,6 +67,30 @@ fn descriptor_uses_ceil_half_spectrum_extent_for_odd_lengths() {
     assert_eq!(c2r.batch, 3);
 }
 
+#[test]
+fn in_place_descriptor_keeps_the_requested_strides_on_both_sides() {
+    let descriptor = CufftPlanDescriptor::in_place_c2c(
+        CufftTransformKind::C2c64,
+        CufftDirection::Inverse,
+        5,
+        7,
+        3,
+        15,
+        Some(1024),
+    )
+    .unwrap();
+    assert_eq!(
+        descriptor.usage,
+        CufftPlanUse::InPlace {
+            work_area_limit: Some(1024)
+        }
+    );
+    assert_eq!((descriptor.n, descriptor.batch), ([5], 7));
+    assert_eq!((descriptor.inembed, descriptor.onembed), ([5], [5]));
+    assert_eq!((descriptor.istride, descriptor.idist), (3, 15));
+    assert_eq!((descriptor.ostride, descriptor.odist), (3, 15));
+}
+
 fn assert_invalid(result: Result<CufftPlanDescriptor, CudaFftError>, field: &'static str) {
     assert!(matches!(
         result,
@@ -128,6 +152,7 @@ fn constant_hash<T: Hash>(value: &T) -> u64 {
 #[test]
 fn distinct_structural_keys_require_exact_comparison_even_when_hashes_collide() {
     let first = CufftPlanStructuralKey {
+        usage: CufftPlanUse::OutOfPlace,
         device_ordinal: 0,
         kind: CufftTransformKind::C2c32,
         direction: CufftDirection::Forward,
@@ -139,6 +164,7 @@ fn distinct_structural_keys_require_exact_comparison_even_when_hashes_collide() 
         odist: 1,
     };
     let second = CufftPlanStructuralKey {
+        usage: CufftPlanUse::OutOfPlace,
         device_ordinal: 0,
         kind: CufftTransformKind::C2c32,
         direction: CufftDirection::Forward,

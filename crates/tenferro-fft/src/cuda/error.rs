@@ -25,6 +25,14 @@ pub(crate) enum CudaFftError {
     /// A cuFFT API call returned a non-success result code.
     #[error("cuFFT call {function} failed with status {status}")]
     CufftStatus { function: &'static str, status: i32 },
+    /// One line of a batched in-place transform needs more work area than the
+    /// fixed limit allows, so no smaller batch can help.
+    #[error("a batched in-place FFT of length {n} needs a {required}-byte cuFFT work area for one line, above the {limit}-byte limit; nothing was transformed")]
+    WorkAreaLimit {
+        n: i64,
+        required: usize,
+        limit: usize,
+    },
     /// A CUDA runtime or scoped interop operation failed.
     #[error("CUDA interop failed during {operation}: {source}")]
     Interop {
@@ -69,6 +77,9 @@ pub(crate) fn into_tensor_error(op: &'static str, source: CudaFftError) -> tenfe
         }
         CudaFftError::LibraryLoad { .. } | CudaFftError::SymbolLoad { .. } => {
             tenferro_tensor::Error::io_source(op, source)
+        }
+        CudaFftError::WorkAreaLimit { .. } => {
+            tenferro_tensor::Error::unsupported(op, source.to_string())
         }
         source => {
             if let Some(bytes) = out_of_memory_bytes(&source) {
