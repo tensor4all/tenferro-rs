@@ -9,7 +9,7 @@
 use num_complex::Complex;
 
 use super::super::lanes::{fftw_region, lane_parallelism, Input, JobSlots, Output};
-use super::super::{BufferPool, LaneLayout, PoolScalar};
+use super::super::{zeroed_lane_scratch, BufferPool, LaneLayout, PoolScalar};
 use crate::cache::{CachedFftPlanScalar, FftPlanProvider};
 use crate::FftOperation;
 use tenferro_cpu::threadteam::Exec;
@@ -60,7 +60,7 @@ where
     // One lane buffer, plus a staged real part for complex input.
     let job_len = if is_complex { 2 * fft_len } else { fft_len };
     let total = super::checked_mul(op_name, "parallel FFTW lanes", jobs, job_len)?;
-    let mut storage = buffers.acquire_zeroed::<T>(total);
+    let mut storage = zeroed_lane_scratch::<T>(buffers, total);
     let per_job = lanes.div_ceil(jobs);
     let scaled = |value: T| {
         if scale == T::one() {
