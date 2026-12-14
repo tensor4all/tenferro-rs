@@ -175,6 +175,33 @@ fn test_solve_zero_dim_rejects_incompatible_rhs() {
 }
 
 #[test]
+fn test_solve_zero_dim_matrix_rejects_mismatched_rhs() {
+    // A zero-dim square `a` must still reject a non-empty `b` whose rows
+    // disagree with it (#3130); the empty return is not a shape validation.
+    let mut engine = tenferro_cpu::CpuEngine::serial();
+    let a = Tensor::zeros(tenferro_tensor::DType::F64, [0, 0]).unwrap();
+    let b = Tensor::from_vec_col_major([2, 1], vec![1.0_f64, 1.0]).unwrap();
+    with_cpu_linalg(&mut engine, |backend| {
+        for (op, result) in [
+            ("solve", backend.solve(&a, &b)),
+            ("solve", backend.solve_read(a.as_read(), b.as_read())),
+            (
+                "full_piv_lu_solve",
+                backend.full_piv_lu_solve(&a, &b, false),
+            ),
+        ] {
+            assert!(
+                matches!(result, Err(tenferro_tensor::Error::Validation {
+                op: actual,
+                source: tenferro_tensor::ValidationError::ShapeMismatch { .. },
+            }) if actual == op),
+                "{op}"
+            );
+        }
+    });
+}
+
+#[test]
 fn test_prepared_lu_zero_dim_validates_shapes_and_singularity() {
     let mut engine = tenferro_cpu::CpuEngine::serial();
     let a = Tensor::from_vec_col_major([2, 2], vec![1.0_f64, 0.0, 0.0, 1.0]).unwrap();
