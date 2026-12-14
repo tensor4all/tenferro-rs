@@ -640,6 +640,7 @@ impl<'a> EagerSession<'a> {
             axis,
             input.shape().len(),
         )?;
+        self.ensure_runtime(input)?;
         if super::ops::untracked_fast_path_allowed(&[input])
             && let Some(output) = self.engine.softmax_read(input.tensor_read(), axis)?
         {
