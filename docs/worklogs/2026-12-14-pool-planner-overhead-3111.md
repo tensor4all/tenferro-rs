@@ -52,6 +52,38 @@
   experiment is `INCONCLUSIVE`. The one-minute load average at the start of
   each run is recorded.
 
+## Result
+
+- **Valid.** The A/A noise run gave a chi = 8 median ratio of 0.997 (inside
+  0.99–1.01); its other cases were 0.991–1.007. The one-minute load average
+  fell from 21 to 7 during the A/A run and from 6.3 to 4.0 during the paired
+  run.
+- **Primary gate passed.** End-to-end chi = 8 median candidate/baseline ratio:
+  0.930 (11 rounds, range 0.924–0.956), against the predeclared <= 0.97.
+- **Non-regression passed.** End-to-end medians: chi = 4 0.919, 16 0.967,
+  32 0.993, 64 1.003; none above 1.02. The gain fades with chi because planning
+  is a per-call cost while contraction, SVD and QR grow with chi.
+- **Planning alone:** 0.714 (about 12.0 µs to 8.6 µs per plan of
+  `"ab,adc,bde->ce"`).
+- **Correctness:** the probe's `check` value and chosen path are identical in
+  every round. `tenferro-einsum` tests pass; new tests pin that a relabelling
+  with sparse values (up to `u32::MAX`, a hyperedge, a repeated and a summed
+  label) gives the same path and step labels, and that planning twice agrees.
+  Every loop over a label map or set only adds or removes counts or inserts,
+  so iteration order cannot reach the result.
+
 ## Verification conclusions and constraints
 
-- Pending the paired run.
+- Promoted: the predeclared primary and non-regression gates and the
+  correctness checks passed.
+- The buffer pool is unchanged: its search and insertion are at most 1.9 % of
+  the sweep at chi = 4 and below 1 % from chi = 16, below the gate even if
+  removed entirely. No pool tests changed.
+- The remaining planning cost is mostly `compile_step_plans` (small `Vec`
+  allocations per step) and the fact that the one-shot concrete einsum plans
+  on every call. Callers that repeat a contraction can hold a
+  `ConcreteEinsumPlan`; a plan cache on the one-shot path would be a cache
+  ownership decision outside this issue.
+- One host only (Apple M1, macOS, no core pinning, a shared machine whose
+  load is recorded above); no x86 or Linux run. The per-round raw numbers are
+  in the PR description.

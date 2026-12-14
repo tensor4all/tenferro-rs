@@ -8,8 +8,6 @@ thread_local! {
     pub(super) static SELF_GREEDY_CALLS: Cell<usize> = const { Cell::new(0) };
 }
 
-use std::collections::HashMap;
-
 use omeco::{EinCode as OmecoEinCode, Initializer, NestedEinsum, ScoreFunction};
 
 use crate::syntax::subscripts::Subscripts;
@@ -468,7 +466,7 @@ fn self_greedy_pair_optimizer_returns_valid_sequence() {
 #[test]
 fn self_greedy_pair_optimizer_rejects_missing_needed_label() {
     let subs = Subscripts::new(&[&[0, 1], &[1, 4], &[4, 2]], &[0, 2]);
-    let size_dict: HashMap<u32, usize> = [(0, 2), (1, 3), (2, 5)].into_iter().collect();
+    let size_dict: crate::util::LabelMap<usize> = [(0, 2), (1, 3), (2, 5)].into_iter().collect();
 
     let err = optimize_self_greedy_pairs(&subs, &size_dict).unwrap_err();
 
@@ -482,7 +480,7 @@ fn self_greedy_precomputed_needed_counts_match_rebuilt_needed_sets() {
     let operand_subs = [vec![0, 1, 1], vec![1, 2], vec![2, 3], vec![3, 4]];
     let output_subs = vec![0, 4];
     let available = vec![0, 1, 2, 3];
-    let operand_label_sets: Vec<HashSet<u32>> = operand_subs
+    let operand_label_sets: Vec<crate::util::LabelSet> = operand_subs
         .iter()
         .map(|labels| labels.iter().copied().collect())
         .collect();
@@ -494,7 +492,7 @@ fn self_greedy_precomputed_needed_counts_match_rebuilt_needed_sets() {
         for j in (i + 1)..available.len() {
             let left = available[i];
             let right = available[j];
-            let mut rebuilt_needed: HashSet<u32> = output_subs.iter().copied().collect();
+            let mut rebuilt_needed: crate::util::LabelSet = output_subs.iter().copied().collect();
             for &idx in &available {
                 if idx != left && idx != right {
                     rebuilt_needed.extend(operand_subs[idx].iter().copied());
@@ -667,7 +665,7 @@ fn step_subscripts_returns_requested_final_output_order() {
 #[test]
 fn self_greedy_with_four_operands_chooses_cheapest_pairs() {
     let subs = Subscripts::new(&[&[0, 1], &[1, 2], &[2, 3], &[3, 4]], &[0, 4]);
-    let size_dict: HashMap<u32, usize> = [(0, 10), (1, 2), (2, 10), (3, 2), (4, 10)]
+    let size_dict: crate::util::LabelMap<usize> = [(0, 10), (1, 2), (2, 10), (3, 2), (4, 10)]
         .iter()
         .cloned()
         .collect();
@@ -935,14 +933,100 @@ fn self_greedy_prefers_connected_pairs_and_breaks_ties_by_index() {
     // smallest connected index pair goes first, and disconnected pairs
     // (outer products) are never chosen while a connected pair remains.
     let ring = Subscripts::new(&[&[0, 1], &[1, 2], &[2, 3], &[3, 0]], &[]);
-    let sizes: HashMap<u32, usize> = (0..4).map(|label| (label, 4)).collect();
+    let sizes: crate::util::LabelMap<usize> = (0..4).map(|label| (label, 4)).collect();
     let pairs = optimize_self_greedy_pairs(&ring, &sizes).unwrap();
     assert_eq!(pairs, vec![(0, 1), (2, 3), (4, 5)]);
 
     // Two disconnected components fall back to the smallest live indices once
     // no connected pair remains.
     let split = Subscripts::new(&[&[0, 1], &[1], &[2, 3], &[3]], &[0, 2]);
-    let sizes: HashMap<u32, usize> = (0..4).map(|label| (label, 3)).collect();
+    let sizes: crate::util::LabelMap<usize> = (0..4).map(|label| (label, 3)).collect();
     let pairs = optimize_self_greedy_pairs(&split, &sizes).unwrap();
     assert_eq!(pairs, vec![(0, 1), (2, 3), (4, 5)]);
+}
+
+/// The planning maps hash labels with `LabelHasher` (#3111). The chosen path and
+/// every step's labels must not depend on the label values themselves, only on
+/// the network: relabelling with sparse values far apart (up to `u32::MAX`)
+/// must give the same tree, and planning twice must agree.
+#[test]
+fn plans_do_not_depend_on_label_values() {
+    // Six operands with equal bonds (every connected pair ties), a hyperedge
+    // (label 6 on three operands), a label repeated inside one operand (2) and
+    // a label summed away inside one operand (7).
+    let inputs: [&[u32]; 6] = [
+        &[0, 1, 6],
+        &[1, 2, 2, 7],
+        &[2, 3, 6],
+        &[3, 4],
+        &[4, 5, 6],
+        &[5, 0],
+    ];
+    let output: &[u32] = &[6];
+    let shapes: [&[usize]; 6] = [
+        &[3, 3, 2],
+        &[3, 3, 3, 5],
+        &[3, 3, 2],
+        &[3, 3],
+        &[3, 3, 2],
+        &[3, 3],
+    ];
+    let sparse = |label: u32| match label {
+        0 => u32::MAX,
+        1 => 0,
+        other => other.wrapping_mul(0x9E37_79B9) | 0x4000_0000,
+    };
+    let relabel = |labels: &[u32]| labels.iter().map(|&l| sparse(l)).collect::<Vec<_>>();
+    let sparse_inputs: Vec<Vec<u32>> = inputs.iter().map(|subs| relabel(subs)).collect();
+    let sparse_refs: Vec<&[u32]> = sparse_inputs.iter().map(Vec::as_slice).collect();
+    let sparse_output = relabel(output);
+
+    let dense = ContractionTree::optimize(&Subscripts::new(&inputs, output), &shapes).unwrap();
+    let again = ContractionTree::optimize(&Subscripts::new(&inputs, output), &shapes).unwrap();
+    let relabelled =
+        ContractionTree::optimize(&Subscripts::new(&sparse_refs, &sparse_output), &shapes).unwrap();
+
+    assert_eq!(dense.step_count(), 5);
+    for step in 0..dense.step_count() {
+        assert_eq!(dense.step_pair(step), again.step_pair(step), "step {step}");
+        assert_eq!(
+            dense.step_pair(step),
+            relabelled.step_pair(step),
+            "step {step}"
+        );
+        let (a, b, c) = dense.step_subscripts(step).unwrap();
+        let (sa, sb, sc) = relabelled.step_subscripts(step).unwrap();
+        assert_eq!(
+            (relabel(a), relabel(b), relabel(c)),
+            (sa.to_vec(), sb.to_vec(), sc.to_vec())
+        );
+    }
+}
+
+#[test]
+fn label_hasher_spreads_small_labels_and_folds_bytes() {
+    use std::hash::{BuildHasher, Hasher};
+
+    let build = crate::util::LabelHash::default();
+    let hashes: HashSet<u64> = (0..4096u32).map(|label| build.hash_one(label)).collect();
+    assert_eq!(hashes.len(), 4096);
+    // The low bits pick the bucket: small labels must not share them.
+    let low: HashSet<u64> = (0..64u32)
+        .map(|label| build.hash_one(label) & 0x3f)
+        .collect();
+    assert!(low.len() > 32, "{} distinct low-bit patterns", low.len());
+
+    let mut bytes = build.build_hasher();
+    bytes.write(b"ab");
+    let mut same = build.build_hasher();
+    same.write(b"ab");
+    assert_eq!(bytes.finish(), same.finish());
+    let mut other = build.build_hasher();
+    other.write(b"ba");
+    assert_ne!(bytes.finish(), other.finish());
+    let mut wide = build.build_hasher();
+    wide.write_u64(7);
+    let mut word = build.build_hasher();
+    word.write_usize(7);
+    assert_eq!(wide.finish(), word.finish());
 }

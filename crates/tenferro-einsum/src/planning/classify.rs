@@ -1,4 +1,4 @@
-use std::collections::HashSet;
+use crate::util::LabelSet;
 
 /// Classify contraction modes into batch, left-only, right-only, and summed.
 ///
@@ -14,14 +14,14 @@ pub(crate) fn classify_modes(
     subs_b: &[u32],
     subs_c: &[u32],
 ) -> (Vec<u32>, Vec<u32>, Vec<u32>, Vec<u32>) {
-    let set_a: HashSet<u32> = subs_a.iter().copied().collect();
-    let set_b: HashSet<u32> = subs_b.iter().copied().collect();
-    let set_c: HashSet<u32> = subs_c.iter().copied().collect();
+    let set_a: LabelSet = subs_a.iter().copied().collect();
+    let set_b: LabelSet = subs_b.iter().copied().collect();
+    let set_c: LabelSet = subs_c.iter().copied().collect();
 
     let mut batch = Vec::new();
     let mut lo = Vec::new();
     let mut sum = Vec::new();
-    let mut seen = HashSet::new();
+    let mut seen = LabelSet::default();
 
     // Scan A modes: classify as batch, lo, or sum
     for &m in subs_a {
@@ -40,7 +40,7 @@ pub(crate) fn classify_modes(
 
     // Scan B modes for right-only
     let mut ro = Vec::new();
-    let mut seen_b = HashSet::new();
+    let mut seen_b = LabelSet::default();
     for &m in subs_b {
         if !seen_b.insert(m) {
             continue;
