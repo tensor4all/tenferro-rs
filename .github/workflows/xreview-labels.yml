@@ -1,5 +1,5 @@
 # Keep the xreview labels and the "verdict at head" commit status on every PR of this repository, whoever reviews.
-# A push makes the status red again until the new head is approved.
+# Push and review events publish the approval state found in the current head's verdict history.
 name: xreview labels
 on:
   pull_request:
@@ -36,7 +36,7 @@ jobs:
             const { data: labels } = await github.rest.issues.listLabelsOnIssue({ owner, repo, issue_number: number });
             const names = labels.map((l) => l.name);
             const manages = names.includes("xreview:requested") || names.includes("xreview:done");
-            // Parser and verdict state copied from tensor4all/.github .github/workflows/xreview-labels.yml
+            // Parser and verdict state adapted from tensor4all/.github .github/workflows/xreview-labels.yml
             // at #10 (1bf242c5f5babe17a66aed041200b09e00d0b9ee); fence/verdict parsing adapted from
             // tensor4all/rsmpi-rt ci/xreview/gate.js under its MIT license:
             // Copyright (c) 2015 The rsmpi Developers
@@ -83,11 +83,22 @@ jobs:
               }
               // Inline code spans may cross line boundaries within a paragraph, not across blank lines.
               return out.join("\n").split(/\n(?:[ \t]*\n)+/)
-                .map((para) => para.replace(/(?<!`)(`+)(?!`)[\s\S]*?(?<!`)\1(?!`)/g, "[code]"))
+                .map((para) => para.replace(/(?<!`)(`+)(?!`)([\s\S]*?)(?<!`)\1(?!`)/g, (span, ticks, code, offset) => {
+                  // Exclude quoted examples, not the head binding in a real approval: stripping that
+                  // SHA loses the binding. Only a single-backtick SHA immediately after the verdict qualifies.
+                  const prefix = para.slice(0, offset).split("\n").pop();
+                  const binding = /^ {0,3}(?:(?:\*\*|__)?VERDICT(?:\*\*|__)?[ \t]*:[ \t]*(?:\*\*|__)?(?:APPROVE|REJECT|CHANGES_REQUESTED)(?:\*\*|__)?[ \t]+|Approved at head[ \t]+)$/i.test(prefix);
+                  return ticks === "`" && /^[0-9a-f]{40}$/i.test(code) && binding ? code : "[code]";
+                }))
                 .join("\n\n");
             };
             const verdictRe = /^ {0,3}(?:\*\*|__)?VERDICT(?:\*\*|__)?[ \t]*:[ \t]*(?:\*\*|__)?(APPROVE|REJECT|CHANGES_REQUESTED)\b[^\n]*/gim;
-            const verdictsOf = (text) => [...stripFencedBlocks(text).matchAll(verdictRe)];
+            const verdictsOf = (text) => {
+              // This prose form must name the full current head, including in commit-bound review bodies.
+              const normalized = stripFencedBlocks(text).replace(/^ {0,3}Approved at head ([0-9a-f]{40})\.[ \t]*$/gim,
+                (_, sha) => sha.toLowerCase() === head.toLowerCase() ? `Verdict: APPROVE ${sha}` : "");
+              return [...normalized.matchAll(verdictRe)];
+            };
             // Only the verdict line can name its head, never unrelated prose, examples, or an ambiguous multi-SHA line.
             const aboutHead = (text) => {
               const hexes = String(text || "").match(/\b[0-9a-f]{40}\b/gi) || [];
