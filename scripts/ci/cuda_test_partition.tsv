@@ -935,7 +935,11 @@ host	tenferro-einsum	typed_eager_tests::typed_einsum_preserves_typed_parser_sour
 host	tenferro-einsum	typed_eager_tests::typed_einsum_reports_dtype_mismatch_from_backend_result
 host	tenferro-einsum	util::tests::label_occurrence_mapping_uses_each_target_axis_once
 host	tenferro-einsum	api::tests::gristmill::mp3_default_and_explicit_replay
+host	tenferro-einsum	api::tests::gristmill::mp3_default_and_explicit_replay_f32
 host	tenferro-einsum	api::tests::gristmill::mp3_default_is_stable_across_processes
+host	tenferro-einsum	api::tests::gristmill::mp3_explicit_replay_reproduces_order_on_non_dyadic_inputs
+host	tenferro-einsum	api::tests::gristmill::mp3_thread_scheduling_invariance
+host	tenferro-einsum	api::tests::gristmill::nary_operand_permutation_invariance
 host	tenferro-einsum	api::tests::registry::a_traced_input_from_another_trace_is_refused
 host	tenferro-einsum	api::tests::registry::an_invalid_spec_has_one_kind_and_cause_on_every_layer
 host	tenferro-einsum	api::tests::registry::api_docs_are_current
