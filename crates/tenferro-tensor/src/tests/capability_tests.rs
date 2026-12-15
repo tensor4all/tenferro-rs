@@ -198,3 +198,33 @@ fn capability_output_dtype_reuses_catalog_dtype_policy() {
         Some(DType::I64)
     );
 }
+
+#[test]
+fn static_indexed_capability_lookup_matches_linear_scan_across_all_ops_and_dtypes() {
+    use std::any::TypeId;
+    use tenferro_core_ops::all_primitive_descriptors;
+
+    let dtypes = [
+        DType::F32,
+        DType::F64,
+        DType::I32,
+        DType::I64,
+        DType::Bool,
+        DType::C32,
+        DType::C64,
+        DType::External(TypeId::of::<u8>()),
+    ];
+    let backend = DescriptorBackend;
+    for desc in all_primitive_descriptors() {
+        for dtype in dtypes {
+            let query = CapabilityQuery::new(desc.kind, dtype);
+            let expected = crate::capability_entry(CAPABILITIES, BackendId::Cpu, query, None);
+            assert_eq!(
+                backend.capability(query),
+                expected,
+                "indexed capability mismatch for ({:?}, {dtype:?})",
+                desc.kind
+            );
+        }
+    }
+}
