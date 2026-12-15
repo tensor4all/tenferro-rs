@@ -339,9 +339,16 @@ diff-scoped review bot.
   unassigned `ai-ready` issue, assign yourself before starting work. Do not open
   a PR for an issue assigned to someone else; discuss it on the issue with the
   assignee or a repository owner before proceeding.
-- Open every PR ready for review, not as a draft. Work in progress stays on the
+- Open every PR ready for review. Work in progress stays on the
   branch; run the local gate before opening the PR. The swarm and human members
   follow the same rule.
+- A draft PR is only for waiting on something external (a GPU/benchmark
+  measurement, an upstream release, a person; merge holds use draft conversion
+  under "A Hold Is A Draft" in `tensor4all-agent-rules`
+  (`rules/common/superagent.md`)). The thing waited on is the first line of
+  the body; mark the PR ready as soon as the wait ends.
+- A draft with no activity for 24 h, green CI, and an approved verdict is
+  readied and merged by the maintainer.
 
 ## CI Cost Discipline
 
