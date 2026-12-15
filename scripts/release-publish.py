@@ -25,6 +25,8 @@ from collections.abc import Callable, Mapping
 from pathlib import Path, PurePosixPath
 from typing import NamedTuple
 
+sys.path.insert(0, str(Path(__file__).resolve().parent / "ci"))
+from check_build_env import require_clean_env  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[1]
 CRATES_IO_API = "https://crates.io/api/v1/crates"
@@ -1403,6 +1405,8 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
 
     try:
+        # Build-time ISA rule (AGENTS.md): the shared guard, run by every CI lane too.
+        require_clean_env("release-publish.py")
         if args.generate_script is not None:
             generate_handoff_script(
                 args.version,
