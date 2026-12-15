@@ -177,7 +177,9 @@ appends `kind ordinal binary-id test-name` to the file named by
 `gpu_test_partition.py` writes the inventory and points the hook at
 `<kind>-<lane>-opens.tsv`; both lanes do this in CI (the hosted host lane records
 a test that tries to open a device and skips) and upload the directory as
-`gpu-device-record-{host,gpu}-<run>-<attempt>`. `gpu_partition_record.py generate
+`gpu-device-record-{host,gpu}-<run>-<attempt>`; `local_gpu_gate.py run` leaves
+the same record under `target/local-gpu-gate/device-record/<sha>/`, so a head
+validated on a local A100 is recorded too. `gpu_partition_record.py generate
 --record-dir <both artifacts> --kind <kind> [--write]` rebuilds the table: opened
 one device -> `gpu`, two -> `two-gpu`, none -> `host`, with the hand-kept
 exceptions of `gpu_partition_exceptions.tsv` (lanes that are not run, and `gpu`

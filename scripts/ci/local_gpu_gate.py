@@ -33,6 +33,7 @@ import json
 import os
 import re
 import shlex
+import shutil
 import socket
 import subprocess
 import sys
@@ -303,15 +304,20 @@ def lane_steps(
     jobs: int,
     target: Path,
     out: Path,
+    record: Path,
 ) -> list[tuple[str, list[str], dict[str, str]]]:
-    """The GPU lane, step by step, as the hosted archive job and the pod run it."""
+    """The GPU lane, step by step, as the hosted archive job and the pod run it.
+
+    Every partition step leaves its inventory and per-test device-open record in
+    `record`, the input of `gpu_partition_record.py generate` (#3166).
+    """
 
     cuda_archive = out / "cuda-tests.tar.zst"
     pjrt_archive = out / "pjrt-tests.tar.zst"
     host_env = dict(env, CUDA_VISIBLE_DEVICES="", RAYON_NUM_THREADS="1",
                     OPENBLAS_NUM_THREADS="1", OMP_NUM_THREADS="1",
                     NEXTEST_TEST_THREADS=str(jobs))
-    partition = ["python3", "scripts/ci/gpu_test_partition.py"]
+    partition = ["python3", "scripts/ci/gpu_test_partition.py", "--record-dir", str(record)]
     packages = [arg for name in CUDA_CRATES for arg in ("-p", name)]
     return [
         ("CUDA archive", ["cargo", "nextest", "archive",
@@ -421,7 +427,11 @@ def run(args: argparse.Namespace) -> int:
     env["CARGO_TERM_COLOR"] = "never"
     device_pjrt = pjrt_env(Path(pjrt_root), env)
     assert device_pjrt is not None
-    steps = lane_steps(env, device_pjrt, args.jobs, target_directory(), out)
+    # One record per head, emptied first: a lane that does not run this time must be
+    # missing (generate refuses it), not left over from an earlier run.
+    record = out / "device-record" / sha
+    shutil.rmtree(record, ignore_errors=True)
+    steps = lane_steps(env, device_pjrt, args.jobs, target_directory(), out, record)
 
     results = []
     passed = True
@@ -448,7 +458,7 @@ def run(args: argparse.Namespace) -> int:
     }
     (out / f"{sha}.json").write_text(json.dumps(record, indent=2))
     print(record["body"])
-    print(f"Evidence: {out / f'{sha}.json'} (log {log})")
+    print(f"Evidence: {out / f'{sha}.json'} (log {log}; device-open record {record})")
     return 0 if passed else 1
 
 
