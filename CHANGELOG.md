@@ -11,9 +11,8 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - **`norm` over no axes returns the elementwise modulus** (#2636 item 2):
   `norm(x, dim=[])` used to return `x` copied, so a negative entry stayed
   negative and a complex input came back complex. It now returns `|x|` with the
-  shape unchanged and a real dtype for a complex input, matching NumPy
-  `axis=()` and PyTorch `vector_norm(dim=[])`; `ord = 0` over no axes returns
-  `|x|` too, and the operand stays on its device.
+  shape unchanged and a real dtype for a complex input; `ord = 0` over no axes
+  returns `|x|` too, and the operand stays on its device.
 
 ## [0.14.0] - 2026-12-14
 

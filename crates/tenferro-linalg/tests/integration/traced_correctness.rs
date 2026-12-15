@@ -589,6 +589,35 @@ fn traced_norm_over_an_empty_axis_is_a_real_zero() {
 }
 
 #[test]
+fn traced_norm_over_no_axes_returns_the_elementwise_modulus() {
+    let trace = tenferro_runtime::TraceContext::new();
+    let real = trace
+        .from_vec_col_major(vec![2, 2], vec![1.0_f64, -3.0, -4.0, 2.5])
+        .unwrap();
+    let complex = trace
+        .from_vec_col_major(
+            vec![2],
+            vec![Complex64::new(3.0, -4.0), Complex64::new(0.0, 2.0)],
+        )
+        .unwrap();
+    let real_norm = real
+        .norm_with(&NormOptions::default().axes(Some([].into_iter().collect::<AxisVec>())))
+        .unwrap();
+    let complex_norm = complex
+        .norm_with(&NormOptions::default().axes(Some([].into_iter().collect::<AxisVec>())))
+        .unwrap();
+    assert_eq!(real_norm.dtype(), tenferro_runtime::DType::F64);
+    assert_eq!(complex_norm.dtype(), tenferro_runtime::DType::F64);
+
+    let results = run_many(&[&real_norm, &complex_norm]);
+
+    assert_eq!(results[0].shape(), &[2, 2]);
+    assert_eq!(get_f64_data(&results[0]), &[1.0, 3.0, 4.0, 2.5]);
+    assert_eq!(results[1].shape(), &[2]);
+    assert_eq!(get_f64_data(&results[1]), &[5.0, 2.0]);
+}
+
+#[test]
 fn traced_norm_extrema_over_an_empty_axis_refuse_like_the_concrete_surface() {
     // `Inf`/`NegInf` are extrema (`reduce_max`/`reduce_min`), which have no empty-fold
     // identity. The concrete, eager, and traced surfaces must all refuse a zero-length

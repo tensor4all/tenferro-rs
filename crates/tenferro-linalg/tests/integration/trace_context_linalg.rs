@@ -56,7 +56,9 @@ fn traced_solve_rejects_a_value_from_another_context() {
 }
 
 #[test]
-fn traced_norm_with_no_axes_returns_the_elementwise_modulus() {
+fn traced_norm_with_no_axes_records_the_elementwise_modulus() {
+    // What the call records; the values it produces are checked in
+    // `traced_correctness::traced_norm_over_no_axes_returns_the_elementwise_modulus`.
     let (trace, a) = trace_with_matrix();
     let same = a
         .norm_with(&NormOptions::default().axes(Some([].into_iter().collect::<AxisVec>())))

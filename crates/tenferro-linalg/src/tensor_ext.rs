@@ -821,14 +821,11 @@ fn norm_from_read<B: LinalgBackend + ?Sized>(
     );
     validate_axes("norm", original_shape.len(), &axes)?;
     if axes.is_empty() {
-        // `dim = []` is the reduction over no axes, so each entry is normed on its
-        // own: the result is the elementwise modulus, with the input's shape
-        // unchanged and a complex input answered in its real dtype. NumPy's
-        // `axis=()` at the default order and PyTorch's `vector_norm(dim=[])`
-        // agree. `ord = 0` takes the
-        // same route and returns `|x|`, not the nonzero indicator (#2636 item 2,
-        // owner decision A). The operand is read where it lives, so a device
-        // tensor is not brought back to the host.
+        // `dim = []` reduces over no axes, so each entry is normed on its own: the
+        // elementwise modulus, with the shape unchanged and a complex input
+        // answered in its real dtype. `ord = 0` takes the same route by the
+        // chosen contract (#2636 item 2, owner decision A). The operand is read
+        // where it lives, so a device tensor stays on its device.
         return backend.abs_read(input);
     }
     let reduced = if ord.is_none() && axes.len() == original_shape.len() {
@@ -1260,14 +1257,16 @@ fn norm_over_axes<B: LinalgBackend + ?Sized>(
 /// a device input falls into the `move_axes_to_front` branch, whose identity
 /// case is `CudaEngine::to_contiguous_read` → `copy_to_fresh`, i.e. one
 /// device-to-device copy into a fresh compact device tensor, and the SVD then
-/// runs on the device through cuSOLVER, followed by a device reduction. Nothing
-/// is downloaded to the host and there is no host fallback on the way. The
-/// staging call is also what keeps the refusal unchanged for a device tensor
-/// passed to `CpuEngine`: it is still reported against `to_contiguous_read`,
-/// not against `svd`. Giving the engine a placement query, or an `svd_read`
-/// that reads a compact device view in place, is what would remove that copy.
-/// The gain would be small: at `n = 64` the CUDA `±2` norm is dominated by its
-/// SVD, not by the single copy.
+/// runs on the device through cuSOLVER, followed by a device reduction. The
+/// matrix and its singular values stay on the device and there is no CPU
+/// numerical fallback; only cuSOLVER's `info` status word is read back, to check
+/// the factorization. That staging copy is separate from the work copy the SVD
+/// provider makes for the solver's destructive storage. For leading axes,
+/// keeping the staging call is also what keeps the CPU-engine refusal unchanged:
+/// a device tensor passed to `CpuEngine` is still reported against
+/// `to_contiguous_read`, not `svd` (non-leading axes reach `transpose_read`
+/// instead). A borrowed route that the engine can take without that refusal is
+/// what the remaining work of #2636 item 1 is about.
 fn matrix_norm<B: LinalgBackend + ?Sized>(
     input: TensorRead<'_>,
     axes: &[usize],
