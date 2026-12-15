@@ -47,7 +47,7 @@ fn upload_typed<T: TensorScalar + Send + Sync + 'static>(
         let mut guard = runtime.submit();
         guard
             .upload(bytes)
-            .map_err(|error| crate::Error::runtime_state_source("cuda upload", error))?
+            .map_err(|error| crate::cuda::error::runtime_source("cuda upload", error))?
     };
     let storage = super::storage::fresh_storage(runtime, buffer);
     TypedTensor::from_buffer_col_major(
@@ -59,11 +59,38 @@ fn upload_typed<T: TensorScalar + Send + Sync + 'static>(
 
 /// Upload a host tensor into a fresh device allocation of `runtime`.
 ///
+/// The upload borrows `tensor` and runs on `runtime`'s stream under its
+/// submission lock, returning a compact CUDA-resident tensor. No implicit
+/// transfer happens anywhere else in tenferro: callers and extension authors
+/// upload host inputs explicitly before invoking CUDA operations.
+///
 /// # Errors
 ///
-/// [`CudaDeviceError::Unavailable`] when the source is not host-resident, the dtype
-/// is not a preset scalar, or the runtime cannot allocate or enqueue the copy.
-#[doc(hidden)]
+/// Returns [`crate::Error::RuntimeState`] when `tensor` is not host-resident
+/// or its preset scalar payload cannot be accessed,
+/// [`crate::Error::RuntimeStateSource`] when the CUDA runtime cannot allocate
+/// or enqueue the copy, and [`crate::Error::Unsupported`] for
+/// [`DType::External`].
+///
+/// # Examples
+///
+/// ```rust
+/// # fn main() -> Result<(), Box<dyn std::error::Error>> {
+/// use tenferro_gpu::cuda::{
+///     download_tensor, gpu_available, upload_tensor, CudaDeviceId, CudaEngine,
+/// };
+/// use tenferro_tensor::Tensor;
+///
+/// if gpu_available() {
+///     let engine = CudaEngine::open(CudaDeviceId::from_ordinal(0))?;
+///     let host = Tensor::from_vec_col_major(vec![2], vec![1.0_f64, 2.0])?;
+///     let device = upload_tensor(engine.runtime(), &host)?;
+///     let back = download_tensor(engine.runtime(), &device)?;
+///     assert_eq!(back.as_slice::<f64>()?, &[1.0, 2.0]);
+/// }
+/// # Ok(())
+/// # }
+/// ```
 pub fn upload_tensor(runtime: &CudaRuntime, tensor: &Tensor) -> crate::Result<Tensor> {
     match tensor.dtype() {
         DType::F64 => Ok(Tensor::from_typed(upload_typed(
@@ -101,13 +128,37 @@ pub fn upload_tensor(runtime: &CudaRuntime, tensor: &Tensor) -> crate::Result<Te
     }
 }
 
-/// Download a device tensor into host storage.
+/// Download a CUDA-resident tensor of `runtime` into host storage.
+///
+/// The copy runs on `runtime`'s stream under its submission lock and waits for
+/// completion before returning the newly allocated host tensor.
 ///
 /// # Errors
 ///
-/// [`CudaDeviceError::Unavailable`] when the source is not a CUDA allocation of this
-/// runtime, the dtype is not a preset scalar, or the copy cannot be completed.
-#[doc(hidden)]
+/// Returns [`crate::Error::RuntimeState`] when `tensor` is not a CUDA
+/// allocation owned by `runtime`, [`crate::Error::RuntimeStateSource`] when
+/// the driver copy fails, [`crate::Error::BackendSource`] when host allocation
+/// fails, and [`crate::Error::Unsupported`] for [`DType::External`].
+///
+/// # Examples
+///
+/// ```rust
+/// # fn main() -> Result<(), Box<dyn std::error::Error>> {
+/// use tenferro_gpu::cuda::{
+///     download_tensor, gpu_available, upload_tensor, CudaDeviceId, CudaEngine,
+/// };
+/// use tenferro_tensor::Tensor;
+///
+/// if gpu_available() {
+///     let engine = CudaEngine::open(CudaDeviceId::from_ordinal(0))?;
+///     let host = Tensor::from_vec_col_major(vec![2], vec![3.0_f64, 4.0])?;
+///     let device = upload_tensor(engine.runtime(), &host)?;
+///     let back = download_tensor(engine.runtime(), &device)?;
+///     assert_eq!(back.as_slice::<f64>()?, &[3.0, 4.0]);
+/// }
+/// # Ok(())
+/// # }
+/// ```
 pub fn download_tensor(runtime: &CudaRuntime, tensor: &Tensor) -> crate::Result<Tensor> {
     fn take<T: TensorScalar + Send + Sync + 'static>(
         runtime: &CudaRuntime,
@@ -142,10 +193,10 @@ pub fn download_tensor(runtime: &CudaRuntime, tensor: &Tensor) -> crate::Result<
             let mut guard = runtime.submit();
             let mut pending = guard
                 .download(storage.allocation())
-                .map_err(|error| crate::Error::runtime_state_source("cuda download", error))?;
+                .map_err(|error| crate::cuda::error::runtime_source("cuda download", error))?;
             pending
                 .wait()
-                .map_err(|error| crate::Error::runtime_state_source("cuda download", error))?
+                .map_err(|error| crate::cuda::error::runtime_source("cuda download", error))?
         };
         let element_bytes = std::mem::size_of::<T>().max(1);
         let elements = bytes.len() / element_bytes;
@@ -232,7 +283,7 @@ pub fn upload_pending(
                 vec![t4a_cuda_runtime::RawResource::Buffer(storage.allocation())],
                 |raw| {
                     let device = raw.device_ptr(storage.allocation()).map_err(|error| {
-                        crate::Error::runtime_state_source("cuda transfer", error)
+                        crate::cuda::error::runtime_source("cuda transfer", error)
                     })?;
                     let stream = raw.stream() as usize as *mut cudarc::driver::sys::CUstream_st;
                     let status = cudarc::driver::sys::cuMemcpyHtoDAsync_v2(
@@ -335,7 +386,7 @@ pub(crate) fn submit_download(
                 vec![t4a_cuda_runtime::RawResource::Buffer(storage.allocation())],
                 |raw| {
                     let device = raw.device_ptr(storage.allocation()).map_err(|error| {
-                        crate::Error::runtime_state_source("cuda transfer", error)
+                        crate::cuda::error::runtime_source("cuda transfer", error)
                     })?;
                     let stream = raw.stream() as usize as *mut cudarc::driver::sys::CUstream_st;
                     let status = cudarc::driver::sys::cuMemcpyDtoHAsync_v2(
@@ -355,11 +406,11 @@ pub(crate) fn submit_download(
             )
         };
         stream_result
-            .map_err(|error| crate::Error::runtime_state_source("cuda download", error))??;
+            .map_err(|error| crate::cuda::error::runtime_source("cuda download", error))??;
         {
             guard
                 .checkpoint()
-                .map_err(|error| crate::Error::runtime_state_source("cuda download", error))
+                .map_err(|error| crate::cuda::error::runtime_source("cuda download", error))
         }
     }
 }

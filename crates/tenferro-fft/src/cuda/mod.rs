@@ -578,8 +578,8 @@ fn canonicalize_input(
                 let mut limits = current_shape.clone();
                 limits[last] = canonical.n;
                 let current = owner.as_ref().map_or(input, |tensor| tensor);
-                session.slice(
-                    current,
+                session.slice_read(
+                    TensorRead::from_tensor(current),
                     &SliceConfig {
                         starts: vec![0; current_shape.len()],
                         limits,
@@ -594,7 +594,13 @@ fn canonicalize_input(
                 // input may contain NaN or infinity, and `current - current`
                 // would turn those values into NaN instead of producing zero.
                 let zero_tail = allocate_cuda_zero_output(session, current.dtype(), &tail_shape)?;
-                session.concatenate(&[current, &zero_tail], last)?
+                session.concatenate_read(
+                    &[
+                        TensorRead::from_tensor(current),
+                        TensorRead::from_tensor(&zero_tail),
+                    ],
+                    last,
+                )?
             };
             owner = Some(transformed);
         }
@@ -642,9 +648,7 @@ fn allocate_cuda_output(
     dtype: DType,
     shape: &[usize],
 ) -> tenferro_tensor::Result<Tensor> {
-    session.alloc_output(dtype, shape).map_err(|source| {
-        tenferro_tensor::Error::runtime_state_source(OP, CudaFftPlacementError { source })
-    })
+    session.alloc_output(dtype, shape)
 }
 
 fn allocate_cuda_zero_output(
@@ -654,9 +658,7 @@ fn allocate_cuda_zero_output(
 ) -> tenferro_tensor::Result<Tensor> {
     // The allocation is zero-filled for every dtype it serves, complex included, so the
     // former real-then-cast workaround is gone.
-    session.alloc_output(dtype, shape).map_err(|source| {
-        tenferro_tensor::Error::runtime_state_source(OP, CudaFftPlacementError { source })
-    })
+    session.alloc_output(dtype, shape)
 }
 
 fn checked_shape_product(

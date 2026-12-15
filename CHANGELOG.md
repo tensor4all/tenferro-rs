@@ -4,7 +4,198 @@ All notable changes to the `tenferro-*` crates are recorded here. The format
 follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project
 follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [0.13.0] - Unreleased
+## [Unreleased]
+
+### Changed
+
+- **`norm` over no axes returns the elementwise modulus** (#2636 item 2):
+  `norm(x, dim=[])` used to return `x` copied, so a negative entry stayed
+  negative and a complex input came back complex. It now returns `|x|` with the
+  shape unchanged and a real dtype for a complex input; `ord = 0` over no axes
+  returns `|x|` too, and the operand stays on its device.
+
+## [0.14.0] - 2026-12-14
+
+### Breaking changes
+
+- **Single `EagerSession::full` with the `#2701` fast path** (#2948): removes
+  `composite_constant` / `composite_filled` and the linalg scalar helpers; adds
+  `ContractionScalar::from_f64`.
+- **Layering and ownership cleanup across `tenferro-runtime`, `tenferro-tensor`,
+  and operation crates** (#2949, #2961):
+  - `InputSignature::from_reads` returns `Result<Self, InputSignatureError>` and
+    `SpecializationRequirements::project` returns
+    `Result<SpecializationProjection, SpecializationError>`.
+  - `HostReadGuard::as_view` is removed; construct rank-1 host views with
+    `TypedTensorView::from_slice`.
+  - `TensorScalar::{into_default_scalars, default_scalars_slice,
+    default_scalars_slice_mut, from_default_scalars}` are removed in favor of
+    `DefaultScalars` methods.
+  - `AllocationGroup::{from_tensors, append_tensor, take_tensor, into_tensor,
+    into_tensor_with_layout, read_view, read_views}` are removed in favor of
+    `Tensor` / `TensorRead` constructors.
+  - `Tensor::index_select` and `Tensor::stack` move to
+    `tenferro_tensor::backend::{index_select, stack}` free functions.
+- **`GraphCompiler::compile(outputs, inputs)` is the single `TracedTensor`
+  compile entry point** (#2962): replaces the other compile overloads and
+  removes the input-spec path.
+- **`LinalgBackend` and `FftBackend` / `FftExecutionCache` move to `provider`
+  modules** (#3017, #3020): import `tenferro_linalg::provider::LinalgBackend`
+  and `tenferro_fft::provider::{FftBackend, FftExecutionCache}`.
+- **`CudaRuntime::stats` returns `Result<t4a_cuda_runtime::Stats>` and fails
+  fast inside a raw scope** (#3065, #3084): calling `stats()` or re-entering
+  `with_raw` from inside `CudaEngine::with_raw` on the same runtime and thread
+  returns `Error::RuntimeState` instead of deadlocking.
+- **Consolidated backend trait owned/`_read` twins in `tenferro_tensor::backend`** (#2223, #3113):
+  - Removed all 22 owned twins (`gather`, `scatter`, `slice`, `dynamic_slice`,
+    `dynamic_update_slice`, `pad`, `concatenate`, `reverse`, `extract_diagonal`,
+    `embed_diagonal`, `tril`, `triu`, `rem`, `dot_general_with_conj`; `add_into`,
+    `sub_into`, `mul_into`, `neg_into`, `conj_into`, `div_into`; `dot_general_cached`,
+    `dot_general_with_conj_cached`) plus owned `TensorStructural::cast` and
+    `TensorStructural::convert`. Pass `TensorRead::from_tensor(&t)` to the single
+    `*_read` hook instead.
+  - Deleted `stage_view` / `StagedRead` and every staging read default. Read hooks on
+    `TensorStructural` (`cast_read`, `extract_diagonal_read`, `embed_diagonal_read`,
+    `tril_read`, `triu_read`) and `TensorIndexing` (`gather_read`, `scatter_read`,
+    `slice_read`, `dynamic_slice_read`, `dynamic_update_slice_read`, `pad_read`,
+    `concatenate_read`, `reverse_read`) are now required.
+  - Moved `gather_read` from `Engine` to `TensorIndexing`.
+  - `TensorElementwise::rem_read` now defaults to `Error::Unsupported` with op label
+    `"rem"`; `TensorDot::dot_general_with_conj_read` defaults to non-staging
+    `conj_read` + `dot_general_read`; `SessionCachedDot` read hooks default to the
+    uncached read hooks; CUDA error op labels use base op names (`"rem"`,
+    `"dot_general_with_conj"`).
+
+### Changed
+
+- **CUDA coalescing VMM caching allocator (`vmm`) is now the default** (#3085,
+  #3031, #3081, #3030): `TENFERRO_CUDA_ALLOCATOR` unset, empty, or
+  whitespace-only defaults to `t4a_cuda_runtime::CachingAllocator` (sharing one
+  allocator across tensor storage, cuTENSOR workspaces, and raw-scope scratch)
+  with a one-warning fallback to `CUmemoryPool` on VMM-less devices; explicit
+  `vmm` requires VMM without downgrade; explicit `pool` restores `CUmemoryPool`;
+  unknown values fail loudly at runtime initialization. Under `vmm`,
+  `trim_pool(0)` releases idle cached pages via `empty_cache()` and
+  `trim_pool(keep_bytes > 0)` returns `CudaDeviceError::Initialization`. When
+  sharing a process with PyTorch, drop unused buffers and call
+  `engine.runtime().trim_pool(0)?` or opt out with
+  `TENFERRO_CUDA_ALLOCATOR=pool`.
+  - Recorded A100 acceptance (not re-measured) at `f586b9efa` (`n30m14` `complex64`): peak 27,073 MiB (14 MiB idle; gate 29,184 MiB), steady runs 2/3 0.719/0.715 s (gate 0.92 s), 0.81× torch native, fidelity within 1e-12.
+- **Largest-first cuTENSOR workspace/output allocation order** (#3085, #3096,
+  #3030; `968134436`): `workspace::run_with_workspace_and_output` allocates
+  largest-first — output first when `workspace_bytes <= output_bytes`, workspace
+  first otherwise — fixing the allocation-order defect where borrowing a small
+  transient workspace ahead of a larger long-lived output fragmented the free
+  gap before the output was placed.
+- **Swapped exact-output binary dot shortcut avoids post-contraction
+  `transpose_read`** (#3085, #3030; `f586b9efa`): `BinaryDotOperandOrder::Swapped`
+  is accepted in `binary_dot_shortcut_plan`,
+  `ConcreteEinsumPlan::binary_dot_shortcut`, and `binary_contract` when the
+  output labels are `[rhs_free..., lhs_free..., batch...]` with matching dtypes,
+  so swapped-order contractions no longer go through a full-size
+  `transpose_read`.
+- **Drop per-call locks and key builds from eager `dot_general_read_into`** (#2964).
+- **L1 contraction plan table for `f32`/`c32` and zero-copy `matrix_norm` on
+  identity axes** (#2979).
+- **Pass `ValidatedDotGeneral` directly into `dot_into`** (#2982).
+- **Tiled layout-taking CUDA kernels for transposed elementwise reads** (#2984).
+- **Matrix 2-norm borrows compact host matrices instead of copying** (#2992).
+- **Rank>8 GPU reductions allocate partials only for split plans and write an
+  uninitialized destination** (#2994, #2996).
+- **Borrow cuTENSOR contraction workspace per call sized to
+  `CUTENSOR_PLAN_REQUIRED_WORKSPACE`** (#3010, #3032).
+- **Route CUDA vendor permutation by descriptor `MAX_RANK` instead of rank 24** (#3019).
+- **Pre-validated light engine entry for `Runtime::run_direct`** (#3044).
+- **Skip thread-team token acquisition on serial `DotL1` hits and cover
+  `SmallGemm::Kernel`** (#3064).
+- **Remove unpooled host copies in `jvp_by_variants` / `clone_host_tensor_read`
+  and cut untracked eager per-call host allocations from 7–9 to 1** (#3066, #3104).
+- **Execute contiguous in-place CPU C2C FFTs directly on caller lines** (#3088).
+
+### Added
+
+- **Core elementwise `erfc` and `xlogy` primitives** (#2692, #3099): added
+  `PrimitiveOpKind::Erfc` and `PrimitiveOpKind::Xlogy` across the op catalog,
+  runtime IR, light kernels, `CoreOps` concrete surface, `TracedTensor`, and
+  `EagerSession` for real `F32`/`F64` tensors, with CPU `elem-simd-math`
+  vectorized kernels, scalar fallbacks, and JVP/VJP rules (CUDA/Metal and
+  StableHLO report both as unsupported).
+- **Uninitialized raw CUDA session allocations: `Session::alloc_output_uninit`,
+  `Session::alloc_bytes_uninit`, and `UninitOutput`** (#3065, #3084): backed by
+  `t4a-cuda-runtime =0.1.2` via `RawScope::alloc_uninit` / `register_uninit` so
+  callers that fully overwrite outputs avoid `cuMemsetD8Async`.
+- **Per-dtype CUDA `SvdDriver::Auto` heuristic and explicit `SvdDriver::Fast`
+  variant** (#3057, #3060): selects `gesvdj` for `max(m, n) <= 512` (`f64`) and
+  `<= 64` (`f32`), and `gesvd` above those ceilings and for `c64`/`c32`;
+  `SvdDriver::Fast` opts into `gesvdj` up to `1536` (`f64`) and `2048` (`f32`).
+- **Prepared CPU extension destinations** (#2746, #2936):
+  `Runtime::prepare_extension_destination`, `Runtime::run_extension_into`, and
+  `ExecutionEngine::is_broken`.
+- **`tenferro-hdf5` publishable on crates.io** (#2963): switches to crates.io
+  `hdf5-rt 0.1` with publish metadata, README, and licenses.
+- **Generated correctness matrix (`docs/reference/correctness-matrix.md`)** (#2965).
+- **Scaled Euclidean `Engine::norm_read` backend hook** (#2976).
+- **CUDA per-step live-bytes (`TENFERRO_CUDA_LIVE_TRACE=1`) and device-pool
+  retention (`TENFERRO_CUDA_POOL_TRACE=1`) traces** (#2999, #3011).
+- **Real-to-real (DCT/DST I–IV) and Hartley (DHT) transforms in `tenferro-fft`** (#3022).
+- **Borrowed in-place CPU C2C FFT (`FftExecutor::{fftn_in_place, ifftn_in_place,
+  fft_in_place, ifft_in_place}`)** (#3026).
+- **Borrowed in-place CPU DCT/DST/DHT (`FftExecutor::{r2r_in_place,
+  dht_in_place}`)** (#3114).
+- **Public FFTW provider inspection and `fftw_plan_r2r_1d` R2R/DHT backend** (#3046, #3047).
+- **`tenferro_gpu::cuda::raw::Session::module` with explicit `--fmad` and shared
+  artifact cache** (#3037).
+- **Single-launch fused CUDA activations (`sigmoid`, `silu`, `gelu`,
+  `gelu_tanh`)** (#3045).
+- **Documented public extension APIs** (#3101, #3103, #3106, #3116):
+  `tenferro_runtime::{PreparedOperationExecutor, PreparedOperationExecutorHandle}`,
+  `tenferro_cpu::{validate_cpu_host_read, validate_cpu_host_write,
+  with_cpu_engine, CpuEngine::uninit_output}`,
+  `tenferro_gpu::cuda::{upload_tensor, download_tensor}`, and
+  `tenferro_tensor::backend::{read_owned_tensor, accumulate_dot_result_into}`,
+  migrating extension crates off `tenferro_cpu::linalg_interop`.
+
+### Fixed
+
+- **Expect the `strided-*` 0.18 train in `scripts/check-stack-versions.py`** (#2940).
+- **Prevent `norm_sqr` overflow in complex canonical-pivot gauge** (#2955).
+- **Migrate `destination_stencil::prepare_seeded` to
+  `GraphCompiler::compile(outputs, inputs)`** (#2978).
+- **Accurate complex `expm1` and `log1p` on CPU for small arguments** (#2989).
+- **Trace PJRT and XLA tool test inputs with concrete shapes** (#2995).
+- **Use checked shape arithmetic in `rocm_contract::contract`** (#3038).
+- **Lower CUDA `f32` `SvdDriver::Auto` `gesvdj` ceiling to 64 and document
+  `SvdDriver::Polar` limits** (#3060).
+- **Stop charging CUDA raw-session device scratch against
+  `Config::pending_host_budget`** (#3095).
+
+### Dependency moves
+
+- **`elem-simd-math` 0.1.3** with a `log1p` boundary regression test (#2944).
+- **`t4a-cuda-kernels` `=0.5.1`** (crates.io; ABI 17, `MAX_RANK` 25, tiled
+  layout-taking elementwise entries) (#3021).
+- **CPU stack moves to the `colmat` 0.36 train** (#3069, #3086): `colmat`
+  0.34.0 → 0.36.0, `tcontract-exec` 0.15.0 → 0.17.0, `tlinalg` 0.14.0 → 0.16.0,
+  `cpueinsum` 0.16.0 → 0.20.0 (transitive `tcontract` 0.19.0 → 0.22.0,
+  `threadteam` 0.6.0 → 0.6.1).
+- **Lock `t4a-private-gemm-x86` 0.1.31** (clean upper vector state) (#3080).
+- **`t4a-cuda-runtime` `=0.1.2`** (crates.io, replacing the `=0.1.1` git pin) (#3084).
+
+### Internal
+
+- **Ratchet guards against twin APIs and new public names outside the grammar** (#2957, #3020).
+- **Weekly crates.io stack-version lag check and stale git-pin exception checks** (#2997, #3000, #3001).
+- **Dispatchable ROCm `gfx1150` device test lane** (#3018).
+- **GPU fused-region bit-identity (`--fmad=false`), warm JVP allocation guards,
+  and Gristmill MP3 determinism / F-035 replay tests** (#3012, #3097, #3102, #3115).
+- **CI, RunPod member-fork authorization, verdict-at-head commit status, and
+  CUDA test partition updates** (#2904, #2959, #2960, #2966, #2983, #3006,
+  #3008, #3024, #3051, #3054, #3068, #3072, #3074, #3075, #3079, #3090, #3092,
+  #3105).
+- **Docs, worklogs, DLPack design doc, and serial-engine guidance** (#2954,
+  #2958, #2969, #2987, #2990, #3004, #3071).
+
+## [0.13.0] - 2026-12-05
 
 ### Breaking changes
 
@@ -30,12 +221,6 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Changed
 
-- **`CudaRuntime::stats` now returns `Result<t4a_cuda_runtime::Stats>` and fails fast inside a
-  raw scope** (#3065, #3084): `#[doc(hidden)] CudaRuntime::stats` and
-  `CudaRuntime::with_raw_locked` track active raw scopes per thread and runtime so calling
-  `stats()` (or re-entering `with_raw`) from inside `CudaEngine::with_raw` on the same runtime
-  and thread returns `Error::RuntimeState` instead of deadlocking on the non-reentrant submission
-  mutex.
 - **CUDA defaults: pool release threshold at 90 % of the device, plan cache bound
   128** (#2777, from #2706). The allocation pool's default idle-memory budget is
   now 90 % of the device's total memory (it was one eighth, clamped to 4 GiB);
@@ -52,34 +237,6 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
-- **Core elementwise `erfc` and `xlogy` primitives** (#2692): added `PrimitiveOpKind::Erfc` and
-  `PrimitiveOpKind::Xlogy` across the op catalog, runtime IR, light kernels, `CoreOps` concrete
-  surface, `TracedTensor`, and `EagerSession` for real `F32`/`F64` tensors. CPU execution uses
-  vectorized `elem-simd-math` kernels on contiguous buffers with scalar fallbacks (`libm::erfc` /
-  `libm::erfcf` and `xlogy(0, y) = 0` for non-NaN `y`) for strided views, scalar broadcasts, and
-  non-SIMD builds; CPU elementwise fusion declines regions containing `erfc` or `xlogy`. JVP and
-  VJP rules close in the core catalog (`d/dx erfc(x) = -2/sqrt(pi) * exp(-x^2)`,
-  `d/da xlogy(a, b) = log(b)` via `xlogy`, and `d/db xlogy(a, b) = where(a == 0, 0, a / b)` so
-  `(0, 0)` avoids NaN). CUDA/Metal and StableHLO lowering currently report both ops as unsupported.
-- **Uninitialized raw CUDA session allocations: `Session::alloc_output_uninit`,
-  `Session::alloc_bytes_uninit`, and `UninitOutput`** (#3065): `tenferro_gpu::cuda::raw::Session`
-  now provides uninitialized counterparts to `alloc_output` and `alloc_bytes` backed by
-  `t4a-cuda-runtime =0.1.2` (pinned from crates.io, replacing the temporary git rev) via
-  `RawScope::alloc_uninit` / `RawScope::register_uninit` so callers that fully overwrite outputs
-  avoid `cuMemsetD8Async`. `alloc_output_uninit` returns `UninitOutput<'s, T>` (exposing only raw
-  pointer, shape, and byte length, with no read API); converting to an owned `TypedTensor<T>`
-  requires `unsafe fn UninitOutput::assume_init(self)`, and dropping an unwritten `UninitOutput`
-  releases storage through the same stream-ordered path as `alloc_output`. `alloc_bytes`,
-  `alloc_output`, and `#[doc(hidden)] CudaEngine::alloc_output` are unchanged.
-- **Per-dtype CUDA `SvdDriver::Auto` heuristic and explicit `SvdDriver::Fast` variant** (#3056, #3058):
-  `SvdDriver::Auto` on CUDA now selects `gesvdj` for `max(m, n) <= 512` (`f64`) and `<= 64`
-  (`f32`), and `gesvd` above those ceilings and for `c64`/`c32` at all sizes; `SvdDriver::Fast`
-  opts into `gesvdj` up to `1536` (`f64`) and `2048` (`f32`) while keeping `Xgesvdp` explicit-only
-  (with typed `BackendFailure` / `RuntimeState` limits documented).
-- **Prepared CPU extension destinations** (#2746): `Runtime::prepare_extension_destination` and
-  `Runtime::run_extension_into` let a registered single-output extension accumulate into
-  caller-owned compact host storage. `ExecutionEngine::is_broken` lets the runtime reject
-  callbacks on engines that have been marked unusable.
 - **`tenferro_linalg::rocm_fft::fft`** (#2489, M5, feature `rocm`): a complex-to-complex FFT over all axes on an AMD GPU through
   rocFFT (c32, c64), on column-major host slices, runtime-loaded and selected by `gpu_provider` (an unavailable ROCm stack is an
   error, never a reroute). Tensor-free like `rocm_contract`; no `tenferro-fft` entry dispatches to it. No real, batched or

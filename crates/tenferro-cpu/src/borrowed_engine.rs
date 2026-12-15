@@ -67,8 +67,7 @@ impl std::fmt::Debug for BorrowedCpuEngine<'_, '_> {
 /// # Examples
 ///
 /// ```
-/// use tenferro_cpu::linalg_interop::BufferPool;
-/// use tenferro_cpu::{with_borrowed_cpu_engine, CpuEngine};
+/// use tenferro_cpu::{with_borrowed_cpu_engine, BufferPool, CpuEngine};
 /// use tenferro_tensor::Engine;
 ///
 /// let mut engine = CpuEngine::serial();
@@ -152,46 +151,46 @@ impl TensorStructural for BorrowedCpuEngine<'_, '_> {
         refused("broadcast_in_dim_read")
     }
 
-    fn cast(
+    fn cast_read(
         &mut self,
-        _a0: &tenferro_tensor::Tensor,
+        _a0: TensorRead<'_>,
         _a1: DType,
     ) -> Result<tenferro_tensor::Tensor, tenferro_tensor::Error> {
-        refused("cast")
+        refused("cast_read")
     }
 
-    fn extract_diagonal(
+    fn extract_diagonal_read(
         &mut self,
-        _a0: &tenferro_tensor::Tensor,
+        _a0: TensorRead<'_>,
         _a1: usize,
         _a2: usize,
     ) -> Result<tenferro_tensor::Tensor, tenferro_tensor::Error> {
-        refused("extract_diagonal")
+        refused("extract_diagonal_read")
     }
 
-    fn embed_diagonal(
+    fn embed_diagonal_read(
         &mut self,
-        _a0: &tenferro_tensor::Tensor,
+        _a0: TensorRead<'_>,
         _a1: usize,
         _a2: usize,
     ) -> Result<tenferro_tensor::Tensor, tenferro_tensor::Error> {
-        refused("embed_diagonal")
+        refused("embed_diagonal_read")
     }
 
-    fn tril(
+    fn tril_read(
         &mut self,
-        _a0: &tenferro_tensor::Tensor,
+        _a0: TensorRead<'_>,
         _a1: i64,
     ) -> Result<tenferro_tensor::Tensor, tenferro_tensor::Error> {
-        refused("tril")
+        refused("tril_read")
     }
 
-    fn triu(
+    fn triu_read(
         &mut self,
-        _a0: &tenferro_tensor::Tensor,
+        _a0: TensorRead<'_>,
         _a1: i64,
     ) -> Result<tenferro_tensor::Tensor, tenferro_tensor::Error> {
-        refused("triu")
+        refused("triu_read")
     }
 }
 
@@ -395,6 +394,14 @@ impl TensorAnalytic for BorrowedCpuEngine<'_, '_> {
         refused("erfc_read")
     }
 
+    fn activation_read(
+        &mut self,
+        _op: tenferro_tensor::ActivationOp,
+        _a0: TensorRead<'_>,
+    ) -> Result<tenferro_tensor::Tensor, tenferro_tensor::Error> {
+        refused("activation_read")
+    }
+
     fn xlogy_read(
         &mut self,
         _a0: TensorRead<'_>,
@@ -439,73 +446,73 @@ impl TensorReduction for BorrowedCpuEngine<'_, '_> {
 }
 
 impl TensorIndexing for BorrowedCpuEngine<'_, '_> {
-    fn gather(
+    fn gather_read(
         &mut self,
-        _a0: &tenferro_tensor::Tensor,
-        _a1: &tenferro_tensor::Tensor,
+        _a0: TensorRead<'_>,
+        _a1: TensorRead<'_>,
         _a2: &GatherConfig,
     ) -> Result<tenferro_tensor::Tensor, tenferro_tensor::Error> {
-        refused("gather")
+        refused("gather_read")
     }
 
-    fn scatter(
+    fn scatter_read(
         &mut self,
-        _a0: &tenferro_tensor::Tensor,
-        _a1: &tenferro_tensor::Tensor,
-        _a2: &tenferro_tensor::Tensor,
+        _a0: TensorRead<'_>,
+        _a1: TensorRead<'_>,
+        _a2: TensorRead<'_>,
         _a3: &ScatterConfig,
     ) -> Result<tenferro_tensor::Tensor, tenferro_tensor::Error> {
-        refused("scatter")
+        refused("scatter_read")
     }
 
-    fn slice(
+    fn slice_read(
         &mut self,
-        _a0: &tenferro_tensor::Tensor,
+        _a0: TensorRead<'_>,
         _a1: &SliceConfig,
     ) -> Result<tenferro_tensor::Tensor, tenferro_tensor::Error> {
-        refused("slice")
+        refused("slice_read")
     }
 
-    fn dynamic_slice(
+    fn dynamic_slice_read(
         &mut self,
-        _a0: &tenferro_tensor::Tensor,
-        _a1: &tenferro_tensor::Tensor,
+        _a0: TensorRead<'_>,
+        _a1: TensorRead<'_>,
         _a2: &[usize],
     ) -> Result<tenferro_tensor::Tensor, tenferro_tensor::Error> {
-        refused("dynamic_slice")
+        refused("dynamic_slice_read")
     }
 
-    fn dynamic_update_slice(
+    fn dynamic_update_slice_read(
         &mut self,
-        _a0: &tenferro_tensor::Tensor,
-        _a1: &tenferro_tensor::Tensor,
-        _a2: &tenferro_tensor::Tensor,
+        _a0: TensorRead<'_>,
+        _a1: TensorRead<'_>,
+        _a2: TensorRead<'_>,
     ) -> Result<tenferro_tensor::Tensor, tenferro_tensor::Error> {
-        refused("dynamic_update_slice")
+        refused("dynamic_update_slice_read")
     }
 
-    fn pad(
+    fn pad_read(
         &mut self,
-        _a0: &tenferro_tensor::Tensor,
+        _a0: TensorRead<'_>,
         _a1: &PadConfig,
     ) -> Result<tenferro_tensor::Tensor, tenferro_tensor::Error> {
-        refused("pad")
+        refused("pad_read")
     }
 
-    fn concatenate(
+    fn concatenate_read(
         &mut self,
-        _a0: &[&tenferro_tensor::Tensor],
+        _a0: &[TensorRead<'_>],
         _a1: usize,
     ) -> Result<tenferro_tensor::Tensor, tenferro_tensor::Error> {
-        refused("concatenate")
+        refused("concatenate_read")
     }
 
-    fn reverse(
+    fn reverse_read(
         &mut self,
-        _a0: &tenferro_tensor::Tensor,
+        _a0: TensorRead<'_>,
         _a1: &[usize],
     ) -> Result<tenferro_tensor::Tensor, tenferro_tensor::Error> {
-        refused("reverse")
+        refused("reverse_read")
     }
 }
 
@@ -576,8 +583,7 @@ impl CpuEngine {
     /// # Examples
     ///
     /// ```
-    /// use tenferro_cpu::linalg_interop::BufferPool;
-    /// use tenferro_cpu::{CpuEngine, Pool};
+    /// use tenferro_cpu::{BufferPool, CpuEngine, Pool};
     ///
     /// let pool = Pool::builder().threads(2).build()?;
     /// let mut engine = CpuEngine::new(pool);
@@ -596,8 +602,7 @@ impl CpuEngine {
     /// stored in a captured variable.
     ///
     /// ```compile_fail
-    /// use tenferro_cpu::linalg_interop::BufferPool;
-    /// use tenferro_cpu::CpuEngine;
+    /// use tenferro_cpu::{BufferPool, CpuEngine};
     /// use tenferro_tensor::Engine;
     ///
     /// // `Send` is asserted by hand so that the only remaining error is the lifetime: the lane
@@ -614,8 +619,7 @@ impl CpuEngine {
     /// the lanes run.
     ///
     /// ```compile_fail,E0505
-    /// use tenferro_cpu::linalg_interop::BufferPool;
-    /// use tenferro_cpu::CpuEngine;
+    /// use tenferro_cpu::{BufferPool, CpuEngine};
     ///
     /// let mut engine = CpuEngine::serial();
     /// let mut pools = [BufferPool::new()];

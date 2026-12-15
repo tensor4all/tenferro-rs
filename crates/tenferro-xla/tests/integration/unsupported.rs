@@ -175,3 +175,25 @@ fn rejects_extension_without_standard_op_lowering() {
         }
     ));
 }
+
+#[test]
+fn rejects_softplus_and_gelu_explicitly() {
+    for (name, expected) in [("softplus", "Softplus"), ("gelu", "Gelu")] {
+        let trace = tenferro_runtime::TraceContext::new();
+        let x = trace.input_concrete_shape(DType::F64, &[2]).unwrap();
+        let y = if name == "softplus" {
+            x.softplus().unwrap()
+        } else {
+            x.gelu().unwrap()
+        };
+        let mut compiler = GraphCompiler::new();
+        let program = compiler.compile(&[&y], &[&x]).unwrap();
+
+        let err = lower_to_stablehlo(program.program()).unwrap_err();
+
+        assert!(
+            matches!(err, Error::UnsupportedOp { op, .. } if op == expected),
+            "{name}: {err:?}"
+        );
+    }
+}

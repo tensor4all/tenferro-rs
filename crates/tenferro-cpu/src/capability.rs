@@ -1,6 +1,7 @@
 use tenferro_core_ops::PrimitiveOpKind;
 use tenferro_tensor::{
-    BackendId, DType, OperationCapability, SupportLevel, TensorBackendCapability,
+    BackendId, CapabilityAxis, CapabilityQuery, DType, OperationCapability, SupportLevel,
+    TensorBackendCapability,
 };
 
 use crate::CpuEngine;
@@ -8,6 +9,71 @@ use crate::CpuEngine;
 const U: SupportLevel = SupportLevel::Unsupported;
 const F: SupportLevel = SupportLevel::FallbackCopy;
 const N: SupportLevel = SupportLevel::Native;
+
+const DTYPE_COUNT: usize = 7;
+const CAPABILITY_SLOTS: usize = PrimitiveOpKind::COUNT * DTYPE_COUNT;
+const MISSING_SLOT: u16 = u16::MAX;
+
+const CPU_CAPABILITY_INDEX: [u16; CAPABILITY_SLOTS] = {
+    assert!(CPU_CAPABILITIES.len() < MISSING_SLOT as usize);
+    let mut index = [MISSING_SLOT; CAPABILITY_SLOTS];
+    let mut i = 0;
+    while i < CPU_CAPABILITIES.len() {
+        let entry = CPU_CAPABILITIES[i];
+        if matches!(entry.backend, BackendId::Cpu) {
+            let d = match entry.dtype {
+                DType::F32 => 0,
+                DType::F64 => 1,
+                DType::I32 => 2,
+                DType::I64 => 3,
+                DType::Bool => 4,
+                DType::C32 => 5,
+                DType::C64 => 6,
+                DType::External(_) => DTYPE_COUNT,
+            };
+            if d < DTYPE_COUNT {
+                let slot = entry.op.as_index() * DTYPE_COUNT + d;
+                if index[slot] == MISSING_SLOT {
+                    index[slot] = i as u16;
+                }
+            }
+        }
+        i += 1;
+    }
+    index
+};
+
+/// O(1) compile-time-indexed lookup into [`CPU_CAPABILITIES`], matching
+/// [`tenferro_tensor::capability_entry`] with `BackendId::Cpu`
+/// (`tenferro-rs#3146`).
+#[inline]
+#[must_use]
+pub(crate) fn cpu_capability_entry(
+    op: PrimitiveOpKind,
+    dtype: DType,
+    axis: Option<CapabilityAxis>,
+) -> Option<OperationCapability> {
+    let d = match dtype {
+        DType::F32 => 0,
+        DType::F64 => 1,
+        DType::I32 => 2,
+        DType::I64 => 3,
+        DType::Bool => 4,
+        DType::C32 => 5,
+        DType::C64 => 6,
+        DType::External(_) => return None,
+    };
+    let slot = CPU_CAPABILITY_INDEX[op.as_index() * DTYPE_COUNT + d];
+    if slot == MISSING_SLOT {
+        return None;
+    }
+    let entry = CPU_CAPABILITIES[slot as usize];
+    match axis {
+        None => Some(entry),
+        Some(axis) if entry.axis(axis).is_supported() => Some(entry),
+        Some(_) => None,
+    }
+}
 
 /// Return the CPU backend operation capability descriptor table.
 ///
@@ -36,6 +102,10 @@ impl TensorBackendCapability for CpuEngine {
 
     fn capabilities(&self) -> &'static [OperationCapability] {
         CPU_CAPABILITIES
+    }
+
+    fn capability(&self, query: CapabilityQuery) -> Option<OperationCapability> {
+        cpu_capability_entry(query.op, query.dtype, None)
     }
 }
 
@@ -346,6 +416,26 @@ const CPU_CAPABILITIES: &[OperationCapability] = &[
     same_dtype(PrimitiveOpKind::Xlogy, DType::F32, N),
     #[cfg(feature = "dtype-f64")]
     same_dtype(PrimitiveOpKind::Xlogy, DType::F64, N),
+    #[cfg(feature = "dtype-f32")]
+    same_dtype(PrimitiveOpKind::Sigmoid, DType::F32, N),
+    #[cfg(feature = "dtype-f64")]
+    same_dtype(PrimitiveOpKind::Sigmoid, DType::F64, N),
+    #[cfg(feature = "dtype-f32")]
+    same_dtype(PrimitiveOpKind::Silu, DType::F32, N),
+    #[cfg(feature = "dtype-f64")]
+    same_dtype(PrimitiveOpKind::Silu, DType::F64, N),
+    #[cfg(feature = "dtype-f32")]
+    same_dtype(PrimitiveOpKind::Softplus, DType::F32, N),
+    #[cfg(feature = "dtype-f64")]
+    same_dtype(PrimitiveOpKind::Softplus, DType::F64, N),
+    #[cfg(feature = "dtype-f32")]
+    same_dtype(PrimitiveOpKind::Gelu, DType::F32, N),
+    #[cfg(feature = "dtype-f64")]
+    same_dtype(PrimitiveOpKind::Gelu, DType::F64, N),
+    #[cfg(feature = "dtype-f32")]
+    same_dtype(PrimitiveOpKind::GeluTanh, DType::F32, N),
+    #[cfg(feature = "dtype-f64")]
+    same_dtype(PrimitiveOpKind::GeluTanh, DType::F64, N),
     #[cfg(feature = "dtype-f32")]
     same_dtype(PrimitiveOpKind::ReduceSum, DType::F32, N),
     #[cfg(feature = "dtype-f64")]

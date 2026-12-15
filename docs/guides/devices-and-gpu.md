@@ -47,6 +47,33 @@ For the CUDA execution shapes — one caller-held engine per device, and pinned
 host↔device transfers whose completion the caller decides when to wait for —
 see [CUDA engines and pinned transfers](engines-and-transfers.md).
 
+## CUDA allocator and sharing memory with PyTorch
+
+CUDA defaults to the VMM caching allocator (`vmm`). Freed tensor and workspace
+blocks remain cached for reuse; dropping tensors does not necessarily return
+that memory to other libraries in the same process.
+
+In [issue #3030](https://github.com/tensor4all/tenferro-rs/issues/3030),
+Fanerst reported on December 13 at 11:14 that an RTX 5090 run retained about
+25 GiB in the VMM caching allocator. When torch was used afterward in the same
+process, its second call ran out of GPU memory (OOM). These are reported
+measurements, not a guarantee of the amount retained on other workloads or GPUs.
+
+Before handing GPU memory to torch or another library:
+
+- Drop tensors and other buffers that are no longer needed, then call
+  `engine.runtime().trim_pool(0)?` on the owning CUDA engine to release idle
+  cached pages. This does not free live allocations. Under `vmm`, a nonzero
+  `keep_bytes` is unsupported.
+- Alternatively, set `TENFERRO_CUDA_ALLOCATOR=pool` **before opening the CUDA
+  runtime/engine** to restore the previous stream-ordered `CUmemoryPool`
+  allocator. This is an allocator opt-out, not a guarantee against OOM: the
+  pool also retains idle memory, and `trim_pool(0)` can be used to release it.
+
+Unset, empty, or whitespace-only `TENFERRO_CUDA_ALLOCATOR` selects `vmm` with a
+one-warning fallback to `pool` if VMM support cannot be established. Explicit
+`TENFERRO_CUDA_ALLOCATOR=vmm` requires VMM support; unknown values are errors.
+
 ## Provider Matrix
 
 | Provider | Status | Feature | Notes |
@@ -438,6 +465,11 @@ Legend:
 | `erf` | `F32`, `F64` | none | same as input | result Native; read FallbackCopy; write Unsupported; strided Unsupported; accumulation Unsupported |
 | `erfc` | none | `F32`, `F64` | none | result Unsupported; read Unsupported; write Unsupported; strided Unsupported; accumulation Unsupported |
 | `xlogy` | none | `F32`, `F64` | none | result Unsupported; read Unsupported; write Unsupported; strided Unsupported; accumulation Unsupported |
+| `sigmoid` | `F32`, `F64` | none | same as input | result Native; read FallbackCopy; write Unsupported; strided Unsupported; accumulation Unsupported |
+| `silu` | `F32`, `F64` | none | same as input | result Native; read FallbackCopy; write Unsupported; strided Unsupported; accumulation Unsupported |
+| `softplus` | `F32`, `F64` | none | same as input | result Native; read FallbackCopy; write Unsupported; strided Unsupported; accumulation Unsupported |
+| `gelu` | `F32`, `F64` | none | same as input | result Native; read FallbackCopy; write Unsupported; strided Unsupported; accumulation Unsupported |
+| `gelu_tanh` | `F32`, `F64` | none | same as input | result Native; read FallbackCopy; write Unsupported; strided Unsupported; accumulation Unsupported |
 | `dot_general` | `F32`, `F64`, `C32`, `C64` | none | same as input | result Native; read FallbackCopy; write Native; strided Unsupported; accumulation Native |
 | `reduce_sum` | `F32`, `F64`, `I32`, `I64`, `C32`, `C64` | none | same as input | result Native; read FallbackCopy; write Unsupported; strided Unsupported; accumulation Unsupported |
 | `reduce_sum_squares` | `F32`, `F64` | none | same as input | result Native; read FallbackCopy; write Unsupported; strided Unsupported; accumulation Unsupported |

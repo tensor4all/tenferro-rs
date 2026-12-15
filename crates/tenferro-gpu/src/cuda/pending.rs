@@ -90,7 +90,7 @@ impl PendingUpload {
         completion
             .poll()
             .map(|ready| ready.is_some())
-            .map_err(|error| crate::Error::runtime_state_source("cuda pending", error))
+            .map_err(|error| crate::cuda::error::runtime_source("cuda pending", error))
     }
 
     /// Wait for the copy and return the destination and the reusable source.
@@ -103,7 +103,7 @@ impl PendingUpload {
         if let Some(completion) = self.completion.as_mut() {
             completion
                 .wait()
-                .map_err(|error| crate::Error::runtime_state_source("cuda pending", error))?;
+                .map_err(|error| crate::cuda::error::runtime_source("cuda pending", error))?;
         }
         let (buffer, value) = self
             .package
@@ -172,7 +172,7 @@ impl PendingDownload {
         completion
             .poll()
             .map(|ready| ready.is_some())
-            .map_err(|error| crate::Error::runtime_state_source("cuda pending", error))
+            .map_err(|error| crate::cuda::error::runtime_source("cuda pending", error))
     }
 
     /// Wait for the copy and return the value with the filled pinned buffer.
@@ -185,7 +185,7 @@ impl PendingDownload {
         if let Some(completion) = self.completion.as_mut() {
             completion
                 .wait()
-                .map_err(|error| crate::Error::runtime_state_source("cuda pending", error))?;
+                .map_err(|error| crate::cuda::error::runtime_source("cuda pending", error))?;
         }
         Ok(self
             .package

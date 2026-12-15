@@ -64,6 +64,26 @@
 //! Overwriting is the caller's decision: a taken name fails with
 //! [`Error::AlreadyExists`], and replacing means unlinking the link first.
 //!
+//! # Hyperslabs (partial I/O)
+//!
+//! [`create_dataset`] makes a dataset of a given shape and dtype without data,
+//! with optional chunking, deflate and shuffle ([`CreateOptions`]), and writes
+//! the schema attributes at once. [`write_hyperslab`] then writes a tensor into
+//! the box that starts at `offset` (its `count` is the tensor's shape), and
+//! [`read_hyperslab`] / [`read_hyperslab_into`] read a box into a new tensor or
+//! into a caller's compact host view; `_tensor` forms take dtype-erased tensors.
+//! This is how a distributed array is assembled: each rank writes its own box
+//! (serially here; no MPI-IO transfer).
+//!
+//! - `offset` and `count` are column-major like the shape. HDF5 receives them
+//!   reversed, as the extents are, so a column-major box of the tensor is the
+//!   C-order box of the stored dataspace and no copy is made.
+//! - Only contiguous boxes: no strides or blocks.
+//! - Everything is validated before HDF5 is called (schema, dtype, rank,
+//!   `offset + count <= shape`, host residency, compactness), so a rejected
+//!   call leaves the file unchanged. An empty `count` returns after validation.
+//! - Elements never written read as the fill value, zero (`false` for `bool`).
+//!
 //! # Example
 //!
 //! The adapter is behind the `hdf5` feature (`default = []`), so this example is
@@ -101,6 +121,8 @@
 #[cfg(feature = "hdf5")]
 mod error;
 #[cfg(feature = "hdf5")]
+mod hyperslab;
+#[cfg(feature = "hdf5")]
 mod read;
 #[cfg(feature = "hdf5")]
 mod schema;
@@ -118,6 +140,11 @@ pub use hdf5_rt::H5Type;
 
 #[cfg(feature = "hdf5")]
 pub use error::{Error, SchemaViolation};
+#[cfg(feature = "hdf5")]
+pub use hyperslab::{
+    create_dataset, create_dataset_dtype, read_hyperslab, read_hyperslab_into,
+    read_hyperslab_tensor, write_hyperslab, write_hyperslab_tensor, CreateOptions,
+};
 #[cfg(feature = "hdf5")]
 pub use read::{
     read_info, read_tensor, read_tensor_with, read_typed, read_typed_with, ReadOptions, TensorInfo,

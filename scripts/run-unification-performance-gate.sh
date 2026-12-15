@@ -3,6 +3,9 @@ set -euo pipefail
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)"
 
+# Build-time ISA rule (AGENTS.md): the shared guard (scripts/ci/check_build_env.py).
+python3 "$ROOT_DIR/scripts/ci/check_build_env.py" --workflow run-unification-performance-gate.sh --job gate
+
 BASELINE_COMMIT="${TENFERRO_UNIFICATION_BASELINE_COMMIT:-c6418eecfe2d38ca09d6e6386760fcb23982691e}"
 MODE="dry-run"
 LABEL="diagnostic"

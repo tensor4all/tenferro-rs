@@ -59,18 +59,26 @@ where
     let strides = vec![1; rank];
     limits[last] = mirror_end;
     starts[last] = 1;
-    let mirrored = <S as TensorIndexing>::slice(
+    let mirrored = <S as TensorIndexing>::slice_read(
         session,
-        &one_sided,
+        TensorRead::from_tensor(&one_sided),
         &SliceConfig {
             starts,
             limits,
             strides,
         },
     )?;
-    let mirrored = <S as TensorIndexing>::reverse(session, &mirrored, &[last])?;
+    let mirrored =
+        <S as TensorIndexing>::reverse_read(session, TensorRead::from_tensor(&mirrored), &[last])?;
     let mirrored = session.conj_read(TensorRead::from_tensor(&mirrored))?;
-    let output = <S as TensorIndexing>::concatenate(session, &[&one_sided, &mirrored], last)?;
+    let output = <S as TensorIndexing>::concatenate_read(
+        session,
+        &[
+            TensorRead::from_tensor(&one_sided),
+            TensorRead::from_tensor(&mirrored),
+        ],
+        last,
+    )?;
 
     let expected_len = if mirror_end == 0 {
         0

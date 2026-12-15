@@ -85,27 +85,27 @@ fn cases() -> [(&'static str, EagerInto, HookInto); 6] {
         (
             "add",
             |s, a, b, d| s.add_into(a, b, d),
-            |g, a, b, o| g.add_into(a, b, o),
+            |g, a, b, o| g.add_read_into(TensorRead::from_tensor(a), TensorRead::from_tensor(b), o),
         ),
         (
             "sub",
             |s, a, b, d| s.sub_into(a, b, d),
-            |g, a, b, o| g.sub_into(a, b, o),
+            |g, a, b, o| g.sub_read_into(TensorRead::from_tensor(a), TensorRead::from_tensor(b), o),
         ),
         (
             "mul",
             |s, a, b, d| s.mul_into(a, b, d),
-            |g, a, b, o| g.mul_into(a, b, o),
+            |g, a, b, o| g.mul_read_into(TensorRead::from_tensor(a), TensorRead::from_tensor(b), o),
         ),
         (
             "div",
             |s, a, b, d| s.div_into(a, b, d),
-            |g, a, b, o| g.div_into(a, b, o),
+            |g, a, b, o| g.div_read_into(TensorRead::from_tensor(a), TensorRead::from_tensor(b), o),
         ),
         (
             "neg",
             |s, a, _, d| s.neg_into(a, d),
-            |g, a, _, o| g.neg_into(a, o),
+            |g, a, _, o| g.neg_read_into(TensorRead::from_tensor(a), o),
         ),
         (
             "conj",

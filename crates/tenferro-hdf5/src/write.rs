@@ -82,7 +82,7 @@ where
         .create(name)
         .map_err(schema::hdf5_err(OP))?;
     let written = (|| {
-        schema::write_attributes(&dataset, dtype)?;
+        schema::write_attributes(&dataset, dtype, OP)?;
         if elements > 0 {
             dataset
                 .as_writer()

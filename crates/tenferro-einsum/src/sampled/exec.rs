@@ -14,6 +14,8 @@
 
 use std::cell::Cell;
 
+#[cfg(feature = "autodiff")]
+use tenferro_ad::{EagerSession, EagerTensor};
 use tenferro_tensor::{
     ContractionScalar, DotGeneralAccumulation, Engine, GatherConfig, MemoryKind, Tensor,
     TensorRead, TensorViewMut, TensorWrite,
@@ -35,6 +37,10 @@ pub(crate) struct ExecStats {
     /// Rows passed through `index_select`, counted at the call (leaf
     /// restrictions, one-sided steps and gathered pairs alike).
     pub(crate) gathered_rows: usize,
+    #[cfg(all(test, feature = "autodiff"))]
+    grouped_calls: usize,
+    #[cfg(all(test, feature = "autodiff"))]
+    matrix_rows: usize,
 }
 
 fn numel(shape: &[usize]) -> usize {
@@ -393,8 +399,9 @@ pub(crate) fn execute_concrete(
                     )?;
                     if let Some(result) = grouped {
                         live += numel(result.shape());
-                        stats.peak_elements =
-                            stats.peak_elements.max(live + chunk_held(program, step));
+                        stats.peak_elements = stats
+                            .peak_elements
+                            .max(live + chunk_held(&program.slot_shapes, step));
                         stats.chunks += step.chunks();
                         temps[step.out] = Some(result);
                         continue;
@@ -467,15 +474,73 @@ pub(crate) fn execute_concrete(
     Ok((result, stats))
 }
 
+#[cfg(feature = "autodiff")]
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum EagerSchedule {
+    Automatic,
+    Reported,
+}
+
+/// Pack vectors in column-major [L, width, groups] order, leaving the
+/// restricted [L, R, groups] matrix slot intact. The last gather drops
+/// padding and restores the pair order expected by later instructions.
+#[cfg(feature = "autodiff")]
+fn packed_pair(
+    session: &mut EagerSession<'_>,
+    x: &EagerTensor,
+    a: &EagerTensor,
+    rows: &super::plan::PackedRows,
+    live: usize,
+    stats: &mut ExecStats,
+) -> tenferro_ad::Result<EagerTensor> {
+    let mut observe = |first: &EagerTensor, second: &EagerTensor| {
+        // INVARIANT: peaks checked all four simultaneous sizes with this
+        // live count, and run_eager validated the operand shapes before use.
+        let held = numel(first.shape()) + numel(second.shape());
+        stats.peak_elements = stats.peak_elements.max(live + held);
+    };
+    let (l, r, groups) = (a.shape()[0], a.shape()[1], a.shape()[2]);
+    let width = rows.order.len() / groups;
+    let packed = session.index_select(x, 1, &rows.order)?;
+    stats.gathered_rows += rows.order.len();
+    let vectors = session.reshape(&packed, [l, width, groups])?;
+    observe(&packed, &vectors);
+    drop(packed);
+    let product = session.dot_general(
+        a,
+        &vectors,
+        tenferro_tensor::DotGeneralConfig {
+            lhs_contracting_dims: [0].as_slice().into(),
+            rhs_contracting_dims: [0].as_slice().into(),
+            lhs_batch_dims: [2].as_slice().into(),
+            rhs_batch_dims: [2].as_slice().into(),
+        },
+    )?;
+    stats.chunks += 1;
+    #[cfg(test)]
+    {
+        stats.grouped_calls += 1;
+    }
+    observe(&vectors, &product);
+    drop(vectors);
+    let flat = session.reshape(&product, [r, rows.order.len()])?;
+    observe(&product, &flat);
+    drop(product);
+    let value = session.index_select(&flat, 1, &rows.restore)?;
+    stats.gathered_rows += rows.restore.len();
+    observe(&flat, &value);
+    Ok(value)
+}
+
 /// Run `program` on eager tensors: every operation is recorded on the tape.
 #[cfg(feature = "autodiff")]
-pub(crate) fn execute_eager(
+pub(super) fn execute_eager(
     program: &Program,
-    session: &mut tenferro_ad::EagerSession<'_>,
-    operands: &[&tenferro_ad::EagerTensor],
-) -> tenferro_ad::Result<(tenferro_ad::EagerTensor, ExecStats)> {
+    session: &mut EagerSession<'_>,
+    operands: &[&EagerTensor],
+    schedule: EagerSchedule,
+) -> tenferro_ad::Result<(EagerTensor, ExecStats)> {
     use crate::EagerEinsumOps;
-    use tenferro_ad::EagerTensor;
 
     let internal = |message: &str| {
         crate::api::traced::runtime_err(Error::planning(message.to_string()), super::OP)
@@ -531,6 +596,22 @@ pub(crate) fn execute_eager(
                 (*out, session.reshape(t, shape.clone())?)
             }
             Instr::Pairs(step) => {
+                if let Some(rows) = step.packed.as_ref().filter(|_| {
+                    schedule == EagerSchedule::Automatic
+                        && tenferro_cpu::with_cpu_engine(session.engine(), |_| ()).is_some()
+                }) {
+                    let value = packed_pair(
+                        session,
+                        get!(step.left),
+                        get!(step.right),
+                        rows,
+                        live,
+                        &mut stats,
+                    )?;
+                    live += numel(value.shape());
+                    temps[step.out] = Some(value);
+                    continue;
+                }
                 let spec_full =
                     crate::EinsumSubscripts::from(&program.contractions[step.full].subscripts);
                 let spec_tail = step
@@ -550,6 +631,10 @@ pub(crate) fn execute_eager(
                         step.axis_right as isize,
                         &step.right_rows[range],
                     )?;
+                    #[cfg(test)]
+                    {
+                        stats.matrix_rows += b.shape()[step.axis_right];
+                    }
                     let held = numel(a.shape()) + numel(b.shape());
                     let spec = match (&spec_tail, step.contraction(id) == step.full) {
                         (Some(tail), false) => tail,

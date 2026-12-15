@@ -35,8 +35,8 @@ use crate::{
 use num_complex::Complex;
 use num_traits::{Float, FromPrimitive};
 use std::mem::MaybeUninit;
-use tenferro_cpu::linalg_interop::{BufferPool, PoolScalar, PooledUninitOutput};
 use tenferro_cpu::CpuEngine;
+use tenferro_cpu::{BufferPool, PoolScalar, UninitOutput};
 use tenferro_tensor::{
     AllocationDomainId, DeviceKind, HostAccessError, MemoryKind, Placement,
     SharedTensorAllocationDomain, Tensor, TensorRead, TensorScalar, TensorStructural, TensorView,
@@ -900,7 +900,7 @@ where
     Complex<T>: PoolScalar,
 {
     let shape = output_shape(in_shape, spec)?;
-    let mut output = PooledUninitOutput::<T>::new(buffers, shape)?;
+    let mut output = UninitOutput::<T>::new(buffers, shape)?;
     transform_r2r_real_into(
         input,
         in_shape,
@@ -911,7 +911,7 @@ where
         exec,
     )?;
     // SAFETY: successful execution initializes every output element and joins writers.
-    unsafe { output.assume_init_recycled() }
+    unsafe { output.assume_init() }
 }
 
 fn pooled_r2r_complex<T: CachedFftPlanScalar + PoolScalar>(
@@ -926,7 +926,7 @@ where
     Complex<T>: PoolScalar,
 {
     let shape = output_shape(in_shape, spec)?;
-    let mut output = PooledUninitOutput::<Complex<T>>::new(buffers, shape)?;
+    let mut output = UninitOutput::<Complex<T>>::new(buffers, shape)?;
     transform_r2r_complex_into(
         input,
         in_shape,
@@ -937,7 +937,7 @@ where
         exec,
     )?;
     // SAFETY: successful execution initializes every output element and joins writers.
-    unsafe { output.assume_init_recycled() }
+    unsafe { output.assume_init() }
 }
 
 fn transform_r2r_real_into<T: CachedFftPlanScalar + PoolScalar>(
@@ -1100,7 +1100,7 @@ where
     Complex<T>: PoolScalar,
 {
     let shape = output_shape(in_shape, spec)?;
-    let mut output = PooledUninitOutput::<O>::new(buffers, shape)?;
+    let mut output = UninitOutput::<O>::new(buffers, shape)?;
     transform_into(
         input,
         in_shape,
@@ -1112,7 +1112,7 @@ where
         exec,
     )?;
     // SAFETY: successful execution initializes the complete output and joins writers.
-    unsafe { output.assume_init_recycled() }
+    unsafe { output.assume_init() }
 }
 
 fn validate_into_destination(
@@ -1402,6 +1402,27 @@ fn scale_for<T: Float + FromPrimitive>(
         (FftNorm::Backward, false) | (FftNorm::Forward, true) => T::one() / len,
         (FftNorm::Ortho, _) => T::one() / len.sqrt(),
     })
+}
+
+/// Fewest elements a lane-scratch request asks the pool for.
+///
+/// `BufferPool` drops one-element buffers on release on purpose (#2759), so
+/// scratch of exactly one element, which length-one transforms need, would be
+/// allocated again on every call (#3120).
+const MIN_LANE_SCRATCH_LEN: usize = 2;
+
+/// Check out empty lane scratch with capacity for at least `len` elements, in an
+/// allocation that the pool retains on release.
+fn lane_scratch<T: PoolScalar>(buffers: &mut BufferPool, len: usize) -> Vec<T> {
+    buffers.acquire_with_capacity(len.max(MIN_LANE_SCRATCH_LEN))
+}
+
+/// Check out exactly `len` zeroed lane-scratch elements, in an allocation that
+/// the pool retains on release.
+fn zeroed_lane_scratch<T: PoolScalar>(buffers: &mut BufferPool, len: usize) -> Vec<T> {
+    let mut scratch = buffers.acquire_zeroed(len.max(MIN_LANE_SCRATCH_LEN));
+    scratch.truncate(len);
+    scratch
 }
 
 #[derive(Debug)]

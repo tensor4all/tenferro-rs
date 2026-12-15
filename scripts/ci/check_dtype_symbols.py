@@ -26,6 +26,9 @@ import subprocess
 import sys
 from pathlib import Path
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from check_build_env import require_clean_env, without_rustflags  # noqa: E402
+
 ROOT = Path(__file__).resolve().parents[2]
 PROBE = ROOT / "scripts" / "size-probe"
 F32 = re.compile(r"(?:<f32>|Complex<f32>|<f32,|,\s*f32>|Complex32)")
@@ -36,7 +39,10 @@ OWNED = re.compile(r"^(?:<)*(?:strided_(?:basic|kernel|fused|perm|nn)|tcontract_
 
 
 def build(features: str, target_dir: Path) -> Path:
-    env = {k: v for k, v in os.environ.items() if k not in ("RUSTFLAGS", "CARGO_ENCODED_RUSTFLAGS")}
+    # Every RUSTFLAGS-family variable is dropped here (the guard in main() has already
+    # refused an ISA override), so neither CARGO_BUILD_RUSTFLAGS nor a per-target
+    # CARGO_TARGET_*_RUSTFLAGS can reach the artifacts this scan inspects.
+    env = without_rustflags(os.environ)
     env["CARGO_TARGET_DIR"] = str(target_dir)
     subprocess.run(
         ["cargo", "build", "--release", "--manifest-path", str(PROBE / "Cargo.toml"),
@@ -65,6 +71,8 @@ def main() -> int:
                         help="diagnostic only: also count f32 symbols from strided-* and tcontract-* "
                              "(reported, never fails; see #2910)")
     args = parser.parse_args()
+
+    require_clean_env("check_dtype_symbols.py")
 
     reduced = build("dtype-f64,dtype-c64", args.target_dir / "reduced")
     found = offending_symbols(reduced)

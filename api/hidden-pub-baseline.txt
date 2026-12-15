@@ -151,9 +151,7 @@ tenferro_gpu::cuda::structural::CudaEngine::linalg_upper_trapezoidal_violation
 tenferro_gpu::cuda::structural::CudaEngine::scale_tensor_write
 tenferro_gpu::cuda::structural::CudaEngine::to_contiguous_view
 tenferro_gpu::cuda::transfer::download_pending
-tenferro_gpu::cuda::transfer::download_tensor
 tenferro_gpu::cuda::transfer::upload_pending
-tenferro_gpu::cuda::transfer::upload_tensor
 tenferro_gpu::cuda::vendor::Cublas
 tenferro_gpu::cuda::vendor::GemmRequest
 tenferro_gpu::gpu::Buffer
@@ -324,11 +322,9 @@ tenferro_tensor::backend::TensorFusion::execute_broadcast_multiply
 tenferro_tensor::backend::TensorFusion::execute_broadcast_multiply_value
 tenferro_tensor::backend::TensorFusion::execute_elementwise_fusion
 tenferro_tensor::backend::TensorReduction::reduce_sum_squares_read
-tenferro_tensor::backend::accumulate_dot_result_into
 tenferro_tensor::backend::dot_general_accum_via_temp
 tenferro_tensor::backend::dot_general_output_shape
 tenferro_tensor::backend::elementwise_read_into_via_allocating_ops
-tenferro_tensor::backend::read_owned_tensor
 tenferro_tensor::backend::validate_axpby_read_into_accum
 tenferro_tensor::backend::validate_dot_general_accumulation
 tenferro_tensor::backend::validate_dot_general_read_into

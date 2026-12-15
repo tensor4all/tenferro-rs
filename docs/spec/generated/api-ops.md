@@ -142,12 +142,11 @@ Complete-pivot LU `p a qᵀ = l u` (`a = pᵀ l u q`) of an `m x n` matrix, squa
 
 - Options: none
 - Output: `FullPivLu<V, R>`
-- Dtypes: `a`: f32, f64, Complex32 or Complex64. `p`, `l`, `u` and `q` have the dtype of `a`; `parity` (+1 or -1) is real for an owned `Tensor` and has the dtype of `a` on the borrowed route (#2552 Q21).
+- Dtypes: `a`: f32, f64, Complex32 or Complex64. `p`, `l`, `u` and `q` have the dtype of `a`; `parity` (+1 or -1) is real for every input dtype and both routes.
 - Layout: A rank-2 matrix with non-negative strides is read in place; a negative stride or a batched input (rank >= 3) is gathered once into a compact buffer of the same placement and dtype. Operands stay on their device; nothing is transferred.
 - Errors: `Validation`, `Unsupported`
 - Omissions:
   - lanes (`CpuEngine::with_lanes`): not available; returns `Unsupported`
-  - typed Complex32/Complex64 input: returns `Unsupported`; the borrowed route returns `parity` in the input dtype while the owned route and the typed result type have it real (#2552 Q21); erased inputs keep the dtype their route returns
 
 ### full_piv_lu_truncated
 
@@ -602,7 +601,7 @@ Logistic sigmoid.
 - Options: none
 - Output: `V`
 - Dtypes: f32 or f64.
-- Layout: Composed from core primitives inside the engine; operands are read through `TensorRead` and intermediates are engine allocations. A fused engine kernel is used when the engine offers one.
+- Layout: One core semantic op: executes on the engine through `TensorAnalytic::activation_read`, which reads the operand through `TensorRead` and returns one engine-allocated output.
 - Errors: `Validation`, `Unsupported`
 - Omissions: none
 
@@ -613,7 +612,7 @@ SiLU (`x * sigmoid(x)`).
 - Options: none
 - Output: `V`
 - Dtypes: f32 or f64.
-- Layout: Composed from core primitives inside the engine; operands are read through `TensorRead` and intermediates are engine allocations. A fused engine kernel is used when the engine offers one.
+- Layout: One core semantic op: executes on the engine through `TensorAnalytic::activation_read`, which reads the operand through `TensorRead` and returns one engine-allocated output.
 - Errors: `Validation`, `Unsupported`
 - Omissions: none
 
@@ -624,7 +623,7 @@ Softplus `log(1 + exp(x))`.
 - Options: none
 - Output: `V`
 - Dtypes: f32 or f64.
-- Layout: Composed from core primitives inside the engine; operands are read through `TensorRead` and intermediates are engine allocations. A fused engine kernel is used when the engine offers one.
+- Layout: One core semantic op: executes on the engine through `TensorAnalytic::activation_read`, which reads the operand through `TensorRead` and returns one engine-allocated output.
 - Errors: `Validation`, `Unsupported`
 - Omissions: none
 
@@ -635,7 +634,7 @@ GELU with the exact error function.
 - Options: none
 - Output: `V`
 - Dtypes: f32 or f64.
-- Layout: Composed from core primitives inside the engine; operands are read through `TensorRead` and intermediates are engine allocations. A fused engine kernel is used when the engine offers one.
+- Layout: One core semantic op: executes on the engine through `TensorAnalytic::activation_read`, which reads the operand through `TensorRead` and returns one engine-allocated output.
 - Errors: `Validation`, `Unsupported`
 - Omissions: none
 
@@ -646,7 +645,7 @@ GELU with the tanh approximation.
 - Options: none
 - Output: `V`
 - Dtypes: f32 or f64.
-- Layout: Composed from core primitives inside the engine; operands are read through `TensorRead` and intermediates are engine allocations. A fused engine kernel is used when the engine offers one.
+- Layout: One core semantic op: executes on the engine through `TensorAnalytic::activation_read`, which reads the operand through `TensorRead` and returns one engine-allocated output.
 - Errors: `Validation`, `Unsupported`
 - Omissions: none
 
@@ -1302,6 +1301,9 @@ Zero-pad a signed axis to the size of a reference tensor.
 | E26 | retained | `tenferro_cpu::with_cpu_engine`<br>`tenferro_cpu::CpuEngine::uninit_output` | pooled host outputs for extension kernels: recognizing the CPU engine behind a generic `Engine` (`with_cpu_engine`) and taking an uninitialized output from its buffer pool (`CpuEngine::uninit_output`) | extension interop \| allocation lifecycle | `tenferro_cpu::engine` | #2694 step 2: an extension kernel generic over its engine needs the CPU counterpart of `tenferro_gpu::cuda::raw::with_cuda_engine` and a pooled `UninitOutput` (the public replacement of `tenferro_cpu_basic::PooledUninitOutput`); engine downcast and buffer allocation are not tensor operations of the three-layer grammar | the doctests of `with_cpu_engine` and `CpuEngine::uninit_output`, and `tests/run-extension-authoring-fixture.sh` (the `fixture.pooled.v1` family takes its output from the caller's pool through both and checks pool return) | kept |
 | E27 | retained | `tenferro_cpu::validate_cpu_host_read`<br>`tenferro_cpu::validate_cpu_host_write` | CPU host-admission checks for extension kernels (`validate_cpu_host_read`, `validate_cpu_host_write`) | provider helper \| free function | `tenferro_cpu::dot_runtime` | an extension that runs its own CPU kernel on `TensorRead` / `TensorWrite` operands applies the CPU admission rule (the payload must be host memory; no implicit transfer or synchronization) with the same error as the built-in CPU operations; they validate operands and are not tensor operations of the grammar. They were `#[doc(hidden)]` and become documented so `tenferro-einsum` and out-of-tree extensions use only the public API (#2694); no signature changed | tenferro-cpu `tests/integration/host_admission.rs` and the doctests of both functions | kept while extension crates run CPU kernels on borrowed operands |
 | E28 | retained | `tenferro_runtime::PreparedOperationExecutor`<br>`tenferro_runtime::PreparedOperationExecutor::execute`<br>`tenferro_runtime::PreparedOperationExecutor::execute_into`<br>`tenferro_runtime::PreparedOperationExecutor::execute_on_borrowed_engine`<br>`tenferro_runtime::PreparedOperationExecutor::supports_borrowed_engine`<br>`tenferro_runtime::PreparedOperationExecutor::destination_modes` | the execution bridge an extension provider attaches to a prepared operation (`PreparedOperationExecutor`, held as `PreparedOperationExecutorHandle`) | provider contract \| trait | `tenferro_runtime::runtime::contract::capability` | an extension-implementor contract, not the user grammar: the runtime calls these methods when it runs a prepared plan built with `PreparedOperationPlan::executable`, and the methods are implemented by `define_extension_runtime!` or by hand (`tenferro-ext-tropical`, `tenferro-ext-sparse`); it was `#[doc(hidden)]` and becomes documented so out-of-tree extensions use only the public API (#2694); no signature changed | tenferro-runtime `src/runtime/tests/capability.rs`, `tests/integration/runtime_preparation_api.rs` and the doctests of `PreparedOperationExecutor` and `PreparedOperationExecutorHandle` | kept while extension providers hand executable plans back to the runtime |
+| E29 | retained | `tenferro_gpu::cuda::upload_tensor`<br>`tenferro_gpu::cuda::download_tensor` | explicit CUDA host-device tensor transfer entry points (`upload_tensor`, `download_tensor`) | device transfer \| free function | `tenferro_gpu::cuda::transfer` | explicit host-to-device and device-to-host transfer functions on a `CudaRuntime` (no implicit transfer in tenferro); already documented in the CUDA guides and raw-session examples, previously `#[doc(hidden)]` and now documented as public API so extension crates, tests, and benchmarks use only the public API (#2694 step 3); no signature changed | tenferro-gpu `src/cuda/transfer.rs` doctests and CUDA transfer integration tests | kept while explicit CUDA runtime transfers are exposed as free functions |
+| E30 | retained | `tenferro_tensor::backend::read_owned_tensor`<br>`tenferro_tensor::backend::accumulate_dot_result_into` | backend and extension implementor helpers (`read_owned_tensor`, `accumulate_dot_result_into`) | provider helper \| free function | `tenferro_tensor::backend` | implementor helpers for backends and extension crates: `read_owned_tensor` rejects borrowed views consistently when an operation only supports owned tensors, and `accumulate_dot_result_into` applies BLAS-style `alpha * dot + beta * out` accumulation into a host `TensorWrite`; they are provider utilities, not tensor operations of the three-layer grammar, and were `#[doc(hidden)]` before #2694 | tenferro-tensor `tests/backend_extension_helpers.rs` and the doctests of both functions | kept while backends and extension crates share these helper contracts |
+| E31 | retained | `tenferro_tensor::Error::out_of_memory`<br>`tenferro_tensor::Error::requested_bytes` | typed out-of-memory error constructor and size accessor on `tenferro_tensor::Error` (`Error::out_of_memory`, `Error::requested_bytes`) | error \| diagnostic | `tenferro_tensor::error` | typed out-of-memory error constructor and requested-size accessor added for #3126 next to `Error::runtime_state_source` and `Error::kind`, so callers can classify and recover from device or host OOM without depending on a backend crate; error construction and inspection are not tensor operations of the three-layer grammar | tenferro-tensor `tests::types_tests::out_of_memory_has_its_own_kind_and_requested_size`, tenferro-gpu `cuda::tests::oom_classification`, and the doctests of both methods | kept |
 
 <!-- api-ops:core:end -->
 

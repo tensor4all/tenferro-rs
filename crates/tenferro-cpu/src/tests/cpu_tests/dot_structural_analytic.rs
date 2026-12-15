@@ -70,7 +70,13 @@ fn test_dot_general_with_conj_matches_materialized_complex_matmul() {
     let mut backend = crate::CpuEngine::serial();
 
     let out = crate::test_support::on_engine(&mut backend, |__s| {
-        __s.dot_general_with_conj(&lhs, &rhs, &config, true, true)
+        __s.dot_general_with_conj_read(
+            TensorRead::from_tensor(&lhs),
+            TensorRead::from_tensor(&rhs),
+            &config,
+            true,
+            true,
+        )
     })
     .unwrap()
     .unwrap();
@@ -2306,7 +2312,7 @@ fn read_entries_consume_views_without_staging() {
 #[test]
 fn read_entries_follow_view_strides_and_offsets() {
     use tenferro_tensor::{
-        Engine, SliceConfig, TensorIndexing, TensorStructural, TensorView, TypedTensorView,
+        SliceConfig, TensorIndexing, TensorStructural, TensorView, TypedTensorView,
     };
 
     struct Layout<'a> {
@@ -2410,15 +2416,21 @@ fn read_entries_follow_view_strides_and_offsets() {
                 );
             };
         }
+        let owned_read = || TensorRead::from_tensor(&owned);
         same!(
             "gather",
             engine.gather_read(view(), idx(), &gather),
-            engine.gather(&owned, &indices, &gather)
+            engine.gather_read(owned_read(), idx(), &gather)
         );
         same!(
             "scatter",
             engine.scatter_read(view(), idx(), update_view(), &scatter),
-            engine.scatter(&owned, &indices, &updates, &scatter)
+            engine.scatter_read(
+                owned_read(),
+                idx(),
+                TensorRead::from_tensor(&updates),
+                &scatter
+            )
         );
         same!(
             "dynamic_update_slice",
@@ -2427,48 +2439,56 @@ fn read_entries_follow_view_strides_and_offsets() {
                 update_view(),
                 TensorRead::from_tensor(&update_starts)
             ),
-            engine.dynamic_update_slice(&owned, &updates, &update_starts)
+            engine.dynamic_update_slice_read(
+                owned_read(),
+                TensorRead::from_tensor(&updates),
+                TensorRead::from_tensor(&update_starts)
+            )
         );
         same!(
             "slice",
             engine.slice_read(view(), &slice),
-            engine.slice(&owned, &slice)
+            engine.slice_read(owned_read(), &slice)
         );
         same!(
             "dynamic_slice",
             engine.dynamic_slice_read(view(), TensorRead::from_tensor(&starts), &[2, 1]),
-            engine.dynamic_slice(&owned, &starts, &[2, 1])
+            engine.dynamic_slice_read(owned_read(), TensorRead::from_tensor(&starts), &[2, 1])
         );
         same!(
             "pad",
             engine.pad_read(view(), &pad),
-            engine.pad(&owned, &pad)
+            engine.pad_read(owned_read(), &pad)
         );
         same!(
             "concatenate",
-            engine.concatenate_read(&[view(), TensorRead::from_tensor(&owned)], 1),
-            engine.concatenate(&[&owned, &owned], 1)
+            engine.concatenate_read(&[view(), owned_read()], 1),
+            engine.concatenate_read(&[owned_read(), owned_read()], 1)
         );
         same!(
             "reverse",
             engine.reverse_read(view(), &[0, 1]),
-            engine.reverse(&owned, &[0, 1])
+            engine.reverse_read(owned_read(), &[0, 1])
         );
         same!(
             "tril",
             engine.tril_read(view(), -1),
-            engine.tril(&owned, -1)
+            engine.tril_read(owned_read(), -1)
         );
-        same!("triu", engine.triu_read(view(), 1), engine.triu(&owned, 1));
+        same!(
+            "triu",
+            engine.triu_read(view(), 1),
+            engine.triu_read(owned_read(), 1)
+        );
         same!(
             "extract_diagonal",
             engine.extract_diagonal_read(view(), 0, 1),
-            engine.extract_diagonal(&owned, 0, 1)
+            engine.extract_diagonal_read(owned_read(), 0, 1)
         );
         same!(
             "embed_diagonal",
             engine.embed_diagonal_read(view(), 0, 1),
-            engine.embed_diagonal(&owned, 0, 1)
+            engine.embed_diagonal_read(owned_read(), 0, 1)
         );
         assert_eq!(engine.resources.read_stagings(), before, "{label} staged");
     }
@@ -2500,11 +2520,12 @@ fn dynamic_update_slice_read_matches_the_owned_dispatch() {
     assert_eq!(flags.as_slice::<bool>().unwrap(), &[false, true, false]);
 
     let real = Tensor::from_vec_col_major(vec![3], vec![0.0_f64; 3]).unwrap();
+    let owned_starts = Tensor::from_vec_col_major(vec![1], vec![1_i64]).unwrap();
     let owned_err = engine
-        .dynamic_update_slice(
-            &real,
-            &update,
-            &Tensor::from_vec_col_major(vec![1], vec![1_i64]).unwrap(),
+        .dynamic_update_slice_read(
+            TensorRead::from_tensor(&real),
+            TensorRead::from_tensor(&update),
+            TensorRead::from_tensor(&owned_starts),
         )
         .unwrap_err();
     let read_err = engine
@@ -2546,4 +2567,908 @@ fn dynamic_update_slice_read_clamps_on_a_huge_empty_axis() {
         ),
         "{err:?}"
     );
+}
+
+/// #2223 (T1 + T4): every consolidated backend read op matches its owned reference
+/// across compact, offset, transposed, negative-stride, and zero-stride views
+/// with zero staging copies, plus a live positive control on `to_contiguous_read`.
+#[test]
+fn consolidated_read_ops_match_reference_across_view_layouts_without_staging() {
+    use tenferro_tensor::{
+        DType, DotGeneralConfig, SessionCachedDot, SliceConfig, TensorDot, TensorElementwise,
+        TensorIndexing, TensorStructural, TensorView, TensorWrite, TypedTensorView,
+    };
+
+    struct Layout<'a> {
+        name: &'static str,
+        data: &'a [f64],
+        strides: [isize; 2],
+        offset: isize,
+        logical: [f64; 6],
+    }
+
+    let compact = [2.0_f64, 4.0, 6.0, 3.0, 5.0, 7.0];
+    let compact_offset = [99.0_f64, 2.0, 4.0, 6.0, 3.0, 5.0, 7.0];
+    let transposed = [2.0_f64, 3.0, 4.0, 5.0, 6.0, 7.0];
+    let neg_shifted = [99.0_f64, 7.0, 6.0, 5.0, 4.0, 3.0, 2.0, 99.0];
+    let broadcast = [2.0_f64, 5.0];
+    let layouts = [
+        Layout {
+            name: "compact_view",
+            data: &compact,
+            strides: [1, 3],
+            offset: 0,
+            logical: [2.0, 4.0, 6.0, 3.0, 5.0, 7.0],
+        },
+        Layout {
+            name: "compact_offset_view",
+            data: &compact_offset,
+            strides: [1, 3],
+            offset: 1,
+            logical: [2.0, 4.0, 6.0, 3.0, 5.0, 7.0],
+        },
+        Layout {
+            name: "transposed_view",
+            data: &transposed,
+            strides: [2, 1],
+            offset: 0,
+            logical: [2.0, 4.0, 6.0, 3.0, 5.0, 7.0],
+        },
+        Layout {
+            name: "neg_stride_offset_view",
+            data: &neg_shifted,
+            strides: [-2, -1],
+            offset: 6,
+            logical: [2.0, 4.0, 6.0, 3.0, 5.0, 7.0],
+        },
+        Layout {
+            name: "zero_stride_view",
+            data: &broadcast,
+            strides: [0, 1],
+            offset: 0,
+            logical: [2.0, 2.0, 2.0, 5.0, 5.0, 5.0],
+        },
+    ];
+
+    let rhs_f64 =
+        Tensor::from_vec_col_major(vec![3, 2], vec![1.0_f64, 2.0, 3.0, 4.0, 5.0, 6.0]).unwrap();
+    let dot_rhs_f64 = Tensor::from_vec_col_major(vec![2, 2], vec![1.0_f64, 2.0, 3.0, 4.0]).unwrap();
+    let dot_cfg = DotGeneralConfig {
+        lhs_contracting_dims: [1].as_slice().into(),
+        rhs_contracting_dims: [0].as_slice().into(),
+        lhs_batch_dims: [].as_slice().into(),
+        rhs_batch_dims: [].as_slice().into(),
+    };
+    let updates = Tensor::from_vec_col_major(vec![1, 2], vec![10.0_f64, 20.0]).unwrap();
+    let indices = Tensor::from_vec_col_major(vec![1, 1], vec![1_i64]).unwrap();
+    let starts = Tensor::from_vec_col_major(vec![2], vec![1_i64, 1]).unwrap();
+    let update_starts = Tensor::from_vec_col_major(vec![2], vec![2_i64, 0]).unwrap();
+    let gather = GatherConfig {
+        offset_dims: vec![1],
+        collapsed_slice_dims: vec![0],
+        start_index_map: vec![0],
+        index_vector_dim: 1,
+        slice_sizes: vec![1, 2],
+    };
+    let scatter = ScatterConfig {
+        update_window_dims: vec![1],
+        inserted_window_dims: vec![0],
+        scatter_dims_to_operand_dims: vec![0],
+        index_vector_dim: 1,
+    };
+    let slice = SliceConfig {
+        starts: vec![1, 0],
+        limits: vec![3, 2],
+        strides: vec![1, 1],
+    };
+    let pad = PadConfig {
+        edge_padding_low: vec![1, 0],
+        edge_padding_high: vec![0, 1],
+        interior_padding: vec![1, 0],
+    };
+
+    let mut engine = crate::CpuEngine::serial();
+
+    for Layout {
+        name,
+        data,
+        strides,
+        offset,
+        logical,
+    } in layouts
+    {
+        let view = || {
+            TensorRead::from_view(TensorView::F64(
+                TypedTensorView::from_slice(vec![3, 2], strides, offset, data).unwrap(),
+            ))
+        };
+        let owned = Tensor::from_vec_col_major(vec![3, 2], logical.to_vec()).unwrap();
+        let owned_r = || TensorRead::from_tensor(&owned);
+        let rhs_r = || TensorRead::from_tensor(&rhs_f64);
+        let dot_rhs_r = || TensorRead::from_tensor(&dot_rhs_f64);
+        let before = engine.resources.read_stagings();
+
+        // Indexing (8)
+        assert_eq!(
+            engine
+                .gather_read(view(), TensorRead::from_tensor(&indices), &gather)
+                .unwrap()
+                .as_slice::<f64>()
+                .unwrap(),
+            engine
+                .gather_read(owned_r(), TensorRead::from_tensor(&indices), &gather)
+                .unwrap()
+                .as_slice::<f64>()
+                .unwrap(),
+            "gather_read on {name}"
+        );
+        assert_eq!(
+            engine
+                .scatter_read(
+                    view(),
+                    TensorRead::from_tensor(&indices),
+                    TensorRead::from_tensor(&updates),
+                    &scatter
+                )
+                .unwrap()
+                .as_slice::<f64>()
+                .unwrap(),
+            engine
+                .scatter_read(
+                    owned_r(),
+                    TensorRead::from_tensor(&indices),
+                    TensorRead::from_tensor(&updates),
+                    &scatter
+                )
+                .unwrap()
+                .as_slice::<f64>()
+                .unwrap(),
+            "scatter_read on {name}"
+        );
+        assert_eq!(
+            engine
+                .slice_read(view(), &slice)
+                .unwrap()
+                .as_slice::<f64>()
+                .unwrap(),
+            engine
+                .slice_read(owned_r(), &slice)
+                .unwrap()
+                .as_slice::<f64>()
+                .unwrap(),
+            "slice_read on {name}"
+        );
+        assert_eq!(
+            engine
+                .dynamic_slice_read(view(), TensorRead::from_tensor(&starts), &[2, 1])
+                .unwrap()
+                .as_slice::<f64>()
+                .unwrap(),
+            engine
+                .dynamic_slice_read(owned_r(), TensorRead::from_tensor(&starts), &[2, 1])
+                .unwrap()
+                .as_slice::<f64>()
+                .unwrap(),
+            "dynamic_slice_read on {name}"
+        );
+        assert_eq!(
+            engine
+                .dynamic_update_slice_read(
+                    view(),
+                    TensorRead::from_tensor(&updates),
+                    TensorRead::from_tensor(&update_starts)
+                )
+                .unwrap()
+                .as_slice::<f64>()
+                .unwrap(),
+            engine
+                .dynamic_update_slice_read(
+                    owned_r(),
+                    TensorRead::from_tensor(&updates),
+                    TensorRead::from_tensor(&update_starts)
+                )
+                .unwrap()
+                .as_slice::<f64>()
+                .unwrap(),
+            "dynamic_update_slice_read on {name}"
+        );
+        assert_eq!(
+            engine
+                .pad_read(view(), &pad)
+                .unwrap()
+                .as_slice::<f64>()
+                .unwrap(),
+            engine
+                .pad_read(owned_r(), &pad)
+                .unwrap()
+                .as_slice::<f64>()
+                .unwrap(),
+            "pad_read on {name}"
+        );
+        assert_eq!(
+            engine
+                .concatenate_read(&[view(), rhs_r()], 1)
+                .unwrap()
+                .as_slice::<f64>()
+                .unwrap(),
+            engine
+                .concatenate_read(&[owned_r(), rhs_r()], 1)
+                .unwrap()
+                .as_slice::<f64>()
+                .unwrap(),
+            "concatenate_read on {name}"
+        );
+        assert_eq!(
+            engine
+                .reverse_read(view(), &[0, 1])
+                .unwrap()
+                .as_slice::<f64>()
+                .unwrap(),
+            engine
+                .reverse_read(owned_r(), &[0, 1])
+                .unwrap()
+                .as_slice::<f64>()
+                .unwrap(),
+            "reverse_read on {name}"
+        );
+
+        // Structural (6)
+        assert_eq!(
+            engine
+                .cast_read(view(), DType::F32)
+                .unwrap()
+                .as_slice::<f32>()
+                .unwrap(),
+            engine
+                .cast_read(owned_r(), DType::F32)
+                .unwrap()
+                .as_slice::<f32>()
+                .unwrap(),
+            "cast_read on {name}"
+        );
+        assert_eq!(
+            engine
+                .convert_read(view(), DType::C64)
+                .unwrap()
+                .as_slice::<Complex64>()
+                .unwrap(),
+            engine
+                .convert_read(owned_r(), DType::C64)
+                .unwrap()
+                .as_slice::<Complex64>()
+                .unwrap(),
+            "convert_read on {name}"
+        );
+        assert_eq!(
+            engine
+                .extract_diagonal_read(view(), 0, 1)
+                .unwrap()
+                .as_slice::<f64>()
+                .unwrap(),
+            engine
+                .extract_diagonal_read(owned_r(), 0, 1)
+                .unwrap()
+                .as_slice::<f64>()
+                .unwrap(),
+            "extract_diagonal_read on {name}"
+        );
+        assert_eq!(
+            engine
+                .embed_diagonal_read(view(), 0, 1)
+                .unwrap()
+                .as_slice::<f64>()
+                .unwrap(),
+            engine
+                .embed_diagonal_read(owned_r(), 0, 1)
+                .unwrap()
+                .as_slice::<f64>()
+                .unwrap(),
+            "embed_diagonal_read on {name}"
+        );
+        assert_eq!(
+            engine
+                .tril_read(view(), 0)
+                .unwrap()
+                .as_slice::<f64>()
+                .unwrap(),
+            engine
+                .tril_read(owned_r(), 0)
+                .unwrap()
+                .as_slice::<f64>()
+                .unwrap(),
+            "tril_read on {name}"
+        );
+        assert_eq!(
+            engine
+                .triu_read(view(), 0)
+                .unwrap()
+                .as_slice::<f64>()
+                .unwrap(),
+            engine
+                .triu_read(owned_r(), 0)
+                .unwrap()
+                .as_slice::<f64>()
+                .unwrap(),
+            "triu_read on {name}"
+        );
+
+        // Elementwise: rem_read + 6 *_read_into
+        assert_eq!(
+            engine
+                .rem_read(view(), rhs_r())
+                .unwrap()
+                .as_slice::<f64>()
+                .unwrap(),
+            engine
+                .rem_read(owned_r(), rhs_r())
+                .unwrap()
+                .as_slice::<f64>()
+                .unwrap(),
+            "rem_read on {name}"
+        );
+        let mut out_v = Tensor::from_vec_col_major(vec![3, 2], vec![0.0_f64; 6]).unwrap();
+        let mut out_o = Tensor::from_vec_col_major(vec![3, 2], vec![0.0_f64; 6]).unwrap();
+        engine
+            .add_read_into(view(), rhs_r(), TensorWrite::from_tensor(&mut out_v))
+            .unwrap();
+        engine
+            .add_read_into(owned_r(), rhs_r(), TensorWrite::from_tensor(&mut out_o))
+            .unwrap();
+        assert_eq!(
+            out_v.as_slice::<f64>().unwrap(),
+            out_o.as_slice::<f64>().unwrap(),
+            "add_read_into on {name}"
+        );
+
+        engine
+            .sub_read_into(view(), rhs_r(), TensorWrite::from_tensor(&mut out_v))
+            .unwrap();
+        engine
+            .sub_read_into(owned_r(), rhs_r(), TensorWrite::from_tensor(&mut out_o))
+            .unwrap();
+        assert_eq!(
+            out_v.as_slice::<f64>().unwrap(),
+            out_o.as_slice::<f64>().unwrap(),
+            "sub_read_into on {name}"
+        );
+
+        engine
+            .mul_read_into(view(), rhs_r(), TensorWrite::from_tensor(&mut out_v))
+            .unwrap();
+        engine
+            .mul_read_into(owned_r(), rhs_r(), TensorWrite::from_tensor(&mut out_o))
+            .unwrap();
+        assert_eq!(
+            out_v.as_slice::<f64>().unwrap(),
+            out_o.as_slice::<f64>().unwrap(),
+            "mul_read_into on {name}"
+        );
+
+        engine
+            .div_read_into(view(), rhs_r(), TensorWrite::from_tensor(&mut out_v))
+            .unwrap();
+        engine
+            .div_read_into(owned_r(), rhs_r(), TensorWrite::from_tensor(&mut out_o))
+            .unwrap();
+        assert_eq!(
+            out_v.as_slice::<f64>().unwrap(),
+            out_o.as_slice::<f64>().unwrap(),
+            "div_read_into on {name}"
+        );
+
+        engine
+            .neg_read_into(view(), TensorWrite::from_tensor(&mut out_v))
+            .unwrap();
+        engine
+            .neg_read_into(owned_r(), TensorWrite::from_tensor(&mut out_o))
+            .unwrap();
+        assert_eq!(
+            out_v.as_slice::<f64>().unwrap(),
+            out_o.as_slice::<f64>().unwrap(),
+            "neg_read_into on {name}"
+        );
+
+        engine
+            .conj_read_into(view(), TensorWrite::from_tensor(&mut out_v))
+            .unwrap();
+        engine
+            .conj_read_into(owned_r(), TensorWrite::from_tensor(&mut out_o))
+            .unwrap();
+        assert_eq!(
+            out_v.as_slice::<f64>().unwrap(),
+            out_o.as_slice::<f64>().unwrap(),
+            "conj_read_into on {name}"
+        );
+
+        // Dot + cached dot (3)
+        assert_eq!(
+            engine
+                .dot_general_with_conj_read(view(), dot_rhs_r(), &dot_cfg, true, false)
+                .unwrap()
+                .as_slice::<f64>()
+                .unwrap(),
+            engine
+                .dot_general_with_conj_read(owned_r(), dot_rhs_r(), &dot_cfg, true, false)
+                .unwrap()
+                .as_slice::<f64>()
+                .unwrap(),
+            "dot_general_with_conj_read on {name}"
+        );
+        assert_eq!(
+            engine
+                .dot_general_read_cached(Some(11), view(), dot_rhs_r(), &dot_cfg)
+                .unwrap()
+                .as_slice::<f64>()
+                .unwrap(),
+            engine
+                .dot_general_read_cached(Some(11), owned_r(), dot_rhs_r(), &dot_cfg)
+                .unwrap()
+                .as_slice::<f64>()
+                .unwrap(),
+            "dot_general_read_cached on {name}"
+        );
+        assert_eq!(
+            engine
+                .dot_general_with_conj_read_cached(
+                    Some(12),
+                    view(),
+                    dot_rhs_r(),
+                    &dot_cfg,
+                    false,
+                    true
+                )
+                .unwrap()
+                .as_slice::<f64>()
+                .unwrap(),
+            engine
+                .dot_general_with_conj_read_cached(
+                    Some(12),
+                    owned_r(),
+                    dot_rhs_r(),
+                    &dot_cfg,
+                    false,
+                    true
+                )
+                .unwrap()
+                .as_slice::<f64>()
+                .unwrap(),
+            "dot_general_with_conj_read_cached on {name}"
+        );
+
+        assert_eq!(
+            engine.resources.read_stagings(),
+            before,
+            "consolidated ops must not stage on {name}"
+        );
+    }
+
+    // Complex transposed view check for conj_read_into and dot_general_with_conj_read(_cached)
+    let c_data = [
+        Complex64::new(1.0, 2.0),
+        Complex64::new(3.0, -1.0),
+        Complex64::new(-2.0, 0.5),
+        Complex64::new(0.5, 4.0),
+    ];
+    let c_view = || {
+        TensorRead::from_view(TensorView::C64(
+            TypedTensorView::from_slice(vec![2, 2], vec![2, 1], 0, &c_data).unwrap(),
+        ))
+    };
+    let c_owned =
+        Tensor::from_vec_col_major(vec![2, 2], vec![c_data[0], c_data[2], c_data[1], c_data[3]])
+            .unwrap();
+    let c_rhs = Tensor::from_vec_col_major(
+        vec![2, 2],
+        vec![
+            Complex64::new(2.0, -1.0),
+            Complex64::new(0.0, 1.0),
+            Complex64::new(1.0, 1.0),
+            Complex64::new(-1.0, 2.0),
+        ],
+    )
+    .unwrap();
+    let before = engine.resources.read_stagings();
+    let mut c_out_v =
+        Tensor::from_vec_col_major(vec![2, 2], vec![Complex64::new(0.0, 0.0); 4]).unwrap();
+    let mut c_out_o =
+        Tensor::from_vec_col_major(vec![2, 2], vec![Complex64::new(0.0, 0.0); 4]).unwrap();
+    engine
+        .conj_read_into(c_view(), TensorWrite::from_tensor(&mut c_out_v))
+        .unwrap();
+    engine
+        .conj_read_into(
+            TensorRead::from_tensor(&c_owned),
+            TensorWrite::from_tensor(&mut c_out_o),
+        )
+        .unwrap();
+    assert_eq!(
+        c_out_v.as_slice::<Complex64>().unwrap(),
+        c_out_o.as_slice::<Complex64>().unwrap()
+    );
+    assert_eq!(
+        engine
+            .dot_general_with_conj_read(
+                c_view(),
+                TensorRead::from_tensor(&c_rhs),
+                &dot_cfg,
+                true,
+                true
+            )
+            .unwrap()
+            .as_slice::<Complex64>()
+            .unwrap(),
+        engine
+            .dot_general_with_conj_read(
+                TensorRead::from_tensor(&c_owned),
+                TensorRead::from_tensor(&c_rhs),
+                &dot_cfg,
+                true,
+                true
+            )
+            .unwrap()
+            .as_slice::<Complex64>()
+            .unwrap()
+    );
+    assert_eq!(
+        engine
+            .dot_general_with_conj_read_cached(
+                Some(13),
+                c_view(),
+                TensorRead::from_tensor(&c_rhs),
+                &dot_cfg,
+                true,
+                false
+            )
+            .unwrap()
+            .as_slice::<Complex64>()
+            .unwrap(),
+        engine
+            .dot_general_with_conj_read_cached(
+                Some(13),
+                TensorRead::from_tensor(&c_owned),
+                TensorRead::from_tensor(&c_rhs),
+                &dot_cfg,
+                true,
+                false
+            )
+            .unwrap()
+            .as_slice::<Complex64>()
+            .unwrap()
+    );
+    assert_eq!(engine.resources.read_stagings(), before);
+
+    // Live positive control: `to_contiguous_read` on a view increments read_stagings by 1.
+    let before = engine.resources.read_stagings();
+    let _ = engine
+        .to_contiguous_read(TensorRead::from_view(TensorView::F64(
+            TypedTensorView::from_slice(vec![3, 2], vec![2, 1], 0, &transposed).unwrap(),
+        )))
+        .unwrap();
+    assert_eq!(engine.resources.read_stagings(), before + 1);
+}
+
+/// #2223 (T2 + D5): golden table asserting error kind and base op label (never `*_read`)
+/// for every consolidated backend operation.
+#[test]
+fn consolidated_read_ops_report_canonical_error_kind_and_base_op_label() {
+    use tenferro_tensor::{
+        DType, DotGeneralConfig, SessionCachedDot, SliceConfig, TensorDot, TensorElementwise,
+        TensorIndexing, TensorStructural, TensorWrite, ValidationError,
+    };
+
+    fn error_signature(err: &Error) -> (&'static str, &'static str) {
+        match err {
+            Error::Validation { op, source } => {
+                let kind = match source {
+                    ValidationError::ShapeMismatch(_) => "ShapeMismatch",
+                    ValidationError::RankMismatch { .. } => "RankMismatch",
+                    ValidationError::AxisOutOfBounds { .. } => "AxisOutOfBounds",
+                    ValidationError::DuplicateAxis { .. } => "DuplicateAxis",
+                    ValidationError::DTypeMismatch { .. } => "DTypeMismatch",
+                    ValidationError::InvalidArgument { .. } => "InvalidArgument",
+                    _ => "OtherValidation",
+                };
+                (kind, *op)
+            }
+            Error::UnsupportedDTypeConversion { op, .. } => ("UnsupportedDTypeConversion", *op),
+            Error::Unsupported { op, .. } => ("Unsupported", *op),
+            Error::BackendFailure { op, .. } => ("BackendFailure", *op),
+            Error::BackendSource { op, .. } => ("BackendSource", *op),
+            Error::RuntimeState { op, .. } => ("RuntimeState", *op),
+            _ => ("OtherError", ""),
+        }
+    }
+
+    let mut engine = crate::CpuEngine::serial();
+    let a = Tensor::from_vec_col_major(vec![2, 2], vec![1.0_f64, 2.0, 3.0, 4.0]).unwrap();
+    let b_f32 = Tensor::from_vec_col_major(vec![2, 2], vec![1.0_f32, 2.0, 3.0, 4.0]).unwrap();
+    let bad_starts = Tensor::from_vec_col_major(vec![3], vec![0_i64, 0, 0]).unwrap();
+    let bad_idx = Tensor::from_vec_col_major(vec![1, 1], vec![0_i64]).unwrap();
+    let mut wrong_out = Tensor::from_vec_col_major(vec![2, 2], vec![0.0_f32; 4]).unwrap();
+    let dot_cfg = DotGeneralConfig {
+        lhs_contracting_dims: [1].as_slice().into(),
+        rhs_contracting_dims: [0].as_slice().into(),
+        lhs_batch_dims: [].as_slice().into(),
+        rhs_batch_dims: [].as_slice().into(),
+    };
+    let bad_gather = GatherConfig {
+        offset_dims: vec![1],
+        collapsed_slice_dims: vec![5],
+        start_index_map: vec![0],
+        index_vector_dim: 1,
+        slice_sizes: vec![1, 2],
+    };
+    let bad_scatter = ScatterConfig {
+        update_window_dims: vec![1],
+        inserted_window_dims: vec![5],
+        scatter_dims_to_operand_dims: vec![0],
+        index_vector_dim: 1,
+    };
+    let bad_slice = SliceConfig {
+        starts: vec![0],
+        limits: vec![1],
+        strides: vec![1],
+    };
+    let bad_pad = PadConfig {
+        edge_padding_low: vec![0],
+        edge_padding_high: vec![0],
+        interior_padding: vec![0],
+    };
+
+    let ar = TensorRead::from_tensor(&a);
+    let br = TensorRead::from_tensor(&b_f32);
+    let idxr = TensorRead::from_tensor(&bad_idx);
+    let startsr = TensorRead::from_tensor(&bad_starts);
+
+    let actual: Vec<(&'static str, (&'static str, &'static str))> = vec![
+        (
+            "gather_read",
+            error_signature(
+                &engine
+                    .gather_read(ar.clone(), idxr.clone(), &bad_gather)
+                    .unwrap_err(),
+            ),
+        ),
+        (
+            "scatter_read",
+            error_signature(
+                &engine
+                    .scatter_read(ar.clone(), idxr.clone(), br.clone(), &bad_scatter)
+                    .unwrap_err(),
+            ),
+        ),
+        (
+            "slice_read",
+            error_signature(&engine.slice_read(ar.clone(), &bad_slice).unwrap_err()),
+        ),
+        (
+            "dynamic_slice_read",
+            error_signature(
+                &engine
+                    .dynamic_slice_read(ar.clone(), startsr.clone(), &[1, 1])
+                    .unwrap_err(),
+            ),
+        ),
+        (
+            "dynamic_update_slice_read",
+            error_signature(
+                &engine
+                    .dynamic_update_slice_read(ar.clone(), br.clone(), startsr.clone())
+                    .unwrap_err(),
+            ),
+        ),
+        (
+            "pad_read",
+            error_signature(&engine.pad_read(ar.clone(), &bad_pad).unwrap_err()),
+        ),
+        (
+            "concatenate_read",
+            error_signature(
+                &engine
+                    .concatenate_read(&[ar.clone(), br.clone()], 0)
+                    .unwrap_err(),
+            ),
+        ),
+        (
+            "reverse_read",
+            error_signature(&engine.reverse_read(ar.clone(), &[5]).unwrap_err()),
+        ),
+        (
+            "tril_read",
+            error_signature(&engine.tril_read(startsr.clone(), 0).unwrap_err()),
+        ),
+        (
+            "triu_read",
+            error_signature(&engine.triu_read(startsr.clone(), 0).unwrap_err()),
+        ),
+        (
+            "extract_diagonal_read",
+            error_signature(&engine.extract_diagonal_read(ar.clone(), 0, 5).unwrap_err()),
+        ),
+        (
+            "embed_diagonal_read",
+            error_signature(&engine.embed_diagonal_read(ar.clone(), 0, 5).unwrap_err()),
+        ),
+        (
+            "cast_read",
+            error_signature(
+                &engine
+                    .cast_read(
+                        TensorRead::from_tensor(
+                            &Tensor::from_vec_col_major(vec![1], vec![f64::NAN]).unwrap(),
+                        ),
+                        DType::I32,
+                    )
+                    .unwrap_err(),
+            ),
+        ),
+        (
+            "convert_read",
+            error_signature(&engine.convert_read(ar.clone(), DType::I32).unwrap_err()),
+        ),
+        (
+            "rem_read",
+            error_signature(&engine.rem_read(ar.clone(), br.clone()).unwrap_err()),
+        ),
+        (
+            "add_read_into",
+            error_signature(
+                &engine
+                    .add_read_into(
+                        ar.clone(),
+                        ar.clone(),
+                        TensorWrite::from_tensor(&mut wrong_out),
+                    )
+                    .unwrap_err(),
+            ),
+        ),
+        (
+            "sub_read_into",
+            error_signature(
+                &engine
+                    .sub_read_into(
+                        ar.clone(),
+                        ar.clone(),
+                        TensorWrite::from_tensor(&mut wrong_out),
+                    )
+                    .unwrap_err(),
+            ),
+        ),
+        (
+            "mul_read_into",
+            error_signature(
+                &engine
+                    .mul_read_into(
+                        ar.clone(),
+                        ar.clone(),
+                        TensorWrite::from_tensor(&mut wrong_out),
+                    )
+                    .unwrap_err(),
+            ),
+        ),
+        (
+            "neg_read_into",
+            error_signature(
+                &engine
+                    .neg_read_into(ar.clone(), TensorWrite::from_tensor(&mut wrong_out))
+                    .unwrap_err(),
+            ),
+        ),
+        (
+            "conj_read_into",
+            error_signature(
+                &engine
+                    .conj_read_into(ar.clone(), TensorWrite::from_tensor(&mut wrong_out))
+                    .unwrap_err(),
+            ),
+        ),
+        (
+            "div_read_into",
+            error_signature(
+                &engine
+                    .div_read_into(
+                        ar.clone(),
+                        ar.clone(),
+                        TensorWrite::from_tensor(&mut wrong_out),
+                    )
+                    .unwrap_err(),
+            ),
+        ),
+        (
+            "dot_general_with_conj_read",
+            error_signature(
+                &engine
+                    .dot_general_with_conj_read(ar.clone(), br.clone(), &dot_cfg, false, false)
+                    .unwrap_err(),
+            ),
+        ),
+        (
+            "dot_general_read_cached",
+            error_signature(
+                &engine
+                    .dot_general_read_cached(Some(21), ar.clone(), br.clone(), &dot_cfg)
+                    .unwrap_err(),
+            ),
+        ),
+        (
+            "dot_general_with_conj_read_cached",
+            error_signature(
+                &engine
+                    .dot_general_with_conj_read_cached(
+                        Some(22),
+                        ar.clone(),
+                        br.clone(),
+                        &dot_cfg,
+                        false,
+                        false,
+                    )
+                    .unwrap_err(),
+            ),
+        ),
+    ];
+
+    let expected: Vec<(&'static str, (&'static str, &'static str))> = vec![
+        ("gather_read", ("AxisOutOfBounds", "gather")),
+        ("scatter_read", ("DTypeMismatch", "scatter")),
+        ("slice_read", ("RankMismatch", "slice")),
+        ("dynamic_slice_read", ("InvalidArgument", "dynamic_slice")),
+        (
+            "dynamic_update_slice_read",
+            ("DTypeMismatch", "dynamic_update_slice"),
+        ),
+        ("pad_read", ("RankMismatch", "pad")),
+        ("concatenate_read", ("DTypeMismatch", "concatenate")),
+        ("reverse_read", ("AxisOutOfBounds", "reverse")),
+        ("tril_read", ("RankMismatch", "tril")),
+        ("triu_read", ("RankMismatch", "triu")),
+        (
+            "extract_diagonal_read",
+            ("AxisOutOfBounds", "extract_diagonal"),
+        ),
+        ("embed_diagonal_read", ("AxisOutOfBounds", "embed_diagonal")),
+        ("cast_read", ("InvalidArgument", "cast")),
+        ("convert_read", ("UnsupportedDTypeConversion", "convert")),
+        ("rem_read", ("DTypeMismatch", "rem")),
+        (
+            "add_read_into",
+            ("DTypeMismatch", "CpuEngine::elementwise_read_into"),
+        ),
+        (
+            "sub_read_into",
+            ("DTypeMismatch", "CpuEngine::elementwise_read_into"),
+        ),
+        (
+            "mul_read_into",
+            ("DTypeMismatch", "CpuEngine::elementwise_read_into"),
+        ),
+        (
+            "neg_read_into",
+            ("DTypeMismatch", "CpuEngine::elementwise_read_into"),
+        ),
+        (
+            "conj_read_into",
+            ("DTypeMismatch", "CpuEngine::elementwise_read_into"),
+        ),
+        (
+            "div_read_into",
+            ("DTypeMismatch", "CpuEngine::elementwise_read_into"),
+        ),
+        (
+            "dot_general_with_conj_read",
+            ("DTypeMismatch", "dot_general"),
+        ),
+        ("dot_general_read_cached", ("DTypeMismatch", "dot_general")),
+        (
+            "dot_general_with_conj_read_cached",
+            ("DTypeMismatch", "dot_general"),
+        ),
+    ];
+
+    for (method, (_, op_label)) in &actual {
+        assert!(
+            !op_label.ends_with("_read"),
+            "{method} must report base op label, not `{op_label}`"
+        );
+    }
+    assert_eq!(actual, expected);
 }

@@ -15,7 +15,7 @@ use num_complex::Complex64;
 use strided_view::{RawStridedMut, RawStridedRef};
 
 use tcontract_exec::Exec;
-use tenferro_cpu::linalg_interop::{BufferPool, PoolScalar, PooledUninitOutput};
+use tenferro_cpu::{BufferPool, PoolScalar, UninitOutput};
 use tenferro_tensor::{Host, Tensor, TensorView, TypedTensor, TypedTensorView, TypedTensorViewMut};
 use tlinalg::Op;
 
@@ -521,7 +521,7 @@ fn pooled_workspace<T: PoolScalar>(
 
 /// Finish a destination a completed provider call wrote in full, carrying `placement`.
 fn tensor_from_lease<T: PoolScalar>(
-    lease: PooledUninitOutput<T>,
+    lease: UninitOutput<T>,
     placement: &tenferro_tensor::Placement,
 ) -> tenferro_tensor::Result<TypedTensor<T>> {
     let mut tensor = finish_lease(lease)?;
@@ -893,7 +893,7 @@ pub(crate) fn full_piv_lu_truncated<T: FaerLinalg>(
 /// Validate a batched binary solve: square `A`, an `n`-row matrix RHS, and equal batch shapes.
 ///
 /// Returns `(n, nrhs, batch shape)`.
-fn solve_shapes<'s>(
+pub(in crate::cpu) fn solve_shapes<'s>(
     op: &'static str,
     a_shape: &'s [usize],
     b_shape: &'s [usize],

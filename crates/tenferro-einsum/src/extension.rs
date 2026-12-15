@@ -15,7 +15,7 @@ use tenferro_ad::semantic_extension::{
     SemanticLinearizeRequest, SemanticLinearizeResult, SemanticLinearizeRule,
     SemanticPrimalVjpRequest, SemanticPrimalVjpRule,
 };
-use tenferro_extension_macros::define_extension_runtime;
+use tenferro_runtime::extension::define_extension_runtime;
 use tenferro_runtime::extension::{ExtensionCacheKey, ExtensionExecutionContext};
 use tenferro_runtime::extension::{
     ExtensionLoweringError, ExtensionLoweringResult, ExtensionOp, ExtensionStandardLowering,

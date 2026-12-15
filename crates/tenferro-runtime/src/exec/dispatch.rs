@@ -1,8 +1,8 @@
 use crate::error::{Error, Result};
 use tenferro_core_ops::PrimitiveOpKind;
 use tenferro_tensor::{
-    Engine, GatherConfig, PadConfig, SliceConfig, Tensor, TensorBackendOps, TensorDeviceTransfer,
-    TensorRead,
+    ActivationOp, Engine, GatherConfig, PadConfig, SliceConfig, Tensor, TensorBackendOps,
+    TensorDeviceTransfer, TensorRead,
 };
 
 use super::{
@@ -149,6 +149,11 @@ define_backend_dispatch! {
     PrimitiveOpKind::Erf => execute_erf,
     PrimitiveOpKind::Erfc => execute_erfc,
     PrimitiveOpKind::Xlogy => execute_xlogy,
+    PrimitiveOpKind::Sigmoid => execute_sigmoid,
+    PrimitiveOpKind::Silu => execute_silu,
+    PrimitiveOpKind::Softplus => execute_softplus,
+    PrimitiveOpKind::Gelu => execute_gelu,
+    PrimitiveOpKind::GeluTanh => execute_gelu_tanh,
     PrimitiveOpKind::Gather => execute_gather,
     PrimitiveOpKind::GatherDynamicSliceSizes => execute_gather_dynamic_slice_sizes,
     PrimitiveOpKind::Scatter => execute_scatter,
@@ -799,6 +804,46 @@ fn execute_erfc(
     inst: &ExecInstruction,
 ) -> Result<Tensor> {
     Ok(exec.erfc_read(get_read(slots, inst, 0)?)?)
+}
+
+fn execute_sigmoid(
+    exec: &mut dyn Engine,
+    slots: &mut [Option<ExecSlot<'_>>],
+    inst: &ExecInstruction,
+) -> Result<Tensor> {
+    Ok(exec.activation_read(ActivationOp::Sigmoid, get_read(slots, inst, 0)?)?)
+}
+
+fn execute_silu(
+    exec: &mut dyn Engine,
+    slots: &mut [Option<ExecSlot<'_>>],
+    inst: &ExecInstruction,
+) -> Result<Tensor> {
+    Ok(exec.activation_read(ActivationOp::Silu, get_read(slots, inst, 0)?)?)
+}
+
+fn execute_softplus(
+    exec: &mut dyn Engine,
+    slots: &mut [Option<ExecSlot<'_>>],
+    inst: &ExecInstruction,
+) -> Result<Tensor> {
+    Ok(exec.activation_read(ActivationOp::Softplus, get_read(slots, inst, 0)?)?)
+}
+
+fn execute_gelu(
+    exec: &mut dyn Engine,
+    slots: &mut [Option<ExecSlot<'_>>],
+    inst: &ExecInstruction,
+) -> Result<Tensor> {
+    Ok(exec.activation_read(ActivationOp::Gelu, get_read(slots, inst, 0)?)?)
+}
+
+fn execute_gelu_tanh(
+    exec: &mut dyn Engine,
+    slots: &mut [Option<ExecSlot<'_>>],
+    inst: &ExecInstruction,
+) -> Result<Tensor> {
+    Ok(exec.activation_read(ActivationOp::GeluTanh, get_read(slots, inst, 0)?)?)
 }
 
 fn execute_xlogy(

@@ -5,7 +5,7 @@ pub mod faer_linalg;
 mod rank_revealing_qr;
 
 use strided_view::RawStridedRef;
-use tenferro_cpu::linalg_interop::{BufferPool, PoolScalar, PooledUninitOutput};
+use tenferro_cpu::{BufferPool, PoolScalar, UninitOutput};
 use tenferro_tensor::{DynRank, Host, TypedTensor, TypedTensorView};
 
 /// A borrowed operand already narrowed to host storage at the CPU backend boundary.
@@ -24,7 +24,7 @@ pub(crate) fn pooled_output<T: PoolScalar>(
     op: &'static str,
     role: &'static str,
     shape: impl AsRef<[usize]>,
-) -> tenferro_tensor::Result<PooledUninitOutput<T>> {
+) -> tenferro_tensor::Result<UninitOutput<T>> {
     let shape = shape.as_ref();
     shape
         .iter()
@@ -36,16 +36,16 @@ pub(crate) fn pooled_output<T: PoolScalar>(
                 format!("{role} element count overflows usize"),
             )
         })?;
-    PooledUninitOutput::<T>::new(buffers, shape)
+    UninitOutput::<T>::new(buffers, shape)
 }
 
 /// Finish a destination a completed provider call wrote in full.
 pub(crate) fn finish_lease<T: PoolScalar>(
-    lease: PooledUninitOutput<T>,
+    lease: UninitOutput<T>,
 ) -> tenferro_tensor::Result<TypedTensor<T>> {
     // SAFETY: the provider's `*_into` returned `Ok`, which means it initialized every element of
     // the destination it was handed; a short write is the provider's `Error::Inconsistent`.
-    unsafe { lease.assume_init_recycled() }
+    unsafe { lease.assume_init() }
 }
 
 /// A pooled destination prefilled from `data` for an in-place provider call.
@@ -168,10 +168,10 @@ pub(crate) fn output_from_rhs_view<T: Copy + Clone + PoolScalar + 'static>(
     if !matches!(rank, 1 | 2) {
         return Err(tenferro_tensor::Error::rank_mismatch(op, 2, rank));
     }
-    let mut output = PooledUninitOutput::<T>::new(buffers, rhs.shape())?;
+    let mut output = UninitOutput::<T>::new(buffers, rhs.shape())?;
     let data = output.as_uninit_slice_mut();
 
-    // PooledUninitOutput::new validates the compact shape product before
+    // UninitOutput::new validates the compact shape product before
     // allocating `data`. Thus the indices below are in bounds and the
     // column-major arithmetic for the compact destination cannot
     // overflow: `row + col * rows < rows * cols`.
@@ -199,7 +199,7 @@ pub(crate) fn output_from_rhs_view<T: Copy + Clone + PoolScalar + 'static>(
 
     // SAFETY: every element of the compact destination was initialized from
     // the corresponding logical RHS element above.
-    let mut output = unsafe { output.assume_init_recycled()? };
+    let mut output = unsafe { output.assume_init()? };
     output.set_placement(rhs.placement().clone())?;
     Ok(output)
 }

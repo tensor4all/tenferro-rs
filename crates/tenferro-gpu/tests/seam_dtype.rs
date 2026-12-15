@@ -220,14 +220,18 @@ fn a_float_to_integer_cast_is_checked_before_it_truncates() {
     // In-range values convert.
     let host = Tensor::from_vec_col_major(vec![3], vec![1.75f64, -2.5, 0.0]).expect("host");
     let source = upload(&engine, host);
-    let narrowed = engine.cast(&source, DType::I64).expect("cast");
+    let narrowed = engine
+        .cast_read(TensorRead::from_tensor(&source), DType::I64)
+        .expect("cast");
     assert_eq!(read::<i64>(&engine, &narrowed), vec![1i64, -2, 0]);
 
     // A non-finite or out-of-range value is refused instead of being an undefined C++ cast.
     for bad in [f64::NAN, f64::INFINITY, 1.0e300] {
         let host = Tensor::from_vec_col_major(vec![2], vec![1.0f64, bad]).expect("host");
         let source = upload(&engine, host);
-        let refused = engine.cast(&source, DType::I64).expect_err("bad cast");
+        let refused = engine
+            .cast_read(TensorRead::from_tensor(&source), DType::I64)
+            .expect_err("bad cast");
         assert!(
             matches!(refused, tenferro_tensor::Error::Validation { .. }),
             "expected a validation refusal for {bad}, got {refused:?}"
@@ -241,7 +245,9 @@ fn a_float_to_integer_cast_is_checked_before_it_truncates() {
     )
     .expect("host");
     let source = upload(&engine, complex);
-    assert!(engine.cast(&source, DType::I32).is_err());
+    assert!(engine
+        .cast_read(TensorRead::from_tensor(&source), DType::I32)
+        .is_err());
 }
 
 #[test]

@@ -246,14 +246,15 @@ fn fft_cpu_output_buffers_avoid_zero_fill_but_keep_lane_padding() {
         "FFT CPU real output buffers are fully overwritten and should not be zero-filled"
     );
     let lanes = include_str!("../src/cpu/lanes.rs");
-    assert!(source.contains("PooledUninitOutput::<O>::new"));
+    assert!(source.contains("UninitOutput::<O>::new"));
     assert!(
         lanes.contains("lane_storage[copy_len..].fill(MaybeUninit::new(Complex::zero()))")
             && lanes.contains("// INVARIANT: only missing input positions are padding"),
         "FFT padding must explicitly initialize only missing input positions"
     );
     assert!(
-        lanes.contains("buffers.acquire_with_capacity::<Complex<T>>(total_len)")
+        lanes.contains("lane_scratch::<Complex<T>>(buffers, total_len)")
+            && source.contains("buffers.acquire_with_capacity(len.max(MIN_LANE_SCRATCH_LEN))")
             && lanes.contains("Complex::<T>::pool_release(buffers, storage)"),
         "the FFT lane must come from the session buffer pool instead of a zero-filled allocation"
     );

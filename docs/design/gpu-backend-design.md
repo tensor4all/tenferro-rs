@@ -48,7 +48,9 @@ crates/tenferro-gpu/src/cuda/
     dispatch.rs            typed catalogue planning and argument marshalling
     launch.rs              NVRTC artifacts, bound functions and launches
     structural.rs          engine structural/read/write operations
-                           (structural/activation.rs: fused activations)
+                           (structural/activation.rs: fused activations;
+                            structural/fast_kernels.rs: specialized single-axis index_select
+                            and by-value scalar axpby)
     fusion.rs              fused elementwise catalogue integration
     cutensor.rs            cuTENSOR contraction and permutation integration
     vendor.rs              cuBLAS integration (GEMM, strided-batched GEMM, BLAS-1 dot)
@@ -76,7 +78,7 @@ catalogue's source modules, prepares NVRTC artifacts through the runtime,
 binds functions and launches them. `cuda/fusion.rs` integrates the catalogue's
 fusion support. Do not restore a parallel CubeCL kernel path.
 
-A fused activation (`Engine::fused_activation_read`) is a `FusionPlan` over the
+An activation (`TensorAnalytic::activation_read`, one core semantic op per activation) is a `FusionPlan` over the
 catalogue's element-wise vocabulary, not a tenferro-local kernel source:
 `cuda/structural/activation.rs` describes the region and the catalogue's
 emitter produces the CUDA entry from the same `abi.cuh` helpers the
@@ -90,7 +92,12 @@ branch use the constant operands and compare/select of the fusion vocabulary
 (`t4a-cuda-kernels#44`, in the pinned 0.5.1) and follow the composite's
 operation order. The region is compiled with `--fmad=false`, so no `a + b * c` in the
 formula is contracted into an `fma` and the bit-identity above holds for `gelu_tanh`
-too. Only a dtype other than `F32`/`F64` declines and runs the composite.
+too. A dtype other than `F32`/`F64` is refused with `UnsupportedDType`.
+The rows come from one producer, `activation_fragment(op, operand, base)`: the
+standalone plan wraps it over `Input(0)`, and the planner's elementwise region
+translator (`elementwise_region.rs::fusion_plan`) splices the same rows in place
+when the activation sits inside a region, so the region stays one launch and gives
+the standalone bits.
 
 ## Dependency Source
 
@@ -284,6 +291,34 @@ The by-value materialization allocates its destination uninitialised: both
 entries write every destination element, so a zero fill would be a full extra
 pass. The wide (device-geometry) path still allocates zeroed.
 
+### Specialized single-axis `gather` and by-value `axpby` (#3109, #3108)
+
+`cuda/structural/fast_kernels.rs` compiles one fixed-capacity NVRTC module on top
+of `t4a_cuda_kernels::source::ABI_HEADER` with `--fmad=false` and caches its four
+bound entry points on `CudaEngine` for the engine's lifetime:
+
+- **Single-axis `gather` (`index_select`, #3109)**: after `coalesce_gather_view`
+  merges contiguous free window axes and `plan_gather` validates shapes and
+  allocation spans, `select_index_select_geometry` recognizes a single collapsed
+  and indexed axis with compact batch indices flattening to `0..K` and 0, 1, or 2
+  window axes outside the batch block (`[inner, K, outer]`). `inner == 1`
+  (including rank-2 `gather_axis0`) launches `t4a_tenferro_index_select_axis0`
+  with a 2D `(k, o)` grid where each thread loads its clamped index once and
+  streams coalesced writes along `k`; `inner > 1` launches
+  `t4a_tenferro_index_select_inner` with a 3D `(i, k, o)` grid for contiguous
+  inner copies. Both overwrite an uninitialised destination (`alloc_uninit_tensor_bytes`),
+  avoiding the zero-fill pass. Every other gather configuration falls back to the
+  catalogue's `t4a_cuda_gather`.
+- **By-value `axpby` (#3108)**: `axpby_read_into_accum` passes `alpha` and `beta`
+  by value in a 48-byte `#[repr(C)]` kernel argument struct, eliminating the
+  per-call host-to-device coefficient upload for both contiguous and strided
+  updates. After `coalesce_strided_pair`, contiguous spans (including offset
+  compact views) run `t4a_tenferro_axpby_flat` with 128-bit vectorized
+  loads/stores (`Vec2F64` / `Vec4F32`) when 16-byte aligned and scalar handling
+  for unaligned offsets or tail elements; non-contiguous layouts validated by
+  `plan_combined_strided` run `t4a_tenferro_axpby_strided` with narrow 32-bit
+  coordinate decoding when `len <= i32::MAX`.
+
 A coalesced view of rank 9 or more is materialized by `cutensorPermute`
 (`cuda/cutensor.rs::permute`). The route was introduced when 8 was the
 catalogue's by-value limit and such a view had only `MaterializeStrided`'s
@@ -352,11 +387,11 @@ the bytes each call needs: once the plan exists, the plan's own
 needed to execute the plan"), or the limit if the library does not report it
 (`workspace::call_bytes`, #3030). Each `contract` call borrows a buffer of that
 size from the runtime's active allocator and drops it once the call is enqueued
-(`cuda/cutensor/workspace.rs::run_with_workspace`). Under the default
-`CUmemoryPool`, dropping enqueues `cuMemFreeAsync` on the runtime's one stream,
-after the `cutensorContract` that used it; under `TENFERRO_CUDA_ALLOCATOR=vmm`,
-dropping returns the block to `CachingAllocator`'s per-stream cache in stream
-order with no driver free. Either way, the release is in stream order and the
+(`cuda/cutensor/workspace.rs::run_with_workspace`). Under the default `vmm`
+allocator, dropping returns the block to `CachingAllocator`'s per-stream cache
+in stream order with no driver free; under `TENFERRO_CUDA_ALLOCATOR=pool`,
+dropping enqueues `cuMemFreeAsync` on the runtime's one stream, after the
+`cutensorContract` that used it. Either way, the release is in stream order and the
 allocator can serve the same bytes to the next call; the handle holds no
 workspace between calls. A handle-wide workspace grown to the largest limit ever
 seen would keep one operand-sized recommendation live for the rest of the run
@@ -383,14 +418,28 @@ The limit is never lowered to `CUTENSOR_WORKSPACE_MIN` to save memory: on the
 peak at 35.3 GB, and borrowing the requirement instead of the limit removes the
 estimate's slack (about 63 MiB on the largest plan) without changing the kernel.
 
-### Coalescing VMM allocator behind `TENFERRO_CUDA_ALLOCATOR` (#3030)
+### Coalescing VMM allocator and `TENFERRO_CUDA_ALLOCATOR` (#3030)
 
-The old pool (`t4a-cuda-runtime`'s `CUmemoryPool`, opened via
-`t4a_cuda_runtime::Runtime::open`) stays the default until the A100 acceptance
-run passes.
+Merging this default flip requires a passing A100 acceptance run with evidence
+attached to the PR; this is a merge prerequisite, not a runtime switch.
 
-With `TENFERRO_CUDA_ALLOCATOR=vmm`, `cuda/vmm.rs::open_runtime` creates a
-per-runtime `t4a_cuda_runtime::CachingAllocator` (ported from PyTorch's
+The coalescing VMM caching allocator (`vmm`) is the
+default CUDA allocator when `TENFERRO_CUDA_ALLOCATOR` is unset, empty, or
+whitespace-only, and is explicitly required when set to `vmm`. Setting
+`TENFERRO_CUDA_ALLOCATOR=pool` selects the driver's stream-ordered
+`CUmemoryPool` (`t4a_cuda_runtime::Runtime::open`). Any other value is refused
+at runtime open with `CudaDeviceError::Initialization` naming the accepted
+values (`vmm`, `pool`).
+
+On the unset/empty default path, `cuda/vmm.rs::open_runtime` queries
+`CU_DEVICE_ATTRIBUTE_VIRTUAL_MEMORY_MANAGEMENT_SUPPORTED` on the device before
+opening the allocator: if the attribute is `0` (for example on vGPU or WSL) or
+querying the attribute fails, it falls back to `CUmemoryPool` and emits one
+warning per process to stderr. When `TENFERRO_CUDA_ALLOCATOR=vmm` is explicitly
+requested, a `0` attribute or query error fails runtime open with
+`CudaDeviceError::Initialization` rather than silently downgrading to
+`CUmemoryPool`. Otherwise it creates a per-runtime
+`t4a_cuda_runtime::CachingAllocator` (ported from PyTorch's
 `c10/cuda/CUDACachingAllocator.cpp` with `expandable_segments:True` in
 `tensor4all/t4a-gpu-backend#22`) and opens the runtime via
 `t4a_cuda_runtime::Runtime::open_with_allocator`:
@@ -401,7 +450,7 @@ per-runtime `t4a_cuda_runtime::CachingAllocator` (ported from PyTorch's
   allocated from and returned to that single `CachingAllocator`. Because
   `RawScope` registers only initialised `Buffer`s, cuTENSOR contraction
   workspaces under `vmm` use `Runtime::alloc_zeroed` (enqueuing
-  `cuMemsetD8Async` per call, matching the default pool path) rather than an
+  `cuMemsetD8Async` per call, matching the `pool` path) rather than an
   uninitialised scratch allocation, and dropping a workspace returns its block
   to `CachingAllocator`'s per-stream cache in stream order with no driver free.
 - Allocations use torch's small/large expandable VMM segments (2 MiB / 20 MiB
@@ -410,7 +459,12 @@ per-runtime `t4a_cuda_runtime::CachingAllocator` (ported from PyTorch's
   on free (`try_merge_blocks`), with no hand-tuned caps or thresholds.
 - On out-of-memory, `CachingAllocator` synchronizes pending cross-stream events,
   unmaps free pages (`release_cached_blocks`), and retries once before returning
-  `Error::OutOfMemory`.
+  `Error::OutOfMemory`. tenferro-gpu maps that error, wherever it wraps a
+  `t4a-cuda-runtime` failure (`cuda::error::runtime_source`), to
+  `tenferro_tensor::Error::OutOfMemory` with `kind() == ErrorKind::OutOfMemory`
+  and `requested_bytes()`, keeping the t4a error as its source (#3126). Callers
+  can recover from OOM without depending on `t4a-cuda-runtime`; `Backpressure`
+  and every other t4a failure stay `ErrorKind::RuntimeState`.
 - `CudaRuntime::trim_pool(0)` forwards to `CachingAllocator::empty_cache()` so
   callers can explicitly return cached pages to the driver; non-zero
   `keep_bytes` is rejected with `CudaDeviceError::Initialization` (wrapping

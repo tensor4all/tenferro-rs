@@ -60,9 +60,9 @@ fn interleaved_auxiliary_launches_extend_the_prepared_set() {
     let indices_host = Tensor::from_vec_col_major(vec![2, 1], vec![0i64, 1]).expect("indices");
     let indices = upload_tensor(&runtime, &indices_host).expect("upload indices");
     let gathered = engine
-        .gather(
-            &operand,
-            &indices,
+        .gather_read(
+            TensorRead::from_tensor(&operand),
+            TensorRead::from_tensor(&indices),
             &GatherConfig {
                 offset_dims: vec![1],
                 collapsed_slice_dims: vec![0, 1, 2, 3, 4, 5, 6, 7],

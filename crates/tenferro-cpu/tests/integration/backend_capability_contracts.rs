@@ -324,8 +324,11 @@ fn cpu_session_overrides_elementwise_read_into_with_the_engine_token() {
             .1;
         let implementation = rust_function_body(elementwise_impl, "elementwise_read_into")
             .unwrap_or_else(|| panic!("{surface}::elementwise_read_into must be implemented"));
+        // #3147 routes width-1 work through the gated helper, which still enters
+        // the engine and hands the op its placement token (or `Exec::serial()`).
         assert!(
-            implementation.contains("run_native_with_exec"),
+            implementation.contains("run_native_with_exec")
+                || implementation.contains("run_native_for_elements"),
             "{surface}::elementwise_read_into must take the engine's placement token"
         );
     }
@@ -731,9 +734,9 @@ fn cpu_provider_dispatch_has_no_runtime_registry_lookup_or_legacy_staging() {
         "dot_general_read",
         "dot_general_read_into",
         "dot_general_read_into_accum",
-        "dot_general_with_conj",
-        "dot_general_cached",
-        "dot_general_with_conj_cached",
+        "dot_general_with_conj_read",
+        "dot_general_read_cached",
+        "dot_general_with_conj_read_cached",
         "dot_general_read_into_accum_cached",
     ] {
         let body = rust_function_body(exec_session, function)

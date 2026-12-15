@@ -358,7 +358,7 @@ fn eager_session_solve_honours_no_grad() -> TestResult<()> {
 /// complex call equals the erased one bit for bit; typed complex
 /// `full_piv_lu` is the declared omission of Q21.
 #[test]
-fn typed_complex_lu_matches_erased_and_full_piv_lu_is_a_declared_omission() -> TestResult<()> {
+fn typed_complex_lu_matches_erased_and_full_piv_lu_matches_both_routes() -> TestResult<()> {
     let mut e = CpuEngine::serial();
     let typed_a = typed::<Complex64>(sq::<Complex64>())?;
     let erased = Tensor::from_typed::<Complex64>(typed_a.duplicate()?);
@@ -379,18 +379,19 @@ fn typed_complex_lu_matches_erased_and_full_piv_lu_is_a_declared_omission() -> T
     ];
     assert_eq!(tb, wb, "lu");
 
-    // full_piv_lu: the owned erased route returns a real parity; the borrowed
-    // route (typed inputs) returns it complex, so the typed call is a declared
-    // omission (Q21) and leaves nothing half-written.
+    // full_piv_lu: both routes return a real parity (#3175), so the typed
+    // complex call succeeds and agrees with the erased result.
     let w = erased.full_piv_lu(&mut e)?;
     assert_eq!(w.parity.dtype(), tenferro_tensor::DType::F64);
     let read = typed_a.as_view();
     let r = TensorRead::from_view(Complex64::tensor_view(read)).full_piv_lu(&mut e)?;
-    assert_eq!(r.parity.dtype(), tenferro_tensor::DType::C64);
-    let err = typed_a
-        .full_piv_lu(&mut e)
-        .expect_err("typed complex full_piv_lu");
-    assert_eq!(err.kind(), ErrorKind::Unsupported, "{err}");
+    assert_eq!(r.parity.dtype(), tenferro_tensor::DType::F64);
+    let typed_full = typed_a.full_piv_lu(&mut e)?;
+    assert_eq!(
+        tensor_bits(&Tensor::from_typed(typed_full.parity))?,
+        tensor_bits(&w.parity)?,
+        "full_piv_lu parity"
+    );
     let real = typed::<f64>(sq::<f64>())?.full_piv_lu(&mut e)?;
     assert_eq!(real.parity.host_data()?.len(), 1);
     Ok(())

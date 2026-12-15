@@ -194,16 +194,18 @@ impl<'s> Session<'s> {
     ///
     /// # Errors
     ///
-    /// [`crate::Error::RuntimeStateSource`] when the allocation or its zero fill fails.
+    /// [`crate::Error::OutOfMemory`] (kind `ErrorKind::OutOfMemory`) when the device pool cannot
+    /// satisfy the request.
+    /// [`crate::Error::RuntimeStateSource`] when the zero fill fails.
     pub fn alloc_bytes(&self, nbytes: usize, op: &'static str) -> crate::Result<DeviceBytes<'s>> {
         let buffer = self
             .scope
             .alloc_zeroed(nbytes, 256)
-            .map_err(|error| crate::Error::runtime_state_source(op, error))?;
+            .map_err(|error| crate::cuda::error::runtime_source(op, error))?;
         let pointer = self
             .scope
             .register(&buffer)
-            .map_err(|error| crate::Error::runtime_state_source(op, error))?;
+            .map_err(|error| crate::cuda::error::runtime_source(op, error))?;
         // The allocation lives as long as this handle: it moves into the scope's keepalives so the
         // device address stays valid until the scope's completion, whatever the caller does.
         //
@@ -215,7 +217,7 @@ impl<'s> Session<'s> {
         // workspace above 256 MiB with `Backpressure` (#3093).
         self.scope
             .retain(Box::new(buffer), 0)
-            .map_err(|error| crate::Error::runtime_state_source(op, error))?;
+            .map_err(|error| crate::cuda::error::runtime_source(op, error))?;
         Ok(DeviceBytes {
             pointer,
             bytes: nbytes,
@@ -231,8 +233,9 @@ impl<'s> Session<'s> {
     ///
     /// # Errors
     ///
-    /// [`crate::Error::RuntimeStateSource`] when the allocation, scope registration, or keepalive
-    /// retention fails.
+    /// [`crate::Error::OutOfMemory`] (kind `ErrorKind::OutOfMemory`) when the device pool cannot
+    /// satisfy the request.
+    /// [`crate::Error::RuntimeStateSource`] when scope registration or keepalive retention fails.
     ///
     /// # Examples
     ///
@@ -259,18 +262,18 @@ impl<'s> Session<'s> {
         let buffer = self
             .scope
             .alloc_uninit(nbytes, 256)
-            .map_err(|error| crate::Error::runtime_state_source(op, error))?;
+            .map_err(|error| crate::cuda::error::runtime_source(op, error))?;
         let pointer = self
             .scope
             .register_uninit(&buffer)
-            .map_err(|error| crate::Error::runtime_state_source(op, error))?;
+            .map_err(|error| crate::cuda::error::runtime_source(op, error))?;
         // The allocation lives as long as this handle: it moves into the scope's keepalives so the
         // device address stays valid until the scope's completion, whatever the caller does, and it
         // adds `0` bytes to `RetirementStats::pending_bytes` for the reason `Session::alloc_bytes`
         // gives.
         self.scope
             .retain(Box::new(buffer), 0)
-            .map_err(|error| crate::Error::runtime_state_source(op, error))?;
+            .map_err(|error| crate::cuda::error::runtime_source(op, error))?;
         Ok(DeviceBytes {
             pointer,
             bytes: nbytes,
@@ -320,7 +323,10 @@ impl<'s> Session<'s> {
     ///
     /// # Errors
     ///
-    /// [`crate::Error::RuntimeState`] when the allocation or the copy is refused.
+    /// [`crate::Error::OutOfMemory`] (kind `ErrorKind::OutOfMemory`) when the device pool cannot
+    /// satisfy the request.
+    /// [`crate::Error::RuntimeState`] or [`crate::Error::RuntimeStateSource`] when the copy is
+    /// refused.
     pub fn upload_bytes(&self, bytes: &[u8], op: &'static str) -> crate::Result<DeviceBytes<'s>> {
         self.runtime.note_host_upload();
         let device = self.alloc_bytes(bytes.len(), op)?;
@@ -347,7 +353,7 @@ impl<'s> Session<'s> {
         // scope's completion.
         self.scope
             .retain(Box::new(owned), 0)
-            .map_err(|error| crate::Error::runtime_state_source(op, error))?;
+            .map_err(|error| crate::cuda::error::runtime_source(op, error))?;
         Ok(device)
     }
 
@@ -424,7 +430,9 @@ impl<'s> Session<'s> {
     ///
     /// # Errors
     ///
-    /// [`crate::Error::RuntimeState`] when the allocation fails or the shape does not describe a
+    /// [`crate::Error::OutOfMemory`] (kind `ErrorKind::OutOfMemory`) when the device pool cannot
+    /// satisfy the request.
+    /// [`crate::Error::RuntimeState`] when the shape does not describe a
     /// column-major tensor of `T`.
     pub fn alloc_output<T: TensorScalar>(&self, shape: &[usize]) -> crate::Result<TypedTensor<T>> {
         const OP: &str = "cuda raw alloc_output";
@@ -432,7 +440,7 @@ impl<'s> Session<'s> {
         let buffer = self
             .scope
             .alloc_zeroed(bytes, 256)
-            .map_err(|error| crate::Error::runtime_state_source(OP, error))?;
+            .map_err(|error| crate::cuda::error::runtime_source(OP, error))?;
         // The returned tensor owns the allocation, so its own drop frees it — in this runtime's
         // stream order, after any vendor call the session enqueued.
         let storage = super::storage::fresh_storage(&self.runtime, buffer);
@@ -456,8 +464,9 @@ impl<'s> Session<'s> {
     /// # Errors
     ///
     /// [`crate::Error::RuntimeState`] or [`crate::Error::RuntimeStateSource`] when `shape`
-    /// overflows or does not describe a valid column-major tensor of `T`, or when the device
-    /// allocation or scope registration fails.
+    /// overflows or does not describe a valid column-major tensor of `T`, or when scope
+    /// registration fails; [`crate::Error::OutOfMemory`] when the device pool cannot satisfy the
+    /// request.
     ///
     /// # Examples
     ///
@@ -504,11 +513,11 @@ impl<'s> Session<'s> {
         let buffer = self
             .scope
             .alloc_uninit(bytes, 256)
-            .map_err(|error| crate::Error::runtime_state_source(OP, error))?;
+            .map_err(|error| crate::cuda::error::runtime_source(OP, error))?;
         let pointer = self
             .scope
             .register_uninit(&buffer)
-            .map_err(|error| crate::Error::runtime_state_source(OP, error))?;
+            .map_err(|error| crate::cuda::error::runtime_source(OP, error))?;
         Ok(UninitOutput::new(
             self.runtime.clone(),
             buffer,
@@ -703,7 +712,7 @@ impl<'s> Session<'s> {
         // on the stream, even if the per-runtime cache later evicts or clears its own entry.
         self.scope
             .retain(Box::new(std::sync::Arc::clone(&loaded)), 0)
-            .map_err(|error| crate::Error::runtime_state_source("cuda raw module", error))?;
+            .map_err(|error| crate::cuda::error::runtime_source("cuda raw module", error))?;
         Ok(ModuleHandle::new(
             self.scope.stream(),
             artifact_key,
@@ -760,7 +769,7 @@ impl<'s> Session<'s> {
         let pointer = self
             .scope
             .register(storage.allocation())
-            .map_err(|error| crate::Error::runtime_state_source(op, error))?;
+            .map_err(|error| crate::cuda::error::runtime_source(op, error))?;
         Ok((pointer, storage.bytes()))
     }
 }

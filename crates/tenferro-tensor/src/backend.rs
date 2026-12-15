@@ -59,20 +59,35 @@ fn read_tensor<'a>(op: &'static str, input: TensorRead<'a>) -> crate::Result<&'a
 
 /// Return the owned tensor behind `input`, or the read-boundary error for a borrowed view.
 ///
-/// This is the read-half default a backend receives when it implements only the
-/// one-shot form of an operation: an owned tensor is delegated to the one-shot
-/// method, and a borrowed view is rejected with [`Error::Unsupported`] instead
-/// of being silently materialized.
+/// This is the read-half helper a backend or extension receives when it
+/// implements only the owned-tensor form of an operation: an owned tensor is
+/// returned directly, and a borrowed view is rejected with
+/// [`Error::Unsupported`] instead of being silently materialized.
 ///
-/// Issue #1926 makes the `_read` halves required, so an implementor that relied
-/// on the previous default reproduces it by calling this function:
+/// # Errors
 ///
-/// ```text
-/// fn reduce_sum_read(&mut self, input: TensorRead<'_>, axes: &[usize]) -> Result<Tensor> {
-///     self.reduce_sum(read_owned_tensor("reduce_sum", input)?, axes)
-/// }
+/// Returns [`Error::Unsupported`] naming `op` when `input` is a borrowed
+/// [`TensorView`] rather than an owned [`Tensor`].
+///
+/// # Examples
+///
+/// ```rust
+/// use tenferro_tensor::backend::read_owned_tensor;
+/// use tenferro_tensor::{ErrorKind, Tensor, TensorRead, TensorView, TypedTensor};
+///
+/// let owned = Tensor::from_vec_col_major(vec![2], vec![1.0_f64, 2.0])?;
+/// let borrowed = read_owned_tensor("reduce_sum", TensorRead::from_tensor(&owned))?;
+/// assert_eq!(borrowed.shape(), &[2]);
+///
+/// let typed = TypedTensor::from_vec_col_major(vec![2], vec![1.0_f64, 2.0])?;
+/// let err = read_owned_tensor(
+///     "reduce_sum",
+///     TensorRead::from_view(TensorView::F64(typed.as_view())),
+/// )
+/// .unwrap_err();
+/// assert_eq!(err.kind(), ErrorKind::Unsupported);
+/// # Ok::<(), tenferro_tensor::Error>(())
 /// ```
-#[doc(hidden)]
 pub fn read_owned_tensor<'a>(op: &'static str, input: TensorRead<'a>) -> crate::Result<&'a Tensor> {
     read_tensor(op, input)
 }
@@ -588,12 +603,69 @@ pub fn dot_general_accum_via_temp<B: TensorDot + ?Sized>(
     accumulate_dot_result_into(&dot, accumulation, &mut out)
 }
 
-#[doc(hidden)]
+/// Accumulate a host contraction result `dot` into `out` as `out = alpha * dot + beta * out`.
+///
+/// Backends and extension crates implementing destination-taking contraction
+/// operations (`dot_general_read_into_accum`, `einsum_into`) use this helper
+/// to apply BLAS-style `alpha`/`beta` scaling on compact or strided host
+/// destinations. When `beta == 0`, existing values in `out` are overwritten
+/// without reading them (so `NaN` values in `out` do not propagate).
+///
+/// # Errors
+///
+/// Returns [`Error::Validation`] with [`ValidationError::ShapeMismatch`] when
+/// `dot` and `out` have different shapes, [`ValidationError::DTypeMismatch`]
+/// when `dot`, `out`, or `accumulation` scalars disagree or use a dtype
+/// outside `F32`/`F64`/`C32`/`C64`, [`Error::RuntimeState`] when `dot` is not
+/// host-accessible, or [`Error::Validation`] with
+/// [`ValidationError::InvalidArgument`] when `out` cannot be written on host.
+///
+/// # Examples
+///
+/// ```rust
+/// use tenferro_tensor::backend::accumulate_dot_result_into;
+/// use tenferro_tensor::{ContractionScalar, DotGeneralAccumulation, Tensor, TensorWrite};
+///
+/// let dot = Tensor::from_vec_col_major(vec![2], vec![2.0_f64, 3.0])?;
+/// let mut out = Tensor::from_vec_col_major(vec![2], vec![10.0_f64, 20.0])?;
+/// let mut write = TensorWrite::from_tensor(&mut out);
+/// accumulate_dot_result_into(
+///     &dot,
+///     DotGeneralAccumulation {
+///         lhs_conj: false,
+///         rhs_conj: false,
+///         alpha: ContractionScalar::F64(2.0),
+///         beta: ContractionScalar::F64(0.5),
+///     },
+///     &mut write,
+/// )?;
+/// assert_eq!(out.as_slice::<f64>()?, &[9.0, 16.0]);
+/// # Ok::<(), tenferro_tensor::Error>(())
+/// ```
 pub fn accumulate_dot_result_into(
     dot: &Tensor,
     accumulation: DotGeneralAccumulation,
     out: &mut TensorWrite<'_>,
 ) -> crate::Result<()> {
+    if out.shape() != dot.shape() {
+        return Err(validation(
+            "dot_general",
+            ShapeMismatch::ExpectedActual {
+                expected: dot.shape().iter().copied().collect(),
+                actual: out.shape().iter().copied().collect(),
+            }
+            .into(),
+        ));
+    }
+    if out.dtype() != dot.dtype() {
+        return Err(validation(
+            "dot_general",
+            ValidationError::DTypeMismatch {
+                expected: dot.dtype(),
+                actual: out.dtype(),
+            },
+        ));
+    }
     macro_rules! dispatch {
         ($variant:ident, $ty:ty) => {
             if dot.dtype() == <$ty as crate::TensorScalar>::dtype() {
@@ -604,18 +676,35 @@ pub fn accumulate_dot_result_into(
                         "dot_general",
                         ValidationError::DTypeMismatch {
                             expected: dot.dtype(),
-                            actual: accumulation.alpha.dtype(),
+                            actual: if accumulation.alpha.dtype() != dot.dtype() {
+                                accumulation.alpha.dtype()
+                            } else {
+                                accumulation.beta.dtype()
+                            },
                         },
                     ));
                 };
-                let dot = dot
-                    .as_typed::<$ty>()
-                    .expect("the dtype guard selects this arm");
+                let dot = dot.as_typed::<$ty>().ok_or_else(|| {
+                    validation(
+                        "dot_general",
+                        ValidationError::DTypeMismatch {
+                            expected: <$ty as crate::TensorScalar>::dtype(),
+                            actual: dot.dtype(),
+                        },
+                    )
+                })?;
                 match out {
                     TensorWrite::Tensor(out) => {
-                        let out = out
-                            .as_typed_mut::<$ty>()
-                            .expect("the dtype guard selects this arm");
+                        let actual_dtype = out.dtype();
+                        let out = out.as_typed_mut::<$ty>().ok_or_else(|| {
+                            validation(
+                                "dot_general",
+                                ValidationError::DTypeMismatch {
+                                    expected: <$ty as crate::TensorScalar>::dtype(),
+                                    actual: actual_dtype,
+                                },
+                            )
+                        })?;
                         let mut out = out.as_view_mut();
                         accumulate_typed(dot.as_slice()?, alpha, beta, &mut out)?;
                         return Ok(());
@@ -1253,11 +1342,13 @@ pub fn default_fill_scalar<E: Engine + ?Sized>(
     engine.broadcast_in_dim_read(TensorRead::from_tensor(&device), shape, &[])
 }
 
-/// Fused real-float activation applied in one elementwise pass.
+/// Real-float activation computed in one elementwise pass.
 ///
-/// The variants name the same functions the composite activation vocabulary
-/// exposes; a backend that supports the fused form computes the whole
-/// expression in one traversal instead of materializing every intermediate.
+/// Each variant is one semantic operation of the core vocabulary (the
+/// `sigmoid`, `silu`, `softplus`, `gelu` and `gelu_tanh` primitives): a backend
+/// computes it with one per-op kernel through
+/// [`TensorAnalytic::activation_read`] instead of materializing every
+/// intermediate of the formula.
 ///
 /// # Examples
 ///
@@ -1265,7 +1356,7 @@ pub fn default_fill_scalar<E: Engine + ?Sized>(
 /// use tenferro_tensor::ActivationOp;
 /// assert_eq!(ActivationOp::Sigmoid.label(), "sigmoid");
 /// ```
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum ActivationOp {
     /// Logistic sigmoid `1 / (1 + exp(-x))`, overflow-free.
     Sigmoid,
@@ -1631,40 +1722,9 @@ pub trait TensorElementwise: TensorStructural {
     /// backend execution or storage access cannot provide the requested result.
     fn add_read(&mut self, lhs: TensorRead<'_>, rhs: TensorRead<'_>) -> crate::Result<Tensor>;
 
-    /// Overwrite caller-provided output with elementwise addition.
+    /// Overwrite caller-provided output with elementwise addition from reads.
     ///
     /// `_into` methods never accumulate into the previous output value.
-    ///
-    /// # Examples
-    ///
-    /// ```rust
-    /// use tenferro_tensor::{Tensor, TensorElementwise, TensorWrite};
-    ///
-    /// fn add_into<B: TensorElementwise>(
-    ///     backend: &mut B,
-    ///     lhs: &Tensor,
-    ///     rhs: &Tensor,
-    ///     mut out: Tensor,
-    /// ) -> tenferro_tensor::Result<Tensor> {
-    ///     backend.add_into(lhs, rhs, TensorWrite::from_tensor(&mut out))?;
-    ///     Ok(out)
-    /// }
-    /// ```
-    /// # Errors
-    ///
-    /// Returns [`crate::Error::Validation`] with a typed `ValidationError` source
-    /// for invalid shapes, ranks, axes, dtypes, or output metadata. It returns
-    /// [`crate::Error::BackendFailure`] or [`crate::Error::BackendSource`] when
-    /// backend execution or storage access cannot provide the requested result.
-    fn add_into(&mut self, lhs: &Tensor, rhs: &Tensor, out: TensorWrite<'_>) -> crate::Result<()> {
-        self.add_read_into(
-            TensorRead::from_tensor(lhs),
-            TensorRead::from_tensor(rhs),
-            out,
-        )
-    }
-
-    /// Overwrite caller-provided output with elementwise addition from reads.
     ///
     /// # Examples
     ///
@@ -1718,21 +1778,6 @@ pub trait TensorElementwise: TensorStructural {
     /// backend execution or storage access cannot provide the requested result.
     fn sub_read(&mut self, lhs: TensorRead<'_>, rhs: TensorRead<'_>) -> crate::Result<Tensor>;
 
-    /// Overwrite caller-provided output with elementwise subtraction.
-    /// # Errors
-    ///
-    /// Returns [`crate::Error::Validation`] with a typed `ValidationError` source
-    /// for invalid shapes, ranks, axes, dtypes, or output metadata. It returns
-    /// [`crate::Error::BackendFailure`] or [`crate::Error::BackendSource`] when
-    /// backend execution or storage access cannot provide the requested result.
-    fn sub_into(&mut self, lhs: &Tensor, rhs: &Tensor, out: TensorWrite<'_>) -> crate::Result<()> {
-        self.sub_read_into(
-            TensorRead::from_tensor(lhs),
-            TensorRead::from_tensor(rhs),
-            out,
-        )
-    }
-
     /// Overwrite caller-provided output with elementwise subtraction from reads.
     /// # Errors
     ///
@@ -1771,21 +1816,6 @@ pub trait TensorElementwise: TensorStructural {
     /// backend execution or storage access cannot provide the requested result.
     fn mul_read(&mut self, lhs: TensorRead<'_>, rhs: TensorRead<'_>) -> crate::Result<Tensor>;
 
-    /// Overwrite caller-provided output with elementwise multiplication.
-    /// # Errors
-    ///
-    /// Returns [`crate::Error::Validation`] with a typed `ValidationError` source
-    /// for invalid shapes, ranks, axes, dtypes, or output metadata. It returns
-    /// [`crate::Error::BackendFailure`] or [`crate::Error::BackendSource`] when
-    /// backend execution or storage access cannot provide the requested result.
-    fn mul_into(&mut self, lhs: &Tensor, rhs: &Tensor, out: TensorWrite<'_>) -> crate::Result<()> {
-        self.mul_read_into(
-            TensorRead::from_tensor(lhs),
-            TensorRead::from_tensor(rhs),
-            out,
-        )
-    }
-
     /// Overwrite caller-provided output with elementwise multiplication from reads.
     /// # Errors
     ///
@@ -1823,17 +1853,6 @@ pub trait TensorElementwise: TensorStructural {
     /// backend execution or storage access cannot provide the requested result.
     fn neg_read(&mut self, input: TensorRead<'_>) -> crate::Result<Tensor>;
 
-    /// Overwrite caller-provided output with elementwise negation.
-    /// # Errors
-    ///
-    /// Returns [`crate::Error::Validation`] with a typed `ValidationError` source
-    /// for invalid shapes, ranks, axes, dtypes, or output metadata. It returns
-    /// [`crate::Error::BackendFailure`] or [`crate::Error::BackendSource`] when
-    /// backend execution or storage access cannot provide the requested result.
-    fn neg_into(&mut self, input: &Tensor, out: TensorWrite<'_>) -> crate::Result<()> {
-        self.neg_read_into(TensorRead::from_tensor(input), out)
-    }
-
     /// Overwrite caller-provided output with elementwise negation from a read.
     /// # Errors
     ///
@@ -1865,17 +1884,6 @@ pub trait TensorElementwise: TensorStructural {
     /// [`crate::Error::BackendFailure`] or [`crate::Error::BackendSource`] when
     /// backend execution or storage access cannot provide the requested result.
     fn conj_read(&mut self, input: TensorRead<'_>) -> crate::Result<Tensor>;
-
-    /// Overwrite caller-provided output with elementwise conjugation.
-    /// # Errors
-    ///
-    /// Returns [`crate::Error::Validation`] with a typed `ValidationError` source
-    /// for invalid shapes, ranks, axes, dtypes, or output metadata. It returns
-    /// [`crate::Error::BackendFailure`] or [`crate::Error::BackendSource`] when
-    /// backend execution or storage access cannot provide the requested result.
-    fn conj_into(&mut self, input: &Tensor, out: TensorWrite<'_>) -> crate::Result<()> {
-        self.conj_read_into(TensorRead::from_tensor(input), out)
-    }
 
     /// Overwrite caller-provided output with elementwise conjugation from a read.
     /// # Errors
@@ -1910,21 +1918,6 @@ pub trait TensorElementwise: TensorStructural {
     /// backend execution or storage access cannot provide the requested result.
     fn div_read(&mut self, lhs: TensorRead<'_>, rhs: TensorRead<'_>) -> crate::Result<Tensor>;
 
-    /// Overwrite caller-provided output with elementwise division.
-    /// # Errors
-    ///
-    /// Returns [`crate::Error::Validation`] with a typed `ValidationError` source
-    /// for invalid shapes, ranks, axes, dtypes, or output metadata. It returns
-    /// [`crate::Error::BackendFailure`] or [`crate::Error::BackendSource`] when
-    /// backend execution or storage access cannot provide the requested result.
-    fn div_into(&mut self, lhs: &Tensor, rhs: &Tensor, out: TensorWrite<'_>) -> crate::Result<()> {
-        self.div_read_into(
-            TensorRead::from_tensor(lhs),
-            TensorRead::from_tensor(rhs),
-            out,
-        )
-    }
-
     /// Overwrite caller-provided output with elementwise division from reads.
     /// # Errors
     ///
@@ -1941,38 +1934,10 @@ pub trait TensorElementwise: TensorStructural {
         self.elementwise_read_into(ElementwiseReadOp::Divide, &[lhs, rhs], out)
     }
 
-    /// Elementwise remainder.
+    /// Elementwise remainder accepting owned tensors or borrowed views.
     ///
     /// The default is an explicit unsupported error so backend implementors can
     /// opt in without silent fallback.
-    ///
-    /// # Examples
-    ///
-    /// ```rust
-    /// use tenferro_tensor::{Tensor, TensorElementwise};
-    ///
-    /// fn rem_owned<B: TensorElementwise>(
-    ///     backend: &mut B,
-    ///     lhs: &Tensor,
-    ///     rhs: &Tensor,
-    /// ) -> tenferro_tensor::Result<Tensor> {
-    ///     backend.rem(lhs, rhs)
-    /// }
-    /// ```
-    /// # Errors
-    ///
-    /// Returns [`crate::Error::Validation`] with a typed `ValidationError` source
-    /// for invalid shapes, ranks, axes, dtypes, or output metadata. It returns
-    /// [`crate::Error::BackendFailure`] or [`crate::Error::BackendSource`] when
-    /// backend execution or storage access cannot provide the requested result.
-    fn rem(&mut self, lhs: &Tensor, _rhs: &Tensor) -> crate::Result<Tensor> {
-        Err(crate::Error::unsupported(
-            "rem",
-            format!("backend does not implement rem for dtype {:?}", lhs.dtype()),
-        ))
-    }
-
-    /// Elementwise remainder accepting owned tensors or borrowed views.
     ///
     /// # Examples
     ///
@@ -1989,12 +1954,16 @@ pub trait TensorElementwise: TensorStructural {
     /// ```
     /// # Errors
     ///
-    /// Returns [`crate::Error::Validation`] with a typed `ValidationError` source
-    /// for invalid shapes, ranks, axes, dtypes, or output metadata. It returns
-    /// [`crate::Error::BackendFailure`] or [`crate::Error::BackendSource`] when
+    /// Returns [`crate::Error::Unsupported`] when the backend does not implement
+    /// remainder, [`crate::Error::Validation`] with a typed `ValidationError`
+    /// source for invalid shapes, ranks, axes, dtypes, or output metadata, or
+    /// [`crate::Error::BackendFailure`] / [`crate::Error::BackendSource`] when
     /// backend execution or storage access cannot provide the requested result.
-    fn rem_read(&mut self, lhs: TensorRead<'_>, rhs: TensorRead<'_>) -> crate::Result<Tensor> {
-        self.rem(read_tensor("rem", lhs)?, read_tensor("rem", rhs)?)
+    fn rem_read(&mut self, lhs: TensorRead<'_>, _rhs: TensorRead<'_>) -> crate::Result<Tensor> {
+        Err(crate::Error::unsupported(
+            "rem",
+            format!("backend does not implement rem for dtype {:?}", lhs.dtype()),
+        ))
     }
 
     /// # Examples
@@ -2429,6 +2398,47 @@ pub trait TensorAnalytic {
     /// [`crate::Error::BackendFailure`] or [`crate::Error::BackendSource`] when
     /// backend execution or storage access cannot provide the requested result.
     fn xlogy_read(&mut self, lhs: TensorRead<'_>, rhs: TensorRead<'_>) -> crate::Result<Tensor>;
+
+    /// Elementwise activation `op` (sigmoid, SiLU, softplus, GELU or its tanh
+    /// approximation), computed by the backend's single per-op kernel.
+    ///
+    /// This is the one implementation of the five [`ActivationOp`] functions on
+    /// a backend: the direct tensor API, the eager session and every traced
+    /// program reach it. Defined for real `F32` and `F64` input; the result has
+    /// the input dtype and shape. A backend without an activation kernel keeps
+    /// the default, which refuses with [`crate::Error::Unsupported`].
+    ///
+    /// # Examples
+    ///
+    /// ```rust
+    /// use tenferro_tensor::{ActivationOp, TensorAnalytic, Tensor, TensorRead};
+    ///
+    /// fn sigmoid_in_session<B: TensorAnalytic>(
+    ///     backend: &mut B,
+    ///     input: TensorRead<'_>,
+    /// ) -> tenferro_tensor::Result<Tensor> {
+    ///     backend.activation_read(ActivationOp::Sigmoid, input)
+    /// }
+    /// ```
+    ///
+    /// # Errors
+    ///
+    /// Returns [`crate::Error::Unsupported`] when the backend has no activation
+    /// kernel, [`crate::Error::UnsupportedDType`] for a complex, integer, or
+    /// `Bool` input dtype, and [`crate::Error::BackendFailure`] or
+    /// [`crate::Error::BackendSource`] when backend execution or storage access
+    /// cannot provide the requested result.
+    fn activation_read(
+        &mut self,
+        op: ActivationOp,
+        input: TensorRead<'_>,
+    ) -> crate::Result<Tensor> {
+        let _ = input;
+        Err(crate::Error::unsupported(
+            op.label(),
+            "backend session does not implement activation_read",
+        ))
+    }
 }
 
 /// Shape, layout, and dtype transformation operations.
@@ -2466,11 +2476,11 @@ pub trait TensorStructural {
     ///     fn transpose_read(&mut self, _: TensorRead<'_>, _: &[usize]) -> tenferro_tensor::Result<Tensor> { unimplemented!() }
     ///     fn reshape_read(&mut self, _: TensorRead<'_>, _: &[usize]) -> tenferro_tensor::Result<Tensor> { unimplemented!() }
     ///     fn broadcast_in_dim_read(&mut self, _: TensorRead<'_>, _: &[usize], _: &[usize]) -> tenferro_tensor::Result<Tensor> { unimplemented!() }
-    ///     fn cast(&mut self, _: &Tensor, _: DType) -> tenferro_tensor::Result<Tensor> { unimplemented!() }
-    ///     fn extract_diagonal(&mut self, _: &Tensor, _: usize, _: usize) -> tenferro_tensor::Result<Tensor> { unimplemented!() }
-    ///     fn embed_diagonal(&mut self, _: &Tensor, _: usize, _: usize) -> tenferro_tensor::Result<Tensor> { unimplemented!() }
-    ///     fn tril(&mut self, _: &Tensor, _: i64) -> tenferro_tensor::Result<Tensor> { unimplemented!() }
-    ///     fn triu(&mut self, _: &Tensor, _: i64) -> tenferro_tensor::Result<Tensor> { unimplemented!() }
+    ///     fn cast_read(&mut self, _: TensorRead<'_>, _: DType) -> tenferro_tensor::Result<Tensor> { unimplemented!() }
+    ///     fn extract_diagonal_read(&mut self, _: TensorRead<'_>, _: usize, _: usize) -> tenferro_tensor::Result<Tensor> { unimplemented!() }
+    ///     fn embed_diagonal_read(&mut self, _: TensorRead<'_>, _: usize, _: usize) -> tenferro_tensor::Result<Tensor> { unimplemented!() }
+    ///     fn tril_read(&mut self, _: TensorRead<'_>, _: i64) -> tenferro_tensor::Result<Tensor> { unimplemented!() }
+    ///     fn triu_read(&mut self, _: TensorRead<'_>, _: i64) -> tenferro_tensor::Result<Tensor> { unimplemented!() }
     /// }
     ///
     /// let input = Tensor::from_vec_col_major(vec![2], vec![1_i32, 2])?;
@@ -2548,11 +2558,11 @@ pub trait TensorStructural {
     ///     fn transpose_read(&mut self, _: TensorRead<'_>, _: &[usize]) -> tenferro_tensor::Result<Tensor> { unimplemented!() }
     ///     fn reshape_read(&mut self, _: TensorRead<'_>, _: &[usize]) -> tenferro_tensor::Result<Tensor> { unimplemented!() }
     ///     fn broadcast_in_dim_read(&mut self, _: TensorRead<'_>, _: &[usize], _: &[usize]) -> tenferro_tensor::Result<Tensor> { unimplemented!() }
-    ///     fn cast(&mut self, _: &Tensor, _: DType) -> tenferro_tensor::Result<Tensor> { unimplemented!() }
-    ///     fn extract_diagonal(&mut self, _: &Tensor, _: usize, _: usize) -> tenferro_tensor::Result<Tensor> { unimplemented!() }
-    ///     fn embed_diagonal(&mut self, _: &Tensor, _: usize, _: usize) -> tenferro_tensor::Result<Tensor> { unimplemented!() }
-    ///     fn tril(&mut self, _: &Tensor, _: i64) -> tenferro_tensor::Result<Tensor> { unimplemented!() }
-    ///     fn triu(&mut self, _: &Tensor, _: i64) -> tenferro_tensor::Result<Tensor> { unimplemented!() }
+    ///     fn cast_read(&mut self, _: TensorRead<'_>, _: DType) -> tenferro_tensor::Result<Tensor> { unimplemented!() }
+    ///     fn extract_diagonal_read(&mut self, _: TensorRead<'_>, _: usize, _: usize) -> tenferro_tensor::Result<Tensor> { unimplemented!() }
+    ///     fn embed_diagonal_read(&mut self, _: TensorRead<'_>, _: usize, _: usize) -> tenferro_tensor::Result<Tensor> { unimplemented!() }
+    ///     fn tril_read(&mut self, _: TensorRead<'_>, _: i64) -> tenferro_tensor::Result<Tensor> { unimplemented!() }
+    ///     fn triu_read(&mut self, _: TensorRead<'_>, _: i64) -> tenferro_tensor::Result<Tensor> { unimplemented!() }
     /// }
     ///
     /// let src = Tensor::from_vec_col_major(vec![2], vec![1_i32, 2])?;
@@ -2637,65 +2647,11 @@ pub trait TensorStructural {
         dims: &[usize],
     ) -> crate::Result<Tensor>;
 
-    /// Cast a tensor to another dtype using explicit dtype projection.
-    ///
-    /// Backends may truncate, narrow precision, project complex values, or use
-    /// boolean truthiness according to their documented cast support.
-    ///
-    /// # Examples
-    ///
-    /// ```rust
-    /// use tenferro_tensor::{DType, Tensor, TensorStructural};
-    ///
-    /// fn cast_to_i32<B: TensorStructural>(
-    ///     backend: &mut B,
-    ///     input: &Tensor,
-    /// ) -> tenferro_tensor::Result<Tensor> {
-    ///     backend.cast(input, DType::I32)
-    /// }
-    /// ```
-    /// # Errors
-    ///
-    /// Returns [`crate::Error::Validation`] with a typed `ValidationError` source
-    /// for invalid shapes, ranks, axes, dtypes, or output metadata. It returns
-    /// [`crate::Error::BackendFailure`] or [`crate::Error::BackendSource`] when
-    /// backend execution or storage access cannot provide the requested result.
-    fn cast(&mut self, input: &Tensor, to: crate::DType) -> crate::Result<Tensor>;
-
-    /// Convert a tensor to another dtype using checked dtype conversion.
-    ///
-    /// `convert` accepts only conversions allowed by tenferro's dtype-promotion
-    /// lattice. Use [`TensorStructural::cast`] for explicit lossy projection.
-    ///
-    /// # Examples
-    ///
-    /// ```rust
-    /// use tenferro_tensor::{DType, Tensor, TensorStructural};
-    ///
-    /// fn convert_to_f64<B: TensorStructural>(
-    ///     backend: &mut B,
-    ///     input: &Tensor,
-    /// ) -> tenferro_tensor::Result<Tensor> {
-    ///     backend.convert(input, DType::F64)
-    /// }
-    /// ```
-    /// # Errors
-    ///
-    /// Returns [`crate::Error::Validation`] with a typed `ValidationError` source
-    /// for invalid shapes, ranks, axes, dtypes, or output metadata. It returns
-    /// [`crate::Error::BackendFailure`] or [`crate::Error::BackendSource`] when
-    /// backend execution or storage access cannot provide the requested result.
-    fn convert(&mut self, input: &Tensor, to: crate::DType) -> crate::Result<Tensor> {
-        validate_convert_dtype("convert", input.dtype(), to)?;
-        self.cast(input, to)
-    }
-
     /// Cast the read's logical elements to another dtype using explicit dtype projection.
     ///
-    /// This is the read form of [`TensorStructural::cast`]: a backend that can address a
-    /// borrowed operand's own layout should override it so a view is not staged. The
-    /// default stages each borrowed view into compact storage (an owned tensor is passed
-    /// through) and delegates to the owned-input method (#2223).
+    /// Backends may truncate, narrow precision, project complex values, or use
+    /// boolean truthiness according to their documented cast support. Always
+    /// returns fresh storage, including when `input.dtype() == to`.
     ///
     /// # Examples
     ///
@@ -2715,11 +2671,7 @@ pub trait TensorStructural {
     /// for invalid shapes, ranks, axes, dtypes, or output metadata. It returns
     /// [`crate::Error::BackendFailure`] or [`crate::Error::BackendSource`] when
     /// backend execution or storage access cannot provide the requested result.
-    fn cast_read(&mut self, input: TensorRead<'_>, to: crate::DType) -> crate::Result<Tensor> {
-        // shortcut: the staging default goes away with the owned `cast` in #2223 PR 3.
-        let input = stage_view(self, input)?;
-        self.cast(&input, to)
-    }
+    fn cast_read(&mut self, input: TensorRead<'_>, to: crate::DType) -> crate::Result<Tensor>;
 
     /// Convert the read's logical elements using checked dtype conversion.
     ///
@@ -2750,23 +2702,7 @@ pub trait TensorStructural {
         self.cast_read(input, to)
     }
 
-    /// # Errors
-    ///
-    /// Returns [`crate::Error::Validation`] with a typed `ValidationError` source
-    /// for invalid shapes, ranks, axes, dtypes, or output metadata. It returns
-    /// [`crate::Error::BackendFailure`] or [`crate::Error::BackendSource`] when
-    /// backend execution or storage access cannot provide the requested result.
-    fn extract_diagonal(
-        &mut self,
-        input: &Tensor,
-        axis_a: usize,
-        axis_b: usize,
-    ) -> crate::Result<Tensor>;
     /// Extract the diagonal with the input taken as a read.
-    ///
-    /// The default stages each borrowed view into compact storage (an owned
-    /// tensor is passed through) and delegates to the owned-input method; a backend whose kernel consumes a borrowed operand
-    /// should override this so a view is not copied (#2214).
     ///
     /// # Examples
     ///
@@ -2791,28 +2727,9 @@ pub trait TensorStructural {
         input: TensorRead<'_>,
         axis_a: usize,
         axis_b: usize,
-    ) -> crate::Result<Tensor> {
-        let input = stage_view(self, input)?;
-        self.extract_diagonal(&input, axis_a, axis_b)
-    }
-
-    /// # Errors
-    ///
-    /// Returns [`crate::Error::Validation`] with a typed `ValidationError` source
-    /// for invalid shapes, ranks, axes, dtypes, or output metadata. It returns
-    /// [`crate::Error::BackendFailure`] or [`crate::Error::BackendSource`] when
-    /// backend execution or storage access cannot provide the requested result.
-    fn embed_diagonal(
-        &mut self,
-        input: &Tensor,
-        axis_a: usize,
-        axis_b: usize,
     ) -> crate::Result<Tensor>;
+
     /// Embed the input as a diagonal with the input taken as a read.
-    ///
-    /// The default stages each borrowed view into compact storage (an owned
-    /// tensor is passed through) and delegates to the owned-input method; a backend whose kernel consumes a borrowed operand
-    /// should override this so a view is not copied (#2214).
     ///
     /// # Examples
     ///
@@ -2837,23 +2754,9 @@ pub trait TensorStructural {
         input: TensorRead<'_>,
         axis_a: usize,
         axis_b: usize,
-    ) -> crate::Result<Tensor> {
-        let input = stage_view(self, input)?;
-        self.embed_diagonal(&input, axis_a, axis_b)
-    }
+    ) -> crate::Result<Tensor>;
 
-    /// # Errors
-    ///
-    /// Returns [`crate::Error::Validation`] with a typed `ValidationError` source
-    /// for invalid shapes, ranks, axes, dtypes, or output metadata. It returns
-    /// [`crate::Error::BackendFailure`] or [`crate::Error::BackendSource`] when
-    /// backend execution or storage access cannot provide the requested result.
-    fn tril(&mut self, input: &Tensor, k: i64) -> crate::Result<Tensor>;
     /// Lower-triangular mask with the input taken as a read.
-    ///
-    /// The default stages each borrowed view into compact storage (an owned
-    /// tensor is passed through) and delegates to the owned-input method; a backend whose kernel consumes a borrowed operand
-    /// should override this so a view is not copied (#2214).
     ///
     /// # Examples
     ///
@@ -2873,23 +2776,9 @@ pub trait TensorStructural {
     /// for invalid shapes, ranks, axes, dtypes, or output metadata. It returns
     /// [`crate::Error::BackendFailure`] or [`crate::Error::BackendSource`] when
     /// backend execution or storage access cannot provide the requested result.
-    fn tril_read(&mut self, input: TensorRead<'_>, k: i64) -> crate::Result<Tensor> {
-        let input = stage_view(self, input)?;
-        self.tril(&input, k)
-    }
+    fn tril_read(&mut self, input: TensorRead<'_>, k: i64) -> crate::Result<Tensor>;
 
-    /// # Errors
-    ///
-    /// Returns [`crate::Error::Validation`] with a typed `ValidationError` source
-    /// for invalid shapes, ranks, axes, dtypes, or output metadata. It returns
-    /// [`crate::Error::BackendFailure`] or [`crate::Error::BackendSource`] when
-    /// backend execution or storage access cannot provide the requested result.
-    fn triu(&mut self, input: &Tensor, k: i64) -> crate::Result<Tensor>;
     /// Upper-triangular mask with the input taken as a read.
-    ///
-    /// The default stages each borrowed view into compact storage (an owned
-    /// tensor is passed through) and delegates to the owned-input method; a backend whose kernel consumes a borrowed operand
-    /// should override this so a view is not copied (#2214).
     ///
     /// # Examples
     ///
@@ -2909,10 +2798,7 @@ pub trait TensorStructural {
     /// for invalid shapes, ranks, axes, dtypes, or output metadata. It returns
     /// [`crate::Error::BackendFailure`] or [`crate::Error::BackendSource`] when
     /// backend execution or storage access cannot provide the requested result.
-    fn triu_read(&mut self, input: TensorRead<'_>, k: i64) -> crate::Result<Tensor> {
-        let input = stage_view(self, input)?;
-        self.triu(&input, k)
-    }
+    fn triu_read(&mut self, input: TensorRead<'_>, k: i64) -> crate::Result<Tensor>;
 }
 
 /// Reduction operations.
@@ -3110,44 +2996,6 @@ pub trait TensorDot: TensorElementwise {
         self.dot_general_read_into_accum(lhs, rhs, config, accumulation, out)
     }
 
-    #[doc(hidden)]
-    fn dot_general_with_conj(
-        &mut self,
-        lhs: &Tensor,
-        rhs: &Tensor,
-        config: &DotGeneralConfig,
-        lhs_conj: bool,
-        rhs_conj: bool,
-    ) -> crate::Result<Tensor> {
-        if !lhs_conj && !rhs_conj {
-            return self.dot_general_read(
-                TensorRead::from_tensor(lhs),
-                TensorRead::from_tensor(rhs),
-                config,
-            );
-        }
-
-        let lhs_tmp;
-        let lhs_ref = if lhs_conj {
-            lhs_tmp = self.conj_read(TensorRead::from_tensor(lhs))?;
-            &lhs_tmp
-        } else {
-            lhs
-        };
-        let rhs_tmp;
-        let rhs_ref = if rhs_conj {
-            rhs_tmp = self.conj_read(TensorRead::from_tensor(rhs))?;
-            &rhs_tmp
-        } else {
-            rhs
-        };
-        self.dot_general_read(
-            TensorRead::from_tensor(lhs_ref),
-            TensorRead::from_tensor(rhs_ref),
-            config,
-        )
-    }
-
     #[allow(clippy::too_many_arguments)]
     #[doc(hidden)]
     fn dot_general_with_conj_read(
@@ -3162,21 +3010,21 @@ pub trait TensorDot: TensorElementwise {
             return self.dot_general_read(lhs, rhs, config);
         }
 
-        let lhs_tmp;
-        let lhs_ref = if let Some(tensor) = lhs.as_tensor() {
-            tensor
+        let lhs_owned = if lhs_conj {
+            Some(self.conj_read(lhs.clone())?)
         } else {
-            lhs_tmp = self.to_contiguous_read(lhs)?;
-            &lhs_tmp
+            None
         };
-        let rhs_tmp;
-        let rhs_ref = if let Some(tensor) = rhs.as_tensor() {
-            tensor
+        let rhs_owned = if rhs_conj {
+            Some(self.conj_read(rhs.clone())?)
         } else {
-            rhs_tmp = self.to_contiguous_read(rhs)?;
-            &rhs_tmp
+            None
         };
-        self.dot_general_with_conj(lhs_ref, rhs_ref, config, lhs_conj, rhs_conj)
+        self.dot_general_read(
+            lhs_owned.as_ref().map_or(lhs, TensorRead::from_tensor),
+            rhs_owned.as_ref().map_or(rhs, TensorRead::from_tensor),
+            config,
+        )
     }
 
     /// Apply scaled dot-general accumulation into caller-provided output.
@@ -3231,51 +3079,14 @@ pub trait TensorDot: TensorElementwise {
 /// ```
 pub trait SessionCachedDot: TensorDot {
     #[doc(hidden)]
-    fn dot_general_cached(
-        &mut self,
-        _cache_slot: Option<usize>,
-        lhs: &Tensor,
-        rhs: &Tensor,
-        config: &DotGeneralConfig,
-    ) -> crate::Result<Tensor> {
-        self.dot_general_read(
-            TensorRead::from_tensor(lhs),
-            TensorRead::from_tensor(rhs),
-            config,
-        )
-    }
-
-    #[doc(hidden)]
     fn dot_general_read_cached(
         &mut self,
-        cache_slot: Option<usize>,
+        _cache_slot: Option<usize>,
         lhs: TensorRead<'_>,
         rhs: TensorRead<'_>,
         config: &DotGeneralConfig,
     ) -> crate::Result<Tensor> {
-        match (lhs.as_tensor(), rhs.as_tensor()) {
-            (Some(lhs), Some(rhs)) => self.dot_general_cached(cache_slot, lhs, rhs, config),
-            _ => {
-                let lhs = self.to_contiguous_read(lhs)?;
-                let rhs = self.to_contiguous_read(rhs)?;
-                self.dot_general_cached(cache_slot, &lhs, &rhs, config)
-            }
-        }
-    }
-
-    // Mirrors the dot-general signature plus runtime-cache metadata.
-    #[allow(clippy::too_many_arguments)]
-    #[doc(hidden)]
-    fn dot_general_with_conj_cached(
-        &mut self,
-        _cache_slot: Option<usize>,
-        lhs: &Tensor,
-        rhs: &Tensor,
-        config: &DotGeneralConfig,
-        lhs_conj: bool,
-        rhs_conj: bool,
-    ) -> crate::Result<Tensor> {
-        self.dot_general_with_conj(lhs, rhs, config, lhs_conj, rhs_conj)
+        self.dot_general_read(lhs, rhs, config)
     }
 
     // Mirrors the dot-general read signature plus runtime-cache metadata.
@@ -3283,32 +3094,14 @@ pub trait SessionCachedDot: TensorDot {
     #[doc(hidden)]
     fn dot_general_with_conj_read_cached(
         &mut self,
-        cache_slot: Option<usize>,
+        _cache_slot: Option<usize>,
         lhs: TensorRead<'_>,
         rhs: TensorRead<'_>,
         config: &DotGeneralConfig,
         lhs_conj: bool,
         rhs_conj: bool,
     ) -> crate::Result<Tensor> {
-        if !lhs_conj && !rhs_conj {
-            return self.dot_general_read_cached(cache_slot, lhs, rhs, config);
-        }
-
-        let lhs_tmp;
-        let lhs_ref = if let Some(tensor) = lhs.as_tensor() {
-            tensor
-        } else {
-            lhs_tmp = self.to_contiguous_read(lhs)?;
-            &lhs_tmp
-        };
-        let rhs_tmp;
-        let rhs_ref = if let Some(tensor) = rhs.as_tensor() {
-            tensor
-        } else {
-            rhs_tmp = self.to_contiguous_read(rhs)?;
-            &rhs_tmp
-        };
-        self.dot_general_with_conj_cached(cache_slot, lhs_ref, rhs_ref, config, lhs_conj, rhs_conj)
+        self.dot_general_with_conj_read(lhs, rhs, config, lhs_conj, rhs_conj)
     }
 
     /// Apply session-cached scaled dot-general accumulation into output.
@@ -3377,36 +3170,37 @@ pub trait SessionCachedDot: TensorDot {
 /// fn accepts_indexing<B: TensorIndexing>(_backend: &mut B) {}
 /// ```
 pub trait TensorIndexing: TensorStructural {
+    /// Gather with both operands taken as reads.
+    ///
+    /// # Examples
+    ///
+    /// ```rust
+    /// use tenferro_tensor::{GatherConfig, Tensor, TensorIndexing, TensorRead};
+    ///
+    /// fn run(
+    ///     session: &mut dyn TensorIndexing,
+    ///     x: TensorRead<'_>,
+    ///     idx: TensorRead<'_>,
+    ///     config: &GatherConfig,
+    /// ) -> tenferro_tensor::Result<Tensor> {
+    ///     session.gather_read(x, idx, config)
+    /// }
+    /// ```
+    ///
     /// # Errors
     ///
     /// Returns [`crate::Error::Validation`] with a typed `ValidationError` source
     /// for invalid shapes, ranks, axes, dtypes, or output metadata. It returns
     /// [`crate::Error::BackendFailure`] or [`crate::Error::BackendSource`] when
     /// backend execution or storage access cannot provide the requested result.
-    fn gather(
+    fn gather_read(
         &mut self,
-        operand: &Tensor,
-        start_indices: &Tensor,
+        operand: TensorRead<'_>,
+        start_indices: TensorRead<'_>,
         config: &GatherConfig,
     ) -> crate::Result<Tensor>;
-    /// # Errors
-    ///
-    /// Returns [`crate::Error::Validation`] with a typed `ValidationError` source
-    /// for invalid shapes, ranks, axes, dtypes, or output metadata. It returns
-    /// [`crate::Error::BackendFailure`] or [`crate::Error::BackendSource`] when
-    /// backend execution or storage access cannot provide the requested result.
-    fn scatter(
-        &mut self,
-        operand: &Tensor,
-        scatter_indices: &Tensor,
-        updates: &Tensor,
-        config: &ScatterConfig,
-    ) -> crate::Result<Tensor>;
+
     /// Scatter with every input taken as a read.
-    ///
-    /// The default stages each borrowed view into compact storage (an owned
-    /// tensor is passed through) and delegates to the owned-input method; a backend whose kernel consumes a borrowed operand
-    /// should override this so a view is not copied (#2214).
     ///
     /// # Examples
     ///
@@ -3432,28 +3226,9 @@ pub trait TensorIndexing: TensorStructural {
         scatter_indices: TensorRead<'_>,
         updates: TensorRead<'_>,
         config: &ScatterConfig,
-    ) -> crate::Result<Tensor> {
-        let operand = stage_view(self, operand)?;
-        let scatter_indices = stage_view(self, scatter_indices)?;
-        let updates = stage_view(self, updates)?;
-        self.scatter(&operand, &scatter_indices, &updates, config)
-    }
+    ) -> crate::Result<Tensor>;
 
-    /// # Errors
-    ///
-    /// Returns [`crate::Error::Validation`] with a typed `ValidationError` source
-    /// for invalid shapes, ranks, axes, dtypes, or output metadata. In
-    /// particular, a limit greater than the corresponding input dimension is
-    /// reported as [`crate::ValidationError::InvalidArgument`] with the
-    /// `"configuration"` argument. It returns [`crate::Error::BackendFailure`]
-    /// or [`crate::Error::BackendSource`] when backend execution or storage
-    /// access cannot provide the requested result.
-    fn slice(&mut self, input: &Tensor, config: &SliceConfig) -> crate::Result<Tensor>;
     /// Slice with the input taken as a read.
-    ///
-    /// The default stages each borrowed view into compact storage (an owned
-    /// tensor is passed through) and delegates to the owned-input method; a backend whose kernel consumes a borrowed operand
-    /// should override this so a view is not copied (#2214).
     ///
     /// # Examples
     ///
@@ -3470,31 +3245,15 @@ pub trait TensorIndexing: TensorStructural {
     /// # Errors
     ///
     /// Returns [`crate::Error::Validation`] with a typed `ValidationError` source
-    /// for invalid shapes, ranks, axes, dtypes, or output metadata. It returns
-    /// [`crate::Error::BackendFailure`] or [`crate::Error::BackendSource`] when
-    /// backend execution or storage access cannot provide the requested result.
-    fn slice_read(&mut self, input: TensorRead<'_>, config: &SliceConfig) -> crate::Result<Tensor> {
-        let input = stage_view(self, input)?;
-        self.slice(&input, config)
-    }
+    /// for invalid shapes, ranks, axes, dtypes, or output metadata. In
+    /// particular, a limit greater than the corresponding input dimension is
+    /// reported as [`crate::ValidationError::InvalidArgument`] with the
+    /// `"configuration"` argument. It returns [`crate::Error::BackendFailure`]
+    /// or [`crate::Error::BackendSource`] when backend execution or storage
+    /// access cannot provide the requested result.
+    fn slice_read(&mut self, input: TensorRead<'_>, config: &SliceConfig) -> crate::Result<Tensor>;
 
-    /// # Errors
-    ///
-    /// Returns [`crate::Error::Validation`] with a typed `ValidationError` source
-    /// for invalid shapes, ranks, axes, dtypes, or output metadata. It returns
-    /// [`crate::Error::BackendFailure`] or [`crate::Error::BackendSource`] when
-    /// backend execution or storage access cannot provide the requested result.
-    fn dynamic_slice(
-        &mut self,
-        input: &Tensor,
-        starts: &Tensor,
-        slice_sizes: &[usize],
-    ) -> crate::Result<Tensor>;
     /// Dynamic slice with every input taken as a read.
-    ///
-    /// The default stages each borrowed view into compact storage (an owned
-    /// tensor is passed through) and delegates to the owned-input method; a backend whose kernel consumes a borrowed operand
-    /// should override this so a view is not copied (#2214).
     ///
     /// # Examples
     ///
@@ -3519,30 +3278,9 @@ pub trait TensorIndexing: TensorStructural {
         input: TensorRead<'_>,
         starts: TensorRead<'_>,
         slice_sizes: &[usize],
-    ) -> crate::Result<Tensor> {
-        let input = stage_view(self, input)?;
-        let starts = stage_view(self, starts)?;
-        self.dynamic_slice(&input, &starts, slice_sizes)
-    }
-
-    /// # Errors
-    ///
-    /// Returns [`crate::Error::Validation`] with a typed `ValidationError` source
-    /// for invalid shapes, ranks, axes, dtypes, or output metadata. It returns
-    /// [`crate::Error::BackendFailure`] or [`crate::Error::BackendSource`] when
-    /// backend execution or storage access cannot provide the requested result.
-    fn dynamic_update_slice(
-        &mut self,
-        operand: &Tensor,
-        update: &Tensor,
-        starts: &Tensor,
     ) -> crate::Result<Tensor>;
+
     /// Dynamic-update-slice with every input taken as a read.
-    ///
-    /// The default stages each borrowed view into compact storage (an owned
-    /// tensor is passed through) and delegates to the owned-input method; a
-    /// backend whose kernel consumes a borrowed operand should override this so
-    /// a view is not copied (#2214).
     ///
     /// # Examples
     ///
@@ -3570,24 +3308,9 @@ pub trait TensorIndexing: TensorStructural {
         operand: TensorRead<'_>,
         update: TensorRead<'_>,
         starts: TensorRead<'_>,
-    ) -> crate::Result<Tensor> {
-        let operand = stage_view(self, operand)?;
-        let update = stage_view(self, update)?;
-        let starts = stage_view(self, starts)?;
-        self.dynamic_update_slice(&operand, &update, &starts)
-    }
-    /// # Errors
-    ///
-    /// Returns [`crate::Error::Validation`] with a typed `ValidationError` source
-    /// for invalid shapes, ranks, axes, dtypes, or output metadata. It returns
-    /// [`crate::Error::BackendFailure`] or [`crate::Error::BackendSource`] when
-    /// backend execution or storage access cannot provide the requested result.
-    fn pad(&mut self, input: &Tensor, config: &PadConfig) -> crate::Result<Tensor>;
+    ) -> crate::Result<Tensor>;
+
     /// Pad with the input taken as a read.
-    ///
-    /// The default stages each borrowed view into compact storage (an owned
-    /// tensor is passed through) and delegates to the owned-input method; a backend whose kernel consumes a borrowed operand
-    /// should override this so a view is not copied (#2214).
     ///
     /// # Examples
     ///
@@ -3607,23 +3330,9 @@ pub trait TensorIndexing: TensorStructural {
     /// for invalid shapes, ranks, axes, dtypes, or output metadata. It returns
     /// [`crate::Error::BackendFailure`] or [`crate::Error::BackendSource`] when
     /// backend execution or storage access cannot provide the requested result.
-    fn pad_read(&mut self, input: TensorRead<'_>, config: &PadConfig) -> crate::Result<Tensor> {
-        let input = stage_view(self, input)?;
-        self.pad(&input, config)
-    }
+    fn pad_read(&mut self, input: TensorRead<'_>, config: &PadConfig) -> crate::Result<Tensor>;
 
-    /// # Errors
-    ///
-    /// Returns [`crate::Error::Validation`] with a typed `ValidationError` source
-    /// for invalid shapes, ranks, axes, dtypes, or output metadata. It returns
-    /// [`crate::Error::BackendFailure`] or [`crate::Error::BackendSource`] when
-    /// backend execution or storage access cannot provide the requested result.
-    fn concatenate(&mut self, inputs: &[&Tensor], axis: usize) -> crate::Result<Tensor>;
     /// Concatenate with every input taken as a read.
-    ///
-    /// The default stages each borrowed view into compact storage (an owned
-    /// tensor is passed through) and delegates to the owned-input method; a backend whose kernel consumes a borrowed operand
-    /// should override this so a view is not copied (#2214).
     ///
     /// # Examples
     ///
@@ -3643,31 +3352,10 @@ pub trait TensorIndexing: TensorStructural {
     /// for invalid shapes, ranks, axes, dtypes, or output metadata. It returns
     /// [`crate::Error::BackendFailure`] or [`crate::Error::BackendSource`] when
     /// backend execution or storage access cannot provide the requested result.
-    fn concatenate_read(
-        &mut self,
-        inputs: &[TensorRead<'_>],
-        axis: usize,
-    ) -> crate::Result<Tensor> {
-        let staged = inputs
-            .iter()
-            .map(|input| stage_view(self, input.clone()))
-            .collect::<crate::Result<Vec<_>>>()?;
-        let refs: Vec<&Tensor> = staged.iter().map(|input| &**input).collect();
-        self.concatenate(&refs, axis)
-    }
+    fn concatenate_read(&mut self, inputs: &[TensorRead<'_>], axis: usize)
+        -> crate::Result<Tensor>;
 
-    /// # Errors
-    ///
-    /// Returns [`crate::Error::Validation`] with a typed `ValidationError` source
-    /// for invalid shapes, ranks, axes, dtypes, or output metadata. It returns
-    /// [`crate::Error::BackendFailure`] or [`crate::Error::BackendSource`] when
-    /// backend execution or storage access cannot provide the requested result.
-    fn reverse(&mut self, input: &Tensor, axes: &[usize]) -> crate::Result<Tensor>;
     /// Reverse with the input taken as a read.
-    ///
-    /// The default stages each borrowed view into compact storage (an owned
-    /// tensor is passed through) and delegates to the owned-input method; a backend whose kernel consumes a borrowed operand
-    /// should override this so a view is not copied (#2214).
     ///
     /// # Examples
     ///
@@ -3687,10 +3375,7 @@ pub trait TensorIndexing: TensorStructural {
     /// for invalid shapes, ranks, axes, dtypes, or output metadata. It returns
     /// [`crate::Error::BackendFailure`] or [`crate::Error::BackendSource`] when
     /// backend execution or storage access cannot provide the requested result.
-    fn reverse_read(&mut self, input: TensorRead<'_>, axes: &[usize]) -> crate::Result<Tensor> {
-        let input = stage_view(self, input)?;
-        self.reverse(&input, axes)
-    }
+    fn reverse_read(&mut self, input: TensorRead<'_>, axes: &[usize]) -> crate::Result<Tensor>;
 }
 
 /// Backend-owned canonicalization for typed tensor views.
@@ -4142,33 +3827,6 @@ fn validate_compatible_placement(
 /// }
 /// ```
 pub trait Engine: TensorBackendOps + SessionCachedDot + TensorDeviceTransfer {
-    /// Gather with both operands taken as reads.
-    ///
-    /// The default stages each borrowed view (an owned tensor is passed
-    /// through) and delegates to [`TensorIndexing::gather`]; a backend whose gather kernel consumes the
-    /// operand's strides overrides this so a borrowed operand needs no copy
-    /// (invariant I1: the runtime must not materialize by default).
-    ///
-    /// # Errors
-    ///
-    /// Returns [`crate::Error::Validation`] with a typed `ValidationError`
-    /// source for invalid shapes, ranks, axes, dtypes or output metadata, and
-    /// [`crate::Error::BackendFailure`] or [`crate::Error::BackendSource`] when
-    /// backend execution or storage access cannot provide the requested result.
-    /// The default implementation stages a view first, so it also returns
-    /// whatever [`TensorStructural::to_contiguous_read`] reports for a view the backend
-    /// cannot materialize.
-    fn gather_read(
-        &mut self,
-        operand: TensorRead<'_>,
-        start_indices: TensorRead<'_>,
-        config: &GatherConfig,
-    ) -> crate::Result<Tensor> {
-        let operand = stage_view(self, operand)?;
-        let start_indices = stage_view(self, start_indices)?;
-        self.gather(&operand, &start_indices, config)
-    }
-
     /// Compute the all-axis conjugating dot product without transferring either input.
     ///
     /// The result is a rank-0 tensor with the input dtype and has the value
@@ -4265,41 +3923,6 @@ pub trait Engine: TensorBackendOps + SessionCachedDot + TensorDeviceTransfer {
             "Engine::norm_read",
             "backend session does not implement norm_read",
         ))
-    }
-
-    /// Compute a fused activation in one pass, or decline with `Ok(None)`.
-    ///
-    /// This is an optional fast path. A backend that returns `Ok(None)` keeps
-    /// the shared composite formulation of the same function, so declining is
-    /// always correct. A backend that returns `Ok(Some(output))` must produce
-    /// the value
-    /// defined by [`ActivationOp`] for an `F32`/`F64` input in one elementwise
-    /// traversal.
-    ///
-    /// # Examples
-    ///
-    /// ```
-    /// use tenferro_tensor::{ActivationOp, Engine, TensorRead};
-    ///
-    /// fn fused(session: &mut dyn Engine, x: TensorRead<'_>)
-    ///     -> tenferro_tensor::Result<Option<tenferro_tensor::Tensor>>
-    /// {
-    ///     session.fused_activation_read(ActivationOp::Sigmoid, x)
-    /// }
-    /// ```
-    ///
-    /// # Errors
-    ///
-    /// Returns a typed validation error for an unsupported dtype, a backend
-    /// error when storage cannot be read, or a kernel error from the fused
-    /// traversal. Returning `Ok(None)` declines the fast path.
-    fn fused_activation_read(
-        &mut self,
-        op: ActivationOp,
-        input: TensorRead<'_>,
-    ) -> crate::Result<Option<Tensor>> {
-        let _ = (op, input);
-        Ok(None)
     }
 
     /// Fused real-float softmax along `axis`.
@@ -4556,38 +4179,5 @@ pub trait Engine: TensorBackendOps + SessionCachedDot + TensorDeviceTransfer {
     /// ```
     fn native_engine(&mut self) -> Option<crate::NativeSessionRef<'_>> {
         None
-    }
-}
-
-/// A read handed to an owned-input method by a materializing `*_read` default.
-///
-/// An owned tensor is already compact, so it is borrowed as is; only a view is
-/// staged.
-enum StagedRead<'a> {
-    Borrowed(&'a Tensor),
-    Staged(Box<Tensor>),
-}
-
-impl std::ops::Deref for StagedRead<'_> {
-    type Target = Tensor;
-
-    fn deref(&self) -> &Tensor {
-        match self {
-            Self::Borrowed(tensor) => tensor,
-            Self::Staged(tensor) => tensor,
-        }
-    }
-}
-
-/// Stage `read` for an owned-input method, copying only when it is a view.
-fn stage_view<'a, S: TensorStructural + ?Sized>(
-    session: &mut S,
-    read: TensorRead<'a>,
-) -> crate::Result<StagedRead<'a>> {
-    match read {
-        TensorRead::Tensor(tensor) => Ok(StagedRead::Borrowed(tensor)),
-        view => Ok(StagedRead::Staged(Box::new(
-            session.to_contiguous_read(view)?,
-        ))),
     }
 }

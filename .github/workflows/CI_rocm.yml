@@ -41,6 +41,8 @@ jobs:
       - uses: taiki-e/install-action@v2
         with:
           tool: nextest
+      - name: Refuse build-time ISA flags (AGENTS.md)
+        run: python3 scripts/ci/check_build_env.py --workflow CI_rocm.yml --job rocm-device
       - name: Show the AMD device
         run: |
           set -euo pipefail

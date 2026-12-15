@@ -84,7 +84,9 @@ fn a_cast_converts_on_the_device() {
     let Some(mut engine) = engine() else { return };
     let data = values(24);
     let source = device(&engine, data.clone());
-    let converted = engine.cast(&source, DType::F32).expect("cast");
+    let converted = engine
+        .cast_read(TensorRead::from_tensor(&source), DType::F32)
+        .expect("cast");
     assert_eq!(converted.dtype(), DType::F32);
     assert_eq!(converted.shape(), source.shape());
     let back = download_tensor(engine.runtime(), &converted).expect("download");
@@ -173,7 +175,9 @@ fn a_diagonal_extract_and_embed_round_trip() {
         &Tensor::from_vec_col_major(vec![3, 3], data.clone()).expect("matrix"),
     )
     .expect("upload");
-    let diagonal = engine.extract_diagonal(&source, 0, 1).expect("extract");
+    let diagonal = engine
+        .extract_diagonal_read(TensorRead::from_tensor(&source), 0, 1)
+        .expect("extract");
     assert_eq!(diagonal.shape(), &[3]);
     let back = download_tensor(engine.runtime(), &diagonal).expect("download");
     assert_eq!(
@@ -183,7 +187,9 @@ fn a_diagonal_extract_and_embed_round_trip() {
 
     // Embedding that diagonal back into a 3x3 gives the zero-filled matrix with only the
     // diagonal written.
-    let embedded = engine.embed_diagonal(&diagonal, 0, 1).expect("embed");
+    let embedded = engine
+        .embed_diagonal_read(TensorRead::from_tensor(&diagonal), 0, 1)
+        .expect("embed");
     assert_eq!(embedded.shape(), &[3, 3]);
     let back = download_tensor(engine.runtime(), &embedded).expect("download");
     let observed = back.as_slice::<f64>().expect("f64 payload");
@@ -193,7 +199,9 @@ fn a_diagonal_extract_and_embed_round_trip() {
     }
     assert_eq!(observed, &expected[..]);
     // Two distinct in-range axes are required.
-    assert!(engine.extract_diagonal(&source, 0, 0).is_err());
+    assert!(engine
+        .extract_diagonal_read(TensorRead::from_tensor(&source), 0, 0)
+        .is_err());
 }
 
 #[test]
@@ -206,7 +214,9 @@ fn the_triangular_masks_match_the_host() {
         &Tensor::from_vec_col_major(vec![3, 4], data.clone()).expect("matrix"),
     )
     .expect("upload");
-    let lower = engine.tril(&source, 0).expect("tril");
+    let lower = engine
+        .tril_read(TensorRead::from_tensor(&source), 0)
+        .expect("tril");
     let back = download_tensor(engine.runtime(), &lower).expect("download");
     let observed = back.as_slice::<f64>().expect("f64 payload");
     let mut expected = [0.0f64; 12];
@@ -219,7 +229,9 @@ fn the_triangular_masks_match_the_host() {
     }
     assert_eq!(observed, &expected[..]);
 
-    let upper = engine.triu(&source, 0).expect("triu");
+    let upper = engine
+        .triu_read(TensorRead::from_tensor(&source), 0)
+        .expect("triu");
     let back = download_tensor(engine.runtime(), &upper).expect("download");
     let observed = back.as_slice::<f64>().expect("f64 payload");
     let mut expected = [0.0f64; 12];
@@ -233,7 +245,9 @@ fn the_triangular_masks_match_the_host() {
     assert_eq!(observed, &expected[..]);
     // A rank-1 tensor has no triangular mask.
     let vector = device(&engine, values(4));
-    assert!(engine.tril(&vector, 0).is_err());
+    assert!(engine
+        .tril_read(TensorRead::from_tensor(&vector), 0)
+        .is_err());
 }
 
 #[test]
@@ -681,7 +695,9 @@ fn a_rank_nine_reverse_carries_its_negative_strides_and_offset() {
     let host = Tensor::from_vec_col_major(shape.clone(), data.clone()).expect("host tensor");
     let source = upload_tensor(engine.runtime(), &host).expect("upload");
 
-    let reversed = engine.reverse(&source, &[0, 7, 8]).expect("rank-9 reverse");
+    let reversed = engine
+        .reverse_read(TensorRead::from_tensor(&source), &[0, 7, 8])
+        .expect("rank-9 reverse");
     assert_eq!(reversed.shape(), &shape[..]);
     let observed = download_tensor(engine.runtime(), &reversed).expect("download");
     let observed = observed.as_slice::<f64>().expect("f64 payload");
@@ -758,7 +774,7 @@ fn a_rank_nine_diagonal_pair_uses_the_general_path() {
     // The diagonal of axes (8, 1): extent min(4, 3) = 3, axis 1 removed, so it lands on output
     // axis 7. An element pairs both axes, hence the stride sum below.
     let extracted = engine
-        .extract_diagonal(&source, 8, 1)
+        .extract_diagonal_read(TensorRead::from_tensor(&source), 8, 1)
         .expect("rank-9 extract diagonal");
     assert_eq!(extracted.shape(), &[2, 1, 1, 1, 1, 1, 1, 3]);
     let diagonal_host = download_tensor(engine.runtime(), &extracted).expect("download");
@@ -774,7 +790,7 @@ fn a_rank_nine_diagonal_pair_uses_the_general_path() {
     // Embedding the diagonal back at position 1 inserts an axis of extent 3, and every
     // off-diagonal entry stays zero.
     let embedded = engine
-        .embed_diagonal(&extracted, 7, 1)
+        .embed_diagonal_read(TensorRead::from_tensor(&extracted), 7, 1)
         .expect("rank-9 embed diagonal");
     assert_eq!(embedded.shape(), &[2, 3, 1, 1, 1, 1, 1, 1, 3]);
     let embedded_host = download_tensor(engine.runtime(), &embedded).expect("download");
@@ -1156,7 +1172,7 @@ fn embed_diagonal_read_writes_the_requested_axis_pair() {
     .expect("upload");
 
     let embedded = engine
-        .embed_diagonal(&source, 0, 1)
+        .embed_diagonal_read(TensorRead::from_tensor(&source), 0, 1)
         .expect("embed axis 0 at position 1");
     assert_eq!(embedded.shape(), &[2, 2, 3]);
     assert_eq!(
@@ -1165,7 +1181,7 @@ fn embed_diagonal_read_writes_the_requested_axis_pair() {
     );
 
     let embedded = engine
-        .embed_diagonal(&source, 1, 0)
+        .embed_diagonal_read(TensorRead::from_tensor(&source), 1, 0)
         .expect("embed axis 1 at position 0");
     assert_eq!(embedded.shape(), &[3, 2, 3]);
     assert_eq!(
@@ -1177,7 +1193,7 @@ fn embed_diagonal_read_writes_the_requested_axis_pair() {
     );
 
     let embedded = engine
-        .embed_diagonal(&source, 0, 2)
+        .embed_diagonal_read(TensorRead::from_tensor(&source), 0, 2)
         .expect("insert at the input's rank");
     assert_eq!(embedded.shape(), &[2, 3, 2]);
     assert_eq!(
@@ -1244,7 +1260,9 @@ fn complex_diagonal_reads_follow_a_view_layout() {
         .extract_diagonal_read(transpose(), 0, 1)
         .expect("extract_diagonal_read");
     let compact = engine.to_contiguous_read(transpose()).expect("materialize");
-    let expected = engine.extract_diagonal(&compact, 0, 1).expect("extract");
+    let expected = engine
+        .extract_diagonal_read(TensorRead::from_tensor(&compact), 0, 1)
+        .expect("extract");
     assert_eq!(extracted.shape(), expected.shape());
     assert_eq!(
         read_complex(&engine, &extracted),
@@ -1254,7 +1272,9 @@ fn complex_diagonal_reads_follow_a_view_layout() {
     let embedded = engine
         .embed_diagonal_read(transpose(), 0, 1)
         .expect("embed_diagonal_read");
-    let expected = engine.embed_diagonal(&compact, 0, 1).expect("embed");
+    let expected = engine
+        .embed_diagonal_read(TensorRead::from_tensor(&compact), 0, 1)
+        .expect("embed");
     assert_eq!(embedded.shape(), expected.shape());
     assert_eq!(
         read_complex(&engine, &embedded),

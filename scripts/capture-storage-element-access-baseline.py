@@ -9,8 +9,12 @@ import math
 import os
 import platform
 import subprocess
+import sys
 from pathlib import Path
 from typing import Any
+
+sys.path.insert(0, str(Path(__file__).resolve().parent / "ci"))
+from check_build_env import require_clean_env  # noqa: E402
 
 
 SCHEMA = "tenferro.storage-element-access-baseline.v1"
@@ -255,6 +259,7 @@ def capture(root: Path, output: Path) -> None:
 
 
 def main() -> int:
+    require_clean_env("capture-storage-element-access-baseline.py")
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--root", type=Path, default=Path.cwd())
     parser.add_argument(

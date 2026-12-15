@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use crate::util::{LabelHash, LabelMap};
 
 use crate::util::compute_output_shape;
 use crate::{Error, Result as EinsumResult};
@@ -6,7 +6,7 @@ use crate::{Error, Result as EinsumResult};
 /// Narrow lowering plan for the bridge-equivalent binary GEMM path.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct StrictBinaryLoweringPlan {
-    pub(crate) size_dict: HashMap<u32, usize>,
+    pub(crate) size_dict: LabelMap<usize>,
     pub(crate) output_shape: Vec<usize>,
     pub(crate) lhs_free_labels: Vec<u32>,
     pub(crate) rhs_free_labels: Vec<u32>,
@@ -35,8 +35,8 @@ fn product(dims: &[usize], label: &'static str) -> crate::Result<usize> {
     })
 }
 
-fn positions_if_unique(labels: &[u32]) -> Option<HashMap<u32, usize>> {
-    let mut positions = HashMap::with_capacity(labels.len());
+fn positions_if_unique(labels: &[u32]) -> Option<LabelMap<usize>> {
+    let mut positions = LabelMap::with_capacity_and_hasher(labels.len(), LabelHash::default());
     for (axis, &label) in labels.iter().enumerate() {
         if positions.insert(label, axis).is_some() {
             return None;
@@ -51,7 +51,7 @@ fn compile_strict_binary_lowering_plan_from_parts(
     out_labels: &[u32],
     lhs_dims: &[usize],
     rhs_dims: &[usize],
-    size_dict: &HashMap<u32, usize>,
+    size_dict: &LabelMap<usize>,
 ) -> EinsumResult<Option<StrictBinaryLoweringPlan>> {
     let output_shape = compute_output_shape(out_labels, size_dict)?;
 
@@ -186,7 +186,7 @@ pub(crate) fn compile_strict_binary_lowering_step_plan(
     subs_a: &[u32],
     subs_b: &[u32],
     subs_c: &[u32],
-    size_dict: &HashMap<u32, usize>,
+    size_dict: &LabelMap<usize>,
 ) -> EinsumResult<Option<StrictBinaryLoweringPlan>> {
     let shape_from_subs = |subs: &[u32]| -> EinsumResult<Vec<usize>> {
         subs.iter()

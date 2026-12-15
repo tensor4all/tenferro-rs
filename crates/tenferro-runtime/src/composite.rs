@@ -13,7 +13,7 @@
 
 use num_complex::{Complex32, Complex64};
 use tenferro_ops::std_tensor_op::ConstantScalar;
-use tenferro_tensor::{CompareDir, DType, Error, GatherConfig, PadConfig, Tensor};
+use tenferro_tensor::{ActivationOp, CompareDir, DType, Error, GatherConfig, PadConfig, Tensor};
 
 pub(crate) mod session;
 
@@ -348,6 +348,13 @@ pub fn scalar_bytes(dtype: DType, value: f64) -> Result<Vec<u8>, Error> {
         // INVARIANT: `Tensor::full` above returns an error for every external dtype.
         DType::External(_) => unreachable!("Tensor::full rejects external dtypes"),
     }
+}
+
+/// Check that an activation's input is a real `F32`/`F64` tensor: the one dtype
+/// rule of the five activation ops on the direct and traced surfaces (the eager
+/// session states the same rule with the same typed error).
+pub(crate) fn require_activation_dtype(op: ActivationOp, dtype: DType) -> Result<(), Error> {
+    require_real_float(op.label(), dtype)
 }
 
 fn require_real_float(op: &'static str, dtype: DType) -> Result<(), Error> {

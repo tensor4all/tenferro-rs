@@ -1,51 +1,6 @@
-use std::collections::{HashMap, HashSet};
+use crate::util::{LabelMap, LabelSet};
 use std::fmt;
-use std::hash::{BuildHasherDefault, Hasher};
 use std::mem::{size_of, size_of_val};
-
-/// Fast non-cryptographic hasher for internal `u32` label maps/sets during
-/// contraction planning (avoids SipHash `RandomState` overhead).
-#[derive(Default)]
-pub(crate) struct LabelHasher {
-    hash: u64,
-}
-
-const LABEL_HASH_K: u64 = 0x517c_c1b7_2722_0a95;
-
-impl LabelHasher {
-    #[inline]
-    fn add_to_hash(&mut self, word: u64) {
-        self.hash = (self.hash.rotate_left(5) ^ word).wrapping_mul(LABEL_HASH_K);
-    }
-}
-
-impl Hasher for LabelHasher {
-    #[inline]
-    fn finish(&self) -> u64 {
-        let h = self.hash;
-        (h ^ (h >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9) ^ (h >> 32)
-    }
-
-    #[inline]
-    fn write(&mut self, bytes: &[u8]) {
-        for &byte in bytes {
-            self.add_to_hash(byte as u64);
-        }
-    }
-
-    #[inline]
-    fn write_u32(&mut self, i: u32) {
-        self.add_to_hash(i as u64);
-    }
-
-    #[inline]
-    fn write_usize(&mut self, i: usize) {
-        self.add_to_hash(i as u64);
-    }
-}
-
-pub(crate) type FastHashMap<K, V> = HashMap<K, V, BuildHasherDefault<LabelHasher>>;
-pub(crate) type FastHashSet<T> = HashSet<T, BuildHasherDefault<LabelHasher>>;
 
 use omeco::{
     CodeOptimizer, EinCode as OmecoEinCode, Initializer, NestedEinsum, ScoreFunction, TreeSA,
@@ -160,7 +115,7 @@ pub struct ContractionTree {
     /// Steps in the contraction (empty for single-tensor case).
     pub(crate) steps: Vec<ContractionStep>,
     /// Label → dimension size mapping.
-    pub(crate) size_dict: HashMap<u32, usize>,
+    pub(crate) size_dict: LabelMap<usize>,
     /// Subscripts for each operand (0..input_count from input, then intermediates).
     pub(crate) operand_subs: Vec<Vec<u32>>,
     /// Pre-compiled step plans (cached to avoid recomputation per execute call).
@@ -336,7 +291,7 @@ impl ContractionTree {
             }
 
             // Labels needed by other live operands + final output
-            let mut needed: HashSet<u32> = subscripts.output.iter().copied().collect();
+            let mut needed: LabelSet = subscripts.output.iter().copied().collect();
             for (idx, subs) in operand_subs.iter().enumerate() {
                 if idx != left && idx != right && live[idx] {
                     needed.extend(subs.iter().copied());
@@ -567,14 +522,19 @@ fn step_plan_retained_bytes(plan: &StepPlan) -> usize {
 
 fn optimize_omeco_pairs(
     subscripts: &Subscripts,
-    size_dict: &HashMap<u32, usize>,
+    size_dict: &LabelMap<usize>,
     options: &ContractionOptimizerOptions,
 ) -> Result<Option<Vec<(usize, usize)>>> {
     #[cfg(test)]
     tests::OMECO_CALLS.with(|count| count.set(count.get() + 1));
     let code = OmecoEinCode::new(subscripts.inputs.clone(), subscripts.output.clone());
     let optimizer = options.to_treesa();
-    let Some(nested) = optimizer.optimize(&code, size_dict) else {
+    // omeco takes a `std` map; annealing is the rare, opt-in route.
+    let size_dict: std::collections::HashMap<u32, usize> = size_dict
+        .iter()
+        .map(|(&label, &size)| (label, size))
+        .collect();
+    let Some(nested) = optimizer.optimize(&code, &size_dict) else {
         return Ok(None);
     };
 
@@ -608,7 +568,7 @@ fn nested_to_pairs(
     }
 }
 
-fn build_operand_label_sets(operand_subs: &[Vec<u32>]) -> Vec<FastHashSet<u32>> {
+fn build_operand_label_sets(operand_subs: &[Vec<u32>]) -> Vec<LabelSet> {
     operand_subs
         .iter()
         .map(|subs| subs.iter().copied().collect())
@@ -618,9 +578,9 @@ fn build_operand_label_sets(operand_subs: &[Vec<u32>]) -> Vec<FastHashSet<u32>> 
 fn build_needed_label_counts(
     output_subs: &[u32],
     available: &[usize],
-    operand_label_sets: &[FastHashSet<u32>],
-) -> FastHashMap<u32, usize> {
-    let mut counts = FastHashMap::default();
+    operand_label_sets: &[LabelSet],
+) -> LabelMap<usize> {
+    let mut counts = LabelMap::default();
     for &label in output_subs {
         counts.entry(label).or_insert(1);
     }
@@ -630,13 +590,13 @@ fn build_needed_label_counts(
     counts
 }
 
-fn add_labels_to_counts(counts: &mut FastHashMap<u32, usize>, labels: &FastHashSet<u32>) {
+fn add_labels_to_counts(counts: &mut LabelMap<usize>, labels: &LabelSet) {
     for &label in labels {
         *counts.entry(label).or_insert(0) += 1;
     }
 }
 
-fn remove_labels_from_counts(counts: &mut FastHashMap<u32, usize>, labels: &FastHashSet<u32>) {
+fn remove_labels_from_counts(counts: &mut LabelMap<usize>, labels: &LabelSet) {
     for &label in labels {
         match counts.get(&label).copied() {
             Some(1) => {
@@ -654,8 +614,8 @@ fn candidate_label_is_needed(
     label: u32,
     left: usize,
     right: usize,
-    operand_label_sets: &[FastHashSet<u32>],
-    needed_label_counts: &FastHashMap<u32, usize>,
+    operand_label_sets: &[LabelSet],
+    needed_label_counts: &LabelMap<usize>,
 ) -> bool {
     let mut selected_count = 0;
     if operand_label_sets[left].contains(&label) {
@@ -672,8 +632,8 @@ fn collect_candidate_intermediate_subs(
     subs_right: &[u32],
     left: usize,
     right: usize,
-    operand_label_sets: &[FastHashSet<u32>],
-    needed_label_counts: &FastHashMap<u32, usize>,
+    operand_label_sets: &[LabelSet],
+    needed_label_counts: &LabelMap<usize>,
     output: &mut Vec<u32>,
 ) {
     output.clear();
@@ -688,9 +648,9 @@ fn collect_candidate_intermediate_subs(
 
 #[derive(Clone, Copy)]
 struct CandidateCostContext<'a> {
-    operand_label_sets: &'a [FastHashSet<u32>],
-    needed_label_counts: &'a FastHashMap<u32, usize>,
-    size_dict: &'a FastHashMap<u32, usize>,
+    operand_label_sets: &'a [LabelSet],
+    needed_label_counts: &'a LabelMap<usize>,
+    size_dict: &'a LabelMap<usize>,
 }
 
 fn candidate_contraction_cost(
@@ -742,7 +702,7 @@ fn candidate_contraction_cost(
 /// cost of any other pair is unaffected by the merge.
 fn optimize_self_greedy_pairs(
     subscripts: &Subscripts,
-    size_dict: &HashMap<u32, usize>,
+    size_dict: &LabelMap<usize>,
 ) -> Result<Vec<(usize, usize)>> {
     use std::cmp::Reverse;
     use std::collections::BinaryHeap;
@@ -755,10 +715,9 @@ fn optimize_self_greedy_pairs(
     let mut operand_label_sets = build_operand_label_sets(&operand_subs);
     let mut needed_label_counts =
         build_needed_label_counts(&subscripts.output, &available, &operand_label_sets);
-    let fast_size_dict: FastHashMap<u32, usize> = size_dict.iter().map(|(&k, &v)| (k, v)).collect();
     let mut live = vec![true; input_count];
     let mut live_count = input_count;
-    let mut label_owners: FastHashMap<u32, Vec<usize>> = FastHashMap::default();
+    let mut label_owners: LabelMap<Vec<usize>> = LabelMap::default();
     for (operand, labels) in operand_label_sets.iter().enumerate() {
         for &label in labels {
             label_owners.entry(label).or_default().push(operand);
@@ -770,8 +729,8 @@ fn optimize_self_greedy_pairs(
     let mut score = |left: usize,
                      right: usize,
                      operand_subs: &[Vec<u32>],
-                     operand_label_sets: &[FastHashSet<u32>],
-                     needed_label_counts: &FastHashMap<u32, usize>|
+                     operand_label_sets: &[LabelSet],
+                     needed_label_counts: &LabelMap<usize>|
      -> Result<Reverse<(usize, usize, usize)>> {
         let cost = candidate_contraction_cost(
             &operand_subs[left],
@@ -781,7 +740,7 @@ fn optimize_self_greedy_pairs(
             CandidateCostContext {
                 operand_label_sets,
                 needed_label_counts,
-                size_dict: &fast_size_dict,
+                size_dict,
             },
             &mut candidate_subs,
         )?;
@@ -844,7 +803,7 @@ fn optimize_self_greedy_pairs(
             &mut new_subs,
         );
         let new_idx = operand_subs.len();
-        let new_label_set: FastHashSet<u32> = new_subs.iter().copied().collect();
+        let new_label_set: LabelSet = new_subs.iter().copied().collect();
         remove_labels_from_counts(&mut needed_label_counts, &operand_label_sets[left]);
         remove_labels_from_counts(&mut needed_label_counts, &operand_label_sets[right]);
         add_labels_to_counts(&mut needed_label_counts, &new_label_set);
