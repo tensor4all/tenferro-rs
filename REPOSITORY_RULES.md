@@ -333,18 +333,15 @@ diff-scoped review bot.
   preserve copyright notices, license obligations, attribution, and links to
   the original prototype or issue discussion.
 
-### Issue Assignment
+### Issue Assignment And Ready PRs
 
 - Before starting work on an issue, assign yourself to it. When taking an
-  unassigned `ai-ready` issue, assign yourself before starting work.
-- Do not open a PR for an issue assigned to someone else. Discuss it on the
-  issue first with the assignee or a repository owner before proceeding.
-
-### Open Every PR Ready For Review
-
-- Open every PR ready for review. Work in progress stays on the branch; run
-  the local gate before opening the PR. The swarm and human members follow the
-  same rule.
+  unassigned `ai-ready` issue, assign yourself before starting work. Do not open
+  a PR for an issue assigned to someone else; discuss it on the issue with the
+  assignee or a repository owner before proceeding.
+- Open every PR ready for review. Work in progress stays on the
+  branch; run the local gate before opening the PR. The swarm and human members
+  follow the same rule.
 - A draft PR is only for waiting on something external (a GPU/benchmark
   measurement, an upstream release, a person; merge holds use draft conversion
   under "A Hold Is A Draft" in `tensor4all-agent-rules`
