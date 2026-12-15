@@ -20,7 +20,6 @@ Source check only; no disassembly. `--self-test` proves each rule rejects.
 """
 
 import argparse
-import importlib.util
 import os
 import re
 import subprocess
@@ -28,20 +27,10 @@ import sys
 import tempfile
 from pathlib import Path
 
+sys.path.insert(0, str(Path(__file__).resolve().parent / "ci"))
+from check_build_env import NAMED, isa_flag_errors  # noqa: E402
+
 ROOT = Path(__file__).resolve().parents[1]
-
-
-def _load_build_env_guard():
-    """Load the shared RUSTFLAGS guard; it is the only implementation of that rule."""
-
-    path = Path(__file__).resolve().parent / "ci" / "check_build_env.py"
-    spec = importlib.util.spec_from_file_location("tenferro_build_env_guard", path)
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
-    return module
-
-
-GUARD = _load_build_env_guard()
 
 # Exact repo-relative paths; every entry needs a reason.
 NO_STD_ALLOWLIST = {}
@@ -51,7 +40,7 @@ EXPERIMENT_ALLOWLIST = {}
 # This checker and its tests contain the forbidden strings as fixtures.
 SELF_FILES = {"scripts/check-isa-rules.py", "scripts/ci/tests/test_isa_rules.py"}
 
-ENV_VARS = GUARD.NAMED
+ENV_VARS = NAMED
 CONFIG_FLAG = re.compile(
     r"(?:-C|--codegen)[\"',\s=]*target[-_](?:cpu|feature)|\btarget[-_](?:cpu|feature)="
 )
@@ -110,7 +99,7 @@ def cfg_target_feature_lines(masked):
 
 
 def check_env(env):
-    return GUARD.isa_flag_errors(env)
+    return isa_flag_errors(env)
 
 
 def rust_files(root):

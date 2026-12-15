@@ -1,8 +1,10 @@
+import io
 import os
 import subprocess
 import sys
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 from scripts.ci.change_policy import ChangeClass, classify_paths
 from scripts.ci.run_profile import commands_for
@@ -18,6 +20,7 @@ GUARDED_ENTRY_POINTS = (
     "scripts/release-publish.py",
     "scripts/ci/check_dtype_symbols.py",
     "scripts/ci/run_profile.py",
+    "scripts/ci/local_gpu_gate.py",
     "scripts/bench-cpu.sh",
     "scripts/bench-mps-inner-product.sh",
     "scripts/bench-pairwise-contraction.sh",
@@ -32,7 +35,7 @@ GUARDED_WORKFLOW_JOBS = {
     ".github/workflows/ci.yml": ("placement", "clippy", "fftw", "hdf5-adapter", "coverage"),
     ".github/workflows/ci-pr-workspace-tests.yml": ("api-surface",),
     ".github/workflows/CI_rocm.yml": ("rocm-device",),
-    ".github/workflows/CI_gpu.yml": ("cuda-archive",),
+    ".github/workflows/CI_gpu.yml": ("cuda-archive", "cuda-run"),
     ".github/workflows/runpod-gpu-test.yml": ("cuda-archive",),
     ".github/workflows/ci-cache-publish.yml": ("publish-cuda-archive",),
     ".github/workflows/oracle-replay-nightly.yml": ("oracle-replay",),
@@ -110,6 +113,35 @@ class BuildEnvGuardTests(unittest.TestCase):
         for relative in GUARDED_ENTRY_POINTS:
             with self.subTest(entry_point=relative):
                 self.assertIn("check_build_env", (ROOT / relative).read_text())
+
+    def test_run_profile_rejects_a_forbidden_environment_before_building(self):
+        from scripts.ci.run_profile import run_profiles
+
+        with patch.dict("os.environ", {"RUSTFLAGS": "-C target-cpu=native"}), patch(
+            "scripts.ci.run_profile.subprocess.run"
+        ) as run, self.assertRaisesRegex(RuntimeError, "RUSTFLAGS"):
+            run_profiles(["fmt"], dry_run=False, output=io.StringIO())
+        run.assert_not_called()
+
+    def test_dtype_symbol_scan_refuses_the_variables_it_used_to_pass_through(self):
+        for variable in (
+            "CARGO_BUILD_RUSTFLAGS",
+            "CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS",
+        ):
+            with self.subTest(variable=variable):
+                result = subprocess.run(
+                    [sys.executable, str(ROOT / "scripts/ci/check_dtype_symbols.py")],
+                    env={
+                        k: v
+                        for k, v in os.environ.items()
+                        if "RUSTFLAGS" not in k
+                    }
+                    | {variable: "-C target-cpu=native"},
+                    text=True,
+                    capture_output=True,
+                )
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn(variable, result.stdout + result.stderr)
 
     def test_every_build_workflow_lane_calls_the_guard(self):
         for relative, jobs in GUARDED_WORKFLOW_JOBS.items():

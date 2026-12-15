@@ -20,8 +20,7 @@ set -euo pipefail
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)"
 
-# Build-time ISA rule (AGENTS.md): the one shared guard (scripts/ci/check_build_env.py),
-# also run by every CI lane; a lane that sets no RUSTFLAGS is a no-op PASS.
+# Build-time ISA rule (AGENTS.md): the shared guard (scripts/ci/check_build_env.py).
 python3 "$ROOT_DIR/scripts/ci/check_build_env.py" --workflow run-session-route-performance-gate.sh --job gate
 
 BASELINE_COMMIT="${TENFERRO_SESSION_ROUTE_BASELINE_COMMIT:-25da8d431}"
