@@ -260,6 +260,23 @@ class MergedHistoryTests(unittest.TestCase):
         self.assertEqual(code, 0)
         self.assertFalse(any(c.startswith("search/") for c in calls), calls)
 
+    def test_search_failure_reason_is_distinct_from_no_history(self) -> None:
+        import contextlib
+        import io
+
+        def output(login, merged, **kwargs):
+            buf = io.StringIO()
+            with contextlib.redirect_stdout(buf):
+                code = runpod_trust.main([REPO, login], fake_gh(merged=merged, **kwargs))
+            self.assertEqual(code, 1)
+            return buf.getvalue()
+
+        for login, kwargs in (("someone", self.OUTSIDER), ("agent-swarm-shinaoka[bot]", {})):
+            self.assertIn("merged-PR search failed; manual", output(login, ("1", "HTTP 502"), **kwargs))
+            self.assertIn("merged-PR search failed; manual", output(login, ("0", "not json"), **kwargs))
+            self.assertNotIn("search failed", output(login, merged_count(0), **kwargs))
+        self.assertIn("no merged PR in", output("agent-swarm-shinaoka[bot]", merged_count(0)))
+
     def test_malformed_bot_logins_are_never_looked_up(self) -> None:
         def gh(args):
             raise AssertionError(args)

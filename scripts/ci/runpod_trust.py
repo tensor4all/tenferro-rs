@@ -34,6 +34,10 @@ here. `GITHUB_TOKEN` is not an org member, so it sees PUBLIC membership only
 gets `manual` and the `--approve-head` route. That is the fail-closed side.
 A GitHub App token with `members: read` would also see private members; it is
 not used here so that no secret reaches the authorize job.
+Since #3173 the merged-PR rule below also applies on this path: any login
+with at least one merged PR in REPOSITORY is trusted for a fork PR. That is a
+wider boundary than org membership, and it overrides an unreadable (403 or
+failed) membership answer that would otherwise fail closed to `manual`.
 
 Merged-PR history (#3173, owner decision) is a further OR for both
 questions: a LOGIN with at least one merged PR in REPOSITORY is `authorize`,
@@ -52,9 +56,9 @@ from __future__ import annotations
 
 import json
 import re
-import urllib.parse
 import subprocess
 import sys
+import urllib.parse
 from collections.abc import Callable
 
 ORG = "tensor4all"
@@ -174,7 +178,7 @@ def main(argv: list[str], gh: Gh = _gh) -> int:
         print(f"{MANUAL}: login is not a valid GitHub login; no lookup made")
         return 1
     if is_bot:
-        decision, reason = MANUAL, "is a GitHub App bot with no merged PR history to rely on"
+        decision, reason = MANUAL, "is a GitHub App bot (no repository role or org membership)"
     elif org_only:
         decision, reason = classify_org_only(lookup_org_member(login, gh))
     else:
@@ -184,7 +188,9 @@ def main(argv: list[str], gh: Gh = _gh) -> int:
         if merged is not None and merged >= 1:
             decision, reason = AUTHORIZE, f"has {merged} merged PR(s) in {repository}"
         elif merged is None:
-            print(f"note: merged-PR search for {login} in {repository} failed; treating as no history (manual)")
+            reason = f"{reason}; merged-PR search failed; manual"
+        elif is_bot:
+            reason = f"{reason} and no merged PR in {repository}"
     print(f"{decision}: {login} {reason}")
     return 0 if decision == AUTHORIZE else 1
 
