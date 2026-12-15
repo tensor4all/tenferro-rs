@@ -2,6 +2,10 @@
 set -euo pipefail
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)"
+
+# Build-time ISA rule (AGENTS.md): the shared guard (scripts/ci/check_build_env.py).
+python3 "$ROOT_DIR/scripts/ci/check_build_env.py" --workflow bench-cpu.sh --job run
+
 DEFAULT_THREADS="1,2,4"
 THREADS_CSV="${TENFERRO_BENCH_THREADS_LIST:-$DEFAULT_THREADS}"
 KIND="all"

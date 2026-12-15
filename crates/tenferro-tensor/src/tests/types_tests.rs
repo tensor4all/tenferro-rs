@@ -217,6 +217,23 @@ fn runtime_state_source_is_not_classified_as_backend_failure() {
 }
 
 #[test]
+fn out_of_memory_has_its_own_kind_and_requested_size() {
+    let err = Error::out_of_memory("allocate", Some(4096), std::io::Error::other("pool full"));
+    assert_eq!(err.kind(), ErrorKind::OutOfMemory);
+    assert_eq!(err.requested_bytes(), Some(4096));
+    assert!(err.source().is_some());
+    assert!(err.to_string().contains("out of memory"));
+
+    let unknown = Error::out_of_memory("allocate", None, std::io::Error::other("pool full"));
+    assert_eq!(unknown.kind(), ErrorKind::OutOfMemory);
+    assert_eq!(unknown.requested_bytes(), None);
+    assert_eq!(
+        Error::runtime_state("allocate", "closed").requested_bytes(),
+        None
+    );
+}
+
+#[test]
 fn unsupported_operation_has_a_distinct_coarse_classification() {
     let err = Error::unsupported("full_piv_lu", "backend has no implementation");
     assert_eq!(err.kind(), ErrorKind::Unsupported);

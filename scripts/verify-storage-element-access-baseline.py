@@ -11,6 +11,9 @@ import sys
 from pathlib import Path
 from typing import Any
 
+sys.path.insert(0, str(Path(__file__).resolve().parent / "ci"))
+from check_build_env import require_clean_env  # noqa: E402
+
 
 SCHEMA = "tenferro.storage-element-access-baseline.v1"
 BENCHMARK_PATH = "crates/tenferro-tensor/benches/element_access.rs"
@@ -272,6 +275,7 @@ def _parse_args() -> argparse.Namespace:
 
 
 def main() -> int:
+    require_clean_env("verify-storage-element-access-baseline.py")
     args = _parse_args()
     try:
         verify_report(args.root.resolve(), args.report.resolve())

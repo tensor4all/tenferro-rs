@@ -1020,7 +1020,7 @@ pub trait LinalgBackend: Engine {
     /// Returns `[P, L, U, Q, parity, rank]`: the shapes of `L` and `U` follow the capacity
     /// `min(m, n, max_rank)` (see [`crate::FullPivLuTruncated`]), `parity` is real and `rank` is an
     /// `i64` tensor of the batch shape. With default options the first five outputs are bitwise those
-    /// of [`LinalgBackend::full_piv_lu_read`] (up to the parity dtype of complex borrowed input).
+    /// of [`LinalgBackend::full_piv_lu_read`].
     ///
     /// # Examples
     ///

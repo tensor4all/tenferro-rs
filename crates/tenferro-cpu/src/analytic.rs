@@ -10,8 +10,8 @@ use super::{typed_view_from_view, PooledUninitOutput};
 use crate::buffer_pool::{BufferPool, PoolScalar};
 use crate::simd_math::{self, VectorKernel};
 use tenferro_tensor::{
-    BackendId, CapabilityAxis, CapabilityQuery, DType, Tensor, TensorRank, TensorRead,
-    TensorScalar, TensorView, TypedTensor, TypedTensorView,
+    BackendId, CapabilityAxis, DType, Tensor, TensorRank, TensorRead, TensorScalar, TensorView,
+    TypedTensor, TypedTensorView,
 };
 use threadteam::Exec;
 
@@ -393,20 +393,15 @@ pub(crate) fn require_cpu_capability(
     axis: CapabilityAxis,
 ) -> crate::Result<()> {
     crate::light_kernel::count_capability_lookup();
-    tenferro_tensor::capability_entry(
-        crate::cpu_capabilities(),
-        BackendId::Cpu,
-        CapabilityQuery::new(op_kind, dtype),
-        Some(axis),
-    )
-    .map(|_| ())
-    .ok_or_else(|| {
-        tenferro_cpu_basic::unsupported_dtype_or_disabled(
-            op,
-            dtype,
-            unsupported_analytic_dtype_message(dtype),
-        )
-    })
+    crate::capability::cpu_capability_entry(op_kind, dtype, Some(axis))
+        .map(|_| ())
+        .ok_or_else(|| {
+            tenferro_cpu_basic::unsupported_dtype_or_disabled(
+                op,
+                dtype,
+                unsupported_analytic_dtype_message(dtype),
+            )
+        })
 }
 
 fn strided_view_contains<T>(

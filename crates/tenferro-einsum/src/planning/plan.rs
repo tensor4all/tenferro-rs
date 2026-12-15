@@ -1,4 +1,4 @@
-use std::collections::{HashMap, HashSet};
+use crate::util::{LabelMap, LabelSet};
 
 use crate::planning::classify::classify_modes;
 pub(crate) use crate::planning::strict_binary::{
@@ -109,10 +109,10 @@ pub(crate) fn compute_reduce_plan(
     subs_self: &[u32],
     subs_other: &[u32],
     subs_out: &[u32],
-    size_dict: &HashMap<u32, usize>,
+    size_dict: &LabelMap<usize>,
 ) -> Option<ReducePlan> {
-    let other_set: HashSet<u32> = subs_other.iter().copied().collect();
-    let out_set: HashSet<u32> = subs_out.iter().copied().collect();
+    let other_set: LabelSet = subs_other.iter().copied().collect();
+    let out_set: LabelSet = subs_out.iter().copied().collect();
 
     let mut has_reduction = false;
     let mut kept_subs = Vec::with_capacity(subs_self.len());
@@ -141,19 +141,19 @@ pub(crate) fn compute_reduce_plan(
 /// Returns `None` if all labels are unique (no diagonal extraction needed).
 pub(crate) fn compute_diag_plan_for_labels(
     subs: &[u32],
-    labels_to_extract: &HashSet<u32>,
+    labels_to_extract: &LabelSet,
 ) -> Option<DiagPlan> {
-    fn label_positions(subs: &[u32]) -> HashMap<u32, Vec<usize>> {
-        let mut positions = HashMap::new();
+    fn label_positions(subs: &[u32]) -> LabelMap<Vec<usize>> {
+        let mut positions = LabelMap::default();
         for (i, &label) in subs.iter().enumerate() {
             positions.entry(label).or_insert_with(Vec::new).push(i);
         }
         positions
     }
 
-    fn build_diag_stage(subs: &[u32], labels_to_extract: &HashSet<u32>) -> Option<DiagStage> {
+    fn build_diag_stage(subs: &[u32], labels_to_extract: &LabelSet) -> Option<DiagStage> {
         let positions_by_label = label_positions(subs);
-        let mut seen = HashSet::new();
+        let mut seen = LabelSet::default();
         let repeated_labels: Vec<u32> = subs
             .iter()
             .copied()
@@ -222,8 +222,8 @@ pub(crate) fn compute_diag_plan_for_labels(
 }
 
 pub(crate) fn compute_diag_plan(subs: &[u32]) -> Option<DiagPlan> {
-    let mut repeated_labels = HashSet::new();
-    let mut label_positions: HashMap<u32, Vec<usize>> = HashMap::new();
+    let mut repeated_labels = LabelSet::default();
+    let mut label_positions: LabelMap<Vec<usize>> = LabelMap::default();
     for (i, &label) in subs.iter().enumerate() {
         label_positions.entry(label).or_default().push(i);
     }
@@ -242,7 +242,7 @@ pub(crate) fn compile_pairwise_step_plan(
     subs_a: &[u32],
     subs_b: &[u32],
     subs_c: &[u32],
-    size_dict: &HashMap<u32, usize>,
+    size_dict: &LabelMap<usize>,
 ) -> EinsumResult<StepPlan> {
     // 1. Diagonal extraction for repeated labels
     let diag_a = compute_diag_plan(subs_a);

@@ -98,6 +98,7 @@ pub use crate::gpu;
 mod cutensor;
 mod dispatch;
 mod engine;
+mod error;
 mod event_domain;
 mod foreign_module;
 mod fusion;

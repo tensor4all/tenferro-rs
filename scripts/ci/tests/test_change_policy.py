@@ -771,6 +771,11 @@ class LocalGateTests(unittest.TestCase):
             ROOT / "scripts" / "ci" / "run_profile.py",
             self.repo / "scripts" / "ci",
         )
+        # The shared build-env guard every build entry point runs (AGENTS.md ISA rule).
+        shutil.copy2(
+            ROOT / "scripts" / "ci" / "check_build_env.py",
+            self.repo / "scripts" / "ci",
+        )
         shutil.copy2(
             ROOT / "scripts" / "lib" / "python.sh",
             self.repo / "scripts" / "lib",

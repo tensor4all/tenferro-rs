@@ -323,7 +323,11 @@ impl SlicedEinsumPlan {
             subscripts,
             &shapes,
         )?;
-        let sizes = tree.size_dict.clone();
+        let sizes: HashMap<u32, usize> = tree
+            .size_dict
+            .iter()
+            .map(|(&label, &size)| (label, size))
+            .collect();
         let original_pairs = crate::optimize::tree_pairs(&tree);
         let reshapes_tree = matches!(options.optimize, EinsumOptimize::Auto(_));
 

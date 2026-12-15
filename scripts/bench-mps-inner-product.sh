@@ -3,6 +3,9 @@ set -euo pipefail
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)"
 
+# Build-time ISA rule (AGENTS.md): the shared guard (scripts/ci/check_build_env.py).
+python3 "$ROOT_DIR/scripts/ci/check_build_env.py" --workflow bench-mps-inner-product.sh --job run
+
 KIND="runtime"
 WARM_UP_TIME="${WARM_UP_TIME:-1}"
 MEASUREMENT_TIME="${MEASUREMENT_TIME:-2}"

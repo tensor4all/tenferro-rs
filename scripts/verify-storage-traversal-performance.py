@@ -8,7 +8,11 @@ import os
 import re
 import platform
 import subprocess
+import sys
 from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent / "ci"))
+from check_build_env import require_clean_env  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[1]
 THREADS = ("RAYON_NUM_THREADS", "OMP_NUM_THREADS", "OPENBLAS_NUM_THREADS", "MKL_NUM_THREADS", "VECLIB_MAXIMUM_THREADS")
@@ -87,6 +91,7 @@ def frozen_candidate() -> str:
 
 
 def main() -> int:
+    require_clean_env("verify-storage-traversal-performance.py")
     parser = argparse.ArgumentParser()
     parser.add_argument("--baseline-obligation", required=True)
     parser.add_argument("--baseline-report", type=Path, required=True)

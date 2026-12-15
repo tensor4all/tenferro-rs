@@ -1813,6 +1813,19 @@ assert_eq!(y.shape(), &[2, 2]);
         }
         E31 {
             symbols: [
+                "tenferro_tensor::Error::out_of_memory",
+                "tenferro_tensor::Error::requested_bytes"
+            ];
+            scope: "typed out-of-memory error constructor and size accessor on `tenferro_tensor::Error` (`Error::out_of_memory`, `Error::requested_bytes`)";
+            category: "error | diagnostic";
+            owner_module: "tenferro_tensor::error";
+            reason: "typed out-of-memory error constructor and requested-size accessor added for #3126 next to `Error::runtime_state_source` and `Error::kind`, so callers can classify and recover from device or host OOM without depending on a backend crate; error construction and inspection are not tensor operations of the three-layer grammar";
+            verification: "tenferro-tensor `tests::types_tests::out_of_memory_has_its_own_kind_and_requested_size`, tenferro-gpu `cuda::tests::oom_classification`, and the doctests of both methods";
+            exit_condition: "kept";
+            status: retained;
+        }
+        E32 {
+            symbols: [
                 "tenferro_gpu::cuda::CudaRuntime::memory_info"
             ];
             scope: "device and runtime memory snapshot on a CUDA runtime (`CudaRuntime::memory_info` returning `CudaMemoryInfo`)";

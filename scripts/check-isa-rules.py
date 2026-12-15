@@ -7,8 +7,9 @@ A kernel must not change with the build machine's ISA. This check fails on:
   except in a `#![no_std]` file that is listed in NO_STD_ALLOWLIST with a reason;
 * `-C target-cpu` / `-C target-feature` in committed build configuration
   (.cargo/, .github/ workflows, scripts/**) unless listed in EXPERIMENT_ALLOWLIST;
-* `target-cpu` / `target-feature` in RUSTFLAGS / CARGO_ENCODED_RUSTFLAGS of the
-  environment (the same entry point CI calls).
+* `target-cpu` / `target-feature` in any RUSTFLAGS-family variable of the
+  environment. That rule lives once, in `scripts/ci/check_build_env.py`, which
+  every CI lane, release and measurement entry point also runs.
 
 It warns (exit code unaffected unless --deny-warnings) on bare
 `#[target_feature(enable = ...)]` functions with no visible runtime-detection
@@ -26,6 +27,9 @@ import sys
 import tempfile
 from pathlib import Path
 
+sys.path.insert(0, str(Path(__file__).resolve().parent / "ci"))
+from check_build_env import NAMED, isa_flag_errors  # noqa: E402
+
 ROOT = Path(__file__).resolve().parents[1]
 
 # Exact repo-relative paths; every entry needs a reason.
@@ -36,12 +40,7 @@ EXPERIMENT_ALLOWLIST = {}
 # This checker and its tests contain the forbidden strings as fixtures.
 SELF_FILES = {"scripts/check-isa-rules.py", "scripts/ci/tests/test_isa_rules.py"}
 
-ENV_VARS = (
-    "RUSTFLAGS",
-    "CARGO_ENCODED_RUSTFLAGS",
-    "CARGO_BUILD_RUSTFLAGS",
-)
-ISA_FLAG = re.compile(r"target[-_]?(?:cpu|feature)", re.IGNORECASE)
+ENV_VARS = NAMED
 CONFIG_FLAG = re.compile(
     r"(?:-C|--codegen)[\"',\s=]*target[-_](?:cpu|feature)|\btarget[-_](?:cpu|feature)="
 )
@@ -100,17 +99,7 @@ def cfg_target_feature_lines(masked):
 
 
 def check_env(env):
-    errors = []
-    names = sorted(set(ENV_VARS) | {n for n in env if n.upper().endswith("RUSTFLAGS")})
-    for name in names:
-        value = env.get(name, "")
-        if ISA_FLAG.search(value):
-            shown = value.replace("\x1f", " ")
-            errors.append(
-                f"environment: {name} contains target-cpu/target-feature ({shown!r}); "
-                "unset it, e.g. `env -u RUSTFLAGS -u CARGO_ENCODED_RUSTFLAGS ...`"
-            )
-    return errors
+    return isa_flag_errors(env, lane="environment")
 
 
 def rust_files(root):

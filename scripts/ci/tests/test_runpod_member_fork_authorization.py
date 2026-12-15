@@ -37,7 +37,7 @@ args = sys.argv[1:]
 assert args[0] == "api", args
 state = json.load(open(os.environ["GH_STATE"]))
 rest = args[1:]
-path = next(a for a in rest if a.startswith(("repos/", "orgs/")))
+path = next(a for a in rest if a.startswith(("repos/", "orgs/", "search/")))
 jq = rest[rest.index("--jq") + 1] if "--jq" in rest else None
 paginate = "--paginate" in rest
 with open(os.environ["GH_LOG"], "a") as log:
@@ -51,6 +51,15 @@ def emit(payload):
     else:
         print(text)
 
+if path.startswith("search/issues?"):
+    query = urllib.parse.parse_qs(path.split("?", 1)[1], strict_parsing=True)
+    author = query["q"][0].split("author:", 1)[1]
+    answer = state.get("merged", {}).get(author, 0)
+    if answer == "fail":
+        sys.stderr.write("gh: API rate limit exceeded (HTTP 403)\n")
+        sys.exit(1)
+    emit({"total_count": answer, "incomplete_results": False, "items": []})
+    sys.exit(0)
 if path.startswith("orgs/"):
     login = path.rsplit("/", 1)[1]
     answer = state["members"].get(login, 404)
@@ -122,6 +131,7 @@ def run_authorize(
     all_pr_pages=None,
     all_fail=False,
     pull_requests=None,
+    merged=None,
 ):
     pull = pull or pr()
     if open_pr_pages is None:
@@ -137,6 +147,7 @@ def run_authorize(
         "open_pr_pages": open_pr_pages,
         "all_pr_pages": all_pr_pages,
         "all_fail": all_fail,
+        "merged": merged or {},
     }
     script = authorize_script((ROOT / WORKFLOW).read_text())
     with tempfile.TemporaryDirectory() as directory:
@@ -354,6 +365,42 @@ class MemberForkTests(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertEqual(outputs["fork_pr"], "false")
         self.assertEqual(outputs["target_base_sha"], BASE)
+
+
+class MergedHistoryAuthorizeTests(unittest.TestCase):
+    """#3173: a login with a merged PR in the repository is authorized."""
+
+    def test_fork_pr_of_an_author_with_merged_prs_is_authorized(self) -> None:
+        result, outputs, log = run_authorize(members={}, merged={"alice": 2})
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual(outputs["fork_pr"], "true")
+        self.assertEqual(outputs["tenferro_ref"], HEAD)
+        self.assertIn("search/issues?", log)
+
+    def test_first_time_fork_author_still_needs_approval(self) -> None:
+        result, outputs, _ = run_authorize(members={}, merged={"alice": 0})
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("--approve-head", result.stdout)
+        self.assertNotIn("tenferro_ref", outputs)
+
+    def test_same_repo_bot_pr_with_merged_prs_is_authorized(self) -> None:
+        bot = "agent-swarm-shinaoka[bot]"
+        result, outputs, log = run_authorize(
+            members={}, actor=bot, pull=pr(author=bot, repo=REPO),
+            merged={"app/agent-swarm-shinaoka": 5},
+        )
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual(outputs["fork_pr"], "false")
+        self.assertNotIn("collaborators/", log)
+        self.assertNotIn("members/", log)
+
+    def test_search_failure_is_refused(self) -> None:
+        for repo in (FORK, REPO):
+            result, outputs, _ = run_authorize(
+                members={}, pull=pr(repo=repo), merged={"alice": "fail"}
+            )
+            self.assertNotEqual(result.returncode, 0, repo)
+            self.assertNotIn("tenferro_ref", outputs)
 
 
 def recheck_step(child: str) -> str:

@@ -40,6 +40,8 @@ jobs:
         run: sudo apt-get update && sudo apt-get install -y pandoc graphviz
       - name: Configure GitHub Pages
         uses: actions/configure-pages@v5
+      - name: Refuse build-time ISA flags (AGENTS.md)
+        run: python3 scripts/ci/check_build_env.py --workflow docs.yml --job build
       - name: Build unified docs site
         run: bash scripts/build_docs_site.sh
       - name: Upload artifact

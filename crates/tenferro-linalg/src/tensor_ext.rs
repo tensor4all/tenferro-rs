@@ -821,7 +821,12 @@ fn norm_from_read<B: LinalgBackend + ?Sized>(
     );
     validate_axes("norm", original_shape.len(), &axes)?;
     if axes.is_empty() {
-        return backend.to_contiguous_read(input);
+        // `dim = []` reduces over no axes, so each entry is normed on its own: the
+        // elementwise modulus, with the shape unchanged and a complex input
+        // answered in its real dtype. `ord = 0` takes the same route by the
+        // chosen contract (#2636 item 2, owner decision A). The operand is read
+        // where it lives, so a device tensor stays on its device.
+        return backend.abs_read(input);
     }
     let reduced = if ord.is_none() && axes.len() == original_shape.len() {
         // Full Frobenius reduction: one fused `|x|^2` pass with no `abs`
@@ -1236,6 +1241,32 @@ fn norm_over_axes<B: LinalgBackend + ?Sized>(
     }
 }
 
+/// Matrix norm over two reduction axes.
+///
+/// `ord = 2` (largest singular value) and `ord = -2` (smallest singular value)
+/// need an SVD; every other order is an elementwise reduction of `|input|`.
+///
+/// On CPU, `ord = ±2` takes the borrowed route below: a compact column-major
+/// host matrix whose axes already lead is handed to `svd` in place, with no
+/// copy (#2636).
+///
+/// On CUDA, `ord = ±2` is **not** taken by that borrow — the host borrow of
+/// #2636 item 1 was implemented for the host path only and left unimplemented
+/// for device tensors (owner decision 2026-12-15: document it, do not implement
+/// it). The current behaviour there is a staging copy, not a host computation:
+/// a device input falls into the `move_axes_to_front` branch, whose identity
+/// case is `CudaEngine::to_contiguous_read` → `copy_to_fresh`, i.e. one
+/// device-to-device copy into a fresh compact device tensor, and the SVD then
+/// runs on the device through cuSOLVER, followed by a device reduction. The
+/// matrix and its singular values stay on the device and there is no CPU
+/// numerical fallback; only cuSOLVER's `info` status word is read back, to check
+/// the factorization. That staging copy is separate from the work copy the SVD
+/// provider makes for the solver's destructive storage. For leading axes,
+/// keeping the staging call is also what keeps the CPU-engine refusal unchanged:
+/// a device tensor passed to `CpuEngine` is still reported against
+/// `to_contiguous_read`, not `svd` (non-leading axes reach `transpose_read`
+/// instead). A borrowed route that the engine can take without that refusal is
+/// what the remaining work of #2636 item 1 is about.
 fn matrix_norm<B: LinalgBackend + ?Sized>(
     input: TensorRead<'_>,
     axes: &[usize],
@@ -1246,9 +1277,9 @@ fn matrix_norm<B: LinalgBackend + ?Sized>(
     if matches!(ord, Some(2.0) | Some(-2.0)) {
         // `svd` takes `&Tensor`. A compact owned host tensor whose axes already lead is
         // the matrix itself, as in the eager and traced composites, so it is borrowed
-        // instead of copied (#2636). Device tensors keep the staging call: on a CPU
-        // engine that call is what refuses a backend buffer, and the engine exposes
-        // no placement to decide the borrow without changing that refusal.
+        // instead of copied (#2636). Device tensors keep the staging call; see the
+        // function doc for the CUDA route that remains, and why the call also keeps
+        // the CPU-engine refusal of a device tensor unchanged.
         let borrowed = match input.as_tensor() {
             Some(tensor)
                 if identity_axes

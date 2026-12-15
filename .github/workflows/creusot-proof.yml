@@ -56,6 +56,8 @@ jobs:
           toolchain: ${{ env.CREUSOT_TOOLCHAIN }}
           components: rustfmt, rustc-dev, llvm-tools
 
+      - name: Refuse build-time ISA flags (AGENTS.md)
+        run: python3 scripts/ci/check_build_env.py --workflow creusot-proof.yml --job prove
       - name: Install Creusot
         if: steps.cache.outputs.cache-hit != 'true'
         env:

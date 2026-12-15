@@ -2476,8 +2476,7 @@ fn lu_faer_view_entered(
 /// Rank-truncated complete-pivoting LU on one host operand: `[P, L, U, Q, parity, rank]`.
 ///
 /// `parity` is real for every dtype and `rank` is an `i64` tensor of the batch shape. The owned
-/// and the borrowed-view routes both end here, so they cannot disagree on the parity dtype (the
-/// `full_piv_lu` routes do, #2552 Q21).
+/// and the borrowed-view routes both end here, so they cannot disagree on the parity dtype.
 fn full_piv_lu_truncated_entered(
     exec: &mut Exec<'_>,
     buffers: &mut BufferPool,
@@ -2515,7 +2514,8 @@ fn full_piv_lu_faer_view_entered(
     buffers: &mut BufferPool,
     input: HostOperand<'_>,
 ) -> tenferro_tensor::Result<FullPivLu<Tensor, Tensor>> {
-    // The borrowed-view route keeps every output in the input scalar, the parity included.
+    // The borrowed-view route converts `parity` to the real scalar exactly like the owned
+    // route: `LinalgBackend::full_piv_lu` promises `F32`/`F64` for every input dtype.
     match input {
         #[cfg(feature = "dtype-f32")]
         TensorView::F32(view) => linalg::faer_linalg::full_piv_lu(exec, buffers, &view)
@@ -2525,10 +2525,10 @@ fn full_piv_lu_faer_view_entered(
             .map(full_piv_lu_same_scalar_public::<f64>),
         #[cfg(feature = "dtype-c32")]
         TensorView::C32(view) => linalg::faer_linalg::full_piv_lu(exec, buffers, &view)
-            .map(full_piv_lu_same_scalar_public::<Complex32>),
+            .and_then(full_piv_lu_c32_outputs_to_public_tensors),
         #[cfg(feature = "dtype-c64")]
         TensorView::C64(view) => linalg::faer_linalg::full_piv_lu(exec, buffers, &view)
-            .map(full_piv_lu_same_scalar_public::<Complex64>),
+            .and_then(full_piv_lu_c64_outputs_to_public_tensors),
         unsupported => Err(unsupported_dtype("full_piv_lu", unsupported.dtype())),
     }
 }
