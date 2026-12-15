@@ -386,9 +386,9 @@ K. Chen, P. Zhang, PRL 129, 090502). It is a port of Feng Pan's prototype
   the step kinds keep the prototype's names. `PlanOptions` became
   `SampleOptions` with the prototype's two knobs and defaults
   (`max_chunk_elements = 2^26`, `outer_select_ratio = 2.0`) plus the
-  `EinsumOptions` that choose the order. The prototype's `Instr` program is kept
-  crate-private: it is what lets the executors measure exactly the quantity
-  the plan predicts.
+  `EinsumOptions` that choose the order. The private `Instr` program lets
+  the concrete and instrumented eager executors measure the temporary
+  counts predicted for their respective schedules.
 - **The plan is primary, `einsum_at` is derived.** `prepare` plans along the
   order of `EinsumOptions::optimize`; an explicit `Path`/`Nested`/`Tree`/
   `False` order is followed exactly (the resolved tree's SSA pairs are the

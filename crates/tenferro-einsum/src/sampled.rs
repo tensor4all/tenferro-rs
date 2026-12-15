@@ -275,7 +275,8 @@ pub enum SampledStepKind {
     FullProduct,
     /// The full product is computed and the needed rows are selected.
     OuterSelect,
-    /// Rows are gathered per pair and contracted as a batch, in `chunks` chunks.
+    /// Contract distinct row pairs in `chunks` batches. Eligible CPU eager steps
+    /// group vectors by matrix so each selected matrix can serve several pairs.
     Pairs {
         /// Number of chunks.
         chunks: usize,
