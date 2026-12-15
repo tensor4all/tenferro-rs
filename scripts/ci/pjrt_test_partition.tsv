@@ -21,7 +21,7 @@ host	tenferro-xla	lowering::program::tests::extension_lowering_uses_typed_outcom
 host	tenferro-xla	lowering::program::tests::helper_errors_preserve_diagnostic_context
 host	tenferro-xla	lowering::program::tests::lowering_helpers_reject_invalid_internal_shapes
 host	tenferro-xla	lowering::program::tests::special_float_literals_preserve_dtype_width_and_nan_payload
-host	tenferro-xla	pjrt::device_record::tests::record_line_names_the_device_and_the_nextest_identity
+host	tenferro-xla	pjrt::device_record::tests::client_line_names_the_nextest_identity
 host	tenferro-xla	pjrt::execute::tests::compile_options_proto_sets_column_major_result_layout
 host	tenferro-xla::integration	pjrt_env::empty_plugin_env_var_is_treated_as_missing
 host	tenferro-xla::integration	pjrt_env::env_restore_handles_non_utf8_values

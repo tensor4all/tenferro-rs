@@ -1,7 +1,7 @@
 //! Per-test record of PJRT device opens, from which CI builds its GPU test partition (#3166).
 //!
 //! When `TENFERRO_DEVICE_OPEN_RECORD` names a file, every attempt to create a PJRT client appends
-//! one line `pjrt<TAB>ordinal<TAB>binary-id<TAB>test-name` to it, once per device and process.
+//! one line `pjrt<TAB>0<TAB>binary-id<TAB>test-name` to it, once per process.
 //! cargo-nextest runs one test per process and names it in `NEXTEST_BINARY_ID` and
 //! `NEXTEST_TEST_NAME`; `scripts/ci/gpu_partition_record.py` turns the lines into
 //! `scripts/ci/pjrt_test_partition.tsv`. The attempt is recorded, not the success, so a test that
@@ -9,29 +9,27 @@
 //!
 //! With the variable unset (every ordinary run) the hook costs one environment lookup per open.
 
-use std::collections::BTreeSet;
 use std::io::Write;
-use std::sync::Mutex;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 /// Environment variable naming the record file.
 pub(crate) const RECORD_ENV: &str = "TENFERRO_DEVICE_OPEN_RECORD";
 
-static RECORDED: Mutex<BTreeSet<u32>> = Mutex::new(BTreeSet::new());
+static RECORDED: AtomicBool = AtomicBool::new(false);
 
-/// Append this test's creation of a PJRT client on device `ordinal` to the record, if one is
-/// requested.
-pub(crate) fn record_device_open(ordinal: u32) {
+/// Append this test's creation of a PJRT client to the record, if one is requested.
+///
+/// A client opens the plugin's devices as a whole, so the line names device 0 and is written
+/// once per process.
+pub(crate) fn record_client_create() {
     let Some(path) = std::env::var_os(RECORD_ENV).filter(|path| !path.is_empty()) else {
         return;
     };
-    let mut recorded = RECORDED
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
-    if !recorded.insert(ordinal) {
+    if RECORDED.swap(true, Ordering::Relaxed) {
         return;
     }
-    let line = record_line(ordinal, |name| std::env::var(name).ok());
-    // One short `O_APPEND` write per line, so concurrent test processes do not interleave.
+    let line = client_line(|name| std::env::var(name).ok());
+    // One short `O_APPEND` write, so concurrent test processes do not interleave.
     let written = std::fs::OpenOptions::new()
         .create(true)
         .append(true)
@@ -46,25 +44,25 @@ pub(crate) fn record_device_open(ordinal: u32) {
     }
 }
 
-/// One record line; `-` marks an identity nextest did not provide.
-fn record_line(ordinal: u32, env: impl Fn(&str) -> Option<String>) -> String {
-    let binary = env("NEXTEST_BINARY_ID").unwrap_or_else(|| "-".to_string());
-    let test = env("NEXTEST_TEST_NAME").unwrap_or_else(|| "-".to_string());
-    format!("pjrt\t{ordinal}\t{binary}\t{test}\n")
+/// The record line of a client creation; `-` marks an identity nextest did not provide.
+fn client_line(env: impl Fn(&str) -> Option<String>) -> String {
+    let [binary, test] = ["NEXTEST_BINARY_ID", "NEXTEST_TEST_NAME"]
+        .map(|name| env(name).unwrap_or_else(|| "-".to_string()));
+    format!("pjrt\t0\t{binary}\t{test}\n")
 }
 
 #[cfg(test)]
 mod tests {
-    use super::record_line;
+    use super::client_line;
 
     #[test]
-    fn record_line_names_the_device_and_the_nextest_identity() {
-        let line = record_line(1, |name| match name {
+    fn client_line_names_the_nextest_identity() {
+        let line = client_line(|name| match name {
             "NEXTEST_BINARY_ID" => Some("tenferro-xla::integration".to_string()),
             "NEXTEST_TEST_NAME" => Some("module::case".to_string()),
             _ => None,
         });
-        assert_eq!(line, "pjrt\t1\ttenferro-xla::integration\tmodule::case\n");
-        assert_eq!(record_line(0, |_| None), "pjrt\t0\t-\t-\n");
+        assert_eq!(line, "pjrt\t0\ttenferro-xla::integration\tmodule::case\n");
+        assert_eq!(client_line(|_| None), "pjrt\t0\t-\t-\n");
     }
 }
