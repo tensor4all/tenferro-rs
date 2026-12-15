@@ -953,6 +953,8 @@ jobs:
           OPENBLAS_NUM_THREADS: "1"
           OMP_NUM_THREADS: "1"
           ARCHIVE_KEY: ${{ steps.archive_key.outputs.key }}
+          # Per-test device-open record for the partition generator (#3166).
+          TENFERRO_DEVICE_RECORD_DIR: ${{ runner.temp }}/device-record
         run: |
           set -euo pipefail
           # Execute the same feature-enabled artifacts, including on cache hits.
@@ -991,6 +993,18 @@ jobs:
             tenferro-rs/${{ env.CUDA_TUTORIAL_ARCHIVE }}
           if-no-files-found: error
           retention-days: 7
+
+      - name: Upload host-lane device-open record
+        if: always()
+        continue-on-error: true
+        timeout-minutes: 2
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          # Input of scripts/ci/gpu_partition_record.py generate (#3166).
+          name: gpu-device-record-host-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/device-record/
+          if-no-files-found: warn
+          retention-days: 30
 
       - name: Upload archive transfer part 00
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1

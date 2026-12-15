@@ -11,6 +11,7 @@ from scripts.ci.gpu_test_partition import (
     filter_expression,
     main,
     read_partition,
+    record_paths,
     report,
     validate_inventory,
 )
@@ -27,7 +28,7 @@ class GpuTestPartitionTests(unittest.TestCase):
         }
 
     def test_exact_inventory_accepts_both_lanes(self):
-        validate_inventory(self.inventory, self.partition)
+        self.assertEqual(validate_inventory(self.inventory, self.partition), (self.partition, []))
         self.assertEqual(
             filter_expression(self.partition, "gpu"),
             "(package(=crate) & binary(=crate) & (test(=device_case)))",
@@ -37,24 +38,19 @@ class GpuTestPartitionTests(unittest.TestCase):
             "not ((package(=crate) & binary(=crate) & (test(=device_case))))",
         )
 
-    def test_new_removed_or_renamed_tests_fail_closed(self):
-        for names in ({"host_case", "device_case", "new_case"}, {"host_case"}, {"host_case", "renamed"}):
-            with self.subTest(names=names):
-                inventory = {"test-count": len(names), "rust-suites": {"crate": {"testcases": dict.fromkeys(names, {})}}}
-                with self.assertRaisesRegex(ValueError, "audit test bodies/helpers"):
-                    validate_inventory(inventory, self.partition)
-
-    def test_failure_names_the_archive_it_validated(self):
-        inventory = {
-            "test-count": 3,
-            "rust-suites": {"crate": {"testcases": {"host_case": {}, "device_case": {}, "new_case": {}}}},
-        }
-        with self.assertRaises(ValueError) as raised:
-            validate_inventory(inventory, self.partition, "archive key k, checkout revision r")
-        # A foreign archive and a stale partition in this tree read identically
-        # without the archive's own identity in the message (#2390).
-        self.assertIn("audit test bodies/helpers", str(raised.exception))
-        self.assertIn("archive key k, checkout revision r", str(raised.exception))
+    def test_new_tests_run_on_the_device_and_absent_rows_are_dropped_with_warnings(self):
+        # #3166: a stale table must not stop every PR's gate; the device-open record of the
+        # gpu lane classifies the new test at the next generation.
+        inventory = {"test-count": 2, "rust-suites": {"crate": {"testcases": {"host_case": {}, "renamed": {}}}}}
+        partition, warnings = validate_inventory(inventory, self.partition, "archive key k, checkout revision r")
+        self.assertEqual(partition, {("crate", "host_case"): "host", ("crate", "renamed"): "gpu"})
+        self.assertEqual(len(warnings), 2)
+        self.assertIn("unclassified test runs in the gpu lane: crate renamed", warnings[0])
+        self.assertIn("absent from the archive, dropped: crate device_case", warnings[1])
+        # A red or warned job names the archive it validated (#2390).
+        self.assertTrue(all("archive key k, checkout revision r" in w for w in warnings))
+        self.assertIn("test(=renamed)", filter_expression(partition, "gpu"))
+        self.assertTrue(filter_expression(partition, "host").startswith("not ("))
 
     def test_empty_and_inconsistent_counts_fail(self):
         with self.assertRaisesRegex(ValueError, "empty or inconsistent"):
@@ -73,8 +69,9 @@ class GpuTestPartitionTests(unittest.TestCase):
 
     def test_binary_identity_is_part_of_membership(self):
         partition = {("crate::integration", "device_case"): "gpu"}
-        with self.assertRaises(ValueError):
-            validate_inventory(self.inventory, partition)
+        reconciled, warnings = validate_inventory(self.inventory, partition)
+        self.assertNotIn(("crate::integration", "device_case"), reconciled)
+        self.assertEqual(len(warnings), 3)
         self.assertIn("binary(=integration)", filter_expression(partition, "gpu"))
 
     def test_reviewed_exclusions_are_reported_not_passed(self):
@@ -137,6 +134,33 @@ class GpuTestPartitionTests(unittest.TestCase):
                     else:
                         self.assertNotIn("--profile", command)
                         self.assertNotIn("--config-file", command)
+
+    def test_record_dir_saves_the_inventory_and_points_the_hook_at_an_empty_record(self):
+        with tempfile.TemporaryDirectory() as tmp, \
+             patch("sys.argv", ["gpu_test_partition.py", "--kind", "cuda", "--lane", "gpu",
+                                "--archive-file", "tests.tar.zst", "--record-dir", tmp]), \
+             patch.dict(os.environ, {}, clear=True), \
+             patch("scripts.ci.gpu_test_partition.read_partition", return_value=self.partition), \
+             patch("scripts.ci.gpu_test_partition.subprocess.run") as run:
+            run.return_value = subprocess.CompletedProcess([], 0, json.dumps(self.inventory))
+            self.assertEqual(main(), 0)
+            inventory_path, opens_path = record_paths(Path(tmp), "cuda", "gpu")
+            self.assertEqual(json.loads(inventory_path.read_text()), self.inventory)
+            self.assertEqual(opens_path.read_text(), "")
+            env = run.call_args.kwargs["env"]
+            self.assertEqual(env["TENFERRO_DEVICE_OPEN_RECORD"], str(opens_path.resolve()))
+
+    def test_both_lanes_record_device_opens_and_upload_the_record(self):
+        parent = (ROOT / ".github/workflows/runpod-gpu-test.yml").read_text()
+        child = (ROOT / ".github/workflows/runpod-gpu-execute.yml").read_text()
+        record = "TENFERRO_DEVICE_RECORD_DIR: ${{ runner.temp }}/device-record"
+        host_step = parent.split("      - name: Run device-independent CUDA and PJRT tests", 1)[1].split("      - ", 1)[0]
+        self.assertIn(record, host_step)
+        for name in ("Run CUDA tests from archive", "Run OpenXLA PJRT E2E tests from archive"):
+            step = child.split(f"      - name: {name}", 1)[1].split("      - ", 1)[0]
+            self.assertIn(record, step)
+        for text, lane in ((parent, "host"), (child, "gpu")):
+            self.assertIn(f"name: gpu-device-record-{lane}-${{{{ github.run_id }}}}", text)
 
 
 if __name__ == "__main__":
