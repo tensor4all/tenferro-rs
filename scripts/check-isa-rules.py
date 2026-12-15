@@ -7,8 +7,9 @@ A kernel must not change with the build machine's ISA. This check fails on:
   except in a `#![no_std]` file that is listed in NO_STD_ALLOWLIST with a reason;
 * `-C target-cpu` / `-C target-feature` in committed build configuration
   (.cargo/, .github/ workflows, scripts/**) unless listed in EXPERIMENT_ALLOWLIST;
-* `target-cpu` / `target-feature` in RUSTFLAGS / CARGO_ENCODED_RUSTFLAGS of the
-  environment (the same entry point CI calls).
+* `target-cpu` / `target-feature` in any RUSTFLAGS-family variable of the
+  environment. That rule lives once, in `scripts/ci/check_build_env.py`, which
+  every CI lane, release and measurement entry point also runs.
 
 It warns (exit code unaffected unless --deny-warnings) on bare
 `#[target_feature(enable = ...)]` functions with no visible runtime-detection
@@ -19,6 +20,7 @@ Source check only; no disassembly. `--self-test` proves each rule rejects.
 """
 
 import argparse
+import importlib.util
 import os
 import re
 import subprocess
@@ -28,6 +30,19 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 
+
+def _load_build_env_guard():
+    """Load the shared RUSTFLAGS guard; it is the only implementation of that rule."""
+
+    path = Path(__file__).resolve().parent / "ci" / "check_build_env.py"
+    spec = importlib.util.spec_from_file_location("tenferro_build_env_guard", path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+GUARD = _load_build_env_guard()
+
 # Exact repo-relative paths; every entry needs a reason.
 NO_STD_ALLOWLIST = {}
 # Files that mention the flags on purpose. Only files that are clearly
@@ -36,12 +51,7 @@ EXPERIMENT_ALLOWLIST = {}
 # This checker and its tests contain the forbidden strings as fixtures.
 SELF_FILES = {"scripts/check-isa-rules.py", "scripts/ci/tests/test_isa_rules.py"}
 
-ENV_VARS = (
-    "RUSTFLAGS",
-    "CARGO_ENCODED_RUSTFLAGS",
-    "CARGO_BUILD_RUSTFLAGS",
-)
-ISA_FLAG = re.compile(r"target[-_]?(?:cpu|feature)", re.IGNORECASE)
+ENV_VARS = GUARD.NAMED
 CONFIG_FLAG = re.compile(
     r"(?:-C|--codegen)[\"',\s=]*target[-_](?:cpu|feature)|\btarget[-_](?:cpu|feature)="
 )
@@ -100,17 +110,7 @@ def cfg_target_feature_lines(masked):
 
 
 def check_env(env):
-    errors = []
-    names = sorted(set(ENV_VARS) | {n for n in env if n.upper().endswith("RUSTFLAGS")})
-    for name in names:
-        value = env.get(name, "")
-        if ISA_FLAG.search(value):
-            shown = value.replace("\x1f", " ")
-            errors.append(
-                f"environment: {name} contains target-cpu/target-feature ({shown!r}); "
-                "unset it, e.g. `env -u RUSTFLAGS -u CARGO_ENCODED_RUSTFLAGS ...`"
-            )
-    return errors
+    return GUARD.isa_flag_errors(env)
 
 
 def rust_files(root):
