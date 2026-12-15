@@ -2436,7 +2436,7 @@ fn session_read_delegates_cover_non_add_ops() {
 }
 
 #[test]
-fn fused_activation_read_declines_dtypes_without_a_fused_kernel() {
+fn activation_read_refuses_dtypes_other_than_real_floats() {
     use tenferro_tensor::ActivationOp;
 
     let complex =
@@ -2444,12 +2444,16 @@ fn fused_activation_read_declines_dtypes_without_a_fused_kernel() {
     let integer = Tensor::from_vec_col_major(vec![1], vec![3_i32]).unwrap();
     let mut backend = crate::test_support::cpu_engine(1).unwrap();
     for input in [&complex, &integer] {
-        let out = crate::test_support::on_engine(&mut backend, |session| {
-            session.fused_activation_read(ActivationOp::Sigmoid, TensorRead::from_tensor(input))
+        let refused = crate::test_support::on_engine(&mut backend, |session| {
+            session.activation_read(ActivationOp::Sigmoid, TensorRead::from_tensor(input))
         })
         .unwrap()
-        .unwrap();
-        assert!(out.is_none(), "{:?} must decline", input.dtype());
+        .unwrap_err();
+        assert!(
+            matches!(refused, tenferro_tensor::Error::UnsupportedDType { .. }),
+            "{:?} must be refused: {refused:?}",
+            input.dtype()
+        );
     }
 }
 

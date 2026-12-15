@@ -1178,7 +1178,15 @@
       "verdict": "private",
       "reason": "`pub(super)` module: the fused-activation kernels stay inside `cuda::structural`"
     },
-    "cuda::structural::activation::CudaEngine::fused_activation": {
+    "cuda::structural::activation::CudaEngine::activation": {
+      "verdict": "private",
+      "reason": "already `pub(crate)`/`pub(super)` or module-local: no reader outside `cuda/`"
+    },
+    "cuda::structural::activation::activation_fragment": {
+      "verdict": "private",
+      "reason": "`pub(super)`: the one producer of an activation's fusion rows, read by the region translator inside `cuda::structural`"
+    },
+    "cuda::structural::activation::activation_plan": {
       "verdict": "private",
       "reason": "already `pub(crate)`/`pub(super)` or module-local: no reader outside `cuda/`"
     },

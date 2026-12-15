@@ -248,6 +248,35 @@ fn lower_semantic_operation(
                     "xlogy is outside the initial StableHLO lowering subset (requires compare/select lowering)",
             });
         }
+        SemanticOpRef::Core(CoreSemanticOp::Sigmoid) => {
+            lower_unary("stablehlo.logistic", &input_values, &output_ty, emitter)?
+        }
+        SemanticOpRef::Core(CoreSemanticOp::Silu) => {
+            let gate = lower_unary("stablehlo.logistic", &input_values, &output_ty, emitter)?;
+            lower_same_type_binary(
+                "stablehlo.multiply",
+                &[input_values[0].clone(), gate],
+                &output_ty,
+                emitter,
+            )?
+        }
+        SemanticOpRef::Core(CoreSemanticOp::GeluTanh) => {
+            lower_gelu_tanh(&input_values, &output_ty, emitter)?
+        }
+        SemanticOpRef::Core(CoreSemanticOp::Softplus) => {
+            return Err(Error::UnsupportedOp {
+                op: op_name,
+                reason:
+                    "softplus is outside the initial StableHLO lowering subset (its stable form needs maximum or compare/select lowering)",
+            });
+        }
+        SemanticOpRef::Core(CoreSemanticOp::Gelu) => {
+            return Err(Error::UnsupportedOp {
+                op: op_name,
+                reason:
+                    "gelu needs erf, a CHLO operation (chlo.erf); the StableHLO lowering does not emit CHLO",
+            });
+        }
         SemanticOpRef::Core(CoreSemanticOp::Convert { to, .. }) => {
             lower_convert(*to, &input_values, &output_ty, emitter)?
         }
@@ -632,6 +661,11 @@ fn semantic_op_name(op: SemanticOpRef<'_>) -> &'static str {
             CoreSemanticOp::Erf => "Erf",
             CoreSemanticOp::Erfc => "Erfc",
             CoreSemanticOp::Xlogy => "Xlogy",
+            CoreSemanticOp::Sigmoid => "Sigmoid",
+            CoreSemanticOp::Silu => "Silu",
+            CoreSemanticOp::Softplus => "Softplus",
+            CoreSemanticOp::Gelu => "Gelu",
+            CoreSemanticOp::GeluTanh => "GeluTanh",
             CoreSemanticOp::ExtractDiag { .. } => "ExtractDiag",
             CoreSemanticOp::EmbedDiag { .. } => "EmbedDiag",
             CoreSemanticOp::Tril { .. } => "Tril",
@@ -737,6 +771,63 @@ fn lower_unary(
         name,
         ty: output_ty.clone(),
     })
+}
+
+/// A constant of `output_ty`'s shape and dtype with every element `value` (a splat).
+///
+/// The literal is Rust's shortest round-trip form, so the constant is the same `f64` (or the
+/// same rounded `f32`) the CPU and CUDA kernels use.
+fn splat_constant(value: f64, output_ty: &TensorType, emitter: &mut Emitter) -> Result<Value> {
+    let literal = match output_ty.dtype {
+        DType::F32 => format!("{:e}", value as f32),
+        DType::F64 => format!("{value:e}"),
+        other => {
+            return Err(Error::UnsupportedDType {
+                dtype: other,
+                context: "activation constant",
+            });
+        }
+    };
+    let name = emitter.value();
+    emitter.line(format!(
+        "{name} = stablehlo.constant dense<{literal}> : {}",
+        format_tensor_type(output_ty)
+    ));
+    Ok(Value {
+        name,
+        ty: output_ty.clone(),
+    })
+}
+
+/// GELU tanh approximation in `tenferro_runtime::composite::gelu_tanh`'s order:
+/// `((x * (1 + tanh((x + (x * x * x) * c) * k))) * 0.5`.
+fn lower_gelu_tanh(
+    inputs: &[Value],
+    output_ty: &TensorType,
+    emitter: &mut Emitter,
+) -> Result<Value> {
+    require_input_count("GeluTanh", inputs, 1)?;
+    let x = inputs[0].clone();
+    let binary = |op: &'static str, lhs: &Value, rhs: &Value, emitter: &mut Emitter| {
+        lower_same_type_binary(op, &[lhs.clone(), rhs.clone()], output_ty, emitter)
+    };
+    let square = binary("stablehlo.multiply", &x, &x, emitter)?;
+    let cube = binary("stablehlo.multiply", &square, &x, emitter)?;
+    let cubic = splat_constant(0.044_715, output_ty, emitter)?;
+    let cube_term = binary("stablehlo.multiply", &cube, &cubic, emitter)?;
+    let polynomial = binary("stablehlo.add", &x, &cube_term, emitter)?;
+    let scale = splat_constant(
+        std::f64::consts::FRAC_2_SQRT_PI * std::f64::consts::FRAC_1_SQRT_2,
+        output_ty,
+        emitter,
+    )?;
+    let inner = binary("stablehlo.multiply", &polynomial, &scale, emitter)?;
+    let tanh = lower_unary("stablehlo.tanh", &[inner], output_ty, emitter)?;
+    let one = splat_constant(1.0, output_ty, emitter)?;
+    let gate = binary("stablehlo.add", &one, &tanh, emitter)?;
+    let gated = binary("stablehlo.multiply", &x, &gate, emitter)?;
+    let half = splat_constant(0.5, output_ty, emitter)?;
+    binary("stablehlo.multiply", &gated, &half, emitter)
 }
 
 fn lower_convert(

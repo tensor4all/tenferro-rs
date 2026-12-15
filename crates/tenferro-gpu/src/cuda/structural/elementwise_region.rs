@@ -20,7 +20,7 @@
 //!
 //! # The covered vocabulary
 //!
-//! Everything [`ElementwiseFusionOp`] names except two operations the emitter cannot write:
+//! Everything [`ElementwiseFusionOp`] names except the operations the emitter cannot write:
 //!
 //! - `Conj` is the complex-only conjugation; a real region is its identity and a complex one is
 //!   outside this path (see below).
@@ -28,6 +28,11 @@
 //! - `Subtract` is emitted as the vocabulary's `Neg` followed by its `Add`: `a - b` and
 //!   `a + (-b)` are the same IEEE operation on every non-NaN result, and `t4a_cuda_add` over
 //!   `t4a_cuda_neg` is how the emitter would spell it.
+//! - An activation (`Sigmoid`, `Silu`, `Softplus`, `Gelu`, `GeluTanh`) is spliced as the rows
+//!   of [`activation_fragment`], the constructor the standalone activation kernel is built
+//!   from, so the activation stays inside the region (no second launch, no region break) and
+//!   its value is the standalone kernel's bit for bit. The fragment's compare mask is read only
+//!   by its own `Select` rows and is never a live-out.
 //!
 //! # What declines, and why it must not error
 //!
@@ -63,8 +68,9 @@ use t4a_cuda_runtime::UninitBuffer;
 use tenferro_tensor::backend::{
     ElementwiseFusionInputView, ElementwiseFusionOp, ElementwiseFusionPlan,
 };
-use tenferro_tensor::{DType, Tensor};
+use tenferro_tensor::{ActivationOp, DType, Tensor};
 
+use super::activation::activation_fragment;
 use super::{
     alloc_uninit_tensor_bytes, count_i64, region_is_flat, tensor_from_buffer, CudaEngine, Region,
 };
@@ -119,6 +125,24 @@ fn fusion_op(op: ElementwiseFusionOp) -> Option<FusionOp> {
         | ElementwiseFusionOp::Conj
         | ElementwiseFusionOp::Erfc
         | ElementwiseFusionOp::Xlogy => return None,
+        // An activation is not one instruction: `fusion_plan` splices its fragment instead.
+        ElementwiseFusionOp::Sigmoid
+        | ElementwiseFusionOp::Silu
+        | ElementwiseFusionOp::Softplus
+        | ElementwiseFusionOp::Gelu
+        | ElementwiseFusionOp::GeluTanh => return None,
+    })
+}
+
+/// The activation an [`ElementwiseFusionOp`] is, if it is one.
+fn activation_op(op: ElementwiseFusionOp) -> Option<ActivationOp> {
+    Some(match op {
+        ElementwiseFusionOp::Sigmoid => ActivationOp::Sigmoid,
+        ElementwiseFusionOp::Silu => ActivationOp::Silu,
+        ElementwiseFusionOp::Softplus => ActivationOp::Softplus,
+        ElementwiseFusionOp::Gelu => ActivationOp::Gelu,
+        ElementwiseFusionOp::GeluTanh => ActivationOp::GeluTanh,
+        _ => return None,
     })
 }
 
@@ -154,7 +178,15 @@ fn fusion_plan(plan: &ElementwiseFusionPlan) -> Option<FusionPlan> {
             .iter()
             .map(|&id| operand(id, &produced))
             .collect::<Option<Vec<_>>>()?;
-        if inst.op() == ElementwiseFusionOp::Subtract {
+        if let Some(activation) = activation_op(inst.op()) {
+            // The standalone activation kernel's own rows, renumbered after the instructions
+            // already emitted: one producer for both forms, so the folded value is the
+            // standalone kernel's bit for bit. Its mask is read only inside the fragment.
+            let [input] = <[FusionOperand; 1]>::try_from(inputs).ok()?;
+            let base = u32::try_from(instructions.len()).ok()?;
+            let (fragment, _result) = activation_fragment(activation, input, base);
+            instructions.extend(fragment);
+        } else if inst.op() == ElementwiseFusionOp::Subtract {
             let [lhs, rhs] = <[FusionOperand; 2]>::try_from(inputs).ok()?;
             let negated = u32::try_from(instructions.len()).ok()?;
             instructions.push(FusionInstruction {

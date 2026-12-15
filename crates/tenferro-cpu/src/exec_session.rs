@@ -12,9 +12,10 @@ use tenferro_tensor::{
     TensorDot, TensorElementwise, TensorFusion, TensorIndexing, TensorReduction, TensorStructural,
 };
 
+use super::activation;
 use super::backend::elementwise_read_into_fallback_with_pool;
 #[cfg(feature = "nn")]
-use super::{activation, softmax};
+use super::softmax;
 use super::{
     analytic, copy_tensor_read_into, elementwise, indexing, materialize_tensor_read_in_domain,
     reduction, structural,
@@ -415,6 +416,18 @@ impl TensorAnalytic for CpuEngine {
     delegate_with_pool!(erf_read(input: TensorRead<'_>) => analytic::erf_read_with_pool);
     delegate_with_pool!(erfc_read(input: TensorRead<'_>) => analytic::erfc_read_with_pool);
     delegate_with_pool!(xlogy_read(lhs: TensorRead<'_>, rhs: TensorRead<'_>) => analytic::xlogy_read_with_pool);
+
+    fn activation_read(
+        &mut self,
+        op: ActivationOp,
+        input: TensorRead<'_>,
+    ) -> crate::Result<Tensor> {
+        crate::blas1::validate_cpu_read(op.label(), &input)?;
+        activation::count_activation_kernel_entry();
+        self.run_native_with_exec(|exec, buffers| {
+            activation::activation_read_with_pool(buffers, op, input, exec)
+        })
+    }
 }
 
 impl TensorStructural for CpuEngine {
@@ -1072,34 +1085,13 @@ impl Engine for CpuEngine {
         self.run_native_with_exec(|exec, buffers| reduction::norm_read(buffers, input, exec))
     }
 
-    fn fused_activation_read(
-        &mut self,
-        op: ActivationOp,
-        input: TensorRead<'_>,
-    ) -> crate::Result<Option<Tensor>> {
-        crate::blas1::validate_cpu_read(op.label(), &input)?;
-        // Without the `nn` feature there is no fused kernel: `Ok(None)` is the trait's answer for
-        // "no fused path", and the caller keeps the composite formulation.
-        #[cfg(feature = "nn")]
-        {
-            self.run_native_with_exec(|exec, buffers| {
-                activation::fused_activation_read_with_pool(buffers, op, input, exec)
-            })
-        }
-        #[cfg(not(feature = "nn"))]
-        {
-            let _ = (op, input);
-            Ok(None)
-        }
-    }
-
     fn softmax_read(
         &mut self,
         input: TensorRead<'_>,
         axis: usize,
     ) -> crate::Result<Option<Tensor>> {
         crate::blas1::validate_cpu_read("softmax", &input)?;
-        // As for `fused_activation_read`: without `nn`, `Ok(None)` keeps the composite softmax.
+        // Without `nn` there is no fused softmax kernel: `Ok(None)` keeps the composite softmax.
         #[cfg(feature = "nn")]
         {
             self.run_native_with_exec(|exec, buffers| {

@@ -337,6 +337,11 @@ contract; integer domain failures remain typed errors.
 | `Erf` | error function `erf(x)`; real `F32`/`F64` only |
 | `Erfc` | complementary error function `erfc(x) = 1 - erf(x)`; real `F32`/`F64` only |
 | `Xlogy` | `x * log(y)` with `xlogy(0, y) = 0` for non-NaN `y`; real `F32`/`F64` only |
+| `Sigmoid` | `1 / (1 + exp(-x))`, overflow-free; real `F32`/`F64` only |
+| `Silu` | `x * sigmoid(x)`; real `F32`/`F64` only |
+| `Softplus` | `log(1 + exp(x))`, overflow-free; real `F32`/`F64` only |
+| `Gelu` | `x/2 * (1 + erf(x/sqrt(2)))`; real `F32`/`F64` only |
+| `GeluTanh` | `x/2 * (1 + tanh(sqrt(2/pi) (x + 0.044715 x^3)))`; real `F32`/`F64` only |
 
 The table above is the canonical analytic seed set. Additional analytic ops
 may be added later, but they are not part of the current required list unless

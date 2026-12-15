@@ -646,7 +646,12 @@ pub(crate) fn linearize_core<E: AdEmitter>(
         | CoreSemanticOp::Expm1
         | CoreSemanticOp::Log1p
         | CoreSemanticOp::Erf
-        | CoreSemanticOp::Erfc => linearize_analytic_unary(
+        | CoreSemanticOp::Erfc
+        | CoreSemanticOp::Sigmoid
+        | CoreSemanticOp::Silu
+        | CoreSemanticOp::Softplus
+        | CoreSemanticOp::Gelu
+        | CoreSemanticOp::GeluTanh => linearize_analytic_unary(
             builder,
             op,
             primal_inputs[0],
@@ -938,7 +943,12 @@ pub(crate) fn vjp_core<E: AdEmitter>(
         | CoreSemanticOp::Expm1
         | CoreSemanticOp::Log1p
         | CoreSemanticOp::Erf
-        | CoreSemanticOp::Erfc => {
+        | CoreSemanticOp::Erfc
+        | CoreSemanticOp::Sigmoid
+        | CoreSemanticOp::Silu
+        | CoreSemanticOp::Softplus
+        | CoreSemanticOp::Gelu
+        | CoreSemanticOp::GeluTanh => {
             let coefficient = match op {
                 CoreSemanticOp::Exp => primal_outputs[0],
                 CoreSemanticOp::Tanh => {
@@ -960,6 +970,10 @@ pub(crate) fn vjp_core<E: AdEmitter>(
                     let twice = builder
                         .add_op(CoreSemanticOp::Add, &[primal_inputs[0], primal_inputs[0]])?[0];
                     builder.add_op(CoreSemanticOp::Div, &[negated, twice])?[0]
+                }
+                CoreSemanticOp::Sigmoid => {
+                    // sigmoid(x) * sigmoid(-x), from the saved output and input.
+                    sigmoid_slope_from_output(builder, primal_inputs[0], primal_outputs[0])?
                 }
                 _ => analytic_unary_coefficient(
                     builder,
@@ -2047,6 +2061,7 @@ fn linearize_analytic_unary<E: AdEmitter>(
             let twice = builder.add_op(CoreSemanticOp::Add, &[primal_input, primal_input])?[0];
             builder.add_op(CoreSemanticOp::Div, &[negated, twice])?[0]
         }
+        CoreSemanticOp::Sigmoid => sigmoid_slope_from_output(builder, primal_input, primal_output)?,
         _ => analytic_unary_coefficient(builder, op, primal_input, SemanticTransformRole::Jvp)?,
     };
     Ok(multiply_ad_value(builder, tangent, coefficient)?)
@@ -2169,9 +2184,110 @@ fn analytic_unary_coefficient<E: AdEmitter>(
             )?;
             builder.add_op(CoreSemanticOp::Mul, &[scale, gaussian])?[0]
         }
+        // The five activations are single semantic ops whose derivative is written here
+        // over primitives (and the activations themselves), from the saved input `x` only
+        // (`ResidualSpec::input(0)`); higher derivatives linearize this graph again.
+        CoreSemanticOp::Sigmoid => {
+            // sigmoid'(x) = sigmoid(x) * sigmoid(-x); no `1 - sigmoid(x)` cancellation
+            // for large positive x, and finite for every x.
+            sigmoid_times_sigmoid_neg(builder, primal_input)?
+        }
+        CoreSemanticOp::Softplus => {
+            // softplus'(x) = sigmoid(x)
+            builder.add_op(CoreSemanticOp::Sigmoid, &[primal_input])?[0]
+        }
+        CoreSemanticOp::Silu => {
+            // silu'(x) = sigmoid(x) + x * sigmoid'(x)
+            let sigmoid = builder.add_op(CoreSemanticOp::Sigmoid, &[primal_input])?[0];
+            let slope = sigmoid_times_sigmoid_neg(builder, primal_input)?;
+            let scaled = builder.add_op(CoreSemanticOp::Mul, &[primal_input, slope])?[0];
+            builder.add_op(CoreSemanticOp::Add, &[sigmoid, scaled])?[0]
+        }
+        CoreSemanticOp::Gelu => {
+            // gelu'(x) = (1 + erf(x / sqrt 2)) / 2 + x * exp(-x^2 / 2) / sqrt(2 pi)
+            let inv_sqrt2 = real_float_constant_like(
+                builder,
+                primal_input,
+                std::f64::consts::FRAC_1_SQRT_2,
+                role,
+            )?;
+            let scaled = builder.add_op(CoreSemanticOp::Mul, &[primal_input, inv_sqrt2])?[0];
+            let erf = builder.add_op(CoreSemanticOp::Erf, &[scaled])?[0];
+            let one = one_like(builder, primal_input, role)?;
+            let gate = builder.add_op(CoreSemanticOp::Add, &[one, erf])?[0];
+            let half = real_float_constant_like(builder, primal_input, 0.5, role)?;
+            let half_gate = builder.add_op(CoreSemanticOp::Mul, &[gate, half])?[0];
+            let square = builder.add_op(CoreSemanticOp::Mul, &[primal_input, primal_input])?[0];
+            let neg_half = real_float_constant_like(builder, primal_input, -0.5, role)?;
+            let exponent = builder.add_op(CoreSemanticOp::Mul, &[square, neg_half])?[0];
+            let gaussian = builder.add_op(CoreSemanticOp::Exp, &[exponent])?[0];
+            let inv_sqrt_2pi = real_float_constant_like(
+                builder,
+                primal_input,
+                std::f64::consts::FRAC_2_SQRT_PI * std::f64::consts::FRAC_1_SQRT_2 * 0.5,
+                role,
+            )?;
+            let density = builder.add_op(CoreSemanticOp::Mul, &[gaussian, inv_sqrt_2pi])?[0];
+            let tail = builder.add_op(CoreSemanticOp::Mul, &[primal_input, density])?[0];
+            builder.add_op(CoreSemanticOp::Add, &[half_gate, tail])?[0]
+        }
+        CoreSemanticOp::GeluTanh => {
+            // With u = k (x + c x^3) and t = tanh(u):
+            // gelu_tanh'(x) = (1 + t) / 2 + x (1 - t^2) k (1 + 3 c x^2) / 2
+            let square = builder.add_op(CoreSemanticOp::Mul, &[primal_input, primal_input])?[0];
+            let cube = builder.add_op(CoreSemanticOp::Mul, &[square, primal_input])?[0];
+            let cubic = real_float_constant_like(builder, primal_input, GELU_TANH_CUBIC, role)?;
+            let cube_term = builder.add_op(CoreSemanticOp::Mul, &[cube, cubic])?[0];
+            let polynomial = builder.add_op(CoreSemanticOp::Add, &[primal_input, cube_term])?[0];
+            let scale = real_float_constant_like(builder, primal_input, SQRT_2_OVER_PI, role)?;
+            let inner = builder.add_op(CoreSemanticOp::Mul, &[polynomial, scale])?[0];
+            let tanh = builder.add_op(CoreSemanticOp::Tanh, &[inner])?[0];
+            let one = one_like(builder, primal_input, role)?;
+            let gate = builder.add_op(CoreSemanticOp::Add, &[one, tanh])?[0];
+            let tanh_square = builder.add_op(CoreSemanticOp::Mul, &[tanh, tanh])?[0];
+            let sech_square = builder.add_op(CoreSemanticOp::Sub, &[one, tanh_square])?[0];
+            let triple_cubic =
+                real_float_constant_like(builder, primal_input, 3.0 * GELU_TANH_CUBIC, role)?;
+            let slope_term = builder.add_op(CoreSemanticOp::Mul, &[square, triple_cubic])?[0];
+            let slope = builder.add_op(CoreSemanticOp::Add, &[one, slope_term])?[0];
+            let inner_slope = builder.add_op(CoreSemanticOp::Mul, &[slope, scale])?[0];
+            let chain = builder.add_op(CoreSemanticOp::Mul, &[sech_square, inner_slope])?[0];
+            let tail = builder.add_op(CoreSemanticOp::Mul, &[primal_input, chain])?[0];
+            let sum = builder.add_op(CoreSemanticOp::Add, &[gate, tail])?[0];
+            let half = real_float_constant_like(builder, primal_input, 0.5, role)?;
+            builder.add_op(CoreSemanticOp::Mul, &[sum, half])?[0]
+        }
         _ => return Err(unsupported_core(role, op)),
     };
     Ok(coefficient)
+}
+
+/// `sqrt(2 / pi)`, the GELU tanh-approximation scale (`tenferro_runtime::composite`'s).
+const SQRT_2_OVER_PI: f64 = std::f64::consts::FRAC_2_SQRT_PI * std::f64::consts::FRAC_1_SQRT_2;
+/// Cubic coefficient of the GELU tanh approximation (`tenferro_runtime::composite`'s).
+const GELU_TANH_CUBIC: f64 = 0.044_715;
+
+/// `y * sigmoid(-x)` for the saved output `y = sigmoid(x)`: the sigmoid derivative
+/// without the `1 - y` cancellation at large positive `x`.
+fn sigmoid_slope_from_output<E: AdEmitter>(
+    builder: &mut E,
+    primal_input: E::Value,
+    primal_output: E::Value,
+) -> Result<E::Value, SemanticAdTransformError> {
+    let negated = builder.add_op(CoreSemanticOp::Neg, &[primal_input])?[0];
+    let mirrored = builder.add_op(CoreSemanticOp::Sigmoid, &[negated])?[0];
+    Ok(builder.add_op(CoreSemanticOp::Mul, &[primal_output, mirrored])?[0])
+}
+
+/// `sigmoid(x) * sigmoid(-x)`, the sigmoid derivative without cancellation.
+fn sigmoid_times_sigmoid_neg<E: AdEmitter>(
+    builder: &mut E,
+    primal_input: E::Value,
+) -> Result<E::Value, SemanticAdTransformError> {
+    let sigmoid = builder.add_op(CoreSemanticOp::Sigmoid, &[primal_input])?[0];
+    let negated = builder.add_op(CoreSemanticOp::Neg, &[primal_input])?[0];
+    let mirrored = builder.add_op(CoreSemanticOp::Sigmoid, &[negated])?[0];
+    Ok(builder.add_op(CoreSemanticOp::Mul, &[sigmoid, mirrored])?[0])
 }
 
 fn one_like<E: AdEmitter>(

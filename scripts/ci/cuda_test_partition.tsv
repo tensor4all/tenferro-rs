@@ -498,6 +498,11 @@ host	tenferro-ad::integration	multi_input_traced::four_input_requests_use_one_tr
 host	tenferro-ad::integration	multi_input_traced::many_jvp_and_vjp_cover_two_inputs_in_one_request
 host	tenferro-ad::integration	multi_input_traced::many_requests_cover_empty_and_seed_metadata_errors
 host	tenferro-ad::integration	multi_input_traced::many_requests_preserve_unreachable_and_duplicate_policies
+host	tenferro-ad::integration	activation_semantic_ops::an_activation_inside_a_cpu_elementwise_chain_runs_its_kernel_once
+host	tenferro-ad::integration	activation_semantic_ops::direct_eager_and_trace_reach_the_same_kernel_with_the_same_bits
+host	tenferro-ad::integration	activation_semantic_ops::each_activation_is_one_node_in_the_trace
+host	tenferro-ad::integration	activation_semantic_ops::sigmoid_gradient_keeps_its_right_tail
+host	tenferro-ad::integration	activation_semantic_ops::the_gradient_graph_uses_the_activation_rule_not_the_composite
 host	tenferro-ad::integration	nn_composites::activation_first_and_second_derivatives_at_zero_and_extremes
 host	tenferro-ad::integration	nn_composites::activation_infinities_and_nan_follow_the_documented_policy
 host	tenferro-ad::integration	nn_composites::activations_match_closed_forms_f32_and_saturate_without_overflow
@@ -1250,6 +1255,9 @@ gpu	tenferro-gpu	cuda::structural::elementwise_region::tests::a_covered_region_g
 gpu	tenferro-gpu	cuda::structural::elementwise_region::tests::a_covered_region_is_one_launch
 gpu	tenferro-gpu	cuda::structural::elementwise_region::tests::a_prepared_program_runs_its_elementwise_region_in_one_launch
 host	tenferro-gpu	cuda::structural::elementwise_region::tests::a_region_the_entry_cannot_address_declines
+gpu	tenferro-gpu	cuda::structural::elementwise_region::tests::an_activation_inside_a_region_is_one_launch_with_the_standalone_bits
+host	tenferro-gpu	cuda::structural::elementwise_region::tests::an_activation_is_spliced_as_the_standalone_fragment
+host	tenferro-gpu	cuda::structural::elementwise_region::tests::chained_activations_number_their_fragments_apart
 gpu	tenferro-gpu	cuda::structural::elementwise_region::tests::an_out_of_vocabulary_region_declines_without_an_error
 host	tenferro-gpu	cuda::structural::elementwise_region::tests::region_shape_needs_every_input_to_share_it
 host	tenferro-gpu	cuda::structural::elementwise_region::tests::subtraction_is_emitted_as_a_negation_and_an_addition

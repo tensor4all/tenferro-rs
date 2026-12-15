@@ -8,8 +8,8 @@ use crate::dim_expr::DimExpr;
 use crate::ext_op::{ext_op_eq, hash_extension, ExtensionOp};
 use crate::input_key::TensorInputKey;
 use tenferro_tensor::{
-    CompareDir, DType, DotGeneralConfig, GatherConfig, PadConfig, ScatterConfig, SliceConfig,
-    TensorScalar,
+    ActivationOp, CompareDir, DType, DotGeneralConfig, GatherConfig, PadConfig, ScatterConfig,
+    SliceConfig, TensorScalar,
 };
 
 /// Scalar values that can be encoded as tensor constant operations.
@@ -118,6 +118,50 @@ impl StdTensorOp {
             bytes: value.constant_bytes(),
         }
     }
+
+    /// The semantic op of one activation.
+    ///
+    /// # Examples
+    ///
+    /// ```rust
+    /// use tenferro_ops::std_tensor_op::StdTensorOp;
+    /// use tenferro_tensor::ActivationOp;
+    ///
+    /// let op = StdTensorOp::activation(ActivationOp::Silu);
+    /// assert!(matches!(op, StdTensorOp::Silu));
+    /// assert_eq!(op.as_activation(), Some(ActivationOp::Silu));
+    /// ```
+    pub fn activation(op: ActivationOp) -> Self {
+        match op {
+            ActivationOp::Sigmoid => Self::Sigmoid,
+            ActivationOp::Silu => Self::Silu,
+            ActivationOp::Softplus => Self::Softplus,
+            ActivationOp::Gelu => Self::Gelu,
+            ActivationOp::GeluTanh => Self::GeluTanh,
+        }
+    }
+
+    /// The activation this op is, or `None` for every other op.
+    ///
+    /// # Examples
+    ///
+    /// ```rust
+    /// use tenferro_ops::std_tensor_op::StdTensorOp;
+    /// use tenferro_tensor::ActivationOp;
+    ///
+    /// assert_eq!(StdTensorOp::Gelu.as_activation(), Some(ActivationOp::Gelu));
+    /// assert_eq!(StdTensorOp::Erf.as_activation(), None);
+    /// ```
+    pub fn as_activation(&self) -> Option<ActivationOp> {
+        Some(match self {
+            Self::Sigmoid => ActivationOp::Sigmoid,
+            Self::Silu => ActivationOp::Silu,
+            Self::Softplus => ActivationOp::Softplus,
+            Self::Gelu => ActivationOp::Gelu,
+            Self::GeluTanh => ActivationOp::GeluTanh,
+            _ => return None,
+        })
+    }
 }
 
 impl PartialEq for StdTensorOp {
@@ -152,6 +196,11 @@ impl PartialEq for StdTensorOp {
             | (Self::Erf, Self::Erf)
             | (Self::Erfc, Self::Erfc)
             | (Self::Xlogy, Self::Xlogy)
+            | (Self::Sigmoid, Self::Sigmoid)
+            | (Self::Silu, Self::Silu)
+            | (Self::Softplus, Self::Softplus)
+            | (Self::Gelu, Self::Gelu)
+            | (Self::GeluTanh, Self::GeluTanh)
             | (Self::DynamicUpdateSlice, Self::DynamicUpdateSlice) => true,
             (Self::DotGeneral { config: a }, Self::DotGeneral { config: b }) => a == b,
             (Self::Transpose { perm: a }, Self::Transpose { perm: b }) => a == b,
@@ -281,6 +330,11 @@ impl Hash for StdTensorOp {
             | Self::Log1p
             | Self::Erf
             | Self::Erfc
+            | Self::Sigmoid
+            | Self::Silu
+            | Self::Softplus
+            | Self::Gelu
+            | Self::GeluTanh
             | Self::Xlogy => {}
             Self::DotGeneral { config } => {
                 config.hash(state);
@@ -410,7 +464,12 @@ impl GraphOperation for StdTensorOp {
             | Self::Expm1
             | Self::Log1p
             | Self::Erf
-            | Self::Erfc => 1,
+            | Self::Erfc
+            | Self::Sigmoid
+            | Self::Silu
+            | Self::Softplus
+            | Self::Gelu
+            | Self::GeluTanh => 1,
             Self::Select | Self::Clamp => 3,
             Self::Compare(_) => 2,
             Self::Extension(op) => ExtensionOp::input_count(op.as_ref()),
@@ -454,6 +513,11 @@ impl GraphOperation for StdTensorOp {
             | Self::Erf
             | Self::Erfc
             | Self::Xlogy
+            | Self::Sigmoid
+            | Self::Silu
+            | Self::Softplus
+            | Self::Gelu
+            | Self::GeluTanh
             | Self::ExtractDiag { .. }
             | Self::EmbedDiag { .. }
             | Self::Tril { .. }

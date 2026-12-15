@@ -115,12 +115,18 @@ fn strided_fused_op(op: ElementwiseFusionOp) -> FusedOp {
         ElementwiseFusionOp::Maximum => FusedOp::Maximum,
         ElementwiseFusionOp::Minimum => FusedOp::Minimum,
         ElementwiseFusionOp::Clamp => FusedOp::Clamp,
-        // INVARIANT: `plan_uses_unfused_op` declines remainder/`erf`/`erfc`/`xlogy` (which
-        // have no `strided_fused` instruction) before a strided plan is built.
+        // INVARIANT: `plan_uses_unfused_op` declines remainder/`erf`/`erfc`/`xlogy` and the
+        // activations (which have no `strided_fused` instruction) before a strided plan is
+        // built.
         ElementwiseFusionOp::Remainder
         | ElementwiseFusionOp::Erf
         | ElementwiseFusionOp::Erfc
-        | ElementwiseFusionOp::Xlogy => {
+        | ElementwiseFusionOp::Xlogy
+        | ElementwiseFusionOp::Sigmoid
+        | ElementwiseFusionOp::Silu
+        | ElementwiseFusionOp::Softplus
+        | ElementwiseFusionOp::Gelu
+        | ElementwiseFusionOp::GeluTanh => {
             unreachable!(
                 "ops without a selected strided_fused instruction are declined before CPU fusion"
             )
@@ -130,8 +136,10 @@ fn strided_fused_op(op: ElementwiseFusionOp) -> FusedOp {
 
 /// Whether the plan contains an op that `strided_fused` cannot replay.
 ///
-/// `erf`, `erfc`, and `xlogy` have no `FusedOp` instruction yet, so a region
-/// containing them is declined and its ops run unfused.
+/// `erf`, `erfc`, `xlogy` and the five activations have no `FusedOp`
+/// instruction yet, so a region containing them is declined and its ops run
+/// unfused; an activation then runs its own one-pass `elem-simd-math` kernel
+/// (`docs/design/nn-ops-speed.md` §3.1, item 5).
 fn plan_uses_unfused_op(plan: &ElementwiseFusionPlan) -> bool {
     plan.ops().iter().any(|inst| {
         matches!(
@@ -140,6 +148,11 @@ fn plan_uses_unfused_op(plan: &ElementwiseFusionPlan) -> bool {
                 | ElementwiseFusionOp::Erf
                 | ElementwiseFusionOp::Erfc
                 | ElementwiseFusionOp::Xlogy
+                | ElementwiseFusionOp::Sigmoid
+                | ElementwiseFusionOp::Silu
+                | ElementwiseFusionOp::Softplus
+                | ElementwiseFusionOp::Gelu
+                | ElementwiseFusionOp::GeluTanh
         )
     })
 }

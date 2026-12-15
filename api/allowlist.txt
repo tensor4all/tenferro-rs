@@ -34,3 +34,7 @@ tenferro_runtime::use:runtime::{LightInputSpec,LightKernel,LightKernelFn,LightKe
 tenferro_runtime::runtime_run_count
 tenferro_runtime::light_kernel_count
 tenferro_runtime::light_fallback_count
+# Owner: tenferro-cpu. #3138 Step 2 thread-local activation-kernel entry counter consumed by
+# tenferro-ad's reachability tests (direct API, eager and trace reach one kernel).
+# See docs/design/nn-ops-speed.md.
+tenferro_cpu::cpu_activation_kernel_count

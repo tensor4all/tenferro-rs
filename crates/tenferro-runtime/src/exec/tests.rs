@@ -410,6 +410,11 @@ fn backend_dispatch_cases() -> Vec<(ExecOp, PrimitiveOpKind)> {
         (ExecOp::Log1p, PrimitiveOpKind::Log1p),
         (ExecOp::Erf, PrimitiveOpKind::Erf),
         (ExecOp::Erfc, PrimitiveOpKind::Erfc),
+        (ExecOp::Sigmoid, PrimitiveOpKind::Sigmoid),
+        (ExecOp::Silu, PrimitiveOpKind::Silu),
+        (ExecOp::Softplus, PrimitiveOpKind::Softplus),
+        (ExecOp::Gelu, PrimitiveOpKind::Gelu),
+        (ExecOp::GeluTanh, PrimitiveOpKind::GeluTanh),
         (ExecOp::Xlogy, PrimitiveOpKind::Xlogy),
         (ExecOp::Gather(gather_config()), PrimitiveOpKind::Gather),
         (

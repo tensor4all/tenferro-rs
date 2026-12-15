@@ -1,9 +1,10 @@
-//! Eager composite operations (activations, normalizations, softmax,
-//! `take_along_axis`) on the borrowed [`EagerSession`].
+//! Eager NN operations on the borrowed [`EagerSession`]: the five activations,
+//! each one semantic op run by the backend's per-op kernel and recorded as one
+//! node, and the composites (normalizations, softmax, `take_along_axis`).
 //!
-//! The formulation and edge-case policy are shared with the traced and
-//! concrete-session surfaces through `tenferro_runtime::composite`; AD follows
-//! from the recorded primitives.
+//! The composites' formulation and edge-case policy are shared with the traced
+//! and concrete-session surfaces through `tenferro_runtime::composite`; their AD
+//! follows from the recorded primitives.
 //!
 //! An explicit broadcast inside a composite stays lazy ([`EagerValue::Broadcast`]).
 //! When no gradient or semantic recording is needed and the operands live on a
@@ -376,30 +377,23 @@ impl<'a> EagerSession<'a> {
         ops.finish(out)
     }
 
-    /// Run a fused activation through the backend when no AD record is needed.
+    /// Run `op` as one semantic op: the backend's per-op kernel, and one recorded
+    /// node (with its own AD rules) when the input is tracked.
     ///
-    /// Returns `Ok(None)` when the operands are tracked, semantic capture is
-    /// active, or the backend declines the fused form; the caller then records
-    /// the shared composite formulation instead.
-    fn fused_activation(
-        &mut self,
-        op: ActivationOp,
-        input: &EagerTensor,
-    ) -> Result<Option<EagerTensor>> {
-        if !super::ops::untracked_fast_path_allowed(&[input]) {
-            return Ok(None);
-        }
-        // The composite path refuses a tensor from another runtime; the fast path must too,
-        // before the backend runs and the result is bound to the input's runtime.
+    /// Validation runs in the order of every NN entry point: the runtime of the
+    /// input, then its dtype, before any backend work.
+    fn activation(&mut self, op: ActivationOp, input: &EagerTensor) -> Result<EagerTensor> {
         self.ensure_runtime(input)?;
-        let read = input.tensor_read();
-        let Some(output) = self.engine.fused_activation_read(op, read)? else {
-            return Ok(None);
-        };
-        Ok(Some(EagerTensor::new_untracked_result(
-            std::sync::Arc::clone(&input.ctx),
-            output,
-        )?))
+        let dtype = input.dtype();
+        if !matches!(dtype, DType::F32 | DType::F64) {
+            return Err(tenferro_tensor::Error::unsupported_dtype(
+                op.label(),
+                dtype,
+                format!("{} is defined for real F32/F64 tensors", op.label()),
+            )
+            .into());
+        }
+        self.run_unary(input, StdTensorOp::activation(op))
     }
 
     /// Logistic sigmoid `1 / (1 + exp(-x))`, overflow-free.
@@ -430,10 +424,7 @@ impl<'a> EagerSession<'a> {
     /// input, [`Error::ContextMismatch`] for a tensor from another runtime, or a
     /// backend error.
     pub fn sigmoid(&mut self, input: &EagerTensor) -> Result<EagerTensor> {
-        if let Some(out) = self.fused_activation(ActivationOp::Sigmoid, input)? {
-            return Ok(out);
-        }
-        self.run_composite(|ops| composite::sigmoid(ops, &EagerValue::from(input)))
+        self.activation(ActivationOp::Sigmoid, input)
     }
 
     /// SiLU (swish) `x * sigmoid(x)`.
@@ -461,10 +452,7 @@ impl<'a> EagerSession<'a> {
     /// input, [`Error::ContextMismatch`] for a tensor from another runtime, or a
     /// backend error.
     pub fn silu(&mut self, input: &EagerTensor) -> Result<EagerTensor> {
-        if let Some(out) = self.fused_activation(ActivationOp::Silu, input)? {
-            return Ok(out);
-        }
-        self.run_composite(|ops| composite::silu(ops, &EagerValue::from(input)))
+        self.activation(ActivationOp::Silu, input)
     }
 
     /// Softplus `log(1 + exp(x))` in the stable form `max(x, 0) + log1p(exp(-|x|))`.
@@ -493,10 +481,7 @@ impl<'a> EagerSession<'a> {
     /// input, [`Error::ContextMismatch`] for a tensor from another runtime, or a
     /// backend error.
     pub fn softplus(&mut self, input: &EagerTensor) -> Result<EagerTensor> {
-        if let Some(out) = self.fused_activation(ActivationOp::Softplus, input)? {
-            return Ok(out);
-        }
-        self.run_composite(|ops| composite::softplus(ops, &EagerValue::from(input)))
+        self.activation(ActivationOp::Softplus, input)
     }
 
     /// Exact GELU `x/2 * (1 + erf(x / sqrt(2)))` (PyTorch `approximate="none"`).
@@ -524,10 +509,7 @@ impl<'a> EagerSession<'a> {
     /// input, [`Error::ContextMismatch`] for a tensor from another runtime, or a
     /// backend error.
     pub fn gelu(&mut self, input: &EagerTensor) -> Result<EagerTensor> {
-        if let Some(out) = self.fused_activation(ActivationOp::Gelu, input)? {
-            return Ok(out);
-        }
-        self.run_composite(|ops| composite::gelu(ops, &EagerValue::from(input)))
+        self.activation(ActivationOp::Gelu, input)
     }
 
     /// GELU tanh approximation (PyTorch `approximate="tanh"`).
@@ -555,10 +537,7 @@ impl<'a> EagerSession<'a> {
     /// input, [`Error::ContextMismatch`] for a tensor from another runtime, or a
     /// backend error.
     pub fn gelu_tanh(&mut self, input: &EagerTensor) -> Result<EagerTensor> {
-        if let Some(out) = self.fused_activation(ActivationOp::GeluTanh, input)? {
-            return Ok(out);
-        }
-        self.run_composite(|ops| composite::gelu_tanh(ops, &EagerValue::from(input)))
+        self.activation(ActivationOp::GeluTanh, input)
     }
 
     /// Arithmetic mean over `axes` (`None` reduces every axis).
