@@ -1,4 +1,4 @@
-use std::collections::{HashMap, HashSet};
+use crate::util::{LabelMap, LabelSet};
 use std::fmt;
 use std::mem::{size_of, size_of_val};
 
@@ -115,7 +115,7 @@ pub struct ContractionTree {
     /// Steps in the contraction (empty for single-tensor case).
     pub(crate) steps: Vec<ContractionStep>,
     /// Label → dimension size mapping.
-    pub(crate) size_dict: HashMap<u32, usize>,
+    pub(crate) size_dict: LabelMap<usize>,
     /// Subscripts for each operand (0..input_count from input, then intermediates).
     pub(crate) operand_subs: Vec<Vec<u32>>,
     /// Pre-compiled step plans (cached to avoid recomputation per execute call).
@@ -291,7 +291,7 @@ impl ContractionTree {
             }
 
             // Labels needed by other live operands + final output
-            let mut needed: HashSet<u32> = subscripts.output.iter().copied().collect();
+            let mut needed: LabelSet = subscripts.output.iter().copied().collect();
             for (idx, subs) in operand_subs.iter().enumerate() {
                 if idx != left && idx != right && live[idx] {
                     needed.extend(subs.iter().copied());
@@ -522,14 +522,19 @@ fn step_plan_retained_bytes(plan: &StepPlan) -> usize {
 
 fn optimize_omeco_pairs(
     subscripts: &Subscripts,
-    size_dict: &HashMap<u32, usize>,
+    size_dict: &LabelMap<usize>,
     options: &ContractionOptimizerOptions,
 ) -> Result<Option<Vec<(usize, usize)>>> {
     #[cfg(test)]
     tests::OMECO_CALLS.with(|count| count.set(count.get() + 1));
     let code = OmecoEinCode::new(subscripts.inputs.clone(), subscripts.output.clone());
     let optimizer = options.to_treesa();
-    let Some(nested) = optimizer.optimize(&code, size_dict) else {
+    // omeco takes a `std` map; annealing is the rare, opt-in route.
+    let size_dict: std::collections::HashMap<u32, usize> = size_dict
+        .iter()
+        .map(|(&label, &size)| (label, size))
+        .collect();
+    let Some(nested) = optimizer.optimize(&code, &size_dict) else {
         return Ok(None);
     };
 
@@ -563,7 +568,7 @@ fn nested_to_pairs(
     }
 }
 
-fn build_operand_label_sets(operand_subs: &[Vec<u32>]) -> Vec<HashSet<u32>> {
+fn build_operand_label_sets(operand_subs: &[Vec<u32>]) -> Vec<LabelSet> {
     operand_subs
         .iter()
         .map(|subs| subs.iter().copied().collect())
@@ -573,9 +578,9 @@ fn build_operand_label_sets(operand_subs: &[Vec<u32>]) -> Vec<HashSet<u32>> {
 fn build_needed_label_counts(
     output_subs: &[u32],
     available: &[usize],
-    operand_label_sets: &[HashSet<u32>],
-) -> HashMap<u32, usize> {
-    let mut counts = HashMap::new();
+    operand_label_sets: &[LabelSet],
+) -> LabelMap<usize> {
+    let mut counts = LabelMap::default();
     for &label in output_subs {
         counts.entry(label).or_insert(1);
     }
@@ -585,13 +590,13 @@ fn build_needed_label_counts(
     counts
 }
 
-fn add_labels_to_counts(counts: &mut HashMap<u32, usize>, labels: &HashSet<u32>) {
+fn add_labels_to_counts(counts: &mut LabelMap<usize>, labels: &LabelSet) {
     for &label in labels {
         *counts.entry(label).or_insert(0) += 1;
     }
 }
 
-fn remove_labels_from_counts(counts: &mut HashMap<u32, usize>, labels: &HashSet<u32>) {
+fn remove_labels_from_counts(counts: &mut LabelMap<usize>, labels: &LabelSet) {
     for &label in labels {
         match counts.get(&label).copied() {
             Some(1) => {
@@ -609,8 +614,8 @@ fn candidate_label_is_needed(
     label: u32,
     left: usize,
     right: usize,
-    operand_label_sets: &[HashSet<u32>],
-    needed_label_counts: &HashMap<u32, usize>,
+    operand_label_sets: &[LabelSet],
+    needed_label_counts: &LabelMap<usize>,
 ) -> bool {
     let mut selected_count = 0;
     if operand_label_sets[left].contains(&label) {
@@ -627,8 +632,8 @@ fn collect_candidate_intermediate_subs(
     subs_right: &[u32],
     left: usize,
     right: usize,
-    operand_label_sets: &[HashSet<u32>],
-    needed_label_counts: &HashMap<u32, usize>,
+    operand_label_sets: &[LabelSet],
+    needed_label_counts: &LabelMap<usize>,
     output: &mut Vec<u32>,
 ) {
     output.clear();
@@ -643,9 +648,9 @@ fn collect_candidate_intermediate_subs(
 
 #[derive(Clone, Copy)]
 struct CandidateCostContext<'a> {
-    operand_label_sets: &'a [HashSet<u32>],
-    needed_label_counts: &'a HashMap<u32, usize>,
-    size_dict: &'a HashMap<u32, usize>,
+    operand_label_sets: &'a [LabelSet],
+    needed_label_counts: &'a LabelMap<usize>,
+    size_dict: &'a LabelMap<usize>,
 }
 
 fn candidate_contraction_cost(
@@ -697,7 +702,7 @@ fn candidate_contraction_cost(
 /// cost of any other pair is unaffected by the merge.
 fn optimize_self_greedy_pairs(
     subscripts: &Subscripts,
-    size_dict: &HashMap<u32, usize>,
+    size_dict: &LabelMap<usize>,
 ) -> Result<Vec<(usize, usize)>> {
     use std::cmp::Reverse;
     use std::collections::{BTreeMap, BTreeSet, BinaryHeap};
@@ -723,8 +728,8 @@ fn optimize_self_greedy_pairs(
     let mut score = |left: usize,
                      right: usize,
                      operand_subs: &[Vec<u32>],
-                     operand_label_sets: &[HashSet<u32>],
-                     needed_label_counts: &HashMap<u32, usize>|
+                     operand_label_sets: &[LabelSet],
+                     needed_label_counts: &LabelMap<usize>|
      -> Result<Reverse<(usize, usize, usize)>> {
         let cost = candidate_contraction_cost(
             &operand_subs[left],
@@ -791,7 +796,7 @@ fn optimize_self_greedy_pairs(
             &mut new_subs,
         );
         let new_idx = operand_subs.len();
-        let new_label_set: HashSet<u32> = new_subs.iter().copied().collect();
+        let new_label_set: LabelSet = new_subs.iter().copied().collect();
         remove_labels_from_counts(&mut needed_label_counts, &operand_label_sets[left]);
         remove_labels_from_counts(&mut needed_label_counts, &operand_label_sets[right]);
         add_labels_to_counts(&mut needed_label_counts, &new_label_set);

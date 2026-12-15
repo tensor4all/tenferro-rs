@@ -455,7 +455,7 @@ impl ForeignModuleBackend for CudaForeignModuleBackend<'_> {
 
     fn nvrtc_version(&self) -> crate::Result<String> {
         t4a_cuda_runtime::nvrtc_version()
-            .map_err(|error| crate::Error::runtime_state_source(OP, error))
+            .map_err(|error| crate::cuda::error::runtime_source(OP, error))
     }
 
     fn driver_version(&self) -> crate::Result<String> {
@@ -483,7 +483,7 @@ impl ForeignModuleBackend for CudaForeignModuleBackend<'_> {
         request.arch = Some(arch.to_owned());
         request.options = effective_options.to_vec();
         let artifact = t4a_cuda_runtime::compile(&request)
-            .map_err(|error| crate::Error::runtime_state_source(OP, error))?;
+            .map_err(|error| crate::cuda::error::runtime_source(OP, error))?;
         Ok(artifact.image().to_vec())
     }
 
@@ -495,7 +495,7 @@ impl ForeignModuleBackend for CudaForeignModuleBackend<'_> {
             ));
         }
         let context = drv::ctx::get_current()
-            .map_err(|error| crate::Error::runtime_state_source(OP, error))?
+            .map_err(|error| crate::cuda::error::runtime_source(OP, error))?
             .ok_or_else(|| {
                 crate::Error::runtime_state(OP, "no current CUDA context while loading module")
             })?;
@@ -507,7 +507,7 @@ impl ForeignModuleBackend for CudaForeignModuleBackend<'_> {
         // SAFETY: `terminated` is valid for the duration of the call and the runtime's CUDA
         // context is current inside the raw scope.
         let module = unsafe { drv::module::load_data(terminated.as_ptr().cast()) }
-            .map_err(|error| crate::Error::runtime_state_source(OP, error))?;
+            .map_err(|error| crate::cuda::error::runtime_source(OP, error))?;
         Ok(LoadedCuModule { context, module })
     }
 
@@ -530,7 +530,7 @@ impl ForeignModuleBackend for CudaForeignModuleBackend<'_> {
                     format!("kernel entry point `{kernel}` not found in compiled module"),
                 ))
             }
-            Err(error) => Err(crate::Error::runtime_state_source(OP, error)),
+            Err(error) => Err(crate::cuda::error::runtime_source(OP, error)),
         }
     }
 }

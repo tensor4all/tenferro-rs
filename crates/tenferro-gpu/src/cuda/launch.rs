@@ -79,7 +79,7 @@ impl KernelModules {
                 request.arch = Some(arch.clone());
                 let artifact = guard
                     .compile(&request)
-                    .map_err(|error| crate::Error::runtime_state_source("cuda prepare", error))?;
+                    .map_err(|error| crate::cuda::error::runtime_source("cuda prepare", error))?;
                 artifacts.push((module.name, artifact));
             }
         }
@@ -134,7 +134,7 @@ impl KernelModules {
                 let mut guard = self.runtime.submit();
                 guard
                     .bind(artifact, name)
-                    .map_err(|error| crate::Error::runtime_state_source("cuda bind", error))?
+                    .map_err(|error| crate::cuda::error::runtime_source("cuda bind", error))?
             };
             self.functions.insert(name, function);
         }
@@ -207,7 +207,7 @@ impl KernelModules {
         let mut guard = runtime.submit();
         // SAFETY: forwarded to the caller's contract.
         unsafe { guard.launch(function, config, args) }
-            .map_err(|error| crate::Error::runtime_state_source("cuda launch", error))
+            .map_err(|error| crate::cuda::error::runtime_source("cuda launch", error))
     }
 }
 

@@ -499,7 +499,11 @@ impl SampledEinsumPlan {
             subscripts,
             &shapes,
         )?;
-        let sizes: HashMap<u32, usize> = tree.size_dict.clone();
+        let sizes: HashMap<u32, usize> = tree
+            .size_dict
+            .iter()
+            .map(|(&label, &size)| (label, size))
+            .collect();
         plan::validate(subscripts, &shapes, &sizes, samples)?;
         let pairs = crate::optimize::tree_pairs(&tree);
         let program = plan::plan(subscripts, &sizes, &pairs, samples, options)?;

@@ -51,6 +51,8 @@ jobs:
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v5
+      - name: Refuse build-time ISA flags (AGENTS.md)
+        run: python3 scripts/ci/check_build_env.py --workflow ci.yml --job placement
       - name: Only threadteam (and vendor wrappers) depend on rayon
         uses: EmbarkStudios/cargo-deny-action@v2
         with:
@@ -119,6 +121,9 @@ jobs:
         with:
           prefix-key: v1-rust-ubuntu24
           save-if: ${{ github.ref == 'refs/heads/main' }}
+      - name: Refuse build-time ISA flags (AGENTS.md)
+        if: needs.policy.result == 'success' && needs.policy.outputs.run_rust == 'true'
+        run: python3 scripts/ci/check_build_env.py --workflow ci.yml --job clippy
       - name: Test public Result error documentation audit
         if: needs.policy.result == 'success' && needs.policy.outputs.run_rust == 'true'
         run: python3 scripts/test-check-public-error-docs.py
@@ -204,6 +209,8 @@ jobs:
         with:
           prefix-key: v1-rust-ubuntu24-fftw
           save-if: ${{ github.ref == 'refs/heads/main' }}
+      - name: Refuse build-time ISA flags (AGENTS.md)
+        run: python3 scripts/ci/check_build_env.py --workflow ci.yml --job fftw
       - name: Check FFTW dependencies are opt-in
         run: |
           set -o pipefail
@@ -243,6 +250,9 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends libhdf5-dev python3-h5py
           python3 -c "import h5py; print('h5py', h5py.__version__, 'libhdf5', h5py.version.hdf5_version)"
+      - name: Refuse build-time ISA flags (AGENTS.md)
+        if: needs.policy.result == 'success' && needs.policy.outputs.run_rust == 'true'
+        run: python3 scripts/ci/check_build_env.py --workflow ci.yml --job hdf5-adapter
       - name: Run rustfmt
         if: needs.policy.result == 'success' && needs.policy.outputs.run_rust == 'true'
         run: cargo fmt -p tenferro-hdf5 -- --check
@@ -311,6 +321,9 @@ jobs:
         if: needs.policy.result == 'success' && needs.policy.outputs.run_rust == 'true'
         with:
           tool: cargo-llvm-cov,nextest
+      - name: Refuse build-time ISA flags (AGENTS.md)
+        if: needs.policy.result == 'success' && needs.policy.outputs.run_rust == 'true'
+        run: python3 scripts/ci/check_build_env.py --workflow ci.yml --job coverage
       - name: Run external extension authoring fixture
         if: needs.policy.result == 'success' && needs.policy.outputs.run_rust == 'true'
         run: bash tests/run-extension-authoring-fixture.sh

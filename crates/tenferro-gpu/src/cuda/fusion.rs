@@ -72,10 +72,10 @@ impl PreparedFusion {
                 .collect();
             let artifact = guard
                 .compile(&request)
-                .map_err(|error| crate::Error::runtime_state_source("cuda fusion", error))?;
+                .map_err(|error| crate::cuda::error::runtime_source("cuda fusion", error))?;
             let function = guard
                 .bind(&artifact, FUSION_ENTRY)
-                .map_err(|error| crate::Error::runtime_state_source("cuda fusion bind", error))?;
+                .map_err(|error| crate::cuda::error::runtime_source("cuda fusion bind", error))?;
             (artifact, function)
         };
         Ok(PreparedFusion {
@@ -183,7 +183,7 @@ impl PreparedFusion {
                     LaunchConfig::new(plan.grid[0], plan.block[0]),
                     &args,
                 )
-                .map_err(|error| crate::Error::runtime_state_source("cuda fusion", error))
+                .map_err(|error| crate::cuda::error::runtime_source("cuda fusion", error))
         }?;
         Ok(plan)
     }

@@ -48,7 +48,9 @@ crates/tenferro-gpu/src/cuda/
     dispatch.rs            typed catalogue planning and argument marshalling
     launch.rs              NVRTC artifacts, bound functions and launches
     structural.rs          engine structural/read/write operations
-                           (structural/activation.rs: fused activations)
+                           (structural/activation.rs: fused activations;
+                            structural/fast_kernels.rs: specialized single-axis index_select
+                            and by-value scalar axpby)
     fusion.rs              fused elementwise catalogue integration
     cutensor.rs            cuTENSOR contraction and permutation integration
     vendor.rs              cuBLAS integration (GEMM, strided-batched GEMM, BLAS-1 dot)
@@ -289,6 +291,34 @@ The by-value materialization allocates its destination uninitialised: both
 entries write every destination element, so a zero fill would be a full extra
 pass. The wide (device-geometry) path still allocates zeroed.
 
+### Specialized single-axis `gather` and by-value `axpby` (#3109, #3108)
+
+`cuda/structural/fast_kernels.rs` compiles one fixed-capacity NVRTC module on top
+of `t4a_cuda_kernels::source::ABI_HEADER` with `--fmad=false` and caches its four
+bound entry points on `CudaEngine` for the engine's lifetime:
+
+- **Single-axis `gather` (`index_select`, #3109)**: after `coalesce_gather_view`
+  merges contiguous free window axes and `plan_gather` validates shapes and
+  allocation spans, `select_index_select_geometry` recognizes a single collapsed
+  and indexed axis with compact batch indices flattening to `0..K` and 0, 1, or 2
+  window axes outside the batch block (`[inner, K, outer]`). `inner == 1`
+  (including rank-2 `gather_axis0`) launches `t4a_tenferro_index_select_axis0`
+  with a 2D `(k, o)` grid where each thread loads its clamped index once and
+  streams coalesced writes along `k`; `inner > 1` launches
+  `t4a_tenferro_index_select_inner` with a 3D `(i, k, o)` grid for contiguous
+  inner copies. Both overwrite an uninitialised destination (`alloc_uninit_tensor_bytes`),
+  avoiding the zero-fill pass. Every other gather configuration falls back to the
+  catalogue's `t4a_cuda_gather`.
+- **By-value `axpby` (#3108)**: `axpby_read_into_accum` passes `alpha` and `beta`
+  by value in a 48-byte `#[repr(C)]` kernel argument struct, eliminating the
+  per-call host-to-device coefficient upload for both contiguous and strided
+  updates. After `coalesce_strided_pair`, contiguous spans (including offset
+  compact views) run `t4a_tenferro_axpby_flat` with 128-bit vectorized
+  loads/stores (`Vec2F64` / `Vec4F32`) when 16-byte aligned and scalar handling
+  for unaligned offsets or tail elements; non-contiguous layouts validated by
+  `plan_combined_strided` run `t4a_tenferro_axpby_strided` with narrow 32-bit
+  coordinate decoding when `len <= i32::MAX`.
+
 A coalesced view of rank 9 or more is materialized by `cutensorPermute`
 (`cuda/cutensor.rs::permute`). The route was introduced when 8 was the
 catalogue's by-value limit and such a view had only `MaterializeStrided`'s
@@ -429,7 +459,12 @@ requested, a `0` attribute or query error fails runtime open with
   on free (`try_merge_blocks`), with no hand-tuned caps or thresholds.
 - On out-of-memory, `CachingAllocator` synchronizes pending cross-stream events,
   unmaps free pages (`release_cached_blocks`), and retries once before returning
-  `Error::OutOfMemory`.
+  `Error::OutOfMemory`. tenferro-gpu maps that error, wherever it wraps a
+  `t4a-cuda-runtime` failure (`cuda::error::runtime_source`), to
+  `tenferro_tensor::Error::OutOfMemory` with `kind() == ErrorKind::OutOfMemory`
+  and `requested_bytes()`, keeping the t4a error as its source (#3126). Callers
+  can recover from OOM without depending on `t4a-cuda-runtime`; `Backpressure`
+  and every other t4a failure stay `ErrorKind::RuntimeState`.
 - `CudaRuntime::trim_pool(0)` forwards to `CachingAllocator::empty_cache()` so
   callers can explicitly return cached pages to the driver; non-zero
   `keep_bytes` is rejected with `CudaDeviceError::Initialization` (wrapping

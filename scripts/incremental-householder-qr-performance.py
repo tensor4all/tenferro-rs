@@ -16,6 +16,9 @@ import time
 from dataclasses import dataclass
 from pathlib import Path
 
+sys.path.insert(0, str(Path(__file__).resolve().parent / "ci"))
+from check_build_env import require_clean_env  # noqa: E402
+
 SCHEMA = "tenferro.incremental-householder-qr-performance.v1"
 ALGORITHMS = ("compact", "bcgs2", "full-qr")
 BACKENDS = ("faer", "cuda")
@@ -700,6 +703,7 @@ def self_test() -> None:
 
 
 def main() -> int:
+    require_clean_env("incremental-householder-qr-performance.py")
     args = parse_args()
     backends = args.backend or list(BACKENDS)
     root = Path(__file__).resolve().parents[1]
