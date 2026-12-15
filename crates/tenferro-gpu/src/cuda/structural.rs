@@ -362,14 +362,31 @@ impl IndexOperand<'_> {
             }
         }
     }
-}
 
-/// One operand of the strided-update family: the allocation it touches and its layout.
-struct StridedOperand<'v> {
-    storage: &'v CudaStorage,
-    dtype: DType,
-    layout: Layout,
-    len: i64,
+    /// The backing allocation and checked nonnegative element offset for kernels that take an
+    /// explicit element offset directly instead of rebasing the pointer inside a raw scope.
+    fn buffer_and_offset(
+        &self,
+        op: &'static str,
+    ) -> crate::Result<(&t4a_cuda_runtime::Buffer, i64, i64)> {
+        match self {
+            Self::Tensor { tensor } => {
+                let buffer = device_tensor_allocation(tensor.tensor(), op)?;
+                let alloc_len = count_i64(tensor.shape(), op)?;
+                Ok((buffer, 0, alloc_len))
+            }
+            Self::Compact { region } => {
+                if region.offset < 0 {
+                    return Err(crate::Error::invalid_argument(
+                        op,
+                        "indices",
+                        "the view offset is negative",
+                    ));
+                }
+                Ok((region.storage.allocation(), region.offset, region.len(op)?))
+            }
+        }
+    }
 }
 
 /// The device region a read view names, or a typed refusal for a host view.
@@ -1434,24 +1451,6 @@ impl CudaEngine {
             ));
         }
         Ok(storage)
-    }
-
-    /// The allocation and layout one operand names, resolved through the native read boundary.
-    ///
-    /// An owned tensor is the compact, offset-zero region of its allocation; a borrowed view is
-    /// the region it names. Both acceptance and geometry come from [`Self::read_region`].
-    fn read_operand<'v>(
-        &self,
-        input: &'v TensorRead<'v>,
-        op: &'static str,
-    ) -> crate::Result<StridedOperand<'v>> {
-        let region = self.read_region(input, op)?;
-        Ok(StridedOperand {
-            storage: region.storage,
-            dtype: region.dtype,
-            layout: region.layout(op)?,
-            len: region.len(op)?,
-        })
     }
 
     /// Materialize the region `view` names into a compact tensor of this runtime.
@@ -3930,6 +3929,9 @@ use t4a_cuda_kernels::StridedBinaryOp;
 #[path = "structural/elementwise_region.rs"]
 pub(super) mod elementwise_region;
 
+#[path = "structural/fast_kernels.rs"]
+pub(super) mod fast_kernels;
+
 #[cfg(test)]
 #[path = "structural/tests.rs"]
 mod tests;
@@ -5943,30 +5945,33 @@ impl tenferro_tensor::TensorIndexing for CudaEngine {
         } else {
             coalesce_gather_view(&region.extents, &region.strides, config)
         };
-        let (launch_extents, launch_strides, launch_plan, launch_out_shape) = match merged {
-            Some((extents, strides, merged_config)) => {
-                let rank = u32::try_from(extents.len())
-                    .map_err(|_| crate::Error::unsupported(OP, "the rank exceeds the ABI's int"))?;
-                let merged_plan = gather_plan(&merged_config, rank);
-                let merged_out = gather_shape(indices_shape, &merged_plan, &merged_config)?;
-                // Drops remove extent-one axes and merges fold an extent into the run's head, so
-                // the output holds as many elements as before. The planner's span check alone
-                // would accept a smaller merged output and leave the rest of it unwritten.
-                if merged_out.iter().product::<usize>() != out_shape.iter().product::<usize>() {
-                    return Err(crate::Error::runtime_state(
-                        OP,
-                        "the merged gather view names a different element count",
-                    ));
+        let (launch_extents, launch_strides, launch_plan, launch_out_shape, launch_config) =
+            match merged {
+                Some((extents, strides, merged_config)) => {
+                    let rank = u32::try_from(extents.len()).map_err(|_| {
+                        crate::Error::unsupported(OP, "the rank exceeds the ABI's int")
+                    })?;
+                    let merged_plan = gather_plan(&merged_config, rank);
+                    let merged_out = gather_shape(indices_shape, &merged_plan, &merged_config)?;
+                    // Drops remove extent-one axes and merges fold an extent into the run's head, so
+                    // the output holds as many elements as before. The planner's span check alone
+                    // would accept a smaller merged output and leave the rest of it unwritten.
+                    if merged_out.iter().product::<usize>() != out_shape.iter().product::<usize>() {
+                        return Err(crate::Error::runtime_state(
+                            OP,
+                            "the merged gather view names a different element count",
+                        ));
+                    }
+                    (extents, strides, merged_plan, merged_out, merged_config)
                 }
-                (extents, strides, merged_plan, merged_out)
-            }
-            None => (
-                region.extents.clone(),
-                region.strides.clone(),
-                plan.clone(),
-                out_shape.clone(),
-            ),
-        };
+                None => (
+                    region.extents.clone(),
+                    region.strides.clone(),
+                    plan.clone(),
+                    out_shape.clone(),
+                    config.clone(),
+                ),
+            };
         if launch_extents.len() > t4a_cuda_kernels::MAX_RANK
             || launch_out_shape.len() > t4a_cuda_kernels::MAX_RANK
             || indices_shape.len() > t4a_cuda_kernels::MAX_RANK
@@ -6028,6 +6033,48 @@ impl tenferro_tensor::TensorIndexing for CudaEngine {
         .map_err(|error| crate::Error::runtime_state_source(OP, error))?;
         let indices = self.index_operand(&start_indices, OP)?;
         self.validate_exact_indices(&indices, OP)?;
+        if out_len > 0 {
+            if let Some(geometry) = fast_kernels::select_index_select_geometry(
+                &launch_extents,
+                &launch_strides,
+                region.offset,
+                &launch_config,
+                indices_shape,
+            ) {
+                if let Some(fast_launch) = fast_kernels::plan_index_select_launch(geometry) {
+                    let (indices_buffer, indices_offset, indices_alloc_len) =
+                        indices.buffer_and_offset(OP)?;
+                    fast_kernels::validate_flat_span(
+                        indices_offset,
+                        geometry.index_count,
+                        indices_alloc_len,
+                        OP,
+                    )?;
+                    let output = alloc_uninit_tensor_bytes(self.runtime(), dtype, &out_shape)?;
+                    self.fast_kernels.borrow_mut().launch_index_select(
+                        self.runtime(),
+                        kernel,
+                        index_kernel,
+                        geometry,
+                        fast_launch,
+                        &output,
+                        region.storage.allocation(),
+                        indices_buffer,
+                        indices_offset,
+                        OP,
+                    )?;
+                    self.note_fast_index_select();
+                    // INVARIANT: `plan_gather` validated `out_len == inner * index_count * outer`
+                    // and the specialized `index_select` launch writes every destination element
+                    // `(i, k, o)` in `0..inner x 0..index_count x 0..outer` on this stream.
+                    // SAFETY: the launch admitted above overwrites all `out_len` elements on this
+                    // stream before `output` can be observed.
+                    let output = unsafe { output.assume_init() };
+                    self.release_completed_staging();
+                    return tensor_from_buffer(self.runtime(), dtype, &out_shape, output);
+                }
+            }
+        }
         let output = alloc_tensor(self.runtime(), dtype, &out_shape)?;
         let indices_pointer = indices.pointer(OP)?;
         let mut dispatcher = self.dispatcher(&[Entry::Gather])?;
@@ -7871,35 +7918,46 @@ impl tenferro_tensor::Engine for CudaEngine {
         const OP: &str = "axpby_read_into_accum";
         tenferro_tensor::backend::validate_axpby_read_into_accum(alpha, &x, beta, &y)?;
         // Both operands keep their own layout: the update kernel addresses a strided region of a
-        // larger allocation, which is how a Krylov loop hands it a basis slice.
+        // larger allocation, which is how a Krylov loop hands it a basis slice. Passing `alpha`
+        // and `beta` by value in the kernel argument block avoids a per-call host-to-device
+        // coefficient upload on both the flat contiguous path and the strided path (#3108).
         let destination_read = y.as_read();
-        let source = self.read_operand(&x, OP)?;
-        let destination = self.read_operand(&destination_read, OP)?;
+        let source = self.read_region(&x, OP)?;
+        let destination = self.read_region(&destination_read, OP)?;
         let dtype = destination.dtype;
         let kernel = kernel_dtype(dtype, OP)?;
-        // The coefficients are two elements of `dtype` in one device buffer.
-        let coefficients = self
-            .runtime()
-            .upload_bytes(&coefficient_bytes(alpha, beta, dtype)?)
-            .map_err(|error| crate::Error::runtime_state_source(OP, error))?;
-        let mut dispatcher = self.dispatcher(&[Entry::CombinedStrided])?;
-        dispatcher.combined_strided(
-            t4a_cuda_kernels::StridedOp::Axpby,
+        let len = count_i64(&destination.shape, OP)?;
+        if len == 0 {
+            return Ok(());
+        }
+        let scalars = fast_kernels::AxpbyScalars::from_scalars(alpha, beta, dtype, OP)?;
+        let (merged_extents, merged_x_strides, merged_y_strides) =
+            coalesce_strided_pair(&destination.extents, &source.strides, &destination.strides);
+        let route = fast_kernels::plan_axpby_route(
+            &merged_extents,
+            &merged_x_strides,
+            source.offset,
+            source.len(OP)?,
+            &merged_y_strides,
+            destination.offset,
+            destination.len(OP)?,
             kernel,
-            &destination.layout,
-            destination.len,
-            &source.layout,
-            source.len,
-            // `AXPBY` may run in place on `b`: the ABI allows it exactly when the two layouts
-            // are identical, which they are here.
-            &destination.layout,
-            destination.len,
+            len,
+            OP,
+        )?;
+        self.fast_kernels.borrow_mut().launch_axpby(
+            self.runtime(),
+            kernel,
+            &scalars,
+            &route,
             destination.storage.allocation(),
             source.storage.allocation(),
-            destination.storage.allocation(),
-            &coefficients,
+            OP,
         )?;
-        self.release_completed_staging();
+        match route {
+            fast_kernels::AxpbyRoute::Flat { .. } => self.note_fast_axpby_flat(),
+            fast_kernels::AxpbyRoute::Strided(_) => self.note_fast_axpby_strided(),
+        }
         Ok(())
     }
 }
@@ -9172,51 +9230,4 @@ impl CudaEngine {
         )?;
         Ok(output)
     }
-}
-
-/// The two `AXPBY` coefficients as the destination dtype's bytes.
-fn coefficient_bytes(
-    alpha: tenferro_tensor::ContractionScalar,
-    beta: tenferro_tensor::ContractionScalar,
-    dtype: DType,
-) -> crate::Result<Vec<u8>> {
-    const OP: &str = "axpby_read_into_accum";
-    let element_size = match dtype {
-        DType::F32 | DType::I32 => 4,
-        DType::F64 | DType::I64 | DType::C32 => 8,
-        DType::C64 => 16,
-        DType::Bool => 1,
-        other => {
-            return Err(crate::Error::unsupported(
-                OP,
-                format!("no fused update for {other:?}"),
-            ))
-        }
-    };
-    let mut bytes = Vec::with_capacity(2 * element_size);
-    for value in [alpha, beta] {
-        match (dtype, value) {
-            (DType::F32, tenferro_tensor::ContractionScalar::F32(value)) => {
-                bytes.extend_from_slice(&value.to_ne_bytes());
-            }
-            (DType::F64, tenferro_tensor::ContractionScalar::F64(value)) => {
-                bytes.extend_from_slice(&value.to_ne_bytes());
-            }
-            (DType::C32, tenferro_tensor::ContractionScalar::C32(value)) => {
-                bytes.extend_from_slice(&value.re.to_ne_bytes());
-                bytes.extend_from_slice(&value.im.to_ne_bytes());
-            }
-            (DType::C64, tenferro_tensor::ContractionScalar::C64(value)) => {
-                bytes.extend_from_slice(&value.re.to_ne_bytes());
-                bytes.extend_from_slice(&value.im.to_ne_bytes());
-            }
-            (other, _) => {
-                return Err(crate::Error::unsupported(
-                    OP,
-                    format!("no fused update for {other:?}"),
-                ))
-            }
-        }
-    }
-    Ok(bytes)
 }
