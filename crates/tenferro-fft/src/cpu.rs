@@ -1404,6 +1404,27 @@ fn scale_for<T: Float + FromPrimitive>(
     })
 }
 
+/// Fewest elements a lane-scratch request asks the pool for.
+///
+/// `BufferPool` drops one-element buffers on release on purpose (#2759), so
+/// scratch of exactly one element, which length-one transforms need, would be
+/// allocated again on every call (#3120).
+const MIN_LANE_SCRATCH_LEN: usize = 2;
+
+/// Check out empty lane scratch with capacity for at least `len` elements, in an
+/// allocation that the pool retains on release.
+fn lane_scratch<T: PoolScalar>(buffers: &mut BufferPool, len: usize) -> Vec<T> {
+    buffers.acquire_with_capacity(len.max(MIN_LANE_SCRATCH_LEN))
+}
+
+/// Check out exactly `len` zeroed lane-scratch elements, in an allocation that
+/// the pool retains on release.
+fn zeroed_lane_scratch<T: PoolScalar>(buffers: &mut BufferPool, len: usize) -> Vec<T> {
+    let mut scratch = buffers.acquire_zeroed(len.max(MIN_LANE_SCRATCH_LEN));
+    scratch.truncate(len);
+    scratch
+}
+
 #[derive(Debug)]
 pub(crate) struct LaneLayout {
     stride: usize,

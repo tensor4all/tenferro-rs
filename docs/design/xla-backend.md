@@ -93,8 +93,12 @@ contracts: `Compare`, `Select`, `Maximum`, `Minimum`, `Clamp`, `Sign`, and
 complex-oriented `Conj`. `Erf` and `Erfc` are rejected with an explicit
 `UnsupportedOp` until the emitter produces the CHLO ops `chlo.erf`/`chlo.erfc`,
 and `Xlogy` is rejected explicitly until `Compare`/`Select` lowering lands. The composites built on
-`Compare`/`Select` (`sigmoid`, `softplus`, the softmax family) are outside
-Phase 1 for the same reason as those primitives.
+`Compare`/`Select` (the softmax family) are outside
+Phase 1 for the same reason as those primitives. The activation semantic ops
+lower directly: `Sigmoid` to `stablehlo.logistic`, `Silu` to `x * logistic(x)`
+and `GeluTanh` to its `tanh` formula with splat constants. `Gelu` (needs
+`chlo.erf`) and `Softplus` (its stable form needs `Maximum` or
+`Compare`/`Select`) are rejected with an explicit `UnsupportedOp`.
 
 ## Shape and Layout
 

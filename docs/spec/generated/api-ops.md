@@ -602,7 +602,7 @@ Logistic sigmoid.
 - Options: none
 - Output: `V`
 - Dtypes: f32 or f64.
-- Layout: Composed from core primitives inside the engine; operands are read through `TensorRead` and intermediates are engine allocations. A fused engine kernel is used when the engine offers one.
+- Layout: One core semantic op: executes on the engine through `TensorAnalytic::activation_read`, which reads the operand through `TensorRead` and returns one engine-allocated output.
 - Errors: `Validation`, `Unsupported`
 - Omissions: none
 
@@ -613,7 +613,7 @@ SiLU (`x * sigmoid(x)`).
 - Options: none
 - Output: `V`
 - Dtypes: f32 or f64.
-- Layout: Composed from core primitives inside the engine; operands are read through `TensorRead` and intermediates are engine allocations. A fused engine kernel is used when the engine offers one.
+- Layout: One core semantic op: executes on the engine through `TensorAnalytic::activation_read`, which reads the operand through `TensorRead` and returns one engine-allocated output.
 - Errors: `Validation`, `Unsupported`
 - Omissions: none
 
@@ -624,7 +624,7 @@ Softplus `log(1 + exp(x))`.
 - Options: none
 - Output: `V`
 - Dtypes: f32 or f64.
-- Layout: Composed from core primitives inside the engine; operands are read through `TensorRead` and intermediates are engine allocations. A fused engine kernel is used when the engine offers one.
+- Layout: One core semantic op: executes on the engine through `TensorAnalytic::activation_read`, which reads the operand through `TensorRead` and returns one engine-allocated output.
 - Errors: `Validation`, `Unsupported`
 - Omissions: none
 
@@ -635,7 +635,7 @@ GELU with the exact error function.
 - Options: none
 - Output: `V`
 - Dtypes: f32 or f64.
-- Layout: Composed from core primitives inside the engine; operands are read through `TensorRead` and intermediates are engine allocations. A fused engine kernel is used when the engine offers one.
+- Layout: One core semantic op: executes on the engine through `TensorAnalytic::activation_read`, which reads the operand through `TensorRead` and returns one engine-allocated output.
 - Errors: `Validation`, `Unsupported`
 - Omissions: none
 
@@ -646,7 +646,7 @@ GELU with the tanh approximation.
 - Options: none
 - Output: `V`
 - Dtypes: f32 or f64.
-- Layout: Composed from core primitives inside the engine; operands are read through `TensorRead` and intermediates are engine allocations. A fused engine kernel is used when the engine offers one.
+- Layout: One core semantic op: executes on the engine through `TensorAnalytic::activation_read`, which reads the operand through `TensorRead` and returns one engine-allocated output.
 - Errors: `Validation`, `Unsupported`
 - Omissions: none
 

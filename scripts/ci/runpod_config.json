@@ -8,7 +8,6 @@
     {
       "name": "cost-preferred",
       "gpu_type_ids": [
-        "NVIDIA RTX A2000",
         "NVIDIA GeForce RTX 3070",
         "NVIDIA GeForce RTX 3080",
         "NVIDIA GeForce RTX 3080 Ti",

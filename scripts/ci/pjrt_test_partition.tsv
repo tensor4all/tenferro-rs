@@ -46,6 +46,7 @@ host	tenferro-xla::integration	stablehlo_lowering::equal_extent_batched_dot_gene
 host	tenferro-xla::integration	stablehlo_lowering::lowers_concrete_nary_einsum_via_standard_ops
 host	tenferro-xla::integration	stablehlo_lowering::lowers_elementwise_reduce_and_static_shapes
 host	tenferro-xla::integration	stablehlo_lowering::lowers_empty_output_program_to_unit_return
+host	tenferro-xla::integration	stablehlo_lowering::lowers_sigmoid_silu_and_gelu_tanh_as_single_semantic_ops
 host	tenferro-xla::integration	stablehlo_lowering::lowers_f32_scalar_constant
 host	tenferro-xla::integration	stablehlo_lowering::lowers_multi_output_program_and_special_scalar_constants
 host	tenferro-xla::integration	stablehlo_lowering::lowers_phase_one_real_elementwise_ops
@@ -60,6 +61,7 @@ host	tenferro-xla::integration	unsupported::rejects_dynamic_upper_bound_extents
 host	tenferro-xla::integration	unsupported::rejects_extension_without_standard_op_lowering
 host	tenferro-xla::integration	unsupported::rejects_i64_dtype_before_emitting_mlir
 host	tenferro-xla::integration	unsupported::rejects_unsupported_static_op
+host	tenferro-xla::integration	unsupported::rejects_softplus_and_gelu_explicitly
 external-tool	tenferro-xla::integration	xla_tool_execution::generated_stablehlo_executes_with_xla_run_hlo_module_when_configured
 external-tool	tenferro-xla::integration	xla_tool_execution::nary_einsum_extension_stablehlo_executes_with_xla_run_hlo_module_when_configured
 external-tool	tenferro-xla::integration	xla_tool_execution::phase_one_elementwise_stablehlo_executes_with_xla_run_hlo_module_when_configured

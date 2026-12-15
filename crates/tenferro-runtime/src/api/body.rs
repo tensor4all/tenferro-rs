@@ -259,22 +259,22 @@ fn scale_by_scalar(a: R<'_>, scalar: Tensor, e: &mut dyn Engine) -> Result<Tenso
 }
 
 macro_rules! activation {
-    ($($name:ident => $op:ident, $composite:ident;)*) => {$(
+    ($($name:ident => $op:ident;)*) => {$(
+        /// The activation as one semantic op: the backend's per-op kernel, the same
+        /// implementation eager and traced programs reach.
         pub(crate) fn $name(a: R<'_>, e: &mut dyn Engine) -> Result<Tensor> {
-            if let Some(out) = e.fused_activation_read(ActivationOp::$op, a.clone())? {
-                return Ok(out);
-            }
-            run_session_composite(e, |ops| composite::$composite(ops, &input(a)))
+            composite::require_activation_dtype(ActivationOp::$op, a.dtype())?;
+            e.activation_read(ActivationOp::$op, a)
         }
     )*};
 }
 
 activation! {
-    sigmoid => Sigmoid, sigmoid;
-    silu => Silu, silu;
-    softplus => Softplus, softplus;
-    gelu => Gelu, gelu;
-    gelu_tanh => GeluTanh, gelu_tanh;
+    sigmoid => Sigmoid;
+    silu => Silu;
+    softplus => Softplus;
+    gelu => Gelu;
+    gelu_tanh => GeluTanh;
 }
 
 pub(crate) fn softmax(a: R<'_>, axis: usize, e: &mut dyn Engine) -> Result<Tensor> {

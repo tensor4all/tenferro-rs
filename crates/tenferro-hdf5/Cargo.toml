@@ -52,6 +52,10 @@ name = "allocations"
 required-features = ["hdf5"]
 
 [[test]]
+name = "hyperslab"
+required-features = ["hdf5"]
+
+[[test]]
 name = "interop"
 required-features = ["hdf5"]
 

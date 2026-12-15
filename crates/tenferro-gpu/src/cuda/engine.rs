@@ -100,6 +100,9 @@ pub struct CudaEngine {
     /// `FusedRegionKernels` for the ownership and capacity contract.
     pub(crate) fused_regions:
         std::cell::RefCell<super::structural::elementwise_region::FusedRegionKernels>,
+    /// Specialized single-axis `index_select` (#3109) and by-value `axpby` (#3108) kernels
+    /// compiled once per engine; see `FastKernels` for the ownership and fixed-capacity contract.
+    pub(crate) fast_kernels: std::cell::RefCell<super::structural::fast_kernels::FastKernels>,
     /// Host scalars uploaded once and kept for the scalar-operand hooks (#2701); see
     /// `DeviceScalars` for the ownership and capacity contract.
     pub(crate) device_scalars: super::structural::device_scalars::DeviceScalars,
@@ -131,6 +134,12 @@ pub struct CudaEngine {
     /// A routed view falls back only when the library or its plan is unavailable, and both
     /// providers write the whole destination; the counter keeps that visible instead of silent.
     vendor_permutation_fallbacks: std::cell::Cell<u64>,
+    /// How many single-axis gathers ran through the specialized `index_select` fast path (#3109).
+    fast_index_selects: std::cell::Cell<u64>,
+    /// How many contiguous `axpby_read_into_accum` calls ran through the flat by-value kernel (#3108).
+    fast_axpby_flat: std::cell::Cell<u64>,
+    /// How many strided `axpby_read_into_accum` calls ran through the strided by-value kernel (#3108).
+    fast_axpby_strided: std::cell::Cell<u64>,
     // `!Sync` explicitly rather than by inheritance from the runtime's auto traits.
     _not_sync: PhantomData<std::cell::Cell<()>>,
 }
@@ -177,6 +186,7 @@ impl CudaEngine {
             prepared: std::cell::RefCell::new(super::dispatch::PreparedDispatchers::default()),
             fused_activations: std::cell::RefCell::default(),
             fused_regions: std::cell::RefCell::default(),
+            fast_kernels: std::cell::RefCell::default(),
             device_scalars: Default::default(),
             pending_runs: Vec::new(),
             broken: false,
@@ -184,6 +194,9 @@ impl CudaEngine {
             tiled_transposes: std::cell::Cell::new(0),
             vendor_permutations: std::cell::Cell::new(0),
             vendor_permutation_fallbacks: std::cell::Cell::new(0),
+            fast_index_selects: std::cell::Cell::new(0),
+            fast_axpby_flat: std::cell::Cell::new(0),
+            fast_axpby_strided: std::cell::Cell::new(0),
             _not_sync: PhantomData,
         })
     }
@@ -332,6 +345,41 @@ impl CudaEngine {
     pub(crate) fn note_vendor_permutation_fallback(&self) {
         self.vendor_permutation_fallbacks
             .set(self.vendor_permutation_fallbacks.get() + 1);
+    }
+
+    /// How many gathers ran through the specialized `index_select` fast path (#3109).
+    #[cfg(test)]
+    pub(crate) fn fast_index_selects(&self) -> u64 {
+        self.fast_index_selects.get()
+    }
+
+    /// Record one specialized `index_select` launch.
+    pub(crate) fn note_fast_index_select(&self) {
+        self.fast_index_selects
+            .set(self.fast_index_selects.get() + 1);
+    }
+
+    /// How many `axpby_read_into_accum` calls ran through the flat by-value kernel (#3108).
+    #[cfg(test)]
+    pub(crate) fn fast_axpby_flat(&self) -> u64 {
+        self.fast_axpby_flat.get()
+    }
+
+    /// Record one flat by-value `axpby` launch.
+    pub(crate) fn note_fast_axpby_flat(&self) {
+        self.fast_axpby_flat.set(self.fast_axpby_flat.get() + 1);
+    }
+
+    /// How many `axpby_read_into_accum` calls ran through the strided by-value kernel (#3108).
+    #[cfg(test)]
+    pub(crate) fn fast_axpby_strided(&self) -> u64 {
+        self.fast_axpby_strided.get()
+    }
+
+    /// Record one strided by-value `axpby` launch.
+    pub(crate) fn note_fast_axpby_strided(&self) {
+        self.fast_axpby_strided
+            .set(self.fast_axpby_strided.get() + 1);
     }
 
     /// Refuse numerical submission on an engine the runtime marked broken.

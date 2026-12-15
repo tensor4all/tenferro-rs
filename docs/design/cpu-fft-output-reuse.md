@@ -70,7 +70,9 @@ type. The eager and traced layers keep their existing allocating contract.
 owned dtype-erased `Tensor` input and destination in plain host storage,
 repeated `_into` calls make zero Rust heap allocations after the request, provider plans and engine working
 buffers are warm and remain retained. This includes C2C, full/one-sided R2C,
-C2R, both scalar widths, and multi-axis requests. Changing the request or
+C2R, both scalar widths, and multi-axis requests. It also includes length-one
+transforms: `BufferPool` drops one-element buffers on release (#2759), so lane
+scratch asks the pool for at least two elements (#3120). Changing the request or
 thread budget, clearing a cache/pool, or evicting its working set requires
 warming again. Cache and pool limits remain effective; there is no unbounded
 or global scratch cache. Noncompact inputs keep the documented same-placement

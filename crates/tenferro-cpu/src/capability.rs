@@ -347,6 +347,26 @@ const CPU_CAPABILITIES: &[OperationCapability] = &[
     #[cfg(feature = "dtype-f64")]
     same_dtype(PrimitiveOpKind::Xlogy, DType::F64, N),
     #[cfg(feature = "dtype-f32")]
+    same_dtype(PrimitiveOpKind::Sigmoid, DType::F32, N),
+    #[cfg(feature = "dtype-f64")]
+    same_dtype(PrimitiveOpKind::Sigmoid, DType::F64, N),
+    #[cfg(feature = "dtype-f32")]
+    same_dtype(PrimitiveOpKind::Silu, DType::F32, N),
+    #[cfg(feature = "dtype-f64")]
+    same_dtype(PrimitiveOpKind::Silu, DType::F64, N),
+    #[cfg(feature = "dtype-f32")]
+    same_dtype(PrimitiveOpKind::Softplus, DType::F32, N),
+    #[cfg(feature = "dtype-f64")]
+    same_dtype(PrimitiveOpKind::Softplus, DType::F64, N),
+    #[cfg(feature = "dtype-f32")]
+    same_dtype(PrimitiveOpKind::Gelu, DType::F32, N),
+    #[cfg(feature = "dtype-f64")]
+    same_dtype(PrimitiveOpKind::Gelu, DType::F64, N),
+    #[cfg(feature = "dtype-f32")]
+    same_dtype(PrimitiveOpKind::GeluTanh, DType::F32, N),
+    #[cfg(feature = "dtype-f64")]
+    same_dtype(PrimitiveOpKind::GeluTanh, DType::F64, N),
+    #[cfg(feature = "dtype-f32")]
     same_dtype(PrimitiveOpKind::ReduceSum, DType::F32, N),
     #[cfg(feature = "dtype-f64")]
     same_dtype(PrimitiveOpKind::ReduceSum, DType::F64, N),

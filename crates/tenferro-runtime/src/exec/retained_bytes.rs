@@ -160,6 +160,11 @@ fn exec_op_retained_bytes(op: &ExecOp) -> Option<usize> {
         | ExecOp::Erf
         | ExecOp::Erfc
         | ExecOp::Xlogy
+        | ExecOp::Sigmoid
+        | ExecOp::Silu
+        | ExecOp::Softplus
+        | ExecOp::Gelu
+        | ExecOp::GeluTanh
         | ExecOp::DynamicUpdateSlice
         | ExecOp::Concatenate { .. }
         | ExecOp::ShapeOf { .. }
