@@ -35,31 +35,52 @@ def provenance(args: argparse.Namespace) -> str:
     return f"archive key {key}, checkout revision {revision}"
 
 
-def validate_inventory(
-    inventory: dict,
-    partition: dict[tuple[str, str], str],
-    source: str = "archive key unknown, checkout revision unknown",
-) -> None:
-    actual = {
+def inventory_tests(inventory: dict) -> set[tuple[str, str]]:
+    return {
         (binary, name)
         for binary, suite in inventory["rust-suites"].items()
         for name in suite["testcases"]
     }
-    expected = set(partition)
-    if actual != expected:
-        added = sorted(actual - expected)
-        removed = sorted(expected - actual)
-        raise ValueError(
-            f"GPU test inventory changed; audit test bodies/helpers and update the partition. "
-            f"Unclassified: {added}; absent: {removed} ({source})"
-        )
+
+
+def validate_inventory(
+    inventory: dict,
+    partition: dict[tuple[str, str], str],
+    source: str = "archive key unknown, checkout revision unknown",
+) -> tuple[dict[tuple[str, str], str], list[str]]:
+    """Reconcile the table with the archive's inventory; return it and the warnings.
+
+    A test the table does not list runs on the device (nothing is skipped, and the
+    device-open record of that run classifies it); a listed test the archive lacks is
+    dropped. Neither stops the gate (#3166): the table follows the record, regenerated
+    by gpu_partition_record.py, not the other way round.
+    """
+    actual = inventory_tests(inventory)
     if not actual or len(actual) != inventory["test-count"]:
         raise ValueError("empty or inconsistent nextest inventory")
+    added = sorted(actual - set(partition))
+    removed = sorted(set(partition) - actual)
+    reconciled = {key: lane for key, lane in partition.items() if key in actual}
+    reconciled.update(dict.fromkeys(added, "gpu"))
+    warnings = [
+        f"unclassified test runs in the gpu lane: {binary} {name} ({source}); "
+        f"regenerate the table with scripts/ci/gpu_partition_record.py"
+        for binary, name in added
+    ] + [
+        f"partition row absent from the archive, dropped: {binary} {name} ({source})"
+        for binary, name in removed
+    ]
+    return reconciled, warnings
+
+
+def record_paths(record_dir: Path, kind: str, lane: str) -> tuple[Path, Path]:
+    """The inventory and the device-open record one lane's run leaves in `record_dir`."""
+    return record_dir / f"{kind}-inventory.json", record_dir / f"{kind}-{lane}-opens.tsv"
 
 
 def filter_expression(partition: dict[tuple[str, str], str], lane: str) -> str:
-    # The inventory was checked first: the complement is exhaustive, not a
-    # default classification for unknown/new tests. Keep host argv bounded.
+    # validate_inventory reconciled the table with the inventory first (new tests
+    # are `gpu`), so the complement is exhaustive. Keep host argv bounded.
     selected = collections.defaultdict(list)
     for (binary, name), assigned in sorted(partition.items()):
         include = assigned != "host" if lane == "host" else assigned == lane
@@ -101,6 +122,12 @@ def main() -> int:
         default="",
         help="Commit the archive binaries were built from",
     )
+    parser.add_argument(
+        "--record-dir",
+        type=Path,
+        default=os.environ.get("TENFERRO_DEVICE_RECORD_DIR") or None,
+        help="Write the inventory and the per-test device-open record here (#3166)",
+    )
     args = parser.parse_args()
     partition = read_partition(Path(__file__).with_name(f"{args.kind}_test_partition.tsv"))
     with tempfile.TemporaryDirectory(prefix="tenferro-tests-") as temporary:
@@ -121,14 +148,25 @@ def main() -> int:
             "cargo", "nextest", "list", *reuse, "--message-format", "json",
         ], check=True, capture_output=True, text=True)
         source = provenance(args)
-        validate_inventory(json.loads(listed.stdout), partition, source)
+        partition, warnings = validate_inventory(json.loads(listed.stdout), partition, source)
+        for warning in warnings:
+            print(f"::warning title=GPU test partition::{warning}", flush=True)
         summary = report(partition, args.lane)
+        if warnings:
+            summary += "".join(f"WARNING: {warning}\n" for warning in warnings)
         print(f"Validated {args.kind} {args.lane}: {source}", flush=True)
         print(summary, flush=True)
         if summary_path := os.environ.get("GITHUB_STEP_SUMMARY"):
             with open(summary_path, "a") as stream:
                 stream.write(f"```text\n{summary}```\n")
         env = os.environ.copy()
+        if args.record_dir:
+            inventory_path, opens_path = record_paths(args.record_dir, args.kind, args.lane)
+            args.record_dir.mkdir(parents=True, exist_ok=True)
+            inventory_path.write_text(listed.stdout)
+            # Present and empty means "ran, nothing opened a device"; absent means "not run".
+            opens_path.write_text("")
+            env["TENFERRO_DEVICE_OPEN_RECORD"] = str(opens_path.resolve())
         timeout_profile = []
         if args.lane == "gpu":
             env["TENFERRO_REQUIRE_GPU"] = "1"
