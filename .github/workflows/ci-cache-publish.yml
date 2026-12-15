@@ -69,6 +69,9 @@ jobs:
         with:
           toolchain: stable
 
+      - name: Refuse build-time ISA flags (AGENTS.md)
+        working-directory: tenferro-rs
+        run: python3 scripts/ci/check_build_env.py --workflow ci-cache-publish.yml --job publish-cuda-archive
       - name: Compute CUDA/PJRT archive content key
         id: archive_key
         run: |

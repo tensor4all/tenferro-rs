@@ -116,6 +116,9 @@ done
 repo_root="$(git rev-parse --show-toplevel)"
 cd "$repo_root"
 
+# Build-time ISA rule (AGENTS.md): the shared guard (scripts/ci/check_build_env.py).
+run run_python scripts/ci/check_build_env.py --workflow check-pr-fast.sh --job local-gate
+
 if [[ "$FETCH" -eq 1 && "$BASE_REF" == origin/* ]]; then
   run git fetch origin
 fi

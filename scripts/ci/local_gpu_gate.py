@@ -381,6 +381,12 @@ def evidence_body(*, sha: str, passed: bool, facts: dict[str, str],
 
 
 def run(args: argparse.Namespace) -> int:
+    # Build-time ISA rule (AGENTS.md): the shared guard. Imported here, not at module
+    # level, because the workflow's relay job sparse-checks out this file alone.
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+    from check_build_env import require_clean_env
+
+    require_clean_env("local_gpu_gate.py")
     if dirty := git("status", "--porcelain"):
         print(f"The worktree is not clean; commit first:\n{dirty}", file=sys.stderr)
         return 2
