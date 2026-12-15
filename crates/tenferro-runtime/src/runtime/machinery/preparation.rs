@@ -1838,6 +1838,11 @@ fn required_core_capability(op: &CoreSemanticOp) -> CoreCapabilityKind {
         | CoreSemanticOp::Expm1
         | CoreSemanticOp::Log1p
         | CoreSemanticOp::Erf
+        | CoreSemanticOp::Sigmoid
+        | CoreSemanticOp::Silu
+        | CoreSemanticOp::Softplus
+        | CoreSemanticOp::Gelu
+        | CoreSemanticOp::GeluTanh
         | CoreSemanticOp::Erfc
         | CoreSemanticOp::Xlogy => CoreCapabilityKind::Elementwise,
     }

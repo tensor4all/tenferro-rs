@@ -6,9 +6,12 @@
 //! the tensor boundary: dtype dispatch, the pooled output and the parallel
 //! split from [`crate::parallel`]; the arithmetic lives in the math crate.
 //!
-//! The module is private: it backs the optional
-//! [`tenferro_tensor::Engine::fused_activation_read`] fast path only.
+//! The module is private: it is the CPU
+//! [`tenferro_tensor::TensorAnalytic::activation_read`], the one implementation
+//! of the five activation ops that the direct API, the eager session and traced
+//! programs all reach.
 
+use std::cell::Cell;
 use std::mem::MaybeUninit;
 
 use tenferro_cpu_basic::PooledUninitOutput;
@@ -18,6 +21,21 @@ use crate::buffer_pool::{BufferPool, PoolScalar};
 use crate::materialize_tensor_read;
 use crate::parallel::run_chunks;
 use threadteam::Exec;
+
+thread_local! {
+    /// Activation kernel entries on this thread (test and benchmark instrumentation).
+    static ACTIVATION_KERNEL_ENTRIES: Cell<u64> = const { Cell::new(0) };
+}
+
+/// Record one entry of the CPU activation kernel on the calling thread.
+pub(crate) fn count_activation_kernel_entry() {
+    ACTIVATION_KERNEL_ENTRIES.with(|count| count.set(count.get() + 1));
+}
+
+/// Activation kernel entries recorded on this thread so far.
+pub(crate) fn activation_kernel_entry_count() -> u64 {
+    ACTIVATION_KERNEL_ENTRIES.with(Cell::get)
+}
 
 /// Elements per unit of work handed to one worker; a multiple of every SIMD
 /// width, so no task ends on a partial vector except the last.
@@ -103,23 +121,28 @@ fn fused_slice<T: Copy + Send + Sync + PoolScalar + TensorScalar>(
     })
 }
 
-/// Fused activation fast path for the CPU backend.
+/// The CPU activation kernel: one `elem-simd-math` pass per element.
 ///
-/// Returns `Ok(None)` for a dtype without a fused kernel so the caller keeps
-/// the shared composite formulation. A strided or offset input is
-/// materialized once, into the pool, before the single pass.
-pub(crate) fn fused_activation_read_with_pool(
+/// A strided or offset input is materialized once, into the pool, before the
+/// single pass.
+///
+/// # Errors
+///
+/// Returns [`tenferro_tensor::Error::UnsupportedDType`] for a dtype other than
+/// `F32`/`F64` (or one whose kernel feature is off), and the pool's or
+/// materialization's errors.
+pub(crate) fn activation_read_with_pool(
     buffers: &mut BufferPool,
     op: ActivationOp,
     input: TensorRead<'_>,
     mut exec: Exec<'_>,
-) -> crate::Result<Option<Tensor>> {
+) -> crate::Result<Tensor> {
     let shape = input.shape().to_vec();
     match input.dtype() {
         #[cfg(feature = "dtype-f32")]
         DType::F32 => {
             if let Ok(data) = input.as_slice::<f32>() {
-                return fused_slice(buffers, kernel_f32(op), &shape, data, exec).map(Some);
+                return fused_slice(buffers, kernel_f32(op), &shape, data, exec);
             }
             let tensor = materialize_tensor_read(buffers, op.label(), input, exec.reborrow())?;
             fused_slice(
@@ -129,12 +152,11 @@ pub(crate) fn fused_activation_read_with_pool(
                 tensor.as_slice::<f32>()?,
                 exec,
             )
-            .map(Some)
         }
         #[cfg(feature = "dtype-f64")]
         DType::F64 => {
             if let Ok(data) = input.as_slice::<f64>() {
-                return fused_slice(buffers, kernel_f64(op), &shape, data, exec).map(Some);
+                return fused_slice(buffers, kernel_f64(op), &shape, data, exec);
             }
             let tensor = materialize_tensor_read(buffers, op.label(), input, exec.reborrow())?;
             fused_slice(
@@ -144,9 +166,12 @@ pub(crate) fn fused_activation_read_with_pool(
                 tensor.as_slice::<f64>()?,
                 exec,
             )
-            .map(Some)
         }
-        _ => Ok(None),
+        other => Err(tenferro_tensor::Error::unsupported_dtype(
+            op.label(),
+            other,
+            format!("{} is defined for real F32/F64 tensors", op.label()),
+        )),
     }
 }
 

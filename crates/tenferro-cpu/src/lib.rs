@@ -87,7 +87,6 @@ macro_rules! preset_scalar {
         num_complex::Complex64
     };
 }
-#[cfg(feature = "nn")]
 mod activation;
 mod analytic;
 pub mod backend;
@@ -123,6 +122,17 @@ pub use contraction::{DotLayout, PreparedDot};
 #[must_use]
 pub fn cpu_capability_lookup_count() -> u64 {
     light_kernel::capability_lookup_count()
+}
+
+/// Entries of the CPU activation kernel (`TensorAnalytic::activation_read`, the one
+/// CPU implementation of sigmoid, silu, softplus, gelu and gelu_tanh) on the current
+/// thread. Test instrumentation for the reachability checks of tenferro-rs#3138: the
+/// direct API, the eager session and traced programs must all reach this kernel; not
+/// stable API.
+#[doc(hidden)]
+#[must_use]
+pub fn cpu_activation_kernel_count() -> u64 {
+    activation::activation_kernel_entry_count()
 }
 
 /// CPU destination-layout injectivity validation passes performed on the

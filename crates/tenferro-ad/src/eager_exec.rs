@@ -490,6 +490,16 @@ pub(crate) fn exec_standard_op_on_tensor_reads_in_session(
         StdTensorOp::Log1p => exec.log1p_read(inputs[0].clone())?,
         StdTensorOp::Erf => exec.erf_read(inputs[0].clone())?,
         StdTensorOp::Erfc => exec.erfc_read(inputs[0].clone())?,
+        StdTensorOp::Sigmoid
+        | StdTensorOp::Silu
+        | StdTensorOp::Softplus
+        | StdTensorOp::Gelu
+        | StdTensorOp::GeluTanh => {
+            let activation = op.as_activation().ok_or_else(|| {
+                Error::Internal("activation op without an activation kind".into())
+            })?;
+            exec.activation_read(activation, inputs[0].clone())?
+        }
         StdTensorOp::Convert { to, .. } => exec.cast_read(inputs[0].clone(), *to)?,
         StdTensorOp::Constant { .. } => {
             return Err(Error::Internal(

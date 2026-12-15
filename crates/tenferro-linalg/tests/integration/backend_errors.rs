@@ -409,11 +409,11 @@ impl<const FORWARD: bool> TensorAnalytic for DefaultOnlyLinalgBackend<FORWARD> {
 
 impl<const FORWARD: bool> TensorStructural for DefaultOnlyLinalgBackend<FORWARD> {
     panic_backend_methods! {
-        cast(input: &Tensor, to: DType) -> tenferro_tensor::Result<Tensor>;
-        extract_diagonal(input: &Tensor, axis_a: usize, axis_b: usize) -> tenferro_tensor::Result<Tensor>;
-        embed_diagonal(input: &Tensor, axis_a: usize, axis_b: usize) -> tenferro_tensor::Result<Tensor>;
-        tril(input: &Tensor, k: i64) -> tenferro_tensor::Result<Tensor>;
-        triu(input: &Tensor, k: i64) -> tenferro_tensor::Result<Tensor>;
+        cast_read(input: TensorRead<'_>, to: DType) -> tenferro_tensor::Result<Tensor>;
+        extract_diagonal_read(input: TensorRead<'_>, axis_a: usize, axis_b: usize) -> tenferro_tensor::Result<Tensor>;
+        embed_diagonal_read(input: TensorRead<'_>, axis_a: usize, axis_b: usize) -> tenferro_tensor::Result<Tensor>;
+        tril_read(input: TensorRead<'_>, k: i64) -> tenferro_tensor::Result<Tensor>;
+        triu_read(input: TensorRead<'_>, k: i64) -> tenferro_tensor::Result<Tensor>;
     }
 
     // The previous read-half default delegated owned tensors to the one-shot
@@ -527,14 +527,14 @@ impl<const FORWARD: bool> TensorReduction for DefaultOnlyLinalgBackend<FORWARD> 
 
 impl<const FORWARD: bool> TensorIndexing for DefaultOnlyLinalgBackend<FORWARD> {
     panic_backend_methods! {
-        gather(operand: &Tensor, start_indices: &Tensor, config: &GatherConfig) -> tenferro_tensor::Result<Tensor>;
-        scatter(operand: &Tensor, scatter_indices: &Tensor, updates: &Tensor, config: &ScatterConfig) -> tenferro_tensor::Result<Tensor>;
-        slice(input: &Tensor, config: &SliceConfig) -> tenferro_tensor::Result<Tensor>;
-        dynamic_slice(input: &Tensor, starts: &Tensor, slice_sizes: &[usize]) -> tenferro_tensor::Result<Tensor>;
-        dynamic_update_slice(operand: &Tensor, update: &Tensor, starts: &Tensor) -> tenferro_tensor::Result<Tensor>;
-        pad(input: &Tensor, config: &PadConfig) -> tenferro_tensor::Result<Tensor>;
-        concatenate(inputs: &[&Tensor], axis: usize) -> tenferro_tensor::Result<Tensor>;
-        reverse(input: &Tensor, axes: &[usize]) -> tenferro_tensor::Result<Tensor>;
+        gather_read(operand: TensorRead<'_>, start_indices: TensorRead<'_>, config: &GatherConfig) -> tenferro_tensor::Result<Tensor>;
+        scatter_read(operand: TensorRead<'_>, scatter_indices: TensorRead<'_>, updates: TensorRead<'_>, config: &ScatterConfig) -> tenferro_tensor::Result<Tensor>;
+        slice_read(input: TensorRead<'_>, config: &SliceConfig) -> tenferro_tensor::Result<Tensor>;
+        dynamic_slice_read(input: TensorRead<'_>, starts: TensorRead<'_>, slice_sizes: &[usize]) -> tenferro_tensor::Result<Tensor>;
+        dynamic_update_slice_read(operand: TensorRead<'_>, update: TensorRead<'_>, starts: TensorRead<'_>) -> tenferro_tensor::Result<Tensor>;
+        pad_read(input: TensorRead<'_>, config: &PadConfig) -> tenferro_tensor::Result<Tensor>;
+        concatenate_read(inputs: &[TensorRead<'_>], axis: usize) -> tenferro_tensor::Result<Tensor>;
+        reverse_read(input: TensorRead<'_>, axes: &[usize]) -> tenferro_tensor::Result<Tensor>;
     }
 }
 

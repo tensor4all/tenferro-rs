@@ -3,7 +3,7 @@ use std::env;
 use criterion::{black_box, criterion_group, criterion_main, BenchmarkId, Criterion};
 use num_complex::Complex64;
 use tenferro_cpu::CpuEngine;
-use tenferro_tensor::{DotGeneralConfig, Tensor};
+use tenferro_tensor::{DotGeneralConfig, Tensor, TensorRead};
 
 /// Run `f` on `engine` (keeps the measured call shape of the former session entry).
 fn run<R>(
@@ -128,9 +128,9 @@ fn run_case_normal(
 ) -> Tensor {
     match case {
         PairwiseCase::FirstSite => run(backend, |__s| {
-            __s.dot_general_with_conj(
-                &fixtures.bra_first,
-                &fixtures.ket_first,
+            __s.dot_general_with_conj_read(
+                TensorRead::from_tensor(&fixtures.bra_first),
+                TensorRead::from_tensor(&fixtures.ket_first),
                 &configs.first_site,
                 true,
                 false,
@@ -139,9 +139,9 @@ fn run_case_normal(
         .unwrap()
         .expect("first-site contraction should succeed"),
         PairwiseCase::EnvBra => run(backend, |__s| {
-            __s.dot_general_with_conj(
-                &fixtures.env,
-                &fixtures.bra_bulk,
+            __s.dot_general_with_conj_read(
+                TensorRead::from_tensor(&fixtures.env),
+                TensorRead::from_tensor(&fixtures.bra_bulk),
                 &configs.env_bra,
                 false,
                 true,
@@ -150,9 +150,9 @@ fn run_case_normal(
         .unwrap()
         .expect("environment-bra contraction should succeed"),
         PairwiseCase::TmpKet => run(backend, |__s| {
-            __s.dot_general_with_conj(
-                &fixtures.tmp,
-                &fixtures.ket_bulk,
+            __s.dot_general_with_conj_read(
+                TensorRead::from_tensor(&fixtures.tmp),
+                TensorRead::from_tensor(&fixtures.ket_bulk),
                 &configs.tmp_ket,
                 false,
                 false,
@@ -162,9 +162,9 @@ fn run_case_normal(
         .expect("temporary-ket contraction should succeed"),
         PairwiseCase::SiteUpdate => {
             let tmp = run(backend, |__s| {
-                __s.dot_general_with_conj(
-                    &fixtures.env,
-                    &fixtures.bra_bulk,
+                __s.dot_general_with_conj_read(
+                    TensorRead::from_tensor(&fixtures.env),
+                    TensorRead::from_tensor(&fixtures.bra_bulk),
                     &configs.env_bra,
                     false,
                     true,
@@ -173,7 +173,13 @@ fn run_case_normal(
             .unwrap()
             .expect("environment-bra contraction should succeed");
             run(backend, |__s| {
-                __s.dot_general_with_conj(&tmp, &fixtures.ket_bulk, &configs.tmp_ket, false, false)
+                __s.dot_general_with_conj_read(
+                    TensorRead::from_tensor(&tmp),
+                    TensorRead::from_tensor(&fixtures.ket_bulk),
+                    &configs.tmp_ket,
+                    false,
+                    false,
+                )
             })
             .unwrap()
             .expect("temporary-ket contraction should succeed")
@@ -190,10 +196,10 @@ fn run_case_cached(
 ) -> Tensor {
     match case {
         PairwiseCase::FirstSite => run(backend, |__s| {
-            __s.dot_general_with_conj_cached(
+            __s.dot_general_with_conj_read_cached(
                 Some(0),
-                &fixtures.bra_first,
-                &fixtures.ket_first,
+                TensorRead::from_tensor(&fixtures.bra_first),
+                TensorRead::from_tensor(&fixtures.ket_first),
                 &configs.first_site,
                 true,
                 false,
@@ -202,10 +208,10 @@ fn run_case_cached(
         .unwrap()
         .expect("first-site contraction should succeed"),
         PairwiseCase::EnvBra => run(backend, |__s| {
-            __s.dot_general_with_conj_cached(
+            __s.dot_general_with_conj_read_cached(
                 Some(0),
-                &fixtures.env,
-                &fixtures.bra_bulk,
+                TensorRead::from_tensor(&fixtures.env),
+                TensorRead::from_tensor(&fixtures.bra_bulk),
                 &configs.env_bra,
                 false,
                 true,
@@ -214,10 +220,10 @@ fn run_case_cached(
         .unwrap()
         .expect("environment-bra contraction should succeed"),
         PairwiseCase::TmpKet => run(backend, |__s| {
-            __s.dot_general_with_conj_cached(
+            __s.dot_general_with_conj_read_cached(
                 Some(0),
-                &fixtures.tmp,
-                &fixtures.ket_bulk,
+                TensorRead::from_tensor(&fixtures.tmp),
+                TensorRead::from_tensor(&fixtures.ket_bulk),
                 &configs.tmp_ket,
                 false,
                 false,
@@ -227,10 +233,10 @@ fn run_case_cached(
         .expect("temporary-ket contraction should succeed"),
         PairwiseCase::SiteUpdate => {
             let tmp = run(backend, |__s| {
-                __s.dot_general_with_conj_cached(
+                __s.dot_general_with_conj_read_cached(
                     Some(0),
-                    &fixtures.env,
-                    &fixtures.bra_bulk,
+                    TensorRead::from_tensor(&fixtures.env),
+                    TensorRead::from_tensor(&fixtures.bra_bulk),
                     &configs.env_bra,
                     false,
                     true,
@@ -239,10 +245,10 @@ fn run_case_cached(
             .unwrap()
             .expect("environment-bra contraction should succeed");
             run(backend, |__s| {
-                __s.dot_general_with_conj_cached(
+                __s.dot_general_with_conj_read_cached(
                     Some(1),
-                    &tmp,
-                    &fixtures.ket_bulk,
+                    TensorRead::from_tensor(&tmp),
+                    TensorRead::from_tensor(&fixtures.ket_bulk),
                     &configs.tmp_ket,
                     false,
                     false,

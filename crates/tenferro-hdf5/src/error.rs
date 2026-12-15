@@ -159,6 +159,24 @@ pub enum Error {
         /// Rank the dataset has.
         found: usize,
     },
+    /// A hyperslab's `offset` or `count` does not have the dataset's rank.
+    #[error("hyperslab has rank {actual}, the dataset has rank {expected}")]
+    HyperslabRankMismatch {
+        /// Rank of the dataset.
+        expected: usize,
+        /// Length of the offending `offset` or `count`.
+        actual: usize,
+    },
+    /// A hyperslab reaches past the dataset's extent in some dimension.
+    #[error("hyperslab offset {offset:?} + count {count:?} exceeds the dataset shape {shape:?}")]
+    HyperslabOutOfBounds {
+        /// Requested column-major offset.
+        offset: Vec<usize>,
+        /// Requested column-major count.
+        count: Vec<usize>,
+        /// Logical column-major shape of the dataset.
+        shape: Vec<usize>,
+    },
     /// The declared shape and element size do not fit in a host allocation.
     #[error("shape {dims:?} does not fit in a host allocation")]
     ShapeOverflow {

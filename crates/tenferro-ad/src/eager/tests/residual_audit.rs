@@ -48,6 +48,11 @@ fn cases() -> Vec<Case> {
         ("log1p", StdTensorOp::Log1p),
         ("erf", StdTensorOp::Erf),
         ("erfc", StdTensorOp::Erfc),
+        ("sigmoid", StdTensorOp::Sigmoid),
+        ("silu", StdTensorOp::Silu),
+        ("softplus", StdTensorOp::Softplus),
+        ("gelu", StdTensorOp::Gelu),
+        ("gelu_tanh", StdTensorOp::GeluTanh),
     ];
     let binary = [
         ("add", StdTensorOp::Add),

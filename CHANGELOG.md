@@ -36,6 +36,25 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   fast inside a raw scope** (#3065, #3084): calling `stats()` or re-entering
   `with_raw` from inside `CudaEngine::with_raw` on the same runtime and thread
   returns `Error::RuntimeState` instead of deadlocking.
+- **Consolidated backend trait owned/`_read` twins in `tenferro_tensor::backend`** (#2223, #3113):
+  - Removed all 22 owned twins (`gather`, `scatter`, `slice`, `dynamic_slice`,
+    `dynamic_update_slice`, `pad`, `concatenate`, `reverse`, `extract_diagonal`,
+    `embed_diagonal`, `tril`, `triu`, `rem`, `dot_general_with_conj`; `add_into`,
+    `sub_into`, `mul_into`, `neg_into`, `conj_into`, `div_into`; `dot_general_cached`,
+    `dot_general_with_conj_cached`) plus owned `TensorStructural::cast` and
+    `TensorStructural::convert`. Pass `TensorRead::from_tensor(&t)` to the single
+    `*_read` hook instead.
+  - Deleted `stage_view` / `StagedRead` and every staging read default. Read hooks on
+    `TensorStructural` (`cast_read`, `extract_diagonal_read`, `embed_diagonal_read`,
+    `tril_read`, `triu_read`) and `TensorIndexing` (`gather_read`, `scatter_read`,
+    `slice_read`, `dynamic_slice_read`, `dynamic_update_slice_read`, `pad_read`,
+    `concatenate_read`, `reverse_read`) are now required.
+  - Moved `gather_read` from `Engine` to `TensorIndexing`.
+  - `TensorElementwise::rem_read` now defaults to `Error::Unsupported` with op label
+    `"rem"`; `TensorDot::dot_general_with_conj_read` defaults to non-staging
+    `conj_read` + `dot_general_read`; `SessionCachedDot` read hooks default to the
+    uncached read hooks; CUDA error op labels use base op names (`"rem"`,
+    `"dot_general_with_conj"`).
 
 ### Changed
 
@@ -51,7 +70,7 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   sharing a process with PyTorch, drop unused buffers and call
   `engine.runtime().trim_pool(0)?` or opt out with
   `TENFERRO_CUDA_ALLOCATOR=pool`.
-  - A100 acceptance at `f586b9efa` (`n30m14` `complex64`): peak 27,073 MiB (14 MiB idle; gate 29,184 MiB), steady runs 2/3 0.719/0.715 s (gate 0.92 s), 0.81× torch native, fidelity within 1e-12.
+  - Recorded A100 acceptance (not re-measured) at `f586b9efa` (`n30m14` `complex64`): peak 27,073 MiB (14 MiB idle; gate 29,184 MiB), steady runs 2/3 0.719/0.715 s (gate 0.92 s), 0.81× torch native, fidelity within 1e-12.
 - **Largest-first cuTENSOR workspace/output allocation order** (#3085, #3096,
   #3030; `968134436`): `workspace::run_with_workspace_and_output` allocates
   largest-first — output first when `workspace_bytes <= output_bytes`, workspace

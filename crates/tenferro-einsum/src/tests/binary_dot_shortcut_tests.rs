@@ -270,12 +270,16 @@ impl TensorStructural for DispatchSpyEngine {
         self.inner.copy_read_into(src, dst)
     }
 
-    fn cast(&mut self, input: &Tensor, to: DType) -> tenferro_tensor::Result<Tensor> {
-        self.inner.cast(input, to)
+    fn cast_read(&mut self, input: TensorRead<'_>, to: DType) -> tenferro_tensor::Result<Tensor> {
+        self.inner.cast_read(input, to)
     }
 
-    fn convert(&mut self, input: &Tensor, to: DType) -> tenferro_tensor::Result<Tensor> {
-        self.inner.convert(input, to)
+    fn convert_read(
+        &mut self,
+        input: TensorRead<'_>,
+        to: DType,
+    ) -> tenferro_tensor::Result<Tensor> {
+        self.inner.convert_read(input, to)
     }
 
     fn transpose_read(
@@ -304,30 +308,30 @@ impl TensorStructural for DispatchSpyEngine {
         self.inner.broadcast_in_dim_read(input, shape, dims)
     }
 
-    fn extract_diagonal(
+    fn extract_diagonal_read(
         &mut self,
-        input: &Tensor,
+        input: TensorRead<'_>,
         axis_a: usize,
         axis_b: usize,
     ) -> tenferro_tensor::Result<Tensor> {
-        self.inner.extract_diagonal(input, axis_a, axis_b)
+        self.inner.extract_diagonal_read(input, axis_a, axis_b)
     }
 
-    fn embed_diagonal(
+    fn embed_diagonal_read(
         &mut self,
-        input: &Tensor,
+        input: TensorRead<'_>,
         axis_a: usize,
         axis_b: usize,
     ) -> tenferro_tensor::Result<Tensor> {
-        self.inner.embed_diagonal(input, axis_a, axis_b)
+        self.inner.embed_diagonal_read(input, axis_a, axis_b)
     }
 
-    fn tril(&mut self, input: &Tensor, k: i64) -> tenferro_tensor::Result<Tensor> {
-        self.inner.tril(input, k)
+    fn tril_read(&mut self, input: TensorRead<'_>, k: i64) -> tenferro_tensor::Result<Tensor> {
+        self.inner.tril_read(input, k)
     }
 
-    fn triu(&mut self, input: &Tensor, k: i64) -> tenferro_tensor::Result<Tensor> {
-        self.inner.triu(input, k)
+    fn triu_read(&mut self, input: TensorRead<'_>, k: i64) -> tenferro_tensor::Result<Tensor> {
+        self.inner.triu_read(input, k)
     }
 }
 
@@ -532,58 +536,75 @@ impl TensorReduction for DispatchSpyEngine {
 }
 
 impl TensorIndexing for DispatchSpyEngine {
-    fn gather(
+    fn gather_read(
         &mut self,
-        operand: &Tensor,
-        start_indices: &Tensor,
+        operand: TensorRead<'_>,
+        start_indices: TensorRead<'_>,
         config: &GatherConfig,
     ) -> tenferro_tensor::Result<Tensor> {
-        self.inner.gather(operand, start_indices, config)
+        self.inner.gather_read(operand, start_indices, config)
     }
 
-    fn scatter(
+    fn scatter_read(
         &mut self,
-        operand: &Tensor,
-        scatter_indices: &Tensor,
-        updates: &Tensor,
+        operand: TensorRead<'_>,
+        scatter_indices: TensorRead<'_>,
+        updates: TensorRead<'_>,
         config: &ScatterConfig,
     ) -> tenferro_tensor::Result<Tensor> {
         self.inner
-            .scatter(operand, scatter_indices, updates, config)
+            .scatter_read(operand, scatter_indices, updates, config)
     }
 
-    fn slice(&mut self, input: &Tensor, config: &SliceConfig) -> tenferro_tensor::Result<Tensor> {
-        self.inner.slice(input, config)
-    }
-
-    fn dynamic_slice(
+    fn slice_read(
         &mut self,
-        input: &Tensor,
-        starts: &Tensor,
+        input: TensorRead<'_>,
+        config: &SliceConfig,
+    ) -> tenferro_tensor::Result<Tensor> {
+        self.inner.slice_read(input, config)
+    }
+
+    fn dynamic_slice_read(
+        &mut self,
+        input: TensorRead<'_>,
+        starts: TensorRead<'_>,
         slice_sizes: &[usize],
     ) -> tenferro_tensor::Result<Tensor> {
-        self.inner.dynamic_slice(input, starts, slice_sizes)
+        self.inner.dynamic_slice_read(input, starts, slice_sizes)
     }
 
-    fn dynamic_update_slice(
+    fn dynamic_update_slice_read(
         &mut self,
-        operand: &Tensor,
-        update: &Tensor,
-        starts: &Tensor,
+        operand: TensorRead<'_>,
+        update: TensorRead<'_>,
+        starts: TensorRead<'_>,
     ) -> tenferro_tensor::Result<Tensor> {
-        self.inner.dynamic_update_slice(operand, update, starts)
+        self.inner
+            .dynamic_update_slice_read(operand, update, starts)
     }
 
-    fn pad(&mut self, input: &Tensor, config: &PadConfig) -> tenferro_tensor::Result<Tensor> {
-        self.inner.pad(input, config)
+    fn pad_read(
+        &mut self,
+        input: TensorRead<'_>,
+        config: &PadConfig,
+    ) -> tenferro_tensor::Result<Tensor> {
+        self.inner.pad_read(input, config)
     }
 
-    fn concatenate(&mut self, inputs: &[&Tensor], axis: usize) -> tenferro_tensor::Result<Tensor> {
-        self.inner.concatenate(inputs, axis)
+    fn concatenate_read(
+        &mut self,
+        inputs: &[TensorRead<'_>],
+        axis: usize,
+    ) -> tenferro_tensor::Result<Tensor> {
+        self.inner.concatenate_read(inputs, axis)
     }
 
-    fn reverse(&mut self, input: &Tensor, axes: &[usize]) -> tenferro_tensor::Result<Tensor> {
-        self.inner.reverse(input, axes)
+    fn reverse_read(
+        &mut self,
+        input: TensorRead<'_>,
+        axes: &[usize],
+    ) -> tenferro_tensor::Result<Tensor> {
+        self.inner.reverse_read(input, axes)
     }
 }
 

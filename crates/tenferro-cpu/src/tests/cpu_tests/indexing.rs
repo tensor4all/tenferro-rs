@@ -299,9 +299,11 @@ fn test_slice_concatenate_and_reverse_edge_cases() {
         strides: vec![2, 2],
     };
     let mut backend = crate::CpuEngine::serial();
-    let sliced = crate::test_support::on_engine(&mut backend, |__s| __s.slice(&input, &config))
-        .unwrap()
-        .unwrap();
+    let sliced = crate::test_support::on_engine(&mut backend, |__s| {
+        __s.slice_read(TensorRead::from_tensor(&input), &config)
+    })
+    .unwrap()
+    .unwrap();
     assert_eq!(sliced.shape(), &[2, 2]);
     assert_eq!(get_f64(&sliced, &[0, 0]), 1.0);
     assert_eq!(get_f64(&sliced, &[1, 0]), 3.0);
@@ -317,18 +319,28 @@ fn test_slice_concatenate_and_reverse_edge_cases() {
     let c = Tensor::from_typed::<f64>(
         TypedTensor::from_vec_col_major(vec![2, 1], vec![5.0, 6.0]).unwrap(),
     );
-    let concatenated =
-        crate::test_support::on_engine(&mut backend, |__s| __s.concatenate(&[&a, &b, &c], 1))
-            .unwrap()
-            .unwrap();
+    let concatenated = crate::test_support::on_engine(&mut backend, |__s| {
+        __s.concatenate_read(
+            &[
+                TensorRead::from_tensor(&a),
+                TensorRead::from_tensor(&b),
+                TensorRead::from_tensor(&c),
+            ],
+            1,
+        )
+    })
+    .unwrap()
+    .unwrap();
     assert_eq!(concatenated.shape(), &[2, 3]);
     assert_eq!(get_f64(&concatenated, &[0, 0]), 1.0);
     assert_eq!(get_f64(&concatenated, &[1, 1]), 4.0);
     assert_eq!(get_f64(&concatenated, &[0, 2]), 5.0);
 
-    let reversed = crate::test_support::on_engine(&mut backend, |__s| __s.reverse(&input, &[0, 1]))
-        .unwrap()
-        .unwrap();
+    let reversed = crate::test_support::on_engine(&mut backend, |__s| {
+        __s.reverse_read(TensorRead::from_tensor(&input), &[0, 1])
+    })
+    .unwrap()
+    .unwrap();
     assert_eq!(reversed.shape(), &[4, 3]);
     assert_eq!(get_f64(&reversed, &[0, 0]), 12.0);
     assert_eq!(get_f64(&reversed, &[3, 2]), 1.0);
@@ -341,10 +353,11 @@ fn test_convert_entry_widens_owned_and_offset_operands() {
     );
     let mut backend = crate::CpuEngine::serial();
 
-    let output =
-        crate::test_support::on_engine(&mut backend, |__s| __s.convert(&input, DType::F64))
-            .unwrap()
-            .unwrap();
+    let output = crate::test_support::on_engine(&mut backend, |__s| {
+        __s.convert_read(TensorRead::from_tensor(&input), DType::F64)
+    })
+    .unwrap()
+    .unwrap();
 
     assert_eq!(output.shape(), &[2]);
     assert_eq!(output.dtype(), DType::F64);
@@ -372,9 +385,11 @@ fn test_convert_entry_rejects_lossy_dtype_projection() {
     );
     let mut backend = crate::CpuEngine::serial();
 
-    let err = crate::test_support::on_engine(&mut backend, |__s| __s.convert(&input, DType::I32))
-        .unwrap()
-        .unwrap_err();
+    let err = crate::test_support::on_engine(&mut backend, |__s| {
+        __s.convert_read(TensorRead::from_tensor(&input), DType::I32)
+    })
+    .unwrap()
+    .unwrap_err();
 
     assert!(matches!(
         err,
@@ -443,9 +458,11 @@ fn test_backend_cast_supports_real_complex_and_precision_changes() {
     ];
 
     for (input, to) in cases {
-        let output = crate::test_support::on_engine(&mut backend, |__s| __s.cast(input, to))
-            .unwrap()
-            .unwrap();
+        let output = crate::test_support::on_engine(&mut backend, |__s| {
+            __s.cast_read(TensorRead::from_tensor(input), to)
+        })
+        .unwrap()
+        .unwrap();
         assert_eq!(output.shape(), &[2]);
         assert_eq!(output.dtype(), to);
 
@@ -546,9 +563,11 @@ fn test_backend_cast_rejects_nonfinite_or_out_of_range_float_to_int_values() {
         )
         .unwrap(),
     );
-    let err = crate::test_support::on_engine(&mut backend, |__s| __s.cast(&f64_bad, DType::I32))
-        .unwrap()
-        .unwrap_err();
+    let err = crate::test_support::on_engine(&mut backend, |__s| {
+        __s.cast_read(TensorRead::from_tensor(&f64_bad), DType::I32)
+    })
+    .unwrap()
+    .unwrap_err();
     assert!(matches!(
         err,
         crate::Error::Validation {
@@ -563,9 +582,11 @@ fn test_backend_cast_rejects_nonfinite_or_out_of_range_float_to_int_values() {
     let f32_bad = Tensor::from_typed::<f32>(
         TypedTensor::from_vec_col_major(vec![1], vec![i64::MAX as f32]).unwrap(),
     );
-    let err = crate::test_support::on_engine(&mut backend, |__s| __s.cast(&f32_bad, DType::I64))
-        .unwrap()
-        .unwrap_err();
+    let err = crate::test_support::on_engine(&mut backend, |__s| {
+        __s.cast_read(TensorRead::from_tensor(&f32_bad), DType::I64)
+    })
+    .unwrap()
+    .unwrap_err();
     assert!(matches!(
         err,
         crate::Error::Validation {
@@ -577,9 +598,11 @@ fn test_backend_cast_rejects_nonfinite_or_out_of_range_float_to_int_values() {
     let c64_bad = Tensor::from_typed::<tenferro_tensor::Complex64>(
         TypedTensor::from_vec_col_major(vec![1], vec![Complex64::new(f64::INFINITY, 0.0)]).unwrap(),
     );
-    let err = crate::test_support::on_engine(&mut backend, |__s| __s.cast(&c64_bad, DType::I64))
-        .unwrap()
-        .unwrap_err();
+    let err = crate::test_support::on_engine(&mut backend, |__s| {
+        __s.cast_read(TensorRead::from_tensor(&c64_bad), DType::I64)
+    })
+    .unwrap()
+    .unwrap_err();
     assert!(matches!(
         err,
         crate::Error::Validation {
@@ -594,17 +617,19 @@ fn test_cpu_supports_i32_and_bool_structural_paths() {
     let mut backend = crate::CpuEngine::serial();
 
     let i32_tensor = Tensor::from_vec_col_major(vec![2], vec![-1_i32, 0]).unwrap();
-    let i32_as_bool =
-        crate::test_support::on_engine(&mut backend, |__s| __s.cast(&i32_tensor, DType::Bool))
-            .unwrap()
-            .unwrap();
+    let i32_as_bool = crate::test_support::on_engine(&mut backend, |__s| {
+        __s.cast_read(TensorRead::from_tensor(&i32_tensor), DType::Bool)
+    })
+    .unwrap()
+    .unwrap();
     assert_eq!(i32_as_bool.as_slice::<bool>().unwrap(), &[true, false]);
 
     let bool_tensor = Tensor::from_vec_col_major(vec![2], vec![true, false]).unwrap();
-    let bool_as_i64 =
-        crate::test_support::on_engine(&mut backend, |__s| __s.convert(&bool_tensor, DType::I64))
-            .unwrap()
-            .unwrap();
+    let bool_as_i64 = crate::test_support::on_engine(&mut backend, |__s| {
+        __s.convert_read(TensorRead::from_tensor(&bool_tensor), DType::I64)
+    })
+    .unwrap()
+    .unwrap();
     assert_eq!(bool_as_i64.as_slice::<i64>().unwrap(), &[1, 0]);
 
     let bool_matrix =
@@ -747,9 +772,11 @@ fn test_backend_structural_ops_dispatch() {
     assert_eq!(get_f64(&broadcast, &[0, 0]), 5.0);
     assert_eq!(get_f64(&broadcast, &[1, 1]), 5.0);
 
-    let diag = crate::test_support::on_engine(&mut backend, |__s| __s.extract_diagonal(&a, 0, 1))
-        .unwrap()
-        .unwrap();
+    let diag = crate::test_support::on_engine(&mut backend, |__s| {
+        __s.extract_diagonal_read(TensorRead::from_tensor(&a), 0, 1)
+    })
+    .unwrap()
+    .unwrap();
     assert_eq!(diag.shape(), &[2]);
     assert_eq!(get_f64(&diag, &[0]), 1.0);
     assert_eq!(get_f64(&diag, &[1]), 4.0);
@@ -757,22 +784,28 @@ fn test_backend_structural_ops_dispatch() {
     let d = Tensor::from_typed::<f64>(
         TypedTensor::from_vec_col_major(vec![2], vec![10.0, 20.0]).unwrap(),
     );
-    let embedded = crate::test_support::on_engine(&mut backend, |__s| __s.embed_diagonal(&d, 0, 1))
-        .unwrap()
-        .unwrap();
+    let embedded = crate::test_support::on_engine(&mut backend, |__s| {
+        __s.embed_diagonal_read(TensorRead::from_tensor(&d), 0, 1)
+    })
+    .unwrap()
+    .unwrap();
     assert_eq!(embedded.shape(), &[2, 2]);
     assert_eq!(get_f64(&embedded, &[0, 0]), 10.0);
     assert_eq!(get_f64(&embedded, &[1, 1]), 20.0);
 
-    let tril_result = crate::test_support::on_engine(&mut backend, |__s| __s.tril(&a, 0))
-        .unwrap()
-        .unwrap();
+    let tril_result = crate::test_support::on_engine(&mut backend, |__s| {
+        __s.tril_read(TensorRead::from_tensor(&a), 0)
+    })
+    .unwrap()
+    .unwrap();
     assert_eq!(tril_result.shape(), &[2, 2]);
     assert_eq!(get_f64(&tril_result, &[0, 1]), 0.0);
 
-    let triu_result = crate::test_support::on_engine(&mut backend, |__s| __s.triu(&a, 0))
-        .unwrap()
-        .unwrap();
+    let triu_result = crate::test_support::on_engine(&mut backend, |__s| {
+        __s.triu_read(TensorRead::from_tensor(&a), 0)
+    })
+    .unwrap()
+    .unwrap();
     assert_eq!(triu_result.shape(), &[2, 2]);
     assert_eq!(get_f64(&triu_result, &[1, 0]), 0.0);
 
@@ -871,7 +904,11 @@ fn test_backend_gather_scatter_dynamic_slice_dispatch() {
     );
     let start_indices = Tensor::from_vec_col_major(vec![3, 1], vec![0_i64, 2, 4]).unwrap();
     let gathered = crate::test_support::on_engine(&mut backend, |__s| {
-        __s.gather(&operand, &start_indices, &simple_gather_config())
+        __s.gather_read(
+            TensorRead::from_tensor(&operand),
+            TensorRead::from_tensor(&start_indices),
+            &simple_gather_config(),
+        )
     })
     .unwrap()
     .unwrap();
@@ -886,10 +923,10 @@ fn test_backend_gather_scatter_dynamic_slice_dispatch() {
         TypedTensor::from_vec_col_major(vec![3], vec![5.0, 6.0, 7.0]).unwrap(),
     );
     let scattered = crate::test_support::on_engine(&mut backend, |__s| {
-        __s.scatter(
-            &operand,
-            &scatter_indices,
-            &updates,
+        __s.scatter_read(
+            TensorRead::from_tensor(&operand),
+            TensorRead::from_tensor(&scatter_indices),
+            TensorRead::from_tensor(&updates),
             &diagonal_scatter_config(),
         )
     })
@@ -911,7 +948,11 @@ fn test_backend_gather_scatter_dynamic_slice_dispatch() {
     );
     let starts = Tensor::from_vec_col_major(vec![2], vec![2_i64, 3]).unwrap();
     let ds = crate::test_support::on_engine(&mut backend, |__s| {
-        __s.dynamic_slice(&input, &starts, &[2, 2])
+        __s.dynamic_slice_read(
+            TensorRead::from_tensor(&input),
+            TensorRead::from_tensor(&starts),
+            &[2, 2],
+        )
     })
     .unwrap()
     .unwrap();
@@ -929,18 +970,30 @@ fn indexed_plan_cache_reuses_public_gather_plan_and_obeys_controls() {
     let indices = Tensor::from_vec_col_major(vec![3, 1], vec![0_i64, 2, 4]).unwrap();
     let config = simple_gather_config();
 
-    crate::test_support::on_engine(&mut backend, |__s| __s.gather(&operand, &indices, &config))
-        .unwrap()
-        .unwrap();
+    crate::test_support::on_engine(&mut backend, |__s| {
+        __s.gather_read(
+            TensorRead::from_tensor(&operand),
+            TensorRead::from_tensor(&indices),
+            &config,
+        )
+    })
+    .unwrap()
+    .unwrap();
     let after_compile = backend.plan_cache().indexed_stats();
     assert_eq!(after_compile.entries, 1);
     assert_eq!(after_compile.hits, 0);
     assert_eq!(after_compile.misses, 1);
     assert!(after_compile.retained_bytes > 0);
 
-    crate::test_support::on_engine(&mut backend, |__s| __s.gather(&operand, &indices, &config))
-        .unwrap()
-        .unwrap();
+    crate::test_support::on_engine(&mut backend, |__s| {
+        __s.gather_read(
+            TensorRead::from_tensor(&operand),
+            TensorRead::from_tensor(&indices),
+            &config,
+        )
+    })
+    .unwrap()
+    .unwrap();
     let scatter_operand = Tensor::from_typed::<f64>(TypedTensor::zeros(vec![5]).unwrap());
     let updates = Tensor::from_typed::<f64>(
         TypedTensor::from_vec_col_major(vec![3], vec![1.0, 2.0, 3.0]).unwrap(),
@@ -957,17 +1010,30 @@ fn indexed_plan_cache_reuses_public_gather_plan_and_obeys_controls() {
     );
     for _ in 0..2 {
         crate::test_support::on_engine(&mut backend, |__s| {
-            __s.scatter(&scatter_operand, &indices, &updates, &scatter_config)
+            __s.scatter_read(
+                TensorRead::from_tensor(&scatter_operand),
+                TensorRead::from_tensor(&indices),
+                TensorRead::from_tensor(&updates),
+                &scatter_config,
+            )
         })
         .unwrap()
         .unwrap();
         crate::test_support::on_engine(&mut backend, |__s| {
-            __s.dynamic_slice(&operand, &starts, &[2])
+            __s.dynamic_slice_read(
+                TensorRead::from_tensor(&operand),
+                TensorRead::from_tensor(&starts),
+                &[2],
+            )
         })
         .unwrap()
         .unwrap();
         crate::test_support::on_engine(&mut backend, |__s| {
-            __s.dynamic_update_slice(&operand, &update, &starts)
+            __s.dynamic_update_slice_read(
+                TensorRead::from_tensor(&operand),
+                TensorRead::from_tensor(&update),
+                TensorRead::from_tensor(&starts),
+            )
         })
         .unwrap()
         .unwrap();
@@ -996,8 +1062,16 @@ fn indexed_plan_cache_reuses_gather_plan_through_exec_session() {
     let config = simple_gather_config();
 
     crate::test_support::on_engine(&mut backend, |session| {
-        session.gather(&operand, &indices, &config)?;
-        session.gather(&operand, &indices, &config)?;
+        session.gather_read(
+            TensorRead::from_tensor(&operand),
+            TensorRead::from_tensor(&indices),
+            &config,
+        )?;
+        session.gather_read(
+            TensorRead::from_tensor(&operand),
+            TensorRead::from_tensor(&indices),
+            &config,
+        )?;
         Ok::<(), crate::Error>(())
     })
     .unwrap()
