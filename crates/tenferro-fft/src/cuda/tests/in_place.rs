@@ -47,7 +47,7 @@ fn axis_lines_visit_every_element_once_for_first_middle_and_last_axes() {
 }
 
 #[test]
-fn a_work_area_refusal_is_unsupported_and_names_both_sizes() {
+fn a_work_area_refusal_is_unsupported_and_keeps_its_typed_source() {
     let error = into_tensor_error(
         "fftn_in_place",
         CudaFftError::WorkAreaLimit {
@@ -61,6 +61,20 @@ fn a_work_area_refusal_is_unsupported_and_names_both_sizes() {
     for part in ["length 11", "4096-byte", "1024-byte limit"] {
         assert!(message.contains(part), "{message}");
     }
+    let source = std::error::Error::source(&error)
+        .and_then(|source| source.downcast_ref::<CudaFftError>())
+        .unwrap();
+    assert!(
+        matches!(
+            source,
+            CudaFftError::WorkAreaLimit {
+                n: 11,
+                required: 4096,
+                limit: 1024
+            }
+        ),
+        "{source:?}"
+    );
 }
 
 #[test]

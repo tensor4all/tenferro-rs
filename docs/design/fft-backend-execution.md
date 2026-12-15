@@ -274,7 +274,8 @@ created handle, with auto-allocation off, is asked through
 the lines left over get their own plan. NVIDIA documents that answer as an
 estimate, so the size the plan then reports is checked as well: a plan above the
 limit is destroyed and made again on a new handle with fewer lines. If one line
-alone exceeds the limit, the call is refused as `Unsupported`. The exception is one
+alone exceeds the limit, the call is refused as `Unsupported`, with the typed
+refusal (length, required bytes, limit) kept as the error's source. The exception is one
 transform that covers the whole buffer: it cannot be split, so its work area is
 unlimited, and it equals the buffer for large smooth lengths and is several
 times larger for large primes. The tables cuFFT keeps inside a plan are not part
@@ -290,6 +291,13 @@ length 10000019. The default 64 MiB store therefore holds about 30 in-place
 plans. A plan whose charge alone exceeds the store's byte limit is not cached:
 it serves its call, is destroyed afterwards, and evicts nothing. Raise the limit
 of the engine's extension caches to keep such plans.
+
+The engine is chosen from the buffer's placement, and a valid call asks
+`native_engine()` once: `Engine` does not promise the same answer twice, so a
+wrapper may forward its delegate only on the first call. A plain host buffer asks
+for the CPU engine, and any other buffer asks for CUDA. The other backend is
+asked only when the first one is absent, so that it can reject the call with
+its own error, for example `RuntimeState` for a host buffer on a `CudaEngine`.
 
 Validation, every plan of every pass and the work area come before the first
 execution, so a failure there leaves the buffer unchanged. A vendor, stream or

@@ -89,11 +89,12 @@ struct RecordedFft {
 #[derive(Debug, Default)]
 struct DefaultFftSession {
     recorded: Vec<RecordedFft>,
-    /// A CUDA delegate whose native capability is forwarded by the first
+    /// A CPU delegate whose native capability is forwarded by the first
     /// `native_engine` call only.
+    cpu: Option<tenferro_cpu::CpuEngine>,
+    /// A CUDA delegate, forwarded the same way when there is no CPU delegate.
     #[cfg(feature = "cuda")]
     cuda: Option<tenferro_gpu::cuda::CudaEngine>,
-    #[cfg(feature = "cuda")]
     native_visits: usize,
 }
 
@@ -208,13 +209,23 @@ mod default_session_impls {
 
     impl SessionCachedDot for DefaultFftSession {}
     impl Engine for DefaultFftSession {
-        #[cfg(feature = "cuda")]
         fn native_engine(&mut self) -> Option<tenferro_tensor::NativeSessionRef<'_>> {
             self.native_visits += 1;
-            match self.native_visits {
-                1 => self.cuda.as_mut()?.native_engine(),
-                _ => None,
+            if self.native_visits > 1 {
+                return None;
             }
+            #[cfg(feature = "cuda")]
+            let DefaultFftSession { cpu, cuda, .. } = self;
+            #[cfg(not(feature = "cuda"))]
+            let DefaultFftSession { cpu, .. } = self;
+            if let Some(cpu) = cpu.as_mut() {
+                return cpu.native_engine();
+            }
+            #[cfg(feature = "cuda")]
+            if let Some(cuda) = cuda.as_mut() {
+                return cuda.native_engine();
+            }
+            None
         }
     }
 }
@@ -560,6 +571,32 @@ fn in_place_fft_on_a_non_cpu_engine_is_unsupported_and_leaves_data_unchanged() {
     }
     assert!(session.recorded.is_empty());
     assert_eq!(real.as_slice::<f64>().unwrap(), real_values.as_slice());
+}
+
+/// A host buffer is decided and run within one visit of a CPU delegate, also
+/// with the `cuda` feature, where a device buffer asks CUDA instead.
+#[test]
+fn in_place_fft_visits_the_cpu_capability_once() {
+    use num_complex::Complex64;
+    let mut data =
+        Tensor::from_vec_col_major([2], vec![Complex64::new(3., 0.), Complex64::new(1., 0.)])
+            .unwrap();
+    let mut session = DefaultFftSession {
+        cpu: Some(tenferro_cpu::CpuEngine::serial()),
+        ..DefaultFftSession::default()
+    };
+    crate::FftExecutor::default()
+        .fft_in_place(
+            tenferro_tensor::TensorWrite::from_tensor(&mut data),
+            &crate::FftOptions::default(),
+            &mut session,
+        )
+        .unwrap();
+    assert_eq!(session.native_visits, 1);
+    assert_eq!(
+        data.as_slice::<Complex64>().unwrap(),
+        [Complex64::new(4., 0.), Complex64::new(2., 0.)]
+    );
 }
 
 /// `Engine::native_engine` does not promise the same answer twice, so the

@@ -34,15 +34,7 @@ fn resolved_axes(options: &FftnOptions, rank: usize) -> AxisVec {
 }
 
 fn validate_host_compact(name: &'static str, data: &TensorWrite<'_>) -> Result<()> {
-    let read = data.as_read();
-    let placement = read.placement();
-    let backend_buffer = !data.is_host_memory();
-    if matches!(
-        placement.memory_kind,
-        MemoryKind::Device | MemoryKind::Managed
-    ) || backend_buffer
-        || read.allocation_domain().is_some()
-    {
+    if !is_plain_host(data) {
         return Err(tenferro_tensor::Error::unsupported(
             name,
             "in-place FFT requires plain host storage; device, managed and backend \
@@ -59,6 +51,17 @@ fn validate_host_compact(name: &'static str, data: &TensorWrite<'_>) -> Result<(
         ));
     }
     Ok(())
+}
+
+/// Whether `data` is plain host storage: not device or managed memory, not a
+/// backend buffer, and not tied to an allocation domain. Metadata only.
+fn is_plain_host(data: &TensorWrite<'_>) -> bool {
+    let read = data.as_read();
+    !matches!(
+        read.placement().memory_kind,
+        MemoryKind::Device | MemoryKind::Managed
+    ) && data.is_host_memory()
+        && read.allocation_domain().is_none()
 }
 
 /// Validate the metadata of an in-place C2C request before any byte is
@@ -249,22 +252,70 @@ fn execute(
     engine: &mut dyn Engine,
 ) -> Result<()> {
     let normalized = validate(name, &data, axes, lengths)?;
+    // An engine need not expose the same capability twice (`native_engine` may
+    // answer only once), so a valid call is decided and run within one visit.
+    // The buffer's placement picks the engine to ask: a host buffer asks the
+    // CPU, any other buffer asks CUDA. The other backend is visited only to
+    // report why the call is rejected, with that backend's own error.
+    let host = is_plain_host(&data);
+    let mut slot = Some(data);
     #[cfg(feature = "cuda")]
-    let mut data = data;
-    // One visit decides and runs: an engine need not expose the same capability
-    // twice. cuFFT plans are device-bound, so they go into the engine's own
-    // store and never into this executor's cache (#2206).
-    #[cfg(feature = "cuda")]
-    if let Some(result) = crate::with_cuda_engine(engine, |cuda| {
-        crate::cuda::in_place::execute_c2c(cuda, &mut data, &normalized, operation, norm, name)
-    }) {
-        return result;
+    if !host {
+        if let Some(result) = execute_on_cuda(name, &mut slot, &normalized, operation, norm, engine)
+        {
+            return result;
+        }
     }
-    validate_host_compact(name, &data)?;
-    let shape: ShapeVec = data.shape().iter().copied().collect();
-    let empty = shape.contains(&0);
+    if host {
+        if let Some(result) = execute_on_cpu(
+            name,
+            &mut slot,
+            &normalized,
+            operation,
+            norm,
+            executor,
+            engine,
+        ) {
+            return result;
+        }
+        // A host buffer on a CUDA engine: its placement check rejects it.
+        #[cfg(feature = "cuda")]
+        if let Some(result) = execute_on_cuda(name, &mut slot, &normalized, operation, norm, engine)
+        {
+            return result;
+        }
+    }
+    if let Some(data) = &slot {
+        validate_host_compact(name, data)?;
+    }
+    Err(tenferro_tensor::Error::unsupported(
+        name,
+        "in-place C2C FFT runs on a CpuEngine, or on a CudaEngine with the `cuda` \
+         feature; no host transfer or `_into` fallback is made",
+    ))
+}
+
+/// The buffer an engine visit takes was already consumed by an earlier visit.
+fn consumed_buffer() -> tenferro_tensor::Error {
+    tenferro_tensor::Error::Internal("in-place FFT buffer was consumed by an earlier visit".into())
+}
+
+/// Run the per-axis transforms if `engine` is a CPU engine (one visit); `None`
+/// leaves `slot` untouched.
+fn execute_on_cpu(
+    name: &'static str,
+    slot: &mut Option<TensorWrite<'_>>,
+    normalized: &[usize],
+    operation: FftOperation,
+    norm: FftNorm,
+    executor: &mut FftExecutor,
+    engine: &mut dyn Engine,
+) -> Option<Result<()>> {
     crate::with_cpu_engine(engine, |cpu| {
-        if empty {
+        let data = slot.take().ok_or_else(consumed_buffer)?;
+        validate_host_compact(name, &data)?;
+        let shape: ShapeVec = data.shape().iter().copied().collect();
+        if shape.contains(&0) {
             // An unselected zero extent leaves nothing to transform; the
             // engine and provider were still checked.
             return crate::cache::ExtensionFftPlanCache::for_engine(
@@ -277,18 +328,29 @@ fn execute(
             cpu,
             data,
             &shape,
-            &normalized,
+            normalized,
             operation,
             norm,
             executor.plans.store_mut(),
         )
     })
-    .unwrap_or_else(|| {
-        Err(tenferro_tensor::Error::unsupported(
-            name,
-            "in-place C2C FFT runs on a CpuEngine, or on a CudaEngine with the `cuda` \
-             feature; no host transfer or `_into` fallback is made",
-        ))
+}
+
+/// Run the transforms if `engine` is a CUDA engine (one visit). cuFFT plans are
+/// device-bound, so they go into the engine's own store and never into the
+/// executor's cache (#2206).
+#[cfg(feature = "cuda")]
+fn execute_on_cuda(
+    name: &'static str,
+    slot: &mut Option<TensorWrite<'_>>,
+    normalized: &[usize],
+    operation: FftOperation,
+    norm: FftNorm,
+    engine: &mut dyn Engine,
+) -> Option<Result<()>> {
+    crate::with_cuda_engine(engine, |cuda| {
+        let data = slot.as_mut().ok_or_else(consumed_buffer)?;
+        crate::cuda::in_place::execute_c2c(cuda, data, normalized, operation, norm, name)
     })
 }
 

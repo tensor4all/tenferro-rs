@@ -78,9 +78,13 @@ pub(crate) fn into_tensor_error(op: &'static str, source: CudaFftError) -> tenfe
         CudaFftError::LibraryLoad { .. } | CudaFftError::SymbolLoad { .. } => {
             tenferro_tensor::Error::io_source(op, source)
         }
-        CudaFftError::WorkAreaLimit { .. } => {
-            tenferro_tensor::Error::unsupported(op, source.to_string())
-        }
+        // Keep the typed refusal (length, required bytes, limit) as the source.
+        CudaFftError::WorkAreaLimit { .. } => tenferro_tensor::Error::extension(
+            op,
+            crate::FFT_EXTENSION_FAMILY_ID,
+            tenferro_tensor::ErrorKind::Unsupported,
+            source,
+        ),
         source => {
             if let Some(bytes) = out_of_memory_bytes(&source) {
                 tenferro_tensor::Error::out_of_memory(op, bytes, source)

@@ -1110,7 +1110,7 @@ host	tenferro-fft	cuda::tests::ffi::symbol_load_failures_are_io_errors_with_a_ty
 host	tenferro-fft	cuda::tests::ffi::vendor_status_and_interop_failures_are_backend_errors_with_typed_sources
 gpu	tenferro-fft	cuda::tests::in_place::a_split_batch_matches_the_cpu_and_an_oversized_line_writes_nothing
 host	tenferro-fft	cuda::tests::in_place::a_plan_above_the_byte_limit_is_not_cached_and_evicts_nothing
-host	tenferro-fft	cuda::tests::in_place::a_work_area_refusal_is_unsupported_and_names_both_sizes
+host	tenferro-fft	cuda::tests::in_place::a_work_area_refusal_is_unsupported_and_keeps_its_typed_source
 host	tenferro-fft	cuda::tests::in_place::axis_lines_visit_every_element_once_for_first_middle_and_last_axes
 host	tenferro-fft	cuda::tests::interop_out_of_memory_preserves_kind_and_requested_bytes
 host	tenferro-fft	cuda::tests::placement_error_explains_explicit_transfer_and_runtime_ownership
@@ -2276,6 +2276,7 @@ host	tenferro-fft::fft_in_place	r2r_and_dht_in_place_validation_and_unsupported_
 host	tenferro-fft::in_place_allocations	multi_axis_in_place_allocates_no_grid_sized_buffer
 gpu	tenferro-fft	provider::tests::in_place_fft_visits_the_cuda_capability_once
 host	tenferro-fft	provider::tests::in_place_fft_on_a_non_cpu_engine_is_unsupported_and_leaves_data_unchanged
+host	tenferro-fft	provider::tests::in_place_fft_visits_the_cpu_capability_once
 host	tenferro-fft::fft_into	same_device_foreign_domain_is_rejected_before_backend_dispatch
 host	tenferro-fft	cpu::lanes::tests::complex_lane_inverse_rejects_an_incomplete_initialized_spectrum
 host	tenferro-fft	cpu::lanes::tests::complex_lane_invalid_transform_lengths_preserve_destination
