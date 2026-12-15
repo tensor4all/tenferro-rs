@@ -76,7 +76,7 @@ catalogue's source modules, prepares NVRTC artifacts through the runtime,
 binds functions and launches them. `cuda/fusion.rs` integrates the catalogue's
 fusion support. Do not restore a parallel CubeCL kernel path.
 
-A fused activation (`Engine::fused_activation_read`) is a `FusionPlan` over the
+An activation (`TensorAnalytic::activation_read`, one core semantic op per activation) is a `FusionPlan` over the
 catalogue's element-wise vocabulary, not a tenferro-local kernel source:
 `cuda/structural/activation.rs` describes the region and the catalogue's
 emitter produces the CUDA entry from the same `abi.cuh` helpers the
@@ -90,7 +90,12 @@ branch use the constant operands and compare/select of the fusion vocabulary
 (`t4a-cuda-kernels#44`, in the pinned 0.5.1) and follow the composite's
 operation order. The region is compiled with `--fmad=false`, so no `a + b * c` in the
 formula is contracted into an `fma` and the bit-identity above holds for `gelu_tanh`
-too. Only a dtype other than `F32`/`F64` declines and runs the composite.
+too. A dtype other than `F32`/`F64` is refused with `UnsupportedDType`.
+The rows come from one producer, `activation_fragment(op, operand, base)`: the
+standalone plan wraps it over `Input(0)`, and the planner's elementwise region
+translator (`elementwise_region.rs::fusion_plan`) splices the same rows in place
+when the activation sits inside a region, so the region stays one launch and gives
+the standalone bits.
 
 ## Dependency Source
 

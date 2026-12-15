@@ -2,7 +2,8 @@
 
 ## Status
 
-**Proposed, not implemented.** Specification for Steps 2 and 3 of the tracking issue
+**Partly implemented.** The Step 2 activation semantic ops have landed; see
+[Implemented mapping](#implemented-mapping). The rest is a specification for Steps 2 and 3 of the tracking issue
 [#3138](https://github.com/tensor4all/tenferro-rs/issues/3138). The issue body is the specification
 of record for goals, ownership, the completion criterion and the closed decisions; this document
 specifies *how* Step 3 and the parts of Step 2 that touch CUDA are built, and lists the decisions
@@ -13,14 +14,15 @@ versions), and `t4a-cuda-kernels` 0.5.1 (the exact pin). No benchmark was run fo
 performance statement below is a target that Step 1 and the per-step gates measure.
 
 When an item lands, its PR updates this document and moves the item into an "Implemented mapping"
-section. Nothing here describes current behaviour unless it says so.
+section. Outside that section, nothing here describes current behaviour unless it says so.
 
 Contents:
 
 1. [Step 3: row families with dependent reductions](#1-step-3-row-families-with-dependent-reductions)
 2. [The `strided-nn` CPU API](#2-the-strided-nn-cpu-api)
 3. [CUDA: the Step 2 activation splice and the Step 3 kernel additions](#3-cuda-the-step-2-activation-splice-and-the-step-3-kernel-additions)
-4. [Open decisions](#open-decisions)
+4. [Implemented mapping](#implemented-mapping)
+5. [Open decisions](#open-decisions)
 
 ### Terms
 
@@ -381,9 +383,9 @@ trace executor instruction┘        (CPU)          (view → AxisShape, mask ma
 
 - Validation happens before the hook, in one order on all three paths: `ensure_runtime`, dtype, axis,
   mask / affine / `eps` (issue Step 4; #3140 for the softmax gap).
-- The hook replaces `softmax_read` for the row ops (`fused_activation_read` serves the five
-  `ActivationOp` activations, not row ops, and is retired separately by Step 4's semantic activation
-  ops): one backend method per family (taking the op descriptor, inputs and optional stats outputs), so
+- The hook replaces `softmax_read` for the row ops (the five `ActivationOp` activations are not row
+  ops; they already reach one backend method, `TensorAnalytic::activation_read`, from all three entry
+  points, see [Implemented mapping](#implemented-mapping)): one backend method per family (taking the op descriptor, inputs and optional stats outputs), so
   a call from any entry point reaches the same adapter function. The trace instruction passes stages
   when the planner folded them; direct and eager pass none.
 - The adapter is the only CPU code that knows both tenferro and `strided-nn` types. It resolves the view
@@ -465,6 +467,26 @@ only composes catalogue sources, and the 0.5.1 catalogue has no softmax or norm 
 - **Order.** The kernel-crate PR and release land before the tenferro PR that uses them; the tenferro
   side keeps the composite as the fallback until the family passes its functional, numerical and
   performance checks (completion criterion).
+
+## Implemented mapping
+
+### Activation semantic ops (#3138 Step 2)
+
+`sigmoid`, `silu`, `softplus`, `gelu` and `gelu_tanh` are core semantic ops, not composites.
+
+| Concern | Where it lives |
+|---|---|
+| Op identity | One `PrimitiveOpKind` / `StdTensorOp` / `ElementwiseFusionOp` / `ExecOp` variant each in `tenferro-core-ops`' catalog (`Analytic`, same real float in and out). `StdTensorOp::activation` and `as_activation` map to and from `ActivationOp`. |
+| Residuals | `sigmoid` keeps its input and its output (`ResidualSpec::input(0).with_output(0)`); the other four keep their input. |
+| AD | `semantic_transform.rs` treats each as an analytic unary: JVP is coefficient × tangent and VJP is coefficient × cotangent. Sigmoid's coefficient is `y · sigmoid(-x)` from the saved output, which keeps the right tail (no `y(1-y)` cancellation). The other coefficients are written with `Sigmoid`, `Erf`, `Exp` and `Tanh` nodes. No `Compare`/`Select` appears in the gradient graph. |
+| Backend entry | `TensorAnalytic::activation_read(op, input)`. Its default refuses with `Unsupported`, and it replaces `Engine::fused_activation_read`. |
+| Direct, eager, trace | The direct API (`api/body.rs`) checks the dtype and calls `activation_read`. Eager (tracked and untracked) runs one `StdTensorOp::activation(op)` node. The traced methods record one node, and the trace executor (`exec/dispatch.rs`) calls `activation_read`. All three reach the same backend function; `activation_semantic_ops.rs` checks this with a per-thread kernel-entry counter and bitwise equality. |
+| CPU | `tenferro-cpu/src/activation.rs` (elem-simd-math). `elem-simd-math` is no longer optional for `tenferro-cpu`. The fused CPU region (`tenferro-cpu-fused`) declines the five ops, so an activation inside a CPU chain runs its own kernel once (item 5 of §3.1). |
+| CUDA | `activation_fragment(op, operand, base)` is the only producer of the rows. `activation_plan` wraps it as a standalone one-input, one-output plan. `elementwise_region.rs::fusion_plan` splices it into a region in place, so the region is still one launch. |
+| XLA | `sigmoid` → `stablehlo.logistic`, `silu` → `x · logistic(x)`, `gelu_tanh` → the tanh formula with splat constants. `softplus` and `gelu` are refused explicitly (`UnsupportedOp`): `gelu` needs `chlo.erf`, which this lowering does not emit, and the stable `softplus` form needs maximum or compare/select lowering, which is outside the initial subset. |
+
+Traced activations accept symbolic shapes, because they are single nodes. The composites in
+`composite.rs` stay as the reference for tests and for the GPU parity checks.
 
 ## Open decisions
 

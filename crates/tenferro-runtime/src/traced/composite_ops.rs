@@ -1,7 +1,9 @@
-//! Traced composite operations (activations, normalizations, softmax,
-//! `take_along_axis`), built from primitives by [`crate::composite`].
+//! Traced NN operations: the activations, each recorded as one semantic op,
+//! and the composites (normalizations, softmax, `take_along_axis`) built from
+//! primitives by [`crate::composite`].
 
-use tenferro_tensor::{CompareDir, DType, GatherConfig};
+use tenferro_ops::std_tensor_op::StdTensorOp;
+use tenferro_tensor::{ActivationOp, CompareDir, DType, GatherConfig};
 
 use super::{validate_traced_axes, TracedTensor};
 use crate::composite::{
@@ -124,6 +126,17 @@ impl CompositeOps for TracedComposite<'_> {
 }
 
 impl TracedTensor {
+    /// Record `op` as one semantic node over `self`.
+    ///
+    /// The graph holds the activation itself, not its primitive
+    /// decomposition: execution runs the backend's per-op kernel
+    /// ([`tenferro_tensor::TensorAnalytic::activation_read`]) and AD uses the
+    /// op's own `linearize` and transpose rules.
+    fn apply_activation(&self, op: ActivationOp) -> Result<TracedTensor> {
+        composite::require_activation_dtype(op, self.dtype)?;
+        self.apply_same_shape_unary(StdTensorOp::activation(op))
+    }
+
     /// Logistic sigmoid `1 / (1 + exp(-x))`, for real `F32`/`F64` tensors.
     ///
     /// Evaluated as `1 / (1 + e)` for `x > 0` and `e / (1 + e)` otherwise,
@@ -144,11 +157,10 @@ impl TracedTensor {
     /// # Errors
     ///
     /// Returns [`Error::TensorRuntime`] wrapping `UnsupportedDType` for
-    /// complex, integer, or `Bool` input, [`Error::Validation`] with
-    /// `InvalidArgument` when the input shape is symbolic, or
-    /// [`Error::RuntimeStateSource`] when graph metadata registration fails.
+    /// complex, integer, or `Bool` input, or [`Error::RuntimeStateSource`]
+    /// when graph metadata registration fails.
     pub fn sigmoid(&self) -> Result<TracedTensor> {
-        composite::sigmoid(&mut TracedComposite { ctx: &self.ctx }, self)
+        self.apply_activation(ActivationOp::Sigmoid)
     }
 
     /// SiLU (swish) `x * sigmoid(x)`, for real `F32`/`F64` tensors.
@@ -168,11 +180,10 @@ impl TracedTensor {
     /// # Errors
     ///
     /// Returns [`Error::TensorRuntime`] wrapping `UnsupportedDType` for
-    /// complex, integer, or `Bool` input, [`Error::Validation`] with
-    /// `InvalidArgument` when the input shape is symbolic, or
-    /// [`Error::RuntimeStateSource`] when graph metadata registration fails.
+    /// complex, integer, or `Bool` input, or [`Error::RuntimeStateSource`]
+    /// when graph metadata registration fails.
     pub fn silu(&self) -> Result<TracedTensor> {
-        composite::silu(&mut TracedComposite { ctx: &self.ctx }, self)
+        self.apply_activation(ActivationOp::Silu)
     }
 
     /// Softplus `log(1 + exp(x))` in the stable form `max(x, 0) + log1p(exp(-|x|))`.
@@ -194,11 +205,10 @@ impl TracedTensor {
     /// # Errors
     ///
     /// Returns [`Error::TensorRuntime`] wrapping `UnsupportedDType` for
-    /// complex, integer, or `Bool` input, [`Error::Validation`] with
-    /// `InvalidArgument` when the input shape is symbolic, or
-    /// [`Error::RuntimeStateSource`] when graph metadata registration fails.
+    /// complex, integer, or `Bool` input, or [`Error::RuntimeStateSource`]
+    /// when graph metadata registration fails.
     pub fn softplus(&self) -> Result<TracedTensor> {
-        composite::softplus(&mut TracedComposite { ctx: &self.ctx }, self)
+        self.apply_activation(ActivationOp::Softplus)
     }
 
     /// Exact GELU `x/2 * (1 + erf(x / sqrt(2)))` (PyTorch `approximate="none"`).
@@ -218,11 +228,10 @@ impl TracedTensor {
     /// # Errors
     ///
     /// Returns [`Error::TensorRuntime`] wrapping `UnsupportedDType` for
-    /// complex, integer, or `Bool` input, [`Error::Validation`] with
-    /// `InvalidArgument` when the input shape is symbolic, or
-    /// [`Error::RuntimeStateSource`] when graph metadata registration fails.
+    /// complex, integer, or `Bool` input, or [`Error::RuntimeStateSource`]
+    /// when graph metadata registration fails.
     pub fn gelu(&self) -> Result<TracedTensor> {
-        composite::gelu(&mut TracedComposite { ctx: &self.ctx }, self)
+        self.apply_activation(ActivationOp::Gelu)
     }
 
     /// GELU tanh approximation (PyTorch `approximate="tanh"`).
@@ -244,11 +253,10 @@ impl TracedTensor {
     /// # Errors
     ///
     /// Returns [`Error::TensorRuntime`] wrapping `UnsupportedDType` for
-    /// complex, integer, or `Bool` input, [`Error::Validation`] with
-    /// `InvalidArgument` when the input shape is symbolic, or
-    /// [`Error::RuntimeStateSource`] when graph metadata registration fails.
+    /// complex, integer, or `Bool` input, or [`Error::RuntimeStateSource`]
+    /// when graph metadata registration fails.
     pub fn gelu_tanh(&self) -> Result<TracedTensor> {
-        composite::gelu_tanh(&mut TracedComposite { ctx: &self.ctx }, self)
+        self.apply_activation(ActivationOp::GeluTanh)
     }
 
     /// Arithmetic mean over `axes` (`None` reduces every axis).

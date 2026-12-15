@@ -7737,6 +7737,14 @@ impl tenferro_tensor::TensorAnalytic for CudaEngine {
         ))
     }
 
+    fn activation_read(
+        &mut self,
+        op: tenferro_tensor::ActivationOp,
+        input: TensorRead<'_>,
+    ) -> crate::Result<Tensor> {
+        self.activation(op, input)
+    }
+
     fn xlogy_read(&mut self, _lhs: TensorRead<'_>, _rhs: TensorRead<'_>) -> crate::Result<Tensor> {
         Err(tenferro_tensor::Error::unsupported(
             "xlogy_read",
@@ -7814,14 +7822,6 @@ impl tenferro_tensor::Engine for CudaEngine {
         // submit is ordered on the stream and the caller observes it at its own barrier (#2666).
         self.release_completed_staging();
         Ok(output)
-    }
-
-    fn fused_activation_read(
-        &mut self,
-        op: tenferro_tensor::ActivationOp,
-        input: TensorRead<'_>,
-    ) -> crate::Result<Option<Tensor>> {
-        self.fused_activation(op, input)
     }
 
     fn norm_squared_read(&mut self, input: TensorRead<'_>) -> crate::Result<Tensor> {

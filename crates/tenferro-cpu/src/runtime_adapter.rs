@@ -435,6 +435,11 @@ fn cpu_operation_kind(op: &CoreSemanticOp) -> Option<CpuPreparedKind> {
         | CoreSemanticOp::Log1p
         | CoreSemanticOp::Erf
         | CoreSemanticOp::Erfc
+        | CoreSemanticOp::Sigmoid
+        | CoreSemanticOp::Silu
+        | CoreSemanticOp::Softplus
+        | CoreSemanticOp::Gelu
+        | CoreSemanticOp::GeluTanh
         | CoreSemanticOp::Xlogy => CpuPreparedKind::Elementwise,
         CoreSemanticOp::ReduceSum { .. }
         | CoreSemanticOp::ReduceSumSquares { .. }
@@ -611,6 +616,11 @@ fn core_operation_name(op: &CoreSemanticOp) -> &'static str {
         CoreSemanticOp::Log1p => "log1p",
         CoreSemanticOp::Erf => "erf",
         CoreSemanticOp::Erfc => "erfc",
+        CoreSemanticOp::Sigmoid => "sigmoid",
+        CoreSemanticOp::Silu => "silu",
+        CoreSemanticOp::Softplus => "softplus",
+        CoreSemanticOp::Gelu => "gelu",
+        CoreSemanticOp::GeluTanh => "gelu_tanh",
         CoreSemanticOp::Xlogy => "xlogy",
         CoreSemanticOp::ExtractDiag { .. } => "extract_diag",
         CoreSemanticOp::EmbedDiag { .. } => "embed_diag",

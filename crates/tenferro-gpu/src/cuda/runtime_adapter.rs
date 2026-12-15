@@ -416,6 +416,11 @@ pub(crate) fn cuda_operation_kind(op: &CoreSemanticOp) -> Option<CudaPreparedKin
         | CoreSemanticOp::Log1p
         | CoreSemanticOp::Erf
         | CoreSemanticOp::Erfc
+        | CoreSemanticOp::Sigmoid
+        | CoreSemanticOp::Silu
+        | CoreSemanticOp::Softplus
+        | CoreSemanticOp::Gelu
+        | CoreSemanticOp::GeluTanh
         | CoreSemanticOp::Xlogy => CudaPreparedKind::Elementwise,
         CoreSemanticOp::ReduceSum { .. }
         | CoreSemanticOp::ReduceSumSquares { .. }
@@ -594,6 +599,11 @@ pub(crate) fn core_operation_name(op: &CoreSemanticOp) -> &'static str {
         CoreSemanticOp::Erf => "erf",
         CoreSemanticOp::Erfc => "erfc",
         CoreSemanticOp::Xlogy => "xlogy",
+        CoreSemanticOp::Sigmoid => "sigmoid",
+        CoreSemanticOp::Silu => "silu",
+        CoreSemanticOp::Softplus => "softplus",
+        CoreSemanticOp::Gelu => "gelu",
+        CoreSemanticOp::GeluTanh => "gelu_tanh",
         CoreSemanticOp::ExtractDiag { .. } => "extract_diag",
         CoreSemanticOp::EmbedDiag { .. } => "embed_diag",
         CoreSemanticOp::Tril { .. } => "tril",

@@ -93,8 +93,8 @@ surfaces — see Section 10.
 | `erf` `erfc` `xlogy` | ✅ | ✅ |
 | `sigmoid` `silu` `softplus` `gelu` `gelu_tanh` | ✅ | ✅ |
 
-`erf`, `erfc`, and `xlogy` are real-only (`F32`/`F64`). The activations are composites (also on the concrete-session
-surface); their formulation and edge-case policy are specified in
+`erf`, `erfc`, and `xlogy` are real-only (`F32`/`F64`). The activations are core semantic ops, one graph node each
+(also on the concrete-session surface); their formulation and edge-case policy are specified in
 [`tensor-semantics.md`](tensor-semantics.md) Section VIII.
 
 **Parallelism.** The elementwise categories (2 and 3) are embarrassingly parallel.
