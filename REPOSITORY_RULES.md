@@ -339,6 +339,18 @@ diff-scoped review bot.
 - Do not open a PR for an issue assigned to someone else. Consult the assignee
   or a repository owner before proceeding.
 
+### Pull Request State
+
+- Open every PR ready for review. Keep work in progress on the branch and run
+  the local gate before opening the PR. This applies equally to the swarm and
+  to repository members.
+- Use a draft PR only when waiting on something external (such as a GPU or
+  benchmark measurement, an upstream release, or a person). State what the PR
+  is waiting on in the first line of the PR body, and mark it ready as soon as
+  the wait ends.
+- A draft PR with no activity for 24 h, green CI, and an approved review
+  verdict is marked ready and merged by the maintainer.
+
 ## CI Cost Discipline
 
 Human/process protocol. This section is intentionally not routed to the
