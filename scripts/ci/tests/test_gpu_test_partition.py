@@ -1,4 +1,6 @@
 from pathlib import Path
+import contextlib
+import io
 import json
 import os
 import subprocess
@@ -26,35 +28,56 @@ class GpuTestPartitionTests(unittest.TestCase):
             "rust-suites": {"crate": {"testcases": {"host_case": {}, "device_case": {}}}},
         }
 
-    def test_exact_inventory_accepts_both_lanes(self):
-        validate_inventory(self.inventory, self.partition)
-        self.assertEqual(
-            filter_expression(self.partition, "gpu"),
-            "(package(=crate) & binary(=crate) & (test(=device_case)))",
-        )
-        self.assertEqual(
-            filter_expression(self.partition, "host"),
-            "not ((package(=crate) & binary(=crate) & (test(=device_case))))",
-        )
+    def inventory_of(self, names, binary="crate"):
+        return {"test-count": len(names), "rust-suites": {binary: {"testcases": dict.fromkeys(names, {})}}}
 
-    def test_new_removed_or_renamed_tests_fail_closed(self):
-        for names in ({"host_case", "device_case", "new_case"}, {"host_case"}, {"host_case", "renamed"}):
-            with self.subTest(names=names):
-                inventory = {"test-count": len(names), "rust-suites": {"crate": {"testcases": dict.fromkeys(names, {})}}}
-                with self.assertRaisesRegex(ValueError, "audit test bodies/helpers"):
-                    validate_inventory(inventory, self.partition)
+    def test_exact_inventory_accepts_both_lanes_without_warning(self):
+        reconciled, warnings = validate_inventory(self.inventory, self.partition)
+        self.assertEqual(warnings, [])
+        self.assertEqual(reconciled, self.partition)
+        for partition in (self.partition, reconciled):
+            self.assertEqual(
+                filter_expression(partition, "gpu"),
+                "(package(=crate) & binary(=crate) & (test(=device_case)))",
+            )
+            self.assertEqual(
+                filter_expression(partition, "host"),
+                "not ((package(=crate) & binary(=crate) & (test(=device_case))))",
+            )
+        self.assertEqual(report(reconciled, "gpu"), report(self.partition, "gpu"))
 
-    def test_failure_names_the_archive_it_validated(self):
-        inventory = {
-            "test-count": 3,
-            "rust-suites": {"crate": {"testcases": {"host_case": {}, "device_case": {}, "new_case": {}}}},
-        }
-        with self.assertRaises(ValueError) as raised:
-            validate_inventory(inventory, self.partition, "archive key k, checkout revision r")
-        # A foreign archive and a stale partition in this tree read identically
-        # without the archive's own identity in the message (#2390).
-        self.assertIn("audit test bodies/helpers", str(raised.exception))
-        self.assertIn("archive key k, checkout revision r", str(raised.exception))
+    def test_unclassified_test_runs_in_gpu_lane_with_warning(self):
+        # #3166: a test the table does not classify must not fail the run; it
+        # runs on the device lane (never on the host complement) and is named.
+        inventory = self.inventory_of(["host_case", "device_case", "mod::new_case"])
+        reconciled, warnings = validate_inventory(inventory, self.partition)
+        self.assertEqual(reconciled[("crate", "mod::new_case")], "gpu")
+        self.assertEqual(reconciled[("crate", "host_case")], "host")
+        self.assertEqual(warnings, ["WARNING: unclassified GPU test crate::mod::new_case -> gpu lane"])
+        self.assertIn("test(=mod::new_case)", filter_expression(reconciled, "gpu"))
+        # The host lane is the complement of every non-host test, so the
+        # unclassified test is excluded from it.
+        self.assertIn("test(=mod::new_case)", filter_expression(reconciled, "host"))
+        self.assertTrue(filter_expression(reconciled, "host").startswith("not ("))
+
+    def test_stale_entry_is_dropped_with_warning(self):
+        inventory = self.inventory_of(["host_case"])
+        reconciled, warnings = validate_inventory(inventory, self.partition)
+        self.assertEqual(reconciled, {("crate", "host_case"): "host"})
+        self.assertEqual(
+            warnings,
+            ["WARNING: stale partition entry crate::device_case (not in inventory) -> dropped"],
+        )
+        self.assertEqual(filter_expression(reconciled, "gpu"), "none()")
+
+    def test_renamed_test_warns_both_ways(self):
+        inventory = self.inventory_of(["host_case", "renamed"])
+        reconciled, warnings = validate_inventory(inventory, self.partition)
+        self.assertEqual(reconciled, {("crate", "host_case"): "host", ("crate", "renamed"): "gpu"})
+        self.assertEqual(warnings, [
+            "WARNING: unclassified GPU test crate::renamed -> gpu lane",
+            "WARNING: stale partition entry crate::device_case (not in inventory) -> dropped",
+        ])
 
     def test_empty_and_inconsistent_counts_fail(self):
         with self.assertRaisesRegex(ValueError, "empty or inconsistent"):
@@ -73,8 +96,11 @@ class GpuTestPartitionTests(unittest.TestCase):
 
     def test_binary_identity_is_part_of_membership(self):
         partition = {("crate::integration", "device_case"): "gpu"}
-        with self.assertRaises(ValueError):
-            validate_inventory(self.inventory, partition)
+        reconciled, warnings = validate_inventory(self.inventory, partition)
+        # Same test name under another binary is a different test.
+        self.assertNotIn(("crate::integration", "device_case"), reconciled)
+        self.assertEqual(reconciled, {("crate", "host_case"): "gpu", ("crate", "device_case"): "gpu"})
+        self.assertEqual(len(warnings), 3)
         self.assertIn("binary(=integration)", filter_expression(partition, "gpu"))
 
     def test_reviewed_exclusions_are_reported_not_passed(self):
@@ -137,6 +163,39 @@ class GpuTestPartitionTests(unittest.TestCase):
                     else:
                         self.assertNotIn("--profile", command)
                         self.assertNotIn("--config-file", command)
+
+
+    def run_main(self, inventory, partition):
+        stdout = io.StringIO()
+        with patch("sys.argv", ["gpu_test_partition.py", "--kind", "cuda",
+                                "--lane", "gpu", "--archive-file", "tests.tar.zst"]), \
+             patch.dict(os.environ, {}, clear=True), \
+             patch("scripts.ci.gpu_test_partition.read_partition", return_value=partition), \
+             patch("scripts.ci.gpu_test_partition.subprocess.run") as run, \
+             contextlib.redirect_stdout(stdout):
+            run.return_value = subprocess.CompletedProcess([], 0, json.dumps(inventory))
+            code = main()
+        command = run.call_args.args[0]
+        return code, stdout.getvalue(), command[command.index("-E") + 1]
+
+    def test_main_exits_zero_and_prints_warnings_on_drift(self):
+        partition = {**self.partition, ("crate", "gone_case"): "gpu"}
+        inventory = self.inventory_of(["host_case", "device_case", "new_case"])
+        code, output, expression = self.run_main(inventory, partition)
+        self.assertEqual(code, 0)
+        self.assertIn("WARNING: unclassified GPU test crate::new_case -> gpu lane\n", output)
+        self.assertIn("WARNING: stale partition entry crate::gone_case (not in inventory) -> dropped\n", output)
+        self.assertEqual(output.count("WARNING:"), 2)
+        self.assertEqual(
+            expression,
+            "(package(=crate) & binary(=crate) & (test(=device_case) | test(=new_case)))",
+        )
+
+    def test_main_consistent_table_prints_no_warning(self):
+        code, output, expression = self.run_main(self.inventory, self.partition)
+        self.assertEqual(code, 0)
+        self.assertNotIn("WARNING", output)
+        self.assertEqual(expression, filter_expression(self.partition, "gpu"))
 
 
 if __name__ == "__main__":
