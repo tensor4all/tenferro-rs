@@ -837,7 +837,9 @@ pub(crate) fn norm(
     let axes = dim.map_or_else(|| (0..a.rank()).collect::<Vec<_>>(), |dims| dims.to_vec());
     validate_axes("norm", a.rank(), &axes)?;
     if axes.is_empty() {
-        return Ok(a.clone());
+        // Reduction over no axes: the elementwise modulus, same shape, real dtype
+        // for a complex input (#2636 item 2, owner decision A).
+        return a.abs();
     }
     if reduced_axes_have_zero_extent(&shape, &axes)
         && let Some(zero) =

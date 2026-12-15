@@ -193,7 +193,9 @@ pub(super) fn norm(
     );
     validate_axes("norm", a.shape().len(), &axes)?;
     if axes.is_empty() {
-        return Ok(a.clone());
+        // Reduction over no axes: the elementwise modulus, same shape, real dtype
+        // for a complex input (#2636 item 2, owner decision A).
+        return session.abs(a);
     }
 
     let out = if can_square_without_abs(a.dtype(), axes.len(), ord) {

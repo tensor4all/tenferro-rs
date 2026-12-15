@@ -4,7 +4,7 @@
 //! that owns their operands; these tests pin what a call records.
 
 use tenferro_linalg::{NormOptions, Svd, TracedLinalgOps};
-use tenferro_runtime::{TraceContext, TracedTensor};
+use tenferro_runtime::{DType, TraceContext, TracedTensor};
 use tenferro_tensor::AxisVec;
 
 fn trace_with_matrix() -> (TraceContext, TracedTensor) {
@@ -56,12 +56,43 @@ fn traced_solve_rejects_a_value_from_another_context() {
 }
 
 #[test]
-fn traced_norm_with_no_axes_returns_the_same_value() {
-    let (_trace, a) = trace_with_matrix();
+fn traced_norm_with_no_axes_returns_the_elementwise_modulus() {
+    let (trace, a) = trace_with_matrix();
     let same = a
         .norm_with(&NormOptions::default().axes(Some([].into_iter().collect::<AxisVec>())))
         .unwrap();
     assert_eq!(same.rank(), 2);
+    assert_eq!(same.concrete_shape().unwrap(), a.concrete_shape().unwrap());
+    assert_eq!(same.dtype(), DType::F64);
+    assert_eq!(
+        trace
+            .finish(&[same.trace_value()])
+            .unwrap()
+            .program()
+            .operations()
+            .count(),
+        1,
+        "the empty reduction records one elementwise op, not a reduction"
+    );
+
+    let other = TraceContext::new();
+    let complex = other
+        .from_vec_col_major(
+            vec![2],
+            vec![
+                num_complex::Complex64::new(3.0, -4.0),
+                num_complex::Complex64::new(0.0, 2.0),
+            ],
+        )
+        .unwrap();
+    let complex_norm = complex
+        .norm_with(&NormOptions::default().axes(Some([].into_iter().collect::<AxisVec>())))
+        .unwrap();
+    assert_eq!(
+        complex_norm.concrete_shape().unwrap(),
+        complex.concrete_shape().unwrap()
+    );
+    assert_eq!(complex_norm.dtype(), DType::F64);
 }
 
 #[test]

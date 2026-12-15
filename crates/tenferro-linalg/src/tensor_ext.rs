@@ -821,7 +821,15 @@ fn norm_from_read<B: LinalgBackend + ?Sized>(
     );
     validate_axes("norm", original_shape.len(), &axes)?;
     if axes.is_empty() {
-        return backend.to_contiguous_read(input);
+        // `dim = []` is the reduction over no axes, so each entry is normed on its
+        // own: the result is the elementwise modulus, with the input's shape
+        // unchanged and a complex input answered in its real dtype. NumPy's
+        // `axis=()` at the default order and PyTorch's `vector_norm(dim=[])`
+        // agree. `ord = 0` takes the
+        // same route and returns `|x|`, not the nonzero indicator (#2636 item 2,
+        // owner decision A). The operand is read where it lives, so a device
+        // tensor is not brought back to the host.
+        return backend.abs_read(input);
     }
     let reduced = if ord.is_none() && axes.len() == original_shape.len() {
         // Full Frobenius reduction: one fused `|x|^2` pass with no `abs`
