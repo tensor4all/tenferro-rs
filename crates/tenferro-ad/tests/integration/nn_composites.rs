@@ -1674,7 +1674,7 @@ fn typed_session_composites_match_the_erased_surface() {
 }
 
 /// An untracked tensor from another eager runtime is refused with
-/// `ContextMismatch` on the fused-activation fast path, as the composite path
+/// `ContextMismatch` on activation and softmax fast paths, as the composite path
 /// refuses it: taking the backend's fused kernel must not skip the runtime check.
 #[test]
 fn fused_activations_refuse_a_tensor_from_another_runtime() {
@@ -1702,6 +1702,22 @@ fn fused_activations_refuse_a_tensor_from_another_runtime() {
         assert!(
             matches!(err, tenferro_ad::Error::ContextMismatch { .. }),
             "{name}: {err:?}"
+        );
+    }
+
+    let x = owner
+        .with_eager_session(&mut engine, |s| {
+            s.constant_from_host(t64(&[2, 2], vec![-1.0, 0.0, 1.0, 2.0]))
+        })
+        .unwrap();
+    for axis in [0, 1] {
+        let err = other
+            .with_eager_session(&mut engine, |s| s.softmax(&x, axis))
+            .err()
+            .unwrap_or_else(|| panic!("softmax axis {axis}: foreign tensor accepted"));
+        assert!(
+            matches!(err, tenferro_ad::Error::ContextMismatch { .. }),
+            "softmax axis {axis}: {err:?}"
         );
     }
 }
