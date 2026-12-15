@@ -548,6 +548,8 @@ impl CudaRuntime {
         config: t4a_cuda_runtime::Config,
         allocator: crate::cuda::vmm::AllocatorChoice,
     ) -> Result<CudaRuntime, CudaDeviceError> {
+        // Every CudaRuntime constructor passes here: the CI partition's device-open record.
+        crate::cuda::device_record::record_device_open(device_id.ordinal());
         let devices = crate::cuda::cuda_devices()?;
         let info = devices
             .iter()
