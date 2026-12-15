@@ -843,6 +843,7 @@ host	tenferro-einsum	planning::tree::tests::from_pairs_rejects_pair_referencing_
 host	tenferro-einsum	planning::tree::tests::from_pairs_rejects_pair_referencing_nonexistent_operand
 host	tenferro-einsum	planning::tree::tests::from_pairs_rejects_wrong_step_count
 host	tenferro-einsum	planning::tree::tests::from_pairs_with_two_operands_builds_single_step_tree
+host	tenferro-einsum	planning::tree::tests::label_hasher_spreads_small_labels_and_folds_bytes
 host	tenferro-einsum	planning::tree::tests::nested_to_pairs_handles_leaf_nodes
 host	tenferro-einsum	planning::tree::tests::nested_to_pairs_rejects_non_binary_nodes
 host	tenferro-einsum	planning::tree::tests::optimize_binary_matches_explicit_pair_for_general_labels_and_shapes
@@ -857,6 +858,7 @@ host	tenferro-einsum	planning::tree::tests::optimize_with_space_optimized_score_
 host	tenferro-einsum	planning::tree::tests::optimizer_options_permit_infinite_betas
 host	tenferro-einsum	planning::tree::tests::optimizer_options_reject_nan_betas
 host	tenferro-einsum	planning::tree::tests::optimizer_options_reject_nan_score_fields
+host	tenferro-einsum	planning::tree::tests::plans_do_not_depend_on_label_values
 host	tenferro-einsum	planning::tree::tests::public_lowering_step_plan_exposes_diagonal_stages_for_both_operands
 host	tenferro-einsum	planning::tree::tests::public_lowering_step_plan_exposes_gemm_layout
 host	tenferro-einsum	planning::tree::tests::public_lowering_step_plan_exposes_multi_batch_layout
