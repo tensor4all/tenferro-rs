@@ -169,11 +169,31 @@ for CUDA-feature coverage. The paid node executes only the audited single-GPU
 partition, the CUDA tutorial, and the CUDA-plugin PJRT E2E cases.
 
 `scripts/ci/{cuda,pjrt}_test_partition.tsv` records exact binary/test identities.
-`gpu_test_partition.py` checks the real nextest inventory for exhaustive,
-disjoint membership before selecting a lane. New, removed, or renamed tests
-fail until their bodies and helper calls are audited and the inventory updated;
-CUDA names, feature gates, and `#[ignore]` alone are not classifications. Host
-execution also catches an existing host test acquiring a device dependency.
+The tables are generated, not hand-edited (#3166). Every attempt to open a
+device (`tenferro-gpu`'s `CudaRuntime` constructors, `tenferro-xla`'s PJRT client)
+appends `kind ordinal binary-id test-name` to the file named by
+`TENFERRO_DEVICE_OPEN_RECORD`; nextest names the test in `NEXTEST_BINARY_ID` and
+`NEXTEST_TEST_NAME`, one test per process. With `TENFERRO_DEVICE_RECORD_DIR` set,
+`gpu_test_partition.py` writes the inventory and points the hook at
+`<kind>-<lane>-opens.tsv`; both lanes do this in CI (the hosted host lane records
+a test that tries to open a device and skips) and upload the directory as
+`gpu-device-record-{host,gpu}-<run>-<attempt>`. `gpu_partition_record.py generate
+--record-dir <both artifacts> --kind <kind> [--write]` rebuilds the table: opened
+one device -> `gpu`, two -> `two-gpu`, none -> `host`, with the hand-kept
+exceptions of `gpu_partition_exceptions.tsv` (lanes that are not run, and `gpu`
+pins for tests that need a CUDA library the hosted runner lacks). It reports only
+the surprises by name: a `host` test that opened a device, a `gpu` test that never
+did. CUDA names, feature gates and `#[ignore]` are never classifications.
+
+`gpu_test_partition.py` reconciles the table with the real inventory before
+selecting a lane: a test the table does not list runs in the `gpu` lane (nothing
+is skipped, and that run records it), a listed test the archive lacks is dropped,
+and both are GitHub warnings naming the test, not failures, so a stale table no
+longer stops every PR's gate. An empty or inconsistent inventory, an unknown lane
+or a duplicate row still fail. Regenerating on `main` after each GPU run and
+opening the table PR automatically is not wired yet; until it is, a maintainer runs
+`generate --write` on the downloaded artifacts. Host execution also catches an
+existing host test acquiring a device dependency.
 Both the inventory failure and the job log name the archive content key and the
 checkout revision the binaries came from, so a red job is attributable instead
 of being read as a foreign-archive reuse (#2390). The archive key already

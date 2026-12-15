@@ -115,10 +115,12 @@ class GpuPartitionRecordTests(unittest.TestCase):
     def test_exceptions_hold_only_lanes_the_record_cannot_decide(self):
         cuda = read_exceptions(EXCEPTIONS, "cuda")
         pjrt = read_exceptions(EXCEPTIONS, "pjrt")
-        self.assertEqual(sorted(set(cuda.values())), ["compile-only"])
+        self.assertEqual(sorted(set(cuda.values())), ["compile-only", "gpu"])
+        # Loads cuFFT, which the hosted toolkit lacks, without opening a device.
+        self.assertEqual(cuda[("tenferro-fft", "cuda::tests::ffi::cufft_library_is_loaded_once_per_process")], "gpu")
         self.assertEqual(sorted(set(pjrt.values())), ["external-tool"])
         bad = self.root / "exceptions.tsv"
-        bad.write_text("cuda\tgpu\tc\tt\n")
+        bad.write_text("cuda\thost\tc\tt\n")
         with self.assertRaises(ValueError):
             read_exceptions(bad, "cuda")
 

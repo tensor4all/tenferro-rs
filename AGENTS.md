@@ -97,7 +97,7 @@ a violation.
 - `tenferro-linalg`: [`ai/crate-rules/tenferro-linalg.md`](ai/crate-rules/tenferro-linalg.md)
   (scale before multiplying; benchmark arms doing the same work)
 - `tenferro-fft`: [`ai/crate-rules/tenferro-fft.md`](ai/crate-rules/tenferro-fft.md)
-  (new tests need a line in the GPU test partition)
+  (library-only CUDA tests are pinned in the GPU partition exceptions)
 - `tenferro-ad`: [`ai/crate-rules/tenferro-ad.md`](ai/crate-rules/tenferro-ad.md)
   (tests assert the changed property where it runs; per-call test counters)
 
