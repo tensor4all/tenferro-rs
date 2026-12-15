@@ -15,6 +15,7 @@ from scripts.ci.gpu_test_partition import (
     read_partition,
     record_paths,
     report,
+    source_tree,
     validate_inventory,
 )
 
@@ -197,6 +198,14 @@ class GpuTestPartitionTests(unittest.TestCase):
             self.assertEqual(opens_path.read_text(), "")
             env = run.call_args.kwargs["env"]
             self.assertEqual(env["TENFERRO_DEVICE_OPEN_RECORD"], str(opens_path.resolve()))
+            # The mocked `git rev-parse` answers with the inventory, not a tree id.
+            self.assertEqual((Path(tmp) / "source-tree.txt").read_text(), "unknown\n")
+
+    def test_source_tree_is_the_checkout_tree_or_unknown(self):
+        tree = source_tree(ROOT)
+        self.assertRegex(tree, r"^([0-9a-f]{40}|[0-9a-f]{64})$")
+        with tempfile.TemporaryDirectory() as tmp:
+            self.assertEqual(source_tree(Path(tmp)), "unknown")
 
     def test_both_lanes_record_device_opens_and_upload_the_record(self):
         parent = (ROOT / ".github/workflows/runpod-gpu-test.yml").read_text()

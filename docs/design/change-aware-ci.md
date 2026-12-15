@@ -192,10 +192,20 @@ selecting a lane: a test the table does not list runs in the `gpu` lane (nothing
 is skipped, and that run records it), a listed test the archive lacks is dropped,
 and both are GitHub warnings naming the test, not failures, so a stale table no
 longer stops every PR's gate. An empty or inconsistent inventory, an unknown lane
-or a duplicate row still fail. Regenerating on `main` after each GPU run and
-opening the table PR automatically is not wired yet; until it is, a maintainer runs
-`generate --write` on the downloaded artifacts. Host execution also catches an
-existing host test acquiring a device dependency.
+or a duplicate row still fail. Host execution also catches an existing host test
+acquiring a device dependency.
+
+The regeneration runs on `main` (`.github/workflows/gpu-partition-regen.yml`,
+`gpu_partition_regen.py`): after each push it finds the merged PR, the newest
+successful GPU run of its head that uploaded both lanes' records, runs `generate
+--write` for both kinds and keeps one PR (`ci/gpu-partition-regen`, force-pushed
+from the latest `main`) with the table change and the surprises in its body. The
+record's inventory is the tested tree's (`source-tree.txt`, written next to it):
+when that tree is `main`'s the table is rebuilt exactly, otherwise `--keep-absent`
+keeps the rows the run did not see, so a PR merged in between keeps its rows until
+an exact run drops stale ones. A PR validated only by the local A100 gate leaves
+its record on that host and regenerates nothing. The hand-kept table is kept, not
+replaced by the record: the hosted host lane must know its tests before any GPU run.
 Both the inventory failure and the job log name the archive content key and the
 checkout revision the binaries came from, so a red job is attributable instead
 of being read as a foreign-archive reuse (#2390). The archive key already

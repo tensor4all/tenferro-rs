@@ -90,6 +90,21 @@ class GpuPartitionRecordTests(unittest.TestCase):
         })
         self.assertEqual(self.run_main(*base)[0], 0)
 
+    def test_keep_absent_keeps_rows_another_tree_may_own(self):
+        table = self.root / "cuda_test_partition.tsv"
+        table.write_text("host\tc\tother_pr\ngpu\tc\tdevice\n")
+        self.write_run([("c", "device"), ("c", "new")], gpu_opens="cuda\t0\tc\tnew\n")
+        base = ["generate", "--kind", "cuda", "--record-dir", str(self.record), "--table", str(table), "--write"]
+        code, output = self.run_main(*base, "--keep-absent")
+        self.assertEqual(code, 0, output)
+        self.assertIn("kept 1 rows the run's inventory lacks", output)
+        self.assertIn("SURPRISE: gpu test never opened a device -> host: c device", output)
+        self.assertEqual(read_partition(table), {
+            ("c", "device"): "host", ("c", "new"): "gpu", ("c", "other_pr"): "host",
+        })
+        self.assertEqual(self.run_main(*base)[0], 0)
+        self.assertNotIn(("c", "other_pr"), read_partition(table))
+
     def test_a_lane_without_a_record_cannot_generate(self):
         self.write_run([("c", "t")])
         (self.record / "cuda-host-opens.tsv").unlink()

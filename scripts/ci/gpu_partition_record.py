@@ -162,6 +162,12 @@ def generate(args: argparse.Namespace) -> int:
     partition, notes = classify(inventory, opened, read_exceptions(args.exceptions, args.kind))
     target = args.table or table_path(args.kind)
     old = read_partition(target) if target.is_file() else {}
+    if args.keep_absent:
+        # The run's tree is not the table's (another PR merged in between): a row whose test
+        # this inventory lacks may belong to that PR, so it stays until a run of the same tree.
+        kept = {key: lane for key, lane in old.items() if key not in partition}
+        partition = {**partition, **kept}
+        notes.append(f"kept {len(kept)} rows the run's inventory lacks (--keep-absent)")
     surprises, changes = compare(old, partition)
     counts = dict(sorted(collections.Counter(partition.values()).items()))
     print(f"{args.kind}: {len(partition)} tests {counts}; {len(surprises)} surprises, {len(changes)} other changes")
@@ -200,6 +206,11 @@ def main(argv: list[str] | None = None) -> int:
     gen.add_argument("--table", type=Path, help="Table to compare and write (default: the committed one)")
     gen.add_argument("--exceptions", type=Path, default=EXCEPTIONS)
     gen.add_argument("--write", action="store_true", help="Write the table instead of failing on a difference")
+    gen.add_argument(
+        "--keep-absent",
+        action="store_true",
+        help="Keep table rows the run's inventory lacks (the run tested another tree than the table's)",
+    )
     gen.set_defaults(run=generate)
     seed = commands.add_parser("record-from-table", help="Write the record a committed table implies")
     seed.add_argument("--kind", required=True, choices=KINDS)

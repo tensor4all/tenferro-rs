@@ -74,6 +74,17 @@ def validate_inventory(
     return dict(sorted(reconciled.items())), warnings
 
 
+def source_tree(workspace: Path) -> str:
+    """The git tree id of `workspace`'s HEAD, or `unknown` outside a git checkout."""
+    done = subprocess.run(
+        ["git", "-C", str(workspace), "rev-parse", "HEAD^{tree}"],
+        capture_output=True, text=True, check=False,
+    )
+    tree = done.stdout.strip()
+    is_id = len(tree) in (40, 64) and all(c in "0123456789abcdef" for c in tree)
+    return tree if done.returncode == 0 and is_id else "unknown"
+
+
 def record_paths(record_dir: Path, kind: str, lane: str) -> tuple[Path, Path]:
     """The inventory and the device-open record one lane's run leaves in `record_dir`."""
     return record_dir / f"{kind}-inventory.json", record_dir / f"{kind}-{lane}-opens.tsv"
@@ -167,6 +178,9 @@ def main() -> int:
             inventory_path, opens_path = record_paths(args.record_dir, args.kind, args.lane)
             args.record_dir.mkdir(parents=True, exist_ok=True)
             inventory_path.write_text(listed.stdout)
+            # The tree the archive was tested at: the regeneration on main trusts the inventory
+            # to be main's only when this equals main's tree (gpu_partition_regen.py).
+            (args.record_dir / "source-tree.txt").write_text(source_tree(args.workspace_remap) + "\n")
             # Present and empty means "ran, nothing opened a device"; absent means "not run".
             opens_path.write_text("")
             env["TENFERRO_DEVICE_OPEN_RECORD"] = str(opens_path.resolve())
