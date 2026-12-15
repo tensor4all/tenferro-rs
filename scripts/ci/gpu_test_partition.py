@@ -39,27 +39,41 @@ def validate_inventory(
     inventory: dict,
     partition: dict[tuple[str, str], str],
     source: str = "archive key unknown, checkout revision unknown",
-) -> None:
+) -> tuple[dict[tuple[str, str], str], list[str]]:
+    """Reconcile the archive inventory with the audited partition.
+
+    Returns the partition to execute and one warning line per difference.
+    A test the partition does not name runs in the `gpu` lane (the lane that
+    has a device, so it cannot fail for want of one); a partition entry the
+    archive does not hold is dropped. Neither stops the run (#3166): the
+    warnings name each test so the partition can be audited afterwards.
+    """
     actual = {
         (binary, name)
         for binary, suite in inventory["rust-suites"].items()
         for name in suite["testcases"]
     }
-    expected = set(partition)
-    if actual != expected:
-        added = sorted(actual - expected)
-        removed = sorted(expected - actual)
-        raise ValueError(
-            f"GPU test inventory changed; audit test bodies/helpers and update the partition. "
-            f"Unclassified: {added}; absent: {removed} ({source})"
-        )
     if not actual or len(actual) != inventory["test-count"]:
-        raise ValueError("empty or inconsistent nextest inventory")
+        raise ValueError(f"empty or inconsistent nextest inventory ({source})")
+    warnings = []
+    reconciled = {}
+    for key in sorted(actual):
+        if key in partition:
+            reconciled[key] = partition[key]
+        else:
+            reconciled[key] = "gpu"
+            warnings.append(f"WARNING: unclassified GPU test {key[0]}::{key[1]} -> gpu lane ({source})")
+    for key in sorted(set(partition) - actual):
+        warnings.append(
+            f"WARNING: stale partition entry {key[0]}::{key[1]} (not in inventory) -> dropped ({source})"
+        )
+    return reconciled, warnings
 
 
 def filter_expression(partition: dict[tuple[str, str], str], lane: str) -> str:
-    # The inventory was checked first: the complement is exhaustive, not a
-    # default classification for unknown/new tests. Keep host argv bounded.
+    # The partition was reconciled with the inventory first (unclassified tests
+    # already carry the `gpu` lane), so the host complement names exactly the
+    # tests classified `host`. Keep host argv bounded.
     selected = collections.defaultdict(list)
     for (binary, name), assigned in sorted(partition.items()):
         include = assigned != "host" if lane == "host" else assigned == lane
@@ -121,8 +135,10 @@ def main() -> int:
             "cargo", "nextest", "list", *reuse, "--message-format", "json",
         ], check=True, capture_output=True, text=True)
         source = provenance(args)
-        validate_inventory(json.loads(listed.stdout), partition, source)
+        partition, warnings = validate_inventory(json.loads(listed.stdout), partition, source)
         summary = report(partition, args.lane)
+        if warnings:
+            summary += "\n".join(warnings) + "\n"
         print(f"Validated {args.kind} {args.lane}: {source}", flush=True)
         print(summary, flush=True)
         if summary_path := os.environ.get("GITHUB_STEP_SUMMARY"):

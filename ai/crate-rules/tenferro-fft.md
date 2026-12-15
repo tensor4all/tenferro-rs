@@ -22,10 +22,14 @@ Template and policy: [`README.md`](README.md).
   `tenferro-xla` tests (`--features pjrt`) go in
   `scripts/ci/pjrt_test_partition.tsv`.
 - **Check:** `scripts/ci/gpu_test_partition.py` compares the archive with the
-  partition and refuses to run on any difference, with
-  `GPU test inventory changed; audit test bodies/helpers and update the partition. Unclassified: [...]; absent: [...]`.
-  It runs only in the GPU gate, after the archive build, so catch it before
-  pushing: for each archived test you added, renamed or removed in this crate,
+  partition. Since #3166 a difference no longer stops the run: an archived test
+  the partition does not name runs in the `gpu` lane with
+  `WARNING: unclassified GPU test <binary-id>::<test-name> -> gpu lane`, and a
+  partition line the archive does not hold is dropped with
+  `WARNING: stale partition entry <binary-id>::<test-name> (not in inventory) -> dropped`.
+  A warning still means the partition is wrong (a host-only test spends the
+  device lane; a stale line hides a rename). It runs only in the GPU gate,
+  after the archive build, so catch it before pushing: for each archived test you added, renamed or removed in this crate,
   check its line. The line the incident below was missing would be checked with
   `grep -P '\ttenferro-fft::cpu_reuse\tunrecognized_fft_provider_is_an_error$' scripts/ci/cuda_test_partition.tsv`.
   Classify by reading the test body and its helpers, as the file header asks,
