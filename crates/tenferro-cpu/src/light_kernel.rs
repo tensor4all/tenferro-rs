@@ -35,8 +35,8 @@ use tenferro_runtime::{
     LightInputSpec, LightKernel, LightKernelFn, LightKernelLayout, LightKernelRequest,
 };
 use tenferro_tensor::{
-    validate::checked_shape_product, BackendId, CapabilityAxis, CapabilityQuery, DType, Placement,
-    ShapeVec, StrideVec, Tensor, TensorRead, TensorScalar, TensorView, TypedTensorView,
+    validate::checked_shape_product, CapabilityAxis, DType, Placement, ShapeVec, StrideVec, Tensor,
+    TensorRead, TensorScalar, TensorView, TypedTensorView,
 };
 use threadteam::Exec;
 use tinyvec::TinyVec;
@@ -383,13 +383,8 @@ fn debug_assert_capability_and_injectivity(
     kernel: &LightKernel,
 ) {
     debug_assert!(
-        tenferro_tensor::capability_entry(
-            crate::cpu_capabilities(),
-            BackendId::Cpu,
-            CapabilityQuery::new(op_kind, dtype),
-            Some(CapabilityAxis::ReadInputs),
-        )
-        .is_some(),
+        crate::capability::cpu_capability_entry(op_kind, dtype, Some(CapabilityAxis::ReadInputs))
+            .is_some(),
         "CPU capability entry vanished for ({op_kind:?}, {dtype:?})"
     );
     debug_assert!(
@@ -539,8 +534,15 @@ fn run_unary_analytic_inner<T: LightReadScalar>(
     let (src_slice, base_offset) = read_host_slice_and_offset::<T>(&reads[0])?;
     let eff_offset = check_input_span(&kernel.inputs[0], src_slice.len(), base_offset)?;
 
-    let (exec_bundle, buffers, _, _) = engine.parts();
-    let exec = exec_bundle.into_token();
+    let may_par = engine
+        .resources
+        .may_parallelize(KernelClass::Map, kernel.output_len);
+    let (exec, buffers) = if may_par {
+        let (exec_bundle, buffers, _, _) = engine.parts();
+        (exec_bundle.into_token(), buffers)
+    } else {
+        (Exec::serial(), &mut engine.buffers)
+    };
     // SAFETY: output metadata was validated once at build time.
     let mut out = unsafe {
         PooledUninitOutput::<T>::new_prevalidated(
@@ -554,7 +556,8 @@ fn run_unary_analytic_inner<T: LightReadScalar>(
 
     if kernel.output_len > 0 {
         let vector = plan.vector;
-        let is_par = parallel_width(&exec, KernelClass::Map, kernel.output_len).get() > 1;
+        let is_par =
+            may_par && parallel_width(&exec, KernelClass::Map, kernel.output_len).get() > 1;
         if plan.contiguous && !is_par {
             let start = eff_offset as usize;
             let src_flat = &src_slice[start..start + kernel.output_len];
@@ -970,8 +973,15 @@ where
     let (src_slice, base_offset) = read_host_slice_and_offset::<I>(&reads[0])?;
     let eff_offset = check_input_span(&kernel.inputs[0], src_slice.len(), base_offset)?;
 
-    let (exec_bundle, buffers, _, _) = engine.parts();
-    let exec = exec_bundle.into_token();
+    let may_par = engine
+        .resources
+        .may_parallelize(KernelClass::Map, kernel.output_len);
+    let (exec, buffers) = if may_par {
+        let (exec_bundle, buffers, _, _) = engine.parts();
+        (exec_bundle.into_token(), buffers)
+    } else {
+        (Exec::serial(), &mut engine.buffers)
+    };
     // SAFETY: output metadata was validated once at build time.
     let mut out = unsafe {
         PooledUninitOutput::<O>::new_prevalidated(
@@ -983,7 +993,8 @@ where
         )?
     };
     if kernel.output_len > 0 {
-        let is_par = parallel_width(&exec, KernelClass::Map, kernel.output_len).get() > 1;
+        let is_par =
+            may_par && parallel_width(&exec, KernelClass::Map, kernel.output_len).get() > 1;
         if plan.contiguous && !is_par {
             let start = eff_offset as usize;
             let src_flat = &src_slice[start..start + kernel.output_len];
@@ -1449,8 +1460,17 @@ where
     let lhs_off = check_input_span(&kernel.inputs[0], lhs_slice.len(), lhs_base)?;
     let rhs_off = check_input_span(&kernel.inputs[1], rhs_slice.len(), rhs_base)?;
 
-    let (exec_bundle, buffers, _, _) = engine.parts();
-    let mut exec = exec_bundle.into_token();
+    let may_par = engine
+        .resources
+        .may_parallelize(KernelClass::Map, kernel.output_len)
+        || (plan.op_kind == PrimitiveOpKind::Xlogy
+            && kernel.output_byte_len > crate::parallel::MIN_BYTES_PER_TASK);
+    let (mut exec, buffers) = if may_par {
+        let (exec_bundle, buffers, _, _) = engine.parts();
+        (exec_bundle.into_token(), buffers)
+    } else {
+        (Exec::serial(), &mut engine.buffers)
+    };
     // Run any integer preflight check (zero divisor / negative exponent) before allocating.
     {
         // SAFETY: `check_input_span` proved all reachable offsets stay in bounds.
@@ -1476,7 +1496,8 @@ where
         )?
     };
     if kernel.output_len > 0 {
-        let is_par = parallel_width(&exec, KernelClass::Map, kernel.output_len).get() > 1;
+        let is_par =
+            may_par && parallel_width(&exec, KernelClass::Map, kernel.output_len).get() > 1;
         if plan.contiguous && plan.op_kind == PrimitiveOpKind::Xlogy && simd_math::has_xlogy::<T>()
         {
             let l_start = lhs_off as usize;

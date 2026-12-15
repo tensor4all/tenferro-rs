@@ -39,7 +39,8 @@
 //! second one for a shorter last chunk), each chunk written into a
 //! metadata-only window of the step's preallocated result. The eager layer
 //! has no in-place window write on its tape, so there each chunk's result is
-//! kept and the pieces are concatenated, as the prototype does everywhere.
+//! kept and the pieces are concatenated. On CPU, eligible single-chunk f64
+//! steps can instead pack vectors by matrix and record one batched dot product.
 //!
 //! # Gradients
 //!
@@ -69,11 +70,13 @@ use crate::{ConcreteEinsumPlan, EinsumOptimize, Error, Subscripts};
 mod exec;
 #[allow(dead_code)] // wired into the pair step in the next commit
 mod jobs;
+#[cfg(feature = "autodiff")]
+mod packing;
 mod plan;
 mod retention;
 
 #[cfg(feature = "autodiff")]
-pub(crate) use exec::execute_eager;
+use exec::EagerSchedule;
 pub(crate) use exec::{execute_concrete, ExecStats};
 
 type Res<T> = tenferro_tensor::Result<T>;
@@ -272,7 +275,8 @@ pub enum SampledStepKind {
     FullProduct,
     /// The full product is computed and the needed rows are selected.
     OuterSelect,
-    /// Rows are gathered per pair and contracted as a batch, in `chunks` chunks.
+    /// Contract distinct row pairs in `chunks` batches. Eligible CPU eager steps
+    /// group vectors by matrix so each selected matrix can serve several pairs.
     Pairs {
         /// Number of chunks.
         chunks: usize,
@@ -311,7 +315,9 @@ pub struct SampledStepReport {
     pub out_elements: usize,
     /// Multiply-adds of the step (the product of the extents of every label
     /// of its two operands, the configuration axis counted once), as in
-    /// [`crate::SlicedEinsumReport::slice_flops`].
+    /// [`crate::SlicedEinsumReport::slice_flops`]. A [`SampledStepKind::Pairs`]
+    /// step counts each distinct pair once and excludes extra multiply-adds
+    /// on padding when CPU eager execution groups vectors by matrix.
     pub flops: f64,
 }
 
@@ -357,9 +363,12 @@ pub struct SampledEinsumReport {
     pub steps: Vec<SampledStepReport>,
     /// Peak live-temporary elements of the concrete executor.
     pub peak_elements: usize,
-    /// Peak live-temporary elements of the eager executor.
+    /// Exact peak of live temporary elements for the generic chunk schedule
+    /// used by `execute_eager_with_stats`. This is an upper bound for ordinary
+    /// CPU eager execution when it groups vectors by matrix.
     pub eager_peak_elements: usize,
-    /// Sum of the steps' multiply-adds.
+    /// Sum of the steps' logical [multiply-adds](SampledStepReport::flops),
+    /// excluding work on padding.
     pub total_flops: f64,
 }
 
@@ -506,7 +515,15 @@ impl SampledEinsumPlan {
             .collect();
         plan::validate(subscripts, &shapes, &sizes, samples)?;
         let pairs = crate::optimize::tree_pairs(&tree);
-        let program = plan::plan(subscripts, &sizes, &pairs, samples, options)?;
+        let mut program = plan::plan(
+            subscripts,
+            &sizes,
+            &pairs,
+            samples,
+            options,
+            #[cfg(feature = "autodiff")]
+            dtype,
+        )?;
         let plans = program
             .contractions
             .iter()
@@ -524,7 +541,7 @@ impl SampledEinsumPlan {
                 )
             })
             .collect::<crate::Result<Vec<_>>>()?;
-        let (peak_elements, eager_peak_elements) = plan::peaks(&program);
+        let (peak_elements, eager_peak_elements) = plan::peaks(&mut program);
         let report = SampledEinsumReport {
             pairs,
             leaf_rows: program.leaf_rows.clone(),
@@ -688,10 +705,9 @@ impl SampledEinsumPlan {
     ///
     /// # Errors
     ///
-    /// [`tenferro_ad::Error::Extension`] with a `Validation` kind when the
-    /// inputs' count, dtypes or shapes differ from the prepared ones; the
-    /// session's [`tenferro_ad::Error`] otherwise (for example
-    /// [`tenferro_ad::Error::TensorRuntime`] for a backend failure).
+    /// An input count or shape mismatch returns [`tenferro_ad::Error::Extension`].
+    /// A dtype mismatch returns [`tenferro_ad::Error::TensorRuntime`].
+    /// Both carry a `Validation` kind. Session errors propagate unchanged.
     #[cfg(feature = "autodiff")]
     #[cfg_attr(docsrs, doc(cfg(feature = "autodiff")))]
     pub fn execute_eager(
@@ -699,12 +715,14 @@ impl SampledEinsumPlan {
         session: &mut tenferro_ad::EagerSession<'_>,
         inputs: &[&tenferro_ad::EagerTensor],
     ) -> tenferro_ad::Result<tenferro_ad::EagerTensor> {
-        Ok(self.execute_eager_with_stats(session, inputs)?.0)
+        Ok(self.run_eager(session, inputs, EagerSchedule::Automatic)?.0)
     }
 
     /// [`Self::execute_eager`] with what the run measured on the eager
     /// tensors it held; the peak is the quantity
-    /// [`SampledEinsumReport::eager_peak_elements`] plans.
+    /// [`SampledEinsumReport::eager_peak_elements`] plans. This uses the
+    /// device-independent chunk schedule, even when ordinary CPU execution
+    /// can pack vectors by matrix and use fewer temporary elements.
     ///
     /// # Examples
     ///
@@ -730,10 +748,9 @@ impl SampledEinsumPlan {
     ///
     /// # Errors
     ///
-    /// [`tenferro_ad::Error::Extension`] with a `Validation` kind when the
-    /// inputs' count, dtypes or shapes differ from the prepared ones; the
-    /// session's [`tenferro_ad::Error`] otherwise (for example
-    /// [`tenferro_ad::Error::TensorRuntime`] for a backend failure).
+    /// An input count or shape mismatch returns [`tenferro_ad::Error::Extension`].
+    /// A dtype mismatch returns [`tenferro_ad::Error::TensorRuntime`].
+    /// Both carry a `Validation` kind. Session errors propagate unchanged.
     #[cfg(feature = "autodiff")]
     #[cfg_attr(docsrs, doc(cfg(feature = "autodiff")))]
     pub fn execute_eager_with_stats(
@@ -741,6 +758,17 @@ impl SampledEinsumPlan {
         session: &mut tenferro_ad::EagerSession<'_>,
         inputs: &[&tenferro_ad::EagerTensor],
     ) -> tenferro_ad::Result<(tenferro_ad::EagerTensor, SampledExecStats)> {
+        let (out, stats) = self.run_eager(session, inputs, EagerSchedule::Reported)?;
+        Ok((out, stats.into()))
+    }
+
+    #[cfg(feature = "autodiff")]
+    fn run_eager(
+        &self,
+        session: &mut tenferro_ad::EagerSession<'_>,
+        inputs: &[&tenferro_ad::EagerTensor],
+        schedule: EagerSchedule,
+    ) -> tenferro_ad::Result<(tenferro_ad::EagerTensor, ExecStats)> {
         let runtime_err = |e: Error| crate::api::traced::runtime_err(e, OP);
         self.check_metadata(inputs.iter().map(|t| (t.dtype(), t.shape())))
             .map_err(runtime_err)?;
@@ -757,8 +785,7 @@ impl SampledEinsumPlan {
             .zip(&conjugated)
             .map(|(input, c)| c.as_ref().unwrap_or(input))
             .collect();
-        let (out, stats) = execute_eager(&self.program, session, &operands)?;
-        Ok((out, stats.into()))
+        exec::execute_eager(&self.program, session, &operands, schedule)
     }
 
     /// Statistics of the prepared contractions' CPU numerical-plan caches,

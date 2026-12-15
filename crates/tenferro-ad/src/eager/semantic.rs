@@ -11,7 +11,8 @@
 //! have to name the value, not the operation.
 
 use std::collections::{HashMap, HashSet};
-use std::sync::Arc;
+use std::ops::Deref;
+use std::sync::{Arc, OnceLock};
 
 use computegraph::ValueKey;
 use tenferro_ops::dim_expr::DimExpr;
@@ -25,9 +26,171 @@ use tenferro_runtime::program::{
 use tenferro_runtime::ErrorPhase;
 use tenferro_tensor::DType;
 
+use super::residuals::EagerTrace;
 use crate::error::{Error, Result};
 
+/// Compact concrete shape storage: inline up to 4 dimensions without a heap
+/// allocation, spilling to `Box<[usize]>` for higher-rank tensors
+/// (`tenferro-rs#3145`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum SmallShape {
+    Inline { len: u8, dims: [usize; 4] },
+    Heap(Box<[usize]>),
+}
+
+impl SmallShape {
+    #[inline]
+    pub(crate) fn from_slice(slice: &[usize]) -> Self {
+        if slice.len() <= 4 {
+            let mut dims = [0usize; 4];
+            dims[..slice.len()].copy_from_slice(slice);
+            Self::Inline {
+                len: slice.len() as u8,
+                dims,
+            }
+        } else {
+            Self::Heap(slice.into())
+        }
+    }
+
+    #[inline]
+    pub(crate) fn as_slice(&self) -> &[usize] {
+        match self {
+            Self::Inline { len, dims } => &dims[..usize::from(*len)],
+            Self::Heap(slice) => slice,
+        }
+    }
+}
+
+impl From<&[usize]> for SmallShape {
+    #[inline]
+    fn from(slice: &[usize]) -> Self {
+        Self::from_slice(slice)
+    }
+}
+
+impl Deref for SmallShape {
+    type Target = [usize];
+
+    #[inline]
+    fn deref(&self) -> &[usize] {
+        self.as_slice()
+    }
+}
+
+/// Inline storage for the semantic inputs of an operation node: arity 0–2
+/// stay inline with zero heap allocation (`tenferro-rs#3145`).
+pub(crate) enum SemanticInputs {
+    Empty,
+    One([SemanticValue; 1]),
+    Two([SemanticValue; 2]),
+    Many(Box<[SemanticValue]>),
+}
+
+impl SemanticInputs {
+    #[cfg(test)]
+    #[inline]
+    pub(crate) fn from_boxed_slice(inputs: Box<[SemanticValue]>) -> Self {
+        if inputs.is_empty() {
+            Self::Empty
+        } else {
+            Self::Many(inputs)
+        }
+    }
+
+    #[inline]
+    pub(crate) fn as_slice(&self) -> &[SemanticValue] {
+        match self {
+            Self::Empty => &[],
+            Self::One(one) => one.as_slice(),
+            Self::Two(two) => two.as_slice(),
+            Self::Many(many) => many,
+        }
+    }
+}
+
+/// Inline storage for the concrete output metadata of an operation node:
+/// single-output ops avoid allocating `Box<[NodeOutputMeta]>` (`tenferro-rs#3145`).
+pub(crate) enum OpOutputMeta {
+    #[cfg(test)]
+    None,
+    One(NodeOutputMeta),
+    Many(Box<[NodeOutputMeta]>),
+}
+
+impl OpOutputMeta {
+    #[inline]
+    pub(crate) fn as_slice(&self) -> Option<&[NodeOutputMeta]> {
+        match self {
+            #[cfg(test)]
+            Self::None => None,
+            Self::One(one) => Some(std::slice::from_ref(one)),
+            Self::Many(many) => Some(many),
+        }
+    }
+
+    #[inline]
+    pub(crate) fn len(&self) -> usize {
+        match self {
+            #[cfg(test)]
+            Self::None => 0,
+            Self::One(_) => 1,
+            Self::Many(many) => many.len(),
+        }
+    }
+}
+
+/// Which semantic value a residual entry stored inside [`SemanticNode::Op`]
+/// refers to.
+///
+/// Storing an output index instead of `Arc<SemanticNode>` prevents a self-cycle
+/// while keeping the residual payload owned by the op node itself
+/// (`tenferro-rs#3145`).
+pub(crate) enum SavedTarget {
+    /// Input `index` of this operation node (matches `self.inputs[index]`).
+    Input(u8),
+    /// Output `index` of this operation node (reconstructed from the node `Arc`
+    /// during collection, so no strong self-reference exists).
+    Output(u8),
+    /// An input whose recorded semantic edge differs from `self.inputs[index]`
+    /// (for example due to an inserted dtype-promotion `Convert` or `Concatenate`
+    /// `Reshape`). Always strictly older than this node, so acyclic.
+    External(Box<SemanticValue>),
+}
+
+/// One residual tensor saved on a [`SemanticNode::Op`].
+pub(crate) struct NodeSavedValue {
+    pub(crate) target: SavedTarget,
+    pub(crate) value: RetainedValue,
+}
+
+/// Inline storage for the residuals declared by one operation node: 0–2 saved
+/// tensors allocate nothing on the heap (`tenferro-rs#3145`).
+pub(crate) enum NodeSavedValues {
+    Empty,
+    One(NodeSavedValue),
+    Two([NodeSavedValue; 2]),
+    Many(Box<[NodeSavedValue]>),
+}
+
+impl NodeSavedValues {
+    #[inline]
+    pub(crate) fn as_slice(&self) -> &[NodeSavedValue] {
+        match self {
+            Self::Empty => &[],
+            Self::One(one) => std::slice::from_ref(one),
+            Self::Two(two) => two.as_slice(),
+            Self::Many(many) => many,
+        }
+    }
+}
+
 /// One immutable node of the eager semantic record.
+// `SemanticNode` is always allocated inside `Arc<SemanticNode>`, and `Op` is the
+// hot variant created on every tracked eager operation. Boxing `Op` or its inline
+// inputs/metadata/residuals would add heap allocations back on the hot path
+// (`tenferro-rs#3145`), whereas `Leaf` is created only once per input variable.
+#[allow(clippy::large_enum_variant)]
 pub(crate) enum SemanticNode {
     /// A bound leaf: an eager leaf value or an untracked input used as a constant.
     Leaf {
@@ -44,11 +207,15 @@ pub(crate) enum SemanticNode {
     /// One applied semantic operation.
     Op {
         op: StdTensorOp,
-        inputs: Box<[SemanticValue]>,
+        inputs: SemanticInputs,
         outputs: u8,
         /// Concrete dtype and shape of each output, known when the op was
-        /// recorded. `None` for ops recorded without eager execution (tests).
-        meta: Option<Box<[NodeOutputMeta]>>,
+        /// recorded. `OpOutputMeta::None` for ops recorded without eager
+        /// execution (tests).
+        meta: OpOutputMeta,
+        /// Declared forward residuals retained for backward replay, stored
+        /// directly on the op node to avoid a second `Arc<ResidualNode>` per op.
+        saved: OnceLock<NodeSavedValues>,
     },
     /// A frozen program whose inputs are recorded values.
     ///
@@ -57,6 +224,8 @@ pub(crate) enum SemanticNode {
     Program {
         frozen: Arc<FrozenProgram>,
         inputs: Box<[SemanticValue]>,
+        /// Optional residual trace carried from the primal output for higher-order AD.
+        primal_trace: Option<EagerTrace>,
     },
 }
 
@@ -64,7 +233,7 @@ pub(crate) enum SemanticNode {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct NodeOutputMeta {
     pub(crate) dtype: DType,
-    pub(crate) shape: Box<[usize]>,
+    pub(crate) shape: SmallShape,
 }
 
 /// The parts of a recorded operation node, for a per-node reverse walk.
@@ -190,9 +359,10 @@ impl SemanticValue {
         Self {
             node: Arc::new(SemanticNode::Op {
                 op,
-                inputs,
+                inputs: SemanticInputs::from_boxed_slice(inputs),
                 outputs: outputs as u8,
-                meta: None,
+                meta: OpOutputMeta::None,
+                saved: OnceLock::new(),
             }),
             output: 0,
             concrete,
@@ -203,21 +373,51 @@ impl SemanticValue {
     /// outputs (one entry per output).
     pub(crate) fn op_with_meta(
         op: StdTensorOp,
-        inputs: Box<[SemanticValue]>,
-        meta: Box<[NodeOutputMeta]>,
+        inputs: SemanticInputs,
+        meta: OpOutputMeta,
         concrete: bool,
     ) -> Self {
-        debug_assert!(!meta.is_empty() && meta.len() <= u8::MAX as usize);
+        let outputs = meta.len();
+        debug_assert!(outputs > 0 && outputs <= u8::MAX as usize);
         Self {
             node: Arc::new(SemanticNode::Op {
                 op,
                 inputs,
-                outputs: meta.len() as u8,
-                meta: Some(meta),
+                outputs: outputs as u8,
+                meta,
+                saved: OnceLock::new(),
             }),
             output: 0,
             concrete,
         }
+    }
+
+    /// Construct a value pointing to `output` of an existing semantic node.
+    #[inline]
+    pub(crate) fn from_node(node: Arc<SemanticNode>, output: u8, concrete: bool) -> Self {
+        Self {
+            node,
+            output,
+            concrete,
+        }
+    }
+
+    /// Borrow this value's underlying node `Arc`.
+    #[inline]
+    pub(crate) fn node_arc(&self) -> &Arc<SemanticNode> {
+        &self.node
+    }
+
+    /// Consume this value and return its node `Arc`, output index, and concreteness.
+    #[inline]
+    pub(crate) fn into_node_parts(self) -> (Arc<SemanticNode>, u8, bool) {
+        (self.node, self.output, self.concrete)
+    }
+
+    /// Strong reference count of this value's underlying node.
+    #[inline]
+    pub(crate) fn node_strong_count(&self) -> usize {
+        Arc::strong_count(&self.node)
     }
 
     /// The operation parts of this value's node, or `None` for a leaf or a
@@ -229,11 +429,12 @@ impl SemanticValue {
                 inputs,
                 outputs,
                 meta,
+                ..
             } => Some(OpParts {
                 op,
-                inputs,
+                inputs: inputs.as_slice(),
                 outputs: *outputs,
-                meta: meta.as_deref(),
+                meta: meta.as_slice(),
             }),
             _ => None,
         }
@@ -262,16 +463,22 @@ impl SemanticValue {
         self.children()
     }
 
-    /// Record a frozen program over recorded inputs.
+    /// Record a frozen program over recorded inputs and an optional primal
+    /// residual trace for higher-order backward replay.
     pub(crate) fn program(
         frozen: Arc<FrozenProgram>,
         output: usize,
         inputs: Box<[SemanticValue]>,
+        primal_trace: Option<EagerTrace>,
     ) -> Self {
         debug_assert!(output < frozen.program.outputs().len());
         let concrete = program_output_is_concrete(&frozen, output);
         Self {
-            node: Arc::new(SemanticNode::Program { frozen, inputs }),
+            node: Arc::new(SemanticNode::Program {
+                frozen,
+                inputs,
+                primal_trace,
+            }),
             output: output as u8,
             concrete,
         }
@@ -307,7 +514,8 @@ impl SemanticValue {
     fn children(&self) -> &[SemanticValue] {
         match self.node.as_ref() {
             SemanticNode::Leaf { .. } => &[],
-            SemanticNode::Op { inputs, .. } | SemanticNode::Program { inputs, .. } => inputs,
+            SemanticNode::Op { inputs, .. } => inputs.as_slice(),
+            SemanticNode::Program { inputs, .. } => inputs,
         }
     }
 
