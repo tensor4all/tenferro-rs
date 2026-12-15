@@ -12,10 +12,10 @@ Template and policy: [`README.md`](README.md).
   `tests/eager_in_place.rs`, `tests/real_fft_ad.rs`) are not in it and must
   not get a line: a row the archive does not contain is dropped with a
   `stale partition entry` warning (see **Check**) and only adds noise to the
-  gate log. Every test that is in it needs exactly one line in `scripts/ci/cuda_test_partition.tsv`:
-  `lane<TAB>binary-id<TAB>test-name`. The binary id is `tenferro-fft` for
-  unit tests in `src/` and `tenferro-fft::<file stem>` for
-  `tests/<file stem>.rs`. The lane follows what the test needs to run, not
+  gate log. Every test that is in it needs exactly one line in
+  `scripts/ci/cuda_test_partition.tsv`: `lane<TAB>binary-id<TAB>test-name`.
+  The binary id is `tenferro-fft` for unit tests in `src/` and
+  `tenferro-fft::<file stem>` for `tests/<file stem>.rs`. The lane follows what the test needs to run, not
   only whether it opens a device: `host` only when it needs neither a device
   nor a CUDA runtime library, so
   `cuda::tests::ffi::cufft_library_is_loaded_once_per_process`, which only
@@ -32,7 +32,8 @@ Template and policy: [`README.md`](README.md).
   Treat either warning as a table to fix: a host-only test left unclassified
   costs paid GPU time and is never run on the hosted lane. It runs only in the
   GPU gate, after the archive build, so catch it before pushing: for each
-  archived test you added, renamed or removed in this crate, check its line. The line the incident below was missing would be checked with
+  archived test you added, renamed or removed in this crate, check its line.
+  The line the incident below was missing would be checked with
   `grep -P '\ttenferro-fft::cpu_reuse\tunrecognized_fft_provider_is_an_error$' scripts/ci/cuda_test_partition.tsv`.
   Classify by reading the test body and its helpers, as the file header asks,
   not by the test name.
