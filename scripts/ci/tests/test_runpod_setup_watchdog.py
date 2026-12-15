@@ -11,7 +11,7 @@ from unittest.mock import patch, Mock
 from scripts.ci.runpod_http import Response
 from scripts.ci.runpod_lifecycle import request
 
-from scripts.ci.runpod_setup_watchdog import execution_started, main, watch
+from scripts.ci.runpod_setup_watchdog import HOST_TESTS_JOB, execution_started, host_tests_failed, main, watch
 
 GPU = 'Paid GPU lifecycle / CUDA GPU tests on RunPod'
 STARTED = {'name': GPU, 'status': 'in_progress', 'steps': [
@@ -83,6 +83,44 @@ class SetupWatchdogTests(unittest.TestCase):
                          {'name': 'Run CUDA tests from archive', 'status': 'completed', 'conclusion': 'skipped'}]}]):
             with self.subTest(jobs=rows):
                 self.assertFalse(execution_started(rows))
+
+    def test_failed_device_independent_tests_delete_the_pod_without_cancelling(self):
+        # The parallel hosted lane failed: stop billing at once, but keep the run
+        # alive so ci-gpu-gate still publishes the red verdict.
+        for conclusion in ('failure', 'cancelled', 'timed_out'):
+            host = {'name': HOST_TESTS_JOB, 'status': 'completed', 'conclusion': conclusion}
+            for rows in ([host], [host, STARTED]):
+                actions = []
+                with self.subTest(conclusion=conclusion, rows=len(rows)):
+                    self.assertFalse(watch(deadline=1000, lifetime_deadline=2000, jobs=lambda: rows,
+                        delete=lambda: actions.append('delete'),
+                        cancel=lambda: actions.append('cancel'), now=lambda: 1, sleep=lambda _: None))
+                    self.assertEqual(actions, ['delete'])
+
+    def test_running_or_passed_device_independent_tests_leave_the_pod_alone(self):
+        for host in ({'name': HOST_TESTS_JOB, 'status': 'in_progress', 'conclusion': None},
+                     {'name': HOST_TESTS_JOB, 'status': 'queued'},
+                     {'name': HOST_TESTS_JOB, 'status': 'completed', 'conclusion': 'success'},
+                     {'name': HOST_TESTS_JOB, 'status': 'completed', 'conclusion': 'skipped'},
+                     {'name': 'Unrelated / ' + HOST_TESTS_JOB, 'status': 'completed', 'conclusion': 'failure'}):
+            with self.subTest(host=host):
+                self.assertIsNone(host_tests_failed([host]))
+                rows = iter([[host, STARTED], [host, FINISHED]])
+                self.assertTrue(watch(deadline=0, lifetime_deadline=1000, jobs=lambda: next(rows),
+                    delete=lambda: self.fail('pod deleted for a healthy hosted lane'),
+                    now=lambda: 1, sleep=lambda _: None))
+
+    def test_device_independent_failure_after_gpu_completion_is_left_to_cleanup(self):
+        # Once the GPU job finished, the watcher has returned; cleanup-runpod
+        # deletes the pod and ci-gpu-gate reads the hosted result on its own.
+        rows = iter([[STARTED], [FINISHED]])
+        self.assertTrue(watch(deadline=0, lifetime_deadline=1000, jobs=lambda: next(rows),
+            delete=lambda: self.fail('unexpected delete'), now=lambda: 1, sleep=lambda _: None))
+
+    def test_watched_job_name_is_the_parent_workflow_job_name(self):
+        parent = (Path(__file__).resolve().parents[3] / '.github/workflows/runpod-gpu-test.yml').read_text()
+        job = parent.split('\n  device-independent-tests:\n', 1)[1]
+        self.assertTrue(job.startswith(f'    name: {HOST_TESTS_JOB}\n'))
 
     def test_delete_failure_is_visible_and_never_cancels(self):
         def rejected():

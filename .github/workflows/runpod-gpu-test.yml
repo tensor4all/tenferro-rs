@@ -868,7 +868,8 @@ jobs:
           # Restore-only for the same reason as the archive cache above.
           save-if: false
 
-      # Restored archives still execute hosted tests, so nextest is always needed.
+      # The archive build path needs nextest; the archives' device-independent
+      # tests run in the separate device-independent-tests job.
       - uses: taiki-e/install-action@3ad7ed62b9acd4b43f91777bf240fac23e489eac # nextest (resolved 2026-07-07)
         with:
           tool: nextest
@@ -944,21 +945,6 @@ jobs:
           du -sh "${CUDA_ARCHIVE}" "${PJRT_ARCHIVE}" "${CUDA_TUTORIAL_ARCHIVE}" target/ci 2>/dev/null \
             || du -sh "${CUDA_ARCHIVE}" "${PJRT_ARCHIVE}" "${CUDA_TUTORIAL_ARCHIVE}" || true
           df -h .
-
-      - name: Run device-independent CUDA and PJRT tests
-        working-directory: tenferro-rs
-        env:
-          CUDA_VISIBLE_DEVICES: ""
-          RAYON_NUM_THREADS: "1"
-          OPENBLAS_NUM_THREADS: "1"
-          OMP_NUM_THREADS: "1"
-          ARCHIVE_KEY: ${{ steps.archive_key.outputs.key }}
-        run: |
-          set -euo pipefail
-          # Execute the same feature-enabled artifacts, including on cache hits.
-          provenance=(--archive-key "${ARCHIVE_KEY}" --checkout-revision "$(git rev-parse HEAD 2>/dev/null || echo unknown)")
-          python3 scripts/ci/gpu_test_partition.py --kind cuda --lane host --archive-file "${CUDA_ARCHIVE}" "${provenance[@]}"
-          python3 scripts/ci/gpu_test_partition.py --kind pjrt --lane host --archive-file "${PJRT_ARCHIVE}" "${provenance[@]}"
 
       # Inline trusted transport code also works when an older tested PR ref
       # does not contain the latest CI helpers. Keep the single artifact below
@@ -1037,6 +1023,65 @@ jobs:
           if-no-files-found: error
           retention-days: 7
 
+  device-independent-tests:
+    name: Device-independent CUDA/PJRT tests
+    # Runs beside the paid lifecycle instead of before it: gpu-execution needs
+    # only the uploaded archives, so the pod is provisioned while these hosted
+    # tests run. A failure here still stops the paid side: the setup watchdog
+    # in runpod-gpu-execute.yml deletes the pod as soon as this job concludes
+    # anything but success (scripts/ci/runpod_setup_watchdog.py), and
+    # ci-gpu-gate below records this job's result, so the gate is red.
+    needs: [authorize, cuda-archive]
+    if: needs.authorize.outputs.gpu_required == 'true' && needs.authorize.outputs.local_gpu_validation != 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    permissions:
+      contents: read
+
+    env:
+      TENFERRO_REF: ${{ needs.authorize.outputs.tenferro_ref }}
+
+    steps:
+      - name: Checkout tenferro-rs
+        uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
+        with:
+          repository: ${{ env.TENFERRO_REPO }}
+          ref: ${{ env.TENFERRO_REF }}
+          path: tenferro-rs
+          # Same opt-in and reasoning as the cuda-archive checkout (#3053):
+          # authorize admitted this exact head, and this job holds no secret.
+          allow-unsafe-pr-checkout: true
+
+      - uses: dtolnay/rust-toolchain@fa04a1451ff1842e2626ccb99004d0195b455a88 # master (2026-07-07)
+        with:
+          toolchain: stable
+
+      # Executing the archives needs nextest even when they came from a cache.
+      - uses: taiki-e/install-action@3ad7ed62b9acd4b43f91777bf240fac23e489eac # nextest (resolved 2026-07-07)
+        with:
+          tool: nextest
+
+      - name: Download CUDA/PJRT test archives
+        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with:
+          name: ${{ needs.cuda-archive.outputs.archive_artifact_name }}
+          path: tenferro-rs
+
+      - name: Run device-independent CUDA and PJRT tests
+        working-directory: tenferro-rs
+        env:
+          CUDA_VISIBLE_DEVICES: ""
+          RAYON_NUM_THREADS: "1"
+          OPENBLAS_NUM_THREADS: "1"
+          OMP_NUM_THREADS: "1"
+          ARCHIVE_KEY: ${{ needs.cuda-archive.outputs.archive_cache_key }}
+        run: |
+          set -euo pipefail
+          # Execute the same feature-enabled artifacts, including on cache hits.
+          provenance=(--archive-key "${ARCHIVE_KEY}" --checkout-revision "$(git rev-parse HEAD 2>/dev/null || echo unknown)")
+          python3 scripts/ci/gpu_test_partition.py --kind cuda --lane host --archive-file "${CUDA_ARCHIVE}" "${provenance[@]}"
+          python3 scripts/ci/gpu_test_partition.py --kind pjrt --lane host --archive-file "${PJRT_ARCHIVE}" "${provenance[@]}"
+
   gpu-runtime:
     name: Prepare GPU execution dependencies
     # Same reason as cuda-archive (#2751): a preparation that starts before
@@ -1086,6 +1131,7 @@ jobs:
       - runpod-contract
       - pre-runpod-gate
       - cuda-archive
+      - device-independent-tests
       - gpu-runtime
       - gpu-execution
 
@@ -1129,6 +1175,7 @@ jobs:
           CONTRACT_RESULT: ${{ needs.runpod-contract.result }}
           PRE_RUNPOD_RESULT: ${{ needs.pre-runpod-gate.result }}
           ARCHIVE_RESULT: ${{ needs.cuda-archive.result }}
+          DEVICE_INDEPENDENT_RESULT: ${{ needs.device-independent-tests.result }}
           RUNTIME_RESULT: ${{ needs.gpu-runtime.result }}
           GPU_EXECUTION_RESULT: ${{ needs.gpu-execution.result }}
           PAID_PATH_DECISION: ${{ needs.gpu-execution.outputs.paid_path_decision }}
@@ -1194,6 +1241,7 @@ jobs:
             record_result "runpod-contract" "${CONTRACT_RESULT}"
             record_result "pre-runpod-gate" "${PRE_RUNPOD_RESULT}"
             record_result "cuda-archive" "${ARCHIVE_RESULT}"
+            record_result "device-independent-tests" "${DEVICE_INDEPENDENT_RESULT}"
             record_result "gpu-runtime" "${RUNTIME_RESULT}"
             record_result "gpu-execution (including cleanup)" "${GPU_EXECUTION_RESULT}"
             if [ "${PAID_PATH_DECISION}" = "reuse" ] && [ -z "${REUSED_CHECK_URL}" ]; then
