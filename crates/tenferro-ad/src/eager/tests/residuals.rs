@@ -1,7 +1,7 @@
 use std::collections::HashSet;
-use std::sync::Arc;
 
 use crate::{EagerRuntime, Tensor};
+use tenferro_runtime::ad_support::RetainedIntoError;
 use tenferro_runtime::program::{CoreSemanticOp, SemanticOpRef};
 
 fn assert_no_live_transcendental(ctx: &EagerRuntime) {
@@ -52,10 +52,16 @@ fn exp_tanh_reuse_saved_outputs_with_dropped_handles_and_correct_higher_derivati
                 .unwrap();
             let saved = loss.trace.as_ref().unwrap().collect();
             assert_eq!(saved.len(), 1);
-            let weak = Arc::downgrade(&saved[0].value);
+            let retained = saved[0].value.clone();
             drop(saved);
             drop(y);
-            assert!(weak.upgrade().is_some());
+            let retained = match retained.try_into_tensor() {
+                Err(RetainedIntoError::Shared(retained)) => retained,
+                Ok(_) => panic!("residual payload must still be retained by loss"),
+                Err(RetainedIntoError::Extract { .. }) => {
+                    panic!("shared residual payload must refuse with Shared")
+                }
+            };
             let first = ctx
                 .with_eager_session(&mut tenferro_cpu::CpuEngine::serial(), |s| {
                     s.grad(&loss, &x)
@@ -114,7 +120,7 @@ fn exp_tanh_reuse_saved_outputs_with_dropped_handles_and_correct_higher_derivati
             drop(first);
             drop(loss);
             assert!(
-                weak.upgrade().is_none(),
+                retained.try_into_tensor().is_ok(),
                 "program caches must not retain residual payloads"
             );
             ctx.clear_prepared_derivative_cache().unwrap();

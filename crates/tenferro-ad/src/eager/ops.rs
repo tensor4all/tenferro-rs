@@ -13,8 +13,8 @@ use tenferro_tensor::{SliceConfig, TensorRead};
 
 use crate::eager::{
     eager_capture_active, eager_grad_recording_enabled, eager_op_profile_start,
-    maybe_print_eager_op_profile, record_eager_op_profile, record_eager_outputs_in_session,
-    record_eager_retained_outputs_in_session, AdValueRecord, EagerSession, EagerTensor,
+    maybe_print_eager_op_profile, record_eager_op_profile, record_single_eager_output_in_session,
+    record_single_eager_retained_output_in_session, AdValueRecord, EagerSession, EagerTensor,
 };
 use crate::eager_exec::exec_standard_op_on_tensor_reads_with_session;
 use crate::error::{Error, Result};
@@ -317,18 +317,13 @@ impl EagerTensor {
             return Ok(Self::new_untracked_retained_result(ctx, value));
         }
 
-        let value = Arc::new(value);
-        let mut recorded = record_eager_retained_outputs_in_session(
+        let (trace, semantic) = record_single_eager_retained_output_in_session(
             &op,
-            &[value.layout()],
-            &[value.dtype()],
+            value.layout(),
+            value.dtype(),
             tensors,
             session,
         )?;
-        let trace = recorded.traces.pop().ok_or_else(|| {
-            Error::Internal(format!("expected one eager trace for {:?}, got 0", op))
-        })?;
-        let semantic = recorded.semantic_values.pop().flatten();
 
         let result = Self::new_result_retained(
             ctx,
@@ -336,7 +331,7 @@ impl EagerTensor {
             value,
             trace.requires_grad,
             trace.trace,
-            semantic,
+            Some(semantic),
         )?;
         crate::eager::finish_residuals(&op, tensors, &[&result])?;
         Ok(result)
@@ -403,14 +398,9 @@ impl EagerTensor {
             |input_reads| exec_standard_op_on_tensor_reads_with_session(&op, input_reads, session),
         )?;
 
-        let outputs = [&output];
-        let mut recorded = profile_section_if(profile, "nary_op.record_outputs", || {
-            record_eager_outputs_in_session(&op, &outputs, tensors, session)
+        let (trace, semantic) = profile_section_if(profile, "nary_op.record_outputs", || {
+            record_single_eager_output_in_session(&op, &output, tensors, session)
         })?;
-        let trace = recorded.traces.pop().ok_or_else(|| {
-            Error::Internal(format!("expected one eager trace for {:?}, got 0", op))
-        })?;
-        let semantic = recorded.semantic_values.pop().flatten();
 
         let result = profile_section_if(profile, "nary_op.new_tracked_result", || {
             Self::new_result_with_semantic(
@@ -419,7 +409,7 @@ impl EagerTensor {
                 output,
                 trace.requires_grad,
                 trace.trace,
-                semantic,
+                Some(semantic),
             )
         })?;
         crate::eager::finish_residuals(&op, tensors, &[&result])?;
