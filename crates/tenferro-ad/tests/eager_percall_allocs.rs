@@ -5,29 +5,32 @@
 //! other tests.
 
 use std::alloc::{GlobalAlloc, Layout, System};
+use std::cell::Cell;
 use std::hint::black_box;
-use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::Mutex;
 use std::time::Instant;
 
 use tenferro_ad::{EagerRuntime, Tensor};
 use tenferro_cpu::CpuEngine;
-use tenferro_tensor::{CompareDir, TensorElementwise, TensorRead};
+use tenferro_tensor::{CompareDir, TensorAnalytic, TensorElementwise, TensorRead};
 
 struct CountingAlloc;
 
-static COUNTING: AtomicBool = AtomicBool::new(false);
+thread_local! {
+    static COUNTING: Cell<bool> = const { Cell::new(false) };
+}
 static ALLOCS: AtomicU64 = AtomicU64::new(0);
 static BYTES: AtomicU64 = AtomicU64::new(0);
 const MAX_RECORDED: usize = 64;
 static LOG_IDX: AtomicUsize = AtomicUsize::new(0);
 static LOG_SIZES: [AtomicUsize; MAX_RECORDED] = [const { AtomicUsize::new(0) }; MAX_RECORDED];
 
-// SAFETY: forwards every call to `System` unchanged; only records counts when
-// `COUNTING` is enabled.
+// SAFETY: forwards every call to `System` unchanged; only records counts on the
+// measuring thread when `COUNTING` is enabled.
 unsafe impl GlobalAlloc for CountingAlloc {
     unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
-        if COUNTING.load(Ordering::Relaxed) {
+        if COUNTING.try_with(Cell::get).unwrap_or(false) {
             ALLOCS.fetch_add(1, Ordering::Relaxed);
             BYTES.fetch_add(layout.size() as u64, Ordering::Relaxed);
             let idx = LOG_IDX.fetch_add(1, Ordering::Relaxed);
@@ -43,7 +46,7 @@ unsafe impl GlobalAlloc for CountingAlloc {
     }
 
     unsafe fn alloc_zeroed(&self, layout: Layout) -> *mut u8 {
-        if COUNTING.load(Ordering::Relaxed) {
+        if COUNTING.try_with(Cell::get).unwrap_or(false) {
             ALLOCS.fetch_add(1, Ordering::Relaxed);
             BYTES.fetch_add(layout.size() as u64, Ordering::Relaxed);
             let idx = LOG_IDX.fetch_add(1, Ordering::Relaxed);
@@ -55,7 +58,7 @@ unsafe impl GlobalAlloc for CountingAlloc {
     }
 
     unsafe fn realloc(&self, ptr: *mut u8, layout: Layout, new_size: usize) -> *mut u8 {
-        if COUNTING.load(Ordering::Relaxed) {
+        if COUNTING.try_with(Cell::get).unwrap_or(false) {
             ALLOCS.fetch_add(1, Ordering::Relaxed);
             BYTES.fetch_add(new_size as u64, Ordering::Relaxed);
             let idx = LOG_IDX.fetch_add(1, Ordering::Relaxed);
@@ -79,9 +82,9 @@ fn count_allocs_with_sizes<T>(
     ALLOCS.store(0, Ordering::SeqCst);
     BYTES.store(0, Ordering::SeqCst);
     LOG_IDX.store(0, Ordering::SeqCst);
-    COUNTING.store(true, Ordering::SeqCst);
+    COUNTING.with(|c| c.set(true));
     let out = f();
-    COUNTING.store(false, Ordering::SeqCst);
+    COUNTING.with(|c| c.set(false));
     let count = ALLOCS.load(Ordering::SeqCst);
     let bytes = BYTES.load(Ordering::SeqCst);
     let logged = LOG_IDX.load(Ordering::SeqCst).min(MAX_RECORDED);
@@ -377,6 +380,95 @@ fn untracked_direct_eager_handles_enforce_into_value_uniqueness_and_grad_absence
         .into_value()
         .expect("unique direct untracked handle must extract");
     assert_eq!(extracted.as_slice::<f64>().unwrap(), &[5.0, 7.0, 9.0]);
+}
+
+/// Steady-state tracked eager `exp` on f32 `[2,2]` must make at most 3 heap
+/// allocations per op (down from 13; tenferro-rs#3145), and unique `into_value`
+/// extraction must still work on non-leaf tracked handles while refusing shared
+/// ones.
+#[test]
+fn tracked_eager_exp_allocates_at_most_three_times_per_op() {
+    let lock = MEASURE_LOCK.lock().unwrap();
+    let host = Tensor::from_vec_col_major(vec![2, 2], vec![0.1_f32, 0.2, 0.3, 0.4]).unwrap();
+    let ctx = EagerRuntime::new().unwrap();
+    let x = ctx.variable_from(host.duplicate().unwrap()).unwrap();
+    let mut engine = CpuEngine::serial();
+
+    // Warm the CPU buffer pool with enough f32 [2,2] slots for the chain.
+    let mut warm = Vec::new();
+    for _ in 0..16 {
+        warm.push(engine.exp_read(TensorRead::from_tensor(&host)).unwrap());
+    }
+    drop(warm);
+
+    // Warm one tracked op so any one-time runtime/thread-local state is initialized.
+    let _ = ctx.with_eager_session(&mut engine, |s| s.exp(&x)).unwrap();
+
+    // Steady-state single tracked `exp` op.
+    let (y, allocs, bytes, sizes) = ctx
+        .with_eager_session(&mut engine, |s| {
+            Ok::<_, tenferro_ad::Error>(count_allocs_with_sizes(&lock, || s.exp(&x).unwrap()))
+        })
+        .unwrap();
+    assert!(y.tracks_grad());
+    assert!(
+        allocs <= 3,
+        "tracked eager exp on f32 [2,2] must make at most 3 heap allocations, got {allocs} ({bytes} B: {sizes:?})"
+    );
+
+    // Steady-state chain of 8 tracked `exp` ops (all intermediates live):
+    // must average at most 3 allocations per op, and backward still matches exact exp'.
+    let (chain_out, chain_allocs, chain_bytes, chain_sizes) = ctx
+        .with_eager_session(&mut engine, |s| {
+            Ok::<_, tenferro_ad::Error>(count_allocs_with_sizes(&lock, || {
+                let mut cur = s.exp(&x).unwrap();
+                for _ in 1..8 {
+                    cur = s.exp(&cur).unwrap();
+                }
+                cur
+            }))
+        })
+        .unwrap();
+    assert!(
+        chain_allocs <= 8 * 3,
+        "8-op tracked eager exp chain must make at most 24 heap allocations, got {chain_allocs} ({chain_bytes} B: {chain_sizes:?})"
+    );
+    drop(chain_out);
+
+    // Non-leaf tracked handle: `into_value` refuses while a consumer holds it,
+    // then succeeds without copying once the consumer drops.
+    let z = ctx.with_eager_session(&mut engine, |s| s.exp(&y)).unwrap();
+    let y = match y.into_value() {
+        Ok(_) => panic!("tracked op result held by consumer op must not extract"),
+        Err(tenferro_ad::IntoValueError::NotUnique(handle)) => handle,
+        Err(tenferro_ad::IntoValueError::Extract { .. }) => {
+            panic!("shared tracked op result must fail with NotUnique")
+        }
+    };
+    // Refused handle still has its value and allows backward on `z`.
+    let loss = ctx
+        .with_eager_session(&mut engine, |s| s.reduce_sum(&z, None))
+        .unwrap();
+    ctx.with_eager_session(&mut engine, |s| s.backward(&loss))
+        .unwrap();
+    let grad = x.grad().unwrap().unwrap();
+    let expected: Vec<f32> = [0.1_f32, 0.2, 0.3, 0.4]
+        .into_iter()
+        .map(|v| {
+            let e1 = v.exp();
+            e1.exp() * e1
+        })
+        .collect();
+    for (&got, &exp) in grad.as_slice::<f32>().unwrap().iter().zip(&expected) {
+        assert!((got - exp).abs() < 1e-5, "{got} != {exp}");
+    }
+    drop((loss, z));
+
+    // Now `y` is unique again; `into_value` extracts its buffer directly.
+    let extracted = y
+        .into_value()
+        .expect("unique non-leaf tracked handle must extract");
+    assert_eq!(extracted.shape(), &[2, 2]);
 }
 
 #[test]

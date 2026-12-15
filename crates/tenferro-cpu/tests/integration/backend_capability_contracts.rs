@@ -324,8 +324,11 @@ fn cpu_session_overrides_elementwise_read_into_with_the_engine_token() {
             .1;
         let implementation = rust_function_body(elementwise_impl, "elementwise_read_into")
             .unwrap_or_else(|| panic!("{surface}::elementwise_read_into must be implemented"));
+        // #3147 routes width-1 work through the gated helper, which still enters
+        // the engine and hands the op its placement token (or `Exec::serial()`).
         assert!(
-            implementation.contains("run_native_with_exec"),
+            implementation.contains("run_native_with_exec")
+                || implementation.contains("run_native_for_elements"),
             "{surface}::elementwise_read_into must take the engine's placement token"
         );
     }
