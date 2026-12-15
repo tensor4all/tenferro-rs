@@ -333,6 +333,12 @@ diff-scoped review bot.
   preserve copyright notices, license obligations, attribution, and links to
   the original prototype or issue discussion.
 
+### Issue Assignment
+
+- Before starting work on an issue, assign yourself to it.
+- Do not open a PR for an issue assigned to someone else. Consult the assignee
+  or a repository owner before proceeding.
+
 ## CI Cost Discipline
 
 Human/process protocol. This section is intentionally not routed to the
