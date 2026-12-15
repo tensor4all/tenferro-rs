@@ -33,6 +33,15 @@ run-name: "${{ inputs.approved_head_sha && format('Fork PR GPU approval #{0} @ {
 #     main-scoped hosted jobs that build it. `authorize` refuses any other
 #     head, and the paid lane re-checks it before provisioning, so a push after
 #     the review needs a new approval.
+#   * A manual PR dispatch by an actor WITHOUT `admin`/`maintain` (owner,
+#     2026-12-16) passes only through scripts/ci/runpod_dispatch_actor.py:
+#     the actor is the swarm GitHub App (`agent-swarm-shinaoka[bot]`, sender
+#     type `Bot`, App ID 6107529 from `GET apps/agent-swarm-shinaoka`), or
+#     the PR author has at least one merged PR in tensor4all/tenferro-rs
+#     (`GET search/issues`, `total_count`), and in both cases the PR head
+#     repository is tensor4all/tenferro-rs, so a fork PR never qualifies.
+#     Any other actor, any failed lookup and a ref-only dispatch keep the
+#     admin/maintain refusal. The `approved_head_sha` binding still applies.
 #   * A FORK PR whose author is a member of the `tensor4all` organization
 #     passes `authorize` on the automatic `workflow_run` path without a
 #     maintainer's `--approve-head` (#3007). What is TRUSTED: this workflow
@@ -230,6 +239,8 @@ jobs:
           WORKFLOW_RUN_EVENT: ${{ github.event.workflow_run.event || '' }}
           WORKFLOW_RUN_PULL_REQUESTS: ${{ toJson(github.event.workflow_run.pull_requests) }}
           WORKFLOW_RUN_HEAD_SHA: ${{ github.event.workflow_run.head_sha || '' }}
+          DISPATCH_SENDER_LOGIN: ${{ github.event.sender.login || '' }}
+          DISPATCH_SENDER_TYPE: ${{ github.event.sender.type || '' }}
         run: |
           set -euo pipefail
 
@@ -238,17 +249,71 @@ jobs:
             local role="$2"
             local repository_role
 
-            repository_role="$(gh api "repos/${GITHUB_REPOSITORY}/collaborators/${login}/permission" --jq .role_name)"
+            # A GitHub App bot has no collaborator entry; an empty or failed
+            # answer is not admin/maintain and goes to dispatch_actor_allowed.
+            repository_role="$(gh api "repos/${GITHUB_REPOSITORY}/collaborators/${login}/permission" --jq .role_name)" \
+              || repository_role=""
 
             case "${repository_role}" in
               admin|maintain)
                 echo "OK: ${role} ${login} has '${repository_role}' repository role and is allowed to launch RunPod CI."
                 ;;
               *)
+                if dispatch_actor_allowed "${login}"; then
+                  return 0
+                fi
                 echo "::error::${role} ${login} has '${repository_role}' repository role, which is not allowed to launch RunPod CI (requires admin or maintain)."
                 exit 1
               ;;
             esac
+          }
+
+          # Manual PR dispatch by an actor without admin/maintain (owner,
+          # 2026-12-16): scripts/ci/runpod_dispatch_actor.py allows the swarm
+          # App (agent-swarm-shinaoka[bot], type Bot, App ID 6107529) or a PR
+          # whose author has a merged PR here, and only when the PR head
+          # repository is tensor4all/tenferro-rs. Facts come from the event
+          # and the API with the workflow token; any failed lookup is passed
+          # as null and refuses. On refusal check_permission prints its
+          # existing error. approved_head_sha is still required below.
+          dispatch_actor_allowed() {
+            local login="$1"
+            local pr_json pr_head_repo pr_author app_slug search_author query
+            local app_id=null merged=null facts
+            if ! [[ "${MANUAL_PR_NUMBER}" =~ ^[1-9][0-9]*$ ]]; then
+              echo "Dispatch actor ${login}: no pr_number, so the swarm App and merged-PR rules do not apply."
+              return 1
+            fi
+            if ! pr_json="$(gh api "repos/${GITHUB_REPOSITORY}/pulls/${MANUAL_PR_NUMBER}")"; then
+              echo "Dispatch actor ${login}: could not read PR #${MANUAL_PR_NUMBER}."
+              return 1
+            fi
+            pr_head_repo="$(jq -r '.head.repo.full_name // ""' <<<"${pr_json}")" || return 1
+            pr_author="$(jq -r '.user.login // ""' <<<"${pr_json}")" || return 1
+            if [[ "${login}" =~ ^([A-Za-z0-9][A-Za-z0-9-]{0,38})\[bot\]$ ]]; then
+              app_slug="${BASH_REMATCH[1]}"
+              app_id="$(gh api "apps/${app_slug}" --jq '.id')" || app_id=null
+              [[ "${app_id}" =~ ^[0-9]+$ ]] || app_id=null
+            fi
+            if [[ "${pr_author}" =~ ^([A-Za-z0-9][A-Za-z0-9-]{0,38})(\[bot\])?$ ]]; then
+              search_author="${pr_author}"
+              if [ -n "${BASH_REMATCH[2]}" ]; then
+                search_author="app/${BASH_REMATCH[1]}"
+              fi
+              query="$(jq -rn --arg q "repo:${GITHUB_REPOSITORY} type:pr is:merged author:${search_author}" '$q | @uri')" || return 1
+              merged="$(gh api "search/issues?q=${query}&per_page=1" --jq '.total_count')" || merged=null
+              [[ "${merged}" =~ ^[0-9]+$ ]] || merged=null
+            fi
+            facts="$(jq -n \
+              --arg actor_login "${login}" \
+              --arg sender_login "${DISPATCH_SENDER_LOGIN:-}" \
+              --arg actor_type "${DISPATCH_SENDER_TYPE:-}" \
+              --argjson actor_app_id "${app_id}" \
+              --arg pr_head_repo "${pr_head_repo}" \
+              --arg pr_author "${pr_author}" \
+              --argjson pr_author_merged_prs "${merged}" \
+              '$ARGS.named')" || return 1
+            python3 scripts/ci/runpod_dispatch_actor.py <<<"${facts}"
           }
 
           # workflow_run only: the PR author and the source actor are
