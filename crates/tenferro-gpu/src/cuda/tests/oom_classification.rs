@@ -32,6 +32,51 @@ fn a_pool_out_of_memory_is_typed_with_its_size() {
 }
 
 #[test]
+fn an_out_of_memory_wrapped_in_a_device_error_is_typed() {
+    // `CudaRuntime::upload_bytes` and `zeroed_status_word` wrap the t4a error in
+    // `CudaDeviceError::Initialization` before the caller classifies it.
+    let wrapped = crate::cuda::CudaDeviceError::Initialization {
+        device: crate::cuda::CudaDeviceId::from_ordinal(0),
+        operation: "cuda upload",
+        source: Box::new(t4a_cuda_runtime::Error::OutOfMemory { bytes: 5 << 20 }),
+    };
+    let error = runtime_source("cuda structural upload", wrapped);
+    assert_eq!(error.kind(), ErrorKind::OutOfMemory);
+    assert_eq!(error.requested_bytes(), Some(5 << 20));
+    assert!(matches!(
+        error,
+        crate::Error::OutOfMemory {
+            op: "cuda structural upload",
+            ..
+        }
+    ));
+}
+
+#[test]
+fn an_already_typed_out_of_memory_keeps_its_kind_and_size() {
+    // `CudaRuntime::download_bytes` returns a typed OOM that callers wrap again.
+    let inner = runtime_source(
+        "cuda download",
+        t4a_cuda_runtime::Error::OutOfMemory { bytes: 7 << 10 },
+    );
+    let error = runtime_source("cuda status download", inner);
+    assert_eq!(error.kind(), ErrorKind::OutOfMemory);
+    assert_eq!(error.requested_bytes(), Some(7 << 10));
+}
+
+#[test]
+fn a_device_error_without_out_of_memory_stays_runtime_state() {
+    let wrapped = crate::cuda::CudaDeviceError::Initialization {
+        device: crate::cuda::CudaDeviceId::from_ordinal(0),
+        operation: "cuda upload",
+        source: Box::new(t4a_cuda_runtime::Error::Backpressure { bytes: 64 }),
+    };
+    let error = runtime_source("cuda structural upload", wrapped);
+    assert_eq!(error.kind(), ErrorKind::RuntimeState);
+    assert_eq!(error.requested_bytes(), None);
+}
+
+#[test]
 fn backpressure_and_other_t4a_failures_stay_runtime_state() {
     for source in [
         t4a_cuda_runtime::Error::Backpressure { bytes: 1024 },
