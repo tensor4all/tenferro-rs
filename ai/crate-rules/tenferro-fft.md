@@ -7,7 +7,8 @@ Template and policy: [`README.md`](README.md).
 - **Applies to:** every test of this crate compiled into the GPU gate's archive
   (`cargo nextest archive -p tenferro-gpu -p tenferro-ad -p tenferro-linalg -p tenferro-fft -p tenferro-einsum --features cuda,tenferro-einsum/autodiff`,
   abridged). `scripts/ci/cuda_test_partition.tsv` is generated (#3166): do not
-  edit it. A new or renamed test runs in the `gpu` lane with a warning, and
+  edit it. A new or renamed test runs in the `gpu` lane with
+  `WARNING: unclassified GPU test <binary>::<test> -> gpu lane (<source>)`, and
   `scripts/ci/gpu_partition_record.py generate` then classifies it from the GPU
   run's device-open record (`host` unless it created a `CudaRuntime`). The record
   cannot see a test that only loads a CUDA library: such a test, like

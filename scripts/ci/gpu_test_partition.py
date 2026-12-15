@@ -48,29 +48,30 @@ def validate_inventory(
     partition: dict[tuple[str, str], str],
     source: str = "archive key unknown, checkout revision unknown",
 ) -> tuple[dict[tuple[str, str], str], list[str]]:
-    """Reconcile the table with the archive's inventory; return it and the warnings.
+    """Reconcile the table with the archive's inventory (#3166).
 
-    A test the table does not list runs on the device (nothing is skipped, and the
-    device-open record of that run classifies it); a listed test the archive lacks is
-    dropped. Neither stops the gate (#3166): the table follows the record, regenerated
-    by gpu_partition_record.py, not the other way round.
+    Drift between the table and the inventory does not fail the run: a test
+    the table does not classify runs in the `gpu` lane (it is never silently
+    run on the host lane, and never skipped, and the device-open record of that
+    run classifies it at the next generation by gpu_partition_record.py), and a
+    table entry the inventory does not contain is dropped. Each case yields one
+    greppable warning line that names `source`, the archive the drift was found
+    in (#2390). Returns the reconciled partition and the warnings: first the
+    unclassified tests, sorted, then the stale entries, sorted.
     """
     actual = inventory_tests(inventory)
     if not actual or len(actual) != inventory["test-count"]:
-        raise ValueError("empty or inconsistent nextest inventory")
-    added = sorted(actual - set(partition))
-    removed = sorted(set(partition) - actual)
-    reconciled = {key: lane for key, lane in partition.items() if key in actual}
-    reconciled.update(dict.fromkeys(added, "gpu"))
+        raise ValueError(f"empty or inconsistent nextest inventory ({source})")
+    expected = set(partition)
     warnings = [
-        f"unclassified test runs in the gpu lane: {binary} {name} ({source}); "
-        f"regenerate the table with scripts/ci/gpu_partition_record.py"
-        for binary, name in added
+        f"WARNING: unclassified GPU test {binary}::{name} -> gpu lane ({source})"
+        for binary, name in sorted(actual - expected)
     ] + [
-        f"partition row absent from the archive, dropped: {binary} {name} ({source})"
-        for binary, name in removed
+        f"WARNING: stale partition entry {binary}::{name} (not in inventory) -> dropped ({source})"
+        for binary, name in sorted(expected - actual)
     ]
-    return reconciled, warnings
+    reconciled = {key: partition.get(key, "gpu") for key in actual}
+    return dict(sorted(reconciled.items())), warnings
 
 
 def record_paths(record_dir: Path, kind: str, lane: str) -> tuple[Path, Path]:
@@ -79,8 +80,9 @@ def record_paths(record_dir: Path, kind: str, lane: str) -> tuple[Path, Path]:
 
 
 def filter_expression(partition: dict[tuple[str, str], str], lane: str) -> str:
-    # validate_inventory reconciled the table with the inventory first (new tests
-    # are `gpu`), so the complement is exhaustive. Keep host argv bounded.
+    # The partition was reconciled with the inventory first: unknown/new tests
+    # were assigned `gpu`, so the host complement never picks them up. Keep
+    # host argv bounded.
     selected = collections.defaultdict(list)
     for (binary, name), assigned in sorted(partition.items()):
         include = assigned != "host" if lane == "host" else assigned == lane
@@ -150,10 +152,11 @@ def main() -> int:
         source = provenance(args)
         partition, warnings = validate_inventory(json.loads(listed.stdout), partition, source)
         for warning in warnings:
-            print(f"::warning title=GPU test partition::{warning}", flush=True)
+            title = warning.removeprefix("WARNING: ")
+            print(f"::warning title=GPU test partition::{title}", flush=True)
         summary = report(partition, args.lane)
         if warnings:
-            summary += "".join(f"WARNING: {warning}\n" for warning in warnings)
+            summary = "\n".join(warnings) + "\n" + summary
         print(f"Validated {args.kind} {args.lane}: {source}", flush=True)
         print(summary, flush=True)
         if summary_path := os.environ.get("GITHUB_STEP_SUMMARY"):
