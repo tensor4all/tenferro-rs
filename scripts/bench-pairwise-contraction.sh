@@ -2,6 +2,11 @@
 set -euo pipefail
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)"
+
+# Build-time ISA rule (AGENTS.md): the one shared guard (scripts/ci/check_build_env.py),
+# also run by every CI lane; a lane that sets no RUSTFLAGS is a no-op PASS.
+python3 "$ROOT_DIR/scripts/ci/check_build_env.py" --workflow bench-pairwise-contraction.sh --job run
+
 DEFAULT_JULIA_PROJECT="$ROOT_DIR/benchmarks/julia"
 JULIA_PROJECT_DIR="${JULIA_PROJECT_DIR:-$DEFAULT_JULIA_PROJECT}"
 

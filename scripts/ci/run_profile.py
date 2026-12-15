@@ -12,6 +12,11 @@ from collections.abc import Sequence
 from pathlib import Path
 from typing import TextIO
 
+try:  # imported as `scripts.ci.run_profile`
+    from .check_build_env import isa_flag_errors
+except ImportError:  # run as `python3 scripts/ci/run_profile.py`
+    from check_build_env import isa_flag_errors
+
 # Hosted CI uses Cargo `[profile.ci]`: opt-level=0, debug=0, incremental=false,
 # strip="symbols". nextest takes `--cargo-profile`; cargo/llvm-cov take `--profile`.
 _CARGO_PROFILE = "ci"
@@ -288,6 +293,14 @@ def run_profiles(
         )
 
     for profile in expanded_profiles:
+        # The shared build-env guard (scripts/ci/check_build_env.py) runs before every
+        # profile, including a profile whose lane sets no such variable: the check is
+        # then a no-op PASS, not a silently skipped step.
+        lane = f"run_profile.py/{profile}"
+        errors = isa_flag_errors(environment_base, lane)
+        if errors:
+            raise RuntimeError("; ".join(errors))
+        print(f"build-env guard: PASS ({lane})", file=output, flush=True)
         for command in commands_for(profile):
             if (
                 storage_ownership_base is not None

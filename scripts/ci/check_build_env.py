@@ -50,6 +50,14 @@ def isa_flag_errors(
     return errors
 
 
+def require_clean_env(lane: str) -> None:
+    """Exit the calling entry point unless this environment honours the ISA rule."""
+
+    errors = isa_flag_errors(os.environ, lane)
+    if errors:
+        raise SystemExit("\n".join(f"error: {error}" for error in errors))
+
+
 def without_rustflags(env: Mapping[str, str]) -> dict[str, str]:
     """Return `env` with every RUSTFLAGS-family variable removed.
 

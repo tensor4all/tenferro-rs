@@ -170,6 +170,8 @@ jobs:
         with:
           ref: ${{ inputs.tenferro_ref || github.ref }}
       - uses: dtolnay/rust-toolchain@stable
+      - name: Refuse build-time ISA flags (AGENTS.md)
+        run: python3 scripts/ci/check_build_env.py --workflow CI_gpu.yml --job cuda-archive
       - name: Compute CUDA/PJRT archive cache key
         id: archive_key
         run: |
