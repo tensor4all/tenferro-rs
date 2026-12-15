@@ -386,9 +386,9 @@ K. Chen, P. Zhang, PRL 129, 090502). It is a port of Feng Pan's prototype
   the step kinds keep the prototype's names. `PlanOptions` became
   `SampleOptions` with the prototype's two knobs and defaults
   (`max_chunk_elements = 2^26`, `outer_select_ratio = 2.0`) plus the
-  `EinsumOptions` that choose the order. The prototype's `Instr` program is kept
-  crate-private: it is what lets the executors measure exactly the quantity
-  the plan predicts.
+  `EinsumOptions` that choose the order. The private `Instr` program lets
+  the concrete and instrumented eager executors measure the temporary
+  counts predicted for their respective schedules.
 - **The plan is primary, `einsum_at` is derived.** `prepare` plans along the
   order of `EinsumOptions::optimize`; an explicit `Path`/`Nested`/`Tree`/
   `False` order is followed exactly (the resolved tree's SSA pairs are the
@@ -407,13 +407,15 @@ K. Chen, P. Zhang, PRL 129, 090502). It is a port of Feng Pan's prototype
   chunk size. The prototype concatenates the chunk pieces instead; writing
   windows removes the concatenation on the concrete layer (the issue's
   "preallocated `T_v`, no concatenation").
-- **Two peaks.** The eager tape has no in-place window write, so the eager
-  executor keeps the prototype's pieces-and-concatenate program. The report
-  gives `peak_elements` (concrete) and `eager_peak_elements`; both count logical
-  elements of live executor temporaries (the prototype's definition) and both
-  are measured equal in the tests. Excluded: operands, backend scratch (a CPU
-  contraction that cannot write into a strided window computes the chunk and
-  copies it; a device chunk's own result, below), and what the tape retains for the backward pass.
+- **Two peaks.** The report counts logical elements of live executor
+  temporaries in `peak_elements` (concrete) and `eager_peak_elements` (eager).
+  Both exclude operands, backend scratch, device chunk results awaiting a
+  window copy and values the tape retains for the backward pass.
+  `execute_eager_with_stats` keeps the generic schedule, concatenating chunk
+  results when there is more than one. Its peak matches `eager_peak_elements`
+  exactly. Ordinary CPU eager execution can pack vectors by matrix for eligible
+  single-chunk `f64` steps. The reported peak is then an upper bound, and the
+  reported logical multiply-adds exclude work on padding.
 - **Device engines write windows by copy (#2808).** The CUDA dot takes a
   destination *view* of at most 8 modes (`t4a_cuda_kernels::MAX_RANK`), and a
   step result has one axis per label, so a view window of it is refused above

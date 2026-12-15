@@ -13,6 +13,138 @@ thread_local! {
     pub(super) static FORCE_STAGED: Cell<bool> = const { Cell::new(false) };
 }
 
+#[cfg(feature = "autodiff")]
+fn repeated_matrices() -> Samples {
+    Samples::new(
+        [u32::from(b'b'), u32::from(b'g')],
+        9,
+        vec![0, 1, 2, 3, 4, 5, 6, 7, 7, 2, 0, 2, 1, 0, 2, 0, 1, 1],
+    )
+}
+
+#[cfg(feature = "autodiff")]
+#[test]
+fn packed_eager() -> Result<(), Box<dyn std::error::Error>> {
+    use tenferro_tensor::{ErrorKind, ValidationKind};
+    let x = Tensor::from_vec_col_major([24, 8], vec![1.0_f64; 24 * 8])?;
+    let a = Tensor::from_vec_col_major([24, 16, 4], vec![2.0_f64; 24 * 16 * 4])?;
+    let plan = SampledEinsumPlan::prepare(
+        &[&x, &a],
+        "lb,lrg->rbg",
+        &repeated_matrices(),
+        &SampleOptions::default(),
+    )?;
+    let runtime = tenferro_ad::EagerRuntime::new()?;
+    let mut engine = CpuEngine::serial();
+    let x = runtime.constant_from(x)?;
+    let a = runtime.constant_from(a)?;
+    let (value, stats) = runtime.with_eager_session(&mut engine, |s| {
+        plan.run_eager(s, &[&x, &a], super::EagerSchedule::Automatic)
+    })?;
+    assert_eq!((stats.grouped_calls, stats.matrix_rows), (1, 0));
+    assert_eq!(stats.chunks, 1);
+    assert_eq!(stats.gathered_rows, 8 + 3 + 9 + 8 + 9);
+    // Both restricted leaves stay live through the two [L, slots] tensors.
+    assert_eq!(stats.peak_elements, 24 * 8 + 24 * 16 * 3 + 2 * 24 * 9);
+    assert_eq!(value.value()?.as_slice::<f64>()?, &[48.0; 16 * 9]);
+    runtime.with_eager_session(&mut engine, |s| {
+        let (measured, stats) = plan.execute_eager_with_stats(s, &[&x, &a])?;
+        assert_eq!(stats.peak_elements, plan.report().eager_peak_elements);
+        assert_eq!(
+            stats.peak_elements,
+            24 * 8 + 24 * 16 * 3 + (24 + 24 * 16 + 16) * 8
+        );
+        assert_eq!(stats.gathered_rows, 8 + 3 + 2 * 8 + 9);
+        assert_eq!(stats.chunks, 1);
+        assert_eq!(measured.value()?.as_slice::<f64>()?, &[48.0; 16 * 9]);
+        let f32_x = s.constant_from(Tensor::from_vec_col_major([24, 8], vec![1.0_f32; 24 * 8])?)?;
+        for (inputs, kind) in [
+            (&[&x][..], ValidationKind::InvalidArgument),
+            (&[&a, &x], ValidationKind::ShapeMismatch),
+            (&[&f32_x, &a], ValidationKind::DTypeMismatch),
+        ] {
+            for err in [
+                plan.execute_eager(s, inputs).unwrap_err(),
+                plan.execute_eager_with_stats(s, inputs).unwrap_err(),
+            ] {
+                assert_eq!(err.kind(), ErrorKind::Validation(kind));
+                if kind == ValidationKind::DTypeMismatch {
+                    assert!(matches!(err, tenferro_ad::Error::TensorRuntime(_)));
+                } else {
+                    assert!(matches!(err, tenferro_ad::Error::Extension { .. }));
+                }
+            }
+        }
+        Ok::<_, tenferro_ad::Error>(())
+    })?;
+    Ok(())
+}
+
+#[cfg(feature = "autodiff")]
+#[test]
+fn packed_eager_fallbacks() -> Result<(), Box<dyn std::error::Error>> {
+    let runtime = tenferro_ad::EagerRuntime::new()?;
+    let mut engine = CpuEngine::serial();
+    let labels = [u32::from(b'b'), u32::from(b'g')];
+    let spec = "lb,lrg->rbg";
+    let default = SampleOptions::default();
+    let tiny = SampleOptions::default()
+        .max_chunk_elements(3)
+        .outer_select_ratio(0.0);
+    let repeated = repeated_matrices();
+    let distinct = Samples::new(labels, 3, vec![0, 1, 2, 2, 0, 1]);
+    let skewed = Samples::new(
+        labels,
+        8,
+        vec![0, 1, 2, 3, 4, 5, 6, 7, 0, 0, 0, 0, 0, 0, 1, 2],
+    );
+    // For L=R=1 these 15 packed slots fit the padding limit but holding
+    // two adjacent temporaries would exceed the generic peak of 3*8.
+    let over_peak = Samples::new(
+        labels,
+        8,
+        vec![0, 1, 2, 3, 4, 5, 6, 7, 0, 0, 0, 0, 0, 1, 1, 2],
+    );
+    let x = Tensor::from_vec_col_major([24, 8], vec![1.0_f64; 24 * 8])?;
+    let a = Tensor::from_vec_col_major([24, 16, 4], vec![2.0_f64; 24 * 16 * 4])?;
+    let xf = Tensor::from_vec_col_major([24, 8], vec![1.0_f32; 24 * 8])?;
+    let af = Tensor::from_vec_col_major([24, 16, 4], vec![2.0_f32; 24 * 16 * 4])?;
+    let xs = Tensor::from_vec_col_major([1, 8], vec![1.0_f64; 8])?;
+    let asmall = Tensor::from_vec_col_major([1, 1, 4], vec![2.0_f64; 4])?;
+    for (inputs, spec, samples, options, pairs, chunks) in [
+        ([&x, &a], spec, &repeated, &tiny, 8, 8),
+        ([&xf, &af], spec, &repeated, &default, 8, 1),
+        ([&x, &a], spec, &distinct, &default, 3, 1),
+        ([&x, &a], spec, &skewed, &default, 8, 1),
+        ([&x, &a], "lb,lrg->lrbg", &repeated, &default, 8, 1),
+        ([&xs, &asmall], spec, &over_peak, &default, 8, 1),
+    ] {
+        let plan = SampledEinsumPlan::prepare(&inputs, spec, samples, options)?;
+        for instr in &plan.program.instrs {
+            if let Instr::Pairs(step) = instr {
+                assert!(
+                    step.packed.is_none(),
+                    "unexpected packed maps for {samples:?}"
+                );
+            }
+        }
+        runtime.with_eager_session(&mut engine, |s| {
+            let x = s.constant_from(inputs[0].duplicate()?)?;
+            let a = s.constant_from(inputs[1].duplicate()?)?;
+            let (_, stats) = plan.run_eager(s, &[&x, &a], super::EagerSchedule::Automatic)?;
+            assert_eq!((stats.grouped_calls, stats.matrix_rows), (0, pairs));
+            assert_eq!(stats.chunks, chunks);
+            let (_, public) = plan.execute_eager_with_stats(s, &[&x, &a])?;
+            assert_eq!(public.peak_elements, plan.report().eager_peak_elements);
+            assert_eq!(stats.peak_elements, public.peak_elements);
+            assert_eq!(public.chunks, chunks);
+            assert_eq!(public.gathered_rows, stats.gathered_rows);
+            Ok::<_, tenferro_ad::Error>(())
+        })?;
+    }
+    Ok(())
+}
+
 /// The device route (contract each chunk, copy it into a rank-3 window) on the
 /// host engine: same result as the view-window route, with the configuration
 /// axis in the middle of the step result (prefix and suffix both larger than
