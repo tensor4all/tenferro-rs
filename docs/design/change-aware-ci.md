@@ -190,9 +190,10 @@ opened a device or a `gpu` test that never did) and routine changes by name. The
 regeneration PR puts routine changes in a collapsed section. CUDA names, feature
 gates and `#[ignore]` are never classifications.
 
-`gpu_test_partition.py` reconciles the table with the real inventory before
-selecting a lane: a test the table does not list runs in the `gpu` lane (nothing
-is skipped, and that run records it), a listed test the archive lacks is dropped,
+`gpu_test_partition.py` overlays the current exceptions on the generated table,
+so new pins take effect before regeneration. It reconciles that partition with
+the real inventory before selecting a lane: an unlisted, unpinned test runs in
+the `gpu` lane so that run records it; a listed test the archive lacks is dropped,
 and both are GitHub warnings naming the test, not failures, so a stale table no
 longer stops every PR's gate. An empty or inconsistent inventory, an unknown lane
 or a duplicate row still fail. Host execution also catches an existing host test
@@ -203,9 +204,10 @@ test that needs a device.
 
 The regeneration runs on `main` (`.github/workflows/gpu-partition-regen.yml`,
 `gpu_partition_regen.py`): after each push it finds the merged PR, the newest
-successful GPU run of its head that uploaded both lanes' records, runs `generate
---write` for both kinds and keeps one PR (`ci/gpu-partition-regen`, force-pushed
-from the latest `main`) with the table change and the surprises in its body. The
+successful GPU run of its head that uploaded both lanes' records in its successful
+attempt, runs `generate --write` for both kinds and keeps one PR
+(`ci/gpu-partition-regen`, force-pushed from the triggering `main` commit) with
+the table change and the surprises in its body. The
 record's inventory is the tested tree's (`source-tree.txt`, written next to it):
 when that tree is `main`'s the table is rebuilt exactly, otherwise `--keep-absent`
 keeps the rows the run did not see, so a PR merged in between keeps its rows until

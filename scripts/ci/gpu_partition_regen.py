@@ -5,8 +5,8 @@ Run by `.github/workflows/gpu-partition-regen.yml` after each push to `main`:
 
 1. the pull request merged as `--sha` (`GET commits/{sha}/pulls`), and its head;
 2. the newest successful `RunPod tenferro-rs GPU Test` run of that head that uploaded both
-   lanes' device-open records (`gpu-device-record-{host,gpu}-<run>-<attempt>`); a run that
-   reused an earlier gate has no GPU-lane record and is passed over;
+   lanes' device-open records in its successful attempt (`gpu-device-record-{host,gpu}-<run>-<attempt>`);
+   a run that reused an earlier gate or did not rerun both lanes is passed over;
 3. `gpu_partition_record.py generate --write` for `cuda` and `pjrt` on this checkout. The
    record's inventory is the tested tree's: when that tree is this checkout's, the table is
    rebuilt exactly; otherwise (another PR merged in between) `--keep-absent` keeps the rows
@@ -68,22 +68,11 @@ def candidate_runs(runs: list[dict], number: int, head_sha: str) -> list[dict]:
     return sorted(found, key=lambda run: (run.get("created_at", ""), run["id"]), reverse=True)
 
 
-def record_artifacts(artifacts: list[dict], run_id: int) -> dict[str, str] | None:
-    """Lane -> artifact name of this run's newest attempt, or None unless both lanes have one."""
-    chosen: dict[str, tuple[int, str]] = {}
-    for artifact in artifacts:
-        name = artifact.get("name", "")
-        if artifact.get("expired"):
-            continue
-        for lane in LANES:
-            prefix = f"gpu-device-record-{lane}-{run_id}-"
-            attempt = name.removeprefix(prefix)
-            if name.startswith(prefix) and attempt.isdigit():
-                if lane not in chosen or int(attempt) > chosen[lane][0]:
-                    chosen[lane] = (int(attempt), name)
-    if set(chosen) != set(LANES):
-        return None
-    return {lane: name for lane, (_, name) in chosen.items()}
+def record_artifacts(artifacts: list[dict], run_id: int, attempt: int) -> dict[str, str] | None:
+    """Require both records from the successful attempt; earlier attempts may be partial."""
+    names = {lane: f"gpu-device-record-{lane}-{run_id}-{attempt}" for lane in LANES}
+    available = {artifact["name"] for artifact in artifacts if not artifact.get("expired")}
+    return names if available.issuperset(names.values()) else None
 
 
 def merge_record(lane_dirs: dict[str, Path], target: Path) -> str:
@@ -163,7 +152,7 @@ def regenerate(repo: str, sha: str, out: Path) -> int:
     runs = gh_json(f"repos/{repo}/actions/workflows/{WORKFLOW}/runs?status=success&per_page=100")
     for run in candidate_runs(runs["workflow_runs"], number, head_sha):
         artifacts = gh_json(f"repos/{repo}/actions/runs/{run['id']}/artifacts?per_page=100")["artifacts"]
-        names = record_artifacts(artifacts, run["id"])
+        names = record_artifacts(artifacts, run["id"], run["run_attempt"])
         if names:
             break
     else:

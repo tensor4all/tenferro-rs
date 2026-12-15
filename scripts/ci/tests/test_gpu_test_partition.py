@@ -220,18 +220,35 @@ class GpuTestPartitionTests(unittest.TestCase):
             self.assertIn(f"name: gpu-device-record-{lane}-${{{{ github.run_id }}}}", text)
 
 
-    def run_main(self, inventory, partition, environ=None):
+    def run_main(self, inventory, partition, environ=None, pins=Path(os.devnull)):
         stdout = io.StringIO()
         with patch("sys.argv", ["gpu_test_partition.py", "--kind", "cuda",
                                 "--lane", "gpu", "--archive-file", "tests.tar.zst"]), \
              patch.dict(os.environ, environ or {}, clear=True), \
              patch("scripts.ci.gpu_test_partition.read_partition", return_value=partition), \
              patch("scripts.ci.gpu_test_partition.subprocess.run") as run, \
+             patch("scripts.ci.gpu_test_partition.EXCEPTIONS", pins), \
              contextlib.redirect_stdout(stdout):
             run.return_value = subprocess.CompletedProcess([], 0, json.dumps(inventory))
             code = main()
         command = run.call_args.args[0]
         return code, stdout.getvalue(), command[command.index("-E") + 1]
+
+    def test_new_exception_pins_override_a_stale_table_before_selection(self):
+        inventory = self.inventory_of(["host_case", "device_case", "new_case", "external_case"])
+        with tempfile.TemporaryDirectory() as tmp:
+            pins = Path(tmp) / "exceptions.tsv"
+            pins.write_text(
+                "cuda\tcompile-only\tcrate\tdevice_case\n"
+                "cuda\tbenchmark\tcrate\tnew_case\n"
+                "cuda\texternal-tool\tcrate\texternal_case\n"
+            )
+            code, output, expression = self.run_main(inventory, self.partition, pins=pins)
+        self.assertEqual(code, 0)
+        self.assertEqual(expression, "none()")
+        self.assertIn("NOT RUN (compile-only): crate device_case", output)
+        self.assertIn("NOT RUN (benchmark): crate new_case", output)
+        self.assertIn("NOT RUN (external-tool): crate external_case", output)
 
     def test_main_exits_zero_and_prints_warnings_on_drift(self):
         partition = {**self.partition, ("crate", "gone_case"): "gpu"}

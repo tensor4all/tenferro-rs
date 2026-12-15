@@ -35,7 +35,7 @@ class GpuPartitionRegenTests(unittest.TestCase):
         self.assertIn("format('Fork PR GPU approval #{0} @ {1}'", text)
         self.assertIn("format('RunPod PR run @ {0} | {1}'", text)
 
-    def test_record_artifacts_need_both_lanes_and_take_the_newest_attempt(self):
+    def test_record_artifacts_only_accept_both_lanes_of_the_successful_attempt(self):
         artifacts = [
             {"name": "gpu-device-record-host-9-1"},
             {"name": "gpu-device-record-host-9-2"},
@@ -43,10 +43,10 @@ class GpuPartitionRegenTests(unittest.TestCase):
             {"name": "gpu-device-record-gpu-9-3", "expired": True},
             {"name": "gpu-device-record-gpu-19-4"},
         ]
-        self.assertEqual(regen.record_artifacts(artifacts, 9), {
-            "host": "gpu-device-record-host-9-2", "gpu": "gpu-device-record-gpu-9-1",
+        self.assertIsNone(regen.record_artifacts(artifacts, 9, 2))
+        self.assertEqual(regen.record_artifacts(artifacts + [{"name": "gpu-device-record-gpu-9-2"}], 9, 2), {
+            "host": "gpu-device-record-host-9-2", "gpu": "gpu-device-record-gpu-9-2",
         })
-        self.assertIsNone(regen.record_artifacts(artifacts[:2], 9))
 
     def test_upload_names_match_what_the_regeneration_looks_for(self):
         parent = (ROOT / ".github/workflows/runpod-gpu-test.yml").read_text()
@@ -96,9 +96,12 @@ class GpuPartitionRegenTests(unittest.TestCase):
             answers = {
                 "repos/o/r/commits/s/pulls": [{"number": 4, "merged_at": "t", "merge_commit_sha": "s", "head": {"sha": HEAD}}],
                 f"repos/o/r/actions/workflows/{regen.WORKFLOW}/runs?status=success&per_page=100": {"workflow_runs": [
-                    {"id": 9, "conclusion": "success", "display_title": f"RunPod PR run @ {HEAD} | t", "html_url": "u"},
+                    {"id": 9, "run_attempt": 2, "conclusion": "success", "display_title": f"RunPod PR run @ {HEAD} | t", "html_url": "u"},
                 ]},
-                "repos/o/r/actions/runs/9/artifacts?per_page=100": {"artifacts": [{"name": "gpu-device-record-host-9-1"}]},
+                "repos/o/r/actions/runs/9/artifacts?per_page=100": {"artifacts": [
+                    {"name": "gpu-device-record-host-9-1"}, {"name": "gpu-device-record-gpu-9-1"},
+                    {"name": "gpu-device-record-host-9-2"},
+                ]},
             }
             with patch.object(regen, "gh_json", side_effect=answers.__getitem__), \
                  patch("subprocess.run") as run:

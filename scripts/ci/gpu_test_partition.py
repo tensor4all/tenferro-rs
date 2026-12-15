@@ -11,7 +11,26 @@ from pathlib import Path
 import subprocess
 import tempfile
 
+KINDS = ("cuda", "pjrt")
 LANES = {"host", "gpu", "two-gpu", "compile-only", "benchmark", "external-tool"}
+EXCEPTION_LANES = LANES - {"host", "two-gpu"}
+EXCEPTIONS = Path(__file__).with_name("gpu_partition_exceptions.tsv")
+
+
+def read_exceptions(path: Path, kind: str) -> dict[tuple[str, str], str]:
+    result = {}
+    for number, line in enumerate(path.read_text().splitlines(), 1):
+        if not line or line.startswith("#"):
+            continue
+        row_kind, lane, binary, name = line.split("\t")
+        if row_kind not in KINDS or lane not in EXCEPTION_LANES:
+            raise ValueError(f"{path}:{number}: invalid kind or exception lane: {line}")
+        if row_kind != kind:
+            continue
+        if (binary, name) in result:
+            raise ValueError(f"{path}:{number}: duplicate exception: {line}")
+        result[(binary, name)] = lane
+    return result
 
 
 def read_partition(path: Path) -> dict[tuple[str, str], str]:
@@ -121,7 +140,7 @@ def report(partition: dict[tuple[str, str], str], lane: str) -> str:
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--kind", required=True, choices=("cuda", "pjrt"))
+    parser.add_argument("--kind", required=True, choices=KINDS)
     parser.add_argument("--lane", required=True, choices=("host", "gpu"))
     parser.add_argument("--archive-file", required=True, type=Path)
     parser.add_argument("--workspace-remap", type=Path, default=Path.cwd())
@@ -143,6 +162,8 @@ def main() -> int:
     )
     args = parser.parse_args()
     partition = read_partition(Path(__file__).with_name(f"{args.kind}_test_partition.tsv"))
+    # Pins take effect immediately, even when the generated table predates them.
+    partition |= read_exceptions(EXCEPTIONS, args.kind)
     with tempfile.TemporaryDirectory(prefix="tenferro-tests-") as temporary:
         root = Path(temporary)
         subprocess.run([
