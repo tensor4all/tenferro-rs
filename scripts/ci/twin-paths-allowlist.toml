@@ -1829,3 +1829,16 @@ FFTW's `fftw_r2r_kind` ABI constant (#3027). Every table is an exhaustive
 `match` on a closed enum, so a new kind is a compiler error in each.
 """
 issue = "#3027"
+
+[[allow]]
+kind = "body"
+left = "crates/tenferro-core-ops/src/catalog.rs::primitive_kind"
+right = "crates/tenferro-core-ops/src/catalog.rs::primitive_kind"
+issue = "#3138"
+reason = """
+Two outputs of the same catalog macro, not two hand-written copies: one maps
+`StdTensorOp` to `PrimitiveOpKind` and the other maps `ExecOp` to
+`PrimitiveOpKind`. Both arm lists are expanded from the one catalog row per
+primitive, so they cannot drift apart. The similarity crossed the threshold when
+the five activation ops (#3138) added the same rows to both enums.
+"""
