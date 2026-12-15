@@ -394,6 +394,14 @@ impl TensorAnalytic for BorrowedCpuEngine<'_, '_> {
         refused("erfc_read")
     }
 
+    fn activation_read(
+        &mut self,
+        _op: tenferro_tensor::ActivationOp,
+        _a0: TensorRead<'_>,
+    ) -> Result<tenferro_tensor::Tensor, tenferro_tensor::Error> {
+        refused("activation_read")
+    }
+
     fn xlogy_read(
         &mut self,
         _a0: TensorRead<'_>,

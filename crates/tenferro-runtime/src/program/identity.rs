@@ -444,6 +444,11 @@ fn encode_core_op(encoder: &mut CanonicalEncoder, op: &CoreSemanticOp) {
         CoreSemanticOp::Erf => encoder.u8(51),
         CoreSemanticOp::Erfc => encoder.u8(52),
         CoreSemanticOp::Xlogy => encoder.u8(53),
+        CoreSemanticOp::Sigmoid => encoder.u8(54),
+        CoreSemanticOp::Silu => encoder.u8(55),
+        CoreSemanticOp::Softplus => encoder.u8(56),
+        CoreSemanticOp::Gelu => encoder.u8(57),
+        CoreSemanticOp::GeluTanh => encoder.u8(58),
         CoreSemanticOp::ExtractDiag { axis_a, axis_b } => {
             encoder.u8(31);
             encoder.usize(*axis_a);

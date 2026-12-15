@@ -720,9 +720,8 @@ numerical rank is the count of `|U_ii|` above a tolerance you choose (for exampl
 while `P`, `Q` and `parity` are locally constant. It is defined only where the pivots stay
 unchanged and the leading `k x k` block of `U` is nonsingular, so it does not exist at a
 rank-deficient input or where two pivot candidates tie. The `parity` output
-is a scalar tensor containing `+1` or `-1`. On an owned `Tensor` it is real (`F32` for `F32`/`C32` inputs
-and `F64` for `F64`/`C64` inputs); the borrowed route returns it in the input dtype, and a typed complex call
-returns `Unsupported` until the two routes agree (#2552 Q21). `full_piv_lu_solve` stays square-only and solves `A * x = b`; the lower-level backend contract also
+is a real scalar tensor containing `+1` or `-1` for every input dtype (`F32` for `F32`/`C32` inputs
+and `F64` for `F64`/`C64` inputs), on both the owned and the borrowed route. `full_piv_lu_solve` stays square-only and solves `A * x = b`; the lower-level backend contract also
 exposes an explicit transpose flag.
 
 `full_piv_lu_truncated` is the same complete-pivoting factorization (the same tlinalg/faer kernel) that stops early:

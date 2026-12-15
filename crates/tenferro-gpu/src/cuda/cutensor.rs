@@ -782,6 +782,18 @@ fn take_no_recommendation() -> bool {
     false
 }
 
+pub(crate) fn map_pool_alloc_error(error: t4a_cuda_runtime::Error) -> GpuError {
+    match &error {
+        t4a_cuda_runtime::Error::OutOfMemory { bytes } => GpuError::OutOfMemory {
+            bytes: *bytes,
+            detail: error.to_string(),
+        },
+        _ => GpuError::Unavailable {
+            detail: error.to_string(),
+        },
+    }
+}
+
 /// The runtime as the source of a contraction's per-call workspace.
 ///
 /// With `TENFERRO_CUDA_ALLOCATOR=pool`, workspaces come from the runtime's `CUmemoryPool`;
@@ -804,11 +816,7 @@ impl workspace::WorkspacePool for RuntimePool<'_> {
         // library's scratch never is). Under `vmm` this therefore enqueues `cuMemsetD8Async` per
         // contraction, matching the `pool` path.
         let mut guard = self.0.submit();
-        guard
-            .alloc_zeroed(bytes, 256)
-            .map_err(|error| GpuError::Unavailable {
-                detail: error.to_string(),
-            })
+        guard.alloc_zeroed(bytes, 256).map_err(map_pool_alloc_error)
     }
 
     fn len(buffer: &DeviceBuffer) -> u64 {

@@ -44,6 +44,9 @@ fn a_refused_device_allocation_returns_out_of_memory_without_a_buffer() {
         Some(REFUSED_BYTES),
         "expected the runtime's typed out-of-memory cause, got {refused:?}"
     );
+    // #3126: the tenferro error itself says OOM, so a caller needs no t4a dependency.
+    assert_eq!(refused.kind(), tenferro_tensor::ErrorKind::OutOfMemory);
+    assert_eq!(refused.requested_bytes(), Some(REFUSED_BYTES));
 
     let after = engine.runtime().stats().expect("runtime stats");
     assert_eq!(

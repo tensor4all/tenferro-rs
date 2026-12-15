@@ -356,7 +356,7 @@ assert_eq!(y.shape(), &[2, 2]);
         dtypes: "f32 or f64.";
         layers: [concrete, traced, eager];
         into: [];
-        layout: "Composed from core primitives inside the engine; operands are read through `TensorRead` and intermediates are engine allocations. A fused engine kernel is used when the engine offers one.";
+        layout: "One core semantic op: executes on the engine through `TensorAnalytic::activation_read`, which reads the operand through `TensorRead` and returns one engine-allocated output.";
         errors: [Validation, Unsupported];
         omissions: [];
         example concrete: r#"use tenferro_cpu::CpuEngine;
@@ -377,7 +377,7 @@ assert_eq!(y.shape(), &[2, 2]);
         dtypes: "f32 or f64.";
         layers: [concrete, traced, eager];
         into: [];
-        layout: "Composed from core primitives inside the engine; operands are read through `TensorRead` and intermediates are engine allocations. A fused engine kernel is used when the engine offers one.";
+        layout: "One core semantic op: executes on the engine through `TensorAnalytic::activation_read`, which reads the operand through `TensorRead` and returns one engine-allocated output.";
         errors: [Validation, Unsupported];
         omissions: [];
         example concrete: r#"use tenferro_cpu::CpuEngine;
@@ -398,7 +398,7 @@ assert_eq!(y.shape(), &[2, 2]);
         dtypes: "f32 or f64.";
         layers: [concrete, traced, eager];
         into: [];
-        layout: "Composed from core primitives inside the engine; operands are read through `TensorRead` and intermediates are engine allocations. A fused engine kernel is used when the engine offers one.";
+        layout: "One core semantic op: executes on the engine through `TensorAnalytic::activation_read`, which reads the operand through `TensorRead` and returns one engine-allocated output.";
         errors: [Validation, Unsupported];
         omissions: [];
         example concrete: r#"use tenferro_cpu::CpuEngine;
@@ -419,7 +419,7 @@ assert_eq!(y.shape(), &[2, 2]);
         dtypes: "f32 or f64.";
         layers: [concrete, traced, eager];
         into: [];
-        layout: "Composed from core primitives inside the engine; operands are read through `TensorRead` and intermediates are engine allocations. A fused engine kernel is used when the engine offers one.";
+        layout: "One core semantic op: executes on the engine through `TensorAnalytic::activation_read`, which reads the operand through `TensorRead` and returns one engine-allocated output.";
         errors: [Validation, Unsupported];
         omissions: [];
         example concrete: r#"use tenferro_cpu::CpuEngine;
@@ -440,7 +440,7 @@ assert_eq!(y.shape(), &[2, 2]);
         dtypes: "f32 or f64.";
         layers: [concrete, traced, eager];
         into: [];
-        layout: "Composed from core primitives inside the engine; operands are read through `TensorRead` and intermediates are engine allocations. A fused engine kernel is used when the engine offers one.";
+        layout: "One core semantic op: executes on the engine through `TensorAnalytic::activation_read`, which reads the operand through `TensorRead` and returns one engine-allocated output.";
         errors: [Validation, Unsupported];
         omissions: [];
         example concrete: r#"use tenferro_cpu::CpuEngine;
@@ -1809,6 +1809,19 @@ assert_eq!(y.shape(), &[2, 2]);
             reason: "implementor helpers for backends and extension crates: `read_owned_tensor` rejects borrowed views consistently when an operation only supports owned tensors, and `accumulate_dot_result_into` applies BLAS-style `alpha * dot + beta * out` accumulation into a host `TensorWrite`; they are provider utilities, not tensor operations of the three-layer grammar, and were `#[doc(hidden)]` before #2694";
             verification: "tenferro-tensor `tests/backend_extension_helpers.rs` and the doctests of both functions";
             exit_condition: "kept while backends and extension crates share these helper contracts";
+            status: retained;
+        }
+        E31 {
+            symbols: [
+                "tenferro_tensor::Error::out_of_memory",
+                "tenferro_tensor::Error::requested_bytes"
+            ];
+            scope: "typed out-of-memory error constructor and size accessor on `tenferro_tensor::Error` (`Error::out_of_memory`, `Error::requested_bytes`)";
+            category: "error | diagnostic";
+            owner_module: "tenferro_tensor::error";
+            reason: "typed out-of-memory error constructor and requested-size accessor added for #3126 next to `Error::runtime_state_source` and `Error::kind`, so callers can classify and recover from device or host OOM without depending on a backend crate; error construction and inspection are not tensor operations of the three-layer grammar";
+            verification: "tenferro-tensor `tests::types_tests::out_of_memory_has_its_own_kind_and_requested_size`, tenferro-gpu `cuda::tests::oom_classification`, and the doctests of both methods";
+            exit_condition: "kept";
             status: retained;
         }
     }

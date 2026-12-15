@@ -44,6 +44,10 @@ pub enum ErrorKind {
     BackendFailure,
     Io,
     RuntimeState,
+    /// A device or host allocator could not satisfy a request. Unlike
+    /// [`ErrorKind::RuntimeState`], the same work may succeed when it asks for
+    /// less memory, for example with a smaller batch.
+    OutOfMemory,
     Internal,
 }
 

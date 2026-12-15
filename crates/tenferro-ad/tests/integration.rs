@@ -1,6 +1,8 @@
 #[path = "integration/support/mod.rs"]
 mod support;
 
+#[path = "integration/activation_semantic_ops.rs"]
+mod activation_semantic_ops;
 #[path = "integration/ad_api_naming_contract.rs"]
 mod ad_api_naming_contract;
 #[path = "integration/ad_optimizer.rs"]

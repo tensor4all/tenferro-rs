@@ -12,9 +12,10 @@ use tenferro_tensor::{
     TensorDot, TensorElementwise, TensorFusion, TensorIndexing, TensorReduction, TensorStructural,
 };
 
+use super::activation;
 use super::backend::elementwise_read_into_fallback_with_pool;
 #[cfg(feature = "nn")]
-use super::{activation, softmax};
+use super::softmax;
 use super::{
     analytic, copy_tensor_read_into, elementwise, indexing, materialize_tensor_read_in_domain,
     reduction, structural,
@@ -204,6 +205,55 @@ fn flatten_compact_read(
     }
 }
 
+/// Saturating element count of a shape, for cheap pre-entry parallel gates.
+#[inline]
+fn shape_elements_saturating(shape: &[usize]) -> usize {
+    let mut n = 1usize;
+    for &d in shape {
+        n = n.saturating_mul(d);
+    }
+    n
+}
+
+/// Saturating upper bound on the broadcasted output element count of two shapes.
+#[inline]
+fn broadcast_elements_upper_bound(a: &[usize], b: &[usize]) -> usize {
+    if a == b {
+        return shape_elements_saturating(a);
+    }
+    let (long, short) = if a.len() >= b.len() { (a, b) } else { (b, a) };
+    let offset = long.len() - short.len();
+    let mut n = 1usize;
+    for &d in &long[..offset] {
+        n = n.saturating_mul(d);
+    }
+    for (&dl, &ds) in long[offset..].iter().zip(short.iter()) {
+        n = n.saturating_mul(dl.max(ds));
+    }
+    n
+}
+
+/// Saturating upper bound on the broadcasted output element count of three shapes.
+#[inline]
+fn broadcast3_elements_upper_bound(a: &[usize], b: &[usize], c: &[usize]) -> usize {
+    if a == b && b == c {
+        return shape_elements_saturating(a);
+    }
+    broadcast_elements_upper_bound(a, b)
+        .max(broadcast_elements_upper_bound(a, c))
+        .max(broadcast_elements_upper_bound(b, c))
+}
+
+#[inline]
+const fn dtype_byte_size_upper(dtype: DType) -> usize {
+    match dtype {
+        DType::Bool => 1,
+        DType::F32 | DType::I32 => 4,
+        DType::F64 | DType::I64 | DType::C32 => 8,
+        DType::C64 | DType::External(_) => 16,
+    }
+}
+
 impl CpuEngine {
     /// Replace this engine's effective batch policy, returning the previous one.
     pub(crate) fn replace_batch_policy(
@@ -225,11 +275,62 @@ impl CpuEngine {
         guard_unwind(buffers, broken, |buffers| op(exec.into_token(), buffers))
     }
 
+    /// Run a native operation, bypassing team coordination (`lead` / Mutex /
+    /// thread id / Condvar) whenever `may_parallel` is false (`tenferro-rs#3147`).
+    #[inline]
+    fn run_native_gated<R>(
+        &mut self,
+        may_parallel: bool,
+        op: impl FnOnce(threadteam::Exec<'_>, &mut BufferPool) -> crate::Result<R>,
+    ) -> crate::Result<R> {
+        self.check_entry("CpuEngine")?;
+        if !may_parallel {
+            return guard_unwind(&mut self.buffers, &mut self.broken, |buffers| {
+                op(threadteam::Exec::serial(), buffers)
+            });
+        }
+        let (exec, buffers, _, broken) = self.parts();
+        guard_unwind(buffers, broken, |buffers| op(exec.into_token(), buffers))
+    }
+
+    /// Run a native `KernelClass` operation with a pre-entry size gate so
+    /// width-1 ops run with `Exec::serial()` without touching the team.
+    #[inline]
+    fn run_native_for_elements<R>(
+        &mut self,
+        class: strided_basic::execution::KernelClass,
+        elements: usize,
+        op: impl FnOnce(threadteam::Exec<'_>, &mut BufferPool) -> crate::Result<R>,
+    ) -> crate::Result<R> {
+        let may_parallel = self.resources.may_parallelize(class, elements);
+        self.run_native_gated(may_parallel, op)
+    }
+
     fn run_native_with_plans<R>(
         &mut self,
         op: impl FnOnce(threadteam::Exec<'_>, &mut BufferPool, &CpuPlanCache) -> crate::Result<R>,
     ) -> crate::Result<R> {
         self.check_entry("CpuEngine")?;
+        let (exec, buffers, plans, broken) = self.parts();
+        guard_unwind(buffers, broken, |buffers| {
+            op(exec.into_token(), buffers, plans)
+        })
+    }
+
+    #[inline]
+    fn run_native_with_plans_for_elements<R>(
+        &mut self,
+        class: strided_basic::execution::KernelClass,
+        elements: usize,
+        op: impl FnOnce(threadteam::Exec<'_>, &mut BufferPool, &CpuPlanCache) -> crate::Result<R>,
+    ) -> crate::Result<R> {
+        self.check_entry("CpuEngine")?;
+        if !self.resources.may_parallelize(class, elements) {
+            let plans = &self.plans;
+            return guard_unwind(&mut self.buffers, &mut self.broken, |buffers| {
+                op(threadteam::Exec::serial(), buffers, plans)
+            });
+        }
         let (exec, buffers, plans, broken) = self.parts();
         guard_unwind(buffers, broken, |buffers| {
             op(exec.into_token(), buffers, plans)
@@ -339,12 +440,48 @@ impl TensorDeviceTransfer for CpuEngine {
     }
 }
 
-/// Delegation for operations whose kernels take the operation's placement
-/// token (last) and allocate their outputs from the session pool.
-macro_rules! delegate_with_pool {
-    ($name:ident($($arg:ident : $ty:ty),*) => $callee:path) => {
-        fn $name(&mut self, $($arg: $ty),*) -> crate::Result<Tensor> {
-            self.run_native_with_exec(|exec, buffers| $callee(buffers, $($arg),*, exec))
+/// Delegation for unary `Map`-class operations whose kernels take the
+/// operation's placement token (last) and allocate their outputs from the
+/// session pool, bypassing team coordination when width is guaranteed 1.
+macro_rules! delegate_unary_map_with_pool {
+    ($name:ident($input:ident : $ty:ty $(, $arg:ident : $arg_ty:ty)*) => $callee:path) => {
+        fn $name(&mut self, $input: $ty $(, $arg: $arg_ty)*) -> crate::Result<Tensor> {
+            let elements = shape_elements_saturating($input.shape());
+            self.run_native_for_elements(
+                strided_basic::execution::KernelClass::Map,
+                elements,
+                |exec, buffers| $callee(buffers, $input $(, $arg)*, exec),
+            )
+        }
+    };
+}
+
+/// Delegation for binary `Map`-class operations with the same pre-entry width-1
+/// bypass.
+macro_rules! delegate_binary_map_with_pool {
+    ($name:ident($lhs:ident : $lty:ty, $rhs:ident : $rty:ty $(, $arg:ident : $arg_ty:ty)*) => $callee:path) => {
+        fn $name(&mut self, $lhs: $lty, $rhs: $rty $(, $arg: $arg_ty)*) -> crate::Result<Tensor> {
+            let elements = broadcast_elements_upper_bound($lhs.shape(), $rhs.shape());
+            self.run_native_for_elements(
+                strided_basic::execution::KernelClass::Map,
+                elements,
+                |exec, buffers| $callee(buffers, $lhs, $rhs $(, $arg)*, exec),
+            )
+        }
+    };
+}
+
+/// Delegation for ternary `Map`-class operations with the same pre-entry
+/// width-1 bypass.
+macro_rules! delegate_ternary_map_with_pool {
+    ($name:ident($a:ident : $aty:ty, $b:ident : $bty:ty, $c:ident : $cty:ty) => $callee:path) => {
+        fn $name(&mut self, $a: $aty, $b: $bty, $c: $cty) -> crate::Result<Tensor> {
+            let elements = broadcast3_elements_upper_bound($a.shape(), $b.shape(), $c.shape());
+            self.run_native_for_elements(
+                strided_basic::execution::KernelClass::Map,
+                elements,
+                |exec, buffers| $callee(buffers, $a, $b, $c, exec),
+            )
         }
     };
 }
@@ -357,64 +494,103 @@ impl TensorElementwise for CpuEngine {
         inputs: &[TensorRead<'_>],
         out: TensorWrite<'_>,
     ) -> crate::Result<()> {
-        self.run_native_with_exec(|exec, buffers| {
-            // The one-shot fast path or the fallback consumes the token, never both.
-            tenferro_internal_cpu_kernels::elementwise_read_into_with_exec(
-                op,
-                inputs,
-                out,
-                |inputs, out, exec| {
-                    elementwise_read_into_fallback_with_pool(buffers, op, inputs, out, exec)
-                },
-                exec,
-            )
-        })
+        let elements = shape_elements_saturating(out.shape());
+        self.run_native_for_elements(
+            strided_basic::execution::KernelClass::Map,
+            elements,
+            |exec, buffers| {
+                // The one-shot fast path or the fallback consumes the token, never both.
+                tenferro_internal_cpu_kernels::elementwise_read_into_with_exec(
+                    op,
+                    inputs,
+                    out,
+                    |inputs, out, exec| {
+                        elementwise_read_into_fallback_with_pool(buffers, op, inputs, out, exec)
+                    },
+                    exec,
+                )
+            },
+        )
     }
 
     fn add_read(&mut self, lhs: TensorRead<'_>, rhs: TensorRead<'_>) -> crate::Result<Tensor> {
+        let elements = broadcast_elements_upper_bound(lhs.shape(), rhs.shape());
         // Two owned tensors need no view: borrow them and skip moving the reads
         // through the closure and the dispatch below (#2769 D2).
         if let (TensorRead::Tensor(l), TensorRead::Tensor(r)) = (&lhs, &rhs) {
             let (l, r): (&Tensor, &Tensor) = (l, r);
-            return self.run_native_with_exec(|exec, buffers| {
-                elementwise::add_with_pool(buffers, l, r, exec)
-            });
+            return self.run_native_for_elements(
+                strided_basic::execution::KernelClass::Map,
+                elements,
+                |exec, buffers| elementwise::add_with_pool(buffers, l, r, exec),
+            );
         }
-        self.run_native_with_exec(|exec, buffers| {
-            elementwise::add_read_with_pool(buffers, lhs, rhs, exec)
-        })
+        self.run_native_for_elements(
+            strided_basic::execution::KernelClass::Map,
+            elements,
+            |exec, buffers| elementwise::add_read_with_pool(buffers, lhs, rhs, exec),
+        )
     }
 
-    delegate_with_pool!(sub_read(lhs: TensorRead<'_>, rhs: TensorRead<'_>) => elementwise::sub_read_with_pool);
-    delegate_with_pool!(mul_read(lhs: TensorRead<'_>, rhs: TensorRead<'_>) => elementwise::mul_read_with_pool);
-    delegate_with_pool!(neg_read(input: TensorRead<'_>) => elementwise::neg_read_with_pool);
-    delegate_with_pool!(conj_read(input: TensorRead<'_>) => elementwise::conj_read_with_pool);
-    delegate_with_pool!(div_read(lhs: TensorRead<'_>, rhs: TensorRead<'_>) => elementwise::div_read_with_pool);
-    delegate_with_pool!(rem_read(lhs: TensorRead<'_>, rhs: TensorRead<'_>) => elementwise::rem_read_with_pool);
-    delegate_with_pool!(abs_read(input: TensorRead<'_>) => elementwise::abs_read_with_pool);
-    delegate_with_pool!(sign_read(input: TensorRead<'_>) => elementwise::sign_read_with_pool);
-    delegate_with_pool!(maximum_read(lhs: TensorRead<'_>, rhs: TensorRead<'_>) => elementwise::maximum_read_with_pool);
-    delegate_with_pool!(minimum_read(lhs: TensorRead<'_>, rhs: TensorRead<'_>) => elementwise::minimum_read_with_pool);
-    delegate_with_pool!(compare_read(lhs: TensorRead<'_>, rhs: TensorRead<'_>, dir: &CompareDir) => elementwise::compare_read_with_pool);
-    delegate_with_pool!(select_read(pred: TensorRead<'_>, on_true: TensorRead<'_>, on_false: TensorRead<'_>) => elementwise::select_read_with_pool);
-    delegate_with_pool!(clamp_read(input: TensorRead<'_>, lower: TensorRead<'_>, upper: TensorRead<'_>) => elementwise::clamp_read_with_pool);
+    delegate_binary_map_with_pool!(sub_read(lhs: TensorRead<'_>, rhs: TensorRead<'_>) => elementwise::sub_read_with_pool);
+    delegate_binary_map_with_pool!(mul_read(lhs: TensorRead<'_>, rhs: TensorRead<'_>) => elementwise::mul_read_with_pool);
+    delegate_unary_map_with_pool!(neg_read(input: TensorRead<'_>) => elementwise::neg_read_with_pool);
+    delegate_unary_map_with_pool!(conj_read(input: TensorRead<'_>) => elementwise::conj_read_with_pool);
+    delegate_binary_map_with_pool!(div_read(lhs: TensorRead<'_>, rhs: TensorRead<'_>) => elementwise::div_read_with_pool);
+    delegate_binary_map_with_pool!(rem_read(lhs: TensorRead<'_>, rhs: TensorRead<'_>) => elementwise::rem_read_with_pool);
+    delegate_unary_map_with_pool!(abs_read(input: TensorRead<'_>) => elementwise::abs_read_with_pool);
+    delegate_unary_map_with_pool!(sign_read(input: TensorRead<'_>) => elementwise::sign_read_with_pool);
+    delegate_binary_map_with_pool!(maximum_read(lhs: TensorRead<'_>, rhs: TensorRead<'_>) => elementwise::maximum_read_with_pool);
+    delegate_binary_map_with_pool!(minimum_read(lhs: TensorRead<'_>, rhs: TensorRead<'_>) => elementwise::minimum_read_with_pool);
+    delegate_binary_map_with_pool!(compare_read(lhs: TensorRead<'_>, rhs: TensorRead<'_>, dir: &CompareDir) => elementwise::compare_read_with_pool);
+    delegate_ternary_map_with_pool!(select_read(pred: TensorRead<'_>, on_true: TensorRead<'_>, on_false: TensorRead<'_>) => elementwise::select_read_with_pool);
+    delegate_ternary_map_with_pool!(clamp_read(input: TensorRead<'_>, lower: TensorRead<'_>, upper: TensorRead<'_>) => elementwise::clamp_read_with_pool);
 }
 
 impl TensorAnalytic for CpuEngine {
     // Analytic
-    delegate_with_pool!(exp_read(input: TensorRead<'_>) => analytic::exp_read_with_pool);
-    delegate_with_pool!(log_read(input: TensorRead<'_>) => analytic::log_read_with_pool);
-    delegate_with_pool!(sin_read(input: TensorRead<'_>) => analytic::sin_read_with_pool);
-    delegate_with_pool!(cos_read(input: TensorRead<'_>) => analytic::cos_read_with_pool);
-    delegate_with_pool!(tanh_read(input: TensorRead<'_>) => analytic::tanh_read_with_pool);
-    delegate_with_pool!(sqrt_read(input: TensorRead<'_>) => analytic::sqrt_read_with_pool);
-    delegate_with_pool!(rsqrt_read(input: TensorRead<'_>) => analytic::rsqrt_read_with_pool);
-    delegate_with_pool!(pow_read(lhs: TensorRead<'_>, rhs: TensorRead<'_>) => analytic::pow_read_with_pool);
-    delegate_with_pool!(expm1_read(input: TensorRead<'_>) => analytic::expm1_read_with_pool);
-    delegate_with_pool!(log1p_read(input: TensorRead<'_>) => analytic::log1p_read_with_pool);
-    delegate_with_pool!(erf_read(input: TensorRead<'_>) => analytic::erf_read_with_pool);
-    delegate_with_pool!(erfc_read(input: TensorRead<'_>) => analytic::erfc_read_with_pool);
-    delegate_with_pool!(xlogy_read(lhs: TensorRead<'_>, rhs: TensorRead<'_>) => analytic::xlogy_read_with_pool);
+    delegate_unary_map_with_pool!(exp_read(input: TensorRead<'_>) => analytic::exp_read_with_pool);
+    delegate_unary_map_with_pool!(log_read(input: TensorRead<'_>) => analytic::log_read_with_pool);
+    delegate_unary_map_with_pool!(sin_read(input: TensorRead<'_>) => analytic::sin_read_with_pool);
+    delegate_unary_map_with_pool!(cos_read(input: TensorRead<'_>) => analytic::cos_read_with_pool);
+    delegate_unary_map_with_pool!(tanh_read(input: TensorRead<'_>) => analytic::tanh_read_with_pool);
+    delegate_unary_map_with_pool!(sqrt_read(input: TensorRead<'_>) => analytic::sqrt_read_with_pool);
+    delegate_unary_map_with_pool!(rsqrt_read(input: TensorRead<'_>) => analytic::rsqrt_read_with_pool);
+    delegate_binary_map_with_pool!(pow_read(lhs: TensorRead<'_>, rhs: TensorRead<'_>) => analytic::pow_read_with_pool);
+    delegate_unary_map_with_pool!(expm1_read(input: TensorRead<'_>) => analytic::expm1_read_with_pool);
+    delegate_unary_map_with_pool!(log1p_read(input: TensorRead<'_>) => analytic::log1p_read_with_pool);
+    delegate_unary_map_with_pool!(erf_read(input: TensorRead<'_>) => analytic::erf_read_with_pool);
+    delegate_unary_map_with_pool!(erfc_read(input: TensorRead<'_>) => analytic::erfc_read_with_pool);
+
+    fn xlogy_read(&mut self, lhs: TensorRead<'_>, rhs: TensorRead<'_>) -> crate::Result<Tensor> {
+        let elements = broadcast_elements_upper_bound(lhs.shape(), rhs.shape());
+        let may_parallel = self
+            .resources
+            .may_parallelize(strided_basic::execution::KernelClass::Map, elements)
+            || elements.saturating_mul(dtype_byte_size_upper(lhs.dtype()))
+                > crate::parallel::MIN_BYTES_PER_TASK;
+        self.run_native_gated(may_parallel, |exec, buffers| {
+            analytic::xlogy_read_with_pool(buffers, lhs, rhs, exec)
+        })
+    }
+
+    fn activation_read(
+        &mut self,
+        op: ActivationOp,
+        input: TensorRead<'_>,
+    ) -> crate::Result<Tensor> {
+        crate::blas1::validate_cpu_read(op.label(), &input)?;
+        activation::count_activation_kernel_entry();
+        let elements = shape_elements_saturating(input.shape());
+        let may_parallel = self.resources.has_team()
+            && (elements.saturating_mul(dtype_byte_size_upper(input.dtype()))
+                > crate::parallel::MIN_BYTES_PER_TASK
+                || (input.as_tensor().is_none()
+                    && self.resources.may_parallelize_strided_copy(elements)));
+        self.run_native_gated(may_parallel, |exec, buffers| {
+            activation::activation_read_with_pool(buffers, op, input, exec)
+        })
+    }
 }
 
 impl TensorStructural for CpuEngine {
@@ -452,13 +628,19 @@ impl TensorStructural for CpuEngine {
     }
 
     fn copy_read_into(&mut self, src: TensorRead<'_>, dst: TensorWrite<'_>) -> crate::Result<()> {
-        self.run_native_with_exec(|exec, _| {
+        let may_parallel = self
+            .resources
+            .may_parallelize_strided_copy(shape_elements_saturating(src.shape()));
+        self.run_native_gated(may_parallel, |exec, _| {
             copy_tensor_read_into("CpuEngine::copy_read_into", src, dst, exec)
         })
     }
 
     fn transpose_read(&mut self, input: TensorRead<'_>, perm: &[usize]) -> crate::Result<Tensor> {
-        self.run_native_with_exec(|exec, buffers| {
+        let may_parallel = self
+            .resources
+            .may_parallelize_strided_copy(shape_elements_saturating(input.shape()));
+        self.run_native_gated(may_parallel, |exec, buffers| {
             structural::transpose_read_with_pool(buffers, input, perm, exec)
         })
     }
@@ -501,7 +683,10 @@ impl TensorStructural for CpuEngine {
         shape: &[usize],
         dims: &[usize],
     ) -> crate::Result<Tensor> {
-        self.run_native_with_exec(|exec, buffers| {
+        let may_parallel = self
+            .resources
+            .may_parallelize_strided_copy(shape_elements_saturating(shape));
+        self.run_native_gated(may_parallel, |exec, buffers| {
             structural::broadcast_in_dim_read_with_pool(buffers, input, shape, dims, exec)
         })
     }
@@ -511,9 +696,12 @@ impl TensorStructural for CpuEngine {
         input: tenferro_tensor::TensorRead<'_>,
         k: i64,
     ) -> crate::Result<Tensor> {
-        self.run_native_with_exec(|exec, buffers| {
-            structural::tril_read_with_pool(buffers, input, k, exec)
-        })
+        let elements = shape_elements_saturating(input.shape());
+        self.run_native_for_elements(
+            strided_basic::execution::KernelClass::Map,
+            elements,
+            |exec, buffers| structural::tril_read_with_pool(buffers, input, k, exec),
+        )
     }
 
     fn triu_read(
@@ -521,9 +709,12 @@ impl TensorStructural for CpuEngine {
         input: tenferro_tensor::TensorRead<'_>,
         k: i64,
     ) -> crate::Result<Tensor> {
-        self.run_native_with_exec(|exec, buffers| {
-            structural::triu_read_with_pool(buffers, input, k, exec)
-        })
+        let elements = shape_elements_saturating(input.shape());
+        self.run_native_for_elements(
+            strided_basic::execution::KernelClass::Map,
+            elements,
+            |exec, buffers| structural::triu_read_with_pool(buffers, input, k, exec),
+        )
     }
 
     fn extract_diagonal_read(
@@ -532,9 +723,14 @@ impl TensorStructural for CpuEngine {
         axis_a: usize,
         axis_b: usize,
     ) -> crate::Result<Tensor> {
-        self.run_native_with_exec(|exec, buffers| {
-            structural::extract_diagonal_read_with_pool(buffers, input, axis_a, axis_b, exec)
-        })
+        let elements = shape_elements_saturating(input.shape());
+        self.run_native_for_elements(
+            strided_basic::execution::KernelClass::Map,
+            elements,
+            |exec, buffers| {
+                structural::extract_diagonal_read_with_pool(buffers, input, axis_a, axis_b, exec)
+            },
+        )
     }
 
     fn embed_diagonal_read(
@@ -543,29 +739,42 @@ impl TensorStructural for CpuEngine {
         axis_a: usize,
         axis_b: usize,
     ) -> crate::Result<Tensor> {
-        self.run_native_with_exec(|exec, buffers| {
-            structural::embed_diagonal_read_with_pool(buffers, input, axis_a, axis_b, exec)
-        })
+        let max_dim = input.shape().iter().copied().max().unwrap_or(1);
+        let elements = shape_elements_saturating(input.shape()).saturating_mul(max_dim);
+        self.run_native_for_elements(
+            strided_basic::execution::KernelClass::Map,
+            elements,
+            |exec, buffers| {
+                structural::embed_diagonal_read_with_pool(buffers, input, axis_a, axis_b, exec)
+            },
+        )
     }
 
-    delegate_with_pool!(cast_read(input: tenferro_tensor::TensorRead<'_>, to: crate::DType) => structural::cast_read_with_pool);
+    delegate_unary_map_with_pool!(cast_read(input: tenferro_tensor::TensorRead<'_>, to: crate::DType) => structural::cast_read_with_pool);
 }
 
 impl TensorReduction for CpuEngine {
     // Reduction
 
     fn reduce_sum_read(&mut self, input: TensorRead<'_>, axes: &[usize]) -> crate::Result<Tensor> {
+        let elements = shape_elements_saturating(input.shape());
         // An owned tensor with axes to reduce goes straight to `reduce_sum`, which
         // validates the axes itself (#2769 D2).
         if let (TensorRead::Tensor(t), false) = (&input, axes.is_empty()) {
             let t: &Tensor = t;
-            return self.run_native_with_plans(|exec, _buffers, plans| {
-                reduction::reduce_sum_planned(Some(plans), t, axes, exec)
-            });
+            return self.run_native_with_plans_for_elements(
+                strided_basic::execution::KernelClass::Map,
+                elements,
+                |exec, _buffers, plans| reduction::reduce_sum_planned(Some(plans), t, axes, exec),
+            );
         }
-        self.run_native_with_plans(|exec, buffers, plans| {
-            reduction::reduce_sum_read(Some(plans), buffers, input, axes, exec)
-        })
+        self.run_native_with_plans_for_elements(
+            strided_basic::execution::KernelClass::Map,
+            elements,
+            |exec, buffers, plans| {
+                reduction::reduce_sum_read(Some(plans), buffers, input, axes, exec)
+            },
+        )
     }
 
     fn reduce_sum_squares_read(
@@ -573,27 +782,39 @@ impl TensorReduction for CpuEngine {
         input: TensorRead<'_>,
         axes: &[usize],
     ) -> crate::Result<Tensor> {
-        self.run_native_with_exec(|exec, buffers| {
-            reduction::reduce_sum_squares_read(buffers, input, axes, exec)
-        })
+        let elements = shape_elements_saturating(input.shape());
+        self.run_native_for_elements(
+            strided_basic::execution::KernelClass::Map,
+            elements,
+            |exec, buffers| reduction::reduce_sum_squares_read(buffers, input, axes, exec),
+        )
     }
 
     fn reduce_prod_read(&mut self, input: TensorRead<'_>, axes: &[usize]) -> crate::Result<Tensor> {
-        self.run_native_with_exec(|exec, buffers| {
-            reduction::reduce_prod_read(buffers, input, axes, exec)
-        })
+        let elements = shape_elements_saturating(input.shape());
+        self.run_native_for_elements(
+            strided_basic::execution::KernelClass::Map,
+            elements,
+            |exec, buffers| reduction::reduce_prod_read(buffers, input, axes, exec),
+        )
     }
 
     fn reduce_max_read(&mut self, input: TensorRead<'_>, axes: &[usize]) -> crate::Result<Tensor> {
-        self.run_native_with_exec(|exec, buffers| {
-            reduction::reduce_max_read(buffers, input, axes, exec)
-        })
+        let elements = shape_elements_saturating(input.shape());
+        self.run_native_for_elements(
+            strided_basic::execution::KernelClass::Map,
+            elements,
+            |exec, buffers| reduction::reduce_max_read(buffers, input, axes, exec),
+        )
     }
 
     fn reduce_min_read(&mut self, input: TensorRead<'_>, axes: &[usize]) -> crate::Result<Tensor> {
-        self.run_native_with_exec(|exec, buffers| {
-            reduction::reduce_min_read(buffers, input, axes, exec)
-        })
+        let elements = shape_elements_saturating(input.shape());
+        self.run_native_for_elements(
+            strided_basic::execution::KernelClass::Map,
+            elements,
+            |exec, buffers| reduction::reduce_min_read(buffers, input, axes, exec),
+        )
     }
 }
 
@@ -1061,36 +1282,23 @@ impl Engine for CpuEngine {
     fn norm_squared_read(&mut self, input: TensorRead<'_>) -> crate::Result<Tensor> {
         tenferro_tensor::backend::validate_norm_squared_read(&input)?;
         crate::blas1::validate_cpu_read("Engine::norm_squared_read", &input)?;
-        self.run_native_with_exec(|exec, buffers| {
-            reduction::norm_squared_read(buffers, input, exec)
-        })
+        let elements = shape_elements_saturating(input.shape());
+        self.run_native_for_elements(
+            strided_basic::execution::KernelClass::Map,
+            elements,
+            |exec, buffers| reduction::norm_squared_read(buffers, input, exec),
+        )
     }
 
     fn norm_read(&mut self, input: TensorRead<'_>) -> crate::Result<Tensor> {
         tenferro_tensor::backend::validate_norm_read(&input)?;
         crate::blas1::validate_cpu_read("Engine::norm_read", &input)?;
-        self.run_native_with_exec(|exec, buffers| reduction::norm_read(buffers, input, exec))
-    }
-
-    fn fused_activation_read(
-        &mut self,
-        op: ActivationOp,
-        input: TensorRead<'_>,
-    ) -> crate::Result<Option<Tensor>> {
-        crate::blas1::validate_cpu_read(op.label(), &input)?;
-        // Without the `nn` feature there is no fused kernel: `Ok(None)` is the trait's answer for
-        // "no fused path", and the caller keeps the composite formulation.
-        #[cfg(feature = "nn")]
-        {
-            self.run_native_with_exec(|exec, buffers| {
-                activation::fused_activation_read_with_pool(buffers, op, input, exec)
-            })
-        }
-        #[cfg(not(feature = "nn"))]
-        {
-            let _ = (op, input);
-            Ok(None)
-        }
+        let elements = shape_elements_saturating(input.shape());
+        self.run_native_for_elements(
+            strided_basic::execution::KernelClass::Map,
+            elements,
+            |exec, buffers| reduction::norm_read(buffers, input, exec),
+        )
     }
 
     fn softmax_read(
@@ -1099,7 +1307,7 @@ impl Engine for CpuEngine {
         axis: usize,
     ) -> crate::Result<Option<Tensor>> {
         crate::blas1::validate_cpu_read("softmax", &input)?;
-        // As for `fused_activation_read`: without `nn`, `Ok(None)` keeps the composite softmax.
+        // Without `nn` there is no fused softmax kernel: `Ok(None)` keeps the composite softmax.
         #[cfg(feature = "nn")]
         {
             self.run_native_with_exec(|exec, buffers| {
@@ -1121,9 +1329,12 @@ impl Engine for CpuEngine {
         y: TensorWrite<'_>,
     ) -> crate::Result<()> {
         tenferro_tensor::backend::validate_axpby_read_into_accum(alpha, &x, beta, &y)?;
-        self.run_native_with_exec(|exec, buffers| {
-            crate::blas1::axpby_read_into_accum(buffers, alpha, x, beta, y, exec)
-        })
+        let elements = shape_elements_saturating(y.shape());
+        self.run_native_for_elements(
+            strided_basic::execution::KernelClass::Map,
+            elements,
+            |exec, buffers| crate::blas1::axpby_read_into_accum(buffers, alpha, x, beta, y, exec),
+        )
     }
 
     fn scale_read_into(
@@ -1133,9 +1344,12 @@ impl Engine for CpuEngine {
         y: TensorWrite<'_>,
     ) -> crate::Result<()> {
         tenferro_tensor::backend::validate_scale_read_into(alpha, &x, &y)?;
-        self.run_native_with_exec(|exec, buffers| {
-            crate::blas1::scale_read_into(buffers, alpha, x, y, exec)
-        })
+        let elements = shape_elements_saturating(y.shape());
+        self.run_native_for_elements(
+            strided_basic::execution::KernelClass::Map,
+            elements,
+            |exec, buffers| crate::blas1::scale_read_into(buffers, alpha, x, y, exec),
+        )
     }
 
     fn native_engine(&mut self) -> Option<tenferro_tensor::NativeSessionRef<'_>> {

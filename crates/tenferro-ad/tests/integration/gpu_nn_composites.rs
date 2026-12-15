@@ -668,16 +668,95 @@ fn assert_same_bits(actual: &Tensor, expected: &Tensor, what: &str) {
     }
 }
 
-/// #2530: CUDA softplus takes the backend's fused activation on the concrete
-/// and untracked-eager surfaces, as one launch, and reproduces the shared
-/// composite formulation bit for bit at the boundary values.
+/// The shared composite formulation of `op` (`tenferro_runtime::composite`), evaluated op by
+/// op through untracked eager primitives on `gpu`: the reference the activation kernel must
+/// reproduce bit for bit. The activations themselves are single semantic ops on every
+/// surface, so the composite is spelled out here instead of reached through one.
+fn composite_activation_reference(
+    gpu: &mut CudaEngine,
+    op: tenferro_tensor::ActivationOp,
+    host: &Tensor,
+) -> Tensor {
+    use tenferro_runtime::CompareDir;
+    use tenferro_tensor::ActivationOp;
+
+    let ctx = EagerRuntime::new().unwrap();
+    let operand = upload_tensor(gpu.runtime(), host).unwrap();
+    let dtype = host.dtype();
+    let shape = host.shape().to_vec();
+    let engine: &mut dyn ExecutionEngine = &mut *gpu;
+    let y = ctx
+        .with_eager_session(&mut *engine, |s| {
+            let x = s.constant_from(operand)?;
+            let one = s.full(dtype, shape.clone(), 1.0)?;
+            // `(x > 0, -|x|)` as the composite writes it: `x > -x`, `select(x > -x, -x, x)`.
+            let positive_and_neg_abs = |s: &mut EagerSession<'_>| -> tenferro_ad::Result<_> {
+                let negated = s.neg(&x)?;
+                let positive = s.compare(&x, &negated, CompareDir::Gt)?;
+                let neg_abs = s.select(&positive, &negated, &x)?;
+                Ok((positive, neg_abs))
+            };
+            let sigmoid = |s: &mut EagerSession<'_>| -> tenferro_ad::Result<EagerTensor> {
+                let (positive, neg_abs) = positive_and_neg_abs(s)?;
+                let e = s.exp(&neg_abs)?;
+                let numerator = s.select(&positive, &one, &e)?;
+                let denominator = s.add(&one, &e)?;
+                s.div(&numerator, &denominator)
+            };
+            match op {
+                ActivationOp::Sigmoid => sigmoid(s),
+                ActivationOp::Silu => {
+                    let gate = sigmoid(s)?;
+                    s.mul(&x, &gate)
+                }
+                ActivationOp::Softplus => {
+                    let (positive, neg_abs) = positive_and_neg_abs(s)?;
+                    let e = s.exp(&neg_abs)?;
+                    let tail = s.log1p(&e)?;
+                    let shifted = s.add(&x, &tail)?;
+                    s.select(&positive, &shifted, &tail)
+                }
+                ActivationOp::Gelu => {
+                    let scaled = s.scale_real(&x, std::f64::consts::FRAC_1_SQRT_2)?;
+                    let erf = s.erf(&scaled)?;
+                    let gate = s.add(&one, &erf)?;
+                    let gated = s.mul(&x, &gate)?;
+                    s.scale_real(&gated, 0.5)
+                }
+                ActivationOp::GeluTanh => {
+                    let square = s.mul(&x, &x)?;
+                    let cube = s.mul(&square, &x)?;
+                    let cube_term = s.scale_real(&cube, 0.044_715)?;
+                    let polynomial = s.add(&x, &cube_term)?;
+                    let inner = s.scale_real(
+                        &polynomial,
+                        std::f64::consts::FRAC_2_SQRT_PI * std::f64::consts::FRAC_1_SQRT_2,
+                    )?;
+                    let tanh = s.tanh(&inner)?;
+                    let gate = s.add(&one, &tanh)?;
+                    let gated = s.mul(&x, &gate)?;
+                    s.scale_real(&gated, 0.5)
+                }
+            }
+        })
+        .unwrap();
+    let y = y
+        .runtime()
+        .with_eager_session(&mut *engine, |s| s.duplicate_value(&y))
+        .unwrap();
+    download(engine, &y)
+}
+
+/// #2530: CUDA softplus runs the backend's activation kernel on the concrete
+/// and eager surfaces, as one launch, and reproduces the shared composite
+/// formulation bit for bit at the boundary values.
 ///
-/// The composite reference runs on the same engine through a tracked eager
-/// variable, which never takes the fused fast path.
+/// The composite reference is spelled out op by op on the same engine
+/// ([`composite_activation_reference`]).
 #[test]
 #[ignore = "requires CUDA 12.8+ GPU"]
 fn test_gpu_softplus_is_one_fused_launch_matching_the_composite() {
-    use tenferro_tensor::{ActivationOp, Engine as _};
+    use tenferro_tensor::{ActivationOp, TensorAnalytic as _};
     assert!(gpu_available(), "CUDA test requires an available device");
     let mut gpu = cuda_engine();
     // Kernel launches the runtime admitted; the completion counter below counts waits,
@@ -693,30 +772,14 @@ fn test_gpu_softplus_is_one_fused_launch_matching_the_composite() {
         let host = softplus_boundary_host(dtype);
         let x = upload_tensor(gpu.runtime(), &host).unwrap();
 
-        // Composite reference: a tracked operand keeps the eager surface on the
-        // shared formulation.
+        // The composite formulation, spelled out op by op.
+        let composite = composite_activation_reference(&mut gpu, ActivationOp::Softplus, &host);
         let ctx = EagerRuntime::new().unwrap();
-        let composite = {
-            let operand = upload_tensor(gpu.runtime(), &host).unwrap();
-            let engine: &mut dyn ExecutionEngine = &mut gpu;
-            let tracked = ctx
-                .with_eager_session(&mut *engine, |s| s.variable_from(operand))
-                .unwrap();
-            let y = ctx
-                .with_eager_session(&mut *engine, |s| s.softplus(&tracked))
-                .unwrap();
-            let y = y
-                .runtime()
-                .with_eager_session(&mut *engine, |s| s.duplicate_value(&y))
-                .unwrap();
-            download(engine, &y)
-        };
 
         // The backend hook itself must accept the op.
         let fused = gpu
-            .fused_activation_read(ActivationOp::Softplus, TensorRead::from_tensor(&x))
-            .unwrap()
-            .unwrap_or_else(|| panic!("{dtype:?}: CUDA declined the fused softplus"));
+            .activation_read(ActivationOp::Softplus, TensorRead::from_tensor(&x))
+            .unwrap();
         let fused = download_tensor(gpu.runtime(), &fused).unwrap();
         assert_same_bits(&fused, &composite, &format!("hook {dtype:?}"));
 
@@ -793,12 +856,12 @@ fn test_gpu_softplus_is_one_fused_launch_matching_the_composite() {
 /// `gelu_tanh`'s `x + cube * 0.044715` is not contracted into an `fma`, which the composite
 /// (one rounded launch per operation) never does either.
 ///
-/// The composite reference runs on the same engine through a tracked eager variable, which never
-/// takes the fused fast path.
+/// The composite reference is spelled out op by op on the same engine
+/// ([`composite_activation_reference`]).
 #[test]
 #[ignore = "requires CUDA 12.8+ GPU"]
 fn test_gpu_sigmoid_silu_gelu_gelu_tanh_are_one_fused_launch_matching_the_composite() {
-    use tenferro_tensor::{ActivationOp, Engine as _};
+    use tenferro_tensor::{ActivationOp, TensorAnalytic as _};
     assert!(gpu_available(), "CUDA test requires an available device");
     let mut gpu = cuda_engine();
     let launches = |gpu: &CudaEngine| {
@@ -819,34 +882,12 @@ fn test_gpu_sigmoid_silu_gelu_gelu_tanh_are_one_fused_launch_matching_the_compos
             let host = softplus_boundary_host(dtype);
             let x = upload_tensor(gpu.runtime(), &host).unwrap();
 
-            let ctx = EagerRuntime::new().unwrap();
-            let composite = {
-                let operand = upload_tensor(gpu.runtime(), &host).unwrap();
-                let engine: &mut dyn ExecutionEngine = &mut gpu;
-                let tracked = ctx
-                    .with_eager_session(&mut *engine, |s| s.variable_from(operand))
-                    .unwrap();
-                let y = ctx
-                    .with_eager_session(&mut *engine, |s| match op {
-                        ActivationOp::Sigmoid => s.sigmoid(&tracked),
-                        ActivationOp::Silu => s.silu(&tracked),
-                        ActivationOp::Gelu => s.gelu(&tracked),
-                        ActivationOp::GeluTanh => s.gelu_tanh(&tracked),
-                        other => panic!("unexpected {other:?}"),
-                    })
-                    .unwrap();
-                let y = y
-                    .runtime()
-                    .with_eager_session(&mut *engine, |s| s.duplicate_value(&y))
-                    .unwrap();
-                download(engine, &y)
-            };
+            let composite = composite_activation_reference(&mut gpu, op, &host);
 
             // The backend hook accepts the op.
             let fused = gpu
-                .fused_activation_read(op, TensorRead::from_tensor(&x))
-                .unwrap()
-                .unwrap_or_else(|| panic!("{what}: CUDA declined the fused activation"));
+                .activation_read(op, TensorRead::from_tensor(&x))
+                .unwrap();
             let fused = download_tensor(gpu.runtime(), &fused).unwrap();
             assert_same_bits(&fused, &composite, &format!("hook {what}"));
 

@@ -17,7 +17,12 @@ jobs:
   labels:
     runs-on: ubuntu-24.04
     steps:
+      # GitHub downgrades fork review tokens to read-only even with statuses: write.
+      - name: Explain how to refresh a fork review
+        if: github.event_name == 'pull_request_review' && github.event.pull_request.head.repo.full_name != github.repository
+        run: echo '::notice::Fork review cannot publish a status. Comment /xreview-refresh on the PR to recompute it.'
       - uses: actions/github-script@v7
+        if: github.event_name != 'pull_request_review' || github.event.pull_request.head.repo.full_name == github.repository
         with:
           script: |
             const { owner, repo } = context.repo;
@@ -133,11 +138,12 @@ jobs:
             }
             // The status is about the head, not about who manages the PR: `manages` must not gate it, or an
             // approval without an xreview label leaves no `verdict at head` at all (#3071). When the fetched
-            // history has no verdict at this head, a comment event writes nothing; a push or review event
-            // reports failure. No dedup: two comments on one head may both write the status.
+            // history has no verdict at this head, ordinary comments write nothing. An explicit refresh
+            // also writes failure if a review was dismissed and there is no remaining verdict.
             const comment = Boolean(p.comment);
+            const refresh = p.comment?.body?.trim() === "/xreview-refresh";
             const verdictAtHead = approved || Boolean(kind);
-            if (verdictAtHead || !comment) {
+            if (verdictAtHead || !comment || refresh) {
               await github.rest.repos.createCommitStatus({ owner, repo, sha: head,
                 state: approved ? "success" : "failure",
                 context: "verdict at head",

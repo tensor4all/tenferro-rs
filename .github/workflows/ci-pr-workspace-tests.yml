@@ -257,6 +257,8 @@ jobs:
         with:
           # The merge base is needed for the public API diff (#2943).
           fetch-depth: 0
+      - name: Refuse build-time ISA flags (AGENTS.md)
+        run: python3 scripts/ci/check_build_env.py --workflow ci-pr-workspace-tests.yml --job api-surface
       - name: Registry-conformance and new-name checker self-test
         run: python3 scripts/test-check-api-registry-conformance.py
       # Pinned: rustdoc JSON rendering changes between nightlies, and

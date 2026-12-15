@@ -47,7 +47,7 @@ fn upload_typed<T: TensorScalar + Send + Sync + 'static>(
         let mut guard = runtime.submit();
         guard
             .upload(bytes)
-            .map_err(|error| crate::Error::runtime_state_source("cuda upload", error))?
+            .map_err(|error| crate::cuda::error::runtime_source("cuda upload", error))?
     };
     let storage = super::storage::fresh_storage(runtime, buffer);
     TypedTensor::from_buffer_col_major(
@@ -193,10 +193,10 @@ pub fn download_tensor(runtime: &CudaRuntime, tensor: &Tensor) -> crate::Result<
             let mut guard = runtime.submit();
             let mut pending = guard
                 .download(storage.allocation())
-                .map_err(|error| crate::Error::runtime_state_source("cuda download", error))?;
+                .map_err(|error| crate::cuda::error::runtime_source("cuda download", error))?;
             pending
                 .wait()
-                .map_err(|error| crate::Error::runtime_state_source("cuda download", error))?
+                .map_err(|error| crate::cuda::error::runtime_source("cuda download", error))?
         };
         let element_bytes = std::mem::size_of::<T>().max(1);
         let elements = bytes.len() / element_bytes;
@@ -283,7 +283,7 @@ pub fn upload_pending(
                 vec![t4a_cuda_runtime::RawResource::Buffer(storage.allocation())],
                 |raw| {
                     let device = raw.device_ptr(storage.allocation()).map_err(|error| {
-                        crate::Error::runtime_state_source("cuda transfer", error)
+                        crate::cuda::error::runtime_source("cuda transfer", error)
                     })?;
                     let stream = raw.stream() as usize as *mut cudarc::driver::sys::CUstream_st;
                     let status = cudarc::driver::sys::cuMemcpyHtoDAsync_v2(
@@ -386,7 +386,7 @@ pub(crate) fn submit_download(
                 vec![t4a_cuda_runtime::RawResource::Buffer(storage.allocation())],
                 |raw| {
                     let device = raw.device_ptr(storage.allocation()).map_err(|error| {
-                        crate::Error::runtime_state_source("cuda transfer", error)
+                        crate::cuda::error::runtime_source("cuda transfer", error)
                     })?;
                     let stream = raw.stream() as usize as *mut cudarc::driver::sys::CUstream_st;
                     let status = cudarc::driver::sys::cuMemcpyDtoHAsync_v2(
@@ -406,11 +406,11 @@ pub(crate) fn submit_download(
             )
         };
         stream_result
-            .map_err(|error| crate::Error::runtime_state_source("cuda download", error))??;
+            .map_err(|error| crate::cuda::error::runtime_source("cuda download", error))??;
         {
             guard
                 .checkpoint()
-                .map_err(|error| crate::Error::runtime_state_source("cuda download", error))
+                .map_err(|error| crate::cuda::error::runtime_source("cuda download", error))
         }
     }
 }

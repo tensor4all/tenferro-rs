@@ -249,13 +249,13 @@ impl Dispatcher {
                         let address = scope
                             .device_ptr_range(buffer, offset_bytes, len_bytes)
                             .map_err(|error| {
-                                crate::Error::runtime_state_source("cuda launch", error)
+                                crate::cuda::error::runtime_source("cuda launch", error)
                             })?;
                         arguments[pointer_argument] = Arg::U64(address);
                         scope
                             .launch(function, launch_config(&plan), arguments)
                             .map_err(|error| {
-                                crate::Error::runtime_state_source("cuda launch", error)
+                                crate::cuda::error::runtime_source("cuda launch", error)
                             })
                     })
                 }

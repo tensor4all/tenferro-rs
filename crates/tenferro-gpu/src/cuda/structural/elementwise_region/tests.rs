@@ -1026,3 +1026,190 @@ fn a_prepared_program_runs_its_elementwise_region_in_one_launch() {
         );
     }
 }
+
+// ---------------------------------------------------------------------------------------------
+// Activations spliced into a region (#3138 Step 2)
+// ---------------------------------------------------------------------------------------------
+
+const ACTIVATIONS: [(ElementwiseFusionOp, tenferro_tensor::ActivationOp); 5] = [
+    (
+        ElementwiseFusionOp::Sigmoid,
+        tenferro_tensor::ActivationOp::Sigmoid,
+    ),
+    (
+        ElementwiseFusionOp::Silu,
+        tenferro_tensor::ActivationOp::Silu,
+    ),
+    (
+        ElementwiseFusionOp::Softplus,
+        tenferro_tensor::ActivationOp::Softplus,
+    ),
+    (
+        ElementwiseFusionOp::Gelu,
+        tenferro_tensor::ActivationOp::Gelu,
+    ),
+    (
+        ElementwiseFusionOp::GeluTanh,
+        tenferro_tensor::ActivationOp::GeluTanh,
+    ),
+];
+
+/// `v2 = a * b; v3 = act(v2); v4 = v3 + a`: an activation between a producer and a consumer.
+fn producer_activation_consumer(dtype: DType, op: ElementwiseFusionOp) -> ElementwiseFusionPlan {
+    ElementwiseFusionPlan::new(
+        dtype,
+        2,
+        vec![4],
+        vec![
+            inst(ElementwiseFusionOp::Multiply, vec![0, 1]),
+            inst(op, vec![2]),
+            inst(ElementwiseFusionOp::Add, vec![3, 0]),
+        ],
+    )
+}
+
+/// The region carries the standalone kernel's own rows, renumbered after the producer, and its
+/// only live-out is the consumer: the fragment's mask is read inside the fragment alone.
+#[test]
+fn an_activation_is_spliced_as_the_standalone_fragment() {
+    use t4a_cuda_kernels::fusion::{FusionOp, FusionOperand};
+
+    use crate::cuda::structural::activation::{activation_fragment, activation_plan};
+
+    for dtype in [DType::F32, DType::F64] {
+        for (fusion_op, activation) in ACTIVATIONS {
+            let plan = producer_activation_consumer(dtype, fusion_op);
+            let fusion = fusion_plan(&plan)
+                .unwrap_or_else(|| panic!("{activation:?} on {dtype:?} splices into the region"));
+            let (fragment, result) = activation_fragment(activation, FusionOperand::Value(0), 1);
+            let n = fragment.len();
+            assert_eq!(fusion.instructions.len(), n + 2, "{activation:?}");
+            assert_eq!(fusion.instructions[0].op, FusionOp::Mul);
+            assert_eq!(
+                &fusion.instructions[1..=n],
+                fragment.as_slice(),
+                "{activation:?}: the spliced rows are the fragment's"
+            );
+            assert_eq!(result, FusionOperand::Value(n as u32));
+            assert_eq!(fusion.instructions[n + 1].op, FusionOp::Add);
+            assert_eq!(
+                fusion.instructions[n + 1].operands,
+                vec![result, FusionOperand::Input(0)],
+                "{activation:?}: the consumer reads the fragment's result"
+            );
+            assert_eq!(fusion.outputs, vec![FusionOperand::Value(n as u32 + 1)]);
+            // Outside the fragment nothing names a fragment value but its result.
+            let inside = 1..=n as u32;
+            for operand in fusion.instructions[n + 1]
+                .operands
+                .iter()
+                .chain(&fusion.outputs)
+            {
+                if let FusionOperand::Value(k) = operand {
+                    assert!(
+                        !inside.contains(k) || *operand == result,
+                        "{activation:?}: value {k} leaks out of the fragment"
+                    );
+                }
+            }
+            // The standalone kernel is the same constructor over `Input(0)` from zero.
+            let standalone = activation_plan(activation, t4a_cuda_kernels::DType::F64);
+            let (rows, last) = activation_fragment(activation, FusionOperand::Input(0), 0);
+            assert_eq!(standalone.instructions, rows, "{activation:?}");
+            assert_eq!(standalone.outputs, vec![last], "{activation:?}");
+            let emitted = t4a_cuda_kernels::fusion::emit_fusion(&fusion)
+                .unwrap_or_else(|error| panic!("{activation:?} on {dtype:?}: {error}"));
+            let manifest = emitted.manifest();
+            assert_eq!(
+                (manifest.inputs, manifest.outputs),
+                (2, 1),
+                "{activation:?}"
+            );
+        }
+    }
+}
+
+/// Two activations in one region each get their own, non-overlapping fragment.
+#[test]
+fn chained_activations_number_their_fragments_apart() {
+    use t4a_cuda_kernels::fusion::FusionOperand;
+
+    use crate::cuda::structural::activation::activation_fragment;
+
+    let plan = ElementwiseFusionPlan::new(
+        DType::F64,
+        1,
+        vec![2],
+        vec![
+            inst(ElementwiseFusionOp::Gelu, vec![0]),
+            inst(ElementwiseFusionOp::Sigmoid, vec![1]),
+        ],
+    );
+    let fusion = fusion_plan(&plan).expect("two activations splice");
+    let (gelu, gelu_out) = activation_fragment(
+        tenferro_tensor::ActivationOp::Gelu,
+        FusionOperand::Input(0),
+        0,
+    );
+    let (sigmoid, sigmoid_out) = activation_fragment(
+        tenferro_tensor::ActivationOp::Sigmoid,
+        gelu_out,
+        gelu.len() as u32,
+    );
+    let expected: Vec<_> = gelu.into_iter().chain(sigmoid).collect();
+    assert_eq!(fusion.instructions, expected);
+    assert_eq!(fusion.outputs, vec![sigmoid_out]);
+}
+
+/// On a device, `a * b -> act -> + a` is one launch, and its bits are the per-operation chain's
+/// with the activation run by its standalone kernel (`activation_read`), for every activation
+/// and both real dtypes.
+fn activation_region_gives_the_standalone_bits<T: Sample>(
+    engine: &mut CudaEngine,
+    dtype: DType,
+    len: usize,
+) {
+    let a_host: Vec<T> = values(len, &[], |index| uniform(11, index, -3.0, 3.0));
+    let b_host: Vec<T> = values(len, &zeros_and_subnormals(), |index| {
+        uniform(12, index, -2.5, 2.5)
+    });
+    let a = device(engine, vec![len], a_host);
+    let b = device(engine, vec![len], b_host);
+    for (fusion_op, activation) in ACTIVATIONS {
+        let plan = producer_activation_consumer(dtype, fusion_op);
+        // Prepare (compile) once outside the counted launch.
+        execute(engine, &[&a, &b], &plan)
+            .expect("a spliced region does not fail")
+            .expect("the spliced region is covered");
+        let before = launches(engine);
+        let fused = execute(engine, &[&a, &b], &plan)
+            .expect("a spliced region does not fail")
+            .expect("the spliced region is covered");
+        assert_eq!(
+            launches(engine) - before,
+            1,
+            "{activation:?} on {dtype:?}: producer, activation and consumer are one launch"
+        );
+        let product = engine
+            .mul_read(operand(&a), operand(&b))
+            .expect("per-op multiply");
+        let activated = engine
+            .activation_read(activation, operand(&product))
+            .expect("standalone activation kernel");
+        let fallback = engine
+            .add_read(operand(&activated), operand(&a))
+            .expect("per-op add");
+        let what = format!("{activation:?} on {dtype:?}");
+        assert_varies::<T>(&read(engine, &activated), &what);
+        assert_same_bits::<T>(engine, &fused[0], &fallback, &what);
+    }
+}
+
+#[test]
+#[ignore = "requires CUDA"]
+fn an_activation_inside_a_region_is_one_launch_with_the_standalone_bits() {
+    let Some(mut engine) = engine() else { return };
+    let len = 4096;
+    activation_region_gives_the_standalone_bits::<f64>(&mut engine, DType::F64, len);
+    activation_region_gives_the_standalone_bits::<f32>(&mut engine, DType::F32, len);
+}

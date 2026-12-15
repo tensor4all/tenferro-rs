@@ -1342,11 +1342,13 @@ pub fn default_fill_scalar<E: Engine + ?Sized>(
     engine.broadcast_in_dim_read(TensorRead::from_tensor(&device), shape, &[])
 }
 
-/// Fused real-float activation applied in one elementwise pass.
+/// Real-float activation computed in one elementwise pass.
 ///
-/// The variants name the same functions the composite activation vocabulary
-/// exposes; a backend that supports the fused form computes the whole
-/// expression in one traversal instead of materializing every intermediate.
+/// Each variant is one semantic operation of the core vocabulary (the
+/// `sigmoid`, `silu`, `softplus`, `gelu` and `gelu_tanh` primitives): a backend
+/// computes it with one per-op kernel through
+/// [`TensorAnalytic::activation_read`] instead of materializing every
+/// intermediate of the formula.
 ///
 /// # Examples
 ///
@@ -1354,7 +1356,7 @@ pub fn default_fill_scalar<E: Engine + ?Sized>(
 /// use tenferro_tensor::ActivationOp;
 /// assert_eq!(ActivationOp::Sigmoid.label(), "sigmoid");
 /// ```
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum ActivationOp {
     /// Logistic sigmoid `1 / (1 + exp(-x))`, overflow-free.
     Sigmoid,
@@ -2396,6 +2398,47 @@ pub trait TensorAnalytic {
     /// [`crate::Error::BackendFailure`] or [`crate::Error::BackendSource`] when
     /// backend execution or storage access cannot provide the requested result.
     fn xlogy_read(&mut self, lhs: TensorRead<'_>, rhs: TensorRead<'_>) -> crate::Result<Tensor>;
+
+    /// Elementwise activation `op` (sigmoid, SiLU, softplus, GELU or its tanh
+    /// approximation), computed by the backend's single per-op kernel.
+    ///
+    /// This is the one implementation of the five [`ActivationOp`] functions on
+    /// a backend: the direct tensor API, the eager session and every traced
+    /// program reach it. Defined for real `F32` and `F64` input; the result has
+    /// the input dtype and shape. A backend without an activation kernel keeps
+    /// the default, which refuses with [`crate::Error::Unsupported`].
+    ///
+    /// # Examples
+    ///
+    /// ```rust
+    /// use tenferro_tensor::{ActivationOp, TensorAnalytic, Tensor, TensorRead};
+    ///
+    /// fn sigmoid_in_session<B: TensorAnalytic>(
+    ///     backend: &mut B,
+    ///     input: TensorRead<'_>,
+    /// ) -> tenferro_tensor::Result<Tensor> {
+    ///     backend.activation_read(ActivationOp::Sigmoid, input)
+    /// }
+    /// ```
+    ///
+    /// # Errors
+    ///
+    /// Returns [`crate::Error::Unsupported`] when the backend has no activation
+    /// kernel, [`crate::Error::UnsupportedDType`] for a complex, integer, or
+    /// `Bool` input dtype, and [`crate::Error::BackendFailure`] or
+    /// [`crate::Error::BackendSource`] when backend execution or storage access
+    /// cannot provide the requested result.
+    fn activation_read(
+        &mut self,
+        op: ActivationOp,
+        input: TensorRead<'_>,
+    ) -> crate::Result<Tensor> {
+        let _ = input;
+        Err(crate::Error::unsupported(
+            op.label(),
+            "backend session does not implement activation_read",
+        ))
+    }
 }
 
 /// Shape, layout, and dtype transformation operations.
@@ -3880,41 +3923,6 @@ pub trait Engine: TensorBackendOps + SessionCachedDot + TensorDeviceTransfer {
             "Engine::norm_read",
             "backend session does not implement norm_read",
         ))
-    }
-
-    /// Compute a fused activation in one pass, or decline with `Ok(None)`.
-    ///
-    /// This is an optional fast path. A backend that returns `Ok(None)` keeps
-    /// the shared composite formulation of the same function, so declining is
-    /// always correct. A backend that returns `Ok(Some(output))` must produce
-    /// the value
-    /// defined by [`ActivationOp`] for an `F32`/`F64` input in one elementwise
-    /// traversal.
-    ///
-    /// # Examples
-    ///
-    /// ```
-    /// use tenferro_tensor::{ActivationOp, Engine, TensorRead};
-    ///
-    /// fn fused(session: &mut dyn Engine, x: TensorRead<'_>)
-    ///     -> tenferro_tensor::Result<Option<tenferro_tensor::Tensor>>
-    /// {
-    ///     session.fused_activation_read(ActivationOp::Sigmoid, x)
-    /// }
-    /// ```
-    ///
-    /// # Errors
-    ///
-    /// Returns a typed validation error for an unsupported dtype, a backend
-    /// error when storage cannot be read, or a kernel error from the fused
-    /// traversal. Returning `Ok(None)` declines the fast path.
-    fn fused_activation_read(
-        &mut self,
-        op: ActivationOp,
-        input: TensorRead<'_>,
-    ) -> crate::Result<Option<Tensor>> {
-        let _ = (op, input);
-        Ok(None)
     }
 
     /// Fused real-float softmax along `axis`.

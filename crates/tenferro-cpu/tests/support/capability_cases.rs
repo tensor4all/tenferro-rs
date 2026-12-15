@@ -7,8 +7,9 @@
 
 use tenferro_core_ops::PrimitiveOpKind;
 use tenferro_tensor::{
-    capability_output_dtype, BackendId, CompareDir, DType, DotGeneralConfig, OperationCapability,
-    Result, Tensor, TensorAnalytic, TensorDot, TensorElementwise, TensorRead, TensorReduction,
+    capability_output_dtype, ActivationOp, BackendId, CompareDir, DType, DotGeneralConfig,
+    OperationCapability, Result, Tensor, TensorAnalytic, TensorDot, TensorElementwise, TensorRead,
+    TensorReduction,
 };
 
 /// Every public `Tensor` dtype: the capability tables are checked on the full cross product.
@@ -146,6 +147,21 @@ where
         PrimitiveOpKind::Log1p => engine.log1p_read(TensorRead::from_tensor(&left)),
         PrimitiveOpKind::Erf => engine.erf_read(TensorRead::from_tensor(&left)),
         PrimitiveOpKind::Erfc => engine.erfc_read(TensorRead::from_tensor(&left)),
+        PrimitiveOpKind::Sigmoid => {
+            engine.activation_read(ActivationOp::Sigmoid, TensorRead::from_tensor(&left))
+        }
+        PrimitiveOpKind::Silu => {
+            engine.activation_read(ActivationOp::Silu, TensorRead::from_tensor(&left))
+        }
+        PrimitiveOpKind::Softplus => {
+            engine.activation_read(ActivationOp::Softplus, TensorRead::from_tensor(&left))
+        }
+        PrimitiveOpKind::Gelu => {
+            engine.activation_read(ActivationOp::Gelu, TensorRead::from_tensor(&left))
+        }
+        PrimitiveOpKind::GeluTanh => {
+            engine.activation_read(ActivationOp::GeluTanh, TensorRead::from_tensor(&left))
+        }
         PrimitiveOpKind::Xlogy => engine.xlogy_read(
             TensorRead::from_tensor(&left),
             TensorRead::from_tensor(&left),

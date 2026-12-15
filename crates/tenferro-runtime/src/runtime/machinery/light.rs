@@ -391,7 +391,12 @@ fn try_prepare_light_kernel(
         | ExecOp::Expm1
         | ExecOp::Log1p
         | ExecOp::Erf
-        | ExecOp::Erfc => {
+        | ExecOp::Erfc
+        | ExecOp::Sigmoid
+        | ExecOp::Silu
+        | ExecOp::Softplus
+        | ExecOp::Gelu
+        | ExecOp::GeluTanh => {
             if composed_inputs.len() != 1 {
                 return None;
             }
@@ -615,6 +620,11 @@ fn exec_op_to_std_for_shape(
         ExecOp::Erf => StdTensorOp::Erf,
         ExecOp::Erfc => StdTensorOp::Erfc,
         ExecOp::Xlogy => StdTensorOp::Xlogy,
+        ExecOp::Sigmoid => StdTensorOp::Sigmoid,
+        ExecOp::Silu => StdTensorOp::Silu,
+        ExecOp::Softplus => StdTensorOp::Softplus,
+        ExecOp::Gelu => StdTensorOp::Gelu,
+        ExecOp::GeluTanh => StdTensorOp::GeluTanh,
         ExecOp::Transpose { perm } => StdTensorOp::Transpose { perm: perm.clone() },
         ExecOp::Reshape { shape } => StdTensorOp::Reshape {
             to_shape: shape.clone(),
