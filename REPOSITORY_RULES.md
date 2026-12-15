@@ -335,9 +335,10 @@ diff-scoped review bot.
 
 ### Issue Assignment
 
-- Before starting work on an issue, assign yourself to it.
-- Do not open a PR for an issue assigned to someone else. Consult the assignee
-  or a repository owner before proceeding.
+- Before starting work on an issue, assign yourself to it. When taking an
+  unassigned `ai-ready` issue, assign yourself before starting work.
+- Do not open a PR for an issue assigned to someone else. Discuss it on the
+  issue first with the assignee or a repository owner before proceeding.
 
 ### Open Every PR Ready For Review
 
