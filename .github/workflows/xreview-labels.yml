@@ -17,7 +17,12 @@ jobs:
   labels:
     runs-on: ubuntu-24.04
     steps:
+      # GitHub downgrades fork review tokens to read-only even with statuses: write.
+      - name: Explain how to refresh a fork review
+        if: github.event_name == 'pull_request_review' && github.event.pull_request.head.repo.full_name != github.repository
+        run: echo '::notice::Fork review cannot publish a status. Comment /xreview-refresh on the PR to recompute it.'
       - uses: actions/github-script@v7
+        if: github.event_name != 'pull_request_review' || github.event.pull_request.head.repo.full_name == github.repository
         with:
           script: |
             const { owner, repo } = context.repo;
@@ -27,12 +32,6 @@ jobs:
             const eventPr = p.issue && p.issue.pull_request ? p.issue : p.pull_request;
             if (!eventPr) { console.log("not a pull request"); return; }
             const number = eventPr.number;
-            // GitHub downgrades fork review tokens to read-only even with statuses: write.
-            // Reuse the base-context comment path, which recomputes the verdict from GitHub.
-            if (context.eventName === "pull_request_review" && eventPr.head.repo?.full_name !== `${owner}/${repo}`) {
-              core.notice("Fork review cannot publish a status. Comment /xreview-refresh on the PR to recompute it.");
-              return;
-            }
             // The status belongs to the PR head, never to the commit this run executes at. An
             // issue_comment run uses the default branch's copy of this workflow and carries
             // `github.sha` = the default branch tip, so `sha` below must be `fresh.head.sha` (#3089).
