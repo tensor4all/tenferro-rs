@@ -45,6 +45,17 @@ pub(crate) enum CudaFftError {
     InternalInvariant { message: &'static str },
 }
 
+fn out_of_memory_bytes(error: &CudaFftError) -> Option<Option<usize>> {
+    match error {
+        CudaFftError::Interop { source, .. } => source
+            .downcast_ref::<tenferro_tensor::Error>()
+            .filter(|inner| inner.kind() == tenferro_tensor::ErrorKind::OutOfMemory)
+            .map(tenferro_tensor::Error::requested_bytes),
+        CudaFftError::WithSuppressed { primary, .. } => out_of_memory_bytes(primary),
+        _ => None,
+    }
+}
+
 /// Translate a descriptor configuration failure to structured tensor validation.
 pub(crate) fn into_tensor_error(op: &'static str, source: CudaFftError) -> tenferro_tensor::Error {
     match source {
@@ -59,7 +70,13 @@ pub(crate) fn into_tensor_error(op: &'static str, source: CudaFftError) -> tenfe
         CudaFftError::LibraryLoad { .. } | CudaFftError::SymbolLoad { .. } => {
             tenferro_tensor::Error::io_source(op, source)
         }
-        source => tenferro_tensor::Error::backend_source(op, source),
+        source => {
+            if let Some(bytes) = out_of_memory_bytes(&source) {
+                tenferro_tensor::Error::out_of_memory(op, bytes, source)
+            } else {
+                tenferro_tensor::Error::backend_source(op, source)
+            }
+        }
     }
 }
 
