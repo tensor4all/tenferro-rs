@@ -67,6 +67,7 @@ fn memory_info_reports_the_device_and_counts_a_live_allocation() {
     let runtime = engine.runtime();
     let before = runtime.memory_info().expect("memory info before");
     assert!(before.device_total_bytes > 0);
+    assert!(before.device_free_bytes > 0);
     assert!(before.device_free_bytes <= before.device_total_bytes);
     assert!(before.pool_used_bytes <= before.pool_reserved_bytes);
 
