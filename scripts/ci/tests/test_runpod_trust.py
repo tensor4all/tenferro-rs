@@ -4,6 +4,7 @@ import json
 import subprocess
 import sys
 import unittest
+import urllib.parse
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
@@ -13,10 +14,15 @@ import runpod_trust  # noqa: E402
 REPO = "tensor4all/tenferro-rs"
 
 
-def fake_gh(role=("0", "write"), member=("0", "")):
-    """A gh stub: role/member are (exit code, stdout-or-stderr)."""
+def fake_gh(role=("0", "write"), member=("0", ""), merged=("0", '{"total_count": 0}')):
+    """A gh stub: role/member/merged are (exit code, stdout-or-stderr)."""
 
     def gh(args):
+        if args[0].startswith("search/issues?"):
+            code, out = merged
+            if code == "0":
+                return subprocess.CompletedProcess(args, 0, out + "\n", "")
+            return subprocess.CompletedProcess(args, int(code), "", out)
         if args[0].startswith("repos/"):
             code, out = role
             return subprocess.CompletedProcess(args, int(code), out + "\n", "")
@@ -171,97 +177,95 @@ class ClassifyTests(unittest.TestCase):
         self.assertEqual(runpod_trust.main([REPO], fake_gh()), 2)
 
 
-BOT = "agent-swarm-shinaoka[bot]"
-BOT_USER = {"login": BOT, "id": 366241980, "type": "Bot"}
-APP = {"id": 6107529, "slug": "agent-swarm-shinaoka"}
+def merged_count(n):
+    return ("0", json.dumps({"total_count": n, "incomplete_results": False, "items": []}))
 
 
-def fake_app_gh(user=BOT_USER, app=APP, calls=None):
-    """A gh stub for the swarm App lookups; `None` answers HTTP 404."""
+def search_path(author):
+    query = f"repo:{REPO} is:pr is:merged author:{author}"
+    return f"search/issues?q={urllib.parse.quote(query, safe='')}&per_page=1"
 
-    def gh(args):
-        if calls is not None:
+
+class MergedHistoryTests(unittest.TestCase):
+    """A login with a merged PR in the repository is authorized (#3173)."""
+
+    OUTSIDER = {"role": ("0", "read"), "member": ("1", "HTTP 404")}
+
+    def run_main(self, login="someone", org_only=False, **kwargs):
+        calls = []
+        inner = fake_gh(**kwargs)
+
+        def gh(args):
             calls.append(args[0])
-        if args[0] == "users/agent-swarm-shinaoka%5Bbot%5D":
-            payload = user
-        elif args[0] == "apps/agent-swarm-shinaoka":
-            payload = app
-        else:
-            raise AssertionError(f"unexpected lookup for the swarm App bot: {args}")
-        if payload is None:
-            return subprocess.CompletedProcess(args, 1, "", "gh: Not Found (HTTP 404)\n")
-        return subprocess.CompletedProcess(args, 0, json.dumps(payload) + "\n", "")
+            return inner(args)
 
-    return gh
+        argv = (["--org-member-only"] if org_only else []) + [REPO, login]
+        return runpod_trust.main(argv, gh), calls
 
+    def test_no_merged_pr_is_refused(self) -> None:
+        for org_only in (False, True):
+            code, calls = self.run_main(org_only=org_only, merged=merged_count(0), **self.OUTSIDER)
+            self.assertEqual(code, 1)
+            self.assertEqual(calls.count(search_path("someone")), 1)
 
-class SwarmAppExceptionTests(unittest.TestCase):
-    """The swarm GitHub App bot is trusted on a same-repository PR only (#3173)."""
+    def test_one_or_more_merged_prs_authorize(self) -> None:
+        for n in (1, 7):
+            code, _ = self.run_main(merged=merged_count(n), **self.OUTSIDER)
+            self.assertEqual(code, 0, n)
 
-    def decide(self, login=BOT, head_repo=REPO, repository=REPO, org_only=False, **kwargs):
-        argv = ["--org-member-only"] if org_only else []
-        if head_repo is not None:
-            argv += ["--head-repo", head_repo]
-        return runpod_trust.main([*argv, repository, login], fake_app_gh(**kwargs))
+    def test_fork_author_with_merged_pr_is_authorized(self) -> None:
+        code, calls = self.run_main(org_only=True, merged=merged_count(1), **self.OUTSIDER)
+        self.assertEqual(code, 0)
+        # The fork question still never asks for a repository role.
+        self.assertFalse(any(c.startswith("repos/") for c in calls), calls)
 
-    def test_all_three_conditions_authorize(self) -> None:
-        calls = []
-        self.assertEqual(self.decide(calls=calls), 0)
-        self.assertEqual(calls, ["users/agent-swarm-shinaoka%5Bbot%5D", "apps/agent-swarm-shinaoka"])
+    def test_bot_login_is_searched_as_app_slug(self) -> None:
+        for org_only in (False, True):
+            code, calls = self.run_main(login="agent-swarm-shinaoka[bot]", org_only=org_only, merged=merged_count(3))
+            self.assertEqual(code, 0)
+            # A bot has no repository role or org membership to look up.
+            self.assertEqual(calls, [search_path("app/agent-swarm-shinaoka")])
+        self.assertEqual(runpod_trust.search_author("agent-swarm-shinaoka[bot]"), "app/agent-swarm-shinaoka")
+        self.assertEqual(runpod_trust.search_author("alice"), "alice")
 
-    def test_wrong_app_id_is_refused(self) -> None:
-        self.assertEqual(self.decide(app={**APP, "id": 6107530}), 1)
-        self.assertEqual(self.decide(app={**APP, "id": "6107529"}), 1)
-        self.assertEqual(self.decide(app={"slug": "agent-swarm-shinaoka"}), 1)
+    def test_bot_without_merged_pr_is_refused(self) -> None:
+        code, calls = self.run_main(login="dependabot[bot]", merged=merged_count(0))
+        self.assertEqual(code, 1)
+        self.assertEqual(calls, [search_path("app/dependabot")])
 
-    def test_bot_login_with_type_user_is_refused(self) -> None:
-        self.assertEqual(self.decide(user={**BOT_USER, "type": "User"}), 1)
-
-    def test_bot_user_with_another_id_is_refused(self) -> None:
-        self.assertEqual(self.decide(user={**BOT_USER, "id": 1}), 1)
-
-    def test_fork_head_repository_is_refused(self) -> None:
-        self.assertEqual(self.decide(head_repo="someone/tenferro-rs"), 1)
-        self.assertEqual(self.decide(head_repo="null"), 1)
-        self.assertEqual(self.decide(head_repo=None), 1)
-
-    def test_other_repository_is_refused(self) -> None:
-        other = "tensor4all/other"
-        self.assertEqual(self.decide(repository=other, head_repo=other), 1)
-
-    def test_fork_path_never_takes_the_exception(self) -> None:
-        self.assertEqual(self.decide(org_only=True), 1)
-
-    def test_failed_lookups_are_refused(self) -> None:
-        self.assertEqual(self.decide(user=None), 1)
-        self.assertEqual(self.decide(app=None), 1)
-
-    def test_other_bot_or_app_is_refused_without_any_lookup(self) -> None:
-        calls = []
-        for login in ("dependabot[bot]", "agent-swarm-other[bot]", "AGENT-SWARM-SHINAOKA[bot]"):
-            self.assertEqual(self.decide(login=login, calls=calls), 1, login)
-        self.assertEqual(calls, [])
-        # The same name as a plain user login takes the ordinary rules.
-        outsider = fake_gh(role=("0", "read"), member=("1", "HTTP 404"))
-        self.assertEqual(runpod_trust.main(["--head-repo", REPO, REPO, "agent-swarm-shinaoka"], outsider), 1)
-
-    def test_other_app_answer_for_the_same_login_is_refused(self) -> None:
-        self.assertEqual(self.decide(app={"id": 1, "slug": "agent-swarm-shinaoka"}), 1)
-
-    def test_workflow_passes_the_head_repo_on_the_same_repo_path_only(self) -> None:
-        text = (Path(__file__).resolve().parents[3] / ".github/workflows/runpod-gpu-test.yml").read_text()
-        self.assertIn(
-            'python3 scripts/ci/runpod_trust.py --head-repo "${pr_head_repo}" "${GITHUB_REPOSITORY}" "${login}"',
-            text,
+    def test_search_failures_are_refused(self) -> None:
+        bad = (
+            ("1", "gh: API rate limit exceeded (HTTP 403)"),
+            ("1", "HTTP 422"),
+            ("1", "HTTP 502"),
+            ("0", "not json"),
+            ("0", "[]"),
+            ("0", "{}"),
+            ("0", '{"total_count": "5"}'),
+            ("0", '{"total_count": true}'),
+            ("0", '{"total_count": -1}'),
         )
-        self.assertNotIn("--org-member-only --head-repo", text)
+        for merged in bad:
+            for org_only in (False, True):
+                code, _ = self.run_main(org_only=org_only, merged=merged, **self.OUTSIDER)
+                self.assertEqual(code, 1, merged)
+            code, _ = self.run_main(login="agent-swarm-shinaoka[bot]", merged=merged)
+            self.assertEqual(code, 1, merged)
 
-    def test_head_repo_does_not_change_ordinary_logins(self) -> None:
-        member = fake_gh(role=("0", "read"), member=("0", ""))
-        outsider = fake_gh(role=("0", "read"), member=("1", "HTTP 404"))
-        self.assertEqual(runpod_trust.main(["--head-repo", REPO, REPO, "someone"], member), 0)
-        self.assertEqual(runpod_trust.main(["--head-repo", REPO, REPO, "someone"], outsider), 1)
-        self.assertEqual(runpod_trust.main(["--head-repo"], outsider), 2)
+    def test_search_is_skipped_when_role_or_membership_already_authorizes(self) -> None:
+        code, calls = self.run_main(role=("0", "write"), member=("1", "HTTP 404"))
+        self.assertEqual(code, 0)
+        self.assertFalse(any(c.startswith("search/") for c in calls), calls)
+        code, calls = self.run_main(org_only=True, member=("0", ""))
+        self.assertEqual(code, 0)
+        self.assertFalse(any(c.startswith("search/") for c in calls), calls)
+
+    def test_malformed_bot_logins_are_never_looked_up(self) -> None:
+        def gh(args):
+            raise AssertionError(args)
+
+        for login in ("[bot]", "a/b[bot]", "x[bot][bot]", "x[BOT]", "-x[bot]"):
+            self.assertEqual(runpod_trust.main([REPO, login], gh), 1, login)
 
 
 if __name__ == "__main__":

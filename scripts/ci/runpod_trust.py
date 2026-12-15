@@ -35,20 +35,16 @@ gets `manual` and the `--approve-head` route. That is the fail-closed side.
 A GitHub App token with `members: read` would also see private members; it is
 not used here so that no secret reaches the authorize job.
 
-One exception (#3173, owner decision) trusts the swarm GitHub App's bot,
-and only it, on a same-repository PR. It is taken only when ALL of these hold:
+Merged-PR history (#3173, owner decision) is a further OR for both
+questions: a LOGIN with at least one merged PR in REPOSITORY is `authorize`,
+for a same-repository PR and a fork PR alike. It is read with ONE search
+(`GET search/issues?q=repo:R is:pr is:merged author:LOGIN`, `total_count`)
+and only when the rules above did not already authorize. A GitHub App bot
+login `<slug>[bot]` is searched as `author:app/<slug>`; such a login has no
+repository role or org membership, so only its merged history can authorize
+it. A failed search, a rate limit or a malformed answer is `manual`.
 
-* LOGIN is exactly `agent-swarm-shinaoka[bot]`;
-* `GET /users/{LOGIN}` answers `type == "Bot"` and the bot user id
-  366241980, and `GET /apps/agent-swarm-shinaoka` answers App id 6107529
-  (ids read from the API and compared, never derived from the login);
-* `--head-repo` names `tensor4all/tenferro-rs` and REPOSITORY is that same
-  repository (not a fork).
-
-Any other bot, App or login takes the rules above unchanged; a failed lookup
-is `manual`. `--org-member-only` (fork PRs) never takes the exception.
-
-Usage: runpod_trust.py [--org-member-only] [--head-repo HEAD_REPO] REPOSITORY LOGIN
+Usage: runpod_trust.py [--org-member-only] REPOSITORY LOGIN
        (exit 0 = authorize, 1 = manual)
 """
 
@@ -56,6 +52,7 @@ from __future__ import annotations
 
 import json
 import re
+import urllib.parse
 import subprocess
 import sys
 from collections.abc import Callable
@@ -65,14 +62,7 @@ TRUSTED_ROLES = frozenset({"admin", "maintain", "write"})
 AUTHORIZE = "authorize"
 MANUAL = "manual"
 LOGIN_RE = re.compile(r"[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})")
-
-# The swarm GitHub App exception (#3173). Ids are compared with API answers.
-SWARM_BOT_LOGIN = "agent-swarm-shinaoka[bot]"
-SWARM_BOT_USER_PATH = "users/agent-swarm-shinaoka%5Bbot%5D"
-SWARM_BOT_USER_ID = 366241980
-SWARM_APP_PATH = "apps/agent-swarm-shinaoka"
-SWARM_APP_ID = 6107529
-SWARM_REPOSITORY = "tensor4all/tenferro-rs"
+BOT_LOGIN_RE = re.compile(r"([A-Za-z0-9](?:[A-Za-z0-9-]{0,38}))\[bot\]")
 
 
 def classify(role: str | None, org_member: bool | None) -> tuple[str, str]:
@@ -147,63 +137,54 @@ def classify_org_only(org_member: bool | None) -> tuple[str, str]:
     return MANUAL, f"is not a visible {ORG} member; fork PR needs manual approval"
 
 
-def _api_json(path: str, gh: Gh) -> dict | None:
-    run = gh([path])
+def search_author(login: str) -> str:
+    """The search `author:` value: `app/<slug>` for an App bot, else the login."""
+
+    bot = BOT_LOGIN_RE.fullmatch(login)
+    return f"app/{bot.group(1)}" if bot else login
+
+
+def lookup_merged_prs(repository: str, login: str, gh: Gh = _gh) -> int | None:
+    """Count merged PRs of `login` in `repository` with one search; `None` = failed."""
+
+    query = f"repo:{repository} is:pr is:merged author:{search_author(login)}"
+    run = gh([f"search/issues?q={urllib.parse.quote(query, safe='')}&per_page=1"])
     if run.returncode != 0:
         return None
     try:
         data = json.loads(run.stdout)
     except ValueError:
         return None
-    return data if isinstance(data, dict) else None
-
-
-def classify_swarm_app(repository: str, head_repo: str | None, gh: Gh = _gh) -> tuple[str, str]:
-    """Return `(decision, reason)` for `SWARM_BOT_LOGIN` (#3173)."""
-
-    if repository != SWARM_REPOSITORY or head_repo != SWARM_REPOSITORY:
-        return MANUAL, f"head repository {head_repo} is not {SWARM_REPOSITORY}; swarm App exception not taken"
-    user = _api_json(SWARM_BOT_USER_PATH, gh)
-    if (
-        user is None
-        or user.get("login") != SWARM_BOT_LOGIN
-        or user.get("type") != "Bot"
-        or user.get("id") != SWARM_BOT_USER_ID
-    ):
-        return MANUAL, "user lookup is not the swarm App bot (login/type/id); swarm App exception not taken"
-    app = _api_json(SWARM_APP_PATH, gh)
-    if app is None or app.get("id") != SWARM_APP_ID:
-        return MANUAL, f"App lookup did not answer App id {SWARM_APP_ID}; swarm App exception not taken"
-    return AUTHORIZE, f"is the swarm GitHub App bot (App id {SWARM_APP_ID}) on a same-repository PR"
+    count = data.get("total_count") if isinstance(data, dict) else None
+    if not isinstance(count, int) or isinstance(count, bool) or count < 0:
+        return None
+    return count
 
 
 def main(argv: list[str], gh: Gh = _gh) -> int:
     org_only = "--org-member-only" in argv
     argv = [a for a in argv if a != "--org-member-only"]
-    head_repo = None
-    if "--head-repo" in argv:
-        i = argv.index("--head-repo")
-        if i + 1 >= len(argv):
-            print("usage: runpod_trust.py [--org-member-only] REPOSITORY LOGIN", file=sys.stderr)
-            return 2
-        head_repo = argv[i + 1]
-        argv = argv[:i] + argv[i + 2 :]
     if len(argv) != 2:
         print("usage: runpod_trust.py [--org-member-only] REPOSITORY LOGIN", file=sys.stderr)
         return 2
     repository, login = argv
-    if login == SWARM_BOT_LOGIN and not org_only:
-        decision, reason = classify_swarm_app(repository, head_repo, gh)
-        print(f"{decision}: {login} {reason}")
-        return 0 if decision == AUTHORIZE else 1
     # `null` is what `jq -r` prints for a missing field; it is never a login.
-    if login == "null" or not LOGIN_RE.fullmatch(login):
+    is_bot = BOT_LOGIN_RE.fullmatch(login) is not None
+    if login == "null" or not (LOGIN_RE.fullmatch(login) or is_bot):
         print(f"{MANUAL}: login is not a valid GitHub login; no lookup made")
         return 1
-    if org_only:
+    if is_bot:
+        decision, reason = MANUAL, "is a GitHub App bot with no merged PR history to rely on"
+    elif org_only:
         decision, reason = classify_org_only(lookup_org_member(login, gh))
     else:
         decision, reason = classify(*lookup(repository, login, gh))
+    if decision != AUTHORIZE:
+        merged = lookup_merged_prs(repository, login, gh)
+        if merged is not None and merged >= 1:
+            decision, reason = AUTHORIZE, f"has {merged} merged PR(s) in {repository}"
+        elif merged is None:
+            print(f"note: merged-PR search for {login} in {repository} failed; treating as no history (manual)")
     print(f"{decision}: {login} {reason}")
     return 0 if decision == AUTHORIZE else 1
 
