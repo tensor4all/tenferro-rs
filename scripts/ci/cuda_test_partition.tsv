@@ -1666,10 +1666,13 @@ host	tenferro-linalg	cpu::tests::backend::test_linalg_returns_errors_for_unsuppo
 host	tenferro-linalg	cpu::tests::backend::test_lu_unsupported_dtype_returns_error
 host	tenferro-linalg	cpu::tests::backend::test_lu_zero_sized_batch_outputs_empty_parity
 host	tenferro-linalg	cpu::tests::backend::test_prepared_lu_solve_reuses_an_entered_cpu_session
+host	tenferro-linalg	cpu::tests::backend::test_prepared_lu_zero_dim_validates_shapes_and_singularity
 host	tenferro-linalg	cpu::tests::backend::test_qr_unsupported_dtype_returns_error
 host	tenferro-linalg	cpu::tests::backend::test_solve_with_1d_vector_rhs
 host	tenferro-linalg	cpu::tests::backend::test_solve_with_batched_vector_rhs
 host	tenferro-linalg	cpu::tests::backend::test_solve_with_regular_matrix_rhs
+host	tenferro-linalg	cpu::tests::backend::test_solve_zero_dim_matrix_rejects_mismatched_rhs
+host	tenferro-linalg	cpu::tests::backend::test_solve_zero_dim_rejects_incompatible_rhs
 host	tenferro-linalg	cpu::tests::backend::test_solve_zero_dim_returns_zeros
 host	tenferro-linalg	cpu::tests::backend::test_solve_zero_dim_rhs_returns_zeros
 host	tenferro-linalg	cpu::tests::backend::test_svd_unsupported_dtype_returns_error
