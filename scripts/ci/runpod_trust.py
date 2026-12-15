@@ -35,12 +35,26 @@ gets `manual` and the `--approve-head` route. That is the fail-closed side.
 A GitHub App token with `members: read` would also see private members; it is
 not used here so that no secret reaches the authorize job.
 
-Usage: runpod_trust.py [--org-member-only] REPOSITORY LOGIN
+One exception (#3173, owner decision) trusts the swarm GitHub App's bot,
+and only it, on a same-repository PR. It is taken only when ALL of these hold:
+
+* LOGIN is exactly `agent-swarm-shinaoka[bot]`;
+* `GET /users/{LOGIN}` answers `type == "Bot"` and the bot user id
+  366241980, and `GET /apps/agent-swarm-shinaoka` answers App id 6107529
+  (ids read from the API and compared, never derived from the login);
+* `--head-repo` names `tensor4all/tenferro-rs` and REPOSITORY is that same
+  repository (not a fork).
+
+Any other bot, App or login takes the rules above unchanged; a failed lookup
+is `manual`. `--org-member-only` (fork PRs) never takes the exception.
+
+Usage: runpod_trust.py [--org-member-only] [--head-repo HEAD_REPO] REPOSITORY LOGIN
        (exit 0 = authorize, 1 = manual)
 """
 
 from __future__ import annotations
 
+import json
 import re
 import subprocess
 import sys
@@ -51,6 +65,14 @@ TRUSTED_ROLES = frozenset({"admin", "maintain", "write"})
 AUTHORIZE = "authorize"
 MANUAL = "manual"
 LOGIN_RE = re.compile(r"[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})")
+
+# The swarm GitHub App exception (#3173). Ids are compared with API answers.
+SWARM_BOT_LOGIN = "agent-swarm-shinaoka[bot]"
+SWARM_BOT_USER_PATH = "users/agent-swarm-shinaoka%5Bbot%5D"
+SWARM_BOT_USER_ID = 366241980
+SWARM_APP_PATH = "apps/agent-swarm-shinaoka"
+SWARM_APP_ID = 6107529
+SWARM_REPOSITORY = "tensor4all/tenferro-rs"
 
 
 def classify(role: str | None, org_member: bool | None) -> tuple[str, str]:
@@ -125,13 +147,55 @@ def classify_org_only(org_member: bool | None) -> tuple[str, str]:
     return MANUAL, f"is not a visible {ORG} member; fork PR needs manual approval"
 
 
+def _api_json(path: str, gh: Gh) -> dict | None:
+    run = gh([path])
+    if run.returncode != 0:
+        return None
+    try:
+        data = json.loads(run.stdout)
+    except ValueError:
+        return None
+    return data if isinstance(data, dict) else None
+
+
+def classify_swarm_app(repository: str, head_repo: str | None, gh: Gh = _gh) -> tuple[str, str]:
+    """Return `(decision, reason)` for `SWARM_BOT_LOGIN` (#3173)."""
+
+    if repository != SWARM_REPOSITORY or head_repo != SWARM_REPOSITORY:
+        return MANUAL, f"head repository {head_repo} is not {SWARM_REPOSITORY}; swarm App exception not taken"
+    user = _api_json(SWARM_BOT_USER_PATH, gh)
+    if (
+        user is None
+        or user.get("login") != SWARM_BOT_LOGIN
+        or user.get("type") != "Bot"
+        or user.get("id") != SWARM_BOT_USER_ID
+    ):
+        return MANUAL, "user lookup is not the swarm App bot (login/type/id); swarm App exception not taken"
+    app = _api_json(SWARM_APP_PATH, gh)
+    if app is None or app.get("id") != SWARM_APP_ID:
+        return MANUAL, f"App lookup did not answer App id {SWARM_APP_ID}; swarm App exception not taken"
+    return AUTHORIZE, f"is the swarm GitHub App bot (App id {SWARM_APP_ID}) on a same-repository PR"
+
+
 def main(argv: list[str], gh: Gh = _gh) -> int:
     org_only = "--org-member-only" in argv
     argv = [a for a in argv if a != "--org-member-only"]
+    head_repo = None
+    if "--head-repo" in argv:
+        i = argv.index("--head-repo")
+        if i + 1 >= len(argv):
+            print("usage: runpod_trust.py [--org-member-only] REPOSITORY LOGIN", file=sys.stderr)
+            return 2
+        head_repo = argv[i + 1]
+        argv = argv[:i] + argv[i + 2 :]
     if len(argv) != 2:
         print("usage: runpod_trust.py [--org-member-only] REPOSITORY LOGIN", file=sys.stderr)
         return 2
     repository, login = argv
+    if login == SWARM_BOT_LOGIN and not org_only:
+        decision, reason = classify_swarm_app(repository, head_repo, gh)
+        print(f"{decision}: {login} {reason}")
+        return 0 if decision == AUTHORIZE else 1
     # `null` is what `jq -r` prints for a missing field; it is never a login.
     if login == "null" or not LOGIN_RE.fullmatch(login):
         print(f"{MANUAL}: login is not a valid GitHub login; no lookup made")
