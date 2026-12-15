@@ -429,9 +429,9 @@ def run(args: argparse.Namespace) -> int:
     assert device_pjrt is not None
     # One record per head, emptied first: a lane that does not run this time must be
     # missing (generate refuses it), not left over from an earlier run.
-    record = out / "device-record" / sha
-    shutil.rmtree(record, ignore_errors=True)
-    steps = lane_steps(env, device_pjrt, args.jobs, target_directory(), out, record)
+    record_dir = out / "device-record" / sha
+    shutil.rmtree(record_dir, ignore_errors=True)
+    steps = lane_steps(env, device_pjrt, args.jobs, target_directory(), out, record_dir)
 
     results = []
     passed = True
@@ -458,7 +458,7 @@ def run(args: argparse.Namespace) -> int:
     }
     (out / f"{sha}.json").write_text(json.dumps(record, indent=2))
     print(record["body"])
-    print(f"Evidence: {out / f'{sha}.json'} (log {log}; device-open record {record})")
+    print(f"Evidence: {out / f'{sha}.json'} (log {log}; device-open record {record_dir})")
     return 0 if passed else 1
 
 

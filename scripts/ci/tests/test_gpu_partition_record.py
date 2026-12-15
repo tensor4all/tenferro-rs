@@ -50,7 +50,7 @@ class GpuPartitionRecordTests(unittest.TestCase):
     def test_opened_devices_decide_the_lane_and_exceptions_are_kept(self):
         tests = inventory(("c", "host_case"), ("c", "one"), ("c", "two"), ("c", "skip"))
         opened = read_record(["cuda\t0\tc\tone", "cuda\t0\tc\ttwo", "cuda\t1\tc\ttwo", "cuda\t0\tc\tone"], "cuda", "r")
-        partition, notes = classify(tests, opened, {("c", "skip"): "compile-only", ("c", "gone"): "benchmark"})
+        partition, notes = classify(tests, opened, {("c", "skip"): "compile-only", ("c", "gone"): "benchmark"}, {})
         self.assertEqual(partition, {
             ("c", "host_case"): "host", ("c", "one"): "gpu", ("c", "two"): "two-gpu", ("c", "skip"): "compile-only",
         })
@@ -89,6 +89,19 @@ class GpuPartitionRecordTests(unittest.TestCase):
             ("c", "device"): "gpu", ("c", "new_device"): "gpu", ("c", "renamed"): "host",
         })
         self.assertEqual(self.run_main(*base)[0], 0)
+
+    def test_generate_preserves_two_gpu_when_neither_lane_runs_it(self):
+        table = self.root / "cuda_test_partition.tsv"
+        table.write_text("host\tc\tmulti\n")
+        base = ["generate", "--kind", "cuda", "--record-dir", str(self.record), "--table", str(table)]
+        self.write_run([("c", "multi")], host_opens="cuda\t0\tc\tmulti\ncuda\t1\tc\tmulti\n")
+        self.assertEqual(self.run_main(*base, "--write")[0], 0)
+        self.assertEqual(read_partition(table), {("c", "multi"): "two-gpu"})
+
+        self.write_run([("c", "multi")])
+        code, output = self.run_main(*base)
+        self.assertEqual(code, 0, output)
+        self.assertIn("0 surprises, 0 other changes", output)
 
     def test_keep_absent_keeps_rows_another_tree_may_own(self):
         table = self.root / "cuda_test_partition.tsv"

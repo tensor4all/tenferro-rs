@@ -176,16 +176,19 @@ appends `kind ordinal binary-id test-name` to the file named by
 `NEXTEST_TEST_NAME`, one test per process. With `TENFERRO_DEVICE_RECORD_DIR` set,
 `gpu_test_partition.py` writes the inventory and points the hook at
 `<kind>-<lane>-opens.tsv`; both lanes do this in CI (the hosted host lane records
-a test that tries to open a device and skips) and upload the directory as
+a CUDA test that reaches the open hook even if it then skips) and upload the directory as
 `gpu-device-record-{host,gpu}-<run>-<attempt>`; `local_gpu_gate.py run` leaves
 the same record under `target/local-gpu-gate/device-record/<sha>/`, so a head
 validated on a local A100 is recorded too. `gpu_partition_record.py generate
 --record-dir <both artifacts> --kind <kind> [--write]` rebuilds the table: opened
-one device -> `gpu`, two -> `two-gpu`, none -> `host`, with the hand-kept
+one device -> `gpu`, two or more -> `two-gpu`, none -> `host`, with the hand-kept
 exceptions of `gpu_partition_exceptions.tsv` (lanes that are not run, and `gpu`
-pins for tests that need a CUDA library the hosted runner lacks). It reports only
-the surprises by name: a `host` test that opened a device, a `gpu` test that never
-did. CUDA names, feature gates and `#[ignore]` are never classifications.
+pins for tests that need a CUDA library the hosted runner lacks). Neither recording
+lane runs `two-gpu` tests, so regeneration preserves an inventoried `two-gpu` row
+with no recorded opens. The generator prints both surprises (a `host` test that
+opened a device or a `gpu` test that never did) and routine changes by name. The
+regeneration PR puts routine changes in a collapsed section. CUDA names, feature
+gates and `#[ignore]` are never classifications.
 
 `gpu_test_partition.py` reconciles the table with the real inventory before
 selecting a lane: a test the table does not list runs in the `gpu` lane (nothing
@@ -193,7 +196,10 @@ is skipped, and that run records it), a listed test the archive lacks is dropped
 and both are GitHub warnings naming the test, not failures, so a stale table no
 longer stops every PR's gate. An empty or inconsistent inventory, an unknown lane
 or a duplicate row still fail. Host execution also catches an existing host test
-acquiring a device dependency.
+acquiring a CUDA device dependency if it reaches the CUDA open hook. The host
+lane does not set `TENFERRO_PJRT_PLUGIN`; a PJRT test that skips before loading
+the plugin never reaches the PJRT hook, so the record cannot flag it as a host
+test that needs a device.
 
 The regeneration runs on `main` (`.github/workflows/gpu-partition-regen.yml`,
 `gpu_partition_regen.py`): after each push it finds the merged PR, the newest

@@ -9,7 +9,8 @@
   `tenferro-gpu`'s `CudaRuntime` and `tenferro-xla`'s PJRT client).
 
 `generate` turns the record into `scripts/ci/<kind>_test_partition.tsv`: a test that opened
-one device is `gpu`, two or more `two-gpu`, none `host`. The hand-kept exceptions come from
+one device is `gpu`, two or more `two-gpu`, none `host` unless the test was already
+`two-gpu` and neither lane ran it. The hand-kept exceptions come from
 `gpu_partition_exceptions.tsv`: the lanes that are not run (`compile-only`, `benchmark`,
 `external-tool`) and `gpu` pins for tests that need a CUDA library the hosted runner lacks
 without opening a device.
@@ -111,6 +112,7 @@ def classify(
     inventory: dict,
     opened: dict[Key, set[int]],
     exceptions: dict[Key, str],
+    old: dict[Key, str],
 ) -> tuple[dict[Key, str], list[str]]:
     tests = inventory_tests(inventory)
     if not tests or len(tests) != inventory["test-count"]:
@@ -123,6 +125,9 @@ def classify(
             partition[key] = "two-gpu"
         elif opened.get(key):
             partition[key] = "gpu"
+        elif old.get(key) == "two-gpu":
+            # Neither recording lane runs this test; no opens is not host evidence.
+            partition[key] = "two-gpu"
         else:
             partition[key] = "host"
     notes = [f"exception not in the inventory, ignored: {b} {n}" for b, n in sorted(set(exceptions) - tests)]
@@ -159,9 +164,9 @@ def compare(old: dict[Key, str], new: dict[Key, str]) -> tuple[list[str], list[s
 
 def generate(args: argparse.Namespace) -> int:
     inventory, opened = load_run(args.record_dir, args.kind)
-    partition, notes = classify(inventory, opened, read_exceptions(args.exceptions, args.kind))
     target = args.table or table_path(args.kind)
     old = read_partition(target) if target.is_file() else {}
+    partition, notes = classify(inventory, opened, read_exceptions(args.exceptions, args.kind), old)
     if args.keep_absent:
         # The run's tree is not the table's (another PR merged in between): a row whose test
         # this inventory lacks may belong to that PR, so it stays until a run of the same tree.
