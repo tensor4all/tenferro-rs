@@ -27,6 +27,12 @@ jobs:
             const eventPr = p.issue && p.issue.pull_request ? p.issue : p.pull_request;
             if (!eventPr) { console.log("not a pull request"); return; }
             const number = eventPr.number;
+            // GitHub downgrades fork review tokens to read-only even with statuses: write.
+            // Reuse the base-context comment path, which recomputes the verdict from GitHub.
+            if (context.eventName === "pull_request_review" && eventPr.head.repo?.full_name !== `${owner}/${repo}`) {
+              core.notice("Fork review cannot publish a status. Comment /xreview-refresh on the PR to recompute it.");
+              return;
+            }
             // The status belongs to the PR head, never to the commit this run executes at. An
             // issue_comment run uses the default branch's copy of this workflow and carries
             // `github.sha` = the default branch tip, so `sha` below must be `fresh.head.sha` (#3089).
@@ -133,11 +139,12 @@ jobs:
             }
             // The status is about the head, not about who manages the PR: `manages` must not gate it, or an
             // approval without an xreview label leaves no `verdict at head` at all (#3071). When the fetched
-            // history has no verdict at this head, a comment event writes nothing; a push or review event
-            // reports failure. No dedup: two comments on one head may both write the status.
+            // history has no verdict at this head, ordinary comments write nothing. An explicit refresh
+            // also writes failure if a review was dismissed and there is no remaining verdict.
             const comment = Boolean(p.comment);
+            const refresh = p.comment?.body?.trim() === "/xreview-refresh";
             const verdictAtHead = approved || Boolean(kind);
-            if (verdictAtHead || !comment) {
+            if (verdictAtHead || !comment || refresh) {
               await github.rest.repos.createCommitStatus({ owner, repo, sha: head,
                 state: approved ? "success" : "failure",
                 context: "verdict at head",
