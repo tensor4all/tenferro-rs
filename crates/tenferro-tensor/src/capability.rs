@@ -347,13 +347,17 @@ fn lookup_static_capability(
     if entries.len() >= MISSING_SLOT as usize {
         return capability_entry(entries, backend, query, axis);
     }
+    // An externally defined scalar has no slot in the static table, so a custom
+    // backend that declares one keeps going through the scan (#3146).
+    let Some(dtype_slot) = static_dtype_slot(query.dtype) else {
+        return capability_entry(entries, backend, query, axis);
+    };
     let ptr = entries.as_ptr() as usize;
     let len = entries.len();
     for cache_slot in &STATIC_INDEX_CACHE {
         if let Some(cached) = cache_slot.get() {
             if cached.entries_ptr == ptr && cached.entries_len == len && cached.backend == backend {
-                let d = static_dtype_slot(query.dtype)?;
-                let idx = cached.index[query.op.as_index() * DTYPE_COUNT + d];
+                let idx = cached.index[query.op.as_index() * DTYPE_COUNT + dtype_slot];
                 if idx == MISSING_SLOT {
                     return None;
                 }
@@ -366,8 +370,7 @@ fn lookup_static_capability(
         }
         let built = cache_slot.get_or_init(|| build_static_index(entries, backend));
         if built.entries_ptr == ptr && built.entries_len == len && built.backend == backend {
-            let d = static_dtype_slot(query.dtype)?;
-            let idx = built.index[query.op.as_index() * DTYPE_COUNT + d];
+            let idx = built.index[query.op.as_index() * DTYPE_COUNT + dtype_slot];
             if idx == MISSING_SLOT {
                 return None;
             }

@@ -1,6 +1,12 @@
 use std::collections::HashSet;
+use std::sync::Arc;
 
+use crate::eager::EagerTensor;
 use crate::{EagerRuntime, Tensor};
+use computegraph::graph::{Graph, GraphBuilder};
+use computegraph::{OperationRole, ValueRef};
+use tenferro_ops::input_key::TensorInputKey;
+use tenferro_ops::std_tensor_op::StdTensorOp;
 use tenferro_runtime::ad_support::RetainedIntoError;
 use tenferro_runtime::program::{CoreSemanticOp, SemanticOpRef};
 
@@ -188,4 +194,82 @@ fn intermediate_inputs_are_retained_without_retaining_all_outputs() {
         gradient.value().unwrap().as_slice::<f64>().unwrap(),
         &[32.0, 108.0]
     );
+}
+
+/// Graph used by the detached-trace tests: one `Exp` over the single input.
+fn exp_graph(keys: &[TensorInputKey]) -> Arc<Graph<StdTensorOp>> {
+    let mut builder = GraphBuilder::<StdTensorOp>::new();
+    let x = builder.add_input(keys[0].clone());
+    let y = builder.add_operation(
+        StdTensorOp::Exp,
+        vec![ValueRef::Local(x)],
+        OperationRole::Primary,
+    )[0];
+    builder.set_outputs(vec![y]);
+    Arc::new(builder.build())
+}
+
+#[test]
+fn eager_trace_debug_names_the_variant() {
+    let ctx = EagerRuntime::new().unwrap();
+    let x = ctx
+        .variable_from(Tensor::from_vec_col_major(vec![2], vec![1.0_f64, 2.0]).unwrap())
+        .unwrap();
+    let semantic = ctx
+        .with_eager_session(&mut tenferro_cpu::CpuEngine::serial(), |s| s.exp(&x))
+        .unwrap();
+    let rendered = format!("{:?}", semantic.trace.as_ref().unwrap());
+    assert!(rendered.starts_with("EagerTrace::Semantic"), "{rendered}");
+
+    let detached =
+        EagerTensor::standard_graph_op(&mut tenferro_cpu::CpuEngine::serial(), &[&x], |keys| {
+            Ok(exp_graph(keys))
+        })
+        .unwrap();
+    let rendered = format!("{:?}", detached[0].trace.as_ref().unwrap());
+    assert!(rendered.starts_with("EagerTrace::Detached"), "{rendered}");
+}
+
+#[test]
+fn finish_residuals_accepts_an_empty_output_list_and_untraced_outputs() {
+    let ctx = EagerRuntime::new().unwrap();
+    let plain = ctx
+        .constant_from(Tensor::from_vec_col_major(vec![1], vec![1.0_f64]).unwrap())
+        .unwrap();
+
+    crate::eager::finish_residuals(&StdTensorOp::Exp, &[], &[]).unwrap();
+    crate::eager::finish_residuals(&StdTensorOp::Exp, &[], &[&plain]).unwrap();
+    assert!(plain.trace.is_none());
+}
+
+#[test]
+fn detached_trace_records_and_collects_the_declared_residual() {
+    // `standard_graph_op` is the test-only detached fallback: its output carries
+    // a `Detached` trace, which `finish_residuals` fills for a declared residual.
+    let ctx = EagerRuntime::new().unwrap();
+    let x = ctx
+        .variable_from(Tensor::from_vec_col_major(vec![2], vec![1.0_f64, 2.0]).unwrap())
+        .unwrap();
+    let mut outputs =
+        EagerTensor::standard_graph_op(&mut tenferro_cpu::CpuEngine::serial(), &[&x], |keys| {
+            Ok(exp_graph(keys))
+        })
+        .unwrap();
+    let y = outputs.pop().expect("one output");
+    assert!(y.trace.as_ref().unwrap().collect().is_empty());
+
+    crate::eager::finish_residuals(&StdTensorOp::Exp, &[&x], &[&y]).unwrap();
+
+    let saved = y.trace.as_ref().unwrap().collect();
+    assert_eq!(saved.len(), 1, "exp declares its output as the residual");
+    let output = y
+        .semantic
+        .as_ref()
+        .expect("the output carries a semantic value");
+    assert_eq!(
+        saved[0].semantic.identity(),
+        output.identity(),
+        "the saved residual must be the declared output, not one of the inputs"
+    );
+    assert_eq!(y.trace.as_ref().unwrap().collect().len(), 1);
 }
