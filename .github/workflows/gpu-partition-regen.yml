@@ -22,7 +22,7 @@ on:
   workflow_dispatch:
     inputs:
       merged_sha:
-        description: The main commit a PR merged as (default: the dispatched main head)
+        description: "The main commit a PR merged as (default: the dispatched main head)"
         required: false
         default: ""
         type: string
