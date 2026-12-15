@@ -45,8 +45,10 @@ def validate_inventory(
     Drift between the table and the inventory does not fail the run: a test
     the table does not classify runs in the `gpu` lane (it is never silently
     run on the host lane, and never skipped), and a table entry the inventory
-    does not contain is dropped. Each case yields one greppable warning line.
-    Returns the reconciled partition and the warnings, in sorted order.
+    does not contain is dropped. Each case yields one greppable warning line
+    that names `source`, the archive the drift was found in (#2390).
+    Returns the reconciled partition and the warnings: first the unclassified
+    tests, sorted, then the stale entries, sorted.
     """
     actual = {
         (binary, name)
@@ -57,10 +59,10 @@ def validate_inventory(
         raise ValueError(f"empty or inconsistent nextest inventory ({source})")
     expected = set(partition)
     warnings = [
-        f"WARNING: unclassified GPU test {binary}::{name} -> gpu lane"
+        f"WARNING: unclassified GPU test {binary}::{name} -> gpu lane ({source})"
         for binary, name in sorted(actual - expected)
     ] + [
-        f"WARNING: stale partition entry {binary}::{name} (not in inventory) -> dropped"
+        f"WARNING: stale partition entry {binary}::{name} (not in inventory) -> dropped ({source})"
         for binary, name in sorted(expected - actual)
     ]
     reconciled = {key: partition.get(key, "gpu") for key in actual}
