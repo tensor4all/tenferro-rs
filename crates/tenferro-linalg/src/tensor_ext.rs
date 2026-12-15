@@ -1236,6 +1236,28 @@ fn norm_over_axes<B: LinalgBackend + ?Sized>(
     }
 }
 
+/// Matrix norm over two reduction axes.
+///
+/// `ord = 2` (largest singular value) and `ord = -2` (smallest singular value)
+/// need an SVD; every other order is an elementwise reduction of `|input|`.
+///
+/// On CPU both orders take the no-copy route: a compact column-major host
+/// matrix whose axes already lead is handed to `svd` in place (#2636).
+///
+/// On CUDA, `ord = ±2` is not covered by that no-copy route (#2636 item 1,
+/// owner decision 2026-12-15: document it, do not implement it). The order is
+/// still computed, and not on the host — there is no CPU numerical fallback. A
+/// device input falls into the `move_axes_to_front` branch, whose identity case
+/// is `CudaEngine::to_contiguous_read` → `copy_to_fresh`: one device-to-device
+/// copy into a fresh compact device tensor. The SVD then runs on the device
+/// through cuSOLVER, followed by a device reduction of the singular values, so
+/// the matrix and its results stay on the device; only cuSOLVER's `info` status
+/// word is read back, to check the factorization. That staging copy is separate
+/// from the work copy the SVD provider makes for the solver's destructive
+/// storage. Keeping the staging call also keeps the CPU-engine refusal
+/// unchanged: a device tensor passed to `CpuEngine` is still reported against
+/// `to_contiguous_read`, not `svd` (non-leading axes reach `transpose_read`
+/// instead).
 fn matrix_norm<B: LinalgBackend + ?Sized>(
     input: TensorRead<'_>,
     axes: &[usize],
@@ -1246,9 +1268,9 @@ fn matrix_norm<B: LinalgBackend + ?Sized>(
     if matches!(ord, Some(2.0) | Some(-2.0)) {
         // `svd` takes `&Tensor`. A compact owned host tensor whose axes already lead is
         // the matrix itself, as in the eager and traced composites, so it is borrowed
-        // instead of copied (#2636). Device tensors keep the staging call: on a CPU
-        // engine that call is what refuses a backend buffer, and the engine exposes
-        // no placement to decide the borrow without changing that refusal.
+        // instead of copied (#2636). Device tensors keep the staging call; the
+        // function doc describes the CUDA route that remains and why the call also
+        // keeps the CPU-engine refusal of a device tensor unchanged.
         let borrowed = match input.as_tensor() {
             Some(tensor)
                 if identity_axes
