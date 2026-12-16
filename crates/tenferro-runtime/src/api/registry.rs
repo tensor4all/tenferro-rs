@@ -1836,5 +1836,17 @@ assert_eq!(y.shape(), &[2, 2]);
             exit_condition: "kept";
             status: retained;
         }
+        E33 {
+            symbols: [
+                "tenferro_runtime::execute_fusible_body"
+            ];
+            scope: "the standalone kernel of an extension's fusible body (`tenferro_runtime::extension::execute_fusible_body`)";
+            category: "extension interop | provider helper";
+            owner_module: "tenferro_runtime::extension";
+            reason: "#3181 (D4): an extension that declares `ExtensionOp::fusible_body` runs the same body through this helper when the op executes standalone, so the standalone result and the planner's fused splice are bit-identical; an extension-implementor helper called from `ExtensionRuntime` kernels, not a tensor operation of the three-layer grammar";
+            verification: "tenferro-runtime `src/fusible_body/tests.rs`, `tests/integration/extension_fusible_body.rs`, `tests/run-extension-authoring-fixture.sh` and the doctest of `execute_fusible_body`";
+            exit_condition: "kept while extensions declare fusible bodies";
+            status: retained;
+        }
     }
 }
