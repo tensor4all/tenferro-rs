@@ -166,6 +166,7 @@ class EffectiveRustflagsTests(unittest.TestCase):
                 config = root / ".cargo" / config_name
                 config.parent.mkdir(parents=True)
                 config.write_text(config_text)
+            env = {"CARGO_HOME": str(root / "empty-home"), **env}
             return isa_flag_errors(env, "test", root=root)
 
     def test_clean_environment_and_config_pass(self):
@@ -221,6 +222,7 @@ class EffectiveRustflagsTests(unittest.TestCase):
                 'rustflags = ["-C", "target-cpu=native"]\n'
             )
             env = {k: v for k, v in os.environ.items() if "RUSTFLAGS" not in k}
+            env["CARGO_HOME"] = str(Path(tmp) / "empty-home")
             result = subprocess.run(
                 [sys.executable, str(GUARD)],
                 cwd=tmp,
@@ -230,6 +232,60 @@ class EffectiveRustflagsTests(unittest.TestCase):
             )
         self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertIn("target.x86_64-unknown-linux-gnu.rustflags", result.stdout)
+
+    def test_environment_rustflags_override_config_flags(self):
+        config = '[target.x86_64-unknown-linux-gnu]\nrustflags = ["-C", "target-cpu=native"]\n'
+        self.assertEqual(self.check({"RUSTFLAGS": ""}, config), [])
+        self.assertEqual(
+            self.check({"CARGO_ENCODED_RUSTFLAGS": "-D warnings"}, config), []
+        )
+
+    def test_extensionless_config_wins_over_config_toml(self):
+        from scripts.ci.check_build_env import isa_flag_errors
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            cargo = root / ".cargo"
+            cargo.mkdir()
+            (cargo / "config").write_text("[build]\nrustflags = [\"-D\", \"warnings\"]\n")
+            (cargo / "config.toml").write_text(
+                '[target.x86_64-unknown-linux-gnu]\n'
+                'rustflags = ["-C", "target-cpu=native"]\n'
+            )
+            errors = isa_flag_errors(
+                {"CARGO_HOME": str(root / "empty-home")}, "test", root=root
+            )
+        self.assertEqual(errors, [])
+
+    def test_ancestor_and_cargo_home_configs_are_checked(self):
+        from scripts.ci.check_build_env import isa_flag_errors
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            subdir = root / "crates" / "x"
+            subdir.mkdir(parents=True)
+            config = root / ".cargo" / "config.toml"
+            config.parent.mkdir()
+            config.write_text(
+                '[target.x86_64-unknown-linux-gnu]\n'
+                'rustflags = ["-C", "target-cpu=native"]\n'
+            )
+            errors = isa_flag_errors(
+                {"CARGO_HOME": str(root / "empty-home")}, "test", root=subdir
+            )
+            self.assertEqual(len(errors), 1)
+            self.assertIn("target.x86_64-unknown-linux-gnu.rustflags", errors[0])
+
+            global_home = root / "cargo-home"
+            global_home.mkdir()
+            (global_home / "config.toml").write_text(
+                '[build]\nrustflags = ["-C", "target-feature=+avx2"]\n'
+            )
+            errors = isa_flag_errors(
+                {"CARGO_HOME": str(global_home)}, "test", root=root / "sub"
+            )
+            self.assertEqual(len(errors), 2)
+            self.assertTrue(any("build.rustflags" in error for error in errors))
 
 
 if __name__ == "__main__":

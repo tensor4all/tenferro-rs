@@ -21,7 +21,7 @@ import os
 import re
 import sys
 import tomllib
-from collections.abc import Iterable, Mapping
+from collections.abc import Mapping
 from pathlib import Path
 
 # The variables Cargo reads even when the caller never exported RUSTFLAGS itself.
@@ -62,21 +62,34 @@ def _config_rustflags(path: Path) -> list[tuple[str, str]]:
     return found
 
 
-def _cargo_config_paths(root: Path | None) -> list[Path]:
-    base = Path.cwd() if root is None else Path(root)
-    return [
-        path
-        for path in (base / ".cargo" / "config.toml", base / ".cargo" / "config")
-        if path.is_file()
-    ]
+def _cargo_config_paths(base: Path, env: Mapping[str, str]) -> list[Path]:
+    """Cargo config files from Cargo's search path (closest first, then CARGO_HOME)."""
+
+    paths = []
+    for directory in (base, *base.parents):
+        cargo = directory / ".cargo"
+        legacy, toml = cargo / "config", cargo / "config.toml"
+        # Cargo uses the extensionless `config` when both files exist.
+        candidate = legacy if legacy.is_file() else toml
+        if candidate.is_file() and candidate not in paths:
+            paths.append(candidate)
+    cargo_home = env.get("CARGO_HOME")
+    home = Path(cargo_home) if cargo_home else Path.home() / ".cargo"
+    for name in ("config", "config.toml"):
+        candidate = home / name
+        if candidate.is_file():
+            if candidate not in paths:
+                paths.append(candidate)
+            break
+    return paths
+
+
+def _target_env_name(target: str) -> str:
+    return "CARGO_TARGET_" + re.sub(r"[^A-Za-z0-9]", "_", target).upper() + "_RUSTFLAGS"
 
 
 def isa_flag_errors(
-    env: Mapping[str, str],
-    lane: str | None = None,
-    *,
-    root: Path | None = None,
-    config_paths: Iterable[Path] | None = None,
+    env: Mapping[str, str], lane: str | None = None, *, root: Path | None = None
 ) -> list[str]:
     """Return one message per effective rustflags source that pins the target ISA."""
 
@@ -90,9 +103,18 @@ def isa_flag_errors(
                 f"{prefix}{name} contains target-cpu/target-feature ({shown!r}); "
                 "unset it, e.g. `env -u RUSTFLAGS -u CARGO_ENCODED_RUSTFLAGS ...`"
             )
-    paths = _cargo_config_paths(root) if config_paths is None else config_paths
-    for path in paths:
-        for origin, value in _config_rustflags(Path(path)):
+    # RUSTFLAGS / CARGO_ENCODED_RUSTFLAGS are Cargo's highest-precedence sources.
+    if "CARGO_ENCODED_RUSTFLAGS" in env or "RUSTFLAGS" in env:
+        return errors
+    base = Path.cwd() if root is None else Path(root)
+    for path in _cargo_config_paths(base, env):
+        for origin, value in _config_rustflags(path):
+            if origin == "build.rustflags" and "CARGO_BUILD_RUSTFLAGS" in env:
+                continue
+            if origin.startswith("target."):
+                target = origin[len("target.") : -len(".rustflags")]
+                if _target_env_name(target) in env:
+                    continue
             if ISA_FLAG.search(value):
                 errors.append(
                     f"{prefix}{path}: {origin} contains target-cpu/target-feature "
