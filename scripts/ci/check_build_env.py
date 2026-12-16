@@ -19,9 +19,10 @@ from __future__ import annotations
 import argparse
 import os
 import re
+import stat
 import sys
 import tomllib
-from collections.abc import Mapping
+from collections.abc import Iterator, Mapping
 from pathlib import Path
 
 # The variables Cargo reads even when the caller never exported RUSTFLAGS itself.
@@ -35,52 +36,71 @@ def rustflags_variables(env: Mapping[str, str]) -> list[str]:
     return sorted(set(NAMED) | {name for name in env if name.upper().endswith("RUSTFLAGS")})
 
 
-def _config_rustflags(path: Path) -> list[tuple[str, str]]:
-    """Extract the rustflags Cargo would read from one config file."""
+def _config_rustflags(
+    path: Path, stack: tuple[Path, ...] = (), *, optional: bool = False
+) -> Iterator[tuple[Path, str, object]]:
+    """Yield rustflags from a config and its includes; reject uninspected files."""
 
+    if len(stack) >= 32:
+        raise ValueError(f"{path}: Cargo config include depth exceeds 32 files")
     try:
-        data = tomllib.loads(path.read_text(encoding="utf-8"))
-    except (OSError, UnicodeDecodeError, tomllib.TOMLDecodeError):
-        return []
+        identity = path.resolve()
+        if identity in stack:
+            raise ValueError(f"{path}: Cargo config include cycle")
+        text = path.read_text(encoding="utf-8")
+    except FileNotFoundError:
+        if optional:
+            return
+        raise ValueError(f"{path}: Cargo config file not found") from None
+    except (OSError, UnicodeDecodeError, RuntimeError):
+        raise ValueError(f"{path}: cannot read Cargo config") from None
+    try:
+        data = tomllib.loads(text)
+    except tomllib.TOMLDecodeError:
+        raise ValueError(f"{path}: malformed Cargo config TOML") from None
 
-    def flags(value: object) -> str:
-        if isinstance(value, list):
-            return " ".join(str(item) for item in value)
-        return str(value)
+    includes = data.get("include", [])
+    if not isinstance(includes, list):
+        raise ValueError(f"{path}: Cargo config include must be an array")
+    for entry in includes:
+        include = entry.get("path") if isinstance(entry, dict) else entry
+        missing_ok = entry.get("optional", False) if isinstance(entry, dict) else False
+        if not isinstance(include, str) or not isinstance(missing_ok, bool):
+            raise ValueError(f"{path}: invalid Cargo config include entry")
+        yield from _config_rustflags(
+            path.parent / include, (*stack, identity), optional=missing_ok
+        )
 
-    found = []
     build = data.get("build")
     if isinstance(build, dict) and "rustflags" in build:
-        found.append(("build.rustflags", flags(build["rustflags"])))
+        yield path, "build.rustflags", build["rustflags"]
     targets = data.get("target")
     if isinstance(targets, dict):
         for name, table in targets.items():
             if isinstance(table, dict) and "rustflags" in table:
-                found.append(
-                    (f"target.{name}.rustflags", flags(table["rustflags"]))
-                )
-    return found
+                yield path, f"target.{name}.rustflags", table["rustflags"]
 
 
 def _cargo_config_paths(base: Path, env: Mapping[str, str]) -> list[Path]:
     """Cargo config files from Cargo's search path (closest first, then CARGO_HOME)."""
 
     paths = []
-    for directory in (base, *base.parents):
-        cargo = directory / ".cargo"
-        legacy, toml = cargo / "config", cargo / "config.toml"
-        # Cargo uses the extensionless `config` when both files exist.
-        candidate = legacy if legacy.is_file() else toml
-        if candidate.is_file() and candidate not in paths:
-            paths.append(candidate)
     cargo_home = env.get("CARGO_HOME")
-    home = Path(cargo_home) if cargo_home else Path.home() / ".cargo"
-    for name in ("config", "config.toml"):
-        candidate = home / name
-        if candidate.is_file():
-            if candidate not in paths:
-                paths.append(candidate)
-            break
+    home = base / cargo_home if cargo_home else Path(env.get("HOME") or Path.home()) / ".cargo"
+    for directory in (*(p / ".cargo" for p in (base, *base.parents)), home):
+        # Cargo uses the extensionless `config` when both files exist.
+        for name in ("config", "config.toml"):
+            candidate = directory / name
+            try:
+                is_file = stat.S_ISREG(candidate.stat().st_mode)
+            except (FileNotFoundError, NotADirectoryError):
+                continue
+            except OSError:
+                raise ValueError(f"{candidate}: cannot inspect Cargo config") from None
+            if is_file:
+                if candidate not in paths:
+                    paths.append(candidate)
+                break
     return paths
 
 
@@ -104,29 +124,42 @@ def isa_flag_errors(
                 "unset it, e.g. `env -u RUSTFLAGS -u CARGO_ENCODED_RUSTFLAGS ...`"
             )
     # RUSTFLAGS / CARGO_ENCODED_RUSTFLAGS are Cargo's highest-precedence sources.
-    if "CARGO_ENCODED_RUSTFLAGS" in env or "RUSTFLAGS" in env:
-        return errors
-    base = Path.cwd() if root is None else Path(root)
-    for path in _cargo_config_paths(base, env):
-        for origin, value in _config_rustflags(path):
-            if origin == "build.rustflags" and "CARGO_BUILD_RUSTFLAGS" in env:
+    global_override = "CARGO_ENCODED_RUSTFLAGS" in env or "RUSTFLAGS" in env
+    base = Path.cwd() if root is None else Path(root).absolute()
+    try:
+        sources = [
+            entry
+            for config in reversed(_cargo_config_paths(base, env))
+            for entry in _config_rustflags(config)
+        ]
+        seen_strings = set()
+        for path, origin, value in reversed(sources):
+            if global_override:
                 continue
-            if origin.startswith("target."):
-                target = origin[len("target.") : -len(".rustflags")]
-                if _target_env_name(target) in env:
+            variable = (
+                "CARGO_BUILD_RUSTFLAGS" if origin == "build.rustflags"
+                else _target_env_name(origin[len("target.") : -len(".rustflags")])
+            )
+            # Higher-priority strings replace lower-priority strings; arrays accumulate.
+            if isinstance(value, str):
+                if origin in seen_strings or variable in env:
                     continue
-            if ISA_FLAG.search(value):
+                seen_strings.add(origin)
+            flags = " ".join(map(str, value)) if isinstance(value, list) else str(value)
+            if ISA_FLAG.search(flags):
                 errors.append(
-                    f"{prefix}{path}: {origin} contains target-cpu/target-feature "
-                    f"({value!r}); remove it from the committed Cargo configuration"
+                    f"{prefix}{path}: {origin} contains target-cpu/target-feature; "
+                    "remove the ISA override from the Cargo configuration"
                 )
+    except ValueError as error:
+        errors.append(f"{prefix}{error}")
     return errors
 
 
-def require_clean_env(lane: str) -> None:
+def require_clean_env(lane: str, *, env: Mapping[str, str] | None = None) -> None:
     """Exit the calling entry point unless this environment honours the ISA rule."""
 
-    errors = isa_flag_errors(os.environ, lane)
+    errors = isa_flag_errors(os.environ if env is None else env, lane)
     if errors:
         raise SystemExit("\n".join(f"error: {error}" for error in errors))
 

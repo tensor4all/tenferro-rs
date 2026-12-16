@@ -39,10 +39,9 @@ OWNED = re.compile(r"^(?:<)*(?:strided_(?:basic|kernel|fused|perm|nn)|tcontract_
 
 
 def build(features: str, target_dir: Path) -> Path:
-    # Every RUSTFLAGS-family variable is dropped here (the guard in main() has already
-    # refused an ISA override), so neither CARGO_BUILD_RUSTFLAGS nor a per-target
-    # CARGO_TARGET_*_RUSTFLAGS can reach the artifacts this scan inspects.
+    # Dropping environment overrides can expose rustflags from Cargo config.
     env = without_rustflags(os.environ)
+    require_clean_env("check_dtype_symbols.py", env=env)
     env["CARGO_TARGET_DIR"] = str(target_dir)
     subprocess.run(
         ["cargo", "build", "--release", "--manifest-path", str(PROBE / "Cargo.toml"),

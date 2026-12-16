@@ -45,10 +45,19 @@ GUARDED_WORKFLOW_JOBS = {
 }
 
 
-def run(*args, **env):
+def run_cli(script, *args, **env):
     clean = {k: v for k, v in os.environ.items() if "RUSTFLAGS" not in k}
-    clean.update(env)
-    return subprocess.run([sys.executable, str(SCRIPT), *args], env=clean, text=True, capture_output=True)
+    with tempfile.TemporaryDirectory() as tmp:
+        clean.update(CARGO_HOME=str(Path(tmp) / "empty-home"))
+        clean.update(env)
+        return subprocess.run(
+            [sys.executable, str(script), *args], cwd=tmp, env=clean,
+            text=True, capture_output=True,
+        )
+
+
+def run(*args, **env):
+    return run_cli(SCRIPT, *args, **env)
 
 
 class IsaRulesTests(unittest.TestCase):
@@ -73,11 +82,7 @@ class IsaRulesTests(unittest.TestCase):
 
 
 def run_guard(*args, **env):
-    clean = {k: v for k, v in os.environ.items() if "RUSTFLAGS" not in k}
-    clean.update(env)
-    return subprocess.run(
-        [sys.executable, str(GUARD), *args], env=clean, text=True, capture_output=True
-    )
+    return run_cli(GUARD, *args, **env)
 
 
 class BuildEnvGuardTests(unittest.TestCase):
@@ -99,6 +104,28 @@ class BuildEnvGuardTests(unittest.TestCase):
                 result = run_guard(**{variable: "-C target-cpu=native"})
                 self.assertNotEqual(result.returncode, 0)
                 self.assertIn(variable, result.stdout)
+
+    def test_dtype_symbol_scan_checks_config_after_stripping_environment(self):
+        from scripts.ci.check_build_env import isa_flag_errors
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            config = root / ".cargo" / "config.toml"
+            config.parent.mkdir()
+            config.write_text('[build]\nrustflags = ["-C", "target-cpu=native"]\n')
+            env = {"RUSTFLAGS": "-D warnings", "CARGO_HOME": str(root / "empty-home")}
+            self.assertEqual(isa_flag_errors(env, root=root), [])
+            result = subprocess.run(
+                [sys.executable, str(ROOT / "scripts/ci/check_dtype_symbols.py")],
+                cwd=root, env=env, text=True, capture_output=True,
+            )
+            self.assertEqual(result.returncode, 1)
+            self.assertEqual(result.stdout, "")
+            self.assertEqual(
+                result.stderr,
+                f"error: check_dtype_symbols.py: {config}: build.rustflags contains "
+                "target-cpu/target-feature; remove the ISA override from the Cargo configuration\n",
+            )
 
     def test_rule_is_implemented_only_in_the_shared_guard(self):
         sources = [
@@ -239,6 +266,55 @@ class EffectiveRustflagsTests(unittest.TestCase):
         self.assertEqual(
             self.check({"CARGO_ENCODED_RUSTFLAGS": "-D warnings"}, config), []
         )
+
+    def test_cargo_environment_extends_arrays_but_replaces_strings(self):
+        for table, variable in (
+            ("build", "CARGO_BUILD_RUSTFLAGS"),
+            ("target.x86_64-unknown-linux-gnu", "CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS"),
+        ):
+            with self.subTest(table=table):
+                env = {variable: "-D warnings"}
+                errors = self.check(env, f'[{table}]\nrustflags = ["-C", "target-cpu=native"]\n')
+                self.assertEqual(len(errors), 1)
+                self.assertTrue(errors[0].endswith(
+                    f": {table}.rustflags contains target-cpu/target-feature; "
+                    "remove the ISA override from the Cargo configuration"
+                ), errors)
+                self.assertEqual(self.check(env, f'[{table}]\nrustflags = "-C target-cpu=native"\n'), [])
+
+    def test_config_includes_and_failures(self):
+        from scripts.ci.check_build_env import isa_flag_errors
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            config = root / ".cargo" / "config.toml"
+            nested = config.parent / "nested"
+            nested.mkdir(parents=True)
+            included = nested / "included.toml"
+            config.write_text('include = ["nested/included.toml", {path = "missing.toml", optional = true}]\n')
+            included.write_text('include = ["flags.toml"]\n')
+            flags = nested / "flags.toml"
+            flags.write_text('[build]\nrustflags = ["-C", "target-cpu=native"]\n')
+            env = {"CARGO_HOME": str(root / "empty-home")}
+
+            def check():
+                return isa_flag_errors(env, root=root)
+
+            self.assertEqual(check(), [
+                f"{flags}: build.rustflags contains target-cpu/target-feature; "
+                "remove the ISA override from the Cargo configuration"
+            ])
+            included.write_text('include = ["flags.toml"]\n[build]\nrustflags = "-D warnings"\n')
+            flags.write_text('[build]\nrustflags = "-C target-cpu=native"\n')
+            self.assertEqual(check(), [])
+            flags.write_text('include = ["../config.toml"]\n')
+            self.assertEqual(check(), [f"{nested / '../config.toml'}: Cargo config include cycle"])
+            flags.write_text('invalid = [')
+            self.assertEqual(check(), [f"{flags}: malformed Cargo config TOML"])
+            with patch.object(Path, "read_text", side_effect=PermissionError):
+                self.assertEqual(check(), [f"{config}: cannot read Cargo config"])
+            flags.unlink()
+            self.assertEqual(check(), [f"{flags}: Cargo config file not found"])
 
     def test_extensionless_config_wins_over_config_toml(self):
         from scripts.ci.check_build_env import isa_flag_errors

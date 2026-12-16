@@ -98,8 +98,8 @@ def cfg_target_feature_lines(masked):
     return lines
 
 
-def check_env(env):
-    return isa_flag_errors(env, lane="environment")
+def check_env(env, *, config_root=None):
+    return isa_flag_errors(env, lane="environment", root=config_root)
 
 
 def rust_files(root):
@@ -168,8 +168,8 @@ def check_configs(root):
     return errors
 
 
-def run_checks(root, env):
-    errors = check_env(env)
+def run_checks(root, env, *, config_root=None):
+    errors = check_env(env, config_root=config_root)
     cfg_errors, warnings = check_cfg(root)
     return errors + cfg_errors + check_configs(root), warnings
 
@@ -184,7 +184,9 @@ def self_test():
                 path = root / rel
                 path.parent.mkdir(parents=True, exist_ok=True)
                 path.write_text(content)
-            errors, warnings = run_checks(root, env)
+            errors, warnings = run_checks(
+                root, {"CARGO_HOME": str(root / "empty-home"), **env}, config_root=root
+            )
             ok = bool(errors) == want_fail and bool(warnings) == want_warn
             if ok and text:
                 ok = any(text in e for e in errors + warnings)
@@ -220,7 +222,8 @@ def self_test():
         bad.parent.mkdir(parents=True)
         bad.write_text('fn f() -> bool { cfg!(target_feature = "avx512f") }\n')
         env = {k: v for k, v in os.environ.items() if k not in ENV_VARS}
-        proc = subprocess.run([sys.executable, __file__, "--root", tmp], env=env, text=True, capture_output=True)
+        env["CARGO_HOME"] = str(Path(tmp) / "empty-home")
+        proc = subprocess.run([sys.executable, __file__, "--root", tmp], cwd=tmp, env=env, text=True, capture_output=True)
         ok = proc.returncode != 0 and "cfg(target_feature) is forbidden" in proc.stdout + proc.stderr
         print(f"  [{'ok' if ok else 'WRONG'}] CLI exits non-zero on bad tree (rc={proc.returncode})")
         if not ok:
