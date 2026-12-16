@@ -7,7 +7,7 @@ source "$SCRIPT_DIR/lib/python.sh"
 BASE_BRANCH="main"
 TITLE=""
 BODY_FILE=""
-AUTO_MERGE=1
+AUTO_MERGE=0
 DRAFT=0
 AI_TOOL_NAME=""
 AI_TOOL_URL=""
@@ -22,7 +22,8 @@ Options:
   --title TITLE          Pull request title (defaults to the latest commit subject)
   --body-file PATH       Markdown body file to pass to gh pr create
   --test COMMAND         Focused local verification command; repeatable
-  --no-auto-merge        Do not enable auto-merge after PR creation
+  --auto-merge           Enable auto-merge after PR creation (default: off)
+  --no-auto-merge        Do not enable auto-merge after PR creation (default)
   --draft                Create the PR as a draft
   --ai-tool-name NAME    Attribution display name, for example "Claude Code"
   --ai-tool-url URL      Attribution URL paired with --ai-tool-name
@@ -114,6 +115,10 @@ while [[ $# -gt 0 ]]; do
       }
       FOCUSED_TESTS+=("$2")
       shift 2
+      ;;
+    --auto-merge)
+      AUTO_MERGE=1
+      shift
       ;;
     --no-auto-merge)
       AUTO_MERGE=0

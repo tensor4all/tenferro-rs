@@ -317,7 +317,8 @@ Leave an issue comment and close it directly.
 
 After creating the PR:
 
-1. Enable auto-merge if allowed.
+1. Do not arm auto-merge at creation; arm it only after a verdict at the
+   current head.
 2. Monitor checks using the repository-local monitor script:
    - `bash scripts/monitor-pr-checks.sh <pr-url-or-number> --interval 30`
 3. Continue working the PR until one of these happens:
