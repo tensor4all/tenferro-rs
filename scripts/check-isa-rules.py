@@ -28,7 +28,7 @@ import tempfile
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent / "ci"))
-from check_build_env import NAMED, isa_flag_errors  # noqa: E402
+from check_build_env import isa_flag_errors, without_rustflags  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -40,7 +40,6 @@ EXPERIMENT_ALLOWLIST = {}
 # This checker and its tests contain the forbidden strings as fixtures.
 SELF_FILES = {"scripts/check-isa-rules.py", "scripts/ci/tests/test_isa_rules.py"}
 
-ENV_VARS = NAMED
 CONFIG_FLAG = re.compile(
     r"(?:-C|--codegen)[\"',\s=]*target[-_](?:cpu|feature)|\btarget[-_](?:cpu|feature)="
 )
@@ -202,7 +201,6 @@ def self_test():
     expect("cfg! with braces", {lib: 'fn f() { cfg!{target_feature = "avx2"}; }'}, {}, True)
     expect("cfg! with brackets", {lib: 'fn f() { cfg![target_feature = "avx2"]; }'}, {}, True)
     expect("-C target_cpu underscore spelling", {".cargo/config.toml": 'rustflags = ["-C", "target_cpu=native"]\n'}, {}, True)
-    expect("per-target RUSTFLAGS env", {}, {"CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS": "-C target-cpu=native"}, True)
     expect("cfg_attr target_feature", {lib: '#[cfg_attr(target_feature = "avx2", inline)]\nfn f() {}'}, {}, True)
     expect("no_std file not allow-listed", {lib: '#![no_std]\n#[cfg(target_feature = "avx2")]\nfn f() {}'}, {}, True, text="NO_STD_ALLOWLIST")
     expect("-C target-cpu in .cargo/config.toml", {".cargo/config.toml": '[build]\nrustflags = ["-C", "target-cpu=native"]\n'}, {}, True, text="config.toml:2")
@@ -221,7 +219,7 @@ def self_test():
         bad = Path(tmp) / lib
         bad.parent.mkdir(parents=True)
         bad.write_text('fn f() -> bool { cfg!(target_feature = "avx512f") }\n')
-        env = {k: v for k, v in os.environ.items() if k not in ENV_VARS}
+        env = without_rustflags(os.environ)
         env["CARGO_HOME"] = str(Path(tmp) / "empty-home")
         proc = subprocess.run([sys.executable, __file__, "--root", tmp], cwd=tmp, env=env, text=True, capture_output=True)
         ok = proc.returncode != 0 and "cfg(target_feature) is forbidden" in proc.stdout + proc.stderr

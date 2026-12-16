@@ -13,6 +13,13 @@ from scripts.ci.run_profile import commands_for
 ROOT = Path(__file__).resolve().parents[3]
 SCRIPT = ROOT / "scripts/check-isa-rules.py"
 GUARD = ROOT / "scripts/ci/check_build_env.py"
+EFFECTIVE_ERROR = "effective Cargo rustflags contain target-cpu/target-feature"
+TEST_TARGET = "x86_64-unknown-linux-gnu"
+
+
+def cargo_env(home):
+    return {**{k: v for k, v in os.environ.items() if not k.endswith("RUSTFLAGS")},
+            "CARGO_HOME": str(home), "CARGO_BUILD_TARGET": TEST_TARGET}
 
 # Every entry point that builds, measures or publishes runs the shared guard
 # (scripts/ci/check_build_env.py); a lane whose environment is clean is a no-op PASS.
@@ -48,7 +55,7 @@ GUARDED_WORKFLOW_JOBS = {
 def run_cli(script, *args, **env):
     clean = {k: v for k, v in os.environ.items() if "RUSTFLAGS" not in k}
     with tempfile.TemporaryDirectory() as tmp:
-        clean.update(CARGO_HOME=str(Path(tmp) / "empty-home"))
+        clean.update(CARGO_HOME=str(Path(tmp) / "empty-home"), CARGO_BUILD_TARGET=TEST_TARGET)
         clean.update(env)
         return subprocess.run(
             [sys.executable, str(script), *args], cwd=tmp, env=clean,
@@ -103,7 +110,8 @@ class BuildEnvGuardTests(unittest.TestCase):
             with self.subTest(variable=variable):
                 result = run_guard(**{variable: "-C target-cpu=native"})
                 self.assertNotEqual(result.returncode, 0)
-                self.assertIn(variable, result.stdout)
+                self.assertIn(variable if variable in ("RUSTFLAGS", "CARGO_ENCODED_RUSTFLAGS")
+                              else EFFECTIVE_ERROR, result.stdout)
 
     def test_guard_checks_explicit_repo_root_from_outside_checkout(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -114,12 +122,7 @@ class BuildEnvGuardTests(unittest.TestCase):
             result = run_guard("--root", str(root))
             self.assertEqual(result.returncode, 1)
             self.assertEqual(result.stderr, "")
-            self.assertEqual(
-                result.stdout,
-                f"error: local: {config}: build.rustflags contains target-cpu/target-feature; "
-                "remove the ISA override from the Cargo configuration\n"
-                "check-build-env: FAIL (1 errors, lane local)\n",
-            )
+            self.assertIn(EFFECTIVE_ERROR, result.stdout)
 
     def test_dtype_symbol_scan_checks_config_after_stripping_environment(self):
         from scripts.ci.check_build_env import isa_flag_errors
@@ -134,7 +137,7 @@ class BuildEnvGuardTests(unittest.TestCase):
             home_config.write_text('[build]\nrustflags = ["-C", "target-feature=+avx2"]\n')
             cwd = root / "caller"
             cwd.mkdir()
-            env = {"RUSTFLAGS": "-D warnings", "CARGO_HOME": str(home_config.parent)}
+            env = {**cargo_env(home_config.parent), "RUSTFLAGS": "-D warnings"}
             self.assertEqual(isa_flag_errors(env, root=cwd), [])
             result = subprocess.run(
                 [sys.executable, str(ROOT / "scripts/ci/check_dtype_symbols.py")],
@@ -142,13 +145,7 @@ class BuildEnvGuardTests(unittest.TestCase):
             )
             self.assertEqual(result.returncode, 1)
             self.assertEqual(result.stdout, "")
-            self.assertEqual(
-                result.stderr,
-                f"error: check_dtype_symbols.py: {config}: build.rustflags contains "
-                "target-cpu/target-feature; remove the ISA override from the Cargo configuration\n"
-                f"error: check_dtype_symbols.py: {home_config}: build.rustflags contains "
-                "target-cpu/target-feature; remove the ISA override from the Cargo configuration\n",
-            )
+            self.assertIn(f"error: check_dtype_symbols.py: {EFFECTIVE_ERROR}", result.stderr)
 
     def test_rule_is_implemented_only_in_the_shared_guard(self):
         sources = [
@@ -221,12 +218,7 @@ class BuildEnvGuardTests(unittest.TestCase):
                 result = run_cli(ROOT / "scripts/ci/check_dtype_symbols.py", **{variable: "-C target-cpu=native"})
                 self.assertEqual(result.returncode, 1)
                 self.assertEqual(result.stdout, "")
-                self.assertEqual(
-                    result.stderr,
-                    f"error: check_dtype_symbols.py: {variable} contains target-cpu/target-feature "
-                    "('-C target-cpu=native'); unset it, e.g. "
-                    "`env -u RUSTFLAGS -u CARGO_ENCODED_RUSTFLAGS ...`\n",
-                )
+                self.assertIn(f"error: check_dtype_symbols.py: {EFFECTIVE_ERROR}", result.stderr)
 
     def test_every_build_workflow_lane_calls_the_guard(self):
         for relative, jobs in GUARDED_WORKFLOW_JOBS.items():
@@ -248,7 +240,7 @@ class EffectiveRustflagsTests(unittest.TestCase):
                 config = root / ".cargo" / config_name
                 config.parent.mkdir(parents=True)
                 config.write_text(config_text)
-            env = {"CARGO_HOME": str(root / "empty-home"), **env}
+            env = {**cargo_env(root / "empty-home"), **env}
             return isa_flag_errors(env, "test", root=root)
 
     def test_clean_environment_and_config_pass(self):
@@ -267,14 +259,15 @@ class EffectiveRustflagsTests(unittest.TestCase):
             with self.subTest(variable=variable):
                 errors = self.check({variable: value})
                 self.assertEqual(len(errors), 1)
-                self.assertIn(variable, errors[0])
+                self.assertIn(variable if variable in ("RUSTFLAGS", "CARGO_ENCODED_RUSTFLAGS")
+                              else EFFECTIVE_ERROR, errors[0])
 
     def test_build_config_rustflags_are_checked(self):
         errors = self.check(
             {}, '[build]\nrustflags = ["-C", "target-cpu=native"]\n'
         )
         self.assertEqual(len(errors), 1)
-        self.assertIn("build.rustflags", errors[0])
+        self.assertIn(EFFECTIVE_ERROR, errors[0])
 
     def test_per_target_config_rustflags_are_checked(self):
         errors = self.check(
@@ -283,7 +276,7 @@ class EffectiveRustflagsTests(unittest.TestCase):
             'rustflags = ["-C", "target-feature=+avx2"]\n',
         )
         self.assertEqual(len(errors), 1)
-        self.assertIn("target.x86_64-unknown-linux-gnu.rustflags", errors[0])
+        self.assertIn(EFFECTIVE_ERROR, errors[0])
 
     def test_legacy_cargo_config_filename_is_checked(self):
         errors = self.check(
@@ -293,7 +286,7 @@ class EffectiveRustflagsTests(unittest.TestCase):
             config_name="config",
         )
         self.assertEqual(len(errors), 1)
-        self.assertIn("target.x86_64-unknown-linux-gnu.rustflags", errors[0])
+        self.assertIn(EFFECTIVE_ERROR, errors[0])
 
     def test_cli_reads_config_from_working_tree(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -304,7 +297,7 @@ class EffectiveRustflagsTests(unittest.TestCase):
                 'rustflags = ["-C", "target-cpu=native"]\n'
             )
             env = {k: v for k, v in os.environ.items() if "RUSTFLAGS" not in k}
-            env["CARGO_HOME"] = str(Path(tmp) / "empty-home")
+            env.update(CARGO_HOME=str(Path(tmp) / "empty-home"), CARGO_BUILD_TARGET=TEST_TARGET)
             result = subprocess.run(
                 [sys.executable, str(GUARD)],
                 cwd=tmp,
@@ -313,7 +306,7 @@ class EffectiveRustflagsTests(unittest.TestCase):
                 capture_output=True,
             )
         self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
-        self.assertIn("target.x86_64-unknown-linux-gnu.rustflags", result.stdout)
+        self.assertIn(EFFECTIVE_ERROR, result.stdout)
 
     def test_environment_rustflags_override_config_flags(self):
         config = '[target.x86_64-unknown-linux-gnu]\nrustflags = ["-C", "target-cpu=native"]\n'
@@ -321,6 +314,24 @@ class EffectiveRustflagsTests(unittest.TestCase):
         self.assertEqual(
             self.check({"CARGO_ENCODED_RUSTFLAGS": "-D warnings"}, config), []
         )
+
+    def test_empty_encoded_rustflags_shadow_plain_rustflags(self):
+        self.assertEqual(self.check({"CARGO_ENCODED_RUSTFLAGS": "", "RUSTFLAGS": "-Ctarget-cpu=native"}), [])
+
+    def test_matching_target_flags_override_build_and_inactive_targets(self):
+        config = ('[build]\nrustflags = "-Ctarget-cpu=native"\n'
+                  '[target.aarch64-unknown-linux-gnu]\nrustflags = "-Ctarget-feature=+neon"\n')
+        for table in (f'target.{TEST_TARGET}', """target.'cfg(target_arch = "x86_64")'"""):
+            with self.subTest(table=table):
+                self.assertEqual(self.check({}, config + f'[{table}]\nrustflags = "-D warnings"\n'), [])
+        self.assertIn(EFFECTIVE_ERROR, self.check({}, config)[0])
+        self.assertIn(EFFECTIVE_ERROR, self.check({"CARGO_BUILD_TARGET": "aarch64-unknown-linux-gnu"}, config)[0])
+
+    def test_invalid_config_rustflags_fail_closed(self):
+        for value in ('42', '["-D", 42]'):
+            with self.subTest(value=value):
+                errors = self.check({}, f'[build]\nrustflags = {value}\n')
+                self.assertIn("build.rustflags must be a string or an array of strings", errors[0])
 
     def test_cargo_environment_extends_arrays_and_strings(self):
         for table, variable in (
@@ -331,10 +342,7 @@ class EffectiveRustflagsTests(unittest.TestCase):
                 with self.subTest(table=table, flags=flags):
                     errors = self.check({variable: "-D warnings"}, f'[{table}]\nrustflags = {flags}\n')
                     self.assertEqual(len(errors), 1)
-                    self.assertTrue(errors[0].endswith(
-                        f": {table}.rustflags contains target-cpu/target-feature; "
-                        "remove the ISA override from the Cargo configuration"
-                    ), errors)
+                    self.assertIn(EFFECTIVE_ERROR, errors[0])
 
     def test_config_includes_and_failures(self):
         from scripts.ci.check_build_env import isa_flag_errors
@@ -349,15 +357,12 @@ class EffectiveRustflagsTests(unittest.TestCase):
             included.write_text('include = ["flags.toml"]\n')
             flags = nested / "flags.toml"
             flags.write_text('[build]\nrustflags = ["-C", "target-cpu=native"]\n')
-            env = {"CARGO_HOME": str(root / "empty-home")}
+            env = cargo_env(root / "empty-home")
 
             def check():
                 return isa_flag_errors(env, root=root)
 
-            self.assertEqual(check(), [
-                f"{flags}: build.rustflags contains target-cpu/target-feature; "
-                "remove the ISA override from the Cargo configuration"
-            ])
+            self.assertIn(EFFECTIVE_ERROR, check()[0])
             included.write_text('include = ["flags.toml"]\n[build]\nrustflags = "-D warnings"\n')
             flags.write_text('[build]\nrustflags = "-C target-cpu=native"\n')
             self.assertEqual(check(), [])
@@ -401,21 +406,20 @@ class EffectiveRustflagsTests(unittest.TestCase):
                 'rustflags = ["-C", "target-cpu=native"]\n'
             )
             errors = isa_flag_errors(
-                {"CARGO_HOME": str(root / "empty-home")}, "test", root=subdir
+                cargo_env(root / "empty-home"), "test", root=subdir
             )
             self.assertEqual(len(errors), 1)
-            self.assertIn("target.x86_64-unknown-linux-gnu.rustflags", errors[0])
+            self.assertIn(EFFECTIVE_ERROR, errors[0])
 
             global_home = root / "cargo-home"
             global_home.mkdir()
             (global_home / "config.toml").write_text(
                 '[build]\nrustflags = ["-C", "target-feature=+avx2"]\n'
             )
-            errors = isa_flag_errors(
-                {"CARGO_HOME": str(global_home)}, "test", root=root / "sub"
-            )
-            self.assertEqual(len(errors), 2)
-            self.assertTrue(any("build.rustflags" in error for error in errors))
+            config.write_text(f'[target.{TEST_TARGET}]\nrustflags = "-D warnings"\n')
+            self.assertEqual(isa_flag_errors(cargo_env(global_home), root=subdir), [])
+            config.unlink()
+            self.assertIn(EFFECTIVE_ERROR, isa_flag_errors(cargo_env(global_home), root=subdir)[0])
 
 
 if __name__ == "__main__":

@@ -2,10 +2,9 @@
 """The build-time RUSTFLAGS rule (AGENTS.md), implemented once for every entry point.
 
 A kernel must not change with the build machine's ISA, so no build, release or
-measurement may carry `target-cpu` / `target-feature` in any RUSTFLAGS-family
-variable (`RUSTFLAGS`, `CARGO_ENCODED_RUSTFLAGS`, `CARGO_BUILD_RUSTFLAGS` and
-every `CARGO_TARGET_*_RUSTFLAGS` Cargo reads) or in the Cargo config's
-`build.rustflags` / `target.<triple>.rustflags`.
+measurement may carry `target-cpu` / `target-feature` in Cargo's effective
+rustflags. The separate source-tree lint forbids these flags in committed
+build configuration even when that configuration is inactive.
 
 This module is the single implementation. `scripts/check-isa-rules.py` imports
 `isa_flag_errors` and every CI lane, release, benchmark, performance-gate and
@@ -17,28 +16,32 @@ that is a no-op PASS, not a silently skipped check (tenferro-rs#2762, finding 8)
 from __future__ import annotations
 
 import argparse
+import json
 import os
 import re
+import shlex
 import stat
+import subprocess
 import sys
+import tempfile
 import tomllib
 from collections.abc import Iterator, Mapping
 from pathlib import Path
 
-# The variables Cargo reads even when the caller never exported RUSTFLAGS itself.
-NAMED = ("RUSTFLAGS", "CARGO_ENCODED_RUSTFLAGS", "CARGO_BUILD_RUSTFLAGS")
 ISA_FLAG = re.compile(r"target[-_]?(?:cpu|feature)", re.IGNORECASE)
 
 
-def rustflags_variables(env: Mapping[str, str]) -> list[str]:
-    """Every RUSTFLAGS-family variable in `env`, named ones first."""
-
-    return sorted(set(NAMED) | {name for name in env if name.upper().endswith("RUSTFLAGS")})
+def _flags(path: Path, key: str, value: object) -> str:
+    if isinstance(value, str):
+        return value
+    if isinstance(value, list) and all(isinstance(flag, str) for flag in value):
+        return " ".join(value)
+    raise ValueError(f"{path}: {key} must be a string or an array of strings")
 
 
 def _config_rustflags(
     path: Path, stack: tuple[Path, ...] = (), *, optional: bool = False
-) -> Iterator[tuple[Path, str, object]]:
+) -> Iterator[str]:
     """Yield rustflags from a config and its includes; reject uninspected files."""
 
     if len(stack) >= 32:
@@ -73,12 +76,12 @@ def _config_rustflags(
 
     build = data.get("build")
     if isinstance(build, dict) and "rustflags" in build:
-        yield path, "build.rustflags", build["rustflags"]
+        yield _flags(path, "build.rustflags", build["rustflags"])
     targets = data.get("target")
     if isinstance(targets, dict):
         for name, table in targets.items():
             if isinstance(table, dict) and "rustflags" in table:
-                yield path, f"target.{name}.rustflags", table["rustflags"]
+                yield _flags(path, f"target.{name}.rustflags", table["rustflags"])
 
 
 def _cargo_config_paths(base: Path, env: Mapping[str, str]) -> list[Path]:
@@ -104,49 +107,74 @@ def _cargo_config_paths(base: Path, env: Mapping[str, str]) -> list[Path]:
     return paths
 
 
+def _cargo_probe(base: Path, env: Mapping[str, str]) -> list[str]:
+    """Let Cargo resolve the target, matching cfg tables and merged config."""
+    with tempfile.TemporaryDirectory(prefix="tenferro-isa-") as tmp:
+        probe = Path(tmp)
+        manifest = probe / "Cargo.toml"
+        manifest.write_text(
+            '[package]\nname = "tenferro_isa_probe"\nversion = "0.0.0"\n'
+            'edition = "2021"\n[lib]\npath = "probe.rs"\n[workspace]\n',
+            encoding="utf-8",
+        )
+        (probe / "probe.rs").touch()
+        capture = probe / "args.jsonl"
+        wrapper = probe / "rustc-wrapper"
+        wrapper.write_text(
+            "#!/bin/sh\nexec " + shlex.quote(sys.executable) + " -c " + shlex.quote(
+                "import json, os, sys\n"
+                "args = sys.argv[1:]\n"
+                "if '--crate-name' in args and args[args.index('--crate-name') + 1] == 'tenferro_isa_probe':\n"
+                f"    with open({str(capture)!r}, 'a', encoding='utf-8') as out:\n"
+                "        out.write(json.dumps(args[1:]) + '\\n')\n"
+                "os.execvp(args[0], args)\n"
+            ) + ' "$@"\n',
+            encoding="utf-8",
+        )
+        wrapper.chmod(0o700)
+        # rustc --print cfg needs no target std, even for cross-target builds.
+        try:
+            subprocess.run(
+                ["cargo", "rustc", "--offline", "--manifest-path", str(manifest),
+                 "--target-dir", tmp, "--lib", "--", "--print", "cfg"],
+                cwd=base,
+                env={**env, "RUSTC_WRAPPER": "", "RUSTC_WORKSPACE_WRAPPER": str(wrapper)},
+                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=True, timeout=30,
+            )
+            lines = capture.read_text(encoding="utf-8").splitlines()
+            if lines:
+                return [arg for line in lines for arg in json.loads(line)]
+        except (OSError, subprocess.SubprocessError, ValueError):
+            pass
+    raise ValueError("could not inspect effective Cargo rustflags (offline cargo rustc probe failed)")
+
+
 def isa_flag_errors(
     env: Mapping[str, str], lane: str | None = None, *, root: Path
 ) -> list[str]:
-    """Return one message per effective rustflags source that pins the target ISA."""
+    """Reject an ISA override in effective Cargo rustflags or an unreadable config."""
 
     prefix = f"{lane}: " if lane else ""
-    errors = []
-    for name in rustflags_variables(env):
-        value = env.get(name, "")
-        if ISA_FLAG.search(value):
-            shown = value.replace("\x1f", " ")
-            errors.append(
-                f"{prefix}{name} contains target-cpu/target-feature ({shown!r}); "
-                "unset it, e.g. `env -u RUSTFLAGS -u CARGO_ENCODED_RUSTFLAGS ...`"
-            )
-    # RUSTFLAGS / CARGO_ENCODED_RUSTFLAGS are Cargo's highest-precedence sources.
-    global_override = "CARGO_ENCODED_RUSTFLAGS" in env or "RUSTFLAGS" in env
     base = Path(root).absolute()
     try:
-        sources = [
-            entry
-            for config in reversed(_cargo_config_paths(base, env))
-            for entry in _config_rustflags(config)
-        ]
-        seen_strings = set()
-        for path, origin, value in reversed(sources):
-            if global_override:
-                continue
-            # Cargo appends env rustflags to either TOML form. Between config files,
-            # higher-priority strings replace lower-priority strings; arrays accumulate.
-            if isinstance(value, str):
-                if origin in seen_strings:
-                    continue
-                seen_strings.add(origin)
-            flags = " ".join(map(str, value)) if isinstance(value, list) else str(value)
-            if ISA_FLAG.search(flags):
-                errors.append(
-                    f"{prefix}{path}: {origin} contains target-cpu/target-feature; "
-                    "remove the ISA override from the Cargo configuration"
-                )
+        # Validate config even when global flags override it.
+        candidates = [flags for path in _cargo_config_paths(base, env) for flags in _config_rustflags(path)]
+        for name in ("CARGO_ENCODED_RUSTFLAGS", "RUSTFLAGS"):
+            if name in env:
+                if ISA_FLAG.search(env[name]):
+                    return [f"{prefix}{name} contains target-cpu/target-feature; unset it"]
+                return []  # An explicitly empty environment override still wins.
+        candidates.extend(
+            value for key, value in env.items()
+            if key == "CARGO_BUILD_RUSTFLAGS" or (key.startswith("CARGO_TARGET_") and key.endswith("_RUSTFLAGS"))
+        )
+        if any(ISA_FLAG.search(flags) for flags in candidates):
+            if any(ISA_FLAG.search(arg) for arg in _cargo_probe(base, env)):
+                return [f"{prefix}effective Cargo rustflags contain target-cpu/target-feature; "
+                        "remove the ISA override from the Cargo environment or configuration"]
     except ValueError as error:
-        errors.append(f"{prefix}{error}")
-    return errors
+        return [f"{prefix}{error}"]
+    return []
 
 
 def require_clean_env(lane: str, *, root: Path, env: Mapping[str, str] | None = None) -> None:
