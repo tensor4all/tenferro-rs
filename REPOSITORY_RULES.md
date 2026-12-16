@@ -340,7 +340,7 @@ diff-scoped review bot.
   issue, assign yourself before starting work. An issue assigned to someone
   else is theirs: do not open a PR for it; consult the assignee or a repository
   owner on the issue before proceeding.
-- Open every PR ready for review. Work in progress stays on the branch;
+- Open PRs ready for review, not as drafts. Work in progress stays on the branch;
   pass the local gate before opening the PR.
 - A draft PR is only for waiting on something external (a GPU/benchmark
   measurement, an upstream release, a person). The thing waited on is the
