@@ -268,7 +268,8 @@ pub(crate) struct Detached {
 ///
 /// `TENFERRO_CUDA_POOL_RELEASE_MIB` overrides the allocation pool's retention budget, the idle
 /// device memory the pool keeps mapped instead of handing back to the driver. See
-/// [`pool_release_threshold_bytes`].
+/// [`pool_release_threshold_bytes`]. Only `CUmemoryPool` has that budget: under the `vmm` caching
+/// allocator the variable is ignored, and [`CudaRuntime::new`] says so once per process.
 fn default_config(total_memory_bytes: u64) -> t4a_cuda_runtime::Config {
     let artifact_cache_dir = artifact_cache_dir(
         std::env::var_os("TENFERRO_CUDA_ARTIFACT_CACHE").as_deref(),
@@ -282,6 +283,8 @@ fn default_config(total_memory_bytes: u64) -> t4a_cuda_runtime::Config {
     }
 }
 
+/// The environment variable that overrides the allocation pool's retention budget, in MiB.
+const POOL_RELEASE_ENV: &str = "TENFERRO_CUDA_POOL_RELEASE_MIB";
 /// The least idle device memory the pool keeps mapped, whatever the device size.
 const MIN_POOL_RELEASE_BYTES: usize = 256 << 20;
 /// The ceiling an explicit `TENFERRO_CUDA_POOL_RELEASE_MIB` keeps on a device smaller than it, or
@@ -314,12 +317,54 @@ const POOL_RELEASE_SHARE_DEN: u128 = 10;
 /// runs. The budget is a retention ceiling with no trim-and-retry on allocation failure, so a caller
 /// that shares the device sets `TENFERRO_CUDA_POOL_RELEASE_MIB` lower, or calls
 /// [`CudaRuntime::trim_pool`] before a large allocation.
+///
+/// All of this is `CUmemoryPool`'s. The default `vmm` caching allocator has no retention budget:
+/// it keeps what it frees until one of its own allocations fails or [`CudaRuntime::trim_pool`]
+/// empties it. Under `vmm` the budget is stored and inert, and [`CudaRuntime::new`] warns once per
+/// process when the variable sets it (#3030).
 fn pool_release_threshold_bytes(total_memory_bytes: u64) -> usize {
-    let override_mib = std::env::var("TENFERRO_CUDA_POOL_RELEASE_MIB")
-        .ok()
-        .and_then(|value| value.trim().parse::<u64>().ok());
-    pool_release_threshold_from(override_mib, total_memory_bytes)
+    pool_release_threshold_from(pool_release_override_mib(), total_memory_bytes)
 }
+
+/// `TENFERRO_CUDA_POOL_RELEASE_MIB` in MiB, or `None` when it is unset or not a whole number.
+fn pool_release_override_mib() -> Option<u64> {
+    std::env::var(POOL_RELEASE_ENV)
+        .ok()
+        .and_then(|value| value.trim().parse::<u64>().ok())
+}
+
+/// Invoke `emit_warning` with the budget, at most once through `warning_once`, when a runtime
+/// that opened the `vmm` caching allocator (`uses_caching_allocator`) was given an explicit budget
+/// (`override_mib`, as [`pool_release_override_mib`] parses it) that it has no use for. Under
+/// `CUmemoryPool`, including a device without VMM support that fell back to it, the budget
+/// applies and nothing is emitted.
+fn warn_once_if_pool_release_ignored(
+    uses_caching_allocator: bool,
+    override_mib: Option<u64>,
+    warning_once: &std::sync::Once,
+    emit_warning: impl FnOnce(u64),
+) {
+    if let (true, Some(mib)) = (uses_caching_allocator, override_mib) {
+        warning_once.call_once(|| emit_warning(mib));
+    }
+}
+
+/// Write the warning that the `vmm` caching allocator ignores `TENFERRO_CUDA_POOL_RELEASE_MIB`
+/// (set to `mib`) to `sink`.
+fn write_pool_release_ignored_warning(sink: &mut impl std::io::Write, mib: u64) {
+    write_best_effort_warning(
+        sink,
+        format_args!(
+            "tenferro-gpu: {POOL_RELEASE_ENV}={mib} is ignored, because the vmm caching allocator \
+             has no idle-memory budget; {}=pool selects the CUmemoryPool allocator, which \
+             honours it",
+            crate::cuda::vmm::ALLOCATOR_ENV,
+        ),
+    );
+}
+
+/// One warning per process, however many runtimes open under `vmm` with a budget set.
+static POOL_RELEASE_IGNORED_WARNING: std::sync::Once = std::sync::Once::new();
 
 /// [`pool_release_threshold_bytes`] with the environment's override supplied explicitly.
 fn pool_release_threshold_from(override_mib: Option<u64>, total_memory_bytes: u64) -> usize {
@@ -504,6 +549,10 @@ pub struct CudaRuntime {
 impl CudaRuntime {
     /// Open the CUDA runtime on `device_id` with the default configuration.
     ///
+    /// The default configuration reads `TENFERRO_CUDA_POOL_RELEASE_MIB`, which only the
+    /// `CUmemoryPool` allocator uses. When it is set and the runtime opens the `vmm` caching
+    /// allocator, the first such open in the process prints one warning to stderr.
+    ///
     /// # Errors
     ///
     /// [`CudaDeviceError`] when `TENFERRO_CUDA_ALLOCATOR` is invalid, the device is unknown, or
@@ -518,6 +567,12 @@ impl CudaRuntime {
             .unwrap_or(0);
         let mut runtime = Self::with_allocator(device_id, default_config(total_memory), choice)?;
         apply_artifact_cache_bound(&mut runtime, |name| std::env::var_os(name));
+        warn_once_if_pool_release_ignored(
+            runtime.inner.caching_allocator.is_some(),
+            pool_release_override_mib(),
+            &POOL_RELEASE_IGNORED_WARNING,
+            |mib| write_pool_release_ignored_warning(&mut std::io::stderr(), mib),
+        );
         Ok(runtime)
     }
 
@@ -1151,7 +1206,7 @@ impl CudaRuntime {
     /// what made every eager 3072^3 output allocation re-map its pages (#2381). Under `vmm`
     /// (`t4a_cuda_runtime::CachingAllocator`, whether selected by default or via explicit
     /// `TENFERRO_CUDA_ALLOCATOR=vmm`), no `CUmemoryPool` is created, so this value is stored and
-    /// inert.
+    /// inert; [`Self::new`] warns once per process when `TENFERRO_CUDA_POOL_RELEASE_MIB` sets it.
     #[doc(hidden)]
     pub fn pool_release_threshold_bytes(&self) -> usize {
         self.inner.pool_release_threshold

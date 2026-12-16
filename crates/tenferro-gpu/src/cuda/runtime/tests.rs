@@ -187,6 +187,59 @@ fn the_environment_overrides_the_budget_in_mib() {
     );
 }
 
+// The `vmm` caching allocator has no retention budget, so it ignores an explicit one (#3030).
+use super::{warn_once_if_pool_release_ignored, write_pool_release_ignored_warning};
+
+#[test]
+fn an_explicit_budget_under_vmm_warns_once_and_nowhere_else() {
+    // `vmm` with a budget: one warning across 1000 opens, carrying the budget.
+    let once = std::sync::Once::new();
+    let mut emitted = Vec::new();
+    for _ in 0..1000 {
+        warn_once_if_pool_release_ignored(true, Some(4096), &once, |mib| emitted.push(mib));
+    }
+    assert_eq!(
+        emitted,
+        [4096],
+        "vmm must warn once about an ignored budget"
+    );
+
+    // `vmm` without a budget (unset, or not a whole number): nothing to warn about.
+    let once_unset = std::sync::Once::new();
+    let mut emitted_unset = Vec::new();
+    warn_once_if_pool_release_ignored(true, None, &once_unset, |mib| emitted_unset.push(mib));
+    assert!(
+        emitted_unset.is_empty(),
+        "vmm without a budget must stay quiet"
+    );
+
+    // `CUmemoryPool` (explicit `pool`, or a device without VMM support that fell back to it) uses
+    // the budget, so it never warns.
+    let once_pool = std::sync::Once::new();
+    let mut emitted_pool = Vec::new();
+    for budget in [Some(4096), None] {
+        warn_once_if_pool_release_ignored(false, budget, &once_pool, |mib| emitted_pool.push(mib));
+    }
+    assert!(
+        emitted_pool.is_empty(),
+        "the pool honours its budget, so no warning"
+    );
+}
+
+#[test]
+fn the_ignored_budget_warning_names_the_value_and_the_allocator_that_honours_it() {
+    let mut captured = Vec::new();
+    write_pool_release_ignored_warning(&mut captured, 4096);
+    let text = String::from_utf8(captured).expect("the ignored-budget warning is UTF-8");
+    assert_eq!(text.lines().count(), 1, "one warning line: {text:?}");
+    assert!(
+        text.starts_with("tenferro-gpu: TENFERRO_CUDA_POOL_RELEASE_MIB=4096 is ignored")
+            && text.contains("TENFERRO_CUDA_ALLOCATOR=pool")
+            && text.contains("CUmemoryPool"),
+        "the warning names the ignored value and the allocator that honours it: {text:?}"
+    );
+}
+
 // The persistent artifact directory's bound (#2475).
 use super::{
     apply_artifact_cache_bound, artifact_cache_max_bytes, write_best_effort_warning,

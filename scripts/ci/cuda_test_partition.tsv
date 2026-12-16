@@ -1359,6 +1359,8 @@ host	tenferro-gpu	cuda::structural::tests::vendor_permutation_rank_range_ends_at
 host	tenferro-gpu	cuda::device::tests::discovery_reports_an_unloadable_driver_as_a_typed_error
 host	tenferro-gpu	cuda::runtime::tests::the_default_budget_is_ninety_percent_of_the_device_without_a_clamp
 host	tenferro-gpu	cuda::runtime::tests::the_environment_overrides_the_budget_in_mib
+host	tenferro-gpu	cuda::runtime::tests::an_explicit_budget_under_vmm_warns_once_and_nowhere_else
+host	tenferro-gpu	cuda::runtime::tests::the_ignored_budget_warning_names_the_value_and_the_allocator_that_honours_it
 host	tenferro-gpu	cuda::cutensor::tests::a_large_device_caches_128_plans_and_a_small_one_32
 host	tenferro-gpu	cuda::cutensor::tests::buffer_free_contraction_descriptor_validates_and_hashes_without_output_buffer
 gpu	tenferro-gpu	cuda::cutensor::tests::a_handle_takes_the_bound_of_its_device

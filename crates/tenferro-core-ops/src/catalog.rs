@@ -861,8 +861,10 @@ macro_rules! define_exec_op {
             ///
             /// Payload and dispatch are defined by the inner [`ExtensionOp`]. The
             /// execution pipeline treats extensions as single-instruction FFI
-            /// boundaries (spec Section 8): no elementwise fusion, and dispatch is
-            /// routed through the executor's registered extension runtime.
+            /// boundaries (spec Section 8), dispatched through the executor's
+            /// registered extension runtime, unless the payload exposes a fusible
+            /// elementwise body (spec Section 4): the native planner may then
+            /// splice that body into an adjacent elementwise region.
             Extension(Arc<dyn ExtensionOp>),
         }
 

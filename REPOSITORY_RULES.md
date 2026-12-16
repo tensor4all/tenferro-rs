@@ -335,18 +335,20 @@ diff-scoped review bot.
 
 ### Issue Assignment And Ready PRs
 
-- Before starting work on an issue, assign yourself to it. When taking an
-  unassigned `ai-ready` issue, assign yourself before starting work. Do not open
-  a PR for an issue assigned to someone else; discuss it on the issue with the
-  assignee or a repository owner before proceeding.
-- Open every PR ready for review. Work in progress stays on the
-  branch; run the local gate before opening the PR. The swarm and human members
-  follow the same rule.
+- Before starting work on an issue, assign yourself to it:
+  `gh issue edit <n> --add-assignee @me`. When taking an unassigned `ai-ready`
+  issue, assign yourself before starting work. An issue assigned to someone
+  else is theirs: do not open a PR for it; consult the assignee or a repository
+  owner on the issue before proceeding.
+- Open every PR ready for review. Work in progress stays on the branch;
+  pass the local gate before opening the PR.
 - A draft PR is only for waiting on something external (a GPU/benchmark
-  measurement, an upstream release, a person; merge holds use draft conversion
-  under "A Hold Is A Draft" in `tensor4all-agent-rules`
-  (`rules/common/superagent.md`)). The thing waited on is the first line of
-  the body; mark the PR ready as soon as the wait ends.
+  measurement, an upstream release, a person). The thing waited on is the
+  first line of the body; mark the PR ready as soon as the wait ends.
+- A merge hold is a draft: `gh pr ready <n> --undo` plus one `hold:` line,
+  because a hold kept only in a comment or a change request does not stop
+  auto-merge (see "A Hold Is A Draft" in
+  `tensor4all-agent-rules`, `rules/common/superagent.md`).
 - A draft with no activity for 24 h, green CI, and an approved verdict is
   readied and merged by the maintainer.
 

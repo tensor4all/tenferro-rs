@@ -25,6 +25,7 @@ use std::sync::Arc;
 
 use computegraph::graph::GraphBuilder;
 use computegraph::types::ValueRef;
+use tenferro_tensor::backend::ElementwiseFusionPlan;
 use tenferro_tensor::{DType, ErrorKind, ValidationKind};
 
 use crate::std_tensor_op::StdTensorOp;
@@ -312,6 +313,9 @@ pub enum ExtensionStandardLowering {
 ///   + [`payload_eq`][Self::payload_eq];
 /// - fixed arity via [`input_count`][Self::input_count] / [`output_count`][Self::output_count];
 /// - shape / dtype inference via [`infer_output_meta`][Self::infer_output_meta];
+/// - an optional core elementwise body via
+///   [`fusible_elementwise_body`][Self::fusible_elementwise_body], which the
+///   native planner may splice into an adjacent elementwise region;
 /// - optional fixed-shape standard-op expansion via
 ///   [`lower_to_standard_ops`][Self::lower_to_standard_ops] for peer lowerers
 ///   such as XLA that cannot execute extension runtimes;
@@ -571,6 +575,82 @@ pub trait ExtensionOp: Debug + Send + Sync + 'static {
     /// slots, in ascending slot order, and `op.output_count()` equals the
     /// number of `true` entries in `live_outputs`.
     fn prune_outputs(&self, _live_outputs: &[bool]) -> Option<Arc<dyn ExtensionOp>> {
+        None
+    }
+
+    /// Optionally expose this payload as one core elementwise program.
+    ///
+    /// Return `Some(plan)` only when this extension, for inputs and outputs of
+    /// `dtype`, is exactly the elementwise program `plan` (spec Section 4,
+    /// "Fusible elementwise body"): `plan.input_count()` equals
+    /// [`Self::input_count`], `plan.outputs().len()` equals
+    /// [`Self::output_count`], `plan.dtype()` equals `dtype`, and every input
+    /// view is the identity. The native planner may then splice the program
+    /// into an adjacent elementwise region instead of dispatching the
+    /// extension as its own command.
+    ///
+    /// The extension's standalone kernel MUST come from the same constructor
+    /// as the returned program, so that the standalone result and the spliced
+    /// result are bit-identical. `tenferro_runtime::extension::execute_fusible_body`
+    /// is that standalone kernel: an extension runtime that forwards to it
+    /// cannot drift from its body.
+    ///
+    /// The default is `None`: the extension stays a single-instruction
+    /// boundary, which is how every extension behaved before this hook.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use std::any::Any;
+    /// use std::sync::Arc;
+    /// use tenferro_ops::ext_op::ExtensionOp;
+    /// use tenferro_ops::{ExtensionShapeContext, SymDim};
+    /// use tenferro_tensor::backend::{
+    ///     ElementwiseFusionInst, ElementwiseFusionOp, ElementwiseFusionPlan,
+    /// };
+    /// use tenferro_tensor::DType;
+    ///
+    /// /// `x * tanh(x)`, built in one place for the standalone kernel and the splice.
+    /// fn body(dtype: DType) -> ElementwiseFusionPlan {
+    ///     ElementwiseFusionPlan::new(
+    ///         dtype,
+    ///         1,
+    ///         vec![2],
+    ///         vec![
+    ///             ElementwiseFusionInst::new(ElementwiseFusionOp::Tanh, vec![0]),
+    ///             ElementwiseFusionInst::new(ElementwiseFusionOp::Multiply, vec![0, 1]),
+    ///         ],
+    ///     )
+    /// }
+    ///
+    /// #[derive(Clone, Debug)]
+    /// struct XTanhX;
+    ///
+    /// impl ExtensionOp for XTanhX {
+    ///     fn family_id(&self) -> &'static str { "example.xtanhx.v1" }
+    ///     fn payload_hash(&self, _hasher: &mut dyn std::hash::Hasher) {}
+    ///     fn payload_eq(&self, other: &dyn ExtensionOp) -> bool {
+    ///         other.as_any().is::<Self>()
+    ///     }
+    ///     fn clone_arc(&self) -> Arc<dyn ExtensionOp> { Arc::new(self.clone()) }
+    ///     fn as_any(&self) -> &dyn Any { self }
+    ///     fn input_count(&self) -> usize { 1 }
+    ///     fn output_count(&self) -> usize { 1 }
+    ///     fn infer_output_meta(
+    ///         &self,
+    ///         ctx: &mut ExtensionShapeContext<'_>,
+    ///     ) -> tenferro_tensor::Result<Vec<(DType, Vec<SymDim>)>> {
+    ///         Ok(vec![(ctx.input_dtype(0)?, ctx.input_shape(0)?.to_vec())])
+    ///     }
+    ///     fn fusible_elementwise_body(&self, dtype: DType) -> Option<ElementwiseFusionPlan> {
+    ///         matches!(dtype, DType::F32 | DType::F64).then(|| body(dtype))
+    ///     }
+    /// }
+    ///
+    /// assert!(XTanhX.fusible_elementwise_body(DType::F64).is_some());
+    /// assert!(XTanhX.fusible_elementwise_body(DType::I64).is_none());
+    /// ```
+    fn fusible_elementwise_body(&self, _dtype: DType) -> Option<ElementwiseFusionPlan> {
         None
     }
 

@@ -202,9 +202,79 @@ pub trait ExtensionOp: std::fmt::Debug + Send + Sync + 'static {
         Ok(ExtensionStandardLowering::Unsupported)
     }
 
+    /// Optional core elementwise body (provided; default `None`).
+    ///
+    /// See "Fusible elementwise body" below. `Some(plan)` states that, for
+    /// inputs and outputs of `dtype`, this payload IS the elementwise program
+    /// `plan`; the native planner may splice it into an adjacent region.
+    fn fusible_elementwise_body(&self, dtype: DType) -> Option<ElementwiseFusionPlan> {
+        None
+    }
+
     // AD rules are registered separately; see Section 10.
 }
 ```
+
+### Fusible elementwise body
+
+Decision D4 of
+[tenferro-rs#3181](https://github.com/tensor4all/tenferro-rs/issues/3181).
+An extension whose computation is an elementwise composition of core
+primitives (an activation, for example) MAY expose that composition through
+the provided method `fusible_elementwise_body(dtype)`. It returns a core
+elementwise program (`tenferro_tensor::backend::ElementwiseFusionPlan`):
+the same program type the native planner builds for elementwise regions of
+core ops. The default, `None`, keeps the extension a single-instruction
+boundary, which is the behaviour of every extension that does not override
+the method.
+
+A returned body MUST satisfy, for the requested `dtype`:
+
+- `plan.dtype() == dtype`, `plan.input_count() == self.input_count()` and
+  `plan.outputs().len() == self.output_count()`;
+- every input view is the identity, and every instruction reads only the
+  inputs and earlier instruction values;
+- the body computes exactly the extension's forward result. It is not a
+  hint: a planner that splices it does not call the extension runtime.
+
+**One constructor, bit-identical results.** The standalone kernel and the
+spliced body MUST come from one constructor. The runtime provides that
+standalone kernel: `tenferro_runtime::extension::execute_fusible_body(op,
+inputs, engine)` takes the body from `op.fusible_elementwise_body` and runs
+it through the same backend entry a planned region uses (the engine's fused
+elementwise executor, or the per-instruction core kernels when the engine
+declines fusion). An extension runtime whose `execute_reads` forwards to it
+cannot drift from its body; one that implements its own kernel instead MUST
+prove bitwise equality with the body by test.
+
+**Splicing (native planning, after AD).** The native planner runs on the
+execution program, which is built after AD, so AD residuals and backward
+reads are ordinary uses there. `segment.rs` treats an extension instruction
+with a well-formed single-output body (and no folded input view) as an
+elementwise instruction; `build_elementwise_fusion_plan` appends the body
+with its values renumbered into the region. A malformed body is ignored and
+the extension stays a boundary. Splicing never drops a value a later
+consumer needs: every slot produced in a region and read after it, or
+returned by the program, is a region output; only the body's internal
+values stay unmaterialized. When the engine declines the region, it runs
+per instruction and the extension runs through its own runtime.
+
+**Row stages.** A prepared row executor (the `SoftmaxRow`/`NormRow`
+families of [`../design/nn-ops-speed.md`](../design/nn-ops-speed.md) §1.9)
+accepts an elementwise prologue, applied to its input, and an elementwise
+epilogue, applied to its output. The native planner picks them after AD
+(`crates/tenferro-runtime/src/row_stages.rs`, `select_row_stages`) from the
+unary elementwise instructions adjacent to the row instruction: core
+elementwise ops and extensions with a fusible body alike. A region stays
+separate when folding would drop a value that AD or another consumer needs:
+a value between two folded instructions is folded away only when the next
+folded instruction is its only reader and the program does not return it
+(`UseCounts::only_read_by_next` in the same file).
+
+The body carries no scalar constants: a composition that needs one (the
+`0.044715` of `gelu_tanh`, for example) uses a core op that owns the
+constant, such as `GeluTanh`, or stays a boundary until the elementwise
+program carries constants.
 
 ### Carrier traits: how `StdTensorOp::Extension` gets `Clone + Hash + Eq`
 
@@ -731,8 +801,10 @@ The compiled path runs through
    at runtime, calls the installed extension module engine.
 4. A single-instruction-boundary category for extensions in
    `crates/tenferro-runtime/src/segment.rs` (similar to `DotGeneral`).
-   Extensions MUST NOT participate in elementwise fusion planning
-   because their fusion semantics are implementer-defined.
+   An extension participates in elementwise fusion planning only through
+   its fusible elementwise body (Section 4, "Fusible elementwise body");
+   without one, its fusion semantics are implementer-defined and it stays
+   a boundary.
 
 ### Standard-op lowering hook
 
