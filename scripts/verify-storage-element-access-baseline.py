@@ -275,8 +275,8 @@ def _parse_args() -> argparse.Namespace:
 
 
 def main() -> int:
-    require_clean_env("verify-storage-element-access-baseline.py")
     args = _parse_args()
+    require_clean_env("verify-storage-element-access-baseline.py", root=args.root.resolve())
     try:
         verify_report(args.root.resolve(), args.report.resolve())
     except BaselineError as error:

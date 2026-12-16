@@ -105,6 +105,22 @@ class BuildEnvGuardTests(unittest.TestCase):
                 self.assertNotEqual(result.returncode, 0)
                 self.assertIn(variable, result.stdout)
 
+    def test_guard_checks_explicit_repo_root_from_outside_checkout(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / "checkout"
+            config = root / ".cargo" / "config.toml"
+            config.parent.mkdir(parents=True)
+            config.write_text('[build]\nrustflags = "-C target-cpu=native"\n')
+            result = run_guard("--root", str(root))
+            self.assertEqual(result.returncode, 1)
+            self.assertEqual(result.stderr, "")
+            self.assertEqual(
+                result.stdout,
+                f"error: local: {config}: build.rustflags contains target-cpu/target-feature; "
+                "remove the ISA override from the Cargo configuration\n"
+                "check-build-env: FAIL (1 errors, lane local)\n",
+            )
+
     def test_dtype_symbol_scan_checks_config_after_stripping_environment(self):
         from scripts.ci.check_build_env import isa_flag_errors
 
@@ -113,17 +129,24 @@ class BuildEnvGuardTests(unittest.TestCase):
             config = root / ".cargo" / "config.toml"
             config.parent.mkdir()
             config.write_text('[build]\nrustflags = ["-C", "target-cpu=native"]\n')
-            env = {"RUSTFLAGS": "-D warnings", "CARGO_HOME": str(root / "empty-home")}
-            self.assertEqual(isa_flag_errors(env, root=root), [])
+            home_config = root / "cargo-home" / "config.toml"
+            home_config.parent.mkdir()
+            home_config.write_text('[build]\nrustflags = ["-C", "target-feature=+avx2"]\n')
+            cwd = root / "caller"
+            cwd.mkdir()
+            env = {"RUSTFLAGS": "-D warnings", "CARGO_HOME": str(home_config.parent)}
+            self.assertEqual(isa_flag_errors(env, root=cwd), [])
             result = subprocess.run(
                 [sys.executable, str(ROOT / "scripts/ci/check_dtype_symbols.py")],
-                cwd=root, env=env, text=True, capture_output=True,
+                cwd=cwd, env=env, text=True, capture_output=True,
             )
             self.assertEqual(result.returncode, 1)
             self.assertEqual(result.stdout, "")
             self.assertEqual(
                 result.stderr,
                 f"error: check_dtype_symbols.py: {config}: build.rustflags contains "
+                "target-cpu/target-feature; remove the ISA override from the Cargo configuration\n"
+                f"error: check_dtype_symbols.py: {home_config}: build.rustflags contains "
                 "target-cpu/target-feature; remove the ISA override from the Cargo configuration\n",
             )
 
@@ -153,25 +176,57 @@ class BuildEnvGuardTests(unittest.TestCase):
             run_profiles(["fmt"], dry_run=False, output=io.StringIO())
         run.assert_not_called()
 
+    def test_dtype_symbol_scan_accepts_clean_config_and_env_flags(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            home = root / "cargo-home"
+            home.mkdir()
+            (home / "config.toml").write_text('[build]\nrustflags = ["-D", "warnings"]\n')
+            (root / ".cargo").mkdir()
+            (root / ".cargo/config.toml").write_text(
+                '[target.x86_64-unknown-linux-gnu]\nrustflags = "-D warnings"\n'
+            )
+            cwd = root / "caller"
+            cwd.mkdir()
+            target = root / "target"
+            release = target / "reduced" / "release"
+            release.mkdir(parents=True)
+            (release / "libtenferro_size_probe.so").touch()
+            bin_dir = root / "bin"
+            bin_dir.mkdir()
+            for name in ("cargo", "nm"):
+                command = bin_dir / name
+                command.write_text(
+                    '#!/bin/sh\ntest "${CARGO_BUILD_RUSTFLAGS+x}" != x\n' if name == "cargo"
+                    else '#!/bin/sh\nexit 0\n'
+                )
+                command.chmod(0o755)
+            result = subprocess.run(
+                [sys.executable, str(ROOT / "scripts/ci/check_dtype_symbols.py"),
+                 "--target-dir", str(target)],
+                cwd=cwd, env={"PATH": str(bin_dir), "CARGO_HOME": str(home),
+                              "CARGO_BUILD_RUSTFLAGS": "-D warnings"},
+                text=True, capture_output=True,
+            )
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(result.stdout, "PASS: no f32 / Complex<f32> tenferro symbols in the f64/c64-only probe\n")
+            self.assertEqual(result.stderr, "")
+
     def test_dtype_symbol_scan_refuses_the_variables_it_used_to_pass_through(self):
         for variable in (
             "CARGO_BUILD_RUSTFLAGS",
             "CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS",
         ):
             with self.subTest(variable=variable):
-                result = subprocess.run(
-                    [sys.executable, str(ROOT / "scripts/ci/check_dtype_symbols.py")],
-                    env={
-                        k: v
-                        for k, v in os.environ.items()
-                        if "RUSTFLAGS" not in k
-                    }
-                    | {variable: "-C target-cpu=native"},
-                    text=True,
-                    capture_output=True,
+                result = run_cli(ROOT / "scripts/ci/check_dtype_symbols.py", **{variable: "-C target-cpu=native"})
+                self.assertEqual(result.returncode, 1)
+                self.assertEqual(result.stdout, "")
+                self.assertEqual(
+                    result.stderr,
+                    f"error: check_dtype_symbols.py: {variable} contains target-cpu/target-feature "
+                    "('-C target-cpu=native'); unset it, e.g. "
+                    "`env -u RUSTFLAGS -u CARGO_ENCODED_RUSTFLAGS ...`\n",
                 )
-                self.assertNotEqual(result.returncode, 0)
-                self.assertIn(variable, result.stdout + result.stderr)
 
     def test_every_build_workflow_lane_calls_the_guard(self):
         for relative, jobs in GUARDED_WORKFLOW_JOBS.items():

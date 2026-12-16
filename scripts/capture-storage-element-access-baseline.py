@@ -259,7 +259,6 @@ def capture(root: Path, output: Path) -> None:
 
 
 def main() -> int:
-    require_clean_env("capture-storage-element-access-baseline.py")
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--root", type=Path, default=Path.cwd())
     parser.add_argument(
@@ -268,6 +267,7 @@ def main() -> int:
         default=Path("docs/testing/storage-element-access-baseline.json"),
     )
     args = parser.parse_args()
+    require_clean_env("capture-storage-element-access-baseline.py", root=args.root.resolve())
     capture(args.root, args.output)
     return 0
 

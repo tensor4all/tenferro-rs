@@ -99,7 +99,7 @@ def cfg_target_feature_lines(masked):
 
 
 def check_env(env, *, config_root=None):
-    return isa_flag_errors(env, lane="environment", root=config_root)
+    return isa_flag_errors(env, lane="environment", root=Path.cwd() if config_root is None else config_root)
 
 
 def rust_files(root):

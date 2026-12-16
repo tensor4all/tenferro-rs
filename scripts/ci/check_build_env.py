@@ -105,7 +105,7 @@ def _cargo_config_paths(base: Path, env: Mapping[str, str]) -> list[Path]:
 
 
 def isa_flag_errors(
-    env: Mapping[str, str], lane: str | None = None, *, root: Path | None = None
+    env: Mapping[str, str], lane: str | None = None, *, root: Path
 ) -> list[str]:
     """Return one message per effective rustflags source that pins the target ISA."""
 
@@ -121,7 +121,7 @@ def isa_flag_errors(
             )
     # RUSTFLAGS / CARGO_ENCODED_RUSTFLAGS are Cargo's highest-precedence sources.
     global_override = "CARGO_ENCODED_RUSTFLAGS" in env or "RUSTFLAGS" in env
-    base = Path.cwd() if root is None else Path(root).absolute()
+    base = Path(root).absolute()
     try:
         sources = [
             entry
@@ -149,10 +149,10 @@ def isa_flag_errors(
     return errors
 
 
-def require_clean_env(lane: str, *, env: Mapping[str, str] | None = None) -> None:
+def require_clean_env(lane: str, *, root: Path, env: Mapping[str, str] | None = None) -> None:
     """Exit the calling entry point unless this environment honours the ISA rule."""
 
-    errors = isa_flag_errors(os.environ if env is None else env, lane)
+    errors = isa_flag_errors(os.environ if env is None else env, lane, root=root)
     if errors:
         raise SystemExit("\n".join(f"error: {error}" for error in errors))
 
@@ -182,10 +182,11 @@ def main() -> int:
         default="",
         help="job, profile or step inside the workflow (optional)",
     )
+    parser.add_argument("--root", type=Path, default=Path.cwd(), help="working directory Cargo will run in")
     args = parser.parse_args()
 
     lane = "/".join(part for part in (args.workflow, args.job) if part)
-    errors = isa_flag_errors(os.environ, lane)
+    errors = isa_flag_errors(os.environ, lane, root=args.root)
     for error in errors:
         print(f"error: {error}")
     if errors:

@@ -41,7 +41,7 @@ OWNED = re.compile(r"^(?:<)*(?:strided_(?:basic|kernel|fused|perm|nn)|tcontract_
 def build(features: str, target_dir: Path) -> Path:
     # Dropping environment overrides can expose rustflags from Cargo config.
     env = without_rustflags(os.environ)
-    require_clean_env("check_dtype_symbols.py", env=env)
+    require_clean_env("check_dtype_symbols.py", root=Path.cwd(), env=env)
     env["CARGO_TARGET_DIR"] = str(target_dir)
     subprocess.run(
         ["cargo", "build", "--release", "--manifest-path", str(PROBE / "Cargo.toml"),
@@ -71,7 +71,7 @@ def main() -> int:
                              "(reported, never fails; see #2910)")
     args = parser.parse_args()
 
-    require_clean_env("check_dtype_symbols.py")
+    require_clean_env("check_dtype_symbols.py", root=Path.cwd())
 
     reduced = build("dtype-f64,dtype-c64", args.target_dir / "reduced")
     found = offending_symbols(reduced)
