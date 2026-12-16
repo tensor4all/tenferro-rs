@@ -277,6 +277,13 @@ class WorkflowContractTests(unittest.TestCase):
         self.assertIn("cancel-in-progress: false\n  queue: max", child)
         call = parent.split("  gpu-execution:", 1)[1].split("  ci-gpu-gate:", 1)[0]
         self.assertIn("needs: [authorize, runpod-contract, pre-runpod-gate, cuda-archive, gpu-runtime]", call)
+        # Hosted preparation overlaps the lint wait; only the paid call waits
+        # for pre-runpod-gate, and it also waits for the uploaded archive.
+        archive = parent.split("\n  cuda-archive:\n", 1)[1].split("\n    if:", 1)[0]
+        self.assertTrue(archive.endswith("      - runpod-contract"), archive)
+        self.assertNotIn("pre-runpod-gate", archive.split("    needs:\n", 1)[1])
+        runtime = parent.split("\n  gpu-runtime:\n", 1)[1].split("\n    if:", 1)[0]
+        self.assertTrue(runtime.endswith("    needs: [authorize, runpod-contract]"), runtime)
         self.assertIn("uses: ./.github/workflows/runpod-gpu-execute.yml", call)
         self.assertIn("GPU_EXECUTION_RESULT: ${{ needs.gpu-execution.result }}", parent)
         self.assertIn('record_result "gpu-execution (including cleanup)"', parent)
