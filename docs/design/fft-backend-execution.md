@@ -183,6 +183,9 @@ execution path is:
    `n`, append bins `1..h`, where `h = n / 2 + 1`. DC (and the Nyquist bin for
    even `n`) is not duplicated.
 
+The in-place C2C entries follow another path; see
+[CUDA in-place C2C](#cuda-in-place-c2c-3025).
+
 If a non-transform axis is zero, the checked batch is zero. The backend
 allocates the correctly shaped, correctly typed resident CUDA output and
 returns before cuFFT loading, descriptor construction, cache lookup, or plan
@@ -202,15 +205,17 @@ identity.
 
 The CUDA namespace is `cufft-plans`. Its exact structural key contains the
 CUDA runtime identity, device ordinal, transform dtype/kind, operation
-direction, `n`, batch, `istride`, `idist`, `ostride`, and `odist`; embed
-extents are derived from the kind and `n`. Each entry retains that exact key
+direction, `n`, batch, `istride`, `idist`, `ostride`, `odist`, and the plan's
+use (out of place, or in place with its work-area limit); embed extents are derived from the kind and `n`. Each entry retains that exact key
 and checks full equality before reuse, so a cache-discriminator hash collision
 cannot reuse a plan for a different request. The cuFFT work area is **not**
 cached: it is a session-scoped CubeCL allocation created fresh inside each raw
-execution session, so logical retained bytes charge only the entry's host-side
-metadata (key, plan handle, runtime and library witnesses, workspace-size
-requirement). Opaque cuFFT internal allocations and library-owned state are
-excluded.
+execution session, so it is not charged. Every entry is charged for its
+host-side metadata (key, plan handle, runtime and library witnesses,
+workspace-size requirement). An in-place entry is also charged for
+[the tables cuFFT keeps on the device](#cuda-in-place-c2c-3025); for an
+out-of-place entry those tables, like other library-owned state, are not
+counted.
 
 The cuFFT adapter creates plans under `CudaRuntime::with_current_context`, a
 scoped guard that activates the tenferro primary context and restores the
@@ -240,6 +245,70 @@ activated, the destroy call fails, or an execution's stream barrier failed
 plan/library/runtime witness bundle is intentionally leaked rather than
 dropped while queued work may still be active. Cleanup failures are reported
 without panicking.
+
+### CUDA in-place C2C (#3025)
+
+`FftExecutor::{fftn,ifftn,fft,ifft}_in_place` on a `CudaEngine` transform the
+caller's device buffer itself. There is no transpose, staging or output tensor.
+The buffer's address comes from `cuda::raw::Session::tensor_write`, and each
+cuFFT call receives it as input and output, which is cuFFT's in-place mode.
+
+Each selected axis of extent `n > 1` is one pass of strided rank-one C2C
+executions. With `s` the product of the extents before the axis and `t` the
+product of those after it, the stride is `s`. cuFFT takes one batch distance,
+so the batch runs over the larger of the two groups:
+
+| Case | batch | `idist` / `odist` | executions |
+| --- | ---: | ---: | --- |
+| `s >= t` | `s` | `1` | one per following index, `s * n` elements apart |
+| `t > s` | `t` | `s * n` | one per preceding index, `1` element apart |
+
+There is no multi-dimensional plan. The normalization factor of the whole
+request is applied once, on device, after the last pass.
+
+The only device scratch tenferro allocates is the cuFFT work area, one
+uninitialized allocation of the largest size any pass needs. A batched pass may
+use at most 256 MiB (`WORK_AREA_LIMIT_BYTES`). Before a plan is made, its
+created handle, with auto-allocation off, is asked through
+`cufftGetSizeMany64`. A batch above the limit is shrunk and asked again, and
+the lines left over get their own plan. NVIDIA documents that answer as an
+estimate, so the size the plan then reports is checked as well: a plan above the
+limit is destroyed and made again on a new handle with fewer lines. If one line
+alone exceeds the limit, the call is refused as `Unsupported`, with the typed
+refusal (length, required bytes, limit) kept as the error's source. The exception is one
+transform that covers the whole buffer: it cannot be split, so its work area is
+unlimited, and it equals the buffer for large smooth lengths and is several
+times larger for large primes. The tables cuFFT keeps inside a plan are not part
+of either figure. They grow with the transform length, not with the batch, and
+are released with the plan.
+
+cuFFT does not report the size of those tables, so the cache charges an estimate
+that errs high. It is 2 MiB per plan, plus twice one line's work area when the
+length has a prime factor above 7 and cuFFT may use Bluestein's algorithm. This
+covers all 234 C2C layouts measured on an A100 (cuFFT 11300), where a plan kept
+2 MiB for every length made of 2, 3, 5 and 7, and 618 MiB for the C64 prime
+length 10000019. The default 64 MiB store therefore holds about 30 in-place
+plans. A plan whose charge alone exceeds the store's byte limit is not cached:
+it serves its call, is destroyed afterwards, and evicts nothing. Raise the limit
+of the engine's extension caches to keep such plans.
+
+The engine is chosen from the buffer's placement, and a valid call asks
+`native_engine()` once: `Engine` does not promise the same answer twice, so a
+wrapper may forward its delegate only on the first call. A plain host buffer asks
+for the CPU engine, and any other buffer asks for CUDA. The other backend is
+asked only when the first one is absent, so that it can reject the call with
+its own error, for example `RuntimeState` for a host buffer on a `CudaEngine`.
+
+Validation, every plan of every pass and the work area come before the first
+execution, so a failure there leaves the buffer unchanged. A vendor, stream or
+scaling failure after that leaves its contents unspecified. All passes run in
+order on the engine's one stream and share the work area; the stream is
+synchronized once after the last pass.
+
+An in-place plan may cover fewer lines than its key's batch, and the unlimited
+plan of a whole buffer may have the geometry of a one-line remainder of a
+batched axis. The plan's use is therefore part of the key, so neither can serve
+the other or an out-of-place request.
 
 ## Apple shared execution
 

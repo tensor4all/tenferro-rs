@@ -1,6 +1,7 @@
 {
   "CUDA engine open": {},
   "CUDA raw scope": {
+    "crates/tenferro-fft/src/cuda/in_place.rs::run": "in-place cuFFT execution on the engine stream (#3025): the raw scope resolves the caller's borrowed buffer, keeps the shared work area alive, and is synchronized after the last pass",
     "crates/tenferro-fft/src/cuda/plan.rs::CufftPlanEntry::execute_pair": "cuFFT plan execution on the engine stream: the raw scope pins the caller-held engine context for the vendor call and restores it on exit (#2206)",
     "crates/tenferro-gpu/src/cuda/runtime.rs::CudaRuntime::with_raw_locked": "the new CUDA path's one raw-scope entry (#2208 U1/U4): it holds the runtime's submission lock and hands the caller the runtime's own stream and registered addresses, so vendor libraries and future kernels run ordered on it",
     "crates/tenferro-gpu/src/cuda/transfer.rs::submit_download": "explicit device-to-host transfer into a pinned buffer (#2208 U1): the raw scope carries the runtime's own stream and orders the copy, and the pinned destination stays alive in the pending package until its completion is observed",

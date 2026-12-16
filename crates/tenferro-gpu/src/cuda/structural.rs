@@ -461,7 +461,10 @@ pub(super) fn region_of<'v>(
 /// rejects two logical elements aliasing one physical element), so a kernel may write one
 /// element per logical position of this region; that proof is the only exclusivity this
 /// boundary relies on.
-fn write_region_of<'v>(view: &'v TensorViewMut<'v>, op: &'static str) -> crate::Result<Region<'v>> {
+pub(super) fn write_region_of<'v>(
+    view: &'v TensorViewMut<'v>,
+    op: &'static str,
+) -> crate::Result<Region<'v>> {
     match view {
         TensorViewMut::F32(view) => typed_region(
             view.backend_buffer(),

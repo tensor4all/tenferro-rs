@@ -10,7 +10,8 @@
 //! compact column-major `F32`/`F64`/`C32`/`C64` CPU buffer in place along one
 //! selected axis without caller-side staging buffers.
 //! Unlike `_into`, no full-size intermediate tensor or whole-grid copy is
-//! staged.
+//! staged. The C2C entries also transform a CUDA buffer on its own engine
+//! through `crate::cuda::in_place` (#3025); the R2R and DHT ones do not.
 
 use tenferro_tensor::{AxisVec, DType, Engine, MemoryKind, ShapeVec, TensorWrite};
 
@@ -33,15 +34,7 @@ fn resolved_axes(options: &FftnOptions, rank: usize) -> AxisVec {
 }
 
 fn validate_host_compact(name: &'static str, data: &TensorWrite<'_>) -> Result<()> {
-    let read = data.as_read();
-    let placement = read.placement();
-    let backend_buffer = !data.is_host_memory();
-    if matches!(
-        placement.memory_kind,
-        MemoryKind::Device | MemoryKind::Managed
-    ) || backend_buffer
-        || read.allocation_domain().is_some()
-    {
+    if !is_plain_host(data) {
         return Err(tenferro_tensor::Error::unsupported(
             name,
             "in-place FFT requires plain host storage; device, managed and backend \
@@ -60,8 +53,20 @@ fn validate_host_compact(name: &'static str, data: &TensorWrite<'_>) -> Result<(
     Ok(())
 }
 
-/// Validate every argument of an in-place C2C request before any byte is
-/// written, returning the normalized axes.
+/// Whether `data` is plain host storage: not device or managed memory, not a
+/// backend buffer, and not tied to an allocation domain. Metadata only.
+fn is_plain_host(data: &TensorWrite<'_>) -> bool {
+    let read = data.as_read();
+    !matches!(
+        read.placement().memory_kind,
+        MemoryKind::Device | MemoryKind::Managed
+    ) && data.is_host_memory()
+        && read.allocation_domain().is_none()
+}
+
+/// Validate the metadata of an in-place C2C request before any byte is
+/// written, returning the normalized axes. Placement and compactness are
+/// checked by the engine's own path.
 ///
 /// `axes` are the requested (signed) axes after the `FftnOptions` defaulting
 /// rule; `lengths` are the requested transform lengths, which may only repeat
@@ -139,7 +144,6 @@ fn validate(
             format!("transform length must be positive (axis {axis} has extent 0)"),
         ));
     }
-    validate_host_compact(name, data)?;
     Ok(normalized)
 }
 
@@ -233,7 +237,7 @@ fn execute_r2r(
     })
 }
 
-/// Validate, then run the per-axis in-place transforms on a CPU engine.
+/// Validate, then run the per-axis in-place transforms on a CPU or CUDA engine.
 #[allow(clippy::too_many_arguments)]
 // INVARIANT: the arguments are one borrowed buffer, its validated request and
 // the caller-held resources; no public descriptor is duplicated.
@@ -248,10 +252,70 @@ fn execute(
     engine: &mut dyn Engine,
 ) -> Result<()> {
     let normalized = validate(name, &data, axes, lengths)?;
-    let shape: ShapeVec = data.shape().iter().copied().collect();
-    let empty = shape.contains(&0);
+    // An engine need not expose the same capability twice (`native_engine` may
+    // answer only once), so a valid call is decided and run within one visit.
+    // The buffer's placement picks the engine to ask: a host buffer asks the
+    // CPU, any other buffer asks CUDA. The other backend is visited only to
+    // report why the call is rejected, with that backend's own error.
+    let host = is_plain_host(&data);
+    let mut slot = Some(data);
+    #[cfg(feature = "cuda")]
+    if !host {
+        if let Some(result) = execute_on_cuda(name, &mut slot, &normalized, operation, norm, engine)
+        {
+            return result;
+        }
+    }
+    if host {
+        if let Some(result) = execute_on_cpu(
+            name,
+            &mut slot,
+            &normalized,
+            operation,
+            norm,
+            executor,
+            engine,
+        ) {
+            return result;
+        }
+        // A host buffer on a CUDA engine: its placement check rejects it.
+        #[cfg(feature = "cuda")]
+        if let Some(result) = execute_on_cuda(name, &mut slot, &normalized, operation, norm, engine)
+        {
+            return result;
+        }
+    }
+    if let Some(data) = &slot {
+        validate_host_compact(name, data)?;
+    }
+    Err(tenferro_tensor::Error::unsupported(
+        name,
+        "in-place C2C FFT runs on a CpuEngine, or on a CudaEngine with the `cuda` \
+         feature; no host transfer or `_into` fallback is made",
+    ))
+}
+
+/// The buffer an engine visit takes was already consumed by an earlier visit.
+fn consumed_buffer() -> tenferro_tensor::Error {
+    tenferro_tensor::Error::Internal("in-place FFT buffer was consumed by an earlier visit".into())
+}
+
+/// Run the per-axis transforms if `engine` is a CPU engine (one visit); `None`
+/// leaves `slot` untouched.
+fn execute_on_cpu(
+    name: &'static str,
+    slot: &mut Option<TensorWrite<'_>>,
+    normalized: &[usize],
+    operation: FftOperation,
+    norm: FftNorm,
+    executor: &mut FftExecutor,
+    engine: &mut dyn Engine,
+) -> Option<Result<()>> {
     crate::with_cpu_engine(engine, |cpu| {
-        if empty {
+        let data = slot.take().ok_or_else(consumed_buffer)?;
+        validate_host_compact(name, &data)?;
+        let shape: ShapeVec = data.shape().iter().copied().collect();
+        if shape.contains(&0) {
             // An unselected zero extent leaves nothing to transform; the
             // engine and provider were still checked.
             return crate::cache::ExtensionFftPlanCache::for_engine(
@@ -264,50 +328,78 @@ fn execute(
             cpu,
             data,
             &shape,
-            &normalized,
+            normalized,
             operation,
             norm,
             executor.plans.store_mut(),
         )
     })
-    .unwrap_or_else(|| {
-        Err(tenferro_tensor::Error::unsupported(
-            name,
-            "in-place FFT runs on a CpuEngine only; other engines (including CUDA) are \
-             not supported and no host transfer or `_into` fallback is made",
-        ))
+}
+
+/// Run the transforms if `engine` is a CUDA engine (one visit). cuFFT plans are
+/// device-bound, so they go into the engine's own store and never into the
+/// executor's cache (#2206).
+#[cfg(feature = "cuda")]
+fn execute_on_cuda(
+    name: &'static str,
+    slot: &mut Option<TensorWrite<'_>>,
+    normalized: &[usize],
+    operation: FftOperation,
+    norm: FftNorm,
+    engine: &mut dyn Engine,
+) -> Option<Result<()>> {
+    crate::with_cuda_engine(engine, |cuda| {
+        let data = slot.as_mut().ok_or_else(consumed_buffer)?;
+        crate::cuda::in_place::execute_c2c(cuda, data, normalized, operation, norm, name)
     })
 }
 
 impl FftExecutor {
     /// Forward n-dimensional FFT of `data`, in place.
     ///
-    /// `data` is a compact column-major `C32`/`C64` buffer in plain host
-    /// storage (an owned [`Tensor`](tenferro_tensor::Tensor) or a borrowed
-    /// view, e.g. `TypedTensorWrite::from_view(view).into_tensor_write()`).
+    /// `data` is a compact column-major `C32`/`C64` buffer (an owned
+    /// [`Tensor`](tenferro_tensor::Tensor) or a borrowed view, e.g.
+    /// `TypedTensorWrite::from_view(view).into_tensor_write()`) where `engine`
+    /// computes: plain host storage for a [`CpuEngine`](tenferro_cpu::CpuEngine),
+    /// or, with the `cuda` feature, an allocation of the `CudaEngine`'s own
+    /// runtime. Nothing is transferred.
     /// The axes follow [`FftnOptions`]: empty `axes` with `shape: None` means
-    /// every axis. Each selected axis is transformed in turn, in place (directly
-    /// on the caller's lines when unit-stride, and through per-lane pool scratch
-    /// when strided); no full-size intermediate tensor or whole-grid
+    /// every axis. Each selected axis is transformed in turn, in place (on a
+    /// CPU directly on the caller's lines when unit-stride, and through per-lane
+    /// pool scratch when strided); no full-size intermediate tensor or whole-grid
     /// copy is made, and only the view's logical span
     /// (`offset..offset + n_elements`) is read or written.
+    ///
+    /// On CUDA the scratch is cuFFT's work area. Batched transforms are split so
+    /// that it stays within 256 MiB. A single transform that covers the whole
+    /// buffer cannot be split: its work area can be as large as the buffer, or
+    /// several times larger when the length has a large prime factor. cuFFT also
+    /// keeps tables inside each plan. The engine's plan cache counts an estimate
+    /// of them, and a plan that alone exceeds the cache's byte limit is made
+    /// again on every call.
     ///
     /// Definition (FFTW `FFTW_FORWARD`): `y[k] = s * sum_n x[n] exp(-2 pi i n k / N)`
     /// per axis, with `s = 1` for [`FftNorm::Backward`] (the default),
     /// `1 / N` for `Forward` and `1 / sqrt(N)` for `Ortho`.
     ///
     /// Every argument is validated, on every selected axis, before the first
-    /// write; a rejected call leaves `data` unchanged. A zero extent on an
-    /// unselected axis is a validated no-op.
+    /// write; a rejected call leaves `data` unchanged. CUDA plans and scratch
+    /// also exist before the first write. An execution failure after that leaves
+    /// the contents unspecified. A zero extent on an unselected axis is a
+    /// validated no-op.
     ///
     /// # Errors
     ///
     /// `Unsupported` for a dtype other than `C32`/`C64`, a non-compact view,
-    /// device/managed/backend storage, or an engine that is not a
-    /// [`CpuEngine`](tenferro_cpu::CpuEngine) (CUDA included); `Validation`
-    /// for rank 0, out-of-range or repeated axes, a selected zero extent, or
+    /// device/managed/backend storage on a
+    /// [`CpuEngine`](tenferro_cpu::CpuEngine), an engine that is neither a
+    /// `CpuEngine` nor a `CudaEngine`, or a batched CUDA transform whose single
+    /// line exceeds the work-area limit; `Validation` for
+    /// rank 0, out-of-range or repeated axes, a selected zero extent, or
     /// `shape` entries that differ from the existing extents; `RuntimeState`
-    /// for an FFT provider this build cannot run.
+    /// for an FFT provider this build cannot run, or for host or foreign-runtime
+    /// storage on a `CudaEngine`; `Io` and `BackendSource` when cuFFT cannot be
+    /// loaded or fails.
     ///
     /// # Examples
     ///
@@ -362,11 +454,15 @@ impl FftExecutor {
     ///
     /// The same conditions as [`fftn_in_place`](Self::fftn_in_place):
     /// `Unsupported` for a dtype other than `C32`/`C64`, a non-compact view,
-    /// device/managed/backend storage, or an engine that is not a
-    /// [`CpuEngine`](tenferro_cpu::CpuEngine) (CUDA included); `Validation`
-    /// for rank 0, an out-of-range or repeated axis, a selected zero extent, or
+    /// device/managed/backend storage on a
+    /// [`CpuEngine`](tenferro_cpu::CpuEngine), an engine that is neither a
+    /// `CpuEngine` nor a `CudaEngine`, or a batched CUDA transform whose single
+    /// line exceeds the work-area limit; `Validation` for
+    /// rank 0, an out-of-range or repeated axis, a selected zero extent, or
     /// a requested length that differs from the existing extent; `RuntimeState`
-    /// for an FFT provider this build cannot run.
+    /// for an FFT provider this build cannot run, or for host or foreign-runtime
+    /// storage on a `CudaEngine`; `Io` and `BackendSource` when cuFFT cannot be
+    /// loaded or fails.
     ///
     /// # Examples
     ///
@@ -415,11 +511,15 @@ impl FftExecutor {
     ///
     /// The same conditions as [`fftn_in_place`](Self::fftn_in_place):
     /// `Unsupported` for a dtype other than `C32`/`C64`, a non-compact view,
-    /// device/managed/backend storage, or an engine that is not a
-    /// [`CpuEngine`](tenferro_cpu::CpuEngine) (CUDA included); `Validation`
-    /// for rank 0, an out-of-range or repeated axis, a selected zero extent, or
+    /// device/managed/backend storage on a
+    /// [`CpuEngine`](tenferro_cpu::CpuEngine), an engine that is neither a
+    /// `CpuEngine` nor a `CudaEngine`, or a batched CUDA transform whose single
+    /// line exceeds the work-area limit; `Validation` for
+    /// rank 0, an out-of-range or repeated axis, a selected zero extent, or
     /// a requested length that differs from the existing extent; `RuntimeState`
-    /// for an FFT provider this build cannot run.
+    /// for an FFT provider this build cannot run, or for host or foreign-runtime
+    /// storage on a `CudaEngine`; `Io` and `BackendSource` when cuFFT cannot be
+    /// loaded or fails.
     ///
     /// # Examples
     ///
@@ -462,11 +562,15 @@ impl FftExecutor {
     ///
     /// The same conditions as [`fftn_in_place`](Self::fftn_in_place):
     /// `Unsupported` for a dtype other than `C32`/`C64`, a non-compact view,
-    /// device/managed/backend storage, or an engine that is not a
-    /// [`CpuEngine`](tenferro_cpu::CpuEngine) (CUDA included); `Validation`
-    /// for rank 0, an out-of-range or repeated axis, a selected zero extent, or
+    /// device/managed/backend storage on a
+    /// [`CpuEngine`](tenferro_cpu::CpuEngine), an engine that is neither a
+    /// `CpuEngine` nor a `CudaEngine`, or a batched CUDA transform whose single
+    /// line exceeds the work-area limit; `Validation` for
+    /// rank 0, an out-of-range or repeated axis, a selected zero extent, or
     /// a requested length that differs from the existing extent; `RuntimeState`
-    /// for an FFT provider this build cannot run.
+    /// for an FFT provider this build cannot run, or for host or foreign-runtime
+    /// storage on a `CudaEngine`; `Io` and `BackendSource` when cuFFT cannot be
+    /// loaded or fails.
     ///
     /// # Examples
     ///

@@ -10,7 +10,7 @@ use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 use tenferro_gpu::cuda::CudaRuntime;
 
 use super::super::descriptor::{
-    CufftDirection, CufftPlanDescriptor, CufftPlanKey, CufftTransformKind,
+    CufftDirection, CufftPlanDescriptor, CufftPlanKey, CufftPlanUse, CufftTransformKind,
 };
 use super::super::error::CudaFftError;
 use super::super::ffi::{
@@ -29,6 +29,10 @@ struct FakeState {
     failure: Option<&'static str>,
     cleanup_failure: Option<&'static str>,
     workspace_bytes: usize,
+    /// When positive, a query or a plan reports this many bytes per batched
+    /// line instead of `workspace_bytes`.
+    queried_line_bytes: usize,
+    planned_line_bytes: usize,
 }
 
 static TEST_LOCK: Mutex<()> = Mutex::new(());
@@ -108,6 +112,34 @@ extern "C" fn fake_set_auto_allocation(_handle: CufftHandle, _enabled: i32) -> C
     }
 }
 
+extern "C" fn fake_get_size_many_64(
+    _handle: CufftHandle,
+    _rank: i32,
+    _n: *mut i64,
+    _inembed: *mut i64,
+    _istride: i64,
+    _idist: i64,
+    _onembed: *mut i64,
+    _ostride: i64,
+    _odist: i64,
+    _kind: i32,
+    batch: i64,
+    work_size: *mut usize,
+) -> CufftStatus {
+    record("get_size_many_64");
+    if failed("get_size_many_64") {
+        return CUFFT_INVALID_PLAN;
+    }
+    let line_bytes = state()
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .queried_line_bytes;
+    // SAFETY: the fake test table receives the valid output slot supplied by
+    // the construction helper, just like cufftGetSizeMany64's C ABI contract.
+    unsafe { *work_size = batch as usize * line_bytes };
+    CUFFT_SUCCESS
+}
+
 extern "C" fn fake_make_plan_many_64(
     _handle: CufftHandle,
     _rank: i32,
@@ -119,17 +151,20 @@ extern "C" fn fake_make_plan_many_64(
     _ostride: i64,
     _odist: i64,
     _kind: i32,
-    _batch: i64,
+    batch: i64,
     work_size: *mut usize,
 ) -> CufftStatus {
     record("make_plan_many_64");
     if failed("make_plan_many_64") {
         return CUFFT_INVALID_PLAN;
     }
-    let workspace_bytes = state()
+    let state = state()
         .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner())
-        .workspace_bytes;
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let workspace_bytes = match state.planned_line_bytes {
+        0 => state.workspace_bytes,
+        line_bytes => batch as usize * line_bytes,
+    };
     // SAFETY: the fake test table receives the valid output slot supplied by
     // the construction helper, just like cufftMakePlanMany64's C ABI contract.
     unsafe { *work_size = workspace_bytes };
@@ -214,6 +249,7 @@ fn fake_api() -> CufftApi {
     CufftApi {
         create: fake_create,
         set_auto_allocation: fake_set_auto_allocation,
+        get_size_many_64: fake_get_size_many_64,
         make_plan_many_64: fake_make_plan_many_64,
         set_work_area: fake_set_work_area,
         set_stream: fake_set_stream,
@@ -291,7 +327,7 @@ fn successful_construction_uses_required_cufft_order() {
     reset_state(128, None);
     let library = super::super::ffi::CufftLibrary::from_api_for_tests(fake_api());
 
-    let (handle, workspace_bytes) = build_plan(Arc::clone(&library), FakeRuntime, descriptor())
+    let (handle, workspace_bytes, _) = build_plan(Arc::clone(&library), FakeRuntime, descriptor())
         .unwrap_or_else(|_| unreachable!("fake plan should build"));
 
     assert_eq!(workspace_bytes, 128);
@@ -313,6 +349,171 @@ fn successful_construction_uses_required_cufft_order() {
         ]
     );
     assert!(handle.is_none());
+}
+
+fn limited_descriptor(batch: usize, limit: usize) -> CufftPlanDescriptor {
+    CufftPlanDescriptor::in_place_c2c(
+        CufftTransformKind::C2c32,
+        CufftDirection::Forward,
+        8,
+        batch,
+        3,
+        24,
+        Some(limit),
+    )
+    .unwrap_or_else(|_| unreachable!("test descriptor is valid"))
+}
+
+fn report_line_bytes(queried: usize, planned: usize) {
+    let mut state = state()
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    state.queried_line_bytes = queried;
+    state.planned_line_bytes = planned;
+}
+
+#[test]
+fn a_limited_plan_shrinks_its_batch_before_it_is_made() {
+    let _lock = test_lock();
+    let library = super::super::ffi::CufftLibrary::from_api_for_tests(fake_api());
+
+    // 10 lines need 1000 bytes; 3 lines fit in 399.
+    reset_state(0, None);
+    report_line_bytes(100, 100);
+    let (_, workspace_bytes, batch) = build_plan(
+        Arc::clone(&library),
+        FakeRuntime,
+        limited_descriptor(10, 399),
+    )
+    .unwrap_or_else(|error| panic!("a shrunk plan should build: {error}"));
+    assert_eq!((workspace_bytes, batch), (300, 3));
+    assert_eq!(
+        calls(),
+        vec![
+            "create",
+            "set_auto_allocation",
+            "get_size_many_64",
+            "get_size_many_64",
+            "make_plan_many_64",
+        ]
+    );
+
+    // A request of exactly the limit is not split.
+    reset_state(0, None);
+    report_line_bytes(100, 100);
+    let (_, workspace_bytes, batch) =
+        build_plan(library, FakeRuntime, limited_descriptor(10, 1000))
+            .unwrap_or_else(|error| panic!("a fitting plan should build: {error}"));
+    assert_eq!((workspace_bytes, batch), (1000, 10));
+}
+
+#[test]
+fn a_line_above_the_limit_is_refused_before_a_plan_is_made() {
+    let _lock = test_lock();
+    reset_state(0, None);
+    report_line_bytes(400, 400);
+    let library = super::super::ffi::CufftLibrary::from_api_for_tests(fake_api());
+
+    let error = build_plan(library, FakeRuntime, limited_descriptor(10, 399))
+        .expect_err("one oversized line cannot be split");
+    assert!(
+        matches!(
+            error,
+            CudaFftError::WorkAreaLimit {
+                n: 8,
+                required: 400,
+                limit: 399,
+            }
+        ),
+        "{error}"
+    );
+    let calls = calls();
+    assert!(!calls.contains(&"make_plan_many_64"), "{calls:?}");
+    assert_eq!(calls.last(), Some(&"destroy"), "{calls:?}");
+}
+
+#[test]
+fn a_plan_larger_than_its_query_is_made_again_with_fewer_lines() {
+    let _lock = test_lock();
+    reset_state(0, None);
+    // Two lines are queried at 200 bytes but planned at 202; one line fits.
+    report_line_bytes(100, 101);
+    let library = super::super::ffi::CufftLibrary::from_api_for_tests(fake_api());
+
+    let (_, workspace_bytes, batch) = build_plan(library, FakeRuntime, limited_descriptor(2, 200))
+        .unwrap_or_else(|error| panic!("a smaller batch should build: {error}"));
+    assert_eq!((workspace_bytes, batch), (101, 1));
+    // The oversized plan is gone before the next handle exists.
+    assert_eq!(
+        calls(),
+        vec![
+            "create",
+            "set_auto_allocation",
+            "get_size_many_64",
+            "make_plan_many_64",
+            "set_current",
+            "destroy",
+            "create",
+            "set_auto_allocation",
+            "get_size_many_64",
+            "make_plan_many_64",
+        ]
+    );
+}
+
+#[test]
+fn a_one_line_plan_above_the_limit_is_refused_with_its_own_size() {
+    let _lock = test_lock();
+    let library = super::super::ffi::CufftLibrary::from_api_for_tests(fake_api());
+    // The query always fits. With one line the plan does not, whether the
+    // request had one line or was reduced to it.
+    for (lines, plans) in [(1, 1), (2, 2)] {
+        reset_state(0, None);
+        report_line_bytes(100, 201);
+        let error = build_plan(
+            Arc::clone(&library),
+            FakeRuntime,
+            limited_descriptor(lines, 200),
+        )
+        .expect_err("one oversized line cannot be split");
+        assert!(
+            matches!(
+                error,
+                CudaFftError::WorkAreaLimit {
+                    n: 8,
+                    required: 201,
+                    limit: 200,
+                }
+            ),
+            "{error}"
+        );
+        let calls = calls();
+        let count = |name| calls.iter().filter(|&&call| call == name).count();
+        assert_eq!(count("make_plan_many_64"), plans, "{calls:?}");
+        assert_eq!(count("destroy"), plans, "{calls:?}");
+        assert_eq!(calls.last(), Some(&"destroy"));
+    }
+}
+
+#[test]
+fn a_failed_size_query_destroys_the_handle() {
+    let _lock = test_lock();
+    reset_state(0, Some("get_size_many_64"));
+    let library = super::super::ffi::CufftLibrary::from_api_for_tests(fake_api());
+
+    let error = build_plan(library, FakeRuntime, limited_descriptor(2, 200))
+        .expect_err("the query status must surface");
+    assert!(
+        matches!(
+            error,
+            CudaFftError::CufftStatus {
+                function: "cufftGetSizeMany64",
+                status: CUFFT_INVALID_PLAN,
+            }
+        ),
+        "{error}"
+    );
+    assert_eq!(calls().last(), Some(&"destroy"));
 }
 
 #[test]
@@ -403,7 +604,7 @@ fn plan_retirement_destroys_under_the_context_without_waiting_on_the_stream() {
     let _lock = test_lock();
     reset_state(128, None);
     let library = super::super::ffi::CufftLibrary::from_api_for_tests(fake_api());
-    let (handle, _) = build_plan(Arc::clone(&library), FakeRuntime, descriptor())
+    let (handle, ..) = build_plan(Arc::clone(&library), FakeRuntime, descriptor())
         .unwrap_or_else(|_| unreachable!("fake plan should build"));
 
     let mut handle = Some(handle);
@@ -430,7 +631,7 @@ fn retirement_retains_resources_when_the_context_cannot_be_activated() {
     let _lock = test_lock();
     reset_state(128, None);
     let library = super::super::ffi::CufftLibrary::from_api_for_tests(fake_api());
-    let (handle, _) = build_plan(Arc::clone(&library), FakeRuntime, descriptor())
+    let (handle, ..) = build_plan(Arc::clone(&library), FakeRuntime, descriptor())
         .unwrap_or_else(|_| unreachable!("fake plan should build"));
 
     reset_state_with_cleanup(128, None, Some("set_current"));
@@ -463,7 +664,7 @@ fn retirement_failure_leaks_complete_lifetime_witness_bundle() {
     let _lock = test_lock();
     reset_state(128, None);
     let library = super::super::ffi::CufftLibrary::from_api_for_tests(fake_api());
-    let (handle, _) = build_plan(Arc::clone(&library), FakeRuntime, descriptor())
+    let (handle, ..) = build_plan(Arc::clone(&library), FakeRuntime, descriptor())
         .unwrap_or_else(|_| unreachable!("fake plan should build"));
 
     let witness = Arc::new(());
@@ -486,7 +687,7 @@ fn unproven_entry_drop_leaks_complete_lifetime_witness_bundle() {
     let _lock = test_lock();
     reset_state(128, None);
     let library = super::super::ffi::CufftLibrary::from_api_for_tests(fake_api());
-    let (handle, _) = build_plan(Arc::clone(&library), FakeRuntime, descriptor())
+    let (handle, ..) = build_plan(Arc::clone(&library), FakeRuntime, descriptor())
         .unwrap_or_else(|_| unreachable!("fake plan should build"));
 
     let witness = Arc::new(());
@@ -513,7 +714,7 @@ fn successful_retirement_releases_resources_and_lifetime_witnesses() {
     let _lock = test_lock();
     reset_state(128, None);
     let library = super::super::ffi::CufftLibrary::from_api_for_tests(fake_api());
-    let (handle, _) = build_plan(Arc::clone(&library), FakeRuntime, descriptor())
+    let (handle, ..) = build_plan(Arc::clone(&library), FakeRuntime, descriptor())
         .unwrap_or_else(|_| unreachable!("fake plan should build"));
 
     let witness = Arc::new(());
@@ -572,7 +773,7 @@ fn retirement_errors_are_reported_without_panicking() {
     let _lock = test_lock();
     reset_state(128, Some("destroy"));
     let library = super::super::ffi::CufftLibrary::from_api_for_tests(fake_api());
-    let (handle, _) = build_plan(Arc::clone(&library), FakeRuntime, descriptor())
+    let (handle, ..) = build_plan(Arc::clone(&library), FakeRuntime, descriptor())
         .unwrap_or_else(|_| unreachable!("fake plan should build"));
     let mut handle = Some(handle);
     reset_state(128, Some("destroy"));
@@ -609,22 +810,66 @@ fn constant_hash<T: std::hash::Hash>(value: &T) -> u64 {
 }
 
 #[test]
-fn retained_entry_bytes_charge_host_metadata_only() {
-    let expected = size_of::<Arc<CufftLibrary>>()
+fn out_of_place_plans_are_charged_for_host_metadata_only() {
+    assert_eq!(
+        retained_entry_bytes(CufftPlanUse::OutOfPlace, 10_000_019, 1, 644_972_544),
+        host_metadata_bytes()
+    );
+    assert!(size_of::<CufftPlanEntry>() >= size_of::<usize>());
+}
+
+fn host_metadata_bytes() -> usize {
+    size_of::<Arc<CufftLibrary>>()
         + size_of::<CudaRuntime>()
+        + size_of::<usize>()
         + size_of::<usize>()
         + size_of::<CufftPlanKey>()
         + size_of::<CufftHandle>()
-        + size_of::<std::sync::atomic::AtomicBool>();
+        + size_of::<std::sync::atomic::AtomicBool>()
+}
 
-    assert_eq!(retained_entry_bytes(), expected);
-    assert!(size_of::<CufftPlanEntry>() >= size_of::<usize>());
+/// Device memory taken by `cufftMakePlanMany64` with auto-allocation off, from
+/// `cudaMemGetInfo` before and after, on an A100 with cuFFT 11300.
+#[test]
+fn in_place_plans_are_charged_at_least_the_device_memory_measured_for_them() {
+    // (n, batch, work area, device memory)
+    let measured = [
+        (8, 1, 8, 2_097_152),
+        (1 << 20, 1, 8_388_608, 2_097_152),
+        (1 << 27, 1, 2_147_483_648, 2_097_152),
+        (100_000_000, 1, 1_600_000_000, 2_097_152),
+        (127, 33_026, 264_208, 2_097_152),
+        (65_537, 1, 2_101_248, 6_291_456),
+        (65_537, 63, 132_270_080, 6_291_456),
+        (65_537, 1, 4_200_448, 10_485_760),
+        (65_537, 63, 264_540_160, 10_485_760),
+        (1_000_003, 1, 32_401_408, 35_651_584),
+        (1_000_003, 4, 259_201_024, 69_206_016),
+        (10_000_019, 1, 322_486_272, 325_058_560),
+        (10_000_019, 1, 644_972_544, 648_019_968),
+    ];
+    let usage = CufftPlanUse::InPlace {
+        work_area_limit: None,
+    };
+    for (n, batch, workspace_bytes, device_bytes) in measured {
+        let charged = retained_entry_bytes(usage, n, batch, workspace_bytes);
+        assert!(
+            charged >= host_metadata_bytes() + device_bytes,
+            "length {n} batch {batch}: {charged} bytes for {device_bytes}"
+        );
+        // Not so high that a cacheable plan is turned away.
+        assert!(
+            charged <= host_metadata_bytes() + 2 * device_bytes + 1024,
+            "length {n} batch {batch}: {charged} bytes for {device_bytes}"
+        );
+    }
 }
 
 #[test]
 fn exact_plan_key_match_rejects_collisions_and_runtime_identity_mismatch() {
     let first = CufftPlanKey::<usize> {
         runtime_identity: 1,
+        usage: CufftPlanUse::OutOfPlace,
         device_ordinal: 0,
         kind: CufftTransformKind::C2c32,
         direction: CufftDirection::Forward,
@@ -649,4 +894,37 @@ fn exact_plan_key_match_rejects_collisions_and_runtime_identity_mismatch() {
     assert!(!plan_key_discriminator_matches(&first, &different_shape));
     assert_ne!(first, different_runtime);
     assert!(!plan_key_discriminator_matches(&first, &different_runtime));
+}
+
+#[test]
+fn in_place_plans_never_match_out_of_place_or_differently_limited_plans() {
+    let out_of_place = CufftPlanKey::<usize> {
+        runtime_identity: 1,
+        usage: CufftPlanUse::OutOfPlace,
+        device_ordinal: 0,
+        kind: CufftTransformKind::C2c32,
+        direction: CufftDirection::Forward,
+        n: 8,
+        batch: 1,
+        istride: 1,
+        idist: 8,
+        ostride: 1,
+        odist: 8,
+    };
+    let in_place = |work_area_limit| CufftPlanKey {
+        usage: CufftPlanUse::InPlace { work_area_limit },
+        ..out_of_place.clone()
+    };
+    // The whole-buffer plan is unlimited; a one-line remainder of a batched
+    // axis has the same geometry and must not pick it up.
+    let keys = [out_of_place.clone(), in_place(None), in_place(Some(64))];
+    for (i, stored) in keys.iter().enumerate() {
+        for (j, requested) in keys.iter().enumerate() {
+            assert_eq!(plan_key_discriminator_matches(stored, requested), i == j);
+            assert_eq!(
+                stored.structural_key() == requested.structural_key(),
+                i == j
+            );
+        }
+    }
 }

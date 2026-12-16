@@ -3,6 +3,7 @@ mod hermitian;
 pub(crate) mod descriptor;
 pub(crate) mod error;
 pub(crate) mod ffi;
+pub(crate) mod in_place;
 pub(crate) mod plan;
 
 #[cfg(test)]
@@ -130,6 +131,7 @@ impl FftBackend for CudaEngine {
                 })?;
             let key = CufftPlanKey {
                 runtime_identity: self.runtime_identity(),
+                usage: descriptor.usage,
                 device_ordinal,
                 kind: canonical.transform,
                 direction: canonical.direction,

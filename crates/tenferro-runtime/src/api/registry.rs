@@ -1848,5 +1848,15 @@ assert_eq!(y.shape(), &[2, 2]);
             exit_condition: "kept while extensions declare fusible bodies";
             status: retained;
         }
+        E34 {
+            symbols: ["tenferro_gpu::cuda::raw::Session::tensor_write"];
+            scope: "checked device span of a borrowed `TensorWrite` for a raw CUDA session (`Session::tensor_write`)";
+            category: "raw CUDA interop | borrowed destination";
+            owner_module: "tenferro_gpu::cuda::raw";
+            reason: "the checked bridge from a caller's borrowed destination, an owned tensor or a compact view at any offset, to the device pointer a vendor call writes through (#3025); `Session::tensor_mut` takes only a whole owned `TypedTensor`. The span borrows the `TensorWrite` exclusively; host, foreign-runtime, wrong-dtype and noncompact data are refused; not a tensor operation of the three-layer grammar";
+            verification: "tenferro-gpu `tests/seam_raw.rs` (`tensor_write_spans_an_owned_tensor_and_only_the_window_of_an_offset_view`, `tensor_write_refuses_noncompact_wrong_dtype_host_and_foreign_destinations`) and the `Session::tensor_write` doctests (an executable one and `compile_fail,E0499`)";
+            exit_condition: "kept";
+            status: retained;
+        }
     }
 }

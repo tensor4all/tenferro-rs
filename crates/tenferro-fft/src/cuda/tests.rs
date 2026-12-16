@@ -6,6 +6,8 @@ mod canonicalization;
 mod descriptor;
 #[path = "tests/ffi.rs"]
 mod ffi;
+#[path = "tests/in_place.rs"]
+mod in_place;
 #[path = "tests/plan.rs"]
 mod plan;
 #[path = "tests/source_contract.rs"]

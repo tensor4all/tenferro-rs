@@ -675,6 +675,13 @@
         "crates/tenferro-fft/src/cuda/plan.rs:665"
       ]
     },
+    "cuda::raw::Session::tensor_write": {
+      "verdict": "public",
+      "reason": "called by `tenferro-fft` for the span of a borrowed in-place destination (`raw.tensor_write(...)`, #3025)",
+      "evidence": [
+        "crates/tenferro-fft/src/cuda/in_place.rs:328"
+      ]
+    },
     "cuda::raw::Session::upload_bytes": {
       "verdict": "public",
       "reason": "called by `tenferro-linalg` inside the raw scope",

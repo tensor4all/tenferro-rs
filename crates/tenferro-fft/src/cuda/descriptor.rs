@@ -22,9 +22,25 @@ pub(crate) enum CufftDirection {
     Inverse,
 }
 
+/// What a plan is built for; part of the cache key.
+///
+/// cuFFT itself decides in-place execution from the pointers of each call. The
+/// distinction matters to the work area: an in-place plan may cover fewer lines
+/// than its key's batch, so it must never serve an out-of-place request.
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
+pub(crate) enum CufftPlanUse {
+    OutOfPlace,
+    /// `work_area_limit` is `None` only for one transform that covers the whole
+    /// buffer. It is keyed so that such a plan never serves a batched call.
+    InPlace {
+        work_area_limit: Option<usize>,
+    },
+}
+
 /// Checked rank-one arguments for cuFFT's `PlanMany64` interface.
 #[derive(Clone, Debug, Eq, Hash, PartialEq)]
 pub(crate) struct CufftPlanDescriptor {
+    pub(crate) usage: CufftPlanUse,
     pub(crate) kind: CufftTransformKind,
     pub(crate) direction: CufftDirection,
     pub(crate) rank: i32,
@@ -75,6 +91,7 @@ impl CufftPlanDescriptor {
         };
 
         Ok(Self {
+            usage: CufftPlanUse::OutOfPlace,
             kind,
             direction,
             rank: 1,
@@ -88,6 +105,32 @@ impl CufftPlanDescriptor {
             batch: batch_i64,
         })
     }
+
+    /// An in-place C2C plan over `batch` lines of `n` elements, `stride`
+    /// elements apart within a line and `dist` elements apart between lines.
+    ///
+    /// `kind` is a C2C kind, so both embeds equal `n`. They stay non-null, and
+    /// cuFFT therefore honours the strides and distances.
+    pub(crate) fn in_place_c2c(
+        kind: CufftTransformKind,
+        direction: CufftDirection,
+        n: usize,
+        batch: usize,
+        stride: usize,
+        dist: usize,
+        work_area_limit: Option<usize>,
+    ) -> Result<Self, CudaFftError> {
+        let stride = checked_cufft_i64(stride, "stride")?;
+        let dist = checked_cufft_i64(dist, "dist")?;
+        Ok(Self {
+            usage: CufftPlanUse::InPlace { work_area_limit },
+            istride: stride,
+            idist: dist,
+            ostride: stride,
+            odist: dist,
+            ..Self::new(kind, direction, n, batch)?
+        })
+    }
 }
 
 fn checked_cufft_i64(value: usize, field: &'static str) -> Result<i64, CudaFftError> {
@@ -97,6 +140,7 @@ fn checked_cufft_i64(value: usize, field: &'static str) -> Result<i64, CudaFftEr
 /// Hashable structural arguments used to discriminate one cuFFT plan.
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
 pub(crate) struct CufftPlanStructuralKey {
+    pub(crate) usage: CufftPlanUse,
     pub(crate) device_ordinal: usize,
     pub(crate) kind: CufftTransformKind,
     pub(crate) direction: CufftDirection,
@@ -112,10 +156,13 @@ pub(crate) struct CufftPlanStructuralKey {
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(crate) struct CufftPlanKey<I = CudaRuntimeIdentity> {
     pub(crate) runtime_identity: I,
+    pub(crate) usage: CufftPlanUse,
     pub(crate) device_ordinal: usize,
     pub(crate) kind: CufftTransformKind,
     pub(crate) direction: CufftDirection,
     pub(crate) n: usize,
+    /// The requested batch. An in-place plan may cover fewer lines; see
+    /// `CufftPlanEntry::batch`.
     pub(crate) batch: usize,
     pub(crate) istride: i64,
     pub(crate) idist: i64,
@@ -126,6 +173,7 @@ pub(crate) struct CufftPlanKey<I = CudaRuntimeIdentity> {
 impl<I> CufftPlanKey<I> {
     pub(crate) fn structural_key(&self) -> CufftPlanStructuralKey {
         CufftPlanStructuralKey {
+            usage: self.usage,
             device_ordinal: self.device_ordinal,
             kind: self.kind,
             direction: self.direction,

@@ -4,7 +4,7 @@
 //! check a vendor call relies on (issue #2208 U6).
 
 use tenferro_gpu::cuda::{gpu_available, upload_tensor, CudaDeviceId, CudaEngine};
-use tenferro_tensor::Tensor;
+use tenferro_tensor::{DType, ErrorKind, Tensor, TensorWrite, TypedTensorWrite, ValidationError};
 
 fn engine() -> Option<CudaEngine> {
     if !gpu_available() {
@@ -210,6 +210,136 @@ fn a_borrowed_view_canonicalizes_into_owned_storage() {
     assert_eq!(
         back.as_slice::<f32>().expect("f32 payload"),
         &[1.0, 3.0, 5.0, 2.0, 4.0, 6.0]
+    );
+}
+
+/// Overwrite the span `tensor_write` hands out with `values`.
+fn fill(engine: &mut CudaEngine, data: &mut TensorWrite<'_>, values: &[f32]) {
+    let source = device(engine, values.to_vec());
+    engine
+        .with_raw("tensor_write", |session| {
+            let from = session.tensor(source.as_typed::<f32>().expect("f32"))?;
+            let to = session.tensor_write::<f32>(data, "tensor_write")?;
+            assert_eq!(to.byte_len(), std::mem::size_of_val(values));
+            // SAFETY: both are live spans of this engine's runtime and hold `byte_len` bytes.
+            unsafe {
+                session.copy_bytes(to.raw_ptr(), from.raw_ptr(), to.byte_len(), "tensor_write")
+            }
+        })
+        .expect("write through the span");
+}
+
+fn read_f32(engine: &CudaEngine, tensor: &Tensor) -> Vec<f32> {
+    tenferro_gpu::cuda::download_tensor(engine.runtime(), tensor)
+        .expect("download")
+        .as_slice::<f32>()
+        .expect("f32")
+        .to_vec()
+}
+
+#[test]
+#[ignore = "requires CUDA"]
+fn tensor_write_spans_an_owned_tensor_and_only_the_window_of_an_offset_view() {
+    let Some(mut engine) = engine() else {
+        return;
+    };
+    let mut owned = device(&engine, vec![0.0; 3]);
+    fill(
+        &mut engine,
+        &mut TensorWrite::from_tensor(&mut owned),
+        &[1.0, 2.0, 3.0],
+    );
+    assert_eq!(read_f32(&engine, &owned), [1.0, 2.0, 3.0]);
+
+    let mut root = device(&engine, (0..8).map(|i| -(i as f32)).collect());
+    let view = root
+        .as_typed_mut::<f32>()
+        .expect("f32")
+        .backend_region_view_mut(vec![2, 2], vec![1, 2], 3)
+        .expect("compact offset view");
+    let mut data = TypedTensorWrite::from_view(view).into_tensor_write();
+    fill(&mut engine, &mut data, &[10.0, 11.0, 12.0, 13.0]);
+    assert_eq!(
+        read_f32(&engine, &root),
+        [-0.0, -1.0, -2.0, 10.0, 11.0, 12.0, 13.0, -7.0]
+    );
+
+    // An empty view spans zero bytes, whatever its offset.
+    let view = root
+        .as_typed_mut::<f32>()
+        .expect("f32")
+        .backend_region_view_mut(vec![0, 2], vec![1, 0], 8)
+        .expect("empty view at the end");
+    let mut data = TypedTensorWrite::from_view(view).into_tensor_write();
+    let bytes = engine
+        .with_raw("tensor_write", |session| {
+            Ok(session
+                .tensor_write::<f32>(&mut data, "tensor_write")?
+                .byte_len())
+        })
+        .expect("empty span");
+    assert_eq!(bytes, 0);
+}
+
+/// The error `tensor_write::<T>` gives for a destination it must refuse.
+fn refusal<T: tenferro_tensor::TensorScalar>(
+    engine: &mut CudaEngine,
+    data: &mut TensorWrite<'_>,
+) -> tenferro_tensor::Error {
+    engine
+        .with_raw("tensor_write", |session| {
+            session.tensor_write::<T>(data, "tensor_write").map(drop)
+        })
+        .expect_err("the destination must be refused")
+}
+
+#[test]
+#[ignore = "requires CUDA"]
+fn tensor_write_refuses_noncompact_wrong_dtype_host_and_foreign_destinations() {
+    let Some(mut engine) = engine() else {
+        return;
+    };
+    let owner = CudaEngine::open(CudaDeviceId::from_ordinal(0)).expect("second engine");
+    let mut foreign = device(&owner, vec![0.0; 2]);
+    let error = refusal::<f32>(&mut engine, &mut TensorWrite::from_tensor(&mut foreign));
+    assert_eq!(error.kind(), ErrorKind::RuntimeState, "{error}");
+    let view = foreign
+        .as_typed_mut::<f32>()
+        .expect("f32")
+        .backend_region_view_mut(vec![1], vec![1], 1)
+        .expect("view");
+    let error = refusal::<f32>(
+        &mut engine,
+        &mut TypedTensorWrite::from_view(view).into_tensor_write(),
+    );
+    assert_eq!(error.kind(), ErrorKind::RuntimeState, "{error}");
+
+    let mut host = Tensor::from_vec_col_major(vec![2], vec![0.0_f32; 2]).expect("host");
+    let error = refusal::<f32>(&mut engine, &mut TensorWrite::from_tensor(&mut host));
+    assert_eq!(error.kind(), ErrorKind::RuntimeState, "{error}");
+
+    let mut root = device(&engine, vec![0.0; 4]);
+    let view = root
+        .as_typed_mut::<f32>()
+        .expect("f32")
+        .backend_region_view_mut(vec![2], vec![2], 0)
+        .expect("strided view");
+    let mut data = TypedTensorWrite::from_view(view).into_tensor_write();
+    let error = refusal::<f32>(&mut engine, &mut data);
+    assert_eq!(error.kind(), ErrorKind::Unsupported, "{error}");
+    let error = refusal::<f64>(&mut engine, &mut TensorWrite::from_tensor(&mut root));
+    assert!(
+        matches!(
+            error,
+            tenferro_tensor::Error::Validation {
+                source: ValidationError::DTypeMismatch {
+                    expected: DType::F64,
+                    actual: DType::F32,
+                },
+                ..
+            }
+        ),
+        "{error}"
     );
 }
 
