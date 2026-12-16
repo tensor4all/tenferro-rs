@@ -104,10 +104,6 @@ def _cargo_config_paths(base: Path, env: Mapping[str, str]) -> list[Path]:
     return paths
 
 
-def _target_env_name(target: str) -> str:
-    return "CARGO_TARGET_" + re.sub(r"[^A-Za-z0-9]", "_", target).upper() + "_RUSTFLAGS"
-
-
 def isa_flag_errors(
     env: Mapping[str, str], lane: str | None = None, *, root: Path | None = None
 ) -> list[str]:
@@ -136,13 +132,10 @@ def isa_flag_errors(
         for path, origin, value in reversed(sources):
             if global_override:
                 continue
-            variable = (
-                "CARGO_BUILD_RUSTFLAGS" if origin == "build.rustflags"
-                else _target_env_name(origin[len("target.") : -len(".rustflags")])
-            )
-            # Higher-priority strings replace lower-priority strings; arrays accumulate.
+            # Cargo appends env rustflags to either TOML form. Between config files,
+            # higher-priority strings replace lower-priority strings; arrays accumulate.
             if isinstance(value, str):
-                if origin in seen_strings or variable in env:
+                if origin in seen_strings:
                     continue
                 seen_strings.add(origin)
             flags = " ".join(map(str, value)) if isinstance(value, list) else str(value)

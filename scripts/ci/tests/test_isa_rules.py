@@ -267,20 +267,19 @@ class EffectiveRustflagsTests(unittest.TestCase):
             self.check({"CARGO_ENCODED_RUSTFLAGS": "-D warnings"}, config), []
         )
 
-    def test_cargo_environment_extends_arrays_but_replaces_strings(self):
+    def test_cargo_environment_extends_arrays_and_strings(self):
         for table, variable in (
             ("build", "CARGO_BUILD_RUSTFLAGS"),
             ("target.x86_64-unknown-linux-gnu", "CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS"),
         ):
-            with self.subTest(table=table):
-                env = {variable: "-D warnings"}
-                errors = self.check(env, f'[{table}]\nrustflags = ["-C", "target-cpu=native"]\n')
-                self.assertEqual(len(errors), 1)
-                self.assertTrue(errors[0].endswith(
-                    f": {table}.rustflags contains target-cpu/target-feature; "
-                    "remove the ISA override from the Cargo configuration"
-                ), errors)
-                self.assertEqual(self.check(env, f'[{table}]\nrustflags = "-C target-cpu=native"\n'), [])
+            for flags in ('["-C", "target-cpu=native"]', '"-C target-cpu=native"'):
+                with self.subTest(table=table, flags=flags):
+                    errors = self.check({variable: "-D warnings"}, f'[{table}]\nrustflags = {flags}\n')
+                    self.assertEqual(len(errors), 1)
+                    self.assertTrue(errors[0].endswith(
+                        f": {table}.rustflags contains target-cpu/target-feature; "
+                        "remove the ISA override from the Cargo configuration"
+                    ), errors)
 
     def test_config_includes_and_failures(self):
         from scripts.ci.check_build_env import isa_flag_errors
