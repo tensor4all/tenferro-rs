@@ -74,6 +74,14 @@ Unset, empty, or whitespace-only `TENFERRO_CUDA_ALLOCATOR` selects `vmm` with a
 one-warning fallback to `pool` if VMM support cannot be established. Explicit
 `TENFERRO_CUDA_ALLOCATOR=vmm` requires VMM support; unknown values are errors.
 
+To size work to the device, `engine.runtime().memory_info()?` returns a
+snapshot: `device_free_bytes` and `device_total_bytes` from `cuMemGetInfo`,
+and this runtime's `live_bytes`, `pool_used_bytes` and `pool_reserved_bytes`.
+The free figure covers the whole device, including other processes and other
+runtimes, and can change at any moment. It does not count the idle bytes this
+runtime's allocator has reserved (`pool_reserved_bytes - pool_used_bytes`),
+which this runtime can reuse.
+
 ## Provider Matrix
 
 | Provider | Status | Feature | Notes |

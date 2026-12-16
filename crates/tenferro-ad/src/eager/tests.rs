@@ -159,17 +159,24 @@ fn untracked_standard_op_results_do_not_enter_value_record_registry() {
     assert_eq!(ctx.values.lock().unwrap().len(), records_before);
 }
 
-/// tenferro-rs#2780 item 2: a tracked op registers its gradient slot and its
-/// value record under one lock acquisition, not one per map.
+/// tenferro-rs#2780 item 2 / #3145: leaf registration takes one lock
+/// acquisition, and a non-leaf tracked op takes zero registry locks (at most one
+/// lock per op overall).
 #[test]
 fn a_tracked_op_takes_one_registry_lock() {
     let ctx = EagerRuntime::new().unwrap();
     // A variable and a constant: one tracked leaf and one untracked input.
+    let before_leaf = super::eager_registry_lock_count();
     let x = ctx
         .variable_from(
             Tensor::from_vec_col_major(vec![2, 2], vec![1.0_f64, 2.0, 3.0, 4.0]).unwrap(),
         )
         .unwrap();
+    assert_eq!(
+        super::eager_registry_lock_count() - before_leaf,
+        1,
+        "one tracked leaf, one registry lock acquisition"
+    );
     let w = ctx
         .constant_from(
             Tensor::from_vec_col_major(vec![2, 2], vec![1.0_f64, 0.5, 2.0, 0.25]).unwrap(),
@@ -180,11 +187,42 @@ fn a_tracked_op_takes_one_registry_lock() {
         .with_eager_session(&mut tenferro_cpu::CpuEngine::serial(), |s| s.mul(&x, &w))
         .unwrap();
     assert!(product.tracks_grad());
+    assert!(
+        super::eager_registry_lock_count() - before <= 1,
+        "a tracked op must take at most one registry lock acquisition"
+    );
     assert_eq!(
         super::eager_registry_lock_count() - before,
-        1,
-        "one tracked result, one registry lock acquisition"
+        0,
+        "non-leaf tracked ops do not need to touch the leaf registry"
     );
+}
+
+/// tenferro-rs#3145: dead-entry pruning is amortized O(1) per leaf registration
+/// even when the live set is large and temporary leaves churn at every step.
+#[test]
+fn leaf_registry_pruning_is_amortized_constant_time() {
+    let ctx = EagerRuntime::new().unwrap();
+    let live: Vec<_> = (0..256)
+        .map(|i| {
+            ctx.variable_from(Tensor::from_vec_col_major(vec![1], vec![i as f64]).unwrap())
+                .unwrap()
+        })
+        .collect();
+    let sweeps_before = ctx.registry_prune_sweeps();
+    for step in 0..512 {
+        let temp = ctx
+            .variable_from(Tensor::from_vec_col_major(vec![1], vec![step as f64]).unwrap())
+            .unwrap();
+        drop(temp);
+    }
+    let sweeps = ctx.registry_prune_sweeps() - sweeps_before;
+    assert!(
+        (1..=4).contains(&sweeps),
+        "512 churn inserts with 256 live leaves should trigger 1..=4 O(1) sweeps, got {sweeps}"
+    );
+    assert!(ctx.values.lock().unwrap().len() <= 256 * 2 + 32);
+    drop(live);
 }
 
 #[test]

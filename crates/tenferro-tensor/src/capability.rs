@@ -13,6 +13,7 @@
 //! ```
 
 use std::fmt;
+use std::sync::OnceLock;
 
 use tenferro_core_ops::{descriptor, DTypePolicy, PrimitiveOpKind};
 
@@ -280,6 +281,108 @@ pub fn capability_entry(
         .filter(|entry| axis.is_none_or(|axis| entry.axis(axis).is_supported()))
 }
 
+const DTYPE_COUNT: usize = 7;
+const CAPABILITY_SLOTS: usize = PrimitiveOpKind::COUNT * DTYPE_COUNT;
+const MISSING_SLOT: u16 = u16::MAX;
+const STATIC_INDEX_CACHE_SLOTS: usize = 8;
+
+struct StaticCapabilityIndex {
+    entries_ptr: usize,
+    entries_len: usize,
+    backend: BackendId,
+    index: [u16; CAPABILITY_SLOTS],
+}
+
+static STATIC_INDEX_CACHE: [OnceLock<StaticCapabilityIndex>; STATIC_INDEX_CACHE_SLOTS] =
+    [const { OnceLock::new() }; STATIC_INDEX_CACHE_SLOTS];
+
+#[inline]
+const fn static_dtype_slot(dtype: DType) -> Option<usize> {
+    match dtype {
+        DType::F32 => Some(0),
+        DType::F64 => Some(1),
+        DType::I32 => Some(2),
+        DType::I64 => Some(3),
+        DType::Bool => Some(4),
+        DType::C32 => Some(5),
+        DType::C64 => Some(6),
+        DType::External(_) => None,
+    }
+}
+
+fn build_static_index(
+    entries: &'static [OperationCapability],
+    backend: BackendId,
+) -> StaticCapabilityIndex {
+    let mut index = [MISSING_SLOT; CAPABILITY_SLOTS];
+    for (i, entry) in entries.iter().enumerate() {
+        if i >= MISSING_SLOT as usize {
+            break;
+        }
+        if entry.backend == backend
+            && let Some(d) = static_dtype_slot(entry.dtype)
+        {
+            let slot = entry.op.as_index() * DTYPE_COUNT + d;
+            if index[slot] == MISSING_SLOT {
+                index[slot] = i as u16;
+            }
+        }
+    }
+    StaticCapabilityIndex {
+        entries_ptr: entries.as_ptr() as usize,
+        entries_len: entries.len(),
+        backend,
+        index,
+    }
+}
+
+/// O(1) indexed capability lookup for a `'static` backend capability table,
+/// built once per `(entries, backend)` table (`tenferro-rs#3146`).
+fn lookup_static_capability(
+    entries: &'static [OperationCapability],
+    backend: BackendId,
+    query: CapabilityQuery,
+    axis: Option<CapabilityAxis>,
+) -> Option<OperationCapability> {
+    if entries.len() >= MISSING_SLOT as usize {
+        return capability_entry(entries, backend, query, axis);
+    }
+    // An externally defined scalar has no slot in the static table, so a custom
+    // backend that declares one keeps going through the scan (#3146).
+    let Some(dtype_slot) = static_dtype_slot(query.dtype) else {
+        return capability_entry(entries, backend, query, axis);
+    };
+    let ptr = entries.as_ptr() as usize;
+    let len = entries.len();
+    for cache_slot in &STATIC_INDEX_CACHE {
+        if let Some(cached) = cache_slot.get() {
+            if cached.entries_ptr == ptr && cached.entries_len == len && cached.backend == backend {
+                let idx = cached.index[query.op.as_index() * DTYPE_COUNT + dtype_slot];
+                if idx == MISSING_SLOT {
+                    return None;
+                }
+                let entry = entries[usize::from(idx)];
+                return axis
+                    .is_none_or(|a| entry.axis(a).is_supported())
+                    .then_some(entry);
+            }
+            continue;
+        }
+        let built = cache_slot.get_or_init(|| build_static_index(entries, backend));
+        if built.entries_ptr == ptr && built.entries_len == len && built.backend == backend {
+            let idx = built.index[query.op.as_index() * DTYPE_COUNT + dtype_slot];
+            if idx == MISSING_SLOT {
+                return None;
+            }
+            let entry = entries[usize::from(idx)];
+            return axis
+                .is_none_or(|a| entry.axis(a).is_supported())
+                .then_some(entry);
+        }
+    }
+    capability_entry(entries, backend, query, axis)
+}
+
 /// Backend capability query surface.
 ///
 /// # Examples
@@ -353,7 +456,7 @@ pub trait TensorBackendCapability {
     /// ```
     #[must_use]
     fn capability(&self, query: CapabilityQuery) -> Option<OperationCapability> {
-        capability_entry(self.capabilities(), self.backend_id(), query, None)
+        lookup_static_capability(self.capabilities(), self.backend_id(), query, None)
     }
 }
 

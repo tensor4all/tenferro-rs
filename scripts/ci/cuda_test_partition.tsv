@@ -56,6 +56,7 @@ host	tenferro-ad	eager::tests::jvp_variants::jvp_dtype_rank_and_activity_are_par
 host	tenferro-ad	eager::tests::jvp_variants::jvp_fragments_live_in_the_shared_table_and_clear_with_it
 host	tenferro-ad	eager::tests::jvp_variants::jvp_graphs_differing_in_one_variant_never_share_a_fragment
 host	tenferro-ad	eager::tests::jvp_variants::jvp_per_variant_matches_the_whole_journal_path
+host	tenferro-ad	eager::tests::leaf_registry_pruning_is_amortized_constant_time
 host	tenferro-ad	eager::tests::leaf_session::a_guard_started_inside_the_callback_stays_local_to_it
 host	tenferro-ad	eager::tests::leaf_session::borrowed_eager_no_grad_guard_is_scoped_inside_backend_callback
 host	tenferro-ad	eager::tests::leaf_session::calling_thread_capture_trace_governs_a_session_callback
@@ -196,6 +197,7 @@ host	tenferro-ad	semantic_transform::tests::single_active_input_emits_only_its_o
 host	tenferro-ad	traced::semantic_transform_error_tests::missing_semantic_rule_maps_to_public_transform_error
 host	tenferro-ad	traced::semantic_transform_error_tests::unsupported_semantic_rule_maps_to_public_transform_error
 host	tenferro-ad::eager_percall_allocs	eager_vs_direct_percall_report
+host	tenferro-ad::eager_percall_allocs	tracked_eager_exp_allocates_at_most_three_times_per_op
 host	tenferro-ad::eager_percall_allocs	untracked_direct_eager_handles_enforce_into_value_uniqueness_and_grad_absence
 host	tenferro-ad::eager_percall_allocs	untracked_eager_ops_add_at_most_one_heap_allocation_over_direct
 host	tenferro-ad::integration	ad_api_naming_contract::optional_ad_apis_use_optional_suffix_without_try_aliases
@@ -1010,6 +1012,7 @@ host	tenferro-einsum::integration	sampled_einsum_ad::eager_einsum_at_and_conjuga
 host	tenferro-einsum::integration	sampled_einsum_ad::eager_einsum_at_rejects_a_mask_longer_than_the_inputs
 host	tenferro-einsum::integration	sampled_einsum_ad::forward_mode_matches_the_dense_route
 host	tenferro-einsum::integration	sampled_einsum_ad::gradients_match_the_dense_route
+host	tenferro-einsum::integration	sampled_einsum_ad::repeated_matrices_match_dense_on_new_tapes
 host	tenferro-einsum::integration	session_plan::einsum_plan_typed_execute_rejects_wrong_backend_dtype
 host	tenferro-einsum::integration	shape_constraints::explicit_nary_path_preserves_shape_constraints
 host	tenferro-einsum::integration	shape_constraints::ordered_inputs_enforce_symbolic_contracted_dimension_equality
@@ -1045,9 +1048,13 @@ host	tenferro-einsum::prelude	prelude_calls_concrete_einsum
 host	tenferro-einsum::prelude	prelude_calls_eager_einsum
 host	tenferro-einsum	sampled::exec::tests::grouped_pairs_equal_the_gather_and_gather_no_pair_rows
 host	tenferro-einsum	sampled::exec::tests::grouped_pairs_with_several_m_and_k_labels_equal_the_gather
+host	tenferro-einsum	sampled::exec::tests::packed_eager
+host	tenferro-einsum	sampled::exec::tests::packed_eager_fallbacks
 host	tenferro-einsum	sampled::exec::tests::staged_windows_equal_view_windows
 host	tenferro-einsum	sampled::jobs::tests::a_missing_chunk_head_subtraction_is_refused_before_any_write
 host	tenferro-einsum	sampled::jobs::tests::three_pairs_split_two_plus_one_at_batch_two_match_dense
+host	tenferro-einsum	sampled::packing::tests::packed_rows
+host	tenferro-einsum	sampled::packing::tests::packed_rows_reject_malformed_inputs
 host	tenferro-einsum	sampled::retention::tests::plan_execution_restores_caller_limit
 host	tenferro-einsum	sampled::retention::tests::scoped_limit_keeps_and_reuses_oversized_buffer_then_restores
 host	tenferro-einsum	sampled::retention::tests::scoped_limit_restored_on_error_and_unwind
@@ -1251,6 +1258,7 @@ host	tenferro-fft::fft_ops	symbolic_irfft_with_a_positive_resolved_extent_still_
 host	tenferro-fft::fft_ops	traced_fft_rejects_invalid_dtype_axis_and_length
 host	tenferro-fft::fft_ops	traced_tensor_fft_ext_exposes_fft
 host	tenferro-fft::prelude	prelude_calls_concrete_fft_operation
+gpu	tenferro-gpu	capability::tests::indexed_cuda_capability_lookup_matches_linear_scan_exhaustively
 gpu	tenferro-gpu	cuda::fusion::tests::a_fused_region_matches_the_host_and_prepares_once
 gpu	tenferro-gpu	cuda::dispatch::prepare_tests::interleaved_auxiliary_launches_extend_the_prepared_set
 gpu	tenferro-gpu	cuda::dispatch::reduce_tests::a_destination_that_the_plan_would_not_cover_is_refused
@@ -1611,6 +1619,7 @@ gpu	tenferro-gpu::seam_raw	uninit_output_written_on_session_stream_reads_back_un
 gpu	tenferro-gpu::seam_raw	zeroed_alloc_bytes_and_alloc_output_zero_fill_and_increment_counter
 gpu	tenferro-gpu::seam_runtime	a_prepared_comparison_runs_on_the_new_engine
 gpu	tenferro-gpu::seam_runtime	a_prepared_elementwise_program_runs_on_the_new_engine
+gpu	tenferro-gpu::seam_runtime	memory_info_reports_the_device_and_counts_a_live_allocation
 gpu	tenferro-gpu::seam_runtime	the_driver_orders_a_launch_behind_its_dependency_and_retires_it
 gpu	tenferro-gpu::seam_runtime	the_engine_reports_the_cuda_target_and_its_allocation_domain
 gpu	tenferro-gpu::seam_runtime	the_runtime_lends_and_takes_back_its_extension_caches

@@ -567,3 +567,128 @@ fn with_guard_bounds_the_workspace_it_lends_on_return_and_unwind() {
         assert_eq!(after - before, retained, "unwind, limit {limit}");
     }
 }
+
+#[cfg(feature = "ledger")]
+#[test]
+fn width_one_ops_bypass_team_coordination_while_large_ops_mint_tokens() {
+    use tenferro_tensor::{TensorAnalytic, TensorReduction, TensorStructural};
+
+    let mut pooled = CpuEngine::new(pool(4));
+    assert!(pooled.has_team());
+    let mut serial = CpuEngine::serial();
+    let _ = pooled.take_ledger_roots();
+
+    let small = Tensor::from_vec_col_major(vec![2, 2], vec![0.1_f32, 0.2, 0.3, 0.4]).unwrap();
+    let small_exp = pooled.exp_read(TensorRead::from_tensor(&small)).unwrap();
+    let small_add = pooled
+        .add_read(
+            TensorRead::from_tensor(&small),
+            TensorRead::from_tensor(&small),
+        )
+        .unwrap();
+    let small_sum = pooled
+        .reduce_sum_read(TensorRead::from_tensor(&small), &[0, 1])
+        .unwrap();
+    let small_t = pooled
+        .transpose_read(TensorRead::from_tensor(&small), &[1, 0])
+        .unwrap();
+    assert!(
+        pooled.take_ledger_roots().is_empty(),
+        "width-1 ops on f32 [2,2] must not mint any threadteam token"
+    );
+
+    assert_eq!(
+        small_exp.as_slice::<f32>().unwrap(),
+        serial
+            .exp_read(TensorRead::from_tensor(&small))
+            .unwrap()
+            .as_slice::<f32>()
+            .unwrap()
+    );
+    assert_eq!(
+        small_add.as_slice::<f32>().unwrap(),
+        serial
+            .add_read(
+                TensorRead::from_tensor(&small),
+                TensorRead::from_tensor(&small)
+            )
+            .unwrap()
+            .as_slice::<f32>()
+            .unwrap()
+    );
+    assert_eq!(
+        small_sum.as_slice::<f32>().unwrap(),
+        serial
+            .reduce_sum_read(TensorRead::from_tensor(&small), &[0, 1])
+            .unwrap()
+            .as_slice::<f32>()
+            .unwrap()
+    );
+    assert_eq!(
+        small_t.as_slice::<f32>().unwrap(),
+        serial
+            .transpose_read(TensorRead::from_tensor(&small), &[1, 0])
+            .unwrap()
+            .as_slice::<f32>()
+            .unwrap()
+    );
+
+    // Negative control: a large tensor must still acquire the team token.
+    let big = Tensor::from_vec_col_major(vec![512, 512], vec![0.25_f32; 512 * 512]).unwrap();
+    let _ = pooled.exp_read(TensorRead::from_tensor(&big)).unwrap();
+    assert!(
+        !pooled.take_ledger_roots().is_empty(),
+        "large f32 [512,512] exp_read must still mint a threadteam token"
+    );
+}
+
+#[test]
+fn may_parallelize_never_skips_a_paying_width_for_any_kernel_class() {
+    use std::num::NonZeroUsize;
+    use strided_basic::execution::KernelClass;
+    use threadteam::{width_for_by, DispatchKind};
+
+    let engine = CpuEngine::new(pool(4));
+    assert!(engine.has_team());
+    let costs = *engine.dispatch_costs();
+    let budget = NonZeroUsize::new(engine.num_threads()).unwrap();
+    let cost = |w| costs.cost(DispatchKind::Team, w);
+
+    for class in [
+        KernelClass::Copy,
+        KernelClass::Map,
+        KernelClass::Transcendental,
+        KernelClass::Reduce,
+    ] {
+        // Small sizes must be rejected without touching the team.
+        assert!(!engine.resources.may_parallelize(class, 4));
+        // Find the transition point by probing powers of two and binary search.
+        let mut hi = 1usize;
+        while !engine.resources.may_parallelize(class, hi) && hi < (1 << 24) {
+            assert_eq!(
+                width_for_by(class.estimate(hi), 1, budget, cost).get(),
+                1,
+                "{class:?} at n={hi} was skipped by may_parallelize but width_for_by > 1"
+            );
+            hi *= 2;
+        }
+        let mut lo = hi / 2;
+        while lo + 1 < hi {
+            let mid = lo + (hi - lo) / 2;
+            if engine.resources.may_parallelize(class, mid) {
+                hi = mid;
+            } else {
+                lo = mid;
+            }
+        }
+        // Right below the threshold, width_for_by must be 1.
+        assert!(!engine.resources.may_parallelize(class, lo));
+        assert_eq!(
+            width_for_by(class.estimate(lo), 1, budget, cost).get(),
+            1,
+            "{class:?} right below threshold (n={lo}) must have width 1"
+        );
+        // At the threshold, may_parallelize lets the team token decide.
+        assert!(engine.resources.may_parallelize(class, hi));
+    }
+}

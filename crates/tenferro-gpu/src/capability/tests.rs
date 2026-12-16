@@ -105,3 +105,45 @@ fn the_cpu_and_cuda_tables_cover_the_same_operations() {
         "the CUDA and CPU tables cover different operations: CUDA {cuda:?}, CPU {cpu:?}"
     );
 }
+
+#[test]
+fn indexed_cuda_capability_lookup_matches_linear_scan_exhaustively() {
+    use std::any::TypeId;
+    use tenferro_core_ops::all_primitive_descriptors;
+    use tenferro_tensor::{capability_entry, CapabilityQuery, TensorBackendCapability};
+
+    struct CudaTableBackend;
+    impl TensorBackendCapability for CudaTableBackend {
+        fn backend_id(&self) -> BackendId {
+            BackendId::Cuda
+        }
+        fn capabilities(&self) -> &'static [OperationCapability] {
+            cuda_capability_table()
+        }
+    }
+
+    let dtypes = [
+        DType::F32,
+        DType::F64,
+        DType::I32,
+        DType::I64,
+        DType::Bool,
+        DType::C32,
+        DType::C64,
+        DType::External(TypeId::of::<u8>()),
+    ];
+
+    let backend = CudaTableBackend;
+    for desc in all_primitive_descriptors() {
+        for dtype in dtypes {
+            let query = CapabilityQuery::new(desc.kind, dtype);
+            let linear = capability_entry(cuda_capability_table(), BackendId::Cuda, query, None);
+            let indexed = backend.capability(query);
+            assert_eq!(
+                indexed, linear,
+                "TensorBackendCapability::capability mismatch for CUDA ({:?}, {dtype:?})",
+                desc.kind
+            );
+        }
+    }
+}

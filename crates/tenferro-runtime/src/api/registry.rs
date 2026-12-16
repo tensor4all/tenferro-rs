@@ -1825,6 +1825,18 @@ assert_eq!(y.shape(), &[2, 2]);
             status: retained;
         }
         E32 {
+            symbols: [
+                "tenferro_gpu::cuda::CudaRuntime::memory_info"
+            ];
+            scope: "device and runtime memory snapshot on a CUDA runtime (`CudaRuntime::memory_info` returning `CudaMemoryInfo`)";
+            category: "device observability | inherent method";
+            owner_module: "tenferro_gpu::cuda::runtime";
+            reason: "accepted in #3125: a caller that splits work to fit device memory reads device-wide free and total bytes (`cuMemGetInfo`) beside this runtime's live, allocator-used and allocator-reserved bytes, through a narrow `#[non_exhaustive]` struct instead of the whole `t4a_cuda_runtime::Stats` that `CudaRuntime::stats` returns; a snapshot query, not a tensor operation of the three-layer grammar";
+            verification: "tenferro-gpu `tests/seam_runtime.rs::memory_info_reports_the_device_and_counts_a_live_allocation` (CUDA device test) and the doctests of `CudaRuntime::memory_info` and `CudaMemoryInfo`";
+            exit_condition: "kept";
+            status: retained;
+        }
+        E33 {
             symbols: ["tenferro_gpu::cuda::raw::Session::tensor_write"];
             scope: "checked device span of a borrowed `TensorWrite` for a raw CUDA session (`Session::tensor_write`)";
             category: "raw CUDA interop | borrowed destination";

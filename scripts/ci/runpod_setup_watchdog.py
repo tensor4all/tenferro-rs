@@ -28,6 +28,22 @@ def execution_started(jobs: list[dict]) -> bool:
     return False
 
 
+# The parent's hosted job that runs the archives' device-independent tests
+# beside the paid lifecycle (runpod-gpu-test.yml, device-independent-tests).
+HOST_TESTS_JOB = "Device-independent CUDA/PJRT tests"
+
+
+def host_tests_failed(jobs: list[dict]) -> str | None:
+    """Name the conclusion of a finished, unsuccessful device-independent job."""
+    for job in jobs:
+        if job.get("name") != HOST_TESTS_JOB or job.get("status") != "completed":
+            continue
+        conclusion = job.get("conclusion")
+        if conclusion not in {"success", "skipped"}:
+            return str(conclusion)
+    return None
+
+
 def watch(
     *, deadline: float, jobs: Callable[[], list[dict]], delete: Callable[[], None],
     lifetime_deadline: float,
@@ -55,6 +71,13 @@ def watch(
             # Unknown progress never extends the paid setup budget.
             print(f"::warning::Setup progress unavailable: {error}", flush=True)
             rows = []
+        failed = host_tests_failed(rows)
+        if failed:
+            # The gate is already red on this job's result. Stop billing now,
+            # but do not cancel the run: ci-gpu-gate must still publish red.
+            print(f"::error::Device-independent tests concluded {failed}; deleting pod.", flush=True)
+            delete()
+            return False
         if execution_started(rows) and not tests_started:
             tests_started = True
             print("Setup deadline disarmed: GPU tests started; lifecycle monitoring continues.", flush=True)

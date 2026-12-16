@@ -34,3 +34,52 @@ fn capability_descriptor_helpers_set_axes_and_output_dtypes() {
     assert_eq!(dot.strided_output, N);
     assert_eq!(dot.accumulation, N);
 }
+
+#[test]
+fn indexed_cpu_capability_lookup_matches_linear_scan_exhaustively() {
+    use std::any::TypeId;
+    use tenferro_core_ops::all_primitive_descriptors;
+    use tenferro_tensor::{capability_entry, CapabilityAxis, CapabilityQuery};
+
+    let dtypes = [
+        DType::F32,
+        DType::F64,
+        DType::I32,
+        DType::I64,
+        DType::Bool,
+        DType::C32,
+        DType::C64,
+        DType::External(TypeId::of::<u8>()),
+    ];
+    let axes = [
+        None,
+        Some(CapabilityAxis::OwnedResult),
+        Some(CapabilityAxis::ReadInputs),
+        Some(CapabilityAxis::WriteOutput),
+        Some(CapabilityAxis::StridedOutput),
+        Some(CapabilityAxis::Accumulation),
+    ];
+
+    let engine = CpuEngine::serial();
+    for desc in all_primitive_descriptors() {
+        for dtype in dtypes {
+            let query = CapabilityQuery::new(desc.kind, dtype);
+            let linear_none = capability_entry(CPU_CAPABILITIES, BackendId::Cpu, query, None);
+            assert_eq!(
+                engine.capability(query),
+                linear_none,
+                "CpuEngine::capability mismatch for ({:?}, {dtype:?})",
+                desc.kind
+            );
+            for axis in axes {
+                let linear = capability_entry(CPU_CAPABILITIES, BackendId::Cpu, query, axis);
+                let indexed = cpu_capability_entry(desc.kind, dtype, axis);
+                assert_eq!(
+                    indexed, linear,
+                    "cpu_capability_entry mismatch for ({:?}, {dtype:?}, {axis:?})",
+                    desc.kind
+                );
+            }
+        }
+    }
+}

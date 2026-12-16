@@ -653,6 +653,105 @@ impl std::hash::Hasher for FingerprintHasher {
 
 type FingerprintBuildHasher = std::hash::BuildHasherDefault<FingerprintHasher>;
 
+/// Minimum number of new leaf registrations between dead-entry sweeps.
+const VALUE_REGISTRY_MIN_PRUNE_INTERVAL: usize = 32;
+
+/// Weak registry of tracked eager leaves and their gradient slots.
+///
+/// Sweeping dead weak entries is paced by `inserts_until_prune` rather than
+/// `len == capacity`, so each registration is strictly amortized O(1) even when
+/// the live set sits right below the map's capacity (`tenferro-rs#3145`).
+#[derive(Debug)]
+struct ValueRegistry {
+    map: HashMap<ValueKey<StdTensorOp>, ValueRegistryEntry, FingerprintBuildHasher>,
+    inserts_until_prune: usize,
+    #[cfg(test)]
+    prune_sweeps: usize,
+}
+
+impl Default for ValueRegistry {
+    fn default() -> Self {
+        Self {
+            map: HashMap::default(),
+            inserts_until_prune: VALUE_REGISTRY_MIN_PRUNE_INTERVAL,
+            #[cfg(test)]
+            prune_sweeps: 0,
+        }
+    }
+}
+
+impl ValueRegistry {
+    fn len(&self) -> usize {
+        self.map.len()
+    }
+
+    fn get(&self, key: &ValueKey<StdTensorOp>) -> Option<&ValueRegistryEntry> {
+        self.map.get(key)
+    }
+
+    fn remove(&mut self, key: &ValueKey<StdTensorOp>) -> Option<ValueRegistryEntry> {
+        self.map.remove(key)
+    }
+
+    fn retain<F>(&mut self, f: F)
+    where
+        F: FnMut(&ValueKey<StdTensorOp>, &mut ValueRegistryEntry) -> bool,
+    {
+        self.map.retain(f);
+        self.inserts_until_prune = self.map.len().max(VALUE_REGISTRY_MIN_PRUNE_INTERVAL);
+    }
+
+    fn register(
+        &mut self,
+        key: &ValueKey<StdTensorOp>,
+        grad_slot: Option<&GradSlot>,
+        record: Option<&Arc<EagerTensorRecord>>,
+    ) {
+        let mut inserted_new = false;
+        let entry = self.map.entry(key.clone()).or_insert_with(|| {
+            inserted_new = true;
+            ValueRegistryEntry::default()
+        });
+        if let Some(slot) = grad_slot {
+            entry.grad_slot = Some(Arc::downgrade(slot));
+        }
+        if let Some(record) = record {
+            entry.record = Some(Arc::downgrade(record));
+        }
+        let is_empty = entry.record.is_none() && entry.grad_slot.is_none();
+        if is_empty {
+            self.map.remove(key);
+            return;
+        }
+        if inserted_new {
+            self.inserts_until_prune = self.inserts_until_prune.saturating_sub(1);
+            if self.inserts_until_prune == 0 {
+                self.prune_dead();
+            }
+        }
+    }
+
+    fn prune_dead(&mut self) {
+        #[cfg(test)]
+        {
+            self.prune_sweeps += 1;
+        }
+        self.map.retain(|_, entry| {
+            entry
+                .record
+                .as_ref()
+                .is_some_and(|record| record.strong_count() > 0)
+                || entry
+                    .grad_slot
+                    .as_ref()
+                    .is_some_and(|slot| slot.strong_count() > 0)
+        });
+        // Amortized O(1): after visiting `<= 2 * live + MIN` entries, do not
+        // sweep again until at least `max(live, MIN)` new entries are inserted.
+        self.inserts_until_prune = self.map.len().max(VALUE_REGISTRY_MIN_PRUNE_INTERVAL);
+    }
+}
+
 pub struct EagerRuntime {
     id: ContextId,
     /// Prepared-program runtime. Engine kinds are registered on first use;
@@ -662,9 +761,10 @@ pub struct EagerRuntime {
     /// extension-module installation).
     extension_install_lock: Mutex<()>,
     semantic_extension_rules: SemanticExtensionRuleSet,
-    /// One map for both the value record and the gradient slot of a tracked
-    /// value, so a tracked op takes one lock acquisition (#2780 item 2).
-    values: Mutex<HashMap<ValueKey<StdTensorOp>, ValueRegistryEntry, FingerprintBuildHasher>>,
+    /// One registry for both the value record and the gradient slot of tracked
+    /// leaves, so leaf registration takes one lock acquisition with amortized
+    /// O(1) dead-entry pruning (#2780 item 2, #3145).
+    values: Mutex<ValueRegistry>,
     ad_transform_cache: Arc<AdTransformCache>,
     /// S2: prepared derivative programs keyed by semantic structure, wrt input,
     /// and concrete bound input metadata. Avoids re-running freeze+AD
@@ -3406,11 +3506,7 @@ impl EagerRuntime {
     /// Every path that touches a value record or a gradient slot goes through
     /// here, so one call is one lock acquisition per tracked op
     /// (tenferro-rs#2780 item 2).
-    fn lock_values(
-        &self,
-    ) -> Result<
-        MutexGuard<'_, HashMap<ValueKey<StdTensorOp>, ValueRegistryEntry, FingerprintBuildHasher>>,
-    > {
+    fn lock_values(&self) -> Result<MutexGuard<'_, ValueRegistry>> {
         #[cfg(test)]
         count_eager_registry_lock();
         self.values.lock().map_err(|_| {
@@ -3434,7 +3530,7 @@ impl EagerRuntime {
             runtime,
             extension_install_lock: Mutex::new(()),
             semantic_extension_rules,
-            values: Mutex::new(HashMap::default()),
+            values: Mutex::new(ValueRegistry::default()),
             ad_transform_cache,
             prepared_derivative_cache: Mutex::new(PreparedDerivativeCache::default()),
             variant_table: variants::VariantTable::default(),
@@ -4016,14 +4112,7 @@ impl EagerRuntime {
         record: Option<&Arc<EagerTensorRecord>>,
     ) -> Result<()> {
         let mut values = self.lock_values()?;
-        let entry = values.entry(key.clone()).or_default();
-        if let Some(slot) = grad_slot {
-            entry.grad_slot = Some(Arc::downgrade(slot));
-        }
-        if let Some(record) = record {
-            entry.record = Some(Arc::downgrade(record));
-        }
-        prune_dead_entries(&mut values, key);
+        values.register(key, grad_slot, record);
         Ok(())
     }
 
@@ -4639,6 +4728,7 @@ fn semantic_eager_vjp_many(
                 &source,
                 &[(seed_input_index, cotangent_semantic.clone())],
                 derivative_output_index,
+                output.trace.clone(),
                 "semantic_eager_vjp",
             )?;
             Ok(Some(EagerTensor::new_result_with_semantic(
@@ -4786,6 +4876,7 @@ fn semantic_eager_jvp_optional(
         &source,
         &[(seed_input_index, tangent_semantic)],
         derivative_output_index,
+        None,
         "semantic_eager_jvp",
     )?;
 
@@ -4809,6 +4900,7 @@ fn derivative_semantic(
     source: &crate::eager::semantic::ReplayedProgram,
     seeds: &[(usize, SemanticValue)],
     derivative_output_index: usize,
+    primal_trace: Option<EagerTrace>,
     transform: &'static str,
 ) -> Result<SemanticValue> {
     let input_count = derivative_frozen.program.inputs().len();
@@ -4853,6 +4945,7 @@ fn derivative_semantic(
         Arc::clone(derivative_frozen),
         derivative_output_index,
         inputs.into_boxed_slice(),
+        primal_trace,
     ))
 }
 
@@ -5062,6 +5155,17 @@ pub(crate) struct EagerTensorRecord {
     ctx: Arc<EagerRuntime>,
 }
 
+enum StashedSemantic {
+    Leaf(semantic::LeafParts),
+    Node {
+        node: Box<semantic::SemanticNode>,
+        output_idx: u8,
+        concrete: bool,
+        trace_shares_semantic: bool,
+        saved_backup: Option<Vec<(semantic::SavedTarget, Option<RetainedValue>)>>,
+    },
+}
+
 struct EagerTensorParts {
     ctx: Arc<EagerRuntime>,
     key: ValueKey<StdTensorOp>,
@@ -5210,6 +5314,13 @@ impl EagerTensor {
         Self::new_result_with_semantic(ctx, key, tensor, requires_grad, trace, None)
     }
 
+    /// Construct a non-leaf eager operation result without allocating an outer
+    /// `Arc<RetainedValue>`, a `GradSlot` mutex, or an `EagerTensorRecord`, and
+    /// without taking the leaf registry lock (`tenferro-rs#3145`).
+    ///
+    /// Only leaves (`new_leaf_with_session`) own gradient slots in `ctx.values`;
+    /// `backward` walks reachable leaves and never looks up op results in the
+    /// registry.
     pub(crate) fn new_result_with_semantic(
         ctx: Arc<EagerRuntime>,
         key: ValueKey<StdTensorOp>,
@@ -5218,15 +5329,15 @@ impl EagerTensor {
         trace: Option<EagerTrace>,
         semantic: Option<SemanticValue>,
     ) -> Result<Self> {
-        let value = retained_record_from_tensor(tensor);
-        Self::from_parts(EagerTensorParts {
-            ctx,
+        Ok(Self {
             key,
-            requires_grad,
             trace,
             semantic,
-            value,
-            register_value: true,
+            requires_grad,
+            grad_slot: None,
+            ctx,
+            value: EagerValue::Direct(RetainedValue::from_tensor(tensor)),
+            _record: None,
         })
     }
 
@@ -5234,23 +5345,24 @@ impl EagerTensor {
     ///
     /// A structural op copies no elements, so its output shares the input's
     /// `Arc` container; only the node identity and the trace are new
-    /// (tenferro-rs#2779 item 2).
+    /// (tenferro-rs#2779 item 2, #3145).
     pub(crate) fn new_result_retained(
         ctx: Arc<EagerRuntime>,
         key: ValueKey<StdTensorOp>,
-        value: Arc<AdValueRecord>,
+        value: RetainedValue,
         requires_grad: bool,
         trace: Option<EagerTrace>,
         semantic: Option<SemanticValue>,
     ) -> Result<Self> {
-        Self::from_parts(EagerTensorParts {
-            ctx,
+        Ok(Self {
             key,
-            requires_grad,
             trace,
             semantic,
-            value,
-            register_value: true,
+            requires_grad,
+            grad_slot: None,
+            ctx,
+            value: EagerValue::Direct(value),
+            _record: None,
         })
     }
 
@@ -5262,16 +5374,7 @@ impl EagerTensor {
         trace: Option<EagerTrace>,
         semantic: Option<SemanticValue>,
     ) -> Result<Self> {
-        let value = retained_record_from_tensor(tensor);
-        Self::from_parts(EagerTensorParts {
-            ctx,
-            key,
-            requires_grad,
-            trace,
-            semantic,
-            value,
-            register_value: false,
-        })
+        Self::new_result_with_semantic(ctx, key, tensor, requires_grad, trace, semantic)
     }
 
     fn from_parts(parts: EagerTensorParts) -> Result<Self> {
@@ -5533,7 +5636,7 @@ impl EagerTensor {
         }
         let Self {
             key,
-            trace,
+            mut trace,
             semantic,
             requires_grad,
             grad_slot,
@@ -5619,7 +5722,15 @@ impl EagerTensor {
             };
         }
 
-        if semantic.as_ref().is_some_and(SemanticValue::node_is_shared) {
+        let trace_shares_semantic = match (&semantic, &trace) {
+            (Some(s), Some(t)) => t.points_to_node(s.node_arc()),
+            _ => false,
+        };
+        let self_node_refs = if trace_shares_semantic { 2 } else { 1 };
+        if semantic
+            .as_ref()
+            .is_some_and(|s| s.node_strong_count() > self_node_refs)
+        {
             return Err(IntoValueError::NotUnique(Self {
                 key,
                 trace,
@@ -5631,11 +5742,141 @@ impl EagerTensor {
                 _record: None,
             }));
         }
-        let leaf_parts = semantic.as_ref().and_then(SemanticValue::leaf_parts);
-        drop(semantic);
+        // Temporarily release the handle's own `SemanticNode` (and any residual
+        // stored inside it for this op's output) before asking `RetainedValue`
+        // for unique ownership of the backing `RetentionContainer`. If another
+        // handle (e.g. a structural view) still shares the container, restore
+        // `semantic` and `trace` cleanly on the error path.
+        let owned_semantic = if let Some(sem) = semantic {
+            if trace_shares_semantic {
+                drop(trace);
+                trace = None;
+            }
+            let (node_arc, output_idx, concrete) = sem.into_node_parts();
+            match Arc::try_unwrap(node_arc) {
+                Ok(mut node) => {
+                    let stashed_saved = match &mut node {
+                        semantic::SemanticNode::Op { saved, .. } => saved.take(),
+                        _ => None,
+                    };
+                    // Extract any leaf parts / stashed node so we can drop
+                    // the saved residuals before `try_into_tensor` while still
+                    // restoring `node` on error.
+                    match node {
+                        semantic::SemanticNode::Leaf {
+                            key: lkey,
+                            dtype,
+                            rank,
+                            owner,
+                            ..
+                        } => Some(StashedSemantic::Leaf((lkey, dtype, rank, owner))),
+                        mut other => {
+                            // Drop any `Output` saved residual clone of our own
+                            // container; remember which targets pointed to our
+                            // container so we can re-attach them on error.
+                            let saved_backup = stashed_saved.map(|sv| {
+                                let entries: Vec<_> = match sv {
+                                    semantic::NodeSavedValues::Empty => Vec::new(),
+                                    semantic::NodeSavedValues::One(a) => vec![a],
+                                    semantic::NodeSavedValues::Two([a, b]) => vec![a, b],
+                                    semantic::NodeSavedValues::Many(many) => many.into_vec(),
+                                };
+                                entries
+                                    .into_iter()
+                                    .map(|e| match e.target {
+                                        semantic::SavedTarget::Output(idx) if idx == output_idx => {
+                                            (e.target, None)
+                                        }
+                                        target => (target, Some(e.value)),
+                                    })
+                                    .collect::<Vec<_>>()
+                            });
+                            let _ = &mut other;
+                            Some(StashedSemantic::Node {
+                                node: Box::new(other),
+                                output_idx,
+                                concrete,
+                                trace_shares_semantic,
+                                saved_backup,
+                            })
+                        }
+                    }
+                }
+                Err(node_arc) => {
+                    let sem = SemanticValue::from_node(node_arc, output_idx, concrete);
+                    let restored_trace = if trace_shares_semantic {
+                        Some(EagerTrace::from_semantic(&sem))
+                    } else {
+                        trace
+                    };
+                    return Err(IntoValueError::NotUnique(Self {
+                        key,
+                        trace: restored_trace,
+                        semantic: Some(sem),
+                        requires_grad,
+                        grad_slot,
+                        ctx,
+                        value,
+                        _record: None,
+                    }));
+                }
+            }
+        } else {
+            None
+        };
         let rebuild = |value: EagerValue| {
-            let semantic =
-                leaf_parts.map(|parts| SemanticValue::leaf_from_parts(parts, value.to_arc()));
+            let (semantic, trace) = match owned_semantic {
+                None => (None, trace),
+                Some(StashedSemantic::Leaf(parts)) => (
+                    Some(SemanticValue::leaf_from_parts(parts, value.to_arc())),
+                    trace,
+                ),
+                Some(StashedSemantic::Node {
+                    mut node,
+                    output_idx,
+                    concrete,
+                    trace_shares_semantic,
+                    saved_backup,
+                }) => {
+                    if let (semantic::SemanticNode::Op { saved, .. }, Some(entries)) =
+                        (&mut *node, saved_backup)
+                    {
+                        let mut restored: Vec<semantic::NodeSavedValue> =
+                            Vec::with_capacity(entries.len());
+                        for (target, maybe_val) in entries {
+                            let val = maybe_val.unwrap_or_else(|| value.as_retained().clone());
+                            restored.push(semantic::NodeSavedValue { target, value: val });
+                        }
+                        let restored_vals = match restored.len() {
+                            0 => semantic::NodeSavedValues::Empty,
+                            1 => {
+                                let mut it = restored.into_iter();
+                                if let Some(a) = it.next() {
+                                    semantic::NodeSavedValues::One(a)
+                                } else {
+                                    semantic::NodeSavedValues::Empty
+                                }
+                            }
+                            2 => {
+                                let mut it = restored.into_iter();
+                                match (it.next(), it.next()) {
+                                    (Some(a), Some(b)) => semantic::NodeSavedValues::Two([a, b]),
+                                    _ => semantic::NodeSavedValues::Empty,
+                                }
+                            }
+                            _ => semantic::NodeSavedValues::Many(restored.into_boxed_slice()),
+                        };
+                        let _ = saved.set(restored_vals);
+                    }
+                    let sem = SemanticValue::from_node(Arc::new(*node), output_idx, concrete);
+                    let trace = if trace_shares_semantic {
+                        Some(EagerTrace::from_semantic(&sem))
+                    } else {
+                        trace
+                    };
+                    (Some(sem), trace)
+                }
+            };
             Self {
                 key,
                 trace,
@@ -6096,40 +6337,16 @@ impl EagerTensor {
     }
 }
 
-/// Drop the registry entry for `key` once neither side is alive any more, and
-/// sweep the whole map when it would otherwise grow.
-///
-/// The sweep stays amortized O(1) per insert: it runs at most once per
-/// capacity doubling, as with `insert_pruning_dead`.
-fn prune_dead_entries(
-    values: &mut HashMap<ValueKey<StdTensorOp>, ValueRegistryEntry, FingerprintBuildHasher>,
-    key: &ValueKey<StdTensorOp>,
-) {
-    if values
-        .get(key)
-        .is_some_and(|entry| entry.record.is_none() && entry.grad_slot.is_none())
-    {
-        values.remove(key);
-    }
-    if values.len() == values.capacity() {
-        values.retain(|_, entry| {
-            entry
-                .record
-                .as_ref()
-                .is_some_and(|record| record.strong_count() > 0)
-                || entry
-                    .grad_slot
-                    .as_ref()
-                    .is_some_and(|slot| slot.strong_count() > 0)
-        });
-    }
-}
-
 #[cfg(test)]
 impl EagerRuntime {
     /// Return how many semantic replays this runtime performed.
     pub(crate) fn semantic_replay_count(&self) -> usize {
         self.semantic_replays.load(Ordering::Relaxed)
+    }
+
+    /// Return how many dead-entry prune sweeps the leaf registry performed.
+    pub(crate) fn registry_prune_sweeps(&self) -> usize {
+        self.values.lock().map(|v| v.prune_sweeps).unwrap_or(0)
     }
 }
 
@@ -6148,42 +6365,82 @@ pub(crate) struct RecordedEagerOutputs {
     pub(crate) semantic_values: Vec<Option<SemanticValue>>,
 }
 
+/// Record one single-output eager operation without allocating output `Vec`s or
+/// boxed slices (`tenferro-rs#3145`).
+pub(crate) fn record_single_eager_output_in_session(
+    op: &StdTensorOp,
+    output: &Tensor,
+    inputs: &[&EagerTensor],
+    session: &mut dyn Engine,
+) -> Result<(RecordedEagerTrace, SemanticValue)> {
+    let meta = semantic::NodeOutputMeta {
+        dtype: output.dtype(),
+        shape: semantic::SmallShape::from_slice(output.shape()),
+    };
+    record_single_eager_output_inner(op, meta, inputs, Some(session))
+}
+
+/// Record one single-output structural eager operation whose output is already
+/// a retained layout handle (`tenferro-rs#2779 item 2`, `#3145`).
+pub(crate) fn record_single_eager_retained_output_in_session(
+    op: &StdTensorOp,
+    layout: &TensorLayout<DynRank>,
+    dtype: DType,
+    inputs: &[&EagerTensor],
+    session: &mut dyn Engine,
+) -> Result<(RecordedEagerTrace, SemanticValue)> {
+    let meta = semantic::NodeOutputMeta {
+        dtype,
+        shape: semantic::SmallShape::from_slice(layout.shape()),
+    };
+    record_single_eager_output_inner(op, meta, inputs, Some(session))
+}
+
+fn record_single_eager_output_inner(
+    op: &StdTensorOp,
+    output_meta: semantic::NodeOutputMeta,
+    inputs: &[&EagerTensor],
+    session: Option<&mut dyn Engine>,
+) -> Result<(RecordedEagerTrace, SemanticValue)> {
+    let semantic_inputs = record_semantic_eager_inputs(op, inputs, session)?;
+    let semantic = SemanticValue::op_with_meta(
+        op.clone(),
+        semantic_inputs,
+        semantic::OpOutputMeta::One(output_meta),
+        false,
+    );
+    let requires_grad =
+        eager_grad_recording_enabled() && inputs.iter().any(|input| input.requires_grad);
+    let trace = RecordedEagerTrace {
+        key: eager_val_key(),
+        trace: Some(EagerTrace::from_semantic(&semantic)),
+        requires_grad,
+    };
+    Ok((trace, semantic))
+}
+
 pub(crate) fn record_eager_outputs_in_session(
     op: &StdTensorOp,
     outputs: &[&Tensor],
     inputs: &[&EagerTensor],
     session: &mut dyn Engine,
 ) -> Result<RecordedEagerOutputs> {
-    let meta = outputs
-        .iter()
-        .map(|output| semantic::NodeOutputMeta {
-            dtype: output.dtype(),
-            shape: output.shape().into(),
+    let meta = if outputs.len() == 1 {
+        semantic::OpOutputMeta::One(semantic::NodeOutputMeta {
+            dtype: outputs[0].dtype(),
+            shape: semantic::SmallShape::from_slice(outputs[0].shape()),
         })
-        .collect::<Box<[_]>>();
-    record_eager_outputs_inner(op, meta, inputs, Some(session))
-}
-
-/// Record one eager operation whose outputs are already retained handles.
-///
-/// A structural op copies no elements, so its output is an `Arc` over the same
-/// container as its input; only the output metadata has to be derived from the
-/// handle (tenferro-rs#2779 item 2).
-pub(crate) fn record_eager_retained_outputs_in_session(
-    op: &StdTensorOp,
-    outputs: &[&TensorLayout<DynRank>],
-    dtypes: &[DType],
-    inputs: &[&EagerTensor],
-    session: &mut dyn Engine,
-) -> Result<RecordedEagerOutputs> {
-    let meta = outputs
-        .iter()
-        .zip(dtypes)
-        .map(|(layout, dtype)| semantic::NodeOutputMeta {
-            dtype: *dtype,
-            shape: layout.shape().into(),
-        })
-        .collect::<Box<[_]>>();
+    } else {
+        semantic::OpOutputMeta::Many(
+            outputs
+                .iter()
+                .map(|output| semantic::NodeOutputMeta {
+                    dtype: output.dtype(),
+                    shape: semantic::SmallShape::from_slice(output.shape()),
+                })
+                .collect::<Box<[_]>>(),
+        )
+    };
     record_eager_outputs_inner(op, meta, inputs, Some(session))
 }
 
@@ -6196,126 +6453,126 @@ pub(crate) fn record_eager_retained_outputs_in_session(
 /// (tenferro-rs#2780 item 4).
 fn record_eager_outputs_inner(
     op: &StdTensorOp,
-    output_meta: Box<[semantic::NodeOutputMeta]>,
+    output_meta: semantic::OpOutputMeta,
     inputs: &[&EagerTensor],
     session: Option<&mut dyn Engine>,
 ) -> Result<RecordedEagerOutputs> {
     let output_count = output_meta.len();
     let semantic_inputs = record_semantic_eager_inputs(op, inputs, session)?;
-    // One node, one output per caller-supplied metadata entry. Its metadata is
-    // the boxed slice the caller built, so no per-output `TensorMeta` and no
-    // rebuild of the shape from symbolic extents (#2780 item 4).
     let node = SemanticValue::op_with_meta(op.clone(), semantic_inputs, output_meta, false);
+    let residual_trace = EagerTrace::from_semantic(&node);
+    let requires_grad =
+        eager_grad_recording_enabled() && inputs.iter().any(|input| input.requires_grad);
     let semantic_values = (0..output_count)
         .map(|index| Some(node.at_output(index as u8)))
         .collect();
-    record_eager_outputs_from_meta(output_count, semantic_values, inputs)
+    let traces = (0..output_count)
+        .map(|_| RecordedEagerTrace {
+            key: eager_val_key(),
+            trace: Some(residual_trace.clone()),
+            requires_grad,
+        })
+        .collect();
+    Ok(RecordedEagerOutputs {
+        traces,
+        semantic_values,
+    })
 }
 
-/// Build the recorded input values of one eager operation: the semantic value
-/// each input already carries, plus a materialized constant leaf for an
-/// untracked input that lost its implicit one.
+/// Resolve one input's recorded semantic value in a single pass: reuse its
+/// existing semantic node (or bind an untracked constant leaf), apply any
+/// eager dtype-promotion cast node, and exactify symbolic extents for
+/// `Concatenate` (`tenferro-rs#3145`).
+#[inline]
+fn resolve_one_semantic_input(
+    input: &EagerTensor,
+    index: usize,
+    promotion_plan: &crate::eager_exec::EagerInputPromotionPlan,
+    is_concatenate: bool,
+) -> SemanticValue {
+    let semantic = match &input.semantic {
+        Some(semantic) => semantic.clone(),
+        None => {
+            // An untracked input of a tracked op is a constant leaf, and eager
+            // values are immutable, so the leaf shares the input's retained
+            // container instead of copying it (tenferro-rs#2779 item 3).
+            let data = input.retained_record_arc();
+            SemanticValue::leaf(next_input_key(), data.dtype(), data.shape().len(), data)
+        }
+    };
+    let from = input.dtype();
+    let target = promotion_plan.target_dtype(index, from);
+    let semantic = if from == target {
+        semantic
+    } else {
+        let concrete = semantic.is_concrete_shape();
+        SemanticValue::op_with_meta(
+            StdTensorOp::Convert { from, to: target },
+            semantic::SemanticInputs::One([semantic]),
+            semantic::OpOutputMeta::One(semantic::NodeOutputMeta {
+                dtype: target,
+                shape: semantic::SmallShape::from_slice(input.shape()),
+            }),
+            concrete,
+        )
+    };
+    if is_concatenate && !semantic.is_concrete_shape() {
+        let to_shape: Vec<DimExpr> = input
+            .shape()
+            .iter()
+            .map(|&size| DimExpr::Const(size))
+            .collect();
+        SemanticValue::op_with_meta(
+            StdTensorOp::Reshape { to_shape },
+            semantic::SemanticInputs::One([semantic]),
+            semantic::OpOutputMeta::One(semantic::NodeOutputMeta {
+                // The operand after dtype promotion, not before.
+                dtype: target,
+                shape: semantic::SmallShape::from_slice(input.shape()),
+            }),
+            true,
+        )
+    } else {
+        semantic
+    }
+}
+
+/// Build the recorded input values of one eager operation in a single pass:
+/// arity 1 and 2 stay completely inline with zero heap allocations
+/// (`tenferro-rs#3145`).
 fn record_semantic_eager_inputs(
     op: &StdTensorOp,
     inputs: &[&EagerTensor],
     // Kept in the signature: recording is engine-free now, but the eager
     // recording entry points pass the session the kernel ran on.
     _session: Option<&mut dyn Engine>,
-) -> Result<Box<[SemanticValue]>> {
-    // Bind a constant semantic leaf for any untracked input that lost its
-    // implicit semantic value on the active-edge fast path. This keeps
-    // "untracked constant feeds tracked AD" working (PyTorch-style: untracked
-    // = constant leaf, no gradient flows to it) without re-recording every
-    // untracked op at creation time, and without materializing the constant
-    // (tenferro-rs#2779 item 3).
-    let mut owned_constants = Vec::<SemanticValue>::new();
-    for input in inputs {
-        if input.semantic.is_none() {
-            // An untracked input of a tracked op is a constant leaf, and eager
-            // values are immutable, so the leaf shares the input's retained
-            // container instead of copying it (tenferro-rs#2779 item 3). A
-            // constant never needs to be materialized: the kernel reads the
-            // input in place and `backward` replays the same container.
-            let data = input.retained_record_arc();
-            owned_constants.push(SemanticValue::leaf(
-                next_input_key(),
-                data.dtype(),
-                data.shape().len(),
-                data,
-            ));
-        }
-    }
-    let mut constants = owned_constants.into_iter();
-    let semantic_inputs: Vec<SemanticValue> = inputs
-        .iter()
-        .map(|input| {
-            input
-                .semantic
-                .clone()
-                .unwrap_or_else(|| constants.next().expect("materialized constant"))
-        })
-        .collect();
+) -> Result<semantic::SemanticInputs> {
     let promotion_plan =
         eager_input_promotion_plan(op, inputs.len(), |index| inputs[index].dtype());
-    // Mirror eager execution in the record only. The concrete tensors have
-    // already been promoted at the execution boundary, so these casts add
-    // semantic nodes without an eager copy or backend kernel.
-    let semantic_inputs: Vec<SemanticValue> = semantic_inputs
-        .into_iter()
-        .enumerate()
-        .map(|(index, semantic)| {
-            let from = inputs[index].dtype();
-            let target = promotion_plan.target_dtype(index, from);
-            if from == target {
-                semantic
-            } else {
-                let concrete = semantic.is_concrete_shape();
-                SemanticValue::op_with_meta(
-                    StdTensorOp::Convert { from, to: target },
-                    vec![semantic].into_boxed_slice(),
-                    Box::new([semantic::NodeOutputMeta {
-                        dtype: target,
-                        shape: inputs[index].shape().into(),
-                    }]),
-                    concrete,
-                )
-            }
-        })
-        .collect();
-    // `Concatenate` needs runtime-extent inputs: its recorded inputs carry
-    // symbolic extents, so the semantic value is exactified to the concrete
-    // eager shape unless it is already concretely shaped.
-    let semantic_inputs: Vec<SemanticValue> = if matches!(op, StdTensorOp::Concatenate { .. }) {
-        semantic_inputs
-            .into_iter()
-            .zip(inputs)
-            .enumerate()
-            .map(|(index, (semantic, input))| {
-                if semantic.is_concrete_shape() {
-                    semantic
-                } else {
-                    let to_shape: Vec<DimExpr> = input
-                        .shape()
-                        .iter()
-                        .map(|&size| DimExpr::Const(size))
-                        .collect();
-                    SemanticValue::op_with_meta(
-                        StdTensorOp::Reshape { to_shape },
-                        vec![semantic].into_boxed_slice(),
-                        Box::new([semantic::NodeOutputMeta {
-                            // The operand after dtype promotion, not before.
-                            dtype: promotion_plan.target_dtype(index, input.dtype()),
-                            shape: input.shape().into(),
-                        }]),
-                        true,
-                    )
-                }
-            })
-            .collect()
-    } else {
-        semantic_inputs
-    };
-    Ok(semantic_inputs.into_boxed_slice())
+    let is_concatenate = matches!(op, StdTensorOp::Concatenate { .. });
+    Ok(match inputs {
+        [] => semantic::SemanticInputs::Empty,
+        [a] => semantic::SemanticInputs::One([resolve_one_semantic_input(
+            a,
+            0,
+            &promotion_plan,
+            is_concatenate,
+        )]),
+        [a, b] => semantic::SemanticInputs::Two([
+            resolve_one_semantic_input(a, 0, &promotion_plan, is_concatenate),
+            resolve_one_semantic_input(b, 1, &promotion_plan, is_concatenate),
+        ]),
+        _ => {
+            let collected: Box<[SemanticValue]> = inputs
+                .iter()
+                .enumerate()
+                .map(|(index, input)| {
+                    resolve_one_semantic_input(input, index, &promotion_plan, is_concatenate)
+                })
+                .collect();
+            semantic::SemanticInputs::Many(collected)
+        }
+    })
 }
 
 #[cfg(test)]
@@ -6399,6 +6656,7 @@ fn record_semantic_eager_graph_outputs(
         .collect()
 }
 
+#[cfg(test)]
 fn record_eager_outputs_from_meta(
     output_count: usize,
     semantic_values: Vec<Option<SemanticValue>>,
@@ -6412,7 +6670,7 @@ fn record_eager_outputs_from_meta(
     }
     let requires_grad =
         eager_grad_recording_enabled() && inputs.iter().any(|input| input.requires_grad);
-    let residual_trace = EagerTrace::new(inputs);
+    let residual_trace = EagerTrace::new_detached(inputs);
     let traces = (0..output_count)
         .map(|_| RecordedEagerTrace {
             key: eager_val_key(),
