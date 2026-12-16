@@ -1423,12 +1423,16 @@ jobs:
   fork-pr-verdict:
     # CI_gpu.yml's fork gate (scripts/ci/fork_gpu_gate.py) matches this exact
     # name, which only a passed, approved run for this PR head can carry.
-    name: "Fork PR GPU verdict #${{ needs.authorize.outputs.pr_number }} @ ${{ needs.authorize.outputs.target_head_sha }}"
+    # Guard the name on fork_pr: on runs that are not fork PRs authorize
+    # publishes no PR/head outputs, and an unguarded template would render
+    # literally in the job list.
+    name: "${{ needs.authorize.outputs.fork_pr == 'true' && format('Fork PR GPU verdict #{0} @ {1}', needs.authorize.outputs.pr_number, needs.authorize.outputs.target_head_sha) || 'Fork PR GPU verdict (not a fork PR)' }}"
     needs: [authorize, ci-gpu-gate]
     if: >-
       always() &&
       !cancelled() &&
       (github.event_name == 'workflow_dispatch' || github.event_name == 'workflow_run') &&
+      needs.authorize.result == 'success' &&
       needs.authorize.outputs.fork_pr == 'true' &&
       needs.ci-gpu-gate.result == 'success'
     runs-on: ubuntu-24.04

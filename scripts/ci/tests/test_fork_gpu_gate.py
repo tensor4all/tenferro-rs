@@ -337,11 +337,20 @@ class WorkflowWiringTests(unittest.TestCase):
 
     def test_the_verdict_job_name_matches_the_helper(self) -> None:
         workflow = (ROOT / ".github/workflows/runpod-gpu-test.yml").read_text()
-        expected = verdict_job_name(
-            "${{ needs.authorize.outputs.pr_number }}",  # type: ignore[arg-type]
-            "${{ needs.authorize.outputs.target_head_sha }}",
+        expected = verdict_job_name("{0}", "{1}")  # type: ignore[arg-type]
+        self.assertIn(
+            '    name: "${{ needs.authorize.outputs.fork_pr == \'true\' && '
+            f"format('{expected}', needs.authorize.outputs.pr_number, "
+            "needs.authorize.outputs.target_head_sha) || "
+            "'Fork PR GPU verdict (not a fork PR)' }}\"\n",
+            workflow,
         )
-        self.assertIn(f'    name: "{expected}"\n', workflow)
+
+    def test_the_verdict_job_name_never_renders_an_unguarded_template(self) -> None:
+        workflow = (ROOT / ".github/workflows/runpod-gpu-test.yml").read_text()
+        job = workflow.split("\n  fork-pr-verdict:\n", 1)[1].split("\n    needs:", 1)[0]
+        self.assertNotIn("#${{", job)
+        self.assertIn("needs.authorize.result == 'success'", workflow.split("\n  fork-pr-verdict:\n", 1)[1])
 
     def test_the_gate_reads_the_helper_from_the_base_revision(self) -> None:
         workflow = (ROOT / ".github/workflows/CI_gpu.yml").read_text()
