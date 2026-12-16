@@ -330,4 +330,4 @@ fn apply_elementwise_op<B: Engine + ?Sized>(
 }
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;
