@@ -82,6 +82,46 @@ runtimes, and can change at any moment. It does not count the idle bytes this
 runtime's allocator has reserved (`pool_reserved_bytes - pool_used_bytes`),
 which this runtime can reuse.
 
+### Sharing a device, or alternating with torch
+
+tenferro and torch each keep the device memory they free cached for their own
+reuse, whether they share one process or run in two. When they take turns on
+one GPU, hand the cache back before the other library's turn, in both
+directions:
+
+- After tenferro's work, drop the tensors that are no longer needed and call
+  `engine.runtime().trim_pool(0)?`, tenferro's counterpart of
+  `torch.cuda.empty_cache()`.
+- After torch's work, call `torch.cuda.empty_cache()`, so that tenferro can use
+  the memory torch cached.
+
+[artensor](https://github.com/Fanerst/artensor)'s tenferro backend does the
+first step in `Backend.empty_cache()`, exposed in Python as
+`artensor.tenferro_backend.empty_cache()`; see its
+[GPU memory notes](https://github.com/Fanerst/artensor/blob/main/tenferro_backend/README.md#gpu-memory).
+
+[Measured](https://github.com/tensor4all/tenferro-rs/issues/3030#issuecomment-7700385286)
+on a 32 GB RTX 5090 with tenferro 0.14 and torch 2.14.1, on artensor's 30-qubit
+circuit benchmark in complex64 (reported measurements, not reproduced in CI):
+
+- With both steps, torch and tenferro alternated in one process for three
+  rounds in either order. Without the tenferro step, torch's second call ran
+  out of memory.
+- The trim cost tenferro about 0.04 s per call: 0.63 s instead of 0.59 s, most
+  of it spent mapping memory again on the next call. The trim itself took about
+  33 ms for 6 GiB.
+- `TENFERRO_CUDA_ALLOCATOR=pool` is no substitute on a card this size: running
+  alone, the pool ran out of memory in one of nine calls of the same benchmark.
+
+Mapping memory again costs more on some systems. On an A100 80GB with driver
+535, the same benchmark took 2.02 s per call instead of 1.46 s with the trim
+(measured for the pull request that added this section), so measure it where a
+trim would run often.
+
+`TENFERRO_CUDA_POOL_RELEASE_MIB` sets only the `pool` allocator's idle-memory
+budget. Under `vmm` it is ignored, with one warning per process when a runtime
+opens with it set.
+
 ## Provider Matrix
 
 | Provider | Status | Feature | Notes |

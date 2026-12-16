@@ -161,9 +161,10 @@ on:
   workflow_run:
     workflows: ["CI PR workspace tests"]
     # The upstream run's existence starts this workflow so `authorize` can
-    # classify the change, but the hosted archive preparation now waits for
-    # `pre-runpod-gate` (rustfmt and clippy) like the paid pod does (#2751):
-    # preparation that only feeds a failed lint is wasted work.
+    # classify the change. The hosted archive build and runtime preparation
+    # start right after authorization and overlap the rustfmt/clippy wait;
+    # only the paid lifecycle waits for `pre-runpod-gate` and for the uploaded
+    # archive, so a lint or build failure still never starts a pod.
     types: [in_progress]
 
 # GitHub delivers `in_progress` several times per upstream run (#2002: 3.0
@@ -683,12 +684,13 @@ jobs:
         uses: actions/github-script@v7
         with:
           script: |
-            // Lint is the start gate for every hosted preparation job
-            // (CUDA/PJRT archive, GPU runtime dependencies) and for the paid
-            // pod (#2751). Authorization and change classification already ran
-            // before this job; CPU/macOS, coverage, docs, and
-            // repository-review checks remain independent required merge
-            // checks, and the archive build still overlaps them.
+            // Lint is the start gate for the paid pod only. The hosted
+            // preparation jobs (CUDA/PJRT archive, GPU runtime dependencies)
+            // run beside this wait instead of after it, so the archive is
+            // usually uploaded by the time lint passes. Authorization and
+            // change classification already ran before this job; CPU/macOS,
+            // coverage, docs, and repository-review checks remain independent
+            // required merge checks, and the archive build overlaps them too.
             const required = ["rustfmt", "clippy"];
 
             const owner = context.repo.owner;
@@ -778,10 +780,13 @@ jobs:
 
   cuda-archive:
     name: CUDA/PJRT test archive
+    # Starts beside pre-runpod-gate, not after it: the archive build is the
+    # longest hosted step before the pod, and lint only decides whether a pod
+    # may start. A lint failure wastes this hosted build (Linux minutes, no
+    # paid GPU); gpu-execution still needs both this upload and the lint gate.
     needs:
       - authorize
       - runpod-contract
-      - pre-runpod-gate
     if: needs.authorize.outputs.gpu_required == 'true' && needs.authorize.outputs.local_gpu_validation != 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 60
@@ -1139,6 +1144,8 @@ jobs:
           RAYON_NUM_THREADS: "1"
           OPENBLAS_NUM_THREADS: "1"
           OMP_NUM_THREADS: "1"
+          # Per-test device-open record for the partition generator (#3166).
+          TENFERRO_DEVICE_RECORD_DIR: ${{ runner.temp }}/device-record
           ARCHIVE_KEY: ${{ needs.cuda-archive.outputs.archive_cache_key }}
         run: |
           set -euo pipefail
@@ -1147,11 +1154,23 @@ jobs:
           python3 scripts/ci/gpu_test_partition.py --kind cuda --lane host --archive-file "${CUDA_ARCHIVE}" "${provenance[@]}"
           python3 scripts/ci/gpu_test_partition.py --kind pjrt --lane host --archive-file "${PJRT_ARCHIVE}" "${provenance[@]}"
 
+      - name: Upload host-lane device-open record
+        if: always()
+        continue-on-error: true
+        timeout-minutes: 2
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          # Input of scripts/ci/gpu_partition_record.py generate (#3166).
+          name: gpu-device-record-host-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/device-record/
+          if-no-files-found: warn
+          retention-days: 30
+
   gpu-runtime:
     name: Prepare GPU execution dependencies
-    # Same reason as cuda-archive (#2751): a preparation that starts before
-    # lint can only feed a run that will never provision a pod.
-    needs: [authorize, runpod-contract, pre-runpod-gate]
+    # Hosted and unpaid like cuda-archive: it overlaps the lint wait, and only
+    # gpu-execution waits for pre-runpod-gate.
+    needs: [authorize, runpod-contract]
     if: needs.authorize.outputs.gpu_required == 'true' && needs.authorize.outputs.local_gpu_validation != 'true'
     uses: ./.github/workflows/runpod-gpu-runtime.yml
     with:
@@ -1159,6 +1178,10 @@ jobs:
 
   gpu-execution:
     name: Paid GPU lifecycle
+    # The only job that spends money starts after lint passed AND the archive
+    # was uploaded (cuda-archive success); a failed or skipped need skips it,
+    # so a failed build never provisions a pod. device-independent-tests runs
+    # beside it and is joined only by ci-gpu-gate.
     needs: [authorize, runpod-contract, pre-runpod-gate, cuda-archive, gpu-runtime]
     # The hosted lifecycle watcher cancels obsolete runs after deletion.
     # This ceiling is narrowed by every called job; the GPU runner stays read-only.
@@ -1180,6 +1203,7 @@ jobs:
       caller_event_name: ${{ github.event_name }}
       workflow_run_actor: ${{ github.event.workflow_run.actor.login || '' }}
       dispatch_actor: ${{ github.actor }}
+      prerequisites_ready: ${{ needs.runpod-contract.result == 'success' && needs.pre-runpod-gate.result == 'success' && needs.gpu-runtime.result == 'success' && needs.cuda-archive.result == 'success' }}
       archive_cache_key: ${{ needs.cuda-archive.outputs.archive_cache_key }}
       archive_artifact_name: ${{ needs.cuda-archive.outputs.archive_artifact_name }}
       runtime_artifact_prefix: ${{ needs.gpu-runtime.outputs.artifact_prefix }}

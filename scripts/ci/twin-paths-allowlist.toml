@@ -113,6 +113,18 @@ reason = "Baseline when the check entered CI (#2943): twin present on main, not 
 
 [[allow]]
 kind = "dead"
+left = "crates/tenferro-runtime/src/row_stages.rs::select_row_stages"
+issue = "#3181"
+reason = """
+Reviewed: the D4 row-stage planner (tenferro-rs#3181) lands before its caller.
+The prepared row executor's only production callers are the SoftmaxRow/NormRow
+families of #3138 M2, which do not exist on main yet; the planner and the
+executor are covered by `row_stages/tests.rs`. Delete this entry when M2 calls
+`select_row_stages` from native planning.
+"""
+
+[[allow]]
+kind = "dead"
 left = "crates/tenferro-ad/src/extension.rs::apply_eager_with_targeted_extension_session"
 reason = "Baseline when the check entered CI (#2943): no production caller on main at that time. Wire it up or remove it, then delete this entry."
 

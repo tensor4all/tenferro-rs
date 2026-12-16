@@ -1,10 +1,16 @@
 //! ExecProgram segmentation used to plan fused elementwise regions.
+//!
+//! An extension instruction is an FFI boundary unless it exposes a fusible
+//! elementwise body ([`spliceable_extension_body`]); such an instruction joins
+//! the neighbouring elementwise run and its body is spliced into the region's
+//! plan by [`build_elementwise_fusion_plan`].
 
 use std::collections::{HashMap, HashSet};
 
 use crate::exec::{
     is_ffi_instruction, is_host_instruction, ExecInstruction, ExecOp, ExecProgram, InputView,
 };
+use crate::fusible_body::spliceable_extension_body;
 use tenferro_ops::dim_expr::DimExpr;
 use tenferro_tensor::backend::{
     ElementwiseFusionInputView, ElementwiseFusionInst, ElementwiseFusionPlan,
@@ -47,7 +53,7 @@ pub(crate) fn segment_exec_program(program: &ExecProgram) -> Vec<Segment> {
             );
             segments.push(Segment::Host);
             idx += 1;
-        } else if is_ffi_instruction(inst) {
+        } else if is_ffi_instruction(inst) && spliceable_extension_body(inst).is_none() {
             flush_fused_segment(
                 program,
                 &future_uses,
@@ -375,6 +381,39 @@ pub(crate) fn build_elementwise_fusion_plan(
             input_views[input_value] =
                 ElementwiseFusionInputView::broadcast_in_dim(shape, dims.clone());
             slot_to_value.insert(inst.output_slots[0], input_value);
+            continue;
+        }
+
+        if matches!(inst.op, ExecOp::Extension(_)) {
+            // Splice the extension's fusible elementwise body (spec Section 4):
+            // its program is appended with its values renumbered into the
+            // region, and its single output takes the extension's output slot.
+            //
+            // Keep-separate check for the splice: folding never drops a value a
+            // later consumer needs, because `build_fused_segment` makes every
+            // slot produced in the region and read at or after its end (AD
+            // residuals and backward reads included, since this runs on the
+            // post-AD execution program) or returned by the program a region
+            // output. Only the body's internal values, which nothing outside
+            // the extension can name, stay unmaterialized.
+            let body = spliceable_extension_body(inst)?;
+            let mut body_values = inst
+                .input_slots
+                .iter()
+                .map(|slot| slot_to_value.get(slot).copied())
+                .collect::<Option<Vec<_>>>()?;
+            for body_inst in body.ops() {
+                let inputs = body_inst
+                    .inputs()
+                    .iter()
+                    .map(|&value| body_values.get(value).copied())
+                    .collect::<Option<Vec<_>>>()?;
+                ops.push(ElementwiseFusionInst::new(body_inst.op(), inputs));
+                body_values.push(next_value);
+                next_value += 1;
+            }
+            let output = *body_values.get(*body.outputs().first()?)?;
+            slot_to_value.insert(inst.output_slots[0], output);
             continue;
         }
 

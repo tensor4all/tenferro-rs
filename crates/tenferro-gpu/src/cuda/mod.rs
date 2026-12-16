@@ -21,6 +21,7 @@
 //! ```
 
 pub(crate) mod device;
+mod device_record;
 pub(crate) mod identity;
 
 /// The `cudarc` crate tenferro-gpu is built against (issue #1940).

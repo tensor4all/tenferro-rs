@@ -389,8 +389,8 @@ Use `.github/pull_request_template.md` and include:
 - `REPOSITORY_RULES.md` side-review outcome;
 - residual risks and design-gated follow-ups.
 
-Use `gh pr create` for PRs to `main`. After creating the PR, enable auto-merge
-with a non-squash method:
+Use `gh pr create` for PRs to `main`. Auto-merge is not armed at creation; it
+is armed only after a verdict at the current head, with a non-squash method:
 
 ```bash
 gh pr merge --auto --merge --delete-branch

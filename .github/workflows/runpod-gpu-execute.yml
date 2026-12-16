@@ -1,7 +1,9 @@
 name: RunPod paid GPU lifecycle
 
-# Called only after the trusted parent authorizes, validates lint and prepares
-# immutable artifacts. Keep this lock until cleanup finishes, not just startup.
+# Called only after the trusted parent authorizes, validates lint and uploads
+# immutable artifacts; `prerequisites_ready` restates that and is checked
+# before anything is provisioned. Keep this lock until cleanup finishes, not
+# just startup.
 on:
   workflow_call:
     inputs:
@@ -44,6 +46,15 @@ on:
           for `workflow_dispatch` maintainer re-checks
         type: string
         default: ""
+      prerequisites_ready:
+        description: >-
+          `true` only when the parent's lint gate, request contract, GPU
+          runtime preparation and CUDA/PJRT archive upload all succeeded.
+          Anything else (including the default of a caller that passed no
+          `with:`) skips every paid step, so a failed or unfinished archive
+          build never provisions a pod
+        type: boolean
+        default: false
       archive_cache_key:
         type: string
         required: true
@@ -154,13 +165,24 @@ jobs:
           TARGET_HEAD_SHA: ${{ inputs.target_head_sha }}
           TARGET_BASE_SHA: ${{ inputs.target_base_sha }}
           TESTED_REF: ${{ inputs.tenferro_ref }}
+          # CONTRACT: read under `set -u`; test_runpod_cost_contracts.py sets it.
+          PREREQUISITES_READY: ${{ inputs.prerequisites_ready }}
         run: |
           set -euo pipefail
           # Job-level `if`s in a called workflow do not see the caller's inputs
           # (measured: a labelled PR still provisioned while its caller job was
           # skipped, and a skipped caller never passes `with:`), so the decision
           # is computed here and applied to the paid steps. Missing information
-          # defaults to running the paid path, which keeps validation fail-safe.
+          # about the PR defaults to running the paid path, which keeps
+          # validation fail-safe; missing or failed prerequisites do not: the
+          # pod has nothing to run without the uploaded archive, and the parent
+          # gate is already red for the failed job.
+          if [ "${PREREQUISITES_READY}" != "true" ]; then
+            echo "run_paid_path=false" >> "${GITHUB_OUTPUT}"
+            echo "decision=skip" >> "${GITHUB_OUTPUT}"
+            echo "Lint, contract, runtime or archive upload did not succeed (prerequisites_ready=${PREREQUISITES_READY:-missing}): skipping every paid step."
+            exit 0
+          fi
           if [ "${PR_NUMBER}" = "0" ]; then
             echo "run_paid_path=true" >> "${GITHUB_OUTPUT}"
             echo "decision=run" >> "${GITHUB_OUTPUT}"
@@ -933,6 +955,8 @@ jobs:
           # first process compile and the rest read the cubins back.
           TENFERRO_CUDA_ARTIFACT_CACHE: ${{ runner.temp }}/t4a-cuda-artifacts
           ARCHIVE_KEY: ${{ inputs.archive_artifact_name }}
+          # Per-test device-open record for the partition generator (#3166).
+          TENFERRO_DEVICE_RECORD_DIR: ${{ runner.temp }}/device-record
         run: |
           set -euo pipefail
           python3 scripts/ci/gpu_test_partition.py --kind cuda --lane gpu \
@@ -954,6 +978,7 @@ jobs:
         working-directory: tenferro-rs
         env:
           NEXTEST_TEST_THREADS: "1"
+          TENFERRO_DEVICE_RECORD_DIR: ${{ runner.temp }}/device-record
         run: |
           set -euo pipefail
           if [ ! -f "${PJRT_ARCHIVE}" ]; then
@@ -1008,6 +1033,18 @@ jobs:
               --archive-file "${PJRT_ARCHIVE}" \
               --archive-key "${{ inputs.archive_artifact_name }}" --checkout-revision "$(git rev-parse HEAD 2>/dev/null || echo unknown)" \
               --workspace-remap "${GITHUB_WORKSPACE}/tenferro-rs"
+
+      - name: Upload GPU-lane device-open record
+        if: always()
+        continue-on-error: true
+        timeout-minutes: 2
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          # Input of scripts/ci/gpu_partition_record.py generate (#3166).
+          name: gpu-device-record-gpu-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/device-record/
+          if-no-files-found: warn
+          retention-days: 30
 
       - name: GPU test complete
         run: echo "RUNPOD_TENFERRO_GPU_TEST_OK"

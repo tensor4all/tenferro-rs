@@ -172,11 +172,51 @@ tests for CUDA-feature coverage. The paid node executes only the audited single-
 partition, the CUDA tutorial, and the CUDA-plugin PJRT E2E cases.
 
 `scripts/ci/{cuda,pjrt}_test_partition.tsv` records exact binary/test identities.
-`gpu_test_partition.py` checks the real nextest inventory for exhaustive,
-disjoint membership before selecting a lane. New, removed, or renamed tests
-fail until their bodies and helper calls are audited and the inventory updated;
-CUDA names, feature gates, and `#[ignore]` alone are not classifications. Host
-execution also catches an existing host test acquiring a device dependency.
+The tables are generated, not hand-edited (#3166). Every attempt to open a
+device (`tenferro-gpu`'s `CudaRuntime` constructors, `tenferro-xla`'s PJRT client)
+appends `kind ordinal binary-id test-name` to the file named by
+`TENFERRO_DEVICE_OPEN_RECORD`; nextest names the test in `NEXTEST_BINARY_ID` and
+`NEXTEST_TEST_NAME`, one test per process. With `TENFERRO_DEVICE_RECORD_DIR` set,
+`gpu_test_partition.py` writes the inventory and points the hook at
+`<kind>-<lane>-opens.tsv`; both lanes do this in CI (the hosted host lane records
+a CUDA test that reaches the open hook even if it then skips) and upload the directory as
+`gpu-device-record-{host,gpu}-<run>-<attempt>`; `local_gpu_gate.py run` leaves
+the same record under `target/local-gpu-gate/device-record/<sha>/`, so a head
+validated on a local A100 is recorded too. `gpu_partition_record.py generate
+--record-dir <both artifacts> --kind <kind> [--write]` rebuilds the table: opened
+one device -> `gpu`, two or more -> `two-gpu`, none -> `host`, with the hand-kept
+exceptions of `gpu_partition_exceptions.tsv` (lanes that are not run, and `gpu`
+pins for tests that need a CUDA library the hosted runner lacks). Neither recording
+lane runs `two-gpu` tests, so regeneration preserves an inventoried `two-gpu` row
+with no recorded opens. The generator prints both surprises (a `host` test that
+opened a device or a `gpu` test that never did) and routine changes by name. The
+regeneration PR puts routine changes in a collapsed section. CUDA names, feature
+gates and `#[ignore]` are never classifications.
+
+`gpu_test_partition.py` overlays the current exceptions on the generated table,
+so new pins take effect before regeneration. It reconciles that partition with
+the real inventory before selecting a lane: an unlisted, unpinned test runs in
+the `gpu` lane so that run records it; a listed test the archive lacks is dropped,
+and both are GitHub warnings naming the test, not failures, so a stale table no
+longer stops every PR's gate. An empty or inconsistent inventory, an unknown lane
+or a duplicate row still fail. Host execution also catches an existing host test
+acquiring a CUDA device dependency if it reaches the CUDA open hook. The host
+lane does not set `TENFERRO_PJRT_PLUGIN`; a PJRT test that skips before loading
+the plugin never reaches the PJRT hook, so the record cannot flag it as a host
+test that needs a device.
+
+The regeneration runs on `main` (`.github/workflows/gpu-partition-regen.yml`,
+`gpu_partition_regen.py`): after each push it finds the merged PR, the newest
+successful GPU run of its head that uploaded both lanes' records in its successful
+attempt, runs `generate --write` for both kinds and keeps one PR
+(`ci/gpu-partition-regen`, force-pushed from the triggering `main` commit) with
+the table change and the surprises in its body. The
+record's inventory is the tested tree's (`source-tree.txt`, written next to it):
+when that tree is `main`'s the table is rebuilt exactly, otherwise `--keep-absent`
+keeps the rows the run did not see, so a PR merged in between keeps its rows until
+an exact run drops stale ones. A PR validated only by the local A100 gate leaves
+its record on that host and regenerates nothing. The hand-kept table is kept, not
+replaced by the record: the hosted host lane must know its tests before any GPU run.
 Both the inventory failure and the job log name the archive content key and the
 checkout revision the binaries came from, so a red job is attributable instead
 of being read as a foreign-archive reuse (#2390). The archive key already
