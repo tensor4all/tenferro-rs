@@ -82,6 +82,7 @@ mod metadata;
 pub mod prelude;
 mod prepare_counters;
 pub mod program;
+mod row_stages;
 pub mod runtime;
 mod runtime_identity;
 #[doc(hidden)]
