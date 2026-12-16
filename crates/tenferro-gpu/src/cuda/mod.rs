@@ -136,7 +136,8 @@ pub use publication::{
     SourcePublication,
 };
 pub use runtime::{
-    CudaRuntime, CudaRuntimeIdentity, PinnedStagingStats, DEFAULT_PINNED_STAGING_LIMIT_BYTES,
+    CudaMemoryInfo, CudaRuntime, CudaRuntimeIdentity, PinnedStagingStats,
+    DEFAULT_PINNED_STAGING_LIMIT_BYTES,
 };
 pub use tiled_route::TILED_MAX_SHARED_BYTES;
 pub use transfer::{download_pending, download_tensor, upload_pending, upload_tensor};

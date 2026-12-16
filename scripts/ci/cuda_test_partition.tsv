@@ -1372,12 +1372,14 @@ gpu	tenferro-gpu	cuda::raw::tests::device_scratch_above_the_pending_host_budget_
 host	tenferro-gpu	cuda::runtime::tests::a_directory_that_cannot_be_created_falls_back_to_memory
 host	tenferro-gpu	cuda::runtime::tests::a_non_utf8_override_names_a_directory_rather_than_the_default
 host	tenferro-gpu	cuda::runtime::tests::a_warning_to_a_closed_stderr_is_dropped_not_a_panic
+host	tenferro-gpu	cuda::runtime::tests::an_explicit_budget_under_vmm_warns_once_and_nowhere_else
 host	tenferro-gpu	cuda::runtime::tests::an_open_applies_the_environment_bound_to_the_runtime_cache
 host	tenferro-gpu	cuda::runtime::tests::raw_scope_reentrancy_guard_fails_fast_and_clears_on_drop_and_panic
 host	tenferro-gpu	cuda::runtime::tests::the_default_budget_is_ninety_percent_of_the_device_without_a_clamp
 host	tenferro-gpu	cuda::runtime::tests::the_environment_names_the_persistent_artifact_directory
 host	tenferro-gpu	cuda::runtime::tests::the_environment_overrides_the_budget_in_mib
 host	tenferro-gpu	cuda::runtime::tests::the_environment_sets_the_artifact_directory_bound_in_mib
+host	tenferro-gpu	cuda::runtime::tests::the_ignored_budget_warning_names_the_value_and_the_allocator_that_honours_it
 host	tenferro-gpu	cuda::runtime::tests::the_persistent_artifact_directory_is_bounded_by_default
 host	tenferro-gpu	cuda::runtime::tests::unset_selects_the_per_user_cache_directory
 host	tenferro-gpu	cuda::structural::activation::tests::every_plan_equals_the_cpu_reference_exactly_on_fixed_inputs
@@ -1667,6 +1669,7 @@ gpu	tenferro-gpu::seam_raw	uninit_output_written_on_session_stream_reads_back_un
 gpu	tenferro-gpu::seam_raw	zeroed_alloc_bytes_and_alloc_output_zero_fill_and_increment_counter
 gpu	tenferro-gpu::seam_runtime	a_prepared_comparison_runs_on_the_new_engine
 gpu	tenferro-gpu::seam_runtime	a_prepared_elementwise_program_runs_on_the_new_engine
+gpu	tenferro-gpu::seam_runtime	memory_info_reports_the_device_and_counts_a_live_allocation
 gpu	tenferro-gpu::seam_runtime	the_driver_orders_a_launch_behind_its_dependency_and_retires_it
 gpu	tenferro-gpu::seam_runtime	the_engine_reports_the_cuda_target_and_its_allocation_domain
 gpu	tenferro-gpu::seam_runtime	the_runtime_lends_and_takes_back_its_extension_caches

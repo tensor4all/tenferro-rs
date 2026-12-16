@@ -359,11 +359,16 @@ with `CARGO_PROFILE_DEV_DEBUG=1` or `CARGO_PROFILE_TEST_DEBUG=1`.
 - Batched remediation PRs follow
   `ai/contribution-workflows/repository-remediation.md`: one PR after all local
   fixes and verification, coherent commits, non-squash merge.
-- For ordinary PRs (not `develop`), enable auto-merge after creation:
-  `gh pr merge --auto --squash --delete-branch`
-- For a `develop` PR, enable auto-merge with a merge commit instead, once the
-  maintainer has asked for the batch to land: `gh pr merge --auto --merge
-  --delete-branch`
+- The PR body has a `## Verification` section listing the command run and its
+  output, and a model line in the canonical form `Model: <provider>/<model>`
+  (for example `Model: anthropic/claude-opus-4-5`); the cross-provider review
+  rule reads the provider from that line.
+- Do not enable auto-merge right after `gh pr create`. Auto-merge is enabled
+  only once `xreview:done` is present at the current head: for ordinary PRs
+  (not `develop`) with `gh pr merge --auto --squash --delete-branch`
+- For a `develop` PR, auto-merge uses a merge commit instead, under the same
+  `xreview:done` condition and once the maintainer has asked for the batch to
+  land: `gh pr merge --auto --merge --delete-branch`
 - A CUDA-touching change is labelled `gpu-validated-locally` and gated by a
   local A100 run: `scripts/ci/local_gpu_gate.py run` at the pushed commit, then
   `publish --pr <n>`, which publishes the required `CI GPU gate` on that head
@@ -377,7 +382,7 @@ with `CARGO_PROFILE_DEV_DEBUG=1` or `CARGO_PROFILE_TEST_DEBUG=1`.
   `publish --pr <n>` as usual. cuDNN/cuTENSOR on such a host may need an
   `LD_LIBRARY_PATH`. Such a host may have boost on: its numbers are correctness
   evidence only, never a published measurement.
-- `createpr` must confirm auto-merge remains enabled and the required branch protection checks are still configured
+- `createpr` must confirm the repository allows auto-merge and that the required branch protection checks are still configured, and pass `--no-auto-merge`; it must not arm auto-merge at PR creation
 
 ## Build Commands
 

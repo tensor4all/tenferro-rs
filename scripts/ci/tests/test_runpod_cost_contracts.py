@@ -54,7 +54,8 @@ class GateReuseDecisionTests(unittest.TestCase):
     """`Decide whether the paid path runs` with the reuse lookup (item 1)."""
 
     def decide(self, *, checks, files=("crates/tenferro-gpu/src/lib.rs",), labels=(),
-               pr_number="7", state="open", break_lookup=False) -> dict:
+               pr_number="7", state="open", break_lookup=False,
+               prerequisites_ready="true") -> dict:
         script = step_script(text(CHILD), "Decide whether the paid path runs")
         with tempfile.TemporaryDirectory() as directory:
             checks_file = Path(directory) / "checks.json"
@@ -90,6 +91,8 @@ class GateReuseDecisionTests(unittest.TestCase):
                 FORK_PR="false",
                 TARGET_HEAD_SHA=HEAD,
                 TESTED_REF=REF,
+                # Contract: runpod-gpu-execute.yml passes inputs.prerequisites_ready.
+                PREREQUISITES_READY=prerequisites_ready,
                 FILES=" ".join(files),
                 LABELS=" ".join(labels),
                 PR_STATE=state,
@@ -154,6 +157,29 @@ class GateReuseDecisionTests(unittest.TestCase):
         values = self.decide(checks=[self.gate("paid")], pr_number="0")
         self.assertEqual((values["run_paid_path"], values["decision"]), ("true", "run"))
 
+    def test_unfinished_prerequisites_never_run_the_paid_path(self) -> None:
+        # The archive build now overlaps the lint wait, so the paid lifecycle
+        # is the one place that must still refuse a failed archive or lint.
+        # "false" is what the parent passes for a failed need, and the input
+        # default for a caller that passed no `with:`; "" stands for anything
+        # else unexpected. A manual PR_NUMBER=0 run must not bypass it either.
+        for ready in ("false", "", "True", "success"):
+            for pr_number in ("7", "0"):
+                with self.subTest(ready=ready, pr_number=pr_number):
+                    values = self.decide(checks=[], prerequisites_ready=ready, pr_number=pr_number)
+                    self.assertEqual((values["run_paid_path"], values["decision"]), ("false", "skip"))
+
+    def test_prerequisites_input_covers_lint_contract_runtime_and_archive(self) -> None:
+        child = text(CHILD)
+        inputs = child.split("      prerequisites_ready:\n", 1)[1].split("\n      archive_cache_key:\n", 1)[0]
+        self.assertIn("type: boolean\n        default: false", inputs)
+        self.assertIn("PREREQUISITES_READY: ${{ inputs.prerequisites_ready }}", child)
+        call = job(text(PARENT), "gpu-execution")
+        line = next(l for l in call.splitlines() if l.strip().startswith("prerequisites_ready:"))
+        for need in ("runpod-contract", "pre-runpod-gate", "gpu-runtime", "cuda-archive"):
+            self.assertIn(f"needs.{need}.result == 'success'", line)
+        self.assertNotIn("||", line)
+
     def test_decision_reaches_the_gate(self) -> None:
         child = text(CHILD)
         self.assertIn("paid_path_decision: ${{ steps.paid_path.outputs.decision }}", child)
@@ -200,6 +226,7 @@ class GatePublicationTests(unittest.TestCase):
                 CONTRACT_RESULT="success",
                 PRE_RUNPOD_RESULT="success",
                 ARCHIVE_RESULT="success",
+                DEVICE_INDEPENDENT_RESULT="success",
                 RUNTIME_RESULT="success",
                 GPU_EXECUTION_RESULT="success",
                 PAID_PATH_DECISION="run",
@@ -235,6 +262,8 @@ class GatePublicationTests(unittest.TestCase):
         for overrides, conclusion, kind in (
             ({"GPU_EXECUTION_RESULT": "failure"}, "failure", "failed"),
             ({"RUNTIME_RESULT": "failure"}, "failure", "failed"),
+            ({"DEVICE_INDEPENDENT_RESULT": "failure"}, "failure", "failed"),
+            ({"DEVICE_INDEPENDENT_RESULT": "cancelled"}, "failure", "failed"),
             ({"GPU_REQUIRED": "false"}, "success", "not-required"),
             ({"PAID_PATH_DECISION": "skip"}, "success", "skipped"),
             ({"PAID_PATH_DECISION": ""}, "success", "skipped"),

@@ -33,6 +33,15 @@ run-name: "${{ inputs.approved_head_sha && format('Fork PR GPU approval #{0} @ {
 #     main-scoped hosted jobs that build it. `authorize` refuses any other
 #     head, and the paid lane re-checks it before provisioning, so a push after
 #     the review needs a new approval.
+#   * A manual PR dispatch by an actor WITHOUT `admin`/`maintain` (owner,
+#     2026-12-16) passes only through scripts/ci/runpod_dispatch_actor.py:
+#     the actor is the swarm GitHub App (`agent-swarm-shinaoka[bot]`, sender
+#     type `Bot`, App ID 6107529 from `GET apps/agent-swarm-shinaoka`), or
+#     the PR author has at least one merged PR in tensor4all/tenferro-rs
+#     (`GET search/issues`, `total_count`), and in both cases the PR head
+#     repository is tensor4all/tenferro-rs, so a fork PR never qualifies.
+#     Any other actor, any failed lookup and a ref-only dispatch keep the
+#     admin/maintain refusal. The `approved_head_sha` binding still applies.
 #   * A FORK PR whose author is a member of the `tensor4all` organization
 #     passes `authorize` on the automatic `workflow_run` path without a
 #     maintainer's `--approve-head` (#3007). What is TRUSTED: this workflow
@@ -152,9 +161,10 @@ on:
   workflow_run:
     workflows: ["CI PR workspace tests"]
     # The upstream run's existence starts this workflow so `authorize` can
-    # classify the change, but the hosted archive preparation now waits for
-    # `pre-runpod-gate` (rustfmt and clippy) like the paid pod does (#2751):
-    # preparation that only feeds a failed lint is wasted work.
+    # classify the change. The hosted archive build and runtime preparation
+    # start right after authorization and overlap the rustfmt/clippy wait;
+    # only the paid lifecycle waits for `pre-runpod-gate` and for the uploaded
+    # archive, so a lint or build failure still never starts a pod.
     types: [in_progress]
 
 # GitHub delivers `in_progress` several times per upstream run (#2002: 3.0
@@ -230,6 +240,8 @@ jobs:
           WORKFLOW_RUN_EVENT: ${{ github.event.workflow_run.event || '' }}
           WORKFLOW_RUN_PULL_REQUESTS: ${{ toJson(github.event.workflow_run.pull_requests) }}
           WORKFLOW_RUN_HEAD_SHA: ${{ github.event.workflow_run.head_sha || '' }}
+          DISPATCH_SENDER_LOGIN: ${{ github.event.sender.login || '' }}
+          DISPATCH_SENDER_TYPE: ${{ github.event.sender.type || '' }}
         run: |
           set -euo pipefail
 
@@ -238,17 +250,71 @@ jobs:
             local role="$2"
             local repository_role
 
-            repository_role="$(gh api "repos/${GITHUB_REPOSITORY}/collaborators/${login}/permission" --jq .role_name)"
+            # A GitHub App bot has no collaborator entry; an empty or failed
+            # answer is not admin/maintain and goes to dispatch_actor_allowed.
+            repository_role="$(gh api "repos/${GITHUB_REPOSITORY}/collaborators/${login}/permission" --jq .role_name)" \
+              || repository_role=""
 
             case "${repository_role}" in
               admin|maintain)
                 echo "OK: ${role} ${login} has '${repository_role}' repository role and is allowed to launch RunPod CI."
                 ;;
               *)
+                if dispatch_actor_allowed "${login}"; then
+                  return 0
+                fi
                 echo "::error::${role} ${login} has '${repository_role}' repository role, which is not allowed to launch RunPod CI (requires admin or maintain)."
                 exit 1
               ;;
             esac
+          }
+
+          # Manual PR dispatch by an actor without admin/maintain (owner,
+          # 2026-12-16): scripts/ci/runpod_dispatch_actor.py allows the swarm
+          # App (agent-swarm-shinaoka[bot], type Bot, App ID 6107529) or a PR
+          # whose author has a merged PR here, and only when the PR head
+          # repository is tensor4all/tenferro-rs. Facts come from the event
+          # and the API with the workflow token; any failed lookup is passed
+          # as null and refuses. On refusal check_permission prints its
+          # existing error. approved_head_sha is still required below.
+          dispatch_actor_allowed() {
+            local login="$1"
+            local pr_json pr_head_repo pr_author app_slug search_author query
+            local app_id=null merged=null facts
+            if ! [[ "${MANUAL_PR_NUMBER}" =~ ^[1-9][0-9]*$ ]]; then
+              echo "Dispatch actor ${login}: no pr_number, so the swarm App and merged-PR rules do not apply."
+              return 1
+            fi
+            if ! pr_json="$(gh api "repos/${GITHUB_REPOSITORY}/pulls/${MANUAL_PR_NUMBER}")"; then
+              echo "Dispatch actor ${login}: could not read PR #${MANUAL_PR_NUMBER}."
+              return 1
+            fi
+            pr_head_repo="$(jq -r '.head.repo.full_name // ""' <<<"${pr_json}")" || return 1
+            pr_author="$(jq -r '.user.login // ""' <<<"${pr_json}")" || return 1
+            if [[ "${login}" =~ ^([A-Za-z0-9][A-Za-z0-9-]{0,38})\[bot\]$ ]]; then
+              app_slug="${BASH_REMATCH[1]}"
+              app_id="$(gh api "apps/${app_slug}" --jq '.id')" || app_id=null
+              [[ "${app_id}" =~ ^[0-9]+$ ]] || app_id=null
+            fi
+            if [[ "${pr_author}" =~ ^([A-Za-z0-9][A-Za-z0-9-]{0,38})(\[bot\])?$ ]]; then
+              search_author="${pr_author}"
+              if [ -n "${BASH_REMATCH[2]}" ]; then
+                search_author="app/${BASH_REMATCH[1]}"
+              fi
+              query="$(jq -rn --arg q "repo:${GITHUB_REPOSITORY} type:pr is:merged author:${search_author}" '$q | @uri')" || return 1
+              merged="$(gh api "search/issues?q=${query}&per_page=1" --jq '.total_count')" || merged=null
+              [[ "${merged}" =~ ^[0-9]+$ ]] || merged=null
+            fi
+            facts="$(jq -n \
+              --arg actor_login "${login}" \
+              --arg sender_login "${DISPATCH_SENDER_LOGIN:-}" \
+              --arg actor_type "${DISPATCH_SENDER_TYPE:-}" \
+              --argjson actor_app_id "${app_id}" \
+              --arg pr_head_repo "${pr_head_repo}" \
+              --arg pr_author "${pr_author}" \
+              --argjson pr_author_merged_prs "${merged}" \
+              '$ARGS.named')" || return 1
+            python3 scripts/ci/runpod_dispatch_actor.py <<<"${facts}"
           }
 
           # workflow_run only: the PR author and the source actor are
@@ -618,12 +684,13 @@ jobs:
         uses: actions/github-script@v7
         with:
           script: |
-            // Lint is the start gate for every hosted preparation job
-            // (CUDA/PJRT archive, GPU runtime dependencies) and for the paid
-            // pod (#2751). Authorization and change classification already ran
-            // before this job; CPU/macOS, coverage, docs, and
-            // repository-review checks remain independent required merge
-            // checks, and the archive build still overlaps them.
+            // Lint is the start gate for the paid pod only. The hosted
+            // preparation jobs (CUDA/PJRT archive, GPU runtime dependencies)
+            // run beside this wait instead of after it, so the archive is
+            // usually uploaded by the time lint passes. Authorization and
+            // change classification already ran before this job; CPU/macOS,
+            // coverage, docs, and repository-review checks remain independent
+            // required merge checks, and the archive build overlaps them too.
             const required = ["rustfmt", "clippy"];
 
             const owner = context.repo.owner;
@@ -713,10 +780,13 @@ jobs:
 
   cuda-archive:
     name: CUDA/PJRT test archive
+    # Starts beside pre-runpod-gate, not after it: the archive build is the
+    # longest hosted step before the pod, and lint only decides whether a pod
+    # may start. A lint failure wastes this hosted build (Linux minutes, no
+    # paid GPU); gpu-execution still needs both this upload and the lint gate.
     needs:
       - authorize
       - runpod-contract
-      - pre-runpod-gate
     if: needs.authorize.outputs.gpu_required == 'true' && needs.authorize.outputs.local_gpu_validation != 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 60
@@ -868,7 +938,8 @@ jobs:
           # Restore-only for the same reason as the archive cache above.
           save-if: false
 
-      # Restored archives still execute hosted tests, so nextest is always needed.
+      # The archive build path needs nextest; the archives' device-independent
+      # tests run in the separate device-independent-tests job.
       - uses: taiki-e/install-action@3ad7ed62b9acd4b43f91777bf240fac23e489eac # nextest (resolved 2026-07-07)
         with:
           tool: nextest
@@ -945,23 +1016,6 @@ jobs:
             || du -sh "${CUDA_ARCHIVE}" "${PJRT_ARCHIVE}" "${CUDA_TUTORIAL_ARCHIVE}" || true
           df -h .
 
-      - name: Run device-independent CUDA and PJRT tests
-        working-directory: tenferro-rs
-        env:
-          CUDA_VISIBLE_DEVICES: ""
-          RAYON_NUM_THREADS: "1"
-          OPENBLAS_NUM_THREADS: "1"
-          OMP_NUM_THREADS: "1"
-          ARCHIVE_KEY: ${{ steps.archive_key.outputs.key }}
-          # Per-test device-open record for the partition generator (#3166).
-          TENFERRO_DEVICE_RECORD_DIR: ${{ runner.temp }}/device-record
-        run: |
-          set -euo pipefail
-          # Execute the same feature-enabled artifacts, including on cache hits.
-          provenance=(--archive-key "${ARCHIVE_KEY}" --checkout-revision "$(git rev-parse HEAD 2>/dev/null || echo unknown)")
-          python3 scripts/ci/gpu_test_partition.py --kind cuda --lane host --archive-file "${CUDA_ARCHIVE}" "${provenance[@]}"
-          python3 scripts/ci/gpu_test_partition.py --kind pjrt --lane host --archive-file "${PJRT_ARCHIVE}" "${provenance[@]}"
-
       # Inline trusted transport code also works when an older tested PR ref
       # does not contain the latest CI helpers. Keep the single artifact below
       # for hosted cross-run reuse; only the paid transfer uses the five parts.
@@ -993,18 +1047,6 @@ jobs:
             tenferro-rs/${{ env.CUDA_TUTORIAL_ARCHIVE }}
           if-no-files-found: error
           retention-days: 7
-
-      - name: Upload host-lane device-open record
-        if: always()
-        continue-on-error: true
-        timeout-minutes: 2
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
-        with:
-          # Input of scripts/ci/gpu_partition_record.py generate (#3166).
-          name: gpu-device-record-host-${{ github.run_id }}-${{ github.run_attempt }}
-          path: ${{ runner.temp }}/device-record/
-          if-no-files-found: warn
-          retention-days: 30
 
       - name: Upload archive transfer part 00
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
@@ -1051,11 +1093,84 @@ jobs:
           if-no-files-found: error
           retention-days: 7
 
+  device-independent-tests:
+    name: Device-independent CUDA/PJRT tests
+    # Runs beside the paid lifecycle instead of before it: gpu-execution needs
+    # only the uploaded archives, so the pod is provisioned while these hosted
+    # tests run. A failure here still stops the paid side: the setup watchdog
+    # in runpod-gpu-execute.yml deletes the pod as soon as this job concludes
+    # anything but success (scripts/ci/runpod_setup_watchdog.py), and
+    # ci-gpu-gate below records this job's result, so the gate is red.
+    needs: [authorize, cuda-archive]
+    if: needs.authorize.outputs.gpu_required == 'true' && needs.authorize.outputs.local_gpu_validation != 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    permissions:
+      contents: read
+
+    env:
+      TENFERRO_REF: ${{ needs.authorize.outputs.tenferro_ref }}
+
+    steps:
+      - name: Checkout tenferro-rs
+        uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
+        with:
+          repository: ${{ env.TENFERRO_REPO }}
+          ref: ${{ env.TENFERRO_REF }}
+          path: tenferro-rs
+          # Same opt-in and reasoning as the cuda-archive checkout (#3053):
+          # authorize admitted this exact head, and this job holds no secret.
+          allow-unsafe-pr-checkout: true
+
+      - uses: dtolnay/rust-toolchain@fa04a1451ff1842e2626ccb99004d0195b455a88 # master (2026-07-07)
+        with:
+          toolchain: stable
+
+      # Executing the archives needs nextest even when they came from a cache.
+      - uses: taiki-e/install-action@3ad7ed62b9acd4b43f91777bf240fac23e489eac # nextest (resolved 2026-07-07)
+        with:
+          tool: nextest
+
+      - name: Download CUDA/PJRT test archives
+        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with:
+          name: ${{ needs.cuda-archive.outputs.archive_artifact_name }}
+          path: tenferro-rs
+
+      - name: Run device-independent CUDA and PJRT tests
+        working-directory: tenferro-rs
+        env:
+          CUDA_VISIBLE_DEVICES: ""
+          RAYON_NUM_THREADS: "1"
+          OPENBLAS_NUM_THREADS: "1"
+          OMP_NUM_THREADS: "1"
+          # Per-test device-open record for the partition generator (#3166).
+          TENFERRO_DEVICE_RECORD_DIR: ${{ runner.temp }}/device-record
+          ARCHIVE_KEY: ${{ needs.cuda-archive.outputs.archive_cache_key }}
+        run: |
+          set -euo pipefail
+          # Execute the same feature-enabled artifacts, including on cache hits.
+          provenance=(--archive-key "${ARCHIVE_KEY}" --checkout-revision "$(git rev-parse HEAD 2>/dev/null || echo unknown)")
+          python3 scripts/ci/gpu_test_partition.py --kind cuda --lane host --archive-file "${CUDA_ARCHIVE}" "${provenance[@]}"
+          python3 scripts/ci/gpu_test_partition.py --kind pjrt --lane host --archive-file "${PJRT_ARCHIVE}" "${provenance[@]}"
+
+      - name: Upload host-lane device-open record
+        if: always()
+        continue-on-error: true
+        timeout-minutes: 2
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          # Input of scripts/ci/gpu_partition_record.py generate (#3166).
+          name: gpu-device-record-host-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/device-record/
+          if-no-files-found: warn
+          retention-days: 30
+
   gpu-runtime:
     name: Prepare GPU execution dependencies
-    # Same reason as cuda-archive (#2751): a preparation that starts before
-    # lint can only feed a run that will never provision a pod.
-    needs: [authorize, runpod-contract, pre-runpod-gate]
+    # Hosted and unpaid like cuda-archive: it overlaps the lint wait, and only
+    # gpu-execution waits for pre-runpod-gate.
+    needs: [authorize, runpod-contract]
     if: needs.authorize.outputs.gpu_required == 'true' && needs.authorize.outputs.local_gpu_validation != 'true'
     uses: ./.github/workflows/runpod-gpu-runtime.yml
     with:
@@ -1063,6 +1178,10 @@ jobs:
 
   gpu-execution:
     name: Paid GPU lifecycle
+    # The only job that spends money starts after lint passed AND the archive
+    # was uploaded (cuda-archive success); a failed or skipped need skips it,
+    # so a failed build never provisions a pod. device-independent-tests runs
+    # beside it and is joined only by ci-gpu-gate.
     needs: [authorize, runpod-contract, pre-runpod-gate, cuda-archive, gpu-runtime]
     # The hosted lifecycle watcher cancels obsolete runs after deletion.
     # This ceiling is narrowed by every called job; the GPU runner stays read-only.
@@ -1084,6 +1203,7 @@ jobs:
       caller_event_name: ${{ github.event_name }}
       workflow_run_actor: ${{ github.event.workflow_run.actor.login || '' }}
       dispatch_actor: ${{ github.actor }}
+      prerequisites_ready: ${{ needs.runpod-contract.result == 'success' && needs.pre-runpod-gate.result == 'success' && needs.gpu-runtime.result == 'success' && needs.cuda-archive.result == 'success' }}
       archive_cache_key: ${{ needs.cuda-archive.outputs.archive_cache_key }}
       archive_artifact_name: ${{ needs.cuda-archive.outputs.archive_artifact_name }}
       runtime_artifact_prefix: ${{ needs.gpu-runtime.outputs.artifact_prefix }}
@@ -1100,6 +1220,7 @@ jobs:
       - runpod-contract
       - pre-runpod-gate
       - cuda-archive
+      - device-independent-tests
       - gpu-runtime
       - gpu-execution
 
@@ -1143,6 +1264,7 @@ jobs:
           CONTRACT_RESULT: ${{ needs.runpod-contract.result }}
           PRE_RUNPOD_RESULT: ${{ needs.pre-runpod-gate.result }}
           ARCHIVE_RESULT: ${{ needs.cuda-archive.result }}
+          DEVICE_INDEPENDENT_RESULT: ${{ needs.device-independent-tests.result }}
           RUNTIME_RESULT: ${{ needs.gpu-runtime.result }}
           GPU_EXECUTION_RESULT: ${{ needs.gpu-execution.result }}
           PAID_PATH_DECISION: ${{ needs.gpu-execution.outputs.paid_path_decision }}
@@ -1208,6 +1330,7 @@ jobs:
             record_result "runpod-contract" "${CONTRACT_RESULT}"
             record_result "pre-runpod-gate" "${PRE_RUNPOD_RESULT}"
             record_result "cuda-archive" "${ARCHIVE_RESULT}"
+            record_result "device-independent-tests" "${DEVICE_INDEPENDENT_RESULT}"
             record_result "gpu-runtime" "${RUNTIME_RESULT}"
             record_result "gpu-execution (including cleanup)" "${GPU_EXECUTION_RESULT}"
             if [ "${PAID_PATH_DECISION}" = "reuse" ] && [ -z "${REUSED_CHECK_URL}" ]; then

@@ -51,6 +51,7 @@ pub use crate::extension_cache::{
     ExtensionCacheKey, ExtensionCacheLimits, ExtensionCacheSelector, ExtensionCacheStore,
 };
 pub use crate::extension_execution_context::ExtensionExecutionContext;
+pub use crate::fusible_body::execute_fusible_body;
 pub use crate::runtime::{ExtensionModule, ExtensionModuleId, ExtensionModuleRegistrar};
 
 /// Apply an extension op in the traced graph.

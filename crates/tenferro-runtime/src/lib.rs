@@ -76,11 +76,13 @@ pub mod extension;
 pub mod extension_cache;
 mod extension_execution_context;
 mod failure_reason;
+mod fusible_body;
 pub mod graph;
 mod metadata;
 pub mod prelude;
 mod prepare_counters;
 pub mod program;
+mod row_stages;
 pub mod runtime;
 mod runtime_identity;
 #[doc(hidden)]

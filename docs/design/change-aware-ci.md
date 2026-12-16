@@ -163,9 +163,12 @@ A miss still installs the same toolkit and all builds remain valid without cache
 
 PR relevance and physical-device requirements are separate decisions. Hosted
 preparation executes device-independent tests from the **same CUDA/PJRT-feature
-archives** used on RunPod, on both fresh builds and cache hits. This execution
-must succeed before provisioning. It does not substitute default-feature tests
-for CUDA-feature coverage. The paid node executes only the audited single-GPU
+archives** used on RunPod, on both fresh builds and cache hits. It runs in its
+own hosted job beside the paid lifecycle, which starts as soon as the archives
+are uploaded: the job is required for a green `CI GPU gate`, and if it concludes
+anything but success the setup watchdog deletes the pod without cancelling the
+run, so the gate still publishes red. It does not substitute default-feature
+tests for CUDA-feature coverage. The paid node executes only the audited single-GPU
 partition, the CUDA tutorial, and the CUDA-plugin PJRT E2E cases.
 
 `scripts/ci/{cuda,pjrt}_test_partition.tsv` records exact binary/test identities.

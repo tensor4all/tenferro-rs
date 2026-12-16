@@ -94,23 +94,12 @@ pub(crate) fn counters(runtime: &CudaRuntime) -> crate::Result<Counters> {
     })
 }
 
-/// `cuMemGetInfo` on the runtime's device, with the runtime's context current.
+/// `cuMemGetInfo` on the runtime's device (`CudaRuntime::device_memory`).
 ///
 /// A failed query is `None`, not an error: the trace must not fail or perturb a
 /// contraction it is only observing, and every other counter stays readable.
 fn device_memory(runtime: &CudaRuntime) -> Option<(u64, u64)> {
-    runtime
-        .with_current_context("cuda pool trace", || {
-            let (mut free, mut total) = (0usize, 0usize);
-            // SAFETY: the driver writes two `size_t` out-parameters through these
-            // pointers; the runtime's context is current inside this closure and neither
-            // address outlives it.
-            let status = unsafe { cudarc::driver::sys::cuMemGetInfo_v2(&mut free, &mut total) };
-            (status == cudarc::driver::sys::CUresult::CUDA_SUCCESS)
-                .then_some((free as u64, total as u64))
-        })
-        .ok()
-        .flatten()
+    runtime.device_memory().ok()
 }
 
 /// One traced contraction: the pool's counters after it, and how the pool moved.

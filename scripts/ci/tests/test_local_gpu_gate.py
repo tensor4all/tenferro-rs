@@ -307,7 +307,7 @@ class WorkflowShapeTests(unittest.TestCase):
             "if: needs.authorize.outputs.gpu_required == 'true' && "
             "needs.authorize.outputs.local_gpu_validation != 'true'"
         )
-        self.assertEqual(text.count(skip), 4)
+        self.assertEqual(text.count(skip), 5)
         self.assertNotIn("if: needs.authorize.outputs.gpu_required == 'true'\n", text)
         self.assertNotIn("Local GPU validation:", text)
 
