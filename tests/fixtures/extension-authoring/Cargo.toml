@@ -16,6 +16,8 @@ cuda = ["dep:tenferro-gpu", "tenferro-gpu/cuda", "tenferro-ad?/cuda"]
 [dependencies]
 tenferro-runtime = { path = "../../../crates/tenferro-runtime", default-features = false }
 tenferro-tensor = { path = "../../../crates/tenferro-tensor", default-features = false }
-tenferro-cpu = { path = "../../../crates/tenferro-cpu", default-features = false, features = ["dtype-f64"] }
+# `fused` gives the CPU engine its fused elementwise executor, so the fusible-body check
+# sees the spliced region run as one command (tenferro-rs#3181 D4).
+tenferro-cpu = { path = "../../../crates/tenferro-cpu", default-features = false, features = ["dtype-f64", "fused"] }
 tenferro-ad = { path = "../../../crates/tenferro-ad", default-features = false, features = ["dtype-f64"], optional = true }
 tenferro-gpu = { path = "../../../crates/tenferro-gpu", default-features = false, features = ["dtype-f64"], optional = true }

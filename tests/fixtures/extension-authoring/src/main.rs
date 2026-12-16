@@ -6,15 +6,16 @@ use std::sync::Arc;
 
 use tenferro_cpu::CpuEngine;
 use tenferro_runtime::extension::{
-    apply, define_extension_runtime, ExtensionAliasDeclaration, ExtensionCacheStore,
-    ExtensionEffectDeclaration, ExtensionExecutionContext, ExtensionOp, ExtensionShapeContext,
-    SymDim,
+    apply, define_extension_runtime, execute_fusible_body, ExtensionAliasDeclaration,
+    ExtensionCacheStore, ExtensionEffectDeclaration, ExtensionExecutionContext, ExtensionOp,
+    ExtensionShapeContext, SymDim,
 };
 use tenferro_runtime::{
     CompiledGraph, CoreCapabilityKind, DType, ErasedExecutionContext, Error,
     ExecutionContextIdentity, ExecutionContextMismatch, ExecutionEngine, GraphCompiler,
     PrepareError, ProviderContractError, Runtime, RuntimeFailureReasonRef, Tensor, TraceContext,
 };
+use tenferro_tensor::backend::{ElementwiseFusionInst, ElementwiseFusionOp, ElementwiseFusionPlan};
 use tenferro_tensor::{
     BackendStorageHandle, Engine, Placement, StorageBuffer, TensorRead, TensorView, TypedTensor,
     TypedTensorView,
@@ -24,6 +25,7 @@ const IDENTITY_FAMILY: &str = "fixture.identity.v1";
 const SECOND_FAMILY: &str = "fixture.second.v1";
 const BORROWED_FAMILY: &str = "fixture.borrowed.v1";
 const POOLED_FAMILY: &str = "fixture.pooled.v1";
+const FUSIBLE_FAMILY: &str = "fixture.fusible.v1";
 
 struct CountingAllocator;
 
@@ -34,6 +36,7 @@ static MATERIALIZATION_CALLBACKS: AtomicUsize = AtomicUsize::new(0);
 static BORROWED_POINTERS: [AtomicUsize; 4] = [const { AtomicUsize::new(0) }; 4];
 static POOLED_CALLBACKS: AtomicUsize = AtomicUsize::new(0);
 static POOLED_POINTER: AtomicUsize = AtomicUsize::new(0);
+static FUSIBLE_CALLBACKS: AtomicUsize = AtomicUsize::new(0);
 
 // SAFETY: this allocator forwards every operation to the standard allocator and
 // only records allocation sizes for the single-threaded fixture measurements.
@@ -117,6 +120,85 @@ identity_op!(PooledOp, POOLED_FAMILY, 1);
 // Reuse the registered family ID with a different payload type so dispatch
 // reaches the family's engine and returns its typed WrongOperationFamily error.
 identity_op!(WrongFamilyOp, IDENTITY_FAMILY, 1);
+
+/// `x * tanh(x)`: the one constructor of the fusible op's body, used by both
+/// the standalone kernel (through `execute_fusible_body`) and the planner's splice
+/// (tenferro-rs#3181 D4, `docs/spec/extension-op.md` §4).
+fn fusible_body(dtype: DType) -> ElementwiseFusionPlan {
+    ElementwiseFusionPlan::new(
+        dtype,
+        1,
+        vec![2],
+        vec![
+            ElementwiseFusionInst::new(ElementwiseFusionOp::Tanh, vec![0]),
+            ElementwiseFusionInst::new(ElementwiseFusionOp::Multiply, vec![0, 1]),
+        ],
+    )
+}
+
+#[derive(Clone, Debug)]
+struct FusibleOp;
+
+impl ExtensionOp for FusibleOp {
+    fn family_id(&self) -> &'static str {
+        FUSIBLE_FAMILY
+    }
+
+    fn payload_hash(&self, state: &mut dyn std::hash::Hasher) {
+        state.write_u8(0);
+    }
+
+    fn payload_eq(&self, other: &dyn ExtensionOp) -> bool {
+        other.as_any().is::<Self>()
+    }
+
+    fn clone_arc(&self) -> Arc<dyn ExtensionOp> {
+        Arc::new(self.clone())
+    }
+
+    fn as_any(&self) -> &dyn Any {
+        self
+    }
+
+    fn input_count(&self) -> usize {
+        1
+    }
+
+    fn output_count(&self) -> usize {
+        1
+    }
+
+    fn semantic_effects(&self) -> ExtensionEffectDeclaration<'_> {
+        ExtensionEffectDeclaration::Declared(&[])
+    }
+
+    fn semantic_aliases(&self) -> ExtensionAliasDeclaration<'_> {
+        ExtensionAliasDeclaration::AllFresh
+    }
+
+    fn infer_output_meta(
+        &self,
+        context: &mut ExtensionShapeContext<'_>,
+    ) -> tenferro_tensor::Result<Vec<(DType, Vec<SymDim>)>> {
+        Ok(vec![(
+            context.input_dtype(0)?,
+            context.input_shape(0)?.to_vec(),
+        )])
+    }
+
+    fn fusible_elementwise_body(&self, dtype: DType) -> Option<ElementwiseFusionPlan> {
+        (dtype == DType::F64).then(|| fusible_body(dtype))
+    }
+}
+
+fn execute_fusible<B: Engine + ?Sized>(
+    op: &FusibleOp,
+    inputs: &[TensorRead<'_>],
+    context: &mut ExtensionExecutionContext<'_, B>,
+) -> tenferro_tensor::Result<Vec<Tensor>> {
+    FUSIBLE_CALLBACKS.fetch_add(1, Ordering::SeqCst);
+    execute_fusible_body(op, inputs, context.backend_mut())
+}
 
 fn execute_identity<B: Engine + ?Sized>(
     _op: &IdentityOp,
@@ -256,6 +338,17 @@ mod pooled_runtime {
     }
 }
 
+mod fusible_runtime {
+    use super::*;
+
+    define_extension_runtime! {
+        runtime = FusibleRuntime,
+        family_id = FUSIBLE_FAMILY,
+        op_type = FusibleOp,
+        execute_reads = execute_fusible,
+    }
+}
+
 #[cfg(feature = "autodiff")]
 mod autodiff_window;
 #[cfg(feature = "cuda")]
@@ -353,6 +446,44 @@ fn run_on_engine(
         .collect()
 }
 
+/// A fusible body is spliced into its neighbouring region (the extension kernel
+/// is not called) and matches the standalone kernel bit for bit.
+fn check_fusible_body(runtime: &Runtime, backend: &mut CpuEngine) -> Result<(), Box<dyn StdError>> {
+    // Above the CPU fused executor's element floor, so the region fuses.
+    let len = 32 * 1024;
+    let compile = |splice: bool| -> tenferro_runtime::Result<CompiledGraph> {
+        let trace = TraceContext::new();
+        let input = trace.input_concrete_shape(DType::F64, &[len])?;
+        let operand = if splice { input.neg()? } else { input.clone() };
+        let output = apply(Arc::new(FusibleOp), &[&operand])?.remove(0);
+        GraphCompiler::new().compile(&[&output], &[&input])
+    };
+    let values = (0..len)
+        .map(|index| index as f64 / len as f64 * 4.0 - 2.0)
+        .collect::<Vec<_>>();
+    let x = Tensor::from_vec_col_major(vec![len], values.clone())?;
+    let minus_x =
+        Tensor::from_vec_col_major(vec![len], values.iter().map(|value| -value).collect())?;
+
+    let standalone = run_on_engine(runtime, backend, &compile(false)?, &[&minus_x])?.remove(0);
+    assert_eq!(FUSIBLE_CALLBACKS.load(Ordering::SeqCst), 1);
+    let spliced = run_on_engine(runtime, backend, &compile(true)?, &[&x])?.remove(0);
+    assert_eq!(
+        FUSIBLE_CALLBACKS.load(Ordering::SeqCst),
+        1,
+        "the body is spliced into the neg region"
+    );
+    let bits = |tensor: &Tensor| -> tenferro_tensor::Result<Vec<u64>> {
+        Ok(tensor
+            .as_slice::<f64>()?
+            .iter()
+            .map(|value| value.to_bits())
+            .collect())
+    };
+    assert_eq!(bits(&standalone)?, bits(&spliced)?);
+    Ok(())
+}
+
 fn main() -> Result<(), Box<dyn StdError>> {
     let mut backend = CpuEngine::serial();
     let engine_id = tenferro_cpu::runtime_engine_id()?;
@@ -367,7 +498,10 @@ fn main() -> Result<(), Box<dyn StdError>> {
     builder.install_extension_module(borrowed_runtime::extension_module::<CpuEngine>(
         engine_id.clone(),
     )?)?;
-    builder.install_extension_module(pooled_runtime::extension_module::<CpuEngine>(engine_id)?)?;
+    builder.install_extension_module(pooled_runtime::extension_module::<CpuEngine>(
+        engine_id.clone(),
+    )?)?;
+    builder.install_extension_module(fusible_runtime::extension_module::<CpuEngine>(engine_id)?)?;
     let runtime = builder.build()?;
 
     let program = compile_op(Arc::new(IdentityOp))?;
@@ -391,6 +525,8 @@ fn main() -> Result<(), Box<dyn StdError>> {
     let retained_before = backend.buffer_pool_len();
     drop(pooled);
     assert_eq!(backend.buffer_pool_len(), retained_before + 1);
+
+    check_fusible_body(&runtime, &mut backend)?;
 
     #[cfg(feature = "autodiff")]
     autodiff_window::check()?;

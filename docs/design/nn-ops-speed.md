@@ -488,6 +488,15 @@ only composes catalogue sources, and the 0.5.1 catalogue has no softmax or norm 
 Traced activations accept symbolic shapes, because they are single nodes. The composites in
 `composite.rs` stay as the reference for tests and for the GPU parity checks.
 
+### Fusion across the extension boundary and row stages (#3181 D4)
+
+| Concern | Where it lives |
+|---|---|
+| Hook | `ExtensionOp::fusible_elementwise_body(dtype)` (`tenferro-internal-ops/src/ext_op.rs`), default `None`; spec `docs/spec/extension-op.md` §4 "Fusible elementwise body". |
+| Splice | `segment.rs`: an extension with a well-formed single-output body joins the elementwise run, and `build_elementwise_fusion_plan` appends its body. The prepared executor's regions (`runtime/machinery/region.rs`) pick it up unchanged. |
+| Standalone kernel | `tenferro_runtime::extension::execute_fusible_body` (`fusible_body.rs`) runs the same body through the same backend entry, so standalone and spliced results are bit-identical (`tests/integration/extension_fusible_body.rs`). |
+| Row stages | `row_stages.rs`: `select_row_stages` picks the unary elementwise prologue/epilogue (core ops or bodies) around a row instruction, with the keep-separate check in `UseCounts::only_read_by_next`; `PreparedRowExecutor` applies them around a `RowKernel`. Until the `strided-nn` families take a `ChunkStage` (§2.2), a stage runs as its own elementwise program before or after the kernel; the row families of §1 wire it in M2. |
+
 ## Open decisions
 
 Each needs one answer; all can be answered in one message.
