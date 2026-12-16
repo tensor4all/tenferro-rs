@@ -76,6 +76,7 @@ pub mod extension;
 pub mod extension_cache;
 mod extension_execution_context;
 mod failure_reason;
+mod fusible_body;
 pub mod graph;
 mod metadata;
 pub mod prelude;
