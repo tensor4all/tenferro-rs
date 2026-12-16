@@ -1,7 +1,9 @@
 name: RunPod paid GPU lifecycle
 
-# Called only after the trusted parent authorizes, validates lint and prepares
-# immutable artifacts. Keep this lock until cleanup finishes, not just startup.
+# Called only after the trusted parent authorizes, validates lint and uploads
+# immutable artifacts; `prerequisites_ready` restates that and is checked
+# before anything is provisioned. Keep this lock until cleanup finishes, not
+# just startup.
 on:
   workflow_call:
     inputs:
@@ -44,6 +46,15 @@ on:
           for `workflow_dispatch` maintainer re-checks
         type: string
         default: ""
+      prerequisites_ready:
+        description: >-
+          `true` only when the parent's lint gate, request contract, GPU
+          runtime preparation and CUDA/PJRT archive upload all succeeded.
+          Anything else (including the default of a caller that passed no
+          `with:`) skips every paid step, so a failed or unfinished archive
+          build never provisions a pod
+        type: boolean
+        default: false
       archive_cache_key:
         type: string
         required: true
@@ -154,13 +165,24 @@ jobs:
           TARGET_HEAD_SHA: ${{ inputs.target_head_sha }}
           TARGET_BASE_SHA: ${{ inputs.target_base_sha }}
           TESTED_REF: ${{ inputs.tenferro_ref }}
+          # CONTRACT: read under `set -u`; test_runpod_cost_contracts.py sets it.
+          PREREQUISITES_READY: ${{ inputs.prerequisites_ready }}
         run: |
           set -euo pipefail
           # Job-level `if`s in a called workflow do not see the caller's inputs
           # (measured: a labelled PR still provisioned while its caller job was
           # skipped, and a skipped caller never passes `with:`), so the decision
           # is computed here and applied to the paid steps. Missing information
-          # defaults to running the paid path, which keeps validation fail-safe.
+          # about the PR defaults to running the paid path, which keeps
+          # validation fail-safe; missing or failed prerequisites do not: the
+          # pod has nothing to run without the uploaded archive, and the parent
+          # gate is already red for the failed job.
+          if [ "${PREREQUISITES_READY}" != "true" ]; then
+            echo "run_paid_path=false" >> "${GITHUB_OUTPUT}"
+            echo "decision=skip" >> "${GITHUB_OUTPUT}"
+            echo "Lint, contract, runtime or archive upload did not succeed (prerequisites_ready=${PREREQUISITES_READY:-missing}): skipping every paid step."
+            exit 0
+          fi
           if [ "${PR_NUMBER}" = "0" ]; then
             echo "run_paid_path=true" >> "${GITHUB_OUTPUT}"
             echo "decision=run" >> "${GITHUB_OUTPUT}"
