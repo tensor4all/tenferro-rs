@@ -240,7 +240,7 @@ impl<K: RowKernel> PreparedRowExecutor<K> {
         let staged = match &self.stages.prologue {
             Some(prologue) => Some(single(evaluate_elementwise_plan(
                 engine,
-                &[input.clone()],
+                std::slice::from_ref(&input),
                 prologue,
             )?)?),
             None => None,

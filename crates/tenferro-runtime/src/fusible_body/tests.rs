@@ -260,7 +260,7 @@ fn execute_fusible_body_validates_its_inputs() {
         inputs: 1,
         body: None,
     };
-    assert!(execute_fusible_body(&none, &[read.clone()], &mut engine).is_err());
+    assert!(execute_fusible_body(&none, std::slice::from_ref(&read), &mut engine).is_err());
     let two = BodyExt {
         inputs: 2,
         body: None,
@@ -276,6 +276,10 @@ fn execute_fusible_body_validates_its_inputs() {
     assert_eq!(y[0].as_slice::<f64>().unwrap(), &[1.0, 1.0_f64.exp()]);
 }
 
+type UnaryKernel = fn(&mut dyn Engine, TensorRead<'_>) -> tenferro_tensor::Result<Tensor>;
+type BinaryKernel =
+    fn(&mut dyn Engine, TensorRead<'_>, TensorRead<'_>) -> tenferro_tensor::Result<Tensor>;
+
 /// Every op the per-op path maps runs through the engine entry the core
 /// executor uses, so it agrees bitwise with that entry.
 #[test]
@@ -290,10 +294,7 @@ fn per_op_path_matches_the_core_kernels() {
         TensorRead::from_tensor(&y),
         TensorRead::from_tensor(&z),
     ];
-    let unary: [(
-        ElementwiseFusionOp,
-        fn(&mut dyn Engine, TensorRead<'_>) -> tenferro_tensor::Result<Tensor>,
-    ); 18] = [
+    let unary: [(ElementwiseFusionOp, UnaryKernel); 18] = [
         (ElementwiseFusionOp::Negate, |e, a| e.neg_read(a)),
         (ElementwiseFusionOp::Conj, |e, a| e.conj_read(a)),
         (ElementwiseFusionOp::Abs, |e, a| e.abs_read(a)),
@@ -331,10 +332,7 @@ fn per_op_path_matches_the_core_kernels() {
         .activation_read(ActivationOp::Gelu, reads[0].clone())
         .unwrap();
     assert_eq!(bits(&gelu), bits(&want));
-    let binary: [(
-        ElementwiseFusionOp,
-        fn(&mut dyn Engine, TensorRead<'_>, TensorRead<'_>) -> tenferro_tensor::Result<Tensor>,
-    ); 9] = [
+    let binary: [(ElementwiseFusionOp, BinaryKernel); 9] = [
         (ElementwiseFusionOp::Add, |e, a, b| e.add_read(a, b)),
         (ElementwiseFusionOp::Subtract, |e, a, b| e.sub_read(a, b)),
         (ElementwiseFusionOp::Multiply, |e, a, b| e.mul_read(a, b)),

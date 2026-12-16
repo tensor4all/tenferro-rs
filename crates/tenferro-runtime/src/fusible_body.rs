@@ -200,10 +200,9 @@ pub(crate) fn evaluate_elementwise_plan<B: Engine + ?Sized>(
     if whole.len() == inputs.len()
         && whole.iter().all(|input| input.dtype() == plan.dtype())
         && plan.input_views().iter().all(|view| view.is_identity())
+        && let Some(outputs) = engine.execute_elementwise_fusion(&whole, plan)?
     {
-        if let Some(outputs) = engine.execute_elementwise_fusion(&whole, plan)? {
-            return Ok(outputs);
-        }
+        return Ok(outputs);
     }
 
     let input_count = plan.input_count();
