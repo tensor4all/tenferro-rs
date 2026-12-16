@@ -338,9 +338,16 @@ diff-scoped review bot.
 - Before starting work on an issue, assign yourself with
   `gh issue edit <n> --add-assignee <login>`. An issue assigned to someone else
   is theirs; ask the assignee or a repository owner before opening a PR for it.
-- Open PRs ready for review by default. Keep work on the branch and pass the
-  local gate before opening the PR. Use a draft only when deliberately
-  publishing unfinished work.
+- Open PRs ready for review by default. Work in progress stays on the branch;
+  pass the local gate before opening the PR.
+- A draft PR is only for waiting on something external (a GPU/benchmark
+  measurement, an upstream release, a person). The thing waited on is the
+  first line of the body; mark the PR ready as soon as the wait ends.
+- A merge hold is a draft: `gh pr ready <n> --undo` plus one `hold:` line,
+  because only draft state disables auto-merge (see "A Hold Is A Draft" in
+  `tensor4all-agent-rules`, `rules/common/superagent.md`).
+- A draft with no activity for 24 h, green CI, and an approved verdict is
+  readied and merged by the maintainer.
 
 ## CI Cost Discipline
 
