@@ -79,6 +79,16 @@ pub enum Error {
         #[source]
         source: BoxError,
     },
+    /// An allocator could not satisfy a request. `bytes` is the requested
+    /// size when the allocator reported it; `source` is the allocator's own
+    /// error, kept for diagnostics.
+    #[error("{op}: out of memory: {source}")]
+    OutOfMemory {
+        op: &'static str,
+        bytes: Option<usize>,
+        #[source]
+        source: BoxError,
+    },
     #[error("{op}: host access failed: {source}")]
     HostAccess {
         op: &'static str,
@@ -523,6 +533,53 @@ impl Error {
         }
     }
 
+    /// Construct an out-of-memory failure, keeping the allocator's error as
+    /// the source and the requested size when it is known.
+    ///
+    /// # Examples
+    ///
+    /// ```rust
+    /// use tenferro_tensor::{Error, ErrorKind};
+    ///
+    /// let error = Error::out_of_memory(
+    ///     "allocate",
+    ///     Some(1 << 30),
+    ///     std::io::Error::other("pool exhausted"),
+    /// );
+    /// assert_eq!(error.kind(), ErrorKind::OutOfMemory);
+    /// assert_eq!(error.requested_bytes(), Some(1 << 30));
+    /// assert!(std::error::Error::source(&error).is_some());
+    /// ```
+    pub fn out_of_memory<E>(op: &'static str, bytes: Option<usize>, source: E) -> Self
+    where
+        E: StdError + Send + Sync + 'static,
+    {
+        Self::OutOfMemory {
+            op,
+            bytes,
+            source: Box::new(source),
+        }
+    }
+
+    /// The requested allocation size of an out-of-memory failure, when the
+    /// allocator reported it; `None` for every other failure.
+    ///
+    /// # Examples
+    ///
+    /// ```rust
+    /// use tenferro_tensor::Error;
+    ///
+    /// let error = Error::out_of_memory("allocate", Some(64), std::io::Error::other("full"));
+    /// assert_eq!(error.requested_bytes(), Some(64));
+    /// assert_eq!(Error::runtime_state("run", "closed").requested_bytes(), None);
+    /// ```
+    pub fn requested_bytes(&self) -> Option<usize> {
+        match self {
+            Self::OutOfMemory { bytes, .. } => *bytes,
+            _ => None,
+        }
+    }
+
     /// Construct an extension failure while preserving its typed source and
     /// coarse classification.
     ///
@@ -597,6 +654,7 @@ impl Error {
             Self::RuntimeState { .. }
             | Self::RuntimeStateSource { .. }
             | Self::HostAccess { .. } => ErrorKind::RuntimeState,
+            Self::OutOfMemory { .. } => ErrorKind::OutOfMemory,
             Self::Extension { kind, .. } => *kind,
             Self::MissingValue { .. } => ErrorKind::RuntimeState,
             Self::Internal(_) => ErrorKind::Internal,

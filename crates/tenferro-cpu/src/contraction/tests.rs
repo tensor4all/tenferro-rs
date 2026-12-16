@@ -647,7 +647,13 @@ mod fixed_size_batched {
             let _ = crate::contraction::take_last_plan_route();
             let out = with_cpu_session(&mut engine, |session| {
                 session
-                    .dot_general_with_conj(&a, &b, config, false, rhs_conj)
+                    .dot_general_with_conj_read(
+                        tenferro_tensor::TensorRead::from_tensor(&a),
+                        tenferro_tensor::TensorRead::from_tensor(&b),
+                        config,
+                        false,
+                        rhs_conj,
+                    )
                     .unwrap()
             });
             let route =

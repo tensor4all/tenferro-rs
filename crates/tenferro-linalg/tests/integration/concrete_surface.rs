@@ -6,7 +6,7 @@ use tenferro_linalg::{
     NormOrd, PinvOptions, Qr, QrOptions, RankRevealingQrOptions, Slogdet, Svd, SvdOptions,
     TriangularSolveOptions, Uplo,
 };
-use tenferro_tensor::{AxisVec, Dest, Tensor, TensorRead, TensorScalar, TypedTensor};
+use tenferro_tensor::{AxisVec, DType, Dest, Tensor, TensorRead, TensorScalar, TypedTensor};
 
 #[test]
 fn cpu_execution_session_implements_linalg_backend() {
@@ -463,6 +463,44 @@ fn concrete_norm_distinguishes_empty_axes_and_rejects_invalid_axes() {
             ));
         }
     };
+}
+
+#[test]
+fn concrete_norm_with_empty_axes_returns_the_elementwise_modulus() {
+    let mut host = tenferro_cpu::CpuEngine::serial();
+    let no_axes = || [].into_iter().collect::<AxisVec>();
+
+    let real = Tensor::from_vec_col_major(vec![2, 2], vec![1.0_f64, -3.0, -4.0, 2.5]).unwrap();
+    let real_norm = real
+        .norm_with(&NormOptions::default().axes(Some(no_axes())), &mut host)
+        .unwrap();
+    assert_eq!(real_norm.shape(), real.shape());
+    assert_eq!(real_norm.dtype(), DType::F64);
+    assert_eq!(real_norm.as_slice::<f64>().unwrap(), &[1.0, 3.0, 4.0, 2.5]);
+
+    // `ord = 0` over no axes is the same empty reduction, not the nonzero count.
+    let zero_norm = real
+        .norm_with(
+            &NormOptions::default()
+                .ord(NormOrd::Zero)
+                .axes(Some(no_axes())),
+            &mut host,
+        )
+        .unwrap();
+    assert_eq!(zero_norm.dtype(), DType::F64);
+    assert_eq!(zero_norm.as_slice::<f64>().unwrap(), &[1.0, 3.0, 4.0, 2.5]);
+
+    let complex = Tensor::from_vec_col_major(
+        vec![2],
+        vec![Complex64::new(3.0, -4.0), Complex64::new(0.0, 2.0)],
+    )
+    .unwrap();
+    let complex_norm = complex
+        .norm_with(&NormOptions::default().axes(Some(no_axes())), &mut host)
+        .unwrap();
+    assert_eq!(complex_norm.shape(), complex.shape());
+    assert_eq!(complex_norm.dtype(), DType::F64);
+    assert_eq!(complex_norm.as_slice::<f64>().unwrap(), &[5.0, 2.0]);
 }
 
 #[test]

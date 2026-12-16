@@ -555,15 +555,24 @@ pub(crate) fn reshape(input: &Tensor, shape: &[usize]) -> crate::Result<Tensor> 
 
 /// Whether a flat `Copy`-class region of `elements` elements pays for a fork on
 /// `budget` slots whose section costs `cost(width)`: the width `strided-basic`
-/// would pick (`parallel_width`) is above one. The one predicate behind both
-/// reshape gates below.
+/// would pick (`parallel_width`) is above one.
+///
+/// Short-circuits on the first paying width instead of scanning every `k`
+/// through `width_for_by` (`tenferro-rs#3147`).
 fn reshape_copy_pays(
     elements: usize,
     budget: std::num::NonZeroUsize,
     cost: impl Fn(std::num::NonZeroUsize) -> std::time::Duration,
 ) -> bool {
+    if budget.get() <= 1 {
+        return false;
+    }
     use strided_kernel::execution::KernelClass;
-    threadteam::width_for_by(KernelClass::Copy.estimate(elements), 1, budget, cost).get() > 1
+    let estimate = KernelClass::Copy.estimate(elements);
+    (2..=budget.get()).any(|k| {
+        let width = std::num::NonZeroUsize::new(k).unwrap_or(std::num::NonZeroUsize::MIN);
+        threadteam::pays_at(estimate, 1, cost(width))
+    })
 }
 
 /// Whether an owned `reshape` of `input` should run the copy on the pool.
@@ -598,6 +607,7 @@ pub(crate) fn reshape_may_use_pool(
     budget: std::num::NonZeroUsize,
     costs: &threadteam::DispatchCosts,
 ) -> crate::Result<bool> {
+    use strided_kernel::execution::KernelClass;
     use threadteam::DispatchKind::{InPool, Outside, Team};
     if budget.get() == 1 {
         return Ok(false);
@@ -608,7 +618,11 @@ pub(crate) fn reshape_may_use_pool(
         .min()
         .unwrap_or(std::time::Duration::MAX);
     let elements = checked_shape_product("reshape", "input shape", input.shape())?;
-    Ok(reshape_copy_pays(elements, budget, |_| cheapest))
+    Ok(threadteam::pays_at(
+        KernelClass::Copy.estimate(elements),
+        1,
+        cheapest,
+    ))
 }
 
 pub(crate) fn reshape_read_with_pool(

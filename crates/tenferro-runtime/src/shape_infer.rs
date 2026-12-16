@@ -190,6 +190,11 @@ pub(crate) fn infer_output_dtype_at(
         | StdTensorOp::Log1p
         | StdTensorOp::Erf
         | StdTensorOp::Erfc
+        | StdTensorOp::Sigmoid
+        | StdTensorOp::Silu
+        | StdTensorOp::Softplus
+        | StdTensorOp::Gelu
+        | StdTensorOp::GeluTanh
         | StdTensorOp::Transpose { .. }
         | StdTensorOp::Reshape { .. }
         | StdTensorOp::BroadcastInDim { .. }
@@ -295,6 +300,11 @@ pub fn infer_output_shapes(
         | StdTensorOp::Erf
         | StdTensorOp::Erfc
         | StdTensorOp::Xlogy
+        | StdTensorOp::Sigmoid
+        | StdTensorOp::Silu
+        | StdTensorOp::Softplus
+        | StdTensorOp::Gelu
+        | StdTensorOp::GeluTanh
         | StdTensorOp::Convert { .. }
         | StdTensorOp::Tril { .. }
         | StdTensorOp::Triu { .. }

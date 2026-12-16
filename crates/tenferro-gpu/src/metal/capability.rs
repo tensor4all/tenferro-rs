@@ -69,3 +69,6 @@ const METAL_CAPABILITIES: &[OperationCapability] = &[
 pub fn metal_capabilities() -> &'static [OperationCapability] {
     METAL_CAPABILITIES
 }
+
+#[cfg(test)]
+mod tests;

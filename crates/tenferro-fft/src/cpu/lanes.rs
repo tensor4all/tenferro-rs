@@ -1,7 +1,7 @@
 //! CPU FFT lane execution over disjoint output index sets.
 #[cfg(test)]
 mod tests;
-use super::{scale_for, LaneLayout};
+use super::{lane_scratch, scale_for, zeroed_lane_scratch, LaneLayout};
 use crate::cache::{
     cached_fft_plan, cached_real_plan, CachedFftPlanScalar, FftPlanProvider, RealPlan,
 };
@@ -279,7 +279,7 @@ where
     let total_len = super::checked_mul("fft", "parallel scratch", jobs, job_len)?;
     // Both lane and vendor scratch storage are reused as one slab, avoiding
     // per-job metadata allocations even when the engine changes job count.
-    let mut storage = buffers.acquire_with_capacity::<Complex<T>>(total_len);
+    let mut storage = lane_scratch::<Complex<T>>(buffers, total_len);
     // SAFETY: capacity covers total_len; MaybeUninit exposes no uninitialized
     // Complex values, and the owning Vec stays length zero until recycled.
     let uninit = unsafe {
@@ -446,7 +446,7 @@ where
     debug_assert_eq!(values.len(), lanes * fft_len);
     let total_scratch = super::checked_mul("fft", "parallel scratch", jobs, scratch_len)?;
     let mut storage =
-        (total_scratch > 0).then(|| buffers.acquire_with_capacity::<Complex<T>>(total_scratch));
+        (total_scratch > 0).then(|| lane_scratch::<Complex<T>>(buffers, total_scratch));
     let run_slice = |job_values: &mut [Complex<T>], scratch: &mut [Complex<T>]| {
         debug_assert!(!job_values.is_empty() && job_values.len().is_multiple_of(fft_len));
         if let Some(plan) = plan {
@@ -652,8 +652,8 @@ where
     // INVARIANT: realfft's safe API requires initialized mutable output and
     // scratch slices. Initialize each pooled slab once; per-lane gathering
     // below only zeroes semantic padding, never the overwritten output.
-    let mut real_lanes = buffers.acquire_zeroed::<T>(real_total);
-    let mut complex_lanes = buffers.acquire_zeroed::<Complex<T>>(complex_total);
+    let mut real_lanes = zeroed_lane_scratch::<T>(buffers, real_total);
+    let mut complex_lanes = zeroed_lane_scratch::<Complex<T>>(buffers, complex_total);
     let run = |job: usize,
                real_lane: &mut [T],
                complex_storage: &mut [Complex<T>]|

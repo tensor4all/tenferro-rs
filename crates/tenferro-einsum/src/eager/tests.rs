@@ -412,34 +412,34 @@ impl TensorAnalytic for NoBroadcastMaterializationBackend {
 }
 
 impl TensorStructural for NoBroadcastMaterializationBackend {
-    fn cast(&mut self, _input: &Tensor, _to: tenferro_tensor::DType) -> Result<Tensor> {
-        Err(unexpected("cast"))
+    fn cast_read(&mut self, _input: TensorRead<'_>, _to: tenferro_tensor::DType) -> Result<Tensor> {
+        Err(unexpected("cast_read"))
     }
 
-    fn extract_diagonal(
+    fn extract_diagonal_read(
         &mut self,
-        _input: &Tensor,
+        _input: TensorRead<'_>,
         _axis_a: usize,
         _axis_b: usize,
     ) -> Result<Tensor> {
-        Err(unexpected("extract_diagonal"))
+        Err(unexpected("extract_diagonal_read"))
     }
 
-    fn embed_diagonal(
+    fn embed_diagonal_read(
         &mut self,
-        _input: &Tensor,
+        _input: TensorRead<'_>,
         _axis_a: usize,
         _axis_b: usize,
     ) -> Result<Tensor> {
-        Err(unexpected("embed_diagonal"))
+        Err(unexpected("embed_diagonal_read"))
     }
 
-    fn tril(&mut self, _input: &Tensor, _k: i64) -> Result<Tensor> {
-        Err(unexpected("tril"))
+    fn tril_read(&mut self, _input: TensorRead<'_>, _k: i64) -> Result<Tensor> {
+        Err(unexpected("tril_read"))
     }
 
-    fn triu(&mut self, _input: &Tensor, _k: i64) -> Result<Tensor> {
-        Err(unexpected("triu"))
+    fn triu_read(&mut self, _input: TensorRead<'_>, _k: i64) -> Result<Tensor> {
+        Err(unexpected("triu_read"))
     }
 
     // The previous read-half default delegated owned tensors to the one-shot
@@ -510,57 +510,57 @@ impl TensorReduction for NoBroadcastMaterializationBackend {
 }
 
 impl TensorIndexing for NoBroadcastMaterializationBackend {
-    fn gather(
+    fn gather_read(
         &mut self,
-        _operand: &Tensor,
-        _start_indices: &Tensor,
+        _operand: TensorRead<'_>,
+        _start_indices: TensorRead<'_>,
         _config: &GatherConfig,
     ) -> Result<Tensor> {
-        Err(unexpected("gather"))
+        Err(unexpected("gather_read"))
     }
 
-    fn scatter(
+    fn scatter_read(
         &mut self,
-        _operand: &Tensor,
-        _scatter_indices: &Tensor,
-        _updates: &Tensor,
+        _operand: TensorRead<'_>,
+        _scatter_indices: TensorRead<'_>,
+        _updates: TensorRead<'_>,
         _config: &ScatterConfig,
     ) -> Result<Tensor> {
-        Err(unexpected("scatter"))
+        Err(unexpected("scatter_read"))
     }
 
-    fn slice(&mut self, _input: &Tensor, _config: &SliceConfig) -> Result<Tensor> {
-        Err(unexpected("slice"))
+    fn slice_read(&mut self, _input: TensorRead<'_>, _config: &SliceConfig) -> Result<Tensor> {
+        Err(unexpected("slice_read"))
     }
 
-    fn dynamic_slice(
+    fn dynamic_slice_read(
         &mut self,
-        _input: &Tensor,
-        _starts: &Tensor,
+        _input: TensorRead<'_>,
+        _starts: TensorRead<'_>,
         _slice_sizes: &[usize],
     ) -> Result<Tensor> {
-        Err(unexpected("dynamic_slice"))
+        Err(unexpected("dynamic_slice_read"))
     }
 
-    fn dynamic_update_slice(
+    fn dynamic_update_slice_read(
         &mut self,
-        _operand: &Tensor,
-        _update: &Tensor,
-        _starts: &Tensor,
+        _operand: TensorRead<'_>,
+        _update: TensorRead<'_>,
+        _starts: TensorRead<'_>,
     ) -> Result<Tensor> {
-        Err(unexpected("dynamic_update_slice"))
+        Err(unexpected("dynamic_update_slice_read"))
     }
 
-    fn pad(&mut self, _input: &Tensor, _config: &PadConfig) -> Result<Tensor> {
-        Err(unexpected("pad"))
+    fn pad_read(&mut self, _input: TensorRead<'_>, _config: &PadConfig) -> Result<Tensor> {
+        Err(unexpected("pad_read"))
     }
 
-    fn concatenate(&mut self, _inputs: &[&Tensor], _axis: usize) -> Result<Tensor> {
-        Err(unexpected("concatenate"))
+    fn concatenate_read(&mut self, _inputs: &[TensorRead<'_>], _axis: usize) -> Result<Tensor> {
+        Err(unexpected("concatenate_read"))
     }
 
-    fn reverse(&mut self, _input: &Tensor, _axes: &[usize]) -> Result<Tensor> {
-        Err(unexpected("reverse"))
+    fn reverse_read(&mut self, _input: TensorRead<'_>, _axes: &[usize]) -> Result<Tensor> {
+        Err(unexpected("reverse_read"))
     }
 }
 
@@ -616,4 +616,334 @@ fn generic_read_exec_reduces_single_view_input() {
 
     assert_eq!(result.shape(), &[2]);
     assert_eq!(result.as_slice::<f64>().unwrap(), &[9.0, 12.0]);
+}
+
+/// #2223 (T4): repeated-label diagonal extraction and embedding in eager einsum
+/// pass `TensorRead` straight to `extract_diagonal_read` / `embed_diagonal_read`
+/// without calling `to_contiguous_read`, with a live control proving `tensor_owned`
+/// increments the counter.
+#[test]
+fn eager_einsum_repeated_label_diagonal_reads_without_to_contiguous_staging() {
+    struct CountingDiagonalBackend {
+        inner: CpuEngine,
+        to_contiguous_calls: usize,
+        extract_diagonal_calls: usize,
+        embed_diagonal_calls: usize,
+    }
+
+    impl CountingDiagonalBackend {
+        fn new() -> Self {
+            Self {
+                inner: CpuEngine::serial(),
+                to_contiguous_calls: 0,
+                extract_diagonal_calls: 0,
+                embed_diagonal_calls: 0,
+            }
+        }
+    }
+
+    impl Engine for CountingDiagonalBackend {}
+
+    impl TensorStructural for CountingDiagonalBackend {
+        fn to_contiguous_read(&mut self, input: TensorRead<'_>) -> Result<Tensor> {
+            self.to_contiguous_calls += 1;
+            self.inner.to_contiguous_read(input)
+        }
+
+        fn copy_read_into(&mut self, src: TensorRead<'_>, dst: TensorWrite<'_>) -> Result<()> {
+            self.inner.copy_read_into(src, dst)
+        }
+
+        fn reshape_read(&mut self, input: TensorRead<'_>, shape: &[usize]) -> Result<Tensor> {
+            self.inner.reshape_read(input, shape)
+        }
+
+        fn transpose_read(&mut self, input: TensorRead<'_>, perm: &[usize]) -> Result<Tensor> {
+            self.inner.transpose_read(input, perm)
+        }
+
+        fn broadcast_in_dim_read(
+            &mut self,
+            input: TensorRead<'_>,
+            shape: &[usize],
+            dims: &[usize],
+        ) -> Result<Tensor> {
+            self.inner.broadcast_in_dim_read(input, shape, dims)
+        }
+
+        fn cast_read(
+            &mut self,
+            input: TensorRead<'_>,
+            to: tenferro_tensor::DType,
+        ) -> Result<Tensor> {
+            self.inner.cast_read(input, to)
+        }
+
+        fn extract_diagonal_read(
+            &mut self,
+            input: TensorRead<'_>,
+            axis_a: usize,
+            axis_b: usize,
+        ) -> Result<Tensor> {
+            self.extract_diagonal_calls += 1;
+            self.inner.extract_diagonal_read(input, axis_a, axis_b)
+        }
+
+        fn embed_diagonal_read(
+            &mut self,
+            input: TensorRead<'_>,
+            axis_a: usize,
+            axis_b: usize,
+        ) -> Result<Tensor> {
+            self.embed_diagonal_calls += 1;
+            self.inner.embed_diagonal_read(input, axis_a, axis_b)
+        }
+
+        fn tril_read(&mut self, input: TensorRead<'_>, k: i64) -> Result<Tensor> {
+            self.inner.tril_read(input, k)
+        }
+
+        fn triu_read(&mut self, input: TensorRead<'_>, k: i64) -> Result<Tensor> {
+            self.inner.triu_read(input, k)
+        }
+    }
+
+    impl TensorElementwise for CountingDiagonalBackend {
+        fn elementwise_read_into(
+            &mut self,
+            op: ElementwiseReadOp,
+            inputs: &[TensorRead<'_>],
+            out: TensorWrite<'_>,
+        ) -> Result<()> {
+            self.inner.elementwise_read_into(op, inputs, out)
+        }
+        fn add_read(&mut self, lhs: TensorRead<'_>, rhs: TensorRead<'_>) -> Result<Tensor> {
+            self.inner.add_read(lhs, rhs)
+        }
+        fn sub_read(&mut self, lhs: TensorRead<'_>, rhs: TensorRead<'_>) -> Result<Tensor> {
+            self.inner.sub_read(lhs, rhs)
+        }
+        fn mul_read(&mut self, lhs: TensorRead<'_>, rhs: TensorRead<'_>) -> Result<Tensor> {
+            self.inner.mul_read(lhs, rhs)
+        }
+        fn neg_read(&mut self, input: TensorRead<'_>) -> Result<Tensor> {
+            self.inner.neg_read(input)
+        }
+        fn conj_read(&mut self, input: TensorRead<'_>) -> Result<Tensor> {
+            self.inner.conj_read(input)
+        }
+        fn div_read(&mut self, lhs: TensorRead<'_>, rhs: TensorRead<'_>) -> Result<Tensor> {
+            self.inner.div_read(lhs, rhs)
+        }
+        fn abs_read(&mut self, input: TensorRead<'_>) -> Result<Tensor> {
+            self.inner.abs_read(input)
+        }
+        fn sign_read(&mut self, input: TensorRead<'_>) -> Result<Tensor> {
+            self.inner.sign_read(input)
+        }
+        fn maximum_read(&mut self, lhs: TensorRead<'_>, rhs: TensorRead<'_>) -> Result<Tensor> {
+            self.inner.maximum_read(lhs, rhs)
+        }
+        fn minimum_read(&mut self, lhs: TensorRead<'_>, rhs: TensorRead<'_>) -> Result<Tensor> {
+            self.inner.minimum_read(lhs, rhs)
+        }
+        fn compare_read(
+            &mut self,
+            lhs: TensorRead<'_>,
+            rhs: TensorRead<'_>,
+            dir: &CompareDir,
+        ) -> Result<Tensor> {
+            self.inner.compare_read(lhs, rhs, dir)
+        }
+        fn select_read(
+            &mut self,
+            pred: TensorRead<'_>,
+            on_true: TensorRead<'_>,
+            on_false: TensorRead<'_>,
+        ) -> Result<Tensor> {
+            self.inner.select_read(pred, on_true, on_false)
+        }
+        fn clamp_read(
+            &mut self,
+            input: TensorRead<'_>,
+            lower: TensorRead<'_>,
+            upper: TensorRead<'_>,
+        ) -> Result<Tensor> {
+            self.inner.clamp_read(input, lower, upper)
+        }
+    }
+
+    impl TensorAnalytic for CountingDiagonalBackend {
+        fn exp_read(&mut self, input: TensorRead<'_>) -> Result<Tensor> {
+            self.inner.exp_read(input)
+        }
+        fn log_read(&mut self, input: TensorRead<'_>) -> Result<Tensor> {
+            self.inner.log_read(input)
+        }
+        fn sin_read(&mut self, input: TensorRead<'_>) -> Result<Tensor> {
+            self.inner.sin_read(input)
+        }
+        fn cos_read(&mut self, input: TensorRead<'_>) -> Result<Tensor> {
+            self.inner.cos_read(input)
+        }
+        fn tanh_read(&mut self, input: TensorRead<'_>) -> Result<Tensor> {
+            self.inner.tanh_read(input)
+        }
+        fn sqrt_read(&mut self, input: TensorRead<'_>) -> Result<Tensor> {
+            self.inner.sqrt_read(input)
+        }
+        fn rsqrt_read(&mut self, input: TensorRead<'_>) -> Result<Tensor> {
+            self.inner.rsqrt_read(input)
+        }
+        fn pow_read(&mut self, lhs: TensorRead<'_>, rhs: TensorRead<'_>) -> Result<Tensor> {
+            self.inner.pow_read(lhs, rhs)
+        }
+        fn expm1_read(&mut self, input: TensorRead<'_>) -> Result<Tensor> {
+            self.inner.expm1_read(input)
+        }
+        fn log1p_read(&mut self, input: TensorRead<'_>) -> Result<Tensor> {
+            self.inner.log1p_read(input)
+        }
+        fn erf_read(&mut self, input: TensorRead<'_>) -> Result<Tensor> {
+            self.inner.erf_read(input)
+        }
+        fn erfc_read(&mut self, input: TensorRead<'_>) -> Result<Tensor> {
+            self.inner.erfc_read(input)
+        }
+        fn xlogy_read(&mut self, lhs: TensorRead<'_>, rhs: TensorRead<'_>) -> Result<Tensor> {
+            self.inner.xlogy_read(lhs, rhs)
+        }
+    }
+
+    impl TensorReduction for CountingDiagonalBackend {
+        fn reduce_sum_read(&mut self, input: TensorRead<'_>, axes: &[usize]) -> Result<Tensor> {
+            self.inner.reduce_sum_read(input, axes)
+        }
+        fn reduce_prod_read(&mut self, input: TensorRead<'_>, axes: &[usize]) -> Result<Tensor> {
+            self.inner.reduce_prod_read(input, axes)
+        }
+        fn reduce_max_read(&mut self, input: TensorRead<'_>, axes: &[usize]) -> Result<Tensor> {
+            self.inner.reduce_max_read(input, axes)
+        }
+        fn reduce_min_read(&mut self, input: TensorRead<'_>, axes: &[usize]) -> Result<Tensor> {
+            self.inner.reduce_min_read(input, axes)
+        }
+    }
+
+    impl TensorIndexing for CountingDiagonalBackend {
+        fn gather_read(
+            &mut self,
+            operand: TensorRead<'_>,
+            start_indices: TensorRead<'_>,
+            config: &GatherConfig,
+        ) -> Result<Tensor> {
+            self.inner.gather_read(operand, start_indices, config)
+        }
+        fn scatter_read(
+            &mut self,
+            operand: TensorRead<'_>,
+            scatter_indices: TensorRead<'_>,
+            updates: TensorRead<'_>,
+            config: &ScatterConfig,
+        ) -> Result<Tensor> {
+            self.inner
+                .scatter_read(operand, scatter_indices, updates, config)
+        }
+        fn slice_read(&mut self, input: TensorRead<'_>, config: &SliceConfig) -> Result<Tensor> {
+            self.inner.slice_read(input, config)
+        }
+        fn dynamic_slice_read(
+            &mut self,
+            input: TensorRead<'_>,
+            starts: TensorRead<'_>,
+            slice_sizes: &[usize],
+        ) -> Result<Tensor> {
+            self.inner.dynamic_slice_read(input, starts, slice_sizes)
+        }
+        fn dynamic_update_slice_read(
+            &mut self,
+            operand: TensorRead<'_>,
+            update: TensorRead<'_>,
+            starts: TensorRead<'_>,
+        ) -> Result<Tensor> {
+            self.inner
+                .dynamic_update_slice_read(operand, update, starts)
+        }
+        fn pad_read(&mut self, input: TensorRead<'_>, config: &PadConfig) -> Result<Tensor> {
+            self.inner.pad_read(input, config)
+        }
+        fn concatenate_read(&mut self, inputs: &[TensorRead<'_>], axis: usize) -> Result<Tensor> {
+            self.inner.concatenate_read(inputs, axis)
+        }
+        fn reverse_read(&mut self, input: TensorRead<'_>, axes: &[usize]) -> Result<Tensor> {
+            self.inner.reverse_read(input, axes)
+        }
+    }
+
+    impl TensorDot for CountingDiagonalBackend {
+        fn dot_general_read(
+            &mut self,
+            lhs: TensorRead<'_>,
+            rhs: TensorRead<'_>,
+            config: &DotGeneralConfig,
+        ) -> Result<Tensor> {
+            self.inner.dot_general_read(lhs, rhs, config)
+        }
+    }
+
+    impl TensorFusion for CountingDiagonalBackend {}
+    impl TensorBuffer for CountingDiagonalBackend {}
+    impl SessionCachedDot for CountingDiagonalBackend {}
+    impl TensorDeviceTransfer for CountingDiagonalBackend {
+        fn download_to_host(&mut self, tensor: TensorRead<'_>) -> Result<Tensor> {
+            self.inner.download_to_host(tensor)
+        }
+        fn upload_host_tensor(&mut self, tensor: TensorRead<'_>) -> Result<Tensor> {
+            self.inner.upload_host_tensor(tensor)
+        }
+    }
+
+    let mut backend = CountingDiagonalBackend::new();
+
+    // 1. Extract diagonal (`ii->i`) on a borrowed view: 0 `to_contiguous_read` calls.
+    let mat_data = [1.0_f64, 2.0, 3.0, 4.0];
+    let mat_shape = [2usize, 2];
+    let mat_view = TensorView::f64(&mat_shape, &mat_data).unwrap();
+    let diag_subscripts = Subscripts::parse("ii->i").unwrap();
+    let diag_tree = ContractionTree::optimize(&diag_subscripts, &[&mat_shape]).unwrap();
+    let diag = eager_einsum_exec_read(
+        &mut backend,
+        &[TensorRead::from_view(mat_view.clone())],
+        &diag_tree,
+    )
+    .unwrap();
+    assert_eq!(diag.shape(), &[2]);
+    assert_eq!(diag.as_slice::<f64>().unwrap(), &[1.0, 4.0]);
+    assert_eq!(backend.extract_diagonal_calls, 1);
+    assert_eq!(backend.to_contiguous_calls, 0);
+
+    // 2. Embed diagonal (`i->ii`) on a borrowed view: 0 `to_contiguous_read` calls.
+    let vec_data = [2.0_f64, 5.0];
+    let vec_shape = [2usize];
+    let vec_view = TensorView::f64(&vec_shape, &vec_data).unwrap();
+    let embed_subscripts = Subscripts::parse("i->ii").unwrap();
+    let embed_tree = ContractionTree::optimize(&embed_subscripts, &[&vec_shape]).unwrap();
+    let embedded = eager_einsum_exec_read(
+        &mut backend,
+        &[TensorRead::from_view(vec_view)],
+        &embed_tree,
+    )
+    .unwrap();
+    assert_eq!(embedded.shape(), &[2, 2]);
+    assert_eq!(embedded.as_slice::<f64>().unwrap(), &[2.0, 0.0, 0.0, 5.0]);
+    assert_eq!(backend.embed_diagonal_calls, 1);
+    assert_eq!(backend.to_contiguous_calls, 0);
+
+    // 3. Live positive control: the old `tensor_owned` path increments `to_contiguous_read` by 1.
+    let labeled = LabeledTensor {
+        tensor: TensorValue::View(mat_view),
+        labels: vec![0, 0],
+    };
+    let _ = labeled.tensor_owned(&mut backend).unwrap();
+    assert_eq!(backend.to_contiguous_calls, 1);
 }

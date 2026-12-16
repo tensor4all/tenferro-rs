@@ -6,6 +6,7 @@
 from __future__ import annotations
 
 import argparse
+import dataclasses
 import json
 import os
 import re
@@ -134,15 +135,67 @@ def extract_gpu_type_ids(catalog):
     return frozenset(ids)
 
 
-def validate_gpu_type_ids(document, configured_ids, catalog):
+@dataclasses.dataclass(frozen=True)
+class CatalogValidationResult:
+    """Summary of matching configured GPU tiers against the v2 catalog."""
+
+    matched_count: int
+    configured_count: int
+    missing_by_tier: tuple[tuple[str, str], ...]
+
+
+def validate_gpu_tiers(
+    document: Mapping[str, object],
+    tiers: Sequence[tuple[str, Sequence[str]]],
+    catalog: Mapping[str, object],
+) -> CatalogValidationResult:
+    """Validate GPU tiers against the v2 OpenAPI schema and fetched catalog.
+
+    An individual GPU ID absent from the catalog is recorded in
+    ``missing_by_tier`` so callers can warn and skip it. Validation fails only
+    when every configured GPU ID of a tier is absent from the catalog.
+    """
+
     properties = _gpu_properties(document)
     if properties.get("id", {}).get("type") != "string":
         raise ContractError("POST /v2/pods gpu.id must be a string")
-    invalid = sorted(set(configured_ids) - extract_gpu_type_ids(catalog))
-    if invalid:
+    catalog_ids = extract_gpu_type_ids(catalog)
+    if not tiers:
+        raise ContractError("runpod_config.json gpu_tiers must be a nonempty array")
+
+    matched_count = 0
+    configured_count = 0
+    missing_by_tier: list[tuple[str, str]] = []
+    empty_tiers: list[str] = []
+
+    for tier_name, gpu_ids in tiers:
+        configured_count += len(gpu_ids)
+        present = [gpu_id for gpu_id in gpu_ids if gpu_id in catalog_ids]
+        absent = [gpu_id for gpu_id in gpu_ids if gpu_id not in catalog_ids]
+        matched_count += len(present)
+        if not present:
+            empty_tiers.append(f"{tier_name} (absent: {', '.join(absent)})")
+        else:
+            for gpu_id in absent:
+                missing_by_tier.append((tier_name, gpu_id))
+
+    if empty_tiers:
         raise ContractError(
-            "configured RunPod GPU IDs absent from v2 catalog: " + ", ".join(invalid)
+            "configured RunPod GPU tier(s) have no IDs in v2 catalog: "
+            + "; ".join(empty_tiers)
         )
+
+    return CatalogValidationResult(
+        matched_count=matched_count,
+        configured_count=configured_count,
+        missing_by_tier=tuple(missing_by_tier),
+    )
+
+
+def validate_gpu_type_ids(document, configured_ids, catalog):
+    return validate_gpu_tiers(
+        document, [("configured", tuple(configured_ids))], catalog
+    )
 
 
 def validate_min_cuda_version(document, version):
@@ -207,7 +260,6 @@ def main() -> int:
         config = _load_json(args.config)
         tiers = configured_gpu_tiers(config)
         min_cuda_version = configured_min_cuda_version(config)
-        configured_ids = [gpu_id for _name, gpu_ids in tiers for gpu_id in gpu_ids]
         if args.schema_file:
             schema = _load_json(args.schema_file)
             if not args.catalog_file:
@@ -226,13 +278,28 @@ def main() -> int:
                 raise ContractError("runpod_config.json openapi_url must be a string")
             schema = fetch_openapi(openapi_url, api_key)
             catalog = fetch_openapi(str(config["catalog_url"]), api_key)
-        validate_gpu_type_ids(schema, configured_ids, catalog)
+        result = validate_gpu_tiers(schema, tiers, catalog)
         validate_min_cuda_version(schema, min_cuda_version)
-        print(
-            f"RunPod v2 catalog recognizes all {len(configured_ids)} configured GPU "
-            f"IDs; CUDA version syntax is valid: >= {min_cuda_version}. "
-            "Live capacity is checked separately."
-        )
+        for tier_name, gpu_id in result.missing_by_tier:
+            print(
+                f"RunPod contract warning: skipping absent v2 catalog GPU ID "
+                f"'{gpu_id}' in tier '{tier_name}'",
+                file=sys.stderr,
+            )
+        if result.missing_by_tier:
+            skipped = result.configured_count - result.matched_count
+            print(
+                f"RunPod v2 catalog recognizes {result.matched_count} of "
+                f"{result.configured_count} configured GPU IDs (skipped "
+                f"{skipped} absent); CUDA version syntax is valid: >= "
+                f"{min_cuda_version}. Live capacity is checked separately."
+            )
+        else:
+            print(
+                f"RunPod v2 catalog recognizes all {result.matched_count} "
+                f"configured GPU IDs; CUDA version syntax is valid: >= "
+                f"{min_cuda_version}. Live capacity is checked separately."
+            )
     except (ContractError, KeyError) as error:
         print(f"RunPod contract error: {error}", file=sys.stderr)
         return 1

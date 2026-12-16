@@ -200,6 +200,7 @@ class GatePublicationTests(unittest.TestCase):
                 CONTRACT_RESULT="success",
                 PRE_RUNPOD_RESULT="success",
                 ARCHIVE_RESULT="success",
+                DEVICE_INDEPENDENT_RESULT="success",
                 RUNTIME_RESULT="success",
                 GPU_EXECUTION_RESULT="success",
                 PAID_PATH_DECISION="run",
@@ -235,6 +236,8 @@ class GatePublicationTests(unittest.TestCase):
         for overrides, conclusion, kind in (
             ({"GPU_EXECUTION_RESULT": "failure"}, "failure", "failed"),
             ({"RUNTIME_RESULT": "failure"}, "failure", "failed"),
+            ({"DEVICE_INDEPENDENT_RESULT": "failure"}, "failure", "failed"),
+            ({"DEVICE_INDEPENDENT_RESULT": "cancelled"}, "failure", "failed"),
             ({"GPU_REQUIRED": "false"}, "success", "not-required"),
             ({"PAID_PATH_DECISION": "skip"}, "success", "skipped"),
             ({"PAID_PATH_DECISION": ""}, "success", "skipped"),

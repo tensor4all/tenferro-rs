@@ -10,7 +10,7 @@
 
 use tenferro_cpu::{CpuEngine, Pool};
 use tenferro_tensor::backend::ActivationOp;
-use tenferro_tensor::{Engine, Tensor, TensorElementwise, TensorRead};
+use tenferro_tensor::{Engine, Tensor, TensorAnalytic, TensorElementwise, TensorRead};
 
 /// A `[4096, 1024]` column-major input, large enough to fan out over workers.
 fn input() -> Tensor {
@@ -28,12 +28,14 @@ fn run(engine: &mut CpuEngine, op: &str) {
             .unwrap();
         return;
     }
-    let output = match op {
-        "softmax" => engine.softmax_read(TensorRead::from_tensor(&x), 0),
-        _ => engine.fused_activation_read(ActivationOp::Sigmoid, TensorRead::from_tensor(&x)),
+    if op == "softmax" {
+        let output = engine.softmax_read(TensorRead::from_tensor(&x), 0).unwrap();
+        assert!(output.is_some(), "{op} took its fused path on f64");
+        return;
     }
-    .unwrap();
-    assert!(output.is_some(), "{op} took its fused path on f64");
+    engine
+        .activation_read(ActivationOp::Sigmoid, TensorRead::from_tensor(&x))
+        .unwrap();
 }
 
 #[test]

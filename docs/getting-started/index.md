@@ -38,9 +38,9 @@ extension from crates.io:
 
 ```toml
 [dependencies]
-tenferro-runtime = "0.13"
-tenferro-cpu = "0.13"
-tenferro-linalg = "0.13"
+tenferro-runtime = "0.14"
+tenferro-cpu = "0.14"
+tenferro-linalg = "0.14"
 ```
 
 For development against a local checkout of this repository, use path
@@ -153,9 +153,9 @@ Add `tenferro-ad` when the same tensor stack needs graph-based derivatives:
 
 ```toml
 [dependencies]
-tenferro-runtime = "0.13"
-tenferro-cpu = "0.13"
-tenferro-ad = "0.13"
+tenferro-runtime = "0.14"
+tenferro-cpu = "0.14"
+tenferro-ad = "0.14"
 ```
 
 <!-- snippet-source: docs/tutorial-code/src/bin/traced_autodiff_jax_style.rs -->

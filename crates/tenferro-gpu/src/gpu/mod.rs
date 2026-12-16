@@ -46,6 +46,13 @@ pub enum GpuError {
         /// Bytes the admission needs.
         bytes: usize,
     },
+    /// The backend allocator could not satisfy a request.
+    OutOfMemory {
+        /// Bytes the request asked for.
+        bytes: usize,
+        /// What the allocator reported.
+        detail: String,
+    },
     /// The runtime or engine has been closed.
     Closed,
     /// The transfer failed, with the route that failed.
@@ -74,6 +81,8 @@ pub enum SeamError {
     ForeignDomain,
     /// Out of pending budget.
     Backpressure,
+    /// Out of device memory.
+    OutOfMemory,
     /// Closed.
     Closed,
     /// A transfer failed.
@@ -91,6 +100,7 @@ impl GpuError {
             GpuError::Unsupported { .. } => SeamError::Unsupported,
             GpuError::ForeignDomain => SeamError::ForeignDomain,
             GpuError::Backpressure { .. } => SeamError::Backpressure,
+            GpuError::OutOfMemory { .. } => SeamError::OutOfMemory,
             GpuError::Closed => SeamError::Closed,
             GpuError::Transfer { .. } => SeamError::Transfer,
             GpuError::Broken { .. } => SeamError::Broken,
@@ -124,6 +134,9 @@ impl std::fmt::Display for GpuError {
             GpuError::ForeignDomain => f.write_str("the operand belongs to another GPU domain"),
             GpuError::Backpressure { bytes } => {
                 write!(f, "the GPU pending budget cannot admit {bytes} bytes")
+            }
+            GpuError::OutOfMemory { bytes, detail } => {
+                write!(f, "GPU out of memory requesting {bytes} bytes: {detail}")
             }
             GpuError::Closed => f.write_str("the GPU runtime has been closed"),
             GpuError::Transfer { staged, detail } => {

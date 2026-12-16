@@ -117,6 +117,9 @@ selected: `strided-fused 0.6.0` propagates NaN through the same
 `strided_basic` select the ordinary kernels use (strided-rs#315), so the fused
 route matches the per-instruction route bit for bit. `Remainder`, `Erf`, `Erfc`,
 and `Xlogy` remain declined, because they have no `strided_fused` instruction.
+The activations (`Sigmoid`, `Silu`, `Softplus`, `Gelu`, `GeluTanh`) are declined
+too: they run their `elem-simd-math` kernel through `activation_read`, once per
+activation.
 
 Two more region boundaries are deliberate in the current plan, not oversights
 (#2757). First, a region carries one dtype: an `ElementwiseFusionPlan` has a

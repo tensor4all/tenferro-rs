@@ -1,11 +1,11 @@
 use t4a_cuda_kernels::fusion::{emit_fusion, FusionOperand};
 
-use super::softplus_plan;
+use super::activation_plan;
 
 #[test]
 fn softplus_plan_is_one_input_one_output_region_the_emitter_accepts() {
     for dtype in [t4a_cuda_kernels::DType::F32, t4a_cuda_kernels::DType::F64] {
-        let plan = softplus_plan(dtype);
+        let plan = activation_plan(tenferro_tensor::ActivationOp::Softplus, dtype);
         assert_eq!(plan.inputs, 1);
         assert_eq!(plan.outputs, vec![FusionOperand::Value(5)]);
         let emitted = emit_fusion(&plan).expect("the catalogue emitter accepts softplus");
@@ -18,8 +18,6 @@ fn softplus_plan_is_one_input_one_output_region_the_emitter_accepts() {
 
 use t4a_cuda_kernels::fusion::{FusionOp, FusionPlan};
 use tenferro_tensor::ActivationOp;
-
-use super::activation_plan;
 
 /// One interpreted value: a scalar or a compare mask.
 #[derive(Clone, Copy)]

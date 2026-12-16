@@ -298,7 +298,7 @@ where
 }
 
 /// Open a dataset and validate its metadata, read no payload.
-fn load(
+pub(crate) fn load(
     group: &Group,
     name: &str,
     op: &'static str,

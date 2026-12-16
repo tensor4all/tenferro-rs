@@ -316,8 +316,9 @@ The trailing-batch convention also applies to `DotGeneral` / `BatchedGemm`
 
 ## VIII. Composite Operations and `erf`
 
-`erf` is a core primitive; the operations below it are composites of existing
-primitives. Each is offered under the same name on the eager surface
+`erf` and the five activations (`sigmoid`, `silu`, `softplus`, `gelu`,
+`gelu_tanh`) are core semantic ops; the other operations below are composites
+of existing primitives. Each is offered under the same name on the eager surface
 (`EagerSession`), the traced surface (`TracedTensor`) and the concrete-session
 surface (`CoreOps`, for dynamic and typed receivers alike). Axis arguments are
 signed `isize`; `-1` is the last axis. The formulation and the
@@ -326,8 +327,8 @@ surface and backend computes the same primitive sequence; AD of the eager and
 traced forms follows from the primitives' rules. The traced composites require
 concrete input shapes (their scalar constants and reductions are broadcast
 against known extents) and report an `InvalidArgument` validation error at
-`GraphBuild` for a symbolic shape; the `erf` primitive itself accepts
-symbolic shapes.
+`GraphBuild` for a symbolic shape; `erf` and the activations accept symbolic
+shapes.
 
 **`erf`** is defined for real `F32` and `F64` only. Complex, integer and `Bool`
 input is a typed `UnsupportedDType` error on CPU and CUDA (and `Unsupported` at
@@ -374,8 +375,15 @@ report `xlogy` as unsupported, and the StableHLO lowering rejects it explicitly.
 | `gelu` | `x/2 * (1 + erf(x/sqrt(2)))` (PyTorch `approximate="none"`) | the far negative tail loses relative accuracy to the cancellation in `1 + erf` (as PyTorch); `gelu(-inf)` is `NaN` |
 | `gelu_tanh` | `x/2 * (1 + tanh(sqrt(2/pi) (x + 0.044715 x^3)))` (`approximate="tanh"`) | `gelu_tanh(-inf)` is `NaN`; the derivative is `NaN` once `x^2` overflows |
 
-`-abs(x)` is written `select(x > 0, -x, x)`, so its derivative at `x = 0` is
-`1`; this is what gives the exact derivatives at zero above.
+Each activation is one graph node. The formulation column defines its value;
+the CPU kernel (`elem-simd-math`), the CUDA fusion rows and the reference
+composite in `tenferro-runtime/src/composite.rs` implement it. Its JVP and VJP
+are analytic rules (coefficient times tangent or cotangent): `sigmoid' =
+sigmoid(x) * sigmoid(-x)` (from the saved output in reverse mode),
+`softplus' = sigmoid(x)`, `silu' = s + x s (1 - s)` with `s = sigmoid(x)`,
+`gelu' = (1 + erf(x/sqrt(2)))/2 + x exp(-x^2/2)/sqrt(2 pi)` and the
+corresponding `tanh` form for `gelu_tanh`. These give the exact derivatives at
+zero above.
 
 **`reduce_mean(axes)`** divides the sum by the element count and is defined for
 float and complex dtypes (integers and `Bool` are `UnsupportedDType`). `None`

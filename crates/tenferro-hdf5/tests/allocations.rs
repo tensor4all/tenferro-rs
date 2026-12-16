@@ -174,3 +174,83 @@ fn reads_allocate_exactly_the_payload_once() {
     assert_eq!(read.as_slice(), bools.as_slice());
     assert_eq!(read.as_slice().as_ptr() as usize, pointer);
 }
+
+#[test]
+fn hyperslab_writes_and_into_reads_allocate_no_payload_buffer() {
+    use tenferro_hdf5::{create_dataset, read_hyperslab_into, write_hyperslab, CreateOptions};
+    let _serial = serialize();
+    let (_dir, _file, group) = fixture();
+    create_dataset::<f64>(&group, "a", &[2 * LEN], &CreateOptions::default()).unwrap();
+    let values: Vec<f64> = (0..LEN).map(|i| i as f64 * 0.25).collect();
+    let tensor =
+        TypedTensor::<f64, DynRank, Host>::from_host_vec_col_major(vec![LEN], values.clone())
+            .unwrap();
+    let ((), large, _) = measure(PAYLOAD_HALF, || {
+        write_hyperslab(&group, "a", &[LEN], tensor.as_view()).unwrap()
+    });
+    assert_eq!(large, 0, "write_hyperslab copied the payload");
+
+    let mut destination =
+        TypedTensor::<f64, DynRank, Host>::from_host_vec_col_major(vec![LEN], vec![0.0; LEN])
+            .unwrap();
+    let ((), large, _) = measure(PAYLOAD_HALF, || {
+        read_hyperslab_into(&group, "a", &[LEN], &mut destination.as_view_mut()).unwrap()
+    });
+    assert_eq!(large, 0, "read_hyperslab_into allocated a payload buffer");
+    assert_eq!(destination.as_slice(), values.as_slice());
+
+    let bool_half = LEN * size_of::<bool>() / 2;
+    create_dataset::<bool>(&group, "b", &[LEN], &CreateOptions::default()).unwrap();
+    let flags: Vec<bool> = (0..LEN).map(|i| i % 3 == 0).collect();
+    let bools =
+        TypedTensor::<bool, DynRank, Host>::from_host_vec_col_major(vec![LEN], flags.clone())
+            .unwrap();
+    let ((), large, _) = measure(bool_half, || {
+        write_hyperslab(&group, "b", &[0], bools.as_view()).unwrap()
+    });
+    assert_eq!(large, 0, "write_hyperslab copied the bool payload");
+    let mut into =
+        TypedTensor::<bool, DynRank, Host>::from_host_vec_col_major(vec![LEN], vec![false; LEN])
+            .unwrap();
+    let ((), large, _) = measure(bool_half, || {
+        read_hyperslab_into(&group, "b", &[0], &mut into.as_view_mut()).unwrap()
+    });
+    assert_eq!(
+        large, 0,
+        "read_hyperslab_into allocated a bool payload buffer"
+    );
+    assert_eq!(into.as_slice(), flags.as_slice());
+}
+
+#[test]
+fn hyperslab_reads_allocate_exactly_the_payload_once() {
+    use tenferro_hdf5::{read_hyperslab, ReadOptions};
+    let _serial = serialize();
+    let (_dir, _file, group) = fixture();
+    let values: Vec<f64> = (0..2 * LEN).map(|i| i as f64 * 0.5).collect();
+    let tensor =
+        TypedTensor::<f64, DynRank, Host>::from_host_vec_col_major(vec![2 * LEN], values.clone())
+            .unwrap();
+    write_typed(&group, "f64", tensor.as_view()).unwrap();
+    let (read, large, pointer) = measure::<TypedTensor<f64, DynRank, Host>>(PAYLOAD_HALF, || {
+        read_hyperslab(&group, "f64", &[LEN], &[LEN], &ReadOptions::default()).unwrap()
+    });
+    assert_eq!(large, 1, "read_hyperslab allocated {large} payload buffers");
+    assert_eq!(read.as_slice(), &values[LEN..]);
+    assert_eq!(read.as_slice().as_ptr() as usize, pointer);
+
+    let flags: Vec<bool> = (0..2 * LEN).map(|i| i % 2 == 0).collect();
+    let bools =
+        TypedTensor::<bool, DynRank, Host>::from_host_vec_col_major(vec![2 * LEN], flags.clone())
+            .unwrap();
+    write_typed(&group, "bool", bools.as_view()).unwrap();
+    let (read, large, pointer) = measure::<TypedTensor<bool, DynRank, Host>>(LEN / 2, || {
+        read_hyperslab(&group, "bool", &[0], &[LEN], &ReadOptions::default()).unwrap()
+    });
+    assert_eq!(
+        large, 1,
+        "the bool hyperslab reader allocated {large} payload buffers"
+    );
+    assert_eq!(read.as_slice(), &flags[..LEN]);
+    assert_eq!(read.as_slice().as_ptr() as usize, pointer);
+}

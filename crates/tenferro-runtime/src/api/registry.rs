@@ -356,7 +356,7 @@ assert_eq!(y.shape(), &[2, 2]);
         dtypes: "f32 or f64.";
         layers: [concrete, traced, eager];
         into: [];
-        layout: "Composed from core primitives inside the engine; operands are read through `TensorRead` and intermediates are engine allocations. A fused engine kernel is used when the engine offers one.";
+        layout: "One core semantic op: executes on the engine through `TensorAnalytic::activation_read`, which reads the operand through `TensorRead` and returns one engine-allocated output.";
         errors: [Validation, Unsupported];
         omissions: [];
         example concrete: r#"use tenferro_cpu::CpuEngine;
@@ -377,7 +377,7 @@ assert_eq!(y.shape(), &[2, 2]);
         dtypes: "f32 or f64.";
         layers: [concrete, traced, eager];
         into: [];
-        layout: "Composed from core primitives inside the engine; operands are read through `TensorRead` and intermediates are engine allocations. A fused engine kernel is used when the engine offers one.";
+        layout: "One core semantic op: executes on the engine through `TensorAnalytic::activation_read`, which reads the operand through `TensorRead` and returns one engine-allocated output.";
         errors: [Validation, Unsupported];
         omissions: [];
         example concrete: r#"use tenferro_cpu::CpuEngine;
@@ -398,7 +398,7 @@ assert_eq!(y.shape(), &[2, 2]);
         dtypes: "f32 or f64.";
         layers: [concrete, traced, eager];
         into: [];
-        layout: "Composed from core primitives inside the engine; operands are read through `TensorRead` and intermediates are engine allocations. A fused engine kernel is used when the engine offers one.";
+        layout: "One core semantic op: executes on the engine through `TensorAnalytic::activation_read`, which reads the operand through `TensorRead` and returns one engine-allocated output.";
         errors: [Validation, Unsupported];
         omissions: [];
         example concrete: r#"use tenferro_cpu::CpuEngine;
@@ -419,7 +419,7 @@ assert_eq!(y.shape(), &[2, 2]);
         dtypes: "f32 or f64.";
         layers: [concrete, traced, eager];
         into: [];
-        layout: "Composed from core primitives inside the engine; operands are read through `TensorRead` and intermediates are engine allocations. A fused engine kernel is used when the engine offers one.";
+        layout: "One core semantic op: executes on the engine through `TensorAnalytic::activation_read`, which reads the operand through `TensorRead` and returns one engine-allocated output.";
         errors: [Validation, Unsupported];
         omissions: [];
         example concrete: r#"use tenferro_cpu::CpuEngine;
@@ -440,7 +440,7 @@ assert_eq!(y.shape(), &[2, 2]);
         dtypes: "f32 or f64.";
         layers: [concrete, traced, eager];
         into: [];
-        layout: "Composed from core primitives inside the engine; operands are read through `TensorRead` and intermediates are engine allocations. A fused engine kernel is used when the engine offers one.";
+        layout: "One core semantic op: executes on the engine through `TensorAnalytic::activation_read`, which reads the operand through `TensorRead` and returns one engine-allocated output.";
         errors: [Validation, Unsupported];
         omissions: [];
         example concrete: r#"use tenferro_cpu::CpuEngine;
@@ -1809,6 +1809,31 @@ assert_eq!(y.shape(), &[2, 2]);
             reason: "implementor helpers for backends and extension crates: `read_owned_tensor` rejects borrowed views consistently when an operation only supports owned tensors, and `accumulate_dot_result_into` applies BLAS-style `alpha * dot + beta * out` accumulation into a host `TensorWrite`; they are provider utilities, not tensor operations of the three-layer grammar, and were `#[doc(hidden)]` before #2694";
             verification: "tenferro-tensor `tests/backend_extension_helpers.rs` and the doctests of both functions";
             exit_condition: "kept while backends and extension crates share these helper contracts";
+            status: retained;
+        }
+        E31 {
+            symbols: [
+                "tenferro_tensor::Error::out_of_memory",
+                "tenferro_tensor::Error::requested_bytes"
+            ];
+            scope: "typed out-of-memory error constructor and size accessor on `tenferro_tensor::Error` (`Error::out_of_memory`, `Error::requested_bytes`)";
+            category: "error | diagnostic";
+            owner_module: "tenferro_tensor::error";
+            reason: "typed out-of-memory error constructor and requested-size accessor added for #3126 next to `Error::runtime_state_source` and `Error::kind`, so callers can classify and recover from device or host OOM without depending on a backend crate; error construction and inspection are not tensor operations of the three-layer grammar";
+            verification: "tenferro-tensor `tests::types_tests::out_of_memory_has_its_own_kind_and_requested_size`, tenferro-gpu `cuda::tests::oom_classification`, and the doctests of both methods";
+            exit_condition: "kept";
+            status: retained;
+        }
+        E32 {
+            symbols: [
+                "tenferro_gpu::cuda::CudaRuntime::memory_info"
+            ];
+            scope: "device and runtime memory snapshot on a CUDA runtime (`CudaRuntime::memory_info` returning `CudaMemoryInfo`)";
+            category: "device observability | inherent method";
+            owner_module: "tenferro_gpu::cuda::runtime";
+            reason: "accepted in #3125: a caller that splits work to fit device memory reads device-wide free and total bytes (`cuMemGetInfo`) beside this runtime's live, allocator-used and allocator-reserved bytes, through a narrow `#[non_exhaustive]` struct instead of the whole `t4a_cuda_runtime::Stats` that `CudaRuntime::stats` returns; a snapshot query, not a tensor operation of the three-layer grammar";
+            verification: "tenferro-gpu `tests/seam_runtime.rs::memory_info_reports_the_device_and_counts_a_live_allocation` (CUDA device test) and the doctests of `CudaRuntime::memory_info` and `CudaMemoryInfo`";
+            exit_condition: "kept";
             status: retained;
         }
     }

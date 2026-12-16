@@ -149,15 +149,20 @@ fn bench_indexing(c: &mut Criterion) {
         let a = full_tensor(vec![len]);
         let config = slice_config(len);
         let mut engine = CpuEngine::serial();
-        let value = TensorIndexing::slice(&mut engine, &a, &config).expect("slice");
+        let value = TensorIndexing::slice_read(&mut engine, TensorRead::from_tensor(&a), &config)
+            .expect("slice");
         assert_eq!(value.shape(), &[len]);
         assert_eq!(value.as_slice::<f64>().unwrap()[0], 1.0);
 
         group.bench_with_input(BenchmarkId::new("engine/single", len), &len, |bench, _| {
             bench.iter(|| {
                 black_box(
-                    TensorIndexing::slice(&mut engine, black_box(&a), black_box(&config))
-                        .expect("slice"),
+                    TensorIndexing::slice_read(
+                        &mut engine,
+                        TensorRead::from_tensor(black_box(&a)),
+                        black_box(&config),
+                    )
+                    .expect("slice"),
                 )
             });
         });
@@ -165,7 +170,7 @@ fn bench_indexing(c: &mut Criterion) {
     group.finish();
 }
 
-/// Cast: an owned tensor takes `cast`, a borrowed view the `cast_read` hook (#2223).
+/// Cast: owned tensors and borrowed views both reach the single `cast_read` hook (#2223).
 ///
 /// The `to_contiguous+cast` arm is the shape the traced `Convert` used before the read hook
 /// existed, so the two read arms measure the staging copy the hook removes on one machine in
@@ -175,11 +180,19 @@ fn bench_cast(c: &mut Criterion) {
     let len = 4096;
     let a = full_tensor(vec![len]);
     let mut engine = CpuEngine::serial();
-    let out = engine.cast(&a, DType::F32).expect("cast");
+    let out = engine
+        .cast_read(TensorRead::from_tensor(&a), DType::F32)
+        .expect("cast");
     assert_eq!(out.as_slice::<f32>().unwrap()[0], 1.0);
 
     group.bench_function("engine/single", |bench| {
-        bench.iter(|| black_box(engine.cast(black_box(&a), DType::F32).expect("cast")));
+        bench.iter(|| {
+            black_box(
+                engine
+                    .cast_read(TensorRead::from_tensor(black_box(&a)), DType::F32)
+                    .expect("cast"),
+            )
+        });
     });
 
     // A view with a nonzero offset over a larger allocation: not a compact operand.
@@ -190,7 +203,10 @@ fn bench_cast(c: &mut Criterion) {
     ));
     let staged = engine.to_contiguous_read(sliced.clone()).expect("staging");
     assert_eq!(
-        engine.cast(&staged, DType::F32).expect("cast").shape(),
+        engine
+            .cast_read(TensorRead::from_tensor(&staged), DType::F32)
+            .expect("cast")
+            .shape(),
         &[len]
     );
     assert_eq!(
@@ -206,7 +222,11 @@ fn bench_cast(c: &mut Criterion) {
             let compact = engine
                 .to_contiguous_read(black_box(sliced.clone()))
                 .expect("staging");
-            black_box(engine.cast(black_box(&compact), DType::F32).expect("cast"))
+            black_box(
+                engine
+                    .cast_read(TensorRead::from_tensor(black_box(&compact)), DType::F32)
+                    .expect("cast"),
+            )
         });
     });
     group.bench_function("read_view/cast_read", |bench| {

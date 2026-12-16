@@ -298,3 +298,31 @@ fn lowers_empty_output_program_to_unit_return() {
     assert!(text.contains("func.func @main() -> ()"));
     assert!(text.contains("    return\n"));
 }
+
+#[test]
+fn lowers_sigmoid_silu_and_gelu_tanh_as_single_semantic_ops() {
+    let trace = tenferro_runtime::TraceContext::new();
+    let x = trace.input_concrete_shape(DType::F64, &[3]).unwrap();
+    let sigmoid = x.sigmoid().unwrap();
+    let silu = x.silu().unwrap();
+    let gelu_tanh = x.gelu_tanh().unwrap();
+    let mut compiler = GraphCompiler::new();
+    let program = compiler
+        .compile(&[&sigmoid, &silu, &gelu_tanh], &[&x])
+        .unwrap();
+
+    let module = lower_to_stablehlo(program.program()).unwrap();
+    let text = module.as_str();
+
+    assert!(text.contains("stablehlo.logistic %arg0 : tensor<3xf64>"));
+    assert!(text.contains("stablehlo.tanh"));
+    // The tanh-approximation constants are emitted at full f64 precision.
+    assert!(text.contains(&format!(
+        "dense<{:e}>",
+        std::f64::consts::FRAC_2_SQRT_PI * std::f64::consts::FRAC_1_SQRT_2
+    )));
+    assert!(text.contains("dense<4.4715e-2> : tensor<3xf64>"));
+    // No compare/select: the activations are not decomposed by the trace.
+    assert!(!text.contains("stablehlo.compare"));
+    assert!(!text.contains("stablehlo.select"));
+}

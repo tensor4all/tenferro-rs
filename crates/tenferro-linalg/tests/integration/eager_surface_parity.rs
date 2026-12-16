@@ -192,7 +192,27 @@ fn eager_vector_norm_and_keepdim_follow_traced_contract() {
     assert_eq!(norm.shape(), &[1]);
     assert!((f64_values(&norm)[0] - 5.0).abs() < 1.0e-12);
     assert_eq!(no_op.shape(), x.shape());
+    assert_eq!(no_op.dtype(), DType::F64);
     assert_eq!(f64_values(&no_op), f64_values(&x));
+}
+
+#[test]
+fn eager_norm_with_empty_axes_returns_the_elementwise_modulus() {
+    let real = eager(vec![1.0, -3.0, -4.0, 2.5], vec![2, 2]);
+    let complex = eager_complex(
+        vec![Complex64::new(3.0, -4.0), Complex64::new(0.0, 2.0)],
+        vec![2],
+    );
+
+    let real_norm = eager_norm(&real, None, Some(&[]), false).unwrap();
+    assert_eq!(real_norm.shape(), real.shape());
+    assert_eq!(real_norm.dtype(), DType::F64);
+    assert_eq!(f64_values(&real_norm), vec![1.0, 3.0, 4.0, 2.5]);
+
+    let complex_norm = eager_norm(&complex, None, Some(&[]), false).unwrap();
+    assert_eq!(complex_norm.shape(), complex.shape());
+    assert_eq!(complex_norm.dtype(), DType::F64);
+    assert_eq!(f64_values(&complex_norm), vec![5.0, 2.0]);
 }
 
 #[test]

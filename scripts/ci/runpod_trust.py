@@ -34,6 +34,19 @@ here. `GITHUB_TOKEN` is not an org member, so it sees PUBLIC membership only
 gets `manual` and the `--approve-head` route. That is the fail-closed side.
 A GitHub App token with `members: read` would also see private members; it is
 not used here so that no secret reaches the authorize job.
+Since #3173 the merged-PR rule below also applies on this path: any login
+with at least one merged PR in REPOSITORY is trusted for a fork PR. That is a
+wider boundary than org membership, and it overrides an unreadable (403 or
+failed) membership answer that would otherwise fail closed to `manual`.
+
+Merged-PR history (#3173, owner decision) is a further OR for both
+questions: a LOGIN with at least one merged PR in REPOSITORY is `authorize`,
+for a same-repository PR and a fork PR alike. It is read with ONE search
+(`GET search/issues?q=repo:R is:pr is:merged author:LOGIN`, `total_count`)
+and only when the rules above did not already authorize. A GitHub App bot
+login `<slug>[bot]` is searched as `author:app/<slug>`; such a login has no
+repository role or org membership, so only its merged history can authorize
+it. A failed search, a rate limit or a malformed answer is `manual`.
 
 Usage: runpod_trust.py [--org-member-only] REPOSITORY LOGIN
        (exit 0 = authorize, 1 = manual)
@@ -41,9 +54,11 @@ Usage: runpod_trust.py [--org-member-only] REPOSITORY LOGIN
 
 from __future__ import annotations
 
+import json
 import re
 import subprocess
 import sys
+import urllib.parse
 from collections.abc import Callable
 
 ORG = "tensor4all"
@@ -51,6 +66,7 @@ TRUSTED_ROLES = frozenset({"admin", "maintain", "write"})
 AUTHORIZE = "authorize"
 MANUAL = "manual"
 LOGIN_RE = re.compile(r"[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})")
+BOT_LOGIN_RE = re.compile(r"([A-Za-z0-9](?:[A-Za-z0-9-]{0,38}))\[bot\]")
 
 
 def classify(role: str | None, org_member: bool | None) -> tuple[str, str]:
@@ -125,6 +141,30 @@ def classify_org_only(org_member: bool | None) -> tuple[str, str]:
     return MANUAL, f"is not a visible {ORG} member; fork PR needs manual approval"
 
 
+def search_author(login: str) -> str:
+    """The search `author:` value: `app/<slug>` for an App bot, else the login."""
+
+    bot = BOT_LOGIN_RE.fullmatch(login)
+    return f"app/{bot.group(1)}" if bot else login
+
+
+def lookup_merged_prs(repository: str, login: str, gh: Gh = _gh) -> int | None:
+    """Count merged PRs of `login` in `repository` with one search; `None` = failed."""
+
+    query = f"repo:{repository} is:pr is:merged author:{search_author(login)}"
+    run = gh([f"search/issues?q={urllib.parse.quote(query, safe='')}&per_page=1"])
+    if run.returncode != 0:
+        return None
+    try:
+        data = json.loads(run.stdout)
+    except ValueError:
+        return None
+    count = data.get("total_count") if isinstance(data, dict) else None
+    if not isinstance(count, int) or isinstance(count, bool) or count < 0:
+        return None
+    return count
+
+
 def main(argv: list[str], gh: Gh = _gh) -> int:
     org_only = "--org-member-only" in argv
     argv = [a for a in argv if a != "--org-member-only"]
@@ -133,13 +173,24 @@ def main(argv: list[str], gh: Gh = _gh) -> int:
         return 2
     repository, login = argv
     # `null` is what `jq -r` prints for a missing field; it is never a login.
-    if login == "null" or not LOGIN_RE.fullmatch(login):
+    is_bot = BOT_LOGIN_RE.fullmatch(login) is not None
+    if login == "null" or not (LOGIN_RE.fullmatch(login) or is_bot):
         print(f"{MANUAL}: login is not a valid GitHub login; no lookup made")
         return 1
-    if org_only:
+    if is_bot:
+        decision, reason = MANUAL, "is a GitHub App bot (no repository role or org membership)"
+    elif org_only:
         decision, reason = classify_org_only(lookup_org_member(login, gh))
     else:
         decision, reason = classify(*lookup(repository, login, gh))
+    if decision != AUTHORIZE:
+        merged = lookup_merged_prs(repository, login, gh)
+        if merged is not None and merged >= 1:
+            decision, reason = AUTHORIZE, f"has {merged} merged PR(s) in {repository}"
+        elif merged is None:
+            reason = f"{reason}; merged-PR search failed; manual"
+        elif is_bot:
+            reason = f"{reason} and no merged PR in {repository}"
     print(f"{decision}: {login} {reason}")
     return 0 if decision == AUTHORIZE else 1
 

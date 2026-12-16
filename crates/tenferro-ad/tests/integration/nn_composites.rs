@@ -1586,9 +1586,14 @@ fn reduce_mean_covers_complex_dtypes_on_traced_and_session_surfaces() {
 fn traced_composites_reject_symbolic_shapes_at_graph_build() {
     let trace = TraceContext::new();
     let x = trace.input_symbolic_shape(DType::F64, 2).unwrap();
+    // The activations are single semantic ops, not composites: they need no concrete
+    // shape (no splatted constants) and record over a symbolic input.
+    for activation in [x.sigmoid(), x.silu(), x.softplus(), x.gelu(), x.gelu_tanh()] {
+        let activation = activation.unwrap();
+        assert_eq!(activation.rank(), 2);
+        assert_eq!(activation.dtype(), DType::F64);
+    }
     for result in [
-        x.sigmoid(),
-        x.gelu(),
         x.softmax(0),
         x.reduce_mean(None),
         x.layer_norm(0, None, None, 1e-5),
@@ -1669,7 +1674,7 @@ fn typed_session_composites_match_the_erased_surface() {
 }
 
 /// An untracked tensor from another eager runtime is refused with
-/// `ContextMismatch` on the fused-activation fast path, as the composite path
+/// `ContextMismatch` on activation and softmax fast paths, as the composite path
 /// refuses it: taking the backend's fused kernel must not skip the runtime check.
 #[test]
 fn fused_activations_refuse_a_tensor_from_another_runtime() {
@@ -1697,6 +1702,22 @@ fn fused_activations_refuse_a_tensor_from_another_runtime() {
         assert!(
             matches!(err, tenferro_ad::Error::ContextMismatch { .. }),
             "{name}: {err:?}"
+        );
+    }
+
+    let x = owner
+        .with_eager_session(&mut engine, |s| {
+            s.constant_from_host(t64(&[2, 2], vec![-1.0, 0.0, 1.0, 2.0]))
+        })
+        .unwrap();
+    for axis in [0, 1] {
+        let err = other
+            .with_eager_session(&mut engine, |s| s.softmax(&x, axis))
+            .err()
+            .unwrap_or_else(|| panic!("softmax axis {axis}: foreign tensor accepted"));
+        assert!(
+            matches!(err, tenferro_ad::Error::ContextMismatch { .. }),
+            "softmax axis {axis}: {err:?}"
         );
     }
 }

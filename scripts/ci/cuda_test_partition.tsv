@@ -56,6 +56,7 @@ host	tenferro-ad	eager::tests::jvp_variants::jvp_dtype_rank_and_activity_are_par
 host	tenferro-ad	eager::tests::jvp_variants::jvp_fragments_live_in_the_shared_table_and_clear_with_it
 host	tenferro-ad	eager::tests::jvp_variants::jvp_graphs_differing_in_one_variant_never_share_a_fragment
 host	tenferro-ad	eager::tests::jvp_variants::jvp_per_variant_matches_the_whole_journal_path
+host	tenferro-ad	eager::tests::leaf_registry_pruning_is_amortized_constant_time
 host	tenferro-ad	eager::tests::leaf_session::a_guard_started_inside_the_callback_stays_local_to_it
 host	tenferro-ad	eager::tests::leaf_session::borrowed_eager_no_grad_guard_is_scoped_inside_backend_callback
 host	tenferro-ad	eager::tests::leaf_session::calling_thread_capture_trace_governs_a_session_callback
@@ -196,6 +197,7 @@ host	tenferro-ad	semantic_transform::tests::single_active_input_emits_only_its_o
 host	tenferro-ad	traced::semantic_transform_error_tests::missing_semantic_rule_maps_to_public_transform_error
 host	tenferro-ad	traced::semantic_transform_error_tests::unsupported_semantic_rule_maps_to_public_transform_error
 host	tenferro-ad::eager_percall_allocs	eager_vs_direct_percall_report
+host	tenferro-ad::eager_percall_allocs	tracked_eager_exp_allocates_at_most_three_times_per_op
 host	tenferro-ad::eager_percall_allocs	untracked_direct_eager_handles_enforce_into_value_uniqueness_and_grad_absence
 host	tenferro-ad::eager_percall_allocs	untracked_eager_ops_add_at_most_one_heap_allocation_over_direct
 host	tenferro-ad::integration	ad_api_naming_contract::optional_ad_apis_use_optional_suffix_without_try_aliases
@@ -498,6 +500,11 @@ host	tenferro-ad::integration	multi_input_traced::four_input_requests_use_one_tr
 host	tenferro-ad::integration	multi_input_traced::many_jvp_and_vjp_cover_two_inputs_in_one_request
 host	tenferro-ad::integration	multi_input_traced::many_requests_cover_empty_and_seed_metadata_errors
 host	tenferro-ad::integration	multi_input_traced::many_requests_preserve_unreachable_and_duplicate_policies
+host	tenferro-ad::integration	activation_semantic_ops::an_activation_inside_a_cpu_elementwise_chain_runs_its_kernel_once
+host	tenferro-ad::integration	activation_semantic_ops::direct_eager_and_trace_reach_the_same_kernel_with_the_same_bits
+host	tenferro-ad::integration	activation_semantic_ops::each_activation_is_one_node_in_the_trace
+host	tenferro-ad::integration	activation_semantic_ops::sigmoid_gradient_keeps_its_right_tail
+host	tenferro-ad::integration	activation_semantic_ops::the_gradient_graph_uses_the_activation_rule_not_the_composite
 host	tenferro-ad::integration	nn_composites::activation_first_and_second_derivatives_at_zero_and_extremes
 host	tenferro-ad::integration	nn_composites::activation_infinities_and_nan_follow_the_documented_policy
 host	tenferro-ad::integration	nn_composites::activations_match_closed_forms_f32_and_saturate_without_overflow
@@ -770,6 +777,7 @@ host	tenferro-einsum	cpu_concrete::tests::nary_delegation_covers_four_scalar_typ
 host	tenferro-einsum	eager::profile::tests::disabled_profile_bypasses_recording
 host	tenferro-einsum	eager::profile::tests::enabled_profile_records_sections_and_print_reset_clears_state
 host	tenferro-einsum	eager::profile::tests::print_every_zero_keeps_recorded_state
+host	tenferro-einsum	eager::tests::eager_einsum_repeated_label_diagonal_reads_without_to_contiguous_staging
 host	tenferro-einsum	eager::tests::generic_binary_contract_reduces_then_builds_dot_config
 host	tenferro-einsum	eager::tests::generic_outer_product_uses_broadcast_views_without_materialized_broadcast_ops
 host	tenferro-einsum	eager::tests::generic_outer_product_uses_target_order_without_final_transpose
@@ -842,6 +850,7 @@ host	tenferro-einsum	planning::tree::tests::from_pairs_rejects_pair_referencing_
 host	tenferro-einsum	planning::tree::tests::from_pairs_rejects_pair_referencing_nonexistent_operand
 host	tenferro-einsum	planning::tree::tests::from_pairs_rejects_wrong_step_count
 host	tenferro-einsum	planning::tree::tests::from_pairs_with_two_operands_builds_single_step_tree
+host	tenferro-einsum	planning::tree::tests::label_hasher_spreads_small_labels_and_folds_bytes
 host	tenferro-einsum	planning::tree::tests::nested_to_pairs_handles_leaf_nodes
 host	tenferro-einsum	planning::tree::tests::nested_to_pairs_rejects_non_binary_nodes
 host	tenferro-einsum	planning::tree::tests::optimize_binary_matches_explicit_pair_for_general_labels_and_shapes
@@ -856,6 +865,7 @@ host	tenferro-einsum	planning::tree::tests::optimize_with_space_optimized_score_
 host	tenferro-einsum	planning::tree::tests::optimizer_options_permit_infinite_betas
 host	tenferro-einsum	planning::tree::tests::optimizer_options_reject_nan_betas
 host	tenferro-einsum	planning::tree::tests::optimizer_options_reject_nan_score_fields
+host	tenferro-einsum	planning::tree::tests::plans_do_not_depend_on_label_values
 host	tenferro-einsum	planning::tree::tests::public_lowering_step_plan_exposes_diagonal_stages_for_both_operands
 host	tenferro-einsum	planning::tree::tests::public_lowering_step_plan_exposes_gemm_layout
 host	tenferro-einsum	planning::tree::tests::public_lowering_step_plan_exposes_multi_batch_layout
@@ -1002,6 +1012,7 @@ host	tenferro-einsum::integration	sampled_einsum_ad::eager_einsum_at_and_conjuga
 host	tenferro-einsum::integration	sampled_einsum_ad::eager_einsum_at_rejects_a_mask_longer_than_the_inputs
 host	tenferro-einsum::integration	sampled_einsum_ad::forward_mode_matches_the_dense_route
 host	tenferro-einsum::integration	sampled_einsum_ad::gradients_match_the_dense_route
+host	tenferro-einsum::integration	sampled_einsum_ad::repeated_matrices_match_dense_on_new_tapes
 host	tenferro-einsum::integration	session_plan::einsum_plan_typed_execute_rejects_wrong_backend_dtype
 host	tenferro-einsum::integration	shape_constraints::explicit_nary_path_preserves_shape_constraints
 host	tenferro-einsum::integration	shape_constraints::ordered_inputs_enforce_symbolic_contracted_dimension_equality
@@ -1037,9 +1048,13 @@ host	tenferro-einsum::prelude	prelude_calls_concrete_einsum
 host	tenferro-einsum::prelude	prelude_calls_eager_einsum
 host	tenferro-einsum	sampled::exec::tests::grouped_pairs_equal_the_gather_and_gather_no_pair_rows
 host	tenferro-einsum	sampled::exec::tests::grouped_pairs_with_several_m_and_k_labels_equal_the_gather
+host	tenferro-einsum	sampled::exec::tests::packed_eager
+host	tenferro-einsum	sampled::exec::tests::packed_eager_fallbacks
 host	tenferro-einsum	sampled::exec::tests::staged_windows_equal_view_windows
 host	tenferro-einsum	sampled::jobs::tests::a_missing_chunk_head_subtraction_is_refused_before_any_write
 host	tenferro-einsum	sampled::jobs::tests::three_pairs_split_two_plus_one_at_batch_two_match_dense
+host	tenferro-einsum	sampled::packing::tests::packed_rows
+host	tenferro-einsum	sampled::packing::tests::packed_rows_reject_malformed_inputs
 host	tenferro-einsum	sampled::retention::tests::plan_execution_restores_caller_limit
 host	tenferro-einsum	sampled::retention::tests::scoped_limit_keeps_and_reuses_oversized_buffer_then_restores
 host	tenferro-einsum	sampled::retention::tests::scoped_limit_restored_on_error_and_unwind
@@ -1099,6 +1114,7 @@ host	tenferro-fft	cuda::tests::ffi::loader_failures_are_io_errors_with_a_typed_s
 host	tenferro-fft	cuda::tests::ffi::representative_cufft_failures_preserve_function_and_status
 host	tenferro-fft	cuda::tests::ffi::symbol_load_failures_are_io_errors_with_a_typed_source_chain
 host	tenferro-fft	cuda::tests::ffi::vendor_status_and_interop_failures_are_backend_errors_with_typed_sources
+host	tenferro-fft	cuda::tests::interop_out_of_memory_preserves_kind_and_requested_bytes
 host	tenferro-fft	cuda::tests::placement_error_explains_explicit_transfer_and_runtime_ownership
 host	tenferro-fft	cuda::tests::plan::construction_drop_defers_resources_when_the_context_cannot_be_activated
 host	tenferro-fft	cuda::tests::plan::construction_rolls_back_every_completed_stage_without_double_destroy
@@ -1223,6 +1239,7 @@ host	tenferro-fft::fft_ops	symbolic_irfft_with_a_positive_resolved_extent_still_
 host	tenferro-fft::fft_ops	traced_fft_rejects_invalid_dtype_axis_and_length
 host	tenferro-fft::fft_ops	traced_tensor_fft_ext_exposes_fft
 host	tenferro-fft::prelude	prelude_calls_concrete_fft_operation
+gpu	tenferro-gpu	capability::tests::indexed_cuda_capability_lookup_matches_linear_scan_exhaustively
 gpu	tenferro-gpu	cuda::fusion::tests::a_fused_region_matches_the_host_and_prepares_once
 gpu	tenferro-gpu	cuda::dispatch::prepare_tests::interleaved_auxiliary_launches_extend_the_prepared_set
 gpu	tenferro-gpu	cuda::dispatch::reduce_tests::a_destination_that_the_plan_would_not_cover_is_refused
@@ -1249,11 +1266,22 @@ gpu	tenferro-gpu	cuda::structural::elementwise_region::tests::a_covered_region_g
 gpu	tenferro-gpu	cuda::structural::elementwise_region::tests::a_covered_region_is_one_launch
 gpu	tenferro-gpu	cuda::structural::elementwise_region::tests::a_prepared_program_runs_its_elementwise_region_in_one_launch
 host	tenferro-gpu	cuda::structural::elementwise_region::tests::a_region_the_entry_cannot_address_declines
+gpu	tenferro-gpu	cuda::structural::elementwise_region::tests::an_activation_inside_a_region_is_one_launch_with_the_standalone_bits
+host	tenferro-gpu	cuda::structural::elementwise_region::tests::an_activation_is_spliced_as_the_standalone_fragment
+host	tenferro-gpu	cuda::structural::elementwise_region::tests::chained_activations_number_their_fragments_apart
 gpu	tenferro-gpu	cuda::structural::elementwise_region::tests::an_out_of_vocabulary_region_declines_without_an_error
 host	tenferro-gpu	cuda::structural::elementwise_region::tests::region_shape_needs_every_input_to_share_it
 host	tenferro-gpu	cuda::structural::elementwise_region::tests::subtraction_is_emitted_as_a_negation_and_an_addition
 host	tenferro-gpu	cuda::structural::elementwise_region::tests::the_covered_vocabulary_is_one_instruction_per_op
 host	tenferro-gpu	cuda::structural::elementwise_region::tests::the_vocabulary_outside_the_emitter_declines
+host	tenferro-gpu	cuda::structural::fast_kernels::tests::axpby_route_selects_flat_for_contiguous_and_strided_for_noncontiguous
+host	tenferro-gpu	cuda::structural::fast_kernels::tests::axpby_scalars_and_host_simulation_match_exact_expected_values
+gpu	tenferro-gpu	cuda::structural::fast_kernels::tests::cuda_axpby_flat_and_strided_match_exact_values_with_zero_host_uploads
+gpu	tenferro-gpu	cuda::structural::fast_kernels::tests::cuda_index_select_axis0_and_inner_match_exact_values_without_zero_fill
+host	tenferro-gpu	cuda::structural::fast_kernels::tests::fast_kernels_source_exposes_expected_symbols_and_no_std_headers
+host	tenferro-gpu	cuda::structural::fast_kernels::tests::index_select_geometry_falls_back_to_general_gather_for_unsupported_configs
+host	tenferro-gpu	cuda::structural::fast_kernels::tests::index_select_geometry_selects_rank2_axis0_and_axis1_and_rank3_middle
+host	tenferro-gpu	cuda::structural::fast_kernels::tests::index_select_host_simulation_matches_exact_expected_values
 gpu	tenferro-gpu	cuda::structural::tests::a_compact_batched_dot_reads_both_operands_in_place
 gpu	tenferro-gpu	cuda::structural::tests::an_adjacent_pair_swap_reads_through_the_tiled_transpose
 gpu	tenferro-gpu	cuda::structural::tests::an_offset_pair_swap_reads_the_view_through_the_tiled_transpose
@@ -1389,6 +1417,13 @@ gpu	tenferro-gpu	cuda::raw::tests::device_scratch_above_the_pending_host_budget_
 host	tenferro-gpu	event_retirement::tests::explicit_retirement_then_drop_invokes_retirement_once
 host	tenferro-gpu	event_retirement::tests::implicit_drop_invokes_retirement_once
 host	tenferro-gpu	event_retirement::tests::implicit_retirement_contains_provider_panic
+host	tenferro-gpu	cuda::tests::oom_classification::a_device_error_without_out_of_memory_stays_runtime_state
+host	tenferro-gpu	cuda::tests::oom_classification::a_non_t4a_source_stays_runtime_state
+host	tenferro-gpu	cuda::tests::oom_classification::a_pool_out_of_memory_is_typed_with_its_size
+host	tenferro-gpu	cuda::tests::oom_classification::an_already_typed_out_of_memory_keeps_its_kind_and_size
+host	tenferro-gpu	cuda::tests::oom_classification::an_out_of_memory_wrapped_in_a_device_error_is_typed
+host	tenferro-gpu	cuda::tests::oom_classification::backpressure_and_other_t4a_failures_stay_runtime_state
+host	tenferro-gpu	cuda::tests::oom_classification::cutensor_workspace_out_of_memory_takes_the_oom_path
 host	tenferro-gpu	cuda::tests::vendor_narrowing::a_dot_length_past_the_bound_is_refused_by_name_and_value
 host	tenferro-gpu	cuda::tests::vendor_narrowing::a_negative_value_still_narrows
 host	tenferro-gpu	cuda::tests::vendor_narrowing::one_past_the_bound_is_refused_by_name_and_value
@@ -1563,6 +1598,7 @@ gpu	tenferro-gpu::seam_raw	uninit_output_written_on_session_stream_reads_back_un
 gpu	tenferro-gpu::seam_raw	zeroed_alloc_bytes_and_alloc_output_zero_fill_and_increment_counter
 gpu	tenferro-gpu::seam_runtime	a_prepared_comparison_runs_on_the_new_engine
 gpu	tenferro-gpu::seam_runtime	a_prepared_elementwise_program_runs_on_the_new_engine
+gpu	tenferro-gpu::seam_runtime	memory_info_reports_the_device_and_counts_a_live_allocation
 gpu	tenferro-gpu::seam_runtime	the_driver_orders_a_launch_behind_its_dependency_and_retires_it
 gpu	tenferro-gpu::seam_runtime	the_engine_reports_the_cuda_target_and_its_allocation_domain
 gpu	tenferro-gpu::seam_runtime	the_runtime_lends_and_takes_back_its_extension_caches
@@ -1665,10 +1701,13 @@ host	tenferro-linalg	cpu::tests::backend::test_linalg_returns_errors_for_unsuppo
 host	tenferro-linalg	cpu::tests::backend::test_lu_unsupported_dtype_returns_error
 host	tenferro-linalg	cpu::tests::backend::test_lu_zero_sized_batch_outputs_empty_parity
 host	tenferro-linalg	cpu::tests::backend::test_prepared_lu_solve_reuses_an_entered_cpu_session
+host	tenferro-linalg	cpu::tests::backend::test_prepared_lu_zero_dim_validates_shapes_and_singularity
 host	tenferro-linalg	cpu::tests::backend::test_qr_unsupported_dtype_returns_error
 host	tenferro-linalg	cpu::tests::backend::test_solve_with_1d_vector_rhs
 host	tenferro-linalg	cpu::tests::backend::test_solve_with_batched_vector_rhs
 host	tenferro-linalg	cpu::tests::backend::test_solve_with_regular_matrix_rhs
+host	tenferro-linalg	cpu::tests::backend::test_solve_zero_dim_matrix_rejects_mismatched_rhs
+host	tenferro-linalg	cpu::tests::backend::test_solve_zero_dim_rejects_incompatible_rhs
 host	tenferro-linalg	cpu::tests::backend::test_solve_zero_dim_returns_zeros
 host	tenferro-linalg	cpu::tests::backend::test_solve_zero_dim_rhs_returns_zeros
 host	tenferro-linalg	cpu::tests::backend::test_svd_unsupported_dtype_returns_error
@@ -1877,6 +1916,7 @@ host	tenferro-linalg::integration	concrete_surface::complex_pinv_matches_the_moo
 host	tenferro-linalg::integration	concrete_surface::complex_triangular_solve_honours_adjoint
 host	tenferro-linalg::integration	concrete_surface::concrete_norm_covers_orders_axis_permutation_and_validation
 host	tenferro-linalg::integration	concrete_surface::concrete_norm_distinguishes_empty_axes_and_rejects_invalid_axes
+host	tenferro-linalg::integration	concrete_surface::concrete_norm_with_empty_axes_returns_the_elementwise_modulus
 host	tenferro-linalg::integration	concrete_surface::concrete_spectral_norm_preserves_signed_and_complex_input_across_surfaces
 host	tenferro-linalg::integration	concrete_surface::cpu_execution_session_implements_linalg_backend
 host	tenferro-linalg::integration	concrete_surface::dynamic_and_read_surfaces_return_fixed_tuples
@@ -2139,6 +2179,7 @@ host	tenferro-linalg::integration	traced_correctness::traced_cholesky_upper_uplo
 host	tenferro-linalg::integration	traced_correctness::traced_complex_triangular_solve_with_adjoint_matches_a_hand_checked_solution
 host	tenferro-linalg::integration	traced_correctness::traced_norm_extrema_over_an_empty_axis_refuse_like_the_concrete_surface
 host	tenferro-linalg::integration	traced_correctness::traced_norm_over_an_empty_axis_is_a_real_zero
+host	tenferro-linalg::integration	traced_correctness::traced_norm_over_no_axes_returns_the_elementwise_modulus
 host	tenferro-linalg::integration	traced_correctness::traced_pinv_rtol_and_p_norm_use_their_scalars
 host	tenferro-linalg::integration	traced_correctness::traced_solve_accepts_a_tiny_nonzero_complex_pivot
 host	tenferro-linalg::integration	traced_correctness::traced_spectral_norm_preserves_signed_and_complex_input
@@ -2189,7 +2230,7 @@ host	tenferro-linalg::integration	lane_entries::two_lanes_with_two_pools_do_not_
 host	tenferro-linalg::integration	lane_entries::two_lanes_with_two_pools_run_concurrent_factorizations_with_the_reference_bits
 host	tenferro-linalg::integration	lane_entries::require_batched_fails_on_a_lane_like_on_the_engine_route
 host	tenferro-linalg::integration	trace_context_linalg::traced_lu_records_on_a_symbolic_input
-host	tenferro-linalg::integration	trace_context_linalg::traced_norm_with_no_axes_returns_the_same_value
+host	tenferro-linalg::integration	trace_context_linalg::traced_norm_with_no_axes_records_the_elementwise_modulus
 host	tenferro-linalg::integration	trace_context_linalg::traced_solve_records_exactly_one_operation
 host	tenferro-linalg::integration	trace_context_linalg::traced_solve_rejects_a_value_from_another_context
 host	tenferro-linalg::integration	trace_context_linalg::traced_svd_records_exactly_one_decomposition

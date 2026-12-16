@@ -98,6 +98,7 @@ pub use crate::gpu;
 mod cutensor;
 mod dispatch;
 mod engine;
+mod error;
 mod event_domain;
 mod foreign_module;
 mod fusion;
@@ -134,7 +135,8 @@ pub use publication::{
     SourcePublication,
 };
 pub use runtime::{
-    CudaRuntime, CudaRuntimeIdentity, PinnedStagingStats, DEFAULT_PINNED_STAGING_LIMIT_BYTES,
+    CudaMemoryInfo, CudaRuntime, CudaRuntimeIdentity, PinnedStagingStats,
+    DEFAULT_PINNED_STAGING_LIMIT_BYTES,
 };
 pub use tiled_route::TILED_MAX_SHARED_BYTES;
 pub use transfer::{download_pending, download_tensor, upload_pending, upload_tensor};

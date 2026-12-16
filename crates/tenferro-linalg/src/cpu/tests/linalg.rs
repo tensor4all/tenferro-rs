@@ -1229,11 +1229,14 @@ fn full_piv_lu_read_accepts_all_supported_linalg_view_dtypes() {
             .full_piv_lu_read(TensorRead::from_view(TensorView::C32(mat_c32.as_view())))
             .unwrap();
         assert!(matches!(outs.p.dtype(), DType::C32));
+        // #3175: the borrowed route must convert `parity` to the real scalar like the owned one.
+        assert!(matches!(outs.parity.dtype(), DType::F32));
 
         let outs = backend
             .full_piv_lu_read(TensorRead::from_view(TensorView::C64(mat_c64.as_view())))
             .unwrap();
         assert!(matches!(outs.p.dtype(), DType::C64));
+        assert!(matches!(outs.parity.dtype(), DType::F64));
     });
 }
 

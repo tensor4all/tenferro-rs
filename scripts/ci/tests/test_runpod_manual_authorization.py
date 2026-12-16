@@ -35,8 +35,20 @@ GH_STUB = r'''
 import json, os, sys
 args = sys.argv[1:]
 state = json.loads(open(os.environ["GH_STATE"]).read())
-path = next(a for a in args if a.startswith("repos/"))
-if "/collaborators/" in path:
+path = next(a for a in args if a.startswith(("repos/", "apps/", "search/")))
+if path.startswith("apps/"):
+    app = state.get("apps", {}).get(path.split("/", 1)[1])
+    if app is None:
+        sys.exit("gh: Not Found (HTTP 404)")
+    print(app)
+elif path.startswith("search/"):
+    import urllib.parse
+    query = urllib.parse.parse_qs(urllib.parse.urlsplit(path).query)["q"][0]
+    author = query.split("author:", 1)[1]
+    print(state.get("merged", {}).get(author, 0))
+elif "/collaborators/" in path:
+    if path.split("/collaborators/")[1].split("/")[0].endswith("[bot]"):
+        sys.exit("gh: Not Found (HTTP 404)")
     login = path.split("/collaborators/")[1].split("/")[0]
     print(state["roles"].get(login, "none"))
 elif path.endswith("/labels"):
@@ -79,6 +91,9 @@ def dispatch(
     actor: str = "maintainer",
     ref: str = "refs/heads/main",
     workflow_text: str | None = None,
+    sender_type: str = "User",
+    apps: dict | None = None,
+    merged: dict | None = None,
 ) -> tuple[subprocess.CompletedProcess, dict]:
     script = authorize_script(workflow_text or (ROOT / WORKFLOW).read_text())
     with tempfile.TemporaryDirectory() as directory:
@@ -86,7 +101,15 @@ def dispatch(
         script = script.replace("/tmp/", f"{directory}/")
         (tmp / "gh_stub.py").write_text(GH_STUB)
         (tmp / "state.json").write_text(
-            json.dumps({"roles": roles, "prs": prs, "files": ["crates/tenferro-gpu/src/lib.rs"]})
+            json.dumps(
+                {
+                    "roles": roles,
+                    "prs": prs,
+                    "files": ["crates/tenferro-gpu/src/lib.rs"],
+                    "apps": apps or {},
+                    "merged": merged or {},
+                }
+            )
         )
         output = tmp / "github_output"
         output.write_text("")
@@ -99,6 +122,8 @@ def dispatch(
             "GITHUB_REPOSITORY": REPO,
             "GITHUB_REF": ref,
             "GITHUB_ACTOR": actor,
+            "DISPATCH_SENDER_LOGIN": actor,
+            "DISPATCH_SENDER_TYPE": sender_type,
             "EVENT_NAME": "workflow_dispatch",
             "MANUAL_PR_NUMBER": "2717",
             "MANUAL_TENFERRO_REF": "",
@@ -171,6 +196,87 @@ class SameRepoApprovalTests(unittest.TestCase):
         )
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("must use the trusted main workflow", result.stdout)
+
+
+class NonMaintainerDispatchTests(unittest.TestCase):
+    """Owner policy 2026-12-16: swarm App or an author with a merged PR."""
+
+    bot = "agent-swarm-shinaoka[bot]"
+    refusal = "has '' repository role, which is not allowed to launch RunPod CI (requires admin or maintain)."
+
+    def test_swarm_app_dispatch_is_authorized(self) -> None:
+        result, outputs = dispatch(
+            approved=HEAD,
+            roles={},
+            prs=[pr(author=self.bot)],
+            actor=self.bot,
+            sender_type="Bot",
+            apps={"agent-swarm-shinaoka": "6107529"},
+        )
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("allow: agent-swarm-shinaoka[bot] is the swarm GitHub App", result.stdout)
+        self.assertEqual(outputs["tenferro_ref"], HEAD)
+        self.assertEqual(outputs["fork_pr"], "false")
+
+    def test_swarm_app_still_needs_the_approved_head(self) -> None:
+        result, outputs = dispatch(
+            approved=OTHER,
+            roles={},
+            prs=[pr(author=self.bot)],
+            actor=self.bot,
+            sender_type="Bot",
+            apps={"agent-swarm-shinaoka": "6107529"},
+        )
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn(f"head is {HEAD}, not the approved {OTHER}", result.stdout)
+        self.assertNotIn("tenferro_ref", outputs)
+
+    def test_swarm_login_with_a_failed_app_lookup_keeps_the_refusal(self) -> None:
+        result, outputs = dispatch(
+            approved=HEAD, roles={}, prs=[pr(author=self.bot)], actor=self.bot, sender_type="Bot"
+        )
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn(f"::error::Workflow actor {self.bot} {self.refusal}", result.stdout)
+        self.assertNotIn("tenferro_ref", outputs)
+
+    def test_swarm_app_on_a_fork_head_keeps_the_refusal(self) -> None:
+        result, outputs = dispatch(
+            approved=HEAD,
+            roles={},
+            prs=[pr(author=self.bot, repo="outsider/tenferro-rs")],
+            actor=self.bot,
+            sender_type="Bot",
+            apps={"agent-swarm-shinaoka": "6107529"},
+        )
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("is not tensor4all/tenferro-rs", result.stdout)
+        self.assertIn(f"::error::Workflow actor {self.bot} {self.refusal}", result.stdout)
+        self.assertNotIn("tenferro_ref", outputs)
+
+    def test_author_with_a_merged_pr_is_authorized(self) -> None:
+        result, outputs = dispatch(
+            approved=HEAD,
+            roles={"frankebel": "write"},
+            prs=[pr()],
+            actor="frankebel",
+            merged={"frankebel": "2"},
+        )
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn(f"allow: PR author frankebel has 2 merged PR(s) in {REPO}", result.stdout)
+        self.assertEqual(outputs["tenferro_ref"], HEAD)
+
+    def test_author_without_a_merged_pr_keeps_the_refusal(self) -> None:
+        result, outputs = dispatch(
+            approved=HEAD, roles={"frankebel": "write"}, prs=[pr()], actor="frankebel"
+        )
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn(f"refuse: PR author frankebel has no merged PR in {REPO}", result.stdout)
+        self.assertIn(
+            "::error::Workflow actor frankebel has 'write' repository role, which is not "
+            "allowed to launch RunPod CI (requires admin or maintain).",
+            result.stdout,
+        )
+        self.assertNotIn("tenferro_ref", outputs)
 
 
 class ForkApprovalTests(unittest.TestCase):

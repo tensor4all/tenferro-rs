@@ -218,11 +218,97 @@ enum Placement {
 // through their own lock are serialized by it; one that reaches the team while
 // another leads waits for that leader (`Team::exec`), it never gets a second
 // team.
+/// Beyond-L2 transposing copy throughput in `strided-basic` (`COPY_BEYOND_L2_NS_PER_RUN`),
+/// used as the conservative upper bound for strided `CopyPlan` pre-entry gates.
+const STRIDED_COPY_MAX_NS_PER_ELEM: f64 = 3.0;
+
+/// Precomputed minimum element counts at which `threadteam::pays_at` can ever
+/// return `true` for a team token of this engine.
+///
+/// Below these counts every width `k >= 2` is guaranteed not to pay, so an op
+/// can run directly with `threadteam::Exec::serial()` without acquiring the
+/// team's Mutex, reading the thread id, touching the leader gate, or notifying
+/// the Condvar (`tenferro-rs#3147`).
+#[derive(Clone, Copy, Debug)]
+struct MinParallelElems {
+    copy: usize,
+    map: usize,
+    transcendental: usize,
+    reduce: usize,
+    strided_copy: usize,
+}
+
+impl MinParallelElems {
+    const NEVER: Self = Self {
+        copy: usize::MAX,
+        map: usize::MAX,
+        transcendental: usize::MAX,
+        reduce: usize::MAX,
+        strided_copy: usize::MAX,
+    };
+
+    fn for_team(costs: &threadteam::DispatchCosts) -> Self {
+        use strided_basic::execution::KernelClass;
+        let min_cost = costs.min_cost(threadteam::DispatchKind::Team);
+        Self {
+            copy: Self::min_elems_for_rate(KernelClass::Copy.ns_per_element(), min_cost),
+            map: Self::min_elems_for_rate(KernelClass::Map.ns_per_element(), min_cost),
+            transcendental: Self::min_elems_for_rate(
+                KernelClass::Transcendental.ns_per_element(),
+                min_cost,
+            ),
+            reduce: Self::min_elems_for_rate(KernelClass::Reduce.ns_per_element(), min_cost),
+            strided_copy: Self::min_elems_for_rate(
+                KernelClass::Copy
+                    .ns_per_element()
+                    .max(STRIDED_COPY_MAX_NS_PER_ELEM),
+                min_cost,
+            ),
+        }
+    }
+
+    fn min_elems_for_rate(ns_per_elem: f64, min_cost: std::time::Duration) -> usize {
+        if min_cost == std::time::Duration::MAX || ns_per_elem <= 0.0 || !ns_per_elem.is_finite() {
+            return usize::MAX;
+        }
+        if min_cost.is_zero() {
+            return 1;
+        }
+        let threshold_ns = 3.0 * (min_cost.as_nanos() as f64);
+        let approx = (threshold_ns / ns_per_elem).floor();
+        if approx >= (usize::MAX as f64) {
+            return usize::MAX;
+        }
+        let mut n = approx as usize;
+        // Step down first so `Duration::from_secs_f64` nearest-nanosecond
+        // rounding (up to `ceil(0.5 / ns_per_elem)` elements) never overshoots
+        // the true smallest paying element count.
+        while n > 0 {
+            let est = std::time::Duration::from_secs_f64(((n - 1) as f64) * ns_per_elem * 1e-9);
+            if threadteam::pays_at(est, 1, min_cost) {
+                n -= 1;
+            } else {
+                break;
+            }
+        }
+        while n < usize::MAX {
+            let est = std::time::Duration::from_secs_f64((n as f64) * ns_per_elem * 1e-9);
+            if threadteam::pays_at(est, 1, min_cost) {
+                return n;
+            }
+            n += 1;
+        }
+        usize::MAX
+    }
+}
+
 pub(crate) struct ExecutionResources {
     placement: Placement,
     /// The pool's dispatch costs (host default without a pool), kept for the
     /// pre-entry gates that decide before a token is minted.
     costs: threadteam::DispatchCosts,
+    /// Precomputed element thresholds below which width is guaranteed 1.
+    min_parallel_elems: MinParallelElems,
     /// Scratch for every token of this engine, serial or team.
     workspace: ArenaProvider,
     /// The thread that minted the latest team token. A token that is still
@@ -264,8 +350,13 @@ impl ExecutionResources {
             Some(pool) if pool.width().get() > 1 => Self::reserve_team(pool),
             None | Some(_) => Placement::Serial,
         };
+        let min_parallel_elems = match &placement {
+            Placement::Serial => MinParallelElems::NEVER,
+            Placement::Team(_) => MinParallelElems::for_team(&costs),
+        };
         Self {
             costs,
+            min_parallel_elems,
             placement,
             workspace: ArenaProvider::new(),
             last_leader: std::sync::Mutex::new(None),
@@ -340,6 +431,38 @@ impl ExecutionResources {
     /// Whether the engine holds a reserved team.
     pub(crate) fn has_team(&self) -> bool {
         matches!(self.placement, Placement::Team(_))
+    }
+
+    /// Whether a flat or tree region of `elements` elements in `class` can
+    /// justify width > 1 on this engine's team.
+    ///
+    /// When `false`, the team token's cost model is guaranteed to return width 1
+    /// at every `k >= 2`, so the caller can execute with `Exec::serial()`
+    /// without touching the team's Mutex, thread id, leader gate, or Condvar.
+    #[inline]
+    pub(crate) fn may_parallelize(
+        &self,
+        class: strided_basic::execution::KernelClass,
+        elements: usize,
+    ) -> bool {
+        use strided_basic::execution::KernelClass;
+        if !self.has_team() {
+            return false;
+        }
+        let threshold = match class {
+            KernelClass::Copy => self.min_parallel_elems.copy,
+            KernelClass::Map => self.min_parallel_elems.map,
+            KernelClass::Transcendental => self.min_parallel_elems.transcendental,
+            KernelClass::Reduce => self.min_parallel_elems.reduce,
+        };
+        elements >= threshold
+    }
+
+    /// Conservative pre-entry gate for strided copy plans (which may price
+    /// themselves up to `STRIDED_COPY_MAX_NS_PER_ELEM` beyond L2).
+    #[inline]
+    pub(crate) fn may_parallelize_strided_copy(&self, elements: usize) -> bool {
+        self.has_team() && elements >= self.min_parallel_elems.strided_copy
     }
     /// Mint the one provider bundle of an operation: every member of the team
     /// as the budget, the workspace, and `policy`. A serial engine mints a

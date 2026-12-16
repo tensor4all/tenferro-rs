@@ -455,7 +455,10 @@ fn slice_returns_error_instead_of_panicking() {
     };
 
     let result = catch_unwind(AssertUnwindSafe(|| {
-        crate::run(&mut backend, |__s| __s.slice(&input, &config)).unwrap()
+        crate::run(&mut backend, |__s| {
+            __s.slice_read(TensorRead::from_tensor(&input), &config)
+        })
+        .unwrap()
     }));
 
     assert!(result.is_ok(), "slice should return Err, not panic");
@@ -477,7 +480,10 @@ fn pad_returns_error_instead_of_panicking() {
     };
 
     let result = catch_unwind(AssertUnwindSafe(|| {
-        crate::run(&mut backend, |__s| __s.pad(&input, &config)).unwrap()
+        crate::run(&mut backend, |__s| {
+            __s.pad_read(TensorRead::from_tensor(&input), &config)
+        })
+        .unwrap()
     }));
 
     assert!(result.is_ok(), "pad should return Err, not panic");
@@ -491,10 +497,10 @@ fn pad_returns_error_instead_of_panicking() {
 #[test]
 fn concatenate_returns_error_on_empty_inputs() {
     let mut backend = tenferro_cpu::CpuEngine::serial();
-    let inputs: Vec<&Tensor> = vec![];
+    let inputs: Vec<TensorRead<'_>> = vec![];
 
     let result = catch_unwind(AssertUnwindSafe(|| {
-        crate::run(&mut backend, |__s| __s.concatenate(&inputs, 0)).unwrap()
+        crate::run(&mut backend, |__s| __s.concatenate_read(&inputs, 0)).unwrap()
     }));
 
     assert!(result.is_ok(), "concatenate should return Err, not panic");
@@ -515,7 +521,13 @@ fn concatenate_returns_error_on_dtype_mismatch() {
     let b = f32_tensor(vec![2, 2], vec![5.0f32, 6.0, 7.0, 8.0]);
 
     let result = catch_unwind(AssertUnwindSafe(|| {
-        crate::run(&mut backend, |__s| __s.concatenate(&[&a, &b], 0)).unwrap()
+        crate::run(&mut backend, |__s| {
+            __s.concatenate_read(
+                &[TensorRead::from_tensor(&a), TensorRead::from_tensor(&b)],
+                0,
+            )
+        })
+        .unwrap()
     }));
 
     assert!(
@@ -539,7 +551,13 @@ fn concatenate_returns_error_on_rank_mismatch() {
     let b = f64_tensor(vec![2], vec![5.0, 6.0]);
 
     let result = catch_unwind(AssertUnwindSafe(|| {
-        crate::run(&mut backend, |__s| __s.concatenate(&[&a, &b], 0)).unwrap()
+        crate::run(&mut backend, |__s| {
+            __s.concatenate_read(
+                &[TensorRead::from_tensor(&a), TensorRead::from_tensor(&b)],
+                0,
+            )
+        })
+        .unwrap()
     }));
 
     assert!(
@@ -563,7 +581,13 @@ fn concatenate_returns_error_on_axis_out_of_bounds() {
     let b = f64_tensor(vec![2, 2], vec![5.0, 6.0, 7.0, 8.0]);
 
     let result = catch_unwind(AssertUnwindSafe(|| {
-        crate::run(&mut backend, |__s| __s.concatenate(&[&a, &b], 5)).unwrap()
+        crate::run(&mut backend, |__s| {
+            __s.concatenate_read(
+                &[TensorRead::from_tensor(&a), TensorRead::from_tensor(&b)],
+                5,
+            )
+        })
+        .unwrap()
     }));
 
     assert!(
@@ -590,7 +614,13 @@ fn concatenate_returns_error_on_shape_mismatch() {
     );
 
     let result = catch_unwind(AssertUnwindSafe(|| {
-        crate::run(&mut backend, |__s| __s.concatenate(&[&a, &b], 0)).unwrap()
+        crate::run(&mut backend, |__s| {
+            __s.concatenate_read(
+                &[TensorRead::from_tensor(&a), TensorRead::from_tensor(&b)],
+                0,
+            )
+        })
+        .unwrap()
     }));
 
     assert!(
@@ -613,7 +643,13 @@ fn concatenate_accepts_valid_inputs() {
     let a = f64_tensor(vec![2, 2], vec![1.0, 2.0, 3.0, 4.0]);
     let b = f64_tensor(vec![2, 2], vec![5.0, 6.0, 7.0, 8.0]);
 
-    let result = crate::run(&mut backend, |__s| __s.concatenate(&[&a, &b], 0)).unwrap();
+    let result = crate::run(&mut backend, |__s| {
+        __s.concatenate_read(
+            &[TensorRead::from_tensor(&a), TensorRead::from_tensor(&b)],
+            0,
+        )
+    })
+    .unwrap();
 
     assert!(result.is_ok());
     let out = result.unwrap();
@@ -634,7 +670,12 @@ fn scatter_negative_start_indices_clamp_like_dynamic_slice() {
     };
 
     let out = crate::run(&mut backend, |__s| {
-        __s.scatter(&operand, &scatter_indices, &updates, &config)
+        __s.scatter_read(
+            TensorRead::from_tensor(&operand),
+            TensorRead::from_tensor(&scatter_indices),
+            TensorRead::from_tensor(&updates),
+            &config,
+        )
     })
     .unwrap()
     .unwrap();

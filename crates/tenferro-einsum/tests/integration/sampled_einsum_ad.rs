@@ -182,6 +182,76 @@ fn gradients_match_the_dense_route() -> Res<()> {
     Ok(())
 }
 
+/// One direction per operand, kept separate so errors cannot cancel.
+fn operand_jvps(route: &Route<'_>, tensors: &[Tensor], tangents: &[Tensor]) -> Res<Vec<Vec<f64>>> {
+    let runtime = ad_runtime()?;
+    let mut engine = CpuEngine::serial();
+    let vars = tensors
+        .iter()
+        .map(|t| runtime.variable_from(t.duplicate()?))
+        .collect::<tenferro_ad::Result<Vec<_>>>()?;
+    let dirs = tangents
+        .iter()
+        .map(|t| runtime.constant_from(t.duplicate()?))
+        .collect::<tenferro_ad::Result<Vec<_>>>()?;
+    runtime.with_eager_session(&mut engine, |s| {
+        let refs: Vec<&EagerTensor> = vars.iter().collect();
+        let y = route(s, &refs)?;
+        vars.iter()
+            .zip(&dirs)
+            .map(|(x, d)| {
+                let dy = s.jvp_optional(&y, x, d)?.ok_or("missing operand JVP")?;
+                Ok(dy.value()?.as_slice::<f64>()?.to_vec())
+            })
+            .collect()
+    })
+}
+
+#[test]
+fn repeated_matrices_match_dense_on_new_tapes() -> Res<()> {
+    let net = Network {
+        inputs: vec![vec![0, 1], vec![0, 2, 3]],
+        output: vec![2, 1, 3],
+        sizes: sizes(&[(0, 24), (1, 8), (2, 16), (3, 4)]),
+    };
+    // The last pair is repeated and matrix 3 is never selected.
+    let samples = Samples::new(
+        [1, 3],
+        9,
+        vec![0, 1, 2, 3, 4, 5, 6, 7, 7, 2, 0, 2, 1, 0, 2, 0, 1, 1],
+    );
+    let mut rng = Lcg(856);
+    let first = operands(&mut rng, &net, DType::F64);
+    let refs: Vec<_> = first.iter().collect();
+    let plan = SampledEinsumPlan::prepare(
+        &refs,
+        &net.subscripts(),
+        &samples,
+        &SampleOptions::default(),
+    )?;
+    let weights = weights_for(&mut rng, plan.output_shape())?;
+    let dense = |s: &mut EagerSession<'_>, v: &[&EagerTensor]| dense_route(s, &net, &samples, v);
+    let fresh =
+        |s: &mut EagerSession<'_>, v: &[&EagerTensor]| s.einsum_at(v, &net.subscripts(), &samples);
+    let reused = |s: &mut EagerSession<'_>, v: &[&EagerTensor]| plan.execute_eager(s, v);
+    for tensors in [first, operands(&mut rng, &net, DType::F64)] {
+        let tangents = operands(&mut rng, &net, DType::F64);
+        let want = operand_jvps(&dense, &tensors, &tangents)?;
+        for route in [&fresh as &Route<'_>, &reused as &Route<'_>] {
+            let ((y, yd), grads) = values_and_grads_on_one_tape(route, &dense, &tensors, &weights)?;
+            assert_close("y", &y, &yd);
+            for (i, (g, gd)) in grads.iter().enumerate() {
+                assert_close(&format!("vjp of operand {i}"), g, gd);
+            }
+            let got = operand_jvps(route, &tensors, &tangents)?;
+            for (i, (got, want)) in got.iter().zip(&want).enumerate() {
+                assert_close(&format!("jvp of operand {i}"), got, want);
+            }
+        }
+    }
+    Ok(())
+}
+
 /// Forward mode: the JVP of the sampled plan equals the JVP of the dense route.
 #[test]
 fn forward_mode_matches_the_dense_route() -> Res<()> {
@@ -203,44 +273,15 @@ fn forward_mode_matches_the_dense_route() -> Res<()> {
         let refs: Vec<&Tensor> = tensors.iter().collect();
         let plan =
             SampledEinsumPlan::prepare(&refs, &case.net.subscripts(), &case.samples, &options)?;
-        // Total JVP: the sum over operands of each operand's JVP.
-        let jvp = |route: &Route<'_>| -> Res<Vec<f64>> {
-            let runtime = ad_runtime()?;
-            let mut engine = CpuEngine::serial();
-            let vars = tensors
-                .iter()
-                .map(|t| runtime.variable_from(t.duplicate()?))
-                .collect::<tenferro_ad::Result<Vec<_>>>()?;
-            let dirs = tangents
-                .iter()
-                .map(|t| runtime.constant_from(t.duplicate()?))
-                .collect::<tenferro_ad::Result<Vec<_>>>()?;
-            let parts = runtime.with_eager_session(&mut engine, |s| {
-                let refs: Vec<&EagerTensor> = vars.iter().collect();
-                let y = route(s, &refs)?;
-                let mut parts = Vec::new();
-                for (x, d) in vars.iter().zip(&dirs) {
-                    if let Some(dy) = s.jvp_optional(&y, x, d)? {
-                        parts.push(dy);
-                    }
-                }
-                Ok::<_, tenferro_ad::Error>(parts)
-            })?;
-            let mut total: Option<Vec<f64>> = None;
-            for part in parts {
-                let v = part.value()?.as_slice::<f64>()?.to_vec();
-                total = Some(match total {
-                    None => v,
-                    Some(t) => t.iter().zip(&v).map(|(a, b)| a + b).collect(),
-                });
-            }
-            Ok(total.unwrap_or_default())
-        };
-        let net = case.net.clone();
-        let samples = case.samples.clone();
-        let got = jvp(&|s, v| plan.execute_eager(s, v))?;
-        let want = jvp(&move |s, v| dense_route(s, &net, &samples, v))?;
-        assert_close("jvp", &got, &want);
+        let got = operand_jvps(&|s, v| plan.execute_eager(s, v), &tensors, &tangents)?;
+        let want = operand_jvps(
+            &|s, v| dense_route(s, &case.net, &case.samples, v),
+            &tensors,
+            &tangents,
+        )?;
+        for (i, (got, want)) in got.iter().zip(&want).enumerate() {
+            assert_close(&format!("jvp of operand {i}"), got, want);
+        }
         checked += 1;
     }
     Ok(())

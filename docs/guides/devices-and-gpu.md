@@ -74,6 +74,14 @@ Unset, empty, or whitespace-only `TENFERRO_CUDA_ALLOCATOR` selects `vmm` with a
 one-warning fallback to `pool` if VMM support cannot be established. Explicit
 `TENFERRO_CUDA_ALLOCATOR=vmm` requires VMM support; unknown values are errors.
 
+To size work to the device, `engine.runtime().memory_info()?` returns a
+snapshot: `device_free_bytes` and `device_total_bytes` from `cuMemGetInfo`,
+and this runtime's `live_bytes`, `pool_used_bytes` and `pool_reserved_bytes`.
+The free figure covers the whole device, including other processes and other
+runtimes, and can change at any moment. It does not count the idle bytes this
+runtime's allocator has reserved (`pool_reserved_bytes - pool_used_bytes`),
+which this runtime can reuse.
+
 ## Provider Matrix
 
 | Provider | Status | Feature | Notes |
@@ -465,6 +473,11 @@ Legend:
 | `erf` | `F32`, `F64` | none | same as input | result Native; read FallbackCopy; write Unsupported; strided Unsupported; accumulation Unsupported |
 | `erfc` | none | `F32`, `F64` | none | result Unsupported; read Unsupported; write Unsupported; strided Unsupported; accumulation Unsupported |
 | `xlogy` | none | `F32`, `F64` | none | result Unsupported; read Unsupported; write Unsupported; strided Unsupported; accumulation Unsupported |
+| `sigmoid` | `F32`, `F64` | none | same as input | result Native; read FallbackCopy; write Unsupported; strided Unsupported; accumulation Unsupported |
+| `silu` | `F32`, `F64` | none | same as input | result Native; read FallbackCopy; write Unsupported; strided Unsupported; accumulation Unsupported |
+| `softplus` | `F32`, `F64` | none | same as input | result Native; read FallbackCopy; write Unsupported; strided Unsupported; accumulation Unsupported |
+| `gelu` | `F32`, `F64` | none | same as input | result Native; read FallbackCopy; write Unsupported; strided Unsupported; accumulation Unsupported |
+| `gelu_tanh` | `F32`, `F64` | none | same as input | result Native; read FallbackCopy; write Unsupported; strided Unsupported; accumulation Unsupported |
 | `dot_general` | `F32`, `F64`, `C32`, `C64` | none | same as input | result Native; read FallbackCopy; write Native; strided Unsupported; accumulation Native |
 | `reduce_sum` | `F32`, `F64`, `I32`, `I64`, `C32`, `C64` | none | same as input | result Native; read FallbackCopy; write Unsupported; strided Unsupported; accumulation Unsupported |
 | `reduce_sum_squares` | `F32`, `F64` | none | same as input | result Native; read FallbackCopy; write Unsupported; strided Unsupported; accumulation Unsupported |

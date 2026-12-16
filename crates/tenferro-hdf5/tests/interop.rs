@@ -8,7 +8,10 @@ use std::process::Command;
 
 use num_complex::Complex64;
 use tenferro_hdf5::hdf5;
-use tenferro_hdf5::{read_info, read_typed, write_typed, Error, SchemaViolation};
+use tenferro_hdf5::{
+    create_dataset, read_hyperslab, read_hyperslab_into, read_info, read_typed, write_hyperslab,
+    write_typed, CreateOptions, Error, ReadOptions, SchemaViolation,
+};
 use tenferro_tensor::{DynRank, Host, TypedTensor};
 
 /// Both tests spawn an HDF5 process while this process holds HDF5 handles; two
@@ -103,8 +106,36 @@ fn h5py_reads_the_documented_schema() {
             vec![5],
             (0..5).map(|i| i % 3 == 1).collect(),
         );
+        write_slab(&group);
     }
     run_h5py_check(&path);
+}
+
+/// `f64_slab_6x5`: a 6 x 5 dataset assembled from 4 x 2 boxes (partial at the
+/// far edges) in a chunked, shuffled, deflated dataset.
+fn write_slab(group: &hdf5::Group) {
+    let shape = [6_usize, 5];
+    let options = CreateOptions::default()
+        .chunk(vec![4, 2])
+        .shuffle(true)
+        .deflate(4);
+    create_dataset::<f64>(group, "f64_slab_6x5", &shape, &options).unwrap();
+    for start1 in (0..shape[1]).step_by(2) {
+        for start0 in (0..shape[0]).step_by(4) {
+            let count = [4.min(shape[0] - start0), 2.min(shape[1] - start1)];
+            let mut values = Vec::with_capacity(count[0] * count[1]);
+            for j in 0..count[1] {
+                for i in 0..count[0] {
+                    let flat = (start0 + i) + shape[0] * (start1 + j);
+                    values.push(flat as f64 * 0.5 - 2.0);
+                }
+            }
+            let part =
+                TypedTensor::<f64, DynRank, Host>::from_host_vec_col_major(count.to_vec(), values)
+                    .unwrap();
+            write_hyperslab(group, "f64_slab_6x5", &[start0, start1], part.as_view()).unwrap();
+        }
+    }
 }
 
 #[test]
@@ -155,6 +186,33 @@ fn rust_reads_what_h5py_writes() {
         ),
         "{error:?}"
     );
+
+    // The hyperslab readers validate every byte too. The into-read resets the
+    // destination to `false` before reporting, so no invalid `bool` survives.
+    let error =
+        read_hyperslab::<bool, DynRank>(&group, "py_bad_bool", &[0], &[2], &ReadOptions::default())
+            .unwrap_err();
+    assert!(
+        matches!(
+            error,
+            Error::InvalidBool {
+                flat_index: 0,
+                byte: 2
+            }
+        ),
+        "{error:?}"
+    );
+    let mut destination =
+        TypedTensor::<bool, DynRank, Host>::from_host_vec_col_major(vec![2], vec![true; 2])
+            .unwrap();
+    let error = read_hyperslab_into(&group, "py_bad_bool", &[0], &mut destination.as_view_mut())
+        .unwrap_err();
+    assert!(matches!(error, Error::InvalidBool { .. }), "{error:?}");
+    assert_eq!(destination.as_slice(), &[false, false]);
+    // The valid element alone reads fine.
+    let valid: TypedTensor<bool, DynRank, Host> =
+        read_hyperslab(&group, "py_bad_bool", &[1], &[1], &ReadOptions::default()).unwrap();
+    assert_eq!(valid.as_slice(), &[true]);
 
     let error = read_info(&group, "py_bad_utf8").unwrap_err();
     assert!(

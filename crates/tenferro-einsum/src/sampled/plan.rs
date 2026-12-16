@@ -32,9 +32,14 @@
 
 use std::collections::{HashMap, HashSet};
 
+#[cfg(feature = "autodiff")]
+use tenferro_tensor::DType;
+
 use crate::{Error, Result, Subscripts};
 
 use super::jobs::PairGeometry;
+#[cfg(feature = "autodiff")]
+use super::packing;
 use super::{SampleOptions, SampledStepKind, SampledStepReport, Samples, OP};
 
 /// One primitive operation of a plan. Slots `0..n_inputs` are the operands;
@@ -89,10 +94,40 @@ pub(crate) struct PairStep {
     /// and the result as `[M, N, B, P]` (#2862): a row of either child is then
     /// one contiguous slab and a pair is `batch` GEMMs on the slots in place,
     /// with no gather. The concrete CPU executor takes that route, one chunk at a
-    /// time; a device engine and the eager layer still run the chunked gather
-    /// on the same layout, so they pay the relayout transposes (one per child
-    /// whose labels differ) for no gain: accepted, one planner for all executors.
+    /// time. The chunked gather uses the same layout on every executor.
     pub(crate) grouped: Option<PairGeometry>,
+    /// Optional CPU eager schedule for repeated matrix rows. Only indices
+    /// survive preparation. Each run packs its own vectors on the current tape.
+    #[cfg(feature = "autodiff")]
+    pub(super) packed: Option<PackedRows>,
+}
+
+#[cfg(feature = "autodiff")]
+#[derive(Clone, Debug)]
+pub(super) struct PackedRows {
+    pub(super) order: Vec<usize>,
+    pub(super) restore: Vec<usize>,
+}
+
+#[cfg(feature = "autodiff")]
+impl PackedRows {
+    /// Compare with this one-chunk step's original gather and result, so
+    /// unrelated steps cannot subsidize a larger packed working set.
+    fn fits_peak(&self, live: usize, l: usize, lr: usize, r: usize) -> Option<bool> {
+        let slots = self.order.len();
+        let pairs = self.restore.len();
+        let u = l.checked_mul(slots)?;
+        let v = r.checked_mul(slots)?;
+        let w = r.checked_mul(pairs)?;
+        // Each reshape holds both handles, even when they share storage.
+        let held = u
+            .checked_mul(2)?
+            .max(u.checked_add(v)?)
+            .max(v.checked_mul(2)?)
+            .max(v.checked_add(w)?);
+        let generic = l.checked_add(lr)?.checked_add(r)?.checked_mul(pairs)?;
+        Some(live.checked_add(held)? <= live.checked_add(generic)?)
+    }
 }
 
 /// Planner cost of one grouped GEMM job, in 8-byte units: the 48-byte
@@ -479,6 +514,7 @@ pub(crate) fn plan(
     pairs: &[(usize, usize)],
     samples: &Samples,
     opts: &SampleOptions,
+    #[cfg(feature = "autodiff")] dtype: DType,
 ) -> Result<Program> {
     let n_inputs = subscripts.inputs.len();
     let n = samples.n;
@@ -819,6 +855,46 @@ pub(crate) fn plan(
                         }
                     };
                     let out_shape = b.shape(&out);
+                    #[cfg(feature = "autodiff")]
+                    let packed = match (
+                        grouped,
+                        b.slot_shapes[left_slot].as_slice(),
+                        b.slot_shapes[right_slot].as_slice(),
+                        out_shape.as_slice(),
+                    ) {
+                        (
+                            Some(PairGeometry {
+                                m: 1,
+                                k,
+                                n,
+                                batch: 1,
+                            }),
+                            &[l, vectors],
+                            &[matrix_l, r, groups],
+                            &[output_r, pairs],
+                        ) if dtype == DType::F64
+                            && chunk == rows
+                            && (axis_left, axis_right, out_axis) == (1, 2, 1)
+                            && ![l, r, vectors, groups, pairs].contains(&0)
+                            && l == k
+                            && l == matrix_l
+                            && r == n
+                            && r == output_r
+                            && vectors == cl.rows
+                            && groups == cr.rows
+                            && pairs == rows
+                            && matches!(
+                                (lhs.as_slice(), rhs.as_slice(), out.as_slice()),
+                                ([lk, lp], [rk, rn, rp], [on, op])
+                                    if lk == rk && rn == on && [*lp, *rp, *op] == [p; 3]
+                            ) =>
+                        {
+                            let max_slots = opts.max_chunk_elements / l.max(r);
+                            packing::maps(&left_rows, &right_rows, groups, max_slots)
+                                .map(|(order, restore)| PackedRows { order, restore })
+                        }
+                        _ => None,
+                    };
                     let slot = b.new_slot(out_shape.clone());
                     let step = PairStep {
                         left: left_slot,
@@ -834,6 +910,8 @@ pub(crate) fn plan(
                         out_axis,
                         out_shape,
                         grouped,
+                        #[cfg(feature = "autodiff")]
+                        packed,
                     };
                     let chunks = step.chunks();
                     b.instrs.push(Instr::Pairs(Box::new(step)));
@@ -923,9 +1001,9 @@ pub(crate) fn plan(
 /// gathered rows (the chunked gather, which every non-CPU / strided / integer
 /// run takes) or its grouped job descriptors (the CPU grouped route, #2862),
 /// whichever is larger, since the planner cannot know which route runs.
-pub(crate) fn chunk_held(program: &Program, step: &PairStep) -> usize {
+pub(crate) fn chunk_held(slot_shapes: &[Vec<usize>], step: &PairStep) -> usize {
     let per_row = |slot: usize, axis: usize| {
-        let shape = &program.slot_shapes[slot];
+        let shape = &slot_shapes[slot];
         shape.iter().product::<usize>() / shape[axis].max(1)
     };
     let widest = step.range(0).len();
@@ -943,8 +1021,9 @@ pub(crate) fn chunk_held(program: &Program, step: &PairStep) -> usize {
 /// window of the preallocated step result; the eager executor keeps each
 /// chunk's result as a piece and concatenates the pieces at the end (the
 /// prototype's program), so its peak also holds the pieces and the
-/// concatenation.
-pub(crate) fn peaks(program: &Program) -> (usize, usize) {
+/// concatenation. Keep the device-independent eager schedule for the report,
+/// and discard any CPU packing candidate that would exceed its local peak.
+pub(crate) fn peaks(program: &mut Program) -> (usize, usize) {
     let e: Vec<usize> = program
         .slot_shapes
         .iter()
@@ -956,7 +1035,7 @@ pub(crate) fn peaks(program: &Program) -> (usize, usize) {
         state.0 += add;
         state.1 = state.1.max(state.0);
     };
-    for instr in &program.instrs {
+    for instr in &mut program.instrs {
         match instr {
             Instr::Free { slot } => {
                 concrete.0 -= e[*slot];
@@ -980,8 +1059,16 @@ pub(crate) fn peaks(program: &Program) -> (usize, usize) {
                 // every non-CPU / strided / integer run takes) or its grouped
                 // job descriptors (the CPU grouped route, #2862): whichever
                 // is larger, since the planner cannot know which route runs.
-                let held = chunk_held(program, step);
+                let held = chunk_held(&program.slot_shapes, step);
                 concrete.1 = concrete.1.max(concrete.0 + held);
+                #[cfg(feature = "autodiff")]
+                if let Some(rows) = &step.packed {
+                    if rows.fits_peak(eager.0, left_per_row, right_per_row, out_per_row)
+                        != Some(true)
+                    {
+                        step.packed = None;
+                    }
+                }
                 // Eager: per chunk the gathered rows and the piece, then the pieces stay.
                 let chunks = step.chunks();
                 for id in 0..chunks {

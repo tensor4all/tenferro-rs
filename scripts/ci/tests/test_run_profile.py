@@ -380,7 +380,11 @@ class RunProfileTests(unittest.TestCase):
                 run_profiles(["probe"], dry_run=False, output=output)
 
             self.assertEqual(marker.read_text(), "selected\n")
-            self.assertEqual(output.getvalue(), "+ python3 -c 'print(1)'\n")
+            self.assertEqual(
+                output.getvalue(),
+                "build-env guard: PASS (run_profile.py/probe)\n"
+                "+ python3 -c 'print(1)'\n",
+            )
 
     def test_shell_profile_children_receive_selected_interpreter(self) -> None:
         calls: list[tuple[str, dict[str, str]]] = []

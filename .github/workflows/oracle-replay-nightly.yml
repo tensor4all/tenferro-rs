@@ -70,6 +70,9 @@ jobs:
           cache-workspace-crates: true
           workspaces: . -> target
           save-if: ${{ github.ref == 'refs/heads/main' }}
+      - name: Refuse build-time ISA flags (AGENTS.md)
+        if: needs.recent-commits.result == 'success' && needs.recent-commits.outputs.run_oracle == 'true'
+        run: python3 scripts/ci/check_build_env.py --workflow oracle-replay-nightly.yml --job oracle-replay
       - name: Run root-facade oracle replay
         if: needs.recent-commits.result == 'success' && needs.recent-commits.outputs.run_oracle == 'true'
         run: |

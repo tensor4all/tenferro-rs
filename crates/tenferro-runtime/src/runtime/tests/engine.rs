@@ -128,11 +128,11 @@ impl TensorStructural for HookEngine {
     }
 
     unused_engine_methods! {
-        fn cast(input: &Tensor, to: DType) -> TensorResult<Tensor>;
-        fn extract_diagonal(input: &Tensor, axis_a: usize, axis_b: usize) -> TensorResult<Tensor>;
-        fn embed_diagonal(input: &Tensor, axis_a: usize, axis_b: usize) -> TensorResult<Tensor>;
-        fn tril(input: &Tensor, k: i64) -> TensorResult<Tensor>;
-        fn triu(input: &Tensor, k: i64) -> TensorResult<Tensor>;
+        fn cast_read(input: TensorRead<'_>, to: DType) -> TensorResult<Tensor>;
+        fn extract_diagonal_read(input: TensorRead<'_>, axis_a: usize, axis_b: usize) -> TensorResult<Tensor>;
+        fn embed_diagonal_read(input: TensorRead<'_>, axis_a: usize, axis_b: usize) -> TensorResult<Tensor>;
+        fn tril_read(input: TensorRead<'_>, k: i64) -> TensorResult<Tensor>;
+        fn triu_read(input: TensorRead<'_>, k: i64) -> TensorResult<Tensor>;
         fn transpose_read(input: TensorRead<'_>, perm: &[usize]) -> TensorResult<Tensor>;
         fn reshape_read(input: TensorRead<'_>, shape: &[usize]) -> TensorResult<Tensor>;
         fn broadcast_in_dim_read(input: TensorRead<'_>, shape: &[usize], dims: &[usize]) -> TensorResult<Tensor>;
@@ -150,14 +150,14 @@ impl TensorReduction for HookEngine {
 
 impl TensorIndexing for HookEngine {
     unused_engine_methods! {
-        fn gather(operand: &Tensor, start_indices: &Tensor, config: &GatherConfig) -> TensorResult<Tensor>;
-        fn scatter(operand: &Tensor, scatter_indices: &Tensor, updates: &Tensor, config: &ScatterConfig) -> TensorResult<Tensor>;
-        fn slice(input: &Tensor, config: &SliceConfig) -> TensorResult<Tensor>;
-        fn dynamic_slice(input: &Tensor, starts: &Tensor, slice_sizes: &[usize]) -> TensorResult<Tensor>;
-        fn dynamic_update_slice(operand: &Tensor, update: &Tensor, starts: &Tensor) -> TensorResult<Tensor>;
-        fn pad(input: &Tensor, config: &PadConfig) -> TensorResult<Tensor>;
-        fn concatenate(inputs: &[&Tensor], axis: usize) -> TensorResult<Tensor>;
-        fn reverse(input: &Tensor, axes: &[usize]) -> TensorResult<Tensor>;
+        fn gather_read(operand: TensorRead<'_>, start_indices: TensorRead<'_>, config: &GatherConfig) -> TensorResult<Tensor>;
+        fn scatter_read(operand: TensorRead<'_>, scatter_indices: TensorRead<'_>, updates: TensorRead<'_>, config: &ScatterConfig) -> TensorResult<Tensor>;
+        fn slice_read(input: TensorRead<'_>, config: &SliceConfig) -> TensorResult<Tensor>;
+        fn dynamic_slice_read(input: TensorRead<'_>, starts: TensorRead<'_>, slice_sizes: &[usize]) -> TensorResult<Tensor>;
+        fn dynamic_update_slice_read(operand: TensorRead<'_>, update: TensorRead<'_>, starts: TensorRead<'_>) -> TensorResult<Tensor>;
+        fn pad_read(input: TensorRead<'_>, config: &PadConfig) -> TensorResult<Tensor>;
+        fn concatenate_read(inputs: &[TensorRead<'_>], axis: usize) -> TensorResult<Tensor>;
+        fn reverse_read(input: TensorRead<'_>, axes: &[usize]) -> TensorResult<Tensor>;
     }
 }
 

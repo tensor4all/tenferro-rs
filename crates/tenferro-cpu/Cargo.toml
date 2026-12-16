@@ -46,24 +46,25 @@ dtype-i32 = ["tenferro-cpu-basic/dtype-i32", "strided-kernel/dtype-i32", "tenfer
 dtype-i64 = ["tenferro-cpu-basic/dtype-i64", "strided-kernel/dtype-i64", "tenferro-internal-cpu-kernels/dtype-i64", "tenferro-cpu-fused?/dtype-i64"]
 dtype-bool = ["tenferro-cpu-basic/dtype-bool", "strided-kernel/dtype-bool", "tenferro-internal-cpu-kernels/dtype-bool", "tenferro-cpu-fused?/dtype-bool"]
 # Op families. `fused` compiles the fused elementwise executor (`tenferro-cpu-fused`), `nn` the softmax
-# and fused-activation kernels (`strided-nn`, `elem-simd-math`), `simd-math` the vectorised `exp`/`log`/... kernels
-# (`elem-simd-math`); with `simd-math` off the same op runs the scalar `libm` path.
+# kernel (`strided-nn`), `simd-math` the vectorised `exp`/`log`/... kernels (`elem-simd-math`); with
+# `simd-math` off the same op runs the scalar `libm` path. The five activation ops always run on
+# `elem-simd-math`: it is their one CPU implementation, so it is not optional.
 fused = ["dep:tenferro-cpu-fused"]
-nn = ["dep:strided-nn", "dep:elem-simd-math"]
-simd-math = ["dep:elem-simd-math"]
+nn = ["dep:strided-nn"]
+simd-math = []
 # Every kernel; a plain union of the `dtype-*` and op-family features above.
 full = ["dtype-f64", "dtype-f32", "dtype-c64", "dtype-c32", "dtype-i32", "dtype-i64", "dtype-bool", "fused", "nn", "simd-math"]
 default = ["full"]
 
 [dependencies]
-tenferro-core-ops = { path = "../tenferro-core-ops", version = "0.13.0" }
-tenferro-internal-cpu-kernels = { path = "../tenferro-internal-cpu-kernels", version = "0.13.0", default-features = false }
-tenferro-cpu-basic = { path = "../tenferro-cpu-basic", version = "0.13.0", default-features = false }
-tenferro-cpu-fused = { path = "../tenferro-cpu-fused", version = "0.13.0", default-features = false, optional = true }
-tenferro-runtime = { path = "../tenferro-runtime", version = "0.13.0", default-features = false }
-tenferro-tensor = { path = "../tenferro-tensor", version = "0.13.0" }
+tenferro-core-ops = { path = "../tenferro-core-ops", version = "0.14.0" }
+tenferro-internal-cpu-kernels = { path = "../tenferro-internal-cpu-kernels", version = "0.14.0", default-features = false }
+tenferro-cpu-basic = { path = "../tenferro-cpu-basic", version = "0.14.0", default-features = false }
+tenferro-cpu-fused = { path = "../tenferro-cpu-fused", version = "0.14.0", default-features = false, optional = true }
+tenferro-runtime = { path = "../tenferro-runtime", version = "0.14.0", default-features = false }
+tenferro-tensor = { path = "../tenferro-tensor", version = "0.14.0" }
 cpueinsum.workspace = true
-elem-simd-math = { workspace = true, optional = true }
+elem-simd-math.workspace = true
 libm.workspace = true
 num-complex.workspace = true
 num-traits.workspace = true

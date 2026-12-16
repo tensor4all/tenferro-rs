@@ -108,6 +108,11 @@ macro_rules! primitive_ops {
             Erf, "erf", Analytic, SameFloat, 1, 1, false;
             Erfc, "erfc", Analytic, SameFloat, 1, 1, false;
             Xlogy, "xlogy", Analytic, SameFloat, 2, 2, false;
+            Sigmoid, "sigmoid", Analytic, SameFloat, 1, 1, false;
+            Silu, "silu", Analytic, SameFloat, 1, 1, false;
+            Softplus, "softplus", Analytic, SameFloat, 1, 1, false;
+            Gelu, "gelu", Analytic, SameFloat, 1, 1, false;
+            GeluTanh, "gelu_tanh", Analytic, SameFloat, 1, 1, false;
             DotGeneral, "dot_general", Contraction, SameFloatOrComplex, 2, 2, false;
             ReduceSum, "reduce_sum", Reduction, SameNumeric, 1, 1, false;
             ReduceSumSquares, "reduce_sum_squares", Reduction, SameFloat, 1, 1, false;
@@ -302,6 +307,11 @@ macro_rules! define_std_tensor_op {
             Erf,
             Erfc,
             Xlogy,
+            Sigmoid,
+            Silu,
+            Softplus,
+            Gelu,
+            GeluTanh,
 
             // Diagonal extraction / embedding (AD-closed pair)
             ExtractDiag {
@@ -422,6 +432,11 @@ macro_rules! define_std_tensor_op {
                     Self::Erf => $crate::PrimitiveOpKind::Erf,
                     Self::Erfc => $crate::PrimitiveOpKind::Erfc,
                     Self::Xlogy => $crate::PrimitiveOpKind::Xlogy,
+                    Self::Sigmoid => $crate::PrimitiveOpKind::Sigmoid,
+                    Self::Silu => $crate::PrimitiveOpKind::Silu,
+                    Self::Softplus => $crate::PrimitiveOpKind::Softplus,
+                    Self::Gelu => $crate::PrimitiveOpKind::Gelu,
+                    Self::GeluTanh => $crate::PrimitiveOpKind::GeluTanh,
                     Self::ExtractDiag { .. } => $crate::PrimitiveOpKind::ExtractDiag,
                     Self::EmbedDiag { .. } => $crate::PrimitiveOpKind::EmbedDiag,
                     Self::Tril { .. } => $crate::PrimitiveOpKind::Tril,
@@ -506,6 +521,11 @@ macro_rules! define_std_tensor_op {
                     $crate::PrimitiveOpKind::Erf => Self::Erf,
                     $crate::PrimitiveOpKind::Erfc => Self::Erfc,
                     $crate::PrimitiveOpKind::Xlogy => Self::Xlogy,
+                    $crate::PrimitiveOpKind::Sigmoid => Self::Sigmoid,
+                    $crate::PrimitiveOpKind::Silu => Self::Silu,
+                    $crate::PrimitiveOpKind::Softplus => Self::Softplus,
+                    $crate::PrimitiveOpKind::Gelu => Self::Gelu,
+                    $crate::PrimitiveOpKind::GeluTanh => Self::GeluTanh,
                     $crate::PrimitiveOpKind::ExtractDiag => Self::ExtractDiag {
                         axis_a: 0,
                         axis_b: 1,
@@ -601,6 +621,11 @@ macro_rules! define_elementwise_fusion_op {
             Erf,
             Erfc,
             Xlogy,
+            Sigmoid,
+            Silu,
+            Softplus,
+            Gelu,
+            GeluTanh,
         }
 
         #[cfg(test)]
@@ -631,6 +656,11 @@ macro_rules! define_elementwise_fusion_op {
                     Self::Erf,
                     Self::Erfc,
                     Self::Xlogy,
+                    Self::Sigmoid,
+                    Self::Silu,
+                    Self::Softplus,
+                    Self::Gelu,
+                    Self::GeluTanh,
                 ]
                 .into_iter()
             }
@@ -661,6 +691,11 @@ macro_rules! define_elementwise_fusion_op {
                     $crate::PrimitiveOpKind::Erf => Some(Self::Erf),
                     $crate::PrimitiveOpKind::Erfc => Some(Self::Erfc),
                     $crate::PrimitiveOpKind::Xlogy => Some(Self::Xlogy),
+                    $crate::PrimitiveOpKind::Sigmoid => Some(Self::Sigmoid),
+                    $crate::PrimitiveOpKind::Silu => Some(Self::Silu),
+                    $crate::PrimitiveOpKind::Softplus => Some(Self::Softplus),
+                    $crate::PrimitiveOpKind::Gelu => Some(Self::Gelu),
+                    $crate::PrimitiveOpKind::GeluTanh => Some(Self::GeluTanh),
                     _ => None,
                 }
             }
@@ -691,6 +726,11 @@ macro_rules! define_elementwise_fusion_op {
                     Self::Erf => $crate::PrimitiveOpKind::Erf,
                     Self::Erfc => $crate::PrimitiveOpKind::Erfc,
                     Self::Xlogy => $crate::PrimitiveOpKind::Xlogy,
+                    Self::Sigmoid => $crate::PrimitiveOpKind::Sigmoid,
+                    Self::Silu => $crate::PrimitiveOpKind::Silu,
+                    Self::Softplus => $crate::PrimitiveOpKind::Softplus,
+                    Self::Gelu => $crate::PrimitiveOpKind::Gelu,
+                    Self::GeluTanh => $crate::PrimitiveOpKind::GeluTanh,
                 }
             }
         }
@@ -773,6 +813,11 @@ macro_rules! define_exec_op {
             Erf,
             Erfc,
             Xlogy,
+            Sigmoid,
+            Silu,
+            Softplus,
+            Gelu,
+            GeluTanh,
             Gather(GatherConfig),
             GatherDynamicSliceSizes {
                 offset_dims: Vec<usize>,
@@ -865,6 +910,11 @@ macro_rules! define_exec_op {
                     Self::Erf => $crate::PrimitiveOpKind::Erf,
                     Self::Erfc => $crate::PrimitiveOpKind::Erfc,
                     Self::Xlogy => $crate::PrimitiveOpKind::Xlogy,
+                    Self::Sigmoid => $crate::PrimitiveOpKind::Sigmoid,
+                    Self::Silu => $crate::PrimitiveOpKind::Silu,
+                    Self::Softplus => $crate::PrimitiveOpKind::Softplus,
+                    Self::Gelu => $crate::PrimitiveOpKind::Gelu,
+                    Self::GeluTanh => $crate::PrimitiveOpKind::GeluTanh,
                     Self::Gather(_) => $crate::PrimitiveOpKind::Gather,
                     Self::GatherDynamicSliceSizes { .. } => {
                         $crate::PrimitiveOpKind::GatherDynamicSliceSizes
@@ -920,6 +970,11 @@ macro_rules! define_exec_op {
                     tenferro_ops::std_tensor_op::StdTensorOp::Erf => Self::Erf,
                     tenferro_ops::std_tensor_op::StdTensorOp::Erfc => Self::Erfc,
                     tenferro_ops::std_tensor_op::StdTensorOp::Xlogy => Self::Xlogy,
+                    tenferro_ops::std_tensor_op::StdTensorOp::Sigmoid => Self::Sigmoid,
+                    tenferro_ops::std_tensor_op::StdTensorOp::Silu => Self::Silu,
+                    tenferro_ops::std_tensor_op::StdTensorOp::Softplus => Self::Softplus,
+                    tenferro_ops::std_tensor_op::StdTensorOp::Gelu => Self::Gelu,
+                    tenferro_ops::std_tensor_op::StdTensorOp::GeluTanh => Self::GeluTanh,
                     tenferro_ops::std_tensor_op::StdTensorOp::Transpose { perm } => {
                         Self::Transpose { perm: perm.clone() }
                     }
@@ -1054,6 +1109,11 @@ macro_rules! define_exec_op {
                     Self::Erf => Some(ElementwiseFusionOp::Erf),
                     Self::Erfc => Some(ElementwiseFusionOp::Erfc),
                     Self::Xlogy => Some(ElementwiseFusionOp::Xlogy),
+                    Self::Sigmoid => Some(ElementwiseFusionOp::Sigmoid),
+                    Self::Silu => Some(ElementwiseFusionOp::Silu),
+                    Self::Softplus => Some(ElementwiseFusionOp::Softplus),
+                    Self::Gelu => Some(ElementwiseFusionOp::Gelu),
+                    Self::GeluTanh => Some(ElementwiseFusionOp::GeluTanh),
                     _ => None,
                 }
             }
@@ -1129,6 +1189,11 @@ macro_rules! define_exec_op {
                     $crate::PrimitiveOpKind::Erf => Self::Erf,
                     $crate::PrimitiveOpKind::Erfc => Self::Erfc,
                     $crate::PrimitiveOpKind::Xlogy => Self::Xlogy,
+                    $crate::PrimitiveOpKind::Sigmoid => Self::Sigmoid,
+                    $crate::PrimitiveOpKind::Silu => Self::Silu,
+                    $crate::PrimitiveOpKind::Softplus => Self::Softplus,
+                    $crate::PrimitiveOpKind::Gelu => Self::Gelu,
+                    $crate::PrimitiveOpKind::GeluTanh => Self::GeluTanh,
                     $crate::PrimitiveOpKind::Gather => Self::Gather(GatherConfig {
                         offset_dims: vec![],
                         collapsed_slice_dims: vec![0],

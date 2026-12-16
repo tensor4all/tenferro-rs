@@ -152,11 +152,11 @@ mod default_session_impls {
 
     impl TensorStructural for DefaultFftSession {
         unreachable_methods! {
-            cast(input: &Tensor, to: DType) -> Result<Tensor>;
-            extract_diagonal(input: &Tensor, axis_a: usize, axis_b: usize) -> Result<Tensor>;
-            embed_diagonal(input: &Tensor, axis_a: usize, axis_b: usize) -> Result<Tensor>;
-            tril(input: &Tensor, k: i64) -> Result<Tensor>;
-            triu(input: &Tensor, k: i64) -> Result<Tensor>;
+            cast_read(input: TensorRead<'_>, to: DType) -> Result<Tensor>;
+            extract_diagonal_read(input: TensorRead<'_>, axis_a: usize, axis_b: usize) -> Result<Tensor>;
+            embed_diagonal_read(input: TensorRead<'_>, axis_a: usize, axis_b: usize) -> Result<Tensor>;
+            tril_read(input: TensorRead<'_>, k: i64) -> Result<Tensor>;
+            triu_read(input: TensorRead<'_>, k: i64) -> Result<Tensor>;
             transpose_read(input: TensorRead<'_>, perm: &[usize]) -> Result<Tensor>;
             reshape_read(input: TensorRead<'_>, shape: &[usize]) -> Result<Tensor>;
             broadcast_in_dim_read(input: TensorRead<'_>, shape: &[usize], dims: &[usize]) -> Result<Tensor>;
@@ -174,14 +174,14 @@ mod default_session_impls {
 
     impl TensorIndexing for DefaultFftSession {
         unreachable_methods! {
-            gather(operand: &Tensor, start_indices: &Tensor, config: &GatherConfig) -> Result<Tensor>;
-            scatter(operand: &Tensor, scatter_indices: &Tensor, updates: &Tensor, config: &ScatterConfig) -> Result<Tensor>;
-            slice(input: &Tensor, config: &SliceConfig) -> Result<Tensor>;
-            dynamic_slice(input: &Tensor, starts: &Tensor, slice_sizes: &[usize]) -> Result<Tensor>;
-            dynamic_update_slice(operand: &Tensor, update: &Tensor, starts: &Tensor) -> Result<Tensor>;
-            pad(input: &Tensor, config: &PadConfig) -> Result<Tensor>;
-            concatenate(inputs: &[&Tensor], axis: usize) -> Result<Tensor>;
-            reverse(input: &Tensor, axes: &[usize]) -> Result<Tensor>;
+            gather_read(operand: TensorRead<'_>, start_indices: TensorRead<'_>, config: &GatherConfig) -> Result<Tensor>;
+            scatter_read(operand: TensorRead<'_>, scatter_indices: TensorRead<'_>, updates: TensorRead<'_>, config: &ScatterConfig) -> Result<Tensor>;
+            slice_read(input: TensorRead<'_>, config: &SliceConfig) -> Result<Tensor>;
+            dynamic_slice_read(input: TensorRead<'_>, starts: TensorRead<'_>, slice_sizes: &[usize]) -> Result<Tensor>;
+            dynamic_update_slice_read(operand: TensorRead<'_>, update: TensorRead<'_>, starts: TensorRead<'_>) -> Result<Tensor>;
+            pad_read(input: TensorRead<'_>, config: &PadConfig) -> Result<Tensor>;
+            concatenate_read(inputs: &[TensorRead<'_>], axis: usize) -> Result<Tensor>;
+            reverse_read(input: TensorRead<'_>, axes: &[usize]) -> Result<Tensor>;
         }
     }
 

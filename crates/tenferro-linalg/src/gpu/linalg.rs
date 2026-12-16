@@ -1446,6 +1446,10 @@ pub(super) fn solve(backend: &mut CudaEngine, a: &Tensor, b: &Tensor) -> Result<
     ensure_device_resident_tensor(OP, b)?;
     ensure_supported_linalg_pair(OP, a, b)?;
     validate_square_matrix(OP, a.shape())?;
+    // Validate the RHS before the empty-input shortcut: a zero-dim `a` must not
+    // accept a non-empty `b` whose rows or batch disagree with it (#3130).
+    let rhs_shape = batched_vector_rhs_shape(a, b).unwrap_or_else(|| b.shape().to_vec());
+    validate_solve_rhs(OP, a.shape(), &rhs_shape)?;
     if has_zero_dim(a.shape()) || has_zero_dim(b.shape()) {
         return zero_like_linalg_device_tensor(backend, b, OP);
     }
@@ -4235,6 +4239,23 @@ fn validate_triangular_rhs(
     }
     if !left_side && b_cols != n {
         return Err(Error::shape_mismatch(op, [n], [b_cols]));
+    }
+    Ok(())
+}
+
+/// Validate `solve`'s RHS (already in `[n, nrhs, batch...]` form) against square `a`.
+fn validate_solve_rhs(op: &'static str, a_shape: &[usize], rhs_shape: &[usize]) -> Result<()> {
+    let n = square_matrix_dim(op, a_shape)?;
+    let (b_rows, _) = matrix_dims(op, rhs_shape)?;
+    if b_rows != n {
+        return Err(Error::shape_mismatch(op, [n], [b_rows]));
+    }
+    if a_shape[2..] != rhs_shape[2..] {
+        return Err(Error::shape_mismatch(
+            op,
+            a_shape.to_vec(),
+            rhs_shape.to_vec(),
+        ));
     }
     Ok(())
 }
