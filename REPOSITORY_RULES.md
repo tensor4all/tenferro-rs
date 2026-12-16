@@ -342,9 +342,10 @@ diff-scoped review bot.
   owner on the issue before proceeding.
 - Open PRs ready for review, not as drafts. Work in progress stays on the branch;
   pass the local gate before opening the PR.
-- A draft PR is only for waiting on something external (a GPU/benchmark
-  measurement, an upstream release, a person). The thing waited on is the
-  first line of the body; mark the PR ready as soon as the wait ends.
+- Open a draft only while waiting on something outside this repository (an
+  upstream release, another repository's PR, or a measurement on a host we do
+  not control). Start the body with `Waiting on: <what, with the issue/PR number>`.
+  Once the wait ends, mark the same PR ready; do not open a second PR.
 - A merge hold is a draft: `gh pr ready <n> --undo` plus one `hold:` line,
   because a hold kept only in a comment or a change request does not stop
   auto-merge (see "A Hold Is A Draft" in
