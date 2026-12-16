@@ -11,7 +11,26 @@ from pathlib import Path
 import subprocess
 import tempfile
 
+KINDS = ("cuda", "pjrt")
 LANES = {"host", "gpu", "two-gpu", "compile-only", "benchmark", "external-tool"}
+EXCEPTION_LANES = LANES - {"host", "two-gpu"}
+EXCEPTIONS = Path(__file__).with_name("gpu_partition_exceptions.tsv")
+
+
+def read_exceptions(path: Path, kind: str) -> dict[tuple[str, str], str]:
+    result = {}
+    for number, line in enumerate(path.read_text().splitlines(), 1):
+        if not line or line.startswith("#"):
+            continue
+        row_kind, lane, binary, name = line.split("\t")
+        if row_kind not in KINDS or lane not in EXCEPTION_LANES:
+            raise ValueError(f"{path}:{number}: invalid kind or exception lane: {line}")
+        if row_kind != kind:
+            continue
+        if (binary, name) in result:
+            raise ValueError(f"{path}:{number}: duplicate exception: {line}")
+        result[(binary, name)] = lane
+    return result
 
 
 def read_partition(path: Path) -> dict[tuple[str, str], str]:
@@ -35,26 +54,31 @@ def provenance(args: argparse.Namespace) -> str:
     return f"archive key {key}, checkout revision {revision}"
 
 
+def inventory_tests(inventory: dict) -> set[tuple[str, str]]:
+    return {
+        (binary, name)
+        for binary, suite in inventory["rust-suites"].items()
+        for name in suite["testcases"]
+    }
+
+
 def validate_inventory(
     inventory: dict,
     partition: dict[tuple[str, str], str],
     source: str = "archive key unknown, checkout revision unknown",
 ) -> tuple[dict[tuple[str, str], str], list[str]]:
-    """Reconcile the audited table with the archive's inventory (#3166).
+    """Reconcile the table with the archive's inventory (#3166).
 
     Drift between the table and the inventory does not fail the run: a test
     the table does not classify runs in the `gpu` lane (it is never silently
-    run on the host lane, and never skipped), and a table entry the inventory
-    does not contain is dropped. Each case yields one greppable warning line
-    that names `source`, the archive the drift was found in (#2390).
-    Returns the reconciled partition and the warnings: first the unclassified
-    tests, sorted, then the stale entries, sorted.
+    run on the host lane, and never skipped, and the device-open record of that
+    run classifies it at the next generation by gpu_partition_record.py), and a
+    table entry the inventory does not contain is dropped. Each case yields one
+    greppable warning line that names `source`, the archive the drift was found
+    in (#2390). Returns the reconciled partition and the warnings: first the
+    unclassified tests, sorted, then the stale entries, sorted.
     """
-    actual = {
-        (binary, name)
-        for binary, suite in inventory["rust-suites"].items()
-        for name in suite["testcases"]
-    }
+    actual = inventory_tests(inventory)
     if not actual or len(actual) != inventory["test-count"]:
         raise ValueError(f"empty or inconsistent nextest inventory ({source})")
     expected = set(partition)
@@ -67,6 +91,22 @@ def validate_inventory(
     ]
     reconciled = {key: partition.get(key, "gpu") for key in actual}
     return dict(sorted(reconciled.items())), warnings
+
+
+def source_tree(workspace: Path) -> str:
+    """The git tree id of `workspace`'s HEAD, or `unknown` outside a git checkout."""
+    done = subprocess.run(
+        ["git", "-C", str(workspace), "rev-parse", "HEAD^{tree}"],
+        capture_output=True, text=True, check=False,
+    )
+    tree = done.stdout.strip()
+    is_id = len(tree) in (40, 64) and all(c in "0123456789abcdef" for c in tree)
+    return tree if done.returncode == 0 and is_id else "unknown"
+
+
+def record_paths(record_dir: Path, kind: str, lane: str) -> tuple[Path, Path]:
+    """The inventory and the device-open record one lane's run leaves in `record_dir`."""
+    return record_dir / f"{kind}-inventory.json", record_dir / f"{kind}-{lane}-opens.tsv"
 
 
 def filter_expression(partition: dict[tuple[str, str], str], lane: str) -> str:
@@ -100,7 +140,7 @@ def report(partition: dict[tuple[str, str], str], lane: str) -> str:
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--kind", required=True, choices=("cuda", "pjrt"))
+    parser.add_argument("--kind", required=True, choices=KINDS)
     parser.add_argument("--lane", required=True, choices=("host", "gpu"))
     parser.add_argument("--archive-file", required=True, type=Path)
     parser.add_argument("--workspace-remap", type=Path, default=Path.cwd())
@@ -114,8 +154,16 @@ def main() -> int:
         default="",
         help="Commit the archive binaries were built from",
     )
+    parser.add_argument(
+        "--record-dir",
+        type=Path,
+        default=os.environ.get("TENFERRO_DEVICE_RECORD_DIR") or None,
+        help="Write the inventory and the per-test device-open record here (#3166)",
+    )
     args = parser.parse_args()
     partition = read_partition(Path(__file__).with_name(f"{args.kind}_test_partition.tsv"))
+    # Pins take effect immediately, even when the generated table predates them.
+    partition |= read_exceptions(EXCEPTIONS, args.kind)
     with tempfile.TemporaryDirectory(prefix="tenferro-tests-") as temporary:
         root = Path(temporary)
         subprocess.run([
@@ -135,6 +183,9 @@ def main() -> int:
         ], check=True, capture_output=True, text=True)
         source = provenance(args)
         partition, warnings = validate_inventory(json.loads(listed.stdout), partition, source)
+        for warning in warnings:
+            title = warning.removeprefix("WARNING: ")
+            print(f"::warning title=GPU test partition::{title}", flush=True)
         summary = report(partition, args.lane)
         if warnings:
             summary = "\n".join(warnings) + "\n" + summary
@@ -144,6 +195,16 @@ def main() -> int:
             with open(summary_path, "a") as stream:
                 stream.write(f"```text\n{summary}```\n")
         env = os.environ.copy()
+        if args.record_dir:
+            inventory_path, opens_path = record_paths(args.record_dir, args.kind, args.lane)
+            args.record_dir.mkdir(parents=True, exist_ok=True)
+            inventory_path.write_text(listed.stdout)
+            # The tree the archive was tested at: the regeneration on main trusts the inventory
+            # to be main's only when this equals main's tree (gpu_partition_regen.py).
+            (args.record_dir / "source-tree.txt").write_text(source_tree(args.workspace_remap) + "\n")
+            # Present and empty means "ran, nothing opened a device"; absent means "not run".
+            opens_path.write_text("")
+            env["TENFERRO_DEVICE_OPEN_RECORD"] = str(opens_path.resolve())
         timeout_profile = []
         if args.lane == "gpu":
             env["TENFERRO_REQUIRE_GPU"] = "1"

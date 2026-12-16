@@ -559,6 +559,8 @@ impl CudaRuntime {
     /// the driver cannot open it.
     #[doc(hidden)]
     pub fn new(device_id: CudaDeviceId) -> Result<CudaRuntime, CudaDeviceError> {
+        // Before discovery, so a host without a device records the attempt (#3166).
+        crate::cuda::device_record::record_device_open(device_id.ordinal());
         let choice = crate::cuda::vmm::configured_choice(device_id)?;
         let total_memory = crate::cuda::cuda_devices()?
             .iter()
@@ -590,6 +592,7 @@ impl CudaRuntime {
         device_id: CudaDeviceId,
         config: t4a_cuda_runtime::Config,
     ) -> Result<CudaRuntime, CudaDeviceError> {
+        crate::cuda::device_record::record_device_open(device_id.ordinal());
         let choice = crate::cuda::vmm::configured_choice(device_id)?;
         Self::with_allocator(device_id, config, choice)
     }
@@ -603,6 +606,9 @@ impl CudaRuntime {
         config: t4a_cuda_runtime::Config,
         allocator: crate::cuda::vmm::AllocatorChoice,
     ) -> Result<CudaRuntime, CudaDeviceError> {
+        // Every CudaRuntime constructor passes here; `new`/`with_config` record first, as
+        // their discovery can fail before this point.
+        crate::cuda::device_record::record_device_open(device_id.ordinal());
         let devices = crate::cuda::cuda_devices()?;
         let info = devices
             .iter()

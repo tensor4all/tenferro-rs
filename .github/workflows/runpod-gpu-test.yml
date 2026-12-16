@@ -1144,6 +1144,8 @@ jobs:
           RAYON_NUM_THREADS: "1"
           OPENBLAS_NUM_THREADS: "1"
           OMP_NUM_THREADS: "1"
+          # Per-test device-open record for the partition generator (#3166).
+          TENFERRO_DEVICE_RECORD_DIR: ${{ runner.temp }}/device-record
           ARCHIVE_KEY: ${{ needs.cuda-archive.outputs.archive_cache_key }}
         run: |
           set -euo pipefail
@@ -1151,6 +1153,18 @@ jobs:
           provenance=(--archive-key "${ARCHIVE_KEY}" --checkout-revision "$(git rev-parse HEAD 2>/dev/null || echo unknown)")
           python3 scripts/ci/gpu_test_partition.py --kind cuda --lane host --archive-file "${CUDA_ARCHIVE}" "${provenance[@]}"
           python3 scripts/ci/gpu_test_partition.py --kind pjrt --lane host --archive-file "${PJRT_ARCHIVE}" "${provenance[@]}"
+
+      - name: Upload host-lane device-open record
+        if: always()
+        continue-on-error: true
+        timeout-minutes: 2
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          # Input of scripts/ci/gpu_partition_record.py generate (#3166).
+          name: gpu-device-record-host-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/device-record/
+          if-no-files-found: warn
+          retention-days: 30
 
   gpu-runtime:
     name: Prepare GPU execution dependencies
