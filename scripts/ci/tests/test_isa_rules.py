@@ -2,6 +2,7 @@ import io
 import os
 import subprocess
 import sys
+import tempfile
 import unittest
 from pathlib import Path
 from unittest.mock import patch
@@ -151,6 +152,84 @@ class BuildEnvGuardTests(unittest.TestCase):
             for job in jobs:
                 with self.subTest(workflow=relative, job=job):
                     self.assertIn(f"check_build_env.py --workflow {Path(relative).name} --job {job}", text)
+
+
+class EffectiveRustflagsTests(unittest.TestCase):
+    """check_build_env evaluates Cargo's effective rustflags, not only the env."""
+
+    def check(self, env, config_text=None, config_name="config.toml"):
+        from scripts.ci.check_build_env import isa_flag_errors
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            if config_text is not None:
+                config = root / ".cargo" / config_name
+                config.parent.mkdir(parents=True)
+                config.write_text(config_text)
+            return isa_flag_errors(env, "test", root=root)
+
+    def test_clean_environment_and_config_pass(self):
+        self.assertEqual(self.check({}), [])
+        self.assertEqual(
+            self.check({}, '[build]\nrustflags = ["-D", "warnings"]\n'), []
+        )
+
+    def test_environment_rustflags_are_checked(self):
+        for variable, value in (
+            ("RUSTFLAGS", "-C target-cpu=native"),
+            ("CARGO_ENCODED_RUSTFLAGS", "-C\x1ftarget-feature=+avx2"),
+            ("CARGO_BUILD_RUSTFLAGS", "-C target-cpu=znver5"),
+            ("CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS", "-C target-feature=+avx2"),
+        ):
+            with self.subTest(variable=variable):
+                errors = self.check({variable: value})
+                self.assertEqual(len(errors), 1)
+                self.assertIn(variable, errors[0])
+
+    def test_build_config_rustflags_are_checked(self):
+        errors = self.check(
+            {}, '[build]\nrustflags = ["-C", "target-cpu=native"]\n'
+        )
+        self.assertEqual(len(errors), 1)
+        self.assertIn("build.rustflags", errors[0])
+
+    def test_per_target_config_rustflags_are_checked(self):
+        errors = self.check(
+            {},
+            '[target.x86_64-unknown-linux-gnu]\n'
+            'rustflags = ["-C", "target-feature=+avx2"]\n',
+        )
+        self.assertEqual(len(errors), 1)
+        self.assertIn("target.x86_64-unknown-linux-gnu.rustflags", errors[0])
+
+    def test_legacy_cargo_config_filename_is_checked(self):
+        errors = self.check(
+            {},
+            '[target.x86_64-unknown-linux-gnu]\n'
+            'rustflags = "-C target-cpu=native"\n',
+            config_name="config",
+        )
+        self.assertEqual(len(errors), 1)
+        self.assertIn("target.x86_64-unknown-linux-gnu.rustflags", errors[0])
+
+    def test_cli_reads_config_from_working_tree(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            config = Path(tmp) / ".cargo" / "config.toml"
+            config.parent.mkdir(parents=True)
+            config.write_text(
+                '[target.x86_64-unknown-linux-gnu]\n'
+                'rustflags = ["-C", "target-cpu=native"]\n'
+            )
+            env = {k: v for k, v in os.environ.items() if "RUSTFLAGS" not in k}
+            result = subprocess.run(
+                [sys.executable, str(GUARD)],
+                cwd=tmp,
+                env=env,
+                text=True,
+                capture_output=True,
+            )
+        self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("target.x86_64-unknown-linux-gnu.rustflags", result.stdout)
 
 
 if __name__ == "__main__":

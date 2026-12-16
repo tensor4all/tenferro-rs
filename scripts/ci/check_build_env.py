@@ -3,8 +3,9 @@
 
 A kernel must not change with the build machine's ISA, so no build, release or
 measurement may carry `target-cpu` / `target-feature` in any RUSTFLAGS-family
-variable: `RUSTFLAGS`, `CARGO_ENCODED_RUSTFLAGS`, `CARGO_BUILD_RUSTFLAGS` and
-every `CARGO_TARGET_*_RUSTFLAGS` Cargo reads.
+variable (`RUSTFLAGS`, `CARGO_ENCODED_RUSTFLAGS`, `CARGO_BUILD_RUSTFLAGS` and
+every `CARGO_TARGET_*_RUSTFLAGS` Cargo reads) or in the Cargo config's
+`build.rustflags` / `target.<triple>.rustflags`.
 
 This module is the single implementation. `scripts/check-isa-rules.py` imports
 `isa_flag_errors` and every CI lane, release, benchmark, performance-gate and
@@ -19,7 +20,9 @@ import argparse
 import os
 import re
 import sys
-from collections.abc import Mapping
+import tomllib
+from collections.abc import Iterable, Mapping
+from pathlib import Path
 
 # The variables Cargo reads even when the caller never exported RUSTFLAGS itself.
 NAMED = ("RUSTFLAGS", "CARGO_ENCODED_RUSTFLAGS", "CARGO_BUILD_RUSTFLAGS")
@@ -32,10 +35,50 @@ def rustflags_variables(env: Mapping[str, str]) -> list[str]:
     return sorted(set(NAMED) | {name for name in env if name.upper().endswith("RUSTFLAGS")})
 
 
+def _config_rustflags(path: Path) -> list[tuple[str, str]]:
+    """Extract the rustflags Cargo would read from one config file."""
+
+    try:
+        data = tomllib.loads(path.read_text(encoding="utf-8"))
+    except (OSError, UnicodeDecodeError, tomllib.TOMLDecodeError):
+        return []
+
+    def flags(value: object) -> str:
+        if isinstance(value, list):
+            return " ".join(str(item) for item in value)
+        return str(value)
+
+    found = []
+    build = data.get("build")
+    if isinstance(build, dict) and "rustflags" in build:
+        found.append(("build.rustflags", flags(build["rustflags"])))
+    targets = data.get("target")
+    if isinstance(targets, dict):
+        for name, table in targets.items():
+            if isinstance(table, dict) and "rustflags" in table:
+                found.append(
+                    (f"target.{name}.rustflags", flags(table["rustflags"]))
+                )
+    return found
+
+
+def _cargo_config_paths(root: Path | None) -> list[Path]:
+    base = Path.cwd() if root is None else Path(root)
+    return [
+        path
+        for path in (base / ".cargo" / "config.toml", base / ".cargo" / "config")
+        if path.is_file()
+    ]
+
+
 def isa_flag_errors(
-    env: Mapping[str, str], lane: str | None = None
+    env: Mapping[str, str],
+    lane: str | None = None,
+    *,
+    root: Path | None = None,
+    config_paths: Iterable[Path] | None = None,
 ) -> list[str]:
-    """Return one message per RUSTFLAGS variable that pins the target ISA."""
+    """Return one message per effective rustflags source that pins the target ISA."""
 
     prefix = f"{lane}: " if lane else ""
     errors = []
@@ -47,6 +90,14 @@ def isa_flag_errors(
                 f"{prefix}{name} contains target-cpu/target-feature ({shown!r}); "
                 "unset it, e.g. `env -u RUSTFLAGS -u CARGO_ENCODED_RUSTFLAGS ...`"
             )
+    paths = _cargo_config_paths(root) if config_paths is None else config_paths
+    for path in paths:
+        for origin, value in _config_rustflags(Path(path)):
+            if ISA_FLAG.search(value):
+                errors.append(
+                    f"{prefix}{path}: {origin} contains target-cpu/target-feature "
+                    f"({value!r}); remove it from the committed Cargo configuration"
+                )
     return errors
 
 
@@ -71,7 +122,7 @@ def without_rustflags(env: Mapping[str, str]) -> dict[str, str]:
 
 def main() -> int:
     parser = argparse.ArgumentParser(
-        description="Refuse a build-time ISA override in the RUSTFLAGS environment."
+        description="Refuse a build-time ISA override in effective Cargo rustflags."
     )
     parser.add_argument(
         "--workflow",
