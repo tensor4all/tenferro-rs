@@ -2,6 +2,7 @@ use std::path::PathBuf;
 
 use crate::{Error, Result};
 
+mod device_record;
 mod execute;
 mod plugin;
 mod sys;

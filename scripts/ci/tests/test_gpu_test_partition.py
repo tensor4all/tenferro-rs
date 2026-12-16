@@ -13,7 +13,9 @@ from scripts.ci.gpu_test_partition import (
     filter_expression,
     main,
     read_partition,
+    record_paths,
     report,
+    source_tree,
     validate_inventory,
 )
 
@@ -143,7 +145,7 @@ class GpuTestPartitionTests(unittest.TestCase):
         self.assertNotIn("--lane host", archive_job)
         self.assertIn("needs: [authorize, cuda-archive]", host_job)
         self.assertIn("name: ${{ needs.cuda-archive.outputs.archive_artifact_name }}", host_job)
-        host_step = host_job.split("      - name: Run device-independent CUDA and PJRT tests", 1)[1]
+        host_step = host_job.split("      - name: Run device-independent CUDA and PJRT tests", 1)[1].split("      - ", 1)[0]
         self.assertNotIn("if:", host_step)
         installer = host_job.split("      - uses: taiki-e/install-action@", 1)[1].split("      - name:", 1)[0]
         self.assertIn("tool: nextest", installer)
@@ -194,19 +196,71 @@ class GpuTestPartitionTests(unittest.TestCase):
                         self.assertNotIn("--profile", command)
                         self.assertNotIn("--config-file", command)
 
+    def test_record_dir_saves_the_inventory_and_points_the_hook_at_an_empty_record(self):
+        with tempfile.TemporaryDirectory() as tmp, \
+             patch("sys.argv", ["gpu_test_partition.py", "--kind", "cuda", "--lane", "gpu",
+                                "--archive-file", "tests.tar.zst", "--record-dir", tmp]), \
+             patch.dict(os.environ, {}, clear=True), \
+             patch("scripts.ci.gpu_test_partition.read_partition", return_value=self.partition), \
+             patch("scripts.ci.gpu_test_partition.subprocess.run") as run:
+            run.return_value = subprocess.CompletedProcess([], 0, json.dumps(self.inventory))
+            self.assertEqual(main(), 0)
+            inventory_path, opens_path = record_paths(Path(tmp), "cuda", "gpu")
+            self.assertEqual(json.loads(inventory_path.read_text()), self.inventory)
+            self.assertEqual(opens_path.read_text(), "")
+            env = run.call_args.kwargs["env"]
+            self.assertEqual(env["TENFERRO_DEVICE_OPEN_RECORD"], str(opens_path.resolve()))
+            # The mocked `git rev-parse` answers with the inventory, not a tree id.
+            self.assertEqual((Path(tmp) / "source-tree.txt").read_text(), "unknown\n")
 
-    def run_main(self, inventory, partition, environ=None):
+    def test_source_tree_is_the_checkout_tree_or_unknown(self):
+        tree = source_tree(ROOT)
+        self.assertRegex(tree, r"^([0-9a-f]{40}|[0-9a-f]{64})$")
+        with tempfile.TemporaryDirectory() as tmp:
+            self.assertEqual(source_tree(Path(tmp)), "unknown")
+
+    def test_both_lanes_record_device_opens_and_upload_the_record(self):
+        parent = (ROOT / ".github/workflows/runpod-gpu-test.yml").read_text()
+        child = (ROOT / ".github/workflows/runpod-gpu-execute.yml").read_text()
+        record = "TENFERRO_DEVICE_RECORD_DIR: ${{ runner.temp }}/device-record"
+        host_step = parent.split("      - name: Run device-independent CUDA and PJRT tests", 1)[1].split("      - ", 1)[0]
+        self.assertIn(record, host_step)
+        for name in ("Run CUDA tests from archive", "Run OpenXLA PJRT E2E tests from archive"):
+            step = child.split(f"      - name: {name}", 1)[1].split("      - ", 1)[0]
+            self.assertIn(record, step)
+        for text, lane in ((parent, "host"), (child, "gpu")):
+            self.assertIn(f"name: gpu-device-record-{lane}-${{{{ github.run_id }}}}", text)
+
+
+    def run_main(self, inventory, partition, environ=None, pins=Path(os.devnull)):
         stdout = io.StringIO()
         with patch("sys.argv", ["gpu_test_partition.py", "--kind", "cuda",
                                 "--lane", "gpu", "--archive-file", "tests.tar.zst"]), \
              patch.dict(os.environ, environ or {}, clear=True), \
              patch("scripts.ci.gpu_test_partition.read_partition", return_value=partition), \
              patch("scripts.ci.gpu_test_partition.subprocess.run") as run, \
+             patch("scripts.ci.gpu_test_partition.EXCEPTIONS", pins), \
              contextlib.redirect_stdout(stdout):
             run.return_value = subprocess.CompletedProcess([], 0, json.dumps(inventory))
             code = main()
         command = run.call_args.args[0]
         return code, stdout.getvalue(), command[command.index("-E") + 1]
+
+    def test_new_exception_pins_override_a_stale_table_before_selection(self):
+        inventory = self.inventory_of(["host_case", "device_case", "new_case", "external_case"])
+        with tempfile.TemporaryDirectory() as tmp:
+            pins = Path(tmp) / "exceptions.tsv"
+            pins.write_text(
+                "cuda\tcompile-only\tcrate\tdevice_case\n"
+                "cuda\tbenchmark\tcrate\tnew_case\n"
+                "cuda\texternal-tool\tcrate\texternal_case\n"
+            )
+            code, output, expression = self.run_main(inventory, self.partition, pins=pins)
+        self.assertEqual(code, 0)
+        self.assertEqual(expression, "none()")
+        self.assertIn("NOT RUN (compile-only): crate device_case", output)
+        self.assertIn("NOT RUN (benchmark): crate new_case", output)
+        self.assertIn("NOT RUN (external-tool): crate external_case", output)
 
     def test_main_exits_zero_and_prints_warnings_on_drift(self):
         partition = {**self.partition, ("crate", "gone_case"): "gpu"}

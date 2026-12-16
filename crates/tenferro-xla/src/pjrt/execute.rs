@@ -231,6 +231,8 @@ struct PjrtClient<'a> {
 
 impl<'a> PjrtClient<'a> {
     fn create(api: &'a PJRT_Api) -> Result<Self> {
+        // The client opens the plugin's devices: the CI partition's device-open record.
+        super::device_record::record_client_create();
         let mut args = PJRT_Client_Create_Args {
             struct_size: mem::size_of::<PJRT_Client_Create_Args>(),
             extension_start: ptr::null_mut(),

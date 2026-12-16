@@ -263,7 +263,7 @@ class PublishFlowTests(unittest.TestCase):
 class LaneStepTests(unittest.TestCase):
     def test_every_lane_of_the_pod_runs_locally(self) -> None:
         steps = gate.lane_steps(
-            {"BASE": "1"}, {"PJRT": "1"}, 4, Path("/t"), Path("/o")
+            {"BASE": "1"}, {"PJRT": "1"}, 4, Path("/t"), Path("/o"), Path("/o/rec")
         )
         names = [name for name, *_ in steps]
         self.assertEqual(
@@ -281,6 +281,10 @@ class LaneStepTests(unittest.TestCase):
         self.assertEqual(by_name["CUDA tutorial"][0], ["/t/ci/cuda_tutorial"])
         self.assertEqual(by_name["CUDA tutorial"][1]["TENFERRO_REQUIRE_CUDA"], "1")
         self.assertEqual(by_name["PJRT device lane"][1], {"PJRT": "1"})
+        # Every partition lane records which tests open a device (#3166).
+        for lane in ("CUDA host lane", "PJRT host lane", "CUDA device lane", "PJRT device lane"):
+            command = by_name[lane][0]
+            self.assertEqual(command[command.index("--record-dir") + 1], "/o/rec")
 
 
 class WorkflowShapeTests(unittest.TestCase):

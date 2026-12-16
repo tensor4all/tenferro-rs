@@ -955,6 +955,8 @@ jobs:
           # first process compile and the rest read the cubins back.
           TENFERRO_CUDA_ARTIFACT_CACHE: ${{ runner.temp }}/t4a-cuda-artifacts
           ARCHIVE_KEY: ${{ inputs.archive_artifact_name }}
+          # Per-test device-open record for the partition generator (#3166).
+          TENFERRO_DEVICE_RECORD_DIR: ${{ runner.temp }}/device-record
         run: |
           set -euo pipefail
           python3 scripts/ci/gpu_test_partition.py --kind cuda --lane gpu \
@@ -976,6 +978,7 @@ jobs:
         working-directory: tenferro-rs
         env:
           NEXTEST_TEST_THREADS: "1"
+          TENFERRO_DEVICE_RECORD_DIR: ${{ runner.temp }}/device-record
         run: |
           set -euo pipefail
           if [ ! -f "${PJRT_ARCHIVE}" ]; then
@@ -1030,6 +1033,18 @@ jobs:
               --archive-file "${PJRT_ARCHIVE}" \
               --archive-key "${{ inputs.archive_artifact_name }}" --checkout-revision "$(git rev-parse HEAD 2>/dev/null || echo unknown)" \
               --workspace-remap "${GITHUB_WORKSPACE}/tenferro-rs"
+
+      - name: Upload GPU-lane device-open record
+        if: always()
+        continue-on-error: true
+        timeout-minutes: 2
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          # Input of scripts/ci/gpu_partition_record.py generate (#3166).
+          name: gpu-device-record-gpu-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/device-record/
+          if-no-files-found: warn
+          retention-days: 30
 
       - name: GPU test complete
         run: echo "RUNPOD_TENFERRO_GPU_TEST_OK"
