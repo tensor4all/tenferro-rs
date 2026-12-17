@@ -484,7 +484,11 @@ fn check_fusible_body(runtime: &Runtime, backend: &mut CpuEngine) -> Result<(), 
     Ok(())
 }
 
+#[path = "../../../../crates/tenferro-runtime/src/api_ops_example.rs"]
+mod registry;
+
 fn main() -> Result<(), Box<dyn StdError>> {
+    registry::main();
     let mut backend = CpuEngine::serial();
     let engine_id = tenferro_cpu::runtime_engine_id()?;
     let mut builder = Runtime::builder();

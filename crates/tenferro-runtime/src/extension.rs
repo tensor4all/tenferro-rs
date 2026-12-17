@@ -39,6 +39,22 @@ pub use crate::shape_infer::{
     infer_output_dtype, infer_output_extents, infer_output_shapes, promote_dtype,
     promote_dtype_for_binary_op, promote_dtypes,
 };
+#[doc = concat!(
+    "Generate extension traits and forwarding methods from an operation registry.\n\n",
+    "Start with `family: name;`, followed by `layer` and `op` blocks. A layer\n",
+    "defines the trait, implementation, receiver, argument and result types,\n",
+    "and forwarding module. Use `describe_only;` to record a layer without\n",
+    "generating methods. Each operation declares its operands, options, output,\n",
+    "dtype and layout contracts, layers, destination modes, errors, omissions,\n",
+    "and an example for each generating layer. `options: none` generates only\n",
+    "the base method rather than a base method and an `_with` variant. An `_into`\n",
+    "variant requires destination modes and a destination type on the layer.\n",
+    "Forwarding implementations, not the macro, enforce runtime contracts.\n",
+    "Use one registry per module.\n\n# Examples\n\n```\n",
+    include_str!("api_ops_example.rs"),
+    "```"
+)]
+pub use tenferro_extension_macros::api_ops;
 pub use tenferro_extension_macros::define_extension_runtime;
 pub use tenferro_ops::ext_op::{
     ExtensionAlias, ExtensionAliasDeclaration, ExtensionEffect, ExtensionEffectAccess,

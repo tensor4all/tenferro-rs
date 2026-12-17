@@ -16,7 +16,7 @@ files = [
 [[allow]]
 item = "tenferro-internal-extension-macros"
 removed_by = "unassigned"
-reason = "internal proc-macro crate; `tenferro_runtime` re-exports `define_extension_runtime` publicly, `api_ops!` has no public path. Not in #2694's table."
+reason = "internal proc-macro crate; the listed consumers still import directly instead of using the public `tenferro_runtime::extension::api_ops!` path. Not in #2694's table."
 files = [
     "crates/tenferro-einsum/Cargo.toml",
     "crates/tenferro-einsum/src/api/registry.rs",
