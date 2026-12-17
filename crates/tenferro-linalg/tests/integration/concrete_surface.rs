@@ -1323,3 +1323,42 @@ fn matrix_norm_with_identity_axes_reads_the_input_in_place() {
         .unwrap();
     assert_eq!(out.as_slice::<f64>().unwrap()[0], 6.0);
 }
+
+#[test]
+#[cfg(target_pointer_width = "64")]
+fn require_batched_rejects_a_batch_product_that_overflows_usize() {
+    // #3196: each trailing extent fits `usize` but their product does not. The
+    // zero leading extents make the tensor a legal empty operand, so the
+    // product must be checked rather than panicking (debug) or wrapping to
+    // zero (release) before the provider's rank validation runs.
+    let empty = Tensor::from_vec_col_major(
+        vec![0usize, 0, 1usize << 32, 1usize << 32],
+        Vec::<f64>::new(),
+    )
+    .unwrap();
+    let strict = EighOptions::default().batch_policy(EighBatchPolicy::RequireBatched);
+    let mut host = tenferro_cpu::CpuEngine::serial();
+
+    let error = empty.eigh_with(&strict, &mut host).unwrap_err();
+    assert!(
+        matches!(
+            &error,
+            tenferro_tensor::Error::Validation {
+                source: tenferro_tensor::ValidationError::IntegerOverflow,
+                ..
+            }
+        ),
+        "the refusal should be a typed overflow: {error}"
+    );
+
+    let error = TensorRead::from_tensor(&empty)
+        .eigh_with(&strict, &mut host)
+        .unwrap_err();
+    assert!(matches!(
+        &error,
+        tenferro_tensor::Error::Validation {
+            source: tenferro_tensor::ValidationError::IntegerOverflow,
+            ..
+        }
+    ));
+}
