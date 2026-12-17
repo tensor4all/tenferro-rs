@@ -3525,8 +3525,9 @@ pub trait TensorRandom {
     /// # Errors
     ///
     /// Returns [`crate::Error::Validation`] when `key` is not an `I32` tensor
-    /// of two elements or `n` is zero, and [`crate::Error::Unsupported`] when
-    /// the backend does not implement counter-based random number generation.
+    /// of two elements or an algorithm is not built into the backend, and
+    /// [`crate::Error::Unsupported`] when the backend does not implement
+    /// counter-based random number generation.
     fn rng_split_read(
         &mut self,
         _key: TensorRead<'_>,
@@ -3545,7 +3546,7 @@ pub trait TensorRandom {
     /// # Errors
     ///
     /// Returns [`crate::Error::Validation`] when `key` is not an `I32` tensor
-    /// of two elements or `data` is not a single `I32`/`I64` value, and
+    /// of two elements or `data` is not one non-negative `I32` word, and
     /// [`crate::Error::Unsupported`] when the backend does not implement
     /// counter-based random number generation.
     fn rng_fold_in_read(
@@ -3604,13 +3605,16 @@ pub trait TensorRandom {
 
     /// Integers in `[lo, hi)` of `dtype` and `shape`.
     ///
+    /// A bound is one element of `dtype`; `hi <= lo` is an empty range and
+    /// gives `lo`, and a bound outside `dtype` is refused.
+    ///
     /// # Errors
     ///
     /// Returns [`crate::Error::Validation`] when `key` is not an `I32` tensor
-    /// of two elements, `dtype` is not `I32` or `I64`, `lo`/`hi` are not
-    /// single values of `dtype`, or `lo >= hi`; and [`crate::Error::Unsupported`]
-    /// when the backend does not implement counter-based random number
-    /// generation.
+    /// of two elements, `dtype` is not `I32` or `I64`, a bound is not one
+    /// element of `dtype`, or a bound does not fit in `dtype`; and
+    /// [`crate::Error::Unsupported`] when the backend does not implement
+    /// counter-based random number generation.
     fn rng_integer_read(
         &mut self,
         _key: TensorRead<'_>,
