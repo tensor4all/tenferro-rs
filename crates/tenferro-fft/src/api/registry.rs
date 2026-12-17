@@ -5,7 +5,7 @@
 //! The macro generates the traits, the forwarding impls, the rustdoc and the
 //! metadata constants; the bodies are `crate::api::{concrete, traced, eager}`.
 
-use tenferro_extension_macros::api_ops;
+use tenferro_runtime::extension::api_ops;
 
 use crate::{DhtOptions, DhtnOptions, FftOptions, FftnOptions, R2rOptions, R2rnOptions};
 

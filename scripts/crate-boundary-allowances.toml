@@ -14,19 +14,6 @@ files = [
 ]
 
 [[allow]]
-item = "tenferro-internal-extension-macros"
-removed_by = "unassigned"
-reason = "internal proc-macro crate; the listed consumers still import directly instead of using the public `tenferro_runtime::extension::api_ops!` path. Not in #2694's table."
-files = [
-    "crates/tenferro-einsum/Cargo.toml",
-    "crates/tenferro-einsum/src/api/registry.rs",
-    "crates/tenferro-fft/Cargo.toml",
-    "crates/tenferro-fft/src/api/registry.rs",
-    "crates/tenferro-linalg/Cargo.toml",
-    "crates/tenferro-linalg/src/api/registry.rs",
-]
-
-[[allow]]
 item = "tenferro-internal-ops"
 removed_by = "#2694 step 3"
 reason = "(p55.2) `tenferro_ops` items in `tenferro-linalg` source; #2694 step 1 exposed the vocabulary from public crates and routed the other four extension crates."
