@@ -51,9 +51,9 @@
 //!     `axis_len`.
 //!   - Short/medium rows (`axis_len <= LONG_ROW_CHUNK_ELEMS`): unmasked `log == false`
 //!     delegates to `strided-nn`'s tiled `softmax_axis_*` with pooled scratch; `log` and
-//!     `masked` run the pooled tiled kernel with `3 * block` scratch per task.
+//!     `masked` run the pooled tiled kernel with bounded block-sized scratch per task.
 //!   - Long tiled rows (`axis_len > LONG_ROW_CHUNK_ELEMS`): even a `MIN_BLOCK`-column
-//!     block exceeds cache; the tiled kernel keeps bounded `3 * block` scratch per task
+//!     block exceeds cache; the tiled kernel keeps bounded block-sized scratch per task
 //!     and walks `axis_len` in ascending strips (multi-pass over memory, zero transpose,
 //!     bitwise thread-count invariant).
 //!
@@ -210,7 +210,8 @@ fn build_group_map(extents: &[usize], strides: &[usize]) -> MaskMap {
 }
 
 /// Real float scalar operations for `SoftmaxRow`.
-trait SoftmaxFloat: Copy + Send + Sync + PoolScalar + TensorScalar + 'static {
+trait SoftmaxFloat: Copy + Send + Sync + PoolScalar + TensorScalar + Into<f64> + 'static {
+    fn from_f64(value: f64) -> Self;
     const ZERO: Self;
     const NEG_INF: Self;
 
@@ -236,6 +237,10 @@ trait SoftmaxFloat: Copy + Send + Sync + PoolScalar + TensorScalar + 'static {
 }
 
 impl SoftmaxFloat for f32 {
+    fn from_f64(value: f64) -> Self {
+        value as Self
+    }
+
     const ZERO: Self = 0.0;
     const NEG_INF: Self = f32::NEG_INFINITY;
 
@@ -316,6 +321,10 @@ impl SoftmaxFloat for f32 {
 }
 
 impl SoftmaxFloat for f64 {
+    fn from_f64(value: f64) -> Self {
+        value
+    }
+
     const ZERO: Self = 0.0;
     const NEG_INF: Self = f64::NEG_INFINITY;
 
@@ -970,7 +979,24 @@ fn softmax_forward_contiguous_short<T: SoftmaxFloat>(
                 for local_r in 0..n_rows {
                     let row_o = &mut out_group[(local_r * axis_len)..((local_r + 1) * axis_len)];
                     let safe_sum = sum_slice_lanes(row_o).clamp_sum();
-                    if log {
+                    if let Some(m) = mask {
+                        let base = m.inner.offset(0) + m.outer.offset(r_start + local_r);
+                        let row_t = &temp[(local_r * axis_len)..((local_r + 1) * axis_len)];
+                        let stat = if log { safe_sum.ln() } else { safe_sum };
+                        for (j, (dst, &shifted)) in row_o.iter_mut().zip(row_t).enumerate() {
+                            *dst = if !m.data[base + j * m.axis_stride] {
+                                if log {
+                                    T::NEG_INF
+                                } else {
+                                    T::ZERO
+                                }
+                            } else if log {
+                                shifted.sub(stat)
+                            } else {
+                                dst.div(stat)
+                            };
+                        }
+                    } else if log {
                         let log_sum = safe_sum.ln();
                         let row_t = &temp[(local_r * axis_len)..((local_r + 1) * axis_len)];
                         for (dst, &s) in row_o.iter_mut().zip(row_t) {
@@ -1190,28 +1216,39 @@ fn softmax_forward_contiguous_long<T: SoftmaxFloat>(
                                     *dst = v.sub(safe_max).sub(stat);
                                 }
                             } else {
-                                out_chunk.fill(T::NEG_INF.sub(stat));
+                                out_chunk.fill(T::NEG_INF);
                             }
                         } else if m.axis_stride == 1 {
                             let cm = &m.data[base_m + j0..base_m + j1];
                             for ((dst, &v), &kept) in out_chunk.iter_mut().zip(cx).zip(cm) {
-                                let val = if kept { v } else { T::NEG_INF };
-                                *dst = val.sub(safe_max).sub(stat);
-                            }
-                        } else {
-                            for (k, (dst, &xv)) in out_chunk.iter_mut().zip(cx).enumerate() {
-                                let v = if m.data[base_m + (j0 + k) * m.axis_stride] {
-                                    xv
+                                *dst = if kept {
+                                    v.sub(safe_max).sub(stat)
                                 } else {
                                     T::NEG_INF
                                 };
-                                *dst = v.sub(safe_max).sub(stat);
+                            }
+                        } else {
+                            for (k, (dst, &xv)) in out_chunk.iter_mut().zip(cx).enumerate() {
+                                *dst = if m.data[base_m + (j0 + k) * m.axis_stride] {
+                                    xv.sub(safe_max).sub(stat)
+                                } else {
+                                    T::NEG_INF
+                                };
                             }
                         }
                     } else {
                         for (dst, &v) in out_chunk.iter_mut().zip(cx) {
                             *dst = v.sub(safe_max).sub(stat);
                         }
+                    }
+                } else if let Some(m) = mask {
+                    let base = m.inner.offset(0) + m.outer.offset(o);
+                    for (k, dst) in out_chunk.iter_mut().enumerate() {
+                        *dst = if m.data[base + (j0 + k) * m.axis_stride] {
+                            dst.div(stat)
+                        } else {
+                            T::ZERO
+                        };
                     }
                 } else {
                     for dst in out_chunk.iter_mut() {
@@ -1226,7 +1263,8 @@ fn softmax_forward_contiguous_long<T: SoftmaxFloat>(
 /// Tiled forward (`inner > 1`) for `log`, `masked`, and long tiled rows (`axis_len > 16_384`).
 ///
 /// Walks `j = 0..axis_len` contiguously across column blocks of width `w <= block` using
-/// `3 * block` pooled scratch per task (no transpose, no full-size temporary).
+/// three scalar blocks and one `f64` accumulator block of pooled scratch per task
+/// (no transpose, no full-size temporary).
 fn softmax_forward_tiled<T: SoftmaxFloat>(
     buffers: &mut BufferPool,
     shape: &[usize],
@@ -1247,10 +1285,19 @@ fn softmax_forward_tiled<T: SoftmaxFloat>(
 
     let mut scratch = PooledScratch::<T>::acquire_zeroed(buffers, plan.tasks * 3 * plan.block);
     let scratch_ptr = SendPtr(scratch.as_mut_slice().as_mut_ptr());
+    let mut wide = PooledScratch::<f64>::acquire_zeroed(scratch.pool, plan.tasks * plan.block);
+    let wide_ptr = SendPtr(wide.as_mut_slice().as_mut_ptr());
 
-    fill_pooled(scratch.pool, shape, |out| {
+    fill_pooled(wide.pool, shape, |out| {
         let out_ptr = SendPtr(out.as_mut_ptr());
         fan_out(plan.tasks, exec, |task| {
+            // SAFETY: each task owns its own block of the wide accumulator.
+            let wide = unsafe {
+                core::slice::from_raw_parts_mut(
+                    wide_ptr.as_ptr().add(task * plan.block),
+                    plan.block,
+                )
+            };
             // SAFETY: `task < plan.tasks`, scratch holds `plan.tasks * 3 * plan.block` elements,
             // and distinct tasks access disjoint regions.
             let region = unsafe {
@@ -1333,7 +1380,9 @@ fn softmax_forward_tiled<T: SoftmaxFloat>(
                 }
 
                 // E1 + R2: shift into `temp`, vectorized `exp` into `out`, accumulate `sum`.
-                sum.fill(T::ZERO);
+                // In f32, individually tiny terms can all round away after the maximum's 1.
+                let wide = &mut wide[..w];
+                wide.fill(0.0);
                 for j in 0..axis_len {
                     let at = base + j * inner;
                     let row_x = &x[at..at + w];
@@ -1401,14 +1450,22 @@ fn softmax_forward_tiled<T: SoftmaxFloat>(
                     T::exp_slice(temp, row_out);
                     // SAFETY: `exp_slice` initialized every slot in `row_out`.
                     let row_out = unsafe { assume_init_slice_mut(row_out) };
-                    for (sv, &ev) in sum.iter_mut().zip(row_out.iter()) {
-                        *sv = sv.add(ev);
+                    for (sv, &ev) in wide.iter_mut().zip(row_out.iter()) {
+                        *sv += ev.into();
                     }
                 }
 
-                for sv in sum.iter_mut() {
-                    let safe_sum = sv.clamp_sum();
-                    *sv = if log { safe_sum.ln() } else { safe_sum };
+                for (sv, &acc) in sum.iter_mut().zip(wide.iter()) {
+                    *sv = if log && acc > 0.0 {
+                        T::from_f64(acc.ln())
+                    } else {
+                        let safe_sum = T::from_f64(acc).clamp_sum();
+                        if log {
+                            safe_sum.ln()
+                        } else {
+                            safe_sum
+                        }
+                    };
                 }
 
                 // E2: divide by `sum'` (`log = false`) or compute `(x' - max') - ln(sum')`.
@@ -1435,8 +1492,11 @@ fn softmax_forward_tiled<T: SoftmaxFloat>(
                                         .zip(sum.iter())
                                         .zip(row_m.iter())
                                     {
-                                        let v = if kept { xv } else { T::NEG_INF };
-                                        *ov = v.sub(mv).sub(lsv);
+                                        *ov = if kept {
+                                            xv.sub(mv).sub(lsv)
+                                        } else {
+                                            T::NEG_INF
+                                        };
                                     }
                                 }
                                 MaskMap::Linear(0) => {
@@ -1450,9 +1510,7 @@ fn softmax_forward_tiled<T: SoftmaxFloat>(
                                             *ov = xv.sub(mv).sub(lsv);
                                         }
                                     } else {
-                                        for (ov, &lsv) in row_out.iter_mut().zip(sum.iter()) {
-                                            *ov = T::NEG_INF.sub(lsv);
-                                        }
+                                        row_out.fill(T::NEG_INF);
                                     }
                                 }
                                 MaskMap::Linear(s) => {
@@ -1463,12 +1521,11 @@ fn softmax_forward_tiled<T: SoftmaxFloat>(
                                         .zip(sum.iter())
                                         .enumerate()
                                     {
-                                        let v = if m.data[(col + k) * s + axis_off] {
-                                            xv
+                                        *ov = if m.data[(col + k) * s + axis_off] {
+                                            xv.sub(mv).sub(lsv)
                                         } else {
                                             T::NEG_INF
                                         };
-                                        *ov = v.sub(mv).sub(lsv);
                                     }
                                 }
                                 MaskMap::Table(table) => {
@@ -1480,12 +1537,11 @@ fn softmax_forward_tiled<T: SoftmaxFloat>(
                                         .zip(sum.iter())
                                         .zip(t_slice.iter())
                                     {
-                                        let v = if m.data[ti + axis_off] {
-                                            xv
+                                        *ov = if m.data[ti + axis_off] {
+                                            xv.sub(mv).sub(lsv)
                                         } else {
                                             T::NEG_INF
                                         };
-                                        *ov = v.sub(mv).sub(lsv);
                                     }
                                 }
                             }
@@ -1498,6 +1554,15 @@ fn softmax_forward_tiled<T: SoftmaxFloat>(
                             {
                                 *ov = xv.sub(mv).sub(lsv);
                             }
+                        }
+                    } else if let Some(m) = mask {
+                        let axis_off = j * m.axis_stride + outer_off;
+                        for (k, (ov, &sv)) in row_out.iter_mut().zip(sum.iter()).enumerate() {
+                            *ov = if m.data[m.inner.offset(col + k) + axis_off] {
+                                ov.div(sv)
+                            } else {
+                                T::ZERO
+                            };
                         }
                     } else {
                         for (ov, &sv) in row_out.iter_mut().zip(sum.iter()) {

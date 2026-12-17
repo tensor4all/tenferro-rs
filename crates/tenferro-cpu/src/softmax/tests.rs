@@ -813,6 +813,69 @@ fn softmax_row_long_row_policy_is_accurate_and_thread_count_invariant() {
 }
 
 #[test]
+fn softmax_row_masked_outputs_stay_exact_when_a_retained_value_is_nonfinite() {
+    let mut engine = cpu_engine(1).unwrap();
+    for (shape, axis) in [(vec![3], 0), (vec![32_769], 0), (vec![2, 3], 1)] {
+        let inner: usize = shape[..axis].iter().product();
+        let len: usize = shape.iter().product();
+        for nonfinite in [f64::NAN, f64::INFINITY] {
+            let mut values = vec![1.0; len];
+            values[0] = nonfinite;
+            values[inner] = f64::NEG_INFINITY;
+            let mut kept = vec![true; len];
+            kept[inner] = false;
+            let x = Tensor::from_vec_col_major(shape.clone(), values).unwrap();
+            let mask = Tensor::from_vec_col_major(shape.clone(), kept).unwrap();
+            for log in [false, true] {
+                let y = engine
+                    .softmax_row_read(
+                        TensorRead::from_tensor(&x),
+                        Some(TensorRead::from_tensor(&mask)),
+                        axis,
+                        log,
+                    )
+                    .unwrap()
+                    .unwrap();
+                let y = y.as_slice::<f64>().unwrap();
+                assert!(y[0].is_nan());
+                let sentinel = if log { f64::NEG_INFINITY } else { 0.0 };
+                assert_eq!(y[inner].to_bits(), sentinel.to_bits());
+            }
+        }
+    }
+}
+
+#[test]
+fn softmax_row_long_tiled_f32_preserves_small_terms() {
+    let shape = vec![2, 100_001];
+    let mut values = vec![-17.0_f64; shape.iter().product()];
+    values[..2].fill(0.0);
+    let x = Tensor::from_vec_col_major(shape.clone(), values.iter().map(|&v| v as f32).collect())
+        .unwrap();
+    let mut engine = cpu_engine(1).unwrap();
+    for log in [false, true] {
+        let expected = ref_forward_nd(&shape, 1, &values, None, log);
+        let y = engine
+            .softmax_row_read(TensorRead::from_tensor(&x), None, 1, log)
+            .unwrap()
+            .unwrap();
+        for (i, (&actual, reference)) in y
+            .as_slice::<f32>()
+            .unwrap()
+            .iter()
+            .zip(expected)
+            .enumerate()
+        {
+            let tolerance = 2e-7 * reference.abs().max(1e-6);
+            assert!(
+                (f64::from(actual) - reference).abs() <= tolerance,
+                "index {i}, log={log}: {actual} != {reference}"
+            );
+        }
+    }
+}
+
+#[test]
 fn softmax_row_empty_axes_and_validation_errors() {
     let mut engine = cpu_engine(1).unwrap();
 
