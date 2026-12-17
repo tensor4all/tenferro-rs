@@ -102,7 +102,7 @@ Thin QR factorization `a = q r`. `qr_into` overwrites one destination per output
 
 ### householder_qr
 
-Compact Householder QR: an opaque factorization state from which `r` and `q_columns` are extracted.
+Compact Householder QR: an opaque factorization state from which `r`, `q_columns` and `apply_q_left` are extracted.
 
 - Options: none
 - Output: `HouseholderQr<V>`
@@ -111,6 +111,7 @@ Compact Householder QR: an opaque factorization state from which `r` and `q_colu
 - Errors: `Validation`, `Unsupported`
 - Omissions:
   - lanes (`CpuEngine::with_lanes`): not available; returns `Unsupported`
+  - `apply_q_left` (concrete `HouseholderQr<Tensor>` only): no eager or traced form and no automatic differentiation rule; the CPU provider implements it and every other provider returns `Unsupported`
 
 ### rank_revealing_qr
 

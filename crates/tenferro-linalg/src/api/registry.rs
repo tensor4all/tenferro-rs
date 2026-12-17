@@ -349,7 +349,7 @@ assert!(r[0] > 0.0 && r[3] > 0.0);
 # Ok::<(), tenferro_ad::Error>(())"#;
     }
     op householder_qr {
-        summary: "Compact Householder QR: an opaque factorization state from which `r` and `q_columns` are extracted.";
+        summary: "Compact Householder QR: an opaque factorization state from which `r`, `q_columns` and `apply_q_left` are extracted.";
         operands: (a);
         options: none;
         output: HouseholderQr<V>;
@@ -358,7 +358,10 @@ assert!(r[0] > 0.0 && r[3] > 0.0);
         into: [];
         layout: "The compact factorization takes a compact operand: an owned tensor is read in place, any other operand (a view or a typed tensor) is first made compact by the backend (same placement and dtype). Operands stay on their device; nothing is transferred.";
         errors: [Validation, Unsupported];
-        omissions: ["lanes (`CpuEngine::with_lanes`): not available; returns `Unsupported`"];
+        omissions: [
+            "lanes (`CpuEngine::with_lanes`): not available; returns `Unsupported`",
+            "`apply_q_left` (concrete `HouseholderQr<Tensor>` only): no eager or traced form and no automatic differentiation rule; the CPU provider implements it and every other provider returns `Unsupported`"
+        ];
         example concrete: r#"use tenferro_cpu::CpuEngine;
 use tenferro_linalg::{LinalgOps, QrOptions};
 use tenferro_tensor::{Tensor};

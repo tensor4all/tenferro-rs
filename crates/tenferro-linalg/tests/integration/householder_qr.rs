@@ -1,7 +1,7 @@
 use std::ops::{Add, Mul, Sub};
 
 use num_complex::{Complex32, Complex64};
-use tenferro_linalg::{HouseholderQr, LinalgOps, QrOptions};
+use tenferro_linalg::{HouseholderQr, LinalgOps, QrGauge, QrOptions};
 use tenferro_tensor::{Tensor, TensorScalar};
 
 fn product(a: &[f64], rows: usize, inner: usize, b: &[f64], cols: usize) -> Vec<f64> {
@@ -687,4 +687,193 @@ fn differentiating_through_complement_q_columns_is_refused() {
     let thin_loss = thin.reduce_sum(Some(&[0, 1])).unwrap();
     ad.grad(&thin_loss, &a)
         .expect("thin-Q differentiation must keep working");
+}
+
+/// A deterministic dense sample with full column rank for the `Q * B` checks.
+fn apply_sample<T: SampleScalar>(rows: usize, cols: usize) -> Vec<T> {
+    (0..rows * cols)
+        .map(|index| {
+            let real = ((index * 37) % 101) as f64 / 17.0 - 2.5;
+            let imaginary = ((index * 53) % 89) as f64 / 23.0 - 1.9;
+            T::from_parts(real, imaginary)
+        })
+        .collect()
+}
+
+/// `Q * B` equals the explicit thin `Q` times `B` for every gauge, and `Q * R` rebuilds the input.
+fn check_apply_q_left_dtype<T: SampleScalar>(rows: usize, cols: usize, tolerance: f64) {
+    let inner = rows.min(cols);
+    let input =
+        Tensor::from_vec_col_major(vec![rows, cols], apply_sample::<T>(rows, cols)).unwrap();
+    let block_width = 3;
+    let block_values = apply_sample::<T>(inner, block_width);
+    let block = Tensor::from_vec_col_major(vec![inner, block_width], block_values.clone()).unwrap();
+    let mut backend = tenferro_cpu::CpuEngine::serial();
+    for gauge in [QrGauge::Raw, QrGauge::PositiveDiagonal] {
+        let options = QrOptions::default().gauge(gauge);
+        let state = input.householder_qr(&mut backend).unwrap();
+        let q = state.q_columns(0..inner, options, &mut backend).unwrap();
+        let r = state.r(options, &mut backend).unwrap();
+
+        let applied = state.apply_q_left(&block, options, &mut backend).unwrap();
+        assert_eq!(applied.shape(), &[rows, block_width]);
+        let explicit = product_generic(
+            q.as_slice::<T>().unwrap(),
+            rows,
+            inner,
+            &block_values,
+            block_width,
+        );
+        assert_max_error(
+            applied.as_slice::<T>().unwrap(),
+            &explicit,
+            tolerance,
+            "Q * B",
+        );
+
+        let rebuilt = state.apply_q_left(&r, options, &mut backend).unwrap();
+        assert_eq!(rebuilt.shape(), &[rows, cols]);
+        let input_values = apply_sample::<T>(rows, cols);
+        assert_max_error(
+            rebuilt.as_slice::<T>().unwrap(),
+            &input_values,
+            tolerance,
+            "Q * R reconstruction",
+        );
+    }
+}
+
+fn assert_max_error<T: SampleScalar>(actual: &[T], expected: &[T], tolerance: f64, what: &str) {
+    assert_eq!(actual.len(), expected.len(), "{what}: length");
+    let error = actual
+        .iter()
+        .zip(expected)
+        .map(|(actual, expected)| (*actual - *expected).magnitude())
+        .fold(0.0, f64::max);
+    assert!(error < tolerance, "{what}: maximum error {error}");
+}
+
+#[test]
+fn apply_q_left_matches_explicit_thin_q_for_all_dtypes_gauges_and_shapes() {
+    for (rows, cols) in [(5, 3), (3, 5), (4, 4)] {
+        check_apply_q_left_dtype::<f32>(rows, cols, 1.0e-4);
+        check_apply_q_left_dtype::<f64>(rows, cols, 1.0e-10);
+        check_apply_q_left_dtype::<Complex32>(rows, cols, 1.0e-4);
+        check_apply_q_left_dtype::<Complex64>(rows, cols, 1.0e-10);
+    }
+}
+
+#[test]
+fn apply_q_left_accepts_zero_columns_and_rejects_malformed_blocks() {
+    let input = Tensor::from_vec_col_major(vec![5, 3], apply_sample::<f64>(5, 3)).unwrap();
+    let mut backend = tenferro_cpu::CpuEngine::serial();
+    let state = input.householder_qr(&mut backend).unwrap();
+    let options = QrOptions::default();
+
+    let empty = Tensor::from_vec_col_major(vec![3, 0], Vec::<f64>::new()).unwrap();
+    let applied = state.apply_q_left(&empty, options, &mut backend).unwrap();
+    assert_eq!(applied.shape(), &[5, 0]);
+
+    let wrong_rows = Tensor::from_vec_col_major(vec![4, 1], apply_sample::<f64>(4, 1)).unwrap();
+    let rank_one = Tensor::from_vec_col_major(vec![3], apply_sample::<f64>(3, 1)).unwrap();
+    let wrong_dtype = Tensor::from_vec_col_major(vec![3, 1], apply_sample::<f32>(3, 1)).unwrap();
+    for (label, block) in [
+        ("rows must equal the thin width", &wrong_rows),
+        ("rank must be two", &rank_one),
+        ("dtype must match the state", &wrong_dtype),
+    ] {
+        let error = state
+            .apply_q_left(block, options, &mut backend)
+            .expect_err(label);
+        assert!(
+            format!("{error}").contains("apply_q_left"),
+            "{label}: unexpected error {error}"
+        );
+    }
+}
+
+/// The truncated product `(Q U_R[:, :w]) diag(s_R[:w]) V_R[:, :w]ᴴ` equals the leading part of the
+/// thin SVD of `data`, which is `rows x cols` with `rows >= cols`.
+fn check_truncated_composition(data: &[f64], rows: usize, cols: usize) {
+    let input = Tensor::from_vec_col_major(vec![rows, cols], data.to_vec()).unwrap();
+    let mut backend = tenferro_cpu::CpuEngine::serial();
+    let options = QrOptions::default();
+    let state = input.householder_qr(&mut backend).unwrap();
+    let r = state.r(options, &mut backend).unwrap();
+    let tenferro_linalg::Svd {
+        u: u_r,
+        s: s_r,
+        vh: vh_r,
+    } = r.svd(&mut backend).unwrap();
+    let tenferro_linalg::Svd {
+        u: u_ref,
+        s: s_ref,
+        vh: vh_ref,
+    } = input.svd(&mut backend).unwrap();
+    let inner = cols;
+    let s_r = s_r.as_slice::<f64>().unwrap().to_vec();
+    let s_ref = s_ref.as_slice::<f64>().unwrap().to_vec();
+    let u_r = u_r.as_slice::<f64>().unwrap();
+    let vh_r = vh_r.as_slice::<f64>().unwrap();
+    let u_ref = u_ref.as_slice::<f64>().unwrap();
+    let vh_ref = vh_ref.as_slice::<f64>().unwrap();
+
+    for width in [1, inner / 2, inner] {
+        let block =
+            Tensor::from_vec_col_major(vec![inner, width], u_r[..inner * width].to_vec()).unwrap();
+        let u = state.apply_q_left(&block, options, &mut backend).unwrap();
+        let u = u.as_slice::<f64>().unwrap();
+        let composed = truncated_product(u, &s_r, vh_r, inner, rows, cols, width);
+        let reference = truncated_product(u_ref, &s_ref, vh_ref, inner, rows, cols, width);
+        assert_max_error(&composed, &reference, 1.0e-9, "truncated reconstruction");
+
+        // Isometry of the retained left factor: `Uᴴ U = I_w`.
+        for left in 0..width {
+            for right in 0..width {
+                let inner_product: f64 = (0..rows)
+                    .map(|row| u[row + left * rows] * u[row + right * rows])
+                    .sum();
+                let expected = if left == right { 1.0 } else { 0.0 };
+                assert!((inner_product - expected).abs() < 1.0e-10);
+            }
+        }
+    }
+    assert_max_error(&s_r[..inner], &s_ref[..inner], 1.0e-10, "singular values");
+}
+
+/// `U[:, :w] diag(s[:w]) Vᴴ[:w, :]` for column-major `U` (`rows x inner`), `Vᴴ` (`inner x cols`).
+fn truncated_product(
+    u: &[f64],
+    s: &[f64],
+    vh: &[f64],
+    inner: usize,
+    rows: usize,
+    cols: usize,
+    width: usize,
+) -> Vec<f64> {
+    let scaled_u: Vec<f64> = (0..rows * width)
+        .map(|index| u[index] * s[index / rows])
+        .collect();
+    let leading_vh: Vec<f64> = (0..width * cols)
+        .map(|index| vh[(index % width) + (index / width) * inner])
+        .collect();
+    product_generic(&scaled_u, rows, width, &leading_vh, cols)
+}
+
+#[test]
+fn truncated_svd_through_apply_q_left_matches_thin_svd_slice() {
+    // Tall inputs at aspect ratios 2, 4 and 8.
+    for ratio in [2, 4, 8] {
+        let (rows, cols) = (4 * ratio, 4);
+        check_truncated_composition(&apply_sample::<f64>(rows, cols), rows, cols);
+    }
+    // A wide input `W` (`p x q`, `p < q`) reaches the same path through its adjoint `Wᴴ`, which is tall.
+    for ratio in [2, 4, 8] {
+        let (p, q) = (4, 4 * ratio);
+        let wide = apply_sample::<f64>(p, q);
+        let adjoint: Vec<f64> = (0..q * p)
+            .map(|index| wide[(index / q) + (index % q) * p])
+            .collect();
+        check_truncated_composition(&adjoint, q, p);
+    }
 }
