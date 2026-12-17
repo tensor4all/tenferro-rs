@@ -621,9 +621,9 @@ impl<'a> EagerSession<'a> {
         )?;
         self.ensure_runtime(input)?;
         if super::ops::untracked_fast_path_allowed(&[input]) {
-            if let Some(output) = self
-                .engine
-                .softmax_row_read(input.tensor_read(), None, axis, false)?
+            if let Some(output) =
+                self.engine
+                    .softmax_row_read(input.tensor_read(), None, axis, false)?
             {
                 return EagerTensor::new_untracked_result(
                     std::sync::Arc::clone(&input.ctx),
@@ -670,9 +670,9 @@ impl<'a> EagerSession<'a> {
         )?;
         self.ensure_runtime(input)?;
         if super::ops::untracked_fast_path_allowed(&[input])
-            && let Some(output) = self
-                .engine
-                .softmax_row_read(input.tensor_read(), None, axis, true)?
+            && let Some(output) =
+                self.engine
+                    .softmax_row_read(input.tensor_read(), None, axis, true)?
         {
             return EagerTensor::new_untracked_result(std::sync::Arc::clone(&input.ctx), output);
         }
