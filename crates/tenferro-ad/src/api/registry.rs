@@ -207,16 +207,17 @@ api_ops! {
         }
         E14 {
             symbols: [
-                "tenferro_ad::extension::apply_eager_with_targeted_extension_in_session",
-                "tenferro_ad::extension::prepare_eager_in_place_input",
-                "tenferro_ad::extension::EagerExtensionTarget::backend_kind",
-                "tenferro_ad::extension::EagerExtensionTarget::engine_id",
-                "tenferro_ad::extension::EagerExtensionTarget::into_engine_id"
+                "pub fn tenferro_ad::extension::apply_eager_with_targeted_extension_in_session(&mut tenferro_ad::EagerSession<'_>, alloc::sync::Arc<dyn tenferro_ops::ext_op::ExtensionOp>, &[&tenferro_ad::EagerTensor], impl core::ops::function::FnOnce(tenferro_ad::extension::EagerExtensionTarget) -> tenferro_runtime::error::Result<alloc::sync::Arc<dyn tenferro_runtime::runtime::contract::extension::ExtensionModule>>) -> tenferro_runtime::error::Result<alloc::vec::Vec<tenferro_ad::EagerTensor>>",
+                "pub fn tenferro_ad::extension::prepare_eager_in_place_input(&mut tenferro_ad::EagerSession<'_>, &tenferro_ad::EagerTensor, &'static str, impl core::ops::function::FnOnce(tenferro_ad::extension::EagerExtensionTarget) -> tenferro_runtime::error::Result<alloc::sync::Arc<dyn tenferro_runtime::runtime::contract::extension::ExtensionModule>>) -> tenferro_runtime::error::Result<()>",
+                "pub fn tenferro_ad::extension::EagerExtensionTarget::backend_kind(&self) -> tenferro_ad::extension::EagerExtensionBackendKind",
+                "pub fn tenferro_ad::extension::EagerExtensionTarget::engine_id(&self) -> &tenferro_runtime::runtime::contract::identity::EngineId",
+                "pub fn tenferro_ad::extension::EagerExtensionTarget::into_engine_id(self) -> tenferro_runtime::runtime::contract::identity::EngineId"
             ];
             scope: "extension authoring inside a caller's eager session: the targeted execution entry, the in-place admission step, and the placement accessors of `EagerExtensionTarget`";
             category: "eager boundary | extension authoring";
             owner_module: "tenferro_ad::extension";
-            reason: "#3199: an operation-family crate owns the eager execution of its own extension op, so it needs the entry that runs an op in a session the caller already opened (`apply_eager_with_targeted_extension_in_session`), the admission check an in-place kernel applies before taking storage (`prepare_eager_in_place_input`, which takes the session and refuses a tracked, captured or foreign-runtime input before the module factory runs), and the engine the session granted as a typed target (three accessors on `EagerExtensionTarget`, whose fields are private). They are a session-lifecycle boundary and a placement descriptor, not tensor operations: none has an operand and destination pair of the grammar, and the session already carries the engine";
+            distinct_from: "backend_id";
+            reason: "#3199: an operation-family crate owns the eager execution of its own extension op, so it needs the entry that runs an op in a session the caller already opened (`apply_eager_with_targeted_extension_in_session`), the admission check an in-place kernel applies before taking storage (`prepare_eager_in_place_input`, which takes the session and refuses a tracked, captured or foreign-runtime input before the module factory runs), and the engine the session granted as a typed target (three accessors on `EagerExtensionTarget`, whose fields are private: `backend_kind` is the backend family an extension switches its module on, distinct from the existing `backend_id`, the identity of one registered backend). They are a session-lifecycle boundary and a placement descriptor, not tensor operations: none has an operand and destination pair of the grammar, and the session already carries the engine";
             verification: "scripts/check-api-registry-conformance.py; tenferro-ad `src/extension/tests.rs` (`eager_extension_targeted_install_and_execution_reuse_the_borrowed_session`, `targeted_session_entry_refuses_a_foreign_session_before_the_factory`, `targeted_session_entry_records_tracked_operands_and_capture`, `in_place_preparation_refuses_a_foreign_session_before_the_factory`, `in_place_preparation_refuses_inputs_during_trace_capture`) and the doctests of both functions";
             exit_condition: "the two entries move onto `EagerSession` methods and the target accessors fold into the execution context they describe";
             status: retained;
