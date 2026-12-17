@@ -1787,6 +1787,14 @@ fn provider_for_operation(
 fn required_core_capability(op: &CoreSemanticOp) -> CoreCapabilityKind {
     match op {
         CoreSemanticOp::DotGeneral { .. } => CoreCapabilityKind::DotGeneral,
+        // The counter-based samplers are per-element producer kernels whose
+        // preparation needs a dtype and a rank per input, which is exactly the
+        // elementwise family's requirement (#2714).
+        CoreSemanticOp::RngSplit { .. }
+        | CoreSemanticOp::RngFoldIn { .. }
+        | CoreSemanticOp::RngUniform { .. }
+        | CoreSemanticOp::RngNormal { .. }
+        | CoreSemanticOp::RngInteger { .. } => CoreCapabilityKind::Elementwise,
         CoreSemanticOp::Transpose { .. }
         | CoreSemanticOp::Reshape { .. }
         | CoreSemanticOp::BroadcastInDim { .. }

@@ -52,6 +52,9 @@ pub enum DTypePolicy {
     /// The output dtype is an attribute of the operation, not an input dtype
     /// (`RngUniform`, `RngNormal`, `RngInteger`).
     Attribute,
+    /// A key-derived `I32` result (`RngSplit`, `RngFoldIn`): only `I32` is in
+    /// the operation's vocabulary, whatever the queried dtype.
+    Key,
 }
 
 /// Static metadata for one core primitive operation.
@@ -142,14 +145,14 @@ macro_rules! primitive_ops {
             Concatenate, "concatenate", Indexing, SameAny, 1, u8::MAX, false;
             Reverse, "reverse", Indexing, SameAny, 1, 1, false;
             ShapeOf, "shape_of", Host, Shape, 1, 1, true;
-            RngSplit, "rng_split", Random, SameAny, 1, 1, false;
-            RngFoldIn, "rng_fold_in", Random, SameAny, 2, 2, false;
-            RngUniform, "rng_uniform", Random, Attribute, 1, 1, false;
-            RngNormal, "rng_normal", Random, Attribute, 1, 1, false;
-            RngInteger, "rng_integer", Random, Attribute, 3, 3, false;
             DynamicTruncate, "dynamic_truncate", Dynamic, SameAny, 2, 2, true;
             PadToMatch, "pad_to_match", Dynamic, SameAny, 2, 2, true;
             Constant, "constant", Host, Constant, 0, 0, true;
+            RngSplit, "rng_split", Random, Key, 1, 1, false;
+            RngFoldIn, "rng_fold_in", Random, Key, 2, 2, false;
+            RngUniform, "rng_uniform", Random, Attribute, 1, 1, false;
+            RngNormal, "rng_normal", Random, Attribute, 1, 1, false;
+            RngInteger, "rng_integer", Random, Attribute, 3, 3, false;
         }
     };
 }
@@ -284,6 +287,34 @@ macro_rules! define_std_tensor_op {
             Constant {
                 dtype: DType,
                 bytes: Vec<u8>,
+            },
+            /// `n` keys derived from one key; the output has shape `[n, 2]`
+            /// (`shape`), so key `j` is the view `[j, :]`.
+            RngSplit {
+                algorithm: $crate::RngAlgorithm,
+                shape: Vec<DimExpr>,
+            },
+            /// One key derived from `key` and the 32-bit `data` input.
+            RngFoldIn {
+                algorithm: $crate::RngAlgorithm,
+            },
+            /// Uniform samples on `[0, 1)` of `dtype` and `shape`.
+            RngUniform {
+                algorithm: $crate::RngAlgorithm,
+                dtype: DType,
+                shape: Vec<DimExpr>,
+            },
+            /// Standard normal samples of `dtype` and `shape`.
+            RngNormal {
+                algorithm: $crate::RngAlgorithm,
+                dtype: DType,
+                shape: Vec<DimExpr>,
+            },
+            /// Integers in `[lo, hi)` of `dtype` and `shape`.
+            RngInteger {
+                algorithm: $crate::RngAlgorithm,
+                dtype: DType,
+                shape: Vec<DimExpr>,
             },
             ReduceSum {
                 axes: Vec<usize>,
@@ -509,6 +540,28 @@ macro_rules! define_std_tensor_op {
                     $crate::PrimitiveOpKind::Constant => Self::Constant {
                         dtype: DType::F64,
                         bytes: 0.0_f64.to_le_bytes().to_vec(),
+                    },
+                    $crate::PrimitiveOpKind::RngSplit => Self::RngSplit {
+                        algorithm: $crate::RngAlgorithm::Philox4x32_10,
+                        shape: vec![DimExpr::Const(1), DimExpr::Const(2)],
+                    },
+                    $crate::PrimitiveOpKind::RngFoldIn => Self::RngFoldIn {
+                        algorithm: $crate::RngAlgorithm::Philox4x32_10,
+                    },
+                    $crate::PrimitiveOpKind::RngUniform => Self::RngUniform {
+                        algorithm: $crate::RngAlgorithm::Philox4x32_10,
+                        dtype: DType::F64,
+                        shape: vec![DimExpr::Const(1)],
+                    },
+                    $crate::PrimitiveOpKind::RngNormal => Self::RngNormal {
+                        algorithm: $crate::RngAlgorithm::Philox4x32_10,
+                        dtype: DType::F64,
+                        shape: vec![DimExpr::Const(1)],
+                    },
+                    $crate::PrimitiveOpKind::RngInteger => Self::RngInteger {
+                        algorithm: $crate::RngAlgorithm::Philox4x32_10,
+                        dtype: DType::I64,
+                        shape: vec![DimExpr::Const(1)],
                     },
                     $crate::PrimitiveOpKind::ReduceSum => Self::ReduceSum { axes: vec![0] },
                     $crate::PrimitiveOpKind::ReduceSumSquares => {

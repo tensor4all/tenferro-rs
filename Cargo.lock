@@ -1986,6 +1986,7 @@ dependencies = [
 name = "tenferro-cpu"
 version = "0.14.0"
 dependencies = [
+ "cbrng",
  "colmat",
  "cpueinsum",
  "criterion",

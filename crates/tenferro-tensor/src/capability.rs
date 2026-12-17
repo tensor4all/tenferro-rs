@@ -503,6 +503,14 @@ pub fn capability_output_dtype(op: PrimitiveOpKind, dtype: DType) -> Option<DTyp
         DTypePolicy::CompareToBool => comparable_dtype(dtype).then_some(DType::Bool),
         DTypePolicy::BoolSelect => Some(dtype),
         DTypePolicy::Convert | DTypePolicy::Shape | DTypePolicy::Constant => Some(dtype),
+        // A random operation's output dtype is an attribute of the operation
+        // (`RngUniform`, `RngNormal`, `RngInteger`), so the queried dtype is
+        // the sample dtype (#2714). Samples are numeric: a key, a bound or a
+        // `Bool` is not a sample dtype.
+        DTypePolicy::Attribute => numeric_dtype(dtype).then_some(dtype),
+        // A key is an `I32[2]` value, so key-derived operations admit only
+        // `I32`, whatever dtype a caller asks about (#2714).
+        DTypePolicy::Key => (dtype == DType::I32).then_some(DType::I32),
     }
 }
 

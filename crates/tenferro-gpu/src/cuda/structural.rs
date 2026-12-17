@@ -7735,6 +7735,10 @@ impl tenferro_tensor::SessionCachedDot for CudaEngine {}
 
 impl tenferro_tensor::TensorBuffer for CudaEngine {}
 
+// The CUDA random kernels are step 4 of #2714; until then the tensor trait's
+// own `Unsupported` answers every random operation on this backend.
+impl tenferro_tensor::TensorRandom for CudaEngine {}
+
 impl tenferro_tensor::TensorAnalytic for CudaEngine {
     fn exp_read(&mut self, input: TensorRead<'_>) -> crate::Result<Tensor> {
         self.elementwise_unary(input, t4a_cuda_kernels::UnaryOp::Exp, "exp_read")

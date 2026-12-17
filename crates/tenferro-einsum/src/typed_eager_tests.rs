@@ -536,6 +536,8 @@ impl TensorDeviceTransfer for WrongDTypeBackend {
 
 impl TensorBuffer for WrongDTypeBackend {}
 
+impl tenferro_tensor::TensorRandom for WrongDTypeBackend {}
+
 impl TensorFusion for WrongDTypeBackend {}
 
 #[test]

@@ -2,6 +2,7 @@ use crate::buffer_pool::{BufferPool, PoolScalar};
 use crate::engine::guard_unwind;
 use crate::{CpuEngine, CpuPlanCache, Tensor, TensorRead, TensorValue, TensorWrite};
 use num_complex::{Complex32, Complex64};
+use tenferro_core_ops::RngAlgorithm;
 use tenferro_tensor::backend::{ElementwiseFusionPlan, Engine};
 use tenferro_tensor::{
     ActivationOp, CompareDir, ContractionScalar, DType, DotGeneralConfig, ElementwiseReadOp,
@@ -9,7 +10,8 @@ use tenferro_tensor::{
 };
 use tenferro_tensor::{
     DotGeneralAccumulation, SessionCachedDot, TensorAnalytic, TensorBuffer, TensorDeviceTransfer,
-    TensorDot, TensorElementwise, TensorFusion, TensorIndexing, TensorReduction, TensorStructural,
+    TensorDot, TensorElementwise, TensorFusion, TensorIndexing, TensorRandom, TensorReduction,
+    TensorStructural,
 };
 
 use super::activation;
@@ -1167,6 +1169,63 @@ where
         self.run_native_with_exec(|exec, _| {
             crate::structural::typed_copy_view_into(src, dst, "CpuEngine::copy_into", exec)
         })
+    }
+}
+
+impl TensorRandom for CpuEngine {
+    fn rng_split_read(
+        &mut self,
+        key: TensorRead<'_>,
+        algorithm: RngAlgorithm,
+        n: usize,
+    ) -> crate::Result<Tensor> {
+        self.check_entry("CpuEngine::rng_split_read")?;
+        crate::random::split_read(self, algorithm, key, n)
+    }
+
+    fn rng_fold_in_read(
+        &mut self,
+        key: TensorRead<'_>,
+        data: TensorRead<'_>,
+        algorithm: RngAlgorithm,
+    ) -> crate::Result<Tensor> {
+        self.check_entry("CpuEngine::rng_fold_in_read")?;
+        crate::random::fold_in_read(self, algorithm, key, data)
+    }
+
+    fn rng_uniform_read(
+        &mut self,
+        key: TensorRead<'_>,
+        algorithm: RngAlgorithm,
+        dtype: DType,
+        shape: &[usize],
+    ) -> crate::Result<Tensor> {
+        self.check_entry("CpuEngine::rng_uniform_read")?;
+        crate::random::uniform_read(self, algorithm, key, dtype, shape)
+    }
+
+    fn rng_normal_read(
+        &mut self,
+        key: TensorRead<'_>,
+        algorithm: RngAlgorithm,
+        dtype: DType,
+        shape: &[usize],
+    ) -> crate::Result<Tensor> {
+        self.check_entry("CpuEngine::rng_normal_read")?;
+        crate::random::normal_read(self, algorithm, key, dtype, shape)
+    }
+
+    fn rng_integer_read(
+        &mut self,
+        key: TensorRead<'_>,
+        lo: TensorRead<'_>,
+        hi: TensorRead<'_>,
+        algorithm: RngAlgorithm,
+        dtype: DType,
+        shape: &[usize],
+    ) -> crate::Result<Tensor> {
+        self.check_entry("CpuEngine::rng_integer_read")?;
+        crate::random::integer_read(self, algorithm, key, lo, hi, dtype, shape)
     }
 }
 

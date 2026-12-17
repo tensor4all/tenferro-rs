@@ -150,6 +150,7 @@ mod light_kernel;
 mod operand;
 mod parallel;
 mod provider;
+mod random;
 mod reduction;
 mod runtime_adapter;
 mod simd_math;

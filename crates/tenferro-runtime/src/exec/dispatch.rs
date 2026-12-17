@@ -1,5 +1,6 @@
 use crate::error::{Error, Result};
 use tenferro_core_ops::PrimitiveOpKind;
+use tenferro_ops::dim_expr::DimExpr;
 use tenferro_tensor::{
     ActivationOp, Engine, GatherConfig, PadConfig, SliceConfig, Tensor, TensorBackendOps,
     TensorDeviceTransfer, TensorRead,
@@ -166,6 +167,11 @@ define_backend_dispatch! {
     PrimitiveOpKind::ReduceProd => execute_reduce_prod,
     PrimitiveOpKind::ReduceMax => execute_reduce_max,
     PrimitiveOpKind::ReduceMin => execute_reduce_min,
+    PrimitiveOpKind::RngSplit => execute_rng_split,
+    PrimitiveOpKind::RngFoldIn => execute_rng_fold_in,
+    PrimitiveOpKind::RngUniform => execute_rng_uniform,
+    PrimitiveOpKind::RngNormal => execute_rng_normal,
+    PrimitiveOpKind::RngInteger => execute_rng_integer,
 }
 
 define_ffi_dispatch! {
@@ -1017,4 +1023,107 @@ fn execute_reduce_min(
         return Err(dispatch_mismatch(PrimitiveOpKind::ReduceMin, &inst.op));
     };
     Ok(exec.reduce_min_read(get_read(slots, inst, 0)?, axes)?)
+}
+
+/// Resolve a random operation's declared output shape (`DimExpr`s) to the
+/// concrete shape the sampler fills (#2714).
+fn resolve_rng_shape(
+    slots: &[Option<ExecSlot<'_>>],
+    inst: &ExecInstruction,
+    shape: &[DimExpr],
+) -> Result<Vec<usize>> {
+    resolve_tensor_shape_exprs(slots, inst, shape)
+}
+
+fn execute_rng_split(
+    exec: &mut dyn Engine,
+    slots: &mut [Option<ExecSlot<'_>>],
+    inst: &ExecInstruction,
+) -> Result<Tensor> {
+    let ExecOp::RngSplit { algorithm, shape } = &inst.op else {
+        return Err(dispatch_mismatch(PrimitiveOpKind::RngSplit, &inst.op));
+    };
+    let shape = resolve_rng_shape(slots, inst, shape)?;
+    if shape.len() != 2 || shape[1] != 2 {
+        return Err(Error::invalid_argument(
+            "rng_split",
+            crate::ErrorPhase::Execution,
+            "shape",
+            format!("the split output must be [n, 2], not {shape:?}"),
+        ));
+    }
+    Ok(exec.rng_split_read(get_read(slots, inst, 0)?, *algorithm, shape[0])?)
+}
+
+fn execute_rng_fold_in(
+    exec: &mut dyn Engine,
+    slots: &mut [Option<ExecSlot<'_>>],
+    inst: &ExecInstruction,
+) -> Result<Tensor> {
+    let ExecOp::RngFoldIn { algorithm } = &inst.op else {
+        return Err(dispatch_mismatch(PrimitiveOpKind::RngFoldIn, &inst.op));
+    };
+    Ok(exec.rng_fold_in_read(
+        get_read(slots, inst, 0)?,
+        get_read(slots, inst, 1)?,
+        *algorithm,
+    )?)
+}
+
+fn execute_rng_uniform(
+    exec: &mut dyn Engine,
+    slots: &mut [Option<ExecSlot<'_>>],
+    inst: &ExecInstruction,
+) -> Result<Tensor> {
+    let ExecOp::RngUniform {
+        algorithm,
+        dtype,
+        shape,
+    } = &inst.op
+    else {
+        return Err(dispatch_mismatch(PrimitiveOpKind::RngUniform, &inst.op));
+    };
+    let shape = resolve_rng_shape(slots, inst, shape)?;
+    Ok(exec.rng_uniform_read(get_read(slots, inst, 0)?, *algorithm, *dtype, &shape)?)
+}
+
+fn execute_rng_normal(
+    exec: &mut dyn Engine,
+    slots: &mut [Option<ExecSlot<'_>>],
+    inst: &ExecInstruction,
+) -> Result<Tensor> {
+    let ExecOp::RngNormal {
+        algorithm,
+        dtype,
+        shape,
+    } = &inst.op
+    else {
+        return Err(dispatch_mismatch(PrimitiveOpKind::RngNormal, &inst.op));
+    };
+    let shape = resolve_rng_shape(slots, inst, shape)?;
+    Ok(exec.rng_normal_read(get_read(slots, inst, 0)?, *algorithm, *dtype, &shape)?)
+}
+
+fn execute_rng_integer(
+    exec: &mut dyn Engine,
+    slots: &mut [Option<ExecSlot<'_>>],
+    inst: &ExecInstruction,
+) -> Result<Tensor> {
+    let ExecOp::RngInteger {
+        algorithm,
+        dtype,
+        shape,
+    } = &inst.op
+    else {
+        return Err(dispatch_mismatch(PrimitiveOpKind::RngInteger, &inst.op));
+    };
+    let shape = resolve_rng_shape(slots, inst, shape)?;
+    Ok(exec.rng_integer_read(
+        get_read(slots, inst, 0)?,
+        get_read(slots, inst, 1)?,
+        get_read(slots, inst, 2)?,
+        *algorithm,
+        *dtype,
+        &shape,
+    )?)
 }

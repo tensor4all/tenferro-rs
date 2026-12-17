@@ -585,6 +585,8 @@ impl TensorDot for NoBroadcastMaterializationBackend {
     }
 }
 
+impl tenferro_tensor::TensorRandom for NoBroadcastMaterializationBackend {}
+
 impl TensorFusion for NoBroadcastMaterializationBackend {}
 impl TensorBuffer for NoBroadcastMaterializationBackend {}
 impl SessionCachedDot for NoBroadcastMaterializationBackend {}
@@ -890,6 +892,8 @@ fn eager_einsum_repeated_label_diagonal_reads_without_to_contiguous_staging() {
             self.inner.dot_general_read(lhs, rhs, config)
         }
     }
+
+    impl tenferro_tensor::TensorRandom for CountingDiagonalBackend {}
 
     impl TensorFusion for CountingDiagonalBackend {}
     impl TensorBuffer for CountingDiagonalBackend {}

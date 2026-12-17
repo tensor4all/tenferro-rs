@@ -102,6 +102,11 @@ fn exec_op_retained_bytes(op: &ExecOp) -> Option<usize> {
             checked_sum([dim_expr_vec_bytes(shape)?, vec_bytes::<usize>(dims.len())?])
         }
         ExecOp::Constant { bytes, .. } => vec_bytes::<u8>(bytes.len()),
+        ExecOp::RngSplit { shape, .. }
+        | ExecOp::RngUniform { shape, .. }
+        | ExecOp::RngNormal { shape, .. }
+        | ExecOp::RngInteger { shape, .. } => dim_expr_vec_bytes(shape),
+        ExecOp::RngFoldIn { .. } => Some(0),
         ExecOp::DotGeneral(config) | ExecOp::DotGeneralWithConj { config, .. } => {
             dot_general_config_retained_bytes(config)
         }

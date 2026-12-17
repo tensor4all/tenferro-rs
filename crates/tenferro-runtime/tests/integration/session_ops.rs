@@ -874,6 +874,7 @@ impl TensorDot for WrongDTypeSessionBackend {
 }
 
 impl TensorFusion for WrongDTypeSessionBackend {}
+impl tenferro_tensor::TensorRandom for WrongDTypeSessionBackend {}
 impl TensorBuffer for WrongDTypeSessionBackend {}
 
 impl TensorDeviceTransfer for WrongDTypeSessionBackend {
