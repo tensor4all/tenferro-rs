@@ -36,8 +36,28 @@ phase. The strided crates (`strided-basic`, `strided-kernel`, `strided-fused`) a
 The nightly `scripts/ci/check_dtype_symbols.py --control` asserts that the f64/c64-only probe has
 no `<f32>` / `Complex<f32>` tenferro symbol, and that the `full` build has some (2037 here).
 
-`--strided` adds a non-blocking count of f32 symbols from `strided_(basic|kernel|fused|perm|nn)` and
-`tcontract_*` (tenferro-rs#2910, `f3e0c430baee`, stock release, no LTO): the f64/c64-only probe still
-carries 304 of them, the `full` build 12893 (the full-build figure counts every mangled
-instantiation line). The source is `tcontract::strategy::elementwise` and `tcontract_kernel`'s
-registry, which tcontract-rs does not gate yet; the scan becomes blocking after that.
+`--strided` extends the nightly scan to `strided_(basic|kernel|fused|perm|nn)` and `tcontract_*`
+(tenferro-rs#2910). It prints two counts for the f64/c64-only probe: every f32 / `Complex<f32>`
+symbol that names an item of those crates (noisy, because it includes std / alloc / threadteam
+generics instantiated on those types) and the "owned" subset whose demangled path starts in one of
+them. Only the owned count is gated; `--control` also requires the `full` build to have some, so a
+symbol-mangling change cannot make the scan vacuous.
+
+Owned count over the stack:
+
+| Build | strided / tcontract-kernel | owned | total | Host |
+|---|---|---|---:|---|
+| `f3e0c430baee` | 0.18.0 / 0.17.0 | not zero: `strided_basic::block`, `raw_ops`, `map_view`, `tcontract_kernel::select` | 304 | evo2, Linux x86_64 |
+| #3069 | 0.18.0 / 0.18.0 | 3 (all `tcontract_kernel::select::registry`) | 33 | Apple M1 |
+| with tcontract-rs#255 patched in | 0.18.0 / unreleased | 0 | 5 | Apple M1 |
+| `52861eea99e5` + this change | 0.18.0 / 0.18.1 | **0** | 5 | mac-w9, macOS arm64, rustc 1.100.0 |
+
+The five remaining are std / alloc generics over tcontract types (for example
+`Vec<&KernelFamily<f32>>::from_iter`), not kernels of a dtype this build excludes. On the same run
+the tenferro f64/c64-only probe counted 0 of its own f32 symbols (`52861eea9` alone had 14, all
+`tenferro_cpu::random` arms that #3205 left ungated), and the `full` control build had 2019
+tenferro and 10344 strided/tcontract f32 symbols, 4587 of them owned. Nothing from `strided-*`
+remains in either count. `strided-*` 0.19.0 is published with the same per-dtype feature set but is
+not adopted here: every current `cpueinsum` 0.20 / `tcontract` 0.22 / `tlinalg` 0.16 release requires
+`strided-view ^0.18.0`, so adding 0.19 puts two strided identities in the graph, and the gating this
+check tests is already complete at 0.18.0.
