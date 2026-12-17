@@ -1177,10 +1177,10 @@ impl TensorRandom for CpuEngine {
         &mut self,
         key: TensorRead<'_>,
         algorithm: RngAlgorithm,
-        n: usize,
+        shape: &[usize],
     ) -> crate::Result<Tensor> {
         self.check_entry("CpuEngine::rng_split_read")?;
-        crate::random::split_read(self, algorithm, key, n)
+        crate::random::split_read(self, algorithm, key, shape)
     }
 
     fn rng_fold_in_read(

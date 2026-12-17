@@ -1,6 +1,5 @@
 use crate::error::{Error, Result};
 use tenferro_core_ops::PrimitiveOpKind;
-use tenferro_ops::dim_expr::DimExpr;
 use tenferro_tensor::{
     ActivationOp, Engine, GatherConfig, PadConfig, SliceConfig, Tensor, TensorBackendOps,
     TensorDeviceTransfer, TensorRead,
@@ -1025,16 +1024,6 @@ fn execute_reduce_min(
     Ok(exec.reduce_min_read(get_read(slots, inst, 0)?, axes)?)
 }
 
-/// Resolve a random operation's declared output shape (`DimExpr`s) to the
-/// concrete shape the sampler fills (#2714).
-fn resolve_rng_shape(
-    slots: &[Option<ExecSlot<'_>>],
-    inst: &ExecInstruction,
-    shape: &[DimExpr],
-) -> Result<Vec<usize>> {
-    resolve_tensor_shape_exprs(slots, inst, shape)
-}
-
 fn execute_rng_split(
     exec: &mut dyn Engine,
     slots: &mut [Option<ExecSlot<'_>>],
@@ -1043,16 +1032,8 @@ fn execute_rng_split(
     let ExecOp::RngSplit { algorithm, shape } = &inst.op else {
         return Err(dispatch_mismatch(PrimitiveOpKind::RngSplit, &inst.op));
     };
-    let shape = resolve_rng_shape(slots, inst, shape)?;
-    if shape.len() != 2 || shape[1] != 2 {
-        return Err(Error::invalid_argument(
-            "rng_split",
-            crate::ErrorPhase::Execution,
-            "shape",
-            format!("the split output must be [n, 2], not {shape:?}"),
-        ));
-    }
-    Ok(exec.rng_split_read(get_read(slots, inst, 0)?, *algorithm, shape[0])?)
+    let shape = resolve_tensor_shape_exprs(slots, inst, shape)?;
+    Ok(exec.rng_split_read(get_read(slots, inst, 0)?, *algorithm, &shape)?)
 }
 
 fn execute_rng_fold_in(
@@ -1083,7 +1064,7 @@ fn execute_rng_uniform(
     else {
         return Err(dispatch_mismatch(PrimitiveOpKind::RngUniform, &inst.op));
     };
-    let shape = resolve_rng_shape(slots, inst, shape)?;
+    let shape = resolve_tensor_shape_exprs(slots, inst, shape)?;
     Ok(exec.rng_uniform_read(get_read(slots, inst, 0)?, *algorithm, *dtype, &shape)?)
 }
 
@@ -1100,7 +1081,7 @@ fn execute_rng_normal(
     else {
         return Err(dispatch_mismatch(PrimitiveOpKind::RngNormal, &inst.op));
     };
-    let shape = resolve_rng_shape(slots, inst, shape)?;
+    let shape = resolve_tensor_shape_exprs(slots, inst, shape)?;
     Ok(exec.rng_normal_read(get_read(slots, inst, 0)?, *algorithm, *dtype, &shape)?)
 }
 
@@ -1117,7 +1098,7 @@ fn execute_rng_integer(
     else {
         return Err(dispatch_mismatch(PrimitiveOpKind::RngInteger, &inst.op));
     };
-    let shape = resolve_rng_shape(slots, inst, shape)?;
+    let shape = resolve_tensor_shape_exprs(slots, inst, shape)?;
     Ok(exec.rng_integer_read(
         get_read(slots, inst, 0)?,
         get_read(slots, inst, 1)?,

@@ -7,6 +7,7 @@
 //! this crate's wiring (the element index of each transform, the dtype of each
 //! output, the word order of a key) rather than restating the algorithm.
 
+use cbrng::CounterRng;
 use num_complex::{Complex32, Complex64};
 use tenferro_core_ops::RngAlgorithm;
 use tenferro_tensor::{DType, Tensor, TensorRandom, TensorRead, TensorStructural};
@@ -166,7 +167,7 @@ fn fixed_key_gives_the_frozen_philox_samples() {
     );
 
     let split = engine
-        .rng_split_read(TensorRead::from_tensor(&key), algorithm, 3)
+        .rng_split_read(TensorRead::from_tensor(&key), algorithm, &[3, 2])
         .expect("split keys");
     assert_eq!(split.shape(), &[3, 2]);
     assert_eq!(
@@ -251,7 +252,7 @@ fn fixed_key_gives_the_frozen_threefry_samples() {
     assert_eq!(integers.as_slice::<i32>().unwrap(), [-2, -1, -3, 3]);
 
     let split = engine
-        .rng_split_read(TensorRead::from_tensor(&key), algorithm, 3)
+        .rng_split_read(TensorRead::from_tensor(&key), algorithm, &[3, 2])
         .expect("split keys");
     assert_eq!(
         split.as_slice::<i32>().unwrap(),
@@ -393,6 +394,26 @@ fn a_strided_key_gives_the_same_samples() {
     );
 }
 
+#[test]
+fn a_negative_fold_in_word_mixes_its_bits() {
+    // The word is bits, like a key word: `-1` is `0xFFFF_FFFF`, not a refusal.
+    let mut engine = CpuEngine::serial();
+    let key = key_tensor();
+    let minus_one = scalar_i32(-1);
+    let folded = engine
+        .rng_fold_in_read(
+            TensorRead::from_tensor(&key),
+            TensorRead::from_tensor(&minus_one),
+            RngAlgorithm::Philox4x32_10,
+        )
+        .expect("fold_in");
+    let reference = cbrng::Philox4x32_10::fold_in(KEY_WORDS, u32::MAX);
+    assert_eq!(
+        folded.as_slice::<i32>().expect("words"),
+        &[reference[0] as i32, reference[1] as i32]
+    );
+}
+
 /// The same key samples the same values, another key other values, and a key
 /// is never written.
 #[test]
@@ -446,7 +467,7 @@ fn invalid_keys_and_bounds_are_refused() {
         .rng_split_read(
             TensorRead::from_tensor(&short),
             RngAlgorithm::Philox4x32_10,
-            2
+            &[2, 2]
         )
         .is_err());
     let float_key = Tensor::from_vec_col_major(vec![2], vec![1.0_f64, 2.0]).expect("key");
@@ -454,13 +475,47 @@ fn invalid_keys_and_bounds_are_refused() {
         .rng_split_read(
             TensorRead::from_tensor(&float_key),
             RngAlgorithm::Philox4x32_10,
-            2
+            &[2, 2]
         )
         .is_err());
+    // A split output that is not `[n, 2]` is refused.
+    for shape in [&[2usize][..], &[2usize, 3][..]] {
+        assert!(engine
+            .rng_split_read(
+                TensorRead::from_tensor(&key_tensor()),
+                RngAlgorithm::Philox4x32_10,
+                shape
+            )
+            .is_err());
+    }
     // Bounds of the wrong dtype are refused rather than reinterpreted.
     let key = key_tensor();
     let lo = scalar_i64(0);
     let hi = scalar_i64(4);
+    assert!(engine
+        .rng_integer_read(
+            TensorRead::from_tensor(&key),
+            TensorRead::from_tensor(&lo),
+            TensorRead::from_tensor(&hi),
+            RngAlgorithm::Philox4x32_10,
+            DType::I32,
+            &[4],
+        )
+        .is_err());
+    // An empty integer range is refused, not filled with `lo` (#2714 step 3).
+    let lo = scalar_i32(5);
+    let hi = scalar_i32(5);
+    assert!(engine
+        .rng_integer_read(
+            TensorRead::from_tensor(&key),
+            TensorRead::from_tensor(&lo),
+            TensorRead::from_tensor(&hi),
+            RngAlgorithm::Philox4x32_10,
+            DType::I32,
+            &[4],
+        )
+        .is_err());
+    let hi = scalar_i32(4);
     assert!(engine
         .rng_integer_read(
             TensorRead::from_tensor(&key),

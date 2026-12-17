@@ -385,19 +385,20 @@ uniform (the first word is the high half); one word makes one `F32`.
 
 | Primitive | Signature | Definition | Notes |
 |-----------|-----------|------------|-------|
-| `RngSplit` | `key: I32[2] -> keys: I32[shape]` | Derive `prod(shape) / 2` child keys from one key | The shape is an attribute and must have an even element count. |
-| `RngFoldIn` | `key: I32[2], data: I32[k] -> keys: I32[2]` | Fold `k` counter words into the key | Same words, same key: the fold is not a stream advance. |
+| `RngSplit` | `key: I32[2] -> keys: I32[n, 2]` | Derive `n` child keys from one key | The `shape` attribute is the output shape and must be `[n, 2]`; any other shape is refused. |
+| `RngFoldIn` | `key: I32[2], data: I32[1] -> keys: I32[2]` | Mix one 32-bit counter word into the key | `data` is one `I32` word, read as bits (a negative value mixes its two's-complement pattern). Same word, same key: the fold is not a stream advance. |
 | `RngUniform` | `key: I32[2] -> y: T[shape]` | Uniform samples in `[0, 1)` | `T` is `F32`, `F64`, `C32` or `C64`; complex samples draw the real and imaginary parts independently. |
 | `RngNormal` | `key: I32[2] -> y: T[shape]` | Standard normal samples | `T` is `F32`, `F64`, `C32` or `C64`; real samples pair two uniforms through Box–Muller, complex samples draw the real and imaginary parts independently. |
-| `RngInteger` | `key: I32[2], lo: I32[1], hi: I32[1] -> y: T[shape]` | Uniform integers in `[lo, hi)` | `T` is `I32` or `I64`; `lo` and `hi` are scalar tensors with the dtype of `y`, and a bound outside `[T::MIN, T::MAX]` is refused. |
+| `RngInteger` | `key: I32[2], lo: T[1], hi: T[1] -> y: T[shape]` | Uniform integers in `[lo, hi)` | `T` is `I32` or `I64`; `lo` and `hi` are one-element tensors of the sample dtype `T`, and `hi <= lo` is refused. |
 
 The key stays a tensor and is read, never consumed: the same key and the same
 counter range always regenerate the same samples. The algorithms are
 `Philox4x32-10` (the default) and `Threefry2x32-20`, selected per operation by
 its `algorithm` attribute; `cbrng` owns the counter-based block functions and
-the CPU path, and a device kernel fills a device buffer from the same key and
-counter. These primitives are not differentiable: no JVP or VJP rule reads
-them.
+the CPU path implements the family. The device path is declared through the
+`TensorRandom` provider hooks and is not implemented yet: a CUDA kernel over
+the same block functions must reproduce the CPU bits element for element. These
+primitives are not differentiable: no JVP or VJP rule reads them.
 
 ### Standard linalg extension operations
 

@@ -49,9 +49,13 @@ pub enum DTypePolicy {
     Convert,
     Shape,
     Constant,
-    /// The output dtype is an attribute of the operation, not an input dtype
-    /// (`RngUniform`, `RngNormal`, `RngInteger`).
-    Attribute,
+    /// The output dtype is an attribute of the operation, not an input dtype,
+    /// and the samples are `F32`, `F64`, `C32` or `C64` (`RngUniform`,
+    /// `RngNormal`).
+    AttributeFloatOrComplex,
+    /// The output dtype is an attribute of the operation and the samples are
+    /// `I32` or `I64` (`RngInteger`).
+    AttributeInteger,
     /// A key-derived `I32` result (`RngSplit`, `RngFoldIn`): only `I32` is in
     /// the operation's vocabulary, whatever the queried dtype.
     Key,
@@ -150,9 +154,9 @@ macro_rules! primitive_ops {
             Constant, "constant", Host, Constant, 0, 0, true;
             RngSplit, "rng_split", Random, Key, 1, 1, false;
             RngFoldIn, "rng_fold_in", Random, Key, 2, 2, false;
-            RngUniform, "rng_uniform", Random, Attribute, 1, 1, false;
-            RngNormal, "rng_normal", Random, Attribute, 1, 1, false;
-            RngInteger, "rng_integer", Random, Attribute, 3, 3, false;
+            RngUniform, "rng_uniform", Random, AttributeFloatOrComplex, 1, 1, false;
+            RngNormal, "rng_normal", Random, AttributeFloatOrComplex, 1, 1, false;
+            RngInteger, "rng_integer", Random, AttributeInteger, 3, 3, false;
         }
     };
 }

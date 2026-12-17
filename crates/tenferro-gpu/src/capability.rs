@@ -222,6 +222,21 @@ const CUDA_CAPABILITIES: &[OperationCapability] = &[
     same_dtype(PrimitiveOpKind::ReduceMin, DType::F64, N),
     same_dtype(PrimitiveOpKind::ReduceMin, DType::I32, N),
     same_dtype(PrimitiveOpKind::ReduceMin, DType::I64, N),
+    // Counter-based random primitives (#2714): the device path is declared through
+    // `TensorRandom` and the CUDA kernels land in step 4, so every dtype row is
+    // unsupported here while the CPU table serves the family.
+    same_dtype(PrimitiveOpKind::RngSplit, DType::I32, U),
+    same_dtype(PrimitiveOpKind::RngFoldIn, DType::I32, U),
+    same_dtype(PrimitiveOpKind::RngUniform, DType::F32, U),
+    same_dtype(PrimitiveOpKind::RngUniform, DType::F64, U),
+    same_dtype(PrimitiveOpKind::RngUniform, DType::C32, U),
+    same_dtype(PrimitiveOpKind::RngUniform, DType::C64, U),
+    same_dtype(PrimitiveOpKind::RngNormal, DType::F32, U),
+    same_dtype(PrimitiveOpKind::RngNormal, DType::F64, U),
+    same_dtype(PrimitiveOpKind::RngNormal, DType::C32, U),
+    same_dtype(PrimitiveOpKind::RngNormal, DType::C64, U),
+    same_dtype(PrimitiveOpKind::RngInteger, DType::I32, U),
+    same_dtype(PrimitiveOpKind::RngInteger, DType::I64, U),
 ];
 
 /// Render the guide's core-primitive table from the capability table.

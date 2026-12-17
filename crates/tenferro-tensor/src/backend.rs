@@ -3513,26 +3513,42 @@ pub trait TensorFusion {
 ///
 /// # Examples
 ///
-/// ```rust
-/// use tenferro_tensor::TensorRandom;
+/// A backend without the family needs an empty `impl`: every method defaults to
+/// the unsupported error.
 ///
-/// fn accepts_random<B: TensorRandom>(_backend: &mut B) {}
+/// ```rust
+/// use tenferro_core_ops::RngAlgorithm;
+/// use tenferro_tensor::{DType, Tensor, TensorRandom, TensorRead};
+///
+/// struct NoRandom;
+///
+/// impl TensorRandom for NoRandom {}
+///
+/// let key = Tensor::from_vec_col_major(vec![2], vec![1_i32, 2]).unwrap();
+/// assert!(NoRandom
+///     .rng_uniform_read(
+///         TensorRead::from_tensor(&key),
+///         RngAlgorithm::Philox4x32_10,
+///         DType::F64,
+///         &[2],
+///     )
+///     .is_err());
 /// ```
 pub trait TensorRandom {
-    /// `n` keys derived from `key`; the result has shape `[n, 2]` and dtype
-    /// `I32`, and key `j` is the view `[j, :]`.
+    /// The `n` keys of `shape = [n, 2]`, derived from `key`: the result has
+    /// dtype `I32` and key `j` is the view `[j, :]`.
     ///
     /// # Errors
     ///
     /// Returns [`crate::Error::Validation`] when `key` is not an `I32` tensor
-    /// of two elements or an algorithm is not built into the backend, and
+    /// of two elements or `shape` is not `[n, 2]`, and
     /// [`crate::Error::Unsupported`] when the backend does not implement
     /// counter-based random number generation.
     fn rng_split_read(
         &mut self,
         _key: TensorRead<'_>,
         _algorithm: tenferro_core_ops::RngAlgorithm,
-        _n: usize,
+        _shape: &[usize],
     ) -> crate::Result<Tensor> {
         Err(crate::Error::unsupported(
             "rng_split_read",

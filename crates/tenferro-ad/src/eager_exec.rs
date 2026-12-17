@@ -509,7 +509,7 @@ pub(crate) fn exec_standard_op_on_tensor_reads_in_session(
         }
         StdTensorOp::RngSplit { algorithm, shape } => {
             let shape = resolve_tensor_read_shape_exprs(inputs, shape)?;
-            exec.rng_split_read(inputs[0].clone(), *algorithm, shape[0])?
+            exec.rng_split_read(inputs[0].clone(), *algorithm, &shape)?
         }
         StdTensorOp::RngFoldIn { algorithm } => {
             exec.rng_fold_in_read(inputs[0].clone(), inputs[1].clone(), *algorithm)?

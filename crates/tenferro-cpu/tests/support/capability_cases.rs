@@ -74,6 +74,16 @@ fn key_fixture() -> Tensor {
 
 /// A one-element tensor of `dtype`: the bound (`rng_integer`) and data
 /// (`rng_fold_in`) fixture of the random operations.
+/// The scalar after [`scalar_fixture`]: an `rng_integer` bound pair must be a
+/// non-empty range.
+fn next_scalar_fixture(dtype: DType) -> Tensor {
+    match dtype {
+        DType::I32 => Tensor::from_vec_col_major(vec![], vec![2_i32]).expect("scalar"),
+        DType::I64 => Tensor::from_vec_col_major(vec![], vec![2_i64]).expect("scalar"),
+        other => panic!("no integer bound fixture for {other:?}"),
+    }
+}
+
 fn scalar_fixture(dtype: DType) -> Tensor {
     match dtype {
         DType::F32 => Tensor::from_vec_col_major(vec![], vec![1.0_f32]).expect("scalar"),
@@ -228,7 +238,7 @@ where
             engine.rng_split_read(
                 TensorRead::from_tensor(&key),
                 tenferro_core_ops::RngAlgorithm::Philox4x32_10,
-                2,
+                &[2, 2],
             )
         }
         PrimitiveOpKind::RngFoldIn => {
@@ -260,11 +270,13 @@ where
         }
         PrimitiveOpKind::RngInteger => {
             let key = place(engine, &key_fixture());
-            let bound = place(engine, &scalar_fixture(dtype));
+            let lo = place(engine, &scalar_fixture(dtype));
+            // `hi <= lo` is refused (#2714), so the bounds bracket the sample.
+            let hi = place(engine, &next_scalar_fixture(dtype));
             engine.rng_integer_read(
                 TensorRead::from_tensor(&key),
-                TensorRead::from_tensor(&bound),
-                TensorRead::from_tensor(&bound),
+                TensorRead::from_tensor(&lo),
+                TensorRead::from_tensor(&hi),
                 tenferro_core_ops::RngAlgorithm::Philox4x32_10,
                 dtype,
                 &[2],

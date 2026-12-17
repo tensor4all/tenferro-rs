@@ -11,8 +11,9 @@
 //! whatever strides the read carries; it is never written. `rng_integer` also
 //! reads its `lo`/`hi` bounds from one-element tensors of the sample dtype.
 //!
-//! The device path is not implemented here: `tenferro-gpu` compiles the same
-//! block functions from `t4a-cuda-kernels` and must reproduce these bits.
+//! The device path is not implemented: `tenferro-gpu` declares it through the
+//! `TensorRandom` hooks and refuses the family in its capability table, and a
+//! CUDA kernel over the same block functions must reproduce these bits.
 
 use cbrng::{
     integer, normal, normal_complex, uniform, uniform_complex, CounterRng, Philox4x32_10,
@@ -20,6 +21,17 @@ use cbrng::{
 };
 use num_complex::{Complex32, Complex64};
 use tenferro_tensor::{DType, Error, Result, Tensor, TensorRead, TensorStructural, TypedTensor};
+
+/// The error for an `RngAlgorithm` this build does not implement.
+///
+/// `RngAlgorithm` is non-exhaustive, so every algorithm match ends here rather
+/// than silently serving a different stream.
+fn unsupported_algorithm(op: &'static str, algorithm: RngAlgorithm) -> Error {
+    Error::unsupported(
+        op,
+        format!("algorithm {algorithm} is not implemented by this build"),
+    )
+}
 
 /// The two `u32` words of a key, in order.
 pub(crate) type Key = [u32; 2];
@@ -268,12 +280,14 @@ pub(crate) fn normal_read<B: TensorStructural + ?Sized>(
 /// Integers in `[lo, hi)` of `dtype` and `shape` (tenferro-rs#2714).
 ///
 /// The bounds are one-element tensors of `dtype`; `hi <= lo` is an empty range
-/// and gives `lo`, as `cbrng` documents.
+/// and is refused, because `cbrng` would silently return `lo` for every element
+/// (design §4.2, #2714 step 3).
 ///
 /// # Errors
 ///
 /// Returns [`Error::InvalidArgument`] when a bound is not a one-element tensor
-/// of `dtype` and [`Error::UnsupportedDType`] for a non-integer dtype.
+/// of `dtype` or `hi <= lo`, and [`Error::UnsupportedDType`] for a non-integer
+/// dtype.
 pub(crate) fn integer_read<B: TensorStructural + ?Sized>(
     backend: &mut B,
     algorithm: RngAlgorithm,
@@ -294,26 +308,24 @@ pub(crate) fn integer_read<B: TensorStructural + ?Sized>(
             "integer samples are I32 or I64",
         ));
     }
-    let data32 = |value: i64| -> Result<i32> {
-        i32::try_from(value).map_err(|_| {
-            Error::invalid_argument(
-                "rng_integer",
-                "lo/hi",
-                format!("a bound does not fit in {dtype:?}"),
-            )
-        })
-    };
+    if hi <= lo {
+        return Err(Error::invalid_argument(
+            "rng_integer",
+            "hi",
+            format!("hi must be greater than lo, not {hi} <= {lo}"),
+        ));
+    }
     let tensor = match algorithm {
         RngAlgorithm::Philox4x32_10 if dtype == DType::I32 => {
             Tensor::from_typed::<i32>(vec_tensor(
                 shape,
-                fill_integer::<Philox4x32_10, i32>(key, 0, elements, data32(lo)?, data32(hi)?),
+                fill_integer::<Philox4x32_10, i32>(key, 0, elements, lo as i32, hi as i32),
             )?)
         }
         RngAlgorithm::Threefry2x32_20 if dtype == DType::I32 => {
             Tensor::from_typed::<i32>(vec_tensor(
                 shape,
-                fill_integer::<Threefry2x32_20, i32>(key, 0, elements, data32(lo)?, data32(hi)?),
+                fill_integer::<Threefry2x32_20, i32>(key, 0, elements, lo as i32, hi as i32),
             )?)
         }
         RngAlgorithm::Philox4x32_10 => Tensor::from_typed::<i64>(vec_tensor(
@@ -324,38 +336,37 @@ pub(crate) fn integer_read<B: TensorStructural + ?Sized>(
             shape,
             fill_integer::<Threefry2x32_20, i64>(key, 0, elements, lo, hi),
         )?),
-        other => {
-            return Err(Error::unsupported(
-                "rng_integer",
-                format!("algorithm {other} is not implemented by this build"),
-            ));
-        }
+        other => return Err(unsupported_algorithm("rng_integer", other)),
     };
     Ok(tensor)
 }
 
-/// `n` keys derived from `key`; key `j` is row `j` of the `I32[n, 2]` result
-/// (tenferro-rs#2714).
+/// The `n` keys of `shape = [n, 2]` derived from `key`; key `j` is row `j` of
+/// the `I32[n, 2]` result (tenferro-rs#2714).
 ///
 /// # Errors
 ///
-/// Returns [`Error::InvalidArgument`] for a key that is not an `I32[2]` value.
+/// Returns [`Error::InvalidArgument`] for a key that is not an `I32[2]` value
+/// or a shape other than `[n, 2]`.
 pub(crate) fn split_read<B: TensorStructural + ?Sized>(
     backend: &mut B,
     algorithm: RngAlgorithm,
     key: TensorRead<'_>,
-    n: usize,
+    shape: &[usize],
 ) -> Result<Tensor> {
     let key = read_key(backend, "rng_split", key)?;
+    let [n, 2] = shape else {
+        return Err(Error::invalid_argument(
+            "rng_split",
+            "shape",
+            format!("the split output is [n, 2], not {shape:?}"),
+        ));
+    };
+    let n = *n;
     let words = match algorithm {
         RngAlgorithm::Philox4x32_10 => split::<Philox4x32_10>(key, n),
         RngAlgorithm::Threefry2x32_20 => split::<Threefry2x32_20>(key, n),
-        other => {
-            return Err(Error::unsupported(
-                "rng_split",
-                format!("algorithm {other} is not implemented by this build"),
-            ));
-        }
+        other => return Err(unsupported_algorithm("rng_split", other)),
     };
     let data: Vec<i32> = words
         .into_iter()
@@ -367,10 +378,13 @@ pub(crate) fn split_read<B: TensorStructural + ?Sized>(
 /// One key derived from `key` and the 32-bit `data` word, as `I32[2]`
 /// (tenferro-rs#2714).
 ///
+/// The word is the tensor's bits, as a key word is, so a negative `I32` mixes
+/// its two's-complement pattern rather than being refused.
+///
 /// # Errors
 ///
 /// Returns [`Error::InvalidArgument`] for a key that is not an `I32[2]` value
-/// or `data` that is not a non-negative one-element `I32` tensor.
+/// or `data` that is not a one-element `I32` tensor.
 pub(crate) fn fold_in_read<B: TensorStructural + ?Sized>(
     backend: &mut B,
     algorithm: RngAlgorithm,
@@ -379,22 +393,11 @@ pub(crate) fn fold_in_read<B: TensorStructural + ?Sized>(
 ) -> Result<Tensor> {
     let key = read_key(backend, "rng_fold_in", key)?;
     let data = read_bound(backend, "rng_fold_in", "data", data, DType::I32)?;
-    let data = u32::try_from(data).map_err(|_| {
-        Error::invalid_argument(
-            "rng_fold_in",
-            "data",
-            "fold_in mixes one 32-bit word, so data is a non-negative I32",
-        )
-    })?;
+    let data = data as i32 as u32;
     let [high, low] = match algorithm {
         RngAlgorithm::Philox4x32_10 => Philox4x32_10::fold_in(key, data),
         RngAlgorithm::Threefry2x32_20 => Threefry2x32_20::fold_in(key, data),
-        other => {
-            return Err(Error::unsupported(
-                "rng_fold_in",
-                format!("algorithm {other} is not implemented by this build"),
-            ));
-        }
+        other => return Err(unsupported_algorithm("rng_fold_in", other)),
     };
     Ok(Tensor::from_typed::<i32>(vec_tensor(
         &[2],
@@ -420,11 +423,6 @@ fn with_algorithm(
     match algorithm {
         RngAlgorithm::Philox4x32_10 => fill::<Philox4x32_10>(key, dtype, shape, transform),
         RngAlgorithm::Threefry2x32_20 => fill::<Threefry2x32_20>(key, dtype, shape, transform),
-        // `RngAlgorithm` is non-exhaustive: an algorithm this build does not
-        // know is unsupported, never silently a different stream.
-        other => Err(Error::unsupported(
-            "rng",
-            format!("algorithm {other} is not implemented by this build"),
-        )),
+        other => Err(unsupported_algorithm("rng", other)),
     }
 }
