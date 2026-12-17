@@ -757,6 +757,25 @@ fn pooled_scalar_f64(buffers: &mut BufferPool, value: f64) -> crate::Result<Tens
     unsafe { output.assume_init_recycled().map(Tensor::from_typed::<f64>) }
 }
 
+fn normalized_abs_sum_view<'a, T>(
+    data: &'a [T],
+    dims: &[usize],
+    strides: &[isize],
+    offset: isize,
+    label: &'static str,
+) -> crate::Result<strided_basic::StridedView<'a, T>> {
+    // A singleton extent never advances, so its stride is not part of the
+    // logical layout. Zeroing it keeps strided-basic's cursor arithmetic inside
+    // the representable range for valid views with extreme singleton strides.
+    let normalized: Vec<isize> = dims
+        .iter()
+        .zip(strides)
+        .map(|(&dim, &stride)| if dim == 1 { 0 } else { stride })
+        .collect();
+    strided_basic::StridedView::new(data, dims, &normalized, offset)
+        .map_err(|err| crate::Error::backend_source(label, err))
+}
+
 fn reduce_axis_abs_sum<T, U>(
     input: &strided_basic::StridedView<'_, T>,
     axes: &[usize],
@@ -770,16 +789,44 @@ where
     U: Copy + Clone + Send + Sync + TensorScalar + std::ops::Add<Output = U> + 'static,
 {
     let output_shape = reduction_output_shape(input.dims(), axes);
+    let output_len =
+        tenferro_tensor::validate::checked_shape_product(label, "output shape", &output_shape)?;
+    // Every reduced element is absent on an empty reduced axis, so the empty sum
+    // is the zero tensor even when the kept extents include huge dimensions.
+    if axes.iter().any(|&axis| input.dims()[axis] == 0) {
+        return TypedTensor::from_vec_col_major(output_shape, vec![zero; output_len]);
+    }
     let mut ordered: Vec<usize> = axes.to_vec();
     ordered.sort_unstable_by(|a, b| b.cmp(a));
+    let first = normalized_abs_sum_view(
+        input.data(),
+        input.dims(),
+        input.strides(),
+        input.offset(),
+        label,
+    )?;
     let mut values =
-        strided_basic::reduce_axis(input, ordered[0], map, |a, b| a + b, zero, exec.reborrow())
+        strided_basic::reduce_axis(&first, ordered[0], map, |a, b| a + b, zero, exec.reborrow())
             .map_err(|err| crate::Error::backend_source(label, err))?;
     for &axis in &ordered[1..] {
         let next = {
             let view = values.view();
-            strided_basic::reduce_axis(&view, axis, |x| x, |a, b| a + b, zero, exec.reborrow())
-                .map_err(|err| crate::Error::backend_source(label, err))?
+            let normalized = normalized_abs_sum_view(
+                view.data(),
+                view.dims(),
+                view.strides(),
+                view.offset(),
+                label,
+            )?;
+            strided_basic::reduce_axis(
+                &normalized,
+                axis,
+                |x| x,
+                |a, b| a + b,
+                zero,
+                exec.reborrow(),
+            )
+            .map_err(|err| crate::Error::backend_source(label, err))?
         };
         values = next;
     }

@@ -2863,10 +2863,12 @@ pub trait TensorReduction {
     /// Sum elementwise absolute values across axes.
     ///
     /// This execution hook lets a composite fold `|x|` into one reduction pass
-    /// instead of materializing an absolute-value temporary. Empty axes produce
-    /// the elementwise absolute value (a real dtype for complex input). Backends
-    /// that support this optimized path must override the hook directly; the
-    /// default reports `Unsupported` so callers can keep the generic route.
+    /// instead of materializing an absolute-value temporary. The result is real:
+    /// `C32` produces `F32` and `C64` produces `F64`. Empty axes produce the
+    /// elementwise absolute value. Backends that support this optimized path must
+    /// override the hook directly; the default reports
+    /// `Error::Unsupported { op: "reduce_abs_sum", .. }`, which is the exact
+    /// refusal a caller checks before taking its generic fallback.
     ///
     /// # Errors
     ///

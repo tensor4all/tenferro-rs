@@ -38,3 +38,8 @@ tenferro_runtime::light_fallback_count
 # tenferro-ad's reachability tests (direct API, eager and trace reach one kernel).
 # See docs/design/nn-ops-speed.md.
 tenferro_cpu::cpu_activation_kernel_count
+# Owner: tenferro-tensor (implemented by tenferro-cpu). #3158 fused absolute-sum reduction
+# hook called from tenferro-linalg's matrix-norm composite across the crate boundary; the
+# default refuses with Unsupported so backends without the kernel keep the generic route.
+# See docs/design/api-and-convention-freeze.md.
+tenferro_tensor::backend::TensorReduction::reduce_abs_sum_read

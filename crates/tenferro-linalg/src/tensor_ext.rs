@@ -1267,6 +1267,21 @@ fn norm_over_axes<B: LinalgBackend + ?Sized>(
 /// `to_contiguous_read`, not `svd` (non-leading axes reach `transpose_read`
 /// instead). A borrowed route that the engine can take without that refusal is
 /// what the remaining work of #2636 item 1 is about.
+
+fn abs_sum_or_fallback<T>(
+    fused: tenferro_tensor::Result<T>,
+    fallback: impl FnOnce() -> tenferro_tensor::Result<T>,
+) -> tenferro_tensor::Result<T> {
+    match fused {
+        Ok(value) => Ok(value),
+        Err(tenferro_tensor::Error::Unsupported {
+            op: "reduce_abs_sum",
+            ..
+        }) => fallback(),
+        Err(error) => Err(error),
+    }
+}
+
 fn matrix_norm<B: LinalgBackend + ?Sized>(
     input: TensorRead<'_>,
     axes: &[usize],
@@ -1325,17 +1340,11 @@ fn matrix_norm<B: LinalgBackend + ?Sized>(
             staged = move_axes_to_front(input, axes, backend)?;
             TensorRead::from_tensor(&staged)
         };
-        let sums = match backend.reduce_abs_sum_read(source.clone(), &[axis]) {
-            Ok(sums) => sums,
-            Err(tenferro_tensor::Error::Unsupported {
-                op: "reduce_abs_sum",
-                ..
-            }) => {
+        let sums =
+            abs_sum_or_fallback(backend.reduce_abs_sum_read(source.clone(), &[axis]), || {
                 let abs = backend.abs_read(source)?;
-                reduce_sum(&abs, &[axis], backend)?
-            }
-            Err(error) => return Err(error),
-        };
+                reduce_sum(&abs, &[axis], backend)
+            })?;
         return if take_max {
             reduce_max(&sums, &[0], backend)
         } else {
@@ -1377,4 +1386,30 @@ fn move_axes_to_front<B: LinalgBackend + ?Sized>(
             .filter_map(|(axis, selected)| (!selected).then_some(axis)),
     );
     backend.transpose_read(input, &perm)
+}
+
+#[cfg(test)]
+mod abs_sum_fallback_tests {
+    use super::abs_sum_or_fallback;
+    use tenferro_tensor::Error;
+
+    #[test]
+    fn fallback_runs_only_for_the_fused_hook_refusal() {
+        let refused: tenferro_tensor::Result<u8> = Err(Error::unsupported(
+            "reduce_abs_sum",
+            "backend does not implement fused absolute-sum reduction",
+        ));
+        assert_eq!(abs_sum_or_fallback(refused, || Ok(7)).unwrap(), 7);
+
+        let unrelated: tenferro_tensor::Result<u8> =
+            Err(Error::unsupported("reduce_sum", "some other hook"));
+        let error = abs_sum_or_fallback(unrelated, || Ok(7)).unwrap_err();
+        assert!(matches!(
+            error,
+            Error::Unsupported {
+                op: "reduce_sum",
+                ..
+            }
+        ));
+    }
 }
