@@ -103,6 +103,18 @@ fn compiled_out_random_dtypes_name_the_missing_feature() {
         .unwrap_err();
     assert_names_feature(err, "rng_uniform", "dtype-f32");
 
+    // c32 is compiled out here too; its feature is checked before the (also compiled-out) i32
+    // key is read.
+    let err = engine
+        .rng_uniform_read(
+            TensorRead::from_tensor(&key),
+            RngAlgorithm::Philox4x32_10,
+            DType::C32,
+            &[8],
+        )
+        .unwrap_err();
+    assert_names_feature(err, "rng_uniform", "dtype-c32");
+
     // c64 is compiled out here too (this build keeps `dtype-f64` alone).
     let err = engine
         .rng_normal_read(
