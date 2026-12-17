@@ -351,6 +351,7 @@ mod fusible_runtime {
 
 #[cfg(feature = "autodiff")]
 mod autodiff_window;
+mod cpu_helpers;
 #[cfg(feature = "cuda")]
 mod cuda_window;
 
@@ -484,7 +485,11 @@ fn check_fusible_body(runtime: &Runtime, backend: &mut CpuEngine) -> Result<(), 
     Ok(())
 }
 
+#[path = "../../../../crates/tenferro-runtime/src/api_ops_example.rs"]
+mod registry;
+
 fn main() -> Result<(), Box<dyn StdError>> {
+    registry::main();
     let mut backend = CpuEngine::serial();
     let engine_id = tenferro_cpu::runtime_engine_id()?;
     let mut builder = Runtime::builder();
@@ -527,6 +532,7 @@ fn main() -> Result<(), Box<dyn StdError>> {
     assert_eq!(backend.buffer_pool_len(), retained_before + 1);
 
     check_fusible_body(&runtime, &mut backend)?;
+    cpu_helpers::check()?;
 
     #[cfg(feature = "autodiff")]
     autodiff_window::check()?;

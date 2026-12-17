@@ -31,6 +31,23 @@ mod tests;
 
 pub const LINALG_EXTENSION_FAMILY_ID: &str = "tenferro-linalg.linalg.v1";
 
+/// The typed error of a module this family could not build for an engine.
+///
+/// [`extension_module`] derives the module identity from
+/// [`LINALG_EXTENSION_FAMILY_ID`], so the only configuration failure is a
+/// malformed identity. The mapping sits next to the identity it validates
+/// rather than in each factory that builds a module.
+#[cfg(feature = "autodiff")]
+pub(crate) fn eager_runtime_config_error(
+    source: tenferro_runtime::RuntimeConfigError,
+) -> tenferro_ad::error::Error {
+    tenferro_ad::error::Error::runtime_state_source(
+        "tenferro_linalg::eager_extension_module",
+        tenferro_runtime::ErrorPhase::Execution,
+        source,
+    )
+}
+
 #[derive(Clone, Copy, Debug, PartialEq)]
 #[doc(hidden)]
 #[allow(dead_code)]

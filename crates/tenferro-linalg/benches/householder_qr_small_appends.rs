@@ -45,7 +45,7 @@ impl BenchDType {
 
 #[derive(Debug)]
 struct Config {
-    backend: &'static str,
+    backend: String,
     lane: Lane,
     dtype: BenchDType,
     rows: usize,
@@ -66,7 +66,7 @@ struct ThreadEnvironment {
 struct Record {
     schema: &'static str,
     git_commit: String,
-    backend: &'static str,
+    backend: String,
     lane: Lane,
     dtype: &'static str,
     gauge: &'static str,
@@ -86,6 +86,17 @@ struct Record {
     orthogonality_relative_error: f64,
 }
 
+/// The provider id the public CPU runtime registration reports.
+fn cpu_provider_id() -> String {
+    let engine = tenferro_cpu::CpuEngine::serial();
+    tenferro_cpu::runtime_engine_registration(&engine)
+        .expect("CPU runtime registration")
+        .provider_device_identity()
+        .provider_id()
+        .as_str()
+        .to_owned()
+}
+
 fn main() {
     let config = parse_args().unwrap_or_else(|error| panic!("{error}"));
     let (initial, blocks, accumulated) = generate_inputs(config.rows, config.dtype).unwrap();
@@ -97,7 +108,7 @@ fn main() {
     .unwrap_or_else(|error| panic!("benchmark failed: {error}"));
     let (reconstruction_relative_error, orthogonality_relative_error) =
         errors(&q, &r, &accumulated, config.dtype).unwrap();
-    let backend = config.backend;
+    let backend = config.backend.clone();
     let record = Record {
         schema: "tenferro.householder-qr-small-appends.v1",
         git_commit: config.git_commit.clone(),
@@ -147,7 +158,7 @@ fn parse_args() -> Result<Config, String> {
         match args[index].as_str() {
             "--backend" => {
                 backend = Some(match value.as_str() {
-                    "faer" => tenferro_cpu::cpu_provider_id(),
+                    "faer" => cpu_provider_id(),
                     _ => return Err(format!("unknown backend {value:?}")),
                 })
             }

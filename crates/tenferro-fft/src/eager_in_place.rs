@@ -3,8 +3,8 @@ use std::sync::Arc;
 use tenferro_ad::extension::{
     adopt_untracked_eager_value, prepare_eager_in_place_input, EagerExtensionBackendKind,
 };
-use tenferro_ad::{EagerTensor, IntoValueError};
-use tenferro_runtime::{Error, ErrorPhase, ExecutionEngine};
+use tenferro_ad::{EagerSession, EagerTensor, IntoValueError};
+use tenferro_runtime::{Error, ErrorPhase};
 use tenferro_tensor::{DType, TensorValue};
 
 /// Failure of a consuming eager FFT.
@@ -80,7 +80,7 @@ impl From<EagerFftInPlaceError> for Error {
 
 pub(crate) fn apply(
     input: EagerTensor,
-    engine: &mut dyn ExecutionEngine,
+    session: &mut EagerSession<'_>,
     op: &'static str,
     operation: FftOperation,
     axis: isize,
@@ -108,11 +108,11 @@ pub(crate) fn apply(
             ).into());
         }
         prepare_eager_in_place_input(
-            &mut *engine,
+            &mut *session,
             &input,
             crate::FFT_EXTENSION_FAMILY_ID,
             |target| {
-                if !matches!(target.backend_kind, EagerExtensionBackendKind::Cpu) {
+                if !matches!(target.backend_kind(), EagerExtensionBackendKind::Cpu) {
                     return Err(Error::runtime_state(
                         op,
                         ErrorPhase::Execution,
@@ -145,6 +145,7 @@ pub(crate) fn apply(
     };
     // The plans live in the engine's extension caches: take them for the call
     // and give them back whatever the outcome.
+    let engine = session.engine();
     let mut caches = engine.take_extension_caches();
     let outcome = tenferro_cpu::with_cpu_engine(&mut *engine, |cpu| {
         crate::cpu::execute_in_place(

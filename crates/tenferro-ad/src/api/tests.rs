@@ -39,7 +39,7 @@ fn eager_ad_rows_declare_their_session_signature() {
 #[test]
 fn exception_table_lists_exact_signatures() {
     let ids: Vec<&str> = API_EXCEPTIONS.iter().map(|e| e.id).collect();
-    assert_eq!(ids, ["E11", "E12", "E13"]);
+    assert_eq!(ids, ["E11", "E12", "E13", "E14"]);
     for exception in API_EXCEPTIONS {
         for symbol in exception.symbols {
             assert!(symbol.starts_with("pub fn tenferro_ad::"), "{symbol}");

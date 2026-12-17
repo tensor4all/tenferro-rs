@@ -28,10 +28,10 @@ use std::sync::Arc;
 
 use computegraph::types::{LocalValueId, OperationRole, ValueKey, ValueRef};
 use tenferro_ad::extension::ExtensionOp;
-use tenferro_ops::ad::PrimitiveRuleBuilder;
-use tenferro_ops::ad::{ADRuleError, ADRuleKind, ADRuleResult, PrimitiveTransposeInput};
-use tenferro_ops::std_tensor_op::StdTensorOp;
-use tenferro_ops::ShapeGuardContext;
+use tenferro_ad::extension::PrimitiveRuleBuilder;
+use tenferro_ad::extension::ShapeGuardContext;
+use tenferro_ad::extension::{ADRuleError, ADRuleKind, ADRuleResult, PrimitiveTransposeInput};
+use tenferro_runtime::StdTensorOp;
 
 use crate::extension::{LinalgExtensionOp, LinalgOp};
 #[cfg(test)]
@@ -421,8 +421,9 @@ mod tests {
     };
     use computegraph::graph::GraphBuilder;
     use std::collections::HashSet;
-    use tenferro_ops::input_key::TensorInputKey;
-    use tenferro_ops::{ShapeExtent, SymDim, TensorMeta};
+    use tenferro_ad::extension::TensorMeta;
+    use tenferro_runtime::TensorInputKey;
+    use tenferro_runtime::{ShapeExtent, SymDim};
     use tenferro_tensor::DType;
 
     /// Prepare and run `program` on a fresh serial CPU engine, returning owned outputs.
@@ -1298,8 +1299,8 @@ mod tests {
     #[test]
     fn triangular_solve_semantic_rules_execute_jvp_and_vjp_numerically() {
         use tenferro_ad::AdContext;
-        use tenferro_ops::dim_expr::DimExpr;
         use tenferro_runtime::program::{ProgramInputSpec, SemanticProgramBuilder};
+        use tenferro_runtime::DimExpr;
         use tenferro_runtime::GraphCompiler;
         use tenferro_tensor::Tensor;
 
@@ -1358,8 +1359,8 @@ mod tests {
     #[test]
     fn triangular_solve_semantic_vjp_reuses_imported_primal_solution() {
         use tenferro_ad::AdContext;
-        use tenferro_ops::dim_expr::DimExpr;
         use tenferro_runtime::program::{ProgramInputSpec, SemanticOpRef, SemanticProgramBuilder};
+        use tenferro_runtime::DimExpr;
 
         let mut builder = SemanticProgramBuilder::new();
         let matrix = builder
@@ -1415,8 +1416,8 @@ mod tests {
     #[test]
     fn eigh_values_semantic_rules_execute_jvp_and_vjp_numerically() {
         use tenferro_ad::AdContext;
-        use tenferro_ops::dim_expr::DimExpr;
         use tenferro_runtime::program::{ProgramInputSpec, SemanticProgramBuilder};
+        use tenferro_runtime::DimExpr;
         use tenferro_runtime::GraphCompiler;
         use tenferro_tensor::Tensor;
 
@@ -1493,8 +1494,8 @@ mod tests {
     #[test]
     fn supported_one_input_semantic_rules_execute_jvp_vjp_adjoint_parity() {
         use tenferro_ad::AdContext;
-        use tenferro_ops::dim_expr::DimExpr;
         use tenferro_runtime::program::{ProgramInputSpec, SemanticProgramBuilder};
+        use tenferro_runtime::DimExpr;
         use tenferro_runtime::GraphCompiler;
         use tenferro_tensor::Tensor;
 
@@ -1684,8 +1685,8 @@ mod tests {
     fn semantic_solve_rules_cover_flags_and_complex_adjoint_parity() {
         use num_complex::Complex64;
         use tenferro_ad::AdContext;
-        use tenferro_ops::dim_expr::DimExpr;
         use tenferro_runtime::program::{ProgramInputSpec, SemanticProgramBuilder};
+        use tenferro_runtime::DimExpr;
         use tenferro_runtime::GraphCompiler;
         use tenferro_tensor::Tensor;
 
@@ -1831,8 +1832,8 @@ mod tests {
     fn semantic_prepared_and_full_pivot_solve_execute_all_flags_with_adjoint_parity() {
         use num_complex::Complex64;
         use tenferro_ad::AdContext;
-        use tenferro_ops::dim_expr::DimExpr;
         use tenferro_runtime::program::{ProgramInputSpec, SemanticProgramBuilder};
+        use tenferro_runtime::DimExpr;
         use tenferro_runtime::GraphCompiler;
         use tenferro_tensor::Tensor;
 
@@ -2038,8 +2039,8 @@ mod tests {
     #[test]
     fn symbolic_rectangular_lu_qr_execute_tall_and_wide_semantic_adjoint_parity() {
         use tenferro_ad::AdContext;
-        use tenferro_ops::dim_expr::DimExpr;
         use tenferro_runtime::program::{ProgramInputSpec, SemanticProgramBuilder};
+        use tenferro_runtime::DimExpr;
         use tenferro_runtime::GraphCompiler;
         use tenferro_tensor::Tensor;
 
@@ -2226,8 +2227,8 @@ mod tests {
     #[test]
     fn semantic_svd_output_pruning_reduces_graph_and_retained_pool_allocation() {
         use tenferro_ad::AdContext;
-        use tenferro_ops::dim_expr::DimExpr;
         use tenferro_runtime::program::{ProgramInputSpec, SemanticProgramBuilder};
+        use tenferro_runtime::DimExpr;
 
         fn svd_source(values_only: bool) -> tenferro_runtime::program::FrozenProgram {
             let mut builder = SemanticProgramBuilder::new();
@@ -2315,8 +2316,8 @@ mod tests {
     fn semantic_rules_cover_every_one_input_linalg_manifest_route() {
         use crate::LinalgAdOpKind;
         use tenferro_ad::AdContext;
-        use tenferro_ops::dim_expr::DimExpr;
         use tenferro_runtime::program::{ProgramInputSpec, SemanticProgramBuilder};
+        use tenferro_runtime::DimExpr;
 
         let cases = [
             (
@@ -2454,8 +2455,8 @@ mod tests {
     #[test]
     fn semantic_rules_cover_every_solve_manifest_route() {
         use tenferro_ad::AdContext;
-        use tenferro_ops::dim_expr::DimExpr;
         use tenferro_runtime::program::{ProgramInputSpec, SemanticProgramBuilder};
+        use tenferro_runtime::DimExpr;
 
         let ad = AdContext::builder()
             .with_semantic_extension_rules(semantic_ad_rules().expect("linalg semantic AD rules"))
@@ -2561,8 +2562,8 @@ mod tests {
     #[test]
     fn semantic_decomposition_rules_preserve_symbolic_matrix_shapes() {
         use tenferro_ad::AdContext;
-        use tenferro_ops::dim_expr::DimExpr;
         use tenferro_runtime::program::{ProgramInputSpec, SemanticProgramBuilder};
+        use tenferro_runtime::DimExpr;
 
         let cases = [
             (LinalgOp::Cholesky, vec![true]),
@@ -2657,8 +2658,8 @@ mod tests {
     #[test]
     fn semantic_rectangular_rules_accept_distinct_symbolic_extents() {
         use tenferro_ad::AdContext;
-        use tenferro_ops::dim_expr::DimExpr;
         use tenferro_runtime::program::{ProgramInputSpec, SemanticProgramBuilder};
+        use tenferro_runtime::DimExpr;
 
         let cases = [
             (LinalgOp::Lu, vec![false, true, true, false]),
@@ -2728,8 +2729,8 @@ mod tests {
     #[test]
     fn symbolic_svd_semantic_derivatives_preserve_primal_output_and_input_metadata() {
         use tenferro_ad::AdContext;
-        use tenferro_ops::dim_expr::DimExpr;
         use tenferro_runtime::program::{ProgramInputSpec, SemanticProgramBuilder};
+        use tenferro_runtime::DimExpr;
 
         let mut builder = SemanticProgramBuilder::new();
         builder
