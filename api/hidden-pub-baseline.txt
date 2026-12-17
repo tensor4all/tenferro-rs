@@ -321,6 +321,7 @@ tenferro_tensor::backend::TensorDot::dot_general_with_conj_read
 tenferro_tensor::backend::TensorFusion::execute_broadcast_multiply
 tenferro_tensor::backend::TensorFusion::execute_broadcast_multiply_value
 tenferro_tensor::backend::TensorFusion::execute_elementwise_fusion
+tenferro_tensor::backend::TensorReduction::reduce_abs_sum_read
 tenferro_tensor::backend::TensorReduction::reduce_sum_squares_read
 tenferro_tensor::backend::dot_general_accum_via_temp
 tenferro_tensor::backend::dot_general_output_shape
