@@ -113,6 +113,31 @@ class BuildEnvGuardTests(unittest.TestCase):
                 self.assertIn(variable if variable in ("RUSTFLAGS", "CARGO_ENCODED_RUSTFLAGS")
                               else EFFECTIVE_ERROR, result.stdout)
 
+    def test_symlinked_root_uses_the_physical_ancestors(self):
+        """Cargo reads its config from the physical directory, so the guard must too."""
+
+        # The platform temp directory may itself sit behind a symlink; only the
+        # explicit link below should be resolved by the guard.
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp).resolve()
+            physical = base / "workspace"
+            project = physical / "project"
+            project.mkdir(parents=True)
+            config = physical / ".cargo" / "config.toml"
+            config.parent.mkdir()
+            config.write_text('[build]\nrustflags = ["-C", "target-cpu=native"]\n')
+            link = base / "link"
+            try:
+                link.symlink_to(project, target_is_directory=True)
+            except (OSError, NotImplementedError):
+                self.skipTest("this platform cannot create directory symlinks")
+            self.assertEqual(link.resolve(), project)
+            result = run_guard("--root", str(link))
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertEqual(result.stderr, "")
+        self.assertIn(EFFECTIVE_ERROR, result.stdout)
+        self.assertIn(str(config), result.stdout)
+
     def test_guard_checks_explicit_repo_root_from_outside_checkout(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp) / "checkout"
@@ -348,7 +373,8 @@ class EffectiveRustflagsTests(unittest.TestCase):
         from scripts.ci.check_build_env import isa_flag_errors
 
         with tempfile.TemporaryDirectory() as tmp:
-            root = Path(tmp)
+            # The guard reports physical paths, so compare against a resolved root.
+            root = Path(tmp).resolve()
             config = root / ".cargo" / "config.toml"
             nested = config.parent / "nested"
             nested.mkdir(parents=True)

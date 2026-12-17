@@ -155,22 +155,31 @@ def isa_flag_errors(
     """Reject an ISA override in effective Cargo rustflags or an unreadable config."""
 
     prefix = f"{lane}: " if lane else ""
-    base = Path(root).absolute()
+    # Cargo discovers its configuration from the physical working directory, so
+    # resolve symlinks and `..` before walking ancestors and probing there.
+    base = Path(root).resolve()
     try:
         # Validate config even when global flags override it.
-        candidates = [flags for path in _cargo_config_paths(base, env) for flags in _config_rustflags(path)]
+        candidates = [
+            (str(path), flags)
+            for path in _cargo_config_paths(base, env)
+            for flags in _config_rustflags(path)
+        ]
         for name in ("CARGO_ENCODED_RUSTFLAGS", "RUSTFLAGS"):
             if name in env:
                 if ISA_FLAG.search(env[name]):
                     return [f"{prefix}{name} contains target-cpu/target-feature; unset it"]
                 return []  # An explicitly empty environment override still wins.
         candidates.extend(
-            value for key, value in env.items()
+            (None, value) for key, value in env.items()
             if key == "CARGO_BUILD_RUSTFLAGS" or (key.startswith("CARGO_TARGET_") and key.endswith("_RUSTFLAGS"))
         )
-        if any(ISA_FLAG.search(flags) for flags in candidates):
+        origins = [origin for origin, flags in candidates if ISA_FLAG.search(flags)]
+        if origins:
             if any(ISA_FLAG.search(arg) for arg in _cargo_probe(base, env)):
-                return [f"{prefix}effective Cargo rustflags contain target-cpu/target-feature; "
+                source = next((origin for origin in origins if origin), None)
+                return [f"{prefix}effective Cargo rustflags contain target-cpu/target-feature"
+                        f"{' from ' + source if source else ''}; "
                         "remove the ISA override from the Cargo environment or configuration"]
     except ValueError as error:
         return [f"{prefix}{error}"]
