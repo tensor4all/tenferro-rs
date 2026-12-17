@@ -1091,6 +1091,97 @@ fn softmax_f32_matches_reference() {
     }
 }
 
+#[test]
+fn softmax_row_direct_and_untracked_eager_reach_kernel_and_vjp_matches_ad() {
+    use tenferro_cpu::cpu_softmax_row_kernel_count;
+    use tenferro_tensor::TensorRead;
+
+    let shape = [3_usize, 4];
+    let x_vals = vec![
+        0.5, -1.0, 2.0, 3.0, 0.0, -2.5, 1.5, 1.5, 7.0, -0.25, 4.0, 0.125,
+    ];
+    let dy_vals = vec![
+        1.0, -0.5, 0.25, -2.0, 0.75, 1.5, -1.0, 0.5, 0.125, -0.25, 2.0, -1.5,
+    ];
+    let mask_vals = vec![
+        true, false, true, true, true, false, false, true, true, true, true, false,
+    ];
+    let xt = t64(&shape, x_vals.clone());
+    let dyt = t64(&shape, dy_vals.clone());
+    let mt = Tensor::from_vec_col_major(shape.to_vec(), mask_vals).unwrap();
+    let mut engine = tenferro_cpu::CpuEngine::serial();
+
+    for axis in [0_usize, 1] {
+        for case in SOFTMAX_CASES {
+            let before_direct = cpu_softmax_row_kernel_count();
+            let y_direct = session_softmax(case, &xt, &mt, axis, &mut engine).unwrap();
+            assert_eq!(
+                cpu_softmax_row_kernel_count() - before_direct,
+                1,
+                "direct {case:?} axis={axis} must hit CPU SoftmaxRow"
+            );
+
+            let before_eager = cpu_softmax_row_kernel_count();
+            let y_eager = ctx()
+                .with_eager_session(&mut engine, |s| {
+                    let x = s.constant_from(xt.duplicate()?)?;
+                    let m = s.constant_from(mt.duplicate()?)?;
+                    eager_softmax(s, case, &x, &m, axis)
+                })
+                .unwrap();
+            assert_eq!(
+                cpu_softmax_row_kernel_count() - before_eager,
+                1,
+                "untracked eager {case:?} axis={axis} must hit CPU SoftmaxRow"
+            );
+            assert_eq!(data64(&y_direct), data64(&eager_value(&y_eager)));
+        }
+
+        // Verify `Engine::softmax_row_vjp_read` matches Eager AD for softmax and log_softmax.
+        for log in [false, true] {
+            let y_direct = engine
+                .softmax_row_read(TensorRead::from_tensor(&xt), None, axis, log)
+                .unwrap()
+                .unwrap();
+            let dx_kernel = engine
+                .softmax_row_vjp_read(
+                    TensorRead::from_tensor(&y_direct),
+                    TensorRead::from_tensor(&dyt),
+                    None,
+                    axis,
+                    log,
+                )
+                .unwrap()
+                .unwrap();
+
+            let xe = ctx().variable_from(xt.duplicate().unwrap()).unwrap();
+            let ct = ctx().constant_from(dyt.duplicate().unwrap()).unwrap();
+            let ye = ctx()
+                .with_eager_session(&mut engine, |s| {
+                    if log {
+                        s.log_softmax(&xe, axis as isize)
+                    } else {
+                        s.softmax(&xe, axis as isize)
+                    }
+                })
+                .unwrap();
+            let dx_ad = ctx()
+                .with_eager_session(&mut engine, |s| {
+                    let g = s.vjp(&ye, &xe, &ct)?;
+                    s.duplicate_value(&g)
+                })
+                .unwrap();
+            assert_close(
+                &data64(&dx_kernel),
+                &data64(&dx_ad),
+                1e-13,
+                1e-15,
+                &format!("vjp parity axis={axis} log={log}"),
+            );
+        }
+    }
+}
+
 // ---------------------------------------------------------------------------
 // layer_norm / rms_norm
 // ---------------------------------------------------------------------------

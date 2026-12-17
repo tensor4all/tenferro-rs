@@ -53,11 +53,7 @@ fn ref_forward_nd(
                     v
                 };
             }
-            let safe_max = if max.is_nan() {
-                max
-            } else {
-                max.max(f64::MIN)
-            };
+            let safe_max = if max.is_nan() { max } else { max.max(f64::MIN) };
             let mut sum = 0.0;
             for j in 0..axis_len {
                 let v = if mask.is_none_or(|m| m[idx(j)]) {
@@ -412,8 +408,8 @@ fn softmax_row_exact_small_inputs_forward_and_backward() {
     // Trailing axis (axis = 1) on 2x2 col-major [[1.0, 1.0], [0.0, -inf]]:
     // col-major storage: [(0,0)=1.0, (1,0)=0.0, (0,1)=1.0, (1,1)=-inf]
     // row 0 = [1.0, 1.0] -> [0.5, 0.5]; row 1 = [0.0, -inf] -> [1.0, 0.0]
-    let mat = Tensor::from_vec_col_major(vec![2, 2], vec![1.0_f64, 0.0, 1.0, f64::NEG_INFINITY])
-        .unwrap();
+    let mat =
+        Tensor::from_vec_col_major(vec![2, 2], vec![1.0_f64, 0.0, 1.0, f64::NEG_INFINITY]).unwrap();
     let mat_y = engine
         .softmax_row_read(TensorRead::from_tensor(&mat), None, 1, false)
         .unwrap()
@@ -447,7 +443,10 @@ fn softmax_row_any_axis_all_variants_and_broadcast_masks_match_oracle() {
     // Mixed broadcast mask [2, 1, 4, 1] exercises `MaskMap::Table` on inner/outer groups.
     let mask_cases: Vec<(Vec<usize>, Vec<bool>)> = vec![
         (shape.to_vec(), (0..n).map(|i| i % 5 != 0).collect()),
-        (vec![2, 1, 4, 1], vec![true, false, true, true, false, true, true, false]),
+        (
+            vec![2, 1, 4, 1],
+            vec![true, false, true, true, false, true, true, false],
+        ),
         (vec![1, 2], vec![true, false]),
     ];
 
@@ -467,7 +466,10 @@ fn softmax_row_any_axis_all_variants_and_broadcast_masks_match_oracle() {
                 .unwrap()
                 .unwrap();
             for (g, w) in got_y64.as_slice::<f64>().unwrap().iter().zip(&ref_y) {
-                assert!((g - w).abs() < 1e-13, "f64 axis={axis} log={log}: {g} vs {w}");
+                assert!(
+                    (g - w).abs() < 1e-13,
+                    "f64 axis={axis} log={log}: {g} vs {w}"
+                );
             }
             let got_dx64 = engine
                 .softmax_row_vjp_read(
@@ -578,28 +580,32 @@ fn softmax_row_handles_non_contiguous_inputs_and_masks() {
     let base = Tensor::from_vec_col_major(vec![4, 5], base_data).unwrap();
     let mask_base =
         Tensor::from_vec_col_major(vec![4, 5], (0..20).map(|i| i % 3 != 0).collect()).unwrap();
-    let dy_base =
-        Tensor::from_vec_col_major(vec![4, 5], (0..20).map(|i| (i as f64) * 0.1 - 1.0).collect())
-            .unwrap();
+    let dy_base = Tensor::from_vec_col_major(
+        vec![4, 5],
+        (0..20).map(|i| (i as f64) * 0.1 - 1.0).collect(),
+    )
+    .unwrap();
 
     // 1. Transposed view (non-compact strides [4, 1]).
     let TensorView::F64(typed_base) = TensorRead::from_tensor(&base).tensor_view().unwrap() else {
         panic!("expected f64 view");
     };
-    let x_t = TensorView::F64(typed_base.transpose_view(&[1, 0]).unwrap());
+    let x_t = TensorView::F64(typed_base.transpose_view([1, 0]).unwrap());
     assert!(
-        TensorRead::from_view(x_t.clone()).as_slice::<f64>().is_err(),
+        TensorRead::from_view(x_t.clone())
+            .as_slice::<f64>()
+            .is_err(),
         "transposed view is non-contiguous"
     );
     let TensorView::Bool(typed_mask) = TensorRead::from_tensor(&mask_base).tensor_view().unwrap()
     else {
         panic!("expected bool view");
     };
-    let m_t = TensorView::Bool(typed_mask.transpose_view(&[1, 0]).unwrap());
+    let m_t = TensorView::Bool(typed_mask.transpose_view([1, 0]).unwrap());
     let TensorView::F64(typed_dy) = TensorRead::from_tensor(&dy_base).tensor_view().unwrap() else {
         panic!("expected f64 view");
     };
-    let dy_t = TensorView::F64(typed_dy.transpose_view(&[1, 0]).unwrap());
+    let dy_t = TensorView::F64(typed_dy.transpose_view([1, 0]).unwrap());
 
     let x_t_compact = engine
         .transpose_read(TensorRead::from_tensor(&base), &[1, 0])
@@ -631,7 +637,10 @@ fn softmax_row_handles_non_contiguous_inputs_and_masks() {
                 )
                 .unwrap()
                 .unwrap();
-            assert_eq!(y_view.as_slice::<f64>().unwrap(), y_ref.as_slice::<f64>().unwrap());
+            assert_eq!(
+                y_view.as_slice::<f64>().unwrap(),
+                y_ref.as_slice::<f64>().unwrap()
+            );
 
             let dx_view = engine
                 .softmax_row_vjp_read(
@@ -668,7 +677,9 @@ fn softmax_row_handles_non_contiguous_inputs_and_masks() {
         ])
         .unwrap();
     let sliced = TensorView::F64(typed_sliced.clone());
-    assert!(TensorRead::from_view(sliced.clone()).as_slice::<f64>().is_err());
+    assert!(TensorRead::from_view(sliced.clone())
+        .as_slice::<f64>()
+        .is_err());
     let mut sliced_vec = Vec::new();
     for col in 0..3 {
         for row in 0..2 {
@@ -684,7 +695,10 @@ fn softmax_row_handles_non_contiguous_inputs_and_masks() {
         .softmax_row_read(TensorRead::from_tensor(&sliced_compact), None, 1, true)
         .unwrap()
         .unwrap();
-    assert_eq!(y_s.as_slice::<f64>().unwrap(), y_sc.as_slice::<f64>().unwrap());
+    assert_eq!(
+        y_s.as_slice::<f64>().unwrap(),
+        y_sc.as_slice::<f64>().unwrap()
+    );
 }
 
 #[test]
@@ -788,7 +802,10 @@ fn softmax_row_long_row_policy_is_accurate_and_thread_count_invariant() {
         .softmax_row_read(TensorRead::from_tensor(&xt_t), None, 1, false)
         .unwrap()
         .unwrap();
-    assert_eq!(yt1.as_slice::<f64>().unwrap(), yt4.as_slice::<f64>().unwrap());
+    assert_eq!(
+        yt1.as_slice::<f64>().unwrap(),
+        yt4.as_slice::<f64>().unwrap()
+    );
     let ref_yt = ref_forward_nd(&shape_t, 1, &x_t, None, false);
     for (g, w) in yt1.as_slice::<f64>().unwrap().iter().zip(&ref_yt) {
         assert!((g - w).abs() < 1e-12, "long tiled fwd: {g} vs {w}");

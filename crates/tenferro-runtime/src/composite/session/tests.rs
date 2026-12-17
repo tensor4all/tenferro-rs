@@ -124,3 +124,57 @@ fn results_that_are_inputs_or_views_are_returned_as_contiguous_tensors() {
     .unwrap();
     assert_eq!(values(&viewed), vec![2.0, 4.0, 6.0, 8.0]);
 }
+
+#[test]
+fn softmax_composite_fallback_broadcasts_as_a_view() {
+    use super::{set_broadcast_route_observation, take_broadcast_routes, BroadcastRoute};
+
+    let x = Tensor::from_vec_col_major(
+        vec![2, 4, 2],
+        (0..16).map(|index| index as f32 * 0.5 - 3.0).collect(),
+    )
+    .unwrap();
+    let mask = Tensor::from_vec_col_major(vec![1, 2], vec![true, false]).unwrap();
+    let mut engine = CpuEngine::serial();
+
+    set_broadcast_route_observation(true);
+    let y = run_session_composite(&mut engine, |ops| {
+        let input = SessionValue::borrowed(TensorRead::from_tensor(&x));
+        crate::composite::softmax(ops, &input, 1)
+    })
+    .unwrap();
+    let softmax_routes = take_broadcast_routes();
+    let masked = run_session_composite(&mut engine, |ops| {
+        let input = SessionValue::borrowed(TensorRead::from_tensor(&x));
+        let mask_v = SessionValue::borrowed(TensorRead::from_tensor(&mask));
+        crate::composite::masked_softmax(ops, &input, &mask_v, 1)
+    })
+    .unwrap();
+    let masked_routes = take_broadcast_routes();
+    set_broadcast_route_observation(false);
+
+    assert_eq!(y.shape(), &[2, 4, 2]);
+    assert_eq!(masked.shape(), &[2, 4, 2]);
+    assert!(
+        !softmax_routes.is_empty(),
+        "the softmax composite broadcasts the reduced maximum and ratio back"
+    );
+    assert!(
+        softmax_routes
+            .iter()
+            .all(|route| *route == BroadcastRoute::View),
+        "every softmax composite broadcast must be a metadata view, got {softmax_routes:?}"
+    );
+    assert_eq!(
+        masked_routes
+            .iter()
+            .filter(|route| **route == BroadcastRoute::Materializing)
+            .count(),
+        1,
+        "the mask broadcast is the one materializing route, got {masked_routes:?}"
+    );
+    assert!(
+        masked_routes.contains(&BroadcastRoute::View),
+        "the masked form still takes the view route for its reduced operands"
+    );
+}
