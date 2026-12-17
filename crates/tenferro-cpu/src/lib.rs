@@ -135,6 +135,26 @@ pub fn cpu_activation_kernel_count() -> u64 {
     activation::activation_kernel_entry_count()
 }
 
+thread_local! {
+    /// `SoftmaxRow` kernel entries on this thread (test and benchmark instrumentation).
+    static SOFTMAX_ROW_KERNEL_ENTRIES: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
+/// Record one entry of the CPU `SoftmaxRow` kernel on the calling thread.
+#[cfg(feature = "nn")]
+pub(crate) fn count_softmax_row_kernel_entry() {
+    SOFTMAX_ROW_KERNEL_ENTRIES.with(|count| count.set(count.get() + 1));
+}
+
+/// Entries of the CPU `SoftmaxRow` kernel (`Engine::softmax_row_read` and
+/// `Engine::softmax_row_vjp_read`) on the current thread. Test instrumentation for
+/// reachability checks of tenferro-rs#3138; not stable API.
+#[doc(hidden)]
+#[must_use]
+pub fn cpu_softmax_row_kernel_count() -> u64 {
+    SOFTMAX_ROW_KERNEL_ENTRIES.with(std::cell::Cell::get)
+}
+
 /// CPU destination-layout injectivity validation passes performed on the
 /// current thread. Test and benchmark instrumentation (tenferro-rs#2874 stage 3);
 /// not stable API.

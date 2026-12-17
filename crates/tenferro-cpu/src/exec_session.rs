@@ -1393,6 +1393,58 @@ impl Engine for CpuEngine {
         }
     }
 
+    fn softmax_row_read(
+        &mut self,
+        input: TensorRead<'_>,
+        mask: Option<TensorRead<'_>>,
+        axis: usize,
+        log: bool,
+    ) -> crate::Result<Option<Tensor>> {
+        crate::blas1::validate_cpu_read("softmax_row", &input)?;
+        if let Some(ref m) = mask {
+            crate::blas1::validate_cpu_read("softmax_row", m)?;
+        }
+        #[cfg(feature = "nn")]
+        {
+            self.run_native_with_exec(|exec, buffers| {
+                softmax::softmax_row_read_with_pool(buffers, input, mask, axis, log, exec)
+            })
+        }
+        #[cfg(not(feature = "nn"))]
+        {
+            let _ = (input, mask, axis, log);
+            Ok(None)
+        }
+    }
+
+    fn softmax_row_vjp_read(
+        &mut self,
+        output: TensorRead<'_>,
+        cotangent: TensorRead<'_>,
+        mask: Option<TensorRead<'_>>,
+        axis: usize,
+        log: bool,
+    ) -> crate::Result<Option<Tensor>> {
+        crate::blas1::validate_cpu_read("softmax_row_vjp", &output)?;
+        crate::blas1::validate_cpu_read("softmax_row_vjp", &cotangent)?;
+        if let Some(ref m) = mask {
+            crate::blas1::validate_cpu_read("softmax_row_vjp", m)?;
+        }
+        #[cfg(feature = "nn")]
+        {
+            self.run_native_with_exec(|exec, buffers| {
+                softmax::softmax_row_vjp_read_with_pool(
+                    buffers, output, cotangent, mask, axis, log, exec,
+                )
+            })
+        }
+        #[cfg(not(feature = "nn"))]
+        {
+            let _ = (output, cotangent, mask, axis, log);
+            Ok(None)
+        }
+    }
+
     fn axpby_read_into_accum(
         &mut self,
         alpha: ContractionScalar,

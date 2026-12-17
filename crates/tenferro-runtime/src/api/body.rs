@@ -278,6 +278,9 @@ activation! {
 }
 
 pub(crate) fn softmax(a: R<'_>, axis: usize, e: &mut dyn Engine) -> Result<Tensor> {
+    if let Some(out) = e.softmax_row_read(a.clone(), None, axis, false)? {
+        return Ok(out);
+    }
     if let Some(out) = e.softmax_read(a.clone(), axis)? {
         return Ok(out);
     }
@@ -285,6 +288,9 @@ pub(crate) fn softmax(a: R<'_>, axis: usize, e: &mut dyn Engine) -> Result<Tenso
 }
 
 pub(crate) fn log_softmax(a: R<'_>, axis: usize, e: &mut dyn Engine) -> Result<Tensor> {
+    if let Some(out) = e.softmax_row_read(a.clone(), None, axis, true)? {
+        return Ok(out);
+    }
     run_session_composite(e, |ops| composite::log_softmax(ops, &input(a), axis))
 }
 
@@ -294,6 +300,9 @@ pub(crate) fn masked_softmax(
     axis: usize,
     e: &mut dyn Engine,
 ) -> Result<Tensor> {
+    if let Some(out) = e.softmax_row_read(a.clone(), Some(mask.clone()), axis, false)? {
+        return Ok(out);
+    }
     let mask = input(mask);
     run_session_composite(e, |ops| {
         composite::masked_softmax(ops, &input(a), &mask, axis)
@@ -306,6 +315,9 @@ pub(crate) fn masked_log_softmax(
     axis: usize,
     e: &mut dyn Engine,
 ) -> Result<Tensor> {
+    if let Some(out) = e.softmax_row_read(a.clone(), Some(mask.clone()), axis, true)? {
+        return Ok(out);
+    }
     let mask = input(mask);
     run_session_composite(e, |ops| {
         composite::masked_log_softmax(ops, &input(a), &mask, axis)

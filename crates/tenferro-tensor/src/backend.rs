@@ -4137,6 +4137,53 @@ pub trait Engine: TensorBackendOps + SessionCachedDot + TensorDeviceTransfer {
         Ok(None)
     }
 
+    /// Fused real-float `SoftmaxRow` forward over any `axis` (`log` and optional `Bool` `mask`).
+    ///
+    /// Optional backend execution hook for the #3138 `SoftmaxRow` family. Returning
+    /// `Ok(None)` declines the fast path so callers keep the shared composite route.
+    ///
+    /// # Errors
+    ///
+    /// Returns a typed validation error for an invalid axis or mask, a runtime-state
+    /// error when storage cannot be read, or a backend kernel error.
+    #[doc(hidden)]
+    fn softmax_row_read(
+        &mut self,
+        input: TensorRead<'_>,
+        mask: Option<TensorRead<'_>>,
+        axis: usize,
+        log: bool,
+    ) -> crate::Result<Option<Tensor>> {
+        let _ = (input, mask, axis, log);
+        Ok(None)
+    }
+
+    /// Fused real-float `SoftmaxRow` backward (VJP) over any `axis` (`log` and optional `Bool` `mask`).
+    ///
+    /// Evaluates the closed-form VJP from forward `output` (`y`) and `cotangent` (`dy`):
+    /// - `log == false`: `dx = y * (dy - sum_axis(y * dy))`
+    /// - `log == true`: `dx = dy - exp(y) * sum_axis(dy)`
+    ///
+    /// When `mask` is present, the reduction runs over unmasked entries only and masked
+    /// entries receive exact `0.0`. Returning `Ok(None)` declines the fast path.
+    ///
+    /// # Errors
+    ///
+    /// Returns a typed validation error for an invalid axis, shape/dtype mismatch, or
+    /// invalid mask, a runtime-state error when storage cannot be read, or a backend error.
+    #[doc(hidden)]
+    fn softmax_row_vjp_read(
+        &mut self,
+        output: TensorRead<'_>,
+        cotangent: TensorRead<'_>,
+        mask: Option<TensorRead<'_>>,
+        axis: usize,
+        log: bool,
+    ) -> crate::Result<Option<Tensor>> {
+        let _ = (output, cotangent, mask, axis, log);
+        Ok(None)
+    }
+
     /// Elementwise `op` between `tensor` and a host `scalar` broadcast to the tensor's shape.
     ///
     /// `side` says which operand the scalar is. The scalar must have the tensor's

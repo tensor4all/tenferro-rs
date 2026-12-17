@@ -43,3 +43,9 @@ tenferro_cpu::cpu_activation_kernel_count
 # default refuses with Unsupported so backends without the kernel keep the generic route.
 # See docs/design/api-and-convention-freeze.md.
 tenferro_tensor::backend::TensorReduction::reduce_abs_sum_read
+# Owner: tenferro-tensor, tenferro-cpu. #3138 M2 increment 1 `SoftmaxRow` forward/VJP engine
+# hooks and thread-local reachability counter consumed by tenferro-runtime and tenferro-ad.
+# See docs/design/nn-ops-speed.md.
+tenferro_tensor::backend::Engine::softmax_row_read
+tenferro_tensor::backend::Engine::softmax_row_vjp_read
+tenferro_cpu::cpu_softmax_row_kernel_count
