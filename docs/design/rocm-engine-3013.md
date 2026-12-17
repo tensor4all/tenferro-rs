@@ -21,9 +21,13 @@ recommendation.
   device targeted now. FFT is **rocFFT called directly**, with plan reuse in the engine
   and normalisation on device. Linalg is the `tlinalg-gpu` `rocm` provider
   (rocSOLVER directly; hipSOLVER only if a gap forces it) on device buffers.
-- **Out of scope.** hipFFT; loading hipTensor in any form (so the "decide before load"
-  gfx gate and its child-process probe are deferred with it); a separate CDNA route;
-  AD and fusion parity (M6 of #2489).
+- **Out of scope.** These exclusions are the accepted scope of #3013 (owner
+  decisions, not reopened): hipFFT — ROCm is the only target, so calling rocFFT
+  directly gives plan reuse and avoids loading a second shim; loading hipTensor in any
+  form (so the "decide before load" gfx gate and its child-process probe are deferred
+  with it); a separate CDNA route — the only AMD device lane today is the RDNA gfx1150
+  runner (§2), so CDNA is deferred with the wave64 work (§5.1, Q7); AD and fusion
+  parity (M6 of #2489).
 - **Coexistence (M0 of #2489).** `cuda` and `rocm` are additive Cargo features; a
   feature never disables or reroutes another, and nothing selects a vendor through
   `cfg(not(...))`. Which vendor serves a tensor is a property of where the tensor lives,
@@ -140,8 +144,10 @@ tensor op (tenferro-einsum / -linalg / -fft / core semantic ops)
 - **Vendor seam.** `RocmEngine::with_raw(op, closure)` lends a `rocm::raw::Session` with
   the runtime's stream, validated tensor spans and scratch. `tenferro-linalg` and
   `tenferro-fft` reach the engine through it, never through a runtime of their own,
-  the same contract as `cuda::raw::with_cuda_engine` (gpu-backend-design.md,
-  "Operation-Crate Interop Boundary").
+  the same contract as `CudaEngine::with_raw` (gpu-backend-design.md,
+  "Operation-Crate Interop Boundary"). `cuda::raw::with_cuda_engine` is the separate
+  helper that downcasts an engine behind `&mut dyn Engine` to a concrete `CudaEngine`;
+  the ROCm counterpart downcasts to `RocmEngine` and then opens `with_raw`.
 - **Prepared runtime.** `rocm/runtime_adapter.rs` registers the engine with
   `tenferro-runtime` like `cuda_runtime_engine_registration`, with
   `DeviceKind::Gpu(GpuBackendKind::Rocm)` placement and a ROCm hardware class, so a
@@ -234,8 +240,10 @@ counters must not move during einsum, linalg or FFT calls (§8).
 **Shared, with a gate change only** (this is the whole of the CUDA-side diff the
 implementation may make): `src/event_domain_admission.rs` and `src/event_retirement.rs`
 contain no CUDA type; their `#[cfg(feature = "cuda")]` in `lib.rs` widens to
-`#[cfg(any(feature = "cuda", feature = "rocm"))]`, and `gpu` stays
-`cfg(any(feature = "cuda", feature = "metal", feature = "rocm"))`.
+`#[cfg(any(feature = "cuda", feature = "rocm"))]`, and the `gpu` gate (`pub mod gpu`
+and the `tenferro_tensor::*` import, at this head
+`#[cfg(any(feature = "cuda", feature = "metal"))]`) widens to
+`#[cfg(any(feature = "cuda", feature = "metal", feature = "rocm"))]`.
 
 **Extracted when the second user appears** (rule of two, not up front):
 
@@ -282,12 +290,19 @@ updated by the slice that adds the feature.
   M3/M4);
 - device-free unit tests: contraction lowering plans, capability table rendering,
   error mapping, discovery against a fake probe, refusal of a foreign-vendor tensor;
-- device tests are `#[ignore]` and self-selecting: without a device they return early;
-  a broken install fails instead of skipping (§9).
+- device tests are `#[ignore]` in the GPU-less lanes; a broken install fails instead
+  of skipping (§9). On a device lane a missing device must also fail the run rather
+  than let the tests return early: the `rocm-device` profile sets
+  `TENFERRO_REQUIRE_ROCM=1` (Q5) or checks the same condition in the recorder, so a
+  run in which the tests return early without a usable device exits non-zero.
 
 **Tests on the AMD device** (`CI_rocm.yml`, profile `rocm-device`, gfx1150 runner,
-`workflow_dispatch`): the ignored tests of `tenferro-gpu`, `tenferro-einsum`,
-`tenferro-fft` and `tenferro-linalg` with `rocm`, checked against
+`workflow_dispatch`): at this head `rocm-device` runs only the `tenferro-linalg`
+host-slice integration tests (`tests/rocm_fft.rs`, `tests/rocm_contract.rs`). Each
+implementation slice extends the `run_profile.py` `rocm-device` command to the
+affected crates' ignored device tests with the `rocm` features they need, with the
+require-device guard above. The ignored tests of `tenferro-gpu`, `tenferro-einsum`,
+`tenferro-fft` and `tenferro-linalg` with `rocm` are checked against
 
 - the host-slice entries of #2847/#2849, which stay as the tensor-free oracle until the
   engine replaces them, and the CPU route, in f32/f64/c32/c64;
@@ -304,6 +319,12 @@ relying on it.
 **Classification.** A change under `src/rocm/`, `tenferro-fft/src/rocm/` or
 `tenferro-linalg/src/gpu/rocm/` is not CUDA-touching and does not need the A100 gate.
 A change to the shared files of §7 is CUDA-touching and keeps the A100 gate.
+`scripts/ci/change_policy.py` does not implement this today: any unrecognised path,
+including a `src/rocm/` file, goes through `_full_policy` with `run_gpu = true`. The
+slice that first introduces a ROCm prefix adds explicit path classification and unit
+tests to `change_policy.py` so that prefix does not reserve the A100 pod while the
+shared files still do; the same slice extends the `run_profile.py` `rocm-device`
+entry to the new crate's device tests.
 
 ## 9. Behaviour when ROCm is absent or broken
 
@@ -353,16 +374,30 @@ Each slice is one PR, merges only with its device evidence (Q10), and starts aft
 is answered:
 
 1. **Skeleton.** Feature, dependencies, `mod.rs`, `device.rs`, `identity.rs`,
-   `runtime.rs`, `storage.rs`, `transfer.rs`, `error.rs`, `capability.rs`,
-   `runtime_adapter.rs`, `event_domain.rs`; §7's gate change; §9's table as tests.
+   `engine.rs` (engine registration and transfer need it), `runtime.rs`, `storage.rs`,
+   `transfer.rs`, `error.rs`, `capability.rs`, `runtime_adapter.rs`,
+   `event_domain.rs`; §7's gate change; §9's table as tests; `change_policy.py` ROCm
+   path classification with tests; `run_profile.py` GPU-less `rocm` feature entries
+   and the `rocm-device` require-device guard. Device checks: engine open/close,
+   transfer round-trip and the refusal cases on the device lane.
 2. **HIP catalogue.** `dispatch.rs`, `launch.rs`, `structural.rs`: movement/permute,
-   elementwise, reductions, gather/scatter, linalg auxiliaries; artifact cache.
+   elementwise, reductions, gather/scatter, linalg auxiliaries; artifact cache. Device
+   checks: compile through hiprtc and run each catalogue family on the device for its
+   gfx target and wave size, including artifact-cache reuse; extend `rocm-device` to
+   `tenferro-gpu`'s ignored tests and classify `crates/tenferro-gpu/src/rocm/`.
 3. **Einsum.** `vendor.rs`, `contract.rs`, the shared lowering plan, `tenferro-einsum`
-   routing; parity against #2847 and CPU, residency check.
+   routing; parity against #2847 and CPU, residency check on the device; extend
+   `rocm-device` and classifier coverage for the einsum ROCm paths.
 4. **Linalg.** `raw.rs` session users in `tenferro-linalg/src/gpu/rocm/`; supported-op
-   list and capability rows.
-5. **FFT.** `tenferro-fft/src/rocm/`, rocFFT table upstream, engine plan cache,
-   device normalisation; parity against #2849 and CPU.
+   list and capability rows. Device checks: each supported op against the CUDA
+   provider/CPU with the same error contract and residency; extend `rocm-device` and
+   classify `crates/tenferro-linalg/src/gpu/rocm/`.
+5. **FFT.** Prerequisite: the rocFFT table upstream in `t4a-hip-sys` (a
+   `t4a-gpu-backend` change, published or pinned per Q1), because §5.4 places the table
+   there rather than in a tenferro loader; this slice does not start before it lands.
+   Then `tenferro-fft/src/rocm/`, engine plan cache, device normalisation; parity
+   against #2849 and CPU; extend `rocm-device` and classify
+   `crates/tenferro-fft/src/rocm/`.
 6. **Documentation.** Move the implemented parts into gpu-backend-design.md, the guide
    and REPOSITORY_RULES.md; record route and coverage from a device run. No hipTensor
    or CDNA result is claimed.
