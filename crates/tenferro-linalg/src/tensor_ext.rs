@@ -1241,6 +1241,20 @@ fn norm_over_axes<B: LinalgBackend + ?Sized>(
     }
 }
 
+fn abs_sum_or_fallback<T>(
+    fused: tenferro_tensor::Result<T>,
+    fallback: impl FnOnce() -> tenferro_tensor::Result<T>,
+) -> tenferro_tensor::Result<T> {
+    match fused {
+        Ok(value) => Ok(value),
+        Err(tenferro_tensor::Error::Unsupported {
+            op: "reduce_abs_sum",
+            ..
+        }) => fallback(),
+        Err(error) => Err(error),
+    }
+}
+
 /// Matrix norm over two reduction axes.
 ///
 /// `ord = 2` (largest singular value) and `ord = -2` (smallest singular value)
@@ -1267,21 +1281,6 @@ fn norm_over_axes<B: LinalgBackend + ?Sized>(
 /// `to_contiguous_read`, not `svd` (non-leading axes reach `transpose_read`
 /// instead). A borrowed route that the engine can take without that refusal is
 /// what the remaining work of #2636 item 1 is about.
-
-fn abs_sum_or_fallback<T>(
-    fused: tenferro_tensor::Result<T>,
-    fallback: impl FnOnce() -> tenferro_tensor::Result<T>,
-) -> tenferro_tensor::Result<T> {
-    match fused {
-        Ok(value) => Ok(value),
-        Err(tenferro_tensor::Error::Unsupported {
-            op: "reduce_abs_sum",
-            ..
-        }) => fallback(),
-        Err(error) => Err(error),
-    }
-}
-
 fn matrix_norm<B: LinalgBackend + ?Sized>(
     input: TensorRead<'_>,
     axes: &[usize],
