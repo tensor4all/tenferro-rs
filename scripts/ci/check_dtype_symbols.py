@@ -32,8 +32,12 @@ PROBE = ROOT / "scripts" / "size-probe"
 F32 = re.compile(r"(?:<f32>|Complex<f32>|<f32,|,\s*f32>|Complex32)")
 TENFERRO = re.compile(r"tenferro_(?:cpu|cpu_basic|cpu_fused|internal_cpu_kernels|linalg|einsum|fft)")
 STRIDED = re.compile(r"(?:strided_(?:basic|kernel|fused|perm|nn)|tcontract_\w+|tcontract::)")
+# Ownership is decided from the outermost path only: the leading crate/impl path must be a
+# strided-* or tcontract-* item. An external generic that merely mentions one as a type
+# argument (e.g. `core::ptr::drop_in_place<<Foo as tcontract_kernel::Trait<f32>>::Assoc>`)
+# is not owned by those crates.
 OWNED = re.compile(r"^(?:<)*(?:strided_(?:basic|kernel|fused|perm|nn)|tcontract_\w+|tcontract)::"
-                   r"|<[^<>]*\bas (?:strided_|tcontract)")
+                   r"|^<[^<>]*\bas (?:strided_|tcontract)")
 
 
 def build(features: str, target_dir: Path) -> Path:
