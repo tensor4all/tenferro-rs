@@ -51,8 +51,9 @@ Owned count over the stack:
 | #3069 | 0.18.0 / 0.18.0 | 3 (all `tcontract_kernel::select::registry`) | 33 | Apple M1 |
 | with tcontract-rs#255 patched in | 0.18.0 / unreleased | 0 | 5 | Apple M1 |
 | `52861eea99e5` + this change | 0.18.0 / 0.18.1 | **0** | 5 | mac-w9, macOS arm64, rustc 1.100.0 |
+| `52861eea99e5` + this change | 0.18.0 / 0.18.1 | **0** | 6 | minisforum, Linux x86_64, rustc 1.100.0 |
 
-The five remaining are std / alloc generics over tcontract types (for example
+The remaining symbols are std / alloc generics over tcontract types (for example
 `Vec<&KernelFamily<f32>>::from_iter`), not kernels of a dtype this build excludes. On the same run
 the tenferro f64/c64-only probe counted 0 of its own f32 symbols (`52861eea9` alone had 14, all
 `tenferro_cpu::random` arms that #3205 left ungated), and the `full` control build had 2019
@@ -89,6 +90,34 @@ reduced, -320 B full) is linker/codegen noise because the strided/tcontract dtyp
 already in the published crates adopted at `52861eea99e5`, and this branch only adds the scan,
 the random-arm gating and this record.
 
-**Not measured here:** the Linux x86_64 ELF size row and Linux owned-symbol count. mac-w9 is
-arm64-only macOS; producing that row needs a Linux x86_64 host (evo2 or minisforum) running the
-same probe builds and `size` on the `.so` / `nm` on the ELF library.
+### Phase 2 probe sizes on Linux x86_64 (#2910)
+
+- Host: minisforum worker slot, Intel Core i9-13900HX, Linux x86_64 (ELF), rustc 1.100.0.
+- Profile: stock `release`, no LTO, `RUSTFLAGS` / `CARGO_ENCODED_RUSTFLAGS` unset, `CARGO_BUILD_JOBS=4`.
+- Probe: `scripts/size-probe`, config `--no-default-features --features linalg,dtype-f64,dtype-c64`
+  (and `linalg,full` for the control). Size is the `text` column from `size` on the `.so`
+  (`size <library>`); MB = 10^6 bytes.
+- *Before* = `52861eea99e5` (`origin/main`); *after* = `023ddd4d5b48`. Both resolve the same
+  published stack (`strided-*` 0.18.0, `tcontract-kernel` 0.18.1).
+
+| Probe | Host | rustc | Build | `text` bytes | `text` MB | tenferro f32 symbols in reduced probe | strided/tcontract f32 (owned) |
+|---|---|---|---:|---:|---:|---:|---:|
+| SDP-like mix | minisforum, Linux x86_64 | 1.100.0 | before `52861eea99e5` | 19,239,120 | 19.24 | 14 | 6 (0) |
+| SDP-like mix | minisforum, Linux x86_64 | 1.100.0 | after `023ddd4d5b48` | 19,220,372 | 19.22 | 0 | 6 (0) |
+| SDP-like mix, `full` | minisforum, Linux x86_64 | 1.100.0 | before `52861eea99e5` | 48,661,936 | 48.66 | - | - |
+| SDP-like mix, `full` | minisforum, Linux x86_64 | 1.100.0 | after `023ddd4d5b48` | 48,661,864 | 48.66 | - | - |
+
+The 14 tenferro f32 symbols disappear from the reduced probe; the small `text` difference
+(-18,748 B reduced, -72 B full) is linker/codegen noise for the same reason as on macOS. On this
+Linux host the nightly-equivalent gate passes:
+
+```
+python3 scripts/ci/check_dtype_symbols.py --control --strided
+strided/tcontract: 6 f32 / Complex<f32> symbols naming a strided-* / tcontract-* item in the f64/c64-only probe (reported), 0 owned by those crates (must be 0)
+PASS: no f32 / Complex<f32> tenferro symbols in the f64/c64-only probe
+control: 2539 f32 tenferro symbols in the `full` build
+control: 13331 f32 strided-* / tcontract-* symbols in the `full` build, 4685 owned
+```
+
+The reduced set still has no owned strided/tcontract symbols; the 6 reported are std / alloc
+generics (`Once::call_once_force`, `Vec<...>::from_iter`, `RawVec<...>::grow_one`).
