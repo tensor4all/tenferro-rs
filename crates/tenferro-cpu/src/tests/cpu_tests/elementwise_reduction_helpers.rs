@@ -1456,3 +1456,85 @@ fn test_structural_helpers_cover_f32_success_and_error_paths() {
         })
     ));
 }
+
+#[test]
+fn reduce_abs_sum_read_fuses_abs_for_owned_views_complex_and_empty_axes() {
+    let mut backend = crate::CpuEngine::serial();
+    let source =
+        TypedTensor::from_vec_col_major(vec![2, 3], vec![1.0_f64, -2.0, 3.0, -4.0, 5.0, -6.0])
+            .unwrap();
+    let owned =
+        Tensor::from_vec_col_major(vec![2, 3], vec![1.0_f64, -2.0, 3.0, -4.0, 5.0, -6.0]).unwrap();
+
+    let rows = crate::test_support::on_engine(&mut backend, |__s| {
+        __s.reduce_abs_sum_read(TensorRead::from_tensor(&owned), &[1])
+    })
+    .unwrap()
+    .unwrap();
+    assert_eq!(rows.shape(), &[2]);
+    assert_eq!(rows.as_slice::<f64>().unwrap(), &[9.0, 12.0]);
+
+    let cols = crate::test_support::on_engine(&mut backend, |__s| {
+        __s.reduce_abs_sum_read(TensorRead::from_tensor(&owned), &[0])
+    })
+    .unwrap()
+    .unwrap();
+    assert_eq!(cols.as_slice::<f64>().unwrap(), &[3.0, 7.0, 11.0]);
+
+    let total = crate::test_support::on_engine(&mut backend, |__s| {
+        __s.reduce_abs_sum_read(TensorRead::from_tensor(&owned), &[0, 1])
+    })
+    .unwrap()
+    .unwrap();
+    assert_eq!(total.shape(), &[] as &[usize]);
+    assert_eq!(total.as_slice::<f64>().unwrap(), &[21.0]);
+
+    let transposed = source.as_view().transpose_view([1, 0]).unwrap();
+    let view_rows = crate::test_support::on_engine(&mut backend, |__s| {
+        __s.reduce_abs_sum_read(TensorRead::from_view(TensorView::F64(transposed)), &[0])
+    })
+    .unwrap()
+    .unwrap();
+    assert_eq!(view_rows.shape(), &[2]);
+    assert_eq!(view_rows.as_slice::<f64>().unwrap(), &[9.0, 12.0]);
+
+    let complex = Tensor::from_typed::<Complex64>(
+        TypedTensor::from_vec_col_major(
+            vec![2, 2],
+            vec![
+                Complex64::new(3.0, -4.0),
+                Complex64::new(-1.0, 0.0),
+                Complex64::new(0.0, 2.0),
+                Complex64::new(-6.0, -8.0),
+            ],
+        )
+        .unwrap(),
+    );
+    let complex_rows = crate::test_support::on_engine(&mut backend, |__s| {
+        __s.reduce_abs_sum_read(TensorRead::from_tensor(&complex), &[1])
+    })
+    .unwrap()
+    .unwrap();
+    assert_eq!(complex_rows.dtype(), DType::F64);
+    assert_eq!(complex_rows.as_slice::<f64>().unwrap(), &[7.0, 11.0]);
+
+    let modulus = crate::test_support::on_engine(&mut backend, |__s| {
+        __s.reduce_abs_sum_read(TensorRead::from_tensor(&complex), &[])
+    })
+    .unwrap()
+    .unwrap();
+    assert_eq!(modulus.dtype(), DType::F64);
+    assert_eq!(modulus.shape(), &[2, 2]);
+    assert_eq!(modulus.as_slice::<f64>().unwrap(), &[5.0, 1.0, 2.0, 10.0]);
+
+    let ints = Tensor::from_vec_col_major(vec![2], vec![1_i64, -2]).unwrap();
+    assert!(matches!(
+        crate::test_support::on_engine(&mut backend, |__s| __s
+            .reduce_abs_sum_read(TensorRead::from_tensor(&ints), &[0]))
+        .unwrap(),
+        Err(crate::Error::Unsupported {
+            op: "reduce_abs_sum",
+            ..
+        })
+    ));
+}

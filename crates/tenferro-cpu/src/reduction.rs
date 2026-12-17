@@ -792,7 +792,7 @@ where
                 zero.clone(),
                 exec.reborrow(),
             )
-                .map_err(|err| crate::Error::backend_source(label, err))?
+            .map_err(|err| crate::Error::backend_source(label, err))?
         };
         values = next;
     }
@@ -838,8 +838,7 @@ pub(crate) fn reduce_abs_sum_read(
                         unsupported_dtype_with_supported(op, tensor.dtype(), "F32/F64/C32/C64")
                     })?,
                 )?;
-                let result =
-                    reduce_axis_abs_sum(&view, axes, |x: f32| x.abs(), 0.0_f32, op, exec)?;
+                let result = reduce_axis_abs_sum(&view, axes, |x: f32| x.abs(), 0.0_f32, op, exec)?;
                 Ok(Tensor::from_typed::<f32>(result))
             }
             #[cfg(feature = "dtype-f64")]
@@ -850,8 +849,7 @@ pub(crate) fn reduce_abs_sum_read(
                         unsupported_dtype_with_supported(op, tensor.dtype(), "F32/F64/C32/C64")
                     })?,
                 )?;
-                let result =
-                    reduce_axis_abs_sum(&view, axes, |x: f64| x.abs(), 0.0_f64, op, exec)?;
+                let result = reduce_axis_abs_sum(&view, axes, |x: f64| x.abs(), 0.0_f64, op, exec)?;
                 Ok(Tensor::from_typed::<f64>(result))
             }
             #[cfg(feature = "dtype-c32")]
@@ -888,15 +886,13 @@ pub(crate) fn reduce_abs_sum_read(
             #[cfg(feature = "dtype-f32")]
             TensorView::F32(v) => {
                 let view = typed_view_from_view(op, &v)?;
-                let result =
-                    reduce_axis_abs_sum(&view, axes, |x: f32| x.abs(), 0.0_f32, op, exec)?;
+                let result = reduce_axis_abs_sum(&view, axes, |x: f32| x.abs(), 0.0_f32, op, exec)?;
                 Ok(Tensor::from_typed::<f32>(result))
             }
             #[cfg(feature = "dtype-f64")]
             TensorView::F64(v) => {
                 let view = typed_view_from_view(op, &v)?;
-                let result =
-                    reduce_axis_abs_sum(&view, axes, |x: f64| x.abs(), 0.0_f64, op, exec)?;
+                let result = reduce_axis_abs_sum(&view, axes, |x: f64| x.abs(), 0.0_f64, op, exec)?;
                 Ok(Tensor::from_typed::<f64>(result))
             }
             #[cfg(feature = "dtype-c32")]

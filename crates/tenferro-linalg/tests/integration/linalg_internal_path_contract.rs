@@ -631,3 +631,21 @@ fn cpu_solve_read_into_entered_writes_into_the_caller_buffer() {
         "the direct path should not allocate-then-copy"
     );
 }
+
+#[test]
+fn matrix_one_and_inf_norms_use_fused_abs_sum_hook_with_fallback() {
+    let concrete_source = crate_source("src/tensor_ext.rs");
+    let matrix_norm = source_section(
+        &concrete_source,
+        "fn matrix_norm<B: LinalgBackend + ?Sized>",
+        "fn move_axes_to_front<B: LinalgBackend + ?Sized>",
+    );
+    assert!(
+        matrix_norm.contains("backend.reduce_abs_sum_read("),
+        "matrix 1/inf norms should use the fused absolute-sum reduction hook"
+    );
+    assert!(
+        matrix_norm.contains("backend.abs_read(source)") && matrix_norm.contains("reduce_sum("),
+        "backends without the fused hook should keep the abs_read + reduce_sum fallback"
+    );
+}
