@@ -3521,6 +3521,12 @@ pub trait TensorFusion {
 pub trait TensorRandom {
     /// `n` keys derived from `key`; the result has shape `[n, 2]` and dtype
     /// `I32`, and key `j` is the view `[j, :]`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`crate::Error::Validation`] when `key` is not an `I32` tensor
+    /// of two elements or `n` is zero, and [`crate::Error::Unsupported`] when
+    /// the backend does not implement counter-based random number generation.
     fn rng_split_read(
         &mut self,
         _key: TensorRead<'_>,
@@ -3535,6 +3541,13 @@ pub trait TensorRandom {
 
     /// One key derived from `key` and the 32-bit word `data`; returns an
     /// `I32[2]` tensor.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`crate::Error::Validation`] when `key` is not an `I32` tensor
+    /// of two elements or `data` is not a single `I32`/`I64` value, and
+    /// [`crate::Error::Unsupported`] when the backend does not implement
+    /// counter-based random number generation.
     fn rng_fold_in_read(
         &mut self,
         _key: TensorRead<'_>,
@@ -3548,6 +3561,13 @@ pub trait TensorRandom {
     }
 
     /// Uniform samples on `[0, 1)` of `dtype` and `shape`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`crate::Error::Validation`] when `key` is not an `I32` tensor
+    /// of two elements or `dtype` is not an `F32`, `F64`, `C32` or `C64`
+    /// tensor, and [`crate::Error::Unsupported`] when the backend does not
+    /// implement counter-based random number generation.
     fn rng_uniform_read(
         &mut self,
         _key: TensorRead<'_>,
@@ -3562,6 +3582,13 @@ pub trait TensorRandom {
     }
 
     /// Standard normal samples of `dtype` and `shape`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`crate::Error::Validation`] when `key` is not an `I32` tensor
+    /// of two elements or `dtype` is not an `F32`, `F64`, `C32` or `C64`
+    /// tensor, and [`crate::Error::Unsupported`] when the backend does not
+    /// implement counter-based random number generation.
     fn rng_normal_read(
         &mut self,
         _key: TensorRead<'_>,
@@ -3576,6 +3603,14 @@ pub trait TensorRandom {
     }
 
     /// Integers in `[lo, hi)` of `dtype` and `shape`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`crate::Error::Validation`] when `key` is not an `I32` tensor
+    /// of two elements, `dtype` is not `I32` or `I64`, `lo`/`hi` are not
+    /// single values of `dtype`, or `lo >= hi`; and [`crate::Error::Unsupported`]
+    /// when the backend does not implement counter-based random number
+    /// generation.
     fn rng_integer_read(
         &mut self,
         _key: TensorRead<'_>,
