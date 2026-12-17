@@ -61,3 +61,34 @@ remains in either count. `strided-*` 0.19.0 is published with the same per-dtype
 not adopted here: every current `cpueinsum` 0.20 / `tcontract` 0.22 / `tlinalg` 0.16 release requires
 `strided-view ^0.18.0`, so adding 0.19 puts two strided identities in the graph, and the gating this
 check tests is already complete at 0.18.0.
+
+### Phase 2 probe sizes on macOS arm64 (#2910)
+
+- Host: mac-w9, macOS arm64 (Darwin 25.6.0, Apple arm64), rustc 1.100.0.
+- Profile: stock `release`, no LTO, `RUSTFLAGS` / `CARGO_ENCODED_RUSTFLAGS` unset, `CARGO_BUILD_JOBS=4`.
+- Probe: `scripts/size-probe`, config `--no-default-features --features linalg,dtype-f64,dtype-c64`
+  (and `linalg,full` for the control). Size is Mach-O `__text` from `size -m`; MB = 10^6 bytes.
+- *Before* = `52861eea99e5` (`origin/main`); *after* = `023ddd4d5b48` (the C32-test commit; the
+  library code is unchanged by that test). Both resolve the same published stack (`strided-*`
+  0.18.0, `tcontract-kernel` 0.18.1).
+- The reduced-probe counts are `scripts/ci/check_dtype_symbols.py --control --strided`:
+  before had 14 f32 / `Complex<f32>` tenferro symbols (all `tenferro_cpu::random`) and 5
+  strided/tcontract symbols, 0 owned; after has 0 tenferro symbols and 5 strided/tcontract symbols,
+  0 owned. The after `full` control reports 2019 tenferro and 10344 strided/tcontract f32 symbols
+  (4587 owned).
+
+| Probe | Build | `__text` bytes | `__text` MB | tenferro f32 symbols in reduced probe | strided/tcontract f32 (owned) |
+|---|---|---:|---:|---:|---:|
+| SDP-like mix | before `52861eea99e5` | 9,648,104 | 9.65 | 14 | 5 (0) |
+| SDP-like mix | after `023ddd4d5b48` | 9,664,616 | 9.66 | 0 | 5 (0) |
+| SDP-like mix, `full` | before `52861eea99e5` | 26,189,864 | 26.19 | - | - |
+| SDP-like mix, `full` | after `023ddd4d5b48` | 26,189,544 | 26.19 | - | - |
+
+The 14 tenferro f32 symbols disappear from the reduced probe; the `__text` difference (+16,512 B
+reduced, -320 B full) is linker/codegen noise because the strided/tcontract dtype gating was
+already in the published crates adopted at `52861eea99e5`, and this branch only adds the scan,
+the random-arm gating and this record.
+
+**Not measured here:** the Linux x86_64 ELF size row and Linux owned-symbol count. mac-w9 is
+arm64-only macOS; producing that row needs a Linux x86_64 host (evo2 or minisforum) running the
+same probe builds and `size` on the `.so` / `nm` on the ELF library.
