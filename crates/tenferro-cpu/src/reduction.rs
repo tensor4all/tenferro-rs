@@ -772,27 +772,14 @@ where
     let output_shape = reduction_output_shape(input.dims(), axes);
     let mut ordered: Vec<usize> = axes.to_vec();
     ordered.sort_unstable_by(|a, b| b.cmp(a));
-    let mut values = strided_basic::reduce_axis(
-        input,
-        ordered[0],
-        map,
-        |a, b| a + b,
-        zero.clone(),
-        exec.reborrow(),
-    )
-    .map_err(|err| crate::Error::backend_source(label, err))?;
+    let mut values =
+        strided_basic::reduce_axis(input, ordered[0], map, |a, b| a + b, zero, exec.reborrow())
+            .map_err(|err| crate::Error::backend_source(label, err))?;
     for &axis in &ordered[1..] {
         let next = {
             let view = values.view();
-            strided_basic::reduce_axis(
-                &view,
-                axis,
-                |x| x,
-                |a, b| a + b,
-                zero.clone(),
-                exec.reborrow(),
-            )
-            .map_err(|err| crate::Error::backend_source(label, err))?
+            strided_basic::reduce_axis(&view, axis, |x| x, |a, b| a + b, zero, exec.reborrow())
+                .map_err(|err| crate::Error::backend_source(label, err))?
         };
         values = next;
     }
