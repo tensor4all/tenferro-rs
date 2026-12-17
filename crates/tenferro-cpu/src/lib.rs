@@ -108,7 +108,6 @@ mod plan_cache;
 #[cfg(any(test, feature = "route-report"))]
 #[doc(hidden)]
 pub use contraction::take_last_plan_route;
-#[doc(hidden)]
 pub use contraction::ContractionWorkspaces;
 #[cfg(any(test, feature = "route-report"))]
 #[doc(hidden)]
@@ -200,7 +199,8 @@ pub use gemm::GemmAnalysisCache;
 pub use indexed_plan_cache::IndexedPlanCacheLimits;
 pub use plan_cache::CpuPlanCache;
 #[doc(hidden)]
-pub use provider::{reshape_tensor, with_materialized_tensor_read};
+pub use provider::reshape_tensor;
+pub use provider::with_materialized_tensor_read;
 pub use runtime_adapter::{
     runtime_engine_id, runtime_engine_registration, runtime_engine_registration_with_id,
     runtime_hardware_class,

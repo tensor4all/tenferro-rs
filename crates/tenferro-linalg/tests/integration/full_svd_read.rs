@@ -197,9 +197,20 @@ const DTYPES: [DType; 4] = [DType::F32, DType::F64, DType::C32, DType::C64];
 /// Tall, wide, square, and both degenerate one-dimensional cases.
 const SHAPES: [(usize, usize); 5] = [(4, 2), (2, 4), (3, 3), (1, 3), (3, 1)];
 
+/// The provider id the public CPU runtime registration reports.
+fn cpu_provider_id() -> String {
+    let engine = tenferro_cpu::CpuEngine::serial();
+    tenferro_cpu::runtime_engine_registration(&engine)
+        .expect("CPU runtime registration")
+        .provider_device_identity()
+        .provider_id()
+        .as_str()
+        .to_owned()
+}
+
 #[test]
 fn owned_and_borrowed_full_svd_agree_for_every_dtype_and_shape() {
-    let provider = tenferro_cpu::cpu_provider_id();
+    let provider = cpu_provider_id();
     let mut host = tenferro_cpu::CpuEngine::serial();
     eprintln!("provider: {provider}");
     for dtype in DTYPES {

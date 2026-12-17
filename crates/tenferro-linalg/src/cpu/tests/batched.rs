@@ -55,11 +55,22 @@ impl Dt {
 
 /// The single CPU backend this crate was compiled with, tagged with its
 /// provider id for failure messages.
-fn backends() -> [(&'static str, CpuEngine); 1] {
+fn backends() -> [(String, CpuEngine); 1] {
     [(
-        tenferro_cpu::cpu_provider_id(),
+        cpu_provider_id(),
         tenferro_cpu::CpuEngine::serial(),
     )]
+}
+
+/// The provider id the public CPU runtime registration reports.
+fn cpu_provider_id() -> String {
+    let engine = tenferro_cpu::CpuEngine::serial();
+    tenferro_cpu::runtime_engine_registration(&engine)
+        .expect("CPU runtime registration")
+        .provider_device_identity()
+        .provider_id()
+        .as_str()
+        .to_owned()
 }
 
 /// Host data of any linalg or pivot dtype, widened to `Complex64`.

@@ -55,10 +55,19 @@ impl std::fmt::Debug for BorrowedCpuEngine<'_, '_> {
 
 /// Visit the bundle and pool behind a type-erased engine, if it is a lane engine.
 ///
-/// An owner-scoped bridge owned by `tenferro-cpu` for `tenferro-linalg`'s lane dispatch: inside
-/// [`CpuEngine::with_lanes`] the `&mut dyn Engine` a lane receives is such an engine, and this
-/// function lends the lane's execution bundle and buffer pool to the callback. For any other
-/// engine, including a [`CpuEngine`], it returns `None` without calling `f`.
+/// Inside [`CpuEngine::with_lanes`] the `&mut dyn Engine` a lane receives is a borrowed CPU
+/// engine, and this function lends the lane's execution bundle and buffer pool to the callback.
+/// For any other engine, including a [`CpuEngine`], it returns `None` without calling `f`.
+/// `tenferro-linalg`'s lane dispatch is one caller; an extension kernel written against a generic
+/// engine can use it the same way to run on the lane's resources.
+///
+/// # Scratch and cost
+///
+/// The callback receives the lane's own executor and buffer pool; nothing is allocated or
+/// copied to make the visit. Take scratch and pooled outputs from that pool instead of creating
+/// another pool inside the operation, and fan out only through the supplied executor, so the
+/// operation stays on the slots the lane was granted. Buffers returned to the pool stay there
+/// for the lane's next operation.
 ///
 /// The callback is higher-ranked over the bundle's lifetime, so it cannot observe or extend the
 /// lifetimes the engine was built with; the erased pointer is only reconstructed for the visit,
@@ -82,7 +91,6 @@ impl std::fmt::Debug for BorrowedCpuEngine<'_, '_> {
 /// assert!(with_borrowed_cpu_engine(erased, |_, _| ()).is_none());
 /// # Ok::<(), tenferro_tensor::Error>(())
 /// ```
-#[doc(hidden)]
 pub fn with_borrowed_cpu_engine<B, R>(
     engine: &mut B,
     f: impl FnOnce(&mut Exec<'_>, &mut BufferPool) -> R,

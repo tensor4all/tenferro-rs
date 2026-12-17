@@ -18,14 +18,42 @@ use crate::buffer_pool::BufferPool;
 ///
 /// Owned tensor inputs are borrowed directly. View inputs are materialized
 /// from `buffers`, passed to `operation`, and returned to the same pool on
-/// both success and ordinary error.
+/// both success and ordinary error. `op` names the operation in errors.
+///
+/// # Cost
+///
+/// An owned tensor costs nothing beyond the call. A view always pays one
+/// pooled host buffer of the view's element count and one strided copy into
+/// it, run on `exec`; that buffer goes back to `buffers` afterwards, so a
+/// steady loop reuses it instead of allocating. A provider that accepts
+/// strided reads directly should take the view and skip this helper.
+///
+/// # Examples
+///
+/// ```
+/// use tenferro_cpu::{with_materialized_tensor_read, BufferPool, CpuEngine};
+/// use tenferro_tensor::{Tensor, TensorRead};
+///
+/// let mut engine = CpuEngine::serial();
+/// let mut pool = BufferPool::new();
+/// let tensor = Tensor::from_vec_col_major([2, 2], vec![1.0_f64, 2.0, 3.0, 4.0])?;
+/// let mut exec = engine.exec()?;
+/// let sum = with_materialized_tensor_read(
+///     &mut exec,
+///     &mut pool,
+///     "example_sum",
+///     TensorRead::from_tensor(&tensor),
+///     |compact, _pool, _exec| Ok(compact.as_slice::<f64>()?.iter().sum::<f64>()),
+/// )?;
+/// assert_eq!(sum, 10.0);
+/// # Ok::<(), tenferro_tensor::Error>(())
+/// ```
 ///
 /// # Errors
 ///
 /// Returns [`tenferro_tensor::Error::RuntimeState`] when the view is not
 /// accessible from CPU host memory, propagates typed view-materialization
 /// errors, and otherwise returns the error produced by `operation`.
-#[doc(hidden)]
 pub fn with_materialized_tensor_read<R>(
     exec: &mut Exec<'_>,
     buffers: &mut BufferPool,
