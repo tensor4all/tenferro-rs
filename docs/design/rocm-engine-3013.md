@@ -1,3 +1,368 @@
 # ROCm engine in tenferro-gpu (`src/rocm/`)
 
-Status: draft (issue #3013). Content follows in the next commits.
+Status: **proposed design, not implemented** (issue
+[#3013](https://github.com/tensor4all/tenferro-rs/issues/3013), Part 1; parent
+design issue [#2489](https://github.com/tensor4all/tenferro-rs/issues/2489)).
+Nothing below exists in the tree yet: `tenferro-gpu` has no `rocm` feature and no
+`src/rocm/` directory, and [gpu-backend-design.md](./gpu-backend-design.md) stays the
+description of what is implemented. When an implementation slice lands, it moves the
+parts it implements into that document and the
+[Devices and GPU guide](../guides/devices-and-gpu.md), and marks them here as done.
+
+This document fixes the module layout, the layering against the CUDA engine, what is
+shared and what is per-vendor, the feature and CI story, and the behaviour when ROCm is
+absent. Decisions the issue's maintainer comment already took are restated as
+constraints, not reopened. The remaining open questions are in §10, each with a
+recommendation.
+
+## 1. Constraints taken from #3013 and #2489
+
+- **Routes.** Contraction is option A: rocBLAS GEMM plus device permutation, on every
+  device targeted now. FFT is **rocFFT called directly**, with plan reuse in the engine
+  and normalisation on device. Linalg is the `tlinalg-gpu` `rocm` provider
+  (rocSOLVER directly; hipSOLVER only if a gap forces it) on device buffers.
+- **Out of scope.** hipFFT; loading hipTensor in any form (so the "decide before load"
+  gfx gate and its child-process probe are deferred with it); a separate CDNA route;
+  AD and fusion parity (M6 of #2489).
+- **Coexistence (M0 of #2489).** `cuda` and `rocm` are additive Cargo features; a
+  feature never disables or reroutes another, and nothing selects a vendor through
+  `cfg(not(...))`. Which vendor serves a tensor is a property of where the tensor lives,
+  decided at run time. A tensor of the other vendor is refused with an error, never
+  moved implicitly.
+- **Allocation and retirement.** The ROCm engine reuses the contracts of the #3030
+  allocator design (§"Coalescing VMM allocator" in
+  [gpu-backend-design.md](./gpu-backend-design.md)) and the runtime-owned retirement of
+  [gpu-workspace-retirement.md](./gpu-workspace-retirement.md): the same observable
+  behaviour, not necessarily the same allocator (§6, Q2).
+- **Kernel catalogue.** The HIP kernels are the `t4a-cuda-kernels` sources at the
+  pinned `=0.5.1` (ABI 17), compiled with hiprtc. No AMD-specific kernel source is
+  added to tenferro.
+- **No new dependency in this PR.** The design names the crates the implementation
+  will need (§7); adding them is the first implementation slice's change.
+
+## 2. What exists today
+
+| Piece | Where | Status |
+| --- | --- | --- |
+| HIP runtime: one stream, one explicit `hipMemPool`, stream-ordered buffers, blocking copies, raw vendor scope, load rules | `t4a-hip-runtime` 0.1.0 in `tensor4all/t4a-gpu-backend` (`crates/t4a-hip-runtime`, design `docs/design/hip-runtime.md` there) | merged upstream, **not on crates.io** (checked 2026-12-17) |
+| Run-time loaded `libamdhip64`, rocBLAS, rocSOLVER tables | `t4a-hip-sys` 0.1.0, same repository | merged upstream, not on crates.io |
+| hiprtc compilation of the `t4a-cuda-kernels` text with a `HIP_PRELUDE` | `t4a-hip-kernels`, same repository (t4a-gpu-backend#21) | merged upstream, not on crates.io; one kernel exercised in tenferro's sense, an 11-module hiprtc survey run |
+| Host-slice rocBLAS contraction | `tenferro_linalg::rocm_contract` (#2847) | tensor-free oracle, stages through host |
+| Host-slice rocFFT | `tenferro_linalg::rocm_fft` (#2849) | tensor-free oracle, stages through host |
+| Run-time vendor selection | `tenferro_linalg::gpu_provider` (#2844) | capability layer only |
+| `GpuBackendKind::Rocm` | `tenferro-tensor/src/memory.rs` | placement vocabulary only |
+| Backend-neutral GPU seam (`Backend`, `Buffer<B>`, `GpuError`) | `tenferro-gpu/src/gpu/mod.rs` | written for a second vendor; used by CUDA and Metal |
+| Real-device lane | `.github/workflows/CI_rocm.yml`, profile `rocm-device` (#3014) | `workflow_dispatch` on the gfx1150 runner; release gate |
+
+## 3. Module layout
+
+The ROCm engine is a sibling of `src/cuda/`, one file per responsibility, with the same
+names where the responsibility is the same. Files the CUDA engine has and ROCm does not
+need in this issue are listed afterwards with the reason.
+
+```text
+crates/tenferro-gpu/src/rocm/
+    mod.rs              RocmBackend seam marker, rocm_available(), exports
+    device.rs           rocm_devices(), RocmDeviceId, RocmDeviceInfo (name, gcnArchName
+                        without the :xnack suffix, wave size, total memory), RocmDeviceError
+    identity.rs         RocmGfxTarget, RocmDeviceUuid (the CUDA identity.rs counterpart)
+    engine.rs           caller-held RocmEngine (Send, not Sync; &mut is the exclusivity
+                        contract) and engine-owned state
+    runtime.rs          RocmRuntime over t4a_hip_runtime::Runtime: stream, allocation
+                        domain, submission lock, memory_info(), synchronize()
+    error.rs            mapping of t4a-hip-runtime / vendor failures into GpuError and
+                        tenferro_tensor::Error (OutOfMemory kind, requested bytes)
+    storage.rs          t4a-hip-runtime buffers wrapped as gpu::Buffer<RocmBackend>
+    transfer.rs         explicit upload_tensor / download_tensor (blocking, §6)
+    dispatch.rs         catalogue plan_* calls and ABI argument marshalling
+    launch.rs           t4a-hip-kernels programs, per-runtime module cache, launches
+    structural.rs       movement/permute, elementwise, reductions, gather/scatter,
+                        linalg auxiliaries over the catalogue
+    contract.rs         pairwise contraction lowering onto rocBLAS (§5.2)
+    vendor.rs           rocBLAS integration: gemm, gemm_strided_batched, dot
+    raw.rs              RocmEngine::with_raw and raw::Session (stream, tensor spans,
+                        scratch) for tenferro-linalg and tenferro-fft
+    capability.rs       const ROCm capability table, compiled without the feature
+    runtime_adapter.rs  prepared-runtime engine registration (rocm_runtime_engine_registration)
+    event_domain.rs     prepared-runtime event tokens over the shared admission/retirement
+    tests/              module-local tests (REPOSITORY_RULES "Unit Test Organization")
+```
+
+Operation crates keep owning their vendor integration, as on CUDA:
+
+```text
+crates/tenferro-linalg/src/gpu/rocm/   rocSOLVER/rocBLAS calls through tlinalg-gpu's rocm
+                                       provider, inside RocmEngine::with_raw
+crates/tenferro-fft/src/rocm/          rocFFT loading, plan entries in the engine's
+                                       extension-cache store, execution in with_raw
+crates/tenferro-einsum/                recognises RocmEngine where it recognises CudaEngine
+                                       and routes pairwise steps to rocm::contract
+```
+
+Not mirrored in this issue:
+
+| CUDA file | Why ROCm has none yet |
+| --- | --- |
+| `cutensor.rs`, `cutensor/` | hipTensor is out of scope; contraction is `contract.rs` + `vendor.rs` |
+| `fusion.rs` | fusion parity is M6; the capability table declares fused regions unsupported, so the planner emits none for a ROCm engine |
+| `vmm.rs` | §6, Q2: the first allocator is the runtime's `hipMemPool` |
+| `pinned.rs`, `pending.rs`, `publication.rs` | `t4a-hip-runtime` has blocking copies only; the pending/published API is absent, not stubbed (§6, Q8) |
+| `foreign_module.rs` | the raw foreign-source compilation hook is CUDA-extension surface (#2208); a ROCm counterpart waits for a consumer |
+| `tiled_route.rs` | the ABI 16 tiled entries are compiled like any other module; a separate route decision waits for a HIP measurement |
+| `live_trace.rs`, `pool_trace.rs`, `trace_flag.rs` | diagnostics; `memory_info()` is enough for the first slices |
+
+## 4. Layering against the CUDA engine
+
+The layering is the CUDA one with each vendor component replaced one for one:
+
+```text
+tensor op (tenferro-einsum / -linalg / -fft / core semantic ops)
+  -> engine entry           CudaEngine            | RocmEngine
+  -> dispatch               cuda/dispatch.rs      | rocm/dispatch.rs   (same plan_* calls)
+  -> launch                 NVRTC (t4a-cuda-runtime) | hiprtc (t4a-hip-kernels)
+  -> vendor seam            cuda/raw.rs Session   | rocm/raw.rs Session
+  -> vendor library         cuBLAS/cuTENSOR/cuSOLVER/cuFFT | rocBLAS/rocSOLVER/rocFFT
+  -> runtime                t4a-cuda-runtime      | t4a-hip-runtime
+  -> driver                 libcuda               | libamdhip64
+```
+
+- **Runtime.** `RocmRuntime` adapts `t4a_hip_runtime::Runtime` exactly as `CudaRuntime`
+  adapts `t4a_cuda_runtime::Runtime`: one stream, one allocation domain and one rocBLAS
+  handle per runtime, created on first use and kept, not per call. The HIP current
+  device is per thread, so every entry that touches HIP goes through the runtime's raw
+  scope, which makes the device current (`t4a-hip-runtime` §2).
+- **Device.** `rocm_devices()` lists devices only when `libamdhip64` loads; the device
+  report carries the gfx target and wave size the dispatch layer needs (§5.1).
+- **Dispatch.** Catalogue planning is vendor-neutral already: `t4a-cuda-kernels`
+  `plan_*` validates dtype, layout and operation and returns launch geometry.
+  `rocm/dispatch.rs` calls the same planners and marshals the same ABI argument order;
+  only the launch call and the argument type differ.
+- **Vendor seam.** `RocmEngine::with_raw(op, closure)` lends a `rocm::raw::Session` with
+  the runtime's stream, validated tensor spans and scratch. `tenferro-linalg` and
+  `tenferro-fft` reach the engine through it, never through a runtime of their own,
+  the same contract as `cuda::raw::with_cuda_engine` (gpu-backend-design.md,
+  "Operation-Crate Interop Boundary").
+- **Prepared runtime.** `rocm/runtime_adapter.rs` registers the engine with
+  `tenferro-runtime` like `cuda_runtime_engine_registration`, with
+  `DeviceKind::Gpu(GpuBackendKind::Rocm)` placement and a ROCm hardware class, so a
+  prepared program is never admitted on the other vendor's engine.
+
+## 5. Operation routes
+
+### 5.1 HIP kernel catalogue
+
+The engine compiles the catalogue modules it needs through `t4a-hip-kernels`
+(movement/permute, elementwise, reductions, gather/scatter, the linalg auxiliaries),
+against ABI 17 of `t4a-cuda-kernels` `=0.5.1`, for the device's own gfx target.
+Compiled programs are cached per runtime and persisted on disk keyed by
+`(source, options, gfx target, hiprtc version, HIP runtime version)` (Q9).
+
+Wave size is a plan input. On the devices targeted now (RDNA, wave32) it equals the
+CUDA warp the catalogue was written for. A wave64 device opens, but any entry whose
+plan depends on the sub-group width is refused with `Unsupported` naming wave64 until
+the catalogue takes the width as a parameter (Q7). No kernel is silently run with a
+wrong width.
+
+### 5.2 Einsum (rocBLAS GEMM, option A)
+
+A pairwise step of the contraction tree (the tree itself is planned exactly as for
+CPU and CUDA) is lowered to `[batch, free, contracted]` over device buffers:
+
+1. when the required permutation is a plain transpose of a 2-block matrix view, it is
+   folded into `transa`/`transb` (`ab,cb->ac`);
+2. otherwise the operand is permuted on device with the catalogue's movement kernel;
+3. `rocblas_{s,d,c,z}gemm`, or `rocblas_{s,d,c,z}gemm_strided_batched` when a batch
+   mode exists (no host loop over the batch);
+4. the output is permuted on device when the requested order differs.
+
+The lowering (steps 1, 2 and 4 as a plan) is a pure function of shapes, strides and the
+spec, so it is tested without a device and shared with the host-slice oracle (§8).
+Dtypes: f32, f64, c32, c64 on every targeted device. Single-operand terms (traces,
+partial sums) use the catalogue reductions, as on CUDA; other dtypes are refused.
+
+### 5.3 Linalg (rocSOLVER + rocBLAS)
+
+`tenferro-linalg`'s tensor ops dispatch a `RocmEngine` to the `tlinalg-gpu` `rocm`
+provider inside `with_raw`, on device buffers, with **the same supported-op list and
+error contract as the CUDA engine**. An op the CUDA engine serves and rocSOLVER cannot
+is refused with `Unsupported` naming the missing routine; that list is recorded in the
+capability table, not discovered by a failing call. hipSOLVER is added only if such a
+gap is found and is its own decision.
+
+### 5.4 FFT (rocFFT, direct)
+
+`tenferro-fft` gets `src/rocm/` beside `src/cuda/`. Plans are entries of the executing
+engine's extension-cache store keyed by `(shape, dtype, direction, axes, batch,
+placement)` and are created once and reused; the work area comes from the raw scope's
+scratch. Batched and axis-subset transforms follow the CUDA route. Normalisation is a
+catalogue scale kernel on device. rocFFT is opened from the directory of the mapped
+`libamdhip64`, like rocBLAS and rocSOLVER (`t4a-hip-runtime` §3), so its table belongs in
+`t4a-hip-sys` rather than in a tenferro `libloading` loader (Q4).
+
+## 6. Allocation, transfer and retirement
+
+The contracts of the CUDA engine (#3030, gpu-workspace-retirement.md) are reused as
+observable behaviour:
+
+| Contract | CUDA | ROCm |
+| --- | --- | --- |
+| allocator | VMM `CachingAllocator` (default) or `CUmemoryPool` | the runtime's `hipMemPool` (`hipMallocFromPoolAsync`); a caching port is Q2 |
+| frees | stream-ordered return to the allocator | stream-ordered `hipFreeAsync` on the runtime stream |
+| destinations | `alloc_zeroed` by default; `alloc_uninit` only with an `// INVARIANT:` naming the full-overwrite check | same rule |
+| out of memory | `tenferro_tensor::Error::OutOfMemory`, `kind() == ErrorKind::OutOfMemory`, `requested_bytes()`, runtime error as source (#3126) | same mapping in `rocm/error.rs` |
+| vendor workspace | borrowed per call from the raw scope, retired in stream order | same |
+| teardown | drop the runtime only after `synchronize()` proves the stream drained; otherwise leak it | same |
+| memory snapshot | `CudaRuntime::memory_info()` (#3125) | `RocmRuntime::memory_info()` from `hipMemGetInfo` and the pool counters |
+| transfers | blocking and pending routes, pinned staging | blocking only (`t4a-hip-runtime` stage 1); no pending/pinned API until the runtime has completion handles (Q8) |
+| operation completion | submit and return without a host wait; run retirement is the barrier (#2382, #2666) | same |
+
+"No implicit host round trip" is checked per operation: the engine's host-copy byte
+counters must not move during einsum, linalg or FFT calls (§8).
+
+## 7. Shared versus per-vendor
+
+**Shared, used as is:**
+
+- `src/gpu/mod.rs`: `Backend`, `Buffer<B>`, `GpuError` / `SeamError`. ROCm implements
+  `Backend` with `type Allocation = t4a_hip_runtime::Buffer`.
+- `t4a-cuda-kernels` source text, ABI and `plan_*` planners.
+- Placement vocabulary (`GpuBackendKind::Rocm`) and the capability-table types
+  (`OperationCapability`, `SupportLevel`).
+- The contraction-tree planner in `tenferro-einsum` and the FFT plan descriptors of
+  [fft-backend-execution.md](./fft-backend-execution.md).
+
+**Shared, with a gate change only** (this is the whole of the CUDA-side diff the
+implementation may make): `src/event_domain_admission.rs` and `src/event_retirement.rs`
+contain no CUDA type; their `#[cfg(feature = "cuda")]` in `lib.rs` widens to
+`#[cfg(any(feature = "cuda", feature = "rocm"))]`, and `gpu` stays
+`cfg(any(feature = "cuda", feature = "metal", feature = "rocm"))`.
+
+**Extracted when the second user appears** (rule of two, not up front):
+
+- the pairwise GEMM lowering plan of §5.2, today inside `tenferro_linalg::rocm_contract`,
+  moves to a vendor-neutral module in `tenferro-gpu` with the ROCm engine as its first
+  device user; the CUDA engine keeps cuTENSOR and is not changed;
+- argument marshalling in `cuda/dispatch.rs` is not refactored into a generic layer
+  in this issue. `rocm/dispatch.rs` repeats the thin marshalling; a common helper is
+  extracted only if review of the second copy shows identical code (Q3).
+
+**Per vendor:** runtime, allocator, device identity, compiler (NVRTC versus hiprtc)
+and artifact cache, vendor libraries and their loaders, capability tables, error
+mapping, transfer routes.
+
+**New dependencies the implementation adds** (not this PR): `t4a-hip-runtime`,
+`t4a-hip-kernels` (and `t4a-hip-sys` transitively) from `tensor4all/t4a-gpu-backend`,
+as optional workspace dependencies enabled by `rocm`. None is on crates.io yet (Q1).
+
+## 8. Feature gating, tests and CI without an AMD GPU
+
+**Features.**
+
+```toml
+# crates/tenferro-gpu/Cargo.toml (implementation slice 1)
+rocm = ["dep:t4a-hip-runtime", "dep:t4a-hip-kernels", "dep:t4a-cuda-kernels"]
+```
+
+`tenferro-einsum`, `tenferro-fft` and `tenferro-linalg` gain (or extend) `rocm` with
+`"dep:tenferro-gpu", "tenferro-gpu/rocm"`. Every feature is additive; `cuda,rocm`,
+`metal,rocm` and all three together must build. Code that today reads
+`#[cfg(not(feature = "cuda"))] { false }` (for example the engine-type check in
+`tenferro-einsum/src/extension.rs`) gains a ROCm arm instead of a second `not`. No
+ROCm library is linked: everything is opened at run time, so a host without ROCm builds
+and runs the `rocm` feature. `tenferro-ad` gets no `rocm` feature in this issue (M6).
+REPOSITORY_RULES.md (backend features bullet), AGENTS.md "GPU Status" and the guide are
+updated by the slice that adds the feature.
+
+**Tests on a host without an AMD GPU** (every hosted lane):
+
+- default features: unchanged;
+- `rocm` and `cuda,rocm` for `tenferro-gpu`, `tenferro-einsum`, `tenferro-fft` and
+  `tenferro-linalg`: clippy `--all-targets` and the lib/doc tests, added to the
+  `run_profile.py` entries that already build `tenferro-linalg --features rocm` (#2489
+  M3/M4);
+- device-free unit tests: contraction lowering plans, capability table rendering,
+  error mapping, discovery against a fake probe, refusal of a foreign-vendor tensor;
+- device tests are `#[ignore]` and self-selecting: without a device they return early;
+  a broken install fails instead of skipping (§9).
+
+**Tests on the AMD device** (`CI_rocm.yml`, profile `rocm-device`, gfx1150 runner,
+`workflow_dispatch`): the ignored tests of `tenferro-gpu`, `tenferro-einsum`,
+`tenferro-fft` and `tenferro-linalg` with `rocm`, checked against
+
+- the host-slice entries of #2847/#2849, which stay as the tensor-free oracle until the
+  engine replaces them, and the CPU route, in f32/f64/c32/c64;
+- the batched and transposed specs of `tenferro-linalg/tests/rocm_contract.rs`;
+- device residency: zero host-copy bytes across each op (§6).
+
+The run's `record.json` already records the libraries the loader opened; the engine
+adds an assertion that no `libhiptensor` is mapped. The CUDA GPU partition
+(`scripts/ci/cuda_test_partition.tsv`, regenerated by `gpu-partition-regen.yml` from
+the CUDA run's device-open record, #3166) must not absorb the ignored ROCm tests: they
+open no CUDA device, and slice 1 checks how the regeneration classifies them before
+relying on it.
+
+**Classification.** A change under `src/rocm/`, `tenferro-fft/src/rocm/` or
+`tenferro-linalg/src/gpu/rocm/` is not CUDA-touching and does not need the A100 gate.
+A change to the shared files of §7 is CUDA-touching and keeps the A100 gate.
+
+## 9. Behaviour when ROCm is absent or broken
+
+The rule is the one `t4a-hip-runtime` already enforces: **absent is not broken**.
+
+| Situation | `rocm_available()` | `rocm_devices()` | `RocmEngine::open` | device test |
+| --- | --- | --- | --- | --- |
+| no `libamdhip64` candidate | `false` | `Ok(vec![])` | `Err(Unavailable)` naming the sonames tried | skips |
+| library loads, zero devices | `false` | `Ok(vec![])` | `Err(Unavailable)` | skips |
+| candidate exists but does not load, missing symbol, second HIP runtime mapped, empty `HSA_OVERRIDE_GFX_VERSION` | `false` | `Err(..)` with the runtime's typed reason | same error | **fails** |
+| `TENFERRO_REQUIRE_ROCM` set and no usable device | panics, as `gpu_available` does under `TENFERRO_REQUIRE_GPU` | | | fails |
+
+Per operation:
+
+- **Foreign placement.** A CUDA, Metal or CPU tensor handed to a `RocmEngine` op is
+  refused with `GpuError::ForeignDomain` / the engine's placement error. No upload,
+  no reroute. Two ROCm runtimes on one ordinal are foreign to each other.
+- **Unserved op or dtype.** `Unsupported` naming op and dtype, from the capability
+  table, before any submission. No CPU fallback.
+- **Missing vendor library.** The engine opens without rocBLAS, rocSOLVER or rocFFT;
+  the first op that needs one fails with `Unavailable` naming the library and the
+  directory searched. Library loading is lazy and cached per runtime.
+- **hipTensor.** Never opened by any code path. Its presence on the host changes
+  nothing.
+- **Vendor-selection layer.** `gpu_provider::Request::Vendor(Rocm)` keeps its rule:
+  unavailable means no provider, never the other vendor.
+
+## 10. Open questions
+
+| # | Question | Recommendation | Who decides |
+| --- | --- | --- | --- |
+| Q1 | `t4a-hip-runtime`, `t4a-hip-sys` and `t4a-hip-kernels` are not on crates.io. Publish them, or depend on a git pin with an entry in `scripts/git-pin-content-exceptions.toml`? | Publish 0.1.x and pin exact versions, as for `t4a-cuda-runtime`; a git pin only as an interim for slice 1. Publishing a new crate needs the owner's explicit approval (AGENTS.md "Crates.io Publication"). | owner |
+| Q2 | Allocator: the runtime's `hipMemPool`, or a HIP port of the #3030 `CachingAllocator` (VMM through `hipMemCreate`/`hipMemMap`) behind a `TENFERRO_ROCM_ALLOCATOR` switch? | `hipMemPool` for this issue, with the §6 contracts identical. A port needs a `DeviceAllocator` hook in `t4a-hip-runtime` and a measurement on the device showing fragmentation or reservation cost; open it as its own issue then. | owner confirms |
+| Q3 | Extract shared dispatch/marshalling from `cuda/dispatch.rs` before writing `rocm/dispatch.rs`? | No. Write the ROCm copy, then extract only code review shows identical; the CUDA engine stays untouched beyond §7's gate change. | lead/reviewer |
+| Q4 | Where does the engine FFT path live, and what happens to `tenferro_linalg::rocm_fft` and `rocm_contract`? | Engine FFT in `tenferro-fft/src/rocm/`, rocFFT table in `t4a-hip-sys`. Keep both host-slice entries as test oracles until the engine passes parity on the device, then remove them in a separate PR with a breaking changelog fragment. | owner confirms |
+| Q5 | Hardware-required switch: reuse `TENFERRO_REQUIRE_GPU` or add `TENFERRO_REQUIRE_ROCM`? | `TENFERRO_REQUIRE_ROCM`. With one variable, a `cuda,rocm` build on the CUDA lane would fail its ROCm probes. | lead |
+| Q6 | Library path overrides (`TENFERRO_ROCBLAS_PATH`, ...) like the CUDA ones? | No. `ROCM_PATH` only, with the runtime's same-directory rule; per-library overrides would allow exactly the mixed-install states the runtime refuses. | lead |
+| Q7 | wave64 devices | Out of scope with CDNA: wave64 devices open, width-dependent catalogue entries refuse. Making the width a catalogue plan input is a `t4a-cuda-kernels` change for M6 or the CDNA proposal. | owner (with CDNA) |
+| Q8 | Pending/asynchronous transfers and pinned staging on ROCm | Not in this issue. The pending API is absent on `RocmEngine` until `t4a-hip-runtime` has completion handles; blocking transfers satisfy "no implicit host round trip", which is about operations. | lead |
+| Q9 | Persistent artifact cache for hiprtc code objects | A separate `TENFERRO_ROCM_ARTIFACT_CACHE` directory with the same LRU bound logic as CUDA's, keyed as in §5.1, so CUDA and ROCm entries never share a namespace. | lead |
+| Q10 | Required evidence for a ROCm-touching PR, given the device lane is `workflow_dispatch` on one self-hosted runner | A `rocm-device` run on the PR head, linked from the PR body (the record artifact), required by review for PRs touching the ROCm paths of §8, but not a required status check, since an offline runner would block every PR. | owner |
+| Q11 | `rocm` feature in `tenferro-ad` | Not in this issue; AD parity is M6. | settled by #3013 scope |
+
+## 11. Implementation slices
+
+Each slice is one PR, merges only with its device evidence (Q10), and starts after Q1
+is answered:
+
+1. **Skeleton.** Feature, dependencies, `mod.rs`, `device.rs`, `identity.rs`,
+   `runtime.rs`, `storage.rs`, `transfer.rs`, `error.rs`, `capability.rs`,
+   `runtime_adapter.rs`, `event_domain.rs`; §7's gate change; §9's table as tests.
+2. **HIP catalogue.** `dispatch.rs`, `launch.rs`, `structural.rs`: movement/permute,
+   elementwise, reductions, gather/scatter, linalg auxiliaries; artifact cache.
+3. **Einsum.** `vendor.rs`, `contract.rs`, the shared lowering plan, `tenferro-einsum`
+   routing; parity against #2847 and CPU, residency check.
+4. **Linalg.** `raw.rs` session users in `tenferro-linalg/src/gpu/rocm/`; supported-op
+   list and capability rows.
+5. **FFT.** `tenferro-fft/src/rocm/`, rocFFT table upstream, engine plan cache,
+   device normalisation; parity against #2849 and CPU.
+6. **Documentation.** Move the implemented parts into gpu-backend-design.md, the guide
+   and REPOSITORY_RULES.md; record route and coverage from a device run. No hipTensor
+   or CDNA result is claimed.
