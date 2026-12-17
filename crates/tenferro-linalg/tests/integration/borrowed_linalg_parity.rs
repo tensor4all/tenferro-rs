@@ -15,10 +15,7 @@ use tenferro_tensor::{
 
 /// The CPU linalg provider this build selected.
 fn provider() -> (String, CpuEngine) {
-    (
-        cpu_provider_id(),
-        tenferro_cpu::CpuEngine::serial(),
-    )
+    (cpu_provider_id(), tenferro_cpu::CpuEngine::serial())
 }
 
 /// The provider id the public CPU runtime registration reports.
@@ -253,7 +250,7 @@ fn borrowed_eig_falls_back_for_batched_views_and_keeps_batch_shapes() {
             &complex_values(&borrowed),
             &complex_values(&owned),
             1.0e-9,
-            provider,
+            &provider,
         );
     };
 }

@@ -56,10 +56,7 @@ impl Dt {
 /// The single CPU backend this crate was compiled with, tagged with its
 /// provider id for failure messages.
 fn backends() -> [(String, CpuEngine); 1] {
-    [(
-        cpu_provider_id(),
-        tenferro_cpu::CpuEngine::serial(),
-    )]
+    [(cpu_provider_id(), tenferro_cpu::CpuEngine::serial())]
 }
 
 /// The provider id the public CPU runtime registration reports.
