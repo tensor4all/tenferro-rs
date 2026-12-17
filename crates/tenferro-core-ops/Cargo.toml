@@ -21,3 +21,6 @@ all-features = true
 [lib]
 name = "tenferro_core_ops"
 path = "src/lib.rs"
+
+[dependencies]
+cbrng = { path = "../cbrng", version = "0.14.0" }

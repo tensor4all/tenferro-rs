@@ -1978,6 +1978,9 @@ dependencies = [
 [[package]]
 name = "tenferro-core-ops"
 version = "0.14.0"
+dependencies = [
+ "cbrng",
+]
 
 [[package]]
 name = "tenferro-cpu"
