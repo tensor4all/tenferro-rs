@@ -31,30 +31,26 @@ from pathlib import Path
 ISA_FLAG = re.compile(r"target[-_](?:cpu|feature)(?:=|$)")
 
 
-def _expand_response_files(
-    args: Iterable[str], base: Path, stack: tuple[Path, ...] = ()
-) -> list[str]:
-    """Expand rustc `@file` response files the way rustc will see them."""
+def _expand_response_files(args: Iterable[str], base: Path) -> list[str]:
+    """Expand plain rustc argfiles: one literal argument per line, non-recursively."""
 
     expanded: list[str] = []
     for arg in args:
-        if not arg.startswith("@") or len(arg) == 1:
+        if not arg.startswith("@"):
             expanded.append(arg)
             continue
+        if arg.startswith("@shell:"):
+            raise ValueError("shell-style rustc response files are not supported")
         path = base / arg[1:]
         try:
-            identity = path.resolve()
-            if identity in stack:
-                raise ValueError(f"{path}: rustc response file cycle")
-            if len(stack) >= 32:
-                raise ValueError(f"{path}: rustc response file depth exceeds 32 files")
-            text = path.read_text(encoding="utf-8")
-            contents = shlex.split(text)
-        except (OSError, UnicodeDecodeError, RuntimeError, ValueError) as error:
-            if isinstance(error, ValueError) and "rustc response file" in str(error):
-                raise
+            text = path.read_bytes().decode("utf-8")
+        except (OSError, ValueError):
             raise ValueError(f"{path}: cannot read rustc response file") from None
-        expanded.extend(_expand_response_files(contents, base, (*stack, identity)))
+        # Match Rust str::lines(): only LF and CRLF delimit arguments.
+        *lines, last = text.split("\n")
+        expanded.extend(line.removesuffix("\r") for line in lines)
+        if last:
+            expanded.append(last)
     return expanded
 
 
@@ -177,6 +173,9 @@ def _cargo_probe(base: Path, env: Mapping[str, str]) -> list[list[str]]:
                 "if '--crate-name' in args and args[args.index('--crate-name') + 1] == 'tenferro_isa_probe':\n"
                 f"    with open({str(capture)!r}, 'a', encoding='utf-8') as out:\n"
                 "        out.write(json.dumps(args[1:]) + '\\n')\n"
+                # The synthetic crate has a different cwd from the guarded build.
+                # Capture its argv without asking rustc to open relative argfiles there.
+                "    sys.exit(0)\n"
                 "os.execvp(args[0], args)\n"
             ) + ' "$@"\n',
             encoding="utf-8",
@@ -225,8 +224,10 @@ def isa_flag_errors(
             _split_flags(value) for key, value in env.items()
             if key == "CARGO_BUILD_RUSTFLAGS" or (key.startswith("CARGO_TARGET_") and key.endswith("_RUSTFLAGS"))
         )
-        # Cargo can append one source's flags to another's, completing a split option.
-        if any(_has_isa_option(flags, base) or flags[-1:] in (["-C"], ["--codegen"])
+        # Resolve active sources before opening response files. Cargo can merge
+        # an option from a response file with a value from another source.
+        if any(any(arg.startswith("@") for arg in flags)
+               or _has_isa_option(flags, base) or flags[-1:] in (["-C"], ["--codegen"])
                for flags in candidates):
             if any(_has_isa_option(args, base) for args in _cargo_probe(base, env)):
                 return [f"{prefix}effective Cargo rustflags contain target-cpu/target-feature; "

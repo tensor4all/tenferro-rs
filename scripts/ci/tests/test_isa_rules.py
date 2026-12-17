@@ -352,11 +352,29 @@ class EffectiveRustflagsTests(unittest.TestCase):
                     env = cargo_env(root / "empty-home")
                     errors = isa_flag_errors(env, "test", root=root)
                     self.assertEqual(len(errors), 1)
-                    self.assertTrue(
-                        "target-cpu/target-feature" in errors[0]
-                        or "could not inspect effective Cargo rustflags" in errors[0],
-                        errors[0],
-                    )
+                    self.assertIn(EFFECTIVE_ERROR, errors[0])
+
+    def test_effective_response_file_rustflags(self):
+        from scripts.ci.check_build_env import isa_flag_errors
+
+        with tempfile.TemporaryDirectory() as tmp:
+            parent = Path(tmp)
+            root = parent / "project"
+            (parent / ".cargo").mkdir()
+            (root / ".cargo").mkdir(parents=True)
+            (parent / ".cargo/config.toml").write_text('[build]\nrustflags = ["@flags.rsp"]\n')
+            (root / ".cargo/config.toml").write_text(
+                '[build]\nrustflags = ["target-cpu=native"]\n'
+                '[target.excluded]\nrustflags = ["@missing.rsp"]\n'
+            )
+            (root / "flags.rsp").write_bytes(b"--remap-path-prefix=quoted' -- path=other\r\n-C\n")
+            env = cargo_env(parent / "empty-home")
+            with patch("scripts.ci.check_build_env._cargo_probe",
+                       return_value=[["@flags.rsp", "target-cpu=native"]]) as probe:
+                errors = isa_flag_errors(env, "test", root=root)
+                probe.assert_called_once_with(root.resolve(), env)
+            self.assertEqual(len(errors), 1)
+            self.assertIn(EFFECTIVE_ERROR, errors[0])
 
     def test_build_config_rustflags_are_checked(self):
         errors = self.check(
