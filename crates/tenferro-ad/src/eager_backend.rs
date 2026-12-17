@@ -85,9 +85,11 @@ pub(crate) fn unregisterable_engine_error(engine_id: &EngineId) -> crate::Error 
 /// Backend kind of the engine an eager runtime selected for an extension.
 ///
 /// An extension's module factory matches on it to build the module for the
-/// right engine type. The enum is non-exhaustive: a factory keeps a wildcard
-/// arm that refuses a backend kind it does not serve, so a new backend does not
-/// break downstream crates.
+/// right engine type. The enum is closed and every variant is gated by the
+/// feature that provides its backend, so a factory that serves each variant it
+/// was built with stays exhaustive and needs no wildcard arm. A
+/// `#[non_exhaustive]` enum would force one into every downstream factory,
+/// where no value can ever take it.
 ///
 /// # Examples
 ///
@@ -97,12 +99,12 @@ pub(crate) fn unregisterable_engine_error(engine_id: &EngineId) -> crate::Error 
 /// fn describe(kind: EagerExtensionBackendKind) -> &'static str {
 ///     match kind {
 ///         EagerExtensionBackendKind::Cpu => "cpu",
-///         _ => "unsupported",
+///         #[cfg(feature = "cuda")]
+///         EagerExtensionBackendKind::Cuda => "cuda",
 ///     }
 /// }
 /// assert_eq!(describe(EagerExtensionBackendKind::Cpu), "cpu");
 /// ```
-#[non_exhaustive]
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum EagerExtensionBackendKind {
     /// The eager runtime owns a CPU backend.

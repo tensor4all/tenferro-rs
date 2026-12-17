@@ -63,11 +63,6 @@ pub(crate) fn eager_extension_module(
         #[cfg(feature = "cuda")]
         EagerExtensionBackendKind::Cuda => extension_module::<CudaEngine>(target.into_engine_id())
             .map_err(eager_runtime_config_error),
-        kind => Err(tenferro_runtime::Error::unsupported(
-            "tenferro_fft::eager_extension_module",
-            ErrorPhase::Execution,
-            format!("no eager extension module for backend kind {kind:?}"),
-        )),
     }
 }
 

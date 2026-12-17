@@ -53,11 +53,6 @@ fn eager_extension_module(
             crate::extension::extension_module::<CudaEngine>(target.into_engine_id())
                 .map_err(eager_runtime_config_error)
         }
-        kind => Err(tenferro_runtime::Error::unsupported(
-            "tenferro_einsum::eager_extension_module",
-            ErrorPhase::Execution,
-            format!("no eager extension module for backend kind {kind:?}"),
-        )),
     }
 }
 
