@@ -25,23 +25,46 @@ import subprocess
 import sys
 import tempfile
 import tomllib
-from collections.abc import Iterator, Mapping
+from collections.abc import Iterable, Iterator, Mapping
 from pathlib import Path
 
-ISA_FLAG = re.compile(r"target[-_]?(?:cpu|feature)", re.IGNORECASE)
+ISA_FLAG = re.compile(r"target[-_](?:cpu|feature)(?:=|$)")
 
 
-def _flags(path: Path, key: str, value: object) -> str:
+def _has_isa_option(args: Iterable[str]) -> bool:
+    args = iter(args)
+    for arg in args:
+        if arg == "--":
+            break
+        if arg in ("-C", "--codegen"):
+            value = next(args, "")
+        elif arg.startswith("-C"):
+            value = arg[2:]
+        elif arg.startswith("--codegen="):
+            value = arg[len("--codegen="):]
+        else:
+            continue
+        if ISA_FLAG.match(value):
+            return True
+    return False
+
+
+def _split_flags(value: str) -> list[str]:
+    # Cargo splits plain rustflags on spaces, without shell quoting.
+    return [flag for flag in value.split(" ") if flag]
+
+
+def _flags(path: Path, key: str, value: object) -> list[str]:
     if isinstance(value, str):
-        return value
+        return _split_flags(value)
     if isinstance(value, list) and all(isinstance(flag, str) for flag in value):
-        return " ".join(value)
+        return value
     raise ValueError(f"{path}: {key} must be a string or an array of strings")
 
 
 def _config_rustflags(
     path: Path, stack: tuple[Path, ...] = (), *, optional: bool = False
-) -> Iterator[str]:
+) -> Iterator[list[str]]:
     """Yield rustflags from a config and its includes; reject uninspected files."""
 
     if len(stack) >= 32:
@@ -107,7 +130,7 @@ def _cargo_config_paths(base: Path, env: Mapping[str, str]) -> list[Path]:
     return paths
 
 
-def _cargo_probe(base: Path, env: Mapping[str, str]) -> list[str]:
+def _cargo_probe(base: Path, env: Mapping[str, str]) -> list[list[str]]:
     """Let Cargo resolve the target, matching cfg tables and merged config."""
     with tempfile.TemporaryDirectory(prefix="tenferro-isa-") as tmp:
         probe = Path(tmp)
@@ -143,7 +166,7 @@ def _cargo_probe(base: Path, env: Mapping[str, str]) -> list[str]:
             )
             lines = capture.read_text(encoding="utf-8").splitlines()
             if lines:
-                return [arg for line in lines for arg in json.loads(line)]
+                return [json.loads(line) for line in lines]
         except (OSError, subprocess.SubprocessError, ValueError):
             pass
     raise ValueError("could not inspect effective Cargo rustflags (offline cargo rustc probe failed)")
@@ -167,15 +190,18 @@ def isa_flag_errors(
         ]
         for name in ("CARGO_ENCODED_RUSTFLAGS", "RUSTFLAGS"):
             if name in env:
-                if ISA_FLAG.search(env[name]):
+                flags = env[name].split("\x1f") if name == "CARGO_ENCODED_RUSTFLAGS" else _split_flags(env[name])
+                if _has_isa_option(flags):
                     return [f"{prefix}{name} contains target-cpu/target-feature; unset it"]
                 return []  # An explicitly empty environment override still wins.
         candidates.extend(
-            value for key, value in env.items()
+            _split_flags(value) for key, value in env.items()
             if key == "CARGO_BUILD_RUSTFLAGS" or (key.startswith("CARGO_TARGET_") and key.endswith("_RUSTFLAGS"))
         )
-        if any(ISA_FLAG.search(flags) for flags in candidates):
-            if any(ISA_FLAG.search(arg) for arg in _cargo_probe(base, env)):
+        # Cargo can append one source's flags to another's, completing a split option.
+        if any(_has_isa_option(flags) or flags[-1:] in (["-C"], ["--codegen"])
+               for flags in candidates):
+            if any(_has_isa_option(args) for args in _cargo_probe(base, env)):
                 return [f"{prefix}effective Cargo rustflags contain target-cpu/target-feature; "
                         "remove the ISA override from the Cargo environment or configuration"]
     except ValueError as error:

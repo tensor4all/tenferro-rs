@@ -108,7 +108,8 @@ class BuildEnvGuardTests(unittest.TestCase):
             "CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS",
         ):
             with self.subTest(variable=variable):
-                result = run_guard(**{variable: "-C target-cpu=native"})
+                separator = "\x1f" if variable == "CARGO_ENCODED_RUSTFLAGS" else " "
+                result = run_guard(**{variable: f"-C{separator}target-cpu=native"})
                 self.assertNotEqual(result.returncode, 0)
                 self.assertIn(variable if variable in ("RUSTFLAGS", "CARGO_ENCODED_RUSTFLAGS")
                               else EFFECTIVE_ERROR, result.stdout)
@@ -289,9 +290,24 @@ class EffectiveRustflagsTests(unittest.TestCase):
             self.check({}, '[build]\nrustflags = ["-D", "warnings"]\n'), []
         )
 
+    def test_unrelated_cfg_passes(self):
+        self.assertEqual(self.check({"RUSTFLAGS": "--cfg=use_target_cpu_dispatch"}), [])
+
+    def test_unrelated_path_in_cargo_probe_passes(self):
+        with patch("scripts.ci.check_build_env._cargo_probe", return_value=[
+            ["--out-dir", "/tmp/target-cpu=unrelated", "--cfg", "use_target_cpu_dispatch"]
+        ]) as probe:
+            self.assertEqual(self.check(
+                {}, '[target.aarch64-unknown-linux-gnu]\nrustflags = "-C target-cpu=native"\n'
+            ), [])
+        probe.assert_called_once()
+
     def test_environment_rustflags_are_checked(self):
         for variable, value in (
             ("RUSTFLAGS", "-C target-cpu=native"),
+            ("RUSTFLAGS", "-Ctarget_cpu=native"),
+            ("RUSTFLAGS", "--codegen target-cpu=native"),
+            ("RUSTFLAGS", "--codegen=target-feature=+avx2"),
             ("CARGO_ENCODED_RUSTFLAGS", "-C\x1ftarget-feature=+avx2"),
             ("CARGO_BUILD_RUSTFLAGS", "-C target-cpu=znver5"),
             ("CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS", "-C target-feature=+avx2"),
@@ -383,6 +399,14 @@ class EffectiveRustflagsTests(unittest.TestCase):
                     errors = self.check({variable: "-D warnings"}, f'[{table}]\nrustflags = {flags}\n')
                     self.assertEqual(len(errors), 1)
                     self.assertIn(EFFECTIVE_ERROR, errors[0])
+
+    def test_split_option_completed_by_cargo_environment(self):
+        errors = self.check(
+            {"CARGO_BUILD_RUSTFLAGS": "target-cpu=native"},
+            '[build]\nrustflags = ["-C"]\n',
+        )
+        self.assertEqual(len(errors), 1)
+        self.assertIn(EFFECTIVE_ERROR, errors[0])
 
     def test_config_includes_and_failures(self):
         from scripts.ci.check_build_env import isa_flag_errors
