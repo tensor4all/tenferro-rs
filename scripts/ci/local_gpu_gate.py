@@ -392,7 +392,7 @@ def run(args: argparse.Namespace) -> int:
     sys.path.insert(0, str(Path(__file__).resolve().parent))
     from check_build_env import require_clean_env
 
-    require_clean_env("local_gpu_gate.py")
+    require_clean_env("local_gpu_gate.py", root=ROOT)
     if dirty := git("status", "--porcelain"):
         print(f"The worktree is not clean; commit first:\n{dirty}", file=sys.stderr)
         return 2

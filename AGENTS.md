@@ -27,9 +27,11 @@ build configuration, and no `target-cpu`/`target-feature` in `RUSTFLAGS` or
 `env -u RUSTFLAGS -u CARGO_ENCODED_RUSTFLAGS`, as `colmat-rs`'s
 `scripts/run_acceptance.sh` does). `python3 scripts/check-isa-rules.py` enforces
 this in CI. Same rule, other implementations: `strided-rs`
-`scripts/check-runtime-simd-dispatch.py`, `colmat-rs#321`. A per-symbol `zmm`
-disassembly gate belongs next to the kernels, not here, since every SIMD symbol
-lives in a dependency.
+`scripts/check-runtime-simd-dispatch.py`; `colmat-rs` `scripts/check-isa-gate.sh`
+and `scripts/check-nostd-isa-refusal.sh`; `tcontract-rs`
+`scripts/check-isa-gate.sh` and `scripts/check-nostd-isa-refusal.sh`. A per-symbol
+`zmm` disassembly gate belongs next to the kernels, not here, since every SIMD
+symbol lives in a dependency.
 
 Before acting, read the latest shared tensor4all agent rules online, starting
 from `https://github.com/tensor4all/tensor4all-agent-rules/blob/main/rules/index.md`.

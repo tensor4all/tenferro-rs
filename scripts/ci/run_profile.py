@@ -297,7 +297,7 @@ def run_profiles(
         # profile, including a profile whose lane sets no such variable: the check is
         # then a no-op PASS, not a silently skipped step.
         lane = f"run_profile.py/{profile}"
-        errors = isa_flag_errors(environment_base, lane)
+        errors = isa_flag_errors(environment_base, lane, root=Path.cwd())
         if errors:
             raise RuntimeError("; ".join(errors))
         print(f"build-env guard: PASS ({lane})", file=output, flush=True)
