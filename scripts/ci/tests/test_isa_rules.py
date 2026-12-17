@@ -334,6 +334,30 @@ class EffectiveRustflagsTests(unittest.TestCase):
                     self.assertEqual(len(errors), 1)
                     self.assertIn("target-cpu/target-feature", errors[0])
 
+    def test_response_file_in_configuration_rustflags_is_checked(self):
+        from scripts.ci.check_build_env import isa_flag_errors
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "flags.rsp").write_text("-Ctarget-cpu=native\n")
+            config = root / ".cargo" / "config.toml"
+            config.parent.mkdir(parents=True)
+            for config_text in (
+                '[build]\nrustflags = ["@flags.rsp"]\n',
+                '[build]\nrustflags = "@flags.rsp"\n',
+                f'[target.{TEST_TARGET}]\nrustflags = ["@flags.rsp"]\n',
+            ):
+                with self.subTest(config=config_text):
+                    config.write_text(config_text)
+                    env = cargo_env(root / "empty-home")
+                    errors = isa_flag_errors(env, "test", root=root)
+                    self.assertEqual(len(errors), 1)
+                    self.assertTrue(
+                        "target-cpu/target-feature" in errors[0]
+                        or "could not inspect effective Cargo rustflags" in errors[0],
+                        errors[0],
+                    )
+
     def test_build_config_rustflags_are_checked(self):
         errors = self.check(
             {}, '[build]\nrustflags = ["-C", "target-cpu=native"]\n'
