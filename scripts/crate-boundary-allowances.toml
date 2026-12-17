@@ -4,24 +4,3 @@
 # use NOT listed here and on a listed file that NO LONGER uses the item (stale), so entries are
 # removed in the PR that removes the use. `removed_by = "unassigned"` means no step of #2694
 # removes it yet: it needs an issue before it can be deleted.
-
-[[allow]]
-item = "tenferro-internal-ops"
-removed_by = "#2694 step 3"
-reason = "(p55.2) Cargo.toml edge of `tenferro-linalg`; the other four extension crates dropped it in #2694 step 1, linalg keeps it until its source use is routed."
-files = [
-    "crates/tenferro-linalg/Cargo.toml",
-]
-
-[[allow]]
-item = "tenferro-internal-ops"
-removed_by = "#2694 step 3"
-reason = "(p55.2) `tenferro_ops` items in `tenferro-linalg` source; #2694 step 1 exposed the vocabulary from public crates and routed the other four extension crates."
-files = [
-    "crates/tenferro-linalg/src/ad.rs",
-    "crates/tenferro-linalg/src/ad/rules/mod.rs",
-    "crates/tenferro-linalg/src/ad/rules/solve.rs",
-    "crates/tenferro-linalg/src/ad/rules/support.rs",
-    "crates/tenferro-linalg/src/ad/rules/support/tests.rs",
-    "crates/tenferro-linalg/src/ad/semantic.rs",
-]

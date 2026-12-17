@@ -179,7 +179,7 @@ tenferro-ad               -> tenferro-runtime, tenferro-internal-ops,
 
 tenferro-einsum           -> tenferro-runtime,
                               tenferro-tensor, tenferro-cpu
-tenferro-linalg           -> tenferro-runtime, tenferro-internal-ops,
+tenferro-linalg           -> tenferro-runtime,
                               tenferro-tensor, tenferro-cpu
 tenferro-fft              -> tenferro-runtime,
                               tenferro-tensor, tenferro-cpu

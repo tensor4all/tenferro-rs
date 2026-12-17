@@ -6,21 +6,22 @@ use std::sync::Arc;
 
 use computegraph::traits::GraphOperation;
 use computegraph::types::{LocalValueId, OperationRole, ValueKey, ValueRef};
+use tenferro_ad::extension::PrimitiveRuleBuilder;
+use tenferro_ad::extension::PrimitiveTransposeInput;
+use tenferro_ad::extension::{ShapeGuardContext, TensorMeta};
 use tenferro_ad::semantic_extension::{
     AdValue, ResidualSpec, SemanticAdError, SemanticAdRuleRole, SemanticExtensionRegistryError,
     SemanticExtensionRuleSet, SemanticLinearTransposeRequest, SemanticLinearTransposeRule,
     SemanticLinearizeRequest, SemanticLinearizeResult, SemanticLinearizeRule,
 };
-use tenferro_ops::ad::PrimitiveRuleBuilder;
-use tenferro_ops::ad::PrimitiveTransposeInput;
-use tenferro_ops::dim_expr::DimExpr;
-use tenferro_ops::input_key::TensorInputKey;
-use tenferro_ops::shape_extent::ShapeExtent;
-use tenferro_ops::std_tensor_op::StdTensorOp;
-use tenferro_ops::{ShapeGuardContext, SymDim, TensorMeta};
 use tenferro_runtime::program::{
     CoreSemanticOp, ProgramValue, ProgramValueMetadata, SemanticProgramBuilder,
 };
+use tenferro_runtime::DimExpr;
+use tenferro_runtime::ShapeExtent;
+use tenferro_runtime::StdTensorOp;
+use tenferro_runtime::SymDim;
+use tenferro_runtime::TensorInputKey;
 
 use super::LinalgAdRule;
 use crate::extension::{LinalgExtensionOp, LinalgOp};
@@ -2076,7 +2077,10 @@ fn semantic_linalg_op(
         })
 }
 
-fn legacy_error(role: SemanticAdRuleRole, error: tenferro_ops::ad::ADRuleError) -> SemanticAdError {
+fn legacy_error(
+    role: SemanticAdRuleRole,
+    error: tenferro_ad::extension::ADRuleError,
+) -> SemanticAdError {
     SemanticAdError::Rule {
         family_id: LINALG_EXTENSION_FAMILY_ID,
         role,

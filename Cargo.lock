@@ -2195,7 +2195,6 @@ dependencies = [
  "tenferro-einsum",
  "tenferro-fft",
  "tenferro-gpu",
- "tenferro-internal-ops",
  "tenferro-runtime",
  "tenferro-tensor",
  "thiserror 2.0.21",

@@ -19,7 +19,17 @@ use tenferro_runtime::ExecutionEngine;
 pub use crate::eager_backend::{EagerExtensionBackendKind, EagerExtensionTarget};
 // Rule emission vocabulary used by operation-family crates such as linalg.
 #[cfg(feature = "autodiff")]
-pub use tenferro_ops::ad::{PrimitiveRuleBuilder, PrimitiveTransposeInput};
+pub use tenferro_ops::ad::{
+    ADRuleError, ADRuleKind, ADRuleResult, PrimitiveRuleBuilder, PrimitiveTransposeInput,
+};
+// Shape metadata a rule reads from and guards through its context.
+#[cfg(feature = "autodiff")]
+pub use tenferro_ops::dim_expr::DimExprEvalError;
+#[cfg(feature = "autodiff")]
+pub use tenferro_ops::{ShapeGuardContext, TensorMeta};
+
+#[cfg(feature = "autodiff")]
+pub mod rule_support;
 pub use tenferro_runtime::extension::{
     apply, ExtensionCacheKey, ExtensionCacheLimits, ExtensionCacheSelector, ExtensionCacheStore,
     ExtensionExecutionContext, ExtensionFamilyId, ExtensionOp,
