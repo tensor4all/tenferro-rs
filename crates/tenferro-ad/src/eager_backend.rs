@@ -82,26 +82,27 @@ pub(crate) fn unregisterable_engine_error(engine_id: &EngineId) -> crate::Error 
     )
 }
 
-/// Closed backend kind selected by the eager runtime owner for an extension.
+/// Backend kind of the engine an eager runtime selected for an extension.
+///
+/// An extension's module factory matches on it to build the module for the
+/// right engine type. The enum is non-exhaustive: a factory keeps a wildcard
+/// arm that refuses a backend kind it does not serve, so a new backend does not
+/// break downstream crates.
 ///
 /// # Examples
 ///
 /// ```rust
-/// use tenferro_ad::extension::{EagerExtensionBackendKind, EagerExtensionTarget};
-/// use tenferro_runtime::EngineId;
+/// use tenferro_ad::extension::EagerExtensionBackendKind;
 ///
-/// let target = EagerExtensionTarget {
-///     engine_id: EngineId::new("example.engine")?,
-///     backend_kind: EagerExtensionBackendKind::Cpu,
-/// };
-/// assert!(matches!(
-///     target.backend_kind,
-///     EagerExtensionBackendKind::Cpu
-/// ));
-/// assert_eq!(target.engine_id.as_str(), "example.engine");
-/// # Ok::<(), Box<dyn std::error::Error>>(())
+/// fn describe(kind: EagerExtensionBackendKind) -> &'static str {
+///     match kind {
+///         EagerExtensionBackendKind::Cpu => "cpu",
+///         _ => "unsupported",
+///     }
+/// }
+/// assert_eq!(describe(EagerExtensionBackendKind::Cpu), "cpu");
 /// ```
-#[doc(hidden)]
+#[non_exhaustive]
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum EagerExtensionBackendKind {
     /// The eager runtime owns a CPU backend.
@@ -111,28 +112,99 @@ pub enum EagerExtensionBackendKind {
     Cuda,
 }
 
-/// Exact engine target selected by the eager runtime owner.
+/// Exact engine target the eager runtime selected for an extension call.
+///
+/// Only the eager runtime creates a target: the targeted entry points
+/// ([`crate::extension::apply_eager_with_targeted_extension_in_session`],
+/// [`crate::extension::prepare_eager_in_place_input`]) resolve it from the
+/// session's engine and hand it to the extension's module factory, which
+/// builds the module for [`Self::engine_id`] according to
+/// [`Self::backend_kind`].
 ///
 /// # Examples
 ///
 /// ```rust
-/// use tenferro_ad::extension::{EagerExtensionBackendKind, EagerExtensionTarget};
-/// use tenferro_runtime::EngineId;
+/// use tenferro_ad::extension::{prepare_eager_in_place_input, EagerExtensionBackendKind};
+/// use tenferro_ad::{EagerRuntime, Error, ErrorPhase, Tensor};
+/// use tenferro_cpu::CpuEngine;
 ///
-/// let target = EagerExtensionTarget {
-///     engine_id: EngineId::new("example.engine")?,
-///     backend_kind: EagerExtensionBackendKind::Cpu,
-/// };
-/// assert_eq!(target.backend_kind, EagerExtensionBackendKind::Cpu);
+/// let runtime = EagerRuntime::new()?;
+/// let x = runtime.constant_from(Tensor::from_vec_col_major([1], vec![1.0_f64])?)?;
+/// let mut seen = None;
+/// let refused = runtime.with_eager_session(&mut CpuEngine::serial(), |s| {
+///     prepare_eager_in_place_input(s, &x, "example.family.v1", |target| {
+///         seen = Some((target.engine_id().clone(), target.backend_kind()));
+///         Err(Error::runtime_state("example", ErrorPhase::Execution, "no module"))
+///     })
+/// });
+/// assert!(refused.is_err());
+/// let (engine_id, kind) = seen.expect("the factory saw the target");
+/// assert_eq!(engine_id, tenferro_cpu::runtime_engine_id()?);
+/// assert_eq!(kind, EagerExtensionBackendKind::Cpu);
 /// # Ok::<(), Box<dyn std::error::Error>>(())
 /// ```
-#[doc(hidden)]
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct EagerExtensionTarget {
     /// Exact runtime engine selected for this eager context.
-    pub engine_id: tenferro_runtime::EngineId,
-    /// Closed backend kind selected for this eager context.
-    pub backend_kind: EagerExtensionBackendKind,
+    pub(crate) engine_id: tenferro_runtime::EngineId,
+    /// Backend kind selected for this eager context.
+    pub(crate) backend_kind: EagerExtensionBackendKind,
+}
+
+impl EagerExtensionTarget {
+    /// The runtime engine the extension module must serve.
+    ///
+    /// # Examples
+    ///
+    /// See [`EagerExtensionTarget`]; a factory reads it as
+    /// `target.engine_id().clone()`.
+    ///
+    /// ```rust
+    /// fn engine_of(target: &tenferro_ad::extension::EagerExtensionTarget) -> &str {
+    ///     target.engine_id().as_str()
+    /// }
+    /// # let _ = engine_of;
+    /// ```
+    #[must_use]
+    pub fn engine_id(&self) -> &tenferro_runtime::EngineId {
+        &self.engine_id
+    }
+
+    /// The backend kind of [`Self::engine_id`].
+    ///
+    /// # Examples
+    ///
+    /// ```rust
+    /// use tenferro_ad::extension::{EagerExtensionBackendKind, EagerExtensionTarget};
+    ///
+    /// fn is_cpu(target: &EagerExtensionTarget) -> bool {
+    ///     target.backend_kind() == EagerExtensionBackendKind::Cpu
+    /// }
+    /// # let _ = is_cpu;
+    /// ```
+    #[must_use]
+    pub fn backend_kind(&self) -> EagerExtensionBackendKind {
+        self.backend_kind
+    }
+
+    /// Consume the target and return its engine id, for a module constructor
+    /// that takes the id by value.
+    ///
+    /// # Examples
+    ///
+    /// ```rust
+    /// use tenferro_ad::extension::EagerExtensionTarget;
+    /// use tenferro_runtime::EngineId;
+    ///
+    /// fn module_engine(target: EagerExtensionTarget) -> EngineId {
+    ///     target.into_engine_id()
+    /// }
+    /// # let _ = module_engine;
+    /// ```
+    #[must_use]
+    pub fn into_engine_id(self) -> tenferro_runtime::EngineId {
+        self.engine_id
+    }
 }
 
 pub(crate) fn validate_eager_extension_target(

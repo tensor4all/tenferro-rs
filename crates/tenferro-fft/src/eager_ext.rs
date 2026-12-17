@@ -57,18 +57,17 @@ pub(crate) fn apply_eager_fft_op_in_session(
 pub(crate) fn eager_extension_module(
     target: EagerExtensionTarget,
 ) -> Result<Arc<dyn ExtensionModule>> {
-    let EagerExtensionTarget {
-        engine_id,
-        backend_kind,
-    } = target;
-    match backend_kind {
-        EagerExtensionBackendKind::Cpu => {
-            extension_module::<CpuEngine>(engine_id).map_err(eager_runtime_config_error)
-        }
+    match target.backend_kind() {
+        EagerExtensionBackendKind::Cpu => extension_module::<CpuEngine>(target.into_engine_id())
+            .map_err(eager_runtime_config_error),
         #[cfg(feature = "cuda")]
-        EagerExtensionBackendKind::Cuda => {
-            extension_module::<CudaEngine>(engine_id).map_err(eager_runtime_config_error)
-        }
+        EagerExtensionBackendKind::Cuda => extension_module::<CudaEngine>(target.into_engine_id())
+            .map_err(eager_runtime_config_error),
+        kind => Err(tenferro_runtime::Error::unsupported(
+            "tenferro_fft::eager_extension_module",
+            ErrorPhase::Execution,
+            format!("no eager extension module for backend kind {kind:?}"),
+        )),
     }
 }
 

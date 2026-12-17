@@ -177,12 +177,6 @@ pub(crate) fn in_place(
     operation: FftOperation,
     o: &FftOptions,
 ) -> std::result::Result<T, EagerFftInPlaceError> {
-    if let Err(source) = tenferro_ad::extension::ensure_session_owns(s, &x) {
-        return Err(EagerFftInPlaceError::Rejected {
-            input: Box::new(x),
-            source,
-        });
-    }
     if let Some(n) = o.n {
         return Err(EagerFftInPlaceError::Rejected {
             input: Box::new(x),
@@ -196,5 +190,5 @@ pub(crate) fn in_place(
             .into(),
         });
     }
-    crate::eager_in_place::apply(x, s.engine(), op, operation, o.axis, o.norm)
+    crate::eager_in_place::apply(x, s, op, operation, o.axis, o.norm)
 }

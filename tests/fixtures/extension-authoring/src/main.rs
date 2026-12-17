@@ -351,6 +351,7 @@ mod fusible_runtime {
 
 #[cfg(feature = "autodiff")]
 mod autodiff_window;
+mod cpu_helpers;
 #[cfg(feature = "cuda")]
 mod cuda_window;
 
@@ -531,6 +532,7 @@ fn main() -> Result<(), Box<dyn StdError>> {
     assert_eq!(backend.buffer_pool_len(), retained_before + 1);
 
     check_fusible_body(&runtime, &mut backend)?;
+    cpu_helpers::check()?;
 
     #[cfg(feature = "autodiff")]
     autodiff_window::check()?;
