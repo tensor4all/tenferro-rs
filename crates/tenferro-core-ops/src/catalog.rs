@@ -19,6 +19,8 @@ pub enum OpCategory {
     Contraction,
     Indexing,
     Dynamic,
+    /// Counter-based random number generation (tenferro-rs#2714).
+    Random,
     Host,
 }
 
@@ -47,6 +49,16 @@ pub enum DTypePolicy {
     Convert,
     Shape,
     Constant,
+    /// The output dtype is an attribute of the operation, not an input dtype,
+    /// and the samples are `F32`, `F64`, `C32` or `C64` (`RngUniform`,
+    /// `RngNormal`).
+    AttributeFloatOrComplex,
+    /// The output dtype is an attribute of the operation and the samples are
+    /// `I32` or `I64` (`RngInteger`).
+    AttributeInteger,
+    /// A key-derived `I32` result (`RngSplit`, `RngFoldIn`): only `I32` is in
+    /// the operation's vocabulary, whatever the queried dtype.
+    Key,
 }
 
 /// Static metadata for one core primitive operation.
@@ -140,6 +152,11 @@ macro_rules! primitive_ops {
             DynamicTruncate, "dynamic_truncate", Dynamic, SameAny, 2, 2, true;
             PadToMatch, "pad_to_match", Dynamic, SameAny, 2, 2, true;
             Constant, "constant", Host, Constant, 0, 0, true;
+            RngSplit, "rng_split", Random, Key, 1, 1, false;
+            RngFoldIn, "rng_fold_in", Random, Key, 2, 2, false;
+            RngUniform, "rng_uniform", Random, AttributeFloatOrComplex, 1, 1, false;
+            RngNormal, "rng_normal", Random, AttributeFloatOrComplex, 1, 1, false;
+            RngInteger, "rng_integer", Random, AttributeInteger, 3, 3, false;
         }
     };
 }
@@ -275,6 +292,34 @@ macro_rules! define_std_tensor_op {
                 dtype: DType,
                 bytes: Vec<u8>,
             },
+            /// `n` keys derived from one key; the output has shape `[n, 2]`
+            /// (`shape`), so key `j` is the view `[j, :]`.
+            RngSplit {
+                algorithm: $crate::RngAlgorithm,
+                shape: Vec<DimExpr>,
+            },
+            /// One key derived from `key` and the 32-bit `data` input.
+            RngFoldIn {
+                algorithm: $crate::RngAlgorithm,
+            },
+            /// Uniform samples on `[0, 1)` of `dtype` and `shape`.
+            RngUniform {
+                algorithm: $crate::RngAlgorithm,
+                dtype: DType,
+                shape: Vec<DimExpr>,
+            },
+            /// Standard normal samples of `dtype` and `shape`.
+            RngNormal {
+                algorithm: $crate::RngAlgorithm,
+                dtype: DType,
+                shape: Vec<DimExpr>,
+            },
+            /// Integers in `[lo, hi)` of `dtype` and `shape`.
+            RngInteger {
+                algorithm: $crate::RngAlgorithm,
+                dtype: DType,
+                shape: Vec<DimExpr>,
+            },
             ReduceSum {
                 axes: Vec<usize>,
             },
@@ -408,6 +453,11 @@ macro_rules! define_std_tensor_op {
                     Self::BroadcastInDim { .. } => $crate::PrimitiveOpKind::BroadcastInDim,
                     Self::Convert { .. } => $crate::PrimitiveOpKind::Convert,
                     Self::Constant { .. } => $crate::PrimitiveOpKind::Constant,
+                    Self::RngSplit { .. } => $crate::PrimitiveOpKind::RngSplit,
+                    Self::RngFoldIn { .. } => $crate::PrimitiveOpKind::RngFoldIn,
+                    Self::RngUniform { .. } => $crate::PrimitiveOpKind::RngUniform,
+                    Self::RngNormal { .. } => $crate::PrimitiveOpKind::RngNormal,
+                    Self::RngInteger { .. } => $crate::PrimitiveOpKind::RngInteger,
                     Self::ReduceSum { .. } => $crate::PrimitiveOpKind::ReduceSum,
                     Self::ReduceSumSquares { .. } => $crate::PrimitiveOpKind::ReduceSumSquares,
                     Self::Div => $crate::PrimitiveOpKind::Div,
@@ -494,6 +544,28 @@ macro_rules! define_std_tensor_op {
                     $crate::PrimitiveOpKind::Constant => Self::Constant {
                         dtype: DType::F64,
                         bytes: 0.0_f64.to_le_bytes().to_vec(),
+                    },
+                    $crate::PrimitiveOpKind::RngSplit => Self::RngSplit {
+                        algorithm: $crate::RngAlgorithm::Philox4x32_10,
+                        shape: vec![DimExpr::Const(1), DimExpr::Const(2)],
+                    },
+                    $crate::PrimitiveOpKind::RngFoldIn => Self::RngFoldIn {
+                        algorithm: $crate::RngAlgorithm::Philox4x32_10,
+                    },
+                    $crate::PrimitiveOpKind::RngUniform => Self::RngUniform {
+                        algorithm: $crate::RngAlgorithm::Philox4x32_10,
+                        dtype: DType::F64,
+                        shape: vec![DimExpr::Const(1)],
+                    },
+                    $crate::PrimitiveOpKind::RngNormal => Self::RngNormal {
+                        algorithm: $crate::RngAlgorithm::Philox4x32_10,
+                        dtype: DType::F64,
+                        shape: vec![DimExpr::Const(1)],
+                    },
+                    $crate::PrimitiveOpKind::RngInteger => Self::RngInteger {
+                        algorithm: $crate::RngAlgorithm::Philox4x32_10,
+                        dtype: DType::I64,
+                        shape: vec![DimExpr::Const(1)],
                     },
                     $crate::PrimitiveOpKind::ReduceSum => Self::ReduceSum { axes: vec![0] },
                     $crate::PrimitiveOpKind::ReduceSumSquares => {
@@ -760,6 +832,33 @@ macro_rules! define_exec_op {
                 dtype: DType,
                 bytes: Vec<u8>,
             },
+            /// `n` keys derived from one key; the output has shape `[n, 2]`.
+            RngSplit {
+                algorithm: $crate::RngAlgorithm,
+                shape: Vec<DimExpr>,
+            },
+            /// One key derived from `key` and the 32-bit `data` input.
+            RngFoldIn {
+                algorithm: $crate::RngAlgorithm,
+            },
+            /// Uniform samples on `[0, 1)`.
+            RngUniform {
+                algorithm: $crate::RngAlgorithm,
+                dtype: DType,
+                shape: Vec<DimExpr>,
+            },
+            /// Standard normal samples.
+            RngNormal {
+                algorithm: $crate::RngAlgorithm,
+                dtype: DType,
+                shape: Vec<DimExpr>,
+            },
+            /// Integers in `[lo, hi)`.
+            RngInteger {
+                algorithm: $crate::RngAlgorithm,
+                dtype: DType,
+                shape: Vec<DimExpr>,
+            },
             DotGeneral(DotGeneralConfig),
             DotGeneralWithConj {
                 config: DotGeneralConfig,
@@ -876,6 +975,11 @@ macro_rules! define_exec_op {
                     Self::BroadcastInDim { .. } => $crate::PrimitiveOpKind::BroadcastInDim,
                     Self::Convert { .. } => $crate::PrimitiveOpKind::Convert,
                     Self::Constant { .. } => $crate::PrimitiveOpKind::Constant,
+                    Self::RngSplit { .. } => $crate::PrimitiveOpKind::RngSplit,
+                    Self::RngFoldIn { .. } => $crate::PrimitiveOpKind::RngFoldIn,
+                    Self::RngUniform { .. } => $crate::PrimitiveOpKind::RngUniform,
+                    Self::RngNormal { .. } => $crate::PrimitiveOpKind::RngNormal,
+                    Self::RngInteger { .. } => $crate::PrimitiveOpKind::RngInteger,
                     Self::DotGeneral(_) | Self::DotGeneralWithConj { .. } => {
                         $crate::PrimitiveOpKind::DotGeneral
                     }
@@ -1000,6 +1104,44 @@ macro_rules! define_exec_op {
                             bytes: bytes.clone(),
                         }
                     }
+                    tenferro_ops::std_tensor_op::StdTensorOp::RngSplit { algorithm, shape } => {
+                        Self::RngSplit {
+                            algorithm: *algorithm,
+                            shape: shape.clone(),
+                        }
+                    }
+                    tenferro_ops::std_tensor_op::StdTensorOp::RngFoldIn { algorithm } => {
+                        Self::RngFoldIn {
+                            algorithm: *algorithm,
+                        }
+                    }
+                    tenferro_ops::std_tensor_op::StdTensorOp::RngUniform {
+                        algorithm,
+                        dtype,
+                        shape,
+                    } => Self::RngUniform {
+                        algorithm: *algorithm,
+                        dtype: *dtype,
+                        shape: shape.clone(),
+                    },
+                    tenferro_ops::std_tensor_op::StdTensorOp::RngNormal {
+                        algorithm,
+                        dtype,
+                        shape,
+                    } => Self::RngNormal {
+                        algorithm: *algorithm,
+                        dtype: *dtype,
+                        shape: shape.clone(),
+                    },
+                    tenferro_ops::std_tensor_op::StdTensorOp::RngInteger {
+                        algorithm,
+                        dtype,
+                        shape,
+                    } => Self::RngInteger {
+                        algorithm: *algorithm,
+                        dtype: *dtype,
+                        shape: shape.clone(),
+                    },
                     tenferro_ops::std_tensor_op::StdTensorOp::DotGeneral { config } => {
                         Self::DotGeneral(config.clone())
                     }
@@ -1143,6 +1285,28 @@ macro_rules! define_exec_op {
                     $crate::PrimitiveOpKind::Constant => Self::Constant {
                         dtype: DType::F64,
                         bytes: 0.0_f64.to_le_bytes().to_vec(),
+                    },
+                    $crate::PrimitiveOpKind::RngSplit => Self::RngSplit {
+                        algorithm: $crate::RngAlgorithm::Philox4x32_10,
+                        shape: vec![DimExpr::Const(1), DimExpr::Const(2)],
+                    },
+                    $crate::PrimitiveOpKind::RngFoldIn => Self::RngFoldIn {
+                        algorithm: $crate::RngAlgorithm::Philox4x32_10,
+                    },
+                    $crate::PrimitiveOpKind::RngUniform => Self::RngUniform {
+                        algorithm: $crate::RngAlgorithm::Philox4x32_10,
+                        dtype: DType::F64,
+                        shape: vec![DimExpr::Const(1)],
+                    },
+                    $crate::PrimitiveOpKind::RngNormal => Self::RngNormal {
+                        algorithm: $crate::RngAlgorithm::Philox4x32_10,
+                        dtype: DType::F64,
+                        shape: vec![DimExpr::Const(1)],
+                    },
+                    $crate::PrimitiveOpKind::RngInteger => Self::RngInteger {
+                        algorithm: $crate::RngAlgorithm::Philox4x32_10,
+                        dtype: DType::I64,
+                        shape: vec![DimExpr::Const(1)],
                     },
                     $crate::PrimitiveOpKind::DotGeneral => Self::DotGeneral(DotGeneralConfig {
                         lhs_contracting_dims: [0].as_slice().into(),

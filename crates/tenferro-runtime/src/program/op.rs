@@ -1,6 +1,7 @@
 use std::sync::Arc;
 
 use computegraph::GraphOperation;
+use tenferro_core_ops::RngAlgorithm;
 use tenferro_ops::dim_expr::DimExpr;
 use tenferro_ops::ext_op::ExtensionOp;
 use tenferro_ops::std_tensor_op::StdTensorOp;
@@ -43,6 +44,28 @@ pub enum CoreSemanticOp {
     Constant {
         dtype: DType,
         bytes: Vec<u8>,
+    },
+    RngSplit {
+        algorithm: RngAlgorithm,
+        shape: Vec<DimExpr>,
+    },
+    RngFoldIn {
+        algorithm: RngAlgorithm,
+    },
+    RngUniform {
+        algorithm: RngAlgorithm,
+        dtype: DType,
+        shape: Vec<DimExpr>,
+    },
+    RngNormal {
+        algorithm: RngAlgorithm,
+        dtype: DType,
+        shape: Vec<DimExpr>,
+    },
+    RngInteger {
+        algorithm: RngAlgorithm,
+        dtype: DType,
+        shape: Vec<DimExpr>,
     },
     ReduceSum {
         axes: Vec<usize>,
@@ -184,6 +207,40 @@ impl TryFrom<&StdTensorOp> for CoreSemanticOp {
                 dtype: *dtype,
                 bytes: bytes.clone(),
             },
+            StdTensorOp::RngSplit { algorithm, shape } => Self::RngSplit {
+                algorithm: *algorithm,
+                shape: shape.clone(),
+            },
+            StdTensorOp::RngFoldIn { algorithm } => Self::RngFoldIn {
+                algorithm: *algorithm,
+            },
+            StdTensorOp::RngUniform {
+                algorithm,
+                dtype,
+                shape,
+            } => Self::RngUniform {
+                algorithm: *algorithm,
+                dtype: *dtype,
+                shape: shape.clone(),
+            },
+            StdTensorOp::RngNormal {
+                algorithm,
+                dtype,
+                shape,
+            } => Self::RngNormal {
+                algorithm: *algorithm,
+                dtype: *dtype,
+                shape: shape.clone(),
+            },
+            StdTensorOp::RngInteger {
+                algorithm,
+                dtype,
+                shape,
+            } => Self::RngInteger {
+                algorithm: *algorithm,
+                dtype: *dtype,
+                shape: shape.clone(),
+            },
             StdTensorOp::ReduceSum { axes } => Self::ReduceSum { axes: axes.clone() },
             StdTensorOp::ReduceSumSquares { axes } => Self::ReduceSumSquares { axes: axes.clone() },
             StdTensorOp::Div => Self::Div,
@@ -288,6 +345,40 @@ impl From<&CoreSemanticOp> for StdTensorOp {
             CoreSemanticOp::Constant { dtype, bytes } => Self::Constant {
                 dtype: *dtype,
                 bytes: bytes.clone(),
+            },
+            CoreSemanticOp::RngSplit { algorithm, shape } => Self::RngSplit {
+                algorithm: *algorithm,
+                shape: shape.clone(),
+            },
+            CoreSemanticOp::RngFoldIn { algorithm } => Self::RngFoldIn {
+                algorithm: *algorithm,
+            },
+            CoreSemanticOp::RngUniform {
+                algorithm,
+                dtype,
+                shape,
+            } => Self::RngUniform {
+                algorithm: *algorithm,
+                dtype: *dtype,
+                shape: shape.clone(),
+            },
+            CoreSemanticOp::RngNormal {
+                algorithm,
+                dtype,
+                shape,
+            } => Self::RngNormal {
+                algorithm: *algorithm,
+                dtype: *dtype,
+                shape: shape.clone(),
+            },
+            CoreSemanticOp::RngInteger {
+                algorithm,
+                dtype,
+                shape,
+            } => Self::RngInteger {
+                algorithm: *algorithm,
+                dtype: *dtype,
+                shape: shape.clone(),
             },
             CoreSemanticOp::ReduceSum { axes } => Self::ReduceSum { axes: axes.clone() },
             CoreSemanticOp::ReduceSumSquares { axes } => {

@@ -38,7 +38,7 @@ def rejects(mutator, phrase: str) -> None:
 
 def test_current_inventory_is_exhaustive() -> None:
     _, auth, rows = inventory()
-    assert len(rows) == 206
+    assert len(rows) == 216
     assert [row["operation"] for row in rows if row["id"].endswith("ordinary.eager")] == ["add", "einsum"]
     new_routes = {
         row["id"]: (row["surface"], row["phase"])
@@ -259,7 +259,7 @@ def test_each_category_has_distinct_regression_refs() -> None:
             for case in [row]
             for test in case["tests"]
         )
-    assert len(selectors) == 13
+    assert len(selectors) == 14
     assert all(refs for refs in selectors.values())
     assert len(set(tuple(sorted(refs)) for refs in selectors.values())) == len(selectors)
 

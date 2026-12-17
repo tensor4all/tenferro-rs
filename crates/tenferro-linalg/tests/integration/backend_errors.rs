@@ -560,6 +560,7 @@ impl<const FORWARD: bool> TensorDot for DefaultOnlyLinalgBackend<FORWARD> {
 }
 
 impl<const FORWARD: bool> TensorFusion for DefaultOnlyLinalgBackend<FORWARD> {}
+impl<const FORWARD: bool> tenferro_tensor::TensorRandom for DefaultOnlyLinalgBackend<FORWARD> {}
 impl<const FORWARD: bool> TensorBuffer for DefaultOnlyLinalgBackend<FORWARD> {}
 impl<const FORWARD: bool> TensorDeviceTransfer for DefaultOnlyLinalgBackend<FORWARD> {
     fn download_to_host(&mut self, _tensor: TensorRead<'_>) -> tenferro_tensor::Result<Tensor> {

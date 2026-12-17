@@ -58,6 +58,7 @@ default = ["full"]
 
 [dependencies]
 tenferro-core-ops = { path = "../tenferro-core-ops", version = "0.14.0" }
+cbrng = { path = "../cbrng", version = "0.14.0" }
 tenferro-internal-cpu-kernels = { path = "../tenferro-internal-cpu-kernels", version = "0.14.0", default-features = false }
 tenferro-cpu-basic = { path = "../tenferro-cpu-basic", version = "0.14.0", default-features = false }
 tenferro-cpu-fused = { path = "../tenferro-cpu-fused", version = "0.14.0", default-features = false, optional = true }

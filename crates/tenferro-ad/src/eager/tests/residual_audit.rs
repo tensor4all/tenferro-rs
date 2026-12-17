@@ -151,6 +151,14 @@ const NOT_SWEPT: &[&str] = &[
     "shape_of",
     "dynamic_truncate",
     "pad_to_match",
+    // Random operations are non-differentiable and have no AD rule to sweep
+    // (#2714); their residual spec is empty and checked by the internal-ops
+    // residual-mask test.
+    "rng_split",
+    "rng_fold_in",
+    "rng_uniform",
+    "rng_normal",
+    "rng_integer",
 ];
 
 /// Audit every activity pattern of one case. Returns the union of

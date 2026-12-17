@@ -620,6 +620,8 @@ impl TensorDot for DispatchSpyEngine {
     }
 }
 
+impl tenferro_tensor::TensorRandom for DispatchSpyEngine {}
+
 impl TensorFusion for DispatchSpyEngine {}
 impl TensorBuffer for DispatchSpyEngine {}
 impl SessionCachedDot for DispatchSpyEngine {}

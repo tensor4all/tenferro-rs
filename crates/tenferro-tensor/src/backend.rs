@@ -3496,6 +3496,157 @@ pub trait TensorFusion {
     }
 }
 
+/// Counter-based random number generation (#2714).
+///
+/// A sample is a pure function of `(algorithm, key, element index)`: the
+/// operations below have no hidden generator state, so the result does not
+/// depend on the thread count, the launch configuration, the device or the
+/// storage layout. The CPU implementation calls the scalar reference in the
+/// `cbrng` crate; a device backend must reproduce it bit for bit.
+///
+/// A key is an `I32` tensor of two elements read as two `u32` words. These
+/// operations read keys and bounds and never write them.
+///
+/// Every method defaults to [`crate::Error::Unsupported`], so a backend that
+/// does not implement this family compiles unchanged and reports the
+/// operations unsupported.
+///
+/// # Examples
+///
+/// A backend without the family needs an empty `impl`: every method defaults to
+/// the unsupported error.
+///
+/// ```rust
+/// use tenferro_core_ops::RngAlgorithm;
+/// use tenferro_tensor::{DType, Tensor, TensorRandom, TensorRead};
+///
+/// struct NoRandom;
+///
+/// impl TensorRandom for NoRandom {}
+///
+/// let key = Tensor::from_vec_col_major(vec![2], vec![1_i32, 2]).unwrap();
+/// assert!(NoRandom
+///     .rng_uniform_read(
+///         TensorRead::from_tensor(&key),
+///         RngAlgorithm::Philox4x32_10,
+///         DType::F64,
+///         &[2],
+///     )
+///     .is_err());
+/// ```
+pub trait TensorRandom {
+    /// The `n` keys of `shape = [n, 2]`, derived from `key`: the result has
+    /// dtype `I32` and key `j` is the view `[j, :]`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`crate::Error::Validation`] when `key` is not an `I32` tensor
+    /// of two elements or `shape` is not `[n, 2]`, and
+    /// [`crate::Error::Unsupported`] when the backend does not implement
+    /// counter-based random number generation.
+    fn rng_split_read(
+        &mut self,
+        _key: TensorRead<'_>,
+        _algorithm: tenferro_core_ops::RngAlgorithm,
+        _shape: &[usize],
+    ) -> crate::Result<Tensor> {
+        Err(crate::Error::unsupported(
+            "rng_split_read",
+            "this backend does not implement counter-based random number generation",
+        ))
+    }
+
+    /// One key derived from `key` and the 32-bit word `data`; returns an
+    /// `I32[2]` tensor.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`crate::Error::Validation`] when `key` is not an `I32` tensor
+    /// of two elements or `data` is not one non-negative `I32` word, and
+    /// [`crate::Error::Unsupported`] when the backend does not implement
+    /// counter-based random number generation.
+    fn rng_fold_in_read(
+        &mut self,
+        _key: TensorRead<'_>,
+        _data: TensorRead<'_>,
+        _algorithm: tenferro_core_ops::RngAlgorithm,
+    ) -> crate::Result<Tensor> {
+        Err(crate::Error::unsupported(
+            "rng_fold_in_read",
+            "this backend does not implement counter-based random number generation",
+        ))
+    }
+
+    /// Uniform samples on `[0, 1)` of `dtype` and `shape`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`crate::Error::Validation`] when `key` is not an `I32` tensor
+    /// of two elements or `dtype` is not an `F32`, `F64`, `C32` or `C64`
+    /// tensor, and [`crate::Error::Unsupported`] when the backend does not
+    /// implement counter-based random number generation.
+    fn rng_uniform_read(
+        &mut self,
+        _key: TensorRead<'_>,
+        _algorithm: tenferro_core_ops::RngAlgorithm,
+        _dtype: DType,
+        _shape: &[usize],
+    ) -> crate::Result<Tensor> {
+        Err(crate::Error::unsupported(
+            "rng_uniform_read",
+            "this backend does not implement counter-based random number generation",
+        ))
+    }
+
+    /// Standard normal samples of `dtype` and `shape`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`crate::Error::Validation`] when `key` is not an `I32` tensor
+    /// of two elements or `dtype` is not an `F32`, `F64`, `C32` or `C64`
+    /// tensor, and [`crate::Error::Unsupported`] when the backend does not
+    /// implement counter-based random number generation.
+    fn rng_normal_read(
+        &mut self,
+        _key: TensorRead<'_>,
+        _algorithm: tenferro_core_ops::RngAlgorithm,
+        _dtype: DType,
+        _shape: &[usize],
+    ) -> crate::Result<Tensor> {
+        Err(crate::Error::unsupported(
+            "rng_normal_read",
+            "this backend does not implement counter-based random number generation",
+        ))
+    }
+
+    /// Integers in `[lo, hi)` of `dtype` and `shape`.
+    ///
+    /// A bound is one element of `dtype`; `hi <= lo` is an empty range and
+    /// gives `lo`, and a bound outside `dtype` is refused.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`crate::Error::Validation`] when `key` is not an `I32` tensor
+    /// of two elements, `dtype` is not `I32` or `I64`, a bound is not one
+    /// element of `dtype`, or a bound does not fit in `dtype`; and
+    /// [`crate::Error::Unsupported`] when the backend does not implement
+    /// counter-based random number generation.
+    fn rng_integer_read(
+        &mut self,
+        _key: TensorRead<'_>,
+        _lo: TensorRead<'_>,
+        _hi: TensorRead<'_>,
+        _algorithm: tenferro_core_ops::RngAlgorithm,
+        _dtype: DType,
+        _shape: &[usize],
+    ) -> crate::Result<Tensor> {
+        Err(crate::Error::unsupported(
+            "rng_integer_read",
+            "this backend does not implement counter-based random number generation",
+        ))
+    }
+}
+
 /// Backend buffer lifecycle operations.
 ///
 /// # Examples
@@ -3593,6 +3744,7 @@ pub trait TensorBackendOps:
     + TensorDot
     + TensorFusion
     + TensorBuffer
+    + TensorRandom
 {
 }
 
@@ -3605,6 +3757,7 @@ impl<T> TensorBackendOps for T where
         + TensorDot
         + TensorFusion
         + TensorBuffer
+        + TensorRandom
         + ?Sized
 {
 }

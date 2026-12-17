@@ -3,7 +3,7 @@
 
 - Baseline revision: `0457a2ed0aeea21b14f4297f7f4731e09b3a0507`
 - Generation provenance: `source-derived from the current checkout; overlay/source digest is the freshness key`
-- Overlay/source digest: `b82cbaf088c8171e781ecf3eb602384551baca8c326133b0d80b102149245699`
+- Overlay/source digest: `5ee20abe2ed312dc8a7933c3792c46de1d3112ca940e0d3432bb2fc32866864c`
 
 | Family | Operation | Category | Surfaces (disposition) | Case contracts |
 |---|---|---|---|---|
@@ -92,6 +92,16 @@
 | core | `reshape` | structural | concrete: follow-up, typed: follow-up, borrowed: follow-up, output_reuse: follow-up, eager: follow-up, traced: follow-up | core.reshape.prepared.traced |
 | core | `reverse` | indexing | concrete: follow-up, typed: follow-up, borrowed: follow-up, output_reuse: follow-up, eager: follow-up, traced: follow-up | core.reverse.ordinary.concrete |
 | core | `reverse` | indexing | concrete: follow-up, typed: follow-up, borrowed: follow-up, output_reuse: follow-up, eager: follow-up, traced: follow-up | core.reverse.prepared.traced |
+| core | `rng_fold_in` | random | concrete: follow-up, typed: follow-up, borrowed: follow-up, output_reuse: follow-up, eager: follow-up, traced: follow-up | core.rng_fold_in.ordinary.concrete |
+| core | `rng_fold_in` | random | concrete: follow-up, typed: follow-up, borrowed: follow-up, output_reuse: follow-up, eager: follow-up, traced: follow-up | core.rng_fold_in.prepared.traced |
+| core | `rng_integer` | random | concrete: follow-up, typed: follow-up, borrowed: follow-up, output_reuse: follow-up, eager: follow-up, traced: follow-up | core.rng_integer.ordinary.concrete |
+| core | `rng_integer` | random | concrete: follow-up, typed: follow-up, borrowed: follow-up, output_reuse: follow-up, eager: follow-up, traced: follow-up | core.rng_integer.prepared.traced |
+| core | `rng_normal` | random | concrete: follow-up, typed: follow-up, borrowed: follow-up, output_reuse: follow-up, eager: follow-up, traced: follow-up | core.rng_normal.ordinary.concrete |
+| core | `rng_normal` | random | concrete: follow-up, typed: follow-up, borrowed: follow-up, output_reuse: follow-up, eager: follow-up, traced: follow-up | core.rng_normal.prepared.traced |
+| core | `rng_split` | random | concrete: follow-up, typed: follow-up, borrowed: follow-up, output_reuse: follow-up, eager: follow-up, traced: follow-up | core.rng_split.ordinary.concrete |
+| core | `rng_split` | random | concrete: follow-up, typed: follow-up, borrowed: follow-up, output_reuse: follow-up, eager: follow-up, traced: follow-up | core.rng_split.prepared.traced |
+| core | `rng_uniform` | random | concrete: follow-up, typed: follow-up, borrowed: follow-up, output_reuse: follow-up, eager: follow-up, traced: follow-up | core.rng_uniform.ordinary.concrete |
+| core | `rng_uniform` | random | concrete: follow-up, typed: follow-up, borrowed: follow-up, output_reuse: follow-up, eager: follow-up, traced: follow-up | core.rng_uniform.prepared.traced |
 | core | `rsqrt` | analytic | concrete: follow-up, typed: follow-up, borrowed: follow-up, output_reuse: follow-up, eager: follow-up, traced: follow-up | core.rsqrt.ordinary.concrete |
 | core | `rsqrt` | analytic | concrete: follow-up, typed: follow-up, borrowed: follow-up, output_reuse: follow-up, eager: follow-up, traced: follow-up | core.rsqrt.prepared.traced |
 | core | `scatter` | indexing | concrete: follow-up, typed: follow-up, borrowed: follow-up, output_reuse: follow-up, eager: follow-up, traced: follow-up | core.scatter.ordinary.concrete |

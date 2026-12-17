@@ -94,6 +94,8 @@ impl TensorElementwise for HookEngine {
     }
 }
 
+impl tenferro_tensor::TensorRandom for HookEngine {}
+
 impl TensorAnalytic for HookEngine {
     unused_engine_methods! {
         fn exp_read(input: TensorRead<'_>) -> TensorResult<Tensor>;

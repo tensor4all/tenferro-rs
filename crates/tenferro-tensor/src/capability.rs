@@ -503,6 +503,16 @@ pub fn capability_output_dtype(op: PrimitiveOpKind, dtype: DType) -> Option<DTyp
         DTypePolicy::CompareToBool => comparable_dtype(dtype).then_some(DType::Bool),
         DTypePolicy::BoolSelect => Some(dtype),
         DTypePolicy::Convert | DTypePolicy::Shape | DTypePolicy::Constant => Some(dtype),
+        // A random operation's output dtype is an attribute of the operation
+        // (`RngUniform`, `RngNormal`, `RngInteger`), so the queried dtype is
+        // the sample dtype (#2714). Uniform and normal samples are real or
+        // complex floats, integer samples are `I32` or `I64`; a key, a bound
+        // of a non-sample dtype or a `Bool` is in neither vocabulary.
+        DTypePolicy::AttributeFloatOrComplex => float_or_complex_dtype(dtype).then_some(dtype),
+        DTypePolicy::AttributeInteger => int_dtype(dtype).then_some(dtype),
+        // A key is an `I32[2]` value, so key-derived operations admit only
+        // `I32`, whatever dtype a caller asks about (#2714).
+        DTypePolicy::Key => (dtype == DType::I32).then_some(DType::I32),
     }
 }
 
@@ -511,6 +521,10 @@ const fn numeric_dtype(dtype: DType) -> bool {
         dtype,
         DType::F32 | DType::F64 | DType::I32 | DType::I64 | DType::C32 | DType::C64
     )
+}
+
+const fn int_dtype(dtype: DType) -> bool {
+    matches!(dtype, DType::I32 | DType::I64)
 }
 
 const fn float_dtype(dtype: DType) -> bool {

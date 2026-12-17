@@ -84,6 +84,10 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "37b2a672a2cb129a2e41c10b1224bb368f9f37a2b16b612598138befd7b37eb5"
 
 [[package]]
+name = "cbrng"
+version = "0.14.0"
+
+[[package]]
 name = "cc"
 version = "1.9.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1455,11 +1459,15 @@ dependencies = [
 [[package]]
 name = "tenferro-core-ops"
 version = "0.14.0"
+dependencies = [
+ "cbrng",
+]
 
 [[package]]
 name = "tenferro-cpu"
 version = "0.14.0"
 dependencies = [
+ "cbrng",
  "colmat",
  "cpueinsum",
  "elem-simd-math",

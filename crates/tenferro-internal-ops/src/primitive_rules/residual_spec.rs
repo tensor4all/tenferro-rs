@@ -82,5 +82,12 @@ pub(super) fn residual_spec_for_kind(kind: PrimitiveOpKind) -> ResidualSpec {
         PrimitiveOpKind::DynamicTruncate => ResidualSpec::all_inputs(),
         PrimitiveOpKind::PadToMatch => ResidualSpec::all_inputs(),
         PrimitiveOpKind::Constant => ResidualSpec::none(),
+        // Random operations are non-differentiable: no rule reads a primal
+        // value, so nothing is retained (#2714).
+        PrimitiveOpKind::RngSplit
+        | PrimitiveOpKind::RngFoldIn
+        | PrimitiveOpKind::RngUniform
+        | PrimitiveOpKind::RngNormal
+        | PrimitiveOpKind::RngInteger => ResidualSpec::none(),
     }
 }

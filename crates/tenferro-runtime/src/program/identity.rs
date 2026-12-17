@@ -539,6 +539,48 @@ fn encode_core_op(encoder: &mut CanonicalEncoder, op: &CoreSemanticOp) {
             encoder.u8(50);
             encoder.usize_slice(axes);
         }
+        // Random operations (#2714): the algorithm name, sample dtype and
+        // output shape are part of the program identity; key *values* are
+        // runtime inputs and are not.
+        CoreSemanticOp::RngSplit { algorithm, shape } => {
+            encoder.u8(59);
+            encoder.string(algorithm.name());
+            encode_dim_exprs(encoder, shape);
+        }
+        CoreSemanticOp::RngFoldIn { algorithm } => {
+            encoder.u8(60);
+            encoder.string(algorithm.name());
+        }
+        CoreSemanticOp::RngUniform {
+            algorithm,
+            dtype,
+            shape,
+        } => {
+            encoder.u8(61);
+            encoder.string(algorithm.name());
+            encode_dtype(encoder, *dtype);
+            encode_dim_exprs(encoder, shape);
+        }
+        CoreSemanticOp::RngNormal {
+            algorithm,
+            dtype,
+            shape,
+        } => {
+            encoder.u8(62);
+            encoder.string(algorithm.name());
+            encode_dtype(encoder, *dtype);
+            encode_dim_exprs(encoder, shape);
+        }
+        CoreSemanticOp::RngInteger {
+            algorithm,
+            dtype,
+            shape,
+        } => {
+            encoder.u8(63);
+            encoder.string(algorithm.name());
+            encode_dtype(encoder, *dtype);
+            encode_dim_exprs(encoder, shape);
+        }
     }
 }
 

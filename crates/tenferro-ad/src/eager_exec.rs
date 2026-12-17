@@ -507,6 +507,44 @@ pub(crate) fn exec_standard_op_on_tensor_reads_in_session(
                     .into(),
             ));
         }
+        StdTensorOp::RngSplit { algorithm, shape } => {
+            let shape = resolve_tensor_read_shape_exprs(inputs, shape)?;
+            exec.rng_split_read(inputs[0].clone(), *algorithm, &shape)?
+        }
+        StdTensorOp::RngFoldIn { algorithm } => {
+            exec.rng_fold_in_read(inputs[0].clone(), inputs[1].clone(), *algorithm)?
+        }
+        StdTensorOp::RngUniform {
+            algorithm,
+            dtype,
+            shape,
+        } => {
+            let shape = resolve_tensor_read_shape_exprs(inputs, shape)?;
+            exec.rng_uniform_read(inputs[0].clone(), *algorithm, *dtype, &shape)?
+        }
+        StdTensorOp::RngNormal {
+            algorithm,
+            dtype,
+            shape,
+        } => {
+            let shape = resolve_tensor_read_shape_exprs(inputs, shape)?;
+            exec.rng_normal_read(inputs[0].clone(), *algorithm, *dtype, &shape)?
+        }
+        StdTensorOp::RngInteger {
+            algorithm,
+            dtype,
+            shape,
+        } => {
+            let shape = resolve_tensor_read_shape_exprs(inputs, shape)?;
+            exec.rng_integer_read(
+                inputs[0].clone(),
+                inputs[1].clone(),
+                inputs[2].clone(),
+                *algorithm,
+                *dtype,
+                &shape,
+            )?
+        }
         StdTensorOp::Select => {
             let b = promote_read_to_dtype(exec, &inputs[1], target_dtype(1))?;
             let c = promote_read_to_dtype(exec, &inputs[2], target_dtype(2))?;
