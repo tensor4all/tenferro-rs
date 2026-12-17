@@ -31,8 +31,35 @@ from pathlib import Path
 ISA_FLAG = re.compile(r"target[-_](?:cpu|feature)(?:=|$)")
 
 
-def _has_isa_option(args: Iterable[str]) -> bool:
-    args = iter(args)
+def _expand_response_files(
+    args: Iterable[str], base: Path, stack: tuple[Path, ...] = ()
+) -> list[str]:
+    """Expand rustc `@file` response files the way rustc will see them."""
+
+    expanded: list[str] = []
+    for arg in args:
+        if not arg.startswith("@") or len(arg) == 1:
+            expanded.append(arg)
+            continue
+        path = base / arg[1:]
+        try:
+            identity = path.resolve()
+            if identity in stack:
+                raise ValueError(f"{path}: rustc response file cycle")
+            if len(stack) >= 32:
+                raise ValueError(f"{path}: rustc response file depth exceeds 32 files")
+            text = path.read_text(encoding="utf-8")
+            contents = shlex.split(text)
+        except (OSError, UnicodeDecodeError, RuntimeError, ValueError) as error:
+            if isinstance(error, ValueError) and "rustc response file" in str(error):
+                raise
+            raise ValueError(f"{path}: cannot read rustc response file") from None
+        expanded.extend(_expand_response_files(contents, base, (*stack, identity)))
+    return expanded
+
+
+def _has_isa_option(args: Iterable[str], base: Path) -> bool:
+    args = iter(_expand_response_files(args, base))
     for arg in args:
         if arg == "--":
             break
@@ -191,7 +218,7 @@ def isa_flag_errors(
         for name in ("CARGO_ENCODED_RUSTFLAGS", "RUSTFLAGS"):
             if name in env:
                 flags = env[name].split("\x1f") if name == "CARGO_ENCODED_RUSTFLAGS" else _split_flags(env[name])
-                if _has_isa_option(flags):
+                if _has_isa_option(flags, base):
                     return [f"{prefix}{name} contains target-cpu/target-feature; unset it"]
                 return []  # An explicitly empty environment override still wins.
         candidates.extend(
@@ -199,9 +226,9 @@ def isa_flag_errors(
             if key == "CARGO_BUILD_RUSTFLAGS" or (key.startswith("CARGO_TARGET_") and key.endswith("_RUSTFLAGS"))
         )
         # Cargo can append one source's flags to another's, completing a split option.
-        if any(_has_isa_option(flags) or flags[-1:] in (["-C"], ["--codegen"])
+        if any(_has_isa_option(flags, base) or flags[-1:] in (["-C"], ["--codegen"])
                for flags in candidates):
-            if any(_has_isa_option(args) for args in _cargo_probe(base, env)):
+            if any(_has_isa_option(args, base) for args in _cargo_probe(base, env)):
                 return [f"{prefix}effective Cargo rustflags contain target-cpu/target-feature; "
                         "remove the ISA override from the Cargo environment or configuration"]
     except ValueError as error:

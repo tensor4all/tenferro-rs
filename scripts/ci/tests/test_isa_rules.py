@@ -318,6 +318,22 @@ class EffectiveRustflagsTests(unittest.TestCase):
                 self.assertIn(variable if variable in ("RUSTFLAGS", "CARGO_ENCODED_RUSTFLAGS")
                               else EFFECTIVE_ERROR, errors[0])
 
+    def test_response_file_rustflags_are_checked(self):
+        from scripts.ci.check_build_env import isa_flag_errors
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "flags.rsp").write_text("-Ctarget-cpu=native\n")
+            for variable, value in (
+                ("RUSTFLAGS", "@flags.rsp"),
+                ("CARGO_ENCODED_RUSTFLAGS", "@flags.rsp"),
+            ):
+                with self.subTest(variable=variable):
+                    env = {**cargo_env(root / "empty-home"), variable: value}
+                    errors = isa_flag_errors(env, "test", root=root)
+                    self.assertEqual(len(errors), 1)
+                    self.assertIn("target-cpu/target-feature", errors[0])
+
     def test_build_config_rustflags_are_checked(self):
         errors = self.check(
             {}, '[build]\nrustflags = ["-C", "target-cpu=native"]\n'
