@@ -45,6 +45,7 @@ migration notes live under [Plans](../plans/), not this active design index.
 | [xla-backend.md](./xla-backend.md) | Experimental StableHLO lowering and PJRT plugin-loading peer executor over static `CompiledGraph` values |
 | [mpi-transport.md](./mpi-transport.md) | `tenferro-mpi` point-to-point transport contract: wire format v1, failure protocol, backend features |
 | [mpi-native-abi.md](./mpi-native-abi.md) | Design and decision record (#2735, implemented; the contract is in mpi-transport.md): native MPI handles from MPI.jl/mpi4py through a C entry, standard-ABI/MPICH/Open MPI detection, and removal of the MPItrampoline path |
+| [hdf5-hyperslab-io.md](./hdf5-hyperslab-io.md) | `tenferro-hdf5` hyperslab (partial) I/O contract and parallel-transfer (MPI-IO) decision (#2654): shipped serial contiguous-box API, dataspace/selection mapping, MPI-free DXPL pass-through recommendation, Phase 2 plan and open questions |
 | [inplace-indexing.md](./inplace-indexing.md) | Partial in-place updates design |
 | [linalg.md](./linalg.md) | Linalg public/composite layer |
 | [linalg-prims.md](./linalg-prims.md) | Backend-facing factorization and solve contracts |
