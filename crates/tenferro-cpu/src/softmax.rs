@@ -402,8 +402,7 @@ impl SoftmaxFloat for f64 {
 #[inline]
 fn max_slice_lanes<T: SoftmaxFloat>(xs: &[T]) -> T {
     let mut acc = [T::NEG_INF; 8];
-    let chunks = xs.chunks_exact(8);
-    let rem = chunks.remainder();
+    let (chunks, rem) = xs.as_chunks::<8>();
     for c in chunks {
         for i in 0..8 {
             acc[i] = acc[i].fast_max(c[i]);
@@ -421,11 +420,9 @@ fn max_slice_lanes<T: SoftmaxFloat>(xs: &[T]) -> T {
 #[inline]
 fn masked_max_slice_lanes<T: SoftmaxFloat>(xs: &[T], ms: &[bool]) -> T {
     let mut acc = [T::NEG_INF; 8];
-    let x_chunks = xs.chunks_exact(8);
-    let m_chunks = ms.chunks_exact(8);
-    let x_rem = x_chunks.remainder();
-    let m_rem = m_chunks.remainder();
-    for (xc, mc) in x_chunks.zip(m_chunks) {
+    let (x_chunks, x_rem) = xs.as_chunks::<8>();
+    let (m_chunks, m_rem) = ms.as_chunks::<8>();
+    for (xc, mc) in x_chunks.iter().zip(m_chunks) {
         for i in 0..8 {
             let v = if mc[i] { xc[i] } else { T::NEG_INF };
             acc[i] = acc[i].fast_max(v);
@@ -444,8 +441,7 @@ fn masked_max_slice_lanes<T: SoftmaxFloat>(xs: &[T], ms: &[bool]) -> T {
 #[inline]
 fn sum_slice_lanes<T: SoftmaxFloat>(xs: &[T]) -> T {
     let mut acc = [T::ZERO; 8];
-    let chunks = xs.chunks_exact(8);
-    let rem = chunks.remainder();
+    let (chunks, rem) = xs.as_chunks::<8>();
     for c in chunks {
         for i in 0..8 {
             acc[i] = acc[i].add(c[i]);
@@ -463,11 +459,9 @@ fn sum_slice_lanes<T: SoftmaxFloat>(xs: &[T]) -> T {
 #[inline]
 fn masked_sum_slice_lanes<T: SoftmaxFloat>(xs: &[T], ms: &[bool]) -> T {
     let mut acc = [T::ZERO; 8];
-    let x_chunks = xs.chunks_exact(8);
-    let m_chunks = ms.chunks_exact(8);
-    let x_rem = x_chunks.remainder();
-    let m_rem = m_chunks.remainder();
-    for (xc, mc) in x_chunks.zip(m_chunks) {
+    let (x_chunks, x_rem) = xs.as_chunks::<8>();
+    let (m_chunks, m_rem) = ms.as_chunks::<8>();
+    for (xc, mc) in x_chunks.iter().zip(m_chunks) {
         for i in 0..8 {
             let v = if mc[i] { xc[i] } else { T::ZERO };
             acc[i] = acc[i].add(v);
@@ -487,11 +481,9 @@ fn masked_sum_slice_lanes<T: SoftmaxFloat>(xs: &[T], ms: &[bool]) -> T {
 #[inline]
 fn dot_slice_lanes<T: SoftmaxFloat>(ys: &[T], dys: &[T]) -> T {
     let mut acc = [T::ZERO; 8];
-    let y_chunks = ys.chunks_exact(8);
-    let dy_chunks = dys.chunks_exact(8);
-    let y_rem = y_chunks.remainder();
-    let dy_rem = dy_chunks.remainder();
-    for (yc, dyc) in y_chunks.zip(dy_chunks) {
+    let (y_chunks, y_rem) = ys.as_chunks::<8>();
+    let (dy_chunks, dy_rem) = dys.as_chunks::<8>();
+    for (yc, dyc) in y_chunks.iter().zip(dy_chunks) {
         for i in 0..8 {
             acc[i] = acc[i].add(yc[i].mul(dyc[i]));
         }
@@ -508,13 +500,10 @@ fn dot_slice_lanes<T: SoftmaxFloat>(ys: &[T], dys: &[T]) -> T {
 #[inline]
 fn masked_dot_slice_lanes<T: SoftmaxFloat>(ys: &[T], dys: &[T], ms: &[bool]) -> T {
     let mut acc = [T::ZERO; 8];
-    let y_chunks = ys.chunks_exact(8);
-    let dy_chunks = dys.chunks_exact(8);
-    let m_chunks = ms.chunks_exact(8);
-    let y_rem = y_chunks.remainder();
-    let dy_rem = dy_chunks.remainder();
-    let m_rem = m_chunks.remainder();
-    for ((yc, dyc), mc) in y_chunks.zip(dy_chunks).zip(m_chunks) {
+    let (y_chunks, y_rem) = ys.as_chunks::<8>();
+    let (dy_chunks, dy_rem) = dys.as_chunks::<8>();
+    let (m_chunks, m_rem) = ms.as_chunks::<8>();
+    for ((yc, dyc), mc) in y_chunks.iter().zip(dy_chunks).zip(m_chunks) {
         for i in 0..8 {
             let term = if mc[i] { yc[i].mul(dyc[i]) } else { T::ZERO };
             acc[i] = acc[i].add(term);
