@@ -136,7 +136,22 @@ class BuildEnvGuardTests(unittest.TestCase):
         self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
         self.assertEqual(result.stderr, "")
         self.assertIn(EFFECTIVE_ERROR, result.stdout)
-        self.assertIn(str(config), result.stdout)
+
+    def test_environment_override_does_not_blame_inactive_target_config(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            config = root / ".cargo" / "config.toml"
+            config.parent.mkdir()
+            config.write_text(
+                '[target.aarch64-unknown-linux-gnu]\n'
+                'rustflags = "-C target-cpu=native"\n'
+            )
+            result = run_guard(
+                "--root", str(root), CARGO_BUILD_RUSTFLAGS="-C target-cpu=native"
+            )
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertIn(EFFECTIVE_ERROR, result.stdout)
+        self.assertNotIn(str(config), result.stdout + result.stderr)
 
     def test_guard_checks_explicit_repo_root_from_outside_checkout(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -373,7 +388,7 @@ class EffectiveRustflagsTests(unittest.TestCase):
         from scripts.ci.check_build_env import isa_flag_errors
 
         with tempfile.TemporaryDirectory() as tmp:
-            # The guard reports physical paths, so compare against a resolved root.
+            # Config validation errors use physical paths.
             root = Path(tmp).resolve()
             config = root / ".cargo" / "config.toml"
             nested = config.parent / "nested"

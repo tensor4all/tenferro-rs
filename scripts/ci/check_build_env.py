@@ -161,7 +161,7 @@ def isa_flag_errors(
     try:
         # Validate config even when global flags override it.
         candidates = [
-            (str(path), flags)
+            flags
             for path in _cargo_config_paths(base, env)
             for flags in _config_rustflags(path)
         ]
@@ -171,15 +171,12 @@ def isa_flag_errors(
                     return [f"{prefix}{name} contains target-cpu/target-feature; unset it"]
                 return []  # An explicitly empty environment override still wins.
         candidates.extend(
-            (None, value) for key, value in env.items()
+            value for key, value in env.items()
             if key == "CARGO_BUILD_RUSTFLAGS" or (key.startswith("CARGO_TARGET_") and key.endswith("_RUSTFLAGS"))
         )
-        origins = [origin for origin, flags in candidates if ISA_FLAG.search(flags)]
-        if origins:
+        if any(ISA_FLAG.search(flags) for flags in candidates):
             if any(ISA_FLAG.search(arg) for arg in _cargo_probe(base, env)):
-                source = next((origin for origin in origins if origin), None)
-                return [f"{prefix}effective Cargo rustflags contain target-cpu/target-feature"
-                        f"{' from ' + source if source else ''}; "
+                return [f"{prefix}effective Cargo rustflags contain target-cpu/target-feature; "
                         "remove the ISA override from the Cargo environment or configuration"]
     except ValueError as error:
         return [f"{prefix}{error}"]
