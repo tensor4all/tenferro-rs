@@ -19,3 +19,69 @@ fn packed_rows_reject_malformed_inputs() {
     assert!(maps(&left, &[0, 0, 0, 2, 2, 2], 3, 12).is_none());
     assert!(maps(&left, &[0, 0, 1, 1, 2, 3], 3, 12).is_none());
 }
+
+#[test]
+fn bucketed_maps_restore_pair_order() {
+    use super::{choose, Packing};
+    use crate::sampled::plan::EagerPacking;
+
+    let left = [1, 0, 3, 2, 7, 5, 4, 6];
+    let right = [0, 0, 0, 0, 0, 0, 1, 2];
+    let Some(Packing::Bucketed(rows)) = choose(&left, &right, 8, 3, 18) else {
+        panic!("a padding-only rejection should use two buckets");
+    };
+    assert_eq!(rows.buckets.len(), 2);
+    assert_eq!(rows.buckets[0].matrices, [1, 2]);
+    assert_eq!(rows.buckets[0].width, 1);
+    assert_eq!(rows.buckets[0].order, [4, 6]);
+    assert_eq!(rows.buckets[1].matrices, [0]);
+    assert_eq!(rows.buckets[1].width, 6);
+    assert_eq!(rows.buckets[1].order, [1, 0, 3, 2, 7, 5]);
+    assert_eq!(rows.restore, [2, 3, 4, 5, 6, 7, 0, 1]);
+    assert_eq!(rows.padded_vector_count, None);
+    assert_eq!(rows.held(24, 384, 16), Some(864));
+    assert_eq!(rows.held(usize::MAX, 1, 1), None);
+    assert_eq!(
+        EagerPacking::Bucketed(rows).fits_peak(0, 100, 0, 1),
+        Some(false)
+    );
+    assert!(choose(&left, &right, 8, 3, 17).is_none());
+    let balanced = [0, 0, 0, 1, 1, 2, 2, 2];
+    assert!(matches!(
+        choose(&left, &balanced, 8, 3, 9),
+        Some(Packing::Uniform { .. })
+    ));
+}
+
+#[test]
+fn bucketed_restore_skips_padding_within_a_class() {
+    use super::{choose, Packing};
+
+    let left: Vec<_> = (0..32).collect();
+    let right: Vec<_> = [0, 1, 1, 1, 2, 2, 2, 2]
+        .into_iter()
+        .chain(std::iter::repeat_n(3, 24))
+        .collect();
+    let Some(Packing::Bucketed(rows)) = choose(&left, &right, 32, 4, 96) else {
+        panic!("the skewed counts should use three buckets");
+    };
+    assert_eq!(rows.buckets.len(), 3);
+    assert_eq!(rows.buckets[0].matrices, [0]);
+    assert_eq!(rows.buckets[0].width, 1);
+    assert_eq!(rows.buckets[0].order, [0]);
+    assert_eq!(rows.buckets[1].matrices, [1, 2]);
+    assert_eq!(rows.buckets[1].width, 4);
+    assert_eq!(rows.buckets[1].order, [1, 2, 3, 32, 4, 5, 6, 7]);
+    assert_eq!(rows.buckets[2].matrices, [3]);
+    assert_eq!(rows.buckets[2].width, 24);
+    assert_eq!(rows.buckets[2].order, left[8..]);
+    assert_eq!(
+        rows.buckets.iter().map(|b| b.order.len()).sum::<usize>(),
+        33
+    );
+    assert_eq!(rows.restore, (0..4).chain(5..33).collect::<Vec<_>>());
+    assert_eq!(rows.padded_vector_count, Some(33));
+    assert_eq!(rows.held(24, 384, 16), Some(2472));
+    assert!(choose(&left, &right, 64, 4, 96).is_none());
+    assert!(choose(&left, &right, usize::MAX, 4, 96).is_none());
+}

@@ -416,6 +416,16 @@ K. Chen, P. Zhang, PRL 129, 090502). It is a port of Feng Pan's prototype
   exactly. Ordinary CPU eager execution can pack vectors by matrix for eligible
   single-chunk `f64` steps. The reported peak is then an upper bound, and the
   reported logical multiply-adds exclude work on padding.
+  If one rectangular batch exceeds only the padding limit, CPU eager can
+  group matrices by sample count and contract each group with its own width.
+  When a bucket needs padding, it selects an appended zero vector column.
+  The pad derivative discards that column's cotangent. Planning checks packed
+  slots and the generic-step bound on live temporaries, including the padded
+  vector tensor. It also requires the bucket count times the number of selected
+  matrices to be smaller than the number of pairs, since each bucket's matrix
+  selection can produce a full selected-stack cotangent during backward.
+  The result enters the sampled program in the original pair order, preserving
+  the final restoration of sample order and duplicates.
 - **Device engines write windows by copy (#2808).** The CUDA dot takes a
   destination *view* of at most 8 modes (`t4a_cuda_kernels::MAX_RANK`), and a
   step result has one axis per label, so a view window of it is refused above

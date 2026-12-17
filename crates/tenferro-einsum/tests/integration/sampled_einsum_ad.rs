@@ -207,19 +207,12 @@ fn operand_jvps(route: &Route<'_>, tensors: &[Tensor], tangents: &[Tensor]) -> R
     })
 }
 
-#[test]
-fn repeated_matrices_match_dense_on_new_tapes() -> Res<()> {
+fn repeated_matrices_match_dense(matrix_count: usize, samples: Samples) -> Res<()> {
     let net = Network {
         inputs: vec![vec![0, 1], vec![0, 2, 3]],
         output: vec![2, 1, 3],
-        sizes: sizes(&[(0, 24), (1, 8), (2, 16), (3, 4)]),
+        sizes: sizes(&[(0, 24), (1, 8), (2, 16), (3, matrix_count)]),
     };
-    // The last pair is repeated and matrix 3 is never selected.
-    let samples = Samples::new(
-        [1, 3],
-        9,
-        vec![0, 1, 2, 3, 4, 5, 6, 7, 7, 2, 0, 2, 1, 0, 2, 0, 1, 1],
-    );
     let mut rng = Lcg(856);
     let first = operands(&mut rng, &net, DType::F64);
     let refs: Vec<_> = first.iter().collect();
@@ -250,6 +243,43 @@ fn repeated_matrices_match_dense_on_new_tapes() -> Res<()> {
         }
     }
     Ok(())
+}
+
+#[test]
+fn repeated_matrices_match_dense_on_new_tapes() -> Res<()> {
+    // The last pair is repeated and matrix 3 is never selected.
+    repeated_matrices_match_dense(
+        4,
+        Samples::new(
+            [1, 3],
+            9,
+            vec![0, 1, 2, 3, 4, 5, 6, 7, 7, 2, 0, 2, 1, 0, 2, 0, 1, 1],
+        ),
+    )
+}
+
+#[test]
+fn bucketed_repeated_matrices_match_dense_on_new_tapes() -> Res<()> {
+    // The first pair is repeated at the end and matrix 3 is never selected.
+    repeated_matrices_match_dense(
+        4,
+        Samples::new(
+            [1, 3],
+            9,
+            vec![7, 0, 1, 2, 3, 4, 5, 6, 7, 2, 0, 0, 0, 0, 0, 0, 1, 2],
+        ),
+    )
+}
+
+#[test]
+fn bucketed_padding_matches_dense_on_new_tapes() -> Res<()> {
+    // The 17 distinct pairs use matrices 0 through 4 with counts 8, 4, 3,
+    // 1, 1. Matrices 1 and 2 share a width-four bucket, so matrix 2 has
+    // a padded lane. The out-of-order pair (2, 2) appears twice.
+    let vectors = [7, 2, 0, 5, 1, 0, 4, 6, 3, 4, 5, 2, 3, 0, 2, 6, 1, 2];
+    let matrices = [0, 2, 3, 0, 1, 0, 2, 0, 1, 0, 4, 1, 0, 1, 0, 2, 0, 2];
+    let indices: Vec<_> = vectors.into_iter().chain(matrices).collect();
+    repeated_matrices_match_dense(6, Samples::new([1, 3], vectors.len(), indices))
 }
 
 /// Forward mode: the JVP of the sampled plan equals the JVP of the dense route.
