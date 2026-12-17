@@ -17,6 +17,6 @@
 
 [[exception]]
 package = "threadteam"
-reason = "Lock 0.6.0, crates.io 0.7.0. The 0.7 API differs from 0.6 and the CPU stack (strided, tcontract, cpueinsum) must move to it consistently, so it needs its own migration PR; delete this entry when that PR lands."
+reason = "Lock 0.6.1, crates.io 0.7.1. Held deliberately: as of 2026-12-17 the latest published colmat 0.36.0, cpueinsum 0.20.0, tcontract 0.22.0, tcontract-exec 0.17.0 and tlinalg 0.16.0 all still require threadteam ^0.6 (only strided-* 0.19 moved to ^0.7.1), so a bump would split `threadteam::Exec` into two types; migrate the CPU stack together once every consumer publishes a 0.7 release, then delete this entry."
 issue = "https://github.com/tensor4all/tenferro-rs/issues/3003"
 
