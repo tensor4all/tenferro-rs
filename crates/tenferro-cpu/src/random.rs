@@ -104,38 +104,60 @@ fn vec_tensor<T: tenferro_tensor::TensorScalar>(
     TypedTensor::<T>::from_vec_col_major(shape.to_vec(), data)
 }
 
-fn fill_uniform<R: CounterRng, T: RandomFloat>(key: Key, elements: usize) -> Vec<T> {
-    (0..elements)
-        .map(|i| uniform::<R, T>(key, i as u64))
+/// One chunk of a sample stream: the `n` samples at logical element indices
+/// `first .. first + n`, in that order.
+///
+/// `first` is the same parameter the CUDA templates take, so a sequence may be
+/// filled in any number of chunks (and, on a device, by any launch shape) and
+/// the concatenation is the single-call stream. The CPU fill is serial today:
+/// the per-element work is a few multiplies, so a chunked parallel fill is a
+/// later optimization, not a correctness requirement.
+pub(crate) fn fill_uniform<R: CounterRng, T: RandomFloat>(
+    key: Key,
+    first: u64,
+    n: usize,
+) -> Vec<T> {
+    (0..n as u64)
+        .map(|i| uniform::<R, T>(key, first + i))
         .collect()
 }
 
-fn fill_normal<R: CounterRng, T: RandomFloat>(key: Key, elements: usize) -> Vec<T> {
-    (0..elements)
-        .map(|i| normal::<R, T>(key, i as u64))
+pub(crate) fn fill_normal<R: CounterRng, T: RandomFloat>(key: Key, first: u64, n: usize) -> Vec<T> {
+    (0..n as u64)
+        .map(|i| normal::<R, T>(key, first + i))
         .collect()
 }
 
-fn fill_uniform_complex<R: CounterRng, T: RandomFloat>(key: Key, elements: usize) -> Vec<[T; 2]> {
-    (0..elements)
-        .map(|i| uniform_complex::<R, T>(key, i as u64))
+pub(crate) fn fill_uniform_complex<R: CounterRng, T: RandomFloat>(
+    key: Key,
+    first: u64,
+    n: usize,
+) -> Vec<[T; 2]> {
+    (0..n as u64)
+        .map(|i| uniform_complex::<R, T>(key, first + i))
         .collect()
 }
 
-fn fill_normal_complex<R: CounterRng, T: RandomFloat>(key: Key, elements: usize) -> Vec<[T; 2]> {
-    (0..elements)
-        .map(|i| normal_complex::<R, T>(key, i as u64))
+pub(crate) fn fill_normal_complex<R: CounterRng, T: RandomFloat>(
+    key: Key,
+    first: u64,
+    n: usize,
+) -> Vec<[T; 2]> {
+    (0..n as u64)
+        .map(|i| normal_complex::<R, T>(key, first + i))
         .collect()
 }
 
-fn fill_integer<R: CounterRng, T: RandomInt>(key: Key, elements: usize, lo: T, hi: T) -> Vec<T> {
-    (0..elements)
-        .map(|i| integer::<R, T>(key, i as u64, lo, hi))
+pub(crate) fn fill_integer<R: CounterRng, T: RandomInt>(
+    key: Key,
+    first: u64,
+    n: usize,
+    lo: T,
+    hi: T,
+) -> Vec<T> {
+    (0..n as u64)
+        .map(|i| integer::<R, T>(key, first + i, lo, hi))
         .collect()
-}
-
-fn complex<T: RandomFloat>(parts: Vec<[T; 2]>) -> Vec<(T, T)> {
-    parts.into_iter().map(|[re, im]| (re, im)).collect()
 }
 
 /// Fill `shape` with `transform` samples of `dtype` for one algorithm.
@@ -148,13 +170,13 @@ fn fill<R: CounterRng>(
     let elements = shape.iter().product::<usize>();
     let tensor = match (transform, dtype) {
         (Transform::Uniform, DType::F32) => {
-            Tensor::from_typed::<f32>(vec_tensor(shape, fill_uniform::<R, f32>(key, elements))?)
+            Tensor::from_typed::<f32>(vec_tensor(shape, fill_uniform::<R, f32>(key, 0, elements))?)
         }
         (Transform::Uniform, DType::F64) => {
-            Tensor::from_typed::<f64>(vec_tensor(shape, fill_uniform::<R, f64>(key, elements))?)
+            Tensor::from_typed::<f64>(vec_tensor(shape, fill_uniform::<R, f64>(key, 0, elements))?)
         }
         (Transform::Uniform, DType::C32) => {
-            let data = fill_uniform_complex::<R, f32>(key, elements);
+            let data = fill_uniform_complex::<R, f32>(key, 0, elements);
             Tensor::from_typed::<Complex32>(vec_tensor(
                 shape,
                 data.into_iter()
@@ -163,7 +185,7 @@ fn fill<R: CounterRng>(
             )?)
         }
         (Transform::Uniform, DType::C64) => {
-            let data = fill_uniform_complex::<R, f64>(key, elements);
+            let data = fill_uniform_complex::<R, f64>(key, 0, elements);
             Tensor::from_typed::<Complex64>(vec_tensor(
                 shape,
                 data.into_iter()
@@ -172,13 +194,13 @@ fn fill<R: CounterRng>(
             )?)
         }
         (Transform::Normal, DType::F32) => {
-            Tensor::from_typed::<f32>(vec_tensor(shape, fill_normal::<R, f32>(key, elements))?)
+            Tensor::from_typed::<f32>(vec_tensor(shape, fill_normal::<R, f32>(key, 0, elements))?)
         }
         (Transform::Normal, DType::F64) => {
-            Tensor::from_typed::<f64>(vec_tensor(shape, fill_normal::<R, f64>(key, elements))?)
+            Tensor::from_typed::<f64>(vec_tensor(shape, fill_normal::<R, f64>(key, 0, elements))?)
         }
         (Transform::Normal, DType::C32) => {
-            let data = fill_normal_complex::<R, f32>(key, elements);
+            let data = fill_normal_complex::<R, f32>(key, 0, elements);
             Tensor::from_typed::<Complex32>(vec_tensor(
                 shape,
                 data.into_iter()
@@ -187,7 +209,7 @@ fn fill<R: CounterRng>(
             )?)
         }
         (Transform::Normal, DType::C64) => {
-            let data = fill_normal_complex::<R, f64>(key, elements);
+            let data = fill_normal_complex::<R, f64>(key, 0, elements);
             Tensor::from_typed::<Complex64>(vec_tensor(
                 shape,
                 data.into_iter()
@@ -285,22 +307,22 @@ pub(crate) fn integer_read<B: TensorStructural + ?Sized>(
         RngAlgorithm::Philox4x32_10 if dtype == DType::I32 => {
             Tensor::from_typed::<i32>(vec_tensor(
                 shape,
-                fill_integer::<Philox4x32_10, i32>(key, elements, data32(lo)?, data32(hi)?),
+                fill_integer::<Philox4x32_10, i32>(key, 0, elements, data32(lo)?, data32(hi)?),
             )?)
         }
         RngAlgorithm::Threefry2x32_20 if dtype == DType::I32 => {
             Tensor::from_typed::<i32>(vec_tensor(
                 shape,
-                fill_integer::<Threefry2x32_20, i32>(key, elements, data32(lo)?, data32(hi)?),
+                fill_integer::<Threefry2x32_20, i32>(key, 0, elements, data32(lo)?, data32(hi)?),
             )?)
         }
         RngAlgorithm::Philox4x32_10 => Tensor::from_typed::<i64>(vec_tensor(
             shape,
-            fill_integer::<Philox4x32_10, i64>(key, elements, lo, hi),
+            fill_integer::<Philox4x32_10, i64>(key, 0, elements, lo, hi),
         )?),
         RngAlgorithm::Threefry2x32_20 => Tensor::from_typed::<i64>(vec_tensor(
             shape,
-            fill_integer::<Threefry2x32_20, i64>(key, elements, lo, hi),
+            fill_integer::<Threefry2x32_20, i64>(key, 0, elements, lo, hi),
         )?),
         other => {
             return Err(Error::unsupported(

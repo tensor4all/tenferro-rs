@@ -186,6 +186,12 @@ fn all_residual_masks_match_the_pre_retirement_registry() {
         ),
         (PrimitiveOpKind::PadToMatch, 18446744073709551615u64, 0u64),
         (PrimitiveOpKind::Constant, 0u64, 0u64),
+        // Random operations are non-differentiable and retain nothing (#2714).
+        (PrimitiveOpKind::RngSplit, 0u64, 0u64),
+        (PrimitiveOpKind::RngFoldIn, 0u64, 0u64),
+        (PrimitiveOpKind::RngUniform, 0u64, 0u64),
+        (PrimitiveOpKind::RngNormal, 0u64, 0u64),
+        (PrimitiveOpKind::RngInteger, 0u64, 0u64),
     ];
     assert_eq!(expected.len(), PrimitiveOpKind::COUNT);
     for (descriptor, (kind, input_mask, output_mask)) in

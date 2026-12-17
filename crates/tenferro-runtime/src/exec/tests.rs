@@ -457,6 +457,43 @@ fn backend_dispatch_cases() -> Vec<(ExecOp, PrimitiveOpKind)> {
             ExecOp::ReduceMin { axes: vec![0] },
             PrimitiveOpKind::ReduceMin,
         ),
+        (
+            ExecOp::RngSplit {
+                algorithm: tenferro_core_ops::RngAlgorithm::Philox4x32_10,
+                shape: vec![DimExpr::Const(2), DimExpr::Const(2)],
+            },
+            PrimitiveOpKind::RngSplit,
+        ),
+        (
+            ExecOp::RngFoldIn {
+                algorithm: tenferro_core_ops::RngAlgorithm::Philox4x32_10,
+            },
+            PrimitiveOpKind::RngFoldIn,
+        ),
+        (
+            ExecOp::RngUniform {
+                algorithm: tenferro_core_ops::RngAlgorithm::Philox4x32_10,
+                dtype: DType::F64,
+                shape: vec![DimExpr::Const(2)],
+            },
+            PrimitiveOpKind::RngUniform,
+        ),
+        (
+            ExecOp::RngNormal {
+                algorithm: tenferro_core_ops::RngAlgorithm::Philox4x32_10,
+                dtype: DType::F64,
+                shape: vec![DimExpr::Const(2)],
+            },
+            PrimitiveOpKind::RngNormal,
+        ),
+        (
+            ExecOp::RngInteger {
+                algorithm: tenferro_core_ops::RngAlgorithm::Philox4x32_10,
+                dtype: DType::I32,
+                shape: vec![DimExpr::Const(2)],
+            },
+            PrimitiveOpKind::RngInteger,
+        ),
     ]
 }
 
