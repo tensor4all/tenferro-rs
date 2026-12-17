@@ -205,5 +205,21 @@ api_ops! {
             exit_condition: "apply_eager moves to an EagerSession method when the extension-authoring facade is revised";
             status: retained;
         }
+        E14 {
+            symbols: [
+                "tenferro_ad::extension::apply_eager_with_targeted_extension_in_session",
+                "tenferro_ad::extension::prepare_eager_in_place_input",
+                "tenferro_ad::extension::EagerExtensionTarget::backend_kind",
+                "tenferro_ad::extension::EagerExtensionTarget::engine_id",
+                "tenferro_ad::extension::EagerExtensionTarget::into_engine_id"
+            ];
+            scope: "extension authoring inside a caller's eager session: the targeted execution entry, the in-place admission step, and the placement accessors of `EagerExtensionTarget`";
+            category: "eager boundary | extension authoring";
+            owner_module: "tenferro_ad::extension";
+            reason: "#3199: an operation-family crate owns the eager execution of its own extension op, so it needs the entry that runs an op in a session the caller already opened (`apply_eager_with_targeted_extension_in_session`), the admission check an in-place kernel applies before taking storage (`prepare_eager_in_place_input`, which takes the session and refuses a tracked, captured or foreign-runtime input before the module factory runs), and the engine the session granted as a typed target (three accessors on `EagerExtensionTarget`, whose fields are private). They are a session-lifecycle boundary and a placement descriptor, not tensor operations: none has an operand and destination pair of the grammar, and the session already carries the engine";
+            verification: "scripts/check-api-registry-conformance.py; tenferro-ad `src/extension/tests.rs` (`eager_extension_targeted_install_and_execution_reuse_the_borrowed_session`, `targeted_session_entry_refuses_a_foreign_session_before_the_factory`, `targeted_session_entry_records_tracked_operands_and_capture`, `in_place_preparation_refuses_a_foreign_session_before_the_factory`, `in_place_preparation_refuses_inputs_during_trace_capture`) and the doctests of both functions";
+            exit_condition: "the two entries move onto `EagerSession` methods and the target accessors fold into the execution context they describe";
+            status: retained;
+        }
     }
 }

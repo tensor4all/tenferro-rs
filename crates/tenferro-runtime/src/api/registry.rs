@@ -1858,5 +1858,29 @@ assert_eq!(y.shape(), &[2, 2]);
             exit_condition: "kept";
             status: retained;
         }
+        E35 {
+            symbols: [
+                "tenferro_cpu::with_materialized_tensor_read",
+                "tenferro_cpu::reshape_tensor",
+                "tenferro_cpu::ContractionWorkspaces::with_scratch"
+            ];
+            scope: "the host-side steps around a CPU provider call: materializing a strided read (`with_materialized_tensor_read`), reshaping a compact tensor on the operation's placement (`reshape_tensor`), and borrowing typed N-ary scratch from the caller's workspace store (`ContractionWorkspaces::with_scratch`)";
+            category: "provider helper | free function";
+            owner_module: "tenferro_cpu::provider, tenferro_cpu::contraction";
+            reason: "#3199: an extension kernel that runs its own CPU numerical work needs the same two host steps a built-in CPU provider takes around a vendor call, plus the scratch its planner needs, without a private crate dependency; the three were `#[doc(hidden)]` and are now documented so out-of-tree extensions and tenferro-linalg call only the public API (no signature changed). They operate on an already-entered exec bundle and pool, or on a caller-owned workspace store, so none of them is a tensor operation of the three-layer grammar: they take no destination and no options of their own";
+            verification: "the doctests of `with_materialized_tensor_read` and `ContractionWorkspaces::with_scratch`, tenferro-cpu `src/tests/cpu_tests/reshape_tensor_pool.rs` and the `src/contraction/workspaces.rs` tests, and tenferro-linalg `tests/integration/cpu_linalg_source_contract.rs::public_cpu_linalg_read_methods_keep_one_operation_entry` (the vector right-hand-side solve reshapes through `tenferro_cpu::reshape_tensor`)";
+            exit_condition: "kept while extension kernels and tenferro-linalg take these host steps through the public CPU surface";
+            status: retained;
+        }
+        E36 {
+            symbols: ["tenferro_runtime::api_ops"];
+            scope: "the `api_ops!` registry macro re-exported from `tenferro_runtime::extension`";
+            category: "extension authoring | macro re-export";
+            owner_module: "tenferro_runtime::extension";
+            reason: "#3199: an operation-family crate declares its registry through the macro, so the macro is published from the runtime instead of the internal `tenferro-internal-extension-macros` crate that einsum, fft and linalg used to depend on; a macro re-export is not a function of the runtime and has no operation shape of the grammar, and it is the declaration form the grammar check itself reads";
+            verification: "the registry macro tests of `tenferro-internal-extension-macros` (`tests/api_ops.rs`), the registry tests of each family crate, and `scripts/check-api-added-names.py` reading the registries it expands";
+            exit_condition: "kept while the family crates and out-of-tree extensions declare their registries through `tenferro_runtime::extension::api_ops`";
+            status: retained;
+        }
     }
 }

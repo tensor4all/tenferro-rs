@@ -1286,19 +1286,10 @@ fn solve_entered(
         }
     }?;
 
-    let Some(shape) = restore_shape else {
-        return Ok(result);
-    };
-    // The solve result is a freshly owned compact tensor, so dropping the
-    // unit column axis is a metadata relabel; no element moves.
-    let mut result = result;
-    if result.try_reshape_in_place(&shape) {
-        Ok(result)
+    if let Some(shape) = restore_shape {
+        tenferro_cpu::reshape_tensor(exec, buffers, &result, &shape)
     } else {
-        Err(tenferro_tensor::Error::runtime_state(
-            "solve",
-            "the compact solve result could not be relabelled to the vector right-hand-side shape",
-        ))
+        Ok(result)
     }
 }
 

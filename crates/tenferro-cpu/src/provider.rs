@@ -85,7 +85,6 @@ pub fn with_materialized_tensor_read<R>(
 ///
 /// Returns [`tenferro_tensor::Error::Validation`] when the input and output
 /// shapes have different element counts or the requested layout is invalid.
-#[doc(hidden)]
 pub fn reshape_tensor(
     exec: &mut Exec<'_>,
     buffers: &mut BufferPool,
