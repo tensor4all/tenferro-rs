@@ -1779,10 +1779,12 @@
                     "symbol": "read_key"
                   }
                 ],
-                "wrapping": {
-                  "reason": "concrete backend returns its owned Tensor directly; no AD/traced wrapper owns this route",
-                  "status": "not-applicable"
-                }
+                "wrapping": [
+                  {
+                    "path": "crates/tenferro-tensor/src/backend.rs",
+                    "symbol": "TensorRandom"
+                  }
+                ]
               },
               "reason": "the random primitives have no public (concrete) API yet: step 5 of #2714 is `tenferro-random`; no published timing evidence"
             },

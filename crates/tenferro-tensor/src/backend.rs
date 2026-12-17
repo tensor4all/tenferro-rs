@@ -3521,7 +3521,6 @@ pub trait TensorFusion {
 pub trait TensorRandom {
     /// `n` keys derived from `key`; the result has shape `[n, 2]` and dtype
     /// `I32`, and key `j` is the view `[j, :]`.
-    #[doc(hidden)]
     fn rng_split_read(
         &mut self,
         _key: TensorRead<'_>,
@@ -3536,7 +3535,6 @@ pub trait TensorRandom {
 
     /// One key derived from `key` and the 32-bit word `data`; returns an
     /// `I32[2]` tensor.
-    #[doc(hidden)]
     fn rng_fold_in_read(
         &mut self,
         _key: TensorRead<'_>,
@@ -3550,7 +3548,6 @@ pub trait TensorRandom {
     }
 
     /// Uniform samples on `[0, 1)` of `dtype` and `shape`.
-    #[doc(hidden)]
     fn rng_uniform_read(
         &mut self,
         _key: TensorRead<'_>,
@@ -3565,7 +3562,6 @@ pub trait TensorRandom {
     }
 
     /// Standard normal samples of `dtype` and `shape`.
-    #[doc(hidden)]
     fn rng_normal_read(
         &mut self,
         _key: TensorRead<'_>,
@@ -3580,7 +3576,6 @@ pub trait TensorRandom {
     }
 
     /// Integers in `[lo, hi)` of `dtype` and `shape`.
-    #[doc(hidden)]
     fn rng_integer_read(
         &mut self,
         _key: TensorRead<'_>,
