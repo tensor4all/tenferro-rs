@@ -1241,6 +1241,20 @@ fn norm_over_axes<B: LinalgBackend + ?Sized>(
     }
 }
 
+fn abs_sum_or_fallback<T>(
+    fused: tenferro_tensor::Result<T>,
+    fallback: impl FnOnce() -> tenferro_tensor::Result<T>,
+) -> tenferro_tensor::Result<T> {
+    match fused {
+        Ok(value) => Ok(value),
+        Err(tenferro_tensor::Error::Unsupported {
+            op: "reduce_abs_sum",
+            ..
+        }) => fallback(),
+        Err(error) => Err(error),
+    }
+}
+
 /// Matrix norm over two reduction axes.
 ///
 /// `ord = 2` (largest singular value) and `ord = -2` (smallest singular value)
@@ -1306,6 +1320,37 @@ fn matrix_norm<B: LinalgBackend + ?Sized>(
         };
     }
 
+    // The 1/inf matrix norms need one axis sum of `|x|`, then the extreme over
+    // the other axis. Prefer the fused absolute-sum hook so the absolute value
+    // is folded into that reduction; backends without the hook keep the
+    // `abs_read` + `reduce_sum` fallback (#3158).
+    let sum_norm = match ord {
+        Some(p) if p == f64::INFINITY => Some((1, true)),
+        Some(p) if p == f64::NEG_INFINITY => Some((1, false)),
+        Some(1.0) => Some((0, true)),
+        Some(-1.0) => Some((0, false)),
+        _ => None,
+    };
+    if let Some((axis, take_max)) = sum_norm {
+        let staged;
+        let source = if identity_axes {
+            input
+        } else {
+            staged = move_axes_to_front(input, axes, backend)?;
+            TensorRead::from_tensor(&staged)
+        };
+        let sums =
+            abs_sum_or_fallback(backend.reduce_abs_sum_read(source.clone(), &[axis]), || {
+                let abs = backend.abs_read(source)?;
+                reduce_sum(&abs, &[axis], backend)
+            })?;
+        return if take_max {
+            reduce_max(&sums, &[0], backend)
+        } else {
+            reduce_min(&sums, &[0], backend)
+        };
+    }
+
     // `abs_read` takes any read, so an identity axis order needs no staging copy.
     let abs = if identity_axes {
         backend.abs_read(input)?
@@ -1315,38 +1360,8 @@ fn matrix_norm<B: LinalgBackend + ?Sized>(
     };
     match ord {
         None => frobenius_norm(&abs, &[0, 1], backend),
-        Some(p) if p == f64::INFINITY => row_sum_norm(&abs, true, backend),
-        Some(p) if p == f64::NEG_INFINITY => row_sum_norm(&abs, false, backend),
-        Some(1.0) => col_sum_norm(&abs, true, backend),
-        Some(-1.0) => col_sum_norm(&abs, false, backend),
         Some(0.0) => count_nonzero(&abs, &[0, 1], backend),
         Some(p) => p_norm(&abs, &[0, 1], p, backend),
-    }
-}
-
-fn row_sum_norm<B: LinalgBackend + ?Sized>(
-    input: &Tensor,
-    take_max: bool,
-    backend: &mut B,
-) -> tenferro_tensor::Result<Tensor> {
-    let sums = reduce_sum(input, &[1], backend)?;
-    if take_max {
-        reduce_max(&sums, &[0], backend)
-    } else {
-        reduce_min(&sums, &[0], backend)
-    }
-}
-
-fn col_sum_norm<B: LinalgBackend + ?Sized>(
-    input: &Tensor,
-    take_max: bool,
-    backend: &mut B,
-) -> tenferro_tensor::Result<Tensor> {
-    let sums = reduce_sum(input, &[0], backend)?;
-    if take_max {
-        reduce_max(&sums, &[0], backend)
-    } else {
-        reduce_min(&sums, &[0], backend)
     }
 }
 
@@ -1371,3 +1386,6 @@ fn move_axes_to_front<B: LinalgBackend + ?Sized>(
     );
     backend.transpose_read(input, &perm)
 }
+
+#[cfg(test)]
+mod tests;

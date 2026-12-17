@@ -792,6 +792,19 @@ impl TensorReduction for CpuEngine {
         )
     }
 
+    fn reduce_abs_sum_read(
+        &mut self,
+        input: TensorRead<'_>,
+        axes: &[usize],
+    ) -> crate::Result<Tensor> {
+        let elements = shape_elements_saturating(input.shape());
+        self.run_native_for_elements(
+            strided_basic::execution::KernelClass::Map,
+            elements,
+            |exec, buffers| reduction::reduce_abs_sum_read(buffers, input, axes, exec),
+        )
+    }
+
     fn reduce_prod_read(&mut self, input: TensorRead<'_>, axes: &[usize]) -> crate::Result<Tensor> {
         let elements = shape_elements_saturating(input.shape());
         self.run_native_for_elements(

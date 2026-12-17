@@ -3,10 +3,10 @@ use std::panic::{catch_unwind, AssertUnwindSafe};
 
 use num_complex::{Complex32, Complex64};
 use tenferro_linalg::provider::LinalgBackend;
-use tenferro_linalg::{LinalgOps, QrOptions};
+use tenferro_linalg::{LinalgOps, NormOptions, NormOrd, QrOptions};
 use tenferro_tensor::{
-    BackendStorageHandle, CompareDir, DType, DotGeneralConfig, ElementwiseReadOp, Engine, Error,
-    ErrorKind, GatherConfig, MemoryKind, PadConfig, Placement, ScatterConfig, SliceConfig,
+    AxisVec, BackendStorageHandle, CompareDir, DType, DotGeneralConfig, ElementwiseReadOp, Engine,
+    Error, ErrorKind, GatherConfig, MemoryKind, PadConfig, Placement, ScatterConfig, SliceConfig,
     StorageBuffer, Tensor, TensorAnalytic, TensorBuffer, TensorDeviceTransfer, TensorDot,
     TensorElementwise, TensorFusion, TensorIndexing, TensorRead, TensorReduction, TensorStructural,
     TensorView, TensorWrite, TypedTensor, TypedTensorView, ValidationError,
@@ -1579,6 +1579,33 @@ fn cpu_lu_solve_prepared_rejects_rank_less_than_two() {
             }
         ));
     });
+}
+
+#[test]
+fn matrix_one_and_inf_norms_keep_abs_refusal_for_unreadable_buffers() {
+    let input = backend_f64_tensor(vec![2, 2], 908);
+    let mut backend = tenferro_cpu::CpuEngine::serial();
+    let axes: AxisVec = [0, 1].into_iter().collect();
+
+    for ord in [
+        NormOrd::P(1.0),
+        NormOrd::P(-1.0),
+        NormOrd::Inf,
+        NormOrd::NegInf,
+    ] {
+        let options = NormOptions::default().ord(ord).axes(Some(axes.clone()));
+        let error = input.norm_with(&options, &mut backend).unwrap_err();
+        match error {
+            Error::RuntimeState { op, message } => {
+                assert_eq!(op, "abs", "ord {ord:?} should keep the abs read refusal");
+                assert!(
+                    message.contains("download"),
+                    "ord {ord:?} should name the download: {message}"
+                );
+            }
+            other => panic!("ord {ord:?}: expected RuntimeState, got {other:?}"),
+        }
+    }
 }
 
 #[test]

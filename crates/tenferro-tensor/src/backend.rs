@@ -2860,6 +2860,32 @@ pub trait TensorReduction {
         ))
     }
 
+    /// Sum elementwise absolute values across axes.
+    ///
+    /// This execution hook lets a composite fold `|x|` into one reduction pass
+    /// instead of materializing an absolute-value temporary. The result is real:
+    /// `C32` produces `F32` and `C64` produces `F64`. Empty axes produce the
+    /// elementwise absolute value. Backends that support this optimized path must
+    /// override the hook directly; the default reports
+    /// `Error::Unsupported { op: "reduce_abs_sum", .. }`, which is the exact
+    /// refusal a caller checks before taking its generic fallback.
+    ///
+    /// # Errors
+    ///
+    /// Returns the typed validation, unsupported, runtime-state, or backend
+    /// error produced by taking absolute value or reducing.
+    #[doc(hidden)]
+    fn reduce_abs_sum_read(
+        &mut self,
+        _input: TensorRead<'_>,
+        _axes: &[usize],
+    ) -> crate::Result<Tensor> {
+        Err(crate::Error::unsupported(
+            "reduce_abs_sum",
+            "backend does not implement fused absolute-sum reduction",
+        ))
+    }
+
     /// Multiply elements across axes from an owned tensor or borrowed view.
     ///
     /// # Overflow policy

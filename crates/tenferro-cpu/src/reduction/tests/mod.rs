@@ -1,8 +1,8 @@
 //! Module-local tests for the reduction dispatch seams.
 
 use super::{
-    host_operand, norm_squared_read, reduce_max, reduce_min, reduce_prod, reduce_prod_read,
-    reduce_sum, reduce_sum_read, reduce_sum_squares,
+    host_operand, norm_squared_read, reduce_abs_sum_read, reduce_axis_abs_sum, reduce_max,
+    reduce_min, reduce_prod, reduce_prod_read, reduce_sum, reduce_sum_read, reduce_sum_squares,
 };
 use num_complex::{Complex32, Complex64};
 use tenferro_tensor::{Tensor, TensorRead, TensorView, TypedTensor};
@@ -206,4 +206,52 @@ fn reduce_sum_replays_cached_plan_per_layout() {
     assert_eq!(plans.indexed_stats().entries, 2);
     plans.clear_indexed();
     assert_eq!(plans.indexed_stats().entries, 0);
+}
+
+#[test]
+fn abs_sum_normalizes_singleton_strides_and_short_circuits_empty_reduced_axes() {
+    let data = [1.0_f64, -2.0, 3.0, -4.0, 5.0, -6.0];
+    let view = strided_basic::StridedView::<f64>::new(&data, &[1, 2, 3], &[isize::MAX, 1, 2], 0)
+        .expect("a singleton extent makes the extreme stride valid");
+    let rows = reduce_axis_abs_sum(
+        &view,
+        &[1],
+        |x: f64| x.abs(),
+        0.0_f64,
+        "reduce_abs_sum",
+        Exec::serial(),
+    )
+    .unwrap();
+    assert_eq!(rows.shape(), &[1, 3]);
+    assert_eq!(rows.host_data().unwrap(), &[3.0, 7.0, 11.0]);
+
+    let empty = strided_basic::StridedView::<f64>::new(&[], &[0, 2], &[2, 1], 0)
+        .expect("the empty view is valid");
+    let zeros = reduce_axis_abs_sum(
+        &empty,
+        &[0],
+        |x: f64| x.abs(),
+        0.0_f64,
+        "reduce_abs_sum",
+        Exec::serial(),
+    )
+    .unwrap();
+    assert_eq!(zeros.shape(), &[2]);
+    assert_eq!(zeros.host_data().unwrap(), &[0.0, 0.0]);
+
+    let mut buffers = crate::buffer_pool::BufferPool::new();
+    let refused = reduce_abs_sum_read(
+        &mut buffers,
+        TensorRead::from_tensor(&tensor(vec![1_i64])),
+        &[0],
+        Exec::serial(),
+    )
+    .unwrap_err();
+    assert!(matches!(
+        refused,
+        crate::Error::Unsupported {
+            op: "reduce_abs_sum",
+            ..
+        }
+    ));
 }

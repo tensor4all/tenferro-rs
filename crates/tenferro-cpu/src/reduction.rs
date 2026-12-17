@@ -757,6 +757,206 @@ fn pooled_scalar_f64(buffers: &mut BufferPool, value: f64) -> crate::Result<Tens
     unsafe { output.assume_init_recycled().map(Tensor::from_typed::<f64>) }
 }
 
+fn normalized_abs_sum_view<'a, T>(
+    data: &'a [T],
+    dims: &[usize],
+    strides: &[isize],
+    offset: isize,
+    label: &'static str,
+) -> crate::Result<strided_basic::StridedView<'a, T>> {
+    // A singleton extent never advances, so its stride is not part of the
+    // logical layout. Zeroing it keeps strided-basic's cursor arithmetic inside
+    // the representable range for valid views with extreme singleton strides.
+    let normalized: Vec<isize> = dims
+        .iter()
+        .zip(strides)
+        .map(|(&dim, &stride)| if dim == 1 { 0 } else { stride })
+        .collect();
+    strided_basic::StridedView::new(data, dims, &normalized, offset)
+        .map_err(|err| crate::Error::backend_source(label, err))
+}
+
+fn reduce_axis_abs_sum<T, U>(
+    input: &strided_basic::StridedView<'_, T>,
+    axes: &[usize],
+    map: impl Fn(T) -> U + Sync + Copy,
+    zero: U,
+    label: &'static str,
+    mut exec: Exec<'_>,
+) -> crate::Result<TypedTensor<U>>
+where
+    T: Copy + Send + Sync,
+    U: Copy + Clone + Send + Sync + TensorScalar + std::ops::Add<Output = U> + 'static,
+{
+    let output_shape = reduction_output_shape(input.dims(), axes);
+    let output_len =
+        tenferro_tensor::validate::checked_shape_product(label, "output shape", &output_shape)?;
+    // Every reduced element is absent on an empty reduced axis, so the empty sum
+    // is the zero tensor even when the kept extents include huge dimensions.
+    if axes.iter().any(|&axis| input.dims()[axis] == 0) {
+        return TypedTensor::from_vec_col_major(output_shape, vec![zero; output_len]);
+    }
+    let mut ordered: Vec<usize> = axes.to_vec();
+    ordered.sort_unstable_by(|a, b| b.cmp(a));
+    let first = normalized_abs_sum_view(
+        input.data(),
+        input.dims(),
+        input.strides(),
+        input.offset(),
+        label,
+    )?;
+    let mut values =
+        strided_basic::reduce_axis(&first, ordered[0], map, |a, b| a + b, zero, exec.reborrow())
+            .map_err(|err| crate::Error::backend_source(label, err))?;
+    for &axis in &ordered[1..] {
+        let next = {
+            let view = values.view();
+            let normalized = normalized_abs_sum_view(
+                view.data(),
+                view.dims(),
+                view.strides(),
+                view.offset(),
+                label,
+            )?;
+            strided_basic::reduce_axis(
+                &normalized,
+                axis,
+                |x| x,
+                |a, b| a + b,
+                zero,
+                exec.reborrow(),
+            )
+            .map_err(|err| crate::Error::backend_source(label, err))?
+        };
+        values = next;
+    }
+    TypedTensor::from_vec_col_major(output_shape, values.into_data())
+}
+
+/// # Errors
+///
+/// Returns a typed validation error for invalid axes, `Unsupported` for dtypes
+/// other than `F32`/`F64`/`C32`/`C64`, or a typed backend error while reading
+/// storage or executing the strided kernel. A zero-length reduced axis is the
+/// empty sum: every output element is `0`. Empty `axes` return elementwise `|x|`
+/// with a real dtype for a complex input.
+pub(crate) fn reduce_abs_sum_read(
+    buffers: &mut BufferPool,
+    input: TensorRead<'_>,
+    axes: &[usize],
+    exec: Exec<'_>,
+) -> crate::Result<Tensor> {
+    let op = "reduce_abs_sum";
+    // Before the fused hook, `matrix_norm` reached this operand through
+    // `abs_read`; an unreadable buffer must therefore keep that typed refusal
+    // (op "abs") instead of surfacing a `reduce_abs_sum` error the linalg
+    // fallback would not recognise as its hook refusal.
+    let input_op = "abs";
+    if !matches!(
+        input.dtype(),
+        DType::F32 | DType::F64 | DType::C32 | DType::C64
+    ) {
+        return Err(unsupported_dtype_with_supported(
+            op,
+            input.dtype(),
+            "F32/F64/C32/C64",
+        ));
+    }
+    validate_axes(op, axes, input.shape().len())?;
+    if axes.is_empty() {
+        return elementwise::abs_read_with_pool(buffers, input, exec);
+    }
+
+    match input {
+        TensorRead::Tensor(tensor) => match tensor.dtype() {
+            #[cfg(feature = "dtype-f32")]
+            DType::F32 => {
+                let view = typed_view(
+                    input_op,
+                    tensor.as_typed::<f32>().ok_or_else(|| {
+                        unsupported_dtype_with_supported(op, tensor.dtype(), "F32/F64/C32/C64")
+                    })?,
+                )?;
+                let result = reduce_axis_abs_sum(&view, axes, |x: f32| x.abs(), 0.0_f32, op, exec)?;
+                Ok(Tensor::from_typed::<f32>(result))
+            }
+            #[cfg(feature = "dtype-f64")]
+            DType::F64 => {
+                let view = typed_view(
+                    input_op,
+                    tensor.as_typed::<f64>().ok_or_else(|| {
+                        unsupported_dtype_with_supported(op, tensor.dtype(), "F32/F64/C32/C64")
+                    })?,
+                )?;
+                let result = reduce_axis_abs_sum(&view, axes, |x: f64| x.abs(), 0.0_f64, op, exec)?;
+                Ok(Tensor::from_typed::<f64>(result))
+            }
+            #[cfg(feature = "dtype-c32")]
+            DType::C32 => {
+                let view = typed_view(
+                    input_op,
+                    tensor.as_typed::<Complex32>().ok_or_else(|| {
+                        unsupported_dtype_with_supported(op, tensor.dtype(), "F32/F64/C32/C64")
+                    })?,
+                )?;
+                let result =
+                    reduce_axis_abs_sum(&view, axes, |x: Complex32| x.norm(), 0.0_f32, op, exec)?;
+                Ok(Tensor::from_typed::<f32>(result))
+            }
+            #[cfg(feature = "dtype-c64")]
+            DType::C64 => {
+                let view = typed_view(
+                    input_op,
+                    tensor.as_typed::<Complex64>().ok_or_else(|| {
+                        unsupported_dtype_with_supported(op, tensor.dtype(), "F32/F64/C32/C64")
+                    })?,
+                )?;
+                let result =
+                    reduce_axis_abs_sum(&view, axes, |x: Complex64| x.norm(), 0.0_f64, op, exec)?;
+                Ok(Tensor::from_typed::<f64>(result))
+            }
+            _ => Err(unsupported_dtype_with_supported(
+                op,
+                tensor.dtype(),
+                "F32/F64/C32/C64",
+            )),
+        },
+        TensorRead::View(view) => match view {
+            #[cfg(feature = "dtype-f32")]
+            TensorView::F32(v) => {
+                let view = typed_view_from_view(input_op, &v)?;
+                let result = reduce_axis_abs_sum(&view, axes, |x: f32| x.abs(), 0.0_f32, op, exec)?;
+                Ok(Tensor::from_typed::<f32>(result))
+            }
+            #[cfg(feature = "dtype-f64")]
+            TensorView::F64(v) => {
+                let view = typed_view_from_view(input_op, &v)?;
+                let result = reduce_axis_abs_sum(&view, axes, |x: f64| x.abs(), 0.0_f64, op, exec)?;
+                Ok(Tensor::from_typed::<f64>(result))
+            }
+            #[cfg(feature = "dtype-c32")]
+            TensorView::C32(v) => {
+                let view = typed_view_from_view(input_op, &v)?;
+                let result =
+                    reduce_axis_abs_sum(&view, axes, |x: Complex32| x.norm(), 0.0_f32, op, exec)?;
+                Ok(Tensor::from_typed::<f32>(result))
+            }
+            #[cfg(feature = "dtype-c64")]
+            TensorView::C64(v) => {
+                let view = typed_view_from_view(input_op, &v)?;
+                let result =
+                    reduce_axis_abs_sum(&view, axes, |x: Complex64| x.norm(), 0.0_f64, op, exec)?;
+                Ok(Tensor::from_typed::<f64>(result))
+            }
+            other => Err(unsupported_dtype_with_supported(
+                op,
+                other.dtype(),
+                "F32/F64/C32/C64",
+            )),
+        },
+    }
+}
+
 pub(crate) fn reduce_sum_squares_read(
     buffers: &mut BufferPool,
     input: TensorRead<'_>,

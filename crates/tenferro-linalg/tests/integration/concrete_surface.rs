@@ -1362,3 +1362,26 @@ fn require_batched_rejects_a_batch_product_that_overflows_usize() {
         }
     ));
 }
+
+#[test]
+fn matrix_one_and_inf_norms_handle_non_leading_axes_and_batches() {
+    let input = Tensor::from_vec_col_major(
+        vec![2, 2, 2],
+        vec![1.0_f64, -2.0, 3.0, -4.0, 5.0, -6.0, 7.0, -8.0],
+    )
+    .unwrap();
+    let mut host = tenferro_cpu::CpuEngine::serial();
+    let axes = || Some([2, 0].into_iter().collect::<AxisVec>());
+    let norm = |ord: NormOrd, host: &mut CpuEngine| {
+        input
+            .norm_with(&NormOptions::default().ord(ord).axes(axes()), host)
+            .unwrap()
+            .as_slice::<f64>()
+            .unwrap()
+            .to_vec()
+    };
+    assert_eq!(norm(NormOrd::P(1.0), &mut host), vec![8.0, 12.0]);
+    assert_eq!(norm(NormOrd::P(-1.0), &mut host), vec![6.0, 10.0]);
+    assert_eq!(norm(NormOrd::Inf, &mut host), vec![11.0, 15.0]);
+    assert_eq!(norm(NormOrd::NegInf, &mut host), vec![3.0, 7.0]);
+}
