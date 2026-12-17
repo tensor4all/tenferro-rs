@@ -457,6 +457,43 @@ fn backend_dispatch_cases() -> Vec<(ExecOp, PrimitiveOpKind)> {
             ExecOp::ReduceMin { axes: vec![0] },
             PrimitiveOpKind::ReduceMin,
         ),
+        (
+            ExecOp::RngSplit {
+                algorithm: tenferro_core_ops::RngAlgorithm::Philox4x32_10,
+                shape: vec![DimExpr::Const(2), DimExpr::Const(2)],
+            },
+            PrimitiveOpKind::RngSplit,
+        ),
+        (
+            ExecOp::RngFoldIn {
+                algorithm: tenferro_core_ops::RngAlgorithm::Philox4x32_10,
+            },
+            PrimitiveOpKind::RngFoldIn,
+        ),
+        (
+            ExecOp::RngUniform {
+                algorithm: tenferro_core_ops::RngAlgorithm::Philox4x32_10,
+                dtype: DType::F64,
+                shape: vec![DimExpr::Const(2)],
+            },
+            PrimitiveOpKind::RngUniform,
+        ),
+        (
+            ExecOp::RngNormal {
+                algorithm: tenferro_core_ops::RngAlgorithm::Philox4x32_10,
+                dtype: DType::F64,
+                shape: vec![DimExpr::Const(2)],
+            },
+            PrimitiveOpKind::RngNormal,
+        ),
+        (
+            ExecOp::RngInteger {
+                algorithm: tenferro_core_ops::RngAlgorithm::Philox4x32_10,
+                dtype: DType::I32,
+                shape: vec![DimExpr::Const(2)],
+            },
+            PrimitiveOpKind::RngInteger,
+        ),
     ]
 }
 
@@ -763,4 +800,88 @@ fn execute_convert_reads_a_borrowed_view_in_place() {
 
     assert_eq!(out.dtype(), DType::F32);
     assert_eq!(out.as_slice::<f32>().unwrap(), &[1.5, 2.5, 3.5, 4.5]);
+}
+
+/// #2714: the traced path reaches the random hooks with the declared shape and
+/// dtype, and refuses a split output that is not `[n, 2]`.
+///
+/// The dispatch table entry alone proves nothing: this runs the instruction
+/// through the shared dispatcher on a CPU engine, so shape resolution, dtype
+/// resolution and the hook call are all exercised.
+#[test]
+fn execute_dispatch_serves_the_random_primitives() {
+    use super::dispatch::execute_backend_dispatch;
+    use tenferro_core_ops::RngAlgorithm;
+    use tenferro_tensor::TensorRead;
+
+    fn instruction(op: ExecOp, inputs: usize) -> ExecInstruction {
+        ExecInstruction {
+            op,
+            semantic_operation_index: None,
+            input_slots: (0..inputs).collect(),
+            output_slots: vec![inputs],
+            dtype: DType::F64,
+            output_shapes: Default::default(),
+            output_extents: Default::default(),
+            last_use: Vec::new(),
+            input_views: Vec::new(),
+            effectful: false,
+        }
+    }
+
+    let key = Tensor::from_vec_col_major(vec![2], vec![1_i32, 2]).unwrap();
+    let mut engine = CpuEngine::serial();
+
+    let mut slots = [Some(ExecSlot::Read(TensorRead::from_tensor(&key))), None];
+    let uniform = instruction(
+        ExecOp::RngUniform {
+            algorithm: RngAlgorithm::Philox4x32_10,
+            dtype: DType::F64,
+            shape: vec![DimExpr::Const(2), DimExpr::Const(3)],
+        },
+        1,
+    );
+    let out = execute_backend_dispatch(&mut engine, &mut slots, &uniform).unwrap();
+    assert_eq!(out.dtype(), DType::F64);
+    assert_eq!(out.shape(), &[2, 3]);
+    let first = out.as_slice::<f64>().unwrap().to_vec();
+    assert!(first.iter().all(|value| (0.0..1.0).contains(value)));
+
+    // The same instruction again regenerates the same stream on a fresh key read.
+    let mut slots = [Some(ExecSlot::Read(TensorRead::from_tensor(&key))), None];
+    let again = execute_backend_dispatch(&mut engine, &mut slots, &uniform).unwrap();
+    assert_eq!(again.as_slice::<f64>().unwrap(), first.as_slice());
+
+    let split = |shape: Vec<DimExpr>| ExecOp::RngSplit {
+        algorithm: RngAlgorithm::Philox4x32_10,
+        shape,
+    };
+    let mut slots = [Some(ExecSlot::Read(TensorRead::from_tensor(&key))), None];
+    let valid = instruction(split(vec![DimExpr::Const(3), DimExpr::Const(2)]), 1);
+    let out = execute_backend_dispatch(&mut engine, &mut slots, &valid).unwrap();
+    assert_eq!(out.dtype(), DType::I32);
+    assert_eq!(out.shape(), &[3, 2]);
+
+    let mut slots = [Some(ExecSlot::Read(TensorRead::from_tensor(&key))), None];
+    let invalid = instruction(split(vec![DimExpr::Const(3), DimExpr::Const(3)]), 1);
+    assert!(execute_backend_dispatch(&mut engine, &mut slots, &invalid).is_err());
+
+    // An empty integer range is refused on this path too.
+    let lo = Tensor::from_vec_col_major(vec![], vec![7_i32]).unwrap();
+    let hi = Tensor::from_vec_col_major(vec![], vec![7_i32]).unwrap();
+    let mut slots = [
+        Some(ExecSlot::Read(TensorRead::from_tensor(&key))),
+        Some(ExecSlot::Read(TensorRead::from_tensor(&lo))),
+        Some(ExecSlot::Read(TensorRead::from_tensor(&hi))),
+        None,
+    ];
+    let integer = instruction(
+        ExecOp::RngInteger {
+            algorithm: RngAlgorithm::Philox4x32_10,
+            dtype: DType::I32,
+            shape: vec![DimExpr::Const(2)],
+        },
+        3,
+    );
+    assert!(execute_backend_dispatch(&mut engine, &mut slots, &integer).is_err());
 }

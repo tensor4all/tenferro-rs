@@ -404,6 +404,32 @@ const CPU_CAPABILITIES: &[OperationCapability] = &[
     same_dtype(PrimitiveOpKind::Log1p, DType::C32, N),
     #[cfg(feature = "dtype-c64")]
     same_dtype(PrimitiveOpKind::Log1p, DType::C64, N),
+    // Counter-based random number generation (#2714). The dtype of a sample
+    // entry is the sample dtype, which the catalog admits as an attribute.
+    #[cfg(feature = "dtype-i32")]
+    same_dtype(PrimitiveOpKind::RngSplit, DType::I32, N),
+    #[cfg(feature = "dtype-i32")]
+    same_dtype(PrimitiveOpKind::RngFoldIn, DType::I32, N),
+    #[cfg(feature = "dtype-f32")]
+    same_dtype(PrimitiveOpKind::RngUniform, DType::F32, N),
+    #[cfg(feature = "dtype-f64")]
+    same_dtype(PrimitiveOpKind::RngUniform, DType::F64, N),
+    #[cfg(feature = "dtype-c32")]
+    same_dtype(PrimitiveOpKind::RngUniform, DType::C32, N),
+    #[cfg(feature = "dtype-c64")]
+    same_dtype(PrimitiveOpKind::RngUniform, DType::C64, N),
+    #[cfg(feature = "dtype-f32")]
+    same_dtype(PrimitiveOpKind::RngNormal, DType::F32, N),
+    #[cfg(feature = "dtype-f64")]
+    same_dtype(PrimitiveOpKind::RngNormal, DType::F64, N),
+    #[cfg(feature = "dtype-c32")]
+    same_dtype(PrimitiveOpKind::RngNormal, DType::C32, N),
+    #[cfg(feature = "dtype-c64")]
+    same_dtype(PrimitiveOpKind::RngNormal, DType::C64, N),
+    #[cfg(feature = "dtype-i32")]
+    same_dtype(PrimitiveOpKind::RngInteger, DType::I32, N),
+    #[cfg(feature = "dtype-i64")]
+    same_dtype(PrimitiveOpKind::RngInteger, DType::I64, N),
     #[cfg(feature = "dtype-f32")]
     same_dtype(PrimitiveOpKind::Erf, DType::F32, N),
     #[cfg(feature = "dtype-f64")]

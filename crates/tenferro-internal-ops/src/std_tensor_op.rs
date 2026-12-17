@@ -228,6 +228,53 @@ impl PartialEq for StdTensorOp {
                     bytes: bb,
                 },
             ) => da == db && ba == bb,
+            (
+                Self::RngSplit {
+                    algorithm: aa,
+                    shape: sa,
+                },
+                Self::RngSplit {
+                    algorithm: ab,
+                    shape: sb,
+                },
+            ) => aa == ab && sa == sb,
+            (
+                Self::RngUniform {
+                    algorithm: aa,
+                    dtype: da,
+                    shape: sa,
+                },
+                Self::RngUniform {
+                    algorithm: ab,
+                    dtype: db,
+                    shape: sb,
+                },
+            )
+            | (
+                Self::RngNormal {
+                    algorithm: aa,
+                    dtype: da,
+                    shape: sa,
+                },
+                Self::RngNormal {
+                    algorithm: ab,
+                    dtype: db,
+                    shape: sb,
+                },
+            )
+            | (
+                Self::RngInteger {
+                    algorithm: aa,
+                    dtype: da,
+                    shape: sa,
+                },
+                Self::RngInteger {
+                    algorithm: ab,
+                    dtype: db,
+                    shape: sb,
+                },
+            ) => aa == ab && da == db && sa == sb,
+            (Self::RngFoldIn { algorithm: aa }, Self::RngFoldIn { algorithm: ab }) => aa == ab,
             (Self::ReduceSum { axes: a }, Self::ReduceSum { axes: b })
             | (Self::ReduceSumSquares { axes: a }, Self::ReduceSumSquares { axes: b })
             | (Self::ReduceProd { axes: a }, Self::ReduceProd { axes: b })
@@ -355,6 +402,30 @@ impl Hash for StdTensorOp {
                 dtype.hash(state);
                 bytes.hash(state);
             }
+            Self::RngSplit { algorithm, shape } => {
+                algorithm.hash(state);
+                shape.hash(state);
+            }
+            Self::RngFoldIn { algorithm } => algorithm.hash(state),
+            Self::RngUniform {
+                algorithm,
+                dtype,
+                shape,
+            }
+            | Self::RngNormal {
+                algorithm,
+                dtype,
+                shape,
+            }
+            | Self::RngInteger {
+                algorithm,
+                dtype,
+                shape,
+            } => {
+                algorithm.hash(state);
+                dtype.hash(state);
+                shape.hash(state);
+            }
             Self::ReduceSum { axes } | Self::ReduceSumSquares { axes } => {
                 axes.hash(state);
             }
@@ -450,6 +521,11 @@ impl GraphOperation for StdTensorOp {
             | Self::Xlogy
             | Self::DynamicSlice { .. } => 2,
             Self::Constant { .. } => 0,
+            Self::RngSplit { shape, .. } => n_inputs_from_dim_exprs(1, &[shape]),
+            Self::RngUniform { shape, .. }
+            | Self::RngNormal { shape, .. }
+            | Self::RngInteger { shape, .. } => n_inputs_from_dim_exprs(1, &[shape]),
+            Self::RngFoldIn { .. } => 2,
             Self::Scatter(_) | Self::DynamicUpdateSlice => 3,
             Self::Concatenate { input_count, .. } => *input_count,
             Self::Abs
@@ -500,6 +576,11 @@ impl GraphOperation for StdTensorOp {
             | Self::Select
             | Self::Clamp
             | Self::Constant { .. }
+            | Self::RngSplit { .. }
+            | Self::RngFoldIn { .. }
+            | Self::RngUniform { .. }
+            | Self::RngNormal { .. }
+            | Self::RngInteger { .. }
             | Self::Exp
             | Self::Log
             | Self::Sin

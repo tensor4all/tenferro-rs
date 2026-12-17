@@ -98,7 +98,7 @@ pub use backend::{
     ActivationOp, ContractionScalar, DotGeneralAccumulation, ElementwiseReadOp, Engine,
     ScalarBinaryOp, ScalarOperandSide, SessionCachedDot, TensorAnalytic, TensorBackendOps,
     TensorBuffer, TensorDeviceTransfer, TensorDot, TensorElementwise, TensorFusion, TensorIndexing,
-    TensorReduction, TensorStructural, TensorViewCanonicalization,
+    TensorRandom, TensorReduction, TensorStructural, TensorViewCanonicalization,
 };
 pub use cache::{CacheStats, RuntimeCacheControl};
 pub use capability::{

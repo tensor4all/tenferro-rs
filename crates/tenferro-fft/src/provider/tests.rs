@@ -197,6 +197,8 @@ mod default_session_impls {
             dot_general_read(lhs: TensorRead<'_>, rhs: TensorRead<'_>, config: &DotGeneralConfig) -> Result<Tensor>;
         }
     }
+    impl tenferro_tensor::TensorRandom for DefaultFftSession {}
+
     impl TensorFusion for DefaultFftSession {}
     impl TensorBuffer for DefaultFftSession {}
 

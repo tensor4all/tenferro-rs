@@ -641,6 +641,40 @@ fn exec_op_to_std_for_shape(
             dtype: *dtype,
             bytes: bytes.clone(),
         },
+        ExecOp::RngSplit { algorithm, shape } => StdTensorOp::RngSplit {
+            algorithm: *algorithm,
+            shape: shape.clone(),
+        },
+        ExecOp::RngFoldIn { algorithm } => StdTensorOp::RngFoldIn {
+            algorithm: *algorithm,
+        },
+        ExecOp::RngUniform {
+            algorithm,
+            dtype,
+            shape,
+        } => StdTensorOp::RngUniform {
+            algorithm: *algorithm,
+            dtype: *dtype,
+            shape: shape.clone(),
+        },
+        ExecOp::RngNormal {
+            algorithm,
+            dtype,
+            shape,
+        } => StdTensorOp::RngNormal {
+            algorithm: *algorithm,
+            dtype: *dtype,
+            shape: shape.clone(),
+        },
+        ExecOp::RngInteger {
+            algorithm,
+            dtype,
+            shape,
+        } => StdTensorOp::RngInteger {
+            algorithm: *algorithm,
+            dtype: *dtype,
+            shape: shape.clone(),
+        },
         ExecOp::DotGeneral(config) | ExecOp::DotGeneralWithConj { config, .. } => {
             StdTensorOp::DotGeneral {
                 config: config.clone(),

@@ -139,6 +139,11 @@ pub static PRIMITIVE_AD_SUPPORT: [PrimitiveAdSupport; PrimitiveOpKind::COUNT] = 
     direct_support!(DynamicTruncate),
     direct_support!(PadToMatch),
     nondiff_support!(Constant),
+    nondiff_support!(RngSplit),
+    nondiff_support!(RngFoldIn),
+    nondiff_support!(RngUniform),
+    nondiff_support!(RngNormal),
+    nondiff_support!(RngInteger),
 ];
 
 /// Return the complete core primitive AD support manifest.

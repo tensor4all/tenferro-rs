@@ -266,6 +266,7 @@ mod non_cpu_session {
     }
     impl TensorFusion for NonCpuSession {}
     impl TensorBuffer for NonCpuSession {}
+    impl tenferro_tensor::TensorRandom for NonCpuSession {}
 
     impl TensorDeviceTransfer for NonCpuSession {
         unreachable_methods! {

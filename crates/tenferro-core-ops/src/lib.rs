@@ -18,3 +18,6 @@ pub use catalog::{
     all_primitive_descriptors, descriptor, DTypePolicy, OpCategory, PrimitiveOpDescriptor,
     PrimitiveOpKind,
 };
+/// The algorithm attribute of a random operation (#2714): re-exported from
+/// `cbrng`, so the catalog and the kernels name one enum.
+pub use cbrng::RngAlgorithm;

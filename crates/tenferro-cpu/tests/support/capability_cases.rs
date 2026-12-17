@@ -66,6 +66,43 @@ fn host_fixture(dtype: DType) -> Tensor {
     }
 }
 
+/// An `I32[2]` key: every random operation reads its key, never its sample
+/// dtype, so the key fixture is the same for all of them.
+fn key_fixture() -> Tensor {
+    Tensor::from_vec_col_major(vec![2], vec![1_i32, 2]).expect("key")
+}
+
+/// A one-element tensor of `dtype`: the bound (`rng_integer`) and data
+/// (`rng_fold_in`) fixture of the random operations.
+/// The scalar after [`scalar_fixture`]: an `rng_integer` bound pair must be a
+/// non-empty range.
+fn next_scalar_fixture(dtype: DType) -> Tensor {
+    match dtype {
+        DType::I32 => Tensor::from_vec_col_major(vec![], vec![2_i32]).expect("scalar"),
+        DType::I64 => Tensor::from_vec_col_major(vec![], vec![2_i64]).expect("scalar"),
+        other => panic!("no integer bound fixture for {other:?}"),
+    }
+}
+
+fn scalar_fixture(dtype: DType) -> Tensor {
+    match dtype {
+        DType::F32 => Tensor::from_vec_col_major(vec![], vec![1.0_f32]).expect("scalar"),
+        DType::F64 => Tensor::from_vec_col_major(vec![], vec![1.0_f64]).expect("scalar"),
+        DType::C32 => {
+            Tensor::from_vec_col_major(vec![], vec![tenferro_tensor::Complex32::new(1.0, 0.0)])
+                .expect("scalar")
+        }
+        DType::C64 => {
+            Tensor::from_vec_col_major(vec![], vec![tenferro_tensor::Complex64::new(1.0, 0.0)])
+                .expect("scalar")
+        }
+        DType::I32 => Tensor::from_vec_col_major(vec![], vec![1_i32]).expect("scalar"),
+        DType::I64 => Tensor::from_vec_col_major(vec![], vec![1_i64]).expect("scalar"),
+        DType::Bool => Tensor::from_vec_col_major(vec![], vec![true]).expect("scalar"),
+        other => panic!("no scalar fixture for {other:?}"),
+    }
+}
+
 /// The `clamp` bounds: `0.5` and `1.5` over the fixture's shape. Only the float dtypes that
 /// the tables declare for `clamp` reach this.
 fn clamp_bounds(dtype: DType) -> (Tensor, Tensor) {
@@ -94,7 +131,11 @@ pub fn run_case<E, P>(
     place: &mut P,
 ) -> Result<Tensor>
 where
-    E: TensorElementwise + TensorAnalytic + TensorReduction + TensorDot,
+    E: TensorElementwise
+        + TensorAnalytic
+        + TensorReduction
+        + TensorDot
+        + tenferro_tensor::TensorRandom,
     P: FnMut(&mut E, &Tensor) -> Tensor,
 {
     let host = host_fixture(dtype);
@@ -187,6 +228,58 @@ where
                 TensorRead::from_tensor(&left),
                 TensorRead::from_tensor(&lower),
                 TensorRead::from_tensor(&upper),
+            )
+        }
+        // Random operations (#2714): the fixture is the key (and, for
+        // integers, the bounds), so a dtype the table does not serve as a
+        // sample dtype is refused by the key/bound check.
+        PrimitiveOpKind::RngSplit => {
+            let key = place(engine, &key_fixture());
+            engine.rng_split_read(
+                TensorRead::from_tensor(&key),
+                tenferro_core_ops::RngAlgorithm::Philox4x32_10,
+                &[2, 2],
+            )
+        }
+        PrimitiveOpKind::RngFoldIn => {
+            let key = place(engine, &key_fixture());
+            let data = place(engine, &scalar_fixture(DType::I32));
+            engine.rng_fold_in_read(
+                TensorRead::from_tensor(&key),
+                TensorRead::from_tensor(&data),
+                tenferro_core_ops::RngAlgorithm::Philox4x32_10,
+            )
+        }
+        PrimitiveOpKind::RngUniform => {
+            let key = place(engine, &key_fixture());
+            engine.rng_uniform_read(
+                TensorRead::from_tensor(&key),
+                tenferro_core_ops::RngAlgorithm::Philox4x32_10,
+                dtype,
+                &[2],
+            )
+        }
+        PrimitiveOpKind::RngNormal => {
+            let key = place(engine, &key_fixture());
+            engine.rng_normal_read(
+                TensorRead::from_tensor(&key),
+                tenferro_core_ops::RngAlgorithm::Philox4x32_10,
+                dtype,
+                &[2],
+            )
+        }
+        PrimitiveOpKind::RngInteger => {
+            let key = place(engine, &key_fixture());
+            let lo = place(engine, &scalar_fixture(dtype));
+            // `hi <= lo` is refused (#2714), so the bounds bracket the sample.
+            let hi = place(engine, &next_scalar_fixture(dtype));
+            engine.rng_integer_read(
+                TensorRead::from_tensor(&key),
+                TensorRead::from_tensor(&lo),
+                TensorRead::from_tensor(&hi),
+                tenferro_core_ops::RngAlgorithm::Philox4x32_10,
+                dtype,
+                &[2],
             )
         }
         PrimitiveOpKind::ReduceSum => engine.reduce_sum_read(TensorRead::from_tensor(&left), &[0]),

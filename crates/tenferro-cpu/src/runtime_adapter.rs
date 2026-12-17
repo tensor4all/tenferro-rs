@@ -459,6 +459,14 @@ fn cpu_operation_kind(op: &CoreSemanticOp) -> Option<CpuPreparedKind> {
         | CoreSemanticOp::DynamicTruncate { .. }
         | CoreSemanticOp::PadToMatch { .. } => CpuPreparedKind::Indexing,
         CoreSemanticOp::DotGeneral { .. } => CpuPreparedKind::DotGeneral,
+        // The counter-based samplers prepare through the elementwise family:
+        // one kernel, one pure function per element, and the family's
+        // requirement is exactly a dtype and a rank per input (#2714).
+        CoreSemanticOp::RngSplit { .. }
+        | CoreSemanticOp::RngFoldIn { .. }
+        | CoreSemanticOp::RngUniform { .. }
+        | CoreSemanticOp::RngNormal { .. }
+        | CoreSemanticOp::RngInteger { .. } => CpuPreparedKind::Elementwise,
         CoreSemanticOp::Transpose { .. }
         | CoreSemanticOp::Reshape { .. }
         | CoreSemanticOp::BroadcastInDim { .. }
@@ -593,6 +601,11 @@ fn core_operation_name(op: &CoreSemanticOp) -> &'static str {
         CoreSemanticOp::BroadcastInDim { .. } => "broadcast_in_dim",
         CoreSemanticOp::Convert { .. } => "convert",
         CoreSemanticOp::Constant { .. } => "constant",
+        CoreSemanticOp::RngSplit { .. } => "rng_split",
+        CoreSemanticOp::RngFoldIn { .. } => "rng_fold_in",
+        CoreSemanticOp::RngUniform { .. } => "rng_uniform",
+        CoreSemanticOp::RngNormal { .. } => "rng_normal",
+        CoreSemanticOp::RngInteger { .. } => "rng_integer",
         CoreSemanticOp::ReduceSum { .. } => "reduce_sum",
         CoreSemanticOp::ReduceSumSquares { .. } => "reduce_sum_squares",
         CoreSemanticOp::Div => "div",

@@ -61,6 +61,8 @@ impl TensorElementwise for ForeignEngine {
     }
 }
 
+impl tenferro_tensor::TensorRandom for ForeignEngine {}
+
 impl TensorAnalytic for ForeignEngine {
     unused_engine_methods! {
         fn exp_read(input: TensorRead<'_>) -> TensorResult<Tensor>;

@@ -12,7 +12,7 @@ mod gauge;
 pub(crate) use gauge::{apply_eigh_gauge, apply_qr_gauge, apply_svd_gauge};
 
 use crate::flags::{Diag, KeepDims, MatOp, Side, SvdShape, Uplo};
-use tenferro_tensor::{AxisVec, Engine, Error, Tensor, TensorRead};
+use tenferro_tensor::{AxisVec, Engine, Error, Tensor, TensorRead, ValidationError};
 
 /// Default derivative regularization used by decomposition AD rules.
 ///
@@ -634,7 +634,21 @@ pub(crate) fn reject_required_batched(
 ) -> tenferro_tensor::Result<()> {
     // A rank below two is not a matrix at all; leave that to the provider's own
     // rank validation rather than indexing into it here.
-    let batch = shape.get(2..).map_or(1, |batch| batch.iter().product());
+    //
+    // The trailing extents are user-controlled metadata: each may fit `usize`
+    // while their product does not. Checked multiplication keeps the public
+    // path from panicking (debug) or wrapping to zero (release) before the
+    // provider validates the rank. A zero extent does not license skipping the
+    // check: the batch count is what the caller asked to be launched at once
+    // (#3196).
+    let batch = shape
+        .get(2..)
+        .map_or(Some(1), |batch| {
+            batch
+                .iter()
+                .try_fold(1usize, |acc, &dim| acc.checked_mul(dim))
+        })
+        .ok_or_else(|| Error::validation(op, ValidationError::IntegerOverflow))?;
     if options.batch_policy == EighBatchPolicy::RequireBatched && batch > 1 {
         return Err(tenferro_tensor::Error::unsupported(
             op,

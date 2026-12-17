@@ -122,6 +122,9 @@ fn refused<T>(op: &'static str) -> tenferro_tensor::Result<T> {
     ))
 }
 impl SessionCachedDot for BorrowedCpuEngine<'_, '_> {}
+// Random operations need a full engine: a lane runs only the linalg
+// factorizations, and the trait's default answers `Unsupported` for the rest.
+impl tenferro_tensor::TensorRandom for BorrowedCpuEngine<'_, '_> {}
 impl TensorFusion for BorrowedCpuEngine<'_, '_> {}
 impl TensorBuffer for BorrowedCpuEngine<'_, '_> {}
 

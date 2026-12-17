@@ -737,6 +737,8 @@ fn record_dot_general(backend: &mut DefaultReadBackend) -> crate::Result<Tensor>
 
 impl TensorFusion for DefaultReadBackend {}
 
+impl crate::TensorRandom for DefaultReadBackend {}
+
 impl TensorBuffer for DefaultReadBackend {}
 
 impl TensorDeviceTransfer for DefaultReadBackend {

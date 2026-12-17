@@ -363,6 +363,7 @@ macro_rules! impl_minimal_tensor_backend {
         }
 
         impl TensorFusion for $ty {}
+        impl tenferro_tensor::TensorRandom for $ty {}
         impl TensorBuffer for $ty {}
         impl TensorDeviceTransfer for $ty {
             fn download_to_host(

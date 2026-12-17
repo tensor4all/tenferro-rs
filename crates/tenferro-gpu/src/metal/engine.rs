@@ -721,6 +721,8 @@ impl TensorReduction for MetalEngine {
     }
 }
 
+impl tenferro_tensor::TensorRandom for MetalEngine {}
+
 impl TensorAnalytic for MetalEngine {
     fn exp_read(&mut self, _input: TensorRead<'_>) -> TensorResult<Tensor> {
         Err(Self::not_yet(

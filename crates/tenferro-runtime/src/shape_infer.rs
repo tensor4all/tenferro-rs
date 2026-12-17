@@ -133,6 +133,10 @@ pub(crate) fn infer_output_dtype_at(
 
     let dtype = match op {
         StdTensorOp::Constant { dtype, .. } => *dtype,
+        StdTensorOp::RngSplit { .. } | StdTensorOp::RngFoldIn { .. } => DType::I32,
+        StdTensorOp::RngUniform { dtype, .. }
+        | StdTensorOp::RngNormal { dtype, .. }
+        | StdTensorOp::RngInteger { dtype, .. } => *dtype,
         StdTensorOp::Convert { to, .. } => *to,
         StdTensorOp::Extension(ext) => {
             return extension_first_output_dtype(ext.as_ref(), input_dtypes)
@@ -318,6 +322,11 @@ pub fn infer_output_shapes(
         StdTensorOp::Reshape { to_shape, .. } => vec![to_shape.clone()],
         StdTensorOp::BroadcastInDim { shape, .. } => vec![shape.clone()],
         StdTensorOp::Constant { .. } => vec![Vec::new()],
+        StdTensorOp::RngSplit { shape, .. }
+        | StdTensorOp::RngUniform { shape, .. }
+        | StdTensorOp::RngNormal { shape, .. }
+        | StdTensorOp::RngInteger { shape, .. } => vec![shape.clone()],
+        StdTensorOp::RngFoldIn { .. } => vec![vec![DimExpr::Const(2)]],
         StdTensorOp::ReduceSum { axes, .. }
         | StdTensorOp::ReduceSumSquares { axes, .. }
         | StdTensorOp::ReduceProd { axes, .. }

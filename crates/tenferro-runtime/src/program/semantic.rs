@@ -197,6 +197,11 @@ fn core_semantic_op_retained_bytes(op: &CoreSemanticOp) -> Option<usize> {
             checked_sum([dim_expr_vec_bytes(shape)?, vec_bytes::<usize>(dims.len())?])
         }
         CoreSemanticOp::Constant { bytes, .. } => vec_bytes::<u8>(bytes.len()),
+        CoreSemanticOp::RngSplit { shape, .. }
+        | CoreSemanticOp::RngUniform { shape, .. }
+        | CoreSemanticOp::RngNormal { shape, .. }
+        | CoreSemanticOp::RngInteger { shape, .. } => dim_expr_vec_bytes(shape),
+        CoreSemanticOp::RngFoldIn { .. } => Some(0),
         CoreSemanticOp::ReduceSum { axes }
         | CoreSemanticOp::ReduceSumSquares { axes }
         | CoreSemanticOp::ReduceProd { axes }

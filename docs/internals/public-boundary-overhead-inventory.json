@@ -1692,6 +1692,213 @@
               "reason": "since #2552 (0.12) the typed route is the concrete grammar entry (`CoreOps`) called with a typed (`TypedTensor<T>` / `TypedTensorView<T>`) receiver; no published timing evidence; benchmark #95 follow-up required"
             }
           }
+        },
+        {
+          "cases": [
+            {
+              "component": "core",
+              "id": "{family}.{operation}.ordinary.concrete",
+              "phase": "execution",
+              "setup_boundary": "ordinary public workflow",
+              "surface": "concrete",
+              "tests": [
+                {
+                  "path": "crates/tenferro-cpu/src/tests/cpu_tests/random.rs",
+                  "symbol": "fixed_key_gives_the_frozen_philox_samples"
+                }
+              ],
+              "workflow": "validate -> metadata -> optional plan -> session/provider -> result/AD wrapping"
+            },
+            {
+              "component": "core",
+              "id": "{family}.{operation}.prepared.traced",
+              "phase": "execution",
+              "setup_boundary": "prepared or nested-session workflow",
+              "surface": "traced",
+              "tests": [
+                {
+                  "path": "crates/tenferro-runtime/src/exec/tests.rs",
+                  "symbol": "backend_dispatch_table_covers_all_backend_exec_ops"
+                }
+              ],
+              "workflow": "reuse compatible preparation while retaining setup cost as a distinct case"
+            }
+          ],
+          "category": "random",
+          "id": "core.random",
+          "operations": [
+            "rng_fold_in",
+            "rng_integer",
+            "rng_normal",
+            "rng_split",
+            "rng_uniform"
+          ],
+          "surfaces": {
+            "borrowed": {
+              "contract": "borrowed route has no resolved owner in this inventory; disposition is explicit",
+              "disposition": "follow-up",
+              "reason": "the random primitives have no borrowed public route yet: step 5 of #2714 is `tenferro-random`; no published timing evidence"
+            },
+            "concrete": {
+              "contract": "concrete route is explicitly classified; setup and execution boundaries remain separate",
+              "contracts": {
+                "allocation": "source-observed allocation/materialization is explicit and is not a measured count",
+                "allocation_source": "crates/tenferro-cpu/src/random.rs::uniform_read",
+                "metadata": "concrete reuses validated shape/dtype/layout/config metadata before dispatch",
+                "owner_lifetime": "concrete inputs remain valid through its owning session; output reuse requires exclusive write ownership",
+                "payload_boundary": "crates/tenferro-cpu/src/random.rs::uniform_read -> crates/tenferro-tensor/src/backend.rs::TensorRandom",
+                "placement": "concrete placement is explicit; transfers occur only at the existing backend boundary"
+              },
+              "disposition": "follow-up",
+              "owners": {
+                "admission": [
+                  {
+                    "path": "crates/tenferro-cpu/src/capability.rs",
+                    "symbol": "CPU_CAPABILITY_INDEX"
+                  }
+                ],
+                "execution": [
+                  {
+                    "path": "crates/tenferro-cpu/src/random.rs",
+                    "symbol": "uniform_read"
+                  }
+                ],
+                "metadata": [
+                  {
+                    "path": "crates/tenferro-runtime/src/shape_infer.rs",
+                    "symbol": "infer_output_shapes"
+                  }
+                ],
+                "planning": {
+                  "reason": "concrete backend routes execute directly; no graph planner owns this route",
+                  "status": "not-applicable"
+                },
+                "validation": [
+                  {
+                    "path": "crates/tenferro-cpu/src/random.rs",
+                    "symbol": "read_key"
+                  }
+                ],
+                "wrapping": [
+                  {
+                    "path": "crates/tenferro-tensor/src/backend.rs",
+                    "symbol": "TensorRandom"
+                  }
+                ]
+              },
+              "reason": "the random primitives have no public (concrete) API yet: step 5 of #2714 is `tenferro-random`; no published timing evidence"
+            },
+            "eager": {
+              "contract": "eager route is explicitly classified; setup and execution boundaries remain separate",
+              "contracts": {
+                "allocation": "source-observed allocation/materialization is explicit and is not a measured count",
+                "allocation_source": "crates/tenferro-ad/src/eager_exec.rs::exec_standard_op_on_tensor_reads_in_session",
+                "metadata": "eager reuses validated shape/dtype/layout/config metadata before dispatch",
+                "owner_lifetime": "eager inputs remain valid through its owning session; output reuse requires exclusive write ownership",
+                "payload_boundary": "crates/tenferro-ad/src/eager_exec.rs::exec_standard_op_on_tensor_reads_in_session -> crates/tenferro-tensor/src/backend.rs::TensorRandom",
+                "placement": "eager placement is explicit; transfers occur only at the existing backend boundary"
+              },
+              "disposition": "follow-up",
+              "owners": {
+                "admission": [
+                  {
+                    "path": "crates/tenferro-ad/src/eager.rs",
+                    "symbol": "with_eager_session"
+                  }
+                ],
+                "execution": [
+                  {
+                    "path": "crates/tenferro-ad/src/eager_exec.rs",
+                    "symbol": "exec_standard_op_on_tensor_reads_in_session"
+                  }
+                ],
+                "metadata": [
+                  {
+                    "path": "crates/tenferro-ad/src/eager.rs",
+                    "symbol": "shape"
+                  }
+                ],
+                "planning": {
+                  "reason": "eager operations execute immediately; no graph planner owns this route",
+                  "status": "not-applicable"
+                },
+                "validation": [
+                  {
+                    "path": "crates/tenferro-ad/src/eager/ops.rs",
+                    "symbol": "nary_op_in_session"
+                  }
+                ],
+                "wrapping": [
+                  {
+                    "path": "crates/tenferro-ad/src/eager.rs",
+                    "symbol": "new_untracked_result"
+                  }
+                ]
+              },
+              "reason": "the random primitives have no public (eager) API yet: step 5 of #2714 is `tenferro-random`; no published timing evidence"
+            },
+            "output_reuse": {
+              "contract": "output_reuse route has no resolved owner in this inventory; disposition is explicit",
+              "disposition": "follow-up",
+              "reason": "a random operation always allocates its output from the key and its attributes; there is no `_into` form (step 5 of #2714 decides the public API)"
+            },
+            "traced": {
+              "contract": "traced route is explicitly classified; setup and execution boundaries remain separate",
+              "contracts": {
+                "allocation": "source-observed allocation/materialization is explicit and is not a measured count",
+                "allocation_source": "crates/tenferro-runtime/src/exec/dispatch.rs::execute_rng_uniform",
+                "metadata": "traced reuses validated shape/dtype/layout/config metadata before dispatch",
+                "owner_lifetime": "traced inputs remain valid through its owning session; output reuse requires exclusive write ownership",
+                "payload_boundary": "crates/tenferro-runtime/src/exec/dispatch.rs::execute_rng_uniform -> crates/tenferro-tensor/src/backend.rs::TensorRandom",
+                "placement": "traced placement is explicit; transfers occur only at the existing backend boundary"
+              },
+              "disposition": "follow-up",
+              "owners": {
+                "admission": [
+                  {
+                    "path": "crates/tenferro-runtime/src/runtime/machinery/handle.rs",
+                    "symbol": "prepare"
+                  }
+                ],
+                "execution": [
+                  {
+                    "path": "crates/tenferro-runtime/src/exec/dispatch.rs",
+                    "symbol": "execute_rng_uniform"
+                  }
+                ],
+                "metadata": [
+                  {
+                    "path": "crates/tenferro-runtime/src/shape_infer.rs",
+                    "symbol": "infer_output_dtype"
+                  }
+                ],
+                "planning": [
+                  {
+                    "path": "crates/tenferro-runtime/src/compiler/mod.rs",
+                    "symbol": "compile_std_to_exec_with_effects"
+                  }
+                ],
+                "validation": [
+                  {
+                    "path": "crates/tenferro-runtime/src/exec/dispatch.rs",
+                    "symbol": "execute_rng_integer"
+                  }
+                ],
+                "wrapping": [
+                  {
+                    "path": "crates/tenferro-runtime/src/traced.rs",
+                    "symbol": "apply_unary"
+                  }
+                ]
+              },
+              "reason": "the random primitives have no public (traced) API yet: step 5 of #2714 is `tenferro-random`; no published timing evidence"
+            },
+            "typed": {
+              "contract": "typed route has no resolved owner in this inventory; disposition is explicit",
+              "disposition": "follow-up",
+              "reason": "the random primitives have no typed public route yet: step 5 of #2714 is `tenferro-random`; no published timing evidence"
+            }
+          }
         }
       ]
     },

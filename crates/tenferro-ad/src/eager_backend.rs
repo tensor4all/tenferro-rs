@@ -381,6 +381,9 @@ impl TensorElementwise for RecordingEngine {
 }
 
 #[cfg(test)]
+impl tenferro_tensor::TensorRandom for RecordingEngine {}
+
+#[cfg(test)]
 impl TensorAnalytic for RecordingEngine {
     // Reproduce the previous read-half default: delegate an owned tensor and
     // reject a borrowed view.
