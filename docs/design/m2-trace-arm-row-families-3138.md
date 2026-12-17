@@ -277,7 +277,7 @@ body. Both must produce one launch and identical bits.
 
 Phases 2a and 2b run in parallel. Phase 3 needs 2b. Phase 4 needs both 2a and 3: it depends on Phase 3's
 `SoftmaxRow` semantic op, the `Engine` row hook, the trace row-stage plumbing (§3), the D2 composite
-change, and the CPU `SoftmaxRow` tolerance baseline (D2(d)).
+change, and the CPU `SoftmaxRow` tolerance baseline, which is fixed in Phase 3 (D2(a)); D2(d) fixes the CUDA tolerance against it during Phase 4.
 
 **Who measures what.**
 
