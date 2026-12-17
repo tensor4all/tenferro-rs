@@ -11,27 +11,21 @@
 //! # Examples
 //!
 //! ```
-//! use computegraph::types::{LocalValueId, ValueRef};
-//! use tenferro_ad::extension::rule_support::{conjugate_linear_if_dtype_complex, zero_like};
-//! use tenferro_ad::extension::PrimitiveRuleBuilder;
-//! use tenferro_runtime::StdTensorOp;
+//! use computegraph::graph::GraphBuilder;
+//! use computegraph::types::ValueRef;
+//! use tenferro_ad::extension::rule_support::{
+//!     conjugate_linear_if_dtype_complex, zero_like,
+//! };
+//! use tenferro_runtime::{StdTensorOp, TensorInputKey};
 //! use tenferro_tensor::DType;
 //!
-//! // The adjoint of a complex-linear rule: conjugate the cotangent, or zero it.
-//! fn adjoint(
-//!     builder: &mut dyn PrimitiveRuleBuilder,
-//!     cotangent: LocalValueId,
-//!     dtype: DType,
-//!     anchor: ValueRef<StdTensorOp>,
-//!     active: bool,
-//! ) -> LocalValueId {
-//!     if active {
-//!         conjugate_linear_if_dtype_complex(builder, cotangent, dtype)
-//!     } else {
-//!         zero_like(builder, dtype, anchor, 2)
-//!     }
-//! }
-//! # let _ = adjoint;
+//! let mut builder = GraphBuilder::<StdTensorOp>::new();
+//! let anchor = builder.add_input(TensorInputKey::User { id: 0 });
+//! let zero = zero_like(&mut builder, DType::C64, ValueRef::Local(anchor), 2);
+//! let conjugated = conjugate_linear_if_dtype_complex(&mut builder, zero, DType::C64);
+//! let graph = builder.build();
+//! assert!(graph.values()[zero].producer.is_some());
+//! assert!(graph.values()[conjugated].producer.is_some());
 //! ```
 
 use computegraph::types::{LocalValueId, ValueRef};
@@ -49,18 +43,17 @@ use super::PrimitiveRuleBuilder;
 /// # Examples
 ///
 /// ```
-/// use computegraph::types::{LocalValueId, ValueRef};
-/// use tenferro_ad::extension::{rule_support::zero_like, PrimitiveRuleBuilder};
-/// use tenferro_runtime::StdTensorOp;
+/// use computegraph::graph::GraphBuilder;
+/// use computegraph::types::ValueRef;
+/// use tenferro_ad::extension::rule_support::zero_like;
+/// use tenferro_runtime::{StdTensorOp, TensorInputKey};
 /// use tenferro_tensor::DType;
 ///
-/// fn zero_matrix_like(
-///     builder: &mut dyn PrimitiveRuleBuilder,
-///     anchor: ValueRef<StdTensorOp>,
-/// ) -> LocalValueId {
-///     zero_like(builder, DType::F64, anchor, 2)
-/// }
-/// # let _ = zero_matrix_like;
+/// let mut builder = GraphBuilder::<StdTensorOp>::new();
+/// let anchor = builder.add_input(TensorInputKey::User { id: 0 });
+/// let zero = zero_like(&mut builder, DType::F64, ValueRef::Local(anchor), 2);
+/// let graph = builder.build();
+/// assert!(graph.values()[zero].producer.is_some());
 /// ```
 pub fn zero_like(
     builder: &mut dyn PrimitiveRuleBuilder,
@@ -77,18 +70,17 @@ pub fn zero_like(
 /// # Examples
 ///
 /// ```
-/// use computegraph::types::{LocalValueId, ValueRef};
-/// use tenferro_ad::extension::{rule_support::one_like, PrimitiveRuleBuilder};
-/// use tenferro_runtime::StdTensorOp;
+/// use computegraph::graph::GraphBuilder;
+/// use computegraph::types::ValueRef;
+/// use tenferro_ad::extension::rule_support::one_like;
+/// use tenferro_runtime::{StdTensorOp, TensorInputKey};
 /// use tenferro_tensor::DType;
 ///
-/// fn scalar_one(
-///     builder: &mut dyn PrimitiveRuleBuilder,
-///     anchor: ValueRef<StdTensorOp>,
-/// ) -> LocalValueId {
-///     one_like(builder, DType::F64, anchor, 0)
-/// }
-/// # let _ = scalar_one;
+/// let mut builder = GraphBuilder::<StdTensorOp>::new();
+/// let anchor = builder.add_input(TensorInputKey::User { id: 0 });
+/// let one = one_like(&mut builder, DType::F64, ValueRef::Local(anchor), 0);
+/// let graph = builder.build();
+/// assert!(graph.values()[one].producer.is_some());
 /// ```
 pub fn one_like(
     builder: &mut dyn PrimitiveRuleBuilder,
@@ -113,21 +105,17 @@ pub fn one_like(
 /// # Examples
 ///
 /// ```
-/// use computegraph::types::{LocalValueId, ValueRef};
-/// use tenferro_ad::extension::{rule_support::identity_matrix, PrimitiveRuleBuilder};
-/// use tenferro_runtime::{DimExpr, StdTensorOp};
+/// use computegraph::graph::GraphBuilder;
+/// use computegraph::types::ValueRef;
+/// use tenferro_ad::extension::rule_support::identity_matrix;
+/// use tenferro_runtime::{StdTensorOp, TensorInputKey};
 /// use tenferro_tensor::DType;
 ///
-/// // An identity for each batch entry of input 0, whose axis 2 is the batch axis.
-/// fn batched_identity(
-///     builder: &mut dyn PrimitiveRuleBuilder,
-///     input: ValueRef<StdTensorOp>,
-///     n: usize,
-/// ) -> LocalValueId {
-///     let batch = [DimExpr::InputDim { input_idx: 0, axis: 2 }];
-///     identity_matrix(builder, DType::F64, n, &batch, input, 0)
-/// }
-/// # let _ = batched_identity;
+/// let mut builder = GraphBuilder::<StdTensorOp>::new();
+/// let anchor = builder.add_input(TensorInputKey::User { id: 0 });
+/// let identity = identity_matrix(&mut builder, DType::F64, 2, &[], ValueRef::Local(anchor), 0);
+/// let graph = builder.build();
+/// assert!(graph.values()[identity].producer.is_some());
 /// ```
 pub fn identity_matrix(
     builder: &mut dyn PrimitiveRuleBuilder,
@@ -153,20 +141,19 @@ pub fn identity_matrix(
 /// # Examples
 ///
 /// ```
+/// use computegraph::graph::GraphBuilder;
 /// use computegraph::types::ValueRef;
-/// use tenferro_ad::extension::{
-///     rule_support::conjugate_primal_if_dtype_complex, PrimitiveRuleBuilder,
-/// };
-/// use tenferro_runtime::StdTensorOp;
+/// use tenferro_ad::extension::rule_support::conjugate_primal_if_dtype_complex;
+/// use tenferro_runtime::{StdTensorOp, TensorInputKey};
 /// use tenferro_tensor::DType;
 ///
-/// fn adjoint_primal(
-///     builder: &mut dyn PrimitiveRuleBuilder,
-///     a: ValueRef<StdTensorOp>,
-/// ) -> ValueRef<StdTensorOp> {
-///     conjugate_primal_if_dtype_complex(builder, a, DType::C64)
-/// }
-/// # let _ = adjoint_primal;
+/// let mut builder = GraphBuilder::<StdTensorOp>::new();
+/// let input = builder.add_input(TensorInputKey::User { id: 0 });
+/// let conjugated =
+///     conjugate_primal_if_dtype_complex(&mut builder, ValueRef::Local(input), DType::C64);
+/// assert_ne!(conjugated, ValueRef::Local(input));
+/// let graph = builder.build();
+/// assert_eq!(graph.operations().len(), 1);
 /// ```
 pub fn conjugate_primal_if_dtype_complex(
     builder: &mut dyn PrimitiveRuleBuilder,
@@ -182,16 +169,16 @@ pub fn conjugate_primal_if_dtype_complex(
 /// # Examples
 ///
 /// ```
-/// use computegraph::types::LocalValueId;
-/// use tenferro_ad::extension::{
-///     rule_support::conjugate_linear_if_dtype_complex, PrimitiveRuleBuilder,
-/// };
+/// use computegraph::graph::GraphBuilder;
+/// use tenferro_ad::extension::rule_support::conjugate_linear_if_dtype_complex;
+/// use tenferro_runtime::{StdTensorOp, TensorInputKey};
 /// use tenferro_tensor::DType;
 ///
-/// fn conj_cotangent(builder: &mut dyn PrimitiveRuleBuilder, ct: LocalValueId) -> LocalValueId {
-///     conjugate_linear_if_dtype_complex(builder, ct, DType::C32)
-/// }
-/// # let _ = conj_cotangent;
+/// let mut builder = GraphBuilder::<StdTensorOp>::new();
+/// let input = builder.add_input(TensorInputKey::User { id: 0 });
+/// let conjugated = conjugate_linear_if_dtype_complex(&mut builder, input, DType::C32);
+/// let graph = builder.build();
+/// assert!(graph.values()[conjugated].producer.is_some());
 /// ```
 pub fn conjugate_linear_if_dtype_complex(
     builder: &mut dyn PrimitiveRuleBuilder,

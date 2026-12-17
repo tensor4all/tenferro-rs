@@ -85,11 +85,11 @@ pub(crate) fn unregisterable_engine_error(engine_id: &EngineId) -> crate::Error 
 /// Backend kind of the engine an eager runtime selected for an extension.
 ///
 /// An extension's module factory matches on it to build the module for the
-/// right engine type. The enum is closed and every variant is gated by the
-/// feature that provides its backend, so a factory that serves each variant it
-/// was built with stays exhaustive and needs no wildcard arm. A
-/// `#[non_exhaustive]` enum would force one into every downstream factory,
-/// where no value can ever take it.
+/// right engine type. The enum is closed and both variants are always present,
+/// so a factory's match stays exhaustive regardless of which crate's features
+/// Cargo unifies. A factory built without its own `cuda` feature still handles
+/// [`Self::Cuda`], rejecting that backend with an unsupported error instead of
+/// omitting the arm.
 ///
 /// # Examples
 ///
@@ -99,18 +99,17 @@ pub(crate) fn unregisterable_engine_error(engine_id: &EngineId) -> crate::Error 
 /// fn describe(kind: EagerExtensionBackendKind) -> &'static str {
 ///     match kind {
 ///         EagerExtensionBackendKind::Cpu => "cpu",
-///         #[cfg(feature = "cuda")]
 ///         EagerExtensionBackendKind::Cuda => "cuda",
 ///     }
 /// }
 /// assert_eq!(describe(EagerExtensionBackendKind::Cpu), "cpu");
+/// assert_eq!(describe(EagerExtensionBackendKind::Cuda), "cuda");
 /// ```
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum EagerExtensionBackendKind {
     /// The eager runtime owns a CPU backend.
     Cpu,
     /// The eager runtime owns a CUDA backend.
-    #[cfg(feature = "cuda")]
     Cuda,
 }
 
@@ -158,14 +157,28 @@ impl EagerExtensionTarget {
     ///
     /// # Examples
     ///
-    /// See [`EagerExtensionTarget`]; a factory reads it as
-    /// `target.engine_id().clone()`.
-    ///
     /// ```rust
-    /// fn engine_of(target: &tenferro_ad::extension::EagerExtensionTarget) -> &str {
-    ///     target.engine_id().as_str()
-    /// }
-    /// # let _ = engine_of;
+    /// use tenferro_ad::extension::{prepare_eager_in_place_input, EagerExtensionTarget};
+    /// use tenferro_ad::{EagerRuntime, Error, ErrorPhase, Tensor};
+    /// use tenferro_cpu::CpuEngine;
+    ///
+    /// let runtime = EagerRuntime::new()?;
+    /// let x = runtime.constant_from(Tensor::from_vec_col_major([1], vec![1.0_f64])?)?;
+    /// let mut seen = None;
+    /// let refused = runtime.with_eager_session(&mut CpuEngine::serial(), |session| {
+    ///     prepare_eager_in_place_input(
+    ///         session,
+    ///         &x,
+    ///         "example.family.v1",
+    ///         |target: EagerExtensionTarget| {
+    ///             seen = Some(target.engine_id().clone());
+    ///             Err(Error::runtime_state("example", ErrorPhase::Execution, "no module"))
+    ///         },
+    ///     )
+    /// });
+    /// assert!(refused.is_err());
+    /// assert_eq!(seen, Some(tenferro_cpu::runtime_engine_id()?));
+    /// # Ok::<(), Box<dyn std::error::Error>>(())
     /// ```
     #[must_use]
     pub fn engine_id(&self) -> &tenferro_runtime::EngineId {
@@ -177,12 +190,29 @@ impl EagerExtensionTarget {
     /// # Examples
     ///
     /// ```rust
-    /// use tenferro_ad::extension::{EagerExtensionBackendKind, EagerExtensionTarget};
+    /// use tenferro_ad::extension::{
+    ///     prepare_eager_in_place_input, EagerExtensionBackendKind, EagerExtensionTarget,
+    /// };
+    /// use tenferro_ad::{EagerRuntime, Error, ErrorPhase, Tensor};
+    /// use tenferro_cpu::CpuEngine;
     ///
-    /// fn is_cpu(target: &EagerExtensionTarget) -> bool {
-    ///     target.backend_kind() == EagerExtensionBackendKind::Cpu
-    /// }
-    /// # let _ = is_cpu;
+    /// let runtime = EagerRuntime::new()?;
+    /// let x = runtime.constant_from(Tensor::from_vec_col_major([1], vec![1.0_f64])?)?;
+    /// let mut seen = None;
+    /// let refused = runtime.with_eager_session(&mut CpuEngine::serial(), |session| {
+    ///     prepare_eager_in_place_input(
+    ///         session,
+    ///         &x,
+    ///         "example.family.v1",
+    ///         |target: EagerExtensionTarget| {
+    ///             seen = Some(target.backend_kind());
+    ///             Err(Error::runtime_state("example", ErrorPhase::Execution, "no module"))
+    ///         },
+    ///     )
+    /// });
+    /// assert!(refused.is_err());
+    /// assert_eq!(seen, Some(EagerExtensionBackendKind::Cpu));
+    /// # Ok::<(), Box<dyn std::error::Error>>(())
     /// ```
     #[must_use]
     pub fn backend_kind(&self) -> EagerExtensionBackendKind {
@@ -195,13 +225,27 @@ impl EagerExtensionTarget {
     /// # Examples
     ///
     /// ```rust
-    /// use tenferro_ad::extension::EagerExtensionTarget;
-    /// use tenferro_runtime::EngineId;
+    /// use tenferro_ad::extension::{prepare_eager_in_place_input, EagerExtensionTarget};
+    /// use tenferro_ad::{EagerRuntime, Error, ErrorPhase, Tensor};
+    /// use tenferro_cpu::CpuEngine;
     ///
-    /// fn module_engine(target: EagerExtensionTarget) -> EngineId {
-    ///     target.into_engine_id()
-    /// }
-    /// # let _ = module_engine;
+    /// let runtime = EagerRuntime::new()?;
+    /// let x = runtime.constant_from(Tensor::from_vec_col_major([1], vec![1.0_f64])?)?;
+    /// let mut seen = None;
+    /// let refused = runtime.with_eager_session(&mut CpuEngine::serial(), |session| {
+    ///     prepare_eager_in_place_input(
+    ///         session,
+    ///         &x,
+    ///         "example.family.v1",
+    ///         |target: EagerExtensionTarget| {
+    ///             seen = Some(target.into_engine_id());
+    ///             Err(Error::runtime_state("example", ErrorPhase::Execution, "no module"))
+    ///         },
+    ///     )
+    /// });
+    /// assert!(refused.is_err());
+    /// assert_eq!(seen, Some(tenferro_cpu::runtime_engine_id()?));
+    /// # Ok::<(), Box<dyn std::error::Error>>(())
     /// ```
     #[must_use]
     pub fn into_engine_id(self) -> tenferro_runtime::EngineId {

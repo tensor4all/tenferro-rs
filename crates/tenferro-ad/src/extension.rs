@@ -292,34 +292,69 @@ pub fn apply_eager_with_targeted_extension_session(
 /// # Examples
 ///
 /// ```rust
+/// # use std::any::Any;
 /// use std::sync::Arc;
 /// use tenferro_ad::extension::{
 ///     apply_eager_with_targeted_extension_in_session, EagerExtensionBackendKind,
 ///     EagerExtensionTarget, ExtensionOp,
 /// };
-/// use tenferro_ad::{EagerSession, EagerTensor, Error, ErrorPhase, Result};
-/// use tenferro_runtime::ExtensionModule;
+/// use tenferro_ad::{EagerRuntime, Error, ErrorPhase, EagerSession, EagerTensor, Tensor};
+/// use tenferro_cpu::CpuEngine;
+/// use tenferro_runtime::extension::{
+///     ExtensionAliasDeclaration, ExtensionEffectDeclaration, ExtensionShapeContext,
+/// };
+/// use tenferro_runtime::SymDim;
+/// use tenferro_tensor::DType;
 ///
-/// // An operation-family crate builds its module for the selected engine.
-/// fn module_for(target: EagerExtensionTarget) -> Result<Arc<dyn ExtensionModule>> {
-///     match target.backend_kind() {
-///         EagerExtensionBackendKind::Cpu => Err(Error::unsupported(
-///             "example",
-///             ErrorPhase::Execution,
-///             format!("no module for {}", target.engine_id().as_str()),
-///         )),
-///         _ => Err(Error::unsupported("example", ErrorPhase::Execution, "backend")),
-///     }
-/// }
+/// # #[derive(Clone, Debug)]
+/// # struct IdentityExt;
+/// # impl ExtensionOp for IdentityExt {
+/// #     fn family_id(&self) -> &'static str { "example.identity.v1" }
+/// #     fn payload_hash(&self, _hasher: &mut dyn std::hash::Hasher) {}
+/// #     fn payload_eq(&self, other: &dyn ExtensionOp) -> bool {
+/// #         other.as_any().downcast_ref::<IdentityExt>().is_some()
+/// #     }
+/// #     fn clone_arc(&self) -> Arc<dyn ExtensionOp> { Arc::new(self.clone()) }
+/// #     fn as_any(&self) -> &dyn Any { self }
+/// #     fn input_count(&self) -> usize { 1 }
+/// #     fn output_count(&self) -> usize { 1 }
+/// #     fn infer_output_meta(
+/// #         &self,
+/// #         ctx: &mut ExtensionShapeContext<'_>,
+/// #     ) -> tenferro_tensor::Result<Vec<(DType, Vec<SymDim>)>> {
+/// #         Ok(vec![(ctx.input_dtype(0)?, ctx.input_shape(0)?.to_vec())])
+/// #     }
+/// #     fn semantic_effects(&self) -> ExtensionEffectDeclaration<'_> {
+/// #         ExtensionEffectDeclaration::Declared(&[])
+/// #     }
+/// #     fn semantic_aliases(&self) -> ExtensionAliasDeclaration<'_> {
+/// #         ExtensionAliasDeclaration::AllFresh
+/// #     }
+/// # }
 ///
-/// fn apply_family_op(
-///     session: &mut EagerSession<'_>,
-///     op: Arc<dyn ExtensionOp>,
-///     x: &EagerTensor,
-/// ) -> Result<Vec<EagerTensor>> {
-///     apply_eager_with_targeted_extension_in_session(session, op, &[x], module_for)
-/// }
-/// # let _ = apply_family_op;
+/// let runtime = EagerRuntime::new()?;
+/// let x = runtime.constant_from(Tensor::from_vec_col_major([1], vec![2.0_f64])?)?;
+/// let mut engine = CpuEngine::serial();
+/// let error = runtime
+///     .with_eager_session(&mut engine, |session: &mut EagerSession<'_>| {
+///         let op: Arc<dyn ExtensionOp> = Arc::new(IdentityExt);
+///         apply_eager_with_targeted_extension_in_session(
+///             session,
+///             op,
+///             &[&x],
+///             |target: EagerExtensionTarget| {
+///                 assert_eq!(target.backend_kind(), EagerExtensionBackendKind::Cpu);
+///                 Err(Error::runtime_state(
+///                     "example",
+///                     ErrorPhase::Execution,
+///                     "no module built for this engine",
+///                 ))
+///             },
+///         )
+///     })
+///     .unwrap_err();
+/// assert!(error.to_string().contains("no module built"));
+/// # Ok::<(), Box<dyn std::error::Error>>(())
 /// ```
 ///
 /// # Errors

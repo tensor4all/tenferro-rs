@@ -25,8 +25,23 @@ fn eager_extension_module(target: EagerExtensionTarget) -> Result<Arc<dyn Extens
     match target.backend_kind() {
         EagerExtensionBackendKind::Cpu => extension_module::<CpuEngine>(target.into_engine_id())
             .map_err(eager_runtime_config_error),
-        #[cfg(feature = "cuda")]
-        EagerExtensionBackendKind::Cuda => extension_module::<CudaEngine>(target.into_engine_id())
-            .map_err(eager_runtime_config_error),
+        EagerExtensionBackendKind::Cuda => {
+            #[cfg(feature = "cuda")]
+            {
+                extension_module::<CudaEngine>(target.into_engine_id())
+                    .map_err(eager_runtime_config_error)
+            }
+            #[cfg(not(feature = "cuda"))]
+            {
+                Err(tenferro_runtime::Error::unsupported(
+                    "tenferro_linalg::eager_extension_module",
+                    tenferro_runtime::ErrorPhase::Execution,
+                    format!(
+                        "tenferro-linalg was built without its cuda feature; cannot serve engine {}",
+                        target.engine_id().as_str()
+                    ),
+                ))
+            }
+        }
     }
 }

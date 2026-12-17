@@ -81,6 +81,22 @@ pub fn with_materialized_tensor_read<R>(
 /// its gate rather than a second copy of either. The pooled branch takes a
 /// buffer from the caller's pool.
 ///
+/// # Examples
+///
+/// ```
+/// use tenferro_cpu::{reshape_tensor, BufferPool, CpuEngine};
+/// use tenferro_tensor::Tensor;
+///
+/// let mut engine = CpuEngine::serial();
+/// let mut pool = BufferPool::new();
+/// let tensor = Tensor::from_vec_col_major([2, 2], vec![1.0_f64, 2.0, 3.0, 4.0])?;
+/// let mut exec = engine.exec()?;
+/// let reshaped = reshape_tensor(&mut exec, &mut pool, &tensor, &[4])?;
+/// assert_eq!(reshaped.shape(), &[4]);
+/// assert_eq!(reshaped.as_slice::<f64>()?.len(), 4);
+/// # Ok::<(), tenferro_tensor::Error>(())
+/// ```
+///
 /// # Errors
 ///
 /// Returns [`tenferro_tensor::Error::Validation`] when the input and output

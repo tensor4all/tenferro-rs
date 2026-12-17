@@ -48,10 +48,23 @@ fn eager_extension_module(
             crate::extension::extension_module::<CpuEngine>(target.into_engine_id())
                 .map_err(eager_runtime_config_error)
         }
-        #[cfg(feature = "cuda")]
         EagerExtensionBackendKind::Cuda => {
-            crate::extension::extension_module::<CudaEngine>(target.into_engine_id())
-                .map_err(eager_runtime_config_error)
+            #[cfg(feature = "cuda")]
+            {
+                crate::extension::extension_module::<CudaEngine>(target.into_engine_id())
+                    .map_err(eager_runtime_config_error)
+            }
+            #[cfg(not(feature = "cuda"))]
+            {
+                Err(tenferro_runtime::Error::unsupported(
+                    "tenferro_einsum::eager_extension_module",
+                    ErrorPhase::Execution,
+                    format!(
+                        "tenferro-einsum was built without its cuda feature; cannot serve engine {}",
+                        target.engine_id().as_str()
+                    ),
+                ))
+            }
         }
     }
 }
