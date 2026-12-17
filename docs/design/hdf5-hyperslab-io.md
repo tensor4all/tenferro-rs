@@ -21,9 +21,9 @@ collectives in `#2655`).
 - **Scope of this document:** consolidates the durable design contract under
   `docs/design/` (alongside [mpi-transport.md](./mpi-transport.md) and
   [hdf5-io.md](../guides/hdf5-io.md), superseding the working note
-  `ai/design/hdf5-hyperslab-io.md` from PR `#3162` as the durable reference).
-  Contains no code, test, or Cargo changes, and makes no unmeasured performance
-  claims.
+  `ai/design/hdf5-hyperslab-io.md` from PR `#3162`, which is now a pointer to
+  this document). Contains no code, test, or Cargo changes, and makes no
+  unmeasured performance claims.
 
 ---
 
@@ -279,15 +279,37 @@ without breaking Phase 1:
 
 ### 1.4 Error Cases and Pre-Transfer Validation
 
-All validation executes before any payload write or payload allocation. A
-rejected call leaves the dataset and (for `read_hyperslab_into`, except on a
-mid-read HDF5 failure into `bool` which zeroes to `false`) the caller's
-destination unchanged.
+Metadata, dtype, rank, hyperslab bounds, compactness, host-residency, overflow,
+and `ReadOptions::max_elements` checks execute before any payload write, payload
+read, or payload allocation. A call rejected during these pre-transfer checks
+leaves the dataset and (for `read_hyperslab_into`) the caller's destination
+unchanged; on `create_dataset*`, an attribute-write failure after dataset
+creation unlinks the dataset (`group.unlink(name)`).
+
+Payload validation and mid-transfer HDF5 errors are **not** pre-transfer:
+
+- **`bool` payload validation runs only after the transfer** (`validate_bools`
+  in `crates/tenferro-hdf5/src/hyperslab.rs`). On allocating reads
+  (`read_hyperslab*`), the payload is read into a `Vec<i8>` and validated before
+  reinterpreting as `Vec<bool>`, returning `Error::InvalidBool` on any byte
+  outside `{0, 1}`. On `read_hyperslab_into`, HDF5 reads directly into the
+  destination slice under `ZeroOnDrop`, and **both** post-transfer
+  `Error::InvalidBool` **and** a mid-read `Error::Hdf5` (or unwind) drop the
+  guard armed and **reset the entire destination slice to `false`**, overwriting
+  its prior contents so no invalid `bool` bit pattern is ever observable.
+- **Non-`bool` mid-transfer HDF5 failures** (`Error::Hdf5` from
+  `write_slice_raw` or `read_slice_into_raw`) occur during the HDF5 call itself
+  and do not guarantee that the dataset or destination slice was left untouched.
+- **`Error::InvalidName` applies only to dataset creation** (`create_dataset*`
+  calls `schema::validate_name`). Hyperslab lookups (`write_hyperslab*`,
+  `read_hyperslab*`, `read_hyperslab_into`) go through `read::load`, which
+  passes `name` straight to `group.dataset(name)` and maps any open failure to
+  `Error::Hdf5 { op: "group.dataset", .. }`.
 
 | Condition | Error variant (`crates/tenferro-hdf5/src/error.rs`) |
 | --- | --- |
-| Empty, `.`, `..`, `/`, or NUL in `name` | `Error::InvalidName { name }` |
-| Dataset rank `> 32` (`H5S_MAX_RANK`) | `Error::RankTooLarge { rank }` |
+| Empty, `.`, `..`, `/`, or NUL in `name` on `create_dataset*` (hyperslab lookups pass `name` straight to `group.dataset`, yielding `Error::Hdf5`) | `Error::InvalidName { name }` |
+| Dataset rank `> 32` (`H5S_MAX_RANK`) on `create_dataset*` | `Error::RankTooLarge { rank }` |
 | Link `name` already exists on `create_dataset*` | `Error::AlreadyExists { name }` |
 | Missing/foreign/malformed v1 attributes, null dataspace, HDF5 datatype mismatch | `Error::Schema { name, violation }` |
 | `version != 1` | `Error::UnsupportedVersion { found, supported }` |
@@ -300,9 +322,10 @@ destination unchanged.
 | Backend/GPU-resident tensor or destination | `Error::NotHostResident { op, source }` |
 | Element or byte count overflows `usize` / `isize::MAX` | `Error::ShapeOverflow { dims }` |
 | Selected box elements exceed `ReadOptions::max_elements` | `Error::ElementLimit { elements, limit }` |
-| Stored `bool` byte not in `{0, 1}` | `Error::InvalidBool { flat_index, byte }` |
-| Underlying HDF5 failure (e.g. bad chunk rank, zero chunk extent, missing filter, read-only file) | `Error::Hdf5 { op, source }` |
-| Tensor constructor rejection | `Error::Tensor { source }` |
+| Stored `bool` byte not in `{0, 1}` (validated **after** payload read; resets destination slice to `false` in `read_hyperslab_into`) | `Error::InvalidBool { flat_index, byte }` |
+| Text attribute value cannot be encoded as an HDF5 string on `create_dataset*` | `Error::InvalidAttributeValue { name, value }` |
+| Underlying HDF5 failure (e.g. `group.dataset` lookup failure, bad chunk rank, zero chunk extent, missing filter, read-only file, or mid-transfer read/write error) | `Error::Hdf5 { op, source }` |
+| Tensor layout-check or constructor rejection | `Error::Tensor { source }` |
 | *(Phase 3, if added)* `step[i] == 0` | `Error::InvalidStep { axis, step }` |
 
 ### 1.5 Mapping onto HDF5 Dataspaces, Selections, and Existing Reader/Writer
@@ -355,16 +378,42 @@ MPI-IO transfers — or remain serial / MPI-free.
 
 ### 2.2 Independent vs. Collective Transfers (Chunked Parallel HDF5 vs. Serial/Independent Path)
 
-Once a caller opens a file with `hdf5-rt`'s `mpio` FAPL, each hyperslab call
-uses either `H5FD_MPIO_INDEPENDENT` or `H5FD_MPIO_COLLECTIVE` via
-`DatasetTransfer`:
+Once a caller opens a file with `hdf5-rt`'s `mpio` FAPL, `DatasetTransfer`
+(`H5FD_MPIO_INDEPENDENT` vs. `H5FD_MPIO_COLLECTIVE`) controls **only the dataset
+payload transfer** (`H5Dread`/`H5Dwrite`), **not** HDF5 metadata operations
+(`H5Dopen`/`H5Dclose`, and attribute reads when collective metadata reads are
+enabled). The table below describes payload-transfer behavior on an
+already-opened dataset handle; metadata synchronization depends on the handle
+granularity tracked in [Open Question 1](#5-open-questions-for-the-owner):
 
 | Property | Serial path (non-MPIO file) | Parallel file, independent DXPL (`H5FD_MPIO_INDEPENDENT`) | Parallel file, collective DXPL (`H5FD_MPIO_COLLECTIVE`) |
 | --- | --- | --- | --- |
-| Communicator synchronization | Single process; none. | None per transfer; subset of ranks or empty-count ranks cannot deadlock. | Strict lockstep across **all** ranks in the file communicator, including `0`-element ranks (`H5S_SEL_NONE`). |
-| Local pre-validation error on one rank | Returns typed `Error` locally. | Returns typed `Error` on the failing rank only. | **Deadlocks peers** if the failing rank returns before `H5Dread`/`H5Dwrite` unless callers all-reduce validation status first. |
+| Payload-transfer synchronization (already-opened dataset) | Single process; none. | None for `H5Dread`/`H5Dwrite` on an already-opened dataset handle (subset or empty-count ranks cannot deadlock the payload call). **Does not** make `(&Group, &str)` wrappers safe for subset-rank calls, because each wrapper still opens/closes the dataset (`H5Dopen`/`H5Dclose`) and reads schema attributes inside the call. | Strict lockstep across **all** ranks in the file communicator for `H5Dread`/`H5Dwrite`, including `0`-element ranks (`H5S_SEL_NONE`). |
+| Local pre-validation error on one rank | Returns typed `Error` locally. | On an already-opened handle, returns typed `Error` on the failing rank only (all ranks still close the dataset collectively later). Through a `(&Group, &str)` wrapper, an early return on one rank before/during internal `H5Dopen`/`H5Dclose` or collective attribute reads can still deadlock peers unless preflight runs first. | **Deadlocks peers** if the failing rank returns before `H5Dread`/`H5Dwrite` (or before internal `H5Dopen`/`H5Dclose` on a `(&Group, &str)` wrapper) unless callers run cross-rank preflight first. |
 | Chunked + filtered/compressed datasets | Supported for reads and writes. | **Allowed by HDF5 for reads**; disallowed by HDF5 for parallel filtered writes. | Supported for reads and **required by HDF5 for parallel filtered writes** (note: must be tested against Open MPI 4.1.6 collective-write data loss documented in `pencil-rs`). |
 | Parallel-FS access pattern | N/A (single writer; multi-rank requires file-per-rank or gather-to-root). | Each rank issues independent POSIX/MPI-IO operations; simple when boxes align with chunks or disjoint contiguous ranges. | Enables MPI-IO/ROMIO two-phase aggregation across ranks for strided or shared-chunk access, at the cost of collective synchronization. |
+
+**Independent payload transfer vs. collective metadata, and preflight ordering:**
+
+- In parallel HDF5, dataset open/close (`H5Dopen`/`H5Dclose`) and collective
+  attribute reads are collective metadata operations, independent of the DXPL
+  transfer mode. Passing `H5FD_MPIO_INDEPENDENT` to a `(&Group, &str)` wrapper
+  therefore does **not** make that wrapper safe for subset-rank calls, because
+  every call opens the dataset via `group.dataset(name)`, reads the three schema
+  attributes, and drops (closes) the `Dataset` handle inside the call.
+- The distributed caller's cross-rank preflight (all-reducing local validation
+  status across the file communicator) must precede **whichever collective HDF5
+  operation is entered next**:
+  1. Before any collective metadata operation (dataset creation, opening/closing,
+     and attribute reads — which for a `(&Group, &str)` wrapper means before
+     calling the wrapper at all, even with an independent DXPL).
+  2. Before any collective payload transfer (`H5FD_MPIO_COLLECTIVE`
+     `H5Dread`/`H5Dwrite`, including having `0`-element ranks participate with
+     `H5S_SEL_NONE`).
+  Only on an already-opened dataset handle (whose open/validation and later
+  close are matched collectively across all ranks) can `H5FD_MPIO_INDEPENDENT`
+  payload transfers run on a subset of ranks without per-transfer cross-rank
+  preflight.
 
 No throughput or latency numbers are claimed here; whether independent or
 collective partial reads are faster for a given pencil decomposition depends on
@@ -398,7 +447,8 @@ reads.
      communicator/`MPI_Info` handles and `mpio` FAPL, collective HDF5 metadata
      operations (creating/opening/closing groups and datasets with matching
      shape/chunk/filters), non-overlapping write ranges, cross-rank preflight
-     agreement before collective transfers, and transfer-mode selection
+     agreement before any collective metadata operation or collective payload
+     transfer, and transfer-mode selection
      (defaulting partial reads to `H5FD_MPIO_INDEPENDENT` and opting into
      `H5FD_MPIO_COLLECTIVE` for parallel filtered writes or benchmark-justified
      all-rank redistributions).
@@ -456,11 +506,16 @@ contract (no git dependency in `crates/tenferro-hdf5/Cargo.toml`, preserving
    `H5S_SEL_NONE` / `ParticipateEmpty` path (not short-circuited), leaves file
    contents unchanged on write, and returns an empty tensor of shape `count` on
    read.
-3. **Negative & atomicity (`tests/negative.rs`):** verify out-of-bounds,
-   `offset + count` overflow, rank mismatch, dtype mismatch, non-compact
-   source/destination, backend-resident tensor, and mid-read `bool` failure
-   (`ZeroOnDrop` reset) on the `*_with_transfer` entry points, asserting the
-   exact `Error` variant and unchanged dataset/destination contents.
+3. **Negative, pre-transfer atomicity, and `bool` reset (`tests/negative.rs`):**
+   on the `*_with_transfer` entry points, verify pre-transfer rejections
+   (out-of-bounds, `offset + count` overflow, rank mismatch, dtype mismatch,
+   non-compact source/destination, backend-resident tensor), asserting the exact
+   `Error` variant and unchanged dataset/destination contents; separately verify
+   post-transfer `Error::InvalidBool` (and mid-read `bool` failure) on
+   `read_hyperslab*_with_transfer` and `read_hyperslab_into_with_transfer`,
+   asserting `Error::InvalidBool` (or `Error::Hdf5`) and that
+   `read_hyperslab_into_with_transfer` resets the destination slice to `false`
+   via `ZeroOnDrop` rather than preserving its prior contents.
 4. **Allocation budget (`tests/allocations.rs`):** assert `0` payload-sized
    allocations for `write_hyperslab_with_transfer` and
    `read_hyperslab_into_with_transfer`, and exactly `1` payload-sized allocation
@@ -486,10 +541,12 @@ workspace runs require neither `libhdf5` nor MPI, and run in the dedicated
 - **Functional round-trip (`tests/hyperslab.rs`):** small fixed-size tensors
   (ranks 0–3, all 7 dtypes, tiled disjoint boxes, partial last blocks, empty
   boxes, chunking + shuffle/deflate order, static `Rank<N>`, `ReadOptions`
-  element limit, compact offset sub-views). Runs in well under a second.
-- **Negative & atomic refusal (`tests/negative.rs`):** every `Error` and
-  `SchemaViolation` variant, asserting no partial dataset mutation or
-  unvalidated `bool` leak.
+  element limit, compact offset sub-views).
+- **Negative & refusal checks (`tests/negative.rs`):** `Error` and
+  `SchemaViolation` variants, asserting pre-transfer rejections leave the
+  dataset and destination unchanged, `create_dataset*` failures leave no link
+  behind, and `bool` validation failures never leak an invalid `bool` (resetting
+  the `read_hyperslab_into` destination slice to `false`).
 - **Allocation counting (`tests/allocations.rs`):** custom `GlobalAlloc`
   wrapper proving `0` payload allocations on writes and `_into` reads and
   exactly `1` owned payload allocation on allocating reads.
@@ -501,14 +558,25 @@ workspace runs require neither `libhdf5` nor MPI, and run in the dedicated
 
 ## 5. Open Questions for the Owner
 
-1. **Handle granularity for Phase 2 (`(&Group, &str)` vs. `&Dataset`):**
+1. **Handle granularity for Phase 2 (`(&Group, &str)` vs. `&Dataset` / validated-dataset handle):**
    Today's `write_hyperslab*` and `read_hyperslab*` call `group.dataset(name)`
-   and re-read the three schema attributes on every invocation. In parallel
-   HDF5, `H5Dopen`/`H5Dclose` are collective metadata operations, so opening a
-   dataset inside each hyperslab call adds synchronization and prevents
-   amortizing dataset open across repeated slabs. Should Phase 2 add a
-   validated-dataset handle or `&Dataset`-taking `*_with_transfer` API
-   alongside (or instead of) the `(&Group, &str)` signatures?
+   (`H5Dopen`), re-read the three schema attributes, and drop the `Dataset`
+   (`H5Dclose`) on every invocation. In parallel HDF5, `H5Dopen`/`H5Dclose` (and
+   attribute reads when collective metadata reads are enabled) are collective
+   metadata operations, distinct from the payload transfer (`H5Dread`/`H5Dwrite`)
+   governed by `DatasetTransfer`. An independent DXPL (`H5FD_MPIO_INDEPENDENT`)
+   therefore does **not** make `(&Group, &str)` wrappers safe for subset-rank
+   calls or avoid collective metadata synchronization: callers must still run
+   cross-rank preflight before entering the wrapper (preceding its collective
+   open/attribute-read/close). A pre-opened `&Dataset` or validated-dataset
+   handle instead separates collective metadata (one collective open/validate
+   and one collective close, preceded by metadata preflight) from per-slab
+   payload transfer — allowing `H5FD_MPIO_INDEPENDENT` payload transfers on a
+   subset of ranks without per-slab collective synchronization, while
+   `H5FD_MPIO_COLLECTIVE` payload transfers remain preceded by per-transfer
+   cross-rank preflight. Keeping the handle choice open: should Phase 2 add a
+   validated-dataset handle or `&Dataset`-taking `*_with_transfer` API alongside
+   (or instead of) the `(&Group, &str)` signatures?
 2. **Where multi-rank MPIO collective tests live:**
    With Option C, `tenferro-hdf5` has no MPI dependency, so its own test suite
    can only exercise `DatasetTransfer::default()` serially unless an optional
