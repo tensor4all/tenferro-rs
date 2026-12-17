@@ -106,6 +106,7 @@ Compact Householder QR: an opaque factorization state from which `r`, `q_columns
 
 - Options: none
 - Output: `HouseholderQr<V>`
+- Signature (concrete): `pub fn tenferro_linalg::HouseholderQr<tenferro_tensor::types::Tensor>::apply_q_left(&self, &tenferro_tensor::types::Tensor, tenferro_linalg::QrOptions, &mut dyn tenferro_tensor::backend::Engine) -> tenferro_tensor::error::Result<tenferro_tensor::types::Tensor>`
 - Dtypes: `a`: f32, f64, Complex32 or Complex64.
 - Layout: The compact factorization takes a compact operand: an owned tensor is read in place, any other operand (a view or a typed tensor) is first made compact by the backend (same placement and dtype). Operands stay on their device; nothing is transferred.
 - Errors: `Validation`, `Unsupported`

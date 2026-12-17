@@ -362,6 +362,7 @@ assert!(r[0] > 0.0 && r[3] > 0.0);
             "lanes (`CpuEngine::with_lanes`): not available; returns `Unsupported`",
             "`apply_q_left` (concrete `HouseholderQr<Tensor>` only): no eager or traced form and no automatic differentiation rule; the CPU provider implements it and every other provider returns `Unsupported`"
         ];
+        signature concrete: "pub fn tenferro_linalg::HouseholderQr<tenferro_tensor::types::Tensor>::apply_q_left(&self, &tenferro_tensor::types::Tensor, tenferro_linalg::QrOptions, &mut dyn tenferro_tensor::backend::Engine) -> tenferro_tensor::error::Result<tenferro_tensor::types::Tensor>";
         example concrete: r#"use tenferro_cpu::CpuEngine;
 use tenferro_linalg::{LinalgOps, QrOptions};
 use tenferro_tensor::{Tensor};
