@@ -1516,7 +1516,6 @@ dependencies = [
  "tenferro-ad",
  "tenferro-cpu",
  "tenferro-gpu",
- "tenferro-internal-extension-macros",
  "tenferro-runtime",
  "tenferro-tensor",
  "thiserror 2.0.21",

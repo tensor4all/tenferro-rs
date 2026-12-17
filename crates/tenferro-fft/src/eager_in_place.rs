@@ -4,7 +4,7 @@ use tenferro_ad::extension::{
     adopt_untracked_eager_value, prepare_eager_in_place_input, EagerExtensionBackendKind,
 };
 use tenferro_ad::{EagerSession, EagerTensor, IntoValueError};
-use tenferro_runtime::{Error, ErrorPhase, ExecutionEngine};
+use tenferro_runtime::{Error, ErrorPhase};
 use tenferro_tensor::{DType, TensorValue};
 
 /// Failure of a consuming eager FFT.
