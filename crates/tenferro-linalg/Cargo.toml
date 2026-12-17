@@ -130,6 +130,11 @@ name = "cuda_svd_driver"
 harness = false
 required-features = ["cuda"]
 
+[[bench]]
+name = "cuda_householder_qr_projection"
+harness = false
+required-features = ["cuda"]
+
 [[test]]
 name = "integration"
 path = "tests/integration.rs"

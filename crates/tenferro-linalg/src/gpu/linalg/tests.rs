@@ -15,6 +15,7 @@ const OLD_CUSOLVER: (i32, bool) = (11_700, true);
 /// A newer cuSOLVER that does not export the two batched symbols.
 const MISSING_SYMBOLS: (i32, bool) = (12_000, false);
 
+mod householder_qr;
 mod xgesvdp;
 
 #[test]
