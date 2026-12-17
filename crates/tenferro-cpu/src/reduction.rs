@@ -847,6 +847,11 @@ pub(crate) fn reduce_abs_sum_read(
     exec: Exec<'_>,
 ) -> crate::Result<Tensor> {
     let op = "reduce_abs_sum";
+    // Before the fused hook, `matrix_norm` reached this operand through
+    // `abs_read`; an unreadable buffer must therefore keep that typed refusal
+    // (op "abs") instead of surfacing a `reduce_abs_sum` error the linalg
+    // fallback would not recognise as its hook refusal.
+    let input_op = "abs";
     if !matches!(
         input.dtype(),
         DType::F32 | DType::F64 | DType::C32 | DType::C64
@@ -867,7 +872,7 @@ pub(crate) fn reduce_abs_sum_read(
             #[cfg(feature = "dtype-f32")]
             DType::F32 => {
                 let view = typed_view(
-                    op,
+                    input_op,
                     tensor.as_typed::<f32>().ok_or_else(|| {
                         unsupported_dtype_with_supported(op, tensor.dtype(), "F32/F64/C32/C64")
                     })?,
@@ -878,7 +883,7 @@ pub(crate) fn reduce_abs_sum_read(
             #[cfg(feature = "dtype-f64")]
             DType::F64 => {
                 let view = typed_view(
-                    op,
+                    input_op,
                     tensor.as_typed::<f64>().ok_or_else(|| {
                         unsupported_dtype_with_supported(op, tensor.dtype(), "F32/F64/C32/C64")
                     })?,
@@ -889,7 +894,7 @@ pub(crate) fn reduce_abs_sum_read(
             #[cfg(feature = "dtype-c32")]
             DType::C32 => {
                 let view = typed_view(
-                    op,
+                    input_op,
                     tensor.as_typed::<Complex32>().ok_or_else(|| {
                         unsupported_dtype_with_supported(op, tensor.dtype(), "F32/F64/C32/C64")
                     })?,
@@ -901,7 +906,7 @@ pub(crate) fn reduce_abs_sum_read(
             #[cfg(feature = "dtype-c64")]
             DType::C64 => {
                 let view = typed_view(
-                    op,
+                    input_op,
                     tensor.as_typed::<Complex64>().ok_or_else(|| {
                         unsupported_dtype_with_supported(op, tensor.dtype(), "F32/F64/C32/C64")
                     })?,
@@ -919,26 +924,26 @@ pub(crate) fn reduce_abs_sum_read(
         TensorRead::View(view) => match view {
             #[cfg(feature = "dtype-f32")]
             TensorView::F32(v) => {
-                let view = typed_view_from_view(op, &v)?;
+                let view = typed_view_from_view(input_op, &v)?;
                 let result = reduce_axis_abs_sum(&view, axes, |x: f32| x.abs(), 0.0_f32, op, exec)?;
                 Ok(Tensor::from_typed::<f32>(result))
             }
             #[cfg(feature = "dtype-f64")]
             TensorView::F64(v) => {
-                let view = typed_view_from_view(op, &v)?;
+                let view = typed_view_from_view(input_op, &v)?;
                 let result = reduce_axis_abs_sum(&view, axes, |x: f64| x.abs(), 0.0_f64, op, exec)?;
                 Ok(Tensor::from_typed::<f64>(result))
             }
             #[cfg(feature = "dtype-c32")]
             TensorView::C32(v) => {
-                let view = typed_view_from_view(op, &v)?;
+                let view = typed_view_from_view(input_op, &v)?;
                 let result =
                     reduce_axis_abs_sum(&view, axes, |x: Complex32| x.norm(), 0.0_f32, op, exec)?;
                 Ok(Tensor::from_typed::<f32>(result))
             }
             #[cfg(feature = "dtype-c64")]
             TensorView::C64(v) => {
-                let view = typed_view_from_view(op, &v)?;
+                let view = typed_view_from_view(input_op, &v)?;
                 let result =
                     reduce_axis_abs_sum(&view, axes, |x: Complex64| x.norm(), 0.0_f64, op, exec)?;
                 Ok(Tensor::from_typed::<f64>(result))
