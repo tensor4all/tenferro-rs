@@ -273,10 +273,11 @@ body. Both must produce one launch and identical bits.
 | **3** | CPU `SoftmaxRow`: semantic op (§3.1), trace row instruction with folded stages (§3.2), direct API and untracked eager switched (D1), `composite.rs` amended (D2b, D2c, D2e) with its tests, `strided-nn` bump, axis-0 `softmax_read` path deleted; `nn-ops-speed.md` Open decisions closed | tenferro-rs | §5 CPU rows by the bench lead; reachability counter tests for all three entry points |
 | **4** | CUDA `SoftmaxRow` and the chain kernel on CUDA; `t4a-cuda-kernels` pin moved to the Phase 2a release in one PR with the pin comment and `gpu-backend-design.md`; `FusedRegionKernels` bound/`clear`/stats fixed first | tenferro-rs | local A100 GPU gate (`gpu-validated-locally`); §5 CUDA rows by the bench lead |
 | **5** | `NormRow` (layer_norm, rms_norm with bias) on CPU then CUDA, forward and both VJPs | tenferro-rs | §5 norm rows |
-| **6** | Tracked eager and eager AD record the single node (D1 (b), second half); higher-derivative tests; `softmax_read` removed from `Engine` with its overrides, examples and `api/hidden-pub-baseline.txt` entries | tenferro-rs | §5 tracked-eager rows; M2 completion criterion |
+| **6** | Tracked eager and eager AD record the single node (D1 (b), second half); higher-derivative tests; unused default `Engine::softmax_read` trait method and its doc example removed (override and callers already deleted in Phase 3) | tenferro-rs | §5 tracked-eager rows; M2 completion criterion |
 
-Phases 2a and 2b run in parallel. Phase 3 needs 2b, and Phase 4 needs 2a. Phases 3 and 4 are
-independent of each other.
+Phases 2a and 2b run in parallel. Phase 3 needs 2b. Phase 4 needs both 2a and 3: it depends on Phase 3's
+`SoftmaxRow` semantic op, the `Engine` row hook, the trace row-stage plumbing (§3), the D2 composite
+change, and the CPU `SoftmaxRow` tolerance baseline (D2(d)).
 
 **Who measures what.**
 
