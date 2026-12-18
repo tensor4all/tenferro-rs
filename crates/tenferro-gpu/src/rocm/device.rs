@@ -292,17 +292,27 @@ impl RocmDeviceInfo {
 /// device; a candidate that exists and fails is [`RocmDeviceError`] (§9 of the design
 /// doc, "absent is not broken").
 ///
+/// HIP is loaded on Linux only (`t4a-hip-sys`'s loader is a stub elsewhere), so a macOS
+/// or Windows host reports [`RocmDeviceError`] instead of an empty list.
+///
 /// # Errors
 ///
 /// [`RocmDeviceError`] when the HIP runtime is present and fails, including a duplicate
-/// `libamdhip64`, a missing symbol, and an empty `HSA_OVERRIDE_GFX_VERSION`.
+/// `libamdhip64`, a missing symbol, and an empty `HSA_OVERRIDE_GFX_VERSION`; on a
+/// non-Linux host, because that HIP runtime cannot be loaded at all.
 ///
 /// # Examples
 ///
 /// ```
-/// use tenferro_gpu::rocm::{rocm_devices, RocmDeviceError, RocmDeviceInfo};
+/// # #[cfg(target_os = "linux")]
+/// # {
+/// use tenferro_gpu::rocm::rocm_devices;
 ///
-/// let _discover: fn() -> Result<Vec<RocmDeviceInfo>, RocmDeviceError> = rocm_devices;
+/// let devices = rocm_devices()?;
+/// // A host without a visible ROCm device is an empty list, not a failure.
+/// assert!(devices.iter().all(|device| device.wave_size() >= 32));
+/// # }
+/// # Ok::<(), tenferro_gpu::rocm::RocmDeviceError>(())
 /// ```
 pub fn rocm_devices() -> Result<Vec<RocmDeviceInfo>, RocmDeviceError> {
     match t4a_hip_runtime::probe() {
