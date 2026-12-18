@@ -7,6 +7,7 @@
 use num_complex::Complex64;
 use tenferro_ops::broadcast::{broadcast_error_to_validation, broadcast_shape, broadcast_shapes};
 use tenferro_tensor::validate::matmul_config_for_shapes;
+use tenferro_tensor::backend::NormRowParams;
 use tenferro_tensor::{
     ActivationOp, CompareDir, DType, DotGeneralConfig, Engine, Error, GatherConfig, PadConfig,
     Result, ScalarBinaryOp, ScalarOperandSide, ScatterConfig, SliceConfig, Tensor, TensorRead,
@@ -332,6 +333,19 @@ pub(crate) fn layer_norm(
     eps: f64,
     e: &mut dyn Engine,
 ) -> Result<Tensor> {
+    if let Some(out) = e.norm_row_read(
+        a.clone(),
+        weight.clone(),
+        bias.clone(),
+        NormRowParams {
+            axis,
+            eps,
+            center: true,
+            emit_stats: false,
+        },
+    )? {
+        return Ok(out.output);
+    }
     let weight = weight.map(input);
     let bias = bias.map(input);
     run_session_composite(e, |ops| {
@@ -347,6 +361,19 @@ pub(crate) fn rms_norm(
     eps: f64,
     e: &mut dyn Engine,
 ) -> Result<Tensor> {
+    if let Some(out) = e.norm_row_read(
+        a.clone(),
+        weight.clone(),
+        bias.clone(),
+        NormRowParams {
+            axis,
+            eps,
+            center: false,
+            emit_stats: false,
+        },
+    )? {
+        return Ok(out.output);
+    }
     let weight = weight.map(input);
     let bias = bias.map(input);
     run_session_composite(e, |ops| {

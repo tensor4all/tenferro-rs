@@ -830,6 +830,33 @@ impl<'a> EagerSession<'a> {
             axis,
             input.shape().len(),
         )?;
+        self.ensure_runtime(input)?;
+        for param in [weight, bias].into_iter().flatten() {
+            self.ensure_runtime(param)?;
+        }
+        let untracked = |t: Option<&EagerTensor>| {
+            t.is_none_or(|t| super::ops::untracked_fast_path_allowed(&[t]))
+        };
+        if untracked(Some(input))
+            && untracked(weight)
+            && untracked(bias)
+            && let Some(out) = self.engine.norm_row_read(
+                input.tensor_read(),
+                weight.map(EagerTensor::tensor_read),
+                bias.map(EagerTensor::tensor_read),
+                tenferro_tensor::backend::NormRowParams {
+                    axis,
+                    eps,
+                    center: true,
+                    emit_stats: false,
+                },
+            )?
+        {
+            return EagerTensor::new_untracked_result(
+                std::sync::Arc::clone(&input.ctx),
+                out.output,
+            );
+        }
         let (weight, bias) = (weight.map(EagerValue::from), bias.map(EagerValue::from));
         self.run_composite(|ops| {
             composite::layer_norm(
@@ -881,6 +908,33 @@ impl<'a> EagerSession<'a> {
             axis,
             input.shape().len(),
         )?;
+        self.ensure_runtime(input)?;
+        for param in [weight, bias].into_iter().flatten() {
+            self.ensure_runtime(param)?;
+        }
+        let untracked = |t: Option<&EagerTensor>| {
+            t.is_none_or(|t| super::ops::untracked_fast_path_allowed(&[t]))
+        };
+        if untracked(Some(input))
+            && untracked(weight)
+            && untracked(bias)
+            && let Some(out) = self.engine.norm_row_read(
+                input.tensor_read(),
+                weight.map(EagerTensor::tensor_read),
+                bias.map(EagerTensor::tensor_read),
+                tenferro_tensor::backend::NormRowParams {
+                    axis,
+                    eps,
+                    center: false,
+                    emit_stats: false,
+                },
+            )?
+        {
+            return EagerTensor::new_untracked_result(
+                std::sync::Arc::clone(&input.ctx),
+                out.output,
+            );
+        }
         let (weight, bias) = (weight.map(EagerValue::from), bias.map(EagerValue::from));
         self.run_composite(|ops| {
             composite::rms_norm(
