@@ -61,7 +61,7 @@ checksum = "1fd0f2584146f6f2ef48085050886acf353beff7305ebd1ae69500e27c67f64b"
 
 [[package]]
 name = "cbrng"
-version = "0.14.0"
+version = "0.15.0"
 
 [[package]]
 name = "cc"
@@ -1067,7 +1067,7 @@ dependencies = [
 
 [[package]]
 name = "tenferro-ad"
-version = "0.14.0"
+version = "0.15.0"
 dependencies = [
  "computegraph",
  "lru",
@@ -1084,14 +1084,14 @@ dependencies = [
 
 [[package]]
 name = "tenferro-core-ops"
-version = "0.14.0"
+version = "0.15.0"
 dependencies = [
  "cbrng",
 ]
 
 [[package]]
 name = "tenferro-cpu"
-version = "0.14.0"
+version = "0.15.0"
 dependencies = [
  "cbrng",
  "colmat",
@@ -1117,7 +1117,7 @@ dependencies = [
 
 [[package]]
 name = "tenferro-cpu-basic"
-version = "0.14.0"
+version = "0.15.0"
 dependencies = [
  "num-complex",
  "num-traits",
@@ -1128,7 +1128,7 @@ dependencies = [
 
 [[package]]
 name = "tenferro-cpu-fused"
-version = "0.14.0"
+version = "0.15.0"
 dependencies = [
  "num-complex",
  "num-traits",
@@ -1152,7 +1152,7 @@ dependencies = [
 
 [[package]]
 name = "tenferro-internal-cpu-kernels"
-version = "0.14.0"
+version = "0.15.0"
 dependencies = [
  "num-complex",
  "num-traits",
@@ -1166,7 +1166,7 @@ dependencies = [
 
 [[package]]
 name = "tenferro-internal-extension-macros"
-version = "0.14.0"
+version = "0.15.0"
 dependencies = [
  "proc-macro2",
  "quote",
@@ -1175,7 +1175,7 @@ dependencies = [
 
 [[package]]
 name = "tenferro-internal-ops"
-version = "0.14.0"
+version = "0.15.0"
 dependencies = [
  "computegraph",
  "num-complex",
@@ -1187,7 +1187,7 @@ dependencies = [
 
 [[package]]
 name = "tenferro-runtime"
-version = "0.14.0"
+version = "0.15.0"
 dependencies = [
  "computegraph",
  "lru",
@@ -1203,7 +1203,7 @@ dependencies = [
 
 [[package]]
 name = "tenferro-tensor"
-version = "0.14.0"
+version = "0.15.0"
 dependencies = [
  "num-complex",
  "num-traits",
@@ -1215,7 +1215,7 @@ dependencies = [
 
 [[package]]
 name = "tenferro-tensor-core"
-version = "0.14.0"
+version = "0.15.0"
 dependencies = [
  "num-complex",
  "strided-view",

@@ -42,11 +42,11 @@ cuda = [
 ]
 
 [dependencies]
-tenferro-runtime = { path = "../tenferro-runtime", version = "0.14.0", default-features = false }
-tenferro-ad = { path = "../tenferro-ad", version = "0.14.0", default-features = false, optional = true }
-tenferro-tensor = { path = "../tenferro-tensor", version = "0.14.0", default-features = false }
-tenferro-cpu = { path = "../tenferro-cpu", version = "0.14.0", default-features = false }
-tenferro-gpu = { path = "../tenferro-gpu", version = "0.14.0", default-features = false, optional = true }
+tenferro-runtime = { path = "../tenferro-runtime", version = "0.15.0", default-features = false }
+tenferro-ad = { path = "../tenferro-ad", version = "0.15.0", default-features = false, optional = true }
+tenferro-tensor = { path = "../tenferro-tensor", version = "0.15.0", default-features = false }
+tenferro-cpu = { path = "../tenferro-cpu", version = "0.15.0", default-features = false }
+tenferro-gpu = { path = "../tenferro-gpu", version = "0.15.0", default-features = false, optional = true }
 libloading = { workspace = true, optional = true }
 computegraph.workspace = true
 num-complex.workspace = true
