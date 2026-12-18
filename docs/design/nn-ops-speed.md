@@ -497,6 +497,19 @@ Traced activations accept symbolic shapes, because they are single nodes. The co
 | Standalone kernel | `tenferro_runtime::extension::execute_fusible_body` (`fusible_body.rs`) runs the same body through the same backend entry, so standalone and spliced results are bit-identical (`tests/integration/extension_fusible_body.rs`). |
 | Row stages | `row_stages.rs`: `select_row_stages` picks the unary elementwise prologue/epilogue (core ops or bodies) around a row instruction, with the keep-separate check in `UseCounts::only_read_by_next`; `PreparedRowExecutor` applies them around a `RowKernel`. Until the `strided-nn` families take a `ChunkStage` (§2.2), a stage runs as its own elementwise program before or after the kernel; the row families of §1 wire it in M2. |
 
+### CPU `NormRow` (#3138 M2, Phase 5 CPU part)
+
+`layer_norm` and `rms_norm` reach one CPU family on the direct API and untracked eager. Tracked
+eager, eager AD and trace still record the composite until Phase 6 records the single node.
+
+| Concern | Where it lives |
+|---|---|
+| Backend entry | `Engine::norm_row_read(input, weight, bias, NormRowParams { axis, eps, center, emit_stats })` returns `NormRowForward { output, mean, inv }`; `Engine::norm_row_vjp_input_read` and `Engine::norm_row_vjp_params_read` take the saved statistics as `NormRowStats { mean, inv }`. All three are `#[doc(hidden)]` and default to `Ok(None)`. The statistics have the input shape with `axis` removed (the §2.3 `[inner * outer]` order). |
+| Decline vs error | The forward declines (`Ok(None)`) every argument the composite rejects (non-real dtype, invalid axis or `eps`, mismatched affine parameters), so the composite's validation error is the only one the caller sees. The VJP hooks have no composite behind them and return typed validation errors. |
+| Direct, eager | `api/body.rs::{layer_norm, rms_norm}` and `EagerSession::{layer_norm, rms_norm}` (untracked fast path, after `ensure_runtime` on every operand) call `norm_row_read` with `emit_stats: false`. |
+| CPU | `tenferro-cpu/src/norm_row.rs`. `inner == 1`: one task owns whole rows, each reduced with eight fixed lane accumulators. `inner > 1`: the tiled softmax column-block split, accumulated in ascending axis order across the contiguous `inner` dimension. `vjp_params` reduces fixed row chunks (a function of the shape) and combines the partials in ascending chunk order. Every output is bitwise invariant across thread counts. Scaling is `/ n` (D2b); `inv = 1 / sqrt(var + eps)`; the affine is `((x - mean) * inv) * w + b`. |
+| Not yet | The long-row policy (§1.4) for norms: a long contiguous row is still read three times by one task. The `strided-nn` 0.19 family and its `ChunkStage` folding, CUDA `NormRow`, and the tracked-eager/AD node. |
+
 ## Open decisions
 
 Each needs one answer; all can be answered in one message.
