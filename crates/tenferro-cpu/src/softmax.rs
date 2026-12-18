@@ -530,13 +530,13 @@ fn masked_dot_slice_lanes<T: SoftmaxFloat>(ys: &[T], dys: &[T], ms: &[bool]) -> 
 }
 
 /// RAII guard returning a pooled scratch `Vec<T>` to `BufferPool` on drop.
-struct PooledScratch<'a, T: PoolScalar> {
-    pool: &'a mut BufferPool,
-    buf: Vec<T>,
+pub(crate) struct PooledScratch<'a, T: PoolScalar> {
+    pub(crate) pool: &'a mut BufferPool,
+    pub(crate) buf: Vec<T>,
 }
 
 impl<'a, T: PoolScalar> PooledScratch<'a, T> {
-    fn acquire_zeroed(pool: &'a mut BufferPool, len: usize) -> Self {
+    pub(crate) fn acquire_zeroed(pool: &'a mut BufferPool, len: usize) -> Self {
         let buf = if len == 0 {
             Vec::new()
         } else {
@@ -545,7 +545,7 @@ impl<'a, T: PoolScalar> PooledScratch<'a, T> {
         Self { pool, buf }
     }
 
-    fn as_mut_slice(&mut self) -> &mut [T] {
+    pub(crate) fn as_mut_slice(&mut self) -> &mut [T] {
         &mut self.buf
     }
 }
@@ -560,7 +560,7 @@ impl<T: PoolScalar> Drop for PooledScratch<'_, T> {
 }
 
 /// Fan out `0..tasks` through `exec`, inline on the calling thread for a serial token.
-fn fan_out<F: Fn(usize) + Sync>(tasks: usize, exec: Exec<'_>, body: F) {
+pub(crate) fn fan_out<F: Fn(usize) + Sync>(tasks: usize, exec: Exec<'_>, body: F) {
     if tasks <= 1 {
         if tasks == 1 {
             body(0);
@@ -584,13 +584,13 @@ fn fan_out<F: Fn(usize) + Sync>(tasks: usize, exec: Exec<'_>, body: F) {
 /// # Safety
 /// Every element of `slice` must have been initialized.
 #[inline(always)]
-unsafe fn assume_init_slice_mut<T>(slice: &mut [MaybeUninit<T>]) -> &mut [T] {
+pub(crate) unsafe fn assume_init_slice_mut<T>(slice: &mut [MaybeUninit<T>]) -> &mut [T] {
     // SAFETY: `MaybeUninit<T>` has the layout of `T` and the caller guarantees initialization.
     unsafe { core::slice::from_raw_parts_mut(slice.as_mut_ptr().cast::<T>(), slice.len()) }
 }
 
 /// Write an empty pooled tensor of `shape` and dtype `T`.
-fn empty_tensor<T: PoolScalar + TensorScalar>(
+pub(crate) fn empty_tensor<T: PoolScalar + TensorScalar>(
     buffers: &BufferPool,
     shape: &[usize],
 ) -> crate::Result<Tensor> {
@@ -600,7 +600,7 @@ fn empty_tensor<T: PoolScalar + TensorScalar>(
 }
 
 /// Validate `axis` against `rank`.
-fn validate_axis(op: &'static str, axis: usize, rank: usize) -> crate::Result<()> {
+pub(crate) fn validate_axis(op: &'static str, axis: usize, rank: usize) -> crate::Result<()> {
     if axis < rank {
         Ok(())
     } else {
@@ -638,7 +638,7 @@ fn validate_mask(op: &'static str, mask: &TensorRead<'_>, x_shape: &[usize]) -> 
 }
 
 /// Compute `[inner, axis_len, outer]` for `shape` reduced along `axis`.
-fn split_axis_shape(shape: &[usize], axis: usize) -> AxisShape {
+pub(crate) fn split_axis_shape(shape: &[usize], axis: usize) -> AxisShape {
     AxisShape {
         inner: shape[..axis].iter().product(),
         axis_len: shape[axis],
@@ -675,15 +675,15 @@ fn tiled_block_for_budget(
 }
 
 /// Tiled task split descriptor.
-struct TiledSplit {
-    block: usize,
-    blocks: usize,
-    units: usize,
-    per_task: usize,
-    tasks: usize,
+pub(crate) struct TiledSplit {
+    pub(crate) block: usize,
+    pub(crate) blocks: usize,
+    pub(crate) units: usize,
+    pub(crate) per_task: usize,
+    pub(crate) tasks: usize,
 }
 
-fn plan_tiled_split(shape: AxisShape, size: usize, width: usize, budget: usize) -> TiledSplit {
+pub(crate) fn plan_tiled_split(shape: AxisShape, size: usize, width: usize, budget: usize) -> TiledSplit {
     let block = tiled_block_for_budget(shape.inner, shape.axis_len, shape.outer, size, budget);
     let blocks = shape.inner.div_ceil(block);
     let units = blocks.saturating_mul(shape.outer);

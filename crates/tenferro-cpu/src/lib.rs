@@ -155,6 +155,33 @@ pub fn cpu_softmax_row_kernel_count() -> u64 {
     SOFTMAX_ROW_KERNEL_ENTRIES.with(std::cell::Cell::get)
 }
 
+thread_local! {
+    /// `NormRow` kernel entries on this thread (test and benchmark instrumentation).
+    static NORM_ROW_KERNEL_ENTRIES: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
+/// Record one entry of the CPU `NormRow` kernel on the calling thread.
+#[cfg(feature = "nn")]
+pub(crate) fn count_norm_row_kernel_entry() {
+    NORM_ROW_KERNEL_ENTRIES.with(|count| count.set(count.get() + 1));
+}
+
+/// Entries of the CPU `NormRow` kernel (`Engine::norm_row_read` and the two
+/// `NormRow` VJP hooks) on the current thread. Test instrumentation for reachability
+/// checks of tenferro-rs#3138; not stable API.
+///
+/// # Examples
+///
+/// ```
+/// let before = tenferro_cpu::cpu_norm_row_kernel_count();
+/// assert_eq!(tenferro_cpu::cpu_norm_row_kernel_count(), before);
+/// ```
+#[doc(hidden)]
+#[must_use]
+pub fn cpu_norm_row_kernel_count() -> u64 {
+    NORM_ROW_KERNEL_ENTRIES.with(std::cell::Cell::get)
+}
+
 /// CPU destination-layout injectivity validation passes performed on the
 /// current thread. Test and benchmark instrumentation (tenferro-rs#2874 stage 3);
 /// not stable API.
@@ -174,6 +201,8 @@ mod random;
 mod reduction;
 mod runtime_adapter;
 mod simd_math;
+#[cfg(feature = "nn")]
+mod norm_row;
 #[cfg(feature = "nn")]
 mod softmax;
 mod structural;

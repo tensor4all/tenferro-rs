@@ -3978,6 +3978,101 @@ fn validate_compatible_placement(
     Ok(())
 }
 
+/// Parameters of one CPU/GPU `NormRow` forward call (#3138 M2).
+///
+/// `center == true` is `layer_norm` (subtract the mean, divide by the standard
+/// deviation); `center == false` is `rms_norm`. With `emit_stats`, the backend also
+/// returns the per-row statistics that the VJP hooks consume.
+///
+/// # Examples
+///
+/// ```
+/// use tenferro_tensor::backend::NormRowParams;
+/// let params = NormRowParams { axis: 0, eps: 1e-5, center: true, emit_stats: false };
+/// assert!(params.center);
+/// ```
+#[doc(hidden)]
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct NormRowParams {
+    /// Normalized axis.
+    pub axis: usize,
+    /// Variance (or mean-square) offset; finite and non-negative.
+    pub eps: f64,
+    /// `true` for `layer_norm`, `false` for `rms_norm`.
+    pub center: bool,
+    /// Also return `mean` (when `center`) and `inv`.
+    pub emit_stats: bool,
+}
+
+/// Outputs of [`Engine::norm_row_read`].
+///
+/// `mean` and `inv` have the input shape with `axis` removed; element `(i, o)` of the
+/// `[inner, axis_len, outer]` view sits at `i + inner * o`. `inv` is `inv_std` for
+/// `layer_norm` and `inv_rms` for `rms_norm`.
+///
+/// # Examples
+///
+/// ```
+/// use tenferro_tensor::{backend::NormRowForward, Tensor};
+/// let out = NormRowForward {
+///     output: Tensor::from_vec_col_major(vec![2], vec![-1.0_f64, 1.0])?,
+///     mean: None,
+///     inv: None,
+/// };
+/// assert!(out.inv.is_none());
+/// # Ok::<(), tenferro_tensor::Error>(())
+/// ```
+#[doc(hidden)]
+#[derive(Debug)]
+pub struct NormRowForward {
+    /// Normalized (and affine-transformed) output, in the input shape.
+    pub output: Tensor,
+    /// Per-row mean (`layer_norm` with `emit_stats` only).
+    pub mean: Option<Tensor>,
+    /// Per-row `inv_std` / `inv_rms` (`emit_stats` only).
+    pub inv: Option<Tensor>,
+}
+
+/// Saved `NormRow` statistics read by the VJP hooks.
+///
+/// `mean` is present exactly for `layer_norm` (`center`), absent for `rms_norm`.
+///
+/// # Examples
+///
+/// ```
+/// use tenferro_tensor::{backend::NormRowStats, Tensor, TensorRead};
+/// let inv = Tensor::from_vec_col_major(vec![1], vec![1.0_f64])?;
+/// let stats = NormRowStats { mean: None, inv: TensorRead::from_tensor(&inv) };
+/// assert!(stats.mean.is_none());
+/// # Ok::<(), tenferro_tensor::Error>(())
+/// ```
+#[doc(hidden)]
+#[derive(Clone, Debug)]
+pub struct NormRowStats<'a> {
+    /// Per-row mean (`layer_norm`).
+    pub mean: Option<TensorRead<'a>>,
+    /// Per-row `inv_std` / `inv_rms`.
+    pub inv: TensorRead<'a>,
+}
+
+/// Parameter gradients returned by [`Engine::norm_row_vjp_params_read`].
+///
+/// # Examples
+///
+/// ```
+/// use tenferro_tensor::backend::NormRowParamGrads;
+/// let grads = NormRowParamGrads { dweight: None, dbias: None };
+/// assert!(grads.dbias.is_none());
+/// ```
+#[doc(hidden)]
+#[derive(Debug)]
+pub struct NormRowParamGrads {
+    /// `sum over rows of dy * xhat`, shape `[axis_len]` (when requested).
+    pub dweight: Option<Tensor>,
+    /// `sum over rows of dy`, shape `[axis_len]` (when requested).
+    pub dbias: Option<Tensor>,
+}
+
 /// The execution trait every tensor operation runs on.
 ///
 /// An engine is a caller-held value (a CPU engine owns a Rayon pool and a
@@ -4181,6 +4276,79 @@ pub trait Engine: TensorBackendOps + SessionCachedDot + TensorDeviceTransfer {
         log: bool,
     ) -> crate::Result<Option<Tensor>> {
         let _ = (output, cotangent, mask, axis, log);
+        Ok(None)
+    }
+
+    /// Fused real-float `NormRow` forward (`layer_norm` / `rms_norm`) over any axis.
+    ///
+    /// Optional backend execution hook for the #3138 `NormRow` family:
+    /// `y = ((x - mean) * inv) * weight + bias` with `inv = 1 / sqrt(var + eps)` and the
+    /// biased variance (`center`), or `y = (x * inv) * weight + bias` with
+    /// `inv = 1 / sqrt(mean(x^2) + eps)` (`!center`). Returning `Ok(None)` declines the
+    /// fast path (unsupported dtype or arguments the shared composite must reject), so
+    /// callers keep the composite route and its validation errors.
+    ///
+    /// # Errors
+    ///
+    /// Returns a runtime-state error when storage cannot be read, or a backend error.
+    #[doc(hidden)]
+    fn norm_row_read(
+        &mut self,
+        input: TensorRead<'_>,
+        weight: Option<TensorRead<'_>>,
+        bias: Option<TensorRead<'_>>,
+        params: NormRowParams,
+    ) -> crate::Result<Option<NormRowForward>> {
+        let _ = (input, weight, bias, params);
+        Ok(None)
+    }
+
+    /// Fused real-float `NormRow` input VJP over any axis.
+    ///
+    /// With `g = dy * weight` and `xhat` the normalized input,
+    /// `dx = inv * (g - mean(g) - xhat * mean(g * xhat))` for `layer_norm`
+    /// (`stats.mean` present) and `dx = inv * (g - xhat * mean(g * xhat))` for
+    /// `rms_norm`. Returning `Ok(None)` declines the fast path.
+    ///
+    /// # Errors
+    ///
+    /// Returns a typed validation error for an invalid axis or a dtype/shape mismatch
+    /// of the statistics, weight or cotangent, or a backend error.
+    #[doc(hidden)]
+    fn norm_row_vjp_input_read(
+        &mut self,
+        input: TensorRead<'_>,
+        stats: NormRowStats<'_>,
+        weight: Option<TensorRead<'_>>,
+        cotangent: TensorRead<'_>,
+        axis: usize,
+    ) -> crate::Result<Option<Tensor>> {
+        let _ = (input, stats, weight, cotangent, axis);
+        Ok(None)
+    }
+
+    /// Fused real-float `NormRow` parameter VJP over any axis.
+    ///
+    /// `dweight[j] = sum(dy * xhat)` and `dbias[j] = sum(dy)` over every row of axis
+    /// position `j`, each returned only when requested. Rows are reduced in fixed
+    /// chunks whose partials combine in ascending order, so the result does not
+    /// depend on the thread count. Returning `Ok(None)` declines the fast path.
+    ///
+    /// # Errors
+    ///
+    /// Returns a typed validation error for an invalid axis or a dtype/shape mismatch
+    /// of the statistics or cotangent, or a backend error.
+    #[doc(hidden)]
+    fn norm_row_vjp_params_read(
+        &mut self,
+        input: TensorRead<'_>,
+        stats: NormRowStats<'_>,
+        cotangent: TensorRead<'_>,
+        axis: usize,
+        has_weight: bool,
+        has_bias: bool,
+    ) -> crate::Result<Option<NormRowParamGrads>> {
+        let _ = (input, stats, cotangent, axis, has_weight, has_bias);
         Ok(None)
     }
 
