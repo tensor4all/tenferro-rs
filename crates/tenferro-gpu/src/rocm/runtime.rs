@@ -368,8 +368,17 @@ impl Drop for RocmRuntimeState {
         // Teardown contract (design doc §6): destroy the stream and pool only after a
         // synchronise proves the stream drained; otherwise leak them rather than free
         // memory an in-flight operation may still touch.
-        let Ok(mut guard) = self.runtime.lock() else {
-            return;
+        let mut guard = match self.runtime.lock() {
+            Ok(guard) => guard,
+            Err(poison) => {
+                // A poisoned lock means a submission panicked mid-operation, so the
+                // stream drain is unproven; leak the runtime instead of tearing down
+                // underneath it.
+                if let Some(runtime) = poison.into_inner().take() {
+                    std::mem::forget(runtime);
+                }
+                return;
+            }
         };
         let Some(mut runtime) = guard.take() else {
             return;

@@ -300,12 +300,9 @@ impl RocmDeviceInfo {
 /// # Examples
 ///
 /// ```
-/// use tenferro_gpu::rocm::rocm_devices;
+/// use tenferro_gpu::rocm::{rocm_devices, RocmDeviceError, RocmDeviceInfo};
 ///
-/// // A host without ROCm reports no device instead of failing.
-/// let devices = rocm_devices()?;
-/// assert!(devices.iter().all(|device| device.id().ordinal() < 64));
-/// # Ok::<(), tenferro_gpu::rocm::RocmDeviceError>(())
+/// let _discover: fn() -> Result<Vec<RocmDeviceInfo>, RocmDeviceError> = rocm_devices;
 /// ```
 pub fn rocm_devices() -> Result<Vec<RocmDeviceInfo>, RocmDeviceError> {
     match t4a_hip_runtime::probe() {

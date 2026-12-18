@@ -1854,16 +1854,3 @@ Two outputs of the same catalog macro, not two hand-written copies: one maps
 primitive, so they cannot drift apart. The similarity crossed the threshold when
 the five activation ops (#3138) added the same rows to both enums.
 """
-
-[[allow]]
-kind = "body"
-left = "crates/tenferro-gpu/src/cuda/transfer.rs::upload_tensor"
-right = "crates/tenferro-gpu/src/rocm/transfer.rs::upload_tensor"
-issue = "#3013"
-reason = """
-Two vendor entry points over one shared dtype table, not two implementations:
-`gpu::upload_by_dtype!` carries the dtype match (the part that can drift), and
-each function only binds it to its own runtime type and error operation. The
-public name must stay per vendor because the runtime argument type is what makes
-a CUDA call on a ROCm engine a compile error rather than a run-time refusal.
-"""

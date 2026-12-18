@@ -54,7 +54,6 @@ pub(crate) struct CudaBackend;
 
 impl crate::gpu::Backend for CudaBackend {
     type Allocation = t4a_cuda_runtime::Buffer;
-    const FAMILY: &'static str = "cuda";
 }
 
 /// Whether any CUDA device is usable, probed through the CUDA runtime.

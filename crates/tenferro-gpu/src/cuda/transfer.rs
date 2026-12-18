@@ -13,9 +13,11 @@ use tenferro_tensor::{
 use super::runtime::CudaRuntime;
 use super::storage::CudaStorage;
 
-/// The typed view behind `tensor`, or the typed refusal of the shared seam helper.
+/// The typed tensor behind `tensor`, or a typed refusal.
 fn typed<T: TensorScalar>(tensor: &Tensor) -> crate::Result<&TypedTensor<T>> {
-    crate::gpu::typed_scalar::<T>("cuda transfer", tensor)
+    tensor
+        .as_typed::<T>()
+        .ok_or_else(|| crate::Error::runtime_state("cuda transfer", "expected a preset scalar"))
 }
 
 pub(crate) fn placement(runtime: &CudaRuntime) -> Placement {
@@ -90,7 +92,40 @@ fn upload_typed<T: TensorScalar + Send + Sync + 'static>(
 /// # }
 /// ```
 pub fn upload_tensor(runtime: &CudaRuntime, tensor: &Tensor) -> crate::Result<Tensor> {
-    crate::gpu::upload_by_dtype!(runtime, tensor, upload_typed, "cuda transfer")
+    match tensor.dtype() {
+        DType::F64 => Ok(Tensor::from_typed(upload_typed(
+            runtime,
+            typed::<f64>(tensor)?,
+        )?)),
+        DType::F32 => Ok(Tensor::from_typed(upload_typed(
+            runtime,
+            typed::<f32>(tensor)?,
+        )?)),
+        DType::I32 => Ok(Tensor::from_typed(upload_typed(
+            runtime,
+            typed::<i32>(tensor)?,
+        )?)),
+        DType::I64 => Ok(Tensor::from_typed(upload_typed(
+            runtime,
+            typed::<i64>(tensor)?,
+        )?)),
+        DType::C32 => Ok(Tensor::from_typed(upload_typed(
+            runtime,
+            typed::<Complex32>(tensor)?,
+        )?)),
+        DType::C64 => Ok(Tensor::from_typed(upload_typed(
+            runtime,
+            typed::<Complex64>(tensor)?,
+        )?)),
+        DType::Bool => Ok(Tensor::from_typed(upload_typed(
+            runtime,
+            typed::<bool>(tensor)?,
+        )?)),
+        DType::External(_) => Err(crate::Error::unsupported(
+            "cuda transfer",
+            format!("the transfer route does not serve {:?}", tensor.dtype()),
+        )),
+    }
 }
 
 /// Download a CUDA-resident tensor of `runtime` into host storage.

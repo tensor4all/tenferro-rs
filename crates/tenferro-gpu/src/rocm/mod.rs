@@ -53,7 +53,6 @@ pub(crate) struct RocmBackend;
 
 impl crate::gpu::Backend for RocmBackend {
     type Allocation = t4a_hip_runtime::Buffer;
-    const FAMILY: &'static str = "rocm";
 }
 
 /// Whether any ROCm device is usable, probed through the HIP runtime.
@@ -62,8 +61,9 @@ impl crate::gpu::Backend for RocmBackend {
 /// whether that count is non-zero, so nothing is allocated or configured and the answer is
 /// the same however often it is asked.
 ///
-/// A host without ROCm reports `false`; a host whose ROCm is present but broken is a
-/// [`rocm_devices`] error, not a silent `false` (design doc §9).
+/// A host without ROCm reports `false`; a host whose ROCm is present but broken also
+/// reports `false` here, because the probe result is folded to a bool. Call
+/// [`rocm_devices`] for the typed error instead (design doc §9).
 ///
 /// # Panics
 ///
