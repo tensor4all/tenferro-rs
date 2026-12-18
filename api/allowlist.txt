@@ -49,3 +49,15 @@ tenferro_tensor::backend::TensorReduction::reduce_abs_sum_read
 tenferro_tensor::backend::Engine::softmax_row_read
 tenferro_tensor::backend::Engine::softmax_row_vjp_read
 tenferro_cpu::cpu_softmax_row_kernel_count
+# Owner: tenferro-tensor, tenferro-cpu. #3138 M2 `NormRow` (layer_norm / rms_norm) forward,
+# input-VJP and parameter-VJP engine hooks with their argument/result carriers, and the
+# thread-local reachability counter consumed by tenferro-runtime and tenferro-ad.
+# See docs/design/nn-ops-speed.md and docs/design/m2-trace-arm-row-families-3138.md.
+tenferro_tensor::backend::Engine::norm_row_read
+tenferro_tensor::backend::Engine::norm_row_vjp_input_read
+tenferro_tensor::backend::Engine::norm_row_vjp_params_read
+tenferro_tensor::backend::NormRowForward
+tenferro_tensor::backend::NormRowParamGrads
+tenferro_tensor::backend::NormRowParams
+tenferro_tensor::backend::NormRowStats
+tenferro_cpu::cpu_norm_row_kernel_count
