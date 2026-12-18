@@ -140,6 +140,12 @@ t4a-cuda-kernels = { version = "=0.5.1" }
 # 0.1.1 adds the `rocm` feature (tlinalg-rs#128, tenferro-rs#2489 M3).
 tlinalg-gpu = { version = "=0.1.1", default-features = false }
 t4a-metal-runtime = { version = "=0.1.2" }
+# The HIP runtime the ROCm engine is built on (tenferro-rs#3013 slice 1,
+# tensor4all/t4a-gpu-backend#20/#22/#30). It is not on crates.io yet, so this is a git
+# pin with an entry in `scripts/git-pin-content-exceptions.toml` (design doc Q1); the
+# registry release and the move back to a version pin are the follow-up, and publishing
+# it needs the owner's approval (AGENTS.md "Crates.io Publication").
+t4a-hip-runtime = { git = "https://github.com/tensor4all/t4a-gpu-backend", rev = "d9aca53fe2ba48e97e53d4c0d07ab0312b68325a" }
 sha2 = "0.10"
 omeco = "0.2.4"
 computegraph = "0.1.0"
