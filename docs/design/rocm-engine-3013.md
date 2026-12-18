@@ -215,8 +215,8 @@ observable behaviour:
 
 | Contract | CUDA | ROCm |
 | --- | --- | --- |
-| allocator | VMM `CachingAllocator` (default) or `CUmemoryPool` | the runtime's `hipMemPool`, one per runtime, freed on drop. Decision (2026-12-18, #3013): start with the runtime's `hipMemPool` under the same contract as #3030; a HIP port of the caching allocator is later work (Q2) |
-| frees | stream-ordered return to the allocator | stream-ordered return to the runtime's `hipMemPool` |
+| allocator | VMM `CachingAllocator` (default) or `CUmemoryPool` | the runtime's coalescing `CachingAllocator` (VMM with synchronous `hipMalloc` fallback); one per runtime, freed on drop. Decision (2026-12-18, #3013): the caching allocator from `t4a-hip-runtime`, `hipMemPool` not used (Q2) |
+| frees | stream-ordered return to the allocator | stream-ordered return to the runtime's coalescing caching allocator |
 | destinations | `alloc_zeroed` by default; `alloc_uninit` only with an `// INVARIANT:` naming the full-overwrite check | same rule |
 | out of memory | `tenferro_tensor::Error::OutOfMemory`, `kind() == ErrorKind::OutOfMemory`, `requested_bytes()`, runtime error as source (#3126) | same mapping in `rocm/error.rs` |
 | vendor workspace | borrowed per call from the raw scope, retired in stream order | same |
@@ -359,14 +359,14 @@ Per operation:
 
 ## 10. Decisions
 
-These are the decisions the slices are built on. The owner answered Q1, Q2, Q4 and
-Q10 on 2026-12-18 (#3013), taking the recommendation in each case; those four rows
-carry the decision and its date.
+These are the decisions the slices are built on. The owner answered Q1, Q4 and Q10 on
+2026-12-18 (#3013), taking the recommendation in each case, and revised Q2 the same
+day at 05:42Z; those four rows carry the decision and its date.
 
 | # | Question | Decision | Rationale |
 | --- | --- | --- | --- |
 | Q1 | `t4a-hip-runtime`, `t4a-hip-sys` and `t4a-hip-kernels` are not on crates.io. Publish them, or depend on a git pin with an entry in `scripts/git-pin-content-exceptions.toml`? | **Publish the three crates as 0.1.x and depend on them with exact pins.** Decision (2026-12-18, #3013). Each publish still needs the maintainer's yes, asked when implementation slice 1 is ready. Until the publishes land, the tree keeps the git pin `tensor4all/t4a-gpu-backend` at `d9aca53` for `t4a-hip-runtime` (`t4a-hip-sys` arrives transitively) with the `check-git-pin-content.py` exception entry pointing at #3013. | Publishing a new crate needs the owner's explicit approval (AGENTS.md "Crates.io Publication"), so a registry pin cannot be a precondition for the slice; the exception makes the git pin visible until the publishes happen. |
-| Q2 | Allocator: the runtime's `hipMemPool`, or a HIP port of the #3030 `CachingAllocator` (VMM through `hipMemCreate`/`hipMemMap`)? | **Start with the runtime's `hipMemPool` under the same contract as #3030** (the observable behaviour of §6). Decision (2026-12-18, #3013): a HIP port of the caching allocator is later work, not part of this issue. | The #3030 contract is about observable allocation, retirement and OOM behaviour, which one pool per runtime already gives; a second allocator implementation inside tenferro is a change of its own. |
+| Q2 | Allocator: the runtime's `hipMemPool`, or a HIP port of the #3030 `CachingAllocator` (VMM through `hipMemCreate`/`hipMemMap`)? | **Start with the runtime's coalescing `CachingAllocator` (VMM); `hipMemPool` is not used.** Decision (2026-12-18, #3013, owner revision at 05:42Z): the caching allocator from `t4a-hip-runtime` replaces `hipMemPool`. A HIP port of the #3030 `CachingAllocator` inside tenferro stays later work, not part of this issue. | The pinned runtime already provides a stream-ordered coalescing allocator, so the engine inherits #3030's observable allocation, retirement and OOM behaviour with one allocation path rather than two; writing a second allocator inside tenferro is a change of its own. |
 | Q3 | Extract shared dispatch/marshalling from `cuda/dispatch.rs` before writing `rocm/dispatch.rs`? | **No.** Write the ROCm copy, then extract only code review shows identical; the CUDA engine stays untouched beyond §7's gate change. | The two marshalling layers meet a different launch call; extracting before the second copy exists guesses at the abstraction (rule of two). |
 | Q4 | Where does the engine FFT path live, and what happens to `tenferro_linalg::rocm_fft` and `rocm_contract`? | **Engine FFT in `tenferro-fft/src/rocm/`**, with the rocFFT table in `t4a-hip-sys`; remove the host-slice `rocm_fft` / `rocm_contract` once device parity is shown. Decision (2026-12-18, #3013). Until then they stay as the tensor-free test oracles, and their removal is a separate PR with a breaking changelog fragment. | rocFFT is the only FFT the target needs and plan reuse belongs in the engine that caches plans; the host-slice entries are the parity oracle the device lane compares against, so they go last, not first. |
 | Q5 | Hardware-required switch: reuse `TENFERRO_REQUIRE_GPU` or add `TENFERRO_REQUIRE_ROCM`? | **`TENFERRO_REQUIRE_ROCM`**, checked by `rocm_available()`. | With one variable, a `cuda,rocm` build on the CUDA lane would fail its ROCm probe, and a two-vendor build could never run both lanes. |
