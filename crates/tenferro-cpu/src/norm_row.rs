@@ -448,7 +448,8 @@ fn forward_tiled<T: NormFloat>(
                 let dst = unsafe {
                     core::slice::from_raw_parts_mut(out_ptr.as_ptr().add(base + j * inner), bw)
                 };
-                for (((d, &v), &m), &s) in dst.iter_mut().zip(col(j)).zip(mean.iter()).zip(inv.iter())
+                for (((d, &v), &m), &s) in
+                    dst.iter_mut().zip(col(j)).zip(mean.iter()).zip(inv.iter())
                 {
                     let mut y = if center { (v - m) * s } else { v * s };
                     if let Some(wj) = wj {
@@ -503,7 +504,10 @@ fn vjp_operands<'r, T: NormFloat>(
             return Err(Error::dtype_mismatch(op, dtype, read.dtype()));
         }
     }
-    for read in [stats.mean.as_ref(), Some(&stats.inv)].into_iter().flatten() {
+    for read in [stats.mean.as_ref(), Some(&stats.inv)]
+        .into_iter()
+        .flatten()
+    {
         if read.shape().iter().product::<usize>() != rows {
             return Err(Error::shape_mismatch(
                 op,
@@ -610,9 +614,8 @@ fn vjp_input_typed<T: NormFloat>(
                 let r0 = task * per_task;
                 for r in r0..(r0 + per_task).min(rows) {
                     // SAFETY: rows partition `0..outer`; this task owns row `r` of `out`.
-                    let dst = unsafe {
-                        core::slice::from_raw_parts_mut(out_ptr.as_ptr().add(r * n), n)
-                    };
+                    let dst =
+                        unsafe { core::slice::from_raw_parts_mut(out_ptr.as_ptr().add(r * n), n) };
                     vjp_input_row(&args, r * n, r, n, dst);
                 }
             });

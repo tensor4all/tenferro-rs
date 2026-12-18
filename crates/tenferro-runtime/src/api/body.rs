@@ -6,8 +6,8 @@
 
 use num_complex::Complex64;
 use tenferro_ops::broadcast::{broadcast_error_to_validation, broadcast_shape, broadcast_shapes};
-use tenferro_tensor::validate::matmul_config_for_shapes;
 use tenferro_tensor::backend::NormRowParams;
+use tenferro_tensor::validate::matmul_config_for_shapes;
 use tenferro_tensor::{
     ActivationOp, CompareDir, DType, DotGeneralConfig, Engine, Error, GatherConfig, PadConfig,
     Result, ScalarBinaryOp, ScalarOperandSide, ScatterConfig, SliceConfig, Tensor, TensorRead,

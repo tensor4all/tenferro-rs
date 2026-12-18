@@ -1419,6 +1419,133 @@ fn norm_gradients_match_finite_differences_including_a_zero_variance_slice() {
 }
 
 #[test]
+fn norm_row_direct_and_untracked_eager_reach_kernel_and_vjps_match_ad() {
+    use tenferro_cpu::cpu_norm_row_kernel_count;
+    use tenferro_tensor::backend::{NormRowParams, NormRowStats};
+    use tenferro_tensor::TensorRead;
+
+    let shape = [3_usize, 4];
+    let x = vec![
+        0.5, -1.0, 2.0, 3.0, 0.0, -2.5, 1.5, 1.5, 7.0, -0.25, 4.0, 0.125,
+    ];
+    let dy = vec![
+        1.0, -0.5, 0.25, -2.0, 0.75, 1.5, -1.0, 0.5, 0.125, -0.25, 2.0, -1.5,
+    ];
+    let (xt, dyt) = (t64(&shape, x.clone()), t64(&shape, dy));
+    let mut engine = tenferro_cpu::CpuEngine::serial();
+    let eps = 1e-3;
+    for axis in [0_usize, 1] {
+        let len = shape[axis];
+        let wt = t64(&[len], (0..len).map(|k| 0.5 + k as f64).collect());
+        let bt = t64(&[len], (0..len).map(|k| 1.0 - 0.25 * k as f64).collect());
+        for rms in [false, true] {
+            let what = format!("axis={axis} rms={rms}");
+            let before = cpu_norm_row_kernel_count();
+            let direct = if rms {
+                xt.rms_norm(axis as isize, Some(&wt), Some(&bt), eps, &mut engine)
+            } else {
+                xt.layer_norm(axis as isize, Some(&wt), Some(&bt), eps, &mut engine)
+            }
+            .unwrap();
+            assert_eq!(cpu_norm_row_kernel_count() - before, 1, "direct {what}");
+
+            let before = cpu_norm_row_kernel_count();
+            let eager = ctx()
+                .with_eager_session(&mut engine, |s| {
+                    let x = s.constant_from(xt.duplicate()?)?;
+                    let w = s.constant_from(wt.duplicate()?)?;
+                    let b = s.constant_from(bt.duplicate()?)?;
+                    if rms {
+                        s.rms_norm(&x, axis as isize, Some(&w), Some(&b), eps)
+                    } else {
+                        s.layer_norm(&x, axis as isize, Some(&w), Some(&b), eps)
+                    }
+                })
+                .unwrap();
+            assert_eq!(cpu_norm_row_kernel_count() - before, 1, "eager {what}");
+            assert_eq!(data64(&direct), data64(&eager_value(&eager)), "{what}");
+
+            // The VJP hooks against tracked eager AD (which still runs the composite).
+            let fwd = engine
+                .norm_row_read(
+                    TensorRead::from_tensor(&xt),
+                    Some(TensorRead::from_tensor(&wt)),
+                    Some(TensorRead::from_tensor(&bt)),
+                    NormRowParams {
+                        axis,
+                        eps,
+                        center: !rms,
+                        emit_stats: true,
+                    },
+                )
+                .unwrap()
+                .unwrap();
+            let stats = || NormRowStats {
+                mean: fwd.mean.as_ref().map(TensorRead::from_tensor),
+                inv: TensorRead::from_tensor(fwd.inv.as_ref().unwrap()),
+            };
+            let dx = engine
+                .norm_row_vjp_input_read(
+                    TensorRead::from_tensor(&xt),
+                    stats(),
+                    Some(TensorRead::from_tensor(&wt)),
+                    TensorRead::from_tensor(&dyt),
+                    axis,
+                )
+                .unwrap()
+                .unwrap();
+            let grads = engine
+                .norm_row_vjp_params_read(
+                    TensorRead::from_tensor(&xt),
+                    stats(),
+                    TensorRead::from_tensor(&dyt),
+                    axis,
+                    true,
+                    true,
+                )
+                .unwrap()
+                .unwrap();
+
+            let xe = ctx().variable_from(xt.duplicate().unwrap()).unwrap();
+            let we = ctx().variable_from(wt.duplicate().unwrap()).unwrap();
+            let be = ctx().variable_from(bt.duplicate().unwrap()).unwrap();
+            let ct = ctx().constant_from(dyt.duplicate().unwrap()).unwrap();
+            let ye = ctx()
+                .with_eager_session(&mut engine, |s| {
+                    if rms {
+                        s.rms_norm(&xe, axis as isize, Some(&we), Some(&be), eps)
+                    } else {
+                        s.layer_norm(&xe, axis as isize, Some(&we), Some(&be), eps)
+                    }
+                })
+                .unwrap();
+            let ad = |wrt: &EagerTensor, engine: &mut tenferro_cpu::CpuEngine| {
+                ctx()
+                    .with_eager_session(engine, |s| {
+                        let g = s.vjp(&ye, wrt, &ct)?;
+                        s.duplicate_value(&g)
+                    })
+                    .unwrap()
+            };
+            let pairs = [
+                (dx, ad(&xe, &mut engine), "dx"),
+                (grads.dweight.unwrap(), ad(&we, &mut engine), "dweight"),
+                (grads.dbias.unwrap(), ad(&be, &mut engine), "dbias"),
+            ];
+            for (kernel, reference, name) in pairs {
+                assert_close(
+                    &data64(&kernel),
+                    &data64(&reference),
+                    1e-12,
+                    1e-13,
+                    &format!("{name} {what}"),
+                );
+            }
+        }
+    }
+}
+
+#[test]
 fn norms_validate_eps_and_affine_parameters() {
     let x = t64(&[2, 2], vec![1.0, 2.0, 3.0, 4.0]);
     for eps in [-1e-5, f64::NAN, f64::INFINITY] {

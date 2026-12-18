@@ -683,7 +683,12 @@ pub(crate) struct TiledSplit {
     pub(crate) tasks: usize,
 }
 
-pub(crate) fn plan_tiled_split(shape: AxisShape, size: usize, width: usize, budget: usize) -> TiledSplit {
+pub(crate) fn plan_tiled_split(
+    shape: AxisShape,
+    size: usize,
+    width: usize,
+    budget: usize,
+) -> TiledSplit {
     let block = tiled_block_for_budget(shape.inner, shape.axis_len, shape.outer, size, budget);
     let blocks = shape.inner.div_ceil(block);
     let units = blocks.saturating_mul(shape.outer);

@@ -135,8 +135,12 @@ fn norm_row_forward_matches_the_reference_on_every_axis_and_affine_combination()
         let w = tensor(&[n], data(n, 1.7));
         let b = tensor(&[n], data(n, -0.4));
         for center in [true, false] {
-            for (wo, bo) in [(None, None), (Some(&w), None), (None, Some(&b)), (Some(&w), Some(&b))]
-            {
+            for (wo, bo) in [
+                (None, None),
+                (Some(&w), None),
+                (None, Some(&b)),
+                (Some(&w), Some(&b)),
+            ] {
                 let out = forward(&mut engine, &x, wo, bo, axis, 1e-5, center);
                 let (y, mean, inv) = ref_forward(
                     shape,
@@ -222,7 +226,12 @@ fn norm_row_vjps_match_central_differences() {
                 ref_forward(shape, axis, v, Some(&wv), Some(&bv), eps, center).0
             });
             let what = format!("{shape:?} axis {axis} center {center}");
-            assert_close(dx.as_slice::<f64>().unwrap(), &want_dx, 1e-6, &format!("dx {what}"));
+            assert_close(
+                dx.as_slice::<f64>().unwrap(),
+                &want_dx,
+                1e-6,
+                &format!("dx {what}"),
+            );
 
             let NormRowParamGrads { dweight, dbias } = engine
                 .norm_row_vjp_params_read(read(&x), stats(), read(&dy), axis, true, true)
@@ -269,7 +278,11 @@ fn norm_row_vjps_match_central_differences() {
 fn norm_row_is_bitwise_invariant_across_thread_counts() {
     let mut serial = cpu_engine(1).unwrap();
     let mut pooled = cpu_engine(4).unwrap();
-    for (shape, axis) in [(vec![4096, 64], 0), (vec![256, 300], 1), (vec![32, 64, 40], 1)] {
+    for (shape, axis) in [
+        (vec![4096, 64], 0),
+        (vec![256, 300], 1),
+        (vec![32, 64, 40], 1),
+    ] {
         let len: usize = shape.iter().product();
         let n = shape[axis];
         let x = tensor(&shape, data(len, 0.2));
@@ -284,7 +297,9 @@ fn norm_row_is_bitwise_invariant_across_thread_counts() {
             );
             let stats = |f: &NormRowForward| {
                 (
-                    f.mean.as_ref().map(|m| m.as_slice::<f64>().unwrap().to_vec()),
+                    f.mean
+                        .as_ref()
+                        .map(|m| m.as_slice::<f64>().unwrap().to_vec()),
                     f.inv.as_ref().unwrap().as_slice::<f64>().unwrap().to_vec(),
                 )
             };
@@ -333,7 +348,10 @@ fn norm_row_reads_non_contiguous_views() {
         panic!("expected f64 view");
     };
     let view = TensorRead::from_view(TensorView::F64(typed.transpose_view([1, 0]).unwrap()));
-    assert!(view.as_slice::<f64>().is_err(), "transposed view is not compact");
+    assert!(
+        view.as_slice::<f64>().is_err(),
+        "transposed view is not compact"
+    );
     let compact = engine.transpose_read(read(&base), &[1, 0]).unwrap();
     for axis in [0, 1] {
         for center in [true, false] {

@@ -194,6 +194,8 @@ mod gemm;
 mod indexed_plan_cache;
 mod indexing;
 mod light_kernel;
+#[cfg(feature = "nn")]
+mod norm_row;
 mod operand;
 mod parallel;
 mod provider;
@@ -201,8 +203,6 @@ mod random;
 mod reduction;
 mod runtime_adapter;
 mod simd_math;
-#[cfg(feature = "nn")]
-mod norm_row;
 #[cfg(feature = "nn")]
 mod softmax;
 mod structural;
