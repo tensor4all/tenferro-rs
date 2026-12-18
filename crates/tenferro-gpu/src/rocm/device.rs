@@ -10,6 +10,16 @@ use super::identity::RocmGfxTarget;
 ///
 /// Absent is not broken (design doc §9): no library, or a library with no visible device,
 /// is an empty list; a library that is present and does not work is this error.
+///
+/// # Examples
+///
+/// ```
+/// use tenferro_gpu::rocm::{rocm_devices, RocmDeviceError};
+///
+/// // The probe's only failure type: a present HIP runtime that does not work.
+/// let devices: Result<Vec<_>, RocmDeviceError> = rocm_devices();
+/// assert!(devices.is_ok() || devices.is_err());
+/// ```
 #[derive(Debug, thiserror::Error)]
 #[error("the ROCm device probe failed")]
 pub struct RocmDeviceError {

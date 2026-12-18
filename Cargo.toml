@@ -145,7 +145,7 @@ t4a-metal-runtime = { version = "=0.1.2" }
 # pin with an entry in `scripts/git-pin-content-exceptions.toml` (design doc Q1); the
 # registry release and the move back to a version pin are the follow-up, and publishing
 # it needs the owner's approval (AGENTS.md "Crates.io Publication").
-t4a-hip-runtime = { git = "https://github.com/tensor4all/t4a-gpu-backend", rev = "d9aca53fe2ba48e97e53d4c0d07ab0312b68325a" }
+t4a-hip-runtime = { package = "t4a-hip-runtime", version = "=0.1.0", git = "https://github.com/tensor4all/t4a-gpu-backend", rev = "d9aca53fe2ba48e97e53d4c0d07ab0312b68325a" }
 sha2 = "0.10"
 omeco = "0.2.4"
 computegraph = "0.1.0"
