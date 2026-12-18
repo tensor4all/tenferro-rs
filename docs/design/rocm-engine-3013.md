@@ -1,19 +1,22 @@
 # ROCm engine in tenferro-gpu (`src/rocm/`)
 
-Status: **proposed design, not implemented** (issue
+Status: **slices 1 implemented, slices 2-6 proposed** (issue
 [#3013](https://github.com/tensor4all/tenferro-rs/issues/3013), Part 1; parent
 design issue [#2489](https://github.com/tensor4all/tenferro-rs/issues/2489)).
-Nothing below exists in the tree yet: `tenferro-gpu` has no `rocm` feature and no
-`src/rocm/` directory, and [gpu-backend-design.md](./gpu-backend-design.md) stays the
-description of what is implemented. When an implementation slice lands, it moves the
+Slice 1 exists in the tree: the additive `rocm` feature on `tenferro-gpu` and
+`src/rocm/` with device discovery and selection, placement, storage over the HIP
+runtime's allocation pool, explicit host transfers, synchronisation and error
+classification. Contraction, linalg and FFT still stage through host slices, and
+[gpu-backend-design.md](./gpu-backend-design.md) stays the description of what the
+operation surface implements. When an implementation slice lands, it moves the
 parts it implements into that document and the
 [Devices and GPU guide](../guides/devices-and-gpu.md), and marks them here as done.
 
 This document fixes the module layout, the layering against the CUDA engine, what is
 shared and what is per-vendor, the feature and CI story, and the behaviour when ROCm is
 absent. Decisions the issue's maintainer comment already took are restated as
-constraints, not reopened. The remaining open questions are in §10, each with a
-recommendation.
+constraints, not reopened. The decisions those constraints left over are in §10, each
+with the reason it is the decision.
 
 ## 1. Constraints taken from #3013 and #2489
 
@@ -48,9 +51,9 @@ recommendation.
 
 | Piece | Where | Status |
 | --- | --- | --- |
-| HIP runtime: one stream, one explicit `hipMemPool`, stream-ordered buffers, blocking copies, raw vendor scope, load rules | `t4a-hip-runtime` 0.1.0 in `tensor4all/t4a-gpu-backend` (`crates/t4a-hip-runtime`, design `docs/design/hip-runtime.md` there) | merged upstream, **not on crates.io** (checked 2026-12-17) |
-| Run-time loaded `libamdhip64`, rocBLAS, rocSOLVER tables | `t4a-hip-sys` 0.1.0, same repository | merged upstream, not on crates.io |
-| hiprtc compilation of the `t4a-cuda-kernels` text with a `HIP_PRELUDE` | `t4a-hip-kernels`, same repository (t4a-gpu-backend#21) | merged upstream, not on crates.io; one kernel exercised in tenferro's sense, an 11-module hiprtc survey run |
+| HIP runtime: one stream, one coalescing caching allocator (VMM, synchronous `hipMalloc` fallback), stream-ordered buffers, blocking copies, raw vendor scope, load rules | `t4a-hip-runtime` 0.1.0 in `tensor4all/t4a-gpu-backend` (`crates/t4a-hip-runtime`, design `docs/design/hip-runtime.md` there) | merged upstream at git pin `d9aca53` (t4a-gpu-backend#30), **not on crates.io** (Q1) |
+| Run-time loaded `libamdhip64`, rocBLAS, rocSOLVER tables | `t4a-hip-sys` 0.1.0, same repository (transitive) | merged upstream, not on crates.io |
+| hiprtc compilation of the `t4a-cuda-kernels` text with a `HIP_PRELUDE` | `t4a-hip-kernels`, same repository (t4a-gpu-backend#21) | merged upstream, not on crates.io; one kernel exercised in tenferro's sense, an 11-module hiprtc survey run. **Not a dependency yet**: slice 2 adds it, and it still requires `t4a-cuda-kernels` 0.4.0 rather than the 0.5.1 the catalogue expects |
 | Host-slice rocBLAS contraction | `tenferro_linalg::rocm_contract` (#2847) | tensor-free oracle, stages through host |
 | Host-slice rocFFT | `tenferro_linalg::rocm_fft` (#2849) | tensor-free oracle, stages through host |
 | Run-time vendor selection | `tenferro_linalg::gpu_provider` (#2844) | capability layer only |
@@ -109,7 +112,7 @@ Not mirrored in this issue:
 | --- | --- |
 | `cutensor.rs`, `cutensor/` | hipTensor is out of scope; contraction is `contract.rs` + `vendor.rs` |
 | `fusion.rs` | fusion parity is M6; the capability table declares fused regions unsupported, so the planner emits none for a ROCm engine |
-| `vmm.rs` | §6, Q2: the first allocator is the runtime's `hipMemPool` |
+| `vmm.rs` | §6, Q2: the allocator is the runtime's, not tenferro's |
 | `pinned.rs`, `pending.rs`, `publication.rs` | `t4a-hip-runtime` has blocking copies only; the pending/published API is absent, not stubbed (§6, Q8) |
 | `foreign_module.rs` | the raw foreign-source compilation hook is CUDA-extension surface (#2208); a ROCm counterpart waits for a consumer |
 | `tiled_route.rs` | the ABI 16 tiled entries are compiled like any other module; a separate route decision waits for a HIP measurement |
@@ -212,13 +215,13 @@ observable behaviour:
 
 | Contract | CUDA | ROCm |
 | --- | --- | --- |
-| allocator | VMM `CachingAllocator` (default) or `CUmemoryPool` | the runtime's `hipMemPool` (`hipMallocFromPoolAsync`); a caching port is Q2 |
-| frees | stream-ordered return to the allocator | stream-ordered `hipFreeAsync` on the runtime stream |
+| allocator | VMM `CachingAllocator` (default) or `CUmemoryPool` | the runtime's coalescing `CachingAllocator` (VMM with synchronous `hipMalloc` fallback); one per runtime, freed on drop; Q2 |
+| frees | stream-ordered return to the allocator | stream-ordered return to the runtime's coalescing caching allocator |
 | destinations | `alloc_zeroed` by default; `alloc_uninit` only with an `// INVARIANT:` naming the full-overwrite check | same rule |
 | out of memory | `tenferro_tensor::Error::OutOfMemory`, `kind() == ErrorKind::OutOfMemory`, `requested_bytes()`, runtime error as source (#3126) | same mapping in `rocm/error.rs` |
 | vendor workspace | borrowed per call from the raw scope, retired in stream order | same |
 | teardown | drop the runtime only after `synchronize()` proves the stream drained; otherwise leak it | same |
-| memory snapshot | `CudaRuntime::memory_info()` (#3125) | `RocmRuntime::memory_info()` from `hipMemGetInfo` and the pool counters |
+| memory snapshot | `CudaRuntime::memory_info()` (#3125) | `RocmRuntime::memory_info()` from the device's `totalGlobalMem` and the runtime allocator's live/reserved pool counters |
 | transfers | blocking and pending routes, pinned staging | blocking only (`t4a-hip-runtime` stage 1); no pending/pinned API until the runtime has completion handles (Q8) |
 | operation completion | submit and return without a host wait; run retirement is the barrier (#2382, #2666) | same |
 
@@ -261,14 +264,17 @@ mapping, transfer routes.
 **New dependencies the implementation adds** (not this PR): `t4a-hip-runtime`,
 `t4a-hip-kernels` (and `t4a-hip-sys` transitively) from `tensor4all/t4a-gpu-backend`,
 as optional workspace dependencies enabled by `rocm`. None is on crates.io yet (Q1).
+Slice 1 adds only `t4a-hip-runtime`: the catalogue crates arrive with the dispatch
+slices that need them.
 
 ## 8. Feature gating, tests and CI without an AMD GPU
 
 **Features.**
 
 ```toml
-# crates/tenferro-gpu/Cargo.toml (implementation slice 1)
-rocm = ["dep:t4a-hip-runtime", "dep:t4a-hip-kernels", "dep:t4a-cuda-kernels"]
+# crates/tenferro-gpu/Cargo.toml (as implemented by slice 1; the kernel crates
+# are added by slice 2)
+rocm = ["dep:t4a-hip-runtime"]
 ```
 
 `tenferro-einsum`, `tenferro-fft` and `tenferro-linalg` gain (or extend) `rocm` with
@@ -291,17 +297,18 @@ updated by the slice that adds the feature.
 - device-free unit tests: contraction lowering plans, capability table rendering,
   error mapping, discovery against a fake probe, refusal of a foreign-vendor tensor;
 - device tests are `#[ignore]` in the GPU-less lanes; a broken install fails instead
-  of skipping (§9). On a device lane a missing device must also fail the run rather
-  than let the tests return early: the `rocm-device` profile sets
-  `TENFERRO_REQUIRE_ROCM=1` (Q5) or checks the same condition in the recorder, so a
-  run in which the tests return early without a usable device exits non-zero.
+  of skipping (§9). On the device lane a missing device fails the run rather than
+  letting the tests return early: the `rocm-device` profile sets
+  `TENFERRO_REQUIRE_ROCM=1` (Q5), so `rocm_available()` panics and the run exits
+  non-zero.
 
 **Tests on the AMD device** (`CI_rocm.yml`, profile `rocm-device`, gfx1150 runner,
-`workflow_dispatch`): at this head `rocm-device` runs only the `tenferro-linalg`
-host-slice integration tests (`tests/rocm_fft.rs`, `tests/rocm_contract.rs`). Each
-implementation slice extends the `run_profile.py` `rocm-device` command to the
-affected crates' ignored device tests with the `rocm` features they need, with the
-require-device guard above. The ignored tests of `tenferro-gpu`, `tenferro-einsum`,
+`workflow_dispatch`): `rocm-device` runs the `tenferro-gpu` skeleton device tests
+(`tests/rocm_engine.rs`, slice 1) together with the `tenferro-linalg` host-slice
+integration tests (`tests/rocm_fft.rs`, `tests/rocm_contract.rs`). Each implementation
+slice extends the `run_profile.py` `rocm-device` command to the affected crates'
+ignored device tests with the `rocm` features they need, with the require-device
+guard above. The ignored tests of `tenferro-gpu`, `tenferro-einsum`,
 `tenferro-fft` and `tenferro-linalg` with `rocm` are checked against
 
 - the host-slice entries of #2847/#2849, which stay as the tensor-free oracle until the
@@ -319,12 +326,10 @@ relying on it.
 **Classification.** A change under `src/rocm/`, `tenferro-fft/src/rocm/` or
 `tenferro-linalg/src/gpu/rocm/` is not CUDA-touching and does not need the A100 gate.
 A change to the shared files of §7 is CUDA-touching and keeps the A100 gate.
-`scripts/ci/change_policy.py` does not implement this today: any unrecognised path,
-including a `src/rocm/` file, goes through `_full_policy` with `run_gpu = true`. The
-slice that first introduces a ROCm prefix adds explicit path classification and unit
-tests to `change_policy.py` so that prefix does not reserve the A100 pod while the
-shared files still do; the same slice extends the `run_profile.py` `rocm-device`
-entry to the new crate's device tests.
+`scripts/ci/change_policy.py` implements this with explicit ROCm path prefixes and
+unit tests, so those prefixes do not reserve the A100 pod while shared and unknown
+paths still do; the same slice extends the `run_profile.py` `rocm-device` entry to
+the `tenferro-gpu` device tests.
 
 ## 9. Behaviour when ROCm is absent or broken
 
@@ -332,9 +337,9 @@ The rule is the one `t4a-hip-runtime` already enforces: **absent is not broken**
 
 | Situation | `rocm_available()` | `rocm_devices()` | `RocmEngine::open` | device test |
 | --- | --- | --- | --- | --- |
-| no `libamdhip64` candidate | `false` | `Ok(vec![])` | `Err(Unavailable)` naming the sonames tried | skips |
-| library loads, zero devices | `false` | `Ok(vec![])` | `Err(Unavailable)` | skips |
-| candidate exists but does not load, missing symbol, second HIP runtime mapped, empty `HSA_OVERRIDE_GFX_VERSION` | `false` | `Err(..)` with the runtime's typed reason | same error | **fails** |
+| no `libamdhip64` candidate (`libamdhip64.so.7`, then `.so.6`, under `$ROCM_PATH/lib` when `ROCM_PATH` is set and otherwise by bare soname) | `false` | `Ok(vec![])` (the runtime's `Unavailable { what, detail }` is folded into `Ok(vec![])`) | `Err(Unavailable)`, detail `HIP reports no visible ROCm device` | skips |
+| library loads, zero devices | `false` | `Ok(vec![])` | `Err(Unavailable)`, detail `HIP reports no visible ROCm device` | skips |
+| candidate exists but does not load, missing symbol, second HIP runtime mapped, empty `HSA_OVERRIDE_GFX_VERSION` | `false` | `Err(..)` with the runtime's typed reason | `Err(Open(..))` wrapping the same typed reason | **fails** |
 | `TENFERRO_REQUIRE_ROCM` set and no usable device | panics, as `gpu_available` does under `TENFERRO_REQUIRE_GPU` | | | fails |
 
 Per operation:
@@ -352,34 +357,39 @@ Per operation:
 - **Vendor-selection layer.** `gpu_provider::Request::Vendor(Rocm)` keeps its rule:
   unavailable means no provider, never the other vendor.
 
-## 10. Open questions
+## 10. Decisions
 
-| # | Question | Recommendation | Who decides |
+These are the decisions the slices are built on, except Q2, which still requires
+owner confirmation. The pinned runtime's allocator is an implementation fact, not
+an approval of the allocator choice.
+
+| # | Question | Decision | Rationale |
 | --- | --- | --- | --- |
-| Q1 | `t4a-hip-runtime`, `t4a-hip-sys` and `t4a-hip-kernels` are not on crates.io. Publish them, or depend on a git pin with an entry in `scripts/git-pin-content-exceptions.toml`? | Publish 0.1.x and pin exact versions, as for `t4a-cuda-runtime`; a git pin only as an interim for slice 1. Publishing a new crate needs the owner's explicit approval (AGENTS.md "Crates.io Publication"). | owner |
-| Q2 | Allocator: the runtime's `hipMemPool`, or a HIP port of the #3030 `CachingAllocator` (VMM through `hipMemCreate`/`hipMemMap`) behind a `TENFERRO_ROCM_ALLOCATOR` switch? | `hipMemPool` for this issue, with the §6 contracts identical. A port needs a `DeviceAllocator` hook in `t4a-hip-runtime` and a measurement on the device showing fragmentation or reservation cost; open it as its own issue then. | owner confirms |
-| Q3 | Extract shared dispatch/marshalling from `cuda/dispatch.rs` before writing `rocm/dispatch.rs`? | No. Write the ROCm copy, then extract only code review shows identical; the CUDA engine stays untouched beyond §7's gate change. | lead/reviewer |
-| Q4 | Where does the engine FFT path live, and what happens to `tenferro_linalg::rocm_fft` and `rocm_contract`? | Engine FFT in `tenferro-fft/src/rocm/`, rocFFT table in `t4a-hip-sys`. Keep both host-slice entries as test oracles until the engine passes parity on the device, then remove them in a separate PR with a breaking changelog fragment. | owner confirms |
-| Q5 | Hardware-required switch: reuse `TENFERRO_REQUIRE_GPU` or add `TENFERRO_REQUIRE_ROCM`? | `TENFERRO_REQUIRE_ROCM`. With one variable, a `cuda,rocm` build on the CUDA lane would fail its ROCm probes. | lead |
-| Q6 | Library path overrides (`TENFERRO_ROCBLAS_PATH`, ...) like the CUDA ones? | No. `ROCM_PATH` only, with the runtime's same-directory rule; per-library overrides would allow exactly the mixed-install states the runtime refuses. | lead |
-| Q7 | wave64 devices | Out of scope with CDNA: wave64 devices open, width-dependent catalogue entries refuse. Making the width a catalogue plan input is a `t4a-cuda-kernels` change for M6 or the CDNA proposal. | owner (with CDNA) |
-| Q8 | Pending/asynchronous transfers and pinned staging on ROCm | Not in this issue. The pending API is absent on `RocmEngine` until `t4a-hip-runtime` has completion handles; blocking transfers satisfy "no implicit host round trip", which is about operations. | lead |
-| Q9 | Persistent artifact cache for hiprtc code objects | A separate `TENFERRO_ROCM_ARTIFACT_CACHE` directory with the same LRU bound logic as CUDA's, keyed as in §5.1, so CUDA and ROCm entries never share a namespace. | lead |
-| Q10 | Required evidence for a ROCm-touching PR, given the device lane is `workflow_dispatch` on one self-hosted runner | A `rocm-device` run on the PR head, linked from the PR body (the record artifact), required by review for PRs touching the ROCm paths of §8, but not a required status check, since an offline runner would block every PR. | owner |
-| Q11 | `rocm` feature in `tenferro-ad` | Not in this issue; AD parity is M6. | settled by #3013 scope |
+| Q1 | `t4a-hip-runtime`, `t4a-hip-sys` and `t4a-hip-kernels` are not on crates.io. Publish them, or depend on a git pin with an entry in `scripts/git-pin-content-exceptions.toml`? | **Git pin** `tensor4all/t4a-gpu-backend` at `d9aca53`, for `t4a-hip-runtime` only (`t4a-hip-sys` arrives transitively), with the exception entry pointing at #3013. Moving to an exact registry version is the follow-up once the crates are published. | Publishing a new crate needs the owner's explicit approval (AGENTS.md "Crates.io Publication"), so a registry pin cannot be a precondition for the slice; the exception makes the deviation visible on every `check-git-pin-content.py` run. |
+| Q2 | Allocator: the runtime's `hipMemPool`, or a HIP port of the #3030 `CachingAllocator` (VMM through `hipMemCreate`/`hipMemMap`)? | **Pending owner confirmation.** | Slice 1 uses the allocator provided by the `d9aca53` pin: the runtime's coalescing `CachingAllocator` (VMM with synchronous `hipMalloc` fallback), not `hipMemPool`. This describes the implementation in §6; it does not settle Q2. |
+| Q3 | Extract shared dispatch/marshalling from `cuda/dispatch.rs` before writing `rocm/dispatch.rs`? | **No.** Write the ROCm copy, then extract only code review shows identical; the CUDA engine stays untouched beyond §7's gate change. | The two marshalling layers meet a different launch call; extracting before the second copy exists guesses at the abstraction (rule of two). |
+| Q4 | Where does the engine FFT path live, and what happens to `tenferro_linalg::rocm_fft` and `rocm_contract`? | **Engine FFT in `tenferro-fft/src/rocm/`** calling rocFFT directly, with its table in `t4a-hip-sys`. Keep `rocm_fft` and `rocm_contract` as the tensor-free test oracles until the engine passes parity on the device, then remove them in a separate PR with a breaking changelog fragment. | rocFFT is the only FFT the target needs and plan reuse belongs in the engine that caches plans; the host-slice entries are the parity oracle the device lane compares against, so they go last, not first. |
+| Q5 | Hardware-required switch: reuse `TENFERRO_REQUIRE_GPU` or add `TENFERRO_REQUIRE_ROCM`? | **`TENFERRO_REQUIRE_ROCM`**, checked by `rocm_available()`. | With one variable, a `cuda,rocm` build on the CUDA lane would fail its ROCm probe, and a two-vendor build could never run both lanes. |
+| Q6 | Library path overrides (`TENFERRO_ROCBLAS_PATH`, ...) like the CUDA ones? | **No.** `ROCM_PATH` only, with the runtime's same-directory rule. | Per-library overrides allow exactly the mixed-install states the runtime refuses, and the CUDA overrides exist only because `dlopen` there predates a single-root rule. |
+| Q7 | wave64 devices | **Out of scope with CDNA**: wave64 devices open, and any catalogue entry whose plan depends on the sub-group width refuses with `Unsupported` naming wave64. The width becomes a catalogue plan input in the `t4a-cuda-kernels` change that follows the CDNA proposal. | No CDNA device is targeted now, and no kernel may silently run at the wrong width. |
+| Q8 | Pending/asynchronous transfers and pinned staging on ROCm | **Not in this issue.** `RocmEngine` has blocking transfers only until `t4a-hip-runtime` has completion handles; the pending/pinned API is absent rather than stubbed. | "No implicit host round trip" is about operations, which blocking transfers do not violate; a pending API without completion handles cannot be honoured. |
+| Q9 | Persistent artifact cache for hiprtc code objects | **A separate `TENFERRO_ROCM_ARTIFACT_CACHE` directory** with the same LRU bound logic as CUDA's, keyed by `(source, options, gfx target, hiprtc version, HIP runtime version)`. | A separate namespace keeps CUDA and ROCm code objects from ever being mistaken for each other, and the key is what makes a cache hit correct. |
+| Q10 | Required evidence for a ROCm-touching PR, given the device lane is `workflow_dispatch` on one self-hosted runner | **A `rocm-device` run on the PR head, linked from the PR body**, required by review for PRs touching the ROCm paths of §8, but not a required status check. Where the author has the AMD host, the equivalent local device run with `TENFERRO_REQUIRE_ROCM=1` is recorded in the PR's Verification section instead. A build-only run is not device evidence. | An offline self-hosted runner would block every PR, so the evidence is a review requirement; it is still required, so a ROCm path cannot land without a device result. |
+| Q11 | `rocm` feature in `tenferro-ad` | **Not in this issue**; AD parity is M6. | #3013's scope ends before M6. |
 
 ## 11. Implementation slices
 
-Each slice is one PR, merges only with its device evidence (Q10), and starts after Q1
-is answered:
+Each slice is one PR, and merges only with its device evidence (Q10):
 
-1. **Skeleton.** Feature, dependencies, `mod.rs`, `device.rs`, `identity.rs`,
-   `engine.rs` (engine registration and transfer need it), `runtime.rs`, `storage.rs`,
-   `transfer.rs`, `error.rs`, `capability.rs`, `runtime_adapter.rs`,
-   `event_domain.rs`; §7's gate change; §9's table as tests; `change_policy.py` ROCm
-   path classification with tests; `run_profile.py` GPU-less `rocm` feature entries
-   and the `rocm-device` require-device guard. Device checks: engine open/close,
-   transfer round-trip and the refusal cases on the device lane.
+1. **Skeleton. Landed.** Feature and git-pinned `t4a-hip-runtime`, `mod.rs`,
+   `device.rs`, `identity.rs`, `engine.rs`, `runtime.rs`, `storage.rs`, `transfer.rs`,
+   `error.rs`, §7's gate change, §9's absent/broken split as tests, the `rocm`
+   device tests (`crates/tenferro-gpu/tests/rocm_engine.rs`, `#[ignore]` without a
+   device, `TENFERRO_REQUIRE_ROCM=1` on the `rocm-device` lane), the `change_policy.py`
+   ROCm path classification, and the `run_profile.py` GPU-less `rocm` entries.
+   **Still open from this slice:** `capability.rs` (it has no rows before the first
+   dispatched op), and `runtime_adapter.rs` / `event_domain.rs` (prepared-runtime
+   registration needs an engine that executes operations, so it lands with slice 2).
 2. **HIP catalogue.** `dispatch.rs`, `launch.rs`, `structural.rs`: movement/permute,
    elementwise, reductions, gather/scatter, linalg auxiliaries; artifact cache. Device
    checks: compile through hiprtc and run each catalogue family on the device for its

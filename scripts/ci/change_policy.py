@@ -133,6 +133,13 @@ _MACOS_SENSITIVE_PREFIXES = (
     ".cargo/",
 )
 _MACOS_INSENSITIVE_PREFIXES = ("crates/tenferro-gpu/src/cuda/",)
+# #3013: ROCm source is per-vendor and opens no CUDA device, so it does not need
+# the paid CUDA pod. Shared seam files and every unknown path still do.
+_ROCM_PREFIXES = (
+    "crates/tenferro-gpu/src/rocm/",
+    "crates/tenferro-fft/src/rocm/",
+    "crates/tenferro-linalg/src/gpu/rocm/",
+)
 _MACOS_SENSITIVE_FILES = frozenset(
     {
         "rust-toolchain.toml",
@@ -235,6 +242,10 @@ def _is_ci_path(path: str) -> bool:
 
 def _is_gpu_device_control_plane_path(path: str) -> bool:
     return path in _GPU_DEVICE_CONTROL_FILES
+
+
+def _is_rocm_path(path: str) -> bool:
+    return path.startswith(_ROCM_PREFIXES)
 
 
 def _is_macos_control_plane_path(path: str) -> bool:
@@ -437,13 +448,15 @@ def classify_paths(
     ci = tuple(path for path in normalized if _is_ci_path(path))
     known = frozenset((*docs, *ci))
     unknown = tuple(path for path in normalized if path not in known)
+    rocm = tuple(path for path in unknown if _is_rocm_path(path))
+    unknown = tuple(path for path in unknown if not _is_rocm_path(path))
     if unknown:
         comment_only = (
             _docs_only_rust_paths(unknown, base, head, cwd=cwd)
             if base and head
             else frozenset()
         )
-        if comment_only and len(comment_only) == len(unknown):
+        if not rocm and comment_only and len(comment_only) == len(unknown):
             # Only the paid device lane depends on what the code says. A
             # GPU control-plane file in the same diff still reserves the pod.
             return ChangePolicy(
@@ -469,9 +482,30 @@ def classify_paths(
                 ),
             )
         return _full_policy(
-            "code or unknown paths: " + ", ".join(unknown),
-            run_macos=any(_is_macos_sensitive_path(path) for path in unknown)
+            "code or unknown paths: " + ", ".join((*unknown, *rocm)),
+            run_macos=any(_is_macos_sensitive_path(path) for path in (*unknown, *rocm))
             or any(_is_macos_control_plane_path(path) for path in ci),
+        )
+    if rocm:
+        return ChangePolicy(
+            change_class=ChangeClass.CODE,
+            run_rust=True,
+            run_extensions=True,
+            run_docs=True,
+            run_ci_config=True,
+            run_gpu=any(_is_gpu_device_control_plane_path(path) for path in ci),
+            run_macos=any(_is_macos_sensitive_path(path) for path in rocm)
+            or any(_is_macos_control_plane_path(path) for path in ci),
+            run_mpi=True,
+            reasons=tuple(
+                reason
+                for reason in (
+                    "rocm paths: " + ", ".join(rocm),
+                    "docs: " + ", ".join(docs) if docs else "",
+                    "ci: " + ", ".join(ci) if ci else "",
+                )
+                if reason
+            ),
         )
 
     reasons = tuple(

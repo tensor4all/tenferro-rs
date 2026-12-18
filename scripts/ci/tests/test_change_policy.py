@@ -262,6 +262,36 @@ class ChangePolicyTests(unittest.TestCase):
         self.assertTrue(classify_paths([]).run_macos)
         self.assertFalse(classify_paths(["new-top-level-policy.toml"]).run_macos)
 
+    def test_rocm_paths_do_not_reserve_the_paid_cuda_pod(self) -> None:
+        """#3013: ROCm source is per-vendor and opens no CUDA device."""
+        for path in (
+            "crates/tenferro-gpu/src/rocm/engine.rs",
+            "crates/tenferro-fft/src/rocm/mod.rs",
+            "crates/tenferro-linalg/src/gpu/rocm/mod.rs",
+        ):
+            with self.subTest(path=path):
+                policy = classify_paths([path])
+                self.assertIs(policy.change_class, ChangeClass.CODE)
+                self.assertTrue(policy.run_rust)
+                self.assertTrue(policy.run_extensions)
+                self.assertFalse(policy.run_gpu)
+                self.assertIn("rocm paths: " + path, policy.reasons)
+
+    def test_shared_paths_beside_rocm_still_require_the_paid_cuda_pod(self) -> None:
+        for other in (
+            "crates/tenferro-gpu/src/gpu/mod.rs",
+            "crates/tenferro-gpu/src/cuda/storage.rs",
+            "crates/tenferro-gpu/src/lib.rs",
+            "crates/tenferro-tensor/src/types.rs",
+            "scripts/ci/runpod_client.py",
+        ):
+            with self.subTest(other=other):
+                policy = classify_paths(
+                    ["crates/tenferro-gpu/src/rocm/engine.rs", other]
+                )
+                self.assertIs(policy.change_class, ChangeClass.CODE)
+                self.assertTrue(policy.run_gpu)
+
     def test_macos_runs_only_for_what_the_macos_profile_exercises(self) -> None:
         """The required check always reports; the runner is chosen by this flag.
 
