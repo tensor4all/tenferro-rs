@@ -340,13 +340,15 @@ diff-scoped review bot.
   issue, assign yourself before starting work. An issue assigned to someone
   else is theirs: do not open a PR for it; consult the assignee or a repository
   owner on the issue before proceeding.
-- Open every PR ready for review. Work in progress stays on the branch;
-  pass the local gate before opening the PR.
-- Open a PR as a draft only when it is waiting on something outside this
-  repository (an upstream release, another repository's PR, or a measurement
-  on a host we do not control). Put `Waiting on: <what, with the issue/PR number>`
-  on the first line of the body. When the wait ends, mark the same PR ready;
-  do not open a second PR.
+- Open every PR ready for review, not draft. Work in progress stays on the
+  branch; pass the local gate before opening the PR.
+- Open a PR as a draft only while CI on the branch is expected to be red, or
+  when it is waiting on something outside this repository (an upstream release,
+  another repository's PR, or a measurement on a host we do not control). For an
+  external wait, put `Waiting on: <what, with the issue/PR number>` on the first
+  line of the body. A draft must be marked ready (`gh pr ready <n>`) before the
+  merge gate; when the wait ends or CI is expected to be green, mark the same PR
+  ready; do not open a second PR.
 - A merge hold is a draft: `gh pr ready <n> --undo` plus one `hold:` line,
   because a hold kept only in a comment or a change request does not stop
   auto-merge (see "A Hold Is A Draft" in
@@ -462,7 +464,9 @@ constraints.
 - User-facing operation crates expose backend features as `cuda` and `webgpu`.
   A backend with no implementation keeps no placeholder feature. `tenferro-linalg` also has
   `rocm`, which carries real code (the runtime-loaded `tlinalg-gpu` ROCm provider and the run-time
-  vendor selection in `gpu_provider`) but no ROCm engine yet; `cuda` and `rocm` are additive. Do not document
+  vendor selection in `gpu_provider`), and `tenferro-gpu` has `rocm` for the engine skeleton
+  (#3013 slice 1: discovery, storage, transfers, synchronise) with no dispatched operation yet;
+  `cuda` and `rocm` are additive. Do not document
   or require a public `gpu` feature; use internal
   `cfg(any(feature = "cuda", feature = "webgpu"))` checks or internal helper
   features (in `tenferro-linalg` the vendor-selection module uses

@@ -18,7 +18,7 @@
 // oracles do not exercise. See the "AD Rule Coverage" section of
 // REPOSITORY_RULES.md before changing a rule or its threshold.
 use std::sync::Arc;
-use tenferro_ops::ad::PrimitiveRuleBuilder;
+use tenferro_ad::extension::PrimitiveRuleBuilder;
 
 use computegraph::types::{LocalValueId, OperationRole, ValueKey, ValueRef};
 
@@ -26,13 +26,15 @@ use crate::dtype::real_values_dtype;
 use crate::extension::{LinalgExtensionOp, LinalgOp};
 use crate::flags::Uplo;
 use crate::options::{EighBatchPolicy, EighDriver, EighGauge, QrGauge, SvdDriver, SvdGauge};
-use tenferro_ops::ad::context::{resolve_and_guard, ShapeGuardContext};
-pub(crate) use tenferro_ops::ad::support::{
+use tenferro_ad::extension::rule_support::resolve_and_guard;
+pub(crate) use tenferro_ad::extension::rule_support::{
     conjugate_linear_if_dtype_complex, conjugate_primal_if_dtype_complex,
 };
-use tenferro_ops::ad::{ADRuleError, ADRuleKind, ADRuleResult};
-use tenferro_ops::dim_expr::{DimExpr, DimExprEvalError};
-use tenferro_ops::std_tensor_op::StdTensorOp;
+use tenferro_ad::extension::DimExprEvalError;
+use tenferro_ad::extension::ShapeGuardContext;
+use tenferro_ad::extension::{ADRuleError, ADRuleKind, ADRuleResult};
+use tenferro_runtime::DimExpr;
+use tenferro_runtime::StdTensorOp;
 use tenferro_tensor::DType;
 
 mod householder_qr;

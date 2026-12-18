@@ -1,10 +1,10 @@
 use computegraph::types::{LocalValueId, OperationRole, ValueKey, ValueRef};
-use tenferro_ops::ad::context::ShapeGuardContext;
-use tenferro_ops::ad::PrimitiveRuleBuilder;
-use tenferro_ops::ad::{ADRuleError, ADRuleKind, ADRuleResult};
-use tenferro_ops::dim_expr::DimExpr;
-use tenferro_ops::shape_extent::ShapeExtent;
-use tenferro_ops::std_tensor_op::StdTensorOp;
+use tenferro_ad::extension::PrimitiveRuleBuilder;
+use tenferro_ad::extension::ShapeGuardContext;
+use tenferro_ad::extension::{ADRuleError, ADRuleKind, ADRuleResult};
+use tenferro_runtime::DimExpr;
+use tenferro_runtime::ShapeExtent;
+use tenferro_runtime::StdTensorOp;
 
 use crate::extension::LinalgOp;
 
@@ -377,7 +377,7 @@ fn validate_square_matrix_input(
     ) else {
         return Ok(());
     };
-    let (rows_size, cols_size) = tenferro_ops::ad::context::resolve_and_guard(
+    let (rows_size, cols_size) = tenferro_ad::extension::rule_support::resolve_and_guard(
         &DimExpr::Const(rows),
         &DimExpr::Const(cols),
         ctx,
@@ -399,7 +399,7 @@ fn validate_square_matrix_input(
     Ok(())
 }
 
-fn exact_constant_extent(extent: &ShapeExtent<tenferro_ops::SymDim>) -> Option<usize> {
+fn exact_constant_extent(extent: &ShapeExtent<tenferro_runtime::SymDim>) -> Option<usize> {
     match extent {
         ShapeExtent::Exact(dim) => dim.constant_value(),
         ShapeExtent::UpperBound(_) | ShapeExtent::Unknown => None,

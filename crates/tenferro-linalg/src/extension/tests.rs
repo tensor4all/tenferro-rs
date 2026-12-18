@@ -10,6 +10,21 @@ use super::{
     SvdDriver, SvdGauge, LINALG_EXTENSION_FAMILY_ID,
 };
 
+#[cfg(feature = "autodiff")]
+#[test]
+fn cuda_target_is_rejected_when_cuda_feature_is_off() {
+    let engine_id = tenferro_runtime::EngineId::new("tenferro.cuda.default.v1").unwrap();
+    let error = match super::eager::eager_extension_module_for_backend(
+        tenferro_ad::extension::EagerExtensionBackendKind::Cuda,
+        engine_id,
+    ) {
+        Ok(_) => panic!("a CUDA target must be rejected without the cuda feature"),
+        Err(error) => error,
+    };
+    assert!(error.to_string().contains("without its cuda feature"));
+    assert!(error.to_string().contains("tenferro.cuda.default.v1"));
+}
+
 #[test]
 fn session_support_admits_every_cpu_linear_algebra_op() {
     use tenferro_cpu::CpuEngine;

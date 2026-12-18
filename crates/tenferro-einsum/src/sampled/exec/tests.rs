@@ -244,6 +244,72 @@ fn bucketed_padding_preserves_nonfinite_vector_vjp() -> Result<(), Box<dyn std::
 
 #[cfg(feature = "autodiff")]
 #[test]
+fn packed_eager_nonfinite_vjp() -> Result<(), Box<dyn std::error::Error>> {
+    let samples = Samples::new(
+        [u32::from(b'b'), u32::from(b'g')],
+        8,
+        vec![0, 1, 2, 3, 4, 5, 6, 7, 0, 0, 0, 1, 1, 2, 2, 2],
+    );
+    let ad = tenferro_ad::AdContext::builder()
+        .with_semantic_extension_rules(crate::semantic_ad_rules()?)?
+        .build()?;
+    for vector_has_inf in [true, false] {
+        let mut vectors = vec![1.0_f64; 24 * 8];
+        let mut matrices = vec![2.0_f64; 24 * 16 * 3];
+        if vector_has_inf {
+            vectors[72] = f64::INFINITY;
+        } else {
+            matrices[384] = f64::INFINITY;
+        }
+        let x = Tensor::from_vec_col_major([24, 8], vectors)?;
+        let a = Tensor::from_vec_col_major([24, 16, 3], matrices)?;
+        let plan = SampledEinsumPlan::prepare(
+            &[&x, &a],
+            "lb,lrg->rbg",
+            &samples,
+            &SampleOptions::default(),
+        )?;
+        let runtime = tenferro_ad::EagerRuntime::with_ad_context(&ad)?;
+        let x = runtime.variable_from(x)?;
+        let a = runtime.variable_from(a)?;
+        runtime.with_eager_session(&mut CpuEngine::serial(), |s| {
+            let weights =
+                s.constant_from(Tensor::from_vec_col_major([16, 8], vec![1.0_f64; 128])?)?;
+            let (packed, stats) = plan.run_eager(s, &[&x, &a], super::EagerSchedule::Automatic)?;
+            assert_eq!((stats.grouped_calls, stats.matrix_rows), (1, 0));
+            let (generic, _) = plan.execute_eager_with_stats(s, &[&x, &a])?;
+            assert_eq!(
+                packed.value()?.as_slice::<f64>()?,
+                generic.value()?.as_slice::<f64>()?
+            );
+            for (target, infinite_indices) in [
+                (&x, if vector_has_inf { &[][..] } else { &[72][..] }),
+                (
+                    &a,
+                    if vector_has_inf {
+                        &[384, 408, 432][..]
+                    } else {
+                        &[][..]
+                    },
+                ),
+            ] {
+                let got = s.vjp_optional(&packed, target, &weights)?.unwrap();
+                let want = s.vjp_optional(&generic, target, &weights)?.unwrap();
+                let value = got.value()?;
+                let got = value.as_slice::<f64>()?;
+                for &index in infinite_indices {
+                    assert_eq!(got[index], f64::INFINITY, "gradient at {index}");
+                }
+                assert_eq!(got, want.value()?.as_slice::<f64>()?);
+            }
+            Ok::<_, tenferro_ad::Error>(())
+        })?;
+    }
+    Ok(())
+}
+
+#[cfg(feature = "autodiff")]
+#[test]
 fn packed_eager_fallbacks() -> Result<(), Box<dyn std::error::Error>> {
     let runtime = tenferro_ad::EagerRuntime::new()?;
     let mut engine = CpuEngine::serial();

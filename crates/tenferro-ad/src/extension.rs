@@ -17,6 +17,19 @@ use crate::eager::{
 use tenferro_runtime::ExecutionEngine;
 
 pub use crate::eager_backend::{EagerExtensionBackendKind, EagerExtensionTarget};
+// Rule emission vocabulary used by operation-family crates such as linalg.
+#[cfg(feature = "autodiff")]
+pub use tenferro_ops::ad::{
+    ADRuleError, ADRuleKind, ADRuleResult, PrimitiveRuleBuilder, PrimitiveTransposeInput,
+};
+// Shape metadata a rule reads from and guards through its context.
+#[cfg(feature = "autodiff")]
+pub use tenferro_ops::dim_expr::DimExprEvalError;
+#[cfg(feature = "autodiff")]
+pub use tenferro_ops::{ShapeGuardContext, TensorMeta};
+
+#[cfg(feature = "autodiff")]
+pub mod rule_support;
 pub use tenferro_runtime::extension::{
     apply, ExtensionCacheKey, ExtensionCacheLimits, ExtensionCacheSelector, ExtensionCacheStore,
     ExtensionExecutionContext, ExtensionFamilyId, ExtensionOp,
@@ -25,21 +38,52 @@ pub use tenferro_runtime::extension::{
 #[cfg(test)]
 mod tests;
 
-/// Validate an untracked eager input for in-place execution on `engine` and
+/// Validate an untracked eager input for in-place execution in `session` and
 /// install the extension module the in-place kernel needs.
+///
+/// This is the admission step of a consuming (in-place) extension entry: call
+/// it before taking ownership of the input's storage. It checks, in order,
+/// that `input` belongs to the session's runtime, that it is untracked (no
+/// gradient, no trace) and that no trace capture is active, that the session's
+/// engine accepts the input, and then installs the module `module_factory`
+/// builds for the session's [`EagerExtensionTarget`] under `family_id`. The
+/// factory runs only after every check passes, and installing an equal module
+/// again leaves the runtime unchanged. The input itself is only inspected; the
+/// caller keeps it.
+///
+/// # Examples
+///
+/// ```rust
+/// use tenferro_ad::extension::prepare_eager_in_place_input;
+/// use tenferro_ad::{EagerRuntime, Error, Tensor};
+/// use tenferro_cpu::CpuEngine;
+///
+/// let runtime = EagerRuntime::new()?;
+/// let tracked = runtime.variable_from(Tensor::from_vec_col_major([1], vec![1.0_f64])?)?;
+/// let error = runtime
+///     .with_eager_session(&mut CpuEngine::serial(), |s| {
+///         prepare_eager_in_place_input(s, &tracked, "example.family.v1", |_| {
+///             unreachable!("a tracked input is refused before the factory runs")
+///         })
+///     })
+///     .unwrap_err();
+/// assert!(matches!(error, Error::RuntimeState { .. }));
+/// # Ok::<(), Box<dyn std::error::Error>>(())
+/// ```
 ///
 /// # Errors
 ///
-/// Returns a runtime-state error for a tracked input or inside trace capture,
-/// and the runtime's typed error when the engine cannot accept the input or
-/// the module cannot be installed.
-#[doc(hidden)]
+/// Returns [`Error::ContextMismatch`] when `input` belongs to another runtime,
+/// a runtime-state error for a tracked input or inside trace capture, and the
+/// runtime's typed error when the engine cannot accept the input, the factory
+/// fails, or the module cannot be installed.
 pub fn prepare_eager_in_place_input(
-    engine: &mut dyn ExecutionEngine,
+    session: &mut EagerSession<'_>,
     input: &EagerTensor,
     family_id: &'static str,
     module_factory: impl FnOnce(EagerExtensionTarget) -> Result<Arc<dyn ExtensionModule>>,
 ) -> Result<()> {
+    ensure_session_runtime(session, &input.ctx)?;
     if input.requires_grad || input.trace.is_some() || eager_capture_active() {
         return Err(Error::runtime_state(
             "eager in-place",
@@ -47,7 +91,7 @@ pub fn prepare_eager_in_place_input(
             "in-place execution requires an untracked value outside trace capture",
         ));
     }
-    let target = input.ctx.eager_extension_target(engine)?;
+    let target = input.ctx.eager_extension_target(session.engine())?;
     validate_eager_extension_input_signature(&input.ctx, &target, &[input.tensor_read()])?;
     let module = module_factory(target.clone())?;
     input
@@ -118,21 +162,6 @@ fn apply_eager_in_session(
         None => ctx.exec_extension_outputs_read(session.engine(), &op, &input_reads)?,
     };
     finish_eager_extension_outputs(ctx, std_op, inputs, outputs, session)
-}
-
-/// Refuse `input` when it belongs to a different eager runtime than `session`.
-///
-/// Bridge for session entries implemented outside this crate, such as the
-/// consuming in-place FFT (owner: `tenferro-fft`, exception E01), which must
-/// return [`Error::ContextMismatch`] like every other session operation.
-///
-/// # Errors
-///
-/// Returns [`Error::ContextMismatch`] when `input` was created in another
-/// runtime.
-#[doc(hidden)]
-pub fn ensure_session_owns(session: &EagerSession<'_>, input: &EagerTensor) -> Result<()> {
-    ensure_session_runtime(session, &input.ctx)
 }
 
 fn ensure_session_runtime(session: &EagerSession<'_>, ctx: &Arc<EagerRuntime>) -> Result<()> {
@@ -247,13 +276,94 @@ pub fn apply_eager_with_targeted_extension_session(
     apply_eager(engine, op, inputs)
 }
 
-/// [`apply_eager_with_targeted_extension_session`] inside an eager session.
+/// Apply `op` to eager tensors inside `session`, installing the module
+/// `module_factory` builds for the session's engine first.
+///
+/// This is the targeted execution path of an operation-family crate: the
+/// eager runtime resolves the session engine's [`EagerExtensionTarget`], checks
+/// that every input belongs to the session's runtime and is accepted by that
+/// engine, and only then calls `module_factory` and installs its module (an
+/// equal module already installed for the family and engine is kept). The op
+/// then runs on the session's engine, through a prepared executor when the
+/// module offers one, and is recorded for AD exactly like [`apply_eager`]:
+/// tracked inputs or an active trace capture record the op, untracked inputs
+/// outside capture produce untracked outputs.
+///
+/// # Examples
+///
+/// ```rust
+/// # use std::any::Any;
+/// use std::sync::Arc;
+/// use tenferro_ad::extension::{
+///     apply_eager_with_targeted_extension_in_session, EagerExtensionBackendKind,
+///     EagerExtensionTarget, ExtensionOp,
+/// };
+/// use tenferro_ad::{EagerRuntime, Error, ErrorPhase, EagerSession, EagerTensor, Tensor};
+/// use tenferro_cpu::CpuEngine;
+/// use tenferro_runtime::extension::{
+///     ExtensionAliasDeclaration, ExtensionEffectDeclaration, ExtensionShapeContext,
+/// };
+/// use tenferro_runtime::SymDim;
+/// use tenferro_tensor::DType;
+///
+/// # #[derive(Clone, Debug)]
+/// # struct IdentityExt;
+/// # impl ExtensionOp for IdentityExt {
+/// #     fn family_id(&self) -> &'static str { "example.identity.v1" }
+/// #     fn payload_hash(&self, _hasher: &mut dyn std::hash::Hasher) {}
+/// #     fn payload_eq(&self, other: &dyn ExtensionOp) -> bool {
+/// #         other.as_any().downcast_ref::<IdentityExt>().is_some()
+/// #     }
+/// #     fn clone_arc(&self) -> Arc<dyn ExtensionOp> { Arc::new(self.clone()) }
+/// #     fn as_any(&self) -> &dyn Any { self }
+/// #     fn input_count(&self) -> usize { 1 }
+/// #     fn output_count(&self) -> usize { 1 }
+/// #     fn infer_output_meta(
+/// #         &self,
+/// #         ctx: &mut ExtensionShapeContext<'_>,
+/// #     ) -> tenferro_tensor::Result<Vec<(DType, Vec<SymDim>)>> {
+/// #         Ok(vec![(ctx.input_dtype(0)?, ctx.input_shape(0)?.to_vec())])
+/// #     }
+/// #     fn semantic_effects(&self) -> ExtensionEffectDeclaration<'_> {
+/// #         ExtensionEffectDeclaration::Declared(&[])
+/// #     }
+/// #     fn semantic_aliases(&self) -> ExtensionAliasDeclaration<'_> {
+/// #         ExtensionAliasDeclaration::AllFresh
+/// #     }
+/// # }
+///
+/// let runtime = EagerRuntime::new()?;
+/// let x = runtime.constant_from(Tensor::from_vec_col_major([1], vec![2.0_f64])?)?;
+/// let mut engine = CpuEngine::serial();
+/// let error = runtime
+///     .with_eager_session(&mut engine, |session: &mut EagerSession<'_>| {
+///         let op: Arc<dyn ExtensionOp> = Arc::new(IdentityExt);
+///         apply_eager_with_targeted_extension_in_session(
+///             session,
+///             op,
+///             &[&x],
+///             |target: EagerExtensionTarget| {
+///                 assert_eq!(target.backend_kind(), EagerExtensionBackendKind::Cpu);
+///                 Err(Error::runtime_state(
+///                     "example",
+///                     ErrorPhase::Execution,
+///                     "no module built for this engine",
+///                 ))
+///             },
+///         )
+///     })
+///     .unwrap_err();
+/// assert!(error.to_string().contains("no module built"));
+/// # Ok::<(), Box<dyn std::error::Error>>(())
+/// ```
 ///
 /// # Errors
 ///
-/// As [`apply_eager_with_targeted_extension_session`], plus a context mismatch
-/// when the inputs belong to another runtime.
-#[doc(hidden)]
+/// Returns an input-count error, [`Error::ContextMismatch`] when the inputs
+/// belong to different runtimes or not to the session's runtime, an
+/// input-ingress error when the engine cannot accept an input, the factory's
+/// or the runtime's error when the module cannot be built or installed, and
+/// otherwise the extension kernel's own typed error.
 pub fn apply_eager_with_targeted_extension_in_session(
     session: &mut EagerSession<'_>,
     op: Arc<dyn ExtensionOp>,

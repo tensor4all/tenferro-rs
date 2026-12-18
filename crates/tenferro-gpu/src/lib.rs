@@ -32,7 +32,7 @@
 mod event_domain_admission;
 #[cfg(feature = "cuda")]
 mod event_retirement;
-#[cfg(any(feature = "cuda", feature = "metal"))]
+#[cfg(any(feature = "cuda", feature = "metal", feature = "rocm"))]
 pub mod gpu;
 
 // The capability tables are plain `const` data; they stay compiled without their feature so
@@ -47,6 +47,9 @@ pub mod cuda;
 #[cfg(feature = "metal")]
 pub mod metal;
 
-#[cfg(any(feature = "cuda", feature = "metal"))]
+#[cfg(feature = "rocm")]
+pub mod rocm;
+
+#[cfg(any(feature = "cuda", feature = "metal", feature = "rocm"))]
 #[allow(unused_imports)]
 use tenferro_tensor::*;

@@ -1696,6 +1696,11 @@ dependencies = [
 ]
 
 [[package]]
+name = "t4a-caching-core"
+version = "0.1.0"
+source = "git+https://github.com/tensor4all/t4a-gpu-backend?rev=d9aca53fe2ba48e97e53d4c0d07ab0312b68325a#d9aca53fe2ba48e97e53d4c0d07ab0312b68325a"
+
+[[package]]
 name = "t4a-cost"
 version = "0.1.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1840,6 +1845,25 @@ dependencies = [
  "raw-cpuid",
  "seq-macro",
  "t4a-gemm-common",
+]
+
+[[package]]
+name = "t4a-hip-runtime"
+version = "0.1.0"
+source = "git+https://github.com/tensor4all/t4a-gpu-backend?rev=d9aca53fe2ba48e97e53d4c0d07ab0312b68325a#d9aca53fe2ba48e97e53d4c0d07ab0312b68325a"
+dependencies = [
+ "t4a-caching-core",
+ "t4a-hip-sys",
+ "thiserror 2.0.21",
+]
+
+[[package]]
+name = "t4a-hip-sys"
+version = "0.1.0"
+source = "git+https://github.com/tensor4all/t4a-gpu-backend?rev=d9aca53fe2ba48e97e53d4c0d07ab0312b68325a#d9aca53fe2ba48e97e53d4c0d07ab0312b68325a"
+dependencies = [
+ "libc",
+ "thiserror 2.0.21",
 ]
 
 [[package]]
@@ -2060,7 +2084,6 @@ dependencies = [
  "tenferro-ad",
  "tenferro-cpu",
  "tenferro-gpu",
- "tenferro-internal-extension-macros",
  "tenferro-runtime",
  "tenferro-tensor",
  "thiserror 2.0.21",
@@ -2105,7 +2128,6 @@ dependencies = [
  "tenferro-ad",
  "tenferro-cpu",
  "tenferro-gpu",
- "tenferro-internal-extension-macros",
  "tenferro-runtime",
  "tenferro-tensor",
  "thiserror 2.0.21",
@@ -2124,6 +2146,7 @@ dependencies = [
  "strided-perm",
  "t4a-cuda-kernels",
  "t4a-cuda-runtime",
+ "t4a-hip-runtime",
  "t4a-metal-runtime",
  "tenferro-core-ops",
  "tenferro-cpu",
@@ -2201,8 +2224,6 @@ dependencies = [
  "tenferro-einsum",
  "tenferro-fft",
  "tenferro-gpu",
- "tenferro-internal-extension-macros",
- "tenferro-internal-ops",
  "tenferro-runtime",
  "tenferro-tensor",
  "thiserror 2.0.21",

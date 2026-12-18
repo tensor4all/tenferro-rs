@@ -237,9 +237,9 @@ checksum = "0e9c71c2167ca323c882b99918929403426e2373ea17242ff5653e0d5e1058be"
 
 [[package]]
 name = "elem-simd-math"
-version = "0.1.2"
+version = "0.1.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "65415f59a2c217e1dc0751f797d846cce75df0049faf4f456cfd26ed4138c5b1"
+checksum = "56e65152abe429db9028b2eb4338e1fa20a8e35322545d97a7615eebd58139fc"
 dependencies = [
  "fearless_simd",
 ]
@@ -1049,9 +1049,9 @@ dependencies = [
 
 [[package]]
 name = "t4a-private-gemm-x86"
-version = "0.1.31"
+version = "0.1.33"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "80bf2f1b88903eb6b3dbb138b6a49d853f60c666e06277d45afa1bda408b1af2"
+checksum = "e39b5949b98d1970156baadea3b9c58413969c0809c32fe6d55b48a8eb7c5ec0"
 dependencies = [
  "crossbeam",
  "defer",
@@ -1098,16 +1098,16 @@ dependencies = [
 
 [[package]]
 name = "tcontract-kernel"
-version = "0.18.0"
+version = "0.18.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "c463c5c46dc245613e7edf3dc1eb4164fd9fd7c0d6df64f54ed6b136c0ff5afe"
+checksum = "100368af396d5a248c070bd0cb5f40db1f6f7fab12d5055204587ef69a8e2256"
 dependencies = [
  "num-complex",
 ]
 
 [[package]]
 name = "tenferro-ad"
-version = "0.13.0"
+version = "0.14.0"
 dependencies = [
  "computegraph",
  "lru",
@@ -1125,14 +1125,15 @@ dependencies = [
 
 [[package]]
 name = "tenferro-core-ops"
-version = "0.13.0"
+version = "0.14.0"
 
 [[package]]
 name = "tenferro-cpu"
-version = "0.13.0"
+version = "0.14.0"
 dependencies = [
  "colmat",
  "cpueinsum",
+ "elem-simd-math",
  "libm",
  "lru",
  "num-complex",
@@ -1152,7 +1153,7 @@ dependencies = [
 
 [[package]]
 name = "tenferro-cpu-basic"
-version = "0.13.0"
+version = "0.14.0"
 dependencies = [
  "num-complex",
  "num-traits",
@@ -1163,7 +1164,7 @@ dependencies = [
 
 [[package]]
 name = "tenferro-cpu-fused"
-version = "0.13.0"
+version = "0.14.0"
 dependencies = [
  "num-complex",
  "num-traits",
@@ -1176,7 +1177,7 @@ dependencies = [
 
 [[package]]
 name = "tenferro-gpu"
-version = "0.13.0"
+version = "0.14.0"
 dependencies = [
  "cudarc",
  "libloading 0.8.9",
@@ -1195,7 +1196,7 @@ dependencies = [
 
 [[package]]
 name = "tenferro-internal-cpu-kernels"
-version = "0.13.0"
+version = "0.14.0"
 dependencies = [
  "num-complex",
  "num-traits",
@@ -1209,7 +1210,7 @@ dependencies = [
 
 [[package]]
 name = "tenferro-internal-extension-macros"
-version = "0.13.0"
+version = "0.14.0"
 dependencies = [
  "proc-macro2",
  "quote",
@@ -1218,7 +1219,7 @@ dependencies = [
 
 [[package]]
 name = "tenferro-internal-ops"
-version = "0.13.0"
+version = "0.14.0"
 dependencies = [
  "computegraph",
  "num-complex",
@@ -1230,7 +1231,7 @@ dependencies = [
 
 [[package]]
 name = "tenferro-runtime"
-version = "0.13.0"
+version = "0.14.0"
 dependencies = [
  "computegraph",
  "lru",
@@ -1246,7 +1247,7 @@ dependencies = [
 
 [[package]]
 name = "tenferro-tensor"
-version = "0.13.0"
+version = "0.14.0"
 dependencies = [
  "num-complex",
  "num-traits",
@@ -1258,7 +1259,7 @@ dependencies = [
 
 [[package]]
 name = "tenferro-tensor-core"
-version = "0.13.0"
+version = "0.14.0"
 dependencies = [
  "num-complex",
  "strided-view",

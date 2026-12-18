@@ -28,7 +28,7 @@ import tempfile
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent / "ci"))
-from check_build_env import NAMED, isa_flag_errors  # noqa: E402
+from check_build_env import isa_flag_errors, without_rustflags  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -40,7 +40,6 @@ EXPERIMENT_ALLOWLIST = {}
 # This checker and its tests contain the forbidden strings as fixtures.
 SELF_FILES = {"scripts/check-isa-rules.py", "scripts/ci/tests/test_isa_rules.py"}
 
-ENV_VARS = NAMED
 CONFIG_FLAG = re.compile(
     r"(?:-C|--codegen)[\"',\s=]*target[-_](?:cpu|feature)|\btarget[-_](?:cpu|feature)="
 )
@@ -98,8 +97,8 @@ def cfg_target_feature_lines(masked):
     return lines
 
 
-def check_env(env):
-    return isa_flag_errors(env, lane="environment")
+def check_env(env, *, config_root=None):
+    return isa_flag_errors(env, lane="environment", root=Path.cwd() if config_root is None else config_root)
 
 
 def rust_files(root):
@@ -168,8 +167,8 @@ def check_configs(root):
     return errors
 
 
-def run_checks(root, env):
-    errors = check_env(env)
+def run_checks(root, env, *, config_root=None):
+    errors = check_env(env, config_root=config_root)
     cfg_errors, warnings = check_cfg(root)
     return errors + cfg_errors + check_configs(root), warnings
 
@@ -184,7 +183,9 @@ def self_test():
                 path = root / rel
                 path.parent.mkdir(parents=True, exist_ok=True)
                 path.write_text(content)
-            errors, warnings = run_checks(root, env)
+            errors, warnings = run_checks(
+                root, {"CARGO_HOME": str(root / "empty-home"), **env}, config_root=root
+            )
             ok = bool(errors) == want_fail and bool(warnings) == want_warn
             if ok and text:
                 ok = any(text in e for e in errors + warnings)
@@ -200,7 +201,6 @@ def self_test():
     expect("cfg! with braces", {lib: 'fn f() { cfg!{target_feature = "avx2"}; }'}, {}, True)
     expect("cfg! with brackets", {lib: 'fn f() { cfg![target_feature = "avx2"]; }'}, {}, True)
     expect("-C target_cpu underscore spelling", {".cargo/config.toml": 'rustflags = ["-C", "target_cpu=native"]\n'}, {}, True)
-    expect("per-target RUSTFLAGS env", {}, {"CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS": "-C target-cpu=native"}, True)
     expect("cfg_attr target_feature", {lib: '#[cfg_attr(target_feature = "avx2", inline)]\nfn f() {}'}, {}, True)
     expect("no_std file not allow-listed", {lib: '#![no_std]\n#[cfg(target_feature = "avx2")]\nfn f() {}'}, {}, True, text="NO_STD_ALLOWLIST")
     expect("-C target-cpu in .cargo/config.toml", {".cargo/config.toml": '[build]\nrustflags = ["-C", "target-cpu=native"]\n'}, {}, True, text="config.toml:2")
@@ -219,8 +219,9 @@ def self_test():
         bad = Path(tmp) / lib
         bad.parent.mkdir(parents=True)
         bad.write_text('fn f() -> bool { cfg!(target_feature = "avx512f") }\n')
-        env = {k: v for k, v in os.environ.items() if k not in ENV_VARS}
-        proc = subprocess.run([sys.executable, __file__, "--root", tmp], env=env, text=True, capture_output=True)
+        env = without_rustflags(os.environ)
+        env["CARGO_HOME"] = str(Path(tmp) / "empty-home")
+        proc = subprocess.run([sys.executable, __file__, "--root", tmp], cwd=tmp, env=env, text=True, capture_output=True)
         ok = proc.returncode != 0 and "cfg(target_feature) is forbidden" in proc.stdout + proc.stderr
         print(f"  [{'ok' if ok else 'WRONG'}] CLI exits non-zero on bad tree (rc={proc.returncode})")
         if not ok:

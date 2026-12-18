@@ -14,11 +14,19 @@ use tenferro_tensor::{
 };
 
 /// The CPU linalg provider this build selected.
-fn provider() -> (&'static str, CpuEngine) {
-    (
-        tenferro_cpu::cpu_provider_id(),
-        tenferro_cpu::CpuEngine::serial(),
-    )
+fn provider() -> (String, CpuEngine) {
+    (cpu_provider_id(), tenferro_cpu::CpuEngine::serial())
+}
+
+/// The provider id the public CPU runtime registration reports.
+fn cpu_provider_id() -> String {
+    let engine = tenferro_cpu::CpuEngine::serial();
+    tenferro_cpu::runtime_engine_registration(&engine)
+        .expect("CPU runtime registration")
+        .provider_device_identity()
+        .provider_id()
+        .as_str()
+        .to_owned()
 }
 
 /// A non-symmetric matrix with distinct real eigenvalues, so the spectrum is
@@ -242,7 +250,7 @@ fn borrowed_eig_falls_back_for_batched_views_and_keeps_batch_shapes() {
             &complex_values(&borrowed),
             &complex_values(&owned),
             1.0e-9,
-            provider,
+            &provider,
         );
     };
 }

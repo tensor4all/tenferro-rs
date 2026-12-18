@@ -1406,7 +1406,7 @@ def main(argv: list[str] | None = None) -> int:
 
     try:
         # Build-time ISA rule (AGENTS.md): the shared guard, run by every CI lane too.
-        require_clean_env("release-publish.py")
+        require_clean_env("release-publish.py", root=args.release_root.resolve())
         if args.generate_script is not None:
             generate_handoff_script(
                 args.version,

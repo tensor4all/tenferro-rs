@@ -519,6 +519,108 @@ fn eager_extension_cpu_input_signature_is_accepted_before_factory() {
     assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 1);
 }
 
+/// Run the in-place admission step inside a session of `ctx` on `engine`.
+fn prepare_in(
+    ctx: &Arc<EagerRuntime>,
+    engine: &mut tenferro_cpu::CpuEngine,
+    value: &EagerTensor,
+    family: &'static str,
+    factory: impl FnOnce(EagerExtensionTarget) -> tenferro_runtime::Result<Arc<dyn ExtensionModule>>,
+) -> tenferro_runtime::Result<()> {
+    ctx.with_eager_session(engine, |session| {
+        super::prepare_eager_in_place_input(session, value, family, factory)
+    })
+}
+
+#[test]
+fn in_place_preparation_refuses_a_foreign_session_before_the_factory() {
+    let ctx = EagerRuntime::new().unwrap();
+    let foreign_ctx = EagerRuntime::new().unwrap();
+    let foreign = input(&foreign_ctx);
+    let family = BridgeProbe::one().family_id();
+    let mut engine = tenferro_cpu::CpuEngine::serial();
+    let error = prepare_in(&ctx, &mut engine, &foreign, family, |_| {
+        panic!("a foreign input must be rejected before the factory")
+    })
+    .unwrap_err();
+    assert!(matches!(error, Error::ContextMismatch { .. }), "{error}");
+    assert!(!ctx
+        .runtime()
+        .snapshot()
+        .unwrap()
+        .has_extension_engine(family, &tenferro_cpu::runtime_engine_id().unwrap()));
+}
+
+#[test]
+fn in_place_preparation_refuses_inputs_during_trace_capture() {
+    let ctx = EagerRuntime::new().unwrap();
+    let value = input(&ctx);
+    let family = BridgeProbe::one().family_id();
+    let mut engine = tenferro_cpu::CpuEngine::serial();
+    {
+        let _capture = ctx.capture_trace();
+        let error = prepare_in(&ctx, &mut engine, &value, family, |_| {
+            panic!("trace capture must be rejected before the factory")
+        })
+        .unwrap_err();
+        assert!(matches!(error, Error::RuntimeState { .. }), "{error}");
+    }
+    // Outside capture the same untracked value is admitted.
+    prepare_in(&ctx, &mut engine, &value, family, |target| {
+        Ok(BridgeModule::for_engine(target.into_engine_id()))
+    })
+    .unwrap();
+}
+
+#[test]
+fn targeted_session_entry_refuses_a_foreign_session_before_the_factory() {
+    let ctx = EagerRuntime::new().unwrap();
+    let foreign_ctx = EagerRuntime::new().unwrap();
+    let foreign = input(&foreign_ctx);
+    let error = ctx
+        .with_eager_session(&mut tenferro_cpu::CpuEngine::serial(), |session| {
+            super::apply_eager_with_targeted_extension_in_session(
+                session,
+                Arc::new(BridgeProbe::one()),
+                &[&foreign],
+                |_| panic!("a foreign input must be rejected before the factory"),
+            )
+        })
+        .unwrap_err();
+    assert!(matches!(error, Error::ContextMismatch { .. }), "{error}");
+}
+
+#[test]
+fn targeted_session_entry_records_tracked_operands_and_capture() {
+    let ctx = EagerRuntime::new().unwrap();
+    let tracked = ctx
+        .variable_from(Tensor::from_vec_col_major(vec![1], vec![2.0_f64]).unwrap())
+        .unwrap();
+    let constant = input(&ctx);
+    let apply = |inputs: &[&EagerTensor]| {
+        ctx.with_eager_session(&mut tenferro_cpu::CpuEngine::serial(), |session| {
+            super::apply_eager_with_targeted_extension_in_session(
+                session,
+                Arc::new(BridgeProbe::two()),
+                inputs,
+                |target| Ok(BridgeModule::for_engine(target.into_engine_id())),
+            )
+        })
+        .unwrap()
+    };
+    // A tracked operand records the op for AD.
+    assert!(apply(&[&tracked, &constant])[0].tracks_grad());
+    // Untracked operands outside capture stay untracked.
+    let untracked = apply(&[&constant, &constant]);
+    assert!(!untracked[0].tracks_grad());
+    assert!(untracked[0].trace.is_none());
+    // Trace capture records the op even for untracked operands.
+    let _capture = ctx.capture_trace();
+    let captured = apply(&[&constant, &constant]);
+    assert!(!captured[0].tracks_grad());
+    assert!(captured[0].trace.is_some());
+}
+
 #[test]
 fn consuming_preparation_checks_recording_and_installs_without_taking_ownership() {
     let ctx = EagerRuntime::new().unwrap();
@@ -530,7 +632,7 @@ fn consuming_preparation_checks_recording_and_installs_without_taking_ownership(
     ctx.with_eager_session(&mut engine, |_| Ok::<_, Error>(()))
         .unwrap();
     let before = ctx.runtime().epoch().unwrap();
-    let error = super::prepare_eager_in_place_input(&mut engine, &value, family, |_| {
+    let error = prepare_in(&ctx, &mut engine, &value, family, |_| {
         Err(Error::runtime_state(
             "test factory",
             ErrorPhase::Execution,
@@ -541,7 +643,7 @@ fn consuming_preparation_checks_recording_and_installs_without_taking_ownership(
     assert!(error.to_string().contains("factory failure"));
     assert_eq!(ctx.runtime().epoch().unwrap(), before);
     for _ in 0..2 {
-        super::prepare_eager_in_place_input(&mut engine, &value, family, |target| {
+        prepare_in(&ctx, &mut engine, &value, family, |target| {
             Ok(BridgeModule::for_engine(target.engine_id))
         })
         .unwrap();
@@ -557,12 +659,10 @@ fn consuming_preparation_checks_recording_and_installs_without_taking_ownership(
         .variable_from(Tensor::from_vec_col_major([1], vec![1.0_f64]).unwrap())
         .unwrap();
     let epoch = ctx.runtime().epoch().unwrap();
-    assert!(
-        super::prepare_eager_in_place_input(&mut engine, &tracked, family, |_| {
-            panic!("tracked input must be rejected before the factory")
-        })
-        .is_err()
-    );
+    assert!(prepare_in(&ctx, &mut engine, &tracked, family, |_| {
+        panic!("tracked input must be rejected before the factory")
+    })
+    .is_err());
     assert_eq!(ctx.runtime().epoch().unwrap(), epoch);
     assert!(tracked
         .runtime()

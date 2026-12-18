@@ -92,7 +92,7 @@ pub(super) fn choose(
         let packed_start = order.len();
         restore.extend(packed_start..packed_start + count);
         order.extend_from_slice(&left[start..end]);
-        order.resize(packed_start + width, left[start]);
+        order.resize(packed_start + width, vectors);
         start = end;
     }
     Some(Packing::Uniform { order, restore })
@@ -179,8 +179,9 @@ fn maps(
     right: &[usize],
     groups: usize,
     max_slots: usize,
+    vectors: usize,
 ) -> Option<(Vec<usize>, Vec<usize>)> {
-    match choose(left, right, left.len(), groups, max_slots)? {
+    match choose(left, right, vectors, groups, max_slots)? {
         Packing::Uniform { order, restore } => Some((order, restore)),
         Packing::Bucketed(_) => None,
     }

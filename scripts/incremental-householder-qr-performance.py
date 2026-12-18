@@ -703,10 +703,10 @@ def self_test() -> None:
 
 
 def main() -> int:
-    require_clean_env("incremental-householder-qr-performance.py")
+    root = Path(__file__).resolve().parents[1]
+    require_clean_env("incremental-householder-qr-performance.py", root=root)
     args = parse_args()
     backends = args.backend or list(BACKENDS)
-    root = Path(__file__).resolve().parents[1]
     if args.self_test:
         self_test()
         return 0

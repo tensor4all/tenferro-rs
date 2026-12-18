@@ -27,9 +27,11 @@ build configuration, and no `target-cpu`/`target-feature` in `RUSTFLAGS` or
 `env -u RUSTFLAGS -u CARGO_ENCODED_RUSTFLAGS`, as `colmat-rs`'s
 `scripts/run_acceptance.sh` does). `python3 scripts/check-isa-rules.py` enforces
 this in CI. Same rule, other implementations: `strided-rs`
-`scripts/check-runtime-simd-dispatch.py`, `colmat-rs#321`. A per-symbol `zmm`
-disassembly gate belongs next to the kernels, not here, since every SIMD symbol
-lives in a dependency.
+`scripts/check-runtime-simd-dispatch.py`; `colmat-rs` `scripts/check-isa-gate.sh`
+and `scripts/check-nostd-isa-refusal.sh`; `tcontract-rs`
+`scripts/check-isa-gate.sh` and `scripts/check-nostd-isa-refusal.sh`. A per-symbol
+`zmm` disassembly gate belongs next to the kernels, not here, since every SIMD
+symbol lives in a dependency.
 
 Before acting, read the latest shared tensor4all agent rules online, starting
 from `https://github.com/tensor4all/tensor4all-agent-rules/blob/main/rules/index.md`.
@@ -139,7 +141,10 @@ integer numeric/linalg gaps outside the supported add/sub/mul/div/rem,
 neg/abs/sign/pow, comparison/selection/minimum/maximum, and
 sum/product/minimum/maximum reductions, `Bool` arithmetic/reduction/linalg and
 additive-scatter gaps, and selected complex analytic or ordering operations.
-HIP/ROCm is not implemented. Outside explicit GPU tasks, check
+HIP/ROCm has the engine skeleton of #3013 slice 1 (`tenferro-gpu`'s additive `rocm`
+feature: device discovery and selection, storage, explicit transfers, synchronise, over
+`t4a-hip-runtime`); no tensor op dispatches to it yet, so the host-slice
+`tenferro_linalg` entries remain the only ROCm execution path. Outside explicit GPU tasks, check
 `docs/guides/devices-and-gpu.md` and the CUDA backend tests before
 assuming an op/dtype/backend combination is supported.
 

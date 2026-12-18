@@ -91,7 +91,7 @@ def frozen_candidate() -> str:
 
 
 def main() -> int:
-    require_clean_env("verify-storage-traversal-performance.py")
+    require_clean_env("verify-storage-traversal-performance.py", root=ROOT)
     parser = argparse.ArgumentParser()
     parser.add_argument("--baseline-obligation", required=True)
     parser.add_argument("--baseline-report", type=Path, required=True)

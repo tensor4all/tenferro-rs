@@ -430,6 +430,11 @@ jobs:
         with:
           prefix-key: v1-mpi-${{ matrix.arm.key }}
           save-if: ${{ github.ref == 'refs/heads/main' }}
+      # Jammy's system Python lacks tomllib, which the build-env guard imports.
+      - uses: actions/setup-python@v6
+        if: needs.changes.result == 'success' && needs.changes.outputs.run_mpi == 'true'
+        with:
+          python-version: '3.12'
       - name: Run the two-rank MPI profile
         if: needs.changes.result == 'success' && needs.changes.outputs.run_mpi == 'true'
         env:

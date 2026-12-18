@@ -172,6 +172,25 @@ buffer taken from the lane's pool and handed back afterwards, so the zero
 steady-state allocation promise holds only for inputs without negative strides.
 The results are bit-identical to the engine entries on the same logical matrix.
 
+## Scratch and materialization in CPU extensions
+
+Use the executor and buffer pool already borrowed from the engine; do not
+create another pool inside an operation. `with_borrowed_cpu_engine` gives the
+callback the lane's executor and buffer pool. If the engine is not a borrowed
+CPU lane, the helper returns `None` without calling the callback.
+
+`with_materialized_tensor_read` borrows an owned tensor directly. Passing a
+view instead can allocate a temporary host buffer and copy the view on the
+supplied executor. The helper returns the temporary buffer to the pool on
+success or an ordinary error. Prefer a provider that accepts strided reads
+when one is available.
+
+`ContractionWorkspaces` is separate from the buffer pool and the plan cache.
+It retains initialized contraction scratch by scalar type so repeated calls can
+reuse storage. A request can grow or allocate scratch even when the retention
+limit is zero; the limit applies after the callback, not to peak memory.
+Callbacks should not reenter the same workspace store.
+
 ## Outer Loops Around tenferro Calls
 
 Programs often loop over independent items (k-points, frequencies, samples)

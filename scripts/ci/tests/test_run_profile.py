@@ -74,6 +74,10 @@ class RunProfileTests(unittest.TestCase):
             (
                 "cargo clippy --workspace --all-targets -- -D warnings "
                 "-D clippy::missing_errors_doc -D clippy::missing_panics_doc",
+                "cargo clippy -p tenferro-gpu --features rocm --all-targets -- "
+                "-D warnings -D clippy::missing_errors_doc -D clippy::missing_panics_doc",
+                "cargo clippy -p tenferro-gpu --features cuda,rocm --all-targets -- "
+                "-D warnings -D clippy::missing_errors_doc -D clippy::missing_panics_doc",
                 "cargo clippy -p tenferro-linalg --features rocm --all-targets -- "
                 "-D warnings -D clippy::missing_errors_doc -D clippy::missing_panics_doc",
                 "cargo clippy -p tenferro-linalg --features cuda,rocm --all-targets -- "
@@ -314,12 +318,18 @@ class RunProfileTests(unittest.TestCase):
         # one that runs them, so it must select them and must stay out of the hosted `full`.
         build, run = commands_for("rocm-device")
         for command in (build, run):
-            self.assertIn("-p tenferro-linalg --features rocm --cargo-profile ci", command)
-            self.assertIn("--test rocm_fft --test rocm_contract", command)
+            self.assertIn(
+                "-p tenferro-gpu -p tenferro-linalg --features rocm --cargo-profile ci",
+                command,
+            )
+            self.assertIn(
+                "--test rocm_engine --test rocm_fft --test rocm_contract",
+                command,
+            )
         self.assertTrue(build.endswith("--no-run"))
         self.assertTrue(
             run.startswith(
-                "python3 scripts/ci/rocm_device_record.py "
+                "TENFERRO_REQUIRE_ROCM=1 python3 scripts/ci/rocm_device_record.py "
                 "--output target/rocm-device/record.json -- cargo nextest run "
             )
         )
