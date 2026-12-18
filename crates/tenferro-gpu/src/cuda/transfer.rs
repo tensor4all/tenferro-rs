@@ -13,11 +13,9 @@ use tenferro_tensor::{
 use super::runtime::CudaRuntime;
 use super::storage::CudaStorage;
 
-/// The typed tensor behind `tensor`, or a typed refusal.
+/// The typed view behind `tensor`, or the typed refusal of the shared seam helper.
 fn typed<T: TensorScalar>(tensor: &Tensor) -> crate::Result<&TypedTensor<T>> {
-    tensor
-        .as_typed::<T>()
-        .ok_or_else(|| crate::Error::runtime_state("cuda transfer", "expected a preset scalar"))
+    crate::gpu::typed_scalar::<T>("cuda transfer", tensor)
 }
 
 pub(crate) fn placement(runtime: &CudaRuntime) -> Placement {

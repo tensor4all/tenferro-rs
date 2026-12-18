@@ -12,11 +12,9 @@ use tenferro_tensor::{
 use super::runtime::RocmRuntime;
 use super::storage::{fresh_storage, RocmStorage};
 
-/// The typed tensor behind `tensor`, or a typed refusal.
+/// The typed view behind `tensor`, or the typed refusal of the shared seam helper.
 fn typed<T: TensorScalar>(tensor: &Tensor) -> crate::Result<&TypedTensor<T>> {
-    tensor
-        .as_typed::<T>()
-        .ok_or_else(|| crate::Error::runtime_state("rocm transfer", "expected a preset scalar"))
+    crate::gpu::typed_scalar::<T>("rocm transfer", tensor)
 }
 
 /// The placement of a tensor resident in `runtime`.

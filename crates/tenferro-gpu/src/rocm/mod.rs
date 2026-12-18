@@ -53,6 +53,7 @@ pub(crate) struct RocmBackend;
 
 impl crate::gpu::Backend for RocmBackend {
     type Allocation = t4a_hip_runtime::Buffer;
+    const FAMILY: &'static str = "rocm";
 }
 
 /// Whether any ROCm device is usable, probed through the HIP runtime.
