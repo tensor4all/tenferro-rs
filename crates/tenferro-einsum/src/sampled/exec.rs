@@ -494,14 +494,29 @@ fn packed_pair(
     stats: &mut ExecStats,
 ) -> tenferro_ad::Result<EagerTensor> {
     let mut observe = |first: &EagerTensor, second: &EagerTensor| {
-        // INVARIANT: peaks checked all four simultaneous sizes with this
+        // INVARIANT: peaks checked the simultaneous sizes with this
         // live count, and run_eager validated the operand shapes before use.
         let held = numel(first.shape()) + numel(second.shape());
         stats.peak_elements = stats.peak_elements.max(live + held);
     };
     let (l, r, groups) = (a.shape()[0], a.shape()[1], a.shape()[2]);
     let width = rows.order.len() / groups;
-    let packed = session.index_select(x, 1, &rows.order)?;
+    let packed = if rows.padded_elements != 0 {
+        // Pad's VJP discards the dummy column, even if its cotangent is NaN.
+        let padded = session.pad(
+            x,
+            tenferro_tensor::PadConfig {
+                edge_padding_low: vec![0, 0],
+                edge_padding_high: vec![0, 1],
+                interior_padding: vec![0, 0],
+            },
+        )?;
+        let packed = session.index_select(&padded, 1, &rows.order)?;
+        observe(&padded, &packed);
+        packed
+    } else {
+        session.index_select(x, 1, &rows.order)?
+    };
     stats.gathered_rows += rows.order.len();
     let vectors = session.reshape(&packed, [l, width, groups])?;
     observe(&packed, &vectors);

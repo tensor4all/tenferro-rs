@@ -107,6 +107,7 @@ pub(crate) struct PairStep {
 pub(super) struct PackedRows {
     pub(super) order: Vec<usize>,
     pub(super) restore: Vec<usize>,
+    pub(super) padded_elements: usize,
 }
 
 #[cfg(feature = "autodiff")]
@@ -122,6 +123,7 @@ impl PackedRows {
         // Each reshape holds both handles, even when they share storage.
         let held = u
             .checked_mul(2)?
+            .max(u.checked_add(self.padded_elements)?)
             .max(u.checked_add(v)?)
             .max(v.checked_mul(2)?)
             .max(v.checked_add(w)?);
@@ -890,8 +892,19 @@ pub(crate) fn plan(
                             ) =>
                         {
                             let max_slots = opts.max_chunk_elements / l.max(r);
-                            packing::maps(&left_rows, &right_rows, groups, max_slots)
-                                .map(|(order, restore)| PackedRows { order, restore })
+                            packing::maps(&left_rows, &right_rows, groups, max_slots, vectors)
+                                .and_then(|(order, restore)| {
+                                    let padded_elements = if order.len() > restore.len() {
+                                        l.checked_mul(vectors.checked_add(1)?)?
+                                    } else {
+                                        0
+                                    };
+                                    Some(PackedRows {
+                                        order,
+                                        restore,
+                                        padded_elements,
+                                    })
+                                })
                         }
                         _ => None,
                     };
