@@ -1182,6 +1182,98 @@ fn softmax_row_direct_and_untracked_eager_reach_kernel_and_vjp_matches_ad() {
     }
 }
 
+/// D2e(a): the composite re-masks its output, so tracked-eager AD ignores the
+/// cotangent at masked entries and agrees with the masked `SoftmaxRow` VJP,
+/// including a nonzero and an infinite `dy` at a masked entry.
+#[test]
+fn masked_softmax_ad_ignores_masked_cotangent_and_matches_row_vjp() {
+    use tenferro_tensor::TensorRead;
+
+    let shape = [3_usize, 4];
+    let x_vals = vec![
+        0.5, -1.0, 2.0, 3.0, 0.0, -2.5, 1.5, 1.5, 7.0, -0.25, 4.0, 0.125,
+    ];
+    let mask_vals = vec![
+        true, false, true, true, true, false, false, true, true, true, true, false,
+    ];
+    // Masked entries carry 5.0, +inf, NaN and -3.0; kept entries are finite.
+    let dy_vals = vec![
+        1.0,
+        5.0,
+        0.25,
+        -2.0,
+        0.75,
+        f64::INFINITY,
+        f64::NAN,
+        0.5,
+        0.125,
+        -0.25,
+        2.0,
+        -3.0,
+    ];
+    let xt = t64(&shape, x_vals);
+    let dyt = t64(&shape, dy_vals);
+    let mt = Tensor::from_vec_col_major(shape.to_vec(), mask_vals.clone()).unwrap();
+    let mut engine = tenferro_cpu::CpuEngine::serial();
+
+    for axis in [0_usize, 1] {
+        for log in [false, true] {
+            let y = engine
+                .softmax_row_read(
+                    TensorRead::from_tensor(&xt),
+                    Some(TensorRead::from_tensor(&mt)),
+                    axis,
+                    log,
+                )
+                .unwrap()
+                .unwrap();
+            let dx_kernel = engine
+                .softmax_row_vjp_read(
+                    TensorRead::from_tensor(&y),
+                    TensorRead::from_tensor(&dyt),
+                    Some(TensorRead::from_tensor(&mt)),
+                    axis,
+                    log,
+                )
+                .unwrap()
+                .unwrap();
+
+            let xe = ctx().variable_from(xt.duplicate().unwrap()).unwrap();
+            let ct = ctx().constant_from(dyt.duplicate().unwrap()).unwrap();
+            let ye = ctx()
+                .with_eager_session(&mut engine, |s| {
+                    let m = s.constant_from(mt.duplicate()?)?;
+                    if log {
+                        s.masked_log_softmax(&xe, &m, axis as isize)
+                    } else {
+                        s.masked_softmax(&xe, &m, axis as isize)
+                    }
+                })
+                .unwrap();
+            let dx_ad = data64(
+                &ctx()
+                    .with_eager_session(&mut engine, |s| {
+                        let g = s.vjp(&ye, &xe, &ct)?;
+                        s.duplicate_value(&g)
+                    })
+                    .unwrap(),
+            );
+            let what = format!("masked vjp axis={axis} log={log}");
+            assert!(dx_ad.iter().all(|g| g.is_finite()), "{what}: {dx_ad:?}");
+            for (index, &kept) in mask_vals.iter().enumerate() {
+                if !kept {
+                    assert_eq!(
+                        dx_ad[index].to_bits(),
+                        0.0_f64.to_bits(),
+                        "{what} [{index}]"
+                    );
+                }
+            }
+            assert_close(&data64(&dx_kernel), &dx_ad, 1e-13, 1e-15, &what);
+        }
+    }
+}
+
 // ---------------------------------------------------------------------------
 // layer_norm / rms_norm
 // ---------------------------------------------------------------------------
