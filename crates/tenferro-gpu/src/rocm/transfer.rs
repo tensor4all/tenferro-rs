@@ -81,40 +81,7 @@ fn upload_typed<T: TensorScalar + Send + Sync + 'static>(
 /// # }
 /// ```
 pub fn upload_tensor(runtime: &RocmRuntime, tensor: &Tensor) -> crate::Result<Tensor> {
-    match tensor.dtype() {
-        DType::F64 => Ok(Tensor::from_typed(upload_typed(
-            runtime,
-            typed::<f64>(tensor)?,
-        )?)),
-        DType::F32 => Ok(Tensor::from_typed(upload_typed(
-            runtime,
-            typed::<f32>(tensor)?,
-        )?)),
-        DType::I32 => Ok(Tensor::from_typed(upload_typed(
-            runtime,
-            typed::<i32>(tensor)?,
-        )?)),
-        DType::I64 => Ok(Tensor::from_typed(upload_typed(
-            runtime,
-            typed::<i64>(tensor)?,
-        )?)),
-        DType::C32 => Ok(Tensor::from_typed(upload_typed(
-            runtime,
-            typed::<Complex32>(tensor)?,
-        )?)),
-        DType::C64 => Ok(Tensor::from_typed(upload_typed(
-            runtime,
-            typed::<Complex64>(tensor)?,
-        )?)),
-        DType::Bool => Ok(Tensor::from_typed(upload_typed(
-            runtime,
-            typed::<bool>(tensor)?,
-        )?)),
-        DType::External(_) => Err(crate::Error::unsupported(
-            "rocm transfer",
-            format!("the transfer route does not serve {:?}", tensor.dtype()),
-        )),
-    }
+    crate::gpu::upload_by_dtype!(runtime, tensor, upload_typed, "rocm transfer")
 }
 
 /// Download a ROCm-resident tensor of `runtime` into host storage.

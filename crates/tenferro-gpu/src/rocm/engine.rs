@@ -16,7 +16,11 @@ use crate::gpu::GpuError;
 ///
 /// match RocmEngine::open(RocmDeviceId::from_ordinal(0)) {
 ///     Ok(_engine) => {}
-///     Err(RocmEngineError::Unavailable { .. } | RocmEngineError::Open(_)) => {}
+///     Err(
+///         RocmEngineError::Unavailable { .. }
+///         | RocmEngineError::Open(_)
+///         | RocmEngineError::Seam(_),
+///     ) => {}
 /// }
 /// ```
 #[derive(Debug)]
@@ -38,7 +42,9 @@ impl std::fmt::Display for RocmEngineError {
             RocmEngineError::Unavailable { detail } => {
                 write!(formatter, "no ROCm device is usable: {detail}")
             }
-            RocmEngineError::Open(error) => write!(formatter, "cannot open the ROCm engine: {error}"),
+            RocmEngineError::Open(error) => {
+                write!(formatter, "cannot open the ROCm engine: {error}")
+            }
             RocmEngineError::Seam(error) => write!(formatter, "ROCm engine failure: {error}"),
         }
     }
@@ -114,10 +120,7 @@ impl RocmEngine {
                 detail: "HIP reports no visible ROCm device".to_owned(),
             });
         }
-        if !devices
-            .iter()
-            .any(|visible| visible.id() == device)
-        {
+        if !devices.iter().any(|visible| visible.id() == device) {
             return Err(RocmEngineError::Unavailable {
                 detail: format!(
                     "ordinal {} is not among the {} visible ROCm devices",

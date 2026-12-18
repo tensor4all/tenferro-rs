@@ -80,7 +80,9 @@ impl crate::gpu::Backend for RocmBackend {
 /// assert_eq!(available, rocm_available());
 /// ```
 pub fn rocm_available() -> bool {
-    let available = rocm_devices().map(|devices| !devices.is_empty()).unwrap_or(false);
+    let available = rocm_devices()
+        .map(|devices| !devices.is_empty())
+        .unwrap_or(false);
     // The ROCm device lane sets `TENFERRO_REQUIRE_ROCM=1`: there a missing device must
     // fail the test rather than skip it, so the lane cannot report success without
     // hardware. It is a separate variable from `TENFERRO_REQUIRE_GPU` so a `cuda,rocm`

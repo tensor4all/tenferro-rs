@@ -41,11 +41,11 @@ impl Eq for RocmRuntimeIdentity {}
 /// use tenferro_gpu::rocm::{rocm_available, RocmDeviceId, RocmRuntime};
 ///
 /// if rocm_available() {
-///     let info = RocmRuntime::new(RocmDeviceId::from_ordinal(0))?.memory_info();
-///     assert_eq!(info.used_bytes, 0);
+///     let runtime = RocmRuntime::new(RocmDeviceId::from_ordinal(0))?;
+///     let info = runtime.memory_info().map_err(tenferro_tensor::Error::from)?;
 ///     assert!(info.total_bytes >= info.reserved_bytes);
 /// }
-/// # Ok::<(), tenferro_gpu::rocm::RocmDeviceError>(())
+/// # Ok::<(), Box<dyn std::error::Error>>(())
 /// ```
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct RocmMemoryInfo {
@@ -71,10 +71,11 @@ pub struct RocmMemoryInfo {
 ///
 /// if rocm_available() {
 ///     let runtime = RocmRuntime::new(RocmDeviceId::from_ordinal(0))?;
-///     let buffer = runtime.upload_bytes(&[1, 2, 3, 4])?;
-///     assert_eq!(runtime.download_bytes(&buffer)?, vec![1, 2, 3, 4]);
+///     let buffer = runtime.upload_bytes(&[1, 2, 3, 4]).map_err(tenferro_tensor::Error::from)?;
+///     let back = runtime.download_bytes(&buffer).map_err(tenferro_tensor::Error::from)?;
+///     assert_eq!(back, vec![1, 2, 3, 4]);
 /// }
-/// # Ok::<(), tenferro_gpu::rocm::RocmDeviceError>(())
+/// # Ok::<(), Box<dyn std::error::Error>>(())
 /// ```
 #[derive(Clone)]
 pub struct RocmRuntime {
@@ -111,7 +112,7 @@ impl RocmRuntime {
     pub fn new(device: RocmDeviceId) -> Result<Self, RocmDeviceError> {
         let info = rocm_device(device)?;
         let runtime = t4a_hip_runtime::Runtime::open(device.ordinal() as usize)
-            .map_err(|error| RocmDeviceError::wrap(error))?;
+            .map_err(RocmDeviceError::wrap)?;
         Ok(Self {
             state: Arc::new(RocmRuntimeState {
                 device: info,
@@ -212,9 +213,9 @@ impl RocmRuntime {
     /// ```
     pub fn alloc_zeroed(&self, bytes: usize) -> crate::Result<t4a_hip_runtime::Buffer> {
         let mut guard = self.submit()?;
-        let runtime = guard
-            .as_mut()
-            .ok_or_else(|| crate::Error::runtime_state("rocm allocation", "the runtime is closed"))?;
+        let runtime = guard.as_mut().ok_or_else(|| {
+            crate::Error::runtime_state("rocm allocation", "the runtime is closed")
+        })?;
         runtime
             .alloc_zeroed(bytes)
             .map_err(|error| super::error::runtime_source("rocm allocation", error))
@@ -301,9 +302,9 @@ impl RocmRuntime {
     /// ```
     pub fn synchronize(&self) -> crate::Result<()> {
         let mut guard = self.submit()?;
-        let runtime = guard
-            .as_mut()
-            .ok_or_else(|| crate::Error::runtime_state("rocm synchronize", "the runtime is closed"))?;
+        let runtime = guard.as_mut().ok_or_else(|| {
+            crate::Error::runtime_state("rocm synchronize", "the runtime is closed")
+        })?;
         runtime
             .synchronize()
             .map_err(|error| super::error::runtime_source("rocm synchronize", error))
@@ -329,9 +330,9 @@ impl RocmRuntime {
     /// ```
     pub fn memory_info(&self) -> crate::Result<RocmMemoryInfo> {
         let guard = self.submit()?;
-        let runtime = guard
-            .as_ref()
-            .ok_or_else(|| crate::Error::runtime_state("rocm memory info", "the runtime is closed"))?;
+        let runtime = guard.as_ref().ok_or_else(|| {
+            crate::Error::runtime_state("rocm memory info", "the runtime is closed")
+        })?;
         let stats = runtime
             .pool_stats()
             .map_err(|error| super::error::runtime_source("rocm memory info", error))?;

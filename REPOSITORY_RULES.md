@@ -462,7 +462,9 @@ constraints.
 - User-facing operation crates expose backend features as `cuda` and `webgpu`.
   A backend with no implementation keeps no placeholder feature. `tenferro-linalg` also has
   `rocm`, which carries real code (the runtime-loaded `tlinalg-gpu` ROCm provider and the run-time
-  vendor selection in `gpu_provider`) but no ROCm engine yet; `cuda` and `rocm` are additive. Do not document
+  vendor selection in `gpu_provider`), and `tenferro-gpu` has `rocm` for the engine skeleton
+  (#3013 slice 1: discovery, storage, transfers, synchronise) with no dispatched operation yet;
+  `cuda` and `rocm` are additive. Do not document
   or require a public `gpu` feature; use internal
   `cfg(any(feature = "cuda", feature = "webgpu"))` checks or internal helper
   features (in `tenferro-linalg` the vendor-selection module uses

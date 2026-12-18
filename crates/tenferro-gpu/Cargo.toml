@@ -248,6 +248,11 @@ name = "metal_engine"
 path = "tests/metal_engine.rs"
 required-features = ["metal"]
 
+[[test]]
+name = "rocm_engine"
+path = "tests/rocm_engine.rs"
+required-features = ["rocm"]
+
 [[bench]]
 name = "metal_engine"
 path = "benches/metal_engine.rs"

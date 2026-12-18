@@ -167,8 +167,8 @@ impl RocmDeviceInfo {
     /// use tenferro_gpu::rocm::{rocm_available, rocm_devices};
     ///
     /// if rocm_available() {
-    ///     let target = rocm_devices()?[0].gfx_target();
-    ///     assert!(target.as_str().starts_with("gfx"));
+    ///     let devices = rocm_devices()?;
+    ///     assert!(devices[0].gfx_target().as_str().starts_with("gfx"));
     /// }
     /// # Ok::<(), tenferro_gpu::rocm::RocmDeviceError>(())
     /// ```

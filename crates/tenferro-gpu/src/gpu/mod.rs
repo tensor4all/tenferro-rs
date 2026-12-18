@@ -257,3 +257,51 @@ impl<B: Backend> std::fmt::Debug for Buffer<B> {
             .finish_non_exhaustive()
     }
 }
+
+/// One dtype dispatch for the upload route, shared by every backend.
+///
+/// The dtype table is the same for CUDA and ROCm: each arm unwraps the typed view and
+/// hands it to the backend's `$route` function, and `External` is refused rather than
+/// guessed. `$route` and `typed` resolve in the calling module.
+macro_rules! upload_by_dtype {
+    ($runtime:expr, $tensor:expr, $route:ident, $op:literal) => {{
+        let runtime = $runtime;
+        let tensor = $tensor;
+        match tensor.dtype() {
+            DType::F64 => Ok(Tensor::from_typed($route::<f64>(
+                runtime,
+                typed::<f64>(tensor)?,
+            )?)),
+            DType::F32 => Ok(Tensor::from_typed($route::<f32>(
+                runtime,
+                typed::<f32>(tensor)?,
+            )?)),
+            DType::I32 => Ok(Tensor::from_typed($route::<i32>(
+                runtime,
+                typed::<i32>(tensor)?,
+            )?)),
+            DType::I64 => Ok(Tensor::from_typed($route::<i64>(
+                runtime,
+                typed::<i64>(tensor)?,
+            )?)),
+            DType::C32 => Ok(Tensor::from_typed($route::<Complex32>(
+                runtime,
+                typed::<Complex32>(tensor)?,
+            )?)),
+            DType::C64 => Ok(Tensor::from_typed($route::<Complex64>(
+                runtime,
+                typed::<Complex64>(tensor)?,
+            )?)),
+            DType::Bool => Ok(Tensor::from_typed($route::<bool>(
+                runtime,
+                typed::<bool>(tensor)?,
+            )?)),
+            DType::External(_) => Err(crate::Error::unsupported(
+                $op,
+                format!("the transfer route does not serve {:?}", tensor.dtype()),
+            )),
+        }
+    }};
+}
+
+pub(crate) use upload_by_dtype;
