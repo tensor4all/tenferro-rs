@@ -337,7 +337,7 @@ The rule is the one `t4a-hip-runtime` already enforces: **absent is not broken**
 
 | Situation | `rocm_available()` | `rocm_devices()` | `RocmEngine::open` | device test |
 | --- | --- | --- | --- | --- |
-| no `libamdhip64` candidate | `false` | `Ok(vec![])` | `Err(Unavailable)`, detail `HIP reports no visible ROCm device` (the runtime's soname detail is folded into `Ok(vec![])`) | skips |
+| no `libamdhip64` candidate (`libamdhip64.so.7`, then `.so.6`, under `$ROCM_PATH/lib` when `ROCM_PATH` is set and otherwise by bare soname) | `false` | `Ok(vec![])` (the runtime's `Unavailable { what, detail }` is folded into `Ok(vec![])`) | `Err(Unavailable)`, detail `HIP reports no visible ROCm device` | skips |
 | library loads, zero devices | `false` | `Ok(vec![])` | `Err(Unavailable)`, detail `HIP reports no visible ROCm device` | skips |
 | candidate exists but does not load, missing symbol, second HIP runtime mapped, empty `HSA_OVERRIDE_GFX_VERSION` | `false` | `Err(..)` with the runtime's typed reason | `Err(Open(..))` wrapping the same typed reason | **fails** |
 | `TENFERRO_REQUIRE_ROCM` set and no usable device | panics, as `gpu_available` does under `TENFERRO_REQUIRE_GPU` | | | fails |
