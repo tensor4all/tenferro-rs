@@ -424,6 +424,7 @@ fn forward_tiled<T: NormFloat>(
                 for m in mean.iter_mut() {
                     *m = *m / args.n;
                 }
+                // contraction-kernel-ok: centered sum of squares for the row variance, a per-column reduction fused into the NormRow pass, not a contraction.
                 for j in 0..n {
                     for ((s, &m), &v) in inv.iter_mut().zip(mean.iter()).zip(col(j)) {
                         let d = v - m;
@@ -431,6 +432,7 @@ fn forward_tiled<T: NormFloat>(
                     }
                 }
             } else {
+                // contraction-kernel-ok: sum of squares for the RMS norm, a per-column reduction fused into the NormRow pass, not a contraction.
                 for j in 0..n {
                     for (s, &v) in inv.iter_mut().zip(col(j)) {
                         *s = *s + v * v;
