@@ -1385,3 +1385,82 @@ fn matrix_one_and_inf_norms_handle_non_leading_axes_and_batches() {
     assert_eq!(norm(NormOrd::Inf, &mut host), vec![11.0, 15.0]);
     assert_eq!(norm(NormOrd::NegInf, &mut host), vec![3.0, 7.0]);
 }
+
+/// Fixed inputs pin the fused matrix 1/inf norm route across shapes and dtypes.
+///
+/// Both orders are `sum(|x|)` along one axis and the extreme over the other, so the expected
+/// value is computed here independently of the composite. The complex cases also pin the real
+/// result dtype the fused route keeps for a complex matrix.
+#[test]
+fn matrix_one_and_inf_norms_pin_fixed_inputs_across_shapes_and_dtypes() {
+    let mut host = CpuEngine::serial();
+    let axes = || Some([0, 1].into_iter().collect::<AxisVec>());
+
+    // `magnitudes` is column-major for `rows x cols`: max column sum is ord=1, max row sum is
+    // ord=inf.
+    let expected = |magnitudes: &[f64], rows: usize, cols: usize| {
+        let mut column_sums = vec![0.0_f64; cols];
+        let mut row_sums = vec![0.0_f64; rows];
+        for column in 0..cols {
+            for row in 0..rows {
+                let magnitude = magnitudes[row + column * rows];
+                column_sums[column] += magnitude;
+                row_sums[row] += magnitude;
+            }
+        }
+        let one = column_sums
+            .iter()
+            .copied()
+            .fold(f64::NEG_INFINITY, f64::max);
+        let inf = row_sums.iter().copied().fold(f64::NEG_INFINITY, f64::max);
+        (one, inf)
+    };
+
+    let shapes: [(usize, usize); 4] = [(2, 2), (3, 3), (2, 3), (1, 4)];
+    for (rows, cols) in shapes {
+        let len = rows * cols;
+        let real: Vec<f64> = (0..len)
+            .map(|index| (index as f64 + 1.0) * if index % 2 == 0 { 1.0 } else { -1.0 })
+            .collect();
+        let complex: Vec<Complex64> = (0..len)
+            .map(|index| {
+                Complex64::new(
+                    (index as f64 + 1.0) * if index % 2 == 0 { 1.0 } else { -1.0 },
+                    (index as f64) * 0.5,
+                )
+            })
+            .collect();
+        let real_magnitudes: Vec<f64> = real.iter().map(|value| value.abs()).collect();
+        let complex_magnitudes: Vec<f64> = complex.iter().map(|value| value.norm()).collect();
+
+        for (data, magnitudes) in [
+            (
+                Tensor::from_vec_col_major(vec![rows, cols], real.clone()).expect("real tensor"),
+                real_magnitudes,
+            ),
+            (
+                Tensor::from_vec_col_major(vec![rows, cols], complex.clone())
+                    .expect("complex tensor"),
+                complex_magnitudes,
+            ),
+        ] {
+            let (one_expect, inf_expect) = expected(&magnitudes, rows, cols);
+            for (order, expected) in [(NormOrd::P(1.0), one_expect), (NormOrd::Inf, inf_expect)] {
+                let value = data
+                    .norm_with(&NormOptions::default().ord(order).axes(axes()), &mut host)
+                    .expect("matrix norm");
+                assert_eq!(
+                    value.shape(),
+                    &[] as &[usize],
+                    "{rows}x{cols} {order:?}: shape"
+                );
+                assert_eq!(value.dtype(), DType::F64, "{rows}x{cols} {order:?}: dtype");
+                let observed = value.as_slice::<f64>().expect("f64 norm")[0];
+                assert!(
+                    (observed - expected).abs() <= 1.0e-12 * expected.max(1.0),
+                    "{rows}x{cols} {order:?}: observed {observed}, expected {expected}"
+                );
+            }
+        }
+    }
+}

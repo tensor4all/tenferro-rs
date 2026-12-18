@@ -1480,6 +1480,7 @@ gpu	tenferro-gpu	cuda::structural::tests::scale_tensor_write_refuses_a_host_view
 gpu	tenferro-gpu	cuda::structural::tests::scatter_read_refuses_a_bad_update_axis_before_allocating_or_staging
 host	tenferro-gpu	cuda::structural::tests::the_benchmark_permutations_the_tiled_transpose_addresses
 host	tenferro-gpu	cuda::structural::tests::the_element_count_checks_both_extremes
+gpu	tenferro-gpu	cuda::structural::tests::the_fused_abs_sum_is_one_launch_without_staging
 host	tenferro-gpu	cuda::structural::tests::the_tiled_geometry_addresses_every_element_the_view_names
 gpu	tenferro-gpu	cuda::structural::tests::the_zero_fill_counter_tracks_a_zeroed_allocation
 host	tenferro-gpu	cuda::structural::tests::tiled_transpose_geometry_selects_only_a_compact_pair_swap
@@ -1581,6 +1582,7 @@ gpu	tenferro-gpu::reduce_axes_layouts	a_split_axis_above_a_lower_pass_keeps_ever
 gpu	tenferro-gpu::reduce_axes_layouts	a_strided_view_matches_the_cpu
 gpu	tenferro-gpu::reduce_axes_layouts	both_axes_of_a_column_major_matrix_match_the_cpu
 gpu	tenferro-gpu::reduce_axes_layouts	every_multi_axis_choice_matches_the_cpu
+gpu	tenferro-gpu::reduce_axes_layouts	the_fused_abs_sum_pins_fixed_inputs_and_refuses_complex
 gpu	tenferro-gpu::reduce_axes_layouts	the_squared_norm_of_a_matrix_matches_the_cpu
 gpu	tenferro-gpu::seam_capability	every_claimed_entry_matches_what_the_engine_does
 gpu	tenferro-gpu::seam_capability	the_descriptor_names_this_backend_and_its_dtype_pairs

@@ -28,9 +28,17 @@ enum Op {
     Max,
     Min,
     SumSquares,
+    AbsSum,
 }
 
-const OPS: [Op; 5] = [Op::Sum, Op::Prod, Op::Max, Op::Min, Op::SumSquares];
+const OPS: [Op; 6] = [
+    Op::Sum,
+    Op::Prod,
+    Op::Max,
+    Op::Min,
+    Op::SumSquares,
+    Op::AbsSum,
+];
 
 fn cpu_reduce(op: Op, source: &Tensor, axes: &[usize]) -> tenferro_tensor::Result<Tensor> {
     let mut engine = CpuEngine::serial();
@@ -41,6 +49,7 @@ fn cpu_reduce(op: Op, source: &Tensor, axes: &[usize]) -> tenferro_tensor::Resul
         Op::Max => engine.reduce_max_read(read, axes),
         Op::Min => engine.reduce_min_read(read, axes),
         Op::SumSquares => engine.reduce_sum_squares_read(read, axes),
+        Op::AbsSum => engine.reduce_abs_sum_read(read, axes),
     }
 }
 
@@ -56,6 +65,7 @@ fn gpu_reduce(
         Op::Max => engine.reduce_max_read(read, axes),
         Op::Min => engine.reduce_min_read(read, axes),
         Op::SumSquares => engine.reduce_sum_squares_read(read, axes),
+        Op::AbsSum => engine.reduce_abs_sum_read(read, axes),
     }
 }
 
@@ -113,7 +123,7 @@ fn assert_same_fold(
         Op::Max | Op::Min => assert_eq!(observed, expected, "{op:?} over {axes:?}"),
         // Every other fold is associated differently from the CPU's serial order, so hold it to
         // the bound any association obeys: `n * u` relative to the sum of magnitudes.
-        Op::Sum | Op::Prod | Op::SumSquares => {
+        Op::Sum | Op::Prod | Op::SumSquares | Op::AbsSum => {
             let unit_roundoff = f64::EPSILON / 2.0;
             let folded = source.as_slice::<f64>().expect("f64 payload").len();
             let tolerance = folded as f64 * unit_roundoff;
@@ -384,4 +394,63 @@ fn poison_pool(engine: &CudaEngine, len: usize) {
     }
     engine.runtime().synchronize().expect("synchronize");
     drop(blocks);
+}
+
+/// The fused absolute sum pins a fixed 2x2 f32 matrix and keeps the complex fallback explicit.
+///
+/// The CUDA catalogue's `ReduceOp::AbsSum` serves only real inputs, so a complex operand must be
+/// refused with the exact `reduce_abs_sum` unsupported error the linalg composite falls back on;
+/// empty axes are the elementwise `|x|` with a real result dtype, as on the CPU.
+#[test]
+#[ignore = "requires CUDA"]
+fn the_fused_abs_sum_pins_fixed_inputs_and_refuses_complex() {
+    use num_complex::Complex64;
+
+    let Some(mut engine) = engine() else { return };
+    // Column-major 2x2: column 0 = [1, -2], column 1 = [3, -4].
+    let source = Tensor::from_vec_col_major(vec![2, 2], vec![1.0_f32, -2.0, 3.0, -4.0])
+        .expect("host tensor");
+    let hosted = upload(&engine, &source);
+
+    let columns = engine
+        .reduce_abs_sum_read(TensorRead::from_tensor(&hosted), &[0])
+        .expect("column absolute sums");
+    let columns = download_tensor(engine.runtime(), &columns).expect("download");
+    assert_eq!(columns.as_slice::<f32>().expect("f32 result"), &[3.0, 7.0]);
+
+    let rows = engine
+        .reduce_abs_sum_read(TensorRead::from_tensor(&hosted), &[1])
+        .expect("row absolute sums");
+    let rows = download_tensor(engine.runtime(), &rows).expect("download");
+    assert_eq!(rows.as_slice::<f32>().expect("f32 result"), &[4.0, 6.0]);
+
+    // Complex inputs are refused at the hook, which selects the caller's abs_read + reduce_sum
+    // fallback; the error op is the hook's name, not the fallback's.
+    let complex = Tensor::from_vec_col_major(
+        vec![2],
+        vec![Complex64::new(3.0, -4.0), Complex64::new(0.0, 2.0)],
+    )
+    .expect("complex host tensor");
+    let hosted_complex = upload(&engine, &complex);
+    let refused = engine
+        .reduce_abs_sum_read(TensorRead::from_tensor(&hosted_complex), &[0])
+        .expect_err("a complex fused absolute sum is not in the catalogue");
+    assert!(
+        matches!(
+            refused,
+            tenferro_tensor::Error::Unsupported {
+                op: "reduce_abs_sum",
+                ..
+            }
+        ),
+        "unexpected refusal: {refused:?}"
+    );
+
+    // Empty axes are the elementwise absolute value, with a real dtype for a complex input.
+    let modulus = engine
+        .reduce_abs_sum_read(TensorRead::from_tensor(&hosted_complex), &[])
+        .expect("elementwise absolute value");
+    let modulus = download_tensor(engine.runtime(), &modulus).expect("download");
+    assert_eq!(modulus.dtype(), tenferro_tensor::DType::F64);
+    assert_eq!(modulus.as_slice::<f64>().expect("f64 result"), &[5.0, 2.0]);
 }

@@ -2979,8 +2979,9 @@ impl CudaEngine {
         let mut shape = source.shape().to_vec();
         let mut owned: Option<Tensor> = None;
         for (pass, &axis) in axes.iter().rev().enumerate() {
-            // As in the fast path: only a sum of squares changes between passes.
-            let pass_op = if pass > 0 && matches!(op, ReduceOp::SumSquares) {
+            // As in the fast path: a sum of squares or an absolute sum folds its input transform
+            // once, so later passes combine the partials with a plain sum.
+            let pass_op = if pass > 0 && matches!(op, ReduceOp::SumSquares | ReduceOp::AbsSum) {
                 reduction_op(ReduceOp::Sum)
             } else {
                 kernel_op
@@ -3947,6 +3948,7 @@ fn reduction_op(op: ReduceOp) -> t4a_cuda_kernels::ReduceOp {
         ReduceOp::Max => t4a_cuda_kernels::ReduceOp::Max,
         ReduceOp::Min => t4a_cuda_kernels::ReduceOp::Min,
         ReduceOp::SumSquares => t4a_cuda_kernels::ReduceOp::SumSquares,
+        ReduceOp::AbsSum => t4a_cuda_kernels::ReduceOp::AbsSum,
     }
 }
 
@@ -3958,6 +3960,8 @@ enum ReduceOp {
     Max,
     Min,
     SumSquares,
+    /// Sum of `|x|`; the catalogue folds the absolute value into the same pass.
+    AbsSum,
 }
 
 /// The block width every reduction launch on this engine is planned with.
@@ -4161,7 +4165,7 @@ impl CudaEngine {
         // and has none to read, so the unit is written here instead of launched.
         if let Some(&axis) = ordered.iter().find(|&&axis| shape[axis] == 0) {
             let unit = match op {
-                ReduceOp::Sum | ReduceOp::SumSquares => EmptyFoldUnit::Zero,
+                ReduceOp::Sum | ReduceOp::SumSquares | ReduceOp::AbsSum => EmptyFoldUnit::Zero,
                 ReduceOp::Prod => EmptyFoldUnit::One,
                 ReduceOp::Max | ReduceOp::Min => {
                     return Err(crate::Error::invalid_argument(
@@ -4179,6 +4183,10 @@ impl CudaEngine {
             if matches!(op, ReduceOp::SumSquares) {
                 use tenferro_tensor::TensorElementwise as _;
                 return self.mul_read(input.clone(), input);
+            }
+            if matches!(op, ReduceOp::AbsSum) {
+                use tenferro_tensor::TensorElementwise as _;
+                return self.abs_read(input);
             }
             return match &source {
                 Some(source) => self.copy_to_fresh(source, shape.clone(), name),
@@ -4228,7 +4236,7 @@ impl CudaEngine {
         for (pass, &axis) in passes.iter().enumerate() {
             // Only a sum of squares changes between passes: it folds the squares once and adds
             // them afterwards. Every other fold composes with itself.
-            let pass_op = if pass > 0 && matches!(op, ReduceOp::SumSquares) {
+            let pass_op = if pass > 0 && matches!(op, ReduceOp::SumSquares | ReduceOp::AbsSum) {
                 reduction_op(ReduceOp::Sum)
             } else {
                 kernel_op
@@ -4355,6 +4363,30 @@ impl tenferro_tensor::TensorReduction for CudaEngine {
         axes: &[usize],
     ) -> crate::Result<Tensor> {
         self.reduce_axes(input, axes, ReduceOp::SumSquares, "reduce_sum_squares_read")
+    }
+
+    fn reduce_abs_sum_read(
+        &mut self,
+        input: TensorRead<'_>,
+        axes: &[usize],
+    ) -> crate::Result<Tensor> {
+        // The catalogue's fused absolute sum serves only real inputs. A complex operand keeps the
+        // elementwise absolute value (with a real result) the caller's fallback already took before
+        // this hook existed; refusing it here is what selects that fallback.
+        match input.dtype() {
+            DType::F32 | DType::F64 => {}
+            _ => {
+                return Err(crate::Error::unsupported(
+                    "reduce_abs_sum",
+                    "the CUDA fused absolute sum serves only F32 and F64",
+                ))
+            }
+        }
+        if axes.is_empty() {
+            use tenferro_tensor::TensorElementwise as _;
+            return self.abs_read(input);
+        }
+        self.reduce_axes(input, axes, ReduceOp::AbsSum, "reduce_abs_sum_read")
     }
 }
 

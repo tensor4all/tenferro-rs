@@ -3496,3 +3496,54 @@ fn rank_26_gather_and_concatenate_read_the_merged_view() {
 
 #[path = "tests/allocating_dot_order.rs"]
 mod allocating_dot_order;
+
+/// The fused absolute sum is one launch over the caller's tensor, with no staging copy.
+///
+/// The linalg matrix 1/inf norms route through this hook (#3158): before it, the composite took an
+/// elementwise `abs` into a fresh n² tensor and then a separate sum. The launch counter and the
+/// engine's staged-read counter separate "one fused pass" from "the same values by two passes".
+#[test]
+#[ignore = "requires CUDA"]
+fn the_fused_abs_sum_is_one_launch_without_staging() {
+    use tenferro_tensor::TensorReduction as _;
+
+    let Some(mut engine) = engine() else { return };
+    // Column-major 2x3: column 0 = [1, -2], column 1 = [3, -4], column 2 = [5, -6].
+    let source = device(&engine, vec![2, 3], vec![1.0, -2.0, 3.0, -4.0, 5.0, -6.0]);
+    // Warm the translation unit and the reduction plans outside the measured call.
+    drop(
+        engine
+            .reduce_sum_read(TensorRead::from_tensor(&source), &[1])
+            .expect("warm-up sum"),
+    );
+
+    let launches_before = engine
+        .runtime()
+        .stats()
+        .expect("runtime stats")
+        .retirement
+        .launches;
+    let staged_before = engine.staged_reads();
+
+    let sums = engine
+        .reduce_abs_sum_read(TensorRead::from_tensor(&source), &[1])
+        .expect("fused absolute sums");
+    assert_eq!(read(&engine, &sums), vec![6.0, 8.0, 10.0]);
+
+    let launches = engine
+        .runtime()
+        .stats()
+        .expect("runtime stats")
+        .retirement
+        .launches;
+    assert_eq!(
+        launches - launches_before,
+        1,
+        "the fused absolute sum must fold |x| in one launch"
+    );
+    assert_eq!(
+        engine.staged_reads(),
+        staged_before,
+        "a compact owned operand is read in place, so the fused route stages nothing"
+    );
+}

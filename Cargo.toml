@@ -129,12 +129,10 @@ cudarc = { version = "0.19", default-features = false, features = ["driver", "ru
 # (tensor4all/t4a-gpu-backend#23, tenferro-rs#3065); `t4a-metal-sys` 0.1.0 comes
 # in transitively through the Metal runtime.
 t4a-cuda-runtime = { version = "=0.1.2" }
-# The kernel catalogue resolves from crates.io at an exact version: 0.5.1 is the
-# ABI 17 patch release (t4a-cuda-kernels#66, runtime axis loops in
-# gather/scatter) on top of 0.5.0, which raised the by-value rank limit to 25
-# and carries the ABI 16 tiled layout-taking elementwise entries
-# (tenferro-rs#2973).
-t4a-cuda-kernels = { version = "=0.5.1" }
+# The kernel catalogue resolves from crates.io at an exact version: 0.7.0 is the
+# ABI 19 release (t4a-cuda-kernels#85) that adds `ReduceOp::AbsSum`, the fused
+# absolute-sum fold the matrix 1/inf norms route through (tenferro-rs#3158).
+t4a-cuda-kernels = { version = "=0.7.0" }
 # The runtime-loaded cuSOLVER/cuBLAS/rocBLAS/rocSOLVER bindings that tenferro-linalg's GPU
 # paths call (tlinalg-rs#102, released as tlinalg-gpu 0.1.0, tracked in tenferro-rs#2835).
 # 0.1.1 adds the `rocm` feature (tlinalg-rs#128, tenferro-rs#2489 M3).

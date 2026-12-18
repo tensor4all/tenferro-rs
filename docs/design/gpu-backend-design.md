@@ -89,7 +89,7 @@ possibly with a different sign or payload). The engine prepares each region once
 keeps it, one slot per (activation, real dtype). Every activation (`sigmoid`, `silu`,
 `softplus`, `gelu`, `gelu_tanh`) has a region (#2971): the ones with a constant or a
 branch use the constant operands and compare/select of the fusion vocabulary
-(`t4a-cuda-kernels#44`, in the pinned 0.5.1) and follow the composite's
+(`t4a-cuda-kernels#44`, in the pinned 0.7.0) and follow the composite's
 operation order. The region is compiled with `--fmad=false`, so no `a + b * c` in the
 formula is contracted into an `fma` and the bit-identity above holds for `gelu_tanh`
 too. A dtype other than `F32`/`F64` is refused with `UnsupportedDType`.
@@ -108,16 +108,14 @@ makes them optional workspace dependencies, enabled together with `cudarc` by
 carrying the `DeviceAllocator` hook and `CachingAllocator` (`t4a-gpu-backend#22`,
 tracked in `scripts/git-pin-content-exceptions.toml` ahead of the next crates.io
 release); the kernel catalogue comes from `tensor4all/t4a-cuda-kernels` at the
-crates.io exact version `=0.5.1`. The manifests, not a copied dependency stanza
+crates.io exact version `=0.7.0`. The manifests, not a copied dependency stanza
 here, are the source of truth for these sources.
 
-`t4a-cuda-kernels` 0.5.1 (tag `t4a-cuda-kernels-v0.5.1` at `1adfce4`) is the
-ABI 17 patch release (`tensor4all/t4a-cuda-kernels#66`, replacing the `MAX_RANK`
-unroll in `gather_scatter.cu` with runtime axis loops) on top of 0.5.0
-(`876f140`). It contains the ABI 16 tiled entries from the squash-merge commit
-`93ca6d0bc5f16da23aa14e0e56d312de20c5e6db` of `tensor4all/t4a-cuda-kernels#46`,
-and #47 raises the by-value rank limit from 8 to 25. The workspace depends on
-the crates.io exact version with no `git`/`rev`.
+`t4a-cuda-kernels` 0.7.0 (`tensor4all/t4a-cuda-kernels#85` at `5a2f97a3`) is the
+ABI 19 release: it adds `ReduceOp::AbsSum`, the fused absolute-sum fold the
+matrix 1/inf norms use (`tenferro-rs#3158`), on top of the ABI 18 row-family and
+strided-fusion entries of 0.6.0. The workspace depends on the crates.io exact
+version with no `git`/`rev`.
 `scripts/git-pin-content-exceptions.toml` therefore holds no entry for it; the
 former warning-grade entry was removed in the same change.
 

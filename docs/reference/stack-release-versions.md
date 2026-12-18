@@ -19,7 +19,7 @@ manifest column means the package is transitive, with no root workspace requirem
 | `strided-traits` | `0.18.0` | `0.18.0` | `0.19.0` | CPU stack migration below |
 | `strided-view` | `0.18.0` | `0.18.0` | `0.19.0` | CPU stack migration below |
 | `t4a-cost` | — | `0.1.0` | `0.1.0` | None |
-| `t4a-cuda-kernels` | `=0.5.1` | `0.5.1` | `0.5.1` | None; the old unpublished `0.5.0` pin was tracked separately in #2973 |
+| `t4a-cuda-kernels` | `=0.7.0` | `0.7.0` | `0.5.1` | `0.7.0` (ABI 19, `ReduceOp::AbsSum`) is merged upstream but not yet on crates.io (#3158) |
 | `t4a-cuda-runtime` | `=0.1.2` | `0.1.2` | `0.1.2` | None |
 | `t4a-desc` | — | `0.1.0` | `0.1.0` | None |
 | `t4a-gemm` | — | `0.20.1` | `0.21.0` | `colmat` requires `^0.20.1` |
