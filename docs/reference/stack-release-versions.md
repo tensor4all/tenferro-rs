@@ -48,7 +48,8 @@ and `strided-perm` 0.19 releases require `threadteam` 0.7.1 or a compatible
 patch. The workspace can move these requirements together once compatible CPU
 consumer releases are available. See the
 [release exceptions](../../scripts/stack-version-exceptions.toml) for the CPU
-and GEMM holds. Unexcepted version lag (including patch lag such as
+and GEMM holds. Unexpected version lag (including patch lag such as
 `t4a-private-gemm-x86`) is a hard release failure: the checker exits 1 with
-`FAIL stack-version: stack-lag <crate> lock=X latest=Y NOT excepted`. Only lag
-listed in `scripts/stack-version-exceptions.toml` is reported as a warning.
+`FAIL stack-version: stack-lag <crate> lock=X latest=Y NOT excepted`
+(`scripts/check-stack-versions.py:171-175`). Only lag listed in
+`scripts/stack-version-exceptions.toml` is reported as a warning.
