@@ -191,7 +191,11 @@ host	tenferro-ad	extension::tests::eager_extension_targeted_install_is_atomic_un
 host	tenferro-ad	extension::tests::eager_extension_targeted_install_is_idempotent_for_fresh_modules
 host	tenferro-ad	extension::tests::eager_extension_warm_factory_errors_are_propagated_unchanged
 host	tenferro-ad	extension::tests::eager_extension_warm_same_id_invalid_module_is_ignored
+host	tenferro-ad	extension::tests::in_place_preparation_refuses_a_foreign_session_before_the_factory
+host	tenferro-ad	extension::tests::in_place_preparation_refuses_inputs_during_trace_capture
 host	tenferro-ad	extension::tests::legacy_eager_extension_bridge_keeps_arc_module_contract
+host	tenferro-ad	extension::tests::targeted_session_entry_records_tracked_operands_and_capture
+host	tenferro-ad	extension::tests::targeted_session_entry_refuses_a_foreign_session_before_the_factory
 host	tenferro-ad	semantic_extension::tests::checked_request_accessors_cover_declared_metadata_and_errors
 host	tenferro-ad	semantic_extension::tests::rule_set_registration_lookup_debug_and_validation_are_covered
 host	tenferro-ad	semantic_transform::tests::clamp_jvp_emits_only_present_tangent_masks
@@ -906,6 +910,7 @@ host	tenferro-einsum	sampled::exec::tests::grouped_pairs_equal_the_gather_and_ga
 host	tenferro-einsum	sampled::exec::tests::grouped_pairs_with_several_m_and_k_labels_equal_the_gather
 host	tenferro-einsum	sampled::exec::tests::packed_eager
 host	tenferro-einsum	sampled::exec::tests::packed_eager_fallbacks
+host	tenferro-einsum	sampled::exec::tests::packed_eager_nonfinite_vjp
 host	tenferro-einsum	sampled::exec::tests::staged_windows_equal_view_windows
 host	tenferro-einsum	sampled::jobs::tests::a_missing_chunk_head_subtraction_is_refused_before_any_write
 host	tenferro-einsum	sampled::jobs::tests::three_pairs_split_two_plus_one_at_batch_two_match_dense
@@ -1925,6 +1930,9 @@ host	tenferro-linalg	gpu::linalg::tests::eigh_route_is_recorded_in_the_solver_di
 host	tenferro-linalg	gpu::linalg::tests::eigh_single_matrices_keep_the_per_matrix_entry_points
 host	tenferro-linalg	gpu::linalg::tests::explicit_driver_overrides_dimension_policy
 host	tenferro-linalg	gpu::linalg::tests::fast_driver_extends_gesvdj_thresholds_for_real_dtypes_without_polar
+host	tenferro-linalg	gpu::linalg::tests::householder_qr::cuda_domain_metadata_check_rejects_foreign_domain_wrong_family_and_host
+host	tenferro-linalg	gpu::linalg::tests::householder_qr::forward_q_reflector_count_covers_prefix_interior_complement_empty_and_zero_rank
+host	tenferro-linalg	gpu::linalg::tests::householder_qr::householder_prefix_truncation_algebra_matches_full_product_f64_and_complex
 host	tenferro-linalg	gpu::linalg::tests::require_batched_is_satisfied_by_the_jacobi_batch_route
 host	tenferro-linalg	gpu::linalg::tests::require_batched_refuses_the_per_matrix_loop_and_names_the_capability
 gpu	tenferro-linalg	gpu::linalg::tests::xgesvdp::test_cuda_svd_xgesvdp_full_and_economy
@@ -1960,6 +1968,7 @@ host	tenferro-linalg	options::gauge::tests::raw_gauges_leave_outputs_unchanged
 host	tenferro-linalg	results::tests::every_result_struct_round_trips_through_the_positional_list
 host	tenferro-linalg	results::tests::gauge_in_place_hands_the_fields_to_the_routine_in_order
 host	tenferro-linalg	results::tests::result_structs_convert_to_the_former_tuples
+host	tenferro-linalg	tensor_ext::tests::fallback_runs_only_for_the_fused_hook_refusal
 host	tenferro-linalg	traced::tests::p_norm_rejects_zero_and_non_finite_orders
 host	tenferro-linalg::cpu_linalg_allocation	borrowed_entries_keep_their_steady_state_allocation_counts
 host	tenferro-linalg::cpu_linalg_allocation	cpu_linalg_routes_take_their_scratch_from_the_session_buffer_pool
@@ -1983,6 +1992,7 @@ host	tenferro-linalg::integration	backend_errors::cpu_values_only_decompositions
 host	tenferro-linalg::integration	backend_errors::default_svd_read_returns_explicit_backend_boundary_error
 host	tenferro-linalg::integration	backend_errors::full_piv_lu_solve_rejects_batch_mismatch_without_backend_panic
 host	tenferro-linalg::integration	backend_errors::full_piv_lu_solve_rejects_invalid_dtype_pairs_before_zero_dim_fast_path
+host	tenferro-linalg::integration	backend_errors::matrix_one_and_inf_norms_keep_abs_refusal_for_unreadable_buffers
 host	tenferro-linalg::integration	backend_errors::portable_read_into_defaults_write_what_the_allocating_entries_return
 host	tenferro-linalg::integration	backend_errors::solve_rejects_invalid_dtype_pairs_before_zero_dim_fast_path
 host	tenferro-linalg::integration	backend_errors::solve_rejects_singular_matrix
@@ -2011,6 +2021,7 @@ host	tenferro-linalg::integration	concrete_surface::eig_enforces_unit_norm_eigen
 host	tenferro-linalg::integration	concrete_surface::eigh_upper_uplo_reads_only_the_upper_triangle
 host	tenferro-linalg::integration	concrete_surface::full_piv_lu_solve_rejects_rank_deficiency_on_every_surface
 host	tenferro-linalg::integration	concrete_surface::matrix_norm_with_identity_axes_reads_the_input_in_place
+host	tenferro-linalg::integration	concrete_surface::matrix_one_and_inf_norms_handle_non_leading_axes_and_batches
 host	tenferro-linalg::integration	concrete_surface::rank_revealing_qr_handles_empty_dimensions_and_empty_batches
 host	tenferro-linalg::integration	concrete_surface::rank_revealing_qr_handles_interspersed_dependence
 host	tenferro-linalg::integration	concrete_surface::rank_revealing_qr_mixes_zero_and_nonzero_items_in_one_batch
@@ -2129,6 +2140,10 @@ gpu	tenferro-linalg::integration	gpu_linalg::cuda_matrix_two_norm_keeps_its_plac
 gpu	tenferro-linalg::integration	gpu_linalg::cuda_q_column_ranges_past_the_full_q_width_are_rejected
 gpu	tenferro-linalg::integration	gpu_linalg::cuda_traced_empty_rectangular_solve_is_rejected
 gpu	tenferro-linalg::integration	gpu_linalg::empty_square_slogdet_keeps_input_residency_check_on_cpu_and_cuda
+gpu	tenferro-linalg::integration	gpu_linalg::householder_qr::cuda_compact_householder_qr_append_keeps_all_adjoint_reflectors_and_projects_ranges
+gpu	tenferro-linalg::integration	gpu_linalg::householder_qr::cuda_compact_householder_qr_prefix_interior_complement_and_r_f64
+gpu	tenferro-linalg::integration	gpu_linalg::householder_qr::cuda_compact_householder_qr_prefix_interior_complement_and_r_generic_dtypes
+gpu	tenferro-linalg::integration	gpu_linalg::householder_qr::cuda_compact_householder_qr_rejects_foreign_engine_for_empty_and_gauged_q_columns
 gpu	tenferro-linalg::integration	gpu_linalg::svd_auto::cuda_svd_auto_default_pinv_rank_deficient_double_precision
 gpu	tenferro-linalg::integration	gpu_linalg::svd_auto::cuda_svd_auto_keeps_the_accurate_driver_across_per_dtype_boundaries
 gpu	tenferro-linalg::integration	gpu_linalg::svd_auto::cuda_svd_auto_pinv_mask_matches_gesvd_near_cutoff
@@ -2183,6 +2198,8 @@ gpu	tenferro-linalg::integration	gpu_linalg::xgesvdp::test_cuda_svd_xgesvdp_larg
 gpu	tenferro-linalg::integration	gpu_linalg::xgesvdp::test_cuda_svd_xgesvdp_rectangular_batched_and_values
 gpu	tenferro-linalg::integration	gpu_linalg::xgesvdp::test_cuda_svd_xgesvdp_traced_and_pruned
 host	tenferro-linalg::integration	gpu_linalg_source_contract::compact_householder_cuda_uses_incremental_device_native_paths
+host	tenferro-linalg::integration	gpu_linalg_source_contract::compact_householder_forward_q_truncates_reflectors_while_append_keeps_all
+host	tenferro-linalg::integration	gpu_linalg_source_contract::compact_householder_r_extracts_directly_from_packed_without_slicing
 host	tenferro-linalg::integration	gpu_linalg_source_contract::cuda_linalg_overrides_cholesky_read_with_backend_canonicalization
 host	tenferro-linalg::integration	gpu_linalg_source_contract::cuda_linalg_overrides_eig_read_with_backend_canonicalization
 host	tenferro-linalg::integration	gpu_linalg_source_contract::cuda_linalg_overrides_eigh_read_with_backend_canonicalization
@@ -2251,6 +2268,7 @@ host	tenferro-linalg::integration	linalg_internal_path_contract::eager_values_on
 host	tenferro-linalg::integration	linalg_internal_path_contract::faer_routes_hand_whole_batches_to_tlinalg
 host	tenferro-linalg::integration	linalg_internal_path_contract::linalg_ad_has_prepared_solve_rules
 host	tenferro-linalg::integration	linalg_internal_path_contract::matrix_norm_uses_singular_values_only_path
+host	tenferro-linalg::integration	linalg_internal_path_contract::matrix_one_and_inf_norms_use_fused_abs_sum_hook_with_fallback
 host	tenferro-linalg::integration	linalg_internal_path_contract::norm_fro_and_p2_norm_use_fused_backend_hook_without_generic_pow
 host	tenferro-linalg::integration	linalg_internal_path_contract::prepared_solve_transpose_rule_keeps_matrix_cotangent_path
 host	tenferro-linalg::integration	linalg_internal_path_contract::real_sum_of_squares_norm_skips_abs_materialization_before_square
