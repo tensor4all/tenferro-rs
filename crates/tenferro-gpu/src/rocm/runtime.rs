@@ -229,7 +229,9 @@ impl RocmRuntime {
     ///
     /// # Errors
     ///
-    /// As [`Self::alloc_zeroed`], plus a transfer failure.
+    /// Returns an error if the runtime lock is poisoned, the runtime is closed,
+    /// device allocation fails (including out of memory), the host-to-device copy
+    /// cannot be queued, or stream synchronisation fails.
     ///
     /// # Examples
     ///
@@ -314,7 +316,8 @@ impl RocmRuntime {
     ///
     /// # Errors
     ///
-    /// A runtime-state error when the pool counters cannot be read.
+    /// Returns a runtime-state error if the runtime lock is poisoned by an earlier
+    /// panic or the runtime is closed. Reading the pool counters does not call HIP.
     ///
     /// # Examples
     ///
