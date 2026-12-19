@@ -36,6 +36,7 @@ default = ["full"]
 
 [dependencies]
 tenferro-tensor = { path = "../tenferro-tensor", version = "0.15.0" }
+hostbuf.workspace = true
 num-complex.workspace = true
 num-traits.workspace = true
 strided-basic.workspace = true

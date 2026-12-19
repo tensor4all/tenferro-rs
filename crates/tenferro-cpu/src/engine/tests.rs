@@ -692,3 +692,49 @@ fn may_parallelize_never_skips_a_paying_width_for_any_kernel_class() {
         assert!(engine.resources.may_parallelize(class, hi));
     }
 }
+
+#[test]
+fn buffer_pool_cache_stats_forwards_hits_misses_evictions_and_clears() {
+    let mut engine = CpuEngine::serial();
+    let initial = engine.buffer_pool_cache_stats();
+    assert_eq!(
+        (
+            initial.entries,
+            initial.hits,
+            initial.misses,
+            initial.clears
+        ),
+        (0, 0, 0, 0)
+    );
+
+    let tensor =
+        tenferro_tensor::TypedTensor::<f64>::from_vec_col_major(vec![4], vec![9.0; 4]).unwrap();
+    tenferro_tensor::TensorBuffer::reclaim_buffer(&mut engine, Tensor::from_typed(tensor));
+    let stored = engine.buffer_pool_cache_stats();
+    assert_eq!(stored.entries, 1);
+    assert_eq!(stored.hits, 0);
+
+    let output = engine.uninit_output::<f64>(vec![4]).unwrap();
+    let hit = engine.buffer_pool_cache_stats();
+    assert_eq!(hit.entries, 0);
+    assert_eq!(hit.hits, 1);
+    drop(output);
+
+    let _larger = engine.uninit_output::<f64>(vec![8]).unwrap();
+    let miss = engine.buffer_pool_cache_stats();
+    assert_eq!(miss.misses, 1);
+    drop(_larger);
+
+    engine.reset_buffer_pool();
+    let cleared = engine.buffer_pool_cache_stats();
+    assert_eq!(cleared.entries, 0);
+    assert_eq!((cleared.hits, cleared.misses, cleared.clears), (1, 1, 1));
+
+    let tensor =
+        tenferro_tensor::TypedTensor::<f64>::from_vec_col_major(vec![8], vec![1.0; 8]).unwrap();
+    tenferro_tensor::TensorBuffer::reclaim_buffer(&mut engine, Tensor::from_typed(tensor));
+    engine.set_buffer_pool_limit_bytes(0);
+    let evicted = engine.buffer_pool_cache_stats();
+    assert_eq!(evicted.entries, 0);
+    assert_eq!(evicted.evictions, 1);
+}

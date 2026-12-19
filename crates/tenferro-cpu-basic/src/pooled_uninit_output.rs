@@ -1,13 +1,15 @@
 use std::alloc::Layout;
 use std::cell::Cell;
-use std::mem::{ManuallyDrop, MaybeUninit};
+use std::fmt;
+use std::mem::MaybeUninit;
 
 use strided_basic::StridedViewMut;
 use tenferro_tensor::{
-    validate::checked_shape_product, IntoShapeVec, ShapeVec, TensorRank, TypedTensor,
+    validate::checked_shape_product, IntoShapeVec, Placement, ShapeVec, StorageBuffer, TensorRank,
+    TypedTensor,
 };
 
-use crate::buffer_pool::{BufferPool, PoolScalar, UninitCheckoutToken};
+use crate::buffer_pool::{BufferPool, PoolScalar, UninitStorage};
 use crate::{Error, Result};
 
 thread_local! {
@@ -45,14 +47,14 @@ fn checked_compact_strides(shape: &[usize]) -> Result<tenferro_tensor::StrideVec
     Ok(strides)
 }
 
-#[derive(Debug)]
 /// Owns a pooled full-overwrite destination until initialization is proven.
 ///
 /// This type is public because `tenferro-cpu` is a sibling crate and must use
 /// the same canonical owner; `pub(crate)` would prevent that cross-crate
 /// ownership. Before the unsafe completion handoff, callers receive only
-/// `MaybeUninit` storage. Each checkout owns a shared pool handle, so output
-/// and scratch leases can coexist without holding a mutable pool borrow.
+/// `MaybeUninit` storage. The hostbuf lease retains only the pool return state,
+/// so outstanding destinations remain usable across threads even after the
+/// original pool shuts down.
 ///
 /// # Examples
 ///
@@ -69,12 +71,20 @@ fn checked_compact_strides(shape: &[usize]) -> Result<tenferro_tensor::StrideVec
 /// # Ok::<(), tenferro_tensor::Error>(())
 /// ```
 pub struct PooledUninitOutput<T: PoolScalar> {
-    pool: BufferPool,
     shape: ShapeVec,
     strides: tenferro_tensor::StrideVec,
-    data: Vec<std::mem::MaybeUninit<T>>,
-    checkout: Option<UninitCheckoutToken>,
+    storage: Option<UninitStorage<T>>,
     byte_len: usize,
+}
+
+impl<T: PoolScalar> fmt::Debug for PooledUninitOutput<T> {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("PooledUninitOutput")
+            .field("shape", &self.shape)
+            .field("byte_len", &self.byte_len)
+            .finish_non_exhaustive()
+    }
 }
 
 impl<T: PoolScalar> PooledUninitOutput<T> {
@@ -104,23 +114,11 @@ impl<T: PoolScalar> PooledUninitOutput<T> {
         })?;
         let byte_len = layout.size();
         let strides = checked_compact_strides(&shape)?;
-        let mut pool = pool.checkout_handle();
-        let (data, checkout) =
-            <T as crate::buffer_pool::private::Sealed>::pool_acquire_uninit_tracked(
-                &mut pool, len,
-            )?;
-        debug_assert!(match checkout {
-            UninitCheckoutToken::Fresh { actual_capacity }
-            | UninitCheckoutToken::Reused { actual_capacity } => {
-                data.capacity() == actual_capacity
-            }
-        });
+        let storage = <T as crate::buffer_pool::private::Sealed>::pool_acquire_uninit(pool, len)?;
         Ok(Self {
-            pool,
             shape,
             strides,
-            data,
-            checkout: Some(checkout),
+            storage: Some(storage),
             byte_len,
         })
     }
@@ -156,23 +154,11 @@ impl<T: PoolScalar> PooledUninitOutput<T> {
             Layout::array::<T>(len).ok().map(|layout| layout.size()),
             Some(byte_len)
         );
-        let mut pool = pool.checkout_handle();
-        let (data, checkout) =
-            <T as crate::buffer_pool::private::Sealed>::pool_acquire_uninit_tracked(
-                &mut pool, len,
-            )?;
-        debug_assert!(match checkout {
-            UninitCheckoutToken::Fresh { actual_capacity }
-            | UninitCheckoutToken::Reused { actual_capacity } => {
-                data.capacity() == actual_capacity
-            }
-        });
+        let storage = <T as crate::buffer_pool::private::Sealed>::pool_acquire_uninit(pool, len)?;
         Ok(Self {
-            pool,
             shape,
             strides,
-            data,
-            checkout: Some(checkout),
+            storage: Some(storage),
             byte_len,
         })
     }
@@ -187,9 +173,11 @@ impl<T: PoolScalar> PooledUninitOutput<T> {
     /// let mut output = PooledUninitOutput::<i32>::new(&pool, vec![1]).unwrap();
     /// output.as_uninit_slice_mut()[0].write(7);
     /// ```
-    ///
     pub fn as_uninit_slice_mut(&mut self) -> &mut [MaybeUninit<T>] {
-        self.data.as_mut_slice()
+        self.storage
+            .as_mut()
+            .expect("a live pooled output owns its storage")
+            .as_mut_slice()
     }
 
     /// Borrows the validated compact destination for typed uninitialized kernels.
@@ -210,7 +198,11 @@ impl<T: PoolScalar> PooledUninitOutput<T> {
         count_injectivity_validation();
         let shape = &self.shape;
         let strides = &self.strides;
-        let data = &mut self.data;
+        let storage = self
+            .storage
+            .as_mut()
+            .expect("a live pooled output owns its storage");
+        let data = storage.as_mut_slice();
         StridedViewMut::new(data, shape, strides, 0)
             .map_err(|err| Error::backend_source("pooled_uninit_output", err))
     }
@@ -225,23 +217,13 @@ impl<T: PoolScalar> PooledUninitOutput<T> {
     pub unsafe fn as_uninit_view_mut_unchecked(&mut self) -> StridedViewMut<'_, MaybeUninit<T>> {
         let shape = &self.shape;
         let strides = &self.strides;
-        let data = &mut self.data;
+        let storage = self
+            .storage
+            .as_mut()
+            .expect("a live pooled output owns its storage");
+        let data = storage.as_mut_slice();
         // SAFETY: caller proved compact metadata matches `data.len()`.
         unsafe { StridedViewMut::new_unchecked(data, shape, strides, 0) }
-    }
-
-    #[cfg(test)]
-    pub(crate) fn token_is_reused_with_capacity(&self, capacity: usize) -> bool {
-        matches!(self.checkout, Some(UninitCheckoutToken::Reused { actual_capacity }) if actual_capacity == capacity)
-    }
-
-    #[cfg(test)]
-    pub(crate) fn token_is_fresh(&self) -> bool {
-        matches!(
-            self.checkout,
-            Some(UninitCheckoutToken::Fresh { actual_capacity })
-                if self.data.capacity() == actual_capacity
-        )
     }
 
     /// Returns the backing bytes for erased uninitialized kernel descriptors.
@@ -255,14 +237,10 @@ impl<T: PoolScalar> PooledUninitOutput<T> {
     /// assert_eq!(output.as_uninit_bytes_mut().len(), 4);
     /// ```
     pub fn as_uninit_bytes_mut(&mut self) -> &mut [std::mem::MaybeUninit<u8>] {
-        let data = self.as_uninit_slice_mut();
-        // SAFETY: this creates only MaybeUninit byte elements over the same allocation.
-        unsafe {
-            std::slice::from_raw_parts_mut(
-                data.as_mut_ptr().cast::<std::mem::MaybeUninit<u8>>(),
-                self.byte_len,
-            )
-        }
+        self.storage
+            .as_mut()
+            .expect("a live pooled output owns its storage")
+            .as_bytes_mut()
     }
 
     /// Converts the allocation after a successful full-overwrite kernel.
@@ -300,8 +278,9 @@ impl<T: PoolScalar> PooledUninitOutput<T> {
     }
 
     /// Transfer a fully initialized output with automatic original-pool return.
-    /// The pool is retained weakly; dropping the pool first frees later outputs
-    /// normally. Dropping an output never acquires a CPU session lock.
+    /// The pool return state is retained only by the lease; dropping the pool
+    /// first frees later outputs normally. Dropping an output never acquires a
+    /// CPU session lock.
     ///
     /// # Safety
     /// Every logical element must be initialized and no kernel may retain a
@@ -309,8 +288,8 @@ impl<T: PoolScalar> PooledUninitOutput<T> {
     ///
     /// # Errors
     /// Returns [`Error::Validation`] if the output shape and initialized buffer
-    /// length disagree, or [`Error::RuntimeState`] if recycler attachment cannot
-    /// obtain the host allocation. Shape conversion failures retain their typed
+    /// length disagree, or [`Error::RuntimeState`] if the allocator cannot
+    /// construct the host buffer. Shape conversion failures retain their typed
     /// source as [`Error::BackendSource`].
     ///
     /// # Examples
@@ -335,47 +314,15 @@ impl<T: PoolScalar> PooledUninitOutput<T> {
     unsafe fn finish<R: TensorRank>(mut self) -> Result<TypedTensor<T, R>> {
         let shape = R::shape_from_vec(std::mem::take(&mut self.shape))
             .map_err(|err| Error::backend_source("pooled_uninit_output", err))?;
-        let data = std::mem::take(&mut self.data);
-        let mut data = ManuallyDrop::new(data);
-        // SAFETY: caller proves initialization and MaybeUninit<T> has identical layout.
-        let data = unsafe {
-            Vec::from_raw_parts(data.as_mut_ptr().cast::<T>(), data.len(), data.capacity())
-        };
-        // INVARIANT: only successful completion takes the checkout, and this
-        // method consumes self, so a live output always owns its token here.
-        let Some(checkout) = self.checkout.take() else {
-            unreachable!("a live pooled output owns its checkout");
-        };
-        let recycler = <T as crate::buffer_pool::private::Sealed>::pool_finish_recycled(
-            &mut self.pool,
-            checkout,
-        );
-        TypedTensor::from_vec_col_major_with_recycler(shape, data, recycler)
-    }
-}
-
-impl<T: PoolScalar> Drop for PooledUninitOutput<T> {
-    /// Returns an abandoned destination's buffer to the pool instead of freeing it.
-    ///
-    /// An output that is dropped without being finished — an operation that failed or that
-    /// deliberately abandons a destination — leaves storage that is still the pool's, so it goes
-    /// back for the next call rather than to the C allocator. `pool_release` also settles the
-    /// buffer's in-flight count.
-    fn drop(&mut self) {
-        if self.checkout.is_none() {
-            return;
-        }
-        let data = std::mem::take(&mut self.data);
-        let mut data = ManuallyDrop::new(data);
-        // SAFETY: `MaybeUninit<T>` and `T` have the same layout, so this is the same allocation
-        // with the same capacity. The elements are still uninitialized, and the pool only ever
-        // hands its storage back out as `MaybeUninit` or zero fills it before use, so no
-        // uninitialized `T` is read. Every pooled scalar is `Copy`, so the buffer has no drop
-        // glue to run over them.
-        let buf = unsafe {
-            Vec::from_raw_parts(data.as_mut_ptr().cast::<T>(), data.len(), data.capacity())
-        };
-        <T as PoolScalar>::pool_release(&mut self.pool, buf);
+        let storage = self
+            .storage
+            .take()
+            .expect("a live pooled output owns its storage");
+        // SAFETY: caller proves full initialization before this handoff, and a
+        // shape/rank failure above returned raw storage to its return target
+        // without forming a typed element.
+        let buffer = unsafe { storage.into_host_buffer() };
+        TypedTensor::from_buffer_col_major(shape, StorageBuffer::Host(buffer), Placement::default())
     }
 }
 

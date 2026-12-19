@@ -1597,7 +1597,7 @@ fn test_clone_host_tensor_read_acquires_and_recycles_from_pool() {
         ),
     ];
     for tensor in &cases {
-        let before = buffers.len();
+        let before = buffers.cache_stats();
         let copy = crate::materialize_tensor_read(
             &mut buffers,
             "clone_host_pool_test",
@@ -1607,13 +1607,26 @@ fn test_clone_host_tensor_read_acquires_and_recycles_from_pool() {
         .unwrap();
         assert_eq!(copy.dtype(), tensor.dtype());
         assert_eq!(copy.shape(), tensor.shape());
+        let during = buffers.cache_stats();
         drop(copy);
-        assert_eq!(
-            buffers.len(),
-            before + 1,
-            "cloned {:?} tensor must recycle its buffer into the pool on drop",
-            tensor.dtype()
-        );
+        let after = buffers.cache_stats();
+        if during.hits > before.hits {
+            // A compatible retained block served this dtype; its return restores
+            // the same pool entry.
+            assert_eq!(
+                after.entries,
+                before.entries,
+                "cloned {:?} tensor must recycle its reused buffer into the pool on drop",
+                tensor.dtype()
+            );
+        } else {
+            assert_eq!(
+                after.entries,
+                before.entries + 1,
+                "cloned {:?} tensor must recycle its buffer into the pool on drop",
+                tensor.dtype()
+            );
+        }
     }
 
     let empty =

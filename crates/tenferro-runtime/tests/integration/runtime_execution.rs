@@ -386,7 +386,7 @@ fn tensor_f64_values(tensor: &Tensor) -> tenferro_tensor::Result<Vec<f64>> {
         ));
     };
     match tensor.buffer() {
-        StorageBuffer::Host(values) => Ok(values.clone()),
+        StorageBuffer::Host(values) => Ok(values.as_slice().to_vec()),
         StorageBuffer::Backend(buffer) => buffer
             .map_read()
             .map(|values| values.to_vec())

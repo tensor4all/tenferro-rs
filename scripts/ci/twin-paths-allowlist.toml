@@ -266,24 +266,6 @@ reason = "Baseline when the check entered CI (#2943): twin present on main, not 
 
 [[allow]]
 kind = "body"
-left = "crates/tenferro-tensor/src/storage/group.rs::from_backend_allocation"
-right = "crates/tenferro-tensor/src/storage/group.rs::from_backend_buffer"
-reason = "Baseline when the check entered CI (#2943): twin present on main, not yet reviewed individually. Resolve and delete this entry; do not add new ones without review."
-
-[[allow]]
-kind = "body"
-left = "crates/tenferro-tensor/src/storage/group.rs::from_backend_allocation"
-right = "crates/tenferro-tensor/src/storage/group.rs::from_host_vec"
-reason = "Baseline when the check entered CI (#2943): twin present on main, not yet reviewed individually. Resolve and delete this entry; do not add new ones without review."
-
-[[allow]]
-kind = "body"
-left = "crates/tenferro-tensor/src/storage/group.rs::from_backend_buffer"
-right = "crates/tenferro-tensor/src/storage/group.rs::from_host_vec"
-reason = "Baseline when the check entered CI (#2943): twin present on main, not yet reviewed individually. Resolve and delete this entry; do not add new ones without review."
-
-[[allow]]
-kind = "body"
 left = "crates/tenferro-linalg/src/gpu/mod.rs::cholesky_read"
 right = "crates/tenferro-linalg/src/gpu/mod.rs::eig_read"
 reason = "Baseline when the check entered CI (#2943): twin present on main, not yet reviewed individually. Resolve and delete this entry; do not add new ones without review."

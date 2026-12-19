@@ -187,35 +187,25 @@ fn dtype_recovery_failure_retains_the_erased_tensor() {
 
 #[test]
 fn promotion_keeps_the_pooled_return_target() {
-    use std::sync::atomic::{AtomicUsize, Ordering};
-    use std::sync::{Arc, Weak};
-
-    #[derive(Debug)]
-    struct Count(AtomicUsize);
-    impl tenferro_tensor::HostBufferRecycler<f64> for Count {
-        fn recycle(&self, _data: Vec<f64>) {
-            self.0.fetch_add(1, Ordering::SeqCst);
-        }
-    }
-
-    let counter = Arc::new(Count(AtomicUsize::new(0)));
-    let recycler: Arc<dyn tenferro_tensor::HostBufferRecycler<f64>> = counter.clone();
-    let weak: Weak<dyn tenferro_tensor::HostBufferRecycler<f64>> = Arc::downgrade(&recycler);
-    let pooled =
-        TypedTensor::<f64>::from_vec_col_major_with_recycler(vec![2], vec![1.0, 2.0], weak)
-            .unwrap();
+    let pool = hostbuf::Pool::new(usize::MAX);
+    let mut buffer = pool.acquire_filled::<f64>(2, 0.0).unwrap();
+    buffer.as_mut_slice().copy_from_slice(&[1.0, 2.0]);
+    let pooled = TypedTensor::<f64>::from_buffer_col_major(
+        vec![2],
+        StorageBuffer::Host(buffer),
+        Placement::default(),
+    )
+    .unwrap();
 
     let host = pooled.into_host().unwrap();
+    let pointer = host.as_slice().as_ptr();
     let gpu = host.promote().unwrap();
     assert_eq!(gpu.host_data().unwrap(), &[1.0, 2.0]);
-    assert_eq!(
-        counter.0.load(Ordering::SeqCst),
-        0,
-        "nothing recycles while owned"
-    );
+    assert_eq!(gpu.host_data().unwrap().as_ptr(), pointer);
+    assert_eq!(pool.stats().idle_count(), 0, "nothing recycles while owned");
     drop(gpu);
     assert_eq!(
-        counter.0.load(Ordering::SeqCst),
+        pool.stats().idle_count(),
         1,
         "promotion must keep the pooled return target on the group root"
     );
@@ -390,4 +380,87 @@ fn into_host_carries_a_label_that_already_agrees_with_the_payload() {
         "the narrow carries the label a host payload can have"
     );
     assert_eq!(host.as_slice(), &[1.0, 2.0]);
+}
+
+#[test]
+fn whole_global_extraction_preserves_pointer_and_capacity_through_promotion() {
+    let mut values = Vec::with_capacity(8);
+    values.extend_from_slice(&[1.0_f64, 2.0]);
+    let pointer = values.as_ptr();
+    let capacity = values.capacity();
+
+    let host = TypedTensor::<f64, DynRank, Host>::from_host_vec_col_major(vec![2], values).unwrap();
+    let promoted = host.promote().unwrap().into_dynamic();
+    let (StorageBuffer::Host(buffer), layout, _placement) = promoted.into_parts().unwrap() else {
+        panic!("a promoted host owner keeps its HostBuffer");
+    };
+    assert_eq!(layout.shape(), &[2]);
+    assert_eq!(buffer.as_slice().as_ptr(), pointer);
+    let vec = buffer.into_vec();
+    assert_eq!(vec.as_ptr(), pointer);
+    assert_eq!(vec.capacity(), capacity);
+
+    let mut values = Vec::with_capacity(8);
+    values.extend_from_slice(&[3.0_f64, 4.0]);
+    let pointer = values.as_ptr();
+    let capacity = values.capacity();
+    let promoted = TypedTensor::<f64, DynRank, Host>::from_host_vec_col_major(vec![2], values)
+        .unwrap()
+        .promote()
+        .unwrap()
+        .into_dynamic();
+    let vec = promoted.into_host_vec().unwrap();
+    assert_eq!(vec, vec![3.0, 4.0]);
+    assert_eq!(vec.as_ptr(), pointer);
+    assert_eq!(vec.capacity(), capacity);
+}
+
+#[test]
+fn foreign_host_buffer_releases_once_through_promotion_and_export() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::Arc;
+    use tenferro_tensor::HostBuffer;
+
+    fn foreign(values: Vec<f64>, released: Arc<AtomicUsize>) -> HostBuffer<f64> {
+        let raw = std::mem::ManuallyDrop::new(values);
+        let pointer = raw.as_ptr() as usize;
+        let len = raw.len();
+        let capacity = raw.capacity();
+        // SAFETY: the exclusive Vec allocation stays live until release, and
+        // release runs once on any thread and frees it.
+        match unsafe {
+            HostBuffer::from_foreign(pointer as *mut f64, len, move || {
+                released.fetch_add(1, Ordering::SeqCst);
+                let _ = Vec::from_raw_parts(pointer as *mut f64, len, capacity);
+            })
+        } {
+            Ok(buffer) => buffer,
+            Err((error, _)) => panic!("valid foreign span was refused: {error}"),
+        }
+    }
+
+    let released = Arc::new(AtomicUsize::new(0));
+    let buffer = foreign(vec![1.0, 2.0], Arc::clone(&released));
+    let tensor = TypedTensor::<f64>::from_buffer_col_major(
+        vec![2],
+        StorageBuffer::Host(buffer),
+        Placement::default(),
+    )
+    .unwrap();
+    let promoted = tensor.into_host().unwrap().promote().unwrap();
+    assert_eq!(promoted.host_data().unwrap(), &[1.0, 2.0]);
+    assert_eq!(released.load(Ordering::SeqCst), 0);
+    drop(promoted);
+    assert_eq!(released.load(Ordering::SeqCst), 1);
+
+    let buffer = foreign(vec![3.0, 4.0], Arc::clone(&released));
+    let tensor = TypedTensor::<f64>::from_buffer_col_major(
+        vec![2],
+        StorageBuffer::Host(buffer),
+        Placement::default(),
+    )
+    .unwrap();
+    let exported = tensor.into_host_vec().unwrap();
+    assert_eq!(exported, vec![3.0, 4.0]);
+    assert_eq!(released.load(Ordering::SeqCst), 2);
 }
