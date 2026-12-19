@@ -1,3 +1,5 @@
+#![deny(unused_must_use)]
+
 use tenferro_ad::EagerRuntime;
 
 fn kept(ctx: &EagerRuntime) {

@@ -239,7 +239,8 @@ pub fn download_tensor(runtime: &CudaRuntime, tensor: &Tensor) -> crate::Result<
 /// detachment. A submission refused before admission
 /// ([`TransferSubmitError::Rejected`]) returns the package unchanged; a
 /// [`TransferSubmitError::Runtime`] failure consumes the package.
-/// Asynchronous completion failures are reported only by [`PendingUpload::wait`].
+/// Asynchronous completion failures are reported by [`PendingUpload::wait`] and
+/// [`PendingUpload::is_ready`].
 ///
 /// # Errors
 ///
@@ -331,13 +332,14 @@ pub fn upload_pending(
 /// runtime's retirement queue; use `drop(handle)` for intentional detachment. A
 /// submission refused before admission ([`TransferSubmitError::Rejected`]) returns the
 /// package unchanged; a [`TransferSubmitError::Runtime`] failure consumes the package.
-/// Asynchronous completion failures are reported only by [`PendingDownload::wait`].
+/// Asynchronous completion failures are reported by [`PendingDownload::wait`] and
+/// [`PendingDownload::is_ready`].
 ///
 /// # Errors
 ///
 /// [`TransferSubmitError::Rejected`] when the value is not a CUDA allocation of this
-/// runtime, belongs to another runtime, or the buffer is shorter than the payload, and
-/// [`TransferSubmitError::Runtime`] when the runtime cannot admit the copy.
+/// runtime, belongs to another runtime, or the buffer length differs from the payload
+/// size, and [`TransferSubmitError::Runtime`] when the runtime cannot admit the copy.
 #[doc(hidden)]
 pub fn download_pending(
     runtime: &CudaRuntime,

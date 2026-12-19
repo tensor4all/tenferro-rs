@@ -1,3 +1,5 @@
+#![deny(unused_must_use)]
+
 use tenferro_gpu::cuda::{
     download_pending, upload_pending, CudaRuntime, PinnedHostBuffer, SourcePublication,
 };
