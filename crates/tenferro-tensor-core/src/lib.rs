@@ -353,6 +353,13 @@ fn checked_logical_element_count(shape: &[usize]) -> Result<usize> {
     checked_product(shape)
 }
 
+#[deny(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    clippy::panic_in_result_fn,
+    clippy::indexing_slicing
+)]
 /// Return compact column-major strides for a shape.
 ///
 /// # Examples
@@ -368,13 +375,6 @@ fn checked_logical_element_count(shape: &[usize]) -> Result<usize> {
 ///
 /// Returns [`ValidationError::IntegerOverflow`] when a stride or extent
 /// cannot be represented by the metadata arithmetic.
-#[deny(
-    clippy::unwrap_used,
-    clippy::expect_used,
-    clippy::panic,
-    clippy::panic_in_result_fn,
-    clippy::indexing_slicing
-)]
 pub fn col_major_strides(shape: &[usize]) -> Result<StrideVec> {
     let mut strides = StrideVec::new();
     let mut stride = 1isize;

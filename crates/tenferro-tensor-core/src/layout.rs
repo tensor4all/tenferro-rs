@@ -403,6 +403,13 @@ impl<R: TensorRank> TensorLayout<R> {
         }
     }
 
+    #[deny(
+        clippy::unwrap_used,
+        clippy::expect_used,
+        clippy::panic,
+        clippy::panic_in_result_fn,
+        clippy::indexing_slicing
+    )]
     /// Return a metadata-only axis permutation of this layout.
     ///
     /// # Examples
@@ -423,13 +430,6 @@ impl<R: TensorRank> TensorLayout<R> {
     /// [`ValidationError::AxisOutOfBounds`], or
     /// [`ValidationError::DuplicateAxis`] when `axes` is not a permutation of
     /// the layout rank.
-    #[deny(
-        clippy::unwrap_used,
-        clippy::expect_used,
-        clippy::panic,
-        clippy::panic_in_result_fn,
-        clippy::indexing_slicing
-    )]
     pub fn transpose_view(&self, axes: impl AsRef<[usize]>) -> Result<Self> {
         let axes = axes.as_ref();
         validate_permutation(self.shape().len(), axes)?;
