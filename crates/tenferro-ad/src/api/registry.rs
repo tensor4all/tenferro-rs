@@ -224,7 +224,7 @@ api_ops! {
         }
         E15 {
             symbols: [
-                "pub fn tenferro_ad::extension::record_eager_in_session(&mut tenferro_ad::EagerSession<'_>, alloc::sync::Arc<dyn tenferro_ops::ext_op::ExtensionOp>, &[&tenferro_ad::EagerTensor], alloc::vec::Vec<tenferro_tensor::types::erased::tensor::Tensor>) -> tenferro_runtime::error::Result<alloc::vec::Vec<tenferro_ad::EagerTensor>>"
+                "pub fn tenferro_ad::extension::record_eager_in_session(&mut tenferro_ad::EagerSession<'_>, alloc::sync::Arc<dyn tenferro_ops::ext_op::ExtensionOp>, &[&tenferro_ad::EagerTensor], alloc::vec::Vec<tenferro_tensor::types::Tensor>) -> tenferro_runtime::error::Result<alloc::vec::Vec<tenferro_ad::EagerTensor>>"
             ];
             scope: "recording an extension op from outputs the caller already computed in its eager session";
             category: "eager boundary | extension authoring";
