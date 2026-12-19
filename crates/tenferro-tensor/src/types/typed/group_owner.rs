@@ -1,6 +1,6 @@
 //! Allocation-group owner support for `TypedTensor`.
 
-use crate::memory::{Placement, PreparedDeviceAccess, StorageBuffer};
+use crate::memory::{HostBuffer, Placement, PreparedDeviceAccess, StorageBuffer};
 use crate::storage::{AllocationGroup, DescriptorSlot, GroupError, GroupReadView, GroupWriteView};
 use crate::types::{HostData, OwnedTensorGroup, TensorScalar};
 use std::fmt::Debug;
@@ -13,49 +13,44 @@ impl<T> std::fmt::Debug for HostData<T> {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         formatter
             .debug_struct("HostData")
-            .field("pooled", &self.recycler.is_some())
+            .field("len", &self.as_slice().len())
             .finish_non_exhaustive()
     }
 }
 
 impl<T> HostData<T> {
     pub(in crate::types) fn new(data: Vec<T>) -> Self {
+        Self::from_buffer(data.into())
+    }
+
+    pub(in crate::types) fn from_buffer(data: HostBuffer<T>) -> Self {
         Self {
             buffer: StorageBuffer::Host(data),
-            recycler: None,
         }
     }
 
-    pub(in crate::types) fn into_vec(mut self) -> Vec<T> {
-        self.recycler = None;
-        match std::mem::replace(&mut self.buffer, StorageBuffer::Host(Vec::new())) {
+    pub(in crate::types) fn into_buffer(self) -> HostBuffer<T> {
+        match self.buffer {
             StorageBuffer::Host(data) => data,
             StorageBuffer::Backend(_) => unreachable!("plain host storage is host-owned"),
         }
     }
 
+    pub(in crate::types) fn into_vec(self) -> Vec<T> {
+        self.into_buffer().into_vec()
+    }
+
     pub(in crate::types) fn as_slice(&self) -> &[T] {
         match &self.buffer {
-            StorageBuffer::Host(data) => data,
+            StorageBuffer::Host(data) => data.as_slice(),
             StorageBuffer::Backend(_) => unreachable!("plain host storage is host-owned"),
         }
     }
 
     pub(in crate::types) fn as_mut_slice(&mut self) -> &mut [T] {
         match &mut self.buffer {
-            StorageBuffer::Host(data) => data,
+            StorageBuffer::Host(data) => data.as_mut_slice(),
             StorageBuffer::Backend(_) => unreachable!("plain host storage is host-owned"),
-        }
-    }
-}
-
-impl<T> Drop for HostData<T> {
-    fn drop(&mut self) {
-        let Some(recycler) = self.recycler.take().and_then(|weak| weak.upgrade()) else {
-            return;
-        };
-        if let StorageBuffer::Host(data) = &mut self.buffer {
-            recycler.recycle(std::mem::take(data));
         }
     }
 }
@@ -70,15 +65,15 @@ impl<R: TensorRank> Debug for OwnedTensorGroup<R> {
 }
 
 impl<R: TensorRank> OwnedTensorGroup<R> {
-    pub(in crate::types) fn from_host_vec<T: TensorScalar>(
+    pub(in crate::types) fn from_host_buffer<T: TensorScalar>(
         shape: R::Shape,
-        data: Vec<T>,
+        data: HostBuffer<T>,
     ) -> crate::Result<Self> {
-        let (group, slot) = AllocationGroup::from_host_vec::<T, R>(shape, data)
-            .map_err(|error| group_error("TypedTensor::from_host_vec", error))?;
+        let (group, slot) = AllocationGroup::from_host_buffer::<T, R>(shape, data)
+            .map_err(|error| group_error("TypedTensor::from_host_buffer", error))?;
         let allocation_index = group
             .allocation_index(slot)
-            .map_err(|error| group_error("TypedTensor::from_host_vec", error))?;
+            .map_err(|error| group_error("TypedTensor::from_host_buffer", error))?;
         let (host_ptr, host_byte_len) = host_metadata::<T>(&group, slot);
         Ok(Self {
             group,
@@ -218,18 +213,16 @@ impl<R: TensorRank> OwnedTensorGroup<R> {
         self.group.backend_buffer_mut::<T>(self.slot)
     }
 
-    // INVARIANT: the failure carrier must return the unchanged group owner, so
-    // the wide `(Self, Error)` pair is deliberate rather than a boxing bug.
     #[allow(clippy::result_large_err)]
-    pub(in crate::types) fn into_host_vec<T: 'static>(
+    pub(in crate::types) fn into_host_buffer<T: 'static>(
         self,
-    ) -> std::result::Result<Vec<T>, (Self, crate::Error)> {
+    ) -> std::result::Result<HostBuffer<T>, (Self, crate::Error)> {
         if self.backend_buffer::<T>().is_some() {
             return Err((
                 self,
                 crate::Error::runtime_state(
-                    "TypedTensor::into_host_vec",
-                    "backend buffers cannot be exported as host Vec; download the tensor first",
+                    "TypedTensor::into_host_buffer",
+                    "backend buffers cannot be exported as a host buffer; download the tensor first",
                 ),
             ));
         }
@@ -241,7 +234,7 @@ impl<R: TensorRank> OwnedTensorGroup<R> {
             host_byte_len,
             ..
         } = self;
-        match group.into_host_vec::<T>(slot) {
+        match group.into_host_buffer::<T>(slot) {
             Ok(data) => Ok(data),
             Err((group, error)) => Err((
                 OwnedTensorGroup {
@@ -252,7 +245,7 @@ impl<R: TensorRank> OwnedTensorGroup<R> {
                     host_byte_len,
                     _rank: PhantomData,
                 },
-                crate::Error::runtime_state("TypedTensor::into_host_vec", error),
+                crate::Error::runtime_state("TypedTensor::into_host_buffer", error),
             )),
         }
     }

@@ -337,7 +337,6 @@ tenferro_tensor::storage::prepared::ProviderWriteMapping
 tenferro_tensor::storage::prepared::ProviderWriteMapping::from_guard
 tenferro_tensor::storage::prepared::ProviderWriteMapping::from_slice
 tenferro_tensor::storage::root::BackendAllocation
-tenferro_tensor::storage::root::HostBufferRecycler
 tenferro_tensor::storage::root::ProviderCapabilities
 tenferro_tensor::storage::root::ProviderCapabilities::host
 tenferro_tensor::storage::root::ProviderCapabilities::host_access
@@ -369,7 +368,6 @@ tenferro_tensor::types::typed::construct::TypedTensor::backend_buffer
 tenferro_tensor::types::typed::construct::TypedTensor::backend_buffer_mut
 tenferro_tensor::types::typed::construct::TypedTensor::backend_family
 tenferro_tensor::types::typed::construct::TypedTensor::from_backend_allocation
-tenferro_tensor::types::typed::construct::TypedTensor::from_vec_col_major_with_recycler
 tenferro_tensor::types::typed::construct::TypedTensor::prepare_device_read
 tenferro_tensor::types::typed::construct::TypedTensor::prepare_device_write
 tenferro_tensor::types::typed::construct::TypedTensor::with_host_read
@@ -387,5 +385,5 @@ tenferro_tensor::types::typed::view_ref::TypedTensorView::prepare_device_read
 tenferro_tensor::types::typed::view_ref::TypedTensorView::relayout
 tenferro_tensor::types::typed::view_ref::TypedTensorView::shared_backend_storage
 tenferro_tensor::types::typed::view_ref::TypedTensorView::with_host_read
-tenferro_tensor::use:storage::{AccessError,AllocationKey,BackendAllocation,HostBufferRecycler,ProviderCapabilities,ProviderKind,ProviderReadMapping,ProviderWriteMapping,RootBoundSpan,RootResourceExtent,RootResourceId,SpanValidationError,}
+tenferro_tensor::use:storage::{AccessError,AllocationKey,BackendAllocation,ProviderCapabilities,ProviderKind,ProviderReadMapping,ProviderWriteMapping,RootBoundSpan,RootResourceExtent,RootResourceId,SpanValidationError,}
 tenferro_tensor_core::layout::TensorLayout::from_stored_compact_col_major

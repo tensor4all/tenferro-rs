@@ -11,6 +11,7 @@ manifest column means the package is transitive, with no root workspace requirem
 | `colmat-traits` | — | `0.26.0` | `0.26.0` | None |
 | `computegraph` | `0.1.0` | `0.1.0` | `0.1.0` | None |
 | `cpueinsum` | `0.20.0` | `0.20.0` | `0.20.0` | None |
+| `hostbuf` | `0.1` | `0.1.0` | `0.1.0` | None; public re-export as `tenferro_tensor::HostBuffer`, so a breaking 0.2 release needs a tenferro minor bump (#3204) |
 | `strided-basic` | `0.18.0` | `0.18.0` | `0.19.0` | CPU stack migration below |
 | `strided-fused` | `0.18.0` | `0.18.0` | `0.19.0` | CPU stack migration below |
 | `strided-kernel` | `0.18.0` | `0.18.0` | `0.19.0` | CPU stack migration below |

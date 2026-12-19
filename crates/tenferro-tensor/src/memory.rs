@@ -752,6 +752,8 @@ impl<T: Send + Sync + 'static> BackendStorage<T> for BackendStorageHandle<T> {
     }
 }
 
+pub use hostbuf::Buffer as HostBuffer;
+
 /// Tensor storage.
 ///
 /// # Examples
@@ -759,12 +761,23 @@ impl<T: Send + Sync + 'static> BackendStorage<T> for BackendStorageHandle<T> {
 /// ```rust
 /// use tenferro_tensor::StorageBuffer;
 ///
-/// let host = StorageBuffer::Host(vec![1.0_f64, 2.0]);
+/// let host = StorageBuffer::Host(vec![1.0_f64, 2.0].into());
 /// ```
-#[derive(Debug)]
 pub enum StorageBuffer<T> {
-    Host(Vec<T>),
+    Host(HostBuffer<T>),
     Backend(Box<dyn BackendStorage<T>>),
+}
+
+impl<T: Debug> Debug for StorageBuffer<T> {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Host(data) => formatter
+                .debug_tuple("Host")
+                .field(&data.as_slice())
+                .finish(),
+            Self::Backend(buffer) => formatter.debug_tuple("Backend").field(buffer).finish(),
+        }
+    }
 }
 
 impl<T: 'static> StorageBuffer<T> {
@@ -775,7 +788,7 @@ impl<T: 'static> StorageBuffer<T> {
     /// ```rust
     /// use tenferro_tensor::StorageBuffer;
     ///
-    /// assert_eq!(StorageBuffer::Host(vec![1_i32, 2]).len(), 2);
+    /// assert_eq!(StorageBuffer::Host(vec![1_i32, 2].into()).len(), 2);
     /// ```
     pub fn len(&self) -> usize {
         match self {
@@ -791,7 +804,7 @@ impl<T: 'static> StorageBuffer<T> {
     /// ```rust
     /// use tenferro_tensor::StorageBuffer;
     ///
-    /// assert!(StorageBuffer::<i32>::Host(Vec::new()).is_empty());
+    /// assert!(StorageBuffer::<i32>::Host(Vec::new().into()).is_empty());
     /// ```
     pub fn is_empty(&self) -> bool {
         self.len() == 0
@@ -804,7 +817,7 @@ impl<T: 'static> StorageBuffer<T> {
     /// ```rust
     /// use tenferro_tensor::StorageBuffer;
     ///
-    /// assert!(!StorageBuffer::Host(vec![1_i32]).is_backend());
+    /// assert!(!StorageBuffer::Host(vec![1_i32].into()).is_backend());
     /// ```
     pub fn is_backend(&self) -> bool {
         matches!(self, Self::Backend(_))

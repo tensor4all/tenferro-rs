@@ -7,29 +7,39 @@ for evidence and verification status.
 
 ## Ownership and reclamation
 
-Reuse the existing CPU BufferPool and its retention limits, clearing and stats.
-Separate its short pool-state lock from CPU execution admission and the engine
-resource lock. Acquiring or returning a vector holds only the short state lock;
-never hold that lock while invoking a numerical kernel, returning a tensor,
-or destroying a tensor with a recycler. Do not introduce a second pool or a
-queue of indefinitely retained buffers.
+Reuse the existing CPU BufferPool and its retention limits, clearing and stats,
+now backed by one `hostbuf::Pool` per owner. Separate its short bookkeeping lock
+from CPU execution admission and the engine resource lock. Acquiring or
+returning storage holds only the short bookkeeping lock; never hold that lock
+while invoking a numerical kernel, returning a tensor, or running a foreign
+release callback. Do not introduce a second pool or a queue of indefinitely
+retained buffers.
 
-A completed pooled host allocation carries a weak typed reference to its
-original recycler. The host allocation remains the sole owner of the vector.
-Its final destruction transfers the vector back to the original pool if that
-pool still exists, otherwise normal destruction frees it. The weak reference
-must not prolong backend lifetime or create a cycle. AD containers, views and
-capture keep the existing ownership/borrow semantics: recycling is a consequence
-of final root destruction, not eager-handle count or a separate liveness table.
+`tenferro_tensor::StorageBuffer::Host` carries `hostbuf::Buffer<T>`, re-exported
+as `tenferro_tensor::HostBuffer`. That one owner is a fixed-length Global, Pool
+or Foreign handle: Global preserves the original `Vec`, Pool keeps only the
+return state of its original pool, and Foreign owns one producer release action.
+The handle moves unchanged through plain host and Dynamic storage, promotion,
+descriptor extraction and final root drop, with no weak recycler or secondary
+weak slot. A Foreign release runs once on final drop, including after promotion
+or Vec export. AD containers, views and capture keep the existing
+ownership/borrow semantics: pool return is a consequence of final root
+destruction, not eager-handle count or a separate liveness table.
 
-Explicit extraction to Vec transfers responsibility to the caller and disarms
-the recycler. Explicit reclaim must not return the same allocation twice.
-Partial uninitialized outputs remain MaybeUninit until successful full overwrite;
-errors and unwind must not expose uninitialized scalar values. Automatic return
-must not trigger the legacy loan's replacement allocation for a live output.
-Pool bounds and clear/stat operations apply to the one shared retained state.
-Changing this boundary requires tests for drop during execution, backend-first
-drop, live aliases/AD records, explicit extraction, limits and clearing.
+Whole compact `into_parts` moves the original HostBuffer without conversion.
+Whole Global Vec extraction preserves pointer and capacity; whole Pool extraction
+to Vec transfers the block only for an exact deallocation layout and otherwise
+copies the initialized prefix and returns the block; Foreign always copies and
+releases once. Compact subranges export only rebased logical values. Explicit
+reclaim donates eligible Global buffers, returns a Pool lease to its original
+owner and releases Foreign normally, without copying or returning twice.
+Partial uninitialized outputs use the hostbuf uninitialized lease; errors and
+unwind return raw storage without exposing uninitialized scalar values.
+Outstanding owners remain usable across threads and release directly after the
+pool shuts down. Pool bounds, clear and cumulative hit/miss/eviction/clear
+counters apply to the one shared retained state. Changing this boundary requires
+tests for drop during execution, backend-first drop, live aliases/AD records,
+explicit extraction, limits and clearing.
 
 ## FFT execution
 
@@ -44,7 +54,7 @@ permits uninitialized output, so treating its storage as an initialized mutable
 slice is invalid. The current implementation preserves this provider boundary
 with pooled staging and a single copy, while sharing the parallel lane kernel.
 Removing that copy requires a separately specified provider-owned uninitialized
-write/completion capability; the host recycler alone cannot supply it. Direct
+write/completion capability; the host buffer owner alone cannot supply it. Direct
 managed writes, synchronization and Apple hardware validation are separate
 future work, not prerequisites or performance claims of this PR.
 

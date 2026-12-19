@@ -190,7 +190,7 @@ pub fn download_tensor(runtime: &RocmRuntime, tensor: &Tensor) -> crate::Result<
         }));
         TypedTensor::from_buffer_col_major(
             typed.shape().to_vec(),
-            StorageBuffer::Host(values),
+            StorageBuffer::Host(values.into()),
             Placement::default(),
         )
     }

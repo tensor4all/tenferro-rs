@@ -75,9 +75,14 @@ where
     T: PoolScalar + Clone + 'static,
 {
     let shape = shape.into_shape_vec();
-    let element_count =
-        tenferro_tensor::validate::checked_shape_product("dot_general", "output", &shape)?;
-    TypedTensor::from_vec_col_major(shape, T::pool_acquire_zeroed(buffers, element_count))
+    tenferro_tensor::validate::checked_shape_product("dot_general", "output", &shape)?;
+    let mut output = crate::PooledUninitOutput::<T>::new(buffers, shape)?;
+    output
+        .as_uninit_slice_mut()
+        .fill(std::mem::MaybeUninit::new(T::pool_zero()));
+    // SAFETY: the fill above writes a valid zero value to every destination
+    // element, and the output view is not retained.
+    unsafe { output.assume_init_recycled() }
 }
 
 fn allocate_dot_output(

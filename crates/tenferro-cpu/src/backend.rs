@@ -101,8 +101,10 @@ pub(crate) fn reclaim_typed<T: PoolScalar>(pool: &mut BufferPool, typed: TypedTe
     if typed.backend_buffer().is_some() {
         return;
     }
-    if let Ok(data) = typed.into_host_vec() {
-        T::pool_release(pool, data);
+    if let Ok((tenferro_tensor::StorageBuffer::Host(buffer), _layout, _placement)) =
+        typed.into_parts()
+    {
+        pool.reclaim_buffer(buffer);
     }
 }
 

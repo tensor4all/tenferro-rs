@@ -161,7 +161,7 @@ fn try_typed_tensor_from_buffer_col_major<
                 layout: stride_vec(layout.strides()),
                 col_major_compact: strides_are_col_major_compact(layout.shape(), layout.strides()),
                 storage: DynamicStorage::Host(HostStorage {
-                    data: HostData::new(data),
+                    data: HostData::from_buffer(data),
                 }),
             })
         }
@@ -328,18 +328,23 @@ impl<T, R: TensorRank> TypedTensor<T, R> {
                         ))
                     }
                 };
-                match group.into_host_vec::<T>() {
-                    Ok(mut data) => {
+                match group.into_host_buffer::<T>() {
+                    Ok(buffer) => {
+                        let mut data = buffer.into_vec();
                         // INVARIANT: the live descriptor's compact logical range
                         // was validated inside its root span, so the exported
                         // vector covers it.
                         debug_assert!(range.end <= data.len(), "descriptor range exceeds its root");
-                        data.truncate(range.end);
-                        data.drain(..range.start);
-                        // The exported vector represents the logical extent only,
-                        // so it must not retain the root's capacity.
-                        data.shrink_to_fit();
-                        Ok(data)
+                        if range.start == 0 && range.end == data.len() {
+                            Ok(data)
+                        } else {
+                            data.truncate(range.end);
+                            data.drain(..range.start);
+                            // The exported vector represents the logical extent only,
+                            // so it must not retain the root's capacity.
+                            data.shrink_to_fit();
+                            Ok(data)
+                        }
                     }
                     Err((group, error)) => Err(ReinterpretError::new(
                         TypedTensor {
@@ -559,7 +564,7 @@ impl<T, R: TensorRank> TypedTensor<T, R> {
     ///
     /// let tensor = TypedTensor::<f64>::from_buffer_col_major(
     ///     vec![2],
-    ///     StorageBuffer::Host(vec![1.0, 2.0]),
+    ///     StorageBuffer::Host(vec![1.0, 2.0].into()),
     ///     Placement {
     ///         memory_kind: tenferro_tensor::MemoryKind::UnpinnedHost,
     ///         device: None,
@@ -1148,17 +1153,66 @@ impl<T, R: TensorRank> TypedTensor<T, R> {
     where
         T: TensorScalar,
     {
-        let placement = self.placement().clone();
         let layout = TensorLayout::<R>::compact(
             R::shape_from_vec(shape_vec(self.shape()))
                 .unwrap_or_else(|err| unreachable!("validated owned shape: {err:?}")),
         )
         .unwrap_or_else(|err| unreachable!("validated owned shape: {err}"));
-        // The export contract is identical to `into_host_vec`; reuse it rather
-        // than repeating the descriptor rebase and its failure recovery.
-        match self.into_host_vec() {
-            Ok(data) => Ok((StorageBuffer::Host(data), layout, placement)),
-            Err(error) => Err(error),
+        let TypedTensor {
+            shape,
+            placement: owned_placement,
+            layout: owned_layout,
+            col_major_compact,
+            storage,
+        } = self;
+        match storage {
+            DynamicStorage::Host(HostStorage { data }) => Ok((
+                StorageBuffer::Host(data.into_buffer()),
+                layout,
+                owned_placement,
+            )),
+            DynamicStorage::Group(GroupStorage { group }) => {
+                let range = match group_logical_range(&group, "TypedTensor::into_parts") {
+                    Ok(range) => range,
+                    Err(error) => {
+                        return Err(ReinterpretError::new(
+                            TypedTensor {
+                                shape,
+                                placement: owned_placement,
+                                layout: owned_layout,
+                                col_major_compact,
+                                storage: DynamicStorage::Group(GroupStorage { group }),
+                            },
+                            error,
+                        ))
+                    }
+                };
+                match group.into_host_buffer::<T>() {
+                    Ok(buffer) => {
+                        if range.start == 0 && range.end == buffer.len() {
+                            return Ok((StorageBuffer::Host(buffer), layout, owned_placement));
+                        }
+                        let mut data = buffer.into_vec();
+                        debug_assert!(range.end <= data.len(), "descriptor range exceeds its root");
+                        data.truncate(range.end);
+                        data.drain(..range.start);
+                        data.shrink_to_fit();
+                        Ok((StorageBuffer::Host(data.into()), layout, owned_placement))
+                    }
+                    Err((group, error)) => Err(ReinterpretError::new(
+                        TypedTensor {
+                            shape,
+                            placement: owned_placement,
+                            layout: owned_layout,
+                            col_major_compact,
+                            storage: DynamicStorage::Group(GroupStorage {
+                                group: Box::new(group),
+                            }),
+                        },
+                        crate::Error::runtime_state("TypedTensor::into_parts", error.to_string()),
+                    )),
+                }
+            }
         }
     }
 }
@@ -1206,26 +1260,6 @@ impl<T: TensorScalar, R: TensorRank> TypedTensor<T, R> {
         let (mut group, slot) = group.into_parts();
         group.publish_live_descriptor_placement(slot, placement);
         (group, slot)
-    }
-
-    /// Construct a backend-pooled host tensor with weak final-owner reclamation.
-    /// Explicit Vec extraction disarms reclamation; aliases and retained groups
-    /// keep the original root alive. The recycler must not acquire session locks.
-    ///
-    /// # Errors
-    /// Returns validation errors for invalid shape/length and runtime-state errors
-    /// if the freshly created host root cannot attach its recycler.
-    #[doc(hidden)]
-    pub fn from_vec_col_major_with_recycler(
-        shape: impl tenferro_tensor_core::IntoRankShape<R>,
-        data: Vec<T>,
-        recycler: std::sync::Weak<dyn crate::HostBufferRecycler<T>>,
-    ) -> crate::Result<Self> {
-        let mut tensor = Self::from_vec_col_major(shape, data)?;
-        if let DynamicStorage::Host(HostStorage { data }) = &mut tensor.storage {
-            data.recycler = Some(recycler);
-        }
-        Ok(tensor)
     }
 
     /// Borrow compact host-visible storage through one synchronization guard.

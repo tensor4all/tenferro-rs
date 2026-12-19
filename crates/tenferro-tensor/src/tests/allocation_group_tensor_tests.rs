@@ -260,11 +260,11 @@ fn compact_slice_extraction_preserves_offset_extent_and_root() {
     let crate::StorageBuffer::Host(data) = buffer else {
         unreachable!("an extracted host owner keeps its host root")
     };
-    assert_eq!(data, vec![2.0, 50.0]);
+    assert_eq!(data.as_slice(), &[2.0, 50.0]);
     // The vector export returns the slice, not the root allocation.
     let (shape, data) = typed.into_vec_col_major().unwrap();
     assert_eq!(shape, vec![2]);
-    assert_eq!(data, vec![2.0, 50.0]);
+    assert_eq!(data.as_slice(), &[2.0, 50.0]);
 }
 
 /// #2023: the parts export consumes the descriptor's logical extent too, so an
@@ -277,7 +277,7 @@ fn offset_owner_exports_its_logical_extent() {
     let crate::StorageBuffer::Host(data) = buffer else {
         unreachable!("an extracted host owner keeps its host root")
     };
-    assert_eq!(data, vec![2.0, 3.0]);
+    assert_eq!(data.as_slice(), &[2.0, 3.0]);
 }
 
 /// #2023: an owning reinterpretation rebases the descriptor over the same root,
