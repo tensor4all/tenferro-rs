@@ -4,6 +4,7 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::Arc;
 
 use crate::cuda::pending::settle_failed_submission;
+use crate::cuda::transfer::validate_download_buffer;
 
 struct DropFlag(Arc<AtomicBool>);
 
@@ -60,4 +61,12 @@ fn a_completionless_detached_entry_waits_for_a_proven_stream_synchronize() {
     );
     drop(entry);
     assert_eq!(drops.load(Ordering::SeqCst), 1);
+}
+
+#[test]
+fn a_download_buffer_must_match_the_payload_length() {
+    assert!(validate_download_buffer(16, 16, "test download").is_ok());
+    let error = validate_download_buffer(8, 16, "test download")
+        .expect_err("a short pinned buffer must be refused before enqueueing");
+    assert!(error.to_string().contains("pinned buffer length"));
 }

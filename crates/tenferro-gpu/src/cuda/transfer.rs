@@ -415,6 +415,21 @@ pub fn download_pending(
     ))
 }
 
+/// Validate that a pinned download destination has exactly the payload's byte length.
+pub(crate) fn validate_download_buffer(
+    buffer_len: usize,
+    payload_len: usize,
+    op: &'static str,
+) -> crate::Result<()> {
+    if buffer_len != payload_len {
+        return Err(crate::Error::runtime_state(
+            op,
+            "the pinned buffer length differs from the payload",
+        ));
+    }
+    Ok(())
+}
+
 /// Submit the device-to-host copy for `storage` into `buffer` and record its
 /// completion, without taking ownership of a value tensor.
 pub(crate) fn submit_download(

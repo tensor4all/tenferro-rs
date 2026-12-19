@@ -160,6 +160,12 @@ impl SourcePublication {
                 "the published value is not a CUDA allocation",
             )))
         })?;
+        super::transfer::validate_download_buffer(
+            buffer.len(),
+            storage.bytes(),
+            "cuda publication download",
+        )
+        .map_err(|error| PublicationError::Runtime(Box::new(error)))?;
         let runtime = CudaRuntime {
             inner: Arc::clone(&self.state),
         };
