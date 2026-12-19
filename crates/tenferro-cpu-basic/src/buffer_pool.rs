@@ -15,7 +15,7 @@
 use std::env;
 use std::ffi::OsString;
 use std::fmt;
-use std::mem::{size_of, ManuallyDrop, MaybeUninit};
+use std::mem::{ManuallyDrop, MaybeUninit};
 use std::sync::{Arc, OnceLock};
 
 use hostbuf::{Buffer as HostBuffer, Pool as HostPool, Stats as HostPoolStats, UninitBuffer};
@@ -178,19 +178,13 @@ impl<T: Copy + 'static> UninitStorage<T> {
     }
 
     pub(crate) fn as_bytes_mut(&mut self) -> &mut [MaybeUninit<u8>] {
-        match self {
-            Self::Pooled(buffer) => buffer.as_bytes_mut(),
-            Self::Fresh(buffer) => {
-                let byte_len = buffer.len() * size_of::<T>();
-                // SAFETY: this creates only MaybeUninit byte elements over the
-                // same fresh allocation.
-                unsafe {
-                    std::slice::from_raw_parts_mut(
-                        buffer.as_mut_ptr().cast::<MaybeUninit<u8>>(),
-                        byte_len,
-                    )
-                }
-            }
+        // Erased scalar views require T's alignment even for empty slices.
+        let data = self.as_mut_slice();
+        let byte_len = std::mem::size_of_val(data);
+        // SAFETY: this exclusively reborrows the same logical span as
+        // MaybeUninit bytes, without reading or exposing uninitialized data.
+        unsafe {
+            std::slice::from_raw_parts_mut(data.as_mut_ptr().cast::<MaybeUninit<u8>>(), byte_len)
         }
     }
 
