@@ -7,6 +7,10 @@ name: Creusot proofs
 # duplicated. The proof runs against Creusot's own `split_at_mut_checked` spec,
 # not against anything this repository maintains.
 #
+# The same harness proves tensor-core's exact element counts (#3244):
+# `crates/tenferro-tensor-core/src/shape_count.rs`, behind the `Result`
+# adapters in that crate's `lib.rs`.
+#
 # Non-blocking on purpose: the prover toolchain is a pinned nightly plus an opam
 # switch, so a red proof job informs a PR rather than gating it.
 
@@ -14,6 +18,8 @@ on:
   pull_request:
     paths:
       - "crates/tenferro-tensor/src/types/split_ranges.rs"
+      - "crates/tenferro-tensor-core/src/shape_count.rs"
+      - "crates/tenferro-tensor-core/src/lib.rs"
       - "ext/proofs/split-ranges/**"
       - ".github/workflows/creusot-proof.yml"
   workflow_dispatch:
@@ -93,3 +99,31 @@ jobs:
           # The whole line, so a weakened second comparison is caught too.
           grep -qF "| None -> not (UInt64.t'int first.f1 < UInt64.t'int second.f0 \/ UInt64.t'int second.f1 < UInt64.t'int first.f0)" \
             "${coma}/split_two_mut_ranges.coma"
+
+      # #3244: both count functions are stated against the exact model
+      # `prefix_product`, so a deleted contract leaves its `.coma` without it.
+      - name: The count contracts still state the exact product
+        working-directory: ext/proofs/split-ranges
+        run: |
+          set -euo pipefail
+          coma=verif/tenferro_split_proofs_rlib/shape_count
+          grep -qF "prefix_product" "${coma}/checked_product.coma"
+          grep -qF "prefix_product" "${coma}/checked_logical_element_count.coma"
+
+      # Removing the zero precheck must make the logical-count proof fail:
+      # `[usize::MAX, 2, 0]` would then overflow instead of counting zero.
+      - name: Removing the zero precheck is rejected
+        working-directory: ext/proofs/split-ranges
+        run: |
+          set -euo pipefail
+          src=../../../crates/tenferro-tensor-core/src/shape_count.rs
+          sed -i 's/        if extent == 0 {/        if false \&\& extent == 0 {/' "${src}"
+          grep -qF "if false && extent == 0 {" "${src}"
+          if cargo creusot > "${RUNNER_TEMP}/mutant.log" 2>&1; then
+            cat "${RUNNER_TEMP}/mutant.log"
+            echo "::error::the mutant without the zero precheck was proved"
+            exit 1
+          fi
+          tail -n 60 "${RUNNER_TEMP}/mutant.log"
+          git checkout -- "${src}"
+          cargo creusot
