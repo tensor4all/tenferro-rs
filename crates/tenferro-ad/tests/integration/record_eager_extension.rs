@@ -333,7 +333,7 @@ fn recorded_selection_differentiates_with_frozen_indices_and_reuses_warm_program
         .constant_from(Tensor::from_vec_col_major(vec![3], tangent_values.to_vec()).unwrap())
         .unwrap();
     let op = SelectOp { negate: false };
-    let mut warmed: Vec<(usize, u64, u64)> = Vec::new();
+    let mut warmed_lengths: Vec<usize> = Vec::new();
     for selection in [&[0_i64][..], &[1], &[2], &[0, 2], &[2, 0], &[1, 1], &[1]] {
         let indices = indices_of(&ctx, selection);
         let k = selection.len();
@@ -382,7 +382,7 @@ fn recorded_selection_differentiates_with_frozen_indices_and_reuses_warm_program
         assert_close(&f64s(&vjp), &expected_vjp);
 
         let after = ctx.cache_stats().unwrap();
-        if let Some(&(_, transforms, derivatives)) = warmed.iter().find(|entry| entry.0 == k) {
+        if warmed_lengths.contains(&k) {
             // A new choice with a warmed index shape reuses every program.
             assert_eq!(after.ad_transforms.misses, before.ad_transforms.misses);
             assert_eq!(
@@ -390,17 +390,12 @@ fn recorded_selection_differentiates_with_frozen_indices_and_reuses_warm_program
                 before.prepared_derivatives.misses
             );
             assert!(after.prepared_derivatives.hits > before.prepared_derivatives.hits);
-            let _ = (transforms, derivatives);
         } else {
             // The first call with a new index shape may miss.
-            warmed.push((
-                k,
-                after.ad_transforms.misses,
-                after.prepared_derivatives.misses,
-            ));
+            warmed_lengths.push(k);
         }
     }
-    assert_eq!(warmed.len(), 2, "lengths 1 and 2 were each warmed once");
+    assert_eq!(warmed_lengths, vec![1, 2]);
 }
 
 #[test]
@@ -516,7 +511,19 @@ fn missing_rule_stays_a_typed_error_at_differentiation() {
             s.grad(&loss, &x)
         })
         .unwrap_err();
-    assert!(error.to_string().contains(SELECT_FAMILY), "{error}");
+    // The typed missing-rule error survives in the source chain.
+    let mut cause: Option<&(dyn std::error::Error + 'static)> = Some(&error);
+    let mut found = false;
+    while let Some(current) = cause {
+        if let Some(SemanticAdError::MissingRule { family_id, .. }) =
+            current.downcast_ref::<SemanticAdError>()
+        {
+            assert_eq!(*family_id, SELECT_FAMILY);
+            found = true;
+        }
+        cause = current.source();
+    }
+    assert!(found, "{error:?}");
 }
 
 /// Two outputs with the input's metadata; the second input must match the
@@ -703,4 +710,93 @@ fn invalid_calls_return_typed_errors_and_record_nothing() {
     assert_eq!(stats.ad_transforms.misses, 0);
     assert_eq!(stats.prepared_derivatives.misses, 0);
     assert!(a.grad().unwrap().is_none());
+}
+
+/// Fixture: host bytes behind a backend buffer in a fresh managed allocation
+/// domain. A CPU engine without that allocation domain cannot consume it.
+#[derive(Debug)]
+struct ForeignManagedBuffer {
+    values: std::sync::Mutex<Vec<f64>>,
+    domain: tenferro_tensor::AllocationDomainId,
+}
+
+impl tenferro_tensor::BackendStorage<f64> for ForeignManagedBuffer {
+    fn backend_family(&self) -> &'static str {
+        "record-test-managed"
+    }
+
+    fn len(&self) -> usize {
+        self.values.lock().map_or(0, |values| values.len())
+    }
+
+    fn allocation_domain(&self) -> Option<tenferro_tensor::AllocationDomainId> {
+        Some(self.domain)
+    }
+
+    fn allocation_id(&self) -> Option<tenferro_tensor::AllocationId> {
+        Some(tenferro_tensor::AllocationId::from_backend_id(1))
+    }
+
+    fn map_read(
+        &self,
+    ) -> Result<tenferro_tensor::HostReadGuard<'_, f64>, tenferro_tensor::HostAccessError> {
+        let guard =
+            self.values
+                .lock()
+                .map_err(|_| tenferro_tensor::HostAccessError::BackendFailure {
+                    message: "poisoned".to_string(),
+                })?;
+        Ok(tenferro_tensor::HostReadGuard::new(guard))
+    }
+
+    fn map_write(
+        &mut self,
+    ) -> Result<tenferro_tensor::HostWriteGuard<'_, f64>, tenferro_tensor::HostAccessError> {
+        Err(tenferro_tensor::HostAccessError::BackendFailure {
+            message: "read-only fixture".to_string(),
+        })
+    }
+
+    fn as_any(&self) -> &dyn Any {
+        self
+    }
+}
+
+#[test]
+fn an_output_the_session_engine_cannot_consume_is_refused() {
+    use tenferro_tensor::{AllocationDomainId, MemoryKind, Placement, StorageBuffer, TypedTensor};
+
+    let ctx = runtime(false);
+    let a = ctx.variable_from(f64_tensor(&[2])).unwrap();
+    let b = ctx.constant_from(f64_tensor(&[2])).unwrap();
+    let placement = Placement {
+        memory_kind: MemoryKind::Managed,
+        device: None,
+        cpu_affinity: None,
+    };
+    let foreign = TypedTensor::<f64>::from_buffer_col_major(
+        vec![2],
+        StorageBuffer::Backend(Box::new(ForeignManagedBuffer {
+            values: std::sync::Mutex::new(vec![1.0, 2.0]),
+            domain: AllocationDomainId::fresh(),
+        })),
+        placement.clone(),
+    )
+    .unwrap();
+    let error = record_error(
+        &ctx,
+        PairOp { mode: 0 },
+        &[&a, &b],
+        vec![f64_tensor(&[2]), Tensor::from_typed(foreign)],
+    );
+    let RecordEagerExtensionError::OutputPlacement {
+        output,
+        placement: actual,
+        ..
+    } = record_source(&error)
+    else {
+        panic!("expected a placement error, got {error}");
+    };
+    assert_eq!(*output, 1);
+    assert_eq!(actual, &placement);
 }
