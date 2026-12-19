@@ -104,3 +104,27 @@ fn bucketed_restore_skips_padding_within_a_class() {
     assert_eq!(rows.held(24, 384, 16), Some(2472));
     assert!(choose(&left, &right, 64, 4, 96).is_some());
 }
+
+#[test]
+fn bucketed_peak_accounts_for_gather_and_pad_overlap() {
+    use super::{choose, Packing};
+    use crate::sampled::plan::EagerPacking;
+
+    let counts = [1, 3, 4, 5, 9];
+    let left: Vec<_> = (0..22).collect();
+    let right: Vec<_> = counts
+        .into_iter()
+        .enumerate()
+        .flat_map(|(matrix, count)| std::iter::repeat_n(matrix, count))
+        .collect();
+    let Some(Packing::Bucketed(rows)) = choose(&left, &right, 22, counts.len(), 45) else {
+        panic!("the overlap case should produce padded buckets before the peak check");
+    };
+    // The 22 gathered and 23 padded columns coexist, for 1035 elements at
+    // 23 per column. The generic step needs 22 pairs of 23 + 23 + 1 elements.
+    assert_eq!(rows.held(23, 23, 1), Some(1035));
+    assert_eq!(
+        EagerPacking::Bucketed(rows).fits_peak(0, 23, 23, 1),
+        Some(false)
+    );
+}
