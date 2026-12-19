@@ -141,10 +141,9 @@ integer numeric/linalg gaps outside the supported add/sub/mul/div/rem,
 neg/abs/sign/pow, comparison/selection/minimum/maximum, and
 sum/product/minimum/maximum reductions, `Bool` arithmetic/reduction/linalg and
 additive-scatter gaps, and selected complex analytic or ordering operations.
-HIP/ROCm has the engine skeleton of #3013 slice 1 (`tenferro-gpu`'s additive `rocm`
-feature: device discovery and selection, storage, explicit transfers, synchronise, over
-`t4a-hip-runtime`); no tensor op dispatches to it yet, so the host-slice
-`tenferro_linalg` entries remain the only ROCm execution path. Outside explicit GPU tasks, check
+The `tenferro-gpu` `rocm` feature is removed from the publishable graph; the
+HIP engine skeleton from #3013 slice 1 is parked because `t4a-hip-runtime` is
+not on crates.io. The `tenferro-linalg` ROCm paths remain available. Outside explicit GPU tasks, check
 `docs/guides/devices-and-gpu.md` and the CUDA backend tests before
 assuming an op/dtype/backend combination is supported.
 

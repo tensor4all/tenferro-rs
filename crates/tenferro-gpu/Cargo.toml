@@ -1,7 +1,7 @@
 [package]
 name = "tenferro-gpu"
 autotests = false
-version.workspace = true
+version = "0.15.1"
 edition.workspace = true
 license.workspace = true
 authors.workspace = true
@@ -50,11 +50,6 @@ cuda = [
 # through `cfg(not(...))`. On a non-Apple target the module still compiles; the runtime's
 # probe refuses at run time, so `metal_available` is false and discovery lists no device.
 metal = ["dep:t4a-metal-runtime", "dep:t4a-cuda-kernels"]
-# The ROCm (HIP) engine skeleton: device discovery, placement, storage and explicit
-# transfers over `t4a-hip-runtime` (tenferro-rs#3013 slice 1). Additive with `cuda` and
-# `metal`; no ROCm library is linked, everything is opened at run time.
-rocm = ["dep:t4a-hip-runtime"]
-
 [dependencies]
 tenferro-core-ops = { path = "../tenferro-core-ops", version = "0.15.0" }
 tenferro-tensor = { path = "../tenferro-tensor", version = "0.15.0", default-features = false }
@@ -65,7 +60,6 @@ tenferro-runtime = { path = "../tenferro-runtime", version = "0.15.0", default-f
 t4a-cuda-runtime = { workspace = true, optional = true }
 t4a-metal-runtime = { workspace = true, optional = true }
 t4a-cuda-kernels = { workspace = true, optional = true }
-t4a-hip-runtime = { workspace = true, optional = true }
 cudarc = { workspace = true, optional = true, features = ["cublas", "cutensor"] }
 libloading = { workspace = true, optional = true }
 num-complex.workspace = true
@@ -251,7 +245,6 @@ required-features = ["metal"]
 [[test]]
 name = "rocm_engine"
 path = "tests/rocm_engine.rs"
-required-features = ["rocm"]
 
 [[bench]]
 name = "metal_engine"
