@@ -14,12 +14,6 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   operation unsupported, so a backend without counter-based random number
   generation only adds an empty `impl`. `tenferro-core-ops` re-exports
   `RngAlgorithm` (`Philox4x32_10`, `Threefry2x32_20`).
-- **`PreparedOperationExecutor::supports_session` is now
-  `supports_borrowed_engine`, and `execute_in_session` is now
-  `execute_on_borrowed_engine`** (#2837). Rename the override; the default
-  implementation is unchanged. The `define_extension_runtime!` keys follow:
-  `execute_in_session =` → `execute_on_borrowed_engine =`,
-  `session_supported =` → `borrowed_engine_supported =`.
 - **Activations are core semantic ops** (#3138 Step 2, #3144): `Engine::fused_activation_read`
   is removed (use `TensorAnalytic::activation_read`), and an activation on a
   dtype other than `F32`/`F64` is refused with `UnsupportedDType` at the
@@ -27,11 +21,6 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Changed
 
-- **`tenferro-linalg` now rejects a dtype set without `dtype-f32` / `dtype-f64`
-  with a `compile_error!`** (#2915). Such a set (`--no-default-features
-  --features dtype-i32`, `dtype-bool`, `dtype-i64,nn`) never built since #2912;
-  the error now names the requirement. `dtype-c32` / `dtype-c64` imply the
-  float features, so they satisfy it.
 - **`norm` over no axes returns the elementwise modulus** (#2636 item 2):
   `norm(x, dim=[])` used to return `x` copied, so a negative entry stayed
   negative and a complex input came back complex. It now returns `|x|` with the
