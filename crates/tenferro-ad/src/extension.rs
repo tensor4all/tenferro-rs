@@ -35,6 +35,9 @@ pub use tenferro_runtime::extension::{
     ExtensionExecutionContext, ExtensionFamilyId, ExtensionOp,
 };
 
+mod record;
+pub use record::{record_eager_in_session, RecordEagerExtensionError};
+
 #[cfg(test)]
 mod tests;
 

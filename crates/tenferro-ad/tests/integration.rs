@@ -99,6 +99,8 @@ mod prepare_lowering_counts;
 mod primitive_ops;
 #[path = "integration/read_entry_parity.rs"]
 mod read_entry_parity;
+#[path = "integration/record_eager_extension.rs"]
+mod record_eager_extension;
 #[path = "integration/runtime_execution.rs"]
 mod runtime_execution;
 #[path = "integration/semantic_extension.rs"]

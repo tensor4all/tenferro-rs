@@ -1137,3 +1137,97 @@ fn apply_eager_falls_back_to_compiled_on_unsupported_prepare() {
         "{message}"
     );
 }
+
+/// `BridgeProbe::two` with explicit pure, all-fresh semantics, so the record
+/// entry accepts it; the bridge module serves its family.
+#[derive(Clone, Debug)]
+struct PureBridgeProbe;
+
+impl ExtensionOp for PureBridgeProbe {
+    fn family_id(&self) -> &'static str {
+        BridgeProbe::two().family_id()
+    }
+
+    fn payload_hash(&self, _hasher: &mut dyn Hasher) {}
+
+    fn payload_eq(&self, other: &dyn ExtensionOp) -> bool {
+        other.as_any().downcast_ref::<Self>().is_some()
+    }
+
+    fn clone_arc(&self) -> Arc<dyn ExtensionOp> {
+        Arc::new(self.clone())
+    }
+
+    fn as_any(&self) -> &dyn Any {
+        self
+    }
+
+    fn input_count(&self) -> usize {
+        2
+    }
+
+    fn output_count(&self) -> usize {
+        1
+    }
+
+    fn semantic_effects(&self) -> tenferro_ops::ext_op::ExtensionEffectDeclaration<'_> {
+        tenferro_ops::ext_op::ExtensionEffectDeclaration::Declared(&[])
+    }
+
+    fn semantic_aliases(&self) -> tenferro_ops::ext_op::ExtensionAliasDeclaration<'_> {
+        tenferro_ops::ext_op::ExtensionAliasDeclaration::AllFresh
+    }
+
+    fn infer_output_meta(
+        &self,
+        ctx: &mut ExtensionShapeContext<'_>,
+    ) -> tenferro_tensor::Result<Vec<(DType, Vec<SymDim>)>> {
+        BridgeProbe::two().infer_output_meta(ctx)
+    }
+}
+
+#[test]
+fn record_entry_follows_tracking_capture_and_no_grad() {
+    let ctx = EagerRuntime::new().unwrap();
+    ctx.install_extension_module(BridgeModule::for_engine(
+        tenferro_cpu::runtime_engine_id().unwrap(),
+    ))
+    .unwrap();
+    let tracked = ctx
+        .variable_from(Tensor::from_vec_col_major(vec![1], vec![2.0_f64]).unwrap())
+        .unwrap();
+    let constant = input(&ctx);
+    let record = |inputs: &[&EagerTensor]| {
+        ctx.with_eager_session(&mut tenferro_cpu::CpuEngine::serial(), |session| {
+            super::record_eager_in_session(
+                session,
+                Arc::new(PureBridgeProbe),
+                inputs,
+                vec![Tensor::from_vec_col_major(vec![1], vec![5.0_f64]).unwrap()],
+            )
+        })
+        .unwrap()
+        .remove(0)
+    };
+    // A tracked operand among untracked ones records the op for AD.
+    let mixed = record(&[&tracked, &constant]);
+    assert!(mixed.tracks_grad());
+    assert!(mixed.trace.is_some());
+    // Untracked operands outside capture stay unrecorded.
+    let untracked = record(&[&constant, &constant]);
+    assert!(!untracked.tracks_grad());
+    assert!(untracked.trace.is_none());
+    // `no_grad` suppresses recording even with a tracked operand.
+    {
+        let _no_grad = ctx.no_grad();
+        let suppressed = record(&[&tracked, &constant]);
+        assert!(!suppressed.tracks_grad());
+        assert!(suppressed.trace.is_none());
+    }
+    // Trace capture records the op even for untracked operands.
+    let _capture = ctx.capture_trace();
+    let captured = record(&[&constant, &constant]);
+    assert!(!captured.tracks_grad());
+    assert!(captured.trace.is_some());
+    assert_eq!(captured.value().unwrap().as_slice::<f64>().unwrap(), &[5.0]);
+}
