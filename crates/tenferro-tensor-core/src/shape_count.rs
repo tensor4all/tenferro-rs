@@ -58,7 +58,7 @@ fn prefix_product(shape: Seq<usize>, n: Int) -> Int {
 fn prefix_product_monotone(shape: Seq<usize>, n: Int) {
     pearlite! {
         if n > 0 {
-            prefix_product_monotone(shape, n - 1)
+            prefix_product_monotone(shape, n - 1);
         }
     }
 }
@@ -158,6 +158,10 @@ pub(crate) fn checked_logical_element_count(shape: &[usize]) -> Option<usize> {
         index += 1;
     }
     #[cfg(creusot)]
-    proof_assert!(prefix_product_monotone(shape@, shape@.len()); true);
+    proof_assert!(
+        prefix_product_monotone(shape@, shape@.len());
+        forall<k> 0 <= k && k <= shape@.len()
+            ==> prefix_product(shape@, k) <= prefix_product(shape@, shape@.len())
+    );
     checked_product(shape)
 }
