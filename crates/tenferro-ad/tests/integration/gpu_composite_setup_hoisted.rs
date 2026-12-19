@@ -205,7 +205,8 @@ fn cases() -> Vec<(&'static str, Direct, Eager)> {
 /// The four activations are one fused launch each on CUDA (#2971: the backend's fused activation
 /// replaces the formulation's scale, erf, add one, multiply and halve for gelu, and the
 /// corresponding 9, 7 and 8 primitives of gelu_tanh, sigmoid and silu); softmax is max, floor
-/// maximum, subtract, exp, sum, tiny maximum and divide; and so on. A staging copy, an upload or a
+/// maximum, subtract, exp, sum, tiny maximum and divide; and so on. The masked softmax forms
+/// carry one extra `select` each for the D2e(a) output re-mask. A staging copy, an upload or a
 /// materialized broadcast would add to it.
 fn primitive_kernels(name: &str) -> u64 {
     match name {
@@ -215,8 +216,8 @@ fn primitive_kernels(name: &str) -> u64 {
         "silu" => 1,
         "softmax" => 7,
         "log_softmax" => 8,
-        "masked_softmax" => 8,
-        "masked_log_softmax" => 9,
+        "masked_softmax" => 9,
+        "masked_log_softmax" => 10,
         "layer_norm" => 12,
         "rms_norm" => 7,
         "reduce_mean" => 2,
