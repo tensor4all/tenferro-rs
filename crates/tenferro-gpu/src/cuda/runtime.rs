@@ -1169,7 +1169,7 @@ impl CudaRuntime {
                     operation: "t4a_cuda_runtime::Runtime::synchronize",
                     source: Box::new(error),
                 })?;
-            self.retire_detached_locked();
+            self.retire_detached_with(&guard, true);
         }
         Ok(())
     }
@@ -1326,8 +1326,14 @@ impl CudaRuntime {
     /// Poll the detached packages without holding the queue lock across completion
     /// queries, which enter the provider's operation lock.
     ///
-    /// `stream_synchronized` is true only when the stream drain has been proved.
-    fn retire_detached_with(&self, stream_synchronized: bool) {
+    /// Hold the submission lock across the snapshot and any reinsertion so a concurrent
+    /// synchronisation cannot miss entries being polled. A stream-drain proof must come
+    /// from the same lock acquisition.
+    fn retire_detached_with(
+        &self,
+        _submission: &std::sync::MutexGuard<'_, t4a_cuda_runtime::Runtime>,
+        stream_synchronized: bool,
+    ) {
         let entries = {
             let mut detached = self
                 .inner
@@ -1354,11 +1360,6 @@ impl CudaRuntime {
         }
     }
 
-    /// Release the completed detached packages after a successful synchronise.
-    fn retire_detached_locked(&self) {
-        self.retire_detached_with(true);
-    }
-
     /// Release the detached packages whose completion is observed, keeping the rest.
     ///
     /// Reclamation is explicit: a package is only released once its own completion says
@@ -1366,17 +1367,15 @@ impl CudaRuntime {
     /// queued transfer never loses its source or destination. A failed or missing
     /// completion is kept rather than dropped silently here.
     pub(crate) fn retire_detached(&self) {
-        self.retire_detached_with(false);
+        self.retire_detached_with(&self.submit(), false);
     }
 
     /// Synchronise and then reclaim what completed, for teardown paths that cannot
     /// report an error.
     pub(crate) fn synchronize_best_effort(&self) {
-        let proved = {
-            let mut guard = self.submit();
-            guard.synchronize().is_ok()
-        };
-        self.retire_detached_with(proved);
+        let mut guard = self.submit();
+        let proved = guard.synchronize().is_ok();
+        self.retire_detached_with(&guard, proved);
     }
 
     /// Take the submission lock for one explicit transfer.

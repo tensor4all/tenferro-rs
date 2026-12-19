@@ -45,22 +45,36 @@ impl Drop for DropCounter {
 
 #[test]
 fn a_completionless_detached_entry_waits_for_a_proven_stream_synchronize() {
-    let drops = Arc::new(AtomicUsize::new(0));
-    let mut entry = super::super::runtime::Detached {
-        keepalive: Box::new(DropCounter(Arc::clone(&drops))),
-        completion: None,
-    };
+    let source_drops = Arc::new(AtomicUsize::new(0));
+    let destination_drops = Arc::new(AtomicUsize::new(0));
+    let publication = Arc::new(DropCounter(Arc::clone(&source_drops)));
+    let mut detached = Vec::new();
+    settle_failed_submission(
+        true,
+        DropCounter(Arc::clone(&destination_drops)),
+        |buffer| {
+            detached.push(super::super::runtime::Detached {
+                keepalive: Box::new((Arc::clone(&publication), buffer)),
+                completion: None,
+            });
+        },
+    );
+    // The producer frontier can already be retired even though the D2H copy is not.
+    drop(publication);
+    let mut entry = detached.pop().unwrap();
     assert!(
         !entry.release_after(false),
         "a poll that did not synchronize cannot prove a completionless package done"
     );
-    assert_eq!(drops.load(Ordering::SeqCst), 0);
+    assert_eq!(source_drops.load(Ordering::SeqCst), 0);
+    assert_eq!(destination_drops.load(Ordering::SeqCst), 0);
     assert!(
         entry.release_after(true),
         "a successful stream synchronize proves the queued work done"
     );
     drop(entry);
-    assert_eq!(drops.load(Ordering::SeqCst), 1);
+    assert_eq!(source_drops.load(Ordering::SeqCst), 1);
+    assert_eq!(destination_drops.load(Ordering::SeqCst), 1);
 }
 
 #[test]

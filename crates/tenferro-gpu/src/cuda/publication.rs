@@ -77,7 +77,7 @@ impl std::error::Error for PublicationError {}
 /// retirement queue; `core::mem::forget` leaks it deliberately.
 #[doc(hidden)]
 pub struct SourcePublication {
-    value: Option<Tensor>,
+    value: Option<Arc<Tensor>>,
     frontier: Option<t4a_cuda_runtime::Completion>,
     state: Arc<CudaRuntimeState>,
 }
@@ -89,7 +89,7 @@ impl SourcePublication {
         state: Arc<CudaRuntimeState>,
     ) -> Self {
         Self {
-            value: Some(value),
+            value: Some(Arc::new(value)),
             frontier: Some(frontier),
             state,
         }
@@ -140,9 +140,8 @@ impl SourcePublication {
     /// handle whose [`PublicationDownload::wait`] observes completion and returns
     /// `((), buffer)` with the filled pinned buffer. Dropping the handle detaches the
     /// copy into the runtime's retirement queue; use `drop(handle)` for intentional
-    /// detachment. A submission failure after the copy was enqueued retains the pinned
-    /// buffer provider-privately in that queue until a successful synchronisation proves
-    /// completion.
+    /// detachment. A submission failure after enqueue retains both the source and the
+    /// pinned buffer in that queue until a successful synchronisation proves completion.
     ///
     /// # Errors
     ///
@@ -154,8 +153,8 @@ impl SourcePublication {
         &self,
         mut buffer: super::pinned::PinnedHostBuffer,
     ) -> Result<PublicationDownload, PublicationError> {
-        let storage = super::pending::cuda_storage(self.value.as_ref().expect("published value"))
-            .ok_or_else(|| {
+        let value = self.value.as_ref().expect("published value");
+        let storage = super::pending::cuda_storage(value).ok_or_else(|| {
             PublicationError::Runtime(Box::new(std::io::Error::other(
                 "the published value is not a CUDA allocation",
             )))
@@ -174,9 +173,9 @@ impl SourcePublication {
             match super::transfer::submit_download(&runtime, storage, &mut buffer, &mut enqueued) {
                 Ok(completion) => completion,
                 Err(error) => {
-                    // If the DMA was already enqueued it may be writing into the pinned buffer.
+                    // The producer frontier does not cover the DMA's use of either owner.
                     super::pending::settle_failed_submission(enqueued, buffer, |buffer| {
-                        runtime.detach(Box::new(buffer), None)
+                        runtime.detach(Box::new((Arc::clone(value), buffer)), None)
                     });
                     return Err(PublicationError::Runtime(Box::new(error)));
                 }
