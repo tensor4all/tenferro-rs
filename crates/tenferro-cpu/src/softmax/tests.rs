@@ -876,6 +876,59 @@ fn softmax_row_long_tiled_f32_preserves_small_terms() {
 }
 
 #[test]
+fn softmax_row_tiled_f32_vjp_widens_cancelling_sums() {
+    // Inner dimension 2 makes this take the tiled VJP path. Cotangents cancel when summed
+    // sequentially in f32 (2^24 + 1 - 2^24 loses the 1); the f64 reduction keeps it.
+    let shape = vec![2, 4];
+    let row_dy = [16_777_216.0_f32, 1.0, -16_777_216.0, 0.0];
+    let dy: Vec<f32> = row_dy.iter().copied().chain(row_dy).collect();
+    let dy_t = Tensor::from_vec_col_major(shape.clone(), dy.clone()).unwrap();
+    let mask = Tensor::from_vec_col_major(shape.clone(), vec![true; 8]).unwrap();
+    let mut engine = cpu_engine(1).unwrap();
+
+    for log in [false, true] {
+        let y_row = if log { 0.25_f32.ln() } else { 0.25_f32 };
+        let y: Vec<f32> = vec![y_row, y_row, y_row, y_row, y_row, y_row, y_row, y_row];
+        let y_t = Tensor::from_vec_col_major(shape.clone(), y.clone()).unwrap();
+        for masked in [false, true] {
+            let m_read = masked.then(|| TensorRead::from_tensor(&mask));
+            let dx = engine
+                .softmax_row_vjp_read(
+                    TensorRead::from_tensor(&y_t),
+                    TensorRead::from_tensor(&dy_t),
+                    m_read,
+                    1,
+                    log,
+                )
+                .unwrap()
+                .unwrap();
+            let expected = ref_vjp_nd(
+                &shape,
+                1,
+                &y.iter().map(|&v| f64::from(v)).collect::<Vec<_>>(),
+                &dy.iter().map(|&v| f64::from(v)).collect::<Vec<_>>(),
+                None,
+                log,
+            );
+            let actual = dx.as_slice::<f32>().unwrap();
+            for (i, (&g, &w)) in actual.iter().zip(&expected).enumerate() {
+                assert!(
+                    (f64::from(g) - w).abs() < 1e-7,
+                    "tiled f32 vjp log={log} masked={masked} index {i}: {g} vs {w}"
+                );
+            }
+            // The last entry of each row is the one that underflowed to zero before the fix.
+            assert!(
+                (f64::from(actual[7]) - expected[7]).abs() < 1e-7,
+                "tiled f32 vjp log={log} masked={masked} last gradient: {} vs {}",
+                actual[7],
+                expected[7]
+            );
+        }
+    }
+}
+
+#[test]
 fn softmax_row_empty_axes_and_validation_errors() {
     let mut engine = cpu_engine(1).unwrap();
 

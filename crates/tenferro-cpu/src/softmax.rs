@@ -2172,22 +2172,33 @@ fn softmax_vjp_tiled<T: SoftmaxFloat>(
     let plan = plan_tiled_split(axis_shape, size_of::<T>(), width.get(), exec.budget().get());
     let exec = exec.limit(width);
 
-    let rows_per_task = if log { 2 } else { 1 };
-    let mut scratch =
-        PooledScratch::<T>::acquire_zeroed(buffers, plan.tasks * rows_per_task * plan.block);
+    let scratch_len = if log { plan.tasks * plan.block } else { 0 };
+    let mut scratch = PooledScratch::<T>::acquire_zeroed(buffers, scratch_len);
     let scratch_ptr = SendPtr(scratch.as_mut_slice().as_mut_ptr());
+    let mut wide = PooledScratch::<f64>::acquire_zeroed(scratch.pool, plan.tasks * plan.block);
+    let wide_ptr = SendPtr(wide.as_mut_slice().as_mut_ptr());
 
-    fill_pooled(scratch.pool, shape, |dx| {
+    fill_pooled(wide.pool, shape, |dx| {
         let dx_ptr = SendPtr(dx.as_mut_ptr());
         fan_out(plan.tasks, exec, |task| {
-            // SAFETY: `task < plan.tasks` and scratch holds `plan.tasks * rows_per_task * plan.block`.
-            let region = unsafe {
+            // SAFETY: `task < plan.tasks`; each task owns a disjoint `plan.block` slice of the
+            // f64 accumulator and (when `log`) the T exp scratch.
+            let stat_buf = unsafe {
                 core::slice::from_raw_parts_mut(
-                    scratch_ptr.as_ptr().add(task * rows_per_task * plan.block),
-                    rows_per_task * plan.block,
+                    wide_ptr.as_ptr().add(task * plan.block),
+                    plan.block,
                 )
             };
-            let (stat_buf, exp_raw) = region.split_at_mut(plan.block);
+            let exp_raw: &mut [T] = if log {
+                unsafe {
+                    core::slice::from_raw_parts_mut(
+                        scratch_ptr.as_ptr().add(task * plan.block),
+                        plan.block,
+                    )
+                }
+            } else {
+                &mut []
+            };
 
             let first = task * plan.per_task;
             let last = (first + plan.per_task).min(plan.units);
@@ -2201,7 +2212,7 @@ fn softmax_vjp_tiled<T: SoftmaxFloat>(
                 let outer_off = mask.map_or(0, |m| m.outer.offset(slab));
 
                 // Pass 1: accumulate `dot = sum(y * dy)` (`log = false`) or `sum(dy)` (`log = true`).
-                stat.fill(T::ZERO);
+                stat.fill(0.0);
                 for j in 0..axis_len {
                     let at = base + j * inner;
                     let row_y = &y[at..at + w];
@@ -2216,7 +2227,7 @@ fn softmax_vjp_tiled<T: SoftmaxFloat>(
                                         stat.iter_mut().zip(row_dy).zip(row_m.iter())
                                     {
                                         if kept {
-                                            *sv = sv.add(g);
+                                            *sv += <T as Into<f64>>::into(g);
                                         }
                                     }
                                 } else {
@@ -2224,7 +2235,8 @@ fn softmax_vjp_tiled<T: SoftmaxFloat>(
                                         stat.iter_mut().zip(row_y).zip(row_dy).zip(row_m.iter())
                                     {
                                         if kept {
-                                            *sv = sv.add(yv.mul(g));
+                                            *sv += <T as Into<f64>>::into(yv)
+                                                * <T as Into<f64>>::into(g);
                                         }
                                     }
                                 }
@@ -2233,13 +2245,14 @@ fn softmax_vjp_tiled<T: SoftmaxFloat>(
                                 if m.data[axis_off] {
                                     if log {
                                         for (sv, &g) in stat.iter_mut().zip(row_dy) {
-                                            *sv = sv.add(g);
+                                            *sv += <T as Into<f64>>::into(g);
                                         }
                                     } else {
                                         for ((sv, &yv), &g) in
                                             stat.iter_mut().zip(row_y).zip(row_dy)
                                         {
-                                            *sv = sv.add(yv.mul(g));
+                                            *sv += <T as Into<f64>>::into(yv)
+                                                * <T as Into<f64>>::into(g);
                                         }
                                     }
                                 }
@@ -2248,7 +2261,7 @@ fn softmax_vjp_tiled<T: SoftmaxFloat>(
                                 if log {
                                     for (k, (sv, &g)) in stat.iter_mut().zip(row_dy).enumerate() {
                                         if m.data[(col + k) * s + axis_off] {
-                                            *sv = sv.add(g);
+                                            *sv += <T as Into<f64>>::into(g);
                                         }
                                     }
                                 } else {
@@ -2256,7 +2269,8 @@ fn softmax_vjp_tiled<T: SoftmaxFloat>(
                                         stat.iter_mut().zip(row_y).zip(row_dy).enumerate()
                                     {
                                         if m.data[(col + k) * s + axis_off] {
-                                            *sv = sv.add(yv.mul(g));
+                                            *sv += <T as Into<f64>>::into(yv)
+                                                * <T as Into<f64>>::into(g);
                                         }
                                     }
                                 }
@@ -2268,7 +2282,7 @@ fn softmax_vjp_tiled<T: SoftmaxFloat>(
                                         stat.iter_mut().zip(row_dy).zip(t_slice.iter())
                                     {
                                         if m.data[ti + axis_off] {
-                                            *sv = sv.add(g);
+                                            *sv += <T as Into<f64>>::into(g);
                                         }
                                     }
                                 } else {
@@ -2276,7 +2290,8 @@ fn softmax_vjp_tiled<T: SoftmaxFloat>(
                                         stat.iter_mut().zip(row_y).zip(row_dy).zip(t_slice.iter())
                                     {
                                         if m.data[ti + axis_off] {
-                                            *sv = sv.add(yv.mul(g));
+                                            *sv += <T as Into<f64>>::into(yv)
+                                                * <T as Into<f64>>::into(g);
                                         }
                                     }
                                 }
@@ -2284,11 +2299,11 @@ fn softmax_vjp_tiled<T: SoftmaxFloat>(
                         }
                     } else if log {
                         for (sv, &g) in stat.iter_mut().zip(row_dy) {
-                            *sv = sv.add(g);
+                            *sv += <T as Into<f64>>::into(g);
                         }
                     } else {
                         for ((sv, &yv), &g) in stat.iter_mut().zip(row_y).zip(row_dy) {
-                            *sv = sv.add(yv.mul(g));
+                            *sv += <T as Into<f64>>::into(yv) * <T as Into<f64>>::into(g);
                         }
                     }
                 }
@@ -2325,7 +2340,11 @@ fn softmax_vjp_tiled<T: SoftmaxFloat>(
                                         .zip(stat.iter())
                                         .zip(row_m.iter())
                                     {
-                                        let val = if kept { g.sub(ey.mul(sv)) } else { T::ZERO };
+                                        let val = if kept {
+                                            g.sub(ey.mul(T::from_f64(sv)))
+                                        } else {
+                                            T::ZERO
+                                        };
                                         dst.write(val);
                                     }
                                 }
@@ -2337,7 +2356,7 @@ fn softmax_vjp_tiled<T: SoftmaxFloat>(
                                             .zip(ebuf.iter())
                                             .zip(stat.iter())
                                         {
-                                            dst.write(g.sub(ey.mul(sv)));
+                                            dst.write(g.sub(ey.mul(T::from_f64(sv))));
                                         }
                                     } else {
                                         for dst in row_dx.iter_mut() {
@@ -2354,7 +2373,7 @@ fn softmax_vjp_tiled<T: SoftmaxFloat>(
                                         .enumerate()
                                     {
                                         let val = if m.data[(col + k) * s + axis_off] {
-                                            g.sub(ey.mul(sv))
+                                            g.sub(ey.mul(T::from_f64(sv)))
                                         } else {
                                             T::ZERO
                                         };
@@ -2371,7 +2390,7 @@ fn softmax_vjp_tiled<T: SoftmaxFloat>(
                                         .zip(t_slice.iter())
                                     {
                                         let val = if m.data[ti + axis_off] {
-                                            g.sub(ey.mul(sv))
+                                            g.sub(ey.mul(T::from_f64(sv)))
                                         } else {
                                             T::ZERO
                                         };
@@ -2386,7 +2405,7 @@ fn softmax_vjp_tiled<T: SoftmaxFloat>(
                                 .zip(ebuf.iter())
                                 .zip(stat.iter())
                             {
-                                dst.write(g.sub(ey.mul(sv)));
+                                dst.write(g.sub(ey.mul(T::from_f64(sv))));
                             }
                         }
                     } else if let Some(m) = mask {
@@ -2401,7 +2420,11 @@ fn softmax_vjp_tiled<T: SoftmaxFloat>(
                                     .zip(stat.iter())
                                     .zip(row_m.iter())
                                 {
-                                    let val = if kept { yv.mul(g.sub(sv)) } else { T::ZERO };
+                                    let val = if kept {
+                                        yv.mul(g.sub(T::from_f64(sv)))
+                                    } else {
+                                        T::ZERO
+                                    };
                                     dst.write(val);
                                 }
                             }
@@ -2410,7 +2433,7 @@ fn softmax_vjp_tiled<T: SoftmaxFloat>(
                                     for (((dst, &yv), &g), &sv) in
                                         row_dx.iter_mut().zip(row_y).zip(row_dy).zip(stat.iter())
                                     {
-                                        dst.write(yv.mul(g.sub(sv)));
+                                        dst.write(yv.mul(g.sub(T::from_f64(sv))));
                                     }
                                 } else {
                                     for dst in row_dx.iter_mut() {
@@ -2427,7 +2450,7 @@ fn softmax_vjp_tiled<T: SoftmaxFloat>(
                                     .enumerate()
                                 {
                                     let val = if m.data[(col + k) * s + axis_off] {
-                                        yv.mul(g.sub(sv))
+                                        yv.mul(g.sub(T::from_f64(sv)))
                                     } else {
                                         T::ZERO
                                     };
@@ -2444,7 +2467,7 @@ fn softmax_vjp_tiled<T: SoftmaxFloat>(
                                     .zip(t_slice.iter())
                                 {
                                     let val = if m.data[ti + axis_off] {
-                                        yv.mul(g.sub(sv))
+                                        yv.mul(g.sub(T::from_f64(sv)))
                                     } else {
                                         T::ZERO
                                     };
@@ -2456,7 +2479,7 @@ fn softmax_vjp_tiled<T: SoftmaxFloat>(
                         for (((dst, &yv), &g), &sv) in
                             row_dx.iter_mut().zip(row_y).zip(row_dy).zip(stat.iter())
                         {
-                            dst.write(yv.mul(g.sub(sv)));
+                            dst.write(yv.mul(g.sub(T::from_f64(sv))));
                         }
                     }
                 }
@@ -2464,7 +2487,6 @@ fn softmax_vjp_tiled<T: SoftmaxFloat>(
         });
     })
 }
-
 // ---------------------------------------------------------------------------
 // Legacy axis-0 `Engine::softmax_read` entry (kept unchanged for existing callers)
 // ---------------------------------------------------------------------------
