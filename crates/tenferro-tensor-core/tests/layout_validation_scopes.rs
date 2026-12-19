@@ -13,10 +13,10 @@ fn layout(extents: &[usize]) -> TensorLayout<DynRank> {
 }
 
 fn permutation_errors(rank: usize) {
-    let layout = layout(&vec![1; rank]);
+    let source = layout(&vec![1; rank]);
 
     let reversed: Vec<usize> = (0..rank).rev().collect();
-    let transposed = layout
+    let transposed = source
         .transpose_view(&reversed)
         .expect("a valid permutation compiles and validates");
     assert_eq!(transposed.shape(), &vec![1; rank]);
@@ -24,7 +24,7 @@ fn permutation_errors(rank: usize) {
 
     let short: Vec<usize> = (0..rank.saturating_sub(1)).collect();
     assert_eq!(
-        layout.transpose_view(&short).unwrap_err(),
+        source.transpose_view(&short).unwrap_err(),
         ValidationError::InvalidPermutationLength {
             expected: rank,
             actual: short.len(),
@@ -33,7 +33,7 @@ fn permutation_errors(rank: usize) {
 
     let long: Vec<usize> = (0..=rank).collect();
     assert_eq!(
-        layout.transpose_view(&long).unwrap_err(),
+        source.transpose_view(&long).unwrap_err(),
         ValidationError::InvalidPermutationLength {
             expected: rank,
             actual: long.len(),
@@ -41,7 +41,6 @@ fn permutation_errors(rank: usize) {
     );
 
     let mut duplicate: Vec<usize> = (0..rank).collect();
-    duplicate[0] = 0;
     if rank > 1 {
         duplicate[1] = 0;
     } else {
@@ -60,7 +59,7 @@ fn permutation_errors(rank: usize) {
     let mut out_of_range: Vec<usize> = (0..rank).collect();
     out_of_range[rank - 1] = rank;
     assert_eq!(
-        layout.transpose_view(&out_of_range).unwrap_err(),
+        source.transpose_view(&out_of_range).unwrap_err(),
         ValidationError::AxisOutOfBounds {
             axis: rank as isize,
             rank,
@@ -87,7 +86,13 @@ fn scalar_zero_extents_and_checked_arithmetic() {
         }
     );
 
-    let with_zero = layout(&[0, 3, usize::MAX]);
+    let with_zero = TensorLayout::<DynRank>::from_parts(
+        shape(&[0, 3, usize::MAX]),
+        [1isize, 1, 1].into_iter().collect::<StrideVec>(),
+        0,
+        0,
+    )
+    .unwrap();
     assert_eq!(with_zero.shape(), &[0, 3, usize::MAX]);
     assert!(with_zero.transpose_view([2, 0, 1]).is_ok());
 

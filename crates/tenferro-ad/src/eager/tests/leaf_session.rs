@@ -1308,7 +1308,7 @@ fn guard_flags_restore_the_prior_depth_on_scope_exit_and_early_error() -> Result
             ctx.with_eager_session(&mut tenferro_cpu::CpuEngine::serial(), |_s| {
                 let _inner = ctx.no_grad();
                 assert!(!super::super::eager_grad_recording_enabled());
-                return Err(Stop);
+                Err(Stop)
             });
         assert!(stopped.is_err());
         assert!(!super::super::eager_grad_recording_enabled());
