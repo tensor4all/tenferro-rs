@@ -1696,11 +1696,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "t4a-caching-core"
-version = "0.1.0"
-source = "git+https://github.com/tensor4all/t4a-gpu-backend?rev=d9aca53fe2ba48e97e53d4c0d07ab0312b68325a#d9aca53fe2ba48e97e53d4c0d07ab0312b68325a"
-
-[[package]]
 name = "t4a-cost"
 version = "0.1.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1848,25 +1843,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "t4a-hip-runtime"
-version = "0.1.0"
-source = "git+https://github.com/tensor4all/t4a-gpu-backend?rev=d9aca53fe2ba48e97e53d4c0d07ab0312b68325a#d9aca53fe2ba48e97e53d4c0d07ab0312b68325a"
-dependencies = [
- "t4a-caching-core",
- "t4a-hip-sys",
- "thiserror 2.0.21",
-]
-
-[[package]]
-name = "t4a-hip-sys"
-version = "0.1.0"
-source = "git+https://github.com/tensor4all/t4a-gpu-backend?rev=d9aca53fe2ba48e97e53d4c0d07ab0312b68325a#d9aca53fe2ba48e97e53d4c0d07ab0312b68325a"
-dependencies = [
- "libc",
- "thiserror 2.0.21",
-]
-
-[[package]]
 name = "t4a-metal-runtime"
 version = "0.1.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1966,7 +1942,7 @@ dependencies = [
 
 [[package]]
 name = "tenferro-ad"
-version = "0.15.0"
+version = "0.15.1"
 dependencies = [
  "computegraph",
  "criterion",
@@ -2072,7 +2048,7 @@ dependencies = [
 
 [[package]]
 name = "tenferro-einsum"
-version = "0.15.0"
+version = "0.15.1"
 dependencies = [
  "computegraph",
  "cpueinsum",
@@ -2115,7 +2091,7 @@ dependencies = [
 
 [[package]]
 name = "tenferro-fft"
-version = "0.15.0"
+version = "0.15.1"
 dependencies = [
  "computegraph",
  "criterion",
@@ -2135,7 +2111,7 @@ dependencies = [
 
 [[package]]
 name = "tenferro-gpu"
-version = "0.15.0"
+version = "0.15.1"
 dependencies = [
  "criterion",
  "cudarc",
@@ -2146,7 +2122,6 @@ dependencies = [
  "strided-perm",
  "t4a-cuda-kernels",
  "t4a-cuda-runtime",
- "t4a-hip-runtime",
  "t4a-metal-runtime",
  "tenferro-core-ops",
  "tenferro-cpu",
@@ -2206,7 +2181,7 @@ dependencies = [
 
 [[package]]
 name = "tenferro-linalg"
-version = "0.15.0"
+version = "0.15.1"
 dependencies = [
  "colmat",
  "computegraph",

@@ -4,6 +4,13 @@ All notable changes to the `tenferro-*` crates are recorded here. The format
 follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project
 follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.15.1]
+
+- Prepare `tenferro-gpu`, `tenferro-ad`, `tenferro-einsum`, `tenferro-fft`, and
+  `tenferro-linalg` for publication at 0.15.1. The other crates remain at 0.15.0.
+- Park the experimental `tenferro-gpu` ROCm engine because its HIP runtime is
+  not on crates.io. The separate `tenferro-linalg/rocm` feature is unchanged.
+
 ## [0.15.0] - 2026-12-18
 
 ### Breaking changes

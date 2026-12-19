@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """Check tenferro publish layout and crates.io-facing metadata.
 
-This check allows pre-publish git dependencies only when they also declare the
-registry version Cargo needs for packaging.
+Publishable packages must use registry declarations for external dependencies.
+Versioned paths to publishable workspace packages are allowed.
 """
 
 from __future__ import annotations
@@ -364,13 +364,43 @@ def check_workspace_dependencies(root_text: str, errors: list[str]) -> None:
                 )
 
 
-def workspace_version(root_text: str) -> str:
-    package_section = section(root_text, "workspace.package")
-    for line in package_section.splitlines():
-        stripped = line.strip()
-        if stripped.startswith("version = "):
-            return stripped.split("=", 1)[1].strip().strip('"')
-    raise ValueError("workspace.package missing version")
+def check_dependency_sources(metadata: dict, root_text: str, errors: list[str]) -> None:
+    """Enforce an offline policy: external publish-time sources must be registries.
+
+    A version alongside git/path is not evidence that a registry package exists.
+    Workspace paths are the exception because their packages can ship together.
+    """
+    publishable = publishable_crates(metadata)
+    local = {
+        Path(pkg["manifest_path"]).parent.resolve(): pkg
+        for pkg in metadata["packages"]
+        if pkg["name"] in publishable and pkg["id"] in metadata["workspace_members"]
+    }
+    inherited = tomllib.loads(root_text)["workspace"].get("dependencies", {})
+    for directory, package in local.items():
+        manifest_path = directory / "Cargo.toml"
+        manifest = tomllib.loads(manifest_path.read_text(encoding="utf-8"))
+        for scope in (manifest, *manifest.get("target", {}).values()):
+            for kind in ("dependencies", "build-dependencies", "dev-dependencies"):
+                for alias, spec in scope.get(kind, {}).items():
+                    if not isinstance(spec, dict):
+                        continue
+                    base = directory
+                    if spec.get("workspace") is True:
+                        spec = inherited[alias]
+                        base = ROOT
+                    if not isinstance(spec, dict) or not ({"git", "path"} & spec.keys()):
+                        continue
+                    version = spec.get("version")
+                    if kind == "dev-dependencies" and version is None:
+                        continue  # Cargo strips unversioned dev dependencies.
+                    name = spec.get("package", alias)
+                    prefix = f"{rel(manifest_path)} {kind} dependency {name!r}"
+                    target = local.get((base / spec["path"]).resolve()) if "path" in spec else None
+                    if target is None or target["name"] != name or "git" in spec:
+                        errors.append(f"{prefix} must use a registry source for publication")
+                    elif version != target["version"]:
+                        errors.append(f"{prefix} must declare workspace package version {target['version']!r}")
 
 
 def check_crate_metadata(
@@ -464,62 +494,7 @@ def check_crate_metadata(
                 )
 
 
-def _check_internal_dependency_versions(
-    crate: str,
-    manifest_text: str,
-    expected_version: str,
-    errors: list[str],
-    manifest_name: str,
-) -> None:
-    """Require registry versions on internal normal/build path dependencies.
-
-    Normal and build dependencies are kept in the published manifest, so they
-    must carry the exact workspace version for crates.io packaging. Dev
-    dependencies are stripped from the published manifest and never resolve
-    against crates.io for consumers, so they may be path-only (unversioned);
-    when a dev dependency does declare a version it must still match.
-    """
-
-    try:
-        manifest = tomllib.loads(manifest_text)
-    except tomllib.TOMLDecodeError:
-        return
-
-    version_fragment = f'version = "{expected_version}"'
-    # Normal and build dependencies are kept in the published manifest.
-    for table_name in ("dependencies", "build-dependencies"):
-        table = manifest.get(table_name, {})
-        if not isinstance(table, dict):
-            continue
-        for name, spec in table.items():
-            if not isinstance(spec, dict) or "path" not in spec:
-                continue
-            if not spec["path"].startswith("../tenferro-"):
-                continue
-            if spec.get("version") != expected_version:
-                errors.append(
-                    f"{manifest_name} {table_name} tenferro dependency "
-                    f"{name!r} must include {version_fragment} for crates.io packaging"
-                )
-    # Dev dependencies are stripped from the published manifest, so they may
-    # be path-only; any declared version must still match.
-    table = manifest.get("dev-dependencies", {})
-    if isinstance(table, dict):
-        for name, spec in table.items():
-            if not isinstance(spec, dict) or "path" not in spec:
-                continue
-            if not spec["path"].startswith("../tenferro-"):
-                continue
-            declared = spec.get("version")
-            if declared is not None and declared != expected_version:
-                errors.append(
-                    f"{manifest_name} dev-dependencies tenferro dependency "
-                    f"{name!r} must include {version_fragment} for crates.io packaging"
-                )
-
-
-def check_package_metadata(root_text: str, errors: list[str]) -> None:
-    expected_version = workspace_version(root_text)
+def check_package_metadata(errors: list[str]) -> None:
     for crate in TENFERRO_CRATES:
         manifest_path = ROOT / "crates" / crate / "Cargo.toml"
         if not manifest_path.exists():
@@ -539,9 +514,6 @@ def check_package_metadata(root_text: str, errors: list[str]) -> None:
                     f"{rel(manifest_path)} package.{key} must inherit workspace metadata"
                 )
         check_crate_metadata(crate, manifest_text, errors, rel(manifest_path))
-        _check_internal_dependency_versions(
-            crate, manifest_text, expected_version, errors, rel(manifest_path)
-        )
 
     tutorial_manifest = ROOT / "docs" / "tutorial-code" / "Cargo.toml"
     if "publish = false" not in section(
@@ -602,7 +574,8 @@ def main() -> int:
     check_release_order(metadata, release_text, errors)
     check_workspace_metadata(root_text, errors)
     check_workspace_dependencies(root_text, errors)
-    check_package_metadata(root_text, errors)
+    check_dependency_sources(metadata, root_text, errors)
+    check_package_metadata(errors)
     check_readme(errors)
 
     if errors:

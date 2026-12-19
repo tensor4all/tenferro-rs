@@ -6,6 +6,8 @@ from __future__ import annotations
 import importlib.util
 import unittest
 from pathlib import Path
+from tempfile import TemporaryDirectory
+from unittest.mock import patch
 
 
 SCRIPT = Path(__file__).with_name("check-publish-layout.py")
@@ -402,6 +404,36 @@ git = "https://example.invalid/strided.git"
                 errors: list[str] = []
                 CHECKER.check_workspace_dependencies(manifest, errors)
                 self.assertTrue(any(missing in error for error in errors))
+
+
+class DependencySourceTests(unittest.TestCase):
+    def test_inherited_git_and_versioned_external_path_are_not_registry_sources(self):
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            manifest = root / "Cargo.toml"
+            manifest.write_text(
+                '''[workspace.dependencies]
+hip = { package = "t4a-hip-runtime", git = "https://example.invalid/hip", version = "0.1.0" }
+[target.'cfg(unix)'.dependencies]
+hip = { workspace = true, optional = true }
+[build-dependencies]
+local = { path = "../outside", version = "0.1.0" }
+[dev-dependencies]
+fixture = { path = "../fixture" }
+''',
+                encoding="utf-8",
+            )
+            metadata = {
+                "workspace_members": ["fixture"],
+                "packages": [{"id": "fixture", "name": "fixture", "manifest_path": str(manifest)}],
+            }
+            errors = []
+            with patch.object(CHECKER, "ROOT", root):
+                CHECKER.check_dependency_sources(metadata, manifest.read_text(), errors)
+            self.assertCountEqual(errors, [
+                "Cargo.toml dependencies dependency 't4a-hip-runtime' must use a registry source for publication",
+                "Cargo.toml build-dependencies dependency 'local' must use a registry source for publication",
+            ])
 
 
 class PublishMetadataTests(unittest.TestCase):
