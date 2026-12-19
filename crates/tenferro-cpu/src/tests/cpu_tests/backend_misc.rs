@@ -565,6 +565,7 @@ fn test_broadcast_multiply_fusion_computes_outer_product_without_materialized_in
     );
 }
 
+#[cfg(feature = "fused")]
 #[test]
 fn test_cpu_elementwise_fusion_executes_add_mul_plan() {
     // Exercise the executor's plan shapes directly; the session reaches the same
@@ -610,6 +611,7 @@ fn test_cpu_elementwise_fusion_executes_add_mul_plan() {
     assert_eq!(actual[n - 1], 11.0 * (n as f64).powi(2));
 }
 
+#[cfg(feature = "fused")]
 #[test]
 fn test_cpu_elementwise_fusion_executes_broadcast_chain_plan() {
     let n = 8_192usize;
@@ -664,6 +666,7 @@ fn test_cpu_elementwise_fusion_executes_broadcast_chain_plan() {
     assert_eq!(actual[2 * n - 1], n as f64 * 12.0);
 }
 
+#[cfg(feature = "fused")]
 #[test]
 fn test_cpu_elementwise_fusion_broadcasts_mapped_unit_axes() {
     let n = 16_384usize;
