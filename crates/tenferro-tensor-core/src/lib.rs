@@ -29,6 +29,10 @@ mod rank;
 mod scalar;
 #[macro_use]
 mod scalar_set;
+// Proved count arithmetic; `ext/proofs/split-ranges` compiles it by path (#3244).
+mod shape_count;
+#[cfg(test)]
+mod shape_count_tests;
 
 pub use axis::{normalize_axes, normalize_axis, AxisVec};
 pub use error::{ErrorKind, ShapeMismatch, ValidationError, ValidationKind};
@@ -326,6 +330,9 @@ impl Default for SliceSpec {
     }
 }
 
+/// Left-to-right checked product of `shape`: `IntegerOverflow` exactly when
+/// some prefix product exceeds `usize::MAX` (so `[usize::MAX, 2, 0]` fails).
+/// Thin adapter over the proved [`shape_count::checked_product`].
 #[deny(
     clippy::unwrap_used,
     clippy::expect_used,
@@ -334,11 +341,12 @@ impl Default for SliceSpec {
     clippy::indexing_slicing
 )]
 fn checked_product(shape: &[usize]) -> Result<usize> {
-    shape.iter().try_fold(1usize, |acc, &dim| {
-        acc.checked_mul(dim).ok_or(ValidationError::IntegerOverflow)
-    })
+    shape_count::checked_product(shape).ok_or(ValidationError::IntegerOverflow)
 }
 
+/// Logical element count of `shape`: zero when any extent is zero, otherwise
+/// the exact product or `IntegerOverflow`. Thin adapter over the proved
+/// [`shape_count::checked_logical_element_count`].
 #[deny(
     clippy::unwrap_used,
     clippy::expect_used,
@@ -347,10 +355,7 @@ fn checked_product(shape: &[usize]) -> Result<usize> {
     clippy::indexing_slicing
 )]
 fn checked_logical_element_count(shape: &[usize]) -> Result<usize> {
-    if shape.contains(&0) {
-        return Ok(0);
-    }
-    checked_product(shape)
+    shape_count::checked_logical_element_count(shape).ok_or(ValidationError::IntegerOverflow)
 }
 
 #[deny(
