@@ -140,7 +140,9 @@ impl SourcePublication {
     /// handle whose [`PublicationDownload::wait`] observes completion and returns
     /// `((), buffer)` with the filled pinned buffer. Dropping the handle detaches the
     /// copy into the runtime's retirement queue; use `drop(handle)` for intentional
-    /// detachment.
+    /// detachment. A submission failure after the copy was enqueued retains the pinned
+    /// buffer provider-privately in that queue until a successful synchronisation proves
+    /// completion.
     ///
     /// # Errors
     ///
@@ -161,8 +163,18 @@ impl SourcePublication {
         let runtime = CudaRuntime {
             inner: Arc::clone(&self.state),
         };
-        let completion = super::transfer::submit_download(&runtime, storage, &mut buffer)
-            .map_err(|error| PublicationError::Runtime(Box::new(error)))?;
+        let mut enqueued = false;
+        let completion =
+            match super::transfer::submit_download(&runtime, storage, &mut buffer, &mut enqueued) {
+                Ok(completion) => completion,
+                Err(error) => {
+                    // If the DMA was already enqueued it may be writing into the pinned buffer.
+                    super::pending::settle_failed_submission(enqueued, buffer, |buffer| {
+                        runtime.detach(Box::new(buffer), None)
+                    });
+                    return Err(PublicationError::Runtime(Box::new(error)));
+                }
+            };
         Ok(PublicationDownload {
             buffer: Some(buffer),
             completion: Some(completion),

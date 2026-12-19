@@ -227,6 +227,20 @@ impl Drop for PendingDownload {
     }
 }
 
+/// Dispose of the package after a submission failure.
+///
+/// A failure before the copy was enqueued may drop the package normally. A failure after
+/// enqueueing must not free a pinned buffer the queued DMA may still read or write, so it
+/// is retained through `retain` (the runtime's detached queue, with no completion handle)
+/// until a synchronisation proves the stream drained.
+pub(crate) fn settle_failed_submission<T>(enqueued: bool, package: T, retain: impl FnOnce(T)) {
+    if enqueued {
+        retain(package);
+    } else {
+        drop(package);
+    }
+}
+
 /// The CUDA allocation behind `value`, for every preset dtype.
 pub(crate) fn cuda_storage(value: &Tensor) -> Option<&CudaStorage> {
     use tenferro_tensor::{Complex32, Complex64, DType};

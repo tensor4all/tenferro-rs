@@ -238,7 +238,9 @@ pub fn download_tensor(runtime: &CudaRuntime, tensor: &Tensor) -> crate::Result<
 /// transfer into the runtime's retirement queue; use `drop(handle)` for intentional
 /// detachment. A submission refused before admission
 /// ([`TransferSubmitError::Rejected`]) returns the package unchanged; a
-/// [`TransferSubmitError::Runtime`] failure consumes the package.
+/// [`TransferSubmitError::Runtime`] failure consumes it from the caller, and when the
+/// failure happens after the copy was enqueued the package is retained provider-privately
+/// in the runtime's retirement queue until a successful synchronisation proves completion.
 /// Asynchronous completion failures are reported by [`PendingUpload::wait`] and
 /// [`PendingUpload::is_ready`].
 ///
@@ -282,6 +284,7 @@ pub fn upload_pending(
         let mut guard = runtime.submit();
         let host = source.as_slice().as_ptr();
         let bytes = source.len();
+        let mut enqueued = false;
         let stream_result = unsafe {
             // SAFETY: the device pointer addresses `bytes` bytes of this runtime's
             // allocation and the host pointer addresses `bytes` pinned bytes that the
@@ -305,16 +308,36 @@ pub fn upload_pending(
                             format!("cuMemcpyHtoDAsync_v2 failed with {status:?}"),
                         ));
                     }
+                    enqueued = true;
                     Ok::<(), crate::Error>(())
                 },
             )
         };
-        stream_result
-            .map_err(|error| TransferSubmitError::Runtime(Box::new(error)))?
-            .map_err(|error| TransferSubmitError::Runtime(Box::new(error)))?;
-        guard
-            .checkpoint()
-            .map_err(|error| TransferSubmitError::Runtime(Box::new(error)))?
+        let submitted = match stream_result {
+            Ok(inner) => inner,
+            Err(error) => {
+                // A seal failure can follow a successful enqueue: keep the pinned
+                // source and destination alive until a synchronisation proves done.
+                super::pending::settle_failed_submission(
+                    enqueued,
+                    (source, destination),
+                    |package| runtime.detach(Box::new(package), None),
+                );
+                return Err(TransferSubmitError::Runtime(Box::new(error)));
+            }
+        };
+        submitted.map_err(|error| TransferSubmitError::Runtime(Box::new(error)))?;
+        match guard.checkpoint() {
+            Ok(completion) => completion,
+            Err(error) => {
+                // The copy is already queued on the stream; its source and destination
+                // must outlive the unrecorded completion.
+                super::pending::settle_failed_submission(true, (source, destination), |package| {
+                    runtime.detach(Box::new(package), None)
+                });
+                return Err(TransferSubmitError::Runtime(Box::new(error)));
+            }
+        }
     };
     Ok(PendingUpload::new(
         source,
@@ -331,7 +354,10 @@ pub fn upload_pending(
 /// with the filled pinned buffer. Dropping the handle detaches the transfer into the
 /// runtime's retirement queue; use `drop(handle)` for intentional detachment. A
 /// submission refused before admission ([`TransferSubmitError::Rejected`]) returns the
-/// package unchanged; a [`TransferSubmitError::Runtime`] failure consumes the package.
+/// package unchanged; a [`TransferSubmitError::Runtime`] failure consumes it from the
+/// caller, and when the failure happens after the copy was enqueued the package is
+/// retained provider-privately in the runtime's retirement queue until a successful
+/// synchronisation proves completion.
 /// Asynchronous completion failures are reported by [`PendingDownload::wait`] and
 /// [`PendingDownload::is_ready`].
 ///
@@ -370,8 +396,17 @@ pub fn download_pending(
         })));
     }
 
-    let completion = submit_download(runtime, storage, &mut buffer)
-        .map_err(|error| TransferSubmitError::Runtime(Box::new(error)))?;
+    let mut enqueued = false;
+    let completion = match submit_download(runtime, storage, &mut buffer, &mut enqueued) {
+        Ok(completion) => completion,
+        Err(error) => {
+            // If the DMA was already enqueued it may be writing into the pinned buffer.
+            super::pending::settle_failed_submission(enqueued, (value, buffer), |package| {
+                runtime.detach(Box::new(package), None)
+            });
+            return Err(TransferSubmitError::Runtime(Box::new(error)));
+        }
+    };
     Ok(PendingDownload::new(
         value,
         buffer,
@@ -386,6 +421,7 @@ pub(crate) fn submit_download(
     runtime: &CudaRuntime,
     storage: &super::storage::CudaStorage,
     buffer: &mut super::pinned::PinnedHostBuffer,
+    enqueued: &mut bool,
 ) -> crate::Result<t4a_cuda_runtime::Completion> {
     {
         let mut guard = runtime.submit();
@@ -416,16 +452,15 @@ pub(crate) fn submit_download(
                             format!("cuMemcpyDtoHAsync_v2 failed with {status:?}"),
                         ));
                     }
+                    *enqueued = true;
                     Ok::<(), crate::Error>(())
                 },
             )
         };
         stream_result
             .map_err(|error| crate::cuda::error::runtime_source("cuda download", error))??;
-        {
-            guard
-                .checkpoint()
-                .map_err(|error| crate::cuda::error::runtime_source("cuda download", error))
-        }
+        guard
+            .checkpoint()
+            .map_err(|error| crate::cuda::error::runtime_source("cuda download", error))
     }
 }
