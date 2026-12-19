@@ -156,6 +156,73 @@ fn low_matrix_reuse_uses_generic_eager_pairs() -> Result<(), Box<dyn std::error:
 }
 
 #[cfg(feature = "autodiff")]
+#[test]
+fn bucketed_vector_gradient_keeps_generic_pair_order() -> Result<(), Box<dyn std::error::Error>> {
+    use crate::EagerEinsumOps;
+
+    let ad = tenferro_ad::AdContext::builder()
+        .with_semantic_extension_rules(crate::semantic_ad_rules()?)?
+        .build()?;
+    let runtime = tenferro_ad::EagerRuntime::with_ad_context(&ad)?;
+    let mut cpu = CpuEngine::serial();
+    let spec = "lb,lrg->rbg";
+    for (counts, terms) in [
+        ([1_usize, 6, 1], [1e308_f64, -1e308, 1e308]),
+        ([6, 1, 1], [-1e308, 1e308, 1e308]),
+    ] {
+        let rows = counts.iter().sum::<usize>();
+        let mut vectors = Vec::with_capacity(rows);
+        let mut matrices = Vec::with_capacity(rows);
+        for (matrix, count) in counts.into_iter().enumerate() {
+            vectors.extend(0..count);
+            matrices.extend(std::iter::repeat_n(matrix, count));
+        }
+        vectors.extend(matrices);
+        let samples = Samples::new([u32::from(b'b'), u32::from(b'g')], rows, vectors);
+        let x = Tensor::from_vec_col_major([2, 6], vec![0.0_f64; 12])?;
+        let mut matrix_data = vec![0.0_f64; 12];
+        for (g, term) in terms.into_iter().enumerate() {
+            matrix_data[4 * g] = term;
+        }
+        let a = Tensor::from_vec_col_major([2, 2, 3], matrix_data)?;
+        let plan =
+            SampledEinsumPlan::prepare(&[&x, &a], spec, &samples, &SampleOptions::default())?;
+        runtime.with_eager_session(&mut cpu, |s| -> Result<(), Box<dyn std::error::Error>> {
+            let x = s.variable_from(x)?;
+            let a = s.constant_from(a)?;
+            let seed = s.constant_from(Tensor::from_vec_col_major(
+                [2, rows],
+                vec![1.0_f64; 2 * rows],
+            )?)?;
+            let (_, stats) = plan.run_eager(s, &[&x, &a], super::EagerSchedule::Automatic)?;
+            assert_eq!((stats.grouped_calls, stats.matrix_rows), (2, 3));
+            let (generic, _) = plan.execute_eager_with_stats(s, &[&x, &a])?;
+            let expect = s
+                .vjp_optional(&generic, &x, &seed)?
+                .expect("generic vector gradient");
+            let expect_value = expect.value()?;
+            let expected = expect_value.as_slice::<f64>()?;
+            assert_eq!(expected[0], 1e308);
+            let auto = plan.execute_eager(s, &[&x, &a])?;
+            let one_shot = s.einsum_at(&[&x, &a], spec, &samples)?;
+            for (name, output) in [("prepared", auto), ("one-shot", one_shot)] {
+                let got = s
+                    .vjp_optional(&output, &x, &seed)?
+                    .expect("automatic vector gradient");
+                let got_value = got.value()?;
+                assert_eq!(
+                    got_value.as_slice::<f64>()?,
+                    expected,
+                    "{name} with {counts:?}"
+                );
+            }
+            Ok(())
+        })?;
+    }
+    Ok(())
+}
+
+#[cfg(feature = "autodiff")]
 fn check_nonfinite_bucketed_vjp(infinite_operand: usize) -> Result<(), Box<dyn std::error::Error>> {
     let vectors = [7, 2, 0, 5, 1, 0, 4, 6, 3, 4, 5, 2, 3, 0, 2, 6, 1, 2];
     let matrices = [0, 2, 3, 0, 1, 0, 2, 0, 1, 0, 4, 1, 0, 1, 0, 2, 0, 2];
@@ -403,9 +470,10 @@ fn bucketed_eager_falls_back_above_generic_peak() -> Result<(), Box<dyn std::err
     ) else {
         panic!("the packed slots fit the cap before the peak check");
     };
-    // The padded vectors and retained pieces can hold 173 elements. The
-    // generic step holds 32 pairs of two vector, two matrix, and one output
-    // element (160 elements).
+    // The initial pair gather and pad can coexist. The governing peak of 173
+    // elements is in the bucket loop with padded pairs and retained pieces.
+    // The generic step holds 32 pairs of two vector, two matrix, and one
+    // output element (160 elements).
     assert_eq!(rows.held(2, 2, 1), Some(173));
     assert!(step.packed.is_none());
 

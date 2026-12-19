@@ -552,6 +552,7 @@ fn bucketed_pair(
     session: &mut EagerSession<'_>,
     x: &EagerTensor,
     a: &EagerTensor,
+    left_rows: &[usize],
     rows: &super::packing::BucketedRows,
     live: usize,
     stats: &mut ExecStats,
@@ -567,27 +568,29 @@ fn bucketed_pair(
     })?;
     // INVARIANT: plan::peaks checked this sum for the validated slot shapes.
     stats.peak_elements = stats.peak_elements.max(live + held);
-    // Padded lanes gather a constant zero column. This keeps their zero
-    // cotangents from multiplying an infinite vector in the matrix VJP, and
-    // Pad's VJP discards any cotangent of the added column.
-    let padded = if rows.padded_vector_count.is_some() {
-        Some(session.pad(
-            x,
+    // Gather once in the generic pair order. Bucket selects address distinct
+    // real pairs, so only the transpose of this gather sums into shared vectors.
+    let pair_vectors = session.index_select(x, 1, left_rows)?;
+    stats.gathered_rows += left_rows.len();
+    let pair_vectors = if rows.padded_pair_count.is_some() {
+        let padded = session.pad(
+            &pair_vectors,
             tenferro_tensor::PadConfig {
                 edge_padding_low: vec![0, 0],
                 edge_padding_high: vec![0, 1],
                 interior_padding: vec![0, 0],
             },
-        )?)
+        )?;
+        drop(pair_vectors);
+        padded
     } else {
-        None
+        pair_vectors
     };
-    let x = padded.as_ref().unwrap_or(x);
     let mut pieces = Vec::with_capacity(rows.buckets.len());
     for bucket in &rows.buckets {
         let groups = bucket.matrices.len();
         let matrices = session.index_select(a, 2, &bucket.matrices)?;
-        let vectors = session.index_select(x, 1, &bucket.order)?;
+        let vectors = session.index_select(&pair_vectors, 1, &bucket.order)?;
         stats.gathered_rows += groups + bucket.order.len();
         stats.chunks += 1;
         #[cfg(test)]
@@ -611,7 +614,7 @@ fn bucketed_pair(
         drop(batch);
         pieces.push(session.reshape(&product, [r, bucket.order.len()])?);
     }
-    drop(padded);
+    drop(pair_vectors);
     let packed = session.concatenate(&pieces.iter().collect::<Vec<_>>(), 1)?;
     drop(pieces);
     stats.gathered_rows += rows.restore.len();
@@ -693,7 +696,7 @@ pub(super) fn execute_eager(
                             packed_pair(session, x, a, rows, live, &mut stats)?
                         }
                         super::plan::EagerPacking::Bucketed(rows) => {
-                            bucketed_pair(session, x, a, rows, live, &mut stats)?
+                            bucketed_pair(session, x, a, &step.left_rows, rows, live, &mut stats)?
                         }
                     };
                     live += numel(value.shape());

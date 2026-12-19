@@ -53,13 +53,13 @@ fn bucketed_maps_restore_pair_order() {
     assert_eq!(rows.buckets.len(), 2);
     assert_eq!(rows.buckets[0].matrices, [1, 2]);
     assert_eq!(rows.buckets[0].width, 1);
-    assert_eq!(rows.buckets[0].order, [4, 6]);
+    assert_eq!(rows.buckets[0].order, [6, 7]);
     assert_eq!(rows.buckets[1].matrices, [0]);
     assert_eq!(rows.buckets[1].width, 6);
-    assert_eq!(rows.buckets[1].order, [1, 0, 3, 2, 7, 5]);
+    assert_eq!(rows.buckets[1].order, [0, 1, 2, 3, 4, 5]);
     assert_eq!(rows.restore, [2, 3, 4, 5, 6, 7, 0, 1]);
-    assert_eq!(rows.padded_vector_count, None);
-    assert_eq!(rows.held(24, 384, 16), Some(864));
+    assert_eq!(rows.padded_pair_count, None);
+    assert_eq!(rows.held(24, 384, 16), Some(1056));
     assert_eq!(rows.held(usize::MAX, 1, 1), None);
     assert_eq!(
         EagerPacking::Bucketed(rows).fits_peak(0, 100, 0, 1),
@@ -100,8 +100,7 @@ fn bucketed_restore_skips_padding_within_a_class() {
         33
     );
     assert_eq!(rows.restore, (0..4).chain(5..33).collect::<Vec<_>>());
-    assert_eq!(rows.padded_vector_count, Some(33));
+    assert_eq!(rows.padded_pair_count, Some(33));
     assert_eq!(rows.held(24, 384, 16), Some(2472));
-    assert!(choose(&left, &right, 64, 4, 96).is_none());
-    assert!(choose(&left, &right, usize::MAX, 4, 96).is_none());
+    assert!(choose(&left, &right, 64, 4, 96).is_some());
 }
