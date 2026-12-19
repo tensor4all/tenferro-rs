@@ -6,6 +6,7 @@
 
 use num_complex::Complex64;
 use tenferro_ops::broadcast::{broadcast_error_to_validation, broadcast_shape, broadcast_shapes};
+use tenferro_tensor::backend::NormRowParams;
 use tenferro_tensor::validate::matmul_config_for_shapes;
 use tenferro_tensor::{
     ActivationOp, CompareDir, DType, DotGeneralConfig, Engine, Error, GatherConfig, PadConfig,
@@ -278,6 +279,9 @@ activation! {
 }
 
 pub(crate) fn softmax(a: R<'_>, axis: usize, e: &mut dyn Engine) -> Result<Tensor> {
+    if let Some(out) = e.softmax_row_read(a.clone(), None, axis, false)? {
+        return Ok(out);
+    }
     if let Some(out) = e.softmax_read(a.clone(), axis)? {
         return Ok(out);
     }
@@ -285,6 +289,9 @@ pub(crate) fn softmax(a: R<'_>, axis: usize, e: &mut dyn Engine) -> Result<Tenso
 }
 
 pub(crate) fn log_softmax(a: R<'_>, axis: usize, e: &mut dyn Engine) -> Result<Tensor> {
+    if let Some(out) = e.softmax_row_read(a.clone(), None, axis, true)? {
+        return Ok(out);
+    }
     run_session_composite(e, |ops| composite::log_softmax(ops, &input(a), axis))
 }
 
@@ -294,6 +301,9 @@ pub(crate) fn masked_softmax(
     axis: usize,
     e: &mut dyn Engine,
 ) -> Result<Tensor> {
+    if let Some(out) = e.softmax_row_read(a.clone(), Some(mask.clone()), axis, false)? {
+        return Ok(out);
+    }
     let mask = input(mask);
     run_session_composite(e, |ops| {
         composite::masked_softmax(ops, &input(a), &mask, axis)
@@ -306,6 +316,9 @@ pub(crate) fn masked_log_softmax(
     axis: usize,
     e: &mut dyn Engine,
 ) -> Result<Tensor> {
+    if let Some(out) = e.softmax_row_read(a.clone(), Some(mask.clone()), axis, true)? {
+        return Ok(out);
+    }
     let mask = input(mask);
     run_session_composite(e, |ops| {
         composite::masked_log_softmax(ops, &input(a), &mask, axis)
@@ -320,6 +333,19 @@ pub(crate) fn layer_norm(
     eps: f64,
     e: &mut dyn Engine,
 ) -> Result<Tensor> {
+    if let Some(out) = e.norm_row_read(
+        a.clone(),
+        weight.clone(),
+        bias.clone(),
+        NormRowParams {
+            axis,
+            eps,
+            center: true,
+            emit_stats: false,
+        },
+    )? {
+        return Ok(out.output);
+    }
     let weight = weight.map(input);
     let bias = bias.map(input);
     run_session_composite(e, |ops| {
@@ -335,6 +361,19 @@ pub(crate) fn rms_norm(
     eps: f64,
     e: &mut dyn Engine,
 ) -> Result<Tensor> {
+    if let Some(out) = e.norm_row_read(
+        a.clone(),
+        weight.clone(),
+        bias.clone(),
+        NormRowParams {
+            axis,
+            eps,
+            center: false,
+            emit_stats: false,
+        },
+    )? {
+        return Ok(out.output);
+    }
     let weight = weight.map(input);
     let bias = bias.map(input);
     run_session_composite(e, |ops| {

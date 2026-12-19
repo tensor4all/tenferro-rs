@@ -1393,6 +1393,149 @@ impl Engine for CpuEngine {
         }
     }
 
+    fn softmax_row_read(
+        &mut self,
+        input: TensorRead<'_>,
+        mask: Option<TensorRead<'_>>,
+        axis: usize,
+        log: bool,
+    ) -> crate::Result<Option<Tensor>> {
+        crate::blas1::validate_cpu_read("softmax_row", &input)?;
+        if let Some(ref m) = mask {
+            crate::blas1::validate_cpu_read("softmax_row", m)?;
+        }
+        #[cfg(feature = "nn")]
+        {
+            self.run_native_with_exec(|exec, buffers| {
+                softmax::softmax_row_read_with_pool(buffers, input, mask, axis, log, exec)
+            })
+        }
+        #[cfg(not(feature = "nn"))]
+        {
+            let _ = (input, mask, axis, log);
+            Ok(None)
+        }
+    }
+
+    fn softmax_row_vjp_read(
+        &mut self,
+        output: TensorRead<'_>,
+        cotangent: TensorRead<'_>,
+        mask: Option<TensorRead<'_>>,
+        axis: usize,
+        log: bool,
+    ) -> crate::Result<Option<Tensor>> {
+        crate::blas1::validate_cpu_read("softmax_row_vjp", &output)?;
+        crate::blas1::validate_cpu_read("softmax_row_vjp", &cotangent)?;
+        if let Some(ref m) = mask {
+            crate::blas1::validate_cpu_read("softmax_row_vjp", m)?;
+        }
+        #[cfg(feature = "nn")]
+        {
+            self.run_native_with_exec(|exec, buffers| {
+                softmax::softmax_row_vjp_read_with_pool(
+                    buffers, output, cotangent, mask, axis, log, exec,
+                )
+            })
+        }
+        #[cfg(not(feature = "nn"))]
+        {
+            let _ = (output, cotangent, mask, axis, log);
+            Ok(None)
+        }
+    }
+
+    fn norm_row_read(
+        &mut self,
+        input: TensorRead<'_>,
+        weight: Option<TensorRead<'_>>,
+        bias: Option<TensorRead<'_>>,
+        params: tenferro_tensor::backend::NormRowParams,
+    ) -> crate::Result<Option<tenferro_tensor::backend::NormRowForward>> {
+        crate::blas1::validate_cpu_read("norm_row", &input)?;
+        for read in [weight.as_ref(), bias.as_ref()].into_iter().flatten() {
+            crate::blas1::validate_cpu_read("norm_row", read)?;
+        }
+        #[cfg(feature = "nn")]
+        {
+            self.run_native_with_exec(|exec, buffers| {
+                crate::norm_row::norm_row_read_with_pool(buffers, input, weight, bias, params, exec)
+            })
+        }
+        #[cfg(not(feature = "nn"))]
+        {
+            let _ = (input, weight, bias, params);
+            Ok(None)
+        }
+    }
+
+    fn norm_row_vjp_input_read(
+        &mut self,
+        input: TensorRead<'_>,
+        stats: tenferro_tensor::backend::NormRowStats<'_>,
+        weight: Option<TensorRead<'_>>,
+        cotangent: TensorRead<'_>,
+        axis: usize,
+    ) -> crate::Result<Option<Tensor>> {
+        const OP: &str = "norm_row_vjp_input";
+        crate::blas1::validate_cpu_read(OP, &input)?;
+        crate::blas1::validate_cpu_read(OP, &cotangent)?;
+        crate::blas1::validate_cpu_read(OP, &stats.inv)?;
+        for read in [stats.mean.as_ref(), weight.as_ref()].into_iter().flatten() {
+            crate::blas1::validate_cpu_read(OP, read)?;
+        }
+        #[cfg(feature = "nn")]
+        {
+            self.run_native_with_exec(|exec, buffers| {
+                crate::norm_row::norm_row_vjp_input_read_with_pool(
+                    buffers, input, stats, weight, cotangent, axis, exec,
+                )
+            })
+        }
+        #[cfg(not(feature = "nn"))]
+        {
+            let _ = (input, stats, weight, cotangent, axis);
+            Ok(None)
+        }
+    }
+
+    fn norm_row_vjp_params_read(
+        &mut self,
+        input: TensorRead<'_>,
+        stats: tenferro_tensor::backend::NormRowStats<'_>,
+        cotangent: TensorRead<'_>,
+        axis: usize,
+        has_weight: bool,
+        has_bias: bool,
+    ) -> crate::Result<Option<tenferro_tensor::backend::NormRowParamGrads>> {
+        const OP: &str = "norm_row_vjp_params";
+        crate::blas1::validate_cpu_read(OP, &input)?;
+        crate::blas1::validate_cpu_read(OP, &cotangent)?;
+        crate::blas1::validate_cpu_read(OP, &stats.inv)?;
+        if let Some(mean) = stats.mean.as_ref() {
+            crate::blas1::validate_cpu_read(OP, mean)?;
+        }
+        #[cfg(feature = "nn")]
+        {
+            self.run_native_with_exec(|exec, buffers| {
+                crate::norm_row::norm_row_vjp_params_read_with_pool(
+                    buffers,
+                    input,
+                    stats,
+                    cotangent,
+                    axis,
+                    (has_weight, has_bias),
+                    exec,
+                )
+            })
+        }
+        #[cfg(not(feature = "nn"))]
+        {
+            let _ = (input, stats, cotangent, axis, has_weight, has_bias);
+            Ok(None)
+        }
+    }
+
     fn axpby_read_into_accum(
         &mut self,
         alpha: ContractionScalar,
