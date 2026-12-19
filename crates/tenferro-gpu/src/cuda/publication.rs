@@ -136,10 +136,17 @@ impl SourcePublication {
 
     /// Copy the published value into a pinned buffer, ordered behind its frontier.
     ///
+    /// The publication retains its tensor; success returns a [`PublicationDownload`]
+    /// handle whose [`PublicationDownload::wait`] observes completion and returns
+    /// `((), buffer)` with the filled pinned buffer. Dropping the handle detaches the
+    /// copy into the runtime's retirement queue; use `drop(handle)` for intentional
+    /// detachment.
+    ///
     /// # Errors
     ///
-    /// [`PublicationError::Transfer`] when the copy is refused, and
-    /// [`PublicationError::Runtime`] when it cannot be admitted.
+    /// [`PublicationError::Runtime`] when the copy cannot be admitted or the published
+    /// value is not a CUDA allocation. Asynchronous completion failures are reported
+    /// only by [`PublicationDownload::wait`] and [`PublicationDownload::is_ready`].
     #[doc(hidden)]
     pub fn download_into(
         &self,
@@ -177,9 +184,12 @@ impl Drop for SourcePublication {
 
 /// A published value's copy into a pinned buffer.
 ///
-/// The copy writes straight into the buffer, so waiting only observes completion; the
-/// publication keeps owning the value, which is why the first element of the wait is
-/// the unit rather than a tensor.
+/// The copy writes straight into the buffer, so successful `wait(self)` observes
+/// completion and returns `((), buffer)` with the filled pinned buffer; the publication
+/// keeps owning the value. Dropping the handle detaches the copy into the runtime's
+/// retirement queue immediately, so the caller cannot observe an asynchronous
+/// completion error or recover the buffer; use `drop(handle)` to detach deliberately.
+#[must_use = "dropping a publication download detaches the copy; call `wait()` to observe completion and return the filled pinned buffer, or `drop(handle)` to detach deliberately"]
 #[doc(hidden)]
 pub struct PublicationDownload {
     buffer: Option<super::pinned::PinnedHostBuffer>,
@@ -205,6 +215,9 @@ impl PublicationDownload {
     }
 
     /// Wait for the copy and return the filled buffer.
+    ///
+    /// Success observes completion and returns `((), buffer)` with the filled pinned
+    /// buffer; the publication keeps its tensor.
     ///
     /// # Errors
     ///

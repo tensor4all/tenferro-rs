@@ -516,7 +516,7 @@ pub(crate) fn write_best_effort_warning(
     sink: &mut impl std::io::Write,
     message: std::fmt::Arguments<'_>,
 ) {
-    let _ = writeln!(sink, "{message}");
+    drop(writeln!(sink, "{message}"));
 }
 
 /// One warning per process, however many runtimes open against an unusable directory.
@@ -1120,7 +1120,7 @@ impl CudaRuntime {
             other => {
                 // Keep the buffer: it is still allocated, so the accounting stays truthful and a
                 // later clear can retry.
-                let _ = other;
+                drop(other);
                 0
             }
         }
@@ -1336,7 +1336,7 @@ impl CudaRuntime {
     pub(crate) fn synchronize_best_effort(&self) {
         {
             let mut guard = self.submit();
-            let _ = guard.synchronize();
+            drop(guard.synchronize());
         }
         self.retire_detached();
     }
@@ -1388,11 +1388,12 @@ impl Drop for CudaRuntimeState {
                 .unwrap_or_else(|poison| poison.into_inner())
                 .clear_in_memory();
             // Drop pinned staging while the runtime still retains the CUDA context.
-            let _ = self
-                .pinned_staging
-                .lock()
-                .unwrap_or_else(|poison| poison.into_inner())
-                .take();
+            drop(
+                self.pinned_staging
+                    .lock()
+                    .unwrap_or_else(|poison| poison.into_inner())
+                    .take(),
+            );
             // SAFETY: `Drop::drop` runs once, no further code reads `self.runtime`, and
             // `synchronize()` above proved the stream drained. Dropping `runtime` here runs
             // `Domain::drop` (which invokes `DeviceAllocator::close` before destroying the stream)

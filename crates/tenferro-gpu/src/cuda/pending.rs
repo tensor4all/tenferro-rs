@@ -53,9 +53,12 @@ impl std::error::Error for TransferSubmitError {}
 
 /// A submitted host-to-device copy whose completion has not been observed yet.
 ///
-/// Waiting returns both the destination value and the pinned source, so the caller can
-/// reuse either. Dropping the handle detaches the package into the runtime's
-/// retirement queue; `core::mem::forget` leaks it deliberately.
+/// Successful `wait(self)` observes completion and returns the destination tensor and
+/// the reusable pinned source buffer. Dropping the handle detaches the transfer into
+/// the runtime's retirement queue immediately; the caller cannot observe an
+/// asynchronous completion error or recover the resources afterwards. Use
+/// `drop(handle)` to detach deliberately; `core::mem::forget` leaks it deliberately.
+#[must_use = "dropping a pending upload detaches the transfer; call `wait()` to observe completion and recover the tensor and pinned buffer, or `drop(handle)` to detach deliberately"]
 #[doc(hidden)]
 pub struct PendingUpload {
     package: Option<(PinnedHostBuffer, Tensor)>,
@@ -94,6 +97,9 @@ impl PendingUpload {
     }
 
     /// Wait for the copy and return the destination and the reusable source.
+    ///
+    /// Success returns the destination tensor and the pinned source buffer, so
+    /// dropping the handle is not needed. This observes the asynchronous completion.
     ///
     /// # Errors
     ///
@@ -137,7 +143,12 @@ impl Drop for PendingUpload {
 /// A submitted device-to-host copy whose completion has not been observed yet.
 ///
 /// The copy writes straight into the pinned buffer inside the runtime's raw scope, so
-/// waiting only has to observe completion.
+/// successful `wait(self)` observes completion and returns the value tensor with the
+/// filled pinned buffer. Dropping the handle detaches the transfer into the runtime's
+/// retirement queue immediately; the caller cannot observe an asynchronous completion
+/// error or recover the resources afterwards. Use `drop(handle)` to detach
+/// deliberately.
+#[must_use = "dropping a pending download detaches the transfer; call `wait()` to observe completion and recover the value and pinned buffer, or `drop(handle)` to detach deliberately"]
 #[doc(hidden)]
 pub struct PendingDownload {
     package: Option<(Tensor, PinnedHostBuffer)>,
@@ -176,6 +187,9 @@ impl PendingDownload {
     }
 
     /// Wait for the copy and return the value with the filled pinned buffer.
+    ///
+    /// Success observes completion and returns the value tensor and the filled pinned
+    /// buffer. Asynchronous failures are also reported by [`Self::is_ready`].
     ///
     /// # Errors
     ///

@@ -326,12 +326,26 @@ impl Default for SliceSpec {
     }
 }
 
+#[deny(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    clippy::panic_in_result_fn,
+    clippy::indexing_slicing
+)]
 fn checked_product(shape: &[usize]) -> Result<usize> {
     shape.iter().try_fold(1usize, |acc, &dim| {
         acc.checked_mul(dim).ok_or(ValidationError::IntegerOverflow)
     })
 }
 
+#[deny(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    clippy::panic_in_result_fn,
+    clippy::indexing_slicing
+)]
 fn checked_logical_element_count(shape: &[usize]) -> Result<usize> {
     if shape.contains(&0) {
         return Ok(0);
@@ -339,6 +353,13 @@ fn checked_logical_element_count(shape: &[usize]) -> Result<usize> {
     checked_product(shape)
 }
 
+#[deny(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    clippy::panic_in_result_fn,
+    clippy::indexing_slicing
+)]
 /// Return compact column-major strides for a shape.
 ///
 /// # Examples
@@ -367,6 +388,13 @@ pub fn col_major_strides(shape: &[usize]) -> Result<StrideVec> {
     Ok(strides)
 }
 
+#[deny(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    clippy::panic_in_result_fn,
+    clippy::indexing_slicing
+)]
 fn validate_permutation(rank: usize, axes: &[usize]) -> Result<()> {
     if axes.len() != rank {
         return Err(ValidationError::InvalidPermutationLength {
@@ -396,6 +424,10 @@ fn validate_permutation(rank: usize, axes: &[usize]) -> Result<()> {
         return Ok(());
     }
     let mut seen = vec![false; rank];
+    #[expect(
+        clippy::indexing_slicing,
+        reason = "axes.len() == rank and every axis is checked below rank before indexing, and seen has exactly rank elements"
+    )]
     for &axis in axes {
         if axis >= rank {
             return Err(ValidationError::AxisOutOfBounds {

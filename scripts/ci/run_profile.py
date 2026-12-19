@@ -25,6 +25,10 @@ _CARGO_TEST_PROFILE = f"--profile {_CARGO_PROFILE}"
 _CLIPPY_FLAGS = (
     "-D warnings -D clippy::missing_errors_doc -D clippy::missing_panics_doc"
 )
+_WORKSPACE_CLIPPY_FLAGS = (
+    "-D warnings -D unused_must_use -D clippy::missing_errors_doc "
+    "-D clippy::missing_panics_doc"
+)
 _STORAGE_OWNERSHIP_CHECKER = (
     "python3 scripts/check-storage-ownership-contracts.py"
 )
@@ -38,7 +42,9 @@ PROFILE_COMMANDS: dict[str, tuple[str, ...]] = {
         # `cargo fmt --all` above covers them.
     ),
     "clippy": (
-        f"cargo clippy --workspace --all-targets -- {_CLIPPY_FLAGS}",
+        f"cargo clippy --workspace --all-targets -- {_WORKSPACE_CLIPPY_FLAGS}",
+        "cargo clippy --no-deps -p tenferro-ad -p tenferro-gpu --lib -- -D warnings -D let_underscore_drop",
+        "cargo clippy --no-deps -p tenferro-gpu --features cuda --lib -- -D warnings -D let_underscore_drop",
         # #2489 M3 / #3013 slice 1: the `rocm` features of tenferro-gpu and tenferro-linalg
         # and the linalg `cuda,rocm` composition are built by no other lane (runtime-loaded,
         # so neither ROCm nor the CUDA toolkit is needed).

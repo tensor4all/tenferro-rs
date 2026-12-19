@@ -109,13 +109,25 @@ pub(crate) fn eager_capture_active() -> bool {
 ///
 /// let ctx = EagerRuntime::new()?;
 /// let x = ctx.variable_from(Tensor::from_vec_col_major(vec![1], vec![2.0_f64]).unwrap())?;
-/// let y = ctx.with_eager_session(&mut tenferro_cpu::CpuEngine::serial(), |s| {
-///     let _guard = ctx.no_grad();
-///     s.mul(&x, &x)
+/// let (untracked, tracked) = ctx.with_eager_session(&mut tenferro_cpu::CpuEngine::serial(), |s| {
+///     let untracked = {
+///         let _guard = ctx.no_grad();
+///         s.mul(&x, &x)?
+///     };
+///     Ok::<_, tenferro_ad::Error>((untracked, s.mul(&x, &x)?))
 /// })?;
-/// assert!(!y.tracks_grad());
+/// assert!(!untracked.tracks_grad());
+/// // After the block the guard has been dropped and gradient recording is restored.
+/// assert!(tracked.tracks_grad());
 /// # Ok::<(), tenferro_ad::Error>(())
 /// ```
+///
+/// Bind the guard to a named variable, `let _guard = ctx.no_grad();`, for the
+/// whole scope that should not record gradients. A bare `ctx.no_grad();` drops
+/// the temporary at the semicolon and restores the previous depth immediately;
+/// `let _ = ctx.no_grad();` does the same and also suppresses the
+/// `unused_must_use` diagnostic, so prefer a named binding or `drop(expr)`.
+#[must_use = "dropping the guard restores gradient recording immediately; bind it with `let _guard = ctx.no_grad();` to keep gradient recording disabled"]
 #[derive(Debug)]
 pub struct EagerNoGradGuard {
     active: bool,
@@ -152,15 +164,24 @@ impl Drop for EagerNoGradGuard {
 ///
 /// let ctx = EagerRuntime::new()?;
 /// let x = ctx.constant_from(Tensor::from_vec_col_major(vec![2], vec![1.0_f64, 2.0]).unwrap())?;
-/// let y = ctx.with_eager_session(&mut tenferro_cpu::CpuEngine::serial(), |s| {
+/// let y = {
 ///     let _capture = ctx.capture_trace();
-///     s.mul(&x, &x)
-/// })?;
+///     ctx.with_eager_session(&mut tenferro_cpu::CpuEngine::serial(), |s| s.mul(&x, &x))?
+/// };
+/// // After the block the guard has been dropped and trace capture is restored.
 /// let seed = ctx.constant_from(Tensor::from_vec_col_major(vec![2], vec![1.0_f64, 1.0]).unwrap())?;
 /// let dx = ctx.with_eager_session(&mut tenferro_cpu::CpuEngine::serial(), |s| s.vjp(&y, &x, &seed))?;
 /// assert_eq!(dx.value()?.as_slice::<f64>().unwrap(), &[2.0, 4.0]);
 /// # Ok::<(), tenferro_ad::Error>(())
 /// ```
+///
+/// Bind the guard to a named variable, `let _capture = ctx.capture_trace();`,
+/// for the whole scope whose untracked intermediates must be recorded. A bare
+/// `ctx.capture_trace();` drops the temporary at the semicolon and restores the
+/// previous depth immediately; `let _ = ctx.capture_trace();` does the same and
+/// also suppresses the `unused_must_use` diagnostic, so prefer a named binding
+/// or `drop(expr)`.
+#[must_use = "dropping the guard stops trace capture immediately; bind it with `let _capture = ctx.capture_trace();` to keep trace capture active"]
 #[derive(Debug)]
 pub struct EagerTraceCaptureGuard {
     active: bool,
@@ -3658,13 +3679,23 @@ impl EagerRuntime {
     ///
     /// let ctx = EagerRuntime::new()?;
     /// let x = ctx.variable_from(Tensor::from_vec_col_major(vec![1], vec![3.0_f64]).unwrap())?;
-    /// let y = ctx.with_eager_session(&mut tenferro_cpu::CpuEngine::serial(), |s| {
-    ///     let _guard = ctx.no_grad();
-    ///     s.mul(&x, &x)
+    /// let (untracked, tracked) = ctx.with_eager_session(&mut tenferro_cpu::CpuEngine::serial(), |s| {
+    ///     let untracked = {
+    ///         let _guard = ctx.no_grad();
+    ///         s.mul(&x, &x)?
+    ///     };
+    ///     Ok::<_, tenferro_ad::Error>((untracked, s.mul(&x, &x)?))
     /// })?;
-    /// assert!(!y.tracks_grad());
+    /// assert!(!untracked.tracks_grad());
+    /// // After the block the guard has been dropped and gradient recording is restored.
+    /// assert!(tracked.tracks_grad());
     /// # Ok::<(), tenferro_ad::Error>(())
     /// ```
+    ///
+    /// Bind the guard to a named variable so it lives for the whole scope. A
+    /// bare `ctx.no_grad();` or `let _ = ctx.no_grad();` drops it immediately
+    /// and restores gradient recording; the latter also suppresses
+    /// `unused_must_use`.
     pub fn no_grad(&self) -> EagerNoGradGuard {
         EAGER_NO_GRAD_DEPTH.with(|depth| {
             depth.set(depth.get().saturating_add(1));
@@ -3678,6 +3709,10 @@ impl EagerRuntime {
     /// Keep semantic-trace recording active for untracked intermediates.
     ///
     /// See [`EagerTraceCaptureGuard`] for the full contract and an example.
+    /// Bind the returned guard to a named variable for the whole scope:
+    /// `let _capture = ctx.capture_trace();`. A bare call or `let _ =` drops it
+    /// immediately and restores the previous capture depth; `let _ =` also
+    /// suppresses `unused_must_use`.
     pub fn capture_trace(&self) -> EagerTraceCaptureGuard {
         EAGER_CAPTURE_DEPTH.with(|depth| {
             depth.set(depth.get().saturating_add(1));
@@ -5502,9 +5537,11 @@ impl EagerTensor {
     fn from_rebuilt_record(record: Arc<EagerTensorRecord>) -> Self {
         // A poisoned lock leaves `backward` unable to run anyway; the refusal
         // must still hand the value back, so the error is not propagated.
-        let _ = record
-            .ctx
-            .register_tracked_value(&record.key, None, Some(&record));
+        drop(
+            record
+                .ctx
+                .register_tracked_value(&record.key, None, Some(&record)),
+        );
         Self::from_record(record)
     }
 
@@ -5866,7 +5903,7 @@ impl EagerTensor {
                             }
                             _ => semantic::NodeSavedValues::Many(restored.into_boxed_slice()),
                         };
-                        let _ = saved.set(restored_vals);
+                        drop(saved.set(restored_vals));
                     }
                     let sem = SemanticValue::from_node(Arc::new(*node), output_idx, concrete);
                     let trace = if trace_shares_semantic {

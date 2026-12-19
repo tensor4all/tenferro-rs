@@ -150,6 +150,39 @@ without executing them.
 `scripts/check-pr-fast.sh` accepts repeatable `--ci-profile NAME` options;
 prefer these profiles over copying command lists into local scripts.
 
+### Focused must-use and validation-helper checks
+
+The must-use policy in `REPOSITORY_RULES.md` is enforced on the guard-owning
+libraries with a focused library Clippy check (default features, CPU-hosted):
+
+```bash
+cargo clippy --no-deps -p tenferro-ad -p tenferro-gpu --lib -- -D warnings -D let_underscore_drop
+```
+
+On a CUDA host or CUDA-enabled checkout, include the CUDA feature for
+`tenferro-gpu` with the same check:
+
+```bash
+cargo clippy --no-deps -p tenferro-gpu --features cuda --lib -- -D warnings -D let_underscore_drop
+```
+
+The scoped public-boundary validation helpers in `tenferro-tensor-core` carry
+function-level Clippy denies (`unwrap_used`, `expect_used`, `panic`,
+`panic_in_result_fn`, `indexing_slicing`), not crate-wide attributes; tests and
+other library functions are excluded. Run the scoped check directly:
+
+```bash
+cargo clippy -p tenferro-tensor-core --lib -- -D warnings
+```
+
+For an advisory baseline of direct-return by-value transforms, run Clippy for
+`clippy::return_self_not_must_use` without promoting other lints:
+
+```bash
+cargo clippy --workspace --all-targets --no-deps -- \
+  -A warnings -W clippy::return_self_not_must_use
+```
+
 ### Optional developer-local sccache
 
 Developers who explicitly run non-incremental workspace-wide builds across

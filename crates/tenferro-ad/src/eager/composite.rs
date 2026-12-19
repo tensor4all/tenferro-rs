@@ -92,7 +92,7 @@ impl EagerComposite<'_, '_> {
             } => {
                 if materialized.get().is_none() {
                     let tensor = self.session.broadcast_in_dim(base, shape, dims)?;
-                    let _ = materialized.set(tensor);
+                    drop(materialized.set(tensor));
                 }
                 Ok(Cow::Borrowed(
                     materialized

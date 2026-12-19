@@ -499,7 +499,14 @@ Ok(())
 <!-- end-snippet-source -->
 
 Wrap updates, metric computations, and other non-differentiated eager work in
-`no_grad` when they should not be recorded:
+`no_grad` when they should not be recorded. Bind the guard to a named variable
+inside the block that needs it, such as `let _guard = ctx.no_grad();`; after the
+block ends the guard is dropped and the previous gradient-recording state is
+restored. A bare `ctx.no_grad();` drops the guard at the first semicolon and
+restores the previous state before the next statement, and `let _ =
+ctx.no_grad();` does the same while suppressing the `unused_must_use`
+diagnostic. The same rule applies to `let _capture = ctx.capture_trace();`:
+dropping the guard restores the previous capture depth immediately.
 
 <!-- snippet-source: docs/tutorial-code/src/bin/core_tensor_snippets.rs#eager_operations_12 -->
 ```rust

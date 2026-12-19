@@ -93,10 +93,22 @@ impl AdTransformCacheLimits {
     /// use std::num::NonZeroUsize;
     /// use tenferro_ad::AdTransformCacheLimits;
     ///
-    /// let limits = AdTransformCacheLimits::default()
-    ///     .with_max_retained_bytes(NonZeroUsize::new(1024).unwrap());
+    /// let limits = AdTransformCacheLimits::default();
+    /// let limits = limits.with_max_retained_bytes(NonZeroUsize::new(1024).unwrap());
     /// assert_eq!(limits.max_retained_bytes().unwrap().get(), 1024);
     /// ```
+    ///
+    /// Discarding the returned value loses the change:
+    ///
+    /// ```compile_fail
+    /// #![deny(unused_must_use)]
+    /// use std::num::NonZeroUsize;
+    /// use tenferro_ad::AdTransformCacheLimits;
+    ///
+    /// let limits = AdTransformCacheLimits::default();
+    /// limits.with_max_retained_bytes(NonZeroUsize::new(1024).unwrap());
+    /// ```
+    #[must_use = "the updated configuration is returned by value; bind it, for example `let limits = limits.with_max_retained_bytes(bytes);`"]
     pub fn with_max_retained_bytes(mut self, max_retained_bytes: NonZeroUsize) -> Self {
         self.max_retained_bytes = Some(max_retained_bytes);
         self
@@ -467,3 +479,6 @@ fn semantic_program_retained_bytes(program: &SemanticProgram) -> usize {
         + program.operations().len() * size_of::<usize>()
         + program.shape_guards().len() * size_of::<usize>()
 }
+
+#[cfg(test)]
+mod tests;

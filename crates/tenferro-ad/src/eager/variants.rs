@@ -414,7 +414,7 @@ impl<'s> Pending<'s> {
 impl Drop for Pending<'_> {
     fn drop(&mut self) {
         // A poisoned lock was already reported by the lock that poisoned it.
-        let _ = self.finish();
+        drop(self.finish());
     }
 }
 

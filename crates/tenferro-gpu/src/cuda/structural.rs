@@ -7276,9 +7276,9 @@ impl tenferro_tensor::TensorDot for CudaEngine {
                 // contraction dtype is refused before either operand is staged or the scratch is
                 // allocated: cuTENSOR serves four dtypes and nothing else.
                 let destination = self.dot_write_region(&view, op)?;
-                let _ = tenferro_tensor::backend::validate_dot_general_read_into(
+                drop(tenferro_tensor::backend::validate_dot_general_read_into(
                     &lhs, &rhs, config, &view, op,
-                )?;
+                )?);
                 contraction_dtype(lhs.dtype(), op)?;
                 let left = self.dot_operand(&lhs, op)?;
                 let right = self.dot_operand(&rhs, op)?;
@@ -7325,14 +7325,14 @@ impl tenferro_tensor::TensorDot for CudaEngine {
         out: TensorWrite<'_>,
     ) -> crate::Result<()> {
         let op = "dot_general_read_into_accum";
-        let _ = tenferro_tensor::backend::validate_dot_general_accumulation(
+        drop(tenferro_tensor::backend::validate_dot_general_accumulation(
             &lhs,
             &rhs,
             config,
             accumulation,
             &out,
             op,
-        )?;
+        )?);
         match out {
             TensorWrite::Tensor(output) => {
                 let left = self.dot_operand(&lhs, op)?;
