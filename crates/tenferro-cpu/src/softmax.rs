@@ -448,82 +448,84 @@ fn masked_max_slice_lanes<T: SoftmaxFloat>(xs: &[T], ms: &[bool]) -> T {
 }
 
 #[inline]
-fn sum_slice_lanes<T: SoftmaxFloat>(xs: &[T]) -> T {
-    let mut acc = [T::ZERO; 8];
+fn sum_slice_lanes<T: SoftmaxFloat>(xs: &[T]) -> f64 {
+    let mut acc = [0.0_f64; 8];
     let (chunks, rem) = xs.as_chunks::<8>();
     for c in chunks {
         for i in 0..8 {
-            acc[i] = acc[i].add(c[i]);
+            acc[i] += <T as Into<f64>>::into(c[i]);
         }
     }
-    let s0 = acc[0].add(acc[1]).add(acc[2].add(acc[3]));
-    let s1 = acc[4].add(acc[5]).add(acc[6].add(acc[7]));
-    let mut s = s0.add(s1);
+    let s0 = acc[0] + acc[1] + (acc[2] + acc[3]);
+    let s1 = acc[4] + acc[5] + (acc[6] + acc[7]);
+    let mut s = s0 + s1;
     for &v in rem {
-        s = s.add(v);
+        s += <T as Into<f64>>::into(v);
     }
     s
 }
 
 #[inline]
-fn masked_sum_slice_lanes<T: SoftmaxFloat>(xs: &[T], ms: &[bool]) -> T {
-    let mut acc = [T::ZERO; 8];
+fn masked_sum_slice_lanes<T: SoftmaxFloat>(xs: &[T], ms: &[bool]) -> f64 {
+    let mut acc = [0.0_f64; 8];
     let (x_chunks, x_rem) = xs.as_chunks::<8>();
     let (m_chunks, m_rem) = ms.as_chunks::<8>();
     for (xc, mc) in x_chunks.iter().zip(m_chunks) {
         for i in 0..8 {
-            let v = if mc[i] { xc[i] } else { T::ZERO };
-            acc[i] = acc[i].add(v);
+            if mc[i] {
+                acc[i] += <T as Into<f64>>::into(xc[i]);
+            }
         }
     }
-    let s0 = acc[0].add(acc[1]).add(acc[2].add(acc[3]));
-    let s1 = acc[4].add(acc[5]).add(acc[6].add(acc[7]));
-    let mut s = s0.add(s1);
+    let s0 = acc[0] + acc[1] + (acc[2] + acc[3]);
+    let s1 = acc[4] + acc[5] + (acc[6] + acc[7]);
+    let mut s = s0 + s1;
     for (&xv, &kept) in x_rem.iter().zip(m_rem) {
         if kept {
-            s = s.add(xv);
+            s += <T as Into<f64>>::into(xv);
         }
     }
     s
 }
 
 #[inline]
-fn dot_slice_lanes<T: SoftmaxFloat>(ys: &[T], dys: &[T]) -> T {
-    let mut acc = [T::ZERO; 8];
+fn dot_slice_lanes<T: SoftmaxFloat>(ys: &[T], dys: &[T]) -> f64 {
+    let mut acc = [0.0_f64; 8];
     let (y_chunks, y_rem) = ys.as_chunks::<8>();
     let (dy_chunks, dy_rem) = dys.as_chunks::<8>();
     for (yc, dyc) in y_chunks.iter().zip(dy_chunks) {
         for i in 0..8 {
-            acc[i] = acc[i].add(yc[i].mul(dyc[i]));
+            acc[i] += <T as Into<f64>>::into(yc[i]) * <T as Into<f64>>::into(dyc[i]);
         }
     }
-    let s0 = acc[0].add(acc[1]).add(acc[2].add(acc[3]));
-    let s1 = acc[4].add(acc[5]).add(acc[6].add(acc[7]));
-    let mut s = s0.add(s1);
+    let s0 = acc[0] + acc[1] + (acc[2] + acc[3]);
+    let s1 = acc[4] + acc[5] + (acc[6] + acc[7]);
+    let mut s = s0 + s1;
     for (&yv, &dyv) in y_rem.iter().zip(dy_rem) {
-        s = s.add(yv.mul(dyv));
+        s += <T as Into<f64>>::into(yv) * <T as Into<f64>>::into(dyv);
     }
     s
 }
 
 #[inline]
-fn masked_dot_slice_lanes<T: SoftmaxFloat>(ys: &[T], dys: &[T], ms: &[bool]) -> T {
-    let mut acc = [T::ZERO; 8];
+fn masked_dot_slice_lanes<T: SoftmaxFloat>(ys: &[T], dys: &[T], ms: &[bool]) -> f64 {
+    let mut acc = [0.0_f64; 8];
     let (y_chunks, y_rem) = ys.as_chunks::<8>();
     let (dy_chunks, dy_rem) = dys.as_chunks::<8>();
     let (m_chunks, m_rem) = ms.as_chunks::<8>();
     for ((yc, dyc), mc) in y_chunks.iter().zip(dy_chunks).zip(m_chunks) {
         for i in 0..8 {
-            let term = if mc[i] { yc[i].mul(dyc[i]) } else { T::ZERO };
-            acc[i] = acc[i].add(term);
+            if mc[i] {
+                acc[i] += <T as Into<f64>>::into(yc[i]) * <T as Into<f64>>::into(dyc[i]);
+            }
         }
     }
-    let s0 = acc[0].add(acc[1]).add(acc[2].add(acc[3]));
-    let s1 = acc[4].add(acc[5]).add(acc[6].add(acc[7]));
-    let mut s = s0.add(s1);
+    let s0 = acc[0] + acc[1] + (acc[2] + acc[3]);
+    let s1 = acc[4] + acc[5] + (acc[6] + acc[7]);
+    let mut s = s0 + s1;
     for ((&yv, &dyv), &kept) in y_rem.iter().zip(dy_rem).zip(m_rem) {
         if kept {
-            s = s.add(yv.mul(dyv));
+            s += <T as Into<f64>>::into(yv) * <T as Into<f64>>::into(dyv);
         }
     }
     s
@@ -983,7 +985,7 @@ fn softmax_forward_contiguous_short<T: SoftmaxFloat>(
                 // R2 + E2: sum each row (8-lane deterministic), clamp, and finalize.
                 for local_r in 0..n_rows {
                     let row_o = &mut out_group[(local_r * axis_len)..((local_r + 1) * axis_len)];
-                    let safe_sum = sum_slice_lanes(row_o).clamp_sum();
+                    let safe_sum = T::from_f64(sum_slice_lanes(row_o)).clamp_sum();
                     if let Some(m) = mask {
                         let base = m.inner.offset(0) + m.outer.offset(r_start + local_r);
                         let row_t = &temp[(local_r * axis_len)..((local_r + 1) * axis_len)];
@@ -1173,7 +1175,7 @@ fn softmax_forward_contiguous_long<T: SoftmaxFloat>(
                 // SAFETY: `exp_slice` initialized every slot in `out_chunk`.
                 let out_chunk = unsafe { assume_init_slice_mut(out_chunk) };
 
-                let sum = sum_slice_lanes(out_chunk);
+                let sum = T::from_f64(sum_slice_lanes(out_chunk));
                 // SAFETY: `u < total_units == chunk_sum.len()` and each `u` is written once.
                 unsafe {
                     *chunk_sum_ptr.as_ptr().add(u) = sum;
@@ -1806,7 +1808,7 @@ fn softmax_vjp_contiguous_short<T: SoftmaxFloat>(
                     if m.axis_stride == 1 {
                         let row_m = &m.data[base_m..base_m + axis_len];
                         if log {
-                            let sum_dy = masked_sum_slice_lanes(row_dy, row_m);
+                            let sum_dy = T::from_f64(masked_sum_slice_lanes(row_dy, row_m));
                             let ebuf = exp_buf.as_deref_mut().expect("log VJP scratch");
                             T::exp_slice(row_y, ebuf);
                             // SAFETY: `exp_slice` initialized every slot in `ebuf`.
@@ -1821,7 +1823,7 @@ fn softmax_vjp_contiguous_short<T: SoftmaxFloat>(
                                 dst.write(val);
                             }
                         } else {
-                            let dot = masked_dot_slice_lanes(row_y, row_dy, row_m);
+                            let dot = T::from_f64(masked_dot_slice_lanes(row_y, row_dy, row_m));
                             for (((dst, &yv), &g), &kept) in
                                 row_dx.iter_mut().zip(row_y).zip(row_dy).zip(row_m.iter())
                             {
@@ -1832,12 +1834,13 @@ fn softmax_vjp_contiguous_short<T: SoftmaxFloat>(
                         continue;
                     }
                     if log {
-                        let mut sum_dy = T::ZERO;
+                        let mut sum_dy = 0.0_f64;
                         for (j, &g) in row_dy.iter().enumerate() {
                             if m.data[base_m + j * m.axis_stride] {
-                                sum_dy = sum_dy.add(g);
+                                sum_dy += <T as Into<f64>>::into(g);
                             }
                         }
+                        let sum_dy = T::from_f64(sum_dy);
                         let ebuf = exp_buf.as_deref_mut().expect("log VJP scratch");
                         T::exp_slice(row_y, ebuf);
                         // SAFETY: `exp_slice` initialized every slot in `ebuf`.
@@ -1853,12 +1856,13 @@ fn softmax_vjp_contiguous_short<T: SoftmaxFloat>(
                             dst.write(val);
                         }
                     } else {
-                        let mut dot = T::ZERO;
+                        let mut dot = 0.0_f64;
                         for (j, (&yv, &g)) in row_y.iter().zip(row_dy).enumerate() {
                             if m.data[base_m + j * m.axis_stride] {
-                                dot = dot.add(yv.mul(g));
+                                dot += <T as Into<f64>>::into(yv) * <T as Into<f64>>::into(g);
                             }
                         }
+                        let dot = T::from_f64(dot);
                         for (j, ((dst, &yv), &g)) in
                             row_dx.iter_mut().zip(row_y).zip(row_dy).enumerate()
                         {
@@ -1887,7 +1891,7 @@ fn vjp_unmasked_row<T: SoftmaxFloat>(
     exp_buf: Option<&mut [MaybeUninit<T>]>,
 ) {
     if log {
-        let sum_dy = sum_slice_lanes(row_dy);
+        let sum_dy = T::from_f64(sum_slice_lanes(row_dy));
         let ebuf = exp_buf.expect("log VJP scratch");
         T::exp_slice(row_y, ebuf);
         // SAFETY: `exp_slice` initialized every slot in `ebuf`.
@@ -1896,7 +1900,7 @@ fn vjp_unmasked_row<T: SoftmaxFloat>(
             dst.write(g.sub(ey.mul(sum_dy)));
         }
     } else {
-        let dot = dot_slice_lanes(row_y, row_dy);
+        let dot = T::from_f64(dot_slice_lanes(row_y, row_dy));
         for ((dst, &yv), &g) in row_dx.iter_mut().zip(row_y).zip(row_dy) {
             dst.write(yv.mul(g.sub(dot)));
         }
@@ -1934,7 +1938,7 @@ fn softmax_vjp_contiguous_long<T: SoftmaxFloat>(
     let tasks = total_units.div_ceil(units_per_task);
 
     // Pass 1: per-chunk dot (`log == false`) or sum(dy) (`log == true`), unmasked entries only.
-    let mut chunk_partials = vec![T::ZERO; total_units];
+    let mut chunk_partials = vec![0.0_f64; total_units];
     let partials_ptr = SendPtr(chunk_partials.as_mut_ptr());
     fan_out(tasks, exec.reborrow(), |task| {
         let u_start = task * units_per_task;
@@ -1953,7 +1957,7 @@ fn softmax_vjp_contiguous_long<T: SoftmaxFloat>(
                     if m.data[base_m] {
                         chunk_vjp_reduce(cy, cdy, log)
                     } else {
-                        T::ZERO
+                        0.0
                     }
                 } else if m.axis_stride == 1 {
                     let cm = &m.data[base_m + j0..base_m + j1];
@@ -1963,11 +1967,15 @@ fn softmax_vjp_contiguous_long<T: SoftmaxFloat>(
                         masked_dot_slice_lanes(cy, cdy, cm)
                     }
                 } else {
-                    let mut s = T::ZERO;
+                    let mut s = 0.0_f64;
                     for k in 0..(j1 - j0) {
                         if m.data[base_m + (j0 + k) * m.axis_stride] {
-                            let term = if log { cdy[k] } else { cy[k].mul(cdy[k]) };
-                            s = s.add(term);
+                            let term = if log {
+                                <T as Into<f64>>::into(cdy[k])
+                            } else {
+                                <T as Into<f64>>::into(cy[k]) * <T as Into<f64>>::into(cdy[k])
+                            };
+                            s += term;
                         }
                     }
                     s
@@ -1982,11 +1990,11 @@ fn softmax_vjp_contiguous_long<T: SoftmaxFloat>(
         }
     });
 
-    let mut row_stat = vec![T::ZERO; outer];
+    let mut row_stat = vec![0.0_f64; outer];
     for (o, dst) in row_stat.iter_mut().enumerate() {
-        let mut acc = T::ZERO;
+        let mut acc = 0.0_f64;
         for &p in &chunk_partials[o * n_chunks..(o + 1) * n_chunks] {
-            acc = acc.add(p);
+            acc += p;
         }
         *dst = acc;
     }
@@ -2060,14 +2068,22 @@ fn softmax_vjp_contiguous_long<T: SoftmaxFloat>(
                             for (((dst, &g), &ey), &kept) in
                                 cdx.iter_mut().zip(cdy).zip(ebuf.iter()).zip(cm.iter())
                             {
-                                let val = if kept { g.sub(ey.mul(stat)) } else { T::ZERO };
+                                let val = if kept {
+                                    g.sub(ey.mul(T::from_f64(stat)))
+                                } else {
+                                    T::ZERO
+                                };
                                 dst.write(val);
                             }
                         } else {
                             for (((dst, &yv), &g), &kept) in
                                 cdx.iter_mut().zip(cy).zip(cdy).zip(cm.iter())
                             {
-                                let val = if kept { yv.mul(g.sub(stat)) } else { T::ZERO };
+                                let val = if kept {
+                                    yv.mul(g.sub(T::from_f64(stat)))
+                                } else {
+                                    T::ZERO
+                                };
                                 dst.write(val);
                             }
                         }
@@ -2082,7 +2098,7 @@ fn softmax_vjp_contiguous_long<T: SoftmaxFloat>(
                             cdx.iter_mut().zip(cdy).zip(ebuf.iter()).enumerate()
                         {
                             let val = if m.data[base_m + (j0 + k) * m.axis_stride] {
-                                g.sub(ey.mul(stat))
+                                g.sub(ey.mul(T::from_f64(stat)))
                             } else {
                                 T::ZERO
                             };
@@ -2091,7 +2107,7 @@ fn softmax_vjp_contiguous_long<T: SoftmaxFloat>(
                     } else {
                         for (k, ((dst, &yv), &g)) in cdx.iter_mut().zip(cy).zip(cdy).enumerate() {
                             let val = if m.data[base_m + (j0 + k) * m.axis_stride] {
-                                yv.mul(g.sub(stat))
+                                yv.mul(g.sub(T::from_f64(stat)))
                             } else {
                                 T::ZERO
                             };
@@ -2114,7 +2130,7 @@ fn softmax_vjp_contiguous_long<T: SoftmaxFloat>(
 }
 
 #[inline]
-fn chunk_vjp_reduce<T: SoftmaxFloat>(cy: &[T], cdy: &[T], log: bool) -> T {
+fn chunk_vjp_reduce<T: SoftmaxFloat>(cy: &[T], cdy: &[T], log: bool) -> f64 {
     if log {
         sum_slice_lanes(cdy)
     } else {
@@ -2127,7 +2143,7 @@ fn chunk_vjp_apply<T: SoftmaxFloat>(
     cy: &[T],
     cdy: &[T],
     cdx: &mut [MaybeUninit<T>],
-    stat: T,
+    stat: f64,
     log: bool,
     exp_buf: Option<&mut [MaybeUninit<T>]>,
 ) {
@@ -2137,11 +2153,11 @@ fn chunk_vjp_apply<T: SoftmaxFloat>(
         // SAFETY: `exp_slice` initialized every slot in `ebuf`.
         let ebuf = unsafe { assume_init_slice_mut(ebuf) };
         for ((dst, &g), &ey) in cdx.iter_mut().zip(cdy).zip(ebuf.iter()) {
-            dst.write(g.sub(ey.mul(stat)));
+            dst.write(g.sub(ey.mul(T::from_f64(stat))));
         }
     } else {
         for ((dst, &yv), &g) in cdx.iter_mut().zip(cy).zip(cdy) {
-            dst.write(yv.mul(g.sub(stat)));
+            dst.write(yv.mul(g.sub(T::from_f64(stat))));
         }
     }
 }

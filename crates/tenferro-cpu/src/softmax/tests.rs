@@ -2,8 +2,14 @@ use tenferro_tensor::{
     Engine, Error, StridedSliceSpec, Tensor, TensorRead, TensorStructural, TensorView,
 };
 
-use super::{is_long_contiguous_row, is_long_tiled_row, LONG_ROW_CHUNK_ELEMS, SHORT_ROW_BYTES};
+use super::{
+    is_long_contiguous_row, is_long_tiled_row, softmax_vjp_contiguous_long, MaskRef,
+    LONG_ROW_CHUNK_ELEMS, SHORT_ROW_BYTES,
+};
+use crate::buffer_pool::BufferPool;
 use crate::test_support::cpu_engine;
+use strided_nn::AxisShape;
+use threadteam::Exec;
 
 /// Scalar f64 reference for one column-major `[axis_len, columns]` array.
 fn reference(input: &[f64], axis_len: usize) -> Vec<f64> {
@@ -924,6 +930,80 @@ fn softmax_row_tiled_f32_vjp_widens_cancelling_sums() {
                 actual[7],
                 expected[7]
             );
+        }
+    }
+}
+
+#[test]
+fn softmax_row_contiguous_short_f32_vjp_widens_cancelling_sums() {
+    // Axis 0 with shape [4, 2] routes to the contiguous short-row VJP. Cotangents cancel
+    // when summed sequentially in f32 (2^24 + 1 - 2^24 loses the 1); the f64 reduction keeps it.
+    let shape = vec![4, 2];
+    let row_dy = [16_777_216.0_f32, 1.0, -16_777_216.0, 0.0];
+    let dy: Vec<f32> = row_dy.iter().copied().chain(row_dy).collect();
+    let dy_t = Tensor::from_vec_col_major(shape.clone(), dy).unwrap();
+    let mask = Tensor::from_vec_col_major(shape.clone(), vec![true; 8]).unwrap();
+    let mut engine = cpu_engine(1).unwrap();
+
+    for log in [false, true] {
+        let y_row = if log { 0.25_f32.ln() } else { 0.25_f32 };
+        let y_t = Tensor::from_vec_col_major(shape.clone(), vec![y_row; 8]).unwrap();
+        let expected_last = if log { -0.25_f32 } else { -0.0625_f32 };
+        for masked in [false, true] {
+            let m_read = masked.then(|| TensorRead::from_tensor(&mask));
+            let dx = engine
+                .softmax_row_vjp_read(
+                    TensorRead::from_tensor(&y_t),
+                    TensorRead::from_tensor(&dy_t),
+                    m_read,
+                    0,
+                    log,
+                )
+                .unwrap()
+                .unwrap();
+            let actual = dx.as_slice::<f32>().unwrap();
+            assert_eq!(actual[3], expected_last, "log={log} masked={masked}");
+            assert_eq!(actual[7], expected_last, "log={log} masked={masked}");
+        }
+    }
+}
+
+#[test]
+fn softmax_row_contiguous_long_f32_vjp_widens_cancelling_sums() {
+    // Same fixed [4, 2] input as the short-row test, driven through the contiguous long-row
+    // VJP entry point so its chunk reduce/merge path uses the f64 accumulation too.
+    let shape = vec![4, 2];
+    let axis_shape = AxisShape {
+        inner: 1,
+        axis_len: 4,
+        outer: 2,
+    };
+    let row_dy = [16_777_216.0_f32, 1.0, -16_777_216.0, 0.0];
+    let dy: Vec<f32> = row_dy.iter().copied().chain(row_dy).collect();
+    let mask_data = vec![true; 8];
+    let mask = MaskRef::build(&shape, 0, &shape, &mask_data);
+    let mut buffers = BufferPool::new();
+
+    for log in [false, true] {
+        let y_row = if log { 0.25_f32.ln() } else { 0.25_f32 };
+        let y = vec![y_row; 8];
+        let expected_last = if log { -0.25_f32 } else { -0.0625_f32 };
+        for masked in [false, true] {
+            let m = masked.then_some(&mask);
+            let dx = softmax_vjp_contiguous_long(
+                &mut buffers,
+                &shape,
+                axis_shape,
+                &y,
+                &dy,
+                m,
+                log,
+                Exec::serial(),
+            )
+            .unwrap();
+            let actual = dx.as_slice::<f32>().unwrap();
+            assert_eq!(actual[3], expected_last, "log={log} masked={masked}");
+            assert_eq!(actual[7], expected_last, "log={log} masked={masked}");
         }
     }
 }
