@@ -238,7 +238,7 @@ dependencies = [
  "reborrow",
  "t4a-gemm",
  "t4a-private-gemm-x86",
- "threadteam",
+ "threadteam 0.6.1",
 ]
 
 [[package]]
@@ -1574,7 +1574,7 @@ dependencies = [
  "pulp",
  "strided-perm",
  "strided-view",
- "threadteam",
+ "threadteam 0.6.1",
  "tinyvec",
 ]
 
@@ -1621,7 +1621,7 @@ checksum = "00dd4a77043965b9fb55acf9b57d9b6e31774a07829c3ab13942a16e42fddf45"
 dependencies = [
  "strided-view",
  "thiserror 1.0.69",
- "threadteam",
+ "threadteam 0.6.1",
  "tinyvec",
 ]
 
@@ -1926,7 +1926,7 @@ dependencies = [
  "tcontract-exec",
  "tcontract-kernel",
  "thiserror 1.0.69",
- "threadteam",
+ "threadteam 0.6.1",
  "tinyvec",
 ]
 
@@ -1939,7 +1939,7 @@ dependencies = [
  "colmat",
  "t4a-cost",
  "thiserror 1.0.69",
- "threadteam",
+ "threadteam 0.6.1",
 ]
 
 [[package]]
@@ -2029,7 +2029,7 @@ dependencies = [
  "tenferro-runtime",
  "tenferro-tensor",
  "thiserror 2.0.21",
- "threadteam",
+ "threadteam 0.7.4",
  "tinyvec",
 ]
 
@@ -2419,6 +2419,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "threadteam"
+version = "0.7.4"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "cd58f18bef6775b85aed5f269a1d956a8c519d4efa3e6af8ca439f44a67a9139"
+dependencies = [
+ "libc",
+ "loom",
+ "rayon",
+ "thiserror 1.0.69",
+]
+
+[[package]]
 name = "tidu"
 version = "0.3.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2454,7 +2466,7 @@ dependencies = [
  "strided-view",
  "tcontract-exec",
  "thiserror 2.0.21",
- "threadteam",
+ "threadteam 0.6.1",
 ]
 
 [[package]]
