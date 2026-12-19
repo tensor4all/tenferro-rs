@@ -235,13 +235,35 @@ pub(crate) struct CudaRuntimeState {
     >,
 }
 
-/// One dropped handle retained until its completion is observed.
+/// One intentionally detached package retained until its completion is observed.
+///
+/// Dropping a pending handle, a publication download or a publication moves the package
+/// here through [`CudaRuntime::detach`]; this is the provider-private side of the
+/// documented detachment contract, not a transfer discard. A package whose submission
+/// failed after it was enqueued is retained here without a completion handle and is only
+/// released by an explicit successful stream synchronisation (or runtime teardown after
+/// one), never by a poll that cannot prove completion.
 pub(crate) struct Detached {
     /// The caller's package: the queued copy still reads or writes it, so it stays owned
     /// here until the completion below proves the work done.
     #[allow(dead_code)]
     pub(crate) keepalive: Box<dyn std::any::Any + Send>,
+    /// The copy's completion, or `None` when submission failed after enqueueing and no
+    /// completion event could be recorded.
     pub(crate) completion: Option<t4a_cuda_runtime::Completion>,
+}
+
+impl Detached {
+    /// Whether this package is proven complete and may be released.
+    ///
+    /// Without a completion event only an explicit successful stream synchronisation
+    /// (`stream_synchronized`) proves the queued copy finished.
+    pub(crate) fn release_after(&mut self, stream_synchronized: bool) -> bool {
+        match self.completion.as_mut() {
+            Some(completion) => matches!(completion.poll(), Ok(Some(()))),
+            None => stream_synchronized,
+        }
+    }
 }
 
 /// The runtime configuration this build opens with.
@@ -1147,7 +1169,7 @@ impl CudaRuntime {
                     operation: "t4a_cuda_runtime::Runtime::synchronize",
                     source: Box::new(error),
                 })?;
-            self.retire_detached_locked();
+            self.retire_detached_with(&guard, true);
         }
         Ok(())
     }
@@ -1279,7 +1301,13 @@ impl CudaRuntime {
             .len() as u64
     }
 
-    /// Retain a dropped handle until its completion is observed.
+    /// Intentionally retain a dropped handle or failed post-enqueue package until its
+    /// completion is observed.
+    ///
+    /// This queue is the owner of deliberate detachment: the handle `Drop` implementations
+    /// move their package here with the transfer's completion, and a submission that
+    /// fails after enqueueing moves its package here with `completion = None`. A package is
+    /// never freed while the stream may still read or write it.
     pub(crate) fn detach(
         &self,
         keepalive: Box<dyn std::any::Any + Send>,
@@ -1295,50 +1323,59 @@ impl CudaRuntime {
             });
     }
 
-    /// Release the completed detached packages while the caller already holds the
-    /// submission lock.
-    fn retire_detached_locked(&self) {
-        let mut detached = self
-            .inner
-            .detached
-            .lock()
-            .unwrap_or_else(|poison| poison.into_inner());
-        detached.retain_mut(|entry| match entry.completion.as_mut() {
-            Some(completion) => !matches!(completion.poll(), Ok(Some(()))),
-            None => false,
-        });
+    /// Poll the detached packages without holding the queue lock across completion
+    /// queries, which enter the provider's operation lock.
+    ///
+    /// Hold the submission lock across the snapshot and any reinsertion so a concurrent
+    /// synchronisation cannot miss entries being polled. A stream-drain proof must come
+    /// from the same lock acquisition.
+    fn retire_detached_with(
+        &self,
+        _submission: &std::sync::MutexGuard<'_, t4a_cuda_runtime::Runtime>,
+        stream_synchronized: bool,
+    ) {
+        let entries = {
+            let mut detached = self
+                .inner
+                .detached
+                .lock()
+                .unwrap_or_else(|poison| poison.into_inner());
+            std::mem::take(&mut *detached)
+        };
+        let mut retained = Vec::with_capacity(entries.len());
+        for mut entry in entries {
+            if !entry.release_after(stream_synchronized) {
+                retained.push(entry);
+            }
+        }
+        if !retained.is_empty() {
+            let mut detached = self
+                .inner
+                .detached
+                .lock()
+                .unwrap_or_else(|poison| poison.into_inner());
+            let mut concurrent = std::mem::take(&mut *detached);
+            retained.append(&mut concurrent);
+            *detached = retained;
+        }
     }
 
     /// Release the detached packages whose completion is observed, keeping the rest.
     ///
     /// Reclamation is explicit: a package is only released once its own completion says
-    /// the work is done, so a queued transfer never loses its source or destination.
+    /// the work is done (or a successful synchronisation proved the stream drained), so a
+    /// queued transfer never loses its source or destination. A failed or missing
+    /// completion is kept rather than dropped silently here.
     pub(crate) fn retire_detached(&self) {
-        let mut detached = self
-            .inner
-            .detached
-            .lock()
-            .unwrap_or_else(|poison| poison.into_inner());
-        detached.retain_mut(|entry| match entry.completion.as_mut() {
-            Some(completion) => match completion.poll() {
-                Ok(Some(())) => false,
-                Ok(None) => true,
-                // A failed completion is kept: the failure surfaces through the next
-                // explicit observation rather than being dropped silently here.
-                Err(_) => true,
-            },
-            None => false,
-        });
+        self.retire_detached_with(&self.submit(), false);
     }
 
     /// Synchronise and then reclaim what completed, for teardown paths that cannot
     /// report an error.
     pub(crate) fn synchronize_best_effort(&self) {
-        {
-            let mut guard = self.submit();
-            drop(guard.synchronize());
-        }
-        self.retire_detached();
+        let mut guard = self.submit();
+        let proved = guard.synchronize().is_ok();
+        self.retire_detached_with(&guard, proved);
     }
 
     /// Take the submission lock for one explicit transfer.
