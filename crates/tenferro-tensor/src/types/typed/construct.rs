@@ -30,12 +30,13 @@ fn typed_tensor_from_vec_col_major<T, R: TensorRank>(
     data: Vec<T>,
     op: &'static str,
 ) -> crate::Result<TypedTensor<T, R>> {
-    try_typed_tensor_from_vec_col_major(shape, data, op)
+    try_typed_tensor_from_host_col_major(shape, HostData::new(data), default_placement(), op)
 }
 
-fn try_typed_tensor_from_vec_col_major<T, R: TensorRank>(
+fn try_typed_tensor_from_host_col_major<T, R: TensorRank>(
     shape: impl tenferro_tensor_core::IntoRankShape<R>,
-    data: Vec<T>,
+    data: HostData<T>,
+    placement: Placement,
     op: &'static str,
 ) -> crate::Result<TypedTensor<T, R>> {
     let shape = shape
@@ -43,15 +44,14 @@ fn try_typed_tensor_from_vec_col_major<T, R: TensorRank>(
         .map_err(|err| tensor_layout_error(op, err))?;
     let layout = tenferro_tensor_core::col_major_strides(shape.as_ref())
         .map_err(|err| tensor_layout_error(op, err))?;
-    try_checked_shape_len(shape.as_ref(), data.len(), op)?;
+    try_checked_shape_len(shape.as_ref(), data.as_slice().len(), op)?;
+    validate_placement_for_payload(op, true, &placement)?;
     Ok(TypedTensor {
         shape,
-        placement: default_placement(),
+        placement,
         layout,
         col_major_compact: true,
-        storage: DynamicStorage::Host(HostStorage {
-            data: HostData::new(data),
-        }),
+        storage: DynamicStorage::Host(HostStorage { data }),
     })
 }
 
@@ -147,25 +147,18 @@ fn try_typed_tensor_from_buffer_col_major<
     buffer: StorageBuffer<T>,
     placement: Placement,
 ) -> crate::Result<TypedTensor<T, R>> {
-    let layout = try_compact_layout(shape, "from_buffer_col_major")?;
-    let len = buffer.len();
-    try_checked_shape_len(layout.shape(), len, "from_buffer_col_major")?;
-    let group_shape = R::shape_from_vec(shape_vec(layout.shape()))
-        .map_err(|err| tensor_layout_error("from_buffer_col_major", err))?;
     match buffer {
-        StorageBuffer::Host(data) => {
-            validate_placement_for_payload("from_buffer_col_major", true, &placement)?;
-            Ok(TypedTensor {
-                shape: group_shape,
-                placement,
-                layout: stride_vec(layout.strides()),
-                col_major_compact: strides_are_col_major_compact(layout.shape(), layout.strides()),
-                storage: DynamicStorage::Host(HostStorage {
-                    data: HostData::from_buffer(data),
-                }),
-            })
-        }
+        StorageBuffer::Host(data) => try_typed_tensor_from_host_col_major(
+            shape,
+            HostData::from_buffer(data),
+            placement,
+            "from_buffer_col_major",
+        ),
         StorageBuffer::Backend(buffer) => {
+            let layout = try_compact_layout(shape, "from_buffer_col_major")?;
+            try_checked_shape_len(layout.shape(), buffer.len(), "from_buffer_col_major")?;
+            let group_shape = R::shape_from_vec(shape_vec(layout.shape()))
+                .map_err(|err| tensor_layout_error("from_buffer_col_major", err))?;
             let group = OwnedTensorGroup::from_backend_buffer(
                 group_shape.clone(),
                 StorageBuffer::Backend(buffer),
