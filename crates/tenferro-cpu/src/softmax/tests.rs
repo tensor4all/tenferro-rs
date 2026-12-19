@@ -1,6 +1,15 @@
-use tenferro_tensor::{Engine, Tensor, TensorRead};
+use tenferro_tensor::{
+    Engine, Error, StridedSliceSpec, Tensor, TensorRead, TensorStructural, TensorView,
+};
 
+use super::{
+    is_long_contiguous_row, is_long_tiled_row, softmax_vjp_contiguous_long, MaskRef,
+    LONG_ROW_CHUNK_ELEMS, SHORT_ROW_BYTES,
+};
+use crate::buffer_pool::BufferPool;
 use crate::test_support::cpu_engine;
+use strided_nn::AxisShape;
+use threadteam::Exec;
 
 /// Scalar f64 reference for one column-major `[axis_len, columns]` array.
 fn reference(input: &[f64], axis_len: usize) -> Vec<f64> {
@@ -15,6 +24,137 @@ fn reference(input: &[f64], axis_len: usize) -> Vec<f64> {
         for value in column.iter_mut() {
             *value /= sum;
         }
+    }
+    out
+}
+
+/// Scalar f64 reference for arbitrary `[inner, axis_len, outer]` forward with optional
+/// full-shape boolean mask and `log` flag.
+fn ref_forward_nd(
+    shape: &[usize],
+    axis: usize,
+    x: &[f64],
+    mask: Option<&[bool]>,
+    log: bool,
+) -> Vec<f64> {
+    let inner: usize = shape[..axis].iter().product();
+    let axis_len = shape[axis];
+    let outer: usize = shape[axis + 1..].iter().product();
+    let mut out = vec![0.0; x.len()];
+    for o in 0..outer {
+        for i in 0..inner {
+            let idx = |j: usize| i + inner * (j + axis_len * o);
+            let mut max = f64::NEG_INFINITY;
+            for j in 0..axis_len {
+                let v = if mask.is_none_or(|m| m[idx(j)]) {
+                    x[idx(j)]
+                } else {
+                    f64::NEG_INFINITY
+                };
+                max = if max.is_nan() || v.is_nan() {
+                    f64::NAN
+                } else if max >= v {
+                    max
+                } else {
+                    v
+                };
+            }
+            let safe_max = if max.is_nan() { max } else { max.max(f64::MIN) };
+            let mut sum = 0.0;
+            for j in 0..axis_len {
+                let v = if mask.is_none_or(|m| m[idx(j)]) {
+                    x[idx(j)]
+                } else {
+                    f64::NEG_INFINITY
+                };
+                sum += (v - safe_max).exp();
+            }
+            let safe_sum = if sum.is_nan() {
+                sum
+            } else {
+                sum.max(f64::MIN_POSITIVE)
+            };
+            for j in 0..axis_len {
+                let v = if mask.is_none_or(|m| m[idx(j)]) {
+                    x[idx(j)]
+                } else {
+                    f64::NEG_INFINITY
+                };
+                let shifted = v - safe_max;
+                out[idx(j)] = if log {
+                    shifted - safe_sum.ln()
+                } else {
+                    shifted.exp() / safe_sum
+                };
+            }
+        }
+    }
+    out
+}
+
+/// Scalar f64 reference for arbitrary `[inner, axis_len, outer]` VJP.
+fn ref_vjp_nd(
+    shape: &[usize],
+    axis: usize,
+    y: &[f64],
+    dy: &[f64],
+    mask: Option<&[bool]>,
+    log: bool,
+) -> Vec<f64> {
+    let inner: usize = shape[..axis].iter().product();
+    let axis_len = shape[axis];
+    let outer: usize = shape[axis + 1..].iter().product();
+    let mut dx = vec![0.0; y.len()];
+    for o in 0..outer {
+        for i in 0..inner {
+            let idx = |j: usize| i + inner * (j + axis_len * o);
+            let mut stat = 0.0;
+            for j in 0..axis_len {
+                if mask.is_none_or(|m| m[idx(j)]) {
+                    stat += if log {
+                        dy[idx(j)]
+                    } else {
+                        y[idx(j)] * dy[idx(j)]
+                    };
+                }
+            }
+            for j in 0..axis_len {
+                let p = idx(j);
+                dx[p] = if mask.is_none_or(|m| m[p]) {
+                    if log {
+                        dy[p] - y[p].exp() * stat
+                    } else {
+                        y[p] * (dy[p] - stat)
+                    }
+                } else {
+                    0.0
+                };
+            }
+        }
+    }
+    dx
+}
+
+/// Expand a right-aligned broadcast mask to full `x_shape` for the scalar oracle.
+fn expand_mask(x_shape: &[usize], m_shape: &[usize], m_data: &[bool]) -> Vec<bool> {
+    let total: usize = x_shape.iter().product();
+    let rank = x_shape.len();
+    let shift = rank - m_shape.len();
+    let mut m_strides = vec![0usize; rank];
+    let mut acc = 1usize;
+    for d in 0..m_shape.len() {
+        m_strides[shift + d] = if m_shape[d] <= 1 { 0 } else { acc };
+        acc *= m_shape[d];
+    }
+    let mut out = Vec::with_capacity(total);
+    for mut flat in 0..total {
+        let mut off = 0usize;
+        for (&ext, &st) in x_shape.iter().zip(&m_strides) {
+            let coord = flat % ext;
+            flat /= ext;
+            off += coord * st;
+        }
+        out.push(m_data[off]);
     }
     out
 }
@@ -111,4 +251,830 @@ fn declined_shapes_and_dtypes_keep_the_composite_path() {
         .softmax_read(TensorRead::from_tensor(&ints), 0)
         .unwrap()
         .is_none());
+}
+
+// ---------------------------------------------------------------------------
+// SoftmaxRow forward & VJP tests (fixed exact inputs, any axis, log, masked,
+// non-contiguous, long-row policy, validation)
+// ---------------------------------------------------------------------------
+
+#[test]
+fn softmax_row_exact_small_inputs_forward_and_backward() {
+    let mut engine = cpu_engine(1).unwrap();
+
+    // Equal inputs: [0.0, 0.0] -> softmax [0.5, 0.5], log_softmax [-ln 2, -ln 2].
+    let equal = Tensor::from_vec_col_major(vec![2], vec![0.0_f64, 0.0]).unwrap();
+    let sm = engine
+        .softmax_row_read(TensorRead::from_tensor(&equal), None, 0, false)
+        .unwrap()
+        .unwrap();
+    assert_eq!(sm.as_slice::<f64>().unwrap(), &[0.5, 0.5]);
+
+    let lsm = engine
+        .softmax_row_read(TensorRead::from_tensor(&equal), None, 0, true)
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        lsm.as_slice::<f64>().unwrap(),
+        &[-std::f64::consts::LN_2, -std::f64::consts::LN_2]
+    );
+
+    // Exact softmax VJP: y = [0.5, 0.5], dy = [2.0, 4.0] => dot = 3.0, dx = [-0.5, 0.5].
+    let dy = Tensor::from_vec_col_major(vec![2], vec![2.0_f64, 4.0]).unwrap();
+    let dx = engine
+        .softmax_row_vjp_read(
+            TensorRead::from_tensor(&sm),
+            TensorRead::from_tensor(&dy),
+            None,
+            0,
+            false,
+        )
+        .unwrap()
+        .unwrap();
+    assert_eq!(dx.as_slice::<f64>().unwrap(), &[-0.5, 0.5]);
+
+    // Log-softmax VJP: y = [-ln 2, -ln 2], dy = [2.0, 4.0] => dx = [2 - 3, 4 - 3] = [-1.0, 1.0].
+    let ldx = engine
+        .softmax_row_vjp_read(
+            TensorRead::from_tensor(&lsm),
+            TensorRead::from_tensor(&dy),
+            None,
+            0,
+            true,
+        )
+        .unwrap()
+        .unwrap();
+    let ldx_slice = ldx.as_slice::<f64>().unwrap();
+    assert!((ldx_slice[0] - (-1.0)).abs() < 1e-14, "{ldx_slice:?}");
+    assert!((ldx_slice[1] - 1.0).abs() < 1e-14, "{ldx_slice:?}");
+
+    // [0.0, -inf] -> softmax [1.0, 0.0], log_softmax [0.0, -inf].
+    let one_hot = Tensor::from_vec_col_major(vec![2], vec![0.0_f64, f64::NEG_INFINITY]).unwrap();
+    let y = engine
+        .softmax_row_read(TensorRead::from_tensor(&one_hot), None, 0, false)
+        .unwrap()
+        .unwrap();
+    assert_eq!(y.as_slice::<f64>().unwrap(), &[1.0, 0.0]);
+    let ly = engine
+        .softmax_row_read(TensorRead::from_tensor(&one_hot), None, 0, true)
+        .unwrap()
+        .unwrap();
+    assert_eq!(ly.as_slice::<f64>().unwrap(), &[0.0, f64::NEG_INFINITY]);
+
+    // All -inf unmasked: softmax [0.0, 0.0], log_softmax [-inf, -inf], softmax VJP [0.0, 0.0] even for huge dy.
+    let neg_inf =
+        Tensor::from_vec_col_major(vec![2], vec![f64::NEG_INFINITY, f64::NEG_INFINITY]).unwrap();
+    let y_ni = engine
+        .softmax_row_read(TensorRead::from_tensor(&neg_inf), None, 0, false)
+        .unwrap()
+        .unwrap();
+    assert_eq!(y_ni.as_slice::<f64>().unwrap(), &[0.0, 0.0]);
+    let ly_ni = engine
+        .softmax_row_read(TensorRead::from_tensor(&neg_inf), None, 0, true)
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        ly_ni.as_slice::<f64>().unwrap(),
+        &[f64::NEG_INFINITY, f64::NEG_INFINITY]
+    );
+    let huge_dy = Tensor::from_vec_col_major(vec![2], vec![1e300_f64, -1e300]).unwrap();
+    let dx_ni = engine
+        .softmax_row_vjp_read(
+            TensorRead::from_tensor(&y_ni),
+            TensorRead::from_tensor(&huge_dy),
+            None,
+            0,
+            false,
+        )
+        .unwrap()
+        .unwrap();
+    assert_eq!(dx_ni.as_slice::<f64>().unwrap(), &[0.0, 0.0]);
+
+    // Masked [1.0, 1.0, NaN] with [T, T, F] -> [0.5, 0.5, 0.0] and [-ln 2, -ln 2, -inf].
+    let mx = Tensor::from_vec_col_major(vec![3], vec![1.0_f64, 1.0, f64::NAN]).unwrap();
+    let mask = Tensor::from_vec_col_major(vec![3], vec![true, true, false]).unwrap();
+    let my = engine
+        .softmax_row_read(
+            TensorRead::from_tensor(&mx),
+            Some(TensorRead::from_tensor(&mask)),
+            0,
+            false,
+        )
+        .unwrap()
+        .unwrap();
+    assert_eq!(my.as_slice::<f64>().unwrap(), &[0.5, 0.5, 0.0]);
+    let mly = engine
+        .softmax_row_read(
+            TensorRead::from_tensor(&mx),
+            Some(TensorRead::from_tensor(&mask)),
+            0,
+            true,
+        )
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        mly.as_slice::<f64>().unwrap(),
+        &[
+            -std::f64::consts::LN_2,
+            -std::f64::consts::LN_2,
+            f64::NEG_INFINITY
+        ]
+    );
+
+    // Masked backward ignores NaN/+inf cotangent at masked entry and returns exact 0.0 there.
+    let mdy = Tensor::from_vec_col_major(vec![3], vec![2.0_f64, 4.0, f64::NAN]).unwrap();
+    let mdx = engine
+        .softmax_row_vjp_read(
+            TensorRead::from_tensor(&my),
+            TensorRead::from_tensor(&mdy),
+            Some(TensorRead::from_tensor(&mask)),
+            0,
+            false,
+        )
+        .unwrap()
+        .unwrap();
+    assert_eq!(mdx.as_slice::<f64>().unwrap(), &[-0.5, 0.5, 0.0]);
+
+    let mdy_inf = Tensor::from_vec_col_major(vec![3], vec![2.0_f64, 4.0, f64::INFINITY]).unwrap();
+    let mldx = engine
+        .softmax_row_vjp_read(
+            TensorRead::from_tensor(&mly),
+            TensorRead::from_tensor(&mdy_inf),
+            Some(TensorRead::from_tensor(&mask)),
+            0,
+            true,
+        )
+        .unwrap()
+        .unwrap();
+    let mldx_slice = mldx.as_slice::<f64>().unwrap();
+    assert!((mldx_slice[0] - (-1.0)).abs() < 1e-14, "{mldx_slice:?}");
+    assert!((mldx_slice[1] - 1.0).abs() < 1e-14, "{mldx_slice:?}");
+    assert_eq!(mldx_slice[2], 0.0);
+
+    // Trailing axis (axis = 1) on 2x2 col-major [[1.0, 1.0], [0.0, -inf]]:
+    // col-major storage: [(0,0)=1.0, (1,0)=0.0, (0,1)=1.0, (1,1)=-inf]
+    // row 0 = [1.0, 1.0] -> [0.5, 0.5]; row 1 = [0.0, -inf] -> [1.0, 0.0]
+    let mat =
+        Tensor::from_vec_col_major(vec![2, 2], vec![1.0_f64, 0.0, 1.0, f64::NEG_INFINITY]).unwrap();
+    let mat_y = engine
+        .softmax_row_read(TensorRead::from_tensor(&mat), None, 1, false)
+        .unwrap()
+        .unwrap();
+    assert_eq!(mat_y.as_slice::<f64>().unwrap(), &[0.5, 1.0, 0.5, 0.0]);
+    let mat_ly = engine
+        .softmax_row_read(TensorRead::from_tensor(&mat), None, 1, true)
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        mat_ly.as_slice::<f64>().unwrap(),
+        &[
+            -std::f64::consts::LN_2,
+            0.0,
+            -std::f64::consts::LN_2,
+            f64::NEG_INFINITY
+        ]
+    );
+}
+
+#[test]
+fn softmax_row_any_axis_all_variants_and_broadcast_masks_match_oracle() {
+    let mut engine = cpu_engine(2).unwrap();
+    let shape = [2_usize, 3, 4, 2];
+    let n: usize = shape.iter().product();
+    let x_f64: Vec<f64> = (0..n).map(|i| (i as f64 * 0.37).sin() * 3.0).collect();
+    let dy_f64: Vec<f64> = (0..n).map(|i| (i as f64 * 0.71).cos() * 2.0).collect();
+    let x_f32: Vec<f32> = x_f64.iter().map(|&v| v as f32).collect();
+    let dy_f32: Vec<f32> = dy_f64.iter().map(|&v| v as f32).collect();
+
+    // Mixed broadcast mask [2, 1, 4, 1] exercises `MaskMap::Table` on inner/outer groups.
+    let mask_cases: Vec<(Vec<usize>, Vec<bool>)> = vec![
+        (shape.to_vec(), (0..n).map(|i| i % 5 != 0).collect()),
+        (
+            vec![2, 1, 4, 1],
+            vec![true, false, true, true, false, true, true, false],
+        ),
+        (vec![1, 2], vec![true, false]),
+    ];
+
+    let xt64 = Tensor::from_vec_col_major(shape.to_vec(), x_f64.clone()).unwrap();
+    let dyt64 = Tensor::from_vec_col_major(shape.to_vec(), dy_f64.clone()).unwrap();
+    let xt32 = Tensor::from_vec_col_major(shape.to_vec(), x_f32.clone()).unwrap();
+    let dyt32 = Tensor::from_vec_col_major(shape.to_vec(), dy_f32.clone()).unwrap();
+
+    for axis in 0..shape.len() {
+        for log in [false, true] {
+            // Unmasked f64 & f32
+            let ref_y = ref_forward_nd(&shape, axis, &x_f64, None, log);
+            let ref_dx = ref_vjp_nd(&shape, axis, &ref_y, &dy_f64, None, log);
+
+            let got_y64 = engine
+                .softmax_row_read(TensorRead::from_tensor(&xt64), None, axis, log)
+                .unwrap()
+                .unwrap();
+            for (g, w) in got_y64.as_slice::<f64>().unwrap().iter().zip(&ref_y) {
+                assert!(
+                    (g - w).abs() < 1e-13,
+                    "f64 axis={axis} log={log}: {g} vs {w}"
+                );
+            }
+            let got_dx64 = engine
+                .softmax_row_vjp_read(
+                    TensorRead::from_tensor(&got_y64),
+                    TensorRead::from_tensor(&dyt64),
+                    None,
+                    axis,
+                    log,
+                )
+                .unwrap()
+                .unwrap();
+            for (g, w) in got_dx64.as_slice::<f64>().unwrap().iter().zip(&ref_dx) {
+                assert!(
+                    (g - w).abs() < 1e-12,
+                    "f64 vjp axis={axis} log={log}: {g} vs {w}"
+                );
+            }
+
+            let got_y32 = engine
+                .softmax_row_read(TensorRead::from_tensor(&xt32), None, axis, log)
+                .unwrap()
+                .unwrap();
+            for (g, w) in got_y32.as_slice::<f32>().unwrap().iter().zip(&ref_y) {
+                assert!(
+                    (f64::from(*g) - w).abs() < 2e-5,
+                    "f32 axis={axis} log={log}: {g} vs {w}"
+                );
+            }
+            let got_dx32 = engine
+                .softmax_row_vjp_read(
+                    TensorRead::from_tensor(&got_y32),
+                    TensorRead::from_tensor(&dyt32),
+                    None,
+                    axis,
+                    log,
+                )
+                .unwrap()
+                .unwrap();
+            for (g, w) in got_dx32.as_slice::<f32>().unwrap().iter().zip(&ref_dx) {
+                assert!(
+                    (f64::from(*g) - w).abs() < 2e-5,
+                    "f32 vjp axis={axis} log={log}: {g} vs {w}"
+                );
+            }
+
+            // Masked cases
+            for (m_shape, m_data) in &mask_cases {
+                let full_mask = expand_mask(&shape, m_shape, m_data);
+                let ref_my = ref_forward_nd(&shape, axis, &x_f64, Some(&full_mask), log);
+                let ref_mdx = ref_vjp_nd(&shape, axis, &ref_my, &dy_f64, Some(&full_mask), log);
+                let mt = Tensor::from_vec_col_major(m_shape.clone(), m_data.clone()).unwrap();
+
+                let got_my = engine
+                    .softmax_row_read(
+                        TensorRead::from_tensor(&xt64),
+                        Some(TensorRead::from_tensor(&mt)),
+                        axis,
+                        log,
+                    )
+                    .unwrap()
+                    .unwrap();
+                for (g, w) in got_my.as_slice::<f64>().unwrap().iter().zip(&ref_my) {
+                    if w.is_infinite() {
+                        assert_eq!(*g, *w);
+                    } else {
+                        assert!(
+                            (g - w).abs() < 1e-13,
+                            "masked f64 axis={axis} log={log} m={m_shape:?}: {g} vs {w}"
+                        );
+                    }
+                }
+                let got_mdx = engine
+                    .softmax_row_vjp_read(
+                        TensorRead::from_tensor(&got_my),
+                        TensorRead::from_tensor(&dyt64),
+                        Some(TensorRead::from_tensor(&mt)),
+                        axis,
+                        log,
+                    )
+                    .unwrap()
+                    .unwrap();
+                for ((g, w), &kept) in got_mdx
+                    .as_slice::<f64>()
+                    .unwrap()
+                    .iter()
+                    .zip(&ref_mdx)
+                    .zip(&full_mask)
+                {
+                    if !kept {
+                        assert_eq!(*g, 0.0, "masked entry must be exact 0");
+                    } else {
+                        assert!(
+                            (g - w).abs() < 1e-12,
+                            "masked vjp f64 axis={axis} log={log} m={m_shape:?}: {g} vs {w}"
+                        );
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn softmax_row_handles_non_contiguous_inputs_and_masks() {
+    let mut engine = cpu_engine(2).unwrap();
+    // Base [4, 5] tensor -> transposed [5, 4] and strided slice [2, 3].
+    let base_data: Vec<f64> = (0..20).map(|i| i as f64 * 0.3 - 2.5).collect();
+    let base = Tensor::from_vec_col_major(vec![4, 5], base_data).unwrap();
+    let mask_base =
+        Tensor::from_vec_col_major(vec![4, 5], (0..20).map(|i| i % 3 != 0).collect()).unwrap();
+    let dy_base = Tensor::from_vec_col_major(
+        vec![4, 5],
+        (0..20).map(|i| (i as f64) * 0.1 - 1.0).collect(),
+    )
+    .unwrap();
+
+    // 1. Transposed view (non-compact strides [4, 1]).
+    let TensorView::F64(typed_base) = TensorRead::from_tensor(&base).tensor_view().unwrap() else {
+        panic!("expected f64 view");
+    };
+    let x_t = TensorView::F64(typed_base.transpose_view([1, 0]).unwrap());
+    assert!(
+        TensorRead::from_view(x_t.clone())
+            .as_slice::<f64>()
+            .is_err(),
+        "transposed view is non-contiguous"
+    );
+    let TensorView::Bool(typed_mask) = TensorRead::from_tensor(&mask_base).tensor_view().unwrap()
+    else {
+        panic!("expected bool view");
+    };
+    let m_t = TensorView::Bool(typed_mask.transpose_view([1, 0]).unwrap());
+    let TensorView::F64(typed_dy) = TensorRead::from_tensor(&dy_base).tensor_view().unwrap() else {
+        panic!("expected f64 view");
+    };
+    let dy_t = TensorView::F64(typed_dy.transpose_view([1, 0]).unwrap());
+
+    let x_t_compact = engine
+        .transpose_read(TensorRead::from_tensor(&base), &[1, 0])
+        .unwrap();
+    let m_t_compact = engine
+        .transpose_read(TensorRead::from_tensor(&mask_base), &[1, 0])
+        .unwrap();
+    let dy_t_compact = engine
+        .transpose_read(TensorRead::from_tensor(&dy_base), &[1, 0])
+        .unwrap();
+
+    for axis in [0, 1] {
+        for log in [false, true] {
+            let y_view = engine
+                .softmax_row_read(
+                    TensorRead::from_view(x_t.clone()),
+                    Some(TensorRead::from_view(m_t.clone())),
+                    axis,
+                    log,
+                )
+                .unwrap()
+                .unwrap();
+            let y_ref = engine
+                .softmax_row_read(
+                    TensorRead::from_tensor(&x_t_compact),
+                    Some(TensorRead::from_tensor(&m_t_compact)),
+                    axis,
+                    log,
+                )
+                .unwrap()
+                .unwrap();
+            assert_eq!(
+                y_view.as_slice::<f64>().unwrap(),
+                y_ref.as_slice::<f64>().unwrap()
+            );
+
+            let dx_view = engine
+                .softmax_row_vjp_read(
+                    TensorRead::from_tensor(&y_view),
+                    TensorRead::from_view(dy_t.clone()),
+                    Some(TensorRead::from_view(m_t.clone())),
+                    axis,
+                    log,
+                )
+                .unwrap()
+                .unwrap();
+            let dx_ref = engine
+                .softmax_row_vjp_read(
+                    TensorRead::from_tensor(&y_ref),
+                    TensorRead::from_tensor(&dy_t_compact),
+                    Some(TensorRead::from_tensor(&m_t_compact)),
+                    axis,
+                    log,
+                )
+                .unwrap()
+                .unwrap();
+            assert_eq!(
+                dx_view.as_slice::<f64>().unwrap(),
+                dx_ref.as_slice::<f64>().unwrap()
+            );
+        }
+    }
+
+    // 2. Strided slice with step 2 and non-zero offset.
+    let typed_sliced = typed_base
+        .slice_view(&[
+            StridedSliceSpec::new(1, Some(4), 2),
+            StridedSliceSpec::new(0, Some(5), 2),
+        ])
+        .unwrap();
+    let sliced = TensorView::F64(typed_sliced.clone());
+    assert!(TensorRead::from_view(sliced.clone())
+        .as_slice::<f64>()
+        .is_err());
+    let mut sliced_vec = Vec::new();
+    for col in 0..3 {
+        for row in 0..2 {
+            sliced_vec.push(typed_sliced.get(&[row, col]).copied().unwrap());
+        }
+    }
+    let sliced_compact = Tensor::from_vec_col_major(vec![2, 3], sliced_vec).unwrap();
+    let y_s = engine
+        .softmax_row_read(TensorRead::from_view(sliced), None, 1, true)
+        .unwrap()
+        .unwrap();
+    let y_sc = engine
+        .softmax_row_read(TensorRead::from_tensor(&sliced_compact), None, 1, true)
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        y_s.as_slice::<f64>().unwrap(),
+        y_sc.as_slice::<f64>().unwrap()
+    );
+}
+
+#[test]
+fn softmax_row_long_row_policy_is_accurate_and_thread_count_invariant() {
+    // Verify the threshold routing predicates directly.
+    assert!(!is_long_contiguous_row::<f64>(SHORT_ROW_BYTES / 8));
+    assert!(is_long_contiguous_row::<f64>(SHORT_ROW_BYTES / 8 + 1));
+    assert!(!is_long_tiled_row(LONG_ROW_CHUNK_ELEMS));
+    assert!(is_long_tiled_row(LONG_ROW_CHUNK_ELEMS + 1));
+
+    let mut serial = cpu_engine(1).unwrap();
+    let mut pooled = cpu_engine(4).unwrap();
+
+    // Contiguous long row: axis_len = 20_000 (> LONG_ROW_CHUNK_ELEMS = 16_384, 160 KiB > 32 KiB).
+    let long_len = LONG_ROW_CHUNK_ELEMS + 3_616;
+    let shape_c = [long_len, 2];
+    let n_c = long_len * 2;
+    let x_c: Vec<f64> = (0..n_c).map(|i| ((i % 97) as f64) * 0.05 - 2.0).collect();
+    let dy_c: Vec<f64> = (0..n_c).map(|i| ((i % 41) as f64) * 0.03 - 0.5).collect();
+    let m_c: Vec<bool> = (0..n_c).map(|i| i % 7 != 0).collect();
+    let xt_c = Tensor::from_vec_col_major(shape_c.to_vec(), x_c.clone()).unwrap();
+    let dyt_c = Tensor::from_vec_col_major(shape_c.to_vec(), dy_c.clone()).unwrap();
+    let mt_c = Tensor::from_vec_col_major(shape_c.to_vec(), m_c.clone()).unwrap();
+
+    for log in [false, true] {
+        for masked in [false, true] {
+            let m_read = masked.then(|| TensorRead::from_tensor(&mt_c));
+            let y1 = serial
+                .softmax_row_read(TensorRead::from_tensor(&xt_c), m_read.clone(), 0, log)
+                .unwrap()
+                .unwrap();
+            let y4 = pooled
+                .softmax_row_read(TensorRead::from_tensor(&xt_c), m_read.clone(), 0, log)
+                .unwrap()
+                .unwrap();
+            // Bitwise identical across thread counts.
+            assert_eq!(
+                y1.as_slice::<f64>().unwrap(),
+                y4.as_slice::<f64>().unwrap(),
+                "long contiguous forward thread invariance failed (log={log}, masked={masked})"
+            );
+
+            let ref_y = ref_forward_nd(&shape_c, 0, &x_c, masked.then_some(&m_c[..]), log);
+            for (g, w) in y1.as_slice::<f64>().unwrap().iter().zip(&ref_y) {
+                if w.is_infinite() {
+                    assert_eq!(*g, *w);
+                } else {
+                    assert!(
+                        (g - w).abs() < 1e-12,
+                        "long contiguous fwd log={log} masked={masked}: {g} vs {w}"
+                    );
+                }
+            }
+
+            let dx1 = serial
+                .softmax_row_vjp_read(
+                    TensorRead::from_tensor(&y1),
+                    TensorRead::from_tensor(&dyt_c),
+                    m_read.clone(),
+                    0,
+                    log,
+                )
+                .unwrap()
+                .unwrap();
+            let dx4 = pooled
+                .softmax_row_vjp_read(
+                    TensorRead::from_tensor(&y1),
+                    TensorRead::from_tensor(&dyt_c),
+                    m_read,
+                    0,
+                    log,
+                )
+                .unwrap()
+                .unwrap();
+            assert_eq!(
+                dx1.as_slice::<f64>().unwrap(),
+                dx4.as_slice::<f64>().unwrap(),
+                "long contiguous vjp thread invariance failed (log={log}, masked={masked})"
+            );
+
+            let ref_dx = ref_vjp_nd(&shape_c, 0, &ref_y, &dy_c, masked.then_some(&m_c[..]), log);
+            for (g, w) in dx1.as_slice::<f64>().unwrap().iter().zip(&ref_dx) {
+                assert!(
+                    (g - w).abs() < 1e-11,
+                    "long contiguous vjp log={log} masked={masked}: {g} vs {w}"
+                );
+            }
+        }
+    }
+
+    // Tiled long row: shape [4, long_len], axis = 1.
+    let shape_t = [4, long_len];
+    let n_t = 4 * long_len;
+    let x_t: Vec<f64> = (0..n_t).map(|i| ((i % 89) as f64) * 0.04 - 1.5).collect();
+    let xt_t = Tensor::from_vec_col_major(shape_t.to_vec(), x_t.clone()).unwrap();
+    let yt1 = serial
+        .softmax_row_read(TensorRead::from_tensor(&xt_t), None, 1, false)
+        .unwrap()
+        .unwrap();
+    let yt4 = pooled
+        .softmax_row_read(TensorRead::from_tensor(&xt_t), None, 1, false)
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        yt1.as_slice::<f64>().unwrap(),
+        yt4.as_slice::<f64>().unwrap()
+    );
+    let ref_yt = ref_forward_nd(&shape_t, 1, &x_t, None, false);
+    for (g, w) in yt1.as_slice::<f64>().unwrap().iter().zip(&ref_yt) {
+        assert!((g - w).abs() < 1e-12, "long tiled fwd: {g} vs {w}");
+    }
+}
+
+#[test]
+fn softmax_row_masked_outputs_stay_exact_when_a_retained_value_is_nonfinite() {
+    let mut engine = cpu_engine(1).unwrap();
+    for (shape, axis) in [(vec![3], 0), (vec![32_769], 0), (vec![2, 3], 1)] {
+        let inner: usize = shape[..axis].iter().product();
+        let len: usize = shape.iter().product();
+        for nonfinite in [f64::NAN, f64::INFINITY] {
+            let mut values = vec![1.0; len];
+            values[0] = nonfinite;
+            values[inner] = f64::NEG_INFINITY;
+            let mut kept = vec![true; len];
+            kept[inner] = false;
+            let x = Tensor::from_vec_col_major(shape.clone(), values).unwrap();
+            let mask = Tensor::from_vec_col_major(shape.clone(), kept).unwrap();
+            for log in [false, true] {
+                let y = engine
+                    .softmax_row_read(
+                        TensorRead::from_tensor(&x),
+                        Some(TensorRead::from_tensor(&mask)),
+                        axis,
+                        log,
+                    )
+                    .unwrap()
+                    .unwrap();
+                let y = y.as_slice::<f64>().unwrap();
+                assert!(y[0].is_nan());
+                let sentinel = if log { f64::NEG_INFINITY } else { 0.0 };
+                assert_eq!(y[inner].to_bits(), sentinel.to_bits());
+            }
+        }
+    }
+}
+
+#[test]
+fn softmax_row_long_tiled_f32_preserves_small_terms() {
+    let shape = vec![2, 100_001];
+    let mut values = vec![-17.0_f64; shape.iter().product()];
+    values[..2].fill(0.0);
+    let x = Tensor::from_vec_col_major(shape.clone(), values.iter().map(|&v| v as f32).collect())
+        .unwrap();
+    let mut engine = cpu_engine(1).unwrap();
+    for log in [false, true] {
+        let expected = ref_forward_nd(&shape, 1, &values, None, log);
+        let y = engine
+            .softmax_row_read(TensorRead::from_tensor(&x), None, 1, log)
+            .unwrap()
+            .unwrap();
+        for (i, (&actual, reference)) in y
+            .as_slice::<f32>()
+            .unwrap()
+            .iter()
+            .zip(expected)
+            .enumerate()
+        {
+            let tolerance = 2e-7 * reference.abs().max(1e-6);
+            assert!(
+                (f64::from(actual) - reference).abs() <= tolerance,
+                "index {i}, log={log}: {actual} != {reference}"
+            );
+        }
+    }
+}
+
+#[test]
+fn softmax_row_tiled_f32_vjp_widens_cancelling_sums() {
+    // Inner dimension 2 makes this take the tiled VJP path. Cotangents cancel when summed
+    // sequentially in f32 (2^24 + 1 - 2^24 loses the 1); the f64 reduction keeps it.
+    let shape = vec![2, 4];
+    let row_dy = [16_777_216.0_f32, 1.0, -16_777_216.0, 0.0];
+    let dy: Vec<f32> = row_dy.iter().copied().chain(row_dy).collect();
+    let dy_t = Tensor::from_vec_col_major(shape.clone(), dy.clone()).unwrap();
+    let mask = Tensor::from_vec_col_major(shape.clone(), vec![true; 8]).unwrap();
+    let mut engine = cpu_engine(1).unwrap();
+
+    for log in [false, true] {
+        let y_row = if log { 0.25_f32.ln() } else { 0.25_f32 };
+        let y: Vec<f32> = vec![y_row, y_row, y_row, y_row, y_row, y_row, y_row, y_row];
+        let y_t = Tensor::from_vec_col_major(shape.clone(), y.clone()).unwrap();
+        for masked in [false, true] {
+            let m_read = masked.then(|| TensorRead::from_tensor(&mask));
+            let dx = engine
+                .softmax_row_vjp_read(
+                    TensorRead::from_tensor(&y_t),
+                    TensorRead::from_tensor(&dy_t),
+                    m_read,
+                    1,
+                    log,
+                )
+                .unwrap()
+                .unwrap();
+            let expected = ref_vjp_nd(
+                &shape,
+                1,
+                &y.iter().map(|&v| f64::from(v)).collect::<Vec<_>>(),
+                &dy.iter().map(|&v| f64::from(v)).collect::<Vec<_>>(),
+                None,
+                log,
+            );
+            let actual = dx.as_slice::<f32>().unwrap();
+            for (i, (&g, &w)) in actual.iter().zip(&expected).enumerate() {
+                assert!(
+                    (f64::from(g) - w).abs() < 1e-7,
+                    "tiled f32 vjp log={log} masked={masked} index {i}: {g} vs {w}"
+                );
+            }
+            // The last entry of each row is the one that underflowed to zero before the fix.
+            assert!(
+                (f64::from(actual[7]) - expected[7]).abs() < 1e-7,
+                "tiled f32 vjp log={log} masked={masked} last gradient: {} vs {}",
+                actual[7],
+                expected[7]
+            );
+        }
+    }
+}
+
+#[test]
+fn softmax_row_contiguous_short_f32_vjp_widens_cancelling_sums() {
+    // Axis 0 with shape [4, 2] routes to the contiguous short-row VJP. Cotangents cancel
+    // when summed sequentially in f32 (2^24 + 1 - 2^24 loses the 1); the f64 reduction keeps it.
+    let shape = vec![4, 2];
+    let row_dy = [16_777_216.0_f32, 1.0, -16_777_216.0, 0.0];
+    let dy: Vec<f32> = row_dy.iter().copied().chain(row_dy).collect();
+    let dy_t = Tensor::from_vec_col_major(shape.clone(), dy).unwrap();
+    let mask = Tensor::from_vec_col_major(shape.clone(), vec![true; 8]).unwrap();
+    let mut engine = cpu_engine(1).unwrap();
+
+    for log in [false, true] {
+        let y_row = if log { 0.25_f32.ln() } else { 0.25_f32 };
+        let y_t = Tensor::from_vec_col_major(shape.clone(), vec![y_row; 8]).unwrap();
+        let expected_last = if log { -0.25_f32 } else { -0.0625_f32 };
+        for masked in [false, true] {
+            let m_read = masked.then(|| TensorRead::from_tensor(&mask));
+            let dx = engine
+                .softmax_row_vjp_read(
+                    TensorRead::from_tensor(&y_t),
+                    TensorRead::from_tensor(&dy_t),
+                    m_read,
+                    0,
+                    log,
+                )
+                .unwrap()
+                .unwrap();
+            let actual = dx.as_slice::<f32>().unwrap();
+            assert_eq!(actual[3], expected_last, "log={log} masked={masked}");
+            assert_eq!(actual[7], expected_last, "log={log} masked={masked}");
+        }
+    }
+}
+
+#[test]
+fn softmax_row_contiguous_long_f32_vjp_widens_cancelling_sums() {
+    // Same fixed [4, 2] input as the short-row test, driven through the contiguous long-row
+    // VJP entry point so its chunk reduce/merge path uses the f64 accumulation too.
+    let shape = vec![4, 2];
+    let axis_shape = AxisShape {
+        inner: 1,
+        axis_len: 4,
+        outer: 2,
+    };
+    let row_dy = [16_777_216.0_f32, 1.0, -16_777_216.0, 0.0];
+    let dy: Vec<f32> = row_dy.iter().copied().chain(row_dy).collect();
+    let mask_data = vec![true; 8];
+    let mask = MaskRef::build(&shape, 0, &shape, &mask_data);
+    let mut buffers = BufferPool::new();
+
+    for log in [false, true] {
+        let y_row = if log { 0.25_f32.ln() } else { 0.25_f32 };
+        let y = vec![y_row; 8];
+        let expected_last = if log { -0.25_f32 } else { -0.0625_f32 };
+        for masked in [false, true] {
+            let m = masked.then_some(&mask);
+            let dx = softmax_vjp_contiguous_long(
+                &mut buffers,
+                &shape,
+                axis_shape,
+                &y,
+                &dy,
+                m,
+                log,
+                Exec::serial(),
+            )
+            .unwrap();
+            let actual = dx.as_slice::<f32>().unwrap();
+            assert_eq!(actual[3], expected_last, "log={log} masked={masked}");
+            assert_eq!(actual[7], expected_last, "log={log} masked={masked}");
+        }
+    }
+}
+
+#[test]
+fn softmax_row_empty_axes_and_validation_errors() {
+    let mut engine = cpu_engine(1).unwrap();
+
+    // Empty axes return empty tensors cleanly.
+    for (shape, axis) in [(vec![0, 3], 0), (vec![3, 0], 1), (vec![2, 0, 3], 1)] {
+        let empty = Tensor::from_vec_col_major(shape.clone(), Vec::<f64>::new()).unwrap();
+        let y = engine
+            .softmax_row_read(TensorRead::from_tensor(&empty), None, axis, false)
+            .unwrap()
+            .unwrap();
+        assert_eq!(y.shape(), shape.as_slice());
+        let dx = engine
+            .softmax_row_vjp_read(
+                TensorRead::from_tensor(&empty),
+                TensorRead::from_tensor(&empty),
+                None,
+                axis,
+                true,
+            )
+            .unwrap()
+            .unwrap();
+        assert_eq!(dx.shape(), shape.as_slice());
+    }
+
+    // Non-real dtype declines with Ok(None).
+    let ints = Tensor::from_vec_col_major(vec![3], vec![1_i64, 2, 3]).unwrap();
+    assert!(engine
+        .softmax_row_read(TensorRead::from_tensor(&ints), None, 0, false)
+        .unwrap()
+        .is_none());
+
+    // Invalid axis, non-Bool mask, non-broadcastable mask, and VJP shape/dtype mismatch.
+    let x = Tensor::from_vec_col_major(vec![2, 3], vec![1.0_f64; 6]).unwrap();
+    assert!(matches!(
+        engine.softmax_row_read(TensorRead::from_tensor(&x), None, 2, false),
+        Err(Error::Validation { .. })
+    ));
+    let float_mask = Tensor::from_vec_col_major(vec![2, 3], vec![1.0_f64; 6]).unwrap();
+    assert!(matches!(
+        engine.softmax_row_read(
+            TensorRead::from_tensor(&x),
+            Some(TensorRead::from_tensor(&float_mask)),
+            0,
+            false
+        ),
+        Err(Error::Validation { .. })
+    ));
+    let bad_mask = Tensor::from_vec_col_major(vec![4, 3], vec![true; 12]).unwrap();
+    assert!(matches!(
+        engine.softmax_row_read(
+            TensorRead::from_tensor(&x),
+            Some(TensorRead::from_tensor(&bad_mask)),
+            0,
+            false
+        ),
+        Err(Error::Validation { .. })
+    ));
+    let wrong_dy = Tensor::from_vec_col_major(vec![3, 2], vec![1.0_f64; 6]).unwrap();
+    assert!(matches!(
+        engine.softmax_row_vjp_read(
+            TensorRead::from_tensor(&x),
+            TensorRead::from_tensor(&wrong_dy),
+            None,
+            0,
+            false
+        ),
+        Err(Error::Validation { .. })
+    ));
 }
