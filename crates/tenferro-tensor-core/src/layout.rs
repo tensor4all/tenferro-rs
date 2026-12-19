@@ -423,13 +423,28 @@ impl<R: TensorRank> TensorLayout<R> {
     /// [`ValidationError::AxisOutOfBounds`], or
     /// [`ValidationError::DuplicateAxis`] when `axes` is not a permutation of
     /// the layout rank.
+    #[deny(
+        clippy::unwrap_used,
+        clippy::expect_used,
+        clippy::panic,
+        clippy::panic_in_result_fn,
+        clippy::indexing_slicing
+    )]
     pub fn transpose_view(&self, axes: impl AsRef<[usize]>) -> Result<Self> {
         let axes = axes.as_ref();
         validate_permutation(self.shape().len(), axes)?;
+        #[expect(
+            clippy::indexing_slicing,
+            reason = "validate_permutation proved axes.len() == rank and every axis < rank, and shape and strides have equal rank"
+        )]
         let shape = axes
             .iter()
             .map(|&axis| self.shape()[axis])
             .collect::<ShapeVec>();
+        #[expect(
+            clippy::indexing_slicing,
+            reason = "validate_permutation proved axes.len() == rank and every axis < rank, and shape and strides have equal rank"
+        )]
         let strides = axes
             .iter()
             .map(|&axis| self.strides()[axis])

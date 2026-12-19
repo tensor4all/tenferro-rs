@@ -686,7 +686,7 @@ impl Drop for PlanBuild {
         // only ever recorded after the library returned it; nothing has run against this plan,
         // so destroying it without draining the stream is the order a refused build leaves.
         unsafe {
-            let _ = self.runtime.with_raw_locked(Vec::new(), |_raw| {
+            drop(self.runtime.with_raw_locked(Vec::new(), |_raw| {
                 if !plan.is_null() {
                     let _ = (vtable.destroy_plan)(plan);
                     live::retire();
@@ -705,7 +705,7 @@ impl Drop for PlanBuild {
                         live::retire();
                     }
                 }
-            });
+            }));
         }
     }
 }
@@ -1451,9 +1451,9 @@ impl Cutensor {
         // SAFETY: the event was created in this runtime's context and is destroyed once; the
         // driver defers the release of an event that is still pending.
         unsafe {
-            let _ = self.runtime.with_raw_locked(Vec::new(), |_raw| {
+            drop(self.runtime.with_raw_locked(Vec::new(), |_raw| {
                 let _ = cudarc::driver::sys::cuEventDestroy_v2(event);
-            });
+            }));
         }
     }
 
@@ -1833,7 +1833,7 @@ impl Cutensor {
         // SAFETY: the raw scope activates the context the plan belongs to, and the caller proved
         // nothing still reads it.
         unsafe {
-            let _ = self.runtime.with_raw_locked(Vec::new(), |_raw| {
+            drop(self.runtime.with_raw_locked(Vec::new(), |_raw| {
                 let _ = (self.vtable.destroy_plan)(cached.plan);
                 let _ = (self.vtable.destroy_plan_preference)(cached.preference);
                 let _ = (self.vtable.destroy_operation_descriptor)(cached.operation);
@@ -1842,7 +1842,7 @@ impl Cutensor {
                         let _ = (self.vtable.destroy_tensor_descriptor)(descriptor);
                     }
                 }
-            });
+            }));
         }
     }
 }
@@ -1864,9 +1864,9 @@ impl Drop for Cutensor {
         // activates the context it belongs to. The handle holds no workspace: every call's was
         // released in stream order when that call was enqueued.
         unsafe {
-            let _ = self.runtime.with_raw_locked(Vec::new(), |_raw| {
+            drop(self.runtime.with_raw_locked(Vec::new(), |_raw| {
                 let _ = (self.vtable.destroy)(handle);
-            });
+            }));
         }
     }
 }

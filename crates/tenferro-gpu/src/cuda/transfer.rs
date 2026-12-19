@@ -232,13 +232,19 @@ pub fn download_tensor(runtime: &CudaRuntime, tensor: &Tensor) -> crate::Result<
 /// Submit an explicit host-to-device copy into an existing CUDA allocation.
 ///
 /// The copy runs on the runtime's own stream, writes straight from the pinned source
-/// into the destination allocation, and returns a handle whose completion the caller
-/// can poll. A submission refused before admission returns the package unchanged.
+/// into the destination allocation, and returns a [`PendingUpload`] handle. Success
+/// from [`PendingUpload::wait`] observes completion and returns the destination tensor
+/// together with the reusable pinned source buffer. Dropping the handle detaches the
+/// transfer into the runtime's retirement queue; use `drop(handle)` for intentional
+/// detachment. A submission refused before admission
+/// ([`TransferSubmitError::Rejected`]) returns the package unchanged; a
+/// [`TransferSubmitError::Runtime`] failure occurs before any transfer is admitted.
+/// Asynchronous completion failures are reported only by [`PendingUpload::wait`].
 ///
 /// # Errors
 ///
 /// [`TransferSubmitError::Rejected`] when the destination is not a CUDA allocation of
-/// this runtime or the source length differs, and
+/// this runtime, belongs to another runtime, or the source length differs, and
 /// [`TransferSubmitError::Runtime`] when the runtime cannot admit the copy.
 #[doc(hidden)]
 pub fn upload_pending(
@@ -319,10 +325,19 @@ pub fn upload_pending(
 
 /// Submit an explicit device-to-host copy of `value` into a pinned buffer.
 ///
+/// Success returns a [`PendingDownload`] handle. Success from
+/// [`PendingDownload::wait`] observes completion and returns the value tensor together
+/// with the filled pinned buffer. Dropping the handle detaches the transfer into the
+/// runtime's retirement queue; use `drop(handle)` for intentional detachment. A
+/// submission refused before admission ([`TransferSubmitError::Rejected`]) returns the
+/// package unchanged; a [`TransferSubmitError::Runtime`] failure occurs before any
+/// transfer is admitted. Asynchronous completion failures are reported only by
+/// [`PendingDownload::wait`].
+///
 /// # Errors
 ///
 /// [`TransferSubmitError::Rejected`] when the value is not a CUDA allocation of this
-/// runtime or the buffer is shorter than the payload, and
+/// runtime, belongs to another runtime, or the buffer is shorter than the payload, and
 /// [`TransferSubmitError::Runtime`] when the runtime cannot admit the copy.
 #[doc(hidden)]
 pub fn download_pending(

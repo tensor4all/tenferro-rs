@@ -248,6 +248,16 @@ impl EinsumOptions {
     /// let o = EinsumOptions::default().optimize(EinsumOptimize::False);
     /// assert!(matches!(o.optimize, EinsumOptimize::False));
     /// ```
+    ///
+    /// Discarding the returned options loses the change:
+    ///
+    /// ```compile_fail
+    /// #![deny(unused_must_use)]
+    /// use tenferro_einsum::{EinsumOptimize, EinsumOptions};
+    ///
+    /// EinsumOptions::default().optimize(EinsumOptimize::False);
+    /// ```
+    #[must_use = "EinsumOptions is updated by value; bind it, for example `let options = options.optimize(order);`"]
     pub fn optimize(mut self, optimize: EinsumOptimize) -> Self {
         self.optimize = optimize;
         self
@@ -264,6 +274,17 @@ impl EinsumOptions {
     /// let o = EinsumOptions::default().conj(ConjMask::new([Conj::No, Conj::Yes]));
     /// assert_eq!(o.conj.get(1), Conj::Yes);
     /// ```
+    ///
+    /// Discarding the returned options loses the change:
+    ///
+    /// ```compile_fail
+    /// #![deny(unused_must_use)]
+    /// use tenferro_einsum::{ConjMask, EinsumOptions};
+    /// use tenferro_tensor::Conj;
+    ///
+    /// EinsumOptions::default().conj(ConjMask::new([Conj::No, Conj::Yes]));
+    /// ```
+    #[must_use = "EinsumOptions is updated by value; bind it, for example `let options = options.conj(mask);`"]
     pub fn conj(mut self, conj: ConjMask) -> Self {
         self.conj = conj;
         self
@@ -344,5 +365,22 @@ impl<X: AsView> EinsumInputs for Vec<X> {
 
     fn reads(&self) -> Vec<TensorRead<'_>> {
         self.iter().map(AsView::as_read).collect()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::EinsumOptimize;
+
+    #[test]
+    fn contraction_path_and_conjugation_mask_coexist() {
+        let path = vec![(1, 2), (0, 1)];
+        let options = EinsumOptions::default()
+            .optimize(EinsumOptimize::Path(path.clone()))
+            .conj(ConjMask::new([Conj::Yes, Conj::No]));
+        assert!(matches!(&options.optimize, EinsumOptimize::Path(actual) if actual == &path));
+        assert_eq!(options.conj.get(0), Conj::Yes);
+        assert_eq!(options.conj.get(1), Conj::No);
     }
 }

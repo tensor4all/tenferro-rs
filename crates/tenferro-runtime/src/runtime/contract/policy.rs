@@ -560,6 +560,17 @@ impl PrepareOptions {
     /// let options = PrepareOptions::new().with_placement(placement.clone());
     /// assert_eq!(options.placement(), Some(&placement));
     /// ```
+    ///
+    /// Discarding the returned options loses the change:
+    ///
+    /// ```compile_fail
+    /// #![deny(unused_must_use)]
+    /// use tenferro_runtime::{PrepareOptions, ProgramPlacementConstraint};
+    ///
+    /// let placement = ProgramPlacementConstraint::any();
+    /// PrepareOptions::new().with_placement(placement);
+    /// ```
+    #[must_use = "PrepareOptions is updated by value; bind it, for example `let options = options.with_placement(placement);`"]
     pub fn with_placement(mut self, placement: ProgramPlacementConstraint) -> Self {
         self.placement = Some(placement);
         self
@@ -574,10 +585,22 @@ impl PrepareOptions {
     /// ```
     /// use tenferro_runtime::PrepareOptions;
     ///
-    /// let options = PrepareOptions::new().with_hard_workspace_limit_bytes(Some(0));
+    /// let options = PrepareOptions::new();
+    /// let options = options.with_hard_workspace_limit_bytes(Some(0));
     /// assert_eq!(options.hard_workspace_limit_bytes(), Some(0));
     /// assert_eq!(options.with_hard_workspace_limit_bytes(None).hard_workspace_limit_bytes(), None);
     /// ```
+    ///
+    /// Discarding the returned options loses the change:
+    ///
+    /// ```compile_fail
+    /// #![deny(unused_must_use)]
+    /// use tenferro_runtime::PrepareOptions;
+    ///
+    /// let options = PrepareOptions::new();
+    /// options.with_hard_workspace_limit_bytes(Some(0));
+    /// ```
+    #[must_use = "PrepareOptions is updated by value; bind it, for example `let options = options.with_hard_workspace_limit_bytes(limit);`"]
     pub fn with_hard_workspace_limit_bytes(mut self, limit: Option<usize>) -> Self {
         self.hard_workspace_limit_bytes = limit;
         self
@@ -590,8 +613,19 @@ impl PrepareOptions {
     /// ```
     /// use tenferro_runtime::PrepareOptions;
     ///
-    /// assert_eq!(PrepareOptions::new().with_planning_seed(3).planning_seed(), Some(3));
+    /// let options = PrepareOptions::new().with_planning_seed(3);
+    /// assert_eq!(options.planning_seed(), Some(3));
     /// ```
+    ///
+    /// Discarding the returned options loses the change:
+    ///
+    /// ```compile_fail
+    /// #![deny(unused_must_use)]
+    /// use tenferro_runtime::PrepareOptions;
+    ///
+    /// PrepareOptions::new().with_planning_seed(3);
+    /// ```
+    #[must_use = "PrepareOptions is updated by value; bind it, for example `let options = options.with_planning_seed(seed);`"]
     pub fn with_planning_seed(mut self, seed: u64) -> Self {
         self.planning_seed = Some(seed);
         self
@@ -607,6 +641,16 @@ impl PrepareOptions {
     /// let options = PrepareOptions::new().with_cache_in_flight(CacheInFlightBehavior::Refuse);
     /// assert_eq!(options.cache_in_flight(), CacheInFlightBehavior::Refuse);
     /// ```
+    ///
+    /// Discarding the returned options loses the change:
+    ///
+    /// ```compile_fail
+    /// #![deny(unused_must_use)]
+    /// use tenferro_runtime::{CacheInFlightBehavior, PrepareOptions};
+    ///
+    /// PrepareOptions::new().with_cache_in_flight(CacheInFlightBehavior::Refuse);
+    /// ```
+    #[must_use = "PrepareOptions is updated by value; bind it, for example `let options = options.with_cache_in_flight(behavior);`"]
     pub fn with_cache_in_flight(mut self, behavior: CacheInFlightBehavior) -> Self {
         self.cache_in_flight = behavior;
         self
@@ -1033,4 +1077,23 @@ pub enum PlacementConstraintError {
         /// The duplicate position that failed validation.
         duplicate_index: usize,
     },
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn chained_prepare_settings_survive_subsequent_setters() {
+        let placement = ProgramPlacementConstraint::any();
+        let options = PrepareOptions::new()
+            .with_placement(placement.clone())
+            .with_hard_workspace_limit_bytes(Some(64))
+            .with_planning_seed(7)
+            .with_cache_in_flight(CacheInFlightBehavior::Refuse);
+        assert_eq!(options.placement(), Some(&placement));
+        assert_eq!(options.hard_workspace_limit_bytes(), Some(64));
+        assert_eq!(options.planning_seed(), Some(7));
+        assert_eq!(options.cache_in_flight(), CacheInFlightBehavior::Refuse);
+    }
 }

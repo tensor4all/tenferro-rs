@@ -66,4 +66,6 @@ fn execution_session_capability_cannot_project_or_escape_owner_borrow() {
     tests.compile_fail("tests/ui/cuda_pending_upload_moves_the_destination.rs");
     tests.compile_fail("tests/ui/cuda_pending_download_moves_the_source.rs");
     tests.compile_fail("tests/ui/cuda_source_publication_moves_the_value.rs");
+    tests.compile_fail("tests/ui/cuda_discarded_pending_transfers.rs");
+    tests.pass("tests/ui/cuda_pending_transfers_consumed_positive.rs");
 }

@@ -73,7 +73,10 @@ class RunProfileTests(unittest.TestCase):
             commands_for("clippy"),
             (
                 "cargo clippy --workspace --all-targets -- -D warnings "
-                "-D clippy::missing_errors_doc -D clippy::missing_panics_doc",
+                "-D unused_must_use -D clippy::missing_errors_doc "
+                "-D clippy::missing_panics_doc",
+                "cargo clippy --no-deps -p tenferro-ad -p tenferro-gpu --lib -- "
+                "-D warnings -D let_underscore_drop",
                 "cargo clippy -p tenferro-gpu --features rocm --all-targets -- "
                 "-D warnings -D clippy::missing_errors_doc -D clippy::missing_panics_doc",
                 "cargo clippy -p tenferro-gpu --features cuda,rocm --all-targets -- "

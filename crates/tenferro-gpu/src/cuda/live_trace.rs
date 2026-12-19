@@ -178,7 +178,7 @@ impl Drop for StepTrace {
     fn drop(&mut self) {
         // Stderr directly, not `eprintln!`, so a test harness does not capture it. A failed
         // write to a closed stderr is not worth a panic in a destructor.
-        let _ = self.write_report(&mut std::io::stderr().lock());
+        drop(self.write_report(&mut std::io::stderr().lock()));
     }
 }
 

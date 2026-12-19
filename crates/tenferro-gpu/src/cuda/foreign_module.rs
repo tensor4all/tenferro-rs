@@ -739,7 +739,7 @@ impl<M, F: Copy> ForeignModuleCache<M, F> {
             .and_then(|()| std::fs::write(&staged, image))
             .is_err()
         {
-            let _ = std::fs::remove_file(&staged);
+            drop(std::fs::remove_file(&staged));
             return;
         }
         // Trim existing `v1-*.{ptx,cubin}` entries to `dir_max_bytes - image_len` *before*
@@ -754,7 +754,7 @@ impl<M, F: Copy> ForeignModuleCache<M, F> {
         if published.is_ok() {
             self.disk_writes += 1;
         } else {
-            let _ = std::fs::remove_file(&staged);
+            drop(std::fs::remove_file(&staged));
         }
     }
 }
@@ -926,10 +926,12 @@ pub(crate) fn foreign_artifact_key(
 }
 
 fn touch_best_effort(path: &Path) {
-    let _ = std::fs::File::options()
-        .write(true)
-        .open(path)
-        .and_then(|file| file.set_modified(SystemTime::now()));
+    drop(
+        std::fs::File::options()
+            .write(true)
+            .open(path)
+            .and_then(|file| file.set_modified(SystemTime::now())),
+    );
 }
 
 /// Self-contained FIPS 180-4 SHA-256 hasher for deterministic cross-process artifact keys without
