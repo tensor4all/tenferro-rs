@@ -404,6 +404,34 @@ git = "https://example.invalid/strided.git"
                 self.assertTrue(any(missing in error for error in errors))
 
 
+class InternalDependencyVersionTests(unittest.TestCase):
+    def test_uniform_and_split_layouts(self):
+        for gpu_version in ("0.15.0", "0.15.1"):
+            with self.subTest(gpu_version=gpu_version):
+                manifest = f'''[dependencies]
+core = {{ path = "../tenferro-tensor", version = "0.15.0" }}
+gpu = {{ package = "tenferro-gpu", path = "../tenferro-gpu", version = "{gpu_version}" }}
+[dev-dependencies]
+tenferro-ad = {{ path = "../tenferro-ad" }}
+'''
+                versions = {"tenferro-tensor": "0.15.0", "tenferro-gpu": gpu_version,
+                            "tenferro-ad": gpu_version}
+                errors = []
+                CHECKER._check_internal_dependency_versions(manifest, versions, errors, "Cargo.toml")
+                self.assertEqual(errors, [])
+
+    def test_rejects_wrong_target_version(self):
+        manifest = '''[dev-dependencies]
+tenferro-gpu = { path = "../tenferro-gpu", version = "0.15.0" }
+'''
+        errors = []
+        CHECKER._check_internal_dependency_versions(
+            manifest, {"tenferro-gpu": "0.15.1"}, errors, "Cargo.toml"
+        )
+        self.assertEqual(len(errors), 1)
+        self.assertIn('version = "0.15.1"', errors[0])
+
+
 class PublishMetadataTests(unittest.TestCase):
     def check(self, manifest: str) -> list[str]:
         errors: list[str] = []
