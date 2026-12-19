@@ -98,8 +98,12 @@ fn reclaim_tensor_typed<T: tenferro_cpu_basic::PoolScalar>(
 }
 
 pub(crate) fn reclaim_typed<T: PoolScalar>(pool: &mut BufferPool, typed: TypedTensor<T>) {
-    if typed.backend_buffer().is_some() {
-        return;
+    let view = typed.as_view();
+    // `into_parts` may copy a compact subrange. Reclaim only whole roots;
+    // dropping anything else lets its original owner return or release it.
+    match (view.host_storage(), view.as_slice()) {
+        (Ok(root), Ok(logical)) if view.offset() == 0 && logical.len() == root.len() => {}
+        _ => return,
     }
     if let Ok((tenferro_tensor::StorageBuffer::Host(buffer), _layout, _placement)) =
         typed.into_parts()

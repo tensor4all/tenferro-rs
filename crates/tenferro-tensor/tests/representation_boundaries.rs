@@ -416,6 +416,49 @@ fn whole_global_extraction_preserves_pointer_and_capacity_through_promotion() {
 }
 
 #[test]
+fn pooled_into_host_vec_transfers_exact_layout() {
+    let pool = hostbuf::Pool::new(1024);
+    pool.donate(vec![0.0_f64; 4]);
+    let buffer = pool.acquire_filled(2, 3.0_f64).unwrap();
+    let pointer = buffer.as_slice().as_ptr();
+    let tensor = TypedTensor::<f64>::from_buffer_col_major(
+        vec![2],
+        StorageBuffer::Host(buffer),
+        Placement::default(),
+    )
+    .unwrap();
+    let exported = tensor.into_host_vec().unwrap();
+    assert_eq!(exported, [3.0, 3.0]);
+    assert_eq!(exported.as_ptr(), pointer);
+    assert_eq!(exported.capacity(), 4);
+    assert_eq!(pool.stats().idle_count(), 0);
+}
+
+#[test]
+fn pooled_into_host_vec_copies_prefix_and_returns_incompatible_layout() {
+    let pool = hostbuf::Pool::new(1024);
+    let original = vec![0.0_f64; 4];
+    let pointer = original.as_ptr();
+    pool.donate(original);
+    let buffer = pool.acquire_filled(3, true).unwrap();
+    assert_eq!(buffer.as_slice().as_ptr(), pointer.cast());
+    let tensor = TypedTensor::<bool>::from_buffer_col_major(
+        vec![3],
+        StorageBuffer::Host(buffer),
+        Placement::default(),
+    )
+    .unwrap();
+    let exported = tensor.into_host_vec().unwrap();
+    assert_eq!(exported, [true, true, true]);
+    assert_ne!(exported.as_ptr(), pointer.cast());
+    assert_eq!(pool.stats().idle_count(), 1);
+    assert_eq!(pool.stats().idle_bytes(), 32);
+    let returned = pool.acquire_vec::<f64>(4).unwrap();
+    assert_eq!(returned.as_ptr(), pointer);
+    assert_eq!(returned.capacity(), 4);
+}
+
+#[test]
 fn foreign_host_buffer_releases_once_through_promotion_and_export() {
     use std::sync::atomic::{AtomicUsize, Ordering};
     use std::sync::Arc;

@@ -694,6 +694,39 @@ fn may_parallelize_never_skips_a_paying_width_for_any_kernel_class() {
 }
 
 #[test]
+fn reclaim_compact_subrange_returns_only_the_original_block() {
+    use tenferro_tensor::{SliceConfig, TensorBuffer, TensorValue};
+
+    let mut engine = CpuEngine::serial();
+    engine.set_buffer_pool_limit_bytes(1024);
+    let mut output = engine.uninit_output::<f64>(vec![4]).unwrap();
+    let pointer = output.as_uninit_slice_mut().as_ptr();
+    output
+        .as_uninit_slice_mut()
+        .fill(std::mem::MaybeUninit::new(1.0));
+    // SAFETY: every element was initialized above.
+    let tensor = unsafe { output.assume_init() }.unwrap();
+    let value = TensorValue::from_tensor(Tensor::from_typed(tensor))
+        .slice_view(&SliceConfig {
+            starts: vec![1],
+            limits: vec![3],
+            strides: vec![1],
+        })
+        .unwrap();
+    let (group, slot, _, _) = value.try_into_group_parts().unwrap();
+    let subrange = Tensor::from_group(group, slot).unwrap();
+    assert_eq!(subrange.shape(), &[2]);
+    assert_eq!(engine.buffer_pool_cache_stats().entries, 0);
+
+    engine.reclaim_buffer(subrange);
+    let stats = engine.buffer_pool_cache_stats();
+    assert_eq!((stats.entries, stats.retained_bytes), (1, 32));
+    let mut reused = engine.uninit_output::<f64>(vec![4]).unwrap();
+    assert_eq!(reused.as_uninit_slice_mut().as_ptr(), pointer);
+    assert_eq!(engine.buffer_pool_cache_stats().hits, 1);
+}
+
+#[test]
 fn buffer_pool_cache_stats_forwards_hits_misses_evictions_and_clears() {
     let mut engine = CpuEngine::serial();
     let initial = engine.buffer_pool_cache_stats();
