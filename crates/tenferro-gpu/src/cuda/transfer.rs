@@ -238,7 +238,7 @@ pub fn download_tensor(runtime: &CudaRuntime, tensor: &Tensor) -> crate::Result<
 /// transfer into the runtime's retirement queue; use `drop(handle)` for intentional
 /// detachment. A submission refused before admission
 /// ([`TransferSubmitError::Rejected`]) returns the package unchanged; a
-/// [`TransferSubmitError::Runtime`] failure occurs before any transfer is admitted.
+/// [`TransferSubmitError::Runtime`] failure consumes the package.
 /// Asynchronous completion failures are reported only by [`PendingUpload::wait`].
 ///
 /// # Errors
@@ -330,9 +330,8 @@ pub fn upload_pending(
 /// with the filled pinned buffer. Dropping the handle detaches the transfer into the
 /// runtime's retirement queue; use `drop(handle)` for intentional detachment. A
 /// submission refused before admission ([`TransferSubmitError::Rejected`]) returns the
-/// package unchanged; a [`TransferSubmitError::Runtime`] failure occurs before any
-/// transfer is admitted. Asynchronous completion failures are reported only by
-/// [`PendingDownload::wait`].
+/// package unchanged; a [`TransferSubmitError::Runtime`] failure consumes the package.
+/// Asynchronous completion failures are reported only by [`PendingDownload::wait`].
 ///
 /// # Errors
 ///
@@ -371,7 +370,6 @@ pub fn download_pending(
 
     let completion = submit_download(runtime, storage, &mut buffer)
         .map_err(|error| TransferSubmitError::Runtime(Box::new(error)))?;
-    let _ = ();
     Ok(PendingDownload::new(
         value,
         buffer,

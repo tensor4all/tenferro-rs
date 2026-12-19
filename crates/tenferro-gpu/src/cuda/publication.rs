@@ -144,7 +144,6 @@ impl SourcePublication {
     ///
     /// # Errors
     ///
-    /// [`PublicationError::Transfer`] when the copy is refused before admission, and
     /// [`PublicationError::Runtime`] when the copy cannot be admitted or the published
     /// value is not a CUDA allocation. Asynchronous completion failures are reported
     /// only by [`PublicationDownload::wait`] and [`PublicationDownload::is_ready`].

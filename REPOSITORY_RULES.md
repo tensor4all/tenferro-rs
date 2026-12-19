@@ -75,8 +75,9 @@ diff-scoped review bot must be listed in that script's `ALWAYS_SECTIONS` or
   work (#3238, #3239). Tell callers to bind a named guard (`let _guard =
   ctx.no_grad();`) or consume a handle (`wait()`), and to spell intentional
   immediate destruction or detachment as `drop(expr)`. A named binding keeps a
-  required lifetime; `let _ = guard();` drops a `Drop` value immediately and is
-  rejected by `let_underscore_drop`.
+  required lifetime; `let _ = guard();` drops a `Drop` value immediately, and the
+  library-only Clippy checks below reject it with `let_underscore_drop`. Prefer
+  a named binding or `drop(expr)` over `let _ =`.
 - Annotate pure by-value configuration **methods** with reason-bearing
   `#[must_use = "..."]` when discarding the returned value loses the change
   (#3240). The diagnostic should show the rebinding form, such as `let limits =

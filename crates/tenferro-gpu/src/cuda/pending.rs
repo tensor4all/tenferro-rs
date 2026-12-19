@@ -189,7 +189,7 @@ impl PendingDownload {
     /// Wait for the copy and return the value with the filled pinned buffer.
     ///
     /// Success observes completion and returns the value tensor and the filled pinned
-    /// buffer. This is the only way to observe an asynchronous failure of the copy.
+    /// buffer. Asynchronous failures are also reported by [`Self::is_ready`].
     ///
     /// # Errors
     ///

@@ -126,7 +126,7 @@ pub(crate) fn eager_capture_active() -> bool {
 /// whole scope that should not record gradients. A bare `ctx.no_grad();` drops
 /// the temporary at the semicolon and restores the previous depth immediately;
 /// `let _ = ctx.no_grad();` does the same and also suppresses the
-/// `unused_must_use` diagnostic.
+/// `unused_must_use` diagnostic, so prefer a named binding or `drop(expr)`.
 #[must_use = "dropping the guard restores gradient recording immediately; bind it with `let _guard = ctx.no_grad();` to keep gradient recording disabled"]
 #[derive(Debug)]
 pub struct EagerNoGradGuard {
@@ -179,7 +179,8 @@ impl Drop for EagerNoGradGuard {
 /// for the whole scope whose untracked intermediates must be recorded. A bare
 /// `ctx.capture_trace();` drops the temporary at the semicolon and restores the
 /// previous depth immediately; `let _ = ctx.capture_trace();` does the same and
-/// also suppresses the `unused_must_use` diagnostic.
+/// also suppresses the `unused_must_use` diagnostic, so prefer a named binding
+/// or `drop(expr)`.
 #[must_use = "dropping the guard stops trace capture immediately; bind it with `let _capture = ctx.capture_trace();` to keep trace capture active"]
 #[derive(Debug)]
 pub struct EagerTraceCaptureGuard {

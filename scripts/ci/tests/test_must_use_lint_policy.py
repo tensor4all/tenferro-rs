@@ -41,16 +41,18 @@ class MustUseLintPolicyTests(unittest.TestCase):
         )
 
     def test_focused_library_check_denies_let_underscore_drop(self) -> None:
-        self.assertIn(FOCUSED, commands_for("clippy"))
+        cuda = (
+            "cargo clippy --no-deps -p tenferro-gpu --features cuda --lib -- "
+            "-D warnings -D let_underscore_drop"
+        )
+        clippy = commands_for("clippy")
+        self.assertIn(FOCUSED, clippy)
+        self.assertIn(cuda, clippy)
         ci = (ROOT / ".github/workflows/ci.yml").read_text()
         self.assertIn(FOCUSED, ci)
         contributing = (ROOT / "CONTRIBUTING.md").read_text()
         self.assertIn(FOCUSED, contributing)
-        self.assertIn(
-            "cargo clippy --no-deps -p tenferro-gpu --features cuda --lib -- "
-            "-D warnings -D let_underscore_drop",
-            contributing,
-        )
+        self.assertIn(cuda, contributing)
 
     def test_fixture_diagnostics_by_code(self) -> None:
         cargo = cargo_binary()
