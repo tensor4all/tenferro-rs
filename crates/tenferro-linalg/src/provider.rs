@@ -4,7 +4,7 @@
 //! A hook is a provider contract, not a user spelling: users call the grammar
 //! (`a.svd(exec)`, `a.svd_with(&opts, exec)`) of [`crate::LinalgOps`]. The trait is
 //! reachable here and not from the crate root or the prelude, and a new hook name
-//! must be `op` + `_read` [`_into` [`_accum`]] (`scripts/check-api-added-names.py`).
+//! must be `op` + `_read` [`_into` \[`_accum`\]] (`scripts/check-api-added-names.py`).
 
 use std::ops::Range;
 
@@ -711,6 +711,25 @@ pub trait LinalgBackend: Engine {
         Err(tenferro_tensor::Error::unsupported(
             "householder_qr_q_columns",
             "backend does not implement compact Householder Q-column materialization",
+        ))
+    }
+
+    /// Multiply the thin orthogonal factor by a block: `Q * B`.
+    ///
+    /// `block` has `min(m, n)` rows and any number of columns; the result has `m` rows. The gauge
+    /// acts as it does in `householder_qr_q_columns`, so `Q` is the same factor that the thin
+    /// columns of `householder_qr_q_columns` return.
+    #[doc(hidden)]
+    fn householder_qr_apply_q_left(
+        &mut self,
+        _packed: &Tensor,
+        _coeff: &Tensor,
+        _block: &Tensor,
+        _options: QrOptions,
+    ) -> tenferro_tensor::Result<Tensor> {
+        Err(tenferro_tensor::Error::unsupported(
+            "householder_qr_apply_q_left",
+            "backend does not implement compact Householder Q application",
         ))
     }
 

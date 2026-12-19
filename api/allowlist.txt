@@ -43,3 +43,6 @@ tenferro_cpu::cpu_activation_kernel_count
 # default refuses with Unsupported so backends without the kernel keep the generic route.
 # See docs/design/api-and-convention-freeze.md.
 tenferro_tensor::backend::TensorReduction::reduce_abs_sum_read
+# Owner: tenferro-linalg. Compact Householder `Q * B` hook of the CPU provider (tensor4all/tensor4all-rs#1830,
+# slice 1): `HouseholderQr::apply_q_left` forwards to it. See docs/design/api-and-convention-freeze.md.
+tenferro_linalg::provider::LinalgBackend::householder_qr_apply_q_left
