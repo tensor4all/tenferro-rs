@@ -1,6 +1,6 @@
 [package]
 name = "tenferro-hdf5"
-version = "0.1.0"
+version.workspace = true
 edition = "2021"
 rust-version.workspace = true
 license = "MIT OR Apache-2.0"

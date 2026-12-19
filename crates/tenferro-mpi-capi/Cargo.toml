@@ -1,6 +1,6 @@
 [package]
 name = "tenferro-mpi-capi"
-version = "0.1.0"
+version.workspace = true
 edition = "2021"
 rust-version = "1.96"
 license = "MIT OR Apache-2.0"
@@ -25,7 +25,7 @@ runtime = ["dep:tenferro-mpi", "dep:tenferro-tensor"]
 test-hooks = ["runtime"]
 
 [dependencies]
-tenferro-mpi = { path = "../tenferro-mpi", version = "0.1.0", features = ["runtime"], optional = true }
+tenferro-mpi = { path = "../tenferro-mpi", version = "0.15.0", features = ["runtime"], optional = true }
 tenferro-tensor = { path = "../tenferro-tensor", version = "0.15.0", default-features = false, optional = true }
 
 [[test]]

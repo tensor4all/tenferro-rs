@@ -2159,7 +2159,7 @@ dependencies = [
 
 [[package]]
 name = "tenferro-hdf5"
-version = "0.1.0"
+version = "0.15.0"
 dependencies = [
  "hdf5-rt",
  "num-complex",
@@ -2233,7 +2233,7 @@ dependencies = [
 
 [[package]]
 name = "tenferro-mpi"
-version = "0.1.0"
+version = "0.15.0"
 dependencies = [
  "rsmpi-rt",
  "tenferro-tensor",
@@ -2242,7 +2242,7 @@ dependencies = [
 
 [[package]]
 name = "tenferro-mpi-capi"
-version = "0.1.0"
+version = "0.15.0"
 dependencies = [
  "tenferro-mpi",
  "tenferro-tensor",
