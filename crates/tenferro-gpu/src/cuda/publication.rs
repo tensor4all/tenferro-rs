@@ -168,18 +168,24 @@ impl SourcePublication {
         let runtime = CudaRuntime {
             inner: Arc::clone(&self.state),
         };
+        let mut submission = runtime.submit();
         let mut enqueued = false;
-        let completion =
-            match super::transfer::submit_download(&runtime, storage, &mut buffer, &mut enqueued) {
-                Ok(completion) => completion,
-                Err(error) => {
-                    // The producer frontier does not cover the DMA's use of either owner.
-                    super::pending::settle_failed_submission(enqueued, buffer, |buffer| {
-                        runtime.detach(Box::new((Arc::clone(value), buffer)), None)
-                    });
-                    return Err(PublicationError::Runtime(Box::new(error)));
+        let completion = match super::transfer::submit_download(
+            &mut submission,
+            storage,
+            &mut buffer,
+            &mut enqueued,
+        ) {
+            Ok(completion) => completion,
+            Err(error) => {
+                // The producer frontier does not cover the DMA's use of either owner.
+                if enqueued {
+                    runtime.detach(Box::new((Arc::clone(value), buffer)), None);
                 }
-            };
+                return Err(PublicationError::Runtime(Box::new(error)));
+            }
+        };
+        drop(submission);
         Ok(PublicationDownload {
             buffer: Some(buffer),
             completion: Some(completion),
