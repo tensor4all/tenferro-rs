@@ -48,10 +48,14 @@ const OP: &str = "extension::record_eager_in_session";
 #[non_exhaustive]
 pub enum RecordEagerExtensionError {
     /// The op does not explicitly declare itself free of effects.
-    #[error("recording requires an explicitly empty effect declaration")]
+    #[error(
+        "recording requires an explicitly empty effect declaration; return `ExtensionEffectDeclaration::Declared(&[])` from `semantic_effects`"
+    )]
     EffectsNotPure,
     /// The op does not explicitly declare every output fresh.
-    #[error("recording requires every output to be declared fresh")]
+    #[error(
+        "recording requires every output to be declared fresh; return `ExtensionAliasDeclaration::AllFresh` from `semantic_aliases`"
+    )]
     AliasesNotAllFresh,
     /// The caller passed a different number of outputs than the op declares.
     #[error("op declares {expected} outputs, got {actual}")]
@@ -113,7 +117,9 @@ pub enum RecordEagerExtensionError {
     },
     /// No installed extension module registers the family for the session's
     /// engine, so the recorded op could not be replayed by a derivative.
-    #[error("no installed extension module serves the family on engine {engine_id:?}")]
+    #[error(
+        "no installed extension module serves the family on engine {engine_id:?}; install the family's module for this engine before recording"
+    )]
     MissingRegistration {
         /// Session engine.
         engine_id: EngineId,
