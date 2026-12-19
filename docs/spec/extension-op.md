@@ -785,6 +785,13 @@ and report `Unsupported` rather than falling back implicitly.
 Built-in extensions with long-lived caches MUST install a module so
 `EagerRuntime`-attached execution uses the runtime-owned cache store.
 
+An op whose output extents depend on input values MAY instead be executed by
+the caller and recorded with `tenferro_ad::extension::record_eager_in_session`,
+which executes nothing. Recording requires an installed module for the family
+on the session's engine, because derivative programs may replay the op; see
+[eager-extension-recording.md](../design/eager-extension-recording.md) for the
+caller contract.
+
 ### Compiled path
 
 The compiled path runs through
