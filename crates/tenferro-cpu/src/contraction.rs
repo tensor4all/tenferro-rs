@@ -350,17 +350,13 @@ impl ExecutionResources {
     /// exist while this token lives; the engine's `&mut` entry already
     /// serializes callers.
     pub(crate) fn exec(&mut self, policy: crate::CpuBatchPolicy) -> Exec<'_> {
-        let Self {
-            placement,
-            workspace,
+        mint_exec(
+            &mut self.placement,
+            &self.workspace,
+            policy,
             #[cfg(feature = "ledger")]
-            ledger_roots,
-            ..
-        } = self;
-        let exec = mint_exec(placement, workspace).with_batch_policy(policy);
-        #[cfg(feature = "ledger")]
-        record_root(&exec, ledger_roots);
-        exec
+            &self.ledger_roots,
+        )
     }
 
     /// Mint the operation's token and its workspace-retention guard together,
@@ -371,20 +367,17 @@ impl ExecutionResources {
         policy: crate::CpuBatchPolicy,
         max_bytes: usize,
     ) -> (WorkspaceRetention<'_>, Exec<'_>) {
-        let Self {
-            placement,
-            workspace,
-            #[cfg(feature = "ledger")]
-            ledger_roots,
-            ..
-        } = self;
         let retention = WorkspaceRetention {
-            arena: workspace,
+            arena: &self.workspace,
             max_bytes,
         };
-        let exec = mint_exec(placement, workspace).with_batch_policy(policy);
-        #[cfg(feature = "ledger")]
-        record_root(&exec, ledger_roots);
+        let exec = mint_exec(
+            &mut self.placement,
+            &self.workspace,
+            policy,
+            #[cfg(feature = "ledger")]
+            &self.ledger_roots,
+        );
         (retention, exec)
     }
 
@@ -431,24 +424,28 @@ impl ExecutionResources {
 /// Mint a token over the engine's placement without touching any team gate:
 /// a reserved team uses its exclusive entry, whose setup is deferred to the
 /// first multi-participant dispatch.
-fn mint_exec<'a>(placement: &'a mut Placement, workspace: &'a ArenaProvider) -> Exec<'a> {
-    match placement {
+fn mint_exec<'a>(
+    placement: &'a mut Placement,
+    workspace: &'a ArenaProvider,
+    policy: crate::CpuBatchPolicy,
+    #[cfg(feature = "ledger")] ledger_roots: &std::sync::Mutex<Vec<u64>>,
+) -> Exec<'a> {
+    let exec = match placement {
         Placement::Serial => Exec::serial_with_workspace(workspace),
         Placement::Team(team) => {
             let token = team.exec_mut(team.size().get());
             Exec::from_token(token, Some(workspace), cpueinsum::BatchPolicy::default())
         }
     }
-}
-
-#[cfg(feature = "ledger")]
-fn record_root(exec: &Exec<'_>, ledger_roots: &std::sync::Mutex<Vec<u64>>) {
+    .with_batch_policy(policy);
+    #[cfg(feature = "ledger")]
     if let Some(root) = exec.token_ref().ledger_root() {
         ledger_roots
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .push(root);
     }
+    exec
 }
 
 /// A split borrow of the engine resources for a guarded entry. The token minted
@@ -472,17 +469,13 @@ impl<'a> ResourceLens<'a> {
     }
 
     pub(crate) fn exec(&mut self, policy: crate::CpuBatchPolicy) -> Exec<'_> {
-        let Self {
-            placement,
-            workspace,
+        mint_exec(
+            self.placement,
+            self.workspace,
+            policy,
             #[cfg(feature = "ledger")]
-            ledger_roots,
-            ..
-        } = self;
-        let exec = mint_exec(placement, workspace).with_batch_policy(policy);
-        #[cfg(feature = "ledger")]
-        record_root(&exec, ledger_roots);
-        exec
+            self.ledger_roots,
+        )
     }
 }
 
