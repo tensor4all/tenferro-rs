@@ -3249,7 +3249,12 @@ fn jvp_per_variant_fragments_match_the_whole_journal_path_for_linalg_families() 
                 s.jvp(&loss, &a, &ta)
             })
             .unwrap();
-        assert_eq!(ctx.cache_stats().unwrap().variant_fragments.entries, 0);
+        assert!(recorded.tracks_grad(), "{name}: recorded JVP tracks grad");
+        let after_recorded = ctx.cache_stats().unwrap().variant_fragments;
+        assert!(
+            after_recorded.entries > 0,
+            "{name}: recorded JVP must derive per-variant fragments"
+        );
         let fast = {
             let _guard = ctx.no_grad();
             ctx.with_eager_session(&mut tenferro_cpu::CpuEngine::serial(), |s| {
@@ -3257,10 +3262,15 @@ fn jvp_per_variant_fragments_match_the_whole_journal_path_for_linalg_families() 
             })
             .unwrap()
         };
-        let stats = ctx.cache_stats().unwrap();
+        assert!(!fast.tracks_grad(), "{name}: no_grad JVP is value-only");
+        let after_fast = ctx.cache_stats().unwrap().variant_fragments;
+        assert_eq!(
+            after_fast.misses, after_recorded.misses,
+            "{name}: no_grad JVP must reuse variants derived by recorded JVP"
+        );
         assert!(
-            stats.variant_fragments.entries > 0,
-            "{name}: no variant fragment was derived (forward fell back)"
+            after_fast.hits > after_recorded.hits,
+            "{name}: no_grad JVP must hit the shared variant table"
         );
         let want = recorded.value().unwrap();
         let got = fast.value().unwrap();

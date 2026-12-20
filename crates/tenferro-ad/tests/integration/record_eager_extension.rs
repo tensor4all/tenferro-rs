@@ -383,13 +383,17 @@ fn recorded_selection_differentiates_with_frozen_indices_and_reuses_warm_program
 
         let after = ctx.cache_stats().unwrap();
         if warmed_lengths.contains(&k) {
-            // A new choice with a warmed index shape reuses every program.
+            // A new choice with a warmed index shape reuses every variant fragment.
             assert_eq!(after.ad_transforms.misses, before.ad_transforms.misses);
             assert_eq!(
                 after.prepared_derivatives.misses,
                 before.prepared_derivatives.misses
             );
-            assert!(after.prepared_derivatives.hits > before.prepared_derivatives.hits);
+            assert_eq!(
+                after.variant_fragments.misses,
+                before.variant_fragments.misses
+            );
+            assert!(after.variant_fragments.hits > before.variant_fragments.hits);
         } else {
             // The first call with a new index shape may miss.
             warmed_lengths.push(k);

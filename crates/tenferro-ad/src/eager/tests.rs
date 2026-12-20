@@ -1,4 +1,5 @@
 mod availability;
+mod higher_order;
 mod jvp_variants;
 mod leaf_session;
 pub(crate) mod lock_counters;
@@ -952,13 +953,18 @@ fn eager_runtime_ad_transform_cache_reuses_recorded_graph_linearization() {
         .with_eager_session(&mut tenferro_cpu::CpuEngine::serial(), |s| s.mul(&x, &x))
         .unwrap();
 
+    let whole_vjp = |y: &EagerTensor, x: &EagerTensor, seed: &EagerTensor| {
+        let mut engine = tenferro_cpu::CpuEngine::serial();
+        super::semantic_eager_vjp_many(&ctx, &mut engine, y, &[x], seed)
+            .unwrap()
+            .pop()
+            .flatten()
+            .unwrap()
+    };
+
     assert_eq!(ctx.cache_stats().unwrap().ad_transforms.entries, 0);
 
-    let first = ctx
-        .with_eager_session(&mut tenferro_cpu::CpuEngine::serial(), |s| {
-            s.vjp(&y, &x, &seed)
-        })
-        .unwrap();
+    let first = whole_vjp(&y, &x, &seed);
     assert_eq!(
         first.value().unwrap().as_slice::<f64>().unwrap(),
         &[4.0, 6.0]
@@ -966,11 +972,7 @@ fn eager_runtime_ad_transform_cache_reuses_recorded_graph_linearization() {
     let after_first = ctx.cache_stats().unwrap().ad_transforms;
     assert!(after_first.entries > 0);
 
-    let second = ctx
-        .with_eager_session(&mut tenferro_cpu::CpuEngine::serial(), |s| {
-            s.vjp(&y, &x, &seed)
-        })
-        .unwrap();
+    let second = whole_vjp(&y, &x, &seed);
     assert_eq!(
         second.value().unwrap().as_slice::<f64>().unwrap(),
         &[4.0, 6.0]
@@ -985,11 +987,18 @@ fn eager_runtime_ad_transform_cache_reuses_recorded_graph_linearization() {
     let tangent = ctx
         .constant_from(Tensor::from_vec_col_major(vec![2], vec![1.0_f64, 1.0]).unwrap())
         .unwrap();
-    let dy = ctx
-        .with_eager_session(&mut tenferro_cpu::CpuEngine::serial(), |s| {
-            s.jvp(&y, &x, &tangent)
-        })
-        .unwrap();
+    let dy = {
+        let mut engine = tenferro_cpu::CpuEngine::serial();
+        super::semantic_eager_jvp_whole_journal(
+            &ctx,
+            &mut engine,
+            y.semantic.as_ref().unwrap(),
+            x.semantic.as_ref().unwrap(),
+            &tangent,
+        )
+        .unwrap()
+        .unwrap()
+    };
     assert_eq!(dy.value().unwrap().as_slice::<f64>().unwrap(), &[4.0, 6.0]);
     assert!(ctx.cache_stats().unwrap().ad_transforms.entries > 0);
 }
@@ -1006,14 +1015,18 @@ fn eager_prepared_derivative_cache_reuses_runtime_preparation() {
     let y = ctx
         .with_eager_session(&mut tenferro_cpu::CpuEngine::serial(), |s| s.mul(&x, &x))
         .unwrap();
+    let whole_vjp = || {
+        let mut engine = tenferro_cpu::CpuEngine::serial();
+        super::semantic_eager_vjp_many(&ctx, &mut engine, &y, &[&x], &seed)
+            .unwrap()
+            .pop()
+            .flatten()
+            .unwrap()
+    };
 
     assert_eq!(ctx.runtime.cache_stats().unwrap().prepared_plans.entries, 0);
 
-    let first = ctx
-        .with_eager_session(&mut tenferro_cpu::CpuEngine::serial(), |s| {
-            s.vjp(&y, &x, &seed)
-        })
-        .unwrap();
+    let first = whole_vjp();
     assert_eq!(
         first.value().unwrap().as_slice::<f64>().unwrap(),
         &[4.0, 6.0]
@@ -1021,11 +1034,7 @@ fn eager_prepared_derivative_cache_reuses_runtime_preparation() {
     let after_first = ctx.runtime.cache_stats().unwrap().prepared_plans;
     assert!(after_first.entries > 0);
 
-    let second = ctx
-        .with_eager_session(&mut tenferro_cpu::CpuEngine::serial(), |s| {
-            s.vjp(&y, &x, &seed)
-        })
-        .unwrap();
+    let second = whole_vjp();
     assert_eq!(
         second.value().unwrap().as_slice::<f64>().unwrap(),
         &[4.0, 6.0]
@@ -1062,10 +1071,12 @@ fn eager_prepared_derivative_cache_fingerprint_hit_requires_exact_equality() {
         })
         .unwrap();
     let vjp = |ctx: &Arc<EagerRuntime>| {
-        ctx.with_eager_session(&mut tenferro_cpu::CpuEngine::serial(), |s| {
-            s.vjp(&y, &x, &seed)
-        })
-        .unwrap()
+        let mut engine = tenferro_cpu::CpuEngine::serial();
+        super::semantic_eager_vjp_many(ctx, &mut engine, &y, &[&x], &seed)
+            .unwrap()
+            .pop()
+            .flatten()
+            .unwrap()
     };
     let grad = |t: &EagerTensor| t.value().unwrap().as_slice::<f64>().unwrap().to_vec();
 
@@ -1129,11 +1140,14 @@ fn eager_prepared_derivative_cache_is_visible_and_clearable() {
 
     assert_eq!(ctx.cache_stats().unwrap().prepared_derivatives.entries, 0);
 
-    let first = ctx
-        .with_eager_session(&mut tenferro_cpu::CpuEngine::serial(), |s| {
-            s.vjp(&y, &x, &seed)
-        })
-        .unwrap();
+    let first = {
+        let mut engine = tenferro_cpu::CpuEngine::serial();
+        super::semantic_eager_vjp_many(&ctx, &mut engine, &y, &[&x], &seed)
+            .unwrap()
+            .pop()
+            .flatten()
+            .unwrap()
+    };
     assert_eq!(
         first.value().unwrap().as_slice::<f64>().unwrap(),
         &[4.0, 6.0]
@@ -1173,21 +1187,27 @@ fn eager_prepared_derivative_cache_limit_evicts_lru_entries() {
     let seed = ctx
         .constant_from(Tensor::from_vec_col_major(vec![2], vec![1.0_f64, 1.0]).unwrap())
         .unwrap();
-    let _ = ctx
-        .with_eager_session(&mut tenferro_cpu::CpuEngine::serial(), |s| {
-            s.vjp(&y, &x, &seed)
-        })
-        .unwrap();
+    let _ = {
+        let mut engine = tenferro_cpu::CpuEngine::serial();
+        super::semantic_eager_vjp_many(&ctx, &mut engine, &y, &[&x], &seed)
+            .unwrap()
+            .pop()
+            .flatten()
+            .unwrap()
+    };
     assert_eq!(ctx.cache_stats().unwrap().prepared_derivatives.entries, 1);
 
     let z = ctx
         .with_eager_session(&mut tenferro_cpu::CpuEngine::serial(), |s| s.add(&x, &x))
         .unwrap();
-    let _ = ctx
-        .with_eager_session(&mut tenferro_cpu::CpuEngine::serial(), |s| {
-            s.vjp(&z, &x, &seed)
-        })
-        .unwrap();
+    let _ = {
+        let mut engine = tenferro_cpu::CpuEngine::serial();
+        super::semantic_eager_vjp_many(&ctx, &mut engine, &z, &[&x], &seed)
+            .unwrap()
+            .pop()
+            .flatten()
+            .unwrap()
+    };
     let stats = ctx.cache_stats().unwrap().prepared_derivatives;
     assert_eq!(stats.entries, 1);
     assert_eq!(stats.evictions, 1);

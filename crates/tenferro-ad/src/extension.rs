@@ -324,34 +324,57 @@ fn cached_immediate_extension_executor(
     ctx.lookup_immediate_extension_executor(&key)
 }
 
+/// Execute an extension op on `engine` using its cached or freshly prepared
+/// session executor when available, falling back to a one-op compiled runtime
+/// program.
+pub(crate) fn exec_eager_extension_reads(
+    ctx: &Arc<EagerRuntime>,
+    engine: &mut dyn ExecutionEngine,
+    op: &Arc<dyn ExtensionOp>,
+    input_reads: &[TensorRead<'_>],
+) -> Result<Vec<Tensor>> {
+    let std_op = StdTensorOp::Extension(Arc::clone(op));
+    if let Some(outputs) = try_prepared_eager_extension_on(ctx, engine, &std_op, input_reads)? {
+        return Ok(outputs);
+    }
+    ctx.exec_extension_outputs_read(engine, op, input_reads)
+}
+
 fn try_prepared_eager_extension(
     session: &mut EagerSession<'_>,
     op: &StdTensorOp,
     input_reads: &[TensorRead<'_>],
 ) -> Result<Option<Vec<Tensor>>> {
     let ctx = Arc::clone(session.runtime());
-    if let Some(executor) =
-        cached_immediate_extension_executor(&ctx, session.engine(), op, input_reads)?
-    {
+    try_prepared_eager_extension_on(&ctx, session.engine(), op, input_reads)
+}
+
+fn try_prepared_eager_extension_on(
+    ctx: &EagerRuntime,
+    engine: &mut dyn ExecutionEngine,
+    op: &StdTensorOp,
+    input_reads: &[TensorRead<'_>],
+) -> Result<Option<Vec<Tensor>>> {
+    if let Some(executor) = cached_immediate_extension_executor(ctx, engine, op, input_reads)? {
         return Ok(Some(execute_prepared_executor(
-            session.engine(),
+            engine,
             executor.as_ref(),
             input_reads,
         )?));
     }
     // An engine kind without an eager extension target falls back to the
     // compiled one-op program.
-    let Ok(target) = ctx.eager_extension_target(session.engine()) else {
+    let Ok(target) = ctx.eager_extension_target(engine) else {
         return Ok(None);
     };
-    let context_identity = session.engine().target().context_identity();
+    let context_identity = engine.target().context_identity();
     let Some(executor) =
-        prepared_eager_extension_executor(&ctx, &target, context_identity, op, input_reads)?
+        prepared_eager_extension_executor(ctx, &target, context_identity, op, input_reads)?
     else {
         return Ok(None);
     };
     Ok(Some(execute_prepared_executor(
-        session.engine(),
+        engine,
         executor.as_ref(),
         input_reads,
     )?))
