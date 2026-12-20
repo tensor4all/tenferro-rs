@@ -311,7 +311,7 @@ retiring a foreign `Buffer`, the domain marks itself `broken` and quarantines
 the `Arc<ForeignAllocation>` without invoking `owner.release()` (leaving
 `ForeignLease::released() == false`). Likewise, `Domain::quarantine` in
 `t4a-cuda-runtime/src/memory.rs` and error paths in `copy_between`
-(`t4a-cuda-runtime/src/transfer.rs`) must distinguish `AllocOrigin::Pool` from
+(`t4a-cuda-runtime/src/transfer.rs`) must distinguish `AllocOrigin::Owned` from
 `AllocOrigin::Foreign` (e.g., separate `quarantined_pool` and
 `quarantined_foreign` lists) so `Domain::drop` **never** passes a foreign
 pointer to `drv::free_sync(ptr)` (`cuMemFree`). A quarantined foreign

@@ -5469,10 +5469,12 @@ impl fmt::Debug for EagerTensor {
 
 /// Whether leaf construction can retain `tensor` without materializing a copy.
 ///
-/// The owned path moves a compact host tensor into the one retained allocation
-/// shared by the leaf value and its semantic input. Views, backend-family
-/// buffers, device tensors and caller-owned payloads keep the existing engine
-/// path, which validates and materializes them.
+/// The owned path moves a compact host tensor (on a host engine) or a compact
+/// same-domain device tensor (on a device engine) into the one retained
+/// allocation shared by the leaf value and its semantic input. Non-compact
+/// views, host backend-family buffers, device tensors outside the session's
+/// allocation domain, and caller-owned payloads keep the existing engine path,
+/// which validates and materializes them.
 ///
 /// The test is layout-only: compact strides say nothing about which allocation
 /// the descriptor covers, so a tensor that starts at a non-zero offset of a
@@ -5519,12 +5521,15 @@ impl EagerTensor {
         // A host-placement tensor needs no backend session: the CPU backend only
         // copies the host buffer for it, so entering a session would add
         // admission, provider exclusion, and session construction without doing
-        // any provider work (#1704). Views and backend-family reads keep the
-        // session path, and device runtimes keep it for every read.
+        // any provider work (#1704). Non-compact views, host backend-family
+        // reads, and device reads outside the session's allocation domain keep
+        // the session path, while compact same-domain device tensors can be
+        // retained or borrowed directly without materializing a copy.
         //
-        // A compact host tensor already has the layout and placement the engine
-        // would produce, so retain it directly instead of copying it for the
-        // semantic leaf (#2771).
+        // A compact host tensor (on a host engine) or a compact same-domain
+        // device tensor already has the layout and placement the engine would
+        // produce, so retain it directly instead of copying it for the semantic
+        // leaf (#2771, #2815).
         let session_borrow = session.as_deref();
         let engine_domain = session_borrow.and_then(|session| session.target().allocation_domain());
         if leaf_can_move_owned_tensor(&tensor, engine_domain) {
