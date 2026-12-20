@@ -1036,6 +1036,20 @@ impl<'a> TensorViewMut<'a> {
         }
     }
 
+    /// Return whether this mutable view's backend storage is read-only inside
+    /// tenferro.
+    pub(crate) fn is_read_only(&self) -> bool {
+        match self {
+            Self::F32(t) => crate::memory::storage_is_read_only(t.backend_buffer()),
+            Self::F64(t) => crate::memory::storage_is_read_only(t.backend_buffer()),
+            Self::I32(t) => crate::memory::storage_is_read_only(t.backend_buffer()),
+            Self::I64(t) => crate::memory::storage_is_read_only(t.backend_buffer()),
+            Self::Bool(t) => crate::memory::storage_is_read_only(t.backend_buffer()),
+            Self::C32(t) => crate::memory::storage_is_read_only(t.backend_buffer()),
+            Self::C64(t) => crate::memory::storage_is_read_only(t.backend_buffer()),
+        }
+    }
+
     /// Compute the physical element offset for a logical index.
     ///
     /// # Errors

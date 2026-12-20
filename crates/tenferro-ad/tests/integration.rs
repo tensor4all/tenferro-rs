@@ -71,6 +71,8 @@ mod gpu_composite_setup_hoisted;
 mod gpu_eager_borrowed_read_and_add_into;
 #[path = "integration/gpu_eager_chain_no_stream_drain.rs"]
 mod gpu_eager_chain_no_stream_drain;
+#[path = "integration/gpu_eager_leaf_residual_retention.rs"]
+mod gpu_eager_leaf_residual_retention;
 #[path = "integration/gpu_f32_fusion.rs"]
 mod gpu_f32_fusion;
 #[path = "integration/gpu_nn_composites.rs"]

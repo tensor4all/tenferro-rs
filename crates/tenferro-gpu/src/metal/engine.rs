@@ -462,6 +462,7 @@ impl TensorElementwise for MetalEngine {
         out: TensorWrite<'_>,
     ) -> TensorResult<()> {
         const NAME: &str = "elementwise_read_into";
+        out.ensure_writable(NAME)?;
         let destination = out
             .as_read()
             .as_tensor()

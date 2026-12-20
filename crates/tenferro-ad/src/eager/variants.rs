@@ -1656,7 +1656,7 @@ pub(crate) fn jvp_by_variants(
     let owned_seed;
     let seed_read = {
         let read = tangent.retained_record().tensor_read()?;
-        if super::read_is_engine_ready(&read, Some(&*engine)) {
+        if super::read_is_engine_ready(&read, engine.target().allocation_domain()) {
             read
         } else {
             let session: &mut dyn Engine = &mut *engine;
@@ -1830,7 +1830,7 @@ pub(crate) fn vjp_value_by_variants(
     let owned_seed;
     let seed_read = {
         let read = cotangent.retained_record().tensor_read()?;
-        if super::read_is_engine_ready(&read, Some(&*engine)) {
+        if super::read_is_engine_ready(&read, engine.target().allocation_domain()) {
             read
         } else {
             let session: &mut dyn Engine = &mut *engine;
@@ -1900,7 +1900,7 @@ fn bind_independent_seed(
 ) -> Result<RecordedValue> {
     let retained = {
         let read = seed.retained_record().tensor_read()?;
-        if super::read_is_engine_ready(&read, Some(&*engine)) {
+        if super::read_is_engine_ready(&read, engine.target().allocation_domain()) {
             seed.retained_record().clone()
         } else {
             let session: &mut dyn Engine = &mut *engine;

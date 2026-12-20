@@ -3496,3 +3496,41 @@ fn rank_26_gather_and_concatenate_read_the_merged_view() {
 
 #[path = "tests/allocating_dot_order.rs"]
 mod allocating_dot_order;
+
+/// A read-only destination is refused by the linalg auxiliary admission before any launch.
+#[test]
+fn linalg_auxiliary_destinations_refuse_read_only_operands() {
+    struct ReadOnlyOperand;
+
+    impl super::DeviceOperand for ReadOnlyOperand {
+        fn operand_dtype(&self) -> tenferro_tensor::DType {
+            tenferro_tensor::DType::F64
+        }
+
+        fn operand_shape(&self) -> &[usize] {
+            &[1]
+        }
+
+        fn operand_strides(&self) -> &[isize] {
+            &[1]
+        }
+
+        fn operand_allocation(&self) -> crate::Result<&t4a_cuda_runtime::Buffer> {
+            Err(crate::Error::unsupported("test", "no allocation"))
+        }
+
+        fn operand_is_read_only(&self) -> bool {
+            true
+        }
+    }
+
+    let error = super::ensure_operand_writable(&ReadOnlyOperand, "linalg_fill_one")
+        .expect_err("a read-only destination must be refused");
+    assert!(matches!(
+        error,
+        crate::Error::ReadOnlyStorage {
+            op: "linalg_fill_one"
+        }
+    ));
+    assert_eq!(error.kind(), tenferro_tensor::ErrorKind::RuntimeState);
+}

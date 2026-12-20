@@ -33,9 +33,9 @@ use tenferro_tensor::Engine;
 #[cfg(test)]
 use tenferro_tensor::TypedTensor;
 use tenferro_tensor::{
-    CacheStats, CompareDir, DType, DotGeneralConfig, DynRank, GatherConfig, GroupError,
-    IntoShapeVec, MemoryKind, PadConfig, ScatterConfig, SliceConfig, Tensor, TensorLayout,
-    TensorRead, TensorScalar, TensorValue, TensorView,
+    AllocationDomainId, CacheStats, CompareDir, DType, DotGeneralConfig, DynRank, GatherConfig,
+    GroupError, IntoShapeVec, MemoryKind, PadConfig, ScatterConfig, SliceConfig, Tensor,
+    TensorLayout, TensorRead, TensorScalar, TensorValue, TensorView,
 };
 
 use crate::eager_backend::{
@@ -634,7 +634,7 @@ fn retained_record_from_tensor(tensor: Tensor) -> Arc<AdValueRecord> {
     Arc::new(RetainedValue::from_tensor(tensor))
 }
 
-/// Retain the engine-session value of a leaf that could not move whole.
+/// Retain the engine-session value of a leaf.
 ///
 /// A device or non-compact tensor keeps its descriptor in a pooled allocation
 /// group, so an eager read of it is a descriptor view and an in-place or
@@ -4865,7 +4865,7 @@ fn semantic_eager_vjp_many(
     let mut staged = StagedInputs::new(
         "semantic eager VJP",
         execution_program.input_count(),
-        &*engine,
+        engine.target().allocation_domain(),
     );
     // Residuals, primal bindings and the seed are bound on the caller's engine,
     // borrowed when they already have the layout and placement it needs.
@@ -5095,7 +5095,7 @@ fn semantic_eager_jvp_whole_journal(
     let mut staged = StagedInputs::new(
         "semantic eager JVP",
         derivative_program.input_count(),
-        &*engine,
+        engine.target().allocation_domain(),
     );
     // Primal bindings and the seed are bound on the caller's engine, borrowed
     // when they already have the layout and placement it needs.
@@ -5215,22 +5215,33 @@ fn derivative_semantic(
     ))
 }
 
-/// Whether `read` can be bound to a program on `engine` as it is.
+/// Whether `read` can be bound to a program on an engine with `engine_domain`
+/// as it is.
 ///
-/// A compact, host-resident read on an engine without its own allocation
-/// domain is exactly what the engine's contiguous copy would produce, so it is
-/// borrowed instead of copied (tenferro-rs#2774). Views, backend-family
-/// buffers, device placements, caller-owned payloads and device engines keep
-/// the engine path, which validates and materializes them.
-fn read_is_engine_ready(read: &TensorRead<'_>, engine: Option<&dyn ExecutionEngine>) -> bool {
-    matches!(read.is_col_major_contiguous(), Ok(true))
-        && !matches!(read.dtype(), DType::External(_))
-        && read.backend_family().is_none()
-        && matches!(
-            read.placement().memory_kind,
-            MemoryKind::PinnedHost | MemoryKind::UnpinnedHost
-        )
-        && engine.is_none_or(|engine| engine.target().allocation_domain().is_none())
+/// A compact column-major preset-dtype read is exactly what the engine's
+/// contiguous copy would produce, so it is borrowed instead of copied. On a
+/// host engine (`engine_domain == None`) that is a host-resident,
+/// backend-family-free read (tenferro-rs#2774). On a device engine
+/// (`Some(domain)`) it is any compact read whose storage belongs to that
+/// engine's allocation domain, including a foreign borrowed allocation or a
+/// compact view of one (tenferro-rs#2815 phase 0). Everything else keeps the
+/// engine path, which validates and materializes it.
+fn read_is_engine_ready(read: &TensorRead<'_>, engine_domain: Option<AllocationDomainId>) -> bool {
+    if !matches!(read.is_col_major_contiguous(), Ok(true))
+        || matches!(read.dtype(), DType::External(_))
+    {
+        return false;
+    }
+    match engine_domain {
+        None => {
+            read.backend_family().is_none()
+                && matches!(
+                    read.placement().memory_kind,
+                    MemoryKind::PinnedHost | MemoryKind::UnpinnedHost
+                )
+        }
+        Some(domain) => read.allocation_domain() == Some(domain),
+    }
 }
 
 /// Program inputs of a whole-journal derivative run.
@@ -5243,16 +5254,16 @@ struct StagedInputs<'v> {
     label: &'static str,
     borrowed: Vec<Option<TensorRead<'v>>>,
     owned: Vec<Option<Tensor>>,
-    can_borrow: bool,
+    engine_domain: Option<AllocationDomainId>,
 }
 
 impl<'v> StagedInputs<'v> {
-    fn new(label: &'static str, count: usize, engine: &dyn ExecutionEngine) -> Self {
+    fn new(label: &'static str, count: usize, engine_domain: Option<AllocationDomainId>) -> Self {
         Self {
             label,
             borrowed: (0..count).map(|_| None).collect(),
             owned: (0..count).map(|_| None).collect(),
-            can_borrow: engine.target().allocation_domain().is_none(),
+            engine_domain,
         }
     }
 
@@ -5271,7 +5282,7 @@ impl<'v> StagedInputs<'v> {
                 self.label
             )));
         }
-        if self.can_borrow && read_is_engine_ready(&read, None) {
+        if read_is_engine_ready(&read, self.engine_domain) {
             self.borrowed[index] = Some(read);
             self.owned[index] = None;
         } else {
@@ -5458,10 +5469,12 @@ impl fmt::Debug for EagerTensor {
 
 /// Whether leaf construction can retain `tensor` without materializing a copy.
 ///
-/// The owned path moves a compact host tensor into the one retained allocation
-/// shared by the leaf value and its semantic input. Views, backend-family
-/// buffers, device tensors and caller-owned payloads keep the existing engine
-/// path, which validates and materializes them.
+/// The owned path moves a compact host tensor (on a host engine) or a compact
+/// same-domain device tensor (on a device engine) into the one retained
+/// allocation shared by the leaf value and its semantic input. Non-compact
+/// views, host backend-family buffers, device tensors outside the session's
+/// allocation domain, and caller-owned payloads keep the existing engine path,
+/// which validates and materializes them.
 ///
 /// The test is layout-only: compact strides say nothing about which allocation
 /// the descriptor covers, so a tensor that starts at a non-zero offset of a
@@ -5476,8 +5489,8 @@ impl fmt::Debug for EagerTensor {
 /// adding that copy, so a sub-slice leaf retains no more than before. A gate on
 /// offset zero plus full backing length would therefore save no memory; it would
 /// only bring the extra copy back.
-fn leaf_can_move_owned_tensor(tensor: &Tensor, session: Option<&dyn ExecutionEngine>) -> bool {
-    read_is_engine_ready(&TensorRead::from_tensor(tensor), session)
+fn leaf_can_move_owned_tensor(tensor: &Tensor, engine_domain: Option<AllocationDomainId>) -> bool {
+    read_is_engine_ready(&TensorRead::from_tensor(tensor), engine_domain)
 }
 
 impl EagerTensor {
@@ -5508,15 +5521,28 @@ impl EagerTensor {
         // A host-placement tensor needs no backend session: the CPU backend only
         // copies the host buffer for it, so entering a session would add
         // admission, provider exclusion, and session construction without doing
-        // any provider work (#1704). Views and backend-family reads keep the
-        // session path, and device runtimes keep it for every read.
+        // any provider work (#1704). Non-compact views, host backend-family
+        // reads, and device reads outside the session's allocation domain keep
+        // the session path, while compact same-domain device tensors can be
+        // retained or borrowed directly without materializing a copy.
         //
-        // A compact host tensor already has the layout and placement the engine
-        // would produce, so retain it directly instead of copying it for the
-        // semantic leaf (#2771).
+        // A compact host tensor (on a host engine) or a compact same-domain
+        // device tensor already has the layout and placement the engine would
+        // produce, so retain it directly instead of copying it for the semantic
+        // leaf (#2771, #2815).
         let session_borrow = session.as_deref();
-        if leaf_can_move_owned_tensor(&tensor, session_borrow) {
-            let semantic_value = Arc::new(RetainedValue::from_tensor(tensor));
+        let engine_domain = session_borrow.and_then(|session| session.target().allocation_domain());
+        if leaf_can_move_owned_tensor(&tensor, engine_domain) {
+            // A host leaf keeps the owned tensor without building a group
+            // (#2780 item 1). A device leaf already holds an allocation group,
+            // so moving it into a pooled `RetainedValue` keeps its descriptor
+            // view (`TensorRead::View`) without allocating or copying (#2779,
+            // #2815).
+            let semantic_value = if engine_domain.is_some() {
+                retained_record_for_session_value(tensor)
+            } else {
+                Arc::new(RetainedValue::from_tensor(tensor))
+            };
             let semantic = SemanticValue::leaf_for_value(
                 next_input_key(),
                 semantic_value.dtype(),
@@ -6530,7 +6556,7 @@ impl EagerTensor {
                 BackwardSeed::Unit(tensor) => TensorRead::from_tensor(tensor),
                 BackwardSeed::Given(cotangent) => {
                     let read = cotangent.retained_record().tensor_read()?;
-                    if read_is_engine_ready(&read, Some(&*engine)) {
+                    if read_is_engine_ready(&read, engine.target().allocation_domain()) {
                         read
                     } else {
                         owned_seed = cotangent.duplicate_value_in_session(&mut *engine)?;

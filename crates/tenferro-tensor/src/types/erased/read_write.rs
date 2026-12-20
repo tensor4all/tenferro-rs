@@ -990,6 +990,56 @@ impl<'a> TensorWrite<'a> {
         }
     }
 
+    /// Return whether this write target names storage that is read-only
+    /// inside tenferro.
+    ///
+    /// An owned host tensor is writable; a borrowed device allocation or a
+    /// device allocation with an active read-only export is read-only.
+    ///
+    /// # Examples
+    ///
+    /// ```rust
+    /// use tenferro_tensor::{Tensor, TensorWrite};
+    ///
+    /// let mut tensor = Tensor::from_vec_col_major(vec![2], vec![0.0_f64; 2])?;
+    /// assert!(!TensorWrite::from_tensor(&mut tensor).is_read_only());
+    /// # Ok::<(), tenferro_tensor::Error>(())
+    /// ```
+    pub fn is_read_only(&self) -> bool {
+        match self {
+            Self::Tensor(tensor) => tensor.is_read_only(),
+            Self::View(view) => view.is_read_only(),
+        }
+    }
+
+    /// Refuse a write destination whose storage is read-only inside tenferro.
+    ///
+    /// This is the one write admission check shared by owned tensors and
+    /// views: it returns [`crate::Error::ReadOnlyStorage`] naming `op` before
+    /// any write or vendor call.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`crate::Error::ReadOnlyStorage`] when [`Self::is_read_only`]
+    /// is true.
+    ///
+    /// # Examples
+    ///
+    /// ```rust
+    /// use tenferro_tensor::{Tensor, TensorWrite};
+    ///
+    /// let mut tensor = Tensor::from_vec_col_major(vec![2], vec![0.0_f64; 2])?;
+    /// TensorWrite::from_tensor(&mut tensor).ensure_writable("copy_read_into")?;
+    /// # Ok::<(), tenferro_tensor::Error>(())
+    /// ```
+    pub fn ensure_writable(&self, op: &'static str) -> crate::Result<()> {
+        if self.is_read_only() {
+            Err(crate::Error::read_only_storage(op))
+        } else {
+            Ok(())
+        }
+    }
+
     /// Return a compact string summary of this writable target's layout metadata.
     ///
     /// # Examples

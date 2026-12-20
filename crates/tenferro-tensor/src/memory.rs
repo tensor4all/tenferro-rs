@@ -280,6 +280,9 @@ pub enum HostAccessError {
     /// The source did not cover the full write-only mapping.
     #[error("host write length mismatch: expected {expected}, got {actual}")]
     LengthMismatch { expected: usize, actual: usize },
+    /// The allocation is read-only inside tenferro.
+    #[error("storage is read-only")]
+    ReadOnlyStorage,
 }
 
 /// Metadata sealed at the tensor/root boundary before a provider launch.
@@ -649,6 +652,25 @@ pub trait BackendStorage<T>: Debug + Send + Sync + 'static {
         None
     }
 
+    /// Return `true` when the allocation is read-only inside tenferro.
+    ///
+    /// Borrowed device storage and owned storage with an active read-only
+    /// export or pending external retirement report `true`; every write
+    /// admission path refuses them with [`crate::Error::ReadOnlyStorage`]
+    /// before any vendor call or copy.
+    ///
+    /// # Examples
+    ///
+    /// ```rust
+    /// use tenferro_tensor::{BackendStorage, BackendStorageHandle};
+    ///
+    /// let buffer = BackendStorageHandle::<f64>::new_with_len(1, 2);
+    /// assert!(!buffer.is_read_only());
+    /// ```
+    fn is_read_only(&self) -> bool {
+        false
+    }
+
     /// Prepare one provider-native device access from the root-owned buffer.
     ///
     /// The returned state is consumed by the provider binding path. Providers
@@ -728,6 +750,11 @@ pub trait BackendStorage<T>: Debug + Send + Sync + 'static {
 
     /// Type-erased access for the backend crate that owns the concrete handle.
     fn as_any(&self) -> &dyn Any;
+}
+
+/// Shared read-only admission query for an optional backend buffer.
+pub(crate) fn storage_is_read_only<T: 'static>(buffer: Option<&dyn BackendStorage<T>>) -> bool {
+    buffer.is_some_and(|buffer| buffer.is_read_only())
 }
 
 impl<T: Send + Sync + 'static> BackendStorage<T> for BackendStorageHandle<T> {

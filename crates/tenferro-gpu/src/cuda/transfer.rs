@@ -271,6 +271,13 @@ pub fn upload_pending(
             reason: "the destination belongs to another runtime",
         })));
     }
+    if storage.is_read_only() {
+        return Err(TransferSubmitError::Rejected(Box::new(RejectedTransfer {
+            buffer: source,
+            value: destination,
+            reason: "the destination storage is read-only",
+        })));
+    }
     if source.len() != storage.bytes() {
         return Err(TransferSubmitError::Rejected(Box::new(RejectedTransfer {
             buffer: source,

@@ -1377,6 +1377,9 @@ impl CudaEngine {
         output: &'v TensorWrite<'a>,
         op: &'static str,
     ) -> crate::Result<Region<'v>> {
+        // Read-only storage (a borrowed allocation or an active read-only export) refuses
+        // every write before any vendor call or copy.
+        output.ensure_writable(op)?;
         // An engine the runtime marked broken accepts no further numerical submission.
         self.ensure_healthy()
             .map_err(|error| crate::Error::runtime_state(op, error.to_string()))?;
@@ -5062,6 +5065,7 @@ impl tenferro_tensor::TensorElementwise for CudaEngine {
         out: TensorWrite<'_>,
     ) -> crate::Result<()> {
         const NAME: &str = "elementwise_read_into";
+        out.ensure_writable(NAME)?;
         match out {
             TensorWrite::Tensor(tensor) => {
                 if is_host(tensor) {
@@ -7285,6 +7289,7 @@ impl tenferro_tensor::TensorDot for CudaEngine {
         out: TensorWrite<'_>,
     ) -> crate::Result<()> {
         let op = "dot_general_read_into";
+        out.ensure_writable(op)?;
         match out {
             TensorWrite::Tensor(output) => {
                 let left = self.dot_operand(&lhs, op)?;
@@ -7366,6 +7371,7 @@ impl tenferro_tensor::TensorDot for CudaEngine {
             &out,
             op,
         )?);
+        out.ensure_writable(op)?;
         match out {
             TensorWrite::Tensor(output) => {
                 let left = self.dot_operand(&lhs, op)?;
@@ -7957,6 +7963,7 @@ impl tenferro_tensor::Engine for CudaEngine {
     ) -> crate::Result<()> {
         const OP: &str = "axpby_read_into_accum";
         tenferro_tensor::backend::validate_axpby_read_into_accum(alpha, &x, beta, &y)?;
+        y.ensure_writable(OP)?;
         // Both operands keep their own layout: the update kernel addresses a strided region of a
         // larger allocation, which is how a Krylov loop hands it a basis slice. Passing `alpha`
         // and `beta` by value in the kernel argument block avoids a per-call host-to-device
@@ -8042,6 +8049,7 @@ impl CudaEngine {
         step: i64,
         op: &'static str,
     ) -> crate::Result<()> {
+        ensure_operand_writable(norms, op)?;
         if operand_is_empty(work) || operand_is_empty(norms) {
             return Ok(());
         }
@@ -8097,6 +8105,9 @@ impl CudaEngine {
         step: i64,
         op: &'static str,
     ) -> crate::Result<()> {
+        ensure_operand_writable(permutation, op)?;
+        ensure_operand_writable(pivots, op)?;
+        ensure_operand_writable(status, op)?;
         if operand_is_empty(norms)
             || operand_is_empty(permutation)
             || operand_is_empty(pivots)
@@ -8166,6 +8177,8 @@ impl CudaEngine {
         step: i64,
         op: &'static str,
     ) -> crate::Result<()> {
+        ensure_operand_writable(work, op)?;
+        ensure_operand_writable(permutation, op)?;
         if operand_is_empty(work) || operand_is_empty(permutation) || operand_is_empty(pivots) {
             return Ok(());
         }
@@ -8232,6 +8245,7 @@ impl CudaEngine {
             i64,
         ) -> Result<t4a_cuda_kernels::Launch, t4a_cuda_kernels::Error>,
     {
+        ensure_operand_writable(output, op)?;
         // The kernel is dtype-tagged once and addresses both sides with it: a destination of
         // another dtype would be reinterpreted element by element.
         expect_operand_dtype(output, input.operand_dtype(), op)?;
@@ -8322,6 +8336,8 @@ impl CudaEngine {
         q_start: i64,
         op: &'static str,
     ) -> crate::Result<()> {
+        ensure_operand_writable(q, op)?;
+        ensure_operand_writable(r, op)?;
         // R's rows are scaled by the same launch, so an empty Q (the R-only gauge) must not skip it.
         if (operand_is_empty(q) && operand_is_empty(r)) || operand_is_empty(phase) {
             return Ok(());
@@ -8382,6 +8398,7 @@ impl CudaEngine {
         start: i64,
         op: &'static str,
     ) -> crate::Result<()> {
+        ensure_operand_writable(output, op)?;
         if operand_is_empty(output) {
             return Ok(());
         }
@@ -8421,6 +8438,8 @@ impl CudaEngine {
         step: i64,
         op: &'static str,
     ) -> crate::Result<()> {
+        ensure_operand_writable(work, op)?;
+        ensure_operand_writable(coeff, op)?;
         if operand_is_empty(work) || operand_is_empty(coeff) {
             return Ok(());
         }
@@ -8474,6 +8493,7 @@ impl CudaEngine {
         column_count: i64,
         op: &'static str,
     ) -> crate::Result<()> {
+        ensure_operand_writable(target, op)?;
         if operand_is_empty(packed) || operand_is_empty(target) || operand_is_empty(coeff) {
             return Ok(());
         }
@@ -8537,6 +8557,7 @@ impl CudaEngine {
         r: &impl DeviceOperand,
         op: &'static str,
     ) -> crate::Result<()> {
+        ensure_operand_writable(r, op)?;
         if operand_is_empty(work) || operand_is_empty(r) {
             return Ok(());
         }
@@ -8582,6 +8603,8 @@ impl CudaEngine {
         atol: f64,
         op: &'static str,
     ) -> crate::Result<()> {
+        ensure_operand_writable(rank, op)?;
+        ensure_operand_writable(status, op)?;
         if operand_is_empty(r) || operand_is_empty(rank) || operand_is_empty(status) {
             return Ok(());
         }
@@ -8636,6 +8659,8 @@ impl CudaEngine {
         factor_width: i64,
         op: &'static str,
     ) -> crate::Result<()> {
+        ensure_operand_writable(packed_out, op)?;
+        ensure_operand_writable(coeff_out, op)?;
         if operand_is_empty(packed_out)
             || operand_is_empty(coeff_out)
             || operand_is_empty(packed_q)
@@ -8712,6 +8737,7 @@ impl CudaEngine {
         inverse: bool,
         op: &'static str,
     ) -> crate::Result<()> {
+        ensure_operand_writable(out, op)?;
         if operand_is_empty(out) || operand_is_empty(input) || operand_is_empty(pivots) {
             return Ok(());
         }
@@ -8783,6 +8809,7 @@ impl CudaEngine {
         batches: i64,
         op: &'static str,
     ) -> crate::Result<()> {
+        ensure_operand_writable(parity, op)?;
         if operand_is_empty(parity) || operand_is_empty(pivots) {
             return Ok(());
         }
@@ -8836,6 +8863,10 @@ impl CudaEngine {
         k: i64,
         op: &'static str,
     ) -> crate::Result<()> {
+        ensure_operand_writable(p, op)?;
+        ensure_operand_writable(l, op)?;
+        ensure_operand_writable(u, op)?;
+        ensure_operand_writable(parity, op)?;
         if operand_is_empty(p)
             || operand_is_empty(l)
             || operand_is_empty(u)
@@ -8932,6 +8963,7 @@ impl CudaEngine {
         output: &impl DeviceOperand,
         op: &'static str,
     ) -> crate::Result<()> {
+        ensure_operand_writable(output, op)?;
         if operand_is_empty(output) {
             return Ok(());
         }
@@ -8967,6 +8999,7 @@ impl CudaEngine {
         violation: &impl DeviceOperand,
         op: &'static str,
     ) -> crate::Result<()> {
+        ensure_operand_writable(violation, op)?;
         if operand_is_empty(input) || operand_is_empty(violation) {
             return Ok(());
         }
@@ -9024,6 +9057,8 @@ pub trait DeviceOperand {
     ///
     /// [`crate::Error::Unsupported`] for an operand that is not resident on this runtime.
     fn operand_allocation(&self) -> crate::Result<&t4a_cuda_runtime::Buffer>;
+    /// Whether the operand's storage is read-only inside tenferro.
+    fn operand_is_read_only(&self) -> bool;
 }
 
 impl CudaEngine {
@@ -9077,6 +9112,16 @@ impl DeviceOperand for Tensor {
                 )
             })
     }
+
+    fn operand_is_read_only(&self) -> bool {
+        with_scalar!(self.dtype(), |T| {
+            Ok(self
+                .as_typed::<T>()
+                .and_then(|typed| typed.backend_buffer())
+                .is_some_and(|buffer| buffer.is_read_only()))
+        })
+        .unwrap_or(false)
+    }
 }
 
 impl<T: TensorScalar> DeviceOperand for tenferro_tensor::TypedTensor<T> {
@@ -9111,12 +9156,29 @@ impl<T: TensorScalar> DeviceOperand for tenferro_tensor::TypedTensor<T> {
             )),
         }
     }
+
+    fn operand_is_read_only(&self) -> bool {
+        self.backend_buffer()
+            .is_some_and(|buffer| buffer.is_read_only())
+    }
 }
 
 /// True when any axis of the operand is empty: such an operand has no device address, so the
 /// kernel that would read or write it is skipped.
 fn operand_is_empty(operand: &impl DeviceOperand) -> bool {
     operand.operand_shape().contains(&0)
+}
+
+/// Refuse a write destination whose storage is read-only inside tenferro.
+///
+/// Every `linalg_*` auxiliary that writes a caller-provided operand calls this before its empty
+/// shortcut and before any vendor launch, matching the `TensorWrite` and raw-session admission.
+fn ensure_operand_writable(operand: &impl DeviceOperand, op: &'static str) -> crate::Result<()> {
+    if operand.operand_is_read_only() {
+        Err(crate::Error::read_only_storage(op))
+    } else {
+        Ok(())
+    }
 }
 
 impl CudaEngine {
@@ -9132,6 +9194,7 @@ impl CudaEngine {
         n: i64,
         op: &'static str,
     ) -> crate::Result<()> {
+        ensure_operand_writable(permutation, op)?;
         // The entry carries no dtype tag: it writes `long long`, so any other payload would be
         // reinterpreted rather than converted.
         expect_operand_dtype(permutation, DType::I64, op)?;
