@@ -15,6 +15,11 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   kernel 1 ulp away from the `elem-simd-math` kernel the same op uses inside
   a spliced region. The standalone kernel is now bit-identical to the splice
   for these ops, as a one-instruction planned region already was.
+- **Known residual: one-instruction `Log1p` body** (#3182): a one-op `Log1p`
+  body may keep the fused scalar `f64::ln_1p` path and differ by 1 ulp from
+  the core `elem-simd-math` `log1p` kernel. This is an upstream strided-fused
+  residual, outside the bit-identity guarantee, which covers
+  `exp`/`log`/`sin`/`cos`/`tanh`/`expm1`.
 
 ## [0.15.1]
 
