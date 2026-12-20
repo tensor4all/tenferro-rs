@@ -2979,8 +2979,8 @@ impl CudaEngine {
         let mut shape = source.shape().to_vec();
         let mut owned: Option<Tensor> = None;
         for (pass, &axis) in axes.iter().rev().enumerate() {
-            // As in the fast path: only a sum of squares changes between passes.
-            let pass_op = if pass > 0 && matches!(op, ReduceOp::SumSquares) {
+            // As in the fast path: only a transform-then-sum fold changes between passes.
+            let pass_op = if pass > 0 && matches!(op, ReduceOp::SumSquares | ReduceOp::AbsSum) {
                 reduction_op(ReduceOp::Sum)
             } else {
                 kernel_op
@@ -3947,6 +3947,7 @@ fn reduction_op(op: ReduceOp) -> t4a_cuda_kernels::ReduceOp {
         ReduceOp::Max => t4a_cuda_kernels::ReduceOp::Max,
         ReduceOp::Min => t4a_cuda_kernels::ReduceOp::Min,
         ReduceOp::SumSquares => t4a_cuda_kernels::ReduceOp::SumSquares,
+        ReduceOp::AbsSum => t4a_cuda_kernels::ReduceOp::AbsSum,
     }
 }
 
@@ -3958,6 +3959,7 @@ enum ReduceOp {
     Max,
     Min,
     SumSquares,
+    AbsSum,
 }
 
 /// The block width every reduction launch on this engine is planned with.
@@ -4161,7 +4163,7 @@ impl CudaEngine {
         // and has none to read, so the unit is written here instead of launched.
         if let Some(&axis) = ordered.iter().find(|&&axis| shape[axis] == 0) {
             let unit = match op {
-                ReduceOp::Sum | ReduceOp::SumSquares => EmptyFoldUnit::Zero,
+                ReduceOp::Sum | ReduceOp::SumSquares | ReduceOp::AbsSum => EmptyFoldUnit::Zero,
                 ReduceOp::Prod => EmptyFoldUnit::One,
                 ReduceOp::Max | ReduceOp::Min => {
                     return Err(crate::Error::invalid_argument(
@@ -4226,9 +4228,9 @@ impl CudaEngine {
         // the kernel writes it through the keepdims layout: no squeeze copy, no second
         // allocation and no second wait (#2406).
         for (pass, &axis) in passes.iter().enumerate() {
-            // Only a sum of squares changes between passes: it folds the squares once and adds
-            // them afterwards. Every other fold composes with itself.
-            let pass_op = if pass > 0 && matches!(op, ReduceOp::SumSquares) {
+            // Only a transform-then-sum fold changes between passes: it folds the transform
+            // once and adds the results afterwards. Every other fold composes with itself.
+            let pass_op = if pass > 0 && matches!(op, ReduceOp::SumSquares | ReduceOp::AbsSum) {
                 reduction_op(ReduceOp::Sum)
             } else {
                 kernel_op
@@ -4355,6 +4357,37 @@ impl tenferro_tensor::TensorReduction for CudaEngine {
         axes: &[usize],
     ) -> crate::Result<Tensor> {
         self.reduce_axes(input, axes, ReduceOp::SumSquares, "reduce_sum_squares_read")
+    }
+
+    fn reduce_abs_sum_read(
+        &mut self,
+        input: TensorRead<'_>,
+        axes: &[usize],
+    ) -> crate::Result<Tensor> {
+        const OP: &str = "reduce_abs_sum";
+        match input.dtype() {
+            DType::F32 | DType::F64 => {
+                if axes.is_empty() {
+                    use tenferro_tensor::TensorElementwise as _;
+                    return self.abs_read(input);
+                }
+                self.reduce_axes(input, axes, ReduceOp::AbsSum, OP)
+            }
+            // `AbsSum` is a real-input kernel; a complex input first takes its real modulus,
+            // then folds the resulting real tensor with the plain sum.
+            DType::C32 | DType::C64 => {
+                use tenferro_tensor::TensorElementwise as _;
+                let magnitude = self.abs_read(input)?;
+                if axes.is_empty() {
+                    return Ok(magnitude);
+                }
+                self.reduce_axes(TensorRead::from_tensor(&magnitude), axes, ReduceOp::Sum, OP)
+            }
+            dtype => Err(crate::Error::unsupported(
+                OP,
+                format!("the kernel catalogue has no absolute sum for {dtype:?}"),
+            )),
+        }
     }
 }
 
