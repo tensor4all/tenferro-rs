@@ -634,7 +634,7 @@ fn retained_record_from_tensor(tensor: Tensor) -> Arc<AdValueRecord> {
     Arc::new(RetainedValue::from_tensor(tensor))
 }
 
-/// Retain the engine-session value of a leaf that could not move whole.
+/// Retain the engine-session value of a leaf.
 ///
 /// A device or non-compact tensor keeps its descriptor in a pooled allocation
 /// group, so an eager read of it is a descriptor view and an in-place or
@@ -5533,7 +5533,16 @@ impl EagerTensor {
         let session_borrow = session.as_deref();
         let engine_domain = session_borrow.and_then(|session| session.target().allocation_domain());
         if leaf_can_move_owned_tensor(&tensor, engine_domain) {
-            let semantic_value = Arc::new(RetainedValue::from_tensor(tensor));
+            // A host leaf keeps the owned tensor without building a group
+            // (#2780 item 1). A device leaf already holds an allocation group,
+            // so moving it into a pooled `RetainedValue` keeps its descriptor
+            // view (`TensorRead::View`) without allocating or copying (#2779,
+            // #2815).
+            let semantic_value = if engine_domain.is_some() {
+                retained_record_for_session_value(tensor)
+            } else {
+                Arc::new(RetainedValue::from_tensor(tensor))
+            };
             let semantic = SemanticValue::leaf_for_value(
                 next_input_key(),
                 semantic_value.dtype(),

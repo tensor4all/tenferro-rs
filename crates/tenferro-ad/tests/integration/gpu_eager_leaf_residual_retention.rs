@@ -14,6 +14,7 @@
 use tenferro_ad::{eager_materialization_counts, EagerRuntime};
 use tenferro_gpu::cuda::{download_tensor, gpu_available, upload_tensor, CudaDeviceId, CudaEngine};
 use tenferro_runtime::{ExecutionEngine, Tensor, TypedTensor};
+use tenferro_tensor::TensorRead;
 
 fn f64_vector(len: usize, value: impl Fn(usize) -> f64) -> Tensor {
     Tensor::from_typed::<f64>(
@@ -50,6 +51,10 @@ fn compact_cuda_leaves_and_residuals_are_retained_without_materialization() {
         eager_materialization_counts().since(materializations_before),
         tenferro_ad::EagerMaterializationCounts::zero(),
         "importing a compact same-runtime CUDA leaf must not materialize through the engine"
+    );
+    assert!(
+        matches!(x.tensor_read(), TensorRead::View(_)),
+        "a compact same-runtime CUDA leaf must still read as a descriptor view"
     );
 
     // A backward pass stages the saved residual and the unit seed from the same runtime.

@@ -1656,3 +1656,76 @@ fn compact_same_domain_device_reads_are_staged_without_materialization() {
         crate::EagerMaterializationCounts::zero()
     );
 }
+
+#[test]
+fn compact_same_domain_device_leaf_retains_descriptor_view_without_materialization() {
+    use tenferro_runtime::EngineId;
+    use tenferro_tensor::{
+        BackendStorageHandle, DeviceId, DeviceKind, GpuBackendKind, MemoryKind, Placement,
+        StorageBuffer, TensorRead, TypedTensor,
+    };
+
+    let ctx = EagerRuntime::new().expect("eager runtime");
+    let placement = Placement {
+        memory_kind: MemoryKind::Device,
+        device: Some(DeviceId {
+            kind: DeviceKind::Gpu(GpuBackendKind::Cuda),
+            ordinal: 0,
+        }),
+        cpu_affinity: None,
+    };
+
+    for requires_grad in [false, true] {
+        let typed = TypedTensor::<f64>::from_buffer_col_major(
+            vec![6],
+            StorageBuffer::Backend(Box::new(BackendStorageHandle::<f64>::new_with_len(17, 6))),
+            placement.clone(),
+        )
+        .expect("backend tensor");
+        let tensor = Tensor::from_typed(typed);
+        let domain = TensorRead::from_tensor(&tensor)
+            .allocation_domain()
+            .expect("a backend handle carries its allocation domain");
+        let mut engine = crate::eager_backend::tests::ForeignEngine::with_allocation_domain(
+            EngineId::new("tenferro.test.ad.device-domain.v1").expect("engine id"),
+            Some(domain),
+        );
+
+        let before = crate::eager_materialization_counts();
+        let leaf =
+            EagerTensor::new_leaf_in_session(Arc::clone(&ctx), tensor, requires_grad, &mut engine)
+                .expect("compact same-domain device leaf");
+        assert_eq!(
+            crate::eager_materialization_counts().since(before),
+            crate::EagerMaterializationCounts::zero(),
+            "compact same-domain device leaf must not materialize through the engine"
+        );
+
+        let read = leaf.tensor_read();
+        assert!(
+            matches!(read, TensorRead::View(_)),
+            "a device eager leaf must read as a descriptor view"
+        );
+        assert_eq!(read.allocation_domain(), Some(domain));
+        assert!(super::read_is_engine_ready(&read, Some(domain)));
+
+        let stage_before = crate::eager_materialization_counts();
+        let mut staged = super::StagedInputs::new("phase 0 leaf view staging", 1, Some(domain));
+        staged
+            .stage(
+                &mut engine,
+                0,
+                "residual",
+                leaf.retained_record().tensor_read().expect("retained read"),
+            )
+            .expect("descriptor view of compact same-domain leaf is borrowed");
+        let reads = staged.reads().expect("staged reads");
+        assert_eq!(reads.len(), 1);
+        assert!(matches!(reads[0], TensorRead::View(_)));
+        assert_eq!(reads[0].allocation_domain(), Some(domain));
+        assert_eq!(
+            crate::eager_materialization_counts().since(stage_before),
+            crate::EagerMaterializationCounts::zero()
+        );
+    }
+}
