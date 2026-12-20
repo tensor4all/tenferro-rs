@@ -18,35 +18,35 @@
 
 [[exception]]
 package = "t4a-gemm"
-reason = "Lock 0.20.x, crates.io 0.21.0. colmat 0.36.0 (latest) requires gemm ^0.20.1, so this waits for the next colmat release; the owner is holding colmat publication, so colmat is not changed here. Delete this entry when colmat moves to 0.21."
+reason = "Lock 0.21.0, crates.io 0.22.x. colmat 0.37.0 (latest) requires t4a-gemm ^0.21 and t4a-gemm-common ^0.21, so this waits for the next colmat release. Delete this entry when colmat moves to 0.22."
 issue = "https://github.com/tensor4all/tenferro-rs/issues/3003"
 
 [[exception]]
 package = "t4a-gemm-c32"
-reason = "Lock 0.20.x, crates.io 0.21.0. colmat 0.36.0 (latest) requires gemm ^0.20.1, so this waits for the next colmat release; the owner is holding colmat publication, so colmat is not changed here. Delete this entry when colmat moves to 0.21."
+reason = "Lock 0.21.0, crates.io 0.22.x. colmat 0.37.0 (latest) requires t4a-gemm ^0.21 and t4a-gemm-common ^0.21, so this waits for the next colmat release. Delete this entry when colmat moves to 0.22."
 issue = "https://github.com/tensor4all/tenferro-rs/issues/3003"
 
 [[exception]]
 package = "t4a-gemm-c64"
-reason = "Lock 0.20.x, crates.io 0.21.0. colmat 0.36.0 (latest) requires gemm ^0.20.1, so this waits for the next colmat release; the owner is holding colmat publication, so colmat is not changed here. Delete this entry when colmat moves to 0.21."
+reason = "Lock 0.21.0, crates.io 0.22.x. colmat 0.37.0 (latest) requires t4a-gemm ^0.21 and t4a-gemm-common ^0.21, so this waits for the next colmat release. Delete this entry when colmat moves to 0.22."
 issue = "https://github.com/tensor4all/tenferro-rs/issues/3003"
 
 [[exception]]
 package = "t4a-gemm-common"
-reason = "Lock 0.20.x, crates.io 0.21.0. colmat 0.36.0 (latest) requires gemm ^0.20.1, so this waits for the next colmat release; the owner is holding colmat publication, so colmat is not changed here. Delete this entry when colmat moves to 0.21."
+reason = "Lock 0.21.0, crates.io 0.22.x. colmat 0.37.0 (latest) requires t4a-gemm ^0.21 and t4a-gemm-common ^0.21, so this waits for the next colmat release. Delete this entry when colmat moves to 0.22."
 issue = "https://github.com/tensor4all/tenferro-rs/issues/3003"
 
 [[exception]]
 package = "t4a-gemm-f16"
-reason = "Lock 0.20.x, crates.io 0.21.0. colmat 0.36.0 (latest) requires gemm ^0.20.1, so this waits for the next colmat release; the owner is holding colmat publication, so colmat is not changed here. Delete this entry when colmat moves to 0.21."
+reason = "Lock 0.21.0, crates.io 0.22.x. colmat 0.37.0 (latest) requires t4a-gemm ^0.21 and t4a-gemm-common ^0.21, so this waits for the next colmat release. Delete this entry when colmat moves to 0.22."
 issue = "https://github.com/tensor4all/tenferro-rs/issues/3003"
 
 [[exception]]
 package = "t4a-gemm-f32"
-reason = "Lock 0.20.x, crates.io 0.21.0. colmat 0.36.0 (latest) requires gemm ^0.20.1, so this waits for the next colmat release; the owner is holding colmat publication, so colmat is not changed here. Delete this entry when colmat moves to 0.21."
+reason = "Lock 0.21.0, crates.io 0.22.x. colmat 0.37.0 (latest) requires t4a-gemm ^0.21 and t4a-gemm-common ^0.21, so this waits for the next colmat release. Delete this entry when colmat moves to 0.22."
 issue = "https://github.com/tensor4all/tenferro-rs/issues/3003"
 
 [[exception]]
 package = "t4a-gemm-f64"
-reason = "Lock 0.20.x, crates.io 0.21.0. colmat 0.36.0 (latest) requires gemm ^0.20.1, so this waits for the next colmat release; the owner is holding colmat publication, so colmat is not changed here. Delete this entry when colmat moves to 0.21."
+reason = "Lock 0.21.0, crates.io 0.22.x. colmat 0.37.0 (latest) requires t4a-gemm ^0.21 and t4a-gemm-common ^0.21, so this waits for the next colmat release. Delete this entry when colmat moves to 0.22."
 issue = "https://github.com/tensor4all/tenferro-rs/issues/3003"
