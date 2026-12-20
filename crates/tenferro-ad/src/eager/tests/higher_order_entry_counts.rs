@@ -4,9 +4,9 @@
 //! The aggregate test in `higher_order.rs` checks cache statistics over a whole
 //! warm run. These tests snapshot the counters around **each** derivative call,
 //! so a single order that silently fell back (or re-derived, re-compiled,
-//! re-lowered, re-optimized or re-prepared) fails on its own line. Lowering,
-//! optimizer and frozen-compile counts are thread-local and counted at the
-//! entry that does the work in `tenferro-runtime`; the engine here is
+//! re-lowered, re-optimized or re-prepared) fails on its own line. Prepare,
+//! lowering, optimizer and frozen-compile counts are thread-local and counted at
+//! the entry that does the work in `tenferro-runtime`; the engine here is
 //! `CpuEngine::serial()`, so every counted call runs on the test thread.
 
 use std::sync::Arc;
@@ -56,7 +56,7 @@ struct Counts {
     ad_transform_misses: u64,
     prepared_derivative_misses: u64,
     variant_fragment_misses: u64,
-    runtime_preparations: u64,
+    runtime_prepares: u64,
     lowerings: u64,
     optimizer_runs: u64,
     frozen_compiles: u64,
@@ -70,12 +70,7 @@ impl Counts {
             ad_transform_misses: stats.ad_transforms.misses,
             prepared_derivative_misses: stats.prepared_derivatives.misses,
             variant_fragment_misses: stats.variant_fragments.misses,
-            runtime_preparations: ctx
-                .runtime
-                .cache_stats()
-                .unwrap()
-                .prepared_plans
-                .preparations,
+            runtime_prepares: tenferro_runtime::runtime_prepare_count(),
             lowerings: tenferro_runtime::prepare_lowering_count(),
             optimizer_runs: tenferro_runtime::prepare_optimizer_run_count(),
             frozen_compiles: tenferro_runtime::frozen_program_compile_count(),
@@ -250,5 +245,95 @@ fn forced_fallback_is_observed_by_the_same_counters() {
     assert!(
         after.frozen_compiles > before.frozen_compiles,
         "cold fallback must compile a frozen program"
+    );
+}
+
+#[test]
+fn cache_hit_runtime_prepare_increments_entry_counter() {
+    // Positive control for `Counts::runtime_prepares`: a cache-miss
+    // `Runtime::prepare` counts once, and a repeat cache-hit `Runtime::prepare`
+    // still increments the entry counter once even though
+    // `prepared_plans.preparations`, lowerings and optimizer runs stay
+    // unchanged.
+    let ctx = EagerRuntime::new().unwrap();
+    let mut engine = CpuEngine::serial();
+    let target = ctx.ensure_engine(&mut engine).unwrap();
+
+    let mut builder = tenferro_runtime::program::SemanticProgramBuilder::new();
+    let x = builder
+        .input(tenferro_runtime::program::ProgramInputSpec::new(
+            tenferro_runtime::DType::F64,
+            [] as [tenferro_ops::dim_expr::DimExpr; 0],
+        ))
+        .unwrap();
+    let y = builder
+        .add_op(tenferro_runtime::program::CoreSemanticOp::Mul, &[x, x])
+        .unwrap()[0];
+    let frozen = builder.finish(&[y]).unwrap();
+    let graph = tenferro_runtime::GraphCompiler::new()
+        .compile_frozen_program(&frozen)
+        .unwrap();
+
+    let input = scalar(3.0);
+    let reads = [tenferro_runtime::TensorRead::from_tensor(&input)];
+
+    let before_miss = Counts::take(&ctx);
+    let stats_before_miss = ctx.runtime.cache_stats().unwrap().prepared_plans;
+    ctx.runtime
+        .prepare(&graph, &reads, std::slice::from_ref(&target))
+        .unwrap();
+    let after_miss = Counts::take(&ctx);
+    let stats_after_miss = ctx.runtime.cache_stats().unwrap().prepared_plans;
+    assert_eq!(
+        after_miss.runtime_prepares - before_miss.runtime_prepares,
+        1,
+        "cache-miss Runtime::prepare must count once"
+    );
+    assert!(
+        stats_after_miss.preparations > stats_before_miss.preparations,
+        "cache-miss Runtime::prepare must invoke cache-miss preparation"
+    );
+    assert_eq!(
+        stats_after_miss.hits - stats_before_miss.hits,
+        0,
+        "cold prepare must miss the cache"
+    );
+    assert_eq!(
+        after_miss.lowerings - before_miss.lowerings,
+        1,
+        "cold prepare must lower once"
+    );
+
+    let before_hit = Counts::take(&ctx);
+    let stats_before_hit = ctx.runtime.cache_stats().unwrap().prepared_plans;
+    ctx.runtime
+        .prepare(&graph, &reads, std::slice::from_ref(&target))
+        .unwrap();
+    let after_hit = Counts::take(&ctx);
+    let stats_after_hit = ctx.runtime.cache_stats().unwrap().prepared_plans;
+    assert_eq!(
+        after_hit.runtime_prepares - before_hit.runtime_prepares,
+        1,
+        "cache-hit Runtime::prepare must still increment the entry counter"
+    );
+    assert_eq!(
+        stats_after_hit.hits - stats_before_hit.hits,
+        1,
+        "repeat prepare must hit the prepared-plan cache"
+    );
+    assert_eq!(
+        stats_after_hit.preparations - stats_before_hit.preparations,
+        0,
+        "cache-hit prepare must not increment cache-miss preparations"
+    );
+    assert_eq!(
+        after_hit.lowerings - before_hit.lowerings,
+        0,
+        "cache-hit prepare must not lower"
+    );
+    assert_eq!(
+        after_hit.optimizer_runs - before_hit.optimizer_runs,
+        0,
+        "cache-hit prepare must not optimize"
     );
 }

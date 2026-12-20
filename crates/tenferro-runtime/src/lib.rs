@@ -122,6 +122,15 @@ pub fn frozen_program_compile_count() -> u64 {
     prepare_counters::frozen_compile_count()
 }
 
+/// `Runtime::prepare` calls on the current thread, counted at the
+/// `Runtime::prepare` entry (including cache-hit prepares). Test and
+/// benchmark instrumentation (tenferro-rs#3235); not stable API.
+#[doc(hidden)]
+#[must_use]
+pub fn runtime_prepare_count() -> u64 {
+    prepare_counters::runtime_prepare_count()
+}
+
 /// Execution-IR optimizer pipeline runs on the current thread, counted where
 /// the pipeline starts. Test and benchmark instrumentation (tenferro-rs#2788);
 /// not stable API.

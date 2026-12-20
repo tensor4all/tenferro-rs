@@ -5,16 +5,17 @@
 //! (`prepare_lowering_count`), the optimizer pipeline
 //! (`prepare_optimizer_run_count`), the prepared-plan key digest
 //! (`prepare_compact_digest_count`), structural equality
-//! (`prepare_exact_eq_count`) and the frozen-program compile entry
-//! (`frozen_program_compile_count`, tenferro-rs#3235).
+//! (`prepare_exact_eq_count`), the frozen-program compile entry
+//! (`frozen_program_compile_count`, tenferro-rs#3235) and the `Runtime::prepare`
+//! entry (`runtime_prepare_count`, tenferro-rs#3235).
 
 use tenferro_ops::dim_expr::DimExpr;
 use tenferro_runtime::program::{CoreSemanticOp, ProgramInputSpec, SemanticProgramBuilder};
 use tenferro_runtime::{
     frozen_program_compile_count as frozen_compiles, prepare_compact_digest_count as digests,
     prepare_exact_eq_count as exact_eqs, prepare_lowering_count as lowerings,
-    prepare_optimizer_run_count as optimizer_runs, DType, ExecutionEngine, GraphCompiler, Runtime,
-    Tensor, TensorRead,
+    prepare_optimizer_run_count as optimizer_runs, runtime_prepare_count as runtime_prepares,
+    DType, ExecutionEngine, GraphCompiler, Runtime, Tensor, TensorRead,
 };
 
 fn graph() -> tenferro_runtime::CompiledGraph {
@@ -161,4 +162,52 @@ fn frozen_program_compiles_are_counted_at_the_compile_entry_only() {
             .unwrap();
     }
     assert_eq!(frozen_compiles() - before, 0, "prepare does not compile");
+}
+
+/// tenferro-rs#3235: `runtime_prepare_count` counts every `Runtime::prepare`
+/// entry call — both cache misses and cache hits — so warm eager AD assertions
+/// cannot miss an accidental cache-hit `Runtime::prepare`.
+#[test]
+fn runtime_prepares_are_counted_at_the_prepare_entry_for_misses_and_hits() {
+    let rt = runtime();
+    let g = graph();
+    let x = Tensor::from_vec_col_major(vec![4], vec![0.1f64, 0.2, 0.3, 0.4]).unwrap();
+    let reads = [TensorRead::from_tensor(&x)];
+    let target = tenferro_cpu::CpuEngine::serial().target();
+
+    let before_miss = runtime_prepares();
+    let stats_before_miss = rt.cache_stats().unwrap().prepared_plans;
+    rt.prepare(&g, &reads, std::slice::from_ref(&target))
+        .unwrap();
+    assert_eq!(
+        runtime_prepares() - before_miss,
+        1,
+        "cache-miss prepare counts once"
+    );
+    let stats_after_miss = rt.cache_stats().unwrap().prepared_plans;
+    assert!(
+        stats_after_miss.preparations > stats_before_miss.preparations,
+        "cache-miss prepare invokes prepared-plan preparation"
+    );
+    assert_eq!(
+        stats_after_miss.hits - stats_before_miss.hits,
+        0,
+        "cold prepare misses the prepared-plan cache"
+    );
+
+    let before_hit = runtime_prepares();
+    rt.prepare(&g, &reads, std::slice::from_ref(&target))
+        .unwrap();
+    assert_eq!(
+        runtime_prepares() - before_hit,
+        1,
+        "cache-hit prepare still counts once at the Runtime::prepare entry"
+    );
+    let stats_after_hit = rt.cache_stats().unwrap().prepared_plans;
+    assert_eq!(stats_after_hit.hits - stats_after_miss.hits, 1);
+    assert_eq!(
+        stats_after_hit.preparations - stats_after_miss.preparations,
+        0,
+        "cache-hit prepare leaves prepared_plans.preparations unchanged"
+    );
 }
