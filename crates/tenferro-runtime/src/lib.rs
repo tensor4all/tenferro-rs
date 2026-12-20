@@ -113,6 +113,15 @@ pub fn prepare_lowering_count() -> u64 {
     prepare_counters::lowering_count()
 }
 
+/// Frozen semantic programs compiled into a `CompiledGraph` on the current
+/// thread, counted at `GraphCompiler`'s shared compile entry. Test and
+/// benchmark instrumentation (tenferro-rs#3235); not stable API.
+#[doc(hidden)]
+#[must_use]
+pub fn frozen_program_compile_count() -> u64 {
+    prepare_counters::frozen_compile_count()
+}
+
 /// Execution-IR optimizer pipeline runs on the current thread, counted where
 /// the pipeline starts. Test and benchmark instrumentation (tenferro-rs#2788);
 /// not stable API.

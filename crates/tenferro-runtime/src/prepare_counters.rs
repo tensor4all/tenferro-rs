@@ -11,7 +11,11 @@
 //! - [`count_compact_digest`]: a prepared-plan cache key digested for the
 //!   fingerprint probe;
 //! - [`count_exact_eq`]: a structural equality on a program or a prepared-plan
-//!   key, the confirmation a fingerprint probe needs.
+//!   key, the confirmation a fingerprint probe needs;
+//! - [`count_frozen_compile`]: a frozen semantic program compiled into a
+//!   [`CompiledGraph`](crate::CompiledGraph) (`GraphCompiler::compile_frozen_program`
+//!   and the traced compile entries), the entry the eager AD per-node path must
+//!   skip on warm calls (tenferro-rs#3235).
 //!
 //! The public accessors are `#[doc(hidden)]` test instrumentation in the crate
 //! root.
@@ -23,6 +27,7 @@ thread_local! {
     static OPTIMIZER_RUNS: Cell<u64> = const { Cell::new(0) };
     static COMPACT_DIGESTS: Cell<u64> = const { Cell::new(0) };
     static EXACT_EQS: Cell<u64> = const { Cell::new(0) };
+    static FROZEN_COMPILES: Cell<u64> = const { Cell::new(0) };
     static RUNTIME_RUNS: Cell<u64> = const { Cell::new(0) };
     static CACHED_RUNS: Cell<u64> = const { Cell::new(0) };
     static DIRECT_RUNS: Cell<u64> = const { Cell::new(0) };
@@ -56,6 +61,16 @@ pub(crate) fn count_compact_digest() {
 /// Count one structural equality check on this thread.
 pub(crate) fn count_exact_eq() {
     bump(&EXACT_EQS);
+}
+
+/// Count one frozen-program compile on this thread.
+pub(crate) fn count_frozen_compile() {
+    bump(&FROZEN_COMPILES);
+}
+
+/// Frozen-program compiles on this thread.
+pub(crate) fn frozen_compile_count() -> u64 {
+    read(&FROZEN_COMPILES)
 }
 
 /// Lowerings on this thread.
