@@ -630,3 +630,482 @@ fn recorded_grad_preserves_cross_leaf_dependency() -> TestResult {
     assert_eq!(values(&cross), [1.0]);
     Ok(())
 }
+
+/// Scalar fixture from #3235: `x = 3`, `y = x*x`, `v = 2`, plus `dy = grad(y, x)`
+/// recorded before any `no_grad` guard. `dy` is built on its own runtime and
+/// engine so constructing it never pre-warms the caches of `ctx`.
+struct NoGradFixture {
+    x: EagerTensor,
+    v: EagerTensor,
+    y: EagerTensor,
+    dy_ctx: Arc<EagerRuntime>,
+    dy_x: EagerTensor,
+    dy_v: EagerTensor,
+    dy: EagerTensor,
+}
+
+fn no_grad_fixture(
+    ctx: &Arc<EagerRuntime>,
+    engine: &mut CpuEngine,
+) -> Result<NoGradFixture, Error> {
+    let x = ctx.variable_from(scalar(3.0))?;
+    let v = ctx.constant_from(scalar(2.0))?;
+    let y = ctx.with_eager_session(engine, |s| s.mul(&x, &x))?;
+    let dy_ctx = EagerRuntime::new()?;
+    let mut dy_engine = CpuEngine::serial();
+    let dy_x = dy_ctx.variable_from(scalar(3.0))?;
+    let dy_v = dy_ctx.constant_from(scalar(2.0))?;
+    let dy = dy_ctx.with_eager_session(&mut dy_engine, |s| {
+        let dy_y = s.mul(&dy_x, &dy_x)?;
+        s.grad(&dy_y, &dy_x)
+    })?;
+    Ok(NoGradFixture {
+        x,
+        v,
+        y,
+        dy_ctx,
+        dy_x,
+        dy_v,
+        dy,
+    })
+}
+
+struct TableRow {
+    label: &'static str,
+    result: EagerTensor,
+    expected: f64,
+    ctx: Arc<EagerRuntime>,
+    wrt: EagerTensor,
+}
+
+/// The five rows of the #3235 table in strict and optional form, evaluated in
+/// the calling thread's current recording mode.
+fn five_row_table(
+    ctx: &Arc<EagerRuntime>,
+    engine: &mut CpuEngine,
+    f: &NoGradFixture,
+) -> Result<Vec<TableRow>, Error> {
+    let present = |r: Option<EagerTensor>, label: &str| -> Result<EagerTensor, Error> {
+        Ok(r.unwrap_or_else(|| panic!("{label}: optional form returned None")))
+    };
+    let (g, g_opt, vjp, vjp_opt, jvp, jvp_opt, id, id_opt) =
+        ctx.with_eager_session(engine, |s| {
+            Ok::<_, Error>((
+                s.grad(&f.y, &f.x)?,
+                present(s.grad_optional(&f.y, &f.x)?, "grad_optional")?,
+                s.vjp(&f.y, &f.x, &f.v)?,
+                present(s.vjp_optional(&f.y, &f.x, &f.v)?, "vjp_optional")?,
+                s.jvp(&f.y, &f.x, &f.v)?,
+                present(s.jvp_optional(&f.y, &f.x, &f.v)?, "jvp_optional")?,
+                s.jvp(&f.x, &f.x, &f.v)?,
+                present(s.jvp_optional(&f.x, &f.x, &f.v)?, "jvp_optional(x)")?,
+            ))
+        })?;
+    let (jvp_dy, jvp_dy_opt) = f.dy_ctx.with_eager_session(engine, |s| {
+        Ok::<_, Error>((
+            s.jvp(&f.dy, &f.dy_x, &f.dy_v)?,
+            present(s.jvp_optional(&f.dy, &f.dy_x, &f.dy_v)?, "jvp_optional(dy)")?,
+        ))
+    })?;
+    let row = |label, result, expected, row_ctx: &Arc<EagerRuntime>, wrt: &EagerTensor| TableRow {
+        label,
+        result,
+        expected,
+        ctx: Arc::clone(row_ctx),
+        wrt: wrt.clone(),
+    };
+    Ok(vec![
+        row("grad(y,x)", g, 6.0, ctx, &f.x),
+        row("grad_optional(y,x)", g_opt, 6.0, ctx, &f.x),
+        row("vjp(y,x,v)", vjp, 12.0, ctx, &f.x),
+        row("vjp_optional(y,x,v)", vjp_opt, 12.0, ctx, &f.x),
+        row("jvp(y,x,v)", jvp, 12.0, ctx, &f.x),
+        row("jvp_optional(y,x,v)", jvp_opt, 12.0, ctx, &f.x),
+        row("jvp(dy,x,v)", jvp_dy, 4.0, &f.dy_ctx, &f.dy_x),
+        row("jvp_optional(dy,x,v)", jvp_dy_opt, 4.0, &f.dy_ctx, &f.dy_x),
+        row("jvp(x,x,v)", id, 2.0, ctx, &f.x),
+        row("jvp_optional(x,x,v)", id_opt, 2.0, ctx, &f.x),
+    ])
+}
+
+/// Every row of `table` is value-only and disconnected from its `wrt` after exit.
+fn assert_table_value_only(
+    engine: &mut CpuEngine,
+    table: &[TableRow],
+    context: &str,
+) -> TestResult {
+    for row in table {
+        let label = format!("{context}: {}", row.label);
+        assert_value_only_derivative(
+            &row.ctx,
+            engine,
+            &row.result,
+            &row.wrt,
+            &[row.expected],
+            &label,
+        )?;
+    }
+    Ok(())
+}
+
+/// Every row of `table` has its expected value, and the six rows that depend
+/// on `x` (`grad`, `vjp`, `jvp` of `y`, strict and optional: 2x, 2xv, 2xv)
+/// record outside `no_grad`. `jvp(dy,x,v)` and `jvp(x,x,v)` are constant in
+/// `x`, so their recording is not asserted here.
+fn assert_table_recorded(table: &[TableRow], context: &str) {
+    for row in table {
+        assert_eq!(
+            values(&row.result),
+            [row.expected],
+            "{context}: {}: value",
+            row.label
+        );
+    }
+    for row in &table[..6] {
+        assert!(
+            row.result.tracks_grad(),
+            "{context}: {}: must record outside no_grad",
+            row.label
+        );
+    }
+}
+
+/// Both cache-warming orders run the full five-row table in strict and
+/// optional form: warming the recorded route first must not leak recording
+/// into a guarded call, and warming the guarded route first must not make a
+/// later recorded call value-only.
+#[test]
+fn no_grad_five_row_table_holds_in_both_cache_warming_orders() -> TestResult {
+    // Order A: recorded first, then guarded.
+    {
+        let ctx = EagerRuntime::new()?;
+        let mut engine = CpuEngine::serial();
+        let f = no_grad_fixture(&ctx, &mut engine)?;
+        let warm = five_row_table(&ctx, &mut engine, &f)?;
+        assert_table_recorded(&warm, "order A warm (recorded)");
+        let guarded = {
+            let _guard = ctx.no_grad();
+            five_row_table(&ctx, &mut engine, &f)?
+        };
+        assert_table_value_only(&mut engine, &guarded, "order A guarded")?;
+        // The recorded warm-up results keep their history after the guarded pass.
+        ctx.with_eager_session(&mut engine, |s| {
+            assert_eq!(values(&s.grad(&warm[0].result, &f.x)?), [2.0]);
+            assert_eq!(values(&s.grad(&warm[1].result, &f.x)?), [2.0]);
+            Ok::<_, Error>(())
+        })?;
+        assert_eq!(
+            grad_of(&f.x),
+            None,
+            "functional calls leave leaf slots empty"
+        );
+        assert_eq!(
+            grad_of(&f.dy_x),
+            None,
+            "functional calls leave leaf slots empty"
+        );
+    }
+    // Order B: guarded first, then recorded.
+    {
+        let ctx = EagerRuntime::new()?;
+        let mut engine = CpuEngine::serial();
+        let f = no_grad_fixture(&ctx, &mut engine)?;
+        let cold = ctx.cache_stats()?;
+        assert_eq!(
+            cold.ad_transforms.entries, 0,
+            "order B: ad_transforms must start cold before the guarded pass"
+        );
+        assert_eq!(
+            cold.prepared_derivatives.entries, 0,
+            "order B: prepared_derivatives must start cold before the guarded pass"
+        );
+        assert_eq!(
+            cold.variant_fragments.entries, 0,
+            "order B: variant_fragments must start cold before the guarded pass"
+        );
+        let guarded = {
+            let _guard = ctx.no_grad();
+            five_row_table(&ctx, &mut engine, &f)?
+        };
+        assert!(
+            ctx.cache_stats()?.variant_fragments.entries > 0,
+            "order B: guarded pass must warm the shared reverse cache"
+        );
+        assert_table_value_only(&mut engine, &guarded, "order B guarded")?;
+        let recorded = five_row_table(&ctx, &mut engine, &f)?;
+        assert_table_recorded(&recorded, "order B recorded");
+        ctx.with_eager_session(&mut engine, |s| {
+            // A fresh recorded `grad(y,x)` and the pre-guard `dy` both give 2.
+            assert_eq!(values(&s.grad(&recorded[0].result, &f.x)?), [2.0]);
+            assert_eq!(values(&s.grad(&recorded[1].result, &f.x)?), [2.0]);
+            Ok::<_, Error>(())
+        })?;
+        f.dy_ctx.with_eager_session(&mut engine, |s| {
+            assert_eq!(values(&s.grad(&f.dy, &f.dy_x)?), [2.0]);
+            Ok::<_, Error>(())
+        })?;
+        assert_eq!(
+            grad_of(&f.x),
+            None,
+            "functional calls leave leaf slots empty"
+        );
+        assert_eq!(
+            grad_of(&f.dy_x),
+            None,
+            "functional calls leave leaf slots empty"
+        );
+    }
+    Ok(())
+}
+
+/// Nested guards: the table stays value-only under the inner guard, under the
+/// outer guard after the inner one drops, and under a `capture_trace()` nested
+/// inside or outside either guard; recording comes back only after the
+/// outermost guard drops.
+#[test]
+fn nested_no_grad_guards_keep_strict_and_optional_forms_value_only() -> TestResult {
+    let ctx = EagerRuntime::new()?;
+    let mut engine = CpuEngine::serial();
+    let f = no_grad_fixture(&ctx, &mut engine)?;
+
+    let outer = ctx.no_grad();
+    let (inner_table, inner_capture_table) = {
+        let _inner = ctx.no_grad();
+        let inner_table = five_row_table(&ctx, &mut engine, &f)?;
+        let _capture = ctx.capture_trace();
+        let inner_capture_table = five_row_table(&ctx, &mut engine, &f)?;
+        (inner_table, inner_capture_table)
+    };
+    let after_inner = five_row_table(&ctx, &mut engine, &f)?;
+    drop(outer);
+
+    assert_table_value_only(&mut engine, &inner_table, "inner guard")?;
+    assert_table_value_only(
+        &mut engine,
+        &inner_capture_table,
+        "inner guard + capture_trace",
+    )?;
+    assert_table_value_only(&mut engine, &after_inner, "outer guard after inner drop")?;
+
+    let capture_outer_table = {
+        let _capture = ctx.capture_trace();
+        let _outer = ctx.no_grad();
+        let _inner = ctx.no_grad();
+        five_row_table(&ctx, &mut engine, &f)?
+    };
+    assert_table_value_only(
+        &mut engine,
+        &capture_outer_table,
+        "capture_trace around nested guards",
+    )?;
+
+    let restored = five_row_table(&ctx, &mut engine, &f)?;
+    assert_table_recorded(&restored, "after outermost guard");
+    ctx.with_eager_session(&mut engine, |s| {
+        assert_eq!(values(&s.grad(&restored[0].result, &f.x)?), [2.0]);
+        Ok::<_, Error>(())
+    })?;
+    Ok(())
+}
+
+/// An early error return from inside nested guards (strict and optional
+/// forms) restores the previous recording mode once the outermost guard drops.
+#[test]
+fn no_grad_early_error_in_nested_guards_restores_recording() -> TestResult {
+    let ctx = EagerRuntime::new()?;
+    let mut engine = CpuEngine::serial();
+    let f = no_grad_fixture(&ctx, &mut engine)?;
+    let wrong_seed = ctx.constant_from(vector(&[1.0, 2.0]))?;
+
+    fn failing(
+        ctx: &Arc<EagerRuntime>,
+        engine: &mut CpuEngine,
+        f: &NoGradFixture,
+        wrong_seed: &EagerTensor,
+        optional: bool,
+    ) -> Result<Option<EagerTensor>, Error> {
+        let _outer = ctx.no_grad();
+        let _inner = ctx.no_grad();
+        ctx.with_eager_session(engine, |s| {
+            if optional {
+                s.jvp_optional(&f.y, &f.x, wrong_seed)
+            } else {
+                s.jvp(&f.y, &f.x, wrong_seed).map(Some)
+            }
+        })
+    }
+    assert!(failing(&ctx, &mut engine, &f, &wrong_seed, false).is_err());
+    let after_strict = ctx.with_eager_session(&mut engine, |s| s.jvp(&f.y, &f.x, &f.v))?;
+    assert!(
+        after_strict.tracks_grad(),
+        "recording restored after strict error"
+    );
+    assert!(failing(&ctx, &mut engine, &f, &wrong_seed, true).is_err());
+    let after_optional = ctx.with_eager_session(&mut engine, |s| s.grad(&f.y, &f.x))?;
+    assert!(
+        after_optional.tracks_grad(),
+        "recording restored after optional error"
+    );
+    ctx.with_eager_session(&mut engine, |s| {
+        assert_eq!(values(&s.grad(&after_optional, &f.x)?), [2.0]);
+        Ok::<_, Error>(())
+    })?;
+    Ok(())
+}
+
+/// With an initially empty slot, `backward(y)` then `backward_with(y, v)`
+/// inside `no_grad` accumulate 6 then 18; guarded functional calls on the same
+/// graph do not touch the slot.
+#[test]
+fn no_grad_backward_accumulates_from_an_empty_slot() -> TestResult {
+    let ctx = EagerRuntime::new()?;
+    let mut engine = CpuEngine::serial();
+    let x = ctx.variable_from(scalar(3.0))?;
+    let v = ctx.constant_from(scalar(2.0))?;
+    let y = ctx.with_eager_session(&mut engine, |s| s.mul(&x, &x))?;
+    assert_eq!(grad_of(&x), None, "slot starts empty");
+    {
+        let _guard = ctx.no_grad();
+        ctx.with_eager_session(&mut engine, |s| {
+            let g = s.grad(&y, &x)?;
+            let opt = s.vjp_optional(&y, &x, &v)?;
+            assert!(!g.tracks_grad());
+            assert!(opt.is_some_and(|t| !t.tracks_grad()));
+            assert_eq!(grad_of(&x), None, "functional calls leave the slot empty");
+            s.backward(&y)?;
+            assert_eq!(grad_of(&x), Some(vec![6.0]));
+            s.backward_with(&y, &v)?;
+            assert_eq!(grad_of(&x), Some(vec![18.0]));
+            Ok::<_, Error>(())
+        })?;
+    }
+    assert_eq!(
+        grad_of(&x),
+        Some(vec![18.0]),
+        "slot kept after the guard drops"
+    );
+    Ok(())
+}
+
+/// The guard is read from the calling thread at the derivative call: a guard
+/// taken before a session callback applies inside it, a guard taken inside a
+/// callback ends with its scope, and a guard held on another thread does not
+/// suppress recording on this one (nor the reverse).
+#[test]
+fn no_grad_scope_is_the_calling_thread_across_session_callbacks() -> TestResult {
+    let ctx = EagerRuntime::new()?;
+    let mut engine = CpuEngine::serial();
+    let f = no_grad_fixture(&ctx, &mut engine)?;
+
+    // Guard taken outside the callback applies to calls inside it.
+    let outside = {
+        let _guard = ctx.no_grad();
+        ctx.with_eager_session(&mut engine, |s| s.grad(&f.y, &f.x))?
+    };
+    assert_value_only_derivative(
+        &ctx,
+        &mut engine,
+        &outside,
+        &f.x,
+        &[6.0],
+        "guard outside callback",
+    )?;
+
+    // Guard taken inside the callback covers only its own scope.
+    let (inside, after_inner_scope) = ctx.with_eager_session(&mut engine, |s| {
+        let inside = {
+            let _guard = ctx.no_grad();
+            s.vjp(&f.y, &f.x, &f.v)?
+        };
+        Ok::<_, Error>((inside, s.vjp(&f.y, &f.x, &f.v)?))
+    })?;
+    assert_value_only_derivative(
+        &ctx,
+        &mut engine,
+        &inside,
+        &f.x,
+        &[12.0],
+        "guard inside callback",
+    )?;
+    assert!(
+        after_inner_scope.tracks_grad(),
+        "recording restored inside the callback"
+    );
+
+    // A guard on another thread does not affect this thread, and this thread's
+    // guard does not affect the other one. Use one-shot channels (rather than a
+    // cyclic barrier) and defer all assertions until after `join` so any error
+    // or panic drops its sender and releases the peer cleanly instead of
+    // deadlocking `thread::scope`.
+    let (while_other_guarded, mine, other_guarded, other_recorded) = std::thread::scope(
+        |scope| -> Result<(bool, bool, bool, bool), Box<dyn std::error::Error>> {
+            let (other_guarded_tx, other_guarded_rx) = std::sync::mpsc::channel::<()>();
+            let (main_recorded_tx, main_recorded_rx) = std::sync::mpsc::channel::<()>();
+            let (main_guarded_tx, main_guarded_rx) = std::sync::mpsc::channel::<()>();
+            let (other_recorded_tx, other_recorded_rx) = std::sync::mpsc::channel::<()>();
+            let other_ctx = Arc::clone(&ctx);
+
+            let other = scope.spawn(move || -> Result<(bool, bool), String> {
+                let mut engine = CpuEngine::serial();
+                let x = other_ctx
+                    .variable_from(scalar(3.0))
+                    .map_err(|e| e.to_string())?;
+                let y = other_ctx
+                    .with_eager_session(&mut engine, |s| s.mul(&x, &x))
+                    .map_err(|e| e.to_string())?;
+                let guarded = {
+                    let _guard = other_ctx.no_grad();
+                    let _ = other_guarded_tx.send(()); // main thread records while this guard is held
+                    main_recorded_rx.recv().map_err(|_| {
+                        "main thread exited before releasing worker guard".to_string()
+                    })?;
+                    other_ctx
+                        .with_eager_session(&mut engine, |s| s.grad(&y, &x))
+                        .map_err(|e| e.to_string())?
+                };
+                main_guarded_rx
+                    .recv()
+                    .map_err(|_| "main thread exited before acquiring its guard".to_string())?; // main thread holds its guard now
+                let recorded = other_ctx
+                    .with_eager_session(&mut engine, |s| s.grad(&y, &x))
+                    .map_err(|e| e.to_string())?;
+                let _ = other_recorded_tx.send(());
+                Ok((guarded.tracks_grad(), recorded.tracks_grad()))
+            });
+
+            if other_guarded_rx.recv().is_err() {
+                drop((main_recorded_tx, main_guarded_tx));
+                other.join().expect("thread")?;
+                return Err("worker exited before acquiring its guard".into());
+            }
+            let while_other_guarded =
+                ctx.with_eager_session(&mut engine, |s| s.grad(&f.y, &f.x))?;
+            let _ = main_recorded_tx.send(());
+            let mine = {
+                let _guard = ctx.no_grad();
+                let _ = main_guarded_tx.send(());
+                let mine = ctx.with_eager_session(&mut engine, |s| s.grad(&f.y, &f.x))?;
+                let _ = other_recorded_rx.recv();
+                mine
+            };
+            let (other_guarded, other_recorded) = other.join().expect("thread")?;
+            Ok((
+                while_other_guarded.tracks_grad(),
+                mine.tracks_grad(),
+                other_guarded,
+                other_recorded,
+            ))
+        },
+    )?;
+    assert!(
+        while_other_guarded,
+        "another thread's guard must not suppress this thread's recording"
+    );
+    assert!(!mine, "this thread's own guard applies");
+    assert!(!other_guarded, "other thread: its own guard applies");
+    assert!(
+        other_recorded,
+        "other thread: this thread's guard must not apply"
+    );
+    Ok(())
+}

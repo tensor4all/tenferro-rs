@@ -519,6 +519,18 @@ differentiate a derivative further (for example `jvp(grad(f, x), x, v)` or
 and run only the final pass inside the guard when its result needs no further
 differentiation.
 
+The guard is read from the calling thread at each derivative call, including
+calls inside `with_eager_session` callbacks; nested guards restore recording
+only when the outermost guard drops, including on an early error return.
+
+**Migration from 0.15.0.** In 0.15.0 some derivative calls inside `no_grad`
+still returned gradient-tracking results (for example `grad(y, x)`,
+`vjp(y, x, v)`, `jvp(dy, x, v)` on a recorded derivative `dy`, and the identity
+`jvp(x, x, v)`). They are now value-only on every route, including cache hits
+and the whole-journal fallback. Code that differentiated such a result after
+leaving the guard must move that intermediate derivative outside `no_grad`;
+there is no switch to restore the old behavior and no signature changed.
+
 <!-- snippet-source: docs/tutorial-code/src/bin/core_tensor_snippets.rs#eager_operations_12 -->
 ```rust
 use tenferro_ad::{EagerRuntime, EagerTensor, Tensor};
