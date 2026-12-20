@@ -1067,7 +1067,7 @@ dependencies = [
 
 [[package]]
 name = "tenferro-ad"
-version = "0.15.0"
+version = "0.15.1"
 dependencies = [
  "computegraph",
  "lru",
@@ -1091,7 +1091,7 @@ dependencies = [
 
 [[package]]
 name = "tenferro-cpu"
-version = "0.15.0"
+version = "0.15.1"
 dependencies = [
  "cbrng",
  "colmat",
@@ -1117,7 +1117,7 @@ dependencies = [
 
 [[package]]
 name = "tenferro-cpu-basic"
-version = "0.15.0"
+version = "0.15.1"
 dependencies = [
  "num-complex",
  "num-traits",
@@ -1128,7 +1128,7 @@ dependencies = [
 
 [[package]]
 name = "tenferro-cpu-fused"
-version = "0.15.0"
+version = "0.15.1"
 dependencies = [
  "num-complex",
  "num-traits",
@@ -1152,7 +1152,7 @@ dependencies = [
 
 [[package]]
 name = "tenferro-internal-cpu-kernels"
-version = "0.15.0"
+version = "0.15.1"
 dependencies = [
  "num-complex",
  "num-traits",
@@ -1175,7 +1175,7 @@ dependencies = [
 
 [[package]]
 name = "tenferro-internal-ops"
-version = "0.15.0"
+version = "0.15.1"
 dependencies = [
  "computegraph",
  "num-complex",
@@ -1187,7 +1187,7 @@ dependencies = [
 
 [[package]]
 name = "tenferro-runtime"
-version = "0.15.0"
+version = "0.15.1"
 dependencies = [
  "computegraph",
  "lru",
@@ -1203,7 +1203,7 @@ dependencies = [
 
 [[package]]
 name = "tenferro-tensor"
-version = "0.15.0"
+version = "0.15.1"
 dependencies = [
  "num-complex",
  "num-traits",
@@ -1215,7 +1215,7 @@ dependencies = [
 
 [[package]]
 name = "tenferro-tensor-core"
-version = "0.15.0"
+version = "0.15.1"
 dependencies = [
  "num-complex",
  "strided-view",
