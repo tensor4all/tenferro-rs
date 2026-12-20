@@ -32,3 +32,13 @@
 - CPU 48 full rerun. Square, rectangular and batch ratios were 2.66×, 2.33×, 1.91×. The reported load verdict was **INCONCLUSIVE** with 5 of 120 guard windows over the limit.
 
 All runs used the same checked binaries and fixtures. The diagnostic ratios from any inconclusive run remain separate from the promotion decision.
+
+### Qualified repeat
+
+- The complete repeat on physical CPU 25 met all numerical and performance
+  criteria. The square, rectangular and batch ratios were 2.65×, 2.28× and
+  1.96×. All 120 official load windows met the predeclared 10% threshold.
+- Each scheduled process ran once when its four consecutive pre-run
+  observations met the threshold. The immediate post-run observation and
+  the original analysis were retained. Earlier inconclusive comparisons
+  and all pre-launch observations remain in the archived evidence.
