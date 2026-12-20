@@ -1882,5 +1882,20 @@ assert_eq!(y.shape(), &[2, 2]);
             exit_condition: "kept while the family crates and out-of-tree extensions declare their registries through `tenferro_runtime::extension::api_ops`";
             status: retained;
         }
+        E37 {
+            symbols: [
+                "tenferro_tensor::BackendStorage::is_read_only",
+                "tenferro_tensor::Error::read_only_storage",
+                "tenferro_tensor::TensorWrite::is_read_only",
+                "tenferro_tensor::TensorWrite::ensure_writable"
+            ];
+            scope: "the read-only write-admission contract for borrowed or read-only-exported storage (`BackendStorage::is_read_only`, the `Error::read_only_storage` constructor, and `TensorWrite`'s read-only query and admission check)";
+            category: "provider contract | write admission";
+            owner_module: "tenferro_tensor::memory, tenferro_tensor::error, tenferro_tensor::types::erased::read_write";
+            reason: "#3198: every CUDA write path (destinations, accumulators, pending uploads, raw `tensor_mut` and `tensor_write`) must reject a read-only borrowed or export-shared allocation before any write or vendor call with one typed error. These four items are the shared admission vocabulary across tenferro-tensor and tenferro-gpu, not tensor operations of the three-layer grammar";
+            verification: "tenferro-tensor `tests::types_tests::read_only_write_targets_are_refused_for_owners_and_views` and the doctests of the new methods; tenferro-gpu write paths compile against the same check";
+            exit_condition: "kept while tenferro-gpu and extension providers share read-only write admission";
+            status: retained;
+        }
     }
 }
