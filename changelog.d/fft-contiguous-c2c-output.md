@@ -1,0 +1,1 @@
+- **Same-length contiguous CPU complex FFTs use the destination buffer.** The allocating and overwrite C2C paths reuse the batched RustFFT executor on the final output, avoiding per-lane scratch copies.
