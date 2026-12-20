@@ -17,47 +17,6 @@
 # weekly `stack-version-check` workflow, never per PR.
 
 [[exception]]
-package = "threadteam"
-reason = "Lock 0.6.1, crates.io 0.7.1. Held deliberately: as of 2026-12-17 the latest published colmat 0.36.0, cpueinsum 0.20.0, tcontract 0.22.0, tcontract-exec 0.17.0 and tlinalg 0.16.0 all still require threadteam ^0.6 (only strided-* 0.19 moved to ^0.7.1), so a bump would split `threadteam::Exec` into two types; migrate the CPU stack together once every consumer publishes a 0.7 release, then delete this entry."
-issue = "https://github.com/tensor4all/tenferro-rs/issues/3003"
-
-
-[[exception]]
-package = "strided-basic"
-reason = "Lock 0.18.0, crates.io 0.19.0. Same root as the threadteam entry: strided-* 0.19 requires threadteam ^0.7.1 while colmat, cpueinsum, tcontract, tcontract-exec and tlinalg latest still require ^0.6; moves with the threadteam 0.7 migration (see also #3124), then delete this entry."
-issue = "https://github.com/tensor4all/tenferro-rs/issues/3003"
-
-[[exception]]
-package = "strided-fused"
-reason = "Lock 0.18.0, crates.io 0.19.0. Same root as the threadteam entry: strided-* 0.19 requires threadteam ^0.7.1 while colmat, cpueinsum, tcontract, tcontract-exec and tlinalg latest still require ^0.6; moves with the threadteam 0.7 migration (see also #3124), then delete this entry."
-issue = "https://github.com/tensor4all/tenferro-rs/issues/3003"
-
-[[exception]]
-package = "strided-kernel"
-reason = "Lock 0.18.0, crates.io 0.19.0. Same root as the threadteam entry: strided-* 0.19 requires threadteam ^0.7.1 while colmat, cpueinsum, tcontract, tcontract-exec and tlinalg latest still require ^0.6; moves with the threadteam 0.7 migration (see also #3124), then delete this entry."
-issue = "https://github.com/tensor4all/tenferro-rs/issues/3003"
-
-[[exception]]
-package = "strided-nn"
-reason = "Lock 0.18.0, crates.io 0.19.0. Same root as the threadteam entry: strided-* 0.19 requires threadteam ^0.7.1 while colmat, cpueinsum, tcontract, tcontract-exec and tlinalg latest still require ^0.6; moves with the threadteam 0.7 migration (see also #3124), then delete this entry."
-issue = "https://github.com/tensor4all/tenferro-rs/issues/3003"
-
-[[exception]]
-package = "strided-perm"
-reason = "Lock 0.18.0, crates.io 0.19.0. Same root as the threadteam entry: strided-* 0.19 requires threadteam ^0.7.1 while colmat, cpueinsum, tcontract, tcontract-exec and tlinalg latest still require ^0.6; moves with the threadteam 0.7 migration (see also #3124), then delete this entry."
-issue = "https://github.com/tensor4all/tenferro-rs/issues/3003"
-
-[[exception]]
-package = "strided-traits"
-reason = "Lock 0.18.0, crates.io 0.19.0. Same root as the threadteam entry: strided-* 0.19 requires threadteam ^0.7.1 while colmat, cpueinsum, tcontract, tcontract-exec and tlinalg latest still require ^0.6; moves with the threadteam 0.7 migration (see also #3124), then delete this entry."
-issue = "https://github.com/tensor4all/tenferro-rs/issues/3003"
-
-[[exception]]
-package = "strided-view"
-reason = "Lock 0.18.0, crates.io 0.19.0. Same root as the threadteam entry: strided-* 0.19 requires threadteam ^0.7.1 while colmat, cpueinsum, tcontract, tcontract-exec and tlinalg latest still require ^0.6; moves with the threadteam 0.7 migration (see also #3124), then delete this entry."
-issue = "https://github.com/tensor4all/tenferro-rs/issues/3003"
-
-[[exception]]
 package = "t4a-gemm"
 reason = "Lock 0.20.x, crates.io 0.21.0. colmat 0.36.0 (latest) requires gemm ^0.20.1, so this waits for the next colmat release; the owner is holding colmat publication, so colmat is not changed here. Delete this entry when colmat moves to 0.21."
 issue = "https://github.com/tensor4all/tenferro-rs/issues/3003"
