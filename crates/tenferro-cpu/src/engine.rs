@@ -494,6 +494,16 @@ impl CpuEngine {
     /// assert_eq!(exec.budget(), 1);
     /// # Ok::<(), tenferro_tensor::Error>(())
     /// ```
+    ///
+    /// A reserved team is entered through its exclusive token, so a second
+    /// token cannot exist while the first is alive (the borrow excludes it):
+    ///
+    /// ```compile_fail,E0499
+    /// let mut engine = tenferro_cpu::CpuEngine::serial();
+    /// let first = engine.exec()?;
+    /// let second = engine.exec()?;
+    /// # Ok::<(), tenferro_tensor::Error>(())
+    /// ```
     pub fn exec(&mut self) -> crate::Result<cpueinsum::Exec<'_>> {
         self.check_entry("CpuEngine::exec")?;
         Ok(self.resources.exec(self.batch_policy))
@@ -720,8 +730,9 @@ impl CpuEngine {
         ) -> crate::Result<R>,
     ) -> crate::Result<R> {
         self.guarded(name, bound_retention, |resources, policy, buffers| {
+            let nary = resources.nary();
             let mut exec = resources.exec(policy);
-            op(&mut exec, buffers, &resources.nary)
+            op(&mut exec, buffers, nary)
         })
     }
 
@@ -733,16 +744,20 @@ impl CpuEngine {
         &mut self,
         name: &'static str,
         bound_retention: bool,
-        op: impl FnOnce(&ExecutionResources, crate::CpuBatchPolicy, &mut BufferPool) -> crate::Result<R>,
+        op: impl FnOnce(
+            &mut crate::contraction::ResourceLens<'_>,
+            crate::CpuBatchPolicy,
+            &mut BufferPool,
+        ) -> crate::Result<R>,
     ) -> crate::Result<R> {
         self.check_entry(name)?;
-        let _retention = bound_retention.then(|| {
-            self.resources
-                .retention_guard(self.buffers.max_retained_capacity_bytes())
-        });
-        let (resources, policy) = (&self.resources, self.batch_policy);
+        let max_retained = self.buffers.max_retained_capacity_bytes();
+        let (_retention, mut resources) = self
+            .resources
+            .lens_with_optional_retention(bound_retention.then_some(max_retained));
+        let policy = self.batch_policy;
         guard_unwind(&mut self.buffers, &mut self.broken, |buffers| {
-            op(resources, policy, buffers)
+            op(&mut resources, policy, buffers)
         })
     }
 
