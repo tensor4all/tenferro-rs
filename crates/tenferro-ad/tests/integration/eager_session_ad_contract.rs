@@ -716,25 +716,19 @@ fn assert_table_value_only(
     Ok(())
 }
 
-/// Every row of `table` records (rows whose result depends on `x` beyond the
-/// independent seed stay differentiable outside the guard).
+/// Every row of `table` has its expected value, and the six rows that depend
+/// on `x` (`grad`, `vjp`, `jvp` of `y`, strict and optional: 2x, 2xv, 2xv)
+/// record outside `no_grad`. `jvp(dy,x,v)` and `jvp(x,x,v)` are constant in
+/// `x`, so their recording is not asserted here.
 fn assert_table_recorded(table: &[(&'static str, EagerTensor, f64)], context: &str) {
     for (label, result, expected) in table {
         assert_eq!(values(result), [*expected], "{context}: {label}: value");
     }
-    for (label, result, _) in table {
-        // `jvp(y,x,v)` = 2*x*v and `jvp(dy,x,v)`/`jvp(x,x,v)` are constants in x
-        // only for the latter two; the first four rows depend on x.
-        if label.starts_with("grad")
-            || label.starts_with("vjp")
-            || label.starts_with("jvp(y")
-            || label.starts_with("jvp_optional(y")
-        {
-            assert!(
-                result.tracks_grad(),
-                "{context}: {label}: must record outside no_grad"
-            );
-        }
+    for (label, result, _) in &table[..6] {
+        assert!(
+            result.tracks_grad(),
+            "{context}: {label}: must record outside no_grad"
+        );
     }
 }
 

@@ -109,6 +109,44 @@ pub(crate) fn eager_capture_active() -> bool {
 /// intermediate derivative outside `no_grad` and run only the final pass inside
 /// the guard.
 ///
+/// The guard is read from the calling thread at each derivative call, including
+/// calls made inside [`EagerRuntime::with_eager_session`] callbacks; a guard on
+/// another thread has no effect. Nested guards restore the previous mode only
+/// when the outermost guard drops, including on an early error return.
+///
+/// # Migration from 0.15.0
+///
+/// In 0.15.0 several derivative calls inside the guard still returned
+/// gradient-tracking results (for example `grad(y, x)`, `vjp(y, x, v)`,
+/// `jvp(dy, x, v)` on a recorded derivative `dy`, and the identity
+/// `jvp(x, x, v)`), so a caller could differentiate them again after leaving
+/// the guard. Every present result is now value-only on every route,
+/// including identity, tracked seeds, higher-order inputs, cache hits and the
+/// whole-journal fallback. Code that differentiated a guarded derivative
+/// should compute that intermediate derivative outside `no_grad`:
+///
+/// ```
+/// use tenferro_ad::{EagerRuntime, Tensor};
+///
+/// let ctx = EagerRuntime::new()?;
+/// let x = ctx.variable_from(Tensor::from_vec_col_major(vec![], vec![3.0_f64]).unwrap())?;
+/// let v = ctx.constant_from(Tensor::from_vec_col_major(vec![], vec![2.0_f64]).unwrap())?;
+/// let mut engine = tenferro_cpu::CpuEngine::serial();
+/// // Record the intermediate derivative outside the guard ...
+/// let dy = ctx.with_eager_session(&mut engine, |s| {
+///     let y = s.mul(&x, &x)?;
+///     s.grad(&y, &x)
+/// })?;
+/// // ... and run only the final pass inside it.
+/// let hvp = {
+///     let _guard = ctx.no_grad();
+///     ctx.with_eager_session(&mut engine, |s| s.jvp(&dy, &x, &v))?
+/// };
+/// assert_eq!(hvp.value()?.as_slice::<f64>()?, &[4.0]);
+/// assert!(!hvp.tracks_grad());
+/// # Ok::<(), tenferro_ad::Error>(())
+/// ```
+///
 /// # Examples
 ///
 /// ```
@@ -2137,6 +2175,10 @@ impl EagerSession<'_> {
     /// `grad`, `vjp`, `jvp` and `backward` calls compose directly. Inside
     /// `no_grad`, the returned tensor is value-only (`tracks_grad() == false`,
     /// no derivative history).
+    /// This holds on every route, including identity, tracked seeds,
+    /// higher-order inputs, cache hits and whole-journal fallback; it corrects
+    /// 0.15.0, where some guarded results still tracked gradients. See
+    /// [`EagerNoGradGuard`] for the migration.
     ///
     /// # Examples
     ///
@@ -2172,6 +2214,10 @@ impl EagerSession<'_> {
     /// Outside [`EagerRuntime::no_grad`], a present result is recorded for
     /// higher-order AD; inside `no_grad`, it is value-only
     /// (`tracks_grad() == false`, no derivative history).
+    /// This holds on every route, including identity, tracked seeds,
+    /// higher-order inputs, cache hits and whole-journal fallback; it corrects
+    /// 0.15.0, where some guarded results still tracked gradients. See
+    /// [`EagerNoGradGuard`] for the migration.
     ///
     /// # Examples
     ///
@@ -2214,6 +2260,10 @@ impl EagerSession<'_> {
     /// eager operations (treating `cotangent` as an independent seed) so
     /// higher-order AD composes directly. Inside `no_grad`, the returned tensor
     /// is value-only (`tracks_grad() == false`, no derivative history).
+    /// This holds on every route, including identity, tracked seeds,
+    /// higher-order inputs, cache hits and whole-journal fallback; it corrects
+    /// 0.15.0, where some guarded results still tracked gradients. See
+    /// [`EagerNoGradGuard`] for the migration.
     ///
     /// # Examples
     ///
@@ -2255,6 +2305,10 @@ impl EagerSession<'_> {
     /// ordinary eager operations with `cotangent` treated as an independent
     /// seed; inside `no_grad`, it is value-only (`tracks_grad() == false`, no
     /// derivative history).
+    /// This holds on every route, including identity, tracked seeds,
+    /// higher-order inputs, cache hits and whole-journal fallback; it corrects
+    /// 0.15.0, where some guarded results still tracked gradients. See
+    /// [`EagerNoGradGuard`] for the migration.
     ///
     /// `None` means the input is disconnected, its eager computation was not
     /// recorded, or the semantic derivative has no cotangent flow (for example,
@@ -2341,6 +2395,10 @@ impl EagerSession<'_> {
     /// eager operations (treating `tangent` as an independent seed) so
     /// higher-order AD composes directly. Inside `no_grad`, the returned tensor
     /// is value-only (`tracks_grad() == false`, no derivative history).
+    /// This holds on every route, including identity, tracked seeds,
+    /// higher-order inputs, cache hits and whole-journal fallback; it corrects
+    /// 0.15.0, where some guarded results still tracked gradients. See
+    /// [`EagerNoGradGuard`] for the migration.
     ///
     /// # Examples
     ///
@@ -2382,6 +2440,10 @@ impl EagerSession<'_> {
     /// ordinary eager operations with `tangent` treated as an independent seed;
     /// inside `no_grad`, it is value-only (`tracks_grad() == false`, no
     /// derivative history).
+    /// This holds on every route, including identity, tracked seeds,
+    /// higher-order inputs, cache hits and whole-journal fallback; it corrects
+    /// 0.15.0, where some guarded results still tracked gradients. See
+    /// [`EagerNoGradGuard`] for the migration.
     ///
     /// `None` means `wrt` is disconnected, its eager computation was not
     /// recorded, or the semantic derivative has no tangent flow (for example,
