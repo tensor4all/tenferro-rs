@@ -91,21 +91,21 @@ syn = "2"
 # its parallel width from that token's dispatch costs. `threadteam` (formerly
 # `strided-exec`) is the only crate that depends on Rayon (see `deny.toml`);
 # tenferro starts no task itself.
-strided-view = "0.18.0"
-strided-traits = "0.18.0"
-threadteam = "0.6.0"
-strided-perm = { version = "0.18.0", features = ["parallel"] }
+strided-view = "0.19.0"
+strided-traits = "0.19.0"
+threadteam = "0.7.4"
+strided-perm = { version = "0.19.0", features = ["parallel"] }
 # The CPU stack resolves to one release train of the strided and tcontract families; one
 # `tcontract-exec` (check `cargo tree -i tcontract-exec`) keeps `Exec` one type.
-cpueinsum = { version = "0.20.0", default-features = false }
-tcontract-exec = "0.17.0"
-tlinalg = "0.16.0"
-strided-basic = { version = "0.18.0", default-features = false }
+cpueinsum = { version = "0.21.0", default-features = false }
+tcontract-exec = "0.18.0"
+tlinalg = "0.17.0"
+strided-basic = { version = "0.19.0", default-features = false }
 # Fused NN kernels moved out of this repository (#2272): axis-0 softmax with a
 # tensor-free contract, caller-provided scratch and the caller's `Exec` token.
-strided-nn = "0.18.0"
-strided-fused = { version = "0.18.0", default-features = false, features = ["parallel"] }
-strided-kernel = { version = "0.18.0", default-features = false, features = ["parallel", "simd"] }
+strided-nn = "0.19.0"
+strided-fused = { version = "0.19.0", default-features = false, features = ["parallel"] }
+strided-kernel = { version = "0.19.0", default-features = false, features = ["parallel", "simd"] }
 libloading = "0.8"
 # One faer identity for the CPU stack (#1939): tlinalg and this
 # dependency use compatible ranges of tensor4all's faer, published as `colmat`
@@ -113,11 +113,12 @@ libloading = "0.8"
 # API; 0.24.8 fixed divide-and-conquer SVD secular-root stagnation
 # (tensor4all/faer#28). 0.35 routes the row-major transposed matvec
 # (colmat-rs#388, tenferro-rs#3039); 0.36 adds EVD/Schur balancing and
-# `pfaffian_inverse`, and tcontract-exec 0.17 / tlinalg 0.16 / tcontract 0.22 /
-# cpueinsum 0.20 ride the `^0.36` train together. Later patch fixes need only a
-# targeted lock update, not another manifest-bump cascade. Keep the `faer` key
-# and library name: tenferro-cpu re-exports this build as `tenferro_cpu::faer`.
-faer = { package = "colmat", version = "0.36.0", default-features = false, features = ["std", "threadteam"] }
+# `pfaffian_inverse`; 0.37 moves the CPU stack onto threadteam 0.7 alongside
+# strided-* 0.19 / tcontract-exec 0.18 / tlinalg 0.17 / tcontract 0.23 /
+# cpueinsum 0.21. Later patch fixes need only a targeted lock update, not
+# another manifest-bump cascade. Keep the `faer` key and library name:
+# tenferro-cpu re-exports this build as `tenferro_cpu::faer`.
+faer = { package = "colmat", version = "0.37.0", default-features = false, features = ["std", "threadteam"] }
 # CUDA 12.8 bindings; dynamic runtime gating keeps the baseline compatible with
 # CUDA 12.4 driver/NVRTC libraries.
 cudarc = { version = "0.19", default-features = false, features = ["driver", "runtime", "nvrtc", "dynamic-loading", "cuda-12080"] }
