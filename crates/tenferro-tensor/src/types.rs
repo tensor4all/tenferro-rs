@@ -27,7 +27,8 @@ use crate::memory::default_placement;
 pub use crate::memory::{
     AllocationDomainId, AllocationId, BackendStorage, BackendStorageHandle, CpuDomainId,
     DeviceAccessError, DeviceAccessRequest, DeviceId, DeviceKind, GpuBackendKind, HostAccessError,
-    HostReadGuard, HostWriteGuard, MemoryKind, Placement, PreparedDeviceAccess, StorageBuffer,
+    HostBuffer, HostReadGuard, HostWriteGuard, MemoryKind, Placement, PreparedDeviceAccess,
+    StorageBuffer,
 };
 pub use col_major::{ColMajorView, ColMajorViewMut};
 pub use strided_view::StridedSliceSpec;
@@ -105,15 +106,7 @@ fn promote_host_group<T: TensorScalar, R: TensorRank>(
     shape: R::Shape,
     host: HostData<T>,
 ) -> crate::Result<OwnedTensorGroup<R>> {
-    let recycler = host.recycler.clone();
-    let mut group = OwnedTensorGroup::from_host_vec(shape, host.into_vec())?;
-    if let Some(recycler) = recycler {
-        group
-            .group
-            .set_host_recycler(group.allocation_index.index(), recycler)
-            .map_err(|error| crate::Error::runtime_state_source("TypedTensor::promote", error))?;
-    }
-    Ok(group)
+    OwnedTensorGroup::from_host_buffer(shape, host.into_buffer())
 }
 
 /// Backend-neutral owner of one shared tensor allocation domain.
@@ -388,7 +381,6 @@ fn strides_are_col_major_compact(shape: &[usize], strides: &[isize]) -> bool {
 
 struct HostData<T> {
     buffer: StorageBuffer<T>,
-    recycler: Option<std::sync::Weak<dyn crate::HostBufferRecycler<T>>>,
 }
 
 /// The sole owner handle for host tensors. The allocation group owns the

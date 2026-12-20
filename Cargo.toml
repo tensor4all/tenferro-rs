@@ -58,6 +58,9 @@ homepage = "https://tensor4all.org/tenferro-rs/"
 
 [workspace.dependencies]
 rand = "0.8"
+# Host-owned tensor and CPU-pool buffers (#3204); public through tenferro-tensor::HostBuffer.
+# 0.1.1 adds `Pool::reclaim_with_retention` for capacity-based Global reclaim.
+hostbuf = "0.1.1"
 # Already in the dependency graph through the GPU stack; centralised here for the bf16 proof crate.
 half = "2.7"
 num-complex = "0.4"

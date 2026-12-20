@@ -114,7 +114,7 @@ fn consuming_owner_failure_recovers_original() {
 fn consuming_buffer_host_owner_reinterprets_without_retagging() {
     let tensor = TypedTensor::<Complex32>::from_buffer_col_major(
         vec![1],
-        StorageBuffer::Host(vec![Complex32::new(1.0, 2.0)]),
+        StorageBuffer::Host(vec![Complex32::new(1.0, 2.0)].into()),
         Placement {
             memory_kind: MemoryKind::UnpinnedHost,
             device: None,

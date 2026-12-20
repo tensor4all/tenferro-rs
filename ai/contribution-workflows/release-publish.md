@@ -57,6 +57,12 @@ Complete this phase before changing manifests or making any other release edit.
    | `0.Y.Z` | `0.(Y+1).0` | `0.(Y+1).0` | `0.Y.(Z+1)` |
    | `X.Y.Z`, `X >= 1` | `(X+1).0.0` | `X.(Y+1).0` | `X.Y.(Z+1)` |
 
+   Public re-exports count as breaking dependencies of this table:
+   `tenferro-tensor` re-exports `hostbuf::Buffer` as
+   `tenferro_tensor::HostBuffer` (#3204), so a breaking `hostbuf` release
+   (0.1 to 0.2) requires a tenferro minor bump and the workspace requirement
+   must be updated in the same release train.
+
 4. Present the baseline and provenance, classified evidence, and one proposed
    target before changing manifests. If the user supplied a different target,
    stop for explicit confirmation and a reason; proceed only after recording

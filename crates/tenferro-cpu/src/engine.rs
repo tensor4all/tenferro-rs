@@ -819,7 +819,8 @@ impl CpuEngine {
         self.buffers.stats()
     }
 
-    /// The buffer pool as cache statistics (entries and retained bytes).
+    /// The buffer pool as cache statistics (entries, retained bytes and the
+    /// pool's cumulative hit/miss/eviction/clear counters).
     ///
     /// # Examples
     ///
@@ -827,12 +828,7 @@ impl CpuEngine {
     /// assert_eq!(tenferro_cpu::CpuEngine::serial().buffer_pool_cache_stats().entries, 0);
     /// ```
     pub fn buffer_pool_cache_stats(&self) -> CacheStats {
-        let stats = self.buffers.stats();
-        CacheStats {
-            entries: stats.buffers,
-            retained_bytes: stats.capacity_bytes,
-            ..CacheStats::default()
-        }
+        self.buffers.cache_stats()
     }
 
     /// The retention limit of recycled buffers, in retained capacity bytes.

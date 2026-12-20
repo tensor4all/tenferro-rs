@@ -692,3 +692,131 @@ fn may_parallelize_never_skips_a_paying_width_for_any_kernel_class() {
         assert!(engine.resources.may_parallelize(class, hi));
     }
 }
+
+#[test]
+fn reclaim_compact_subrange_returns_only_the_original_block() {
+    use tenferro_tensor::{SliceConfig, TensorBuffer, TensorValue};
+
+    let mut engine = CpuEngine::serial();
+    engine.set_buffer_pool_limit_bytes(1024);
+    let mut output = engine.uninit_output::<f64>(vec![4]).unwrap();
+    let pointer = output.as_uninit_slice_mut().as_ptr();
+    output
+        .as_uninit_slice_mut()
+        .fill(std::mem::MaybeUninit::new(1.0));
+    // SAFETY: every element was initialized above.
+    let tensor = unsafe { output.assume_init() }.unwrap();
+    let value = TensorValue::from_tensor(Tensor::from_typed(tensor))
+        .slice_view(&SliceConfig {
+            starts: vec![1],
+            limits: vec![3],
+            strides: vec![1],
+        })
+        .unwrap();
+    let (group, slot, _, _) = value.try_into_group_parts().unwrap();
+    let subrange = Tensor::from_group(group, slot).unwrap();
+    assert_eq!(subrange.shape(), &[2]);
+    assert_eq!(engine.buffer_pool_cache_stats().entries, 0);
+
+    engine.reclaim_buffer(subrange);
+    let stats = engine.buffer_pool_cache_stats();
+    assert_eq!((stats.entries, stats.retained_bytes), (1, 32));
+    let mut reused = engine.uninit_output::<f64>(vec![4]).unwrap();
+    assert_eq!(reused.as_uninit_slice_mut().as_ptr(), pointer);
+    assert_eq!(engine.buffer_pool_cache_stats().hits, 1);
+}
+
+#[test]
+fn buffer_pool_cache_stats_forwards_hits_misses_evictions_and_clears() {
+    let mut engine = CpuEngine::serial();
+    let initial = engine.buffer_pool_cache_stats();
+    assert_eq!(
+        (
+            initial.entries,
+            initial.hits,
+            initial.misses,
+            initial.clears
+        ),
+        (0, 0, 0, 0)
+    );
+
+    let tensor =
+        tenferro_tensor::TypedTensor::<f64>::from_vec_col_major(vec![4], vec![9.0; 4]).unwrap();
+    tenferro_tensor::TensorBuffer::reclaim_buffer(&mut engine, Tensor::from_typed(tensor));
+    let stored = engine.buffer_pool_cache_stats();
+    assert_eq!(stored.entries, 1);
+    assert_eq!(stored.hits, 0);
+
+    let output = engine.uninit_output::<f64>(vec![4]).unwrap();
+    let hit = engine.buffer_pool_cache_stats();
+    assert_eq!(hit.entries, 0);
+    assert_eq!(hit.hits, 1);
+    drop(output);
+
+    let _larger = engine.uninit_output::<f64>(vec![8]).unwrap();
+    let miss = engine.buffer_pool_cache_stats();
+    assert_eq!(miss.misses, 1);
+    drop(_larger);
+
+    engine.reset_buffer_pool();
+    let cleared = engine.buffer_pool_cache_stats();
+    assert_eq!(cleared.entries, 0);
+    assert_eq!((cleared.hits, cleared.misses, cleared.clears), (1, 1, 1));
+
+    let tensor =
+        tenferro_tensor::TypedTensor::<f64>::from_vec_col_major(vec![8], vec![1.0; 8]).unwrap();
+    tenferro_tensor::TensorBuffer::reclaim_buffer(&mut engine, Tensor::from_typed(tensor));
+    engine.set_buffer_pool_limit_bytes(0);
+    let evicted = engine.buffer_pool_cache_stats();
+    assert_eq!(evicted.entries, 0);
+    assert_eq!(evicted.evictions, 1);
+}
+
+#[test]
+fn reclaim_buffer_retains_global_spare_capacity_for_empty_and_scalar_tensors() {
+    use std::mem::size_of;
+    use tenferro_tensor::{TensorBuffer, TypedTensor};
+
+    let mut engine = CpuEngine::serial();
+
+    let empty_with_spare = Vec::<f64>::with_capacity(8);
+    assert_eq!(empty_with_spare.capacity(), 8);
+    let empty_ptr = empty_with_spare.as_ptr();
+    let empty_tensor = TypedTensor::<f64>::from_vec_col_major(vec![0], empty_with_spare).unwrap();
+    engine.reclaim_buffer(Tensor::from_typed(empty_tensor));
+    let stats = engine.buffer_pool_cache_stats();
+    assert_eq!(
+        (stats.entries, stats.retained_bytes),
+        (1, 8 * size_of::<f64>())
+    );
+    let mut reused = engine.uninit_output::<f64>(vec![8]).unwrap();
+    assert_eq!(
+        reused.as_uninit_slice_mut().as_ptr().cast::<f64>(),
+        empty_ptr
+    );
+    drop(reused);
+    engine.reset_buffer_pool();
+
+    let mut one_with_spare = Vec::<f64>::with_capacity(8);
+    one_with_spare.push(2.5);
+    assert_eq!(one_with_spare.capacity(), 8);
+    let one_ptr = one_with_spare.as_ptr();
+    let scalar_tensor = TypedTensor::<f64>::from_vec_col_major(vec![1], one_with_spare).unwrap();
+    engine.reclaim_buffer(Tensor::from_typed(scalar_tensor));
+    let stats = engine.buffer_pool_cache_stats();
+    assert_eq!(
+        (stats.entries, stats.retained_bytes),
+        (1, 8 * size_of::<f64>())
+    );
+    let mut reused = engine.uninit_output::<f64>(vec![8]).unwrap();
+    assert_eq!(reused.as_uninit_slice_mut().as_ptr().cast::<f64>(), one_ptr);
+    drop(reused);
+    engine.reset_buffer_pool();
+
+    let cap1 = vec![2.5_f64];
+    assert_eq!(cap1.capacity(), 1);
+    let cap1_tensor = TypedTensor::<f64>::from_vec_col_major(vec![1], cap1).unwrap();
+    engine.reclaim_buffer(Tensor::from_typed(cap1_tensor));
+    let stats = engine.buffer_pool_cache_stats();
+    assert_eq!((stats.entries, stats.retained_bytes), (0, 0));
+}

@@ -121,7 +121,8 @@ pub use default_scalars::{DefaultScalars, DefaultScalarsRef, DefaultScalarsView}
 pub use memory::{
     AllocationDomainId, AllocationId, BackendStorage, BackendStorageHandle, CpuDomainId,
     DeviceAccessError, DeviceAccessRequest, DeviceId, DeviceKind, GpuBackendKind, HostAccessError,
-    HostReadGuard, HostWriteGuard, MemoryKind, Placement, PreparedDeviceAccess, StorageBuffer,
+    HostBuffer, HostReadGuard, HostWriteGuard, MemoryKind, Placement, PreparedDeviceAccess,
+    StorageBuffer,
 };
 pub use types::{
     col_major_strides, reshape_layout, shape_vec, slice_layout, stride_vec, tensor_layout,
@@ -136,9 +137,9 @@ mod storage;
 
 #[doc(hidden)]
 pub use storage::{
-    AccessError, AllocationKey, BackendAllocation, HostBufferRecycler, ProviderCapabilities,
-    ProviderKind, ProviderReadMapping, ProviderWriteMapping, RootBoundSpan, RootResourceExtent,
-    RootResourceId, SpanValidationError,
+    AccessError, AllocationKey, BackendAllocation, ProviderCapabilities, ProviderKind,
+    ProviderReadMapping, ProviderWriteMapping, RootBoundSpan, RootResourceExtent, RootResourceId,
+    SpanValidationError,
 };
 pub use storage::{AllocationGroup, DescriptorSlot, GroupError};
 

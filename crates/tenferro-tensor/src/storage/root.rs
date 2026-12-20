@@ -181,46 +181,6 @@ pub(crate) struct StorageMut<'a> {
 pub(crate) struct HostAllocation<T> {
     extent: RootResourceExtent,
     data: UnsafeCell<crate::memory::StorageBuffer<T>>,
-    recycler: Option<std::sync::Weak<dyn HostBufferRecycler<T>>>,
-}
-
-/// Backend-owned reclamation of a fully initialized host allocation.
-///
-/// This extension contract transfers a vector only after its final storage owner
-/// is destroyed. Implementations must not panic or acquire execution-admission
-/// locks; destruction can occur inside an active backend session.
-#[doc(hidden)]
-pub trait HostBufferRecycler<T>: std::fmt::Debug + Send + Sync {
-    /// Accept exclusive ownership of an initialized vector for reuse or release.
-    ///
-    /// # Examples
-    /// ```
-    /// use std::sync::atomic::{AtomicUsize, Ordering};
-    /// use tenferro_tensor::HostBufferRecycler;
-    /// #[derive(Debug, Default)]
-    /// struct ReleaseCounter(AtomicUsize);
-    /// impl HostBufferRecycler<f64> for ReleaseCounter {
-    ///     fn recycle(&self, data: Vec<f64>) {
-    ///         self.0.fetch_add(data.len(), Ordering::Relaxed);
-    ///         drop(data);
-    ///     }
-    /// }
-    /// let recycler = ReleaseCounter::default();
-    /// recycler.recycle(vec![1.0, 2.0]);
-    /// assert_eq!(recycler.0.load(Ordering::Relaxed), 2);
-    /// ```
-    fn recycle(&self, data: Vec<T>);
-}
-
-impl<T> Drop for HostAllocation<T> {
-    fn drop(&mut self) {
-        let Some(recycler) = self.recycler.take().and_then(|owner| owner.upgrade()) else {
-            return;
-        };
-        if let crate::memory::StorageBuffer::Host(data) = self.data.get_mut() {
-            recycler.recycle(std::mem::take(data));
-        }
-    }
 }
 
 /// Root-bound owner for a provider buffer supplied through the backend storage
@@ -393,6 +353,7 @@ unsafe impl<T: StorageElement> BackendAllocation for HostAllocation<T> {
         let crate::memory::StorageBuffer::Host(data) = data else {
             return Err(AccessError::Unsupported { backend: "host" });
         };
+        let data = data.as_slice();
         let range = host_byte_range(
             self.extent,
             span,
@@ -423,6 +384,7 @@ unsafe impl<T: StorageElement> BackendAllocation for HostAllocation<T> {
         let crate::memory::StorageBuffer::Host(data) = data else {
             return Err(AccessError::Unsupported { backend: "host" });
         };
+        let data = data.as_mut_slice();
         let range = host_byte_range(
             self.extent,
             span,
@@ -533,6 +495,7 @@ impl<T: StorageElement> HostAllocation<T> {
         let crate::memory::StorageBuffer::Host(data) = data else {
             return Err(AccessError::Unsupported { backend: "host" });
         };
+        let data = data.as_slice();
         let range = host_byte_range(
             self.extent,
             span,
@@ -569,6 +532,7 @@ impl<T: StorageElement> HostAllocation<T> {
         let crate::memory::StorageBuffer::Host(data) = data else {
             return Err(AccessError::Unsupported { backend: "host" });
         };
+        let data = data.as_mut_slice();
         let range = host_byte_range(
             self.extent,
             span,
@@ -615,55 +579,81 @@ fn dtype_size(dtype: DType) -> usize {
 }
 
 pub(crate) trait HostRoot: StorageElement {
-    fn into_pin(extent: RootResourceExtent, data: Vec<Self>) -> RootResourcePin;
+    fn into_pin(
+        extent: RootResourceExtent,
+        data: crate::memory::HostBuffer<Self>,
+    ) -> RootResourcePin;
 }
 
-fn cast_host_vec<T: StorageElement, U: StorageElement>(data: Vec<T>) -> Vec<U> {
+fn cast_host_buffer<T: StorageElement, U: StorageElement>(
+    data: crate::memory::HostBuffer<T>,
+) -> crate::memory::HostBuffer<U> {
     assert_eq!(std::mem::size_of::<T>(), std::mem::size_of::<U>());
     assert_eq!(std::mem::align_of::<T>(), std::mem::align_of::<U>());
-    let mut data = std::mem::ManuallyDrop::new(data);
-    // SAFETY: TensorScalar is sealed to the seven scalar types below. The
-    // matching dtype branch preserves size, alignment, and representation.
-    unsafe { Vec::from_raw_parts(data.as_mut_ptr().cast::<U>(), data.len(), data.capacity()) }
+    assert_eq!(std::any::TypeId::of::<T>(), std::any::TypeId::of::<U>());
+    let data = std::mem::ManuallyDrop::new(data);
+    // SAFETY: StorageElement is sealed to the seven preset scalar types and the
+    // matching dtype branch proves T and U are the same concrete type; the
+    // generic Buffer layout does not depend on T, so the move preserves the
+    // owning allocation and its return target.
+    unsafe {
+        std::ptr::read(
+            std::ptr::from_ref::<crate::memory::HostBuffer<T>>(&data)
+                .cast::<crate::memory::HostBuffer<U>>(),
+        )
+    }
 }
 
 impl<T: StorageElement> HostRoot for T {
-    fn into_pin(extent: RootResourceExtent, data: Vec<Self>) -> RootResourcePin {
+    fn into_pin(
+        extent: RootResourceExtent,
+        data: crate::memory::HostBuffer<Self>,
+    ) -> RootResourcePin {
         match T::STORAGE_DTYPE {
             DType::F32 => RootResourcePin::HostF32(HostAllocation {
-                recycler: None,
                 extent,
-                data: UnsafeCell::new(crate::memory::StorageBuffer::Host(cast_host_vec(data))),
+                data: UnsafeCell::new(crate::memory::StorageBuffer::Host(
+                    cast_host_buffer::<T, f32>(data),
+                )),
             }),
             DType::F64 => RootResourcePin::HostF64(HostAllocation {
-                recycler: None,
                 extent,
-                data: UnsafeCell::new(crate::memory::StorageBuffer::Host(cast_host_vec(data))),
+                data: UnsafeCell::new(crate::memory::StorageBuffer::Host(
+                    cast_host_buffer::<T, f64>(data),
+                )),
             }),
             DType::I32 => RootResourcePin::HostI32(HostAllocation {
-                recycler: None,
                 extent,
-                data: UnsafeCell::new(crate::memory::StorageBuffer::Host(cast_host_vec(data))),
+                data: UnsafeCell::new(crate::memory::StorageBuffer::Host(
+                    cast_host_buffer::<T, i32>(data),
+                )),
             }),
             DType::I64 => RootResourcePin::HostI64(HostAllocation {
-                recycler: None,
                 extent,
-                data: UnsafeCell::new(crate::memory::StorageBuffer::Host(cast_host_vec(data))),
+                data: UnsafeCell::new(crate::memory::StorageBuffer::Host(
+                    cast_host_buffer::<T, i64>(data),
+                )),
             }),
             DType::Bool => RootResourcePin::HostBool(HostAllocation {
-                recycler: None,
                 extent,
-                data: UnsafeCell::new(crate::memory::StorageBuffer::Host(cast_host_vec(data))),
+                data: UnsafeCell::new(crate::memory::StorageBuffer::Host(cast_host_buffer::<
+                    T,
+                    bool,
+                >(data))),
             }),
             DType::C32 => RootResourcePin::HostC32(HostAllocation {
-                recycler: None,
                 extent,
-                data: UnsafeCell::new(crate::memory::StorageBuffer::Host(cast_host_vec(data))),
+                data: UnsafeCell::new(crate::memory::StorageBuffer::Host(cast_host_buffer::<
+                    T,
+                    num_complex::Complex32,
+                >(data))),
             }),
             DType::C64 => RootResourcePin::HostC64(HostAllocation {
-                recycler: None,
                 extent,
-                data: UnsafeCell::new(crate::memory::StorageBuffer::Host(cast_host_vec(data))),
+                data: UnsafeCell::new(crate::memory::StorageBuffer::Host(cast_host_buffer::<
+                    T,
+                    num_complex::Complex64,
+                >(data))),
             }),
             // INVARIANT: `StorageElement` is sealed to the preset scalars, so a type
             // parameter can never report an externally defined dtype. External
@@ -981,8 +971,16 @@ pub(crate) fn import_backend_buffer<T: Send + Sync + 'static>(
 }
 
 /// Import one host vector as the unique root for a typed tensor owner.
+#[cfg(test)]
 pub(crate) fn import_host_vec<T: StorageElement>(
     data: Vec<T>,
+) -> Result<OwnedStorage, Box<StorageOperationError<RootImportError>>> {
+    import_host_buffer(data.into())
+}
+
+/// Import one host buffer as the unique root for a typed tensor owner.
+pub(crate) fn import_host_buffer<T: StorageElement>(
+    data: crate::memory::HostBuffer<T>,
 ) -> Result<OwnedStorage, Box<StorageOperationError<RootImportError>>> {
     static NEXT_HOST_ALLOCATION: std::sync::atomic::AtomicU64 =
         std::sync::atomic::AtomicU64::new(1);
@@ -1083,36 +1081,21 @@ impl OwnedStorage {
         self.pin.backend_buffer_mut::<T>()
     }
 
-    pub(crate) fn set_host_recycler<T: StorageElement>(
-        &mut self,
-        recycler: std::sync::Weak<dyn HostBufferRecycler<T>>,
-    ) -> Result<(), AccessError> {
-        let allocation = self
-            .pin
-            .as_any_mut()
-            .downcast_mut::<HostAllocation<T>>()
-            .ok_or(AccessError::Unsupported {
-                backend: "non-host",
-            })?;
-        allocation.recycler = Some(recycler);
-        Ok(())
-    }
-
     // INVARIANT: a rejected host export must return the unchanged root owner, so
     // the wide `(Self, AccessError)` pair is the ownership contract.
     #[allow(clippy::result_large_err)]
-    pub(crate) fn into_host_vec<T: 'static>(mut self) -> Result<Vec<T>, (Self, AccessError)> {
+    pub(crate) fn into_host_buffer<T: 'static>(
+        mut self,
+    ) -> Result<crate::memory::HostBuffer<T>, (Self, AccessError)> {
         let extracted = {
             match self.pin.as_any_mut().downcast_mut::<HostAllocation<T>>() {
                 Some(allocation) => {
                     // SAFETY: the move-only root pin proves there are no other
-                    // owners, so taking the vector cannot race with a provider
+                    // owners, so taking the buffer cannot race with a provider
                     // mapping.
                     match unsafe { &mut *allocation.data.get() } {
                         crate::memory::StorageBuffer::Host(data) => {
-                            let data = std::mem::take(data);
-                            allocation.recycler = None;
-                            Some(data)
+                            Some(std::mem::replace(data, Vec::new().into()))
                         }
                         crate::memory::StorageBuffer::Backend(_) => None,
                     }
@@ -1128,6 +1111,16 @@ impl OwnedStorage {
                     backend: "non-host",
                 },
             )),
+        }
+    }
+
+    // INVARIANT: a rejected host export must return the unchanged root owner, so
+    // the wide `(Self, AccessError)` pair is the ownership contract.
+    #[allow(clippy::result_large_err)]
+    pub(crate) fn into_host_vec<T: 'static>(self) -> Result<Vec<T>, (Self, AccessError)> {
+        match self.into_host_buffer::<T>() {
+            Ok(data) => Ok(data.into_vec()),
+            Err(rejected) => Err(rejected),
         }
     }
 }

@@ -708,6 +708,12 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "e17592d60ebacc7d5e169f4663c5f84f9161cc90328abcfe8456f41e4dfcb284"
 
 [[package]]
+name = "hostbuf"
+version = "0.1.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "eccc1f9fd3f73ff5ee4cdd28a4311c9fa89245451ec5dc615d534045ca36f5f9"
+
+[[package]]
 name = "indexmap"
 version = "2.14.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2013,6 +2019,7 @@ dependencies = [
 name = "tenferro-cpu-basic"
 version = "0.15.1"
 dependencies = [
+ "hostbuf",
  "num-complex",
  "num-traits",
  "strided-basic",
@@ -2269,6 +2276,7 @@ name = "tenferro-tensor"
 version = "0.15.1"
 dependencies = [
  "criterion",
+ "hostbuf",
  "num-complex",
  "num-traits",
  "tenferro-core-ops",

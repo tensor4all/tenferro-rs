@@ -32,6 +32,7 @@ default = []
 
 [dependencies]
 tenferro-tensor-core = { path = "../tenferro-tensor-core", version = "0.15.1" }
+hostbuf.workspace = true
 num-traits.workspace = true
 num-complex.workspace = true
 tinyvec.workspace = true

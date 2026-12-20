@@ -20,7 +20,7 @@ pub use identity::{AllocationKey, RootResourceId};
 pub use prepared::{AccessError, ProviderReadMapping, ProviderWriteMapping};
 pub(crate) use root::BackendStorageAllocation;
 #[doc(hidden)]
-pub use root::{BackendAllocation, HostBufferRecycler, ProviderCapabilities, ProviderKind};
+pub use root::{BackendAllocation, ProviderCapabilities, ProviderKind};
 #[doc(hidden)]
 pub use span::{RootBoundSpan, RootResourceExtent, SpanValidationError};
 
