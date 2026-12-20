@@ -46,7 +46,7 @@ fn same_op(source: SemanticOpRef<'_>, candidate: SemanticOpRef<'_>) -> bool {
     match (source, candidate) {
         (SemanticOpRef::Core(a), SemanticOpRef::Core(b)) => CoreSemanticOp::eq(a, b),
         (SemanticOpRef::Extension(a), SemanticOpRef::Extension(b)) => {
-            a.family_id() == b.family_id()
+            a.family_id() == b.family_id() && a.payload_eq(b)
         }
         _ => false,
     }
