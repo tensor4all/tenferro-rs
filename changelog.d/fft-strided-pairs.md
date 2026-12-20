@@ -1,0 +1,1 @@
+- CPU in-place complex FFTs can now process two adjacent strided lines in one RustFFT call when no scaling is needed. This uses one additional line of pooled scratch per job and keeps warmed calls allocation-free.

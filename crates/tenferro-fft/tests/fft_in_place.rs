@@ -361,6 +361,61 @@ fn multi_axis_in_place_matches_fftn_into_on_serial_and_parallel_grids() {
 }
 
 #[test]
+fn strided_in_place_matches_rustfft_across_partial_job_blocks() {
+    // 791 pairs, seven consecutive pairs per block. Splitting four ways
+    // puts both ends of an interior job inside blocks.
+    let shape = [14, 24, 113];
+    let mut engine = CpuEngine::new(tenferro_cpu::Pool::builder().threads(4).build().unwrap());
+    assert_eq!(engine.num_threads(), 4);
+    let mut executor = FftExecutor::default();
+    let mut planner = rustfft::FftPlanner::new();
+    let input = ramp(shape.iter().product());
+    for inverse in [false, true] {
+        let (plan, norm) = if inverse {
+            (planner.plan_fft_inverse(24), FftNorm::Forward)
+        } else {
+            (planner.plan_fft_forward(24), FftNorm::Backward)
+        };
+        let options = FftnOptions::default().axes(vec![1]).norm(norm);
+        let mut reference = input.clone();
+        let mut line = [c(0., 0.); 24];
+        let mut scratch = vec![c(0., 0.); plan.get_inplace_scratch_len()];
+        for block in reference.as_chunks_mut::<{ 14 * 24 }>().0 {
+            for start in 0..14 {
+                for (v, &x) in line.iter_mut().zip(block[start..].iter().step_by(14)) {
+                    *v = x;
+                }
+                plan.process_with_scratch(&mut line, &mut scratch);
+                for (x, v) in block[start..].iter_mut().step_by(14).zip(line) {
+                    *x = v;
+                }
+            }
+        }
+        let sentinel = c(-99., 77.);
+        let mut actual = vec![sentinel; input.len() + 2];
+        actual[1..=input.len()].copy_from_slice(&input);
+        let view = TypedTensorViewMut::from_slice(shape, [1, 14, 336], 1, &mut actual).unwrap();
+        let data = TypedTensorWrite::from_view(view).into_tensor_write();
+        if inverse {
+            executor
+                .ifftn_in_place(data, &options, &mut engine)
+                .unwrap();
+        } else {
+            executor.fftn_in_place(data, &options, &mut engine).unwrap();
+        }
+        assert_eq!(actual[0], sentinel);
+        assert_eq!(actual[input.len() + 1], sentinel);
+        for (i, (a, b)) in actual[1..=input.len()].iter().zip(&reference).enumerate() {
+            assert_eq!(
+                (a.re.to_bits(), a.im.to_bits()),
+                (b.re.to_bits(), b.im.to_bits()),
+                "inverse={inverse}, index={i}"
+            );
+        }
+    }
+}
+
+#[test]
 fn borrowed_view_writes_only_its_offset_span() {
     let sentinel = c(-99.0, 99.0);
     let x = grid();

@@ -4,6 +4,9 @@
 //! Run with an explicit single-thread backend and a pinned CPU set, for
 //! example `taskset -c 0-3 cargo bench -p tenferro-fft --bench fft_ndim`.
 
+#[path = "fft_ndim/in_place.rs"]
+mod in_place;
+
 use criterion::{black_box, criterion_group, criterion_main, Criterion};
 use num_complex::Complex64;
 use tenferro_cpu::CpuEngine;
@@ -11,15 +14,18 @@ use tenferro_fft::FftExecutor;
 use tenferro_fft::{FftOptions, FftnOptions};
 use tenferro_tensor::{Engine, Tensor};
 
-fn c64_grid(cube: usize) -> Tensor {
-    let len = cube * cube * cube;
-    let values = (0..len)
+fn grid_values(len: usize) -> Vec<Complex64> {
+    (0..len)
         .map(|index| {
             let real = ((index * 17 + 3) % 257) as f64 / 257.0 - 0.5;
             let imag = ((index * 29 + 5) % 263) as f64 / 263.0 - 0.5;
             Complex64::new(real, imag)
         })
-        .collect::<Vec<_>>();
+        .collect()
+}
+
+fn c64_grid(cube: usize) -> Tensor {
+    let values = grid_values(cube * cube * cube);
     Tensor::from_vec_col_major(vec![cube, cube, cube], values).unwrap()
 }
 
@@ -78,5 +84,5 @@ fn bench_fft_ndim(c: &mut Criterion) {
     group.finish();
 }
 
-criterion_group!(benches, bench_fft_ndim);
+criterion_group!(benches, bench_fft_ndim, in_place::bench_batched);
 criterion_main!(benches);

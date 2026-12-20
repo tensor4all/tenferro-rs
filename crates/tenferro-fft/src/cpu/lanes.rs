@@ -74,10 +74,9 @@ impl<T> Output<'_, T> {
 // Below this grain spawning jobs costs more than the representative small FFTs.
 pub(super) const MIN_PARALLEL_ELEMENTS: usize = 32 * 1024;
 
-// L1-friendly block size (in complex elements) used when scaling contiguous
-// in-place RustFFT batches (`scale != 1`): keeps each transformed block hot in
-// cache for the normalization pass while amortizing per-call dispatch overhead.
-const DIRECT_SCALE_BLOCK_ELEMENTS: usize = 2048;
+// L1-friendly working set (in complex elements) for scaling contiguous
+// RustFFT batches and packing adjacent strided lines in place.
+const IN_PLACE_BLOCK_ELEMENTS: usize = 2048;
 
 /// Lane jobs for one transform, and whether each lane runs a threaded FFTW plan.
 ///
@@ -228,7 +227,6 @@ where
         operation.is_forward(),
     ));
     let scale = scale_for::<T>(norm, operation.is_forward(), fft_len)?;
-    let per_job = lanes.div_ceil(jobs);
     let scratch_len = plan
         .as_ref()
         .map_or(0, |plan| plan.get_inplace_scratch_len());
@@ -258,7 +256,7 @@ where
             fft_len,
             scale,
             jobs,
-            per_job,
+            lanes.div_ceil(jobs),
             scratch_len,
             plan.as_deref(),
             #[cfg(feature = "fftw")]
@@ -273,7 +271,24 @@ where
         pointer: output.as_mut_ptr(),
         _borrow: PhantomData,
     };
-    let job_len = fft_len.checked_add(scratch_len).ok_or_else(|| {
+    // Adjacent strided lines share cache lines. Pack pairs when they fit in
+    // the same block and the existing cache-sized working-set bound. Keep
+    // at least one pair per job and never pack the whole grid.
+    let pair_plan = plan.as_deref().filter(|_| {
+        input.is_none()
+            && scale == T::one()
+            && stride.is_multiple_of(2)
+            && fft_len <= IN_PLACE_BLOCK_ELEMENTS / 2
+            && lanes > 2
+            && lanes / 2 >= jobs
+    });
+    let width = if pair_plan.is_some() { 2 } else { 1 };
+    // INVARIANT: width two is bounded above and divides both stride and lanes.
+    let lane_len = width * fft_len;
+    let groups = lanes / width;
+    let groups_per_block = stride / width;
+    let per_job = groups.div_ceil(jobs);
+    let job_len = lane_len.checked_add(scratch_len).ok_or_else(|| {
         tenferro_tensor::Error::invalid_argument("fft", "scratch length", "overflows usize")
     })?;
     let total_len = super::checked_mul("fft", "parallel scratch", jobs, job_len)?;
@@ -289,7 +304,7 @@ where
         )
     };
     let run = |job: usize, storage: &mut [MaybeUninit<Complex<T>>]| {
-        let (lane_storage, scratch_storage) = storage.split_at_mut(fft_len);
+        let (lane_storage, scratch_storage) = storage.split_at_mut(lane_len);
         scratch_storage.fill(MaybeUninit::new(Complex::zero()));
         // SAFETY: every vendor scratch element was initialized immediately above.
         let scratch = unsafe {
@@ -299,14 +314,46 @@ where
             )
         };
         let start = job * per_job;
-        let end = start.saturating_add(per_job).min(lanes);
+        let end = start.saturating_add(per_job).min(groups);
         if start >= end {
             return;
         }
-        // INVARIANT: nonzero lanes proves stride > 0. Advance within each
-        // checked block rather than divide every lane index by runtime stride.
-        let mut outer_index = start / stride;
-        let mut inner = start % stride;
+        // INVARIANT: nonzero lanes and the width check give at least one
+        // group per block. Job boundaries may fall inside a block.
+        let mut outer_index = start / groups_per_block;
+        let mut inner = (start % groups_per_block) * width;
+        if let Some(plan) = pair_plan {
+            for _ in start..end {
+                let base = outer_index * in_block + inner;
+                let offsets = (base..).step_by(stride);
+                let (a, b) = lane_storage.split_at_mut(fft_len);
+                for ((x, y), i) in a.iter_mut().zip(b).zip(offsets.clone()) {
+                    // SAFETY: the even stride keeps both lines in this block.
+                    // Jobs own disjoint pairs of initialized in-place C2C lines.
+                    unsafe {
+                        x.write(out.read_complex::<T>(i));
+                        y.write(out.read_complex::<T>(i + 1));
+                    }
+                }
+                // SAFETY: the gather filled both complete lines.
+                let lines = unsafe { lane_storage.assume_init_mut() };
+                plan.process_with_scratch(lines, scratch);
+                let (a, b) = lines.split_at(fft_len);
+                for ((&x, &y), i) in a.iter().zip(b).zip(offsets) {
+                    // SAFETY: scatter writes only the pair gathered above.
+                    unsafe {
+                        out.write(i, project(x));
+                        out.write(i + 1, project(y));
+                    }
+                }
+                inner += 2;
+                if inner == stride {
+                    inner = 0;
+                    outer_index += 1;
+                }
+            }
+            return;
+        }
         let mut input_base = outer_index * in_block + inner;
         let mut output_base = outer_index * out_block + inner;
         let copy_len = in_len.min(fft_len);
@@ -370,24 +417,22 @@ where
             if let Some(plan) = &fftw {
                 plan.complex(lane);
             }
-            // Fold the normalization into the scatter. This is the same single
-            // multiply per emitted value as the removed separate full-lane pass,
-            // so the numerical result is unchanged; `scale == 1` keeps the
-            // identity fast path free of arithmetic in the strided scatter.
-            for (value, offset) in lane
-                .iter()
-                .take(out_axis_len)
-                .zip((output_base..).step_by(stride))
-            {
-                let value = if scale == T::one() {
-                    *value
-                } else {
-                    *value * scale
-                };
-                // SAFETY: each lane owns indices base + k*stride, k<out_axis_len.
-                // Unique (outer_index,inner) pairs exactly tile checked output_len.
-                unsafe {
-                    out.write(offset, project(value));
+            // Dispatch before the scatter loop. Selecting per element can emit
+            // an unconditional complex multiply and a mask even for unit scale.
+            let values = &lane[..out_axis_len];
+            let offsets = (output_base..).step_by(stride);
+            let write = |offset, value| {
+                // SAFETY: each lane owns base + k*stride, k < out_axis_len.
+                // Unique (outer_index, inner) pairs tile the checked output.
+                unsafe { out.write(offset, project(value)) };
+            };
+            if scale == T::one() {
+                for (&value, offset) in values.iter().zip(offsets) {
+                    write(offset, value);
+                }
+            } else {
+                for (&value, offset) in values.iter().zip(offsets) {
+                    write(offset, value * scale);
                 }
             }
             inner += 1;
@@ -453,7 +498,7 @@ where
             if scale == T::one() {
                 plan.process_with_scratch(job_values, scratch);
             } else {
-                let block_len = (DIRECT_SCALE_BLOCK_ELEMENTS / fft_len).max(1) * fft_len;
+                let block_len = (IN_PLACE_BLOCK_ELEMENTS / fft_len).max(1) * fft_len;
                 for block in job_values.chunks_mut(block_len) {
                     plan.process_with_scratch(block, scratch);
                     for value in block.iter_mut() {

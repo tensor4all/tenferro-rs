@@ -623,10 +623,15 @@ fn contiguous_in_place_executes_directly_on_caller_lines_without_scratch_copies(
         );
     }
 
-    // Negative control: strided axis (stride == 2) MUST still run on pooled scratch,
-    // never directly on the caller's slice.
-    {
-        let shape = [2usize, 32, 8];
+    // Strided lines always use pooled scratch. Only eligible unscaled
+    // transforms may put two complete lines in each RustFFT call.
+    for (shape, norm, width) in [
+        ([2usize, 32, 8], FftNorm::Backward, 2),
+        ([3, 32, 8], FftNorm::Backward, 1),
+        ([2, 32, 8], FftNorm::Forward, 1),
+        ([2, 32, 1], FftNorm::Backward, 1),
+        ([4, 2048, 1], FftNorm::Backward, 1),
+    ] {
         let total: usize = shape.iter().product();
         let mut output: Vec<MaybeUninit<Complex32>> = (0..total)
             .map(|i| MaybeUninit::new(Complex32::new(i as f32, 0.0)))
@@ -638,10 +643,10 @@ fn contiguous_in_place_executes_directly_on_caller_lines_without_scratch_copies(
                 None,
                 &shape,
                 1,
-                32,
-                32,
+                shape[1],
+                shape[1],
                 FftOperation::C2cForward,
-                FftNorm::Backward,
+                norm,
                 &mut plans,
                 &mut buffers,
                 &mut output,
@@ -651,11 +656,11 @@ fn contiguous_in_place_executes_directly_on_caller_lines_without_scratch_copies(
             .unwrap();
         }
         let calls = plans.take_calls();
-        assert_eq!(calls.len(), 16, "strided control should execute 16 lanes");
+        assert_eq!(calls.len() * width * shape[1], total, "{shape:?}, {norm:?}");
         let start = output.as_ptr() as usize;
         let end = start + total * std::mem::size_of::<Complex32>();
         for (ptr, len) in calls {
-            assert_eq!(len, 32);
+            assert_eq!(len, width * shape[1], "{shape:?}, {norm:?}");
             assert!(
                 ptr < start || ptr >= end,
                 "strided negative control unexpectedly executed inside caller buffer"
