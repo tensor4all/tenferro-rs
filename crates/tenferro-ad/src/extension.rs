@@ -1,12 +1,15 @@
 //! Eager AD support for out-of-tree extension primitives.
 
+use std::num::NonZeroUsize;
 use std::sync::Arc;
 
 use computegraph::GraphOperation;
+use lru::LruCache;
 use tenferro_ops::std_tensor_op::StdTensorOp;
 use tenferro_runtime::{
-    Error, ErrorPhase, ExtensionModule, InputSignature, PrepareCapability, PrepareError,
-    PreparedOperationExecutorHandle, Result, RuntimeConfigError,
+    EngineId, Error, ErrorPhase, ExecutionContextIdentity, ExtensionModule, InputSignature,
+    PrepareCapability, PrepareError, PreparedOperationExecutorHandle, Result, RuntimeConfigError,
+    RuntimeEpoch,
 };
 use tenferro_tensor::{Tensor, TensorRead, TensorValue};
 
@@ -131,6 +134,82 @@ pub fn adopt_untracked_eager_value(
     EagerTensor::new_untracked_value_result(ctx, value)
 }
 
+/// Bounded capacity of the per-[`EagerRuntime`] cache of prepared immediate
+/// extension executors.
+const IMMEDIATE_EXTENSION_CACHE_CAPACITY: usize = 256;
+
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub(crate) struct ImmediateExtensionCacheKey {
+    epoch: RuntimeEpoch,
+    engine_id: EngineId,
+    context_identity: ExecutionContextIdentity,
+    op: StdTensorOp,
+    signature: InputSignature,
+}
+
+/// Bounded LRU cache of prepared immediate extension executors owned by an
+/// [`EagerRuntime`].
+///
+/// Entries are keyed by the runtime's published [`RuntimeEpoch`], engine
+/// identity, op payload, and [`InputSignature`]. Any runtime reconfiguration
+/// advances the epoch so stale entries never match; [`EagerRuntime::clear_caches`]
+/// empties the cache explicitly.
+pub(crate) struct ImmediateExtensionCache {
+    entries: LruCache<ImmediateExtensionCacheKey, PreparedOperationExecutorHandle>,
+}
+
+impl Default for ImmediateExtensionCache {
+    fn default() -> Self {
+        let cap = NonZeroUsize::new(IMMEDIATE_EXTENSION_CACHE_CAPACITY).unwrap_or(NonZeroUsize::MIN);
+        Self {
+            entries: LruCache::new(cap),
+        }
+    }
+}
+
+impl ImmediateExtensionCache {
+    pub(crate) fn get(
+        &mut self,
+        key: &ImmediateExtensionCacheKey,
+    ) -> Option<PreparedOperationExecutorHandle> {
+        self.entries.get(key).cloned()
+    }
+
+    pub(crate) fn insert(
+        &mut self,
+        key: ImmediateExtensionCacheKey,
+        executor: PreparedOperationExecutorHandle,
+    ) {
+        self.entries.put(key, executor);
+    }
+
+    pub(crate) fn clear(&mut self) {
+        self.entries.clear();
+    }
+
+    pub(crate) fn len(&self) -> usize {
+        self.entries.len()
+    }
+}
+
+fn with_input_reads<R>(inputs: &[&EagerTensor], f: impl FnOnce(&[TensorRead<'_>]) -> R) -> R {
+    match inputs {
+        [a] => f(&[a.tensor_read()]),
+        [a, b] => f(&[a.tensor_read(), b.tensor_read()]),
+        [a, b, c] => f(&[a.tensor_read(), b.tensor_read(), c.tensor_read()]),
+        [a, b, c, d] => f(&[
+            a.tensor_read(),
+            b.tensor_read(),
+            c.tensor_read(),
+            d.tensor_read(),
+        ]),
+        _ => {
+            let reads: Vec<_> = inputs.iter().map(|tensor| tensor.tensor_read()).collect();
+            f(&reads)
+        }
+    }
+}
+
 /// Apply an extension op to eager tensors on `engine`, recording it for AD.
 ///
 /// # Errors
@@ -144,8 +223,26 @@ pub fn apply_eager(
     inputs: &[&EagerTensor],
 ) -> Result<Vec<EagerTensor>> {
     let ctx = validate_eager_extension_inputs(op.as_ref(), inputs)?;
-    ctx.with_eager_session(engine, |session| {
-        apply_eager_in_session(session, op, inputs)
+    let std_op = StdTensorOp::Extension(Arc::clone(&op));
+    with_input_reads(inputs, |input_reads| {
+        if let Some(executor) = cached_immediate_extension_executor(&ctx, engine, &std_op, input_reads)? {
+            // A cache hit at the current runtime epoch proves `engine` (both its
+            // id and concrete type) was already registered and validated against
+            // `ctx.runtime()` without taking another snapshot lock.
+            let outputs = execute_prepared_executor(engine, executor.as_ref(), input_reads)?;
+            return ctx.with_validated_eager_session(engine, |session| {
+                finish_eager_extension_outputs(
+                    Arc::clone(&ctx),
+                    std_op,
+                    inputs,
+                    outputs,
+                    session,
+                )
+            });
+        }
+        ctx.with_eager_session(engine, |session| {
+            apply_eager_in_session_validated(session, &ctx, op, std_op, inputs, input_reads)
+        })
     })
 }
 
@@ -159,12 +256,24 @@ fn apply_eager_in_session(
     let ctx = validate_eager_extension_inputs(op.as_ref(), inputs)?;
     ensure_session_runtime(session, &ctx)?;
     let std_op = StdTensorOp::Extension(Arc::clone(&op));
-    let input_reads: Vec<_> = inputs.iter().map(|tensor| tensor.tensor_read()).collect();
-    let outputs = match try_prepared_eager_extension(session, &std_op, &input_reads)? {
+    with_input_reads(inputs, |input_reads| {
+        apply_eager_in_session_validated(session, &ctx, op, std_op, inputs, input_reads)
+    })
+}
+
+fn apply_eager_in_session_validated(
+    session: &mut EagerSession<'_>,
+    ctx: &Arc<EagerRuntime>,
+    op: Arc<dyn ExtensionOp>,
+    std_op: StdTensorOp,
+    inputs: &[&EagerTensor],
+    input_reads: &[TensorRead<'_>],
+) -> Result<Vec<EagerTensor>> {
+    let outputs = match try_prepared_eager_extension(session, &std_op, input_reads)? {
         Some(outputs) => outputs,
-        None => ctx.exec_extension_outputs_read(session.engine(), &op, &input_reads)?,
+        None => ctx.exec_extension_outputs_read(session.engine(), &op, input_reads)?,
     };
-    finish_eager_extension_outputs(ctx, std_op, inputs, outputs, session)
+    finish_eager_extension_outputs(Arc::clone(ctx), std_op, inputs, outputs, session)
 }
 
 fn ensure_session_runtime(session: &EagerSession<'_>, ctx: &Arc<EagerRuntime>) -> Result<()> {
@@ -195,18 +304,53 @@ fn execute_prepared_executor(
     })
 }
 
+fn cached_immediate_extension_executor(
+    ctx: &EagerRuntime,
+    engine: &dyn ExecutionEngine,
+    op: &StdTensorOp,
+    input_reads: &[TensorRead<'_>],
+) -> Result<Option<PreparedOperationExecutorHandle>> {
+    let epoch = ctx.runtime().epoch().map_err(|source| {
+        Error::runtime_state_source("extension::apply_eager", ErrorPhase::Execution, source)
+    })?;
+    let engine_target = engine.target();
+    let signature = InputSignature::from_reads(input_reads).map_err(|source| {
+        Error::runtime_state_source("extension::apply_eager", ErrorPhase::Execution, source)
+    })?;
+    let key = ImmediateExtensionCacheKey {
+        epoch,
+        engine_id: engine_target.engine_id().clone(),
+        context_identity: engine_target.context_identity(),
+        op: op.clone(),
+        signature,
+    };
+    ctx.lookup_immediate_extension_executor(&key)
+}
+
 fn try_prepared_eager_extension(
     session: &mut EagerSession<'_>,
     op: &StdTensorOp,
     input_reads: &[TensorRead<'_>],
 ) -> Result<Option<Vec<Tensor>>> {
     let ctx = Arc::clone(session.runtime());
+    if let Some(executor) =
+        cached_immediate_extension_executor(&ctx, session.engine(), op, input_reads)?
+    {
+        return Ok(Some(execute_prepared_executor(
+            session.engine(),
+            executor.as_ref(),
+            input_reads,
+        )?));
+    }
     // An engine kind without an eager extension target falls back to the
     // compiled one-op program.
     let Ok(target) = ctx.eager_extension_target(session.engine()) else {
         return Ok(None);
     };
-    let Some(executor) = prepared_eager_extension_executor(&ctx, &target, op, input_reads)? else {
+    let context_identity = session.engine().target().context_identity();
+    let Some(executor) =
+        prepared_eager_extension_executor(&ctx, &target, context_identity, op, input_reads)?
+    else {
         return Ok(None);
     };
     Ok(Some(execute_prepared_executor(
@@ -219,6 +363,7 @@ fn try_prepared_eager_extension(
 fn prepared_eager_extension_executor(
     ctx: &EagerRuntime,
     target: &EagerExtensionTarget,
+    context_identity: ExecutionContextIdentity,
     op: &StdTensorOp,
     input_reads: &[TensorRead<'_>],
 ) -> Result<Option<PreparedOperationExecutorHandle>> {
@@ -234,7 +379,18 @@ fn prepared_eager_extension_executor(
     else {
         return Ok(None);
     };
-    Ok(plan.executor().cloned())
+    let Some(executor) = plan.executor().cloned() else {
+        return Ok(None);
+    };
+    let key = ImmediateExtensionCacheKey {
+        epoch: plan.operation().binding().epoch(),
+        engine_id: target.engine_id.clone(),
+        context_identity,
+        op: op.clone(),
+        signature,
+    };
+    ctx.insert_immediate_extension_executor(key, Arc::clone(&executor))?;
+    Ok(Some(executor))
 }
 
 /// Install `module` and apply `op` on `engine`.

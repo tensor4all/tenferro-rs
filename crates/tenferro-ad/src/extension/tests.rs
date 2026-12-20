@@ -110,6 +110,7 @@ struct BridgeEngine {
     engine_id: EngineId,
     borrowed_engine_capable: bool,
     unsupported_prepare: bool,
+    prepare_calls: Option<Arc<AtomicUsize>>,
 }
 
 impl ExtensionEngine for BridgeEngine {
@@ -129,6 +130,9 @@ impl ExtensionEngine for BridgeEngine {
         &self,
         request: ExtensionPrepareRequest<'_>,
     ) -> Result<PrepareCapability, PrepareError> {
+        if let Some(counter) = &self.prepare_calls {
+            counter.fetch_add(1, Ordering::SeqCst);
+        }
         if self.unsupported_prepare {
             return Ok(PrepareCapability::Unsupported(
                 UnsupportedReason::Operation {
@@ -217,6 +221,7 @@ struct BridgeModule {
     engine_id: Option<EngineId>,
     borrowed_engine_capable: bool,
     unsupported_prepare: bool,
+    prepare_calls: Option<Arc<AtomicUsize>>,
 }
 
 impl BridgeModule {
@@ -227,6 +232,7 @@ impl BridgeModule {
             engine_id: None,
             borrowed_engine_capable: true,
             unsupported_prepare: false,
+            prepare_calls: None,
         })
     }
 
@@ -237,6 +243,21 @@ impl BridgeModule {
             engine_id: Some(engine_id),
             borrowed_engine_capable: true,
             unsupported_prepare: false,
+            prepare_calls: None,
+        })
+    }
+
+    fn for_engine_counted(
+        engine_id: EngineId,
+        prepare_calls: Arc<AtomicUsize>,
+    ) -> Arc<dyn ExtensionModule> {
+        Arc::new(Self {
+            module_id: ExtensionModuleId::new("tenferro-tests.eager-extension-bridge.module")
+                .unwrap(),
+            engine_id: Some(engine_id),
+            borrowed_engine_capable: true,
+            unsupported_prepare: false,
+            prepare_calls: Some(prepare_calls),
         })
     }
 
@@ -247,6 +268,7 @@ impl BridgeModule {
             engine_id: Some(engine_id),
             borrowed_engine_capable: false,
             unsupported_prepare: false,
+            prepare_calls: None,
         })
     }
 
@@ -257,6 +279,7 @@ impl BridgeModule {
             engine_id: Some(engine_id),
             borrowed_engine_capable: true,
             unsupported_prepare: true,
+            prepare_calls: None,
         })
     }
 }
@@ -278,6 +301,7 @@ impl ExtensionModule for BridgeModule {
             engine_id: engine_id.clone(),
             borrowed_engine_capable: self.borrowed_engine_capable,
             unsupported_prepare: self.unsupported_prepare,
+            prepare_calls: self.prepare_calls.clone(),
         }))?;
         registrar.register_planning_config(
             engine_id.clone(),
@@ -1230,4 +1254,95 @@ fn record_entry_follows_tracking_capture_and_no_grad() {
     assert!(!captured.tracks_grad());
     assert!(captured.trace.is_some());
     assert_eq!(captured.value().unwrap().as_slice::<f64>().unwrap(), &[5.0]);
+}
+
+#[derive(Debug)]
+struct ExtraNoopModule(ExtensionModuleId);
+
+impl ExtensionModule for ExtraNoopModule {
+    fn module_id(&self) -> &ExtensionModuleId {
+        &self.0
+    }
+
+    fn configure(
+        &self,
+        _registrar: &mut ExtensionModuleRegistrar<'_>,
+    ) -> Result<(), ExtensionModuleError> {
+        Ok(())
+    }
+}
+
+#[test]
+fn immediate_extension_cache_reuses_prepared_executor_and_invalidates() {
+    let ctx = EagerRuntime::new().unwrap();
+    let engine_id = tenferro_cpu::runtime_engine_id().unwrap();
+    let prepare_calls = Arc::new(AtomicUsize::new(0));
+    ctx.install_extension_module(BridgeModule::for_engine_counted(
+        engine_id.clone(),
+        Arc::clone(&prepare_calls),
+    ))
+    .unwrap();
+
+    let mut engine = tenferro_cpu::CpuEngine::serial();
+    let op: Arc<dyn ExtensionOp> = Arc::new(BridgeProbe::one());
+    let x1 = ctx
+        .constant_from(Tensor::from_vec_col_major(vec![2], vec![1.0_f64, 2.0]).unwrap())
+        .unwrap();
+    let x1_same_sig = ctx
+        .constant_from(Tensor::from_vec_col_major(vec![2], vec![3.0_f64, 4.0]).unwrap())
+        .unwrap();
+    let x2_diff_shape = ctx
+        .constant_from(Tensor::from_vec_col_major(vec![3], vec![1.0_f64, 2.0, 3.0]).unwrap())
+        .unwrap();
+
+    // First call prepares once; warm calls with the same signature reuse the cached executor.
+    let y1 = super::apply_eager(&mut engine, Arc::clone(&op), &[&x1]).unwrap();
+    assert_eq!(
+        y1[0].value().unwrap().as_slice::<f64>().unwrap(),
+        &[1.0, 2.0]
+    );
+    assert_eq!(prepare_calls.load(Ordering::SeqCst), 1);
+
+    for _ in 0..4 {
+        let y = super::apply_eager(&mut engine, Arc::clone(&op), &[&x1_same_sig]).unwrap();
+        assert_eq!(
+            y[0].value().unwrap().as_slice::<f64>().unwrap(),
+            &[3.0, 4.0]
+        );
+    }
+    assert_eq!(
+        prepare_calls.load(Ordering::SeqCst),
+        1,
+        "warm apply_eager calls must reuse the cached prepared executor"
+    );
+
+    // A different input shape misses and prepares once for the new signature.
+    let y2 = super::apply_eager(&mut engine, Arc::clone(&op), &[&x2_diff_shape]).unwrap();
+    assert_eq!(
+        y2[0].value().unwrap().as_slice::<f64>().unwrap(),
+        &[1.0, 2.0, 3.0]
+    );
+    assert_eq!(prepare_calls.load(Ordering::SeqCst), 2);
+    let _ = super::apply_eager(&mut engine, Arc::clone(&op), &[&x2_diff_shape]).unwrap();
+    assert_eq!(prepare_calls.load(Ordering::SeqCst), 2);
+
+    // clear_caches empties the immediate extension cache.
+    ctx.clear_caches().unwrap();
+    let _ = super::apply_eager(&mut engine, Arc::clone(&op), &[&x1]).unwrap();
+    assert_eq!(prepare_calls.load(Ordering::SeqCst), 3);
+
+    // Runtime reconfiguration advances the epoch, so old cached entries do not match.
+    ctx.install_extension_module(Arc::new(ExtraNoopModule(
+        ExtensionModuleId::new("tenferro-tests.epoch-bump.module").unwrap(),
+    )))
+    .unwrap();
+    let _ = super::apply_eager(&mut engine, Arc::clone(&op), &[&x1]).unwrap();
+    assert_eq!(prepare_calls.load(Ordering::SeqCst), 4);
+    let _ = super::apply_eager(&mut engine, Arc::clone(&op), &[&x1]).unwrap();
+    assert_eq!(prepare_calls.load(Ordering::SeqCst), 4);
+
+    // A foreign engine type sharing the same EngineId must not hit the cache.
+    let mut wrong_engine = crate::eager_backend::tests::ForeignEngine::new(engine_id);
+    let error = super::apply_eager(&mut wrong_engine, Arc::clone(&op), &[&x1]).unwrap_err();
+    assert!(matches!(error, Error::Unsupported { .. }), "{error:?}");
 }

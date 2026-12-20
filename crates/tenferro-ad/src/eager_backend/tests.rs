@@ -17,8 +17,20 @@ type TensorResult<T> = tenferro_tensor::Result<T>;
 
 /// An execution engine of a kind the eager runtime does not know.
 #[derive(Debug)]
-struct ForeignEngine {
+pub(crate) struct ForeignEngine {
     target: EngineTarget,
+}
+
+impl ForeignEngine {
+    pub(crate) fn new(engine_id: EngineId) -> Self {
+        Self {
+            target: EngineTarget::new(
+                engine_id,
+                ExecutionContextIdentity::of::<Self>(),
+                None,
+            ),
+        }
+    }
 }
 
 impl ExecutionEngine for ForeignEngine {
