@@ -72,18 +72,21 @@ fn node_id(t: &EagerTensor) -> usize {
 /// Whole-journal fallback counters at one point of a test.
 struct RouteBaseline {
     replays: usize,
+    ad_transform_hits: u64,
     ad_transform_misses: u64,
 }
 
 fn route_baseline(ctx: &Arc<EagerRuntime>) -> RouteBaseline {
     RouteBaseline {
         replays: ctx.semantic_replay_count(),
+        ad_transform_hits: ctx.cache_stats().unwrap().ad_transforms.hits,
         ad_transform_misses: ctx.cache_stats().unwrap().ad_transforms.misses,
     }
 }
 
-/// Whole-journal fallback did not run since `before`: no replay, no fresh AD
-/// transform and no prepared whole-program derivative.
+/// Whole-journal fallback did not run since `before`: no replay, no AD
+/// transform lookup (neither a hit nor a miss) and no prepared whole-program
+/// derivative.
 fn assert_per_node_route(ctx: &Arc<EagerRuntime>, before: &RouteBaseline, label: &str) {
     assert_eq!(
         ctx.semantic_replay_count(),
@@ -92,8 +95,9 @@ fn assert_per_node_route(ctx: &Arc<EagerRuntime>, before: &RouteBaseline, label:
     );
     let stats = ctx.cache_stats().unwrap();
     assert_eq!(
-        stats.ad_transforms.misses, before.ad_transform_misses,
-        "{label}: zero fresh whole-journal AD transforms"
+        (stats.ad_transforms.hits, stats.ad_transforms.misses),
+        (before.ad_transform_hits, before.ad_transform_misses),
+        "{label}: zero whole-journal AD transform lookups"
     );
     assert_eq!(
         stats.prepared_derivatives.entries, 0,
