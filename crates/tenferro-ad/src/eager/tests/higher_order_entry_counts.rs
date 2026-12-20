@@ -67,15 +67,15 @@ impl Counts {
         let stats = ctx.cache_stats().unwrap();
         Self {
             whole_journal_replays: ctx.semantic_replay_count(),
-            ad_transform_misses: stats.ad_transforms.misses as u64,
-            prepared_derivative_misses: stats.prepared_derivatives.misses as u64,
-            variant_fragment_misses: stats.variant_fragments.misses as u64,
+            ad_transform_misses: stats.ad_transforms.misses,
+            prepared_derivative_misses: stats.prepared_derivatives.misses,
+            variant_fragment_misses: stats.variant_fragments.misses,
             runtime_preparations: ctx
                 .runtime
                 .cache_stats()
                 .unwrap()
                 .prepared_plans
-                .preparations as u64,
+                .preparations,
             lowerings: tenferro_runtime::prepare_lowering_count(),
             optimizer_runs: tenferro_runtime::prepare_optimizer_run_count(),
             frozen_compiles: tenferro_runtime::frozen_program_compile_count(),
