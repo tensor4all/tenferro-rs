@@ -798,6 +798,10 @@ pub struct EagerRuntime {
     /// and concrete bound input metadata. Avoids re-running freeze+AD
     /// transform+compile_frozen on warm structure hits.
     prepared_derivative_cache: Mutex<PreparedDerivativeCache>,
+    /// Prepared immediate extension executors keyed by runtime epoch, engine
+    /// identity, op payload, and input signature. Cleared by `clear_caches`
+    /// and automatically bypassed when `runtime.epoch()` advances.
+    immediate_extension_cache: Mutex<crate::extension::ImmediateExtensionCache>,
     variant_table: variants::VariantTable,
     /// Test-only count of semantic replays performed for this runtime.
     #[cfg(test)]
@@ -3563,6 +3567,14 @@ impl fmt::Debug for EagerRuntime {
                 debug.field("prepared_derivative_cache_stats", &"<locked>");
             }
         }
+        match self.immediate_extension_cache.try_lock() {
+            Ok(cache) => {
+                debug.field("immediate_extension_cache_len", &cache.len());
+            }
+            Err(_) => {
+                debug.field("immediate_extension_cache_len", &"<locked>");
+            }
+        }
         debug.finish_non_exhaustive()
     }
 }
@@ -3586,6 +3598,34 @@ impl EagerRuntime {
                 "lock poisoned",
             )
         })
+    }
+
+    fn lock_immediate_extension_cache(
+        &self,
+    ) -> Result<MutexGuard<'_, crate::extension::ImmediateExtensionCache>> {
+        self.immediate_extension_cache.lock().map_err(|_| {
+            Error::runtime_state(
+                "immediate_extension_cache",
+                ErrorPhase::Execution,
+                "lock poisoned",
+            )
+        })
+    }
+
+    pub(crate) fn lookup_immediate_extension_executor(
+        &self,
+        key: &crate::extension::ImmediateExtensionCacheKey,
+    ) -> Result<Option<tenferro_runtime::PreparedOperationExecutorHandle>> {
+        Ok(self.lock_immediate_extension_cache()?.get(key))
+    }
+
+    pub(crate) fn insert_immediate_extension_executor(
+        &self,
+        key: crate::extension::ImmediateExtensionCacheKey,
+        executor: tenferro_runtime::PreparedOperationExecutorHandle,
+    ) -> Result<()> {
+        self.lock_immediate_extension_cache()?.insert(key, executor);
+        Ok(())
     }
 
     /// Take the one AD registry lock.
@@ -3620,6 +3660,9 @@ impl EagerRuntime {
             values: Mutex::new(ValueRegistry::default()),
             ad_transform_cache,
             prepared_derivative_cache: Mutex::new(PreparedDerivativeCache::default()),
+            immediate_extension_cache: Mutex::new(
+                crate::extension::ImmediateExtensionCache::default(),
+            ),
             variant_table: variants::VariantTable::default(),
             #[cfg(test)]
             semantic_replays: AtomicUsize::new(0),
@@ -3893,6 +3936,7 @@ impl EagerRuntime {
     pub fn clear_caches(&self) -> Result<()> {
         self.clear_ad_transform_caches()?;
         self.clear_prepared_derivative_cache()?;
+        self.lock_immediate_extension_cache()?.clear();
         self.variant_table.clear()?;
         Ok(())
     }
@@ -4091,6 +4135,16 @@ impl EagerRuntime {
         f: impl FnOnce(&mut EagerSession<'_>) -> std::result::Result<T, E>,
     ) -> std::result::Result<T, E> {
         self.ensure_engine(engine).map_err(E::from)?;
+        self.with_validated_eager_session(engine, f)
+    }
+
+    /// Run `f` inside an [`EagerSession`] when `engine` has already been
+    /// validated against this runtime at its current epoch.
+    pub(crate) fn with_validated_eager_session<T, E: From<Error>>(
+        self: &Arc<Self>,
+        engine: &mut dyn ExecutionEngine,
+        f: impl FnOnce(&mut EagerSession<'_>) -> std::result::Result<T, E>,
+    ) -> std::result::Result<T, E> {
         f(&mut EagerSession {
             runtime: self,
             engine,

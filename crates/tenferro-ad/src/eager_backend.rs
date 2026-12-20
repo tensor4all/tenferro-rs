@@ -556,4 +556,4 @@ impl TensorDeviceTransfer for RecordingEngine {
 }
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;
