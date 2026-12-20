@@ -3287,3 +3287,171 @@ fn jvp_per_variant_fragments_match_the_whole_journal_path_for_linalg_families() 
         }
     }
 }
+
+/// tenferro-rs#3235 item 3: a recorded derivative binds each saved output of a
+/// multi-output producer (`eigh` → values at index 0, vectors at index 1) to
+/// that producer's own output, so the derivative differentiates again on the
+/// per-node route without a whole-journal derivative.
+#[test]
+fn eigh_saved_outputs_keep_their_output_index_through_second_order() {
+    let ctx = ad_test_ctx();
+    let values = vec![2.0_f64, 0.5, 0.5, 1.0];
+    let direction = vec![0.3_f64, -0.1, -0.1, 0.2];
+    let weights = vec![1.0_f64, -0.5, 0.25, 2.0];
+    let make_input = |values: Vec<f64>| {
+        ctx.variable_from(Tensor::from_vec_col_major(vec![2, 2], values).unwrap())
+            .unwrap()
+    };
+    // vectors_only: sum(W .* U .* U) reads output 1 only (sign-gauge invariant);
+    // otherwise sum(lambda .* lambda) = trace(A^2) reads output 0 only.
+    let loss_of = |input: &EagerTensor, vectors_only: bool| {
+        let weights = ctx
+            .constant_from(Tensor::from_vec_col_major(vec![2, 2], weights.clone()).unwrap())
+            .unwrap();
+        ctx.with_eager_session(&mut tenferro_cpu::CpuEngine::serial(), |s| {
+            let Eigh {
+                values: lambda,
+                vectors: u,
+            } = s.eigh(input)?;
+            if vectors_only {
+                let u2 = s.mul(&u, &u)?;
+                let weighted = s.mul(&u2, &weights)?;
+                s.reduce_sum(&weighted, None)
+            } else {
+                let l2 = s.mul(&lambda, &lambda)?;
+                s.reduce_sum(&l2, None)
+            }
+        })
+        .unwrap()
+    };
+    let gradient_of = |input: &EagerTensor, vectors_only: bool| {
+        let loss = loss_of(input, vectors_only);
+        ctx.with_eager_session(&mut tenferro_cpu::CpuEngine::serial(), |s| {
+            s.grad(&loss, input)
+        })
+        .unwrap()
+        .value()
+        .unwrap()
+        .as_slice::<f64>()
+        .unwrap()
+        .to_vec()
+    };
+    let tangent = ctx
+        .constant_from(Tensor::from_vec_col_major(vec![2, 2], direction.clone()).unwrap())
+        .unwrap();
+
+    for vectors_only in [false, true] {
+        let a = make_input(values.clone());
+        let loss = loss_of(&a, vectors_only);
+        // Whole-journal JVP/VJP derives a fresh AD transform even when it does
+        // not populate `prepared_derivatives`, so both caches are checked.
+        let before = ctx.cache_stats().unwrap();
+        let (hvp, hvp_rev) = ctx
+            .with_eager_session(&mut tenferro_cpu::CpuEngine::serial(), |s| {
+                let gradient = s.grad(&loss, &a)?;
+                let hvp = s.jvp(&gradient, &a, &tangent)?;
+                // Reverse over reverse: d/dA <grad, D>.
+                let gd = s.mul(&gradient, &tangent)?;
+                let gd = s.reduce_sum(&gd, None)?;
+                let hvp_rev = s.grad(&gd, &a)?;
+                Ok::<_, tenferro_ad::Error>((hvp, hvp_rev))
+            })
+            .unwrap();
+        let after = ctx.cache_stats().unwrap();
+        assert_eq!(
+            after.prepared_derivatives.entries, 0,
+            "vectors_only={vectors_only}: second order stays on the per-node route"
+        );
+        assert_eq!(
+            (after.ad_transforms.misses, after.ad_transforms.entries),
+            (before.ad_transforms.misses, before.ad_transforms.entries),
+            "vectors_only={vectors_only}: no whole-journal AD transform at second order"
+        );
+        assert!(
+            after.variant_fragments.hits + after.variant_fragments.misses
+                > before.variant_fragments.hits + before.variant_fragments.misses,
+            "vectors_only={vectors_only}: the per-node variant table served second order"
+        );
+        let plus = gradient_of(
+            &make_input(
+                values
+                    .iter()
+                    .zip(&direction)
+                    .map(|(x, d)| x + 1e-5 * d)
+                    .collect(),
+            ),
+            vectors_only,
+        );
+        let minus = gradient_of(
+            &make_input(
+                values
+                    .iter()
+                    .zip(&direction)
+                    .map(|(x, d)| x - 1e-5 * d)
+                    .collect(),
+            ),
+            vectors_only,
+        );
+        let expected: Vec<f64> = plus
+            .iter()
+            .zip(&minus)
+            .map(|(p, m)| (p - m) / 2e-5)
+            .collect();
+        // Reverse oracle: d/dA_k <grad(A), D>, one central difference per entry
+        // (the Jacobian of eigh's gradient need not be symmetric).
+        let expected_rev: Vec<f64> = (0..values.len())
+            .map(|k| {
+                let at = |sign: f64| {
+                    let mut shifted = values.clone();
+                    shifted[k] += sign * 1e-5;
+                    gradient_of(&make_input(shifted), vectors_only)
+                        .iter()
+                        .zip(&direction)
+                        .map(|(g, d)| g * d)
+                        .sum::<f64>()
+                };
+                (at(1.0) - at(-1.0)) / 2e-5
+            })
+            .collect();
+        // The finite-difference oracles above ran further recorded `grad`
+        // calls on the same runtime; none of them may fall back either. A
+        // whole-journal VJP or JVP looks up the AD-transform cache (a hit or a
+        // miss) whether or not it fills `prepared_derivatives`.
+        let after_oracles = ctx.cache_stats().unwrap();
+        assert_eq!(
+            after_oracles.prepared_derivatives.entries, 0,
+            "vectors_only={vectors_only}: oracle gradients stay on the per-node route"
+        );
+        assert_eq!(
+            (
+                after_oracles.ad_transforms.hits,
+                after_oracles.ad_transforms.misses,
+                after_oracles.ad_transforms.entries,
+            ),
+            (
+                before.ad_transforms.hits,
+                before.ad_transforms.misses,
+                before.ad_transforms.entries,
+            ),
+            "vectors_only={vectors_only}: no whole-journal AD transform through the oracles"
+        );
+        let mut checks = vec![("forward", &hvp, &expected)];
+        // Reverse over reverse through the vectors output disagrees with finite
+        // differences on the whole-journal route before #3262 and on the
+        // per-node route alike, so it is a property of eigh's rules and not of
+        // saved-value provenance; it is tracked separately from #3235 item 3.
+        if !vectors_only {
+            checks.push(("reverse", &hvp_rev, &expected_rev));
+        }
+        for (label, t, expected) in checks {
+            let got = t.value().unwrap().as_slice::<f64>().unwrap().to_vec();
+            assert_eq!(got.len(), expected.len());
+            for (actual, expected) in got.iter().zip(expected) {
+                assert!(
+                    (actual - expected).abs() < 1e-6,
+                    "vectors_only={vectors_only} {label}: {actual} != {expected}"
+                );
+            }
+        }
+    }
+}

@@ -227,6 +227,22 @@ elementwise chain below is therefore expected to be slower than the current warm
 - Composable derivatives are the functional `grad` / `vjp` / `jvp`. While grad mode is enabled they return
   tracked results: they execute the variant's derived **semantic** graph op by op and record each op, so the
   result is differentiable with the ordinary rules. The optimized program is used only when nothing records.
+- The recorded derivative is wired into the primal graph, not copied from it (#3235 item 3):
+  - A saved primal value, such as the output of `exp(x)`, is bound to its **producer's** semantic value: the
+    same node and the same output index. For a multi-output producer such as `eigh`, the values output and
+    the vectors output stay distinct. No new constant leaf stands in for a saved value.
+  - A subgraph that several primal consumers share stays **one node** in the derivative. Node identity is the
+    shared `Arc` of the semantic node; the recorded walk never clones a primal node.
+  - Leaves other than `wrt` stay dependencies of the result, so `grad(grad(x*z, x), z) = 1`.
+  - Each reverse **fan-in** is an ordinary recorded `Add` of the earlier sum and the new contribution, in walk
+    order. Two contributions (as in `x*x`) give one `Add`, three give two.
+  - Functional calls never write leaf gradient slots. Only `backward` / `backward_with` accumulate, also when
+    their output is a recorded derivative.
+  - `eager/tests/saved_value_provenance.rs` and the `eigh` second-order case in `tenferro-linalg`'s eager tests
+    pin these properties on the per-node route and fail if any derivative call falls back to the whole
+    journal. The graph structure is asserted directly; the output index of a multi-output producer is
+    checked only numerically (the `eigh` case against central differences), because `output_index` is
+    crate-private.
 - `backward()` never records (D1).
 - There is no `create_graph` option.
 
