@@ -42,7 +42,7 @@ runtime = ["dep:mpi", "mpi/mpi-native-sys-backend"]
 engine = []
 
 [dependencies]
-tenferro-tensor = { path = "../tenferro-tensor", version = "0.15.0", default-features = false }
+tenferro-tensor = { path = "../tenferro-tensor", version = "0.15.1", default-features = false }
 thiserror = "2"
 # The rsmpi-rt package keeps its library target as `mpi`, so the
 # dependency is aliased back to `mpi` and the adapter's `use mpi::...` paths and
