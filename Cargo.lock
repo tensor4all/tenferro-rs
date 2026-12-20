@@ -1873,13 +1873,14 @@ dependencies = [
 
 [[package]]
 name = "t4a-private-gemm-x86"
-version = "0.1.33"
+version = "0.1.34"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "e39b5949b98d1970156baadea3b9c58413969c0809c32fe6d55b48a8eb7c5ec0"
+checksum = "300be738b4dfa4c6ea8dabe2701c37c11f73e3f53c0eebf6888ef11912e8164b"
 dependencies = [
  "crossbeam",
  "defer",
  "interpol",
+ "libc",
  "num_cpus",
  "raw-cpuid",
  "rayon",
