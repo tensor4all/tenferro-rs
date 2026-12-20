@@ -160,7 +160,8 @@ pub(crate) struct ImmediateExtensionCache {
 
 impl Default for ImmediateExtensionCache {
     fn default() -> Self {
-        let cap = NonZeroUsize::new(IMMEDIATE_EXTENSION_CACHE_CAPACITY).unwrap_or(NonZeroUsize::MIN);
+        let cap =
+            NonZeroUsize::new(IMMEDIATE_EXTENSION_CACHE_CAPACITY).unwrap_or(NonZeroUsize::MIN);
         Self {
             entries: LruCache::new(cap),
         }
@@ -225,19 +226,15 @@ pub fn apply_eager(
     let ctx = validate_eager_extension_inputs(op.as_ref(), inputs)?;
     let std_op = StdTensorOp::Extension(Arc::clone(&op));
     with_input_reads(inputs, |input_reads| {
-        if let Some(executor) = cached_immediate_extension_executor(&ctx, engine, &std_op, input_reads)? {
+        if let Some(executor) =
+            cached_immediate_extension_executor(&ctx, engine, &std_op, input_reads)?
+        {
             // A cache hit at the current runtime epoch proves `engine` (both its
             // id and concrete type) was already registered and validated against
             // `ctx.runtime()` without taking another snapshot lock.
             let outputs = execute_prepared_executor(engine, executor.as_ref(), input_reads)?;
             return ctx.with_validated_eager_session(engine, |session| {
-                finish_eager_extension_outputs(
-                    Arc::clone(&ctx),
-                    std_op,
-                    inputs,
-                    outputs,
-                    session,
-                )
+                finish_eager_extension_outputs(Arc::clone(&ctx), std_op, inputs, outputs, session)
             });
         }
         ctx.with_eager_session(engine, |session| {

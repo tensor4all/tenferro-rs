@@ -24,11 +24,7 @@ pub(crate) struct ForeignEngine {
 impl ForeignEngine {
     pub(crate) fn new(engine_id: EngineId) -> Self {
         Self {
-            target: EngineTarget::new(
-                engine_id,
-                ExecutionContextIdentity::of::<Self>(),
-                None,
-            ),
+            target: EngineTarget::new(engine_id, ExecutionContextIdentity::of::<Self>(), None),
         }
     }
 }
