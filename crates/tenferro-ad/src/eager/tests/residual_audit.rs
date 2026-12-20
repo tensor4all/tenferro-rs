@@ -2,15 +2,27 @@
 //! eager VJP derives, what the derived program reads must equal what the
 //! residual mask declares.
 
+use std::any::Any;
 use std::collections::BTreeSet;
+use std::hash::Hasher;
+use std::sync::Arc;
 
 use tenferro_core_ops::all_primitive_descriptors;
 use tenferro_ops::dim_expr::DimExpr;
 use tenferro_ops::std_tensor_op::StdTensorOp;
-use tenferro_runtime::program::{CoreSemanticOp, SemanticOpRef};
+use tenferro_runtime::extension::{
+    ExtensionAliasDeclaration, ExtensionEffectDeclaration, ExtensionShapeContext,
+};
+use tenferro_runtime::program::{CoreSemanticOp, SemanticOpRef, SemanticProgramBuilder};
 use tenferro_tensor::DType;
 
+use crate::eager::residual_audit::ResidualAudit;
 use crate::eager::variants::{derive_jvp, derive_vjp};
+use crate::extension::ExtensionOp;
+use crate::semantic_extension::{
+    AdValue, ResidualSpec, SemanticAdError, SemanticAdRuleRole, SemanticExtensionRuleSet,
+    SemanticPrimalVjpRequest, SemanticPrimalVjpRule,
+};
 use crate::EagerRuntime;
 
 struct Case {
@@ -504,6 +516,146 @@ fn analytic_unary_jvp_does_not_emit_a_second_primal_operation() {
             .count();
         assert_eq!(emitted, 1, "{op:?}: emitted {emitted} primal operations");
     }
+}
+
+const SPECIAL_FAMILY: &str = "tenferro-tests.special.v1";
+
+/// One payload of a single extension family, like `tenferro-special`'s
+/// `Lgamma`/`Digamma` pair: same family id, different operation.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum SpecialOp {
+    Lgamma,
+    Digamma,
+}
+
+impl ExtensionOp for SpecialOp {
+    fn family_id(&self) -> &'static str {
+        SPECIAL_FAMILY
+    }
+
+    fn payload_hash(&self, hasher: &mut dyn Hasher) {
+        hasher.write_u8(match self {
+            Self::Lgamma => 0,
+            Self::Digamma => 1,
+        });
+    }
+
+    fn payload_eq(&self, other: &dyn ExtensionOp) -> bool {
+        other.as_any().downcast_ref::<Self>() == Some(self)
+    }
+
+    fn clone_arc(&self) -> Arc<dyn ExtensionOp> {
+        Arc::new(*self)
+    }
+
+    fn as_any(&self) -> &dyn Any {
+        self
+    }
+
+    fn input_count(&self) -> usize {
+        1
+    }
+
+    fn output_count(&self) -> usize {
+        1
+    }
+
+    fn semantic_effects(&self) -> ExtensionEffectDeclaration<'_> {
+        ExtensionEffectDeclaration::Declared(&[])
+    }
+
+    fn semantic_aliases(&self) -> ExtensionAliasDeclaration<'_> {
+        ExtensionAliasDeclaration::AllFresh
+    }
+
+    fn infer_output_meta(
+        &self,
+        ctx: &mut ExtensionShapeContext<'_>,
+    ) -> tenferro_tensor::Result<Vec<(DType, Vec<tenferro_ops::SymDim>)>> {
+        Ok(vec![(ctx.input_dtype(0)?, ctx.input_shape(0)?.to_vec())])
+    }
+}
+
+#[derive(Debug)]
+struct SpecialVjpRule;
+
+impl SemanticPrimalVjpRule for SpecialVjpRule {
+    fn family_id(&self) -> &'static str {
+        SPECIAL_FAMILY
+    }
+
+    fn residual_mask(&self) -> ResidualSpec {
+        ResidualSpec::input(0)
+    }
+
+    fn primal_vjp(
+        &self,
+        request: SemanticPrimalVjpRequest<'_>,
+        builder: &mut SemanticProgramBuilder,
+    ) -> Result<Box<[AdValue]>, SemanticAdError> {
+        let op = request
+            .op()
+            .as_any()
+            .downcast_ref::<SpecialOp>()
+            .copied()
+            .ok_or_else(|| SemanticAdError::Unsupported {
+                family_id: SPECIAL_FAMILY,
+                role: SemanticAdRuleRole::PrimalVjp,
+                message: "unexpected special payload".into(),
+            })?;
+        if op != SpecialOp::Lgamma {
+            return Err(SemanticAdError::Unsupported {
+                family_id: SPECIAL_FAMILY,
+                role: SemanticAdRuleRole::PrimalVjp,
+                message: "test rule only differentiates Lgamma".into(),
+            });
+        }
+        if !request.active_inputs()[0] {
+            return Ok(vec![AdValue::Absent].into_boxed_slice());
+        }
+        let AdValue::Value(cotangent) = request.cotangent_outputs()[0] else {
+            return Ok(vec![AdValue::Absent].into_boxed_slice());
+        };
+        let x = request.primal_input_value(0)?;
+        let gradient = builder.add_extension(Arc::new(SpecialOp::Digamma), &[x])?[0];
+        let dx = builder.add_op(CoreSemanticOp::Mul, &[cotangent, gradient])?[0];
+        Ok(vec![AdValue::Value(dx)].into_boxed_slice())
+    }
+}
+
+/// `Digamma(x)` is not a recomputed `Lgamma(x)`: the audit matches extension
+/// operations by payload, not only by family id. The `Lgamma` VJP emits
+/// `Digamma(x) * cotangent` over the declared input, so its audit is sound and
+/// leaves nothing undeclared or unread.
+#[test]
+fn extension_payload_identity_distinguishes_lgamma_from_digamma() {
+    let rules = SemanticExtensionRuleSet::new()
+        .with_primal_vjp(Arc::new(SpecialVjpRule))
+        .unwrap();
+    let ad = crate::AdContext::builder()
+        .with_semantic_extension_rules(rules)
+        .unwrap()
+        .build()
+        .unwrap();
+    let ctx = EagerRuntime::with_ad_context(&ad).unwrap();
+    let sigs = [(DType::F64, 1)];
+    let shapes: Option<Box<[Box<[usize]>]>> = Some(vec![vec![3usize].into()].into());
+    let op = StdTensorOp::Extension(Arc::new(SpecialOp::Lgamma));
+    let (derivative, _, audit) = derive_vjp(&ctx, &op, &sigs, &shapes, 1, 1, &[])
+        .unwrap_or_else(|e| panic!("Lgamma VJP derivation failed: {e}"));
+    assert_eq!(
+        audit,
+        ResidualAudit::default(),
+        "Lgamma VJP audit: {audit:?}"
+    );
+    let emitted_digamma = derivative.frozen().program.operations().any(|operation| {
+        matches!(
+            operation.op(),
+            SemanticOpRef::Extension(op)
+                if op.as_any().downcast_ref::<SpecialOp>() == Some(&SpecialOp::Digamma)
+        )
+    });
+    assert!(emitted_digamma, "the Lgamma VJP must emit Digamma");
 }
 
 /// Each recorded operation node carries the concrete dtype and shape of its
