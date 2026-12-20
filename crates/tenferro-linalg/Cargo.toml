@@ -138,6 +138,10 @@ name = "integration"
 path = "tests/integration.rs"
 
 [[test]]
+name = "reduced_dtype_features"
+path = "tests/reduced_dtype_features.rs"
+
+[[test]]
 name = "rocm_contract"
 path = "tests/rocm_contract.rs"
 required-features = ["rocm"]

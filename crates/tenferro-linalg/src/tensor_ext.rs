@@ -1260,27 +1260,19 @@ fn abs_sum_or_fallback<T>(
 /// `ord = 2` (largest singular value) and `ord = -2` (smallest singular value)
 /// need an SVD; every other order is an elementwise reduction of `|input|`.
 ///
-/// On CPU, `ord = ±2` takes the borrowed route below: a compact column-major
-/// host matrix whose axes already lead is handed to `svd` in place, with no
-/// copy (#2636).
+/// For `ord = ±2`, compact column-major host inputs whose axes already lead are
+/// borrowed in place (#2636). For `ord = 2` on a nonempty CPU matrix, SVD
+/// computes only singular values. A numerical failure retries with the SVD
+/// that also computes singular vectors, which is the route for `ord = -2`,
+/// empty inputs, and other backends. Compiled-out CPU dtypes go through `svd`
+/// to keep its unsupported-operation error.
 ///
-/// On CUDA, `ord = ±2` is **not** taken by that borrow — the host borrow of
-/// #2636 item 1 was implemented for the host path only and left unimplemented
-/// for device tensors (owner decision 2026-12-15: document it, do not implement
-/// it). The current behaviour there is a staging copy, not a host computation:
-/// a device input falls into the `move_axes_to_front` branch, whose identity
-/// case is `CudaEngine::to_contiguous_read` → `copy_to_fresh`, i.e. one
-/// device-to-device copy into a fresh compact device tensor, and the SVD then
-/// runs on the device through cuSOLVER, followed by a device reduction. The
-/// matrix and its singular values stay on the device and there is no CPU
-/// numerical fallback; only cuSOLVER's `info` status word is read back, to check
-/// the factorization. That staging copy is separate from the work copy the SVD
-/// provider makes for the solver's destructive storage. For leading axes,
-/// keeping the staging call is also what keeps the CPU-engine refusal unchanged:
-/// a device tensor passed to `CpuEngine` is still reported against
-/// `to_contiguous_read`, not `svd` (non-leading axes reach `transpose_read`
-/// instead). A borrowed route that the engine can take without that refusal is
-/// what the remaining work of #2636 item 1 is about.
+/// CUDA inputs go through `move_axes_to_front` (#2636 item 1). With leading
+/// axes, `to_contiguous_read` makes a device-to-device staging copy before the
+/// separate cuSOLVER work copy. SVD and reduction run on the device. Only the
+/// solver's `info` status is read back. If such an input is passed to a CPU
+/// engine, the staging call reports the refusal against `to_contiguous_read`
+/// for leading axes or `transpose_read` for other axes.
 fn matrix_norm<B: LinalgBackend + ?Sized>(
     input: TensorRead<'_>,
     axes: &[usize],
@@ -1289,11 +1281,8 @@ fn matrix_norm<B: LinalgBackend + ?Sized>(
 ) -> tenferro_tensor::Result<Tensor> {
     let identity_axes = axes.iter().enumerate().all(|(index, &axis)| index == axis);
     if matches!(ord, Some(2.0) | Some(-2.0)) {
-        // `svd` takes `&Tensor`. A compact owned host tensor whose axes already lead is
-        // the matrix itself, as in the eager and traced composites, so it is borrowed
-        // instead of copied (#2636). Device tensors keep the staging call; see the
-        // function doc for the CUDA route that remains, and why the call also keeps
-        // the CPU-engine refusal of a device tensor unchanged.
+        // The SVD hooks take `&Tensor`. Borrow a compact owned host tensor with
+        // leading matrix axes and stage other layouts through the backend.
         let borrowed = match input.as_tensor() {
             Some(tensor)
                 if identity_axes
@@ -1312,7 +1301,22 @@ fn matrix_norm<B: LinalgBackend + ?Sized>(
                 &staged
             }
         };
-        let (_, singular_values, _) = three(backend.svd(matrix)?, "norm")?;
+        let singular_values = if ord == Some(2.0)
+            && matrix.is_host_memory()
+            && !matrix.shape().contains(&0)
+            && with_cpu_engine(backend, |_| ()).is_some()
+            && crate::error::disabled_dtype_feature(|| matrix.dtype()).is_none()
+        {
+            match backend.svd_values(matrix) {
+                Ok(values) => values,
+                Err(error) if error.kind() == tenferro_tensor::ErrorKind::NumericalFailure => {
+                    three(backend.svd(matrix)?, "norm")?.1
+                }
+                Err(error) => return Err(error),
+            }
+        } else {
+            three(backend.svd(matrix)?, "norm")?.1
+        };
         return if ord == Some(2.0) {
             reduce_max(&singular_values, &[0], backend)
         } else {
