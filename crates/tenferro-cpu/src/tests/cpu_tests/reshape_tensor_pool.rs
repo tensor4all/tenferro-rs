@@ -153,10 +153,10 @@ fn reshape_read_reads_a_non_contiguous_view_in_logical_order() {
 
 #[cfg(feature = "ledger")]
 #[test]
-fn a_small_compact_reshape_on_a_multi_thread_engine_takes_no_engine_entry() {
-    // The pre-entry gate keeps a copy that cannot pay for a fork off the engine
-    // entry: no token is minted (the ledger records every minted token's root),
-    // the output matches the serial copy, and no pool buffer is taken.
+fn a_small_compact_reshape_on_a_multi_thread_engine_does_not_activate_the_team() {
+    // The exclusive token is minted for the entry, but a copy that cannot pay
+    // for a fork never activates the team; the output matches the serial copy,
+    // and no pool buffer is taken.
     let input = Tensor::from_typed::<f64>(
         TypedTensor::from_vec_col_major(vec![4, 6], (0..24).map(f64::from).collect()).unwrap(),
     );
@@ -172,14 +172,22 @@ fn a_small_compact_reshape_on_a_multi_thread_engine_takes_no_engine_entry() {
         out.as_slice::<f64>().unwrap(),
         input.as_slice::<f64>().unwrap()
     );
+    let roots = backend.take_ledger_roots();
     assert!(
-        backend.take_ledger_roots().is_empty(),
-        "a small compact reshape must not mint a token"
+        !roots.is_empty(),
+        "the engine entry mints an exclusive token"
     );
+    for root in roots {
+        assert_eq!(
+            threadteam::ledger::team_activations(root),
+            0,
+            "a small compact reshape must not activate the team"
+        );
+    }
     drop(out);
     assert_eq!(backend.buffer_pool_len(), 0);
 
-    // A payload that pays does enter the engine and mint a token.
+    // A payload that pays does enter the engine and activate the team.
     let big = Tensor::from_typed::<f64>(
         TypedTensor::from_vec_col_major(vec![2048, 1024], vec![1.0; 2048 * 1024]).unwrap(),
     );
@@ -188,5 +196,10 @@ fn a_small_compact_reshape_on_a_multi_thread_engine_takes_no_engine_entry() {
     })
     .unwrap()
     .unwrap();
-    assert!(!backend.take_ledger_roots().is_empty());
+    let roots = backend.take_ledger_roots();
+    let activations: usize = roots
+        .iter()
+        .map(|&root| threadteam::ledger::team_activations(root))
+        .sum();
+    assert_eq!(activations, 1, "a large compact reshape activates the team");
 }

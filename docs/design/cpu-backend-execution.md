@@ -31,14 +31,20 @@ compiled provider for diagnostics only; it is not a dispatch key.
   permit, execution scope, held session or resource arbiter; concurrent
   computations use separate engines and separate pools.
 - Every operation starts on the calling thread with one placement token minted
-  from the engine's pool (`threadteam::Exec`, budget = the pool's width). The
-  token enters the pool only when an entry splits the work into more than one
-  task.
-- The token is correct from a plain thread, from a worker of the engine's own
-  pool (the entry runs in place), and from a worker of a different pool. A
-  provider strategy that needs every worker at once (a barrier team) asks the
-  token with `Exec::can_broadcast` and takes its barrier-free path when it is
-  refused, so there is no engine-level refusal for a nested call.
+  from the engine's pool (`threadteam::Exec`, budget = the pool's width). On a
+  reserved team this is the exclusive root from `threadteam::Team::exec_mut`:
+  the `&mut engine` borrow excludes a second root, so minting takes no leader
+  gate, thread id, or Condvar. Token creation is not team activation: the root
+  defers its setup (leader pin owner, oversubscription probe, members' spin
+  budget) to the first entry with two or more participants. A width-1 operation
+  mints the root, runs inline, and never activates the team; a large operation
+  activates that same root once.
+- The token enters the pool only when an entry splits the work into more than
+  one task. The token is correct from a plain thread, from a worker of the
+  engine's own pool (the entry runs in place), and from a worker of a different
+  pool. A provider strategy that needs every worker at once (a barrier team)
+  asks the token with `Exec::can_broadcast` and takes its barrier-free path
+  when it is refused, so there is no engine-level refusal for a nested call.
 - tenferro does not narrow and restore CPU masks per operation. A serial engine
   never starts or enters a pool and is safe inside any pool.
 

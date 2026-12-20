@@ -594,37 +594,6 @@ pub(crate) fn reshape_uses_pool(input: &Tensor, exec: &Exec<'_>) -> crate::Resul
     }))
 }
 
-/// The pre-entry form of [`reshape_uses_pool`], decided without minting a token.
-///
-/// A token charges one of the pool's [`threadteam::DispatchCosts`] kinds, which
-/// depends on the calling thread, so the width cannot be known before the
-/// token exists. This asks the same predicate with the cheapest cost any kind
-/// could charge (`min_cost`), so `false` here implies `false` in
-/// [`reshape_uses_pool`] and the copy can skip the engine entry. `true` only
-/// means "ask the token".
-pub(crate) fn reshape_may_use_pool(
-    input: &Tensor,
-    budget: std::num::NonZeroUsize,
-    costs: &threadteam::DispatchCosts,
-) -> crate::Result<bool> {
-    use strided_kernel::execution::KernelClass;
-    use threadteam::DispatchKind::{InPool, Outside, Team};
-    if budget.get() == 1 {
-        return Ok(false);
-    }
-    let cheapest = [Team, InPool, Outside]
-        .into_iter()
-        .map(|kind| costs.min_cost(kind))
-        .min()
-        .unwrap_or(std::time::Duration::MAX);
-    let elements = checked_shape_product("reshape", "input shape", input.shape())?;
-    Ok(threadteam::pays_at(
-        KernelClass::Copy.estimate(elements),
-        1,
-        cheapest,
-    ))
-}
-
 pub(crate) fn reshape_read_with_pool(
     buffers: &mut BufferPool,
     input: TensorRead<'_>,

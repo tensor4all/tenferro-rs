@@ -28,9 +28,11 @@ fails the run.
 
 For direct faer work that should remain parallel, use the engine's placement
 token. `CpuEngine::exec` lends the engine's provider bundle; a multi-thread
-engine's token carries its `threadteam::Team`, and faer runs on it as
-`Par::Team`. A token without a team (a serial engine, or a re-entrant call)
-takes `Par::Seq`:
+engine's token carries its exclusive `threadteam::Team` root, and faer runs on
+it as `Par::Team`. A token without a team (a serial or one-worker engine)
+takes `Par::Seq`. The exclusive root defers its team setup until a wide entry
+or team handoff such as `token.team(..)`, so a narrow direct call pays no team
+activation:
 
 ```text
 let mut exec = engine.exec()?;
@@ -73,26 +75,26 @@ Depend directly on the same major versions the tenferro workspace pins
 
 | Crate | Tested version | Purpose |
 |---|---|---|
-| `faer` (`tenferro_cpu::faer`) | `colmat` `0.34.0` | Pure-Rust column-major linear algebra; the fork the pinned `tlinalg` resolves, re-exported by `tenferro-cpu` |
+| `faer` (`tenferro_cpu::faer`) | `colmat` `0.37.0` | Pure-Rust column-major linear algebra; the fork the pinned `tlinalg` resolves, re-exported by `tenferro-cpu` |
 
 `faer` is re-exported for convenience rather than required: tenferro hands out
 no faer value, so a direct dependency at another compatible version only costs a
 second faer build, not a type mismatch (#1939).
 
-The exception is the `threadteam` line, which is `0.6.0` here and appears in
+The exception is the `threadteam` line, which is `0.7.4` here and appears in
 both crates' public types: `tenferro-cpu` re-exports `threadteam::Pool` as
 `tenferro_cpu::Pool` (`crates/tenferro-cpu/src/lib.rs:144`), `CpuEngine::new`
 takes it (`crates/tenferro-cpu/src/engine.rs:190`), and faer's `Par::Team`
-carries a `threadteam::TeamExec` (`colmat 0.34.0/src/lib.rs:1087`). What
+carries a `threadteam::TeamExec` (`colmat 0.37.0/src/lib.rs:1087`). What
 matters is the `threadteam` version the two resolve to, not which faer release
-they come from. Two faer releases that both require `threadteam ^0.6.0` unify
+they come from. Two faer releases that both require `threadteam ^0.7.4` unify
 onto one `threadteam`: the `Pool` and
 `TeamExec` are one type, and a `Par::Team` built from a team of that pool is
 valid for either faer build. Only the `faer` types stay apart, so a `Par` from
 one line cannot be passed where the other's `Par` is expected (`E0308`, two
 `faer::Par` types). A line that needs another `threadteam` splits it instead —
 `t4a-faer` 0.33 needs `threadteam ^0.5` — and then no team is shared at all:
-the 0.5 and 0.6 `TeamExec` are different types, and neither a team nor a
+the 0.6 and 0.7 `TeamExec` are different types, and neither a team nor a
 `Par::Team` crosses (`E0308`, two `threadteam` versions in one graph). Depend on
 the tested `colmat` version above when a `Par`, a team, or the engine's pool
 crosses the boundary.

@@ -214,107 +214,17 @@ enum Placement {
 // `threadteam::Exec` token it mints for each operation.
 //
 // An engine is single-threaded by contract: operations take `&mut CpuEngine`,
-// and the team has one leader at a time. Two threads that share an engine
-// through their own lock are serialized by it; one that reaches the team while
-// another leads waits for that leader (`Team::exec`), it never gets a second
-// team.
-/// Beyond-L2 transposing copy throughput in `strided-basic` (`COPY_BEYOND_L2_NS_PER_RUN`),
-/// used as the conservative upper bound for strided `CopyPlan` pre-entry gates.
-const STRIDED_COPY_MAX_NS_PER_ELEM: f64 = 3.0;
-
-/// Precomputed minimum element counts at which `threadteam::pays_at` can ever
-/// return `true` for a team token of this engine.
-///
-/// Below these counts every width `k >= 2` is guaranteed not to pay, so an op
-/// can run directly with `threadteam::Exec::serial()` without acquiring the
-/// team's Mutex, reading the thread id, touching the leader gate, or notifying
-/// the Condvar (`tenferro-rs#3147`).
-#[derive(Clone, Copy, Debug)]
-struct MinParallelElems {
-    copy: usize,
-    map: usize,
-    transcendental: usize,
-    reduce: usize,
-    strided_copy: usize,
-}
-
-impl MinParallelElems {
-    const NEVER: Self = Self {
-        copy: usize::MAX,
-        map: usize::MAX,
-        transcendental: usize::MAX,
-        reduce: usize::MAX,
-        strided_copy: usize::MAX,
-    };
-
-    fn for_team(costs: &threadteam::DispatchCosts) -> Self {
-        use strided_basic::execution::KernelClass;
-        let min_cost = costs.min_cost(threadteam::DispatchKind::Team);
-        Self {
-            copy: Self::min_elems_for_rate(KernelClass::Copy.ns_per_element(), min_cost),
-            map: Self::min_elems_for_rate(KernelClass::Map.ns_per_element(), min_cost),
-            transcendental: Self::min_elems_for_rate(
-                KernelClass::Transcendental.ns_per_element(),
-                min_cost,
-            ),
-            reduce: Self::min_elems_for_rate(KernelClass::Reduce.ns_per_element(), min_cost),
-            strided_copy: Self::min_elems_for_rate(
-                KernelClass::Copy
-                    .ns_per_element()
-                    .max(STRIDED_COPY_MAX_NS_PER_ELEM),
-                min_cost,
-            ),
-        }
-    }
-
-    fn min_elems_for_rate(ns_per_elem: f64, min_cost: std::time::Duration) -> usize {
-        if min_cost == std::time::Duration::MAX || ns_per_elem <= 0.0 || !ns_per_elem.is_finite() {
-            return usize::MAX;
-        }
-        if min_cost.is_zero() {
-            return 1;
-        }
-        let threshold_ns = 3.0 * (min_cost.as_nanos() as f64);
-        let approx = (threshold_ns / ns_per_elem).floor();
-        if approx >= (usize::MAX as f64) {
-            return usize::MAX;
-        }
-        let mut n = approx as usize;
-        // Step down first so `Duration::from_secs_f64` nearest-nanosecond
-        // rounding (up to `ceil(0.5 / ns_per_elem)` elements) never overshoots
-        // the true smallest paying element count.
-        while n > 0 {
-            let est = std::time::Duration::from_secs_f64(((n - 1) as f64) * ns_per_elem * 1e-9);
-            if threadteam::pays_at(est, 1, min_cost) {
-                n -= 1;
-            } else {
-                break;
-            }
-        }
-        while n < usize::MAX {
-            let est = std::time::Duration::from_secs_f64((n as f64) * ns_per_elem * 1e-9);
-            if threadteam::pays_at(est, 1, min_cost) {
-                return n;
-            }
-            n += 1;
-        }
-        usize::MAX
-    }
-}
-
+// and the token minted for an operation borrows the team exclusively through
+// `Team::exec_mut`. A second token cannot exist while it lives, so no leader
+// gate, thread id, or Condvar is involved; the team's setup is deferred until
+// the token first enters with two or more participants.
 pub(crate) struct ExecutionResources {
     placement: Placement,
     /// The pool's dispatch costs (host default without a pool), kept for the
-    /// pre-entry gates that decide before a token is minted.
+    /// public dispatch-cost query.
     costs: threadteam::DispatchCosts,
-    /// Precomputed element thresholds below which width is guaranteed 1.
-    min_parallel_elems: MinParallelElems,
     /// Scratch for every token of this engine, serial or team.
     workspace: ArenaProvider,
-    /// The thread that minted the latest team token. A token that is still
-    /// alive when the same thread asks again is a re-entrant call, which gets
-    /// a serial token instead of waiting for itself.
-    last_leader: std::sync::Mutex<Option<std::thread::ThreadId>>,
     pub(crate) nary: ContractionWorkspaces,
     /// Reads canonicalized out of a view through `to_contiguous_read`, which is
     /// the operand staging copy a read hook must not make. Counted so a
@@ -350,16 +260,10 @@ impl ExecutionResources {
             Some(pool) if pool.width().get() > 1 => Self::reserve_team(pool),
             None | Some(_) => Placement::Serial,
         };
-        let min_parallel_elems = match &placement {
-            Placement::Serial => MinParallelElems::NEVER,
-            Placement::Team(_) => MinParallelElems::for_team(&costs),
-        };
         Self {
             costs,
-            min_parallel_elems,
             placement,
             workspace: ArenaProvider::new(),
-            last_leader: std::sync::Mutex::new(None),
             nary: ContractionWorkspaces::default(),
             read_stagings: AtomicU64::new(0),
             #[cfg(feature = "ledger")]
@@ -408,6 +312,7 @@ impl ExecutionResources {
         use cpueinsum::WorkspaceProvider;
         self.workspace().trim();
     }
+    #[cfg(test)]
     pub(crate) fn retention_guard(&self, max_bytes: usize) -> WorkspaceRetention<'_> {
         WorkspaceRetention {
             arena: self.workspace(),
@@ -433,94 +338,84 @@ impl ExecutionResources {
         matches!(self.placement, Placement::Team(_))
     }
 
-    /// Whether a flat or tree region of `elements` elements in `class` can
-    /// justify width > 1 on this engine's team.
+    /// Mint the one provider bundle of an operation: exclusive access to the
+    /// engine's team at full budget, the workspace, and `policy`. A serial
+    /// engine mints a budget-one token and never dispatches.
     ///
-    /// When `false`, the team token's cost model is guaranteed to return width 1
-    /// at every `k >= 2`, so the caller can execute with `Exec::serial()`
-    /// without touching the team's Mutex, thread id, leader gate, or Condvar.
-    #[inline]
-    pub(crate) fn may_parallelize(
-        &self,
-        class: strided_basic::execution::KernelClass,
-        elements: usize,
-    ) -> bool {
-        use strided_basic::execution::KernelClass;
-        if !self.has_team() {
-            return false;
-        }
-        let threshold = match class {
-            KernelClass::Copy => self.min_parallel_elems.copy,
-            KernelClass::Map => self.min_parallel_elems.map,
-            KernelClass::Transcendental => self.min_parallel_elems.transcendental,
-            KernelClass::Reduce => self.min_parallel_elems.reduce,
-        };
-        elements >= threshold
+    /// A reserved team is entered through [`threadteam::Team::exec_mut`]: the
+    /// `&mut self` borrow is the exclusion (no leader gate, thread id, or
+    /// Condvar), and the team setup is deferred until the token first enters
+    /// with two or more participants. A width-1 operation therefore runs inline
+    /// without activating the team. Nested or concurrent token requests cannot
+    /// exist while this token lives; the engine's `&mut` entry already
+    /// serializes callers.
+    pub(crate) fn exec(&mut self, policy: crate::CpuBatchPolicy) -> Exec<'_> {
+        let Self {
+            placement,
+            workspace,
+            #[cfg(feature = "ledger")]
+            ledger_roots,
+            ..
+        } = self;
+        let exec = mint_exec(placement, workspace).with_batch_policy(policy);
+        #[cfg(feature = "ledger")]
+        record_root(&exec, ledger_roots);
+        exec
     }
 
-    /// Conservative pre-entry gate for strided copy plans (which may price
-    /// themselves up to `STRIDED_COPY_MAX_NS_PER_ELEM` beyond L2).
-    #[inline]
-    pub(crate) fn may_parallelize_strided_copy(&self, elements: usize) -> bool {
-        self.has_team() && elements >= self.min_parallel_elems.strided_copy
-    }
-    /// Mint the one provider bundle of an operation: every member of the team
-    /// as the budget, the workspace, and `policy`. A serial engine mints a
-    /// budget-one token and never dispatches.
-    ///
-    /// A team has one leader at a time. A thread that asks while another thread
-    /// leads waits for it (an engine is not meant to be shared, and a lock
-    /// around it already serializes); a thread that asks while it leads itself
-    /// (a re-entrant call from inside an operation) gets a serial token with
-    /// the same workspace, so faer runs `Par::Seq` there and nothing panics.
-    pub(crate) fn exec(&self, policy: crate::CpuBatchPolicy) -> Exec<'_> {
-        #[cfg_attr(not(feature = "ledger"), allow(unused_mut))]
-        let mut exec = match &self.placement {
-            Placement::Serial => Exec::serial_with_workspace(&self.workspace),
-            Placement::Team(team) => match self.lead(team) {
-                Some(token) => Exec::from_token(
-                    token,
-                    Some(&self.workspace),
-                    cpueinsum::BatchPolicy::default(),
-                ),
-                None => Exec::serial_with_workspace(&self.workspace),
-            },
+    /// Mint the operation's token and its workspace-retention guard together,
+    /// splitting the resource borrows so the token can borrow the placement
+    /// mutably while the guard and the token both read the workspace.
+    pub(crate) fn exec_with_retention(
+        &mut self,
+        policy: crate::CpuBatchPolicy,
+        max_bytes: usize,
+    ) -> (WorkspaceRetention<'_>, Exec<'_>) {
+        let Self {
+            placement,
+            workspace,
+            #[cfg(feature = "ledger")]
+            ledger_roots,
+            ..
+        } = self;
+        let retention = WorkspaceRetention {
+            arena: workspace,
+            max_bytes,
         };
+        let exec = mint_exec(placement, workspace).with_batch_policy(policy);
         #[cfg(feature = "ledger")]
-        if let Some(root) = exec.token().ledger_root() {
-            self.ledger_roots
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .push(root);
-        }
-        exec.with_batch_policy(policy)
+        record_root(&exec, ledger_roots);
+        (retention, exec)
     }
-    /// The team token, or `None` when this thread leads the team already.
-    fn lead<'a>(&'a self, team: &'a threadteam::Team) -> Option<threadteam::Exec<'a>> {
-        let me = std::thread::current().id();
-        let mut last = self
-            .last_leader
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let token = match team.try_exec(team.size().get()) {
-            Ok(token) => token,
-            // The latest leader is the holder of the live token: if that is this
-            // thread, waiting would wait for itself.
-            Err(_busy) if *last == Some(me) => return None,
-            Err(_busy) => {
-                // Another thread leads: wait for it, without holding the lock.
-                drop(last);
-                let token = team.exec(team.size().get());
-                *self
-                    .last_leader
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(me);
-                return Some(token);
-            }
+
+    /// Split the resource borrows for a guarded entry: the optional retention
+    /// guard and a lens over the placement, workspace and N-ary scratch.
+    pub(crate) fn lens_with_optional_retention(
+        &mut self,
+        max_bytes: Option<usize>,
+    ) -> (Option<WorkspaceRetention<'_>>, ResourceLens<'_>) {
+        let Self {
+            placement,
+            workspace,
+            nary,
+            #[cfg(feature = "ledger")]
+            ledger_roots,
+            ..
+        } = self;
+        let retention = max_bytes.map(|max_bytes| WorkspaceRetention {
+            arena: workspace,
+            max_bytes,
+        });
+        let lens = ResourceLens {
+            placement,
+            workspace,
+            nary,
+            #[cfg(feature = "ledger")]
+            ledger_roots,
         };
-        *last = Some(me);
-        Some(token)
+        (retention, lens)
     }
+
     /// Ledger roots of every token minted since the previous call.
     #[cfg(feature = "ledger")]
     pub(crate) fn take_ledger_roots(&self) -> Vec<u64> {
@@ -530,6 +425,64 @@ impl ExecutionResources {
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner),
         )
+    }
+}
+
+/// Mint a token over the engine's placement without touching any team gate:
+/// a reserved team uses its exclusive entry, whose setup is deferred to the
+/// first multi-participant dispatch.
+fn mint_exec<'a>(placement: &'a mut Placement, workspace: &'a ArenaProvider) -> Exec<'a> {
+    match placement {
+        Placement::Serial => Exec::serial_with_workspace(workspace),
+        Placement::Team(team) => {
+            let token = team.exec_mut(team.size().get());
+            Exec::from_token(token, Some(workspace), cpueinsum::BatchPolicy::default())
+        }
+    }
+}
+
+#[cfg(feature = "ledger")]
+fn record_root(exec: &Exec<'_>, ledger_roots: &std::sync::Mutex<Vec<u64>>) {
+    if let Some(root) = exec.token_ref().ledger_root() {
+        ledger_roots
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .push(root);
+    }
+}
+
+/// A split borrow of the engine resources for a guarded entry. The token minted
+/// from it borrows only the placement mutably and the workspace immutably, so
+/// the N-ary scratch and retention guard stay usable for the same call.
+pub(crate) struct ResourceLens<'a> {
+    placement: &'a mut Placement,
+    workspace: &'a ArenaProvider,
+    nary: &'a ContractionWorkspaces,
+    #[cfg(feature = "ledger")]
+    ledger_roots: &'a std::sync::Mutex<Vec<u64>>,
+}
+
+impl<'a> ResourceLens<'a> {
+    pub(crate) fn workspace(&self) -> &'a ArenaProvider {
+        self.workspace
+    }
+
+    pub(crate) fn nary(&self) -> &'a ContractionWorkspaces {
+        self.nary
+    }
+
+    pub(crate) fn exec(&mut self, policy: crate::CpuBatchPolicy) -> Exec<'_> {
+        let Self {
+            placement,
+            workspace,
+            #[cfg(feature = "ledger")]
+            ledger_roots,
+            ..
+        } = self;
+        let exec = mint_exec(placement, workspace).with_batch_policy(policy);
+        #[cfg(feature = "ledger")]
+        record_root(&exec, ledger_roots);
+        exec
     }
 }
 

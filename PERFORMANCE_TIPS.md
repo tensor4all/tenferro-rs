@@ -560,12 +560,24 @@ thread count, nothing across thread counts — is owned by `docs/spec/reproducib
   ambient pool, build a second pool inside an operation, or install or restore
   an execution context per operation.
 - Every operation starts on the calling thread and mints one token from the
-  engine's placement. Kernels take it by value as their **last** parameter; a
-  kernel that runs several parallel phases takes `reborrow()` for each of them, and
-  one that runs independent parts forks it. Plans never store a token; replay
-  takes it per call. A serial engine mints a serial token: no pool is started
-  or entered. A small operation never enters the pool because a serial token, a
-  budget of one and a single task run inline.
+  engine's placement. On a reserved team that token is the exclusive root from
+  `threadteam::Team::exec_mut`: the `&mut engine` borrow excludes every other
+  root at compile time, so minting takes no leader gate, thread id, or Condvar.
+  Kernels take the token by value as their **last** parameter; a kernel that
+  runs several parallel phases takes `reborrow()` for each of them, and one
+  that runs independent parts forks it. Plans never store a token; replay takes
+  it per call. A serial engine mints a serial token: no pool is started or
+  entered.
+- Token creation and team activation are distinct. An exclusive root defers the
+  team setup (leader pin owner, oversubscription probe, members' spin budget)
+  to its first entry with two or more participants: `fork`, `for_ranges`,
+  `broadcast`, a wide `team` scope, or a wide `external` handoff. A width-1
+  operation mints the token, prices it, runs inline, and never activates the
+  team; `threadteam::ledger::team_activations(root)` stays zero. A large
+  operation activates the same root once. The engine has no per-entry width
+  gates or second cost model: the token's `may_pay` / `width_for` decides, and
+  a small operation never enters the pool because a budget of one or a single
+  task runs inline.
 - cpueinsum/tcontract and tlinalg receive the engine's provider bundle
   (`CpuEngine::exec`, a `tcontract_exec::Exec`: token, workspace, batch
   policy) by `&mut` and fork the token for their lanes. They never call back
@@ -583,18 +595,17 @@ thread count, nothing across thread counts — is owned by `docs/spec/reproducib
   asks `Exec::can_broadcast` and takes a barrier-free path when it is refused.
 - threadteam places the team; tenferro makes no `sched_setaffinity` call and
   has no affinity setting of its own. Placement is on by default on Linux
-  (threadteam 0.6): member `k` gets the `k`-th CPU of the calling thread's set
+  (threadteam 0.7): member `k` gets the `k`-th CPU of the calling thread's set
   `S` in the pool's `PinStrategy` order. The default `Spread` deals `S`
   round-robin over its NUMA nodes; `Pack` keeps ascending order (`S[k]`).
   Creating the engine does not narrow its creator's mask. The thread that
-  leads an operation is pinned to `{S[0]}` for a team scope or parallel section
-  (threadteam 0.6.0), or from the token's first one until the token is dropped
-  (0.6.1). A provider that starts its own threads is called through `external`,
-  from that leader or from a member, so it sees `S`. Two teams built in one
-  mask get the same CPUs: engines that run concurrently need disjoint masks
-  from the caller. Nothing wraps: when `S` has fewer CPUs than participants
-  nobody is placed and `Pool::pin_skips()` counts those scopes; opt out with
-  `Pool::builder().pin_participants(false)`.
+  leads an operation is pinned to `{S[0]}` from the token's first parallel
+  entry until the token is dropped. A provider that starts its own threads is
+  called through `external`, from that leader or from a member, so it sees `S`.
+  Two teams built in one mask get the same CPUs: engines that run concurrently
+  need disjoint masks from the caller. Nothing wraps: when `S` has fewer CPUs
+  than participants nobody is placed and `Pool::pin_skips()` counts those
+  scopes; opt out with `Pool::builder().pin_participants(false)`.
 - `PoolBuilder` reserves 16 MiB per worker by default rather than the
   `std::thread` default of 2 MiB, because provider kernels recurse with large
   private frames, which overflowed a 2 MiB worker at moderate matrix sizes.
@@ -609,8 +620,9 @@ thread count, nothing across thread counts — is owned by `docs/spec/reproducib
   `scripts/check-no-public-rayon.sh` (`cargo public-api`) fails when a `rayon::`
   path appears in `tenferro-cpu`'s public API; tests read the
   `threadteam::ledger` through `CpuEngine::take_ledger_*` (feature `ledger`)
-  for `max_live <= budget` and for zero pool installs on small operations, and
-  a test binary of its own asserts `ledger::global_pool_unstarted()`.
+  for `max_live <= budget`, zero team activations and zero pool installs on
+  small operations, and one activation on large ones; a test binary of its own
+  asserts `ledger::global_pool_unstarted()`.
 
 Audit hints:
 
