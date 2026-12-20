@@ -658,6 +658,15 @@ pub trait BackendStorage<T>: Debug + Send + Sync + 'static {
     /// export or pending external retirement report `true`; every write
     /// admission path refuses them with [`crate::Error::ReadOnlyStorage`]
     /// before any vendor call or copy.
+    ///
+    /// # Examples
+    ///
+    /// ```rust
+    /// use tenferro_tensor::{BackendStorage, BackendStorageHandle};
+    ///
+    /// let buffer = BackendStorageHandle::<f64>::new_with_len(1, 2);
+    /// assert!(!buffer.is_read_only());
+    /// ```
     fn is_read_only(&self) -> bool {
         false
     }
