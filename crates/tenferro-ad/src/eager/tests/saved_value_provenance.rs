@@ -69,17 +69,34 @@ fn node_id(t: &EagerTensor) -> usize {
     t.semantic.as_ref().unwrap().node_id()
 }
 
-/// Whole-journal fallback did not run since `before`: no replay, no prepared
-/// whole-program derivative.
-fn assert_per_node_route(ctx: &Arc<EagerRuntime>, replays_before: usize, label: &str) {
+/// Whole-journal fallback counters at one point of a test.
+struct RouteBaseline {
+    replays: usize,
+    ad_transform_misses: u64,
+}
+
+fn route_baseline(ctx: &Arc<EagerRuntime>) -> RouteBaseline {
+    RouteBaseline {
+        replays: ctx.semantic_replay_count(),
+        ad_transform_misses: ctx.cache_stats().unwrap().ad_transforms.misses,
+    }
+}
+
+/// Whole-journal fallback did not run since `before`: no replay, no fresh AD
+/// transform and no prepared whole-program derivative.
+fn assert_per_node_route(ctx: &Arc<EagerRuntime>, before: &RouteBaseline, label: &str) {
     assert_eq!(
         ctx.semantic_replay_count(),
-        replays_before,
+        before.replays,
         "{label}: zero whole-journal replays"
     );
+    let stats = ctx.cache_stats().unwrap();
     assert_eq!(
-        ctx.cache_stats().unwrap().prepared_derivatives.entries,
-        0,
+        stats.ad_transforms.misses, before.ad_transform_misses,
+        "{label}: zero fresh whole-journal AD transforms"
+    );
+    assert_eq!(
+        stats.prepared_derivatives.entries, 0,
         "{label}: zero whole-journal prepared derivatives"
     );
 }
@@ -105,7 +122,7 @@ fn shared_exp_subgraph_stays_one_node_and_its_three_uses_fan_in_by_recorded_adds
     let x_id = node_id(&x);
     drop(e);
 
-    let replays = ctx.semantic_replay_count();
+    let base = route_baseline(&ctx);
     let (dy, d2_ror, d2_for) = ctx
         .with_eager_session(&mut engine, |s| {
             let dy = s.grad(&y, &x)?;
@@ -114,7 +131,7 @@ fn shared_exp_subgraph_stays_one_node_and_its_three_uses_fan_in_by_recorded_adds
             Ok::<_, Error>((dy, d2_ror, d2_for))
         })
         .unwrap();
-    assert_per_node_route(&ctx, replays, "shared exp");
+    assert_per_node_route(&ctx, &base, "shared exp");
 
     let e2 = (2.0 * x_val).exp();
     let e1 = x_val.exp();
@@ -165,7 +182,7 @@ fn fan_in_of_a_repeated_operand_is_a_recorded_add_that_differentiates_again() {
         .with_eager_session(&mut engine, |s| s.mul(&x, &x))
         .unwrap();
 
-    let replays = ctx.semantic_replay_count();
+    let base = route_baseline(&ctx);
     let (dy, vy, d2_grad, d2_jvp, d2_of_vjp) = ctx
         .with_eager_session(&mut engine, |s| {
             let dy = s.grad(&y, &x)?;
@@ -176,7 +193,7 @@ fn fan_in_of_a_repeated_operand_is_a_recorded_add_that_differentiates_again() {
             Ok::<_, Error>((dy, vy, d2_grad, d2_jvp, d2_of_vjp))
         })
         .unwrap();
-    assert_per_node_route(&ctx, replays, "x*x");
+    assert_per_node_route(&ctx, &base, "x*x");
 
     assert_close(&vals(&dy), &[6.0], "grad(x*x)");
     assert_close(&vals(&vy), &[12.0], "vjp(x*x, v=2)");
@@ -217,7 +234,7 @@ fn dependencies_on_leaves_other_than_wrt_survive_into_the_derivative() {
     let z = ctx.variable_from(scalar(5.0)).unwrap();
     let w = ctx.constant_from(scalar(2.0)).unwrap();
 
-    let replays = ctx.semantic_replay_count();
+    let base = route_baseline(&ctx);
     let (dx, dxz, dxz_jvp, dxx) = ctx
         .with_eager_session(&mut engine, |s| {
             // p = x*z*z: d/dx = z^2, d/dz (z^2) = 2z.
@@ -230,7 +247,7 @@ fn dependencies_on_leaves_other_than_wrt_survive_into_the_derivative() {
             Ok::<_, Error>((dx, dxz, dxz_jvp, dxx))
         })
         .unwrap();
-    assert_per_node_route(&ctx, replays, "x*z*z");
+    assert_per_node_route(&ctx, &base, "x*z*z");
 
     assert_close(&vals(&dx), &[25.0], "d/dx");
     assert_close(&vals(&dxz), &[10.0], "d/dz d/dx");
@@ -251,6 +268,9 @@ fn dependencies_on_leaves_other_than_wrt_survive_into_the_derivative() {
             s.grad(&dx, &z)
         })
         .unwrap();
+    // The final mixed partial and the derivative it differentiates stay on the
+    // per-node route too.
+    assert_per_node_route(&ctx, &base, "grad(grad(x*z, x), z)");
     assert_close(&vals(&one), &[1.0], "grad(grad(x*z, x), z)");
     assert!(x.grad().unwrap().is_none());
     assert!(z.grad().unwrap().is_none());
@@ -265,6 +285,7 @@ fn backward_on_a_recorded_derivative_only_accumulates_into_leaf_slots() {
 
     // f = x^3 * z: df/dx = 3 x^2 z = 54, then backward(df/dx) writes
     // d/dx = 6 x z = 36 and d/dz = 3 x^2 = 27 into the leaf slots.
+    let base = route_baseline(&ctx);
     let dx = ctx
         .with_eager_session(&mut engine, |s| {
             let x2 = s.mul(&x, &x)?;
@@ -273,14 +294,14 @@ fn backward_on_a_recorded_derivative_only_accumulates_into_leaf_slots() {
             s.grad(&f, &x)
         })
         .unwrap();
+    assert_per_node_route(&ctx, &base, "recorded df/dx");
     assert_close(&vals(&dx), &[54.0], "df/dx");
     assert!(x.grad().unwrap().is_none(), "grad leaves x's slot empty");
     assert!(z.grad().unwrap().is_none(), "grad leaves z's slot empty");
 
-    let replays = ctx.semantic_replay_count();
     ctx.with_eager_session(&mut engine, |s| s.backward(&dx))
         .unwrap();
-    assert_eq!(ctx.semantic_replay_count(), replays, "zero replays");
+    assert_per_node_route(&ctx, &base, "first backward(df/dx)");
     let gx = x.grad().unwrap().expect("x accumulated");
     let gz = z.grad().unwrap().expect("z accumulated");
     assert_close(
@@ -296,6 +317,7 @@ fn backward_on_a_recorded_derivative_only_accumulates_into_leaf_slots() {
     // A second backward accumulates; it does not overwrite.
     ctx.with_eager_session(&mut engine, |s| s.backward(&dx))
         .unwrap();
+    assert_per_node_route(&ctx, &base, "second backward(df/dx)");
     let gx = x.grad().unwrap().expect("x accumulated");
     assert_close(
         gx.as_slice::<f64>().unwrap(),

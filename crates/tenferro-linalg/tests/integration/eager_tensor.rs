@@ -3343,6 +3343,9 @@ fn eigh_saved_outputs_keep_their_output_index_through_second_order() {
     for vectors_only in [false, true] {
         let a = make_input(values.clone());
         let loss = loss_of(&a, vectors_only);
+        // Whole-journal JVP/VJP derives a fresh AD transform even when it does
+        // not populate `prepared_derivatives`, so both caches are checked.
+        let before = ctx.cache_stats().unwrap();
         let (hvp, hvp_rev) = ctx
             .with_eager_session(&mut tenferro_cpu::CpuEngine::serial(), |s| {
                 let gradient = s.grad(&loss, &a)?;
@@ -3354,10 +3357,20 @@ fn eigh_saved_outputs_keep_their_output_index_through_second_order() {
                 Ok::<_, tenferro_ad::Error>((hvp, hvp_rev))
             })
             .unwrap();
+        let after = ctx.cache_stats().unwrap();
         assert_eq!(
-            ctx.cache_stats().unwrap().prepared_derivatives.entries,
-            0,
+            after.prepared_derivatives.entries, 0,
             "vectors_only={vectors_only}: second order stays on the per-node route"
+        );
+        assert_eq!(
+            (after.ad_transforms.misses, after.ad_transforms.entries),
+            (before.ad_transforms.misses, before.ad_transforms.entries),
+            "vectors_only={vectors_only}: no whole-journal AD transform at second order"
+        );
+        assert!(
+            after.variant_fragments.hits + after.variant_fragments.misses
+                > before.variant_fragments.hits + before.variant_fragments.misses,
+            "vectors_only={vectors_only}: the per-node variant table served second order"
         );
         let plus = gradient_of(
             &make_input(
