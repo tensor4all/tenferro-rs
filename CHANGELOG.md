@@ -6,10 +6,59 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.16.0] - 2026-12-21
+
+### Breaking changes
+
+- **Host tensor storage uses `hostbuf::Buffer`** (#3204, #3253):
+  `tenferro_tensor::StorageBuffer::Host` now carries
+  `tenferro_tensor::HostBuffer<T>` (re-export of `hostbuf::Buffer<T>`).
+  `HostBufferRecycler`, weak recycler slots, and
+  `TypedTensor::from_vec_col_major_with_recycler` are removed, and the CPU
+  `BufferPool` is backed by one `hostbuf` pool per owner.
+- **Eager derivatives inside `no_grad` are value-only** (#3235, #3262, #3270):
+  every present result of `grad`, `vjp`, `jvp`, and their `*_optional` forms
+  inside `EagerRuntime::no_grad` now returns `tracks_grad() == false` across
+  every route; `backward`/`backward_with` still accumulate into leaf gradient
+  slots.
+- **`DeviceOperand::operand_is_read_only` and read-only write errors**
+  (#3199, #3272): `tenferro_gpu::cuda::DeviceOperand` adds required method
+  `operand_is_read_only(&self) -> bool`, and `tenferro-tensor` adds
+  `Error::ReadOnlyStorage` and `HostAccessError::ReadOnlyStorage`.
+
+### Added
+
+- **Active `SemanticExtensionRuleSet` on extension AD rule requests**
+  (#3231, #3199, #3263): `SemanticLinearizeRequest::rule_set`,
+  `SemanticLinearTransposeRequest::rule_set`, and
+  `SemanticPrimalVjpRequest::rule_set` expose the surrounding transform's
+  active rule set for sub-program differentiation and transposition.
+- **Shared read-only write admission and zero-copy eager CUDA retention**
+  (#3199, #3272, #3277): `BackendStorage::is_read_only`,
+  `Error::read_only_storage`, `TensorWrite::is_read_only`, and
+  `TensorWrite::ensure_writable` gate writes into read-only storage; eager AD
+  retains compact same-runtime CUDA leaves and residuals as pooled descriptor
+  views without copying.
+- **Fused CUDA `AbsSum` reduction on `t4a-cuda-kernels` 0.7.0** (#3158, #3258):
+  the workspace pins `t4a-cuda-kernels = "=0.7.0"` (ABI 19) and routes
+  `TensorReduction::reduce_abs_sum_read` to the fused `ReduceOp::AbsSum`
+  kernel.
+
+### Changed
+
+- **Per-variant recorded eager `grad`/`vjp`/`jvp`** (#3235, #3262, #3271,
+  #3273): outside `no_grad`, functional eager derivatives share per-variant
+  planning with `backward`/`no_grad` JVP and record derived semantic operations
+  as ordinary eager nodes.
+- **Per-runtime-epoch caching of prepared immediate extension executors**
+  (#3182, #3265) in `tenferro-ad`.
+- **Exclusive `threadteam` tokens on `CpuEngine` and `threadteam` 0.7.4**
+  (#3267, #3260).
+
 ### Fixed
 
 - **A one-instruction fusible body runs per instruction when standalone**
-  (#3182, D4 of #3181): `tenferro_runtime::extension::execute_fusible_body`
+  (#3182, D4 of #3181, #3256): `tenferro_runtime::extension::execute_fusible_body`
   no longer hands a one-op body to the fused executor, which (strided-fused
   0.18) replays a lone `exp`/`log`/`sin`/`cos`/`tanh`/`expm1` with a scalar
   kernel 1 ulp away from the `elem-simd-math` kernel the same op uses inside
@@ -21,6 +70,7 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   scalar `f64::ln_1p` path and may differ by 1 ulp. This is an upstream
   strided-fused residual, outside the bit-identity guarantee, which covers
   `exp`/`log`/`sin`/`cos`/`tanh`/`expm1`.
+- **Extension op payload matching in residual audit** (#3274) in `tenferro-ad`.
 
 ## [0.15.1]
 

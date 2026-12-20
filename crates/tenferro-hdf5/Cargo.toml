@@ -40,7 +40,7 @@ hdf5 = ["dep:hdf5-rt", "dep:num-complex", "dep:tenferro-tensor", "dep:thiserror"
 [dependencies]
 hdf5-rt = { version = "0.1", features = ["complex"], optional = true }
 num-complex = { version = "0.4", optional = true }
-tenferro-tensor = { path = "../tenferro-tensor", version = "0.15.1", default-features = false, optional = true }
+tenferro-tensor = { path = "../tenferro-tensor", version = "0.16.0", default-features = false, optional = true }
 thiserror = { version = "2", optional = true }
 
 [dev-dependencies]
