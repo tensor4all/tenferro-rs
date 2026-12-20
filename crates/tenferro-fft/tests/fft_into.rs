@@ -120,6 +120,131 @@ fn every_fft_family_writes_the_existing_destination() {
 }
 
 #[test]
+fn contiguous_c2c_output_matches_allocating_and_preserves_borrowed_bounds() {
+    use tenferro_fft::FftNorm;
+    use tenferro_tensor::{TensorViewMut, TypedTensorViewMut};
+
+    macro_rules! check {
+        ($ty:ty, $variant:ident, $engine:expr) => {{
+            let engine = $engine;
+            let shape = [1, 32, 1024];
+            let strides = [1, 1, 32];
+            let data: Vec<_> = (0..32 * 1024)
+                .map(|i| <$ty>::new((i % 31) as _, (i % 19) as _))
+                .collect();
+            let input = Tensor::from_vec_col_major(shape, data.clone()).unwrap();
+            let sentinel = <$ty>::new(-123.5, 45.25);
+            let mut storage = vec![sentinel; data.len() + 8];
+            for norm in [FftNorm::Backward, FftNorm::Forward, FftNorm::Ortho] {
+                let options = FftOptions::default().axis(1).norm(norm);
+                for inverse in [false, true] {
+                    let expected = if inverse {
+                        input.ifft_with(&options, engine)
+                    } else {
+                        input.fft_with(&options, engine)
+                    }
+                    .unwrap();
+                    let view =
+                        TypedTensorViewMut::from_slice(shape, strides, 3, &mut storage).unwrap();
+                    let output = Dest::overwrite(TensorViewMut::$variant(view));
+                    if inverse {
+                        input.ifft_into(&options, engine, output)
+                    } else {
+                        input.fft_into(&options, engine, output)
+                    }
+                    .unwrap();
+
+                    assert_eq!(&storage[..3], &[sentinel; 3]);
+                    assert_eq!(&storage[3 + data.len()..], &[sentinel; 5]);
+                    let expected = expected.as_slice::<$ty>().unwrap();
+                    assert_eq!(expected.len(), data.len());
+                    for (index, (actual, reference)) in
+                        storage[3..3 + data.len()].iter().zip(expected).enumerate()
+                    {
+                        assert_eq!(
+                            [actual.re.to_bits(), actual.im.to_bits()],
+                            [reference.re.to_bits(), reference.im.to_bits()],
+                            "{} threads={} norm={norm:?} inverse={inverse} index={index}",
+                            stringify!($ty),
+                            engine.num_threads(),
+                        );
+                    }
+                    assert_eq!(input.as_slice::<$ty>().unwrap(), data.as_slice());
+                }
+            }
+        }};
+    }
+
+    let pool = tenferro_cpu::Pool::builder().threads(4).build().unwrap();
+    let mut serial = CpuEngine::serial();
+    let mut parallel = CpuEngine::new(pool);
+    assert_eq!(serial.num_threads(), 1);
+    assert_eq!(parallel.num_threads(), 4);
+    for engine in [&mut serial, &mut parallel] {
+        check!(Complex32, C32, &mut *engine);
+        check!(Complex64, C64, &mut *engine);
+    }
+}
+
+#[test]
+fn contiguous_c2c_output_reads_the_compact_source_span_at_its_offset() {
+    use tenferro_tensor::{TensorRead, TensorView, TypedTensorView};
+
+    let shape = [1, 4, 2];
+    let sentinel = Complex64::new(-12.0, 17.0);
+    let zero = Complex64::new(0.0, 0.0);
+    let first = Complex64::new(2.0, 3.0);
+    let second = Complex64::new(4.0, -1.0);
+    let storage = [
+        sentinel, sentinel, first, zero, zero, zero, second, zero, zero, zero, sentinel,
+    ];
+    let view = TypedTensorView::from_slice(shape, [1, 1, 4], 2, &storage).unwrap();
+    let input = TensorRead::View(TensorView::C64(view));
+    let options = FftOptions::default().axis(1);
+    let mut engine = CpuEngine::serial();
+    let expected = [first, first, first, first, second, second, second, second];
+
+    let allocated = input.fft_with(&options, &mut engine).unwrap();
+    assert_eq!(allocated.as_slice::<Complex64>().unwrap(), &expected);
+
+    let mut output = Tensor::from_vec_col_major(shape, vec![sentinel; expected.len()]).unwrap();
+    input
+        .fft_into(&options, &mut engine, Dest::overwrite(&mut output))
+        .unwrap();
+    assert_eq!(output.as_slice::<Complex64>().unwrap(), &expected);
+    assert_eq!(
+        storage,
+        [sentinel, sentinel, first, zero, zero, zero, second, zero, zero, zero, sentinel],
+    );
+}
+
+#[test]
+fn contiguous_c2c_output_accepts_an_empty_batch_without_writing() {
+    use tenferro_tensor::{TensorViewMut, TypedTensorViewMut};
+
+    let shape = [1, 4, 0];
+    let input = Tensor::from_vec_col_major(shape, Vec::<Complex64>::new()).unwrap();
+    let options = FftOptions::default().axis(1);
+    let mut engine = CpuEngine::serial();
+
+    let allocated = input.fft_with(&options, &mut engine).unwrap();
+    assert_eq!(allocated.shape(), &shape);
+    assert!(allocated.as_slice::<Complex64>().unwrap().is_empty());
+
+    let sentinel = Complex64::new(-12.0, 17.0);
+    let mut storage = [sentinel; 4];
+    let view = TypedTensorViewMut::from_slice(shape, [1, 1, 4], 2, &mut storage).unwrap();
+    input
+        .fft_into(
+            &options,
+            &mut engine,
+            Dest::overwrite(TensorViewMut::C64(view)),
+        )
+        .unwrap();
+    assert_eq!(storage, [sentinel; 4]);
+}
+
+#[test]
 fn rejected_modes_and_destination_metadata_preserve_output() {
     let mut engine = CpuEngine::serial();
     let input = Tensor::from_vec_col_major([2, 2], vec![Complex64::new(1.0, 0.0); 4]).unwrap();

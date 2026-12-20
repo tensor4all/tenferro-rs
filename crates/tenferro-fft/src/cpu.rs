@@ -89,16 +89,16 @@ impl FftBackend for CpuEngine {
             }
             match (spec.operation(), view) {
                 (FftOperation::C2cForward | FftOperation::C2cInverse, TensorView::C64(x)) => {
-                    transform!(x, Complex, C64, |v| v)
+                    transform!(x, Complex, C64, lanes::ComplexIdentity)
                 }
                 (FftOperation::C2cForward | FftOperation::C2cInverse, TensorView::C32(x)) => {
-                    transform!(x, Complex, C32, |v| v)
+                    transform!(x, Complex, C32, lanes::ComplexIdentity)
                 }
                 (FftOperation::R2cFull | FftOperation::R2cOnesided, TensorView::F64(x)) => {
-                    transform!(x, Real, C64, |v| v)
+                    transform!(x, Real, C64, |v: Complex<f64>| v)
                 }
                 (FftOperation::R2cFull | FftOperation::R2cOnesided, TensorView::F32(x)) => {
-                    transform!(x, Real, C32, |v| v)
+                    transform!(x, Real, C32, |v: Complex<f32>| v)
                 }
                 (FftOperation::C2r, TensorView::C64(x)) => {
                     transform!(x, Complex, F64, |v: Complex<f64>| v.re)
@@ -281,19 +281,31 @@ impl FftBackend for CpuEngine {
                 (
                     FftOperation::C2cForward | FftOperation::C2cInverse,
                     tenferro_tensor::DType::C64,
-                ) => write!(Complex<f64>, Complex, Complex<f64>, C64, |v| v),
+                ) => write!(
+                    Complex<f64>,
+                    Complex,
+                    Complex<f64>,
+                    C64,
+                    lanes::ComplexIdentity
+                ),
                 (
                     FftOperation::C2cForward | FftOperation::C2cInverse,
                     tenferro_tensor::DType::C32,
-                ) => write!(Complex<f32>, Complex, Complex<f32>, C32, |v| v),
+                ) => write!(
+                    Complex<f32>,
+                    Complex,
+                    Complex<f32>,
+                    C32,
+                    lanes::ComplexIdentity
+                ),
                 (
                     FftOperation::R2cFull | FftOperation::R2cOnesided,
                     tenferro_tensor::DType::F64,
-                ) => write!(f64, Real, Complex<f64>, C64, |v| v),
+                ) => write!(f64, Real, Complex<f64>, C64, |v: Complex<f64>| v),
                 (
                     FftOperation::R2cFull | FftOperation::R2cOnesided,
                     tenferro_tensor::DType::F32,
-                ) => write!(f32, Real, Complex<f32>, C32, |v| v),
+                ) => write!(f32, Real, Complex<f32>, C32, |v: Complex<f32>| v),
                 (FftOperation::C2r, tenferro_tensor::DType::C64) => {
                     write!(Complex<f64>, Complex, f64, F64, |v: Complex<f64>| v.re)
                 }
@@ -755,19 +767,19 @@ fn execute_fft_with_plans(
     match (spec.operation(), input.dtype()) {
         (FftOperation::C2cForward | FftOperation::C2cInverse, tenferro_tensor::DType::C64) => {
             let x = fft_operand::<Complex<f64>>(input, fft_op_name(spec.operation()))?;
-            transform!(x, Complex, C64, |v| v)
+            transform!(x, Complex, C64, lanes::ComplexIdentity)
         }
         (FftOperation::C2cForward | FftOperation::C2cInverse, tenferro_tensor::DType::C32) => {
             let x = fft_operand::<Complex<f32>>(input, fft_op_name(spec.operation()))?;
-            transform!(x, Complex, C32, |v| v)
+            transform!(x, Complex, C32, lanes::ComplexIdentity)
         }
         (FftOperation::R2cFull | FftOperation::R2cOnesided, tenferro_tensor::DType::F64) => {
             let x = fft_operand::<f64>(input, fft_op_name(spec.operation()))?;
-            transform!(x, Real, C64, |v| v)
+            transform!(x, Real, C64, |v: Complex<f64>| v)
         }
         (FftOperation::R2cFull | FftOperation::R2cOnesided, tenferro_tensor::DType::F32) => {
             let x = fft_operand::<f32>(input, fft_op_name(spec.operation()))?;
-            transform!(x, Real, C32, |v| v)
+            transform!(x, Real, C32, |v: Complex<f32>| v)
         }
         (FftOperation::C2r, tenferro_tensor::DType::C64) => {
             let x = fft_operand::<Complex<f64>>(input, fft_op_name(spec.operation()))?;
@@ -1018,7 +1030,7 @@ fn transform<I: TensorScalar, T: CachedFftPlanScalar + PoolScalar, O: PoolScalar
     buffers: &mut BufferPool,
     domain: Option<&dyn SharedTensorAllocationDomain>,
     wrap: for<'a> fn(&'a [I]) -> lanes::Input<'a, T>,
-    project: impl Fn(Complex<T>) -> O + Sync,
+    project: impl lanes::Projection<T, O>,
     exec: tenferro_cpu::threadteam::Exec<'_>,
 ) -> tenferro_tensor::Result<TypedTensor<O>>
 where
@@ -1031,7 +1043,7 @@ where
             spec,
             plans,
             buffers,
-            &project,
+            project,
             exec,
         )
     };
@@ -1093,7 +1105,7 @@ fn pooled_transform<T: CachedFftPlanScalar + PoolScalar, O: PoolScalar>(
     spec: &FftPlanSpec,
     plans: &mut (impl FftPlanProvider + ?Sized),
     buffers: &mut BufferPool,
-    project: impl Fn(Complex<T>) -> O + Sync,
+    project: impl lanes::Projection<T, O>,
     exec: tenferro_cpu::threadteam::Exec<'_>,
 ) -> tenferro_tensor::Result<TypedTensor<O>>
 where
@@ -1232,7 +1244,7 @@ fn transform_into<T: CachedFftPlanScalar + PoolScalar, O: Send>(
     plans: &mut (impl FftPlanProvider + ?Sized),
     buffers: &mut BufferPool,
     output: &mut [MaybeUninit<O>],
-    project: impl Fn(Complex<T>) -> O + Sync,
+    project: impl lanes::Projection<T, O>,
     exec: tenferro_cpu::threadteam::Exec<'_>,
 ) -> tenferro_tensor::Result<()>
 where
@@ -1263,7 +1275,7 @@ where
                 plans,
                 buffers,
                 output,
-                project,
+                |value: Complex<T>| project.project(value),
                 exec,
             )
         } else {

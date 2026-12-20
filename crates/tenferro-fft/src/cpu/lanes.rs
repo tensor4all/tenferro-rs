@@ -45,6 +45,45 @@ pub(super) enum Input<'a, T> {
     Real(&'a [T]),
 }
 
+pub(super) trait Projection<T, O>: Sync {
+    fn project(&self, value: Complex<T>) -> O;
+
+    /// For an identity projection, initialize the entire output and return that
+    /// same span as complex values. Returning None leaves the output untouched.
+    fn initialize_contiguous<'a>(
+        &self,
+        _source: &[Complex<T>],
+        _output: &'a mut [MaybeUninit<O>],
+    ) -> Option<&'a mut [Complex<T>]> {
+        None
+    }
+}
+
+impl<T, O, F: Fn(Complex<T>) -> O + Sync> Projection<T, O> for F {
+    #[inline]
+    fn project(&self, value: Complex<T>) -> O {
+        self(value)
+    }
+}
+
+pub(super) struct ComplexIdentity;
+
+impl<T: Copy> Projection<T, Complex<T>> for ComplexIdentity {
+    #[inline]
+    fn project(&self, value: Complex<T>) -> Complex<T> {
+        value
+    }
+
+    #[inline]
+    fn initialize_contiguous<'a>(
+        &self,
+        source: &[Complex<T>],
+        output: &'a mut [MaybeUninit<Complex<T>>],
+    ) -> Option<&'a mut [Complex<T>]> {
+        Some(output.write_copy_of_slice(source))
+    }
+}
+
 pub(super) struct Output<'a, T> {
     pub(super) pointer: *mut MaybeUninit<T>,
     pub(super) _borrow: PhantomData<&'a mut [MaybeUninit<T>]>,
@@ -154,7 +193,7 @@ pub(super) unsafe fn execute<T, O>(
     plans: &mut (impl FftPlanProvider + ?Sized),
     buffers: &mut BufferPool,
     output: &mut [MaybeUninit<O>],
-    project: impl Fn(Complex<T>) -> O + Sync,
+    project: impl Projection<T, O>,
     #[cfg_attr(not(feature = "fftw"), allow(unused_mut))] mut exec: Exec<'_>,
 ) -> tenferro_tensor::Result<()>
 where
@@ -232,8 +271,7 @@ where
     let scratch_len = plan
         .as_ref()
         .map_or(0, |plan| plan.get_inplace_scratch_len());
-    if input.is_none()
-        && stride == 1
+    if stride == 1
         && in_len == fft_len
         && out_axis_len == fft_len
         && matches!(
@@ -241,33 +279,47 @@ where
             FftOperation::C2cForward | FftOperation::C2cInverse
         )
     {
-        debug_assert_eq!(std::mem::size_of::<O>(), std::mem::size_of::<Complex<T>>());
-        debug_assert_eq!(
-            std::mem::align_of::<O>(),
-            std::mem::align_of::<Complex<T>>()
-        );
-        // SAFETY: `input.is_none()` upholds `execute`'s in-place precondition:
-        // `O` is `Complex<T>`, `output` is an exclusive borrow of initialized
-        // `Complex<T>` storage, and `project` is the identity on shape-preserving C2C.
-        let values = unsafe {
-            std::slice::from_raw_parts_mut(output.as_mut_ptr().cast::<Complex<T>>(), output.len())
+        let values = match input.as_ref() {
+            None => {
+                debug_assert_eq!(std::mem::size_of::<O>(), std::mem::size_of::<Complex<T>>());
+                debug_assert_eq!(
+                    std::mem::align_of::<O>(),
+                    std::mem::align_of::<Complex<T>>()
+                );
+                // SAFETY: execute's in-place caller supplies an exclusive
+                // initialized Complex<T> span and uses the identity projection.
+                Some(unsafe {
+                    std::slice::from_raw_parts_mut(
+                        output.as_mut_ptr().cast::<Complex<T>>(),
+                        output.len(),
+                    )
+                })
+            }
+            Some(Input::Complex(source)) if plan.is_some() => {
+                // INVARIANT: equal axis lengths and the checked layout and span
+                // lengths above ensure source and output have the same length.
+                project.initialize_contiguous(source, output)
+            }
+            _ => None,
         };
-        return execute_in_place_contiguous(
-            values,
-            lanes,
-            fft_len,
-            scale,
-            jobs,
-            per_job,
-            scratch_len,
-            plan.as_deref(),
-            #[cfg(feature = "fftw")]
-            fftw.as_deref(),
-            #[cfg(feature = "fftw")]
-            fftw_threads,
-            buffers,
-            exec,
-        );
+        if let Some(values) = values {
+            return execute_in_place_contiguous(
+                values,
+                lanes,
+                fft_len,
+                scale,
+                jobs,
+                per_job,
+                scratch_len,
+                plan.as_deref(),
+                #[cfg(feature = "fftw")]
+                fftw.as_deref(),
+                #[cfg(feature = "fftw")]
+                fftw_threads,
+                buffers,
+                exec,
+            );
+        }
     }
     let out = Output {
         pointer: output.as_mut_ptr(),
@@ -387,7 +439,7 @@ where
                 // SAFETY: each lane owns indices base + k*stride, k<out_axis_len.
                 // Unique (outer_index,inner) pairs exactly tile checked output_len.
                 unsafe {
-                    out.write(offset, project(value));
+                    out.write(offset, project.project(value));
                 }
             }
             inner += 1;

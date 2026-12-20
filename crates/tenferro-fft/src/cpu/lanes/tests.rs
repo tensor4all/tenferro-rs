@@ -523,6 +523,79 @@ fn assert_calls_partition_caller_buffer<T>(
 }
 
 #[test]
+fn contiguous_c2c_output_runs_rustfft_on_the_destination() {
+    fn check<T: CachedFftPlanScalar>(value: Complex<T>)
+    where
+        Complex<T>: PoolScalar,
+    {
+        let mut plans = RecordingFftPlans::default();
+        let mut buffers = BufferPool::new();
+        let cases = [
+            ([1, 32, 16], 32, true),
+            ([2, 32, 8], 32, false),
+            ([1, 32, 16], 64, false),
+        ];
+        for (shape, fft_len, direct) in cases {
+            let input = vec![value; shape.iter().product()];
+            let mut output = vec![MaybeUninit::uninit(); shape[0] * fft_len * shape[2]];
+            for op in [FftOperation::C2cForward, FftOperation::C2cInverse] {
+                // SAFETY: source and destination are disjoint and the destination
+                // covers every output of this out-of-place transform.
+                unsafe {
+                    execute(
+                        Some(Input::Complex(&input)),
+                        &shape,
+                        1,
+                        fft_len,
+                        fft_len,
+                        op,
+                        FftNorm::Backward,
+                        &mut plans,
+                        &mut buffers,
+                        &mut output,
+                        ComplexIdentity,
+                        Exec::serial(),
+                    )
+                    .unwrap();
+                }
+                let calls = plans.take_calls();
+                let context = format!("C2C output {shape:?}, length {fft_len}, {op:?}");
+                if direct {
+                    assert_calls_partition_caller_buffer(
+                        &calls,
+                        output.as_ptr(),
+                        output.len(),
+                        fft_len,
+                        &context,
+                    );
+                    assert!(
+                        calls.iter().any(|&(_, len)| len > fft_len),
+                        "{context}: no batched call"
+                    );
+                } else {
+                    assert_eq!(calls.len(), shape[0] * shape[2], "{context}");
+                    let start = output.as_ptr() as usize;
+                    let end = start + output.len() * std::mem::size_of::<Complex<T>>();
+                    assert!(
+                        calls
+                            .iter()
+                            .all(|&(ptr, len)| len == fft_len && !(start..end).contains(&ptr)),
+                        "{context}: expected one scratch call per lane"
+                    );
+                }
+                assert!(
+                    input.iter().all(|x| *x == value),
+                    "{context}: source changed"
+                );
+            }
+        }
+    }
+
+    check(Complex::new(2.0_f32, -1.0));
+    check(Complex::new(2.0_f64, -1.0));
+}
+
+#[test]
 fn contiguous_in_place_executes_directly_on_caller_lines_without_scratch_copies() {
     use num_complex::Complex32;
 
