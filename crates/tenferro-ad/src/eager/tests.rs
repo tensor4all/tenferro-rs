@@ -1599,8 +1599,8 @@ fn backward_replays_no_journal() {
 #[test]
 fn compact_same_domain_device_reads_are_staged_without_materialization() {
     use tenferro_tensor::{
-        AllocationDomainId, BackendStorageHandle, DeviceId, DeviceKind, GpuBackendKind,
-        MemoryKind, Placement, StorageBuffer, TensorRead, TensorView, TypedTensor,
+        AllocationDomainId, BackendStorageHandle, DeviceId, DeviceKind, GpuBackendKind, MemoryKind,
+        Placement, StorageBuffer, TensorRead, TensorView, TypedTensor,
     };
 
     let placement = Placement {
@@ -1613,9 +1613,7 @@ fn compact_same_domain_device_reads_are_staged_without_materialization() {
     };
     let typed = TypedTensor::<f64>::from_buffer_col_major(
         vec![6],
-        StorageBuffer::Backend(Box::new(BackendStorageHandle::<f64>::new_with_len(
-            11, 6,
-        ))),
+        StorageBuffer::Backend(Box::new(BackendStorageHandle::<f64>::new_with_len(11, 6))),
         placement,
     )
     .expect("backend tensor");

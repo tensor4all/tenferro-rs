@@ -993,8 +993,7 @@ impl Tensor {
     ///
     /// A host tensor is writable; a borrowed device allocation or a device
     /// allocation with an active read-only export is read-only.
-    #[doc(hidden)]
-    pub fn is_read_only(&self) -> bool {
+    pub(crate) fn is_read_only(&self) -> bool {
         match &self.payload {
             TensorPayload::Native(preset) => {
                 with_preset!(preset, |typed| typed.backend_is_read_only())

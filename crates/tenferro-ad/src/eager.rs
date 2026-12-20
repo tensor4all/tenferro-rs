@@ -5258,11 +5258,7 @@ struct StagedInputs<'v> {
 }
 
 impl<'v> StagedInputs<'v> {
-    fn new(
-        label: &'static str,
-        count: usize,
-        engine_domain: Option<AllocationDomainId>,
-    ) -> Self {
+    fn new(label: &'static str, count: usize, engine_domain: Option<AllocationDomainId>) -> Self {
         Self {
             label,
             borrowed: (0..count).map(|_| None).collect(),

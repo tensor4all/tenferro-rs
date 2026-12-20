@@ -1038,8 +1038,7 @@ impl<'a> TensorViewMut<'a> {
 
     /// Return whether this mutable view's backend storage is read-only inside
     /// tenferro.
-    #[doc(hidden)]
-    pub fn is_read_only(&self) -> bool {
+    pub(crate) fn is_read_only(&self) -> bool {
         match self {
             Self::F32(t) => t.backend_is_read_only(),
             Self::F64(t) => t.backend_is_read_only(),
