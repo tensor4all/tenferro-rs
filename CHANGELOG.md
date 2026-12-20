@@ -4,6 +4,18 @@ All notable changes to the `tenferro-*` crates are recorded here. The format
 follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project
 follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Fixed
+
+- **A one-instruction fusible body runs per instruction when standalone**
+  (#3182, D4 of #3181): `tenferro_runtime::extension::execute_fusible_body`
+  no longer hands a one-op body to the fused executor, which (strided-fused
+  0.18) replays a lone `exp`/`log`/`sin`/`cos`/`tanh`/`expm1` with a scalar
+  kernel 1 ulp away from the `elem-simd-math` kernel the same op uses inside
+  a spliced region. The standalone kernel is now bit-identical to the splice
+  for these ops, as a one-instruction planned region already was.
+
 ## [0.15.1]
 
 - ROCm/HIP support is not in the published crates (it was never in a crates.io

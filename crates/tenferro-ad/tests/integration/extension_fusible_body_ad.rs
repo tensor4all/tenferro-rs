@@ -306,25 +306,7 @@ fn spliced_matches_boundary(return_y: bool) -> Vec<Tensor> {
     );
 
     assert_eq!(spliced.len(), reference.len());
-    for (k, (spliced, reference)) in spliced.iter().zip(&reference).enumerate() {
-        let a = spliced.as_slice::<f64>().unwrap();
-        let b = reference.as_slice::<f64>().unwrap();
-        let n = a
-            .iter()
-            .zip(b)
-            .filter(|(p, q)| p.to_bits() != q.to_bits())
-            .count();
-        let m = a
-            .iter()
-            .zip(b)
-            .map(|(p, q)| (p.to_bits() as i64 - q.to_bits() as i64).abs())
-            .max()
-            .unwrap();
-        eprintln!(
-            "DIAG out {k}: {n} differ, max ulp {m}; first {:?} vs {:?}",
-            &a[..3],
-            &b[..3]
-        );
+    for (spliced, reference) in spliced.iter().zip(&reference) {
         assert_eq!(bits(spliced), bits(reference));
     }
 
@@ -364,102 +346,4 @@ fn spliced_body_keeps_the_ad_saved_value_another_consumer_needs() {
 #[test]
 fn spliced_body_under_vjp_matches_the_boundary_gradient() {
     spliced_matches_boundary(false);
-}
-
-mod zz {
-    use super::*;
-    use tenferro_tensor::backend::{
-        ElementwiseFusionInst as I, ElementwiseFusionOp as O, ElementwiseFusionPlan as P,
-        TensorFusion as _TF,
-    };
-    #[test]
-    fn zz_scratch() {
-        let n = 32 * 1024;
-        let xs: Vec<f64> = (0..n)
-            .map(|i| (i as f64 / n as f64) * 4.0 - 2.0 + 1.0e-3 * (i % 7) as f64)
-            .collect();
-        let x = Tensor::from_vec_col_major(vec![n], xs.clone()).unwrap();
-        let nx = Tensor::from_vec_col_major(vec![n], xs.iter().map(|v| -v).collect()).unwrap();
-        let ct = Tensor::from_vec_col_major(vec![n], vec![1.5; n]).unwrap();
-        let mut e = CpuEngine::serial();
-        let a = e
-            .execute_elementwise_fusion(
-                &[&nx],
-                &P::new(DType::F64, 1, vec![1], vec![I::new(O::Exp, vec![0])]),
-            )
-            .unwrap()
-            .unwrap()
-            .remove(0);
-        let b = e
-            .execute_elementwise_fusion(
-                &[&x],
-                &P::new(
-                    DType::F64,
-                    1,
-                    vec![2],
-                    vec![I::new(O::Negate, vec![0]), I::new(O::Exp, vec![1])],
-                ),
-            )
-            .unwrap()
-            .unwrap()
-            .remove(0);
-        let c = e
-            .execute_elementwise_fusion(
-                &[&x, &ct],
-                &P::new(
-                    DType::F64,
-                    2,
-                    vec![3, 4],
-                    vec![
-                        I::new(O::Negate, vec![0]),
-                        I::new(O::Exp, vec![2]),
-                        I::new(O::Multiply, vec![1, 3]),
-                    ],
-                ),
-            )
-            .unwrap()
-            .unwrap()
-            .remove(0);
-        let d = e
-            .execute_elementwise_fusion(
-                &[&nx, &ct],
-                &P::new(
-                    DType::F64,
-                    2,
-                    vec![2, 3],
-                    vec![I::new(O::Exp, vec![0]), I::new(O::Multiply, vec![1, 2])],
-                ),
-            )
-            .unwrap()
-            .unwrap()
-            .remove(0);
-        let libm: Vec<f64> = xs.iter().map(|v| (-v).exp()).collect();
-        let diff = |p: &Tensor, q: &[f64]| {
-            p.as_slice::<f64>()
-                .unwrap()
-                .iter()
-                .zip(q)
-                .filter(|(u, v)| u.to_bits() != v.to_bits())
-                .count()
-        };
-        let core = tenferro_tensor::backend::TensorAnalytic::exp_read(
-            &mut e,
-            tenferro_tensor::TensorRead::from_tensor(&nx),
-        )
-        .unwrap();
-        eprintln!(
-            "SCR core-vs-libm {} core-vs-b {}",
-            diff(&core, &libm),
-            diff(&core, b.as_slice::<f64>().unwrap())
-        );
-        let av = a.as_slice::<f64>().unwrap().to_vec();
-        eprintln!(
-            "SCR a-vs-libm {} b-vs-a {} c-vs-a {} d-vs-a {} b-vs-libm {}",
-            diff(&a, &libm),
-            diff(&b, &av),
-            diff(&c, &av),
-            diff(&d, &av),
-            diff(&b, &libm)
-        );
-    }
 }
