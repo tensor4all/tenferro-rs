@@ -3413,6 +3413,28 @@ fn eigh_saved_outputs_keep_their_output_index_through_second_order() {
                 (at(1.0) - at(-1.0)) / 2e-5
             })
             .collect();
+        // The finite-difference oracles above ran further recorded `grad`
+        // calls on the same runtime; none of them may fall back either. A
+        // whole-journal VJP or JVP looks up the AD-transform cache (a hit or a
+        // miss) whether or not it fills `prepared_derivatives`.
+        let after_oracles = ctx.cache_stats().unwrap();
+        assert_eq!(
+            after_oracles.prepared_derivatives.entries, 0,
+            "vectors_only={vectors_only}: oracle gradients stay on the per-node route"
+        );
+        assert_eq!(
+            (
+                after_oracles.ad_transforms.hits,
+                after_oracles.ad_transforms.misses,
+                after_oracles.ad_transforms.entries,
+            ),
+            (
+                before.ad_transforms.hits,
+                before.ad_transforms.misses,
+                before.ad_transforms.entries,
+            ),
+            "vectors_only={vectors_only}: no whole-journal AD transform through the oracles"
+        );
         let mut checks = vec![("forward", &hvp, &expected)];
         // Reverse over reverse through the vectors output disagrees with finite
         // differences on the whole-journal route before #3262 and on the
