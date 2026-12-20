@@ -79,10 +79,6 @@ class RunProfileTests(unittest.TestCase):
                 "-D warnings -D let_underscore_drop",
                 "cargo clippy --no-deps -p tenferro-gpu --features cuda --lib -- "
                 "-D warnings -D let_underscore_drop",
-                "cargo clippy -p tenferro-gpu --features rocm --all-targets -- "
-                "-D warnings -D clippy::missing_errors_doc -D clippy::missing_panics_doc",
-                "cargo clippy -p tenferro-gpu --features cuda,rocm --all-targets -- "
-                "-D warnings -D clippy::missing_errors_doc -D clippy::missing_panics_doc",
                 "cargo clippy -p tenferro-linalg --features rocm --all-targets -- "
                 "-D warnings -D clippy::missing_errors_doc -D clippy::missing_panics_doc",
                 "cargo clippy -p tenferro-linalg --features cuda,rocm --all-targets -- "
@@ -324,11 +320,11 @@ class RunProfileTests(unittest.TestCase):
         build, run = commands_for("rocm-device")
         for command in (build, run):
             self.assertIn(
-                "-p tenferro-gpu -p tenferro-linalg --features rocm --cargo-profile ci",
+                "-p tenferro-linalg --features rocm --cargo-profile ci",
                 command,
             )
             self.assertIn(
-                "--test rocm_engine --test rocm_fft --test rocm_contract",
+                "--test rocm_fft --test rocm_contract",
                 command,
             )
         self.assertTrue(build.endswith("--no-run"))

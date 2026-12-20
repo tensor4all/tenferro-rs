@@ -32,7 +32,7 @@
 mod event_domain_admission;
 #[cfg(feature = "cuda")]
 mod event_retirement;
-#[cfg(any(feature = "cuda", feature = "metal", feature = "rocm"))]
+#[cfg(any(feature = "cuda", feature = "metal"))]
 pub mod gpu;
 
 // The capability tables are plain `const` data; they stay compiled without their feature so
@@ -47,9 +47,10 @@ pub mod cuda;
 #[cfg(feature = "metal")]
 pub mod metal;
 
-#[cfg(feature = "rocm")]
+// Parked until the HIP runtime can be used as a registry dependency.
+#[cfg(any())]
 pub mod rocm;
 
-#[cfg(any(feature = "cuda", feature = "metal", feature = "rocm"))]
+#[cfg(any(feature = "cuda", feature = "metal"))]
 #[allow(unused_imports)]
 use tenferro_tensor::*;
