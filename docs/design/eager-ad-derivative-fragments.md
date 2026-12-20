@@ -4,8 +4,8 @@
 
 Accepted by the maintainer on 2026-11-29 and revised the same day after review. D3 was replaced the same day:
 the two-tier design (a structural-hash whole-backward cache and fused per-op fragments) gave way to per-node
-execution of derivative graphs that are derived and optimized once per rule variant, after the measurements in D3. **Not implemented yet.** The
-code at `cca34f7c` still does what the "Current behaviour" paragraphs say.
+execution of derivative graphs that are derived and optimized once per rule variant. The "Current behaviour"
+paragraphs describe the baseline at `cca34f7c`; see D3 for the implemented path and remaining performance gates.
 
 - Tracking issue: [#2793](https://github.com/tensor4all/tenferro-rs/issues/2793). Each work item is a separate
   issue, listed in [Delivery](#delivery).
@@ -229,6 +229,19 @@ elementwise chain below is therefore expected to be slower than the current warm
   result is differentiable with the ordinary rules. The optimized program is used only when nothing records.
 - `backward()` never records (D1).
 - There is no `create_graph` option.
+
+**Implemented mapping (#3262).** Functional derivatives share variant planning with the value-only paths.
+Recorded fragments bind saved values to their original producers and output indices, and record fan-in
+additions as ordinary eager nodes. `no_grad` suppresses recording, not differentiation; it does not disable
+leaf accumulation by `backward` or `backward_with`.
+
+**Remaining replay fallback.** The variant walk rejects program nodes. Planning also declines nodes with
+missing metadata or required residuals, signatures outside the mask limits, or unsupported fragments.
+Execution can decline an unrepresentable recorded op or a missing derivative value (for example, a missing
+JVP tangent). Shape-only operands need not be saved. The whole-journal path remains available; functional
+calls do not write leaf slots, and backward commits leaf gradients only after obtaining a complete result.
+The missing-residual and program-node regressions exercise this fallback. Full fallback coverage, device
+verification, and the performance comparisons remain tracked in #3235.
 
 **Gate for retiring the replay path.** Measure against the **current warm VJP**: same inputs, 1 thread and the pool
 size. The cases:

@@ -476,6 +476,41 @@ fn broadcast_reduction_and_complex_higher_order_use_per_node_path() {
 }
 
 #[test]
+fn missing_saved_output_falls_back_without_accumulating_functional_results() {
+    let ctx = EagerRuntime::new().unwrap();
+    let mut engine = CpuEngine::serial();
+    let x = ctx.variable_from(scalar(0.0)).unwrap();
+    let seed = ctx.constant_from(scalar(2.0)).unwrap();
+    let y = ctx.with_eager_session(&mut engine, |s| s.exp(&x)).unwrap();
+
+    // Warm both directions with a valid residual, then remove only the trace
+    // from a clone. A cache hit must not supply another call's saved value.
+    ctx.with_eager_session(&mut engine, |s| {
+        assert_eq!(vals(&s.grad(&y, &x)?), [1.0]);
+        assert_eq!(vals(&s.jvp(&y, &x, &seed)?), [2.0]);
+        Ok::<_, Error>(())
+    })
+    .unwrap();
+    let mut without_residual = y.clone();
+    without_residual.trace = None;
+    ctx.with_eager_session(&mut engine, |s| {
+        let before = ctx.semantic_replay_count();
+        assert_eq!(vals(&s.grad(&without_residual, &x)?), [1.0]);
+        assert!(ctx.semantic_replay_count() > before);
+        let before = ctx.semantic_replay_count();
+        assert_eq!(vals(&s.jvp(&without_residual, &x, &seed)?), [2.0]);
+        assert!(ctx.semantic_replay_count() > before);
+        assert!(x.grad()?.is_none());
+        s.backward(&without_residual)?;
+        assert_eq!(x.grad()?.unwrap().as_slice::<f64>().unwrap(), &[1.0]);
+        s.backward_with(&without_residual, &seed)?;
+        assert_eq!(x.grad()?.unwrap().as_slice::<f64>().unwrap(), &[3.0]);
+        Ok::<_, Error>(())
+    })
+    .unwrap();
+}
+
+#[test]
 fn no_grad_contract_holds_on_both_per_node_and_forced_fallback_routes() {
     let ctx = EagerRuntime::new().unwrap();
     let mut engine = CpuEngine::serial();
