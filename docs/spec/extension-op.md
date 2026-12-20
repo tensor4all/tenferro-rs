@@ -262,10 +262,11 @@ region whose whole plan is the `mul, add, exp` pattern is replayed by a
 static specialization with scalar `exp`. Both gaps also separate the same
 core ops fused from per instruction, so they belong to strided-fused, which
 should use one kernel per op regardless of plan shape. In particular, a
-one-instruction `Log1p` body may keep the fused scalar `f64::ln_1p` path and
-differ by 1 ulp from the core `elem-simd-math` `log1p` kernel; this is an
-upstream strided-fused residual, outside the bit-identity guarantee above,
-which covers `exp`/`log`/`sin`/`cos`/`tanh`/`expm1`. Tests:
+standalone one-instruction `Log1p` body uses the core `elem-simd-math` per-op
+kernel, whereas a `Log1p` spliced into a fused plan (`>= 2` ops) uses the
+fused scalar `f64::ln_1p` path and may differ by 1 ulp; this is an upstream
+strided-fused residual, outside the bit-identity guarantee above, which covers
+`exp`/`log`/`sin`/`cos`/`tanh`/`expm1`. Tests:
 `fusible_body/tests.rs` (`one_op_body_standalone_matches_the_op_inside_a_fused_plan`)
 and the AD case `crates/tenferro-ad/tests/integration/extension_fusible_body_ad.rs`.
 
