@@ -6,6 +6,7 @@ pub(crate) mod lock_counters;
 mod multi_input;
 mod residual_audit;
 mod residuals;
+mod saved_value_provenance;
 mod variants;
 
 use std::any::Any;
