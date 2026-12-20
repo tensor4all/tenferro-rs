@@ -195,6 +195,25 @@ fn execute_prepared_executor(
     })
 }
 
+/// Execute an extension op on `engine` using its registered prepared session
+/// executor when available, falling back to a one-op compiled runtime program.
+pub(crate) fn exec_eager_extension_reads(
+    ctx: &Arc<EagerRuntime>,
+    engine: &mut dyn ExecutionEngine,
+    op: &Arc<dyn ExtensionOp>,
+    input_reads: &[TensorRead<'_>],
+) -> Result<Vec<Tensor>> {
+    let std_op = StdTensorOp::Extension(Arc::clone(op));
+    let executor = match ctx.eager_extension_target(engine) {
+        Ok(target) => prepared_eager_extension_executor(ctx, &target, &std_op, input_reads)?,
+        Err(_) => None,
+    };
+    if let Some(executor) = executor {
+        return execute_prepared_executor(engine, executor.as_ref(), input_reads);
+    }
+    ctx.exec_extension_outputs_read(engine, op, input_reads)
+}
+
 fn try_prepared_eager_extension(
     session: &mut EagerSession<'_>,
     op: &StdTensorOp,

@@ -868,7 +868,11 @@ fn eager_concatenate_cache_isolated_for_compatible_shapes() {
         .unwrap(),
         &[2.0, 1.5, -0.25, 0.75],
     );
-    assert_eq!(ctx.cache_stats().unwrap().prepared_derivatives.entries, 1);
+    let after_first = ctx.cache_stats().unwrap();
+    assert_eq!(after_first.prepared_derivatives.entries, 0);
+    // Shape-generic Concatenate records a `NeedsShapes` marker plus the
+    // shape-specialized fragment for `[2, 1]` + `[2, 2]`.
+    assert!(after_first.variant_fragments.entries >= 1);
 
     let second_left = eager_input(&ctx, vec![2, 2], &[7.0_f64, 8.0, 9.0, 10.0], true);
     let second_right = eager_input(&ctx, vec![2, 1], &[11.0_f64, 12.0], true);
@@ -890,5 +894,8 @@ fn eager_concatenate_cache_isolated_for_compatible_shapes() {
         .unwrap(),
         &[3.0, 0.25],
     );
-    assert_eq!(ctx.cache_stats().unwrap().prepared_derivatives.entries, 2);
+    let after_second = ctx.cache_stats().unwrap();
+    assert_eq!(after_second.prepared_derivatives.entries, 0);
+    assert!(after_second.variant_fragments.entries > after_first.variant_fragments.entries);
+    assert!(after_second.variant_fragments.misses > after_first.variant_fragments.misses);
 }

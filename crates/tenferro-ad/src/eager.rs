@@ -97,10 +97,17 @@ pub(crate) fn eager_capture_active() -> bool {
     EAGER_CAPTURE_DEPTH.with(|depth| depth.get() > 0)
 }
 
-/// Scope guard that temporarily disables eager operation recording.
+/// Scope guard that temporarily disables eager operation and derivative recording.
 ///
-/// Values computed while this guard is alive are concrete eager tensors, but
-/// they do not participate in reverse-mode gradient tracking.
+/// Values computed while this guard is alive are concrete eager tensors with
+/// `tracks_grad() == false` and no recorded derivative history. Differentiating
+/// a graph built before entering `no_grad` is still permitted: `grad`, `vjp`,
+/// `jvp` and their `*_optional` forms return value-only tensors, while
+/// `backward` and `backward_with` still accumulate into leaf gradient slots.
+/// `no_grad` takes precedence over [`EagerRuntime::capture_trace`] in either
+/// nesting order. To differentiate a derivative further, compute the
+/// intermediate derivative outside `no_grad` and run only the final pass inside
+/// the guard.
 ///
 /// # Examples
 ///
@@ -2121,9 +2128,11 @@ impl EagerSession<'_> {
     /// Gradient of a scalar eager output with respect to an eager tensor.
     ///
     /// Functional eager gradients return ordinary eager tensors and do not
-    /// write into `grad()` slots. The returned tensor keeps a trace when the
-    /// derivative computation depends on tracked eager values, so it can be
-    /// differentiated again (higher-order derivatives).
+    /// write into `grad()` slots. Outside [`EagerRuntime::no_grad`], the
+    /// derivative is recorded as ordinary eager operations so higher-order
+    /// `grad`, `vjp`, `jvp` and `backward` calls compose directly. Inside
+    /// `no_grad`, the returned tensor is value-only (`tracks_grad() == false`,
+    /// no derivative history).
     ///
     /// # Examples
     ///
@@ -2155,6 +2164,10 @@ impl EagerSession<'_> {
     }
 
     /// Gradient that returns `None` when `wrt` is inactive.
+    ///
+    /// Outside [`EagerRuntime::no_grad`], a present result is recorded for
+    /// higher-order AD; inside `no_grad`, it is value-only
+    /// (`tracks_grad() == false`, no derivative history).
     ///
     /// # Examples
     ///
@@ -2193,6 +2206,11 @@ impl EagerSession<'_> {
 
     /// Reverse-mode vector-Jacobian product for eager tensors.
     ///
+    /// Outside [`EagerRuntime::no_grad`], the derivative is recorded as ordinary
+    /// eager operations (treating `cotangent` as an independent seed) so
+    /// higher-order AD composes directly. Inside `no_grad`, the returned tensor
+    /// is value-only (`tracks_grad() == false`, no derivative history).
+    ///
     /// # Examples
     ///
     /// ```rust
@@ -2228,6 +2246,11 @@ impl EagerSession<'_> {
     }
 
     /// Reverse-mode vector-Jacobian product that returns `None` for inactive inputs.
+    ///
+    /// Outside [`EagerRuntime::no_grad`], a present result is recorded as
+    /// ordinary eager operations with `cotangent` treated as an independent
+    /// seed; inside `no_grad`, it is value-only (`tracks_grad() == false`, no
+    /// derivative history).
     ///
     /// `None` means the input is disconnected, its eager computation was not
     /// recorded, or the semantic derivative has no cotangent flow (for example,
@@ -2268,6 +2291,39 @@ impl EagerSession<'_> {
         self.ensure_runtime(wrt)?;
         self.ensure_runtime(cotangent)?;
         validate_seed_tensor("vjp", output, cotangent)?;
+        if !eager_grad_recording_enabled() {
+            match variants::vjp_value_by_variants(
+                self.runtime,
+                &mut *self.engine,
+                output,
+                wrt,
+                cotangent,
+            )? {
+                variants::VariantResult::Value(tensor) => {
+                    return Ok(Some(EagerTensor::new_result(
+                        Arc::clone(self.runtime),
+                        eager_val_key(),
+                        tensor,
+                        false,
+                        None,
+                    )?));
+                }
+                variants::VariantResult::Inactive => return Ok(None),
+                variants::VariantResult::Unsupported => {}
+            }
+        } else {
+            match variants::vjp_recorded_by_variants(
+                self.runtime,
+                &mut *self.engine,
+                output,
+                wrt,
+                cotangent,
+            )? {
+                variants::VariantResult::Value(tensor) => return Ok(Some(tensor)),
+                variants::VariantResult::Inactive => return Ok(None),
+                variants::VariantResult::Unsupported => {}
+            }
+        }
         Ok(
             semantic_eager_vjp_many(self.runtime, &mut *self.engine, output, &[wrt], cotangent)?
                 .pop()
@@ -2276,6 +2332,11 @@ impl EagerSession<'_> {
     }
 
     /// Forward-mode Jacobian-vector product for eager tensors.
+    ///
+    /// Outside [`EagerRuntime::no_grad`], the derivative is recorded as ordinary
+    /// eager operations (treating `tangent` as an independent seed) so
+    /// higher-order AD composes directly. Inside `no_grad`, the returned tensor
+    /// is value-only (`tracks_grad() == false`, no derivative history).
     ///
     /// # Examples
     ///
@@ -2312,6 +2373,11 @@ impl EagerSession<'_> {
     }
 
     /// Forward-mode Jacobian-vector product that returns `None` for inactive outputs.
+    ///
+    /// Outside [`EagerRuntime::no_grad`], a present result is recorded as
+    /// ordinary eager operations with `tangent` treated as an independent seed;
+    /// inside `no_grad`, it is value-only (`tracks_grad() == false`, no
+    /// derivative history).
     ///
     /// `None` means `wrt` is disconnected, its eager computation was not
     /// recorded, or the semantic derivative has no tangent flow (for example,
@@ -4731,13 +4797,16 @@ fn semantic_eager_vjp_many(
         .into_iter()
         .map(Some)
         .collect::<Vec<_>>();
-    let cotangent_semantic = SemanticValue::leaf(
-        next_input_key(),
-        cotangent_tensor.dtype(),
-        cotangent_tensor.shape().len(),
-        Arc::clone(&cotangent_tensor),
-    );
-    let derivative_frozen = Arc::new(derivative_program.frozen_program().clone());
+    let record = eager_grad_recording_enabled();
+    let cotangent_semantic = record.then(|| {
+        SemanticValue::leaf(
+            next_input_key(),
+            cotangent_tensor.dtype(),
+            cotangent_tensor.shape().len(),
+            Arc::clone(&cotangent_tensor),
+        )
+    });
+    let derivative_frozen = record.then(|| Arc::new(derivative_program.frozen_program().clone()));
 
     #[cfg(test)]
     EAGER_SEMANTIC_VJP_EXECUTIONS.fetch_add(1, Ordering::Relaxed);
@@ -4758,10 +4827,27 @@ fn semantic_eager_vjp_many(
                 "semantic eager VJP derivative output {derivative_output_index} unavailable"
             ))
                 })?;
+            if !record {
+                return Ok(Some(EagerTensor::new_result(
+                    Arc::clone(ctx),
+                    eager_val_key(),
+                    result,
+                    false,
+                    None,
+                )?));
+            }
             let semantic = derivative_semantic(
-                &derivative_frozen,
+                derivative_frozen
+                    .as_ref()
+                    .expect("recorded VJP built derivative_frozen"),
                 &source,
-                &[(seed_input_index, cotangent_semantic.clone())],
+                &[(
+                    seed_input_index,
+                    cotangent_semantic
+                        .as_ref()
+                        .expect("recorded VJP built cotangent_semantic")
+                        .clone(),
+                )],
                 derivative_output_index,
                 output.trace.clone(),
                 "semantic_eager_vjp",
@@ -4795,22 +4881,42 @@ fn semantic_eager_jvp_optional(
     }
 
     // Without grad recording the result is a plain value, so the per-variant
-    // forward walk applies (tenferro-rs#2786). With recording on, the result must
-    // stay composable (`jvp` of a `jvp`, forward-over-reverse), which needs the
-    // recorded derivative program, so the whole-journal path below runs.
+    // optimized forward walk applies (tenferro-rs#2786). With recording on,
+    // each variant's derived semantic ops execute and record as ordinary eager
+    // nodes so higher-order forward/reverse passes reuse the per-variant path
+    // (tenferro-rs#3235). Uncovered cases fall back to the whole-journal path.
     if !eager_grad_recording_enabled() {
-        let fast = variants::jvp_by_variants(ctx, engine, output, wrt, tangent)?;
-        if let Some(tensor) = fast {
-            return Ok(Some(EagerTensor::new_result(
-                Arc::clone(ctx),
-                eager_val_key(),
-                tensor,
-                false,
-                None,
-            )?));
+        match variants::jvp_by_variants(ctx, engine, output, wrt, tangent)? {
+            variants::VariantResult::Value(tensor) => {
+                return Ok(Some(EagerTensor::new_result(
+                    Arc::clone(ctx),
+                    eager_val_key(),
+                    tensor,
+                    false,
+                    None,
+                )?));
+            }
+            variants::VariantResult::Inactive => return Ok(None),
+            variants::VariantResult::Unsupported => {}
+        }
+    } else {
+        match variants::jvp_recorded_by_variants(ctx, engine, output, wrt, tangent)? {
+            variants::VariantResult::Value(tensor) => return Ok(Some(tensor)),
+            variants::VariantResult::Inactive => return Ok(None),
+            variants::VariantResult::Unsupported => {}
         }
     }
 
+    semantic_eager_jvp_whole_journal(ctx, engine, output_semantic, wrt_semantic, tangent)
+}
+
+fn semantic_eager_jvp_whole_journal(
+    ctx: &Arc<EagerRuntime>,
+    engine: &mut dyn ExecutionEngine,
+    output_semantic: &SemanticValue,
+    wrt_semantic: &SemanticValue,
+    tangent: &EagerTensor,
+) -> Result<Option<EagerTensor>> {
     // One replay for this forward-mode pass; it also answers whether `wrt` is an
     // input of the output's program.
     let source = replay(std::slice::from_ref(output_semantic))?;
@@ -4899,6 +5005,15 @@ fn semantic_eager_jvp_optional(
             output_count
         )));
     };
+    if !eager_grad_recording_enabled() {
+        return Ok(Some(EagerTensor::new_result(
+            Arc::clone(ctx),
+            eager_val_key(),
+            result,
+            false,
+            None,
+        )?));
+    }
     let tangent_semantic = SemanticValue::leaf(
         next_input_key(),
         tangent_tensor.dtype(),

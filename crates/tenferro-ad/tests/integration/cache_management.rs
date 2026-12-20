@@ -88,25 +88,25 @@ fn ad_context_transform_cache_limits_stats_and_clear_are_public() {
 
 #[test]
 fn eager_runtime_built_from_ad_context_uses_shared_transform_cache() {
+    let trace = TraceContext::new();
     let ad = AdContext::builder().build().unwrap();
     let ctx = EagerRuntime::with_ad_context(&ad).unwrap();
-    let x = ctx
-        .variable_from(Tensor::from_vec_col_major(vec![2], vec![2.0_f64, 3.0]).unwrap())
+    let x = trace
+        .from_vec_col_major(vec![2], vec![2.0_f64, 3.0])
         .unwrap();
-    let seed = ctx
-        .constant_from(Tensor::from_vec_col_major(vec![2], vec![1.0_f64, 1.0]).unwrap())
+    let seed = trace
+        .from_vec_col_major(vec![2], vec![1.0_f64, 1.0])
         .unwrap();
-    let y = ctx
-        .with_eager_session(&mut tenferro_cpu::CpuEngine::serial(), |s| s.mul(&x, &x))
-        .unwrap();
+    let y = (&x * &x).unwrap();
 
     assert_eq!(ad.ad_transform_cache_stats().unwrap().entries, 0);
-    let _ = ctx
-        .with_eager_session(&mut tenferro_cpu::CpuEngine::serial(), |s| {
-            s.vjp(&y, &x, &seed)
-        })
-        .unwrap();
+    assert_eq!(ctx.cache_stats().unwrap().ad_transforms.entries, 0);
+    let _ = ad.vjp(&y, &x, &seed).unwrap();
     assert!(ad.ad_transform_cache_stats().unwrap().entries > 0);
+    assert_eq!(
+        ctx.cache_stats().unwrap().ad_transforms.entries,
+        ad.ad_transform_cache_stats().unwrap().entries
+    );
 
     ad.clear_ad_transform_caches().unwrap();
     assert_eq!(ctx.cache_stats().unwrap().ad_transforms.entries, 0);
@@ -114,39 +114,23 @@ fn eager_runtime_built_from_ad_context_uses_shared_transform_cache() {
 
 #[test]
 fn ad_transform_cache_entry_limit_evicts_lru_entries() {
+    let trace = TraceContext::new();
     let ad = AdContext::builder().build().unwrap();
     ad.set_ad_transform_cache_limits(AdTransformCacheLimits::new(NonZeroUsize::new(1).unwrap()))
         .unwrap();
     let ctx = EagerRuntime::with_ad_context(&ad).unwrap();
 
-    let x0 = ctx
-        .variable_from(Tensor::from_vec_col_major(vec![1], vec![2.0_f64]).unwrap())
-        .unwrap();
-    let x1 = ctx
-        .variable_from(Tensor::from_vec_col_major(vec![1], vec![4.0_f64]).unwrap())
-        .unwrap();
-    let seed = ctx
-        .constant_from(Tensor::from_vec_col_major(vec![1], vec![1.0_f64]).unwrap())
-        .unwrap();
+    let x0 = trace.from_vec_col_major(vec![1], vec![2.0_f64]).unwrap();
+    let x1 = trace.from_vec_col_major(vec![1], vec![4.0_f64]).unwrap();
+    let seed = trace.from_vec_col_major(vec![1], vec![1.0_f64]).unwrap();
 
-    let output0 = ctx
-        .with_eager_session(&mut tenferro_cpu::CpuEngine::serial(), |s| s.mul(&x0, &x0))
-        .unwrap();
-    let _ = ctx
-        .with_eager_session(&mut tenferro_cpu::CpuEngine::serial(), |s| {
-            s.vjp(&output0, &x0, &seed)
-        })
-        .unwrap();
-    let output1 = ctx
-        .with_eager_session(&mut tenferro_cpu::CpuEngine::serial(), |s| s.mul(&x1, &x1))
-        .unwrap();
-    let _ = ctx
-        .with_eager_session(&mut tenferro_cpu::CpuEngine::serial(), |s| {
-            s.vjp(&output1, &x1, &seed)
-        })
-        .unwrap();
+    let output0 = (&x0 * &x0).unwrap();
+    let _ = ad.vjp(&output0, &x0, &seed).unwrap();
+    let output1 = (&x1 + &x1).unwrap();
+    let _ = ad.vjp(&output1, &x1, &seed).unwrap();
 
     assert_eq!(ad.ad_transform_cache_stats().unwrap().entries, 1);
+    assert_eq!(ctx.cache_stats().unwrap().ad_transforms.entries, 1);
 }
 
 #[test]

@@ -351,8 +351,8 @@ fn backward_matches_the_functional_gradient_on_a_mixed_graph() {
         .unwrap();
     assert_eq!(
         ctx.semantic_replay_count(),
-        3,
-        "only the three functional grads replay"
+        0,
+        "neither the three functional grads nor backward replay"
     );
     assert!(
         fragments(&ctx).misses >= 5,

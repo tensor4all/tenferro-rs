@@ -508,6 +508,17 @@ ctx.no_grad();` does the same while suppressing the `unused_must_use`
 diagnostic. The same rule applies to `let _capture = ctx.capture_trace();`:
 dropping the guard restores the previous capture depth immediately.
 
+`no_grad` suppresses new recording while still allowing differentiation of a
+graph built before entering the guard. Inside `no_grad`, `grad`, `vjp`, `jvp`
+and their `*_optional` forms return value-only tensors (`tracks_grad() ==
+false` with no derivative history back to the inputs or seed), while
+`backward` and `backward_with` still accumulate into leaf gradient slots.
+`no_grad` takes precedence over `capture_trace()` in either nesting order. To
+differentiate a derivative further (for example `jvp(grad(f, x), x, v)` or
+`grad(grad(f, x), x)`), compute the intermediate derivative outside `no_grad`
+and run only the final pass inside the guard when its result needs no further
+differentiation.
+
 <!-- snippet-source: docs/tutorial-code/src/bin/core_tensor_snippets.rs#eager_operations_12 -->
 ```rust
 use tenferro_ad::{EagerRuntime, EagerTensor, Tensor};
