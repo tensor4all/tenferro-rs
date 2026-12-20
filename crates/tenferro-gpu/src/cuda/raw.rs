@@ -548,7 +548,9 @@ impl<'s> Session<'s> {
     ///
     /// # Errors
     ///
-    /// [`crate::Error::RuntimeState`] when the tensor is not this runtime's allocation.
+    /// [`crate::Error::RuntimeState`] when the tensor is not this runtime's allocation,
+    /// and [`crate::Error::ReadOnlyStorage`] when its storage is read-only inside
+    /// tenferro (a borrowed allocation or an active read-only export).
     pub fn tensor_mut<T: TensorScalar>(
         &self,
         tensor: &TypedTensor<T>,
@@ -583,6 +585,8 @@ impl<'s> Session<'s> {
     ///
     /// - [`crate::Error::RuntimeState`] when `data` is host storage or belongs to another runtime,
     ///   and [`crate::Error::RuntimeStateSource`] when the scope refuses the span.
+    /// - [`crate::Error::ReadOnlyStorage`] when the destination storage is read-only inside
+    ///   tenferro (a borrowed allocation or an active read-only export).
     /// - [`crate::Error::Validation`] naming the expected (`T`) and the actual dtype when they
     ///   differ.
     /// - [`crate::Error::Unsupported`] when `data` is a view that is not compact column-major.

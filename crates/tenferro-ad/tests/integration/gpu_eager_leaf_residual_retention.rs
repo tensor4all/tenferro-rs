@@ -29,7 +29,6 @@ fn compact_cuda_leaves_and_residuals_are_retained_without_materialization() {
     let mut gpu = CudaEngine::open(CudaDeviceId::from_ordinal(0)).expect("open CUDA engine");
     let ctx = EagerRuntime::new().expect("eager runtime");
     let host = f64_vector(32, |index| (index % 13) as f64 * 0.25 + 0.5);
-    let uploaded = upload_tensor(gpu.runtime(), &host).expect("upload");
     let uploaded_for_leaf = upload_tensor(gpu.runtime(), &host).expect("upload leaf");
 
     let allocations_before = gpu.runtime().stats().expect("stats").retirement.allocations;
@@ -87,5 +86,4 @@ fn compact_cuda_leaves_and_residuals_are_retained_without_materialization() {
         downloaded.as_slice::<f64>().expect("gradient"),
         &expected[..]
     );
-    drop(uploaded);
 }

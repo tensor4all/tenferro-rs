@@ -810,11 +810,11 @@ or pending external retirement — is read-only inside tenferro:
 - **Host mapping (`TypedTensor::map_write` / `BackendStorage::map_write`):**
   `CudaStorage` is device-only and does not implement `map_write`;
   `TypedTensor::map_write` routes `DynamicStorage::Group` through
-  `core.group.host_slice_mut`, which continues to return
-  `Error::HostAccess { source: HostAccessError::Unsupported { backend: "cuda" } }`
-  for all CUDA tensors (owned or borrowed). `HostAccessError::ReadOnlyStorage`
-  is added for future host-visible/shared-memory backends that implement
-  `BackendStorage::map_write` on read-only borrows.
+  `core.group.host_slice_mut`, which continues to return `Error::RuntimeState`
+  ("backend storage cannot be borrowed as host data") for all CUDA tensors
+  (owned or borrowed). `HostAccessError::ReadOnlyStorage` is added for future
+  host-visible/shared-memory backends that implement `BackendStorage::map_write`
+  on read-only borrows.
 
 Reads, structural views (slice, permute, reshape, broadcast that alias), and
 use as a kernel or AD operand are unrestricted. A view of a borrowed tensor is
@@ -902,14 +902,14 @@ no-implicit-transfer rules across every transfer boundary:
 
 ## `tenferro-ad`: borrowed leaves
 
-In `crates/tenferro-ad/src/eager.rs`, `read_is_engine_ready` and `StagedInputs`
-currently accept only compact host storage on an engine with
-`allocation_domain().is_none()`, so every CUDA leaf created via
+Before phase 0, `read_is_engine_ready` and `StagedInputs` in
+`crates/tenferro-ad/src/eager.rs` accepted only compact host storage on an
+engine with `allocation_domain().is_none()`, so every CUDA leaf created via
 `EagerSession::variable_from` / `constant_from` (and every CUDA residual staged
-for backward) goes through `to_contiguous_read`, which copies the CUDA tensor
+for backward) went through `to_contiguous_read`, which copies the CUDA tensor
 into fresh pool memory.
 
-The leaf and staging checks change to:
+Phase 0 changes the leaf and staging checks to:
 
 - `StagedInputs` records `engine_domain: Option<AllocationDomainId>` instead of
   a host-only `can_borrow: bool`, and `read_is_engine_ready` accepts a compact

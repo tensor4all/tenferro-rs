@@ -5065,6 +5065,7 @@ impl tenferro_tensor::TensorElementwise for CudaEngine {
         out: TensorWrite<'_>,
     ) -> crate::Result<()> {
         const NAME: &str = "elementwise_read_into";
+        out.ensure_writable(NAME)?;
         match out {
             TensorWrite::Tensor(tensor) => {
                 if is_host(tensor) {
@@ -7288,6 +7289,7 @@ impl tenferro_tensor::TensorDot for CudaEngine {
         out: TensorWrite<'_>,
     ) -> crate::Result<()> {
         let op = "dot_general_read_into";
+        out.ensure_writable(op)?;
         match out {
             TensorWrite::Tensor(output) => {
                 let left = self.dot_operand(&lhs, op)?;
@@ -7369,6 +7371,7 @@ impl tenferro_tensor::TensorDot for CudaEngine {
             &out,
             op,
         )?);
+        out.ensure_writable(op)?;
         match out {
             TensorWrite::Tensor(output) => {
                 let left = self.dot_operand(&lhs, op)?;
