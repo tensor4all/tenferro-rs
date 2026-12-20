@@ -136,7 +136,11 @@ fn shared_exp_subgraph_stays_one_node_and_its_three_uses_fan_in_by_recorded_adds
     // `y = m + e`); the two fan-in additions are ordinary recorded Add nodes.
     // The primal graph's own Add (y) is not reachable from dy.
     let adds = op_node_ids(&nodes, &StdTensorOp::Add);
-    assert_eq!(adds.len(), 2, "dy must record the two fan-in additions at e");
+    assert_eq!(
+        adds.len(),
+        2,
+        "dy must record the two fan-in additions at e"
+    );
     assert!(!adds.contains(&node_id(&y)));
 
     // The second-order derivatives keep reusing the same producer.
