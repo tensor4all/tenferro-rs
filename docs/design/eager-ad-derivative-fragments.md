@@ -239,7 +239,10 @@ elementwise chain below is therefore expected to be slower than the current warm
   - Functional calls never write leaf gradient slots. Only `backward` / `backward_with` accumulate, also when
     their output is a recorded derivative.
   - `eager/tests/saved_value_provenance.rs` and the `eigh` second-order case in `tenferro-linalg`'s eager tests
-    pin these properties on the per-node route.
+    pin these properties on the per-node route and fail if any derivative call falls back to the whole
+    journal. The graph structure is asserted directly; the output index of a multi-output producer is
+    checked only numerically (the `eigh` case against central differences), because `output_index` is
+    crate-private.
 - `backward()` never records (D1).
 - There is no `create_graph` option.
 
