@@ -4731,13 +4731,16 @@ fn semantic_eager_vjp_many(
         .into_iter()
         .map(Some)
         .collect::<Vec<_>>();
-    let cotangent_semantic = SemanticValue::leaf(
-        next_input_key(),
-        cotangent_tensor.dtype(),
-        cotangent_tensor.shape().len(),
-        Arc::clone(&cotangent_tensor),
-    );
-    let derivative_frozen = Arc::new(derivative_program.frozen_program().clone());
+    let record = eager_grad_recording_enabled();
+    let cotangent_semantic = record.then(|| {
+        SemanticValue::leaf(
+            next_input_key(),
+            cotangent_tensor.dtype(),
+            cotangent_tensor.shape().len(),
+            Arc::clone(&cotangent_tensor),
+        )
+    });
+    let derivative_frozen = record.then(|| Arc::new(derivative_program.frozen_program().clone()));
 
     #[cfg(test)]
     EAGER_SEMANTIC_VJP_EXECUTIONS.fetch_add(1, Ordering::Relaxed);
@@ -4758,10 +4761,27 @@ fn semantic_eager_vjp_many(
                 "semantic eager VJP derivative output {derivative_output_index} unavailable"
             ))
                 })?;
+            if !record {
+                return Ok(Some(EagerTensor::new_result(
+                    Arc::clone(ctx),
+                    eager_val_key(),
+                    result,
+                    false,
+                    None,
+                )?));
+            }
             let semantic = derivative_semantic(
-                &derivative_frozen,
+                derivative_frozen
+                    .as_ref()
+                    .expect("recorded VJP built derivative_frozen"),
                 &source,
-                &[(seed_input_index, cotangent_semantic.clone())],
+                &[(
+                    seed_input_index,
+                    cotangent_semantic
+                        .as_ref()
+                        .expect("recorded VJP built cotangent_semantic")
+                        .clone(),
+                )],
                 derivative_output_index,
                 output.trace.clone(),
                 "semantic_eager_vjp",
@@ -4899,6 +4919,15 @@ fn semantic_eager_jvp_optional(
             output_count
         )));
     };
+    if !eager_grad_recording_enabled() {
+        return Ok(Some(EagerTensor::new_result(
+            Arc::clone(ctx),
+            eager_val_key(),
+            result,
+            false,
+            None,
+        )?));
+    }
     let tangent_semantic = SemanticValue::leaf(
         next_input_key(),
         tangent_tensor.dtype(),

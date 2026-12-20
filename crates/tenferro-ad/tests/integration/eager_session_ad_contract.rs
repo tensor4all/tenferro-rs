@@ -287,3 +287,346 @@ fn the_session_lends_one_engine_for_concrete_work() -> TestResult {
     assert_eq!(copy.as_slice::<f64>()?, &[1.0, -2.0]);
     Ok(())
 }
+
+/// Assert `result` is value-only: exact numerical value, `tracks_grad() == false`,
+/// and no derivative history back to `wrt` after exiting `no_grad`.
+fn assert_value_only_derivative(
+    ctx: &Arc<EagerRuntime>,
+    engine: &mut CpuEngine,
+    result: &EagerTensor,
+    wrt: &EagerTensor,
+    expected: &[f64],
+    label: &str,
+) -> TestResult {
+    assert_eq!(values(result), expected, "{label}: value");
+    assert!(!result.tracks_grad(), "{label}: tracks_grad must be false");
+    ctx.with_eager_session(engine, |s| {
+        assert!(
+            s.grad_optional(result, wrt)?.is_none(),
+            "{label}: grad_optional must be None after guard exit"
+        );
+        let err = s
+            .grad(result, wrt)
+            .expect_err("strict grad on guarded result must report inactive wrt");
+        assert!(err.to_string().contains("wrt"), "{label}: {err}");
+        let seed = ctx.constant_from(scalar(1.0))?;
+        assert!(
+            s.vjp_optional(result, wrt, &seed)?.is_none(),
+            "{label}: vjp_optional must be None"
+        );
+        assert!(
+            s.jvp_optional(result, wrt, &seed)?.is_none(),
+            "{label}: jvp_optional must be None"
+        );
+        Ok::<_, Error>(())
+    })?;
+    Ok(())
+}
+
+#[test]
+fn no_grad_contract_regression_table_strict_and_optional() -> TestResult {
+    let ctx = EagerRuntime::new()?;
+    let mut engine = CpuEngine::serial();
+    let x = ctx.variable_from(scalar(3.0))?;
+    let v = ctx.constant_from(scalar(2.0))?;
+    let (y, dy) = ctx.with_eager_session(&mut engine, |s| {
+        let y = s.mul(&x, &x)?;
+        let dy = s.grad(&y, &x)?;
+        Ok::<_, Error>((y, dy))
+    })?;
+    assert_eq!(values(&dy), [6.0]);
+    assert!(dy.tracks_grad());
+
+    // Inside `no_grad`, every present derivative result is value-only.
+    let (
+        g_strict,
+        g_opt,
+        vjp_strict,
+        vjp_opt,
+        jvp_strict,
+        jvp_opt,
+        jvp_dy_strict,
+        jvp_dy_opt,
+        jvp_id_strict,
+        jvp_id_opt,
+        g_id_strict,
+        vjp_id_strict,
+        ordinary_mul,
+    ) = {
+        let _guard = ctx.no_grad();
+        ctx.with_eager_session(&mut engine, |s| {
+            let g_strict = s.grad(&y, &x)?;
+            let g_opt = s.grad_optional(&y, &x)?.expect("active grad_optional");
+            let vjp_strict = s.vjp(&y, &x, &v)?;
+            let vjp_opt = s.vjp_optional(&y, &x, &v)?.expect("active vjp_optional");
+            let jvp_strict = s.jvp(&y, &x, &v)?;
+            let jvp_opt = s.jvp_optional(&y, &x, &v)?.expect("active jvp_optional");
+            let jvp_dy_strict = s.jvp(&dy, &x, &v)?;
+            let jvp_dy_opt = s.jvp_optional(&dy, &x, &v)?.expect("active jvp(dy)");
+            let jvp_id_strict = s.jvp(&x, &x, &v)?;
+            let jvp_id_opt = s.jvp_optional(&x, &x, &v)?.expect("active jvp(x,x)");
+            let g_id_strict = s.grad(&x, &x)?;
+            let vjp_id_strict = s.vjp(&x, &x, &v)?;
+            let ordinary_mul = s.mul(&x, &x)?;
+            Ok::<_, Error>((
+                g_strict,
+                g_opt,
+                vjp_strict,
+                vjp_opt,
+                jvp_strict,
+                jvp_opt,
+                jvp_dy_strict,
+                jvp_dy_opt,
+                jvp_id_strict,
+                jvp_id_opt,
+                g_id_strict,
+                vjp_id_strict,
+                ordinary_mul,
+            ))
+        })?
+    };
+
+    // After leaving the guard, all guarded results stay disconnected.
+    assert_value_only_derivative(&ctx, &mut engine, &g_strict, &x, &[6.0], "grad(y,x)")?;
+    assert_value_only_derivative(&ctx, &mut engine, &g_opt, &x, &[6.0], "grad_optional(y,x)")?;
+    assert_value_only_derivative(&ctx, &mut engine, &vjp_strict, &x, &[12.0], "vjp(y,x,v)")?;
+    assert_value_only_derivative(
+        &ctx,
+        &mut engine,
+        &vjp_opt,
+        &x,
+        &[12.0],
+        "vjp_optional(y,x,v)",
+    )?;
+    assert_value_only_derivative(&ctx, &mut engine, &jvp_strict, &x, &[12.0], "jvp(y,x,v)")?;
+    assert_value_only_derivative(
+        &ctx,
+        &mut engine,
+        &jvp_opt,
+        &x,
+        &[12.0],
+        "jvp_optional(y,x,v)",
+    )?;
+    assert_value_only_derivative(
+        &ctx,
+        &mut engine,
+        &jvp_dy_strict,
+        &x,
+        &[4.0],
+        "jvp(dy,x,v)",
+    )?;
+    assert_value_only_derivative(
+        &ctx,
+        &mut engine,
+        &jvp_dy_opt,
+        &x,
+        &[4.0],
+        "jvp_optional(dy,x,v)",
+    )?;
+    assert_value_only_derivative(&ctx, &mut engine, &jvp_id_strict, &x, &[2.0], "jvp(x,x,v)")?;
+    assert_value_only_derivative(
+        &ctx,
+        &mut engine,
+        &jvp_id_opt,
+        &x,
+        &[2.0],
+        "jvp_optional(x,x,v)",
+    )?;
+    assert_value_only_derivative(&ctx, &mut engine, &g_id_strict, &x, &[1.0], "grad(x,x)")?;
+    assert_value_only_derivative(&ctx, &mut engine, &vjp_id_strict, &x, &[2.0], "vjp(x,x,v)")?;
+    assert_value_only_derivative(
+        &ctx,
+        &mut engine,
+        &ordinary_mul,
+        &x,
+        &[9.0],
+        "ordinary mul(x,x)",
+    )?;
+
+    // Original tensors were never detached in place; a fresh recorded `grad(y,x)`
+    // after exit still records and gives 2 on the second derivative.
+    assert!(x.tracks_grad());
+    assert!(y.tracks_grad());
+    assert!(dy.tracks_grad());
+    ctx.with_eager_session(&mut engine, |s| {
+        let fresh_dy = s.grad(&y, &x)?;
+        assert!(fresh_dy.tracks_grad());
+        assert_eq!(values(&fresh_dy), [6.0]);
+        let d2y = s.grad(&fresh_dy, &x)?;
+        assert_eq!(values(&d2y), [2.0]);
+        let d2y_orig = s.grad(&dy, &x)?;
+        assert_eq!(values(&d2y_orig), [2.0]);
+        Ok::<_, Error>(())
+    })?;
+    assert_eq!(grad_of(&x), None, "functional calls leave leaf slots empty");
+    Ok(())
+}
+
+#[test]
+fn no_grad_allows_backward_accumulation_and_wins_over_capture_trace() -> TestResult {
+    let ctx = EagerRuntime::new()?;
+    let mut engine = CpuEngine::serial();
+    let x = ctx.variable_from(scalar(3.0))?;
+    let v = ctx.constant_from(scalar(2.0))?;
+    let y = ctx.with_eager_session(&mut engine, |s| s.mul(&x, &x))?;
+
+    // `backward` and `backward_with` still accumulate inside `no_grad`.
+    {
+        let _guard = ctx.no_grad();
+        ctx.with_eager_session(&mut engine, |s| {
+            s.backward(&y)?;
+            assert_eq!(grad_of(&x), Some(vec![6.0]));
+            s.backward_with(&y, &v)?;
+            assert_eq!(grad_of(&x), Some(vec![18.0]));
+            Ok::<_, Error>(())
+        })?;
+    }
+
+    // `no_grad` wins over `capture_trace()` in BOTH nesting orders, for BOTH
+    // ordinary eager ops and derivative calls.
+    let (op_nc, grad_nc, jvp_nc) = {
+        let _no_grad = ctx.no_grad();
+        let _capture = ctx.capture_trace();
+        ctx.with_eager_session(&mut engine, |s| {
+            Ok::<_, Error>((s.mul(&x, &x)?, s.grad(&y, &x)?, s.jvp(&y, &x, &v)?))
+        })?
+    };
+    let (op_cn, grad_cn, jvp_cn) = {
+        let _capture = ctx.capture_trace();
+        let _no_grad = ctx.no_grad();
+        ctx.with_eager_session(&mut engine, |s| {
+            Ok::<_, Error>((s.mul(&x, &x)?, s.grad(&y, &x)?, s.jvp(&y, &x, &v)?))
+        })?
+    };
+    for (label, tensor, expected) in [
+        ("no_grad>capture op", &op_nc, &[9.0][..]),
+        ("no_grad>capture grad", &grad_nc, &[6.0][..]),
+        ("no_grad>capture jvp", &jvp_nc, &[12.0][..]),
+        ("capture>no_grad op", &op_cn, &[9.0][..]),
+        ("capture>no_grad grad", &grad_cn, &[6.0][..]),
+        ("capture>no_grad jvp", &jvp_cn, &[12.0][..]),
+    ] {
+        assert_value_only_derivative(&ctx, &mut engine, tensor, &x, expected, label)?;
+    }
+
+    // Nested `no_grad` guards only restore recording when the outermost drops.
+    {
+        let outer = ctx.no_grad();
+        {
+            let _inner = ctx.no_grad();
+            let inside_inner = ctx.with_eager_session(&mut engine, |s| s.grad(&y, &x))?;
+            assert!(!inside_inner.tracks_grad());
+        }
+        let still_outer = ctx.with_eager_session(&mut engine, |s| s.grad(&y, &x))?;
+        assert!(!still_outer.tracks_grad());
+        drop(outer);
+    }
+    let after_outer = ctx.with_eager_session(&mut engine, |s| s.grad(&y, &x))?;
+    assert!(after_outer.tracks_grad());
+
+    // Early error return inside `no_grad` restores recording.
+    let wrong_seed = ctx.constant_from(vector(&[1.0, 2.0]))?;
+    let err_res: Result<EagerTensor, Error> = (|| {
+        let _guard = ctx.no_grad();
+        ctx.with_eager_session(&mut engine, |s| s.vjp(&y, &x, &wrong_seed))
+    })();
+    assert!(err_res.is_err());
+    let after_err = ctx.with_eager_session(&mut engine, |s| s.grad(&y, &x))?;
+    assert!(after_err.tracks_grad());
+    Ok(())
+}
+
+#[test]
+fn no_grad_contract_holds_across_cache_warming_orders_and_tracked_seeds() -> TestResult {
+    // Order A: warm recorded first, then call under `no_grad`.
+    {
+        let ctx = EagerRuntime::new()?;
+        let mut engine = CpuEngine::serial();
+        let x = ctx.variable_from(scalar(3.0))?;
+        let y = ctx.with_eager_session(&mut engine, |s| s.mul(&x, &x))?;
+        let s_tracked = ctx.with_eager_session(&mut engine, |s| s.mul(&x, &x))?;
+
+        let warm_g = ctx.with_eager_session(&mut engine, |s| s.grad(&y, &x))?;
+        let warm_vjp = ctx.with_eager_session(&mut engine, |s| s.vjp(&y, &x, &s_tracked))?;
+        let warm_jvp = ctx.with_eager_session(&mut engine, |s| s.jvp(&y, &x, &s_tracked))?;
+        assert!(warm_g.tracks_grad());
+        assert!(warm_vjp.tracks_grad());
+        assert!(warm_jvp.tracks_grad());
+
+        let (ng_g, ng_vjp, ng_jvp) = {
+            let _guard = ctx.no_grad();
+            ctx.with_eager_session(&mut engine, |s| {
+                Ok::<_, Error>((
+                    s.grad(&y, &x)?,
+                    s.vjp(&y, &x, &s_tracked)?,
+                    s.jvp(&y, &x, &s_tracked)?,
+                ))
+            })?
+        };
+        assert_value_only_derivative(&ctx, &mut engine, &ng_g, &x, &[6.0], "warm-rec grad")?;
+        assert_value_only_derivative(&ctx, &mut engine, &ng_vjp, &x, &[54.0], "warm-rec vjp")?;
+        assert_value_only_derivative(&ctx, &mut engine, &ng_jvp, &x, &[54.0], "warm-rec jvp")?;
+        // Tracked seed itself was never detached.
+        assert!(s_tracked.tracks_grad());
+    }
+
+    // Order B: warm under `no_grad` first, then call recorded.
+    {
+        let ctx = EagerRuntime::new()?;
+        let mut engine = CpuEngine::serial();
+        let x = ctx.variable_from(scalar(3.0))?;
+        let y = ctx.with_eager_session(&mut engine, |s| s.mul(&x, &x))?;
+        let s_tracked = ctx.with_eager_session(&mut engine, |s| s.mul(&x, &x))?;
+
+        let (ng_g, ng_vjp, ng_jvp) = {
+            let _guard = ctx.no_grad();
+            ctx.with_eager_session(&mut engine, |s| {
+                Ok::<_, Error>((
+                    s.grad(&y, &x)?,
+                    s.vjp(&y, &x, &s_tracked)?,
+                    s.jvp(&y, &x, &s_tracked)?,
+                ))
+            })?
+        };
+        assert_value_only_derivative(&ctx, &mut engine, &ng_g, &x, &[6.0], "warm-ng grad")?;
+        assert_value_only_derivative(&ctx, &mut engine, &ng_vjp, &x, &[54.0], "warm-ng vjp")?;
+        assert_value_only_derivative(&ctx, &mut engine, &ng_jvp, &x, &[54.0], "warm-ng jvp")?;
+
+        let (rec_g, rec_vjp, rec_jvp) = ctx.with_eager_session(&mut engine, |s| {
+            Ok::<_, Error>((
+                s.grad(&y, &x)?,
+                s.vjp(&y, &x, &s_tracked)?,
+                s.jvp(&y, &x, &s_tracked)?,
+            ))
+        })?;
+        assert!(rec_g.tracks_grad());
+        assert!(rec_vjp.tracks_grad());
+        assert!(rec_jvp.tracks_grad());
+        ctx.with_eager_session(&mut engine, |s| {
+            assert_eq!(values(&s.grad(&rec_g, &x)?), [2.0]);
+            // Independent-seed convention: s_tracked = 9 is treated as an independent seed,
+            // so d/dx(2*x*9) = 18.
+            assert_eq!(values(&rec_vjp), [54.0]);
+            assert_eq!(values(&rec_jvp), [54.0]);
+            assert_eq!(values(&s.grad(&rec_vjp, &x)?), [18.0]);
+            assert_eq!(values(&s.grad(&rec_jvp, &x)?), [18.0]);
+            Ok::<_, Error>(())
+        })?;
+    }
+    Ok(())
+}
+
+#[test]
+fn recorded_grad_preserves_cross_leaf_dependency() -> TestResult {
+    let ctx = EagerRuntime::new()?;
+    let mut engine = CpuEngine::serial();
+    let x = ctx.variable_from(scalar(3.0))?;
+    let z = ctx.variable_from(scalar(5.0))?;
+    let cross = ctx.with_eager_session(&mut engine, |s| {
+        let xz = s.mul(&x, &z)?;
+        let dx = s.grad(&xz, &x)?;
+        s.grad(&dx, &z)
+    })?;
+    assert_eq!(values(&cross), [1.0]);
+    Ok(())
+}
