@@ -1,7 +1,7 @@
 [package]
 name = "tenferro-cpu"
 autotests = false
-version.workspace = true
+version = "0.15.1"
 edition.workspace = true
 license.workspace = true
 authors.workspace = true
@@ -59,11 +59,11 @@ default = ["full"]
 [dependencies]
 tenferro-core-ops = { path = "../tenferro-core-ops", version = "0.15.0" }
 cbrng = { path = "../cbrng", version = "0.15.0" }
-tenferro-internal-cpu-kernels = { path = "../tenferro-internal-cpu-kernels", version = "0.15.0", default-features = false }
-tenferro-cpu-basic = { path = "../tenferro-cpu-basic", version = "0.15.0", default-features = false }
-tenferro-cpu-fused = { path = "../tenferro-cpu-fused", version = "0.15.0", default-features = false, optional = true }
-tenferro-runtime = { path = "../tenferro-runtime", version = "0.15.0", default-features = false }
-tenferro-tensor = { path = "../tenferro-tensor", version = "0.15.0" }
+tenferro-internal-cpu-kernels = { path = "../tenferro-internal-cpu-kernels", version = "0.15.1", default-features = false }
+tenferro-cpu-basic = { path = "../tenferro-cpu-basic", version = "0.15.1", default-features = false }
+tenferro-cpu-fused = { path = "../tenferro-cpu-fused", version = "0.15.1", default-features = false, optional = true }
+tenferro-runtime = { path = "../tenferro-runtime", version = "0.15.1", default-features = false }
+tenferro-tensor = { path = "../tenferro-tensor", version = "0.15.1" }
 cpueinsum.workspace = true
 elem-simd-math.workspace = true
 libm.workspace = true

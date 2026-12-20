@@ -1,6 +1,6 @@
 [package]
 name = "tenferro-internal-cpu-kernels"
-version.workspace = true
+version = "0.15.1"
 edition.workspace = true
 license.workspace = true
 authors.workspace = true
@@ -35,9 +35,9 @@ full = ["dtype-f64", "dtype-f32", "dtype-c64", "dtype-c32", "dtype-i32", "dtype-
 default = ["full"]
 
 [dependencies]
-tenferro-cpu-basic = { path = "../tenferro-cpu-basic", version = "0.15.0", default-features = false }
-tenferro-tensor = { path = "../tenferro-tensor", version = "0.15.0" }
-tenferro-tensor-core = { path = "../tenferro-tensor-core", version = "0.15.0" }
+tenferro-cpu-basic = { path = "../tenferro-cpu-basic", version = "0.15.1", default-features = false }
+tenferro-tensor = { path = "../tenferro-tensor", version = "0.15.1" }
+tenferro-tensor-core = { path = "../tenferro-tensor-core", version = "0.15.1" }
 num-complex.workspace = true
 num-traits.workspace = true
 tinyvec.workspace = true
