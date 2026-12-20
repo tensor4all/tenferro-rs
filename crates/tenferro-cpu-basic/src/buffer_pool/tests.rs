@@ -711,3 +711,114 @@ fn outstanding_output_survives_pool_shutdown_and_releases_on_other_thread() {
     assert_eq!(tensor.as_slice().unwrap(), &[3.0, 4.0]);
     drop(tensor);
 }
+
+#[test]
+fn reclaim_buffer_uses_global_capacity_not_logical_length() {
+    let mut pool = BufferPool::new();
+
+    // Global buffer with length 0 and capacity 8 must be retained by capacity.
+    let empty_with_spare = Vec::<f64>::with_capacity(8);
+    assert_eq!(empty_with_spare.len(), 0);
+    assert_eq!(empty_with_spare.capacity(), 8);
+    let empty_ptr = empty_with_spare.as_ptr();
+    pool.reclaim_buffer(hostbuf::Buffer::from(empty_with_spare));
+    assert_eq!(pool.stats().buffers, 1);
+    assert_eq!(pool.retained_capacity_bytes(), 8 * size_of::<f64>());
+    let reused_empty = pool.acquire_with_capacity::<f64>(8);
+    assert_eq!(reused_empty.as_ptr(), empty_ptr);
+    assert_eq!(reused_empty.capacity(), 8);
+    assert!(pool.is_empty());
+
+    // Global buffer with length 1 and capacity 8 must also be retained.
+    let mut one_with_spare = Vec::<f64>::with_capacity(8);
+    one_with_spare.push(42.0);
+    assert_eq!(one_with_spare.len(), 1);
+    assert_eq!(one_with_spare.capacity(), 8);
+    let one_ptr = one_with_spare.as_ptr();
+    pool.reclaim_buffer(hostbuf::Buffer::from(one_with_spare));
+    assert_eq!(pool.stats().buffers, 1);
+    assert_eq!(pool.retained_capacity_bytes(), 8 * size_of::<f64>());
+    let reused_one = pool.acquire_with_capacity::<f64>(8);
+    assert_eq!(reused_one.as_ptr(), one_ptr);
+    assert_eq!(reused_one.capacity(), 8);
+    assert!(pool.is_empty());
+
+    // Capacity-0 and capacity-1 Global allocations are still excluded (#2759).
+    let cap0 = Vec::<f64>::new();
+    let cap1_empty = Vec::<f64>::with_capacity(1);
+    let cap1_one = vec![1.0_f64];
+    assert_eq!(cap0.capacity(), 0);
+    assert_eq!(cap1_empty.capacity(), 1);
+    assert_eq!(cap1_one.capacity(), 1);
+
+    pool.reclaim_buffer(hostbuf::Buffer::from(cap0));
+    pool.reclaim_buffer(hostbuf::Buffer::from(cap1_empty));
+    pool.reclaim_buffer(hostbuf::Buffer::from(cap1_one));
+    assert!(pool.is_empty());
+    assert_eq!(pool.retained_capacity_bytes(), 0);
+}
+
+#[test]
+fn reclaim_buffer_preserves_pool_and_foreign_owners_for_short_logical_lengths() {
+    use num_complex::Complex64;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::Arc;
+
+    let mut target_pool = BufferPool::new();
+
+    // A Pool lease from another pool with logical length 1 (reusing a 24-byte
+    // f64 block as one Complex64) returns to its original pool without copying
+    // or donating into target_pool.
+    let source_pool = hostbuf::Pool::new(1024);
+    let seed = vec![0.0_f64; 3];
+    let seed_ptr = seed.as_ptr();
+    source_pool.donate(seed);
+    let pooled = source_pool
+        .acquire_filled(1, Complex64::new(1.0, 2.0))
+        .unwrap();
+    assert_eq!(pooled.len(), 1);
+    assert_eq!(source_pool.stats().idle_count(), 0);
+
+    target_pool.reclaim_buffer(pooled);
+    assert!(target_pool.is_empty());
+    assert_eq!(target_pool.retained_capacity_bytes(), 0);
+    assert_eq!(source_pool.stats().idle_count(), 1);
+    assert_eq!(source_pool.stats().idle_bytes(), 3 * size_of::<f64>());
+    let returned = source_pool.acquire_vec::<f64>(3).unwrap();
+    assert_eq!(returned.as_ptr(), seed_ptr);
+    assert_eq!(returned.capacity(), 3);
+
+    // Foreign buffers of length 0 and 1 run their release callback once and
+    // are never converted to Vec or donated to target_pool.
+    let releases = Arc::new(AtomicUsize::new(0));
+    let mut backing = Box::new([7.0_f64; 8]);
+    let raw_ptr = backing.as_mut_ptr();
+    let releases_one = Arc::clone(&releases);
+    // SAFETY: `backing` stays alive until moved into and dropped by the release closure.
+    let foreign_one = unsafe {
+        hostbuf::Buffer::from_foreign(raw_ptr, 1, move || {
+            let _keep_alive = backing;
+            releases_one.fetch_add(1, Ordering::SeqCst);
+        })
+    }
+    .map_err(|(err, _)| err)
+    .unwrap();
+    target_pool.reclaim_buffer(foreign_one);
+    assert!(target_pool.is_empty());
+    assert_eq!(target_pool.retained_capacity_bytes(), 0);
+    assert_eq!(releases.load(Ordering::SeqCst), 1);
+
+    let releases_empty = Arc::clone(&releases);
+    // SAFETY: length zero never accesses memory; release still runs once on drop.
+    let foreign_empty = unsafe {
+        hostbuf::Buffer::<f64>::from_foreign(std::ptr::NonNull::dangling().as_ptr(), 0, move || {
+            releases_empty.fetch_add(1, Ordering::SeqCst);
+        })
+    }
+    .map_err(|(err, _)| err)
+    .unwrap();
+    target_pool.reclaim_buffer(foreign_empty);
+    assert!(target_pool.is_empty());
+    assert_eq!(target_pool.retained_capacity_bytes(), 0);
+    assert_eq!(releases.load(Ordering::SeqCst), 2);
+}

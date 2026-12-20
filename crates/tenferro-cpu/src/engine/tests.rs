@@ -771,3 +771,52 @@ fn buffer_pool_cache_stats_forwards_hits_misses_evictions_and_clears() {
     assert_eq!(evicted.entries, 0);
     assert_eq!(evicted.evictions, 1);
 }
+
+#[test]
+fn reclaim_buffer_retains_global_spare_capacity_for_empty_and_scalar_tensors() {
+    use std::mem::size_of;
+    use tenferro_tensor::{TensorBuffer, TypedTensor};
+
+    let mut engine = CpuEngine::serial();
+
+    let empty_with_spare = Vec::<f64>::with_capacity(8);
+    assert_eq!(empty_with_spare.capacity(), 8);
+    let empty_ptr = empty_with_spare.as_ptr();
+    let empty_tensor = TypedTensor::<f64>::from_vec_col_major(vec![0], empty_with_spare).unwrap();
+    engine.reclaim_buffer(Tensor::from_typed(empty_tensor));
+    let stats = engine.buffer_pool_cache_stats();
+    assert_eq!(
+        (stats.entries, stats.retained_bytes),
+        (1, 8 * size_of::<f64>())
+    );
+    let mut reused = engine.uninit_output::<f64>(vec![8]).unwrap();
+    assert_eq!(
+        reused.as_uninit_slice_mut().as_ptr().cast::<f64>(),
+        empty_ptr
+    );
+    drop(reused);
+    engine.reset_buffer_pool();
+
+    let mut one_with_spare = Vec::<f64>::with_capacity(8);
+    one_with_spare.push(2.5);
+    assert_eq!(one_with_spare.capacity(), 8);
+    let one_ptr = one_with_spare.as_ptr();
+    let scalar_tensor = TypedTensor::<f64>::from_vec_col_major(vec![1], one_with_spare).unwrap();
+    engine.reclaim_buffer(Tensor::from_typed(scalar_tensor));
+    let stats = engine.buffer_pool_cache_stats();
+    assert_eq!(
+        (stats.entries, stats.retained_bytes),
+        (1, 8 * size_of::<f64>())
+    );
+    let mut reused = engine.uninit_output::<f64>(vec![8]).unwrap();
+    assert_eq!(reused.as_uninit_slice_mut().as_ptr().cast::<f64>(), one_ptr);
+    drop(reused);
+    engine.reset_buffer_pool();
+
+    let cap1 = vec![2.5_f64];
+    assert_eq!(cap1.capacity(), 1);
+    let cap1_tensor = TypedTensor::<f64>::from_vec_col_major(vec![1], cap1).unwrap();
+    engine.reclaim_buffer(Tensor::from_typed(cap1_tensor));
+    let stats = engine.buffer_pool_cache_stats();
+    assert_eq!((stats.entries, stats.retained_bytes), (0, 0));
+}

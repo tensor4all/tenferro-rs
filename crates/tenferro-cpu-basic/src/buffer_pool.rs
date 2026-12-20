@@ -553,8 +553,10 @@ impl BufferPool {
     ///
     /// A Global allocation is donated to this pool, a Pool allocation returns
     /// to its original pool, and a Foreign allocation runs its release action
-    /// normally. Zero- and one-element allocations are not retained; dropping a
-    /// pooled lease still returns it to its original pool.
+    /// normally. Zero-capacity and capacity-one Global allocations are not
+    /// retained (#2759); Global allocations with larger capacity are retained
+    /// regardless of initialized length, and dropping a pooled lease still
+    /// returns it to its original pool.
     ///
     /// # Examples
     ///
@@ -567,14 +569,9 @@ impl BufferPool {
     /// assert_eq!(pool.len(), 1);
     /// ```
     pub fn reclaim_buffer<T: Copy + 'static>(&mut self, buffer: HostBuffer<T>) {
-        if buffer.len() <= 1 {
-            // A fresh one-element allocation is not retained (#2759); dropping a
-            // pooled lease still returns it to its original pool, and a Foreign
-            // owner still runs its release action once.
-            drop(buffer);
-        } else {
-            self.state.pool.reclaim(buffer);
-        }
+        // Reject capacity-zero and capacity-one Global allocations (#2759)
+        // without inspecting logical length or converting Pool/Foreign owners.
+        self.state.pool.reclaim_with_retention(buffer, false);
     }
 }
 
