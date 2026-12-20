@@ -197,7 +197,16 @@ pub(crate) fn evaluate_elementwise_plan<B: Engine + ?Sized>(
         .zip(&materialized)
         .filter_map(|(input, copy)| copy.as_ref().or_else(|| input.as_tensor()))
         .collect();
-    if whole.len() == inputs.len()
+    // A one-instruction plan runs per op, as a one-instruction planned region
+    // does (`region.rs` plans regions of two or more instructions only). The
+    // fused executor may evaluate a lone transcendental through a different
+    // kernel than the one it uses inside a longer plan (strided-fused 0.18
+    // replays a single unary op with scalar `f64::exp`, a longer plan with
+    // `elem-simd-math`; the two differ by 1 ulp on some inputs), while the per-op
+    // core kernel agrees with the longer plan. So a one-op body run
+    // standalone stays bit-identical to the same body spliced into a region.
+    if plan.ops().len() >= 2
+        && whole.len() == inputs.len()
         && whole.iter().all(|input| input.dtype() == plan.dtype())
         && plan.input_views().iter().all(|view| view.is_identity())
         && let Some(outputs) = engine.execute_elementwise_fusion(&whole, plan)?
