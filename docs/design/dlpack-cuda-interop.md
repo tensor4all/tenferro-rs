@@ -948,7 +948,7 @@ as well, independent of DLPack, and lands first as Phase 0.
 | strided, offset, or row-major input | `DlpackImportError::NonCompactLayout { strides }` (including rank `>= 2` with `strides == null` and >1 non-singleton axis) or `DlpackImportError::NonZeroByteOffset { byte_offset }` |
 | managed, pinned, or host memory | `DlpackImportError::UnsupportedDevice` at the DLPack header check, or `Runtime(ForeignImportError::NotDeviceMemory { memory_type })` at the driver check |
 | zero-element (empty) tensor | accepted with any strides and null `data`; driver pointer queries and `ReadyOn` waits are skipped, owner is still released on drop |
-| write attempt (`write_region_any` / `_into`, `axpby_read_into_accum`, `tensor_mut`, `upload_pending`, `export_dlpack_owned`, `map_write`) | refused with `Error::ReadOnlyStorage { op }` (or `TransferSubmitError::Rejected` for `upload_pending`, `DlpackExportError::{ReadOnlyStorage, NotUnique}` for `export_dlpack_owned`, and `HostAccessError::Unsupported` for `TypedTensor::map_write` on device-only CUDA storage); never silently copies |
+| write attempt (`write_region_any` / `_into`, `axpby_read_into_accum`, `tensor_mut`, `upload_pending`, `export_dlpack_owned`, `map_write`) | refused with `Error::ReadOnlyStorage { op }` (or `TransferSubmitError::Rejected` for `upload_pending`, `DlpackExportError::{ReadOnlyStorage, NotUnique}` for `export_dlpack_owned`, and `Error::RuntimeState` for `TypedTensor::map_write` on device-only CUDA storage); never silently copies |
 | on-demand host download (`Array(t)` / `download_tensor`) | copies `[ptr, ptr + bytes)` D2H on demand, identical to an owned CUDA tensor |
 
 ## Public API registration
@@ -1024,7 +1024,7 @@ Phase 2, `tenferro-gpu` and `tenferro-tensor`:
   path (`write_region_any`, `axpby_read_into_accum`, `tensor_mut`,
   `upload_pending`, `export_dlpack_owned`) on a borrowed tensor or an
   export-shared pool tensor fails with the documented typed error (and
-  `TypedTensor::map_write` fails with `HostAccessError::Unsupported`);
+  `TypedTensor::map_write` fails with `Error::RuntimeState`);
   `ImportRejected` and `ExportOwnedRejected` return their unconsumed values;
   export deleter invoked from another host thread (both before and after
   `CudaEngine` drop) frees only after the consumer stream's queued work
