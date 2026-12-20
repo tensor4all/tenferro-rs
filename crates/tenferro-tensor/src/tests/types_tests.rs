@@ -2632,3 +2632,88 @@ fn typed_tensor_try_reshape_in_place_refuses_a_group_count_mismatch() {
     assert_eq!(group.descriptor_backing_len(slot), Some(6));
     assert_eq!(group.host_root_metadata::<f64>(slot), Some(root));
 }
+
+#[derive(Debug)]
+struct ReadOnlyBuffer {
+    len: usize,
+    domain: AllocationDomainId,
+    id: AllocationId,
+}
+
+impl BackendStorage<f64> for ReadOnlyBuffer {
+    fn backend_family(&self) -> &'static str {
+        "test-read-only"
+    }
+
+    fn len(&self) -> usize {
+        self.len
+    }
+
+    fn allocation_domain(&self) -> Option<AllocationDomainId> {
+        Some(self.domain)
+    }
+
+    fn allocation_id(&self) -> Option<AllocationId> {
+        Some(self.id)
+    }
+
+    fn is_read_only(&self) -> bool {
+        true
+    }
+
+    fn as_any(&self) -> &dyn std::any::Any {
+        self
+    }
+}
+
+#[test]
+fn read_only_write_targets_are_refused_for_owners_and_views() {
+    let placement = Placement {
+        memory_kind: MemoryKind::Device,
+        device: Some(DeviceId {
+            kind: DeviceKind::Gpu(GpuBackendKind::Cuda),
+            ordinal: 0,
+        }),
+        cpu_affinity: None,
+    };
+    let mut tensor = TypedTensor::<f64>::from_buffer_col_major(
+        vec![2],
+        StorageBuffer::Backend(Box::new(ReadOnlyBuffer {
+            len: 2,
+            domain: AllocationDomainId::fresh(),
+            id: AllocationId::from_backend_id(1),
+        })),
+        placement,
+    )
+    .unwrap();
+    assert!(tensor.backend_is_read_only());
+
+    let write = TypedTensorWrite::from_tensor(&mut tensor).into_tensor_write();
+    assert!(write.is_read_only());
+    let error = write
+        .ensure_writable("copy_read_into")
+        .expect_err("read-only owned tensor must refuse writes");
+    assert!(matches!(
+        error,
+        Error::ReadOnlyStorage {
+            op: "copy_read_into"
+        }
+    ));
+    assert_eq!(error.kind(), ErrorKind::RuntimeState);
+
+    let view = tensor.backend_region_view_mut(vec![1], vec![1], 0).unwrap();
+    let write = TypedTensorWrite::from_view(view).into_tensor_write();
+    assert!(write.is_read_only());
+    let error = write
+        .ensure_writable("tensor_write")
+        .expect_err("read-only view must refuse writes");
+    assert!(matches!(
+        error,
+        Error::ReadOnlyStorage { op: "tensor_write" }
+    ));
+
+    let mut host = Tensor::from_vec_col_major(vec![2], vec![0.0_f64; 2]).unwrap();
+    let write = TensorWrite::from_tensor(&mut host);
+    assert!(!write.is_read_only());
+    write.ensure_writable("copy_read_into").unwrap();
+}

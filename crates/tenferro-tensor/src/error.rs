@@ -95,6 +95,9 @@ pub enum Error {
         #[source]
         source: crate::memory::HostAccessError,
     },
+    /// A write destination names storage that is read-only inside tenferro.
+    #[error("{op}: storage is read-only")]
+    ReadOnlyStorage { op: &'static str },
     #[error("{op}: extension {family} failed: {source}")]
     Extension {
         op: &'static str,
@@ -626,6 +629,21 @@ impl Error {
         Self::HostAccess { op, source }
     }
 
+    /// Construct a read-only storage refusal for a write operation.
+    ///
+    /// # Examples
+    ///
+    /// ```rust
+    /// use tenferro_tensor::{Error, ErrorKind};
+    ///
+    /// let error = Error::read_only_storage("copy_read_into");
+    /// assert_eq!(error.kind(), ErrorKind::RuntimeState);
+    /// assert!(matches!(error, Error::ReadOnlyStorage { op: "copy_read_into" }));
+    /// ```
+    pub fn read_only_storage(op: &'static str) -> Self {
+        Self::ReadOnlyStorage { op }
+    }
+
     /// Return the stable coarse classification for this tensor failure.
     ///
     /// # Examples
@@ -653,7 +671,8 @@ impl Error {
             Self::IoSource { .. } => ErrorKind::Io,
             Self::RuntimeState { .. }
             | Self::RuntimeStateSource { .. }
-            | Self::HostAccess { .. } => ErrorKind::RuntimeState,
+            | Self::HostAccess { .. }
+            | Self::ReadOnlyStorage { .. } => ErrorKind::RuntimeState,
             Self::OutOfMemory { .. } => ErrorKind::OutOfMemory,
             Self::Extension { kind, .. } => *kind,
             Self::MissingValue { .. } => ErrorKind::RuntimeState,

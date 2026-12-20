@@ -1036,6 +1036,21 @@ impl<'a> TensorViewMut<'a> {
         }
     }
 
+    /// Return whether this mutable view's backend storage is read-only inside
+    /// tenferro.
+    #[doc(hidden)]
+    pub fn is_read_only(&self) -> bool {
+        match self {
+            Self::F32(t) => t.backend_is_read_only(),
+            Self::F64(t) => t.backend_is_read_only(),
+            Self::I32(t) => t.backend_is_read_only(),
+            Self::I64(t) => t.backend_is_read_only(),
+            Self::Bool(t) => t.backend_is_read_only(),
+            Self::C32(t) => t.backend_is_read_only(),
+            Self::C64(t) => t.backend_is_read_only(),
+        }
+    }
+
     /// Compute the physical element offset for a logical index.
     ///
     /// # Errors

@@ -280,6 +280,9 @@ pub enum HostAccessError {
     /// The source did not cover the full write-only mapping.
     #[error("host write length mismatch: expected {expected}, got {actual}")]
     LengthMismatch { expected: usize, actual: usize },
+    /// The allocation is read-only inside tenferro.
+    #[error("storage is read-only")]
+    ReadOnlyStorage,
 }
 
 /// Metadata sealed at the tensor/root boundary before a provider launch.
@@ -647,6 +650,16 @@ pub trait BackendStorage<T>: Debug + Send + Sync + 'static {
     /// Return the stable physical allocation identity, when available.
     fn allocation_id(&self) -> Option<AllocationId> {
         None
+    }
+
+    /// Return `true` when the allocation is read-only inside tenferro.
+    ///
+    /// Borrowed device storage and owned storage with an active read-only
+    /// export or pending external retirement report `true`; every write
+    /// admission path refuses them with [`crate::Error::ReadOnlyStorage`]
+    /// before any vendor call or copy.
+    fn is_read_only(&self) -> bool {
+        false
     }
 
     /// Prepare one provider-native device access from the root-owned buffer.

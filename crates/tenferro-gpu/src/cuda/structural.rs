@@ -1377,6 +1377,9 @@ impl CudaEngine {
         output: &'v TensorWrite<'a>,
         op: &'static str,
     ) -> crate::Result<Region<'v>> {
+        // Read-only storage (a borrowed allocation or an active read-only export) refuses
+        // every write before any vendor call or copy.
+        output.ensure_writable(op)?;
         // An engine the runtime marked broken accepts no further numerical submission.
         self.ensure_healthy()
             .map_err(|error| crate::Error::runtime_state(op, error.to_string()))?;
@@ -7957,6 +7960,7 @@ impl tenferro_tensor::Engine for CudaEngine {
     ) -> crate::Result<()> {
         const OP: &str = "axpby_read_into_accum";
         tenferro_tensor::backend::validate_axpby_read_into_accum(alpha, &x, beta, &y)?;
+        y.ensure_writable(OP)?;
         // Both operands keep their own layout: the update kernel addresses a strided region of a
         // larger allocation, which is how a Krylov loop hands it a basis slice. Passing `alpha`
         // and `beta` by value in the kernel argument block avoids a per-call host-to-device

@@ -989,6 +989,20 @@ impl Tensor {
         }
     }
 
+    /// Return whether this tensor's backend storage is read-only inside tenferro.
+    ///
+    /// A host tensor is writable; a borrowed device allocation or a device
+    /// allocation with an active read-only export is read-only.
+    #[doc(hidden)]
+    pub fn is_read_only(&self) -> bool {
+        match &self.payload {
+            TensorPayload::Native(preset) => {
+                with_preset!(preset, |typed| typed.backend_is_read_only())
+            }
+            TensorPayload::External(..) => false,
+        }
+    }
+
     /// Compute the physical element offset for a logical index.
     ///
     /// # Examples

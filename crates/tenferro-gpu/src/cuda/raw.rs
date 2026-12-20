@@ -553,7 +553,14 @@ impl<'s> Session<'s> {
         &self,
         tensor: &TypedTensor<T>,
     ) -> crate::Result<TensorMut<'_, T>> {
-        let (pointer, bytes) = self.address(tensor, "cuda raw tensor mut")?;
+        let op = "cuda raw tensor mut";
+        if tensor
+            .backend_buffer()
+            .is_some_and(|buffer| buffer.is_read_only())
+        {
+            return Err(crate::Error::read_only_storage(op));
+        }
+        let (pointer, bytes) = self.address(tensor, op)?;
         Ok(TensorMut {
             pointer,
             bytes,
@@ -647,6 +654,7 @@ impl<'s> Session<'s> {
         data: &'a mut TensorWrite<'_>,
         op: &'static str,
     ) -> crate::Result<TensorMut<'a, T>> {
+        data.ensure_writable(op)?;
         if data.is_host_memory() {
             return Err(crate::Error::runtime_state(
                 op,

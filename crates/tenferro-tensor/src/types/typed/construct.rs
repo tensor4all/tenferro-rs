@@ -730,6 +730,15 @@ impl<T, R: TensorRank> TypedTensor<T, R> {
         }
     }
 
+    /// Whether this tensor's backend storage is read-only inside tenferro.
+    pub(crate) fn backend_is_read_only(&self) -> bool
+    where
+        T: 'static,
+    {
+        self.backend_buffer()
+            .is_some_and(|buffer| buffer.is_read_only())
+    }
+
     /// Return the mutable backend buffer for an exclusive owner borrow.
     #[doc(hidden)]
     pub fn backend_buffer_mut(&mut self) -> Option<&mut dyn BackendStorage<T>>

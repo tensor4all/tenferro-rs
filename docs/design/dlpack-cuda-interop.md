@@ -86,9 +86,13 @@ struct AllocInner {
 // `Arc<AllocInner>` without creating a reference cycle.
 
 enum AllocOrigin {
-    /// Allocated from this domain's pool; final release enqueues `cuMemFreeAsync`.
-    Pool,
-    /// Owned by another library; drop never frees the pointer.
+    /// Allocated by this domain's pool or its `DeviceAllocator` path; final
+    /// release returns it through that owner's free path (`cuMemFreeAsync` for
+    /// pool allocations) and the allocation is accounted as owned bytes.
+    Owned,
+    /// Owned by another library; drop never frees the pointer, never returns it
+    /// to the pool or `DeviceAllocator` reuse lists, and never counts it as
+    /// owned bytes.
     Foreign(Arc<ForeignAllocation>),
 }
 
@@ -186,9 +190,32 @@ Validation runs before any `ReadyOn` synchronization or `Buffer` construction:
 | registered pointer | `cuPointerGetAttribute` succeeds (not `CUDA_ERROR_INVALID_VALUE`) | `InvalidPointer` |
 | device memory | `CU_POINTER_ATTRIBUTE_MEMORY_TYPE == CU_MEMORYTYPE_DEVICE` (rejects host, pinned, and managed/unified memory) | `NotDeviceMemory { memory_type }` |
 | device | `CU_POINTER_ATTRIBUTE_DEVICE_ORDINAL == runtime.device_ordinal()` (comparing as `i32` / checked `usize`) | `DeviceMismatch { expected, found }` |
-| context | `CU_POINTER_ATTRIBUTE_CONTEXT == runtime primary context` | `ContextMismatch` |
+| context | `CU_POINTER_ATTRIBUTE_CONTEXT == runtime primary context`, or the [pooled-pointer evidence](#pooled-pointer-context-evidence) when the attribute is null | `ContextMismatch` |
 | range | `ptr >= base` and `ptr.checked_add(bytes as u64) <= base.checked_add(range_bytes as u64)` | `OutOfRange { .. }` |
 | alignment | `ptr % align as u64 == 0` (`tenferro-gpu` passes `align = size_of::<T>().max(16)`) | `Misaligned { ptr, align }` |
+
+#### Pooled-pointer context evidence
+
+Stream-ordered allocations (`cuMemAllocAsync`, CUDA.jl's default pool) may
+report a null `CU_POINTER_ATTRIBUTE_CONTEXT` while still belonging to the
+same-process primary context. The #2815 decision accepts that path only when
+these checks hold together:
+
+- `CU_POINTER_ATTRIBUTE_MEMPOOL_HANDLE` is non-null;
+- `CU_POINTER_ATTRIBUTE_DEVICE_ORDINAL` equals the runtime's device ordinal;
+- `cuMemPoolGetAccess` reports `PROT_READWRITE` for that device;
+- the range, alignment, device and lifetime checks in the table above are
+  unchanged.
+
+Conflicting evidence (a non-null context that differs from the primary
+context, or pool evidence that fails a check) is rejected with
+`ContextMismatch`. `ReadyOn::from_raw_stream` and `ReadyOn::from_raw_event`
+still verify the stream/event context with `cuStreamGetCtx`;
+`ReadyOn::synchronized()` is accepted under the pool evidence because it is the
+caller's assertion that the producer has completed. The recorded assumption is
+that a non-null pool handle plus readable device access is evidence for the
+same-process primary context; a producer on a non-primary context needs a
+separate path.
 
 `ptr >= base` with `ptr + bytes <= base + range_bytes` is allowed at the driver
 query layer even when DLPack `byte_offset == 0`, because stream-ordered memory
@@ -403,8 +430,8 @@ constructor; export always emits `DLManagedTensorVersioned` (1.0). See
   `ConsumerSync::from_raw_stream`; all operations on `CudaEngine` are safe:
 
   ```rust
-  /// Owns one managed DLPack tensor; dropping it calls the producer's deleter
-  /// (if `Some`). Implements summary `Debug`.
+  /// Owns one managed DLPack tensor; dropping it calls the producer's non-null
+  /// deleter. Implements summary `Debug`.
   pub struct DlpackTensor {
       raw: NonNull<DLManagedTensorVersioned>,
   }
@@ -423,7 +450,7 @@ constructor; export always emits `DLManagedTensorVersioned` (1.0). See
       ) -> Result<Self, DlpackImportError>;
 
       /// Transfer ownership back to the caller, who becomes responsible for
-      /// invoking `deleter` (if `Some`).
+      /// invoking the producer's deleter.
       pub fn into_raw(self) -> *mut DLManagedTensorVersioned;
   }
   ```
@@ -446,10 +473,15 @@ constructor; export always emits `DLManagedTensorVersioned` (1.0). See
   - When `bytes == 0` (zero-element tensor), `dl_tensor.data` is set to
     `std::ptr::null_mut()` (matching `t4a-cuda-runtime`'s zero-byte pointer
     `0`) and `dl_tensor.byte_offset` is `0`.
-- **`deleter` contract.** `deleter: None` is legal on import and treated as a
-  no-op release. On a rejected import, tenferro **never** calls `deleter` and
-  hands the unconsumed `DlpackTensor` back in `ImportRejected`. Tenferro's
-  exported `extern "C"` deleter treats a null argument as a no-op, wraps its
+- **`deleter` contract.** A null `deleter` is representable in the C ABI
+  struct, but v1 import requires a non-null deleter and rejects a descriptor
+  with `deleter == None` using `DlpackImportError::MissingDeleter` before any
+  runtime import (matching the #2815 decision that a missing deleter is an
+  explicit error, not a silent no-op). On a rejected import, tenferro **never**
+  calls `deleter` and hands the unconsumed `DlpackTensor` back in
+  `ImportRejected`; dropping that returned tensor invokes its producer deleter
+  only if the caller keeps and drops it. Tenferro's exported `extern "C"`
+  deleter is always non-null, treats a null argument as a no-op, wraps its
   body in `std::panic::catch_unwind` so a panic never unwinds across C frames,
   and is safe to invoke from any thread (Julia finalizer, Python GC).
 - **Relation to `tenferro-capi`.** This design does not add `tenferro-capi` or
@@ -532,6 +564,7 @@ Accepted input matrix:
 | `dtype` | `f32`, `f64`, `Complex32`, `Complex64`, `i32`, `i64` with `lanes == 1` (`bool` excluded because non-`0`/`1` device bytes would be UB on D2H; `f16`/`bf16` are not preset scalars) | `UnsupportedDType { code, bits, lanes }` (or `TypedMismatch` on `import_dlpack_typed`) |
 | `ndim`, `shape` | `ndim >= 0`, `shape` non-null when `ndim > 0`, all extents `>= 0`, checked product fits `usize` and byte length fits `usize` | `InvalidShape` |
 | `strides` | `null` only when row-major and column-major coincide (rank `<= 1`, at most one extent `> 1`, or any extent `0`), or explicit compact column-major strides `[1, d_0, d_0*d_1, ...]` (any stride allowed for axes of extent `<= 1`, and any strides accepted when any extent is `0`) | `NonCompactLayout { strides }` |
+| `deleter` | non-null (`Some`) | `MissingDeleter` |
 | `byte_offset` | `0` in v1 (matching #2815's requirement to reject offset views; ignored if `bytes == 0`) | `NonZeroByteOffset { byte_offset }` |
 | `data` alignment & range | `data` aligned to `size_of::<T>().max(16)` (16 bytes for all supported preset scalars) and within `[base, base + range_bytes]` (skipped if `bytes == 0`) | `Runtime(Misaligned / OutOfRange)` |
 
@@ -697,6 +730,7 @@ pub enum DlpackImportError {
     DeviceMismatch { expected: usize, found: i32 },
     UnsupportedDType { code: u8, bits: u8, lanes: u16 },
     TypedMismatch { expected: DType, found: DType },
+    MissingDeleter,
     InvalidShape,
     NonCompactLayout { strides: Vec<i64> },
     NonZeroByteOffset { byte_offset: u64 },
@@ -910,7 +944,7 @@ as well, independent of DLPack, and lands first as Phase 0.
 | `allocation_id()` | `Some(id)`, stable per `(device_ordinal, RANGE_START_ADDR)` while live, shared by every import of that allocation (fresh id for zero-byte imports) |
 | `allocation_domain()` | `Some(importing_runtime.allocation_domain_id())`; `gpu::StorageIdentity::origin = Foreign` |
 | wrong device | `DlpackImportError::DeviceMismatch { expected, found }` (with `found: i32`, handling negative ordinals without casting) or `Runtime(ForeignImportError::DeviceMismatch { .. })` |
-| wrong context | `DlpackImportError::Runtime(ForeignImportError::ContextMismatch)` |
+| wrong context | `DlpackImportError::Runtime(ForeignImportError::ContextMismatch)`; a null `CONTEXT` is accepted only under the pooled-pointer evidence above |
 | strided, offset, or row-major input | `DlpackImportError::NonCompactLayout { strides }` (including rank `>= 2` with `strides == null` and >1 non-singleton axis) or `DlpackImportError::NonZeroByteOffset { byte_offset }` |
 | managed, pinned, or host memory | `DlpackImportError::UnsupportedDevice` at the DLPack header check, or `Runtime(ForeignImportError::NotDeviceMemory { memory_type })` at the driver check |
 | zero-element (empty) tensor | accepted with any strides and null `data`; driver pointer queries and `ReadyOn` waits are skipped, owner is still released on drop |
