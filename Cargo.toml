@@ -90,7 +90,7 @@ syn = "2"
 # tenferro starts no task itself.
 strided-view = "0.18.0"
 strided-traits = "0.18.0"
-threadteam = "0.7"
+threadteam = "0.7.4"
 strided-perm = { version = "0.18.0", features = ["parallel"] }
 # The CPU stack resolves to one release train of the strided and tcontract families; one
 # `tcontract-exec` (check `cargo tree -i tcontract-exec`) keeps `Exec` one type.
