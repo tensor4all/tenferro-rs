@@ -61,3 +61,10 @@ tenferro_tensor::backend::NormRowParamGrads
 tenferro_tensor::backend::NormRowParams
 tenferro_tensor::backend::NormRowStats
 tenferro_cpu::cpu_norm_row_kernel_count
+# Owner: tenferro-runtime. #3235 thread-local test counters for frozen-program compiles at the
+# GraphCompiler entry and Runtime::prepare calls at the prepare entry, read by tenferro-ad warm
+# higher-order eager AD tests (zero compiles and zero prepares on warm calls) and pinned by
+# tests/integration/prepare_lowering_counts.rs.
+# See docs/design/api-and-convention-freeze.md.
+tenferro_runtime::frozen_program_compile_count
+tenferro_runtime::runtime_prepare_count
