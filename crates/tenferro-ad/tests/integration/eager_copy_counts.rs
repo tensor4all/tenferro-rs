@@ -408,10 +408,10 @@ fn whole_journal_grad_binds_leaves_and_residuals_without_copying() {
         .unwrap();
     // Before #2774: four contiguous copies (both leaves, the `exp` residual
     // and the seed, 6148 bytes) and two duplicates of the 4-byte seed.
+    // After #3235: recorded per-variant `grad` borrows leaves, residuals and
+    // the engine-ready seed without copying.
     let copies = counts().since(before);
-    assert_eq!(copies.to_contiguous_read, (0, 0));
-    assert_eq!(copies.duplicate_value_in_session, (1, 4));
-    assert_eq!(copies.cpu_host_owned_read, (0, 0));
+    assert_eq!(copies, EagerMaterializationCounts::zero());
     let (gx, xv, wv) = (g.value().unwrap(), x.value().unwrap(), w.value().unwrap());
     let (xv, wv) = (xv.as_slice::<f32>().unwrap(), wv.as_slice::<f32>().unwrap());
     for (i, g) in gx.as_slice::<f32>().unwrap().iter().enumerate() {
@@ -452,7 +452,7 @@ fn mlp_backward_copies_no_leaf_seed_or_residual() {
     ctx.with_eager_session(&mut CpuEngine::serial(), |s| s.grad(&loss, &w1))
         .unwrap();
     let copies = counts().since(before);
-    assert_eq!(copies.total(), (1, 4), "{copies:?}");
+    assert_eq!(copies, EagerMaterializationCounts::zero(), "{copies:?}");
 }
 
 /// `jvp_by_variants` borrows an engine-ready tangent seed without copying,

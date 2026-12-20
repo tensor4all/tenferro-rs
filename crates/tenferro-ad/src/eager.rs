@@ -2268,6 +2268,39 @@ impl EagerSession<'_> {
         self.ensure_runtime(wrt)?;
         self.ensure_runtime(cotangent)?;
         validate_seed_tensor("vjp", output, cotangent)?;
+        if !eager_grad_recording_enabled() {
+            match variants::vjp_value_by_variants(
+                self.runtime,
+                &mut *self.engine,
+                output,
+                wrt,
+                cotangent,
+            )? {
+                variants::VariantResult::Value(tensor) => {
+                    return Ok(Some(EagerTensor::new_result(
+                        Arc::clone(self.runtime),
+                        eager_val_key(),
+                        tensor,
+                        false,
+                        None,
+                    )?));
+                }
+                variants::VariantResult::Inactive => return Ok(None),
+                variants::VariantResult::Unsupported => {}
+            }
+        } else {
+            match variants::vjp_recorded_by_variants(
+                self.runtime,
+                &mut *self.engine,
+                output,
+                wrt,
+                cotangent,
+            )? {
+                variants::VariantResult::Value(tensor) => return Ok(Some(tensor)),
+                variants::VariantResult::Inactive => return Ok(None),
+                variants::VariantResult::Unsupported => {}
+            }
+        }
         Ok(
             semantic_eager_vjp_many(self.runtime, &mut *self.engine, output, &[wrt], cotangent)?
                 .pop()
@@ -4815,21 +4848,42 @@ fn semantic_eager_jvp_optional(
     }
 
     // Without grad recording the result is a plain value, so the per-variant
-    // forward walk applies (tenferro-rs#2786). With recording on, the result must
-    // stay composable (`jvp` of a `jvp`, forward-over-reverse), which needs the
-    // recorded derivative program, so the whole-journal path below runs.
+    // optimized forward walk applies (tenferro-rs#2786). With recording on,
+    // each variant's derived semantic ops execute and record as ordinary eager
+    // nodes so higher-order forward/reverse passes reuse the per-variant path
+    // (tenferro-rs#3235). Uncovered cases fall back to the whole-journal path.
     if !eager_grad_recording_enabled() {
-        let fast = variants::jvp_by_variants(ctx, engine, output, wrt, tangent)?;
-        if let Some(tensor) = fast {
-            return Ok(Some(EagerTensor::new_result(
-                Arc::clone(ctx),
-                eager_val_key(),
-                tensor,
-                false,
-                None,
-            )?));
+        match variants::jvp_by_variants(ctx, engine, output, wrt, tangent)? {
+            variants::VariantResult::Value(tensor) => {
+                return Ok(Some(EagerTensor::new_result(
+                    Arc::clone(ctx),
+                    eager_val_key(),
+                    tensor,
+                    false,
+                    None,
+                )?));
+            }
+            variants::VariantResult::Inactive => return Ok(None),
+            variants::VariantResult::Unsupported => {}
+        }
+    } else {
+        match variants::jvp_recorded_by_variants(ctx, engine, output, wrt, tangent)? {
+            variants::VariantResult::Value(tensor) => return Ok(Some(tensor)),
+            variants::VariantResult::Inactive => return Ok(None),
+            variants::VariantResult::Unsupported => {}
         }
     }
+
+    semantic_eager_jvp_whole_journal(ctx, engine, output_semantic, wrt_semantic, tangent)
+}
+
+fn semantic_eager_jvp_whole_journal(
+    ctx: &Arc<EagerRuntime>,
+    engine: &mut dyn ExecutionEngine,
+    output_semantic: &SemanticValue,
+    wrt_semantic: &SemanticValue,
+    tangent: &EagerTensor,
+) -> Result<Option<EagerTensor>> {
 
     // One replay for this forward-mode pass; it also answers whether `wrt` is an
     // input of the output's program.

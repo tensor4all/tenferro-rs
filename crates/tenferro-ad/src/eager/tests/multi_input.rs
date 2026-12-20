@@ -37,15 +37,19 @@ fn backward_shares_one_fragment_per_node_and_separates_active_masks() {
     assert_eq!(stats.variant_fragments.misses, 2);
     assert_eq!(stats.prepared_derivatives.entries, 0);
 
-    // A single-input VJP must not reuse the two-input derivative's output map.
+    // A single-input VJP derives a separate single-active-input fragment for
+    // `mul`, reuses `reduce_sum`, and never falls back to prepared_derivatives.
     let gx = ctx
         .with_eager_session(&mut tenferro_cpu::CpuEngine::serial(), |s| {
             s.grad(&loss, &x)
         })
         .unwrap();
     assert_eq!(gx.value().unwrap().as_slice::<f64>().unwrap(), &[5.0, 7.0]);
-    assert_eq!(ctx.cache_stats().unwrap().prepared_derivatives.entries, 1);
-    let before = ctx.cache_stats().unwrap().variant_fragments;
+    let after_grad = ctx.cache_stats().unwrap();
+    assert_eq!(after_grad.prepared_derivatives.entries, 0);
+    assert_eq!(after_grad.variant_fragments.entries, 3);
+    assert_eq!(after_grad.variant_fragments.hits, 1);
+    let before = after_grad.variant_fragments;
     loss.runtime()
         .with_eager_session(&mut tenferro_cpu::CpuEngine::serial(), |s| {
             s.backward(&loss)

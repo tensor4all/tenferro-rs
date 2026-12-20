@@ -156,6 +156,7 @@ pub(crate) fn audit_fragment(
 /// `tangent_output_count` is the number of leading derivative outputs that are
 /// tangents; the trailing outputs are requested primals and do not make a read
 /// on their own.
+#[cfg(test)]
 pub(crate) fn audit_jvp_fragment(
     source: &FrozenProgram,
     unpruned: &FrozenProgram,
