@@ -1,6 +1,6 @@
 [package]
 name = "tenferro-tensor-core"
-version.workspace = true
+version = "0.15.1"
 edition.workspace = true
 license.workspace = true
 authors.workspace = true
@@ -20,6 +20,12 @@ all-features = true
 
 [lib]
 name = "tenferro_tensor_core"
+
+# `src/shape_count.rs` gates its Creusot specifications on `cfg(creusot)`,
+# which only `cargo creusot` in `ext/proofs/split-ranges` sets (#3244); a
+# normal build never sees them and needs no prover dependency.
+[lints.rust]
+unexpected_cfgs = { level = "warn", check-cfg = ['cfg(creusot)'] }
 
 [dependencies]
 num-complex.workspace = true

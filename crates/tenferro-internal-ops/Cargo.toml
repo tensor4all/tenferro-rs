@@ -1,6 +1,6 @@
 [package]
 name = "tenferro-internal-ops"
-version.workspace = true
+version = "0.15.1"
 edition.workspace = true
 license.workspace = true
 authors.workspace = true
@@ -28,7 +28,7 @@ cuda = []
 
 [dependencies]
 tenferro-core-ops = { path = "../tenferro-core-ops", version = "0.15.0" }
-tenferro-tensor = { path = "../tenferro-tensor", version = "0.15.0", default-features = false }
+tenferro-tensor = { path = "../tenferro-tensor", version = "0.15.1", default-features = false }
 tenferro-internal-extension-macros = { path = "../tenferro-internal-extension-macros", version = "0.15.0" }
 computegraph.workspace = true
 num-complex.workspace = true

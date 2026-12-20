@@ -54,11 +54,6 @@ fn gpu_backend_features_are_explicit_and_additive() {
         !default_feature.contains("rocm"),
         "the ROCm engine must not be enabled by default"
     );
-    let rocm_feature = feature_block(&manifest, "rocm");
-    assert!(
-        rocm_feature.contains("dep:t4a-hip-runtime"),
-        "the rocm feature must own the HIP runtime it is built on"
-    );
     assert!(
         !manifest.contains("\ngpu = ["),
         "tenferro-gpu should expose concrete backend features, not a vague gpu alias"

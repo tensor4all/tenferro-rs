@@ -5,7 +5,9 @@ use std::sync::Arc;
 use tenferro_cpu::CpuEngine;
 use tenferro_ops::dim_expr::DimExpr;
 use tenferro_ops::{ExtensionShapeContext, ShapeExtent, SymDim};
-use tenferro_tensor::backend::{ElementwiseFusionInst, ElementwiseFusionOp, ElementwiseFusionPlan};
+use tenferro_tensor::backend::{
+    ElementwiseFusionInst, ElementwiseFusionOp, ElementwiseFusionPlan, TensorFusion,
+};
 use tenferro_tensor::{DType, Tensor, TensorRead};
 
 use super::*;
@@ -385,4 +387,54 @@ pub(crate) fn bits(tensor: &Tensor) -> Vec<u64> {
         .iter()
         .map(|value| value.to_bits())
         .collect()
+}
+
+/// A one-op body run standalone agrees bitwise with the same op inside a
+/// longer fused plan (tenferro-rs#3182). strided-fused replays a lone unary
+/// op with a scalar kernel and a longer plan with `elem-simd-math`, so the
+/// standalone path must not hand a one-op plan to the fused executor.
+#[test]
+fn one_op_body_standalone_matches_the_op_inside_a_fused_plan() {
+    // Above the CPU fused executor's 16 Ki-element floor.
+    let len = 32 * 1024;
+    let positive = (0..len)
+        .map(|index| 0.05 + (index as f64 / len as f64) * 3.0 + 1.0e-3 * (index % 7) as f64)
+        .collect::<Vec<_>>();
+    let negated = positive.iter().map(|value| -value).collect::<Vec<_>>();
+    let x = Tensor::from_vec_col_major(vec![len], positive).unwrap();
+    let minus_x = Tensor::from_vec_col_major(vec![len], negated).unwrap();
+    let mut engine = CpuEngine::serial();
+    for op in [
+        ElementwiseFusionOp::Exp,
+        ElementwiseFusionOp::Log,
+        ElementwiseFusionOp::Sin,
+        ElementwiseFusionOp::Cos,
+        ElementwiseFusionOp::Tanh,
+        ElementwiseFusionOp::Expm1,
+        ElementwiseFusionOp::Sqrt,
+    ] {
+        // `Log1p` is left out: strided-fused 0.18's chunk table has no
+        // `elem-simd-math` `log1p`, so a fused plan evaluates it with scalar
+        // `f64::ln_1p` while the core kernel uses `elem-simd-math`; that gap is
+        // upstream and also separates a core `log1p` region from the per-op
+        // path (spec `docs/spec/extension-op.md` Section 4).
+        let standalone = evaluate_elementwise_plan(
+            &mut engine,
+            &[TensorRead::from_tensor(&x)],
+            &unary_body(&[op]),
+        )
+        .unwrap()
+        .remove(0);
+        // `neg(-x)` is exact, so the op reads the same operand inside a
+        // two-op plan, which the fused executor runs as one region.
+        let spliced = engine
+            .execute_elementwise_fusion(
+                &[&minus_x],
+                &unary_body(&[ElementwiseFusionOp::Negate, op]),
+            )
+            .unwrap()
+            .expect("the CPU engine fuses a two-op plan above its floor")
+            .remove(0);
+        assert_eq!(bits(&standalone), bits(&spliced), "{op:?}");
+    }
 }

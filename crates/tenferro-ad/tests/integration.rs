@@ -59,6 +59,8 @@ mod empty_fold_ad;
 mod engine_eval;
 #[path = "integration/erfc_xlogy.rs"]
 mod erfc_xlogy;
+#[path = "integration/extension_fusible_body_ad.rs"]
+mod extension_fusible_body_ad;
 #[path = "integration/fallible_api.rs"]
 mod fallible_api;
 #[path = "integration/gpu_ad_tests.rs"]

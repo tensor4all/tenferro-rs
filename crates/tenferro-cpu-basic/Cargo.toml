@@ -1,6 +1,6 @@
 [package]
 name = "tenferro-cpu-basic"
-version.workspace = true
+version = "0.15.1"
 edition.workspace = true
 license.workspace = true
 authors.workspace = true
@@ -35,7 +35,7 @@ full = ["dtype-f64", "dtype-f32", "dtype-c64", "dtype-c32", "dtype-i32", "dtype-
 default = ["full"]
 
 [dependencies]
-tenferro-tensor = { path = "../tenferro-tensor", version = "0.15.0" }
+tenferro-tensor = { path = "../tenferro-tensor", version = "0.15.1" }
 hostbuf.workspace = true
 num-complex.workspace = true
 num-traits.workspace = true

@@ -400,6 +400,12 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "e17592d60ebacc7d5e169f4663c5f84f9161cc90328abcfe8456f41e4dfcb284"
 
 [[package]]
+name = "hostbuf"
+version = "0.1.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "eccc1f9fd3f73ff5ee4cdd28a4311c9fa89245451ec5dc615d534045ca36f5f9"
+
+[[package]]
 name = "interpol"
 version = "0.2.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1111,7 +1117,7 @@ dependencies = [
 
 [[package]]
 name = "tenferro-ad"
-version = "0.15.0"
+version = "0.15.1"
 dependencies = [
  "computegraph",
  "lru",
@@ -1136,7 +1142,7 @@ dependencies = [
 
 [[package]]
 name = "tenferro-cpu"
-version = "0.15.0"
+version = "0.15.1"
 dependencies = [
  "cbrng",
  "colmat",
@@ -1161,8 +1167,9 @@ dependencies = [
 
 [[package]]
 name = "tenferro-cpu-basic"
-version = "0.15.0"
+version = "0.15.1"
 dependencies = [
+ "hostbuf",
  "num-complex",
  "num-traits",
  "strided-basic",
@@ -1172,7 +1179,7 @@ dependencies = [
 
 [[package]]
 name = "tenferro-cpu-fused"
-version = "0.15.0"
+version = "0.15.1"
 dependencies = [
  "num-complex",
  "num-traits",
@@ -1185,7 +1192,7 @@ dependencies = [
 
 [[package]]
 name = "tenferro-gpu"
-version = "0.15.0"
+version = "0.15.1"
 dependencies = [
  "cudarc",
  "libloading 0.8.9",
@@ -1204,7 +1211,7 @@ dependencies = [
 
 [[package]]
 name = "tenferro-internal-cpu-kernels"
-version = "0.15.0"
+version = "0.15.1"
 dependencies = [
  "num-complex",
  "num-traits",
@@ -1227,7 +1234,7 @@ dependencies = [
 
 [[package]]
 name = "tenferro-internal-ops"
-version = "0.15.0"
+version = "0.15.1"
 dependencies = [
  "computegraph",
  "num-complex",
@@ -1239,7 +1246,7 @@ dependencies = [
 
 [[package]]
 name = "tenferro-runtime"
-version = "0.15.0"
+version = "0.15.1"
 dependencies = [
  "computegraph",
  "lru",
@@ -1255,8 +1262,9 @@ dependencies = [
 
 [[package]]
 name = "tenferro-tensor"
-version = "0.15.0"
+version = "0.15.1"
 dependencies = [
+ "hostbuf",
  "num-complex",
  "num-traits",
  "tenferro-core-ops",
@@ -1267,7 +1275,7 @@ dependencies = [
 
 [[package]]
 name = "tenferro-tensor-core"
-version = "0.15.0"
+version = "0.15.1"
 dependencies = [
  "num-complex",
  "strided-view",

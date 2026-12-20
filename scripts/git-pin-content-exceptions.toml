@@ -7,8 +7,3 @@
 # resolves cleanly, so nothing is being downgraded) is an error, and the check
 # exits 1 until the entry is removed. Each entry therefore needs a tracked issue
 # and a concrete reason so that review sees why the deviation is accepted.
-
-[[exception]]
-package = "t4a-hip-runtime"
-reason = "HIP runtime the rocm feature is built on; 0.1.0 is merged upstream but not published, so a version pin cannot resolve. Publishing it needs the owner's approval (AGENTS.md, Crates.io Publication) and is the follow-up to tenferro-rs#3013 slice 1."
-issue = "https://github.com/tensor4all/tenferro-rs/issues/3013"

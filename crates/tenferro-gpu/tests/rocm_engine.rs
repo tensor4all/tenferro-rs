@@ -1,5 +1,8 @@
 //! The ROCm engine skeleton: device-free contract tests, and the `#[ignore]` device tests
-//! that the `rocm-device` profile runs with `TENFERRO_REQUIRE_ROCM=1`.
+//! that the `rocm-device` profile ran with `TENFERRO_REQUIRE_ROCM=1`.
+
+// Parked with the ROCm engine until the HIP runtime has a registry dependency.
+#![cfg(any())]
 
 use tenferro_gpu::rocm::{
     download_tensor, rocm_available, rocm_devices, upload_tensor, RocmDeviceId, RocmEngine,
