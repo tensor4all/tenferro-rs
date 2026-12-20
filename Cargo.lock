@@ -1709,9 +1709,9 @@ checksum = "23ab959ae1e239250950f298b1b3634f799f37d64ea9956111b7d78e3d5146f0"
 
 [[package]]
 name = "t4a-cuda-kernels"
-version = "0.5.1"
+version = "0.7.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "8b947a0380a7caf60055faa8422479542cba52c9ad5136b64240296a2c64ca8b"
+checksum = "e49b037c9d3bfcb6c2c8cfa4037397ad4428ef359bb3420478c4b8087f498a00"
 
 [[package]]
 name = "t4a-cuda-runtime"

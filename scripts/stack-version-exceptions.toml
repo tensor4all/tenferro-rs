@@ -9,7 +9,7 @@
 # adds it.
 #
 # The CUDA runtime and kernel crates are registry-sourced in the root lock:
-# t4a-cuda-runtime 0.1.2 and t4a-cuda-kernels 0.5.1; there is no git-pinned
+# t4a-cuda-runtime 0.1.2 and t4a-cuda-kernels 0.7.0; there is no git-pinned
 # runtime. Git-sourced crates in general are not checked here;
 # scripts/git-pin-content-exceptions.toml covers them.
 #
