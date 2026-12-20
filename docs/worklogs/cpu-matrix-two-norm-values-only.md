@@ -24,3 +24,11 @@
   The campaign remains inconclusive under the predeclared guard. The
   archival evidence includes all measurements and a diagnostic for
   case-matched pairs that met the guard.
+
+### Load qualification repeats
+
+- CPU 62 full rerun. Square, rectangular and batch ratios were 2.66×, 2.31×, 1.95×. The reported load verdict was **INCONCLUSIVE** with 7 of 120 guard windows over the limit.
+- CPU 54 full rerun. Square, rectangular and batch ratios were 2.65×, 2.33×, 1.92×. The reported load verdict was **INCONCLUSIVE** with 1 of 120 guard windows over the limit.
+- CPU 48 full rerun. Square, rectangular and batch ratios were 2.66×, 2.33×, 1.91×. The reported load verdict was **INCONCLUSIVE** with 5 of 120 guard windows over the limit.
+
+All runs used the same checked binaries and fixtures. The diagnostic ratios from any inconclusive run remain separate from the promotion decision.
