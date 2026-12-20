@@ -203,6 +203,7 @@ pub struct SemanticLinearizeRequest<'a> {
     tangent_inputs: &'a [AdValue],
     active_outputs: &'a [bool],
     provenance: SemanticProvenanceView<'a>,
+    rules: &'a SemanticExtensionRuleSet,
 }
 
 impl<'a> SemanticLinearizeRequest<'a> {
@@ -234,6 +235,33 @@ impl<'a> SemanticLinearizeRequest<'a> {
     /// Return bounded operation provenance.
     pub const fn provenance(self) -> SemanticProvenanceView<'a> {
         self.provenance
+    }
+
+    /// Borrow the semantic extension rule set that dispatched this request.
+    ///
+    /// This is the active rule set of the surrounding transform. A rule can
+    /// pass it to [`crate::semantic_transform::semantic_jvp`] or
+    /// [`crate::semantic_transform::semantic_vjp`] to differentiate a
+    /// sub-program it builds, then import the result into its destination
+    /// builder with [`SemanticProgramBuilder::import`]. Extension operations
+    /// inside that sub-program are differentiated through their own
+    /// registered rules; a missing one fails with
+    /// [`SemanticAdError::MissingRule`].
+    ///
+    /// # Examples
+    ///
+    /// ```rust
+    /// # use tenferro_ad::semantic_extension::SemanticLinearizeRequest;
+    /// fn has_own_transpose(request: SemanticLinearizeRequest<'_>) -> bool {
+    ///     request
+    ///         .rule_set()
+    ///         .lookup_linear_transpose(request.op().family_id())
+    ///         .is_some()
+    /// }
+    /// # let _ = has_own_transpose;
+    /// ```
+    pub const fn rule_set(self) -> &'a SemanticExtensionRuleSet {
+        self.rules
     }
 }
 
@@ -280,6 +308,7 @@ pub struct SemanticLinearTransposeRequest<'a> {
     residuals: &'a [ProgramValue],
     residual_mask: ResidualSpec,
     provenance: SemanticProvenanceView<'a>,
+    rules: &'a SemanticExtensionRuleSet,
 }
 
 impl<'a> SemanticLinearTransposeRequest<'a> {
@@ -516,6 +545,32 @@ impl<'a> SemanticLinearTransposeRequest<'a> {
     pub const fn provenance(&self) -> SemanticProvenanceView<'a> {
         self.provenance
     }
+
+    /// Borrow the semantic extension rule set that dispatched this request.
+    ///
+    /// This is the active rule set of the surrounding transform. A rule can
+    /// build its tangent map as a sub-program, pass this rule set to
+    /// [`crate::semantic_transform::semantic_vjp`] to transpose it, and
+    /// import the result into `builder` with
+    /// [`SemanticProgramBuilder::import`]. Extension operations inside that
+    /// sub-program are transposed through their own registered rules; a
+    /// missing one fails with [`SemanticAdError::MissingRule`]. This route is
+    /// a convenience: the transposed pushforward is not always the cheapest
+    /// pullback, and a hand-written rule stays the choice when it is.
+    ///
+    /// # Examples
+    ///
+    /// ```rust
+    /// # use tenferro_ad::semantic_extension::{SemanticAdError, SemanticLinearTransposeRequest};
+    /// # fn inspect(request: &SemanticLinearTransposeRequest<'_>) -> Result<(), SemanticAdError> {
+    /// let rules = request.rule_set();
+    /// let _ = rules.lookup_linearize(request.op().family_id());
+    /// # Ok(())
+    /// # }
+    /// ```
+    pub const fn rule_set(&self) -> &'a SemanticExtensionRuleSet {
+        self.rules
+    }
 }
 
 /// Ordered inputs for one direct semantic primal-VJP rule.
@@ -529,6 +584,7 @@ pub struct SemanticPrimalVjpRequest<'a> {
     active_inputs: &'a [bool],
     residual_mask: ResidualSpec,
     provenance: SemanticProvenanceView<'a>,
+    rules: &'a SemanticExtensionRuleSet,
 }
 
 impl<'a> SemanticPrimalVjpRequest<'a> {
@@ -749,6 +805,32 @@ impl<'a> SemanticPrimalVjpRequest<'a> {
     /// ```
     pub const fn provenance(&self) -> SemanticProvenanceView<'a> {
         self.provenance
+    }
+
+    /// Borrow the semantic extension rule set that dispatched this request.
+    ///
+    /// This is the active rule set of the surrounding transform. A rule can
+    /// build its tangent map as a sub-program, pass this rule set to
+    /// [`crate::semantic_transform::semantic_vjp`] to transpose it, and
+    /// import the result into `builder` with
+    /// [`SemanticProgramBuilder::import`]. Extension operations inside that
+    /// sub-program are transposed through their own registered rules; a
+    /// missing one fails with [`SemanticAdError::MissingRule`]. This route is
+    /// a convenience: the transposed pushforward is not always the cheapest
+    /// pullback, and a hand-written rule stays the choice when it is.
+    ///
+    /// # Examples
+    ///
+    /// ```rust
+    /// # use tenferro_ad::semantic_extension::{SemanticAdError, SemanticPrimalVjpRequest};
+    /// # fn inspect(request: &SemanticPrimalVjpRequest<'_>) -> Result<(), SemanticAdError> {
+    /// let rules = request.rule_set();
+    /// let _ = rules.lookup_linearize(request.op().family_id());
+    /// # Ok(())
+    /// # }
+    /// ```
+    pub const fn rule_set(&self) -> &'a SemanticExtensionRuleSet {
+        self.rules
     }
 }
 
@@ -1043,6 +1125,7 @@ impl SemanticExtensionRuleSet {
                 tangent_inputs,
                 active_outputs,
                 provenance: operation.provenance(),
+                rules: self,
             },
             builder,
         )?;
@@ -1105,6 +1188,7 @@ impl SemanticExtensionRuleSet {
                 residuals,
                 residual_mask: rule.residual_mask(),
                 provenance: operation.provenance(),
+                rules: self,
             },
             builder,
         )?;
@@ -1159,6 +1243,7 @@ impl SemanticExtensionRuleSet {
                 active_inputs,
                 residual_mask: rule.residual_mask(),
                 provenance: operation.provenance(),
+                rules: self,
             },
             builder,
         )?;

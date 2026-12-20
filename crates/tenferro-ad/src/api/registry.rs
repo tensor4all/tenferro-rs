@@ -234,5 +234,19 @@ api_ops! {
             exit_condition: "the entry moves onto an `EagerSession` method with the other extension-authoring entries";
             status: retained;
         }
+        E16 {
+            symbols: [
+                "pub const fn tenferro_ad::semantic_extension::SemanticLinearizeRequest<'a>::rule_set(self) -> &'a tenferro_ad::semantic_extension::SemanticExtensionRuleSet",
+                "pub const fn tenferro_ad::semantic_extension::SemanticLinearTransposeRequest<'a>::rule_set(&self) -> &'a tenferro_ad::semantic_extension::SemanticExtensionRuleSet",
+                "pub const fn tenferro_ad::semantic_extension::SemanticPrimalVjpRequest<'a>::rule_set(&self) -> &'a tenferro_ad::semantic_extension::SemanticExtensionRuleSet"
+            ];
+            scope: "the active semantic extension rule set, exposed on the three extension AD rule requests";
+            category: "extension AD | rule request accessor";
+            owner_module: "tenferro_ad::semantic_extension";
+            reason: "#3231 (F4 of #2691): a rule derives its pullback from its linearization by running `semantic_vjp`/`semantic_jvp` on a sub-program, which needs the rule set of the transform that dispatched it. The accessor reads a request field; it is not a tensor operation of the grammar";
+            verification: "scripts/check-api-registry-conformance.py; tenferro-ad `tests/integration/semantic_rule_set_subprogram.rs` (VJP against a hand-written transpose and dot-product tests for f64 and c64, `grad(grad)` and `jvp(grad)`, `MissingRule` naming the inner family, inactive inputs), `src/semantic_extension/tests.rs` and the accessors' doctests";
+            exit_condition: "kept while extension AD rules receive request structs";
+            status: retained;
+        }
     }
 }

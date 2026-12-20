@@ -107,6 +107,8 @@ mod record_eager_extension;
 mod runtime_execution;
 #[path = "integration/semantic_extension.rs"]
 mod semantic_extension;
+#[path = "integration/semantic_rule_set_subprogram.rs"]
+mod semantic_rule_set_subprogram;
 #[path = "integration/semantic_transform.rs"]
 mod semantic_transform;
 #[path = "integration/shape_inference.rs"]

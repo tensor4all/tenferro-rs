@@ -101,15 +101,16 @@ def baseline_surface(tmp: pathlib.Path) -> pathlib.Path:
         "tenferro-einsum.txt": [],
     }
     for sig in reg.signatures:
-        crate = sig.removeprefix("pub fn ").split("::", 1)[0].replace("_", "-")
-        profiles.setdefault(f"{crate}.txt", []).append(sig)
+        crate = CHECKER.fn_crate(sig)
+        assert crate is not None, f"unparsed registry signature: {sig}"
+        profiles.setdefault(f"{crate.replace('_', '-')}.txt", []).append(sig)
     ad = sorted(
         s
         for s in list(reg.signatures) + list(reg.exception_lines)
-        if s.startswith("pub fn tenferro_ad::")
+        if CHECKER.fn_crate(s) == "tenferro_ad"
     )
-    # A bare-path `tenferro_ad` exception symbol (E16's
-    # `TracedTensorAdExt::checkpoint`) must be a public function of each profile.
+    # Any bare-path `tenferro_ad` exception symbol must be a public function of
+    # each profile.
     ad += sorted(f"pub fn {s}(&self)" for s in reg.exceptions if s.startswith("tenferro_ad::"))
     for profile in ("tenferro-ad.txt", "tenferro-ad+cuda.txt"):
         profiles[profile] = list(ad)
@@ -186,6 +187,95 @@ def test_stale_exception_symbol_fails() -> None:
     line = f"pub fn tenferro_ad::GradientValue::to_tensor(&self, {ENGINE}) -> {R}<{T}>"
     errors = errors_after(remove=[line])
     assert any("exception E12 lists a signature that is not public" in e for e in errors), errors
+
+
+E16_RULE_SET_SIGS = (
+    "pub const fn tenferro_ad::semantic_extension::SemanticLinearizeRequest<'a>::rule_set(self)"
+    " -> &'a tenferro_ad::semantic_extension::SemanticExtensionRuleSet",
+    "pub const fn tenferro_ad::semantic_extension::SemanticLinearTransposeRequest<'a>::rule_set(&self)"
+    " -> &'a tenferro_ad::semantic_extension::SemanticExtensionRuleSet",
+    "pub const fn tenferro_ad::semantic_extension::SemanticPrimalVjpRequest<'a>::rule_set(&self)"
+    " -> &'a tenferro_ad::semantic_extension::SemanticExtensionRuleSet",
+)
+
+
+def test_missing_e16_const_fn_exception_fails() -> None:
+    for profile in ("tenferro-ad.txt", "tenferro-ad+cuda.txt"):
+        for sig in E16_RULE_SET_SIGS:
+            errors = errors_after(remove=[sig], file=profile)
+            assert any(
+                "exception E16 lists a signature that is not public" in e and sig in e
+                for e in errors
+            ), (profile, sig, errors)
+
+
+def test_altered_e16_const_fn_exception_fails() -> None:
+    # Dropping `const` from a `pub const fn` exception must fail.
+    for sig in E16_RULE_SET_SIGS:
+        non_const = sig.replace("pub const fn ", "pub fn ", 1)
+        errors = errors_after(add=[non_const], remove=[sig])
+        assert any(
+            "exception E16 lists a signature that is not public" in e and sig in e
+            for e in errors
+        ), (sig, errors)
+    # Changing receiver or return type must also fail.
+    sig = E16_RULE_SET_SIGS[0]
+    changed_receiver = sig.replace("(self)", "(&self)")
+    errors = errors_after(add=[changed_receiver], remove=[sig])
+    assert any("exception E16 lists a signature that is not public" in e for e in errors), errors
+    changed_return = sig.replace("SemanticExtensionRuleSet", "()")
+    errors = errors_after(add=[changed_return], remove=[sig])
+    assert any("exception E16 lists a signature that is not public" in e for e in errors), errors
+
+
+def test_changed_modifier_on_pub_fn_exception_fails() -> None:
+    # Changing a `pub fn` exception to `pub unsafe fn` must fail both rule 2 and rule 4.
+    sig = f"pub fn tenferro_ad::EagerTensor::grad(&self) -> {R}<core::option::Option<tenferro_ad::GradientValue>>"
+    unsafe_sig = sig.replace("pub fn ", "pub unsafe fn ", 1)
+    errors = errors_after(add=[unsafe_sig], remove=[sig])
+    assert any("undeclared eager entry point" in e for e in errors), errors
+    assert any("exception E12 lists a signature that is not public" in e for e in errors), errors
+
+
+def test_retired_symbol_with_const_or_unsafe_modifier_still_fails() -> None:
+    for prefix in ("pub const fn ", "pub unsafe fn "):
+        line = REINTRODUCED["reintroduced retired linalg function"].replace("pub fn ", prefix, 1)
+        errors = errors_after(add=[line], file="tenferro-linalg.txt")
+        assert any("retired registry entry E08" in e for e in errors), (prefix, errors)
+
+
+def test_const_fn_declared_signature_is_checked_verbatim() -> None:
+    const_sig = "pub const fn tenferro_fixture::Widget::tag(&self) -> u32"
+    fixture_registry = (
+        "api_ops! {\n"
+        "    family: fixture;\n"
+        "    op tag {\n"
+        f'        signature eager: "{const_sig}";\n'
+        "    }\n"
+        "}\n"
+    )
+    with tempfile.TemporaryDirectory() as tmp:
+        tmp_path = pathlib.Path(tmp)
+        root = tmp_path / "root"
+        reg_path = root / "crates/tenferro-fixture/src/api/registry.rs"
+        reg_path.parent.mkdir(parents=True)
+        reg_path.write_text(fixture_registry, encoding="utf-8")
+        surface = tmp_path / "surface"
+        surface.mkdir()
+        profile = surface / "tenferro-fixture.txt"
+
+        profile.write_text(const_sig + "\n", encoding="utf-8")
+        assert CHECKER.check(surface, root) == []
+
+        # Dropping `const` must fail rule 1.
+        profile.write_text(const_sig.replace("pub const fn ", "pub fn ", 1) + "\n", encoding="utf-8")
+        errors = CHECKER.check(surface, root)
+        assert any("missing declared signature of `tag`" in e for e in errors), errors
+
+        # Removing the function altogether must fail rule 1.
+        profile.write_text("\n", encoding="utf-8")
+        errors = CHECKER.check(surface, root)
+        assert any("missing declared signature of `tag`" in e for e in errors), errors
 
 
 def test_retired_entries_are_tombstones_not_allowances() -> None:
