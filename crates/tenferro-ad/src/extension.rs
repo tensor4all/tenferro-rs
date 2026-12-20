@@ -204,12 +204,12 @@ pub(crate) fn exec_eager_extension_reads(
     input_reads: &[TensorRead<'_>],
 ) -> Result<Vec<Tensor>> {
     let std_op = StdTensorOp::Extension(Arc::clone(op));
-    if let Ok(target) = ctx.eager_extension_target(engine) {
-        if let Some(executor) =
-            prepared_eager_extension_executor(ctx, &target, &std_op, input_reads)?
-        {
-            return execute_prepared_executor(engine, executor.as_ref(), input_reads);
-        }
+    let executor = match ctx.eager_extension_target(engine) {
+        Ok(target) => prepared_eager_extension_executor(ctx, &target, &std_op, input_reads)?,
+        Err(_) => None,
+    };
+    if let Some(executor) = executor {
+        return execute_prepared_executor(engine, executor.as_ref(), input_reads);
     }
     ctx.exec_extension_outputs_read(engine, op, input_reads)
 }

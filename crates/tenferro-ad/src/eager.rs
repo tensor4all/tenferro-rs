@@ -97,10 +97,17 @@ pub(crate) fn eager_capture_active() -> bool {
     EAGER_CAPTURE_DEPTH.with(|depth| depth.get() > 0)
 }
 
-/// Scope guard that temporarily disables eager operation recording.
+/// Scope guard that temporarily disables eager operation and derivative recording.
 ///
-/// Values computed while this guard is alive are concrete eager tensors, but
-/// they do not participate in reverse-mode gradient tracking.
+/// Values computed while this guard is alive are concrete eager tensors with
+/// `tracks_grad() == false` and no recorded derivative history. Differentiating
+/// a graph built before entering `no_grad` is still permitted: `grad`, `vjp`,
+/// `jvp` and their `*_optional` forms return value-only tensors, while
+/// `backward` and `backward_with` still accumulate into leaf gradient slots.
+/// `no_grad` takes precedence over [`EagerRuntime::capture_trace`] in either
+/// nesting order. To differentiate a derivative further, compute the
+/// intermediate derivative outside `no_grad` and run only the final pass inside
+/// the guard.
 ///
 /// # Examples
 ///
@@ -2121,9 +2128,11 @@ impl EagerSession<'_> {
     /// Gradient of a scalar eager output with respect to an eager tensor.
     ///
     /// Functional eager gradients return ordinary eager tensors and do not
-    /// write into `grad()` slots. The returned tensor keeps a trace when the
-    /// derivative computation depends on tracked eager values, so it can be
-    /// differentiated again (higher-order derivatives).
+    /// write into `grad()` slots. Outside [`EagerRuntime::no_grad`], the
+    /// derivative is recorded as ordinary eager operations so higher-order
+    /// `grad`, `vjp`, `jvp` and `backward` calls compose directly. Inside
+    /// `no_grad`, the returned tensor is value-only (`tracks_grad() == false`,
+    /// no derivative history).
     ///
     /// # Examples
     ///
@@ -2155,6 +2164,10 @@ impl EagerSession<'_> {
     }
 
     /// Gradient that returns `None` when `wrt` is inactive.
+    ///
+    /// Outside [`EagerRuntime::no_grad`], a present result is recorded for
+    /// higher-order AD; inside `no_grad`, it is value-only
+    /// (`tracks_grad() == false`, no derivative history).
     ///
     /// # Examples
     ///
@@ -2193,6 +2206,11 @@ impl EagerSession<'_> {
 
     /// Reverse-mode vector-Jacobian product for eager tensors.
     ///
+    /// Outside [`EagerRuntime::no_grad`], the derivative is recorded as ordinary
+    /// eager operations (treating `cotangent` as an independent seed) so
+    /// higher-order AD composes directly. Inside `no_grad`, the returned tensor
+    /// is value-only (`tracks_grad() == false`, no derivative history).
+    ///
     /// # Examples
     ///
     /// ```rust
@@ -2228,6 +2246,11 @@ impl EagerSession<'_> {
     }
 
     /// Reverse-mode vector-Jacobian product that returns `None` for inactive inputs.
+    ///
+    /// Outside [`EagerRuntime::no_grad`], a present result is recorded as
+    /// ordinary eager operations with `cotangent` treated as an independent
+    /// seed; inside `no_grad`, it is value-only (`tracks_grad() == false`, no
+    /// derivative history).
     ///
     /// `None` means the input is disconnected, its eager computation was not
     /// recorded, or the semantic derivative has no cotangent flow (for example,
@@ -2310,6 +2333,11 @@ impl EagerSession<'_> {
 
     /// Forward-mode Jacobian-vector product for eager tensors.
     ///
+    /// Outside [`EagerRuntime::no_grad`], the derivative is recorded as ordinary
+    /// eager operations (treating `tangent` as an independent seed) so
+    /// higher-order AD composes directly. Inside `no_grad`, the returned tensor
+    /// is value-only (`tracks_grad() == false`, no derivative history).
+    ///
     /// # Examples
     ///
     /// ```rust
@@ -2345,6 +2373,11 @@ impl EagerSession<'_> {
     }
 
     /// Forward-mode Jacobian-vector product that returns `None` for inactive outputs.
+    ///
+    /// Outside [`EagerRuntime::no_grad`], a present result is recorded as
+    /// ordinary eager operations with `tangent` treated as an independent seed;
+    /// inside `no_grad`, it is value-only (`tracks_grad() == false`, no
+    /// derivative history).
     ///
     /// `None` means `wrt` is disconnected, its eager computation was not
     /// recorded, or the semantic derivative has no tangent flow (for example,
@@ -4884,7 +4917,6 @@ fn semantic_eager_jvp_whole_journal(
     wrt_semantic: &SemanticValue,
     tangent: &EagerTensor,
 ) -> Result<Option<EagerTensor>> {
-
     // One replay for this forward-mode pass; it also answers whether `wrt` is an
     // input of the output's program.
     let source = replay(std::slice::from_ref(output_semantic))?;

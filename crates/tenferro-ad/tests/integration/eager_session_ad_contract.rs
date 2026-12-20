@@ -407,14 +407,7 @@ fn no_grad_contract_regression_table_strict_and_optional() -> TestResult {
         &[12.0],
         "jvp_optional(y,x,v)",
     )?;
-    assert_value_only_derivative(
-        &ctx,
-        &mut engine,
-        &jvp_dy_strict,
-        &x,
-        &[4.0],
-        "jvp(dy,x,v)",
-    )?;
+    assert_value_only_derivative(&ctx, &mut engine, &jvp_dy_strict, &x, &[4.0], "jvp(dy,x,v)")?;
     assert_value_only_derivative(
         &ctx,
         &mut engine,
@@ -526,11 +519,18 @@ fn no_grad_allows_backward_accumulation_and_wins_over_capture_trace() -> TestRes
 
     // Early error return inside `no_grad` restores recording.
     let wrong_seed = ctx.constant_from(vector(&[1.0, 2.0]))?;
-    let err_res: Result<EagerTensor, Error> = (|| {
+    fn early_err(
+        ctx: &Arc<EagerRuntime>,
+        engine: &mut CpuEngine,
+        y: &EagerTensor,
+        x: &EagerTensor,
+        wrong_seed: &EagerTensor,
+    ) -> Result<EagerTensor, Error> {
         let _guard = ctx.no_grad();
-        ctx.with_eager_session(&mut engine, |s| s.vjp(&y, &x, &wrong_seed))
-    })();
-    assert!(err_res.is_err());
+        let bad = ctx.with_eager_session(engine, |s| s.vjp(y, x, wrong_seed))?;
+        Ok(bad)
+    }
+    assert!(early_err(&ctx, &mut engine, &y, &x, &wrong_seed).is_err());
     let after_err = ctx.with_eager_session(&mut engine, |s| s.grad(&y, &x))?;
     assert!(after_err.tracks_grad());
     Ok(())

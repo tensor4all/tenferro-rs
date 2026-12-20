@@ -1001,15 +1001,8 @@ pub(crate) fn backward_by_variants(
     // One table lock for the whole backward; every node probes this snapshot.
     let (snapshot, generation) = ctx.variant_table.snapshot()?;
     let mut pending = Pending::new(&ctx.variant_table, &snapshot, generation);
-    let Some(plan) = plan_vjp_by_variants(
-        ctx,
-        &target,
-        epoch,
-        &walk,
-        root_slot,
-        &saved,
-        &mut pending,
-    )?
+    let Some(plan) =
+        plan_vjp_by_variants(ctx, &target, epoch, &walk, root_slot, &saved, &mut pending)?
     else {
         return Ok(VariantBackward::Unsupported);
     };
@@ -1962,8 +1955,12 @@ fn record_op_outputs(
                 .collect::<Box<[_]>>(),
         )
     };
-    let root_sem =
-        SemanticValue::op_with_meta(op.clone(), SemanticInputs::from_vec(sem_inputs), meta, false);
+    let root_sem = SemanticValue::op_with_meta(
+        op.clone(),
+        SemanticInputs::from_vec(sem_inputs),
+        meta,
+        false,
+    );
     super::residuals::save_recorded_node_residuals(
         ctx,
         &op,
@@ -2458,15 +2455,8 @@ pub(crate) fn vjp_recorded_by_variants(
 
     let (snapshot, generation) = ctx.variant_table.snapshot()?;
     let mut pending = Pending::new(&ctx.variant_table, &snapshot, generation);
-    let Some(plan) = plan_vjp_by_variants(
-        ctx,
-        &target,
-        epoch,
-        &walk,
-        root_slot,
-        &saved,
-        &mut pending,
-    )?
+    let Some(plan) =
+        plan_vjp_by_variants(ctx, &target, epoch, &walk, root_slot, &saved, &mut pending)?
     else {
         return Ok(VariantResult::Unsupported);
     };

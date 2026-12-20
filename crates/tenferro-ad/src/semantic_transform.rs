@@ -160,8 +160,7 @@ pub fn semantic_jvp(
     active_inputs: &[bool],
     rules: &SemanticExtensionRuleSet,
 ) -> Result<SemanticAdProgram, SemanticAdTransformError> {
-    semantic_jvp_inner(input, active_inputs, rules, None, &[], false)
-        .map(|(program, _, _)| program)
+    semantic_jvp_inner(input, active_inputs, rules, None, &[], false).map(|(program, _, _)| program)
 }
 
 /// Forward-mode derivative program that binds declared saved primal outputs as
@@ -201,14 +200,8 @@ pub(crate) fn semantic_jvp_with_primal_outputs_and_unpruned(
     primal_outputs: &[bool],
     rules: &SemanticExtensionRuleSet,
 ) -> Result<(SemanticAdProgram, FrozenProgram), SemanticAdTransformError> {
-    let (program, _, unpruned) = semantic_jvp_inner(
-        input,
-        active_inputs,
-        rules,
-        Some(primal_outputs),
-        &[],
-        true,
-    )?;
+    let (program, _, unpruned) =
+        semantic_jvp_inner(input, active_inputs, rules, Some(primal_outputs), &[], true)?;
     Ok((program, unpruned.expect("unpruned derivative requested")))
 }
 
