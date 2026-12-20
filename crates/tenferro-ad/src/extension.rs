@@ -152,9 +152,11 @@ pub(crate) struct ImmediateExtensionCacheKey {
 ///
 /// Entries are keyed by the runtime's published [`RuntimeEpoch`], engine
 /// identity, op payload, and [`InputSignature`]. Any runtime reconfiguration
-/// advances the epoch so stale entries never match; [`EagerRuntime::clear_caches`]
-/// empties the cache explicitly.
+/// advances the epoch so stale entries never match and are purged on the next
+/// cache access at the newer epoch; [`EagerRuntime::clear_caches`] empties the
+/// cache explicitly.
 pub(crate) struct ImmediateExtensionCache {
+    last_epoch: Option<RuntimeEpoch>,
     entries: LruCache<ImmediateExtensionCacheKey, PreparedOperationExecutorHandle>,
 }
 
@@ -163,6 +165,7 @@ impl Default for ImmediateExtensionCache {
         let cap =
             NonZeroUsize::new(IMMEDIATE_EXTENSION_CACHE_CAPACITY).unwrap_or(NonZeroUsize::MIN);
         Self {
+            last_epoch: None,
             entries: LruCache::new(cap),
         }
     }
@@ -173,6 +176,11 @@ impl ImmediateExtensionCache {
         &mut self,
         key: &ImmediateExtensionCacheKey,
     ) -> Option<PreparedOperationExecutorHandle> {
+        if self.last_epoch.is_some_and(|epoch| key.epoch > epoch) {
+            self.entries.clear();
+            self.last_epoch = Some(key.epoch);
+            return None;
+        }
         self.entries.get(key).cloned()
     }
 
@@ -181,6 +189,13 @@ impl ImmediateExtensionCache {
         key: ImmediateExtensionCacheKey,
         executor: PreparedOperationExecutorHandle,
     ) {
+        if self.last_epoch.is_some_and(|epoch| key.epoch < epoch) {
+            return;
+        }
+        if self.last_epoch.is_none_or(|epoch| key.epoch > epoch) {
+            self.entries.clear();
+            self.last_epoch = Some(key.epoch);
+        }
         self.entries.put(key, executor);
     }
 
@@ -226,9 +241,10 @@ pub fn apply_eager(
     let ctx = validate_eager_extension_inputs(op.as_ref(), inputs)?;
     let std_op = StdTensorOp::Extension(Arc::clone(&op));
     with_input_reads(inputs, |input_reads| {
-        if let Some(executor) =
-            cached_immediate_extension_executor(&ctx, engine, &std_op, input_reads)?
-        {
+        let signature = immediate_input_signature(input_reads)?;
+        let (cached, signature) =
+            lookup_immediate_extension_executor(&ctx, engine, &std_op, signature)?;
+        if let Some(executor) = cached {
             // A cache hit at the current runtime epoch proves `engine` (both its
             // id and concrete type) was already registered and validated against
             // `ctx.runtime()` without taking another snapshot lock.
@@ -238,7 +254,17 @@ pub fn apply_eager(
             });
         }
         ctx.with_eager_session(engine, |session| {
-            apply_eager_in_session_validated(session, &ctx, op, std_op, inputs, input_reads)
+            let outputs = match prepare_and_execute_eager_extension_on(
+                &ctx,
+                session.engine(),
+                &std_op,
+                input_reads,
+                signature,
+            )? {
+                Some(outputs) => outputs,
+                None => ctx.exec_extension_outputs_read(session.engine(), &op, input_reads)?,
+            };
+            finish_eager_extension_outputs(Arc::clone(&ctx), std_op, inputs, outputs, session)
         })
     })
 }
@@ -254,23 +280,12 @@ fn apply_eager_in_session(
     ensure_session_runtime(session, &ctx)?;
     let std_op = StdTensorOp::Extension(Arc::clone(&op));
     with_input_reads(inputs, |input_reads| {
-        apply_eager_in_session_validated(session, &ctx, op, std_op, inputs, input_reads)
+        let outputs = match try_prepared_eager_extension(session, &std_op, input_reads)? {
+            Some(outputs) => outputs,
+            None => ctx.exec_extension_outputs_read(session.engine(), &op, input_reads)?,
+        };
+        finish_eager_extension_outputs(Arc::clone(&ctx), std_op, inputs, outputs, session)
     })
-}
-
-fn apply_eager_in_session_validated(
-    session: &mut EagerSession<'_>,
-    ctx: &Arc<EagerRuntime>,
-    op: Arc<dyn ExtensionOp>,
-    std_op: StdTensorOp,
-    inputs: &[&EagerTensor],
-    input_reads: &[TensorRead<'_>],
-) -> Result<Vec<EagerTensor>> {
-    let outputs = match try_prepared_eager_extension(session, &std_op, input_reads)? {
-        Some(outputs) => outputs,
-        None => ctx.exec_extension_outputs_read(session.engine(), &op, input_reads)?,
-    };
-    finish_eager_extension_outputs(Arc::clone(ctx), std_op, inputs, outputs, session)
 }
 
 fn ensure_session_runtime(session: &EagerSession<'_>, ctx: &Arc<EagerRuntime>) -> Result<()> {
@@ -301,19 +316,22 @@ fn execute_prepared_executor(
     })
 }
 
-fn cached_immediate_extension_executor(
+fn immediate_input_signature(input_reads: &[TensorRead<'_>]) -> Result<InputSignature> {
+    InputSignature::from_reads(input_reads).map_err(|source| {
+        Error::runtime_state_source("extension::apply_eager", ErrorPhase::Execution, source)
+    })
+}
+
+fn lookup_immediate_extension_executor(
     ctx: &EagerRuntime,
     engine: &dyn ExecutionEngine,
     op: &StdTensorOp,
-    input_reads: &[TensorRead<'_>],
-) -> Result<Option<PreparedOperationExecutorHandle>> {
+    signature: InputSignature,
+) -> Result<(Option<PreparedOperationExecutorHandle>, InputSignature)> {
     let epoch = ctx.runtime().epoch().map_err(|source| {
         Error::runtime_state_source("extension::apply_eager", ErrorPhase::Execution, source)
     })?;
     let engine_target = engine.target();
-    let signature = InputSignature::from_reads(input_reads).map_err(|source| {
-        Error::runtime_state_source("extension::apply_eager", ErrorPhase::Execution, source)
-    })?;
     let key = ImmediateExtensionCacheKey {
         epoch,
         engine_id: engine_target.engine_id().clone(),
@@ -321,7 +339,8 @@ fn cached_immediate_extension_executor(
         op: op.clone(),
         signature,
     };
-    ctx.lookup_immediate_extension_executor(&key)
+    let executor = ctx.lookup_immediate_extension_executor(&key)?;
+    Ok((executor, key.signature))
 }
 
 /// Execute an extension op on `engine` using its cached or freshly prepared
@@ -355,13 +374,25 @@ fn try_prepared_eager_extension_on(
     op: &StdTensorOp,
     input_reads: &[TensorRead<'_>],
 ) -> Result<Option<Vec<Tensor>>> {
-    if let Some(executor) = cached_immediate_extension_executor(ctx, engine, op, input_reads)? {
+    let signature = immediate_input_signature(input_reads)?;
+    let (cached, signature) = lookup_immediate_extension_executor(ctx, engine, op, signature)?;
+    if let Some(executor) = cached {
         return Ok(Some(execute_prepared_executor(
             engine,
             executor.as_ref(),
             input_reads,
         )?));
     }
+    prepare_and_execute_eager_extension_on(ctx, engine, op, input_reads, signature)
+}
+
+fn prepare_and_execute_eager_extension_on(
+    ctx: &EagerRuntime,
+    engine: &mut dyn ExecutionEngine,
+    op: &StdTensorOp,
+    input_reads: &[TensorRead<'_>],
+    signature: InputSignature,
+) -> Result<Option<Vec<Tensor>>> {
     // An engine kind without an eager extension target falls back to the
     // compiled one-op program.
     let Ok(target) = ctx.eager_extension_target(engine) else {
@@ -369,7 +400,7 @@ fn try_prepared_eager_extension_on(
     };
     let context_identity = engine.target().context_identity();
     let Some(executor) =
-        prepared_eager_extension_executor(ctx, &target, context_identity, op, input_reads)?
+        prepared_eager_extension_executor(ctx, &target, context_identity, op, signature)?
     else {
         return Ok(None);
     };
@@ -385,14 +416,11 @@ fn prepared_eager_extension_executor(
     target: &EagerExtensionTarget,
     context_identity: ExecutionContextIdentity,
     op: &StdTensorOp,
-    input_reads: &[TensorRead<'_>],
+    signature: InputSignature,
 ) -> Result<Option<PreparedOperationExecutorHandle>> {
     let StdTensorOp::Extension(ext) = op else {
         return Ok(None);
     };
-    let signature = InputSignature::from_reads(input_reads).map_err(|source| {
-        Error::runtime_state_source("extension::apply_eager", ErrorPhase::Execution, source)
-    })?;
     let PrepareCapability::Prepared(plan) =
         ctx.runtime()
             .prepare_extension_immediate(&target.engine_id, ext.as_ref(), &signature)?

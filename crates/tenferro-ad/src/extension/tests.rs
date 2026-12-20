@@ -1330,17 +1330,26 @@ fn immediate_extension_cache_reuses_prepared_executor_and_invalidates() {
     // clear_caches empties the immediate extension cache.
     ctx.clear_caches().unwrap();
     let _ = super::apply_eager(&mut engine, Arc::clone(&op), &[&x1]).unwrap();
-    assert_eq!(prepare_calls.load(Ordering::SeqCst), 3);
+    let _ = super::apply_eager(&mut engine, Arc::clone(&op), &[&x2_diff_shape]).unwrap();
+    assert_eq!(prepare_calls.load(Ordering::SeqCst), 4);
+    assert!(
+        format!("{ctx:?}").contains("immediate_extension_cache_len: 2"),
+        "expected 2 cached entries before epoch bump: {ctx:?}"
+    );
 
-    // Runtime reconfiguration advances the epoch, so old cached entries do not match.
+    // Runtime reconfiguration advances the epoch, bypassing and purging stale-epoch entries.
     ctx.install_extension_module(Arc::new(ExtraNoopModule(
         ExtensionModuleId::new("tenferro-tests.epoch-bump.module").unwrap(),
     )))
     .unwrap();
     let _ = super::apply_eager(&mut engine, Arc::clone(&op), &[&x1]).unwrap();
-    assert_eq!(prepare_calls.load(Ordering::SeqCst), 4);
+    assert_eq!(prepare_calls.load(Ordering::SeqCst), 5);
+    assert!(
+        format!("{ctx:?}").contains("immediate_extension_cache_len: 1"),
+        "epoch advance must purge stale-epoch entries: {ctx:?}"
+    );
     let _ = super::apply_eager(&mut engine, Arc::clone(&op), &[&x1]).unwrap();
-    assert_eq!(prepare_calls.load(Ordering::SeqCst), 4);
+    assert_eq!(prepare_calls.load(Ordering::SeqCst), 5);
 
     // A foreign engine type sharing the same EngineId must not hit the cache.
     let mut wrong_engine = crate::eager_backend::tests::ForeignEngine::new(engine_id);
@@ -2071,6 +2080,78 @@ fn immediate_extension_cache_cold_vs_warm_is_bit_identical_for_grad_vjp_jvp_and_
         .remove(0);
     assert_eq!(f64_bits(&y_session), cold.grad_y);
     assert_eq!(cubic_prepares.load(Ordering::SeqCst), cubic_after_first);
+
+    // Cleared cache regime: clear_caches() forces re-preparation across AD paths,
+    // and every output/gradient must stay bit-identical to cold and warm runs.
+    warm_ctx.clear_caches().unwrap();
+    let cleared_pass = run_cubic_ad_paths(
+        &warm_ctx,
+        &mut engine,
+        &x_values,
+        &cotangent_values,
+        &tangent_values,
+    );
+    assert_eq!(
+        cleared_pass, warm_pass,
+        "cleared-cache runs must be bit-identical to warm runs for no_grad, grad, vjp, and jvp"
+    );
+    let cubic_after_cleared = cubic_prepares.load(Ordering::SeqCst);
+    let square_after_cleared = square_prepares.load(Ordering::SeqCst);
+    assert_eq!(
+        cubic_after_cleared,
+        cubic_after_first + 1,
+        "clear_caches() must force CubicProbe re-preparation"
+    );
+    assert!(
+        square_after_cleared > square_after_first,
+        "clear_caches() must force SquareProbe re-preparation"
+    );
+
+    // Bypassed cache regime: runtime reconfiguration bumps the epoch so old
+    // entries are bypassed/purged; all AD paths must re-prepare and stay
+    // bit-identical to cold, warm, and cleared runs.
+    warm_ctx
+        .install_extension_module(Arc::new(ExtraNoopModule(
+            ExtensionModuleId::new("tenferro-tests.ad-epoch-bump.module").unwrap(),
+        )))
+        .unwrap();
+    let bypassed_pass = run_cubic_ad_paths(
+        &warm_ctx,
+        &mut engine,
+        &x_values,
+        &cotangent_values,
+        &tangent_values,
+    );
+    assert_eq!(
+        bypassed_pass, warm_pass,
+        "epoch-bypassed runs must be bit-identical to warm runs for no_grad, grad, vjp, and jvp"
+    );
+    let cubic_after_bypassed = cubic_prepares.load(Ordering::SeqCst);
+    let square_after_bypassed = square_prepares.load(Ordering::SeqCst);
+    assert_eq!(
+        cubic_after_bypassed,
+        cubic_after_cleared + 1,
+        "epoch bump must bypass old CubicProbe cache entry"
+    );
+    assert!(
+        square_after_bypassed > square_after_cleared,
+        "epoch bump must bypass old SquareProbe cache entry"
+    );
+
+    // Follow-up warm pass at the new epoch hits again and stays bit-identical.
+    let new_epoch_warm = run_cubic_ad_paths(
+        &warm_ctx,
+        &mut engine,
+        &x_values,
+        &cotangent_values,
+        &tangent_values,
+    );
+    assert_eq!(new_epoch_warm, cold);
+    assert_eq!(cubic_prepares.load(Ordering::SeqCst), cubic_after_bypassed);
+    assert_eq!(
+        square_prepares.load(Ordering::SeqCst),
+        square_after_bypassed
+    );
 }
 
 #[test]
