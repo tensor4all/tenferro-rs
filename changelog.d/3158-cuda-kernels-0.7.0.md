@@ -1,0 +1,1 @@
+- **The CUDA kernel catalogue moves to `t4a-cuda-kernels` 0.7.0 (ABI 19).** The workspace exact pin moves from `=0.5.1` (ABI 17) to `=0.7.0` with `Cargo.lock`, bringing the ABI 18 softmax and normalization row families and the fused `ReduceOp::AbsSum` reduction used by the matrix 1/inf norms (#3158). No other dependency or crate version changes.

@@ -327,6 +327,37 @@ fn abs_sum_reduction_matches_exact_fixed_values() {
     let total_host = download_tensor(engine.runtime(), &total).expect("download");
     assert_eq!(total_host.as_slice::<f64>().expect("f64"), &[21.0]);
 
+    // A non-adjacent two-axis fold with negative and positive entries: each reduced value
+    // must be `|x|`, and only one pass may apply the absolute value.
+    let cube = Tensor::from_vec_col_major(
+        vec![2, 2, 2],
+        vec![1.0_f64, -2.0, 3.0, -4.0, -5.0, 6.0, -7.0, 8.0],
+    )
+    .expect("host cube");
+    let cube = upload(&engine, &cube);
+    let cube_sum = engine
+        .reduce_abs_sum_read(TensorRead::from_tensor(&cube), &[0, 2])
+        .expect("non-adjacent abs sums");
+    assert_eq!(cube_sum.shape(), &[2]);
+    let cube_host = download_tensor(engine.runtime(), &cube_sum).expect("download");
+    // Column-major: axis 1 index 0 holds 1, -2, -5, 6 (abs sum 14); index 1 holds
+    // 3, -4, -7, 8 (abs sum 22).
+    assert_eq!(cube_host.as_slice::<f64>().expect("f64"), &[14.0, 22.0]);
+
+    // A zero-length reduced axis is the empty absolute sum: every kept output is 0.
+    let empty_axis =
+        Tensor::from_vec_col_major(vec![2, 0, 2], Vec::<f64>::new()).expect("empty axis");
+    let empty_axis = upload(&engine, &empty_axis);
+    let empty_sum = engine
+        .reduce_abs_sum_read(TensorRead::from_tensor(&empty_axis), &[1])
+        .expect("empty reduced axis");
+    assert_eq!(empty_sum.shape(), &[2, 2]);
+    let empty_host = download_tensor(engine.runtime(), &empty_sum).expect("download");
+    assert_eq!(
+        empty_host.as_slice::<f64>().expect("f64"),
+        &[0.0, 0.0, 0.0, 0.0]
+    );
+
     let modulus = engine
         .reduce_abs_sum_read(TensorRead::from_tensor(&source), &[])
         .expect("elementwise modulus");
@@ -356,6 +387,17 @@ fn abs_sum_reduction_matches_exact_fixed_values() {
     assert_eq!(complex_rows.dtype(), tenferro_tensor::DType::F64);
     let complex_host = download_tensor(engine.runtime(), &complex_rows).expect("download");
     assert_eq!(complex_host.as_slice::<f64>().expect("f64"), &[7.0, 11.0]);
+
+    let complex_modulus = engine
+        .reduce_abs_sum_read(TensorRead::from_tensor(&complex), &[])
+        .expect("complex elementwise modulus");
+    assert_eq!(complex_modulus.shape(), &[2, 2]);
+    assert_eq!(complex_modulus.dtype(), tenferro_tensor::DType::F64);
+    let complex_host = download_tensor(engine.runtime(), &complex_modulus).expect("download");
+    assert_eq!(
+        complex_host.as_slice::<f64>().expect("f64"),
+        &[5.0, 1.0, 2.0, 10.0]
+    );
 }
 
 #[test]

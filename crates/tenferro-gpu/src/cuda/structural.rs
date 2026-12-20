@@ -7820,7 +7820,7 @@ impl tenferro_tensor::TensorAnalytic for CudaEngine {
     fn erfc_read(&mut self, _input: TensorRead<'_>) -> crate::Result<Tensor> {
         Err(tenferro_tensor::Error::unsupported(
             "erfc_read",
-            "CUDA kernel for erfc is not yet available in t4a-cuda-kernels 0.5.1",
+            "CUDA kernel for erfc is not yet available in t4a-cuda-kernels",
         ))
     }
 
@@ -7835,7 +7835,7 @@ impl tenferro_tensor::TensorAnalytic for CudaEngine {
     fn xlogy_read(&mut self, _lhs: TensorRead<'_>, _rhs: TensorRead<'_>) -> crate::Result<Tensor> {
         Err(tenferro_tensor::Error::unsupported(
             "xlogy_read",
-            "CUDA kernel for xlogy is not yet available in t4a-cuda-kernels 0.5.1",
+            "CUDA kernel for xlogy is not yet available in t4a-cuda-kernels",
         ))
     }
 }
