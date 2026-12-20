@@ -2686,7 +2686,7 @@ fn read_only_write_targets_are_refused_for_owners_and_views() {
         placement,
     )
     .unwrap();
-    assert!(tensor.backend_is_read_only());
+    assert!(crate::memory::storage_is_read_only(tensor.backend_buffer()));
 
     let write = TypedTensorWrite::from_tensor(&mut tensor).into_tensor_write();
     assert!(write.is_read_only());

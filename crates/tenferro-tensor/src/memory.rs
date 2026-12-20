@@ -743,6 +743,11 @@ pub trait BackendStorage<T>: Debug + Send + Sync + 'static {
     fn as_any(&self) -> &dyn Any;
 }
 
+/// Shared read-only admission query for an optional backend buffer.
+pub(crate) fn storage_is_read_only<T: 'static>(buffer: Option<&dyn BackendStorage<T>>) -> bool {
+    buffer.is_some_and(|buffer| buffer.is_read_only())
+}
+
 impl<T: Send + Sync + 'static> BackendStorage<T> for BackendStorageHandle<T> {
     fn backend_family(&self) -> &'static str {
         "opaque"

@@ -996,7 +996,9 @@ impl Tensor {
     pub(crate) fn is_read_only(&self) -> bool {
         match &self.payload {
             TensorPayload::Native(preset) => {
-                with_preset!(preset, |typed| typed.backend_is_read_only())
+                with_preset!(preset, |typed| crate::memory::storage_is_read_only(
+                    typed.backend_buffer()
+                ))
             }
             TensorPayload::External(..) => false,
         }

@@ -1040,13 +1040,13 @@ impl<'a> TensorViewMut<'a> {
     /// tenferro.
     pub(crate) fn is_read_only(&self) -> bool {
         match self {
-            Self::F32(t) => t.backend_is_read_only(),
-            Self::F64(t) => t.backend_is_read_only(),
-            Self::I32(t) => t.backend_is_read_only(),
-            Self::I64(t) => t.backend_is_read_only(),
-            Self::Bool(t) => t.backend_is_read_only(),
-            Self::C32(t) => t.backend_is_read_only(),
-            Self::C64(t) => t.backend_is_read_only(),
+            Self::F32(t) => crate::memory::storage_is_read_only(t.backend_buffer()),
+            Self::F64(t) => crate::memory::storage_is_read_only(t.backend_buffer()),
+            Self::I32(t) => crate::memory::storage_is_read_only(t.backend_buffer()),
+            Self::I64(t) => crate::memory::storage_is_read_only(t.backend_buffer()),
+            Self::Bool(t) => crate::memory::storage_is_read_only(t.backend_buffer()),
+            Self::C32(t) => crate::memory::storage_is_read_only(t.backend_buffer()),
+            Self::C64(t) => crate::memory::storage_is_read_only(t.backend_buffer()),
         }
     }
 
