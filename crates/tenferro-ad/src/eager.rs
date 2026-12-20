@@ -33,9 +33,9 @@ use tenferro_tensor::Engine;
 #[cfg(test)]
 use tenferro_tensor::TypedTensor;
 use tenferro_tensor::{
-    CacheStats, CompareDir, DType, DotGeneralConfig, DynRank, GatherConfig, GroupError,
-    IntoShapeVec, MemoryKind, PadConfig, ScatterConfig, SliceConfig, Tensor, TensorLayout,
-    TensorRead, TensorScalar, TensorValue, TensorView,
+    AllocationDomainId, CacheStats, CompareDir, DType, DotGeneralConfig, DynRank, GatherConfig,
+    GroupError, IntoShapeVec, MemoryKind, PadConfig, ScatterConfig, SliceConfig, Tensor,
+    TensorLayout, TensorRead, TensorScalar, TensorValue, TensorView,
 };
 
 use crate::eager_backend::{
@@ -4865,7 +4865,7 @@ fn semantic_eager_vjp_many(
     let mut staged = StagedInputs::new(
         "semantic eager VJP",
         execution_program.input_count(),
-        &*engine,
+        engine.target().allocation_domain(),
     );
     // Residuals, primal bindings and the seed are bound on the caller's engine,
     // borrowed when they already have the layout and placement it needs.
@@ -5095,7 +5095,7 @@ fn semantic_eager_jvp_whole_journal(
     let mut staged = StagedInputs::new(
         "semantic eager JVP",
         derivative_program.input_count(),
-        &*engine,
+        engine.target().allocation_domain(),
     );
     // Primal bindings and the seed are bound on the caller's engine, borrowed
     // when they already have the layout and placement it needs.
@@ -5215,22 +5215,33 @@ fn derivative_semantic(
     ))
 }
 
-/// Whether `read` can be bound to a program on `engine` as it is.
+/// Whether `read` can be bound to a program on an engine with `engine_domain`
+/// as it is.
 ///
-/// A compact, host-resident read on an engine without its own allocation
-/// domain is exactly what the engine's contiguous copy would produce, so it is
-/// borrowed instead of copied (tenferro-rs#2774). Views, backend-family
-/// buffers, device placements, caller-owned payloads and device engines keep
-/// the engine path, which validates and materializes them.
-fn read_is_engine_ready(read: &TensorRead<'_>, engine: Option<&dyn ExecutionEngine>) -> bool {
-    matches!(read.is_col_major_contiguous(), Ok(true))
-        && !matches!(read.dtype(), DType::External(_))
-        && read.backend_family().is_none()
-        && matches!(
-            read.placement().memory_kind,
-            MemoryKind::PinnedHost | MemoryKind::UnpinnedHost
-        )
-        && engine.is_none_or(|engine| engine.target().allocation_domain().is_none())
+/// A compact column-major preset-dtype read is exactly what the engine's
+/// contiguous copy would produce, so it is borrowed instead of copied. On a
+/// host engine (`engine_domain == None`) that is a host-resident,
+/// backend-family-free read (tenferro-rs#2774). On a device engine
+/// (`Some(domain)`) it is any compact read whose storage belongs to that
+/// engine's allocation domain, including a foreign borrowed allocation or a
+/// compact view of one (tenferro-rs#2815 phase 0). Everything else keeps the
+/// engine path, which validates and materializes it.
+fn read_is_engine_ready(read: &TensorRead<'_>, engine_domain: Option<AllocationDomainId>) -> bool {
+    if !matches!(read.is_col_major_contiguous(), Ok(true))
+        || matches!(read.dtype(), DType::External(_))
+    {
+        return false;
+    }
+    match engine_domain {
+        None => {
+            read.backend_family().is_none()
+                && matches!(
+                    read.placement().memory_kind,
+                    MemoryKind::PinnedHost | MemoryKind::UnpinnedHost
+                )
+        }
+        Some(domain) => read.allocation_domain() == Some(domain),
+    }
 }
 
 /// Program inputs of a whole-journal derivative run.
@@ -5243,16 +5254,20 @@ struct StagedInputs<'v> {
     label: &'static str,
     borrowed: Vec<Option<TensorRead<'v>>>,
     owned: Vec<Option<Tensor>>,
-    can_borrow: bool,
+    engine_domain: Option<AllocationDomainId>,
 }
 
 impl<'v> StagedInputs<'v> {
-    fn new(label: &'static str, count: usize, engine: &dyn ExecutionEngine) -> Self {
+    fn new(
+        label: &'static str,
+        count: usize,
+        engine_domain: Option<AllocationDomainId>,
+    ) -> Self {
         Self {
             label,
             borrowed: (0..count).map(|_| None).collect(),
             owned: (0..count).map(|_| None).collect(),
-            can_borrow: engine.target().allocation_domain().is_none(),
+            engine_domain,
         }
     }
 
@@ -5271,7 +5286,7 @@ impl<'v> StagedInputs<'v> {
                 self.label
             )));
         }
-        if self.can_borrow && read_is_engine_ready(&read, None) {
+        if read_is_engine_ready(&read, self.engine_domain) {
             self.borrowed[index] = Some(read);
             self.owned[index] = None;
         } else {
@@ -5476,8 +5491,8 @@ impl fmt::Debug for EagerTensor {
 /// adding that copy, so a sub-slice leaf retains no more than before. A gate on
 /// offset zero plus full backing length would therefore save no memory; it would
 /// only bring the extra copy back.
-fn leaf_can_move_owned_tensor(tensor: &Tensor, session: Option<&dyn ExecutionEngine>) -> bool {
-    read_is_engine_ready(&TensorRead::from_tensor(tensor), session)
+fn leaf_can_move_owned_tensor(tensor: &Tensor, engine_domain: Option<AllocationDomainId>) -> bool {
+    read_is_engine_ready(&TensorRead::from_tensor(tensor), engine_domain)
 }
 
 impl EagerTensor {
@@ -5515,7 +5530,8 @@ impl EagerTensor {
         // would produce, so retain it directly instead of copying it for the
         // semantic leaf (#2771).
         let session_borrow = session.as_deref();
-        if leaf_can_move_owned_tensor(&tensor, session_borrow) {
+        let engine_domain = session_borrow.and_then(|session| session.target().allocation_domain());
+        if leaf_can_move_owned_tensor(&tensor, engine_domain) {
             let semantic_value = Arc::new(RetainedValue::from_tensor(tensor));
             let semantic = SemanticValue::leaf_for_value(
                 next_input_key(),
@@ -6530,7 +6546,7 @@ impl EagerTensor {
                 BackwardSeed::Unit(tensor) => TensorRead::from_tensor(tensor),
                 BackwardSeed::Given(cotangent) => {
                     let read = cotangent.retained_record().tensor_read()?;
-                    if read_is_engine_ready(&read, Some(&*engine)) {
+                    if read_is_engine_ready(&read, engine.target().allocation_domain()) {
                         read
                     } else {
                         owned_seed = cotangent.duplicate_value_in_session(&mut *engine)?;
