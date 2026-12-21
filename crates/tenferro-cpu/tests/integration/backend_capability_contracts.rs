@@ -482,7 +482,7 @@ fn strided_kernel_ownership_requires_backend_execution_resources() {
     );
     assert_eq!(contract.get("affine-kernel-owner"), Some(&"strided-rs"));
     assert_eq!(
-        contract.get("einsum-owner"),
+        contract.get("contraction-owner"),
         Some(&"tenferro:benchmark-backed-exception")
     );
     assert_eq!(contract.get("execution-entry"), Some(&"CpuEngine"));
@@ -529,7 +529,7 @@ fn strided_kernel_ownership_requires_backend_execution_resources() {
         BTreeSet::from([
             "affine-kernel-owner",
             "affine-kernels",
-            "einsum-owner",
+            "contraction-owner",
             "execution-entry",
             "execution-resources",
             "noncompliant",
