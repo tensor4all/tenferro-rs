@@ -57,9 +57,9 @@ are:
   with AD rules before a later AD pass reaches them, or documented terminal
   first-order helper families
 
-Example: the nested `ext/tropical` crate provides fused binary tropical
+Example: the nested `the out-of-tree tropical extension` crate provides fused binary tropical
 einsum over max-plus and min-plus semirings. It reuses
-`tenferro-einsum` parsing and lowering plans, owns tropical arithmetic and
+`einsum extension` parsing and lowering plans, owns tropical arithmetic and
 first-winner argmax metadata, and may dispatch matmul-shaped contractions
 through the optional `tropical-gemm` feature.
 

@@ -699,7 +699,7 @@ def test_dependency_diagram_findings_rejects_a_crate_without_a_manifest() -> Non
             "## IV. Dependency Direction",
             "",
             "```text",
-            "tenferro-fft              -> tenferro-runtime",
+            "tenferro-linalg              -> tenferro-runtime",
             "tenferro-phantom          -> tenferro-runtime",
             "```",
         ]
@@ -709,11 +709,11 @@ def test_dependency_diagram_findings_rejects_a_crate_without_a_manifest() -> Non
         mod,
         {
             mod.DEPENDENCY_DIAGRAM_DOC: doc,
-            "crates/tenferro-fft/Cargo.toml": cargo,
+            "crates/tenferro-linalg/Cargo.toml": cargo,
         },
     )
     mod.list_crate_manifests = lambda *, ref, worktree: [
-        "crates/tenferro-fft/Cargo.toml"
+        "crates/tenferro-linalg/Cargo.toml"
     ]
     findings = mod.dependency_diagram_findings(
         [mod.DEPENDENCY_DIAGRAM_DOC],
@@ -829,7 +829,7 @@ def test_parse_cargo_tenferro_dependencies_reads_target_tables() -> None:
             "[target.'cfg(windows)'.dependencies.tenferro-gpu]",
             "workspace = true",
             "[target.'cfg(unix)'.dev-dependencies]",
-            "tenferro-fft.workspace = true",
+            "tenferro-linalg.workspace = true",
             "[target.'cfg(unix)'.dependencies.tenferro-ad]",
             "workspace = true",
             "optional = true",
@@ -1619,7 +1619,7 @@ def test_parse_cargo_tenferro_dependencies_skips_optional_and_dev() -> None:
             "optional = true",
             "",
             "[dev-dependencies]",
-            "tenferro-fft.workspace = true",
+            "tenferro-linalg.workspace = true",
         ]
     )
     deps = mod.parse_cargo_tenferro_dependencies(cargo)
@@ -1678,7 +1678,7 @@ def test_dependency_diagram_findings_reports_missing_edge() -> None:
             "## IV. Dependency Direction",
             "",
             "```text",
-            "tenferro-fft              -> tenferro-runtime",
+            "tenferro-linalg              -> tenferro-runtime",
             "```",
         ]
     )
@@ -1693,11 +1693,11 @@ def test_dependency_diagram_findings_reports_missing_edge() -> None:
         mod,
         {
             mod.DEPENDENCY_DIAGRAM_DOC: doc,
-            "crates/tenferro-fft/Cargo.toml": cargo,
+            "crates/tenferro-linalg/Cargo.toml": cargo,
         },
     )
     findings = mod.dependency_diagram_findings(
-        ["crates/tenferro-fft/Cargo.toml"],
+        ["crates/tenferro-linalg/Cargo.toml"],
         ref="HEAD",
         worktree=False,
     )
@@ -1712,7 +1712,7 @@ def test_dependency_diagram_findings_accepts_matching_edges() -> None:
             "## IV. Dependency Direction",
             "",
             "```text",
-            "tenferro-fft              -> tenferro-runtime, tenferro-cpu",
+            "tenferro-linalg              -> tenferro-runtime, tenferro-cpu",
             "```",
         ]
     )
@@ -1728,11 +1728,11 @@ def test_dependency_diagram_findings_accepts_matching_edges() -> None:
         mod,
         {
             mod.DEPENDENCY_DIAGRAM_DOC: doc,
-            "crates/tenferro-fft/Cargo.toml": cargo,
+            "crates/tenferro-linalg/Cargo.toml": cargo,
         },
     )
     findings = mod.dependency_diagram_findings(
-        ["crates/tenferro-fft/Cargo.toml"],
+        ["crates/tenferro-linalg/Cargo.toml"],
         ref="HEAD",
         worktree=False,
     )
@@ -1805,7 +1805,7 @@ def test_dependency_diagram_findings_checks_all_crates_on_doc_only_change() -> N
             "## IV. Dependency Direction",
             "",
             "```text",
-            "tenferro-fft              -> tenferro-runtime",
+            "tenferro-linalg              -> tenferro-runtime",
             "```",
         ]
     )
@@ -1820,11 +1820,11 @@ def test_dependency_diagram_findings_checks_all_crates_on_doc_only_change() -> N
         mod,
         {
             mod.DEPENDENCY_DIAGRAM_DOC: doc,
-            "crates/tenferro-fft/Cargo.toml": cargo,
+            "crates/tenferro-linalg/Cargo.toml": cargo,
         },
     )
     mod.list_crate_manifests = lambda *, ref, worktree: [
-        "crates/tenferro-fft/Cargo.toml"
+        "crates/tenferro-linalg/Cargo.toml"
     ]
     findings = mod.dependency_diagram_findings(
         [mod.DEPENDENCY_DIAGRAM_DOC],
@@ -2011,7 +2011,7 @@ def test_dependency_diagram_findings_reports_new_leaf_crate() -> None:
             "## IV. Dependency Direction",
             "",
             "```text",
-            "tenferro-fft              -> tenferro-runtime",
+            "tenferro-linalg              -> tenferro-runtime",
             "```",
             "",
             "Additional internal dependencies: `tenferro-core-ops` prose.",

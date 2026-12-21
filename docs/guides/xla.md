@@ -44,7 +44,7 @@ The Phase 1 operation subset is:
 Unsupported dtypes, dynamic or upper-bound shape extents, extension operations
 without a fixed-shape standard-op lowering, and operation variants outside this
 subset are rejected before PJRT is called. If an operation-family API expands
-to supported standard ops, as fixed-shape N-ary einsum can, the resulting graph
+to supported standard ops, as fixed-shape contraction graphs can, the resulting graph
 can still lower through this path.
 
 `Erf` and `Erfc` are rejected explicitly: StableHLO has no error function (they
@@ -62,8 +62,7 @@ dtype plumbing or explicit NaN/edge-case parity tests before being enabled.
 
 ## Lowering Example
 
-For a complete checked einsum path, see the
-[XLA backend einsum tutorial](../tutorials/xla-einsum-backend.md). Minimal
+Minimal
 `lower_to_stablehlo` examples also live in the `tenferro-xla` rustdoc, where
 they run as doctests.
 
@@ -146,14 +145,13 @@ Calling these methods without the `pjrt` feature returns `PjrtFeatureDisabled`;
 calling them on `XlaExecutor::default()` with the feature enabled returns
 `PjrtPluginNotLoaded`.
 
-This example compiles a fixed-shape N-ary einsum followed by elementwise ops.
+This example compiles a fixed-shape chain of `dot_general` contractions followed by elementwise ops.
 It always checks StableHLO lowering. When `TENFERRO_PJRT_PLUGIN` is set, the
 same binary also executes the graph through PJRT:
 
 <!-- snippet-source: docs/tutorial-code/src/bin/xla_pjrt_execution.rs -->
 ```rust
-use tenferro_einsum::TracedEinsumOps;
-use tenferro_runtime::{DType, GraphCompiler, Tensor, TraceContext};
+use tenferro_runtime::{DType, DotGeneralConfig, GraphCompiler, Tensor, TraceContext};
 use tenferro_xla::{XlaExecutor, TENFERRO_PJRT_PLUGIN_ENV};
 
 fn assert_close(actual: &[f32], expected: &[f32]) {
@@ -167,15 +165,24 @@ fn assert_close(actual: &[f32], expected: &[f32]) {
     }
 }
 
+fn dot_config() -> DotGeneralConfig {
+    DotGeneralConfig {
+        lhs_contracting_dims: [1].as_slice().into(),
+        rhs_contracting_dims: [0].as_slice().into(),
+        lhs_batch_dims: [].as_slice().into(),
+        rhs_batch_dims: [].as_slice().into(),
+    }
+}
+
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let trace = TraceContext::new();
     let inputs = [[2, 3], [3, 4], [4, 2]]
         .map(|shape| trace.input_concrete_shape(DType::F32, &shape))
         .into_iter()
         .collect::<Result<Vec<_>, _>>()?;
-    let refs = inputs.iter().collect::<Vec<_>>();
-    let y = trace.einsum(&refs, "ij,jk,kl->il")?;
-    let y = y.abs()?.sqrt()?.log1p()?.exp()?;
+    let first = inputs[0].dot_general(&inputs[1], dot_config())?;
+    let product = first.dot_general(&inputs[2], dot_config())?;
+    let y = product.abs()?.sqrt()?.log1p()?.exp()?;
     let program = GraphCompiler::new().compile(&[&y], &[])?;
 
     let module = XlaExecutor::default().lower_compiled_to_stablehlo(&program)?;
@@ -276,8 +283,7 @@ TENFERRO_XLA_RUN_HLO_PLATFORM=Host \
 ```
 
 The test covers a direct static tensor graph, the Phase 1 real-floating
-elementwise subset, and the fixed-shape N-ary einsum tutorial graph after the
-einsum extension expands to standard `dot_general` operations.
+elementwise subset, and a fixed-shape chain of `dot_general` operations.
 
 On a configured NVIDIA machine, use `CUDA` for the platform:
 

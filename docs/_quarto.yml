@@ -44,10 +44,7 @@ website:
           - tutorials/typed-tensor-non-ad.md
           - tutorials/eager-autodiff-pytorch-style.md
           - tutorials/traced-autodiff-jax-style.md
-          - tutorials/einsum-subscripts-to-gradients.md
-          - tutorials/xla-einsum-backend.md
           - tutorials/dynamic-shape-truncated-svd.md
-          - tutorials/tropical-extension.md
           - tutorials/sparse-extension.md
       - section: "Guides"
         contents:
@@ -59,13 +56,9 @@ website:
           - guides/tensor-operations.md
           - guides/views-and-slicing.md
           - storage-ownership.md
-          - guides/einsum.md
-          - guides/ordinary-and-prepared-execution.md
           - guides/linear-algebra.md
           - guides/external-linalg-interop.md
           - guides/custom-operations.md
-          - text: "FFT (extension)"
-            href: guides/tenferro-fft.md
           - guides/autodiff.md
           - guides/complex-ad.md
           - guides/devices-and-gpu.md

@@ -10,7 +10,7 @@
 
 This document is the normative specification for the `ExtensionOp` contract
 implemented by the traced `StdTensorOp` graph. `ExtensionOp` enables out-of-tree
-extension primitives (e.g. `tenferro-ext-tropical.einsum.v1`) to participate in the
+extension primitives (e.g. `my-crate.einsum.v1`) to participate in the
 graph as `StdTensorOp::Extension(Arc<dyn ExtensionOp>)` variants without
 modifying the core workspace.
 
@@ -19,7 +19,7 @@ document is revised first.
 
 The vocabulary (`MUST` / `SHOULD` / `MAY`) follows RFC 2119 conventions used
 by the rest of `docs/spec/`. Unless explicitly marked *informative* (e.g. the
-worked example in Section 14), every statement in this document is part of
+worked example), every statement in this document is part of
 the contract.
 
 Where this document fixes a precise Rust signature in a code block, that
@@ -419,7 +419,7 @@ Every `family_id` MUST follow the namespaced format:
 Example:
 
 ```
-"tenferro-ext-tropical.einsum.v1"
+"my-crate.einsum.v1"
 ```
 
 Extension crates MAY use the `ExtensionFamilyId` derive macro re-exported by
@@ -475,11 +475,11 @@ but different families are not accidentally unified by the op interner.
 
 ### Worked example
 
-For `TropicalEinsumOp` in `tenferro-ext-tropical`:
+For an out-of-tree contraction extension `MyEinsumOp`:
 
-- `family_id = "tenferro-ext-tropical.einsum.v1"`
-- payload = `TropicalKind` plus parsed `tenferro_einsum::Subscripts`
-- `payload_hash` hashes the semiring kind and the parsed input/output label
+- `family_id = "my-crate.einsum.v1"`
+- payload = a kind tag plus parsed input/output label lists
+- `payload_hash` hashes the kind tag and the parsed input/output label
   lists in a stable order
 - `payload_eq` downcasts `other` to the concrete type and defers to
   `PartialEq` on the concrete payload
@@ -489,7 +489,7 @@ Downcasting across the trait boundary SHOULD use the standard pattern:
 ```rust
 fn payload_eq(&self, other: &dyn ExtensionOp) -> bool {
     // Family id is the invariant; we only reach here after family match.
-    match other.as_any().downcast_ref::<TropicalEinsumOp>() {
+    match other.as_any().downcast_ref::<MyEinsumOp>() {
         Some(that) => self == that,
         None => false,
     }
@@ -1188,32 +1188,30 @@ The legacy semiring pipeline, specifically:
 - `SemiringBackend<Alg>` trait and all CPU / CUDA / CubeCL / ROCm impls
 - `compile_semiring_to_exec` (the parallel compile path)
 - `eval_semiring_ir`
-- the in-tree `tenferro/tests/tropical.rs`
+- the in-tree semiring test
 
 ...was retired during extension-substrate cleanup (commit `39f1b60` on
 `refactor_ad_v3`), with additional cleanup of ad module renaming (`e1af8e9`),
 compile-path isolation (`d134763`), and docs demotion (`0258531`). Equivalent
-test coverage for tropical moved to a temporary `tenferro-ext-tropical` proof
-of concept in commits `7317268` and `188a278`. That early POC was later
-removed during the no-facade crate-boundary cleanup. A current nested
-`ext/tropical` crate exists again, but it is an extension consumer of this
-contract, not a revival of the retired semiring substrate.
+test coverage moved to an out-of-tree proof of concept in commits `7317268`
+and `188a278`. That early POC was later removed during the no-facade
+crate-boundary cleanup.
 
 ### What `ExtensionOp` is NOT
 
 `ExtensionOp` is **not** a replacement for `SemiringOp<Alg>`:
 
-- The graph is no longer algebra-parameterized. Tropical and other
-  non-standard-arithmetic paths live outside the core graph, either as
+- The graph is no longer algebra-parameterized. Non-standard-arithmetic paths
+  live outside the core graph, either as
   compositions of core primitives or as fused extensions such as
-  `tenferro-ext-tropical.einsum.v1`.
+  `my-crate.einsum.v1`.
 - `ExtensionOp` provides a single variant `StdTensorOp::Extension(Arc<dyn
   ExtensionOp>)` carrying arbitrary payloads. It does not bring back a
   parallel graph vocabulary keyed on an algebra type parameter.
-- Scalar tropical newtypes (`MaxPlus<T>`, `MinPlus<T>`, `MaxMul<T>`) remain
+- Out-of-tree scalar newtypes remain
   useful for documenting and testing algebraic scalar semantics. They do not
   make the sealed tensor runtime scalar surface algebra-generic; traced or
-  backend-visible tropical behavior still uses composition or `ExtensionOp`.
+  backend-visible non-standard arithmetic still uses composition or `ExtensionOp`.
 
 ### Historical record
 
@@ -1223,54 +1221,12 @@ docs, or out-of-tree code lands here first. The short form:
 
 > `SemiringOp` / `SemiringBackend` is gone. `ExtensionOp` is a different
 > mechanism for a narrower purpose: single-variant carrier for out-of-tree
-> fused ops. Tropical lives as core-op composition or as a fused
+> fused ops. Non-standard arithmetic lives as core-op composition or as a fused
 > `ExtensionOp`, not as a second graph vocabulary.
 
 `ExtensionOp` therefore does **not** re-introduce a `SemiringOp`-shaped layer,
 nor does it tie identity to an algebra type parameter. Identity is carried by
 `family_id`, per Section 5.
-
----
-
-## 14. Worked implementation: tropical einsum (informative)
-
-This section is **informative** (non-normative). It exists to
-cross-validate the normative contract against a concrete consumer. If the spec
-above is insufficient to guide the current `ext/tropical` implementation, the
-spec is wrong and MUST be revised.
-
-The nested `ext/tropical` crate demonstrates the contract with fused binary
-tropical einsum:
-
-- The primal payload is `TropicalEinsumOp { kind, subscripts }` with family id
-  `tenferro-ext-tropical.einsum.v1`.
-- The public traced helpers validate notation, dtype, rank, concrete shared
-  label sizes, and output labels before calling `tenferro_runtime::extension`.
-- Arity is fixed at 2 inputs / 1 output. Output metadata is inferred from
-  `tenferro_einsum::Subscripts` and `SymDim`, so symbolic and concrete shapes
-  use the same carrier.
-- Forward execution delegates to `tropical_einsum_subscripts_with_argmax`,
-  which reuses `tenferro-einsum` contraction-tree lowering for parsing,
-  contraction order, shape planning, and GEMM layout. The tropical crate owns
-  tropical arithmetic, first-winner argmax metadata, fallback execution, and
-  optional `tropical-gemm` dispatch.
-- Runtime registration is explicit through `tenferro_ext_tropical::extension_modules`.
-- With the `autodiff` feature, `tenferro_ext_tropical::tropical_semantic_ad_rules()`
-  builds an explicit rule set for `tenferro_ad::AdContext`. That rule set
-  registers the primal family `tenferro-ext-tropical.einsum.v1` and the JVP
-  helper family `tenferro-ext-tropical.einsum_jvp.v1`. The transposed JVP emits
-  runtime-registered VJP execution helper `tenferro-ext-tropical.einsum_vjp.v1`;
-  it is a terminal linear_transpose helper, not a separately registered AD rule family
-  for higher-order AD.
-- Tropical AD follows the unique-winner subgradient. The JVP gathers the active
-  tangent at each first-winning contracted coordinate; the VJP scatters the
-  cotangent back to the first-winning input coordinates. Oracle replay and
-  finite-difference tests cover the supported unique-winner path.
-
-This implementation keeps ordinary einsum semantics unchanged. Ordinary einsum
-owns `sum(mul(...))` values and standard AD, while tropical einsum reuses only
-the semiring-neutral public lowering information needed to build equivalent
-binary contraction loops.
 
 ---
 
@@ -1311,16 +1267,6 @@ without revisiting this document.
   `codex-stage-6` (branched from `efd91a7`). The original public
   `tenferro::extension` facade was later replaced by the no-facade
   `tenferro_runtime::extension` / `tenferro_ad::extension` surfaces.
-- 2026-04-20: External tropical self-test — `FusedTropicalDotGeneralOp` landed in
-  `tenferro-ext-tropical` on branch `codex-stage-7` (branched from
-  `c9266f9`). The fused op and public traced wrappers landed in commit
-  `e03ea60`; the AD parity and contract self-tests in commit
-  `1d9c343`. The then-current Section 14 sketch was updated in the same
-  branch to reconcile with that realised implementation.
-- 2026-05-29: Section 14 was refreshed to describe the current nested
-  `ext/tropical` binary tropical einsum implementation, its shared
-  `tenferro-einsum` lowering dependency, its JVP rule helper, and its
-  runtime-registered VJP execution helper.
 - 2026-07-13: Issue #1370 replaced extension metadata inference with
   `ExtensionShapeContext` and specified declarative equality constraints,
   graph-owned scope propagation, compiler proof and guard emission, executor

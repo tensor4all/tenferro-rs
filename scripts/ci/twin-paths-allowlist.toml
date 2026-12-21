@@ -130,11 +130,6 @@ reason = "Baseline when the check entered CI (#2943): no production caller on ma
 
 [[allow]]
 kind = "dead"
-left = "crates/tenferro-einsum/src/typed_eager.rs::typed_eager_einsum"
-reason = "Baseline when the check entered CI (#2943): no production caller on main at that time. Wire it up or remove it, then delete this entry."
-
-[[allow]]
-kind = "dead"
 left = "crates/tenferro-internal-ops/src/ad/context.rs::register_scoped_global_metadata_batch"
 reason = "Baseline when the check entered CI (#2943): no production caller on main at that time. Wire it up or remove it, then delete this entry."
 
@@ -156,12 +151,6 @@ reason = "Baseline when the check entered CI (#2943): no production caller on ma
 [[allow]]
 kind = "dead"
 left = "crates/tenferro-ad/src/extension.rs::apply_eager_with_extension_session"
-reason = "Baseline when the check entered CI (#2943): no production caller on main at that time. Wire it up or remove it, then delete this entry."
-
-[[allow]]
-kind = "dead"
-left = "crates/tenferro-fft/src/api/eager.rs::fft"
-right = "crates/tenferro-linalg/src/rocm_fft.rs::fft"
 reason = "Baseline when the check entered CI (#2943): no production caller on main at that time. Wire it up or remove it, then delete this entry."
 
 [[allow]]
@@ -396,12 +385,6 @@ right = "crates/tenferro-tensor/src/types/erased/view.rs::strides"
 reason = "Baseline when the check entered CI (#2943): twin present on main, not yet reviewed individually. Resolve and delete this entry; do not add new ones without review."
 
 [[allow]]
-kind = "dead"
-left = "crates/tenferro-einsum/src/extension.rs::semantic_ad_rules"
-right = "crates/tenferro-fft/src/lib.rs::semantic_ad_rules"
-reason = "Baseline when the check entered CI (#2943): no production caller on main at that time. Wire it up or remove it, then delete this entry."
-
-[[allow]]
 kind = "branches"
 left = "enum:ExecOp"
 reason = "Baseline when the check entered CI (#2943): operation table over this enum on main, not yet reviewed individually. Review for drift between tables, then delete this entry."
@@ -509,12 +492,6 @@ reason = "Baseline when the check entered CI (#2943): twin present on main, not 
 
 [[allow]]
 kind = "body"
-left = "crates/tenferro-einsum/src/builder.rs::select_outer_product_label_order"
-right = "crates/tenferro-einsum/src/eager.rs::select_outer_product_label_order"
-reason = "Baseline when the check entered CI (#2943): twin present on main, not yet reviewed individually. Resolve and delete this entry; do not add new ones without review."
-
-[[allow]]
-kind = "body"
 left = "crates/tenferro-mpi-capi/src/lib.rs::mpi_error_text"
 right = "crates/tenferro-mpi/src/backend.rs::error_string"
 reason = "Baseline when the check entered CI (#2943): twin present on main, not yet reviewed individually. Resolve and delete this entry; do not add new ones without review."
@@ -610,24 +587,6 @@ reason = "Baseline when the check entered CI (#2943): twin present on main, not 
 kind = "body"
 left = "crates/tenferro-linalg/src/gpu/linalg.rs::apply_positive_qr_gauge_c32"
 right = "crates/tenferro-linalg/src/gpu/linalg.rs::apply_positive_qr_gauge_c64"
-reason = "Baseline when the check entered CI (#2943): twin present on main, not yet reviewed individually. Resolve and delete this entry; do not add new ones without review."
-
-[[allow]]
-kind = "body"
-left = "crates/tenferro-fft/src/lib.rs::with_fft_exec_session"
-right = "crates/tenferro-linalg/src/provider.rs::with_linalg_backend"
-reason = "Baseline when the check entered CI (#2943): twin present on main, not yet reviewed individually. Resolve and delete this entry; do not add new ones without review."
-
-[[allow]]
-kind = "body"
-left = "crates/tenferro-einsum/src/eager_ad.rs::plan_spec_retained_bytes"
-right = "crates/tenferro-einsum/src/extension.rs::plan_spec_retained_bytes"
-reason = "Baseline when the check entered CI (#2943): twin present on main, not yet reviewed individually. Resolve and delete this entry; do not add new ones without review."
-
-[[allow]]
-kind = "body"
-left = "crates/tenferro-einsum/src/extension.rs::linear_transpose"
-right = "crates/tenferro-einsum/src/extension.rs::primal_vjp"
 reason = "Baseline when the check entered CI (#2943): twin present on main, not yet reviewed individually. Resolve and delete this entry; do not add new ones without review."
 
 [[allow]]
@@ -764,12 +723,6 @@ reason = "Baseline when the check entered CI (#2943): twin present on main, not 
 
 [[allow]]
 kind = "body"
-left = "crates/tenferro-fft/src/eager_ext.rs::eager_extension_module"
-right = "crates/tenferro-linalg/src/extension/eager.rs::eager_extension_module"
-reason = "Baseline when the check entered CI (#2943): twin present on main, not yet reviewed individually. Resolve and delete this entry; do not add new ones without review."
-
-[[allow]]
-kind = "body"
 left = "crates/tenferro-tensor/src/types/typed/view_mut.rs::slice_axis_view"
 right = "crates/tenferro-tensor/src/types/typed/view_ref.rs::slice_axis_view"
 reason = "Baseline when the check entered CI (#2943): twin present on main, not yet reviewed individually. Resolve and delete this entry; do not add new ones without review."
@@ -826,18 +779,6 @@ reason = "Baseline when the check entered CI (#2943): twin present on main, not 
 kind = "body"
 left = "crates/tenferro-xla/src/lowering/program.rs::format_f32"
 right = "crates/tenferro-xla/src/lowering/program.rs::format_f64"
-reason = "Baseline when the check entered CI (#2943): twin present on main, not yet reviewed individually. Resolve and delete this entry; do not add new ones without review."
-
-[[allow]]
-kind = "body"
-left = "crates/tenferro-ad/src/semantic_transform.rs::conjugate_if_complex"
-right = "crates/tenferro-einsum/src/extension.rs::semantic_conjugate_if_complex"
-reason = "Baseline when the check entered CI (#2943): twin present on main, not yet reviewed individually. Resolve and delete this entry; do not add new ones without review."
-
-[[allow]]
-kind = "body"
-left = "crates/tenferro-fft/src/lib.rs::linear_transpose"
-right = "crates/tenferro-fft/src/lib.rs::primal_vjp"
 reason = "Baseline when the check entered CI (#2943): twin present on main, not yet reviewed individually. Resolve and delete this entry; do not add new ones without review."
 
 [[allow]]
@@ -902,12 +843,6 @@ reason = "Baseline when the check entered CI (#2943): twin present on main, not 
 
 [[allow]]
 kind = "body"
-left = "crates/tenferro-einsum/src/error.rs::invalid_argument"
-right = "crates/tenferro-tensor/src/error.rs::invalid_argument"
-reason = "Baseline when the check entered CI (#2943): twin present on main, not yet reviewed individually. Resolve and delete this entry; do not add new ones without review."
-
-[[allow]]
-kind = "body"
 left = "crates/tenferro-ad/src/semantic_extension.rs::primal_input_meta"
 right = "crates/tenferro-ad/src/semantic_extension.rs::primal_input_meta"
 reason = "Baseline when the check entered CI (#2943): twin present on main, not yet reviewed individually. Resolve and delete this entry; do not add new ones without review."
@@ -940,12 +875,6 @@ reason = "Baseline when the check entered CI (#2943): twin present on main, not 
 kind = "body"
 left = "crates/tenferro-linalg/src/cpu/backend.rs::matrix_dims"
 right = "crates/tenferro-linalg/src/gpu/linalg.rs::matrix_dims"
-reason = "Baseline when the check entered CI (#2943): twin present on main, not yet reviewed individually. Resolve and delete this entry; do not add new ones without review."
-
-[[allow]]
-kind = "body"
-left = "crates/tenferro-einsum/src/concrete.rs::input_specs"
-right = "crates/tenferro-einsum/src/concrete.rs::read_input_specs"
 reason = "Baseline when the check entered CI (#2943): twin present on main, not yet reviewed individually. Resolve and delete this entry; do not add new ones without review."
 
 [[allow]]
@@ -1028,12 +957,6 @@ reason = "Baseline when the check entered CI (#2943): twin present on main, not 
 
 [[allow]]
 kind = "body"
-left = "crates/tenferro-einsum/src/concrete.rs::validate_read_inputs"
-right = "crates/tenferro-einsum/src/concrete.rs::validate_tensor_inputs"
-reason = "Baseline when the check entered CI (#2943): twin present on main, not yet reviewed individually. Resolve and delete this entry; do not add new ones without review."
-
-[[allow]]
-kind = "body"
 left = "crates/tenferro-gpu/src/cuda/raw.rs::with_ptr"
 right = "crates/tenferro-gpu/src/cuda/raw.rs::with_ptr"
 reason = "Baseline when the check entered CI (#2943): twin present on main, not yet reviewed individually. Resolve and delete this entry; do not add new ones without review."
@@ -1060,18 +983,6 @@ reason = "Baseline when the check entered CI (#2943): twin present on main, not 
 kind = "body"
 left = "crates/tenferro-runtime/src/compiler/dot_decomposer.rs::free_axes_of"
 right = "crates/tenferro-xla/src/lowering/program.rs::free_dims"
-reason = "Baseline when the check entered CI (#2943): twin present on main, not yet reviewed individually. Resolve and delete this entry; do not add new ones without review."
-
-[[allow]]
-kind = "body"
-left = "crates/tenferro-einsum/src/error.rs::rank_mismatch"
-right = "crates/tenferro-tensor/src/error.rs::rank_mismatch"
-reason = "Baseline when the check entered CI (#2943): twin present on main, not yet reviewed individually. Resolve and delete this entry; do not add new ones without review."
-
-[[allow]]
-kind = "body"
-left = "crates/tenferro-fft/src/cuda/mod.rs::allocate_cuda_output"
-right = "crates/tenferro-fft/src/cuda/mod.rs::allocate_cuda_zero_output"
 reason = "Baseline when the check entered CI (#2943): twin present on main, not yet reviewed individually. Resolve and delete this entry; do not add new ones without review."
 
 [[allow]]
@@ -1130,20 +1041,8 @@ reason = "Baseline when the check entered CI (#2943): twin present on main, not 
 
 [[allow]]
 kind = "body"
-left = "crates/tenferro-einsum/src/eager_ad.rs::new"
-right = "crates/tenferro-einsum/src/extension.rs::new"
-reason = "Baseline when the check entered CI (#2943): twin present on main, not yet reviewed individually. Resolve and delete this entry; do not add new ones without review."
-
-[[allow]]
-kind = "body"
 left = "crates/tenferro-tensor/src/storage/root.rs::root_identity"
 right = "crates/tenferro-tensor/src/storage/root.rs::root_identity"
-reason = "Baseline when the check entered CI (#2943): twin present on main, not yet reviewed individually. Resolve and delete this entry; do not add new ones without review."
-
-[[allow]]
-kind = "body"
-left = "crates/tenferro-einsum/src/eager_ad.rs::matches_expanded_eager_program"
-right = "crates/tenferro-einsum/src/extension.rs::matches_runtime_tree"
 reason = "Baseline when the check entered CI (#2943): twin present on main, not yet reviewed individually. Resolve and delete this entry; do not add new ones without review."
 
 [[allow]]
@@ -1162,12 +1061,6 @@ reason = "Baseline when the check entered CI (#2943): twin present on main, not 
 kind = "body"
 left = "crates/tenferro-ad/src/semantic_transform.rs::abs_output_dtype"
 right = "crates/tenferro-runtime/src/shape_infer.rs::real_dtype_for_abs"
-reason = "Baseline when the check entered CI (#2943): twin present on main, not yet reviewed individually. Resolve and delete this entry; do not add new ones without review."
-
-[[allow]]
-kind = "body"
-left = "crates/tenferro-einsum/src/eager_ad.rs::plan_spec_hash"
-right = "crates/tenferro-einsum/src/extension.rs::plan_spec_hash"
 reason = "Baseline when the check entered CI (#2943): twin present on main, not yet reviewed individually. Resolve and delete this entry; do not add new ones without review."
 
 [[allow]]
@@ -1216,12 +1109,6 @@ reason = "Baseline when the check entered CI (#2943): twin present on main, not 
 kind = "body"
 left = "crates/tenferro-cpu/src/runtime_adapter.rs::wrong_family_error"
 right = "crates/tenferro-gpu/src/cuda/runtime_adapter.rs::wrong_family_error"
-reason = "Baseline when the check entered CI (#2943): twin present on main, not yet reviewed individually. Resolve and delete this entry; do not add new ones without review."
-
-[[allow]]
-kind = "body"
-left = "crates/tenferro-fft/src/cuda/error.rs::with_suppressed"
-right = "crates/tenferro-runtime/src/error.rs::with_suppressed"
 reason = "Baseline when the check entered CI (#2943): twin present on main, not yet reviewed individually. Resolve and delete this entry; do not add new ones without review."
 
 [[allow]]
@@ -1580,12 +1467,6 @@ reason = "Baseline when the check entered CI (#2943): twin present on main, not 
 
 [[allow]]
 kind = "body"
-left = "crates/tenferro-einsum/src/cache.rs::einsum_subscripts_retained_bytes"
-right = "crates/tenferro-einsum/src/planning/tree.rs::subscripts_retained_bytes"
-reason = "Baseline when the check entered CI (#2943): twin present on main, not yet reviewed individually. Resolve and delete this entry; do not add new ones without review."
-
-[[allow]]
-kind = "body"
 left = "crates/tenferro-linalg/src/cpu/backend/read_into.rs::linalg_dtype"
 right = "crates/tenferro-runtime/src/compiler/mod.rs::dtype_supports_conj"
 reason = "Baseline when the check entered CI (#2943): twin present on main, not yet reviewed individually. Resolve and delete this entry; do not add new ones without review."
@@ -1622,20 +1503,8 @@ reason = "Baseline when the check entered CI (#2943): twin present on main, not 
 
 [[allow]]
 kind = "body"
-left = "crates/tenferro-fft/src/api/repr.rs::wrap_real"
-right = "crates/tenferro-linalg/src/api/repr.rs::wrap_real"
-reason = "Baseline when the check entered CI (#2943): twin present on main, not yet reviewed individually. Resolve and delete this entry; do not add new ones without review."
-
-[[allow]]
-kind = "body"
 left = "crates/tenferro-cpu/src/reduction.rs::typed_reduce_sum"
 right = "crates/tenferro-cpu/src/reduction.rs::typed_reduce_sum_wrapping"
-reason = "Baseline when the check entered CI (#2943): twin present on main, not yet reviewed individually. Resolve and delete this entry; do not add new ones without review."
-
-[[allow]]
-kind = "body"
-left = "crates/tenferro-einsum/src/options.rs::reads"
-right = "crates/tenferro-einsum/src/options.rs::reads"
 reason = "Baseline when the check entered CI (#2943): twin present on main, not yet reviewed individually. Resolve and delete this entry; do not add new ones without review."
 
 [[allow]]
@@ -1811,18 +1680,6 @@ left = "crates/tenferro-tensor/src/types/erased/view.rs::layout_summary"
 right = "crates/tenferro-tensor/src/types/erased/view.rs::layout_summary"
 issue = "#2949"
 reason = "Baseline when the check entered CI (#2943): twin present on main, not yet reviewed individually. Resolve and delete this entry; do not add new ones without review."
-
-[[allow]]
-kind = "branches"
-left = "enum:R2rKind"
-reason = """
-Two contracts over the eight DCT/DST kinds, not one computed twice. In
-`tenferro-fft/src/cpu/r2r.rs` each kind selects its RustFFT real-FFT embedding
-(length, fill, spectrum extraction); in `tenferro-fft/src/fftw.rs` it maps to
-FFTW's `fftw_r2r_kind` ABI constant (#3027). Every table is an exhaustive
-`match` on a closed enum, so a new kind is a compiler error in each.
-"""
-issue = "#3027"
 
 [[allow]]
 kind = "body"

@@ -61,22 +61,15 @@ REINTRODUCED = {
     "copy alias named clone_value": f"{SESSION}clone_value(&mut self, &{ET}) -> {R}<{T}>",
     "unsafe copy alias": f"pub unsafe fn tenferro_ad::EagerTensor::to_tensor(&self, {ENGINE}) -> {R}<{T}>",
     "copy alias with a non-runtime error type": f"{SESSION}snapshot(&mut self, &{ET}) -> core::result::Result<{T}, tenferro_ad::OtherError>",
-    # Retired registry entries (#2685). The first is a linalg free function and
-    # the second a trait method of another family; both are `status: retired`.
+    # Retired registry entries (#2685): a linalg free function.
     "reintroduced retired linalg function": (
         "pub fn tenferro_linalg::svd_with_exec(&tenferro_tensor::types::Tensor, "
         f"{ENGINE}) -> {R}<{T}>"
-    ),
-    "reintroduced retired einsum trait method": (
-        "pub fn tenferro_einsum::TraceContextEinsumExt::einsum(&self, "
-        "&tenferro_einsum::TracedTensor, &str) -> "
-        "tenferro_runtime::error::Result<tenferro_einsum::TracedTensor>"
     ),
 }
 
 # `status: retired` tombstones that the negative fixtures reintroduce.
 RETIRED_LINALG = "tenferro_linalg::svd_with_exec"
-RETIRED_EINSUM_TRAIT_METHOD = "tenferro_einsum::TraceContextEinsumExt::einsum"
 
 
 def baseline_surface(tmp: pathlib.Path) -> pathlib.Path:
@@ -93,12 +86,10 @@ def baseline_surface(tmp: pathlib.Path) -> pathlib.Path:
     surface.mkdir()
     # Empty profiles for the crates whose retired entries the negative fixtures
     # reintroduce. No registry declares a `tenferro_linalg::` or
-    # `tenferro_einsum::` compiled signature, so the files would otherwise not
     # exist; `tenferro-linalg` also has a second (autodiff+cuda) profile.
     profiles: dict[str, list[str]] = {
         "tenferro-linalg.txt": [],
         "tenferro-linalg+autodiff-cuda.txt": [],
-        "tenferro-einsum.txt": [],
     }
     for sig in reg.signatures:
         crate = CHECKER.fn_crate(sig)
@@ -284,25 +275,18 @@ def test_const_fn_declared_signature_is_checked_verbatim() -> None:
 def test_retired_entries_are_tombstones_not_allowances() -> None:
     reg = CHECKER.parse_registries(ROOT)
     assert reg.retired[RETIRED_LINALG][0] == "E08"
-    assert reg.retired[RETIRED_EINSUM_TRAIT_METHOD][0] == "E07"
     # A retired row permits nothing: it is not a name or signature exception.
     assert RETIRED_LINALG not in reg.exceptions
     assert RETIRED_LINALG not in reg.exception_lines
-    assert RETIRED_EINSUM_TRAIT_METHOD not in reg.exceptions
-    assert RETIRED_EINSUM_TRAIT_METHOD not in reg.exception_lines
 
 
 def test_reintroduced_retired_symbols_fail_in_their_own_profiles() -> None:
     for label, line in REINTRODUCED.items():
         if not label.startswith("reintroduced retired"):
             continue
-        profile = (
-            "tenferro-linalg.txt"
-            if "linalg" in label
-            else "tenferro-einsum.txt"
-        )
+        profile = "tenferro-linalg.txt"
         errors = errors_after(add=[line], file=profile)
-        entry = "E08" if "linalg" in label else "E07"
+        entry = "E08"
         assert any(
             f"retired registry entry {entry} is public in this profile" in e
             for e in errors
@@ -321,28 +305,6 @@ def test_retired_free_function_is_matched_after_a_move() -> None:
     line = f"pub fn tenferro_linalg::with_exec::svd_with_exec(&{T}, {ENGINE}) -> {R}<{T}>"
     errors = errors_after(add=[line], file="tenferro-linalg.txt")
     assert any("retired registry entry E08" in e for e in errors), errors
-
-
-def test_retired_trait_method_is_matched_without_the_module_path() -> None:
-    trait = "tenferro_einsum::TraceContextEinsumExt"
-    errors = errors_after(
-        add=[
-            f"impl {trait} for tenferro_ad::EagerSession<'_>",
-            f"pub fn {trait}::einsum(&mut self, &{ET}, &str) -> {R}<{ET}>",
-        ]
-    )
-    assert any("retired registry entry E07" in e for e in errors), errors
-
-
-def test_retired_trait_method_allows_a_different_owner() -> None:
-    # A legitimate same-named method on another trait is not the tombstone.
-    line = (
-        "pub fn tenferro_einsum::EinsumOps::einsum(&self, "
-        "&tenferro_einsum::TracedTensor, &str) -> "
-        "tenferro_runtime::error::Result<tenferro_einsum::TracedTensor>"
-    )
-    errors = errors_after(add=[line], file="tenferro-einsum.txt")
-    assert errors == [], errors
 
 
 # --- new public names (#3017): scripts/check-api-added-names.py ------------

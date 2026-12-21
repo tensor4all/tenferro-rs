@@ -146,9 +146,9 @@ CubeCL. HIP/ROCm has no implementation.
 
 Applications import these runtime types directly from `tenferro-runtime`.
 
-## `tenferro-einsum`
+## `einsum extension`
 
-`tenferro-einsum` is the standard einsum extension. It owns subscript parsing,
+`einsum extension` is the standard einsum extension. It owns subscript parsing,
 contraction planning, graph-fragment lowering, eager concrete execution,
 runtime registration, extension-owned caches, and the einsum AD rule when the
 `autodiff` feature is enabled.
@@ -164,7 +164,7 @@ Implemented:
   and `ConcreteEinsumPlan` for concrete execution, over the crate-private
   `eager_einsum` executor.
 - `TracedEinsumOps::einsum` on `TraceContext` and
-  `tenferro_einsum::extension_module` for traced runtime execution.
+  `einsum_extension::extension_module` for traced runtime execution.
 - Repeated-label semantics:
   - `ii->` trace,
   - `ii->i` diagonal extraction,
@@ -186,9 +186,9 @@ runtime registration, CPU linalg kernels, CUDA linalg bridge code, and linalg
 AD rules where implemented. `tenferro-gpu` remains the CUDA backend and resource
 owner; `tenferro-linalg` optionally depends on it for CUDA linalg execution.
 
-## `tenferro-fft`
+## `FFT extension`
 
-`tenferro-fft` is the standard FFT extension. It follows the same explicit
+`FFT extension` is the standard FFT extension. It follows the same explicit
 runtime registration model as einsum and linalg.
 
 ## Public Crates
@@ -196,7 +196,7 @@ runtime registration model as einsum and linalg.
 The workspace intentionally has no root `tenferro` facade crate. Applications
 import runtime APIs from `tenferro-runtime`, eager and transform AD APIs from
 `tenferro-ad`, and operation families from explicit crates such as
-`tenferro-einsum`, `tenferro-linalg`, and `tenferro-fft`.
+`einsum extension`, `tenferro-linalg`, and `FFT extension`.
 
 Runtime surfaces can evaluate through `CpuBackend` or the CUDA backend when the
 program uses operations supported by that backend and tensors are placed

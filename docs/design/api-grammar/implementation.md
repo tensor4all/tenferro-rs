@@ -84,7 +84,7 @@ S3〜S6 は互いに独立しているので、作業ブランチから枝を切
 2. `scripts/api-snapshot.sh` を作ります。
    - `--write`：公開クレートごとに `cargo public-api -p <crate> --features <固定の組み合わせ>` を実行し、`api/<crate>.txt` に書き出します。
    - `--check`：同じ出力を作り、`api/` のファイルと `diff` します。差分があれば終了コード 1 です。
-   - 対象クレートは workspace の公開クレート全部です（`publish = false` は除く）。ext の独立マニフェスト（`ext/tropical`、`ext/sparse`）は `--manifest-path` で別に扱います。
+   - 対象クレートは workspace の公開クレート全部です（`publish = false` は除く）。ext の独立マニフェスト（`the out-of-tree tropical extension`、`ext/sparse`）は `--manifest-path` で別に扱います。
    - feature の組み合わせはクレートごとにスクリプトの中で固定し、そのことを `api/README.md` に書きます。最低限、既定の feature と、`autodiff` / `native` のように公開面を増やす feature を有効にした組み合わせの2つを取ります。
 3. `.github/workflows/ci.yml` の `placement` ジョブ（`cargo-public-api` と nightly を既にインストールしている）に、`scripts/api-snapshot.sh --check` を実行するステップを足します。
 4. `api/README.md` に、スナップショットの更新方法（`--write` を実行して差分をコミットする）と、「スナップショットはレビューの証拠であって、振る舞いの証明ではない」ことを書きます。
@@ -572,11 +572,11 @@ pub struct EinsumOptions {
 
 ### 6.5 エラー
 
-einsum は、現在どの層でも `tenferro_einsum::Error` を返しています。ルール 5 に合わせて、次のように変えます。
-- concrete は `tenferro_tensor::Error` を返します。`Error::Extension { family: EINSUM_EXTENSION_FAMILY_ID, kind, source: tenferro_einsum::Error }` に包みます。
+einsum は、現在どの層でも `einsum_extension::Error` を返しています。ルール 5 に合わせて、次のように変えます。
+- concrete は `tenferro_tensor::Error` を返します。`Error::Extension { family: EINSUM_EXTENSION_FAMILY_ID, kind, source: einsum_extension::Error }` に包みます。
 - traced と eager は `tenferro_runtime::Error` を返します。
-- `tenferro_einsum::Error` と `PlanningError` は、領域のエラーとして残します（E09）。パーサー（`parse_einsum_subscripts` など）とプランナーは、引き続きこの型を返します。
-- 同じ不正な spec に対する分類を、3 層でそろえます。P5 では、concrete と eager は `InvalidSubscripts`、traced は `InvalidArgument` でした。**[本書で決定]** 3 層とも `kind() == Validation(InvalidArgument)` にし、`source()` から `tenferro_einsum::Error::InvalidSubscripts` に届くようにします。
+- `einsum_extension::Error` と `PlanningError` は、領域のエラーとして残します（E09）。パーサー（`parse_einsum_subscripts` など）とプランナーは、引き続きこの型を返します。
+- 同じ不正な spec に対する分類を、3 層でそろえます。P5 では、concrete と eager は `InvalidSubscripts`、traced は `InvalidArgument` でした。**[本書で決定]** 3 層とも `kind() == Validation(InvalidArgument)` にし、`source()` から `einsum_extension::Error::InvalidSubscripts` に届くようにします。
 
 ---
 

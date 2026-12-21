@@ -23,9 +23,8 @@ solver and BLAS libraries at run time through `tlinalg-gpu` and adds
 and a device is usable, and why a vendor was or was not chosen. The two features
 are additive; a request for one vendor is never rerouted to the other.
 Since M4 the same feature also has `tenferro_linalg::rocm_contract::contract`, a tensor-free
-two-operand `einsum` through rocBLAS GEMM on host slices. It is the GEMM fallback, not hipTensor
-(hipTensor is installed with ROCm 7.2.1 but exits at load on gfx1150), and it is not reached from
-`tenferro-einsum`: that needs the ROCm engine of M1/M2.
+two-operand contraction through rocBLAS GEMM on host slices. It is the GEMM fallback, not
+hipTensor (hipTensor is installed with ROCm 7.2.1 but exits at load on gfx1150).
 The device tests of both routes (`tenferro-linalg/tests/rocm_fft.rs`, `rocm_contract.rs`) are
 `#[ignore]`d in the GPU-less lanes and run on a real AMD device by
 `python3 scripts/ci/run_profile.py rocm-device` (workflow `CI ROCm device`, dispatched on the

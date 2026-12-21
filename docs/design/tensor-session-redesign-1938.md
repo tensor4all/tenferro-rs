@@ -378,7 +378,7 @@ executing), `IncompatibleContext` (a backend witness that does not match the
 active execution scope), `ResourcePoisoned` (poisoned arbiter state) and
 `Executor` (typed executor-entry failure). Operation families carry it as their
 own source-preserving variant: `tenferro_tensor::Error::SessionEntry`,
-`tenferro_runtime::Error::SessionEntry` and `tenferro_einsum::Error::SessionEntry`,
+`tenferro_runtime::Error::SessionEntry` and `einsum_extension::Error::SessionEntry`,
 so a caller writes `backend.with_backend_session(|s| op(s))??`. The portable
 `with_session_entry_guard` used by CUDA/WebGPU now rejects nesting in every build
 profile rather than through a debug assertion. `CpuBackend::install` became

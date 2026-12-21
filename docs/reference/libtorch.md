@@ -751,7 +751,7 @@ implemented.
 | **Device placement, errors** | `tenferro-tensor`, `tenferro-gpu` | `Placement`, `DeviceKind`, `DeviceId`, backend errors |
 | **Core op vocabulary and dispatch** | `tenferro-core-ops`, `tenferro-internal-ops`, `tenferro-runtime`, `tenferro-tensor` | Primitive catalog, `StdTensorOp`, `ExecOp`, `Engine`, `ExecutionEngine` |
 | **CPU/GPU execution** | `tenferro-cpu`, `tenferro-gpu` | CPU provider selection and CubeCL/CUDA backend support |
-| **Einsum with contraction tree** | `tenferro-einsum` | `Subscripts`, `ContractionTree`, opt_einsum-style optimization |
+| **Einsum with contraction tree** | `einsum extension` | `Subscripts`, `ContractionTree`, opt_einsum-style optimization |
 | **Linalg decompositions + AD** | `tenferro-linalg` | SVD/QR/LU/eigen with `(m, n, *)` col-major convention |
 | **AD APIs and rules** | `tenferro-ad`, `tenferro-internal-ops` | Eager/traced AD surfaces and primitive rule implementations |
 | **C FFI** | planned `tenferro-capi` | Opaque handles and DLPack interop are design-only in this workspace |

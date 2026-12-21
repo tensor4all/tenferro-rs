@@ -44,8 +44,8 @@ Rust code.
 | `tenferro_tensor::Error::AxisRoleConflict { .. }` | `TFE_INVALID_ARGUMENT` | Bad axis argument |
 | `tenferro_tensor::Error::MissingValue { .. }` | `TFE_INTERNAL_ERROR` | Runtime graph/value failure |
 | `tenferro_tensor::Error::BackendFailure { .. }` | `TFE_INTERNAL_ERROR` | Backend failure |
-| `tenferro_einsum::Error::InvalidArgument(_)` | `TFE_INVALID_ARGUMENT` | Bad einsum notation or path |
-| `tenferro_einsum::Error::ShapeMismatch { .. }` | `TFE_SHAPE_MISMATCH` | Operand dimensions incompatible |
+| `einsum_extension::Error::InvalidArgument(_)` | `TFE_INVALID_ARGUMENT` | Bad einsum notation or path |
+| `einsum_extension::Error::ShapeMismatch { .. }` | `TFE_SHAPE_MISMATCH` | Operand dimensions incompatible |
 
 ### `chainrules_core::AutodiffError` → `tfe_status_t`
 
@@ -93,8 +93,8 @@ fn map_tensor_error(err: &tenferro_tensor::Error) -> tfe_status_t {
     }
 }
 
-fn map_einsum_error(err: &tenferro_einsum::Error) -> tfe_status_t {
-    use tenferro_einsum::Error;
+fn map_einsum_error(err: &einsum_extension::Error) -> tfe_status_t {
+    use einsum_extension::Error;
     match err {
         Error::InvalidArgument(_) => TFE_INVALID_ARGUMENT,
         Error::ShapeMismatch { .. } => TFE_SHAPE_MISMATCH,

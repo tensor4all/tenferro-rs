@@ -5,7 +5,7 @@ deleting CubeCL (#2208 U6).
 
 ## Why a hook at all
 
-`tenferro-fft` and `tenferro-linalg` execute vendor libraries (cuFFT, cuSOLVER, and a few
+`FFT extension` and `tenferro-linalg` execute vendor libraries (cuFFT, cuSOLVER, and a few
 cuBLAS/t4a kernel calls) against the engine's stream. They are written against
 `tenferro_gpu::cuda::raw`, the CubeCL raw session. The new path already owns the stream, the
 submission lock and the raw scope, so the hook is a *thin owner-scoped view* onto
@@ -15,7 +15,7 @@ extension crates keep their own operation and plan types.
 
 ## Inventory of what the two crates call
 
-Counted from `crates/tenferro-fft/src` and `crates/tenferro-linalg/src`:
+Counted from `crates/FFT extension/src` and `crates/tenferro-linalg/src`:
 
 | Primitive | fft | linalg | What the new path would serve |
 |---|---|---|---|
@@ -102,7 +102,7 @@ hook's own path rather than an assumption (drop a buffer right after enqueuing a
 then read the copy back).
 
 The measurements that make this the right call: cuFFT's hook already synchronizes inside the closure
-(two sites in `tenferro-fft/src/cuda/plan.rs`), while cuSOLVER has 28 `with_raw` sites and only three
+(two sites in `FFT extension/src/cuda/plan.rs`), while cuSOLVER has 28 `with_raw` sites and only three
 synchronise or wait inside — so a "hook waits before returning" rule would have had to be added to
 25 call sites, and it is not what keeps the data safe anyway.
 
@@ -131,7 +131,7 @@ above, and each kernel swap is verified against the existing numeric tests.
    against `CudaRuntime::with_raw_locked` and add a `seam_raw` test target that exercises each
    primitive on the A100 (allocation, copy, retention across a dropped handle, download, and a
    failed call leaving the engine usable).
-2. Port `tenferro-fft/src/cuda` onto it. Its five primitives are the small half, and its three
+2. Port `FFT extension/src/cuda` onto it. Its five primitives are the small half, and its three
    CUDA test targets (`canonicalization`, `plan`, `source_contract`) are the gate. `source_contract`
    asserts the FFI pointers stay inside the hook scope, so it also guards rule 3.
 3. Port `tenferro-linalg/src/gpu` onto it: the cuSOLVER/cuBLAS call sites first, then the RRQR

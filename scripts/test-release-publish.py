@@ -1155,22 +1155,22 @@ class OrchestrationTests(unittest.TestCase):
         self.assert_runtime_commands(runtime_exists=True, cpu_exists=True)
 
     def assert_xla_commands(
-        self, xla_exists: bool, einsum_exists: bool = False
+        self, xla_exists: bool, linalg_exists: bool = False
     ) -> None:
         cargo_commands: list[list[str]] = []
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory) / 'tag "checkout\\special'
             root.mkdir()
             self.workspace(root)
-            crates = ["tenferro-xla", "tenferro-einsum", "tenferro-cpu"]
+            crates = ["tenferro-xla", "tenferro-linalg", "tenferro-cpu"]
             metadata = self.metadata(root, crates)
             metadata["packages"][0]["dependencies"] = [
-                {"name": "tenferro-einsum", "kind": "dev"}
+                {"name": "tenferro-linalg", "kind": "dev"}
             ]
             client = FakeClient(
                 {
                     "tenferro-xla": xla_exists,
-                    "tenferro-einsum": einsum_exists,
+                    "tenferro-linalg": linalg_exists,
                     "tenferro-cpu": True,
                 },
                 [],
@@ -1249,7 +1249,7 @@ class OrchestrationTests(unittest.TestCase):
             ],
         )
         self.assertTrue(any("tenferro-cpu" in command for command in cargo_commands))
-        self.assertTrue(any("tenferro-einsum" in command for command in cargo_commands))
+        self.assertTrue(any("tenferro-linalg" in command for command in cargo_commands))
         for command in cargo_commands:
             self.assertNotIn("--no-verify", command)
             self.assertNotIn("--config", command)
@@ -1260,8 +1260,8 @@ class OrchestrationTests(unittest.TestCase):
     def test_xla_publishes_without_patch_on_restart_after_xla_publish(self) -> None:
         self.assert_xla_commands(xla_exists=True)
 
-    def test_xla_commands_stable_after_xla_and_einsum_publish(self) -> None:
-        self.assert_xla_commands(xla_exists=True, einsum_exists=True)
+    def test_xla_commands_stable_after_xla_and_linalg_publish(self) -> None:
+        self.assert_xla_commands(xla_exists=True, linalg_exists=True)
 
     def test_rejects_differing_dry_run_staging_archives(self) -> None:
         with tempfile.TemporaryDirectory() as directory:

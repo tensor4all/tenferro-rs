@@ -133,7 +133,7 @@ about the rustdoc mark, not about new documentation.
   single contract and is documented as one.
 - **Raw extension scope** (issue #1597): `raw::Session` and its eleven methods, `StreamRef`
   (+ `raw_handle`), `TensorRef`/`TensorMut` (+ `byte_len`, `raw_ptr`, `with_ptr`), `DeviceBytes`
-  (+ `byte_len`, `with_ptr`), `CudaResourceGuard`, `with_cuda_engine`. `tenferro-fft` and
+  (+ `byte_len`, `with_ptr`), `CudaResourceGuard`, `with_cuda_engine`. `FFT extension` and
   `tenferro-linalg` call these today, so they are also the workspace's own extension contract.
 - **Runtime**: `CudaRuntime`, `CudaRuntime::new`, `synchronize`, `pinned_staging_stats`,
   `set_pinned_staging_limit_bytes`, `clear_pinned_staging`, `artifact_dir_stats`,
@@ -149,7 +149,7 @@ the crate: another crate in the workspace calls them today. They are `CudaEngine
 runtime_identity, vendor_resource_inits, alloc_output, ensure_gpu_resident,
 scale_tensor_write, to_contiguous_view}`, the 21 `linalg_*` auxiliaries and the `DeviceOperand` bound
 they take (called from `tenferro-linalg`), `CudaRuntime::{allocation_domain_id, device_id,
-with_current_context, stream_waits}` and `CudaRuntimeIdentity` (called from `tenferro-fft` and
+with_current_context, stream_waits}` and `CudaRuntimeIdentity` (called from `FFT extension` and
 `tenferro-linalg`). They stay `pub` and stay hidden: `#[doc(hidden)]` is exactly the "narrow,
 owner-scoped hook" of R-api-design-09, and hiding them keeps `cargo doc` honest about what a user may
 rely on while the workspace still compiles. Each row's evidence names the call site the automatic count
@@ -163,7 +163,7 @@ says the RRQR kernels will need a module and launch surface, and narrowing them 
 surface in a few weeks. They stay `pub` with `#[doc(hidden)]`, so there is no user-facing promise and
 no churn.
 
-`CudaRuntime::identity` was on this list by mistake: `tenferro-fft` keys its cuFFT plan cache on
+`CudaRuntime::identity` was on this list by mistake: `FFT extension` keys its cuFFT plan cache on
 `CudaEngine::runtime_identity`, not on the runtime accessor. It is private and was narrowed with the
 rest.
 
@@ -188,7 +188,7 @@ deferral it guarded:
 |---|---|---|
 | `cuda::CudaBackend` | `pub(crate)` | the seam marker: nothing names it. Its only use is the crate-private `gpu::Buffer<CudaBackend>` inside `cuda/storage.rs`, and `docs/design/cuda-extension-hook-2208.md` records that "the generic seam stays internal" (R-api-design-90). The design notes that still name it predate the cutover and do not make it surface. |
 | `CudaRuntime::alloc_pinned` | `pub(crate)` | read only by `cuda/pinned.rs` |
-| `CudaRuntime::identity` | `pub(crate)` | read only by `cuda/engine.rs` and `cuda/runtime.rs`; `tenferro-fft` uses `CudaEngine::runtime_identity` instead |
+| `CudaRuntime::identity` | `pub(crate)` | read only by `cuda/engine.rs` and `cuda/runtime.rs`; `FFT extension` uses `CudaEngine::runtime_identity` instead |
 | `CudaEngine::to_contiguous` | `pub(crate)` | read only by `cuda/structural.rs`; it is a one-line forward to `TensorStructural::to_contiguous_read` |
 
 The further reduction this change considered, `KernelModules::function`, was withdrawn: the issue decision keeps the whole
@@ -237,7 +237,7 @@ Explicitly, so a later pass does not remove them: the `workspace-internal` items
 including the kernel-launch family, and the `DeviceOperand` bound the linalg auxiliaries take. The `linalg_*` auxiliaries in particular are called from
 `tenferro-linalg/src/gpu/linalg.rs` and its `householder_qr.rs` / `rank_revealing_qr.rs` siblings, and
 `to_contiguous_view` from `tenferro-linalg`, and `alloc_output`, `ensure_gpu_resident`,
-`scale_tensor_write` from `tenferro-fft` and `tenferro-linalg`.
+`scale_tensor_write` from `FFT extension` and `tenferro-linalg`.
 Removing any of them is a change to those crates, not to this one.
 
 ## 8. Corrections to the issue's premises

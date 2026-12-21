@@ -395,7 +395,7 @@ those in this crate.
 
 Every crate gained an explicit arm - about ninety sites the compiler enumerated
 across `tenferro-tensor`, the CPU kernel crate, `tenferro-cpu`,
-`tenferro-cpu-fused`, `tenferro-runtime`, `tenferro-ad`, `tenferro-einsum`,
+`tenferro-cpu-fused`, `tenferro-runtime`, `tenferro-ad`, `einsum extension`,
 `tenferro-linalg`, `tenferro-gpu`, and the FFT and XLA edges. A result-returning
 path rejects with a typed error, a cleanup helper that tags or reclaims pooled
 storage treats a caller-owned payload as a no-op, and `einsum` rejects an
@@ -1219,7 +1219,7 @@ The sweep that found this also turned up two facts about the repository rather t
 branch, and both are checked against `origin/main`:
 
 - Building the *whole workspace* with one crate's GPU feature enabled
-  (`--features tenferro-linalg/cuda`) fails in `tenferro-einsum`, whose match on
+  (`--features tenferro-linalg/cuda`) fails in `einsum extension`, whose match on
   `EagerExtensionBackendKind` gates the `Cuda` arm behind its own feature. The file is
   byte-identical at `origin/main` and this branch never touched it, and each crate builds
   cleanly with its own GPU feature, so the mismatch is a pre-existing feature-interaction hole.
@@ -1237,12 +1237,12 @@ that are clean on this host are:
 | `cargo check --workspace --all-targets` (default set) | clean |
 | `-p tenferro-gpu --features cuda` and `webgpu` | clean |
 | `-p tenferro-linalg --features cuda` and `webgpu` | clean |
-| `-p tenferro-einsum --features cuda` and `webgpu` | clean |
-| `-p tenferro-fft --features cuda` and `webgpu` | clean |
+| `-p einsum extension --features cuda` and `webgpu` | clean |
+| `-p FFT extension --features cuda` and `webgpu` | clean |
 | `-p tenferro-xla --features pjrt` | clean |
 | `-p tenferro-cpu` (default `native`) | clean |
 | `--all-features` on any of these | not applicable: it pulls `accelerate-src`, an Apple-only framework, on every platform this branch can reach |
-| the whole workspace with one crate's GPU feature (`--features tenferro-linalg/cuda`) | fails in `tenferro-einsum`, pre-existing and unrelated to this branch |
+| the whole workspace with one crate's GPU feature (`--features tenferro-linalg/cuda`) | fails in `einsum extension`, pre-existing and unrelated to this branch |
 | `--no-default-features` | intended failure: the crates that need a backend reject it with `compile_error!` ("enable at least one CPU backend"); `tenferro-tensor-core`, `tenferro-internal-cpu-kernels`, `tenferro-df64-proof`, and the consumer crates build clean |
 | `cargo doc --workspace --no-deps` | succeeds, with four pre-existing unresolved links in `runtime/snapshot.rs` and `fft/backend.rs`, files this branch did not touch |
 
@@ -1668,7 +1668,7 @@ than approximated, because the general cases need the diagonal, reduction, and p
 the ordinary lowering plans, and differentiating the contraction fails explicitly with the family's own message that
 it has no Linearize rule for `Einsum`, rather than returning a zero gradient. The narrower rejection of an externally defined
 dtype at the *ordinary* eager einsum boundary is unchanged and tested in
-`crates/tenferro-einsum/src/extension/tests.rs`. Routing an external scalar through that ordinary
+`crates/einsum extension/src/extension/tests.rs`. Routing an external scalar through that ordinary
 surface rather than through a contribution-owned op remains open: the surface assumes preset dtypes
 in 28 `TensorView` variant matches and 37 `DType` uses, and its owner states that the issue alone
 does not authorize a feature implementation PR.
@@ -1835,11 +1835,11 @@ each one is justified rather than assumed:
   before reaching `kernel_dtype`.
 
 The three view adapters that used to match a concrete `Tensor` and assert an external dtype was
-unreachable no longer do so. `tenferro-einsum/src/eager.rs`, `tenferro-internal-cpu-kernels/src/elementwise.rs`,
+unreachable no longer do so. `einsum extension/src/eager.rs`, `tenferro-internal-cpu-kernels/src/elementwise.rs`,
 and `tenferro-internal-cpu-kernels/src/read_into.rs` now match on the dtype and report
 `Error::UnsupportedDType` for a caller-owned payload, mirroring the refusals the surrounding tables
 already produce, so the panic is gone rather than argued away. Two of them changed their return type to
-carry the refusal, and their callers — one in the same crate and two in `tenferro-einsum` — propagate it.
+carry the refusal, and their callers — one in the same crate and two in `einsum extension` — propagate it.
 
 The other boundaries are explicit rejections rather than assertions: `tenferro-xla`'s lowering
 matches `DType::External(_)` beside the unsupported preset types, the runtime's program builder
@@ -1874,7 +1874,7 @@ are closed on purpose, and the row says which.
 | The adjoint of a pattern wider than pairwise | present | `ext/experiments/df64-proof/tests/einsum_ad.rs` checks a three-operand contraction's adjoint against hand-written products: the cotangent of each operand is the output cotangent contracted with the others, with the cotangent taking that operand's place and the output's labels | follows the same fold the forward body uses |
 | The tangent of a pattern wider than pairwise | present | `ext/experiments/df64-proof/tests/einsum_ad.rs` checks a three-operand tangent against hand-written products and against the adjoint through the duality identity, with the two sides agreeing exactly. The mask the payload carries says which operands contribute a tangent, so an inactive one is never materialised as a zero | follows the same fold the forward body uses, with the tangent taking its operand's place under that operand's own labels |
 | bf16 through the ordinary einsum surface | present as a contribution operation | #1793's precision table asks for a bf16 CPU einsum with documented f32 accumulation and a contraction that distinguishes f32 accumulation from repeated bfloat16 rounding. `ext/experiments/bf16-proof/src/einsum.rs` supplies the operation, its engine, and its module, and `ext/experiments/bf16-proof/tests/einsum.rs` is the comparison: three hundred stored ones contract to 300, while the same sum with the storage type's own addition stalls at 256. The operands are widened to f32, the contraction accumulates there, and the result is rounded once. Traces, repeated output labels, and N-ary patterns are refused with typed errors, because the row is about the accumulation contract rather than the wider pattern surface |
-| N-ary patterns | present | `ext/experiments/df64-proof/tests/einsum.rs`: a three-operand fold with hand-written values, a three-operand pattern whose first operand repeats a label, and a single-operand refusal | none beyond the contribution: the body folds from the left and an intermediate keeps the labels the remaining operands or the output still need | the same file's `the_pattern_validator_refuses_anything_but_a_matrix_contraction` and `the_body_refuses_disagreeing_contracted_dimensions`; `ad.rs` refuses the contraction with the family's message that it has no Linearize rule for `Einsum` | measured below rather than guessed for the general cases: the surface assumes preset dtypes in 28 `TensorView` variant matches and 37 `DType` uses across its 44 source files, while `tenferro_einsum::lowering` and its `GemmPlan` are already public and generic, which is how `ext/tropical` reaches them. The missing piece is therefore a scalar-generic contraction slot rather than the lowering. Owned by #1793, whose text says the issue alone does not authorize a feature implementation PR |
+| N-ary patterns | present | `ext/experiments/df64-proof/tests/einsum.rs`: a three-operand fold with hand-written values, a three-operand pattern whose first operand repeats a label, and a single-operand refusal | none beyond the contribution: the body folds from the left and an intermediate keeps the labels the remaining operands or the output still need | the same file's `the_pattern_validator_refuses_anything_but_a_matrix_contraction` and `the_body_refuses_disagreeing_contracted_dimensions`; `ad.rs` refuses the contraction with the family's message that it has no Linearize rule for `Einsum` | measured below rather than guessed for the general cases: the surface assumes preset dtypes in 28 `TensorView` variant matches and 37 `DType` uses across its 44 source files, while `einsum_extension::lowering` and its `GemmPlan` are already public and generic, which is how `the out-of-tree tropical extension` reaches them. The missing piece is therefore a scalar-generic contraction slot rather than the lowering. Owned by #1793, whose text says the issue alone does not authorize a feature implementation PR |
 | Bulk pooled storage for a custom type | missing | the measured gap (189 allocations and 174857 bytes for a steady 64 by 64 factorization; 258 and 724668 for the adjoint) and the preset-only `PoolScalar` boundary | extend the pool boundary for a demonstrated gap, or take scratch from an account the runtime already tracks. Owned by #1789 |
 | Scratch reuse without extending the pool boundary | present | `scratch_allocation.rs` (one extension cache entry, 524288 retained bytes, one hit, and the steady adjoint costing fewer bytes than the first) and `retention_controls.rs` (clear releases the retained bytes and a live value is unchanged) | none: the accounted extension cache is the sanctioned mechanism |
 | GPU and XLA backends | rejected | the sixteen GPU arms in `tenferro-linalg` that reject through `unsupported_linalg_dtype`, and the XLA configuration | a backend-scoped implementation for the contribution, which is out of this issue's scope |

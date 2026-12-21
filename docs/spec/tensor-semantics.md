@@ -234,8 +234,8 @@ registration.
   compilation/execution, extension runtime registration, and extension cache
   storage.
 - `tenferro-ad` owns eager AD runtime surfaces and traced AD extension traits.
-- `tenferro-einsum`, `tenferro-linalg`, and `tenferro-fft` own their public
-  APIs, traced/eager helpers, extension runtimes, and optional AD rules.
+- `tenferro-linalg` owns its public APIs, traced/eager helpers, extension
+  runtime, and optional AD rules.
 
 Computation should be exposed as free functions, backend dispatch, runtime
 execution, or extension runtimes. The tensor types should remain data and
@@ -264,26 +264,6 @@ This is a deliberate boundary:
 Structured values can be represented by external crates or higher-level
 wrappers that store dense tensor leaves and call tenferro operations.
 tenferro's runtime tensor remains the dense leaf type.
-
----
-
-## VI. Einsum, Diagonal, and Repeated Labels
-
-Trace, diagonal extraction, diagonal embedding, and tensor-network hyper-edge
-patterns should be expressed through `tenferro-einsum` rather than by adding
-structured tensor variants to the runtime tensor type.
-
-Examples:
-
-```text
-einsum("ii->", A)              # trace
-einsum("ii->i", A)             # diagonal extraction
-einsum("i->ii", v)             # diagonal embedding
-einsum("ik,k,kj->ij", U, s, V) # SVD-like reconstruction without dense diag
-```
-
-The operation semantics and contraction planning belong to `tenferro-einsum`.
-The runtime tensor model only provides dense tensor operands and results.
 
 ---
 

@@ -30,7 +30,7 @@ Inspect existing manifest tests and source-contract scripts before adding checks
 Use a new sibling `scripts/check-public-boundary-inventory.py` as the inventory
 entry point. Reuse existing extraction utilities where applicable, but do not copy
 or extend `scripts/check-operation-categories.py`'s hardcoded operation lists.
-Discover and check `ext/sparse` and `ext/tropical` authorities explicitly, despite
+Discover and check `ext/sparse` and `the out-of-tree tropical extension` authorities explicitly, despite
 their exclusion from the root Cargo workspace. No new Rust AD-support manifests
 are needed for this inventory.
 

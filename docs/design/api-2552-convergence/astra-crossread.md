@@ -130,7 +130,7 @@ fn einsum(
     &self,
     subscripts: &str,
     session: ExecutionRequest<'_>,
-) -> tenferro_einsum::Result<Tensor>;
+) -> einsum_extension::Result<Tensor>;
 
 // Inside the existing FftExecutor implementation.
 pub fn fft(

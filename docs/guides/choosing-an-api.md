@@ -100,9 +100,6 @@ operations.
 | Need | Without autodiff | Eager path | Traced path |
 | --- | --- | --- | --- |
 | Everyday tensor ops | Receiver methods with the engine last: `x.gather(&idx, cfg, exec)` via `CoreOps` on any `Tensor`, `TensorRead`, `TypedTensor<T>`, or `TypedTensorView<T>` | `session.gather(&x, &idx, cfg)` on a borrowed `EagerSession` | `TracedTensor` methods / associated functions |
-| Einsum | `[&a, &b].einsum(spec, exec)` via `EinsumOps` (owned, borrowed, and typed inputs); `einsum_into` for a preallocated `Dest`; `ConcreteEinsumPlan` for repeated fixed metadata | `session.einsum(&[&a, &b], spec)` via `EagerEinsumOps` | `trace.einsum(&[&a, &b], spec)` via `TracedEinsumOps` plus `extension_module` |
-| FFT | `x.fft(exec)` / `x.fft_with(&opts, exec)` via `FftOps` (owned, borrowed, and typed inputs) | `session.fft(&x)` via `EagerFftOps` with `autodiff` (`session.fft_in_place(x, &opts)` for consuming in-place FFT) | `x.fft()` via `TracedFftOps` plus `extension_module` |
-| Tensordot sugar | `a.tensordot(&b, axes, exec)` via `TensordotOps`, or `matmul` / `dot_general` directly | `session.tensordot(&a, &b, axes)` via `EagerEinsumOps` | `a.tensordot(&b, axes)` via `TracedTensordotOps` |
 | Linear algebra | `LinalgOps` methods with a caller-held `&mut dyn Engine` last | `EagerLinalgOps` methods on the session with `autodiff` | `TracedLinalgOps` methods |
 | Automatic differentiation | Not applicable | `backward()` plus `EagerSession` functional `grad`, `vjp`, `jvp`, HVP via composition | `grad`, `vjp`, `jvp`, HVP via composition |
 | External operations | Extension-defined concrete hooks | Extension-defined eager hooks and optional AD rules | Extension-defined graph hooks and optional AD rules |
@@ -115,6 +112,4 @@ operations do not silently fall back to CPU.
 
 Automatic differentiation is externally extensible. An extension crate can add
 operations, eager/traced execution hooks, and AD rules without forcing the core
-crate to grow application-specific APIs. [FFT (extension)](tenferro-fft.md) is
-the example extension package: it adds Fourier transform operations and
-registers AD rules for supported transforms.
+crate to grow application-specific APIs.

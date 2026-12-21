@@ -13,7 +13,6 @@ fn pjrt_programs_lower_to_stablehlo_without_plugin() {
     assert!(phase_one_module
         .as_str()
         .contains("func.func @main(%arg0: tensor<4xf32>) -> tensor<4xf32>"));
-
 }
 
 #[test]

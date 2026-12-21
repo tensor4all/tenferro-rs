@@ -16,11 +16,8 @@ ROOT = pathlib.Path(__file__).resolve().parents[1]
 # Operation families outside the core (#2694). They take the `autodiff` and `cuda`
 # capabilities from the public crates, never from an internal one.
 EXTENSION_CRATES = (
-    "crates/tenferro-einsum",
-    "crates/tenferro-fft",
     "crates/tenferro-linalg",
     "ext/sparse",
-    "ext/tropical",
 )
 # Implementation crates: an extension must go through the public engine/runtime API,
 # never through the crate that happens to implement it today.
@@ -317,11 +314,7 @@ def check_internal_device_decomposed() -> list[str]:
         )
 
     forbidden = ("tenferro-internal-device", "tenferro_device")
-    paths = [
-        ROOT / ".github" / "workflows",
-        ROOT / "crates" / "tenferro-einsum" / "Cargo.toml",
-        ROOT / "crates" / "tenferro-einsum" / "src",
-    ]
+    paths = [ROOT / ".github" / "workflows"]
     for path in paths:
         for file_path in iter_files(path):
             text = file_path.read_text(encoding="utf-8")

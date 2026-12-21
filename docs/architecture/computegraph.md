@@ -15,7 +15,7 @@ It is **AD-agnostic**. Automatic differentiation is not part of this crate.
 The graph infrastructure is equally usable for:
 
 - differentiable programming as the graph substrate used by tenferro AD
-- multi-tensor einsum (graph of binary contractions)
+- multi-tensor contraction graphs (graphs of binary contractions)
 - any DAG-structured computation
 
 ---

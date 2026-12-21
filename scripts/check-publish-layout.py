@@ -26,8 +26,6 @@ USER_CRATE_ORDER = [
 ]
 EXTENSION_CRATE_ORDER = [
     "tenferro-linalg",
-    "tenferro-einsum",
-    "tenferro-fft",
 ]
 IMPLEMENTATION_CRATE_ORDER = [
     "tenferro-tensor-core",
@@ -530,7 +528,7 @@ def check_package_metadata(metadata: dict, errors: list[str]) -> None:
     ):
         errors.append("docs/tutorial-code must remain publish = false")
 
-    for extension in ("tropical", "sparse"):
+    for extension in ("sparse",):
         extension_manifest = ROOT / "ext" / extension / "Cargo.toml"
         if "publish = false" not in section(
             extension_manifest.read_text(encoding="utf-8"), "package"

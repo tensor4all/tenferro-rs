@@ -18,7 +18,6 @@ def dependency_spec(value: object) -> dict[str, object]:
 CONSOLIDATED_CRATES = (
     "tenferro-ad",
     "tenferro-cpu",
-    "tenferro-einsum",
     "tenferro-gpu",
     "tenferro-linalg",
     "tenferro-runtime",

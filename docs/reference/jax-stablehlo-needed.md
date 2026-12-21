@@ -46,7 +46,7 @@ The most relevant source files were:
 - `tenferro-rs/crates/tenferro-internal-ops/src/std_tensor_op.rs`
 - `tenferro-rs/crates/tenferro-runtime/src/exec.rs`
 - `tenferro-rs/crates/tenferro-tensor/src/backend.rs`
-- `tenferro-rs/crates/tenferro-einsum/src/`
+- `tenferro-rs/crates/einsum extension/src/`
 - `tenferro-rs/crates/tenferro-linalg/src/lib.rs`
 - `tenferro-rs/crates/tenferro-linalg/src/provider.rs`
 - `jax/jax/_src/interpreters/ad.py`
@@ -144,7 +144,7 @@ primitive metadata lives in `tenferro-core-ops`, graph vocabulary lives in
 - contraction and semiring-oriented paths
   - `DotGeneral`
   - `ReduceSum`
-  - extension families such as `tenferro-einsum`
+  - extension families such as `einsum extension`
 - scalar and elementwise operations
   - unary: `Neg`, `Conj`, `Abs`, `Reciprocal`, `Real`, `Imag`, `Square`
   - binary: `Add`, `Sub`, `Mul`, `Div`, `Maximum`, `Minimum`,

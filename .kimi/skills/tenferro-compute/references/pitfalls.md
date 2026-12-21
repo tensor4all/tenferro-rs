@@ -9,23 +9,13 @@ that semantic mistake. Reorder external NumPy/PyTorch/JAX buffers explicitly
 before `from_vec_col_major`. The checked column-major example is in the [API
 cheatsheet](api-cheatsheet.md#direct-concrete-tensors).
 
-## Einsum syntax
-
-**Warning:** use the explicit arrow in every equation: `"ij,jk->ik"`.
-Omitting it returns `Error::InvalidSubscripts` during parsing. Flat notation
-supports one right-aligned, broadcastable `...` ellipsis per term, and
-`EinsumNotation` is the programmatic form. Parenthesized contraction order
-containing ellipsis is also rejected during parsing; `"i->ii"` is a tenferro
-extension rather than a general NumPy spelling. Read the `tenferro-einsum`
-guide before porting a large equation.
-
 ## Extension registration
 
 A traced extension operation needs both sides of the runtime boundary:
 
 1. register `tenferro_cpu::runtime_engine_registration(&backend)`;
 2. install the matching operation module, for example
-   `tenferro_einsum::extension_module::<CpuEngine>(runtime_engine_id()?)`.
+   `tenferro_linalg::extension_module::<CpuEngine>(runtime_engine_id()?)`.
 
 A missing module is a runtime error, not a signal to silently construct another
 backend or fall back to a concrete implementation. The complete checked setup
@@ -68,10 +58,10 @@ is in the [traced API example](api-cheatsheet.md#traced-tensors-and-extensions).
 
 - **A hand-built adjoint.** `A^H B` written as a conjugate-transpose loop
   followed by `matmul` copies `A` on every call. Use `dot_general_with` with
-  `DotGeneralOptions::lhs`/`rhs(Conj::Yes)`, or `EinsumOptions::conj`; see
+  `DotGeneralOptions::lhs`/`rhs(Conj::Yes)`; see
   [Conjugated products](api-cheatsheet.md#conjugated-products).
 - **Hand-written small kernels.** Complex axpy loops that are really small
-  matrix products belong in one einsum or GEMM call; see
+  matrix products belong in one contraction or GEMM call; see
   [Small hot kernels](performance-idioms.md#small-hot-kernels) for the
   strided-rs / cpueinsum route when the per-call cost matters.
 
@@ -86,8 +76,7 @@ operation with a `TypedTensorViewMut` destination:
 <!-- snippet-source: docs/tutorial-code/src/bin/tenferro_compute_skill.rs#owned-matrix-interop -->
 ```rust
 use tenferro_cpu::{CpuEngine, Pool};
-use tenferro_einsum::{EinsumOps, EinsumOptions};
-use tenferro_runtime::TypedTensorView;
+use tenferro_runtime::{CoreOps, TypedTensorView};
 use tenferro_tensor::{Dest, TypedTensorViewMut};
 
 // A crate's own column-major matrix type, kept across calls.
@@ -103,18 +92,13 @@ for _step in 0..3 {
     let b_view = TypedTensorView::from_slice([b.rows, b.cols], [1, b.rows as isize], 0, &b.data)?;
     // Write into the caller's buffer instead of `as_slice()?.to_vec()`.
     let out_view = TypedTensorViewMut::from_slice([out.rows, out.cols], [1, out.rows as isize], 0, &mut out.data)?;
-    [&a_view, &b_view].einsum_into(
-        "ij,jk->ik",
-        &EinsumOptions::default(),
-        &mut engine,
-        Dest::overwrite(out_view),
-    )?;
+    a_view.mul_into(&b_view, &mut engine, Dest::overwrite(out_view))?;
 }
-assert_eq!(out.data, [2.0, 4.0, 6.0, 8.0]);
+assert_eq!(out.data, [2.0, 0.0, 0.0, 8.0]);
 ```
 <!-- end-snippet-source -->
 
-`matmul` has no `_into` form; `einsum_into` covers the matrix product. The
+`mul_into` writes into the caller's buffer; `matmul` has no `_into` form. The
 rules behind this are in
 [Materialization And Copies](https://github.com/tensor4all/tenferro-rs/blob/main/PERFORMANCE_TIPS.md#materialization-and-copies).
 
@@ -151,10 +135,6 @@ Same traps, keyed by the priors you arrived with.
 
 - Trace one level of `?`: traced operators return `Result`; `a.matmul(&b)` is
   a `Result`, unlike `torch.matmul` / `jnp.matmul`.
-- Einsum needs the explicit arrow; omitting it is a parse-time
-  `Error::InvalidSubscripts`. Flat `...` ellipsis is supported, while
-  parenthesized ellipsis is rejected during parsing (see
-  [Einsum syntax](#einsum-syntax)).
 - The backend is not ambient: eager code must own an `EagerRuntime`, traced
   code must register an engine plus extension modules (see
   [Extension registration](#extension-registration)).

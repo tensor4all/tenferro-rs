@@ -147,7 +147,7 @@ class GpuTestPartitionTests(unittest.TestCase):
         self.assertEqual(sum(v == "two-gpu" for v in cuda.values()), 0)
         self.assertEqual(sum(v == "compile-only" for v in cuda.values()), 2)
         self.assertEqual(sum(v == "benchmark" for v in cuda.values()), 0)
-        self.assertEqual(sum(v == "external-tool" for v in pjrt.values()), 3)
+        self.assertEqual(sum(v == "external-tool" for v in pjrt.values()), 2)
         self.assertNotIn("NOT RUN (two-gpu):", report(cuda, "gpu"))
         self.assertIn("NOT RUN (external-tool):", report(pjrt, "host"))
         self.assertNotIn("PASS", report(cuda, "gpu"))

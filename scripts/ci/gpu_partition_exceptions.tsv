@@ -4,7 +4,5 @@
 # gpu: needs a CUDA library the hosted toolkit install lacks, without opening a device.
 cuda	compile-only	tenferro-ad::integration	eager_backend_capability_contract::eager_backend_capability_boundary
 cuda	compile-only	tenferro-gpu::integration	session_contract::execution_session_capability_cannot_project_or_escape_owner_borrow
-cuda	gpu	tenferro-fft	cuda::tests::ffi::cufft_library_is_loaded_once_per_process
 pjrt	external-tool	tenferro-xla::integration	xla_tool_execution::generated_stablehlo_executes_with_xla_run_hlo_module_when_configured
-pjrt	external-tool	tenferro-xla::integration	xla_tool_execution::nary_einsum_extension_stablehlo_executes_with_xla_run_hlo_module_when_configured
 pjrt	external-tool	tenferro-xla::integration	xla_tool_execution::phase_one_elementwise_stablehlo_executes_with_xla_run_hlo_module_when_configured

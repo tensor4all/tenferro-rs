@@ -80,7 +80,7 @@
     },
     "cuda::device::CudaDeviceId::ordinal": {
       "verdict": "public",
-      "reason": "the only way back to the ordinal; `tenferro-fft` calls it"
+      "reason": "the only way back to the ordinal; `FFT extension` calls it"
     },
     "cuda::device::CudaDeviceInfo": {
       "verdict": "public",
@@ -296,13 +296,13 @@
     },
     "cuda::engine::CudaEngine::runtime_engine_id": {
       "verdict": "workspace-internal",
-      "reason": "`tenferro-einsum`, `tenferro-fft` and `tenferro-linalg` tests key extension modules by it"
+      "reason": "`einsum extension`, `FFT extension` and `tenferro-linalg` tests key extension modules by it"
     },
     "cuda::engine::CudaEngine::runtime_identity": {
       "verdict": "workspace-internal",
-      "reason": "`tenferro-fft` keys its cuFFT plan cache by it",
+      "reason": "`FFT extension` keys its cuFFT plan cache by it",
       "evidence": [
-        "crates/tenferro-fft/src/cuda/mod.rs:91"
+        "crates/FFT extension/src/cuda/mod.rs:91"
       ]
     },
     "cuda::engine::CudaEngine::vendor_resource_inits": {
@@ -557,7 +557,7 @@
       "verdict": "public",
       "reason": "the same hook, declared beside the raw scope (`with_raw` in `raw.rs`)",
       "evidence": [
-        "crates/tenferro-fft/src/cuda/plan.rs:617"
+        "crates/FFT extension/src/cuda/plan.rs:617"
       ]
     },
     "cuda::raw::CudaEngineMarker": {
@@ -570,7 +570,7 @@
     },
     "cuda::raw::DeviceBytes": {
       "verdict": "public",
-      "reason": "returned by `Session::alloc_bytes`, named in a `tenferro-fft` signature"
+      "reason": "returned by `Session::alloc_bytes`, named in a `FFT extension` signature"
     },
     "cuda::raw::DeviceBytes::byte_len": {
       "verdict": "public",
@@ -578,9 +578,9 @@
     },
     "cuda::raw::DeviceBytes::with_ptr": {
       "verdict": "public",
-      "reason": "called by `tenferro-fft` and `tenferro-linalg` on a raw device allocation",
+      "reason": "called by `FFT extension` and `tenferro-linalg` on a raw device allocation",
       "evidence": [
-        "crates/tenferro-fft/src/cuda/plan.rs:347"
+        "crates/FFT extension/src/cuda/plan.rs:347"
       ]
     },
     "cuda::raw::PinnedStaging": {
@@ -605,9 +605,9 @@
     },
     "cuda::raw::Session::alloc_bytes": {
       "verdict": "public",
-      "reason": "called by `tenferro-fft` and `tenferro-linalg` inside the raw scope (`raw.alloc_bytes`)",
+      "reason": "called by `FFT extension` and `tenferro-linalg` inside the raw scope (`raw.alloc_bytes`)",
       "evidence": [
-        "crates/tenferro-fft/src/cuda/plan.rs:625",
+        "crates/FFT extension/src/cuda/plan.rs:625",
         "crates/tenferro-linalg/src/gpu/linalg.rs:1465"
       ]
     },
@@ -642,44 +642,44 @@
     },
     "cuda::raw::Session::retain_tensor": {
       "verdict": "public",
-      "reason": "called by `tenferro-fft` to keep an allocation alive",
+      "reason": "called by `FFT extension` to keep an allocation alive",
       "evidence": [
-        "crates/tenferro-fft/src/cuda/plan.rs:641"
+        "crates/FFT extension/src/cuda/plan.rs:641"
       ]
     },
     "cuda::raw::Session::stream": {
       "verdict": "public",
-      "reason": "called by `tenferro-fft` and `tenferro-linalg` (`raw.stream()`)",
+      "reason": "called by `FFT extension` and `tenferro-linalg` (`raw.stream()`)",
       "evidence": [
-        "crates/tenferro-fft/src/cuda/plan.rs:620"
+        "crates/FFT extension/src/cuda/plan.rs:620"
       ]
     },
     "cuda::raw::Session::synchronize": {
       "verdict": "public",
       "reason": "called by the extension crates and their benches",
       "evidence": [
-        "crates/tenferro-fft/src/cuda/plan.rs:684"
+        "crates/FFT extension/src/cuda/plan.rs:684"
       ]
     },
     "cuda::raw::Session::tensor": {
       "verdict": "public",
-      "reason": "called by `tenferro-fft` and `tenferro-linalg` (`raw.tensor(...)`)",
+      "reason": "called by `FFT extension` and `tenferro-linalg` (`raw.tensor(...)`)",
       "evidence": [
-        "crates/tenferro-fft/src/cuda/plan.rs:657"
+        "crates/FFT extension/src/cuda/plan.rs:657"
       ]
     },
     "cuda::raw::Session::tensor_mut": {
       "verdict": "public",
-      "reason": "called by `tenferro-fft` and `tenferro-linalg` (`raw.tensor_mut(...)`)",
+      "reason": "called by `FFT extension` and `tenferro-linalg` (`raw.tensor_mut(...)`)",
       "evidence": [
-        "crates/tenferro-fft/src/cuda/plan.rs:665"
+        "crates/FFT extension/src/cuda/plan.rs:665"
       ]
     },
     "cuda::raw::Session::tensor_write": {
       "verdict": "public",
-      "reason": "called by `tenferro-fft` for the span of a borrowed in-place destination (`raw.tensor_write(...)`, #3025)",
+      "reason": "called by `FFT extension` for the span of a borrowed in-place destination (`raw.tensor_write(...)`, #3025)",
       "evidence": [
-        "crates/tenferro-fft/src/cuda/in_place.rs:328"
+        "crates/FFT extension/src/cuda/in_place.rs:328"
       ]
     },
     "cuda::raw::Session::upload_bytes": {
@@ -723,9 +723,9 @@
     },
     "cuda::raw::StreamRef::raw_handle": {
       "verdict": "public",
-      "reason": "called by `tenferro-fft` and `tenferro-linalg` (`raw.stream().raw_handle()`)",
+      "reason": "called by `FFT extension` and `tenferro-linalg` (`raw.stream().raw_handle()`)",
       "evidence": [
-        "crates/tenferro-fft/src/cuda/plan.rs:620"
+        "crates/FFT extension/src/cuda/plan.rs:620"
       ]
     },
     "cuda::raw::TensorMut": {
@@ -740,7 +740,7 @@
       "verdict": "public",
       "reason": "called by the extension crates (`raw_ptr` on a raw tensor)",
       "evidence": [
-        "crates/tenferro-fft/src/cuda/plan.rs:679"
+        "crates/FFT extension/src/cuda/plan.rs:679"
       ]
     },
     "cuda::raw::TensorMut::with_ptr": {
@@ -762,7 +762,7 @@
       "verdict": "public",
       "reason": "called by the extension crates (`raw_ptr` on a raw tensor)",
       "evidence": [
-        "crates/tenferro-fft/src/cuda/plan.rs:678"
+        "crates/FFT extension/src/cuda/plan.rs:678"
       ]
     },
     "cuda::raw::TensorRef::with_ptr": {
@@ -771,9 +771,9 @@
     },
     "cuda::raw::with_cuda_engine": {
       "verdict": "public",
-      "reason": "the documented entry into the raw scope, used by `tenferro-fft`",
+      "reason": "the documented entry into the raw scope, used by `FFT extension`",
       "evidence": [
-        "crates/tenferro-fft/src/lib.rs:2069"
+        "crates/FFT extension/src/lib.rs:2069"
       ]
     },
     "cuda::runtime::ActivatedContext": {
@@ -782,7 +782,7 @@
     },
     "cuda::runtime::CudaRuntime": {
       "verdict": "public",
-      "reason": "the documented runtime: `engine.runtime()` returns it, `tenferro-fft` names it in a signature and the guides document its knobs"
+      "reason": "the documented runtime: `engine.runtime()` returns it, `FFT extension` names it in a signature and the guides document its knobs"
     },
     "cuda::runtime::CudaRuntime::alloc_pinned": {
       "verdict": "private",
@@ -837,9 +837,9 @@
     },
     "cuda::runtime::CudaRuntime::device_id": {
       "verdict": "workspace-internal",
-      "reason": "`tenferro-fft` reads the device ordinal through it",
+      "reason": "`FFT extension` reads the device ordinal through it",
       "evidence": [
-        "crates/tenferro-fft/src/cuda/mod.rs:85"
+        "crates/FFT extension/src/cuda/mod.rs:85"
       ]
     },
     "cuda::runtime::CudaRuntime::device_info": {
@@ -856,7 +856,7 @@
     },
     "cuda::runtime::CudaRuntime::identity": {
       "verdict": "private",
-      "reason": "`CudaEngine::runtime_identity` is what `tenferro-fft` keys its plan cache on; this accessor has no outside caller, only `cuda/engine.rs` and `cuda/runtime.rs`"
+      "reason": "`CudaEngine::runtime_identity` is what `FFT extension` keys its plan cache on; this accessor has no outside caller, only `cuda/engine.rs` and `cuda/runtime.rs`"
     },
     "cuda::runtime::CudaRuntime::module_loads": {
       "verdict": "private",
@@ -932,9 +932,9 @@
     },
     "cuda::runtime::CudaRuntime::with_current_context": {
       "verdict": "workspace-internal",
-      "reason": "`tenferro-fft` activates the context around its cuFFT calls",
+      "reason": "`FFT extension` activates the context around its cuFFT calls",
       "evidence": [
-        "crates/tenferro-fft/src/cuda/plan.rs:482"
+        "crates/FFT extension/src/cuda/plan.rs:482"
       ]
     },
     "cuda::runtime::CudaRuntime::with_raw_locked": {
@@ -943,7 +943,7 @@
     },
     "cuda::runtime::CudaRuntimeIdentity": {
       "verdict": "workspace-internal",
-      "reason": "`tenferro-fft` names it as its plan-cache key type"
+      "reason": "`FFT extension` names it as its plan-cache key type"
     },
     "cuda::runtime::CudaRuntimeState": {
       "verdict": "private",
@@ -1155,7 +1155,7 @@
       "verdict": "workspace-internal",
       "reason": "declared in `cuda::structural::CudaEngine::scale_tensor_write`; a sibling crate calls it today",
       "evidence": [
-        "crates/tenferro-fft/src/cuda/mod.rs:139"
+        "crates/FFT extension/src/cuda/mod.rs:139"
       ]
     },
     "cuda::structural::CudaEngine::to_contiguous": {

@@ -22,10 +22,7 @@ the result.
 
 | Tutorial | Use it when |
 | --- | --- |
-| [Einsum: subscripts to gradients](einsum-subscripts-to-gradients.md) | You contract more than two tensors and want planned contraction order plus AD. |
-| [XLA backend: einsum to StableHLO](xla-einsum-backend.md) | You want to lower a fixed-shape N-ary einsum path through the experimental XLA executor. |
 | [Dynamic shapes: truncated SVD](dynamic-shape-truncated-svd.md) | Output ranks depend on runtime values such as singular-value thresholds. |
-| [Tropical extension](tropical-extension.md) | You want a complete extension crate for non-standard arithmetic, runtime registration, and AD rules. |
 | [Sparse tensor extension](sparse-extension.md) | You want a fixed-pattern sparse COO extension with sparse-sparse contraction and value AD. |
 | [KdV PINN example](https://github.com/tensor4all/tenferro-examples/tree/main/examples/kdv-pinn) (tenferro-examples) | You want a full traced-graph PINN training loop with PDE residuals and scalar loss gradients. |
 
@@ -46,9 +43,8 @@ compiled and archived on the non-GPU CUDA lane and executed with deterministic
 value assertions on the trusted GPU lane; see [Devices and GPU](../guides/devices-and-gpu.md)
 for the exact transfer contract.
 
-The tropical and sparse extension tutorials are tested as standalone crates:
+The sparse extension tutorial is tested as a standalone crate:
 
 ```bash
-cargo test --manifest-path ext/tropical/Cargo.toml --release --features autodiff
 cargo test --manifest-path ext/sparse/Cargo.toml --release --features autodiff
 ```

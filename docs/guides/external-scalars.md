@@ -204,9 +204,10 @@ another whose first operand repeats a label.
 
 What is refused is refused with a typed error rather than approximated: an output label that no input
 names, inputs that disagree on the extent of a shared label, and the adjoint or tangent of a pattern
-wider than pairwise, because those helpers are defined for two operands. That is a wider capability than the reference consumer in `ext/tropical`, which
-refuses diagonal extraction and pre-reduction outright; #1787 calls this deliverable "#1793's
-einsum/tropical example", so it meets that bar and goes past it on repeated labels.
+wider than pairwise, because those helpers are defined for two operands. That is a wider capability
+than the earlier out-of-tree reference consumer, which refused diagonal extraction and pre-reduction
+outright; #1787 calls this deliverable "#1793's contraction example", so it meets that bar and goes
+past it on repeated labels.
 
 ## A bfloat16 contraction
 

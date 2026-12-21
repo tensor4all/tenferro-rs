@@ -18,7 +18,7 @@
 [![license](https://img.shields.io/badge/license-MIT%20OR%20Apache--2.0-blue)](LICENSE-MIT)
 
 tenferro-rs provides typed and dynamic dense tensors, explicit backend
-dispatch, linear algebra, einsum, FFT, and extensible automatic differentiation
+dispatch, linear algebra, and extensible automatic differentiation
 native to Rust. Use it as an ordinary tensor library first: direct
 `TypedTensor` and `Tensor` APIs run through a chosen CPU or CUDA backend,
 while `EagerTensor` and `TracedTensor` add automatic
@@ -262,16 +262,15 @@ tenferro-rs is a good fit when:
   [memory order](https://tensor4all.org/tenferro-rs/guides/memory-order.html)).
 - **You need operations the core does not ship.** Operations and their AD
   rules live outside the core tensor type, so an external crate can add an
-  operation family — even a different algebra, such as the tropical-semiring
-  example — and it flows through the same eager and traced autodiff (see
+  operation family — even a different algebra — and it flows through the same
+  eager and traced autodiff (see
   [custom operations](https://tensor4all.org/tenferro-rs/guides/custom-operations.html)).
 
 tenferro-rs builds on the tensor4all numerical crates described above, on
 [`faer`](https://github.com/sarah-quinones/faer-rs) for dense linear algebra
 (through tensor4all's fork, colmat, formerly published as `t4a-faer`), on
 native CUDA and Metal backends for GPU kernels, on [`omeco`](https://crates.io/crates/omeco) for contraction
-ordering, on [RustFFT](https://github.com/ejmahler/RustFFT) and
-[RealFFT](https://github.com/HEnquist/realfft) for CPU FFTs, and on
+ordering, and on
 [`num-traits`](https://github.com/rust-num/num-traits) /
 [`num-complex`](https://github.com/rust-num/num-complex) for generic
 numerics.
@@ -320,8 +319,6 @@ solves your problem.
 | Crate | Use when you need |
 | --- | --- |
 | `tenferro-linalg` | Linear algebra operations |
-| `tenferro-einsum` | Einsum and contraction planning |
-| `tenferro-fft` | FFT operations |
 
 ### Implementation Crates
 
@@ -368,9 +365,6 @@ Selected deep dives:
 - [Storage ownership](https://tensor4all.org/tenferro-rs/storage-ownership.html)
   — one physical owner, borrowed views, explicit copies/transfers, and prepared
   access boundaries.
-- [Ordinary calls and prepared execution](https://tensor4all.org/tenferro-rs/guides/ordinary-and-prepared-execution.html)
-  — choose ordinary einsum, compatible plan reuse, or programmatic equations;
-  interpret measured overhead with its actual timing scope.
 - [Views and slicing](https://tensor4all.org/tenferro-rs/guides/views-and-slicing.html)
   — static-rank views, mutable disjointness, and explicit `duplicate()`.
 - [Devices and GPU](https://tensor4all.org/tenferro-rs/guides/devices-and-gpu.html)
@@ -500,7 +494,7 @@ integrate with and contribute back to them.
 - **JAX.** The traced-graph compilation and trace-then-transform autodiff
   architecture follow JAX: linearize-then-transpose AD, the `dot_general`
   contraction primitive and StableHLO-style op vocabulary, the JAX-compatible
-  einsum contraction-path format, and individual AD-rule conventions such as
+  contraction-path format, and individual AD-rule conventions such as
   the complex SVD gauge correction and gradient seed conventions.
 - **PyTorch.** Eager execution with `backward()` follows PyTorch's API
   shape. PyTorch's manual autograd formulas (`derivatives.yaml`,

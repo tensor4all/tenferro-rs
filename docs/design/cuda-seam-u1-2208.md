@@ -188,5 +188,5 @@ The invariants those tests encode, restated so U1 can be reviewed against them:
 | The staging tests cannot see bounded staging | §4: round-trip **and** runtime counters, plus a small-budget case |
 | Replacing the pin with "addresses are stable" loses #1868's producer-before-vendor ordering | §3: CubeCL's guards stay until U6; the new path asserts address stability and states the ordering contract that U4 implements inside `with_raw` |
 | `GpuError` cannot express allocation/validation/driver causes or the ownership packages | §7: provider errors stay primary in U1; `GpuError` is the traits' error only, with a one-way conversion; the merge decision is U6's |
-| `Program`/call descriptors undefined; vendor objects have no borrow path to the runtime | §2: `Program` and the call descriptors are named with their ownership and borrow direction; cuFFT stays in `tenferro-fft` |
+| `Program`/call descriptors undefined; vendor objects have no borrow path to the runtime | §2: `Program` and the call descriptors are named with their ownership and borrow direction; cuFFT stays in `FFT extension` |
 | Delete list | §3/§4 adopt it: no second module cache (the runtime's own), no pin cache or `ordered` flags, no duplicate transfer scheduler, no boxed plumbing before its caller exists, no pool redesign |

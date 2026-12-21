@@ -211,7 +211,7 @@ def render(records: list[dict], results: dict[str, dict], env: dict[str, str]) -
     add("")
     add("- **Operations**: the operation families of the `tensor-ad-oracles` database, replayed")
     add("  where a replay adapter exists (linalg and norms) and listed as unsupported otherwise.")
-    add("  `matmul`, `einsum` and `fft` have no oracle records; their AD checks are the")
+    add("  `matmul` has no oracle records; its AD checks are the")
     add("  finite-difference tests in")
     add("  [Finite-difference checks outside replay](#finite-difference-checks-outside-replay).")
     add("- **Backend**: CPU only. The replay harness builds a CPU runtime; no CUDA cell is run")

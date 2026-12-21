@@ -3,7 +3,7 @@
 tenferro is a Rust-native tensor computation stack with opt-in autodiff for
 scientific workloads: typed tensors, dynamic tensors, PyTorch-style immediate
 execution with `backward()` and `EagerSession` functional `grad`, `vjp`, and
-`jvp`, JAX-style traced graphs, einsum, linear algebra, FFT, and explicit CPU,
+`jvp`, JAX-style traced graphs, linear algebra, and explicit CPU,
 CUDA backend control.
 
 The project covers both ordinary tensor computation and autodiff workflows.

@@ -42,7 +42,7 @@ BASE = {
     "crates/tenferro-cpu-basic/Cargo.toml": manifest("tenferro-cpu-basic"),
     "crates/tenferro-cpu-basic/src/lib.rs": "pub struct PooledUninitOutput;\n",
 }
-EXT = ("crates/tenferro-einsum",)
+EXT = ("crates/tenferro-linalg",)
 
 
 def build(tmp, extra):
@@ -60,8 +60,8 @@ def run(extra, allowances=None):
 
 def einsum(deps, src):
     return {
-        "crates/tenferro-einsum/Cargo.toml": manifest("tenferro-einsum", deps),
-        "crates/tenferro-einsum/src/lib.rs": src,
+        "crates/tenferro-linalg/Cargo.toml": manifest("tenferro-linalg", deps),
+        "crates/tenferro-linalg/src/lib.rs": src,
     }
 
 
@@ -100,8 +100,8 @@ class ViolationFixtures(unittest.TestCase):
         self.assertTrue(any("CudaEngine" in v and "lib.rs:3" in v for v in found), found)
 
     def test_dev_dependency_is_reported(self):
-        text = manifest("tenferro-einsum") + "[dev-dependencies]\n" + dep("tenferro-internal-ops")
-        found = run({**einsum("", "pub fn f() {}\n"), "crates/tenferro-einsum/Cargo.toml": text})
+        text = manifest("tenferro-linalg") + "[dev-dependencies]\n" + dep("tenferro-internal-ops")
+        found = run({**einsum("", "pub fn f() {}\n"), "crates/tenferro-linalg/Cargo.toml": text})
         self.assertTrue(any("tenferro-internal-ops" in v for v in found), found)
 
 
@@ -129,16 +129,16 @@ class Allowances(unittest.TestCase):
     SRC = einsum(dep("tenferro-internal-ops"), "pub fn f() {}\n")
 
     def test_listed_exception_is_accepted(self):
-        allow = {("crates/tenferro-einsum/Cargo.toml", "tenferro-internal-ops"): "#2694 step 1: test"}
+        allow = {("crates/tenferro-linalg/Cargo.toml", "tenferro-internal-ops"): "#2694 step 1: test"}
         self.assertEqual(run(self.SRC, allow), [])
 
     def test_stale_exception_fails(self):
-        allow = {("crates/tenferro-einsum/src/lib.rs", "tenferro-internal-ops"): "#2694 step 1: test"}
+        allow = {("crates/tenferro-linalg/src/lib.rs", "tenferro-internal-ops"): "#2694 step 1: test"}
         found = run(einsum("", "pub fn f() {}\n"), allow)
         self.assertTrue(any("stale allowance" in v for v in found), found)
 
     def test_exception_for_one_item_does_not_cover_another(self):
-        allow = {("crates/tenferro-einsum/Cargo.toml", "tenferro-internal-ops"): "#2694 step 1: test"}
+        allow = {("crates/tenferro-linalg/Cargo.toml", "tenferro-internal-ops"): "#2694 step 1: test"}
         found = run(einsum(dep("tenferro-internal-ops") + dep("tenferro-cpu-basic"), "pub fn f() {}\n"), allow)
         self.assertTrue(any("tenferro-cpu-basic" in v for v in found), found)
 

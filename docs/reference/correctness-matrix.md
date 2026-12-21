@@ -11,8 +11,7 @@ oracle replay harness and a scan of the test suite. It is regenerated per releas
 
 - **Operations**: the operation families of the `tensor-ad-oracles` database, replayed
   where a replay adapter exists (linalg and norms) and listed as unsupported otherwise.
-  `matmul`, `einsum` and `fft` have no oracle records; their AD checks are the
-  finite-difference tests in
+  `matmul` has no oracle records; its AD checks are the finite-difference tests in
   [Finite-difference checks outside replay](#finite-difference-checks-outside-replay).
 - **Backend**: CPU only. The replay harness builds a CPU runtime; no CUDA cell is run
   here. CUDA tests exist (they need a GPU and are not run here), listed by count in
@@ -311,9 +310,6 @@ by this generator; the test is named so it can be run.
 
 | op | path | test |
 | --- | --- | --- |
-| Einsum extension | `einsum_with(..., "ij,jk->ik", ...)` | `cargo test -p tenferro-einsum --features autodiff --test integration grad_einsum_matmul_real_matches_finite_diff_for_both_inputs` |
-| FFT C2C extension | `fft(...).jvp(...)` | `cargo test -p tenferro-fft --features autodiff --test fft_ops fft_c64_jvp_matches_finite_diff` |
-| FFT R2C/C2R extension | `rfft`, `irfft`, `rfftn`, `irfftn`, real-input `fft`/`fftn` JVP and VJP | `cargo test -p tenferro-fft --features autodiff --test real_fft_ad` |
 | Rem | `rem(x, y)` JVP/VJP away from `y == 0` and exact integer quotients (#2454) | `cargo test -p tenferro-ad --test integration semantic_core_rem_jvp_and_vjp_match_a_finite_difference` |
 | Lu | `grad(sum(l) + sum(u))` | `cargo test -p tenferro-linalg --features autodiff --test integration lu_qr_sum_grads_match_finite_diff` |
 | Qr | `grad(sum(q) + sum(r))` | `cargo test -p tenferro-linalg --features autodiff --test integration lu_qr_sum_grads_match_finite_diff` |
@@ -336,8 +332,6 @@ Counts of test functions whose name marks a case class, found by scanning
 | tenferro-cpu | 457 | 22 | 19 | 0 | 0 |
 | tenferro-cpu-basic | 51 | 5 | 0 | 0 | 0 |
 | tenferro-cpu-fused | 12 | 2 | 0 | 0 | 0 |
-| tenferro-einsum | 364 | 6 | 5 | 5 | 0 |
-| tenferro-fft | 242 | 9 | 3 | 74 | 0 |
 | tenferro-gpu | 354 | 14 | 24 | 354 | 7 |
 | tenferro-hdf5 | 30 | 1 | 0 | 0 | 0 |
 | tenferro-internal-cpu-kernels | 32 | 1 | 1 | 0 | 0 |

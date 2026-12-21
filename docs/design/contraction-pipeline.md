@@ -1,7 +1,7 @@
 # Binary Contraction Pipeline
 
 This document describes the current binary step used inside an N-ary einsum
-contraction tree. It is implemented through `tenferro-einsum` planning and the
+contraction tree. It is implemented through `einsum extension` planning and the
 `TensorBackend::dot_general` execution surface in `tenferro-tensor`.
 
 See [einsum.md](./einsum.md) for the N-ary API and
@@ -58,7 +58,7 @@ column-major layout, which is the convention used by the CPU GEMM path.
 
 ## Strict Binary Lowering
 
-`crates/tenferro-einsum/src/planning/strict_binary.rs` detects dense binary
+`crates/einsum extension/src/planning/strict_binary.rs` detects dense binary
 contractions that can be represented as one canonical `DotGeneral` plus a final
 output transpose if needed.
 

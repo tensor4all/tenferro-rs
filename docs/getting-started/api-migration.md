@@ -63,14 +63,6 @@ traced.op_with(operands…, &opts)             // traced: no exec; run with prep
 | `TensorLinalgExt`, `TensorReadLinalgExt`, `TypedTensorLinalgExt` | `tenferro_linalg::LinalgOps` |
 | `TracedTensorLinalgExt`, `TraceContextLinalgExt` | `tenferro_linalg::TracedLinalgOps` on `TracedTensor` |
 | `EagerSessionLinalgExt`, `EagerTensorLinalgExt` | `tenferro_linalg::EagerLinalgOps` on `EagerSession` |
-| `TensorEinsumExt`, `TypedTensorEinsumExt`, `TensorReadEinsumExt`, `TypedTensorReadEinsumExt`, and their `*EinsumIntoExt` variants | `tenferro_einsum::EinsumOps` on a slice, array, or `Vec` of inputs |
-| `TensorTensordotExt`, `TypedTensorTensordotExt` | `tenferro_einsum::TensordotOps` |
-| `TraceContextEinsumExt` | `tenferro_einsum::TracedEinsumOps` on `TraceContext` (takes and returns `TracedTensor`) |
-| `TracedTensorEinsumExt` (`tensordot`) | `tenferro_einsum::TracedTensordotOps` on `TracedTensor` |
-| `EagerSessionEinsumExt` | `tenferro_einsum::EagerEinsumOps` on `EagerSession` |
-| `TensorFftExt`, `TensorReadFftExt` | `tenferro_fft::FftOps` |
-| `TracedTensorFftExt`, `TraceContextFftExt` | `tenferro_fft::TracedFftOps` on `TracedTensor` |
-| `EagerSessionFftExt`, `EagerTensorFftExt` | `tenferro_fft::EagerFftOps` on `EagerSession` |
 | `TensorSessionOpsExt`, `TypedTensorSessionOpsExt`, `TypedTensorMaskSessionOpsExt` | `tenferro_runtime::CoreOps` |
 
 Traced core operations stay inherent `TracedTensor` methods, and eager core
@@ -105,52 +97,6 @@ its new traits.
 | `svd_with_exec`, `svd_values_with_exec`, `qr_with_exec`, `eigh_with_exec`, `eigh_values_with_exec`, `eig_values_with_exec` inside `engine.with_exec(\|exec\| ..)` | `engine.with_lanes(&shares, &mut pools, \|i, lane\| view.svd(lane))` returns `Result<Vec<R>>`; a full SVD is `view.svd_with(&SvdOptions::default().shape(SvdShape::Full), lane)` |
 | Lanes built by hand (`exec.token().fork_sized(..)`, `Exec::from_token`, `*_with_exec`) | `CpuEngine::with_lanes(&shares, &mut pools, \|i, lane\| ..)`: one caller-owned `BufferPool` per lane; only `svd`, `svdvals`, `qr`, `eigh`, `eigvalsh`, and `eigvals` run in a lane, every other operation returns `Unsupported` |
 
-### Einsum
-
-| Older spelling | 0.12 |
-| --- | --- |
-| `[&a, &b].einsum_notation(&n, exec)`, `einsum_subscripts(&s, exec)` | `[&a, &b].einsum(&n, exec)`, `[&a, &b].einsum(&s, exec)`: the spec argument accepts a string, an `EinsumNotation`, or `EinsumSubscripts` |
-| `[r1, r2].einsum_read(spec, exec)` and typed-read variants | `[r1, r2].einsum(spec, exec)` |
-| `[r1, r2].einsum_read_into("ij,jk->ik", exec, out)`, `einsum_into(spec, exec, out)` | `[r1, r2].einsum_into("ij,jk->ik", &EinsumOptions::default(), exec, Dest::overwrite(out))` |
-| `a.tensordot(&b, axes, exec)` (`TensorTensordotExt`) | the same call through `TensordotOps` (`tensordot` has no options, so no `tensordot_with`) |
-| `ConcreteEinsumPlan::prepare(inputs, spec)`, `prepare_notation`, `prepare_subscripts`, `prepare_typed*`, `prepare_read*` | `ConcreteEinsumPlan::prepare(inputs, spec, &EinsumOptions::default())` |
-| `plan.execute_typed(..)`, `execute_read(..)`, `execute_typed_into(.., out)`, `execute_read_into(.., out)` | `plan.execute(inputs, exec)`, `plan.execute_into(inputs, exec, Dest::overwrite(out))` |
-| `plan.execute_read_into_accum(inputs, exec, acc, out)` | `plan.execute_into(inputs, exec, Dest::accumulate(out))` or `Dest::scaled(out, alpha, beta)`; per-operand conjugation is fixed when the plan is prepared, through `EinsumOptions::conj` |
-| `ctx.einsum(&[v1, v2], spec)` and the `_notation` / `_subscripts` variants (`&mut TraceContext`, `TraceValue`) | `trace.einsum(&[&t1, &t2], spec)` on `&TraceContext`, taking and returning `TracedTensor` |
-| `ctx.einsum_subscripts_with(&[v1, v2], s, optimize)` | `trace.einsum_with(&[&t1, &t2], &s, &EinsumOptions::default().optimize(optimize))` |
-| `session.einsum_notation(..)`, `session.einsum_subscripts(..)` (eager) | `session.einsum(&[&a, &b], &spec)` through `EagerEinsumOps` |
-
-Concrete einsum and plan errors are now `tenferro_tensor::Error` (an einsum
-domain error is reachable through `source()`), traced and eager einsum errors
-are `tenferro_runtime::Error`, and an invalid spec is
-`Validation(InvalidArgument)` on every layer.
-
-Code that built traced einsum through `TraceContextEinsumExt` and `TraceValue`
-(for example yao-rs, which pins tenferro `=0.4.0`) migrates to `TracedTensor`
-values: create inputs on a `TraceContext`, call `trace.einsum(&[&a, &b], spec)`,
-compile the outputs with `GraphCompiler`, then execute with
-`Runtime::prepare` → `Runtime::run` after installing
-`tenferro_einsum::extension_module` on the runtime. There is no public
-conversion from `TracedTensor` to `TraceValue`; the `TraceContext` IR builder
-(`input`, `add_op`, `add_extension`, `finish`) remains for code that emits IR
-directly.
-
-### FFT
-
-| Older spelling | 0.12 |
-| --- | --- |
-| `a.fft(None, -1, FftNorm::Backward, exec)` | `a.fft(exec)` |
-| `a.fft(n, axis, norm, exec)` (likewise `ifft`, `rfft`, `irfft`) | `a.fft_with(&FftOptions::default().n(n).axis(axis).norm(norm), exec)` |
-| `r.fft_read(n, axis, norm, exec)` | `r.fft_with(&opts, exec)` on the view |
-| `t.fft(n, axis, norm)` (traced), `session.fft(&x, n, axis, norm)` (eager) | `t.fft_with(&opts)`, `session.fft_with(&x, &opts)` |
-| `ctx.fft(value, ..)` (`TraceContextFftExt`) | `t.fft_with(&opts)` on a `TracedTensor` |
-| `x.fft_in_place(engine, axis, norm)`, `ifft_in_place` (`EagerTensorFftExt`) | `session.fft_in_place(x, &FftOptions::default().axis(axis).norm(norm))`; an `n: Some(..)` or a real input is `Rejected` with the input returned |
-| `executor.fft(&input, n, axis, norm, exec)` (`FftExecutor`, all eight transforms) | `executor.fft_with(&input, &opts, exec)` |
-| Multidimensional FFT only on the traced layer | `fftn`, `ifftn`, `rfftn`, `irfftn` (and `_with(&FftnOptions)`) on all three layers; empty `axes` selects every axis |
-
-Error labels follow the new names, for example `fft` instead of
-`TensorFftExt::fft` and `FftExecutor::fft_with` for the executor.
-
 ### Core operations and signed axes
 
 | Older spelling | 0.12 |
@@ -166,11 +112,10 @@ Error labels follow the new names, for example `fft` instead of
 A repeated axis in a concrete reduction, `transpose`, or `reverse` is rejected
 with `DuplicateAxis`. `convert` and `cast` accept views and return a
 dtype-erased `Tensor`. Engine, backend, and provider hooks (`Engine`,
-`TensorDot`, `LinalgBackend`, `FftBackend`, and their `*_read` /
-`*_read_into_accum` methods) are provider contracts and keep their names. The
-family provider traits moved out of the crate root and the prelude (#3017):
-import `tenferro_linalg::provider::LinalgBackend` and
-`tenferro_fft::provider::{FftBackend, FftExecutionCache}`.
+`TensorDot`, `LinalgBackend`, and their `*_read` / `*_read_into_accum`
+methods) are provider contracts and keep their names. The family provider
+traits moved out of the crate root and the prelude (#3017): import
+`tenferro_linalg::provider::LinalgBackend`.
 
 ### Output destinations
 
@@ -179,8 +124,8 @@ import `tenferro_linalg::provider::LinalgBackend` and
 `Dest::accumulate(out)` adds the result to it, and
 `Dest::scaled(out, alpha, beta)` writes `alpha * result + beta * out`. Each
 `_into` operation declares which modes it supports (`solve_into` and
-`add_into` overwrite only; `einsum_into` and `plan.execute_into` support all
-three), and an unsupported mode is refused with `Unsupported` before any write.
+`add_into` overwrite only), and an unsupported mode is refused with
+`Unsupported` before any write.
 
 ### Filled constants (#2642)
 
@@ -228,12 +173,8 @@ the tables above.
 
 | Older spelling | Current spelling |
 | --- | --- |
-| <code>tenferro_einsum::&#8203;eager_tensor</code> | Import `tenferro_einsum::EagerSessionEinsumExt` and call the trait method on a borrowed session: `ctx.with_eager_session(\|s\| s.einsum(&[&a, &b], "ij,jk->ik"))?`. |
-| `tenferro_einsum::EagerEinsumExt` (`[&a, &b].einsum(...)` on eager values), `EagerTensorEinsumExt` (`a.tensordot(&b, axes)`) | `EagerSessionEinsumExt` on a borrowed session: `s.einsum(&[&a, &b], "ij,jk->ik")`, `s.einsum_notation(...)`, `s.einsum_subscripts(...)`, `s.tensordot(&a, &b, axes)`. |
 | <code>tenferro_linalg::&#8203;eager_tensor</code> | Import `tenferro_linalg::EagerTensorLinalgExt` and call the trait method on the eager value. |
 | <code>tenferro_runtime::&#8203;traced_tensor</code> | Use the current traced tensor types and their extension traits, such as `tenferro_linalg::TracedTensorLinalgExt`. |
-| `tenferro_einsum::einsum` | Use the current trait method, for example `TraceContextEinsumExt::einsum` or `TracedTensorEinsumExt::einsum`, for the receiver you have. |
-| `tenferro_einsum::einsum_subscripts_with` | Import the owning einsum extension trait and call its session/context method. |
 | `tenferro_linalg::svd`, `qr`, `eigh`, `solve` | Import `TensorLinalgExt`, `TypedTensorLinalgExt`, or `TensorReadLinalgExt` and call `.svd(...)`, `.qr(...)`, `.eigh(...)`, or `.solve(...)` on the input. |
 | `tenferro_tensor::HostTensor<T>` / `HostTensorView<'a, T>` | `TypedTensor<T, DynRank, Host>` (`from_host_vec_col_major`, `as_slice`, `host_data_mut`) and `TypedTensorView<'a, T, DynRank, Host>` (`from_host_slice`, `as_host_slice`). Scalar-set members and `ErasedHostTensor` payloads use the same types. |
 | `tenferro_tensor::core::{DefaultScalars, HostTensor, ...}` | `tenferro_tensor::core` re-exports metadata only; import tensor types, including `DefaultScalars`, from the `tenferro_tensor` root. |
@@ -314,7 +255,6 @@ identity/no-axis behavior is what the program needs.
 | `session.gather(&x, &idx, &cfg)` and other core ops only on the session | Also `x.gather(&idx, cfg, session)` via `TensorSessionOpsExt` (see the session-surface notes in the guides). |
 | `Tensor::from_vec_col_major` with row-major data | `Tensor::from_vec_row_major(shape, data)` reorders once into column-major storage. |
 | `compile_with_input_specs` with a placeholder the output does not use | Was rejected; `compile(outputs, inputs)` now keeps the declared input at its position in the signature. |
-| `?` on `EagerFftInPlaceError` in a `tenferro_ad::Result` function | Works: `From<EagerFftInPlaceError> for tenferro_ad::Error` drops a rejected input. |
 
 ## Eager AD, value and leaf entry points on the session (#2602)
 
@@ -345,12 +285,10 @@ no eager-runtime identity and follows the concrete grammar (`recv.op(exec)`).
 
 1. Choose the value tier: direct concrete tensor, eager tensor, or traced tensor.
 2. Import the operation trait owned by the operation crate (`LinalgOps`,
-   `EinsumOps`, `FftOps`, `CoreOps`, or their `Traced*` / `Eager*` forms), or
-   the crate's `prelude`.
+   `CoreOps`, or their `Traced*` / `Eager*` forms), or the crate's `prelude`.
 3. Check the method's receiver and engine arity in the
    [API cheatsheet](https://tensor4all.org/tenferro-rs/skill-references/api-cheatsheet.md).
-4. Use the [linear algebra guide](../guides/linear-algebra.md),
-   [einsum guide](../guides/einsum.md), or
+4. Use the [linear algebra guide](../guides/linear-algebra.md) or
    [custom operations guide](../guides/custom-operations.md) for the relevant
    workflow.
 

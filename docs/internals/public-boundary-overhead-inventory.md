@@ -3,7 +3,7 @@
 
 - Baseline revision: `0457a2ed0aeea21b14f4297f7f4731e09b3a0507`
 - Generation provenance: `source-derived from the current checkout; overlay/source digest is the freshness key`
-- Overlay/source digest: `50e7e66838574b8c76e0a30114ec30999b0701a602a890aa32dd07840758c2ae`
+- Overlay/source digest: `4dd06d4e38400a542950f1afcbde886dbdd8be55dfd4df577bd430cde8bb7543`
 
 | Family | Operation | Category | Surfaces (disposition) | Case contracts |
 |---|---|---|---|---|
@@ -136,25 +136,6 @@
 | core | `triu` | structural | concrete: follow-up, typed: follow-up, borrowed: follow-up, output_reuse: follow-up, eager: follow-up, traced: follow-up | core.triu.prepared.traced |
 | core | `xlogy` | analytic | concrete: follow-up, typed: follow-up, borrowed: follow-up, output_reuse: follow-up, eager: follow-up, traced: follow-up | core.xlogy.ordinary.concrete |
 | core | `xlogy` | analytic | concrete: follow-up, typed: follow-up, borrowed: follow-up, output_reuse: follow-up, eager: follow-up, traced: follow-up | core.xlogy.prepared.traced |
-| einsum | `einsum` | extension | concrete: follow-up, typed: follow-up, borrowed: follow-up, output_reuse: follow-up, eager: follow-up, traced: follow-up | einsum.einsum.ordinary.concrete |
-| einsum | `einsum` | extension | concrete: follow-up, typed: follow-up, borrowed: follow-up, output_reuse: follow-up, eager: follow-up, traced: follow-up | einsum.einsum.ordinary.eager |
-| einsum | `einsum` | extension | concrete: follow-up, typed: follow-up, borrowed: follow-up, output_reuse: follow-up, eager: follow-up, traced: follow-up | einsum.einsum.prepare.concrete |
-| einsum | `einsum` | extension | concrete: follow-up, typed: follow-up, borrowed: follow-up, output_reuse: follow-up, eager: follow-up, traced: follow-up | einsum.einsum.prepared.concrete |
-| einsum | `einsum` | extension | concrete: follow-up, typed: follow-up, borrowed: follow-up, output_reuse: follow-up, eager: follow-up, traced: follow-up | einsum.einsum.prepared.traced |
-| fft | `c2c_forward` | extension | concrete: follow-up, typed: follow-up, borrowed: follow-up, output_reuse: unsupported, eager: follow-up, traced: follow-up | fft.c2c_forward.ordinary.concrete |
-| fft | `c2c_forward` | extension | concrete: follow-up, typed: follow-up, borrowed: follow-up, output_reuse: unsupported, eager: follow-up, traced: follow-up | fft.c2c_forward.prepared.traced |
-| fft | `c2c_inverse` | extension | concrete: follow-up, typed: follow-up, borrowed: follow-up, output_reuse: unsupported, eager: follow-up, traced: follow-up | fft.c2c_inverse.ordinary.concrete |
-| fft | `c2c_inverse` | extension | concrete: follow-up, typed: follow-up, borrowed: follow-up, output_reuse: unsupported, eager: follow-up, traced: follow-up | fft.c2c_inverse.prepared.traced |
-| fft | `c2r` | extension | concrete: follow-up, typed: follow-up, borrowed: follow-up, output_reuse: unsupported, eager: follow-up, traced: follow-up | fft.c2r.ordinary.concrete |
-| fft | `c2r` | extension | concrete: follow-up, typed: follow-up, borrowed: follow-up, output_reuse: unsupported, eager: follow-up, traced: follow-up | fft.c2r.prepared.traced |
-| fft | `dht` | extension | concrete: follow-up, typed: follow-up, borrowed: follow-up, output_reuse: unsupported, eager: follow-up, traced: follow-up | fft.dht.ordinary.concrete |
-| fft | `dht` | extension | concrete: follow-up, typed: follow-up, borrowed: follow-up, output_reuse: unsupported, eager: follow-up, traced: follow-up | fft.dht.prepared.traced |
-| fft | `r2c_full` | extension | concrete: follow-up, typed: follow-up, borrowed: follow-up, output_reuse: unsupported, eager: follow-up, traced: follow-up | fft.r2c_full.ordinary.concrete |
-| fft | `r2c_full` | extension | concrete: follow-up, typed: follow-up, borrowed: follow-up, output_reuse: unsupported, eager: follow-up, traced: follow-up | fft.r2c_full.prepared.traced |
-| fft | `r2c_onesided` | extension | concrete: follow-up, typed: follow-up, borrowed: follow-up, output_reuse: unsupported, eager: follow-up, traced: follow-up | fft.r2c_onesided.ordinary.concrete |
-| fft | `r2c_onesided` | extension | concrete: follow-up, typed: follow-up, borrowed: follow-up, output_reuse: unsupported, eager: follow-up, traced: follow-up | fft.r2c_onesided.prepared.traced |
-| fft | `r2r` | extension | concrete: follow-up, typed: follow-up, borrowed: follow-up, output_reuse: unsupported, eager: follow-up, traced: follow-up | fft.r2r.ordinary.concrete |
-| fft | `r2r` | extension | concrete: follow-up, typed: follow-up, borrowed: follow-up, output_reuse: unsupported, eager: follow-up, traced: follow-up | fft.r2r.prepared.traced |
 | linalg | `cholesky` | extension | concrete: follow-up, typed: follow-up, borrowed: follow-up, output_reuse: follow-up, eager: follow-up, traced: follow-up | linalg.cholesky.ordinary.concrete |
 | linalg | `cholesky` | extension | concrete: follow-up, typed: follow-up, borrowed: follow-up, output_reuse: follow-up, eager: follow-up, traced: follow-up | linalg.cholesky.prepared.traced |
 | linalg | `eig` | extension | concrete: follow-up, typed: follow-up, borrowed: follow-up, output_reuse: follow-up, eager: follow-up, traced: follow-up | linalg.eig.ordinary.concrete |
@@ -217,11 +198,5 @@
 | sparse | `matmul_jvp` | extension | concrete: follow-up, typed: unsupported, borrowed: unsupported, output_reuse: unsupported, eager: follow-up, traced: follow-up | sparse.matmul_jvp.prepared.traced |
 | sparse | `matmul_vjp` | extension | concrete: follow-up, typed: unsupported, borrowed: unsupported, output_reuse: unsupported, eager: follow-up, traced: follow-up | sparse.matmul_vjp.ordinary.concrete |
 | sparse | `matmul_vjp` | extension | concrete: follow-up, typed: unsupported, borrowed: unsupported, output_reuse: unsupported, eager: follow-up, traced: follow-up | sparse.matmul_vjp.prepared.traced |
-| tropical | `einsum` | extension | concrete: follow-up, typed: unsupported, borrowed: unsupported, output_reuse: unsupported, eager: follow-up, traced: follow-up | tropical.einsum.ordinary.concrete |
-| tropical | `einsum` | extension | concrete: follow-up, typed: unsupported, borrowed: unsupported, output_reuse: unsupported, eager: follow-up, traced: follow-up | tropical.einsum.prepared.traced |
-| tropical | `einsum_jvp` | extension | concrete: follow-up, typed: unsupported, borrowed: unsupported, output_reuse: unsupported, eager: follow-up, traced: follow-up | tropical.einsum_jvp.ordinary.concrete |
-| tropical | `einsum_jvp` | extension | concrete: follow-up, typed: unsupported, borrowed: unsupported, output_reuse: unsupported, eager: follow-up, traced: follow-up | tropical.einsum_jvp.prepared.traced |
-| tropical | `einsum_vjp` | extension | concrete: follow-up, typed: unsupported, borrowed: unsupported, output_reuse: unsupported, eager: follow-up, traced: follow-up | tropical.einsum_vjp.ordinary.concrete |
-| tropical | `einsum_vjp` | extension | concrete: follow-up, typed: unsupported, borrowed: unsupported, output_reuse: unsupported, eager: follow-up, traced: follow-up | tropical.einsum_vjp.prepared.traced |
 
 All routes retain explicit owner, metadata, allocation/materialization, placement, and lifetime contracts in the maintained JSON overlay. No source observation is a timing or allocation count. Benchmark #95 remains pending; #96 is a follow-up.

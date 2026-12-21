@@ -432,8 +432,8 @@ constraints.
 - Cross-layer tests may use path-only (unversioned) dev-dependencies on
   publishable crates: dev-dependencies are stripped from published manifests
   and never registry-resolve for consumers, so an unversioned path dev-edge is
-  safe even when it points forward (`tenferro-xla` -> `tenferro-einsum`) or
-  closes a cycle (`tenferro-runtime` -> `tenferro-cpu`). A declared dev
+  safe even when it closes a cycle (`tenferro-runtime` -> `tenferro-cpu`).
+  A declared dev
   version must still match the workspace version.
 - The complete dependency graph among publishable crates, including dev and
   build edges, must not contain a publication cycle over versioned edges (the
@@ -464,15 +464,13 @@ constraints.
 
 ## Standard Extension Boundary
 
-- Standard operation families (`tenferro-einsum`, `tenferro-linalg`,
-  `tenferro-fft`, and future peers) are first-class crates, not modules of a
-  `tenferro` facade.
+- Standard operation families (`tenferro-linalg` and future peers) are
+  first-class crates, not modules of a `tenferro` facade.
 - There is intentionally no root `tenferro` facade crate. Do not add facade
-  paths such as `tenferro::einsum`, `tenferro::linalg`, or `tenferro::fft`.
+  paths such as `tenferro::linalg`.
 - Users import operation crates directly, bring their extension traits into
   scope, and register runtimes explicitly when graph execution reaches an
-  extension family: for example `tenferro_einsum::TracedEinsumOps` /
-  `tenferro_einsum::TracedTensordotOps` plus
+  extension family: for example `tenferro_linalg::TracedLinalgOps` plus
   `Runtime::builder().install_extension_module(...)` after registering the
   target engine.
 - Extension runtime dispatch fails explicitly when a runtime owner exists but
@@ -620,7 +618,7 @@ checking where it lives.
   kernels, thread affinity, and buffer pools (`tenferro-linalg`,
   `tenferro-cpu`, `tenferro-gpu`).
 - **Keep the higher layers unsafe-free.** `tenferro-runtime`,
-  `tenferro-einsum`, `tenferro-ad`, and the graph/AD logic in
+  `tenferro-ad` and the graph/AD logic in
   `tenferro-tensor` are ~zero `unsafe` by design. A needed kernel or FFI call
   belongs behind the backend/FFI seam, not in graph or rule code.
 - **Document each block.** Keep the validation invariant next to the `unsafe`
@@ -736,7 +734,7 @@ inline `#[cfg(test)]` restriction from it.
   | Gather | Indexed-read traversal and erased replay dispatch | Gather semantics, index validation/normalization, dtype dispatch, output allocation, and error translation |
   | Additive scatter and fixed-window dynamic slice/update | Indexed replay traversal for matching erased plans | Index validation/normalization, clamp semantics, dtype dispatch, output allocation, and error translation |
   | Other indirect indexing | No ownership until a suitable general primitive exists | Indirect-index semantics and current dedicated kernels |
-  | Einsum/dot-general | Reusable strided primitives may be consumed where they fit | Planning, optimized preparation, provider integration, and benchmark accountability |
+  | Contraction/dot-general | Reusable strided primitives may be consumed where they fit | Planning, optimized preparation, provider integration, and benchmark accountability |
 
 <!-- TENFERRO_CPU_STRIDED_OWNERSHIP_CONTRACT_BEGIN -->
 
@@ -744,7 +742,7 @@ inline `#[cfg(test)]` restriction from it.
   schema = tenferro.cpu-strided-ownership.v1
   affine-kernel-owner = strided-rs
   affine-kernels = copy,permutation,broadcast,map,zip-map,fused-elementwise,sum-product-reduction,gather,additive-scatter,dynamic-slice,dynamic-update-slice
-  einsum-owner = tenferro:benchmark-backed-exception
+  contraction-owner = tenferro:benchmark-backed-exception
   execution-entry = CpuEngine
   execution-resources = persistent-BufferPool,uninitialized-full-overwrite,engine-owned-pool,token-split-nesting,serial-parallel-threshold
   noncompliant = token-free-strided-call,throwaway-pool,ambient-global-pool
@@ -886,8 +884,7 @@ inline `#[cfg(test)]` restriction from it.
 ### User-Facing Docs
 
 - User docs target PyTorch/JAX users of public direct crates such as
-  `tenferro-runtime`, `tenferro-ad`, `tenferro-gpu`, `tenferro-einsum`,
-  `tenferro-linalg`, and `tenferro-fft`.
+  `tenferro-runtime`, `tenferro-ad`, `tenferro-gpu`, and `tenferro-linalg`.
 - Imports use public direct crates such as `tenferro_runtime`, `tenferro_ad`,
   `tenferro_gpu`, and standard extension crates. Do not reference internal
   crates (`tenferro-internal-ops`, `computegraph`, etc.) in user-facing docs.
@@ -1003,7 +1000,7 @@ layout handling, errors, omissions and exceptions.
     (`&mut dyn Engine`) is the last argument, followed only by `dest` for
     `_into`.
   - traced: `t.op(operands…)`, `t.op_with(operands…, &opts)` on `TracedTensor`
-    (einsum: on `TraceContext`, which takes `&[&TracedTensor]`); execution
+    (operation-family traits may instead live on `TraceContext`); execution
     happens through `Runtime::prepare` / `Runtime::run`.
   - eager: `sess.op(&x, operands…)`, `sess.op_with(&x, operands…, &opts)` on a
     borrowed `EagerSession` over a caller-supplied engine

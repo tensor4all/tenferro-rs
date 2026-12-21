@@ -1,7 +1,7 @@
 # Einsum Design
 
 Einsum is a standard extension crate, not part of a root facade.
-The public user-facing paths live under `tenferro_einsum` as the
+The public user-facing paths live under `einsum_extension` as the
 registry-generated traits of the 0.12 call grammar (#2552; the operation
 table is `docs/spec/generated/api-ops.md`): `EinsumOps` on input slices and
 arrays of any `AsView` (`Tensor`, `TensorRead`, `TypedTensor<T>`,
@@ -19,19 +19,19 @@ module with their `Runtime`.
 
 The implementation is split between:
 
-- `crates/tenferro-einsum/src/traced.rs` for the user-facing traced API,
+- `crates/einsum extension/src/traced.rs` for the user-facing traced API,
   contraction strategy selection, symbolic-shape handling, and graph cache
   integration,
-- `crates/tenferro-einsum/src/concrete.rs` for the user-facing concrete tensor,
+- `crates/einsum extension/src/concrete.rs` for the user-facing concrete tensor,
   read, typed, and prepared-plan APIs,
-- `crates/tenferro-einsum/src/extension.rs` for runtime extension execution,
-- `crates/tenferro-einsum/src/syntax/` for subscript and nested-order parsing,
-- `crates/tenferro-einsum/src/planning/` for contraction tree planning and per-step
+- `crates/einsum extension/src/extension.rs` for runtime extension execution,
+- `crates/einsum extension/src/syntax/` for subscript and nested-order parsing,
+- `crates/einsum extension/src/planning/` for contraction tree planning and per-step
   lowering plans,
-- `crates/tenferro-einsum/src/builder.rs` for graph-fragment lowering,
-- `crates/tenferro-einsum/src/eager.rs` for the shared concrete executor used by
+- `crates/einsum extension/src/builder.rs` for graph-fragment lowering,
+- `crates/einsum extension/src/eager.rs` for the shared concrete executor used by
   concrete wrappers and extension runtime execution,
-- `crates/tenferro-einsum/src/eager_ad.rs` for eager tensor execution.
+- `crates/einsum extension/src/eager_ad.rs` for eager tensor execution.
 
 Historical design notes that refer to direct `CudaBackend`/`RocmBackend`,
 `tenferro-prims`, or the old nine-function einsum API are not current.
@@ -45,7 +45,7 @@ owns the inputs:
 
 ```rust
 use tenferro_cpu::CpuEngine;
-use tenferro_einsum::{EinsumOptimize, EinsumOptions, TracedEinsumOps};
+use einsum_extension::{EinsumOptimize, EinsumOptions, TracedEinsumOps};
 use tenferro_runtime::{ExecutionEngine, GraphCompiler, Runtime, TraceContext};
 
 let trace = TraceContext::new();
@@ -62,7 +62,7 @@ let program = GraphCompiler::new().compile(&[&c, &d], &[])?;
 let mut engine = CpuEngine::serial();
 let mut builder = Runtime::builder();
 builder.register_engine(tenferro_cpu::runtime_engine_registration(&engine)?)?;
-builder.install_extension_module(tenferro_einsum::extension_module::<CpuEngine>(
+builder.install_extension_module(einsum_extension::extension_module::<CpuEngine>(
     tenferro_cpu::runtime_engine_id()?,
 )?)?;
 let runtime = builder.build()?;
@@ -84,7 +84,7 @@ and arrays, not through public module free functions:
 
 ```rust
 use tenferro_cpu::CpuEngine;
-use tenferro_einsum::{ConjMask, EinsumOps, EinsumOptions};
+use einsum_extension::{ConjMask, EinsumOps, EinsumOptions};
 use tenferro_tensor::{Conj, Dest, Tensor};
 
 let mut engine = CpuEngine::serial();
@@ -149,7 +149,7 @@ a session of its own:
 ```rust
 use tenferro_ad::EagerRuntime;
 use tenferro_cpu::CpuEngine;
-use tenferro_einsum::{EagerEinsumOps, EinsumOptimize, EinsumOptions};
+use einsum_extension::{EagerEinsumOps, EinsumOptimize, EinsumOptions};
 use tenferro_tensor::Tensor;
 
 let runtime = EagerRuntime::new()?;
@@ -245,7 +245,7 @@ The traced extension API chooses the lowering mode from input shape availability
 | All concrete shapes | optimize the contraction tree at graph build time and lower into ordinary graph ops where possible | execute the lowered graph |
 | Any symbolic shape | emit one einsum extension op; unresolved ellipsis returns a typed planning error | optimize from actual input shapes at runtime |
 
-`tenferro_einsum` caches concrete-shape contraction trees in the extension
+`einsum_extension` caches concrete-shape contraction trees in the extension
 cache. Runtime contraction trees are keyed by subscripts, input shapes, and the
 resolved planning policy or explicit path so repeated symbolic-shape runs with
 the same concrete shapes and policy amortize planning cost without conflating
@@ -469,7 +469,7 @@ Current GPU status:
 
 ## AD
 
-Graph-level AD rules for einsum live in `tenferro-einsum` and are registered as
+Graph-level AD rules for einsum live in `einsum extension` and are registered as
 extension AD rules. Primitive operations emitted by lowering still use the core
 AD rules from `crates/tenferro-internal-ops/src/ad/`.
 
@@ -483,8 +483,8 @@ order where that order is still meaningful.
 Primary local checks for this surface are:
 
 ```bash
-cargo test -p tenferro-einsum
-cargo test -p tenferro-einsum --doc
+cargo test -p einsum extension
+cargo test -p einsum extension --doc
 ```
 
 GPU-specific execution tests require CUDA and are ignored by default; see

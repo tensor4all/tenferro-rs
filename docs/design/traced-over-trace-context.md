@@ -193,7 +193,7 @@ break it immediately.
 | fft | `TraceContextFftExt`, 8 methods (`fft/src/lib.rs:663-959`, impl at 960) and `TracedTensorFftExt`, the same 8 (`:1155-1404`, impl at 1406), each delegating to the context trait | one `apply` per method |
 | einsum | `TraceContextEinsumExt`, 6 methods (`einsum/src/traced.rs:50-149`); `TracedTensorEinsumExt`, `tensordot` only (`:313-340`) | the context trait is the real implementation; the traced trait delegates |
 | ext/sparse | `SparseCooTracedTensor` holds a `TracedTensor` (`ext/sparse/src/sparse.rs:135,227`) | `extension::apply` |
-| ext/tropical | 7 free functions taking `&TracedTensor` (`ext/tropical/src/traced.rs:150,206,266,329,397,453,642`) | extension ops plus traced standard ops |
+| the out-of-tree tropical extension | 7 free functions taking `&TracedTensor` (`the out-of-tree tropical extension/src/traced.rs:150,206,266,329,397,453,642`) | extension ops plus traced standard ops |
 | core composites | 13 methods on `TracedTensor` in `traced/composite_ops.rs` (`sigmoid`, `silu`, `softplus`, `gelu`, `gelu_tanh`, `reduce_mean`, `softmax`, `log_softmax`, `masked_softmax`, `masked_log_softmax`, `layer_norm`, `rms_norm`, `take_along_axis`) | standard ops only |
 
 What is tied to `TracedTensor` is the *wrapper*: op construction and composites.
@@ -202,7 +202,7 @@ Op semantics (`ExtensionOp` payloads), AD rules (`SemanticLinearizeRule`,
 not depend on it.
 
 When this section was written, the missing piece on the context side was a
-typed standard-op surface, with `tenferro-einsum` the only family that had a
+typed standard-op surface, with `einsum extension` the only family that had a
 `TraceContext` entry point. P3 closed that gap for linalg and fft (§3.3, as
 built): both now expose a context trait, and the traced traits delegate to
 them. What remains is the standard-op vocabulary itself: `TraceContext` still

@@ -21,8 +21,8 @@ used to be imported from it now live at tenferro-owned boundaries:
 - `tenferro-ad` owns user-facing eager/traced AD APIs, `AdContext`,
   `SemanticExtensionRuleSet`, semantic `Program -> Program` transforms, and
   the AD transform cache.
-- Operation-family crates such as linalg, einsum, FFT, sparse, and tropical own
-  their semantic extension AD rules and register them with `tenferro-ad`.
+- Operation-family crates such as linalg and sparse own their semantic
+  extension AD rules and register them with `tenferro-ad`.
 
 The architectural idea is still linearize-then-transpose: reverse mode
 transposes already-linear flow instead of inventing an unrelated pullback API.

@@ -30,10 +30,8 @@ temporary directory.
 | `tenferro-gpu+cuda.txt` | `tenferro-gpu` | `cuda` |
 | `tenferro-gpu+metal.txt` | `tenferro-gpu` | `metal` |
 | `tenferro-xla+pjrt.txt` | `tenferro-xla` | `pjrt` |
-| `tenferro-einsum+autodiff-cuda.txt` | `tenferro-einsum` | `autodiff,cuda` |
 | `tenferro-ad+cuda.txt` | `tenferro-ad` | `cuda` |
 | `tenferro-linalg+autodiff-cuda.txt` | `tenferro-linalg` | `autodiff,cuda` |
-| `tenferro-fft+autodiff-cuda-fftw.txt` | `tenferro-fft` | `autodiff,cuda,fftw` |
 | `tenferro-mpi+runtime.txt` | `tenferro-mpi` | `runtime` |
 | `tenferro-hdf5+hdf5.txt` | `tenferro-hdf5` | `hdf5` |
 
@@ -59,8 +57,7 @@ flags they add are not.
 Not compiled:
 
 - `publish = false` packages (`docs/tutorial-code`, the `ext/*` proof and
-  consumer crates, and the standalone `ext/sparse` and `ext/tropical`
-  manifests).
+  consumer crates, and the standalone `ext/sparse` manifest).
 - `tenferro-internal-extension-macros`: a proc-macro crate, for which rustdoc
   emits no JSON.
 

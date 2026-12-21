@@ -13,15 +13,15 @@ The planned `tenferro-capi` crate would sit at Layer 5, the topmost layer:
 
 ```
 Layer 5: tenferro-capi          ← this crate
-Layer 4: tenferro-einsum, tenferro-linalg
+Layer 4: einsum extension, tenferro-linalg
 Layer 3: tenferro-internal-ops
 Layer 2: tenferro-tensor
 ```
 
-Dependencies: `tenferro-tensor`, `tenferro-einsum`, `tenferro-linalg`, and
+Dependencies: `tenferro-tensor`, `einsum extension`, `tenferro-linalg`, and
 the runtime/backend crates required by those APIs.
 
-Tropical extension: `tenferro-ext-tropical-capi` (separate shared library)
+Tropical extension: `the out-of-tree tropical extension-capi` (separate shared library)
 reuses `TfeTensorF64` handles and adds tropical einsum functions.
 
 **Error mapping for unsupported AD modes:** `AutodiffError::ModeNotSupported`
@@ -209,7 +209,7 @@ and `float64` dtype today.
 
 ---
 
-## Tropical Extension (tenferro-ext-tropical-capi)
+## Tropical Extension (the out-of-tree tropical extension-capi)
 
 Separate shared library reusing `TfeTensorF64` handles. Algebra is
 selected by function name, not tensor type (`MaxPlus<f64>` is
@@ -295,8 +295,8 @@ consistent across CPU and GPU backends.
 | `tenferro_tensor::Error::AxisRoleConflict` | `TFE_INVALID_ARGUMENT` (-1) | |
 | `tenferro_tensor::Error::BackendFailure` | `TFE_INTERNAL_ERROR` (-3) | |
 | `tenferro_tensor::Error::MissingValue` | `TFE_INTERNAL_ERROR` (-3) | |
-| `tenferro_einsum::Error::InvalidArgument` | `TFE_INVALID_ARGUMENT` (-1) | |
-| `tenferro_einsum::Error::ShapeMismatch` | `TFE_SHAPE_MISMATCH` (-2) | |
+| `einsum_extension::Error::InvalidArgument` | `TFE_INVALID_ARGUMENT` (-1) | |
+| `einsum_extension::Error::ShapeMismatch` | `TFE_SHAPE_MISMATCH` (-2) | |
 | `chainrules_core::AutodiffError::ModeNotSupported` | `TFE_INVALID_ARGUMENT` (-1) | Tropical frule/hvp |
 | `chainrules_core::AutodiffError::*` (other) | `TFE_INTERNAL_ERROR` (-3) | |
 | Rust panic (caught by `catch_unwind`) | `TFE_INTERNAL_ERROR` (-3) | |
@@ -329,12 +329,12 @@ C headers would be generated via `cbindgen` from the two planned FFI crates:
 ```bash
 cbindgen --config cbindgen.toml --crate tenferro-capi --output tenferro.h
 cbindgen \
-  --config extension/tenferro-ext-tropical-capi/cbindgen.toml \
-  --crate tenferro-ext-tropical-capi \
-  --output tenferro_ext_tropical.h
+  --config extension/the out-of-tree tropical extension-capi/cbindgen.toml \
+  --crate the out-of-tree tropical extension-capi \
+  --output tropical_extension.h
 ```
 
-`tenferro_ext_tropical.h` is the extension header and includes `tenferro.h`.
+`tropical_extension.h` is the extension header and includes `tenferro.h`.
 
 ### Symbol Naming
 All public symbols use the `tfe_` prefix. Tropical extension uses `tfe_tropical_` prefix.

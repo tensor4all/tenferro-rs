@@ -30,7 +30,7 @@ fn einsum(
     subscripts: &str,
     session: &mut dyn Engine,
     materialization: MaterializationPolicy,
-) -> tenferro_einsum::Result<Tensor>;
+) -> einsum_extension::Result<Tensor>;
 
 // FftExecutor: retains its cache ownership and mutable receiver.
 pub fn fft(

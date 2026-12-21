@@ -317,11 +317,11 @@ no `ExtensionOp`, `SemanticProgram`, runtime registration, or AD rules).
 
 ### Key finding: the one-shot einsum already enters a session
 
-`ConcreteEinsumPlan::execute` etc. (`crates/tenferro-einsum/src/concrete.rs`,
+`ConcreteEinsumPlan::execute` etc. (`crates/einsum extension/src/concrete.rs`,
 public plan type is **`ConcreteEinsumPlan`**) already do
 `backend.with_backend_session(|exec| eager_einsum_exec(exec, inputs,
 &self.tree))`; the eager core functions
-(`crates/tenferro-einsum/src/eager.rs::eager_einsum_exec*`) all take
+(`crates/einsum extension/src/eager.rs::eager_einsum_exec*`) all take
 `&mut dyn Engine` already. `execute_*_in_session` is a thin
 addition: plan validation (pure — `validate_input_metadata`/`input_specs` need no
 backend) + the same core call on the caller's borrowed session — **no new
@@ -390,7 +390,7 @@ structured error both ways.
 ### Mixed chain (acceptance item)
 
 ```rust
-backend.with_backend_session(|session| -> tenferro_einsum::Result<_> {
+backend.with_backend_session(|session| -> einsum_extension::Result<_> {
     let x = plan.execute_in_session(&[&a, &b], session)?;   // einsum Result
     let x = x.exp_in(session)?;                              // converts via From
     Ok(x.reduce_sum_in(&[0], session)?)
@@ -398,7 +398,7 @@ backend.with_backend_session(|session| -> tenferro_einsum::Result<_> {
 ```
 One entry covers standard ops + a prepared extension plan.
 
-### Bench (crates/tenferro-einsum/benches/, `[[bench]] harness=false`)
+### Bench (crates/einsum extension/benches/, `[[bench]] harness=false`)
 
 Exact workload: a prepared plan for `"ij,jk->ik"` on 8×8 f64 column-major
 inputs, executed 10 times per iter (10 calls). Backend: one-worker
@@ -531,8 +531,8 @@ one session-explicit concrete API for the core op vocabulary and
 
 **Scope boundary (explicit)**: other backend-taking concrete surfaces are
 NOT migrated in this phase and are enumerated as follow-ups — the einsum
-top-level `einsum*`-trait methods (crates/tenferro-einsum/src/concrete.rs
-traits), `TensorFftExt`/`TensorReadFftExt` (tenferro-fft), the linalg
+top-level `einsum*`-trait methods (crates/einsum extension/src/concrete.rs
+traits), `TensorFftExt`/`TensorReadFftExt` (FFT extension), the linalg
 concrete traits (tenferro-linalg/src/tensor_ext.rs), and
 `Tensor::index_select`/`Tensor::stack` (tenferro-tensor shape_packing).
 This phase covers the runtime core + plan-level einsum; the others migrate
@@ -597,7 +597,7 @@ expected values (drops the one-shot comparison arm).
   (runtime capability.rs), `EagerTensor::from_tensor_in` (tenferro-ad), and
   the einsum top-level/FFT/linalg/shape-packing surfaces are explicit
   exclusions. Command: grep for `_in(`/`_in_session(` in tenferro-runtime,
-  tenferro-einsum (plan scope), and the migrated call sites, review each hit
+  einsum extension (plan scope), and the migrated call sites, review each hit
   against the exclusion list.
 - **Benches**: the one-shot arms are removed with the API; re-run the
   remaining single-session arms (PR-B gate chain, Phase-1 chain, einsum
@@ -629,7 +629,7 @@ op returns a typed capability error; callers never downcast themselves.
 arbitrary third-party `LinalgBackend`/`FftBackend` implementations — the
 public SPI traits stay (backend implementers still implement them), but the
 concrete op path is built-in-session only. The test-only custom backends
-(tenferro-linalg backend_errors.rs, tenferro-fft backend_capability.rs)
+(tenferro-linalg backend_errors.rs, FFT extension backend_capability.rs)
 migrate to the built-in sessions or are removed, and the extensibility
 claims in their docs are updated to the SPI-only scope.
 
@@ -694,7 +694,7 @@ the shared helper's own tests cover the flag semantics.
 ### Baselines (recorded BEFORE implementation — required for the gate)
 
 Pre-change pinned baselines recorded in the worklog:
-- FFT: `crates/tenferro-fft/benches/fft_plan_cache.rs` arms
+- FFT: `crates/FFT extension/benches/fft_plan_cache.rs` arms
   (direct_one_shot / executor_warm_cache, 1024 f64, 1 thread, pinned core 40)
   — measured: ~15.0/11.3 µs (small) and ~88.3/73.1 µs (large) pre-change.
 - Linalg: representative ops via the current caller pattern

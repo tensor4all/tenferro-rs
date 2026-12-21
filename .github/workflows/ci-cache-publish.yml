@@ -151,16 +151,13 @@ jobs:
           CUDARC_CUDA_VERSION: ${{ env.CUDARC_CUDA_VERSION }}
         run: |
           set -euo pipefail
-          # einsum's CUDA tests are autodiff-gated (cuda_eager_tensor.rs).
           cargo nextest archive \
             --cargo-profile ci \
             --archive-file "${CUDA_ARCHIVE}" \
             -p tenferro-gpu \
             -p tenferro-ad \
             -p tenferro-linalg \
-            -p tenferro-fft \
-            -p tenferro-einsum \
-            --features cuda,tenferro-einsum/autodiff
+            --features cuda
 
       - name: Build PJRT test archive
         if: steps.archive_lookup.outputs.cache-hit != 'true'

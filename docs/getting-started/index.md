@@ -6,7 +6,7 @@ pool you hand to `CpuEngine`.
 
 tenferro supports tensor computation without autodiff, immediate execution with
 optional `backward()` on scalar losses, functional eager `grad`, `vjp`, and
-`jvp`, traced graph execution, einsum, linear algebra, and CUDA execution
+`jvp`, traced graph execution, linear algebra, and CUDA execution
 through the feature-gated CUDA backend.
 
 ## If an older example no longer compiles
@@ -81,8 +81,8 @@ there is nothing to select and no system BLAS/LAPACK to install. External CPU
 providers may replace only a provider bundle slot, such as `dot_general`; they
 do not replace the CPU linalg path, which stays faer-backed.
 
-Add `tenferro-ad`, `tenferro-einsum`, `tenferro-linalg`, `tenferro-fft`, or
-`tenferro-gpu` when a workflow needs those layers. Enable `autodiff` on
+Add `tenferro-ad`, `tenferro-linalg`, or `tenferro-gpu` when a workflow needs
+those layers. Enable `autodiff` on
 operation crates such as `tenferro-linalg` when extension AD rules are needed.
 For CPU-only eager or traced AD, add:
 
@@ -222,4 +222,4 @@ After the first CPU program, read [Core Concepts](./core-concepts.md) for the
 main mental model or [Choosing a Tensor API](../guides/choosing-an-api.md) to
 pick between `TypedTensor`, `Tensor`, `EagerTensor`, and `TracedTensor`. The
 sidebar links to the full guides for memory order, CUDA, tensor operations,
-autodiff, einsum, and linear algebra.
+autodiff and linear algebra.

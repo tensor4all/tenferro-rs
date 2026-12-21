@@ -19,7 +19,6 @@ tenferro-cpu = "..."
 tenferro-tensor = "..."
 tenferro-ad = "..."
 tenferro-linalg = "..."
-tenferro-einsum = { version = "...", features = ["autodiff"] }
 ```
 
 When working from a local checkout, replace the versions with `path = "..."`
@@ -36,7 +35,6 @@ tenferro-cpu = { path = "../crates/tenferro-cpu" }
 tenferro-tensor = { path = "../crates/tenferro-tensor" }
 tenferro-ad = { path = "../crates/tenferro-ad" }
 tenferro-linalg = { path = "../crates/tenferro-linalg" }
-tenferro-einsum = { path = "../crates/tenferro-einsum", features = ["autodiff"] }
 ```
 
 The first local build can spend several minutes compiling the faer CPU stack.
@@ -71,8 +69,7 @@ or `TypedTensorView<T>`, with the caller's `&mut dyn Engine` as the last
 argument: `x.exp(exec)`, `a.matmul(&b, exec)`. AD workflows use the eager
 session surface instead. `TypedTensor<T, R>` is the first layer to consider
 when you want compile-time dtype safety, optional rank typing, or typed data
-that may live on the host or in backend-owned storage. Einsum is provided by
-the separate `tenferro-einsum` standard extension.
+that may live on the host or in backend-owned storage.
 
 Eager core operations are inherent methods of the `EagerSession` borrowed with
 `runtime.with_eager_session(&mut engine, |session| { ... })`; the session is
@@ -105,10 +102,7 @@ for example `Ok::<_, tenferro_ad::Error>(value)`, and a tensor-level error from
 
 Operation-family crates add eager traits on the same session. For example,
 `tenferro_linalg::EagerLinalgOps` provides `session.svd(&x)` and the other
-linalg operations, `tenferro_fft::EagerFftOps` provides `session.fft(&x)`, and
-`tenferro_einsum::EagerEinsumOps` provides eager einsum and `tensordot`, for
-example
-`ctx.with_eager_session(&mut engine, |s| s.einsum(&[&a, &b], "ij,jk->ik"))?`.
+linalg operations on the borrowed session.
 
 For CUDA, eager means the operation is submitted immediately. It does not mean
 the host waits after every GPU kernel. Host synchronization happens at
@@ -321,15 +315,6 @@ assert_eq!(col_sum.shape(), &[3]);
 
 The `reduce_sum(Some(&[0]), session)` call removes axis `0`. For this `[2, 3]` tensor, that
 means summing down each column and keeping one value per column.
-
-## Einsum
-
-Use `tenferro_einsum::EagerEinsumOps` on a borrowed session when working
-with `EagerTensor`:
-`ctx.with_eager_session(&mut engine, |s| s.einsum(&[&a, &b], "ij,jk->ik"))?`.
-For traced graph execution, use `tenferro_einsum::TracedEinsumOps` on the
-`TraceContext` (`trace.einsum(&[&a, &b], "ij,jk->ik")`) and install
-`tenferro_einsum::extension_module` on the `Runtime`.
 
 ## Extracting data
 

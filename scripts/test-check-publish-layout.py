@@ -93,21 +93,21 @@ class ReleaseOrderTests(unittest.TestCase):
     ) -> None:
         metadata = self.metadata(
             dependencies={
-                "tenferro-xla": [self.dep("tenferro-einsum")],
-                "tenferro-einsum": [],
+                "tenferro-xla": [self.dep("tenferro-linalg")],
+                "tenferro-linalg": [],
             }
         )
         errors: list[str] = []
         CHECKER.check_release_order(
             metadata,
-            self.release_text(["tenferro-xla", "tenferro-einsum"]),
+            self.release_text(["tenferro-xla", "tenferro-linalg"]),
             errors,
         )
         self.assertEqual(
             errors,
             [
                 "release publish order must place dependency "
-                "'tenferro-einsum' before 'tenferro-xla'"
+                "'tenferro-linalg' before 'tenferro-xla'"
             ],
         )
 
@@ -117,14 +117,14 @@ class ReleaseOrderTests(unittest.TestCase):
         # resolve against crates.io during `cargo package`.
         metadata = self.metadata(
             dependencies={
-                "tenferro-xla": [self.dep("tenferro-einsum", versioned=False)],
-                "tenferro-einsum": [],
+                "tenferro-xla": [self.dep("tenferro-linalg", versioned=False)],
+                "tenferro-linalg": [],
             }
         )
         errors: list[str] = []
         CHECKER.check_release_order(
             metadata,
-            self.release_text(["tenferro-xla", "tenferro-einsum"]),
+            self.release_text(["tenferro-xla", "tenferro-linalg"]),
             errors,
         )
         self.assertEqual(errors, [])
@@ -134,14 +134,14 @@ class ReleaseOrderTests(unittest.TestCase):
     ) -> None:
         metadata = self.metadata(
             dependencies={
-                "tenferro-xla": [self.dep("tenferro-einsum")],
-                "tenferro-einsum": [],
+                "tenferro-xla": [self.dep("tenferro-linalg")],
+                "tenferro-linalg": [],
             }
         )
         errors: list[str] = []
         CHECKER.check_release_order(
             metadata,
-            self.release_text(["tenferro-einsum", "tenferro-xla"]),
+            self.release_text(["tenferro-linalg", "tenferro-xla"]),
             errors,
         )
         self.assertEqual(errors, [])

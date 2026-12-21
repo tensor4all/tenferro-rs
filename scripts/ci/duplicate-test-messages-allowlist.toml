@@ -14,8 +14,6 @@ files = [
   "crates/tenferro-ad/tests/integration/read_entry_parity.rs",
   "crates/tenferro-ad/tests/integration/semantic_transform.rs",
   "crates/tenferro-cpu/src/tests/cpu_tests/dot_structural_analytic.rs",
-  "crates/tenferro-einsum/src/extension/tests.rs",
-  "crates/tenferro-fft/tests/backend_capability.rs",
   "crates/tenferro-internal-cpu-kernels/src/elementwise/tests.rs",
   "crates/tenferro-linalg/src/extension/tests/saved_solve.rs",
   "crates/tenferro-runtime/src/program/tests.rs",
@@ -88,16 +86,3 @@ Source-contract tests read a repository file and assert on its text. The path di
 and per contract, so only the read is shared; each helper resolves its own crate root.
 """
 
-[[message]]
-literal = "the CPU session accepts the policy"
-files = [
-  "crates/tenferro-cpu/src/backend/tests/batch_policy.rs",
-  "crates/tenferro-einsum/src/cpu_concrete/forced_lane_tests.rs",
-  "crates/tenferro-linalg/src/cpu/tests/batch_policy.rs",
-]
-reason = """
-Three crates' lane-policy tests build a `CpuEngine` over a caller-supplied pool policy. The
-assertion is the same because the entry point is the same, but the tests belong to three
-different crates (an engine test, an einsum lane test and a linalg batch-policy test), and none
-of them may reach into another's test module.
-"""

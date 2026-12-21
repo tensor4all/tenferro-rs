@@ -227,7 +227,6 @@ jobs:
         with:
           prefix-key: v1-rust-ubuntu24
           workspaces: |
-            ext/tropical
             ext/sparse
           save-if: ${{ github.ref == 'refs/heads/main' }}
       - name: Run extension profile

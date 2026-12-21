@@ -19,7 +19,7 @@ On an NVIDIA A100, direct CUDA-session QR and SVD tests pass while the
 corresponding eager calls fail. This isolates the defect to eager extension
 module selection rather than the CUDA kernels.
 
-`tenferro-fft` already uses the intended seam:
+`FFT extension` already uses the intended seam:
 `apply_eager_with_targeted_extension_session` obtains the owning runtime's
 validated `EagerExtensionTarget`, and a module factory selects the matching
 backend module.
@@ -28,7 +28,7 @@ backend module.
 
 Migrate eager extension dispatch in:
 
-- `tenferro-einsum` for the extension-backed N-ary/general einsum path;
+- `einsum extension` for the extension-backed N-ary/general einsum path;
 - `tenferro-linalg` for eager decomposition and solve operations.
 
 The change owns no tensor transfer and changes no numerical kernel. Inputs must
@@ -70,7 +70,7 @@ the module.
 
 `tenferro-linalg` must not claim WebGPU operations that its session capability
 contract rejects. Such calls return the existing typed unsupported/runtime
-error. `tenferro-einsum` preserves its supported WebGPU eager path.
+error. `einsum extension` preserves its supported WebGPU eager path.
 
 ## Tests
 

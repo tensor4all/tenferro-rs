@@ -38,22 +38,8 @@ def rejects(mutator, phrase: str) -> None:
 
 def test_current_inventory_is_exhaustive() -> None:
     _, auth, rows = inventory()
-    assert len(rows) == 216
-    assert [row["operation"] for row in rows if row["id"].endswith("ordinary.eager")] == ["add", "einsum"]
-    new_routes = {
-        row["id"]: (row["surface"], row["phase"])
-        for row in rows
-        if row["id"] in {
-            "einsum.einsum.ordinary.eager",
-            "einsum.einsum.prepare.concrete",
-            "einsum.einsum.prepared.concrete",
-        }
-    }
-    assert new_routes == {
-        "einsum.einsum.ordinary.eager": ("eager", "execution"),
-        "einsum.einsum.prepare.concrete": ("concrete", "setup"),
-        "einsum.einsum.prepared.concrete": ("concrete", "execution"),
-    }
+    assert len(rows) == 191
+    assert [row["operation"] for row in rows if row["id"].endswith("ordinary.eager")] == ["add"]
 
 
 def test_case_filters_reject_malformed_uncovered_and_duplicate_contracts() -> None:

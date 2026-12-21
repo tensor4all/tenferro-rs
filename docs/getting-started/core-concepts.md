@@ -23,7 +23,7 @@ to a CUDA backend.
 
 | Layer | Role | Good fit |
 | --- | --- | --- |
-| `TypedTensor<T>` | Concrete tensor with compile-time scalar type | Most typed numeric code, typed host data, typed linalg/einsum |
+| `TypedTensor<T>` | Concrete tensor with compile-time scalar type | Most typed numeric code, typed host data, typed linalg |
 | `Tensor` | Concrete tensor with runtime dtype | Dynamic dtype workflows, backend dispatch, CPU/CUDA values |
 | `EagerTensor` | Concrete tensor in an eager runtime, with optional gradient tracking | Immediate forward execution; `backward()` on scalar losses and `EagerSession` functional transforms when tracked |
 | `TracedTensor` | Graph-building tensor | Compiled `grad`, `vjp`, and `jvp` on traced graphs, graph optimization, repeated execution |
@@ -93,12 +93,6 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 `TypedTensor<T>` is the compile-time scalar type layer. It is useful when the
 project already knows it is working with `f64`, `f32`, complex values, or
 another supported scalar type.
-
-Einsum is provided by the `tenferro-einsum` standard extension. Concrete code
-uses `EinsumOps` (`[&a, &b].einsum("ij,jk->ik", &mut engine)`); traced code
-uses `TracedEinsumOps` on the `TraceContext`
-(`trace.einsum(&[&a, &b], "ij,jk->ik")`) and installs
-`tenferro_einsum::extension_module` on the runtime.
 
 ## Eager Execution And Autodiff
 
