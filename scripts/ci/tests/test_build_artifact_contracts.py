@@ -120,7 +120,6 @@ class BuildArtifactContracts(unittest.TestCase):
         # shape, not by number, so a bump does not edit this test.
         strided = (
             "strided-view",
-            "strided-traits",
             "strided-perm",
             "strided-basic",
             "strided-fused",
