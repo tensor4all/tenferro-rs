@@ -78,6 +78,8 @@ pub struct CudaEngine {
     /// `None` only while the store is lent out, so a take moves it instead of building a
     /// placeholder store (#2587).
     pub(crate) extension_caches: std::cell::RefCell<Option<tenferro_runtime::ExtensionCacheStore>>,
+    /// Active limits recorded while the extension store is lent out.
+    lent_extension_cache_limits: Option<tenferro_runtime::ExtensionCacheLimits>,
     /// Limits set while the extension store is lent out, applied on restore.
     pending_extension_cache_limits: Option<tenferro_runtime::ExtensionCacheLimits>,
     /// Resources a vendor call creates once per engine and reuses in every later session: a
@@ -181,6 +183,7 @@ impl CudaEngine {
             extension_caches: std::cell::RefCell::new(Some(
                 tenferro_runtime::ExtensionCacheStore::default(),
             )),
+            lent_extension_cache_limits: None,
             pending_extension_cache_limits: None,
             vendor_resources: std::cell::RefCell::new(
                 tenferro_runtime::ExtensionCacheStore::default(),
@@ -238,7 +241,10 @@ impl CudaEngine {
     pub fn extension_cache_limits(&self) -> tenferro_runtime::ExtensionCacheLimits {
         match self.extension_caches.borrow().as_ref() {
             Some(store) => store.limits(),
-            None => self.pending_extension_cache_limits.unwrap_or_default(),
+            None => self
+                .pending_extension_cache_limits
+                .or(self.lent_extension_cache_limits)
+                .unwrap_or_default(),
         }
     }
 
@@ -578,7 +584,14 @@ impl tenferro_runtime::ExecutionEngine for CudaEngine {
         );
         // A second take is a caller logic error; release builds hand out an
         // empty store so the engine stays usable.
-        store.unwrap_or_default()
+        match store {
+            Some(store) => {
+                self.lent_extension_cache_limits = Some(store.limits());
+                self.pending_extension_cache_limits = None;
+                store
+            }
+            None => tenferro_runtime::ExtensionCacheStore::default(),
+        }
     }
 
     fn restore_extension_caches(&mut self, mut caches: tenferro_runtime::ExtensionCacheStore) {
@@ -587,6 +600,7 @@ impl tenferro_runtime::ExecutionEngine for CudaEngine {
         if let Some(limits) = self.pending_extension_cache_limits.take() {
             caches.set_limits(limits);
         }
+        self.lent_extension_cache_limits = None;
         *slot = Some(caches);
     }
 

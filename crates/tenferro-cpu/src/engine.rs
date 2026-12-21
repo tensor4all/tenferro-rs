@@ -282,6 +282,8 @@ pub struct CpuEngine {
     /// `None` only while the store is lent out, so a take moves it instead of
     /// building a placeholder store (#2587).
     pub(crate) extension_caches: Option<tenferro_runtime::ExtensionCacheStore>,
+    /// Active limits recorded while the extension store is lent out.
+    pub(crate) lent_extension_cache_limits: Option<tenferro_runtime::ExtensionCacheLimits>,
     /// Limits set while the extension store is lent out, applied on restore.
     pub(crate) pending_extension_cache_limits: Option<tenferro_runtime::ExtensionCacheLimits>,
     /// The engine's event-domain driver, built once; a run takes a clone (#2834).
@@ -354,6 +356,7 @@ impl CpuEngine {
             broken: false,
             runtime_engine_id: default_runtime_engine_id(),
             extension_caches: Some(tenferro_runtime::ExtensionCacheStore::default()),
+            lent_extension_cache_limits: None,
             pending_extension_cache_limits: None,
             event_driver: Arc::new(tenferro_runtime::ImmediateEventDomainDriver::new()),
         }
@@ -1135,7 +1138,10 @@ impl CpuEngine {
     pub fn extension_cache_limits(&self) -> tenferro_runtime::ExtensionCacheLimits {
         match self.extension_caches.as_ref() {
             Some(store) => store.limits(),
-            None => self.pending_extension_cache_limits.unwrap_or_default(),
+            None => self
+                .pending_extension_cache_limits
+                .or(self.lent_extension_cache_limits)
+                .unwrap_or_default(),
         }
     }
 

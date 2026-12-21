@@ -486,9 +486,18 @@ fn extension_cache_limits_set_while_lent_apply_on_restore() {
     use tenferro_runtime::{ExecutionEngine, ExtensionCacheKey, ExtensionCacheLimits};
 
     let mut engine = CpuEngine::serial();
+    let configured =
+        ExtensionCacheLimits::default().with_max_retained_bytes(NonZeroUsize::new(96).unwrap());
+    engine.set_extension_cache_limits(configured);
+
     let first = ExtensionCacheKey::new("tenferro-cpu.test.pending.v1", "entries", 1);
     let second = ExtensionCacheKey::new("tenferro-cpu.test.pending.v1", "entries", 2);
     let mut caches = engine.take_extension_caches();
+    assert_eq!(
+        engine.extension_cache_limits(),
+        configured,
+        "lending keeps reporting the store's active limits"
+    );
     assert!(caches.put(first, 1_u64, 48));
     assert!(caches.put(second, 2_u64, 48));
 
@@ -502,6 +511,14 @@ fn extension_cache_limits_set_while_lent_apply_on_restore() {
     let stats = engine.runtime_cache_stats();
     assert_eq!(stats.entries, 1);
     assert_eq!(stats.retained_bytes, 48);
+
+    let caches = engine.take_extension_caches();
+    assert_eq!(
+        engine.extension_cache_limits(),
+        limits,
+        "a later lend keeps reporting the restored limits"
+    );
+    engine.restore_extension_caches(caches);
 }
 
 #[test]

@@ -64,16 +64,17 @@ fn extension_cache_limits_set_read_and_shrink() {
     use tenferro_runtime::{ExtensionCacheKey, ExtensionCacheLimits, ExtensionCacheSelector};
 
     let Some(mut engine) = engine() else { return };
+    let configured =
+        ExtensionCacheLimits::default().with_max_retained_bytes(NonZeroUsize::new(96).unwrap());
+    engine.set_extension_cache_limits(configured);
+
     let first = ExtensionCacheKey::new("tenferro.test.cuda.limits", "plans", 1);
     let second = ExtensionCacheKey::new("tenferro.test.cuda.limits", "plans", 2);
     let mut caches = engine.take_extension_caches();
+    assert_eq!(engine.extension_cache_limits(), configured);
     assert!(caches.put(first, 1_u64, 48));
     assert!(caches.put(second, 2_u64, 48));
 
-    assert_eq!(
-        engine.extension_cache_limits(),
-        ExtensionCacheLimits::default()
-    );
     let limits =
         ExtensionCacheLimits::default().with_max_retained_bytes(NonZeroUsize::new(48).unwrap());
     engine.set_extension_cache_limits(limits);
@@ -82,6 +83,7 @@ fn extension_cache_limits_set_read_and_shrink() {
     engine.restore_extension_caches(caches);
     assert_eq!(engine.extension_cache_limits(), limits);
     let caches = engine.take_extension_caches();
+    assert_eq!(engine.extension_cache_limits(), limits);
     let stats = caches.stats(ExtensionCacheSelector::All);
     assert_eq!(stats.entries, 1);
     assert_eq!(stats.retained_bytes, 48);

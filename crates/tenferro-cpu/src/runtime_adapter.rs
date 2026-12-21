@@ -312,7 +312,14 @@ impl tenferro_runtime::ExecutionEngine for CpuEngine {
         );
         // A second take is a caller logic error; release builds hand out an
         // empty store so the engine stays usable.
-        store.unwrap_or_default()
+        match store {
+            Some(store) => {
+                self.lent_extension_cache_limits = Some(store.limits());
+                self.pending_extension_cache_limits = None;
+                store
+            }
+            None => tenferro_runtime::ExtensionCacheStore::default(),
+        }
     }
 
     fn restore_extension_caches(&mut self, mut caches: tenferro_runtime::ExtensionCacheStore) {
@@ -323,6 +330,7 @@ impl tenferro_runtime::ExecutionEngine for CpuEngine {
         if let Some(limits) = self.pending_extension_cache_limits.take() {
             caches.set_limits(limits);
         }
+        self.lent_extension_cache_limits = None;
         self.extension_caches = Some(caches);
     }
 
