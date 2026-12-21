@@ -29,15 +29,61 @@ from check_build_env import require_clean_env, without_rustflags  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[2]
 PROBE = ROOT / "scripts" / "size-probe"
-F32 = re.compile(r"(?:<f32>|Complex<f32>|<f32,|,\s*f32>|Complex32)")
+F32 = re.compile(r"(?:(?:<|,\s*)f32(?:\s*[,>])|<f32\s+as\b|Complex<f32>|Complex32)")
 TENFERRO = re.compile(r"tenferro_(?:cpu|cpu_basic|cpu_fused|internal_cpu_kernels|linalg|einsum|fft)")
 STRIDED = re.compile(r"(?:strided_(?:basic|kernel|fused|perm|nn)|tcontract_\w+|tcontract::)")
 # Ownership is decided from the outermost path only: the leading crate/impl path must be a
 # strided-* or tcontract-* item. An external generic that merely mentions one as a type
 # argument (e.g. `core::ptr::drop_in_place<<Foo as tcontract_kernel::Trait<f32>>::Assoc>`)
 # is not owned by those crates.
-OWNED = re.compile(r"^(?:<)*(?:strided_(?:basic|kernel|fused|perm|nn)|tcontract_\w+|tcontract)::"
-                   r"|^<[^<>]*\bas (?:strided_|tcontract)")
+OWNED_PATH = re.compile(r"^(?:strided_(?:basic|kernel|fused|perm|nn)|tcontract_\w+|tcontract)::")
+OWNED_TRAIT = re.compile(r"^(?:strided_\w+|tcontract_\w+|tcontract)::")
+
+
+def _split_outermost_angle(symbol: str) -> tuple[str, str | None] | None:
+    """Split an outermost `<Self as Trait>` or `<Type>` prefix using balanced angle brackets.
+
+    Returns `(self_ty, trait_path)` where `trait_path` is `None` for an inherent `<Type>` path,
+    or `None` when `symbol` does not start with a balanced `<...>`.
+    """
+    if not symbol.startswith("<"):
+        return None
+    depth = 0
+    as_pos: int | None = None
+    i = 0
+    n = len(symbol)
+    while i < n:
+        if symbol[i : i + 2] == "->":
+            i += 2
+            continue
+        ch = symbol[i]
+        if ch == "<":
+            depth += 1
+        elif ch == ">":
+            depth -= 1
+            if depth == 0:
+                if as_pos is not None:
+                    return symbol[1:as_pos], symbol[as_pos + 4 : i].lstrip()
+                return symbol[1:i], None
+        elif depth == 1 and as_pos is None and symbol.startswith(" as ", i):
+            as_pos = i
+            i += 4
+            continue
+        i += 1
+    return None
+
+
+def is_owned(symbol: str) -> bool:
+    """Return True if the symbol's outermost path belongs to a strided-* or tcontract-* crate."""
+    if OWNED_PATH.match(symbol):
+        return True
+    parsed = _split_outermost_angle(symbol)
+    if parsed is None:
+        return False
+    self_ty, trait_path = parsed
+    if OWNED_PATH.match(self_ty):
+        return True
+    return trait_path is not None and bool(OWNED_TRAIT.match(trait_path))
 
 
 def build(features: str, target_dir: Path) -> Path:
@@ -85,7 +131,7 @@ def main() -> int:
         extra = offending_symbols(reduced, STRIDED)
         for line in extra[:20]:
             print(line[:200])
-        owned = [line for line in extra if OWNED.search(line.split(" ", 2)[-1])]
+        owned = [line for line in extra if is_owned(line.split(" ", 2)[-1])]
         print(f"strided/tcontract: {len(extra)} f32 / Complex<f32> symbols naming a strided-* / "
               f"tcontract-* item in the f64/c64-only probe (reported), {len(owned)} owned by those "
               "crates (must be 0)")
@@ -108,7 +154,7 @@ def main() -> int:
         print(f"control: {len(control)} f32 tenferro symbols in the `full` build")
         if args.strided:
             extra_full = offending_symbols(full, STRIDED)
-            owned_full = [line for line in extra_full if OWNED.search(line.split(" ", 2)[-1])]
+            owned_full = [line for line in extra_full if is_owned(line.split(" ", 2)[-1])]
             if not owned_full:
                 print("FAIL: the `full` control build has no owned f32 strided-* / tcontract-* "
                       "symbols; the strided scan is vacuous")
