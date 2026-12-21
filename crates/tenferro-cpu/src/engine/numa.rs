@@ -81,6 +81,19 @@ pub enum PerNumaNodeError {
         /// The width of the pool whose team was refused.
         threads: usize,
     },
+    /// No explicit CPU set was given and the calling thread's affinity mask
+    /// could not be read (Linux: `Cpus_allowed_list` missing, unreadable or
+    /// malformed in procfs).
+    ///
+    /// The call fails instead of substituting every CPU of the topology, which
+    /// could silently widen the engines beyond the CPUs the caller may use and
+    /// hide CPUs the topology omits from
+    /// [`PerNumaNodeError::UnclassifiedCpus`]. Pass the allowed CPUs explicitly
+    /// with [`PerNumaNodeOptions::with_cpus`].
+    #[error(
+        "the calling thread's CPU affinity mask could not be read; pass the allowed CPUs with PerNumaNodeOptions::with_cpus"
+    )]
+    AffinityMaskUnavailable,
 }
 
 /// Configuration for [`CpuEngine::per_numa_node`].
@@ -88,7 +101,12 @@ pub enum PerNumaNodeError {
 /// By default, [`CpuEngine::per_numa_node`] detects the host topology via
 /// [`Topology::detect`] and partitions the calling thread's allowed CPUs (on
 /// Linux, the calling thread's affinity mask; elsewhere, every CPU listed by
-/// the topology) across its NUMA nodes.
+/// the topology) across its NUMA nodes. On Linux an unreadable mask fails with
+/// [`PerNumaNodeError::AffinityMaskUnavailable`] rather than falling back to
+/// the topology's CPU list. The mask is read from `/proc/thread-self/status`;
+/// on kernels without it (before 3.17) `/proc/self/status` is used, which
+/// reports the main thread's mask, so a caller that narrowed only its own
+/// thread there should pass [`PerNumaNodeOptions::with_cpus`].
 ///
 /// Each node receives one [`CpuEngine`] pinned to that node's CPUs via
 /// [`threadteam::PoolBuilder::cpus`] and [`ProcBind::Close`] (never
@@ -346,7 +364,10 @@ impl CpuEngine {
     ///   Linux);
     /// - [`PerNumaNodeError::TeamReservation`] when a multi-CPU node's pool
     ///   cannot reserve its team within the retry budget (the engine is never
-    ///   silently downgraded to unpinned serial execution).
+    ///   silently downgraded to unpinned serial execution);
+    /// - [`PerNumaNodeError::AffinityMaskUnavailable`] when no explicit CPU set
+    ///   is given and the calling thread's affinity mask cannot be read on
+    ///   Linux (the topology's CPU list is never substituted for it).
     ///
     /// # Examples
     ///
@@ -371,7 +392,7 @@ impl CpuEngine {
         }
 
         let topology = options.topology.unwrap_or_else(Topology::detect);
-        let allowed_sorted = resolve_allowed_cpus(options.cpus, &topology)?;
+        let allowed_sorted = resolve_allowed_cpus(options.cpus, &topology, calling_thread_mask)?;
         let per_node = classify_cpus_by_node(&topology, &allowed_sorted)?;
 
         let mut engines = Vec::with_capacity(per_node.len());
@@ -416,6 +437,7 @@ impl CpuEngine {
 fn resolve_allowed_cpus(
     explicit: Option<Vec<CoreId>>,
     topology: &Topology,
+    calling_mask: impl FnOnce() -> AffinityMask,
 ) -> std::result::Result<Vec<CoreId>, PerNumaNodeError> {
     if let Some(mut cpus) = explicit {
         if cpus.is_empty() {
@@ -428,12 +450,14 @@ fn resolve_allowed_cpus(
         return Ok(cpus);
     }
 
-    if let Some(mask_cpus) = read_thread_affinity_cpus() {
-        if !mask_cpus.is_empty() {
-            return Ok(mask_cpus);
-        }
+    match calling_mask() {
+        AffinityMask::Known(mask_cpus) => return Ok(mask_cpus),
+        AffinityMask::Unreadable => return Err(PerNumaNodeError::AffinityMaskUnavailable),
+        AffinityMask::Unsupported => {}
     }
 
+    // No per-thread affinity mask exists on this platform: every CPU the
+    // topology lists is allowed, as documented on `PerNumaNodeOptions`.
     let mut all: Vec<CoreId> = topology
         .nodes()
         .flat_map(|(_, cpus)| cpus.iter().copied())
@@ -485,9 +509,40 @@ fn classify_cpus_by_node(
     Ok(per_node)
 }
 
-/// Read the calling thread's allowed CPU list from Linux procfs without
-/// requiring a `libc` dependency or `unsafe` FFI. Returns `None` off Linux or
-/// if procfs is unavailable.
+/// The calling thread's affinity mask as seen by [`CpuEngine::per_numa_node`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum AffinityMask {
+    /// The mask was read: ascending, deduplicated, non-empty.
+    Known(Vec<CoreId>),
+    /// The platform has a per-thread mask but it could not be read; the
+    /// caller must not substitute a wider CPU set for it.
+    Unreadable,
+    /// The platform has no per-thread mask to read.
+    Unsupported,
+}
+
+#[cfg(target_os = "linux")]
+fn calling_thread_mask() -> AffinityMask {
+    read_thread_affinity_cpus().map_or(AffinityMask::Unreadable, AffinityMask::Known)
+}
+
+#[cfg(not(target_os = "linux"))]
+fn calling_thread_mask() -> AffinityMask {
+    AffinityMask::Unsupported
+}
+
+/// Read the calling thread's allowed CPU list from Linux procfs. Returns
+/// `None` when procfs is unavailable or `Cpus_allowed_list` is missing,
+/// empty or malformed.
+///
+/// `sched_getaffinity` is not called directly: `tenferro-cpu` takes no `libc`
+/// dependency and no `unsafe` FFI for this, and `threadteam` exposes no
+/// public accessor for the calling thread's mask. `/proc/thread-self/status`
+/// (Linux 3.17+) is the calling thread's own mask. Only when it is missing
+/// does this fall back to `/proc/self/status`, which reports the mask of the
+/// thread-group leader (the process's main thread), not necessarily the
+/// caller's: a caller that narrowed only its own thread's mask on such an old
+/// kernel must pass the CPUs with [`PerNumaNodeOptions::with_cpus`].
 #[cfg(target_os = "linux")]
 fn read_thread_affinity_cpus() -> Option<Vec<CoreId>> {
     let status = std::fs::read_to_string("/proc/thread-self/status")
@@ -496,7 +551,7 @@ fn read_thread_affinity_cpus() -> Option<Vec<CoreId>> {
     parse_status_cpus_allowed_list(&status)
 }
 
-#[cfg(not(target_os = "linux"))]
+#[cfg(all(test, not(target_os = "linux")))]
 fn read_thread_affinity_cpus() -> Option<Vec<CoreId>> {
     None
 }

@@ -439,3 +439,63 @@ fn engine_topology_accessor_distinguishes_serial_and_pooled_engines() {
     let engine = CpuEngine::new(pool);
     assert!(engine.topology().is_some());
 }
+
+#[test]
+fn unreadable_affinity_mask_fails_instead_of_using_topology_cpus() {
+    let cpus = [CoreId::new(0), CoreId::new(1)];
+    let topology = topology_from_nodes(&[&cpus]);
+    assert_eq!(
+        resolve_allowed_cpus(None, &topology, || AffinityMask::Unreadable),
+        Err(PerNumaNodeError::AffinityMaskUnavailable)
+    );
+}
+
+#[test]
+fn known_affinity_mask_is_used_even_when_topology_lists_more_cpus() {
+    let node = [CoreId::new(0), CoreId::new(1), CoreId::new(2)];
+    let topology = topology_from_nodes(&[&node]);
+    let mask = vec![CoreId::new(0), CoreId::new(2)];
+    assert_eq!(
+        resolve_allowed_cpus(None, &topology, || AffinityMask::Known(mask.clone())),
+        Ok(mask.clone())
+    );
+    // A known mask that the topology does not fully cover is still reported.
+    let wider = vec![CoreId::new(0), CoreId::new(5)];
+    let allowed = resolve_allowed_cpus(None, &topology, || AffinityMask::Known(wider.clone()))
+        .expect("known mask is taken as given");
+    assert_eq!(
+        classify_cpus_by_node(&topology, &allowed),
+        Err(PerNumaNodeError::UnclassifiedCpus {
+            cpus: vec![CoreId::new(5)],
+        })
+    );
+}
+
+#[test]
+fn platform_without_affinity_mask_uses_every_topology_cpu() {
+    let a = [CoreId::new(3), CoreId::new(1)];
+    let b = [CoreId::new(2)];
+    let topology = topology_from_nodes(&[&a, &b]);
+    assert_eq!(
+        resolve_allowed_cpus(None, &topology, || AffinityMask::Unsupported),
+        Ok(vec![CoreId::new(1), CoreId::new(2), CoreId::new(3)])
+    );
+}
+
+#[test]
+fn explicit_cpus_skip_reading_the_affinity_mask() {
+    let cpus = [CoreId::new(0)];
+    let topology = topology_from_nodes(&[&cpus]);
+    assert_eq!(
+        resolve_allowed_cpus(Some(vec![CoreId::new(0)]), &topology, || {
+            panic!("explicit CPUs must not read the calling thread's mask")
+        }),
+        Ok(vec![CoreId::new(0)])
+    );
+}
+
+#[test]
+fn affinity_mask_unavailable_error_names_the_remedy() {
+    let message = PerNumaNodeError::AffinityMaskUnavailable.to_string();
+    assert!(message.contains("with_cpus"), "{message}");
+}
