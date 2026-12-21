@@ -60,16 +60,10 @@ fn pjrt_executes_maximum_and_stable_softmax_nan_cases_when_configured() {
     };
 
     let max_program = compile_maximum();
-    let lhs = Tensor::from_vec_col_major(
-        vec![4],
-        vec![f32::NAN, 1.0, 2.0, f32::NEG_INFINITY],
-    )
-    .unwrap();
-    let rhs = Tensor::from_vec_col_major(
-        vec![4],
-        vec![1.0, f32::NAN, 2.0, f32::NEG_INFINITY],
-    )
-    .unwrap();
+    let lhs =
+        Tensor::from_vec_col_major(vec![4], vec![f32::NAN, 1.0, 2.0, f32::NEG_INFINITY]).unwrap();
+    let rhs =
+        Tensor::from_vec_col_major(vec![4], vec![1.0, f32::NAN, 2.0, f32::NEG_INFINITY]).unwrap();
     for (first, second) in [(&lhs, &rhs), (&rhs, &lhs)] {
         let output = executor
             .run_compiled_with_inputs(&max_program, &[first, second])
