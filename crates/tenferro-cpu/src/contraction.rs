@@ -202,6 +202,14 @@ enum Placement {
     /// would have a budget of one and never dispatch, so the pool bought
     /// nothing but a retained worker.
     Serial,
+    /// A one-worker pool kept for its explicit CPU-set pinning and restricted
+    /// topology (for example a single-CPU NUMA node from
+    /// [`CpuEngine::per_numa_node`](crate::CpuEngine::per_numa_node)): its
+    /// budget is one (`has_team() == false`), and its tokens are minted from
+    /// the pool so inline entries pin to the node's CPU and
+    /// [`CpuEngine::topology`](crate::CpuEngine::topology) exposes the node's
+    /// restricted topology.
+    PinnedSerial(Box<threadteam::Pool>),
     /// A pool of two or more workers, moved into a [`threadteam::Team`]: the
     /// members stay reserved for the engine's lifetime, so every parallel
     /// region (the strided kernels, tcontract batches, faer's `Par::Team`) is a
@@ -271,6 +279,27 @@ impl ExecutionResources {
         }
     }
 
+    /// Take over a pool built with explicit CPU pinning (such as a per-NUMA-node
+    /// pool), retaining a one-worker pool so its CPU-set pinning and restricted
+    /// topology are preserved instead of dropping to unpinned serial execution.
+    pub(crate) fn new_pinned(pool: threadteam::Pool) -> Self {
+        let costs = pool.dispatch_costs();
+        let placement = if pool.width().get() > 1 {
+            Self::reserve_team(pool)
+        } else {
+            Placement::PinnedSerial(Box::new(pool))
+        };
+        Self {
+            costs,
+            placement,
+            workspace: ArenaProvider::new(),
+            nary: ContractionWorkspaces::default(),
+            read_stagings: AtomicU64::new(0),
+            #[cfg(feature = "ledger")]
+            ledger_roots: std::sync::Mutex::new(Vec::new()),
+        }
+    }
+
     /// Reserve every member of `pool` for the engine. A pool's default
     /// acquisition timeout is 2 ms, so a reservation made right after the
     /// workers were started, or on a busy host, can be refused. A refusal hands
@@ -322,7 +351,7 @@ impl ExecutionResources {
     /// Number of participants of the engine's team (its pool width), or one.
     pub(crate) fn thread_budget(&self) -> std::num::NonZeroUsize {
         match &self.placement {
-            Placement::Serial => std::num::NonZeroUsize::MIN,
+            Placement::Serial | Placement::PinnedSerial(_) => std::num::NonZeroUsize::MIN,
             Placement::Team(team) => team.size(),
         }
     }
@@ -336,6 +365,14 @@ impl ExecutionResources {
     /// Whether the engine holds a reserved team.
     pub(crate) fn has_team(&self) -> bool {
         matches!(self.placement, Placement::Team(_))
+    }
+    /// The topology of the engine's owned pool, or `None` when no pool is held.
+    pub(crate) fn topology(&self) -> Option<&threadteam::Topology> {
+        match &self.placement {
+            Placement::Serial => None,
+            Placement::PinnedSerial(pool) => Some(pool.topology()),
+            Placement::Team(team) => Some(team.pool().topology()),
+        }
     }
 
     /// Mint the one provider bundle of an operation: exclusive access to the
@@ -432,6 +469,13 @@ fn mint_exec<'a>(
 ) -> Exec<'a> {
     let exec = match placement {
         Placement::Serial => Exec::serial_with_workspace(workspace),
+        Placement::PinnedSerial(pool) => {
+            let token = match threadteam::Exec::new(pool, 1) {
+                Ok(token) => token,
+                Err(_) => unreachable!("1 is a non-zero execution budget"),
+            };
+            Exec::from_token(token, Some(workspace), cpueinsum::BatchPolicy::default())
+        }
         Placement::Team(team) => {
             let token = team.exec_mut(team.size().get());
             Exec::from_token(token, Some(workspace), cpueinsum::BatchPolicy::default())

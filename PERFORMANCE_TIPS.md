@@ -613,6 +613,49 @@ thread count, nothing across thread counts — is owned by `docs/spec/reproducib
   small operations, and one activation on large ones; a test binary of its own
   asserts `ledger::global_pool_unstarted()`.
 
+### NUMA Recipe
+
+tenferro's default deployment on a multi-node host keeps each engine's team
+inside one NUMA node (deployment A; teams inside one node measured 1.4–2.1×
+faster than teams spread across nodes on a 4-node Xeon in
+`threadteam-rs#101`). Choose one of three routes depending on whether work is
+partitioned inside one process, across MPI ranks, or inside a single cross-node
+team:
+
+1. **In-process, one engine per NUMA node (default route A):** call
+   `CpuEngine::per_numa_node(PerNumaNodeOptions::default())`, which returns
+   `Result<Vec<(NodeKey, CpuEngine)>, PerNumaNodeError>` (`NodeKey` is
+   `threadteam::NodeKey`, re-exported from `tenferro_cpu::threadteam` and at
+   `tenferro_cpu::NodeKey`).
+   - Each node's pool is built from `threadteam::Topology::nodes()` and pinned
+     strictly to that node's CPUs via `PoolBuilder::cpus` with
+     `ProcBind::Close` — never use `ProcBind::Spread` across nodes for per-node
+     engines. Engine widths may differ across nodes (for example under a
+     partial `taskset`/cpuset mask or asymmetric nodes).
+   - Any CPU in the allowed set that no node in the topology claims fails the
+     entire call with the named variant `PerNumaNodeError::UnclassifiedCpus`
+     instead of silently dropping CPUs.
+   - Work distribution across the returned engines stays the caller's job;
+     `per_numa_node` only constructs the engines.
+   - `BufferPool` stays engine-owned and unchanged (v1): under deployment A its
+     reuse never leaves the node. `per_numa_node` leaves each engine's
+     `BufferPool` and contraction workspaces empty at construction — drive each
+     `(NodeKey, CpuEngine)` from its own thread/team so that its `BufferPool`
+     and working buffers are created and first-touched by that engine's own
+     team on its NUMA node, not pre-allocated and first-touched on the main
+     thread.
+2. **Per-rank, one process per NUMA node (MPI / multi-process route A):** run
+   one process (or one `tenferro-mpi` rank) per NUMA node bound with
+   `numactl --cpunodebind=N --membind=N <program>`. Inside each rank, a single
+   `CpuEngine::new(Pool::builder().build()?)` — or
+   `CpuEngine::per_numa_node(PerNumaNodeOptions::default())`, which yields one
+   engine for node `N` — inherits the rank's CPU and local-memory binding.
+3. **Cross-node team (route B):** when one computation intentionally runs on a
+   single `CpuEngine` whose team spans multiple NUMA nodes, launch with
+   `numactl --interleave=all <program>` so large shared tensors and operands
+   spread their pages across all nodes rather than concentrating memory traffic
+   on the allocating thread's home node.
+
 Audit hints:
 
 - Detect: a hidden or global pool, a direct `rayon` dependency or `par_iter`, a
