@@ -29,6 +29,7 @@ host	tenferro-xla::integration	pjrt_env::pjrt_plugin_reports_dynamic_load_errors
 host	tenferro-xla::integration	pjrt_env::plugin_path_from_env_accepts_gpu_specific_env_var
 host	tenferro-xla::integration	pjrt_env::plugin_path_from_env_requires_explicit_env_var
 host	tenferro-xla::integration	pjrt_env::xla_executor_from_env_loads_only_through_configured_path
+gpu	tenferro-xla::integration	pjrt_execution::pjrt_executes_maximum_and_stable_softmax_nan_cases_when_configured
 gpu	tenferro-xla::integration	pjrt_execution::pjrt_executes_nary_einsum_from_rust_when_configured
 gpu	tenferro-xla::integration	pjrt_execution::pjrt_executes_nary_einsum_plus_elementwise_from_rust_when_configured
 gpu	tenferro-xla::integration	pjrt_execution::pjrt_executes_phase_one_elementwise_from_rust_when_configured

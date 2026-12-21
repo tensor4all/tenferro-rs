@@ -262,7 +262,7 @@ fn lowers_multi_output_program_and_special_scalar_constants() {
         "func.func @main(%arg0: tensor<2xf64>) -> (tensor<2xf64>, tensor<2xf64>, tensor<2xf64>)"
     ));
     assert!(text.contains("stablehlo.constant dense<0x7ff8000000000000> : tensor<f64>"));
-    assert!(text.contains("stablehlo.constant dense<-0x7ff0000000000000> : tensor<f64>"));
+    assert!(text.contains("stablehlo.constant dense<0xfff0000000000000> : tensor<f64>"));
     assert!(text.contains("stablehlo.constant dense<0x7ff0000000000000> : tensor<f64>"));
     assert_eq!(text.matches("stablehlo.multiply").count(), 3);
     assert!(text.contains("return %"));
@@ -320,7 +320,7 @@ fn lowers_sub_maximum_and_reduce_max_as_standard_ops() {
     // StableHLO `maximum` is IEEE-754 maximum and propagates NaN.
     assert!(!text.contains("stablehlo.compare"));
     assert!(!text.contains("stablehlo.select"));
-    assert!(text.contains("stablehlo.constant dense<-0x7ff0000000000000> : tensor<f64>"));
+    assert!(text.contains("stablehlo.constant dense<0xfff0000000000000> : tensor<f64>"));
     assert!(text.contains("applies stablehlo.maximum across dimensions = [0]"));
     assert!(text.contains(": (tensor<2x3xf64>, tensor<f64>) -> tensor<3xf64>"));
 }
@@ -336,7 +336,7 @@ fn lowers_f32_reduce_max_with_f32_negative_infinity_identity() {
     let module = lower_to_stablehlo(program.program()).unwrap();
     let text = module.as_str();
 
-    assert!(text.contains("stablehlo.constant dense<-0x7f800000> : tensor<f32>"));
+    assert!(text.contains("stablehlo.constant dense<0xff800000> : tensor<f32>"));
     assert!(text.contains("applies stablehlo.maximum across dimensions = [0]"));
     assert!(text.contains(": (tensor<2x3xf32>, tensor<f32>) -> tensor<3xf32>"));
 }
@@ -358,7 +358,7 @@ fn lowers_stable_softmax_through_standard_ops() {
     assert!(text.contains("stablehlo.subtract"));
     assert!(text.contains("stablehlo.exponential"));
     assert!(text.contains("stablehlo.divide"));
-    assert!(text.contains("stablehlo.constant dense<-0x7ff0000000000000> : tensor<f64>"));
+    assert!(text.contains("stablehlo.constant dense<0xfff0000000000000> : tensor<f64>"));
     assert!(text.contains(&format!(
         "stablehlo.constant dense<{:.8e}> : tensor<f64>",
         f64::MIN

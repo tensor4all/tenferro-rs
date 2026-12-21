@@ -1146,7 +1146,8 @@ fn format_float(value: f64) -> String {
     } else if value.is_nan() {
         "0x7ff8000000000000".to_string()
     } else if value.is_sign_negative() {
-        "-0x7ff0000000000000".to_string()
+        // MLIR hex float literals encode the sign bit and reject a leading minus.
+        "0xfff0000000000000".to_string()
     } else {
         "0x7ff0000000000000".to_string()
     }
@@ -1158,7 +1159,7 @@ fn format_f32(value: f32) -> String {
     } else if value.is_nan() {
         format!("0x{:08x}", value.to_bits())
     } else if value.is_sign_negative() {
-        "-0x7f800000".to_string()
+        "0xff800000".to_string()
     } else {
         "0x7f800000".to_string()
     }
@@ -1170,7 +1171,7 @@ fn format_f64(value: f64) -> String {
     } else if value.is_nan() {
         format!("0x{:016x}", value.to_bits())
     } else if value.is_sign_negative() {
-        "-0x7ff0000000000000".to_string()
+        "0xfff0000000000000".to_string()
     } else {
         "0x7ff0000000000000".to_string()
     }
