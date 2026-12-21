@@ -269,8 +269,7 @@ tenferro-rs is a good fit when:
 tenferro-rs builds on the tensor4all numerical crates described above, on
 [`faer`](https://github.com/sarah-quinones/faer-rs) for dense linear algebra
 (through tensor4all's fork, colmat, formerly published as `t4a-faer`), on
-native CUDA and Metal backends for GPU kernels, on [`omeco`](https://crates.io/crates/omeco) for contraction
-ordering, and on
+native CUDA and Metal backends for GPU kernels, and on
 [`num-traits`](https://github.com/rust-num/num-traits) /
 [`num-complex`](https://github.com/rust-num/num-complex) for generic
 numerics.
@@ -480,12 +479,9 @@ integrate with and contribute back to them.
   Apple's Metal framework at run time.
 - **CPU / numerics.** Dense CPU linear algebra builds on
   [`faer`](https://github.com/sarah-quinones/faer-rs) through tensor4all's
-  fork [colmat](https://github.com/tensor4all/colmat-rs), CPU FFTs on RustFFT and RealFFT, with numeric
+  fork [colmat](https://github.com/tensor4all/colmat-rs), with numeric
   foundations from [`num-traits`](https://github.com/rust-num/num-traits) and
   [`num-complex`](https://github.com/rust-num/num-complex).
-- **Contraction ordering.** Einsum contraction-order optimization uses
-  [`omeco`](https://crates.io/crates/omeco), carrying over ideas from the
-  Julia tensor-network ecosystem.
 - **Design heritage.** Operation semantics and AD rules living outside an
   all-in-one tensor type follow the Julia numerical-computing community
   (ChainRules, OMEinsum). Autodiff is implemented by `tenferro-ad` and

@@ -1,8 +1,8 @@
 # Only `threadteam` starts tasks on a thread pool. Every tenferro crate reaches
 # parallelism through `threadteam::Exec` (re-exported by `tenferro-cpu`), so a
 # direct `rayon` dependency (normal, dev or build) is rejected. The exceptions
-# are the vendor crates of colmat and third-party crates (the einsum path
-# optimizer `omeco`, `criterion`) that bring rayon in themselves; they are listed
+# are the vendor crates of colmat and third-party crates (`criterion`) that
+# bring rayon in themselves; they are listed
 # as wrappers below. `spindle` is reachable only through colmat, the one faer
 # identity of the stack (its scheduling is decided in tensor4all/faer#59).
 [graph]
@@ -22,7 +22,6 @@ deny = [
         "t4a-gemm-common",
         "t4a-private-gemm-x86",
         # Third-party crates that bring rayon in themselves.
-        "omeco",
         "criterion",
     ] },
     { crate = "rayon-core", wrappers = ["rayon"] },
