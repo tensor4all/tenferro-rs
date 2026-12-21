@@ -96,6 +96,14 @@ pub struct ProbeRecord {
 
 #[derive(Debug, Clone, Deserialize)]
 #[allow(dead_code)]
+pub struct CoverageMetadata {
+    pub profile: String,
+    pub min_cond_2: f64,
+    pub max_cond_2: f64,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[allow(dead_code)]
 pub struct CaseRecord {
     pub case_id: String,
     pub op: String,
@@ -109,6 +117,8 @@ pub struct CaseRecord {
     pub op_kwargs: BTreeMap<String, Value>,
     pub observable: Observable,
     pub comparison: Comparison,
+    #[serde(default)]
+    pub coverage: Option<CoverageMetadata>,
     pub probes: Vec<ProbeRecord>,
 }
 
@@ -153,6 +163,22 @@ impl CaseRecord {
 
         for probe in &self.probes {
             probe.validate()?;
+        }
+
+        if let Some(coverage) = &self.coverage {
+            if coverage.profile.trim().is_empty() {
+                return Err(format!("case {} has empty coverage profile", self.case_id));
+            }
+            if !coverage.min_cond_2.is_finite()
+                || !coverage.max_cond_2.is_finite()
+                || coverage.min_cond_2 <= 0.0
+                || coverage.min_cond_2 > coverage.max_cond_2
+            {
+                return Err(format!(
+                    "case {} has invalid coverage conditioning bounds [{}, {}]",
+                    self.case_id, coverage.min_cond_2, coverage.max_cond_2
+                ));
+            }
         }
 
         Ok(self)

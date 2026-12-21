@@ -142,20 +142,185 @@ fn expected_replay_counts() -> ExpectedReplayCounts {
     counts
 }
 
+#[derive(Clone, Copy, Debug)]
+struct RequiredSolveAxisProfile {
+    profile: &'static str,
+    n: usize,
+    batch: &'static [usize],
+    min_cond_2_gate: f64,
+    max_cond_2_gate: f64,
+}
+
+const REQUIRED_SOLVE_AXIS_OPS: [&str; 2] = ["solve", "solve_triangular"];
+const REQUIRED_SOLVE_AXIS_RHS_COLS: usize = 3;
+const REQUIRED_SOLVE_AXIS_PROFILES: [RequiredSolveAxisProfile; 4] = [
+    RequiredSolveAxisProfile {
+        profile: "n33_b2",
+        n: 33,
+        batch: &[2],
+        min_cond_2_gate: 1.0,
+        max_cond_2_gate: 10.0,
+    },
+    RequiredSolveAxisProfile {
+        profile: "n100",
+        n: 100,
+        batch: &[],
+        min_cond_2_gate: 1.0,
+        max_cond_2_gate: 10.0,
+    },
+    RequiredSolveAxisProfile {
+        profile: "n10_k1e3",
+        n: 10,
+        batch: &[],
+        min_cond_2_gate: 5e2,
+        max_cond_2_gate: 2e3,
+    },
+    RequiredSolveAxisProfile {
+        profile: "n10_k1e6",
+        n: 10,
+        batch: &[],
+        min_cond_2_gate: 1e6,
+        max_cond_2_gate: 4e6,
+    },
+];
+
+fn validate_solve_axis_coverage(records: &[db::CaseRecord]) -> Result<(), String> {
+    let by_id: BTreeMap<&str, &db::CaseRecord> = records
+        .iter()
+        .map(|record| (record.case_id.as_str(), record))
+        .collect();
+
+    for op in REQUIRED_SOLVE_AXIS_OPS {
+        for spec in REQUIRED_SOLVE_AXIS_PROFILES {
+            let case_id = format!("{op}_f64_identity_axis_{}", spec.profile);
+            let record = by_id
+                .get(case_id.as_str())
+                .copied()
+                .ok_or_else(|| format!("missing required solve axis coverage case {case_id}"))?;
+
+            if !matches!(
+                support::classify_record(record),
+                support::RecordSupport::Supported(_)
+            ) {
+                return Err(format!(
+                    "required solve axis coverage case {case_id} is not classified as Supported"
+                ));
+            }
+            if record.dtype != "float64" || record.family != "identity" {
+                return Err(format!(
+                    "required solve axis coverage case {case_id} has unexpected dtype/family {}/{}",
+                    record.dtype, record.family
+                ));
+            }
+            if record.probes.is_empty()
+                || record
+                    .probes
+                    .iter()
+                    .any(|probe| probe.pytorch_ref.hvp.is_none() || probe.fd_ref.hvp.is_none())
+            {
+                return Err(format!(
+                    "required solve axis coverage case {case_id} must carry complete HVP payloads"
+                ));
+            }
+
+            let a = record
+                .inputs
+                .get("a")
+                .ok_or_else(|| format!("{case_id}: missing input 'a'"))?;
+            if a.shape.len() < 2 {
+                return Err(format!(
+                    "{case_id}: matrix 'a' must have rank >= 2, got {:?}",
+                    a.shape
+                ));
+            }
+            let rank = a.shape.len();
+            let core = (a.shape[rank - 2], a.shape[rank - 1]);
+            let batch = &a.shape[..rank - 2];
+            if core != (spec.n, spec.n) {
+                return Err(format!(
+                    "{case_id}: expected matrix core {}x{}, got {}x{}",
+                    spec.n, spec.n, core.0, core.1
+                ));
+            }
+            if batch != spec.batch {
+                return Err(format!(
+                    "{case_id}: expected batch {:?}, got {:?}",
+                    spec.batch, batch
+                ));
+            }
+
+            let b = record
+                .inputs
+                .get("b")
+                .ok_or_else(|| format!("{case_id}: missing input 'b'"))?;
+            let mut expected_b_shape = spec.batch.to_vec();
+            expected_b_shape.push(spec.n);
+            expected_b_shape.push(REQUIRED_SOLVE_AXIS_RHS_COLS);
+            if b.shape != expected_b_shape {
+                return Err(format!(
+                    "{case_id}: expected RHS shape {:?}, got {:?}",
+                    expected_b_shape, b.shape
+                ));
+            }
+
+            let coverage = record
+                .coverage
+                .as_ref()
+                .ok_or_else(|| format!("{case_id}: missing typed coverage metadata"))?;
+            if coverage.profile != spec.profile {
+                return Err(format!(
+                    "{case_id}: expected coverage profile {}, got {}",
+                    spec.profile, coverage.profile
+                ));
+            }
+            if !coverage.min_cond_2.is_finite()
+                || !coverage.max_cond_2.is_finite()
+                || coverage.min_cond_2 > coverage.max_cond_2
+                || coverage.min_cond_2 < spec.min_cond_2_gate
+                || coverage.max_cond_2 > spec.max_cond_2_gate
+            {
+                return Err(format!(
+                    "{case_id}: recorded cond2 [{:.6e}, {:.6e}] outside declared band [{:.6e}, {:.6e}]",
+                    coverage.min_cond_2,
+                    coverage.max_cond_2,
+                    spec.min_cond_2_gate,
+                    spec.max_cond_2_gate
+                ));
+            }
+        }
+    }
+
+    Ok(())
+}
+
+fn load_solve_axis_records() -> Vec<db::CaseRecord> {
+    let root = db::default_oracle_db_root().expect("vendored tensor-ad-oracles root not found");
+    let mut records = Vec::new();
+    for op in REQUIRED_SOLVE_AXIS_OPS {
+        let path = root.join("cases").join(op).join("identity.jsonl");
+        for record in db::load_case_records(&path).expect("solve family should parse") {
+            if record.coverage.is_some() {
+                records.push(record);
+            }
+        }
+    }
+    records
+}
+
 #[test]
 fn oracle_support_snapshot_counts() {
     let counts = expected_replay_counts();
     if env::var("DUMP_ORACLE_SUPPORT_MARKDOWN").is_ok() {
         dump_oracle_support_markdown(&counts);
     }
-    assert_eq!(counts.total_records, 9645);
-    assert_eq!(counts.supported_records, 2150);
+    assert_eq!(counts.total_records, 9653);
+    assert_eq!(counts.supported_records, 2158);
     assert_eq!(counts.unsupported_records, 7493);
-    if counts.supported_hvp_records != 1339 {
+    if counts.supported_hvp_records != 1347 {
         eprintln!("supported_by_key = {:#?}", counts.supported_by_key);
         eprintln!("supported_hvp_by_key = {:#?}", counts.supported_hvp_by_key);
     }
-    assert_eq!(counts.supported_hvp_records, 1339);
+    assert_eq!(counts.supported_hvp_records, 1347);
     assert_eq!(
         counts.expected_error_case_ids,
         [
@@ -163,6 +328,87 @@ fn oracle_support_snapshot_counts() {
             "svd_c128_gauge_ill_defined_001".to_string(),
         ]
     );
+    let solve_axis_records = load_solve_axis_records();
+    validate_solve_axis_coverage(&solve_axis_records)
+        .expect("solve size/conditioning coverage snapshot should pass");
+}
+
+#[test]
+fn oracle_solve_axis_coverage_rejects_missing_truncated_and_out_of_band_records() {
+    let baseline = load_solve_axis_records();
+    assert_eq!(baseline.len(), 8);
+    validate_solve_axis_coverage(&baseline).expect("baseline axis records should validate");
+
+    let mut missing = baseline.clone();
+    missing.retain(|record| record.case_id != "solve_f64_identity_axis_n100");
+    assert!(validate_solve_axis_coverage(&missing)
+        .unwrap_err()
+        .contains("missing required solve axis coverage case"));
+
+    let mut truncated_core = baseline.clone();
+    let n100 = truncated_core
+        .iter_mut()
+        .find(|record| record.case_id == "solve_f64_identity_axis_n100")
+        .unwrap();
+    n100.inputs.get_mut("a").unwrap().shape = vec![10, 10];
+    assert!(validate_solve_axis_coverage(&truncated_core)
+        .unwrap_err()
+        .contains("expected matrix core 100x100"));
+
+    let mut truncated_batch = baseline.clone();
+    let b2 = truncated_batch
+        .iter_mut()
+        .find(|record| record.case_id == "solve_triangular_f64_identity_axis_n33_b2")
+        .unwrap();
+    b2.inputs.get_mut("a").unwrap().shape = vec![1, 33, 33];
+    assert!(validate_solve_axis_coverage(&truncated_batch)
+        .unwrap_err()
+        .contains("expected batch [2]"));
+
+    let mut missing_hvp = baseline.clone();
+    let k1e3 = missing_hvp
+        .iter_mut()
+        .find(|record| record.case_id == "solve_f64_identity_axis_n10_k1e3")
+        .unwrap();
+    k1e3.probes[0].pytorch_ref.hvp = None;
+    assert!(validate_solve_axis_coverage(&missing_hvp)
+        .unwrap_err()
+        .contains("complete HVP payloads"));
+
+    let mut out_of_band = baseline.clone();
+    let k1e6 = out_of_band
+        .iter_mut()
+        .find(|record| record.case_id == "solve_f64_identity_axis_n10_k1e6")
+        .unwrap();
+    k1e6.coverage.as_mut().unwrap().max_cond_2 = 5e6;
+    assert!(validate_solve_axis_coverage(&out_of_band)
+        .unwrap_err()
+        .contains("outside declared band"));
+}
+
+#[test]
+fn oracle_tagged_case_failure_diagnostics_include_profile_size_and_conditioning() {
+    let records = load_solve_axis_records();
+    let batched = records
+        .iter()
+        .find(|record| record.case_id == "solve_f64_identity_axis_n33_b2")
+        .expect("n33_b2 record should exist");
+    let formatted_batched = replay::format_case_error(batched, "probe p0 JVP failed");
+    assert!(formatted_batched.contains("solve_f64_identity_axis_n33_b2"));
+    assert!(formatted_batched.contains("profile=n33_b2"));
+    assert!(formatted_batched.contains("matrix=33x33"));
+    assert!(formatted_batched.contains("batch=[2]"));
+    assert!(formatted_batched.contains("cond2=["));
+
+    let high_cond = records
+        .iter()
+        .find(|record| record.case_id == "solve_f64_identity_axis_n10_k1e6")
+        .expect("n10_k1e6 record should exist");
+    let formatted_high = replay::format_case_error(high_cond, "probe p0 HVP failed");
+    assert!(formatted_high.contains("profile=n10_k1e6"));
+    assert!(formatted_high.contains("matrix=10x10"));
+    assert!(formatted_high.contains("batch=[]"));
+    assert!(formatted_high.contains("cond2=["));
 }
 
 fn dump_oracle_support_markdown(counts: &ExpectedReplayCounts) {
@@ -210,6 +456,16 @@ fn oracle_db_every_record_is_classified() {
 fn oracle_replays_solve_jvp_vjp_hvp() {
     replay::replay_case_id("solve", "identity", "solve_f64_identity_001")
         .expect("solve oracle replay should pass");
+}
+
+#[test]
+fn oracle_replays_solve_axis_coverage_cases() {
+    let records = load_solve_axis_records();
+    assert_eq!(records.len(), 8);
+    for record in &records {
+        replay::replay_case_with_tolerance(record, 1e-11, 1e-13)
+            .unwrap_or_else(|error| panic!("solve axis coverage replay failed: {error}"));
+    }
 }
 
 #[test]

@@ -55,6 +55,7 @@ pub struct ReplayRunSummary {
 #[derive(Clone, Copy)]
 struct ReplayConfig {
     include_hvp: bool,
+    tolerance_override: Option<(f64, f64)>,
 }
 
 #[derive(Clone)]
@@ -77,12 +78,23 @@ enum ReplayTaskOutcome {
 
 impl ReplayConfig {
     fn all_derivatives() -> Self {
-        Self { include_hvp: true }
+        Self {
+            include_hvp: true,
+            tolerance_override: None,
+        }
+    }
+
+    fn all_derivatives_with_tolerance(rtol: f64, atol: f64) -> Self {
+        Self {
+            include_hvp: true,
+            tolerance_override: Some((rtol, atol)),
+        }
     }
 
     fn from_env() -> Self {
         Self {
             include_hvp: !env_flag("ORACLE_REPLAY_SKIP_HVP"),
+            tolerance_override: None,
         }
     }
 }
@@ -170,6 +182,44 @@ fn write_report_from_env() -> Result<(), String> {
     std::fs::write(&path, text).map_err(|err| format!("write {path}: {err}"))
 }
 
+pub(super) fn coverage_diagnostics(case: &CaseRecord) -> Option<String> {
+    let coverage = case.coverage.as_ref()?;
+    let shape_desc = match case.inputs.get("a") {
+        Some(a) if a.shape.len() >= 2 => {
+            let rank = a.shape.len();
+            let rows = a.shape[rank - 2];
+            let cols = a.shape[rank - 1];
+            let batch = &a.shape[..rank - 2];
+            format!("matrix={rows}x{cols}, batch={batch:?}")
+        }
+        Some(a) => format!("shape={:?}", a.shape),
+        None => "matrix=missing".to_string(),
+    };
+    Some(format!(
+        "profile={}, {shape_desc}, cond2=[{:.6e}, {:.6e}]",
+        coverage.profile, coverage.min_cond_2, coverage.max_cond_2
+    ))
+}
+
+pub(super) fn format_case_error(case: &CaseRecord, err: &str) -> String {
+    match coverage_diagnostics(case) {
+        Some(diag) => format!("{} [{diag}]: {err}", case.case_id),
+        None => format!("{}: {err}", case.case_id),
+    }
+}
+
+pub(super) fn replay_case_with_tolerance(
+    case: &CaseRecord,
+    rtol: f64,
+    atol: f64,
+) -> Result<(), String> {
+    replay_case_with_config(
+        case,
+        ReplayConfig::all_derivatives_with_tolerance(rtol, atol),
+    )
+    .map_err(|err| format_case_error(case, &err))
+}
+
 pub(super) fn replay_case_id(op: &str, family: &str, case_id: &str) -> Result<(), String> {
     let root = db::default_oracle_db_root().ok_or_else(|| {
         "vendored tensor-ad-oracles root not found; set TENSOR_AD_ORACLES_ROOT".to_string()
@@ -177,6 +227,7 @@ pub(super) fn replay_case_id(op: &str, family: &str, case_id: &str) -> Result<()
     let path = root.join("cases").join(op).join(format!("{family}.jsonl"));
     let record = load_case_id(&path, case_id)?;
     replay_case_with_config(&record, ReplayConfig::all_derivatives())
+        .map_err(|err| format_case_error(&record, &err))
 }
 
 pub(super) fn replay_expected_error_case_id(
@@ -345,9 +396,10 @@ impl ReplayTask {
         match self.kind {
             ReplayTaskKind::Supported => {
                 CASE_ERRORS.with(|errors| errors.set([f64::NAN; 3]));
-                let outcome = replay_case_with_config(&self.record, config);
+                let outcome = replay_case_with_config(&self.record, config)
+                    .map_err(|err| format_case_error(&self.record, &err));
                 record_report_entry(&self.record, &outcome, CASE_ERRORS.with(Cell::get));
-                outcome.map_err(|err| format!("{}: {err}", self.record.case_id))?;
+                outcome?;
                 Ok(ReplayTaskOutcome::Supported)
             }
             ReplayTaskKind::ExpectedError => {
@@ -437,13 +489,14 @@ fn replay_case_with_config(case: &CaseRecord, config: ReplayConfig) -> Result<()
         .map_err(|err| format!("probe {} build JVP: {err}", probe.probe_id))?;
         let jvp_results = eval_named_tensors(&runtime, &jvp_outputs)
             .map_err(|err| format!("probe {} eval JVP: {err}", probe.probe_id))?;
-        compare_named_results(
+        compare_named_results_with_tolerance(
             case,
             DerivativeKind::Jvp,
             &jvp_results,
             &jvp_outputs,
             &probe.pytorch_ref.jvp,
             &probe.probe_id,
+            config.tolerance_override,
         )?;
 
         let scalar = cotangent_scalar(case, &outputs, &cotangents, &probe.probe_id)
@@ -458,13 +511,14 @@ fn replay_case_with_config(case: &CaseRecord, config: ReplayConfig) -> Result<()
         .map_err(|err| format!("probe {} build VJP: {err}", probe.probe_id))?;
         let vjp_results = eval_named_tensors(&runtime, &vjp_outputs)
             .map_err(|err| format!("probe {} eval VJP: {err}", probe.probe_id))?;
-        compare_named_results(
+        compare_named_results_with_tolerance(
             case,
             DerivativeKind::Vjp,
             &vjp_results,
             &vjp_outputs,
             &probe.pytorch_ref.vjp,
             &probe.probe_id,
+            config.tolerance_override,
         )?;
 
         if config.include_hvp {
@@ -482,13 +536,14 @@ fn replay_case_with_config(case: &CaseRecord, config: ReplayConfig) -> Result<()
             .map_err(|err| format!("probe {} build HVP: {err}", probe.probe_id))?;
             let hvp_results = eval_named_tensors(&runtime, &hvp_outputs)
                 .map_err(|err| format!("probe {} eval HVP: {err}", probe.probe_id))?;
-            compare_named_results(
+            compare_named_results_with_tolerance(
                 case,
                 DerivativeKind::Hvp,
                 &hvp_results,
                 &hvp_outputs,
                 expected_hvp,
                 &probe.probe_id,
+                config.tolerance_override,
             )?;
         }
     }
@@ -1375,6 +1430,7 @@ fn eval_named_tensors(runtime: &Runtime, outputs: &[NamedTensor]) -> Result<Vec<
     run_compiled_cpu(runtime, &program, &[]).map_err(to_string)
 }
 
+#[cfg(test)]
 fn compare_named_results(
     case: &CaseRecord,
     derivative: DerivativeKind,
@@ -1383,8 +1439,25 @@ fn compare_named_results(
     expected: &BTreeMap<String, DbTensor>,
     probe_id: &str,
 ) -> Result<(), String> {
+    compare_named_results_with_tolerance(
+        case, derivative, actual, outputs, expected, probe_id, None,
+    )
+}
+
+fn compare_named_results_with_tolerance(
+    case: &CaseRecord,
+    derivative: DerivativeKind,
+    actual: &[Tensor],
+    outputs: &[NamedTensor],
+    expected: &BTreeMap<String, DbTensor>,
+    probe_id: &str,
+    tolerance_override: Option<(f64, f64)>,
+) -> Result<(), String> {
     let context = format!("{}: probe {probe_id} {derivative:?}", case.case_id);
-    let (rtol, atol) = support::replay_tolerance(case, matches!(derivative, DerivativeKind::Hvp))?;
+    let (rtol, atol) = match tolerance_override {
+        Some(tol) => tol,
+        None => support::replay_tolerance(case, matches!(derivative, DerivativeKind::Hvp))?,
+    };
     let actual_names = outputs
         .iter()
         .map(|output| output.name.as_str())
