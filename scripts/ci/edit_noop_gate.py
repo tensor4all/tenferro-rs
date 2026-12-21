@@ -79,14 +79,23 @@ def decide(
         key=_started,
         reverse=True,
     )
+    pending_without_jobs: Run | None = None
     for run in ordered:
         jobs = jobs_of(int(run["id"]))
         entry = next((job for job in jobs if job.get("name") == entry_job), None)
         if entry is None or entry.get("conclusion") == "skipped":
+            if not jobs and run.get("status") != "completed":
+                # A queued run (such as another edit waiting on this run's
+                # `-edit` concurrency group) has no jobs yet. Skip it so an
+                # older real run on the same head can decide; only wait on it
+                # if no real run exists on this head at all (tenferro-rs#3292).
+                if pending_without_jobs is None:
+                    pending_without_jobs = run
+                continue
             if entry is None and run.get("status") != "completed":
-                # The run that validates this head has not created its `needs`
-                # jobs yet (`Select validation matrix` has no dependencies, but a
-                # run's job records appear with it). Not a verdict: wait.
+                # The run that validates this head has jobs in flight, but
+                # `Select validation matrix` is not among them yet. Not a
+                # verdict: wait.
                 return PENDING, (
                     f"run {run['id']} on this head has not created its jobs yet"
                 )
@@ -104,6 +113,10 @@ def decide(
         if job.get("conclusion") != "success":
             return FAILURE, f"`{context}` concluded {job.get('conclusion')} in {where}"
         return SUCCESS, f"`{context}` concluded success in {where}"
+    if pending_without_jobs is not None:
+        return PENDING, (
+            f"run {pending_without_jobs['id']} on this head has not created its jobs yet"
+        )
     return PENDING, f"no real (non-edit) run of `{context}` exists on this head yet"
 
 

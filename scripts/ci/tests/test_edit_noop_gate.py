@@ -87,6 +87,57 @@ class EditNoopGateTests(unittest.TestCase):
         state, _ = self.check([run(1, "t1"), run(99, "t9")], {1: real("success")}, current=99)
         self.assertEqual(state, SUCCESS)
 
+    def test_skips_queued_run_with_zero_jobs_when_older_completed_success_exists(self) -> None:
+        # PR #3288 / #3292: a second edit queued behind this run's `-edit`
+        # concurrency group has zero jobs created and cannot start until this
+        # run exits; look past it to the completed real run on the same head.
+        state, reason = self.check(
+            [run(1, "t1"), run(2, "t2", "queued")],
+            {1: real("success"), 2: []},
+        )
+        self.assertEqual(state, SUCCESS, reason)
+        self.assertIn("concluded success in run 1", reason)
+
+    def test_skips_queued_run_with_zero_jobs_and_mirrors_older_failure(self) -> None:
+        state, reason = self.check(
+            [run(1, "t1"), run(2, "t2", "queued")],
+            {1: real("failure"), 2: []},
+        )
+        self.assertEqual(state, FAILURE, reason)
+        self.assertIn("concluded failure in run 1", reason)
+
+    def test_queued_run_with_zero_jobs_and_no_completed_real_run_is_pending(self) -> None:
+        state, reason = self.check(
+            [run(1, "t1"), run(2, "t2", "queued")],
+            {1: EDIT, 2: []},
+        )
+        self.assertEqual(state, PENDING, reason)
+        self.assertIn("run 2 on this head has not created its jobs yet", reason)
+
+    def test_newest_in_progress_run_with_jobs_stays_pending_over_older_success(self) -> None:
+        # Regression guard: do not skip a newer run that already has jobs in
+        # progress to accept an older completed run.
+        state, reason = self.check(
+            [run(1, "t1"), run(2, "t2", "in_progress")],
+            {1: real("success"), 2: real(None, status="in_progress")},
+        )
+        self.assertEqual(state, PENDING, reason)
+        self.assertIn("still in_progress in run 2", reason)
+
+        state, reason = self.check(
+            [run(1, "t1"), run(2, "t2", "in_progress")],
+            {1: real("success"), 2: [job(ENTRY_JOB, None, status="in_progress")]},
+        )
+        self.assertEqual(state, PENDING, reason)
+        self.assertIn("has no `CI gate (PR workspace tests)` job yet", reason)
+
+        state, reason = self.check(
+            [run(1, "t1"), run(2, "t2", "in_progress")],
+            {1: real("success"), 2: [job("other-job", None, status="in_progress")]},
+        )
+        self.assertEqual(state, PENDING, reason)
+        self.assertIn("run 2 on this head has not created its jobs yet", reason)
+
 
 class WaitForVerdictTests(unittest.TestCase):
     def loop(self, verdicts, *, wait_seconds: float = 600, poll_seconds: float = 20):
