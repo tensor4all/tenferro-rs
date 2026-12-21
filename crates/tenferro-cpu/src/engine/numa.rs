@@ -521,14 +521,12 @@ enum AffinityMask {
     Unsupported,
 }
 
-#[cfg(target_os = "linux")]
 fn calling_thread_mask() -> AffinityMask {
-    read_thread_affinity_cpus().map_or(AffinityMask::Unreadable, AffinityMask::Known)
-}
-
-#[cfg(not(target_os = "linux"))]
-fn calling_thread_mask() -> AffinityMask {
-    AffinityMask::Unsupported
+    if cfg!(target_os = "linux") {
+        read_thread_affinity_cpus().map_or(AffinityMask::Unreadable, AffinityMask::Known)
+    } else {
+        AffinityMask::Unsupported
+    }
 }
 
 /// Read the calling thread's allowed CPU list from Linux procfs. Returns
@@ -551,7 +549,7 @@ fn read_thread_affinity_cpus() -> Option<Vec<CoreId>> {
     parse_status_cpus_allowed_list(&status)
 }
 
-#[cfg(all(test, not(target_os = "linux")))]
+#[cfg(not(target_os = "linux"))]
 fn read_thread_affinity_cpus() -> Option<Vec<CoreId>> {
     None
 }
