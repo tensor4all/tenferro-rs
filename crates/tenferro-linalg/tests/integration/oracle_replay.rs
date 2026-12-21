@@ -385,6 +385,16 @@ fn oracle_replays_solve_jvp_vjp_hvp() {
 }
 
 #[test]
+fn oracle_replays_solve_axis_coverage_cases() {
+    let records = load_solve_axis_records();
+    assert_eq!(records.len(), 8);
+    for record in &records {
+        replay::replay_case_with_tolerance(record, 1e-11, 1e-13)
+            .unwrap_or_else(|error| panic!("solve axis coverage replay failed: {error}"));
+    }
+}
+
+#[test]
 fn oracle_replays_incremental_householder_qr_families() {
     for family in [
         "factor_qr",

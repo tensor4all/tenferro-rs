@@ -14,6 +14,25 @@ or nightly execution rather than default PR CI.
 - Expected error records: 2
 - Unsupported success records: 7493
 
+## Solve Size And Conditioning Coverage
+
+`solve/identity` and `solve_triangular/identity` each include an additive
+deterministic `float64` cohort of four profiles (`<op>_f64_identity_axis_<profile>`),
+each carrying JVP, VJP, and HVP probes plus typed `coverage` metadata (`profile`,
+`min_cond_2`, `max_cond_2`):
+
+| profile | matrix `a` core | batch | RHS cols | declared κ₂ gate |
+| --- | --- | --- | ---: | --- |
+| `n33_b2` | 33 × 33 | 2 lanes | 3 | ≤ 10 per lane |
+| `n100` | 100 × 100 | unbatched | 3 | ≤ 10 |
+| `n10_k1e3` | 10 × 10 | unbatched | 3 | 5e2–2e3 |
+| `n10_k1e6` | 10 × 10 | unbatched | 3 | 1e6–4e6 |
+
+`oracle_support_snapshot_counts` enforces the presence, HVP payloads, core/batch
+dimensions, and declared κ₂ bands for all eight records, and failure diagnostics
+on tagged records report the profile, matrix size, batch shape, and recorded κ₂
+bounds.
+
 ## Local Replay
 
 The default test target validates the harness and representative cases without

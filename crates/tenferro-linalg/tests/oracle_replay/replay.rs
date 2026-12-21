@@ -191,6 +191,25 @@ pub(super) fn format_case_error(case: &CaseRecord, err: &str) -> String {
     }
 }
 
+pub(super) fn replay_case_with_tolerance(
+    case: &CaseRecord,
+    rtol: f64,
+    atol: f64,
+) -> Result<(), String> {
+    let mut strict = case.clone();
+    let tol = ComparisonTolerance {
+        kind: "allclose".to_string(),
+        rtol,
+        atol,
+    };
+    strict.comparison = db::Comparison::Success {
+        first_order: tol.clone(),
+        second_order: case.comparison.second_order().map(|_| tol),
+    };
+    replay_case_with_config(&strict, ReplayConfig::all_derivatives())
+        .map_err(|err| format_case_error(case, &err))
+}
+
 pub(super) fn replay_case_id(op: &str, family: &str, case_id: &str) -> Result<(), String> {
     let root = db::default_oracle_db_root().ok_or_else(|| {
         "vendored tensor-ad-oracles root not found; set TENSOR_AD_ORACLES_ROOT".to_string()

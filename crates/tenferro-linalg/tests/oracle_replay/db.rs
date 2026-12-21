@@ -174,10 +174,7 @@ impl CaseRecord {
 
         if let Some(coverage) = &self.coverage {
             if coverage.profile.trim().is_empty() {
-                return Err(format!(
-                    "case {} has empty coverage profile",
-                    self.case_id
-                ));
+                return Err(format!("case {} has empty coverage profile", self.case_id));
             }
             if !coverage.min_cond_2.is_finite()
                 || !coverage.max_cond_2.is_finite()
