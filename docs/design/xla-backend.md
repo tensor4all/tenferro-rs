@@ -88,7 +88,7 @@ before PJRT compilation.
 
 Operation-family APIs can still reach this path when they build or expose a
 fixed-shape lowering to supported standard operations. For example,
-fixed-shape N-ary einsum plans that `einsum extension` expands into
+fixed-shape N-ary einsum plans that `tenferro-einsum` expands into
 `dot_general` operations lower like any other standard traced graph.
 
 Phase 2 is reserved for operations that need additional dtype or semantic

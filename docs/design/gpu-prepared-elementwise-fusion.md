@@ -29,7 +29,7 @@ commands, while `segment_exec_program` groups them into one fusable segment
 
 Benchmark census of prepared programs: dense/einsum problems are a single FFI
 extension op (nothing to fuse); `gpu/tensornetwork` is 549 FFI einsum extension
-ops whose `broadcast_multiply` work happens inside einsum extension
+ops whose `broadcast_multiply` work happens inside tenferro-einsum
 (`outer_product`, already one fused command per node); linalg AD
 `grad_sum_qr_jvp` 256 has 25 instructions (1 host / 5 ffi / 19 other) forming 5
 segments that fusion eligibility rejects because the runs contain `ReduceSum`
@@ -268,7 +268,7 @@ benchmark alone cannot show which path submitted what.
 
 ## Non-goals
 
-Adding `ReduceSum`/`Transpose` fusion, einsum extension's internal outer product,
+Adding `ReduceSum`/`Transpose` fusion, tenferro-einsum's internal outer product,
 cubecl per-command overhead, AD optimization, CUDA Graphs, new public API, and a
 general IR framework. The broadcast-multiply pair/triplet paths and the
 single-session strategy must not be deleted or silently slowed down.

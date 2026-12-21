@@ -84,9 +84,9 @@ The release API should make crate ownership obvious.
 | `tenferro-internal-ops` | Internal graph operation and primitive-rule vocabulary, shared shape metadata, support helpers and residual declarations. |
 | `tenferro-runtime` | Backend-agnostic runtime helpers, traced tensor construction, graph compilation and execution, extension registration, and extension cache storage. |
 | `tenferro-ad` | Core semantic AD transforms, eager AD surfaces, eager tensors, AD contexts, traced AD helper traits, and user-facing differentiation APIs. |
-| `einsum extension` | Einsum public API, subscript parsing, contraction planning, concrete/traced/autodiff-eager wrappers, extension runtime, extension-owned caches, and optional AD rule ownership. |
+| `tenferro-einsum` | Einsum public API, subscript parsing, contraction planning, concrete/traced/autodiff-eager wrappers, extension runtime, extension-owned caches, and optional AD rule ownership. |
 | `tenferro-linalg` | Linalg public API, extension payloads, linalg backend hooks, CPU linalg kernels, optional CUDA linalg bridge code, eager/traced wrappers, and optional AD rule ownership. |
-| `FFT extension` | FFT public API, extension runtime registration, concrete/traced wrappers, optional AD rule ownership, and FFT-specific execution behavior. |
+| `tenferro-fft` | FFT public API, extension runtime registration, concrete/traced wrappers, optional AD rule ownership, and FFT-specific execution behavior. |
 
 If an implementation needs a cross-crate bridge, the bridge must be narrower
 than the internal subsystem it exposes. `#[doc(hidden)] pub` is not a substitute
@@ -115,7 +115,7 @@ Release APIs should follow these naming and shape rules.
 
 - There is no root `tenferro` facade crate. Users import direct crates such as
   `tenferro_tensor`, `tenferro_cpu`, `tenferro_runtime`, `tenferro_ad`,
-  `einsum_extension`, `tenferro_linalg`, and `fft_extension`.
+  `tenferro_einsum`, `tenferro_linalg`, and `tenferro_fft`.
 - Standard operation families remain first-class crates, not modules under a
   broad facade.
 - Tensor operation names are public vocabulary and follow the 0.12 call
@@ -138,7 +138,7 @@ Release APIs should follow these naming and shape rules.
 - Multi-output linalg and decomposition ops are methods of the generated
   family traits (`LinalgOps`, `TracedLinalgOps`, `EagerLinalgOps`) and return
   named result structs (`Svd`, `Qr`, `Lu`, ...).
-- Einsum is owned by `einsum extension` through the generated traits: concrete
+- Einsum is owned by `tenferro-einsum` through the generated traits: concrete
   input slices/arrays of any `AsView` use `EinsumOps` (and `TensordotOps`);
   repeated concrete executions use `ConcreteEinsumPlan`; traced graph
   construction uses `TracedEinsumOps` on `TraceContext` (and

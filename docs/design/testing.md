@@ -16,7 +16,7 @@ functional tests.
 
 The primary `einsum` regression gate is the sibling repository:
 
-- `../einsum extension-benchmark`
+- `../tenferro-einsum-benchmark`
 
 This benchmark suite is used to confirm that the protocol split does not
 degrade the established `einsum` lowering path. In particular, the redesign
@@ -27,7 +27,7 @@ must preserve the expected CPU/GPU lowering shape:
   structural/materialization path
 
 `tenferro-tensor` and `tenferro-linalg` may also add crate-local microbenchmarks
-for scalar or linalg-heavy paths, but `../einsum extension-benchmark` remains
+for scalar or linalg-heavy paths, but `../tenferro-einsum-benchmark` remains
 the top-level performance gate for contraction behavior.
 
 ## Unit Tests (per crate)
@@ -52,11 +52,11 @@ the top-level performance gate for contraction behavior.
   - GEMM, reductions, elementwise ops, trace, anti-trace, and structural ops
     are checked on small tensors against hand-computed values.
 
-### einsum extension
+### tenferro-einsum
 
 Test cases are ported from [omeinsum-rs](https://github.com/tensor4all/omeinsum-rs) (`tests/`).
 omeinsum-rs uses integer index labels (`&[0,1], &[1,2] -> &[0,2]`);
-einsum extension uses string subscripts (`"ij,jk->ik"`).
+tenferro-einsum uses string subscripts (`"ij,jk->ik"`).
 The translation is mechanical: same tensor data and expected values, different API calls.
 
 #### Parser
@@ -130,7 +130,7 @@ plus finite-difference verification from `tests/showcase.rs`.
 | 3-tensor chain grad | `test_backward_3tensor_chain` | Full chain rule |
 | Finite-diff verification | `test_einsum_gradient_verification` (showcase.rs) | Central differences |
 
-### the out-of-tree tropical extension
+### tenferro-ext-tropical
 
 Port from `tests/tropical.rs` and tropical-related tests in other files.
 
@@ -272,7 +272,7 @@ product (HVP) across all differentiable operations.
 **Test ownership:**
 
 - Unit tests for each rule live in the crate that owns the rule:
-  - `crates/einsum extension/tests/` — einsum AD tests
+  - `crates/tenferro-einsum/tests/` — einsum AD tests
   - `crates/tenferro-linalg/tests/` — linalg AD tests
   - `crates/tenferro-ad/tests/` — eager/traced AD integration tests
   - `crates/tenferro-internal-ops/src/ad/tests/` — retained context, metadata,
@@ -308,7 +308,7 @@ Notes:
 #### Error path: `ModeNotSupported`
 
 These tests verify the explicit error contract for unsupported AD modes
-(issue #68). They live in `extension/the out-of-tree tropical extension/tests/` and must not depend
+(issue #68). They live in `extension/tenferro-ext-tropical/tests/` and must not depend
 on a full AD tape.
 
 | Test | Expected result |
@@ -385,6 +385,6 @@ Performance benchmarks for einsum, using instances selected from
 
 **Data stored**: metadata only (shapes, format strings, contraction paths) in JSON.
 No tensor data — tensors are generated at benchmark time (zero-filled or random).
-Correctness is verified by unit tests (see einsum extension section above), not here.
+Correctness is verified by unit tests (see tenferro-einsum section above), not here.
 
 The repository contains tenferro-rs benchmark runner code for performance regression testing.

@@ -23,7 +23,7 @@ tenferro-runtime / tenferro-internal-ops
     traced graph, shape inference, AD rules, ExecProgram
         │
         ▼
-einsum extension
+tenferro-einsum
     Subscripts, ContractionTree, build_einsum_fragment, eager_einsum
         │
         ▼

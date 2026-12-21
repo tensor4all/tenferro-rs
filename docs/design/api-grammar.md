@@ -85,7 +85,7 @@ does not make an undeclared spelling pass.
 not an allowance (#2685): it records a symbol the public surface must no longer
 carry, such as the removed `with_exec` linalg functions (E08 in
 `crates/tenferro-linalg/src/api/registry.rs`) or the `TraceContextEinsumExt`
-methods (E07 in `crates/einsum extension/src/api/registry.rs`). The same check
+methods (E07 in `crates/tenferro-einsum/src/api/registry.rs`). The same check
 fails when a retired symbol reappears in any compiled profile, naming the
 symbol, the profile and the registry entry. A retired trait or type method is
 matched with its owner, so a legitimate same-named method on another trait is
@@ -153,7 +153,7 @@ reuse of an existing name. A trait re-exported from another crate into a
 **Provider hooks (E10, decision (a) on #3017).** Provider traits live in a
 `provider` module and leave the crate root and the prelude
 (`tenferro_linalg::provider::LinalgBackend`,
-`fft_extension::provider::FftBackend`); the same check fails when any provider
+`tenferro_fft::provider::FftBackend`); the same check fails when any provider
 trait other than `Engine` is rendered under a `prelude`. `Engine` stays in the
 preludes because it is the `exec` type of the grammar; its methods are hooks
 and follow the hook grammar. tenferro-tensor's provider module is

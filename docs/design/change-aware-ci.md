@@ -102,7 +102,7 @@ otherwise it is an `ubuntu-24.04` no-op. The Apple Silicon execution gate proper
 the nightly run on `main`. When it runs, it is an Apple Silicon execution gate. It runs the `macos` profile on `macos-15` against the
 same faer CPU stack Linux uses, so the lane is a second-architecture and
 second-libc check rather than a second BLAS. It runs the `tenferro-gpu`,
-`FFT extension`, and `tenferro-linalg` test suites; the linalg suite covers the
+`tenferro-fft`, and `tenferro-linalg` test suites; the linalg suite covers the
 shared Cholesky implementation independently of Metal. Common workspace tests,
 doctests, and scalar codegen checks remain in Linux lanes. After change
 classification, the job starts in parallel with
@@ -119,7 +119,7 @@ deliberately narrow. macOS runners are the organization's most expensive Actions
 list price across tensor4all, 57% of Actions cost; five concurrent macOS jobs for the whole organization), and this
 job was 62% of the per-PR macOS minutes because every code change selected it (15 of the last 20 pull requests). It
 now runs for a change to what the `macos` profile exercises: `tenferro-gpu` outside `src/cuda/` (the `cuda` feature is
-never built on macOS), `FFT extension`, `tenferro-linalg`, `.cargo/`, `rust-toolchain.toml` and the framework-link
+never built on macOS), `tenferro-fft`, `tenferro-linalg`, `.cargo/`, `rust-toolchain.toml` and the framework-link
 check, plus the control plane below (8 of the same 20 pull requests). Everything else is covered by the Linux lanes
 and takes the no-op. Root `Cargo.toml` and `Cargo.lock` churn does not select it; a dependency change that breaks
 macOS is caught by the nightly run on `main`, as is any macOS-only regression from a PR that was not labelled

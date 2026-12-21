@@ -325,9 +325,9 @@ which is why it still opens sessions.
 
 | Crate | Owner route (entry) | Session sibling | Status |
 |---|---|---|---|
-| `FFT extension` | `execute_fft_extension_reads_owner` `lib.rs:1462` (registration `:1547`–`:1548`) | `execute_fft_extension_reads_session` `:1473` → `_on_session` `:1514` | remove/thread |
+| `tenferro-fft` | `execute_fft_extension_reads_owner` `lib.rs:1462` (registration `:1547`–`:1548`) | `execute_fft_extension_reads_session` `:1473` → `_on_session` `:1514` | remove/thread |
 | `tenferro-linalg` | `execute_linalg_extension_reads_owner` `extension.rs:904` (registration `:1118`–`:1119`) | `execute_linalg_extension_reads` `:896` → `_on_session` `:916` | remove/thread |
-| `einsum extension` | `execute_einsum_extension` `extension.rs:1021`, `execute_einsum_extension_reads` `:1050` (registration `:1015`–`:1016`) | `execute_einsum_extension_session_reads` `:1089` | remove/thread |
+| `tenferro-einsum` | `execute_einsum_extension` `extension.rs:1021`, `execute_einsum_extension_reads` `:1050` (registration `:1015`–`:1016`) | `execute_einsum_extension_session_reads` `:1089` | remove/thread |
 | `tenferro-linalg` helper | `matmul_preserve_trailing_batch` `tensor_ext.rs:2812` (`dot_general_read` `:2824`), `linalg_matmul_read` `:2831` (`:2846`) call `backend.dot_general_read(...)` on `&mut B: LinalgBackend` | session `dot_general_read` | thread |
 
 The registration macro already supports a session-capable route
@@ -387,7 +387,7 @@ entry below is excluded because it is *not* an operation entry at all.
 
 - `Runtime::run_compiled` region construction and the scheduler's session
   regions (`exec.rs:633`–`:796`, `segment.rs:313`–`:750`).
-- `FFT extension`'s plan/cache types and `*_on_session` bodies.
+- `tenferro-fft`'s plan/cache types and `*_on_session` bodies.
 - `tenferro-ad`'s `to_contiguous_host_read` (`eager.rs:1881`), which is
   deliberately session-free and returns `None` when no such path exists.
 - Device transfer, allocation-domain, and buffer-retirement helpers, which do
@@ -1598,7 +1598,7 @@ attempt established, because it changes how Step 2 should be run.
 **Identification is the first hard part, not the edit.** Of the 35 non-test
 `\.dot_general\(` matches, only five are the deleted trait method: two
 read halves that had to absorb the removed body, and three session read calls
-(`tenferro-runtime/src/tensor.rs`, `einsum extension/src/concrete.rs`,
+(`tenferro-runtime/src/tensor.rs`, `tenferro-einsum/src/concrete.rs`,
 `tenferro-ad/src/eager_exec.rs`). Every other match is a different API that must
 not be touched — `EagerTensor::dot_general`, `TracedTensor::dot_general`,
 `capabilities.dot_general()`, `CpuGeneralContractionProvider::dot_general`
@@ -1873,7 +1873,7 @@ Two codemods were used and are worth reusing, outside the repository:
 Remaining work, in order: finish the CPU crate (about 20 hand sites), repeat for
 the CUDA and WebGPU owner impls (which also removes the `delegate!` shim and
 moves their bodies to the module functions the sessions already call), migrate
-the downstream call sites in `tenferro-ad`, `tenferro-linalg`, `einsum extension`
+the downstream call sites in `tenferro-ad`, `tenferro-linalg`, `tenferro-einsum`
 and the runtime tests/benches, delete `install_with_pool_context*` once the CPU
 owner impls are gone, and re-bless
 `scripts/engine-entry-allowlist.json` (the CPU entries it lists are exactly the

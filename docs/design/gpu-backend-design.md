@@ -61,7 +61,7 @@ crates/tenferro-gpu/src/cuda/
 ```
 
 `crates/tenferro-linalg/src/gpu/` owns cuSOLVER/cuBLAS linalg integration.
-`crates/FFT extension/src/cuda/` owns cuFFT loading, plans and execution. These
+`crates/tenferro-fft/src/cuda/` owns cuFFT loading, plans and execution. These
 operation crates use the CUDA engine rather than owning another execution
 session or runtime.
 
@@ -159,11 +159,11 @@ finds it on the loader path (`LD_LIBRARY_PATH`) and does not read
 `TENFERRO_CUBLAS_PATH`; `tenferro-linalg` keeps its own `libloading` loader
 for the factorization calls it owns, and that one honors the override. cuFFT
 loading and opaque plan entries remain owned
-by `FFT extension`. Its `cufft-plans` entries live in the executing engine's
+by `tenferro-fft`. Its `cufft-plans` entries live in the executing engine's
 extension-cache store, not a caller-owned `FftExecutionCache`. The plan entry
 retains the required work-area byte size, while execution obtains fresh scratch
 through the raw scope and synchronizes before returning. See
-`crates/FFT extension/src/cuda/plan.rs` for lifecycle and error handling.
+`crates/tenferro-fft/src/cuda/plan.rs` for lifecycle and error handling.
 
 The CUDA library path overrides are:
 
@@ -172,7 +172,7 @@ The CUDA library path overrides are:
 | `TENFERRO_CUTENSOR_PATH` | cuTENSOR in `tenferro-gpu` |
 | `TENFERRO_CUBLAS_PATH` | cuBLAS loader in `tenferro-linalg` (`tenferro-gpu`'s vendor seam loads through cudarc's soname search) |
 | `TENFERRO_CUSOLVER_PATH` | cuSOLVER in `tenferro-linalg` |
-| `TENFERRO_CUFFT_PATH` | cuFFT in `FFT extension` |
+| `TENFERRO_CUFFT_PATH` | cuFFT in `tenferro-fft` |
 
 CUDA operation paths implemented through NVIDIA libraries report load or
 provider errors when the required library is unavailable or lacks support;
@@ -206,7 +206,7 @@ version)`, and persists CUBIN images in the runtime's shared
 `CudaRuntime::with_current_context` is the separate
 context guard for vendor lifecycle work that only sets up state and enqueues
 nothing. `tenferro-linalg` uses `with_raw` for cuSOLVER/cuBLAS calls;
-`FFT extension` uses the context guard for plan lifecycle work and `with_raw`
+`tenferro-fft` uses the context guard for plan lifecycle work and `with_raw`
 for execution. There are no CubeCL sub-sessions or CubeCL bindings in this
 contract.
 
@@ -220,7 +220,7 @@ again while the span is alive. Host storage and another runtime's
 allocation are `RuntimeState` errors, a dtype other than the requested one is a
 `Validation` error that names both, and a noncompact view is `Unsupported`.
 The method neither copies, transfers nor synchronizes. The in-place C2C FFT in
-`FFT extension` is its first user.
+`tenferro-fft` is its first user.
 
 For a checked downstream example, see
 `docs/tutorial-code/src/bin/cuda_vendor_interop.rs`. For ordinary tensor calls,

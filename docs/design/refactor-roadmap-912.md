@@ -216,7 +216,7 @@ crate sections:
 - examples of removed direct tensor linalg methods are deleted
 
 Keep docs aligned with the no-facade-crate architecture: users import
-`tenferro-linalg`, `einsum extension`, and `FFT extension` directly.
+`tenferro-linalg`, `tenferro-einsum`, and `tenferro-fft` directly.
 
 ## File And Test Cleanup
 

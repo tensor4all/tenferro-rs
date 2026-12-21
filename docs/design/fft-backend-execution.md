@@ -1,6 +1,8 @@
 # FFT Backend Execution
 
-`FFT extension` separates FFT semantics from backend execution through the
+> **Historical note:** `tenferro-fft` moved to `tensor4all/tenferro-sci-rs`. This design record keeps the historical crate and module names (`tenferro-fft`, `tenferro_fft`).
+
+`tenferro-fft` separates FFT semantics from backend execution through the
 public `FftBackend` capability. This boundary applies to direct tensor calls,
 caller-owned repeated execution, and registered graph execution. A backend
 that implements only `TensorBackend` is not FFT-capable.
@@ -42,7 +44,7 @@ historical one-axis call.
 request into one single-axis spec per axis and calls the backend once per step,
 so the `FftBackend` SPI, the plan cache key, and every vendor call stay
 one-dimensional. Allocating execution uses `execute_fft_op` in
-`FFT extension/src/lib.rs`; caller-owned destinations use a retained, prepared
+`tenferro-fft/src/lib.rs`; caller-owned destinations use a retained, prepared
 schedule with the same axis ordering and per-axis backend capability. It performs no transform arithmetic: it chooses
 the axis order, derives the per-axis operation, and threads the intermediate
 tensor shapes.
@@ -131,7 +133,7 @@ requires a separately accepted event-backed external-use ownership design;
 that work is outside #967.
 
 `tenferro-gpu` owns the CUDA provider (`CudaEngine` and its `CudaRuntime`). The
-CUDA FFT adapter is owned by `FFT extension` and uses the dynamically loaded
+CUDA FFT adapter is owned by `tenferro-fft` and uses the dynamically loaded
 cuFFT library. Non-empty `TENFERRO_CUFFT_PATH` entries are
 tried first, followed by `libcufft.so.11`, `libcufft.so.10`, and bare
 `libcufft.so`, covering CUDA 12/cuFFT 11 and CUDA 11/cuFFT 10. It executes the
@@ -395,7 +397,7 @@ continue to describe entries actually owned through `FftExecutionCache`.
 
 A new FFT backend implementation must:
 
-1. implement `FftBackend` (`fft_extension::provider::FftBackend`) in the crate
+1. implement `FftBackend` (`tenferro_fft::provider::FftBackend`) in the crate
    that owns the backend integration;
 2. validate that the input placement and layout are supported without moving
    the tensor;

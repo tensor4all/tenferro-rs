@@ -43,8 +43,8 @@ setting (`deny(unused_variables)`), not a type.
 
 **The scope sentence was wrong in all three documents.** Both proposals and the first ruling said
 "every public entry that executes numerical work". The repository holds **149** functions taking an
-execution resource (`tenferro-linalg` 73, `einsum extension` 29, `tenferro-ad` 22, `tenferro-cpu` 9,
-`tenferro-runtime` 8, `FFT extension` 8), most of them internal wiring. R8 is scoped to the operation
+execution resource (`tenferro-linalg` 73, `tenferro-einsum` 29, `tenferro-ad` 22, `tenferro-cpu` 9,
+`tenferro-runtime` 8, `tenferro-fft` 8), most of them internal wiring. R8 is scoped to the operation
 entries; the count and the scope correction are the reason it says so.
 
 ## Reading order

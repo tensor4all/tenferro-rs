@@ -373,7 +373,7 @@ Phase 6 lands the first operation-family migration slice without creating a PR:
   selectors scope entries, retained bytes, and event counters to `All`,
   `Family`, or `Cache`.
 - The CPU einsum runtime path is covered through
-  `einsum_extension::extension_module::<CpuBackend>(...)` installed on
+  `tenferro_einsum::extension_module::<CpuBackend>(...)` installed on
   `Runtime` for a changing concrete shape sequence. Distinct concrete shapes
   populate distinct native plan-cache entries, and a repeated shape records a
   cache hit while preserving the current matmul-chain semantics.
@@ -1258,7 +1258,7 @@ candidate paths are rejected during preparation.
 The einsum extension consists of one backend-neutral planning core and thin
 per-backend native engines.
 
-1. **Planning core.** `einsum extension` owns subscript parsing,
+1. **Planning core.** `tenferro-einsum` owns subscript parsing,
    contraction-path search including TreeSA and explicit-path policies,
    `ContractionTree` construction, and logical intermediate-shape and workspace
    estimation. Planning is a pure function of the subscripts, dtypes, concrete

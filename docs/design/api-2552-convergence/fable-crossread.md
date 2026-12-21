@@ -85,15 +85,15 @@ pub fn svd_with_exec<T: LinalgScalar>(
     materialization: MaterializationPolicy,
 ) -> tenferro_tensor::Result<(TypedTensor<T>, TypedTensor<T::RealScalar>, TypedTensor<T>)>;
 
-// einsum_extension (concrete trait method)
+// tenferro_einsum (concrete trait method)
 fn einsum(
     &self,
     subscripts: &str,
     session: &mut dyn Engine,
     materialization: MaterializationPolicy,
-) -> einsum_extension::Result<Tensor>;
+) -> tenferro_einsum::Result<Tensor>;
 
-// fft_extension
+// tenferro_fft
 impl FftExecutor {
     pub fn fft(
         &mut self,
@@ -158,7 +158,7 @@ let y = fft_executor.fft(&x, None, -1, norm, &mut engine, MaterializationPolicy:
 - `NEED:` whether CI builds the workspace with warnings denied (`unused_variables`). If it does not, rule 2 needs a lint or a test per forwarding entry.
 - `NEED:` the traced prepare and run entry names and signatures, whether they are one call or two, and whether layouts are known at preparation.
 - `NEED:` the eager AD session's execution entries, and whether a backward pass is a separate invocation that takes its own `materialization`.
-- `NEED:` how `einsum_extension::Error` carries a `tenferro_tensor::Error`, so the new variant reaches einsum callers without a second variant.
+- `NEED:` how `tenferro_einsum::Error` carries a `tenferro_tensor::Error`, so the new variant reaches einsum callers without a second variant.
 - `NEED:` whether the CPU FFT compacts the whole input before lane iteration for some layouts (gated), or only fills per-lane buffers for every layout (not gated).
 - `NEED:` which einsum lowering step permutes an operand into a dense temporary only for non-compact layouts, and the single point where that happens.
 - `NEED:` the name of the existing asynchronous retention mechanism for CUDA temporaries referred to in rule 7.
