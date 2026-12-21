@@ -377,9 +377,9 @@ pub(super) fn residual_mask(ctx: &super::EagerRuntime, op: &StdTensorOp) -> Resi
         StdTensorOp::Extension(op) => {
             let rules = &ctx.semantic_extension_rules;
             if let Some(rule) = rules.lookup_primal_vjp(op.family_id()) {
-                rule.residual_mask()
+                rule.residual_mask_for_op(op.as_ref())
             } else if let Some(rule) = rules.lookup_linear_transpose(op.family_id()) {
-                rule.residual_mask()
+                rule.residual_mask_for_op(op.as_ref())
             } else {
                 ResidualSpec::none()
             }

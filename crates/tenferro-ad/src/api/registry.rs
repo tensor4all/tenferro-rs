@@ -1,6 +1,6 @@
 //! The eager AD, value-extraction and leaf-construction registry (#2602): the
 //! `EagerSession` entry points that need an engine, declared once with their
-//! canonical compiled signatures, and the exceptions of that scope (E11–E15).
+//! canonical compiled signatures, and the exceptions of that scope (E11–E17).
 //!
 //! The layer is described, not generated: the methods are inherent
 //! `EagerSession` methods in `crate::eager`. `scripts/check-api-registry-conformance.py`
@@ -246,6 +246,19 @@ api_ops! {
             reason: "#3231 (F4 of #2691): a rule derives its pullback from its linearization by running `semantic_vjp`/`semantic_jvp` on a sub-program, which needs the rule set of the transform that dispatched it. The accessor reads a request field; it is not a tensor operation of the grammar";
             verification: "scripts/check-api-registry-conformance.py; tenferro-ad `tests/integration/semantic_rule_set_subprogram.rs` (VJP against a hand-written transpose and dot-product tests for f64 and c64, `grad(grad)` and `jvp(grad)`, `MissingRule` naming the inner family, inactive inputs), `src/semantic_extension/tests.rs` and the accessors' doctests";
             exit_condition: "kept while extension AD rules receive request structs";
+            status: retained;
+        }
+        E17 {
+            symbols: [
+                "pub fn tenferro_ad::semantic_extension::SemanticLinearTransposeRule::residual_mask_for_op(&self, &dyn tenferro_ops::ext_op::ExtensionOp) -> tenferro_ops::primitive_rules::ResidualSpec",
+                "pub fn tenferro_ad::semantic_extension::SemanticPrimalVjpRule::residual_mask_for_op(&self, &dyn tenferro_ops::ext_op::ExtensionOp) -> tenferro_ops::primitive_rules::ResidualSpec"
+            ];
+            scope: "per-payload residual mask declaration on the two reverse-mode extension AD rule traits";
+            category: "extension AD | rule trait declaration";
+            owner_module: "tenferro_ad::semantic_extension";
+            reason: "#3281: a multi-op extension family whose payloads need different residuals (such as `tenferro-special`'s I0e/I1e in `tenferro-sci-rs#3275`) overrides `residual_mask_for_op` instead of widening the family-wide `residual_mask()`; the default delegates to `residual_mask()`. It declares residual metadata on an AD rule trait, not a tensor operation of the grammar";
+            verification: "scripts/check-api-registry-conformance.py; scripts/check-api-added-names.py; tenferro-ad `residual_audit` tests (`extension_residual_mask_can_depend_on_the_op_payload`, `extension_residual_mask_for_op_applies_to_linear_transpose_dispatch`) and both methods' doctests";
+            exit_condition: "kept while extension AD rule traits declare per-payload residual masks alongside family-wide residual_mask()";
             status: retained;
         }
     }

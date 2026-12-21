@@ -868,6 +868,74 @@ pub trait SemanticLinearTransposeRule: Debug + Send + Sync + 'static {
     /// residuals. Indices not declared may only be accessed through metadata.
     fn residual_mask(&self) -> ResidualSpec;
 
+    /// Declare which primal input/output indices this rule reads as tensor
+    /// residuals for one concrete operation payload.
+    ///
+    /// The default delegates to [`Self::residual_mask`], so a family whose
+    /// residual needs do not depend on the payload keeps its family-wide
+    /// declaration. Override this when payloads of one family need different
+    /// declarations; downcast `op` with [`ExtensionOp::as_any`] to inspect the
+    /// payload.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// # use std::any::Any;
+    /// # use std::hash::Hasher;
+    /// # use std::sync::Arc;
+    /// use tenferro_ad::extension::ExtensionOp;
+    /// use tenferro_ad::semantic_extension::{
+    ///     ResidualSpec, SemanticAdError, SemanticLinearTransposeRequest,
+    ///     SemanticLinearTransposeRule,
+    /// };
+    /// use tenferro_runtime::extension::ExtensionShapeContext;
+    /// use tenferro_runtime::program::SemanticProgramBuilder;
+    /// use tenferro_runtime::SymDim;
+    /// use tenferro_tensor::DType;
+    /// # #[derive(Debug)]
+    /// # struct Payload;
+    /// # impl ExtensionOp for Payload {
+    /// #     fn family_id(&self) -> &'static str { "example.mask.v1" }
+    /// #     fn payload_hash(&self, _: &mut dyn Hasher) {}
+    /// #     fn payload_eq(&self, other: &dyn ExtensionOp) -> bool {
+    /// #         other.as_any().is::<Self>()
+    /// #     }
+    /// #     fn clone_arc(&self) -> Arc<dyn ExtensionOp> { Arc::new(Payload) }
+    /// #     fn as_any(&self) -> &dyn Any { self }
+    /// #     fn input_count(&self) -> usize { 0 }
+    /// #     fn output_count(&self) -> usize { 0 }
+    /// #     fn infer_output_meta(
+    /// #         &self,
+    /// #         _: &mut ExtensionShapeContext<'_>,
+    /// #     ) -> tenferro_tensor::Result<Vec<(DType, Vec<SymDim>)>> {
+    /// #         Ok(Vec::new())
+    /// #     }
+    /// # }
+    ///
+    /// #[derive(Debug)]
+    /// struct Rule;
+    /// impl SemanticLinearTransposeRule for Rule {
+    ///     fn family_id(&self) -> &'static str { "example.mask.v1" }
+    ///     fn residual_mask(&self) -> ResidualSpec { ResidualSpec::input(0) }
+    ///     fn residual_mask_for_op(&self, _op: &dyn ExtensionOp) -> ResidualSpec {
+    ///         ResidualSpec::output(0)
+    ///     }
+    ///     fn linear_transpose(
+    ///         &self,
+    ///         _request: SemanticLinearTransposeRequest<'_>,
+    ///         _builder: &mut SemanticProgramBuilder,
+    ///     ) -> Result<Box<[tenferro_ad::semantic_extension::AdValue]>, SemanticAdError> {
+    ///         Ok(Vec::new().into_boxed_slice())
+    ///     }
+    /// }
+    ///
+    /// assert_eq!(Rule.residual_mask_for_op(&Payload), ResidualSpec::output(0));
+    /// ```
+    fn residual_mask_for_op(&self, op: &dyn ExtensionOp) -> ResidualSpec {
+        let _ = op;
+        self.residual_mask()
+    }
+
     /// Emit ordered optional input cotangents into `builder`.
     ///
     /// # Errors
@@ -890,6 +958,74 @@ pub trait SemanticPrimalVjpRule: Debug + Send + Sync + 'static {
     /// Declare which primal input/output indices this rule reads as tensor
     /// residuals. Indices not declared may only be accessed through metadata.
     fn residual_mask(&self) -> ResidualSpec;
+
+    /// Declare which primal input/output indices this rule reads as tensor
+    /// residuals for one concrete operation payload.
+    ///
+    /// The default delegates to [`Self::residual_mask`], so a family whose
+    /// residual needs do not depend on the payload keeps its family-wide
+    /// declaration. Override this when payloads of one family need different
+    /// declarations; downcast `op` with [`ExtensionOp::as_any`] to inspect the
+    /// payload.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// # use std::any::Any;
+    /// # use std::hash::Hasher;
+    /// # use std::sync::Arc;
+    /// use tenferro_ad::extension::ExtensionOp;
+    /// use tenferro_ad::semantic_extension::{
+    ///     ResidualSpec, SemanticAdError, SemanticPrimalVjpRequest,
+    ///     SemanticPrimalVjpRule,
+    /// };
+    /// use tenferro_runtime::extension::ExtensionShapeContext;
+    /// use tenferro_runtime::program::SemanticProgramBuilder;
+    /// use tenferro_runtime::SymDim;
+    /// use tenferro_tensor::DType;
+    /// # #[derive(Debug)]
+    /// # struct Payload;
+    /// # impl ExtensionOp for Payload {
+    /// #     fn family_id(&self) -> &'static str { "example.mask.v1" }
+    /// #     fn payload_hash(&self, _: &mut dyn Hasher) {}
+    /// #     fn payload_eq(&self, other: &dyn ExtensionOp) -> bool {
+    /// #         other.as_any().is::<Self>()
+    /// #     }
+    /// #     fn clone_arc(&self) -> Arc<dyn ExtensionOp> { Arc::new(Payload) }
+    /// #     fn as_any(&self) -> &dyn Any { self }
+    /// #     fn input_count(&self) -> usize { 0 }
+    /// #     fn output_count(&self) -> usize { 0 }
+    /// #     fn infer_output_meta(
+    /// #         &self,
+    /// #         _: &mut ExtensionShapeContext<'_>,
+    /// #     ) -> tenferro_tensor::Result<Vec<(DType, Vec<SymDim>)>> {
+    /// #         Ok(Vec::new())
+    /// #     }
+    /// # }
+    ///
+    /// #[derive(Debug)]
+    /// struct Rule;
+    /// impl SemanticPrimalVjpRule for Rule {
+    ///     fn family_id(&self) -> &'static str { "example.mask.v1" }
+    ///     fn residual_mask(&self) -> ResidualSpec { ResidualSpec::input(0) }
+    ///     fn residual_mask_for_op(&self, _op: &dyn ExtensionOp) -> ResidualSpec {
+    ///         ResidualSpec::output(0)
+    ///     }
+    ///     fn primal_vjp(
+    ///         &self,
+    ///         _request: SemanticPrimalVjpRequest<'_>,
+    ///         _builder: &mut SemanticProgramBuilder,
+    ///     ) -> Result<Box<[tenferro_ad::semantic_extension::AdValue]>, SemanticAdError> {
+    ///         Ok(Vec::new().into_boxed_slice())
+    ///     }
+    /// }
+    ///
+    /// assert_eq!(Rule.residual_mask_for_op(&Payload), ResidualSpec::output(0));
+    /// ```
+    fn residual_mask_for_op(&self, op: &dyn ExtensionOp) -> ResidualSpec {
+        let _ = op;
+        self.residual_mask()
+    }
 
     /// Emit ordered optional input cotangents into `builder`.
     ///
@@ -1176,6 +1312,7 @@ impl SemanticExtensionRuleSet {
                     family_id: op.family_id(),
                     role: SemanticAdRuleRole::LinearTranspose,
                 })?;
+        let residual_mask = rule.residual_mask_for_op(op);
         let result = rule.linear_transpose(
             SemanticLinearTransposeRequest {
                 op,
@@ -1186,7 +1323,7 @@ impl SemanticExtensionRuleSet {
                 cotangent_outputs,
                 active_inputs,
                 residuals,
-                residual_mask: rule.residual_mask(),
+                residual_mask,
                 provenance: operation.provenance(),
                 rules: self,
             },
@@ -1232,6 +1369,7 @@ impl SemanticExtensionRuleSet {
                 family_id: op.family_id(),
                 role: SemanticAdRuleRole::PrimalVjp,
             })?;
+        let residual_mask = rule.residual_mask_for_op(op);
         let result = rule.primal_vjp(
             SemanticPrimalVjpRequest {
                 op,
@@ -1241,7 +1379,7 @@ impl SemanticExtensionRuleSet {
                 primal_output_metadata,
                 cotangent_outputs,
                 active_inputs,
-                residual_mask: rule.residual_mask(),
+                residual_mask,
                 provenance: operation.provenance(),
                 rules: self,
             },
