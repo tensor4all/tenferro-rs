@@ -151,22 +151,36 @@ jobs:
           CUDARC_CUDA_VERSION: ${{ env.CUDARC_CUDA_VERSION }}
         run: |
           set -euo pipefail
-          # einsum's CUDA tests are autodiff-gated (cuda_eager_tensor.rs).
+          packages=()
+          features=cuda
+          for crate in tenferro-gpu tenferro-ad tenferro-linalg tenferro-fft tenferro-einsum; do
+            if [ -f "crates/${crate}/Cargo.toml" ]; then
+              packages+=(-p "${crate}")
+              # einsum's CUDA tests are autodiff-gated (cuda_eager_tensor.rs).
+              if [ "${crate}" = tenferro-einsum ]; then
+                features+=,tenferro-einsum/autodiff
+              fi
+            fi
+          done
+          if [ "${#packages[@]}" -eq 0 ]; then
+            echo 'No CUDA archive packages found in the checkout' >&2
+            exit 1
+          fi
           cargo nextest archive \
             --cargo-profile ci \
             --archive-file "${CUDA_ARCHIVE}" \
-            -p tenferro-gpu \
-            -p tenferro-ad \
-            -p tenferro-linalg \
-            -p tenferro-fft \
-            -p tenferro-einsum \
-            --features cuda,tenferro-einsum/autodiff
+            "${packages[@]}" \
+            --features "${features}"
 
       - name: Build PJRT test archive
         if: steps.archive_lookup.outputs.cache-hit != 'true'
         working-directory: tenferro-rs
         run: |
           set -euo pipefail
+          if [ ! -f crates/tenferro-xla/Cargo.toml ]; then
+            echo 'tenferro-xla is required for the PJRT archive' >&2
+            exit 1
+          fi
           cargo nextest archive \
             --cargo-profile ci \
             --archive-file "${PJRT_ARCHIVE}" \
