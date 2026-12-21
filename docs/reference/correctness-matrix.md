@@ -24,7 +24,11 @@ oracle replay harness and a scan of the test suite. It is regenerated per releas
   `row_major`; the database holds only dense row-major inputs, so this column is empty),
   otherwise `normal`.
 - **AD**: JVP, VJP and HVP are compared against the PyTorch reference stored in the
-  database, with the record's own rtol/atol. The database also stores a central-difference
+  database, using fixed dtype bounds with explicit first-order case exceptions. The
+  first-order defaults (`rtol`, `atol`) are `(1e-5, 1e-6)` for float32/complex64
+  and `(1e-11, 1e-13)` for float64/complex128; HVP always uses the dtype default.
+  The replay does not use the database's cross-oracle tolerances. The database also
+  stores a central-difference
   reference per probe, but the replay does not compare against it. **Primal values are
   not compared by the replay**: only derivatives are, so there is no primal column.
 - **Not covered**: CUDA results, primal outputs of ops without oracle records, and any
@@ -34,15 +38,15 @@ oracle replay harness and a scan of the test suite. It is regenerated per releas
 
 | item | value |
 | --- | --- |
-| commit | `20aa7edcaa9919de37dddca8bec87f21cc9be82e` (uncommitted tracked changes: yes) |
-| CPU | 13th Gen Intel(R) Core(TM) i9-13900HX (24 threads) |
+| commit | `a2d36015e1f77048084fe4761ba13458c3fba793` (uncommitted tracked changes: no) |
+| CPU | AMD Ryzen AI 9 HX 470 w/ Radeon 890M (12 threads) |
 | OS | Linux 7.0.0-44-generic |
 | GPU / driver | none detected (the replay harness does not use a GPU) |
 | CUDA toolkit | not installed |
-| rustc | unknown |
-| cargo | unknown |
+| rustc | rustc 1.99.0 (b940084d7 2026-09-28) |
+| cargo | cargo 1.99.0 (5f94df478 2026-08-27) |
 | oracle reference | PyTorch 2.10.0; record seeds 17..310011 |
-| generated | 2026-12-21 |
+| generated | 2026-12-22 |
 
 The hardware row is that of the machine that produced the results, not of the machine
 that rendered the page; regenerate on the target machine.
@@ -66,67 +70,67 @@ smallest and largest `atol`; `rtol` of the first-order check used in the row.
 
 | op | dtype | normal | zero-sized | strided | high rank | JVP max err | VJP max err | HVP max err | tol (atol; rtol) | AD reference |
 | --- | --- | --- | --- | --- | --- | ---: | ---: | ---: | --- | --- |
-| cholesky | c64 | 4/4 pass | 10/10 pass | n/a | 2/2 pass | 1.24e-16 | 1.01e-16 | 1.04e-17 | 1e-06; 1e-05 | PyTorch (oracle DB) |
-| cholesky | c32 | 4/4 pass | 10/10 pass | n/a | 2/2 pass | 5.96e-08 | 2.98e-08 | - | 1; 10 | PyTorch (oracle DB) |
-| cholesky | f64 | 4/4 pass | 10/10 pass | n/a | 2/2 pass | 1.67e-16 | 6.25e-17 | 3.47e-17 | 1e-07; 0.0001 | PyTorch (oracle DB) |
-| cholesky_ex | c64 | 4/4 pass | 10/10 pass | n/a | 2/2 pass | 1.24e-16 | 1.01e-16 | 1.04e-17 | 1e-06; 1e-05 | PyTorch (oracle DB) |
-| cholesky_ex | c32 | 4/4 pass | 10/10 pass | n/a | 2/2 pass | 5.96e-08 | 2.98e-08 | - | 1; 10 | PyTorch (oracle DB) |
-| cholesky_ex | f64 | 4/4 pass | 10/10 pass | n/a | 2/2 pass | 1.67e-16 | 6.25e-17 | 3.47e-17 | 1e-07; 0.0001 | PyTorch (oracle DB) |
-| det | c64 | 4/4 pass | 5/5 pass | n/a | n/a | 5.01e-16 | 4.52e-16 | 1.00e-15 | 1e-06; 0.0001 | PyTorch (oracle DB) |
-| det | c32 | 4/4 pass | 5/5 pass | n/a | n/a | 1.79e-07 | 3.00e-07 | - | 1; 1 | PyTorch (oracle DB) |
-| det | f32 | 4/4 pass | 5/5 pass | n/a | n/a | 1.19e-07 | 1.79e-07 | - | 0.1; 1 | PyTorch (oracle DB) |
-| det | f64 | 4/4 pass | 5/5 pass | n/a | n/a | 1.11e-16 | 2.22e-16 | 1.05e-15 | 1e-07; 1e-06 | PyTorch (oracle DB) |
-| eigh | c64 | 2/2 pass, 1 expected-error | 5/5 pass | n/a | 1/1 pass | 1.05e-15 | 1.67e-15 | 1.78e-15 | 1e-05; 0.001 | PyTorch (oracle DB) |
-| eigh | c32 | 2/2 pass | 5/5 pass | n/a | 1/1 pass | 4.17e-07 | 7.46e-07 | - | 10; 1000 | PyTorch (oracle DB) |
-| eigh | f32 | 2/2 pass | 5/5 pass | n/a | 1/1 pass | 6.56e-07 | 1.04e-06 | - | 1; 100 | PyTorch (oracle DB) |
-| eigh | f64 | 2/2 pass | 5/5 pass | n/a | 1/1 pass | 1.50e-14 | 1.52e-14 | 6.72e-14 | 1e-06; 0.001 | PyTorch (oracle DB) |
-| full_pivot_lu | c64 | 1/1 pass, 2 unsupported | n/a | n/a | n/a | 1.12e-16 | 8.78e-17 | 3.58e-18 | 1e-06; 0.0001 | PyTorch (oracle DB) |
-| full_pivot_lu | c32 | 1/1 pass, 2 unsupported | n/a | n/a | n/a | 6.14e-08 | 6.66e-08 | - | 1; 1 | PyTorch (oracle DB) |
-| full_pivot_lu | f32 | 1/1 pass, 2 unsupported | n/a | n/a | n/a | 5.96e-08 | 1.49e-08 | - | 0.1; 1 | PyTorch (oracle DB) |
-| full_pivot_lu | f64 | 1/1 pass, 2 unsupported | n/a | n/a | n/a | 5.55e-17 | 5.55e-17 | 9.76e-19 | 1e-07; 1e-06 | PyTorch (oracle DB) |
-| incremental_householder_qr | c64 | 15/15 pass | n/a | n/a | n/a | 1.79e-15 | 8.21e-16 | - | 1e-06..1e-05; 0.0001..1000 | PyTorch (oracle DB) |
-| incremental_householder_qr | c32 | 15/15 pass | n/a | n/a | n/a | 1.03e-06 | 4.96e-07 | - | 1; 10..1000 | PyTorch (oracle DB) |
-| incremental_householder_qr | f32 | 15/15 pass | n/a | n/a | n/a | 1.19e-06 | 7.15e-07 | - | 0.1; 1..1000 | PyTorch (oracle DB) |
-| incremental_householder_qr | f64 | 15/15 pass | n/a | n/a | n/a | 4.44e-15 | 2.16e-15 | - | 1e-07..1e-06; 1e-05..1000 | PyTorch (oracle DB) |
-| inv | c64 | 2/2 pass | 5/5 pass | n/a | 1/1 pass | 3.55e-16 | 4.23e-16 | 4.97e-16 | 1e-06; 0.0001 | PyTorch (oracle DB) |
-| inv | c32 | 2/2 pass | 5/5 pass | n/a | 1/1 pass | 1.91e-07 | 1.50e-07 | - | 1; 100 | PyTorch (oracle DB) |
-| inv | f64 | 2/2 pass | 5/5 pass | n/a | 1/1 pass | 1.67e-16 | 1.67e-16 | 4.44e-16 | 1e-07; 0.0001 | PyTorch (oracle DB) |
-| inv_ex | c64 | 2/2 pass | 5/5 pass | n/a | 1/1 pass | 3.55e-16 | 4.23e-16 | 4.97e-16 | 1e-06; 0.0001 | PyTorch (oracle DB) |
-| inv_ex | c32 | 2/2 pass | 5/5 pass | n/a | 1/1 pass | 1.91e-07 | 1.50e-07 | - | 1; 100 | PyTorch (oracle DB) |
-| inv_ex | f64 | 2/2 pass | 5/5 pass | n/a | 1/1 pass | 1.67e-16 | 1.67e-16 | 4.44e-16 | 1e-07; 0.0001 | PyTorch (oracle DB) |
-| lstsq_grad_oriented | f32 | 14/14 pass, 10 unsupported | n/a | n/a | 7/7 pass, 5 unsupported | 2.77e-05 | 4.29e-05 | - | 10; 1000 | PyTorch (oracle DB) |
-| lstsq_grad_oriented | f64 | 14/14 pass, 10 unsupported | n/a | n/a | 7/7 pass, 5 unsupported | 4.40e-14 | 1.36e-13 | 1.15e-13 | 0.0001; 0.0001 | PyTorch (oracle DB) |
-| lu | c64 | 10/10 pass | 5/5 pass | n/a | 5/5 pass | 4.23e-16 | 3.62e-16 | 8.71e-17 | 1e-05; 0.001 | PyTorch (oracle DB) |
-| lu | c32 | 10/10 pass | 5/5 pass | n/a | 5/5 pass | 3.69e-07 | 2.17e-07 | - | 1; 10 | PyTorch (oracle DB) |
-| lu | f32 | 10/10 pass | 5/5 pass | n/a | 5/5 pass | 2.38e-07 | 3.58e-07 | - | 0.1; 1 | PyTorch (oracle DB) |
-| lu | f64 | 10/10 pass | 5/5 pass | n/a | 5/5 pass | 1.78e-15 | 3.89e-16 | 2.01e-16 | 1e-07; 0.001 | PyTorch (oracle DB) |
-| matrix_norm | c64 | 4/4 pass, 60 unsupported | n/a | n/a | n/a | 2.22e-16 | 1.24e-16 | 2.15e-17 | 1e-05; 0.0001 | PyTorch (oracle DB) |
-| matrix_norm | c32 | 4/4 pass, 60 unsupported | n/a | n/a | n/a | 2.98e-08 | 6.66e-08 | - | 10; 100 | PyTorch (oracle DB) |
-| matrix_norm | f32 | 16/16 pass, 48 unsupported | n/a | n/a | n/a | 1.19e-07 | 1.19e-07 | - | 1; 100 | PyTorch (oracle DB) |
-| matrix_norm | f64 | 16/16 pass, 48 unsupported | n/a | n/a | n/a | 2.22e-16 | 2.22e-16 | 4.86e-17 | 1e-06; 0.0001 | PyTorch (oracle DB) |
-| norm | c64 | 14/14 pass, 38 unsupported | 20/20 pass, 30 unsupported | n/a | n/a | 1.11e-16 | 6.21e-17 | 1.43e-17 | 1e-05; 0.001 | PyTorch (oracle DB) |
-| norm | c32 | 14/14 pass, 38 unsupported | 20/20 pass, 30 unsupported | n/a | n/a | 5.96e-08 | 5.37e-08 | - | 10; 1000 | PyTorch (oracle DB) |
-| norm | f32 | 26/26 pass, 26 unsupported | 28/28 pass, 22 unsupported | n/a | n/a | 2.16e-07 | 3.87e-07 | - | 1; 10 | PyTorch (oracle DB) |
-| norm | f64 | 26/26 pass, 26 unsupported | 28/28 pass, 22 unsupported | n/a | n/a | 2.22e-16 | 6.66e-16 | 2.19e-15 | 1e-05; 1e-05 | PyTorch (oracle DB) |
-| pinv | c64 | 6/6 pass | 15/15 pass | n/a | 3/3 pass | 1.04e-15 | 1.10e-15 | 2.06e-15 | 1e-05; 0.001 | PyTorch (oracle DB) |
-| pinv | c32 | 6/6 pass | 15/15 pass | n/a | 3/3 pass | 6.98e-07 | 7.06e-07 | - | 10; 100 | PyTorch (oracle DB) |
-| pinv | f64 | 6/6 pass | 15/15 pass | n/a | 3/3 pass | 1.22e-15 | 1.05e-15 | 2.64e-15 | 1e-06; 0.0001 | PyTorch (oracle DB) |
-| qr | f64 | 8/8 pass | 24/24 pass | n/a | 4/4 pass | 3.89e-15 | 7.77e-15 | 9.59e-14 | 1e-06; 1000 | PyTorch (oracle DB) |
-| slogdet | c64 | 4/4 pass | 5/5 pass | n/a | n/a | 2.22e-16 | 5.55e-16 | 3.93e-16 | 1e-06; 0.0001 | PyTorch (oracle DB) |
-| slogdet | c32 | 4/4 pass | 5/5 pass | n/a | n/a | 1.49e-07 | 3.28e-07 | - | 1; 100 | PyTorch (oracle DB) |
-| slogdet | f32 | 4/4 pass | 5/5 pass | n/a | n/a | 1.19e-07 | 1.19e-07 | - | 0.1; 1 | PyTorch (oracle DB) |
-| slogdet | f64 | 4/4 pass | 5/5 pass | n/a | n/a | 1.11e-16 | 2.22e-16 | 1.67e-16 | 1e-07; 1e-06 | PyTorch (oracle DB) |
-| solve | f64 | 10/10 pass | 15/15 pass | n/a | 3/3 pass | 2.52e-14 | 5.18e-09 | 2.14e-08 | 1e-06..1e-05; 0.0001..0.001 | PyTorch (oracle DB) |
-| solve_ex | f64 | 6/6 pass | 15/15 pass | n/a | 3/3 pass | 5.33e-15 | 5.33e-15 | 6.22e-15 | 1e-06; 0.0001 | PyTorch (oracle DB) |
-| solve_triangular | f64 | 100/100 pass | 336/336 pass | n/a | n/a | 1.42e-14 | 5.82e-11 | 8.73e-11 | 1e-05; 0.001 | PyTorch (oracle DB) |
-| svd | c64 | 64/64 pass, 1 expected-error | 152/152 pass | n/a | n/a | 1.80e-14 | 2.04e-14 | 3.69e-13 | 1e-05; 0.001 | PyTorch (oracle DB) |
-| svd | c32 | 64/64 pass | 152/152 pass | n/a | n/a | 9.89e-06 | 1.04e-05 | - | 10; 1000..10000 | PyTorch (oracle DB) |
-| svd | f32 | 64/64 pass | 152/152 pass | n/a | n/a | 1.17e-05 | 1.26e-05 | - | 1; 100 | PyTorch (oracle DB) |
-| svd | f64 | 64/64 pass | 152/152 pass | n/a | n/a | 3.64e-14 | 2.20e-14 | 2.68e-13 | 1e-06..1e-05; 0.001..0.01 | PyTorch (oracle DB) |
-| vector_norm | c64 | 4/4 pass, 113 unsupported | n/a | n/a | unsupported (63) | 5.55e-17 | 0.00e+00 | 2.78e-17 | 1e-05; 0.001 | PyTorch (oracle DB) |
-| vector_norm | c32 | 4/4 pass, 113 unsupported | n/a | n/a | unsupported (63) | 3.73e-09 | 5.96e-08 | - | 10; 1000 | PyTorch (oracle DB) |
-| vector_norm | f32 | 20/20 pass, 97 unsupported | n/a | n/a | unsupported (63) | 3.58e-07 | 3.58e-07 | - | 1; 10 | PyTorch (oracle DB) |
-| vector_norm | f64 | 20/20 pass, 97 unsupported | n/a | n/a | unsupported (63) | 5.55e-16 | 8.88e-16 | 1.11e-15 | 1e-06; 0.001 | PyTorch (oracle DB) |
+| cholesky | c64 | 4/4 pass | 10/10 pass | n/a | 2/2 pass | 1.24e-16 | 1.01e-16 | 1.04e-17 | 1e-13; 1e-11 | PyTorch (oracle DB) |
+| cholesky | c32 | 4/4 pass | 10/10 pass | n/a | 2/2 pass | 5.96e-08 | 2.98e-08 | - | 1e-06; 1e-05 | PyTorch (oracle DB) |
+| cholesky | f64 | 4/4 pass | 10/10 pass | n/a | 2/2 pass | 1.67e-16 | 6.25e-17 | 3.47e-17 | 1e-13; 1e-11 | PyTorch (oracle DB) |
+| cholesky_ex | c64 | 4/4 pass | 10/10 pass | n/a | 2/2 pass | 1.24e-16 | 1.01e-16 | 1.04e-17 | 1e-13; 1e-11 | PyTorch (oracle DB) |
+| cholesky_ex | c32 | 4/4 pass | 10/10 pass | n/a | 2/2 pass | 5.96e-08 | 2.98e-08 | - | 1e-06; 1e-05 | PyTorch (oracle DB) |
+| cholesky_ex | f64 | 4/4 pass | 10/10 pass | n/a | 2/2 pass | 1.67e-16 | 6.25e-17 | 3.47e-17 | 1e-13; 1e-11 | PyTorch (oracle DB) |
+| det | c64 | 4/4 pass | 5/5 pass | n/a | n/a | 5.01e-16 | 4.52e-16 | 1.00e-15 | 1e-13; 1e-11 | PyTorch (oracle DB) |
+| det | c32 | 4/4 pass | 5/5 pass | n/a | n/a | 1.79e-07 | 3.00e-07 | - | 1e-06; 1e-05 | PyTorch (oracle DB) |
+| det | f32 | 4/4 pass | 5/5 pass | n/a | n/a | 1.19e-07 | 1.79e-07 | - | 1e-06; 1e-05 | PyTorch (oracle DB) |
+| det | f64 | 4/4 pass | 5/5 pass | n/a | n/a | 1.11e-16 | 2.22e-16 | 1.05e-15 | 1e-13; 1e-11 | PyTorch (oracle DB) |
+| eigh | c64 | 2/2 pass, 1 expected-error | 5/5 pass | n/a | 1/1 pass | 1.05e-15 | 1.67e-15 | 1.78e-15 | 1e-13; 1e-11 | PyTorch (oracle DB) |
+| eigh | c32 | 2/2 pass | 5/5 pass | n/a | 1/1 pass | 4.17e-07 | 7.46e-07 | - | 1e-06; 1e-05 | PyTorch (oracle DB) |
+| eigh | f32 | 2/2 pass | 5/5 pass | n/a | 1/1 pass | 6.56e-07 | 1.04e-06 | - | 1e-06; 1e-05 | PyTorch (oracle DB) |
+| eigh | f64 | 2/2 pass | 5/5 pass | n/a | 1/1 pass | 1.50e-14 | 1.52e-14 | 6.72e-14 | 1e-13; 1e-11 | PyTorch (oracle DB) |
+| full_pivot_lu | c64 | 1/1 pass, 2 unsupported | n/a | n/a | n/a | 1.12e-16 | 8.78e-17 | 3.58e-18 | 1e-13; 1e-11 | PyTorch (oracle DB) |
+| full_pivot_lu | c32 | 1/1 pass, 2 unsupported | n/a | n/a | n/a | 6.14e-08 | 6.66e-08 | - | 1e-06; 1e-05 | PyTorch (oracle DB) |
+| full_pivot_lu | f32 | 1/1 pass, 2 unsupported | n/a | n/a | n/a | 5.96e-08 | 1.49e-08 | - | 1e-06; 1e-05 | PyTorch (oracle DB) |
+| full_pivot_lu | f64 | 1/1 pass, 2 unsupported | n/a | n/a | n/a | 5.55e-17 | 5.55e-17 | 9.76e-19 | 1e-13; 1e-11 | PyTorch (oracle DB) |
+| incremental_householder_qr | c64 | 15/15 pass | n/a | n/a | n/a | 1.79e-15 | 8.21e-16 | - | 1e-13; 1e-11 | PyTorch (oracle DB) |
+| incremental_householder_qr | c32 | 15/15 pass | n/a | n/a | n/a | 1.03e-06 | 4.96e-07 | - | 1e-06; 1e-05 | PyTorch (oracle DB) |
+| incremental_householder_qr | f32 | 15/15 pass | n/a | n/a | n/a | 1.19e-06 | 7.15e-07 | - | 1e-06; 1e-05 | PyTorch (oracle DB) |
+| incremental_householder_qr | f64 | 15/15 pass | n/a | n/a | n/a | 4.44e-15 | 2.16e-15 | - | 1e-13; 1e-11 | PyTorch (oracle DB) |
+| inv | c64 | 2/2 pass | 5/5 pass | n/a | 1/1 pass | 3.55e-16 | 4.23e-16 | 4.97e-16 | 1e-13; 1e-11 | PyTorch (oracle DB) |
+| inv | c32 | 2/2 pass | 5/5 pass | n/a | 1/1 pass | 1.91e-07 | 1.50e-07 | - | 1e-06; 1e-05 | PyTorch (oracle DB) |
+| inv | f64 | 2/2 pass | 5/5 pass | n/a | 1/1 pass | 1.67e-16 | 1.67e-16 | 4.44e-16 | 1e-13; 1e-11 | PyTorch (oracle DB) |
+| inv_ex | c64 | 2/2 pass | 5/5 pass | n/a | 1/1 pass | 3.55e-16 | 4.23e-16 | 4.97e-16 | 1e-13; 1e-11 | PyTorch (oracle DB) |
+| inv_ex | c32 | 2/2 pass | 5/5 pass | n/a | 1/1 pass | 1.91e-07 | 1.50e-07 | - | 1e-06; 1e-05 | PyTorch (oracle DB) |
+| inv_ex | f64 | 2/2 pass | 5/5 pass | n/a | 1/1 pass | 1.67e-16 | 1.67e-16 | 4.44e-16 | 1e-13; 1e-11 | PyTorch (oracle DB) |
+| lstsq_grad_oriented | f32 | 14/14 pass, 10 unsupported | n/a | n/a | 7/7 pass, 5 unsupported | 2.77e-05 | 4.29e-05 | - | 1e-06..5e-06; 1e-05..5e-05 | PyTorch (oracle DB) |
+| lstsq_grad_oriented | f64 | 14/14 pass, 10 unsupported | n/a | n/a | 7/7 pass, 5 unsupported | 4.40e-14 | 1.36e-13 | 1.15e-13 | 1e-13; 1e-11 | PyTorch (oracle DB) |
+| lu | c64 | 10/10 pass | 5/5 pass | n/a | 5/5 pass | 4.23e-16 | 3.62e-16 | 8.71e-17 | 1e-13; 1e-11 | PyTorch (oracle DB) |
+| lu | c32 | 10/10 pass | 5/5 pass | n/a | 5/5 pass | 3.69e-07 | 2.17e-07 | - | 1e-06; 1e-05 | PyTorch (oracle DB) |
+| lu | f32 | 10/10 pass | 5/5 pass | n/a | 5/5 pass | 2.38e-07 | 3.58e-07 | - | 1e-06; 1e-05 | PyTorch (oracle DB) |
+| lu | f64 | 10/10 pass | 5/5 pass | n/a | 5/5 pass | 1.78e-15 | 3.89e-16 | 2.01e-16 | 1e-13; 1e-11 | PyTorch (oracle DB) |
+| matrix_norm | c64 | 4/4 pass, 60 unsupported | n/a | n/a | n/a | 2.22e-16 | 1.24e-16 | 2.15e-17 | 1e-13; 1e-11 | PyTorch (oracle DB) |
+| matrix_norm | c32 | 4/4 pass, 60 unsupported | n/a | n/a | n/a | 2.98e-08 | 6.66e-08 | - | 1e-06; 1e-05 | PyTorch (oracle DB) |
+| matrix_norm | f32 | 16/16 pass, 48 unsupported | n/a | n/a | n/a | 1.19e-07 | 1.19e-07 | - | 1e-06; 1e-05 | PyTorch (oracle DB) |
+| matrix_norm | f64 | 16/16 pass, 48 unsupported | n/a | n/a | n/a | 2.22e-16 | 2.22e-16 | 4.86e-17 | 1e-13; 1e-11 | PyTorch (oracle DB) |
+| norm | c64 | 14/14 pass, 38 unsupported | 20/20 pass, 30 unsupported | n/a | n/a | 1.11e-16 | 6.21e-17 | 1.43e-17 | 1e-13; 1e-11 | PyTorch (oracle DB) |
+| norm | c32 | 14/14 pass, 38 unsupported | 20/20 pass, 30 unsupported | n/a | n/a | 5.96e-08 | 5.37e-08 | - | 1e-06; 1e-05 | PyTorch (oracle DB) |
+| norm | f32 | 26/26 pass, 26 unsupported | 28/28 pass, 22 unsupported | n/a | n/a | 2.16e-07 | 3.87e-07 | - | 1e-06; 1e-05 | PyTorch (oracle DB) |
+| norm | f64 | 26/26 pass, 26 unsupported | 28/28 pass, 22 unsupported | n/a | n/a | 2.22e-16 | 6.38e-16 | 2.19e-15 | 1e-13; 1e-11 | PyTorch (oracle DB) |
+| pinv | c64 | 6/6 pass | 15/15 pass | n/a | 3/3 pass | 1.04e-15 | 1.10e-15 | 2.06e-15 | 1e-13; 1e-11 | PyTorch (oracle DB) |
+| pinv | c32 | 6/6 pass | 15/15 pass | n/a | 3/3 pass | 6.98e-07 | 7.06e-07 | - | 1e-06; 1e-05 | PyTorch (oracle DB) |
+| pinv | f64 | 6/6 pass | 15/15 pass | n/a | 3/3 pass | 1.22e-15 | 1.05e-15 | 2.64e-15 | 1e-13; 1e-11 | PyTorch (oracle DB) |
+| qr | f64 | 8/8 pass | 24/24 pass | n/a | 4/4 pass | 3.89e-15 | 7.77e-15 | 9.59e-14 | 1e-13; 1e-11 | PyTorch (oracle DB) |
+| slogdet | c64 | 4/4 pass | 5/5 pass | n/a | n/a | 2.22e-16 | 5.55e-16 | 3.93e-16 | 1e-13; 1e-11 | PyTorch (oracle DB) |
+| slogdet | c32 | 4/4 pass | 5/5 pass | n/a | n/a | 1.49e-07 | 3.28e-07 | - | 1e-06; 1e-05 | PyTorch (oracle DB) |
+| slogdet | f32 | 4/4 pass | 5/5 pass | n/a | n/a | 1.19e-07 | 1.19e-07 | - | 1e-06; 1e-05 | PyTorch (oracle DB) |
+| slogdet | f64 | 4/4 pass | 5/5 pass | n/a | n/a | 1.11e-16 | 2.22e-16 | 1.67e-16 | 1e-13; 1e-11 | PyTorch (oracle DB) |
+| solve | f64 | 10/10 pass | 15/15 pass | n/a | 3/3 pass | 2.52e-14 | 5.18e-09 | 2.14e-08 | 1e-13; 1e-11 | PyTorch (oracle DB) |
+| solve_ex | f64 | 6/6 pass | 15/15 pass | n/a | 3/3 pass | 5.33e-15 | 5.33e-15 | 6.22e-15 | 1e-13; 1e-11 | PyTorch (oracle DB) |
+| solve_triangular | f64 | 100/100 pass | 336/336 pass | n/a | n/a | 1.42e-14 | 5.82e-11 | 8.73e-11 | 1e-13; 1e-11 | PyTorch (oracle DB) |
+| svd | c64 | 64/64 pass, 1 expected-error | 152/152 pass | n/a | n/a | 1.80e-14 | 2.04e-14 | 3.69e-13 | 1e-13; 1e-11 | PyTorch (oracle DB) |
+| svd | c32 | 64/64 pass | 152/152 pass | n/a | n/a | 9.89e-06 | 1.04e-05 | - | 1e-06..3e-06; 1e-05..3e-05 | PyTorch (oracle DB) |
+| svd | f32 | 64/64 pass | 152/152 pass | n/a | n/a | 1.17e-05 | 1.26e-05 | - | 1e-06..3e-06; 1e-05..3e-05 | PyTorch (oracle DB) |
+| svd | f64 | 64/64 pass | 152/152 pass | n/a | n/a | 3.64e-14 | 2.20e-14 | 2.68e-13 | 1e-13; 1e-11 | PyTorch (oracle DB) |
+| vector_norm | c64 | 4/4 pass, 113 unsupported | n/a | n/a | unsupported (63) | 5.55e-17 | 0.00e+00 | 2.78e-17 | 1e-13; 1e-11 | PyTorch (oracle DB) |
+| vector_norm | c32 | 4/4 pass, 113 unsupported | n/a | n/a | unsupported (63) | 3.73e-09 | 5.96e-08 | - | 1e-06; 1e-05 | PyTorch (oracle DB) |
+| vector_norm | f32 | 20/20 pass, 97 unsupported | n/a | n/a | unsupported (63) | 3.58e-07 | 3.58e-07 | - | 1e-06; 1e-05 | PyTorch (oracle DB) |
+| vector_norm | f64 | 20/20 pass, 97 unsupported | n/a | n/a | unsupported (63) | 5.55e-16 | 8.88e-16 | 1.11e-15 | 1e-13; 1e-11 | PyTorch (oracle DB) |
 
 ## Unsupported operations
 
@@ -343,7 +347,7 @@ Counts of test functions whose name marks a case class, found by scanning
 | tenferro-internal-cpu-kernels | 32 | 1 | 1 | 0 | 0 |
 | tenferro-internal-extension-macros | 24 | 0 | 0 | 0 | 0 |
 | tenferro-internal-ops | 100 | 1 | 0 | 0 | 0 |
-| tenferro-linalg | 772 | 41 | 14 | 142 | 7 |
+| tenferro-linalg | 774 | 41 | 14 | 142 | 7 |
 | tenferro-mpi | 17 | 0 | 0 | 0 | 0 |
 | tenferro-mpi-capi | 6 | 0 | 0 | 0 | 0 |
 | tenferro-runtime | 786 | 9 | 3 | 0 | 0 |
