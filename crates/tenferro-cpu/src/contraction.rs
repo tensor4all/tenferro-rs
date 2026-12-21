@@ -243,23 +243,180 @@ impl fmt::Debug for ExecutionResources {
             .finish()
     }
 }
-impl ExecutionResources {
-    /// Take over `pool`, or run serially without one.
-    ///
-    /// A pool of two or more workers becomes a team. When its members cannot
-    /// all be reserved the engine runs serially (never through Rayon): the
-    /// failure is a construction-time refusal, so the pool is dropped and
-    /// [`ExecutionResources::thread_budget`] reports one.
-    pub(crate) fn new(pool: Option<threadteam::Pool>) -> Self {
-        let costs = pool
-            .as_ref()
-            .map_or_else(threadteam::DispatchCosts::host_default, |pool| {
-                pool.dispatch_costs()
-            });
-        let placement = match pool {
-            Some(pool) if pool.width().get() > 1 => Self::reserve_team(pool),
-            None | Some(_) => Placement::Serial,
+#[cfg(test)]
+struct TeamReservationTestState {
+    budget: std::time::Duration,
+    pause: std::time::Duration,
+    remaining_failures: Option<usize>,
+    reason: threadteam::Refused,
+    warnings: std::sync::Arc<std::sync::Mutex<Vec<String>>>,
+}
+
+#[cfg(test)]
+thread_local! {
+    static TEAM_RESERVATION_TEST_HOOK: std::cell::RefCell<Option<TeamReservationTestState>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+#[cfg(test)]
+pub(crate) struct TeamReservationTestGuard {
+    warnings: std::sync::Arc<std::sync::Mutex<Vec<String>>>,
+}
+
+#[cfg(test)]
+impl TeamReservationTestGuard {
+    pub(crate) fn install(
+        budget: std::time::Duration,
+        pause: std::time::Duration,
+        fail_attempts: Option<usize>,
+        reason: threadteam::Refused,
+    ) -> Self {
+        let warnings = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let state = TeamReservationTestState {
+            budget,
+            pause,
+            remaining_failures: fail_attempts,
+            reason,
+            warnings: std::sync::Arc::clone(&warnings),
         };
+        TEAM_RESERVATION_TEST_HOOK.with(|slot| {
+            let prev = slot.borrow_mut().replace(state);
+            assert!(
+                prev.is_none(),
+                "nested TeamReservationTestGuard on the same thread"
+            );
+        });
+        Self { warnings }
+    }
+
+    pub(crate) fn warnings(&self) -> Vec<String> {
+        self.warnings
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone()
+    }
+}
+
+#[cfg(test)]
+impl Drop for TeamReservationTestGuard {
+    fn drop(&mut self) {
+        TEAM_RESERVATION_TEST_HOOK.with(|slot| {
+            *slot.borrow_mut() = None;
+        });
+    }
+}
+
+#[cfg(test)]
+pub(crate) fn emit_team_reservation_warning(message: &str) {
+    let captured = TEAM_RESERVATION_TEST_HOOK.with(|slot| {
+        if let Some(state) = slot.borrow().as_ref() {
+            state
+                .warnings
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .push(message.to_owned());
+            true
+        } else {
+            false
+        }
+    });
+    if !captured {
+        eprintln!("{message}");
+    }
+}
+
+#[cfg(not(test))]
+pub(crate) fn emit_team_reservation_warning(message: &str) {
+    eprintln!("{message}");
+}
+
+pub(crate) fn format_team_reservation_warning(error: &crate::TeamReservationError) -> String {
+    format!(
+        "tenferro-cpu: CpuEngine::new could not reserve a team of {width} workers within {elapsed:.2?} \
+         ({reason}); falling back to serial execution (has_team() == false, num_threads() == 1). \
+         Use CpuEngine::try_new to handle reservation failure as an error.",
+        width = error.requested_width(),
+        elapsed = error.elapsed(),
+        reason = error.reason(),
+    )
+}
+
+#[cfg(test)]
+fn reserve_team_budget_and_pause(
+    default_budget: std::time::Duration,
+    default_pause: std::time::Duration,
+) -> (std::time::Duration, std::time::Duration) {
+    TEAM_RESERVATION_TEST_HOOK.with(|slot| {
+        slot.borrow()
+            .as_ref()
+            .map_or((default_budget, default_pause), |state| {
+                (state.budget, state.pause)
+            })
+    })
+}
+
+#[cfg(not(test))]
+fn reserve_team_budget_and_pause(
+    default_budget: std::time::Duration,
+    default_pause: std::time::Duration,
+) -> (std::time::Duration, std::time::Duration) {
+    (default_budget, default_pause)
+}
+
+#[cfg(test)]
+fn attempt_into_team(
+    pool: threadteam::Pool,
+    width: usize,
+) -> std::result::Result<threadteam::Team, (threadteam::Pool, threadteam::Refused)> {
+    let forced_refusal = TEAM_RESERVATION_TEST_HOOK.with(|slot| {
+        let mut guard = slot.borrow_mut();
+        let state = guard.as_mut()?;
+        match &mut state.remaining_failures {
+            None => Some(state.reason),
+            Some(0) => None,
+            Some(remaining) => {
+                *remaining -= 1;
+                Some(state.reason)
+            }
+        }
+    });
+    if let Some(reason) = forced_refusal {
+        return Err((pool, reason));
+    }
+    pool.into_team(width).map_err(|refused| {
+        let reason = refused.reason();
+        (refused.into_pool(), reason)
+    })
+}
+
+#[cfg(not(test))]
+fn attempt_into_team(
+    pool: threadteam::Pool,
+    width: usize,
+) -> std::result::Result<threadteam::Team, (threadteam::Pool, threadteam::Refused)> {
+    pool.into_team(width).map_err(|refused| {
+        let reason = refused.reason();
+        (refused.into_pool(), reason)
+    })
+}
+
+/// Maximum time [`ExecutionResources::try_new`] retries [`threadteam::Pool::into_team`]
+/// before declaring reservation failure.
+///
+/// Rationale: a [`threadteam::Pool`]'s default per-attempt acquisition timeout is 2 ms,
+/// so a reservation requested immediately after worker startup or under transient host
+/// load can be refused briefly even on a healthy pool. Retrying for up to 10 seconds
+/// (matching the acquisition timeout used by the provider test suites) absorbs transient
+/// contention so measurements and production runs do not degrade to serial execution on
+/// a momentary stall, while keeping the wait bounded when the pool genuinely cannot be
+/// reserved.
+const TEAM_RESERVATION_BUDGET: std::time::Duration = std::time::Duration::from_secs(10);
+
+/// Sleep interval between consecutive [`threadteam::Pool::into_team`] retry attempts.
+const TEAM_RESERVATION_PAUSE: std::time::Duration = std::time::Duration::from_millis(5);
+
+impl ExecutionResources {
+    fn from_parts(costs: threadteam::DispatchCosts, placement: Placement) -> Self {
         Self {
             costs,
             placement,
@@ -271,27 +428,80 @@ impl ExecutionResources {
         }
     }
 
-    /// Reserve every member of `pool` for the engine. A pool's default
-    /// acquisition timeout is 2 ms, so a reservation made right after the
-    /// workers were started, or on a busy host, can be refused. A refusal hands
-    /// the pool back, so retry for up to ten seconds (the acquisition timeout
-    /// the provider test suites use) before running serially: a silently serial
-    /// engine would ruin a measurement, which `CpuEngine::has_team` makes
-    /// visible.
-    fn reserve_team(mut pool: threadteam::Pool) -> Placement {
-        const BUDGET: std::time::Duration = std::time::Duration::from_secs(10);
-        const PAUSE: std::time::Duration = std::time::Duration::from_millis(5);
+    /// Best-effort construction: take over `pool`, or run serially without one.
+    ///
+    /// A pool of two or more workers becomes a team. When its members cannot
+    /// all be reserved within [`TEAM_RESERVATION_BUDGET`], this emits one
+    /// diagnostic warning to `stderr`, drops the pool, and returns a serial
+    /// resource set (never through Rayon) with [`ExecutionResources::thread_budget`]
+    /// equal to one.
+    pub(crate) fn new(pool: Option<threadteam::Pool>) -> Self {
+        match Self::try_new(pool) {
+            Ok(resources) => resources,
+            Err(error) => {
+                let costs = error.pool_dispatch_costs();
+                emit_team_reservation_warning(&format_team_reservation_warning(&error));
+                drop(error);
+                Self::from_parts(costs, Placement::Serial)
+            }
+        }
+    }
+
+    /// Strict construction: take over `pool`, returning [`crate::TeamReservationError`]
+    /// (with the pool intact) if a multi-worker pool cannot be reserved within
+    /// [`TEAM_RESERVATION_BUDGET`].
+    ///
+    /// `None` and one-worker pools require no team reservation and always succeed
+    /// with `Placement::Serial`.
+    pub(crate) fn try_new(
+        pool: Option<threadteam::Pool>,
+    ) -> std::result::Result<Self, crate::TeamReservationError> {
+        let costs = pool
+            .as_ref()
+            .map_or_else(threadteam::DispatchCosts::host_default, |pool| {
+                pool.dispatch_costs()
+            });
+        let placement = match pool {
+            Some(pool) if pool.width().get() > 1 => {
+                Placement::Team(Box::new(Self::reserve_team(pool)?))
+            }
+            None | Some(_) => Placement::Serial,
+        };
+        Ok(Self::from_parts(costs, placement))
+    }
+
+    /// Reserve every member of `pool` for the engine, retrying for up to
+    /// [`TEAM_RESERVATION_BUDGET`] (10 seconds) with [`TEAM_RESERVATION_PAUSE`]
+    /// (5 ms) between refusals.
+    ///
+    /// Each refusal from [`threadteam::Pool::into_team`] returns the pool intact,
+    /// so retries reuse the same pool and an exhausted budget hands the pool back
+    /// inside [`crate::TeamReservationError`].
+    fn reserve_team(
+        mut pool: threadteam::Pool,
+    ) -> std::result::Result<threadteam::Team, crate::TeamReservationError> {
+        let (budget, pause) =
+            reserve_team_budget_and_pause(TEAM_RESERVATION_BUDGET, TEAM_RESERVATION_PAUSE);
         let width = pool.width().get();
-        let deadline = std::time::Instant::now() + BUDGET;
+        let start = std::time::Instant::now();
+        let deadline = start + budget;
         loop {
-            match pool.into_team(width) {
-                Ok(team) => return Placement::Team(Box::new(team)),
-                Err(refused) => pool = refused.into_pool(),
+            match attempt_into_team(pool, width) {
+                Ok(team) => return Ok(team),
+                Err((returned, reason)) => {
+                    pool = returned;
+                    let now = std::time::Instant::now();
+                    if now >= deadline {
+                        return Err(crate::TeamReservationError::new(
+                            pool,
+                            width,
+                            now.saturating_duration_since(start),
+                            reason,
+                        ));
+                    }
+                }
             }
-            if std::time::Instant::now() >= deadline {
-                return Placement::Serial;
-            }
-            std::thread::sleep(PAUSE);
+            std::thread::sleep(pause);
         }
     }
 

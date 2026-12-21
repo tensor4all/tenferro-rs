@@ -30,14 +30,39 @@ For the dispatch cost of an operation once the engine exists, see
 
 ## The Caller Owns The Pool
 
-`CpuEngine` has exactly two construction modes:
+`CpuEngine` has three constructors covering two execution modes:
 
-- `CpuEngine::new(pool)` takes over a `tenferro_cpu::Pool` you built. Every
-  operation may use all of its workers; a pool of two or more workers becomes a
-  `threadteam::Team` owned by the engine (if its members cannot be reserved the
-  engine runs serially, never on Rayon).
+- `CpuEngine::new(pool)` takes over a `tenferro_cpu::Pool` you built
+  (best-effort). Every operation may use all of its workers; a pool of two or
+  more workers becomes a `threadteam::Team` owned by the engine. If its members
+  cannot all be reserved within the 10-second retry budget, `CpuEngine::new`
+  emits one diagnostic warning to `stderr` (naming the requested width, elapsed
+  retry duration, refusal reason, `has_team() == false`, and
+  `num_threads() == 1`), drops the pool, and returns a usable serial engine
+  (never on Rayon).
+- `CpuEngine::try_new(pool)` takes over the same `Pool`, applies the same
+  10-second retry budget, and returns `Err(TeamReservationError)` instead of
+  falling back to serial execution. It writes nothing to `stderr` and hands the
+  pool back unchanged through `TeamReservationError::into_pool()`. Benchmarks
+  and strict callers that cannot accept silent or logged serial degradation
+  should use `CpuEngine::try_new(pool)` (or assert `engine.has_team()` after
+  `CpuEngine::new`). A one-worker pool needs no team and succeeds immediately
+  as a serial engine (`has_team() == false`, `num_threads() == 1`).
 - `CpuEngine::serial()` has no pool at all: every operation runs on the calling
   thread, and no pool is started or entered.
+
+**Why team reservation retries for 10 seconds.** A `threadteam::Pool`'s default
+per-attempt acquisition timeout is 2 ms, so a reservation made immediately
+after the workers were started or on a momentarily busy host can be refused
+even when the pool is healthy. Both `CpuEngine::new` and `CpuEngine::try_new`
+retry `Pool::into_team` every 5 ms for up to **10 seconds** — matching the
+acquisition timeout used by the provider test suites — so brief contention
+recovers without warning or error instead of degrading a measurement or
+production run to serial execution, while still bounding the wait when the
+workers genuinely cannot be reserved. `CpuEngine::new` warns once per failed
+construction (not once per process) because construction is coarse-grained and
+already bounded by the 10-second budget, so a second failed engine construction
+later in the process is never hidden.
 
 Build the pool with `Pool::builder()`. You set the width, optionally name or pin
 the workers (`thread_name`, `on_start`), and build. The builder reserves a 16 MiB
@@ -51,6 +76,22 @@ use tenferro_cpu::{Pool, CpuEngine};
 let pool = Pool::builder().threads(4).build()?;
 let engine = CpuEngine::new(pool);
 println!("workers={}", engine.num_threads());
+```
+<!-- end-snippet-source -->
+
+To fail with a typed error (and keep ownership of the pool) instead of falling
+back to serial execution, use `CpuEngine::try_new`:
+
+<!-- snippet-source: docs/tutorial-code/src/bin/core_tensor_snippets.rs#cpu_execution_try_new -->
+```rust
+use tenferro_cpu::{CpuEngine, Pool};
+
+// Fail fast instead of falling back to serial execution if the pool's workers
+// cannot be reserved within the 10-second retry budget.
+let pool = Pool::builder().threads(4).build()?;
+let engine = CpuEngine::try_new(pool)?;
+assert!(engine.has_team());
+assert_eq!(engine.num_threads(), 4);
 ```
 <!-- end-snippet-source -->
 

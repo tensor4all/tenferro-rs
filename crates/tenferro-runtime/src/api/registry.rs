@@ -1898,5 +1898,22 @@ assert_eq!(y.shape(), &[2, 2]);
             exit_condition: "kept while tenferro-gpu and extension providers share read-only write admission";
             status: retained;
         }
+        E38 {
+            symbols: [
+                "tenferro_cpu::CpuEngine::try_new",
+                "tenferro_cpu::TeamReservationError::requested_width",
+                "tenferro_cpu::TeamReservationError::elapsed",
+                "tenferro_cpu::TeamReservationError::reason",
+                "tenferro_cpu::TeamReservationError::into_pool"
+            ];
+            scope: "fallible CPU engine constructor (`CpuEngine::try_new`) and typed team-reservation error inspection and pool recovery (`TeamReservationError::requested_width`, `elapsed`, `reason`, `into_pool`)";
+            category: "engine construction | diagnostic error";
+            owner_module: "tenferro_cpu::engine";
+            distinct_from: "new";
+            reason: "#3159: `CpuEngine::new` remains infallible and best-effort (emitting a stderr diagnostic and falling back to serial execution when a multi-worker pool cannot be reserved within the 10-second retry budget), while `CpuEngine::try_new` provides the opt-in fallible constructor that returns `TeamReservationError` with the pool intact (`into_pool`) instead of falling back; engine construction and error inspection are not tensor operations of the three-layer grammar";
+            verification: "tenferro-cpu `engine::tests::cpu_engine_try_new_*` and the doctests of `CpuEngine::try_new` and `TeamReservationError`";
+            exit_condition: "kept";
+            status: retained;
+        }
     }
 }
