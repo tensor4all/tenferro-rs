@@ -75,7 +75,8 @@ pub(super) const LSTSQ_FIRST_ORDER_EXCEPTIONS: &[&str] = &[
     "lstsq_grad_oriented_f32_identity_036",
 ];
 
-// First-order discrepancies reproduced on Ubuntu x86_64; retain the default rtol.
+// These eight first-order exceptions address discrepancies reproduced only on
+// Ubuntu x86_64. Replay applies them on all hosts and retains the default rtol.
 pub(super) const X86_REPLAY_FIRST_ORDER_ATOL: &[(&str, f64)] = &[
     ("lstsq_grad_oriented_f32_identity_002", 1.5e-6),
     ("lstsq_grad_oriented_f32_identity_026", 1.2e-6),
