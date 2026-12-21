@@ -399,8 +399,14 @@ pub(crate) fn with_lent_extension_caches<R>(
 pub struct EagerRuntimeCacheStats {
     /// Eager AD transform memoization cache.
     pub ad_transforms: CacheStats,
-    /// Prepared eager derivative program cache.
+    /// Prepared eager derivative program cache, shared by JVP and VJP.
     pub prepared_derivatives: CacheStats,
+    /// Prepared eager forward-mode (JVP) derivative program entries in the
+    /// shared prepared-derivative cache.
+    pub prepared_derivatives_jvp: CacheStats,
+    /// Prepared eager reverse-mode (VJP) derivative program entries in the
+    /// shared prepared-derivative cache.
+    pub prepared_derivatives_vjp: CacheStats,
     /// Per-variant derived backward fragments (tenferro-rs#2797).
     pub variant_fragments: CacheStats,
 }
@@ -4044,9 +4050,12 @@ impl EagerRuntime {
     /// Returns [`tenferro_runtime::Error::RuntimeState`] when a cache or
     /// AD-transform cache lock is poisoned.
     pub fn cache_stats(&self) -> Result<EagerRuntimeCacheStats> {
+        let prepared_derivative_cache = self.lock_prepared_derivative_cache()?;
         Ok(EagerRuntimeCacheStats {
             ad_transforms: self.ad_transform_cache.stats()?,
-            prepared_derivatives: self.lock_prepared_derivative_cache()?.stats(),
+            prepared_derivatives: prepared_derivative_cache.stats(),
+            prepared_derivatives_jvp: prepared_derivative_cache.jvp_stats(),
+            prepared_derivatives_vjp: prepared_derivative_cache.vjp_stats(),
             variant_fragments: self.variant_table.stats()?,
         })
     }
@@ -4212,20 +4221,6 @@ impl EagerRuntime {
             engine,
             constants: SessionConstants::default(),
         })
-    }
-
-    /// Run a compiled program on `engine` through this runtime.
-    pub(crate) fn run_program(
-        &self,
-        engine: &mut dyn ExecutionEngine,
-        program: &CompiledGraph,
-        inputs: &[TensorRead<'_>],
-    ) -> Result<Vec<Tensor>> {
-        let target = self.ensure_engine(engine)?;
-        let prepared = self
-            .runtime
-            .prepare(program, inputs, std::slice::from_ref(&target))?;
-        run_prepared_on(&self.runtime, engine, &prepared, inputs)
     }
 
     pub(crate) fn exec_extension_outputs_read(
@@ -4526,8 +4521,18 @@ impl EagerRuntime {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+enum PreparedDerivativeKind {
+    /// Reverse-mode derivative program.
+    Vjp,
+    /// Forward-mode derivative program.
+    Jvp,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 struct PreparedDerivativeCacheKey {
+    /// JVP and VJP entries share one cache and one limit, but never collide.
+    kind: PreparedDerivativeKind,
     /// Engines with the same target share prepared derivative programs.
     target: EngineTarget,
     semantic_fingerprint: SemanticFingerprint,
@@ -4552,6 +4557,8 @@ struct PreparedDerivativeCache {
     limits: AdTransformCacheLimits,
     entries: LruCache<PreparedDerivativeCacheKey, PreparedDerivativeCacheEntry>,
     stats: CacheStats,
+    jvp_stats: CacheStats,
+    vjp_stats: CacheStats,
 }
 
 impl PreparedDerivativeCache {
@@ -4566,15 +4573,40 @@ impl PreparedDerivativeCache {
 
     fn clear(&mut self) {
         let clears = self.stats.clears.saturating_add(1);
+        let jvp_clears = self.jvp_stats.clears.saturating_add(1);
+        let vjp_clears = self.vjp_stats.clears.saturating_add(1);
         self.entries.clear();
         self.stats = CacheStats {
             clears,
+            ..CacheStats::empty()
+        };
+        self.jvp_stats = CacheStats {
+            clears: jvp_clears,
+            ..CacheStats::empty()
+        };
+        self.vjp_stats = CacheStats {
+            clears: vjp_clears,
             ..CacheStats::empty()
         };
     }
 
     fn stats(&self) -> CacheStats {
         self.stats
+    }
+
+    fn jvp_stats(&self) -> CacheStats {
+        self.jvp_stats
+    }
+
+    fn vjp_stats(&self) -> CacheStats {
+        self.vjp_stats
+    }
+
+    fn kind_stats_mut(&mut self, kind: PreparedDerivativeKind) -> &mut CacheStats {
+        match kind {
+            PreparedDerivativeKind::Vjp => &mut self.vjp_stats,
+            PreparedDerivativeKind::Jvp => &mut self.jvp_stats,
+        }
     }
 
     /// Look up a prepared derivative. The 128-bit fingerprint in the key is only
@@ -4585,19 +4617,21 @@ impl PreparedDerivativeCache {
         key: &PreparedDerivativeCacheKey,
         source_program: &SemanticProgram,
     ) -> Option<Arc<PreparedDerivative>> {
-        match self
+        let hit = self
             .entries
             .get(key)
             .filter(|entry| entry.source_program.semantic_eq(source_program))
-        {
-            Some(entry) => {
-                self.stats.hits = self.stats.hits.saturating_add(1);
-                Some(Arc::clone(&entry.value))
-            }
-            None => {
-                self.stats.misses = self.stats.misses.saturating_add(1);
-                None
-            }
+            .map(|entry| Arc::clone(&entry.value));
+        if let Some(value) = hit {
+            self.stats.hits = self.stats.hits.saturating_add(1);
+            let kind_stats = self.kind_stats_mut(key.kind);
+            kind_stats.hits = kind_stats.hits.saturating_add(1);
+            Some(value)
+        } else {
+            self.stats.misses = self.stats.misses.saturating_add(1);
+            let kind_stats = self.kind_stats_mut(key.kind);
+            kind_stats.misses = kind_stats.misses.saturating_add(1);
+            None
         }
     }
 
@@ -4607,6 +4641,7 @@ impl PreparedDerivativeCache {
         source_program: Arc<SemanticProgram>,
         value: Arc<PreparedDerivative>,
     ) {
+        let kind = key.kind;
         let retained_bytes = prepared_derivative_cache_entry_retained_bytes(&key, value.as_ref())
             .saturating_add(semantic_program_retained_bytes(&source_program));
         let entry = PreparedDerivativeCacheEntry {
@@ -4620,7 +4655,16 @@ impl PreparedDerivativeCache {
                 .stats
                 .retained_bytes
                 .saturating_sub(old_entry.retained_bytes);
+            let kind_stats = self.kind_stats_mut(kind);
+            kind_stats.retained_bytes = kind_stats
+                .retained_bytes
+                .saturating_sub(old_entry.retained_bytes);
+        } else {
+            let kind_stats = self.kind_stats_mut(kind);
+            kind_stats.entries = kind_stats.entries.saturating_add(1);
         }
+        let kind_stats = self.kind_stats_mut(kind);
+        kind_stats.retained_bytes = kind_stats.retained_bytes.saturating_add(retained_bytes);
         self.stats.entries = self.entries.len();
         self.evict_to_limits();
     }
@@ -4632,7 +4676,7 @@ impl PreparedDerivativeCache {
                 .max_retained_bytes()
                 .is_some_and(|limit| self.stats.retained_bytes > limit.get())
         {
-            let Some((_key, entry)) = self.entries.pop_lru() else {
+            let Some((key, entry)) = self.entries.pop_lru() else {
                 break;
             };
             self.stats.retained_bytes = self
@@ -4640,6 +4684,12 @@ impl PreparedDerivativeCache {
                 .retained_bytes
                 .saturating_sub(entry.retained_bytes);
             self.stats.evictions = self.stats.evictions.saturating_add(1);
+            let kind_stats = self.kind_stats_mut(key.kind);
+            kind_stats.retained_bytes = kind_stats
+                .retained_bytes
+                .saturating_sub(entry.retained_bytes);
+            kind_stats.entries = kind_stats.entries.saturating_sub(1);
+            kind_stats.evictions = kind_stats.evictions.saturating_add(1);
         }
         self.stats.entries = self.entries.len();
     }
@@ -4651,6 +4701,8 @@ impl Default for PreparedDerivativeCache {
             limits: AdTransformCacheLimits::default(),
             entries: LruCache::unbounded(),
             stats: CacheStats::empty(),
+            jvp_stats: CacheStats::empty(),
+            vjp_stats: CacheStats::empty(),
         }
     }
 }
@@ -4776,6 +4828,7 @@ fn semantic_eager_vjp_many(
     let mut compiler = GraphCompiler::new();
     let target = ctx.ensure_engine(engine)?;
     let cache_key = PreparedDerivativeCacheKey {
+        kind: PreparedDerivativeKind::Vjp,
         target: target.clone(),
         semantic_fingerprint: source.frozen().program.semantic_fingerprint(),
         runtime_epoch: ctx.runtime.epoch().map_err(|source| {
@@ -5057,38 +5110,73 @@ fn semantic_eager_jvp_whole_journal(
             "semantic eager JVP input index is outside the source inputs".into(),
         ));
     }
-    let derivative = ctx
-        .ad_transform_cache
-        .jvp_program(
-            &ctx.semantic_extension_rules,
-            source.frozen(),
-            &active_inputs,
-        )
-        .map_err(|source| {
-            Error::runtime_state_source("semantic_eager_jvp", ErrorPhase::GraphBuild, source)
-        })?;
-    // derivative_input_indices maps source input → derivative seed input.
-    let Some(seed_input_index) = derivative
-        .derivative_input_indices()
-        .get(wrt_input_index)
-        .copied()
-        .flatten()
-    else {
-        return Ok(None);
+    let target = ctx.ensure_engine(engine)?;
+    let cache_key = PreparedDerivativeCacheKey {
+        kind: PreparedDerivativeKind::Jvp,
+        target: target.clone(),
+        semantic_fingerprint: source.frozen().program.semantic_fingerprint(),
+        runtime_epoch: ctx.runtime.epoch().map_err(|source| {
+            Error::runtime_state_source("semantic_eager_jvp", ErrorPhase::Execution, source)
+        })?,
+        active_inputs: active_inputs.clone().into_boxed_slice(),
+        input_metadata: source.frozen().input_metadata_with_bound_shapes(),
     };
+    let prepared = {
+        ctx.lock_prepared_derivative_cache()?
+            .get(&cache_key, &source.frozen().program)
+    };
+    let (seed_input_index, derivative_output_indices, derivative_program, prepared_runtime) =
+        if let Some(prepared) = prepared {
+            (
+                prepared.seed_input_index,
+                prepared.derivative_output_indices.clone(),
+                Arc::clone(&prepared.program),
+                Some(Arc::clone(&prepared.prepared)),
+            )
+        } else {
+            let derivative = ctx
+                .ad_transform_cache
+                .jvp_program(
+                    &ctx.semantic_extension_rules,
+                    source.frozen(),
+                    &active_inputs,
+                )
+                .map_err(|source| {
+                    Error::runtime_state_source(
+                        "semantic_eager_jvp",
+                        ErrorPhase::GraphBuild,
+                        source,
+                    )
+                })?;
+            // derivative_input_indices maps source input → derivative seed input.
+            let Some(seed_input_index) = derivative
+                .derivative_input_indices()
+                .get(wrt_input_index)
+                .copied()
+                .flatten()
+            else {
+                return Ok(None);
+            };
+            let derivative_output_indices = derivative
+                .derivative_output_indices()
+                .to_vec()
+                .into_boxed_slice();
+            let mut compiler = GraphCompiler::new();
+            let derivative_program =
+                Arc::new(compiler.compile_frozen_program(derivative.frozen())?);
+            (
+                seed_input_index,
+                derivative_output_indices,
+                derivative_program,
+                None,
+            )
+        };
     // derivative_output_indices maps source output → derivative output.
     // There is always exactly one source output (guarded above).
-    let Some(derivative_output_index) = derivative
-        .derivative_output_indices()
-        .first()
-        .copied()
-        .flatten()
-    else {
+    let Some(derivative_output_index) = derivative_output_indices.first().copied().flatten() else {
         return Ok(None);
     };
 
-    let mut compiler = GraphCompiler::new();
-    let derivative_program = compiler.compile_frozen_program(derivative.frozen())?;
     let tangent_tensor = Arc::new(RetainedValue::from_tensor(
         tangent.duplicate_value_in_session(&mut *engine)?,
     ));
@@ -5113,7 +5201,30 @@ fn semantic_eager_jvp_whole_journal(
         staged.stage(session, seed_input_index, "seed input", read)
     })()?;
     let input_reads = staged.reads()?;
-    let outputs = ctx.run_program(engine, &derivative_program, &input_reads)?;
+    let prepared_runtime = if let Some(prepared_runtime) = prepared_runtime {
+        prepared_runtime
+    } else {
+        let prepared_runtime = Arc::new(ctx.runtime.prepare(
+            &derivative_program,
+            &input_reads,
+            std::slice::from_ref(&target),
+        )?);
+        let entry = Arc::new(PreparedDerivative {
+            program: Arc::clone(&derivative_program),
+            execution_program: Arc::clone(&derivative_program),
+            saved_input_indices: Vec::new(),
+            prepared: Arc::clone(&prepared_runtime),
+            seed_input_index,
+            derivative_output_indices: derivative_output_indices.clone(),
+        });
+        ctx.lock_prepared_derivative_cache()?.insert(
+            cache_key,
+            Arc::clone(&source.frozen().program),
+            entry,
+        );
+        prepared_runtime
+    };
+    let outputs = run_prepared_on(&ctx.runtime, engine, &prepared_runtime, &input_reads)?;
     let output_count = outputs.len();
     let Some(result) = outputs.into_iter().nth(derivative_output_index) else {
         return Err(Error::Internal(format!(
@@ -5121,6 +5232,10 @@ fn semantic_eager_jvp_whole_journal(
             output_count
         )));
     };
+    // With recording on, the whole recorded derivative program still runs and
+    // is recorded as one semantic value (the deliberate deviation from #2786,
+    // kept for tenferro-rs#3230): only its lookup, compile and prepare are
+    // cached here.
     if !eager_grad_recording_enabled() {
         return Ok(Some(EagerTensor::new_result(
             Arc::clone(ctx),
@@ -5136,7 +5251,7 @@ fn semantic_eager_jvp_whole_journal(
         tangent_tensor.shape().len(),
         Arc::clone(&tangent_tensor),
     );
-    let derivative_frozen = Arc::new(derivative.frozen().clone());
+    let derivative_frozen = Arc::new(derivative_program.frozen_program().clone());
     let semantic = derivative_semantic(
         &derivative_frozen,
         &source,

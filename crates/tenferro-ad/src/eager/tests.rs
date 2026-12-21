@@ -1215,6 +1215,340 @@ fn eager_prepared_derivative_cache_limit_evicts_lru_entries() {
     assert_eq!(stats.evictions, 1);
 }
 
+fn jvp_fallback_fixture(
+    ctx: &Arc<EagerRuntime>,
+    engine: &mut dyn tenferro_runtime::ExecutionEngine,
+    shape: &[usize],
+    x_values: &[f64],
+) -> (EagerTensor, EagerTensor, EagerTensor) {
+    let x = ctx
+        .variable_from(Tensor::from_vec_col_major(shape.to_vec(), x_values.to_vec()).unwrap())
+        .unwrap();
+    let seed = ctx
+        .constant_from(
+            Tensor::from_vec_col_major(shape.to_vec(), vec![1.0_f64; x_values.len()]).unwrap(),
+        )
+        .unwrap();
+    let y = ctx
+        .with_eager_session(engine, |s| {
+            let x2 = s.mul(&x, &x)?;
+            s.mul(&x2, &x)
+        })
+        .unwrap();
+    // A recorded whole-journal derivative is a SemanticNode::Program, which
+    // forces `jvp` onto the whole-journal path even with recording on.
+    let dy = super::semantic_eager_vjp_many(ctx, engine, &y, &[&x], &seed)
+        .unwrap()
+        .pop()
+        .flatten()
+        .unwrap();
+    let tangent = ctx
+        .constant_from(
+            Tensor::from_vec_col_major(shape.to_vec(), vec![1.0_f64; x_values.len()]).unwrap(),
+        )
+        .unwrap();
+    (x, dy, tangent)
+}
+
+fn jvp_values(t: &EagerTensor) -> Vec<f64> {
+    t.value().unwrap().as_slice::<f64>().unwrap().to_vec()
+}
+
+#[derive(Debug)]
+struct EpochAdvanceModule {
+    module_id: ExtensionModuleId,
+}
+
+impl ExtensionModule for EpochAdvanceModule {
+    fn module_id(&self) -> &ExtensionModuleId {
+        &self.module_id
+    }
+
+    fn configure(
+        &self,
+        _registrar: &mut ExtensionModuleRegistrar<'_>,
+    ) -> std::result::Result<(), ExtensionModuleError> {
+        Ok(())
+    }
+}
+
+#[test]
+fn eager_prepared_derivative_cache_reuses_tracked_jvp_program() {
+    let ctx = EagerRuntime::new().unwrap();
+    let mut engine = tenferro_cpu::CpuEngine::serial();
+    let (x, dy, tangent) = jvp_fallback_fixture(&ctx, &mut engine, &[], &[3.0]);
+    ctx.clear_prepared_derivative_cache().unwrap();
+
+    let first = ctx
+        .with_eager_session(&mut engine, |s| s.jvp(&dy, &x, &tangent))
+        .unwrap();
+    assert_eq!(jvp_values(&first), [18.0]);
+    let after_first = ctx.cache_stats().unwrap();
+    assert_eq!(after_first.prepared_derivatives.entries, 1);
+    assert_eq!(after_first.prepared_derivatives_jvp.entries, 1);
+    assert_eq!(after_first.prepared_derivatives_vjp.entries, 0);
+    assert_eq!(after_first.prepared_derivatives_jvp.misses, 1);
+    assert_eq!(after_first.prepared_derivatives_jvp.hits, 0);
+
+    let compiles_before = tenferro_runtime::frozen_program_compile_count();
+    let prepares_before = tenferro_runtime::runtime_prepare_count();
+    let second = ctx
+        .with_eager_session(&mut engine, |s| s.jvp(&dy, &x, &tangent))
+        .unwrap();
+    assert_eq!(jvp_values(&second), [18.0]);
+    assert_eq!(
+        tenferro_runtime::frozen_program_compile_count(),
+        compiles_before,
+        "warm tracked jvp must not compile a frozen program"
+    );
+    assert_eq!(
+        tenferro_runtime::runtime_prepare_count(),
+        prepares_before,
+        "warm tracked jvp must not call Runtime::prepare"
+    );
+    let after_second = ctx.cache_stats().unwrap();
+    assert_eq!(after_second.prepared_derivatives_jvp.entries, 1);
+    assert_eq!(after_second.prepared_derivatives_jvp.hits, 1);
+    assert_eq!(after_second.prepared_derivatives_jvp.misses, 1);
+    assert_eq!(after_second.prepared_derivatives_vjp.entries, 0);
+    assert_eq!(after_second.prepared_derivatives.entries, 1);
+
+    // The warm recorded result stays composable: higher-order AD over it
+    // matches the uncached whole-journal values (6x at x = 3 gives 6).
+    assert!(
+        second.tracks_grad(),
+        "warm tracked jvp must track gradients"
+    );
+    assert!(
+        second.semantic.as_ref().unwrap().is_program(),
+        "warm tracked jvp is recorded as one semantic program value"
+    );
+    let jvp_of_jvp = ctx
+        .with_eager_session(&mut engine, |s| s.jvp(&second, &x, &tangent))
+        .unwrap();
+    assert_eq!(jvp_values(&jvp_of_jvp), [6.0]);
+    let grad_of_jvp = ctx
+        .with_eager_session(&mut engine, |s| s.grad(&second, &x))
+        .unwrap();
+    assert_eq!(jvp_values(&grad_of_jvp), [6.0]);
+}
+
+#[test]
+fn eager_prepared_derivative_cache_jvp_misses_on_target_epoch_metadata_and_active_input() {
+    // Engine target: the CPU provider has one device target per runtime, so a
+    // second registered CPU engine id is rejected; check the key lookup with
+    // only `target` changed.
+    {
+        let ctx = EagerRuntime::new().unwrap();
+        let mut engine = tenferro_cpu::CpuEngine::serial();
+        let (x, dy, tangent) = jvp_fallback_fixture(&ctx, &mut engine, &[], &[3.0]);
+        ctx.clear_prepared_derivative_cache().unwrap();
+
+        let _ = ctx
+            .with_eager_session(&mut engine, |s| s.jvp(&dy, &x, &tangent))
+            .unwrap();
+        let before = ctx.cache_stats().unwrap().prepared_derivatives_jvp;
+        let (mut key, source_program) = {
+            let cache = ctx.lock_prepared_derivative_cache().unwrap();
+            let (key, entry) = cache.entries.iter().next().unwrap();
+            (key.clone(), Arc::clone(&entry.source_program))
+        };
+        let target = key.target.clone();
+        key.target = tenferro_runtime::EngineTarget::new(
+            tenferro_runtime::EngineId::new("tenferro-tests.jvp-target.v1").unwrap(),
+            target.context_identity(),
+            target.allocation_domain(),
+        );
+        let miss = ctx
+            .lock_prepared_derivative_cache()
+            .unwrap()
+            .get(&key, &source_program);
+        assert!(miss.is_none());
+        let after = ctx.cache_stats().unwrap().prepared_derivatives_jvp;
+        assert_eq!(after.misses, before.misses + 1, "target change must miss");
+        assert_eq!(after.entries, 1);
+    }
+
+    // Runtime epoch: installing a module advances the epoch without changing
+    // the engine target.
+    {
+        let ctx = EagerRuntime::new().unwrap();
+        let mut engine = tenferro_cpu::CpuEngine::serial();
+        let (x, dy, tangent) = jvp_fallback_fixture(&ctx, &mut engine, &[], &[3.0]);
+        ctx.clear_prepared_derivative_cache().unwrap();
+
+        let _ = ctx
+            .with_eager_session(&mut engine, |s| s.jvp(&dy, &x, &tangent))
+            .unwrap();
+        let before = ctx.cache_stats().unwrap().prepared_derivatives_jvp;
+        let epoch_before = ctx.runtime().epoch().unwrap();
+        ctx.install_extension_module(Arc::new(EpochAdvanceModule {
+            module_id: ExtensionModuleId::new("tenferro-tests.jvp-epoch.v1").unwrap(),
+        }))
+        .unwrap();
+        assert_ne!(ctx.runtime().epoch().unwrap(), epoch_before);
+        let value = ctx
+            .with_eager_session(&mut engine, |s| s.jvp(&dy, &x, &tangent))
+            .unwrap();
+        assert_eq!(jvp_values(&value), [18.0]);
+        let after = ctx.cache_stats().unwrap().prepared_derivatives_jvp;
+        assert_eq!(after.misses, before.misses + 1, "epoch change must miss");
+        assert_eq!(after.entries, 2);
+    }
+
+    // Input metadata: the same graph with a different bound input shape.
+    {
+        let ctx = EagerRuntime::new().unwrap();
+        let mut engine = tenferro_cpu::CpuEngine::serial();
+        let (x2, dy2, tangent2) = jvp_fallback_fixture(&ctx, &mut engine, &[2], &[2.0, 3.0]);
+        let (x3, dy3, tangent3) = jvp_fallback_fixture(&ctx, &mut engine, &[3], &[2.0, 3.0, 4.0]);
+        ctx.clear_prepared_derivative_cache().unwrap();
+
+        let first = ctx
+            .with_eager_session(&mut engine, |s| s.jvp(&dy2, &x2, &tangent2))
+            .unwrap();
+        assert_eq!(jvp_values(&first), [12.0, 18.0]);
+        let before = ctx.cache_stats().unwrap().prepared_derivatives_jvp;
+        let second = ctx
+            .with_eager_session(&mut engine, |s| s.jvp(&dy3, &x3, &tangent3))
+            .unwrap();
+        assert_eq!(jvp_values(&second), [12.0, 18.0, 24.0]);
+        let after = ctx.cache_stats().unwrap().prepared_derivatives_jvp;
+        assert_eq!(after.misses, before.misses + 1, "metadata change must miss");
+        assert_eq!(after.entries, 2);
+    }
+
+    // Active input: the same source program differentiated with respect to a
+    // different leaf changes the active-input mask.
+    {
+        let ctx = EagerRuntime::new().unwrap();
+        let mut engine = tenferro_cpu::CpuEngine::serial();
+        let x = ctx
+            .variable_from(Tensor::from_vec_col_major(vec![], vec![3.0_f64]).unwrap())
+            .unwrap();
+        let w = ctx
+            .variable_from(Tensor::from_vec_col_major(vec![], vec![5.0_f64]).unwrap())
+            .unwrap();
+        let seed = ctx
+            .constant_from(Tensor::from_vec_col_major(vec![], vec![1.0_f64]).unwrap())
+            .unwrap();
+        let y = ctx
+            .with_eager_session(&mut engine, |s| {
+                let x2 = s.mul(&x, &x)?;
+                s.mul(&x2, &w)
+            })
+            .unwrap();
+        let dy = super::semantic_eager_vjp_many(&ctx, &mut engine, &y, &[&x], &seed)
+            .unwrap()
+            .pop()
+            .flatten()
+            .unwrap();
+        let tangent = ctx
+            .constant_from(Tensor::from_vec_col_major(vec![], vec![1.0_f64]).unwrap())
+            .unwrap();
+        ctx.clear_prepared_derivative_cache().unwrap();
+
+        let first = ctx
+            .with_eager_session(&mut engine, |s| s.jvp(&dy, &x, &tangent))
+            .unwrap();
+        assert_eq!(jvp_values(&first), [10.0]);
+        let before = ctx.cache_stats().unwrap().prepared_derivatives_jvp;
+        let second = ctx
+            .with_eager_session(&mut engine, |s| s.jvp(&dy, &w, &tangent))
+            .unwrap();
+        assert_eq!(jvp_values(&second), [6.0]);
+        let after = ctx.cache_stats().unwrap().prepared_derivatives_jvp;
+        assert_eq!(
+            after.misses,
+            before.misses + 1,
+            "active input change must miss"
+        );
+        assert_eq!(after.entries, 2);
+    }
+}
+
+#[test]
+fn eager_prepared_derivative_cache_jvp_limits_clear_and_split_stats() {
+    let ctx = EagerRuntime::new().unwrap();
+    ctx.set_prepared_derivative_cache_limits(crate::AdTransformCacheLimits::new(
+        NonZeroUsize::new(1).unwrap(),
+    ))
+    .unwrap();
+    let mut engine = tenferro_cpu::CpuEngine::serial();
+
+    let x = ctx
+        .variable_from(Tensor::from_vec_col_major(vec![], vec![3.0_f64]).unwrap())
+        .unwrap();
+    let seed = ctx
+        .constant_from(Tensor::from_vec_col_major(vec![], vec![1.0_f64]).unwrap())
+        .unwrap();
+    let y = ctx
+        .with_eager_session(&mut engine, |s| s.mul(&x, &x))
+        .unwrap();
+    let _ = super::semantic_eager_vjp_many(&ctx, &mut engine, &y, &[&x], &seed)
+        .unwrap()
+        .pop()
+        .flatten()
+        .unwrap();
+    let after_vjp = ctx.cache_stats().unwrap();
+    assert_eq!(after_vjp.prepared_derivatives_vjp.entries, 1);
+    assert_eq!(after_vjp.prepared_derivatives_jvp.entries, 0);
+    assert_eq!(after_vjp.prepared_derivatives.entries, 1);
+
+    // Build both fixtures first so the later JVP calls, not the fixture's VJP
+    // calls, are what evict the shared-limit entries.
+    let (jx, jdy, jtangent) = jvp_fallback_fixture(&ctx, &mut engine, &[], &[3.0]);
+    let (other_x, other_dy, other_tangent) =
+        jvp_fallback_fixture(&ctx, &mut engine, &[2], &[2.0, 3.0]);
+    let evictions_before_jvp = ctx.cache_stats().unwrap().prepared_derivatives.evictions;
+    let _ = ctx
+        .with_eager_session(&mut engine, |s| s.jvp(&jdy, &jx, &jtangent))
+        .unwrap();
+    let after_jvp = ctx.cache_stats().unwrap();
+    assert_eq!(after_jvp.prepared_derivatives_jvp.entries, 1);
+    assert_eq!(
+        after_jvp.prepared_derivatives_vjp.entries, 0,
+        "the shared limit must evict the VJP entry for the JVP entry"
+    );
+    assert_eq!(after_jvp.prepared_derivatives.entries, 1);
+    assert_eq!(
+        after_jvp.prepared_derivatives.evictions,
+        evictions_before_jvp + 1
+    );
+
+    // A second, distinct JVP program evicts the first JVP entry under the same
+    // shared limit.
+    let evictions_before_second = ctx.cache_stats().unwrap().prepared_derivatives.evictions;
+    let _ = ctx
+        .with_eager_session(&mut engine, |s| s.jvp(&other_dy, &other_x, &other_tangent))
+        .unwrap();
+    let after_second = ctx.cache_stats().unwrap();
+    assert_eq!(after_second.prepared_derivatives_jvp.entries, 1);
+    assert_eq!(after_second.prepared_derivatives_vjp.entries, 0);
+    assert_eq!(after_second.prepared_derivatives.entries, 1);
+    assert_eq!(
+        after_second.prepared_derivatives.evictions,
+        evictions_before_second + 1
+    );
+    assert_eq!(
+        after_second.prepared_derivatives_jvp.evictions,
+        after_jvp.prepared_derivatives_jvp.evictions + 1,
+        "the second JVP must evict the first JVP entry"
+    );
+
+    ctx.clear_prepared_derivative_cache().unwrap();
+    let after_clear = ctx.cache_stats().unwrap();
+    assert_eq!(after_clear.prepared_derivatives.entries, 0);
+    assert_eq!(after_clear.prepared_derivatives_jvp.entries, 0);
+    assert_eq!(after_clear.prepared_derivatives_vjp.entries, 0);
+    assert_eq!(after_clear.prepared_derivatives.retained_bytes, 0);
+    assert_eq!(after_clear.prepared_derivatives_jvp.retained_bytes, 0);
+    assert_eq!(
+        after_clear.prepared_derivatives.clears,
+        after_second.prepared_derivatives.clears + 1
+    );
+}
+
 #[test]
 fn eager_functional_grad_can_feed_jvp() {
     let ctx = EagerRuntime::new().unwrap();
