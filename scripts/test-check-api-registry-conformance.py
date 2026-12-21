@@ -85,8 +85,8 @@ def baseline_surface(tmp: pathlib.Path) -> pathlib.Path:
     Rule 1 applies per profile, so every declared signature of a crate goes
     into each profile of that crate; rule 4 requires every `tenferro_ad`
     exception line in every `tenferro-ad*.txt` profile. `tenferro-linalg.txt`
-    stays empty: no registry declares a `tenferro_linalg::` signature, and the
-    extension-trait case below edits it.
+    carries the declared `tenferro_linalg::` signatures in both of its profiles,
+    and the extension-trait case below edits it.
     """
     reg = CHECKER.parse_registries(ROOT)
     surface = tmp / "surface"
@@ -114,6 +114,9 @@ def baseline_surface(tmp: pathlib.Path) -> pathlib.Path:
     ad += sorted(f"pub fn {s}(&self)" for s in reg.exceptions if s.startswith("tenferro_ad::"))
     for profile in ("tenferro-ad.txt", "tenferro-ad+cuda.txt"):
         profiles[profile] = list(ad)
+    # Rule 1 applies per profile: the autodiff+cuda profile of `tenferro-linalg` carries the same
+    # declared signatures as its default profile.
+    profiles["tenferro-linalg+autodiff-cuda.txt"] = list(profiles["tenferro-linalg.txt"])
     for name, lines in profiles.items():
         (surface / name).write_text("\n".join(sorted(lines)) + "\n", encoding="utf-8")
     return surface

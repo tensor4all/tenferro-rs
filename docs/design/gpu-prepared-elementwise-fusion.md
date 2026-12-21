@@ -1,7 +1,8 @@
 # Execution path parity and prepared-path elementwise fusion
 
 Status: agreed design for the elementwise region work. Stage 0 is implemented as
-tests; the production change (Stage 1) is not started. Reviewed by a multi-model
+tests and Stage 1 is implemented for the production path, with CUDA serving the
+prepared elementwise region since #2972 (#3012). Reviewed by a multi-model
 council; the review changed the shape of the plan (Stage 2 is a non-goal for
 now, dependency handling is not a union, multi-output regions stay supported).
 
@@ -54,7 +55,7 @@ Submission counts are not asserted yet; the harness for counting real
 submissions per path is a follow-up (the council asked to keep results, plan
 census, and submissions distinct).
 
-## Stage 1 (to implement): prepared executes regions
+## Stage 1 (implemented): prepared executes regions
 
 Grouping is decided at prepare time, after placement and dependency resolution,
 and the outer schedule topology and boundary contract do not change at run time.
@@ -131,8 +132,9 @@ paths bit-identical for `F32` and `F64`: without that option NVRTC may contract 
 cannot do. It is a translation and not a second elementwise dispatch table: the covered
 set is the vocabulary the catalogue's emitter already writes, and every region outside it
 — a non-real dtype, a `BroadcastInDim` or otherwise non-flat input view, `Remainder`,
-`Conj`, an operand that is not yet produced, or a plan above the emitter's instruction or
-parameter budget — returns `Ok(None)` before any output is allocated, so the
+`Conj`, an operand that is not yet produced, an instruction whose operand count is not its
+op's arity, or a plan above the emitter's instruction or parameter budget — returns
+`Ok(None)` before any output is allocated, so the
 per-instruction fallback runs with the inputs and slots untouched.
 
 Re-divergence is guarded from two sides. The plan census

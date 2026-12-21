@@ -47,8 +47,8 @@
 //!   take. The same goes for an input that is not one flat compact span of its allocation, or
 //!   that does not share the region's shape (with identity views, every input has it),
 //! - a region with several outputs where one is a mask, an op without an instruction, an
-//!   instruction operand that is not yet produced, and a region above the emitter's instruction
-//!   or parameter budget.
+//!   instruction operand that is not yet produced, an instruction whose operand count is not its
+//!   op's arity, and a region above the emitter's instruction or parameter budget.
 //!
 //! # Prepared regions
 //!
@@ -198,8 +198,12 @@ fn fusion_plan(plan: &ElementwiseFusionPlan) -> Option<FusionPlan> {
                 operands: vec![lhs, FusionOperand::Value(negated)],
             });
         } else {
+            let op = fusion_op(inst.op())?;
+            if inputs.len() != op.arity() {
+                return None;
+            }
             instructions.push(FusionInstruction {
-                op: fusion_op(inst.op())?,
+                op,
                 operands: inputs,
             });
         }

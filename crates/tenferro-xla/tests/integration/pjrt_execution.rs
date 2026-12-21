@@ -54,6 +54,60 @@ fn pjrt_executes_phase_one_elementwise_from_rust_when_configured() {
 }
 
 #[test]
+fn pjrt_executes_maximum_and_stable_softmax_nan_cases_when_configured() {
+    let Some((_guard, executor)) = configured_executor() else {
+        return;
+    };
+
+    let max_program = compile_maximum();
+    let lhs =
+        Tensor::from_vec_col_major(vec![4], vec![f32::NAN, 1.0, 2.0, f32::NEG_INFINITY]).unwrap();
+    let rhs =
+        Tensor::from_vec_col_major(vec![4], vec![1.0, f32::NAN, 2.0, f32::NEG_INFINITY]).unwrap();
+    for (first, second) in [(&lhs, &rhs), (&rhs, &lhs)] {
+        let output = executor
+            .run_compiled_with_inputs(&max_program, &[first, second])
+            .unwrap();
+        let values = output.as_slice::<f32>().unwrap();
+        assert!(values[0].is_nan());
+        assert!(values[1].is_nan());
+        assert_eq!(values[2], 2.0);
+        assert_eq!(values[3], f32::NEG_INFINITY);
+    }
+
+    let softmax_program = compile_softmax_axis0();
+    let input = Tensor::from_vec_col_major(
+        vec![2, 4],
+        vec![
+            1000.0_f32,
+            1000.0,
+            1.0,
+            2.0,
+            f32::NEG_INFINITY,
+            f32::NEG_INFINITY,
+            f32::NAN,
+            1.0,
+        ],
+    )
+    .unwrap();
+    let output = executor
+        .run_compiled_with_inputs(&softmax_program, &[&input])
+        .unwrap();
+    let values = output.as_slice::<f32>().unwrap();
+    assert_eq!(values[0], 0.5);
+    assert_eq!(values[1], 0.5);
+    let e1 = 1.0_f32.exp();
+    let e2 = 2.0_f32.exp();
+    let expected = [e1 / (e1 + e2), e2 / (e1 + e2)];
+    assert!((values[2] - expected[0]).abs() < 1.0e-6);
+    assert!((values[3] - expected[1]).abs() < 1.0e-6);
+    assert_eq!(values[4], 0.0);
+    assert_eq!(values[5], 0.0);
+    assert!(values[6].is_nan());
+    assert!(values[7].is_nan());
+}
+
+#[test]
 fn pjrt_executes_nary_einsum_from_rust_when_configured() {
     let Some((_guard, executor)) = configured_executor() else {
         return;
@@ -104,6 +158,23 @@ fn pjrt_executes_nary_einsum_plus_elementwise_from_rust_when_configured() {
         .collect::<Vec<_>>();
     assert_eq!(output.shape(), &[2, 2]);
     assert_close_f32(output.as_slice::<f32>().unwrap(), &expected, 1.0e-3);
+}
+
+fn compile_maximum() -> CompiledGraph {
+    let trace = TraceContext::new();
+    let lhs = trace.input_concrete_shape(DType::F32, &[4]).unwrap();
+    let rhs = trace.input_concrete_shape(DType::F32, &[4]).unwrap();
+    let y = lhs.maximum(&rhs).unwrap();
+    let mut compiler = GraphCompiler::new();
+    compiler.compile(&[&y], &[&lhs, &rhs]).unwrap()
+}
+
+fn compile_softmax_axis0() -> CompiledGraph {
+    let trace = TraceContext::new();
+    let x = trace.input_concrete_shape(DType::F32, &[2, 4]).unwrap();
+    let y = x.softmax(0).unwrap();
+    let mut compiler = GraphCompiler::new();
+    compiler.compile(&[&y], &[&x]).unwrap()
 }
 
 fn compile_phase_one_elementwise() -> CompiledGraph {

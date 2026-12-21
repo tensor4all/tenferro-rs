@@ -178,8 +178,14 @@ fn lower_semantic_operation(
         SemanticOpRef::Core(CoreSemanticOp::Add) => {
             lower_same_type_binary("stablehlo.add", &input_values, &output_ty, emitter)?
         }
+        SemanticOpRef::Core(CoreSemanticOp::Sub) => {
+            lower_same_type_binary("stablehlo.subtract", &input_values, &output_ty, emitter)?
+        }
         SemanticOpRef::Core(CoreSemanticOp::Mul) => {
             lower_same_type_binary("stablehlo.multiply", &input_values, &output_ty, emitter)?
+        }
+        SemanticOpRef::Core(CoreSemanticOp::Maximum) => {
+            lower_same_type_binary("stablehlo.maximum", &input_values, &output_ty, emitter)?
         }
         SemanticOpRef::Core(CoreSemanticOp::Neg) => {
             lower_unary("stablehlo.negate", &input_values, &output_ty, emitter)?
@@ -266,8 +272,7 @@ fn lower_semantic_operation(
         SemanticOpRef::Core(CoreSemanticOp::Softplus) => {
             return Err(Error::UnsupportedOp {
                 op: op_name,
-                reason:
-                    "softplus is outside the initial StableHLO lowering subset (its stable form needs maximum or compare/select lowering)",
+                reason: "softplus is outside the initial StableHLO lowering subset",
             });
         }
         SemanticOpRef::Core(CoreSemanticOp::Gelu) => {
@@ -294,6 +299,9 @@ fn lower_semantic_operation(
         }
         SemanticOpRef::Core(CoreSemanticOp::ReduceSumSquares { axes }) => {
             lower_reduce_sum_squares(axes, &input_values, &output_ty, emitter)?
+        }
+        SemanticOpRef::Core(CoreSemanticOp::ReduceMax { axes }) => {
+            lower_reduce_max(axes, &input_values, &output_ty, emitter)?
         }
         SemanticOpRef::Core(CoreSemanticOp::DotGeneral { config }) => {
             lower_dot_general(config, &input_values, &output_ty, emitter)?
@@ -897,7 +905,9 @@ fn lower_transpose(
     emit_transpose(&inputs[0], perm, output_ty, emitter)
 }
 
-fn lower_reduce_sum(
+fn lower_reduce(
+    combiner: &'static str,
+    init_literal: &str,
     axes: &[usize],
     inputs: &[Value],
     output_ty: &TensorType,
@@ -907,13 +917,12 @@ fn lower_reduce_sum(
     let init_ty = TensorType::scalar(output_ty.dtype, "reduce init")?;
     let init = emitter.value();
     emitter.line(format!(
-        "{init} = stablehlo.constant dense<{}> : {}",
-        format_float(0.0),
+        "{init} = stablehlo.constant dense<{init_literal}> : {}",
         format_tensor_type(&init_ty)
     ));
     let name = emitter.value();
     emitter.line(format!(
-        "{name} = stablehlo.reduce({} init: {init}) applies stablehlo.add across dimensions = {} : ({}, {}) -> {}",
+        "{name} = stablehlo.reduce({} init: {init}) applies {combiner} across dimensions = {} : ({}, {}) -> {}",
         inputs[0].name,
         format_usize_list(axes),
         format_tensor_type(&inputs[0].ty),
@@ -924,6 +933,22 @@ fn lower_reduce_sum(
         name,
         ty: output_ty.clone(),
     })
+}
+
+fn lower_reduce_sum(
+    axes: &[usize],
+    inputs: &[Value],
+    output_ty: &TensorType,
+    emitter: &mut Emitter,
+) -> Result<Value> {
+    lower_reduce(
+        "stablehlo.add",
+        &format_float(0.0),
+        axes,
+        inputs,
+        output_ty,
+        emitter,
+    )
 }
 
 fn lower_reduce_sum_squares(
@@ -940,6 +965,36 @@ fn lower_reduce_sum_squares(
         emitter,
     )?;
     lower_reduce_sum(axes, &[squared], output_ty, emitter)
+}
+
+/// `ReduceMax` lowers to a `stablehlo.reduce` with `stablehlo.maximum`, which
+/// propagates NaN (IEEE-754 `maximum`). The identity is `-inf` for the real
+/// float dtypes this lowering accepts, so an all-`-inf` slice stays `-inf` and
+/// a participating NaN wins over the identity.
+fn lower_reduce_max(
+    axes: &[usize],
+    inputs: &[Value],
+    output_ty: &TensorType,
+    emitter: &mut Emitter,
+) -> Result<Value> {
+    let init_literal = match output_ty.dtype {
+        DType::F32 => format_f32(f32::NEG_INFINITY),
+        DType::F64 => format_f64(f64::NEG_INFINITY),
+        other => {
+            return Err(Error::UnsupportedDType {
+                dtype: other,
+                context: "reduce max init",
+            });
+        }
+    };
+    lower_reduce(
+        "stablehlo.maximum",
+        &init_literal,
+        axes,
+        inputs,
+        output_ty,
+        emitter,
+    )
 }
 
 fn lower_dot_general(
@@ -1091,7 +1146,8 @@ fn format_float(value: f64) -> String {
     } else if value.is_nan() {
         "0x7ff8000000000000".to_string()
     } else if value.is_sign_negative() {
-        "-0x7ff0000000000000".to_string()
+        // MLIR hex float literals encode the sign bit and reject a leading minus.
+        "0xfff0000000000000".to_string()
     } else {
         "0x7ff0000000000000".to_string()
     }
@@ -1103,7 +1159,7 @@ fn format_f32(value: f32) -> String {
     } else if value.is_nan() {
         format!("0x{:08x}", value.to_bits())
     } else if value.is_sign_negative() {
-        "-0x7f800000".to_string()
+        "0xff800000".to_string()
     } else {
         "0x7f800000".to_string()
     }
@@ -1115,7 +1171,7 @@ fn format_f64(value: f64) -> String {
     } else if value.is_nan() {
         format!("0x{:016x}", value.to_bits())
     } else if value.is_sign_negative() {
-        "-0x7ff0000000000000".to_string()
+        "0xfff0000000000000".to_string()
     } else {
         "0x7ff0000000000000".to_string()
     }

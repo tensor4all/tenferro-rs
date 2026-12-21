@@ -119,6 +119,10 @@ name = "incremental_householder_qr"
 harness = false
 
 [[bench]]
+name = "householder_apply_q_left"
+harness = false
+
+[[bench]]
 name = "householder_qr_small_appends"
 harness = false
 required-features = ["autodiff"]

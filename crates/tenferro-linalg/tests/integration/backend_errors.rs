@@ -994,6 +994,17 @@ fn default_svd_read_returns_explicit_backend_boundary_error() {
             .unwrap_err(),
             "householder_qr_q_columns",
         ),
+        (
+            LinalgBackend::householder_qr_apply_q_left(
+                &mut backend,
+                &state_tensor,
+                &state_tensor,
+                &state_tensor,
+                QrOptions::default(),
+            )
+            .unwrap_err(),
+            "householder_qr_apply_q_left",
+        ),
     ];
     for (error, expected_op) in unsupported {
         assert!(matches!(

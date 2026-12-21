@@ -87,7 +87,7 @@ named structs: `Svd { u, s, vh }`, `Qr { q, r }`, `Lu { p, l, u, parity }`,
 | Cholesky | `cholesky`, `cholesky_with` | `CholeskyOptions` |
 | SVD | `svd`, `svd_with`, `svdvals`, `svdvals_with` | `SvdOptions` (`shape(SvdShape::Full)` for full factors, `gauge`, `derivative_eps`, `driver`), `SvdvalsOptions` |
 | QR | `qr`, `qr_with` | `QrOptions` |
-| Incremental compact QR | `householder_qr`; state methods `HouseholderQr::from_factors`, `append_columns`, `r`, `q_columns` (eager: with `&mut EagerSession`; traced: on `TracedTensor` state) | none |
+| Incremental compact QR | `householder_qr`; state methods `HouseholderQr::from_factors`, `append_columns`, `r`, `q_columns` (eager: with `&mut EagerSession`; traced: on `TracedTensor` state); `apply_q_left` (concrete CPU state only: `Q * B` without materializing `Q`) | none |
 | Rank-revealing QR | `rank_revealing_qr`, `rank_revealing_qr_with` | `RankRevealingQrOptions` |
 | Hermitian eigen | `eigh`, `eigh_with`, `eigvalsh`, `eigvalsh_with` | `EighOptions`, `EigvalshOptions` |
 | General eigen | `eig`, `eigvals` | none |

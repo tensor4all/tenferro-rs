@@ -551,6 +551,21 @@ impl LinalgBackend for CpuEngine {
         })
     }
 
+    fn householder_qr_apply_q_left(
+        &mut self,
+        packed: &Tensor,
+        coeff: &Tensor,
+        block: &Tensor,
+        options: crate::QrOptions,
+    ) -> tenferro_tensor::Result<Tensor> {
+        let packed = &host_operand("householder_qr_apply_q_left", packed)?;
+        let coeff = &host_operand("householder_qr_apply_q_left", coeff)?;
+        let block = &host_operand("householder_qr_apply_q_left", block)?;
+        self.with_linalg_pool(|exec, buffers| {
+            householder_qr_apply_q_left_entered(exec, buffers, packed, coeff, block, options)
+        })
+    }
+
     fn eigh(&mut self, input: &Tensor) -> tenferro_tensor::Result<Eigh<Tensor, Tensor>> {
         let input = &host_operand("eigh", input)?;
         self.with_linalg_pool(|exec, buffers| eigh_entered(exec, buffers, input))
@@ -2054,6 +2069,58 @@ fn householder_qr_q_columns_entered(
             coeff.dtype(),
         )),
     }
+}
+
+fn householder_qr_apply_q_left_entered(
+    context: &mut Exec<'_>,
+    buffers: &mut BufferPool,
+    packed: &HostOperand<'_>,
+    coeff: &HostOperand<'_>,
+    block: &HostOperand<'_>,
+    options: crate::QrOptions,
+) -> tenferro_tensor::Result<Tensor> {
+    let positive = options.gauge == crate::QrGauge::PositiveDiagonal;
+    match (packed.dtype(), coeff.dtype(), block.dtype()) {
+        #[cfg(feature = "dtype-f32")]
+        (DType::F32, DType::F32, DType::F32) => {
+            apply_q_left_typed::<f32>(context, buffers, packed, coeff, block, positive)
+        }
+        #[cfg(feature = "dtype-f64")]
+        (DType::F64, DType::F64, DType::F64) => {
+            apply_q_left_typed::<f64>(context, buffers, packed, coeff, block, positive)
+        }
+        #[cfg(feature = "dtype-c32")]
+        (DType::C32, DType::C32, DType::C32) => {
+            apply_q_left_typed::<Complex32>(context, buffers, packed, coeff, block, positive)
+        }
+        #[cfg(feature = "dtype-c64")]
+        (DType::C64, DType::C64, DType::C64) => {
+            apply_q_left_typed::<Complex64>(context, buffers, packed, coeff, block, positive)
+        }
+        _ => Err(Error::dtype_mismatch(
+            "householder_qr_apply_q_left",
+            packed.dtype(),
+            block.dtype(),
+        )),
+    }
+}
+
+/// `Q * B` for one scalar arm whose packed state, coefficients and block share that scalar.
+fn apply_q_left_typed<T: HostArm + linalg::faer_linalg::FaerLinalg>(
+    context: &mut Exec<'_>,
+    buffers: &mut BufferPool,
+    packed: &HostOperand<'_>,
+    coeff: &HostOperand<'_>,
+    block: &HostOperand<'_>,
+    positive: bool,
+) -> tenferro_tensor::Result<Tensor> {
+    const OP: &str = "householder_qr_apply_q_left";
+    let mismatch = || Error::dtype_mismatch(OP, packed.dtype(), block.dtype());
+    let p = packed.as_typed::<T>().ok_or_else(mismatch)?;
+    let c = coeff.as_typed::<T>().ok_or_else(mismatch)?;
+    let b = block.as_typed::<T>().ok_or_else(mismatch)?;
+    linalg::faer_linalg::apply_q_left_2d(context, buffers, p, c, b, positive)
+        .map(Tensor::from_typed::<T>)
 }
 
 fn eigh_entered(
