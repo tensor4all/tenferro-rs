@@ -2,4 +2,5 @@
 //! unit-test layout).
 
 mod oom_classification;
+mod pending_retention;
 mod vendor_narrowing;

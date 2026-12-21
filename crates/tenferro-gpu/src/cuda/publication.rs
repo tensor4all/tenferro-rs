@@ -77,7 +77,7 @@ impl std::error::Error for PublicationError {}
 /// retirement queue; `core::mem::forget` leaks it deliberately.
 #[doc(hidden)]
 pub struct SourcePublication {
-    value: Option<Tensor>,
+    value: Option<Arc<Tensor>>,
     frontier: Option<t4a_cuda_runtime::Completion>,
     state: Arc<CudaRuntimeState>,
 }
@@ -89,7 +89,7 @@ impl SourcePublication {
         state: Arc<CudaRuntimeState>,
     ) -> Self {
         Self {
-            value: Some(value),
+            value: Some(Arc::new(value)),
             frontier: Some(frontier),
             state,
         }
@@ -136,26 +136,56 @@ impl SourcePublication {
 
     /// Copy the published value into a pinned buffer, ordered behind its frontier.
     ///
+    /// The publication retains its tensor; success returns a [`PublicationDownload`]
+    /// handle whose [`PublicationDownload::wait`] observes completion and returns
+    /// `((), buffer)` with the filled pinned buffer. Dropping the handle detaches the
+    /// copy into the runtime's retirement queue; use `drop(handle)` for intentional
+    /// detachment. A submission failure after enqueue retains both the source and the
+    /// pinned buffer in that queue until a successful synchronisation proves completion.
+    ///
     /// # Errors
     ///
-    /// [`PublicationError::Transfer`] when the copy is refused, and
-    /// [`PublicationError::Runtime`] when it cannot be admitted.
+    /// [`PublicationError::Runtime`] when the copy cannot be admitted or the published
+    /// value is not a CUDA allocation. Asynchronous completion failures are reported
+    /// only by [`PublicationDownload::wait`] and [`PublicationDownload::is_ready`].
     #[doc(hidden)]
     pub fn download_into(
         &self,
         mut buffer: super::pinned::PinnedHostBuffer,
     ) -> Result<PublicationDownload, PublicationError> {
-        let storage = super::pending::cuda_storage(self.value.as_ref().expect("published value"))
-            .ok_or_else(|| {
+        let value = self.value.as_ref().expect("published value");
+        let storage = super::pending::cuda_storage(value).ok_or_else(|| {
             PublicationError::Runtime(Box::new(std::io::Error::other(
                 "the published value is not a CUDA allocation",
             )))
         })?;
+        super::transfer::validate_download_buffer(
+            buffer.len(),
+            storage.bytes(),
+            "cuda publication download",
+        )
+        .map_err(|error| PublicationError::Runtime(Box::new(error)))?;
         let runtime = CudaRuntime {
             inner: Arc::clone(&self.state),
         };
-        let completion = super::transfer::submit_download(&runtime, storage, &mut buffer)
-            .map_err(|error| PublicationError::Runtime(Box::new(error)))?;
+        let mut submission = runtime.submit();
+        let mut enqueued = false;
+        let completion = match super::transfer::submit_download(
+            &mut submission,
+            storage,
+            &mut buffer,
+            &mut enqueued,
+        ) {
+            Ok(completion) => completion,
+            Err(error) => {
+                // The producer frontier does not cover the DMA's use of either owner.
+                if enqueued {
+                    runtime.detach(Box::new((Arc::clone(value), buffer)), None);
+                }
+                return Err(PublicationError::Runtime(Box::new(error)));
+            }
+        };
+        drop(submission);
         Ok(PublicationDownload {
             buffer: Some(buffer),
             completion: Some(completion),
@@ -177,9 +207,12 @@ impl Drop for SourcePublication {
 
 /// A published value's copy into a pinned buffer.
 ///
-/// The copy writes straight into the buffer, so waiting only observes completion; the
-/// publication keeps owning the value, which is why the first element of the wait is
-/// the unit rather than a tensor.
+/// The copy writes straight into the buffer, so successful `wait(self)` observes
+/// completion and returns `((), buffer)` with the filled pinned buffer; the publication
+/// keeps owning the value. Dropping the handle detaches the copy into the runtime's
+/// retirement queue immediately, so the caller cannot observe an asynchronous
+/// completion error or recover the buffer; use `drop(handle)` to detach deliberately.
+#[must_use = "dropping a publication download detaches the copy; call `wait()` to observe completion and return the filled pinned buffer, or `drop(handle)` to detach deliberately"]
 #[doc(hidden)]
 pub struct PublicationDownload {
     buffer: Option<super::pinned::PinnedHostBuffer>,
@@ -205,6 +238,9 @@ impl PublicationDownload {
     }
 
     /// Wait for the copy and return the filled buffer.
+    ///
+    /// Success observes completion and returns `((), buffer)` with the filled pinned
+    /// buffer; the publication keeps its tensor.
     ///
     /// # Errors
     ///

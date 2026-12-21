@@ -1048,33 +1048,35 @@ fn stage3_commit2_whole_journal_vjp_and_jvp_route_through_run_direct_light_entry
     let x_data = vec![0.02f32, 0.04, 0.06, 0.08];
     let g_data = vec![0.5f32, -0.25, 1.25, 0.75];
 
-    let run_vjp_once = |engine: &mut CpuEngine| -> Tensor {
+    let run_vjp_once = |engine: &mut CpuEngine, no_grad: bool| -> Tensor {
         let x = ctx
             .variable_from(Tensor::from_vec_col_major(vec![2, 2], x_data.clone()).unwrap())
             .unwrap();
         let cotangent = ctx
             .constant_from(Tensor::from_vec_col_major(vec![2, 2], g_data.clone()).unwrap())
             .unwrap();
-        let grad = ctx
+        let cur = ctx
             .with_eager_session(engine, |s| {
                 let mut cur = x.clone();
                 for _ in 0..N {
                     cur = s.exp(&cur)?;
                 }
-                s.vjp(&cur, &x, &cotangent)
+                Ok::<_, tenferro_ad::Error>(cur)
             })
+            .unwrap();
+        let _guard = no_grad.then(|| ctx.no_grad());
+        let grad = ctx
+            .with_eager_session(engine, |s| s.vjp(&cur, &x, &cotangent))
             .unwrap();
         let vals = grad.value().unwrap().as_slice::<f32>().unwrap().to_vec();
         Tensor::from_vec_col_major(grad.shape().to_vec(), vals).unwrap()
     };
 
-    // Cold run populates `PreparedDerivativeCache` and builds the `LightProgram`.
-    let cold_vjp = run_vjp_once(&mut engine);
+    // Cold run warms the `Exp` VJP variant fragment and its `LightProgram`.
+    let cold_vjp = run_vjp_once(&mut engine, true);
 
-    // Warm run: Acceptance 2 counters on whole-journal forward+backward via `run_prepared_on`.
-    // Measure `runtime_run` / `run_direct` / `light_kernel` / `light_fallback`
-    // across the full forward+backward run, and `cap_lookups` / `inj_checks`
-    // specifically around `s.vjp` (forward `s.exp` uses eager `exp_read`).
+    // Warm value-only VJP (`no_grad`): each of the N `Exp` fragments executes
+    // one `Mul` through `run_prepared_proved_on` -> `run_direct` light entry.
     let (r0, d0, df0, h0, lf0) = (
         runtime_run_count(),
         direct(),
@@ -1091,12 +1093,18 @@ fn stage3_commit2_whole_journal_vjp_and_jvp_route_through_run_direct_light_entry
         let cotangent = ctx
             .constant_from(Tensor::from_vec_col_major(vec![2, 2], g_data.clone()).unwrap())
             .unwrap();
-        let grad = ctx
+        let cur = ctx
             .with_eager_session(&mut engine, |s| {
                 let mut cur = x.clone();
                 for _ in 0..N {
                     cur = s.exp(&cur)?;
                 }
+                Ok::<_, tenferro_ad::Error>(cur)
+            })
+            .unwrap();
+        let _guard = ctx.no_grad();
+        let grad = ctx
+            .with_eager_session(&mut engine, |s| {
                 let (c0, i0) = (cap_lookups(), inj_checks());
                 let g = s.vjp(&cur, &x, &cotangent)?;
                 vjp_cap = cap_lookups() - c0;
@@ -1110,37 +1118,46 @@ fn stage3_commit2_whole_journal_vjp_and_jvp_route_through_run_direct_light_entry
     assert_eq!(
         runtime_run_count() - r0,
         0,
-        "warm whole-journal forward+backward must make 0 Runtime::run calls"
+        "warm per-variant VJP must make 0 Runtime::run calls"
     );
     assert_eq!(
         direct() - d0,
-        1,
-        "warm whole-journal forward+backward must make 1 run_direct call"
+        N as u64,
+        "warm value-only per-variant VJP must make N run_direct calls"
     );
     assert_eq!(
         fallback() - df0,
         0,
-        "warm whole-journal forward+backward must have 0 run_direct fallbacks"
+        "warm value-only per-variant VJP must have 0 run_direct fallbacks"
     );
     assert_eq!(
         light_hits() - h0,
         N as u64,
-        "warm whole-journal VJP must hit light kernel exactly once per instruction"
+        "warm value-only per-variant VJP must hit light kernel once per fragment"
     );
     assert_eq!(
         light_fallbacks() - lf0,
         0,
-        "warm whole-journal VJP must have 0 light fallbacks"
+        "warm value-only per-variant VJP must have 0 light fallbacks"
     );
     assert_eq!(
         vjp_cap, 0,
-        "warm whole-journal VJP must make 0 capability lookups in light entry"
+        "warm value-only per-variant VJP must make 0 capability lookups in light entry"
     );
     assert_eq!(
         vjp_inj, 0,
-        "warm whole-journal VJP must make 0 injectivity checks in light entry"
+        "warm value-only per-variant VJP must make 0 injectivity checks in light entry"
     );
-    assert_tensors_bitwise_equal(&cold_vjp, &warm_vjp, "whole-journal VJP cold vs warm");
+    assert_tensors_bitwise_equal(&cold_vjp, &warm_vjp, "value-only VJP cold vs warm");
+    // Recorded per-variant VJP also matches bit-for-bit with 0 Runtime::run calls.
+    let r_rec = runtime_run_count();
+    let recorded_vjp = run_vjp_once(&mut engine, false);
+    assert_eq!(
+        runtime_run_count() - r_rec,
+        0,
+        "recorded per-variant VJP must make 0 Runtime::run calls"
+    );
+    assert_tensors_bitwise_equal(&warm_vjp, &recorded_vjp, "recorded VJP vs value-only VJP");
 
     // Three-way bitwise differential reference for the same VJP chain:
     // compute the saved residuals and compile the exact same N-step backward
@@ -1209,29 +1226,38 @@ fn stage3_commit2_whole_journal_vjp_and_jvp_route_through_run_direct_light_entry
     assert_tensors_bitwise_equal(
         &ref_out,
         &warm_vjp,
-        "whole-journal s.vjp matches Runtime::run bit-for-bit",
+        "per-variant s.vjp matches Runtime::run bit-for-bit",
     );
 
-    // Whole-journal JVP (`s.jvp`) through `EagerRuntime::run_program` -> `run_prepared_on`:
-    let run_jvp_once = |engine: &mut CpuEngine| -> Tensor {
+    // Per-variant JVP (`s.jvp`): value-only under `no_grad` routes through
+    // `run_prepared_proved_on` -> `run_direct` light entry using saved `exp`
+    // outputs (N `mul` instructions, 0 recomputed `exp` ops).
+    let run_jvp_once = |engine: &mut CpuEngine, no_grad: bool| -> Tensor {
         let x = ctx
             .variable_from(Tensor::from_vec_col_major(vec![2, 2], x_data.clone()).unwrap())
             .unwrap();
         let tangent = ctx
             .constant_from(Tensor::from_vec_col_major(vec![2, 2], g_data.clone()).unwrap())
             .unwrap();
-        let dy = ctx
+        let cur = ctx
             .with_eager_session(engine, |s| {
                 let mut cur = x.clone();
                 for _ in 0..N {
                     cur = s.exp(&cur)?;
                 }
-                s.jvp(&cur, &x, &tangent)
+                Ok::<_, tenferro_ad::Error>(cur)
             })
+            .unwrap();
+        let _guard = no_grad.then(|| ctx.no_grad());
+        let dy = ctx
+            .with_eager_session(engine, |s| s.jvp(&cur, &x, &tangent))
             .unwrap();
         let vals = dy.value().unwrap().as_slice::<f32>().unwrap().to_vec();
         Tensor::from_vec_col_major(dy.shape().to_vec(), vals).unwrap()
     };
+
+    // Warm the `Exp` JVP variant fragment.
+    let cold_jvp = run_jvp_once(&mut engine, true);
 
     let (r0, d0, df0, h0, lf0) = (
         runtime_run_count(),
@@ -1240,33 +1266,42 @@ fn stage3_commit2_whole_journal_vjp_and_jvp_route_through_run_direct_light_entry
         light_hits(),
         light_fallbacks(),
     );
-    let jvp_out = run_jvp_once(&mut engine);
+    let jvp_out = run_jvp_once(&mut engine, true);
     assert_eq!(
         runtime_run_count() - r0,
         0,
-        "whole-journal JVP must make 0 Runtime::run calls"
+        "value-only per-variant JVP must make 0 Runtime::run calls"
     );
     assert_eq!(
         direct() - d0,
-        1,
-        "whole-journal JVP must make 1 run_direct call"
+        N as u64,
+        "value-only per-variant JVP must make N run_direct calls"
     );
     assert_eq!(
         fallback() - df0,
         0,
-        "whole-journal JVP must have 0 run_direct fallbacks"
+        "value-only per-variant JVP must have 0 run_direct fallbacks"
     );
-    // JVP of N `exp` ops executes N `exp` + N `mul` = 2*N instructions.
+    // JVP of N `exp` ops reuses saved outputs: N `mul` instructions (0 recomputed `exp`).
     assert_eq!(
         light_hits() - h0,
-        (2 * N) as u64,
-        "whole-journal JVP must hit light kernel once per instruction"
+        N as u64,
+        "value-only per-variant JVP must hit light kernel once per saved-output mul"
     );
     assert_eq!(
         light_fallbacks() - lf0,
         0,
-        "whole-journal JVP must have 0 light fallbacks"
+        "value-only per-variant JVP must have 0 light fallbacks"
     );
+    assert_tensors_bitwise_equal(&cold_jvp, &jvp_out, "value-only JVP cold vs warm");
+    let r_rec_jvp = runtime_run_count();
+    let recorded_jvp = run_jvp_once(&mut engine, false);
+    assert_eq!(
+        runtime_run_count() - r_rec_jvp,
+        0,
+        "recorded per-variant JVP must make 0 Runtime::run calls"
+    );
+    assert_tensors_bitwise_equal(&jvp_out, &recorded_jvp, "recorded JVP vs value-only JVP");
     // Bitwise check against the reference graph (`t_{k} = exp(y_{k-1}) * t_{k-1}`).
     let mut b_jvp = SemanticProgramBuilder::new();
     let x_in = b_jvp

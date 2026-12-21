@@ -280,6 +280,9 @@ pub enum HostAccessError {
     /// The source did not cover the full write-only mapping.
     #[error("host write length mismatch: expected {expected}, got {actual}")]
     LengthMismatch { expected: usize, actual: usize },
+    /// The allocation is read-only inside tenferro.
+    #[error("storage is read-only")]
+    ReadOnlyStorage,
 }
 
 /// Metadata sealed at the tensor/root boundary before a provider launch.
@@ -649,6 +652,25 @@ pub trait BackendStorage<T>: Debug + Send + Sync + 'static {
         None
     }
 
+    /// Return `true` when the allocation is read-only inside tenferro.
+    ///
+    /// Borrowed device storage and owned storage with an active read-only
+    /// export or pending external retirement report `true`; every write
+    /// admission path refuses them with [`crate::Error::ReadOnlyStorage`]
+    /// before any vendor call or copy.
+    ///
+    /// # Examples
+    ///
+    /// ```rust
+    /// use tenferro_tensor::{BackendStorage, BackendStorageHandle};
+    ///
+    /// let buffer = BackendStorageHandle::<f64>::new_with_len(1, 2);
+    /// assert!(!buffer.is_read_only());
+    /// ```
+    fn is_read_only(&self) -> bool {
+        false
+    }
+
     /// Prepare one provider-native device access from the root-owned buffer.
     ///
     /// The returned state is consumed by the provider binding path. Providers
@@ -730,6 +752,11 @@ pub trait BackendStorage<T>: Debug + Send + Sync + 'static {
     fn as_any(&self) -> &dyn Any;
 }
 
+/// Shared read-only admission query for an optional backend buffer.
+pub(crate) fn storage_is_read_only<T: 'static>(buffer: Option<&dyn BackendStorage<T>>) -> bool {
+    buffer.is_some_and(|buffer| buffer.is_read_only())
+}
+
 impl<T: Send + Sync + 'static> BackendStorage<T> for BackendStorageHandle<T> {
     fn backend_family(&self) -> &'static str {
         "opaque"
@@ -752,6 +779,8 @@ impl<T: Send + Sync + 'static> BackendStorage<T> for BackendStorageHandle<T> {
     }
 }
 
+pub use hostbuf::Buffer as HostBuffer;
+
 /// Tensor storage.
 ///
 /// # Examples
@@ -759,12 +788,23 @@ impl<T: Send + Sync + 'static> BackendStorage<T> for BackendStorageHandle<T> {
 /// ```rust
 /// use tenferro_tensor::StorageBuffer;
 ///
-/// let host = StorageBuffer::Host(vec![1.0_f64, 2.0]);
+/// let host = StorageBuffer::Host(vec![1.0_f64, 2.0].into());
 /// ```
-#[derive(Debug)]
 pub enum StorageBuffer<T> {
-    Host(Vec<T>),
+    Host(HostBuffer<T>),
     Backend(Box<dyn BackendStorage<T>>),
+}
+
+impl<T: Debug> Debug for StorageBuffer<T> {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Host(data) => formatter
+                .debug_tuple("Host")
+                .field(&data.as_slice())
+                .finish(),
+            Self::Backend(buffer) => formatter.debug_tuple("Backend").field(buffer).finish(),
+        }
+    }
 }
 
 impl<T: 'static> StorageBuffer<T> {
@@ -775,7 +815,7 @@ impl<T: 'static> StorageBuffer<T> {
     /// ```rust
     /// use tenferro_tensor::StorageBuffer;
     ///
-    /// assert_eq!(StorageBuffer::Host(vec![1_i32, 2]).len(), 2);
+    /// assert_eq!(StorageBuffer::Host(vec![1_i32, 2].into()).len(), 2);
     /// ```
     pub fn len(&self) -> usize {
         match self {
@@ -791,7 +831,7 @@ impl<T: 'static> StorageBuffer<T> {
     /// ```rust
     /// use tenferro_tensor::StorageBuffer;
     ///
-    /// assert!(StorageBuffer::<i32>::Host(Vec::new()).is_empty());
+    /// assert!(StorageBuffer::<i32>::Host(Vec::new().into()).is_empty());
     /// ```
     pub fn is_empty(&self) -> bool {
         self.len() == 0
@@ -804,7 +844,7 @@ impl<T: 'static> StorageBuffer<T> {
     /// ```rust
     /// use tenferro_tensor::StorageBuffer;
     ///
-    /// assert!(!StorageBuffer::Host(vec![1_i32]).is_backend());
+    /// assert!(!StorageBuffer::Host(vec![1_i32].into()).is_backend());
     /// ```
     pub fn is_backend(&self) -> bool {
         matches!(self, Self::Backend(_))

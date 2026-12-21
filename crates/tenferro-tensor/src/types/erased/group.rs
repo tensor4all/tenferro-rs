@@ -19,7 +19,7 @@ pub(crate) fn tensor_view_from_group<'a, T: TensorScalar>(
     } else {
         let storage = view.storage_buffer();
         match storage {
-            Some(StorageBuffer::Host(data)) => TensorStorageRef::Host(data),
+            Some(StorageBuffer::Host(data)) => TensorStorageRef::Host(data.as_slice()),
             Some(StorageBuffer::Backend(buffer)) => TensorStorageRef::Backend(buffer.as_ref()),
             // A sealed representation reinterpretation changes the descriptor's
             // dtype while the host root keeps its own, so the typed downcast

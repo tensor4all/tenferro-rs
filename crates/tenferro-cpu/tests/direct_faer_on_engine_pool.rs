@@ -47,6 +47,17 @@ fn direct_faer_on_tenferro_storage_runs_on_the_engine_team() -> tenferro_tensor:
     token
         .team(|team| multiply(Par::Team(team)))
         .expect("a team token carries its team");
+    drop(token);
+    drop(exec);
+    #[cfg(feature = "ledger")]
+    {
+        let roots = backend.take_ledger_roots();
+        let activations: usize = roots
+            .iter()
+            .map(|&root| threadteam::ledger::team_activations(root))
+            .sum();
+        assert_eq!(activations, 1, "the faer team handoff activates once");
+    }
 
     let product = product.as_ref();
     assert_eq!(*product.get(0, 0), 1.0);

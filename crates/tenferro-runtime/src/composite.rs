@@ -711,6 +711,10 @@ fn validate_mask(
 /// - masked-out entries (`mask == false`) are treated as `-inf`: softmax 0,
 ///   log-softmax `-inf`, and their gradient is exactly zero, even when the
 ///   masked value itself is `NaN` or infinite;
+/// - the masked output is re-masked (D2e(a)): a masked entry is always
+///   `0` / `-inf` and its cotangent `dy` is ignored, so the backward pass sums
+///   `dy` over kept entries only and a non-finite masked `dy` contributes
+///   nothing;
 /// - a slice whose entries are all masked out (or all `-inf`) yields softmax
 ///   `0` and log-softmax `-inf` with a finite gradient instead of the `NaN`
 ///   of the naive `-inf - (-inf)`; in the masked form that gradient is zero;
@@ -735,24 +739,28 @@ fn softmax_impl<O: CompositeOps>(
     if shape[axis] == 0 {
         return empty_like(ops, x);
     }
-    let masked = match mask {
-        Some(mask) => Some({
-            let neg_inf = splat(ops, dtype, f64::NEG_INFINITY, &shape)?;
-            // Broadcast a smaller mask explicitly, right-aligned and without a
-            // reshape: the implicit broadcast of `select` reshapes away the
-            // unit dimensions first, which is several times slower on the eager
-            // CPU path for a large `Bool` mask.
+    // Broadcast a smaller mask explicitly, right-aligned and without a
+    // reshape: the implicit broadcast of `select` reshapes away the unit
+    // dimensions first, which is several times slower on the eager CPU path
+    // for a large `Bool` mask.
+    let full_mask = match mask {
+        Some(mask) => {
             let mask_shape = ops.shape(mask)?;
-            let full_mask;
-            let mask = if mask_shape == shape {
-                mask
+            if mask_shape == shape {
+                None
             } else {
                 let dims: Vec<usize> = (shape.len() - mask_shape.len()..shape.len()).collect();
-                full_mask = ops.broadcast_in_dim(mask, &shape, &dims)?;
-                &full_mask
-            };
-            ops.select(mask, x, &neg_inf)?
-        }),
+                Some(ops.broadcast_in_dim(mask, &shape, &dims)?)
+            }
+        }
+        None => None,
+    };
+    let mask = full_mask.as_ref().or(mask);
+    let masked = match mask {
+        Some(mask) => {
+            let neg_inf = splat(ops, dtype, f64::NEG_INFINITY, &shape)?;
+            Some(ops.select(mask, x, &neg_inf)?)
+        }
         None => None,
     };
     let x = masked.as_ref().unwrap_or(x);
@@ -781,15 +789,28 @@ fn softmax_impl<O: CompositeOps>(
     let tiny = splat(ops, dtype, smallest_positive, &reduced)?;
     let safe_sum = ops.binary(CompositeBinary::Maximum, &sum, &tiny)?;
     drop((sum, tiny));
-    if log {
+    let out = if log {
         drop(exp);
         let log_sum = ops.unary(CompositeUnary::Log, &safe_sum)?;
         let log_sum = ops.broadcast_in_dim_owned(log_sum, &shape, &keep)?;
-        ops.binary(CompositeBinary::Sub, &shifted, &log_sum)
+        ops.binary(CompositeBinary::Sub, &shifted, &log_sum)?
     } else {
         drop(shifted);
         let safe_sum = ops.broadcast_in_dim_owned(safe_sum, &shape, &keep)?;
-        ops.binary(CompositeBinary::Div, &exp, &safe_sum)
+        ops.binary(CompositeBinary::Div, &exp, &safe_sum)?
+    };
+    match mask {
+        // D2e(a): re-mask the output. A masked entry is written by the select
+        // (`0` / `-inf`, also in a slice made `NaN` by a participating `NaN`),
+        // so the select's VJP drops the cotangent there: AD sums `dy` over
+        // kept entries only and a non-finite masked `dy` cannot poison the
+        // slice, matching the `SoftmaxRow` family VJP.
+        Some(mask) => {
+            let fill = if log { f64::NEG_INFINITY } else { 0.0 };
+            let fill = splat(ops, dtype, fill, &shape)?;
+            ops.select(mask, &out, &fill)
+        }
+        None => Ok(out),
     }
 }
 

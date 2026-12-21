@@ -68,20 +68,20 @@ fn explicit_reclaim_to_another_backend_does_not_also_return_to_origin() {
         let s: &mut dyn tenferro_tensor::Engine = &mut destination;
         s.reclaim_buffer(output)
     };
-    assert_eq!(origin.buffer_pool_stats().buffers, 0);
-    assert_eq!(destination.buffer_pool_stats().buffers, 1);
+    // An explicit reclaim does not migrate an existing hostbuf lease.
+    assert_eq!(origin.buffer_pool_stats().buffers, 1);
+    assert_eq!(destination.buffer_pool_stats().buffers, 0);
     let reused = {
-        let s: &mut dyn tenferro_tensor::Engine = &mut destination;
+        let s: &mut dyn tenferro_tensor::Engine = &mut origin;
         input.fft_with(&FftOptions::default().axis(0), s)
     }
     .unwrap();
     assert_eq!(reused.as_slice::<Complex64>().unwrap().as_ptr(), pointer);
-    // The second execution retains its own lane scratch in the destination.
-    destination.reset_buffer_pool();
-    assert_eq!(destination.buffer_pool_stats().buffers, 0);
-    drop(reused);
+    origin.reset_buffer_pool();
     assert_eq!(origin.buffer_pool_stats().buffers, 0);
-    assert_eq!(destination.buffer_pool_stats().buffers, 1);
+    drop(reused);
+    assert_eq!(origin.buffer_pool_stats().buffers, 1);
+    assert_eq!(destination.buffer_pool_stats().buffers, 0);
 }
 
 #[test]

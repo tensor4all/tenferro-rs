@@ -120,7 +120,7 @@ container with non-Send elements need not be eligible for that erasure.
 
 **Implemented mapping (#1938 ownership phase).** `TypedTensor<T, R, D>` carries
 shape and placement once on the tensor, and `D::Storage<T, R>` is the owned
-payload: `Host` is the plain/pooled `Vec<T>`, `Gpu` is the group-backed root
+payload: `Host` is the plain `HostBuffer<T>`, `Gpu` is the group-backed root
 (provider authority, identity and retirement), and `Dynamic` is the runtime
 union. An owner's layout is derived from its shape; it is not stored twice.
 `Gpu` denotes the *group-backed* payload rather than a proven device ordinal, so
@@ -165,19 +165,27 @@ What `D` therefore guarantees today, and what it does not:
   recorded as the open item rather than adopted.
 ### D2. Allocation ownership, recycling, groups and extraction
 
-For a plain host tensor, adopt a `Vec<T>` directly; no group, `Arc` or extra
-metadata box is required. Host payload variants distinguish:
+For a plain host tensor, adopt a `hostbuf::Buffer<T>` directly; no group, `Arc`
+or extra metadata box is required. `tenferro_tensor::HostBuffer` is the
+re-exported hostbuf owner, carried by `StorageBuffer::Host(HostBuffer<T>)` and
+`HostAllocation<T>`. Its private owner cases distinguish:
 
-- Plain vector: normal element destruction and vector deallocation.
-- Pooled vector: vector plus the existing weak return target. Final release
-  returns it once if the pool lives, otherwise destroys it normally. No session
-  admission or execution-resource lock is taken in the drop/recycle path.
-- Managed host allocation: explicit deallocator/root handle for supported
-  custom, pinned or retained-subregion storage. Indirection is allowed here
-  because the allocation requires it, not for every ordinary host tensor.
+- Global: the original `Vec<T>`, with normal element destruction and vector
+  deallocation; extraction preserves pointer and capacity for arbitrary `T`.
+- Pool: a fixed-length lease into the hostbuf pool state. Final release returns
+  the block once if the original pool is open, otherwise it releases directly.
+  No session admission or execution-resource lock is taken in the drop/recycle
+  path.
+- Foreign: an exclusive initialized writable host span plus one producer release
+  action, which runs once on final drop, including after promotion or Vec
+  export. Tenferro adopts such a span only through hostbuf's unsafe contract;
+  shared, mapped, read-only and device allocations stay with their provider.
 
-Do not reduce pooled output to a bare vector and lose reuse. Do not reinterpret
-an imported allocation as `Vec<T>` unless capacity, alignment, allocator and
+The owner moves unchanged through plain host and Dynamic storage, promotion to
+an allocation group, descriptor extraction and final root drop; there is no
+reconstitution through `Vec` during promotion and no weak recycler. Do not
+reduce pooled output to a bare vector and lose reuse. Do not reinterpret an
+imported allocation as `Vec<T>` unless capacity, alignment, allocator and
 original destruction layout are proven compatible. Complex/real owning
 reinterpretation, if retained, preserves the original allocation's deallocator;
 a view reinterpretation alone never changes ownership or drop type.

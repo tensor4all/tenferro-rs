@@ -516,7 +516,7 @@ impl<T: TensorScalar, R: TensorRank> TypedTensor<T, R, Host> {
     /// Promote this plain host owner into a group-backed owner.
     ///
     /// The payload is adopted as a provider root: no element is copied and a
-    /// pooled return target survives the promotion.
+    /// hostbuf pool or foreign owner survives the promotion.
     ///
     /// # Examples
     /// ```
@@ -528,7 +528,7 @@ impl<T: TensorScalar, R: TensorRank> TypedTensor<T, R, Host> {
     /// ```
     /// # Errors
     /// Returns [`crate::Error::RuntimeState`] when the new allocation group
-    /// rejects the promoted root or its recycler.
+    /// rejects the promoted root.
     pub fn promote(self) -> crate::Result<TypedTensor<T, R, Gpu>> {
         let TypedTensor {
             shape,

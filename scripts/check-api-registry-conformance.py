@@ -8,7 +8,8 @@ a surface the `api_ops!` registries do not declare. It reads:
 - the `api_ops!` registries (`crates/*/src/api/registry.rs`): every op row with
   a `signature <layer>: "..."` line declares a canonical compiled signature,
   and every exception row lists its permitted symbols. An exception symbol
-  written as a full `pub fn ...` line permits exactly that signature; a bare
+  written as a full `pub [...] fn ...` line permits exactly that signature
+  (including modifiers such as `const` or `unsafe`); a bare
   path permits the name with any signature but never an engine argument; a row
   with `status: retired` permits nothing at all (rule 5);
 - a directory of generated public-API surface files
@@ -96,14 +97,14 @@ SIGNATURE_RE = re.compile(r'^\s+signature (\w+): "(.*)";$')
 EXCEPTION_RE = re.compile(r"^\s{8}(E\d+) \{$")
 STATUS_RE = re.compile(r"^\s+status: (retained|retired);$")
 SYMBOL_RE = re.compile(r'^\s+"(.+)",?$')
-FN_PREFIX = re.compile(r"^pub (?:(?:const|unsafe|async|extern \"[^\"]*\") )*fn ")
+FN_PREFIX = re.compile(r'^pub (?:(?:const|unsafe|async|extern(?: "[^"]*")?) )*fn ')
 
 
 @dataclass
 class Registry:
     signatures: dict[str, tuple[str, str]] = field(default_factory=dict)  # line -> (op, file)
     exceptions: dict[str, str] = field(default_factory=dict)  # bare path -> id
-    exception_lines: dict[str, str] = field(default_factory=dict)  # exact `pub fn` line -> id
+    exception_lines: dict[str, str] = field(default_factory=dict)  # exact `pub [...] fn` line -> id
     retired: dict[str, tuple[str, str]] = field(default_factory=dict)  # retired symbol -> (id, file)
 
     def add_exception(self, symbol: str, ex: str, status: str = "retained", where: str = "") -> None:
@@ -202,8 +203,19 @@ class Item:
 
 
 def normalize(line: str) -> str:
-    """`pub const/unsafe fn` lines compare as `pub fn` lines."""
+    """Strip fn modifiers (`const`/`unsafe`/`async`/`extern`) to `pub fn` for modifier-insensitive matching."""
     return FN_PREFIX.sub("pub fn ", line, count=1)
+
+
+def fn_crate(line: str) -> str | None:
+    """Crate segment of a rendered `pub [...] fn` signature, or None."""
+    m = FN_PREFIX.match(line)
+    if not m:
+        return None
+    rest = line[m.end() :]
+    if "::" not in rest:
+        return None
+    return strip_generics(rest.split("::", 1)[0])
 
 
 def parse_fn(line: str) -> Item | None:
@@ -324,21 +336,20 @@ def check(surface: pathlib.Path, root: pathlib.Path) -> list[str]:
 
         # 1. required signatures
         for sig, (op, where) in reg.signatures.items():
-            if sig.startswith(f"pub fn {crate}::") and sig not in line_set:
+            if fn_crate(sig) == crate and sig not in line_set:
                 errors.append(f"{path.name}: missing declared signature of `{op}` ({where}):\n    {sig}")
 
         for raw in lines:
             item = parse_fn(raw)
             if item is None:
                 continue
-            line = normalize(raw)
             recv = receivers(item, impls)
             candidates = symbol_candidates(item, recv)
-            declared = line in reg.signatures or line in reg.exception_lines
+            declared = raw in reg.signatures or raw in reg.exception_lines
             name_excepted = any(c in reg.exceptions for c in candidates)
-            names_engine = bool(ENGINE_TYPE.search(line))
+            names_engine = bool(ENGINE_TYPE.search(raw))
             # 2. declared receiver, spelling and copy shape
-            scoped = recv and (SCOPED_NAME.search(item.name) or COPY_SHAPE.search(line))
+            scoped = recv and (SCOPED_NAME.search(item.name) or COPY_SHAPE.search(raw))
             if scoped and not declared and not name_excepted:
                 same_name = [sig for sig, (op, _) in reg.signatures.items() if op == item.name]
                 hint = (
@@ -347,19 +358,19 @@ def check(surface: pathlib.Path, root: pathlib.Path) -> list[str]:
                     else "; declare it in an api_ops! registry (signature or exception) or remove it"
                 )
                 errors.append(
-                    f"{path.name}: undeclared eager entry point {sorted(candidates)[0]}{hint}\n    found: {line}"
+                    f"{path.name}: undeclared eager entry point {sorted(candidates)[0]}{hint}\n    found: {raw}"
                 )
             # 3. engine type on an eager item: only exact declared signatures
-            if names_engine and (recv or EAGER_TYPE.search(line)) and not declared:
+            if names_engine and (recv or EAGER_TYPE.search(raw)) and not declared:
                 errors.append(
                     f"{path.name}: eager entry point names an engine outside the declared session boundary; "
-                    f"make it an EagerSession method or declare its exact signature:\n    {line}"
+                    f"make it an EagerSession method or declare its exact signature:\n    {raw}"
                 )
 
     # 4. stale exceptions, in every tenferro-ad profile
     for profile in sorted(surface.glob("tenferro-ad*.txt")):
         lines = profile.read_text(encoding="utf-8").splitlines()
-        line_set = {normalize(line) for line in lines}
+        line_set = set(lines)
         impls = trait_impls(lines)
         names: set[str] = set()
         for line in lines:
@@ -370,7 +381,7 @@ def check(surface: pathlib.Path, root: pathlib.Path) -> list[str]:
             if symbol.startswith("tenferro_ad::") and symbol not in names:
                 errors.append(f"{profile.name}: exception {ex} lists `{symbol}`, which is not a public function")
         for sig, ex in sorted(reg.exception_lines.items()):
-            if sig.startswith("pub fn tenferro_ad::") and sig not in line_set:
+            if fn_crate(sig) == "tenferro_ad" and sig not in line_set:
                 errors.append(f"{profile.name}: exception {ex} lists a signature that is not public:\n    {sig}")
 
     # 5. no retired symbol: a tombstone is not an allowance (#2685).

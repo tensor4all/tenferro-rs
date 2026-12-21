@@ -120,15 +120,20 @@ the same bundle, a panic
 inside it marks the engine broken, a broken engine refuses the call with
 `CpuEngineError::Broken`, and the engine cannot be re-entered from the closure.
 
-A team has one leader at a time, so an engine is single-threaded by contract:
-operations take `&mut CpuEngine`. Build one engine per thread (for example one
-per lane) and let each thread lead its own engine; an engine moves between
-threads freely, one thread at a time. A call made while a token of the same
-engine is alive on the same thread (a re-entrant call) runs serially instead of
-waiting for itself, and a thread that reaches an engine another thread is
-leading waits for it. Idle team members spin for 200 ms after the last
-operation, then park without using CPU; they stay reserved until the engine is
-dropped.
+An engine is single-threaded by contract: operations take `&mut CpuEngine`, and
+the token minted for an operation borrows the engine's team exclusively
+(`threadteam::Team::exec_mut`). A second token of the same engine cannot exist
+while the first lives — the compiler rejects re-entry and concurrent calls — so
+there is no leader gate, thread id read, or Condvar at token creation. Build
+one engine per thread (for example one per lane) and let each thread lead its
+own engine; an engine moves between threads freely, one thread at a time.
+
+Token creation and team activation differ. The exclusive root defers its team
+setup to the first entry with two or more participants; a width-1 operation
+mints the token, runs inline, and never activates the team, while a large
+operation activates that root once. Idle team members spin for 200 ms after the
+last operation, then park without using CPU; they stay reserved until the
+engine is dropped.
 
 ## Lanes
 
@@ -285,11 +290,12 @@ lowers to per-element GEMMs.
 
 ## Where Parallel Work Runs
 
-An operation starts on the calling thread. The token enters the engine's pool
-only when an entry splits the work into more than one task, so small
-operations never pay a pool entry at all, and a serial engine never touches a
-pool. A fork divides the budget among its children, so nested work inside a
-partition stays within that partition's share.
+An operation starts on the calling thread. Its exclusive token is minted for
+every operation, but the team is activated and the token enters the engine's
+pool only when an entry splits the work into more than one task, so small
+operations never pay a pool entry or activate the team, and a serial engine
+never touches a pool. A fork divides the budget among its children, so nested
+work inside a partition stays within that partition's share.
 
 Every kernel that can fan out takes the same token, so an operation adjacent to
 a GEMM still runs on the engine's pool, never on an unconstrained global one.

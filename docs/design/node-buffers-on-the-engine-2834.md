@@ -36,10 +36,10 @@ counts are step 0 of the measurement.
 | `into_tensor` collect | `eager.rs::run_prepared_proved_on`: `.map(into_tensor).collect::<Vec<Tensor>>()` | **A value** (`Vec<Tensor>`), AD-internal, and `Output`→`Tensor` changes size so no in-place reuse | The AD loop owns it: collect into a small inline vector it owns (≤2 outputs on this path). Not engine. Optional, gated on measurement |
 | per-instruction vectors (~6) | inside `execute_backend_op` and the fusion/transfer helpers | Kernel scratch: the engine's | Out of scope; step 0 attributes them |
 
-**Values stay values.** The payload of a computed `Tensor` is already pooled correctly: `HostAllocation` holds a
-`Weak` recycler (`HostBufferRecycler::recycle`), so the payload `Vec` returns to the engine's `BufferPool` when the
-*caller* drops the last owner, and is simply freed if the engine is gone. What the caller owns is the handle; the
-engine owns the memory behind it. This note does not touch that.
+**Values stay values.** The payload of a computed `Tensor` is already pooled correctly: `HostAllocation` holds one
+`hostbuf::Buffer` owner (`tenferro_tensor::HostBuffer`), so a pooled block returns to the engine's `BufferPool` when
+the *caller* drops the last owner, and is simply freed or released if the pool or foreign owner is gone. What the
+caller owns is the handle; the engine owns the memory behind it. This note does not touch that.
 
 ## Borrowing shape
 
@@ -103,4 +103,4 @@ backtrace-bucketing allocator to turn the table's "read from the code" into coun
 
 The prepared program (`Prepared`, schedule, regions); AD fragments and the variant table; `Runtime::run` and `run_cached`
 signatures and their `Vec<Output<'a>>` return; `ExecutionEngine` and `Engine` trait signatures in step A; every
-`Tensor` and gradient the caller owns, and the `HostBufferRecycler` payload path.
+`Tensor` and gradient the caller owns, and the `HostBuffer` pooled-return payload path.

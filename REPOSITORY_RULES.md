@@ -68,6 +68,38 @@ diff-scoped review bot must be listed in that script's `ALWAYS_SECTIONS` or
   (`transpose_view`, `slice_view`, `reshape_view`). Never use `_view` for
   operations that allocate, canonicalize, execute kernels, or transfer data.
 
+## Must-Use And Scoped Lint Policy
+
+- Annotate scope-guard and completion-handle **types** with reason-bearing
+  `#[must_use = "..."]` when dropping them changes observable state or detaches
+  work (#3238, #3239). Tell callers to bind a named guard (`let _guard =
+  ctx.no_grad();`) or consume a handle (`wait()`), and to spell intentional
+  immediate destruction or detachment as `drop(expr)`. A named binding keeps a
+  required lifetime; `let _ = guard();` drops a `Drop` value immediately, and the
+  library-only Clippy checks below reject it with `let_underscore_drop`. Prefer
+  a named binding or `drop(expr)` over `let _ =`.
+- Annotate pure by-value configuration **methods** with reason-bearing
+  `#[must_use = "..."]` when discarding the returned value loses the change
+  (#3240). The diagnostic should show the rebinding form, such as `let limits =
+  limits.with_max_retained_bytes(bytes);`.
+- Do not add redundant `#[must_use]` to already protected `Result` returns or to
+  calls whose only purpose is an intentional side effect. Review direct-return
+  by-value tensor transforms individually instead of sweeping annotations across
+  entire types or crates; keep `clippy::return_self_not_must_use` advisory.
+- `unused_must_use` stays enforced by workspace Clippy with `-D warnings` and an
+  explicit `-D unused_must_use`. Library-only Clippy checks for the guard-owning
+  `tenferro-ad` and `tenferro-gpu` crates add `-D let_underscore_drop`; the
+  documented CUDA validation command adds `--features cuda` for `tenferro-gpu`.
+- Public library validation helpers in `tenferro-tensor-core` (`checked_product`,
+  `checked_logical_element_count`, `col_major_strides`, `validate_permutation`
+  and `TensorLayout::transpose_view`) carry targeted `clippy::unwrap_used`,
+  `clippy::expect_used`, `clippy::panic`, `clippy::panic_in_result_fn` and
+  `clippy::indexing_slicing` denies (#3242). A proven slice access uses a
+  narrowly scoped `#[expect(clippy::indexing_slicing, reason = "...")]` that
+  names the dominating bound; tests and other library functions stay outside
+  those attributes. The workspace-wide advisory inventory for these lints is a
+  separate report, not a crate-wide exception.
+
 ## Public Boundary Safety Audits
 
 - User-reachable tensor, runtime, eager, traced, CPU, GPU, and extension APIs
@@ -464,9 +496,9 @@ constraints.
 - User-facing operation crates expose backend features as `cuda` and `webgpu`.
   A backend with no implementation keeps no placeholder feature. `tenferro-linalg` also has
   `rocm`, which carries real code (the runtime-loaded `tlinalg-gpu` ROCm provider and the run-time
-  vendor selection in `gpu_provider`), and `tenferro-gpu` has `rocm` for the engine skeleton
-  (#3013 slice 1: discovery, storage, transfers, synchronise) with no dispatched operation yet;
-  `cuda` and `rocm` are additive. Do not document
+  vendor selection in `gpu_provider`); its `cuda` and `rocm` features are additive.
+  The `tenferro-gpu` `rocm` feature is removed from the publishable graph; the engine
+  skeleton from #3013 slice 1 is parked. Do not document
   or require a public `gpu` feature; use internal
   `cfg(any(feature = "cuda", feature = "webgpu"))` checks or internal helper
   features (in `tenferro-linalg` the vendor-selection module uses

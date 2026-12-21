@@ -1225,3 +1225,94 @@ fn into_value_refuses_a_view_layout_instead_of_changing_values() -> Result<(), E
     assert_eq!(copy.as_slice::<f64>()?, &[1.0, 3.0, 2.0, 4.0]);
     Ok(())
 }
+
+#[test]
+fn no_grad_guard_tracks_before_inside_and_after_its_scope() -> Result<(), Error> {
+    let ctx = EagerRuntime::new()?;
+    let x = ctx.variable_from(Tensor::from_vec_col_major(vec![1], vec![2.0_f64])?)?;
+    let before =
+        ctx.with_eager_session(&mut tenferro_cpu::CpuEngine::serial(), |s| s.mul(&x, &x))?;
+    assert!(before.tracks_grad());
+    let inside = {
+        let _guard = ctx.no_grad();
+        ctx.with_eager_session(&mut tenferro_cpu::CpuEngine::serial(), |s| s.mul(&x, &x))?
+    };
+    assert!(!inside.tracks_grad());
+    assert_eq!(inside.value()?.as_slice::<f64>()?, &[4.0]);
+    let after =
+        ctx.with_eager_session(&mut tenferro_cpu::CpuEngine::serial(), |s| s.mul(&x, &x))?;
+    assert!(after.tracks_grad());
+    Ok(())
+}
+
+#[test]
+fn guard_flags_restore_the_prior_depth_on_scope_exit_and_early_error() -> Result<(), Error> {
+    #[derive(Debug)]
+    struct Stop;
+    impl From<Error> for Stop {
+        fn from(_: Error) -> Self {
+            Stop
+        }
+    }
+
+    let ctx = EagerRuntime::new()?;
+    assert!(super::super::eager_grad_recording_enabled());
+    assert!(!super::super::eager_capture_active());
+
+    // Nested guard: dropping the inner guard restores the outer depth, not zero.
+    {
+        let _outer = ctx.no_grad();
+        assert!(!super::super::eager_grad_recording_enabled());
+        {
+            let _inner = ctx.no_grad();
+            assert!(!super::super::eager_grad_recording_enabled());
+        }
+        assert!(!super::super::eager_grad_recording_enabled());
+    }
+    assert!(super::super::eager_grad_recording_enabled());
+
+    {
+        let _outer = ctx.capture_trace();
+        assert!(super::super::eager_capture_active());
+        {
+            let _inner = ctx.capture_trace();
+            assert!(super::super::eager_capture_active());
+        }
+        assert!(super::super::eager_capture_active());
+    }
+    assert!(!super::super::eager_capture_active());
+
+    // Early Err return drops the guard and restores the prior depth.
+    let stopped: Result<(), Stop> =
+        ctx.with_eager_session(&mut tenferro_cpu::CpuEngine::serial(), |_s| {
+            let _guard = ctx.no_grad();
+            assert!(!super::super::eager_grad_recording_enabled());
+            Err(Stop)
+        });
+    assert!(stopped.is_err());
+    assert!(super::super::eager_grad_recording_enabled());
+
+    let stopped: Result<(), Stop> =
+        ctx.with_eager_session(&mut tenferro_cpu::CpuEngine::serial(), |_s| {
+            let _capture = ctx.capture_trace();
+            assert!(super::super::eager_capture_active());
+            Err(Stop)
+        });
+    assert!(stopped.is_err());
+    assert!(!super::super::eager_capture_active());
+
+    // An early Err inside a nested scope restores the outer guard's depth.
+    {
+        let _outer = ctx.no_grad();
+        let stopped: Result<(), Stop> =
+            ctx.with_eager_session(&mut tenferro_cpu::CpuEngine::serial(), |_s| {
+                let _inner = ctx.no_grad();
+                assert!(!super::super::eager_grad_recording_enabled());
+                Err(Stop)
+            });
+        assert!(stopped.is_err());
+        assert!(!super::super::eager_grad_recording_enabled());
+    }
+    assert!(super::super::eager_grad_recording_enabled());
+    Ok(())
+}

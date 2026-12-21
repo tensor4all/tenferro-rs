@@ -534,15 +534,8 @@ fn run_unary_analytic_inner<T: LightReadScalar>(
     let (src_slice, base_offset) = read_host_slice_and_offset::<T>(&reads[0])?;
     let eff_offset = check_input_span(&kernel.inputs[0], src_slice.len(), base_offset)?;
 
-    let may_par = engine
-        .resources
-        .may_parallelize(KernelClass::Map, kernel.output_len);
-    let (exec, buffers) = if may_par {
-        let (exec_bundle, buffers, _, _) = engine.parts();
-        (exec_bundle.into_token(), buffers)
-    } else {
-        (Exec::serial(), &mut engine.buffers)
-    };
+    let (exec_bundle, buffers, _, _) = engine.parts();
+    let exec = exec_bundle.into_token();
     // SAFETY: output metadata was validated once at build time.
     let mut out = unsafe {
         PooledUninitOutput::<T>::new_prevalidated(
@@ -556,8 +549,7 @@ fn run_unary_analytic_inner<T: LightReadScalar>(
 
     if kernel.output_len > 0 {
         let vector = plan.vector;
-        let is_par =
-            may_par && parallel_width(&exec, KernelClass::Map, kernel.output_len).get() > 1;
+        let is_par = parallel_width(&exec, KernelClass::Map, kernel.output_len).get() > 1;
         if plan.contiguous && !is_par {
             let start = eff_offset as usize;
             let src_flat = &src_slice[start..start + kernel.output_len];
@@ -973,15 +965,8 @@ where
     let (src_slice, base_offset) = read_host_slice_and_offset::<I>(&reads[0])?;
     let eff_offset = check_input_span(&kernel.inputs[0], src_slice.len(), base_offset)?;
 
-    let may_par = engine
-        .resources
-        .may_parallelize(KernelClass::Map, kernel.output_len);
-    let (exec, buffers) = if may_par {
-        let (exec_bundle, buffers, _, _) = engine.parts();
-        (exec_bundle.into_token(), buffers)
-    } else {
-        (Exec::serial(), &mut engine.buffers)
-    };
+    let (exec_bundle, buffers, _, _) = engine.parts();
+    let exec = exec_bundle.into_token();
     // SAFETY: output metadata was validated once at build time.
     let mut out = unsafe {
         PooledUninitOutput::<O>::new_prevalidated(
@@ -993,8 +978,7 @@ where
         )?
     };
     if kernel.output_len > 0 {
-        let is_par =
-            may_par && parallel_width(&exec, KernelClass::Map, kernel.output_len).get() > 1;
+        let is_par = parallel_width(&exec, KernelClass::Map, kernel.output_len).get() > 1;
         if plan.contiguous && !is_par {
             let start = eff_offset as usize;
             let src_flat = &src_slice[start..start + kernel.output_len];
@@ -1460,17 +1444,8 @@ where
     let lhs_off = check_input_span(&kernel.inputs[0], lhs_slice.len(), lhs_base)?;
     let rhs_off = check_input_span(&kernel.inputs[1], rhs_slice.len(), rhs_base)?;
 
-    let may_par = engine
-        .resources
-        .may_parallelize(KernelClass::Map, kernel.output_len)
-        || (plan.op_kind == PrimitiveOpKind::Xlogy
-            && kernel.output_byte_len > crate::parallel::MIN_BYTES_PER_TASK);
-    let (mut exec, buffers) = if may_par {
-        let (exec_bundle, buffers, _, _) = engine.parts();
-        (exec_bundle.into_token(), buffers)
-    } else {
-        (Exec::serial(), &mut engine.buffers)
-    };
+    let (exec_bundle, buffers, _, _) = engine.parts();
+    let mut exec = exec_bundle.into_token();
     // Run any integer preflight check (zero divisor / negative exponent) before allocating.
     {
         // SAFETY: `check_input_span` proved all reachable offsets stay in bounds.
@@ -1496,8 +1471,7 @@ where
         )?
     };
     if kernel.output_len > 0 {
-        let is_par =
-            may_par && parallel_width(&exec, KernelClass::Map, kernel.output_len).get() > 1;
+        let is_par = parallel_width(&exec, KernelClass::Map, kernel.output_len).get() > 1;
         if plan.contiguous && plan.op_kind == PrimitiveOpKind::Xlogy && simd_math::has_xlogy::<T>()
         {
             let l_start = lhs_off as usize;

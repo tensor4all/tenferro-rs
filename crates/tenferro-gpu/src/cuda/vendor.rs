@@ -399,9 +399,9 @@ impl Drop for Cublas {
         // runtime synchronises first so no queued call still uses it.
         self.runtime.synchronize_best_effort();
         unsafe {
-            let _ = self.runtime.with_raw_locked(Vec::new(), |_raw| {
+            drop(self.runtime.with_raw_locked(Vec::new(), |_raw| {
                 let _ = cublas::cublasDestroy_v2(handle);
-            });
+            }));
         }
     }
 }

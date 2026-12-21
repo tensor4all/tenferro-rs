@@ -61,7 +61,7 @@ checksum = "1fd0f2584146f6f2ef48085050886acf353beff7305ebd1ae69500e27c67f64b"
 
 [[package]]
 name = "cbrng"
-version = "0.14.0"
+version = "0.16.0"
 
 [[package]]
 name = "cc"
@@ -81,9 +81,9 @@ checksum = "4e7648175b45a9a48536d676f68d918270699102aa8dab5496df06904c914600"
 
 [[package]]
 name = "colmat"
-version = "0.36.0"
+version = "0.37.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "8ac219f3025e58c5242235905a33584b763120a2f32d2f179b0977b2a90fc15c"
+checksum = "ab37946e336534e5a399dd6936f01ed59bd82b0ec8e63a0c91bb0d6b4aaf4a8d"
 dependencies = [
  "bytemuck",
  "colmat-traits",
@@ -127,10 +127,11 @@ checksum = "450efd17194c59515cc81b1eb553d98c59e407c095a918c84aefbd71bec1eecc"
 
 [[package]]
 name = "cpueinsum"
-version = "0.20.0"
+version = "0.21.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "d1d79ce8f24832c3d2c0b7fc09f5bbcfc907206038d5f7894270ecba48e8a951"
+checksum = "558acbdc764f0755ac5045c7163dcdf7126c44a5d71c322c5cd559a4b2f69a46"
 dependencies = [
+ "bytemuck",
  "num-complex",
  "strided-view",
  "t4a-desc",
@@ -138,6 +139,7 @@ dependencies = [
  "tcontract-exec",
  "tcontract-kernel",
  "thiserror 1.0.69",
+ "threadteam",
 ]
 
 [[package]]
@@ -378,6 +380,12 @@ name = "hermit-abi"
 version = "0.5.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "e17592d60ebacc7d5e169f4663c5f84f9161cc90328abcfe8456f41e4dfcb284"
+
+[[package]]
+name = "hostbuf"
+version = "0.1.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "eccc1f9fd3f73ff5ee4cdd28a4311c9fa89245451ec5dc615d534045ca36f5f9"
 
 [[package]]
 name = "interpol"
@@ -746,9 +754,9 @@ dependencies = [
 
 [[package]]
 name = "strided-basic"
-version = "0.18.0"
+version = "0.19.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "a6719a2b3596596506a9e99febd0ee69222ff2ed4379692d277580a7bbb621df"
+checksum = "b3aebea8b26c8477952c8f38de945e896d9a7e90f17f46cfbdf0446561d177a1"
 dependencies = [
  "num-complex",
  "num-traits",
@@ -761,9 +769,9 @@ dependencies = [
 
 [[package]]
 name = "strided-fused"
-version = "0.18.0"
+version = "0.19.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "3cbdb2b4cacc4c2abe199adc441161b1abaab6341f81c663b4cce899b20332f6"
+checksum = "dd225d6285f9fe209eac82944712da4780f76f3330fd7df3d0ba265a8f1dfee2"
 dependencies = [
  "elem-simd-math",
  "num-complex",
@@ -773,9 +781,9 @@ dependencies = [
 
 [[package]]
 name = "strided-kernel"
-version = "0.18.0"
+version = "0.19.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "115b12449b9f362274d11dc05b6697d4587220248d662f7c840c48ca404dd0c1"
+checksum = "8765e4f5204964ad19f4d0ee6a7800a2a451e810d39c34d903961a6a73d84d20"
 dependencies = [
  "num-complex",
  "strided-basic",
@@ -784,9 +792,9 @@ dependencies = [
 
 [[package]]
 name = "strided-nn"
-version = "0.18.0"
+version = "0.19.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "0f42043b488297573d75670086c5fa07e8130a7e037db1913b6ae2d50b184363"
+checksum = "749a0d4596646fb6bc8f9f1b039912f2bee6d18fe4f104430c59e48ce88c1067"
 dependencies = [
  "elem-simd-math",
  "pulp",
@@ -796,9 +804,9 @@ dependencies = [
 
 [[package]]
 name = "strided-perm"
-version = "0.18.0"
+version = "0.19.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "00dd4a77043965b9fb55acf9b57d9b6e31774a07829c3ab13942a16e42fddf45"
+checksum = "463e961097539beb88523b71537583018d57a4f5e688c2a74d0b32e57f384fb0"
 dependencies = [
  "strided-view",
  "thiserror 1.0.69",
@@ -808,9 +816,9 @@ dependencies = [
 
 [[package]]
 name = "strided-traits"
-version = "0.18.0"
+version = "0.19.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "6af60bf671a48b2a2a4943de38b3de044ccaa777bf6b37a4a73561278fd6757b"
+checksum = "e3051878c4be04e0c04a2315f7fd412565a072a30bd6135449bc2958710edd8c"
 dependencies = [
  "num-complex",
  "num-traits",
@@ -818,9 +826,9 @@ dependencies = [
 
 [[package]]
 name = "strided-view"
-version = "0.18.0"
+version = "0.19.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "63805e9db8975538f2acbd133a9b8d0045c58730fa481c34c0d6fccf35e7b334"
+checksum = "68104c2e00b807f3ce1840a940f08fff498c288c00fe12f10ac06fb66c08fc63"
 dependencies = [
  "num-complex",
  "num-traits",
@@ -884,15 +892,15 @@ checksum = "23ab959ae1e239250950f298b1b3634f799f37d64ea9956111b7d78e3d5146f0"
 
 [[package]]
 name = "t4a-desc"
-version = "0.1.0"
+version = "0.1.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "3faf22374528788c47e04804c102613a8f106758d54f410b3585bba065059cea"
+checksum = "6ebbc87dfa6915bfa71ad0a0e5abf8eb2326a2f938a1e3e04e980576be1818af"
 
 [[package]]
 name = "t4a-gemm"
-version = "0.20.1"
+version = "0.21.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "f59ad637f7982e2197eb1550929b8cdaba0f7f5911af3c2a00ea242918419985"
+checksum = "a73473a32b28b30af2175f511c10b82c7d56e43e3662814aa826fa991c4f4140"
 dependencies = [
  "dyn-stack",
  "num-complex",
@@ -910,9 +918,9 @@ dependencies = [
 
 [[package]]
 name = "t4a-gemm-c32"
-version = "0.20.1"
+version = "0.21.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "2a948134ee5d958a52277201643452742b8d37f608bab1604252121f3d31a081"
+checksum = "061ae23485b46706b5689eae644e46730ca250bddc4d079fdeb3208702227c27"
 dependencies = [
  "dyn-stack",
  "num-complex",
@@ -925,9 +933,9 @@ dependencies = [
 
 [[package]]
 name = "t4a-gemm-c64"
-version = "0.20.1"
+version = "0.21.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "01efdf71d74a61ebdf6199abbdb458d8e2f35c27463ef2d60eabf329ffd214ca"
+checksum = "c607ffb370aa4262361cd237b70bb9e2ddb060ca72e02931227448ae19ccb2c1"
 dependencies = [
  "dyn-stack",
  "num-complex",
@@ -940,9 +948,9 @@ dependencies = [
 
 [[package]]
 name = "t4a-gemm-common"
-version = "0.20.1"
+version = "0.21.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "6dbad9458f210b5bca543162b78d574db1b6599dfc29869b0f266c1de4400caf"
+checksum = "a431e487ef2077ec0190f5e26d3934d43590c45e1e1be7fbfa6c7f65b4081927"
 dependencies = [
  "bytemuck",
  "dyn-stack",
@@ -961,9 +969,9 @@ dependencies = [
 
 [[package]]
 name = "t4a-gemm-f16"
-version = "0.20.1"
+version = "0.21.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "c3d804c3cd6c64a7104fca770bbc8a6b1d51d9bba4a4c52ff489b53f6b25c9d6"
+checksum = "37374cba3fa33acacf89d12463f65ff7ef7e8f5918cf8f59c6d047a113b9db01"
 dependencies = [
  "dyn-stack",
  "half",
@@ -979,9 +987,9 @@ dependencies = [
 
 [[package]]
 name = "t4a-gemm-f32"
-version = "0.20.1"
+version = "0.21.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "905030a831256754168b3df6d9f29638fde37f6cce6ba60b47f0437841602217"
+checksum = "246960e01b4151dd710dcce3d335395707d2e4355774c14b8ea0e70b86fee0a2"
 dependencies = [
  "dyn-stack",
  "num-complex",
@@ -994,9 +1002,9 @@ dependencies = [
 
 [[package]]
 name = "t4a-gemm-f64"
-version = "0.20.1"
+version = "0.21.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "ff81c96e4e16a37d797d07a7926274cd24ee12a9efaab9535c65b43a8a9cd97a"
+checksum = "9ba911ea1d0be2ed35ebbf8bb3f9760895853d04517ea8027858acc4320fb9a7"
 dependencies = [
  "dyn-stack",
  "num-complex",
@@ -1025,9 +1033,9 @@ dependencies = [
 
 [[package]]
 name = "tcontract"
-version = "0.22.0"
+version = "0.23.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "7accab81acc273f8853d0f0bb1d2ba3063d52315b4098a1472b1967f6340e9a2"
+checksum = "881ab941070203dcdf57ca227b90074b9da8b2df1ec36759918a7485d28e3a10"
 dependencies = [
  "colmat",
  "num-complex",
@@ -1046,9 +1054,9 @@ dependencies = [
 
 [[package]]
 name = "tcontract-exec"
-version = "0.17.0"
+version = "0.18.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "8d32ff75c182ffe17049946331efa33e358c25b4846dc6e55d3114d6b4203f8d"
+checksum = "996acd98d3ed1b41b9777a13633e707fd5bbb00cd79a6a48b190a7ccccc164c0"
 dependencies = [
  "colmat",
  "t4a-cost",
@@ -1067,7 +1075,7 @@ dependencies = [
 
 [[package]]
 name = "tenferro-ad"
-version = "0.14.0"
+version = "0.16.0"
 dependencies = [
  "computegraph",
  "lru",
@@ -1084,14 +1092,14 @@ dependencies = [
 
 [[package]]
 name = "tenferro-core-ops"
-version = "0.14.0"
+version = "0.16.0"
 dependencies = [
  "cbrng",
 ]
 
 [[package]]
 name = "tenferro-cpu"
-version = "0.14.0"
+version = "0.16.0"
 dependencies = [
  "cbrng",
  "colmat",
@@ -1117,8 +1125,9 @@ dependencies = [
 
 [[package]]
 name = "tenferro-cpu-basic"
-version = "0.14.0"
+version = "0.16.0"
 dependencies = [
+ "hostbuf",
  "num-complex",
  "num-traits",
  "strided-basic",
@@ -1128,7 +1137,7 @@ dependencies = [
 
 [[package]]
 name = "tenferro-cpu-fused"
-version = "0.14.0"
+version = "0.16.0"
 dependencies = [
  "num-complex",
  "num-traits",
@@ -1152,7 +1161,7 @@ dependencies = [
 
 [[package]]
 name = "tenferro-internal-cpu-kernels"
-version = "0.14.0"
+version = "0.16.0"
 dependencies = [
  "num-complex",
  "num-traits",
@@ -1166,7 +1175,7 @@ dependencies = [
 
 [[package]]
 name = "tenferro-internal-extension-macros"
-version = "0.14.0"
+version = "0.16.0"
 dependencies = [
  "proc-macro2",
  "quote",
@@ -1175,7 +1184,7 @@ dependencies = [
 
 [[package]]
 name = "tenferro-internal-ops"
-version = "0.14.0"
+version = "0.16.0"
 dependencies = [
  "computegraph",
  "num-complex",
@@ -1187,7 +1196,7 @@ dependencies = [
 
 [[package]]
 name = "tenferro-runtime"
-version = "0.14.0"
+version = "0.16.0"
 dependencies = [
  "computegraph",
  "lru",
@@ -1203,8 +1212,9 @@ dependencies = [
 
 [[package]]
 name = "tenferro-tensor"
-version = "0.14.0"
+version = "0.16.0"
 dependencies = [
+ "hostbuf",
  "num-complex",
  "num-traits",
  "tenferro-core-ops",
@@ -1215,7 +1225,7 @@ dependencies = [
 
 [[package]]
 name = "tenferro-tensor-core"
-version = "0.14.0"
+version = "0.16.0"
 dependencies = [
  "num-complex",
  "strided-view",
@@ -1274,9 +1284,9 @@ dependencies = [
 
 [[package]]
 name = "threadteam"
-version = "0.6.1"
+version = "0.7.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "1569aa460678c61333c4dd8635cfd587e157f3ed461dd491b4223c8da5821a2d"
+checksum = "cd58f18bef6775b85aed5f269a1d956a8c519d4efa3e6af8ca439f44a67a9139"
 dependencies = [
  "libc",
  "loom",

@@ -324,6 +324,48 @@ pub(crate) fn finish_residuals(
     }
 }
 
+/// Save declared residuals directly on a freshly recorded [`SemanticNode::Op`]
+/// without constructing intermediate `EagerTensor` handles.
+pub(super) fn save_recorded_node_residuals(
+    ctx: &super::EagerRuntime,
+    op: &StdTensorOp,
+    node: &Arc<SemanticNode>,
+    inputs: &[(&SemanticValue, &AdValueRecord)],
+    outputs: &[AdValueRecord],
+) -> Result<()> {
+    let SemanticNode::Op {
+        saved: node_saved, ..
+    } = node.as_ref()
+    else {
+        return Err(Error::Internal(
+            "recorded residual target did not point to an op node".into(),
+        ));
+    };
+    let mask = residual_mask(ctx, op);
+    let mut builder = SavedBuilder::Empty;
+    for (index, (semantic, value)) in inputs.iter().enumerate() {
+        if !mask.declares_input(index) || semantic.is_leaf() {
+            continue;
+        }
+        builder.push(NodeSavedValue {
+            target: SavedTarget::Input(index as u8),
+            value: (*value).clone(),
+        });
+    }
+    for (out_index, value) in outputs.iter().enumerate() {
+        if !mask.declares_output(out_index) {
+            continue;
+        }
+        builder.push(NodeSavedValue {
+            target: SavedTarget::Output(out_index as u8),
+            value: value.clone(),
+        });
+    }
+    node_saved
+        .set(builder.finish())
+        .map_err(|_| Error::Internal("eager residual node was already initialized".into()))
+}
+
 #[cfg(test)]
 pub(crate) fn residual_mask_for_test(ctx: &super::EagerRuntime, op: &StdTensorOp) -> ResidualSpec {
     residual_mask(ctx, op)
@@ -335,9 +377,9 @@ pub(super) fn residual_mask(ctx: &super::EagerRuntime, op: &StdTensorOp) -> Resi
         StdTensorOp::Extension(op) => {
             let rules = &ctx.semantic_extension_rules;
             if let Some(rule) = rules.lookup_primal_vjp(op.family_id()) {
-                rule.residual_mask()
+                rule.residual_mask_for_op(op.as_ref())
             } else if let Some(rule) = rules.lookup_linear_transpose(op.family_id()) {
-                rule.residual_mask()
+                rule.residual_mask_for_op(op.as_ref())
             } else {
                 ResidualSpec::none()
             }

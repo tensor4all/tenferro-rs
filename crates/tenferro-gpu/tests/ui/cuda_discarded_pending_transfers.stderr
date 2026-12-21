@@ -1,0 +1,40 @@
+error: unused `tenferro_gpu::cuda::PendingUpload` that must be used
+  --> tests/ui/cuda_discarded_pending_transfers.rs:14:5
+   |
+14 |     upload_pending(runtime, source, destination)?;
+   |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   |
+   = note: dropping a pending upload detaches the transfer; call `wait()` to observe completion and recover the tensor and pinned buffer, or `drop(handle)` to detach deliberately
+note: the lint level is defined here
+  --> tests/ui/cuda_discarded_pending_transfers.rs:1:9
+   |
+ 1 | #![deny(unused_must_use)]
+   |         ^^^^^^^^^^^^^^^
+help: use `let _ = ...` to ignore the resulting value
+   |
+14 |     let _ = upload_pending(runtime, source, destination)?;
+   |     +++++++
+
+error: unused `tenferro_gpu::cuda::PendingDownload` that must be used
+  --> tests/ui/cuda_discarded_pending_transfers.rs:23:5
+   |
+23 |     download_pending(runtime, value, buffer)?;
+   |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   |
+   = note: dropping a pending download detaches the transfer; call `wait()` to observe completion and recover the value and pinned buffer, or `drop(handle)` to detach deliberately
+help: use `let _ = ...` to ignore the resulting value
+   |
+23 |     let _ = download_pending(runtime, value, buffer)?;
+   |     +++++++
+
+error: unused `tenferro_gpu::cuda::PublicationDownload` that must be used
+  --> tests/ui/cuda_discarded_pending_transfers.rs:31:5
+   |
+31 |     publication.download_into(buffer)?;
+   |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   |
+   = note: dropping a publication download detaches the copy; call `wait()` to observe completion and return the filled pinned buffer, or `drop(handle)` to detach deliberately
+help: use `let _ = ...` to ignore the resulting value
+   |
+31 |     let _ = publication.download_into(buffer)?;
+   |     +++++++

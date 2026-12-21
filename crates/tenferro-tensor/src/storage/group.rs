@@ -680,34 +680,19 @@ impl AllocationGroup {
         shape: R::Shape,
         data: Vec<T>,
     ) -> Result<(Self, DescriptorSlot), GroupError> {
-        let owner =
-            super::root::import_host_vec(data).map_err(|error| GroupError::InvalidDescriptor {
+        Self::from_host_buffer::<T, R>(shape, data.into())
+    }
+
+    pub(crate) fn from_host_buffer<T: StorageElement, R: TensorRank>(
+        shape: R::Shape,
+        data: crate::memory::HostBuffer<T>,
+    ) -> Result<(Self, DescriptorSlot), GroupError> {
+        let owner = super::root::import_host_buffer(data).map_err(|error| {
+            GroupError::InvalidDescriptor {
                 message: error.to_string(),
-            })?;
-        let span = owner.root_span();
-        let mut group = Self::new();
-        let allocation = group.insert_owner(owner)?;
-        let layout =
-            TensorLayout::<R>::compact(shape).map_err(|error| GroupError::InvalidDescriptor {
-                message: error.to_string(),
-            })?;
-        let input = DescriptorInput::new(
-            ByteRange::new(0, span.byte_len()),
-            R::shape_from_vec(layout.shape().iter().copied().collect()).map_err(|error| {
-                GroupError::InvalidDescriptor {
-                    message: error.to_string(),
-                }
-            })?,
-            R::strides_from_vec(layout.strides().iter().copied().collect()).map_err(|error| {
-                GroupError::InvalidDescriptor {
-                    message: error.to_string(),
-                }
-            })?,
-            layout.offset(),
-            true,
-        );
-        let slot = group.insert_descriptor::<T, R>(allocation, input)?;
-        Ok((group, slot))
+            }
+        })?;
+        Self::from_owned_root::<T, R>(shape, owner)
     }
 
     /// Build one compact descriptor by consuming a scalar-independent provider root.
@@ -721,30 +706,7 @@ impl AllocationGroup {
                 message: error.to_string(),
             }
         })?;
-        let span = owner.root_span();
-        let mut group = Self::new();
-        let allocation = group.insert_owner(owner)?;
-        let layout =
-            TensorLayout::<R>::compact(shape).map_err(|error| GroupError::InvalidDescriptor {
-                message: error.to_string(),
-            })?;
-        let input = DescriptorInput::new(
-            ByteRange::new(0, span.byte_len()),
-            R::shape_from_vec(layout.shape().iter().copied().collect()).map_err(|error| {
-                GroupError::InvalidDescriptor {
-                    message: error.to_string(),
-                }
-            })?,
-            R::strides_from_vec(layout.strides().iter().copied().collect()).map_err(|error| {
-                GroupError::InvalidDescriptor {
-                    message: error.to_string(),
-                }
-            })?,
-            layout.offset(),
-            true,
-        );
-        let slot = group.insert_descriptor::<T, R>(allocation, input)?;
-        Ok((group, slot))
+        Self::from_owned_root::<T, R>(shape, owner)
     }
 
     pub(crate) fn from_backend_buffer<T: StorageElement, R: TensorRank>(
@@ -756,6 +718,13 @@ impl AllocationGroup {
                 message: error.to_string(),
             }
         })?;
+        Self::from_owned_root::<T, R>(shape, owner)
+    }
+
+    fn from_owned_root<T: StorageElement, R: TensorRank>(
+        shape: R::Shape,
+        owner: super::root::OwnedStorage,
+    ) -> Result<(Self, DescriptorSlot), GroupError> {
         let span = owner.root_span();
         let mut group = Self::new();
         let allocation = group.insert_owner(owner)?;
@@ -1132,21 +1101,6 @@ impl AllocationGroup {
         Ok(self.resolve_descriptor(slot)?.1.allocation)
     }
 
-    pub(crate) fn set_host_recycler<T: StorageElement>(
-        &mut self,
-        allocation_index: usize,
-        recycler: std::sync::Weak<dyn super::root::HostBufferRecycler<T>>,
-    ) -> Result<(), AccessError> {
-        let owner = self
-            .allocations
-            .get_mut(allocation_index)
-            .and_then(Option::as_mut)
-            .ok_or(AccessError::Unsupported {
-                backend: "missing host allocation",
-            })?;
-        owner.set_host_recycler(recycler)
-    }
-
     pub(crate) fn host_buffer_at<T: 'static>(
         &self,
         allocation_index: AllocationSlot,
@@ -1170,10 +1124,13 @@ impl AllocationGroup {
             return None;
         }
         let (pointer, byte_len) = match owner.host_buffer::<T>() {
-            Some(crate::memory::StorageBuffer::Host(data)) => (
-                data.as_ptr() as usize,
-                data.len().checked_mul(size_of::<T>())?,
-            ),
+            Some(crate::memory::StorageBuffer::Host(data)) => {
+                let slice = data.as_slice();
+                (
+                    slice.as_ptr() as usize,
+                    slice.len().checked_mul(size_of::<T>())?,
+                )
+            }
             // A sealed representation reinterpretation changes the descriptor's
             // dtype while the root keeps its own, which the typed downcast
             // cannot see; the root-scoped accessor validates the pair and the
@@ -1694,10 +1651,10 @@ impl AllocationGroup {
     // (`from_host_vec` records `ByteRange::new(0, span.byte_len())`), so handing
     // back the allocation's vector is exactly the descriptor's logical range.
     #[allow(clippy::result_large_err)]
-    pub(crate) fn into_host_vec<T: 'static>(
+    pub(crate) fn into_host_buffer<T: 'static>(
         mut self,
         slot: DescriptorSlot,
-    ) -> Result<Vec<T>, (Self, String)> {
+    ) -> Result<crate::memory::HostBuffer<T>, (Self, String)> {
         // INVARIANT: the descriptor stays in place and only the allocation is
         // taken, so a rejected host export can return the exact unchanged group
         // rather than consuming the caller's remaining ownership.
@@ -1730,12 +1687,23 @@ impl AllocationGroup {
                 ))
             }
         };
-        match owner.into_host_vec::<T>() {
+        match owner.into_host_buffer::<T>() {
             Ok(data) => Ok(data),
             Err((owner, error)) => {
                 self.allocations[allocation.index()] = Some(owner);
                 Err((self, error.to_string()))
             }
+        }
+    }
+
+    #[allow(clippy::result_large_err)]
+    pub(crate) fn into_host_vec<T: 'static>(
+        self,
+        slot: DescriptorSlot,
+    ) -> Result<Vec<T>, (Self, String)> {
+        match self.into_host_buffer::<T>(slot) {
+            Ok(data) => Ok(data.into_vec()),
+            Err(rejected) => Err(rejected),
         }
     }
 

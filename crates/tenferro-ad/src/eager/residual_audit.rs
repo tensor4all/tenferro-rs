@@ -46,7 +46,7 @@ fn same_op(source: SemanticOpRef<'_>, candidate: SemanticOpRef<'_>) -> bool {
     match (source, candidate) {
         (SemanticOpRef::Core(a), SemanticOpRef::Core(b)) => CoreSemanticOp::eq(a, b),
         (SemanticOpRef::Extension(a), SemanticOpRef::Extension(b)) => {
-            a.family_id() == b.family_id()
+            a.family_id() == b.family_id() && a.payload_eq(b)
         }
         _ => false,
     }
@@ -156,6 +156,7 @@ pub(crate) fn audit_fragment(
 /// `tangent_output_count` is the number of leading derivative outputs that are
 /// tangents; the trailing outputs are requested primals and do not make a read
 /// on their own.
+#[cfg(test)]
 pub(crate) fn audit_jvp_fragment(
     source: &FrozenProgram,
     unpruned: &FrozenProgram,

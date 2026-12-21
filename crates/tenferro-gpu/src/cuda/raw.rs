@@ -548,12 +548,21 @@ impl<'s> Session<'s> {
     ///
     /// # Errors
     ///
-    /// [`crate::Error::RuntimeState`] when the tensor is not this runtime's allocation.
+    /// [`crate::Error::RuntimeState`] when the tensor is not this runtime's allocation,
+    /// and [`crate::Error::ReadOnlyStorage`] when its storage is read-only inside
+    /// tenferro (a borrowed allocation or an active read-only export).
     pub fn tensor_mut<T: TensorScalar>(
         &self,
         tensor: &TypedTensor<T>,
     ) -> crate::Result<TensorMut<'_, T>> {
-        let (pointer, bytes) = self.address(tensor, "cuda raw tensor mut")?;
+        let op = "cuda raw tensor mut";
+        if tensor
+            .backend_buffer()
+            .is_some_and(|buffer| buffer.is_read_only())
+        {
+            return Err(crate::Error::read_only_storage(op));
+        }
+        let (pointer, bytes) = self.address(tensor, op)?;
         Ok(TensorMut {
             pointer,
             bytes,
@@ -576,6 +585,8 @@ impl<'s> Session<'s> {
     ///
     /// - [`crate::Error::RuntimeState`] when `data` is host storage or belongs to another runtime,
     ///   and [`crate::Error::RuntimeStateSource`] when the scope refuses the span.
+    /// - [`crate::Error::ReadOnlyStorage`] when the destination storage is read-only inside
+    ///   tenferro (a borrowed allocation or an active read-only export).
     /// - [`crate::Error::Validation`] naming the expected (`T`) and the actual dtype when they
     ///   differ.
     /// - [`crate::Error::Unsupported`] when `data` is a view that is not compact column-major.
@@ -647,6 +658,7 @@ impl<'s> Session<'s> {
         data: &'a mut TensorWrite<'_>,
         op: &'static str,
     ) -> crate::Result<TensorMut<'a, T>> {
+        data.ensure_writable(op)?;
         if data.is_host_memory() {
             return Err(crate::Error::runtime_state(
                 op,

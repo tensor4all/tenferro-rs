@@ -1498,6 +1498,10 @@ host	tenferro-gpu	cuda::tests::oom_classification::an_already_typed_out_of_memor
 host	tenferro-gpu	cuda::tests::oom_classification::an_out_of_memory_wrapped_in_a_device_error_is_typed
 host	tenferro-gpu	cuda::tests::oom_classification::backpressure_and_other_t4a_failures_stay_runtime_state
 host	tenferro-gpu	cuda::tests::oom_classification::cutensor_workspace_out_of_memory_takes_the_oom_path
+host	tenferro-gpu	cuda::tests::pending_retention::a_completionless_detached_entry_waits_for_a_proven_stream_synchronize
+host	tenferro-gpu	cuda::tests::pending_retention::a_download_buffer_must_match_the_payload_length
+host	tenferro-gpu	cuda::tests::pending_retention::a_failed_submission_after_enqueue_retains_the_package
+host	tenferro-gpu	cuda::tests::pending_retention::a_failed_submission_before_enqueue_drops_the_package
 host	tenferro-gpu	cuda::tests::vendor_narrowing::a_dot_length_past_the_bound_is_refused_by_name_and_value
 host	tenferro-gpu	cuda::tests::vendor_narrowing::a_negative_value_still_narrows
 host	tenferro-gpu	cuda::tests::vendor_narrowing::one_past_the_bound_is_refused_by_name_and_value

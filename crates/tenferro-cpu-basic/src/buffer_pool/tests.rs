@@ -2,7 +2,7 @@ use std::mem::size_of;
 
 use super::{
     parse_default_max_retained_capacity_bytes, BufferPool, PoolScalar,
-    DEFAULT_MAX_RETAINED_CAPACITY_BYTES, EMPTIED_BIN_SCAN_BUDGET,
+    DEFAULT_MAX_RETAINED_CAPACITY_BYTES,
 };
 use crate::PooledUninitOutput;
 
@@ -234,22 +234,14 @@ fn zero_retention_limit_drops_released_buffers() {
 }
 
 #[test]
-fn retention_limit_documents_zero_byte_eviction_progress() {
-    let source = include_str!("../buffer_pool.rs");
-    assert!(
-        source.contains("evicted_bytes == 0"),
-        "retention-limit eviction must explicitly handle zero-byte retained entries"
-    );
-}
-
-#[test]
 fn pooled_uninit_guard_returns_partial_reused_storage() {
     let mut pool = BufferPool::new();
     <f64 as PoolScalar>::pool_release(&mut pool, Vec::with_capacity(8));
     let before = pool.stats();
 
     let mut output = PooledUninitOutput::<f64>::new(&pool, vec![3]).unwrap();
-    assert!(output.token_is_reused_with_capacity(8));
+    assert_eq!(output.as_uninit_slice_mut().len(), 3);
+    assert_eq!(pool.stats().buffers, 0);
     output.as_uninit_slice_mut()[0].write(1.0);
     drop(output);
 
@@ -263,7 +255,7 @@ fn pooled_uninit_guard_fresh_handoff_and_panic_return_are_exact() {
     let pool = BufferPool::new();
     {
         let mut output = PooledUninitOutput::<f64>::new(&pool, vec![2]).unwrap();
-        assert!(output.token_is_fresh());
+        assert_eq!(pool.stats().buffers, 0);
         output.as_uninit_slice_mut().iter_mut().for_each(|v| {
             v.write(3.0);
         });
@@ -297,13 +289,7 @@ fn pooled_uninit_guard_bool_invalid_byte_error_returns_without_typed_read() {
     // The storage is only ever handed back out as uninitialized bytes or zero-filled, so an
     // invalid `bool` that was never read does not poison it.
     assert_eq!(pool.retained_capacity_bytes(), 8 * size_of::<bool>());
-    assert_eq!(
-        super::lock_pool(&pool.state)
-            .bool_pool
-            .get(&8)
-            .map(Vec::len),
-        Some(1)
-    );
+    assert_eq!(pool.stats().buffers, 1);
 }
 
 #[test]
@@ -311,7 +297,7 @@ fn pooled_uninit_guard_reused_success_handoff_returns_on_drop() {
     let mut pool = BufferPool::new();
     <f64 as PoolScalar>::pool_release(&mut pool, vec![0.0; 8]);
     let mut output = PooledUninitOutput::<f64>::new(&pool, vec![3]).unwrap();
-    assert!(output.token_is_reused_with_capacity(8));
+    assert_eq!(pool.retained_capacity_bytes(), 0);
     output
         .as_uninit_slice_mut()
         .iter_mut()
@@ -325,10 +311,7 @@ fn pooled_uninit_guard_reused_success_handoff_returns_on_drop() {
     assert_eq!(pool.retained_capacity_bytes(), 0);
     drop(tensor);
     assert_eq!(pool.retained_capacity_bytes(), 8 * size_of::<f64>());
-    assert_eq!(
-        super::lock_pool(&pool.state).f64_pool.get(&8).map(Vec::len),
-        Some(1)
-    );
+    assert_eq!(pool.stats().buffers, 1);
 }
 
 #[test]
@@ -349,16 +332,13 @@ fn pooled_uninit_guard_reused_partial_panic_returns_exact_capacity() {
     <f64 as PoolScalar>::pool_release(&mut pool, vec![0.0; 8]);
     let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         let mut output = PooledUninitOutput::<f64>::new(&pool, vec![3]).unwrap();
-        assert!(output.token_is_reused_with_capacity(8));
+        assert_eq!(pool.retained_capacity_bytes(), 0);
         output.as_uninit_slice_mut()[0].write(1.0);
         panic!("partial reused C>len panic");
     }));
     assert!(result.is_err());
     assert_eq!(pool.retained_capacity_bytes(), 8 * size_of::<f64>());
-    assert_eq!(
-        super::lock_pool(&pool.state).f64_pool.get(&8).map(Vec::len),
-        Some(1)
-    );
+    assert_eq!(pool.stats().buffers, 1);
 }
 
 #[test]
@@ -483,7 +463,6 @@ fn pooled_uninit_guard_zero_length_view_bytes_and_drop_are_consistent() {
     let pool = BufferPool::new();
     {
         let mut output = PooledUninitOutput::<i32>::new(&pool, vec![0]).unwrap();
-        assert!(output.token_is_fresh());
         assert!(output.as_uninit_slice_mut().is_empty());
         assert!(output.as_uninit_bytes_mut().is_empty());
         let view = output.as_uninit_view_mut().unwrap();
@@ -523,14 +502,11 @@ fn pooled_uninit_guard_shape_product_failure_does_not_touch_pool() {
     assert!(pool.is_empty());
 }
 
-/// #2170: an acquisition that has to walk a capacity history drops the emptied bins
-/// it passes, so the pool does not keep one entry per capacity the run has ever used
-/// and later acquisitions stop being linear in that history.
+/// A varying-shape run keeps one retained allocation per distinct capacity and
+/// checks them back out by best fit without losing the live entries.
 #[test]
-fn a_capacity_history_is_swept_by_the_walk_that_crosses_it() {
+fn capacity_history_retains_and_reuses_distinct_sizes() {
     let mut pool = BufferPool::with_max_retained_capacity_bytes(usize::MAX);
-    // One retained buffer per distinct capacity, as a varying-shape run leaves them
-    // behind.
     // Capacity 1 is scalar scratch and is never retained, so the history
     // starts at 2.
     let capacities: Vec<usize> = (2..=201).collect();
@@ -538,50 +514,33 @@ fn a_capacity_history_is_swept_by_the_walk_that_crosses_it() {
         let buf = pool.acquire_with_capacity::<f64>(cap);
         <f64 as PoolScalar>::pool_release(&mut pool, buf);
     }
-    assert_eq!(pool.bin_count(), capacities.len());
-    assert_eq!(pool.empty_bin_count(), 0);
+    assert_eq!(pool.stats().buffers, capacities.len());
 
-    // Checking them all out largest-first empties every bin and holds them out of
-    // the pool. Each take finds the bin it asked for immediately, so nothing is
-    // swept here.
+    // Checking them all out largest-first empties the pool without dropping it.
     let held: Vec<Vec<f64>> = capacities
         .iter()
         .rev()
         .map(|&cap| pool.acquire_with_capacity::<f64>(cap))
         .collect();
-    assert_eq!(pool.empty_bin_count(), capacities.len());
-
-    // A request nothing can serve walks the whole history. The emptied bins past the
-    // scan budget are capacities the run has stopped using, so they go; later
-    // acquisitions are then no longer linear in the history.
-    assert!(pool.acquire_with_capacity::<f64>(1).capacity() >= 1);
-    assert_eq!(
-        pool.empty_bin_count(),
-        EMPTIED_BIN_SCAN_BUDGET,
-        "the walk keeps the scan budget of emptied bins and drops the rest"
-    );
-    assert!(pool.acquire_with_capacity::<f64>(1).capacity() >= 1);
-    assert_eq!(pool.empty_bin_count(), EMPTIED_BIN_SCAN_BUDGET);
+    assert_eq!(pool.stats().buffers, 0);
 
     // Returning the held buffers retains exactly the live capacities again.
     for buf in held {
         <f64 as PoolScalar>::pool_release(&mut pool, buf);
     }
-    assert_eq!(pool.bin_count(), capacities.len());
-    assert_eq!(pool.empty_bin_count(), 0);
+    assert_eq!(pool.stats().buffers, capacities.len());
 }
 
 /// #1831's trade-off, kept for #2170: a hot loop with a handful of sizes keeps
 /// its bins, so it neither grows nor loses the reuse the retention exists for.
 #[test]
-fn steady_cycle_keeps_one_bin_and_reuses_it() {
+fn steady_cycle_keeps_one_entry_and_reuses_it() {
     let mut pool = BufferPool::with_max_retained_capacity_bytes(usize::MAX);
     for _ in 0..64 {
         let buf = pool.acquire_with_capacity::<f64>(8);
         <f64 as PoolScalar>::pool_release(&mut pool, buf);
     }
-    assert_eq!(pool.bin_count(), 1);
-    assert_eq!(pool.empty_bin_count(), 0);
+    assert_eq!(pool.stats().buffers, 1);
 
     let buf = pool.acquire_with_capacity::<f64>(8);
     let ptr = buf.as_ptr();
@@ -593,15 +552,14 @@ fn steady_cycle_keeps_one_bin_and_reuses_it() {
         "the retained buffer is reused rather than re-allocated"
     );
 
-    // Two sizes alternating also keep both bins.
+    // Two sizes alternating keep both entries.
     for _ in 0..8 {
         for cap in [8usize, 64] {
             let buf = pool.acquire_with_capacity::<f64>(cap);
             <f64 as PoolScalar>::pool_release(&mut pool, buf);
         }
     }
-    assert_eq!(pool.bin_count(), 2);
-    assert_eq!(pool.empty_bin_count(), 0);
+    assert_eq!(pool.stats().buffers, 2);
 }
 
 #[test]
@@ -610,4 +568,257 @@ fn lock_free_bound_follows_the_setter() {
     assert_eq!(pool.max_retained_capacity_bytes(), 1024);
     pool.set_max_retained_capacity_bytes(7);
     assert_eq!(pool.max_retained_capacity_bytes(), 7);
+}
+
+#[test]
+fn compatible_cross_dtype_reuse_reports_the_full_layout_charge() {
+    use num_complex::Complex64;
+
+    let mut pool = BufferPool::new();
+    let mut values = Vec::with_capacity(3);
+    values.extend_from_slice(&[1.0_f64, 2.0, 3.0]);
+    let pointer = values.as_ptr() as usize;
+    <f64 as PoolScalar>::pool_release(&mut pool, values);
+    assert_eq!(pool.stats().buffers, 1);
+    assert_eq!(pool.retained_capacity_bytes(), 3 * size_of::<f64>());
+
+    let mut output = PooledUninitOutput::<Complex64>::new(&pool, vec![1]).unwrap();
+    assert_eq!(output.as_uninit_slice_mut().as_ptr() as usize, pointer);
+    output
+        .as_uninit_slice_mut()
+        .first_mut()
+        .unwrap()
+        .write(Complex64::new(1.0, 2.0));
+    // SAFETY: the single element was written above.
+    let tensor = unsafe { output.assume_init_recycled() }.unwrap();
+    assert_eq!(tensor.as_slice().unwrap(), &[Complex64::new(1.0, 2.0)]);
+    let stats = pool.cache_stats();
+    assert_eq!(stats.hits, 1);
+    assert_eq!(stats.misses, 0);
+    drop(tensor);
+    // The 24-byte f64 block remains charged in full even when it serves one
+    // 16-byte Complex64 element.
+    assert_eq!(pool.retained_capacity_bytes(), 24);
+    assert_eq!(pool.stats().buffers, 1);
+}
+
+#[test]
+fn exact_layout_vec_scratch_does_not_reuse_a_tail_block() {
+    use num_complex::Complex64;
+
+    let mut pool = BufferPool::new();
+    let mut values = Vec::with_capacity(3);
+    values.extend_from_slice(&[1.0_f64, 2.0, 3.0]);
+    let pointer = values.as_ptr();
+    <f64 as PoolScalar>::pool_release(&mut pool, values);
+
+    // A 24-byte block cannot become an exact Vec<Complex64> of capacity one.
+    let scratch = pool.acquire_with_capacity::<Complex64>(1);
+    assert_ne!(scratch.as_ptr(), pointer.cast());
+    let stats = pool.cache_stats();
+    assert_eq!((stats.hits, stats.misses), (0, 1));
+    assert_eq!(pool.retained_capacity_bytes(), 24);
+    <Complex64 as PoolScalar>::pool_release(&mut pool, scratch);
+    assert_eq!(pool.stats().buffers, 1);
+
+    // The same element type takes the block back by exact Vec layout.
+    let reused = pool.acquire_with_capacity::<f64>(3);
+    assert_eq!(reused.as_ptr(), pointer);
+    assert_eq!(reused.capacity(), 3);
+}
+
+#[test]
+fn insufficient_alignment_misses_and_retains_both_blocks() {
+    use num_complex::Complex64;
+
+    let mut pool = BufferPool::new();
+    <i32 as PoolScalar>::pool_release(&mut pool, Vec::with_capacity(8));
+    assert_eq!(pool.retained_capacity_bytes(), 32);
+
+    let mut output = PooledUninitOutput::<Complex64>::new(&pool, vec![2]).unwrap();
+    output.as_uninit_slice_mut().iter_mut().for_each(|slot| {
+        slot.write(Complex64::new(3.0, 4.0));
+    });
+    // SAFETY: both elements were initialized above.
+    let tensor = unsafe { output.assume_init_recycled() }.unwrap();
+    assert_eq!(pool.cache_stats().hits, 0);
+    assert_eq!(pool.cache_stats().misses, 1);
+    drop(tensor);
+    assert_eq!(pool.stats().buffers, 2);
+    assert_eq!(pool.retained_capacity_bytes(), 64);
+}
+
+#[test]
+fn clear_preserves_cumulative_counters_and_cap_changes_count_evictions() {
+    let mut pool = BufferPool::new();
+    <f64 as PoolScalar>::pool_release(&mut pool, Vec::with_capacity(8));
+    let _reused = pool.acquire_with_capacity::<f64>(8);
+    pool.clear();
+    let stats = pool.cache_stats();
+    assert_eq!(stats.entries, 0);
+    assert_eq!((stats.hits, stats.misses), (1, 0));
+    assert_eq!(stats.clears, 1);
+
+    <f64 as PoolScalar>::pool_release(&mut pool, Vec::with_capacity(8));
+    pool.set_max_retained_capacity_bytes(0);
+    let stats = pool.cache_stats();
+    assert_eq!(stats.entries, 0);
+    assert_eq!(stats.evictions, 1);
+    assert_eq!(stats.clears, 1);
+}
+
+#[test]
+fn invalid_bool_partial_write_returns_storage_for_safe_zeroed_reuse() {
+    let mut pool = BufferPool::new();
+    let pointer = {
+        let values = vec![false; 8];
+        let pointer = values.as_ptr();
+        <bool as PoolScalar>::pool_release(&mut pool, values);
+        pointer
+    };
+    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let mut output = PooledUninitOutput::<bool>::new(&pool, vec![3]).unwrap();
+        assert_eq!(
+            output.as_uninit_slice_mut().as_ptr().cast::<bool>(),
+            pointer
+        );
+        output.as_uninit_bytes_mut()[0].write(2);
+        panic!("invalid bool partial panic");
+    }));
+    assert!(result.is_err());
+    assert_eq!(pool.stats().buffers, 1);
+
+    let reused = pool.acquire_zeroed::<bool>(8);
+    assert_eq!(reused.as_ptr(), pointer);
+    assert_eq!(reused, vec![false; 8]);
+}
+
+#[test]
+fn outstanding_output_survives_pool_shutdown_and_releases_on_other_thread() {
+    let pool = BufferPool::new();
+    let mut output = PooledUninitOutput::<f64>::new(&pool, vec![2]).unwrap();
+    output.as_uninit_slice_mut()[0].write(3.0);
+    output.as_uninit_slice_mut()[1].write(4.0);
+    drop(pool);
+    // The lease keeps only the pool return state, so the owner stays usable on
+    // another thread after the pool itself is gone.
+    let tensor = std::thread::spawn(move || {
+        // SAFETY: both elements were initialized before the move.
+        unsafe { output.assume_init_recycled() }.unwrap()
+    })
+    .join()
+    .unwrap();
+    assert_eq!(tensor.as_slice().unwrap(), &[3.0, 4.0]);
+    drop(tensor);
+}
+
+#[test]
+fn reclaim_buffer_uses_global_capacity_not_logical_length() {
+    let mut pool = BufferPool::new();
+
+    // Global buffer with length 0 and capacity 8 must be retained by capacity.
+    let empty_with_spare = Vec::<f64>::with_capacity(8);
+    assert_eq!(empty_with_spare.len(), 0);
+    assert_eq!(empty_with_spare.capacity(), 8);
+    let empty_ptr = empty_with_spare.as_ptr();
+    pool.reclaim_buffer(hostbuf::Buffer::from(empty_with_spare));
+    assert_eq!(pool.stats().buffers, 1);
+    assert_eq!(pool.retained_capacity_bytes(), 8 * size_of::<f64>());
+    let reused_empty = pool.acquire_with_capacity::<f64>(8);
+    assert_eq!(reused_empty.as_ptr(), empty_ptr);
+    assert_eq!(reused_empty.capacity(), 8);
+    assert!(pool.is_empty());
+
+    // Global buffer with length 1 and capacity 8 must also be retained.
+    let mut one_with_spare = Vec::<f64>::with_capacity(8);
+    one_with_spare.push(42.0);
+    assert_eq!(one_with_spare.len(), 1);
+    assert_eq!(one_with_spare.capacity(), 8);
+    let one_ptr = one_with_spare.as_ptr();
+    pool.reclaim_buffer(hostbuf::Buffer::from(one_with_spare));
+    assert_eq!(pool.stats().buffers, 1);
+    assert_eq!(pool.retained_capacity_bytes(), 8 * size_of::<f64>());
+    let reused_one = pool.acquire_with_capacity::<f64>(8);
+    assert_eq!(reused_one.as_ptr(), one_ptr);
+    assert_eq!(reused_one.capacity(), 8);
+    assert!(pool.is_empty());
+
+    // Capacity-0 and capacity-1 Global allocations are still excluded (#2759).
+    let cap0 = Vec::<f64>::new();
+    let cap1_empty = Vec::<f64>::with_capacity(1);
+    let cap1_one = vec![1.0_f64];
+    assert_eq!(cap0.capacity(), 0);
+    assert_eq!(cap1_empty.capacity(), 1);
+    assert_eq!(cap1_one.capacity(), 1);
+
+    pool.reclaim_buffer(hostbuf::Buffer::from(cap0));
+    pool.reclaim_buffer(hostbuf::Buffer::from(cap1_empty));
+    pool.reclaim_buffer(hostbuf::Buffer::from(cap1_one));
+    assert!(pool.is_empty());
+    assert_eq!(pool.retained_capacity_bytes(), 0);
+}
+
+#[test]
+fn reclaim_buffer_preserves_pool_and_foreign_owners_for_short_logical_lengths() {
+    use num_complex::Complex64;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::Arc;
+
+    let mut target_pool = BufferPool::new();
+
+    // A Pool lease from another pool with logical length 1 (reusing a 24-byte
+    // f64 block as one Complex64) returns to its original pool without copying
+    // or donating into target_pool.
+    let source_pool = hostbuf::Pool::new(1024);
+    let seed = vec![0.0_f64; 3];
+    let seed_ptr = seed.as_ptr();
+    source_pool.donate(seed);
+    let pooled = source_pool
+        .acquire_filled(1, Complex64::new(1.0, 2.0))
+        .unwrap();
+    assert_eq!(pooled.len(), 1);
+    assert_eq!(source_pool.stats().idle_count(), 0);
+
+    target_pool.reclaim_buffer(pooled);
+    assert!(target_pool.is_empty());
+    assert_eq!(target_pool.retained_capacity_bytes(), 0);
+    assert_eq!(source_pool.stats().idle_count(), 1);
+    assert_eq!(source_pool.stats().idle_bytes(), 3 * size_of::<f64>());
+    let returned = source_pool.acquire_vec::<f64>(3).unwrap();
+    assert_eq!(returned.as_ptr(), seed_ptr);
+    assert_eq!(returned.capacity(), 3);
+
+    // Foreign buffers of length 0 and 1 run their release callback once and
+    // are never converted to Vec or donated to target_pool.
+    let releases = Arc::new(AtomicUsize::new(0));
+    let mut backing = Box::new([7.0_f64; 8]);
+    let raw_ptr = backing.as_mut_ptr();
+    let releases_one = Arc::clone(&releases);
+    // SAFETY: `backing` stays alive until moved into and dropped by the release closure.
+    let foreign_one = unsafe {
+        hostbuf::Buffer::from_foreign(raw_ptr, 1, move || {
+            let _keep_alive = backing;
+            releases_one.fetch_add(1, Ordering::SeqCst);
+        })
+    }
+    .map_err(|(err, _)| err)
+    .unwrap();
+    target_pool.reclaim_buffer(foreign_one);
+    assert!(target_pool.is_empty());
+    assert_eq!(target_pool.retained_capacity_bytes(), 0);
+    assert_eq!(releases.load(Ordering::SeqCst), 1);
+
+    let releases_empty = Arc::clone(&releases);
+    // SAFETY: length zero never accesses memory; release still runs once on drop.
+    let foreign_empty = unsafe {
+        hostbuf::Buffer::<f64>::from_foreign(std::ptr::NonNull::dangling().as_ptr(), 0, move || {
+            releases_empty.fetch_add(1, Ordering::SeqCst);
+        })
+    }
+    .map_err(|(err, _)| err)
+    .unwrap();
+    target_pool.reclaim_buffer(foreign_empty);
+    assert!(target_pool.is_empty());
+    assert_eq!(target_pool.retained_capacity_bytes(), 0);
+    assert_eq!(releases.load(Ordering::SeqCst), 2);
 }

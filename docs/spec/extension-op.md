@@ -243,9 +243,32 @@ standalone kernel: `tenferro_runtime::extension::execute_fusible_body(op,
 inputs, engine)` takes the body from `op.fusible_elementwise_body` and runs
 it through the same backend entry a planned region uses (the engine's fused
 elementwise executor, or the per-instruction core kernels when the engine
-declines fusion). An extension runtime whose `execute_reads` forwards to it
+declines fusion). A one-instruction body always runs per instruction, as a
+one-instruction planned region does (regions are planned from two
+instructions): strided-fused 0.18 replays a lone unary op with a scalar
+kernel (`f64::exp`) but the same op inside a longer plan with
+`elem-simd-math`, which the core per-op kernel also uses, and the two differ
+by 1 ulp on some inputs (tenferro-rs#3182). An extension runtime whose
+`execute_reads` forwards to it
 cannot drift from its body; one that implements its own kernel instead MUST
 prove bitwise equality with the body by test.
+
+*Residual gaps (upstream, strided-fused 0.18).* Bit identity holds where the
+fused executor evaluates an op with the same kernel at every plan position.
+Two cases do not: `log1p` inside a fused plan uses scalar `f64::ln_1p` (the
+chunk table has no `elem-simd-math` `log1p`), while the core kernel, and
+therefore a standalone one-instruction body, uses `elem-simd-math`; and a
+region whose whole plan is the `mul, add, exp` pattern is replayed by a
+static specialization with scalar `exp`. Both gaps also separate the same
+core ops fused from per instruction, so they belong to strided-fused, which
+should use one kernel per op regardless of plan shape. In particular, a
+standalone one-instruction `Log1p` body uses the core `elem-simd-math` per-op
+kernel, whereas a `Log1p` spliced into a fused plan (`>= 2` ops) uses the
+fused scalar `f64::ln_1p` path and may differ by 1 ulp; this is an upstream
+strided-fused residual, outside the bit-identity guarantee above, which covers
+`exp`/`log`/`sin`/`cos`/`tanh`/`expm1`. Tests:
+`fusible_body/tests.rs` (`one_op_body_standalone_matches_the_op_inside_a_fused_plan`)
+and the AD case `crates/tenferro-ad/tests/integration/extension_fusible_body_ad.rs`.
 
 **Splicing (native planning, after AD).** The native planner runs on the
 execution program, which is built after AD, so AD residuals and backward
@@ -784,6 +807,13 @@ and report `Unsupported` rather than falling back implicitly.
 
 Built-in extensions with long-lived caches MUST install a module so
 `EagerRuntime`-attached execution uses the runtime-owned cache store.
+
+An op whose output extents depend on input values MAY instead be executed by
+the caller and recorded with `tenferro_ad::extension::record_eager_in_session`,
+which executes nothing. Recording requires an installed module for the family
+on the session's engine, because derivative programs may replay the op; see
+[eager-extension-recording.md](../design/eager-extension-recording.md) for the
+caller contract.
 
 ### Compiled path
 

@@ -42,7 +42,7 @@ default-members = [
 resolver = "2"
 
 [workspace.package]
-version = "0.14.0"
+version = "0.16.0"
 rust-version = "1.96"
 edition = "2021"
 license = "MIT OR Apache-2.0"
@@ -58,6 +58,9 @@ homepage = "https://tensor4all.org/tenferro-rs/"
 
 [workspace.dependencies]
 rand = "0.8"
+# Host-owned tensor and CPU-pool buffers (#3204); public through tenferro-tensor::HostBuffer.
+# 0.1.1 adds `Pool::reclaim_with_retention` for capacity-based Global reclaim.
+hostbuf = "0.1.1"
 # Already in the dependency graph through the GPU stack; centralised here for the bf16 proof crate.
 half = "2.7"
 num-complex = "0.4"
@@ -88,21 +91,21 @@ syn = "2"
 # its parallel width from that token's dispatch costs. `threadteam` (formerly
 # `strided-exec`) is the only crate that depends on Rayon (see `deny.toml`);
 # tenferro starts no task itself.
-strided-view = "0.18.0"
-strided-traits = "0.18.0"
-threadteam = "0.6.0"
-strided-perm = { version = "0.18.0", features = ["parallel"] }
+strided-view = "0.19.0"
+strided-traits = "0.19.0"
+threadteam = "0.7.4"
+strided-perm = { version = "0.19.0", features = ["parallel"] }
 # The CPU stack resolves to one release train of the strided and tcontract families; one
 # `tcontract-exec` (check `cargo tree -i tcontract-exec`) keeps `Exec` one type.
-cpueinsum = { version = "0.20.0", default-features = false }
-tcontract-exec = "0.17.0"
-tlinalg = "0.16.0"
-strided-basic = { version = "0.18.0", default-features = false }
+cpueinsum = { version = "0.21.0", default-features = false }
+tcontract-exec = "0.18.0"
+tlinalg = "0.17.0"
+strided-basic = { version = "0.19.0", default-features = false }
 # Fused NN kernels moved out of this repository (#2272): axis-0 softmax with a
 # tensor-free contract, caller-provided scratch and the caller's `Exec` token.
-strided-nn = "0.18.0"
-strided-fused = { version = "0.18.0", default-features = false, features = ["parallel"] }
-strided-kernel = { version = "0.18.0", default-features = false, features = ["parallel", "simd"] }
+strided-nn = "0.19.0"
+strided-fused = { version = "0.19.0", default-features = false, features = ["parallel"] }
+strided-kernel = { version = "0.19.0", default-features = false, features = ["parallel", "simd"] }
 libloading = "0.8"
 # One faer identity for the CPU stack (#1939): tlinalg and this
 # dependency use compatible ranges of tensor4all's faer, published as `colmat`
@@ -110,17 +113,18 @@ libloading = "0.8"
 # API; 0.24.8 fixed divide-and-conquer SVD secular-root stagnation
 # (tensor4all/faer#28). 0.35 routes the row-major transposed matvec
 # (colmat-rs#388, tenferro-rs#3039); 0.36 adds EVD/Schur balancing and
-# `pfaffian_inverse`, and tcontract-exec 0.17 / tlinalg 0.16 / tcontract 0.22 /
-# cpueinsum 0.20 ride the `^0.36` train together. Later patch fixes need only a
-# targeted lock update, not another manifest-bump cascade. Keep the `faer` key
-# and library name: tenferro-cpu re-exports this build as `tenferro_cpu::faer`.
-faer = { package = "colmat", version = "0.36.0", default-features = false, features = ["std", "threadteam"] }
+# `pfaffian_inverse`; 0.37 moves the CPU stack onto threadteam 0.7 alongside
+# strided-* 0.19 / tcontract-exec 0.18 / tlinalg 0.17 / tcontract 0.23 /
+# cpueinsum 0.21. Later patch fixes need only a targeted lock update, not
+# another manifest-bump cascade. Keep the `faer` key and library name:
+# tenferro-cpu re-exports this build as `tenferro_cpu::faer`.
+faer = { package = "colmat", version = "0.37.0", default-features = false, features = ["std", "threadteam"] }
 # CUDA 12.8 bindings; dynamic runtime gating keeps the baseline compatible with
 # CUDA 12.4 driver/NVRTC libraries.
 cudarc = { version = "0.19", default-features = false, features = ["driver", "runtime", "nvrtc", "dynamic-loading", "cuda-12080"] }
 # The standalone CUDA runtime (tensor4all/t4a-gpu-backend) and the kernel
-# catalogue with its NVRTC sources (tensor4all/t4a-cuda-kernels 0.5.1, ABI
-# revision 17) that tenferro-gpu's CUDA engine is built on (#2208), plus the Metal
+# catalogue with its NVRTC sources (tensor4all/t4a-cuda-kernels 0.7.0, ABI
+# revision 19) that tenferro-gpu's CUDA engine is built on (#2208), plus the Metal
 # runtime and the Metal source set the Metal engine is built on (#2402 U4).
 # Both runtimes resolve from crates.io at an exact version, so `cargo publish`
 # keeps the same dependency: `t4a-cuda-runtime` 0.1.2 includes the
@@ -129,23 +133,16 @@ cudarc = { version = "0.19", default-features = false, features = ["driver", "ru
 # (tensor4all/t4a-gpu-backend#23, tenferro-rs#3065); `t4a-metal-sys` 0.1.0 comes
 # in transitively through the Metal runtime.
 t4a-cuda-runtime = { version = "=0.1.2" }
-# The kernel catalogue resolves from crates.io at an exact version: 0.5.1 is the
-# ABI 17 patch release (t4a-cuda-kernels#66, runtime axis loops in
-# gather/scatter) on top of 0.5.0, which raised the by-value rank limit to 25
-# and carries the ABI 16 tiled layout-taking elementwise entries
-# (tenferro-rs#2973).
-t4a-cuda-kernels = { version = "=0.5.1" }
+# The kernel catalogue resolves from crates.io at an exact version: 0.7.0 is the
+# ABI 19 release carrying the fused `AbsSum` reduction used by the matrix
+# 1/inf norms (#3158), along with the softmax/norm row families and the earlier
+# ABI 16-18 entries on top of 0.5.1 (tenferro-rs#2973, #3138).
+t4a-cuda-kernels = { version = "=0.7.0" }
 # The runtime-loaded cuSOLVER/cuBLAS/rocBLAS/rocSOLVER bindings that tenferro-linalg's GPU
 # paths call (tlinalg-rs#102, released as tlinalg-gpu 0.1.0, tracked in tenferro-rs#2835).
 # 0.1.1 adds the `rocm` feature (tlinalg-rs#128, tenferro-rs#2489 M3).
 tlinalg-gpu = { version = "=0.1.1", default-features = false }
 t4a-metal-runtime = { version = "=0.1.2" }
-# The HIP runtime the ROCm engine is built on (tenferro-rs#3013 slice 1,
-# tensor4all/t4a-gpu-backend#20/#22/#30). It is not on crates.io yet, so this is a git
-# pin with an entry in `scripts/git-pin-content-exceptions.toml` (design doc Q1); the
-# registry release and the move back to a version pin are the follow-up, and publishing
-# it needs the owner's approval (AGENTS.md "Crates.io Publication").
-t4a-hip-runtime = { package = "t4a-hip-runtime", version = "=0.1.0", git = "https://github.com/tensor4all/t4a-gpu-backend", rev = "d9aca53fe2ba48e97e53d4c0d07ab0312b68325a" }
 sha2 = "0.10"
 omeco = "0.2.4"
 computegraph = "0.1.0"

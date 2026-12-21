@@ -1,6 +1,6 @@
 //! The eager AD, value-extraction and leaf-construction registry (#2602): the
 //! `EagerSession` entry points that need an engine, declared once with their
-//! canonical compiled signatures, and the exceptions of that scope (E11–E13).
+//! canonical compiled signatures, and the exceptions of that scope (E11–E17).
 //!
 //! The layer is described, not generated: the methods are inherent
 //! `EagerSession` methods in `crate::eager`. `scripts/check-api-registry-conformance.py`
@@ -220,6 +220,45 @@ api_ops! {
             reason: "#3199: an operation-family crate owns the eager execution of its own extension op, so it needs the entry that runs an op in a session the caller already opened (`apply_eager_with_targeted_extension_in_session`), the admission check an in-place kernel applies before taking storage (`prepare_eager_in_place_input`, which takes the session and refuses a tracked, captured or foreign-runtime input before the module factory runs), and the engine the session granted as a typed target (three accessors on `EagerExtensionTarget`, whose fields are private: `backend_kind` is the backend family an extension switches its module on, distinct from the existing `backend_id`, the identity of one registered backend). They are a session-lifecycle boundary and a placement descriptor, not tensor operations: none has an operand and destination pair of the grammar, and the session already carries the engine";
             verification: "scripts/check-api-registry-conformance.py; tenferro-ad `src/extension/tests.rs` (`eager_extension_targeted_install_and_execution_reuse_the_borrowed_session`, `targeted_session_entry_refuses_a_foreign_session_before_the_factory`, `targeted_session_entry_records_tracked_operands_and_capture`, `in_place_preparation_refuses_a_foreign_session_before_the_factory`, `in_place_preparation_refuses_inputs_during_trace_capture`) and the doctests of both functions";
             exit_condition: "the two entries move onto `EagerSession` methods and the target accessors fold into the execution context they describe";
+            status: retained;
+        }
+        E15 {
+            symbols: [
+                "pub fn tenferro_ad::extension::record_eager_in_session(&mut tenferro_ad::EagerSession<'_>, alloc::sync::Arc<dyn tenferro_ops::ext_op::ExtensionOp>, &[&tenferro_ad::EagerTensor], alloc::vec::Vec<tenferro_tensor::types::Tensor>) -> tenferro_runtime::error::Result<alloc::vec::Vec<tenferro_ad::EagerTensor>>"
+            ];
+            scope: "recording an extension op from outputs the caller already computed in its eager session";
+            category: "eager boundary | extension authoring";
+            owner_module: "tenferro_ad::extension";
+            reason: "#3232: an op whose output extents depend on input values can build its payload only after its kernel ran, so the executing entries would run it twice; this entry records the op with the caller's outputs after validating inputs, engine ingress, pure and all-fresh declarations, output metadata against `infer_output_meta`, output placement and, when it records, the family's module registration. It executes nothing and is not a tensor operation of the grammar";
+            verification: "scripts/check-api-registry-conformance.py; tenferro-ad `tests/integration/record_eager_extension.rs`, `src/extension/tests.rs` (`record_entry_follows_tracking_capture_and_no_grad`) and the function's doctest";
+            exit_condition: "the entry moves onto an `EagerSession` method with the other extension-authoring entries";
+            status: retained;
+        }
+        E16 {
+            symbols: [
+                "pub const fn tenferro_ad::semantic_extension::SemanticLinearizeRequest<'a>::rule_set(self) -> &'a tenferro_ad::semantic_extension::SemanticExtensionRuleSet",
+                "pub const fn tenferro_ad::semantic_extension::SemanticLinearTransposeRequest<'a>::rule_set(&self) -> &'a tenferro_ad::semantic_extension::SemanticExtensionRuleSet",
+                "pub const fn tenferro_ad::semantic_extension::SemanticPrimalVjpRequest<'a>::rule_set(&self) -> &'a tenferro_ad::semantic_extension::SemanticExtensionRuleSet"
+            ];
+            scope: "the active semantic extension rule set, exposed on the three extension AD rule requests";
+            category: "extension AD | rule request accessor";
+            owner_module: "tenferro_ad::semantic_extension";
+            reason: "#3231 (F4 of #2691): a rule derives its pullback from its linearization by running `semantic_vjp`/`semantic_jvp` on a sub-program, which needs the rule set of the transform that dispatched it. The accessor reads a request field; it is not a tensor operation of the grammar";
+            verification: "scripts/check-api-registry-conformance.py; tenferro-ad `tests/integration/semantic_rule_set_subprogram.rs` (VJP against a hand-written transpose and dot-product tests for f64 and c64, `grad(grad)` and `jvp(grad)`, `MissingRule` naming the inner family, inactive inputs), `src/semantic_extension/tests.rs` and the accessors' doctests";
+            exit_condition: "kept while extension AD rules receive request structs";
+            status: retained;
+        }
+        E17 {
+            symbols: [
+                "pub fn tenferro_ad::semantic_extension::SemanticLinearTransposeRule::residual_mask_for_op(&self, &dyn tenferro_ops::ext_op::ExtensionOp) -> tenferro_ops::primitive_rules::ResidualSpec",
+                "pub fn tenferro_ad::semantic_extension::SemanticPrimalVjpRule::residual_mask_for_op(&self, &dyn tenferro_ops::ext_op::ExtensionOp) -> tenferro_ops::primitive_rules::ResidualSpec"
+            ];
+            scope: "per-payload residual mask declaration on the two reverse-mode extension AD rule traits";
+            category: "extension AD | rule trait declaration";
+            owner_module: "tenferro_ad::semantic_extension";
+            reason: "#3281: a multi-op extension family whose payloads need different residuals (such as `tenferro-special`'s I0e/I1e in `tenferro-sci-rs#3275`) overrides `residual_mask_for_op` instead of widening the family-wide `residual_mask()`; the default delegates to `residual_mask()`. It declares residual metadata on an AD rule trait, not a tensor operation of the grammar";
+            verification: "scripts/check-api-registry-conformance.py; scripts/check-api-added-names.py; tenferro-ad `residual_audit` tests (`extension_residual_mask_can_depend_on_the_op_payload`, `extension_residual_mask_for_op_applies_to_linear_transpose_dispatch`) and both methods' doctests";
+            exit_condition: "kept while extension AD rule traits declare per-payload residual masks alongside family-wide residual_mask()";
             status: retained;
         }
     }

@@ -299,9 +299,8 @@ fn host_slices<'a, T: L1Scalar>(
 /// dispatch): the cases where a `beta == 0, alpha != 0` hit can replay directly
 /// without acquiring a team token.
 ///
-/// The caller must only invoke this with a non-degraded token
-/// (`exec.budget() == budget`) so a re-entrant serial fallback token cannot
-/// misclassify a multi-threaded engine's entry.
+/// The engine's exclusive token has the engine's full budget, so this sees
+/// the same budget the entry was stored for.
 fn classify_direct<T: L1Scalar>(
     plan: &BinaryPlan<T>,
     exec: &Exec<'_>,
@@ -339,11 +338,6 @@ fn classify_direct<T: L1Scalar>(
         SmallGemm::General => {
             if budget == 1 {
                 return DirectReplay::Faer;
-            }
-            // Refuse to classify a multi-thread engine entry from a degraded
-            // (re-entrant) serial token whose budget differs from the engine's.
-            if exec.budget() != budget {
-                return DirectReplay::None;
             }
             // Mirror `tcontract::strategy::faer::FaerPlan::decision` for a
             // single item (1 item, 1 section, item-parallel when the engine
@@ -679,10 +673,7 @@ impl DotL1 {
                     return Some(Ok(()));
                 }
                 let (_retention, mut exec) = acquire_exec();
-                // Only reclassify when the acquired token matches the engine's
-                // budget; a degraded re-entrant serial token must not overwrite
-                // `direct` or `policy` for a multi-threaded engine's entry.
-                if budget > 1 && entry.policy != batch_policy && exec.budget() == budget {
+                if budget > 1 && entry.policy != batch_policy {
                     entry.direct = classify_direct(plan, &exec, budget, has_team, &dims, config);
                     entry.policy = batch_policy;
                 }
@@ -757,7 +748,6 @@ impl DotL1 {
         let rhs_layout = layout(rhs_t, [dims[2], dims[3]])?;
         let out_layout = layout(out_t, [om, on])?;
         let (retention, exec) = acquire_exec();
-        let exec_budget = exec.budget();
         let key = Key {
             dtype: <T as cpueinsum::tcontract::api::Scalar>::STORAGE,
             lhs: lhs_layout,
@@ -765,7 +755,7 @@ impl DotL1 {
             out: out_layout,
             lhs_conj: accumulation.lhs_conj,
             rhs_conj: accumulation.rhs_conj,
-            budget: exec_budget,
+            budget,
         };
         let slot = slot_of();
         let (plan, retained) = match plans.binary_plan_retained::<T>(slot, key.as_key_ref(), config)
@@ -775,11 +765,9 @@ impl DotL1 {
             // before producing this error; hand the error out directly instead.
             Err(error) => return Some(Err(error)),
         };
-        // Only a plan the shared cache retained — and prepared for the engine's
-        // full budget rather than a degraded re-entrant token — is remembered
-        // in L1: a zero capacity, an oversized plan, or a degraded token leaves
-        // the slot untouched.
-        if retained && exec_budget == budget {
+        // Only a plan the shared cache retained is remembered in L1: a zero
+        // capacity or an oversized plan leaves the slot untouched.
+        if retained {
             if self.slots.is_empty() {
                 self.slots.resize_with(SLOTS, || None);
             }

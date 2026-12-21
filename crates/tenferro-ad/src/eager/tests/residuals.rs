@@ -155,10 +155,11 @@ fn cached_execution_rebinds_residuals_for_each_forward() {
         assert!(
             (gradient.value().unwrap().as_slice::<f64>().unwrap()[0] - value.exp()).abs() < 1e-12
         );
-        let stats = ctx.cache_stats().unwrap().prepared_derivatives;
-        assert_eq!(stats.entries, 1);
-        assert_eq!(stats.misses, 1);
-        assert_eq!(stats.hits, iteration as u64);
+        let stats = ctx.cache_stats().unwrap();
+        assert_eq!(stats.prepared_derivatives.entries, 0);
+        assert_eq!(stats.variant_fragments.entries, 2);
+        assert_eq!(stats.variant_fragments.misses, 2);
+        assert_eq!(stats.variant_fragments.hits, (iteration * 2) as u64);
     }
 }
 

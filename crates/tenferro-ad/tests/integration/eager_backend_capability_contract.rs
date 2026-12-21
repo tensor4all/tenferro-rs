@@ -14,4 +14,6 @@ fn eager_backend_capability_boundary() {
     // and duplicate copy aliases stay compile errors.
     tests.pass("tests/ui/eager_session_ad_positive_contract.rs");
     tests.compile_fail("tests/ui/eager_legacy_engine_receivers_removed.rs");
+    tests.compile_fail("tests/ui/eager_discarded_guards.rs");
+    tests.pass("tests/ui/eager_guards_named_positive.rs");
 }

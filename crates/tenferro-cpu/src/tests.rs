@@ -387,6 +387,9 @@ mod managed_copy_boundaries;
 mod random;
 #[path = "tests/cpu_tests/reshape_tensor_pool.rs"]
 mod reshape_tensor_pool;
+#[path = "tests/cpu_tests/simd_math_bounds.rs"]
+mod simd_math_bounds;
+pub(crate) mod simd_math_cases;
 /// The analytic read view carries one arm per preset scalar, and the read entry for `pow` takes it for both
 /// operands. The owned-tensor tests reach the floating arms only, so this drives every dtype, including the
 /// boolean arm, whose analytic view is a unit marker and is therefore refused.

@@ -250,6 +250,7 @@ impl GraphCompiler {
         frozen: &FrozenProgram,
         input_keys: Vec<TensorInputKey>,
     ) -> Result<CompiledGraph> {
+        crate::prepare_counters::count_frozen_compile();
         validate_bound_shape_guards(frozen)?;
         Ok(CompiledGraph::new(
             frozen.clone(),
