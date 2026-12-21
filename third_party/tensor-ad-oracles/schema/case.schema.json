@@ -390,6 +390,29 @@
         }
       }
     },
+    "coverage": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "profile",
+        "min_cond_2",
+        "max_cond_2"
+      ],
+      "properties": {
+        "profile": {
+          "type": "string",
+          "minLength": 1
+        },
+        "min_cond_2": {
+          "type": "number",
+          "exclusiveMinimum": 0
+        },
+        "max_cond_2": {
+          "type": "number",
+          "exclusiveMinimum": 0
+        }
+      }
+    },
     "common_case": {
       "type": "object",
       "required": [
@@ -447,6 +470,9 @@
         },
         "observable": {
           "$ref": "#/$defs/observable"
+        },
+        "coverage": {
+          "$ref": "#/$defs/coverage"
         },
         "probes": {
           "type": "array"

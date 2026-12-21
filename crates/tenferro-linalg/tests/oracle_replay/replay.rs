@@ -165,6 +165,51 @@ fn write_report_from_env() -> Result<(), String> {
     std::fs::write(&path, text).map_err(|err| format!("write {path}: {err}"))
 }
 
+pub(super) fn coverage_diagnostics(case: &CaseRecord) -> Option<String> {
+    let coverage = case.coverage.as_ref()?;
+    let shape_desc = match case.inputs.get("a") {
+        Some(a) if a.shape.len() >= 2 => {
+            let rank = a.shape.len();
+            let rows = a.shape[rank - 2];
+            let cols = a.shape[rank - 1];
+            let batch = &a.shape[..rank - 2];
+            format!("matrix={rows}x{cols}, batch={batch:?}")
+        }
+        Some(a) => format!("shape={:?}", a.shape),
+        None => "matrix=missing".to_string(),
+    };
+    Some(format!(
+        "profile={}, {shape_desc}, cond2=[{:.6e}, {:.6e}]",
+        coverage.profile, coverage.min_cond_2, coverage.max_cond_2
+    ))
+}
+
+pub(super) fn format_case_error(case: &CaseRecord, err: &str) -> String {
+    match coverage_diagnostics(case) {
+        Some(diag) => format!("{} [{diag}]: {err}", case.case_id),
+        None => format!("{}: {err}", case.case_id),
+    }
+}
+
+pub(super) fn replay_case_with_tolerance(
+    case: &CaseRecord,
+    rtol: f64,
+    atol: f64,
+) -> Result<(), String> {
+    let mut strict = case.clone();
+    let tol = ComparisonTolerance {
+        kind: "allclose".to_string(),
+        rtol,
+        atol,
+    };
+    strict.comparison = db::Comparison::Success {
+        first_order: tol.clone(),
+        second_order: case.comparison.second_order().map(|_| tol),
+    };
+    replay_case_with_config(&strict, ReplayConfig::all_derivatives())
+        .map_err(|err| format_case_error(case, &err))
+}
+
 pub(super) fn replay_case_id(op: &str, family: &str, case_id: &str) -> Result<(), String> {
     let root = db::default_oracle_db_root().ok_or_else(|| {
         "vendored tensor-ad-oracles root not found; set TENSOR_AD_ORACLES_ROOT".to_string()
@@ -172,6 +217,7 @@ pub(super) fn replay_case_id(op: &str, family: &str, case_id: &str) -> Result<()
     let path = root.join("cases").join(op).join(format!("{family}.jsonl"));
     let record = load_case_id(&path, case_id)?;
     replay_case_with_config(&record, ReplayConfig::all_derivatives())
+        .map_err(|err| format_case_error(&record, &err))
 }
 
 pub(super) fn replay_expected_error_case_id(
@@ -340,9 +386,10 @@ impl ReplayTask {
         match self.kind {
             ReplayTaskKind::Supported => {
                 CASE_ERRORS.with(|errors| errors.set([f64::NAN; 3]));
-                let outcome = replay_case_with_config(&self.record, config);
+                let outcome = replay_case_with_config(&self.record, config)
+                    .map_err(|err| format_case_error(&self.record, &err));
                 record_report_entry(&self.record, &outcome, CASE_ERRORS.with(Cell::get));
-                outcome.map_err(|err| format!("{}: {err}", self.record.case_id))?;
+                outcome?;
                 Ok(ReplayTaskOutcome::Supported)
             }
             ReplayTaskKind::ExpectedError => {
