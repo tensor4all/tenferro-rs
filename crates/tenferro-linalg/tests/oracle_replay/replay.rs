@@ -19,7 +19,7 @@ use tenferro_runtime::{
     DType, DotGeneralConfig, GraphCompiler, Runtime, Tensor, TraceContext, TracedTensor,
 };
 
-use super::db::{self, CaseRecord, ComparisonTolerance, DbTensor};
+use super::db::{self, CaseRecord, DbTensor};
 use super::support::{self, RecordSupport};
 
 #[derive(Clone)]
@@ -121,15 +121,20 @@ fn json_number(value: f64) -> Value {
 
 /// Appends one machine-readable result for `case` to the report buffer.
 fn record_report_entry(case: &CaseRecord, outcome: &Result<(), String>, errors: [f64; 3]) {
-    let first = case.comparison.first_order();
-    let second = case.comparison.second_order();
-    let tolerance = |t: Option<&ComparisonTolerance>| {
-        t.map_or(
-            Value::Null,
-            |t| serde_json::json!({"rtol": t.rtol, "atol": t.atol}),
-        )
+    let entry = report_entry(case, outcome, errors);
+    if let Ok(mut records) = REPORT_RECORDS.lock() {
+        records.push(entry);
+    }
+}
+
+fn report_entry(case: &CaseRecord, outcome: &Result<(), String>, errors: [f64; 3]) -> Value {
+    let tolerance = |applicable: bool, second_order| {
+        if applicable && let Ok((rtol, atol)) = support::replay_tolerance(case, second_order) {
+            return serde_json::json!({"rtol": rtol, "atol": atol});
+        }
+        Value::Null
     };
-    let entry = serde_json::json!({
+    serde_json::json!({
         "case_id": case.case_id,
         "op": case.op,
         "family": case.family,
@@ -141,11 +146,11 @@ fn record_report_entry(case: &CaseRecord, outcome: &Result<(), String>, errors: 
             "vjp": json_number(errors[1]),
             "hvp": json_number(errors[2]),
         },
-        "tolerance": {"first_order": tolerance(first), "second_order": tolerance(second)},
-    });
-    if let Ok(mut records) = REPORT_RECORDS.lock() {
-        records.push(entry);
-    }
+        "tolerance": {
+            "first_order": tolerance(case.comparison.error().is_none(), false),
+            "second_order": tolerance(case.probes.iter().any(|p| p.pytorch_ref.hvp.is_some()), true),
+        },
+    })
 }
 
 /// Writes the collected per-case results as JSONL to `ORACLE_REPLAY_REPORT`, if set.
@@ -417,7 +422,6 @@ fn replay_case_with_config(case: &CaseRecord, config: ReplayConfig) -> Result<()
     let ad = ad_context_with_linalg()?;
 
     for probe in &case.probes {
-        let first_order = required_tolerance(case.comparison.first_order(), "first_order", case)?;
         let directions = decode_named_tensors(&trace, &probe.direction)?;
         let cotangents = decode_named_tensors(&trace, &probe.cotangent)?;
 
@@ -439,8 +443,7 @@ fn replay_case_with_config(case: &CaseRecord, config: ReplayConfig) -> Result<()
             &jvp_results,
             &jvp_outputs,
             &probe.pytorch_ref.jvp,
-            first_order,
-            &format!("probe {} JVP", probe.probe_id),
+            &probe.probe_id,
         )?;
 
         let scalar = cotangent_scalar(case, &outputs, &cotangents, &probe.probe_id)
@@ -461,16 +464,13 @@ fn replay_case_with_config(case: &CaseRecord, config: ReplayConfig) -> Result<()
             &vjp_results,
             &vjp_outputs,
             &probe.pytorch_ref.vjp,
-            first_order,
-            &format!("probe {} VJP", probe.probe_id),
+            &probe.probe_id,
         )?;
 
         if config.include_hvp {
             let Some(expected_hvp) = &probe.pytorch_ref.hvp else {
                 continue;
             };
-            let second_order =
-                required_tolerance(case.comparison.second_order(), "second_order", case)?;
             let hvp_outputs = build_hvp_outputs(
                 &trace,
                 &ad,
@@ -488,8 +488,7 @@ fn replay_case_with_config(case: &CaseRecord, config: ReplayConfig) -> Result<()
                 &hvp_results,
                 &hvp_outputs,
                 expected_hvp,
-                second_order,
-                &format!("probe {} HVP", probe.probe_id),
+                &probe.probe_id,
             )?;
         }
     }
@@ -1377,14 +1376,15 @@ fn eval_named_tensors(runtime: &Runtime, outputs: &[NamedTensor]) -> Result<Vec<
 }
 
 fn compare_named_results(
-    _case: &CaseRecord,
+    case: &CaseRecord,
     derivative: DerivativeKind,
     actual: &[Tensor],
     outputs: &[NamedTensor],
     expected: &BTreeMap<String, DbTensor>,
-    tolerance: &ComparisonTolerance,
-    context: &str,
+    probe_id: &str,
 ) -> Result<(), String> {
+    let context = format!("{}: probe {probe_id} {derivative:?}", case.case_id);
+    let (rtol, atol) = support::replay_tolerance(case, matches!(derivative, DerivativeKind::Hvp))?;
     let actual_names = outputs
         .iter()
         .map(|output| output.name.as_str())
@@ -1412,7 +1412,7 @@ fn compare_named_results(
                 output.name
             )
         })?;
-        if let Err(err) = compare_tensor(tensor, expected_tensor, tolerance.rtol, tolerance.atol) {
+        if let Err(err) = compare_tensor(tensor, expected_tensor, rtol, atol) {
             result = Err(format!("{context} output {}: {err}", output.name));
             break;
         }
@@ -1507,8 +1507,10 @@ fn compare_real_slice<T: CompareReal + Copy>(
     {
         let actual_value = actual_value.to_f64();
         let expected_value = expected_value.to_f64();
-        if actual_value == expected_value || (actual_value.is_nan() && expected_value.is_nan()) {
-            continue;
+        if !actual_value.is_finite() || !expected_value.is_finite() {
+            return Err(format!(
+                "non-finite at flat index {index}: actual={actual_value}, expected={expected_value}"
+            ));
         }
         let diff = (actual_value - expected_value).abs();
         note_abs_diff(diff);
@@ -1566,16 +1568,17 @@ fn compare_complex_slice<T: CompareComplex + Copy>(
         let actual_im = actual_value.im_f64();
         let expected_re = expected_value.re_f64();
         let expected_im = expected_value.im_f64();
-        if (actual_re == expected_re && actual_im == expected_im)
-            || ((actual_re.is_nan() || actual_im.is_nan())
-                && (expected_re.is_nan() || expected_im.is_nan()))
+        if ![actual_re, actual_im, expected_re, expected_im]
+            .into_iter()
+            .all(f64::is_finite)
         {
-            continue;
+            return Err(format!(
+                "non-finite at flat index {index}: actual=({actual_re}, {actual_im}), expected=({expected_re}, {expected_im})"
+            ));
         }
-        let diff = ((actual_re - expected_re).powi(2) + (actual_im - expected_im).powi(2)).sqrt();
+        let diff = (actual_re - expected_re).hypot(actual_im - expected_im);
         note_abs_diff(diff);
-        let expected_norm = (expected_re.powi(2) + expected_im.powi(2)).sqrt();
-        let limit = atol + rtol * expected_norm;
+        let limit = atol + (rtol * expected_re).hypot(rtol * expected_im);
         if diff > limit {
             return Err(format!(
                 "mismatch at flat index {index}: actual=({actual_re}, {actual_im}), expected=({expected_re}, {expected_im}), diff={diff}, limit={limit}"
@@ -1583,22 +1586,6 @@ fn compare_complex_slice<T: CompareComplex + Copy>(
         }
     }
     Ok(())
-}
-
-fn required_tolerance<'a>(
-    tolerance: Option<&'a ComparisonTolerance>,
-    label: &str,
-    case: &CaseRecord,
-) -> Result<&'a ComparisonTolerance, String> {
-    let tolerance =
-        tolerance.ok_or_else(|| format!("{}: missing {label} tolerance", case.case_id))?;
-    if tolerance.kind != "allclose" {
-        return Err(format!(
-            "{}: unsupported {label} comparison kind {}",
-            case.case_id, tolerance.kind
-        ));
-    }
-    Ok(tolerance)
 }
 
 fn required_input<'a>(
@@ -2007,7 +1994,98 @@ fn to_string(error: impl std::fmt::Display) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::parse_replay_jobs_env;
+    use super::*;
+
+    #[test]
+    fn fixed_policy_rejects_regressions_and_reports_effective_bounds() {
+        let root = db::default_oracle_db_root().unwrap();
+        let mut case =
+            load_case_id(&root.join("cases/svd/u_abs.jsonl"), "svd_f32_u_abs_017").unwrap();
+        case.comparison = serde_json::from_value(serde_json::json!({
+            "first_order": {"kind": "allclose", "rtol": 1000.0, "atol": 1000.0}
+        }))
+        .unwrap();
+        assert_eq!(
+            report_entry(&case, &Ok(()), [0.0; 3])["tolerance"]["first_order"],
+            serde_json::json!({"rtol": 3e-5, "atol": 3e-6})
+        );
+        assert_eq!(
+            support::replay_tolerance(&case, true).unwrap(),
+            (1e-5, 1e-6)
+        );
+        case.case_id = "synthetic_default".into();
+        assert_eq!(
+            report_entry(&case, &Ok(()), [0.0; 3])["tolerance"]["first_order"],
+            serde_json::json!({"rtol": 1e-5, "atol": 1e-6})
+        );
+        let trace = TraceContext::new();
+        for (dtype, actual) in [
+            (
+                "float32",
+                Tensor::from_vec_col_major([1], vec![1.01_f32]).unwrap(),
+            ),
+            (
+                "float64",
+                Tensor::from_vec_col_major([1], vec![1.000001_f64]).unwrap(),
+            ),
+        ] {
+            case.dtype = dtype.into();
+            let reference = DbTensor {
+                dtype: dtype.into(),
+                shape: vec![1],
+                order: "row_major".into(),
+                data: vec![serde_json::json!(1.0)],
+            };
+            let outputs = [named(
+                "out",
+                decode_traced_tensor(&trace, &reference).unwrap(),
+            )];
+            let expected = BTreeMap::from([("out".into(), reference)]);
+            for derivative in [
+                DerivativeKind::Jvp,
+                DerivativeKind::Vjp,
+                DerivativeKind::Hvp,
+            ] {
+                let error = compare_named_results(
+                    &case,
+                    derivative,
+                    std::slice::from_ref(&actual),
+                    &outputs,
+                    &expected,
+                    "p0",
+                )
+                .unwrap_err();
+                assert!(
+                    error.contains("probe p0")
+                        && error.contains("output out: mismatch at flat index 0"),
+                    "{error}"
+                );
+            }
+        }
+        case.dtype = "unknown".into();
+        assert!(support::replay_tolerance(&case, false)
+            .unwrap_err()
+            .contains("unrecognized replay dtype"));
+    }
+
+    #[test]
+    fn success_comparisons_reject_nonfinite_elements() {
+        for bad in [f64::NAN, f64::INFINITY] {
+            for (actual, expected) in [(bad, 1.0), (1.0, bad), (bad, bad)] {
+                assert!(compare_real_slice(&[actual], &[expected], 1e-11, 1e-13)
+                    .unwrap_err()
+                    .contains("non-finite at flat index 0"));
+                assert!(compare_complex_slice(
+                    &[Complex64::new(1.0, actual)],
+                    &[Complex64::new(1.0, expected)],
+                    1e-11,
+                    1e-13
+                )
+                .unwrap_err()
+                .contains("non-finite at flat index 0"));
+            }
+        }
+    }
 
     #[test]
     fn replay_jobs_env_parser_accepts_missing_and_positive_values() {

@@ -56,13 +56,6 @@ impl Comparison {
             Comparison::Error(error) => Some(error),
         }
     }
-
-    pub fn second_order(&self) -> Option<&ComparisonTolerance> {
-        match self {
-            Comparison::Success { second_order, .. } => second_order.as_ref(),
-            Comparison::Error(_) => None,
-        }
-    }
 }
 
 #[derive(Debug, Clone, Deserialize)]

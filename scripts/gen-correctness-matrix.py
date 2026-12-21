@@ -4,7 +4,7 @@
 Inputs (nothing here is hand-written data):
 
 * the vendored oracle database ``third_party/tensor-ad-oracles/cases`` (inventory,
-  tolerances, input shapes, seeds, PyTorch version);
+  input shapes, seeds, PyTorch version);
 * the per-case results written by the oracle replay harness when it runs with
   ``ORACLE_REPLAY_REPORT=<file>`` (status and max error per derivative);
 * ``docs/oracle/tensor-ad-oracles-support.md`` (which families have no replay adapter yet,
@@ -224,7 +224,11 @@ def render(records: list[dict], results: dict[str, dict], env: dict[str, str]) -
     add("  `row_major`; the database holds only dense row-major inputs, so this column is empty),")
     add("  otherwise `normal`.")
     add("- **AD**: JVP, VJP and HVP are compared against the PyTorch reference stored in the")
-    add("  database, with the record's own rtol/atol. The database also stores a central-difference")
+    add("  database, using fixed dtype bounds with explicit first-order case exceptions. The")
+    add("  first-order defaults (`rtol`, `atol`) are `(1e-5, 1e-6)` for float32/complex64")
+    add("  and `(1e-11, 1e-13)` for float64/complex128; HVP always uses the dtype default.")
+    add("  The replay does not use the database's cross-oracle tolerances. The database also")
+    add("  stores a central-difference")
     add("  reference per probe, but the replay does not compare against it. **Primal values are")
     add("  not compared by the replay**: only derivatives are, so there is no primal column.")
     add("- **Not covered**: CUDA results, primal outputs of ops without oracle records, and any")

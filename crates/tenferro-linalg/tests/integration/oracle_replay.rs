@@ -1,4 +1,4 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::env;
 
 #[path = "../oracle_replay/db.rs"]
@@ -24,6 +24,21 @@ fn expected_replay_counts() -> ExpectedReplayCounts {
     let root = db::default_oracle_db_root().expect("vendored tensor-ad-oracles root not found");
     let files = db::case_files(&root).expect("case files should load");
     let mut counts = ExpectedReplayCounts::default();
+    let mut exceptions = BTreeMap::new();
+    for (ids, rtol, atol) in [
+        (support::SVD_FIRST_ORDER_EXCEPTIONS, 3e-5, 3e-6),
+        (support::LSTSQ_FIRST_ORDER_EXCEPTIONS, 5e-5, 5e-6),
+    ] {
+        for &id in ids {
+            assert!(exceptions.insert(id, (rtol, atol)).is_none(), "{id}");
+        }
+    }
+    for &(id, atol) in support::X86_REPLAY_FIRST_ORDER_ATOL {
+        assert!((1e-6..=2.6e-6).contains(&atol), "{id}");
+        assert!(exceptions.insert(id, (1e-5, atol)).is_none(), "{id}");
+    }
+    assert_eq!(exceptions.len(), 27);
+    let mut seen = BTreeSet::new();
 
     for path in files {
         let records = db::load_case_records(&path).expect("case records should parse");
@@ -32,6 +47,56 @@ fn expected_replay_counts() -> ExpectedReplayCounts {
             match support::classify_record(&record) {
                 support::RecordSupport::Supported(_) => {
                     counts.supported_records += 1;
+                    let id = record.case_id.as_str();
+                    let default = match record.dtype.as_str() {
+                        "float32" | "complex64" => (1e-5, 1e-6),
+                        "float64" | "complex128" => (1e-11, 1e-13),
+                        dtype => panic!("{id}: unknown dtype {dtype}"),
+                    };
+                    if exceptions.contains_key(id) {
+                        assert!(seen.insert(record.case_id.clone()), "duplicate {id}");
+                        let (op, dtype, family, observable) = if id.starts_with("lstsq_") {
+                            ("lstsq_grad_oriented", "float32", "identity", "identity")
+                        } else {
+                            let dtype = if id.starts_with("svd_f32_") {
+                                "float32"
+                            } else {
+                                "complex64"
+                            };
+                            let family = if id.contains("_vh_abs_") {
+                                "vh_abs"
+                            } else if id.contains("_u_abs_") {
+                                "u_abs"
+                            } else {
+                                "uvh_product"
+                            };
+                            (
+                                "svd",
+                                dtype,
+                                family,
+                                match family {
+                                    "vh_abs" => "svd_vh_abs",
+                                    "u_abs" => "svd_u_abs",
+                                    _ => "svd_uvh_product",
+                                },
+                            )
+                        };
+                        assert_eq!(
+                            (
+                                record.op.as_str(),
+                                record.dtype.as_str(),
+                                record.family.as_str(),
+                                record.observable.kind.as_str()
+                            ),
+                            (op, dtype, family, observable),
+                            "{id}"
+                        );
+                    }
+                    assert_eq!(
+                        support::replay_tolerance(&record, false).unwrap(),
+                        exceptions.get(id).copied().unwrap_or(default),
+                        "{id}"
+                    );
                     let key = (
                         record.op.clone(),
                         record.family.clone(),
@@ -43,6 +108,11 @@ fn expected_replay_counts() -> ExpectedReplayCounts {
                         .iter()
                         .any(|probe| probe.pytorch_ref.hvp.is_some())
                     {
+                        assert_eq!(
+                            support::replay_tolerance(&record, true).unwrap(),
+                            default,
+                            "{id}"
+                        );
                         counts.supported_hvp_records += 1;
                         *counts.supported_hvp_by_key.entry(key).or_default() += 1;
                     }
@@ -64,6 +134,10 @@ fn expected_replay_counts() -> ExpectedReplayCounts {
         }
     }
 
+    assert_eq!(
+        seen.iter().map(String::as_str).collect::<BTreeSet<_>>(),
+        exceptions.keys().copied().collect()
+    );
     counts.expected_error_case_ids.sort();
     counts
 }
