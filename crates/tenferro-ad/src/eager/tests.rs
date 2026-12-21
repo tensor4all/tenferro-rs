@@ -1334,6 +1334,42 @@ fn eager_prepared_derivative_cache_reuses_tracked_jvp_program() {
 }
 
 #[test]
+fn eager_prepared_derivative_cache_jvp_hit_is_bit_identical_to_cold_run() {
+    let ctx = EagerRuntime::new().unwrap();
+    let mut engine = tenferro_cpu::CpuEngine::serial();
+    // Inexact inputs, so that a different evaluation order would show in the bits.
+    let (x, dy, tangent) = jvp_fallback_fixture(&ctx, &mut engine, &[3], &[0.1, 1.0 / 3.0, -2.7]);
+    let bits = |t: &EagerTensor| {
+        jvp_values(t)
+            .into_iter()
+            .map(f64::to_bits)
+            .collect::<Vec<_>>()
+    };
+    let mut jvp = || {
+        ctx.with_eager_session(&mut engine, |s| s.jvp(&dy, &x, &tangent))
+            .unwrap()
+    };
+    ctx.clear_prepared_derivative_cache().unwrap();
+
+    let cold = jvp();
+    let warm = jvp();
+    let stats = ctx.cache_stats().unwrap().prepared_derivatives_jvp;
+    assert_eq!((stats.misses, stats.hits), (1, 1), "second call must hit");
+    assert_eq!(bits(&warm), bits(&cold));
+
+    ctx.clear_prepared_derivative_cache().unwrap();
+    let recompiled = jvp();
+    let stats = ctx.cache_stats().unwrap().prepared_derivatives_jvp;
+    // Clearing also resets the statistics.
+    assert_eq!(
+        (stats.misses, stats.hits),
+        (1, 0),
+        "cleared cache must miss"
+    );
+    assert_eq!(bits(&recompiled), bits(&warm));
+}
+
+#[test]
 fn eager_prepared_derivative_cache_jvp_misses_on_target_epoch_metadata_and_active_input() {
     // Engine target: the CPU provider has one device target per runtime, so a
     // second registered CPU engine id is rejected; check the key lookup with
