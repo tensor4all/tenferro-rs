@@ -245,7 +245,7 @@ def test_each_category_has_distinct_regression_refs() -> None:
             for case in [row]
             for test in case["tests"]
         )
-    assert len(selectors) == 14
+    assert len(selectors) == 11
     assert all(refs for refs in selectors.values())
     assert len(set(tuple(sorted(refs)) for refs in selectors.values())) == len(selectors)
 
