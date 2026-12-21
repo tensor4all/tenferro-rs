@@ -485,7 +485,7 @@ only composes catalogue sources, and the 0.5.1 catalogue has no softmax or norm 
 | Direct, eager, trace | The direct API (`api/body.rs`) checks the dtype and calls `activation_read`. Eager (tracked and untracked) runs one `StdTensorOp::activation(op)` node. The traced methods record one node, and the trace executor (`exec/dispatch.rs`) calls `activation_read`. All three reach the same backend function; `activation_semantic_ops.rs` checks this with a per-thread kernel-entry counter and bitwise equality. |
 | CPU | `tenferro-cpu/src/activation.rs` (elem-simd-math). `elem-simd-math` is no longer optional for `tenferro-cpu`. The fused CPU region (`tenferro-cpu-fused`) declines the five ops, so an activation inside a CPU chain runs its own kernel once (item 5 of §3.1). |
 | CUDA | `activation_fragment(op, operand, base)` is the only producer of the rows. `activation_plan` wraps it as a standalone one-input, one-output plan. `elementwise_region.rs::fusion_plan` splices it into a region in place, so the region is still one launch. |
-| XLA | `sigmoid` → `stablehlo.logistic`, `silu` → `x · logistic(x)`, `gelu_tanh` → the tanh formula with splat constants. `softplus` and `gelu` are refused explicitly (`UnsupportedOp`): `gelu` needs `chlo.erf`, which this lowering does not emit, and the stable `softplus` form needs maximum or compare/select lowering, which is outside the initial subset. |
+| XLA | `sigmoid` → `stablehlo.logistic`, `silu` → `x · logistic(x)`, `gelu_tanh` → the tanh formula with splat constants. `softplus` and `gelu` are refused explicitly (`UnsupportedOp`): `gelu` needs `chlo.erf`, which this lowering does not emit, and the stable `softplus` form is not decomposed by this lowering. |
 
 Traced activations accept symbolic shapes, because they are single nodes. The composites in
 `composite.rs` stay as the reference for tests and for the GPU parity checks.
@@ -498,6 +498,17 @@ Traced activations accept symbolic shapes, because they are single nodes. The co
 | Splice | `segment.rs`: an extension with a well-formed single-output body joins the elementwise run, and `build_elementwise_fusion_plan` appends its body. The prepared executor's regions (`runtime/machinery/region.rs`) pick it up unchanged. |
 | Standalone kernel | `tenferro_runtime::extension::execute_fusible_body` (`fusible_body.rs`) runs the same body through the same backend entry, so standalone and spliced results are bit-identical (`tests/integration/extension_fusible_body.rs`). |
 | Row stages | `row_stages.rs`: `select_row_stages` picks the unary elementwise prologue/epilogue (core ops or bodies) around a row instruction, with the keep-separate check in `UseCounts::only_read_by_next`; `PreparedRowExecutor` applies them around a `RowKernel`. Until the `strided-nn` families take a `ChunkStage` (§2.2), a stage runs as its own elementwise program before or after the kernel; the row families of §1 wire it in M2. |
+
+### XLA NN lowerings (#3183 M3)
+
+Standard ops needed by the NN extension lowerings and the stable softmax now
+lower in `tenferro-xla`: `Sub` to `stablehlo.subtract`, `Maximum` to
+`stablehlo.maximum` (StableHLO's IEEE-754 maximum propagates NaN), and
+`ReduceMax` to `stablehlo.reduce` with `stablehlo.maximum` and a dtype-width
+`-inf` identity. Unmasked `softmax`/`log_softmax` lower through the existing
+`BroadcastInDim`/`Exp`/`ReduceSum`/`Div` plus these three ops; masked softmax
+still needs `Compare`/`Select`. Out-of-tree NN extensions provide their own
+`ExtensionOp::lower_to_standard_ops` (in `tenferro-nn`).
 
 ### CPU `NormRow` (#3138 M2, Phase 5 CPU part)
 

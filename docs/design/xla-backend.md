@@ -58,6 +58,7 @@ and this operation set:
 
 - `Constant`
 - `Add`
+- `Subtract`
 - `Multiply`
 - `Negate`
 - `Divide`
@@ -72,11 +73,13 @@ and this operation set:
 - `Pow`
 - `Expm1`
 - `Log1p`
+- `Maximum`
 - `Convert`
 - `Reshape`
 - `BroadcastInDim`
 - `Transpose`
 - `ReduceSum`
+- `ReduceMax`
 - `DotGeneral`
 
 Unsupported dtypes, non-exact extents, extension operations without a
@@ -89,16 +92,19 @@ fixed-shape N-ary einsum plans that `tenferro-einsum` expands into
 `dot_general` operations lower like any other standard traced graph.
 
 Phase 2 is reserved for operations that need additional dtype or semantic
-contracts: `Compare`, `Select`, `Maximum`, `Minimum`, `Clamp`, `Sign`, and
-complex-oriented `Conj`. `Erf` and `Erfc` are rejected with an explicit
+contracts: `Compare`, `Select`, `Minimum`, `Clamp`, `Sign`, and
+complex-oriented `Conj`. `Maximum` lowers to `stablehlo.maximum` (IEEE-754
+maximum, which propagates NaN), and `ReduceMax` lowers to a
+`stablehlo.reduce` with `stablehlo.maximum` and a `-inf` identity, so the
+unmasked softmax and log-softmax composites (which use `ReduceMax`, `Maximum`
+and `Subtract`) lower through standard ops. The masked softmax variants still
+need `Compare`/`Select` lowering. `Erf` and `Erfc` are rejected with an explicit
 `UnsupportedOp` until the emitter produces the CHLO ops `chlo.erf`/`chlo.erfc`,
-and `Xlogy` is rejected explicitly until `Compare`/`Select` lowering lands. The composites built on
-`Compare`/`Select` (the softmax family) are outside
-Phase 1 for the same reason as those primitives. The activation semantic ops
-lower directly: `Sigmoid` to `stablehlo.logistic`, `Silu` to `x * logistic(x)`
-and `GeluTanh` to its `tanh` formula with splat constants. `Gelu` (needs
-`chlo.erf`) and `Softplus` (its stable form needs `Maximum` or
-`Compare`/`Select`) are rejected with an explicit `UnsupportedOp`.
+and `Xlogy` is rejected explicitly until `Compare`/`Select` lowering lands. The
+activation semantic ops lower directly: `Sigmoid` to `stablehlo.logistic`,
+`Silu` to `x * logistic(x)` and `GeluTanh` to its `tanh` formula with splat
+constants. `Gelu` (needs `chlo.erf`) and `Softplus` (its stable decomposition is
+not emitted by this lowering) are rejected with an explicit `UnsupportedOp`.
 
 ## Shape and Layout
 

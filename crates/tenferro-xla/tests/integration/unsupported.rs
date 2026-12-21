@@ -95,13 +95,13 @@ fn rejects_dynamic_upper_bound_extents() {
 fn rejects_unsupported_static_op() {
     let trace = tenferro_runtime::TraceContext::new();
     let x = trace.input_concrete_shape(DType::F64, &[2]).unwrap();
-    let y = x.maximum(&x).unwrap();
+    let y = x.minimum(&x).unwrap();
     let mut compiler = GraphCompiler::new();
     let program = compiler.compile(&[&y], &[&x]).unwrap();
 
     let err = lower_to_stablehlo(program.program()).unwrap_err();
 
-    assert!(matches!(err, Error::UnsupportedOp { op: "Maximum", .. }));
+    assert!(matches!(err, Error::UnsupportedOp { op: "Minimum", .. }));
 }
 
 #[test]
