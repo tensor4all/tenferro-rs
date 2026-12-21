@@ -334,10 +334,15 @@ fn over_limit_insertion_is_reported_and_counted() {
     let stats = store.stats(ExtensionCacheSelector::All);
     assert_eq!(stats.entries, 1);
     assert_eq!(stats.retained_bytes, 32);
-    assert_eq!(stats.evictions, 0);
+    assert_eq!(stats.evictions, 2);
 
     assert!(!store.put_with_retained_bytes(dynamic_too_large, vec![0_u8; 65], Vec::len));
     assert_eq!(store.over_limit_insertions(), 3);
+    assert_eq!(
+        store.stats(ExtensionCacheSelector::All).evictions,
+        3,
+        "each dropped insertion is counted as an eviction"
+    );
     assert!(store.get::<Vec<u8>>(&dynamic_too_large).is_none());
 
     let at_limit = key(FAMILY_A, PLANS, 4);

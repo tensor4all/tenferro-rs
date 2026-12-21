@@ -126,7 +126,8 @@ impl ExtensionCacheSelector {
 /// [`ExtensionCacheStore::put`] returns `false`, and
 /// [`ExtensionCacheStore::over_limit_insertions`] counts the event. The
 /// `evictions` field of [`CacheStats`] counts entries removed from the store by
-/// a retention limit.
+/// a retention limit and also counts each over-limit insertion dropped this
+/// way.
 ///
 /// # Setting and reading the limit
 ///
@@ -599,6 +600,7 @@ impl ExtensionCacheStore {
             .is_some_and(|limit| retained_bytes > limit.get())
         {
             self.over_limit_insertions = self.over_limit_insertions.saturating_add(1);
+            self.record_eviction(&key);
             return false;
         }
         if let Some((removed_key, _)) = self.entries.push(key, entry)
