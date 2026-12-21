@@ -7,6 +7,8 @@ fn pjrt_env_lock() -> MutexGuard<'static, ()> {
     LOCK.get_or_init(|| Mutex::new(())).lock().unwrap()
 }
 
+#[path = "integration/kernel_count_report.rs"]
+mod kernel_count_report;
 #[path = "integration/pjrt_env.rs"]
 mod pjrt_env;
 #[path = "integration/pjrt_execution.rs"]

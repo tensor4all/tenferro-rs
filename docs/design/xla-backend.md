@@ -141,6 +141,27 @@ The external execution test is intentionally environment-gated. Normal CI does
 not require a local OpenXLA checkout or GPU, but a configured developer machine
 can run the same generated StableHLO through `Host` or `CUDA` platforms.
 
+### Fusion report (#3183)
+
+Fusion on XLA is observed, not required (#3181 D6). `tenferro_xla::kernel_count`
+gives the two numbers of the report for one graph:
+
+- `count_unfused_stablehlo_ops` (before): one kernel per non-constant StableHLO
+  op of the lowered module, scalar broadcasts included. The NN chains on a
+  `[4, 8]` f64 input are pinned in `tests/integration/kernel_count_report.rs`:
+  `sigmoid` 1, `silu` 2, `gelu_tanh` 9, `softmax` 11, `log_softmax` 12,
+  `-softmax(tanh(x))` 13.
+- `count_optimized_hlo_kernels` (after): the launches left in the `ENTRY`
+  computation of XLA's `*after_optimizations.txt` dump (fusions, custom calls,
+  and unfused ops; parameters, constants, tuples and bitcasts are free).
+
+`optimized_kernel_counts_report_when_configured` prints both per chain when
+`TENFERRO_PJRT_PLUGIN`, `TENFERRO_XLA_KERNEL_REPORT_DUMP=<dir>` and
+`XLA_FLAGS="--xla_dump_to=<dir> --xla_dump_hlo_as_text"` are set. The GPU
+numbers and steady-state timing separate from compilation still have to be
+recorded on a GPU PJRT host: `run_with_inputs` compiles on every call, so the
+timing needs a compile-once executable handle first.
+
 ## Future Work
 
 - Verify `run_with_inputs` against a standalone CPU PJRT plugin in an
