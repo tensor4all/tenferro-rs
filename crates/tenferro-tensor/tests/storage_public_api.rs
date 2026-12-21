@@ -1,7 +1,11 @@
+use std::any::Any;
 use std::fs;
 use std::path::PathBuf;
 
-use tenferro_tensor::{Rank, Tensor, TensorRead, TensorView, TypedTensor};
+use tenferro_tensor::{
+    BackendStorage, BackendStorageHandle, HostAccessError, HostReadGuard, HostWriteGuard, Rank,
+    StorageBuffer, Tensor, TensorRead, TensorView, TypedTensor,
+};
 
 fn source(path: &str) -> String {
     let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
@@ -103,4 +107,87 @@ fn provider_exports_and_transfer_defaults_are_normalized() {
         "the statically host-owned representation must offer an explicit host copy"
     );
     assert!(!types.contains("pub struct ArcTensor"));
+}
+
+#[derive(Debug)]
+struct MinimalBackendStorage(usize);
+
+impl BackendStorage<f64> for MinimalBackendStorage {
+    fn backend_family(&self) -> &'static str {
+        "minimal-test"
+    }
+
+    fn len(&self) -> usize {
+        self.0
+    }
+
+    fn as_any(&self) -> &dyn Any {
+        self
+    }
+}
+
+#[test]
+fn memory_guards_storage_buffer_and_backend_defaults_contract() {
+    let read_guard = HostReadGuard::new(vec![1_i32, 2, 3]);
+    assert_eq!(&*read_guard, &[1, 2, 3]);
+    assert!(format!("{read_guard:?}").contains("HostReadGuard"));
+
+    let mut written = Vec::new();
+    let mut write_guard = HostWriteGuard::new(2, |src: &[i32]| {
+        written.extend_from_slice(src);
+        Ok(())
+    });
+    assert_eq!(write_guard.len(), 2);
+    assert!(!write_guard.is_empty());
+    assert!(format!("{write_guard:?}").contains("HostWriteGuard"));
+    assert_eq!(
+        write_guard.copy_from_slice(&[10]),
+        Err(HostAccessError::LengthMismatch {
+            expected: 2,
+            actual: 1,
+        })
+    );
+    write_guard.copy_from_slice(&[10, 20]).unwrap();
+    drop(write_guard);
+    assert_eq!(written, [10, 20]);
+
+    let empty_write = HostWriteGuard::new(0, |_src: &[i32]| Ok(()));
+    assert!(empty_write.is_empty());
+
+    let mut minimal = MinimalBackendStorage(0);
+    assert!(minimal.is_empty());
+    assert!(!minimal.is_read_only());
+    assert_eq!(minimal.allocation_domain(), None);
+    assert_eq!(minimal.allocation_id(), None);
+    assert_eq!(
+        minimal.map_read().unwrap_err(),
+        HostAccessError::Unsupported {
+            backend: "minimal-test",
+        }
+    );
+    assert_eq!(
+        minimal.map_write().unwrap_err(),
+        HostAccessError::Unsupported {
+            backend: "minimal-test",
+        }
+    );
+    assert_eq!(
+        minimal.shared_host_slice().unwrap_err(),
+        HostAccessError::Unsupported {
+            backend: "minimal-test",
+        }
+    );
+
+    let host_buf = StorageBuffer::Host(vec![1.0_f64, 2.0].into());
+    assert_eq!(host_buf.len(), 2);
+    assert!(!host_buf.is_empty());
+    assert!(!host_buf.is_backend());
+    assert!(format!("{host_buf:?}").contains("Host"));
+
+    let backend_buf: StorageBuffer<f64> =
+        StorageBuffer::Backend(Box::new(BackendStorageHandle::<f64>::new_with_len(7, 3)));
+    assert_eq!(backend_buf.len(), 3);
+    assert!(!backend_buf.is_empty());
+    assert!(backend_buf.is_backend());
+    assert!(format!("{backend_buf:?}").contains("Backend"));
 }

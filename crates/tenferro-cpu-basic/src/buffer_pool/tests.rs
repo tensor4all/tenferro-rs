@@ -822,3 +822,31 @@ fn reclaim_buffer_preserves_pool_and_foreign_owners_for_short_logical_lengths() 
     assert_eq!(target_pool.retained_capacity_bytes(), 0);
     assert_eq!(releases.load(Ordering::SeqCst), 2);
 }
+
+#[test]
+fn pooled_uninit_guard_above_retention_cap_falls_back_to_fresh_allocation() {
+    let pool = BufferPool::with_max_retained_capacity_bytes(8);
+    let mut output = PooledUninitOutput::<f64>::new(&pool, vec![4]).unwrap();
+    for (index, slot) in output.as_uninit_slice_mut().iter_mut().enumerate() {
+        slot.write((index + 1) as f64);
+    }
+    // SAFETY: all 4 elements were initialized above.
+    let tensor = unsafe { output.assume_init_recycled() }.unwrap();
+    assert_eq!(tensor.as_slice().unwrap(), &[1.0, 2.0, 3.0, 4.0]);
+    drop(tensor);
+    assert!(pool.is_empty());
+    assert_eq!(pool.retained_capacity_bytes(), 0);
+}
+
+#[test]
+fn pool_constructors_debug_and_zero_length_acquires() {
+    let mut pool = BufferPool::default();
+    let debug = format!("{pool:?}");
+    assert!(debug.contains("BufferPool"));
+    assert!(debug.contains("max_retained_capacity_bytes"));
+    assert!(pool.acquire_with_capacity::<f64>(0).is_empty());
+    assert!(pool.acquire_zeroed::<f64>(0).is_empty());
+
+    let unbounded = BufferPool::unbounded();
+    assert_eq!(unbounded.max_retained_capacity_bytes(), usize::MAX);
+}

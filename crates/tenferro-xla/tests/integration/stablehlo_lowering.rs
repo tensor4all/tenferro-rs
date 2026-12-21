@@ -1,5 +1,13 @@
+use std::any::Any;
+use std::sync::Arc;
+
+use computegraph::graph::GraphBuilder;
+use computegraph::{OperationRole, ValueRef};
+use tenferro_ops::ext_op::{ExtensionLoweringResult, ExtensionStandardLowering};
+use tenferro_ops::std_tensor_op::StdTensorOp;
+use tenferro_runtime::extension::{apply, ExtensionOp};
 use tenferro_runtime::program::SemanticProgramBuilder;
-use tenferro_runtime::{DType, DotGeneralConfig, GraphCompiler};
+use tenferro_runtime::{DType, DotGeneralConfig, GraphCompiler, SymDim};
 use tenferro_xla::lower_to_stablehlo;
 
 #[test]
@@ -349,4 +357,102 @@ fn lowers_sigmoid_silu_and_gelu_tanh_as_single_semantic_ops() {
     // No compare/select: the activations are not decomposed by the trace.
     assert!(!text.contains("stablehlo.compare"));
     assert!(!text.contains("stablehlo.select"));
+}
+
+#[derive(Clone, Debug)]
+struct ChainMatmulExtension;
+
+impl ExtensionOp for ChainMatmulExtension {
+    fn family_id(&self) -> &'static str {
+        "test.chain_matmul.v1"
+    }
+
+    fn payload_hash(&self, _hasher: &mut dyn std::hash::Hasher) {}
+
+    fn payload_eq(&self, other: &dyn ExtensionOp) -> bool {
+        other.as_any().downcast_ref::<Self>().is_some()
+    }
+
+    fn clone_arc(&self) -> Arc<dyn ExtensionOp> {
+        Arc::new(self.clone())
+    }
+
+    fn as_any(&self) -> &dyn Any {
+        self
+    }
+
+    fn input_count(&self) -> usize {
+        3
+    }
+
+    fn output_count(&self) -> usize {
+        1
+    }
+
+    fn semantic_effects(&self) -> tenferro_ops::ext_op::ExtensionEffectDeclaration<'_> {
+        tenferro_ops::ext_op::ExtensionEffectDeclaration::Declared(&[])
+    }
+
+    fn semantic_aliases(&self) -> tenferro_ops::ext_op::ExtensionAliasDeclaration<'_> {
+        tenferro_ops::ext_op::ExtensionAliasDeclaration::AllFresh
+    }
+
+    fn infer_output_meta(
+        &self,
+        ctx: &mut tenferro_ops::ExtensionShapeContext<'_>,
+    ) -> tenferro_tensor::Result<Vec<(DType, Vec<SymDim>)>> {
+        let dtype = ctx.input_dtype(0)?;
+        let rows = ctx.input_shape(0)?[0].clone();
+        let cols = ctx.input_shape(2)?[1].clone();
+        Ok(vec![(dtype, vec![rows, cols])])
+    }
+
+    fn lower_to_standard_ops(
+        &self,
+        builder: &mut GraphBuilder<StdTensorOp>,
+        inputs: &[ValueRef<StdTensorOp>],
+        _input_dtypes: &[DType],
+        _input_shapes: &[&[SymDim]],
+    ) -> ExtensionLoweringResult {
+        let matmul = DotGeneralConfig {
+            lhs_contracting_dims: [1].as_slice().into(),
+            rhs_contracting_dims: [0].as_slice().into(),
+            lhs_batch_dims: [].as_slice().into(),
+            rhs_batch_dims: [].as_slice().into(),
+        };
+        let first = builder.add_operation(
+            StdTensorOp::DotGeneral {
+                config: matmul.clone(),
+            },
+            vec![inputs[0].clone(), inputs[1].clone()],
+            OperationRole::Primary,
+        );
+        let second = builder.add_operation(
+            StdTensorOp::DotGeneral { config: matmul },
+            vec![ValueRef::Local(first[0]), inputs[2].clone()],
+            OperationRole::Primary,
+        );
+        Ok(ExtensionStandardLowering::Lowered(vec![ValueRef::Local(
+            second[0],
+        )]))
+    }
+}
+
+#[test]
+fn lowers_extension_with_standard_op_lowering_to_stablehlo() {
+    let trace = tenferro_runtime::TraceContext::new();
+    let a = trace.input_concrete_shape(DType::F64, &[2, 3]).unwrap();
+    let b = trace.input_concrete_shape(DType::F64, &[3, 4]).unwrap();
+    let c = trace.input_concrete_shape(DType::F64, &[4, 2]).unwrap();
+    let outputs = apply(Arc::new(ChainMatmulExtension), &[&a, &b, &c]).unwrap();
+    let y = outputs.into_iter().next().unwrap();
+    let mut compiler = GraphCompiler::new();
+    let program = compiler.compile(&[&y], &[&a, &b, &c]).unwrap();
+
+    let module = lower_to_stablehlo(program.program()).unwrap();
+    let text = module.as_str();
+
+    assert_eq!(text.matches("stablehlo.dot_general").count(), 2);
+    assert!(!text.contains("test.chain_matmul.v1"));
+    assert!(text.contains("-> tensor<2x2xf64>"));
 }
